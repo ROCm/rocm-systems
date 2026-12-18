@@ -45,7 +45,7 @@ pub unsafe extern "C" fn amdf_query_api(
         if minimum > maximum {
             return Err(INVALID);
         }
-        if minimum > AMDF_ABI_VERSION_12 || maximum < AMDF_ABI_VERSION_12 {
+        if minimum > AMDF_ABI_VERSION_LATEST || maximum < AMDF_ABI_VERSION_LATEST {
             return Err(VERSION);
         }
         // SAFETY: The checked output slot receives a library-lifetime table.
@@ -66,13 +66,18 @@ pub(crate) unsafe extern "C" fn query_extension(
             return Err(INVALID);
         }
         let table = match extension {
-            AMDF_EXTENSION_GPU if minimum <= 3 && maximum >= 3 => (&raw const GPU_API_V3).cast(),
-            AMDF_EXTENSION_GPU if minimum <= 2 && maximum >= 2 => (&raw const GPU_API_V2).cast(),
-            AMDF_EXTENSION_GPU if minimum <= 1 && maximum >= 1 => (&raw const GPU_API_V1).cast(),
+            AMDF_EXTENSION_GPU => std::ptr::from_ref(
+                GPU_TABLES
+                    .iter()
+                    .rev()
+                    .find(|api| (minimum..=maximum).contains(&api.extension_version))
+                    .ok_or(VERSION)?,
+            )
+            .cast(),
             AMDF_EXTENSION_OBSERVATION if minimum <= 1 && maximum >= 1 => {
                 (&raw const OBSERVATION_API).cast()
             }
-            AMDF_EXTENSION_GPU | AMDF_EXTENSION_OBSERVATION => return Err(VERSION),
+            AMDF_EXTENSION_OBSERVATION => return Err(VERSION),
             _ => return Err(UNSUPPORTED),
         };
         out.write(table);
@@ -84,7 +89,7 @@ pub(crate) unsafe extern "C" fn query_extension(
 #[allow(clippy::cast_possible_truncation)]
 static API: amdf_api_t = amdf_api_t {
     structure_size: size_of::<amdf_api_t>() as u32,
-    abi_version: AMDF_ABI_VERSION_12,
+    abi_version: AMDF_ABI_VERSION_LATEST,
     instance_create: Some(session::create),
     instance_destroy: Some(session::destroy),
     endpoint_enumerate: Some(session::enumerate),
@@ -93,6 +98,7 @@ static API: amdf_api_t = amdf_api_t {
     endpoint_close: Some(session::close),
     query_extension: Some(query_extension),
     endpoint_query_queue_family_info: Some(session::queue_family_info),
+    device_query_queue_family_placement_info: Some(queue::placement_info),
     device_destroy: Some(session::device_destroy),
     instance_enumerate_memory_scopes: Some(memory::instance_scopes),
     device_enumerate_memory_scopes: Some(memory::device_scopes),
@@ -117,6 +123,7 @@ static API: amdf_api_t = amdf_api_t {
     user_queue_query_info: Some(queue::info),
     user_queue_map: Some(queue::map),
     user_queue_mapping_query_info: Some(queue::mapping_info),
+    user_queue_mapping_flush: Some(queue::flush),
     user_queue_mapping_destroy: Some(queue::unmap),
     user_queue_query_status: Some(queue::status),
     user_queue_wait_consumed: Some(queue::wait),
@@ -134,18 +141,20 @@ static API: amdf_api_t = amdf_api_t {
     memory_reservation_detach: Some(reservation::detach),
     memory_reservation_destroy: Some(reservation::destroy),
     kernel_queue_update_memory: Some(reservation::queue_update),
+    memory_scope_sample_observation: Some(memory::sample_observation),
 };
 
 #[allow(clippy::cast_possible_truncation)]
 const fn gpu_table(version: u32) -> amdf_gpu_api_t {
-    amdf_gpu_api_t {
-        structure_size: if version == 1 {
-            std::mem::offset_of!(amdf_gpu_api_t, device_query_queue_clock_info) as u32
-        } else if version == 2 {
-            std::mem::offset_of!(amdf_gpu_api_t, event_create) as u32
-        } else {
-            size_of::<amdf_gpu_api_t>() as u32
-        },
+    let mut table = amdf_gpu_api_t {
+        structure_size: match version {
+            1 => std::mem::offset_of!(amdf_gpu_api_t, device_query_queue_clock_info),
+            2 => std::mem::offset_of!(amdf_gpu_api_t, event_create),
+            3 => std::mem::offset_of!(amdf_gpu_api_t, user_queue_query_scratch),
+            4 => std::mem::offset_of!(amdf_gpu_api_t, user_queue_set_dispatch_timestamps),
+            5 => std::mem::offset_of!(amdf_gpu_api_t, user_queue_inactivate),
+            _ => size_of::<amdf_gpu_api_t>(),
+        } as u32,
         extension_version: version,
         endpoint_query_info: Some(session::gpu_endpoint_info),
         device_create: Some(session::device_create),
@@ -153,47 +162,54 @@ const fn gpu_table(version: u32) -> amdf_gpu_api_t {
         kernel_queue_create: Some(kernel_queue::create),
         kernel_queue_submit: Some(kernel_queue::submit),
         user_queue_create: Some(queue::create),
-        device_query_queue_clock_info: if version >= 2 {
-            Some(gpu_clock::queue_clock_info)
-        } else {
-            None
-        },
-        device_query_clock_sample: if version >= 2 {
-            Some(gpu_clock::clock_sample)
-        } else {
-            None
-        },
-        event_create: if version >= 3 {
-            Some(gpu_event::create)
-        } else {
-            None
-        },
-        event_query_info: if version >= 3 {
-            Some(gpu_event::info)
-        } else {
-            None
-        },
-        event_signal: if version >= 3 {
-            Some(gpu_event::signal)
-        } else {
-            None
-        },
-        event_wait: if version >= 3 {
-            Some(gpu_event::wait)
-        } else {
-            None
-        },
-        event_destroy: if version >= 3 {
-            Some(gpu_event::destroy)
-        } else {
-            None
-        },
+        device_query_queue_clock_info: None,
+        device_query_clock_sample: None,
+        event_create: None,
+        event_query_info: None,
+        event_signal: None,
+        event_wait: None,
+        event_destroy: None,
+        user_queue_query_scratch: None,
+        user_queue_resume_scratch: None,
+        user_queue_trim_scratch: None,
+        user_queue_set_dispatch_timestamps: None,
+        user_queue_inactivate: None,
+        kernel_queue_inactivate: None,
+    };
+    if version >= 2 {
+        table.device_query_queue_clock_info = Some(gpu_clock::queue_clock_info);
+        table.device_query_clock_sample = Some(gpu_clock::clock_sample);
     }
+    if version >= 3 {
+        table.event_create = Some(gpu_event::create);
+        table.event_query_info = Some(gpu_event::info);
+        table.event_signal = Some(gpu_event::signal);
+        table.event_wait = Some(gpu_event::wait);
+        table.event_destroy = Some(gpu_event::destroy);
+    }
+    if version >= 4 {
+        table.user_queue_query_scratch = Some(queue::query_scratch);
+        table.user_queue_resume_scratch = Some(queue::resume_scratch);
+        table.user_queue_trim_scratch = Some(queue::trim_scratch);
+    }
+    if version >= 5 {
+        table.user_queue_set_dispatch_timestamps = Some(queue::set_dispatch_timestamps);
+    }
+    if version >= 6 {
+        table.user_queue_inactivate = Some(queue::inactivate);
+        table.kernel_queue_inactivate = Some(kernel_queue::inactivate);
+    }
+    table
 }
 
-static GPU_API_V1: amdf_gpu_api_t = gpu_table(1);
-static GPU_API_V2: amdf_gpu_api_t = gpu_table(2);
-static GPU_API_V3: amdf_gpu_api_t = gpu_table(3);
+static GPU_TABLES: [amdf_gpu_api_t; AMDF_GPU_EXTENSION_VERSION_LATEST as usize] = [
+    gpu_table(1),
+    gpu_table(2),
+    gpu_table(3),
+    gpu_table(4),
+    gpu_table(5),
+    gpu_table(6),
+];
 
 #[allow(clippy::cast_possible_truncation)]
 static OBSERVATION_API: amdf_observation_api_t = amdf_observation_api_t {

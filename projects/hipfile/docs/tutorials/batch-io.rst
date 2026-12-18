@@ -8,8 +8,8 @@ Batch I/O
 
 `batch-roundtrip.cpp
 <https://github.com/ROCm/rocm-systems/blob/develop/projects/hipfile/examples/batch/batch-roundtrip.cpp>`_
-reads a file into a registered GPU buffer using batch IO operations, writes
-the buffer back out in a second batch phase, and verifies that the output matches
+reads a file into a registered GPU buffer using batch IO operations, writes the
+buffer back out in a second batch phase, and verifies that the output matches
 the input. 4KiB IOs are used and the batch queue is refilled by submitting
 additional batch IO operations as IO completions are received.
 
@@ -44,7 +44,8 @@ requests that is refilled as completions arrive.
 
 #. **Parse arguments and seed the input file**
 
-   The example takes the payload size and the batch capacity on the command line:
+   The example takes the payload size and the batch capacity on the command
+   line:
 
    .. code-block:: cpp
 
@@ -116,8 +117,8 @@ requests that is refilled as completions arrive.
 
 #. **Fill the window and submit**
 
-   ``run_batch_phase()`` starts with up to ``batch_capacity`` configured requests
-   and submits every request that isn't already in flight:
+   ``run_batch_phase()`` starts with up to ``batch_capacity`` configured
+   requests and submits every request that isn't already in flight:
 
    .. code-block:: cpp
 
@@ -144,8 +145,8 @@ requests that is refilled as completions arrive.
 
 #. **Check each event and refill the window**
 
-   For every returned event, the example finds the matching request by cookie, then
-   checks both the status and the transferred byte count:
+   For every returned event, the example finds the matching request by cookie,
+   then checks both the status and the transferred byte count:
 
    .. code-block:: cpp
 
@@ -164,12 +165,12 @@ requests that is refilled as completions arrive.
 
 #. **Finish the round trip**
 
-   All reads complete before any writes are submitted, so the write phase always
-   sees a fully populated buffer. After the write phase, ``ftruncate()`` cuts the
-   output file back from the 4 KiB-aligned size to ``payload_size``, and
-   ``verify_files_match()`` hashes the first ``payload_size`` bytes of both files
-   with FNV-1a and compares the digests. Matching hashes mean the round trip was
-   lossless.
+   All reads complete before any writes are submitted, so the write phase
+   always sees a fully populated buffer. After the write phase, ``ftruncate()``
+   cuts the output file back from the 4 KiB-aligned size to ``payload_size``,
+   and ``verify_files_match()`` hashes the first ``payload_size`` bytes of both
+   files with FNV-1a and compares the digests. Matching hashes mean the round
+   trip was lossless.
 
 #. **Clean up resources**
 
@@ -180,9 +181,9 @@ requests that is refilled as completions arrive.
    3. ``hipFileBufDeregister()``: remove the GPU buffer from hipFile.
    4. ``hipFree()``: free the device memory.
 
-   The flags ``read_handle_open``, ``write_handle_open``, and ``buffer_registered``
-   track partial setup. If setup fails partway through, only resources that were
-   created get torn down.
+   The flags ``read_handle_open``, ``write_handle_open``, and
+   ``buffer_registered`` track partial setup. If setup fails partway through,
+   only resources that were created get torn down.
 
 Completion ordering
 ====================

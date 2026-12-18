@@ -6,10 +6,11 @@
 
 #pragma once
 
+#include "rocjitsu/isa/arch/amdgpu/shared/instruction_metadata.h"
 #include "rocjitsu/vm/amdgpu/atomic_op.h"
-#include "rocjitsu/vm/amdgpu/lds_allocation.h"
+#include "rocjitsu/vm/amdgpu/cu/lds_allocation.h"
+#include "rocjitsu/vm/amdgpu/cu/wait_counters.h"
 #include "rocjitsu/vm/amdgpu/mtype.h"
-#include "rocjitsu/vm/amdgpu/wait_counters.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -40,6 +41,20 @@ enum class DecodedMemorySpace : uint8_t {
   SCRATCH, ///< Explicit scratch/private memory.
   FLAT,    ///< Generic FLAT memory, resolved through the apertures.
   GDS,     ///< Device-wide global data share or streamout register.
+};
+
+/// Routing facts needed to track dependencies before the memory pipeline takes
+/// the instruction. Operand addresses and counter plans are in the routed
+/// instruction's state.
+struct RoutedMemoryIssue {
+  MemoryRoute route = MemoryRoute::UNKNOWN;
+  DecodedMemorySpace decoded_space = DecodedMemorySpace::UNKNOWN;
+  bool normalized_to_local = false;
+  uint64_t request_lane_mask = 0;
+  uint64_t flat_local_lane_mask = 0;
+  uint64_t flat_dds_lane_mask = 0;
+  uint64_t flat_local_oob_lane_mask = 0;
+  std::optional<LdsAllocationRange> lds_allocation;
 };
 
 /// @brief Report name for a route. Stable; consumers key output on it.
@@ -107,6 +122,10 @@ struct ImageSampleFootprint {
 struct MemoryAccessObservation {
   /// @brief Instruction mnemonic; points at static storage.
   std::string_view mnemonic;
+  /// @brief Decoded operation identity, independent of its display spelling.
+  Operation operation = Operation::Unknown;
+  /// @brief Decoded addressing family before dynamic aperture resolution.
+  MemoryAddressing addressing = MemoryAddressing::None;
   uint64_t pc = 0;              ///< PC of the issuing wavefront.
   uint32_t compute_unit_id = 0; ///< Component id of the compute unit that issued it.
   uint32_t dispatch_id = 0;

@@ -25,6 +25,7 @@ unset(_micro_graph_fakes_on)
 set(_MICRO_GRAPH_DEFS
   ${_MICRO_AMDSMI_DEF}
   CONNECT_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/graph/connect.cc"
+  GRAPH_TUNING_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/graph/tuning.cc"
   PATHS_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/graph/paths.cc"
   RCCL_GRAPH_GEN_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/graph/rccl_graph_gen.cc"
   RINGS_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/graph/rings.cc"
@@ -40,7 +41,6 @@ macro(rccl_add_graph_micro_binary _name _test)
   rccl_add_unit_micro_binary(${_name} graph/${_test}
     OBJECT_PREFIX rccl-graph-obj
     COMMON_DEFS ${_MICRO_GRAPH_DEFS}
-    CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/../test_categories_micro_graph.yaml"
     ${ARGN})
 endmacro()
 
@@ -49,7 +49,6 @@ macro(rccl_add_graph_fakes_micro_binary _name _test)
   rccl_add_unit_micro_binary(${_name} graph/${_test}
     OBJECT_PREFIX rccl-graph-fakes-obj
     COMMON_DEFS ${_MICRO_GRAPH_DEFS} RCCL_MICRO_GRAPH_FAKES
-    CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/../test_categories_micro_graph.yaml"
     ${ARGN})
 endmacro()
 
@@ -83,12 +82,32 @@ rccl_add_graph_micro_binary(rccl-UnitTestsMicroGraphRcclGraphGen rccl-graph-gen-
 
 rccl_add_graph_micro_binary(rccl-UnitTestsMicroGraphTrees trees-test.cc)
 
+rccl_add_graph_micro_binary(rccl-UnitTestsMicroGraphTuning graph-tuning-test.cc
+  SOURCES
+    fakes/env_fakes.cc
+    fakes/nccl_fakes.cc
+    fakes/transport_stubs.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
+
 # The graph_fakes.cc binaries share their objects, so they all drop ENABLE_WARP_SPEED: the GraphConnect cases
 # assert the non-warp-speed channel caps (gfx1250, MNNVL), and that arm calls rccl_wrap.cc, which none link.
 set(_micro_graph_saved_defs "${RCCL_COMMON_COMPILE_DEFS}")
 list(REMOVE_ITEM RCCL_COMMON_COMPILE_DEFS ENABLE_WARP_SPEED)
 
 rccl_add_graph_fakes_micro_binary(rccl-UnitTestsMicroGraphConnect graph-connect-test.cc
+  SOURCES
+    fakes/amdsmi_fakes.cc
+    fakes/graph_fakes.cc
+    fakes/hip_fakes.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/graph/paths.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/graph/rings.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/graph/topo.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/graph/trees.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/graph/xml.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc
+    ${RCCL_HOST_HIPIFY_DIR}/src/misc/utils.cc)
+
+rccl_add_graph_fakes_micro_binary(rccl-UnitTestsMicroGraphFlowIndex flow-index-test.cc
   SOURCES
     fakes/amdsmi_fakes.cc
     fakes/graph_fakes.cc

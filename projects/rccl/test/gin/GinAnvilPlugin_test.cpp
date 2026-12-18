@@ -12,10 +12,11 @@
 
 #include "../common/ScopedEnv.hpp"
 
+#include "gin/gin_anvil_reach.h"
 #include "gin/gin_host_anvil_sdma.h"
 #include "comm.h"
-#include "nccl_device/gin/anvil_sdma/gin_anvil_ipc_table.h"
 #include "nccl_device/gin/anvil_sdma/gin_anvil_sdma_device_host_common.h"
+#include "nccl_device/impl/comm__types.h"
 #include "nccl_device/net_device.h"
 #include "plugin/nccl_gin.h"
 
@@ -42,7 +43,7 @@ using HipAllocation = std::unique_ptr<void, HipFreeDeleter>;
 struct GinAnvilMockComm {
   ncclComm comm{};
   char bootstrapPlaceholder{0};
-  int lsaRanks[16]{};
+  int lsaRanks[64]{};
 
   GinAnvilMockComm() { reset(); }
 
@@ -56,7 +57,7 @@ struct GinAnvilMockComm {
     comm.devrState.lsaTeamSelf = comm.devrState.lsaDomainSelf = 0;
     comm.devrState.lsaTeamSize = comm.devrState.lsaDomainSize = 2;
     comm.devrState.bigSize = 0x100000;
-    for (int i = 0; i < 16; ++i) lsaRanks[i] = i;
+    for (int i = 0; i < 64; ++i) lsaRanks[i] = i;
     comm.devrState.lsaTeamRankList = comm.devrState.lsaDomainRankList = lsaRanks;
   }
 
@@ -70,7 +71,6 @@ class GinAnvilPluginTest : public ::testing::Test {
 
   void SetUp() override {
     ncclGinAnvilPluginTestResetHostState();
-    ncclGinAnvilIpcTableTestReset();
     GinAnvilPluginStubs::Reset();
     mockComm_.reset();
     int ndev = 0;
@@ -99,6 +99,12 @@ class GinAnvilPluginTest : public ::testing::Test {
     ASSERT_EQ(plugin_.closeListen(listen), ncclSuccess);
   }
 
+  void setupFabricComm(int nRanks) {
+    mockComm_.comm.nRanks = nRanks;
+    mockComm_.comm.rank = 0;
+    GinAnvilPluginStubs::SetBootstrapNranks(nRanks);
+  }
+
   void startTwoRankGin(void** ictx, void** coll, void** ginCtx) {
     GinAnvilPluginStubs::SetBootstrapNranks(2);
     mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = 2;
@@ -110,24 +116,14 @@ class GinAnvilPluginTest : public ::testing::Test {
     ASSERT_EQ(plugin_.createContext(*coll, &cfg, ginCtx, &devHandle), ncclSuccess);
   }
 
-  // The IPC device table is process-lifetime and allocated on the first span
-  // registration, so it is excluded when counting context-owned allocations.
-  static int liveHipAllocsExcludingIpcTable() {
-    const ncclGinAnvilIpcBufEntry* ipcTable = nullptr;
-    int ipcCount = 0;
-    ncclGinAnvilIpcTableGetDevice(&ipcTable, &ipcCount);
-    return GinAnvilPluginStubs::GetLiveHipAllocationCount() -
-           (GinAnvilPluginStubs::IsLiveHipAllocation(ipcTable) ? 1 : 0);
-  }
-
   void stopGin(void* ictx, void* coll, void* ginCtx) {
     if (ginCtx) plugin_.destroyContext(ginCtx);
     if (coll) plugin_.closeColl(coll);
     if (ictx) plugin_.finalize(ictx);
   }
 
-  // A refused bind must leave nothing behind: no signals on the device context,
-  // no IPC table entry, and no conn-check traffic.
+  // A refused bind must leave nothing behind: no signals on the device context
+  // and no conn-check traffic.
   void expectSignalsUnbound(ncclNetDeviceHandle_v11_t* devHandle) {
     const size_t nContexts = devHandle->size / sizeof(ncclGinAnvilSdmaGPUContext);
     ASSERT_GE(nContexts, 1u);
@@ -139,10 +135,6 @@ class GinAnvilPluginTest : public ::testing::Test {
       EXPECT_EQ(hostCtx[c].signals, nullptr) << "context " << c;
       EXPECT_EQ(hostCtx[c].signal_remote_addrs, nullptr) << "context " << c;
     }
-    const ncclGinAnvilIpcBufEntry* table = nullptr;
-    int ipcCount = -1;
-    ncclGinAnvilIpcTableGetDevice(&table, &ipcCount);
-    EXPECT_EQ(ipcCount, 0);
     EXPECT_EQ(GinAnvilPluginStubs::GetConnCheckWriteCalls(), 0);
     EXPECT_EQ(GinAnvilPluginStubs::GetConnCheckVerifyCalls(), 0);
   }
@@ -275,6 +267,107 @@ TEST_F(GinAnvilPluginTest, Connect_Success) {
   EXPECT_EQ(plugin_.finalize(ictx), ncclSuccess);
 }
 
+// The factory tells cross-host peers apart by host, so connect must pass this
+// rank's own entry, and 0 (every peer local) when peerInfo is not set up. The
+// entry is hostHash less commHash: remote-peer queues outlive a communicator,
+// and a key that changed with commHash would never be reused.
+TEST_F(GinAnvilPluginTest, Connect_PassesOwnHostHash) {
+  constexpr uint64_t kHost = 0x2222;
+  ncclPeerInfo peers[2] = {};
+  peers[0].hostHash = 0x1111 + mockComm_.comm.commHash;
+  peers[1].hostHash = kHost + mockComm_.comm.commHash;
+  mockComm_.comm.rank = 1;
+  mockComm_.comm.peerInfo = peers;
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll);
+  ASSERT_NE(coll, nullptr);
+  EXPECT_EQ(GinAnvilPluginStubs::GetFactoryHostId(), kHost);
+  EXPECT_EQ(GinAnvilPluginStubs::GetFactoryRemoteHostsOk(), 0);
+  EXPECT_EQ(plugin_.closeColl(coll), ncclSuccess);
+
+  // A second communicator on the same host has another commHash.
+  mockComm_.comm.commHash = 0xB0BUL;
+  peers[1].hostHash = kHost + mockComm_.comm.commHash;
+  connectColl(ictx, &coll);
+  ASSERT_NE(coll, nullptr);
+  EXPECT_EQ(GinAnvilPluginStubs::GetFactoryHostId(), kHost);
+  EXPECT_EQ(plugin_.closeColl(coll), ncclSuccess);
+
+  mockComm_.comm.peerInfo = nullptr;
+  connectColl(ictx, &coll);
+  ASSERT_NE(coll, nullptr);
+  EXPECT_EQ(GinAnvilPluginStubs::GetFactoryHostId(), 0u);
+  EXPECT_EQ(plugin_.closeColl(coll), ncclSuccess);
+  EXPECT_EQ(plugin_.finalize(ictx), ncclSuccess);
+}
+
+// Under NCCL_GIN_CONNECTION_RAIL the GIN team is smaller than the communicator,
+// but bootstrapAllGather writes one record per communicator rank, so the
+// factory's team-sized gather has to go through a world-sized buffer. World
+// rank 3 is team rank 1 of the rail {1, 3}, so team ranks 0 and 1 must read
+// world slots 1 and 3.
+TEST_F(GinAnvilPluginTest, Connect_RailTeamGathersIntoWorldBuffer) {
+  constexpr uint64_t kHost = 0x3333;
+  constexpr int kTagBase = 100;
+  setupFabricComm(4);
+  mockComm_.comm.globalGinSupport = NCCL_GIN_CONNECTION_RAIL;
+  mockComm_.comm.contiguousRanksPerHost = 2;
+  mockComm_.comm.rank = 3;
+  ncclPeerInfo peers[4] = {};
+  for (ncclPeerInfo& p : peers) p.hostHash = kHost + mockComm_.comm.commHash;
+  mockComm_.comm.peerInfo = peers;
+  GinAnvilPluginStubs::SetWideAllGatherSlotTagBase(kTagBase);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, /*nranks=*/2, /*ginRank=*/1);
+  ASSERT_NE(coll, nullptr);
+  EXPECT_EQ(GinAnvilPluginStubs::GetWideAllGatherOverruns(), 0);
+  const std::vector<int>& devs = GinAnvilPluginStubs::GetFactoryGatheredDeviceIds();
+  const std::vector<uint64_t>& hosts = GinAnvilPluginStubs::GetFactoryGatheredHostIds();
+  ASSERT_EQ(devs.size(), 2u);
+  ASSERT_EQ(hosts.size(), 2u);
+  EXPECT_EQ(devs[0], kTagBase + 1);
+  EXPECT_EQ(hosts[0], 0u);
+  EXPECT_EQ(hosts[1], kHost);
+  EXPECT_NE(devs[1], kTagBase + 3);
+  EXPECT_EQ(plugin_.closeColl(coll), ncclSuccess);
+  mockComm_.comm.peerInfo = nullptr;
+  EXPECT_EQ(plugin_.finalize(ictx), ncclSuccess);
+}
+
+// Only an MI450 fabric pod whose ranks agreed on fabric registration lets the
+// factory build queues for peers on other hosts; elsewhere it must refuse them.
+TEST_F(GinAnvilPluginTest, Connect_AllowsRemoteHostsOnlyInFabricPod) {
+  setupFabricComm(2);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+
+  GinAnvilPluginStubs::SetUseFabricMem(true);
+  GinAnvilPluginStubs::SetAnvilReach(static_cast<int>(GinAnvilSdmaReach::FabricPod));
+  connectColl(ictx, &coll, 2);
+  ASSERT_NE(coll, nullptr);
+  EXPECT_EQ(GinAnvilPluginStubs::GetFactoryRemoteHostsOk(), 1);
+  EXPECT_EQ(plugin_.closeColl(coll), ncclSuccess);
+
+  GinAnvilPluginStubs::SetUseFabricMem(false);
+  connectColl(ictx, &coll, 2);
+  ASSERT_NE(coll, nullptr);
+  EXPECT_EQ(GinAnvilPluginStubs::GetFactoryRemoteHostsOk(), 0);
+  EXPECT_EQ(plugin_.closeColl(coll), ncclSuccess);
+
+  GinAnvilPluginStubs::SetUseFabricMem(true);
+  GinAnvilPluginStubs::SetAnvilReach(static_cast<int>(GinAnvilSdmaReach::Host));
+  connectColl(ictx, &coll, 2);
+  ASSERT_NE(coll, nullptr);
+  EXPECT_EQ(GinAnvilPluginStubs::GetFactoryRemoteHostsOk(), 0);
+  EXPECT_EQ(plugin_.closeColl(coll), ncclSuccess);
+  EXPECT_EQ(plugin_.finalize(ictx), ncclSuccess);
+}
+
 // G7: regMrSym LSA resolution failure.
 TEST_F(GinAnvilPluginTest, RegMrSym_LsaFail) {
   GinAnvilPluginStubs::SetLsaAddrFail(true);
@@ -290,8 +383,8 @@ TEST_F(GinAnvilPluginTest, RegMrSym_LsaFail) {
   plugin_.finalize(ictx);
 }
 
-// G8: refcount on duplicate registration.
-TEST_F(GinAnvilPluginTest, RegMrSym_Refcount) {
+// G8: a buffer registered twice gets a handle each time.
+TEST_F(GinAnvilPluginTest, RegMrSym_DuplicateRegistration) {
   void* ictx = nullptr;
   initCtx(&ictx);
   void* coll = nullptr;
@@ -366,6 +459,86 @@ TEST_F(GinAnvilPluginTest, CreateContext_EnvAndCounters) {
   EXPECT_EQ(hostCtx.sdmaThreshold, 256u);
   EXPECT_EQ(hostCtx.fusedSdmaSignal, 1u);
   EXPECT_NE(hostCtx.counters, nullptr);
+  EXPECT_EQ(hostCtx.splitSegments, 1);
+  EXPECT_EQ(hostCtx.splitQueueCount, 0);
+  EXPECT_EQ(hostCtx.splitSlots, nullptr);
+  EXPECT_EQ(hostCtx.splitPeers, nullptr);
+  EXPECT_EQ(hostCtx.splitMinBytes, NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT);
+
+  EXPECT_EQ(plugin_.destroyContext(ginCtx), ncclSuccess);
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// The factory's split plan reaches every logical context, and NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES
+// sets the split size, saturating past 32 bits; 0 turns splitting off and junk keeps the default.
+TEST_F(GinAnvilPluginTest, CreateContext_SplitPlanAndMinBytes) {
+  static const int slots[3] = {0, 2, 5};
+  static uint64_t splitPeers = 0;
+  GinAnvilPluginStubs::SetFactorySplitPlan(3, 3, slots, &splitPeers);
+  const struct {
+    const char* env;
+    uint32_t expect;
+  } cases[] = {{"1048576", 1048576u},
+               {"0", 0u},
+               {"99999999999", 0xFFFFFFFFu},
+               {"-1", NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT},
+               {"4M", NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT}};
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.env);
+    ScopedEnv mb("NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES", c.env);
+    void* ictx = nullptr;
+    initCtx(&ictx);
+    void* coll = nullptr;
+    connectColl(ictx, &coll);
+    ncclGinConfig_t cfg{};
+    cfg.nContexts = 2;
+    void* ginCtx = nullptr;
+    ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+    ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+
+    ncclGinAnvilSdmaGPUContext hostCtx[2]{};
+    ASSERT_EQ(hipMemcpy(hostCtx, devHandle->handle, sizeof(hostCtx), hipMemcpyDeviceToHost), hipSuccess);
+    for (const auto& h : hostCtx) {
+      EXPECT_EQ(h.splitSegments, 3);
+      EXPECT_EQ(h.splitQueueCount, 3);
+      EXPECT_EQ(h.splitSlots, slots);
+      EXPECT_EQ(h.splitPeers, &splitPeers);
+      EXPECT_EQ(h.splitMinBytes, c.expect);
+    }
+
+    EXPECT_EQ(plugin_.destroyContext(ginCtx), ncclSuccess);
+    plugin_.closeColl(coll);
+    plugin_.finalize(ictx);
+  }
+}
+
+// A kernel built against the 144-byte layouts (magic 0xA6E17114 or 0xA6E17358) finds context k at
+// k * 144. Every such read must stay inside the array the plugin allocates and fail the magic check.
+TEST_F(GinAnvilPluginTest, CreateContext_OldLayoutStrideStaysInBoundsAndIsRejected) {
+  constexpr size_t kOldContextSize = 144;
+  constexpr uint32_t kOldMagics[] = {0xA6E17114u, 0xA6E17358u};
+  constexpr int kContexts = 16;
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll);
+  ncclGinConfig_t cfg{};
+  cfg.nContexts = kContexts;
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+  ASSERT_EQ(devHandle->size, kContexts * sizeof(ncclGinAnvilSdmaGPUContext));
+
+  std::vector<unsigned char> bytes(devHandle->size);
+  ASSERT_EQ(hipMemcpy(bytes.data(), devHandle->handle, bytes.size(), hipMemcpyDeviceToHost), hipSuccess);
+  for (int k = 0; k < kContexts; k++) {
+    const size_t off = static_cast<size_t>(k) * kOldContextSize;
+    ASSERT_LE(off + sizeof(uint32_t), bytes.size()) << "context " << k;
+    uint32_t magic = 0;
+    std::memcpy(&magic, bytes.data() + off, sizeof(magic));
+    for (uint32_t oldMagic : kOldMagics) EXPECT_NE(magic, oldMagic) << "context " << k;
+  }
 
   EXPECT_EQ(plugin_.destroyContext(ginCtx), ncclSuccess);
   plugin_.closeColl(coll);
@@ -379,7 +552,7 @@ TEST_F(GinAnvilPluginTest, CreateContext_CounterAllocFailureReleasesContextArray
   initCtx(&ictx);
   void* coll = nullptr;
   connectColl(ictx, &coll);
-  const int hipAllocsBefore = liveHipAllocsExcludingIpcTable();
+  const int hipAllocsBefore = GinAnvilPluginStubs::GetLiveHipAllocationCount();
 
   ncclGinConfig_t cfg{};
   cfg.nContexts = 3;
@@ -391,7 +564,7 @@ TEST_F(GinAnvilPluginTest, CreateContext_CounterAllocFailureReleasesContextArray
   EXPECT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSystemError);
   EXPECT_EQ(ginCtx, nullptr);
   EXPECT_EQ(devHandle, nullptr);
-  EXPECT_EQ(liveHipAllocsExcludingIpcTable(), hipAllocsBefore);
+  EXPECT_EQ(GinAnvilPluginStubs::GetLiveHipAllocationCount(), hipAllocsBefore);
 
   plugin_.closeColl(coll);
   plugin_.finalize(ictx);
@@ -433,8 +606,8 @@ TEST_F(GinAnvilPluginTest, BindSignals_SlotOutOfRange) {
 }
 
 // AICOMRCCL-2339: the slot bound can now trip inside one context's logical
-// contexts, after earlier ones already took a span ref. The failed bind must
-// drop that ref and unregister the span.
+// contexts, after earlier ones already bound their peer tables. The bind fails,
+// and destroy frees what they bound.
 TEST_F(GinAnvilPluginTest, BindSignals_SlotOutOfRangeInsideLogicalContexts) {
   void* ictx = nullptr;
   initCtx(&ictx);
@@ -443,7 +616,7 @@ TEST_F(GinAnvilPluginTest, BindSignals_SlotOutOfRangeInsideLogicalContexts) {
   ncclGinConfig_t cfg{};
   cfg.nContexts = 3;
   cfg.nSignals = 1;
-  const int hipAllocsBefore = liveHipAllocsExcludingIpcTable();
+  const int hipAllocsBefore = GinAnvilPluginStubs::GetLiveHipAllocationCount();
   void* ginCtx = nullptr;
   ncclNetDeviceHandle_v11_t* devHandle = nullptr;
   ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
@@ -451,14 +624,9 @@ TEST_F(GinAnvilPluginTest, BindSignals_SlotOutOfRangeInsideLogicalContexts) {
   char arena[4096] = {};
   EXPECT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 2, 1), ncclInvalidArgument);
 
-  const ncclGinAnvilIpcBufEntry* ipcTable = nullptr;
-  int ipcCount = -1;
-  ncclGinAnvilIpcTableGetDevice(&ipcTable, &ipcCount);
-  EXPECT_EQ(ipcCount, 0);
-
   // Contexts 0 and 1 bound their peer tables before slot 2 overflowed; destroy frees them.
   plugin_.destroyContext(ginCtx);
-  EXPECT_EQ(liveHipAllocsExcludingIpcTable(), hipAllocsBefore);
+  EXPECT_EQ(GinAnvilPluginStubs::GetLiveHipAllocationCount(), hipAllocsBefore);
   plugin_.closeColl(coll);
   plugin_.finalize(ictx);
 }
@@ -634,20 +802,8 @@ TEST_F(GinAnvilPluginTest, BindSignals_LogicalContextsUseDistinctSignalStripes) 
   EXPECT_EQ(hostCtx[1].counters - hostCtx[0].counters, 5);
   EXPECT_EQ(hostCtx[2].counters - hostCtx[1].counters, 5);
 
-  // Both contexts share one span registration. The IPC entry stays until the
-  // last context drops its ref.
-  const ncclGinAnvilIpcBufEntry* ipcTable = nullptr;
-  int ipcCount = -1;
-  ncclGinAnvilIpcTableGetDevice(&ipcTable, &ipcCount);
-  EXPECT_EQ(ipcCount, 1);
-
   plugin_.destroyContext(ginCtx);
-  ncclGinAnvilIpcTableGetDevice(&ipcTable, &ipcCount);
-  EXPECT_EQ(ipcCount, 1);
-
   plugin_.destroyContext(ginCtxB);
-  ncclGinAnvilIpcTableGetDevice(&ipcTable, &ipcCount);
-  EXPECT_EQ(ipcCount, 0);
   plugin_.closeColl(coll);
   plugin_.finalize(ictx);
 }
@@ -661,7 +817,7 @@ TEST_F(GinAnvilPluginTest, DestroyContext_ReleasesEveryLogicalContextAllocation)
   initCtx(&ictx);
   void* coll = nullptr;
   connectColl(ictx, &coll);
-  const int hipAllocsBefore = liveHipAllocsExcludingIpcTable();
+  const int hipAllocsBefore = GinAnvilPluginStubs::GetLiveHipAllocationCount();
 
   ncclGinConfig_t cfg{};
   cfg.nContexts = kContexts;
@@ -678,13 +834,13 @@ TEST_F(GinAnvilPluginTest, DestroyContext_ReleasesEveryLogicalContextAllocation)
   std::vector<const void*> owned = {devHandle->handle, hostCtx[0].counters};
   for (const auto& ctx : hostCtx) owned.push_back(ctx.signal_remote_addrs);
   for (const void* p : owned) EXPECT_TRUE(GinAnvilPluginStubs::IsLiveHipAllocation(p)) << p;
-  EXPECT_EQ(liveHipAllocsExcludingIpcTable() - hipAllocsBefore, static_cast<int>(owned.size()));
+  EXPECT_EQ(GinAnvilPluginStubs::GetLiveHipAllocationCount() - hipAllocsBefore, static_cast<int>(owned.size()));
   ASSERT_TRUE(GinAnvilPluginStubs::IsLiveHipAllocation(hostCtx[0].queueHandles));
   ASSERT_TRUE(GinAnvilPluginStubs::IsLiveHipAllocation(hostCtx[0].sdmaDirty));
 
   EXPECT_EQ(plugin_.destroyContext(ginCtx), ncclSuccess);
   for (const void* p : owned) EXPECT_FALSE(GinAnvilPluginStubs::IsLiveHipAllocation(p)) << p;
-  EXPECT_EQ(liveHipAllocsExcludingIpcTable(), hipAllocsBefore);
+  EXPECT_EQ(GinAnvilPluginStubs::GetLiveHipAllocationCount(), hipAllocsBefore);
   EXPECT_TRUE(GinAnvilPluginStubs::IsLiveHipAllocation(hostCtx[0].queueHandles));
   EXPECT_TRUE(GinAnvilPluginStubs::IsLiveHipAllocation(hostCtx[0].sdmaDirty));
 
@@ -749,33 +905,26 @@ TEST_F(GinAnvilPluginTest, BindSignals_LsaResolveFail) {
   plugin_.finalize(ictx);
 }
 
-// G18: bind signals — IPC table full during LSA signal registration.
-TEST_F(GinAnvilPluginTest, BindSignals_IpcTableFull) {
+// G18: one communicator registers many windows on the LSA path.
+TEST_F(GinAnvilPluginTest, RegMrSym_LsaManyBuffers) {
+  constexpr int kBuffers = 40;
   void* ictx = nullptr;
   initCtx(&ictx);
   void* coll = nullptr;
   connectColl(ictx, &coll);
-  ncclGinConfig_t cfg{};
-  cfg.nSignals = 1;
-  void* ginCtx = nullptr;
-  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
-  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+  const int hipAllocsBefore = GinAnvilPluginStubs::GetLiveHipAllocationCount();
 
-  std::vector<void*> locals;
-  locals.reserve(NCCL_GIN_ANVIL_IPC_MAX_BUFS);
-  for (int i = 0; i < NCCL_GIN_ANVIL_IPC_MAX_BUFS; ++i) {
-    void* local = reinterpret_cast<void*>(static_cast<uintptr_t>(0x50000000ULL + i * 0x10000ULL));
-    ASSERT_EQ(ncclGinAnvilIpcTableRegisterVmm(local, 4096, 0, 2, 0x100000), 0);
-    locals.push_back(local);
+  std::vector<void*> mhandles;
+  for (int i = 0; i < kBuffers; ++i) {
+    void* data = reinterpret_cast<void*>(static_cast<uintptr_t>(0x50000000ULL + i * 0x10000ULL));
+    void* mhandle = nullptr;
+    void* ginHandle = nullptr;
+    ASSERT_EQ(plugin_.regMrSym(coll, data, 4096, 0, 0, &mhandle, &ginHandle), ncclSuccess) << "buffer " << i;
+    mhandles.push_back(mhandle);
   }
+  for (void* mhandle : mhandles) EXPECT_EQ(plugin_.deregMrSym(coll, mhandle), ncclSuccess);
+  EXPECT_EQ(GinAnvilPluginStubs::GetLiveHipAllocationCount(), hipAllocsBefore);
 
-  char arena[4096] = {};
-  EXPECT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 1, 1), ncclSystemError);
-
-  for (void* local : locals) {
-    (void)ncclGinAnvilIpcTableUnregister(local);
-  }
-  plugin_.destroyContext(ginCtx);
   plugin_.closeColl(coll);
   plugin_.finalize(ictx);
 }
@@ -797,6 +946,270 @@ TEST_F(GinAnvilPluginTest, CloseColl_AfterSignalBind) {
 
   EXPECT_EQ(plugin_.destroyContext(ginCtx), ncclSuccess);
   EXPECT_EQ(plugin_.closeColl(coll), ncclSuccess);
+  plugin_.finalize(ictx);
+}
+
+// Fabric registration is collective, so when a peer did not opt in
+// (RCCL_GIN_ANVIL_FABRIC_MEM) or is not capable, this rank registers through
+// LSA with it.
+TEST_F(GinAnvilPluginTest, Connect_FabricMemNeedsEveryRank) {
+  GinAnvilPluginStubs::SetUseFabricMem(true);
+  setupFabricComm(2);
+  const int votes[2] = {1, 0};
+  GinAnvilPluginStubs::SetBootstrapIntResult(votes, 2);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, 2);
+
+  // The LSA path is the one that resolves an LSA address, so failing that
+  // resolution proves the fabric path was not taken.
+  GinAnvilPluginStubs::SetLsaAddrFail(true);
+  void* data = reinterpret_cast<void*>(0x80001000ULL);
+  void* mh = nullptr;
+  void* gh = nullptr;
+  EXPECT_EQ(plugin_.regMrSym(coll, data, 4096, 0, 0, &mh, &gh), ncclSystemError);
+  ncclGinAnvilFabricTestState st{};
+  ncclGinAnvilPluginTestFabricState(coll, data, &st);
+  EXPECT_EQ(st.entries, 0u);
+  EXPECT_EQ(GinAnvilPluginStubs::LiveFabricHandlers(), 0);
+
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// Ranks can disagree on capability (cuMem, clique), so the vote cannot depend on
+// it: every connect runs the same collectives whether or not this rank is
+// capable, and a rank that is not capable votes no.
+TEST_F(GinAnvilPluginTest, Connect_FabricMemVoteRunsWhateverTheCapability) {
+  setupFabricComm(2);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  int calls[2] = {};
+  for (int capable = 0; capable < 2; ++capable) {
+    GinAnvilPluginStubs::SetFabricMemCapable(capable != 0);
+    const int before = GinAnvilPluginStubs::GetBootstrapAllGatherCalls();
+    void* coll = nullptr;
+    connectColl(ictx, &coll, 2);
+    calls[capable] = GinAnvilPluginStubs::GetBootstrapAllGatherCalls() - before;
+    EXPECT_EQ(plugin_.closeColl(coll), ncclSuccess);
+  }
+  EXPECT_EQ(calls[1], calls[0]);
+  plugin_.finalize(ictx);
+}
+
+TEST_F(GinAnvilPluginTest, RegMrSym_FabricRefcountAndExchangeFail) {
+  GinAnvilPluginStubs::SetUseFabricMem(true);
+  GinAnvilPluginStubs::SetFabricVmmQueryOk(true);
+  GinAnvilPluginStubs::SetFabricRetainOk(true);
+  // Peer 0 is the VMM base plus the byte offset of `data` inside it. Peer 1
+  // adds the stride, so dropping `+ offset` or ignoring the stride fails.
+  const uintptr_t peerBase = 0x80000000ULL;
+  const size_t peerStride = 0x2000;
+  GinAnvilPluginStubs::SetFabricPeerBase(reinterpret_cast<void*>(peerBase));
+  GinAnvilPluginStubs::SetFabricPeerStride(peerStride);
+  // Fabric registration runs only when the GIN team spans the whole communicator.
+  setupFabricComm(2);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, 2);
+
+  void* data = reinterpret_cast<void*>(0x80001000ULL);
+  const uintptr_t offset = reinterpret_cast<uintptr_t>(data) - peerBase;
+
+  // Expects `entries` published buffers, `refcount` references on `data`, and
+  // `live` stub handlers.
+  auto expectFabric = [&](size_t entries, int refcount, int live) {
+    ncclGinAnvilFabricTestState st{};
+    ncclGinAnvilPluginTestFabricState(coll, data, &st);
+    EXPECT_EQ(st.entries, entries);
+    EXPECT_EQ(st.refcount, refcount);
+    EXPECT_EQ(GinAnvilPluginStubs::LiveFabricHandlers(), live);
+  };
+
+  // A failed exchange publishes nothing, and FabricSetupGuard deletes the
+  // handler it allocated. The rank still joins the publish vote, so the
+  // allgathers are the fabric vote, the setup vote, and that one check.
+  GinAnvilPluginStubs::SetFabricExchangeFail(true);
+  void* mhFail = nullptr;
+  void* ghFail = nullptr;
+  const int gathersBeforeFail = GinAnvilPluginStubs::GetBootstrapAllGatherCalls();
+  EXPECT_NE(plugin_.regMrSym(coll, data, 4096, 0, 0, &mhFail, &ghFail), ncclSuccess);
+  EXPECT_EQ(GinAnvilPluginStubs::GetBootstrapAllGatherCalls() - gathersBeforeFail, 3);
+  EXPECT_EQ(GinAnvilPluginStubs::GetFabricExchangeCalls(), 1);
+  GinAnvilPluginStubs::SetFabricExchangeFail(false);
+  {
+    SCOPED_TRACE("after failed exchange");
+    expectFabric(0, 0, 0);
+  }
+
+  void* mh1 = nullptr;
+  void* gh1 = nullptr;
+  void* mh2 = nullptr;
+  void* gh2 = nullptr;
+  // First registration: the fabric vote, the setup vote and the publish vote.
+  const int gathersBeforeFirst = GinAnvilPluginStubs::GetBootstrapAllGatherCalls();
+  ASSERT_EQ(plugin_.regMrSym(coll, data, 4096, 0, 0, &mh1, &gh1), ncclSuccess);
+  EXPECT_EQ(GinAnvilPluginStubs::GetBootstrapAllGatherCalls() - gathersBeforeFirst, 3);
+  {
+    SCOPED_TRACE("after first registration");
+    expectFabric(1, 1, 1);
+    ncclGinAnvilSdmaMemHandle devMh{};
+    ASSERT_EQ(hipMemcpy(&devMh, gh1, sizeof(devMh), hipMemcpyDeviceToHost), hipSuccess);
+    ASSERT_NE(devMh.remote_vas, nullptr);
+    uintptr_t peers[2] = {};
+    ASSERT_EQ(hipMemcpy(peers, reinterpret_cast<void*>(devMh.remote_vas), sizeof(peers), hipMemcpyDeviceToHost),
+              hipSuccess);
+    EXPECT_EQ(peers[0], peerBase + offset);
+    EXPECT_EQ(peers[0], reinterpret_cast<uintptr_t>(data));
+    EXPECT_EQ(peers[1], peerBase + peerStride + offset);
+  }
+  // The second registration of the same buffer reuses the published handler:
+  // the fabric vote plus the publish vote, and no exchange.
+  const int gathersBeforeSecond = GinAnvilPluginStubs::GetBootstrapAllGatherCalls();
+  const int exchangesBeforeSecond = GinAnvilPluginStubs::GetFabricExchangeCalls();
+  ASSERT_EQ(plugin_.regMrSym(coll, data, 4096, 0, 0, &mh2, &gh2), ncclSuccess);
+  EXPECT_EQ(GinAnvilPluginStubs::GetBootstrapAllGatherCalls() - gathersBeforeSecond, 2);
+  EXPECT_EQ(GinAnvilPluginStubs::GetFabricExchangeCalls(), exchangesBeforeSecond);
+  EXPECT_NE(mh1, mh2);
+  {
+    SCOPED_TRACE("after second registration");
+    expectFabric(1, 2, 1);
+  }
+  EXPECT_EQ(plugin_.deregMrSym(coll, mh1), ncclSuccess);
+  {
+    SCOPED_TRACE("after first deregistration");
+    expectFabric(1, 1, 1);
+  }
+  // Dropping the last reference erases the buffer and deletes the handler.
+  EXPECT_EQ(plugin_.deregMrSym(coll, mh2), ncclSuccess);
+  {
+    SCOPED_TRACE("after last deregistration");
+    expectFabric(0, 0, 0);
+  }
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// A local VMM-query, retain, or addSelf failure is carried into the collective
+// vote. Returning before that vote would leave peers blocked in the allgather.
+TEST_F(GinAnvilPluginTest, RegMrSym_FabricLocalFailureStillVotes) {
+  GinAnvilPluginStubs::SetUseFabricMem(true);
+  mockComm_.comm.nRanks = 1;
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll);
+
+  void* data = reinterpret_cast<void*>(0x80001000ULL);
+  auto expectVoteThenFail = [&](const char* label, int allgathers) {
+    const int before = GinAnvilPluginStubs::GetBootstrapAllGatherCalls();
+    void* mh = nullptr;
+    void* gh = nullptr;
+    EXPECT_NE(plugin_.regMrSym(coll, data, 4096, 0, 0, &mh, &gh), ncclSuccess) << label;
+    EXPECT_EQ(GinAnvilPluginStubs::GetBootstrapAllGatherCalls() - before, allgathers) << label;
+    EXPECT_EQ(GinAnvilPluginStubs::LiveFabricHandlers(), 0) << label;
+  };
+
+  // Query failure is the fabric vote itself: one allgather, then return.
+  GinAnvilPluginStubs::SetFabricVmmQueryOk(false);
+  expectVoteThenFail("vmm query", 1);
+  GinAnvilPluginStubs::SetFabricVmmQueryOk(true);
+
+  // Retain and addSelf fail after that vote, so the setup vote is a second allgather.
+  GinAnvilPluginStubs::SetFabricRetainOk(false);
+  expectVoteThenFail("retain", 2);
+  GinAnvilPluginStubs::SetFabricRetainOk(true);
+
+  GinAnvilPluginStubs::SetFabricAddSelfFail(true);
+  expectVoteThenFail("addSelf", 2);
+
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// A peer that fails setup must keep this rank out of exchangeMemPtrs. The
+// scripted vote is the setup vote; returning before it would desynchronize
+// the collective inside the exchange.
+TEST_F(GinAnvilPluginTest, RegMrSym_FabricPeerSetupFailureSkipsExchange) {
+  GinAnvilPluginStubs::SetUseFabricMem(true);
+  GinAnvilPluginStubs::SetFabricVmmQueryOk(true);
+  GinAnvilPluginStubs::SetFabricRetainOk(true);
+  setupFabricComm(2);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, 2);
+
+  const int setupVote[2] = {1, 0};
+  GinAnvilPluginStubs::SetBootstrapIntResult(setupVote, 2);
+  const int gathersBefore = GinAnvilPluginStubs::GetBootstrapAllGatherCalls();
+  void* data = reinterpret_cast<void*>(0x80001000ULL);
+  void* mh = nullptr;
+  void* gh = nullptr;
+  EXPECT_NE(plugin_.regMrSym(coll, data, 4096, 0, 0, &mh, &gh), ncclSuccess);
+  EXPECT_EQ(GinAnvilPluginStubs::GetBootstrapAllGatherCalls() - gathersBefore, 2);
+  EXPECT_EQ(GinAnvilPluginStubs::GetFabricExchangeCalls(), 0);
+  EXPECT_EQ(GinAnvilPluginStubs::LiveFabricHandlers(), 0);
+
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// This rank publishes, then the publish vote reports a peer failure. The
+// buffer and the device allocations from the partial publish are dropped here;
+// the peer is responsible for its own rollback.
+TEST_F(GinAnvilPluginTest, RegMrSym_FabricPeerRejectsAfterPublish_RollsBack) {
+  GinAnvilPluginStubs::SetUseFabricMem(true);
+  GinAnvilPluginStubs::SetFabricVmmQueryOk(true);
+  GinAnvilPluginStubs::SetFabricRetainOk(true);
+  GinAnvilPluginStubs::SetFabricPeerBase(reinterpret_cast<void*>(0x80000000ULL));
+  setupFabricComm(2);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, 2);
+
+  const int setupYes[2] = {1, 1};
+  const int peerNo[2] = {1, 0};
+  GinAnvilPluginStubs::SetBootstrapIntResult(setupYes, 2);
+  GinAnvilPluginStubs::SetBootstrapIntResult(peerNo, 2);
+
+  void* data = reinterpret_cast<void*>(0x80001000ULL);
+  const int hipBefore = GinAnvilPluginStubs::GetLiveHipAllocationCount();
+  const int hipAllocsBefore = GinAnvilPluginStubs::GetHipAllocationCalls();
+  const int gathersBefore = GinAnvilPluginStubs::GetBootstrapAllGatherCalls();
+  void* mh = nullptr;
+  void* gh = nullptr;
+  EXPECT_NE(plugin_.regMrSym(coll, data, 4096, 0, 0, &mh, &gh), ncclSuccess);
+  EXPECT_EQ(GinAnvilPluginStubs::GetBootstrapAllGatherCalls() - gathersBefore, 3);
+  EXPECT_EQ(GinAnvilPluginStubs::GetFabricExchangeCalls(), 1);
+  // devHandle and remote_vas_dev: the rank published before the vote failed.
+  EXPECT_EQ(GinAnvilPluginStubs::GetHipAllocationCalls() - hipAllocsBefore, 2);
+  EXPECT_EQ(GinAnvilPluginStubs::GetLiveHipAllocationCount(), hipBefore);
+  {
+    ncclGinAnvilFabricTestState st{};
+    ncclGinAnvilPluginTestFabricState(coll, data, &st);
+    EXPECT_EQ(st.entries, 0u);
+    EXPECT_EQ(st.refcount, 0);
+  }
+  EXPECT_EQ(GinAnvilPluginStubs::LiveFabricHandlers(), 0);
+
+  // The rollback left the rank able to register the same buffer.
+  void* mhOk = nullptr;
+  void* ghOk = nullptr;
+  ASSERT_EQ(plugin_.regMrSym(coll, data, 4096, 0, 0, &mhOk, &ghOk), ncclSuccess);
+  {
+    ncclGinAnvilFabricTestState st{};
+    ncclGinAnvilPluginTestFabricState(coll, data, &st);
+    EXPECT_EQ(st.entries, 1u);
+    EXPECT_EQ(st.refcount, 1);
+  }
+  EXPECT_EQ(plugin_.deregMrSym(coll, mhOk), ncclSuccess);
+  EXPECT_EQ(GinAnvilPluginStubs::LiveFabricHandlers(), 0);
+
+  plugin_.closeColl(coll);
   plugin_.finalize(ictx);
 }
 
@@ -1477,8 +1890,8 @@ static void setLsaTeamNarrowerThanDomain(GinAnvilMockComm& mock, int* teamRanks)
   comm->devrState.lsaTeamRankList = teamRanks;
 }
 
-// Peer VAs are slots in the LSA domain's flat VA, so both the IPC table entry and
-// the per-handle remote_vas are offset from lsaDomainSelf, not lsaTeamSelf.
+// Peer VAs are slots in the LSA domain's flat VA, so the per-handle remote_vas
+// is offset from lsaDomainSelf, not lsaTeamSelf.
 TEST_F(GinAnvilPluginTest, RegMrSym_LsaTeamNarrowerThanDomain_PeerVasUseDomainSlots) {
   int teamRanks[2];
   setLsaTeamNarrowerThanDomain(mockComm_, teamRanks);
@@ -1501,18 +1914,174 @@ TEST_F(GinAnvilPluginTest, RegMrSym_LsaTeamNarrowerThanDomain_PeerVasUseDomainSl
   ASSERT_EQ(hipMemcpy(remoteVas, devMh.remote_vas, sizeof(remoteVas), hipMemcpyDeviceToHost), hipSuccess);
   for (int pe = 0; pe < 4; pe++) EXPECT_EQ(remoteVas[pe], lsaSelf + (pe - 2) * stride) << "peer " << pe;
 
-  const ncclGinAnvilIpcBufEntry* table = nullptr;
-  int ipcCount = 0;
-  ncclGinAnvilIpcTableGetDevice(&table, &ipcCount);
-  ASSERT_EQ(ipcCount, 1);
-  ncclGinAnvilIpcBufEntry entry{};
-  ASSERT_EQ(hipMemcpy(&entry, table, sizeof(entry), hipMemcpyDeviceToHost), hipSuccess);
-  EXPECT_EQ(entry.local_base, lsaSelf);
-  for (int pe = 0; pe < 4; pe++) EXPECT_EQ(entry.remote_bases[pe], lsaSelf + (pe - 2) * stride) << "peer " << pe;
+  EXPECT_EQ(devMh.baseAddr, lsaSelf);
+  EXPECT_EQ(devMh.vmmStride, stride);
 
   EXPECT_EQ(plugin_.deregMrSym(coll, mhandle), ncclSuccess);
   plugin_.closeColl(coll);
   plugin_.finalize(ictx);
+}
+
+TEST_F(GinAnvilPluginTest, RegMrSym_LsaZeroSizeFails) {
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll);
+
+  void* mhandle = nullptr;
+  void* ginHandle = nullptr;
+  const int hipAllocsBefore = GinAnvilPluginStubs::GetLiveHipAllocationCount();
+  EXPECT_EQ(plugin_.regMrSym(coll, reinterpret_cast<void*>(0x5000), 0, 0, 0, &mhandle, &ginHandle), ncclSystemError);
+  EXPECT_EQ(GinAnvilPluginStubs::GetLiveHipAllocationCount(), hipAllocsBefore);
+
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// An LSA domain of exactly kGinAnvilSingleHostMaxRanks ranks still registers windows.
+TEST_F(GinAnvilPluginTest, RegMrSym_LsaAtSingleHostCapRegisters) {
+  constexpr int kRanks = kGinAnvilSingleHostMaxRanks;
+  mockComm_.comm.nRanks = kRanks;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = kRanks;
+  GinAnvilPluginStubs::SetLsaSelfAddr(reinterpret_cast<void*>(0x40000000));
+  GinAnvilPluginStubs::SetBootstrapNranks(kRanks);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, kRanks);
+
+  void* mhandle = nullptr;
+  void* ginHandle = nullptr;
+  const int hipAllocsBefore = GinAnvilPluginStubs::GetLiveHipAllocationCount();
+  ASSERT_EQ(plugin_.regMrSym(coll, reinterpret_cast<void*>(0x5000), 4096, 0, 0, &mhandle, &ginHandle), ncclSuccess);
+  EXPECT_EQ(plugin_.deregMrSym(coll, mhandle), ncclSuccess);
+  EXPECT_EQ(GinAnvilPluginStubs::GetLiveHipAllocationCount(), hipAllocsBefore);
+
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// A single-host communicator of exactly kGinAnvilSingleHostMaxRanks ranks binds its signals.
+TEST_F(GinAnvilPluginTest, BindSignals_SingleHostAtCapBinds) {
+  constexpr int kRanks = kGinAnvilSingleHostMaxRanks;
+  void* rawDevLsa = nullptr;
+  ASSERT_EQ(hipMalloc(&rawDevLsa, sizeof(uint64_t) * kRanks), hipSuccess);
+  HipAllocation devLsa(rawDevLsa);
+  GinAnvilPluginStubs::SetLsaSelfAddr(devLsa.get());
+  mockComm_.comm.nRanks = kRanks;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = kRanks;
+  GinAnvilPluginStubs::SetBootstrapNranks(kRanks);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, kRanks);
+  ncclGinConfig_t cfg{};
+  cfg.nSignals = kRanks;
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+
+  char arena[4096] = {};
+  ASSERT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 1, kRanks), ncclSuccess);
+  ncclGinAnvilSdmaGPUContext hostCtx{};
+  ASSERT_EQ(hipMemcpy(&hostCtx, devHandle->handle, sizeof(hostCtx), hipMemcpyDeviceToHost), hipSuccess);
+  EXPECT_NE(hostCtx.signal_remote_addrs, nullptr);
+
+  stopGin(ictx, coll, ginCtx);
+}
+
+// Anvil SDMA has not run past kGinAnvilSingleHostMaxRanks ranks on one host, so a
+// wider LSA domain fails window registration.
+TEST_F(GinAnvilPluginTest, RegMrSym_LsaWiderThanSingleHostCapFails) {
+  constexpr int kRanks = kGinAnvilSingleHostMaxRanks + 1;
+  mockComm_.comm.nRanks = kRanks;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = kRanks;
+  GinAnvilPluginStubs::SetLsaSelfAddr(reinterpret_cast<void*>(0x40000000));
+  GinAnvilPluginStubs::SetBootstrapNranks(kRanks);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, kRanks);
+
+  void* mhandle = nullptr;
+  void* ginHandle = nullptr;
+  const int hipAllocsBefore = GinAnvilPluginStubs::GetLiveHipAllocationCount();
+  EXPECT_EQ(plugin_.regMrSym(coll, reinterpret_cast<void*>(0x5000), 4096, 0, 0, &mhandle, &ginHandle),
+            ncclSystemError);
+  EXPECT_EQ(GinAnvilPluginStubs::GetLiveHipAllocationCount(), hipAllocsBefore);
+
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// A single-host communicator wider than kGinAnvilSingleHostMaxRanks fails the signal bind too.
+TEST_F(GinAnvilPluginTest, BindSignals_SingleHostWiderThanCapFails) {
+  constexpr int kRanks = kGinAnvilSingleHostMaxRanks + 1;
+  void* rawDevLsa = nullptr;
+  ASSERT_EQ(hipMalloc(&rawDevLsa, sizeof(uint64_t) * kRanks), hipSuccess);
+  HipAllocation devLsa(rawDevLsa);
+  GinAnvilPluginStubs::SetLsaSelfAddr(devLsa.get());
+  mockComm_.comm.nRanks = kRanks;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = kRanks;
+  GinAnvilPluginStubs::SetBootstrapNranks(kRanks);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, kRanks);
+  ncclGinConfig_t cfg{};
+  cfg.nSignals = kRanks;
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+
+  char arena[4096] = {};
+  EXPECT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 1, kRanks), ncclSystemError);
+  expectSignalsUnbound(devHandle);
+
+  plugin_.destroyContext(ginCtx);
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// The single-host cap does not apply to a fabric pod: its signals bind past it,
+// signal_remote_addrs covers every peer, and the conn-check runs over all of them.
+TEST_F(GinAnvilPluginTest, BindSignals_PodWiderThanSingleHostCapBinds) {
+  constexpr int kRanks = kGinAnvilSingleHostMaxRanks * 2;
+  GinAnvilPluginStubs::SetAnvilReach(static_cast<int>(GinAnvilSdmaReach::FabricPod));
+  void* rawDevLsa = nullptr;
+  ASSERT_EQ(hipMalloc(&rawDevLsa, sizeof(uint64_t) * kRanks), hipSuccess);
+  HipAllocation devLsa(rawDevLsa);
+  GinAnvilPluginStubs::SetLsaSelfAddr(devLsa.get());
+  mockComm_.comm.nRanks = kRanks;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = kRanks;
+  const ptrdiff_t stride = (ptrdiff_t)mockComm_.get()->devrState.bigSize;
+  GinAnvilPluginStubs::SetBootstrapNranks(kRanks);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, kRanks);
+  ncclGinConfig_t cfg{};
+  cfg.nSignals = kRanks;
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+
+  char arena[4096] = {};
+  ASSERT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 1, kRanks), ncclSuccess);
+  EXPECT_EQ(GinAnvilPluginStubs::GetConnCheckWriteCalls(), 1);
+  EXPECT_EQ(GinAnvilPluginStubs::GetConnCheckVerifyCalls(), 1);
+
+  ncclGinAnvilSdmaGPUContext hostCtx{};
+  ASSERT_EQ(hipMemcpy(&hostCtx, devHandle->handle, sizeof(hostCtx), hipMemcpyDeviceToHost), hipSuccess);
+  ASSERT_NE(hostCtx.signal_remote_addrs, nullptr);
+  std::vector<uintptr_t> peerSignals(kRanks);
+  ASSERT_EQ(hipMemcpy(peerSignals.data(), hostCtx.signal_remote_addrs, kRanks * sizeof(uintptr_t),
+                      hipMemcpyDeviceToHost),
+            hipSuccess);
+  const uintptr_t self = reinterpret_cast<uintptr_t>(hostCtx.signals);
+  for (int pe = 0; pe < kRanks; pe++) EXPECT_EQ(peerSignals[pe], self + pe * stride) << "peer " << pe;
+
+  stopGin(ictx, coll, ginCtx);
 }
 
 // A GIN team covering the node fits the LSA domain, so the signal bind is accepted

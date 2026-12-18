@@ -25,6 +25,8 @@
 #include <fcntl.h>
 #include "cpuset.h"
 #include "bootstrap.h"
+#include <algorithm>
+#include <cmath>
 #include <mutex>
 #include <float.h>
 
@@ -538,7 +540,8 @@ static ncclResult_t ncclTopoAddNet(struct ncclXmlNode* xmlNet, struct ncclXmlNod
 // system->nodes[NET]) and are looked up by ncclTopoGetLocalGinDev for
 // device-API kernels (-D 3 / -D 4 in rccl-tests).
 static ncclResult_t ncclTopoAddGin(struct ncclXmlNode* xmlNet, struct ncclXmlNode* parent,
-                                   struct ncclTopoSystem* system, struct ncclTopoNode* nic, int systemId) {
+                                   struct ncclTopoSystem* system, struct ncclTopoNode* nic, int systemId,
+                                   int64_t busId) {
   int dev;
   NCCLCHECK(xmlGetAttrInt(xmlNet, "dev", &dev));
 
@@ -557,6 +560,9 @@ static ncclResult_t ncclTopoAddGin(struct ncclXmlNode* xmlNet, struct ncclXmlNod
     NCCLCHECK(xmlGetAttrUint64Default(parent, "device", &net->net.device, UINT64_MAX));
   }
 
+  // RCCL: keep the NIC PCI busId so the gfx1250 same-domain checks see GIN/RMA devices too.
+  net->net.busId = busId;
+
   NCCLCHECK(ncclTopoAddNetAsic(xmlNet, netId, net));
   NCCLCHECK(xmlGetAttrInt(xmlNet, "rail", &net->net.railId));
   NCCLCHECK(xmlGetAttrInt(xmlNet, "plane", &net->net.planeId));
@@ -567,7 +573,8 @@ static ncclResult_t ncclTopoAddGin(struct ncclXmlNode* xmlNet, struct ncclXmlNod
 }
 
 static ncclResult_t ncclTopoAddRma(struct ncclXmlNode* xmlNet, struct ncclXmlNode* parent,
-                                   struct ncclTopoSystem* system, struct ncclTopoNode* nic, int systemId) {
+                                   struct ncclTopoSystem* system, struct ncclTopoNode* nic, int systemId,
+                                   int64_t busId) {
   int dev;
   NCCLCHECK(xmlGetAttrInt(xmlNet, "dev", &dev));
 
@@ -585,6 +592,9 @@ static ncclResult_t ncclTopoAddRma(struct ncclXmlNode* xmlNet, struct ncclXmlNod
     NCCLCHECK(xmlGetAttrUint64Default(parent, "vendor", &net->net.vendor, UINT64_MAX));
     NCCLCHECK(xmlGetAttrUint64Default(parent, "device", &net->net.device, UINT64_MAX));
   }
+
+  // RCCL: keep the NIC PCI busId so the gfx1250 same-domain checks see GIN/RMA devices too.
+  net->net.busId = busId;
 
   NCCLCHECK(ncclTopoAddNetAsic(xmlNet, netId, net));
   NCCLCHECK(xmlGetAttrInt(xmlNet, "rail", &net->net.railId));
@@ -616,8 +626,8 @@ ncclResult_t ncclTopoAddNic(struct ncclXmlNode* xmlNic, struct ncclTopoSystem* s
     // XML net nodes without "dev" attribute will be ignore
     if (index == -1) continue;
     if (net) NCCLCHECK(ncclTopoAddNet(xmlNet, parent, system, nic, systemId, busId));
-    if (gin) NCCLCHECK(ncclTopoAddGin(xmlNet, parent, system, nic, systemId));
-    if (rma) NCCLCHECK(ncclTopoAddRma(xmlNet, parent, system, nic, systemId));
+    if (gin) NCCLCHECK(ncclTopoAddGin(xmlNet, parent, system, nic, systemId, busId));
+    if (rma) NCCLCHECK(ncclTopoAddRma(xmlNet, parent, system, nic, systemId, busId));
   }
   return ncclSuccess;
 }
@@ -633,7 +643,7 @@ ncclResult_t ncclTopoAddGpu(struct ncclXmlNode* xmlGpu, struct ncclTopoSystem* s
 #endif
   const char* gcnArch;
   const char* gcnArchName;
-  NCCLCHECK(xmlGetAttr(xmlGpu, "gcn", &gcnArch));
+  NCCLCHECK(xmlGetAttrStr(xmlGpu, "gcn", &gcnArch));
   convertGcnArchToGcnArchName(gcnArch, &gcnArchName);
   strncpy(gpu->gpu.gcn, gcnArchName, GCN_ARCH_NAME_LEN - 1);
   gpu->gpu.gcn[GCN_ARCH_NAME_LEN - 1] = '\0';
@@ -644,6 +654,7 @@ ncclResult_t ncclTopoAddGpu(struct ncclXmlNode* xmlGpu, struct ncclTopoSystem* s
   NCCLCHECK(xmlGetAttrInt(xmlGpu, "dev", &gpu->gpu.dev));
   NCCLCHECK(xmlGetAttrInt(xmlGpu, "gdr", &gpu->gpu.gdrSupport));
   NCCLCHECK(xmlGetAttrIntDefault(xmlGpu, "mlopart", &gpu->gpu.mloPart, NCCL_TOPO_UNDEF));
+  NCCLCHECK(xmlGetAttrIntDefault(xmlGpu, "integrated", &gpu->gpu.integrated, 0));
   // Do not go any further, nvlinks will be added in a second pass
   return ncclSuccess;
 }
@@ -1014,6 +1025,55 @@ static ncclResult_t rcclTopoXmlIsCrossClique(struct ncclXmlNode* node, bool* cro
   return ncclSuccess;
 }
 
+// RCCL: sum of the link counts of the fabric peer entries of the GPU that owns an xgmi node, which is what the
+// default (count * XGMI speed) DEV<->NVS bandwidth adds up to.
+static int rcclTopoXmlFabricPeerCount(struct ncclXmlNode* xgmi) {
+  struct ncclXmlNode* gpu = xgmi->parent;
+  if (gpu == NULL || strcmp(gpu->name, "gpu") != 0) return 0;
+  int total = 0;
+  for (int s = 0; s < gpu->nSubs; s++) {
+    struct ncclXmlNode* sub = gpu->subs[s];
+    int fabricSupported = 0, count = 0;
+    if (strcmp(sub->name, "xgmi") != 0) continue;
+    if (xmlGetAttrIntDefault(sub, "fabric_supported", &fabricSupported, 0) != ncclSuccess || fabricSupported != 1) {
+      continue;
+    }
+    if (xmlGetAttrIntDefault(sub, "count", &count, 0) == ncclSuccess) total += count;
+  }
+  return total;
+}
+
+// RCCL: DEV<->NVS link at fabric_bw_gbps once per DEV, else count * XGMI speed per fabric entry.
+static ncclResult_t rcclTopoConnectFabricSwitch(struct ncclXmlNode* xgmi, struct ncclTopoNode* devNode,
+                                                struct ncclTopoNode* nvs, int count) {
+  float platformBw = 0;
+  NCCLCHECK(xmlGetAttrFloatDefault(xgmi, "fabric_bw_gbps", &platformBw, 0.0f));
+  bool linked = false;
+  for (int l = 0; l < devNode->nlinks; l++) {
+    if (devNode->links[l].remNode == nvs && devNode->links[l].type == LINK_NVL) linked = true;
+  }
+  const bool fromPlatform = std::isfinite(platformBw) && platformBw > 0;
+  if (fromPlatform && linked) return ncclSuccess;
+
+  float bw = platformBw;
+  if (!fromPlatform) {
+    const float nvlSpeed = ncclTopoXGMISpeed(devNode->dev.gcn);
+    bw = count * nvlSpeed;
+    if (!linked) {
+      // The first entry also logs what the whole DEV will get.
+      INFO(NCCL_GRAPH, "UALoE switch: DEV %lx-%lx <-> NVS %.1f GB/s per direction (default)",
+           NCCL_TOPO_ID_SYSTEM_ID(devNode->id), NCCL_TOPO_ID_LOCAL_ID(devNode->id),
+           std::max(rcclTopoXmlFabricPeerCount(xgmi), count) * nvlSpeed);
+    }
+  } else {
+    INFO(NCCL_GRAPH, "UALoE switch: DEV %lx-%lx <-> NVS %.1f GB/s per direction (platform)",
+         NCCL_TOPO_ID_SYSTEM_ID(devNode->id), NCCL_TOPO_ID_LOCAL_ID(devNode->id), bw);
+  }
+  NCCLCHECK(ncclTopoConnectNodes(devNode, nvs, LINK_NVL, bw));
+  NCCLCHECK(ncclTopoConnectNodes(nvs, devNode, LINK_NVL, bw));
+  return ncclSuccess;
+}
+
 // RCCL: XGMI is the AMD analogue of NVLink. Upstream v2.30 introduced the generic DEV
 // (physical device) topology node, with GPU (rank) nodes hanging off their parent DEV node
 // via LINK_LOC. ncclTopoComputePaths()/search now assemble inter-GPU links as DEV->DEV hops
@@ -1048,7 +1108,7 @@ ncclResult_t ncclTopoAddXGMI(struct ncclXmlNode* node, struct ncclTopoSystem* sy
     NCCLCHECK(kvConvertToInt(targetClass, &targetType, kvDictPciClass));
     struct ncclTopoNode* remote = NULL;
     // RCCL: amd-smi lists only local fabric peers, so with several MNNVL hosts link every GPU's fabric
-    // entries to one shared NVS (each adds one link width); a single host keeps direct links.
+    // entries to one shared NVS; a single host keeps direct links.
     int fabricSupported = 0;
     NCCLCHECK(xmlGetAttrIntDefault(node, "fabric_supported", &fabricSupported, 0));
     bool viaFabricSwitch = false;
@@ -1072,10 +1132,12 @@ ncclResult_t ncclTopoAddXGMI(struct ncclXmlNode* node, struct ncclTopoSystem* sy
         remote = system->nodes[NVS].nodes;
       }
     }
-    if (remote) {
+    if (remote && viaFabricSwitch) {
+      NCCLCHECK(rcclTopoConnectFabricSwitch(node, devNode, remote, count));
+    } else if (remote) {
       float nvlSpeed = ncclTopoXGMISpeed(devNode->dev.gcn);
       NCCLCHECK(ncclTopoConnectNodes(devNode, remote, LINK_NVL, count * nvlSpeed));
-      if (targetType != GPU || viaFabricSwitch) {
+      if (targetType != GPU) {
         NCCLCHECK(ncclTopoConnectNodes(remote, devNode, LINK_NVL, count * nvlSpeed));
       }
     }
@@ -2168,8 +2230,16 @@ ncclResult_t ncclTopoGetXmlCpuArch(ncclXml* xml, int* cpuArch) {
   return ncclSuccess;
 }
 
+// [RCCL] RUBIN_AND_LATER() also matches AMD compCaps (e.g. gfx1250 -> 125); the Vera Rubin NIC fusion
+// defaults (PHB merge level, RAIL policy) never apply on AMD. Same rule as ncclTuningIsRubinPlatform().
 static bool ncclTopoIsVeraRubin(int cudaCompCap, int cpuArch) {
+#if defined(__HIP_PLATFORM_AMD__)
+  (void)cudaCompCap;
+  (void)cpuArch;
+  return false;
+#else
   return cpuArch == NCCL_TOPO_CPU_ARCH_ARM && RUBIN_AND_LATER(cudaCompCap);
+#endif
 }
 
 ncclResult_t ncclTopoGetFusionEnv(int* mergeLevel, const char** forceMerge, int cudaCompCap, int cpuArch) {
@@ -2466,6 +2536,23 @@ fail:
   goto exit;
 }
 
+// [RCCL] On gfx1250 (MI45x) a NIC can only DMA the memory of the GPU in its own PCI domain. A NIC
+// in another domain does not fail cleanly: the transfer stalls the root complex and hard-hangs the
+// host (ROCM-34699, PLAT-219049).
+RCCL_PARAM(AllowCrossDomainNic, "ALLOW_CROSS_DOMAIN_NIC", 0);
+
+// Partitions overlay their index on the id; the PCI function is the physical device.
+static int64_t rcclTopoGpuBusId(const struct ncclTopoNode* gpu) {
+  const struct ncclTopoNode* phys = gpu->gpu.parent ? gpu->gpu.parent : gpu;
+  return NCCL_TOPO_ID_LOCAL_ID(phys->id) & ~NCCL_TOPO_MLOPART_MASK;
+}
+
+static bool rcclTopoSameDomainOrUnknown(const struct ncclTopoNode* gpu, const struct ncclTopoNode* net) {
+  int64_t gpuBusId = rcclTopoGpuBusId(gpu);
+  return gpuBusId == 0 || net->net.busId == 0 ||
+         NCCL_BUSID_DOMAIN(gpuBusId) == NCCL_BUSID_DOMAIN(net->net.busId);
+}
+
 ncclResult_t ncclTopoGetLocal(struct ncclTopoSystem* system, int type, int index, int resultType,
                               int locals[NCCL_TOPO_MAX_NODES], int* localCount, int* pathType) {
   int minType = PATH_DIS;
@@ -2476,7 +2563,42 @@ ncclResult_t ncclTopoGetLocal(struct ncclTopoSystem* system, int type, int index
     *localCount = 0;
     return ncclSuccess;
   }
+  // [RCCL] On gfx1250, ncclTopoGetLocal ranks by bandwidth before path type, so a faster
+  // cross-domain GIN/RMA NIC would outrank a same-domain NIC and then be refused. Filter by PCI
+  // domain before ranking when at least one same-domain (or unknown-busId) candidate exists; if
+  // none exists, fall through so rcclTopoCheckNicDomain logs the mismatch and zeroes the count.
+  bool filterDomain = false;
+  if (!rcclParamAllowCrossDomainNic()) {
+    if (type == GPU && (resultType == GIN || resultType == RMA)) {
+      const struct ncclTopoNode* gpu = system->nodes[GPU].nodes + index;
+      if (IsArchMatch(gpu->gpu.gcn, "gfx1250")) {
+        for (int i = 0; i < system->nodes[resultType].count; i++) {
+          if (paths[i].bw > 0 && rcclTopoSameDomainOrUnknown(gpu, system->nodes[resultType].nodes + i)) {
+            filterDomain = true;
+            break;
+          }
+        }
+      }
+    } else if ((type == GIN || type == RMA) && resultType == GPU) {
+      const struct ncclTopoNode* net = system->nodes[type].nodes + index;
+      if (system->nodes[GPU].count > 0 && IsArchMatch(system->nodes[GPU].nodes[0].gpu.gcn, "gfx1250")) {
+        for (int i = 0; i < system->nodes[GPU].count; i++) {
+          if (paths[i].bw > 0 && rcclTopoSameDomainOrUnknown(system->nodes[GPU].nodes + i, net)) {
+            filterDomain = true;
+            break;
+          }
+        }
+      }
+    }
+  }
   for (int i = 0; i < system->nodes[resultType].count; i++) {
+    if (filterDomain) {
+      const struct ncclTopoNode* gpu = (type == GPU) ? (system->nodes[GPU].nodes + index)
+                                                     : (system->nodes[GPU].nodes + i);
+      const struct ncclTopoNode* net = (type == GPU) ? (system->nodes[resultType].nodes + i)
+                                                     : (system->nodes[type].nodes + index);
+      if (!rcclTopoSameDomainOrUnknown(gpu, net)) continue;
+    }
     if (paths[i].bw > maxBw || (paths[i].bw == maxBw && paths[i].type < minType)) {
       maxBw = paths[i].bw;
       minType = paths[i].type;
@@ -2684,15 +2806,50 @@ ncclResult_t ncclTopoGetLocalGinDev(struct ncclTopoSystem* system, int rank, int
   return ncclTopoGetLocalNetType(system, GIN, rank, channelId, id, dev);
 }
 
-ncclResult_t ncclTopoGetLocalGinDevs(struct ncclComm* comm, int* localGinDevs, int* localGinCount) {
+static ncclResult_t rcclTopoCheckNicDomain(struct ncclTopoSystem* system, int type, int rank, int dev) {
+  if (rcclParamAllowCrossDomainNic()) return ncclSuccess;
+  int g;
+  NCCLCHECK(ncclTopoRankToIndex(system, rank, &g, /*showWarn=*/true));
+  struct ncclTopoNode* gpu = system->nodes[GPU].nodes + g;
+  if (!IsArchMatch(gpu->gpu.gcn, "gfx1250")) return ncclSuccess;
+  int netIdx;
+  if (ncclTopoIdToIndex(system, type, NCCL_TOPO_ID(NCCL_TOPO_ID_SYSTEM_ID(gpu->id), dev), &netIdx) != ncclSuccess) {
+    return ncclSuccess;
+  }
+  struct ncclTopoNode* net = system->nodes[type].nodes + netIdx;
+  if (rcclTopoSameDomainOrUnknown(gpu, net)) return ncclSuccess;
+  int64_t gpuBusId = rcclTopoGpuBusId(gpu);
+  char gpuBus[NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE], nicBus[NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE];
+  NCCLCHECK(int64ToBusId(gpuBusId, gpuBus));
+  NCCLCHECK(int64ToBusId(net->net.busId, nicBus));
+  WARN("%s device %d (NIC %s) is not attached to GPU %s (rank %d). On gfx1250 a NIC can only access the "
+       "memory of the GPU in its own PCI domain, and using it can hang the host. Select a NIC in PCI domain "
+       "%04lx (check NCCL_IB_HCA), or set RCCL_ALLOW_CROSS_DOMAIN_NIC=1 to override.",
+       topoNodeTypeStr[type], dev, nicBus, gpuBus, rank, (unsigned long)NCCL_BUSID_DOMAIN(gpuBusId));
+  return ncclInvalidUsage;
+}
+
+static ncclResult_t rcclTopoGetLocalNetTypeDevs(struct ncclComm* comm, int type, int* localDevs, int* localCount) {
   for (int c = 0; c < NCCL_TOPO_MAX_NODES; c++) {
-    NCCLCHECK(ncclTopoGetLocalGinDev(comm->topo, comm->rank, c, NULL, localGinDevs + c));
-    if (c > 0 && localGinDevs[c] == localGinDevs[0]) {
-      *localGinCount = c;
+    NCCLCHECK(ncclTopoGetLocalNetType(comm->topo, type, comm->rank, c, NULL, localDevs + c));
+    if (c > 0 && localDevs[c] == localDevs[0]) {
+      *localCount = c;
       break;
     }
   }
+  for (int c = 0; c < *localCount; c++) {
+    ncclResult_t result = rcclTopoCheckNicDomain(comm->topo, type, comm->rank, localDevs[c]);
+    if (result == ncclInvalidUsage) {
+      *localCount = 0; // Let every rank reject the domain mismatch after the count allgather.
+      break;
+    }
+    NCCLCHECK(result);
+  }
   return ncclSuccess;
+}
+
+ncclResult_t ncclTopoGetLocalGinDevs(struct ncclComm* comm, int* localGinDevs, int* localGinCount) {
+  return rcclTopoGetLocalNetTypeDevs(comm, GIN, localGinDevs, localGinCount);
 }
 
 ncclResult_t ncclTopoGetLocalRmaDev(struct ncclTopoSystem* system, int rank, int channelId, int64_t* id, int* dev) {
@@ -2700,14 +2857,7 @@ ncclResult_t ncclTopoGetLocalRmaDev(struct ncclTopoSystem* system, int rank, int
 }
 
 ncclResult_t ncclTopoGetLocalRmaDevs(struct ncclComm* comm, int* localRmaDevs, int* localRmaCount) {
-  for (int c = 0; c < NCCL_TOPO_MAX_NODES; c++) {
-    NCCLCHECK(ncclTopoGetLocalRmaDev(comm->topo, comm->rank, c, NULL, localRmaDevs + c));
-    if (c > 0 && localRmaDevs[c] == localRmaDevs[0]) {
-      *localRmaCount = c;
-      break;
-    }
-  }
-  return ncclSuccess;
+  return rcclTopoGetLocalNetTypeDevs(comm, RMA, localRmaDevs, localRmaCount);
 }
 
 ncclResult_t ncclTopoGetLocalGpu(struct ncclTopoSystem* system, int64_t netId, int* gpuIndex) {

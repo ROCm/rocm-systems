@@ -4,6 +4,7 @@
 
 import logging
 import os
+import sys
 
 from _version import __version__
 from amdsmi_cli_exceptions import AmdSmiDriverNotLoadedException
@@ -40,9 +41,7 @@ class DefaultCommands:
 
         processors = amdsmi_interface.amdsmi_get_processor_handles()
         try:
-            version_info["amdgpu version"] = amdsmi_interface.amdsmi_get_gpu_driver_info(
-                processors[0]
-            )
+            version_info["amdgpu version"] = self.helpers.get_gpu_driver_info(processors[0])
         except amdsmi_exception.AmdSmiLibraryException as e:
             version_info["amdgpu version"] = "N/A"
             logging.debug("Failed to get driver info for gpu: %s", e.get_error_info())
@@ -73,6 +72,8 @@ class DefaultCommands:
 
         gpu_info_list = []
         all_process_list = []
+        # (GPU index, message) for each GPU whose process list cannot be read.
+        process_list_errors = []
 
         # get info for each processor to display in default output
         for processor in processors:
@@ -288,6 +289,19 @@ class DefaultCommands:
                 logging.debug(
                     "Failed to get process list for gpu %s | %s", gpu_id, e.get_error_info()
                 )
+                # A row in the process table shows the status, so this GPU does not
+                # read as one without processes. Standard error and the exit code get
+                # every status but AMDSMI_STATUS_NOT_SUPPORTED (as under WSL). Not
+                # record_or_raise(): it raises PermissionError on AMDSMI_STATUS_NO_PERM,
+                # which would lose the GPU table.
+                list_error = f"[{e.get_error_info(detailed=False)}] Unable to get the process list"
+                process_list_errors.append((gpu_id, list_error))
+                if (
+                    e.get_error_code()
+                    != amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED
+                ):
+                    print(f"{list_error} for GPU {gpu_id}", file=sys.stderr)
+                    self.helpers.error_collector.record_library_error(e.get_error_code())
 
         default_table_info_dict.update({"gpu_info_list": gpu_info_list})
         default_table_info_dict.update({"processes": all_process_list})
@@ -299,4 +313,4 @@ class DefaultCommands:
             self.logger.multiple_device_output = default_table_info_dict
             self.logger.print_output(multiple_device_enabled=True, tabular=True, dynamic=True)
         else:
-            self.logger.print_default_output(default_table_info_dict)
+            self.logger.print_default_output(default_table_info_dict, process_list_errors)

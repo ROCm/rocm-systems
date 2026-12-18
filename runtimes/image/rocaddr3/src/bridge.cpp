@@ -3,6 +3,7 @@
 
 // Keep the large AddrLib3 ABI behind one fixed-size surface-layout operation.
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdlib>
@@ -91,8 +92,19 @@ bool Create(const RocAddr3Input& request, AddrOwner& owner) {
 }
 
 bool ValidInput(const RocAddr3Input* request) {
-  return request != nullptr && request->mip_levels != 0 &&
-         request->mip_levels <= (request->family == 0x98 ? 32u : 16u) && request->width != 0 &&
+  // Bound the native scratch arrays (AddrLib3 has 17 levels, AddrLib2
+  // has 16) before computing the minimum extent of the last mip.
+  if (request == nullptr || request->mip_levels == 0 ||
+      request->mip_levels > (request->family == 0x98 ? 17u : 16u)) {
+    return false;
+  }
+  uint32_t longest = std::max(request->width, request->height);
+  if (request->resource_type == ADDR_RSRC_TEX_3D) {
+    longest = std::max(longest, request->slices);
+  }
+  return longest >= (1u << (request->mip_levels - 1)) &&
+         (request->resource_type != ADDR_RSRC_TEX_1D || request->height == 1) &&
+         request->width != 0 &&
          request->height != 0 && request->slices != 0 &&
          request->bits_per_pixel >= 8 && request->bits_per_pixel <= 128 &&
          (request->bits_per_pixel & (request->bits_per_pixel - 1)) == 0 &&
@@ -108,17 +120,12 @@ bool ValidLinearPitch(const RocAddr3Input& request) {
   // checks. Validate its row minimum and alignment before entering native code.
   const uint64_t element_bytes = request.bits_per_pixel / 8;
   const uint64_t row_bytes = request.pitch_in_elements * element_bytes;
-  const uint64_t minimum_row_bytes =
-      ((request.width * element_bytes + 255) / 256) * 256;
   const uint64_t row_alignment = request.family == 0x98 ? 128 : 256;
-  if (row_bytes < minimum_row_bytes || row_bytes % row_alignment != 0) {
-    return false;
-  }
-  // GFX12 permits 128-byte rows, but array and 3D slices still require full
-  // 256-byte blocks. Reduce before multiplying to avoid a slice-size overflow.
-  return request.family != 0x98 ||
-         (request.resource_type != ADDR_RSRC_TEX_3D && request.slices == 1) ||
-         ((row_bytes % 256) * request.height) % 256 == 0;
+  const uint64_t minimum_row_bytes =
+      ((request.width * element_bytes + row_alignment - 1) / row_alignment) *
+      row_alignment;
+  // AddrLib sizes GFX12 slices separately from their 128-byte-aligned rows.
+  return row_bytes >= minimum_row_bytes && row_bytes % row_alignment == 0;
 }
 
 // GFX9/10/11 share AddrLib2's public surface ABI. The selected family still
@@ -231,7 +238,7 @@ extern "C" int rocaddr3_compute(const RocAddr3Input* request,
       return 0;
     }
     // ROCr excludes linear storage for native multidimensional and mipmapped
-    // textures. Choose its last mode within a 2:1 size bound.
+    // textures. Choose the last mode within twice the minimum valid size.
     if (request->linear == 0 && (request->height > 1 || request->mip_levels > 1)) {
       modes.validModes.swLinear = 0;
     }
@@ -247,10 +254,10 @@ extern "C" int rocaddr3_compute(const RocAddr3Input* request,
           ADDR_OK || candidate.surfSize == 0) {
         continue;
       }
-      if (chosen < 0 ||
-          candidate.surfSize <= smallest ||
-          candidate.surfSize - smallest <= smallest) {
-        smallest = candidate.surfSize;
+      // A new minimum is itself eligible and supersedes every earlier
+      // mode. An eligible larger mode must never raise the size bound.
+      if (candidate.surfSize < smallest) smallest = candidate.surfSize;
+      if (candidate.surfSize - smallest <= smallest) {
         chosen = mode;
       }
     }

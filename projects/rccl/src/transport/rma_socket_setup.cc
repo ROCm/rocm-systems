@@ -38,6 +38,7 @@ static ncclResult_t ncclRmaSocketProxyFreeCollComm(struct ncclRmaSocketProxyColl
   free(comm->peerSender);
   free(comm->peerReceiver);
 
+  if (comm->sideStreamHeld) NCCLCHECKIGNORE(ncclSideStreamRelease(comm->sideStreamDev, 0), ret);
   free(comm);
   return ret;
 }
@@ -163,6 +164,11 @@ ncclResult_t ncclRmaSocketProxyConnect(void* ctx, void* handles[], int nranks, i
   comm->nranks = nranks;
   comm->nextGlobalRequestId = 0;
   comm->lastError = ncclSuccess;
+#if NCCL_RMA_SOCKET_HIP_DEVICE_COPY
+  CUDACHECKGOTO(cudaGetDevice(&comm->sideStreamDev), ret, fail);
+  NCCLCHECKGOTO(ncclSideStreamAcquire(comm->sideStreamDev, 0), ret, fail);
+  comm->sideStreamHeld = true;
+#endif
   NCCLCHECKGOTO(ncclRmaSocketProxyConnectPeers(comm, listenSock, handles, abortFlag), ret, fail);
 
   *collComm = comm;

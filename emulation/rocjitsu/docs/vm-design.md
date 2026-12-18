@@ -18,10 +18,10 @@ execution.
 | `amdgpu/hbm_controller.h` | HBM request adapter that routes VM-tagged traffic through GpuVm before accessing GpuMemory |
 | `rj_vm.cpp` | C API: create, step, run, checkpoint |
 | `amdgpu/command_processor.h/cpp` | CP: dispatch packets, doorbell loop |
-| `amdgpu/compute_unit.h/cpp` | CU: wavefront slots, register files, execution |
-| `amdgpu/shader_engine.h/cpp` | SE: container of compute units |
+| `amdgpu/cu/compute_unit.h/cpp` | CU: wavefront slots, register files, execution |
+| `amdgpu/cu/shader_engine.h/cpp` | SE: container of compute units |
 | `amdgpu/xcd.h/cpp` | XCD: CP + shader engines |
-| `amdgpu/wavefront.h/cpp` | Wavefront: ISA-specific thread state |
+| `amdgpu/cu/wavefront.h/cpp` | Wavefront: ISA-specific thread state |
 | `amdgpu/gpu_vm.h/cpp` | GpuVm: address-space identity, translation, permissions, lifetime, and physical-access routing |
 | `kmd/linux/legacy_gpu_vm.h/cpp` | LegacyGpuVmAdapter: KFD-owned compatibility bindings registered with GpuVm |
 | `amdgpu/legacy_address_space.h` | LegacyAddressSpace: interposer compatibility translation, passthrough, faults, and client-process access |
@@ -47,7 +47,7 @@ SimulationEngine                           (simdojo - owns topology)
 └── Topology
     └── VirtualMachine                     (CompositeComponent - topology root)
         ├── SimulatedKfd driver_            (owned member, not a child component)
-        ├── FabricEndpoint ("fabric")        (VM-owned local peer transport)
+        ├── PeerMemoryFabric ("fabric")        (VM-owned local peer transport)
         └── gpu[0..G] ("gpu0"..)           (CompositeComponent, one per GPU)
             ├── SoC ("soc")                 (owned, but its children were adopted
             │                                by the gpuN wrapper above, so it is
@@ -71,7 +71,7 @@ and it owns the simulated KFD alongside its SoCs. The simulation infrastructure
 represents the hardware being modeled.
 
 For unambiguous local ScaleUp or Infinity Fabric routes, the VM owns a
-`FabricEndpoint` child that carries admitted peer effects through Simdojo
+`PeerMemoryFabric` child that carries admitted peer effects through Simdojo
 endpoints. Both link classes currently use unit-latency functional transport;
 this does not model hardware-specific Infinity Fabric timing. Executing those
 routes does not grant native XGMI discovery: explicit manifests still suppress
@@ -161,6 +161,40 @@ translated store into a dirty cache line that could write back to a replacement
 backing. Unsupported or uncacheable translations continue through
 `GpuVmAccess` without a translated-local fill.
 
+A functional worker can reuse completed decodes across CUs with the same
+built-in decoder. Each dispatch pool worker owns a cache. During `rj_vm_run`,
+each engine partition thread also owns one, including the calling thread
+in a single-partition VM. Only a borrowed pointer is thread-local, so an
+embedding host can unload the library while the calling thread is alive.
+
+A worker lends its bounded cache to one quantum at a time and clears it
+before switching ISA family or concrete target. The most recent wave entry
+PC and VMID on each CU predict locality. When different kernels alternate,
+the worker keeps one warm and the other CUs use their own caches. Debugger
+quanta leave worker cache residency unchanged. Clocked issue, direct steps,
+nested quanta while the cache is borrowed and replacement decoders use the
+CU-local cache.
+
+Every lookup checks the complete freshly fetched word window and VMID. A decode
+can outlive the issuing CU and its decoder. It holds no wave or CU references
+between issues. Ordinary memory instructions return to the lending cache only
+after synchronous writeback and wait-counter release. Retry and deferred
+completion retain exclusive ownership in the pipeline. Tensor DMA continuations
+and debugger execution bypass reuse.
+
+Each CU keeps one slot for retired scalar memory state and one for retired
+vector memory state. Synchronous memory instructions can reuse these slots
+across different decodes. Retirement hides the state from observers, releases
+the VM snapshot and image-sampling state, and clears the transfer and request
+buffers. The next instruction takes exclusive ownership and resets all semantic
+fields to their constructor defaults before publishing new state.
+
+Each buffer can retain up to 4 KiB of capacity. The two scalar buffers and six
+vector buffers in these slots can therefore retain up to 32 KiB per CU in
+total. This excludes fixed state, decoded instructions and in-flight requests.
+Larger transfers still execute normally and release oversized buffers at
+retirement.
+
 ### SDMA queue execution
 
 `SdmaQueueScheduler` is owned by the SoC and runs one dedicated worker for all SDMA
@@ -184,6 +218,14 @@ decision without re-evaluating it, but does not advance beyond the producer-visi
 ring extent. An unavailable access retains the snapshot and exact progress for a
 later retry; faulted or malformed work becomes terminal after any required cursor
 publication.
+
+The extended-count legacy SDMA layout used by CDNA4 accepts the plain
+20-dword large sub-window copy packet (subopcode 36). It uses byte
+strides, 32-bit coordinates and 48-bit slice pitches. Both this layout and
+the 13-dword rectangle use the same range checks and resumable row copies.
+Standalone atomic add packets support 32-bit counters (operation 15) and
+64-bit operands (operation 47). Only the 64-bit form can publish an HSA
+signal through the mailbox and interrupt callback.
 
 `COPY_LINEAR_SWAP` supports disjoint, adjacent, and identical operand ranges.
 Partially overlapping ranges are unsupported: the processor rejects them before
@@ -219,7 +261,7 @@ protocol-defined skipped extent, which the ring owner must bound against its rin
 and producer cursor. Ring ownership, VM snapshots, scheduling, consumer publication,
 and completion remain outside packet processors. Guest-controlled AQL validation failures are
 reported through the typed packet/admission result and fault only their queue;
-internal invariant violations remain exceptions.
+internal invariant violations are asserted.
 The firmware-free PM4 path supports the modeled compute-queue packet subset,
 rather than general PM4. MES maps its MQD and address space, but submits the
 queue through `GpuQueueRegistry` to a selected command processor. The binding
@@ -480,7 +522,7 @@ budget nor reconstructs the pool.
 
 One pool is shared by all CPs in an SoC, so retained worker counts do not
 multiply with the XCD count. Each submission owns its task index, results,
-exception state and worker join. A short pool mutex protects pending assignments
+and worker join. A short pool mutex protects pending assignments
 and worker ownership; it is released before CU execution. Simdojo's `num_threads`
 can therefore drive concurrent submissions from separate XCD partitions. With
 E engine threads and dispatch width D, at most E + D - 1 CU threads can execute
@@ -572,6 +614,17 @@ refetching from L2, matching real SC0/GLC hardware behavior. This
 ensures that stores from other CUs (which write through L1 to L2)
 are visible to polling loops.
 
+An in-place KFD SVM registration can refer to host memory with no GPU
+allocation. Another process can refill a shared buffer through a different
+address. For the registered GPU, accesses to those host bytes bypass the
+simulated data caches, including non-temporal loads. This also applies to
+host bytes reclaimed after freeing a USERPTR allocation. When `ACCESS`
+restores caching, the affected bytes get a fresh admission generation on
+that GPU. A load then refetches host data even if the GPU never touched the
+buffer during `ACCESS_IN_PLACE`. Ordinary host bytes that remain cacheable
+keep their generations. Existing GPU allocations keep their own cache
+policy. The registration grants no access to a denied range on another GPU.
+
 **Atomic operations** (`flat_atomic_*`) bypass L1 entirely and perform
 read-modify-write at L2. The old value is returned to vdst when
 SC0/GLC is set. The L1 line is invalidated after the atomic to prevent
@@ -593,6 +646,18 @@ these bounds and fault-order rules. They are observed on gfx90a with
 `s_buffer_atomic_dec_x2`. The other operations and CDNA targets are modeled
 the same way by extrapolation, including `s_buffer_atomic_cmpswap_x2`, whose
 bound covers its 8-byte memory element although SDATA holds 16 bytes.
+
+**Atomicity against the host.** Vector and scalar atomics on this L2 path, and
+PM4 `ATOMIC_MEM`, apply each update to the backing word as one hardware
+compare-exchange (`atomic_update()` in `vm/amdgpu/atomic_op.h`). On host-backed
+memory (KMD USERPTR, GTT and VRAM allocations) an update is therefore atomic
+against CPU atomics on the same word, not only against other simulated
+atomics. The exception is a word whose bytes map to two separate host ranges
+within one GPU page: it is updated in a local copy, atomically only with
+respect to the simulator. Translated-VM and SDMA atomics already use a
+compare-exchange loop on the backing. LDS atomics never touch host memory. An
+atomic lane whose address is not aligned to its size faults without updating
+memory; earlier lanes of a vector atomic apply.
 
 **Cache management instructions:**
 
@@ -807,6 +872,19 @@ ROCm application
 | `DESTROY_EVENT` | `destroy_event_ioctl` | Removes event slot; wakes any WAIT_EVENTS callers |
 | `SET_EVENT` | `set_event_ioctl` | Marks slot non-zero with `memory_order_release`; notifies waiters |
 | `WAIT_EVENTS` | `wait_events_ioctl` | Waits up to 100ms then returns; simulates `wake_up_interruptible` |
+
+In functional daemon mode, an aligned 32- or 64-bit atomic may operate on
+a writable, uncached peer VRAM mapping backed by one shared allocation. This
+requires a live grant and a unique route whose every hop is Infinity Fabric. The
+strict VM atomic updates the same storage as the owner synchronously. It
+does not model fabric latency or count as a fabric transfer. Ordinary peer
+reads and writes still use the fabric. Cacheable peers, clocked execution
+and VFIO peer BAR atomics are outside this support.
+
+SDMA polls use atomic ingress for these peer counters and read ingress for
+local counters, including read-only waits. A peer decrement updates only the
+counter. The HSA mailbox and event ID following a local signal do not belong
+to the imported counter and SDMA skips those reads.
 
 ### Signal event page
 

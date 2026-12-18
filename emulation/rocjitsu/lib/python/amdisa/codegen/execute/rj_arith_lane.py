@@ -6,6 +6,20 @@
 from . import ExecuteContext
 from .rj_arith_names import wave_api
 
+LANE_ARCHITECTURES = (
+    'cdna1',
+    'cdna2',
+    'cdna3',
+    'cdna4',
+    'cdna5',
+    'rdna1',
+    'rdna2',
+    'rdna3',
+    'rdna3_5',
+    'rdna4',
+)
+
+
 RELATIVE_NAMES = {
     'V_MOVRELS_B32',
     'V_MOVRELD_B32',
@@ -46,10 +60,7 @@ LANE_HEADER_NAMES = LANE_NAMES | RELATIVE_NAMES
 def gen_lane(ctx: ExecuteContext) -> str | None:
     arch, mnemonic = ctx.arch_name, ctx.inst.name
     dst, src = ctx.dst_ops, ctx.src_ops
-    if (
-        arch not in ('rdna3', 'rdna4', 'cdna3', 'cdna4', 'cdna5')
-        or mnemonic not in LANE_NAMES
-    ):
+    if arch not in LANE_ARCHITECTURES or mnemonic not in LANE_NAMES:
         return None
     flags = 'wf.cu().arithmetic_flags()'
     if mnemonic in ('V_PERMLANE16_SWAP_B32', 'V_PERMLANE32_SWAP_B32'):
@@ -70,14 +81,14 @@ def gen_lane(ctx: ExecuteContext) -> str | None:
         and len(src) == 3
     ):
         kind = mnemonic.split('_')[2].title()
-        api = 'rj_arith_' + mnemonic.lower()
+        func = 'rj_internal_arith_' + mnemonic.lower()
         return (
             f'  const uint32_t selector = amdgpu::RegisterAccess(wf).read_scalar({src[1]});\n'
             f'  const uint32_t group_width = amdgpu::RegisterAccess(wf).read_scalar({src[2]});\n'
             '  if (wf.exec() && inst_.src2 < 256 && (!group_width || (group_width & (group_width - 1))))\n'
             '    wf.report_undefined_behavior("permlane group width is not a power of two");\n'
             f'  amdgpu::arith::execute_group_permutation<amdgpu::ValuPermutation::{kind}>(\n'
-            f'      wf, {wave_api(api, 32)}, {wave_api(api, 64)}, {flags},\n'
+            f'      wf, {wave_api(func, 32)}, {wave_api(func, 64)}, {flags},\n'
             f'      {dst[0]}, {src[0]}, selector, group_width);'
         )
 
@@ -86,10 +97,10 @@ def gen_lane(ctx: ExecuteContext) -> str | None:
         and len(src) == 3
     ):
         bits = int(mnemonic.split('_')[3][1:])
-        api = 'rj_arith_' + mnemonic.lower()
+        func = 'rj_internal_arith_' + mnemonic.lower()
         return (
             f'  amdgpu::arith::execute_packed_permutation<{bits}>(\n'
-            f'      wf, {wave_api(api, 32)}, {wave_api(api, 64)}, {flags},\n'
+            f'      wf, {wave_api(func, 32)}, {wave_api(func, 64)}, {flags},\n'
             f'      {dst[0]}, {src[0]}, {src[1]}, {src[2]});'
         )
     if mnemonic == 'V_PERMLANE_IDX_GEN_B32' and arch == 'cdna5' and len(src) == 2:
@@ -113,11 +124,11 @@ def gen_lane(ctx: ExecuteContext) -> str | None:
         if len(src) != (2 if variable else 3):
             return None
         cross = mnemonic.startswith('V_PERMLANEX')
-        api = 'rj_arith_' + mnemonic.lower()
+        func = 'rj_internal_arith_' + mnemonic.lower()
         return (
             '  const uint64_t modifiers = amdgpu::vop3_opsel(inst_) & 3;\n'
             f'  amdgpu::arith::execute_permlane16<{str(cross).lower()}, {str(variable).lower()}>(\n'
-            f'      wf, {wave_api(api, 32)}, {wave_api(api, 64)}, {flags}, modifiers,\n'
+            f'      wf, {wave_api(func, 32)}, {wave_api(func, 64)}, {flags}, modifiers,\n'
             f'      {dst[0]}, {src[0]}, {src[1]}'
             + ('' if variable else f', &{src[2]}')
             + ');'

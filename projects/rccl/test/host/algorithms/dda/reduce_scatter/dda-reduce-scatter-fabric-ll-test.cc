@@ -5,12 +5,13 @@
  ************************************************************************/
 
 // Host-only microtests for src/algorithms/dda/reduce_scatter/dda_reduce_scatter_fabric_ll.cu: eligibility against
-// the fixed 1 MiB LL slot, the datatype dispatch, the packet grid and its epoch clamp, and the launch.
+// the fixed 1 MiB LL slot, the datatype dispatch, the packet grid and its epoch clamp, block counts and the launch.
 
 #include <gtest/gtest.h>
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include "../common/DdaFabricTestHelpers.hpp"
 #include "algorithms/dda/DdaCollSeams.h"
@@ -27,13 +28,25 @@ void* const kSendbuff = reinterpret_cast<void*>(0x1000);
 void* const kRecvbuff = reinterpret_cast<void*>(0x2000);
 const hipStream_t kStream = reinterpret_cast<hipStream_t>(0x88);
 const hipEvent_t kStopEvent = reinterpret_cast<hipEvent_t>(0x77);
-constexpr size_t kMaxShardBytes = 1u << 20;
-// Two banks of one 1 MiB-payload slot (2 MiB of 16 B packets) per rank.
-constexpr size_t kScratchPerRank = 4u << 20;
+// Launch tests give each region its own size, so a bank taken from another region's size fails the literal check.
+constexpr size_t kSimpleBytes = size_t{64} << 20;
+constexpr size_t kLLBytes = size_t{6} << 20;
+constexpr size_t kLL128Bytes = size_t{10} << 20;
+constexpr size_t kLLBank = size_t{3} << 20;
 
 template <typename T, int N>
 const void* Kernel() {
   return KernelPtr(&dda::common::ddaReduceScatterFabricLL<T, N>);
+}
+
+template <typename T, int N>
+const void* InPlaceKernel() {
+  return KernelPtr(&dda::common::ddaReduceScatterFabricLL<T, N, true>);
+}
+
+template <typename T>
+const void* SpreadKernel() {
+  return KernelPtr(&dda::common::ddaReduceScatterFabricSpreadLL<T, 0>);
 }
 
 class DdaReduceScatterFabricLLMicrotest : public ::testing::Test {
@@ -66,19 +79,27 @@ class DdaReduceScatterFabricLLMicrotest : public ::testing::Test {
     return g_ddaLaunches.at(0);
   }
 
+  const DdaLaunch& RunOneOn(const void* sendbuff, void* recvbuff, size_t recvcount, ncclDataType_t datatype) {
+    g_ddaLaunches.clear();
+    EXPECT_EQ(ncclReduceScatterDdaFabricLL(sendbuff, recvbuff, recvcount, datatype, ncclSum, mock_.get(), kStream),
+              ncclSuccess);
+    EXPECT_EQ(g_ddaLaunches.size(), 1u);
+    return g_ddaLaunches.at(0);
+  }
+
   template <typename T>
-  void ExpectLaunchOf(const DdaLaunch& launch, size_t recvcount) {
-    EXPECT_EQ(launch.kernel, (Kernel<T, 8>()));
+  void ExpectLaunchOf(const DdaLaunch& launch, const void* kernel, size_t recvcount) {
+    EXPECT_EQ(launch.kernel, kernel);
     ASSERT_EQ(launch.args.size(), 10u);
-    EXPECT_EQ(launch.Arg<T**>(0), comm().ddaPeerPtrsDev);
+    EXPECT_EQ(launch.Arg<T**>(0), comm().ddaRegionLL.peersDev);
     EXPECT_EQ(launch.Arg<T*>(1), kRecvbuff);
     EXPECT_EQ(launch.Arg<const T*>(2), kSendbuff);
     EXPECT_EQ(launch.Arg<size_t>(3), recvcount);
     EXPECT_EQ(launch.Arg<int>(4), 7);
-    EXPECT_EQ(launch.Arg<int>(5), 8);
+    EXPECT_EQ(launch.Arg<int>(5), comm().nRanks);
     EXPECT_EQ(launch.Arg<uint32_t*>(6), comm().ddaLLEpochDev);
     EXPECT_EQ(launch.Arg<int>(7), comm().ddaLLEpochLen);
-    EXPECT_EQ(launch.Arg<size_t>(8), dda::common::ddaBankSize(comm().ddaScratchBytes));
+    EXPECT_EQ(launch.Arg<size_t>(8), kLLBank);
     EXPECT_EQ(launch.Arg<dda::common::DdaKernelParams>(9).flag, comm().abortFlagDev);
   }
 
@@ -101,8 +122,8 @@ TEST_F(DdaReduceScatterFabricLLMicrotest, Eligible_NeedsHandlerScratchAndPeersBu
   for (int missing = 0; missing < 3; ++missing) {
     mock_.setFabricResourcesPresent(true);
     comm().ddaFabricMemHandler = missing == 0 ? nullptr : comm().ddaFabricMemHandler;
-    comm().ddaScratch = missing == 1 ? nullptr : comm().ddaScratch;
-    comm().ddaPeerPtrsDev = missing == 2 ? nullptr : comm().ddaPeerPtrsDev;
+    comm().ddaRegionLL.self = missing == 1 ? nullptr : comm().ddaRegionLL.self;
+    comm().ddaRegionLL.peersDev = missing == 2 ? nullptr : comm().ddaRegionLL.peersDev;
     EXPECT_FALSE(Eligible(4)) << "missing resource " << missing;
   }
 }
@@ -142,21 +163,37 @@ TEST_F(DdaReduceScatterFabricLLMicrotest, Eligible_OnlyDatatypesTheDdaGateAdmits
   EXPECT_TRUE(Eligible(16, ncclFloat8e5m2));
 }
 
-TEST_F(DdaReduceScatterFabricLLMicrotest, Eligible_ShardBytesMultipleOf16UpTo1MiB) {
+TEST_F(DdaReduceScatterFabricLLMicrotest, Eligible_ShardBytesMultipleOf16) {
   EXPECT_FALSE(Eligible(2));
   EXPECT_FALSE(Eligible(12, ncclFloat16));
-  EXPECT_TRUE(Eligible(kMaxShardBytes / 4));
-  EXPECT_FALSE(Eligible(kMaxShardBytes / 4 + 4));
+  EXPECT_TRUE(Eligible(4));
 }
 
-TEST_F(DdaReduceScatterFabricLLMicrotest, Eligible_ScratchMustHoldBothBanksOfFixedSlots) {
-  comm().ddaScratchBytes = 8 * kScratchPerRank;
-  EXPECT_TRUE(Eligible(4));
-  comm().ddaScratchBytes = 8 * kScratchPerRank - 1;
-  EXPECT_FALSE(Eligible(4));
+// Eligibility ignores the buffers, so ranks whose pointers differ in alignment still agree.
+TEST_F(DdaReduceScatterFabricLLMicrotest, Eligible_IgnoresBufferAlignment) {
+  char* const base = reinterpret_cast<char*>(0x10000);
+  EXPECT_TRUE(ncclReduceScatterDdaFabricLLEligible(mock_.get(), base + 8, kRecvbuff, 4, ncclFloat32, ncclSum));
+  EXPECT_TRUE(ncclReduceScatterDdaFabricLLEligible(mock_.get(), kSendbuff, base + 4, 4, ncclFloat32, ncclSum));
+  EXPECT_TRUE(ncclReduceScatterDdaFabricLLEligible(mock_.get(), base + 2, base + 2, 8, ncclBfloat16, ncclSum));
+}
+
+// The per-rank slot comes from the bank: an 8 MiB LL region gives 256 KiB of payload per rank at 8 ranks, 512 KiB at 4.
+TEST_F(DdaReduceScatterFabricLLMicrotest, Eligible_ShardMustFitItsBankDerivedSlot) {
+  comm().ddaRegionLL.bytes = 8u << 20;
+  EXPECT_TRUE(Eligible((256u << 10) / 4));
+  EXPECT_FALSE(Eligible((256u << 10) / 4 + 4));
   comm().nRanks = 4;
-  comm().ddaScratchBytes = 4 * kScratchPerRank;
-  EXPECT_TRUE(Eligible(4));
+  EXPECT_TRUE(Eligible((512u << 10) / 4));
+  EXPECT_FALSE(Eligible((512u << 10) / 4 + 4));
+}
+
+// The kernel's slot: the bank's per-rank share, with no fixed stride capping it.
+TEST_F(DdaReduceScatterFabricLLMicrotest, SlotPkts_TheBankShareWithoutAFixedCap) {
+  using dda::common::ddaLLPeerSlotPkts;
+  EXPECT_EQ(ddaLLPeerSlotPkts(size_t{4} << 20, 8), 32768u);
+  EXPECT_EQ(ddaLLPeerSlotPkts(size_t{16} << 20, 8), 131072u);
+  EXPECT_EQ(ddaLLPeerSlotPkts(size_t{32} << 20, 8), 262144u) << "past the old 131072-packet stride";
+  EXPECT_EQ(ddaLLPeerSlotPkts((size_t{4} << 20) - 16, 8), 32752u) << "rounded down to 16 packets";
 }
 
 TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_UnsupportedDatatypeReturnsInvalidArgument) {
@@ -167,30 +204,48 @@ TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_UnsupportedDatatypeReturnsInval
 }
 
 TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_EachDatatypeLaunchesItsOwnKernel) {
-  ExpectLaunchOf<float>(RunOne(16, ncclFloat32), 16);
-  ExpectLaunchOf<half>(RunOne(16, ncclFloat16), 16);
-  ExpectLaunchOf<bf16>(RunOne(16, ncclBfloat16), 16);
-  ExpectLaunchOf<dda::common::fp8e4m3>(RunOne(16, ncclFloat8e4m3), 16);
-  ExpectLaunchOf<dda::common::fp8e5m2>(RunOne(16, ncclFloat8e5m2), 16);
+  comm().ddaScratchBytes = kSimpleBytes;
+  comm().ddaRegionLL.bytes = kLLBytes;
+  comm().ddaRegionLL128.bytes = kLL128Bytes;
+  ExpectLaunchOf<float>(RunOne(16, ncclFloat32), Kernel<float, 8>(), 16);
+  ExpectLaunchOf<half>(RunOne(16, ncclFloat16), Kernel<half, 8>(), 16);
+  ExpectLaunchOf<bf16>(RunOne(16, ncclBfloat16), Kernel<bf16, 8>(), 16);
+  ExpectLaunchOf<dda::common::fp8e4m3>(RunOne(16, ncclFloat8e4m3), Kernel<dda::common::fp8e4m3, 8>(), 16);
+  ExpectLaunchOf<dda::common::fp8e5m2>(RunOne(16, ncclFloat8e5m2), Kernel<dda::common::fp8e5m2, 8>(), 16);
+  comm().nRanks = dda::common::kDdaLLRsSpreadMinRanks;
+  ExpectLaunchOf<float>(RunOne(16, ncclFloat32), SpreadKernel<float>(), 16);
+  ExpectLaunchOf<half>(RunOne(16, ncclFloat16), SpreadKernel<half>(), 16);
+  ExpectLaunchOf<bf16>(RunOne(16, ncclBfloat16), SpreadKernel<bf16>(), 16);
+  ExpectLaunchOf<dda::common::fp8e4m3>(RunOne(16, ncclFloat8e4m3), SpreadKernel<dda::common::fp8e4m3>(), 16);
+  ExpectLaunchOf<dda::common::fp8e5m2>(RunOne(16, ncclFloat8e5m2), SpreadKernel<dda::common::fp8e5m2>(), 16);
 }
 
+// The shard and spread kernels. Each launch takes the stop event, so the loop re-arms it.
 TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_TakesTheStopEventOnTheStream) {
-  const DdaLaunch& launch = RunOne(4);
-  EXPECT_EQ(launch.block.x, 256u);
-  EXPECT_EQ(launch.stream, kStream);
-  EXPECT_EQ(launch.startEvent, nullptr);
-  EXPECT_EQ(launch.stopEvent, kStopEvent);
-  EXPECT_EQ(comm().addonStopEvent, nullptr);
-  EXPECT_EQ(launch.sharedMemBytes, 0u);
-  EXPECT_EQ(launch.flags, 0u);
+  for (int nRanks : {8, dda::common::kDdaLLRsSpreadMinRanks}) {
+    SCOPED_TRACE(::testing::Message() << "nRanks " << nRanks);
+    comm().nRanks = nRanks;
+    comm().addonStopEvent = kStopEvent;
+    const DdaLaunch& launch = RunOne(4);
+    EXPECT_EQ(launch.block.x, 256u);
+    EXPECT_EQ(launch.stream, kStream);
+    EXPECT_EQ(launch.startEvent, nullptr);
+    EXPECT_EQ(launch.stopEvent, kStopEvent);
+    EXPECT_EQ(comm().addonStopEvent, nullptr);
+    EXPECT_EQ(launch.sharedMemBytes, 0u);
+    EXPECT_EQ(launch.flags, 0u);
+  }
 }
 
+// From kDdaLLRsSpreadMinRanks ranks the spread kernel runs instead.
 TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_FourAndEightRanksUnrolledOthersRuntime) {
   const std::pair<int, const void*> cases[] = {{4, Kernel<float, 4>()},
                                                {8, Kernel<float, 8>()},
                                                {2, Kernel<float, 0>()},
                                                {5, Kernel<float, 0>()},
-                                               {144, Kernel<float, 0>()}};
+                                               {15, Kernel<float, 0>()},
+                                               {16, SpreadKernel<float>()},
+                                               {144, SpreadKernel<float>()}};
   for (const auto& [nRanks, kernel] : cases) {
     comm().nRanks = nRanks;
     const DdaLaunch& launch = RunOne(4);
@@ -217,9 +272,85 @@ TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_GridFollowsShardPacketsWithinCa
   EXPECT_EQ(RunOne(1u << 18).grid.x, 1u);
 }
 
+// The spread kernel puts a block on every 256 packets (2 KiB) of the whole message, 16 shards here, within the same
+// caps, and its slices are whole 128 B lines.
+TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_SpreadGridFollowsMessagePacketsWithinCaps) {
+  comm().nRanks = dda::common::kDdaLLRsSpreadMinRanks;
+  const DdaLaunch& launch = RunOne(32);
+  EXPECT_EQ(launch.kernel, (SpreadKernel<float>()));
+  EXPECT_EQ(launch.block.x, 256u);
+  EXPECT_EQ(launch.grid.x, 1u);
+  EXPECT_EQ(RunOne(1, ncclFloat16).grid.x, 1u);
+  EXPECT_EQ(RunOne(34).grid.x, 2u);
+  EXPECT_EQ(RunOne(64, ncclFloat16).grid.x, 1u);
+  EXPECT_EQ(RunOne(1u << 12).grid.x, 128u);
+  comm().ddaFabricMaxBlocks = 6;
+  EXPECT_EQ(RunOne(1u << 18).grid.x, 6u);
+  comm().ddaFabricMaxBlocks = 256;
+  comm().ddaLLEpochLen = 9;
+  EXPECT_EQ(RunOne(1u << 18).grid.x, 9u);
+  // 32768 packets in 176-packet slices fill 187 of 192 blocks.
+  comm().ddaLLEpochLen = 256;
+  comm().ddaFabricMaxBlocks = 192;
+  EXPECT_EQ(RunOne(1u << 16).grid.x, 187u);
+}
+
+// The reported block count is the launch grid, caps included, for both kernels.
+TEST_F(DdaReduceScatterFabricLLMicrotest, Blocks_MatchTheLaunchedGrid) {
+  struct Case {
+    size_t count;
+    ncclDataType_t datatype;
+  };
+  const Case cases[] = {{4, ncclFloat32}, {68, ncclFloat32}, {516, ncclFloat32}, {1u << 16, ncclBfloat16}};
+  for (int nRanks : {8, dda::common::kDdaLLRsSpreadMinRanks}) {
+    comm().nRanks = nRanks;
+    for (int maxBlocks : {256, 192, 6}) {
+      comm().ddaFabricMaxBlocks = maxBlocks;
+      for (const Case& c : cases) {
+        EXPECT_EQ(ncclReduceScatterDdaFabricLLBlocks(mock_.get(), c.count, c.datatype),
+                  RunOne(c.count, c.datatype).grid.x)
+          << "nRanks " << nRanks << " count " << c.count << " maxBlocks " << maxBlocks;
+      }
+    }
+  }
+}
+
+// recvbuff at sendbuff's self chunk takes the kInPlace kernel, which reads that chunk through recvbuff; any other
+// recvbuff, another rank's chunk or sendbuff itself, takes the plain one.
+TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_InPlaceTakesTheInPlaceKernel) {
+  ASSERT_NE((Kernel<float, 8>()), (InPlaceKernel<float, 8>()));
+  constexpr size_t kCount = 64;
+  char* const send = static_cast<char*>(kSendbuff);
+  const size_t shard = kCount * sizeof(float);
+  const std::pair<int, std::pair<const void*, const void*>> cases[] = {
+      {8, {Kernel<float, 8>(), InPlaceKernel<float, 8>()}},
+      {4, {Kernel<float, 4>(), InPlaceKernel<float, 4>()}},
+      {12, {Kernel<float, 0>(), InPlaceKernel<float, 0>()}}};
+  for (const auto& [nRanks, kernels] : cases) {
+    comm().nRanks = nRanks;
+    comm().rank = nRanks == 4 ? 3 : 7;
+    void* self = send + comm().rank * shard;
+    const DdaLaunch& launch = RunOneOn(kSendbuff, self, kCount, ncclFloat32);
+    EXPECT_EQ(launch.kernel, kernels.second) << "nRanks " << nRanks;
+    EXPECT_EQ(launch.Arg<float*>(1), self);
+    EXPECT_EQ(launch.Arg<const float*>(2), kSendbuff);
+    EXPECT_EQ(RunOneOn(kSendbuff, send + (comm().rank - 1) * shard, kCount, ncclFloat32).kernel, kernels.first)
+      << "nRanks " << nRanks;
+    EXPECT_EQ(RunOneOn(kSendbuff, kSendbuff, kCount, ncclFloat32).kernel, kernels.first) << "nRanks " << nRanks;
+  }
+  comm().nRanks = 8;
+  comm().rank = 7;
+  EXPECT_EQ(RunOneOn(kSendbuff, send + 7 * shard, kCount, ncclFloat32).kernel, (InPlaceKernel<float, 8>()));
+  EXPECT_EQ(RunOneOn(kSendbuff, send + 7 * shard, 2 * kCount, ncclBfloat16).kernel, (InPlaceKernel<bf16, 8>()));
+  EXPECT_EQ(RunOneOn(kSendbuff, kRecvbuff, 2 * kCount, ncclBfloat16).kernel, (Kernel<bf16, 8>()));
+}
+
 TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_LaunchErrorIsReported) {
   g_hipGetLastError = [] { return hipErrorLaunchFailure; };
-  EXPECT_EQ(Run(4), ncclUnhandledCudaError);
+  for (int nRanks : {8, dda::common::kDdaLLRsSpreadMinRanks}) {
+    comm().nRanks = nRanks;
+    EXPECT_EQ(Run(4), ncclUnhandledCudaError) << "nRanks " << nRanks;
+  }
 }
 
 }  // namespace

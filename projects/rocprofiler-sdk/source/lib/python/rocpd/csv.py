@@ -131,6 +131,15 @@ def write_agent_info_csv(importData, config) -> None:
         column_name, column_alias = (
             (match.group(1), match.group(2)) if match else (column, column)
         )
+        if column_alias == "Fw_Version":
+            # fw_version.uCode only has the low 10 bits of the compute firmware version. The
+            # full 16-bit version is saved as sdma_fw_version.uCodeRes (it is zero in files
+            # written by older versions, which only have the 10-bit value).
+            select_json.append(
+                "COALESCE(NULLIF(json_extract(extdata, '$.sdma_fw_version.uCodeRes'), 0),"
+                f" json_extract(extdata, '$.{column_name}')) AS {column_alias}"
+            )
+            continue
         select_json.append(f"json_extract(extdata, '$.{column_name}') AS {column_alias}")
 
     capabilities = [
@@ -231,6 +240,10 @@ def get_kernel_csv_query(importData, config) -> str:
     if "graph_launch" in importData.supported_features:
         hip_graph_fields = ("graph_exec_id", "graph_node_id")
 
+    pipe_id_fields = ()
+    if "pipe_id" in importData.supported_features:
+        pipe_id_fields = ("pipe_id AS Pipe_Id",)
+
     select_columns = [
         "guid",
         "'KERNEL_DISPATCH' AS Kind",
@@ -257,6 +270,7 @@ def get_kernel_csv_query(importData, config) -> str:
         "grid_x AS Grid_Size_X",
         "grid_y AS Grid_Size_Y",
         "grid_z AS Grid_Size_Z",
+        *pipe_id_fields,
     ]
 
     select_clause = ",\n".join(select_columns)

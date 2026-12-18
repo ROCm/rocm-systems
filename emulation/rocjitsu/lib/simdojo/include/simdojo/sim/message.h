@@ -43,7 +43,7 @@ enum class MessageStatus : uint8_t {
 /// @brief Common header for all messages sent over links.
 struct MessageHeader {
   Tick timestamp =
-      TICK_MAX;     ///< Simulation tick when the message was sent (TICK_MAX = not yet stamped).
+      kMaxTick;     ///< Simulation tick when the message was sent (kMaxTick = not yet stamped).
   Tick latency = 0; ///< Propagation delay set by the link.
   uint32_t size_bytes = 0;        ///< Payload size in bytes (for bandwidth modeling).
   PortID src_port = 0;            ///< Source port identifier.
@@ -134,8 +134,9 @@ public:
   /// @retval true Message was enqueued successfully.
   /// @retval false Queue is full; message was not enqueued.
   bool push(std::unique_ptr<Message> msg) {
-    if (entries_.size() >= capacity_)
+    if (entries_.size() >= capacity_) {
       return false;
+    }
     entries_.push_back(std::move(msg));
     std::ranges::push_heap(entries_, ptr_greater);
     return true;
@@ -174,9 +175,9 @@ public:
   size_t capacity() const { return capacity_; }
 
   /// @brief Return the arrival tick of the earliest message.
-  /// @returns Arrival tick, or TICK_MAX if empty.
+  /// @returns Arrival tick, or kMaxTick if empty.
   Tick next_message_time() const {
-    return entries_.empty() ? TICK_MAX : entries_.front()->arrival_tick();
+    return entries_.empty() ? kMaxTick : entries_.front()->arrival_tick();
   }
 
 private:

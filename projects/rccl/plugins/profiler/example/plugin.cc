@@ -73,6 +73,11 @@ __hidden double gettime(void) {
 // deliver events concurrently.
 static __thread double ncclStampedTs;
 
+// This thread's CollApi event between its start and stop. API events start and stop on the
+// calling thread, and a P2pApi event starting inside one marks a collective RCCL runs as
+// Send/Recv tasks.
+static __thread struct collApi* openCollApi;
+
 static inline double eventTime(void) {
   return ncclStampedTs != 0.0 ? ncclStampedTs : gettime() - startTime;
 }
@@ -659,6 +664,7 @@ __hidden ncclResult_t exampleProfilerStartEvent(void* context, void** eHandle, n
     event->startTs = eventTime();
     *eHandle = event;
   } else if (eDescr->type == ncclProfileCollApi) {
+    openCollApi = NULL;
     if (eDescr->parentObj == NULL) return ncclSuccess;
     struct collApi* event;
     int collApiId = __atomic_fetch_add(&ctx->collApiPoolIndex, 1, __ATOMIC_RELAXED);
@@ -692,12 +698,15 @@ __hidden ncclResult_t exampleProfilerStartEvent(void* context, void** eHandle, n
     event->datatype = eDescr->collApi.datatype;
     event->root = eDescr->collApi.root;
     event->graphCaptured = eDescr->collApi.graphCaptured;
+    event->p2pTasks = false;
     struct groupApi* parent = (struct groupApi *) eDescr->parentObj;
     event->parent = parent;
     profilerQueueEnqueue(&parent->collApiEvents, event);
     __atomic_fetch_add(&parent->refCount, 1, __ATOMIC_RELAXED);
     *eHandle = event;
+    openCollApi = event;
   } else if (eDescr->type == ncclProfileP2pApi) {
+    if (openCollApi && openCollApi->ctx == ctx) openCollApi->p2pTasks = true;
     if (eDescr->parentObj == NULL) return ncclSuccess;
     struct p2pApi* event;
     int p2pApiId = __atomic_fetch_add(&ctx->p2pApiPoolIndex, 1, __ATOMIC_RELAXED);
@@ -1074,7 +1083,11 @@ void updateEvent(void* handle) {
     debugEvent(event, "GroupStop");
   } else if (type == ncclProfileColl) {
     struct collective* event = (struct collective *)handle;
-    if (__atomic_sub_fetch(&event->base.refCount, 1, __ATOMIC_ACQ_REL) == 0) {
+    // FIXME: Remove when Addon collectives gain KernelCh event support.
+    // RCCL Addon collectives (DDA, GIN-SDMA) do not support KernelCh events and report nChannels=0, nWarps=0.
+    // No KernelCh children are expected, so complete the Coll event now. Do not decrement refCount.
+    bool isAddonCollective = (event->nChannels == 0 && event->nWarps == 0);
+    if (isAddonCollective || __atomic_sub_fetch(&event->base.refCount, 1, __ATOMIC_ACQ_REL) == 0) {
       event->base.stopTs = eventTime();
       debugEvent(event, "CollStop");
       updateEvent(event->base.parent);
@@ -1147,6 +1160,13 @@ __hidden ncclResult_t exampleProfilerStopEvent(void* eHandle) {
   } else if (type == ncclProfileCollApi) {
     struct collApi* event = (struct collApi*) eHandle;
     event->stopTs = eventTime();
+    if (openCollApi == event) openCollApi = NULL;
+    // Its tasks report P2p events, so release it now as its Coll child's completion otherwise
+    // would; it would hold its slot and its GroupApi forever.
+    if (event->p2pTasks) {
+      __atomic_fetch_add(&event->refCount, 1, __ATOMIC_RELAXED);
+      updateEvent(event);
+    }
     return ncclSuccess;
   } else if (type == ncclProfileP2pApi) {
     struct p2pApi* event = (struct p2pApi*) eHandle;
@@ -1165,6 +1185,11 @@ __hidden ncclResult_t exampleProfilerStopEvent(void* eHandle) {
   } else if (type == ncclProfileColl) {
     struct collective* event = (struct collective *)eHandle;
     event->base.stopTs = eventTime();
+    // FIXME: Remove when Addon collectives gain KernelCh event support.
+    // RCCL Addon collectives (DDA, GIN-SDMA) do not support KernelCh events and report nChannels=0, nWarps=0.
+    // No KernelCh children are expected, so complete the Coll event now.
+    bool isAddonCollective = (event->nChannels == 0 && event->nWarps == 0);
+    if (isAddonCollective) updateEvent(eHandle);
     return ncclSuccess;
   } else if (type == ncclProfileP2p) {
     struct p2p* event = (struct p2p *)eHandle;

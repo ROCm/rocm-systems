@@ -7,7 +7,7 @@
 
 #ifndef _NCCL_DEVICE_CORE_H_
 #define _NCCL_DEVICE_CORE_H_
-#include <cstddef>
+#include <stddef.h>
 #include <nccl.h>
 #include "coop.h"
 #include "utility.h"
@@ -168,9 +168,11 @@ NCCL_DEVICE_INLINE void* ncclGetResourceBufferLocalPointer(ncclDevComm const&, n
 NCCL_DEVICE_INLINE void* ncclGetResourceBufferLsaPointer(ncclDevComm const&, ncclDevResourceHandle, int peer);
 NCCL_DEVICE_INLINE void* ncclGetResourceBufferPeerPointer(ncclDevComm const&, ncclDevResourceHandle, ncclTeam,
                                                           int peer);
+#if !defined(__HIP_PLATFORM_AMD__)  // RCCL: CUDA only, see impl/core__funcs.h.
 NCCL_DEVICE_INLINE void* ncclGetResourceBufferMultimemPointer(ncclDevComm const&, ncclDevResourceHandle,
                                                               ncclMultimemHandle);
 NCCL_DEVICE_INLINE void* ncclGetResourceBufferLsaMultimemPointer(ncclDevComm const&, ncclDevResourceHandle);
+#endif
 
 // Convenience for combining ncclGet***LeInfo() with resource handle.
 NCCL_DEVICE_INLINE void ncclGetResourceBufferCftLeInfo(ncclDevComm const&, ncclDevResourceHandle, int peerCft,

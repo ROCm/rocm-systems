@@ -94,7 +94,8 @@ cases cross family boundaries:
 *  ``ncclTuningCompute`` queries itself recursively with a general-only mask to decide whether a
    symmetric LL kernel must fall back, and again when the fallback is taken. So a symmetric
    decision can emit a second ``Input:``/``Best tuning`` pair carrying
-   ``NCCL_TUNING_MASK_GENERAL_KERNELS`` (``0x1fffff``). Those extra records come from the
+   ``NCCL_TUNING_MASK_GENERAL_KERNELS``
+   (``0x000000000000000000000000001fffff``). Those extra records come from the
    fallback check, not from a general selection the enqueue path requested.
 *  With ``NCCL_ENQUEUE_REARCH_ENABLE=1``, ``fillCollTuningInput`` builds one mask spanning
    general and symmetric candidates, and the model does compare them head to head.
@@ -128,20 +129,21 @@ partitioned into three contiguous families, defined in ``src/include/tuning.h``:
         (``TREE``, ``RING``, ``COLLNET_DIRECT``, ``COLLNET_CHAIN``, ``NVLS``, ``NVLS_TREE``, ``PAT``)
         times 3 protocols (``LL``, ``LL128``, ``SIMPLE``). Not every combination is implemented.
 
-    * - ``[21, 39)``
+    * - ``[21, NCCL_TUNING_CE_METHOD_ID_OFFSET)``
       - Symmetric device-API kernels
-      - ``21 + ncclSymkKernelId_*``, the 18 symmetric AllReduce, AllGather, and ReduceScatter kernels.
+      - ``21 + ncclSymkKernelId_*``, NCCL's symmetric kernels followed by RCCL's.
 
-    * - ``[39, 41)``
+    * - ``[NCCL_TUNING_CE_METHOD_ID_OFFSET, NCCL_TUNING_COUNT)``
       - Copy engine methods
-      - ``39 + ncclCeMethodId_*``: ``AllGather_UC`` (unicast) and ``AllGather_MC`` (multicast).
+      - ``NCCL_TUNING_CE_METHOD_ID_OFFSET + ncclCeMethodId_*``: ``AllGather_UC`` (unicast) and
+        ``AllGather_MC`` (multicast).
 
-A caller restricts the model to a subset of these families with a 64-bit candidate mask. Four
+A caller restricts the model to a subset of these families with a 128-bit candidate mask. Four
 mask constants name the useful subsets:
 
 *  ``NCCL_TUNING_MASK_GENERAL_KERNELS``: bits ``[0, 21)``
-*  ``NCCL_TUNING_MASK_SYM_KERNELS``: bits ``[21, 40)``
-*  ``NCCL_TUNING_MASK_CE``: bits ``[40, 42)``
+*  ``NCCL_TUNING_MASK_SYM_KERNELS``: bits ``[21, NCCL_TUNING_CE_METHOD_ID_OFFSET)``
+*  ``NCCL_TUNING_MASK_CE``: bits ``[NCCL_TUNING_CE_METHOD_ID_OFFSET, NCCL_TUNING_COUNT)``
 *  ``NCCL_TUNING_MASK_ALL``: all of the above
 
 The mask is the single most useful thing to read out of the logs, because it tells you which
@@ -186,11 +188,13 @@ protocol are chosen on the legacy path instead. Enabling ``NCCL_ENQUEUE_REARCH_E
 general selection through the cost model as well, and these records then appear for every
 collective. See :ref:`cost-model-what-is-active`.
 
+Both are ``TRACE`` messages, printed only by a ``-DTRACE=ON`` build run with ``NCCL_DEBUG=TRACE``.
+
 The first record states what was asked for:
 
 .. code-block:: text
 
-   Input: { .comm = %p, .tuningMask = 0x%lx, .func = %s, .redOp = %d, .devRedop = %d, .dataType = %d, .nBytes = %lu, .numPipesOps = %d, .count = %lu, .countMax = %lu, .nWorks = %d, .winRegType = %d, .regBuff = %d }
+   Input: { .comm = %p, .tuningMask = 0x%016lx%016lx, .func = %s, .redOp = %d, .devRedop = %d, .dataType = %d, .nBytes = %zu, .numPipeOps = %d, .count = %zu, .countMax = %zu, .nWorks = %d, .winRegType = %d, .regBuff = %d }
 
 The second record states what was chosen:
 
@@ -202,22 +206,22 @@ The fields worth reading first:
 
 *  ``.tuningMask`` is the candidate mask from :ref:`cost-model-id-space`, printed in hexadecimal.
    Compare it against all three bounded ranges, not against a single threshold: bits ``[0, 21)``
-   are general algorithm and protocol candidates (``0x1fffff``), bits ``[21, 40)`` are symmetric
-   kernels (``0xffffe00000``), and bits 40 and 41 are copy engine methods (``0x30000000000``).
-   "At or above bit 21" is not enough to call a decision symmetric, because the copy engine bits
-   are above 21 as well.
+   are general algorithm and protocol candidates, then come the symmetric kernels, then the copy
+   engine methods. "At or above bit 21" is not enough to call a decision symmetric, because the
+   copy engine bits are above 21 as well.
 
 *  Only the caller narrows ``.tuningMask``. On the symmetric path that is the per-call
    ``algSelection``, intersected with the symmetric range. The process-wide overrides work
    differently: ``NCCL_ALGO``, ``NCCL_PROTO``, and ``NCCL_SYM_KERNEL`` are parsed once at
    communicator init and clear entries in ``tuningContext.enabled[id][func]``, which the model
-   checks per candidate. Pinning one symmetric kernel with ``NCCL_SYM_KERNEL`` therefore still
-   logs the full symmetric mask ``0xffffe00000``. A full mask is not evidence that the override
-   was ignored. Read ``.forced`` on the "Best tuning" line for that.
+   checks per candidate. Pinning one symmetric kernel with ``NCCL_SYM_KERNEL`` therefore does not
+   change the logged mask. The mask is not evidence that the override was ignored. Read
+   ``.forced`` on the "Best tuning" line for that.
 
 *  ``.id`` on the "Best tuning" line is the flat candidate ID of the winner. Map it into the three
    ranges to find out which family won: below 21 it is a general ``algo``/``proto`` pair, from 21
-   to 38 a symmetric kernel, and 39 or 40 a copy engine method. The ``.algo``/``.proto``,
+   to ``NCCL_TUNING_CE_METHOD_ID_OFFSET - 1`` a symmetric kernel, and above that a copy engine
+   method. The ``.algo``/``.proto``,
    ``.symKernelId``, and ``.ceMethodId`` fields are the expanded form of the same answer; the
    fields belonging to the families that did not win are left at their "none" values.
 
@@ -291,12 +295,13 @@ The consequences for a plugin author:
 *  Writing ``0.0`` into a cell is how a plugin claims that algorithm and protocol combination:
    zero is below every modeled cost, so the argmin picks it. Write it only into a cell that was
    already ``>= 0.0``, or you claim a candidate RCCL ruled out.
-*  A plugin is **not** bound by a per-call ``algSelection``. The narrowing described in
+*  A plugin should respect a per-call ``algSelection``. The narrowing described in
    :ref:`cost-model-per-call-selection` runs before ``getCollInfo``, so writing a cost into a
-   blanked cell revives a row the selection excluded. The same ``>= 0.0f`` guard leaves the
-   caller's selection intact. A selection whose named rows are all ineligible is the one
-   exception: with ``forceAlgSelection`` at its default of ``1`` the call fails before
-   ``getCollInfo`` runs, so the plugin never sees that table and cannot rescue the selection.
+   blanked cell picks a row the selection excluded. With ``forceAlgSelection`` at its default of
+   ``1`` the call then fails with ``ncclInvalidArgument``; with ``0`` the plugin's row runs. The
+   same ``>= 0.0f`` guard leaves the caller's selection intact. A selection whose named rows are
+   all ineligible also fails with ``forceAlgSelection`` at ``1``, before ``getCollInfo`` runs, so
+   the plugin never sees that table and cannot rescue the selection.
 
 .. code-block:: cpp
 
@@ -328,13 +333,15 @@ The names come from an algorithm registry that covers both the general rows (``T
    algorithm and protocol selection. ``NCCL_ENQUEUE_REARCH_ENABLE`` defaults to ``0``, so group
    launch takes the legacy path, and that path reaches the filter through ``getAlgoInfo``: every
    general row the selection does not name is marked ``NCCL_ALGO_PROTO_IGNORE`` before the argmin
-   runs. A selection that names no general row at all, such as ``SYMK_LL``, leaves the general
-   table untouched, so the symmetric scheduler can still decline and fall back to it. The
-   process-wide ``NCCL_ALGO``, ``NCCL_PROTO``, and ``NCCL_SYM_KERNEL`` still win over
-   ``algSelection`` for any collective they force, because all three mark that collective in
-   ``tuningContext.forced``. ``RCCL_OVERRIDE_ALGO`` and ``RCCL_OVERRIDE_PROTO`` do not: they are
-   applied after the narrowing, so a selection that excludes the overridden row drops the
-   override, with a ``WARN``.
+   runs. A selection that names no general row at all, such as ``SYMK_LL``, runs only if the
+   symmetric scheduler takes the call. If it does not (symmetric kernels are off, the buffers
+   are not in a symmetric window, or no symmetric kernel fits), the call fails with
+   ``ncclInvalidArgument``, or falls back to automatic general selection when
+   ``forceAlgSelection`` is ``0``. The process-wide ``NCCL_ALGO``, ``NCCL_PROTO``, and
+   ``NCCL_SYM_KERNEL`` still win over ``algSelection`` for any collective they force, because all
+   three mark that collective in ``tuningContext.forced``. ``RCCL_OVERRIDE_ALGO`` and
+   ``RCCL_OVERRIDE_PROTO`` do not: they are applied after the narrowing, so a selection that
+   excludes the overridden row drops the override, with a ``WARN``.
 
    If the selection names general rows but none of them is eligible on this communicator, for
    example ``NVLS_SIMPLE`` without NVLS, the call fails with ``ncclInvalidArgument``. Set
@@ -348,19 +355,20 @@ The names come from an algorithm registry that covers both the general rows (``T
 
 .. note::
 
-   A per-call ``algSelection`` naming a general row is a no-op inside one window, because the
-   legacy selector reassigns the algorithm after the argmin has already run. On gfx950, with no
-   plugin tuner loaded and ``NCCL_ALGO`` unset in the environment, a single-node AllReduce whose
-   per-rank size is between 64 and 262144 bytes inclusive is forced to ``TREE``/``LL``.
-   ``RING_SIMPLE`` asked for in that window is silently not honored. Three sibling guards in
-   ``getAlgoInfo`` have the same shape, including one that forces ``RING`` for single-node
-   AllReduce on gfx1200 and gfx1201.
+   RCCL's per-architecture tuning runs after the argmin and refines the choice only inside the
+   selection. Examples are ``TREE``/``LL`` for small single-node AllReduce on gfx950, ``RING``
+   for single-node AllReduce on gfx1200 and gfx1201, and the per-architecture protocol
+   thresholds. So ``TREE`` on gfx1201 can still get LL or Simple from RCCL's thresholds, while
+   ``TREE_LL`` runs Tree/LL. If something outside that tuning still moves the call out of the
+   selection, for example a tuner plugin that claims a blanked cell or
+   ``RCCL_WARP_SPEED_FORCE_ENABLE``, the call fails with ``ncclInvalidArgument`` when
+   ``forceAlgSelection`` is ``1``.
 
 Matching is a case-insensitive **name prefix**, not an exact comparison. A short name therefore
 selects a family:
 
 *  ``SYMK_LL`` selects three rows, not two: the AllGather ``SYMK_LL`` (bit 26) and ``SYMK_LLMC``
-   (bit 27), and also the ReduceScatter ``SYMK_LL`` (bit 34). A registry name is unique per
+   (bit 27), and also the ReduceScatter ``SYMK_LL`` (bit 33). A registry name is unique per
    collective but can repeat across collectives, and the prefix match does not look at the
    collective, so a name shared by two collectives selects both rows.
 *  ``SYMK_RailA2A`` selects both ``SYMK_RailA2A_LsaLD`` and ``SYMK_RailA2A_LsaLDMC``.
@@ -373,9 +381,36 @@ and the cost model picks the cheapest member of that set.
 
 .. note::
 
-   Copy engine methods have no rows in the registry and cannot be named through ``algSelection``.
+   Copy engine methods have no rows in the registry and cannot be named through ``algSelection``,
+   so a call with a per-call ``algSelection`` does not take RCCL's automatic Copy Engine paths.
+   ``NCCL_CTA_POLICY_ZERO``, the explicit Copy Engine request, still takes precedence, as in NCCL.
    Process-wide overrides such as ``NCCL_ALGO``, ``NCCL_PROTO``, and ``NCCL_SYM_KERNEL`` take
    precedence over a per-call ``algSelection`` for any collective they force.
+
+Single-node Broadcast Ring LL ceiling
+=====================================
+
+On gfx950 and gfx942, a table-driven ceiling can change a Ring Simple Broadcast
+choice to Ring LL. It applies to two through eight ranks, one per unpartitioned
+GPU, with all-pairs XGMI and P2P enabled. Other communicators keep the tuning
+model. Existing LL and LL128 choices are not changed, and Ring LL must remain
+available in the call's cost table.
+
+The ceiling is 4 KiB times the ring channel count times ``(ranks - 1)`` squared,
+capped at 16 MiB, on gfx950. On gfx942 it is 768 bytes times
+``(ring channels * (ranks - 1))`` to the power 1.5, capped at 5 MiB. The channel
+count is the ``coll channels`` value in the ``NCCL_DEBUG=INFO`` initialization
+log. Channel and CTA settings therefore affect the computed ceiling.
+
+Use ``NCCL_PROTO=LL`` and ``NCCL_PROTO=Simple`` in separate processes for matched
+protocol measurements. Use ``RCCL_DDA_ENABLE=0`` when the comparison should
+exclude the separate DDA path. There is no additional threshold override.
+Explicit protocol selection and a matching tuner-plugin choice take precedence.
+
+The ceiling also applies to registered buffers. Ring LL does not use the Simple
+protocol's IPC user-buffer registration path, so registration alone does not
+guarantee zero-copy behavior or a performance improvement. Compare registered
+and unregistered buffers separately when validating a new setup.
 
 Related environment variables
 =============================

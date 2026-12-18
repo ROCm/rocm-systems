@@ -14,12 +14,16 @@
 #include "rocjitsu/kmd/linux/events.h"
 #include "rocjitsu/kmd/linux/kfd_topology.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
+#include "rocjitsu/kmd/linux/private_kfd_fd.h"
+#include "rocjitsu/vm/amdgpu/gpu_backing_range.h"
 #include "rocjitsu/vm/amdgpu/gpu_handles.h"
 #include "rocjitsu/vm/amdgpu/legacy_page_table.h"
 #include "rocjitsu/vm/amdgpu/mtype.h"
 #include "rocjitsu/vm/amdgpu/prt_residency.h"
 #include "rocjitsu/vm/amdgpu/raw_backing_write_gate.h"
 #include "rocjitsu/vm/amdgpu/vm_mutation_epoch.h"
+#include "simdojo/components/retained_memory_range.h"
+#include "uapi/linux/kfd_ioctl.h"
 #include "util/distributed_shared_mutex.h"
 #include "util/intrusive_shared_ptr.h"
 #include "util/unique_handle.h"
@@ -27,9 +31,11 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <iterator>
 #include <memory>
 #include <memory_resource>
@@ -37,7 +43,6 @@
 #include <optional>
 #include <shared_mutex>
 #include <span>
-#include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -53,6 +58,12 @@ namespace rocjitsu {
 struct GemObject;
 class PrivateGttCopySourceGate;
 
+/// Identity of the socket connection that received a provisional backing.
+struct AllocationSession {};
+
+/// An offer is held only until the mapping decision on its connection.
+enum class RenderOffer : uint8_t { None, Initialize, Check, Preview };
+
 /// @brief Per-process KFD state.
 ///
 /// @details Mirrors the kernel's kfd_process + kfd_process_device for a
@@ -62,6 +73,8 @@ class PrivateGttCopySourceGate;
 class KfdProcess {
 public:
   class PageTableTransaction;
+  struct GpuGrantRange;
+  struct GpuGrantIndex;
   enum class SvmAccessMode { Access, AccessInPlace, NoAccess };
 
   /// @brief Per-GPU state within a process.
@@ -78,9 +91,12 @@ public:
     std::vector<DoorbellView> doorbell_views;
     /// @brief Stable driver-side alias used exclusively by the command processor.
     void *doorbell_monitor_page = nullptr;
+    size_t doorbell_monitor_size = 0;
+    /// Size established by the first successful client view, retained across unmaps.
     size_t doorbell_page_size = 0;
-    uint64_t next_doorbell_offset = 0;
-    std::vector<uint32_t> free_doorbell_offsets;
+    // Queue doorbell IDs are ten bits wide, regardless of host page size.
+    static constexpr size_t kDoorbellSlots = 1024;
+    std::bitset<kDoorbellSlots> doorbells;
     uint64_t scratch_backing_va = 0;
     uint64_t trap_tba_addr = 0;
     uint64_t trap_tma_addr = 0;
@@ -133,7 +149,7 @@ public:
     [[nodiscard]] std::byte *data() const { return static_cast<std::byte *>(mapping_); }
     [[nodiscard]] size_t size() const { return size_; }
     [[nodiscard]] uint32_t gpu_id() const { return gpu_id_; }
-    [[nodiscard]] uint64_t backing_id() const { return backing_id_; }
+    [[nodiscard]] uint64_t backing_id() const { return backing_identity_.id; }
     [[nodiscard]] bool controlled_peer_for_testing() const { return controlled_peer_for_testing_; }
 
   private:
@@ -141,7 +157,7 @@ public:
     size_t size_ = 0;
     uint32_t gpu_id_ = 0;
     const bool controlled_peer_for_testing_ = false;
-    const uint64_t backing_id_;
+    simdojo::BackingStoreIdentity backing_identity_;
   };
 
   /// @brief Request-bounded view of canonical BO bytes for a future peer route.
@@ -153,6 +169,11 @@ public:
     [[nodiscard]] explicit operator bool() const { return owner_ != nullptr; }
     [[nodiscard]] std::byte *data() const { return owner_ ? owner_->data() + offset_ : nullptr; }
     [[nodiscard]] std::span<std::byte> bytes() const { return {data(), size_}; }
+    [[nodiscard]] amdgpu::GpuBackingRange retain_backing_range() const noexcept {
+      return {owner_gpu_id(),
+              simdojo::RetainedMemoryRange::from_mapping(std::shared_ptr<std::byte>(owner_, data()),
+                                                         backing_id(), file_offset(), size())};
+    }
     [[nodiscard]] uint64_t file_offset() const { return offset_; }
     [[nodiscard]] size_t size() const { return size_; }
     [[nodiscard]] uint32_t owner_gpu_id() const { return owner_ ? owner_->gpu_id() : 0; }
@@ -213,6 +234,23 @@ public:
     int export_access_mode = -1;
     uint32_t gpu_id = 0;
     bool user_va = false;
+    // Only the socket daemon stages a range claim until the backing is
+    // delivered. A nonzero cursor marks the end of an automatic reservation.
+    bool pending_delivery = false;
+    uint64_t reserved_va_end = 0;
+    // A render view may initialize each page of a socket backing once.
+    RenderOffer render_offer = RenderOffer::None;
+    uint64_t render_pages = 0;
+    std::weak_ptr<AllocationSession> render_owner;
+    bool unavailable() const {
+      return pending_delivery || render_offer != RenderOffer::None || retirement_in_progress;
+    }
+    // A residency check never writes the backing. Queues with an
+    // existing grant must remain usable while it is outstanding.
+    bool gpu_access_blocked() const {
+      return pending_delivery || retirement_in_progress ||
+             (render_offer != RenderOffer::None && render_offer != RenderOffer::Check);
+    }
     // Original USERPTR CPU address; GPU VA may be a separate range.
     uint64_t userptr_cpu_address = 0;
     // Bytes of the original USERPTR client VMA that still survive host mapping
@@ -224,7 +262,7 @@ public:
     // policy, which may differ from an imported allocation's local GTT/UC flags.
     bool has_export_mapping_flags = false;
     uint32_t export_mapping_flags = 0;
-    int dmabuf_fd = -1;
+    int dmabuf_fd = -1; ///< Retained import descriptor, owned by this allocation.
     enum class HostMappingKind {
       None,
       Caller,          ///< Preexisting caller VMA; BO teardown leaves it mapped.
@@ -268,8 +306,7 @@ public:
     // Scratch backing is created by the driver for an executing GPU request,
     // rather than by an application KFD allocation/MAP sequence.
     bool driver_gpu_mapping = false;
-    // A page-table allocation failure can leave a mapped prefix. A later
-    // scratch request must finish the map before treating this VA as backed.
+    // A rejected scratch map must be retried before treating this VA as backed.
     bool scratch_mapping_incomplete = false;
     uint64_t driver_admission_generation = 0;
     // KFD MAP/UNMAP grants. The process page table is shared by all local
@@ -329,6 +366,7 @@ public:
     size_t first_extent_bytes = 0;
     bool peer_candidate = false;
     bool first_peer_candidate = false;
+    bool peer_atomic_backing = false;
     // Only the first range may supply an owned local-write effect. This is
     // independent of the aggregate raw-backing write policy.
     bool first_controlled_local_write_candidate = false;
@@ -369,8 +407,9 @@ public:
   /// @details UC access decisions intentionally expose generation zero, so an
   /// ingress consumer must compare against this live grant index instead.
   [[nodiscard]] bool gpu_alias_grant_current(const GpuAliasRecord &alias) const {
-    if (alias.process_id != process_id_ || alias.process_incarnation != process_incarnation_)
+    if (alias.process_id != process_id_ || alias.process_incarnation != process_incarnation_) {
       return false;
+    }
     std::shared_lock lock(gpu_grants_mutex_);
     const std::shared_ptr<const GpuGrantIndex> &grants = gpu_grants_;
     const GpuAliasSnapshot &aliases = alias.local ? grants->local_aliases : grants->aliases;
@@ -393,6 +432,7 @@ public:
   /// Bounds of an isolated grant with uniform routing and permissions.
   GpuGrantDecision gpu_access_grant_bounds(uint32_t gpu_id, uint64_t address, size_t size,
                                            std::pair<uint64_t, uint64_t> &bounds) const {
+    bounds = {};
     return gpu_access_grant_impl(gpu_id, address, size, nullptr, false, &bounds);
   }
 
@@ -421,27 +461,32 @@ private:
   gpu_access_grant_impl(uint32_t gpu_id, uint64_t address, size_t size, GpuBackingLease *backing,
                         bool local_backing = false,
                         std::pair<uint64_t, uint64_t> *bounds = nullptr) const {
-    if (size == 0 || size - 1 > UINT64_MAX - address)
+    if (size == 0 || size - 1 > UINT64_MAX - address) {
       return {};
+    }
     std::shared_lock lock(gpu_grants_mutex_);
     const std::shared_ptr<const GpuGrantIndex> &grants = gpu_grants_;
-    if (!grants->valid)
+    if (!grants->valid) {
       return {};
+    }
     // SVM NO_ACCESS also applies to ordinary host pages, which have no KFD
     // allocation or retired-range entry in the grant index.
     const uint64_t last_byte = address + size - 1;
-    const auto first_denial =
-        std::lower_bound(grants->svm_denials.begin(), grants->svm_denials.end(),
-                         std::pair{gpu_id, address}, [](const auto &range, const auto &key) {
-                           return std::pair{range.gpu_id, range.gpu_va} < key;
-                         });
+    const auto at_or_after = [&](const auto &ranges) {
+      return std::lower_bound(ranges.begin(), ranges.end(), std::pair{gpu_id, address},
+                              [](const auto &range, const auto &key) {
+                                return std::pair{range.gpu_id, range.gpu_va} < key;
+                              });
+    };
+    const auto first_denial = at_or_after(grants->svm_denials);
     const auto overlaps = [&](const auto &range) {
       return range.gpu_id == gpu_id && range.gpu_va <= last_byte &&
              range.gpu_va + range.size > address;
     };
     if ((first_denial != grants->svm_denials.end() && overlaps(*first_denial)) ||
-        (first_denial != grants->svm_denials.begin() && overlaps(*std::prev(first_denial))))
+        (first_denial != grants->svm_denials.begin() && overlaps(*std::prev(first_denial)))) {
       return {};
+    }
     uint64_t generation = 0;
     bool matched = false;
     bool cacheable = true;
@@ -455,21 +500,25 @@ private:
     for (size_t index = static_cast<size_t>(first - grants->max_end_prefix.begin());
          index < grants->ranges.size(); ++index) {
       const auto &range = grants->ranges[index];
-      if (range.gpu_va > last_byte)
+      if (range.gpu_va > last_byte) {
         break;
+      }
       const uint64_t range_end = range.gpu_va + range.size;
-      if (range_end <= address)
+      if (range_end <= address) {
         continue;
+      }
       // Every touched range must join the preceding one without a hole or an
       // overlap. Keep scanning after covering the request to reject a second
       // allocation that overlaps an otherwise valid first one.
-      if (range.gpu_va > covered_end || (matched && range.gpu_va < previous_end))
+      if (range.gpu_va > covered_end || (matched && range.gpu_va < previous_end)) {
         return decision;
+      }
       if (bounds && !matched && grants->svm_denials.empty() &&
           (index == 0 || grants->max_end_prefix[index - 1] <= range.gpu_va) &&
           (index + 1 == grants->ranges.size() || grants->ranges[index + 1].gpu_va >= range_end) &&
-          address >= range.gpu_va && last_byte < range_end)
+          address >= range.gpu_va && last_byte < range_end) {
         *bounds = {range.gpu_va, range_end};
+      }
       if (!matched) {
         decision.domain = range.domain;
         decision.owner_gpu_id = range.owner_gpu_id;
@@ -477,6 +526,15 @@ private:
             static_cast<size_t>(std::min<uint64_t>(size, range_end - address));
         decision.first_peer_candidate =
             range.domain == GpuGrantDomain::Vram && range.owner_gpu_id != gpu_id;
+        // The IPC mapping starts at byte zero of the backing. Both the GPU
+        // operand and its backing offset must be naturally aligned.
+        decision.peer_atomic_backing =
+            decision.first_peer_candidate && range.writable && (size == 4 || size == 8) &&
+            ((address | range.gpu_va) & (size - 1)) == 0 && decision.first_extent_bytes == size &&
+            range.backing_owner && range.backing_owner->gpu_id() == range.owner_gpu_id &&
+            last_byte - range.gpu_va < range.backing_owner->size() &&
+            !range.cacheable_peer_for_testing &&
+            !range.backing_owner->controlled_peer_for_testing();
         decision.first_controlled_local_write_candidate =
             range.domain == GpuGrantDomain::Vram && range.owner_gpu_id == gpu_id &&
             range.backing_owner &&
@@ -484,25 +542,29 @@ private:
              range.backing_owner->controlled_peer_for_testing());
       }
       if (range.domain == GpuGrantDomain::Vram && range.owner_gpu_id != gpu_id) {
-        if (decision.peer_candidate && decision.peer_owner_gpu_id != range.owner_gpu_id)
+        if (decision.peer_candidate && decision.peer_owner_gpu_id != range.owner_gpu_id) {
           decision.mixed_peer_owners = true;
-        if (!decision.peer_candidate)
+        }
+        if (!decision.peer_candidate) {
           decision.peer_owner_gpu_id = range.owner_gpu_id;
+        }
         decision.peer_candidate = true;
       }
       // The controlled peer fixture has no coherence path for owner raw
       // writes. Accumulate across the entire request, not just its first BO.
       if (range.domain == GpuGrantDomain::Vram && range.owner_gpu_id == gpu_id &&
           (range.cacheable_peer_for_testing ||
-           (range.backing_owner && range.backing_owner->controlled_peer_for_testing())))
+           (range.backing_owner && range.backing_owner->controlled_peer_for_testing()))) {
         decision.direct_backing_write_allowed = false;
+      }
       uint64_t range_generation = 0;
       if (range.driver_gpu_mapping) {
         range_generation = range.driver_admission_generation;
       } else {
         const auto grant = range.admission_generations.find(gpu_id);
-        if (grant == range.admission_generations.end())
+        if (grant == range.admission_generations.end()) {
           return decision;
+        }
         range_generation = grant->second;
       }
       if (!matched) {
@@ -523,21 +585,56 @@ private:
       covered_end = range_end;
       previous_end = range_end;
     }
-    if (matched && covered_end <= last_byte)
+    if (matched && covered_end <= last_byte) {
       return decision;
+    }
     if (bounds && !matched && grants->svm_denials.empty()) {
-      // Queue rings and code can be outside allocated BOs. The gap between
-      // neighboring ranges has one local policy until the next publication.
+      // Queue rings and code can be outside allocated BOs.
       const size_t index = static_cast<size_t>(first - grants->max_end_prefix.begin());
       *bounds = {index ? grants->max_end_prefix[index - 1] : 0,
                  index == grants->ranges.size() ? UINT64_MAX : grants->ranges[index].gpu_va};
+    }
+    if (cacheable && decision.domain == GpuGrantDomain::Unknown &&
+        !grants->svm_cache_ranges.empty()) {
+      // Host registrations can lack a BO or reclaim a retired USERPTR.
+      const auto &ranges = grants->svm_cache_ranges;
+      const auto next = at_or_after(ranges);
+      const auto prev = next == ranges.begin() ? ranges.end() : std::prev(next);
+      const auto first_hit = prev != ranges.end() && overlaps(*prev) ? prev : next;
+      const bool touches = first_hit != ranges.end() && overlaps(*first_hit);
+      if (touches) {
+        // Only a single restored ACCESS span can supply a cache tag. A
+        // reclaimed USERPTR already has its own per-GPU grant generation.
+        cacheable = first_hit->mode == SvmAccessMode::Access && first_hit->gpu_va <= address &&
+                    last_byte < first_hit->gpu_va + first_hit->size;
+        if (!matched) {
+          generation = first_hit->generation;
+        }
+      }
+      if (bounds && bounds->first < bounds->second) {
+        // A cached grant must not cross a bypass or generation boundary.
+        if (!cacheable) {
+          *bounds = {};
+        } else if (touches) {
+          bounds->first = std::max(bounds->first, first_hit->gpu_va);
+          bounds->second = std::min(bounds->second, first_hit->gpu_va + first_hit->size);
+        } else {
+          if (next != ranges.end() && next->gpu_id == gpu_id) {
+            bounds->second = std::min(bounds->second, next->gpu_va);
+          }
+          if (prev != ranges.end() && prev->gpu_id == gpu_id) {
+            bounds->first = std::max(bounds->first, prev->gpu_va + prev->size);
+          }
+        }
+      }
     }
     // Queue rings and driver-owned mappings can live outside allocations_.
     // A span crossing grants is valid architecturally, but cannot use one
     // generation to identify every cache line it touches.
     if (backing && single_backing && backing_offset <= single_backing->size() &&
-        size <= single_backing->size() - backing_offset)
+        size <= single_backing->size() - backing_offset) {
       *backing = GpuBackingLease(std::move(single_backing), backing_offset, size);
+    }
     decision.allowed = true;
     decision.generation = cacheable ? generation : 0;
     decision.cacheable = cacheable;
@@ -545,26 +642,29 @@ private:
   }
 
 public:
-  /// @brief Allocate an identity for the next GPU MAP or driver-created range.
+  /// @brief Allocate an identity for the next GPU memory admission.
   /// @pre The caller holds alloc_mutex_.
   uint64_t next_gpu_admission_generation_locked() {
-    if (++gpu_admission_generation_ == 0)
+    if (++gpu_admission_generation_ == 0) {
       ++gpu_admission_generation_;
+    }
     return gpu_admission_generation_;
   }
 
   /// @pre The caller holds alloc_mutex_.
   uint64_t next_host_view_generation_locked() {
-    if (++host_view_generation_ == 0)
+    if (++host_view_generation_ == 0) {
       ++host_view_generation_;
+    }
     return host_view_generation_;
   }
 
   /// @brief Keep a freed GPU VA denied while the process VMID remains live.
   /// @pre The caller holds alloc_mutex_.
   void retire_gpu_range_locked(uint64_t gpu_va, uint64_t size, bool host_vma_backed = false) {
-    if (size == 0 || size > UINT64_MAX - gpu_va)
+    if (size == 0 || size > UINT64_MAX - gpu_va) {
       return;
+    }
     const uint64_t end = gpu_va + size;
     std::vector<GpuGrantRange> updated;
     updated.reserve(retired_gpu_ranges_.size() + 3);
@@ -611,17 +711,15 @@ public:
         }
       }
     }
-    if (!inserted)
+    if (!inserted) {
       append(denied);
+    }
     retired_gpu_ranges_ = std::move(updated);
   }
 
-  /// @brief Replace a tombstone only for bytes claimed by a new allocation.
-  /// @pre The caller holds alloc_mutex_.
-  void claim_gpu_range_locked(uint64_t gpu_va, uint64_t size) {
-    if (size == 0 || size > UINT64_MAX - gpu_va)
-      return;
-    const uint64_t end = gpu_va + size;
+private:
+  /// @pre The caller holds alloc_mutex_ and passes a nonwrapping range.
+  std::vector<GpuGrantRange> retired_ranges_outside_locked(uint64_t gpu_va, uint64_t end) const {
     std::vector<GpuGrantRange> remaining;
     remaining.reserve(retired_gpu_ranges_.size() + 1);
     for (const auto &range : retired_gpu_ranges_) {
@@ -642,6 +740,18 @@ public:
         remaining.push_back(std::move(suffix));
       }
     }
+    return remaining;
+  }
+
+public:
+  /// @brief Replace a tombstone only for bytes claimed by a new allocation.
+  /// @pre The caller holds alloc_mutex_.
+  void claim_gpu_range_locked(uint64_t gpu_va, uint64_t size) {
+    if (size == 0 || size > UINT64_MAX - gpu_va) {
+      return;
+    }
+    const uint64_t end = gpu_va + size;
+    auto remaining = retired_ranges_outside_locked(gpu_va, end);
     // A new BO or host view at this VA must not inherit an earlier host SVM
     // denial. Prepare both vectors before changing either published state.
     std::vector<GpuSvmDeniedRange> remaining_denials;
@@ -652,10 +762,12 @@ public:
         remaining_denials.push_back(range);
         continue;
       }
-      if (range.gpu_va < gpu_va)
+      if (range.gpu_va < gpu_va) {
         remaining_denials.push_back({range.gpu_id, range.gpu_va, gpu_va - range.gpu_va});
-      if (end < old_end)
+      }
+      if (end < old_end) {
         remaining_denials.push_back({range.gpu_id, end, old_end - end});
+      }
     }
     (void)clear_svm_access_locked(gpu_va, size);
     retired_gpu_ranges_ = std::move(remaining);
@@ -669,18 +781,37 @@ public:
     const uint64_t end = gpu_va + size;
     std::vector<GpuSvmAccessRange> access;
     access.reserve(svm_access_ranges_.size() + 3);
+    uint64_t cursor = gpu_va;
     for (const auto &range : svm_access_ranges_) {
       const uint64_t old_end = range.gpu_va + range.size;
       if (range.gpu_id != gpu_id || old_end <= gpu_va || end <= range.gpu_va) {
         access.push_back(range);
         continue;
       }
-      if (range.gpu_va < gpu_va)
-        access.push_back({gpu_id, range.gpu_va, gpu_va - range.gpu_va, range.mode});
-      if (end < old_end)
-        access.push_back({gpu_id, end, old_end - end, range.mode});
+      if (range.gpu_va < gpu_va) {
+        access.push_back(
+            {gpu_id, range.gpu_va, gpu_va - range.gpu_va, range.mode, range.generation});
+      }
+      if (mode == SvmAccessMode::Access) {
+        // A host update during bypass can leave the old line resident if the
+        // GPU never touched it. Renew only the bytes returning to cached access.
+        const uint64_t begin = std::max(gpu_va, range.gpu_va);
+        const uint64_t limit = std::min(end, old_end);
+        if (cursor < begin) {
+          access.push_back({gpu_id, cursor, begin - cursor, mode});
+        }
+        const uint64_t generation =
+            range.mode == mode ? range.generation : next_gpu_admission_generation_locked();
+        access.push_back({gpu_id, begin, limit - begin, mode, generation});
+        cursor = limit;
+      }
+      if (end < old_end) {
+        access.push_back({gpu_id, end, old_end - end, range.mode, range.generation});
+      }
     }
-    access.push_back({gpu_id, gpu_va, size, mode});
+    if (cursor < end) {
+      access.push_back({gpu_id, cursor, end - cursor, mode});
+    }
     std::sort(access.begin(), access.end(), [](const auto &left, const auto &right) {
       return std::pair{left.gpu_id, left.gpu_va} < std::pair{right.gpu_id, right.gpu_va};
     });
@@ -689,6 +820,7 @@ public:
     for (const auto &range : access) {
       if (!merged_access.empty() && merged_access.back().gpu_id == range.gpu_id &&
           merged_access.back().mode == range.mode &&
+          merged_access.back().generation == range.generation &&
           merged_access.back().gpu_va + merged_access.back().size == range.gpu_va) {
         merged_access.back().size += range.size;
       } else {
@@ -703,13 +835,16 @@ public:
         updated.push_back(range);
         continue;
       }
-      if (range.gpu_va < gpu_va)
+      if (range.gpu_va < gpu_va) {
         updated.push_back({gpu_id, range.gpu_va, gpu_va - range.gpu_va});
-      if (end < old_end)
+      }
+      if (end < old_end) {
         updated.push_back({gpu_id, end, old_end - end});
+      }
     }
-    if (mode == SvmAccessMode::NoAccess)
+    if (mode == SvmAccessMode::NoAccess) {
       updated.push_back({gpu_id, gpu_va, size});
+    }
     std::sort(updated.begin(), updated.end(), [](const auto &left, const auto &right) {
       return std::pair{left.gpu_id, left.gpu_va} < std::pair{right.gpu_id, right.gpu_va};
     });
@@ -747,40 +882,50 @@ public:
     bool has_access = false;
     bool has_in_place = false;
     for (const auto &range : svm_access_ranges_) {
-      if (range.gpu_va >= end || range.gpu_va + range.size <= gpu_va)
+      if (range.gpu_va >= end || range.gpu_va + range.size <= gpu_va) {
         continue;
+      }
       has_range = true;
-      if (range.gpu_id != gpu_id)
+      if (range.gpu_id != gpu_id) {
         continue;
-      if (range.mode == SvmAccessMode::NoAccess)
+      }
+      if (range.mode == SvmAccessMode::NoAccess) {
         return SvmAccessMode::NoAccess;
+      }
       has_access |= range.mode == SvmAccessMode::Access;
       has_in_place |= range.mode == SvmAccessMode::AccessInPlace;
-      if (has_access && has_in_place)
+      if (has_access && has_in_place) {
         return SvmAccessMode::NoAccess;
+      }
     }
-    if (!has_range)
+    if (!has_range) {
       return SvmAccessMode::Access;
+    }
     // Each GPU's ranges are disjoint. A range for another GPU establishes an
     // SVM object even where this GPU has no explicit mode. GET_ATTR reports
     // NO_ACCESS for those bytes, unlike a gap with no object at all; only an
     // explicit target-GPU NO_ACCESS also closes raw host-page admission.
     for (const auto &range : svm_access_ranges_) {
-      if (range.gpu_id == gpu_id || range.gpu_va >= end || range.gpu_va + range.size <= gpu_va)
+      if (range.gpu_id == gpu_id || range.gpu_va >= end || range.gpu_va + range.size <= gpu_va) {
         continue;
+      }
       const uint64_t other_end = std::min(end, range.gpu_va + range.size);
       uint64_t covered_until = std::max(gpu_va, range.gpu_va);
       for (const auto &own : svm_access_ranges_) {
-        if (own.gpu_id != gpu_id || own.gpu_va + own.size <= covered_until)
+        if (own.gpu_id != gpu_id || own.gpu_va + own.size <= covered_until) {
           continue;
-        if (own.gpu_va > covered_until)
+        }
+        if (own.gpu_va > covered_until) {
           break;
+        }
         covered_until = std::min(other_end, own.gpu_va + own.size);
-        if (covered_until == other_end)
+        if (covered_until == other_end) {
           break;
+        }
       }
-      if (covered_until != other_end)
+      if (covered_until != other_end) {
         return SvmAccessMode::NoAccess;
+      }
     }
     return has_in_place ? SvmAccessMode::AccessInPlace : SvmAccessMode::Access;
   }
@@ -791,8 +936,9 @@ public:
     const uint64_t end = gpu_va + size;
     if (std::ranges::none_of(svm_access_ranges_, [&](const auto &range) {
           return range.gpu_va < end && gpu_va < range.gpu_va + range.size;
-        }))
+        })) {
       return false;
+    }
     std::vector<GpuSvmAccessRange> remaining;
     remaining.reserve(svm_access_ranges_.size() + 1);
     bool changed = false;
@@ -803,13 +949,17 @@ public:
         continue;
       }
       changed = true;
-      if (range.gpu_va < gpu_va)
-        remaining.push_back({range.gpu_id, range.gpu_va, gpu_va - range.gpu_va, range.mode});
-      if (end < old_end)
-        remaining.push_back({range.gpu_id, end, old_end - end, range.mode});
+      if (range.gpu_va < gpu_va) {
+        remaining.push_back(
+            {range.gpu_id, range.gpu_va, gpu_va - range.gpu_va, range.mode, range.generation});
+      }
+      if (end < old_end) {
+        remaining.push_back({range.gpu_id, end, old_end - end, range.mode, range.generation});
+      }
     }
-    if (changed)
+    if (changed) {
       svm_access_ranges_ = std::move(remaining);
+    }
     return changed;
   }
 
@@ -837,10 +987,12 @@ public:
         const uint64_t removed_begin = std::max(gpu_va, view.gpu_va);
         const uint64_t removed_end = std::min(end, view_end);
         claim_gpu_range_locked(removed_begin, removed_end - removed_begin);
-        if (view.gpu_va < removed_begin)
+        if (view.gpu_va < removed_begin) {
           remaining_views.push_back({view.gpu_va, removed_begin - view.gpu_va});
-        if (removed_end < view_end)
+        }
+        if (removed_end < view_end) {
           remaining_views.push_back({removed_end, view_end - removed_end});
+        }
       }
       retired_identity_views_ = std::move(remaining_views);
     }
@@ -848,12 +1000,14 @@ public:
       return range.gpu_va < end && gpu_va < range.gpu_va + range.size;
     };
     for (auto &[handle, allocation] : allocations_) {
-      if (handle == preserve_userptr_handle)
+      if (handle == preserve_userptr_handle) {
         continue;
+      }
       if (std::ranges::none_of(allocation.userptr_host_vma_spans, [&](const auto &span) {
             return span.first < end && gpu_va < span.first + span.second;
-          }))
+          })) {
         continue;
+      }
       std::vector<std::pair<uint64_t, uint64_t>> surviving;
       surviving.reserve(allocation.userptr_host_vma_spans.size() + 1);
       for (const auto &[start, length] : allocation.userptr_host_vma_spans) {
@@ -862,10 +1016,12 @@ public:
           surviving.emplace_back(start, length);
           continue;
         }
-        if (start < gpu_va)
+        if (start < gpu_va) {
           surviving.emplace_back(start, gpu_va - start);
-        if (end < span_end)
+        }
+        if (end < span_end) {
           surviving.emplace_back(end, span_end - end);
+        }
       }
       allocation.userptr_host_vma_spans = std::move(surviving);
     }
@@ -875,8 +1031,9 @@ public:
         std::ranges::any_of(retired_gpu_ranges_, [&](const auto &range) {
           return range.host_vma_backed && overlaps(range);
         });
-    if (!has_denials && !has_host_tombstones && !has_access)
+    if (!has_denials && !has_host_tombstones && !has_access) {
       return retired_view_removed;
+    }
     std::vector<GpuSvmDeniedRange> remaining;
     if (has_denials) {
       remaining.reserve(svm_denied_ranges_.size() + 1);
@@ -886,10 +1043,12 @@ public:
           remaining.push_back(range);
           continue;
         }
-        if (range.gpu_va < gpu_va)
+        if (range.gpu_va < gpu_va) {
           remaining.push_back({range.gpu_id, range.gpu_va, gpu_va - range.gpu_va});
-        if (end < old_end)
+        }
+        if (end < old_end) {
           remaining.push_back({range.gpu_id, end, old_end - end});
+        }
       }
     }
     std::vector<GpuGrantRange> remaining_retired;
@@ -914,12 +1073,15 @@ public:
         }
       }
     }
-    if (has_access)
+    if (has_access) {
       (void)clear_svm_access_locked(gpu_va, size);
-    if (has_denials)
+    }
+    if (has_denials) {
       svm_denied_ranges_ = std::move(remaining);
-    if (has_host_tombstones)
+    }
+    if (has_host_tombstones) {
       retired_gpu_ranges_ = std::move(remaining_retired);
+    }
     return true;
   }
 
@@ -949,10 +1111,11 @@ public:
       auto changed = range;
       changed.gpu_va = changed_begin;
       changed.size = changed_end - changed_begin;
-      if (allowed)
+      if (allowed) {
         changed.admission_generations[gpu_id] = next_gpu_admission_generation_locked();
-      else
+      } else {
         changed.admission_generations.erase(gpu_id);
+      }
       updated.push_back(std::move(changed));
       if (changed_end < old_end) {
         auto suffix = range;
@@ -970,33 +1133,33 @@ public:
   /// @brief Publish while retaining the request lock across grant and PTE work.
   /// @pre The caller holds alloc_mutex_ and owns a transaction for this process.
   void publish_gpu_grants_locked(PageTableTransaction &transaction);
-  /// @brief Deny GPU access permanently if host VMA cleanup cannot publish.
-  /// @pre The caller holds alloc_mutex_. No allocation occurs on this path.
-  void fail_closed_gpu_grants_locked() noexcept {
-    gpu_grants_poisoned_ = true;
-    replace_gpu_grants(deny_all_gpu_grants_);
-  }
 
 private:
-  void publish_gpu_grants_impl_locked() {
-    if (gpu_grants_poisoned_) {
-      replace_gpu_grants(deny_all_gpu_grants_);
-      return;
-    }
+  std::shared_ptr<const GpuGrantIndex>
+  build_gpu_grant_index_locked(std::span<const GpuGrantRange> retired_ranges) const {
     auto next = std::make_shared<GpuGrantIndex>();
     next->svm_denials = svm_denied_ranges_;
-    next->ranges.reserve(allocations_.size() + retired_gpu_ranges_.size());
+    for (const auto &range : svm_access_ranges_) {
+      if (range.mode == SvmAccessMode::AccessInPlace || range.generation != 0) {
+        next->svm_cache_ranges.push_back(range);
+      }
+    }
+    next->ranges.reserve(allocations_.size() + retired_ranges.size());
     for (const auto &[handle, allocation] : allocations_) {
       (void)handle;
+      // Delivery reserves the KFD address and handle only. A grant
+      // without admission would shadow any existing pageable SVM.
+      if (allocation.pending_delivery)
+        continue;
       const auto domain =
           allocation.driver_gpu_mapping ? GpuGrantDomain::Driver : allocation.domain;
       next->ranges.push_back({allocation.gpu_va, allocation.size, allocation.admission_generations,
                               allocation.driver_gpu_mapping, allocation.driver_admission_generation,
                               allocation.backing_owner, domain, allocation.gpu_id,
-                              allocation.local_backing_owner,
-                              allocation.cacheable_peer_for_testing});
+                              allocation.local_backing_owner, allocation.cacheable_peer_for_testing,
+                              (allocation.flags & KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE) != 0});
     }
-    next->ranges.insert(next->ranges.end(), retired_gpu_ranges_.begin(), retired_gpu_ranges_.end());
+    next->ranges.insert(next->ranges.end(), retired_ranges.begin(), retired_ranges.end());
     std::sort(next->ranges.begin(), next->ranges.end(),
               [](const GpuGrantRange &left, const GpuGrantRange &right) {
                 return left.gpu_va < right.gpu_va;
@@ -1013,15 +1176,18 @@ private:
     }
     if (next->valid) {
       for (const auto &range : next->ranges) {
-        if (range.domain != GpuGrantDomain::Vram || range.driver_gpu_mapping)
+        if (range.domain != GpuGrantDomain::Vram || range.driver_gpu_mapping) {
           continue;
+        }
         const auto publish_aliases = [&](const std::shared_ptr<const GpuBacking> &owner,
                                          GpuAliasSnapshot &aliases, bool local) {
-          if (!owner || owner->gpu_id() != range.owner_gpu_id || range.size > owner->size())
+          if (!owner || owner->gpu_id() != range.owner_gpu_id || range.size > owner->size()) {
             return;
+          }
           for (const auto &[gpu_id, generation] : range.admission_generations) {
-            if (generation == 0)
+            if (generation == 0) {
               continue;
+            }
             aliases.push_back({owner->backing_id(), process_id_, process_incarnation_, gpu_id,
                                range.gpu_va, 0, static_cast<size_t>(range.size), generation,
                                local});
@@ -1030,11 +1196,12 @@ private:
         publish_aliases(range.backing_owner, next->aliases, false);
         // Once canonical promotion takes ownership, the local cacheable
         // generation cannot also appear as a second alias of those bytes.
-        if (!range.backing_owner)
+        if (!range.backing_owner) {
           publish_aliases(range.local_backing_owner, next->local_aliases, true);
+        }
       }
     }
-    replace_gpu_grants(std::move(next));
+    return next;
   }
 
 public:
@@ -1044,15 +1211,6 @@ public:
     uint64_t alternate_size = 0;
     uint32_t default_policy = 0;
     uint32_t alternate_policy = 0;
-  };
-
-  /// @brief Imported dmabuf descriptor.
-  struct ImportedDmabuf {
-    uint64_t handle = 0;
-    int fd = -1;
-    uint64_t size = 0;
-    uint64_t va = 0;
-    uint32_t gpu_id = 0;
   };
 
   /// @brief SVM range descriptor.
@@ -1113,6 +1271,7 @@ public:
       bool continuously_subscribed = true;
       /// Bits consumed while this particular publication was in flight.
       uint64_t consumed_mask = 0;
+      uint32_t source_id = 0;
     };
 
     /// Active whole-event ownership decisions, keyed by a local monotonic id.
@@ -1122,40 +1281,49 @@ public:
     uint64_t next_notification_claim_id = 1;
     std::unordered_map<uint64_t, NotificationClaim> notification_claims;
 
-    /// Process/device exception bits already used to wake this session.
-    uint64_t notified_process_exception_mask = 0;
-    /// Process/device exception bits reserved by a notifier write in flight.
-    uint64_t pending_process_exception_mask = 0;
-    /// In-flight process/device notifier writes per exception bit.
-    std::array<uint32_t, 64> pending_process_exception_counts{};
+    // Source 0 denotes the process. Each device independently raises and
+    // acknowledges the same exception bits.
+    struct SourceNotifications {
+      uint64_t notified_mask = 0;
+      uint64_t pending_mask = 0;
+      std::array<uint32_t, 64> pending_counts{};
+    };
+    std::unordered_map<uint32_t, SourceNotifications> source_notifications;
     /// A failed or superseded publication still requires a background retry.
     bool notification_retry_needed = false;
     /// QUERY consumed a wake while queue publication still hid its status.
     bool notification_query_retry_needed = false;
 
-    void consume_process_notification(uint64_t mask) {
-      notified_process_exception_mask &= ~mask;
-      for (auto &[_, claim] : notification_claims)
-        claim.consumed_mask |= claim.exception_mask & mask;
-    }
-
-    void begin_process_notification(uint64_t mask) {
-      for (uint32_t bit = 0; bit < 64; ++bit) {
-        const uint64_t bit_mask = uint64_t{1} << bit;
-        if ((mask & bit_mask) == 0)
-          continue;
-        ++pending_process_exception_counts[bit];
-        pending_process_exception_mask |= bit_mask;
+    void consume_process_notification(uint64_t mask, uint32_t source_id = 0) {
+      source_notifications[source_id].notified_mask &= ~mask;
+      for (auto &[_, claim] : notification_claims) {
+        if (claim.source_id == source_id)
+          claim.consumed_mask |= claim.exception_mask & mask;
       }
     }
 
-    void finish_process_notification(uint64_t mask) {
+    void begin_process_notification(uint64_t mask, uint32_t source_id) {
+      auto &source = source_notifications[source_id];
       for (uint32_t bit = 0; bit < 64; ++bit) {
         const uint64_t bit_mask = uint64_t{1} << bit;
-        if ((mask & bit_mask) == 0 || pending_process_exception_counts[bit] == 0)
+        if ((mask & bit_mask) == 0) {
           continue;
-        if (--pending_process_exception_counts[bit] == 0)
-          pending_process_exception_mask &= ~bit_mask;
+        }
+        ++source.pending_counts[bit];
+        source.pending_mask |= bit_mask;
+      }
+    }
+
+    void finish_process_notification(uint64_t mask, uint32_t source_id) {
+      auto &source = source_notifications[source_id];
+      for (uint32_t bit = 0; bit < 64; ++bit) {
+        const uint64_t bit_mask = uint64_t{1} << bit;
+        if ((mask & bit_mask) == 0 || source.pending_counts[bit] == 0) {
+          continue;
+        }
+        if (--source.pending_counts[bit] == 0) {
+          source.pending_mask &= ~bit_mask;
+        }
       }
     }
 
@@ -1168,18 +1336,9 @@ public:
     /// @brief Current wave-launch trap override mask.
     uint32_t launch_override_enable = 0;
 
-    /// @brief Mirrors @c kfd_process::dbg_ev_file (flattened from @c struct @c file* to fd).
-    /// File descriptor used as the debugger notification / poll target.
-    /// -1 when no debugger is attached.
-    int dbg_fd = -1;
-
-    /// @brief Owns @ref dbg_fd when the daemon received it out-of-band.
-    /// @details In daemon mode the notifier is a descriptor dup'd into the
-    /// daemon's own fd table (SCM_RIGHTS), which the session must close when the
-    /// debug session ends (DISABLE) or the process tears down. Engaged only in
-    /// daemon mode; empty in local mode, where @ref dbg_fd is the debugger's own
-    /// descriptor and is not owned here. RAII replaces an explicit close.
-    UniqueDriverFd owned_dbg_fd;
+    /// Reference to the file supplied at ENABLE. A debugger can close or
+    /// replace its original descriptor while the session is attached.
+    PrivateKfdFd dbg_fd;
 
     /// @brief Debugger-authorized access to the target's address space.
     /// @details The ptrace parent opens /proc/<target>/mem and transfers it to
@@ -1189,12 +1348,12 @@ public:
     /// @brief Pins the target process identity and reports target exit.
     /// @details Prevents a stale session from being mistaken for a later process
     /// that reuses the same numeric pid.
-    UniqueDriverFd target_pidfd;
+    PrivateKfdFd target_pidfd;
 
     /// @brief Pins the target's procfs directory used for ptrace authorization.
     /// @details Status is opened relative to this descriptor so authorization
     /// cannot silently switch to a process that reuses the numeric pid.
-    UniqueDriverFd target_procfd;
+    PrivateKfdFd target_procfd;
 
     /// @brief Mirrors @c kfd_process::debugger_process (stored as pid instead of pointer).
     /// Linux PID of the attached debugger (ptrace parent). 0 when not attached.
@@ -1217,7 +1376,7 @@ public:
     /// @brief Pins the debugger process identity and reports debugger exit.
     /// @details Mirrors the kernel's debugger-process notifier: the session is
     /// disabled when the debugger task exits, even if the target remains alive.
-    UniqueDriverFd debugger_pidfd;
+    PrivateKfdFd debugger_pidfd;
 
     /// @brief One programmed hardware address-watch register (TCP_WATCH0..3).
     struct AddressWatch {
@@ -1236,8 +1395,9 @@ public:
 
       /// @brief Return whether an access overlaps the watched address block.
       [[nodiscard]] constexpr bool overlaps(uint64_t access_address, uint32_t bytes) const {
-        if (!active || bytes == 0)
+        if (!active || bytes == 0) {
           return false;
+        }
         const uint64_t block_base = address & mask;
         const uint64_t block_size = ~mask + 1;
         const uint64_t access_end =
@@ -1268,8 +1428,9 @@ public:
       for (uint32_t slot = 0; slot < kMaxAddressWatches; ++slot) {
         const auto &watch = address_watches[slot];
         if (watch.mode < 32 && ((matching_modes >> watch.mode) & 1u) != 0 &&
-            watch.overlaps(access_address, bytes))
+            watch.overlaps(access_address, bytes)) {
           slots |= uint32_t{1} << slot;
+        }
       }
       return slots;
     }
@@ -1322,19 +1483,23 @@ public:
   bool active_gpu_grant_overlaps(PageTableTransaction &transaction, uint64_t gpu_va,
                                  size_t size) const {
     if (transaction.process_ != this || !transaction.request_lock_.owns_lock() || size == 0 ||
-        size - 1 > UINT64_MAX - gpu_va)
+        size - 1 > UINT64_MAX - gpu_va) {
       return true;
+    }
     std::shared_lock lock(gpu_grants_mutex_);
     const std::shared_ptr<const GpuGrantIndex> &grants = gpu_grants_;
-    if (!grants || !grants->valid)
+    if (!grants || !grants->valid) {
       return true;
+    }
     const uint64_t last_byte = gpu_va + size - 1;
     for (const auto &range : grants->ranges) {
-      if (range.size == 0 || range.size > UINT64_MAX - range.gpu_va)
+      if (range.size == 0 || range.size > UINT64_MAX - range.gpu_va) {
         return true;
+      }
       if (range.gpu_va <= last_byte && gpu_va <= range.gpu_va + range.size - 1 &&
-          (!range.admission_generations.empty() || range.driver_gpu_mapping))
+          (!range.admission_generations.empty() || range.driver_gpu_mapping)) {
         return true;
+      }
     }
     return false;
   }
@@ -1345,12 +1510,15 @@ public:
   PageTableMutationResult has_foreign_resident_overlap(PageTableTransaction &transaction,
                                                        uint64_t gpu_va, size_t size,
                                                        VaOwner va_owner) const {
-    if (transaction.process_ != this || !transaction.request_lock_.owns_lock())
+    if (transaction.process_ != this || !transaction.request_lock_.owns_lock()) {
       return PageTableMutationResult::InvalidTransaction;
-    if (size == 0)
+    }
+    if (size == 0) {
       return PageTableMutationResult::Applied;
-    if (size - 1 > UINT64_MAX - gpu_va)
+    }
+    if (size - 1 > UINT64_MAX - gpu_va) {
       return PageTableMutationResult::InvalidRange;
+    }
     std::unique_lock lock(page_table_mutex_);
     return has_foreign_va_overlap_locked(gpu_va, size, va_owner, false)
                ? PageTableMutationResult::ForeignOwnerCollision
@@ -1375,15 +1543,19 @@ public:
                                     amdgpu::Mtype mtype = amdgpu::Mtype::RW,
                                     HostExtentOwner owner = HostExtentOwner::Application,
                                     VaOwner va_owner = {}) {
-    if (transaction.process_ != this || !transaction.request_lock_.owns_lock())
+    if (transaction.process_ != this || !transaction.request_lock_.owns_lock()) {
       return PageTableMutationResult::InvalidTransaction;
-    if (size == 0)
+    }
+    if (size == 0) {
       return PageTableMutationResult::Applied;
-    if (size - 1 > UINT64_MAX - gpu_va)
+    }
+    if (size - 1 > UINT64_MAX - gpu_va) {
       return PageTableMutationResult::InvalidRange;
+    }
     std::unique_lock lock(page_table_mutex_);
-    if (has_foreign_va_overlap_locked(gpu_va, size, va_owner, false))
+    if (has_foreign_va_overlap_locked(gpu_va, size, va_owner, false)) {
       return PageTableMutationResult::ForeignOwnerCollision;
+    }
     // MTYPE is a page field. A disjoint subpage map may coexist with the
     // other interface only when it preserves that page's existing policy.
     uint64_t inspected_va = gpu_va;
@@ -1391,8 +1563,9 @@ public:
     while (inspected_bytes < size) {
       const auto page = page_table_.find(inspected_va >> kPageShift);
       if (page != page_table_.end() && page->second.mtype != mtype &&
-          has_foreign_va_overlap_locked(inspected_va, 1, va_owner, false, true))
+          has_foreign_va_overlap_locked(inspected_va, 1, va_owner, false, true)) {
         return PageTableMutationResult::ForeignOwnerCollision;
+      }
       const size_t chunk =
           std::min<size_t>(kPageSize - (inspected_va & (kPageSize - 1)), size - inspected_bytes);
       inspected_va += chunk;
@@ -1402,33 +1575,52 @@ public:
     auto *base = static_cast<uint8_t *>(host_ptr);
     uint64_t mapped_va = gpu_va;
     size_t host_offset = 0;
-    try {
-      while (host_offset < size) {
-        const size_t gpu_page_offset = mapped_va & (kPageSize - 1);
-        const size_t host_backed_bytes =
-            std::min<size_t>(kPageSize - gpu_page_offset, size - host_offset);
-        auto [page, inserted] =
-            page_table_.try_emplace(mapped_va >> kPageShift, base + host_offset, mtype,
-                                    host_backed_bytes, gpu_page_offset, owner, va_owner);
-        if (!inserted) {
-          page->second.mtype = mtype;
-          replace_host_extent(page->second, {base + host_offset, host_backed_bytes, gpu_page_offset,
-                                             owner, va_owner});
-        }
-        mapped_va += host_backed_bytes;
-        host_offset += host_backed_bytes;
+    while (host_offset < size) {
+      const size_t gpu_page_offset = mapped_va & (kPageSize - 1);
+      const size_t host_backed_bytes =
+          std::min<size_t>(kPageSize - gpu_page_offset, size - host_offset);
+      auto [page, inserted] =
+          page_table_.try_emplace(mapped_va >> kPageShift, base + host_offset, mtype,
+                                  host_backed_bytes, gpu_page_offset, owner, va_owner);
+      if (!inserted) {
+        page->second.mtype = mtype;
+        replace_host_extent(page->second, {base + host_offset, host_backed_bytes, gpu_page_offset,
+                                           owner, va_owner});
       }
-    } catch (...) {
-      // An allocation failure can leave a mapped prefix or an updated MTYPE.
-      // Cached translations must still observe the changed page table.
-      publish_page_table_mutation_locked();
-      throw;
+      mapped_va += host_backed_bytes;
+      host_offset += host_backed_bytes;
     }
     // Keep publication in the page-table critical section. Cached readers
     // validate this generation while holding the shared side of the same lock;
     // publishing after unlock would permit a stale-cache hit in between.
     publish_page_table_mutation_locked();
     return PageTableMutationResult::Applied;
+  }
+
+  /// @brief Install a GEM mapping and reclaim any freed KFD VA it reuses.
+  /// @pre The caller holds alloc_mutex_ and has preflighted the nonwrapping range
+  ///      under this transaction.
+  PageTableMutationResult map_gem_pages(PageTableTransaction &transaction, uint64_t gpu_va,
+                                        void *host_ptr, size_t size, amdgpu::Mtype mtype,
+                                        HostExtentOwner owner, uint64_t drm_file_id) {
+    const uint64_t end = gpu_va + size;
+    std::vector<GpuGrantRange> remaining;
+    std::shared_ptr<const GpuGrantIndex> grants;
+    if (std::ranges::any_of(retired_gpu_ranges_, [&](const auto &range) {
+          return range.gpu_va < end && gpu_va < range.gpu_va + range.size;
+        })) {
+      // Stage the grant update before editing PTEs. A failed map must leave
+      // the old denials in effect, including on any partially installed PTEs.
+      remaining = retired_ranges_outside_locked(gpu_va, end);
+      grants = build_gpu_grant_index_locked(remaining);
+    }
+    const auto result = map_pages(transaction, gpu_va, host_ptr, size, mtype, owner,
+                                  {VaOwnerKind::Gem, drm_file_id});
+    if (result == PageTableMutationResult::Applied && grants) {
+      retired_gpu_ranges_.swap(remaining);
+      replace_gpu_grants(std::move(grants));
+    }
+    return result;
   }
 
   /// @brief Unmap pages from this process's GPU page table.
@@ -1439,36 +1631,37 @@ public:
 
   PageTableMutationResult unmap_pages(PageTableTransaction &transaction, uint64_t gpu_va,
                                       size_t size, VaOwner va_owner = {}) {
-    if (transaction.process_ != this || !transaction.request_lock_.owns_lock())
+    if (transaction.process_ != this || !transaction.request_lock_.owns_lock()) {
       return PageTableMutationResult::InvalidTransaction;
-    if (size == 0)
+    }
+    if (size == 0) {
       return PageTableMutationResult::Applied;
-    if (size - 1 > UINT64_MAX - gpu_va)
+    }
+    if (size - 1 > UINT64_MAX - gpu_va) {
       return PageTableMutationResult::InvalidRange;
+    }
     std::unique_lock lock(page_table_mutex_);
-    if (has_foreign_va_overlap_locked(gpu_va, size, va_owner, true))
+    if (has_foreign_va_overlap_locked(gpu_va, size, va_owner, true)) {
       return PageTableMutationResult::ForeignOwnerCollision;
+    }
     invalidate_page_policies_locked();
     uint64_t mapped_va = gpu_va;
     size_t unmapped_bytes = 0;
-    try {
-      while (unmapped_bytes < size) {
-        const size_t chunk =
-            std::min<size_t>(kPageSize - (mapped_va & (kPageSize - 1)), size - unmapped_bytes);
-        auto page = page_table_.find(mapped_va >> kPageShift);
-        if (page != page_table_.end()) {
-          // Avoid building a temporary extent vector for a page being discarded.
-          if (chunk != kPageSize)
-            erase_host_extent(page->second, mapped_va & (kPageSize - 1), chunk);
-          if (chunk == kPageSize || page->second.host_extents.empty())
-            page_table_.erase(page);
+    while (unmapped_bytes < size) {
+      const size_t chunk =
+          std::min<size_t>(kPageSize - (mapped_va & (kPageSize - 1)), size - unmapped_bytes);
+      auto page = page_table_.find(mapped_va >> kPageShift);
+      if (page != page_table_.end()) {
+        // Avoid building a temporary extent vector for a page being discarded.
+        if (chunk != kPageSize) {
+          erase_host_extent(page->second, mapped_va & (kPageSize - 1), chunk);
         }
-        mapped_va += chunk;
-        unmapped_bytes += chunk;
+        if (chunk == kPageSize || page->second.host_extents.empty()) {
+          page_table_.erase(page);
+        }
       }
-    } catch (...) {
-      publish_page_table_mutation_locked();
-      throw;
+      mapped_va += chunk;
+      unmapped_bytes += chunk;
     }
     // See map_pages(): the mutation and generation publication are one
     // page-table critical section by design.
@@ -1490,15 +1683,19 @@ public:
   PageTableMutationResult remap_page_host_ptrs(PageTableTransaction &transaction, uint64_t gpu_va,
                                                void *old_host_ptr, void *new_host_ptr, size_t size,
                                                VaOwner va_owner = {}) {
-    if (transaction.process_ != this || !transaction.request_lock_.owns_lock())
+    if (transaction.process_ != this || !transaction.request_lock_.owns_lock()) {
       return PageTableMutationResult::InvalidTransaction;
-    if (size == 0)
+    }
+    if (size == 0) {
       return PageTableMutationResult::Applied;
-    if (size - 1 > UINT64_MAX - gpu_va)
+    }
+    if (size - 1 > UINT64_MAX - gpu_va) {
       return PageTableMutationResult::InvalidRange;
+    }
     std::unique_lock lock(page_table_mutex_);
-    if (has_foreign_va_overlap_locked(gpu_va, size, va_owner, false))
+    if (has_foreign_va_overlap_locked(gpu_va, size, va_owner, false)) {
       return PageTableMutationResult::ForeignOwnerCollision;
+    }
     invalidate_page_policies_locked();
     auto *old_base = static_cast<uint8_t *>(old_host_ptr);
     auto *new_base = static_cast<uint8_t *>(new_host_ptr);
@@ -1511,8 +1708,9 @@ public:
         const uint64_t page_base = mapped_va & ~(kPageSize - 1);
         for (auto &extent : page->second.host_extents) {
           const uint64_t extent_va = page_base + extent.gpu_page_offset;
-          if (extent_va < gpu_va || extent_va - gpu_va >= size)
+          if (extent_va < gpu_va || extent_va - gpu_va >= size) {
             continue;
+          }
           const size_t extent_host_offset = extent_va - gpu_va;
           if (extent.host_ptr == old_base + extent_host_offset &&
               extent.host_ptr != new_base + extent_host_offset) {
@@ -1526,8 +1724,9 @@ public:
       mapped_va += chunk;
       host_offset += chunk;
     }
-    if (changed)
+    if (changed) {
       publish_page_table_mutation_locked();
+    }
     return PageTableMutationResult::Applied;
   }
 
@@ -1540,17 +1739,21 @@ public:
 
   PageTableMutationResult set_page_mtype(PageTableTransaction &transaction, uint64_t gpu_va,
                                          size_t size, amdgpu::Mtype mtype, VaOwner va_owner = {}) {
-    if (transaction.process_ != this || !transaction.request_lock_.owns_lock())
+    if (transaction.process_ != this || !transaction.request_lock_.owns_lock()) {
       return PageTableMutationResult::InvalidTransaction;
-    if (size == 0)
+    }
+    if (size == 0) {
       return PageTableMutationResult::Applied;
-    if (size - 1 > UINT64_MAX - gpu_va)
+    }
+    if (size - 1 > UINT64_MAX - gpu_va) {
       return PageTableMutationResult::InvalidRange;
+    }
     std::unique_lock lock(page_table_mutex_);
     // MTYPE belongs to a whole PTE. Even a disjoint foreign extent within one
     // touched page would have its memory policy changed by this operation.
-    if (has_foreign_va_overlap_locked(gpu_va, size, va_owner, false, true))
+    if (has_foreign_va_overlap_locked(gpu_va, size, va_owner, false, true)) {
       return PageTableMutationResult::ForeignOwnerCollision;
+    }
     invalidate_page_policies_locked();
     bool changed = false;
     uint64_t mapped_va = gpu_va;
@@ -1566,8 +1769,9 @@ public:
       mapped_va += chunk;
       updated_bytes += chunk;
     }
-    if (changed)
+    if (changed) {
       publish_page_table_mutation_locked();
+    }
     return PageTableMutationResult::Applied;
   }
 
@@ -1645,6 +1849,7 @@ public:
     uint32_t owner_gpu_id = 0;
     std::shared_ptr<const GpuBacking> local_backing_owner;
     bool cacheable_peer_for_testing = false;
+    bool writable = false;
     // A freed USERPTR tombstone lasts only while its original host VMA exists.
     bool host_vma_backed = false;
   };
@@ -1658,11 +1863,13 @@ public:
     uint64_t gpu_va = 0;
     uint64_t size = 0;
     SvmAccessMode mode = SvmAccessMode::Access;
+    uint64_t generation = 0;
   };
   struct GpuGrantIndex {
     std::vector<GpuGrantRange> ranges;
     // Disjoint within each GPU, sorted by (gpu_id, gpu_va).
     std::vector<GpuSvmDeniedRange> svm_denials;
+    std::vector<GpuSvmAccessRange> svm_cache_ranges;
     GpuAliasSnapshot aliases;
     GpuAliasSnapshot local_aliases;
     // Monotonic end of all ranges through each sorted position. It locates an
@@ -1677,20 +1884,13 @@ public:
   std::atomic<uint64_t> gpu_grant_publication_{1};
   mutable util::DistributedSharedMutex gpu_grants_mutex_;
   std::shared_ptr<const GpuGrantIndex> gpu_grants_ = std::make_shared<const GpuGrantIndex>();
-  std::shared_ptr<const GpuGrantIndex> deny_all_gpu_grants_ = [] {
-    auto denied = std::make_shared<GpuGrantIndex>();
-    denied->valid = false;
-    return denied;
-  }();
-  bool gpu_grants_poisoned_ = false;
   std::shared_ptr<amdgpu::VmRawBackingWriteGate> raw_write_gate_ =
       std::make_shared<amdgpu::VmRawBackingWriteGate>();
   uint64_t gpu_admission_generation_ = 0;
   uint64_t host_view_generation_ = 0;
   std::vector<GpuGrantRange> retired_gpu_ranges_;
   std::vector<GpuSvmDeniedRange> svm_denied_ranges_;
-  // Explicit SVM access modes, disjoint within each GPU. Unlike the grant
-  // index, this also retains ACCESS versus ACCESS_IN_PLACE for GET_ATTR.
+  // All explicit modes for GET_ATTR, including ordinary ACCESS registrations.
   std::vector<GpuSvmAccessRange> svm_access_ranges_;
   struct RetiredIdentityView {
     uint64_t gpu_va;
@@ -1776,19 +1976,22 @@ public:
 
     void record_debug_notification_event(uint64_t mask) {
       if (mask != 0 && std::find(debug_notification_events.begin(), debug_notification_events.end(),
-                                 mask) == debug_notification_events.end())
+                                 mask) == debug_notification_events.end()) {
         debug_notification_events.push_back(mask);
+      }
     }
 
     void clear_debug_notification_events(uint64_t mask) {
-      for (uint64_t &event : debug_notification_events)
+      for (uint64_t &event : debug_notification_events) {
         event &= ~mask;
+      }
       std::erase(debug_notification_events, uint64_t{0});
     }
 
     void prune_debug_notification_events() {
-      for (uint64_t &event : debug_notification_events)
+      for (uint64_t &event : debug_notification_events) {
         event &= exception_status;
+      }
       std::erase(debug_notification_events, uint64_t{0});
     }
 
@@ -1808,8 +2011,9 @@ public:
       record_debug_notification_event(mask);
       for (uint32_t bit = 0; bit < 64; ++bit) {
         const uint64_t bit_mask = uint64_t{1} << bit;
-        if ((mask & bit_mask) == 0)
+        if ((mask & bit_mask) == 0) {
           continue;
+        }
         ++runtime_exception_pending_counts[bit];
         runtime_exception_pending_status |= bit_mask;
       }
@@ -1818,12 +2022,14 @@ public:
     /// @brief Resolve one in-flight ROCr decision without losing overlaps.
     uint64_t finish_runtime_exception(uint64_t mask, bool delivered, bool retain_failure) {
       uint64_t failed = 0;
-      if (!delivered && retain_failure)
+      if (!delivered && retain_failure) {
         runtime_exception_failed_status |= mask;
+      }
       for (uint32_t bit = 0; bit < 64; ++bit) {
         const uint64_t bit_mask = uint64_t{1} << bit;
-        if ((mask & bit_mask) == 0)
+        if ((mask & bit_mask) == 0) {
           continue;
+        }
         if (runtime_exception_pending_counts[bit] == 0) {
           if (!delivered && retain_failure) {
             exception_status |= bit_mask;
@@ -1833,8 +2039,9 @@ public:
           }
           continue;
         }
-        if (--runtime_exception_pending_counts[bit] != 0)
+        if (--runtime_exception_pending_counts[bit] != 0) {
           continue;
+        }
         runtime_exception_pending_status &= ~bit_mask;
         if ((runtime_exception_failed_status & bit_mask) != 0) {
           runtime_exception_retained_status |= bit_mask;
@@ -1862,8 +2069,9 @@ public:
       exception_status |= mask;
       for (uint32_t bit = 0; bit < 64; ++bit) {
         const uint64_t bit_mask = uint64_t{1} << bit;
-        if ((mask & bit_mask) == 0)
+        if ((mask & bit_mask) == 0) {
           continue;
+        }
         ++debug_notification_pending_counts[bit];
         debug_notification_pending_status |= bit_mask;
       }
@@ -1874,24 +2082,28 @@ public:
       debug_notification_delivered_status |= mask & delivered_mask;
       for (uint32_t bit = 0; bit < 64; ++bit) {
         const uint64_t bit_mask = uint64_t{1} << bit;
-        if ((mask & bit_mask) == 0 || debug_notification_pending_counts[bit] == 0)
+        if ((mask & bit_mask) == 0 || debug_notification_pending_counts[bit] == 0) {
           continue;
-        if (--debug_notification_pending_counts[bit] != 0)
+        }
+        if (--debug_notification_pending_counts[bit] != 0) {
           continue;
+        }
         debug_notification_pending_status &= ~bit_mask;
         if ((debug_notification_delivered_status & bit_mask) == 0 &&
             (debug_notification_retained_status & bit_mask) == 0 &&
             (runtime_exception_pending_status & bit_mask) == 0 &&
-            (runtime_exception_retained_status & bit_mask) == 0)
+            (runtime_exception_retained_status & bit_mask) == 0) {
           exception_status &= ~bit_mask;
+        }
       }
       prune_debug_notification_events();
     }
 
     /// @brief Require another wake if this session later re-enables @p mask.
     void reset_debug_notification_delivery(uint64_t mask, uint64_t session_generation) {
-      if (debug_notification_session_generation == session_generation)
+      if (debug_notification_session_generation == session_generation) {
         debug_notification_delivered_status &= ~mask;
+      }
     }
 
     /// @brief Consume only status currently visible to the debugger.
@@ -1944,8 +2156,6 @@ public:
   EventState event_state_;
 
   std::unordered_map<uint32_t, MemoryPolicy> memory_policies_;
-  std::unordered_map<uint64_t, ImportedDmabuf> imported_dmabufs_;
-  std::unordered_map<int, uint64_t> fd_to_import_handle_;
   std::unordered_map<uint64_t, SvmRange> svm_ranges_;
   std::mutex runtime_mutex_;
   RuntimeState runtime_state_;
@@ -1955,8 +2165,9 @@ private:
     std::unique_lock lock(gpu_grants_mutex_);
     gpu_grants_.swap(next);
     const uint64_t publication = gpu_grant_publication_.load(std::memory_order_relaxed);
-    if (publication != UINT64_MAX)
+    if (publication != UINT64_MAX) {
       gpu_grant_publication_.store(publication + 1, std::memory_order_release);
+    }
     // The parameter releases the old index after the lock. Its last backing
     // owner can unmap memory and acquire locks outside grant publication.
   }
@@ -1976,12 +2187,14 @@ private:
         for (const auto &extent : page->second.host_extents) {
           const size_t extent_begin = extent.gpu_page_offset;
           const size_t extent_end = extent_begin + extent.host_backed_bytes;
-          if (extent_end <= range_begin || range_end <= extent_begin)
+          if (extent_end <= range_begin || range_end <= extent_begin) {
             continue;
+          }
           if (extent.va_owner.kind != va_owner.kind ||
               (unmapping && va_owner.identity != 0 && extent.va_owner.identity != 0 &&
-               extent.va_owner.identity != va_owner.identity))
+               extent.va_owner.identity != va_owner.identity)) {
             return true;
+          }
         }
       }
       mapped_va += chunk;
@@ -1992,12 +2205,14 @@ private:
 
   static void normalize_host_extents(PageTableEntry &page) {
     auto &extents = page.host_extents;
-    if (extents.size() > 1)
+    if (extents.size() > 1) {
       std::ranges::sort(extents, {}, &HostExtent::gpu_page_offset);
+    }
     size_t out = 0;
     for (const auto &extent : extents) {
-      if (extent.host_ptr == nullptr || extent.host_backed_bytes == 0)
+      if (extent.host_ptr == nullptr || extent.host_backed_bytes == 0) {
         continue;
+      }
       if (out > 0) {
         auto &previous = extents[out - 1];
         if (previous.owner == extent.owner && previous.va_owner == extent.va_owner &&
@@ -2028,13 +2243,15 @@ private:
         updated.push_back(extent);
         continue;
       }
-      if (extent_begin < replacement_begin)
+      if (extent_begin < replacement_begin) {
         updated.push_back({extent.host_ptr, replacement_begin - extent_begin, extent_begin,
                            extent.owner, extent.va_owner});
-      if (replacement_end < extent_end)
+      }
+      if (replacement_end < extent_end) {
         updated.push_back({extent.host_ptr + (replacement_end - extent_begin),
                            extent_end - replacement_end, replacement_end, extent.owner,
                            extent.va_owner});
+      }
     }
     updated.push_back(replacement);
     page.host_extents = std::move(updated);
@@ -2052,19 +2269,20 @@ private:
         updated.push_back(extent);
         continue;
       }
-      if (extent_begin < erased_begin)
+      if (extent_begin < erased_begin) {
         updated.push_back({extent.host_ptr, erased_begin - extent_begin, extent_begin, extent.owner,
                            extent.va_owner});
-      if (erased_end < extent_end)
+      }
+      if (erased_end < extent_end) {
         updated.push_back({extent.host_ptr + (erased_end - extent_begin), extent_end - erased_end,
                            erased_end, extent.owner, extent.va_owner});
+      }
     }
     page.host_extents = std::move(updated);
     normalize_host_extents(page);
   }
 
-  // Invalidate copied policies before mutation, including a partial update
-  // that throws before publishing the ordinary translation generation.
+  // Invalidate copied policies before publishing page-table mutations.
   void invalidate_page_policies_locked() {
     page_table_mutation_epoch_->value.fetch_add(1, std::memory_order_release);
     page_table_cache_state_->invalidate_and_wait();
@@ -2082,7 +2300,7 @@ private:
   ///          so the counter itself does not need atomics.
   uint64_t page_table_generation_{1};
   /// @brief Retained atomic token for lockless copied-policy checks.
-  /// @details Invalidate before mutation, including partially throwing updates.
+  /// @details Invalidate before mutation, before updating page ownership.
   /// Cache hits read the epoch while misses copy and release its owner.
   util::IntrusiveSharedPtr<amdgpu::VmMutationEpoch> page_table_mutation_epoch_ =
       util::IntrusiveSharedPtr<amdgpu::VmMutationEpoch>::make(1);
@@ -2096,9 +2314,10 @@ inline void KfdProcess::publish_gpu_grants_locked() {
 }
 
 inline void KfdProcess::publish_gpu_grants_locked(PageTableTransaction &transaction) {
-  if (transaction.process_ != this || !transaction.request_lock_.owns_lock())
-    throw std::logic_error("GPU grant publication requires a live page-table transaction");
-  publish_gpu_grants_impl_locked();
+  if (transaction.process_ != this || !transaction.request_lock_.owns_lock()) {
+    std::abort();
+  }
+  replace_gpu_grants(build_gpu_grant_index_locked(retired_gpu_ranges_));
 }
 
 } // namespace rocjitsu

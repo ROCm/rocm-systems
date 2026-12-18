@@ -147,9 +147,11 @@ typedef enum {
     ROCDEC_PKT_TIMESTAMP = 0x02,     /**< Timestamp is valid                                                            */
     ROCDEC_PKT_DISCONTINUITY = 0x04, /**< Set when a discontinuity has to be signalled                                  */
     ROCDEC_PKT_ENDOFPICTURE = 0x08,  /**< Set when the packet contains exactly one frame or one field                   */
-    ROCDEC_PKT_NOTIFY_EOS = 0x10,    /**< If this flag is set along with ROCDEC_PKT_ENDOFSTREAM, an additional (dummy)
-                                            display callback will be invoked with null value of ROCDECPARSERDISPINFO which
-                                            should be interpreted as end of the stream.                                   */
+    ROCDEC_PKT_NOTIFY_EOS = 0x10,    /**< If this flag is set along with ROCDEC_PKT_ENDOFSTREAM in a packet passed to
+                                            rocDecParseVideoData(), an additional (dummy) display callback will be invoked
+                                            with a NULL RocdecParserDispInfo pointer after the last picture, which should be
+                                            interpreted as end of the stream. It is not invoked if parsing the packet or
+                                            flushing the remaining pictures fails.                                        */
 } RocdecVideoPacketFlags;
 
 /*****************************************************************************/

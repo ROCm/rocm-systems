@@ -139,7 +139,7 @@ protected:
             void* request  = nullptr;
 
             if (rank == 0) {
-                EXPECT_EQ(hipMemset(buffer, 0, bufferSize), hipSuccess);
+                EXPECT_EQ(fillBufferAndWait(buffer, 0, bufferSize), hipSuccess);
                 void*  rb[1] = {buffer};
                 size_t rs[1] = {bufferSize};
                 int    rt[1] = {tag};
@@ -202,6 +202,8 @@ protected:
         if (rank == 0) {
             ncclResult_t got = (net_ == &netIbCast)
                                    ? ncclIbCastGdrFlushGetScratch(pair.recvComm, 0, &hostMem, &gpuMem)
+                               : (net_ == &ncclNetIbMseg)
+                                   ? IbMsegGdrFlushGetScratch(pair.recvComm, 0, &hostMem, &gpuMem)
                                    : ncclIbGdrFlushGetScratch(pair.recvComm, 0, &hostMem, &gpuMem);
             if (got != ncclSuccess || hostMem == nullptr || gpuMem == nullptr) skip = 1;
         }
@@ -214,7 +216,7 @@ protected:
         constexpr int kSentinel = 0x5a5a5a5a;
         if (rank == 0) {
             *hostMem = kSentinel;
-            EXPECT_EQ(hipMemset(gpuMem, 0, sizeof(*gpuMem)), hipSuccess);
+            EXPECT_EQ(fillBufferAndWait(gpuMem, 0, sizeof(*gpuMem)), hipSuccess);
         }
 
         const size_t bufferSize = kSmallBufferSize;
@@ -231,7 +233,7 @@ protected:
         const int seed = 1234;
         void* request = nullptr;
         if (rank == 0) {
-            EXPECT_EQ(hipMemset(buffer, 0, bufferSize), hipSuccess);
+            EXPECT_EQ(fillBufferAndWait(buffer, 0, bufferSize), hipSuccess);
             void* rb[1] = {buffer};
             size_t rs[1] = {bufferSize};
             int rt[1] = {tag};

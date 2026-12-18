@@ -17,6 +17,9 @@ ASSERT_HOOK_MATCHES_PROD(g_symkAvailable, ncclSymkAvailable);
 ASSERT_HOOK_MATCHES_PROD(g_symkKernelIdIsLL, rcclSymkKernelIdIsLL);
 ASSERT_HOOK_MATCHES_PROD(g_symkKernelIdIsTma, rcclSymkKernelIdIsTma);
 ASSERT_HOOK_MATCHES_PROD(g_symkFinalize, ncclSymkFinalize);
+ASSERT_HOOK_MATCHES_PROD(g_symkHierAvailable, ncclSymkHierAvailable);
+ASSERT_HOOK_MATCHES_PROD(g_symkHierGroups, ncclSymkHierGroups);
+ASSERT_HOOK_MATCHES_PROD(g_symkHierLaunchTuning, ncclSymkHierLaunchTuning);
 ASSERT_HOOK_MATCHES_PROD(g_symkAlltoAllLLForced, ncclSymkAlltoAllLLForced);
 #undef ASSERT_HOOK_MATCHES_PROD
 
@@ -58,6 +61,32 @@ static ncclResult_t DefaultSymkFinalize(struct ncclComm*) { return ncclSuccess; 
 std::function<ncclResult_t(struct ncclComm*)> g_symkFinalize = DefaultSymkFinalize;
 ncclResult_t ncclSymkFinalize(struct ncclComm* comm) { return g_symkFinalize(comm); }
 
+static bool DefaultSymkHierAvailable(struct ncclComm*) { return false; }
+std::function<bool(struct ncclComm*)> g_symkHierAvailable = DefaultSymkHierAvailable;
+bool ncclSymkHierAvailable(struct ncclComm* comm) { return g_symkHierAvailable(comm); }
+
+static int DefaultSymkHierGroups(struct ncclComm*) { return 0; }
+std::function<int(struct ncclComm*)> g_symkHierGroups = DefaultSymkHierGroups;
+int ncclSymkHierGroups(struct ncclComm* comm) { return g_symkHierGroups(comm); }
+
+// No tuning: callers keep the communicator's defaults.
+static bool DefaultSymkHierLaunchTuning(struct ncclComm*, enum ncclSymkKernelId, size_t, int,
+                                        struct ncclSymkHierTuning*) {
+  return false;
+}
+std::function<bool(struct ncclComm*, enum ncclSymkKernelId, size_t, int, struct ncclSymkHierTuning*)>
+    g_symkHierLaunchTuning = DefaultSymkHierLaunchTuning;
+bool ncclSymkHierLaunchTuning(struct ncclComm* comm, enum ncclSymkKernelId kernelId, size_t nBytes, int nBlocks,
+                              struct ncclSymkHierTuning* tuning) {
+  return g_symkHierLaunchTuning(comm, kernelId, nBytes, nBlocks, tuning);
+}
+
+// The hierarchical kernels' env knobs at their defaults.
+int g_symkHierCtas = 0;
+int ncclSymkHierCtas() { return g_symkHierCtas; }
+size_t ncclSymkHierChunkBytes() { return 0; }
+int64_t ncclParamSymHierPipeline() { return -1; }
+
 // NCCL 2.32.6: whether the tuner forced the AlltoAll LL symmetric kernel. Default false, as for a comm whose
 // tuning context forces nothing.
 static bool DefaultSymkAlltoAllLLForced(struct ncclComm*) { return false; }
@@ -66,8 +95,9 @@ bool ncclSymkAlltoAllLLForced(struct ncclComm* comm) { return g_symkAlltoAllLLFo
 
 // [RCCL] tuning.cc now calls ncclSymkMask() once per ncclTuningCompute() invocation.
 // Return all bits set so no sym kernel entry is pre-filtered in host tests.
+// The last flag matches src/sym_kernels.cc; host tests do not model unregistered GIN windows.
 ncclSymkKernelMask ncclSymkMask(struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
-                                size_t, bool) { return ~ncclSymkKernelMask{0}; }
+                                size_t, bool, bool) { return ~ncclSymkKernelMask{0}; }
 
 void ResetSymKernelsFakes() {
   g_symRegType = ncclSymSendNonregRecvNonreg;
@@ -79,5 +109,9 @@ void ResetSymKernelsFakes() {
   g_symkKernelIdIsLL = DefaultSymkKernelIdIsLL;
   g_symkKernelIdIsTma = DefaultSymkKernelIdIsTma;
   g_symkFinalize = DefaultSymkFinalize;
+  g_symkHierAvailable = DefaultSymkHierAvailable;
+  g_symkHierGroups = DefaultSymkHierGroups;
+  g_symkHierLaunchTuning = DefaultSymkHierLaunchTuning;
   g_symkAlltoAllLLForced = DefaultSymkAlltoAllLLForced;
+  g_symkHierCtas = 0;
 }

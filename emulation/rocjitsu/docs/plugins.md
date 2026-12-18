@@ -8,14 +8,35 @@ wavefront dispatches, memory instructions, register reads, barriers, etc.
 
 | Plugin | Location | Description |
 |---|---|---|
-| `RaceDetectorPlugin` | `race_detector/` | Hooks memory instructions, register reads, barriers, and `s_waitcnt` to detect data races. Reports violations with disassembly traces. See [race-detector.md](race-detector.md). |
+| `RaceDetectorPlugin` | `race_detector/` | Reports register hazards from the core wait checker and checks LDS accesses within each workgroup. Reports violations with disassembly traces. See [race-detector.md](race-detector.md). |
 | `KernelLoggingPlugin` | `logging/` | Logs kernel dispatches and detects MMA instruction usage. |
 | `ThroughputPlugin` | `throughput/` | Reports per-dispatch and aggregate wave-instruction MIPS with an exclusive instruction-family breakdown. |
 | `InstructionMixPlugin` | `instruction_mix/` | Records which ISA mnemonics a run executed and how often, per dispatch and in aggregate, for instruction-mix and instruction-coverage reporting. |
+| `LdsBanksPlugin` | `lds_banks/` | Reports the LDS bank-conflict cycles of each DS instruction on gfx950 and gfx1250, by kernel and PC. See [LDS Banks Plugin](#lds-banks-plugin). |
 | `PerfsimPlugin` | `perfsim/` | Adapts gfx1250 execution observations to an external Perfsim backend implementing FFM observer APIs v8 through v13. Built only when explicitly enabled. See the [Perfsim adapter README](../lib/rocjitsu/src/rocjitsu/vm/plugins/perfsim/README.md). |
 
-The race detector plugin contains both the core detection algorithm
-(`race_detector/core/`) and the rocjitsu adapter (`race_detector/plugin.h`).
+The race plugin requires ordinary wait checking on every compute unit, with XCNT replay
+checking disabled. Set top-level `"wait_checking": "on"` or pass
+`--wait-checking=on`. The loader checks the effective settings on each compute
+unit, including overrides, and rejects `off` and `all`. [Configuration and launch examples](#examples)
+
+### Observing register wait hazards
+
+An execution plugin can also implement `AmdgpuRegisterHazardObserver`. Set
+top-level `wait_checking` to `"on"` when loading such a plugin. The VM checks
+that every compute unit enables ordinary wait diagnostics and disables XCNT
+replay diagnostics before installing the group.
+
+For each subscribed wave, `onAmdgpuRegisterHazard` receives the producing and
+consuming PCs, overlapping registers, lane and byte masks, access direction,
+counter and required wait threshold. It identifies a pending memory result or
+a source held by GDS or export. Instruction snapshots own the available
+encodings. Conditional image feedback is reported when the pipeline knows
+which lanes wrote the result, using the original instruction PC. An outstanding
+dependency can produce findings at successive accesses until retired, including
+after the core reaches its stderr warning limit. The bundled race plugin uses
+these findings for register reports. It tracks LDS byte ranges, counter
+completion and workgroup synchronization itself.
 
 ### Throughput Plugin
 
@@ -48,7 +69,7 @@ per-dispatch output and the summary.
 
 Memory instructions take precedence over their scalar or vector encoding. The
 `lds` and `global` families describe the instruction's pre-routing pipeline tag
-or mnemonic fallback: `lds` covers DS/LDS local-memory instructions, while
+or decoded addressing metadata: `lds` covers DS/LDS local-memory instructions, while
 `global` covers global, scalar-memory, flat, buffer, typed-buffer, image,
 tensor, and scratch instructions. A later shared-aperture FLAT-to-LDS remap is
 therefore still reported as `global`. Their `execution_seconds` measure
@@ -58,19 +79,14 @@ includes MFMA, SMFMAC, WMMA, and SWMMAC instructions. Control covers branches,
 waits, barriers, termination, no-ops, sleeps, and delays, including the LDS-pipe
 `ds_nop` and the GWS barrier/semaphore instructions, which move no data.
 
-The mnemonic fallback is not just for synthetic instructions: whole prefix
-families never set the memory-op flag — RDNA4 `ds_direct_load` and `tbuffer_*`,
-RDNA3.5 `lds_direct_load`, the image encodings, the CDNA5 tensor transfers, and
-every scalar-memory encoding, since `smem` stopped setting the flag when the
-decoded memory-issue metadata landed — and some mnemonics carry it on one
-architecture but not another. Classification is by flag *and* by prefix so that
-a mnemonic reports the same family whichever architecture executed it.
-
-Where neither applies, the decoded memory-issue metadata is consulted last: it
-names the completion domain, so an encoding that follows no naming convention
-is still placed. The CDNA5 `cluster_load_*` set is the live case. The metadata
-is checked after the prefix so that generic FLAT, which reports both LDS and
-VMEM obligations, keeps the `global` bucket described above.
+Classification uses numeric operation identity, instruction flags, and decoded
+memory addressing. Addressing metadata covers direct LDS, typed-buffer, image,
+tensor, cluster, and scalar-memory instructions even when they do not set the
+memory-op flag. Generic FLAT keeps the `global` bucket described above, while
+scalar timestamp reads report scalar work. Existing pipeline flags and
+memory-issue completion domains provide a final fallback when addressing
+metadata is absent. Synthetic instructions must supply the same metadata;
+their mnemonic text does not determine their family.
 
 For a machine-readable report:
 
@@ -165,6 +181,250 @@ freed memory;
 behaviour. See [Retaining instruction information](#retaining-instruction-information)
 for the other borrowed parts of an `Instruction`.
 
+### LDS Banks Plugin
+
+The plugin supports gfx950 and gfx1250 only; use a configuration such as
+`configs/gfx950_mi350x.json` or `configs/gfx1250_mi455x.json`. On any other
+target, such as gfx942 or gfx1251, it writes no records; it logs one warning,
+at the first such dispatch. Tensor DMA instructions, which write most of the
+LDS data in many gfx1250 GEMM kernels, have no bank model: the plugin counts
+them per PC and marks them `unmodelled`.
+
+The LDS banks plugin applies the bank model of a dispatch's code target to
+every DS instruction that addresses LDS in dispatches of gfx950 and gfx1250
+code objects, and reports the cycles each instruction spends at the LDS beyond
+a conflict-free access. Dispatches of other code objects, gfx1251 included, are
+not observed; neither are FLAT instructions that access LDS. Each lane is
+costed on the bytes transferred for it within the workgroup's LDS allocation. On gfx950, and for atomics on gfx1250, a lane's whole request is
+transferred or nothing; on gfx1250 a load transfers whole elements of up to 4
+bytes and a store whole bytes. A lane that transfers nothing is not costed, and
+its instruction still counts as an issue.
+
+A dispatch's code target comes from the `target` entry of the configuration's
+`vm` section, or, without that entry, from the ISA family's default target.
+CDNA 5 defaults to gfx1250; CDNA 4 has no default, so a configuration without
+the entry, such as `gfx950_mi350x.json`, leaves the code target of a dispatch
+of a gfx950 code object invalid. The plugin treats a dispatch with an invalid
+code target and a `KernelDispatchInfo::isa_family` (the ISA family of the
+compute units that run it) of CDNA 4 as gfx950, the only CDNA 4 target. It does
+not observe a dispatch with an invalid code target and an `isa_family` of
+CDNA 5.
+
+Both targets have 64 banks of 4 bytes. An opcode's conflict period P, in
+dwords, determines its banks: dword d falls in bank d mod P. An instruction issues its lanes in phases. A
+phase accesses at most one dword per bank per cycle. It therefore takes as many
+cycles as the largest number of distinct dwords that fall in one bank. Lanes
+that access the same dword receive it by broadcast, without conflict. A
+dual-address instruction (`ds_read2*` and `ds_write2*` on gfx950,
+`ds_load_2addr*` and `ds_store_2addr*` on gfx1250) issues each address set as a
+separate pass, so lanes that collide only across the two sets do not conflict.
+
+On gfx950 a phase function of the lane index assigns each lane of the wave64 to
+a phase. `bitN` is bit N of the lane index; two lanes share a phase when their
+tuples are equal.
+
+| Opcode | Conflict period (dwords) | Phases | Lanes per phase | Phase function |
+|---|---:|---:|---:|---|
+| `ds_read_b32` | 32 | 2 | 32 | `bit5` |
+| `ds_read_b64` | 64 | 2 | 32 | `bit5` |
+| `ds_read_b64_tr_b16` | 64 | 2 | 32 | `bit5` |
+| `ds_read_b96` | 32 | 8 | 8 | `(bit5, bit4 ^ bit2, bit3)` |
+| `ds_read_b128` | 64 | 4 | 16 | `(bit5, bit4 ^ bit3 ^ bit2)` |
+| `ds_write_b32` | 32 | 2 | 32 | `bit5` |
+| `ds_write_b64` | 32 | 4 | 16 | `(bit5, bit4)` |
+| `ds_write_b96` | 32 | 8 | 8 | `(bit5, bit4, bit3)` |
+| `ds_write_b128` | 32 | 8 | 8 | `(bit5, bit4, bit3)` |
+| `ds_read_u8` | 32 | 2 | 32 | `bit5` |
+| `ds_read_i8` | 32 | 2 | 32 | `bit5` |
+| `ds_read_u16` | 32 | 2 | 32 | `bit5` |
+| `ds_read_i16` | 32 | 2 | 32 | `bit5` |
+| `ds_write_b8` | 32 | 2 | 32 | `bit5` |
+| `ds_write_b16` | 32 | 2 | 32 | `bit5` |
+| `ds_read2_b32` | 32 | 2 | 32 | `bit5` |
+| `ds_read2_b64` | 32 | 4 | 16 | `(bit5, bit4)` |
+| `ds_read2st64_b32` | 32 | 2 | 32 | `bit5` |
+| `ds_read2st64_b64` | 32 | 4 | 16 | `(bit5, bit4)` |
+| `ds_write2_b32` | 32 | 2 | 32 | `bit5` |
+| `ds_write2_b64` | 32 | 4 | 16 | `(bit5, bit4)` |
+| `ds_write2st64_b32` | 32 | 2 | 32 | `bit5` |
+| `ds_write2st64_b64` | 32 | 4 | 16 | `(bit5, bit4)` |
+
+On gfx1250 each phase is a run of consecutive lanes of the wave32, and the
+conflict period is 64 dwords. For loads and stores (`ds_load_b*`, `ds_load_u*`,
+`ds_load_i*`, `ds_store_b*`), the number of lanes per phase depends on the
+request size and on the largest power of two, up to 16, that divides the
+address of every active lane:
+
+| Request (bits) | Access | Alignment (bytes) | Lanes per phase |
+|---:|---|---:|---:|
+| 128 | load | 16 | 16 |
+| | store | 16 | 16 |
+| | load | 8 | 16 |
+| | load | 4 | 8 |
+| | store | 4 | 8 |
+| | load | 2 | 2 |
+| | load | 1 | 2 |
+| 96 | load | 16 | 16 |
+| | store | 16 | 16 |
+| | load | 8 | 32 |
+| | store | 8 | 8 |
+| | load | 4 | 32 |
+| | store | 4 | 8 |
+| | load | 1 | 2 |
+| 64 | load | 8 | 32 |
+| | store | 8 | 32 |
+| | load | 4 | 16 |
+| | store | 4 | 16 |
+| | load | 2 | 4 |
+| | load | 1 | 4 |
+| 32 | load | 4 | 32 |
+| | store | 4 | 32 |
+| | load | 2 | 8 |
+| | load | 1 | 8 |
+| 16 | load | 2 | 32 |
+| | store | 2 | 32 |
+| | load | 1 | 8 |
+| 8 | load | 1 | 32 |
+| | store | 1 | 32 |
+
+A 96-bit load at 4- or 8-byte alignment accesses one dword of every lane per
+cycle, in three phases of 32 lanes.
+
+The transposing loads, the dual-address opcodes and the atomics have these
+phases:
+
+| Opcode | Alignment (bytes) | Lanes per phase |
+|---|---:|---:|
+| `ds_load_tr16_b128` | 16 | 16 |
+| | 8 | 16 |
+| | 4 | 8 |
+| `ds_load_tr8_b64` | 8 | 32 |
+| | 4 | 16 |
+| `ds_load_2addr_b32` | 4 | 32 per address set |
+| `ds_load_2addr_b64` | 8 | 32 per address set |
+| `ds_load_2addr_stride64_b32` | 4 | 32 per address set |
+| `ds_load_2addr_stride64_b64` | 8 | 32 per address set |
+| `ds_store_2addr_b32` | 4 | 32 per address set |
+| `ds_store_2addr_b64` | 8 | 32 per address set |
+| `ds_store_2addr_stride64_b32` | 4 | 32 per address set |
+| `ds_store_2addr_stride64_b64` | 8 | 32 per address set |
+| `ds_add_u32` | 4 | 32 |
+| `ds_add_rtn_u32` | 4 | 32 |
+| `ds_max_u32` | 4 | 32 |
+| `ds_add_f32` | 4 | 16 |
+| `ds_cmpstore_b32` | 4 | 16 |
+| `ds_add_u64` | 8 | 16 |
+| `ds_add_rtn_u64` | 8 | 16 |
+
+The packed 16-bit atomics `ds_pk_add_f16` and `ds_pk_add_bf16` have no phases.
+They process one lane at an even dword and one at an odd dword per cycle,
+whichever banks the dwords fall in. With M the larger of the number of active
+lanes at even dwords and the number at odd dwords, an instruction takes M
+cycles for M of 10 or more, and max(6, M + 1) cycles below that.
+
+#### Measurements
+
+Every row of the three tables was measured. Both targets were measured with
+the same lane-pair layout: two lanes on distinct dwords of one bank, and every
+other lane on one shared address in other banks, for every pair of lanes at 32
+and at 64 dwords apart. On gfx950 the phases and periods come from the
+`SQ_LDS_BANK_CONFLICT` counter, read with `rocprofv3` for one wave64 workgroup
+per dispatch. The counter is nonzero exactly for the pairs that share a phase,
+and also at 32 dwords apart when the period is 32.
+[HipKittens](https://arxiv.org/abs/2511.08083) (Appendix D.2, Table 5) found the
+phases of `ds_read_b64`, `ds_read_b96`, `ds_read_b128` and `ds_write_b64` on
+MI355X with a lane-pair search; its phases and bank counts agree with the table.
+
+On gfx1250 the per-instruction cost was timed with `s_get_shader_cycles_u64`
+around 256 copies of one DS instruction in each of 16 wave32s. In the lane-pair
+layout, a pair that shares a phase adds one cycle per instruction. The atomics
+and the 8- and 16-bit stores issue at 6 cycles per instruction, which hides one
+extra cycle, so their phases were measured with a second layout: lanes 0 to
+H - 1 access distinct dwords of one bank, and the other lanes access
+conflict-free banks. The cost is then H plus one cycle for each phase that
+holds none of lanes 0 to H - 1, which gives the phase size. Opcodes with phases
+of 32, 16 and 8 lanes in the lane-pair layout calibrate this layout.
+
+The packed 16-bit atomics take 16 cycles per instruction when every lane
+accesses its own bank. Their cost was timed over 96 layouts that vary the
+number of lanes at even and odd dwords, the banks within each parity, the
+active lanes and the bank count. In every layout whose lanes access distinct
+dwords, the rule for packed 16-bit atomics gives the measured cycles to within
+0.5 cycle. Lanes of `ds_add_u32` or `ds_add_f32` that access one dword
+serialize: m such lanes take 6m cycles. The model omits this cost and marks
+every atomic with several lanes on one dword `unmodelled`.
+
+A request that no row covers takes the phases of a measured request and is
+marked `inferred`:
+
+- on gfx950, an opcode missing from the table takes the row of the opcode with
+  the same direction and request size;
+- on gfx1250, a store at an alignment that the table lists for loads only takes
+  the load's phases;
+- on gfx1250, a dual-address opcode below its natural alignment takes the
+  phases of a load or store of its size at that alignment;
+- on gfx1250, a transposing load below 4-byte alignment takes the phases of a
+  load of its size at that alignment;
+- on gfx1250, an atomic missing from the table takes 32 lanes per phase if its
+  decoded operation is a 32-bit integer operation other than compare-swap, and
+  16 otherwise; a packed 16-bit atomic other than `ds_pk_add_f16` and
+  `ds_pk_add_bf16` follows their rule;
+- on gfx1250, a load or store of which the LDS transfers only part is costed
+  on the bytes it transfers.
+
+#### Output
+
+Global and buffer loads that write LDS, stores that read LDS, and tensor DMA
+instructions (`tensor_load_to_lds`, `tensor_store_from_lds`) have no bank
+model; the plugin counts their issues per PC and marks them `unmodelled`.
+`ds_append` and `ds_consume`, which perform one read-modify-write of a counter
+for the whole wave, count as DS issues without a cost and are marked
+`unmodelled` as well. The plugin emits one JSON object per line using the
+`rocjitsu.lds_banks.v1` schema: one `"record":"dispatch"` object per dispatch,
+followed by one `"record":"pc"` object per instruction of the dispatched kernel
+that accesses LDS, sorted by extra cycles. Only the dispatch record carries
+`kernel_name` and `kernel_symbol`.
+
+A `"record":"dispatch"` object carries `complete`, which is false for a
+dispatch that had not finished at shutdown: a running dispatch (its totals omit
+the waves still running), a dispatch waiting to start, or a dispatch whose queue
+was cancelled.
+It also carries the dispatch's DS `issues`, `cycles`
+(the modelled cost), `ideal_cycles` (the cost of the same dwords without
+conflicts), `extra_cycles` (their difference) and `conflicted_issues`. A
+`"record":"pc"` object carries the instruction's `pc`, its `offset` from the
+kernel symbol, its `mnemonic`, the same totals, the `inferred`, `misaligned` and
+`unmodelled` flags, `ds`, which is true for a DS instruction, whose issues
+count in the dispatch's `issues`, and `worst`: the phase with the most extra cycles over all
+issues, the bank in that phase with the most distinct dwords (`residue`), and up
+to 8 of that bank's lanes with their offsets into the workgroup's LDS
+allocation. The phases of the second address set of a two-address instruction, such as
+`ds_read2_b32` or `ds_load_2addr_b32`, are numbered after those of the first. On gfx1250, `ds_pk_add_f16` and `ds_pk_add_bf16` have no phases:
+`phase` is 0, `residue` is the parity of the dwords with more active lanes (0
+even, 1 odd), and the lanes are up to 8 lanes at dwords of that parity; the
+extra cycles come from the imbalance between even and odd dwords, whatever
+their banks. `offset` is negative, such as `-0x40`, for an instruction placed
+before the kernel symbol, such as one in a device function. Adding `offset` to
+the kernel symbol's address in `llvm-objdump -d` output of the code object
+locates the instruction, including in a kernel that preloads kernel arguments,
+whose waves start 256 bytes past the symbol.
+`misaligned` (gfx950 only) marks an instruction in which a lane's address is
+not a multiple of its request size, or of 4 for a 96-bit request.
+
+To enable the plugin, add these entries to a complete configuration, such as
+`configs/gfx1250_mi455x.json`:
+
+```json
+{
+  "plugins": { "lds-banks": {} },
+  "sinks": { "types": ["file"], "dir": "/tmp/rocjitsu-lds-banks" }
+}
+```
+
+The report is then written to `/tmp/rocjitsu-lds-banks/lds-banks.log`. Create
+the directory before the run; if it does not exist, the report goes to standard
+error.
+
 ### Kernel Logging Plugin
 
 The logging plugin records kernel dispatch metadata and detects MMA
@@ -178,7 +438,7 @@ The logging plugin records kernel dispatch metadata and detects MMA
 ### Perfsim compatibility plugin
 
 The optional Linux-only Perfsim adapter loads a separately built Perfsim backend at
-runtime. RocJITsu does not build, link, vendor, or install Perfsim and does not
+runtime. rocjitsu does not build, link, vendor, or install Perfsim and does not
 write a persistent Perfsim trace; Perfsim continues to own its `GPUCSIM_*`
 configuration and reports. See the [Perfsim adapter README](../lib/rocjitsu/src/rocjitsu/vm/plugins/perfsim/README.md)
 for the runtime-first setup, independent build boundary, compatibility
@@ -199,6 +459,7 @@ plugin's configuration:
 
 ```json
 {
+  "wait_checking": "on",
   "plugins": {
     "race": {},
     "logging": {},
@@ -218,30 +479,33 @@ The default bundled plugins are `race` (`RaceDetectorPlugin`), `logging`
 `instruction-mix` (`InstructionMixPlugin`). `perfsim` (`PerfsimPlugin`) is
 available only in builds configured with `ROCJITSU_ENABLE_PERFSIM_PLUGIN=ON`.
 
-### Enabling plugins from the mirage CLI
+### Enabling plugins from the rocjitsu CLI
 
-When launching a workload through mirage, plugins can be selected on the
-command line with `--plugin <name>` instead of editing a config file.
-mirage injects each selected plugin into the rocjitsu config it synthesises
-for the run (and, for containerised profiles, bind-mounts the plugin's
-`.so` next to the interposer). The flag is repeatable and merges with any
-plugins the profile already enables:
+When launching a workload through rocjitsu, plugins can be selected on the
+command line with `--plugin <name>` instead of editing a config file. The flag
+is repeatable and merges with any plugins the selected profile or config already
+enables:
 
 ```bash
 # Enable the race detector and the kernel logger for a single run.
-mirage run --plugin race --plugin logging -- ./my_app
+rocjitsu --wait-checking=on --plugin race --plugin logging -- ./my_app
 
-# Same, when starting a session.
-mirage session start --profile mi350x --plugin race
+# Add a plugin while keeping the selected profile.
+rocjitsu --profile mi350x --wait-checking=on --plugin race -- ./my_app
 ```
 
-Each `--plugin` enables the plugin with its schema defaults. Plugins that
-take required arguments, or runs that need custom sink settings, are
-configured through a profile or an explicit `--config <file>`.
+Each `--plugin` requires that plugin to load for this launch. If the selected
+profile or config already has an entry for that plugin, the existing plugin
+configuration is preserved; schema defaults are used only when `--plugin` adds a
+plugin that was absent from the config. Required plugins from the selected
+profile stay required; unrelated configured plugins remain best-effort when
+`require_all_plugins` is false. Plugins that take required arguments, or runs
+that need custom sink settings, are configured through a profile or an explicit
+`--config <file>`.
 
 ### Plugin loader boundary
 
-Plugins are repository-owned components built and shipped with rocJitsu. The
+Plugins are repository-owned components built and shipped with rocjitsu. The
 loader boundary does not provide compatibility or versioning for independently
 built plugins; the host and plugins must always be rebuilt together.
 
@@ -264,7 +528,7 @@ required exports.
 ### Config schema
 
 The `config_schema` string describes the accepted config keys. Each key
-maps to an object with a `type` (`string`, `number`, or `boolean`), an
+maps to an object with a `type` (`string`, `number`, `boolean`, or `object`), an
 optional `description`, an optional `default`, and an optional boolean
 `optional`. A missing key with a `default` receives that value, including when
 `optional` is also `true`. A missing key with `optional: true` and no default
@@ -281,6 +545,8 @@ remains absent. All other keys are required. Example:
 The loader validates supplied values first, applies defaults to missing keys,
 omits missing optional keys, checks for required keys, and passes the resolved
 JSON object to `rocjitsu_plugin_create`.
+For `object` values the loader checks the outer type, and the plugin validates
+the contents.
 
 ## Plugin output
 
@@ -311,17 +577,18 @@ own report remains controlled by its `GPUCSIM_*` configuration.
 Interactive use — output goes to stderr (the default):
 
 ```json
-{ "plugins": { "race": {} } }
+{ "wait_checking": "on", "plugins": { "race": {} } }
 ```
 
 ```bash
-rocjitsu --config my_config.json -- ./my_app
+rocjitsu --config my_config.json --wait-checking=on -- ./my_app
 ```
 
 Save race reports to files (for test harnesses):
 
 ```json
 {
+  "wait_checking": "on",
   "plugins": { "race": {} },
   "sinks": { "types": ["file"], "dir": "/tmp/output" }
 }
@@ -336,13 +603,14 @@ Send output to both stderr and a file simultaneously:
 
 ```json
 {
+  "wait_checking": "on",
   "plugins": { "race": {} },
   "sinks": { "types": ["stderr", "file"], "dir": "/tmp/output" }
 }
 ```
 
-> Note: plugins can also be selected on the mirage command line with
-> `mirage run --plugin <name>` (see "Enabling plugins from the mirage
+> Note: plugins can also be selected on the rocjitsu command line with
+> `rocjitsu --plugin <name> -- ./app` (see "Enabling plugins from the rocjitsu
 > CLI" above). Sink selection is still driven entirely by the config file
 > shown here.
 
@@ -371,7 +639,9 @@ If no group configures a sink, the default is stderr.
 
 `KernelDispatchInfo` reports the effective LDS allocation in
 `lds_size_bytes`, the descriptor-selected `wave_size`, the configured
-execution `code_target`, and the workgroup-cluster dimensions. The code target
+execution `code_target`, the ISA family (`isa_family`) of the compute units,
+the workgroup-cluster dimensions, and both the kernel's `code_entry_pc`, where
+its symbol is, and the `entry_pc` its waves start at. The code target
 describes the simulator ISA selected for execution; it is not source-code-object
 or translation provenance.
 
@@ -389,7 +659,7 @@ and byte masks for masked, sub-dword, and multi-register operands. Internal
 storage operations used to preserve unaffected register state do not produce
 additional architectural callbacks.
 
-Asynchronous memory operations are modeled separately. The race detector
+Asynchronous memory operations are modeled separately. The core memory-wait scoreboard
 records their register dependencies when they are issued. A later completion
 updates storage without emitting the same instruction-level write again.
 Synchronization retires the corresponding outstanding operations using the
@@ -415,12 +685,21 @@ Callback policy is derived from the plugins contained by an
 `ExecutionPluginGroup`. An empty group returns before dispatch or locking. The
 group divides hooks by frequency and synchronization cost:
 
-- Lifecycle, dispatch, workgroup, wavefront, and barrier callbacks are
+- Lifecycle, dispatch, workgroup, wavefront, and barrier-completion callbacks
+  (`onAmdgpuBarrierResolved` and `onAmdgpuBarrierRoundCompleted`) are
   infrequent. The group takes one recursive mutex before iterating its plugins,
   so two infrequent callbacks cannot overlap across simulation partitions. With
   the default hot-hook policy, an infrequent callback can still overlap a
   high-frequency callback. Recursive acquisition lets a callback synchronously
   read registers and fire register-observation hooks without deadlocking.
+- The barrier signal, state-read and wait callbacks (`onAmdgpuBarrierSignaled`,
+  `onAmdgpuBarrierStateRead` and `onAmdgpuBarrierWaitPassed`) fire as
+  instructions execute. Like the
+  high-frequency callbacks below, they take the mutex only when a plugin
+  requires serial hot hooks, and otherwise can run concurrently across
+  simulation partitions, with each other and with every other callback. A
+  plugin that shares state between them and the completion callbacks must
+  synchronize it or require serial hot hooks.
 - Instruction before/after, memory-routing, tensor-DMA issue, tensor-DMA
   memory, and register-access callbacks are high-frequency and run concurrently
   with both other high-frequency callbacks and infrequent callbacks by default.
@@ -447,9 +726,15 @@ Plugins can opt out of individual high-frequency hooks by overriding
 `observes_memory_instruction_routing()`, `observes_vgpr_reads()`,
 `observes_vgpr_writes()`, `observes_sgpr_reads()`,
 `observes_scalar_register_writes()`, `observes_memory_routing()`,
-`observes_tensor_dma_memory_access()`, or `observes_tensor_dma_issue()`. The
-group samples these stable flags when the plugin is added and avoids both
+`observes_tensor_dma_memory_access()`, `observes_tensor_dma_issue()`, or
+`observes_lds_barrier_arrival()`. The group samples these stable flags when the plugin is added and avoids both
 fanout and upstream observation work when no contained plugin consumes a hook.
+
+An after-execute observer can also return an instruction flag mask from
+`after_execute_instruction_flags()`. Matching is per plugin, and the default
+keeps all after-execute callbacks, including instructions without flags.
+`Wavefront::request_plugin_after_execute()` bypasses the flag masks for the
+current instruction, without bypassing the plugin or wave subscriptions.
 
 For finer-grained selection, `observes_hot_hooks_for_wavefront(wf)` controls
 all high-frequency callbacks for one wavefront. After every plugin's
@@ -472,17 +757,25 @@ a quiescent boundary unless they explicitly tolerate both cases.
 
 ### Observing memory accesses
 
-There are two memory hooks, and they see different things.
 `onAmdgpuRouteMemoryInstruction` fires before routing decides anything: the
 instruction still carries the address space it decoded as and the addresses it
-computed. `onAmdgpuMemoryAccessRouted` fires once routing has settled and
-reports the selected pipeline and effective addresses in a `MemoryAccessObservation`.
+computed. Once routing has settled, plugins can observe either the issue for
+dependency tracking or the full memory traffic:
+
+- Implement `AmdgpuRoutedMemoryIssueObserver` to get the route, requesting lanes,
+  and LDS bounds. Use the borrowed instruction to read its effective operands
+  and counter plan. This callback does not require a traffic observation.
+- Subscribe to `onAmdgpuMemoryAccessRouted` to get a `MemoryAccessObservation`
+  with effective addresses and traffic details such as image taps and original
+  FLAT addresses.
+
 The observation's scalar `wait_counter` field identifies the counter for that route. Mixed FLAT
 requests retain their VMEM counter in this field. For the full set of issued
 counters, use `onAmdgpuMemoryAccessRouted(access, inst, wf)`. For generic FLAT,
 `inst.data_as<VectorMemState>()->routed_issue_info->counter_obligations()` includes
 both VMEM and LDS on RDNA1–4 and CDNA5, even for uniform or empty requests.
-On CDNA1–4 each domain takes a position only when a lane requests it.
+On CDNA1–4 both obligations are present when EXEC is nonzero. With empty
+EXEC the simulator currently models no FLAT issue on these targets.
 
 When at least one FLAT lane requests memory and all requests use the shared
 aperture, routing selects the LDS pipeline and sets
@@ -537,7 +830,8 @@ changed; when present, both spans have `wavefront_size` entries and only lanes
 in `valid_lane_mask` are meaningful.
 
 Building the observation is real work on the per-instruction path, so it is
-skipped entirely unless a contained plugin asks for it. A plugin that overrides
+skipped unless a plugin subscribed to the wave or a clocked driver asks for it.
+A plugin that overrides
 `onAmdgpuMemoryAccessRouted` must also override `observes_memory_routing()` to
 return `true`; the group samples this policy when each plugin is added, and its
 conservative default is `false`. Overriding the hook alone is silent — the
@@ -549,14 +843,14 @@ plugins may override the observation-only
 instead override `onAmdgpuMemoryAccessRouted(access, wf)`, avoiding a shared
 identity lookup. Plugins that also need the decoded instruction may override
 the context-preserving `onAmdgpuMemoryAccessRouted(access, inst, wf)` form.
-RocJITsu calls the most specific form; its defaults forward through the
+rocjitsu calls the most specific form; its defaults forward through the
 wavefront-aware form to the observation-only form. The borrowed instruction and
 wavefront already reflect the selected route and are valid only during the
 callback.
 
 A plugin can also implement `AmdgpuMemoryCancellationObserver` to roll back an
 individual routed issue. The group calls `onAmdgpuMemoryAccessCancelled(inst, wf)`
-only when the plugin enables `observes_memory_routing()` and subscribes to hot
+only when the plugin observes either routed-memory hook and subscribes to hot
 hooks for that wavefront. The instruction and wavefront are borrowed for the
 callback, which runs before the pipeline deletes the instruction. When an entire
 wave is cancelled, release its outstanding issues in `onAmdgpuWavefrontCancelled`
@@ -611,6 +905,25 @@ accesses: for a tile wholly past the allocation, a load still reads its
 in-bounds tensor elements from global memory and can fault there, and a store
 still writes zeros to its global destination. Consumers must opt in through
 `observes_tensor_dma_issue()`.
+
+`onAmdgpuLdsBarrierArrived(arrival, wf)` fires for each arrival at an LDS
+barrier cell, a 64-bit LDS word holding a pending count and a phase (CDNA5 ISA
+11.2.2), after the cell has been updated. The observation gives the source of
+the arrival, the cell's LDS address, its contents before and after, and whether
+the arrival rolled the pending count under, which changes the phase.
+`ds_atomic_barrier_arrive_rtn_b64` and `ds_atomic_async_barrier_arrive_b64`
+report one arrival per active lane whose address is in range, each at that
+lane's address, in the simulator's lane order, within the issuing wavefront's
+instruction step and after `onAmdgpuMemoryAccessRouted`; with EXEC zero they
+report nothing. `ds_atomic_barrier_arrive_rtn_b64` with an update value of zero
+reads the cell without arriving, and is reported with `old_state` equal to
+`new_state`. A tensor DMA instruction whose descriptor requests an arrival
+reports one, after `onAmdgpuTensorDmaIssued` and after the transfer has written
+LDS, with `wf` the wavefront that issued it; it ignores EXEC (CDNA5 ISA
+10.11.1), and reports nothing only for a NULL descriptor. A transfer that
+waits for memory arrives when it resumes, outside any instruction step of its
+wavefront and before that wavefront issues another instruction. Consumers must
+opt in through `observes_lds_barrier_arrival()`.
 
 SGPR owner resolution is skipped when no contained plugin observes scalar
 register reads. Plugins that consume neither `onAmdgpuReadScalarRegister` nor
@@ -730,9 +1043,10 @@ from this hook.
    plugin consumes. Use `observes_hot_hooks_for_wavefront()` when subscription
    also depends on the dispatched wavefront; keep that predicate lock-free,
    thread-safe, and stable after dispatch. A consumer of
-   `onAmdgpuMemoryAccessRouted`, `onAmdgpuTensorDmaMemoryAccess`, or
-   `onAmdgpuTensorDmaIssued` must explicitly return `true` from the corresponding
-   interest method because those conservative defaults are `false`.
+   `onAmdgpuMemoryAccessRouted`, `onAmdgpuTensorDmaMemoryAccess`,
+   `onAmdgpuTensorDmaIssued`, or `onAmdgpuLdsBarrierArrived` must explicitly
+   return `true` from the corresponding interest method because those
+   conservative defaults are `false`.
 7. Enable it by adding `"myname": { ... }` to the `plugins` section of
    the config file.
 8. Return `true` from `supports_async_instructions()` only when the plugin accepts
@@ -765,9 +1079,9 @@ callbacks may report failures. The CU checks the retained error after the full
 issue callback fanout and drains accepted jobs before cancelling the wave.
 
 Throughput, instruction mix, and kernel logging support this contract. The
-[simulator race detector](race-detector.md) keeps synchronous execution until
-its dependency-event access and diagnostic context support concurrent register
-hooks within one wave. Plugins and the host
+[simulator race detector](race-detector.md) uses synchronous instruction hooks
+to record the wave's trace and maintain its LDS and wait-counter history.
+Plugins and the host
 must be rebuilt together, as for other execution-plugin interface changes.
 
 Sampler instructions, regardless of filter mode, report one `onAmdgpuMemoryAccessRouted` callback per
