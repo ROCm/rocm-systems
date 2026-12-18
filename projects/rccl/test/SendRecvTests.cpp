@@ -1315,7 +1315,8 @@ namespace RcclUnitTesting
       EXPECT_EQ(hipFree(send), hipSuccess);
       EXPECT_EQ(hipFree(recv), hipSuccess);
       EXPECT_EQ(hipStreamDestroy(stream), hipSuccess);
-      for (ncclComm_t comm : comms) EXPECT_EQ(ncclCommDestroy(comm), ncclSuccess);
+      // ncclInvalidUsage is fatal for the communicators, so they have to be aborted, not destroyed.
+      for (ncclComm_t comm : comms) EXPECT_EQ(ncclCommAbort(comm), ncclSuccess);
     }).withNumGpus(2).withEnvironment({{"NCCL_DEBUG", "WARN"}}).withTimeout(std::chrono::seconds(60)));
   }
 }

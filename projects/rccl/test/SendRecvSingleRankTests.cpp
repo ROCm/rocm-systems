@@ -120,19 +120,22 @@ void selfSendRecvSizes(size_t sendCount, size_t recvCount)
     HIP_CHECK(hipStreamSynchronize(stream));
     expectWritten(sendFits ? sendBytes : 0, "unequal pair");
 
-    // The communicator stays usable: an equal self pair on it still copies.
-    const size_t equalCount = std::min(sendCount, recvCount);
-    ASSERT_EQ(ncclGroupStart(), ncclSuccess);
-    ASSERT_EQ(ncclSend(send, equalCount, ncclFloat32, 0, comm, stream), ncclSuccess);
-    ASSERT_EQ(ncclRecv(recv, equalCount, ncclFloat32, 0, comm, stream), ncclSuccess);
-    ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
-    HIP_CHECK(hipStreamSynchronize(stream));
-    expectWritten(sendFits ? sendBytes : equalCount * sizeof(float), "equal pair");
+    if (sendFits) {
+        // An equal self pair on the same communicator still copies.
+        HIP_CHECK(hipMemset(recv, kGuardByte, guardedBytes));
+        ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+        ASSERT_EQ(ncclSend(send, sendCount, ncclFloat32, 0, comm, stream), ncclSuccess);
+        ASSERT_EQ(ncclRecv(recv, sendCount, ncclFloat32, 0, comm, stream), ncclSuccess);
+        ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
+        HIP_CHECK(hipStreamSynchronize(stream));
+        expectWritten(sendBytes, "equal pair");
+    }
 
     HIP_EXPECT(hipFree(send));
     HIP_EXPECT(hipFree(recv));
     HIP_EXPECT(hipStreamDestroy(stream));
-    EXPECT_EQ(ncclCommDestroy(comm), ncclSuccess);
+    // ncclInvalidUsage is fatal for the communicator, so it has to be aborted, not destroyed.
+    EXPECT_EQ(sendFits ? ncclCommDestroy(comm) : ncclCommAbort(comm), ncclSuccess);
 }
 
 ProcessIsolatedTestRunner::TestConfig selfPair(const std::string& name, size_t sendCount, size_t recvCount)
@@ -172,11 +175,16 @@ void selfSendRecvInPlace(size_t sendCount, size_t recvCount)
     EXPECT_EQ(ncclCommDestroy(comm), ncclSuccess);
 }
 
-ProcessIsolatedTestRunner::TestConfig selfPairInPlace(const std::string& name, size_t sendCount, size_t recvCount)
+ProcessIsolatedTestRunner::TestConfig selfPairInPlace(const std::string& name,
+                                                      size_t             sendCount,
+                                                      size_t             recvCount,
+                                                      const EnvMap&      env = {})
 {
+    EnvMap full = {{"NCCL_DEBUG", "WARN"}};
+    full.insert(env.begin(), env.end());
     return ProcessIsolatedTestRunner::TestConfig(name, [=] { selfSendRecvInPlace(sendCount, recvCount); })
         .withNumGpus(1)
-        .withEnvironment({{"NCCL_DEBUG", "WARN"}})
+        .withEnvironment(full)
         .withTimeout(std::chrono::seconds(kTimeoutSeconds));
 }
 } // namespace
@@ -201,6 +209,11 @@ TEST(SendRecv, SingleRankSelfSendRecvSizes)
                        selfPair("SendZeroRecvSome", 0, kShortCount),
                        selfPair("EqualSizes", kLargeCount, kLargeCount),
                        selfPairInPlace("InPlaceSendMoreThanRecv", 2 * kShortCount, kShortCount),
-                       selfPairInPlace("InPlaceSendMoreThanRecvMultiPart", kMultiPartCount + 1024, kMultiPartCount));
+                       selfPairInPlace("InPlaceSendMoreThanRecvMultiPart", kMultiPartCount + 1024, kMultiPartCount),
+                       // Without P2P batching a single-node comm drops an in-place self pair before the device.
+                       selfPairInPlace("InPlaceSendMoreThanRecvMultiPartBatched",
+                                       kMultiPartCount + 1024,
+                                       kMultiPartCount,
+                                       {{"RCCL_P2P_BATCH_ENABLE", "1"}}));
 }
 } // namespace RcclUnitTesting
