@@ -2425,9 +2425,12 @@ static testResult_t createTestDevComms(ncclComm_t* comms, int nComms, ncclDevCom
 }
 
 static testResult_t destroyTestDevComms(ncclComm_t* comms, int nComms, ncclDevComm* devComms, int nDevComms) {
-  // Drain each GPU first: on gfx1250 the hipFree in the GIN anvil window
-  // deregistration otherwise intermittently spins forever after hipMemRelease,
-  // even though the test streams are already synchronized.
+  // hipFree in the window deregistration below waits for each stream's last
+  // command to be marked complete by a HIP completion callback. On gfx1250 with
+  // CP signal hints that callback can stay pending forever after the GPU is idle,
+  // because the completion interrupt never arrives. hipDeviceSynchronize instead
+  // checks the completion signals and retires those commands, so hipFree has
+  // nothing left to wait for.
   for (int i = 0; i < nComms; i++) {
     int dev;
     NCCLCHECK(ncclCommCuDevice(comms[i], &dev));
