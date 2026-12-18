@@ -138,14 +138,6 @@ void selfSendRecvSizes(size_t sendCount, size_t recvCount)
     EXPECT_EQ(sendFits ? ncclCommDestroy(comm) : ncclCommAbort(comm), ncclSuccess);
 }
 
-ProcessIsolatedTestRunner::TestConfig selfPair(const std::string& name, size_t sendCount, size_t recvCount)
-{
-    return ProcessIsolatedTestRunner::TestConfig(name, [=] { selfSendRecvSizes(sendCount, recvCount); })
-        .withNumGpus(1)
-        .withEnvironment({{"NCCL_DEBUG", "WARN"}})
-        .withTimeout(std::chrono::seconds(kTimeoutSeconds));
-}
-
 // An in-place send to self with a count different from its recv must leave the buffer unchanged.
 void selfSendRecvInPlace(size_t sendCount, size_t recvCount)
 {
@@ -175,14 +167,15 @@ void selfSendRecvInPlace(size_t sendCount, size_t recvCount)
     EXPECT_EQ(ncclCommDestroy(comm), ncclSuccess);
 }
 
-ProcessIsolatedTestRunner::TestConfig selfPairInPlace(const std::string& name,
-                                                      size_t             sendCount,
-                                                      size_t             recvCount,
-                                                      const EnvMap&      env = {})
+ProcessIsolatedTestRunner::TestConfig selfPair(const std::string& name,
+                                               void (*test)(size_t sendCount, size_t recvCount),
+                                               size_t        sendCount,
+                                               size_t        recvCount,
+                                               const EnvMap& env = {})
 {
     EnvMap full = {{"NCCL_DEBUG", "WARN"}};
     full.insert(env.begin(), env.end());
-    return ProcessIsolatedTestRunner::TestConfig(name, [=] { selfSendRecvInPlace(sendCount, recvCount); })
+    return ProcessIsolatedTestRunner::TestConfig(name, [=] { test(sendCount, recvCount); })
         .withNumGpus(1)
         .withEnvironment(full)
         .withTimeout(std::chrono::seconds(kTimeoutSeconds));
@@ -200,20 +193,22 @@ TEST(SendRecv, SingleRankGroupedSendRecvToSelf)
 
 TEST(SendRecv, SingleRankSelfSendRecvSizes)
 {
-    RUN_ISOLATED_TESTS(selfPair("SendMoreThanRecv", 2 * kShortCount, kShortCount),
-                       selfPair("SendSomeRecvZero", kShortCount, 0),
-                       selfPair("SendLessThanRecvSinglePart", kShortCount, 2 * kShortCount),
-                       selfPair("SendLessThanRecvMultiPart", kMultiPartCount, kMultiPartCount + 1),
-                       selfPair("SendLessThanRecvAllChannels", kLargeCount, kLargeCount + 1024),
-                       selfPair("SendLessThanRecvFewerSendChannels", kMultiPartCount, kLargeCount + 1024),
-                       selfPair("SendZeroRecvSome", 0, kShortCount),
-                       selfPair("EqualSizes", kLargeCount, kLargeCount),
-                       selfPairInPlace("InPlaceSendMoreThanRecv", 2 * kShortCount, kShortCount),
-                       selfPairInPlace("InPlaceSendMoreThanRecvMultiPart", kMultiPartCount + 1024, kMultiPartCount),
-                       // Without P2P batching a single-node comm drops an in-place self pair before the device.
-                       selfPairInPlace("InPlaceSendMoreThanRecvMultiPartBatched",
-                                       kMultiPartCount + 1024,
-                                       kMultiPartCount,
-                                       {{"RCCL_P2P_BATCH_ENABLE", "1"}}));
+    RUN_ISOLATED_TESTS(
+        selfPair("SendMoreThanRecv", selfSendRecvSizes, 2 * kShortCount, kShortCount),
+        selfPair("SendSomeRecvZero", selfSendRecvSizes, kShortCount, 0),
+        selfPair("SendLessThanRecvSinglePart", selfSendRecvSizes, kShortCount, 2 * kShortCount),
+        selfPair("SendLessThanRecvMultiPart", selfSendRecvSizes, kMultiPartCount, kMultiPartCount + 1),
+        selfPair("SendLessThanRecvAllChannels", selfSendRecvSizes, kLargeCount, kLargeCount + 1024),
+        selfPair("SendLessThanRecvFewerSendChannels", selfSendRecvSizes, kMultiPartCount, kLargeCount + 1024),
+        selfPair("SendZeroRecvSome", selfSendRecvSizes, 0, kShortCount),
+        selfPair("EqualSizes", selfSendRecvSizes, kLargeCount, kLargeCount),
+        selfPair("InPlaceSendMoreThanRecv", selfSendRecvInPlace, 2 * kShortCount, kShortCount),
+        selfPair("InPlaceSendMoreThanRecvMultiPart", selfSendRecvInPlace, kMultiPartCount + 1024, kMultiPartCount),
+        // Without P2P batching a single-node comm drops an in-place self pair before the device.
+        selfPair("InPlaceSendMoreThanRecvMultiPartBatched",
+                 selfSendRecvInPlace,
+                 kMultiPartCount + 1024,
+                 kMultiPartCount,
+                 {{"RCCL_P2P_BATCH_ENABLE", "1"}}));
 }
 } // namespace RcclUnitTesting

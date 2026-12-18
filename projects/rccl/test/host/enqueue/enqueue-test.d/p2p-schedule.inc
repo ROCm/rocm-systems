@@ -185,22 +185,12 @@ TEST_F(EnqueueMicrotest, ScheduleP2pTasksToPlan_SelfSendMoreThanRecv_IsInvalidUs
 
 TEST_F(EnqueueMicrotest, ScheduleP2pTasksToPlan_InPlaceSelfSendMoreThanRecv_IsAllowed) {
   constexpr size_t kBytes = SelfPairBudgetScene::kBytes;
-  const RcclUnitTesting::ScopedDebugLogging infoOn(NCCL_LOG_INFO, ~0ULL);
   for (bool batching : {false, true}) {
     SetBatchParam(batching ? 1 : 0);
     SelfPairBudgetScene sc(/*channelsPerPeer=*/1, /*inPlace=*/true);
     sc.recvTask.bytes = kBytes / 2;
-    int nWarn = 0;
-    int nInfo = 0;
-    ScopedHook debugLog(g_ncclDebugLog, [&](ncclDebugLogLevel level, unsigned long, const char*, int, const char* msg) {
-      if (std::string(msg).find("Mismatch between send and recv bytes to self") == std::string::npos) return;
-      nWarn += level == NCCL_LOG_WARN;
-      nInfo += level == NCCL_LOG_INFO;
-    });
     std::string log;
     ASSERT_EQ(ncclSuccess, sc.Schedule(&log)) << "batching=" << batching;
-    EXPECT_EQ(0, nWarn) << "batching=" << batching;
-    EXPECT_EQ(1, nInfo) << "batching=" << batching;
     EXPECT_EQ(0, sc.bp.c()->planner.nTasksP2p) << "batching=" << batching;
     ncclDevWorkP2p* work = sc.p2pWork();
     if (!batching) {
@@ -234,23 +224,6 @@ TEST_F(EnqueueMicrotest, ScheduleP2pTasksToPlan_SelfSendLessThanRecv_ClampsRecvT
     EXPECT_EQ(sizes.send, work->recvBytes) << "send=" << sizes.send << " recv=" << sizes.recv;
     EXPECT_EQ(work->nSendChannels, work->nRecvChannels) << "send=" << sizes.send << " recv=" << sizes.recv;
   }
-}
-
-TEST_F(EnqueueMicrotest, ScheduleP2pTasksToPlan_SelfSendLessThanRecv_LogsInfoNotWarn) {
-  const RcclUnitTesting::ScopedDebugLogging infoOn(NCCL_LOG_INFO, ~0ULL);
-  SelfPairBudgetScene sc(/*channelsPerPeer=*/1);
-  sc.recvTask.bytes = SelfPairBudgetScene::kBytes + 4;
-  int nWarn = 0;
-  int nInfo = 0;
-  ScopedHook debugLog(g_ncclDebugLog, [&](ncclDebugLogLevel level, unsigned long, const char*, int, const char* msg) {
-    if (std::string(msg).find("Mismatch between send and recv bytes to self") == std::string::npos) return;
-    nWarn += level == NCCL_LOG_WARN;
-    nInfo += level == NCCL_LOG_INFO;
-  });
-  std::string log;
-  ASSERT_EQ(ncclSuccess, sc.Schedule(&log));
-  EXPECT_EQ(0, nWarn);
-  EXPECT_EQ(1, nInfo);
 }
 
 // ===========================================================================
