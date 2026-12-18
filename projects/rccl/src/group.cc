@@ -701,11 +701,13 @@ static void groupCleanup(struct ncclComm** groupCommHeadPtr,
       // were already reclaimed by a `ncclMemoryStackPop(&comm->memScoped)` during
       // `ncclGroupCommLeave()`.
       if (type == ncclGroupTaskTypeCollective || type == ncclGroupTaskTypeRawTask) {
+        // Save the RMA queues before reclaimPlannerState() clears comm->planner. They are
+        // allocated once at init, so losing the pointer crashes the next RMA call.
+        ncclIntruQueue<ncclTaskRma, &ncclTaskRma::next>* tmpRmaQueues = comm->planner.rmaTaskQueues;
         reclaimPlannerState(comm);
 
         { // Reset comm->planner to empty.
           ncclKernelPlanner::Peer* tmp = comm->planner.peers;
-          ncclIntruQueue<ncclTaskRma, &ncclTaskRma::next>* tmpRmaQueues = comm->planner.rmaTaskQueues;
           int numRmaCtx = comm->config.numRmaCtx;
 
           memset(&comm->planner, 0, sizeof(comm->planner));
@@ -719,6 +721,11 @@ static void groupCleanup(struct ncclComm** groupCommHeadPtr,
           comm->planner.rmaTaskQueues = tmpRmaQueues;
           if (comm->planner.rmaTaskQueues != NULL) {
             for (int i = 0; i < numRmaCtx; i++) {
+              // Return RMA tasks the failed group never scheduled to their pool.
+              while (!ncclIntruQueueEmpty(&comm->planner.rmaTaskQueues[i])) {
+                struct ncclTaskRma* task = ncclIntruQueueDequeue(&comm->planner.rmaTaskQueues[i]);
+                ncclMemoryPoolFree(&comm->memPool_ncclTaskRma, task);
+              }
               ncclIntruQueueConstruct(&comm->planner.rmaTaskQueues[i]);
             }
           }
