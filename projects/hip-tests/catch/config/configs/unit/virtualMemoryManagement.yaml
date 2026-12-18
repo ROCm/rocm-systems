@@ -129,44 +129,39 @@ virtualMemoryManagement:
       reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
   Unit_hipMemCreate_HostNuma_BasicAllocDealloc:
     <<: *level_default
+    # amd_wsl re-enabled for re-triage (AIRUNTIME-2892). It was disabled because gfx1201
+    # failed 1/1 variants.
     unsupported:
       targets: [amd_windows]
       reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
-    disabled:
-      targets: [amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_wsl) FAILs 1/1 variants."
   Unit_hipMemCreate_HostNuma_ChkDev2HstMemcpy:
     <<: *level_default
+    # amd_wsl re-enabled for re-triage (AIRUNTIME-2892). It was disabled because gfx1201
+    # failed 1/1 variants.
     unsupported:
       targets: [amd_windows]
       reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
-    disabled:
-      targets: [amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_wsl) FAILs 1/1 variants."
   Unit_hipMemCreate_HostNuma_ChkWithKerLaunch:
     <<: *level_default
+    # amd_wsl re-enabled for re-triage (AIRUNTIME-2892). It was disabled because gfx1201
+    # failed 1/1 variants.
     unsupported:
       targets: [amd_windows]
       reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
-    disabled:
-      targets: [amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_wsl) FAILs 1/1 variants."
   Unit_hipMemCreate_HostNuma_HostAndDeviceAccess:
     <<: *level_default
+    # amd_wsl re-enabled for re-triage (AIRUNTIME-2892). It was disabled because gfx1201
+    # failed 1/1 variants.
     unsupported:
       targets: [amd_windows]
       reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
-    disabled:
-      targets: [amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_wsl) FAILs 1/1 variants."
   Unit_hipMemCreate_HostNuma_NumaTypedAccess:
     <<: *level_default
+    # amd_wsl re-enabled for re-triage (AIRUNTIME-2892). It was disabled because gfx1201
+    # failed 1/1 variants.
     unsupported:
       targets: [amd_windows]
       reason: "AIRUNTIME-2744 - Linux-only test; uses libnuma and unit/virtualMemoryManagement/CMakeLists.txt gates hipMemCreateHostNuma.cc under if(UNIX), so it is never built or run on native Windows."
-    disabled:
-      targets: [amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_wsl) FAILs 1/1 variants."
   Unit_hipMemCreate_HostNuma_Negative:
     <<: *level_default
     unsupported:
@@ -263,14 +258,14 @@ virtualMemoryManagement:
   Unit_hipMemSetGetAccess_Capture: *level_default
   Unit_hipMemSetAccessHostDevice_hostalloc:
     <<: *level_default
-    disabled:
-      targets: [amd_windows, amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated (SWDEV-555665). gfx1201 (amd_windows) FAILs with {Unknown expression after the reported line} -> {Unknown expression after the reported line}; gfx1201 (amd_wsl) FAILs 1/1 variants."
+    # Re-enabled for re-triage (AIRUNTIME-2892, SWDEV-555665). Was disabled on amd_windows and
+    # amd_wsl: gfx1201 (amd_windows) FAILs with "{Unknown expression after the reported line}",
+    # gfx1201 (amd_wsl) FAILs 1/1 variants.
   Unit_hipMemSetAccessHost_devicealloc:
     <<: *level_default
-    disabled:
-      targets: [amd_windows, amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated. gfx1201 (amd_windows) FAILs with a crash/abort (access violation); gfx1201 (amd_wsl) FAILs 1/1 variants."
+    # Re-enabled for re-triage (AIRUNTIME-2892). Was disabled on amd_windows and amd_wsl:
+    # gfx1201 (amd_windows) FAILs with a crash/abort (access violation), gfx1201 (amd_wsl)
+    # FAILs 1/1 variants.
   Unit_hipMemGetAllocationPropertiesFromHandle_functional:
     <<: *level_default
   Unit_hipMemGetAllocationPropertiesFromHandle_Negative:

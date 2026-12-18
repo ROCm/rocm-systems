@@ -753,9 +753,8 @@ memory:
     tags: [query, P1, managed_memory]
   Unit_hipMalloc_CoherentTst:
     <<: *level_default
-    disabled:
-      targets: [amd_windows]
-      reason: "AIRUNTIME-2892 - needs to be further investigated; disabled on Windows, gfx1201 (amd_windows) FAIL: false -> false."
+    # Re-enabled for re-triage (AIRUNTIME-2892). Was disabled on amd_windows: gfx1201 FAIL
+    # "false -> false".
     tags: [query, P0]
   Unit_hipExtMallocWithFlags_CoherentTst:
     <<: *level_default
@@ -2343,9 +2342,8 @@ memory:
     tags: [transfer, image, P1]
   Unit_hipDrvMemcpy3DAsync_Positive_Basic:
     <<: *level_default
-    disabled:
-      targets: [amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated; gfx1201 (amd_wsl) FAIL: false -> false."
+    # Re-enabled for re-triage (AIRUNTIME-2892). Was disabled on amd_wsl: gfx1201 FAIL
+    # "false -> false".
     tags: [transfer, P1]
   Unit_hipDrvMemcpy3DAsync_Positive_Synchronization_Behavior:
     <<: *level_default
@@ -2826,15 +2824,19 @@ memory:
     tags: [query, P1]
   Unit_hipMallocMipmappedArray_DiffSizes:
     <<: *level_default
+    # amd_windows re-enabled for re-triage (AIRUNTIME-2892). It was disabled because the test
+    # fails in PSDB and gfx1201 is flaky (passed then failed within 10 runs).
     disabled:
-      targets: [amd_windows, asan]
-      reason: "AIRUNTIME-2892 - needs to be further investigated; test fails in PSDB, gfx1201 (amd_windows) is FLAKY (passed then failed within 10 runs). asan disabled (AIRUNTIME-2892): fails under device ASAN on gfx90a but passes on the non-ASAN build; re-triage."
+      targets: [asan]
+      reason: "AIRUNTIME-2892 - fails under device ASAN on gfx90a but passes on the non-ASAN build; re-triage."
     tags: [alloc, P1]
   Unit_hipMallocMipmappedArray_MultiThread:
     <<: *level_default
+    # amd_windows re-enabled for re-triage (AIRUNTIME-2892). It was disabled because the test
+    # fails in PSDB and gfx1201 is flaky (passed then failed within 10 runs).
     disabled:
-      targets: [amd_windows, asan]
-      reason: "AIRUNTIME-2892 - needs to be further investigated; test fails in PSDB, gfx1201 (amd_windows) is FLAKY (passed then failed within 10 runs). asan disabled (AIRUNTIME-2892): fails under device ASAN on gfx90a but passes on the non-ASAN build; re-triage."
+      targets: [asan]
+      reason: "AIRUNTIME-2892 - fails under device ASAN on gfx90a but passes on the non-ASAN build; re-triage."
     tags: [alloc, P1]
   Unit_hipMallocMipmappedArray_happy:
     <<: *level_default
@@ -3009,15 +3011,14 @@ memory:
     tags: [alloc, P1]
   Unit_hipHostAlloc_Basic:
     <<: *level_default
-    disabled:
-      targets: [amd_windows, amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated; temporarily disabled after Windows PSDB failed (SWDEV-468258), gfx1201 (amd_windows) FAIL: false -> false and gfx1201 (amd_wsl) FAIL: false -> false."
+    # Re-enabled for re-triage (AIRUNTIME-2892). Was disabled on amd_windows and amd_wsl after
+    # Windows PSDB failed (SWDEV-468258): gfx1201 FAIL "false -> false" on both.
     tags: [alloc, P1]
   Unit_hipHostAlloc_Default:
     <<: *level_default
-    disabled:
-      targets: [amd_windows, amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated; temporarily disabled after Windows PSDB failed (SWDEV-468258), gfx1201 (amd_windows) FLAKY (passed then failed within 10 runs) and gfx1201 (amd_wsl) FAIL: false -> false."
+    # Re-enabled for re-triage (AIRUNTIME-2892). Was disabled on amd_windows and amd_wsl after
+    # Windows PSDB failed (SWDEV-468258): gfx1201 flaky on amd_windows (passed then failed
+    # within 10 runs) and FAIL "false -> false" on amd_wsl.
     tags: [alloc, P1]
   Unit_hipHostAlloc_Negative_NonCoherent:
     <<: *level_default
