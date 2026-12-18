@@ -7586,6 +7586,28 @@ TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_StreamCreatedAndDestroyedByIt
   EXPECT_EQ(zeroStreams_, std::vector<hipStream_t>{kOwnStream});
 }
 
+// The reference goes back while the staging GPU is still current: a stream is looked up with its priority
+// clamped to the range of the current device.
+TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_GivesTheSideStreamBackBeforeItLeavesTheStagingGpu) {
+  AddLocalRelay(/*shared=*/0, /*pxnDev=*/3);
+  ASSERT_EQ(ncclSideStreamAcquire(3), ncclSuccess);
+  std::vector<int> rangeDevs;
+  {
+    ScopedHook range(g_hipDeviceGetStreamPriorityRange, [&](int* least, int* greatest) {
+      rangeDevs.push_back(g_currentDevice);
+      *least = *greatest = 0;
+      return hipSuccess;
+    });
+
+    ASSERT_EQ(Connect(), ncclSuccess);
+  }
+
+  EXPECT_EQ(SideStreamRefs(3), 1u);
+  EXPECT_GE(rangeDevs.size(), 3u);  // the lookup, the allocation, the release
+  EXPECT_EQ(rangeDevs, std::vector<int>(rangeDevs.size(), 3));
+  ASSERT_EQ(ncclSideStreamRelease(3), ncclSuccess);
+}
+
 // Keeping off the pool ends with the allocations on the staging GPU: the next receive of the thread that is
 // not relayed uses the stream of its communicator again.
 TEST_F(NetRecvPxnProxyConnectMicrotest, LocalRelay_ThreadUsesThePoolAgainAfterTheConnect) {
