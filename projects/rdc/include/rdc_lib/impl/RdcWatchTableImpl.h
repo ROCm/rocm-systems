@@ -95,6 +95,8 @@ class RdcWatchTableImpl : public RdcWatchTable {
   //!< once per second.
   rdc_status_t rdc_field_update_all() override;
   uint64_t ms_until_next_update() override;
+  //!< Waits up to timeout_ms for GPU events, then reads every event still pending, and
+  //!< delivers them to the cache, the jobs and the health watches.
   rdc_status_t rdc_field_listen_notif(uint32_t timeout_ms) override;
 
   RdcWatchTableImpl(const RdcGroupSettingsPtr& group_settings, const RdcCacheManagerPtr& cache_mgr,
@@ -102,6 +104,9 @@ class RdcWatchTableImpl : public RdcWatchTable {
                     const RdcNotificationPtr& notif);
 
  private:
+  //!< rdc_field_listen_notif() without the lock: the caller holds listen_mutex_.
+  rdc_status_t deliver_events(uint32_t timeout_ms);
+
   //!< Stops a running job: ends its watch, then its stats. The caller holds
   //!< job_mutex_.
   rdc_status_t stop_job(const char job_id[64], const rdc_gpu_gauges_t& gpu_gauge);
@@ -229,6 +234,10 @@ class RdcWatchTableImpl : public RdcWatchTable {
   //!< watch of another set, and no set or clear destroys the field group of a set in
   //!< progress. Taken before watch_mutex_.
   std::mutex health_mutex_;
+
+  //!< Held while events are read and delivered, so that a job stop that takes it gets every
+  //!< event that a listen in progress read. Taken after job_mutex_ and before watch_mutex_.
+  std::mutex listen_mutex_;
 
   //!< The start_order of the next job start. Guarded by job_mutex_.
   uint64_t next_start_order_ = 0;

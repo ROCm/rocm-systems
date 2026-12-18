@@ -205,14 +205,15 @@ TEST(MetricsUpdater, DestructorStopsTheLoops) {
   EXPECT_EQ(table->updates(), after) << "an update ran after the updater was destroyed";
 }
 
-// stop() waits for the notification listen in progress, so a listen must be short.
+// stop() and a job stop wait for the notification listen in progress, so a listen must be short.
 TEST(MetricsUpdater, NotificationListensAreShort) {
   auto table = std::make_shared<TestWatchTable>();
   RdcMetricsUpdaterImpl updater(table, 1000);
   updater.start();
   ASSERT_TRUE(table->wait_for_listen()) << "no notification listen started";
   updater.stop();
-  EXPECT_LE(table->longest_listen_ms(), 1000u) << "a listen longer than 1 s delays stop()";
+  EXPECT_LE(table->longest_listen_ms(), 100u)
+      << "a listen longer than 100 ms delays stop() and rdc_job_stop_stats()";
 }
 
 // With nothing due, the update loop sleeps for its longest wait (100 ms by default)

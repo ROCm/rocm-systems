@@ -168,6 +168,13 @@ rdc_status_t RdcWatchTableImpl::rdc_job_start_stats(rdc_gpu_group_t group_id, co
 rdc_status_t RdcWatchTableImpl::rdc_job_stop_stats(const char job_id[64],
                                                    const rdc_gpu_gauges_t& gpu_gauge) {
   std::lock_guard<std::mutex> job_guard(job_mutex_);
+  // The events that arrived before the stop count for the job, such as the end of a process
+  // that exited just before: deliver them before the job's stats are frozen and its process
+  // events released. A listen in progress is waited for, as it delivers the events it read.
+  {
+    std::lock_guard<std::mutex> listen_guard(listen_mutex_);
+    deliver_events(0);
+  }
   return stop_job(job_id, gpu_gauge);
 }
 
@@ -1210,6 +1217,19 @@ rdc_status_t RdcWatchTableImpl::handle_fields(rdc_gpu_field_value_t* values, uin
 }
 
 rdc_status_t RdcWatchTableImpl::rdc_field_update_all() {
+  // Event fields are not read: their samples come with the events. Deliver the pending events,
+  // which nothing else reads in RDC_OPERATION_MODE_MANUAL. A listen in progress (the notification
+  // thread of RDC_OPERATION_MODE_AUTO) delivers them itself, so the update does not wait for it.
+  {
+    std::unique_lock<std::mutex> listen_guard(listen_mutex_, std::try_to_lock);
+    if (listen_guard.owns_lock()) {
+      const rdc_status_t status = deliver_events(0);
+      if (status != RDC_ST_OK && status != RDC_ST_NO_DATA) {
+        RDC_LOG(RDC_DEBUG, "Reading the pending GPU events failed: " << status);
+      }
+    }
+  }
+
   struct timeval tv;
   gettimeofday(&tv, NULL);
   uint64_t now = static_cast<uint64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
@@ -1313,15 +1333,30 @@ rdc_status_t RdcWatchTableImpl::rdc_notif_update_cache(rdc_evnt_notification_t* 
 }
 
 rdc_status_t RdcWatchTableImpl::rdc_field_listen_notif(uint32_t timeout_ms) {
-  rdc_status_t ret;
-  rdc_evnt_notification_t events[kMaxRSMIEvents];
-  uint32_t num_events = kMaxRSMIEvents;
+  std::lock_guard<std::mutex> listen_guard(listen_mutex_);
+  return deliver_events(timeout_ms);
+}
 
-  ret = notifications_->listen(events, &num_events, timeout_ms);
-
-  // Update cache
-  if (ret == RDC_ST_OK && num_events) {
+rdc_status_t RdcWatchTableImpl::deliver_events(uint32_t timeout_ms) {
+  // One read returns at most kMaxRSMIEvents events: read on, without waiting, until none is
+  // left, but at most kMaxEventReads times, so that a flood of events cannot hold the caller.
+  static constexpr uint32_t kMaxEventReads = 16;
+  rdc_status_t ret = RDC_ST_OK;
+  for (uint32_t read = 0; read < kMaxEventReads; read++) {
+    rdc_evnt_notification_t events[kMaxRSMIEvents];
+    uint32_t num_events = kMaxRSMIEvents;
+    ret = notifications_->listen(events, &num_events, read == 0 ? timeout_ms : 0);
+    if (ret != RDC_ST_OK) {
+      // Nothing left to read after the first read is not a failure.
+      return read == 0 ? ret : RDC_ST_OK;
+    }
+    if (num_events == 0) {
+      break;
+    }
     ret = rdc_notif_update_cache(events, num_events);
+    if (ret != RDC_ST_OK) {
+      break;
+    }
   }
   return ret;
 }
