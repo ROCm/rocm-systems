@@ -95,15 +95,16 @@ GFX115X_SECTIONS: Dict[str, str] = {
     "5.5": "MEC Instruction Cache",
     "6.1": "SPI Utilization",
     "6.2": "Wave Dispatch Statistics",
-    "7.1": "Wavefront Launch Stats",
-    "7.2": "Wave Dispatch",
-    "7.3": "Wave Life",
-    "7.4": "Wave Instruction Mix",
-    "7.5": "VMEM Instruction Mix",
-    "7.6": "LDS Instruction Mix",
-    "7.7": "Wait State Analysis",
-    "7.8": "WGP Instruction Cache",
-    "7.9": "WGP Scalar Data Cache",
+    "7.1": "WGP Utilization",
+    "7.2": "Wavefront Launch Stats",
+    "7.3": "Wave Dispatch",
+    "7.4": "Wave Life",
+    "7.5": "Wave Instruction Mix",
+    "7.6": "VMEM Instruction Mix",
+    "7.7": "LDS Instruction Mix",
+    "7.8": "Wait State Analysis",
+    "7.9": "Instruction Cache",
+    "7.10": "Scalar Data Cache",
     "9.1": "GL0 Utilization",
     "9.2": "GL0 Request Statistics",
     "9.3": "GL0 Cache Performance",
@@ -124,6 +125,13 @@ GFX115X_SECTIONS: Dict[str, str] = {
     "17.1": "GPU Utilization",
     "17.2": "Shader Engine Utilization",
 }
+GFX110X_SECTIONS: Dict[str, str] = {
+    **GFX115X_SECTIONS,
+    # Discrete gfx110x dGPUs expose VRAM on the GCEA path. gfx1103 Ryzen APUs
+    # share this section map for docs, but use the gfx115x system-memory chart.
+    "3.9": "Memory chart - GCEA to VRAM",
+}
+
 GFX120X_SECTIONS: Dict[str, str] = {
     "2.1": "GPU Speed-of-Light",
     "2.2": "Compute Throughput",
@@ -254,6 +262,7 @@ SECTIONS: Dict[str, Dict[str, str]] = {
     "gfx90a": CDNA_SECTIONS,
     "gfx942": CDNA_SECTIONS,
     "gfx950": CDNA_SECTIONS,
+    "gfx110x": GFX110X_SECTIONS,
     "gfx115x": GFX115X_SECTIONS,
     "gfx120x": GFX120X_SECTIONS,
     "gfx1250": GFX1250_SECTIONS,

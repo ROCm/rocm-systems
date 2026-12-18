@@ -163,6 +163,8 @@ class Layouts:
         """The layout for a GPU architecture, or None if it has no chart."""
         if cls._by_arch is None:
             cls._by_arch = _index_by_arch(layout_files())
+        if gpu_arch and gpu_arch in cls._by_arch:
+            return cls._by_arch[gpu_arch]
         return cls._by_arch.get(canonical_config_arch(gpu_arch) or "")
 
 

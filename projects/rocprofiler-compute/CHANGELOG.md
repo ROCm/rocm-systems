@@ -29,6 +29,9 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * The analyze option `--decimal` is now the debug option `--debug-table-decimal`, which sets the decimals of the analyze tables.
 
+* WGP Utilization on gfx110x and gfx115x uses
+  `100 * SQ_BUSY_CYCLES_avr / GRBM_GUI_ACTIVE`.
+
 * The Memory Chart now uses the same metric names as the metric tables.
   * Scratch Allocation is in bytes per work-item, and LDS Allocation is in bytes, as in the Wavefront panel.
   * Counts show what they count, such as instr or req.

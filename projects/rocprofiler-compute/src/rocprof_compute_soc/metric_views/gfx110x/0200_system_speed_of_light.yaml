@@ -1,0 +1,77 @@
+view: System Speed-of-Light
+alias: sol
+tables:
+- title: GPU Speed-of-Light
+  header:
+    metric: Metric
+    value: Avg
+    unit: Unit
+    peak: Peak
+    pct_of_peak: Percent of Peak
+  metrics:
+  - metric: lds.theoretical_bw
+    pct_of_peak: false
+  - metric: gl0.bw
+  - metric: l2.bw
+  - metric: gl2.fabric_rd_bw
+  - metric: gl2.fabric_wr_bw
+- title: Compute Throughput
+  header:
+    metric: Metric
+    value: Avg
+    unit: Unit
+    peak: Peak
+    pct_of_peak: Percent of Peak
+  metrics:
+  - metric: compute.valu_flops
+  - metric: compute.valu_flops_f64
+  - metric: compute.ipc
+- title: Memory Throughput
+  header:
+    metric: Metric
+    value: Avg
+    unit: Unit
+    peak: Peak
+    pct_of_peak: Percent of Peak
+  metrics:
+  - metric: gl0.bw
+  - metric: gl0.gl1_cache_bw
+    label: GL1 Cache Bandwidth
+  - metric: gl1.gl2_bw
+    label: GL2 Cache Bandwidth
+  - metric: gl0.busy
+    pct_of_peak: false
+  - metric: lds.theoretical_bw
+    pct_of_peak: false
+  - metric: lds.util
+    pct_of_peak: false
+  - metric: gl2.hit_rate
+    pct_of_peak: false
+  - metric: l2.bw
+  - metric: gl2.util
+    pct_of_peak: false
+  - metric: gl2.fabric_rd_bw
+  - metric: gl2.fabric_wr_bw
+  - metric: sl1d.hit_rate_excl_dup
+    pct_of_peak: false
+  - metric: l1i.hit_rate_excl_dup
+    pct_of_peak: false
+  - metric: grbm.ta_busy
+    pct_of_peak: false
+  - metric: l1i.gl1_rd_bw
+  - metric: sl1d.gl1_rd_bw
+- title: Roofline Plot Points
+  header:
+    metric: Metric
+    value: Avg
+    unit: Unit
+  metrics:
+  - metric: l2.ai
+    label: AI L2
+  - metric: vl1d.ai
+    label: AI L1
+  - metric: gl0.ai
+    label: AI L0
+  - metric: lds.ai
+    label: AI LDS
+  - metric: compute.total_flops
