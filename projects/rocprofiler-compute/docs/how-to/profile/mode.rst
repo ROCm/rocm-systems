@@ -923,12 +923,20 @@ it, use ``--list-operators user`` or ``--operator 'user:PATTERN'``.
 
 .. note::
 
+   * Analyze needs the same operator markers on every application replay.
+   * If application replays record different operator markers, analyze
+     stops with a "Pass marker mismatch" error.
+   * Profile with ``--iteration-multiplexing`` so all counters are collected
+     in one run. See :ref:`iteration-multiplexing`.
    * JAX and ``torch.compile`` compile a function on its first call. While
      compiling, they try several candidate kernels to pick the fastest.
-   * The candidate kernels differ between profiling passes, so analyze can
-     stop with a "Pass marker mismatch" error.
-   * To avoid this, run the workload once without the profiler to fill its
-     compilation cache, then profile it. For JAX, first turn on the
+   * Those candidate kernels differ between application replays, which also
+     causes a "Pass marker mismatch" error.
+   * The first application replay can launch extra kernels. Later
+     replays can launch a fixed subset of the kernels from that first
+     replay. That pattern can come from a cold compilation cache.
+     Running the workload once before you profile it may help.
+   * For JAX, first turn on the
      `persistent compilation cache
      <https://docs.jax.dev/en/latest/persistent_compilation_cache.html>`_.
 
