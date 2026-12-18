@@ -18,6 +18,7 @@
 #include "graph.h"
 #include "graph/topo.h"
 #include "diagnostics/ib_write_bw.h"
+#include "diagnostics/rccl_ib_diag.h" // [RCCL]
 #include "param.h"
 
 #include <algorithm>
@@ -143,7 +144,7 @@ ncclResult_t ncclRunDiagnostics(struct ncclComm* comm) {
   // identical everywhere, so every rank makes the same decision and stays in lockstep for the
   // check's collectives.
   if ((transportMask & (1u << PATH_NET)) && comm->nNodes >= 2) {
-    ncclDiagRunIbWriteBw(comm);
+    rcclDiagRunNet(comm); // [RCCL] ncclDiagRunIbWriteBw per memory pass, then ib_write_lat
   } else if (comm->rank == 0) {
     DIAG_PRINT("NCCL DIAG [OK] net bw: skipped (single host or no network transport)");
   }
