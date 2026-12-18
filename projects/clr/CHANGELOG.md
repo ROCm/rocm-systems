@@ -20,6 +20,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
 * `hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported` is now reported only when `hipDeviceAttributeGPUDirectRDMASupported` is set, as with CUDA's `CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED`. Devices without a large BAR, such as APUs, previously reported GPUDirect RDMA with VMM while reporting no GPUDirect RDMA support.
+* `hipMemcpy2DAsync`, `hipMemcpy3DAsync`, `hipMemcpy2DToArrayAsync`, `hipDrvMemcpy3DAsync` and the other pitched and array copies from pageable host memory now wait for the copy to finish before they return, as `hipMemcpyAsync` does for pageable sources it does not stage. Previously the copy read the source after the call returned, so a source reused or freed after the call gave wrong data or a GPU memory fault. Copies from pinned or registered host memory stay asynchronous.
 
 ## HIP 7.18.0 for ROCm 10.3.0
 
