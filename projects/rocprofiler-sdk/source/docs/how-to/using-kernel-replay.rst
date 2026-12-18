@@ -174,11 +174,46 @@ not currently honor these callbacks, so it cannot be isolated to one replay pass
 Overrides are sticky across passes and scoped to the replay loop. See
 :ref:`kernel-replay-callback-api` for the contract.
 
+Replacing a pass's dispatch
+===========================
+
+A pass can submit a different dispatch than the application's, for example a rewritten copy of the
+kernel with extra kernel arguments or a padded grid. Load the replacement kernel through HSA (for
+example during ``CONFIG`` ``PHASE_ENTER``), then during ``PASS`` ``PHASE_ENTER`` start from the
+application's dispatch and change what the pass needs:
+
+.. code-block:: cpp
+
+    auto dispatch            = *payload->app_dispatch;
+    dispatch.kernel_object   = my_kernel_object;
+    dispatch.kernarg_address = my_kernargs;
+    payload->replay_set_dispatch(&dispatch);
+
+Call ``replay_set_dispatch`` on the thread running ``PASS`` ``PHASE_ENTER`` and check its return
+status. The SDK copies the record and checks that the kernel is registered on the same agent.
+The tool owns the replacement argument buffer. Supply the size and alignment required by the
+kernel, ensure the agent can read it and keep it unchanged until ``PASS`` ``PHASE_EXIT``. The SDK
+cannot verify that the pointer refers to valid memory. Tool allocations can fall outside the
+application snapshot, so initialize their contents as needed on each pass.
+
+Passes that do not call it submit the application's dispatch, and the application keeps the output
+of the last pass, so end the loop with an original pass. Read results the replacement produced in
+``PASS`` ``PHASE_EXIT``, before the restore, using host reads or ``hsa_memory_copy``; never launch
+work on an application stream from a replay callback.
+
+By default, the SDK can submit the restore after ``PASS`` ``PHASE_ENTER``. If that callback writes
+device buffers covered by the snapshot or starts a device trace, set
+``ROCPROFILER_KERNEL_REPLAY_OPTION_RESTORE_BEFORE_PASS_ENTER`` in ``replay_options->flags``
+during ``CONFIG`` ``PHASE_ENTER``. The SDK then waits for the restore before entering the next pass.
+This keeps the restore from overwriting those writes or appearing in the trace.
+
 In-tree examples
 ================
 
 * ``samples/kernel_replay/basic_client_with_user_data.cpp`` — threads mutable tool state through
   ``user_data.ptr`` without a dispatch-id side table.
+* ``tests/kernel-replay-dispatch/`` — custom client that loads a substitute kernel through HSA and
+  replaces one pass's dispatch with its own kernel arguments and a doubled grid.
 * ``tests/kernel-replay-concurrency/`` — custom client that replays one kernel and opts another
   out, asserting concurrent non-replayed work is not corrupted by snapshot/restore.
 * ``tests/kernel-replay-local-context/`` — custom client that starts/stops per-service contexts
@@ -270,7 +305,7 @@ the SDK owns, holding its defaults, and the tool changes the flags through it:
        ``ROCPROFILER_KERNEL_REPLAY_OPTION_SNAPSHOT_DISK``
      - Not supported yet. Options that set either one are not honored.
 
-With flags set, the SDK applies no limit of its own beyond that reserve, so the tool decides
+With snapshot placement flags set, the SDK applies no limit of its own beyond that reserve, so the tool decides
 whether the application can spare the memory. The SDK frees that memory when the replay ends,
 including memory it kept there from earlier replays, so a tool that switches flags between
 dispatches makes it allocate again. A replay limited to pinned host memory also frees device memory
