@@ -213,7 +213,7 @@ peak does not by itself indicate an invalid counter.
 Memory chart - Infinity Cache and VRAM
 --------------------------------------
 
-In the table above, device memory on gfx115x APUs is the system memory.
+In the table above, device memory on gfx1103 and gfx115x APUs is the system memory.
 
 On RDNA4, the Memory chart draws Infinity Cache and VRAM boxes with no metrics values,
 because no counter measures them. Do not infer the Infinity Cache hit rate or the
