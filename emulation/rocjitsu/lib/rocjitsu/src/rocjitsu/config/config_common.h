@@ -216,6 +216,8 @@ parse_simulation_config_json(const std::string &json, const std::string &schema_
         }
         if (!parsed)
           return emit_error.emit() << "Failed to parse JSON config: " << parser.error_;
+        if (validate_arithmetic_scope(json, emit_error).failed())
+          return util::Result::failure();
         // A callback may recursively parse another config with the same parser.
         return parser.builder_.Release();
       });

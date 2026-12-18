@@ -5042,14 +5042,12 @@ TEST(ConfigLoaderTest, ComponentOverridesApplyInOrderBeforeTopLevelPolicies) {
        "config":[{"key":"gws_wait_limit","value":"10"}]}]})");
   config::LaunchOverrides overrides;
   overrides.component_config = {{"compute_unit", "gws_wait_limit", "20"},
-                                {"compute_unit", "arithmetic_semantics", "loose"}};
+                                {"compute_unit", "memory_wait_diagnostics", "off"}};
   util::StringDiagnostic diagnostic;
   auto first = config::json_with_launch_overrides(json, overrides, diagnostic.emitter());
   ASSERT_TRUE(first.succeeded()) << diagnostic.message();
-  auto entries =
-      config::parse_component_config("compute_unit:gws_wait_limit=30,memory_wait_diagnostics=warn,"
-                                     "arithmetic_semantics=bit_exact_best_effort",
-                                     diagnostic.emitter());
+  auto entries = config::parse_component_config(
+      "compute_unit:gws_wait_limit=30,memory_wait_diagnostics=warn", diagnostic.emitter());
   ASSERT_TRUE(entries.succeeded()) << diagnostic.message();
   overrides.component_config = std::move(entries).value();
   overrides.wait_checking = config::WaitChecking::Off;
@@ -5061,23 +5059,36 @@ TEST(ConfigLoaderTest, ComponentOverridesApplyInOrderBeforeTopLevelPolicies) {
   for (const auto *cu : loaded.soc()->xcd(0)->shader_engine(0)->compute_units()) {
     EXPECT_EQ(cu->config().gws_wait_limit, 30u);
     EXPECT_EQ(cu->config().memory_wait_diagnostics, amdgpu::MemoryWaitDiagnostics::Off);
-    EXPECT_EQ(cu->config().arithmetic.semantics, amdgpu::ArithmeticSemantics::BitExactBestEffort);
   }
 }
 
 TEST(ConfigLoaderTest, ComponentOverridesValidateEachCuPolicyBeforeReplacement) {
-  for (const auto *key : {"arithmetic_semantics", "memory_wait_diagnostics", "xcnt_diagnostics"}) {
+  for (const auto *key : {"memory_wait_diagnostics", "xcnt_diagnostics"}) {
     SCOPED_TRACE(key);
     auto json = grouped_cu_topology(R"({"name":"cu[0:4]","type":"compute_unit"})");
     json.insert(
         json.find(R"("root")"),
         std::format(R"("overrides":[{{"type":"compute_unit","key":"{}","value":"typo"}}],)", key));
-    const auto *valid = std::string_view(key) == "arithmetic_semantics" ? "loose" : "warn";
     config::LaunchOverrides overrides;
-    overrides.component_config = {{"compute_unit", key, valid}};
+    overrides.component_config = {{"compute_unit", key, "warn"}};
     util::StringDiagnostic diagnostic;
     EXPECT_TRUE(config::json_with_launch_overrides(json, overrides, diagnostic.emitter()).failed());
     EXPECT_THAT(diagnostic.message(), testing::HasSubstr(key));
+  }
+}
+
+TEST(ConfigLoaderTest, ComponentOverridesRejectArithmeticAtAnyComponentType) {
+  const auto json = grouped_cu_topology(R"({"type":"compute_unit","name":"cu[0:4]"})");
+  for (const auto *type : {"compute_unit", "wgp"}) {
+    for (const auto *key : {"arithmetic_semantics", "arithmetic_strict"}) {
+      config::LaunchOverrides overrides;
+      overrides.component_config = {
+          {type, key, std::string_view(key) == "arithmetic_strict" ? "false" : "loose"}};
+      util::StringDiagnostic diagnostic;
+      EXPECT_TRUE(
+          config::json_with_launch_overrides(json, overrides, diagnostic.emitter()).failed());
+      EXPECT_THAT(diagnostic.message(), testing::HasSubstr("top-level arithmetic"));
+    }
   }
 }
 

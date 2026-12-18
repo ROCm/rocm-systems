@@ -420,12 +420,12 @@ built-in types.
 Use `topology.overrides` to change a setting for every component of one
 type, including those created by ranges. Each entry has string fields
 `type`, `key` and `value`. The last entry for a given type and key wins.
-Top-level `wait_checking` and `arithmetic` policies are applied last.
+Top-level `wait_checking` is applied last. Configure arithmetic only in the
+top-level `arithmetic` object.
 For one launch, `--component-config compute_unit:gws_wait_limit=1000`
 appends an override to the effective configuration and leaves the original
 file untouched. An absent type, a type with no instances after range expansion,
-or an unsupported setting fails validation. Explicit CU wait and arithmetic
-policies must be valid even if another setting overrides them.
+or an unsupported setting fails validation. Explicit CU wait policies must be valid even if another setting overrides them.
 
 An executable or shared library can supply additional component types by
 linking one implementation of `config::linked_topology_provider()` from
@@ -590,20 +590,18 @@ no guest trap handler or runtime trap route, mode 3 still writes NaN and sets
 INVALID, but the debugger does not stop.
 
 The shared rocjitsu library logs the effective arithmetic policies once per VM
-initialization at info level. This includes per-CU policies, checkpoint restores
-and all GPUs. The log defaults to warn, so no arithmetic message is printed in
+initialization at info level. This includes checkpoint restores and all GPUs. The log defaults to warn, so no arithmetic message is printed in
 normal launches; use `RJ_LOG=info` to see it. Neither launcher prints its own
 arithmetic-semantics message.
 
-A supplied top-level object overrides every CU's policy; an omitted `semantics`
-field uses mode 0. Without that object, CU topology `config` entries may set
-`arithmetic_semantics` individually. Unknown semantics names and per-CU keys starting with `arithmetic_` other than
-`arithmetic_semantics` are rejected, including invalid per-CU policies hidden by a top-level
-override. Unknown fields within `arithmetic` are rejected; `semantics` is its
-only supported field. Unrelated objects retain their existing parsing policy.
+Set the policy once in the top-level `arithmetic` object. It applies to every
+CU on every GPU. An omitted policy defaults to Loose. Placing arithmetic on a
+device, CU template or topology component is an error. Other per-CU options,
+including wait diagnostics, keep their existing scope.
 
-The effective per-CU semantics is preserved in checkpoints. Checkpoints without
-an arithmetic policy use mode 0.
+Checkpoints store one global policy. Saving a SoC whose CUs disagree fails.
+Older checkpoints can restore a uniform supported policy; conflicting CU
+policies are rejected.
 
 **Upgrading older checkpoints.** When `compatibility` was the default, saving
 a VM with no explicit arithmetic setting recorded `compatibility` in the CU
