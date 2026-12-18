@@ -1113,6 +1113,61 @@ void ComputeUnitCore::flush_execution_notifications() {
   }
 }
 
+void ComputeUnitCore::publish_debug_stops(std::span<const PendingDebugStop> stops) {
+  // Publishing takes every CU's wave-state lock of the queue.
+  for (const PendingDebugStop &stop : stops) {
+    assert(debug_stop_handler_ && "debug stops are only claimed with a handler bound");
+    bool runtime_failure_debuggable = false;
+    if (debug_stop_handler_->publish(*this, stop, runtime_failure_debuggable)) {
+      continue;
+    }
+    std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
+    // Queue teardown can reclaim the slot while the stop is published unlocked.
+    // A debugger can also resume the wave if it saw it stopped in a CWSR image
+    // it took for a peer's stop. Roll back only a stop the claiming wave still
+    // holds. A detach does not release a wave with a pending stop, so a stop
+    // it made fail is rolled back and reaches the runtime.
+    Wavefront *wave = stop.wave;
+    const bool same_dispatch = stop.claimed_by_same_dispatch();
+    if (same_dispatch) {
+      wave->end_debug_stop_publication();
+    }
+    const bool claimed = same_dispatch && wave->debug_stopped();
+    // Exceptions already queued belong to other threads, whose own flush
+    // delivers them ahead of their completions.
+    const size_t queued_before = pending_queue_exceptions_.size();
+    debug_stop_handler_->reject(claimed ? wave : nullptr, stop, runtime_failure_debuggable);
+    // A rollback hands the exception to the runtime. This thread's flush
+    // delivers it ahead of the completions queued with the stops, as it was
+    // when the stop was rejected inline.
+    assert(pending_queue_exceptions_.size() >= queued_before &&
+           "a rejection must not deliver the exceptions queued before it");
+    const std::thread::id self = std::this_thread::get_id();
+    for (auto it = pending_queue_exceptions_.begin() + static_cast<std::ptrdiff_t>(queued_before);
+         it != pending_queue_exceptions_.end(); ++it) {
+      it->owner = self;
+    }
+    if (claimed && stop.guest_handler_on_rejection) {
+      enter_trap_handler(*wave, 0);
+    }
+    // With another stop of this wave still queued, the step is that stop's to
+    // report or roll back.
+    if (claimed && stop.step_completion_suppressed && !wave->debug_stop_publication_pending()) {
+      complete_suppressed_single_step(*wave);
+    }
+  }
+}
+
+void ComputeUnitCore::complete_suppressed_single_step(Wavefront &wave) {
+  // The step loop's own test, applied to the rolled-back state.
+  const bool higher_priority_trap_pending =
+      (wave.pending_traps_ & (Wavefront::kUnmaskableMemoryTrap | Wavefront::kAluTrap)) != 0;
+  if (wave.debug_single_step() && !higher_priority_trap_pending && !wave.in_trap_handler() &&
+      !wave.debug_halted() && single_step_handler_) {
+    single_step_handler_(wave);
+  }
+}
+
 bool ComputeUnitCore::enter_trap_handler(Wavefront &wave, uint32_t trap_id) {
   if (wave.in_trap_handler() || !trap_handler_resolver_) {
     return false;
@@ -4987,9 +5042,18 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
         *issued |= slot_bit;
       }
       // A skipped instruction can advance PC without issuing an operation.
-      if (single_step && !higher_priority_trap_pending() && (retired || wf->pc != step_pc) &&
-          !wf->in_trap_handler() && !wf->debug_halted() && single_step_handler_) {
-        single_step_handler_(*wf);
+      if (single_step && (retired || wf->pc != step_pc) && single_step_handler_) {
+        if (!higher_priority_trap_pending() && !wf->in_trap_handler() && !wf->debug_halted()) {
+          single_step_handler_(*wf);
+        } else if (wf->debug_halted()) {
+          // A stop this instruction claimed can still be rolled back once the
+          // lock drops. The rollback then reports this step.
+          for (PendingDebugStop &stop : pending_debug_stops_) {
+            if (stop.wave == wf) {
+              stop.step_completion_suppressed = true;
+            }
+          }
+        }
       }
       // A graphics grant comes from the frontend between quanta.
       if (wf->state() == WfState::EXPORT_WAIT || wf->state() == WfState::PARAM_WAIT) {
