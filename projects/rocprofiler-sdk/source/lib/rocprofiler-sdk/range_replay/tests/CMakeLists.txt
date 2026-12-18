@@ -27,7 +27,8 @@ set(RANGE_REPLAY_TEST_SOURCES
     replay_phases.cpp
     snapshot_digest.cpp
     roctx_replay.cpp
-    roctx_replay_disabled.cpp)
+    roctx_replay_disabled.cpp
+    rccl_range.cpp)
 
 set_source_files_properties(roctx_replay_disabled.cpp
                             PROPERTIES COMPILE_DEFINITIONS ROCTX_DISABLE_RANGE_REPLAY)
