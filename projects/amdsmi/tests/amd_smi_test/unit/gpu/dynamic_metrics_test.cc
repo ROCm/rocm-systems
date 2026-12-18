@@ -110,22 +110,26 @@ using AttrId = amd::smi::details::AMDGpuMetricAttributeId_t;
 
 using AttrType = amd::smi::details::AMDGpuMetricAttributeType_t;
 
-// Serializes a dynamic (v1.9) gpu_metrics table, laid out as the driver emits
-// it: header, attribute count, then encoded id + values, all of one type.
+// Serializes a dynamic gpu_metrics (v1.9) or xcp_metrics (v1.1) table, laid out
+// as the driver emits it: header, attribute count, then encoded id + values, all
+// of one type.
 auto BuildDynamicBlob(const std::vector<std::pair<AttrId, std::vector<uint64_t>>>& attrs,
-                      AttrType type = AttrType::TYPE_UINT64) -> std::vector<std::byte> {
+                      AttrType type = AttrType::TYPE_UINT64, uint8_t content_revision = 9)
+    -> std::vector<std::byte> {
   std::vector<std::byte> blob;
   auto put = [&blob](const auto& v) {
     const auto* p = reinterpret_cast<const std::byte*>(&v);
     blob.insert(blob.end(), p, p + sizeof(v));
   };
-  put(amd::smi::details::AMDGpuDynamicMetricsHeader_v1_t{0, 1, 9});
+  put(amd::smi::details::AMDGpuDynamicMetricsHeader_v1_t{0, 1, content_revision});
   put(static_cast<uint32_t>(attrs.size()));
   for (const auto& [id, values] : attrs) {
     put(amd::smi::details::amdgpu_metrics_encode_attr(0, static_cast<uint64_t>(type),
                                                       static_cast<uint64_t>(id), values.size()));
     for (const auto v : values) {
-      if (type == AttrType::TYPE_UINT32) {
+      if (type == AttrType::TYPE_UINT8) {
+        put(static_cast<uint8_t>(v));
+      } else if (type == AttrType::TYPE_UINT32) {
         put(static_cast<uint32_t>(v));
       } else {
         put(v);
@@ -898,6 +902,36 @@ TEST(GpuUnit, PublicPartitionMetricsEntryReportsUnsupportedRevision) {
 
   EXPECT_EQ(rsmi_dev_gpu_partition_metrics_info_get(library_device.index(), &metrics),
             rsmi_status_t::RSMI_STATUS_NOT_SUPPORTED);
+}
+
+// MI450 declares the partition table's busy rows u8, narrower than the public
+// fields. They must still arrive, and the XCC slots the partition does not own
+// (all-ones) must stay not-applicable instead of reading back as 255 %.
+TEST(GpuUnit, PartitionMetricsNarrowerBusyRowsReachThePublicFields) {
+  PRINT_VERBOSITY();
+
+  const auto blob = BuildDynamicBlob({{AttrId::GFX_BUSY_INST, {100, 0, 37, UINT8_MAX}},
+                                      {AttrId::JPEG_BUSY, {5, UINT8_MAX}},
+                                      {AttrId::VCN_BUSY, {7, UINT8_MAX}}},
+                                     AttrType::TYPE_UINT8, 1);
+  FakeMetricsDevice fake_device("partition_u8_busy");
+  const auto* bytes = reinterpret_cast<const uint8_t*>(blob.data());
+  fake_device.WritePartitionMetrics(std::vector<uint8_t>(bytes, bytes + blob.size()));
+
+  const ScopedRocmSmiDevice library_device(fake_device.path());
+  rsmi_gpu_metrics_t metrics{};
+  ASSERT_EQ(rsmi_dev_gpu_partition_metrics_info_get(library_device.index(), &metrics),
+            rsmi_status_t::RSMI_STATUS_SUCCESS);
+
+  const auto& xcp = metrics.xcp_stats[0];
+  EXPECT_EQ(xcp.gfx_busy_inst[0], 100u);
+  EXPECT_EQ(xcp.gfx_busy_inst[1], 0u);
+  EXPECT_EQ(xcp.gfx_busy_inst[2], 37u);
+  EXPECT_EQ(xcp.gfx_busy_inst[3], UINT32_MAX);
+  EXPECT_EQ(xcp.jpeg_busy[0], 5u);
+  EXPECT_EQ(xcp.jpeg_busy[1], UINT16_MAX);
+  EXPECT_EQ(xcp.vcn_busy[0], 7u);
+  EXPECT_EQ(xcp.vcn_busy[1], UINT16_MAX);
 }
 
 // The PLX reading comes out of gpu_metrics, so drive it from a device whose
