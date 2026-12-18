@@ -5,47 +5,9 @@
 
 #include "rocjitsu/vm/soc.h"
 
-#include "util/log.h"
-
-#include <format>
-
 namespace rocjitsu {
-namespace {
-
-struct HdpRemapLayout {
-  uint16_t major;
-  uint16_t minor;
-  uint16_t revision;
-  uint32_t flush_dword;
-};
-
-// nbio_v7_11_set_reg_remap directs the selected driver's HDP flush to BAR
-// byte 0x44000. The driver selects this remap for NBIF 7.11.0 through 7.11.3.
-constexpr HdpRemapLayout kLayouts[] = {
-    {7, 11, 0, 0x44000 / 4},
-    {7, 11, 1, 0x44000 / 4},
-    {7, 11, 2, 0x44000 / 4},
-    {7, 11, 3, 0x44000 / 4},
-};
-
-} // namespace
-
 NbifHdpBlockModel::NbifHdpBlockModel(IpRegisterWindow registers, uint32_t flush_dword)
-    : IpBlockModel("the NBIF HDP remap", std::move(registers)), flush_dword_(flush_dword) {}
-
-std::unique_ptr<NbifHdpBlockModel> NbifHdpBlockModel::create(const IpBlock &block,
-                                                             IpRegisterWindow registers) {
-  for (const HdpRemapLayout &layout : kLayouts) {
-    if (block.major == layout.major && block.minor == layout.minor &&
-        block.revision == layout.revision) {
-      return std::unique_ptr<NbifHdpBlockModel>(
-          new NbifHdpBlockModel(registers.absolute_remap(), layout.flush_dword));
-    }
-  }
-  util::Logger::warn(std::format("{}: no HDP remap for NBIF {}.{}.{}", registers.owner(),
-                                 block.major, block.minor, block.revision));
-  return nullptr;
-}
+    : IpBlockModel("the NBIF HDP remap", registers.absolute_remap()), flush_dword_(flush_dword) {}
 
 std::vector<RegisterClaim> NbifHdpBlockModel::claims() const {
   return {{.segment_index = 0, .first_dword = flush_dword_, .count = 1}};

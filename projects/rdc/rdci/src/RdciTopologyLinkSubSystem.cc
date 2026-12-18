@@ -32,7 +32,6 @@ RdciTopologyLinkSubSystem::RdciTopologyLinkSubSystem()
     : topology_ops_(TOPOLOGY_UNKNOWN), group_index_(0), is_group_index_set(false) {}
 
 void RdciTopologyLinkSubSystem::parse_cmd_opts(int argc, char** argv) {
-  const int HOST_OPTIONS = 1000;
   const struct option long_options[] = {{"host", required_argument, nullptr, HOST_OPTIONS},
                                         {"help", optional_argument, nullptr, 'h'},
                                         {"unauth", optional_argument, nullptr, 'u'},
@@ -44,27 +43,16 @@ void RdciTopologyLinkSubSystem::parse_cmd_opts(int argc, char** argv) {
   while ((opt = getopt_long(argc, argv, "hui:", long_options, &option_index)) != -1) {
     {
       switch (opt) {
-        case HOST_OPTIONS:
-          ip_port_ = optarg;
-          break;
         case 'h':
           help = true;
           break;
-        case 'u':
-          use_auth_ = false;
-          break;
         case 'i':
-          if (!IsNumber(optarg)) {
-            show_help();
-            throw RdcException(RDC_ST_BAD_PARAMETER, "The field group index needs to be a number");
-          }
+          group_index_ = number_arg("The field group index needs to be a number");
           topology_ops_ = TOPOLOGY_INDEX;
-          group_index_ = std::stoi(optarg);
           is_group_index_set = true;
           break;
         default:
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "Unknown command line options");
+          parse_common_opt(opt);
       }
     }
   }

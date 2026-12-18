@@ -2373,13 +2373,19 @@ void GraphExecSegmented::PacketBatch::rebuildFilteredLists(
     // its standalone copy, which is never dispatched, rather than a stale slot of an earlier
     // filtered buffer.
     if (patch.packet == fallbackDepBarrier) {
-      patch.flat_packet = splice_dep_barrier ? filteredFlatPacketData.data() : nullptr;
+      if (splice_dep_barrier) {
+        pointPatchAtSlot(patch, filteredFlatPacketData, filteredFlatMetadataData, 0);
+      } else {
+        patch.flat_packet = nullptr;
+        patch.flat_metadata = nullptr;
+      }
       continue;
     }
 
     const size_t idx = findAndCachePacketSlot(owned, patch.packet);
     if (filteredIndex[idx] != kNotFiltered) {
-      patch.flat_packet = filteredFlatPacketData.data() + filteredIndex[idx] * kAqlPktSize;
+      pointPatchAtSlot(patch, filteredFlatPacketData, filteredFlatMetadataData,
+                       filteredIndex[idx]);
       continue;
     }
 
@@ -2389,14 +2395,14 @@ void GraphExecSegmented::PacketBatch::rebuildFilteredLists(
     // not dispatched while nodes are disabled; a pointer left in an earlier filtered buffer
     // could now land on a different packet.
     if (patch.dep_slot != amd::Device::HwEventPatch::kCompletionSignal) {
-      patch.flat_packet = flatPacketData.data() + idx * kAqlPktSize;
+      pointPatchAtSlot(patch, flatPacketData, flatMetadataData, idx);
       continue;
     }
 
     if (!enabledPackets.empty()) {
       // Relocate the signal to the last still-enabled packet of this batch.
       const size_t last_idx = enabledPackets.size() - 1;
-      patch.flat_packet = filteredFlatPacketData.data() + last_idx * kAqlPktSize;
+      pointPatchAtSlot(patch, filteredFlatPacketData, filteredFlatMetadataData, last_idx);
     } else if (fallbackBarrier != nullptr) {
       // Every node packet in this batch is disabled: no packet remains to host
       // the signal. Splice the reserved standalone barrier into the *filtered*
@@ -2406,8 +2412,7 @@ void GraphExecSegmented::PacketBatch::rebuildFilteredLists(
       enabledKernelNames.push_back(nullptr);
       appendPacketToFlatBuffer(fallbackBarrier, nullptr, filteredFlatPacketData,
                                filteredValidPacketFullHeaders, filteredFlatMetadataData);
-      patch.flat_packet =
-          filteredFlatPacketData.data() + fallback_idx * kAqlPktSize;
+      pointPatchAtSlot(patch, filteredFlatPacketData, filteredFlatMetadataData, fallback_idx);
     }
   }
 
@@ -2427,11 +2432,21 @@ void GraphExecSegmented::PacketBatch::restorePatchListPointers(
     // The reserved dependency barrier is not in flatPacketData; its filtered slot is stale.
     if (patch.packet == fallbackDepBarrier) {
       patch.flat_packet = nullptr;
+      patch.flat_metadata = nullptr;
       continue;
     }
     const size_t idx = findAndCachePacketSlot(owned, patch.packet);
-    patch.flat_packet = flatPacketData.data() + idx * kAqlPktSize;
+    pointPatchAtSlot(patch, flatPacketData, flatMetadataData, idx);
   }
+}
+
+// ================================================================================================
+void GraphExecSegmented::PacketBatch::pointPatchAtSlot(amd::Device::HwEventPatch& patch,
+                                                       amd::AlignedVector64<uint8_t>& flatData,
+                                                       std::vector<uint8_t>& flatMetadata,
+                                                       size_t idx) {
+  patch.flat_packet = flatData.data() + idx * kAqlPktSize;
+  patch.flat_metadata = flatMetadata.data() + idx * kMetadataPktSize;
 }
 
 // ================================================================================================
@@ -2626,46 +2641,52 @@ hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSl
 
   // Build flat buffers once now that all dispatchPackets are finalized
   // (capture populated them, BuildSyncPlan may have prepended/appended barriers).
-  // Also build a map from dispatchPacket pointer -> flat buffer pointer so
-  // ApplyHwEventPatches can patch flatPacketData directly at launch time, and
-  // to the batch holding the packet so each batch knows the patches it owns.
-  std::unordered_map<const uint8_t*, std::pair<uint8_t*, PacketBatch*>> pktToFlat;
+  // Also build a map from dispatchPacket pointer -> the batch holding the packet and its slot
+  // in the flat buffers, so ApplyHwEventPatches can patch flatPacketData and flatMetadataData
+  // directly at launch time, and each batch knows the patches it owns.
+  std::unordered_map<const uint8_t*, std::pair<PacketBatch*, size_t>> pktToFlat;
   for (auto& [seg_id, segBatch] : segmentBatches_) {
     for (auto& batch : segBatch.packet_batches) {
       if (!batch.dispatchPackets.empty()) {
         batch.rebuildFlatBuffer();
         for (size_t i = 0; i < batch.dispatchPackets.size(); ++i) {
-          pktToFlat[batch.dispatchPackets[i]] = {
-              batch.flatPacketData.data() + i * PacketBatch::kAqlPktSize, &batch};
+          pktToFlat[batch.dispatchPackets[i]] = {&batch, i};
         }
       }
       // Not in flatPacketData: its patch keeps a null flat_packet until it is spliced in.
       if (batch.fallbackDepBarrier != nullptr) {
-        pktToFlat[batch.fallbackDepBarrier] = {nullptr, &batch};
+        pktToFlat[batch.fallbackDepBarrier] = {&batch, PacketBatch::kNoSlot};
       }
     }
   }
 
-  // Resolve flat_packet pointers for all HwEventPatches
-  for (size_t i = 0; i < sync_plan_.patch_list.size(); ++i) {
-    auto& patch = sync_plan_.patch_list[i];
+  // Resolves the patch's flat_packet and flat_metadata pointers. Returns the batch and slot of
+  // the patch's packet, or nullptr when no batch holds it.
+  auto resolveFlatSlot =
+      [&pktToFlat](amd::Device::HwEventPatch& patch) -> const std::pair<PacketBatch*, size_t>* {
     auto it = pktToFlat.find(patch.packet);
-    if (it != pktToFlat.end()) {
-      patch.flat_packet = it->second.first;
-      PacketBatch* batch = it->second.second;
-      const size_t slot =
-          (patch.flat_packet == nullptr)
-              ? PacketBatch::kNoSlot
-              : (patch.flat_packet - batch->flatPacketData.data()) / PacketBatch::kAqlPktSize;
-      batch->ownedPatches.push_back({i, slot});
+    if (it == pktToFlat.end()) {
+      return nullptr;
+    }
+    auto [batch, slot] = it->second;
+    if (slot == PacketBatch::kNoSlot) {
+      patch.flat_packet = nullptr;
+      patch.flat_metadata = nullptr;
+    } else {
+      PacketBatch::pointPatchAtSlot(patch, batch->flatPacketData, batch->flatMetadataData, slot);
+    }
+    return &it->second;
+  };
+  // Resolve flat_packet and flat_metadata pointers for all HwEventPatches
+  for (size_t i = 0; i < sync_plan_.patch_list.size(); ++i) {
+    const auto* batch_slot = resolveFlatSlot(sync_plan_.patch_list[i]);
+    if (batch_slot != nullptr) {
+      batch_slot->first->ownedPatches.push_back({i, batch_slot->second});
     }
   }
   for (auto& wait_patches : sync_plan_.child_leaf_wait_patches) {
     for (auto& patch : wait_patches) {
-      auto it = pktToFlat.find(patch.packet);
-      if (it != pktToFlat.end()) {
-        patch.flat_packet = it->second.first;
-      }
+      resolveFlatSlot(patch);
     }
   }
 

@@ -224,8 +224,8 @@ TEST(MathOutputControls, OverflowAndSignalingNan) {
   using namespace rocjitsu::arith::test;
   for (auto cpu : supported_cpu_levels()) {
     uint32_t a[32]{}, d[32]{};
-    const uint32_t *source[] = {a};
-    uint32_t *destination[] = {d};
+    const uint32_t *source = a;
+    uint32_t *destination = d;
     uint32_t status = 0;
     const auto exact = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
     for (auto semantics :
@@ -320,8 +320,8 @@ TEST(MathOutputControls, TrigDenormalScaling) {
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     {
       uint32_t input[32]{}, result[32]{};
-      const uint32_t *a[] = {input};
-      uint32_t *d[] = {result};
+      const uint32_t *a = input;
+      uint32_t *d = result;
       input[0] = 0x3e800000; // 0.25 turns.
       ASSERT_EQ(rj_internal_arith_v_sin_f32_w32(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 1,
                                                 RJ_INTERNAL_ARITH_ALU_OMOD_2, d, a, nullptr),
@@ -446,9 +446,9 @@ TEST(MathFloorF32W64Gfx942, Arithmetic) {
 
 TEST(MathIntegralF32Legacy, Arithmetic) {
   using Function32 =
-      int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *, uint32_t *);
+      int (*)(uint64_t, uint32_t, uint64_t, uint32_t *, const uint32_t *, uint32_t *);
   using Function64 =
-      int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *, uint32_t *);
+      int (*)(uint64_t, uint64_t, uint64_t, uint32_t *, const uint32_t *, uint32_t *);
   const Function32 wave32[] = {
       rj_internal_arith_v_trunc_f32_w32_gfx908, rj_internal_arith_v_ceil_f32_w32_gfx908,
       rj_internal_arith_v_rndne_f32_w32_gfx908, rj_internal_arith_v_floor_f32_w32_gfx908};
@@ -478,9 +478,9 @@ TEST(MathIntegralF32Legacy, Arithmetic) {
           const uint32_t *a = input;
           uint32_t *d = output, status = 0x100;
           const uint64_t exec_mask = (lanes == 64 ? ~0ULL : 0xffffffffULL) & 0x80000003fffffffeULL;
-          const int error =
-              lanes == 32 ? wave32[op](cpu | semantics, uint32_t(exec_mask), 0, &d, &a, &status)
-                          : wave64[op](cpu | semantics, exec_mask, 0, &d, &a, &status);
+          const int error = lanes == 32
+                                ? wave32[op](cpu | semantics, uint32_t(exec_mask), 0, d, a, &status)
+                                : wave64[op](cpu | semantics, exec_mask, 0, d, a, &status);
           const bool strict =
               semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
               semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
@@ -517,7 +517,7 @@ TEST(MathRoundF32, DirectedOmodOverflow) {
             values.v[0][0] = 0x7f7fffffU;
             values.v[0][1] = 0xff7fffffU;
             const uint64_t flags = cpu | semantics | (rounding << 24);
-            ASSERT_EQ(call(flags, 3, mode, values.v + 1, values.v, nullptr),
+            ASSERT_EQ(call(flags, 3, mode, values.v[1], values.v[0], nullptr),
                       RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(values.v[1][0], rounding == 0 || rounding == 1 ? 0x7f800000U : 0x7f7fffffU)
                 << cpu << ':' << rounding << ':' << mode;

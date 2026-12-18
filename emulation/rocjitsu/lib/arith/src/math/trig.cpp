@@ -104,11 +104,11 @@ void evaluate_wave([[maybe_unused]] uint64_t flags, uint32_t *d, const uint32_t 
 // Evaluate FP32 sine/cosine for the selected lanes. Reject invalid controls before changing
 // outputs.
 template <bool Cosine, bool Rdna3>
-int trig(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-         const uint32_t *const *a, uint32_t *excp_flag_user) {
+int trig(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+         uint32_t *excp_flag_user) {
   if (mode >> 32) {
     return rocjitsu::arith::execute_dpp(
-        flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *const *source) {
+        flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *source) {
           return trig<Cosine, Rdna3>(flags, exec_mask, uint32_t(mode), d, source, excp_flag_user);
         });
   }
@@ -133,8 +133,8 @@ int trig(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
                     !(mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK)))) {
       return rocjitsu::arith::classify_sfu_wave<false,
                                                 rocjitsu::arith::trig::input_causes<32, Cosine>>(
-          flags, exec_mask, uint32_t(mode), d[0], a[0], excp_flag_user, [&](uint32_t *out) {
-            return trig<Cosine, Rdna3>(numeric_flags, exec_mask, mode, &out, a, nullptr);
+          flags, exec_mask, uint32_t(mode), d, a, excp_flag_user, [&](uint32_t *out) {
+            return trig<Cosine, Rdna3>(numeric_flags, exec_mask, mode, out, a, nullptr);
           });
     }
     flags = numeric_flags;
@@ -150,7 +150,7 @@ int trig(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
       rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     rocjitsu::arith::trig_loose_x86_64_v4(Cosine,
                                           flags | (Rdna3 ? 0 : RJ_INTERNAL_ARITH_FP_IEEE_MODE),
-                                          exec_mask, uint32_t(mode), d[0], a[0]);
+                                          exec_mask, uint32_t(mode), d, a);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -158,7 +158,7 @@ int trig(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   if (!rocjitsu::arith::is_exact(flags) &&
       rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     rocjitsu::arith::trig_x86_64_v3(Cosine, flags | (Rdna3 ? 0 : RJ_INTERNAL_ARITH_FP_IEEE_MODE),
-                                    exec_mask, uint32_t(mode), d[0], a[0]);
+                                    exec_mask, uint32_t(mode), d, a);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -167,12 +167,12 @@ int trig(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
                           (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS ? 2 : 0);
   const bool quiet_snan = !Rdna3 || (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
   if (exec_mask == UINT32_MAX && !mode) {
-    evaluate_wave<Cosine>(flags, d[0], a[0], denorm, quiet_snan);
+    evaluate_wave<Cosine>(flags, d, a, denorm, quiet_snan);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 
   uint32_t modified[32];
-  const uint32_t *input = a[0];
+  const uint32_t *input = a;
   if (mode & (RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A)) {
     const uint32_t keep = mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? 0x7fffffff : UINT32_MAX;
     const uint32_t flip = mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? 0x80000000 : 0;
@@ -185,7 +185,7 @@ int trig(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   evaluate_wave<Cosine>(flags, rounded, input, denorm, quiet_snan);
   for (int lane = 0; lane < 32; ++lane) {
     if ((exec_mask >> lane) & 1) {
-      d[0][lane] =
+      d[lane] =
           output<Rdna3, Cosine>(rounded[lane], mode, flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
     }
   }
@@ -194,8 +194,8 @@ int trig(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
 
 // Evaluate FP32 sine/cosine for Wave64. Reject invalid controls before changing outputs.
 template <bool Cosine, bool Rdna3>
-int trig_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-                const uint32_t *const *a, uint32_t *excp_flag_user) {
+int trig_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+                uint32_t *excp_flag_user) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error = trig<Cosine, Rdna3>(flags, 0, mode, nullptr, nullptr, excp_flag_user)) {
     return error;
@@ -218,11 +218,11 @@ int trig_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *con
       half_instruction_flags = (mode & ~RJ_INTERNAL_ARITH_DPP_ROW_MASK) |
                                (((rows >> (half * 2)) & 3) << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT);
     }
-    uint32_t *dest = d[0] + half * 32;
-    const uint32_t *source = a[0] + half * 32;
+    uint32_t *dest = d + half * 32;
+    const uint32_t *source = a + half * 32;
     if (int error =
             trig<Cosine, Rdna3>(flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags,
-                                &dest, &source, report ? &exceptions : nullptr)) {
+                                dest, source, report ? &exceptions : nullptr)) {
       return error;
     }
   }
@@ -235,8 +235,8 @@ int trig_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *con
 // GFX10 SDWA uses the same turn mapping and output controls as E64. In
 // particular, OMOD preserves a signaling NaN when MODE.IEEE is clear.
 template <auto Native, auto Inherited, typename Mask>
-int gfx10_trig(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
-               const uint32_t *const *a, uint32_t *status) {
+int gfx10_trig(uint64_t flags, Mask exec, uint64_t mode, uint32_t *d, const uint32_t *a,
+               uint32_t *status) {
   if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) <=
       RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
     return Inherited(flags, exec, mode, d, a, status);
@@ -253,9 +253,8 @@ int gfx10_trig(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
 // Compute sine for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_internal_arith_v_sin_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    uint32_t *trapsts) {
+int rj_internal_arith_v_sin_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
+                                    const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -265,9 +264,8 @@ int rj_internal_arith_v_sin_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 // Compute sine for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_internal_arith_v_sin_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    uint32_t *trapsts) {
+int rj_internal_arith_v_sin_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
+                                    const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -278,7 +276,7 @@ int rj_internal_arith_v_sin_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_sin_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                          uint32_t *const *d, const uint32_t *const *a,
+                                          uint32_t *d, const uint32_t *a,
                                           uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -290,7 +288,7 @@ int rj_internal_arith_v_sin_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, ui
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_sin_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                          uint32_t *const *d, const uint32_t *const *a,
+                                          uint32_t *d, const uint32_t *a,
                                           uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -301,9 +299,8 @@ int rj_internal_arith_v_sin_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, ui
 // Compute cosine for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_internal_arith_v_cos_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    uint32_t *trapsts) {
+int rj_internal_arith_v_cos_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d,
+                                    const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -313,9 +310,8 @@ int rj_internal_arith_v_cos_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 // Compute cosine for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_internal_arith_v_cos_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    uint32_t *trapsts) {
+int rj_internal_arith_v_cos_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
+                                    const uint32_t *a, uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -326,7 +322,7 @@ int rj_internal_arith_v_cos_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_cos_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                          uint32_t *const *d, const uint32_t *const *a,
+                                          uint32_t *d, const uint32_t *a,
                                           uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -338,7 +334,7 @@ int rj_internal_arith_v_cos_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, ui
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_cos_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                          uint32_t *const *d, const uint32_t *const *a,
+                                          uint32_t *d, const uint32_t *a,
                                           uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -347,29 +343,25 @@ int rj_internal_arith_v_cos_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, ui
 }
 
 int rj_internal_arith_v_sin_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                          uint32_t *const *d, const uint32_t *const *a,
-                                          uint32_t *status) {
+                                          uint32_t *d, const uint32_t *a, uint32_t *status) {
   return gfx10_trig<rj_internal_arith_v_sin_f32_w32, rj_internal_arith_v_sin_f32_w32_gfx942>(
       flags, exec_mask, mode, d, a, status);
 }
 
 int rj_internal_arith_v_sin_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                          uint32_t *const *d, const uint32_t *const *a,
-                                          uint32_t *status) {
+                                          uint32_t *d, const uint32_t *a, uint32_t *status) {
   return gfx10_trig<rj_internal_arith_v_sin_f32_w64, rj_internal_arith_v_sin_f32_w64_gfx942>(
       flags, exec_mask, mode, d, a, status);
 }
 
 int rj_internal_arith_v_cos_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t mode,
-                                          uint32_t *const *d, const uint32_t *const *a,
-                                          uint32_t *status) {
+                                          uint32_t *d, const uint32_t *a, uint32_t *status) {
   return gfx10_trig<rj_internal_arith_v_cos_f32_w32, rj_internal_arith_v_cos_f32_w32_gfx942>(
       flags, exec_mask, mode, d, a, status);
 }
 
 int rj_internal_arith_v_cos_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t mode,
-                                          uint32_t *const *d, const uint32_t *const *a,
-                                          uint32_t *status) {
+                                          uint32_t *d, const uint32_t *a, uint32_t *status) {
   return gfx10_trig<rj_internal_arith_v_cos_f32_w64, rj_internal_arith_v_cos_f32_w64_gfx942>(
       flags, exec_mask, mode, d, a, status);
 }

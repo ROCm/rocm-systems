@@ -54,7 +54,7 @@ jobs:
         with:
           repository: "ROCm/TheRock"
           path: TheRock
-          ref: 642153d4b37ef206dbf465e5243dd0ecaacc243d # 2026-12-15
+          ref: 2ba9a6ab864e9d3d058c3491180955482c40f2e7 # 2026-12-17
           persist-credentials: false
 
       - name: Set up Python
