@@ -56,8 +56,6 @@ public:
   /// @brief Capture the generation-checked binding at doorbell admission.
   [[nodiscard]] std::shared_ptr<const HqdDoorbellBinding>
   doorbell_queue(uint64_t byte_offset) const;
-  [[nodiscard]] DoorbellDisposition submit(amdgpu::QueueHandle queue, uint64_t producer,
-                                           std::size_t width);
   /// @brief Called only after frontend admission and its completions drain.
   [[nodiscard]] bool teardown_queues();
   /// Retry drains that retained a live queue for outstanding CP publications.

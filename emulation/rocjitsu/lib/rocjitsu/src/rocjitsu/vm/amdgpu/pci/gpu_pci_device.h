@@ -49,6 +49,7 @@ class MesBlockModel;
 class AtHubBlockModel;
 class HqdBlockModel;
 struct HqdDoorbellBinding;
+class SdmaUserQueueBlockModel;
 class SdmaBlockModel;
 class SmuBlockModel;
 struct PciBlockProfile;
@@ -306,12 +307,13 @@ private:
     DoorbellNotification(std::weak_ptr<simdojo::PciTransportSession> session, uint64_t generation,
                          uint64_t reset_epoch, std::array<uint64_t, 2> sdma_generations,
                          amdgpu::QueueHandle hqd_handle,
-                         std::shared_ptr<const HqdDoorbellBinding> hqd_queue, uint64_t byte_offset,
-                         uint64_t value, std::size_t width)
+                         std::shared_ptr<const HqdDoorbellBinding> hqd_queue,
+                         amdgpu::QueueHandle sdma_user_queue, uint64_t byte_offset, uint64_t value,
+                         std::size_t width)
         : session_(std::move(session)), generation_(generation), reset_epoch_(reset_epoch),
           sdma_generations_(sdma_generations), hqd_handle_(hqd_handle),
-          hqd_queue_(std::move(hqd_queue)), byte_offset_(byte_offset), value_(value),
-          width_(width) {}
+          hqd_queue_(std::move(hqd_queue)), sdma_user_queue_(sdma_user_queue),
+          byte_offset_(byte_offset), value_(value), width_(width) {}
 
   private:
     friend class GpuPciDevice;
@@ -322,6 +324,7 @@ private:
     amdgpu::QueueHandle hqd_handle_;
     /// Keeps the binding open until CP records this producer.
     std::shared_ptr<const HqdDoorbellBinding> hqd_queue_;
+    amdgpu::QueueHandle sdma_user_queue_{};
     uint64_t byte_offset_ = 0;
     uint64_t value_ = 0;
     std::size_t width_ = 0;
@@ -368,6 +371,7 @@ private:
     uint32_t value = 0;
     uint32_t process_id = 0;
     uint32_t engine_id = 0;
+    uint8_t ring_id = 0;
 
     friend bool operator==(const SdmaPciEffect &, const SdmaPciEffect &) = default;
   };
@@ -444,6 +448,8 @@ private:
   void enqueue_doorbell_retry(const DoorbellNotification &notification, IpBlockModel *model,
                               simdojo::Tick now, simdojo::Tick backoff);
   void discard_doorbell_retry(const DoorbellNotification &notification, IpBlockModel *model);
+  [[nodiscard]] DoorbellDisposition submit_direct_queue(amdgpu::QueueHandle queue, uint64_t value,
+                                                        std::size_t width);
   [[nodiscard]] DoorbellDisposition submit_doorbell(const DoorbellNotification &notification,
                                                     IpBlockModel &model);
   [[nodiscard]] bool same_doorbell_retry_target(const DoorbellRetry &retry,
@@ -585,6 +591,7 @@ private:
   MesBlockModel *mes_ = nullptr;
   AtHubBlockModel *at_hub_ = nullptr;
   HqdBlockModel *hqd_ = nullptr;
+  SdmaUserQueueBlockModel *sdma_user_queues_ = nullptr;
   SdmaBlockModel *sdma_ = nullptr;
   SmuBlockModel *smu_ = nullptr;
   NbifHdpBlockModel *hdp_ = nullptr;

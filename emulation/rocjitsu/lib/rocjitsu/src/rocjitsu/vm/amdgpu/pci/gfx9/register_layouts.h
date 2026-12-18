@@ -49,6 +49,23 @@ inline constexpr HqdRegisterLayout kGc9Hqd = {
     .select_slot = hqd_slot,
 };
 
+inline constexpr uint32_t kSdma44EngineStride = 0x600;
+
+// SDMA 4.4 RLC0_RB_CNTL and its banked user queues.
+inline constexpr SdmaUserQueueRegisterLayout kSdma44UserQueues = {
+    .first = 0x130,
+    .stride = 0x58,
+    .engine_stride = kSdma44EngineStride,
+    .status = 0x11,
+    .idle = 1u << 2,
+    .engines = 2,
+    .queues_per_engine = 8,
+    .vmid_shift = 24,
+    .vmid_mask = 15,
+    .first_ring_id = 2, // GFX and PAGE occupy ring IDs zero and one.
+    .ring = amdgpu::kSdmaV44Ring,
+};
+
 constexpr GraphicsRegisterLayout gc9_layout() {
   return {
       .max_shader_engines = 8,
@@ -66,8 +83,6 @@ constexpr GraphicsRegisterLayout gc9_layout() {
 }
 
 // Separate SDMA 4.4 register banks for the two engines.
-inline constexpr uint32_t kSdma44EngineStride = 0x600;
-
 inline constexpr SdmaRegisterLayout kSdma44 = {
     .engine_stride = kSdma44EngineStride,
     .status = 0x25,

@@ -132,7 +132,7 @@ private:
   std::optional<SdmaRingStatus> terminal_after_publication_;
   std::optional<uint32_t> terminal_packet_header_;
   std::optional<SdmaRingStatus> terminal_;
-  bool first_fetch_fault_ = false;
+  std::size_t faulted_first_packet_bytes_ = 0;
 };
 
 } // namespace rocjitsu::amdgpu
