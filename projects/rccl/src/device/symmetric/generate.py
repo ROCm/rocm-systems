@@ -116,6 +116,12 @@ ty_to_cxxtype = {
 # when a capable arch is in GPU_TARGETS.
 have_tdm = "gfx1250" in gpu_targets
 
+# The hierarchical algos run only on gfx1250 (ncclSymkHierAvailable() removes
+# kernelMask_Hier on every other arch, see src/sym_kernels.cc), so their kernel
+# bodies are compiled only in the host pass and the gfx1250 device passes.
+gfx1250_only_algos = ("HierLsaST", "HierLsaTmaST", "HierLsaLDST")
+gfx1250_body_guard = "#if !defined(__HIP_DEVICE_COMPILE__) || defined(__gfx1250__) || defined(__gfx1250_strict__)"
+
 def enumerate_kernels():
   ag_algos = ["LL","ST","RailRing_LsaST","HierLsaST"] + \
              (["TmaST", "HierLsaTmaST"] if have_tdm else [])
@@ -249,6 +255,13 @@ def instantiate(k, profile):
                               start=start, stop=stop, bounds=bounds)
   else:
     inst = form.format(cname=cname, id=id, prof=prof, start=start, stop=stop, bounds=bounds)
+  if k.algo in gfx1250_only_algos:
+    # Keep the entry point in every device pass so the host-registered stub always
+    # resolves (also with HIP_ENABLE_DEFERRED_LOADING=0), but compile its body only
+    # for gfx1250. Other archs then instantiate none of the algo's device code.
+    head, body = inst.split("{\n", 1)
+    inst = (head + "{\n" + gfx1250_body_guard + "\n" + body[:-1] +
+            "#else\n  (void)args4K;\n#endif\n}")
   return inst
 
 def prototype(k):
