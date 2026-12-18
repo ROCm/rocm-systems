@@ -3167,6 +3167,12 @@ hipError_t hipGraphExecUpdate(hipGraphExec_t hGraphExec, hipGraph_t hGraph,
         HIP_RETURN(hipErrorGraphExecUpdateFailure);
       }
 
+      if (!oldGraphExecNodes[i]->HasSameAttributes(newGraphNode)) {
+        *hErrorNode_out = reinterpret_cast<hipGraphNode_t>(newGraphNode);
+        *updateResult_out = hipGraphExecUpdateErrorAttributesChanged;
+        HIP_RETURN(hipErrorGraphExecUpdateFailure);
+      }
+
       if (!oldGraphExecNodes[i]->NeedsRecapture() &&
           oldGraphExecNodes[i]->HasSameParams(newGraphNode)) {
         continue;

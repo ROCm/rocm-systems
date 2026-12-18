@@ -1921,6 +1921,7 @@ typedef enum cudaGraphExecUpdateResult hipGraphExecUpdateResult;
 #define hipGraphExecUpdateErrorNotSupported cudaGraphExecUpdateErrorNotSupported
 #define hipGraphExecUpdateErrorUnsupportedFunctionChange                                           \
   cudaGraphExecUpdateErrorUnsupportedFunctionChange
+#define hipGraphExecUpdateErrorAttributesChanged cudaGraphExecUpdateErrorAttributesChanged
 
 typedef enum cudaStreamCaptureMode hipStreamCaptureMode;
 #define hipStreamCaptureModeGlobal cudaStreamCaptureModeGlobal
