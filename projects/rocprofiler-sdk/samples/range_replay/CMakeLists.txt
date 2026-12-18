@@ -102,13 +102,10 @@ target_link_libraries(
             rocprofiler-sdk::samples-common-library)
 
 function(add_roctx_range_replay_sample NAME)
-    cmake_parse_arguments(arg "" "" "COMPILE_DEFINITIONS;ENVIRONMENT" ${ARGN})
+    cmake_parse_arguments(arg "" "" "ENVIRONMENT" ${ARGN})
 
     add_executable(${NAME})
     target_sources(${NAME} PRIVATE roctx_main.cpp range.hpp)
-    if(arg_COMPILE_DEFINITIONS)
-        target_compile_definitions(${NAME} PRIVATE ${arg_COMPILE_DEFINITIONS})
-    endif()
 
     target_link_libraries(
         ${NAME} PRIVATE rocprofiler-sdk-roctx::rocprofiler-sdk-roctx
@@ -131,8 +128,3 @@ endfunction()
 # Function-based ROCTx range replay with GPU + tracked host memory and divergence verify.
 add_roctx_range_replay_sample(range-replay-roctx ENVIRONMENT
                               "ROCPROFILER_RANGE_REPLAY_VERIFY=1")
-
-# Same application compiled with -DROCTX_DISABLE_RANGE_REPLAY: binds to plain
-# roctxRangePushA and is never replayed even when a range-replay tool is loaded.
-add_roctx_range_replay_sample(range-replay-roctx-disabled COMPILE_DEFINITIONS
-                              ROCTX_DISABLE_RANGE_REPLAY ENVIRONMENT "RR_EXPECT_REPLAY=0")

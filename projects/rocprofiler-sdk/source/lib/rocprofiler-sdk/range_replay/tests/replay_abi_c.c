@@ -155,13 +155,13 @@ rocprofiler_test_c_roctx_rr_offset_size(void)
 size_t
 rocprofiler_test_c_roctx_rr_offset_push(void)
 {
-    return offsetof(roctx_rr_table_c_t, roctxRangePushAReplayable_fn);
+    return offsetof(roctx_rr_table_c_t, roctxRangeReplayPush_fn);
 }
 
 size_t
 rocprofiler_test_c_roctx_rr_offset_pop(void)
 {
-    return offsetof(roctx_rr_table_c_t, roctxRangePopReplayable_fn);
+    return offsetof(roctx_rr_table_c_t, roctxRangeReplayPop_fn);
 }
 
 size_t
@@ -196,13 +196,14 @@ rocprofiler_test_c_range_host_begin_compiles(uint64_t range_id)
 }
 #endif
 
-// Verify the roctx function-based range replay declarations compile cleanly as strict ISO C11.
+// Verify the roctx range replay declarations, including roctxRangeReplayPush's returns_twice,
+// compile cleanly as strict ISO C11.
 static inline __attribute__((unused)) int
 rocprofiler_test_c_roctx_range_replay_compiles(void* ptr, size_t size)
 {
     roctxTrackHostMemory(ptr, size);
-    int level = roctxRangePushA("c11-check");
-    (void) roctxRangePop();
+    int level = roctxRangeReplayPush("c11-check");
+    (void) roctxRangeReplayPop();
     return level;
 }
 

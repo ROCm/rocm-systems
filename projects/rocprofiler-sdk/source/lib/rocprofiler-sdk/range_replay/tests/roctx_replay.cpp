@@ -23,10 +23,10 @@
 // GPU-free unit tests for the function-based ROCTx range-replay front-end:
 //  - deterministic range_name -> range_id hashing
 //  - range_name ownership & propagation through CONFIG/PASS/CLOSE callbacks
-//  - roctxRangePushAReplayable asm stub + returns_twice + siglongjmp round-trip
-//  - lazy initialization when roctxRangePushA is the first roctx call in the process
-//  - ROCTX_DISABLE_RANGE_REPLAY / old-header callers never being replayed
-//  - nested ranges (both replayable and disabled) inside a replayed range
+//  - roctxRangeReplayPush asm stub + returns_twice + siglongjmp round-trip
+//  - lazy initialization when roctxRangeReplayPush is the first roctx call in the process
+//  - plain roctxRangePushA ranges never being replayed
+//  - nested ranges (replay and plain) inside a replayed range
 //  - host memory tracking (before non-replayed ranges and inside pass 0)
 //  - multi-threaded concurrent replay with thread-local jump buffers
 
@@ -56,23 +56,20 @@ namespace rr   = ::rocprofiler::range_replay;
 namespace ctxc = ::rocprofiler::context;
 namespace trc  = ::rocprofiler::tracing;
 
-namespace rocprofiler
-{
-namespace range_replay
-{
-namespace test
-{
-// Defined in roctx_replay_disabled.cpp (compiled with -DROCTX_DISABLE_RANGE_REPLAY).
-int
-roctx_disabled_run_range(const char* name, void (*body)(void*), void* arg);
-}  // namespace test
-}  // namespace range_replay
-}  // namespace rocprofiler
-
 namespace
 {
 constexpr int kElements = 1024;
 constexpr int kPasses   = 3;
+
+// A plain roctxRangePushA/roctxRangePop range around `body`, which is never replayed.
+int
+run_plain_range(const char* name, void (*body)(void*), void* arg)
+{
+    const int level = roctxRangePushA(name);
+    if(body != nullptr) body(arg);
+    (void) roctxRangePop();
+    return level;
+}
 
 thread_local int tl_live_guards = 0;
 
@@ -86,14 +83,14 @@ struct guard_t
 
 struct outcome_t
 {
-    std::vector<int64_t> sums             = {};
-    std::vector<int>     passes_seen      = {};
-    int                  setup_runs       = 0;
-    int                  inner_runs       = 0;
-    int                  disabled_in_runs = 0;
-    bool                 data_ok          = false;
-    bool                 extra_data_ok    = false;
-    bool                 guard_ok         = false;
+    std::vector<int64_t> sums          = {};
+    std::vector<int>     passes_seen   = {};
+    int                  setup_runs    = 0;
+    int                  inner_runs    = 0;
+    int                  plain_in_runs = 0;
+    bool                 data_ok       = false;
+    bool                 extra_data_ok = false;
+    bool                 guard_ok      = false;
 };
 
 struct tool_observations_t
@@ -187,11 +184,12 @@ run_replayable_workload(int* data, int* extra_data, outcome_t& out)
     // pending host memory registrations meant for "timestep".
     roctxTrackHostMemory(data, sizeof(int) * kElements);
 
-    roctxRangePushA("setup");
+    // A replay range the tool opts out of (see roctx_tool_callback).
+    roctxRangeReplayPush("setup");
     ++out.setup_runs;
-    roctxRangePop();
+    roctxRangeReplayPop();
 
-    const int pass = roctxRangePushA("timestep");
+    const int pass = roctxRangeReplayPush("timestep");
     {
         // Registered inside pass 0; ignored on passes 1..N-1.
         roctxTrackHostMemory(extra_data, sizeof(int));
@@ -205,8 +203,8 @@ run_replayable_workload(int* data, int* extra_data, outcome_t& out)
         if(auto* live = rr::current_range(); live != nullptr && pass == 0)
             live->record.count_dispatches(1);
 
-        // Nested replayable range: treated as an ordinary marker.
-        roctxRangePushA("inner");
+        // Nested replay range: an ordinary range while "timestep" is being replayed.
+        roctxRangeReplayPush("inner");
         ++out.inner_runs;
         int64_t sum = 0;
         for(int i = 0; i < kElements; ++i)
@@ -215,17 +213,16 @@ run_replayable_workload(int* data, int* extra_data, outcome_t& out)
             sum += data[i];
         }
         *extra_data = *extra_data * 2 + 5;
-        roctxRangePop();
+        roctxRangeReplayPop();
 
-        // Nested plain (ROCTX_DISABLE_RANGE_REPLAY) range inside the replayed range: its pop must
-        // not prematurely close "timestep".
-        rr::test::roctx_disabled_run_range(
-            "disabled-inner", [](void* ud) { ++(*static_cast<int*>(ud)); }, &out.disabled_in_runs);
+        // Nested plain range inside the replayed range: its pop must not close "timestep".
+        run_plain_range(
+            "plain-inner", [](void* ud) { ++(*static_cast<int*>(ud)); }, &out.plain_in_runs);
 
         out.sums.push_back(sum);
         out.passes_seen.push_back(pass);
     }
-    roctxRangePop();
+    roctxRangeReplayPop();
 
     out.guard_ok      = (tl_live_guards == 0);
     out.extra_data_ok = (*extra_data == 17 * 2 + 5);
@@ -342,15 +339,15 @@ TEST(range_replay_roctx, range_name_propagates_through_pass_and_close_callbacks)
     EXPECT_TRUE(capture.close_null);
 }
 
-TEST(range_replay_roctx, stub_replay_roundtrip_nested_disabled_and_multithreaded)
+TEST(range_replay_roctx, stub_replay_roundtrip_nested_plain_and_multithreaded)
 {
-    // Exercise lazy initialization when roctxRangePushA (via roctxRangePushAReplayable) is the
-    // very first ROCTx call in the process, before any tool attaches.
-    EXPECT_EQ(roctxRangePushA("pre-init-outer"), 0);
-    EXPECT_EQ(roctxRangePushA("pre-init-inner"), 1);
-    EXPECT_EQ(roctxRangePop(), 1);
-    EXPECT_EQ(roctxRangePop(), 0);
-    EXPECT_EQ(roctxRangePop(), -1);
+    // Exercise lazy initialization when roctxRangeReplayPush is the very first ROCTx call in the
+    // process, before any tool attaches.
+    EXPECT_EQ(roctxRangeReplayPush("pre-init-outer"), 0);
+    EXPECT_EQ(roctxRangeReplayPush("pre-init-inner"), 1);
+    EXPECT_EQ(roctxRangeReplayPop(), 1);
+    EXPECT_EQ(roctxRangeReplayPop(), 0);
+    EXPECT_EQ(roctxRangeReplayPop(), -1);
 
     static auto obs = tool_observations_t{};
     g_obs           = &obs;
@@ -388,8 +385,8 @@ TEST(range_replay_roctx, stub_replay_roundtrip_nested_disabled_and_multithreaded
     constexpr size_t kExpectedPasses = 1;
 #endif
 
-    // 1. Single-thread replayable range with host memory tracking, non-replayed "setup", nested
-    //    replayable "inner", and nested ROCTX_DISABLE_RANGE_REPLAY "disabled-inner".
+    // 1. Single-thread replayed range with host memory tracking, a replay range the tool opts out
+    //    of ("setup"), a nested replay range ("inner"), and a nested plain range ("plain-inner").
     static int main_data[kElements];
     int        main_extra = 0;
     auto       main_out   = outcome_t{};
@@ -402,21 +399,22 @@ TEST(range_replay_roctx, stub_replay_roundtrip_nested_disabled_and_multithreaded
         EXPECT_EQ(main_out.passes_seen[i], static_cast<int>(i));
     EXPECT_EQ(main_out.setup_runs, 1);
     EXPECT_EQ(main_out.inner_runs, static_cast<int>(kExpectedPasses));
-    EXPECT_EQ(main_out.disabled_in_runs, static_cast<int>(kExpectedPasses));
+    EXPECT_EQ(main_out.plain_in_runs, static_cast<int>(kExpectedPasses));
     EXPECT_TRUE(main_out.data_ok);
     EXPECT_TRUE(main_out.extra_data_ok);
     EXPECT_TRUE(main_out.guard_ok);
 
-    // 2. Top-level ROCTX_DISABLE_RANGE_REPLAY caller targeting "timestep": must NEVER replay.
-    int disabled_runs = 0;
-    rr::test::roctx_disabled_run_range(
+    // 2. A plain roctxRangePushA range named "timestep" is never replayed, even though the tool
+    //    replays "timestep".
+    int plain_runs = 0;
+    run_plain_range(
         "timestep",
         [](void* ud) {
             ++(*static_cast<int*>(ud));
             if(auto* live = rr::current_range(); live != nullptr) live->record.count_dispatches(1);
         },
-        &disabled_runs);
-    EXPECT_EQ(disabled_runs, 1) << "ROCTX_DISABLE_RANGE_REPLAY callers must never be replayed";
+        &plain_runs);
+    EXPECT_EQ(plain_runs, 1) << "plain roctxRangePushA ranges must never be replayed";
 
     // 3. Multi-threaded concurrent replay: two threads replaying their own "timestep" ranges at
     //    the same time, each with its own thread-local sigjmp_buf and host memory regions.
@@ -439,7 +437,7 @@ TEST(range_replay_roctx, stub_replay_roundtrip_nested_disabled_and_multithreaded
             EXPECT_EQ(s, out->sums.front());
         EXPECT_EQ(out->setup_runs, 1);
         EXPECT_EQ(out->inner_runs, static_cast<int>(kExpectedPasses));
-        EXPECT_EQ(out->disabled_in_runs, static_cast<int>(kExpectedPasses));
+        EXPECT_EQ(out->plain_in_runs, static_cast<int>(kExpectedPasses));
         EXPECT_TRUE(out->data_ok);
         EXPECT_TRUE(out->extra_data_ok);
         EXPECT_TRUE(out->guard_ok);

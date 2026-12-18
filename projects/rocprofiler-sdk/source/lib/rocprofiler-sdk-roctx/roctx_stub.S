@@ -29,21 +29,20 @@
 #    define _CET_ENDBR
 #endif
 
-// int roctxRangePushAReplayable(const char* message): entry point that roctxRangePushA binds to
-// when built against the replay-aware roctx.h (declared returns_twice). x86-64 SysV ABI.
+// int roctxRangeReplayPush(const char* message), declared returns_twice in roctx.h. x86-64 SysV ABI.
 //
-// Reads the hidden roctx_range_replay_table_ptr and calls its roctxRangePushAReplayable_fn (at
+// Reads the hidden roctx_range_replay_table_ptr and calls its roctxRangeReplayPush_fn (at
 // offset 8) with a stack slot for a sigjmp_buf*. On the very first roctx call in the process,
 // roctx_range_replay_table_ptr points to an init table whose push initializes rocprofiler-register
 // and atomically publishes the live table. If a profiler armed host replay, this stub restores
 // %rsp to the caller's exact call-site state and tail-calls glibc's __sigsetjmp@PLT so
-// roctxRangePop's siglongjmp returns directly into the caller. Otherwise it returns the nesting
-// level from push, like the plain roctxRangePushA.
+// roctxRangeReplayPop's siglongjmp returns directly into the caller. Otherwise it returns the
+// nesting level from push, like roctxRangePushA.
 
     .text
-    .globl  roctxRangePushAReplayable
-    .type   roctxRangePushAReplayable, @function
-roctxRangePushAReplayable:
+    .globl  roctxRangeReplayPush
+    .type   roctxRangeReplayPush, @function
+roctxRangeReplayPush:
     .cfi_startproc
     _CET_ENDBR
     sub     $24, %rsp                   // jmpbuf slot at 8(%rsp); keeps %rsp 16-byte aligned
@@ -51,7 +50,7 @@ roctxRangePushAReplayable:
     movq    $0, 8(%rsp)
     lea     8(%rsp), %rsi               // arg2: &jmpbuf (arg1: message is already in %rdi)
     mov     roctx_range_replay_table_ptr(%rip), %rax
-    call    *8(%rax)                    // roctxRangePushAReplayable_fn(message, &jmpbuf)
+    call    *8(%rax)                    // roctxRangeReplayPush_fn(message, &jmpbuf)
     mov     8(%rsp), %rdi
     add     $24, %rsp                   // restore stack to caller's call-site state
     .cfi_adjust_cfa_offset -24
@@ -62,6 +61,6 @@ roctxRangePushAReplayable:
 1:
     ret
     .cfi_endproc
-    .size   roctxRangePushAReplayable, .-roctxRangePushAReplayable
+    .size   roctxRangeReplayPush, .-roctxRangeReplayPush
 
     .section .note.GNU-stack,"",@progbits

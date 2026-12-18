@@ -26,11 +26,7 @@ set(RANGE_REPLAY_TEST_SOURCES
     replay_configure.cpp
     replay_phases.cpp
     snapshot_digest.cpp
-    roctx_replay.cpp
-    roctx_replay_disabled.cpp)
-
-set_source_files_properties(roctx_replay_disabled.cpp
-                            PROPERTIES COMPILE_DEFINITIONS ROCTX_DISABLE_RANGE_REPLAY)
+    roctx_replay.cpp)
 
 add_executable(range-replay-tests)
 target_sources(range-replay-tests PRIVATE ${RANGE_REPLAY_TEST_SOURCES})

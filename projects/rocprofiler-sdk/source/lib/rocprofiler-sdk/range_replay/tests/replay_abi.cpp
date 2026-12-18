@@ -546,7 +546,7 @@ TEST(range_replay_abi, close_record_written_by_c_reads_back_in_cxx)
 // ---------------------------------------------------------------------------
 // roctxRangeReplayApiTable_t ABI
 //
-// roctx_stub.S indexes roctxRangePushAReplayable_fn directly at offset 8 from
+// roctx_stub.S indexes roctxRangeReplayPush_fn directly at offset 8 from
 // roctx_range_replay_table_ptr. Pinning the layout and C/C++ agreement here ensures any accidental
 // reordering or resizing breaks the ABI test rather than corrupting the asm dispatch.
 // ---------------------------------------------------------------------------
@@ -559,15 +559,15 @@ TEST(range_replay_abi, roctx_range_replay_table_layout_is_pinned)
     EXPECT_TRUE(std::is_trivially_copyable<table_t>::value);
 
     EXPECT_EQ(offsetof(table_t, size), 0u);
-    EXPECT_EQ(offsetof(table_t, roctxRangePushAReplayable_fn), sizeof(uint64_t));
-    EXPECT_EQ(offsetof(table_t, roctxRangePopReplayable_fn), sizeof(uint64_t) + sizeof(void*));
+    EXPECT_EQ(offsetof(table_t, roctxRangeReplayPush_fn), sizeof(uint64_t));
+    EXPECT_EQ(offsetof(table_t, roctxRangeReplayPop_fn), sizeof(uint64_t) + sizeof(void*));
     EXPECT_EQ(offsetof(table_t, roctxTrackHostMemory_fn), sizeof(uint64_t) + 2 * sizeof(void*));
     EXPECT_EQ(sizeof(table_t), sizeof(uint64_t) + 3 * sizeof(void*));
 
-    EXPECT_TRUE((std::is_same<decltype(table_t{}.roctxRangePushAReplayable_fn),
+    EXPECT_TRUE((std::is_same<decltype(table_t{}.roctxRangeReplayPush_fn),
                               int (*)(const char*, void**)>::value));
-    EXPECT_TRUE((std::is_same<decltype(table_t{}.roctxRangePopReplayable_fn),
-                              int (*)(void**, int*)>::value));
+    EXPECT_TRUE(
+        (std::is_same<decltype(table_t{}.roctxRangeReplayPop_fn), int (*)(void**, int*)>::value));
     EXPECT_TRUE((
         std::is_same<decltype(table_t{}.roctxTrackHostMemory_fn), void (*)(void*, size_t)>::value));
 }
@@ -580,9 +580,8 @@ TEST(range_replay_abi, c_and_cxx_agree_on_roctx_range_replay_table)
     EXPECT_EQ(rocprofiler_test_c_roctx_rr_table_align(), alignof(table_t));
     EXPECT_EQ(rocprofiler_test_c_roctx_rr_offset_size(), offsetof(table_t, size));
     EXPECT_EQ(rocprofiler_test_c_roctx_rr_offset_push(),
-              offsetof(table_t, roctxRangePushAReplayable_fn));
-    EXPECT_EQ(rocprofiler_test_c_roctx_rr_offset_pop(),
-              offsetof(table_t, roctxRangePopReplayable_fn));
+              offsetof(table_t, roctxRangeReplayPush_fn));
+    EXPECT_EQ(rocprofiler_test_c_roctx_rr_offset_pop(), offsetof(table_t, roctxRangeReplayPop_fn));
     EXPECT_EQ(rocprofiler_test_c_roctx_rr_offset_track_host_memory(),
               offsetof(table_t, roctxTrackHostMemory_fn));
     EXPECT_EQ(rocprofiler_test_c_roctx_rr_version_major(),

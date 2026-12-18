@@ -22,8 +22,6 @@
 
 #include "libpyroctx.hpp"
 
-// Python bindings push and pop in separate C++ wrapper frames, so siglongjmp replay is invalid.
-#define ROCTX_DISABLE_RANGE_REPLAY
 #include <rocprofiler-sdk-roctx/roctx.h>
 #include <rocprofiler-sdk-roctx/types.h>
 
