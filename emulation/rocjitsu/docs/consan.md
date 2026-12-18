@@ -369,6 +369,14 @@ artifact still requires `RJ_CONSAN_ARTIFACT_DIR` and
 capture. Native-only execution does not require a capture path; native execution
 cannot substitute for a selected artifact's capture.
 
+When ROCclr opens a code object through the AMD loader's file-region reader,
+ConSan copies the requested bytes so ROCclr can close the descriptor before
+executable load. Even for an unchanged native image, ConSan passes those bytes
+to ROCr through a memory reader. The resulting `memory://` URI omits the
+original file path and file offset. HIP's device sanitizer relies on a
+`file://` URI to reopen the code object, so its reports may lack symbols for
+these loads.
+
 This adapter imposes no additional limit on the number of live system-memory
 compute queues; queue creation remains subject to ROCR and system resources.
 For HIP, set `DEBUG_CLR_AQL_DEV_QUEUE=0` and `DEBUG_CLR_DEV_SIGNALS=0` before
