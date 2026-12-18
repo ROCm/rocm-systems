@@ -33,6 +33,9 @@
 #if defined(USE_RO)
 #include "reverse_offload/context_ro_host.hpp"
 #endif
+#if defined(USE_RO_OFI)
+#include "reverse_offload_ofi/context_ro_ofi_host.hpp"
+#endif
 #if defined(USE_IPC)
 #include "ipc/context_ipc_host.hpp"
 #endif
