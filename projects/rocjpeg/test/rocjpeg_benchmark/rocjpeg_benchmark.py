@@ -641,6 +641,8 @@ def main():
         if not (os.path.isfile(busy.smi) and os.access(busy.smi, os.X_OK)):
             parser.error(f'{busy.smi}, which the engine busy is sampled with, is not found or not executable; pass '
                          f'--no_engine_busy to benchmark without it')
+        # Read the amd-smi GPUs now, so that reading them does not delay the start of sampling in the first decode
+        busy.smi_gpus()
 
     if args.num_images == 1:
         # Skip copying entirely and benchmark the source images_path directly
