@@ -334,6 +334,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed wrong CPU DIMM power and thermal readings in the Python library on Python 3.14 and later**.  
   - `amdsmi_get_cpu_dimm_power_consumption()` and `amdsmi_get_cpu_dimm_thermal_sensor()` returned the wrong update rate and DIMM address, and `amdsmi_get_cpu_dimm_thermal_sensor()` also returned the wrong temperature.
 
+- **Fixed `amd-smi version` showing `N/A` before the AI NIC driver versions**.  
+  - The NIC driver version read `N/A, ionic.<version>`. It now lists only the NICs' driver versions, and a NIC whose read fails shows its error without hiding the others.
+
 ### Upcoming Changes
 
 - **`amdsmi_get_gpu_driver_info()` and `amdsmi_driver_info_t` will be removed in a future major release**.  

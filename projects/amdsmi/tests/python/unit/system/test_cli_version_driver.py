@@ -196,6 +196,55 @@ class TestVersionDriverOutput(unittest.TestCase):
         self.assertEqual(output["amdgpu_package"], "N/A")
 
 
+def _nic(driver_version: str) -> dict:
+    return {"DRIVER": {"NAME": "ionic", "VERSION": driver_version}}
+
+
+def _run_nic_version(nic_infos: list) -> dict:
+    """``amd-smi version --nic_version`` with one AI NIC per entry: the info its read returns, or
+    the exception the read raises."""
+    interface = _default_interface()
+
+    def get_ainic_info(handle: int, detail: bool = False) -> dict:
+        info = nic_infos[handle]
+        if isinstance(info, Exception):
+            raise info
+        return info
+
+    interface.amdsmi_get_ainic_info = get_ainic_info
+    module = _load_version_module(interface)
+    commands = object.__new__(module.VersionCommands)
+    commands.logger = _Logger()
+    commands.helpers = types.SimpleNamespace(
+        is_driver_loaded=lambda driver: driver in ("amdgpu", "ionic"),
+        get_ainic_handles=lambda: list(range(len(nic_infos))),
+        get_gpu_driver_info=lambda _gpu: _DRIVER_INFO,
+    )
+    commands.group_check_printed = True
+    args = types.SimpleNamespace(gpu_version=False, cpu_version=False, nic_version=True)
+    commands.version(args)
+    return commands.logger.output
+
+
+class TestVersionNicDriver(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        if _VERSION_PATH is None or not _VERSION_PATH.is_file():
+            raise unittest.SkipTest(f"amd-smi CLI version.py not found (looked in {_CLI_DIR})")
+
+    def test_lists_each_nic_driver_version(self) -> None:
+        output = _run_nic_version([_nic("25.06.4.001"), _nic("25.06.4.002")])
+        self.assertEqual(output["nic_driver_version"], "ionic.25.06.4.001, ionic.25.06.4.002")
+
+    def test_a_failed_read_shows_on_its_own_nic(self) -> None:
+        output = _run_nic_version([_LibraryError("not supported"), _nic("25.06.4.002")])
+        self.assertEqual(output["nic_driver_version"], "not supported, ionic.25.06.4.002")
+
+    def test_no_nic_reports_na(self) -> None:
+        output = _run_nic_version([])
+        self.assertEqual(output["nic_driver_version"], "N/A")
+
+
 def _run_version_without_flags(loaded: set, hsmp_devices: list) -> dict:
     """``amd-smi version`` with no option: what it reports follows the drivers and the hardware."""
     module = _load_version_module(_default_interface())
