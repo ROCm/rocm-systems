@@ -1879,6 +1879,20 @@ add_test(
 )
 
 add_test(
+    NAME AmdgpuTargetLayoutBoundaryTest
+    COMMAND
+        ${CMAKE_COMMAND} -DROCJITSU_SOURCE_DIR=${PROJECT_SOURCE_DIR} -P
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_amdgpu_target_layout_boundary.cmake
+)
+
+add_test(
+    NAME PciBlockBoundaryTest
+    COMMAND
+        ${CMAKE_COMMAND} -DROCJITSU_SOURCE_DIR=${PROJECT_SOURCE_DIR} -P
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_pci_block_boundary.cmake
+)
+
+add_test(
     NAME GpuMemoryBackingBoundaryTest
     COMMAND
         ${CMAKE_COMMAND} -DROCJITSU_SOURCE_DIR=${PROJECT_SOURCE_DIR} -P
@@ -2313,6 +2327,7 @@ if(ROCJITSU_ENABLE_VFIO)
             vmm/guest_region_map_test.cpp
             vmm/vfio_device_host_gate_test.cpp
             vmm/vfio_server_dispatch_test.cpp
+            vmm/vfio_host_test_client.cpp
     )
     target_link_libraries(
         rocjitsu_tests

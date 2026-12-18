@@ -1225,156 +1225,108 @@ simdojo::DmaAccessOutcome VfioDeviceHost::write_outcome(uint64_t guest_phys,
   return simdojo::DmaAccessOutcome::Complete;
 }
 
-simdojo::DmaAccessOutcome VfioDeviceHost::atomic_destination(uint64_t guest_phys, uint32_t width,
-                                                             bool to_guest) const {
-  if (target_grants_ == nullptr || client_session_ == nullptr) {
-    return simdojo::DmaAccessOutcome::Complete;
-  }
-  const auto peer = target_grants_->prepare_peer(target_ordinal_, client_session_->generation(),
-                                                 guest_phys, width, to_guest);
-  if (peer.kind == VfioTargetGrants::PeerKind::OrdinaryRam) {
-    return simdojo::DmaAccessOutcome::Complete;
-  }
-  // The peer endpoint does not advertise AtomicOp completion. A peer BAR's
-  // shared bytes are mappable, but that alone cannot authorize a peer atomic.
-  return peer.kind == VfioTargetGrants::PeerKind::Rejected ? peer.outcome
-                                                           : simdojo::DmaAccessOutcome::Faulted;
-}
-
-simdojo::DmaAtomicLoadResult VfioDeviceHost::atomic_load(uint64_t guest_phys, uint32_t width) {
-  if ((width != sizeof(uint16_t) && width != sizeof(uint32_t) && width != sizeof(uint64_t)) ||
+template <typename Effect>
+simdojo::DmaAccessOutcome VfioDeviceHost::with_atomic_word(uint64_t guest_phys, uint32_t width,
+                                                           simdojo::DmaAccess access,
+                                                           Effect effect) {
+  using simdojo::DmaAccess;
+  using simdojo::DmaAccessOutcome;
+  const bool read_half = access == DmaAccess::Read && width == sizeof(uint16_t);
+  if ((!read_half && width != sizeof(uint32_t) && width != sizeof(uint64_t)) ||
       guest_phys % width != 0 || width > std::numeric_limits<uint64_t>::max() - guest_phys) {
-    return {.outcome = simdojo::DmaAccessOutcome::Malformed};
+    return DmaAccessOutcome::Malformed;
   }
 
   const std::lock_guard lock(vfu_mutex_);
   const std::lock_guard state_lock(state_mutex_);
   if (ctx_ == nullptr || !attached_ || quiescing_) {
-    return {.outcome = simdojo::DmaAccessOutcome::Unavailable};
+    return DmaAccessOutcome::Unavailable;
   }
-  if (const auto outcome = atomic_destination(guest_phys, width, false);
-      outcome != simdojo::DmaAccessOutcome::Complete) {
-    return {.outcome = outcome};
-  }
-  if (guest_regions_.reaches_uncovered(guest_phys, width)) {
-    return {.outcome = simdojo::DmaAccessOutcome::Faulted};
+  if (target_grants_ != nullptr) {
+    if (!client_session_ || client_session_->state() != simdojo::PciTransportSession::State::Open) {
+      return DmaAccessOutcome::Unavailable;
+    }
+    const auto peer = target_grants_->prepare_atomic(target_ordinal_, client_session_->generation(),
+                                                     guest_phys, width, access);
+    if (peer.kind == VfioTargetGrants::PeerKind::Rejected) {
+      return peer.outcome;
+    }
+    if (peer.kind == VfioTargetGrants::PeerKind::Ready) {
+      const auto &snapshot = peer.snapshot;
+      if (!fabric_->allows_functional_atomic(target_gpu_id_, snapshot.owner_gpu_id) ||
+          !util::is_shared_word(snapshot.mapped_bytes.get(), width)) {
+        return DmaAccessOutcome::Faulted;
+      }
+      const auto admission = target_grants_->admit_peer(snapshot);
+      if (admission.outcome != amdgpu::VmAccessOutcome::Complete) {
+        return DmaAccessOutcome::Unavailable;
+      }
+      if (effect(snapshot.mapped_bytes.get(), /*peer=*/true)) {
+        fabric_->publish_peer_atomic_write(snapshot.owner_offset, width);
+      }
+      return DmaAccessOutcome::Complete;
+    }
   }
 
+  if (guest_regions_.reaches_uncovered(guest_phys, width)) {
+    return DmaAccessOutcome::Faulted;
+  }
+  const int protection = (simdojo::contains(access, DmaAccess::Read) ? PROT_READ : 0) |
+                         (simdojo::contains(access, DmaAccess::Write) ? PROT_WRITE : 0);
   std::vector<std::byte> sgl_storage(dma_sg_size());
   auto *sgl = reinterpret_cast<dma_sg_t *>(sgl_storage.data());
   if (vfu_addr_to_sgl(ctx_, reinterpret_cast<vfu_dma_addr_t>(guest_phys), width, sgl, 1,
-                      PROT_READ) != 1 ||
+                      protection) != 1 ||
       !vfu_sg_is_mappable(ctx_, sgl)) {
-    return {.outcome = simdojo::DmaAccessOutcome::Faulted};
+    return DmaAccessOutcome::Faulted;
   }
 
   iovec segment{};
   if (vfu_sgl_get(ctx_, sgl, &segment, 1, 0) < 0) {
-    return {.outcome = simdojo::DmaAccessOutcome::Faulted};
+    return DmaAccessOutcome::Faulted;
   }
-  if (segment.iov_base == nullptr || segment.iov_len < width ||
-      reinterpret_cast<uintptr_t>(segment.iov_base) % width != 0) {
-    vfu_sgl_put(ctx_, sgl, &segment, 1);
-    return {.outcome = simdojo::DmaAccessOutcome::Faulted};
+  auto *word = static_cast<std::byte *>(segment.iov_base);
+  const bool usable =
+      word != nullptr && segment.iov_len >= width && util::is_shared_word(word, width);
+  if (usable) {
+    effect(word, /*peer=*/false);
   }
-
-  const uint64_t value =
-      util::shared_load_word(static_cast<const std::byte *>(segment.iov_base), width);
   vfu_sgl_put(ctx_, sgl, &segment, 1);
-  return {.outcome = simdojo::DmaAccessOutcome::Complete, .value = value};
+  return usable ? DmaAccessOutcome::Complete : DmaAccessOutcome::Faulted;
+}
+
+simdojo::DmaAtomicLoadResult VfioDeviceHost::atomic_load(uint64_t guest_phys, uint32_t width) {
+  simdojo::DmaAtomicLoadResult result{};
+  result.outcome = with_atomic_word(guest_phys, width, simdojo::DmaAccess::Read,
+                                    [&](const std::byte *word, bool peer) {
+                                      result.peer = peer;
+                                      result.value = util::shared_load_word(word, width);
+                                      return false;
+                                    });
+  return result;
 }
 
 simdojo::DmaAccessOutcome VfioDeviceHost::atomic_store(uint64_t guest_phys, uint32_t width,
                                                        uint64_t value) {
-  if ((width != sizeof(uint32_t) && width != sizeof(uint64_t)) || guest_phys % width != 0 ||
-      width > std::numeric_limits<uint64_t>::max() - guest_phys) {
-    return simdojo::DmaAccessOutcome::Malformed;
-  }
-
-  const std::lock_guard lock(vfu_mutex_);
-  const std::lock_guard state_lock(state_mutex_);
-  if (ctx_ == nullptr || !attached_ || quiescing_) {
-    return simdojo::DmaAccessOutcome::Unavailable;
-  }
-  if (const auto outcome = atomic_destination(guest_phys, width, true);
-      outcome != simdojo::DmaAccessOutcome::Complete) {
-    return outcome;
-  }
-  if (guest_regions_.reaches_uncovered(guest_phys, width)) {
-    return simdojo::DmaAccessOutcome::Faulted;
-  }
-
-  std::vector<std::byte> sgl_storage(dma_sg_size());
-  auto *sgl = reinterpret_cast<dma_sg_t *>(sgl_storage.data());
-  if (vfu_addr_to_sgl(ctx_, reinterpret_cast<vfu_dma_addr_t>(guest_phys), width, sgl, 1,
-                      PROT_WRITE) != 1 ||
-      !vfu_sg_is_mappable(ctx_, sgl)) {
-    return simdojo::DmaAccessOutcome::Faulted;
-  }
-
-  iovec segment{};
-  if (vfu_sgl_get(ctx_, sgl, &segment, 1, 0) < 0) {
-    return simdojo::DmaAccessOutcome::Faulted;
-  }
-  if (segment.iov_base == nullptr || segment.iov_len < width ||
-      reinterpret_cast<uintptr_t>(segment.iov_base) % width != 0) {
-    vfu_sgl_put(ctx_, sgl, &segment, 1);
-    return simdojo::DmaAccessOutcome::Faulted;
-  }
-
-  util::shared_store_word(static_cast<std::byte *>(segment.iov_base), width, value);
-  vfu_sgl_put(ctx_, sgl, &segment, 1);
-  return simdojo::DmaAccessOutcome::Complete;
+  return with_atomic_word(guest_phys, width, simdojo::DmaAccess::Write, [=](std::byte *word, bool) {
+    util::shared_store_word(word, width, value);
+    return true;
+  });
 }
 
 simdojo::DmaAtomicCompareExchangeResult VfioDeviceHost::compare_exchange(uint64_t guest_phys,
                                                                          uint32_t width,
                                                                          uint64_t expected,
                                                                          uint64_t desired) {
-  if ((width != sizeof(uint32_t) && width != sizeof(uint64_t)) || guest_phys % width != 0 ||
-      width > std::numeric_limits<uint64_t>::max() - guest_phys) {
-    return {.outcome = simdojo::DmaAccessOutcome::Malformed};
-  }
-
-  const std::lock_guard lock(vfu_mutex_);
-  const std::lock_guard state_lock(state_mutex_);
-  if (ctx_ == nullptr || !attached_ || quiescing_) {
-    return {.outcome = simdojo::DmaAccessOutcome::Unavailable};
-  }
-  if (const auto outcome = atomic_destination(guest_phys, width, true);
-      outcome != simdojo::DmaAccessOutcome::Complete) {
-    return {.outcome = outcome};
-  }
-  if (guest_regions_.reaches_uncovered(guest_phys, width)) {
-    return {.outcome = simdojo::DmaAccessOutcome::Faulted};
-  }
-
-  std::vector<std::byte> sgl_storage(dma_sg_size());
-  auto *sgl = reinterpret_cast<dma_sg_t *>(sgl_storage.data());
-  if (vfu_addr_to_sgl(ctx_, reinterpret_cast<vfu_dma_addr_t>(guest_phys), width, sgl, 1,
-                      PROT_READ | PROT_WRITE) != 1 ||
-      !vfu_sg_is_mappable(ctx_, sgl)) {
-    return {.outcome = simdojo::DmaAccessOutcome::Faulted};
-  }
-
-  iovec segment{};
-  if (vfu_sgl_get(ctx_, sgl, &segment, 1, 0) < 0) {
-    return {.outcome = simdojo::DmaAccessOutcome::Faulted};
-  }
-  if (segment.iov_base == nullptr || segment.iov_len < width ||
-      reinterpret_cast<uintptr_t>(segment.iov_base) % width != 0) {
-    vfu_sgl_put(ctx_, sgl, &segment, 1);
-    return {.outcome = simdojo::DmaAccessOutcome::Faulted};
-  }
-
-  simdojo::DmaAtomicCompareExchangeResult result{
-      .outcome = simdojo::DmaAccessOutcome::Complete,
-      .observed = expected,
-      .exchanged = false,
-  };
-  result.exchanged = util::shared_compare_exchange_word(static_cast<std::byte *>(segment.iov_base),
-                                                        width, result.observed, desired);
-  vfu_sgl_put(ctx_, sgl, &segment, 1);
+  simdojo::DmaAtomicCompareExchangeResult result{};
+  result.outcome =
+      with_atomic_word(guest_phys, width, simdojo::DmaAccess::Read | simdojo::DmaAccess::Write,
+                       [&](std::byte *word, bool) {
+                         result.observed = expected;
+                         result.exchanged = util::shared_compare_exchange_word(
+                             word, width, result.observed, desired);
+                         return result.exchanged;
+                       });
   return result;
 }
 
