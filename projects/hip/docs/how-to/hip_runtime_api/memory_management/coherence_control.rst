@@ -101,7 +101,7 @@ following table:
     * - ``hipExtMallocWithFlags``
       - ``hipDeviceMallocFinegrained``
       -
-      - Fine-grained
+      - Fine-grained :sup:`3`
     * - ``hipMallocManaged``
       -
       -
@@ -128,6 +128,13 @@ allocation is coarse-grained.
 
 :sup:`2` Registering host memory as coarse-grained is supported on Linux and on
 supported Windows configurations.
+
+:sup:`3` On Windows, if ``hipDeviceAttributeFineGrainSupport`` is ``0``,
+``hipExtMallocWithFlags`` still accepts ``hipDeviceMallocFinegrained``. Device-local
+allocations are coarse-grained. When PAL places the allocation in host memory
+instead, for example with ``REMOTE_ALLOC=1``, it is fine-grained. Use
+:cpp:func:`hipMemRangeGetAttribute` with ``hipMemRangeAttributeCoherencyMode``
+to check the allocation's actual mode.
 
 .. warning::
 

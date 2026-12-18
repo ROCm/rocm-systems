@@ -61,6 +61,7 @@ GpuMemoryReference* GpuMemoryReference::Create(const Device& dev,
       result = dev.iDev()->CreateGpuMemory(createInfo, &memRef[1], &memRef->gpuMem_);
     }
     if (result == Pal::Result::Success) {
+      memRef->gl2Uncached_ = createInfo.flags.gl2Uncached;
       result = memRef->MakeResident();
     }
     if (result != Pal::Result::Success) {
@@ -90,6 +91,7 @@ GpuMemoryReference* GpuMemoryReference::Create(const Device& dev,
   if (memRef != nullptr) {
     result = dev.iDev()->CreatePinnedGpuMemory(createInfo, &memRef[1], &memRef->gpuMem_);
     if (result == Pal::Result::Success) {
+      memRef->gl2Uncached_ = createInfo.flags.gl2Uncached;
       result = memRef->MakeResident();
     }
     if (result != Pal::Result::Success) {
@@ -115,6 +117,7 @@ GpuMemoryReference* GpuMemoryReference::Create(const Device& dev,
   if (memRef != nullptr) {
     result = dev.iDev()->CreateSvmGpuMemory(createInfo, &memRef[1], &memRef->gpuMem_);
     if (result == Pal::Result::Success) {
+      memRef->gl2Uncached_ = createInfo.flags.gl2Uncached;
       result = memRef->MakeResident();
     }
     if (result != Pal::Result::Success) {
@@ -145,6 +148,7 @@ GpuMemoryReference* GpuMemoryReference::Create(const Device& dev,
     result = dev.iDev()->OpenExternalSharedGpuMemory(openInfo, &memRef[1], &createInfo,
                                                      &memRef->gpuMem_);
     if (result == Pal::Result::Success) {
+      memRef->gl2Uncached_ = createInfo.flags.gl2Uncached;
       result = memRef->MakeResident();
     }
     if (result != Pal::Result::Success) {

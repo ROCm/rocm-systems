@@ -114,6 +114,11 @@ enum MemRangeAttribute : uint32_t {
   CoherencyMode = 100,       ///< Current coherency mode for the specified range
 };
 
+enum MemRangeCoherencyMode : uint32_t {
+  FineGrain = 0,
+  CoarseGrain = 1,
+};
+
 // DMA-BUF mapping-type flags for GetHandleForAddressRange
 enum MemRangeDmaBufMappingType : uint64_t {
   MemRangeDmaBufMappingTypePcie = 0x1,  ///< Maps dmabuf via pcie, requires large bar support
@@ -2306,7 +2311,7 @@ class Device : public RuntimeObject {
   }
 
   /**
-   * @return True if the device successfully retrieved the SVM attributes from HMM for device memory
+   * @return True if the device retrieved all requested attributes for the memory range.
    */
   virtual bool GetSvmAttributes(void** data, size_t* data_sizes, int* attributes,
                                 size_t num_attributes, const void* dev_ptr, size_t count) const {

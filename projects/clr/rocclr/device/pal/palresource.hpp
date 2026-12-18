@@ -57,6 +57,7 @@ class GpuMemoryReference : public amd::ReferenceCountedObject {
   //! @note: This field is necessary for the thread safe release only
   VirtualGPU* gpu_;        //!< Resource will be used only on this queue
   bool va_range_ = false;  //!< Resource is a VA range(@note: PAL doesn't provide this info)
+  bool gl2Uncached_ = false;  //!< GL2 bypass applied to the shared backing allocation
 
  protected:
   //! Default destructor

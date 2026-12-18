@@ -115,6 +115,19 @@ hip_add_exe_to_target(NAME MemoryTest1
   TEST_SRC ${TEST_SRC}
   TEST_TARGET_NAME build_tests COMMON_SHARED_SRC ${COMMON_SHARED_SRC})
 
+if(WIN32 AND HIP_PLATFORM STREQUAL "amd")
+  # PAL reads REMOTE_ALLOC at startup. Exercise host backing without exhausting device memory.
+  set(_coherency_case Unit_hipMemRangeGetAttribute_CoherencyMode_NoFineGrainDevicePool)
+  set(_coherency_target MemoryTest1)
+  if(TARGET hipMemRangeGetAttribute)
+    set(_coherency_target hipMemRangeGetAttribute)
+  endif()
+  add_test(NAME ${_coherency_case}_PalRemote
+    COMMAND ${_coherency_target} ${_coherency_case})
+  set_tests_properties(${_coherency_case}_PalRemote PROPERTIES
+    ENVIRONMENT "GPU_ENABLE_PAL=1;REMOTE_ALLOC=1")
+endif()
+
 if(UNIX)
   # link libnuma for numa_available(), numa_max_node(), move_pages(), etc.
   find_package(NUMA QUIET)

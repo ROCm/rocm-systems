@@ -9,6 +9,81 @@
 #include <resource_guards.hh>
 #include <utils.hh>
 
+#if HT_AMD && HT_WIN
+#include <windows.h>
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Checks that `hipDeviceAttributeFineGrainSupport` is zero on Windows.
+ *  - Checks that `hipMemRangeAttributeCoherencyMode` reports `hipMemRangeCoherencyModeCoarseGrain`
+ *    for a `hipDeviceMallocFinegrained` request backed by device memory.
+ *  - On PAL, the same request backed by host SVM must report `hipMemRangeCoherencyModeFineGrain`.
+ *  - Checks that `hipMemRangeAttributeCoherencyMode` distinguishes `hipHostMallocCoherent`
+ *    from `hipHostMallocNonCoherent` independently of device memory support.
+ * Test source
+ * ------------------------
+ *  - unit/memory/hipMemRangeGetAttribute.cc
+ * Test requirements
+ * ------------------------
+ *  - AMD HIP on Windows, where neither PAL nor ROCr exposes a fine-grained device pool.
+ */
+HIP_TEST_CASE(Unit_hipMemRangeGetAttribute_CoherencyMode_NoFineGrainDevicePool) {
+  uint32_t mode = hipMemRangeCoherencyModeIndeterminate;
+
+  SECTION("Fine-grained device request follows the backing allocation") {
+    int device = 0;
+    HIP_CHECK(hipGetDevice(&device));
+    CHECK(GetDeviceAttribute(hipDeviceAttributeFineGrainSupport, device) == 0);
+
+    // Exercise both sides of PAL's default 4 MiB suballocation limit.
+    constexpr size_t kLargeSize = 8 * 1024 * 1024;
+    const auto size = GENERATE_COPY(kPageSize, kLargeSize);
+    CAPTURE(size);
+    void* ptr = nullptr;
+    HIP_CHECK(hipExtMallocWithFlags(&ptr, size, hipDeviceMallocFinegrained));
+
+    // PAL reserves the CPU address for local memory and commits it for host SVM,
+    // including allocations redirected automatically on APUs with little local memory.
+    MEMORY_BASIC_INFORMATION mapping{};
+    const auto bytes = VirtualQuery(ptr, &mapping, sizeof(mapping));
+    HIP_CHECK(
+        hipMemRangeGetAttribute(&mode, sizeof(mode), hipMemRangeAttributeCoherencyMode, ptr, size));
+    HIP_CHECK(hipFree(ptr));
+
+    const auto backend = HipTest::ActiveBackend();
+    if (backend == HipTest::Backend::kPal) {
+      REQUIRE(bytes == sizeof(mapping));
+      REQUIRE((mapping.State == MEM_RESERVE || mapping.State == MEM_COMMIT));
+      if (TestContext::getEnvVar("REMOTE_ALLOC") == "1") {
+        CHECK(mapping.State == MEM_COMMIT);
+      }
+    }
+    if (backend == HipTest::Backend::kRocr || mapping.State == MEM_RESERVE) {
+      REQUIRE(mode == hipMemRangeCoherencyModeCoarseGrain);
+    } else if (backend == HipTest::Backend::kPal) {
+      REQUIRE(mode == hipMemRangeCoherencyModeFineGrain);
+    } else {
+      // In auto mode a committed address can be PAL host SVM or coarse ROCr ZFB memory.
+      REQUIRE((mode == hipMemRangeCoherencyModeFineGrain ||
+               mode == hipMemRangeCoherencyModeCoarseGrain));
+    }
+  }
+
+  SECTION("Host coherency follows the allocation flags") {
+    const auto flags =
+        GENERATE(as<unsigned int>{}, hipHostMallocCoherent, hipHostMallocNonCoherent);
+    CAPTURE(flags);
+    LinearAllocGuard<void> host(LinearAllocs::hipHostMalloc, kPageSize, flags);
+    HIP_CHECK(hipMemRangeGetAttribute(&mode, sizeof(mode), hipMemRangeAttributeCoherencyMode,
+                                      host.ptr(), host.size_bytes()));
+    const auto expected = flags == hipHostMallocCoherent ? hipMemRangeCoherencyModeFineGrain
+                                                         : hipMemRangeCoherencyModeCoarseGrain;
+    REQUIRE(mode == expected);
+  }
+}
+#endif  // HT_AMD && HT_WIN
+
 HIP_TEST_CASE(Unit_hipMemRangeGetAttribute_Positive_ReadMostly_Basic) {
   CHECK_MANAGED_MEMORY_SUPPORT
 
