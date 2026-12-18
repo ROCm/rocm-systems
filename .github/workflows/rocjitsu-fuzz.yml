@@ -104,7 +104,8 @@ jobs:
           # Ubuntu Noble's AFL++ compiler wrapper uses Clang 17, so install its
           # matching sanitizer runtime alongside the default Clang package.
           # A mirror can be partway through a sync. Retry the update and install
-          # together after a delay so each attempt fetches fresh indexes.
+          # together after clearing cached lists and waiting, so each attempt
+          # fetches fresh indexes even if it reaches an older mirror server.
           for attempt in 1 2 3 4 5; do
             if sudo -n apt-get -o Acquire::Retries=5 update &&
               sudo -n DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
@@ -125,9 +126,13 @@ jobs:
               break
             fi
             if [ "$attempt" -eq 5 ]; then
+              echo "apt-get failed on attempt ${attempt}/5" >&2
               exit 1
             fi
-            sleep $((attempt * 30))
+            delay=$((attempt * 30))
+            echo "apt-get failed on attempt ${attempt}/5; clearing cached lists and retrying in ${delay}s" >&2
+            sudo -n find /var/lib/apt/lists -mindepth 1 -delete
+            sleep "${delay}"
           done
 
       - name: Checkout rocm-systems
