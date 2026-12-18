@@ -210,6 +210,9 @@ cooperativeGrps:
   Unit_cg_binary_part:
     level: [*level_0, *level_default]
     tags: [cooperative, ops]
+  Unit_Thread_Block_Tile_Fixed_Votes:
+    <<: *level_default
+    tags: [cooperative, ops]
   Unit_coopgroups_ballot:
     level: [*level_0, *level_default]
     tags: [cooperative, ops]
