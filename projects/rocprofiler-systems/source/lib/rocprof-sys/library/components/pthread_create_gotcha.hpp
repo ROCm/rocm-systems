@@ -36,7 +36,6 @@ struct pthread_create_gotcha : tim::component::base<pthread_create_gotcha, void>
         bool         internal        = false;  // created by the profiler: in the list
         std::int64_t parent_tid      = 0;
         promise_t    promise;
-        std::string  origin;  // why internal and where its start routine lives
     };
 
     struct wrapper

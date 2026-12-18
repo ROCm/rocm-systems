@@ -102,7 +102,8 @@ pthread_create_gotcha::wrapper::operator()() const
     auto const own_tid = backends::posix::backend::current_tid();
     if(m_config.internal)
     {
-        LOG_DEBUG("Thread {} internal: {}", own_tid, m_config.origin);
+        LOG_DEBUG("Thread {} internal: started by rocprof-sys, start routine {:p}",
+                  own_tid, reinterpret_cast<void*>(m_routine));
     }
     else if(m_config.offset)
     {
@@ -380,8 +381,7 @@ constexpr const std::array k_rocm_internal_libraries = { "libhsa-runtime64",
 struct rocm_thread_launch
 {
     void* (*func)(void*);
-    void*       arg;
-    std::string origin;
+    void* arg;
 
     static void* run(void* launch_ptr)
     {
@@ -394,26 +394,12 @@ struct rocm_thread_launch
             services::threads::get_thread_registry(),
             services::threads::thread_kind::internal
         };
-        LOG_DEBUG("Thread {} excluded: {}", backends::posix::backend::current_tid(),
-                  launch->origin);
+        LOG_DEBUG("Thread {} excluded: ROCm runtime thread, start routine {:p}",
+                  backends::posix::backend::current_tid(), reinterpret_cast<void*>(func));
         launch.reset();
         return func(arg);
     }
 };
-
-// "start routine <symbol> in <library>" for diagnostics.
-std::string
-describe_start_routine(const void* func_ptr)
-{
-    Dl_info info;
-    if(func_ptr == nullptr || dladdr(func_ptr, &info) == 0)
-    {
-        return "unknown start routine";
-    }
-    return fmt::format("start routine {} in {}",
-                       info.dli_sname != nullptr ? info.dli_sname : "?",
-                       info.dli_fname != nullptr ? info.dli_fname : "?");
-}
 
 bool
 is_rocm_internal_thread(void* func_ptr)
@@ -447,11 +433,8 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
     // loops
     if(is_rocm_internal_thread(reinterpret_cast<void*>(func)))
     {
-        auto const origin = "ROCm runtime thread, " +
-                            describe_start_routine(reinterpret_cast<void*>(func));
-        auto launch    = std::make_unique<rocm_thread_launch>(func, arg);
-        launch->origin = origin;
-        auto ret = (*m_wrappee)(thread, attr, &rocm_thread_launch::run, launch.get());
+        auto launch = std::make_unique<rocm_thread_launch>(func, arg);
+        auto ret    = (*m_wrappee)(thread, attr, &rocm_thread_launch::run, launch.get());
         if(ret == 0)
         {
             // ownership moved to the child
@@ -540,20 +523,13 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
     state::thread::set(state::thread::Disabled);
     auto const blocked = get_sampling_signals();
     auto const promise = active ? std::make_shared<std::promise<void>>() : promise_t{};
-    auto       origin  = std::string{};
-    if(internal)
-    {
-        origin = "started by rocprof-sys, " +
-                 describe_start_routine(reinterpret_cast<void*>(func));
-    }
-    auto const config = wrapper_config{ .enable_causal   = enable_causal,
-                                        .enable_sampling = enable_sampling,
-                                        .offset          = offset,
-                                        .internal        = internal,
-                                        .parent_tid      = tid,
-                                        .promise         = promise,
-                                        .origin          = origin };
-    auto*      wrap   = new wrapper{ func, arg, config };
+    auto const config  = wrapper_config{ .enable_causal   = enable_causal,
+                                         .enable_sampling = enable_sampling,
+                                         .offset          = offset,
+                                         .internal        = internal,
+                                         .parent_tid      = tid,
+                                         .promise         = promise };
+    auto*      wrap    = new wrapper{ func, arg, config };
     state::thread::set(state::thread::Internal);
 
     // block the signals in entire process

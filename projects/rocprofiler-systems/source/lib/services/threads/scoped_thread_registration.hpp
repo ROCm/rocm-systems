@@ -33,11 +33,8 @@ public:
             return;
         }
         m_registry->add_thread(m_tid, kind);
-        if(is_registry_usable())
-        {
-            LOG_DEBUG("Thread {} registered as {}", m_tid,
-                      kind == thread_kind::application ? "application" : "internal");
-        }
+        LOG_DEBUG("Thread {} registered as {}", m_tid,
+                  kind == thread_kind::application ? "application" : "internal");
     }
 
     ~scoped_thread_registration()
@@ -47,10 +44,7 @@ public:
             return;
         }
         m_registry->remove_thread(m_tid);
-        if(is_registry_usable())
-        {
-            LOG_DEBUG("Thread {} unregistered", m_tid);
-        }
+        LOG_DEBUG("Thread {} unregistered", m_tid);
     }
 
     scoped_thread_registration(const scoped_thread_registration&)            = delete;
