@@ -957,14 +957,18 @@ bool RocJpegStreamParser::CheckMultiScanHeader(const uint8_t *scan_header) {
  * Walks the stream from the first scan's entropy-coded data to the EOI marker,
  * or to the end of the stream. Between scans only marker segments may appear,
  * each with a length that fits in the stream, and a second frame header or SOI
- * is invalid. Every scan header is checked with CheckMultiScanHeader, and every
- * frame component must be coded by one of the scans.
+ * is invalid. Every scan header is checked with CheckMultiScanHeader, every scan
+ * must carry entropy-coded data, and every frame component must be coded by one
+ * of the scans.
  *
  * @return true if the later scans are valid and code every frame component, false otherwise.
  */
 bool RocJpegStreamParser::ParseRemainingScans() {
     const uint8_t *p = jpeg_stream_parameters_.slice_data_buffer;
     bool in_scan = true;
+    // ParseEOI has already found entropy-coded data in the first scan. As there,
+    // fill bytes and restart markers do not count as coded data.
+    bool scan_has_data = true;
     while (p != nullptr && p < stream_end_) {
         if (*p != 0xFF) {
             if (!in_scan) {
@@ -972,6 +976,7 @@ bool RocJpegStreamParser::ParseRemainingScans() {
                     ROCJPEG_TOSTR(static_cast<uint32_t>(p - stream_start_)) + " is outside of any scan!");
                 return false;
             }
+            scan_has_data = true;
             p++;
             continue;
         }
@@ -990,13 +995,20 @@ bool RocJpegStreamParser::ParseRemainingScans() {
                 ErrorLog(g_rocjpeg_logger, "Invalid JPEG: entropy-coded data outside of any scan!");
                 return false;
             }
+            if (marker == 0x00) {
+                scan_has_data = true;
+            }
             continue;
-        }
-        if (marker == EOI) {
-            break;
         }
         if (marker == 0x01) {
             continue;
+        }
+        // Any other marker ends the current scan, which must have coded data.
+        if (in_scan && !scan_has_data) {
+            break;
+        }
+        if (marker == EOI) {
+            break;
         }
         if (marker == SOI || IsFrameMarker(marker)) {
             ErrorLog(g_rocjpeg_logger, "Invalid JPEG: SOI or a frame header follows the first scan!");
@@ -1021,10 +1033,15 @@ bool RocJpegStreamParser::ParseRemainingScans() {
                 return false;
             }
             in_scan = true;
+            scan_has_data = false;
         } else {
             in_scan = false;
         }
         p += length;
+    }
+    if (in_scan && !scan_has_data) {
+        ErrorLog(g_rocjpeg_logger, "Invalid JPEG: a scan after the first one contains no entropy-coded data!");
+        return false;
     }
     const uint32_t frame_components = jpeg_stream_parameters_.picture_parameter_buffer.num_components;
     if (coded_components_ != (1u << frame_components) - 1) {

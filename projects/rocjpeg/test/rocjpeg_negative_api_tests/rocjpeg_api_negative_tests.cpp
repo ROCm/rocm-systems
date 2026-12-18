@@ -1669,8 +1669,8 @@ int RocJpegApiNegativeTests::TestInvalidStreamParse() {
         return EXIT_FAILURE;
     }
     // A multi-scan stream that is corrupt stays invalid: cut right after its first scan header, so the scan has no coded
-    // data, without quantization tables, with its later scans cut off so that components are never coded, or with a
-    // later scan header cut short.
+    // data, without quantization tables, with its later scans cut off so that components are never coded, with a
+    // later scan header cut short, or with no coded data after its last scan header.
     struct CorruptMultiScanCase {
         const char *name;
         std::vector<uint8_t> data;
@@ -1711,6 +1711,10 @@ int RocJpegApiNegativeTests::TestInvalidStreamParse() {
     corrupt_multi_scan_cases.push_back({"with only its first two scans and EOI", two_scans_only});
     corrupt_multi_scan_cases.push_back({"cut inside its second scan header",
                                         std::vector<uint8_t>(multi_scan.begin(), multi_scan.begin() + second_sos_offset + 6)});
+    std::vector<uint8_t> empty_last_scan(multi_scan.begin(), multi_scan.begin() + third_sos_offset + 10);
+    corrupt_multi_scan_cases.push_back({"cut after its third scan header", empty_last_scan});
+    empty_last_scan.insert(empty_last_scan.end(), {0xFF, 0xD9});
+    corrupt_multi_scan_cases.push_back({"with EOI right after its third scan header", empty_last_scan});
     for (const CorruptMultiScanCase &corrupt_case : corrupt_multi_scan_cases) {
         rocjpeg_status = rocJpegStreamParse(corrupt_case.data.data(), corrupt_case.data.size(), rocjpeg_stream_handle_);
         if (rocjpeg_status != ROCJPEG_STATUS_BAD_JPEG) {
