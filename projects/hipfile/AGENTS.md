@@ -468,12 +468,12 @@ for, so security takes priority over speed and convenience.
   the monorepo's own CodeQL for Python and Actions) runs on PRs, and its
   findings get fixed, not dismissed. The exception is findings that can't be
   fixed in the code, such as the unused static functions that GoogleTest's
-  `INSTANTIATE_TEST_SUITE_P` defines, or `ais-stats` running the program it's
-  given.
+  `INSTANTIATE_TEST_SUITE_P` defines, `ais-stats` running the program it's
+  given, or anything in `third-party/`, which is fixed upstream.
   [`util/codeql-filter-sarif.py`](util/codeql-filter-sarif.py) removes them,
-  one query in one directory at a time, before CI uploads the results. Add
-  an entry there, with the reason, only for a finding that can't be fixed in
-  the code.
+  one query in one directory at a time (every query, for `third-party/`),
+  before CI uploads the results. Add an entry there, with the reason, only
+  for a finding that can't be fixed in the code.
 
 ## Data path performance
 
