@@ -719,6 +719,12 @@ jobs:
           uv pip install -r requirements.txt \
             "pytest>=5.4.1,<9.2" \
             "pytest-xdist>=1.32.0,<3.9"
+
+      - name: Install ROCm device wheels for VFIO
+        id: install_vfio_device_wheels
+        if: ${{ !cancelled() && matrix.name == 'release' && steps.install_corpus_dependencies.outcome == 'success' }}
+        shell: bash
+        run: |
           ROCM_SDK_DEVICE_PACKAGES=()
           for gfx in ${ROCM_SDK_DEVICE_GFX_GROUP}; do
             ROCM_SDK_DEVICE_PACKAGES+=(
@@ -731,7 +737,7 @@ jobs:
           rocm-sdk init
 
       - name: Run corpus VFIO guest and four-node MI455X tests
-        if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' && steps.install_corpus_dependencies.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install_vfio_device_wheels.outcome == 'success' }}
         uses: ./rocjitsu-vfio-corpus/.github/actions/test-vfio-workloads
         with:
           qemu-patch-script: ${{ env.ROCJITSU_SOURCE_DIR }}/scripts/apply-qemu-pcie-fixes.sh
