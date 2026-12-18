@@ -19,6 +19,7 @@ if(ROCPROFSYS_USE_PAPI)
         rocprofiler-systems-cpu-hw-counter-service
         INTERFACE
             rocprofiler-systems::rocprofiler-systems-papi-backend
+            rocprofiler-systems::rocprofiler-systems-threads-service
             rocprofiler-systems-logger
             rocprofiler-systems::rocprofiler-systems-headers
             rocprofiler-systems::rocprofiler-systems-compile-definitions

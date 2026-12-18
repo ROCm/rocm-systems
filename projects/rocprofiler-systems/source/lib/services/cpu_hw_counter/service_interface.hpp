@@ -5,6 +5,7 @@
 
 #include "backends/papi/types.hpp"
 #include "services/cpu_hw_counter/types.hpp"
+#include "services/threads/thread_subscriber_interface.hpp"
 
 #include <sys/types.h>
 
@@ -24,21 +25,23 @@ namespace rocprofsys::services::cpu_hw_counter
  * - start(), stop(), pause() and resume(), from any thread, switch collection for all
  *   threads; counts leave out the time collection was stopped or paused;
  * - register_thread() and unregister_thread() may be called from any thread, including
- *   the counted thread itself. The expected caller is the thread registry
- *   (services/threads), which calls unregister_thread() on the exiting thread before it
- *   exits. A registered tid is taken as alive until unregister_thread();
+ *   the counted thread itself. The service is a subscriber of the thread registry
+ *   (services/threads), which calls them: register_thread() when an application thread
+ *   starts (or, at subscribe(), for the threads already listed), unregister_thread() on
+ *   the exiting thread before it exits. Subscribe after configure(). A registered tid
+ *   is taken as alive until unregister_thread();
  * - read() is called by the one reading thread.
  *
  * After the service is abandoned (in a forked child), every method that would use the
  * counter library throws std::logic_error before using it.
  */
-class service_interface
+class service_interface : public threads::thread_subscriber_interface
 {
 public:
     service_interface()                                    = default;
     service_interface(const service_interface&)            = delete;
     service_interface& operator=(const service_interface&) = delete;
-    virtual ~service_interface()                           = default;
+    ~service_interface() override                          = default;
 
     /// @brief Events counted by every thread; empty until configure(), and when none
     /// of the configured events is per-thread. Not to be called concurrently with
@@ -88,7 +91,7 @@ public:
      * @throws std::logic_error before configure(), when events() is empty, when @p tid
      *         is already registered, or after the service is abandoned.
      */
-    virtual void register_thread(pid_t tid) = 0;
+    void register_thread(pid_t tid) override = 0;
 
     /**
      * @brief Stops counting thread @p tid and releases its counters. Valid from any
@@ -99,7 +102,7 @@ public:
      * or a call after the service is abandoned, is a contract violation: it throws
      * std::logic_error, which in this noexcept function calls std::terminate.
      */
-    virtual void unregister_thread(pid_t tid) noexcept = 0;
+    void unregister_thread(pid_t tid) noexcept override = 0;
 
     /**
      * @brief Reads every registered thread: one row per thread in registration order,
