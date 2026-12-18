@@ -662,7 +662,7 @@ but do not override an existing value for the environment variable.
    ROCPROFSYS_USE_PROCESS_SAMPLING  = $SAMPLE
 
    # debug
-   ROCPROFSYS_LOG_LEVEL             = info
+   ROCPROFSYS_LOG_LEVEL             = debug
 
    # output fields
    ROCPROFSYS_OUTPUT_PATH           = rocprof-sys-output
