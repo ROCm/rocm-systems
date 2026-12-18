@@ -11,6 +11,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
   - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
 
+- **Fixed `amdsmi_get_gpu_power_profile_presets()` reporting too many power profiles**.  
+  - `num_profiles`, also shown by `amd-smi static --profile`, now matches the profiles listed in `available_profiles`, for example 7 instead of 24 on Radeon RX 9000 series GPUs.
+
 ## amd_smi_lib for ROCm 10.3.0
 
 ### Added
@@ -340,9 +343,6 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed wrong CPU DIMM power and thermal readings in the Python library on Python 3.14 and later**.  
   - `amdsmi_get_cpu_dimm_power_consumption()` and `amdsmi_get_cpu_dimm_thermal_sensor()` returned the wrong update rate and DIMM address, and `amdsmi_get_cpu_dimm_thermal_sensor()` also returned the wrong temperature.
-
-- **Fixed `amdsmi_get_gpu_power_profile_presets()` reporting too many power profiles**.  
-  - `num_profiles`, also shown by `amd-smi static --profile`, now matches the profiles listed in `available_profiles`, for example 7 instead of 24 on Radeon RX 9000 series GPUs.
 
 ### Upcoming Changes
 

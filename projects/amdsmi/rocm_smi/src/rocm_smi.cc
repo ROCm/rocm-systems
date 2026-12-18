@@ -1392,11 +1392,6 @@ static rsmi_status_t get_power_profiles(
       (*ind_map)[prof] = prof_ind;
     }
 
-    // Newer drivers print extra clock lines under each profile, so count the
-    // profiles, not the lines.
-    if (!(p->available_profiles & prof)) {
-      ++p->num_profiles;
-    }
     p->available_profiles |= prof;
     if (current) {
       // Should only be 1 current profile
@@ -1404,6 +1399,9 @@ static rsmi_status_t get_power_profiles(
       p->current = prof;
     }
   }
+
+  // Some GPUs print clock lines under each profile, so count profiles, not lines.
+  p->num_profiles = static_cast<uint32_t>(std::bitset<64>(p->available_profiles).count());
 
   assert(p->current != RSMI_PWR_PROF_PRST_INVALID);
   return RSMI_STATUS_SUCCESS;
