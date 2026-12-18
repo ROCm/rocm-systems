@@ -24,6 +24,7 @@
 #include <cstring>
 #include <deque>
 #include <fcntl.h>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -45,6 +46,9 @@ using Blob = std::shared_ptr<std::vector<uint8_t>>;
 constexpr size_t kAmdTablePrefixBytes =
     offsetof(AmdExtTable, hsa_amd_external_semaphore_handle_close_fn) +
     sizeof(AmdExtTable::hsa_amd_external_semaphore_handle_close_fn);
+static_assert(offsetof(AmdExtTable, hsa_amd_signal_get_event_id_fn) +
+                  sizeof(AmdExtTable::hsa_amd_signal_get_event_id_fn) <=
+              kAmdTablePrefixBytes);
 constexpr size_t kNativeQueueTableBytes =
     offsetof(AmdExtTable, hsa_amd_queue_create_fn) + sizeof(AmdExtTable::hsa_amd_queue_create_fn);
 
@@ -124,6 +128,8 @@ struct ReportSlot {
   bool leased = false;
 };
 
+struct QueueState;
+
 // One execution's HSA resources and lifecycle. Rollback/observer cleanup releases
 // the transient handles; slot indexes a separate report allocation lease.
 struct Launch {
@@ -137,32 +143,43 @@ struct Launch {
   // the observer still owns a wait on the application's original signal.
   bool native_completion_visible = false;
   bool application_native = false;
+  bool binary_completion = false;
   uint64_t sequence = 0;
   uint64_t serial = 0;
-  hsa_queue_t *queue = nullptr;
+  QueueState *queue = nullptr;
   std::shared_ptr<const Module> module;
   std::unique_ptr<DispatchLifecycle> lifecycle;
 };
 
 class Runtime;
+struct CompletionGate {
+  uint64_t through = 0;
+  hsa_signal_t signal = {};
+};
+
 struct QueueState {
   Runtime *owner = nullptr;
   hsa_queue_t *queue = nullptr;
   hsa_agent_t agent = {};
   uint32_t maximum_workgroup = 0;
   std::array<uint16_t, 3> maximum_dimensions = {};
+  bool signal_hints = false;
   bool closing = false;
+  std::set<uint64_t> unforwarded = {};
+  std::vector<CompletionGate> completion_gates = {};
+  size_t released_gates = 0;
 };
 
 class Runtime {
 public:
   Runtime(const CoreApiTable &core, const AmdExtTable &amd, const char *artifacts,
           const char *capture, const Digest &expected_profile, bool application_profile,
+          bool tracked_completions,
           std::vector<std::shared_ptr<const LoadedNativeImage>> native_images,
           std::vector<std::shared_ptr<ImageCapture>> selected_images, bool catalog_mode)
       : core_(core), amd_{}, artifact_path_(artifacts), application_profile_(application_profile),
-        catalog_mode_(catalog_mode), native_images_(std::move(native_images)),
-        selected_images_(std::move(selected_images)) {
+        tracked_completions_(tracked_completions), catalog_mode_(catalog_mode),
+        native_images_(std::move(native_images)), selected_images_(std::move(selected_images)) {
     std::memcpy(&amd_, &amd, std::min(sizeof(amd_), size_t{amd.version.minor_id}));
     if (!artifact_path_.empty()) {
       auto image = std::make_shared<ImageCapture>();
@@ -638,6 +655,14 @@ public:
       condition_.notify_all();
       return reject_locked("cannot query native queue hardware workgroup limits");
     }
+    if (application_profile_) {
+      std::array<uint8_t, 8> aql_extensions = {};
+      context->signal_hints =
+          core_.hsa_agent_get_info_fn(
+              agent, static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_AQL_EXTENSIONS),
+              aql_extensions.data()) == HSA_STATUS_SUCCESS &&
+          hsa_flag_isset64(aql_extensions.data(), HSA_AMD_AQL_PROPERTY_SIGNAL_HINTS);
+    }
     hsa_status_t status = amd_.hsa_amd_queue_intercept_create_fn(agent, size, type, callback, data,
                                                                  private_bytes, group, queue);
     if (status != HSA_STATUS_SUCCESS) {
@@ -746,32 +771,44 @@ public:
   }
 
   hsa_status_t queue_destroy(hsa_queue_t *queue) {
+    QueueState *retiring = nullptr;
     {
       std::unique_lock lock(mutex_);
-      if (application_profile_) {
-        for (const std::unique_ptr<QueueState> &state : queues_)
-          if (state->queue == queue)
-            state->closing = true;
-        if (!condition_.wait_for(lock, std::chrono::seconds(30), [&] {
-              return !std::ranges::any_of(pending_, [queue](const std::shared_ptr<Launch> &launch) {
-                return launch->queue == queue;
-              });
-            }))
+      // ROCr can reuse the public address before an older destroy returns.
+      // Queues are appended on registration, so select the newest binding.
+      for (const std::unique_ptr<QueueState> &binding : queues_)
+        if (binding->queue == queue)
+          retiring = binding.get();
+      if (retiring != nullptr) {
+        if (retiring->closing || active_gpu_)
           return HSA_STATUS_ERROR_INVALID_QUEUE;
-      }
-      if (active_gpu_ &&
-          std::ranges::any_of(queues_, [queue](const std::unique_ptr<QueueState> &binding) {
-            return binding->queue == queue;
-          })) {
-        return HSA_STATUS_ERROR_INVALID_QUEUE;
+        retiring->closing = true;
+        if (application_profile_ && !condition_.wait_for(lock, std::chrono::seconds(30), [&] {
+              return !std::ranges::any_of(pending_,
+                                          [retiring](const std::shared_ptr<Launch> &launch) {
+                                            return launch->queue == retiring;
+                                          });
+            })) {
+          retiring->closing = false;
+          return HSA_STATUS_ERROR_INVALID_QUEUE;
+        }
       }
     }
     const hsa_status_t status = core_.hsa_queue_destroy_fn(queue);
+    if (retiring == nullptr)
+      return status;
+
+    std::lock_guard lock(mutex_);
     if (status == HSA_STATUS_SUCCESS) {
-      std::lock_guard lock(mutex_);
-      std::erase_if(queues_, [queue](const std::unique_ptr<QueueState> &binding) {
-        return binding->queue == queue;
+      // The queue may still read released gates until ROCr destroys it.
+      for (const CompletionGate &gate : retiring->completion_gates)
+        if (core_.hsa_signal_destroy_fn(gate.signal) != HSA_STATUS_SUCCESS)
+          fail_locked(RuntimeStatus::InvalidTransition, "completion gate cleanup failed");
+      std::erase_if(queues_, [retiring](const std::unique_ptr<QueueState> &binding) {
+        return binding.get() == retiring;
       });
+    } else {
+      retiring->closing = false;
     }
     return status;
   }
@@ -790,17 +827,21 @@ public:
   }
 
   hsa_status_t signal_destroy(hsa_signal_t signal) {
+    std::unordered_map<uint64_t, Signal>::node_type registration;
     {
       std::lock_guard lock(mutex_);
       const std::unordered_map<uint64_t, Signal>::iterator found = signals_.find(signal.handle);
-      if (found != signals_.end() && found->second.pending) {
-        return HSA_STATUS_ERROR_INVALID_SIGNAL;
+      if (found != signals_.end()) {
+        if (found->second.pending)
+          return HSA_STATUS_ERROR_INVALID_SIGNAL;
+        // ROCr may recycle the handle before its destroy call returns.
+        registration = signals_.extract(found);
       }
     }
     const hsa_status_t status = core_.hsa_signal_destroy_fn(signal);
-    if (status == HSA_STATUS_SUCCESS) {
+    if (status != HSA_STATUS_SUCCESS && !registration.empty()) {
       std::lock_guard lock(mutex_);
-      signals_.erase(signal.handle);
+      signals_.insert(std::move(registration));
     }
     return status;
   }
@@ -899,6 +940,11 @@ public:
   rj_consan_statistics statistics() {
     std::lock_guard lock(mutex_);
     return statistics_;
+  }
+
+  void set_before_snapshot(rj_consan_before_snapshot_fn callback, void *context) {
+    std::lock_guard lock(mutex_);
+    before_snapshot_ = [callback, context] { callback(context); };
   }
 
   bool abandon_unload() {
@@ -1165,7 +1211,16 @@ private:
     }
   }
 
-  void fail_packet_completion_locked(const hsa_kernel_dispatch_packet_t &packet) {
+  void fail_completion_locked(hsa_signal_t completion) {
+    if (completion.handle == 0)
+      return;
+    const std::unordered_map<uint64_t, Signal>::iterator found = signals_.find(completion.handle);
+    if (found != signals_.end() && !found->second.pending)
+      core_.hsa_signal_store_screlease_fn(completion, -1);
+  }
+
+  void fail_packet_completion_locked(const hsa_kernel_dispatch_packet_t &packet,
+                                     bool signal_hints = false) {
     hsa_signal_t completion{};
     switch (packet.header & 0xff) {
     case HSA_PACKET_TYPE_KERNEL_DISPATCH:
@@ -1183,18 +1238,28 @@ private:
       completion = barrier.completion_signal;
       break;
     }
+    case HSA_PACKET_TYPE_VENDOR_SPECIFIC: {
+      if (!application_profile_)
+        return;
+      hsa_amd_ext_kernel_dispatch_packet_t extended = {};
+      std::memcpy(&extended, &packet, sizeof(extended));
+      if (extended.amd_format != HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH)
+        return;
+      completion = extended.completion_signal;
+      break;
+    }
     default:
       return;
     }
-    const std::unordered_map<uint64_t, Signal>::iterator found = signals_.find(completion.handle);
-    if (found != signals_.end() && !found->second.pending) {
-      core_.hsa_signal_store_screlease_fn(completion, -1);
-    }
+    fail_completion_locked(signal_hints ? hsa_amd_signal_set_hints(completion, 0) : completion);
   }
 
-  void reject_packet_locked(const hsa_kernel_dispatch_packet_t &packet, std::string_view message) {
+  void reject_dispatch_locked(const hsa_kernel_dispatch_packet_t &packet,
+                              std::string_view message) {
     fail_locked(RuntimeStatus::InvalidFacts, message);
-    fail_packet_completion_locked(packet);
+    // Application format-3 packets have already been decoded into this layout;
+    // setup no longer contains the original vendor format byte.
+    fail_completion_locked(packet.completion_signal);
   }
 
   void release_unsubmitted_locked(Launch &launch) {
@@ -1216,7 +1281,7 @@ private:
                                hsa_kernel_dispatch_packet_t &packet,
                                const LaunchDimensions &dimensions) {
     if (!launch->module->capture || !launch->module->capture->started) {
-      reject_packet_locked(packet, "selected dispatch does not own the prepared image");
+      reject_dispatch_locked(packet, "selected dispatch does not own the prepared image");
       return false;
     }
     const Manifest &facts = *binding->facts;
@@ -1225,14 +1290,14 @@ private:
     if (layout.failed() ||
         (reinterpret_cast<uintptr_t>(packet.kernarg_address) % binding->kernarg_alignment) != 0 ||
         !host_arguments_locked(packet.kernarg_address, facts.entry.original_kernarg_bytes)) {
-      reject_packet_locked(
+      reject_dispatch_locked(
           packet, "unsupported geometry/segments or inaccessible original kernarg allocation");
       return false;
     }
     const uint64_t capture_bytes =
         48 + 144 + uint64_t{facts.entry.original_kernarg_bytes} + layout.value().report_bytes;
     if (capture_bytes > CaptureLimits{}.file_bytes - planned_capture_bytes_) {
-      reject_packet_locked(packet, "capture budget exhausted before submission");
+      reject_dispatch_locked(packet, "capture budget exhausted before submission");
       return false;
     }
     // Prepare sufficient idle report capacity and per-launch wrapper/context
@@ -1257,7 +1322,8 @@ private:
       }
     }
     if (launch->slot == 0) {
-      reject_packet_locked(packet, "report allocation/backlog admission failed before submission");
+      reject_dispatch_locked(packet,
+                             "report allocation/backlog admission failed before submission");
       return false;
     }
     ReportSlot &slot = slots_[launch->slot - 1];
@@ -1265,7 +1331,7 @@ private:
     if (slot.capacity < layout.value().report_bytes) {
       void *replacement = nullptr;
       if (!allocate_locked(layout.value().report_bytes, &replacement, launch->module->agent)) {
-        reject_packet_locked(packet, "report growth allocation failed before submission");
+        reject_dispatch_locked(packet, "report growth allocation failed before submission");
         return false;
       }
       // Only an unleased slot reaches here: completion and an independent
@@ -1278,7 +1344,7 @@ private:
     if (slot.agent != launch->module->agent.handle) {
       if (amd_.hsa_amd_agents_allow_access_fn(1, &launch->module->agent, nullptr, slot.memory) !=
           HSA_STATUS_SUCCESS) {
-        reject_packet_locked(packet, "report pool is inaccessible to the selected agent");
+        reject_dispatch_locked(packet, "report pool is inaccessible to the selected agent");
         return false;
       }
       slot.agent = launch->module->agent.handle;
@@ -1289,7 +1355,7 @@ private:
         reinterpret_cast<uintptr_t>(launch->wrapper) % binding->kernarg_alignment != 0 ||
         !allocate_locked(kContextBytes, &launch->context, launch->module->agent) ||
         core_.hsa_signal_create_fn(1, 0, nullptr, &launch->proxy) != HSA_STATUS_SUCCESS) {
-      reject_packet_locked(packet, "wrapper/context/proxy allocation failed before submission");
+      reject_dispatch_locked(packet, "wrapper/context/proxy allocation failed before submission");
       return false;
     }
     launch->serial = statistics_.submitted + 1;
@@ -1298,7 +1364,7 @@ private:
         facts, dimensions, layout.value().group_bytes, layout.value().private_bytes, serial,
         reinterpret_cast<uint64_t>(slot.memory));
     if (transport.failed()) {
-      reject_packet_locked(packet, "canonical transport initialization failed before submission");
+      reject_dispatch_locked(packet, "canonical transport initialization failed before submission");
       return false;
     }
     std::memcpy(slot.memory, transport.value().report.data(), transport.value().report.size());
@@ -1314,7 +1380,7 @@ private:
     if (!kernarg || !rocjitsu::write_kernarg_extension_wrapper(
                         wrapper, *kernarg, packet.kernarg_address,
                         reinterpret_cast<uint64_t>(packet.kernarg_address), payloads)) {
-      reject_packet_locked(packet, "kernarg wrapper initialization failed before submission");
+      reject_dispatch_locked(packet, "kernarg wrapper initialization failed before submission");
       return false;
     }
     // Bind execution identity and original arguments to an empty report
@@ -1340,7 +1406,7 @@ private:
         binding->facts, std::move(envelope),
         application_profile_ ? ExecutionMode::Application : ExecutionMode::Controlled);
     if (launch->lifecycle->submitted() != RuntimeStatus::Success) {
-      reject_packet_locked(packet, "dispatch ownership initialization failed before submission");
+      reject_dispatch_locked(packet, "dispatch ownership initialization failed before submission");
       return false;
     }
     packet.kernarg_address = launch->wrapper;
@@ -1362,6 +1428,48 @@ private:
     return true;
   }
 
+  bool prepare_completion_gate_locked(QueueState &queue, uint16_t header, hsa_signal_t &gate) {
+    if ((header & (1u << HSA_PACKET_HEADER_BARRIER)) == 0 || queue.unforwarded.empty())
+      return true;
+
+    const uint64_t through = *queue.unforwarded.rbegin();
+    if (queue.completion_gates.empty() || queue.completion_gates.back().through < through) {
+      if (core_.hsa_signal_create_fn(1, 1, &queue.agent, &gate) != HSA_STATUS_SUCCESS)
+        return false;
+      queue.completion_gates.push_back({.through = through, .signal = gate});
+    } else {
+      gate = queue.completion_gates.back().signal;
+    }
+    return true;
+  }
+
+  void release_completion_gates_locked(const Launch &launch) {
+    QueueState &queue = *launch.queue;
+    queue.unforwarded.erase(launch.sequence);
+    while (queue.released_gates < queue.completion_gates.size()) {
+      const CompletionGate &gate = queue.completion_gates[queue.released_gates];
+      if (!queue.unforwarded.empty() && *queue.unforwarded.begin() <= gate.through)
+        break;
+      core_.hsa_signal_store_screlease_fn(gate.signal, 0);
+      ++queue.released_gates;
+    }
+  }
+
+  static void append_application_packet(std::vector<hsa_kernel_dispatch_packet_t> &batch,
+                                        const void *packet, hsa_signal_t gate) {
+    // The GPU waits on this gate, and the original packet's barrier bit orders
+    // it after the gate.
+    static_assert(sizeof(hsa_barrier_and_packet_t) == sizeof(hsa_kernel_dispatch_packet_t));
+    if (gate.handle != 0) {
+      hsa_barrier_and_packet_t barrier = {};
+      barrier.header = HSA_PACKET_TYPE_BARRIER_AND | (1u << HSA_PACKET_HEADER_BARRIER) |
+                       (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE);
+      barrier.dep_signal[0] = gate;
+      std::memcpy(&batch.emplace_back(), &barrier, sizeof(barrier));
+    }
+    std::memcpy(&batch.emplace_back(), packet, sizeof(hsa_kernel_dispatch_packet_t));
+  }
+
   void intercept_application(QueueState &queue, const void *packets, uint64_t count,
                              hsa_amd_queue_intercept_packet_writer writer) {
     {
@@ -1374,35 +1482,48 @@ private:
       condition_.notify_all();
     };
     std::unique_ptr<Runtime, decltype(leave)> callback(this, leave);
-    if (count > 1) {
-      // ROCR can coalesce adjacent packets into one callback. Keep their
-      // publication order and individual ownership; the enclosing callback
-      // remains live through the whole batch for finish's publication fence.
-      const uint8_t *bytes = static_cast<const uint8_t *>(packets);
-      for (uint64_t index = 0; index < count; ++index)
-        intercept_application(queue, bytes + index * sizeof(hsa_kernel_dispatch_packet_t), 1,
-                              writer);
-      return;
-    }
+
+    // ROCr may stage an overflowing writer call for later. A second writer
+    // call in this callback could bypass that overflow. Keep the admitted
+    // prefix in one write and visit rejected packets for failure notification.
+    std::vector<hsa_kernel_dispatch_packet_t> batch;
+    batch.reserve(count);
+    const uint8_t *bytes = static_cast<const uint8_t *>(packets);
+    for (uint64_t index = 0; index < count; ++index)
+      prepare_application_packet(queue, bytes + index * sizeof(hsa_kernel_dispatch_packet_t),
+                                 batch);
+    if (!batch.empty())
+      writer(batch.data(), batch.size());
+  }
+
+  void prepare_application_packet(QueueState &queue, const void *packet_bytes,
+                                  std::vector<hsa_kernel_dispatch_packet_t> &batch) {
     hsa_kernel_dispatch_packet_t packet = {};
-    std::memcpy(&packet, packets, sizeof(packet));
+    std::memcpy(&packet, packet_bytes, sizeof(packet));
+    const hsa_kernel_dispatch_packet_t original_packet = packet;
     const uint16_t type = packet.header & 0xff;
+    hsa_signal_t gate = {};
     if (type == HSA_PACKET_TYPE_BARRIER_AND || type == HSA_PACKET_TYPE_BARRIER_OR) {
       {
         std::lock_guard lock(mutex_);
         if (closed_ || queue.closing || status_ != RuntimeStatus::Success) {
-          fail_packet_completion_locked(packet);
+          fail_packet_completion_locked(packet, queue.signal_hints);
+          return;
+        }
+        if (!prepare_completion_gate_locked(queue, packet.header, gate)) {
+          fail_locked(RuntimeStatus::InvalidFacts, "application completion gate allocation failed");
+          fail_packet_completion_locked(packet, queue.signal_hints);
           return;
         }
       }
-      writer(packets, 1);
+      append_application_packet(batch, packet_bytes, gate);
       return;
     }
     hsa_amd_ext_kernel_dispatch_packet_t extended = {};
     bool is_extended = false;
     bool valid = type == HSA_PACKET_TYPE_KERNEL_DISPATCH;
     if (type == HSA_PACKET_TYPE_VENDOR_SPECIFIC) {
-      std::memcpy(&extended, packets, sizeof(extended));
+      std::memcpy(&extended, packet_bytes, sizeof(extended));
       is_extended = true;
       valid =
           extended.amd_format == HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH && extended.reserved0 == 0;
@@ -1425,6 +1546,12 @@ private:
       packet.grid_size_y = grid[1];
       packet.grid_size_z = grid[2];
     }
+    // Packet hints are meaningful only on a capable agent. Ownership and HSA
+    // host operations use the plain handle even when the packet carries hints.
+    const uint64_t completion_hints =
+        queue.signal_hints ? hsa_amd_signal_get_hints(packet.completion_signal) : 0;
+    if (queue.signal_hints)
+      packet.completion_signal = hsa_amd_signal_set_hints(packet.completion_signal, 0);
     auto launch = std::make_shared<Launch>();
     {
       std::lock_guard lock(mutex_);
@@ -1454,12 +1581,35 @@ private:
         valid = valid && workgroup[dimension] != 0 && grid[dimension] != 0 &&
                 workgroup[dimension] <= queue.maximum_dimensions[dimension] &&
                 (dimension < packet.setup || (workgroup[dimension] == 1 && grid[dimension] == 1));
+      const std::unordered_map<uint64_t, Signal>::iterator completion =
+          signals_.find(packet.completion_signal.handle);
       if (!valid || closed_ || queue.closing || status_ != RuntimeStatus::Success ||
           statistics_.submitted + statistics_.native_submitted >= CaptureLimits{}.executions ||
-          binding == nullptr || packet.completion_signal.handle != 0) {
+          binding == nullptr ||
+          (packet.completion_signal.handle != 0 &&
+           (completion == signals_.end() || completion->second.pending))) {
         fail_locked(RuntimeStatus::InvalidFacts, "application native packet violates binding, "
-                                                 "format, geometry or null-completion profile");
+                                                 "format, geometry or completion ownership");
+        fail_packet_completion_locked(original_packet, queue.signal_hints);
         return;
+      }
+      if (packet.completion_signal.handle != 0 && !tracked_completions_) {
+        reject_dispatch_locked(packet, "tracked completion requires a ROCr runtime qualified "
+                                       "with RJ_CONSAN_APPLICATION_TRACKED_COMPLETIONS=1");
+        return;
+      }
+      const uint64_t interrupt_mode = completion_hints & AMD_SIGNAL_HINT_INTR_MASK;
+      if (packet.completion_signal.handle != 0 && interrupt_mode != AMD_SIGNAL_HINT_INTR_DEFAULT) {
+        // ROCr host stores and RMW operations can wake hardware events on any
+        // update. Their notification behavior is equivalent for polling signals.
+        uint32_t event_id = 0;
+        if (interrupt_mode == AMD_SIGNAL_HINT_INTR_MASK || !amd_.hsa_amd_signal_get_event_id_fn ||
+            amd_.hsa_amd_signal_get_event_id_fn(packet.completion_signal, &event_id) !=
+                HSA_STATUS_SUCCESS ||
+            event_id != 0) {
+          reject_dispatch_locked(packet, "cannot forward application completion interrupt hint");
+          return;
+        }
       }
       const EntryFacts &entry = binding->binding;
       // Native ROCR dispatches can exceed the metadata flat hint (the runtime
@@ -1471,7 +1621,7 @@ private:
           (entry.required_workgroup_size[0] != 0 && workgroup != entry.required_workgroup_size) ||
           (entry.original_kernarg_bytes != 0 && packet.kernarg_address == nullptr) ||
           reinterpret_cast<uintptr_t>(packet.kernarg_address) % binding->kernarg_alignment != 0) {
-        fail_locked(RuntimeStatus::InvalidFacts, "application native packet violates original ABI");
+        reject_dispatch_locked(packet, "application native packet violates original ABI");
         return;
       }
       // Selected rows can use TTMP9 as the global workgroup X identity.
@@ -1479,19 +1629,25 @@ private:
       if (binding->disposition == EntryDisposition::Selected && is_extended &&
           (extended.cluster_size_x != 1 || extended.cluster_size_y != 1 ||
            extended.cluster_size_z != 1)) {
-        reject_packet_locked(packet, "application instrumentation requires unit cluster sizes");
+        reject_dispatch_locked(packet, "application instrumentation requires unit cluster sizes");
+        return;
+      }
+      if (!prepare_completion_gate_locked(queue, packet.header, gate)) {
+        reject_dispatch_locked(packet, "application completion gate allocation failed");
         return;
       }
       launch->module = std::move(owner);
-      launch->queue = queue.queue;
+      launch->queue = &queue;
       launch->sequence = ++next_sequence_;
+      launch->original = packet.completion_signal;
+      launch->binary_completion = (completion_hints & AMD_SIGNAL_HINT_VALUE_BINARY) != 0;
       if (binding->disposition == EntryDisposition::Selected) {
         const auto release = [this](Launch *unsubmitted) {
           release_unsubmitted_locked(*unsubmitted);
         };
         std::unique_ptr<Launch, decltype(release)> rollback(launch.get(), release);
         if (!binding->facts) {
-          reject_packet_locked(packet, "application selected dispatch requires qualified facts");
+          reject_dispatch_locked(packet, "application selected dispatch requires qualified facts");
           return;
         }
         if (!prepare_selected_locked(launch, binding, packet,
@@ -1500,8 +1656,7 @@ private:
         (void)rollback.release();
       } else {
         if (core_.hsa_signal_create_fn(1, 0, nullptr, &launch->proxy) != HSA_STATUS_SUCCESS) {
-          fail_locked(RuntimeStatus::InvalidFacts,
-                      "application native completion allocation failed");
+          reject_dispatch_locked(packet, "application native completion allocation failed");
           return;
         }
         launch->native = launch->application_native = true;
@@ -1510,19 +1665,35 @@ private:
         start_observer_locked();
         condition_.notify_all();
       }
+      // Pooled application signals may be reset and reused after forwarding.
+      // Lease only the current launch, after all fallible preparation succeeds.
+      if (launch->original.handle != 0) {
+        // A pooled ROCr allocation can still contain timestamps from its last use.
+        amd_signal_t *proxy = amd_signal_from_handle(launch->proxy.handle);
+        proxy->start_ts = 0;
+        proxy->end_ts = 0;
+        completion->second.pending = true;
+        queue.unforwarded.insert(launch->sequence);
+      }
     }
     // Preserve the packet representation and dependencies. Selected transport
     // also wraps kernargs and strengthens fences for system-visible reports.
+    // Timestamp hints follow the GPU's completion target. Its value update and
+    // interrupt delivery use the private proxy's defaults.
+    const hsa_signal_t proxy_completion =
+        queue.signal_hints
+            ? hsa_amd_signal_set_hints(launch->proxy, completion_hints & AMD_SIGNAL_HINT_TS_MASK)
+            : launch->proxy;
     if (is_extended) {
       extended.header = packet.header;
       extended.kernarg_address = packet.kernarg_address;
       extended.group_segment_size = packet.group_segment_size;
       extended.private_segment_size = packet.private_segment_size;
-      extended.completion_signal = launch->proxy;
-      writer(&extended, 1);
+      extended.completion_signal = proxy_completion;
+      append_application_packet(batch, &extended, gate);
     } else {
-      packet.completion_signal = launch->proxy;
-      writer(&packet, 1);
+      packet.completion_signal = proxy_completion;
+      append_application_packet(batch, &packet, gate);
     }
   }
 
@@ -1627,7 +1798,7 @@ private:
           binding == nullptr || active_gpu_ || signal == signals_.end() ||
           !signal->second.dedicated || signal->second.used ||
           core_.hsa_signal_load_scacquire_fn(packet.completion_signal) != 1) {
-        reject_packet_locked(
+        reject_dispatch_locked(
             packet,
             "packet violates binding, single-queue/nonoverlap or dedicated-signal requirements");
         return;
@@ -1636,7 +1807,7 @@ private:
           {packet.grid_size_x, packet.grid_size_y, packet.grid_size_z},
           {packet.workgroup_size_x, packet.workgroup_size_y, packet.workgroup_size_z}};
       launch->module = module_;
-      launch->queue = queue.queue;
+      launch->queue = &queue;
       launch->sequence = ++next_sequence_;
       if (binding->disposition == EntryDisposition::Native) {
         const EntryFacts &entry = binding->binding;
@@ -1656,8 +1827,8 @@ private:
             (reinterpret_cast<uintptr_t>(packet.kernarg_address) % binding->kernarg_alignment) !=
                 0 ||
             !host_arguments_locked(packet.kernarg_address, entry.original_kernarg_bytes)) {
-          reject_packet_locked(packet,
-                               "native packet violates original ABI or controlled launch profile");
+          reject_dispatch_locked(
+              packet, "native packet violates original ABI or controlled launch profile");
           return;
         }
         launch->native = true;
@@ -1683,6 +1854,27 @@ private:
     writer(&packet, 1);
   }
 
+  static void copy_proxy_timestamps(const Launch &launch) {
+    const amd_signal_t *proxy = amd_signal_from_handle(launch.proxy.handle);
+    if (proxy->start_ts == 0 && proxy->end_ts == 0)
+      return;
+
+    // Both individual signals use ROCr's shared host signal ABI. Preserve raw
+    // ticks so the profiling API can translate them and CLR can read them in bulk.
+    amd_signal_t *original = amd_signal_from_handle(launch.original.handle);
+    original->start_ts = proxy->start_ts;
+    original->end_ts = proxy->end_ts;
+  }
+
+  void forward_application_completion_locked(const Launch &launch) {
+    if (launch.binary_completion)
+      core_.hsa_signal_store_screlease_fn(launch.original, 0);
+    else
+      core_.hsa_signal_subtract_screlease_fn(launch.original, 1);
+    signals_[launch.original.handle].pending = false;
+    release_completion_gates_locked(launch);
+  }
+
   void observer_loop() {
     for (;;) {
       std::shared_ptr<Launch> launch;
@@ -1706,6 +1898,8 @@ private:
         continue; // A timeout/fault is never completion/visibility proof.
       }
       if (launch->native) {
+        if (launch->application_native && launch->original.handle != 0)
+          copy_proxy_timestamps(*launch);
         const hsa_status_t destroyed = launch->application_native
                                            ? core_.hsa_signal_destroy_fn(launch->proxy)
                                            : HSA_STATUS_SUCCESS;
@@ -1719,6 +1913,8 @@ private:
           // another launch. Keep that launch's nonoverlap guard intact.
           if (!launch->native_completion_visible)
             active_gpu_ = false;
+        } else if (launch->original.handle != 0) {
+          forward_application_completion_locked(*launch);
         }
         ++statistics_.native_completed;
         pending_.pop_front();
@@ -1727,10 +1923,11 @@ private:
       }
       void *source = nullptr;
       RuntimeStatus observed_status;
+      std::function<void()> before_snapshot;
       {
         std::lock_guard lock(mutex_);
         std::function<bool()> forward;
-        if (launch->original.handle != 0) {
+        if (!application_profile_ && launch->original.handle != 0) {
           forward = [&] {
             core_.hsa_signal_subtract_screlease_fn(launch->original, 1);
             return true;
@@ -1739,13 +1936,22 @@ private:
         observed_status = launch->lifecycle->observe(true, true, forward);
         if (observed_status != RuntimeStatus::Success)
           fail_locked(observed_status, "completion forwarding failed");
-        if (launch->original.handle != 0) {
-          signals_[launch->original.handle].pending = false;
+        if (observed_status == RuntimeStatus::Success && launch->original.handle != 0) {
+          // Application snapshots certify visibility without claiming the
+          // controlled profile. Its optional tracked counter is forwarded here,
+          // once, before releasing the signal lease or copying report storage.
+          if (application_profile_) {
+            copy_proxy_timestamps(*launch);
+            forward_application_completion_locked(*launch);
+          } else {
+            signals_[launch->original.handle].pending = false;
+          }
           ++statistics_.forwarded;
         }
         if (!application_profile_)
           active_gpu_ = false;
         source = slots_[launch->slot - 1].memory;
+        before_snapshot.swap(before_snapshot_);
       }
       // Snapshot before allowing slot reuse, independently of file I/O. The
       // observer alone mutates this lifecycle after admission. Original args
@@ -1754,7 +1960,9 @@ private:
       const RuntimeStatus copied =
           observed_status == RuntimeStatus::Success
               ? launch->lifecycle->snapshot(
-                    [source](std::span<uint8_t> bytes) {
+                    [source, &before_snapshot](std::span<uint8_t> bytes) {
+                      if (before_snapshot)
+                        before_snapshot();
                       std::memcpy(bytes.data(), source, bytes.size());
                       return CopyResult{RuntimeStatus::Success, bytes.size()};
                     },
@@ -1845,11 +2053,13 @@ private:
   AmdExtTable amd_;
   std::string artifact_path_;
   const bool application_profile_;
+  const bool tracked_completions_;
   const bool catalog_mode_;
   std::vector<std::shared_ptr<const LoadedNativeImage>> native_images_;
   std::mutex mutex_;
   std::mutex finish_mutex_;
   std::condition_variable condition_;
+  std::function<void()> before_snapshot_;
   std::unordered_map<uint64_t, Blob> readers_;
   std::unordered_map<uint64_t, Signal> signals_;
   std::shared_ptr<Module> module_;
@@ -2047,6 +2257,8 @@ bool install(HsaApiTable *table, const char *catalog_path) {
   const char *artifacts = std::getenv("RJ_CONSAN_ARTIFACT_DIR");
   const char *capture = std::getenv("RJ_CONSAN_CAPTURE_PATH");
   const char *application = std::getenv("RJ_CONSAN_APPLICATION_PROFILE");
+  const char *tracked = std::getenv("RJ_CONSAN_APPLICATION_TRACKED_COMPLETIONS");
+  const bool tracked_completions = tracked != nullptr && std::strcmp(tracked, "1") == 0;
   if (application != nullptr && std::strcmp(application, "1") != 0) {
     diagnostic("RJ_CONSAN_APPLICATION_PROFILE must be 1 when configured");
     return false;
@@ -2199,9 +2411,10 @@ bool install(HsaApiTable *table, const char *catalog_path) {
     }
     expected_profile[index] = static_cast<uint8_t>((high << 4) | low);
   }
-  runtime = new Runtime(core, amd, selected ? artifacts : "", capture ? capture : "",
-                        expected_profile, application != nullptr, std::move(native_images),
-                        std::move(selected_images), catalog_path != nullptr);
+  runtime =
+      new Runtime(core, amd, selected ? artifacts : "", capture ? capture : "", expected_profile,
+                  application != nullptr, tracked_completions, std::move(native_images),
+                  std::move(selected_images), catalog_path != nullptr);
   CoreApiTable &patched = *table->core_;
   lifecycle_core_table.store(&patched, std::memory_order_release);
   if (application != nullptr)
@@ -2256,6 +2469,12 @@ extern "C" RJ_API_EXPORT int rj_consan_finish() noexcept {
 }
 extern "C" RJ_API_EXPORT rj_consan_statistics rj_consan_get_statistics() noexcept {
   return runtime ? runtime->statistics() : rj_consan_statistics{};
+}
+
+extern "C" RJ_API_EXPORT void rj_consan_set_before_snapshot(rj_consan_before_snapshot_fn callback,
+                                                            void *context) noexcept {
+  if (runtime && callback)
+    runtime->set_before_snapshot(callback, context);
 }
 
 extern "C" RJ_API_EXPORT void OnUnload() noexcept {
