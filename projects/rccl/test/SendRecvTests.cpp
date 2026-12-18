@@ -4,15 +4,21 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 #include "TestBed.hpp"
+#include "common/ProcessIsolatedTestRunner.hpp"
+#include "common/TestChecks.hpp"
 
 #include <glob.h>
 #include <unistd.h>
 #include <sys/wait.h>
 #include <hip/hip_runtime.h>
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <vector>
 
 namespace RcclUnitTesting
 {
@@ -1266,5 +1272,51 @@ namespace RcclUnitTesting
       int const recvBytes[4] = {8192, 2048, 8192, 2048};
       EXPECT_TRUE(RunGfx1250FourRankRing(testBed, sendBytes, recvBytes));
     }
+  }
+
+  // ROCM-36619: rank 0 of a two-rank comm sends more to itself than it receives. ncclGroupEnd must
+  // reject the pair without writing into or past the receive buffer.
+  TEST(SendRecv, SelfSendMoreThanRecvOnTwoRankCommIsInvalidUsage)
+  {
+    // EnvVars reports 0 GPUs in a re-exec'd child, and a skipped child scores as a pass, so gate in the parent.
+    if (std::getenv(ProcessIsolatedTestRunner::kReexecMarkerEnvVar) == nullptr && EnvVars().GetNumDetectedGpus() < 2) {
+      GTEST_SKIP() << "Skipping... needs 2 GPUs.";
+    }
+    RUN_ISOLATED_TESTS(ProcessIsolatedTestRunner::TestConfig("SendMoreThanRecv", []() {
+      constexpr int     kRanks     = 2;
+      constexpr size_t  kSendCount = 1 << 20;
+      constexpr size_t  kRecvCount = 1000;
+      constexpr uint8_t kGuardByte = 0xA5;
+      // A stray self copy cannot write more than the send size past the end of the receive buffer.
+      const size_t guardedBytes = (kRecvCount + kSendCount) * sizeof(float);
+      int devs[kRanks] = {0, 1};
+      ncclComm_t comms[kRanks];
+      ASSERT_EQ(ncclCommInitAll(comms, kRanks, devs), ncclSuccess);
+      HIP_CHECK(hipSetDevice(devs[0]));
+      hipStream_t stream;
+      HIP_CHECK(hipStreamCreate(&stream));
+      void* send = nullptr;
+      void* recv = nullptr;
+      HIP_CHECK(hipMalloc(&send, kSendCount * sizeof(float)));
+      HIP_CHECK(hipMalloc(&recv, guardedBytes));
+      HIP_CHECK(hipMemset(send, 0, kSendCount * sizeof(float)));
+      HIP_CHECK(hipMemset(recv, kGuardByte, guardedBytes));
+
+      ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+      ASSERT_EQ(ncclSend(send, kSendCount, ncclFloat32, 0, comms[0], stream), ncclSuccess);
+      ASSERT_EQ(ncclRecv(recv, kRecvCount, ncclFloat32, 0, comms[0], stream), ncclSuccess);
+      EXPECT_EQ(ncclGroupEnd(), ncclInvalidUsage);
+      HIP_CHECK(hipStreamSynchronize(stream));
+
+      std::vector<uint8_t> out(guardedBytes);
+      HIP_CHECK(hipMemcpy(out.data(), recv, guardedBytes, hipMemcpyDeviceToHost));
+      EXPECT_EQ(std::count(out.begin(), out.end(), kGuardByte), std::ptrdiff_t(guardedBytes))
+          << "the rejected group wrote into the receive buffer or past it";
+
+      HIP_EXPECT(hipFree(send));
+      HIP_EXPECT(hipFree(recv));
+      HIP_EXPECT(hipStreamDestroy(stream));
+      for (ncclComm_t comm : comms) EXPECT_EQ(ncclCommDestroy(comm), ncclSuccess);
+    }).withNumGpus(2).withEnvironment({{"NCCL_DEBUG", "WARN"}}).withTimeout(std::chrono::seconds(60)));
   }
 }

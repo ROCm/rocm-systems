@@ -5,12 +5,16 @@
  ************************************************************************/
 
 // ROCM-33800: 1-rank grouped send/recv to self at 256 P2P channels per peer must complete.
+// ROCM-36619: a 1-rank send to self longer than its recv must fail in ncclGroupEnd without writing;
+// a shorter one must copy only the send size into the start of the receive buffer.
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
 #include <rccl/rccl.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <numeric>
 #include <string>
 #include <unordered_map>
@@ -70,6 +74,73 @@ ProcessIsolatedTestRunner::TestConfig isolated(const std::string& name, const En
         .withEnvironment(full)
         .withTimeout(std::chrono::seconds(kTimeoutSeconds));
 }
+
+constexpr uint8_t kGuardByte      = 0xA5;
+constexpr size_t  kShortCount     = 512;
+constexpr size_t  kMultiPartCount = 64 << 10; // 256 KiB, split across several P2P channels
+constexpr size_t  kLargeCount     = 2 << 20;  // 8 MiB, enough to use every P2P channel of the peer
+
+// A send to self longer than its recv must fail without writing; a shorter one must fill the first
+// sendCount floats and leave the rest alone. A misrouted self copy writes at most sendBytes past the
+// receive buffer, so the guard is that long.
+void selfSendRecvSizes(size_t sendCount, size_t recvCount)
+{
+    int dev = 0;
+    HIP_CHECK(hipSetDevice(dev));
+    ncclComm_t comm;
+    ASSERT_EQ(ncclCommInitAll(&comm, 1, &dev), ncclSuccess);
+    hipStream_t stream;
+    HIP_CHECK(hipStreamCreate(&stream));
+    const size_t sendBytes    = sendCount * sizeof(float);
+    const size_t guardedBytes = recvCount * sizeof(float) + sendBytes;
+    float*       send         = nullptr;
+    float*       recv         = nullptr;
+    HIP_CHECK(hipMalloc(&send, std::max<size_t>(sendBytes, 1)));
+    HIP_CHECK(hipMalloc(&recv, std::max<size_t>(guardedBytes, 1)));
+    std::vector<float> in(sendCount);
+    std::iota(in.begin(), in.end(), 1.0f);
+    HIP_CHECK(hipMemcpy(send, in.data(), sendBytes, hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemset(recv, kGuardByte, guardedBytes));
+
+    auto expectWritten = [&](size_t writtenBytes, const char* when) {
+        std::vector<uint8_t> expected(guardedBytes, kGuardByte);
+        std::copy_n(reinterpret_cast<const uint8_t*>(in.data()), writtenBytes, expected.begin());
+        std::vector<uint8_t> out(guardedBytes);
+        HIP_CHECK(hipMemcpy(out.data(), recv, guardedBytes, hipMemcpyDeviceToHost));
+        const size_t firstWrong = std::mismatch(out.begin(), out.end(), expected.begin()).first - out.begin();
+        EXPECT_EQ(firstWrong, guardedBytes) << when << ": first wrong byte of " << guardedBytes << " guarded bytes";
+    };
+
+    const bool sendFits = sendCount <= recvCount;
+    ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+    ASSERT_EQ(ncclSend(send, sendCount, ncclFloat32, 0, comm, stream), ncclSuccess);
+    ASSERT_EQ(ncclRecv(recv, recvCount, ncclFloat32, 0, comm, stream), ncclSuccess);
+    EXPECT_EQ(ncclGroupEnd(), sendFits ? ncclSuccess : ncclInvalidUsage);
+    HIP_CHECK(hipStreamSynchronize(stream));
+    expectWritten(sendFits ? sendBytes : 0, "unequal pair");
+
+    // The communicator stays usable: an equal self pair on it still copies.
+    const size_t equalCount = std::min(sendCount, recvCount);
+    ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+    ASSERT_EQ(ncclSend(send, equalCount, ncclFloat32, 0, comm, stream), ncclSuccess);
+    ASSERT_EQ(ncclRecv(recv, equalCount, ncclFloat32, 0, comm, stream), ncclSuccess);
+    ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
+    HIP_CHECK(hipStreamSynchronize(stream));
+    expectWritten(sendFits ? sendBytes : equalCount * sizeof(float), "equal pair");
+
+    HIP_EXPECT(hipFree(send));
+    HIP_EXPECT(hipFree(recv));
+    HIP_EXPECT(hipStreamDestroy(stream));
+    EXPECT_EQ(ncclCommDestroy(comm), ncclSuccess);
+}
+
+ProcessIsolatedTestRunner::TestConfig selfPair(const std::string& name, size_t sendCount, size_t recvCount)
+{
+    return ProcessIsolatedTestRunner::TestConfig(name, [=] { selfSendRecvSizes(sendCount, recvCount); })
+        .withNumGpus(1)
+        .withEnvironment({{"NCCL_DEBUG", "WARN"}})
+        .withTimeout(std::chrono::seconds(kTimeoutSeconds));
+}
 } // namespace
 
 TEST(SendRecv, SingleRankGroupedSendRecvToSelf)
@@ -79,5 +150,17 @@ TEST(SendRecv, SingleRankGroupedSendRecvToSelf)
                                 {{"RCCL_SATURATE_P2P_NCHANNELS", "1"},
                                  {"NCCL_MAX_P2P_NCHANNELS", "256"},
                                  {"NCCL_MIN_P2P_NCHANNELS", "256"}}));
+}
+
+TEST(SendRecv, SingleRankSelfSendRecvSizes)
+{
+    RUN_ISOLATED_TESTS(selfPair("SendMoreThanRecv", 2 * kShortCount, kShortCount),
+                       selfPair("SendSomeRecvZero", kShortCount, 0),
+                       selfPair("SendLessThanRecvSinglePart", kShortCount, 2 * kShortCount),
+                       selfPair("SendLessThanRecvMultiPart", kMultiPartCount, kMultiPartCount + 1),
+                       selfPair("SendLessThanRecvAllChannels", kLargeCount, kLargeCount + 1024),
+                       selfPair("SendLessThanRecvFewerSendChannels", kMultiPartCount, kLargeCount + 1024),
+                       selfPair("SendZeroRecvSome", 0, kShortCount),
+                       selfPair("EqualSizes", kLargeCount, kLargeCount));
 }
 } // namespace RcclUnitTesting
