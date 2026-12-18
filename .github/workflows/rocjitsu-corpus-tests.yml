@@ -780,7 +780,7 @@ jobs:
         shell: bash
         env:
           ROCM_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}
-          LD_LIBRARY_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}/lib
+          LD_LIBRARY_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}/lib:${{ env.pythonLocation }}/lib
         run: |
           # Compile and execute the baseline once for the two independent tests.
           prefill_fixture="${ROCJITSU_BUILD_DIR}/Testing/ConSanPrefill/fixture-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -801,7 +801,7 @@ jobs:
         shell: bash
         env:
           ROCM_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}
-          LD_LIBRARY_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}/lib
+          LD_LIBRARY_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}/lib:${{ env.pythonLocation }}/lib
         run: |
           "${ROCJITSU_PREFILL_VENV}/bin/python" -B \
             "${ROCJITSU_SOURCE_DIR}/tests/patch/consan/consan_iree_prefill_e2e.py" \
@@ -819,7 +819,7 @@ jobs:
         shell: bash
         env:
           ROCM_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}
-          LD_LIBRARY_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}/lib
+          LD_LIBRARY_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}/lib:${{ env.pythonLocation }}/lib
         run: |
           # This still runs when the execution-trace test failed.
           "${ROCJITSU_PREFILL_VENV}/bin/python" -B \
@@ -862,7 +862,7 @@ jobs:
           ROCJITSU_ROOT: ${{ env.ROCJITSU_SOURCE_DIR }}
           ROCJITSU_BUILD: ${{ env.ROCJITSU_BUILD_DIR }}
           ROCM_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}
-          LD_LIBRARY_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}/lib
+          LD_LIBRARY_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}/lib:${{ env.pythonLocation }}/lib
         run: |
           export ROCJITSU_SOURCE_DIR
 
@@ -916,7 +916,7 @@ jobs:
         env:
           ROCJITSU_SEMANTIC_TIMEOUT_SECONDS: 120
           ROCM_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}
-          LD_LIBRARY_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}/lib
+          LD_LIBRARY_PATH: ${{ steps.install_simulator_sdk.outputs.rocm_path }}/lib:${{ env.pythonLocation }}/lib
         run: |
           LAUNCHER="${ROCJITSU_BUILD_DIR}/tools/rocjitsu/rocjitsu"
           B0_CONFIG="${ROCJITSU_SOURCE_DIR}/configs/gfx1250_mi455x.json"
