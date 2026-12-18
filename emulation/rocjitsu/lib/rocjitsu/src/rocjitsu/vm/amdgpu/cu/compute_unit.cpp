@@ -8,6 +8,7 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit_isa.h"
+#include "rocjitsu/vm/amdgpu/cu/vgpr_pool.h"
 
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 
@@ -488,6 +489,8 @@ ComputeUnitCore::ComputeUnitCore(std::string name, const Config &config, GpuMemo
                                  L2Cache *l2, uint32_t wf_size, uint32_t vgpr_storage_lane_count,
                                  uint32_t vgpr_allocation_block_size)
     : simdojo::CompositeComponent(std::move(name)), config_(config),
+      rdna_vgpr_capacity_(
+          vgpr_pool_capacity_wave32(config.arch, config.target, config.gfx_target_version)),
       arithmetic_(config.arithmetic,
                   config.host_cpu_flags ? *config.host_cpu_flags : resolve_host_cpu_flags()),
       memory_(memory), wf_size_(wf_size), vgpr_storage_lane_count_(vgpr_storage_lane_count),
@@ -665,7 +668,8 @@ Wavefront *ComputeUnitCore::dispatch_wf(uint32_t wg_id, uint64_t pc, uint32_t nu
 
 size_t ComputeUnitCore::dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_id, uint64_t pc,
                                      uint32_t num_sgprs, uint32_t num_vgprs, uint32_t wave_size,
-                                     uint32_t scratch_wave_limit_per_se) {
+                                     uint32_t scratch_wave_limit_per_se, bool wgp_mode,
+                                     uint32_t shared_vgprs) {
   // Find the shader engine's lowest free scratch IDs before taking this CU's
   // wave-state lock: the search locks each CU of the engine in turn, and
   // holding this CU's lock meanwhile would order CU locks against any thread
@@ -680,11 +684,12 @@ size_t ComputeUnitCore::dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_i
   std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
   assert(wfs_.size() == config_.num_wf_slots && "wavefront slots not properly initialized");
   // With per-SIMD VGPR files, the SIMDs' use grows with each wave placed here.
-  const uint32_t simd_capacity = simd_vgpr_capacity();
-  std::array<uint32_t, kMaxVgprFileSimds> simd_used{};
+  const uint32_t simd_capacity = placement_vgpr_capacity(wgp_mode);
+  std::array<uint64_t, kMaxVgprFileSimds> simd_used{};
   if (simd_capacity != 0) {
     count_resident_simd_vgprs(simd_used);
   }
+  const uint64_t charge = simd_capacity ? simd_vgpr_charge(num_vgprs, wave_size, shared_vgprs) : 0;
   size_t reserved = 0;
   for (Wavefront *&wave : waves) {
     if (engine_ids && reserved == engine_scratch_ids.size()) {
@@ -697,7 +702,7 @@ size_t ComputeUnitCore::dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_i
       const size_t slot_limit = eligible_slot_limit(scratch_wave_limit_per_se);
       for (size_t i = 0; i < slot_limit; ++i) {
         if (slot_is_free_for(i, scratch_wave_limit_per_se, engine_ids) &&
-            uint64_t{simd_used[simd_of(i)]} + num_vgprs <= simd_capacity) {
+            simd_used[simd_of(i)] + charge <= simd_capacity) {
           slot = static_cast<uint32_t>(i);
           break;
         }
@@ -735,8 +740,9 @@ size_t ComputeUnitCore::dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_i
       break;
     }
     if (simd_capacity != 0) {
-      simd_used[simd_of(slot)] += num_vgprs;
+      simd_used[simd_of(slot)] += charge;
     }
+    wf->set_shared_vgpr_count(shared_vgprs);
     wave = wf;
     ++reserved;
   }
@@ -833,14 +839,42 @@ uint32_t ComputeUnitCore::simd_of(size_t slot) const {
   return simd;
 }
 
-void ComputeUnitCore::count_resident_simd_vgprs(std::span<uint32_t> used) const {
+uint64_t ComputeUnitCore::simd_vgpr_charge(uint32_t vgprs, uint32_t wave_size,
+                                           uint32_t shared_vgprs) const {
+  if (!rdna_vgpr_capacity_) {
+    return vgprs;
+  }
+  // A Wave64 register stores twice as many lanes. Both widths draw from
+  // the same file, allocated in 64 equal granules of 24 or 16 Wave32 VGPRs.
+  const uint32_t width = wave_size ? wave_size : wf_size_;
+  // The two halves of a Wave64 use the same storage for its shared VGPRs.
+  assert(shared_vgprs <= vgprs);
+  const uint64_t units = uint64_t{vgprs} + (width == 64 ? vgprs - shared_vgprs : 0);
+  const uint32_t granule = rdna_vgpr_capacity_ / 64;
+  return ((units + granule - 1) / granule) * granule;
+}
+
+bool ComputeUnitCore::workgroup_fits_vgpr_pool(uint32_t waves, uint32_t vgprs, uint32_t wave_size,
+                                               uint32_t shared_vgprs) const {
+  if (!rdna_vgpr_capacity_ || !waves || !vgprs) {
+    return true;
+  }
+  // Alternating slots give the first SIMD the extra wave of an odd group.
+  const uint32_t waves_on_first_simd = waves / 2 + waves % 2;
+  return waves <= config_.num_wf_slots &&
+         waves_on_first_simd <=
+             rdna_vgpr_capacity_ / simd_vgpr_charge(vgprs, wave_size, shared_vgprs);
+}
+
+void ComputeUnitCore::count_resident_simd_vgprs(std::span<uint64_t> used) const {
   assert(used.size() == kMaxVgprFileSimds);
   for (size_t slot = 0; slot < wfs_.size(); ++slot) {
     const Wavefront *wave = wfs_[slot].get();
     if (!wave || wave->is_halted()) {
       continue;
     }
-    used[simd_of(slot)] += wave->num_vgprs();
+    used[simd_of(slot)] +=
+        simd_vgpr_charge(wave->num_vgprs(), wave->wf_size(), wave->shared_vgprs().count);
   }
 }
 
@@ -1951,7 +1985,9 @@ void ComputeUnitCore::abort_dispatch(uint32_t dispatch_id) {
 bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
                                            uint32_t scratch_wave_limit_per_se,
                                            uint32_t vgprs_per_wf,
-                                           uint32_t pending_shader_engine_scratch_waves) const {
+                                           uint32_t pending_shader_engine_scratch_waves,
+                                           uint32_t wave_size, bool wgp_mode,
+                                           uint32_t shared_vgprs) const {
   // Reject exhausted register allocations before scanning the wave slots.
   // Check SGPR register blocks.
   uint32_t free_sgpr = sgpr_file_.free_block_count();
@@ -1975,7 +2011,7 @@ bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
   // dispatch_wfs() will, one after another, each in the first eligible idle
   // slot whose SIMD's file has room. A SIMD's use only grows while placing,
   // so a slot passed over stays unusable for the rest.
-  const uint32_t simd_capacity = simd_vgpr_capacity();
+  const uint32_t simd_capacity = placement_vgpr_capacity(wgp_mode);
   const bool place_by_simd = simd_capacity != 0 && vgprs_per_wf != 0 && num_wfs != 0;
   const bool engine_ids = uses_shader_engine_scratch_ids(scratch_wave_limit_per_se);
   uint32_t free_slots = 0;
@@ -1986,22 +2022,24 @@ bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
     free_slots = static_cast<uint32_t>(wfs_.size()) - active;
   } else {
     std::unique_lock<std::recursive_mutex> wave_state_lock(wave_state_mutex_, std::defer_lock);
-    std::array<uint32_t, kMaxVgprFileSimds> simd_used{};
+    std::array<uint64_t, kMaxVgprFileSimds> simd_used{};
     if (place_by_simd) {
       wave_state_lock.lock();
       count_resident_simd_vgprs(simd_used);
     }
     const size_t slot_limit = eligible_slot_limit(scratch_wave_limit_per_se);
+    const uint64_t charge =
+        place_by_simd ? simd_vgpr_charge(vgprs_per_wf, wave_size, shared_vgprs) : 0;
     for (size_t slot = 0; slot < slot_limit && free_slots < num_wfs; ++slot) {
       if (!slot_is_free_for(slot, scratch_wave_limit_per_se, engine_ids)) {
         continue;
       }
       if (place_by_simd) {
-        uint32_t &used = simd_used[simd_of(slot)];
-        if (uint64_t{used} + vgprs_per_wf > simd_capacity) {
+        uint64_t &used = simd_used[simd_of(slot)];
+        if (used + charge > simd_capacity) {
           continue;
         }
-        used += vgprs_per_wf;
+        used += charge;
       }
       ++free_slots;
     }

@@ -108,6 +108,26 @@ class Gfx11MemoryTest : public Rdna35MemoryTest,
 INSTANTIATE_TEST_SUITE_P(Gfx11, Gfx11MemoryTest,
                          testing::Values(rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5));
 
+TEST_P(Gfx11MemoryTest, Wave64FlatLoadMirrorsOnlySharedVgprs) {
+  wf_->halt();
+  wf_ = cu_->dispatch_wf(0, 0, 106, 32, 64);
+  ASSERT_NE(wf_, nullptr);
+  wf_->set_shared_vgpr_count(8);
+  wf_->set_exec(uint64_t{1} << 32);
+  write_vector(2, 0x70000, 32);
+  write_vector(3, 0, 32);
+  write_vector(23, 0x1234, 0);
+  memory_.write32(0x70000, 0xabcd);
+  memory_.write32(0x70004, 0x5678);
+
+  // Only lane 32 loads. v23 is private and v24 is the first shared register.
+  issue(0xdc540000, 0x177c0002); // flat_load_b64 v[23:24], v[2:3]
+  EXPECT_EQ(read_vector(23, 32), 0xabcdu);
+  EXPECT_EQ(read_vector(23, 0), 0x1234u);
+  EXPECT_EQ(read_vector(24, 32), 0x5678u);
+  EXPECT_EQ(read_vector(24, 0), 0x5678u);
+}
+
 TEST_P(Gfx11MemoryTest, ScratchAndFlatPrivateShareDwordInterleaving) {
   wf_->set_exec(2);
   memory_.write32(0x20000 + 132, 0x12345678);

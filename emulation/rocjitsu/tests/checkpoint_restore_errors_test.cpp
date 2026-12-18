@@ -50,7 +50,6 @@ struct Gfx10WaveResources {
   uint32_t lds_base = 0;
   uint64_t scratch_base = 0;
   uint32_t trapsts = 0;
-  uint32_t shared_vgprs = 0;
 };
 
 struct InvalidCheckpoint {
@@ -86,6 +85,7 @@ struct InvalidCheckpoint {
   std::optional<uint32_t> dispatch_cursor = std::nullopt;
   std::vector<fb::Rdna4CheckpointGroup> groups = {};
   std::optional<uint32_t> num_vgprs = std::nullopt;
+  uint32_t shared_vgpr_count = 0;
   uint32_t accum_vgpr_base = 0;
   std::optional<uint32_t> num_sgprs = std::nullopt;
   std::optional<uint32_t> shader_engine_scratch_id = std::nullopt;
@@ -112,13 +112,14 @@ struct InvalidCheckpoint {
     const fb::Gfx10WaitLimits wait_limits;
     const auto &resources = input.gfx10_resources;
     const auto wave_resources =
-        resources ? fb::CreateGfx10WaveResources(builder, &apertures, false, &wait_limits,
-                                                 resources->trapsts, resources->scratch_base, 0,
-                                                 resources->lds_base, 0, 0, 0, 0, 0,
-                                                 resources->vgprs, false, resources->shared_vgprs)
-                  : 0;
+        resources
+            ? fb::CreateGfx10WaveResources(builder, &apertures, false, &wait_limits,
+                                           resources->trapsts, resources->scratch_base, 0,
+                                           resources->lds_base, 0, 0, 0, 0, 0, resources->vgprs)
+            : 0;
     fb::WavefrontStateBuilder wave(builder);
     wave.add_gfx10_resources(wave_resources);
+    wave.add_shared_vgpr_count(input.shared_vgpr_count);
 
     wave.add_kernel_wave_size(input.kernel_wave_size);
     if (input.rdna2_process_id) {
@@ -749,32 +750,38 @@ TEST(CheckpointRestoreErrorsTest, Rdna2RestoresSharedResourcesAndRegisterBlockPl
   }
 }
 
-TEST(CheckpointRestoreErrorsTest, RejectsInvalidGfx10SharedVgprAllocations) {
+TEST(CheckpointRestoreErrorsTest, RejectsInvalidSharedVgprAllocations) {
   struct Case {
     uint8_t wave_size;
     uint32_t total;
     uint32_t shared;
   };
-  for (const char *arch : {"rdna1", "rdna2"}) {
+  for (const char *arch : {"rdna1", "rdna2", "rdna3", "rdna3_5"}) {
     SCOPED_TRACE(arch);
+    const bool gfx10 = std::string_view(arch) == "rdna1" || std::string_view(arch) == "rdna2";
     for (const auto &[wave_size, total, shared] :
          {Case{64, 16, 7}, Case{64, 136, 128}, Case{64, 16, 16}, Case{64, 16, 24},
           Case{32, 16, 8}}) {
       SCOPED_TRACE(testing::Message()
                    << "wave" << +wave_size << " total=" << total << " shared=" << shared);
       InvalidCheckpoint input{.arch = arch,
+                              .has_lds_state = !gfx10,
                               .wavefront = true,
                               .vgpr_lane_count = wave_size,
                               .vgpr_bytes = 256 * wave_size * sizeof(uint32_t),
-                              .rdna2_process_id = 0,
-                              .gfx10_resources =
-                                  Gfx10WaveResources{.vgprs = total, .shared_vgprs = shared},
-                              .sgprs = std::vector<uint32_t>(104),
                               .kernel_wave_size = wave_size,
-                              .num_sgprs = 16};
+                              .shared_vgpr_count = shared};
+      if (gfx10) {
+        input.rdna2_process_id = 0;
+        input.gfx10_resources = Gfx10WaveResources{.vgprs = total};
+        input.sgprs.resize(104);
+        input.num_sgprs = 16;
+      } else {
+        input.num_vgprs = total;
+      }
       test::ScopedTempFile file;
       ASSERT_TRUE(write_checkpoint(file, input));
-      expect_restore_failure(file.path(), "Invalid GFX10 checkpoint shared VGPR allocation");
+      expect_restore_failure(file.path(), "Invalid checkpoint shared VGPR allocation");
     }
   }
 }

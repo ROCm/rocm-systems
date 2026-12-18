@@ -2051,6 +2051,146 @@ TEST(RdnaDispatchTest, LegacySpiQueueRejectsWgpMode) {
   EXPECT_TRUE(f.cu(1)->is_idle());
 }
 
+TEST(RdnaDispatchTest, ChecksIdleVgprPoolCapacityBeforeAqlAdmission) {
+  const uint32_t code[] = {0xbfb00000u}; // s_endpgm
+  for (const char *arch : {"rdna3", "rdna3_5"}) {
+    for (bool wave32 : {false, true}) {
+      for (bool fits : {false, true}) {
+        SCOPED_TRACE(testing::Message() << arch << " wave32=" << wave32 << " fits=" << fits);
+        VmFixture fixture;
+        ASSERT_NO_FATAL_FAILURE(
+            fixture.initialize(arch, 2, 32, 64, 128, 256, 1, 10000, true,
+                               std::string_view(arch) == "rdna3" ? "gfx1100" : "gfx1150"));
+        EXPECT_EQ(fixture.cu()->config().target, std::string_view(arch) == "rdna3"
+                                                     ? ROCJITSU_CODE_TARGET_GFX1100
+                                                     : ROCJITSU_CODE_TARGET_GFX1150);
+        const uint32_t wave_size = wave32 ? 32 : 64;
+        // Wave64 requests 64 private and 96 shared VGPRs (224 Wave32 units).
+        const uint32_t private_vgprs = wave32 ? 240 : 64;
+        const uint32_t max_waves = std::string_view(arch) == "rdna3" ? 12 : 8;
+        const uint32_t threads = (max_waves + !fits) * wave_size;
+        const uint64_t kernel = fixture.write_kernel(0x1000, code, sizeof(code), 104, private_vgprs,
+                                                     2, 0, false, 0, 0, wave32);
+        if (!wave32) {
+          fixture.mem()->write32(
+              kernel + offsetof(rocjitsu::amdhsa::kernel_descriptor_t, compute_pgm_rsrc3), 96 / 8);
+        }
+        test::AqlQueue queue(fixture.mem(), fixture.cp());
+        queue.dispatch(kernel, threads, threads);
+
+        for (unsigned step = 0; step < 100; ++step) {
+          if (!fixture.engine->step()) {
+            break;
+          }
+        }
+        EXPECT_EQ(fixture.cp()->queue_faulted_for_test(1, 0), !fits);
+        EXPECT_EQ(fixture.cp()->dispatched_count(), fits ? 1u : 0u);
+        EXPECT_EQ(fixture.cp()->dispatched_workgroups(), fits ? 1u : 0u);
+        EXPECT_EQ(fixture.mem()->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), fits ? 1u : 0u);
+        EXPECT_TRUE(fixture.cu(0)->is_idle());
+        EXPECT_TRUE(fixture.cu(1)->is_idle());
+      }
+    }
+  }
+}
+
+TEST(RdnaDispatchTest, ReportsVgprOverflowToTheRuntimeWithoutRetiringThePacket) {
+  constexpr uint64_t kExceptionStatus = 0x6000;
+  constexpr uint64_t kCompletionSignal = 0x7000;
+  constexpr uint32_t kExceptionEvent = 42;
+  for (const auto &[vgprs, status_address] :
+       {std::pair{192u, kExceptionStatus}, std::pair{200u, kExceptionStatus},
+        std::pair{200u, uint64_t{0}}}) {
+    SCOPED_TRACE(status_address);
+    SCOPED_TRACE(vgprs);
+    VmFixture fixture;
+    ASSERT_NO_FATAL_FAILURE(
+        fixture.initialize("rdna3_5", 2, 32, 64, 128, 256, 1, 10000, true, "gfx1151"));
+    const uint32_t code[] = {0xbfb00000u}; // s_endpgm
+    const uint64_t kernel = fixture.write_kernel(0x1000, code, sizeof(code), 104, vgprs);
+    init_completion_signal(fixture.mem(), kCompletionSignal);
+    fixture.mem()->write64(kExceptionStatus, 0);
+
+    uint32_t events = 0;
+    amdgpu::InterruptSubscription owner([&](uint32_t process_id, uint32_t event_id) {
+      EXPECT_EQ(process_id, 0u);
+      EXPECT_EQ(event_id, kExceptionEvent);
+      EXPECT_EQ(fixture.mem()->read64(kExceptionStatus),
+                KFD_EC_MASK(EC_QUEUE_PACKET_DISPATCH_REGISTER_INVALID));
+      ++events;
+    });
+    amdgpu::ComputeQueueConfig queue{};
+    queue.queue_id = 1;
+    queue.ring_base_va = test::AqlQueue::DEFAULT_RING_ADDR;
+    queue.ring_size = test::AqlQueue::DEFAULT_RING_SIZE;
+    queue.read_ptr_va = test::AqlQueue::DEFAULT_READ_PTR_ADDR;
+    queue.write_ptr_va = test::AqlQueue::DEFAULT_WRITE_PTR_ADDR;
+    queue.doorbell_va = test::AqlQueue::DEFAULT_DOORBELL_ADDR;
+    queue.doorbell_mode = amdgpu::QueueDoorbellMode::VmPolled;
+    queue.uses_kfd_queue_abi = true;
+    queue.exception_status_va = status_address;
+    queue.exception_event_id = kExceptionEvent;
+    queue.exception_event_sink = owner.sink();
+    fixture.cp()->register_queue(queue);
+    const auto packet = make_dispatch_packet(kernel, kCompletionSignal, 512, 512);
+    fixture.mem()->load_image(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet),
+                              queue.ring_base_va);
+    fixture.mem()->write64(queue.read_ptr_va, 0);
+    fixture.mem()->write64(queue.write_ptr_va, 1);
+    fixture.mem()->write64(queue.doorbell_va, 1);
+    for (unsigned ring = 0; ring < 2; ++ring) {
+      fixture.engine->schedule_event_now(fixture.cp()->doorbell_event());
+      for (unsigned step = 0; step < 100 && fixture.engine->step(); ++step) {
+      }
+    }
+    const bool fits = vgprs == 192;
+    const bool reports_error = !fits && status_address != 0;
+    EXPECT_EQ(fixture.engine->exit_code(), 0);
+    EXPECT_EQ(events, reports_error ? 1u : 0u);
+    EXPECT_EQ(fixture.cp()->queue_exception_suspended_for_test(1, 0), reports_error);
+    EXPECT_EQ(fixture.cp()->queue_faulted_for_test(1, 0), !fits);
+    EXPECT_EQ(fixture.cp()->dispatched_workgroups(), fits ? 1u : 0u);
+    EXPECT_EQ(fixture.mem()->read64(queue.read_ptr_va), fits ? 1u : 0u);
+    EXPECT_EQ(completion_signal_value(fixture.mem(), kCompletionSignal), fits ? 0 : 1);
+  }
+}
+
+TEST(RdnaDispatchTest, WgpModeCompletesGroupBeyondOneCuVgprCapacity) {
+  VmFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(
+      fixture.initialize("rdna3", 2, 32, 64, 128, 256, 1, 10000, true, "gfx1100"));
+  const uint32_t code[] = {0xbfb00000u}; // s_endpgm
+  // Thirteen waves at 240 VGPRs exceed one CU's two 1536-VGPR SIMD pools.
+  constexpr uint32_t threads = 13 * 32;
+  const uint64_t kernel = fixture.write_kernel(0x1000, code, sizeof(code), 104, 240, 2, 0, true);
+  constexpr uint64_t signal = 0x7000;
+  fixture.mem()->write64(signal + 8, 1);
+  test::AqlQueue queue(fixture.mem(), fixture.cp());
+  hsa_kernel_dispatch_packet_t packet{};
+  packet.header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
+  packet.setup = 1;
+  packet.workgroup_size_x = threads;
+  packet.workgroup_size_y = packet.workgroup_size_z = 1;
+  packet.grid_size_x = threads;
+  packet.grid_size_y = packet.grid_size_z = 1;
+  packet.kernel_object = kernel;
+  packet.completion_signal.handle = signal;
+  queue.submit(packet);
+
+  for (unsigned step = 0; step < 100 && fixture.mem()->read64(signal + 8) != 0; ++step) {
+    if (!fixture.engine->step()) {
+      break;
+    }
+  }
+  EXPECT_FALSE(fixture.cp()->queue_faulted_for_test(1, 0));
+  EXPECT_EQ(fixture.cp()->dispatched_count(), 1u);
+  EXPECT_EQ(fixture.cp()->dispatched_workgroups(), 1u);
+  EXPECT_EQ(fixture.mem()->read64(signal + 8), 0u);
+  EXPECT_EQ(fixture.mem()->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 1u);
+  EXPECT_TRUE(fixture.cu(0)->is_idle());
+  EXPECT_TRUE(fixture.cu(1)->is_idle());
+}
+
 TEST(RdnaDispatchTest, CuModeRejectsLdsRequestAboveOneCu) {
   const uint32_t code[] = {SOPP_S_ENDPGM};
   VmFixture f;

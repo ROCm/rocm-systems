@@ -38,6 +38,7 @@
 #include "rocjitsu/vm/amdgpu/cu/hwreg.h"
 #include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/vgpr_pool.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device_spec.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
@@ -215,6 +216,50 @@ std::string link_expression_config(std::string_view definition) {
     "root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"}]},"links":[)json") +
          std::string(definition) + "]}}";
+}
+
+TEST(VgprPoolIdentityTest, MapsKnownGfx11VariantsFromKfdVersion) {
+  const struct {
+    rocjitsu::IsaFamily family;
+    uint32_t gfx_target_version;
+    uint32_t expected_capacity;
+  } cases[] = {
+      {rocjitsu::IsaFamily::Rdna3, 110000, 1536},   {rocjitsu::IsaFamily::Rdna3, 110001, 1536},
+      {rocjitsu::IsaFamily::Rdna3, 110002, 1024},   {rocjitsu::IsaFamily::Rdna3, 110003, 1024},
+      {rocjitsu::IsaFamily::Rdna3_5, 110500, 1024}, {rocjitsu::IsaFamily::Rdna3_5, 110501, 1536},
+      {rocjitsu::IsaFamily::Rdna3_5, 110502, 1024}, {rocjitsu::IsaFamily::Rdna3_5, 110503, 1024},
+      {rocjitsu::IsaFamily::Rdna3_5, 110504, 1024},
+  };
+  for (const auto &test_case : cases) {
+    SCOPED_TRACE(test_case.gfx_target_version);
+    EXPECT_EQ(amdgpu::vgpr_pool_capacity_wave32(test_case.family, ROCJITSU_CODE_TARGET_INVALID,
+                                                test_case.gfx_target_version),
+              test_case.expected_capacity);
+  }
+}
+
+TEST(VgprPoolIdentityTest, UsesExactRegisteredTargetsAndRejectsUnknownIdentity) {
+  EXPECT_EQ(amdgpu::vgpr_pool_capacity_wave32(rocjitsu::IsaFamily::Rdna3,
+                                              ROCJITSU_CODE_TARGET_GFX1100, 0),
+            1536u);
+  EXPECT_EQ(amdgpu::vgpr_pool_capacity_wave32(rocjitsu::IsaFamily::Rdna3_5,
+                                              ROCJITSU_CODE_TARGET_GFX1150, 110501),
+            1024u);
+  EXPECT_EQ(amdgpu::vgpr_pool_capacity_wave32(rocjitsu::IsaFamily::Rdna3_5,
+                                              ROCJITSU_CODE_TARGET_GFX1151, 0),
+            1536u);
+  EXPECT_EQ(amdgpu::vgpr_pool_capacity_wave32(rocjitsu::IsaFamily::Rdna3,
+                                              ROCJITSU_CODE_TARGET_INVALID, 110004),
+            0u);
+  EXPECT_EQ(amdgpu::vgpr_pool_capacity_wave32(rocjitsu::IsaFamily::Rdna3_5,
+                                              ROCJITSU_CODE_TARGET_INVALID, 110505),
+            0u);
+  EXPECT_EQ(amdgpu::vgpr_pool_capacity_wave32(rocjitsu::IsaFamily::Cdna3,
+                                              ROCJITSU_CODE_TARGET_INVALID, 110501),
+            0u);
+  EXPECT_EQ(amdgpu::vgpr_pool_capacity_wave32(rocjitsu::IsaFamily::Rdna3_5,
+                                              ROCJITSU_CODE_TARGET_INVALID, 0),
+            0u);
 }
 
 TEST(ConfigExpressionTest, MalformedLinksReturnDiagnostics) {
@@ -2643,6 +2688,12 @@ TEST(ConfigLoaderTest, LoadRdnaKmdConfigs) {
   EXPECT_EQ(rdna35.device.device_id, 0x1586u);
   EXPECT_EQ(rdna35.device.family_id, 0x96u);
   EXPECT_EQ(rdna35.device.gfx_target_version, 110501u);
+  const auto *rdna35_cu = rdna35.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
+  EXPECT_EQ(rdna35_cu->config().target, ROCJITSU_CODE_TARGET_INVALID);
+  EXPECT_EQ(rdna35_cu->config().gfx_target_version, 110501u);
+  EXPECT_EQ(amdgpu::vgpr_pool_capacity_wave32(rdna35.soc()->arch(), rdna35_cu->config().target,
+                                              rdna35_cu->config().gfx_target_version),
+            1536u);
   EXPECT_EQ(rdna35.device.revision_id, 0u);
   EXPECT_EQ(rdna35.device.pci_revision_id, 0xd1u);
   EXPECT_EQ(rdna35.device.simd_count, 80u);
@@ -7385,6 +7436,36 @@ TEST(CheckpointTest, RestoresGfx1151ShaderPerformanceCounters) {
   ASSERT_TRUE(test::restore_valid_checkpoint(checkpoint.path(), restored));
   EXPECT_EQ(restored.soc()->xcd(0)->shader_engine(0)->compute_unit(0)->performance_levels(),
             cu->performance_levels());
+}
+
+TEST(CheckpointTest, RoundTripsUnboundGfx1151KfdIdentity) {
+  config::LoadedConfig source;
+  ASSERT_TRUE(test::load_valid_config(CONFIG_DIR_PATH + "/gfx1151_8060s.json", source));
+  auto *source_cu = source.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
+  ASSERT_EQ(source_cu->config().target, ROCJITSU_CODE_TARGET_INVALID);
+  ASSERT_EQ(source_cu->config().gfx_target_version, 110501u);
+
+  auto *wave = source_cu->dispatch_wf(0, 0x4000, 32, 160, 64);
+  ASSERT_NE(wave, nullptr);
+  wave->set_shared_vgpr_count(96);
+
+  test::ScopedTempFile checkpoint;
+  ASSERT_TRUE(checkpoint.initialize("rocjitsu-checkpoint-gfx1151-identity-"));
+  ASSERT_TRUE(config::save_checkpoint(checkpoint.path(), *source.soc(), 0, source.engine_config,
+                                      source.cpu_dispatch_threads, {})
+                  .succeeded());
+
+  config::LoadedConfig restored;
+  ASSERT_TRUE(test::restore_valid_checkpoint(checkpoint.path(), restored));
+  auto *restored_cu = restored.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
+  ASSERT_NE(restored_cu->wf(0), nullptr);
+  EXPECT_EQ(restored_cu->wf(0)->num_vgprs(), 160u);
+  EXPECT_EQ(restored_cu->wf(0)->shared_vgprs().count, 96u);
+  EXPECT_EQ(restored_cu->config().target, ROCJITSU_CODE_TARGET_INVALID);
+  EXPECT_EQ(restored_cu->config().gfx_target_version, 110501u);
+  EXPECT_EQ(amdgpu::vgpr_pool_capacity_wave32(restored.soc()->arch(), restored_cu->config().target,
+                                              restored_cu->config().gfx_target_version),
+            1536u);
 }
 
 TEST(CheckpointTest, RestoresGfx10IssueDelaysAndShaderCounters) {

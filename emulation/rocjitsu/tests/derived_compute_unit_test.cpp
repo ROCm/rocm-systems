@@ -147,6 +147,167 @@ TEST_F(DerivedComputeUnitTest, ValidatesTheConfigurationLikeCreate) {
   EXPECT_EQ(derived.message(), created.message());
 }
 
+// Adapted from Benoit Jacob's register-pressure test in ROCm/rocm-systems#11038.
+TEST_F(DerivedComputeUnitTest, Gfx1100ReclaimsOneWave32AllocationOnRetirement) {
+  ComputeUnitCore::Config config = config_for(IsaFamily::Rdna3, 32);
+  config.target = ROCJITSU_CODE_TARGET_GFX1100;
+  std::unique_ptr<ComputeUnitCore> cu =
+      ComputeUnitCore::create("gfx1100", config, &memory, &l2, simdojo::ExecMode::FUNCTIONAL);
+  ASSERT_NE(cu, nullptr);
+
+  // 256 VGPRs round up to 264. Each 1536-entry SIMD holds five such
+  // waves, even though six would fit without allocation rounding.
+  EXPECT_TRUE(cu->can_accept_workgroup(10, 0, UINT32_MAX, 256, 0, 32));
+  EXPECT_FALSE(cu->can_accept_workgroup(11, 0, UINT32_MAX, 256, 0, 32));
+  std::array<Wavefront *, 10> waves{};
+  ASSERT_EQ(cu->dispatch_wfs(waves, 0, kProgram, 104, 256, 32, UINT32_MAX), 10u);
+  EXPECT_EQ(cu->dispatch_wf(1, kProgram, 104, 256, 32), nullptr);
+  waves.front()->halt();
+  EXPECT_TRUE(cu->can_accept_workgroup(1, 0, UINT32_MAX, 256, 0, 32));
+  EXPECT_FALSE(cu->can_accept_workgroup(2, 0, UINT32_MAX, 256, 0, 32));
+  EXPECT_NE(cu->dispatch_wf(1, kProgram, 104, 256, 32), nullptr);
+  EXPECT_EQ(cu->dispatch_wf(2, kProgram, 104, 256, 32), nullptr);
+}
+
+TEST_F(DerivedComputeUnitTest, SpiChargesSharedWave64RegistersOnceDuringPlacement) {
+  ComputeUnitCore::Config config = config_for(IsaFamily::Rdna3, 32);
+  config.target = ROCJITSU_CODE_TARGET_GFX1100;
+  std::unique_ptr<ComputeUnitCore> cu =
+      ComputeUnitCore::create("gfx1100", config, &memory, &l2, simdojo::ExecMode::FUNCTIONAL);
+  ASSERT_NE(cu, nullptr);
+  ShaderProcessorInput spi({cu.get()});
+  DispatchEntry entry{};
+  entry.kernel_entry_pc = kProgram;
+  entry.kernel_wave_size = 64;
+  entry.sgprs_per_wf = 104;
+  // Six waves fit per SIMD at 64 private and 112 shared VGPRs each.
+  // Charging the incoming wave's shared registers twice rejects the sixth.
+  entry.vgprs_per_wf = 176;
+  entry.shared_vgpr_count = 112;
+  entry.wfs_per_workgroup = 12;
+  entry.grid_size_x = entry.workgroup_size_x = 768;
+  entry.grid_wgs_x = 1;
+  ASSERT_FALSE(spi.enqueue_wg(0, 0, &entry).failed());
+  ASSERT_TRUE(
+      spi.try_dispatch([](ComputeUnitCore *, Wavefront *wave, const DispatchEntry &, uint32_t,
+                          uint32_t) { EXPECT_EQ(wave->shared_vgprs().count, 112u); }));
+  EXPECT_EQ(cu->num_wfs(), 12u);
+  EXPECT_FALSE(cu->can_accept_workgroup(1, 0, UINT32_MAX, 176, 0, 64, false, 112));
+  cu->wf(0)->halt();
+  EXPECT_TRUE(cu->can_accept_workgroup(1, 0, UINT32_MAX, 176, 0, 64, false, 112));
+  EXPECT_FALSE(cu->can_accept_workgroup(2, 0, UINT32_MAX, 176, 0, 64, false, 112));
+}
+
+struct RdnaVgprPoolCase {
+  const char *name;
+  IsaFamily arch;
+  rj_code_target_id_t target;
+  uint32_t capacity;
+  uint32_t granule;
+  uint32_t gfx_target_version = 0;
+};
+
+class RdnaVgprPoolTest : public DerivedComputeUnitTest,
+                         public ::testing::WithParamInterface<RdnaVgprPoolCase> {};
+
+TEST_P(RdnaVgprPoolTest, AdmissionAndDispatchRoundEachWaveInItsWidth) {
+  const auto &test_case = GetParam();
+  for (const uint32_t wave_size : {32u, 64u}) {
+    SCOPED_TRACE(wave_size);
+    ComputeUnitCore::Config config = config_for(test_case.arch, 32);
+    config.target = test_case.target;
+    config.gfx_target_version = test_case.gfx_target_version;
+    std::unique_ptr<ComputeUnitCore> cu =
+        ComputeUnitCore::create("rdna_pool", config, &memory, &l2, simdojo::ExecMode::FUNCTIONAL);
+    ASSERT_NE(cu, nullptr);
+    constexpr uint32_t kRequested = 129;
+    const uint32_t scale = wave_size / 32;
+    const uint32_t charged =
+        ((kRequested * scale + test_case.granule - 1) / test_case.granule) * test_case.granule;
+    const uint32_t full_waves = 2 * (test_case.capacity / charged);
+    const uint32_t remainder = test_case.capacity % charged;
+    EXPECT_TRUE(cu->can_accept_workgroup(full_waves, 0, UINT32_MAX, kRequested, 0, wave_size));
+    EXPECT_FALSE(cu->can_accept_workgroup(full_waves + 1, 0, UINT32_MAX, kRequested, 0, wave_size));
+    for (uint32_t index = 0; index < full_waves; ++index) {
+      Wavefront *wave = cu->dispatch_wf(0, kProgram, 104, kRequested, wave_size);
+      ASSERT_NE(wave, nullptr) << index;
+      EXPECT_EQ(wave->num_vgprs(), kRequested);
+      const uint32_t last_register = wave->vgpr_alloc().base + kRequested - 1;
+      cu->write_vgpr(last_register, wave_size - 1, index + 1);
+      EXPECT_EQ(cu->read_vgpr(last_register, wave_size - 1), index + 1);
+    }
+    EXPECT_EQ(cu->dispatch_wf(0, kProgram, 104, kRequested, wave_size), nullptr);
+    if (remainder != 0) {
+      const uint32_t tail_vgprs = remainder / scale;
+      ASSERT_GT(tail_vgprs, 0u);
+      EXPECT_TRUE(cu->can_accept_workgroup(2, 0, UINT32_MAX, tail_vgprs, 0, wave_size));
+      for (uint32_t index = 0; index < 2; ++index) {
+        ASSERT_NE(cu->dispatch_wf(0, kProgram, 104, tail_vgprs, wave_size), nullptr);
+      }
+    }
+    EXPECT_FALSE(cu->can_accept_workgroup(1, 0, UINT32_MAX, 1, 0, wave_size));
+    EXPECT_EQ(cu->dispatch_wf(0, kProgram, 104, 1, wave_size), nullptr);
+  }
+}
+
+TEST_P(RdnaVgprPoolTest, MixedWaveWidthsReleaseTheirRoundedAllocationOnRetirement) {
+  const auto &test_case = GetParam();
+  ComputeUnitCore::Config config = config_for(test_case.arch, 32);
+  config.target = test_case.target;
+  config.gfx_target_version = test_case.gfx_target_version;
+  std::unique_ptr<ComputeUnitCore> cu = ComputeUnitCore::create("rdna_mixed_pool", config, &memory,
+                                                                &l2, simdojo::ExecMode::FUNCTIONAL);
+  ASSERT_NE(cu, nullptr);
+  std::array<Wavefront *, 2> wide_waves{};
+  for (Wavefront *&wave : wide_waves) {
+    wave = cu->dispatch_wf(0, kProgram, 104, 129, 64);
+    ASSERT_NE(wave, nullptr);
+  }
+  const uint32_t wide_charge =
+      ((258 + test_case.granule - 1) / test_case.granule) * test_case.granule;
+  const uint32_t narrow_charge =
+      ((256 + test_case.granule - 1) / test_case.granule) * test_case.granule;
+  const uint32_t remaining = test_case.capacity - wide_charge;
+  const uint32_t narrow_waves = 2 * (remaining / narrow_charge);
+  EXPECT_TRUE(cu->can_accept_workgroup(narrow_waves, 0, UINT32_MAX, 256, 0, 32));
+  EXPECT_FALSE(cu->can_accept_workgroup(narrow_waves + 1, 0, UINT32_MAX, 256, 0, 32));
+  for (uint32_t index = 0; index < narrow_waves; ++index) {
+    ASSERT_NE(cu->dispatch_wf(0, kProgram, 104, 256, 32), nullptr);
+  }
+  const uint32_t tail = remaining % narrow_charge;
+  if (tail != 0) {
+    for (uint32_t index = 0; index < 2; ++index) {
+      ASSERT_NE(cu->dispatch_wf(0, kProgram, 104, tail, 32), nullptr);
+    }
+  }
+  EXPECT_EQ(cu->dispatch_wf(0, kProgram, 104, 1, 32), nullptr);
+  const uint32_t retired_slot = wide_waves[0]->wf_id();
+  wide_waves[0]->halt();
+  EXPECT_TRUE(cu->can_accept_workgroup(1, 0, UINT32_MAX, 129, 0, 64));
+  EXPECT_FALSE(cu->can_accept_workgroup(2, 0, UINT32_MAX, 129, 0, 64));
+  // Reuse only the retired SIMD, leaving the other SIMD full.
+  const uint32_t half_charge = wide_charge / 2 / test_case.granule * test_case.granule;
+  ASSERT_GT(half_charge, 0u);
+  EXPECT_TRUE(cu->can_accept_workgroup(2, 0, UINT32_MAX, half_charge, 0, 32));
+  for (uint32_t index = 0; index < 2; ++index) {
+    Wavefront *wave = cu->dispatch_wf(0, kProgram, 104, half_charge, 32);
+    ASSERT_NE(wave, nullptr);
+    EXPECT_EQ(wave->wf_id() % 2, retired_slot % 2);
+  }
+  EXPECT_FALSE(cu->can_accept_workgroup(1, 0, UINT32_MAX, 129, 0, 64));
+  EXPECT_EQ(cu->dispatch_wf(0, kProgram, 104, 129, 64), nullptr);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    RdnaTargets, RdnaVgprPoolTest,
+    ::testing::Values(
+        RdnaVgprPoolCase{"gfx1102_kfd", IsaFamily::Rdna3, ROCJITSU_CODE_TARGET_INVALID, 1024, 16,
+                         110002},
+        RdnaVgprPoolCase{"gfx1100", IsaFamily::Rdna3, ROCJITSU_CODE_TARGET_GFX1100, 1536, 24},
+        RdnaVgprPoolCase{"gfx1150", IsaFamily::Rdna3_5, ROCJITSU_CODE_TARGET_GFX1150, 1024, 16},
+        RdnaVgprPoolCase{"gfx1151", IsaFamily::Rdna3_5, ROCJITSU_CODE_TARGET_GFX1151, 1536, 24}),
+    [](const ::testing::TestParamInfo<RdnaVgprPoolCase> &info) { return info.param.name; });
+
 /// A clocked CU model whose four SIMDs each own a VGPR file of 512.
 class SimdFileCu : public ExecComputeUnit<simdojo::ExecMode::CLOCKED> {
 public:

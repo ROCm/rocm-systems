@@ -3847,6 +3847,10 @@ void SimulatedKfd::init_command_processors_locked() {
                                                            gpu_infos_[i].gfx_target_version) !=
                                                            kmd::make_gc_ip_version(12, 1, 0));
     g.soc->for_each_cp([this, i](amdgpu::CommandProcessor *cp) {
+      cp->set_queue_exception_publisher([this, i](uint32_t queue_id, uint32_t process_id,
+                                                  uint64_t status, bool wait) {
+        return signal_runtime_queue_exception(gpus_[i].gpu_id, queue_id, process_id, status, wait);
+      });
       // Tests register synthetic queues directly with these CPs without the
       // KFD queue ABI. Only those queues use these backing hooks;
       // runtime-created queues obtain their allocation from ROCr's amd_queue_t.

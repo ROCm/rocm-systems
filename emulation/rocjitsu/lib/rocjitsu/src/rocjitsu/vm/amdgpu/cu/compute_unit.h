@@ -12,6 +12,7 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/stats/compute_statistics.h"
 #include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
 #include "rocjitsu/vm/amdgpu/cu/cluster_lds_multicast.h"
@@ -175,6 +176,8 @@ public:
     ArithmeticPolicy arithmetic{};
     std::optional<uint64_t> host_cpu_flags = std::nullopt; ///< Absent for standalone construction.
 
+    uint32_t gfx_target_version = 0; ///< KFD device identity for architecture-only profiles.
+
     /// @brief Whether gfx1250 replay-source diagnostics are enabled.
     bool xcnt_checks_enabled() const {
       return arch == rocjitsu::IsaFamily::Cdna5 && xcnt_diagnostics != MemoryWaitDiagnostics::Off;
@@ -272,7 +275,8 @@ public:
   ///       free. Callers must hold no CU's wave-state lock.
   [[nodiscard]] size_t dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_id, uint64_t pc,
                                     uint32_t num_sgprs, uint32_t num_vgprs, uint32_t wave_size,
-                                    uint32_t scratch_wave_limit_per_se);
+                                    uint32_t scratch_wave_limit_per_se, bool wgp_mode = false,
+                                    uint32_t shared_vgprs = 0);
 
   /// @brief Activate a specific idle wavefront slot.
   /// @details Used by checkpoint restoration when hardware slot identity is
@@ -587,6 +591,8 @@ public:
   ///        engine but not yet dispatched. With shader-engine scratch IDs they
   ///        will take free IDs first, so they count against the engine's free
   ///        IDs; with fixed IDs they are ignored.
+  /// @param wave_size Architectural wave size, or zero for the CU default.
+  /// @param wgp_mode Whether the workgroup is placed on a sibling-CU pair.
   /// @returns true if the CU has enough free slots, registers, and LDS, and,
   ///          with shader-engine scratch IDs, its shader engine enough free
   ///          scratch IDs below @p scratch_wave_limit_per_se for
@@ -596,7 +602,13 @@ public:
   bool can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes = 0,
                             uint32_t scratch_wave_limit_per_se = UINT32_MAX,
                             uint32_t vgprs_per_wf = 0,
-                            uint32_t pending_shader_engine_scratch_waves = 0) const;
+                            uint32_t pending_shader_engine_scratch_waves = 0,
+                            uint32_t wave_size = 0, bool wgp_mode = false,
+                            uint32_t shared_vgprs = 0) const;
+
+  /// Whether an idle RDNA3/3.5 CU can host the waves in its two VGPR files.
+  bool workgroup_fits_vgpr_pool(uint32_t waves, uint32_t vgprs, uint32_t wave_size,
+                                uint32_t shared_vgprs = 0) const;
 
   /// @brief Execute up to kFunctionalQuantum instructions, then yield.
   virtual bool execute_quantum() = 0;
@@ -1643,7 +1655,14 @@ private:
   /// @brief Add the VGPRs the resident wavefronts hold in each SIMD's register
   /// file to @p used, indexed by simd_of().
   /// @param used One entry per SIMD; kMaxVgprFileSimds entries.
-  void count_resident_simd_vgprs(std::span<uint32_t> used) const;
+  void count_resident_simd_vgprs(std::span<uint64_t> used) const;
+  uint64_t simd_vgpr_charge(uint32_t vgprs, uint32_t wave_size, uint32_t shared_vgprs) const;
+
+  // WGP placement currently keeps a whole group on one CU. Applying the GFX11
+  // CU limit there would exclude groups that fit across both hardware CUs.
+  uint32_t placement_vgpr_capacity(bool wgp_mode) const {
+    return wgp_mode && rdna_vgpr_capacity_ ? 0 : simd_vgpr_capacity();
+  }
 
   /// @brief Whether a dispatch with @p scratch_wave_limit_per_se takes its
   /// scratch IDs from the shader engine (takes_shader_engine_scratch_ids()).
@@ -2184,7 +2203,7 @@ protected:
   /// @details wave_slot_simd() must return a SIMD below this bound.
   static constexpr uint32_t kMaxVgprFileSimds = 8;
 
-  /// @brief VGPRs per lane in each SIMD's register file, or 0.
+  /// @brief VGPR capacity of each SIMD's register file, or zero for slot-based placement.
   /// @details A CU whose SIMDs each own a register file admits a wavefront
   /// only to a slot whose SIMD's file still has room for it. The file holds
   /// every register the wavefront allocates (VGPRs and, where the
@@ -2199,15 +2218,8 @@ protected:
   ///   SIMD 0 file: num_vgprs(slot 0) + num_vgprs(slot 4) + ... <= capacity
   /// @endcode
   ///
-  /// The sum is each wavefront's VGPR count as dispatched, from the kernel
-  /// descriptor, so it equals the file's occupancy only when every wavefront
-  /// has the width the capacity is counted in and its count is already
-  /// rounded up to the hardware allocation granule. Otherwise the CU admits
-  /// more wavefronts than fit: on a file of 1024 VGPRs per Wave32 lane, a
-  /// Wave64 wavefront of 256 VGPRs fills half the file, not a quarter, and
-  /// where the granule is 16, a wavefront of 72 VGPRs holds 80. A CU model
-  /// whose architecture mixes wave widths or allocates in coarser granules
-  /// than the descriptor encodes should not rely on this sum.
+  /// For RDNA3/3.5 the capacity and each wave's rounded allocation are in
+  /// Wave32 units. Other CU models count VGPRs as dispatched.
   ///
   /// @warning A clustered dispatch places a whole cluster on the enabled CUs
   /// of one XCD, but choosing the XCDs that share a masked queue's dispatch
@@ -2217,7 +2229,7 @@ protected:
   ///
   /// 0, the default, admits wavefronts by wave slots and register blocks
   /// alone, each slot owning a block of the largest allocation.
-  virtual uint32_t simd_vgpr_capacity() const { return 0; }
+  virtual uint32_t simd_vgpr_capacity() const { return rdna_vgpr_capacity_; }
 
   /// @brief Whether wavefronts take scratch IDs from their shader engine.
   /// @details A dispatch whose scratch ring holds a limited number of
@@ -2253,8 +2265,7 @@ protected:
   /// @details Consulted only while simd_vgpr_capacity() is nonzero; must be
   /// below kMaxVgprFileSimds.
   virtual uint32_t wave_slot_simd(uint32_t slot) const {
-    (void)slot;
-    return 0;
+    return rdna_vgpr_capacity_ ? slot % 2 : 0;
   }
 
   using RawVgprVisitor = void (*)(const void *, std::span<const uint32_t>);
@@ -2392,6 +2403,7 @@ protected:
   virtual std::unique_ptr<Wavefront> create_wavefront(uint32_t wf_id) = 0;
 
   Config config_;
+  const uint32_t rdna_vgpr_capacity_; ///< Per SIMD, in Wave32 VGPR units.
   ArithmeticExecution arithmetic_;
   matrix_coexecution::SharedPool *async_pool_ = nullptr;
   GpuMemory *memory_;
@@ -3265,7 +3277,7 @@ public:
     auto &reg = vgpr_file_[reg_idx];
     reg[lane] = val;
     if constexpr (Isa::WF_SIZE_MAX == 64) {
-      if (this->arch() == IsaFamily::Rdna1 || this->arch() == IsaFamily::Rdna2) {
+      if (arch_is_rdna(this->arch())) {
         const Wavefront *wf = vgpr_owner(reg_idx);
         if (wf && wf->shared_vgprs().contains(reg_idx)) {
           reg[lane ^ 32] = val;

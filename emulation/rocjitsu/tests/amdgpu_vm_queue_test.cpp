@@ -1150,6 +1150,62 @@ TEST(DoorbellMonitorLifecycle, ConcurrentLastQueueRemovalAndRegistrationKeepsMon
   }
 }
 
+TEST(Pm4DispatchTest, ChecksIdleVgprPoolCapacityBeforeAdmission) {
+  using namespace rocjitsu::amdhsa;
+  for (const char *arch : {"rdna3", "rdna3_5"}) {
+    for (bool wave32 : {false, true}) {
+      for (bool fits : {false, true}) {
+        SCOPED_TRACE(testing::Message() << arch << " wave32=" << wave32 << " fits=" << fits);
+        VmFixture fixture;
+        ASSERT_NO_FATAL_FAILURE(
+            fixture.initialize(arch, 2, 32, 64, 128, 256, 1, 10000, true,
+                               std::string_view(arch) == "rdna3" ? "gfx1100" : "gfx1150"));
+        const uint32_t wave_size = wave32 ? 32 : 64;
+        // Wave64 requests 64 private and 96 shared VGPRs (224 Wave32 units).
+        const uint32_t private_vgprs = wave32 ? 240 : 64;
+        const uint32_t max_waves = std::string_view(arch) == "rdna3" ? 12 : 8;
+        const uint32_t threads = (max_waves + !fits) * wave_size;
+        constexpr uint32_t code = 0x8000, ib = 0x4000, queue_id = 71;
+        fixture.mem()->write32(code, 0xbfb00000u); // s_endpgm
+        amdgpu::ComputeQueueConfig queue;
+        queue.queue_id = queue_id;
+        ASSERT_TRUE(fixture.cp()->register_drm_queue(std::move(queue)));
+        std::vector<uint32_t> words;
+        const auto packet = [&](amdgpu::Pm4Opcode opcode, std::initializer_list<uint32_t> payload) {
+          words.push_back(0xC0000000u | ((payload.size() - 1) << 16) | (uint32_t(opcode) << 8));
+          words.insert(words.end(), payload.begin(), payload.end());
+        };
+        uint32_t rsrc1 = 0;
+        const uint32_t granule =
+            descriptor_vgpr_granularity_for_wavefront(fixture.cu()->arch(), wave_size);
+        RJ_AMDHSA_BITS_SET(rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT,
+                           private_vgprs / granule - 1);
+        packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputeNumThreadX, threads, 1, 1});
+        packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmLo, code >> 8, 0});
+        packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc1, rsrc1});
+        if (!wave32) {
+          packet(amdgpu::Pm4Opcode::SetShReg, {amdgpu::kPm4ComputePgmRsrc3Gfx10, 96 / 8});
+        }
+        packet(amdgpu::Pm4Opcode::DispatchDirect, {1, 1, 1, 1u | (wave32 ? 1u << 15 : 0u)});
+        fixture.mem()->load_image(reinterpret_cast<const uint8_t *>(words.data()),
+                                  words.size() * sizeof(uint32_t), ib);
+        amdgpu::Pm4Submission submission;
+        submission.buffers.push_back({ib, uint32_t(words.size())});
+        std::optional<bool> completed;
+        submission.complete = [&](bool success) { completed = success; };
+        ASSERT_TRUE(fixture.cp()->submit_pm4(queue_id, 0, std::move(submission)));
+        for (unsigned step = 0; step < 100 && !completed; ++step) {
+          fixture.engine->step();
+        }
+        EXPECT_EQ(completed, std::optional{fits});
+        EXPECT_EQ(fixture.cp()->queue_faulted_for_test(queue_id, 0), !fits);
+        EXPECT_EQ(fixture.cp()->dispatched_count(), fits ? 1u : 0u);
+        EXPECT_EQ(fixture.cp()->dispatched_workgroups(), fits ? 1u : 0u);
+      }
+    }
+  }
+}
+
 TEST(Pm4DispatchTest, ChecksArchitecturalLdsLimitBeforeDispatch) {
   using namespace rocjitsu::amdhsa;
   for (const char *arch : {"rdna1", "rdna2", "rdna3", "rdna3_5", "rdna4"}) {

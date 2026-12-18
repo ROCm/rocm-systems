@@ -774,6 +774,7 @@ arithmetic_from_config(const CfgMap &cfg, util::DiagnosticEmitter emit_error) {
 struct ComponentExecutionConfig {
   uint64_t host_cpu_flags;
   uint32_t image_config;
+  uint32_t gfx_target_version;
 };
 
 enum class BuildMode { Full, Validate };
@@ -786,6 +787,7 @@ parse_compute_unit_config(const CfgMap &cfg, rocjitsu::IsaFamily arch, rj_code_t
   cc.arch = arch;
   cc.async_resources = resources;
   cc.target = target;
+  cc.gfx_target_version = execution.gfx_target_version;
   auto arithmetic = arithmetic_from_config(cfg, emit_error);
   if (arithmetic.failed()) {
     return util::Result::failure();
@@ -1725,9 +1727,16 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
     return device.present ? kmd::gb_addr_config_for_gfx_target_version(device.gfx_target_version)
                           : kmd::gb_addr_config_for_arch(arch);
   };
+  const auto execution_for_device = [&](const KfdDeviceConfig &device) {
+    return ComponentExecutionConfig{
+        result.host_cpu_flags,
+        image_config_for_device(device),
+        device.gfx_target_version,
+    };
+  };
   auto primary_build = build_topology(
       topo_def, result.exec_mode, arch, result.target, result.async_resources,
-      {result.host_cpu_flags, image_config_for_device(result.device)}, result.device.num_cu_per_sh,
+      execution_for_device(result.device), result.device.num_cu_per_sh,
       result.device.num_shader_arrays_per_engine, cu_overrides, build_mode, emit_error);
   if (primary_build.failed()) {
     return util::Result::failure();
@@ -1830,11 +1839,10 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
       }
     }
     for (uint32_t i = 1; i < result.num_gpus; ++i) {
-      auto extra_build =
-          build_topology(topo_def, result.exec_mode, arch, result.target, result.async_resources,
-                         {result.host_cpu_flags, image_config_for_device(result.devices[i])},
-                         result.device.num_cu_per_sh, result.device.num_shader_arrays_per_engine,
-                         cu_overrides, build_mode, emit_error);
+      auto extra_build = build_topology(
+          topo_def, result.exec_mode, arch, result.target, result.async_resources,
+          execution_for_device(result.devices[i]), result.device.num_cu_per_sh,
+          result.device.num_shader_arrays_per_engine, cu_overrides, build_mode, emit_error);
       if (extra_build.failed()) {
         return util::Result::failure();
       }

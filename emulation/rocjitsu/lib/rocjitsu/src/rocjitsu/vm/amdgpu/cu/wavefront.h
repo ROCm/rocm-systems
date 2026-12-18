@@ -185,7 +185,7 @@ public:
   /// @returns Per-dispatch VGPR allocation count.
   uint32_t num_vgprs() const { return num_vgprs_; }
 
-  // GFX10 wave64 shared VGPRs follow the private allocation. Lane i and
+  // GFX10/11 wave64 shared VGPRs follow the private allocation. Lane i and
   // lane i+32 name the same word in this register range.
   void set_shared_vgpr_count(uint32_t count) {
     assert(count <= num_vgprs_ && (!count || wf_size_ == 64));

@@ -55,8 +55,7 @@ public:
     if (command_processor.compute_queues_.size() != 1) {
       return false;
     }
-    command_processor.fetch_from_queue(command_processor.compute_queues_.front(), 0);
-    return true;
+    return command_processor.fetch_from_queue(command_processor.compute_queues_.front(), 0) == 0;
   }
 
   static VmAccessOutcome retire_first_packet(CommandProcessor &cp) {

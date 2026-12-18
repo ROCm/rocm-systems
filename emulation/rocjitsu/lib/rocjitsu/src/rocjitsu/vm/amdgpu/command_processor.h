@@ -155,6 +155,12 @@ public:
   /// @details Called when the doorbell page is mmap'd after queue creation.
   void set_doorbell_base(uint32_t process_id, void *base);
 
+  /// @brief Install the driver's cross-XCD runtime exception publisher before queues run.
+  void set_queue_exception_publisher(
+      std::function<bool(uint32_t queue_id, uint32_t process_id, uint64_t status, bool wait)> cb) {
+    queue_fault_sink_.deliver_exception = std::move(cb);
+  }
+
   using ScratchBackingResolver = std::function<uint64_t(uint32_t process_id)>;
   void set_scratch_backing_resolver(ScratchBackingResolver cb) {
     scratch_resolver_ = std::move(cb);
@@ -759,7 +765,8 @@ private:
   void arm_grid_wait_recheck();
 
   /// @brief Fetch AQL packets from a single AQL queue.
-  void fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick now);
+  /// @returns A runtime exception mask to publish after releasing the queue lock, or zero.
+  [[nodiscard]] uint64_t fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick now);
 
   /// @brief Write back L2 and invalidate scalar, vector and instruction caches.
   /// @details Scalar and vector L1 are write-through and only need

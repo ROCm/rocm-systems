@@ -1014,6 +1014,43 @@ TEST(XcdDistributionTest, CuMaskRoutesGridAwayFromOwningXcd) {
   }
 }
 
+TEST(XcdDistributionTest, PeerOnlyCuMaskChecksRdnaVgprCapacityBeforeFanout) {
+  constexpr char config[] = R"({
+    "config_version":1,"num_threads":1,"vm":{"arch":"rdna3","target":"gfx1100"},
+    "topology":{"root":{"name":"soc","type":"soc","children":[
+      {"name":"vram","type":"gpu_memory"},{"name":"xcd[0:2]","type":"xcd","children":[
+        {"name":"cp","type":"command_processor"},{"name":"l2","type":"l2_cache"},
+        {"name":"se0","type":"shader_engine","children":[
+          {"name":"cu[0:2]","type":"compute_unit","config":[{"key":"num_wf_slots","value":"32"}]}]}]}]},
+      "links":[{"pattern":"xcd[i].cp.req_[j] -> xcd[i].se0.cu[j].cpl",
+        "for_ranges":[{"var_name":"i","end":2},{"var_name":"j","end":2}],"latency":1,"weight":2},
+        {"pattern":"xcd[i].se0.cu[j].req -> xcd[i].l2.cpl_[j]",
+        "for_ranges":[{"var_name":"i","end":2},{"var_name":"j","end":2}],"latency":1,"weight":10}]}})";
+  for (bool fits : {true, false}) {
+    SCOPED_TRACE(fits);
+    XcdDistributionFixture fx;
+    ASSERT_TRUE(test::load_valid_config_from_string(config, fx.loaded));
+    ASSERT_NO_FATAL_FAILURE(fx.initialize_loaded());
+    auto *owner = fx.soc->xcd(0)->command_processor();
+    auto *peer = fx.soc->xcd(1)->command_processor();
+    auto queue = test::make_fanout_queue(fx.memory, owner);
+    owner->set_queue_cu_selection(1, 0, std::vector{peer->compute_units().front()});
+    using namespace rocjitsu::amdhsa;
+    kernel_descriptor_t kd{};
+    kd.kernel_code_entry_byte_offset = sizeof(kd);
+    RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT,
+                       240 / descriptor_vgpr_granularity_for_wavefront(IsaFamily::Rdna3, 64) - 1);
+    fx.memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kKdAddr);
+    fx.memory->write32(kKdAddr + sizeof(kd), 0xbfb00000u); // s_endpgm
+    const uint32_t threads = (fits ? 6 : 7) * 64;
+    queue->dispatch(kKdAddr, threads, threads);
+    for (unsigned step = 0; step < 100 && fx.engine->step(); ++step) {
+    }
+    EXPECT_EQ(owner->queue_faulted_for_test(1, 0), !fits);
+    EXPECT_EQ(peer->dispatched_workgroups(), fits ? 1u : 0u);
+  }
+}
+
 static void run_cu_mask_transition(Threading threading, bool explicit_barrier) {
   XcdDistributionFixture fx;
   ASSERT_NO_FATAL_FAILURE(fx.initialize(threading));
