@@ -480,8 +480,9 @@ void check_gfx950(Call call, Call reference) {
   input.v[0][1] = 0xbf800000U;
   input.v[0][2] = 0U;
   input.v[0][3] = 0x80000000U;
-  const uint64_t modes[] = {0, RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_OMOD_2 |
-                                   RJ_INTERNAL_ARITH_ALU_CLAMP};
+  const uint64_t modes[] = {
+      0, RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_OMOD_2 | RJ_INTERNAL_ARITH_ALU_CLAMP,
+      RJ_INTERNAL_ARITH_ALU_OMOD_HALF, RJ_INTERNAL_ARITH_ALU_OMOD_4};
   const uint64_t fp_modes[] = {0, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                                RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                                    RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
@@ -501,9 +502,11 @@ void check_gfx950(Call call, Call reference) {
             EXPECT_EQ(state, expected_state);
             continue;
           }
+          const bool uncaptured_omod =
+              !ActiveOmodCaptured &&
+              (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) == RJ_INTERNAL_ARITH_ALU_OMOD_4;
           const bool active_omod =
-              !ActiveOmodCaptured && (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) &&
-              !(fp & RJ_INTERNAL_ARITH_FP_IEEE_MODE) &&
+              uncaptured_omod && !(fp & RJ_INTERNAL_ARITH_FP_IEEE_MODE) &&
               (!DenormGatesOmod || (fp & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS));
           if (active_omod && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
             EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
@@ -558,36 +561,79 @@ TEST(CdnaMath, Gfx950ExactAndQualification) {
   check_gfx950<64, false, false>(rj_internal_arith_v_cos_f32_w64_gfx950,
                                  rj_internal_arith_v_cos_f32_w64);
 
-  // Active SDWA OMOD (IEEE=0) is captured on RCP/RSQ_F32 with preserved FP32 subnormals (0x0f0),
-  // while denormal-flushing FP32 modes (including 0x000) and uncaptured EXP_F32 SDWA OMOD reject
-  // mode 2 without writing destination lanes.
+  // Active SDWA mul:2 (IEEE=0) is captured across all 7 FP32 SFUs and all FP32 denormal modes
+  // (preserving sNaNs at IEEE=0 on V_SIN_F32 SDWA and gating V_SIN_F32 OMOD on output flush), and
+  // SDWA mul:4 / div:2 remain qualified on V_RCP_F32 and V_RSQ_F32 when FP32 input/output
+  // subnormals are preserved (MODE=0x0f0, #17188), rejecting denormal-flushing presets and other
+  // SFUs without writing destination lanes.
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     const uint64_t m2 = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
-    const uint64_t sdwa_omod = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2;
+    const uint64_t sdwa_omod2 = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2;
+    const uint64_t sdwa_omod4 = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_4;
+    const uint64_t sdwa_div2 = RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_HALF;
     rocjitsu::arith::test::Registers<2, 64> r;
+    for (uint64_t flush : {uint64_t{0}, uint64_t{RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS},
+                           uint64_t{RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS},
+                           uint64_t{RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                                    RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS}}) {
+      r.v[0][0] = 0x40800000U;
+      ASSERT_EQ(rj_internal_arith_v_rcp_f32_w64_gfx950(m2 | flush, 1ULL, sdwa_omod2, r.v[1], r.v[0],
+                                                       nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(r.v[1][0], 0x3f000000U);
+      ASSERT_EQ(rj_internal_arith_v_rsq_f32_w64_gfx950(m2 | flush, 1ULL, sdwa_omod2, r.v[1], r.v[0],
+                                                       nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(r.v[1][0], 0x3f800000U);
+      r.v[0][0] = 0x00000000U;
+      ASSERT_EQ(rj_internal_arith_v_exp_f32_w64_gfx950(m2 | flush, 1ULL, sdwa_omod2, r.v[1], r.v[0],
+                                                       nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(r.v[1][0], 0x40000000U);
+    }
+    // Regression for #17188: preserved-subnormal MODE=0x0f0 accepts SDWA mul:4 and div:2 on
+    // V_RCP_F32 and V_RSQ_F32, while denormal-flushing modes (including 0x000) and other SFUs
+    // reject them without modifying destination lanes.
     r.v[0][0] = 0x40800000U;
-    ASSERT_EQ(rj_internal_arith_v_rcp_f32_w64_gfx950(m2, 1ULL, sdwa_omod, r.v[1], r.v[0], nullptr),
-              RJ_INTERNAL_ARITH_SUCCESS);
-    EXPECT_EQ(r.v[1][0], 0x3f000000U);
-    ASSERT_EQ(rj_internal_arith_v_rsq_f32_w64_gfx950(m2, 1ULL, sdwa_omod, r.v[1], r.v[0], nullptr),
+    ASSERT_EQ(rj_internal_arith_v_rcp_f32_w64_gfx950(m2, 1ULL, sdwa_omod4, r.v[1], r.v[0], nullptr),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(r.v[1][0], 0x3f800000U);
+    ASSERT_EQ(rj_internal_arith_v_rcp_f32_w64_gfx950(m2, 1ULL, sdwa_div2, r.v[1], r.v[0], nullptr),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(r.v[1][0], 0x3e000000U);
+    ASSERT_EQ(rj_internal_arith_v_rsq_f32_w64_gfx950(m2, 1ULL, sdwa_omod4, r.v[1], r.v[0], nullptr),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(r.v[1][0], 0x40000000U);
+    ASSERT_EQ(rj_internal_arith_v_rsq_f32_w64_gfx950(m2, 1ULL, sdwa_div2, r.v[1], r.v[0], nullptr),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(r.v[1][0], 0x3e800000U);
     for (uint64_t flush : {uint64_t{RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS},
                            uint64_t{RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS},
                            uint64_t{RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                     RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS}}) {
       for (auto fn :
            {rj_internal_arith_v_rcp_f32_w64_gfx950, rj_internal_arith_v_rsq_f32_w64_gfx950}) {
-        r.v[1][0] = 0xdeadbeefU;
-        EXPECT_EQ(fn(m2 | flush, 1ULL, sdwa_omod, r.v[1], r.v[0], nullptr),
-                  RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-        EXPECT_EQ(r.v[1][0], 0xdeadbeefU);
+        for (uint64_t mod : {sdwa_omod4, sdwa_div2}) {
+          r.v[1][0] = 0xdeadbeefU;
+          EXPECT_EQ(fn(m2 | flush, 1ULL, mod, r.v[1], r.v[0], nullptr),
+                    RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+          EXPECT_EQ(r.v[1][0], 0xdeadbeefU);
+        }
       }
     }
-    r.v[1][0] = 0xdeadbeefU;
-    EXPECT_EQ(rj_internal_arith_v_exp_f32_w64_gfx950(m2, 1ULL, sdwa_omod, r.v[1], r.v[0], nullptr),
-              RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-    EXPECT_EQ(r.v[1][0], 0xdeadbeefU);
+    for (uint64_t mod : {sdwa_omod4, sdwa_div2}) {
+      r.v[1][0] = 0xdeadbeefU;
+      EXPECT_EQ(rj_internal_arith_v_exp_f32_w64_gfx950(m2, 1ULL, mod, r.v[1], r.v[0], nullptr),
+                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+      EXPECT_EQ(r.v[1][0], 0xdeadbeefU);
+    }
+    // MI350X V_SIN_F32 SDWA mul:2 preserves sNaN at IEEE=0 even when OMOD is active (FLUSH_OUT=1).
+    r.v[0][0] = 0x7f800001U;
+    ASSERT_EQ(
+        rj_internal_arith_v_sin_f32_w64_gfx950(m2 | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                                               1ULL, sdwa_omod2, r.v[1], r.v[0], nullptr),
+        RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(r.v[1][0], 0x7f800001U);
   }
 
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
@@ -611,6 +657,34 @@ TEST(CdnaMath, Gfx950ExactAndQualification) {
                     &mode2_state),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(mode2_state, 0x10U);
+      // VOP3 mul:2 and div:2 are captured on V_RCP_IFLAG_F32 (gated only on IEEE=0, even when
+      // output denormals are preserved); uncaptured VOP3 mul:4 and active SDWA OMOD reject mode 2.
+      r.v[0][2] = 0x40000000U;
+      for (uint64_t ftz : {uint64_t(0), RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS}) {
+        ASSERT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
+                      flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | ftz, 4U,
+                      RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[1], r.v[0], &mode2_state),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(r.v[1][2], ieee ? 0x3f000000U : 0x3f800000U);
+        ASSERT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
+                      flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | ftz, 4U,
+                      RJ_INTERNAL_ARITH_ALU_OMOD_HALF, r.v[1], r.v[0], &mode2_state),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(r.v[1][2], ieee ? 0x3f000000U : 0x3e800000U);
+        if (!ieee) {
+          EXPECT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
+                        flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | ftz, 4U,
+                        RJ_INTERNAL_ARITH_ALU_OMOD_4, r.v[1], r.v[0], &mode2_state),
+                    RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+          if (ftz) {
+            EXPECT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
+                          flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | ftz, 4U,
+                          RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[1], r.v[0],
+                          &mode2_state),
+                      RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+          }
+        }
+      }
       EXPECT_EQ(rj_internal_arith_v_rcp_iflag_f32_w32_gfx950(
                     flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 3U, 0,
                     r.v[1], r.v[0], &mode2_state),

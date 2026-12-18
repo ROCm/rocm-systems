@@ -33,31 +33,31 @@ THE SOFTWARE.
 #include <vector>
 
 #include "amd_smi/amdsmi.h"
+#include "rdc/rdc.h"
 #include "rdc_lib/RdcGroupSettings.h"
 #include "rdc_lib/RdcMetricFetcher.h"
-#include "rdc_lib/RdcPolicy.h"
+#include "rdc_lib/rdc_common.h"
 
 namespace amd {
 namespace rdc {
 
-class RdcPolicyImpl : public RdcPolicy {
+class RdcPolicyImpl {
  public:
   RdcPolicyImpl(const RdcGroupSettingsPtr& group_settings,
                 const RdcMetricFetcherPtr& metric_fetcher);
   ~RdcPolicyImpl();
 
-  rdc_status_t rdc_policy_set(rdc_gpu_group_t group_id, rdc_policy_t policy) override;
+  rdc_status_t rdc_policy_set(rdc_gpu_group_t group_id, rdc_policy_t policy);
 
   rdc_status_t rdc_policy_get(rdc_gpu_group_t group_id, uint32_t* count,
-                              rdc_policy_t policies[RDC_MAX_POLICY_SETTINGS]) override;
+                              rdc_policy_t policies[RDC_MAX_POLICY_SETTINGS]);
 
   rdc_status_t rdc_policy_delete(rdc_gpu_group_t group_id,
-                                 rdc_policy_condition_type_t condition_type) override;
+                                 rdc_policy_condition_type_t condition_type);
 
-  rdc_status_t rdc_policy_register(rdc_gpu_group_t group_id,
-                                   rdc_policy_register_callback callback) override;
+  rdc_status_t rdc_policy_register(rdc_gpu_group_t group_id, rdc_policy_register_callback callback);
 
-  rdc_status_t rdc_policy_unregister(rdc_gpu_group_t group_id) override;
+  rdc_status_t rdc_policy_unregister(rdc_gpu_group_t group_id);
 
  private:
   RdcGroupSettingsPtr group_settings_;
