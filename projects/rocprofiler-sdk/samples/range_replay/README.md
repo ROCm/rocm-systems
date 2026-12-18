@@ -24,11 +24,13 @@ The SDK does not record or re-submit packets. A range the tool did not open for 
 once.
 
 That is why the application is a participant here and not just a subject: only it knows where its
-range boundaries are, and only it can take the `sigsetjmp` in its own frame. `main.cpp` opens the
-range with the equivalent of `ROCPROFILER_RANGE_REPLAY_HOST_BEGIN` and closes it with
-`rocprofiler_range_replay_end`. It resolves the entry points with `dlsym` out of the preloaded
-client rather than linking the SDK, because linking the SDK into the HIP executable makes HIP
-report `hipErrorInvalidDeviceFunction` on the first kernel launch on gfx942.
+range boundaries are. New applications should prefer the primary function-based ROCTx sample
+(`roctx_main.cpp`, using `roctxRangePushA` / `roctxRangePop` / `roctxTrackHostMemory`). The
+optional macro-path sample (`main.cpp`) opens the range with the equivalent of
+`ROCPROFILER_RANGE_REPLAY_HOST_BEGIN` and closes it with `rocprofiler_range_replay_end` (resolving
+the entry points with `dlsym` out of the preloaded client rather than linking the SDK, because
+linking the SDK into the HIP executable makes HIP report `hipErrorInvalidDeviceFunction` on the
+first kernel launch on gfx942).
 
 ## The application
 

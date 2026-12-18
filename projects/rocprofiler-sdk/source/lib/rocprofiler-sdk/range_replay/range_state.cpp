@@ -306,6 +306,8 @@ void note_foreign_dispatch(uint64_t)
     registry().rlock([&](const registry_t& entries) {
         for(const auto& entry : entries)
         {
+            // A host range snapshotted every agent, so every foreign dispatch declines it. The
+            // range's own thread is running the program, not racing it.
             if(!entry.host || entry.thread_id == tid) continue;
             if(entry.external)
                 publish_external_decline(*entry.external,
@@ -322,6 +324,9 @@ void note_device_write(uint64_t)
     registry().rlock([&](const registry_t& entries) {
         for(const auto& entry : entries)
         {
+            // A host range re-runs its own copies, so here only another thread's copy declines it,
+            // and that copy can land on any agent. The owning thread's copies are counted instead,
+            // so that finish_pass can decline a copy a tool callback makes after the pass fence.
             if(!entry.host) continue;
             if(entry.thread_id == tid)
             {

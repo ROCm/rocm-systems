@@ -11,6 +11,8 @@ the conditions it is able to observe, and *decline* a range that fails one. This
 checked and why, what the checks cannot see, and the optional verification that catches the
 remainder.
 
+This page is the packet path. Host replay does not record packets, so the one-queue, one-agent, graph, and own-thread-copy rows do not apply to it. Its decline table is on [Host range replay](range_replay_host.md).
+
 A decline is not an error and not a warning the tool has to hunt for. The application's own
 execution of the range is forwarded unmodified in every case; a decline only means the extra passes
 are skipped, and the reason arrives as the `CLOSE` callback's `status`.
@@ -25,7 +27,7 @@ kernarg layout) do not exist.
 | Requirement | Why | How it is handled |
 |---|---|---|
 | No device work from outside the range's own thread | Another thread's dispatch or copy writes state the range does not produce, and a restore would race with it or erase it | declined |
-| Allocation set unchanged across a pass | The snapshot names specific base pointers. If one was freed and its address reused, restoring writes into memory the application has repurposed | declined |
+| Free device memory you allocate inside the range, and leave pre-existing tracked allocations in place | The snapshot names specific base pointers, sizes, and lifetimes. A leak, a free of an entry allocation, or a reused address means a restore would write into memory the application has repurposed. See [Free the device memory you allocate](#free-the-device-memory-you-allocate) | declined |
 | Code stays loaded, and its module variables are in the snapshot | An unload frees code and invalidates the addresses of executable globals; a code object first loaded inside the range has `__device__` / `__constant__` globals the snapshot never saw | an unload declines; a first-pass load warns and those globals are not rewound |
 | All GPU work is complete at every fence | A restore must not race a kernel or copy still running | fenced on every GPU queue; the range declines when the fence timeout runs out |
 | The dispatch path is one the SDK can see | The SDK counts dispatches and detects foreign ones through queue interception | queue interposition declines |
@@ -54,6 +56,24 @@ mask the original cause.
 
 The observed dispatch count is kept across a decline, because "how many dispatches were in this
 phase" is still what the tool wants to report.
+
+## Free the device memory you allocate
+
+This rule is the same for packet replay and host replay. Device memory allocated inside a pass must
+be freed before that pass ends. A tracked device allocation that already existed when the range
+opened must still be allocated at the end of the pass, at the same address, size, and lifetime.
+`allocations_match` compares the live inventory with the entry snapshot. A leak, a free of a
+pre-existing buffer, or a reallocation of the same pointer declines
+`ALLOCATION_CHANGED_IN_RANGE`. CLOSE carries that status. The application's own run is left as it
+finished, and the restore does not run.
+
+A `hipMalloc` / `hipFree` pair inside the pass meets the rule, because the allocation is gone when
+the check runs. A pool that keeps the block after free, such as `hipMallocAsync`, does not.
+
+Registered host memory is a different lifetime. A region passed to
+`rocprofiler_range_replay_host_track_memory` must stay valid until the range closes. Host replay's
+contract for that, and for host memory that was never registered, is on
+[Host range replay](range_replay_host.md#free-the-device-memory-you-allocate).
 
 ## Cross-thread declines
 

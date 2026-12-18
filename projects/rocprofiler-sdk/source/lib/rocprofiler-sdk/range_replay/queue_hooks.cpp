@@ -31,10 +31,13 @@ namespace range_replay
 void
 submission_hook(const hsa::Queue* queue, const hsa::rocprofiler_packet* packets, uint64_t pkt_count)
 {
+    // No open range means this submit cannot affect one.
     if(!any_range_open()) return;
 
     const auto& _queue = *CHECK_NOTNULL(queue);
 
+    // Tell every other thread's open range about this submit before this thread records its own.
+    // A host range on another thread treats a dispatch to any agent as overlap.
     if(const auto* rocp_agent = _queue.get_agent().get_rocp_agent(); rocp_agent != nullptr)
     {
         note_foreign_dispatch(rocp_agent->id.handle);

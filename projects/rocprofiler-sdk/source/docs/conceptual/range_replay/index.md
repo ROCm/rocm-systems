@@ -171,6 +171,6 @@ interesting counters are.
 - **[Host range replay](range_replay_host.md)** — the `sigsetjmp` / `siglongjmp` path that re-runs
   the application's own code per pass: the begin macro, registered host memory, the application's
   contract, and the time-stepping integration test.
-- **[Performance](range_replay_performance.md)** — the cost model, why the fixed window cost is paid
-  once per range rather than once per dispatch, how to read the phase timings, and why a declined
-  range must never be timed.
+- **[Performance](range_replay_performance.md)** — closed-form cost model for host range replay vs.
+  kernel replay, why the fixed window cost is paid once per range rather than once per dispatch,
+  how to read the phase timings, and why a declined range must never be timed.

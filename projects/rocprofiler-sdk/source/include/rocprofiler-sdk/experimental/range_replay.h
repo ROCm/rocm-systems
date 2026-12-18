@@ -56,8 +56,12 @@ typedef enum rocprofiler_range_replay_status_t  // NOLINT(performance-enum-size)
     ROCPROFILER_RANGE_REPLAY_STATUS_FENCE_TIMEOUT,        ///< GPU work on an agent did not finish
                                                           ///< within the fence's wait budget
     ROCPROFILER_RANGE_REPLAY_STATUS_SNAPSHOT_FAILED,      ///< Device-memory snapshot was incomplete
-    ROCPROFILER_RANGE_REPLAY_STATUS_ALLOCATION_CHANGED_IN_RANGE,  ///< A device allocation was made
-                                                                  ///< or freed inside the range
+    ROCPROFILER_RANGE_REPLAY_STATUS_ALLOCATION_CHANGED_IN_RANGE,  ///< Device memory allocated
+                                                                  ///< inside the range was still
+                                                                  ///< live at the end, or a
+                                                                  ///< pre-existing tracked
+                                                                  ///< allocation was freed,
+                                                                  ///< resized, or replaced
     ROCPROFILER_RANGE_REPLAY_STATUS_UNSUPPORTED_QUEUE_PATH,  ///< The queue submission path in use
                                                              ///< is not covered by range replay
     ROCPROFILER_RANGE_REPLAY_STATUS_CODE_OBJECT_CHANGED_IN_RANGE,  ///< A code object was unloaded,
@@ -94,18 +98,29 @@ typedef enum rocprofiler_range_replay_status_t  // NOLINT(performance-enum-size)
  *
  * @warning Beta.
  *
- * Each extra pass re-runs the application's own code between @ref
- * ROCPROFILER_RANGE_REPLAY_HOST_BEGIN and @ref rocprofiler_range_replay_end, so memory copies,
- * memsets, multiple queues and agents, HIP graphs, balanced allocate/free pairs, and host
+ * Each extra pass re-runs the application's own code — marked with the primary ROCTx
+ * function-call front-end (@c roctxRangePushA / @c roctxRangePop) or the optional
+ * @c ROCPROFILER_RANGE_REPLAY_HOST_BEGIN macro and @ref rocprofiler_range_replay_end — so memory
+ * copies, memsets, multiple queues and agents, HIP graphs, balanced allocate/free pairs, and host
  * computation all take part in every pass. Device memory on every GPU agent and the host regions
- * registered with
- * @ref rocprofiler_range_replay_host_track_memory are restored before each extra pass. Another
- * thread dispatching or copying to a device inside the range, or a device allocation left
- * allocated or freed across the range, declines the range. Module variables of a code object
- * first loaded inside the range are not rewound, so launch each kernel once before the range.
- * The application must synchronize all GPU work on every participating device before begin and
- * before end on every pass, including asynchronous copies and non-compute queues. The SDK's
- * compute-queue barriers and dispatch-handler drains do not wait for untracked copy completions.
+ * registered with @c roctxTrackHostMemory or @ref rocprofiler_range_replay_host_track_memory are
+ * restored before each extra pass. Another thread dispatching or copying to a device inside the
+ * range still declines. Module variables of a code object first loaded inside the range are not
+ * rewound, so launch each kernel once before the range. The application must synchronize all GPU
+ * work on every participating device before range entry and before range exit on every pass,
+ * including asynchronous copies and non-compute queues. The SDK's compute-queue barriers and
+ * dispatch-handler drains do not wait for untracked copy completions.
+ *
+ * Device memory allocated inside a pass must be freed before that pass ends. A tracked device
+ * allocation that already existed when the range opened must still be allocated at the end of the
+ * pass, at the same address, size, and lifetime. A leak, a free of a pre-existing buffer, or a
+ * reallocation of the same pointer is
+ * @ref ROCPROFILER_RANGE_REPLAY_STATUS_ALLOCATION_CHANGED_IN_RANGE on CLOSE. The application's own
+ * run is left as it finished, and the restore does not run. A @c hipMalloc / @c hipFree pair inside
+ * the pass meets the rule. A pool that keeps the block after free, such as @c hipMallocAsync, does
+ * not. Host memory registered with @c roctxTrackHostMemory or
+ * @ref rocprofiler_range_replay_host_track_memory must stay valid until the range closes. Host
+ * memory that was never registered is not rewound.
  *
  * @see `source/docs/conceptual/range_replay/index.md`
  */
@@ -237,7 +252,14 @@ rocprofiler_range_replay_host_jmpbuf(void) ROCPROFILER_API;
  *  - Locals of the enclosing function that the range modifies must be @c volatile, or must be
  *    re-initialized inside the range; their values after the jump are otherwise indeterminate.
  *  - Host memory the range reads and writes must be registered with
- *    @ref rocprofiler_range_replay_host_track_memory to be rewound between passes.
+ *    @ref rocprofiler_range_replay_host_track_memory to be rewound between passes. That memory
+ *    must stay valid until the range closes. Host memory that was never registered is not rewound.
+ *  - Free device memory allocated inside the pass before the pass ends. A tracked device
+ *    allocation that existed when the range opened must still be allocated at the end, at the same
+ *    address, size, and lifetime. A mismatch declines with
+ *    @ref ROCPROFILER_RANGE_REPLAY_STATUS_ALLOCATION_CHANGED_IN_RANGE and the restore does not run.
+ *    A @c hipMalloc / @c hipFree pair inside the pass meets the rule. A pool that keeps the block
+ *    after free, such as @c hipMallocAsync, does not.
  *  - No other thread may submit GPU work or copy into device memory while the range is open.
  *  - Synchronize all GPU work, including asynchronous copies and non-compute queues, before this
  *    macro and before end on every pass, using the runtime's supported completion mechanisms
