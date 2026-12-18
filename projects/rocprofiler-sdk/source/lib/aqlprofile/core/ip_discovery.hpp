@@ -20,30 +20,22 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 // THE SOFTWARE.
 
-#ifndef SRC_CORE_IP_DISCOVERY_H_
-#define SRC_CORE_IP_DISCOVERY_H_
+#pragma once
 
-#include <array>
-#include <vector>
+#include <cstdint>
 #include <string>
-#include <unordered_map>
-#include <optional>
+#include <vector>
 
-#include "lib/aqlprofile/util/reg_offsets.h"
-
-using base_addr_segments_t = std::array<uint32_t, HWIP_MAX_SEGMENT>;
-
-// Represents a single entry in the discovery table, containing information about a specific IP
-// block.
+// One IP instance from the IP-discovery tree.
 struct discovery_table_entry_t
 {
-    int                  die{0};       // Die index
-    base_addr_segments_t segments{};   // Base address segments
-    int                  major{0};     // Major version of the IP
-    int                  minor{0};     // Minor version of the IP
-    int                  revision{0};  // Revision number of the IP
-    int                  instance{0};  // Instance ID of the IP
-    std::string          ipname{};     // Name of the IP block
+    int                   die{0};
+    std::vector<uint32_t> segments{};  // Base address segments listed in base_addr
+    int                   major{0};
+    int                   minor{0};
+    int                   revision{0};
+    int                   instance{0};  // Value from the num_instance file
+    std::string           ipname{};
 };
 
 using discovery_table_t = std::vector<discovery_table_entry_t>;
@@ -56,5 +48,3 @@ use_custom_ip_discovery_path();
 
 discovery_table_t
 parse_ip_discovery(uint32_t domain, uint32_t bdf);
-
-#endif

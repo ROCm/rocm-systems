@@ -29,11 +29,13 @@
 #include <algorithm>
 #include <filesystem>
 #include <unordered_map>
+#include <optional>
+#include <utility>
 #include <regex>
 #include <iomanip>
 #include <cassert>
 
-#include "lib/aqlprofile/core/ip_discovery.h"
+#include "lib/aqlprofile/core/ip_discovery.hpp"
 #include "lib/common/environment.hpp"
 
 #define PCI_BUS_NUM(x)  (((x) >> 8) & 0xff)
@@ -74,29 +76,29 @@ read_sysfs_single_int(const fs::path& path)
 /**
  * @brief Reads base address segments from a sysfs file.
  *
- * This helper function reads a file containing hexadecimal values representing
- * base address segments and parses them into a `base_addr_segments_t` structure.
+ * This helper function reads a file containing one hexadecimal base address segment per line.
  *
  * @param fname The path to the sysfs file containing base address segments.
  *
- * @return An `std::optional<base_addr_segments_t>` containing the parsed base address segments
- *         if successful, or `std::nullopt` if the file does not exist, cannot be opened,
- *         or contains invalid data.
+ * @return An `std::optional<std::vector<uint32_t>>` containing every segment the file lists if
+ *         successful, or `std::nullopt` if the file does not exist, cannot be opened, or contains
+ *         invalid data.
  */
-std::optional<base_addr_segments_t>
+std::optional<std::vector<uint32_t>>
 read_sysfs_base_addr_segments(const fs::path& path)
 {
     std::ifstream file(path);
     if(!file.is_open()) return std::nullopt;  // Failed to open file
 
-    base_addr_segments_t segments{0};
-    std::string          databuf;
-    size_t               x = 0;
-    while(std::getline(file, databuf) && x < segments.size())
+    std::vector<uint32_t> segments{};
+    std::string           databuf;
+    while(std::getline(file, databuf))
     {
         std::stringstream ss(databuf);
-        ss >> std::hex >> segments[x++];
+        uint32_t          segment{0};
+        ss >> std::hex >> segment;
         if(ss.fail()) return std::nullopt;  // Failed to parse data
+        segments.push_back(segment);
     }
 
     return segments;
@@ -140,7 +142,7 @@ parse_ip_instances(int die_num, const fs::path& diepath, const std::string& ipna
 
         // base_addr list
         if(auto segments = read_sysfs_base_addr_segments(instance_path / "base_addr"))
-            table_entry.segments = *segments;
+            table_entry.segments = std::move(*segments);
         else
             throw std::runtime_error("Failed to read IP base_addr segments for ipname=" + ipname +
                                      " die=" + std::to_string(die_num));
