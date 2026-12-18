@@ -2208,7 +2208,12 @@ prediction of hardware latency.</p>
 <ol>
 <li>Bind one wakeup with <code>bind_issue_driver()</code> before engine attachment. On
    wakeup, schedule a future clock edge on the owning partition. The scheduler
-   preserves that binding across worker-pool changes.</li>
+   preserves that binding across worker-pool changes. Pass the driver's clock
+   domain to count shader cycles on its edges, including idle intervals.
+   The domain must outlive the CU. Restored time contributes a fixed cycle
+   offset, so adjacent issue edges stay one cycle apart. Issue delays still
+   use local CU steps. A checkpoint cannot preserve the clock binding and
+   a save request fails before opening the file.</li>
 <li>A workgroup is published after all waves are initialized. To delay launch,
    override <code>holds_placed_waves()</code> and record slot generations during
    <code>workgroup_placed()</code>. Delayed events call <code>launch_wave()</code> with the saved
