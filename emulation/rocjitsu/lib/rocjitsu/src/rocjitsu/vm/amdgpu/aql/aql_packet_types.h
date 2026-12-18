@@ -24,6 +24,14 @@ inline constexpr uint64_t kAqlQueueMemoryViolation = uint64_t{1} << 4;
 /// @brief ROCr queue exception matching KFD_EC_MASK(EC_QUEUE_WAVE_APERTURE_VIOLATION).
 inline constexpr uint64_t kAqlQueueApertureViolation = uint64_t{1} << 5;
 
+enum class AqlBlockedReason : uint8_t {
+  None,
+  HeaderInvalid,
+  DependencyUnsatisfied,
+  MemoryUnavailable,
+  AdmissionUnavailable,
+};
+
 /// @brief Normalized cluster dimensions decoded from an extended AQL dispatch packet.
 struct ClusterDispatchShape {
   uint32_t count_x = 0;

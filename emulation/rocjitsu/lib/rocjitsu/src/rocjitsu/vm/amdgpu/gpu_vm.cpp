@@ -127,6 +127,8 @@ public:
   // Keep the retirement flag alongside the identity and grants checked on
   // policy hits. Writers hold mutex, but readers of copied policy take no lease.
   std::atomic<bool> valid{true};
+  std::atomic<bool> can_rewalk_packet{false};
+  std::atomic<std::size_t> pending_transfers{0};
   const VmLocalGrants *const local_grants;
   const uint64_t cache_identity;
 
@@ -376,10 +378,24 @@ VmTransferToken &VmTransferToken::operator=(VmTransferToken &&other) noexcept {
 }
 
 void VmTransferToken::cancel() noexcept {
-  if (operation_) {
-    operation_->cancel();
+  if (!operation_) {
+    return;
   }
+  operation_->cancel();
+  // Cancellation is nonblocking. After submission it cannot prove that the
+  // owner finished, so a flush must still revoke and drain the effect gate.
+  if (operation_->submitted_ && operation_->state_) {
+    operation_->state_->can_rewalk_packet.store(false, std::memory_order_relaxed);
+  }
+  retire();
+}
+
+void VmTransferToken::retire() noexcept {
+  auto state = std::move(operation_->state_);
   operation_.reset();
+  if (state) {
+    state->pending_transfers.fetch_sub(1, std::memory_order_release);
+  }
 }
 
 VmTransferStep AddressSpaceTranslator::read_step(PhysicalMemoryAccess &memory, uint64_t address,
@@ -1389,7 +1405,7 @@ VmAccessOutcome GpuVmAccess::transfer_tokenized(
         }
       }
       completed_bytes += operation.read_result_.size();
-      token.operation_.reset();
+      token.retire();
       if (!valid) {
         return completed_bytes == bytes.size() ? VmAccessOutcome::Complete
                                                : VmAccessOutcome::Revoked;
@@ -1417,13 +1433,19 @@ VmAccessOutcome GpuVmAccess::transfer_tokenized(
     VmTransferStep step;
     const auto prepare = [&] {
       if constexpr (std::is_const_v<typename Span::element_type>) {
-        return access_state_->translator->prepare_deferred_write(
+        prepared = access_state_->translator->prepare_deferred_write(
             *access_state_->physical_memory, address + completed_bytes,
             bytes.subspan(completed_bytes), access_state_->effect_gate, *this, token_epoch);
       } else {
-        return access_state_->translator->prepare_deferred_read(
+        prepared = access_state_->translator->prepare_deferred_read(
             *access_state_->physical_memory, address + completed_bytes,
             bytes.size() - completed_bytes, access, access_state_->effect_gate, *this, token_epoch);
+      }
+      // Count even a prepared request before releasing the VM lease.
+      // The token owns the reservation across moves, maintenance and polls.
+      if (prepared && prepared->pending()) {
+        prepared->operation_->state_ = access_state_;
+        access_state_->pending_transfers.fetch_add(1, std::memory_order_relaxed);
       }
     };
     const auto local_step = [&] {
@@ -1450,7 +1472,7 @@ VmAccessOutcome GpuVmAccess::transfer_tokenized(
         if (!access_state_->translator || !access_state_->physical_memory) {
           return VmAccessOutcome::Unavailable;
         }
-        prepared = prepare();
+        prepare();
       }
       {
         MemoryIngressAdmission admitted;
@@ -1494,7 +1516,7 @@ VmAccessOutcome GpuVmAccess::transfer_tokenized(
           if (!access_state_->translator || !access_state_->physical_memory) {
             return VmAccessOutcome::Unavailable;
           }
-          prepared = prepare();
+          prepare();
           // A route that became deferred after source admission has no local
           // read to authorize. Retry with the deferred caller-maintenance path.
           if (prepared && source_owns_read_maintenance) {
@@ -1514,7 +1536,7 @@ VmAccessOutcome GpuVmAccess::transfer_tokenized(
       if (!access_state_->translator || !access_state_->physical_memory) {
         return VmAccessOutcome::Unavailable;
       }
-      prepared = prepare();
+      prepare();
       if (!prepared) {
         step = local_step();
       }
@@ -1533,7 +1555,6 @@ VmAccessOutcome GpuVmAccess::transfer_tokenized(
         return VmAccessOutcome::Malformed;
       }
       auto &operation = *prepared->operation_;
-      operation.state_ = access_state_;
       operation.address_ = address;
       operation.total_bytes_ = bytes.size();
       operation.offset_ = completed_bytes;
@@ -2305,7 +2326,7 @@ void GpuVm::advance_access_state_locked(Binding &binding,
   binding.access_state = std::move(replacement);
 }
 
-void GpuVm::revoke_access_state_locked(Binding &binding) {
+void GpuVm::revoke_access_state_locked(Binding &binding, Invalidation kind) {
   if (binding.access_state != nullptr) {
     {
       std::unique_lock state_lock(binding.access_state->mutex);
@@ -2313,16 +2334,26 @@ void GpuVm::revoke_access_state_locked(Binding &binding) {
     }
     binding.access_state->effect_gate->revoke();
   }
-  for (const std::weak_ptr<GpuVmAccessState> &weak_state : binding.pinned_access_states) {
-    if (const std::shared_ptr<GpuVmAccessState> state = weak_state.lock()) {
-      {
-        std::unique_lock state_lock(state->mutex);
-        state->valid = false;
-      }
-      state->effect_gate->revoke();
+  std::erase_if(binding.pinned_access_states, [&](const auto &weak_state) {
+    const auto state = weak_state.lock();
+    if (!state) {
+      return true;
     }
-  }
-  binding.pinned_access_states.clear();
+    {
+      std::unique_lock state_lock(state->mutex);
+      // No new transfer can prepare under this exclusive lease. Acquire the
+      // last retirement before checking for abandoned submitted operations.
+      if (kind == Invalidation::ProcessTlbFlush &&
+          state->root_lineage == binding.access_state->root_lineage &&
+          state->pending_transfers.load(std::memory_order_acquire) == 0 &&
+          state->can_rewalk_packet.load(std::memory_order_relaxed)) {
+        return false;
+      }
+      state->valid = false;
+    }
+    state->effect_gate->revoke();
+    return true;
+  });
 }
 
 AddressSpaceHandle
@@ -2504,7 +2535,7 @@ AddressSpaceHandle GpuVm::gart_address_space() const {
   return find_locked(gart_address_space_) != nullptr ? gart_address_space_ : AddressSpaceHandle{};
 }
 
-bool GpuVm::invalidate(AddressSpaceHandle handle) {
+bool GpuVm::invalidate(AddressSpaceHandle handle, Invalidation kind) {
   std::lock_guard lock(mutex_);
   Binding *binding = find_locked(handle);
   if (binding == nullptr) {
@@ -2514,7 +2545,7 @@ bool GpuVm::invalidate(AddressSpaceHandle handle) {
       binding->access_state->translator, binding->access_state->physical_memory,
       binding->access_state->fault_reporter, binding->access_state->cache_write_sequence,
       binding->access_state->root_lineage);
-  revoke_access_state_locked(*binding);
+  revoke_access_state_locked(*binding, kind);
   binding->access_state = std::move(replacement);
   ++binding->translation_epoch;
   if (binding->translation_epoch == 0) {
@@ -2660,7 +2691,7 @@ GpuVm::try_acquire_current_namespace(const GpuVmAccess &access) const noexcept {
   return lease;
 }
 
-std::optional<GpuVmAccess> GpuVm::snapshot_pinned(AddressSpaceHandle handle) {
+std::optional<GpuVmAccess> GpuVm::snapshot_pinned(AddressSpaceHandle handle, PinKind kind) {
   std::lock_guard lock(mutex_);
   Binding *binding = find_locked(handle);
   if (binding == nullptr) {
@@ -2672,6 +2703,10 @@ std::optional<GpuVmAccess> GpuVm::snapshot_pinned(AddressSpaceHandle handle) {
       binding->access_state->translator, binding->access_state->physical_memory,
       binding->access_state->fault_reporter, binding->access_state->cache_write_sequence,
       binding->access_state->root_lineage);
+  if (kind == PinKind::Pm4Packet && !binding->legacy_cache_compatible && !binding->device_gart &&
+      !access_state->local_grants) {
+    access_state->can_rewalk_packet.store(true, std::memory_order_relaxed);
+  }
   binding->pinned_access_states.emplace_back(access_state);
   return GpuVmAccess(handle,
                      {.vmid = binding->vmid,

@@ -33,6 +33,7 @@ struct HqdRegisterLayout {
   uint32_t drain_request;
   uint32_t reset_request;
   uint32_t save_request;
+  uint32_t producer_poll;
   const amdgpu::Pm4KernelPacketFormat &kernel_packets;
   uint32_t kernel_queue_mask;
   uint32_t privileged_queue_bit;
@@ -87,6 +88,14 @@ public:
   }
 };
 
+struct VmidLookupRegisters {
+  uint32_t gc;
+  uint32_t mmhub;
+  uint32_t entries;
+  uint32_t index;
+  uint32_t valid;
+};
+
 /// @brief One interrupt block's ring registers, and the version they came from.
 ///
 /// @details One row per layout read out of an offset header and checked.
@@ -94,12 +103,14 @@ public:
 /// acknowledge interrupt entries through the doorbell instead of the RPTR.
 struct InterruptRingLayout {
   IpBlockVersion version;
-  uint32_t bus_address_space;              ///< MC_SPACE encoding for a bus address.
-  uint32_t control = 0;                    ///< Ring control, in dwords from segment 0.
-  uint32_t read_pointer = 0;               ///< Ring read pointer, likewise.
-  uint32_t write_pointer = 0;              ///< Ring write pointer, likewise.
-  uint32_t base = 0;                       ///< Ring base, low half.
-  uint32_t base_high = 0;                  ///< Ring base, high half.
+  std::optional<VmidLookupRegisters>
+      vmid_lut;               ///< Direct hardware queues resolve PASIDs through the IH LUT.
+  uint32_t bus_address_space; ///< MC_SPACE encoding for a bus address.
+  uint32_t control = 0;       ///< Ring control, in dwords from segment 0.
+  uint32_t read_pointer = 0;  ///< Ring read pointer, likewise.
+  uint32_t write_pointer = 0; ///< Ring write pointer, likewise.
+  uint32_t base = 0;          ///< Ring base, low half.
+  uint32_t base_high = 0;     ///< Ring base, high half.
   uint32_t write_pointer_address_high = 0; ///< Where the write pointer is published, high half.
   uint32_t write_pointer_address_low = 0;  ///< The same, low half.
   uint32_t doorbell = 0;                   ///< Ring doorbell control.

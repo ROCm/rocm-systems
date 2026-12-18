@@ -60,6 +60,7 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
   if (queue.faulted || queue.command_retry_pending) {
     return;
   }
+  queue.at_preemptable_wait = false;
   auto &state = queue.commands;
   if (state.submissions.empty()) {
     return;
@@ -639,6 +640,10 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
         if (!ready) {
           ib.address -= count * 4;
           ib.dwords += count;
+          // Only a native ring frame can resume from the published RPTR.
+          // A chained IB may also have depth zero, but has no ring_bytes.
+          queue.at_preemptable_wait = queue.packet_callbacks.ring_checkpoint && ib.ring_bytes &&
+                                      space == 1 && operation == 3;
           context.retry();
           return util::Result::success();
         }

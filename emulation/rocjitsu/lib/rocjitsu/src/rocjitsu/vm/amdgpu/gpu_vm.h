@@ -460,8 +460,12 @@ public:
   [[nodiscard]] bool disable_gart_translation();
   /// @brief Current device-global VMID-0 identity, or an invalid handle.
   [[nodiscard]] AddressSpaceHandle gart_address_space() const;
+  enum class Invalidation { Revoke, ProcessTlbFlush };
   /// @brief Advance the translation version after a page-table invalidation.
-  [[nodiscard]] bool invalidate(AddressSpaceHandle handle);
+  /// @details A same-root process TLB flush can preserve synchronous PM4
+  /// transactions. All other invalidations revoke every snapshot.
+  [[nodiscard]] bool invalidate(AddressSpaceHandle handle,
+                                Invalidation kind = Invalidation::Revoke);
   /// @brief Retain an address space for a queue and return its routing metadata atomically.
   [[nodiscard]] std::optional<AddressSpaceInfo>
   retain_queue_address_space(AddressSpaceHandle handle);
@@ -473,12 +477,14 @@ public:
 
   /// @brief Capture current metadata and one coherent translator/backing/epoch tuple.
   [[nodiscard]] std::optional<GpuVmAccess> snapshot(AddressSpaceHandle handle) const;
+  enum class PinKind { Transaction, Pm4Packet };
   /// @brief Capture a transaction snapshot that survives root replacement.
   /// @details Packet execution and guest-visible publication may retry after
   /// their semantic effects have committed. A pinned snapshot keeps those
-  /// retries on the root that admitted the transaction. Invalidation,
-  /// unregister, and reset still revoke it synchronously.
-  [[nodiscard]] std::optional<GpuVmAccess> snapshot_pinned(AddressSpaceHandle handle);
+  /// retries on the root that admitted the transaction. Explicit revocation,
+  /// unregister and reset still retire it synchronously.
+  [[nodiscard]] std::optional<GpuVmAccess> snapshot_pinned(AddressSpaceHandle handle,
+                                                           PinKind kind = PinKind::Transaction);
   /// @brief Capture the current binding selected by a numeric VMID.
   /// @details The lookup and snapshot occur under one lock, so unregister and
   /// VMID reuse cannot substitute a different generation between them.
@@ -567,7 +573,7 @@ private:
   [[nodiscard]] const Binding *find_locked(AddressSpaceHandle handle) const;
   void advance_access_state_locked(Binding &binding, std::shared_ptr<GpuVmAccessState> replacement);
   void clear_gart_translation_locked(Binding &binding);
-  void revoke_access_state_locked(Binding &binding);
+  void revoke_access_state_locked(Binding &binding, Invalidation kind = Invalidation::Revoke);
 
   mutable util::DistributedSharedMutex mutex_;
   std::mutex controlled_backing_mutex_;

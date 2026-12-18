@@ -159,6 +159,7 @@ struct QueueRingLayout {
   uint32_t size_bytes = 0;
   uint64_t consumer_pointer_address = 0;
   uint64_t producer_pointer_address = 0;
+  friend bool operator==(const QueueRingLayout &, const QueueRingLayout &) = default;
 };
 
 /// @brief Convert an HQD or MES ring size to the byte count used at registration.
@@ -181,6 +182,8 @@ struct QueueDoorbellBinding {
   void *host_base = nullptr;
   uint64_t address = 0;
   uint64_t last_value = 0;
+  bool poll_producer = false;         ///< Sample the queue producer once on restore.
+  bool absolute_pm4_doorbell = false; ///< Every PM4 producer value is an absolute dword cursor.
 };
 
 /// @brief Guest-visible metadata contract carried by a queue descriptor.

@@ -816,6 +816,10 @@ private:
   /// @brief Hold retirement until ROCr acknowledges a use-once scratch reclaim.
   [[nodiscard]] VmAccessOutcome gate_dispatch_retirement(ComputeQueueRecord &queue,
                                                          const DispatchEntry &entry);
+  [[nodiscard]] bool has_unfetched_work(const ComputeQueueRecord &queue) const;
+  [[nodiscard]] VmAccessOutcome recover_scratch_request(ComputeQueueRecord &queue,
+                                                        const GpuVmAccess &transaction_access,
+                                                        uint64_t packet_index, uint64_t status);
   [[nodiscard]] VmAccessOutcome advance_scratch_reclaim(ComputeQueueRecord &queue,
                                                         const DispatchEntry &entry);
 
