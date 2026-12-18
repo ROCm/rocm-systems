@@ -584,13 +584,6 @@ class Device : public NullDevice {
   //! SVM free
   virtual void svmFree(void* ptr) const;
 
-  //! PAL supports atomics on host SVM but has no fine-grained device memory pool.
-  const bool isFineGrainSupported() const override { return false; }
-
-  //! PAL can report allocation coherency without HMM advice support.
-  bool GetSvmAttributes(void** data, size_t* data_sizes, int* attributes, size_t num_attributes,
-                        const void* dev_ptr, size_t count) const override;
-
   //! Virtual address space allocation(reservation)
   virtual void* virtualAlloc(void* addr, size_t size, size_t alignment);
   virtual bool virtualFree(void* addr);

@@ -634,7 +634,7 @@ typedef enum hipDeviceAttribute_t {
   hipDeviceAttributeImageSupport,           ///< '1' if Device supports image, '0' otherwise.
   hipDeviceAttributePhysicalMultiProcessorCount,  ///< All available physical compute
                                                   ///< units for the device
-  hipDeviceAttributeFineGrainSupport,  ///< 1 for fine-grained device memory support, 0 otherwise.
+  hipDeviceAttributeFineGrainSupport,  ///< '1' if Device supports fine grain, '0' otherwise
   hipDeviceAttributeWallClockRate,     ///< Constant frequency of wall clock in kilohertz.
   hipDeviceAttributeNumberOfXccs,  ///< Number of XCC(s) in the device’s current
                                    ///< compute partition(XCP).
@@ -4352,7 +4352,7 @@ hipError_t hipMalloc(void** ptr, size_t size);
  *  If the flag is any other value, the API returns #hipErrorInvalidValue.
  *
  *  @note On devices without fine-grained device memory, a #hipDeviceMallocFinegrained request
- *  may succeed with coarse-grained memory. Applications that require fine-grained coherency
+ *  may allocate coarse-grained memory instead. Applications that require fine-grained coherency
  *  should query #hipDeviceAttributeFineGrainSupport with #hipDeviceGetAttribute before allocating.
  *
  *  @returns #hipSuccess, #hipErrorOutOfMemory, #hipErrorInvalidValue (bad context, null *ptr)
@@ -4730,8 +4730,6 @@ static inline hipError_t hipMemAdvise(const void* dev_ptr, size_t count, hipMemo
  * @returns #hipSuccess, #hipErrorInvalidValue
  *
  * @note  This API is implemented on Linux and is under development on Microsoft Windows.
- *        On Windows, the PAL backend supports #hipMemRangeAttributeCoherencyMode for a range
- *        within a single allocation from #hipMalloc, #hipExtMallocWithFlags, or #hipHostMalloc.
  */
 hipError_t hipMemRangeGetAttribute(void* data, size_t data_size, hipMemRangeAttribute attribute,
                                    const void* dev_ptr, size_t count);

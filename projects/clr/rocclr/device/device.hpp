@@ -114,11 +114,6 @@ enum MemRangeAttribute : uint32_t {
   CoherencyMode = 100,       ///< Current coherency mode for the specified range
 };
 
-enum MemRangeCoherencyMode : uint32_t {
-  FineGrain = 0,
-  CoarseGrain = 1,
-};
-
 // DMA-BUF mapping-type flags for GetHandleForAddressRange
 enum MemRangeDmaBufMappingType : uint64_t {
   MemRangeDmaBufMappingTypePcie = 0x1,  ///< Maps dmabuf via pcie, requires large bar support

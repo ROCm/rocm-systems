@@ -133,7 +133,7 @@ supported Windows configurations.
 If the device does not support it, :cpp:func:`hipExtMallocWithFlags` may succeed
 with coarse-grained memory. If your application requires fine-grained coherency,
 check ``hipDeviceAttributeFineGrainSupport`` with :cpp:func:`hipDeviceGetAttribute`
-before allocating. To check an allocation's actual coherency mode, use
+before allocating. To determine whether an allocation is fine-grained, call
 :cpp:func:`hipMemRangeGetAttribute` with ``hipMemRangeAttributeCoherencyMode``.
 
 .. warning::

@@ -2564,41 +2564,6 @@ void Device::svmFree(void* ptr) const {
 }
 
 // ================================================================================================
-bool Device::GetSvmAttributes(void** data, size_t* data_sizes, int* attributes,
-                              size_t num_attributes, const void* dev_ptr, size_t count) const {
-  for (size_t i = 0; i < num_attributes; ++i) {
-    if (attributes[i] != amd::MemRangeAttribute::CoherencyMode ||
-        data_sizes[i] != sizeof(amd::MemRangeCoherencyMode)) {
-      return false;
-    }
-  }
-
-  size_t offset = 0;
-  const auto* memory = amd::MemObjMap::FindMemObj(dev_ptr, &offset);
-  if (memory == nullptr || memory->getSvmPtr() == nullptr || count > memory->getSize() - offset) {
-    return false;
-  }
-
-  // VMM handles and VA views do not describe the backing allocation's cache policy.
-  if (memory->getMemFlags() & (ROCCLR_MEM_PHYMEM | CL_MEM_VA_RANGE_AMD)) {
-    return false;
-  }
-
-  // HIP dispatches through device 0, which need not own the allocation. The original
-  // backing records whether PAL applied the GL2 bypass, including on a spill to host SVM.
-  const auto* backing = static_cast<const pal::Memory*>(memory->getOriginalDeviceMemory());
-  if (backing == nullptr || backing->memRef() == nullptr) {
-    return false;
-  }
-  const auto mode = backing->memRef()->gl2Uncached_ ? amd::MemRangeCoherencyMode::FineGrain
-                                                    : amd::MemRangeCoherencyMode::CoarseGrain;
-  for (size_t i = 0; i < num_attributes; ++i) {
-    std::memcpy(data[i], &mode, sizeof(mode));
-  }
-  return true;
-}
-
-// ================================================================================================
 void* Device::virtualAlloc(void* addr, size_t size, size_t alignment) {
   constexpr bool kParent = true;
   constexpr bool kForceAlloc = true;

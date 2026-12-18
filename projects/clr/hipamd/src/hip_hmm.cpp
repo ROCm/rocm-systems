@@ -67,12 +67,6 @@ static_assert(static_cast<uint32_t>(hipMemRangeAttributeLastPrefetchLocation) ==
 static_assert(static_cast<uint32_t>(hipMemRangeAttributeCoherencyMode) ==
                   amd::MemRangeAttribute::CoherencyMode,
               "Enum mismatch with ROCclr!");
-static_assert(static_cast<uint32_t>(hipMemRangeCoherencyModeFineGrain) ==
-                  amd::MemRangeCoherencyMode::FineGrain,
-              "Enum mismatch with ROCclr!");
-static_assert(static_cast<uint32_t>(hipMemRangeCoherencyModeCoarseGrain) ==
-                  amd::MemRangeCoherencyMode::CoarseGrain,
-              "Enum mismatch with ROCclr!");
 
 // ================================================================================================
 static bool AllDevicesSupportPageableMemoryAccess() {

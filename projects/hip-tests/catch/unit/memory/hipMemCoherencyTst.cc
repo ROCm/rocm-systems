@@ -183,6 +183,11 @@ HIP_TEST_CASE(Unit_hipMallocManaged_CoherentTstWthAdvise) {
 // The following tests are disabled for Nvidia as they are not applicable
 #if HT_AMD
 HIP_TEST_CASE(Unit_hipMalloc_CoherentTst) {
+  const auto backend = HipTest::ActiveBackend();
+  if (backend == HipTest::Backend::kPal || (HT_WIN && backend == HipTest::Backend::kUnknown)) {
+    HIP_SKIP_TEST("PAL does not support hipMemRangeAttributeCoherencyMode.");
+  }
+
   HIP_CHECK(hipSetDevice(0));
   int *Ptr = nullptr, SIZE = sizeof(int);
   uint32_t svm_attrib = 0;

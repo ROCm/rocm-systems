@@ -9,32 +9,25 @@
 #include <resource_guards.hh>
 #include <utils.hh>
 
-#if HT_AMD && HT_WIN
-/**
- * Test Description
- * ------------------------
- *  - Checks that `hipMemRangeAttributeCoherencyMode` distinguishes `hipHostMallocCoherent`
- *    from `hipHostMallocNonCoherent` independently of device memory support.
- * Test source
- * ------------------------
- *  - unit/memory/hipMemRangeGetAttribute.cc
- * Test requirements
- * ------------------------
- *  - AMD HIP on Windows.
- */
+#if HT_AMD
+
+ //Checks that `hipMemRangeGetAttribute` reports `hipMemRangeCoherencyModeFineGrain`
+ //for host memory allocated with `hipHostMallocCoherent`.
 HIP_TEST_CASE(Unit_hipMemRangeGetAttribute_Positive_CoherencyMode_Host) {
+  const auto backend = HipTest::ActiveBackend();
+  if (backend == HipTest::Backend::kPal || (HT_WIN && backend == HipTest::Backend::kUnknown)) {
+    HIP_SKIP_TEST("PAL does not support hipMemRangeAttributeCoherencyMode.");
+  }
+
   const auto size = GENERATE(kPageSize, size_t{8} << 20);
-  const auto flags = GENERATE(as<unsigned int>{}, hipHostMallocCoherent, hipHostMallocNonCoherent);
-  CAPTURE(size, flags);
-  LinearAllocGuard<void> host(LinearAllocs::hipHostMalloc, size, flags);
+  CAPTURE(size);
+  LinearAllocGuard<void> host(LinearAllocs::hipHostMalloc, size, hipHostMallocCoherent);
   uint32_t mode = hipMemRangeCoherencyModeIndeterminate;
   HIP_CHECK(hipMemRangeGetAttribute(&mode, sizeof(mode), hipMemRangeAttributeCoherencyMode,
                                     host.ptr(), host.size_bytes()));
-  const auto expected = flags == hipHostMallocCoherent ? hipMemRangeCoherencyModeFineGrain
-                                                       : hipMemRangeCoherencyModeCoarseGrain;
-  REQUIRE(mode == expected);
+  REQUIRE(mode == hipMemRangeCoherencyModeFineGrain);
 }
-#endif  // HT_AMD && HT_WIN
+#endif  // HT_AMD
 
 HIP_TEST_CASE(Unit_hipMemRangeGetAttribute_Positive_ReadMostly_Basic) {
   CHECK_MANAGED_MEMORY_SUPPORT
