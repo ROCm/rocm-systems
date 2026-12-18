@@ -225,11 +225,11 @@ def _collapse_multiple_marker_passes(
             stitch_key="",
             function_ordinal=None,
             disagreeing_values=(
-                f"per-pass marker counts {pass_counts}. ML API trace "
-                "analysis needs the same markers on every application "
-                "replay. Profile again with "
-                "--iteration-multiplexing so counters are collected in one "
-                "run."
+                f"per-pass marker counts {pass_counts}\n"
+                "ML API trace analysis needs the same markers on every "
+                "application replay.\n"
+                "Profile again with --iteration-multiplexing so counters "
+                "are collected in one run."
             ),
         )
     expected_passes = set(range(len(pass_frames)))
@@ -245,11 +245,11 @@ def _collapse_multiple_marker_passes(
                 stitch_key=str(stitch_key),
                 function_ordinal=int(ordinal),
                 disagreeing_values=(
-                    f"missing passes {missing_passes}. ML API trace "
-                    "analysis needs the same markers on every application "
-                    "replay. Profile again with "
-                    "--iteration-multiplexing so counters are collected in "
-                    "one run."
+                    f"missing passes {missing_passes}\n"
+                    "ML API trace analysis needs the same markers on every "
+                    "application replay.\n"
+                    "Profile again with --iteration-multiplexing so counters "
+                    "are collected in one run."
                 ),
             )
         present_ids = sorted(present_passes)
@@ -297,19 +297,20 @@ def _check_kernel_names_match_across_passes(
             first_word = "kernel" if first_kernel_count == 1 else "kernels"
             later_word = "kernel" if later_kernel_count == 1 else "kernels"
             disagreeing_values += (
-                f". The first pass has {first_kernel_count} {first_word}. "
+                f"\nThe first pass has {first_kernel_count} {first_word}.\n"
                 f"The other {len(kernel_name_sets) - 1} passes each have "
-                f"{later_kernel_count} {later_word}. This looks like a "
-                "warmup run. To use multi-pass profiling, run the workload "
-                "once before you profile it. You can also profile with "
-                "--iteration-multiplexing."
+                f"{later_kernel_count} {later_word}.\n"
+                "This looks like a warmup run.\n"
+                "To use multi-pass profiling, run the workload once before "
+                "you profile it.\n"
+                "You can also profile with --iteration-multiplexing."
             )
         else:
             disagreeing_values += (
-                ". ML API trace analysis needs the same kernels on every "
-                "application replay. Profile again with "
-                "--iteration-multiplexing so counters are collected in one "
-                "run."
+                "\nML API trace analysis needs the same kernels on every "
+                "application replay.\n"
+                "Profile again with --iteration-multiplexing so counters "
+                "are collected in one run."
             )
         raise PassMarkerMismatchError(
             stitch_key=str(stitch_key),

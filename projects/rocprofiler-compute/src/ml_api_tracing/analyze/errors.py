@@ -8,6 +8,26 @@ from typing import List, Optional
 _UNMATCHED_KERNEL_NAME_PREVIEW = 10
 
 
+def _format_pass_marker_mismatch_message(
+    stitch_key: str,
+    function_ordinal: Optional[int],
+    disagreeing_values: str,
+) -> str:
+    """Join the mismatch title, optional location, and detail lines."""
+    lines = ["Pass marker mismatch"]
+    location_parts: List[str] = []
+    if stitch_key:
+        location_parts.append(f"stitch_key={stitch_key}")
+    if function_ordinal is not None:
+        location_parts.append(f"function_ordinal={function_ordinal}")
+    if location_parts:
+        lines.append(" ".join(location_parts))
+    lines.extend(
+        part.strip() for part in disagreeing_values.split("\n") if part.strip()
+    )
+    return "\n\t".join(lines)
+
+
 def _format_unmatched_kernel_message(count: int, kernel_names: List[str]) -> str:
     """Summarize unmatched dispatches with a bounded list of kernel names."""
     preview = ", ".join(kernel_names[:_UNMATCHED_KERNEL_NAME_PREVIEW])
@@ -56,14 +76,10 @@ class PassMarkerMismatchError(FatalMlApiTraceError):
         self.stitch_key = stitch_key
         self.function_ordinal = function_ordinal
         self.disagreeing_values = disagreeing_values
-        ordinal_text = (
-            f" function_ordinal={function_ordinal}"
-            if function_ordinal is not None
-            else ""
-        )
         super().__init__(
-            "Pass marker mismatch"
-            f" stitch_key={stitch_key}{ordinal_text}: {disagreeing_values}"
+            _format_pass_marker_mismatch_message(
+                stitch_key, function_ordinal, disagreeing_values
+            )
         )
 
 
