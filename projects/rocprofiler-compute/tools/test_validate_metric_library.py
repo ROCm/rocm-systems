@@ -322,10 +322,28 @@ def test_collectables_need_a_formula(tree, text, message):
     assert any(message in error for error in validate(tree))
 
 
-def test_unmeasured_ceiling(tree):
+def test_unmeasured_ceiling(tree, monkeypatch):
     write_base_metrics(tree, with_peak_empirical(BASE_METRIC, "FP16Flops"))
+    # Non-empty measured set so ceiling checks run; FP16Flops is absent.
+    monkeypatch.setattr(
+        validate_metric_library, "arch_ceilings", lambda arch: {"I8Ops"}
+    )
     errors = validate(tree)
     assert any("does not measure FP16Flops on gfx_base" in error for error in errors)
+
+
+def test_no_roofline_child_may_keep_inherited_peak_empirical(tree, monkeypatch):
+    """A child with no roofline may keep peak_empirical from its parent."""
+    write_base_metrics(tree, with_peak_empirical(BASE_METRIC, "FP16Flops"))
+    monkeypatch.setattr(
+        validate_metric_library,
+        "arch_ceilings",
+        lambda arch: {"FP16Flops", "I8Ops"} if arch == "gfx_base" else set(),
+    )
+    errors = validate(tree)
+    assert not any("does not measure" in error for error in errors)
+    assert not any(error.startswith("[gfx_c1]") for error in errors)
+    assert not any(error.startswith("[gfx_c2]") for error in errors)
 
 
 def test_measured_ceiling_needs_a_metric(tree, measured):

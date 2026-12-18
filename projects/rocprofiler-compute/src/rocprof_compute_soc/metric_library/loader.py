@@ -23,6 +23,7 @@ METRIC_LIBRARY_PARENT_ARCH: Dict[str, Optional[str]] = {
     "gfx950": "gfx942",
     "gfx110x": None,
     "gfx115x": None,
+    "gfx117x": "gfx115x",
     "gfx120x": None,
     "gfx1250": None,
 }

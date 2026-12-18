@@ -27,6 +27,8 @@ detect_architecture(const char* arch, char* out_name, size_t out_name_sz, int* o
         int         typ;
     } map[] = {
         {"gfx1250", 7},
+        {"gfx1171", 9},
+        {"gfx1170", 9},
         {"gfx1103", 8},
         {"gfx1102", 8},
         {"gfx1101", 8},
@@ -63,6 +65,7 @@ arch_description(int arch_type)
         case 7: return "gfx1250";
         case 8:
             return "RDNA3/gfx110x (dGPU + Ryzen APU)";
+        case 9: return "GFX11.7 (gfx1170/gfx1171)";
         default: return "Unknown Architecture";
     }
 }

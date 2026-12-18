@@ -520,6 +520,19 @@ def test_every_metric_reads_one_pass(gpu_arch: str) -> None:
     )
 
 
+@pytest.mark.parametrize("gpu_arch", ["gfx1170", "gfx1171"])
+def test_gfx117x_reads_the_gfx115x_counters(gpu_arch: str) -> None:
+    """GFX11.7 has no counter delta from its GFX11.5 base, so it collects the
+    same default-profile counters as gfx1153."""
+    counters_of = {}
+    for arch in (gpu_arch, "gfx1153"):
+        soc = offline_soc(arch, [], membw_analysis=False)
+        soc.set_perfmon_config(mi_gpu_specs.get_perfmon_config(arch))
+        counters_of[arch], _ = soc.detect_counters()
+    assert counters_of[gpu_arch]
+    assert counters_of[gpu_arch] == counters_of["gfx1153"]
+
+
 @pytest.mark.parametrize("gpu_arch", CONFIG_ARCHS)
 def test_set_selects_its_library_metric_ids(gpu_arch: str) -> None:
     """--set selects the metric library ids of its set, and profile saves them."""

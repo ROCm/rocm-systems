@@ -43,6 +43,15 @@
 #    define HAS_ASYNC_LDS       1
 #endif
 
+// GFX11.7 (gfx1170/gfx1171): GFX11.5 graphics core + GFX12 shader processor
+#if defined(__gfx1170__) || defined(__gfx1171__)
+#    define ARCH_GFX117X        1
+#    define ARCH_NAME           "GFX11.7 (gfx117x)"
+#    define HAS_HW_FP64_ATOMICS 0
+#    define HAS_FP8             1
+#    define HAS_ASYNC_LDS       1
+#endif
+
 // gfx110x RDNA3 family (dGPU + Ryzen APU)
 #if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || \
     defined(__gfx1103__)

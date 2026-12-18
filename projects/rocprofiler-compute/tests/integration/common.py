@@ -228,7 +228,7 @@ def gpu_soc():
 
 def skip_unsupported_pc_sampling_soc(soc, is_stochastic=False):
     """Skip PC-sampling tests on SoCs that do not support the selected mode."""
-    unsupported_socs = {"MI100", "RDNA3.5", "RDNA4"}
+    unsupported_socs = {"MI100", "RDNA3.5", "GFX117X_SERIES", "RDNA4"}
     if is_stochastic:
         unsupported_socs.add("MI200")
 

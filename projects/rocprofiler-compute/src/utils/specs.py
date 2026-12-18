@@ -50,11 +50,11 @@ VERSION_LOC: List[str] = [
 def spec_family_for_arch(gpu_arch: Optional[str]) -> Type["MachineSpecs"]:
     """Return the MachineSpecs subclass for a GPU arch (by series).
 
-    RDNA3, RDNA3.5 and RDNA4 share shader-array GL1 caches and GDDR channel fields.
-    Other supported families use the CDNA specification record.
+    RDNA3, RDNA3.5, GFX11.7 and RDNA4 share shader-array GL1 caches and GDDR
+    channel fields. Other supported families use the CDNA specification record.
     """
     series = mi_gpu_specs.get_gpu_series(gpu_arch) if gpu_arch else None
-    if series and series.upper() in {"RDNA3", "RDNA3.5", "RDNA4"}:
+    if series and series.upper() in {"RDNA3", "RDNA3.5", "GFX117X_SERIES", "RDNA4"}:
         return MachineSpecsRDNA
     return MachineSpecsCDNA
 
@@ -1093,7 +1093,7 @@ class MachineSpecsCDNA(MachineSpecs):
 @_kw_only
 @dataclass(repr=False)
 class MachineSpecsRDNA(MachineSpecs):
-    """Specs of RDNA 3, RDNA 3.5 and RDNA 4 GPUs.
+    """Specs of RDNA 3, RDNA 3.5, GFX11.7 and RDNA 4 GPUs.
 
     They also hold the number of GL1 caches and of GDDR channels.
     """

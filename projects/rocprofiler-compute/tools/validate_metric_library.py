@@ -14,7 +14,8 @@ For every arch in METRIC_LIBRARY_PARENT_ARCH, check that:
 - no two metrics on an arch share a formula or a name;
 - a formula has one id on every arch;
 - every formula and peak parses;
-- each measured roofline ceiling of the arch is the peak_empirical of one metric;
+- each measured roofline ceiling of the arch is the peak_empirical of one metric
+  (skipped when the arch has no roofline, so a child may keep inherited peaks);
 - each set lists metric ids of the arch and fits in one profiling pass;
 - top-level keys are sorted;
 - a metric view of the arch shows each metric.
@@ -460,8 +461,14 @@ def _expression_error(expression: object) -> Optional[str]:
 
 def _ceiling_errors(arch: str, metrics: Dict[str, Any]) -> List[str]:
     """Report a measured ceiling with no metric or with two, and a metric with an
-    unmeasured ceiling."""
+    unmeasured ceiling.
+
+    An arch with no roofline (empty measured set) skips these checks so a child
+    of a roofline parent may keep inherited peak_empirical fields.
+    """
     measured = arch_ceilings(arch)
+    if not measured:
+        return []
     without_metric = {
         *CEILINGS_WITHOUT_METRIC,
         *ARCH_CEILINGS_WITHOUT_METRIC.get(arch, ()),

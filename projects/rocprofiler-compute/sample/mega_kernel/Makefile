@@ -4,7 +4,7 @@
 # AMD GPU Mega Kernel Unit Test - Makefile
 #
 # Supported offload-arch values (single source for per-arch binaries):
-ARCHES := gfx950 gfx942 gfx90a gfx908 gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153 gfx1201 gfx1200 gfx1250
+ARCHES := gfx950 gfx942 gfx90a gfx908 gfx1100 gfx1101 gfx1102 gfx1103 gfx1150 gfx1151 gfx1152 gfx1153 gfx1170 gfx1171 gfx1201 gfx1200 gfx1250
 ARCH_BINS := $(addprefix mega_kernel_test_,$(ARCHES))
 #
 #   CDNA (Compute/Datacenter):
@@ -24,6 +24,9 @@ ARCH_BINS := $(addprefix mega_kernel_test_,$(ARCHES))
 #   - Strix Halo  (RDNA 3.5): gfx1151
 #   - Krackan     (RDNA 3.5): gfx1152
 #   - Gorgon Point (RDNA 3.5): gfx1153
+#
+#   GFX11.7 (gfx117x, experimental):
+#   - gfx1170 / gfx1171: GFX11.5 base + GFX12 shader processor
 #
 #   RDNA4 (Consumer):
 #   - RX 9070 XT/9070 (RDNA4): gfx1201

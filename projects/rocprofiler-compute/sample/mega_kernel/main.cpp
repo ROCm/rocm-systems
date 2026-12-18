@@ -249,7 +249,8 @@ print_test_result(const char* test_name, int passed, int expected = 1)
 
 // Global variable to store detected architecture for later use
 static char g_arch_name[64] = "";
-// 0=unknown, 1=gfx90a, 2=gfx942, 3=gfx950, 4=gfx1200, 5=gfx1201, 6=gfx115x, 7=gfx1250, 8=gfx110x
+// 0=unknown, 1=gfx90a, 2=gfx942, 3=gfx950, 4=gfx1200, 5=gfx1201, 6=gfx115x,
+// 7=gfx1250, 8=gfx110x, 9=gfx117x
 static int g_arch_type = 0;
 
 namespace {
@@ -997,6 +998,13 @@ main(int argc, char** argv)
                    "gfx1103 Ryzen APU\n");
             printf("  - Wave32 native, WGP architecture\n");
             printf("  - No gfx110x-specific code path yet; generic tests only\n");
+            break;
+
+        case 9:  // GFX11.7
+            printf("  - GFX11.7 (gfx1170/gfx1171): GFX11.5 base + GFX12 shader "
+                   "processor\n");
+            printf("  - Wave32 native, WGP architecture\n");
+            printf("  - Experimental rocprof-compute support\n");
             break;
 
         case 7:  // gfx1250

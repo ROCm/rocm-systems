@@ -39,7 +39,7 @@ and tell the user.
 If the table marks the GPU as experimental, add `--experimental` to every
 `rocprof-compute profile` and `rocprof-compute analyze` command.
 
-On gfx115x and gfx120x GPUs, counters can read zero while the performance level
+On gfx115x, gfx117x and gfx120x GPUs, counters can read zero while the performance level
 is `AUTO` (see the [FAQ](../../docs/reference/faq.rst)). Check the level with
 `amd-smi metric --perf-level`. If it reads `AUTO`, ask the user to run
 `sudo amd-smi set --perf-level STABLE_STD` before profiling, and
@@ -75,10 +75,11 @@ which takes extra time. They are skipped when `-b` or `--set` selects blocks
 that leave out roofline (block 4), so an existing profile collected that way has
 no roofline data. On ROCm 10.3 and earlier, `--no-roof` also skips them.
 
-MI100 (gfx908) does not support the roofline microbenchmarks. Every other
-supported architecture does. On MI100 a full profile skips the benchmark and
-still succeeds, and selecting roofline fails, so a missing roofline there is not
-a mistake in how the profile was run. Never tell an MI100 user to re-profile to get roofline; use
+MI100 (gfx908), RDNA3 (gfx110x), and GFX11.7 (gfx117x) do not support the
+roofline microbenchmarks. Every other supported architecture does. On those
+GPUs a full profile skips the benchmark and still succeeds, and selecting
+roofline fails, so a missing roofline there is not a mistake in how the profile
+was run. Never tell those users to re-profile to get roofline; use
 Speed-of-Light and the `rocprof-compute-memory` skill instead. Confirm support
 for a new architecture against
 [compatible-accelerators.rst](../../docs/reference/compatible-accelerators.rst).

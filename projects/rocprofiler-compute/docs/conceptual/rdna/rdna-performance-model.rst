@@ -27,6 +27,11 @@ RDNA3.5 and RDNA4 require power-gating changes before profiling. See
    ``rocprof-compute --experimental profile -n <name> -- <app>`` and
    ``rocprof-compute --experimental analyze -p <workload>``.
 
+   GFX11.7 (gfx1170 and gfx1171) support is also experimental. GFX11.7 combines the
+   GFX11.5 base IP with a GFX12 shader processor. It uses the RDNA3.5 (gfx115x)
+   panels, because no GFX11.7-versus-GFX11.5 performance-counter additions or
+   removals are established. Roofline benchmarking is not supported on gfx117x.
+
 .. note::
 
   * For AMD Instinct™ GPUs (CDNA-CDNA4), see :doc:`../cdna/cdna-performance-model`.
@@ -96,7 +101,8 @@ Metric chapters
 The chapters below cover RDNA3 (gfx110x), RDNA3.5 (gfx115x) and RDNA4 (gfx120x).
 On discrete gfx1100, gfx1101 and gfx1102 the Memory Chart ends at GCEA toward
 VRAM. On gfx1103 Ryzen APUs the Memory Chart uses the same system-memory layout
-as gfx115x. Roofline benchmarking is not supported on RDNA3 (gfx110x).
+as gfx115x. Roofline benchmarking is not supported on RDNA3 (gfx110x) or
+GFX11.7 (gfx117x).
 
 * :doc:`system-speed-of-light`: The top-level metrics and how they count FLOPs and bandwidth.
 

@@ -66,10 +66,26 @@ BUILT_IN_VIEWS: Dict[int, Dict[str, Any]] = {
 }
 
 
+def _views_arch_dir(arch: str) -> Path:
+    """Return the metric-views directory for arch, falling back to parent archs.
+
+    Child metric-library archs such as gfx117x may have no view directory of
+    their own; they reuse the parent's panels (gfx115x).
+    """
+    config_arch = canonical_config_arch(arch)
+    chain_arch = config_arch
+    while chain_arch is not None:
+        arch_dir = config.metric_views_dir / chain_arch
+        if arch_dir.is_dir():
+            return arch_dir
+        chain_arch = METRIC_LIBRARY_PARENT_ARCH.get(chain_arch)
+    return config.metric_views_dir / (config_arch or "")
+
+
 def load_views(arch: str) -> "OrderedDict[int, Dict[str, Any]]":
     """Return the views of arch, built-in ones included, sorted by panel id."""
     views = copy.deepcopy(BUILT_IN_VIEWS)
-    arch_dir = config.metric_views_dir / canonical_config_arch(arch)
+    arch_dir = _views_arch_dir(arch)
     for path in sorted(arch_dir.glob("*.yaml")):
         match = VIEW_FILE_RE.match(path.name)
         if match is None:

@@ -89,16 +89,30 @@ def is_gfx110x(gpu_arch: Optional[str]) -> bool:
     return bool(gpu_arch and gpu_arch.startswith("gfx110"))
 
 
+def is_gfx117x(gpu_arch: Optional[str]) -> bool:
+    """Return True if gpu_arch is a gfx117x (GFX11.7) architecture.
+
+    GFX11.7 is a GFX11.5 base with a GFX12 shader processor.
+    """
+    return bool(gpu_arch and gpu_arch.startswith("gfx117"))
+
+
 def is_gfx120x(gpu_arch: Optional[str]) -> bool:
     """Return True if gpu_arch is a gfx120x (RDNA 4) architecture."""
     return bool(gpu_arch and gpu_arch.startswith("gfx120"))
 
 
 def canonical_config_arch(gpu_arch: Optional[str]) -> Optional[str]:
-    """Map a GPU arch to the directory name its metric library and views use, gfx115x
-    for gfx1150 to gfx1153."""
+    """Map a GPU arch to the directory name its metric library and views use.
+
+    gfx1150–gfx1153 use ``gfx115x/``. gfx117x is a child of that library (one
+    TCP per CU for GL0 Busy) and maps to ``gfx117x/``. Views fall back to the
+    gfx115x panels when a child has no view directory of its own.
+    """
     if gpu_arch is None:
         return None
+    if is_gfx117x(gpu_arch):
+        return "gfx117x"
     if is_gfx115x(gpu_arch):
         return "gfx115x"
     if is_gfx110x(gpu_arch):

@@ -107,9 +107,25 @@ def test_arch_chain_of_real_archs():
     assert loader.arch_chain("gfx1102") == ["gfx110x"]
     assert loader.arch_chain("gfx1103") == ["gfx110x"]
     assert loader.arch_chain("gfx1151") == ["gfx115x"]
+    assert loader.arch_chain("gfx1170") == ["gfx115x", "gfx117x"]
+    assert loader.arch_chain("gfx1171") == ["gfx115x", "gfx117x"]
     assert loader.arch_chain("gfx1200") == ["gfx120x"]
     assert loader.arch_chain("gfx1201") == ["gfx120x"]
     assert loader.arch_chain("gfx1250") == ["gfx1250"]
+
+
+def test_gfx117x_gl0_busy_uses_cu_per_gpu_not_wgp_count():
+    """GFX11.7 has one TCP per CU; gfx115x/gfx110x keep one TCP per WGP."""
+    library_dir = loader.default_metric_library_dir()
+    gfx117x = loader.MetricLibrary.load(library_dir, "gfx1170")
+    gfx115x = loader.MetricLibrary.load(library_dir, "gfx1153")
+    gfx110x = loader.MetricLibrary.load(library_dir, "gfx1100")
+    assert (
+        gfx117x.metrics["gl0.busy"]["formula"]
+        == "100 * SUM(TCP_GATE_EN2) / SUM(GRBM_GUI_ACTIVE * $cu_per_gpu)"
+    )
+    assert "cu_per_gpu / 2" in gfx115x.metrics["gl0.busy"]["formula"]
+    assert "cu_per_gpu / 2" in gfx110x.metrics["gl0.busy"]["formula"]
 
 
 def test_arch_chain_rejects_unknown_arch():
