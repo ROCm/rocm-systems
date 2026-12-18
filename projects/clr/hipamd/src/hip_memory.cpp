@@ -4250,6 +4250,123 @@ hipError_t hipMemcpyWithAttributesAsync(void* dst, const void* src, size_t size,
 }
 
 // ================================================================================================
+#if defined(WITH_PAL_DEVICE) && !defined(WITH_HSA_DEVICE) && defined(_WIN64)
+static bool IsStreamPlane(const hipMemcpy3DBatchOp& op) {
+  return op.srcAccessOrder == hipMemcpySrcAccessOrderStream && !op.flags &&
+         op.extent.depth == 1 && op.src.type == hipMemcpyOperandTypePointer &&
+         op.dst.type == hipMemcpyOperandTypePointer && op.src.op.ptr.ptr && op.dst.op.ptr.ptr &&
+         op.src.op.ptr.locHint.type == hipMemLocationTypeInvalid &&
+         op.dst.op.ptr.locHint.type == hipMemLocationTypeInvalid;
+}
+
+static bool IsLocalPlaneCopy(const amd::BatchCopyRectOp& op, int device) {
+  auto* src = op.src_memory;
+  auto* dst = op.dst_memory;
+  if (!src || !dst || src == dst || op.metadata.hostSnapshot_ ||
+      IsManagedMemory(src->getMemFlags()) || IsManagedMemory(dst->getMemFlags())) {
+    return false;
+  }
+  const bool upload = getMemoryType(src) == hipMemoryTypeHost;
+  return upload != (getMemoryType(dst) == hipMemoryTypeHost) &&
+         (upload ? dst : src)->getUserData().deviceId == device &&
+         ihipGetMemcpyType(src, dst, hipMemcpyDefault) != hipCopyBufferP2P;
+}
+
+static bool FitsPlane(const amd::BufferRect& rect, size_t offset, size_t capacity) {
+  return offset <= capacity && rect.end_ <= capacity - offset;
+}
+
+// Reuse the validated layout only after resolving both pointers and checking
+// the bounds at their new offsets in the same allocations.
+static bool ReusePlane(const hipMemcpy3DBatchOp& current, const hipMemcpy3DBatchOp& prior,
+                       int device, std::vector<amd::BatchCopyRectOp>& ops) {
+  if (!IsStreamPlane(current) || !IsStreamPlane(prior) ||
+      current.extent.width != prior.extent.width ||
+      current.extent.height != prior.extent.height) {
+    return false;
+  }
+  auto same = [&](const auto& a, const auto& b) {
+    return a.rowLength == b.rowLength && a.rowLength >= current.extent.width &&
+           a.layerHeight == b.layerHeight && a.layerHeight >= current.extent.height;
+  };
+  if (!same(current.src.op.ptr, prior.src.op.ptr) || !same(current.dst.op.ptr, prior.dst.op.ptr)) {
+    return false;
+  }
+  const auto& last = ops.back();
+  amd::Memory *src = nullptr, *dst = nullptr;
+  size_t x = 0, y = 0;
+  getMemoryObjectPairs(hip::getCurrentDevice(), current.src.op.ptr.ptr, current.dst.op.ptr.ptr,
+                       src, dst, x, y);
+  auto valid = [](amd::Memory* mem, const amd::BufferRect& rect, size_t offset) {
+    return !mem->parent() && !(mem->getMemFlags() & CL_MEM_VA_RANGE_AMD) &&
+           FitsPlane(rect, offset, mem->getSize());
+  };
+  if (src != last.src_memory || dst != last.dst_memory || !IsLocalPlaneCopy(last, device) ||
+      !valid(src, last.src_rect, x) || !valid(dst, last.dst_rect, y)) {
+    return false;
+  }
+  auto next = last;
+  next.src_rect.start_ = x;
+  next.dst_rect.start_ = y;
+  ops.push_back(next);
+  return true;
+}
+
+// PAL can submit consecutive, disjoint planes as one typed SDMA rectangle.
+// Keep validation and failure indices at the original per-entry granularity.
+static void CombineBatchPlanes(std::vector<amd::BatchCopyRectOp>& ops,
+                               const hipMemcpy3DBatchOp* descriptors, int device) {
+  if (ops.size() < 2) {
+    return;
+  }
+  constexpr size_t maxRows = 0x3fff;
+  constexpr size_t maxPlanes = 0x7ff;
+  constexpr size_t texelBytes = 16;
+  constexpr size_t maxRowPitchBytes = 0x3fff * texelBytes;
+  constexpr size_t maxSlicePitchBytes = 0xffffff;
+  auto eligible = [device](const amd::BatchCopyRectOp& op, const hipMemcpy3DBatchOp& desc) {
+    if (!IsStreamPlane(desc) || op.size[2] != 1 || op.size[1] > maxRows ||
+        !IsLocalPlaneCopy(op, device)) {
+      return false;
+    }
+    auto fits = [&](const amd::BufferRect& rect, size_t capacity) {
+      return ((op.size[0] | rect.start_ | rect.rowPitch_ | rect.slicePitch_) & (texelBytes - 1)) == 0 &&
+             rect.rowPitch_ >= op.size[0] && rect.rowPitch_ <= maxRowPitchBytes &&
+             rect.slicePitch_ >= rect.rowPitch_ * op.size[1] && rect.slicePitch_ <= maxSlicePitchBytes &&
+             FitsPlane(rect, rect.start_, capacity);
+    };
+    return fits(op.src_rect, op.src_memory->getSize()) && fits(op.dst_rect, op.dst_memory->getSize());
+  };
+  size_t last = 0;
+  bool previous = eligible(ops[0], descriptors[0]);
+  for (size_t i = 1; i < ops.size(); ++i) {
+    auto& run = ops[last];
+    const auto& next = ops[i];
+    const bool current = eligible(next, descriptors[i]);
+    const size_t depth = run.size[2];
+    auto adjacent = [depth](const amd::BufferRect& a, const amd::BufferRect& b) {
+      return a.rowPitch_ == b.rowPitch_ && a.slicePitch_ == b.slicePitch_ &&
+             b.start_ > a.start_ && b.start_ - a.start_ == depth * a.slicePitch_;
+    };
+    if (previous && current && depth < maxPlanes && run.src_memory == next.src_memory &&
+        run.dst_memory == next.dst_memory && run.size[0] == next.size[0] &&
+        run.size[1] == next.size[1] && adjacent(run.src_rect, next.src_rect) &&
+        adjacent(run.dst_rect, next.dst_rect)) {
+      ++run.size.c[2];
+      run.src_rect.end_ += run.src_rect.slicePitch_;
+      run.dst_rect.end_ += run.dst_rect.slicePitch_;
+    } else {
+      ++last;
+      if (last != i) {
+        ops[last] = next;
+      }
+    }
+    previous = current;
+  }
+  ops.erase(ops.begin() + last + 1, ops.end());
+}
+#endif
+
 // Shared implementation behind hipMemcpy3DBatchAsync and hipMemcpy3DWithAttributesAsync. Callers
 // validate flags, opList and the stream before handing the operations over.
 static hipError_t ihipMemcpy3DBatch(size_t numOps, struct hipMemcpy3DBatchOp* opList,
@@ -4273,6 +4390,13 @@ static hipError_t ihipMemcpy3DBatch(size_t numOps, struct hipMemcpy3DBatchOp* op
   std::vector<EntryCopy> per_entry_copies;
   std::vector<HIP_MEMCPY3D> host_copies;
   for (size_t i = 0; i < numOps; ++i) {
+#if defined(WITH_PAL_DEVICE) && !defined(WITH_HSA_DEVICE) && defined(_WIN64)
+    auto& prior_ops = copy_ops_by_device[hip_stream->DeviceId()];
+    if (i && per_entry_copies.empty() && prior_ops.size() == i &&
+        ReusePlane(opList[i], opList[i - 1], hip_stream->DeviceId(), prior_ops)) {
+      continue;
+    }
+#endif
     const hipMemcpySrcAccessOrder access_order = opList[i].srcAccessOrder;
     if (access_order < hipMemcpySrcAccessOrderStream || access_order > hipMemcpySrcAccessOrderAny) {
       *failIdx = i;
@@ -4430,6 +4554,14 @@ static hipError_t ihipMemcpy3DBatch(size_t numOps, struct hipMemcpy3DBatchOp* op
         break;
     }
   }
+
+#if defined(WITH_PAL_DEVICE) && !defined(WITH_HSA_DEVICE) && defined(_WIN64)
+  // Only a complete single-device group has one-to-one descriptor indices.
+  auto& local_ops = copy_ops_by_device[hip_stream->DeviceId()];
+  if (per_entry_copies.empty() && local_ops.size() == numOps) {
+    CombineBatchPlanes(local_ops, opList, hip_stream->DeviceId());
+  }
+#endif
 
   std::vector<std::shared_ptr<amd::Buffer>> host_snapshots(g_devices.size());
   for (size_t device_id = 0; device_id < host_sources.size(); ++device_id) {

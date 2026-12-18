@@ -1359,6 +1359,68 @@ HIP_TEST_CASE(Unit_hipMemcpy3DBatchAsync_DuringApiCall_AllocationFailure) {
 }
 #endif
 
+HIP_TEST_CASE(Unit_hipMemcpy3DBatchAsync_PinnedPlanes) {
+  constexpr size_t count = 5, width = 256, height = 8;
+  constexpr size_t hostPitch = 384, devicePitch = 512;
+  constexpr size_t hostRows = 10, deviceRows = 12;
+  constexpr size_t hostStride = hostPitch * hostRows, deviceStride = devicePitch * deviceRows;
+  constexpr size_t hostOffset = 16, deviceOffset = 32, guard = 16;
+  constexpr size_t snapshotPlane = 2, invalidPlane = 3;
+  constexpr size_t hostBytes = hostOffset + count * hostStride + guard;
+  constexpr size_t deviceBytes = deviceOffset + count * deviceStride + guard;
+  StreamGuard stream(Streams::created);
+  LinearAllocGuard<uint8_t> host(LinearAllocs::hipHostMalloc, hostBytes);
+  LinearAllocGuard<uint8_t> device(LinearAllocs::hipMalloc, deviceBytes);
+  for (bool snapshot : {false, true}) {
+    CAPTURE(snapshot);
+    std::array<hipMemcpy3DBatchOp, count> ops{};
+    std::vector<uint8_t> source(hostBytes, 0x51), expected(deviceBytes, 0xad), actual(deviceBytes);
+    HIP_CHECK(hipMemcpy(device.ptr(), expected.data(), deviceBytes, hipMemcpyHostToDevice));
+    for (size_t i = 0; i < count; ++i) {
+      const size_t src = hostOffset + i * hostStride;
+      const size_t dst = deviceOffset + i * deviceStride;
+      ops[i] = MakePointerToPointerOp(host.host_ptr() + src, device.ptr() + dst,
+                                      make_hipExtent(width, height, 1));
+      ops[i].src.op.ptr.rowLength = hostPitch;
+      ops[i].src.op.ptr.layerHeight = hostRows;
+      ops[i].dst.op.ptr.rowLength = devicePitch;
+      ops[i].dst.op.ptr.layerHeight = deviceRows;
+      ops[i].srcAccessOrder =
+          snapshot && i == snapshotPlane ? hipMemcpySrcAccessOrderDuringApiCall
+                                         : hipMemcpySrcAccessOrderStream;
+      for (size_t y = 0; y < height; ++y) {
+        for (size_t x = 0; x < width; ++x) {
+          source[src + y * hostPitch + x] = expected[dst + y * devicePitch + x] =
+              static_cast<uint8_t>(i * 37 + y * 13 + x);
+        }
+      }
+    }
+    std::copy(source.begin(), source.end(), host.host_ptr());
+    HipTest::StreamCopyGate gate(stream.stream(), std::chrono::seconds(2));
+    size_t fail = 0;
+    HIP_CHECK(hipMemcpy3DBatchAsync(count, ops.data(), &fail, 0, stream.stream()));
+    REQUIRE(fail == SIZE_MAX);
+    if (snapshot) {
+      // Only the during-call plane may be overwritten before stream completion.
+      constexpr size_t offset = hostOffset + snapshotPlane * hostStride;
+      std::fill_n(host.host_ptr() + offset, hostStride, 0xee);
+      std::fill_n(source.data() + offset, hostStride, 0xee);
+    }
+    gate.release();
+    HIP_CHECK(hipStreamSynchronize(stream.stream()));
+    REQUIRE_FALSE(gate.timed_out());
+    HIP_CHECK(hipMemcpy(actual.data(), device.ptr(), deviceBytes, hipMemcpyDeviceToHost));
+    CHECK(std::equal(source.begin(), source.end(), host.host_ptr()));
+    CHECK(std::equal(expected.begin(), expected.end(), actual.begin()));
+
+    ops[invalidPlane].src.op.ptr.rowLength = width - 1;
+    HIP_CHECK_ERROR(hipMemcpy3DBatchAsync(count, ops.data(), &fail, 0, stream.stream()),
+                    hipErrorInvalidValue);
+    CHECK(fail == invalidPlane);
+    static_cast<void>(hipGetLastError());
+  }
+}
+
 /**
  * End doxygen group MemoryTest.
  * @}

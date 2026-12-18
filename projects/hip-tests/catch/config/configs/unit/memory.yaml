@@ -924,6 +924,9 @@ memory:
   Unit_hipMemcpy3DBatchAsync_DuringApiCall_PackedUploads:
     <<: *level_default
     tags: [transfer]
+  Unit_hipMemcpy3DBatchAsync_PinnedPlanes:
+    <<: *level_default
+    tags: [transfer, P1]
   Unit_hipMemcpy3DBatchAsync_DuringApiCall_MixedSourceOrders:
     <<: *level_default
     tags: [transfer]
