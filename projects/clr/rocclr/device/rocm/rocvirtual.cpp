@@ -2397,9 +2397,12 @@ void VirtualGPU::writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet, 
     // sfence drains preceding NT kernarg stores before the valid header is published.
     std::memcpy(reinterpret_cast<char*>(aql_loc) + 4,
                 reinterpret_cast<const char*>(packet) + 4, 60);
-    metadata_preloader_.SetMetadata(packet, header, slot_index, false, device_mem_ring_buf_,
-                                    rest, aql_loc);
+    metadata_preloader_.SetMetadata(packet, header, index & queue_mask, false,
+                                    device_mem_ring_buf_, rest, aql_loc);
     amd::nontemporalStoreFence();
+    if (index == reservation.start_slot) {
+      SerializeAqlHeaderPublishBegin(reservation);
+    }
     packet_store_release(reinterpret_cast<uint32_t*>(aql_loc), header, rest);
   } else {
     amd::nontemporalCopyAQL(aql_loc, packet);
