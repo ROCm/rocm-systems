@@ -762,8 +762,8 @@ if (BUILD_EXAMPLES)
 endif()
 
 # NOTE: The rocshmem4py Python binding is no longer built from this project.
-# It now lives as a standalone Python project at rocm-systems/python/rocshmem
-# and builds independently against an installed rocSHMEM via
+# It now lives as a standalone Python project at
+# rocm-systems/bindings/python/rocshmem4py and builds independently against an
+# installed rocSHMEM via
 # `find_package(rocshmem CONFIG)` (CMAKE_PREFIX_PATH). See that project's
 # README for build/packaging.
-
