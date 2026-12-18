@@ -1,0 +1,28 @@
+# Copyright (c) Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+add_library(
+    pmc-nic-reader-tests
+    OBJECT
+    test_nic_device.cpp
+    test_nic_traits_register_agents.cpp
+)
+
+target_link_libraries(
+    pmc-nic-reader-tests
+    PRIVATE
+        rocprofiler-systems-googletest-library
+        rocprofiler-systems-logger
+        rocprofiler-systems::rocprofiler-systems-headers
+        rocprofiler-systems::rocprofiler-systems-rocm
+        rocprofiler-systems::rocprofiler-systems-compile-definitions
+        rocprofiler-systems::rocprofiler-systems-interface-library
+)
+
+target_include_directories(
+    pmc-nic-reader-tests
+    PRIVATE
+        ${PROJECT_SOURCE_DIR}/source/lib
+        ${PROJECT_SOURCE_DIR}/source/lib/rocprof-sys
+        ${PROJECT_BINARY_DIR}/source/lib
+)
