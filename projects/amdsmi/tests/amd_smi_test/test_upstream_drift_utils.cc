@@ -51,10 +51,17 @@ constexpr int kConnectTimeoutSeconds = 5;  // how long curl waits to connect
 constexpr int kDownloadTimeoutSeconds = 25;
 constexpr size_t kShaLength = 40;
 
-// python3 fallback: argv[1] is the URL and argv[2] the timeout; refuses a redirect off https.
+// Identifies the python3 fallback to the server. git.kernel.org answers 403 to urllib's default
+// User-Agent; curl and wget send their own, which it accepts.
+constexpr const char* kUserAgent =
+    "amd-smi-lib-tests (upstream drift check; +https://github.com/ROCm/rocm-systems)";
+
+// python3 fallback: argv[1] is the URL, argv[2] the timeout and argv[3] the User-Agent; refuses a
+// redirect off https.
 constexpr const char* kPythonFetchScript =
     "import sys, urllib.request\n"
-    "r = urllib.request.urlopen(sys.argv[1], timeout=float(sys.argv[2]))\n"
+    "req = urllib.request.Request(sys.argv[1], headers={'User-Agent': sys.argv[3]})\n"
+    "r = urllib.request.urlopen(req, timeout=float(sys.argv[2]))\n"
     "if not r.geturl().startswith('https://'):\n"
     "    sys.exit('redirected to a non-https URL: ' + r.geturl())\n"
     "sys.stdout.write(r.read().decode())\n";
@@ -184,7 +191,7 @@ FetchResult FetchUrl(const std::string& url) {
         connect_timeout, "--max-time", timeout, url}},
       {"wget",
        {"wget", "-q", "-O", "-", "--max-redirect=0", "--timeout=" + timeout, "--tries=1", url}},
-      {"python3", {"python3", "-c", kPythonFetchScript, url, timeout}},
+      {"python3", {"python3", "-c", kPythonFetchScript, url, timeout, kUserAgent}},
   };
   const DownloadTool* tool = nullptr;
   for (const DownloadTool& candidate : kTools) {
