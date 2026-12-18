@@ -33,6 +33,7 @@ class WslFunctionalReadOnly : public ::testing::Test {
     r = hsaKmtAcquireSystemProperties(&sys_props);
     if (r != HSAKMT_STATUS_SUCCESS) return;
 
+    num_nodes_ = sys_props.NumNodes;
     for (uint32_t i = 0; i < sys_props.NumNodes; ++i) {
       HsaNodeProperties node_props = {};
       if (hsaKmtGetNodeProperties(i, &node_props) != HSAKMT_STATUS_SUCCESS) continue;
@@ -65,6 +66,7 @@ class WslFunctionalReadOnly : public ::testing::Test {
   inline static bool kfd_opened_ = false;
   inline static bool gpu_ok_ = false;
   inline static uint32_t node_id_ = 0;
+  inline static uint32_t num_nodes_ = 0;
 };
 
 #endif  // TESTS_AMD_SMI_TEST_FUNCTIONAL_WSL_WSL_FIXTURE_H_

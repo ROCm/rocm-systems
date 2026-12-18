@@ -157,6 +157,8 @@ static amdsmi_status_t hsakmt_to_amdsmi(HSAKMT_STATUS s) {
 // Placeholder DRM instance for WSL devices — WSL has no /dev/dri.
 static AMDSmiDrm g_wsl_drm;
 
+static std::vector<amdsmi_bdf_t> g_wsl_bdfs;
+
 }  // namespace
 
 // Definition of the global WSL symbol table (declared extern in amd_smi_wsl_syms.h).
@@ -201,6 +203,7 @@ amdsmi_status_t WSLGPUBackend::TryPopulate(std::vector<AMDSmiSocket*>& sockets,
     return hsakmt_to_amdsmi(hstatus);
   }
 
+  g_wsl_bdfs.clear();
   uint32_t gpu_index = 0;
   for (uint32_t node_id = 0; node_id < system_props.NumNodes; ++node_id) {
     HsaNodeProperties node_props = {};
@@ -218,6 +221,7 @@ amdsmi_status_t WSLGPUBackend::TryPopulate(std::vector<AMDSmiSocket*>& sockets,
     std::string path = "wsl_node" + std::to_string(node_id);
     auto* device = new AMDSmiGPUDevice(gpu_index++, path, backend->bdf(), g_wsl_drm);
     device->set_backend(backend);
+    g_wsl_bdfs.push_back(backend->bdf());
 
     std::string socket_id = "wsl:";
     socket_id += std::to_string(static_cast<int>(device->get_processor_type()));
@@ -235,6 +239,7 @@ amdsmi_status_t WSLGPUBackend::TryPopulate(std::vector<AMDSmiSocket*>& sockets,
   // hsaKmtReleaseSystemProperties() is called in Shutdown().
 
   if (gpu_index == 0) {
+    g_wsl_bdfs.clear();
     g_wsl_syms.hsaKmtReleaseSystemProperties();
     g_wsl_syms.hsaKmtCloseKFD();
     return AMDSMI_STATUS_NOT_FOUND;
@@ -245,9 +250,12 @@ amdsmi_status_t WSLGPUBackend::TryPopulate(std::vector<AMDSmiSocket*>& sockets,
 
 bool WSLGPUBackend::IsActive() { return g_wsl_active; }
 
+std::vector<amdsmi_bdf_t> WSLGPUBackend::Bdfs() { return g_wsl_bdfs; }
+
 amdsmi_status_t WSLGPUBackend::Shutdown() {
   if (!g_wsl_active) return AMDSMI_STATUS_SUCCESS;
   g_wsl_active = false;
+  g_wsl_bdfs.clear();
   g_wsl_syms.hsaKmtReleaseSystemProperties();
   HSAKMT_STATUS hret = g_wsl_syms.hsaKmtCloseKFD();
   if (hret != HSAKMT_STATUS_SUCCESS && hret != HSAKMT_STATUS_KERNEL_IO_CHANNEL_NOT_OPENED)

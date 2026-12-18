@@ -13,6 +13,9 @@
 
 #include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "amd_smi/impl/amd_smi_utils.h"
+#ifdef ENABLE_WSL_BACKEND
+#include "amd_smi/impl/amd_smi_wsl_device.h"
+#endif
 #include "amd_smi/impl/xf86drm.h"
 #include "impl/scoped_fd.h"
 #include "rocm_smi/rocm_smi.h"
@@ -82,6 +85,14 @@ amdsmi_status_t AMDSmiDrm::init(const std::vector<const char*>& libdrm_names) {
                                      "drmFreeDevice");
   }
   has_libdrm_ = (status == AMDSMI_STATUS_SUCCESS);
+
+#ifdef ENABLE_WSL_BACKEND
+  // WSL has no sysfs DRM tree and no rocm_smi devices; the BDFs come from rocdxg.
+  if (WSLGPUBackend::IsActive()) {
+    drm_bdfs_ = WSLGPUBackend::Bdfs();
+    return status;
+  }
+#endif
 
   /* Need to map the /dev/dri/render* file to /sys/class/drm/card*
      The former is for drm fd and the latter is used for rocm-smi gpu index.
