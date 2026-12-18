@@ -727,6 +727,14 @@ class Graph {
     }
     return false;
   }
+
+  //! Returns true when this alloc VA has no matching explicit free node in the graph.
+  //! Used by GraphExecBase::TopologicalOrder to decide whether AutoFreeOnLaunch must
+  //! manage this allocation (it must not manage nodes that have a free node — the free
+  //! node handles cleanup and including them causes a double-free or wrong-owner free).
+  bool HasNoMatchingFreeNode(void* dptr) const {
+    return memAllocNodePtrs_.count(dptr) > 0;
+  }
   Graph(hip::Device* device, const Graph* original = nullptr)
       : pOriginalGraph_(original),
         id_(nextID.fetch_add(1, std::memory_order_relaxed)),
@@ -3935,6 +3943,8 @@ class GraphMemAllocNode final : public GraphNode {
   void GetParams(hipMemAllocNodeParams* params) const {
     std::memcpy(params, &node_params_, sizeof(hipMemAllocNodeParams));
   }
+
+  void* GetDptr() const { return node_params_.dptr; }
 };
 
 // ================================================================================================
