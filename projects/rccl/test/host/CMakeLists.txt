@@ -1565,7 +1565,8 @@ rccl_add_unit_micro_binary(rccl-UnitTestsMicroHostTestDispatch host-test-dispatc
     # produces this binary produces that one too.
     HOST_DISPATCH_FRONT_DOOR_PATH="$<TARGET_FILE:rccl-UnitTestsHostAll>"
     # Where these tests write files they then execute when run from the build tree: TMPDIR may
-    # be mounted noexec. From a package they use TMPDIR (MicroTestData.h).
+    # be mounted noexec. From a package they use TMPDIR (MicroTestData.h). Its existence is also
+    # how they tell a build-tree run, which may lack the front door, from a package run.
     RCCL_HOST_TEST_BUILD_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_dependencies(rccl-UnitTestsMicroHostTestDispatch rccl-host-dispatch-fixture)
 

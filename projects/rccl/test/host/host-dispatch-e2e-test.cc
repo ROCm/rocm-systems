@@ -247,13 +247,18 @@ std::vector<EnvVar> baseEnvironment(const FixtureTree &tree)
     };
 }
 
-// The whole tree, one fixture binary per name. The fixture is a dependency of this binary and is
-// installed with it, so it must exist. The front door is not a dependency (see CMakeLists.txt): a
-// build of this target alone has none, and these tests skip there.
+// The whole tree, one fixture binary per name. The fixture is a dependency of this binary and both
+// are installed with it, so the fixture must exist, and so must the front door from a package. Only
+// a build tree may lack the front door: it is not a dependency of this target (see CMakeLists.txt),
+// so a build of this target alone has none, and these tests skip there.
 #define RCCL_REQUIRE_TREE(tree, ...)                                                      \
     do {                                                                                  \
         if (!fs::exists(frontDoorSource())) {                                             \
-            GTEST_SKIP() << "no front door to copy: build rccl-UnitTestsHostAll";         \
+            if (fs::is_directory(RCCL_HOST_TEST_BUILD_DIR)) {                             \
+                GTEST_SKIP() << "no front door to copy: build rccl-UnitTestsHostAll";     \
+            }                                                                             \
+            FAIL() << "no front door at " HOST_DISPATCH_FRONT_DOOR_PATH                   \
+                      " or ../rccl-UnitTestsHostAll beside this binary";                  \
         }                                                                                 \
         ASSERT_TRUE(fs::exists(fixtureSource())) << "no fixture binary to copy";          \
         ASSERT_TRUE((tree).build({__VA_ARGS__}))                                          \
