@@ -2735,7 +2735,8 @@ const TopoModelCpu kTopoModelCpus[] = {
   {"topo_4p1h.xml", NCCL_TOPO_CPU_VENDOR_INTEL, NCCL_TOPO_UNDEF, false},
 };
 
-// tools/topo_expl/models, or its installed copy when run from a package.
+// tools/topo_expl/models, or its installed copy when run from a package. Both builds always have
+// one, so the tests below fail rather than skip when it is missing.
 std::string TopoExplModelsDir() { return rcclMicroTestPath(TOPO_EXPL_MODELS_DIR, "data/topo_expl/models"); }
 
 std::vector<std::string> TopoExplModels() {
@@ -2773,7 +2774,7 @@ SystemPtr LoadTopoExplModel(const std::string& model, int* familyId = nullptr, i
 
 TEST_F(TopoMicrotest, TopoExplModels_LoadWithTheCpuClassOfTheirCpuid) {
   const std::vector<std::string> models = TopoExplModels();
-  if (models.empty()) GTEST_SKIP() << "no topo_expl models under " << TopoExplModelsDir();
+  ASSERT_FALSE(models.empty()) << "no topo_expl models under " << TopoExplModelsDir();
   for (const std::string& model : models) {
     int familyId = NCCL_TOPO_UNDEF, modelId = NCCL_TOPO_UNDEF;
     SystemPtr system = LoadTopoExplModel(model, &familyId, &modelId);
@@ -2794,7 +2795,7 @@ TEST_F(TopoMicrotest, TopoExplModels_LoadWithTheCpuClassOfTheirCpuid) {
 }
 
 TEST_F(TopoMicrotest, TopoExplModels_KnownModelsKeepTheirCpuClass) {
-  if (TopoExplModels().empty()) GTEST_SKIP() << "no topo_expl models under " << TopoExplModelsDir();
+  ASSERT_FALSE(TopoExplModels().empty()) << "no topo_expl models under " << TopoExplModelsDir();
   for (const TopoModelCpu& c : kTopoModelCpus) {
     SystemPtr system = LoadTopoExplModel(c.model);
     ASSERT_NE(nullptr, system) << c.model;
@@ -2807,7 +2808,7 @@ TEST_F(TopoMicrotest, TopoExplModels_KnownModelsKeepTheirCpuClass) {
 
 // The one-GPU APU models put the NIC behind a root port, PHB away from the integrated GPU on the root complex.
 TEST_F(TopoMicrotest, TopoExplModels_ApuModelsPutTheNicPhbFromTheIntegratedGpu) {
-  if (TopoExplModels().empty()) GTEST_SKIP() << "no topo_expl models under " << TopoExplModelsDir();
+  ASSERT_FALSE(TopoExplModels().empty()) << "no topo_expl models under " << TopoExplModelsDir();
   const std::pair<const char*, const char*> kApuModels[] = {
     {"topo_1p_1151_ainic.xml", "gfx1151"},
     {"topo_1p_1151_mlx.xml", "gfx1151"},

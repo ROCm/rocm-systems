@@ -99,7 +99,9 @@ public:
         fs::create_directories(micro(), ec);
         fs::copy_file(frontDoorSource(), frontDoor(),
                       fs::copy_options::overwrite_existing, ec);
-        if (ec) {
+        // From a package the tree is under TMPDIR, which may be mounted noexec: report that here
+        // rather than as every child failing to start.
+        if (ec || ::access(frontDoor().c_str(), X_OK) != 0) {
             return false;
         }
         std::string manifest;
@@ -245,14 +247,17 @@ std::vector<EnvVar> baseEnvironment(const FixtureTree &tree)
     };
 }
 
-// The whole tree, one fixture binary per name.
+// The whole tree, one fixture binary per name. The fixture is a dependency of this binary and is
+// installed with it, so it must exist. The front door is not a dependency (see CMakeLists.txt): a
+// build of this target alone has none, and these tests skip there.
 #define RCCL_REQUIRE_TREE(tree, ...)                                                      \
     do {                                                                                  \
-        if (!fs::exists(frontDoorSource()) || !fs::exists(fixtureSource())) {             \
-            GTEST_SKIP() << "no front door or fixture to copy, from the build tree or "   \
-                            "beside this binary";                                         \
+        if (!fs::exists(frontDoorSource())) {                                             \
+            GTEST_SKIP() << "no front door to copy: build rccl-UnitTestsHostAll";         \
         }                                                                                 \
-        ASSERT_TRUE((tree).build({__VA_ARGS__})) << "could not build the fixture tree";   \
+        ASSERT_TRUE(fs::exists(fixtureSource())) << "no fixture binary to copy";          \
+        ASSERT_TRUE((tree).build({__VA_ARGS__}))                                          \
+            << "could not build an executable fixture tree under " << (tree).path();      \
     } while (false)
 
 // Whether *text* contains *needle*, as a gtest-friendly predicate.
