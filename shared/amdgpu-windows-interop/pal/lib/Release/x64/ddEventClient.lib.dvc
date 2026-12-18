@@ -1,5 +1,5 @@
 outs:
-- md5: 838c468a982b298cb8ea5fc0b9dc7505
+- md5: 522f8c7cb519c7b16e47d4a43d5fe87c
   size: 146010
   hash: md5
   path: ddEventClient.lib
