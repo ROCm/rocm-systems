@@ -375,7 +375,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
                   cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                       RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
-                  1ULL, kAllF16, &dp, &ap, &bp, &cp, &status),
+                  1ULL, kAllF16, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0U);
     EXPECT_EQ(status, 0U);
@@ -384,7 +384,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
                   cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                       RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                       RJ_INTERNAL_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16,
-                  1ULL, kAllF16, &dp, &ap, &bp, &cp, &status),
+                  1ULL, kAllF16, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x38000000U);
     EXPECT_EQ(status, 0U);
@@ -428,7 +428,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
                   cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                       RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
-                  1ULL, kAllF16, &dp, &ap, &bp, &cp, &status),
+                  1ULL, kAllF16, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0xabcd0000U);
     EXPECT_EQ(status, 0U);
@@ -437,7 +437,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
                   cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                       RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
-                  1ULL, kAllF16, &dp, &ap, &bp, &cp, &status),
+                  1ULL, kAllF16, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0xabcd0200U);
     EXPECT_EQ(status, 0U);

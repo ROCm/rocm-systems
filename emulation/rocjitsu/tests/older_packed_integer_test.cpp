@@ -264,8 +264,8 @@ TEST(OlderPackedInteger, Arithmetic) {
     }
   }
 }
-// gfx1150's inherited MOV copies selected raw halves, ignoring encoded ABS/NEG.
-TEST(OlderPackedInteger, Gfx1150MovePreservesRawHalves) {
+// Gfx1151 applies ABS before NEG to the selected half, preserving its other bits.
+TEST(OlderPackedInteger, Gfx1151MoveAppliesSignsToSelectedHalf) {
   ScopedIsaExecutionBackend backend(&rdna3_5::execution_backend());
   for (unsigned lanes : {32U, 64U}) {
     {
@@ -309,7 +309,13 @@ TEST(OlderPackedInteger, Gfx1150MovePreservesRawHalves) {
             }
             ASSERT_TRUE(cu->execute_instruction(decoded.value().get(), *wave).succeeded());
             for (unsigned lane = 0; lane < lanes; ++lane) {
-              const uint32_t half = opsel & 1 ? 0x8123U : 0x7fedU;
+              uint32_t half = opsel & 1 ? 0x8123U : 0x7fedU;
+              if (signs & 1) {
+                half &= 0x7fffU;
+              }
+              if (signs & 2) {
+                half ^= 0x8000U;
+              }
               const uint32_t expected = opsel & 8 ? (half << 16) | 0x7fedU : 0x81230000U | half;
               EXPECT_EQ(cu->read_vgpr(base, lane),
                         ((exec_mask & ~4ULL) >> lane) & 1 ? expected : 0x81237fedU)

@@ -12,8 +12,7 @@ other and none of them corresponds to what the phase actually did.
 **Range replay** on this line covers a sequence by re-running the application's own code. The
 application marks the phase with `sigsetjmp`. After each pass the SDK restores device memory and
 the host regions the application registered, then `siglongjmp`s back to that mark. The SDK does not
-record or re-submit dispatch packets. A range whose tool does not set `host_replay` runs once and
-closes with `PACKET_REPLAY_UNSUPPORTED`.
+record or re-submit dispatch packets.
 
 | | Kernel replay | Host range replay |
 |---|---|---|
@@ -38,7 +37,7 @@ the SDK sets up each one:
 ```text
 ROCPROFILER_RANGE_REPLAY_HOST_BEGIN(id)
     sigsetjmp in the application's frame, then rocprofiler_range_replay_begin(id)
-    CONFIG callback (ENTER then EXIT)  ->  tool returns the pass count and sets host_replay
+    CONFIG callback (ENTER then EXIT)  ->  tool returns the pass count
     fence every GPU queue, snapshot device memory on every agent and the registered host regions
 
     <the application's code for the range>   ->  PASS 0: the application's own execution,
@@ -121,7 +120,7 @@ Host replay is scoped to what the snapshot can restore correctly.
 | Code objects loaded inside a range (lazy module loading, JIT) | warns on a first-pass load and does not rewind that code object's module variables; launch each kernel once before the range |
 | Code objects unloaded inside a range (`hipModuleUnload`) | declined (`CODE_OBJECT_CHANGED_IN_RANGE`) |
 | Kernels that call `printf` | replayed output is printed again (hostcall `printf`, HIP's default) or lost (`-mprintf-kind=buffered`); see [Soundness and declining](range_replay_soundness.md) |
-| Packet re-submit | removed: a range is replayed only by re-running the application's code (`host_replay`) |
+| Packet re-submit | removed: a range is replayed by re-running the application's host code |
 
 ## Multi-GPU and collectives
 

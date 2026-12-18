@@ -2698,8 +2698,11 @@ range_replay_callback(rocprofiler_callback_tracing_record_t record,
     if(record.operation == ROCPROFILER_RANGE_REPLAY_CONFIG &&
        record.phase == ROCPROFILER_CALLBACK_PHASE_ENTER)
     {
+        const auto& range_name_filter = tool::get_config().range_replay_range_name;
+        if(!range_name_filter.empty() &&
+           (payload->range_name == nullptr || range_name_filter != payload->range_name))
+            return;
         payload->pass_count_cb = range_replay_pass_count_callback;
-        payload->host_replay   = 1;
     }
     else if(record.operation == ROCPROFILER_RANGE_REPLAY_PASS)
     {
@@ -3963,9 +3966,9 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
         start_context(kernel_replay_ctx, "kernel replay");
     }
 
-    // Range replay: one snapshot window per marked phase. The tool does not open the range: the
-    // sigsetjmp has to be in the application's frame, so the application opens it with
-    // ROCPROFILER_RANGE_REPLAY_HOST_BEGIN.
+    // Range replay: one snapshot window per marked phase. Applications mark ranges with
+    // roctxRangePushA / roctxRangePop / roctxTrackHostMemory (primary) or the #ifdef-guarded
+    // ROCPROFILER_RANGE_REPLAY_HOST_BEGIN / rocprofiler_range_replay_end macro option.
     if(tool::get_config().range_replay)
     {
         auto range_replay_ctx = rocprofiler_context_id_t{0};
@@ -3985,8 +3988,8 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
 
         start_context(range_replay_ctx, "range replay");
 
-        ROCP_INFO << "range replay: counter groups are collected once per marked phase. The "
-                     "application must open the range with ROCPROFILER_RANGE_REPLAY_HOST_BEGIN.";
+        ROCP_INFO << "range replay: counter groups are collected once per marked phase "
+                     "(roctxRangePushA/roctxRangePop or ROCPROFILER_RANGE_REPLAY_HOST_BEGIN).";
     }
 
     if(tool::get_config().benchmark_mode != tool::config::benchmark::execution_profile)

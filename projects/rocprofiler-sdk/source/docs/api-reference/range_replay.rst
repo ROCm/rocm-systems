@@ -49,9 +49,9 @@ interception. A process that never configures the domain pays neither cost.
 Mark a range
 ------------
 
-The tool sets ``host_replay`` during ``CONFIG``, and the application opens the range with the macro,
-which takes a ``sigsetjmp`` in the caller's frame. ``rocprofiler_range_replay_end()`` restores device
-memory and registered host memory, then ``siglongjmp``\ s back for each extra pass. The application's
+The tool supplies ``pass_count_cb`` during ``CONFIG``, and the application opens the range with the
+macro, which takes a ``sigsetjmp`` in the caller's frame. ``rocprofiler_range_replay_end()``
+restores device memory and registered host memory, then ``siglongjmp``\ s back for each extra pass. The application's
 own code between the two calls is what runs again, so copies, several streams, graph launches, and
 host computation are all part of the range.
 
@@ -71,9 +71,9 @@ host computation are all part of the range.
 effects stay on pass 0. See :ref:`range-replay-host` for the contract (no C++ objects with
 destructors live across the jump, ``volatile`` for modified locals, balanced allocations).
 
-Ranges are thread-scoped and do not nest. Calling ``rocprofiler_range_replay_begin()`` directly, or
-opening a range without the tool setting ``host_replay``, observes the range but never re-executes
-it: the application runs the range once and ``CLOSE`` reports why.
+Ranges are thread-scoped and do not nest. Calling ``rocprofiler_range_replay_begin()`` directly
+without the macro observes the range but never re-executes it: the application runs the range once
+and ``CLOSE`` reports ``ROCPROFILER_RANGE_REPLAY_STATUS_HOST_JMP_NOT_SET``.
 
 Operations and payload
 ----------------------
@@ -143,7 +143,7 @@ or a fence timed out), ``MEMORY_COPY_IN_RANGE`` (another thread copied into devi
 Verifying a range once
 ----------------------
 
-Setting ``ROCPROF_RANGE_REPLAY_VERIFY`` in the environment makes the SDK hash the snapshot regions
+Setting ``ROCPROFILER_RANGE_REPLAY_VERIFY`` in the environment makes the SDK hash the snapshot regions
 after the application's execution and again after the final pass, reporting how many differ as
 ``divergence_count`` on ``CLOSE``. A non-zero value means the range reads state the snapshot does not
 cover, so its passes describe different inputs even though every eligibility check passed. Use it to

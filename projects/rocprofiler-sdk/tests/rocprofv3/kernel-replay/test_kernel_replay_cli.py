@@ -247,6 +247,44 @@ def test_range_host_mode_is_one_run():
     assert runs[0].replay_mode == "range-host"
 
 
+def test_range_host_replay_range_name_accepted():
+    runs = launched_runs(
+        "--pmc",
+        "SQ_WAVES",
+        "--pmc",
+        "GRBM_COUNT",
+        "--replay-mode",
+        "range-host",
+        "--replay-range-name",
+        "timestep",
+        "--kernel-replay-beta-enabled",
+    )
+    assert len(runs) == 1
+    assert runs[0].replay_mode == "range-host"
+    assert runs[0].replay_range_name == "timestep"
+
+
+def test_replay_range_name_requires_range_host_mode():
+    for extra in (
+        [],
+        ["--replay-mode", "kernel", "--kernel-replay-beta-enabled"],
+    ):
+        try:
+            launched_runs(
+                "--pmc",
+                "SQ_WAVES",
+                "--replay-range-name",
+                "timestep",
+                *extra,
+            )
+        except SystemExit as exc:
+            assert exc.code != 0
+        else:
+            raise AssertionError(
+                f"--replay-range-name without --replay-mode range-host should fail ({extra})"
+            )
+
+
 def test_packet_range_mode_was_removed():
     """Packet range replay was removed, so --replay-mode range is not a choice."""
     try:
@@ -310,6 +348,20 @@ def test_reattach_cannot_change_replay_mode():
 def test_reattach_with_the_same_replay_mode_is_allowed():
     merged = reattach({"replay_mode": "kernel"}, {"replay_mode": "kernel"})
     assert merged["replay_mode"] == "kernel"
+
+
+def test_reattach_cannot_change_replay_range_name():
+    try:
+        reattach(
+            {"replay_mode": "range-host", "replay_range_name": "a"},
+            {"replay_mode": "range-host", "replay_range_name": "b"},
+        )
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError(
+            "reattaching with a different --replay-range-name should fail"
+        )
 
 
 def test_beta_acknowledgement_without_replay_mode_is_rejected():

@@ -100,7 +100,6 @@ range_replay_cb(rocprofiler_callback_tracing_record_t record, rocprofiler_user_d
     {
         case ROCPROFILER_RANGE_REPLAY_CONFIG:
             data->pass_count_cb = pass_count;
-            data->host_replay   = 1;
             tl_pass             = 0;
             g_in_range.store(true);
             g_configs.fetch_add(1);

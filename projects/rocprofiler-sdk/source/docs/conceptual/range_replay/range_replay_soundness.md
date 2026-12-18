@@ -38,21 +38,16 @@ GPU dependencies so the table below can be unit tested directly.
 
 | Condition | Status | Detected at |
 |---|---|---|
-| Tool asked for host replay, application did not arm the jump | `HOST_JMP_NOT_SET` | `begin` |
+| Tool asked for replay, application did not arm the jump | `HOST_JMP_NOT_SET` | `begin` |
 | Queue interposition is enabled | `UNSUPPORTED_QUEUE_PATH` | `begin` |
 | Another thread dispatches to any GPU while a host range is open | `CONCURRENT_DISPATCH` | cross-thread, folded in |
-| A fence still has GPU work running when the fence timeout runs out | `CONCURRENT_DISPATCH` | `begin`, end of each pass |
+| A fence still has GPU work running when the fence timeout runs out | `FENCE_TIMEOUT` | `begin`, end of each pass |
 | Another thread copies into device memory while a host range is open | `MEMORY_COPY_IN_RANGE` | cross-thread, folded in |
 | Any code object is unloaded while a host range is open | `CODE_OBJECT_CHANGED_IN_RANGE` | cross-thread, folded in |
 | Device allocation created or freed across a pass, including a free followed by an allocation at the same address | `ALLOCATION_CHANGED_IN_RANGE` | end of each pass |
 | The entry snapshot could not be captured | `SNAPSHOT_FAILED` | `begin` |
 | Nothing was dispatched in the application's own run | `NO_DISPATCH` | `end` |
 | Tool asked for one pass or none | `NO_PASS_COUNT` | `end` |
-| Tool did not set `host_replay` | `PACKET_REPLAY_UNSUPPORTED` | `end` |
-
-`MULTI_QUEUE`, `MULTI_AGENT`, `GRAPH_LAUNCH`, `UNKNOWN_KERNARG_SIZE`, `PROGRAM_TOO_LARGE` and
-`STAGING_FAILED` are still defined in the public enum so the other values keep their numbers, but
-nothing reports them any more.
 
 **First reason wins.** A declined range stops counting dispatches, and a later observation cannot
 mask the original cause.
@@ -129,7 +124,7 @@ virtual-memory-mapped allocations, or a value the host recomputed inside the ran
 registered. Such a range passes every check and is replayed, and its passes quietly describe
 different inputs.
 
-Setting `ROCPROF_RANGE_REPLAY_VERIFY` turns on a check for exactly that residue. After the
+Setting `ROCPROFILER_RANGE_REPLAY_VERIFY` turns on a check for exactly that residue. After the
 application's execution the SDK hashes each snapshot region (FNV-1a) and each registered host
 region, and again after the final replayed pass, and reports how many regions differ as the `CLOSE`
 callback's `divergence_count`.

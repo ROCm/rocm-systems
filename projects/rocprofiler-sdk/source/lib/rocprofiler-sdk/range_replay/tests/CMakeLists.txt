@@ -18,8 +18,19 @@ include(GoogleTest)
 # own copy of the SDK's debug info (about 250 MB in RelWithDebInfo) into the tests
 # package. ctest still runs each test in its own process.
 set(RANGE_REPLAY_TEST_SOURCES
-    range_state.cpp digest.cpp queue_hooks.cpp host_replay.cpp replay_window.cpp
-    replay_configure.cpp replay_phases.cpp snapshot_digest.cpp)
+    range_state.cpp
+    digest.cpp
+    queue_hooks.cpp
+    host_replay.cpp
+    replay_window.cpp
+    replay_configure.cpp
+    replay_phases.cpp
+    snapshot_digest.cpp
+    roctx_replay.cpp
+    roctx_replay_disabled.cpp)
+
+set_source_files_properties(roctx_replay_disabled.cpp
+                            PROPERTIES COMPILE_DEFINITIONS ROCTX_DISABLE_RANGE_REPLAY)
 
 add_executable(range-replay-tests)
 target_sources(range-replay-tests PRIVATE ${RANGE_REPLAY_TEST_SOURCES})
@@ -27,7 +38,9 @@ target_sources(range-replay-tests PRIVATE ${RANGE_REPLAY_TEST_SOURCES})
 target_link_libraries(
     range-replay-tests
     PRIVATE rocprofiler-sdk::rocprofiler-sdk-common-library
-            rocprofiler-sdk::rocprofiler-sdk-static-library GTest::gtest
+            rocprofiler-sdk::rocprofiler-sdk-static-library
+            rocprofiler-sdk::rocprofiler-sdk-roctx-shared-library
+            GTest::gtest
             GTest::gtest_main)
 
 rocprofiler_add_unit_test(

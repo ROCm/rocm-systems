@@ -190,7 +190,10 @@ replay_drain_agent(hsa_agent_t agent, const replay_deadline_t& deadline)
     auto* queue_controller = get_queue_controller();
     if(queue_controller == nullptr) return true;
 
-    const auto drained = [&]() { return agent_async_in_flight(*queue_controller, agent) == 0; };
+    const auto drained = [&]() {
+        return !queue_controller->has_retirement_timeout(agent) &&
+               agent_async_in_flight(*queue_controller, agent) == 0;
+    };
     return replay_wait_until([&](auto timeout) { return poll_for(drained, timeout); },
                              "this agent's async completion handler(s)",
                              deadline);
@@ -207,7 +210,8 @@ replay_drain_agent_or_fatal(hsa_agent_t agent)
                    "this agent's async completion handler(s)"))
         return;
     ROCP_FATAL << fmt::format(
-        "replay: agent-wide drain stuck (async handler(s) still active after ~{}s)",
+        "kernel replay: agent-wide drain stuck ({} async handler(s) still active after ~{}s)",
+        agent_async_in_flight(*queue_controller, agent),
         drain_budget_secs);
 }
 
@@ -230,6 +234,7 @@ replay_barrier_and_wait(const Queue&             queue,
     auto barrier   = hsa_barrier_and_packet_t{};
     barrier.header = HSA_PACKET_TYPE_BARRIER_AND << HSA_PACKET_HEADER_TYPE;
     barrier.header |= 1 << HSA_PACKET_HEADER_BARRIER;
+    barrier.header |= HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE;
     barrier.completion_signal = completion;
 
     core.hsa_signal_store_screlease_fn(completion, 1);

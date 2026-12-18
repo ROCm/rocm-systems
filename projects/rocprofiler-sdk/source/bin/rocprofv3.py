@@ -61,7 +61,7 @@ DEPRECATED_DIRECT_OUTPUT_FORMATS = ("csv", "pftrace", "otf2")
 ATT_RESOURCE_MODES = ("default", "hsa", "code-object")
 REATTACH_INVARIANT_FILTER = (
     r".*_trace|^pc_sampling_.*$|^att_.*$|"
-    r"^(pmc|pmc_groups|output_config|extra_counters|replay_mode)$|"
+    r"^(pmc|pmc_groups|output_config|extra_counters|replay_mode|replay_range_name)$|"
     r"^selected_regions(_ref_count)?$|"
     r"^kernel_(include_regex|exclude_regex|iteration_range)$"
 )
@@ -812,13 +812,27 @@ For attachment profiling of running processes:
             "snapshot/restore between passes, instead of re-running the whole application per "
             "group. "
             "'range-host' does the same for each phase the application marks: it re-runs the "
-            "application's own code between ROCPROFILER_RANGE_REPLAY_HOST_BEGIN and "
-            "rocprofiler_range_replay_end once per counter group, restoring device memory and "
-            "registered host memory before each extra pass. "
+            "application's own code between roctxRangePushA and roctxRangePop (or the "
+            "#ifdef-guarded ROCPROFILER_RANGE_REPLAY_HOST_BEGIN / rocprofiler_range_replay_end "
+            "macro option) once per counter group, restoring device memory and registered host "
+            "memory (roctxTrackHostMemory / rocprofiler_range_replay_host_track_memory) before "
+            "each extra pass. "
             "kernel and range-host require --pmc and --kernel-replay-beta-enabled. "
             "'application' (default) re-runs the whole application once per counter group."
         ),
         choices=("kernel", "range-host", "application"),
+        default=None,
+    )
+
+    kernel_replay_options.add_argument(
+        "--replay-range-name",
+        help=(
+            "With --replay-mode range-host, replay only roctxRangePushA ranges whose message "
+            "matches NAME (other ranges run once as ordinary markers). When omitted, every "
+            "marked range is replayed."
+        ),
+        metavar="NAME",
+        type=str,
         default=None,
     )
 
@@ -1545,6 +1559,10 @@ def validate_kernel_replay_configuration(args):
 
     replay_mode = getattr(args, "replay_mode", None)
     beta_acknowledged = getattr(args, "kernel_replay_beta_enabled", None)
+    replay_range_name = getattr(args, "replay_range_name", None)
+
+    if replay_range_name is not None and replay_mode != "range-host":
+        fatal_error("--replay-range-name requires --replay-mode range-host")
 
     if in_process_replay_mode(replay_mode):
         if not beta_acknowledged:
@@ -2356,6 +2374,13 @@ def run(app_args, args, **kwargs):
             update_env("ROCPROF_KERNEL_REPLAY", True, overwrite_if_true=True)
         else:
             update_env("ROCPROF_RANGE_REPLAY", True, overwrite_if_true=True)
+            replay_range_name = getattr(args, "replay_range_name", None)
+            if replay_range_name:
+                update_env(
+                    "ROCPROF_RANGE_REPLAY_RANGE_NAME",
+                    replay_range_name,
+                    overwrite=True,
+                )
 
     if args.pmc:
         update_env("ROCPROF_COUNTER_COLLECTION", True, overwrite=True)

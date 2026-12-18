@@ -103,14 +103,17 @@ void complete_bvh_intersection(Wavefront &wf, ComputeUnitCore &cu, const VectorM
   const auto &access = *state.bvh;
   const uint32_t stride = state.elem_size * state.num_elems;
   const uint64_t flags = wf.cu().arithmetic_flags();
+  const bool gfx115x = cu.arch() == IsaFamily::Rdna3_5;
+  const auto intersect32 = gfx115x ? rj_internal_arith_image_bvh_intersect_ray_w32_gfx1150
+                                   : rj_internal_arith_image_bvh_intersect_ray_w32;
+  const auto intersect64 = gfx115x ? rj_internal_arith_image_bvh_intersect_ray_w64_gfx1150
+                                   : rj_internal_arith_image_bvh_intersect_ray_w64;
   const int status =
       state.wf_size == 32
-          ? rj_internal_arith_image_bvh_intersect_ray_w32(
-                flags, uint32_t(state.exec_mask), 0, d, state.response_data.data(), stride,
-                uint32_t(state.lane_mask), access.rays.data(), &access.controls)
-          : rj_internal_arith_image_bvh_intersect_ray_w64(
-                flags, state.exec_mask, 0, d, state.response_data.data(), stride, state.lane_mask,
-                access.rays.data(), &access.controls);
+          ? intersect32(flags, uint32_t(state.exec_mask), 0, d, state.response_data.data(), stride,
+                        uint32_t(state.lane_mask), access.rays.data(), &access.controls)
+          : intersect64(flags, state.exec_mask, 0, d, state.response_data.data(), stride,
+                        state.lane_mask, access.rays.data(), &access.controls);
   if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;

@@ -58,6 +58,7 @@
 #include "lib/rocprofiler-sdk/ompt.hpp"
 #include "lib/rocprofiler-sdk/pc_sampling/code_object.hpp"
 #include "lib/rocprofiler-sdk/pc_sampling/service.hpp"
+#include "lib/rocprofiler-sdk/range_replay/roctx_replay.hpp"
 #include "lib/rocprofiler-sdk/rccl/rccl.hpp"
 #include "lib/rocprofiler-sdk/registration/attach.hpp"
 #include "lib/rocprofiler-sdk/registration/iterate.hpp"
@@ -1763,13 +1764,15 @@ rocprofiler_set_api_table(const char* name,
     {
         // pass to ROCTx init
         ROCP_FATAL_IF(num_tables < 3)
-            << "rocprofiler expected ROCTX library to pass 3 API tables, not " << num_tables;
-        ROCP_ERROR_IF(num_tables > 3)
-            << "rocprofiler expected ROCTX library to pass 3 API tables, not " << num_tables;
+            << "rocprofiler expected ROCTX library to pass 3 or 4 API tables, not " << num_tables;
+        ROCP_ERROR_IF(num_tables > 4)
+            << "rocprofiler expected ROCTX library to pass 3 or 4 API tables, not " << num_tables;
 
         auto* roctx_core = static_cast<roctxCoreApiTable_t*>(tables[0]);
         auto* roctx_ctrl = static_cast<roctxControlApiTable_t*>(tables[1]);
         auto* roctx_name = static_cast<roctxNameApiTable_t*>(tables[2]);
+        auto* roctx_rr =
+            (num_tables >= 4) ? static_cast<roctxRangeReplayApiTable_t*>(tables[3]) : nullptr;
 
         // needed for anytime initialization. If this is the first time the dispatch table is passed
         // to rocprofiler-sdk, this is a no-op. If a tool late initializes after another tool has
@@ -1790,6 +1793,8 @@ rocprofiler_set_api_table(const char* name,
         rocprofiler::marker::restore_table(roctx_core, lib_instance);
         rocprofiler::marker::restore_table(roctx_ctrl, lib_instance);
         rocprofiler::marker::restore_table(roctx_name, lib_instance);
+        if(roctx_rr != nullptr)
+            rocprofiler::range_replay::restore_roctx_table(roctx_rr, lib_instance);
 
         // any internal modifications to the roctxApiTable_t need to be done before we make
         // the copy or else those modifications will be lost when ROCTx tracing is enabled because
@@ -1797,6 +1802,7 @@ rocprofiler_set_api_table(const char* name,
         rocprofiler::marker::copy_table(roctx_core, lib_instance);
         rocprofiler::marker::copy_table(roctx_ctrl, lib_instance);
         rocprofiler::marker::copy_table(roctx_name, lib_instance);
+        if(roctx_rr != nullptr) rocprofiler::range_replay::copy_roctx_table(roctx_rr, lib_instance);
 
         // install rocprofiler API wrappers
         rocprofiler::marker::update_table(roctx_core);
@@ -1804,6 +1810,8 @@ rocprofiler_set_api_table(const char* name,
         rocprofiler::marker::update_table(roctx_name);
 
         rocprofiler::marker::range::update_table(roctx_core, lib_instance);
+
+        if(roctx_rr != nullptr) rocprofiler::range_replay::update_roctx_table(roctx_rr);
 
         // Tracing notifications the runtime has initialized
         rocprofiler::runtime_init::initialize(

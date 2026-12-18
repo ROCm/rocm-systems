@@ -71,7 +71,7 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           repository: "ROCm/TheRock"
-          ref: 7990fab9faec008aa6597189dd23550846c5df84 # 2026-12-16
+          ref: 1a6e9b33a7569badc72e189a9bd32f68a1a974d5 # 2026-12-17
           sparse-checkout: build_tools
           path: "prejob"
           persist-credentials: false
@@ -90,7 +90,7 @@ jobs:
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           repository: "ROCm/TheRock"
-          ref: 7990fab9faec008aa6597189dd23550846c5df84 # 2026-12-16
+          ref: 1a6e9b33a7569badc72e189a9bd32f68a1a974d5 # 2026-12-17
           persist-credentials: false
 
       - name: Run setup test environment workflow
