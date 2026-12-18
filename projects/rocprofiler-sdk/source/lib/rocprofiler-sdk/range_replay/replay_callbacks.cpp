@@ -57,12 +57,16 @@ context_has_range_replay(const tracing::context_t* ctx)
 }
 
 range_replay_data_t
-make_data(uint64_t range_id, rocprofiler_agent_id_t agent_id, uint64_t dispatch_count)
+make_data(uint64_t               range_id,
+          const char*            range_name,
+          rocprofiler_agent_id_t agent_id,
+          uint64_t               dispatch_count)
 {
     auto data           = common::init_public_api_struct(range_replay_data_t{});
     data.range_id       = range_id;
     data.agent_id       = agent_id;
     data.dispatch_count = dispatch_count;
+    data.range_name     = range_name;
     return data;
 }
 }  // namespace
@@ -104,11 +108,13 @@ has_registered_range_replay_context()
 
 range_plan_t
 execute_config_callback(uint64_t                range_id,
+                        const char*             range_name,
                         rocprofiler_thread_id_t thr_id,
                         uint64_t                internal_corr_id,
                         uint64_t                ancestor_corr_id)
 {
     auto plan = range_plan_t{};
+    if(range_name != nullptr) plan.range_name_storage.emplace(range_name);
 
     auto config_contexts = tracing::callback_context_data_vec_t{};
     auto extern_corr_ids = tracing::external_correlation_id_map_t{};
@@ -126,7 +132,8 @@ execute_config_callback(uint64_t                range_id,
                                plan.close_contexts,
                                plan.close_correlation_ids);
 
-    plan.config_data = make_data(range_id, rocprofiler_agent_id_t{.handle = 0}, 0);
+    plan.config_data =
+        make_data(range_id, plan.range_name(), rocprofiler_agent_id_t{.handle = 0}, 0);
 
     tracing::execute_phase_enter_callbacks(config_contexts,
                                            thr_id,
@@ -191,7 +198,8 @@ execute_pass_phase_enter(const range_plan_t&     plan,
     for(auto& itr : out_pass_state.contexts)
         itr.user_data = plan.user_data;
 
-    auto pass_data         = make_data(plan.config_data.range_id, agent_id, dispatch_count);
+    auto pass_data =
+        make_data(plan.config_data.range_id, plan.range_name(), agent_id, dispatch_count);
     pass_data.current_pass = current_pass;
     pass_data.total_passes = plan.indefinite ? 0 : plan.total_passes;
 
@@ -224,7 +232,8 @@ execute_pass_phase_exit(const range_plan_t&    plan,
                         uint64_t               dispatch_count,
                         pass_context_state_t&  pass_state)
 {
-    auto pass_data         = make_data(plan.config_data.range_id, agent_id, dispatch_count);
+    auto pass_data =
+        make_data(plan.config_data.range_id, plan.range_name(), agent_id, dispatch_count);
     pass_data.current_pass = current_pass;
     pass_data.total_passes = plan.indefinite ? 0 : plan.total_passes;
 
@@ -254,7 +263,8 @@ execute_close_callback(const range_plan_t&               plan,
     for(auto& itr : contexts)
         itr.user_data = plan.user_data;
 
-    auto close_data             = make_data(plan.config_data.range_id, agent_id, dispatch_count);
+    auto close_data =
+        make_data(plan.config_data.range_id, plan.range_name(), agent_id, dispatch_count);
     close_data.status           = status;
     close_data.divergence_count = divergence_count;
     close_data.total_passes     = plan.indefinite ? 0 : plan.total_passes;

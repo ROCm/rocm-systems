@@ -131,6 +131,7 @@ typedef struct rocprofiler_callback_tracing_range_replay_data_t
     uint64_t                          dispatch_count;
     rocprofiler_range_replay_status_t status;
     uint64_t                          divergence_count;
+    const char*                       range_name;
 
     /// @var pass_count_cb
     /// @brief [CONFIG] Tool-provided callback returning the total number of passes for this range,
@@ -175,6 +176,11 @@ typedef struct rocprofiler_callback_tracing_range_replay_data_t
     /// application's execution of the range and the end of the final replayed pass. A non-zero
     /// value means the range is not self-contained under the snapshot's coverage, so per-pass
     /// measurements describe different inputs.
+    ///
+    /// @var range_name
+    /// @brief [CONFIG, PASS, CLOSE] Null-terminated ROCTx message passed to @c roctxRangePushA
+    /// when the range was opened through the ROCTx function-call front-end, or NULL when opened
+    /// via @ref rocprofiler_range_replay_begin. Valid for the duration of the callback.
 } rocprofiler_callback_tracing_range_replay_data_t;
 
 /**

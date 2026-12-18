@@ -35,6 +35,8 @@
 #include <rocprofiler-sdk/fwd.h>
 
 #include <cstdint>
+#include <optional>
+#include <string>
 
 namespace rocprofiler
 {
@@ -69,6 +71,15 @@ struct range_plan_t
     // True when the tool asked for more than the application's own execution. A range with
     // replay_requested == false still closes with a CLOSE status.
     bool replay_requested = false;
+
+    // Owned copy of the ROCTx range message when the range was opened via roctxRangePushA; empty
+    // for direct/macro ranges (whose range_name is nullptr).
+    std::optional<std::string> range_name_storage = {};
+
+    const char* range_name() const
+    {
+        return range_name_storage ? range_name_storage->c_str() : nullptr;
+    }
 };
 
 // Per-pass callback state, populated during PASS PHASE_ENTER and reused for PASS PHASE_EXIT so the
@@ -107,6 +118,7 @@ has_registered_range_replay_context();
 // CONFIG: ask the tool how many passes this range should run. Both callback phases run here.
 range_plan_t
 execute_config_callback(uint64_t                range_id,
+                        const char*             range_name,
                         rocprofiler_thread_id_t thr_id,
                         uint64_t                internal_corr_id,
                         uint64_t                ancestor_corr_id);
