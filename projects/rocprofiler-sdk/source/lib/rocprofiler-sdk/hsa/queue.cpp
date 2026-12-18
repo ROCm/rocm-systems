@@ -598,8 +598,16 @@ FastPathSignalHandler(hsa_signal_value_t /*signal_value*/, void* data)
                                                        .correlation_id = nullptr,
                                                        .packet_data    = {}};
         queue_info_session.packet_data.emplace_back(std::move(packet));
-        kernel_dispatch::dispatch_complete(
-            queue_info_session, queue_info_session.packet_data.front(), dispatch_time);
+        // emit_kernel_dispatch_record is the shared complete path. dispatch_complete's
+        // signature differs between this branch and the develop merge CI builds.
+        auto& completed = queue_info_session.packet_data.front();
+        kernel_dispatch::emit_kernel_dispatch_record(completed.tracing_data,
+                                                     completed.callback_record,
+                                                     queue_info_session.correlation_id,
+                                                     queue_info_session.tid,
+                                                     dispatch_time.start,
+                                                     dispatch_time.end,
+                                                     ROCPROFILER_KERNEL_DISPATCH_PIPE_ID_NONE);
     }
     return false;
 }
