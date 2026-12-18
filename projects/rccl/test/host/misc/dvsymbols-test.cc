@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "../common/ProcessIsolatedTestRunner.hpp"  // RUN_ISOLATED_TEST
+#include "MicroTestData.h"
 #include "fakes/dl_fakes.h"
 #include "fakes/dv_provider_fake.h"
 #include "misc/DlSymbolTable.h"
@@ -177,13 +178,12 @@ using ProviderOps = int (*)();
 // In the build tree the fakes sit beside the test binary; in an install they are
 // in a private test directory under the library directory. Check both.
 std::string FakeProviderPath(const char* name) {
-  std::error_code ec;
-  const std::filesystem::path exe = std::filesystem::read_symlink("/proc/self/exe", ec);
-  if (ec) return "";
-  const std::filesystem::path dir = exe.parent_path();
+  const std::filesystem::path dir = rcclMicroTestBinaryDir();
+  if (dir.empty()) return "";
   const std::filesystem::path candidates[] = {
     dir / name,                                                             // build tree
-    dir.parent_path() / RCCL_TEST_INSTALL_LIBDIR / "rccl" / "test" / name,  // install tree
+    // install tree: the binary is in <prefix>/bin/micro
+    dir.parent_path().parent_path() / RCCL_TEST_INSTALL_LIBDIR / "rccl" / "test" / name,
   };
   for (const std::filesystem::path& candidate : candidates) {
     std::error_code exists_ec;
@@ -191,6 +191,11 @@ std::string FakeProviderPath(const char* name) {
   }
   return "";
 }
+
+// The fakes are built with this binary and installed with it, so a missing one is a build or
+// packaging bug to report, not a reason to skip.
+constexpr const char* kFakeProviderNotFound =
+    " not found beside the test binary or in ../../" RCCL_TEST_INSTALL_LIBDIR "/rccl/test";
 
 // Loads the fake provider as the only reference, runs build, then checks the
 // provider is still mapped and callable after the test drops its reference.
@@ -212,7 +217,7 @@ void ExpectProviderStaysMapped(const char* path, ncclResult_t expected, Build bu
 
 TEST(DvSymbolsTestIsolated, IonicProviderStaysMappedWhenDvSymbolMissing) {
   const std::string path = FakeProviderPath(DV_PROVIDER_FAKE_IONIC_NAME);
-  if (path.empty()) GTEST_SKIP() << DV_PROVIDER_FAKE_IONIC_NAME << " not found beside the test binary or in ../" RCCL_TEST_INSTALL_LIBDIR "/rccl/test";
+  ASSERT_FALSE(path.empty()) << DV_PROVIDER_FAKE_IONIC_NAME << kFakeProviderNotFound;
   RUN_ISOLATED_TEST("DvSymbols_IonicProviderStaysMappedWhenDvSymbolMissing", [path]() {
     struct ncclIonicdvSymbols symbols;
     memset(&symbols, 0xff, sizeof(symbols));
@@ -225,7 +230,7 @@ TEST(DvSymbolsTestIsolated, IonicProviderStaysMappedWhenDvSymbolMissing) {
 
 TEST(DvSymbolsTestIsolated, IonicWithoutQpSetGdaStillBuilds) {
   const std::string path = FakeProviderPath(DV_PROVIDER_FAKE_IONIC_NO_GDA_NAME);
-  if (path.empty()) GTEST_SKIP() << DV_PROVIDER_FAKE_IONIC_NO_GDA_NAME << " not found beside the test binary or in ../" RCCL_TEST_INSTALL_LIBDIR "/rccl/test";
+  ASSERT_FALSE(path.empty()) << DV_PROVIDER_FAKE_IONIC_NO_GDA_NAME << kFakeProviderNotFound;
   RUN_ISOLATED_TEST("DvSymbols_IonicWithoutQpSetGdaStillBuilds", [path]() {
     struct ncclIonicdvSymbols symbols;
     memset(&symbols, 0xff, sizeof(symbols));
@@ -238,7 +243,7 @@ TEST(DvSymbolsTestIsolated, IonicWithoutQpSetGdaStillBuilds) {
 
 TEST(DvSymbolsTestIsolated, Mlx5ProviderStaysMappedWhenDvSymbolMissing) {
   const std::string path = FakeProviderPath(DV_PROVIDER_FAKE_MLX5_NAME);
-  if (path.empty()) GTEST_SKIP() << DV_PROVIDER_FAKE_MLX5_NAME << " not found beside the test binary or in ../" RCCL_TEST_INSTALL_LIBDIR "/rccl/test";
+  ASSERT_FALSE(path.empty()) << DV_PROVIDER_FAKE_MLX5_NAME << kFakeProviderNotFound;
   RUN_ISOLATED_TEST("DvSymbols_Mlx5ProviderStaysMappedWhenDvSymbolMissing", [path]() {
     struct ncclMlx5dvSymbols symbols;
     memset(&symbols, 0xff, sizeof(symbols));
