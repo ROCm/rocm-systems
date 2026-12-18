@@ -52,7 +52,22 @@ query_alloc(void* ptr)
     const bool is_kernarg = (info.global_flags & HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_KERNARG_INIT) != 0;
     const bool is_coarse =
         (info.global_flags & HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_COARSE_GRAINED) != 0;
-    q.trackable = is_coarse && !is_kernarg;
+    const bool is_fine = (info.global_flags & HSA_AMD_MEMORY_POOL_GLOBAL_FLAG_FINE_GRAINED) != 0;
+    q.trackable        = is_coarse && !is_kernarg;
+    if(is_fine && !is_kernarg && info.agentOwner.handle != 0)
+    {
+        auto* core = hsa::get_core_table();
+        if(core != nullptr && core->hsa_agent_get_info_fn != nullptr)
+        {
+            auto dev_type = HSA_DEVICE_TYPE_CPU;
+            if(core->hsa_agent_get_info_fn(info.agentOwner, HSA_AGENT_INFO_DEVICE, &dev_type) ==
+                   HSA_STATUS_SUCCESS &&
+               dev_type == HSA_DEVICE_TYPE_GPU)
+            {
+                q.fine_grained_device = true;
+            }
+        }
+    }
     return q;
 }
 }  // namespace memory_tracker

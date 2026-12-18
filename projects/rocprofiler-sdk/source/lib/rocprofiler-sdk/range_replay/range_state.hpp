@@ -55,6 +55,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string_view>
 #include <vector>
 
 namespace rocprofiler
@@ -108,11 +109,24 @@ private:
 struct external_decline_t
 {
     std::atomic<uint32_t> reason = {ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED};
-    // Device writes from the range's own thread. They are part of the program a host range
-    // re-executes, so they are not a decline on their own. finish_pass snapshots this around the
-    // tool callbacks: a copy those callbacks submit runs after the pass fence, and the compute
-    // queue barrier does not wait for it.
+    // Device writes from the range's own thread (or attributed RCCL proxy/helper threads). They
+    // are part of the program a host range re-executes, so they are not a decline on their own.
+    // finish_pass snapshots this around the tool callbacks: a copy those callbacks submit runs
+    // after the pass fence, and the compute queue barrier does not wait for it.
     std::atomic<uint64_t> owning_device_writes = {0};
+    // RCCL collective attribution for host range replay:
+    //  - rccl_api_depth > 0 while the range-owning thread is inside a wrapped RCCL API call
+    //    (e.g. ncclAllReduce / ncclGroupEnd spawning asyncJobLaunch helper threads).
+    //  - rccl_seen becomes true once the owning thread invokes an RCCL API call or submits an
+    //    RCCL device kernel during this range, allowing RCCL's internal proxy/service threads to
+    //    progress collectives without falsely tripping CONCURRENT_DISPATCH / MEMORY_COPY_IN_RANGE.
+    //  - pass_zero tracks whether the range is still on pass 0 so helper-thread dispatches are
+    //    counted once and folded into range_record_t.
+    std::atomic<uint32_t> rccl_api_depth        = {0};
+    std::atomic<bool>     rccl_seen             = {false};
+    std::atomic<bool>     pass_zero             = {true};
+    std::atomic<uint64_t> attributed_dispatches = {0};
+    std::atomic<uint64_t> attributed_agent_id   = {0};
 };
 
 // Device state of one GPU agent captured when a host-replay range opens.
@@ -122,8 +136,9 @@ struct host_agent_state_t
     rocprofiler_agent_id_t                     agent_id  = {.handle = 0};
     kernel_replay::memory_snapshot::snapshot_t snapshot  = {};
     // Base, size and lifetime of each entry allocation. Reusing a freed address is not unchanged.
-    kernel_replay::memory_tracker::tracked_map_t tracked      = {};
-    digest::region_digests_t                     exit_digests = {};
+    kernel_replay::memory_tracker::tracked_map_t tracked              = {};
+    kernel_replay::memory_tracker::tracked_map_t tracked_fine_grained = {};
+    digest::region_digests_t                     exit_digests         = {};
 };
 
 // Host memory the application registered with rocprofiler_range_replay_host_track_memory.
@@ -261,9 +276,38 @@ note_submission(const hsa::Queue&              queue,
                 size_t                         packet_count);
 
 // Called from the queue path independently of this thread's own range: a dispatch from another
-// thread breaks the isolation of every open host-replay range.
+// thread breaks the isolation of every open host-replay range unless it is attributed to an
+// internal RCCL proxy/helper thread progressing a collective on behalf of an open RCCL range.
 void
-note_foreign_dispatch(uint64_t agent_key);
+note_foreign_dispatch(uint64_t agent_key, bool rccl_attributed = false, size_t dispatch_count = 0);
+
+// Pure classifiers for RCCL device kernels and RCCL internal proxy/service pthread names.
+bool
+is_rccl_kernel_name(std::string_view name);
+
+bool
+is_rccl_thread_name(std::string_view name);
+
+bool
+is_rccl_internal_thread();
+
+// Marks an active RCCL API call on the calling thread's open host range so helper threads spawned
+// inside ncclGroupEnd() / collective launches and RCCL background proxy threads are attributed to
+// the range rather than causing false CONCURRENT_DISPATCH / MEMORY_COPY_IN_RANGE declines.
+void
+enter_rccl_api_scope();
+
+void
+exit_rccl_api_scope();
+
+struct scoped_rccl_api_call
+{
+    scoped_rccl_api_call() { enter_rccl_api_scope(); }
+    ~scoped_rccl_api_call() { exit_rccl_api_scope(); }
+
+    scoped_rccl_api_call(const scoped_rccl_api_call&) = delete;
+    scoped_rccl_api_call& operator=(const scoped_rccl_api_call&) = delete;
+};
 
 // Called from the async-copy path when a copy writes memory owned by a GPU agent. Every open
 // host-replay range is declined by a copy from another thread; the range's own copies re-run with
