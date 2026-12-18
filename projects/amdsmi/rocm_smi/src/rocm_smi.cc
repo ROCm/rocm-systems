@@ -7484,6 +7484,8 @@ rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,
     return RSMI_STATUS_INVALID_ARGS;
   }
 
+  // __PRETTY_FUNCTION__ inside the lambda below would name the lambda, not this function.
+  const char* const function_name = __PRETTY_FUNCTION__;
   uint32_t buffer_size = *num_elem;
   *num_elem = 0;
 
@@ -7553,8 +7555,18 @@ rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,
         std::string message_str;
         std::getline(iss >> std::ws, message_str);
 
+        const amd::smi::EvtNotifResult formatted =
+            amd::smi::FormatEvtNotifMessage(event, message_str);
+        if (formatted.has_parse_error()) {
+          std::ostringstream ss;
+          ss << function_name << " | Fail"
+             << " | Device #: " << dv_ind << " | Type: " << formatted.event_name
+             << " | Cause: " << formatted.parse_error
+             << " | Data: " << (message_str.empty() ? "(empty)" : message_str) << " |";
+          LOG_ERROR(ss);
+        }
         snprintf(data_item->message, MAX_EVENT_NOTIFICATION_MSG_SIZE, "%s",
-                 amd::smi::FormatEvtNotifMessage(event, message_str).c_str());
+                 formatted.message.c_str());
         data_item->event = (rsmi_evt_notification_type_t)event;
         data_item->dv_ind = fd_indx_to_dev_id[i];
         ++(*num_elem);

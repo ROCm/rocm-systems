@@ -10,7 +10,6 @@
 #include <string>
 
 #include "rocm_smi/rocm_smi.h"
-#include "rocm_smi/rocm_smi_logger.h"
 
 namespace amd::smi {
 
@@ -45,6 +44,7 @@ struct EvtMessageState {
   int fields_converted = 0;  // sscanf's return value: the fields it converted, or EOF
   int fields_required = 0;
   bool remaining_optional = false;
+  std::string missing_required;  // labels of the required fields sscanf did not convert
   std::string text;
 };
 
@@ -55,8 +55,8 @@ struct EvtMessageState {
 //
 // Every value the sscanf format stores needs one Add...() call. FormatValueCount is how many values
 // the format stores; AddedFieldCount is how many Add...() calls came before. Each call returns a
-// builder with the count one higher, and BuildAndLogIfShort() does not compile unless the two are
-// equal. To add or change an event, see the note above FormatEvtNotifMessage().
+// builder with the count one higher, and BuildAndCheckRequiredFields() does not compile unless the
+// two are equal. To add or change an event, see the note above FormatEvtNotifMessage().
 template <int FormatValueCount, int AddedFieldCount = 0>
 class EvtMessageBuilder {
   // The builder that adds the field after this one: same format, one more field added.
@@ -94,18 +94,26 @@ class EvtMessageBuilder {
     return EvtMessageBuilder(std::move(state_));
   }
 
-  // Logs the payload if sscanf converted fewer fields than are required, then returns the text.
-  std::string BuildAndLogIfShort(const char* event_name, const std::string& payload) const {
+  // Returns the text, with a parse error if sscanf converted fewer fields than are required.
+  EvtNotifResult BuildAndCheckRequiredFields(const char* event_name) const {
     static_assert(AddedFieldCount == FormatValueCount,
                   "the number of Add...() calls must equal the number of values the sscanf format "
                   "stores");
+    EvtNotifResult result{state_.text, event_name, {}};
     if (state_.fields_converted < state_.fields_required) {
-      std::ostringstream ss;
-      ss << "Unrecognized " << event_name << " payload (" << state_.fields_converted << " of "
-         << state_.fields_required << " fields): " << payload;
-      LOG_ERROR(ss);
+      // sscanf returns EOF when the line has no data, and 0 when its first field does not match.
+      if (state_.fields_converted == EOF) {
+        result.parse_error = "no data after the event number; missing required fields ";
+      } else if (state_.fields_converted == 0) {
+        result.parse_error = std::string("line does not match the ") + event_name +
+                             " format; missing required fields ";
+      } else {
+        result.parse_error = "line has " + std::to_string(state_.fields_converted) + " of " +
+                             std::to_string(state_.fields_required) + " required fields; missing ";
+      }
+      result.parse_error += state_.missing_required;
     }
-    return state_.text;
+    return result;
   }
 
  private:
@@ -123,6 +131,12 @@ class EvtMessageBuilder {
       state_.fields_required = field_number;
     }
     const bool was_converted = field_number <= state_.fields_converted;
+    if (!was_converted && !state_.remaining_optional) {
+      if (!state_.missing_required.empty()) {
+        state_.missing_required += ", ";
+      }
+      state_.missing_required += label;
+    }
     AppendLabelAndValue(label, was_converted ? value : std::string(kNotAvailable));
     return StartNextField();
   }
@@ -157,13 +171,14 @@ class EvtMessageBuilder {
 // To add or change an event: declare the variable, update the sscanf format and its arguments, and
 // add the matching Add...() call in the same position as the argument (the builder numbers fields
 // by call order; a wrong number of calls does not compile). A field that older kernels do not send
-// goes after MarkRemainingOptional(). Then update the event's test in kfd_event_formats_test.cc.
-std::string FormatEvtNotifMessage(uint32_t event, const std::string& payload) {
+// goes after MarkRemainingOptional(); so does a field a newer kernel appends, so that older
+// kernels' lines stay valid. Then update the event's tests in kfd_event_formats_test.cc.
+EvtNotifResult FormatEvtNotifMessage(uint32_t event, const std::string& payload) {
   const char* message = payload.c_str();
 
   switch (event) {
     case RSMI_EVT_NOTIF_NONE:
-      return "Event type None received";
+      return {"Event type None received", "NONE", ""};
     case RSMI_EVT_NOTIF_VMFAULT: {
       uint32_t pid = 0;
       char task_name[MAX_EVENT_NOTIFICATION_MSG_SIZE];
@@ -172,7 +187,7 @@ std::string FormatEvtNotifMessage(uint32_t event, const std::string& payload) {
       EvtMessageBuilder builder = EVT_SCAN(message, "%x:%255[^\n]\n", &pid, task_name);
       return builder.AddDecimal("PID", pid)
           .AddText("task name", task_name)
-          .BuildAndLogIfShort("VMFAULT", payload);
+          .BuildAndCheckRequiredFields("VMFAULT");
     }
     case RSMI_EVT_NOTIF_THERMAL_THROTTLE: {
       uint64_t bitmask = 0;
@@ -182,7 +197,7 @@ std::string FormatEvtNotifMessage(uint32_t event, const std::string& payload) {
           EVT_SCAN(message, "%" PRIx64 ":%" PRIx64 "\n", &bitmask, &counter);
       return builder.AddHex("bitmask", bitmask)
           .AddHex("counter", counter)
-          .BuildAndLogIfShort("THERMAL_THROTTLE", payload);
+          .BuildAndCheckRequiredFields("THERMAL_THROTTLE");
     }
     case RSMI_EVT_NOTIF_GPU_PRE_RESET: {
       uint32_t reset_seq_num = 0;
@@ -193,7 +208,7 @@ std::string FormatEvtNotifMessage(uint32_t event, const std::string& payload) {
           EVT_SCAN(message, "%x%*1[ ]%255[^\n]", &reset_seq_num, reset_cause);
       return builder.AddDecimal("reset sequence number", reset_seq_num)
           .AddText("reset cause", reset_cause)
-          .BuildAndLogIfShort("GPU_PRE_RESET", payload);
+          .BuildAndCheckRequiredFields("GPU_PRE_RESET");
     }
     case RSMI_EVT_NOTIF_GPU_POST_RESET: {
       uint32_t reset_seq_num = 0;
@@ -201,7 +216,7 @@ std::string FormatEvtNotifMessage(uint32_t event, const std::string& payload) {
       // The cause that follows the sequence number is not reported for a post-reset.
       EvtMessageBuilder builder = EVT_SCAN(message, "%x %*[^\n]\n", &reset_seq_num);
       return builder.AddDecimal("reset sequence number", reset_seq_num)
-          .BuildAndLogIfShort("GPU_POST_RESET", payload);
+          .BuildAndCheckRequiredFields("GPU_POST_RESET");
     }
     case RSMI_EVT_NOTIF_EVENT_MIGRATE_START: {
       int64_t ns = 0;
@@ -226,7 +241,7 @@ std::string FormatEvtNotifMessage(uint32_t event, const std::string& payload) {
           .AddHex("prefetch_loc", prefetch_loc)
           .AddHex("preferred_loc", preferred_loc)
           .AddDecimal("migrate_trigger", migrate_trigger)
-          .BuildAndLogIfShort("MIGRATE_START", payload);
+          .BuildAndCheckRequiredFields("MIGRATE_START");
     }
     case RSMI_EVT_NOTIF_EVENT_MIGRATE_END: {
       int64_t ns = 0;
@@ -250,7 +265,7 @@ std::string FormatEvtNotifMessage(uint32_t event, const std::string& payload) {
           .AddDecimal("migrate_trigger", migrate_trigger)
           .MarkRemainingOptional()  // kernels before error_code was added do not send it
           .AddDecimal("error_code", error_code)
-          .BuildAndLogIfShort("MIGRATE_END", payload);
+          .BuildAndCheckRequiredFields("MIGRATE_END");
     }
     case RSMI_EVT_NOTIF_EVENT_PAGE_FAULT_START: {
       int64_t ns = 0;
@@ -266,7 +281,7 @@ std::string FormatEvtNotifMessage(uint32_t event, const std::string& payload) {
           .AddHex("addr", addr)
           .AddHex("node", node)
           .AddChar("rw", rw)
-          .BuildAndLogIfShort("PAGE_FAULT_START", payload);
+          .BuildAndCheckRequiredFields("PAGE_FAULT_START");
     }
     case RSMI_EVT_NOTIF_EVENT_PAGE_FAULT_END: {
       int64_t ns = 0;
@@ -282,7 +297,7 @@ std::string FormatEvtNotifMessage(uint32_t event, const std::string& payload) {
           .AddHex("addr", addr)
           .AddHex("node", node)
           .AddChar("migrate_update", migrate_update)
-          .BuildAndLogIfShort("PAGE_FAULT_END", payload);
+          .BuildAndCheckRequiredFields("PAGE_FAULT_END");
     }
     case RSMI_EVT_NOTIF_EVENT_QUEUE_EVICTION: {
       int64_t ns = 0;
@@ -296,7 +311,7 @@ std::string FormatEvtNotifMessage(uint32_t event, const std::string& payload) {
           .AddDecimal("pid", pid)
           .AddHex("node", node)
           .AddDecimal("evict_trigger", evict_trigger)
-          .BuildAndLogIfShort("QUEUE_EVICTION", payload);
+          .BuildAndCheckRequiredFields("QUEUE_EVICTION");
     }
     case RSMI_EVT_NOTIF_EVENT_QUEUE_RESTORE: {
       int64_t ns = 0;
@@ -311,7 +326,7 @@ std::string FormatEvtNotifMessage(uint32_t event, const std::string& payload) {
           .AddHex("node", node)
           .MarkRemainingOptional()  // kernels before the rescheduled flag do not send it
           .AddChar("rescheduled", rescheduled)
-          .BuildAndLogIfShort("QUEUE_RESTORE", payload);
+          .BuildAndCheckRequiredFields("QUEUE_RESTORE");
     }
     case RSMI_EVT_NOTIF_EVENT_UNMAP_FROM_GPU: {
       int64_t ns = 0;
@@ -330,7 +345,7 @@ std::string FormatEvtNotifMessage(uint32_t event, const std::string& payload) {
           .AddHex("size", size)
           .AddHex("node", node)
           .AddDecimal("unmap_trigger", unmap_trigger)
-          .BuildAndLogIfShort("UNMAP_FROM_GPU", payload);
+          .BuildAndCheckRequiredFields("UNMAP_FROM_GPU");
     }
     case RSMI_EVT_NOTIF_EVENT_PROCESS_START:
     case RSMI_EVT_NOTIF_EVENT_PROCESS_END: {
@@ -341,10 +356,10 @@ std::string FormatEvtNotifMessage(uint32_t event, const std::string& payload) {
       EvtMessageBuilder builder = EVT_SCAN(message, "%x%*1[ ]%255[^\n]", &pid, task);
       return builder.AddDecimal("PID", pid)
           .AddText("task", task)
-          .BuildAndLogIfShort("PROCESS", payload);
+          .BuildAndCheckRequiredFields("PROCESS");
     }
     default:
-      return "Unknown event received";
+      return {"Unknown event received", "UNKNOWN", ""};
   }
 }
 

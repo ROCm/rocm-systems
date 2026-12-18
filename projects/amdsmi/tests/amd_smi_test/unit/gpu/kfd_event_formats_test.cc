@@ -55,6 +55,7 @@
 #include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "amd_smi/impl/amd_smi_utils.h"
 #include "rocm_smi/kfd_ioctl.h"
+#include "rocm_smi/rocm_smi_evt_notif.h"
 #include "rocm_smi/rocm_smi_utils.h"
 #include "test_base.h"
 #include "test_common.h"
@@ -727,6 +728,67 @@ TEST(GpuUnit, KFD_EVENT_FMT__ShortOrUnparsablePayloadsReportNotAvailable) {
                    AMDSMI_EVT_NOTIF_MIGRATE_START, {"not a payload", "literal, unparsable text"},
                    "ns: N/A  pid: N/A  start: N/A  size: N/A  from: N/A  to: N/A  "
                    "prefetch_loc: N/A  preferred_loc: N/A  migrate_trigger: N/A");
+}
+
+// What this checks, offline: which lines FormatEvtNotifMessage() reports as a parse error, which
+// rsmi_event_notification_get() logs. amd-smi supports older kernels, so a line an older kernel
+// sends is valid: the trailing fields it leaves out read N/A and it is not an error. Only a line
+// with fewer fields than every kernel that sends the event is an error.
+//   MIGRATE_END    no error_code on v6.0 to v6.12 (added in v6.13)
+//   QUEUE_RESTORE  no rescheduled on v6.0 to v6.11; v6.12 to v6.18 send it as a NUL byte, so the
+//                  line ends after the node and a space (fixed by kernel commit 969faea4e9d0)
+// It calls the parser directly: a parse error changes only the log, not what the public API
+// returns, so the API has nothing to check it by.
+// How a mismatch shows: the test FAILS, names the line and says which rule it breaks.
+TEST(GpuUnit, KFD_EVENT_FMT__OnlyTruncatedLinesAreParseErrors) {
+  constexpr const char* kKeepOlderKernelsValid =
+      "amd-smi supports older kernels: their lines stay valid and the fields they leave out read "
+      "N/A. Keep MarkRemainingOptional() before this field in FormatEvtNotifMessage(). A field a "
+      "newer kernel appends goes after MarkRemainingOptional() too; do not make an older kernel's "
+      "line an error.";
+  constexpr const char* kTruncatedIsAnError =
+      "No kernel that sends this event sends this line, so it must be logged as a parse error. "
+      "Only fields an older kernel leaves out may follow MarkRemainingOptional().";
+
+  struct Case {
+    uint32_t event;
+    const char* line;
+    const char* expected_error;  // empty when the line is valid
+    const char* rule;
+  };
+  const Case cases[] = {
+      {AMDSMI_EVT_NOTIF_MIGRATE_END, "123 -45 @7f1234567000(200000) 1->2 3", "",
+       kKeepOlderKernelsValid},
+      {AMDSMI_EVT_NOTIF_QUEUE_RESTORE, "42 -2057 abc", "", kKeepOlderKernelsValid},
+      {AMDSMI_EVT_NOTIF_QUEUE_RESTORE, "42 -2057 abc ", "", kKeepOlderKernelsValid},
+      {AMDSMI_EVT_NOTIF_MIGRATE_END, "123 -45 @7f1234567000(200000) 1->2",
+       "line has 6 of 7 required fields; missing migrate_trigger", kTruncatedIsAnError},
+      {AMDSMI_EVT_NOTIF_QUEUE_RESTORE, "42 -2057", "line has 2 of 3 required fields; missing node",
+       kTruncatedIsAnError},
+      {AMDSMI_EVT_NOTIF_QUEUE_EVICTION, "42 -7",
+       "line has 2 of 4 required fields; missing node, evict_trigger", kTruncatedIsAnError},
+      {AMDSMI_EVT_NOTIF_VMFAULT, "", "no data after the event number; missing required fields PID",
+       kTruncatedIsAnError},
+      {AMDSMI_EVT_NOTIF_MIGRATE_START, "not a payload",
+       "line does not match the MIGRATE_START format; missing required fields ns, pid, start, "
+       "size, from, to, prefetch_loc, preferred_loc, migrate_trigger",
+       kTruncatedIsAnError},
+  };
+  for (const Case& c : cases) {
+    EXPECT_EQ(amd::smi::FormatEvtNotifMessage(c.event, c.line).parse_error, c.expected_error)
+        << "event " << c.event << ", line \"" << c.line << "\": " << c.rule;
+  }
+  // The log names the event the line came from.
+  EXPECT_EQ(amd::smi::FormatEvtNotifMessage(AMDSMI_EVT_NOTIF_QUEUE_EVICTION, "42 -7").event_name,
+            "QUEUE_EVICTION");
+
+  // A full line from the current kernel is never an error.
+  for (const EventFormat& row : kEventFormats) {
+    const SampleLine line = MakeSampleLine(row.format);
+    EXPECT_EQ(amd::smi::FormatEvtNotifMessage(row.event, line.text).parse_error, "")
+        << row.kernel_event << ", line \"" << line.text
+        << "\": a full line from the current kernel must not be an error.";
+  }
 }
 
 // Event 0 and 99 have no bit in the mask and the kernel never sends them; the fake passes them
