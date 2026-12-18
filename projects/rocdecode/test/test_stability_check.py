@@ -56,7 +56,7 @@ case $stream in
   abort*) echo " { RocVideoDecoder } exception"; exit 1 ;;
   hang*) exec sleep 60 ;;
   skip*) echo "info: Codec not supported on GPU, skipping!"; exit 77 ;;
-  reject*)
+  unrecognized*)
     if [ $builtin = 1 ]; then echo "Failed to create the bitstream reader."
     else echo "VideoDemuxer(): avformat_find_stream_info failed!"; fi
     exit 1 ;;
@@ -249,7 +249,7 @@ class SweepTest(unittest.TestCase):
             "abort.264",
             "hang.264",
             "skip.264",
-            "reject.264",
+            "unrecognized.264",
             "clip.webm",
         )
         rc = self.run_sweep("--timeout", "2")
@@ -261,7 +261,7 @@ class SweepTest(unittest.TestCase):
             "abort.264": ("ABORTED", "ABORTED"),
             "hang.264": ("HANG", "HANG"),
             "skip.264": ("SKIPPED", "SKIPPED"),
-            "reject.264": ("REJECTED", "REJECTED"),
+            "unrecognized.264": ("UNRECOGNIZED", "UNRECOGNIZED"),
             "clip.webm": ("PASS", "N/A"),
         }
         for stream, (ffmpeg, builtin) in expected.items():
@@ -273,7 +273,7 @@ class SweepTest(unittest.TestCase):
             "     - The number of streams whose decode session ended normally is 2\n"
             "     - The number of streams whose session ended normally but raised a GPU fault is 0\n"
             "     - The number of streams whose session did not end normally is 4\n"
-            "     - The number of streams the demuxer could not open is 1\n"
+            "     - The number of streams the demuxer could not recognize is 1\n"
             "     - The number of streams not decoded is 1 (1 skipped)\n",
             self.output,
         )
@@ -282,7 +282,7 @@ class SweepTest(unittest.TestCase):
             "     - The number of streams whose decode session ended normally is 1\n"
             "     - The number of streams whose session ended normally but raised a GPU fault is 0\n"
             "     - The number of streams whose session did not end normally is 4\n"
-            "     - The number of streams the demuxer could not open is 1\n"
+            "     - The number of streams the demuxer could not recognize is 1\n"
             "     - The number of streams not decoded is 2 (1 n/a, 1 skipped)\n",
             self.output,
         )

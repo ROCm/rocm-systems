@@ -32,8 +32,9 @@
 #   HANG     the decode did not finish within --timeout and was killed
 #   GPU      amdgpu reported a fault, ring timeout or GPU reset in the kernel log
 #            while the stream was decoding (Linux only)
-# Not failures: SKIPPED (exit 77, codec not supported by this GPU), REJECTED (the
-# demuxer, FFmpeg or built-in, could not open the stream), N/A (container files,
+# Not failures: SKIPPED (exit 77, codec not supported by this GPU), UNRECOGNIZED
+# (the demuxer, FFmpeg or built-in, could not recognize the stream's format or
+# codec, typically because of corrupted headers), N/A (container files,
 # which the built-in reader cannot read) and EXCLUDED (matched --exclude or the
 # exclude file, <stability dir>/stability_exclude.txt).
 #
@@ -96,13 +97,14 @@ QUICK_PER_FOLDER = 3
 EXCLUDE_FILE_NAME = "stability_exclude.txt"
 
 END_OF_DECODE = "info: Total pictures decoded:"
-# Printed when the demuxer cannot open or identify the stream: by videoDecode for
-# the built-in reader, by VideoDemuxer for FFmpeg (which then carries on, so the
-# decoder later fails on an unknown codec).
-READER_REJECTED_RE = re.compile(
+# Printed when the demuxer's probe cannot recognize the stream's format or codec:
+# by videoDecode for the built-in reader, by VideoDemuxer for FFmpeg (which then
+# carries on, so the decoder later fails on an unknown codec). avformat_open_input
+# fails here on a readable file whose format probe failed.
+READER_UNRECOGNIZED_RE = re.compile(
     r"Failed to create the bitstream reader|Unsupported stream file type or codec type by the bitstream reader"
 )
-FFMPEG_REJECTED_RE = re.compile(
+FFMPEG_UNRECOGNIZED_RE = re.compile(
     r"avformat_open_input failed|avformat_find_stream_info failed|av_find_best_stream failed"
 )
 SKIP_EXIT_CODE = 77
@@ -133,7 +135,7 @@ SESSION_DESCRIPTIONS = {
     "ABORTED": "decode aborted",
     "HANG": "decode hung",
     "SKIPPED": "decode skipped",
-    "REJECTED": "stream rejected",
+    "UNRECOGNIZED": "stream not recognized",
 }
 
 FAIL_STATUSES = ("CRASH", "ABORTED", "HANG", "GPU")
@@ -409,11 +411,13 @@ def run_stream(exe, stream, demux_args, device, mem_type, timeout, log_path):
         status, detail = "PASS", describe_exit(rc)
     elif rc == SKIP_EXIT_CODE:
         status, detail = "SKIPPED", "codec not supported on this GPU"
-    elif (demux_args and READER_REJECTED_RE.search(output)) or (
-        not demux_args and FFMPEG_REJECTED_RE.search(output)
+    elif (demux_args and READER_UNRECOGNIZED_RE.search(output)) or (
+        not demux_args and FFMPEG_UNRECOGNIZED_RE.search(output)
     ):
-        rejected_re = READER_REJECTED_RE if demux_args else FFMPEG_REJECTED_RE
-        status, detail = "REJECTED", rejected_re.search(output).group(0)
+        unrecognized_re = (
+            READER_UNRECOGNIZED_RE if demux_args else FFMPEG_UNRECOGNIZED_RE
+        )
+        status, detail = "UNRECOGNIZED", unrecognized_re.search(output).group(0)
     else:
         status, detail = (
             "ABORTED",
@@ -868,7 +872,7 @@ def main():
                 counts.get("PASS", 0),
                 ran,
             )
-            for s in ("SKIPPED", "REJECTED", "N/A", "EXCLUDED", "NOT RUN"):
+            for s in ("SKIPPED", "UNRECOGNIZED", "N/A", "EXCLUDED", "NOT RUN"):
                 if counts.get(s):
                     label += ", %d %s" % (counts[s], s.lower())
             label += ")"
@@ -898,10 +902,10 @@ def main():
             for l in last_lines(log_path):
                 print("            | " + l[:160])
             print("            log: %s" % log_path)
-    rejected = [r for r in records if r[3] == "REJECTED"]
-    if rejected:
-        print("\nStreams the demuxer could not open (not counted as failures):")
-        for disp, dkey, rel, status, detail, secs, _, _ in rejected:
+    unrecognized = [r for r in records if r[3] == "UNRECOGNIZED"]
+    if unrecognized:
+        print("\nStreams the demuxer could not recognize (not counted as failures):")
+        for disp, dkey, rel, status, detail, secs, _, _ in unrecognized:
             print("  %-4s %-7s %s  (%s)" % (disp, dkey, rel, detail))
     excluded = sorted(
         set((r[0], r[2], r[4]) for r in records if r[3] == "EXCLUDED"), key=str
@@ -912,7 +916,7 @@ def main():
             print("  %-4s %s  (%s)" % (disp, rel, reason))
 
     # Per demuxer, every stream in the set; the lines add up to the total. The
-    # rejected count shows how the demuxer itself copes with the stream errors.
+    # unrecognized count shows how the demuxer itself copes with the stream errors.
     for dkey, dname, _ in demuxers:
         rs = [r for r in records if r[1] == dkey]
         count = lambda *statuses: sum(1 for r in rs if r[3] in statuses)
@@ -938,8 +942,8 @@ def main():
             % (count(*FAIL_STATUSES) - gpu_after_end)
         )
         print(
-            "     - The number of streams the demuxer could not open is %d"
-            % count("REJECTED")
+            "     - The number of streams the demuxer could not recognize is %d"
+            % count("UNRECOGNIZED")
         )
         if not_decoded:
             print(

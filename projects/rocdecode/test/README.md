@@ -239,7 +239,7 @@ test/stability_check.py --exclude '*Main_10bits_055*'  # skip a stream known to 
 | `HANG` | still running after `--timeout` seconds (default 180); killed | yes |
 | `GPU` | amdgpu logged a page fault, ring timeout or GPU reset for the decode; the `session` column and the detail keep how the session itself ended (e.g. `decode ended normally (exit 0)` for a page fault that did not stop it) | yes |
 | `SKIPPED` | exit 77: the codec is not supported on this GPU | no |
-| `REJECTED` | the demuxer could not open the stream (built-in reader refused it, or FFmpeg failed to open it or find its stream info) | no |
+| `UNRECOGNIZED` | the demuxer could not recognize the stream's format or codec, typically because of corrupted headers: the built-in reader's probe refused it, or FFmpeg's `avformat_open_input` (format probe) or `avformat_find_stream_info` failed. A real file-access failure would also show as `avformat_open_input failed` | no |
 | `N/A` | container file (e.g. `.webm`) under the built-in reader | no |
 | `EXCLUDED` | matched `--exclude GLOB` or the exclude file (file name or path relative to the stability dir) | no |
 
@@ -261,8 +261,8 @@ that counts every stream in the set:
 - the session ended normally but raised a GPU fault (e.g. a VCN page fault the decoder
   survived)
 - the session did not end normally (crash, abort, hang, or a GPU fault that stopped it)
-- the demuxer could not open the stream, which shows how the demuxer itself copes with the
-  stream errors
+- the demuxer could not recognize the stream, which shows how the demuxer itself copes
+  with the stream errors
 - not decoded (excluded, N/A, skipped, not run)
 
 A summary box with one row per codec and demuxer follows. The exit status is 0 only if no

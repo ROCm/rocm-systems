@@ -60,8 +60,9 @@ Each decode is classified as:
   ended, e.g. "decode ended normally (exit 0)" for a page fault the decoder survived. Any
   reset/ring timeout, or a decode that cannot be killed, stops the sweep because later
   results are unreliable.
-- not failures: SKIPPED (exit 77, codec unsupported on this GPU), REJECTED (the FFmpeg
-  demuxer or the built-in reader could not open the stream), N/A (container files such as
+- not failures: SKIPPED (exit 77, codec unsupported on this GPU), UNRECOGNIZED (the
+  FFmpeg demuxer or the built-in reader could not recognize the stream's format or codec,
+  typically because of corrupted headers), N/A (container files such as
   `.webm` under the built-in reader), EXCLUDED (matched `exclude` or the exclude file)
 
 The gate is strict: any CRASH, ABORTED, HANG or GPU fails it.
@@ -107,7 +108,7 @@ Report to the user:
 - the "Decode status report" lines for each demuxer
 - every stream listed under "Streams that failed the stability check", with its status,
   codec, demuxer and detail; for GPU, say whether the session still ended normally
-- the REJECTED and EXCLUDED streams, if any, as a separate note
+- the UNRECOGNIZED and EXCLUDED streams, if any, as a separate note
 - if the sweep stopped on a GPU fault, say so prominently and quote the kernel line
 
 ---
