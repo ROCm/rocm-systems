@@ -63,6 +63,7 @@
 #include <cstring>
 #include <format>
 #include <functional>
+#include <initializer_list>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -375,7 +376,7 @@ protected:
                                {{WaitCounterType::DSCNT, MemoryCompletionClass::LDS}});
     fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(wave.pc, inst, wave);
     fixture.plugin_group_->onAmdgpuRoutedMemoryIssue({}, inst, wave);
-    return sink->str().find("RACE ", previous) != std::string::npos;
+    return has_race_since(previous);
   }
 
   bool ds_access(int wave, uint32_t address, bool is_load) {
@@ -567,8 +568,10 @@ protected:
   void SetUp() override {
     ASSERT_NO_FATAL_FAILURE(TensorDmaRaceTest::SetUp());
     base = fixture.cu()->allocate_lds(256);
-    waves[0]->set_lds_base(base);
-    waves[0]->set_lds_size(256);
+    for (auto *wave : waves) {
+      wave->set_lds_base(base);
+      wave->set_lds_size(256);
+    }
     waves[0]->pc = 0x1000;
   }
 
@@ -580,7 +583,6 @@ protected:
   void issue_or(std::initializer_list<Lane> lanes, bool returning = false) {
     auto &wave = *waves[0];
     ASSERT_LE(lanes.size(), wave.wf_size());
-    wave.pc += 16;
     wave.set_exec((uint64_t{1} << lanes.size()) - 1);
     uint32_t lane = 0;
     for (auto [offset, operand] : lanes) {
@@ -590,6 +592,11 @@ protected:
     }
     const auto words = returning ? cdna5::build_vds(cdna5::kDsOrRtnB32Vds, {.data0 = 1, .vdst = 8})
                                  : cdna5::build_vds(cdna5::kDsOrB32Vds, {.data0 = 1});
+    ASSERT_NO_FATAL_FAILURE(issue_ds(wave, words));
+  }
+
+  void issue_ds(Wavefront &wave, std::span<const uint32_t> words) {
+    wave.pc += 16;
     auto inst = decoder->decode_window(words);
     ASSERT_TRUE(inst.succeeded());
     fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(wave.pc, *inst.value(), wave);
@@ -620,6 +627,27 @@ TEST_F(Gfx1250DsOrRaceTest, OnlyZeroLanesAreIgnored) {
   ASSERT_NO_FATAL_FAILURE(issue_or({{8, 0}, {12, 1}}));
   EXPECT_NE(sink->str().find(std::format("reg={} wave=0 lane=1", base + 12)), std::string::npos)
       << sink->str();
+}
+
+TEST_F(Gfx1250DsOrRaceTest, OrOfOneCanDependOnStoreOrder) {
+  auto &lds = waves[0]->lds();
+  const auto store = cdna5::build_vds(cdna5::kDsStoreB32Vds, {.data0 = 1});
+  waves[1]->debug_write_vgpr(0, 0, 0);
+  waves[1]->debug_write_vgpr(1, 0, 6);
+
+  lds.write32(base, 7);
+  ASSERT_NO_FATAL_FAILURE(issue_or({{0, 1}}));
+  EXPECT_EQ(lds.read32(base), 7u);
+  ASSERT_NO_FATAL_FAILURE(issue_ds(*waves[1], store));
+  EXPECT_EQ(lds.read32(base), 6u);
+  EXPECT_NE(sink->str().find("write-after-read (WAR)"), std::string::npos) << sink->str();
+
+  lds.write32(base + 4, 7);
+  waves[1]->debug_write_vgpr(0, 0, 4);
+  ASSERT_NO_FATAL_FAILURE(issue_ds(*waves[1], store));
+  ASSERT_NO_FATAL_FAILURE(issue_or({{4, 1}}));
+  EXPECT_EQ(lds.read32(base + 4), 7u);
+  EXPECT_NE(sink->str().find("read-after-write (RAW)"), std::string::npos) << sink->str();
 }
 
 TEST_F(Gfx1250DsOrRaceTest, ReturningZeroStillReadsInEitherOrder) {
@@ -664,6 +692,27 @@ TEST_F(Gfx1250DsOrRaceTest, ZeroKeepsItsDscntSlotWithoutOrderingOtherAccesses) {
   barrier();
   EXPECT_FALSE(ds_read(1, base));
   EXPECT_TRUE(ds_read(1, base + 4));
+}
+
+class Gfx1250DsOrWorkgroupTraceTest : public Gfx1250DsOrRaceTest {
+protected:
+  Gfx1250DsOrWorkgroupTraceTest() {
+    plugin_config = R"({"lds_waw":true,"trace":{"dispatch":1,"workgroup":0,"events":["lds"]}})";
+  }
+};
+
+TEST_F(Gfx1250DsOrWorkgroupTraceTest, IncludesZeroOperandLanes) {
+  ASSERT_FALSE(ds_write(1, base));
+  const size_t previous = sink->str().size();
+  ASSERT_NO_FATAL_FAILURE(issue_or({{0, 0}}));
+  ASSERT_NO_FATAL_FAILURE(issue_or({{8, 1}, {12, 0}}));
+  EXPECT_FALSE(has_race_since(previous)) << sink->str();
+  for (const auto &range :
+       {std::format("[{},{})", base, base + 4), std::format("[{},{})", base + 8, base + 16)}) {
+    EXPECT_NE(sink->str().find("event=lds access=read_write ranges=" + range + " inst=ds_or_b32"),
+              std::string::npos)
+        << sink->str();
+  }
 }
 
 // A reported race suppresses later reports involving either instruction, so
