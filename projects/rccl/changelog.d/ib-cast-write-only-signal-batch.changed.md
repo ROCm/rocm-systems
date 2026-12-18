@@ -1,0 +1,1 @@
+* Added `RCCL_IB_WRITE_ONLY_SIGNAL_MODE` for the IB-CAST write-only protocol (`RCCL_IB_WRITE_ONLY`). It selects how signals that target GPU memory are applied on the target: `0` (default) keeps the existing copy-based read-modify-write per signal, and `1` batches the signals of one progress pass (summing adds to the same cell) and applies them with one asynchronous kernel launch.

@@ -14,6 +14,7 @@
 #include "connect_cast.h"
 
 #include "gin/gin_host.h"
+#include "gin/gin_signal_batch.h"
 #include "gin_cast.h"
 
 const int IBCAST_GIN_IB_ALLGATHER_TAG = 0xa0;
@@ -520,6 +521,7 @@ ncclResult_t IbCastRmaIbProxyDestroyContext(void* ginCtx);
 static ncclResult_t IbCastRmaProgressContext(struct IbCastRmaIbProxyCtx* gc);
 static ncclResult_t IbCastRmaSetupWriteOnly(struct IbCastRmaIbProxyCtx* gc, struct CastIbGinCollComm* cComm);
 static void IbCastRmaTeardownWriteOnly(struct IbCastRmaIbProxyCtx* gc);
+static int IbCastSignalMode();
 static bool IbCastRmaLocalWriteOnly(int mergedDev);
 static bool IbCastRmaLocalReadWorks(int mergedDev);
 static ncclResult_t IbCastRmaAgreeWriteOnly(struct CastIbGinCollComm* cComm, char* handles, bool* writeOnly);
@@ -1140,6 +1142,7 @@ static ncclResult_t IbCastRmaSetupWriteOnly(struct IbCastRmaIbProxyCtx* gc, stru
     return ncclInternalError;
   }
   NCCLCHECKGOTO(ncclCalloc(&gc->peers, gc->nranks), ret, fail);
+  (void)IbCastSignalMode();  // reports the selected mode once
   NCCLCHECKGOTO(ncclCalloc(&mine, gc->nranks), ret, fail);
   NCCLCHECKGOTO(ncclCalloc(&theirs, gc->nranks), ret, fail);
   for (int p = 0; p < gc->nranks; p++) {
@@ -1249,39 +1252,115 @@ static ncclResult_t IbCastRmaPrivateStream(int dev, cudaStream_t* stream) {
   return ncclSuccess;
 }
 
+// RCCL_IB_WRITE_ONLY_SIGNAL_MODE: 0 copy RMW per signal, 1 batched kernel.
+RCCL_PARAM(IbCastWriteOnlySignalMode, "IB_WRITE_ONLY_SIGNAL_MODE", 0);
+#define IBCAST_SIGNAL_MODE_COPY 0
+#define IBCAST_SIGNAL_MODE_KERNEL 1
+
+// The selected apply mode. Only 0 and 1 exist: anything else is reported and treated as the default. The first call
+// logs the choice.
+static int IbCastSignalMode() {
+  const int64_t value = rcclParamIbCastWriteOnlySignalMode();
+  const int mode = value == IBCAST_SIGNAL_MODE_KERNEL ? IBCAST_SIGNAL_MODE_KERNEL : IBCAST_SIGNAL_MODE_COPY;
+  static std::once_flag logged;
+  std::call_once(logged, [&]() {
+    if (value != IBCAST_SIGNAL_MODE_COPY && value != IBCAST_SIGNAL_MODE_KERNEL) {
+      WARN("NET/IB/GIN: RCCL_IB_WRITE_ONLY_SIGNAL_MODE=%lld is not 0 or 1, using 0", (long long)value);
+    }
+    INFO(NCCL_NET, "NET/IB/GIN: write-only signals to GPU memory are applied by %s",
+         mode == IBCAST_SIGNAL_MODE_KERNEL ? "a batched kernel (mode 1)" : "per-signal copies (mode 0)");
+  });
+  return mode;
+}
+
+// Device that owns the cell, or the calling thread's device if HIP does not know the pointer.
+static ncclResult_t IbCastRmaCellDevice(uint64_t cellAddr, int* dev) {
+  cudaPointerAttributes attr;
+  if (cudaPointerGetAttributes(&attr, (void*)(uintptr_t)cellAddr) == cudaSuccess) {
+    *dev = attr.device;
+  } else {
+    (void)cudaGetLastError();
+    CUDACHECK(cudaGetDevice(dev));
+  }
+  return ncclSuccess;
+}
+struct IbCastSigPending { int dev = -1; int n = 0; IbCastSigBatchArgs args; };
+static thread_local IbCastSigPending ibCastSigPending;
+
+static ncclResult_t IbCastRmaFlushSignalBatch() {
+  IbCastSigPending& p = ibCastSigPending;
+  if (p.n == 0) return ncclSuccess;
+  int prevDev = -1;
+  CUDACHECK(cudaGetDevice(&prevDev));
+  if (p.dev != prevDev) CUDACHECK(cudaSetDevice(p.dev));
+  ncclResult_t res = ncclSuccess;
+  cudaStream_t stream;
+  NCCLCHECKGOTO(IbCastRmaPrivateStream(p.dev, &stream), res, restore);
+  {
+    int nn = p.n;
+    void* kArgs[] = {&p.args, &nn};  // the launch copies the arguments, so the batch can be reused at once
+    CUDACHECKGOTO(cudaLaunchKernel((void*)IbCastSigApplyKernel, dim3(1), dim3(IBCAST_SIG_BATCH_MAX), kArgs, 0, stream),
+                  res, restore);
+  }
+restore:
+  if (p.dev != prevDev) (void)cudaSetDevice(prevDev);
+  p.n = 0;
+  return res;
+}
+
+static ncclResult_t IbCastRmaBatchSignal(uint64_t cellAddr, uint64_t addend) {
+  IbCastSigPending& p = ibCastSigPending;
+  int dev = -1;
+  NCCLCHECK(IbCastRmaCellDevice(cellAddr, &dev));
+  if (p.n > 0 && p.dev != dev) NCCLCHECK(IbCastRmaFlushSignalBatch());
+  p.dev = dev;
+  // The same cell signalled again within the batch: sum the values into the existing entry.
+  for (int i = 0; i < p.n; i++) {
+    if (p.args.e[i].addr == cellAddr) {
+      p.args.e[i].add += addend;
+      return ncclSuccess;
+    }
+  }
+  p.args.e[p.n].addr = cellAddr;
+  p.args.e[p.n].add = addend;
+  if (++p.n == IBCAST_SIG_BATCH_MAX) NCCLCHECK(IbCastRmaFlushSignalBatch());
+  return ncclSuccess;
+}
+
+// Mode 0: one copy-based read-modify-write per signal.
+static ncclResult_t IbCastRmaCopySignalAdd(uint64_t cellAddr, uint64_t addend) {
+  // Serialize the read-modify-write across progress threads: two contexts can signal the same cell.
+  static std::mutex signalMutex;
+  std::lock_guard<std::mutex> lock(signalMutex);
+
+  void* cell = (void*)(uintptr_t)cellAddr;
+  int prevDev = -1;
+  CUDACHECK(cudaGetDevice(&prevDev));
+  // The progress thread has no device of its own; use the one that owns the cell.
+  int dev = prevDev;
+  NCCLCHECK(IbCastRmaCellDevice(cellAddr, &dev));
+  if (dev != prevDev) CUDACHECK(cudaSetDevice(dev));
+
+  ncclResult_t res = ncclSuccess;
+  cudaStream_t stream;
+  NCCLCHECKGOTO(IbCastRmaPrivateStream(dev, &stream), res, restore);
+  {
+    uint64_t tmp = 0;
+    CUDACHECKGOTO(cudaMemcpyAsync(&tmp, cell, sizeof(tmp), cudaMemcpyDeviceToHost, stream), res, restore);
+    CUDACHECKGOTO(cudaStreamSynchronize(stream), res, restore);
+    tmp += addend;
+    CUDACHECKGOTO(cudaMemcpyAsync(cell, &tmp, sizeof(tmp), cudaMemcpyHostToDevice, stream), res, restore);
+    CUDACHECKGOTO(cudaStreamSynchronize(stream), res, restore);
+  }
+restore:
+  if (dev != prevDev) (void)cudaSetDevice(prevDev);
+  return res;
+}
+
 static ncclResult_t IbCastRmaCpuSignalAdd(uint64_t cellAddr, uint64_t addend, uint32_t isCuda) {
   if (isCuda) {
-    // Serialize the read-modify-write across progress threads: two contexts can signal the same cell.
-    static std::mutex signalMutex;
-    std::lock_guard<std::mutex> lock(signalMutex);
-
-    void* cell = (void*)(uintptr_t)cellAddr;
-    int prevDev = -1;
-    CUDACHECK(cudaGetDevice(&prevDev));
-    // The progress thread has no device of its own; use the one that owns the cell.
-    int dev = prevDev;
-    cudaPointerAttributes attr;
-    if (cudaPointerGetAttributes(&attr, cell) == cudaSuccess) {
-      dev = attr.device;
-    } else {
-      (void)cudaGetLastError();
-    }
-    if (dev != prevDev) CUDACHECK(cudaSetDevice(dev));
-
-    ncclResult_t res = ncclSuccess;
-    cudaStream_t stream;
-    NCCLCHECKGOTO(IbCastRmaPrivateStream(dev, &stream), res, restore);
-    {
-      uint64_t tmp = 0;
-      CUDACHECKGOTO(cudaMemcpyAsync(&tmp, cell, sizeof(tmp), cudaMemcpyDeviceToHost, stream), res, restore);
-      CUDACHECKGOTO(cudaStreamSynchronize(stream), res, restore);
-      tmp += addend;
-      CUDACHECKGOTO(cudaMemcpyAsync(cell, &tmp, sizeof(tmp), cudaMemcpyHostToDevice, stream), res, restore);
-      CUDACHECKGOTO(cudaStreamSynchronize(stream), res, restore);
-    }
-  restore:
-    if (dev != prevDev) (void)cudaSetDevice(prevDev);
-    return res;
+    if (IbCastSignalMode() == IBCAST_SIGNAL_MODE_COPY) return IbCastRmaCopySignalAdd(cellAddr, addend);
+    return IbCastRmaBatchSignal(cellAddr, addend);
   }
   COMPILER_ATOMIC_FETCH_ADD((uint64_t*)(uintptr_t)cellAddr, addend, std::memory_order_release);
   return ncclSuccess;
@@ -1391,6 +1470,10 @@ static ncclResult_t IbCastRmaProgressContext(struct IbCastRmaIbProxyCtx* gc) {
   if (gc == NULL || gc->peers == NULL) return ncclSuccess;
   if (gc->error != ncclSuccess) return gc->error;
   gc->error = IbCastRmaProgressPass(gc);
+  {
+    ncclResult_t fr = IbCastRmaFlushSignalBatch();  // apply the GPU signals collected in this pass (none in mode 0)
+    if (gc->error == ncclSuccess) gc->error = fr;
+  }
   return gc->error;
 }
 

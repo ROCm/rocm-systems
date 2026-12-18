@@ -4749,6 +4749,39 @@
       ]
     },
 
+    "gin_write_only_signal_batch": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 600,
+      "description": "IB-CAST GIN write-only protocol with the batched kernel signal apply. RCCL_IB_WRITE_ONLY_SIGNAL_MODE=1 applies the signals that target GPU memory with IbCastSigApplyKernel instead of per-signal copies.",
+      "env_variables": {
+        "NCCL_NET": "ib-cast",
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "RCCL_IB_WRITE_ONLY": "1",
+        "RCCL_IB_WRITE_ONLY_SIGNAL_MODE": "1"
+      },
+      "tests": [
+        {
+          "name": "GIN_WriteOnlySignalBatch_IPutSignal",
+          "description": "Write-only, batched kernel apply: put-with-signal completes with correct signal count",
+          "test_filter": "*RmaMPITest.IPutSignalInc*:*RmaMPITest.IPutSignalAdd*"
+        },
+        {
+          "name": "GIN_WriteOnlySignalBatch_MultipleInflight",
+          "description": "Write-only, batched kernel apply: multiple outstanding iput/iget complete without corruption",
+          "test_filter": "*RmaMPITest.MultipleInflightIPuts*:*RmaMPITest.MultipleInflightIGets*"
+        }
+      ]
+    },
+
     "gin_native_pinned": {
       "extends": "default",
       "is_gtest": true,
@@ -6886,6 +6919,12 @@
       "name": "GIN Write-Only Protocol (ib-cast, 2 nodes)",
       "description": "IB-CAST GIN with RCCL_IB_WRITE_ONLY=1: Put / Signal / Get over WRITE and WRITE_WITH_IMM emulation, across two nodes",
       "config": "gin_write_only",
+      "enabled": true
+    },
+    {
+      "name": "GIN Write-Only Batched Signal Apply (ib-cast, 2 nodes)",
+      "description": "IB-CAST GIN with RCCL_IB_WRITE_ONLY=1 and RCCL_IB_WRITE_ONLY_SIGNAL_MODE=1: GPU signals applied by the batched kernel, across two nodes",
+      "config": "gin_write_only_signal_batch",
       "enabled": true
     },
     {

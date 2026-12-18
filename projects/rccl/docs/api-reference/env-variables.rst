@@ -1233,6 +1233,22 @@ internal slot.
           ``ncclInvalidUsage``. Host windows are unaffected.
         | Default: ``-1``
 
+    * - | ``RCCL_IB_WRITE_ONLY_SIGNAL_MODE``
+        | How the write-only protocol applies signals that target GPU memory
+          (see ``RCCL_IB_WRITE_ONLY``). RCCL-specific. Has no effect on
+          signals to host memory.
+      - | ``0``: Apply each signal with its own copy-based read-modify-write
+          on a private stream (default).
+        | ``1``: Batch. The target's progress thread collects the signals of
+          one progress pass, sums those for the same cell, and applies them
+          with one small kernel on a private stream, without waiting for it.
+          The kernel needs a free compute unit, so use this mode only when
+          the kernels that wait for the signals leave one free: if they fill
+          every compute unit, the apply kernel is never scheduled and they
+          wait forever.
+        | Any other value is reported with a warning and treated as ``0``.
+        | Default: ``0``
+
     * - | ``NCCL_GIN_ALLGATHER_ENABLE``
         | GIN-SDMA AllGather on a single node. Compiled only in the
           ``--rocshmem-gin`` build.
