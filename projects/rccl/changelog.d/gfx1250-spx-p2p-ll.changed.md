@@ -1,0 +1,1 @@
+* Improved SendRecv, Scatter, and Gather performance on single-node gfx1250 in SPX mode by using legacy LL only up to `NCCL_P2P_LL_THRESHOLD` multiplied by the channel count. Setting `NCCL_P2P_LL_THRESHOLD` restores the extended LL range. DPX mode is unchanged.
