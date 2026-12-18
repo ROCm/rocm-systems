@@ -32,6 +32,9 @@ primary-GPU command otherwise.
   * With ``prefix_messages``, they lead the stored/returned results list,
     followed by the normal per-field success/failure lines.
   * A multi-token apply with a prefix still stops at the first failure.
+  * A NOT_SUPPORTED failure appends a "host control is currently disabled"
+    hint when ``host_control_enabled`` reads back ``False``, and omits it
+    otherwise (including when the follow-up info read itself fails).
   * ``store_output``/``print_output``/``clear_multiple_devices_output`` are
     always called (no longer conditional on anything NPM-related).
 
@@ -157,6 +160,7 @@ def _build_fake_amdsmi():
     # Overwritten per-test.
     interface.amdsmi_set_power_stabilization_param = lambda _h, _p, _v: None
     interface.amdsmi_get_npm_info = lambda _handle: {"status": wrapper.AMDSMI_NPM_STATUS_ENABLED}
+    interface.amdsmi_get_power_stabilization_info = lambda _h: {"host_control_enabled": True}
 
     exception.AmdSmiException = _FakeAmdSmiException
     exception.AmdSmiLibraryException = _FakeLibraryException
@@ -370,6 +374,52 @@ class TestApplyPowerStabilizationParamsPrefixMessages(unittest.TestCase):
         self.assertIn("[WARNING]", results[0])
         self.assertIn("Successfully set enable to 1", results[1])
         self.assertIn("a dependent setting may be unmet", results[2])
+
+    def test_not_supported_hints_host_control_disabled_when_false(self):
+        def _fake_set(_h, _p, _v):
+            raise _FakeLibraryException(_STATUS_NOT_SUPPORTED, "dependency unmet")
+
+        self.interface.amdsmi_set_power_stabilization_param = _fake_set
+        self.interface.amdsmi_get_power_stabilization_info = lambda _h: {
+            "host_control_enabled": False
+        }
+        cmd = self._make_command()
+        args = types.SimpleNamespace(gpu="gpu0")
+
+        results = cmd._apply_power_stabilization_params(args, [(_POWER_FLOOR, 80)])
+
+        self.assertIn("host control is currently disabled", results[0])
+
+    def test_not_supported_omits_host_control_hint_when_enabled(self):
+        def _fake_set(_h, _p, _v):
+            raise _FakeLibraryException(_STATUS_NOT_SUPPORTED, "dependency unmet")
+
+        self.interface.amdsmi_set_power_stabilization_param = _fake_set
+        self.interface.amdsmi_get_power_stabilization_info = lambda _h: {
+            "host_control_enabled": True
+        }
+        cmd = self._make_command()
+        args = types.SimpleNamespace(gpu="gpu0")
+
+        results = cmd._apply_power_stabilization_params(args, [(_POWER_FLOOR, 80)])
+
+        self.assertNotIn("host control", results[0])
+
+    def test_not_supported_omits_host_control_hint_when_info_read_fails(self):
+        def _fake_set(_h, _p, _v):
+            raise _FakeLibraryException(_STATUS_NOT_SUPPORTED, "dependency unmet")
+
+        def _fake_info(_h):
+            raise _FakeLibraryException(_STATUS_NOT_SUPPORTED, "power stabilization unsupported")
+
+        self.interface.amdsmi_set_power_stabilization_param = _fake_set
+        self.interface.amdsmi_get_power_stabilization_info = _fake_info
+        cmd = self._make_command()
+        args = types.SimpleNamespace(gpu="gpu0")
+
+        results = cmd._apply_power_stabilization_params(args, [(_POWER_FLOOR, 80)])
+
+        self.assertNotIn("host control", results[0])
 
 
 class TestConfigurePowerStabilizationFromFileNpmNote(unittest.TestCase):
