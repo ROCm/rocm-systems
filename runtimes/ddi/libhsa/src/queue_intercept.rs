@@ -19,13 +19,16 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use rocddi::device::Device;
-use rocddi::device::gpu::queue::AqlControlRegion;
+use rocddi::device::gpu::queue::{AqlControlRegion, QueueRingMemory, complete_host_stores};
 use rocddi::memory::device::{Allocation, DeviceAccess, MemoryKind};
 
+use crate::admission::InFlightTracker;
 use crate::callback_arg::CallbackArg;
+use crate::events::CallbackScope;
 use crate::ffi::*;
-use crate::runtime::{CallbackScope, InFlightTracker, initialized_mut, lock, map_error};
+use crate::lifecycle::{initialized_mut, lock};
 use crate::signal::AmdSignal;
+use crate::status::map_error;
 
 /// Packet size in bytes.
 const PACKET_BYTES: usize = 64;
@@ -47,6 +50,29 @@ const INTERCEPT_MARKER_FORMAT: u8 = 0xfe;
 
 const _: () = assert!(CONTROL_ABI_BYTES <= SIGNAL_OFFSET);
 const _: () = assert!(SIGNAL_OFFSET + std::mem::size_of::<AmdSignal>() <= CONTROL_BYTES as usize);
+
+/// Preserve the requested public ring/control placement. Native queue creation
+/// has already checked host visibility and coherent local-control eligibility.
+fn proxy_memory(placement: QueueRingMemory) -> MemoryKind {
+    match placement {
+        QueueRingMemory::System => MemoryKind::System,
+        QueueRingMemory::HostVisibleLocal => MemoryKind::DeviceLocal {
+            host_visible: true,
+            coherent: true,
+            extended_coherent: true,
+            uncached: false,
+            contiguous: false,
+        },
+    }
+}
+
+/// Complete posted `PCIe` stores through the local ring before publishing to
+/// another observer. A header can already have been invalidated by firmware.
+/// Read it atomically and never write the observed value back.
+fn flush_local_word(last: &AtomicU16) {
+    rocddi::device::gpu::queue::order_host_readback();
+    let _ = last.load(Ordering::Acquire);
+}
 
 /// C callback that writes intercepted AQL packets.
 pub(crate) type PacketWriter = unsafe extern "C" fn(*const c_void, u64);
@@ -166,10 +192,9 @@ unsafe extern "C" fn packet_writer(packets: *const c_void, count: u64) {
                 failed: frame.failed,
             };
             let previous = slot.replace(&raw mut nested);
-            let _scope = CallbackScope::enter();
             // SAFETY: Tool registration supplies the callback and data. The
             // packet span is borrowed only through this synchronous call.
-            unsafe {
+            CallbackScope::run(|| unsafe {
                 (interceptor.callback)(
                     packets,
                     count as u64,
@@ -177,7 +202,7 @@ unsafe extern "C" fn packet_writer(packets: *const c_void, count: u64) {
                     interceptor.data.as_ptr(),
                     packet_writer,
                 );
-            }
+            });
             slot.set(previous);
         } else {
             // SAFETY: The frame owns the output queue exclusively while the
@@ -205,6 +230,18 @@ struct InterceptState {
     pending: VecDeque<Packet>,
 }
 
+/// Checks the next reserved slot without skipping a producer still filling it.
+/// MULTI and COOPERATIVE producers can overwrite a higher doorbell with a
+/// lower one before the worker sees either. After the first notification,
+/// only SINGLE can use the latest doorbell as an upper bound. In all modes
+/// the acquire of the valid header pairs with publication of the packet body.
+fn packet_ready(queue_type: u32, next: u64, write: u64, doorbell: i64, header: &AtomicU16) -> bool {
+    next < write
+        && doorbell >= 0
+        && (queue_type != QUEUE_TYPE_SINGLE || next <= doorbell as u64)
+        && header.load(Ordering::Acquire) & PACKET_TYPE_MASK != PACKET_TYPE_INVALID
+}
+
 /// The proxy queue, its coherent public storage, and its forwarding worker.
 pub(crate) struct InterceptQueue {
     /// Retains the public control page exposed to queue producers.
@@ -217,6 +254,10 @@ pub(crate) struct InterceptQueue {
     pub(crate) public: usize,
     /// Number of packets in the power-of-two proxy ring.
     size: u32,
+    /// Producer mode of the wrapped HSA queue.
+    queue_type: u32,
+    /// Placement shared by the proxy and lower packet rings.
+    ring_memory: QueueRingMemory,
     /// CPU address of the proxy packet ring.
     ring_address: usize,
     /// CPU address of the proxy doorbell signal.
@@ -238,11 +279,14 @@ pub(crate) struct InterceptQueue {
 }
 
 impl InterceptQueue {
-    /// Creates an intercept queue and its backing hardware queue.
+    /// Creates a proxy for an unpublished hardware queue.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn create(
         device: &Device,
         lower: usize,
         size: u32,
+        ring_memory: QueueRingMemory,
+        control_memory: QueueRingMemory,
         callback: QueueErrorCallback,
         callback_data: CallbackArg,
     ) -> Result<Arc<Self>, Status> {
@@ -253,7 +297,7 @@ impl InterceptQueue {
         let permissions = DeviceAccess::READ | DeviceAccess::WRITE;
         let control = device
             .allocate(
-                MemoryKind::System,
+                proxy_memory(control_memory),
                 CONTROL_BYTES,
                 CONTROL_BYTES,
                 permissions,
@@ -261,7 +305,7 @@ impl InterceptQueue {
             .map_err(map_error)?;
         let ring = device
             .allocate(
-                MemoryKind::System,
+                proxy_memory(ring_memory),
                 ring_bytes.max(CONTROL_BYTES),
                 CONTROL_BYTES,
                 permissions,
@@ -282,7 +326,7 @@ impl InterceptQueue {
         }
         // SAFETY: Both owned mappings are writable and have the requested
         // extents. The lower queue remains live during proxy construction.
-        unsafe {
+        let queue_type = unsafe {
             ptr::write_bytes(public as *mut u8, 0, CONTROL_BYTES as usize);
             ptr::copy_nonoverlapping(lower as *const u8, public as *mut u8, CONTROL_ABI_BYTES);
             ptr::write_bytes(ring_address as *mut u8, 0, ring_bytes_usize);
@@ -304,13 +348,16 @@ impl InterceptQueue {
                 .as_ref()
                 .ok_or(ERROR)?
                 .store(0, Ordering::Relaxed);
-        }
+            (*(public as *const HsaQueue)).queue_type
+        };
         let owner = Arc::new(Self {
             _control: control,
             _ring: ring,
             lower,
             public,
             size,
+            queue_type,
+            ring_memory,
             ring_address,
             signal_address: public + SIGNAL_OFFSET,
             active: AtomicBool::new(true),
@@ -331,6 +378,16 @@ impl InterceptQueue {
                 owner.public,
                 Arc::as_ptr(&owner) as usize,
             ));
+        }
+        if ring_memory == QueueRingMemory::HostVisibleLocal {
+            // SAFETY: Queue creation requires a nonempty ring. The last
+            // initialized header is aligned and private to this constructor.
+            let last = ring_address + (ring_bytes_usize - PACKET_BYTES);
+            flush_local_word(unsafe { &*(last as *const AtomicU16) });
+        }
+        if control_memory == QueueRingMemory::HostVisibleLocal {
+            // Local control pages require a coherent host link.
+            complete_host_stores();
         }
         Ok(owner)
     }
@@ -404,30 +461,30 @@ impl InterceptQueue {
         // Forwarding may ring the lower queue through an HSA signal store.
         // Keep that nested work in the admitted generation even if final
         // shutdown commits while this drain is running.
-        let Some(process) = crate::runtime::process_admission().enter() else {
+        let Some(token) = crate::admission::enter_runtime_service() else {
             return;
         };
-        let _lease_scope = crate::runtime::ApiLeaseScope::enter(process);
-        if !self.active.load(Ordering::Acquire) {
-            return;
-        }
-        let result = self.drain_locked();
-        if let Err(status) = result {
-            if self.active.swap(false, Ordering::AcqRel) {
-                if let Some(callback) = self.callback {
-                    let _scope = CallbackScope::enter();
-                    // SAFETY: The queue and callback argument remain owned through
-                    // worker join, including this final callback.
-                    unsafe {
-                        callback(
-                            status,
-                            self.public as *mut HsaQueue,
-                            self.callback_data.as_ptr(),
-                        )
-                    };
+        crate::admission::ApiLeaseScope::run(token, || {
+            if !self.active.load(Ordering::Acquire) {
+                return;
+            }
+            let result = self.drain_locked();
+            if let Err(status) = result {
+                if self.active.swap(false, Ordering::AcqRel) {
+                    if let Some(callback) = self.callback {
+                        // SAFETY: The queue and callback argument remain owned through
+                        // worker join, including this final callback.
+                        CallbackScope::run(|| unsafe {
+                            callback(
+                                status,
+                                self.public as *mut HsaQueue,
+                                self.callback_data.as_ptr(),
+                            )
+                        });
+                    }
                 }
             }
-        }
+        });
     }
 
     /// Drains locked.
@@ -449,21 +506,11 @@ impl InterceptQueue {
             let doorbell = unsafe { &*(self.signal_address as *const AmdSignal) }
                 .value
                 .load(Ordering::Acquire);
-            if doorbell < 0 {
-                return Ok(());
-            }
-            let end = write
-                .min((doorbell as u64).saturating_add(1))
-                .min(state.next_packet.saturating_add(u64::from(self.size)));
-            if state.next_packet >= end {
-                return Ok(());
-            }
             let slot = (state.next_packet & u64::from(self.size - 1)) as usize;
             let address = self.ring_address + slot * PACKET_BYTES;
             // SAFETY: The retained ring contains size aligned packet slots.
-            // The producer publishes the packet body before its header.
-            let header = unsafe { &*(address as *const AtomicU16) }.load(Ordering::Acquire);
-            if header & PACKET_TYPE_MASK == PACKET_TYPE_INVALID {
+            let header = unsafe { &*(address as *const AtomicU16) };
+            if !packet_ready(self.queue_type, state.next_packet, write, doorbell, header) {
                 return Ok(());
             }
             // SAFETY: The acquired non-invalid header grants this consumer
@@ -485,10 +532,9 @@ impl InterceptQueue {
                 };
                 let previous = REWRITE_FRAME.with(|slot| slot.replace(&raw mut frame));
                 let interceptor = snapshot[snapshot.len() - 1];
-                let _scope = CallbackScope::enter();
                 // SAFETY: The packet and callback snapshot remain live for
                 // this synchronous tool invocation and its writer chain.
-                unsafe {
+                CallbackScope::run(|| unsafe {
                     (interceptor.callback)(
                         (&raw const packet).cast(),
                         1,
@@ -496,17 +542,20 @@ impl InterceptQueue {
                         interceptor.data.as_ptr(),
                         packet_writer,
                     );
-                }
+                });
                 REWRITE_FRAME.with(|slot| slot.set(previous));
             }
             if failed {
                 state.pending.clear();
                 return Err(OUT_OF_RESOURCES);
             }
-            // SAFETY: This slot is still owned by the proxy consumer. Release
-            // invalidation lets its producer reuse it after the read advance.
-            unsafe { &*(address as *const AtomicU16) }
-                .store(PACKET_TYPE_INVALID, Ordering::Release);
+            // Invalidate before the read advance permits slot reuse.
+            header.store(PACKET_TYPE_INVALID, Ordering::Release);
+            if self.ring_memory == QueueRingMemory::HostVisibleLocal {
+                // A producer may reuse the slot as soon as it sees the read
+                // advance, so complete the local invalidation first.
+                flush_local_word(header);
+            }
             state.next_packet += 1;
             // SAFETY: The control allocation retains this aligned read index.
             let read_address = unsafe { AqlControlRegion::read_index_address_at(self.public) };
@@ -572,8 +621,17 @@ impl InterceptQueue {
                     ptr::addr_of_mut!((*destination).payload).cast::<u8>(),
                     std::mem::size_of::<PacketPayload>(),
                 );
-                (&*ptr::addr_of_mut!((*destination).header).cast::<AtomicU16>())
-                    .store(packet.header, Ordering::Release);
+                if self.ring_memory == QueueRingMemory::HostVisibleLocal {
+                    // The CP can poll the header before the doorbell. Read
+                    // back the last aligned word of the still-private body.
+                    let last = destination.cast::<u16>().add(PACKET_BYTES / 2 - 1);
+                    flush_local_word(AtomicU16::from_ptr(last));
+                }
+                let header = AtomicU16::from_ptr(ptr::addr_of_mut!((*destination).header));
+                header.store(packet.header, Ordering::Release);
+                if self.ring_memory == QueueRingMemory::HostVisibleLocal {
+                    flush_local_word(header);
+                }
                 crate::api::signal::atomic::hsa_signal_store_screlease(
                     lower.doorbell_signal,
                     i64::from_ne_bytes(write.to_ne_bytes()),
@@ -590,9 +648,8 @@ impl InterceptQueue {
         // queue remains live until this worker stops.
         let marker = unsafe { &*((&raw const packet).cast::<InterceptMarker>()) };
         if let Some(callback) = marker.callback {
-            let _scope = CallbackScope::enter();
             // SAFETY: The marker callback is a synchronous tool function.
-            unsafe { callback(marker, self.lower as *mut HsaQueue, write) };
+            CallbackScope::run(|| unsafe { callback(marker, self.lower as *mut HsaQueue, write) });
         }
     }
 }
@@ -612,6 +669,36 @@ pub(crate) unsafe fn ring(owner: usize) {
 /// Stops marker callbacks before removing the wrapped queue from the runtime.
 /// A failed native destroy restores both owners for a later retry.
 pub(crate) fn destroy(owner: &InterceptQueue) -> Status {
+    let cooperative_agent = {
+        let mut guard = match lock() {
+            Ok(guard) => guard,
+            Err(status) => return status,
+        };
+        let runtime = match initialized_mut(&mut guard) {
+            Ok(runtime) => runtime,
+            Err(status) => return status,
+        };
+        let Some(lower) = runtime.queue_state.queues.get_mut(&owner.lower) else {
+            return INVALID_QUEUE;
+        };
+        if lower.cooperative_refs > 1 {
+            lower.cooperative_refs -= 1;
+            return SUCCESS;
+        }
+        let agent = (lower.cooperative_refs == 1).then_some(lower.agent.handle);
+        if let Some(agent) = agent {
+            if runtime
+                .queue_state
+                .cooperative_teardown
+                .try_reserve(1)
+                .is_err()
+            {
+                return OUT_OF_RESOURCES;
+            }
+            runtime.queue_state.cooperative_teardown.insert(agent);
+        }
+        agent
+    };
     if let Err(status) = owner.stop() {
         return status;
     }
@@ -653,5 +740,53 @@ pub(crate) fn destroy(owner: &InterceptQueue) -> Status {
             .insert(owner.public, registered);
         return status;
     }
+    if let Some(agent) = cooperative_agent {
+        if let Ok(mut guard) = lock() {
+            if let Some(runtime) = guard.as_mut() {
+                runtime.queue_state.cooperative_teardown.remove(&agent);
+            }
+        }
+    }
     SUCCESS
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BARRIER_AND: u16 = 3;
+
+    #[test]
+    fn reversed_doorbells_do_not_strand_a_published_packet() {
+        for mode in [QUEUE_TYPE_MULTI, QUEUE_TYPE_COOPERATIVE] {
+            let first = AtomicU16::new(PACKET_TYPE_INVALID);
+            let second = AtomicU16::new(BARRIER_AND);
+            // Both packets are reserved. Producer 1 publishes and rings first.
+            assert!(!packet_ready(mode, 0, 2, 1, &first));
+            first.store(BARRIER_AND, Ordering::Release);
+            // Producer 0 replaces the doorbell. No later notification arrives.
+            assert!(packet_ready(mode, 0, 2, 0, &first));
+            assert!(packet_ready(mode, 1, 2, 0, &second));
+        }
+    }
+
+    #[test]
+    fn ordered_publication_respects_reservations_and_single_producer_doorbells() {
+        for mode in [QUEUE_TYPE_SINGLE, QUEUE_TYPE_MULTI, QUEUE_TYPE_COOPERATIVE] {
+            let first = AtomicU16::new(BARRIER_AND);
+            let second = AtomicU16::new(PACKET_TYPE_INVALID);
+            assert!(!packet_ready(mode, 0, 2, -1, &first));
+            assert!(packet_ready(mode, 0, 2, 0, &first));
+            assert!(!packet_ready(mode, 1, 2, 1, &second));
+            second.store(BARRIER_AND, Ordering::Release);
+            if mode == QUEUE_TYPE_SINGLE {
+                assert!(!packet_ready(mode, 1, 2, 0, &second));
+            }
+            assert!(packet_ready(mode, 1, 2, 1, &second));
+            assert!(!packet_ready(mode, 2, 2, 2, &first));
+        }
+    }
+}
+
+#[cfg(test)]
+mod forwarding_tests;

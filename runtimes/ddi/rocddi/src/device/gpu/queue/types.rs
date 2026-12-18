@@ -53,7 +53,14 @@ pub enum QueueRingMemory {
 pub enum QueueParameters {
     /// A native PM4 compute queue. The initial profile is a directly published,
     /// host-only, single-producer queue with no scratch backing.
+    /// Keep the published frontier strictly less than one ring ahead of
+    /// observed native read-index writeback, even after a completion marker.
+    /// Progress and destruction use that window to disambiguate ring laps.
     Pm4,
+    /// PM4 with a host-visible local ring. The host producer must publish
+    /// aperture stores before updating the separate write index and follow
+    /// the same writeback window as [`Self::Pm4`].
+    Pm4Local,
     /// An AQL compute queue. Dynamic scratch management, callback policy, and
     /// shared cooperative-queue acquisition are upper-runtime services, not
     /// implied by allocating this native queue and its transport storage.
@@ -62,6 +69,8 @@ pub enum QueueParameters {
         producer_mode: QueueProducerMode,
         /// Native packet-ring placement. The caller still owns packet-store
         /// ordering before advancing the write index and ringing the doorbell.
+        /// On a write-combined mapping, drain packet-body stores before
+        /// publishing its header; a later doorbell fence is not sufficient.
         ring_memory: QueueRingMemory,
         /// Allocate native global work synchronization for this queue before
         /// publishing its transport. KFD permits only one such queue per
@@ -81,6 +90,9 @@ pub enum QueueParameters {
     /// A byte-addressed SDMA copy queue with the backend's ordinary engine
     /// selection. Existing callers need no engine-specific policy.
     Sdma,
+    /// Ordinary SDMA engine selection with a host-visible local ring.
+    /// Producers must publish aperture stores before updating the index.
+    SdmaLocal,
     /// A byte-addressed SDMA copy queue routed to a selected native engine.
     SdmaByEngine {
         /// Explicit engine ID or round-robin selection within one device VM.
@@ -135,6 +147,9 @@ pub struct QueueErrorEvent {
 /// protocol must reject acquisition before native publication.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct QueueRequest {
+    /// Placement of queue control and index storage. Local storage requires
+    /// a coherent CPU/GPU connection supporting host atomic operations.
+    pub control_memory: QueueRingMemory,
     /// Requested power-of-two packet-ring capacity in bytes. Native limits are
     /// validated before acquisition; no implicit size rounding is performed.
     pub ring_size_bytes: u64,
@@ -243,9 +258,9 @@ impl QueueTransportExpectation {
     /// Captures only the fields needed to validate later transport mappings.
     pub(crate) fn new(request: QueueRequest) -> Self {
         let kind = match request.parameters {
-            QueueParameters::Pm4 => QueueTransportKind::Pm4,
+            QueueParameters::Pm4 | QueueParameters::Pm4Local => QueueTransportKind::Pm4,
             QueueParameters::Aql { .. } => QueueTransportKind::Aql,
-            QueueParameters::Sdma => QueueTransportKind::Sdma,
+            QueueParameters::Sdma | QueueParameters::SdmaLocal => QueueTransportKind::Sdma,
             QueueParameters::SdmaByEngine { .. } => QueueTransportKind::TargetedSdma,
         };
         Self {

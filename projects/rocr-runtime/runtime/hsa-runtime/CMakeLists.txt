@@ -68,6 +68,20 @@ include ( utils )
 include ( hsa_common )
 include ( GNUInstallDirs )
 
+## ROCm install root, used to locate the ROCm LLVM toolchain.
+if(NOT DEFINED ROCM_PATH)
+  if(DEFINED ENV{ROCM_PATH})
+    set(ROCM_PATH "$ENV{ROCM_PATH}" CACHE STRING "ROCm installation directory.")
+  elseif(CMAKE_PREFIX_PATH)
+    list(GET CMAKE_PREFIX_PATH 0 _first_prefix_path)
+    set(ROCM_PATH "${_first_prefix_path}" CACHE STRING "ROCm installation directory.")
+    unset(_first_prefix_path)
+  else()
+    set(ROCM_PATH "${CMAKE_INSTALL_PREFIX}" CACHE STRING "ROCm installation directory.")
+  endif()
+endif()
+message(STATUS "ROCM_PATH: ${ROCM_PATH}")
+
 ## Adjust target name for static builds
 ## Original name will be an interface target that adds --whole-archive linker options around the target.
 if( NOT ${BUILD_SHARED_LIBS} )
@@ -198,6 +212,26 @@ if ( CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   endif()
 endif()
 
+## ThreadSanitizer flags
+## IMPORTANT: TSAN requires the entire process image to be built with -fsanitize=thread.
+## Linking only hsa-runtime64 with TSAN (via HSA_SHARED_LINK_FLAGS) leaves __tsan_init
+## undefined in the shared object. Consumers not built with TSAN will fail to load it.
+## ThreadSanitizer flags.  TSAN requires the entire process image — the
+## executable and every shared library — to be compiled and linked with
+## -fsanitize=thread.  Loading a TSAN-instrumented libhsa-runtime64.so from
+## a non-TSAN executable will fail to resolve __tsan_init at dlopen time.
+if ( THREAD_SANITIZER OR THEROCK_SANITIZER STREQUAL "TSAN" OR DEFINED ENV{THREAD_SANITIZER} OR "$ENV{THEROCK_SANITIZER}" STREQUAL "TSAN" )
+  # Use -O1 per ThreadSanitizer documentation: aggressive optimization can mask race conditions
+  # -Wno-tsan is only needed for GCC, as clang has no -Wtsan warning
+  if ( CMAKE_COMPILER_IS_GNUCXX )
+    set ( HSA_CXX_FLAGS ${HSA_CXX_FLAGS} -fsanitize=thread -g -O1 -Wno-tsan )
+  else()
+    set ( HSA_CXX_FLAGS ${HSA_CXX_FLAGS} -fsanitize=thread -g -O1 )
+  endif()
+  set ( HSA_SHARED_LINK_FLAGS "${HSA_SHARED_LINK_FLAGS} -fsanitize=thread" )
+  message(STATUS "hsa-runtime64: ThreadSanitizer (TSAN) enabled")
+endif()
+
 ## UndefinedBehaviorSanitizer flags
 if ( UNDEFINED_SANITIZER OR THEROCK_SANITIZER STREQUAL "UBSAN" OR DEFINED ENV{UNDEFINED_SANITIZER} OR "$ENV{THEROCK_SANITIZER}" STREQUAL "UBSAN" )
   set ( HSA_CXX_FLAGS ${HSA_CXX_FLAGS} -fsanitize=undefined -fsanitize-recover=undefined -g )
@@ -213,6 +247,20 @@ else()
   target_sources(${CORE_RUNTIME_TARGET} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/hsacore.dll.def")
 endif()
 
+## Enable code coverage
+if(ENABLE_CODE_COVERAGE)
+  target_compile_options(${CORE_RUNTIME_TARGET} PRIVATE
+    -O0
+    -g
+    -fprofile-instr-generate
+    -fcoverage-mapping)
+
+  target_link_options(${CORE_RUNTIME_TARGET} PRIVATE
+    -fprofile-instr-generate)
+
+  message(STATUS "Code coverage enabled")
+endif()
+
 target_compile_options(${CORE_RUNTIME_TARGET} PRIVATE ${HSA_CXX_FLAGS})
 #target_link_options not available prior to CMake 3.13
 set_property(TARGET ${CORE_RUNTIME_TARGET} PROPERTY LINK_FLAGS ${HSA_SHARED_LINK_FLAGS})
@@ -224,6 +272,7 @@ set ( SRCS core/driver/driver.cpp
            core/util/small_heap.cpp
            core/util/timer.cpp
            core/util/flag.cpp
+           core/util/logging.cpp
            core/runtime/amd_blit_kernel.cpp
            core/runtime/amd_blit_sdma.cpp
            core/runtime/amd_cpu_agent.cpp
@@ -350,8 +399,6 @@ if(${IMAGE_SUPPORT})
                    image/image_manager_gfx12.cpp
                    image/image_lut_kv.cpp
                    image/image_lut_gfx11.cpp
-                   image/blit_object_gfx7xx.cpp
-                   image/blit_object_gfx8xx.cpp
                    image/blit_object_gfx9xx.cpp
                    image/blit_kernel.cpp
                    ${CMAKE_CURRENT_BINARY_DIR}/image/blit_src/opencl_blit_objects.cpp )

@@ -18,11 +18,7 @@
 #include <amd_smi/amdsmi.h>
 #endif
 
-#include <arpa/inet.h>
 #include <dlfcn.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -47,8 +43,10 @@
 
 #include "common/EnvVars.hpp"
 #include "common/ProcessIsolatedTestRunner.hpp"
+#include "common/RasClientHelpers.hpp"
 #include "common/ResourceGuards.hpp"
 #include "common/TestChecks.hpp"
+#include "common/UniqueIdHex.hpp"
 
 namespace RcclUnitTesting
 {
@@ -101,6 +99,7 @@ static const char* const kNvidiaTerms[] = {"NVML", "NVLink", "CUDA"};
 // Process environment keys of the env-mismatch workers. They must not start with "NCCL_": the environment check
 // compares every NCCL_* variable, and these differ between the ranks by design.
 static const char* const kEnvWorkerRank = "RCCL_TEST_RAS_DIAG_RANK";
+static const char* const kEnvWorkerSize = "RCCL_TEST_RAS_DIAG_SIZE";
 static const char* const kEnvWorkerUid  = "RCCL_TEST_RAS_DIAG_UID";
 static const char* const kEnvWorkerOut  = "RCCL_TEST_RAS_DIAG_OUT";
 static const char* const kMarkerVar     = "NCCL_RAS_DIAG_TEST_MARKER";
@@ -259,25 +258,6 @@ private:
     int saved_ = -1;
 };
 
-// Picks a likely-free loopback TCP port (bind to port 0, read the assignment, close). The RAS client listener binds
-// with SO_REUSEADDR, so the closed probe does not block it; another process may still take the port in between.
-static int pickFreePort()
-{
-    const int s = ::socket(AF_INET, SOCK_STREAM, 0);
-    if(s < 0)
-        return 0;
-    sockaddr_in addr{};
-    addr.sin_family      = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t len        = sizeof(addr);
-    int port             = 0;
-    if(::bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0
-       && ::getsockname(s, reinterpret_cast<sockaddr*>(&addr), &len) == 0)
-        port = ntohs(addr.sin_port);
-    ::close(s);
-    return port;
-}
-
 // The parent test environment (e.g. CI categories) may carry these; each case sets what it needs. The RAS client
 // listener of every case binds a free loopback port: the default port 28028 may be held by another job on a shared
 // host, and a client would then silently talk to that job. Returns the port, 0 on failure.
@@ -295,58 +275,6 @@ static int setRasEnv(bool runDiagnostics)
     if(port > 0)
         setenv("NCCL_RAS_ADDR", ("127.0.0.1:" + std::to_string(port)).c_str(), 1);
     return port;
-}
-
-// Sends one command to the RAS client listener on 127.0.0.1:port, optionally after "SET FORMAT <format>", and
-// returns everything the server writes until it closes the connection. Returns "" if the connection fails.
-static std::string rasRequest(int port, const std::string& command, const std::string& format = "")
-{
-    int sock = -1;
-    for(int attempt = 0; attempt < 50 && sock < 0; ++attempt)
-    {
-        const int s = ::socket(AF_INET, SOCK_STREAM, 0);
-        if(s < 0)
-            return {};
-        sockaddr_in addr{};
-        addr.sin_family      = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        addr.sin_port        = htons(static_cast<uint16_t>(port));
-        if(::connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0)
-            sock = s;
-        else
-        {
-            ::close(s);
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        }
-    }
-    if(sock < 0)
-        return {};
-    timeval tv{static_cast<time_t>(kReportWait.count()), 0};
-    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-
-    std::string body;
-    char buf[4096];
-    if(!format.empty())
-    {
-        const std::string setFormat = "SET FORMAT " + format + "\n";
-        ::send(sock, setFormat.c_str(), setFormat.size(), 0);
-        const ssize_t n = ::recv(sock, buf, sizeof(buf), 0);
-        if(n <= 0 || std::string(buf, n).find("OK") == std::string::npos)
-        {
-            ::close(sock);
-            return {};
-        }
-    }
-    const std::string line = command + "\n";
-    ::send(sock, line.c_str(), line.size(), 0);
-    ssize_t n;
-    while((n = ::recv(sock, buf, sizeof(buf), 0)) > 0)
-        body.append(buf, n);
-    if(n < 0)
-        ADD_FAILURE() << "RAS client request \"" << command << "\": recv failed before the server closed the "
-                      << "connection (" << strerror(errno) << ", timeout " << kReportWait.count() << " s)";
-    ::close(sock);
-    return body;
 }
 
 // Called only in a case process. The gtest parent must not initialize HIP: it forks the TestBed children of the
@@ -596,6 +524,17 @@ static void expectOneReportPerComm(const RasReport& report, int nComms)
     }
 }
 
+// Request one complete text report and check that each communicator is represented.
+static void requestCompleteReport(int port, int nRanks, RasReport& report, int nComms = 1)
+{
+    const std::string response = rasRequest(port, "DIAGNOSTICS", "", kReportWait);
+    ASSERT_FALSE(response.empty()) << "no response from the RAS client listener on port " << port;
+    EXPECT_EQ(response.find("ERROR: diagnostics summary failed"), std::string::npos) << response;
+    report = parseRasReport(response);
+    ASSERT_NO_FATAL_FAILURE(expectCompleteReport(report, nRanks, "1 RAS peers", 1, nComms));
+    expectOneReportPerComm(report, nComms);
+}
+
 struct RasCase
 {
     const char* name;
@@ -634,45 +573,18 @@ static void runRasCases(const std::vector<RasCase>& cases)
     EXPECT_TRUE(ProcessIsolatedTestRunner::executeAllTests()) << "One or more isolated tests failed";
 }
 
-static std::string uniqueIdToHex(const ncclUniqueId& id)
-{
-    const unsigned char* bytes = reinterpret_cast<const unsigned char*>(&id);
-    std::string out;
-    char buf[3];
-    for(size_t i = 0; i < sizeof(ncclUniqueId); ++i)
-    {
-        snprintf(buf, sizeof(buf), "%02x", bytes[i]);
-        out += buf;
-    }
-    return out;
-}
-
-static bool uniqueIdFromHex(const std::string& hex, ncclUniqueId& id)
-{
-    if(hex.size() != sizeof(ncclUniqueId) * 2)
-        return false;
-    unsigned char* bytes = reinterpret_cast<unsigned char*>(&id);
-    for(size_t i = 0; i < sizeof(ncclUniqueId); ++i)
-    {
-        unsigned int v = 0;
-        if(sscanf(hex.c_str() + i * 2, "%02x", &v) != 1)
-            return false;
-        bytes[i] = static_cast<unsigned char>(v);
-    }
-    return true;
-}
-
-// Starts one env-mismatch worker: a fresh image of this binary running RasDiagnosticsWorker.Run as the given rank.
-static pid_t spawnWorker(int rank, const std::string& uidHex, const std::string& outPath)
+// Starts one rank in a fresh image of this binary.
+static pid_t spawnWorker(int rank, int size, const std::string& uidHex, const std::string& outPath, const char* workerTest)
 {
     const pid_t pid = fork();
     if(pid != 0)
         return pid;
     setenv(kEnvWorkerRank, std::to_string(rank).c_str(), 1);
+    setenv(kEnvWorkerSize, std::to_string(size).c_str(), 1);
     setenv(kEnvWorkerUid, uidHex.c_str(), 1);
     setenv(kEnvWorkerOut, outPath.c_str(), 1);
-    setenv(kMarkerVar, rank == 0 ? "r0" : "r1", 1);
-    std::string filter = "--gtest_filter=RasDiagnosticsWorker.Run";
+    setenv(kMarkerVar, ("r" + std::to_string(rank)).c_str(), 1);
+    std::string filter = std::string("--gtest_filter=RasDiagnosticsWorker.") + workerTest;
     char argv0[]       = "rccl-UnitTests";
     char color[]       = "--gtest_color=no";
     char* argv[]       = {argv0, filter.data(), color, nullptr};
@@ -756,7 +668,7 @@ TEST_F(RasDiagnostics, DisabledByDefault)
 // consistent, and one completion line naming the communicator's rank count.
 TEST_F(RasDiagnostics, InitTimeReportCompletes)
 {
-    runRasCases({{"InitTimeReportCompletes", 2, []() {
+    runRasCases({{"InitTimeReportCompletes", 1, []() {
         ASSERT_GT(setRasEnv(true), 0);
         const int nGpus = usableGpus();
         StdoutToFile capture;
@@ -770,6 +682,7 @@ TEST_F(RasDiagnostics, InitTimeReportCompletes)
         ASSERT_FALSE(report.lines.empty());
         EXPECT_EQ(report.count(kRasHeader), 1) << report.dump();
         EXPECT_EQ(report.lines.front(), kRasHeader) << report.dump();
+        EXPECT_EQ(report.count(kRasSkipped), 0) << report.dump();
         EXPECT_EQ(report.lines.back().rfind(kRasDone, 0), 0u) << report.dump();
         ASSERT_NO_FATAL_FAILURE(expectCompleteReport(report, nGpus, std::to_string(nGpus) + " ranks"));
     }}});
@@ -867,12 +780,8 @@ TEST_F(RasDiagnostics, OnDemandClientRequest)
         ASSERT_NO_FATAL_FAILURE(initAll(others, nGpus));
         const auto otherGuards = guardComms(others);
 
-        const std::string response = rasRequest(port, "DIAGNOSTICS");
-        ASSERT_FALSE(response.empty()) << "no response from the RAS client listener on port " << port;
-        const RasReport report = parseRasReport(response);
-        EXPECT_EQ(report.count(kRasHeader), 1) << report.dump();
-        ASSERT_NO_FATAL_FAILURE(expectCompleteReport(report, nGpus, "1 RAS peers", 1, 2));
-        expectOneReportPerComm(report, 2);
+        RasReport report;
+        ASSERT_NO_FATAL_FAILURE(requestCompleteReport(port, nGpus, report, 2));
     };
     auto json = []() {
         const int port = setRasEnv(false);
@@ -881,7 +790,7 @@ TEST_F(RasDiagnostics, OnDemandClientRequest)
         ASSERT_NO_FATAL_FAILURE(initAll(comms, usableGpus()));
         const auto commGuards = guardComms(comms);
 
-        const std::string response = rasRequest(port, "DIAGNOSTICS", "json");
+        const std::string response = rasRequest(port, "DIAGNOSTICS", "json", kReportWait);
         ASSERT_FALSE(response.empty()) << "no response from the RAS client listener on port " << port;
         EXPECT_NE(response.find("ERROR: diagnostics only supports text output"), std::string::npos) << response;
         EXPECT_TRUE(parseRasReport(response).lines.empty()) << response;
@@ -889,12 +798,45 @@ TEST_F(RasDiagnostics, OnDemandClientRequest)
     runRasCases({{"Text", 2, text}, {"JsonRejected", 2, json}});
 }
 
-// The environment check compares every NCCL_* variable across the ranks of a communicator. Two processes, one rank
+static void checkCommPathTypes(int nGpus)
+{
+    const int port = setRasEnv(false);
+    ASSERT_GT(port, 0);
+    std::vector<ncclComm_t> comms;
+    ASSERT_NO_FATAL_FAILURE(initAll(comms, nGpus));
+    const auto commGuards = guardComms(comms);
+
+    RasReport report;
+    ASSERT_NO_FATAL_FAILURE(requestCompleteReport(port, nGpus, report));
+    const auto paths = report.checkLines("Paths: ");
+    ASSERT_EQ(paths.size(), 1u) << report.dump();
+    const std::string commId = commIdOf(report.checkLines(kEnv).front());
+    ASSERT_FALSE(commId.empty()) << report.dump();
+    EXPECT_EQ(commIdOf(paths.front()), commId) << report.dump();
+    const std::string scope = " across " + std::to_string(nGpus) + " ranks in comm 0x";
+    EXPECT_NE(paths.front().find(scope), std::string::npos) << paths.front();
+    EXPECT_NE(paths.front().find(nGpus == 1 ? "Paths: self across" : "Paths: self+"), std::string::npos)
+        << paths.front();
+}
+
+// A one-rank communicator reports only its self path.
+TEST_F(RasDiagnostics, ReportsSingleRankPathType)
+{
+    runRasCases({{"ReportsSingleRankPathType", 1, []() { checkCommPathTypes(1); }}});
+}
+
+// A two-rank communicator reports its self path and at least one peer path.
+TEST_F(RasDiagnostics, ReportsCommunicatorPathTypes)
+{
+    runRasCases({{"ReportsCommunicatorPathTypes", 2, []() { checkCommPathTypes(2); }}});
+}
+
+// The environment check compares every NCCL_* variable across the ranks of a communicator. Separate processes, one rank
 // each, differ in one variable: the report names the variable, the value of each rank and the number of differing
 // variables, and the other checks still pass.
-TEST_F(RasDiagnostics, EnvMismatchAcrossProcesses)
+static void checkMultiRankReport(const char* caseName, const char* workerTest, int size)
 {
-    runRasCases({{"EnvMismatchAcrossProcesses", 2, []() {
+    runRasCases({{caseName, size, [workerTest, size]() {
         ASSERT_GT(setRasEnv(true), 0);
         ncclUniqueId id;
         ASSERT_EQ(ncclGetUniqueId(&id), ncclSuccess);
@@ -906,9 +848,9 @@ TEST_F(RasDiagnostics, EnvMismatchAcrossProcesses)
 
         const std::string uidHex = uniqueIdToHex(id);
         std::vector<pid_t> pids;
-        for(int rank = 0; rank < 2; ++rank)
+        for(int rank = 0; rank < size; ++rank)
         {
-            const pid_t pid = spawnWorker(rank, uidHex, outPath);
+            const pid_t pid = spawnWorker(rank, size, uidHex, outPath, workerTest);
             if(pid <= 0)
             {
                 ADD_FAILURE() << "fork failed for rank " << rank << ": " << strerror(errno);
@@ -917,7 +859,7 @@ TEST_F(RasDiagnostics, EnvMismatchAcrossProcesses)
             pids.push_back(pid);
         }
         const bool reaped = reapWorkers(pids);
-        ASSERT_EQ(pids.size(), 2u);
+        ASSERT_EQ(pids.size(), static_cast<size_t>(size));
         ASSERT_TRUE(reaped) << "see the worker output above";
 
         std::ifstream f(outPath);
@@ -927,28 +869,45 @@ TEST_F(RasDiagnostics, EnvMismatchAcrossProcesses)
 
         const std::string env = std::string(kTagInfo) + kEnv;
         EXPECT_EQ(report.count(kRasHeader), 1) << report.dump();
-        EXPECT_EQ(report.count(env + "mismatch across 2 ranks in comm 0x"), 1) << report.dump();
+        EXPECT_EQ(report.count(env + "mismatch across " + std::to_string(size) + " ranks in comm 0x"), 1) << report.dump();
         EXPECT_EQ(report.count(std::string("for ") + kMarkerVar), 1) << report.dump();
-        EXPECT_EQ(report.count(env + kMarkerVar + "=r0 on rank(s) {0}"), 1) << report.dump();
-        EXPECT_EQ(report.count(env + kMarkerVar + "=r1 on rank(s) {1}"), 1) << report.dump();
+        for(int rank = 0; rank < size; ++rank)
+        {
+            const auto r = std::to_string(rank);
+            EXPECT_EQ(report.count(env + kMarkerVar + "=r" + r + " on rank(s) {" + r + "}"), 1) << report.dump();
+        }
         EXPECT_EQ(report.count(env + "1 NCCL_* env var(s) differ across ranks in comm 0x"), 1) << report.dump();
         EXPECT_EQ(report.count("NCCL_* env vars consistent"), 0) << report.dump();
         for(const char* label : {kGpuInventory, kDriver, kGpuDriver, kEcc})
             EXPECT_EQ(report.checkLines(label).size(), 1u) << label << "\n" << report.dump();
         EXPECT_EQ(report.count(kRasDone), 1) << report.dump();
-        EXPECT_EQ(report.countDone("2 ranks"), 1) << report.dump();
+        EXPECT_EQ(report.countDone(std::to_string(size) + " ranks"), 1) << report.dump();
     }}});
 }
 
-// Worker of EnvMismatchAcrossProcesses; skips unless started by it. Rank 0 captures its stdout until the report is
-// complete and writes it to the coordinator's file. The AllReduce afterwards keeps rank 1 (and its RAS thread) alive
-// until rank 0 has the report, and checks that the communicator still works.
-TEST(RasDiagnosticsWorker, Run)
+TEST_F(RasDiagnostics, EnvMismatchAcrossProcesses)
+{
+    checkMultiRankReport("EnvMismatchAcrossProcesses", "Run", 2);
+}
+
+TEST_F(RasDiagnostics, NonRootDestroyAfterInit)
+{
+    checkMultiRankReport("NonRootDestroyAfterInit", "DestroyAfterInit", 2);
+}
+
+TEST_F(RasDiagnostics, ThreeProcessesDestroyAfterInit)
+{
+    checkMultiRankReport("ThreeProcessesDestroyAfterInit", "DestroyAfterInit", 3);
+}
+
+static void runReportWorker(bool destroyAfterInit)
 {
     const char* rankEnv = getenv(kEnvWorkerRank);
     if(rankEnv == nullptr)
-        GTEST_SKIP() << "worker entry point, driven by RasDiagnostics.EnvMismatchAcrossProcesses";
+        GTEST_SKIP() << "worker entry point for the multi-process RAS tests";
     const int rank        = atoi(rankEnv);
+    ASSERT_NE(getenv(kEnvWorkerSize), nullptr);
+    const int size        = atoi(getenv(kEnvWorkerSize));
     const char* uidEnv    = getenv(kEnvWorkerUid);
     const char* outEnv    = getenv(kEnvWorkerOut);
     ASSERT_NE(uidEnv, nullptr);
@@ -957,7 +916,7 @@ TEST(RasDiagnosticsWorker, Run)
     ASSERT_TRUE(uniqueIdFromHex(uidEnv, id)) << "malformed ncclUniqueId in the environment";
     HIP_CHECK(hipSetDevice(rank));
 
-    // Only rank 0 prints the report; rank 1 keeps stdout so that its failures reach the coordinator's output.
+    // Only rank 0 captures the report. Other workers keep stdout for test failures.
     std::optional<StdoutToFile> capture;
     if(rank == 0)
     {
@@ -965,17 +924,27 @@ TEST(RasDiagnosticsWorker, Run)
         ASSERT_TRUE(capture->active());
     }
     ncclComm_t comm        = nullptr;
-    const ncclResult_t res = ncclCommInitRank(&comm, 2, id, rank);
+    const ncclResult_t res = ncclCommInitRank(&comm, size, id, rank);
     if(res != ncclSuccess && capture)
         capture->restore();
     ASSERT_EQ(res, ncclSuccess) << "ncclCommInitRank: " << ncclGetErrorString(res);
-    const auto commGuard = RCCLTestGuards::makeCommAutoGuard(comm);
+    auto commGuard = RCCLTestGuards::makeCommAutoGuard(comm);
+    if(destroyAfterInit)
+    {
+        // Holding rank 0's communicator while waiting for the report can keep rank 1 alive through its proxy.
+        ASSERT_EQ(ncclCommDestroy(commGuard.release()), ncclSuccess);
+        if(rank != 0)
+            return;
+    }
     if(rank == 0)
     {
-        const RasReport report = capture->waitForReports(1);
+        // An immediately exiting application only sees what rank 0 has printed when destroy returns.
+        const RasReport report = destroyAfterInit ? parseRasReport(capture->read()) : capture->waitForReports(1);
         capture->restore();
         EXPECT_EQ(report.count(kRasDone), 1) << report.dump();
         std::ofstream(outEnv) << capture->read();
+        if(destroyAfterInit)
+            return;
     }
 
     float* buf         = nullptr;
@@ -989,14 +958,52 @@ TEST(RasDiagnosticsWorker, Run)
     ASSERT_EQ(ncclAllReduce(buf, buf, 1, ncclFloat, ncclSum, comm, stream), ncclSuccess);
     HIP_CHECK(hipStreamSynchronize(stream));
     HIP_CHECK(hipMemcpy(&value, buf, sizeof(float), hipMemcpyDeviceToHost));
-    EXPECT_EQ(value, 3.0f);
+    EXPECT_EQ(value, static_cast<float>(size * (size + 1) / 2));
+}
+
+TEST(RasDiagnosticsWorker, Run)
+{
+    runReportWorker(false);
+}
+
+TEST(RasDiagnosticsWorker, DestroyAfterInit)
+{
+    runReportWorker(true);
+}
+
+// The on-demand report includes the rdma_topo result and keeps unavailable-tool details out of its summary.
+TEST_F(RasDiagnostics, ReportIncludesPciChecks)
+{
+    runRasCases({{"ReportIncludesPciChecks", 1, []() {
+        const int port = setRasEnv(false);
+        ASSERT_GT(port, 0);
+        std::vector<ncclComm_t> comms;
+        ASSERT_NO_FATAL_FAILURE(initAll(comms, 1));
+        const auto commGuards = guardComms(comms);
+
+        RasReport report;
+        ASSERT_NO_FATAL_FAILURE(requestCompleteReport(port, 1, report));
+        const auto pci = report.checkLines("rdma_topo check: ");
+        ASSERT_EQ(pci.size(), 1u) << report.dump();
+        const std::string commId = commIdOf(report.checkLines(kEnv).front());
+        ASSERT_FALSE(commId.empty()) << report.dump();
+        EXPECT_EQ(commIdOf(pci.front()), commId) << report.dump();
+        if(pci.front().find("not usable") != std::string::npos)
+        {
+            std::set<std::string> expected;
+            for(const char* state : {"not applicable", "needs root", "inconclusive", "unavailable"})
+                expected.insert(std::string(kTagInfo) + "rdma_topo check: not usable on 1/1 ranks in comm "
+                                + commId + " (" + state + ")");
+            EXPECT_EQ(expected.count(pci.front()), 1u) << pci.front();
+        }
+    }}});
 }
 
 // The init-time report needs the RAS subsystem: with NCCL_RAS_ENABLE=0 rank 0 prints only that the diagnostics were
 // skipped, with no header, check or completion line, and communicator creation still succeeds.
 TEST_F(RasDiagnostics, RasDisabledRunsNoChecks)
 {
-    runRasCases({{"RasDisabledRunsNoChecks", 2, []() {
+    runRasCases({{"RasDisabledRunsNoChecks", 1, []() {
         ASSERT_GT(setRasEnv(true), 0);
         setenv("NCCL_RAS_ENABLE", "0", 1);
         StdoutToFile capture;

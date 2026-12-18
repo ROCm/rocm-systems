@@ -22,16 +22,15 @@
 
 // A time-stepping solver run inside one host-replay range.
 //
-// Each time step mixes everything packet replay cannot re-execute: work on two streams joined by
-// events, an FFT / spectral filter / inverse FFT, a 5-point stencil, Jacobi sweeps, a
-// device-to-device copy, a memset, a device-to-host copy of a residual that the host reduces, and
-// host-computed boundary data copied back to the device for the next step. Optionally a HIP graph
-// launch (RR_HOST_GRAPH=1) and a scratch allocation made and freed inside every step
+// Each time step mixes work a recording of dispatch packets could not reproduce: work on two
+// streams joined by events, an FFT / spectral filter / inverse FFT, a 5-point stencil, Jacobi
+// sweeps, a device-to-device copy, a memset, a device-to-host copy of a residual that the host
+// reduces, and host-computed boundary data copied back to the device for the next step. Optionally
+// a HIP graph launch (RR_HOST_GRAPH=1) and a scratch allocation made and freed inside every step
 // (RR_HOST_SCRATCH=1).
 //
-// The range is opened with ROCPROFILER_REPLAY_RANGE_BEGIN / ROCPROFILER_REPLAY_RANGE_END, so each
-// extra pass re-runs this host code from the restored entry state. The checks: every pass ends
-// with the same device
+// The range is opened with ROCPROFILER_RANGE_REPLAY_HOST_BEGIN, so each extra pass re-runs this
+// host code from the restored entry state. The checks: every pass ends with the same device
 // checksum and the same host state, the host state registered with
 // rocprofiler_range_replay_host_track_memory reflects one execution of the range rather than one
 // per pass, and the number of passes is the one expected (RR_HOST_EXPECT_PASSES).
@@ -41,6 +40,9 @@
 #include <rocprofiler-sdk/experimental/range_replay.h>
 
 #include <hip/hip_runtime.h>
+
+#include <dlfcn.h>
+#include <setjmp.h>
 
 #include <cmath>
 #include <cstdio>
@@ -227,28 +229,29 @@ int      g_pass0_log_lines      = 0;
 
 struct resources_t
 {
-    hipStream_t    a          = nullptr;
-    hipStream_t    b          = nullptr;
-    hipEvent_t     fft_done   = nullptr;
-    hipEvent_t     halo_done  = nullptr;
-    hipGraphExec_t graph_exec = nullptr;
-    float*         u          = nullptr;
-    float*         tmp        = nullptr;
-    float*         rhs        = nullptr;
-    float2*        spec       = nullptr;
-    float*         boundary   = nullptr;
-    float*         partials   = nullptr;
-    float*         h_partials = nullptr;  // pinned
-    float*         h_boundary = nullptr;  // pinned
-    float*         h_field    = nullptr;  // pinned
-    bool           scratch    = false;
+    hipStream_t                                       a          = nullptr;
+    hipStream_t                                       b          = nullptr;
+    hipEvent_t                                        fft_done   = nullptr;
+    hipEvent_t                                        halo_done  = nullptr;
+    hipGraphExec_t                                    graph_exec = nullptr;
+    float*                                            u          = nullptr;
+    float*                                            tmp        = nullptr;
+    float*                                            rhs        = nullptr;
+    float2*                                           spec       = nullptr;
+    float*                                            boundary   = nullptr;
+    float*                                            partials   = nullptr;
+    float*                                            h_partials = nullptr;  // pinned
+    float*                                            h_boundary = nullptr;  // pinned
+    float*                                            h_field    = nullptr;  // pinned
+    bool                                              scratch    = false;
+    decltype(&rocprofiler_range_replay_get_host_pass) get_pass   = nullptr;
 };
 
 uint64_t
-current_pass(const resources_t&)
+current_pass(const resources_t& r)
 {
     auto pass = uint64_t{0};
-    rocprofiler_range_replay_get_host_pass(&pass);
+    if(r.get_pass != nullptr) r.get_pass(&pass);
     return pass;
 }
 
@@ -313,7 +316,7 @@ time_step(const resources_t& r, int step)
     if(r.scratch) HIP_CHECK(hipFree(partials));
 
     // Host call: reduce the residual, advance host state, and compute the next boundary row from
-    // it. The device consumes this on the next step, which a packet recording cannot reproduce.
+    // it. The device consumes this on the next step, which a packet recording could not reproduce.
     auto resid = 0.0;
     for(int i = 0; i < kResidBlocks; ++i)
         resid += r.h_partials[i];
@@ -387,7 +390,26 @@ build_graph(resources_t& r)
 int
 main()
 {
-    auto       r             = resources_t{};
+    auto* begin_fn = reinterpret_cast<decltype(&rocprofiler_range_replay_begin)>(
+        dlsym(RTLD_DEFAULT, "rocprofiler_range_replay_begin"));
+    auto* end_fn = reinterpret_cast<decltype(&rocprofiler_range_replay_end)>(
+        dlsym(RTLD_DEFAULT, "rocprofiler_range_replay_end"));
+    auto* jmpbuf_fn = reinterpret_cast<decltype(&rocprofiler_range_replay_host_jmpbuf)>(
+        dlsym(RTLD_DEFAULT, "rocprofiler_range_replay_host_jmpbuf"));
+    auto* track_fn = reinterpret_cast<decltype(&rocprofiler_range_replay_host_track_memory)>(
+        dlsym(RTLD_DEFAULT, "rocprofiler_range_replay_host_track_memory"));
+
+    auto r     = resources_t{};
+    r.get_pass = reinterpret_cast<decltype(&rocprofiler_range_replay_get_host_pass)>(
+        dlsym(RTLD_DEFAULT, "rocprofiler_range_replay_get_host_pass"));
+
+    if(begin_fn == nullptr || end_fn == nullptr || jmpbuf_fn == nullptr || track_fn == nullptr ||
+       r.get_pass == nullptr)
+    {
+        fprintf(stderr, "[app] FAIL: the range replay host API is not in this process\n");
+        return EXIT_FAILURE;
+    }
+
     const bool arm           = env_int("RR_HOST_APP_ARM", 1) != 0;
     const int  expect_passes = env_int("RR_HOST_EXPECT_PASSES", 4);
     r.scratch                = env_int("RR_HOST_SCRATCH", 0) != 0;
@@ -427,46 +449,36 @@ main()
     g_host            = host_state_t{};
     g_pass0_log_lines = 0;
 
-    if(rocprofiler_range_replay_host_track_memory(&g_host, sizeof(g_host)) !=
-       ROCPROFILER_STATUS_SUCCESS)
+    if(track_fn(&g_host, sizeof(g_host)) != ROCPROFILER_STATUS_SUCCESS)
     {
         fprintf(stderr, "[app] FAIL: rocprofiler_range_replay_host_track_memory failed\n");
         return EXIT_FAILURE;
     }
 
-    // The armed path is the public range: BEGIN drains and snapshots, the body is the range, and
-    // END drains, leaves the pass, and restores the entry snapshot before jumping back. The
-    // unarmed path calls begin with no jump buffer, which is the decline the tool expects.
+    // Written after the sigsetjmp and read after a siglongjmp, so volatile.
+    volatile auto begin_status = ROCPROFILER_STATUS_SUCCESS;
     if(arm)
     {
-        ROCPROFILER_REPLAY_RANGE_BEGIN(kRangeId)
-        {
-            const auto begin_status = rocp_begin_status_;
-            if(begin_status != ROCPROFILER_STATUS_SUCCESS)
-            {
-                fprintf(stderr,
-                        "[app] FAIL: begin returned status %d\n",
-                        static_cast<int>(begin_status));
-                return EXIT_FAILURE;
-            }
-            if(range_body(r) != EXIT_SUCCESS) return EXIT_FAILURE;
-        }
-        ROCPROFILER_REPLAY_RANGE_END()
+        // ROCPROFILER_RANGE_REPLAY_HOST_BEGIN, spelled out because the SDK is resolved via dlsym.
+        if(sigsetjmp(*static_cast<sigjmp_buf*>(jmpbuf_fn()), 1) == 0)
+            begin_status = begin_fn(kRangeId);
     }
     else
     {
-        if(const auto status = rocprofiler_range_replay_begin(kRangeId);
-           status != ROCPROFILER_STATUS_SUCCESS)
-        {
-            fprintf(stderr, "[app] FAIL: begin returned status %d\n", static_cast<int>(status));
-            return EXIT_FAILURE;
-        }
-        if(range_body(r) != EXIT_SUCCESS) return EXIT_FAILURE;
-        if(const auto status = rocprofiler_range_replay_end(); status != ROCPROFILER_STATUS_SUCCESS)
-        {
-            fprintf(stderr, "[app] FAIL: end returned status %d\n", static_cast<int>(status));
-            return EXIT_FAILURE;
-        }
+        begin_status = begin_fn(kRangeId);
+    }
+    if(begin_status != ROCPROFILER_STATUS_SUCCESS)
+    {
+        fprintf(stderr, "[app] FAIL: begin returned status %d\n", static_cast<int>(begin_status));
+        return EXIT_FAILURE;
+    }
+
+    if(range_body(r) != EXIT_SUCCESS) return EXIT_FAILURE;
+
+    if(const auto status = end_fn(); status != ROCPROFILER_STATUS_SUCCESS)
+    {
+        fprintf(stderr, "[app] FAIL: end returned status %d\n", static_cast<int>(status));
+        return EXIT_FAILURE;
     }
 
     // From here on the range is closed and runs exactly once.

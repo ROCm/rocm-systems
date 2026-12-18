@@ -21,8 +21,12 @@
 // THE SOFTWARE.
 
 #include "lib/rocprofiler-sdk/range_replay/digest.hpp"
+#include "lib/common/environment.hpp"
 
 #include <algorithm>
+#include <tuple>
+#include <utility>
+#include <vector>
 
 namespace rocprofiler
 {
@@ -34,12 +38,17 @@ uint64_t
 hash_bytes(const void* data, size_t size)
 {
     constexpr uint64_t offset_basis = 14695981039346656037ULL;
-    constexpr uint64_t prime        = 1099511628211ULL;
+    return hash_bytes(data, size, offset_basis);
+}
 
-    if(data == nullptr) return offset_basis;
+uint64_t
+hash_bytes(const void* data, size_t size, uint64_t hash)
+{
+    constexpr uint64_t prime = 1099511628211ULL;
+
+    if(data == nullptr) return hash;
 
     const auto* bytes = static_cast<const uint8_t*>(data);
-    uint64_t    hash  = offset_basis;
     for(size_t i = 0; i < size; ++i)
     {
         hash ^= bytes[i];
@@ -59,5 +68,59 @@ count_divergent(const region_digests_t& lhs, const region_digests_t& rhs)
     return divergent;
 }
 }  // namespace digest
+
+digest::region_digests_t
+snapshot_digests(const kernel_replay::memory_snapshot::snapshot_t& snapshot)
+{
+    namespace memory_snapshot = kernel_replay::memory_snapshot;
+
+    // A region's copy can be stored in several pieces. Hash them in the order they sit in the
+    // region, so the digest does not depend on where the pieces were placed.
+    auto extents = std::vector<const memory_snapshot::snapshot_extent_t*>{};
+    extents.reserve(snapshot.extents.size());
+    for(const auto& extent : snapshot.extents)
+        extents.emplace_back(&extent);
+    std::sort(extents.begin(), extents.end(), [](const auto* lhs, const auto* rhs) {
+        return std::tie(lhs->region_index, lhs->region_offset) <
+               std::tie(rhs->region_index, rhs->region_offset);
+    });
+
+    auto hashes = std::vector<uint64_t>(snapshot.regions.size(), digest::hash_bytes(nullptr, 0));
+    for(const auto* extent : extents)
+    {
+        const auto& backing = snapshot.segments.at(extent->segment_index).backing;
+        if(backing.kind() != memory_snapshot::storage_kind::pinned_host) continue;
+        const auto* bytes = static_cast<const std::byte*>(backing.block().data);
+        auto&       hash  = hashes.at(extent->region_index);
+        hash              = digest::hash_bytes(bytes + extent->segment_offset, extent->size, hash);
+    }
+
+    // A region freed before the capture read it has no copy to hash.
+    auto keyed = std::vector<std::pair<const void*, uint64_t>>{};
+    keyed.reserve(snapshot.regions.size());
+    for(size_t i = 0; i < snapshot.regions.size(); ++i)
+    {
+        const auto& region = snapshot.regions[i];
+        if(region.liveness == memory_snapshot::liveness_kind::retired) continue;
+        keyed.emplace_back(region.live_address, hashes[i]);
+    }
+
+    std::sort(keyed.begin(), keyed.end(), [](const auto& lhs, const auto& rhs) {
+        return lhs.first < rhs.first;
+    });
+
+    auto out = digest::region_digests_t{};
+    out.reserve(keyed.size());
+    for(const auto& [addr, hash] : keyed)
+        out.emplace_back(hash);
+    return out;
+}
+
+bool
+divergence_check_enabled()
+{
+    static const bool _enabled = common::get_env("ROCPROFILER_RANGE_REPLAY_VERIFY", false);
+    return _enabled;
+}
 }  // namespace range_replay
 }  // namespace rocprofiler

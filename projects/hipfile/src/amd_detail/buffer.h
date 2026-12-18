@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <hip/hip_runtime_api.h>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -59,6 +60,13 @@ public:
     virtual int           getFlags() const  = 0;
     virtual hipMemoryType getType() const   = 0;
     virtual int           getGpuId() const  = 0;
+
+    /// @brief The buffer's memory, getLength() bytes starting at getBuffer()
+    ///
+    /// The memory may be on a GPU, which host code must not access.
+    ///
+    /// @return A view of the buffer's memory
+    virtual std::span<std::byte> bytes() const = 0;
 };
 
 class BufferMap;
@@ -82,6 +90,8 @@ public:
     virtual hipMemoryType getType() const override;
     virtual int           getGpuId() const override;
 
+    virtual std::span<std::byte> bytes() const override;
+
     /// @brief Creates a buffer.
     /// @param buf Buffer pointer
     /// @param length Buffer length
@@ -98,11 +108,8 @@ public:
     Buffer(const void *buf, const PassKey<BufferMap> &k);
 
 private:
-    /// @brief Pointer to a hip allocated buffer
-    void *buffer;
-
-    /// @brief Buffer length
-    size_t length;
+    /// @brief The hip allocated memory
+    std::span<std::byte> memory;
 
     /// @brief Buffer flags (unused?)
     int flags;
@@ -119,26 +126,26 @@ public:
     virtual ~BufferMap();
 
     /// @brief Creates and registers a buffer
-    /// @attention A unique_lock on HipFileMutex must be held
+    /// @attention A unique_lock on DriverState::state_mutex must be held
     /// @param buf Buffer pointer
     /// @param length Buffer length
     /// @param flags Buffer flags (unused)
     virtual void registerBuffer(const void *buf, size_t length, int flags);
 
     /// @brief Deregisters and destroys a buffer
-    /// @attention A unique_lock on HipFileMutex must be held
+    /// @attention A unique_lock on DriverState::state_mutex must be held
     /// @param buf Buffer pointer
     virtual void deregisterBuffer(const void *buf);
 
     /// @brief Look up a registered buffer using the buffer pointer
-    /// @attention A shared_lock on HipFileMutex must be held
+    /// @attention A shared_lock on DriverState::state_mutex must be held
     /// @param buf Buffer pointer
     /// @return A registered buffer
     virtual std::shared_ptr<IBuffer> getRegisteredBuffer(const void *buf);
 
     /// @brief Look up a registered buffer. Returns a temporary unregistered
     ///        buffer if no registered buffer is found.
-    /// @attention A shared_lock on HipFileMutex must be held
+    /// @attention A shared_lock on DriverState::state_mutex must be held
     /// @param buf Buffer pointer
     /// @return A registered or temporary unregistered buffer
     virtual std::shared_ptr<IBuffer> getBuffer(const void *buf);
@@ -146,7 +153,7 @@ public:
     virtual void clear();
 
 private:
-    /// Buffer lookup table. Protected by hipfile.cpp's StateMutex
+    /// Buffer lookup table. Protected by DriverState::state_mutex
     std::unordered_map<const void *, std::shared_ptr<IBuffer>> from_ptr;
 };
 

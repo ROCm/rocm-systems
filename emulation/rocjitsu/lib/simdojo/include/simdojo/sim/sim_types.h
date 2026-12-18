@@ -28,7 +28,10 @@ using Tick = uint64_t;
 inline constexpr Tick TICKS_PER_SECOND = 1'000'000'000'000ULL;
 
 /// @brief Maximum tick value (used as a sentinel for "no event").
-inline constexpr Tick TICK_MAX = std::numeric_limits<Tick>::max();
+inline constexpr Tick kMaxTick = std::numeric_limits<Tick>::max();
+
+/// @brief Last representable cycle in a clock domain.
+inline constexpr uint64_t kMaxCycle = std::numeric_limits<uint64_t>::max();
 
 /// @brief Unique identifier for a Node or Component.
 using ComponentID = uint32_t;

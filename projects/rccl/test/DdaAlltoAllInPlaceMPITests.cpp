@@ -9,13 +9,19 @@
  * @brief MPI end-to-end tests for gfx1250 AlltoAll on the DDA fabric tiers at buffer offsets
  *
  * Ranks choose a tier from their own buffers, so a tier that refused some alignments would let ranks
- * with different offsets run different kernels and hang; p2p also returns wrong data in place on
- * gfx1250. Every offset, down to 1 byte, in and out of place, must take the tier a 16-byte aligned
- * call takes, and every received byte must be exact, at sizes where the aligned call takes a DDA
- * tier under the active arch table.
+ * with different offsets run different kernels and hang. Out of place, every offset, down to 1 byte,
+ * must take the tier a 16-byte aligned call takes, and every received byte must be exact, at sizes
+ * where the aligned call takes a DDA tier under the active arch table. In place, every offset must
+ * take Direct p2p; its data is not checked, since per-peer Send/Recv does not order the send of a
+ * chunk before the receive that overwrites it. A query without buffers (both null) must report the
+ * out-of-place tier.
  *
  * DdaAlltoAllPeerColumnsMPI repeats the cases with RCCL_DDA_FABRIC_MAXBLOCKS=2, so each LL128 block
  * column serves several peers.
+ *
+ * LL128UpTo64MiBKeepsData runs the 24, 32 and 64 MiB totals on the tables whose AlltoAll LL128 ceiling
+ * reaches 64 MiB (gfx1250 SPX): each must take LL128 and move every byte exactly. It skips only when a
+ * user-set RCCL_DDA_FABRIC_BUFFER_SIZE leaves the scratch slot too small for a 64 MiB total.
  */
 
 #ifdef MPI_TESTS_ENABLED
@@ -23,6 +29,7 @@
 #include "DdaFabricMPITestFixture.hpp"
 #include "DeviceBufferHelpers.hpp"
 #include "ResourceGuards.hpp"
+#include "algorithms/dda/alltoall/dda_alltoall.h"
 #include "rccl_common.h"
 
 #include <gtest/gtest.h>
@@ -32,6 +39,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <iterator>
 #include <memory>
 #include <string>
 
@@ -45,6 +53,8 @@ namespace
 constexpr size_t kPrimeLineBytes = 251 * 16;
 constexpr size_t kPerPeerBytes[] = {kPrimeLineBytes, 64 * 1024, 512 * 1024};
 constexpr size_t kSlack          = 64;
+// Totals in the gfx1250 SPX AlltoAll LL128 band above 16 MiB (up to 64 MiB).
+constexpr size_t kLL128BandTotals[] = {24u << 20, 32u << 20, 64u << 20};
 constexpr auto   kDrainTimeout   = std::chrono::seconds(120);
 
 struct OffsetCase
@@ -103,25 +113,13 @@ protected:
         const ncclComm_t comm = getActiveCommunicator();
         // These switch DDA AlltoAll off for the process, so there is no DDA tier to assert.
         const bool ddaOff = rcclNcclAlgoEnvIsSet() || rcclParamDdaEnable() == 0
-                            || comm->config.launchOrderImplicit == 1
                             || (rcclDdaLLThreshold(comm, ncclFuncAlltoAll) == 0
                                 && rcclDdaLL128Threshold(comm, ncclFuncAlltoAll) == 0);
         const std::string ddaOffSkip = mpiCoordinatedSkipReason(
-            ddaOff, "DDA AlltoAll off (NCCL_ALGO, RCCL_DDA_ENABLE, thresholds, implicit launch order)");
+            ddaOff, "DDA AlltoAll off (NCCL_ALGO, RCCL_DDA_ENABLE, thresholds)");
         if(!ddaOffSkip.empty())
             GTEST_SKIP() << ddaOffSkip;
         ll128On_ = rcclDdaLL128Threshold(comm, ncclFuncAlltoAll) > 0;
-    }
-
-    int selectedAlgo(const void* send, void* recv, size_t count, ncclDataType_t datatype, int* blocks = nullptr)
-    {
-        int algo = -1, protocol = -1, maxChannels = -1;
-        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(getActiveCommunicator(), ncclFuncAlltoAll, count, datatype,
-                                                   ncclSum, send, recv, /*graphCapturing=*/0, &algo, &protocol,
-                                                   &maxChannels));
-        if(blocks != nullptr)
-            *blocks = maxChannels;
-        return algo;
     }
 
     void runCase(uint8_t* sendBase, uint8_t* recvBase, size_t perPeerBytes, const OffsetCase& c)
@@ -130,14 +128,24 @@ protected:
         const size_t count      = perPeerBytes / static_cast<size_t>(ncclTypeSize(c.datatype));
         void* const  send       = sendBase + c.sendOffset;
         void* const  recv       = c.inPlace ? send : recvBase + c.recvOffset;
+        if(c.inPlace)
+        {
+            EXPECT_EQ(selectedAlgo(ncclFuncAlltoAll, count, c.datatype, send, recv), RCCL_DIRECT_ALLTOALL)
+                << "Rank " << rank_;
+            return;
+        }
 
         int       blocks      = -1;
-        const int alignedAlgo = selectedAlgo(sendBase, c.inPlace ? sendBase : recvBase, count, c.datatype, &blocks);
+        const int alignedAlgo = selectedAlgo(ncclFuncAlltoAll, count, c.datatype, sendBase, recvBase, &blocks);
         if(!isDdaFabric(alignedAlgo))
             return;
         ++ddaCases_;
         ll128Cases_ += alignedAlgo == RCCL_DDA_FABRIC_LL128;
-        EXPECT_EQ(selectedAlgo(send, recv, count, c.datatype), alignedAlgo) << "Rank " << rank_;
+        EXPECT_EQ(selectedAlgo(ncclFuncAlltoAll, count, c.datatype, send, recv), alignedAlgo) << "Rank " << rank_;
+        // The buffer-less query (rcclSymKGetInfo) passes null for both buffers; it must report the
+        // out-of-place tier, not the in-place fallback.
+        EXPECT_EQ(selectedAlgo(ncclFuncAlltoAll, count, c.datatype, nullptr, nullptr), alignedAlgo)
+            << "Rank " << rank_ << ": buffer-less query";
         if(alignedAlgo == RCCL_DDA_FABRIC_LL128)
             EXPECT_LE(blocks, getActiveCommunicator()->ddaFabricMaxBlocks)
                 << "Rank " << rank_ << ": LL128 grid exceeds the fabric block budget";
@@ -153,8 +161,7 @@ protected:
                                                     "DDA AlltoAll");
         EXPECT_TRUE(verifyBufferData<uint8_t>(recv, totalBytes, [this, nRanks, perPeerBytes](size_t i) {
             return chunkPattern(static_cast<int>(i / perPeerBytes), rank_, i % perPeerBytes);
-        })) << "Rank " << rank_ << " of " << nRanks << ": " << (c.inPlace ? "in-place" : "out-of-place")
-            << " AlltoAll data mismatch";
+        })) << "Rank " << rank_ << " of " << nRanks << ": out-of-place AlltoAll data mismatch";
     }
 
     void runAllCases()
@@ -193,6 +200,54 @@ protected:
 TEST_F(DdaAlltoAllInPlaceMPI, OffsetsStayOnDda)
 {
     runAllCases();
+}
+
+// Per-peer bytes are whole 16-byte lines, so a rank count that does not divide the total stays just under it.
+TEST_F(DdaAlltoAllInPlaceMPI, LL128UpTo64MiBKeepsData)
+{
+    const ncclComm_t comm = getActiveCommunicator();
+    const size_t topTotal = kLL128BandTotals[std::size(kLL128BandTotals) - 1];
+    const std::string skip = mpiCoordinatedSkipReason(rcclDdaLL128Threshold(comm, ncclFuncAlltoAll) < topTotal,
+                                                      "Needs DDA AlltoAll LL128 up to 64 MiB (gfx1250 SPX table)");
+    if(!skip.empty())
+    {
+        GTEST_SKIP() << skip;
+    }
+    // Only a user-set RCCL_DDA_FABRIC_BUFFER_SIZE may leave the LL128 slot too small for a 64 MiB total.
+    const size_t topPerPeer = topTotal / static_cast<size_t>(nRanks_) / 16 * 16;
+    const bool slotFits
+        = ncclAllToAllDdaFabricLL128Eligible(comm, nullptr, nullptr, topPerPeer / sizeof(float), ncclFloat32);
+    const bool bufferSizeSet = std::getenv("RCCL_DDA_FABRIC_BUFFER_SIZE") != nullptr;
+    const std::string slotSkip = mpiCoordinatedSkipReason(
+        bufferSizeSet && !slotFits, "RCCL_DDA_FABRIC_BUFFER_SIZE leaves no room for a 64 MiB AlltoAll LL128 total");
+    if(!slotSkip.empty())
+    {
+        GTEST_SKIP() << slotSkip;
+    }
+    ASSERT_MPI_EQ(true, slotFits);
+
+    void* base = nullptr;
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&base, topTotal + kSlack));
+    DeviceBufferAutoGuard guard(base);
+    void* recvBase = nullptr;
+    ASSERT_MPI_EQ(hipSuccess, hipMalloc(&recvBase, topTotal + kSlack));
+    DeviceBufferAutoGuard recvGuard(recvBase);
+
+    const OffsetCase aligned{ncclFloat32, false, 0, 0};
+    for(size_t total : kLL128BandTotals)
+    {
+        const size_t perPeer = total / static_cast<size_t>(nRanks_) / 16 * 16;
+        SCOPED_TRACE("totalBytes=" + std::to_string(total) + " perPeerBytes=" + std::to_string(perPeer));
+        EXPECT_EQ(selectedAlgo(ncclFuncAlltoAll, perPeer / sizeof(float), ncclFloat32, base, recvBase),
+                  RCCL_DDA_FABRIC_LL128)
+            << "Rank " << rank_ << " of " << nRanks_;
+        runCase(static_cast<uint8_t*>(base), static_cast<uint8_t*>(recvBase), perPeer, aligned);
+        if(HasFatalFailure() || IsSkipped())
+        {
+            return;
+        }
+    }
+    EXPECT_EQ(ll128Cases_, static_cast<int>(std::size(kLL128BandTotals))) << "Rank " << rank_;
 }
 
 class DdaAlltoAllPeerColumnsMPI : public DdaAlltoAllInPlaceMPI

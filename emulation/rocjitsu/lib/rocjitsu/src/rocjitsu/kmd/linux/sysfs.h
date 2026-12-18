@@ -27,6 +27,8 @@ namespace rocjitsu {
 /// require HSA_MODEL_LIB).
 class Sysfs {
 public:
+  enum class PeerLinks { None, LegacyXgmi, Pcie };
+
   /// @brief GPU configuration for sysfs topology generation.
   struct GpuInfo {
     // Identification
@@ -85,6 +87,7 @@ public:
     uint32_t max_engine_clk_fcompute = 2100; // MHz
 
     // Capability flags
+    bool backend_debugging = true;
     uint32_t capability = 0; // 0 = auto-compute from defaults
     uint32_t capability2 = 0;
     uint64_t debug_prop = 0;
@@ -139,10 +142,8 @@ public:
 
   /// @brief Generate the sysfs topology directory for multiple GPUs.
   /// @param gpus Per-GPU configurations. Each gets its own topology node.
-  /// @param publish_peer_links Whether to publish legacy XGMI discovery metadata.
-  /// Explicit manifests leave this false even when their modeled local routes
-  /// execute; zero P2P counts prevent libhsakmt from inferring native XGMI.
-  std::string generate(const std::vector<GpuInfo> &gpus, bool publish_peer_links = true);
+  /// @param peers Discovery policy for all pairs of GPUs in this node.
+  std::string generate(const std::vector<GpuInfo> &gpus, PeerLinks peers = PeerLinks::LegacyXgmi);
 
   /// @brief Get the generated KFD topology path (empty if not yet generated).
   const std::string &path() const { return topology_dir_; }
@@ -164,6 +165,7 @@ private:
   std::string drm_dir_;
   GpuInfo gpu_info_{};
   std::vector<BackingFile> pending_files_;
+  bool generation_failed_ = false;
 
   void queue_file(const std::string &path, const std::string &content);
   void make_dir(const std::string &path);
@@ -171,7 +173,7 @@ private:
   void write_system_properties(uint32_t num_devices);
   void write_cpu_node(const std::string &nodes_dir, uint32_t num_gpu_links);
   void write_gpu_node(const std::string &nodes_dir, uint32_t node_idx, const GpuInfo &gpu,
-                      uint32_t total_gpus, bool publish_peer_links);
+                      uint32_t total_gpus, PeerLinks peers);
   void write_drm_tree(const std::vector<GpuInfo> &gpus);
 };
 

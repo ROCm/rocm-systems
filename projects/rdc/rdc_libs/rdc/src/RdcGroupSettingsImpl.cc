@@ -21,6 +21,7 @@ THE SOFTWARE.
 */
 #include "rdc_lib/impl/RdcGroupSettingsImpl.h"
 
+#include <cstring>
 #include <ctime>
 
 #include "amd_smi/amdsmi.h"
@@ -31,6 +32,23 @@ THE SOFTWARE.
 
 namespace amd {
 namespace rdc {
+
+// Copies a name into a char array of RDC_MAX_STR_LENGTH bytes, zero-filled after it. A longer
+// name is cut before the character that the cut would split, so that a valid UTF-8 name stays
+// valid.
+static void copy_name(char (&to)[RDC_MAX_STR_LENGTH], const char* name) {
+  memset(to, 0, sizeof(to));
+  size_t length = strnlen(name, RDC_MAX_STR_LENGTH);
+  if (length == RDC_MAX_STR_LENGTH) {
+    length = RDC_MAX_STR_LENGTH - 1;
+    // name[length] is the first byte left out: back up over a split character's
+    // continuation bytes (10xxxxxx) to its first byte.
+    while (length > 0 && (static_cast<unsigned char>(name[length]) & 0xC0) == 0x80) {
+      --length;
+    }
+  }
+  memcpy(to, name, length);
+}
 
 RdcGroupSettingsImpl::RdcGroupSettingsImpl(const RdcPartitionPtr& partition)
     : partition_(partition) {
@@ -55,9 +73,13 @@ RdcGroupSettingsImpl::RdcGroupSettingsImpl(const RdcPartitionPtr& partition)
 
 rdc_status_t RdcGroupSettingsImpl::rdc_group_gpu_create(const char* group_name,
                                                         rdc_gpu_group_t* p_rdc_group_id) {
+  // rdci prints names to other users: clean text only
+  if (group_name == nullptr || !rdc_is_clean_text(group_name, strlen(group_name))) {
+    return RDC_ST_BAD_PARAMETER;
+  }
   RDC_LOG(RDC_DEBUG, "Create group " << group_name);
   rdc_group_info_t ginfo;
-  strncpy_with_null(ginfo.group_name, group_name, RDC_MAX_STR_LENGTH);
+  copy_name(ginfo.group_name, group_name);
   ginfo.count = 0;
 
   std::lock_guard<std::mutex> guard(group_mutex_);
@@ -90,6 +112,20 @@ rdc_status_t RdcGroupSettingsImpl::rdc_group_gpu_add(rdc_gpu_group_t groupId, ui
   // Pass the full entity index so the partition helper resolves the correct socket for
   // CPX partition instances (entity_info.device_index alone is only the socket index).
   rdc_status_t status = partition_->rdc_get_num_partition_impl(gpu_index, &num_partitions);
+  // A GPU AMD SMI cannot identify keeps its index in groups, and so does each of its partition
+  // instances; their fields read as not found. Such a GPU has no partition count to check an
+  // instance against, so the instance needs a slot (a placeholder) in the GPU table.
+  bool unavailable_instance = false;
+  if (status == RDC_ST_NOT_FOUND) {
+    amdsmi_processor_handle unused = nullptr;
+    if (entity_info.entity_role == RDC_DEVICE_ROLE_PHYSICAL && entity_info.instance_index == 0) {
+      num_partitions = 1;
+      status = RDC_ST_OK;
+    } else if (get_processor_handle_from_id(gpu_index, &unused) == AMDSMI_STATUS_NOT_FOUND) {
+      unavailable_instance = true;
+      status = RDC_ST_OK;
+    }
+  }
   if (status != RDC_ST_OK) {
     RDC_LOG(RDC_ERROR, "rdc_group_gpu_add: get_num_partition failed for gpu_index="
                            << gpu_index << " device_index=" << entity_info.device_index
@@ -112,7 +148,7 @@ rdc_status_t RdcGroupSettingsImpl::rdc_group_gpu_add(rdc_gpu_group_t groupId, ui
         return RDC_ST_BAD_PARAMETER;
       }
     }
-  } else {
+  } else if (!unavailable_instance) {
     if ((entity_info.entity_role != RDC_DEVICE_ROLE_PHYSICAL) &&
         (entity_info.device_type == RDC_DEVICE_TYPE_GPU)) {
       RDC_LOG(RDC_INFO, "GPU " << entity_info.device_index << "." << entity_info.device_type
@@ -181,10 +217,15 @@ rdc_status_t RdcGroupSettingsImpl::rdc_group_field_create(uint32_t num_field_ids
                                                           rdc_field_t* field_ids,
                                                           const char* field_group_name,
                                                           rdc_field_grp_t* rdc_field_group_id) {
+  // rdci prints names to other users: clean text only
+  if (field_group_name == nullptr ||
+      !rdc_is_clean_text(field_group_name, strlen(field_group_name))) {
+    return RDC_ST_BAD_PARAMETER;
+  }
   RDC_LOG(RDC_DEBUG, "Create field group " << field_group_name);
   rdc_field_group_info_t finfo;
   finfo.count = num_field_ids;
-  strncpy_with_null(finfo.group_name, field_group_name, RDC_MAX_STR_LENGTH);
+  copy_name(finfo.group_name, field_group_name);
   if (num_field_ids <= RDC_MAX_FIELD_IDS_PER_FIELD_GROUP) {
     for (uint32_t i = 0; i < num_field_ids; i++) {
       finfo.field_ids[i] = field_ids[i];
@@ -194,7 +235,8 @@ rdc_status_t RdcGroupSettingsImpl::rdc_group_field_create(uint32_t num_field_ids
   }
 
   std::lock_guard<std::mutex> guard(field_group_mutex_);
-  if (field_group_.size() >= RDC_MAX_NUM_FIELD_GROUPS) {
+  // The field group of job statistics is RDC's own: it takes none of the user's field groups.
+  if (field_group_.size() - field_group_.count(JOB_FIELD_ID) >= RDC_MAX_NUM_FIELD_GROUPS) {
     return RDC_ST_MAX_LIMIT;
   }
   field_group_.emplace(cur_field_group_id_, finfo);
@@ -206,6 +248,10 @@ rdc_status_t RdcGroupSettingsImpl::rdc_group_field_create(uint32_t num_field_ids
 
 rdc_status_t RdcGroupSettingsImpl::rdc_group_field_add_field(rdc_field_grp_t rdc_field_group_id,
                                                              rdc_field_t field_id) {
+  if (rdc_field_group_id == JOB_FIELD_ID) {
+    RDC_LOG(RDC_INFO, "Cannot change system JOB_FIELD_ID field group");
+    return RDC_ST_BAD_PARAMETER;
+  }
   std::lock_guard<std::mutex> guard(field_group_mutex_);
 
   auto ite = field_group_.find(rdc_field_group_id);

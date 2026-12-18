@@ -1,7 +1,9 @@
 #
-# rocprofv3 integration tests for range replay.
+# rocprofv3 integration tests for host range replay.
 #
-# The application opens one real range (begin/end, or the scoped host macros). rocprofv3
+# The application opens one real range with the function-based ROCTx API
+# (roctxRangePushA / roctxRangePop / roctxTrackHostMemory) by default, and also supports
+# the #ifdef-guarded ROCPROFILER_RANGE_REPLAY_HOST_BEGIN macro side option. rocprofv3
 # collects two counter groups across that range. The validator requires every launch inside
 # the range to carry both passes.
 #
@@ -18,63 +20,57 @@ set(rocprofv3-generate-env
 set(REPLAY_PASSES 2)
 set(RANGE_DISPATCHES 3)
 
-function(add_rr_v3_replay_test MODE)
+function(add_rr_v3_replay_test NAME)
+    cmake_parse_arguments(arg "" "DIR" "ROCPROFV3_ARGS;ENVIRONMENT;VALIDATE_ARGS" ${ARGN})
+    if(NOT arg_DIR)
+        set(arg_DIR "${NAME}")
+    endif()
+
     rocprofiler_add_integration_execute_test(
-        rocprofv3-test-range-replay-${MODE}-generate
+        rocprofv3-test-range-replay-${NAME}-generate
         COMMAND
             $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --pmc SQ_WAVES SQ_INSTS_VALU --pmc
-            SQ_WAVES GRBM_COUNT --replay-mode ${MODE} --kernel-replay-beta-enabled
-            --output-format json -d ${CMAKE_CURRENT_BINARY_DIR}/${MODE} -o out --
+            SQ_WAVES GRBM_COUNT --replay-mode range-host --kernel-replay-beta-enabled
+            ${arg_ROCPROFV3_ARGS} --output-format json -d
+            ${CMAKE_CURRENT_BINARY_DIR}/${arg_DIR} -o out --
             $<TARGET_FILE:range-replay-rocprofv3-app>
         DEPENDS range-replay-rocprofv3-app
         TIMEOUT 180
         LABELS "integration-tests;range-replay"
-        ENVIRONMENT "${rocprofv3-generate-env};RR_V3_MODE=${MODE}"
+        ENVIRONMENT "${rocprofv3-generate-env}" ${arg_ENVIRONMENT}
         PASS_REGULAR_EXPRESSION "\\[rr-v3\\] PASS"
         FAIL_REGULAR_EXPRESSION "\\[rr-v3\\] FAIL|${ROCPROFILER_DEFAULT_FAIL_REGEX}"
-        FIXTURES_SETUP rocprofv3-test-range-replay-${MODE}-data)
+        FIXTURES_SETUP rocprofv3-test-range-replay-${NAME}-data)
 
     rocprofiler_add_integration_validate_test(
-        rocprofv3-test-range-replay-${MODE}-validate BUNDLE_TESTS
+        rocprofv3-test-range-replay-${NAME}-validate BUNDLE_TESTS
         TEST_PATHS validate.py
         COPY conftest.py
-        ARGS --json-input ${CMAKE_CURRENT_BINARY_DIR}/${MODE}/out_results.json --passes
-             ${REPLAY_PASSES} --dispatches ${RANGE_DISPATCHES}
+        ARGS --json-input ${CMAKE_CURRENT_BINARY_DIR}/${arg_DIR}/out_results.json --passes
+             ${REPLAY_PASSES} --dispatches ${RANGE_DISPATCHES} ${arg_VALIDATE_ARGS}
         TIMEOUT 60
         LABELS "integration-tests;range-replay"
         PYTHON_PATH
             "${rocprofiler-sdk_LIB_DIR}/python${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/site-packages"
-        FIXTURES_REQUIRED rocprofv3-test-range-replay-${MODE}-data)
+        FIXTURES_REQUIRED rocprofv3-test-range-replay-${NAME}-data)
 endfunction()
 
-# Packet replay of the range the application opened with begin/end.
-add_rr_v3_replay_test(range)
+# Primary path: function-based ROCTx API (roctxRangePushA / roctxRangePop /
+# roctxTrackHostMemory).
+add_rr_v3_replay_test(roctx ENVIRONMENT "RR_V3_MODE=roctx")
 
-# Host replay of the same dispatches, opened with the scoped macros. The tool's mode name
-# is range-host; the application selects that path with RR_V3_MODE=host.
-rocprofiler_add_integration_execute_test(
-    rocprofv3-test-range-replay-range-host-generate
-    COMMAND
-        $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --pmc SQ_WAVES SQ_INSTS_VALU --pmc
-        SQ_WAVES GRBM_COUNT --replay-mode range-host --kernel-replay-beta-enabled
-        --output-format json -d ${CMAKE_CURRENT_BINARY_DIR}/range-host -o out --
-        $<TARGET_FILE:range-replay-rocprofv3-app>
-    DEPENDS range-replay-rocprofv3-app
-    TIMEOUT 180
-    LABELS "integration-tests;range-replay"
-    ENVIRONMENT "${rocprofv3-generate-env};RR_V3_MODE=host"
-    PASS_REGULAR_EXPRESSION "\\[rr-v3\\] PASS"
-    FAIL_REGULAR_EXPRESSION "\\[rr-v3\\] FAIL|${ROCPROFILER_DEFAULT_FAIL_REGEX}"
-    FIXTURES_SETUP rocprofv3-test-range-replay-range-host-data)
+# Name-filtered ROCTx range: replays "step_range" across both passes while running "setup"
+# once.
+add_rr_v3_replay_test(
+    roctx-filtered
+    ROCPROFV3_ARGS
+    --replay-range-name
+    step_range
+    ENVIRONMENT
+    "RR_V3_MODE=roctx;RR_V3_SETUP_RANGE=1"
+    VALIDATE_ARGS
+    --unreplayed-kernel
+    rr_v3_setup)
 
-rocprofiler_add_integration_validate_test(
-    rocprofv3-test-range-replay-range-host-validate BUNDLE_TESTS
-    TEST_PATHS validate.py
-    COPY conftest.py
-    ARGS --json-input ${CMAKE_CURRENT_BINARY_DIR}/range-host/out_results.json --passes
-         ${REPLAY_PASSES} --dispatches ${RANGE_DISPATCHES}
-    TIMEOUT 60
-    LABELS "integration-tests;range-replay"
-    PYTHON_PATH
-        "${rocprofiler-sdk_LIB_DIR}/python${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/site-packages"
-    FIXTURES_REQUIRED rocprofv3-test-range-replay-range-host-data)
+# Side option: #ifdef-guarded ROCPROFILER_RANGE_REPLAY_HOST_BEGIN macro front-end.
+add_rr_v3_replay_test(macro ENVIRONMENT "RR_V3_MODE=macro")

@@ -189,12 +189,16 @@ The following table lists the commonly used ``rocprofv3`` command-line options c
                     <td>Specifies performance monitoring counters to be collected. Use comma or space to specify more than one counter. For multi-pass collection, use multiple --pmc flags where each flag defines a separate counter group. The job fails if a counter group can't be collected in a single pass. <a href="https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/using-rocprofv3.html#counter-collection-using-command-line">Read more...</a></td>
                 </tr>
                 <tr>
-                    <td>--replay-mode {kernel,range,range-host,application}</td>
-                    <td>(beta) Select the counter-collection replay strategy. 'kernel' collects all --pmc groups in a single application run by replaying each dispatch once per group with device-memory snapshot/restore between passes, instead of re-running the whole application per group. Requires --pmc and --kernel-replay-beta-enabled. 'application' (default) re-runs the whole application once per counter group. <a href="https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/using-kernel-replay-rocprofv3.html">Read more...</a></td>
+                    <td>--replay-mode {kernel,range-host,application}</td>
+                    <td>(beta) Select the counter-collection replay strategy. 'kernel' collects all --pmc groups in a single application run by replaying each dispatch once per group with device-memory snapshot/restore between passes, instead of re-running the whole application per group. 'range-host' does the same for each phase the application marks, by re-running the application's own code between roctxRangePushA and roctxRangePop (or the #ifdef-guarded ROCPROFILER_RANGE_REPLAY_HOST_BEGIN / rocprofiler_range_replay_end macro option) once per counter group. kernel and range-host require --pmc and --kernel-replay-beta-enabled. 'application' (default) re-runs the whole application once per counter group. <a href="https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/using-kernel-replay-rocprofv3.html">Read more...</a></td>
+                </tr>
+                <tr>
+                    <td>--replay-range-name NAME</td>
+                    <td>(beta) With --replay-mode range-host, replay only roctxRangePushA ranges whose message matches NAME (other ranges run once as ordinary markers). When omitted, every marked range is replayed. <a href="https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/using-kernel-replay-rocprofv3.html">Read more...</a></td>
                 </tr>
                 <tr>
                     <td>--kernel-replay-beta-enabled [BOOL]</td>
-                    <td>(beta) Acknowledge that --replay-mode kernel is a beta feature. Required when --replay-mode kernel is specified. <a href="https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/using-kernel-replay-rocprofv3.html">Read more...</a></td>
+                    <td>(beta) Acknowledge that in-process replay (--replay-mode kernel or range-host) is a beta feature. Required when one of those modes is specified, and rejected on its own because it does not select a replay mode. <a href="https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/using-kernel-replay-rocprofv3.html">Read more...</a></td>
                 </tr>
                 <tr>
                     <th rowspan="4">Post-processing tracing</th>
@@ -238,11 +242,11 @@ The following table lists the commonly used ``rocprofv3`` command-line options c
                 <tr>
                     <th rowspan="5">Filtering</th>
                     <td>--kernel-include-regex REGULAR_EXPRESSION</td>
-                    <td>Filters counter-collection and thread-trace data to include the kernels matching the specified regular expression. Non-matching kernels are excluded. For more details, see <a href="https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/kernel-naming-filtering.html#kernel-filtering">kernel filtering</a></td>
+                    <td>Filters counter-collection, thread-trace data and kernel replay to include the kernels matching the specified regular expression. Non-matching kernels are excluded, and with --replay-mode kernel they run once without replay. For more details, see <a href="https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/kernel-naming-filtering.html#kernel-filtering">kernel filtering</a></td>
                 </tr>
                 <tr>
                     <td>--kernel-exclude-regex REGULAR_EXPRESSION</td>
-                    <td>Filters counter-collection and thread-trace data to exclude the kernels matching the specified regular expression. It is applied after --kernel-include-regex option. For more details, see <a href="https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/kernel-naming-filtering.html#kernel-filtering">kernel filtering</a></td>
+                    <td>Filters counter-collection, thread-trace data and kernel replay to exclude the kernels matching the specified regular expression. It is applied after --kernel-include-regex option. For more details, see <a href="https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/kernel-naming-filtering.html#kernel-filtering">kernel filtering</a></td>
                 </tr>
                 <tr>
                     <td>--kernel-iteration-range KERNEL_ITERATION_RANGE [KERNEL_ITERATION_RANGE …]</td>

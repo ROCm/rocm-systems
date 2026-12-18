@@ -30,6 +30,7 @@ def pytest_addoption(parser):
     parser.addoption("--json-input", action="store", required=True)
     parser.addoption("--passes", action="store", type=int, required=True)
     parser.addoption("--dispatches", action="store", type=int, default=3)
+    parser.addoption("--unreplayed-kernel", action="store", default=None)
 
 
 @pytest.fixture
@@ -48,3 +49,8 @@ def expected_passes(request):
 @pytest.fixture
 def expected_dispatches(request):
     return request.config.getoption("--dispatches")
+
+
+@pytest.fixture
+def unreplayed_kernel(request):
+    return request.config.getoption("--unreplayed-kernel")

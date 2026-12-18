@@ -25,7 +25,7 @@
 // Divergence checking for range replay.
 //
 // A range is only a meaningful unit of measurement if re-executing it from the range-entry memory
-// state reproduces the application's own execution. That holds when every input the recorded
+// state reproduces the application's own execution. That holds when every input the range's
 // dispatches read is inside the snapshot's coverage. When it does not -- a kernel reads unified
 // memory, or host code recomputed a buffer inside the range -- the replayed passes silently measure
 // different work.
@@ -38,6 +38,8 @@
 //
 // This is opt-in (it costs one extra device->host copy of the snapshot per digest) and reported to
 // the tool as rocprofiler_callback_tracing_range_replay_data_t::divergence_count.
+
+#include "lib/rocprofiler-sdk/kernel_replay/memory_snapshot.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -54,6 +56,11 @@ namespace digest
 uint64_t
 hash_bytes(const void* data, size_t size);
 
+// Continues `hash` over `size` more bytes, so a region stored in pieces hashes to the same value as
+// the region in one piece.
+uint64_t
+hash_bytes(const void* data, size_t size, uint64_t hash);
+
 // Per-region digests of one point in time, positionally aligned with the snapshot's block list.
 using region_digests_t = std::vector<uint64_t>;
 
@@ -62,5 +69,17 @@ using region_digests_t = std::vector<uint64_t>;
 size_t
 count_divergent(const region_digests_t& lhs, const region_digests_t& rhs);
 }  // namespace digest
+
+// Per-region digests of a snapshot's copies, ordered by device address so two snapshots of the same
+// regions compare positionally. It reads the copies from the host, so the snapshot has to be stored
+// in pinned host memory, which is where snap(hsa_agent_t) puts it. A copy stored on the device is
+// not read.
+digest::region_digests_t
+snapshot_digests(const kernel_replay::memory_snapshot::snapshot_t& snapshot);
+
+// True when divergence checking is enabled (ROCPROFILER_RANGE_REPLAY_VERIFY). Reads the environment
+// once.
+bool
+divergence_check_enabled();
 }  // namespace range_replay
 }  // namespace rocprofiler

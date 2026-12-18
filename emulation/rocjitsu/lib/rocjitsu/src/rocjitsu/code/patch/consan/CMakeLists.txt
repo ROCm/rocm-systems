@@ -3,7 +3,15 @@
 
 include(rj_rocm_path)
 
-add_library(rocjitsu_consan_compiler STATIC input.cpp prepare.cpp lds_race.cpp)
+add_library(
+    rocjitsu_consan_compiler
+    STATIC
+    input.cpp
+    prepare.cpp
+    selection.cpp
+    lds_race.cpp
+    local_helper.cpp
+)
 rj_find_rocm_program(AMDCXX amdclang++)
 rj_find_rocm_program(CLANG_OFFLOAD_BUNDLER clang-offload-bundler)
 if(NOT AMDCXX OR NOT CLANG_OFFLOAD_BUNDLER)
@@ -42,7 +50,9 @@ foreach(
         -I${ROCJITSU_SRC_DIR} -I${ROCJITSU_INCLUDE_DIR}
         -I${PROJECT_SOURCE_DIR}/lib/util/include
         DEPENDS ${ROCJITSU_SRC_DIR}/rocjitsu/code/consan/contract.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/probes.h
         ${CMAKE_CURRENT_SOURCE_DIR}/wave_state.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/tensor_layout.h
     )
     list(
         APPEND _probe_images
@@ -51,15 +61,27 @@ foreach(
     list(APPEND _probe_inputs ${KERNEL_OUTPUT_DIR}/${_name}.hsaco)
 endforeach()
 set(_embedded_probes ${CMAKE_CURRENT_BINARY_DIR}/embedded_probes.cpp)
+set(_probe_source ${KERNEL_OUTPUT_DIR}/embedded_probes.cpp)
 add_custom_command(
-    OUTPUT ${_embedded_probes}
+    OUTPUT ${_probe_source}
     COMMAND
         ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/embed_probes.py
-        --output ${_embedded_probes} ${_probe_images}
+        --output ${_probe_source} ${_probe_images}
     DEPENDS embed_probes.py ${_probe_inputs}
     VERBATIM
 )
-target_sources(rocjitsu_consan_compiler PRIVATE ${_embedded_probes})
+add_custom_command(
+    OUTPUT ${_embedded_probes}
+    COMMAND
+        ${CMAKE_COMMAND} -E copy_if_different ${_probe_source}
+        ${_embedded_probes}
+    DEPENDS ${_probe_source}
+    VERBATIM
+)
+target_sources(
+    rocjitsu_consan_compiler
+    PRIVATE ${_embedded_probes} $<TARGET_OBJECTS:rocjitsu_wait_counter_policy>
+)
 target_link_libraries(
     rocjitsu_consan_compiler
     PUBLIC rocjitsu_consan_image rocjitsu_dbt_internal simdojo_headers

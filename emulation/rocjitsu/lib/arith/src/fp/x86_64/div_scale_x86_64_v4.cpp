@@ -8,6 +8,7 @@
 
 #include "fp/div_scale_impl.h"
 #include "fp/float_output.h"
+#include "fp/scalar_repair.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 
 #include <immintrin.h>
@@ -103,15 +104,17 @@ public:
 };
 
 // Return scaled division operands and produce the post-scaling predicate for DIV_FMAS.
+// repair marks lanes the scalar model must recompute.
 template <int Width>
 __m512i scale_value(__m512i a, __m512i b, __m512i c, uint32_t mode, bool quiet_nan, uint64_t flags,
-                    typename Ops<Width == 64>::Mask &post) {
+                    typename Ops<Width == 64>::Mask &post,
+                    typename Ops<Width == 64>::Mask &repair) {
   using F = rocjitsu::arith::IeeeFormat<Width>;
   using VectorOps = Ops<Width == 64>;
   constexpr int threshold = Width == 32 ? 96 : 768, scale = Width == 32 ? 64 : 128;
   auto zero = VectorOps::set(0), one = VectorOps::set(1), inf = VectorOps::set(F::infinity),
        signbit = VectorOps::set(F::sign), magmask = VectorOps::set(F::sign - 1);
-  if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
     a = VectorOps::select(VectorOps::eq(_mm512_and_si512(a, inf), zero),
                           _mm512_and_si512(a, signbit), a);
     b = VectorOps::select(VectorOps::eq(_mm512_and_si512(b, inf), zero),
@@ -165,6 +168,8 @@ __m512i scale_value(__m512i a, __m512i b, __m512i c, uint32_t mode, bool quiet_n
                      VectorOps::set(F::bias + F::fraction - 1));
   auto exponent =
       VectorOps::add(VectorOps::select(subnormal, small_exponent, original_exponent), adjustment);
+  // Scaling down below the normal range follows the scalar model's measured rule.
+  repair = VectorOps::both(VectorOps::gt(zero, adjustment), VectorOps::gt(one, exponent));
   auto mantissa = _mm512_and_si512(VectorOps::select(subnormal, normalized, a), fraction_mask);
   auto sign = _mm512_and_si512(a, signbit);
   auto result =
@@ -190,7 +195,7 @@ __m512i scale_value(__m512i a, __m512i b, __m512i c, uint32_t mode, bool quiet_n
                                                                      _mm512_and_si512(kept, one))),
                           shift);
   }
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   auto overflow_limit = inf;
   if (rounding) {
     auto away = rounding == 1   ? VectorOps::eq(sign, zero)
@@ -212,7 +217,7 @@ __m512i scale_value(__m512i a, __m512i b, __m512i c, uint32_t mode, bool quiet_n
       _mm512_or_si512(a, quiet), result);
   result = VectorOps::select(VectorOps::either(VectorOps::eq(bm, zero), VectorOps::eq(cm, zero)),
                              VectorOps::set(F::sign | F::infinity | F::quiet), result);
-  if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
     result = VectorOps::select(VectorOps::eq(_mm512_and_si512(result, inf), zero),
                                _mm512_and_si512(result, signbit), result);
   }
@@ -240,14 +245,14 @@ __m512i scale_value(__m512i a, __m512i b, __m512i c, uint32_t mode, bool quiet_n
     result = VectorOps::select(VectorOps::eq(exponent, inf), result, scaled);
     result = VectorOps::select(VectorOps::eq(exponent, zero), zero, result);
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     const auto unclamped = result;
     auto negative = VectorOps::inverse(VectorOps::eq(_mm512_and_si512(result, signbit), zero));
     result =
         VectorOps::select(VectorOps::either(negative, VectorOps::gt(result, inf)), zero, result);
     auto one = VectorOps::set(uint64_t(F::bias) << F::fraction);
     result = VectorOps::select(VectorOps::gt(result, one), one, result);
-    if (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) {
+    if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
       result = VectorOps::select(
           VectorOps::gt(_mm512_and_si512(unclamped, VectorOps::set(F::sign - 1)), inf), unclamped,
           result);
@@ -270,8 +275,36 @@ template <int Width> __m512i load(const uint32_t *const *v, int lane, uint32_t m
   } else {
     result = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(v[0] + lane));
   }
-  auto flip = VectorOps::set(mode & (RJ_ARITH_ALU_NEG_A << operand) ? F::sign : 0);
+  auto flip = VectorOps::set(mode & (RJ_INTERNAL_ARITH_ALU_NEG_A << operand) ? F::sign : 0);
   return _mm512_xor_si512(result, flip);
+}
+
+// Recompute the marked lanes with the scalar model from their raw operands.
+template <int Width>
+[[gnu::noinline, gnu::cold]] __m512i
+repair_lanes(__m512i result, unsigned marked, int lane, uint32_t mode, const uint32_t *const *a,
+             const uint32_t *const *b, const uint32_t *const *c, bool quiet_nan, uint64_t flags) {
+  using T = typename rocjitsu::arith::IeeeFormat<Width>::Bits;
+  alignas(64) T values[512 / Width];
+  _mm512_store_si512(reinterpret_cast<__m512i *>(values), result);
+  auto raw = [&](const uint32_t *const *v, int i) {
+    T bits = v[0][i];
+    if constexpr (Width == 64) {
+      bits |= T(v[1][i]) << 32;
+    }
+    return bits;
+  };
+  for (; marked; marked &= marked - 1) {
+    const int i = __builtin_ctz(marked), l = lane + i;
+    if constexpr (Width == 64) {
+      values[i] = rocjitsu::arith::repair_div_scale_f64(raw(a, l), raw(b, l), raw(c, l), mode,
+                                                        quiet_nan, flags);
+    } else {
+      values[i] = rocjitsu::arith::repair_div_scale_f32(raw(a, l), raw(b, l), raw(c, l), mode,
+                                                        quiet_nan, flags);
+    }
+  }
+  return _mm512_load_si512(reinterpret_cast<const __m512i *>(values));
 }
 
 } // namespace
@@ -284,13 +317,18 @@ namespace rocjitsu::arith {
 template <int Width>
 uint32_t div_scale_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
                              const uint32_t *const *a, const uint32_t *const *b,
-                             const uint32_t *const *c, bool quiet_nan, uint64_t flags) {
+                             const uint32_t *const *c, bool quiet_nan, uint64_t flags,
+                             bool rdna_scale_down) {
   constexpr int lanes = Width == 64 ? 8 : 16;
   uint32_t staged[2][32], conditions = 0;
   for (int lane = 0; lane < 32; lane += lanes) {
-    typename Ops<Width == 64>::Mask post;
-    auto result = scale_value<Width>(load<Width>(a, lane, mode, 0), load<Width>(b, lane, mode, 1),
-                                     load<Width>(c, lane, mode, 2), mode, quiet_nan, flags, post);
+    typename Ops<Width == 64>::Mask post, repair;
+    auto result =
+        scale_value<Width>(load<Width>(a, lane, mode, 0), load<Width>(b, lane, mode, 1),
+                           load<Width>(c, lane, mode, 2), mode, quiet_nan, flags, post, repair);
+    if (__builtin_expect(rdna_scale_down && repair != 0, 0)) {
+      result = repair_lanes<Width>(result, unsigned(repair), lane, mode, a, b, c, quiet_nan, flags);
+    }
     conditions |= uint32_t(post) << lane;
     if constexpr (Width == 64) {
       _mm256_storeu_si256(reinterpret_cast<__m256i *>(staged[0] + lane),
@@ -315,9 +353,9 @@ uint32_t div_scale_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *const 
 
 template uint32_t div_scale_x86_64_v4<32>(uint32_t, uint32_t, uint32_t *const *,
                                           const uint32_t *const *, const uint32_t *const *,
-                                          const uint32_t *const *, bool, uint64_t);
+                                          const uint32_t *const *, bool, uint64_t, bool);
 template uint32_t div_scale_x86_64_v4<64>(uint32_t, uint32_t, uint32_t *const *,
                                           const uint32_t *const *, const uint32_t *const *,
-                                          const uint32_t *const *, bool, uint64_t);
+                                          const uint32_t *const *, bool, uint64_t, bool);
 
 } // namespace rocjitsu::arith

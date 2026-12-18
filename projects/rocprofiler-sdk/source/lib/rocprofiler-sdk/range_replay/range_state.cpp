@@ -41,8 +41,6 @@
 #include <csetjmp>
 #include <cstring>
 #include <memory>
-#include <optional>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -61,13 +59,12 @@ open_range_counter()
 }
 
 // One entry per open range. Small (bounded by the number of threads inside a range), so a vector
-// scanned under a read lock is cheaper than a map. Foreign dispatches and device-writing copies
-// look up by agent; `agent_key` is 0 until the range binds to its first dispatch, and an unbound
-// range cannot be interfered with because it has recorded nothing yet. A host-replay entry has no
-// agent key: it snapshots every GPU agent at begin, so it matches all of them.
+// scanned under a read lock is cheaper than a map. Only a host-replay entry can be declined by
+// another thread: it snapshots every GPU agent at begin, so a foreign dispatch, a device-writing
+// copy or a code object unload on any agent breaks it. A range the tool did not open for host
+// replay is not replayed, so there is nothing for those events to invalidate.
 struct registry_entry_t
 {
-    uint64_t                            agent_key = 0;
     uint64_t                            thread_id = 0;
     std::shared_ptr<external_decline_t> external  = {};
     const range_context_t*              owner     = nullptr;
@@ -83,37 +80,13 @@ registry()
     return *_v;
 }
 
-thread_local std::unique_ptr<range_context_t> tl_range     = {};
-thread_local bool                             tl_replaying = false;
+thread_local std::unique_ptr<range_context_t> tl_range = {};
 
-thread_local sigjmp_buf                         tl_host_jmp_buffers[2] = {};
-thread_local sigjmp_buf*                        tl_host_jmp_staged     = &tl_host_jmp_buffers[0];
-thread_local sigjmp_buf*                        tl_host_jmp_active     = &tl_host_jmp_buffers[1];
-thread_local bool                               tl_host_jmp_armed      = false;
-thread_local sigjmp_buf*                        tl_host_jmp_pending_external       = nullptr;
-thread_local sigjmp_buf*                        tl_host_jmp_active_external        = nullptr;
-thread_local bool                               tl_host_jmp_pending_external_valid = false;
-thread_local bool                               tl_host_jmp_active_external_valid  = false;
-thread_local std::vector<pending_host_region_t> tl_pending_host_regions            = {};
-
-// kernel_object -> (kernarg segment size, alignment, parent code object), memoized. Resolving it
-// means walking the loaded code objects' symbols, which is far too slow to repeat per recorded
-// dispatch.
-struct kernarg_layout_t
-{
-    uint32_t size           = 0;
-    uint32_t alignment      = 0;
-    uint64_t code_object_id = 0;
-};
-
-using kernarg_cache_t = std::unordered_map<uint64_t, kernarg_layout_t>;
-
-common::Synchronized<kernarg_cache_t>*
-kernarg_cache()
-{
-    static auto*& cache = common::static_object<common::Synchronized<kernarg_cache_t>>::construct();
-    return cache;
-}
+thread_local sigjmp_buf                         tl_host_jmp_buffers[2]  = {};
+thread_local sigjmp_buf*                        tl_host_jmp_staged      = &tl_host_jmp_buffers[0];
+thread_local sigjmp_buf*                        tl_host_jmp_active      = &tl_host_jmp_buffers[1];
+thread_local bool                               tl_host_jmp_armed       = false;
+thread_local std::vector<pending_host_region_t> tl_pending_host_regions = {};
 
 uint64_t
 newest_loaded_code_object_id()
@@ -123,37 +96,6 @@ newest_loaded_code_object_id()
         newest = std::max(newest, co.rocp_data.code_object_id);
     });
     return newest;
-}
-
-std::optional<kernarg_layout_t>
-kernarg_layout(uint64_t kernel_object)
-{
-    auto* cache = kernarg_cache();
-    if(cache == nullptr) return std::nullopt;
-
-    auto hit = cache->rlock([&](const kernarg_cache_t& map) -> std::optional<kernarg_layout_t> {
-        auto itr = map.find(kernel_object);
-        if(itr == map.end()) return std::nullopt;
-        return itr->second;
-    });
-    if(hit) return hit;
-
-    auto found = std::optional<kernarg_layout_t>{};
-    code_object::iterate_loaded_code_objects([&](const code_object::hsa::code_object& co) {
-        if(found) return;
-        for(const auto& symbol : co.symbols)
-        {
-            if(!symbol) continue;
-            const auto& data = symbol->rocp_data;
-            if(data.kernel_object != kernel_object) continue;
-            found = kernarg_layout_t{
-                data.kernarg_segment_size, data.kernarg_segment_alignment, data.code_object_id};
-            break;
-        }
-    });
-
-    if(found) cache->wlock([&](kernarg_cache_t& map) { map[kernel_object] = *found; });
-    return found;
 }
 
 bool
@@ -170,21 +112,6 @@ is_dispatch_packet(const hsa::rocprofiler_packet& packet)
 #endif
     return false;
 }
-
-// kernarg_address and kernel_object sit at the same offsets in both dispatch packet layouts (the
-// ext packet is a superset), which the static_asserts in hsa/queue.cpp establish for
-// completion_signal; these two are read through the base layout for the same reason.
-void*
-kernarg_address(const hsa::rocprofiler_packet& packet)
-{
-    return packet.kernel_dispatch.kernarg_address;
-}
-
-void
-set_kernarg_address(hsa::rocprofiler_packet& packet, void* address)
-{
-    packet.kernel_dispatch.kernarg_address = address;
-}
 }  // namespace
 
 bool
@@ -200,78 +127,12 @@ range_record_t::decline(rocprofiler_range_replay_status_t reason)
     if(!eligible()) return;  // first reason wins
 
     m_status = reason;
-    m_dispatches.clear();
-    m_dispatches.shrink_to_fit();
-}
-
-bool
-range_record_t::bind(uint64_t queue_key, uint64_t agent_key)
-{
-    if(!eligible()) return false;
-
-    if(m_agent_key == 0 && m_queue_key == 0)
-    {
-        m_agent_key = agent_key;
-        m_queue_key = queue_key;
-        return true;
-    }
-
-    if(m_agent_key != agent_key)
-    {
-        decline(ROCPROFILER_RANGE_REPLAY_STATUS_MULTI_AGENT);
-        return false;
-    }
-
-    if(m_queue_key != queue_key)
-    {
-        decline(ROCPROFILER_RANGE_REPLAY_STATUS_MULTI_QUEUE);
-        return false;
-    }
-
-    return true;
-}
-
-bool
-range_record_t::add_dispatch(recorded_dispatch_t&& dispatch)
-{
-    if(!eligible()) return false;
-
-    // Counted before the budget check so that the dispatch which overruns the budget is included:
-    // it was in the range, it is simply not recorded.
-    ++m_observed;
-
-    if(m_dispatches.size() >= kMaxRecordedDispatches)
-    {
-        decline(ROCPROFILER_RANGE_REPLAY_STATUS_PROGRAM_TOO_LARGE);
-        return false;
-    }
-
-    m_dispatches.emplace_back(std::move(dispatch));
-    return true;
 }
 
 void
 range_record_t::count_dispatches(size_t count)
 {
     if(eligible()) m_observed += count;
-}
-
-void
-range_record_t::set_code_object_watermark(uint64_t newest_code_object_id)
-{
-    m_code_object_watermark = newest_code_object_id;
-}
-
-bool
-range_record_t::admit_code_object(uint64_t code_object_id)
-{
-    if(!eligible()) return false;
-    if(m_code_object_watermark != 0 && code_object_id > m_code_object_watermark)
-    {
-        decline(ROCPROFILER_RANGE_REPLAY_STATUS_CODE_OBJECT_CHANGED_IN_RANGE);
-        return false;
-    }
-    return true;
 }
 
 void
@@ -297,68 +158,26 @@ any_range_open()
     return open_range_counter().load(std::memory_order_relaxed) > 0;
 }
 
-bool
-this_thread_replaying()
-{
-    return tl_replaying;
-}
-
-void
-set_this_thread_replaying(bool replaying)
-{
-    tl_replaying = replaying;
-}
-
-void
-arm_caller_jmp(void* env)
-{
-    tl_host_jmp_pending_external       = static_cast<sigjmp_buf*>(env);
-    tl_host_jmp_pending_external_valid = true;
-    tl_host_jmp_armed                  = true;
-}
-
-void
-release_caller_jmp()
-{
-    tl_host_jmp_active_external       = nullptr;
-    tl_host_jmp_active_external_valid = false;
-}
-
 void*
 host_jmpbuf()
 {
-    tl_host_jmp_pending_external_valid = false;
-    tl_host_jmp_armed                  = true;
+    tl_host_jmp_armed = true;
     return tl_host_jmp_staged;
 }
 
 bool
 take_host_jmp_armed()
 {
-    const bool armed    = std::exchange(tl_host_jmp_armed, false);
-    const bool external = std::exchange(tl_host_jmp_pending_external_valid, false);
-    // A nested begin arms its own pending target. Consuming a rejected begin must not replace the
-    // enclosing range's live siglongjmp target.
-    if(armed && !tl_range)
-    {
-        if(external)
-        {
-            tl_host_jmp_active_external       = tl_host_jmp_pending_external;
-            tl_host_jmp_active_external_valid = true;
-        }
-        else
-        {
-            std::swap(tl_host_jmp_staged, tl_host_jmp_active);
-            tl_host_jmp_active_external_valid = false;
-        }
-    }
+    const bool armed = std::exchange(tl_host_jmp_armed, false);
+    // A nested HOST_BEGIN writes only the staged buffer; consuming its rejected begin must not
+    // replace the enclosing range's live siglongjmp target.
+    if(armed && !tl_range) std::swap(tl_host_jmp_staged, tl_host_jmp_active);
     return armed;
 }
 
 void*
 host_jmp_target()
 {
-    if(tl_host_jmp_active_external_valid) return tl_host_jmp_active_external;
     return tl_host_jmp_active;
 }
 
@@ -407,7 +226,7 @@ open_range(uint64_t range_id)
     ctx->external = std::make_shared<external_decline_t>();
 
     registry().wlock([&](registry_t& entries) {
-        entries.emplace_back(registry_entry_t{0, common::get_tid(), ctx->external, ctx.get()});
+        entries.emplace_back(registry_entry_t{common::get_tid(), ctx->external, ctx.get()});
     });
 
     tl_range = std::move(ctx);
@@ -444,8 +263,7 @@ take_range(range_context_t& out)
 void
 note_submission(const hsa::Queue&              queue,
                 const hsa::rocprofiler_packet* packets,
-                size_t                         packet_count,
-                bool                           graph_launch_active)
+                size_t                         packet_count)
 {
     auto* ctx = current_range();
     if(ctx == nullptr) return;
@@ -453,97 +271,34 @@ note_submission(const hsa::Queue&              queue,
     fold_external_decline(*ctx);
     if(!ctx->record.eligible()) return;
 
-    if(ctx->host.enabled)
-    {
-        // Only the application's own execution is counted: the re-executed passes submit the same
-        // work again, and the PASS/CLOSE dispatch_count describes one execution of the range.
-        if(ctx->host.pass != 0) return;
-
-        const auto* rocp_agent = queue.get_agent().get_rocp_agent();
-        if(ctx->agent_id.handle == 0 && rocp_agent != nullptr) ctx->agent_id = rocp_agent->id;
-
-        auto dispatches = size_t{0};
-        for(size_t i = 0; i < packet_count; ++i)
-            if(is_dispatch_packet(packets[i])) ++dispatches;
-        ctx->record.count_dispatches(dispatches);
-        return;
-    }
-
-    if(graph_launch_active)
-    {
-        ctx->record.decline(ROCPROFILER_RANGE_REPLAY_STATUS_GRAPH_LAUNCH);
-        return;
-    }
+    // Only the application's own execution is counted: the re-executed passes of a host range
+    // submit the same work again, and the PASS/CLOSE dispatch_count describes one execution of the
+    // range.
+    if(ctx->host.enabled && ctx->host.pass != 0) return;
 
     const auto* rocp_agent = queue.get_agent().get_rocp_agent();
-    if(rocp_agent == nullptr) return;
+    if(ctx->agent_id.handle == 0 && rocp_agent != nullptr) ctx->agent_id = rocp_agent->id;
 
-    const auto agent_key = rocp_agent->id.handle;
-    if(!ctx->record.bind(queue.get_id().handle, agent_key)) return;
-
-    if(ctx->queue == nullptr)
-    {
-        ctx->queue     = &queue;
-        ctx->hsa_agent = queue.get_agent().get_hsa_agent();
-        ctx->agent_id  = rocp_agent->id;
-
-        // Taken before the entry snapshot, which runs right after this submission is recorded, so
-        // every code object at or below the watermark has its module variables in the snapshot.
-        ctx->record.set_code_object_watermark(newest_loaded_code_object_id());
-
-        // Publish the agent so a foreign dispatch or a device-writing copy on it can find us.
-        const auto* self = ctx;
-        registry().wlock([&](registry_t& entries) {
-            for(auto& entry : entries)
-                if(entry.owner == self) entry.agent_key = agent_key;
-        });
-    }
-
+    // Launch-descriptor dispatches count too, although is_dispatch_packet does not treat them as
+    // plain dispatch packets.
+    auto dispatches = size_t{0};
     for(size_t i = 0; i < packet_count; ++i)
     {
-        // Barrier and marker packets are dropped: replayed passes are serialized dispatch by
-        // dispatch, so nothing they could have been waiting for is still outstanding.
-        if(!is_dispatch_packet(packets[i])) continue;
-
-        auto dispatch          = recorded_dispatch_t{};
-        dispatch.packet        = packets[i];
-        dispatch.kernel_object = dispatch.packet.kernel_dispatch.kernel_object;
-        dispatch.kernel_id     = code_object::get_kernel_id(dispatch.kernel_object);
-
-        const auto layout = kernarg_layout(dispatch.kernel_object);
-        if(!layout)
-        {
-            ctx->record.decline(ROCPROFILER_RANGE_REPLAY_STATUS_UNKNOWN_KERNARG_SIZE);
-            return;
-        }
-        if(!ctx->record.admit_code_object(layout->code_object_id)) return;
-
-        // The application's completion signal must never be re-fired: it has already been consumed
-        // (and may have been reused or destroyed) by the time the range closes. Replayed passes get
-        // their own signals from the interceptor.
-        dispatch.packet.kernel_dispatch.completion_signal = hsa_signal_t{.handle = 0};
-
-        if(layout->size > 0)
-        {
-            const auto* args = static_cast<const uint8_t*>(kernarg_address(dispatch.packet));
-            if(args == nullptr)
-            {
-                ctx->record.decline(ROCPROFILER_RANGE_REPLAY_STATUS_UNKNOWN_KERNARG_SIZE);
-                return;
-            }
-            // Kernarg memory is host-accessible fine-grained memory, so the bytes can be copied
-            // directly. This must happen now: HIP recycles a kernarg block as soon as its kernel
-            // completes, so a later launch in the same range can overwrite these arguments.
-            dispatch.kernarg.assign(args, args + layout->size);
-        }
-        set_kernarg_address(dispatch.packet, nullptr);
-
-        if(!ctx->record.add_dispatch(std::move(dispatch))) return;
+        const auto& packet   = packets[i];
+        auto        dispatch = is_dispatch_packet(packet);
+#if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x18
+        const auto type = (packet.kernel_dispatch.header >> HSA_PACKET_HEADER_TYPE) &
+                          ((1U << HSA_PACKET_HEADER_WIDTH_TYPE) - 1U);
+        dispatch = dispatch || (type == HSA_PACKET_TYPE_VENDOR_SPECIFIC &&
+                                packet.ext_kernel_dispatch.amd_format ==
+                                    HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH_LD);
+#endif
+        if(dispatch) ++dispatches;
     }
+    ctx->record.count_dispatches(dispatches);
 }
 
-void
-note_foreign_dispatch(uint64_t agent_key)
+void note_foreign_dispatch(uint64_t)
 {
     if(!any_range_open()) return;
 
@@ -551,7 +306,7 @@ note_foreign_dispatch(uint64_t agent_key)
     registry().rlock([&](const registry_t& entries) {
         for(const auto& entry : entries)
         {
-            if((!entry.host && entry.agent_key != agent_key) || entry.thread_id == tid) continue;
+            if(!entry.host || entry.thread_id == tid) continue;
             if(entry.external)
                 publish_external_decline(*entry.external,
                                          ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH);
@@ -559,8 +314,7 @@ note_foreign_dispatch(uint64_t agent_key)
     });
 }
 
-void
-note_device_write(uint64_t agent_key)
+void note_device_write(uint64_t)
 {
     if(!any_range_open()) return;
 
@@ -568,13 +322,13 @@ note_device_write(uint64_t agent_key)
     registry().rlock([&](const registry_t& entries) {
         for(const auto& entry : entries)
         {
-            if(entry.host && entry.thread_id == tid)
+            if(!entry.host) continue;
+            if(entry.thread_id == tid)
             {
                 if(entry.external)
                     entry.external->owning_device_writes.fetch_add(1, std::memory_order_relaxed);
                 continue;
             }
-            if(!entry.host && entry.agent_key != agent_key) continue;
             if(entry.external)
                 publish_external_decline(*entry.external,
                                          ROCPROFILER_RANGE_REPLAY_STATUS_MEMORY_COPY_IN_RANGE);
@@ -585,18 +339,14 @@ note_device_write(uint64_t agent_key)
 void
 note_code_object_unload()
 {
-    if(auto* cache = kernarg_cache(); cache != nullptr)
-        cache->wlock([](kernarg_cache_t& map) { map.clear(); });
-
     if(!any_range_open()) return;
 
     registry().rlock([](const registry_t& entries) {
         for(const auto& entry : entries)
         {
             // Host snapshots also contain executable globals, whose addresses an unload
-            // invalidates. Only an unbound packet range has no saved state referring to the
-            // unloaded code.
-            if((!entry.host && entry.agent_key == 0) || !entry.external) continue;
+            // invalidates.
+            if(!entry.host || !entry.external) continue;
             publish_external_decline(*entry.external,
                                      ROCPROFILER_RANGE_REPLAY_STATUS_CODE_OBJECT_CHANGED_IN_RANGE);
         }

@@ -2,8 +2,8 @@
 //
 // Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
 
-// The smallest tool that replays a range: ask for four passes and check that the SDK delivered the
-// three re-executions and closed the range as replayed.
+// The smallest tool that replays a range: ask for four passes with host replay and check that the
+// SDK delivered the three re-executions and closed the range as replayed.
 
 #include "client.hpp"
 
@@ -15,8 +15,8 @@
 
 namespace
 {
-// Counting the application's own execution as pass 0, so the SDK re-executes the recording three
-// times and raises three PASS callbacks.
+// Counting the application's own execution as pass 0, so the SDK re-executes the range three times
+// and raises three PASS callbacks.
 constexpr uint64_t kPasses = 4;
 
 rocprofiler_context_id_t g_ctx{0};
@@ -44,12 +44,6 @@ range_replay_cb(rocprofiler_callback_tracing_record_t record, rocprofiler_user_d
        record.phase == ROCPROFILER_CALLBACK_PHASE_ENTER)
     {
         data->pass_count_cb = pass_count;
-        // RR_HOST_REPLAY selects host re-execution (sigsetjmp / siglongjmp) instead of packet
-        // replay. The application has to open the range with the host-begin macro; main.cpp does
-        // that when RR_APP_MODE=host.
-        const auto* host_env = std::getenv("RR_HOST_REPLAY");
-        data->host_replay =
-            (host_env != nullptr && host_env[0] != '\0' && host_env[0] != '0') ? 1 : 0;
         g_configs.fetch_add(1);
         return;
     }
@@ -116,11 +110,9 @@ tool_fini(void*)
     ok = ok && g_status.load() == ROCPROFILER_RANGE_REPLAY_STATUS_REPLAYED;
     ok = ok && g_dispatch_count.load() == kRangeDispatches;
     ok = ok && g_agent_bound.load();
-    // The CTest target runs with ROCPROF_RANGE_REPLAY_VERIFY=1, so this is the repeatability
+    // The CTest target runs with ROCPROFILER_RANGE_REPLAY_VERIFY=1, so this is the repeatability
     // check: the SDK compares what the application's own execution left in device memory against
-    // what the final replayed pass left there. Any region that differs means the range did not
-    // re-execute to the same result -- a between-pass rewind that did not happen, a recording
-    // replayed out of order, or state the snapshot does not cover.
+    // what the final replayed pass left there.
     ok = ok && g_divergence.load() == 0;
 
     if(!ok)

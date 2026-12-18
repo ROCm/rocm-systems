@@ -22,7 +22,8 @@ using PCIe peer-to-peer DMA (P2PDMA). This requires a Linux kernel built with
 Check for kernel P2PDMA support
 ===============================
 
-Use the following command to read the configuration of the running kernel and determine whether it supports P2PDMA:
+Use the following command to read the configuration of the running kernel and
+determine whether it supports P2PDMA:
 
 .. code:: shell
 

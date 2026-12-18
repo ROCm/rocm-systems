@@ -1,0 +1,368 @@
+"""Job statistics against the fake amd-smi: every GPU of the job, by its ID.
+
+Runs like test_fake_gpu.py (same environment variables and helpers).
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+import pytest
+
+# The helpers and the `tools` fixture come from test_fake_gpu.py, not conftest.py:
+# tests/ci/conftest.py is not installed with the suite (share/rdc/rdctst_tests/fake_gpu).
+from test_fake_gpu import (  # noqa: F401 (tools is a fixture)
+    FACTOR,
+    NUM_GPUS,
+    PREFIX,
+    Rdcd,
+    _created_id,
+    _first_file,
+    golden,
+    tools,
+)
+from test_fake_gpu import _missing as _not_installed
+
+RDC_ST_NOT_FOUND = 6  # rdc_status_t in include/rdc/rdc.h; rdci exits with it
+RDC_ST_MAX_LIMIT = 10
+RDC_FI_GPU_MEMORY_USAGE = 501
+RDC_FI_GPU_MEMORY_TOTAL = 502
+PARTITION_G0_1 = (1 << 27) | (1 << 11)  # partition 1 of GPU 0, see RdcEntityCodec.h
+GPU_ID_INVALID = 0xFFFFFFFF  # include/rdc/rdc.h's (-1) in a uint32_t gpu_id
+
+# rdc_job_get_stats() through the installed Python binding, in a child process with
+# rdci's environment: prints num_gpus and the summary's gpu_id, which rdci does not show.
+_JOB_INFO = """
+import ctypes, sys
+sys.path.insert(0, sys.argv[1])
+from rdc_bootstrap import rdc, rdc_handle_t, rdc_job_info_t, rdc_status_t
+ok = rdc_status_t.RDC_ST_OK
+handle = rdc_handle_t()
+assert rdc.rdc_init(0) == ok
+assert rdc.rdc_connect(sys.argv[2].encode(), ctypes.byref(handle), None, None, None) == ok
+buffer = ctypes.create_string_buffer(1 << 16)
+info = ctypes.cast(buffer, ctypes.POINTER(rdc_job_info_t))
+job = ctypes.create_string_buffer(sys.argv[3].encode(), 64)
+assert rdc.rdc_job_get_stats(handle, job, info) == ok
+print(info.contents.num_gpus, info.contents.summary.gpu_id)
+assert rdc.rdc_disconnect(handle) == ok
+"""
+
+# As _JOB_INFO, but prints the summary's PCIe recovery, NAK sent and NAK received counts,
+# which rdci does not show. It reads them right after pcie_total, where rdc.h has them, so
+# rdc_bootstrap.py's structure need not list them.
+_PCIE_COUNTS = _JOB_INFO.replace(
+    "print(info.contents.num_gpus, info.contents.summary.gpu_id)",
+    """from rdc_bootstrap import rdc_gpu_usage_info_t, rdc_stats_summary_t
+at = (rdc_job_info_t.summary.offset + rdc_gpu_usage_info_t.pcie_total.offset
+      + ctypes.sizeof(rdc_stats_summary_t))
+print(*(ctypes.c_uint32.from_buffer(buffer, at + 4 * i).value for i in range(3)))""",
+)
+
+
+def _memory_utilization(gpu):
+    # RDC divides the memory used by 1% of the total memory, in integers.
+    total = golden.expected(RDC_FI_GPU_MEMORY_TOTAL, gpu)
+    return golden.expected(RDC_FI_GPU_MEMORY_USAGE, gpu) // (total // 100)
+
+
+# rdci row -> reading of fake GPU g. Readings are constant: max == min == average.
+STATS = {
+    "Power Usage (Watts)": lambda g: golden.reading("SOCKET_POWER_W", g),
+    "GPU Clock (MHz)": lambda g: golden.reading("GFX_CLK_MHZ", g),
+    "Memory Clock (MHz)": lambda g: golden.reading("MEM_CLK_MHZ", g),
+    "GPU Utilization (%)": lambda g: golden.reading("GFX_ACTIVITY_PCT", g),
+    "Memory Utilization (%)": _memory_utilization,
+    "GPU Temperature (Celsius)": lambda g: golden.reading("TEMP_EDGE_C", g),
+    "PCIe Total Bandwidth (megabytes)": lambda g: golden.reading("PCIE_BANDWIDTH_MBPS", g),
+}
+
+
+def _sections(out):
+    """Split `rdci stats -j -v` output into {"Summary": text, "GPU <id>": text}."""
+    sections, name = {}, None
+    for line in out.splitlines():
+        m = re.match(r"\|\s+(Summary|GPU \S+)\s*$", line)
+        if m:
+            name = m.group(1)
+            sections[name] = ""
+        elif name:
+            sections[name] += line + "\n"
+    return sections
+
+
+def _stat(text, label):
+    """(max, min, average, SD) of a row, or None for a row without samples (N/A)."""
+    row = (
+        rf"\|[ \t]*{re.escape(label)}[ \t]*\|[ \t]*(N/A|Max: (\S+) Min: (\S+) Avg: (\S+) SD: (\S+))"
+    )
+    m = re.search(row, text)
+    assert m, f"no '{label}' row in:\n{text}"
+    return None if m.group(1) == "N/A" else tuple(float(v) for v in m.groups()[1:])
+
+
+def _memory_used(text):
+    m = re.search(r"Max GPU Memory Used \(bytes\)\s*\|\s*(\d+)", text)
+    assert m, f"no memory used row in:\n{text}"
+    return int(m.group(1))
+
+
+def _missing(out, rows):
+    sections = _sections(out)
+    return [
+        (name, label)
+        for name, label in rows
+        if name not in sections or _stat(sections[name], label) is None
+    ]
+
+
+def _run_job(d, entities, rows, job="job_all_gpus"):
+    """Run a job on `entities` until each (section, row) in `rows` has samples.
+
+    Returns rdci's verbose output while the job runs and after it stops, and
+    the parsed JSON output.
+    """
+    gid = _created_id(d.ok("group", "-c", job))
+    d.ok("group", "-g", gid, "-a", ",".join(str(e) for e in entities))
+    d.ok("stats", "-s", job, "-g", gid)
+    deadline = time.monotonic() + 10 * FACTOR
+    running = d.ok("stats", "-j", job, "-v")
+    while _missing(running, rows) and time.monotonic() < deadline:
+        time.sleep(0.2)
+        running = d.ok("stats", "-j", job, "-v")
+    missing = _missing(running, rows)
+    assert not missing, f"no samples after {10 * FACTOR} s for {missing}:\n{running}"
+    d.ok("stats", "-x", job)
+    stopped = d.ok("stats", "-j", job, "-v")
+    data = json.loads(d.ok("stats", "-j", job, "-v", "--json"))
+    d.ok("stats", "-r", job)
+    return running, stopped, data
+
+
+def _job_info(d, job, script=_JOB_INFO):
+    """(num_gpus, summary gpu_id) of rdc_job_get_stats() for `job`, or what `script` prints."""
+    binding = os.path.join(PREFIX, "libexec", "rdc", "python_binding")
+    if not os.path.isfile(os.path.join(binding, "rdc_bootstrap.py")):
+        _not_installed("python_binding/rdc_bootstrap.py")
+    r = subprocess.run(
+        [sys.executable, "-c", script, binding, f"127.0.0.1:{d.port}", job],
+        env=d.rdci_env,
+        capture_output=True,
+        text=True,
+        timeout=30 * FACTOR,
+    )
+    assert r.returncode == 0, f"rdc_job_get_stats -> {r.returncode}\n{r.stdout}{r.stderr}"
+    return tuple(int(v) for v in r.stdout.split())
+
+
+def _rows(gpus):
+    return [(f"GPU {g}", label) for g in gpus for label in STATS]
+
+
+def _gpu_keys(data):
+    return {key for key in data if key.startswith("gpu_")}
+
+
+def _check(out, gpus):
+    """Each GPU's section shows its own readings; the summary covers all of them."""
+    sections = _sections(out)
+    assert sorted(sections) == sorted(["Summary"] + [f"GPU {g}" for g in gpus]), out
+    for label, reading in STATS.items():
+        values = [reading(g) for g in gpus]
+        for g, value in zip(gpus, values):
+            assert _stat(sections[f"GPU {g}"], label) == (value, value, value, 0), (g, label, out)
+        # The summary average is the integer mean of the GPU averages.
+        summary = (max(values), min(values), sum(values) // len(values), 0)
+        assert _stat(sections["Summary"], label) == summary, (label, out)
+    used = [golden.expected(RDC_FI_GPU_MEMORY_USAGE, g) for g in gpus]
+    for g, value in zip(gpus, used):
+        assert _memory_used(sections[f"GPU {g}"]) == value, (g, out)
+    assert _memory_used(sections["Summary"]) == max(used), out
+
+
+@pytest.fixture
+def make_rdcd(tools, tmp_path):  # noqa: F811 (the fixture)
+    started = []
+
+    def make(**fake_env):
+        d = Rdcd(tools, tmp_path, **fake_env).start()
+        started.append(d)
+        return d
+
+    yield make
+    for d in started:
+        code = d.stop()
+        assert code == 0, f"rdcd exited with {code} after SIGTERM\n{d.output()}"
+
+
+def test_job_stats_cover_every_gpu_of_the_group(make_rdcd):
+    d = make_rdcd()
+    running, stopped, data = _run_job(d, [1, 3], _rows([1, 3]))
+    _check(running, [1, 3])
+    _check(stopped, [1, 3])
+    assert _gpu_keys(data) == {"gpu_1", "gpu_3"}
+    for g in (1, 3):
+        power = STATS["Power Usage (Watts)"](g)
+        assert data[f"gpu_{g}"]["power_usage_max"] == power, data
+
+
+def test_job_stats_summary_is_not_a_gpu(make_rdcd):
+    # With GPU 0 in the job, a summary gpu_id of 0 would name it.
+    d = make_rdcd()
+    gid = _created_id(d.ok("group", "-c", "job_summary"))
+    d.ok("group", "-g", gid, "-a", "0,1")
+    d.ok("stats", "-s", "job_summary", "-g", gid)
+    assert _job_info(d, "job_summary") == (2, GPU_ID_INVALID)
+    d.ok("stats", "-r", "job_summary")
+
+
+def test_job_stats_count_the_pcie_errors_of_the_job(make_rdcd):
+    # The fake GPUs count PCIe NAKs and link recoveries all the time: every 10 ms, GPUs 0
+    # and 1 together count 3 NAKs sent, twice as many received and three times as many
+    # recoveries. A job reports how many they counted while it ran, which RDC can only
+    # tell from their counts at its start.
+    d = make_rdcd(gpus=2)
+    gid = _created_id(d.ok("group", "-c", "job_pcie"))
+    d.ok("group", "-g", gid, "-a", "0,1")
+    time.sleep(1)  # the GPUs' counts at the start then exceed what the job counts
+    began = time.monotonic()
+    d.ok("stats", "-s", "job_pcie", "-g", gid)
+    time.sleep(0.1)
+    running = _job_info(d, "job_pcie", _PCIE_COUNTS)
+    assert len(running) == 3 and min(running) > 0, running
+    d.ok("stats", "-x", "job_pcie")
+    seconds = time.monotonic() - began
+    stopped = _job_info(d, "job_pcie", _PCIE_COUNTS)
+    for count, at_first, times in zip(stopped, running, (3, 1, 2)):
+        assert at_first <= count <= times * (300 * seconds + 3), (running, stopped, seconds)
+    time.sleep(0.1)
+    assert _job_info(d, "job_pcie", _PCIE_COUNTS) == stopped  # a stopped job counts no more
+    d.ok("stats", "-r", "job_pcie")
+
+
+# rdc_job_start_stats() and rdc_job_get_stats() through embedded RDC in manual mode, which
+# reads nothing in the background, for a job of GPU 0. Prints how many times each call read
+# the metrics of each GPU, from the fake's call log (argv[2]).
+_METRICS_READS = r"""
+import collections, ctypes, json, sys
+lib = ctypes.CDLL(sys.argv[1])
+def call(name, *args):
+    st = getattr(lib, name)(*args)
+    if st != 0:
+        sys.exit(f"{name} returned {st}")
+def reads():
+    with open(sys.argv[2]) as f:
+        return collections.Counter(
+            line.split()[1] for line in f if line.startswith("amdsmi_get_gpu_metrics_info "))
+handle, group = ctypes.c_void_p(), ctypes.c_uint32()
+job = ctypes.create_string_buffer(b"job_reads", 64)
+info = ctypes.create_string_buffer(1 << 16)  # larger than rdc_job_info_t
+call("rdc_init", ctypes.c_uint64(0))
+call("rdc_start_embedded", 1, ctypes.byref(handle))  # RDC_OPERATION_MODE_MANUAL
+call("rdc_group_gpu_create", handle, 1, b"job_reads", ctypes.byref(group))  # RDC_GROUP_EMPTY
+call("rdc_group_gpu_add", handle, group, 0)
+out = {}
+for name, args in (("rdc_job_start_stats", (handle, group, job, ctypes.c_uint64(1000000))),
+                   ("rdc_job_get_stats", (handle, job, info))):
+    before = reads()
+    call(name, *args)
+    out[name] = dict(reads() - before)
+call("rdc_job_stop_stats", handle, job)
+call("rdc_stop_embedded", handle)
+call("rdc_shutdown")
+print(json.dumps(out))
+"""
+
+
+def test_job_stats_read_the_metrics_of_each_gpu_once(tools, tmp_path):  # noqa: F811 (fixture)
+    # A job's start and its statistics take the counts of every GPU. A GPU's three PCIe
+    # counts come from its gpu_metrics, which one bulk fetch reads for all three.
+    bootstrap = _first_file(os.path.join(PREFIX, "lib", "librdc_bootstrap.so"))
+    if bootstrap is None:
+        _not_installed("librdc_bootstrap.so")
+    calls = tmp_path / "fake_calls.log"
+    env = dict(
+        os.environ, LD_PRELOAD=tools[2], RDC_FAKE_GPUS=str(NUM_GPUS), RDC_FAKE_LOG=str(calls)
+    )
+    try:
+        r = subprocess.run(
+            [sys.executable, "-c", _METRICS_READS, bootstrap, str(calls)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60 * FACTOR,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("job child hung (killed)")
+    assert r.returncode == 0, f"job child exited {r.returncode}\n{r.stdout}{r.stderr[-3000:]}"
+    reads = json.loads(r.stdout.strip().splitlines()[-1])
+    once = {str(g): 1 for g in range(NUM_GPUS)}
+    assert reads == {"rdc_job_start_stats": once, "rdc_job_get_stats": once}, reads
+
+
+def test_job_stats_for_sixteen_gpus_past_the_per_job_array(make_rdcd):
+    # gpus[] holds RDC_MAX_NUM_GPUS_PER_JOB (16) entries, and GPU IDs are not slot numbers.
+    # These GPUs have 472 to 592 GiB of memory: 1% of that does not fit in 32 bits.
+    gpus = list(range(51, 67))
+    d = make_rdcd(gpus=67)
+    running, stopped, data = _run_job(d, gpus, _rows(gpus))
+    _check(running, gpus)
+    _check(stopped, gpus)
+    assert _gpu_keys(data) == {f"gpu_{g}" for g in gpus}
+    assert data["gpu_66"]["power_usage_max"] == STATS["Power Usage (Watts)"](66), data
+    # At least one summary mean is not a whole number, so _check tells integer means apart.
+    assert any(sum(map(reading, gpus)) % len(gpus) for reading in STATS.values())
+
+
+def test_job_stats_for_partitions(make_rdcd):
+    # With 2 partitions per GPU, RDC GPU 2 is fake GPU 1; partition g0.1 is on fake GPU 0.
+    d = make_rdcd(gpus=2, RDC_FAKE_PARTITIONS=2)
+    clock = golden.reading("GFX_CLK_MHZ", 0)
+    # RDC samples only the clocks of a partition; it has no total memory reading.
+    partition_rows = [("GPU g0.1", "GPU Clock (MHz)")]
+    running, stopped, data = _run_job(d, [PARTITION_G0_1], partition_rows, job="partition_job")
+    for out in (running, stopped):
+        sections = _sections(out)
+        assert sorted(sections) == ["GPU g0.1", "Summary"], out
+        for text in sections.values():
+            assert _stat(text, "GPU Clock (MHz)") == (clock, clock, clock, 0), out
+            assert _stat(text, "Memory Utilization (%)") is None, out
+    assert _gpu_keys(data) == {"gpu_g0.1"}
+    memory_keys = ("max", "min", "avg", "stanard_deviation")  # published key spellings
+    for key in (f"memory_utilization_{k}" for k in memory_keys):
+        assert data["gpu_g0.1"][key] is None and data["job_summary"][key] is None, data
+
+    rows = partition_rows + [("GPU 2", label) for label in STATS]
+    running, stopped, data = _run_job(d, [2, PARTITION_G0_1], rows, job="mixed_job")
+    for out in (running, stopped):
+        sections = _sections(out)
+        assert sorted(sections) == ["GPU 2", "GPU g0.1", "Summary"], out
+        for label, reading in STATS.items():
+            value = reading(1)
+            assert _stat(sections["GPU 2"], label) == (value, value, value, 0), (label, out)
+        assert _stat(sections["GPU g0.1"], "GPU Clock (MHz)") == (clock, clock, clock, 0), out
+        # Each summary average is over the GPUs with samples.
+        clocks = [golden.reading("GFX_CLK_MHZ", 1), clock]
+        summary = (max(clocks), min(clocks), sum(clocks) // len(clocks), 0)
+        assert _stat(sections["Summary"], "GPU Clock (MHz)") == summary, out
+        for label in ("Power Usage (Watts)", "Memory Utilization (%)"):
+            value = STATS[label](1)
+            assert _stat(sections["Summary"], label) == (value, value, value, 0), (label, out)
+    assert _gpu_keys(data) == {"gpu_2", "gpu_g0.1"}
+
+
+def test_job_start_rejects_more_gpus_than_a_job_holds(make_rdcd):
+    d = make_rdcd(gpus=17)
+    gid = _created_id(d.ok("group", "-c", "too_many"))
+    d.ok("group", "-g", gid, "-a", ",".join(str(g) for g in range(17)))
+    r = d.rdci("stats", "-s", "job_too_many", "-g", gid)
+    assert r.returncode == RDC_ST_MAX_LIMIT, (
+        f"want {RDC_ST_MAX_LIMIT}, got {r.returncode}\n{r.stdout}{r.stderr}"
+    )
+    r = d.rdci("stats", "-j", "job_too_many")
+    assert r.returncode == RDC_ST_NOT_FOUND, (
+        f"want {RDC_ST_NOT_FOUND}, got {r.returncode}\n{r.stdout}{r.stderr}"
+    )

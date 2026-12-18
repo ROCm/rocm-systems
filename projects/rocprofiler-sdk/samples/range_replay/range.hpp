@@ -17,10 +17,14 @@
 // range, so a client can tell its own range from anyone else's.
 constexpr uint64_t kRangeId = 0xABCD01;
 
-// Dispatches main.cpp submits inside the range, on the range's own queue.
+// Dispatches main.cpp submits inside the range.
 constexpr uint64_t kRangeDispatches = 3;
+
+// Workgroup size (x) of those dispatches. A tool that collects per-dispatch data uses it to tell
+// the range's dispatches from any the runtime submits for itself.
+constexpr uint32_t kRangeBlockX = 1;
 
 // What main.cpp's chain of dispatches produces from a zeroed buffer, under acc = acc*3 + add for
 // add = 1, 2, 3: 0 -> 1 -> 5 -> 18. Each dispatch reads what its predecessor wrote, so this pins
-// the recording's order as well as its contents.
+// the order of the dispatches as well as their contents.
 constexpr int kExpectedResult = 18;

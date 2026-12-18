@@ -68,6 +68,7 @@ jobs:
           filters: |
             changed:
               - 'emulation/rocjitsu/website/dashboard/**'
+              - 'emulation/rocjitsu/docs/assets/rocjitsu.svg'
               - '.github/workflows/rocjitsu-publish-website.yml'
 
       - name: Detect handbook changes since publication
@@ -94,7 +95,7 @@ jobs:
 
       - name: Set up Node.js
         if: steps.changes.outputs.dashboard == 'true' || steps.changes.outputs.handbook == 'true'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22.13.0"
           cache: ${{ (steps.changes.outputs.dashboard == 'true') && 'npm' || '' }}

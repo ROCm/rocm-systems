@@ -51,9 +51,8 @@ inline size_t rcclP2pCeStepSizePolicy(int cudaArch, bool useMemcpy, int64_t conf
   size_t step = configured > (int64_t)fallback ? (size_t)configured : fallback;
   return step < (size_t)kRcclP2pCeMaxStepSize ? step : (size_t)kRcclP2pCeMaxStepSize;
 }
-inline bool rcclP2pCeSharesProxyStream(int cudaArch) {
-  return cudaArch == 1250;
-}
+// Per-connection CE proxy streams stall SDMA completions cross-process (AICOMRCCL-4050), so
+// every CE connection of a proxy thread shares one non-blocking stream; see p2pSendProxyConnect.
 inline int rcclP2pConnectorStepSize(int p2pChunkSize, bool useCe, int connStepSize) {
   return useCe && connStepSize > 0 ? connStepSize : p2pChunkSize;
 }
@@ -94,7 +93,6 @@ static inline uint32_t ncclGdcPinFlag(enum ncclTopoFlushType flush) {
 ncclResult_t ncclTopoNeedFlush(struct ncclComm* comm, int64_t netId, int netDev, int rank, bool netManaged,
                                enum ncclTopoFlushType* flush);
 ncclResult_t ncclTopoGetMinNetBw(struct ncclTopoSystem* system, int rank, float* bw);
-ncclResult_t ncclTopoIsGdrAvail(struct ncclTopoSystem* system, int rank, bool* avail);
 ncclResult_t ncclTopoCheckNet(struct ncclTopoSystem* system, int rank1, int rank2, int* net);
 int ncclPxnDisable(struct ncclComm* comm);
 ncclResult_t ncclTopoGetPxnRanks(struct ncclComm* comm, int** intermediateRanks, int* nranks);
@@ -219,6 +217,7 @@ struct ncclTopoGraph {
   int maxChannels;
   // Output
   int nChannels;
+  int nCtasPerChannel;
   float bwIntra;
   float bwInter;
   float latencyInter;

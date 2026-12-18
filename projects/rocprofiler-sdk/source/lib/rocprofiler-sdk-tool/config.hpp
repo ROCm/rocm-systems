@@ -163,11 +163,10 @@ struct config : output_config
     bool kernel_replay = get_env("ROCPROF_KERNEL_REPLAY", false);
 
     // Range replay collects the same groups once per marked phase instead of once per dispatch.
-    // range_replay_host re-runs the application's own code (it must open the range with the
-    // sigsetjmp macro). Packet range replay is the default and also brackets an outermost roctx
-    // range.
-    bool range_replay      = get_env("ROCPROF_RANGE_REPLAY", false);
-    bool range_replay_host = get_env("ROCPROF_RANGE_REPLAY_HOST", false);
+    // It re-runs the application's own code for ranges opened with roctxRangePushA / roctxRangePop
+    // (or the #ifdef-guarded ROCPROFILER_RANGE_REPLAY_HOST_BEGIN macro side option).
+    bool        range_replay            = get_env("ROCPROF_RANGE_REPLAY", false);
+    std::string range_replay_range_name = get_env("ROCPROF_RANGE_REPLAY_RANGE_NAME", "");
 
     int         mpi_size              = get_mpi_size();
     int         mpi_rank              = get_mpi_rank();
@@ -178,7 +177,7 @@ struct config : output_config
     // 384MB
     uint64_t att_param_buffer_size = get_env<uint64_t>("ROCPROF_ATT_PARAM_BUFFER_SIZE", 0x18000000);
     uint64_t att_param_simd_select = get_env<uint64_t>("ROCPROF_ATT_PARAM_SIMD_SELECT", 0xF);
-    uint64_t att_param_target_cu   = get_env<uint64_t>("ROCPROF_ATT_PARAM_TARGET_CU", 1);
+    int64_t  att_param_target_cu   = get_env<int64_t>("ROCPROF_ATT_PARAM_TARGET_CU", 1);
     uint64_t att_param_perf_ctrl   = get_env<uint64_t>("ROCPROF_ATT_PARAM_PERFCOUNTER_CTRL", 0);
     bool     att_param_target_only = get_env<int>("ROCPROF_ATT_PARAM_TARGET_ONLY", 0) != 0;
     uint64_t att_consecutive_kernels = get_env<uint64_t>("ROCPROF_ATT_CONSECUTIVE_KERNELS", 0);

@@ -23,9 +23,8 @@
 
 # The range is three launches of rr_v3_step. Each --pmc group is one pass, so every
 # launch inside the range must show passes 0..N-1 and a SQ_WAVES value on each pass.
-# Unlike kernel replay, range replay runs a pass's launches as new dispatches with new
-# dispatch ids (packet replay re-submits them, host replay re-runs the code), so the
-# records are grouped by replay_pass rather than by dispatch_id.
+# Unlike kernel replay, host range replay re-runs the range code as new dispatches with
+# new dispatch ids, so the records are grouped by replay_pass rather than by dispatch_id.
 
 import collections
 
@@ -85,8 +84,8 @@ def _counter_id_to_name(sdk):
     return mapping
 
 
-def _range_passes(json_data):
-    """replay pass -> {dispatch_id: counter names} for the range kernel's records."""
+def _kernel_passes(json_data, kernel_substring):
+    """replay pass -> {dispatch_id: counter names} for records matching kernel_substring."""
     sdk = _sdk(json_data)
     names = _kernel_id_to_name(sdk)
     counters = _counter_id_to_name(sdk)
@@ -96,7 +95,7 @@ def _range_passes(json_data):
     for record in records:
         info = record["dispatch_data"]["dispatch_info"]
         name = names.get(int(info["kernel_id"]), "")
-        if _KERNEL not in name:
+        if kernel_substring not in name:
             continue
         launch = table[_pass_index(record)][int(info["dispatch_id"])]
         for sub in record.get("records", []):
@@ -107,7 +106,7 @@ def _range_passes(json_data):
 
 
 def test_range_replays_each_dispatch(json_data, expected_passes, expected_dispatches):
-    table = _range_passes(json_data)
+    table = _kernel_passes(json_data, _KERNEL)
     want = list(range(expected_passes))
     assert sorted(table) == want, f"{_KERNEL} passes {sorted(table)} != {want}"
     for index, launches in sorted(table.items()):
@@ -118,3 +117,15 @@ def test_range_replays_each_dispatch(json_data, expected_passes, expected_dispat
             assert (
                 "SQ_WAVES" in found
             ), f"pass {index} dispatch {did} has no SQ_WAVES ({sorted(found)})"
+
+
+def test_filtered_out_range_runs_once(json_data, unreplayed_kernel):
+    if not unreplayed_kernel:
+        return
+    table = _kernel_passes(json_data, unreplayed_kernel)
+    assert sorted(table) == [
+        0
+    ], f"{unreplayed_kernel} should not be replayed, saw passes {sorted(table)}"
+    assert (
+        len(table[0]) == 1
+    ), f"{unreplayed_kernel} expected 1 dispatch on pass 0, found {len(table[0])}"

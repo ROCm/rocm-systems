@@ -16,21 +16,15 @@ use std::ffi::{CStr, c_char, c_void};
 use std::sync::Arc;
 
 use rocddi::memory::device::MemoryKind;
-#[cfg(test)]
-use rocelf::Layout as ElfLayout;
-#[cfg(test)]
-use rocelf::LoadSegment;
-#[cfg(test)]
-use rocelf::constants::*;
-#[cfg(test)]
-use rocelf::read_u64;
 use rocloader::{
     CodeObject as LoaderCodeObject, Definition, Scope, SymbolKind, SymbolLinkage, SymbolTableOrder,
     Target, VariableAllocation, VariableSegment,
 };
 
 use crate::ffi::*;
-use crate::runtime::{HsaState, boundary, initialized_mut, lock, map_error};
+use crate::lifecycle::{initialized_mut, lock};
+use crate::session::HsaSession;
+use crate::status::{boundary, map_error};
 
 mod traversal;
 use traversal::ExecutableTraversalGate;
@@ -74,7 +68,16 @@ impl Reader {
         if size == 0 {
             return Err(INVALID_CODE_OBJECT);
         }
-        if size > isize::MAX as usize || offset.checked_add(size).is_none() {
+        // Reject an incomplete object before allocating its advertised size.
+        // A truncated object can also race the positional read below.
+        let file_size = file.metadata().map_err(|_| INVALID_FILE)?.len();
+        if (offset as u64)
+            .checked_add(size as u64)
+            .is_none_or(|end| end > file_size)
+        {
+            return Err(INVALID_CODE_OBJECT);
+        }
+        if size > isize::MAX as usize {
             return Err(OUT_OF_RESOURCES);
         }
         let mut bytes = Vec::new();
@@ -82,8 +85,13 @@ impl Reader {
             .try_reserve_exact(size)
             .map_err(|_| OUT_OF_RESOURCES)?;
         bytes.resize(size, 0);
-        rocddi::host::file::read_exact_at(file, &mut bytes, offset as u64)
-            .map_err(|_| INVALID_FILE)?;
+        rocddi::host::file::read_exact_at(file, &mut bytes, offset as u64).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                INVALID_CODE_OBJECT
+            } else {
+                INVALID_FILE
+            }
+        })?;
         let storage = crate::platform::code_object_file_uri(file, offset, size)
             .map_or(ReaderStorage::Memory, |uri| ReaderStorage::File { uri });
         Ok(Self {
@@ -102,7 +110,7 @@ impl Reader {
 }
 
 /// Parsed code-object metadata cached independently of any executable load.
-pub(crate) struct CodeObject {
+pub(crate) struct CodeObjectRecord {
     /// Immutable ELF bytes shared with readers and executable loads.
     pub(crate) bytes: Arc<[u8]>,
     /// Symbol name to public handle mapping.
@@ -138,7 +146,7 @@ pub(crate) struct CodeSymbol {
     /// Whether a variable is read-only.
     pub(crate) is_const: bool,
     /// Kernel argument segment byte size.
-    pub(crate) kernarg_size: u32,
+    pub(crate) kernarg_segment_size: u32,
     /// Kernel argument segment alignment.
     pub(crate) kernarg_alignment: u32,
     /// Kernel group segment byte size.
@@ -169,13 +177,21 @@ pub(crate) struct LoadedMetadata {
 type LoadedObject = rocloader::LoadedObject<LoadedMetadata>;
 
 /// HSA profile and rounding policy around the reusable executable owner.
-pub(crate) struct Executable {
+pub(crate) struct ExecutableRecord {
     /// HSA profile selected at creation.
     pub(crate) profile: u32,
     /// Default floating-point rounding mode.
     pub(crate) default_rounding: u32,
+    /// Stable native debugger maps; unlinked before any image owner drops.
+    pub(crate) debugger: crate::debugger::ExecutableDebugInfo,
     /// Loader-owned images and scoped symbol index.
     pub(crate) core: rocloader::Executable<LoadedMetadata>,
+}
+
+impl Drop for ExecutableRecord {
+    fn drop(&mut self) {
+        self.debugger.unpublish();
+    }
 }
 
 /// Resolves a complete range in a loaded executable to its CPU mapping.
@@ -184,9 +200,23 @@ pub(crate) fn loaded_host_range(
     address: usize,
     size: usize,
 ) -> Result<Option<usize>, Status> {
-    for executable in loader.executables.values() {
-        match executable.core.host_range(address as u64, size) {
-            Ok(Some(host)) => return Ok(Some(host)),
+    Ok(loaded_host_mapping(loader, address, size)?.map(|(host, _)| host))
+}
+
+/// Resolves live loader backing and its local-memory owner, if any.
+/// A caller-owned image's read-only inspection snapshot is never a mapping.
+pub(crate) fn loaded_host_mapping(
+    loader: &LoaderState,
+    address: usize,
+    size: usize,
+) -> Result<Option<(usize, Option<HsaAgent>)>, Status> {
+    for object in loader.executables.values().flat_map(|e| e.core.loaded()) {
+        match object.image.host_range(address as u64, size) {
+            Ok(Some(host)) => {
+                let owner = (object.metadata.kind == LOADER_OBJECT_KIND_AGENT)
+                    .then_some(object.metadata.agent);
+                return Ok(Some((host, owner)));
+            }
             Ok(None) => {}
             Err(rocloader::Error::InvalidRange) => return Err(INVALID_ALLOCATION),
             Err(error) => return Err(map_loader_error(error)),
@@ -195,14 +225,40 @@ pub(crate) fn loaded_host_range(
     Ok(None)
 }
 
-#[cfg(test)]
-/// Converts test load segments through the production loader mapping.
-fn loaded_segments(
-    loads: &[LoadSegment],
-    device_base: u64,
-    virtual_base: u64,
-) -> Result<Vec<rocloader::LoadedSegment>, Status> {
-    rocloader::loaded_segments(loads, device_base, virtual_base).map_err(map_loader_error)
+/// Resolves a loaded address for read-only inspection. Caller-owned mappings
+/// may change CPU permissions, so look up their readable alias at query time.
+pub(crate) fn loaded_query_host_range(
+    runtime: &HsaSession,
+    address: usize,
+) -> Result<Option<usize>, Status> {
+    let device = address as u64;
+    let Some(object) = runtime
+        .loader
+        .executables
+        .values()
+        .flat_map(|executable| executable.core.loaded())
+        .find(|object| object.image.contains(device))
+    else {
+        return Ok(None);
+    };
+    if let Some(host) = object
+        .image
+        .host_range(device, 1)
+        .map_err(map_loader_error)?
+    {
+        return Ok(Some(host));
+    }
+    if let Ok(Some(host)) =
+        crate::memory::pointer::registered_host_address(runtime, address, 1, ACCESS_PERMISSION_RO)
+    {
+        return Ok(Some(host));
+    }
+    // For a device-only or unknown mapping, only the relocated snapshot
+    // is safe to inspect. It cannot reflect later writes to the destination.
+    object
+        .image
+        .query_host_range(device, 1)
+        .map_err(map_loader_error)
 }
 
 /// Maps an HSA symbol handle to its loader-owned executable and agent scope.
@@ -216,13 +272,13 @@ pub(crate) struct SymbolReference {
 /// HSA handles around code objects and rocloader-owned executables.
 pub(crate) struct LoaderState {
     /// Parsed code objects indexed by public handle.
-    pub(crate) code_objects: HashMap<u64, CodeObject>,
+    pub(crate) code_objects: HashMap<u64, CodeObjectRecord>,
     /// Code-object symbols indexed by public handle.
     pub(crate) code_symbols: HashMap<u64, CodeSymbol>,
     /// Caller-supplied code-object readers.
     pub(crate) readers: HashMap<u64, Reader>,
     /// Executable owners indexed by public handle.
-    pub(crate) executables: HashMap<u64, Executable>,
+    pub(crate) executables: HashMap<u64, ExecutableRecord>,
     /// Symbols published from loaded executables.
     pub(crate) symbols: HashMap<u64, SymbolReference>,
 }
@@ -240,12 +296,20 @@ impl LoaderState {
     }
 
     /// Drops HSA symbol handles before their executable and reader owners.
+    /// The caller must first establish `can_release()`.
     pub(crate) fn clear(&mut self) {
         self.symbols.clear();
         self.executables.clear();
         self.readers.clear();
         self.code_symbols.clear();
         self.code_objects.clear();
+    }
+
+    /// Whether all executable publication work has conclusively retired.
+    pub(crate) fn can_release(&self) -> bool {
+        self.executables
+            .values()
+            .all(|executable| executable.core.can_release())
     }
 
     /// Registers a caller-owned code-object reader snapshot.
@@ -263,11 +327,11 @@ pub(crate) mod code_object;
 pub(crate) mod executable;
 pub(crate) mod query;
 
-use code_object::map_loader_error;
+pub(crate) use code_object::map_loader_error;
 
-#[cfg(any(test, not(all(target_os = "linux", target_arch = "x86_64"))))]
+#[cfg(any(test, not(hsa_tool_dispatch)))]
 /// Returns the loader extension functions in public ABI table order.
-pub(crate) fn loader_extension_table() -> [usize; 7] {
+pub(crate) fn loader_extension_table() -> [usize; 9] {
     [
         crate::api::loader::query::hsa_ven_amd_loader_query_host_address as *const () as usize,
         crate::api::loader::query::hsa_ven_amd_loader_query_segment_descriptors as *const () as usize,
@@ -277,6 +341,8 @@ pub(crate) fn loader_extension_table() -> [usize; 7] {
         crate::api::loader::query::hsa_ven_amd_loader_code_object_reader_create_from_file_with_offset_size as *const ()
             as usize,
         crate::api::loader::query::hsa_ven_amd_loader_iterate_executables as *const () as usize,
+        crate::api::loader::query::hsa_ven_amd_loader_code_object_reader_get_load_size as *const () as usize,
+        crate::api::loader::executable::state::hsa_ven_amd_loader_executable_load_agent_code_object_at_address as *const () as usize,
     ]
 }
 

@@ -22,7 +22,6 @@
 
 #include "lib/rocprofiler-sdk/range_replay/queue_hooks.hpp"
 #include "lib/common/logging.hpp"
-#include "lib/rocprofiler-sdk/range_replay/executor.hpp"
 #include "lib/rocprofiler-sdk/range_replay/range_state.hpp"
 
 namespace rocprofiler
@@ -30,13 +29,9 @@ namespace rocprofiler
 namespace range_replay
 {
 void
-submission_hook(const hsa::Queue*                     queue,
-                const hsa::rocprofiler_packet*        packets,
-                uint64_t                              pkt_count,
-                bool                                  graph_launch_active,
-                hsa_amd_queue_intercept_packet_writer writer)
+submission_hook(const hsa::Queue* queue, const hsa::rocprofiler_packet* packets, uint64_t pkt_count)
 {
-    if(!any_range_open() || this_thread_replaying()) return;
+    if(!any_range_open()) return;
 
     const auto& _queue = *CHECK_NOTNULL(queue);
 
@@ -46,10 +41,7 @@ submission_hook(const hsa::Queue*                     queue,
     }
 
     if(auto* open_range = current_range(); open_range != nullptr)
-    {
-        note_submission(_queue, packets, pkt_count, graph_launch_active);
-        ensure_entry_snapshot(*open_range, _queue, writer);
-    }
+        note_submission(_queue, packets, pkt_count);
 }
 }  // namespace range_replay
 }  // namespace rocprofiler

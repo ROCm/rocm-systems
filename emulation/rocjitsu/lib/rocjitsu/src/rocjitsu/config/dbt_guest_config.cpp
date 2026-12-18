@@ -6,6 +6,7 @@
 #include "rocjitsu/vm/amdgpu/pci/gpu_generation_registry.h"
 
 #include "rocjitsu/config/config_common.h"
+#include "rocjitsu/config/json_fields.h"
 #include "rocjitsu/kmd/linux/rpc.h"
 
 #include "embedded_schema.h"
@@ -19,6 +20,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -49,6 +51,15 @@ util::FailureOr<DbtSiliconRevision> silicon_revision_from_fb(fb::DbtSiliconRevis
     return DbtSiliconRevision::Gfx1250B0;
   }
   return emit_error.emit() << "dbt_guest silicon revision is invalid";
+}
+
+util::FailureOr<std::string>
+json_without_dbt_strict_ignored_top_level_fields(std::string_view json,
+                                                 util::DiagnosticEmitter emit_error) {
+  // The DBT strict pass catches misspelled dbt_guest keys before handoff. The
+  // plugin loader owns its top-level policy fields, so they bypass only this
+  // DBT-specific validation and are still parsed by the plugin layer.
+  return json_without_top_level_fields(json, kPluginOwnedTopLevelFields, emit_error);
 }
 
 util::Result validate_guest_device_geometry(const KfdDeviceConfig &device,
@@ -192,10 +203,22 @@ load_dbt_guest_config_from_file(const std::string &path, util::DiagnosticEmitter
   // Simulation configs remain forward-compatible with unknown fields, but a
   // DBT guest block selects execution behavior and must reject misspelled keys
   // instead of silently falling back to the hardware backend.
+  auto strict_json = json_without_dbt_strict_ignored_top_level_fields(json.value(), emit_error);
+  if (strict_json.failed())
+    return util::Result::failure();
   return with_parsed_simulation_config_json(
-      json.value(), rocjitsu::kEmbeddedSchema, emit_error,
-      [emit_error](const fb::SimulationConfig *config) {
-        return dbt_guest_from_fb(config->dbt_guest(), emit_error);
+      strict_json.value(), rocjitsu::kEmbeddedSchema, emit_error,
+      [emit_error](const fb::SimulationConfig *config) -> util::FailureOr<DbtGuestConfig> {
+        auto guest = dbt_guest_from_fb(config->dbt_guest(), emit_error);
+        if (guest.failed()) {
+          return util::Result::failure();
+        }
+        auto cpu = host_cpu_override_from_fb(*config, emit_error);
+        if (cpu.failed()) {
+          return util::Result::failure();
+        }
+        guest.value().host_cpu_flags = cpu.value();
+        return guest;
       },
       false);
 }
@@ -216,17 +239,16 @@ util::Result apply_resolved_dbt_host_gpu_id(DbtGuestConfig &config, std::string_
 }
 
 bool write_dbt_runtime_config_handoff(const std::string &config_path, const DbtGuestConfig &config,
-                                      pid_t pid) {
+                                      const std::filesystem::path &invocation_runtime_dir) {
   if (config.enabled && config.host.gpu_id == 0)
     return false;
 
-  const std::string handoff_file = rpc_invocation_config_file_path(pid);
+  const std::filesystem::path handoff_file = invocation_runtime_dir / "config_path";
   std::error_code directory_error;
-  std::filesystem::create_directories(std::filesystem::path(handoff_file).parent_path(),
-                                      directory_error);
+  std::filesystem::create_directories(handoff_file.parent_path(), directory_error);
   if (directory_error)
     return false;
-  const std::string temp_file = handoff_file + ".tmp";
+  const std::filesystem::path temp_file = handoff_file.string() + ".tmp";
   std::ofstream output(temp_file);
   if (!output)
     return false;
@@ -291,7 +313,7 @@ load_dbt_guest_config_from_runtime_config(util::DiagnosticEmitter emit_error) {
   //      init(); an empty value would otherwise build "/config_path".
   //   2. this process's PID-scoped path (execvp preserves the launcher's PID for the
   //      direct child) — also the fallback if the env var is set but stale/misdirected.
-  //   3. the well-known location for attach / daemon-only scenarios.
+  //   3. the well-known location for direct daemon-only or legacy attach scenarios.
   // Falling straight from tier 1 to tier 3 (skipping tier 2) would miss a valid
   // per-PID handoff when the env var is set but its config_path is absent.
   std::vector<std::string> candidates;

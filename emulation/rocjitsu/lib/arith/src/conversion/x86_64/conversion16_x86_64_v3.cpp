@@ -5,6 +5,7 @@
 #include "conversion/float_conversion.h"
 #include "conversion/x86_64/half_widen.h"
 #include "conversion/x86_64/lanes.h"
+#include "conversion/x86_64/native.h"
 
 namespace rocjitsu::arith {
 // Convert a wave and preserve inactive lanes and unselected destination halves.
@@ -17,12 +18,22 @@ void conversion16_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, u
     V result;
     if constexpr (Op == Conversion16::HalfToFloat) {
       result = conversion_simd::half_to_float(raw, flags, mode, quiet_nan);
+    } else if constexpr (Op == Conversion16::FloatToHalf || Op == Conversion16::SignedToHalf ||
+                         Op == Conversion16::UnsignedToHalf) {
+      if ((mode & RJ_INTERNAL_ARITH_CVT_SDWA) && (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK)) {
+        result = conversion_detail::convert16<Op>(raw, flags, mode, quiet_nan);
+      } else if constexpr (Op == Conversion16::FloatToHalf) {
+        result = conversion_simd::float_to_half(raw, flags, mode);
+      } else {
+        result =
+            conversion_simd::integer_to_half<Op == Conversion16::UnsignedToHalf>(raw, flags, mode);
+      }
     } else {
       result = conversion_detail::convert16<Op>(raw, flags, mode, quiet_nan);
     }
     if constexpr (Op != Conversion16::HalfToFloat) {
-      const int shift = (mode & RJ_ARITH_ALU_HIGH_D) ? 16 : 0;
-      if (preserve_half || (mode & RJ_ARITH_ALU_HIGH_D)) {
+      const int shift = (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D) ? 16 : 0;
+      if (preserve_half || (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D)) {
         result = (V(d + lane) & V(~(0xffffU << shift))) | (result << shift);
       }
     }

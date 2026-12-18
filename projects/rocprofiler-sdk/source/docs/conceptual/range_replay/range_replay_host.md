@@ -1,40 +1,37 @@
 (range-replay-host)=
 # Host range replay (`sigsetjmp` / `siglongjmp`)
 
-Packet replay records the dispatch packets a range submits and re-submits them. That is cheap, but
-it only reproduces a range whose whole effect is those packets on one queue. A real time-stepping
-loop is not like that. Each step mixes kernels on several streams, device-to-device and host-device
-copies, memsets, graph launches, scratch allocations, and host computation whose results feed the
-next step's kernels. Packet replay declines such a range, and it has to: the recording does not
-contain the copies, the host computation, or the second stream.
+A real time-stepping loop mixes kernels on several streams, device-to-device and host-device copies,
+memsets, graph launches, scratch allocations, and host computation whose results feed the next
+step's kernels. Re-submitting recorded dispatch packets cannot reproduce that, so this line does not
+do it.
 
-Host replay is the alternate path for those ranges. Nothing is recorded. The application's own code
-between begin and end *is* the program, and each extra pass runs it again:
+Host replay is the replay path. Nothing is recorded. The application's own code between begin and
+end *is* the program, and each extra pass runs it again:
 
 ```text
- ROCPROFILER_REPLAY_RANGE_BEGIN(range_id)  <------------------------+
-   sigsetjmp in the range's scope                                    |
-   first entry: drain + entry snapshot                               |
+ ROCPROFILER_RANGE_REPLAY_HOST_BEGIN  <-----------------------------+
+   (sigsetjmp in the caller's frame; begin + CONFIG on first entry)  |
                                                                      |
    ... application code: kernels, copies, memsets, graphs,           |
        malloc/free pairs, host computation, several streams ...      |
                                                                      |
- ROCPROFILER_REPLAY_RANGE_END()                                      |
-   drain, PASS exit                                                  |
-   more passes?  yes -> restore the entry snapshot, siglongjmp  -----+
-                 no  -> CLOSE, return, then the scope closes
+ rocprofiler_range_replay_end()                                      |
+   fence compute queues, PASS exit                                  |
+   more passes?  yes -> restore device memory + registered host      |
+                        memory, PASS enter, siglongjmp  -------------+
+                 no  -> CLOSE, return
 ```
 
 ## Opting in
 
 Both sides have to opt in.
 
-The tool sets `host_replay` on the CONFIG record, alongside `pass_count_cb`:
+The tool supplies `pass_count_cb` on the CONFIG record:
 
 ```cpp
 case ROCPROFILER_RANGE_REPLAY_CONFIG:
     data->pass_count_cb = my_pass_count;
-    data->host_replay   = 1;
     break;
 ```
 
@@ -44,46 +41,48 @@ valid: a `sigsetjmp` inside `begin()` would be dead as soon as `begin()` returne
 
 ```cpp
 #include <rocprofiler-sdk/experimental/range_replay.h>
+#include <setjmp.h>
 
+rocprofiler_status_t status;
 hipDeviceSynchronize();             // on every participating device
 rocprofiler_range_replay_host_track_memory(&host_state, sizeof(host_state));
+ROCPROFILER_RANGE_REPLAY_HOST_BEGIN(range_id, status);
 
-ROCPROFILER_REPLAY_RANGE_BEGIN(range_id)
-    for(int step = 0; step < n_steps; ++step)
-        time_step(step);              // kernels, copies, host computation, ...
-    hipDeviceSynchronize();
-ROCPROFILER_REPLAY_RANGE_END()
+for(int step = 0; step < n_steps; ++step)
+    time_step(step);                  // kernels, copies, host computation, ...
+hipDeviceSynchronize();
+
+rocprofiler_range_replay_end();       // jumps back to the macro N-1 times, then returns
 ```
 
-`BEGIN` opens a scope and puts a `sigjmp_buf` in it. `sigsetjmp` is the controlling expression of
-the `if` inside the macro, which is the context ISO C allows (the same rule as `setjmp`). The jump
-saves the signal mask, so the call is `sigsetjmp` and end returns with `siglongjmp`. The first
-entry drains the GPU and takes the entry snapshot. Re-entry skips that call and runs the body
-again, so CONFIG is delivered once. `rocp_begin_status_` in the scope is the status of the first
-entry.
+The macro expands to a statement. ISO C only allows `sigsetjmp` as the entire controlling
+expression of an `if`, `switch`, or loop, or compared against a constant there. So the jump target is
+taken in an `if`, never in a ternary or behind `||`. CONFIG is delivered once. On re-entry the macro
+writes `ROCPROFILER_STATUS_SUCCESS` to `status` without calling begin again.
 
-`END` runs while that buffer is still in scope. It drains, raises PASS on the way out of the pass,
-and, when another pass remains, restores the entry snapshot and jumps back to `BEGIN`. After the
-last pass it raises CLOSE, returns, and the scope closes. The buffer is not a jump target once
-that scope has ended.
+An application that resolves the SDK with `dlsym` cannot use the macro, because the macro names the
+SDK functions directly. It spells the same thing out:
 
-`ROCPROFILER_RANGE_REPLAY_HOST_BEGIN(range_id, status_out)` is the statement form. It uses a
-thread-local buffer and writes `status_out`. The code between it and `rocprofiler_range_replay_end`
-is the range, in the same function. Begin consumes the arming whether or not host replay is then
-used, so a buffer from an earlier range is never a jump target.
+```cpp
+if(sigsetjmp(*static_cast<sigjmp_buf*>(jmpbuf_fn()), 1) == 0)
+    begin_status = begin_fn(range_id);
+```
 
-| Tool sets `host_replay` | Application armed the jump | Result |
+`rocprofiler_range_replay_host_jmpbuf()` arms the jump for the next begin on the thread. Begin
+consumes the arming whether or not host replay is then used, so a buffer from an earlier range is
+never a jump target.
+
+| Tool asks for passes (> 1 or 0) | Application armed the jump | Result |
 |---|---|---|
-| no | either | packet replay |
+| no | either | one run, `NO_PASS_COUNT` |
 | yes | yes | host replay |
 | yes | no | declined, `HOST_JMP_NOT_SET` (the range runs once) |
 
 ## What is restored before each extra pass
 
-- **Device memory on every GPU agent.** This is the same snapshot kernel replay and packet range
-  replay use: tracked coarse-grained device allocations plus module-scope `__device__` /
-  `__constant__` variables. Packet replay snapshots one agent. Host replay snapshots all of them,
-  because the range may touch any of them.
+- **Device memory on every GPU agent.** This is the same snapshot kernel replay uses: tracked
+  coarse-grained device allocations plus module-scope `__device__` / `__constant__` variables. Host
+  replay snapshots every agent, because the range may touch any of them.
 - **Host memory the application registered** with
   `rocprofiler_range_replay_host_track_memory(ptr, size)`. A region registered while no range is
   open is captured when the next range opens on the thread. A region registered during the
@@ -97,7 +96,7 @@ and registers it.
 
 No exit snapshot is taken or restored. The last pass re-ran the host code as well, so host and
 device state at the end are consistent with each other, and the application continues from them.
-For a deterministic range they are what pass 0 produced. With `ROCPROF_RANGE_REPLAY_VERIFY=1`, the
+For a deterministic range they are what pass 0 produced. With `ROCPROFILER_RANGE_REPLAY_VERIFY=1`, the
 device and registered-host digests at the end of the last pass are compared with the end of pass 0.
 Any difference is reported as `divergence_count` on CLOSE.
 
@@ -115,9 +114,8 @@ Any difference is reported as `divergence_count` on CLOSE.
 | No dispatch in the application's own run | `NO_DISPATCH` |
 | Queue interposition (write-pointer virtualization) is in use | `UNSUPPORTED_QUEUE_PATH` |
 
-None of these apply to host replay: `MULTI_QUEUE`, `MULTI_AGENT`, `GRAPH_LAUNCH`,
-`PROGRAM_TOO_LARGE`, `UNKNOWN_KERNARG_SIZE`, `STAGING_FAILED`, or a copy made by the range's own
-thread.
+A range is not declined for using several queues or agents, a HIP graph launch, a long range, or a
+copy made by the range's own thread.
 
 A decline detected at the end of a re-executed pass stops the range there. CLOSE reports the reason,
 and the PASS callbacks already delivered stand.
@@ -128,16 +126,17 @@ Host replay fences the compute queues of every GPU, not only the ones the range 
 still running on another stream or another GPU at `begin` or at the end of a pass therefore holds
 the range in that fence until the kernel finishes or the fence times out. A fence waits at most
 `ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS` milliseconds in total, over all of its queues and
-GPUs and including any wait for room in a full queue, and then declines the range with
-`CONCURRENT_DISPATCH`. The default is 60000 (60 seconds). The application keeps running, and the
-range runs once.
+GPUs (including any re-fence retries and any wait for room in a full queue), and then declines the
+range with `FENCE_TIMEOUT`. While a queue is pinned for fencing, a concurrent `hipStreamDestroy` on
+that queue blocks until the fence completes or hits the deadline. The default is 60000 (60 seconds).
+The application keeps running, and the range runs once.
 
 If other GPUs run kernels longer than the range can usefully wait, a lower value turns that stall
 into a quick decline, for example `ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS=1000`. A value
 that is not a whole number of milliseconds from 1 to 3600000 is ignored with a warning. A fence that
 times out leaves at most one barrier in a queue to retire later, and with it one HSA signal that the
-SDK does not reuse. Only host replay reads this setting. Kernel replay and packet range replay keep
-their 60-second wait and stop the application when it runs out.
+SDK does not reuse. Only host replay reads this setting. Kernel replay keeps its 60-second wait and
+stops the application when it runs out.
 
 A code object loaded during the application's own run of the range does not decline. HIP loads a
 module on the first launch of one of its kernels, so declining would refuse ordinary applications.
@@ -178,25 +177,24 @@ locals. The code between the macro and `end` must follow these rules:
 
 Re-executed passes are the application's own submissions, so every service sees them as ordinary
 dispatches. That includes counters, thread trace, SPM, PC sampling, and API and kernel tracing.
-Unlike packet replay, a pass is not serialized dispatch by dispatch: streams overlap exactly as they
-did in pass 0.
+A pass is not serialized dispatch by dispatch: streams overlap exactly as they did in pass 0.
 
-The PASS context toggles work as in packet replay and kernel replay. They are legal during PASS
+The PASS context toggles work as in kernel replay. They are legal during PASS
 `PHASE_ENTER` and sticky for the rest of the range. The override is installed for the whole host pass
 rather than only around a submit, because the dispatches that must honor it are the application's.
 
 ## Cost
 
 Per range, host replay pays one fence of every compute queue and one snapshot of all tracked device
-memory on every GPU agent (held in host memory until CLOSE). Per extra pass it pays one fence and one
-restore of that snapshot, plus a `memcpy` of each registered host region. The passes themselves run
-at the application's own speed. Size ranges so the snapshot is small relative to the range's
-runtime, just as for packet replay. See [Performance](range_replay_performance.md).
+memory on every GPU agent (held in pinned host memory until CLOSE). Per extra pass it pays one fence
+and one restore of that snapshot, plus a `memcpy` of each registered host region. The passes
+themselves run at the application's own speed. Size ranges so the snapshot is small relative to the
+range's runtime. See [Performance](range_replay_performance.md).
 
 ## Tests
 
 - The `range_replay_host` suite in `range-replay-tests` needs no GPU. It covers the arming
-  consumption, the begin macro's two returns, the registry rules that differ from packet replay, and
+  consumption, the begin macro's two returns, the registry rules for host ranges, and
   host-region capture and restore, including a full jump-and-rewind loop. On fake queues it covers
   fences that time out: a barrier that outlasts the fence, a queue whose ring stays full, one
   timeout shared by several queues, and the parsing of
@@ -209,10 +207,9 @@ runtime, just as for packet replay. See [Performance](range_replay_performance.m
   open-ended pass count stopped by `replay_continue_cb`, and a local counter stop. The checks are
   that every pass ends with the same device checksum and host state and that registered host state
   was rewound. They also check the PASS order, a divergence count of 0, and the exact counter record
-  count. Two negative variants check that packet replay declines the same range and that an unarmed
-  application declines `HOST_JMP_NOT_SET`.
+  count. A negative variant checks that an unarmed application declines `HOST_JMP_NOT_SET`.
 - `test-range-replay-host-fence-timeout`, in the same directory, sets
   `ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS=1000` and opens a range while a kernel on another
-  stream spins on a flag in host memory. The range must decline with `CONCURRENT_DISPATCH` after
+  stream spins on a flag in host memory. The range must decline with `FENCE_TIMEOUT` after
   about a second and run once. Its body releases the kernel, and a second range opened after that
   must replay every pass from the restored state.

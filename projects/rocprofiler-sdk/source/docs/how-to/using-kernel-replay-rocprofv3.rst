@@ -69,6 +69,11 @@ Collecting counters with kernel replay
 counter groups (one pass per group). There is no separate pass-count flag. ``rocprofv3`` uses
 callback dispatch counting for counter records; ``replay_pass`` is emitted on that path.
 
+``--kernel-replay-beta-enabled`` only acknowledges the beta; it does not select kernel replay.
+Passing it without ``--replay-mode kernel`` or an input-file job with ``replay_mode: kernel`` is
+rejected rather than ignored, so a command line that asks only for the acknowledgement cannot
+quietly fall back to application replay.
+
 .. code-block:: bash
 
    rocprofv3 --pmc SQ_WAVES GRBM_COUNT --pmc GRBM_GUI_ACTIVE --replay-mode kernel --kernel-replay-beta-enabled -- <application_path>
@@ -156,11 +161,16 @@ columns and continues to report the sum across hardware instances.
 What is snapshotted
 ===================
 
-Snapshot and restore are implemented in the SDK. Between passes, kernel replay restores
-coarse-grained device VRAM and module-scope ``__device__`` / ``__constant__`` variables. Unified,
-managed, ``hipMallocAsync``, host, fine-grained, kernarg, and executable allocations are not
-restored. Capture is a full in-memory copy; cost is ``O(tracked_bytes × passes)``. See
-:ref:`kernel-replay-memory-snapshot` and :ref:`using-kernel-replay`.
+Between passes, kernel replay restores tracked coarse-grained device VRAM and module-scope
+``__device__`` / ``__constant__`` variables exposed as HSA variable symbols. Internal or static
+state not exposed as symbols is not restored. Detected unsupported argument memory, failed
+snapshot capture, or failed required memory checks cause the dispatch to run once without replay.
+Capture is a full in-memory copy; cost is ``O(tracked_bytes × passes)``.
+
+The guard is best effort: it checks metadata-described pointers, ``by_value`` arguments of at
+least 16 bytes, and printf/hostcall/heap pointers. Other hidden arguments, smaller aggregates,
+pointer fields off the eight-byte scan stride, and indirect pointers can be missed.
+See :ref:`kernel-replay-memory-snapshot` and :ref:`using-kernel-replay`.
 
 The last executed pass is **not** restored, so the application sees the memory the kernel actually
 produced.
@@ -195,23 +205,33 @@ Limitations (CLI)
 Range replay
 ============
 
-``--replay-mode range`` collects every ``--pmc`` group once per marked phase instead of once per
-dispatch. The phase is an outermost ``roctxRangePush`` / ``roctxRangePop`` (or ``roctxRangeStart``
-/ ``roctxRangeStop``). An application can mark it directly with ``rocprofiler_range_replay_begin``
-and ``rocprofiler_range_replay_end``. One device-memory snapshot covers the whole phase.
+``--replay-mode range-host`` collects every ``--pmc`` group once per phase the application marks,
+instead of once per dispatch. For each extra pass it re-runs the application's own code inside the
+marked phase, so copies, several streams, graph launches, and host computation inside the phase
+take part. Device memory, and host memory the application registered with ``roctxTrackHostMemory``
+(or ``rocprofiler_range_replay_host_track_memory``), are restored to their values at the start of
+the phase before each extra pass. The SDK does not record or re-submit dispatch packets.
 
-``--replay-mode range-host`` re-runs the application's own code for each extra pass, so copies,
-several streams, and graph launches inside the phase take part. The application has to open the
-range with ``ROCPROFILER_RANGE_REPLAY_HOST_BEGIN``. ``rocprofv3`` does not insert that jump.
+The primary front-end uses ordinary ROCTx function calls (``roctxRangePushA`` / ``roctxRangePop``
+/ ``roctxTrackHostMemory``) compiled against the replay-aware ``rocprofiler-sdk-roctx/roctx.h``
+header (on x86-64 Linux, ``roctxRangePushA`` binds to ``roctxRangePushAReplayable`` with
+``returns_twice`` unless ``ROCTX_DISABLE_RANGE_REPLAY`` is defined). Use ``--replay-range-name``
+to replay only ROCTx ranges with a specific message; otherwise every replayable range is replayed.
+The ``#if !defined(ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO)`` macro front-end
+(``ROCPROFILER_RANGE_REPLAY_HOST_BEGIN`` / ``rocprofiler_range_replay_end``) is also supported as
+a side option. If the application never opens a replayable range, the run is an ordinary run with
+one pass of counters. If it calls ``rocprofiler_range_replay_begin`` without arming a jump buffer,
+the range runs once and reports ``HOST_JMP_NOT_SET``.
 
-Both require ``--kernel-replay-beta-enabled`` and counter collection, and they reject ``--att``,
-PC sampling, and ``--spm`` for the same reason kernel replay does. A phase that packet replay
-cannot reproduce is declined and runs once. This includes a copy into device memory, a second
-queue, or a graph launch.
+``--replay-mode range-host`` requires ``--kernel-replay-beta-enabled`` and counter collection, and
+it rejects ``--att``, PC sampling, and ``--spm`` for the same reason kernel replay does. A phase
+the SDK cannot restore safely is declined and runs once, for example when another thread
+submits GPU work during the phase. See :ref:`range-replay-conceptual` for the full list.
 
 .. code-block:: shell
 
-   rocprofv3 --pmc SQ_WAVES --pmc TCC_HIT --replay-mode range --kernel-replay-beta-enabled -- ./app
+   rocprofv3 --pmc SQ_WAVES --pmc TCC_HIT --replay-mode range-host --kernel-replay-beta-enabled -- ./app
+   rocprofv3 --pmc SQ_WAVES --pmc TCC_HIT --replay-mode range-host --replay-range-name timestep --kernel-replay-beta-enabled -- ./app
 
 Range replay is experimental. The SDK service is not in a ROCm release yet.
 

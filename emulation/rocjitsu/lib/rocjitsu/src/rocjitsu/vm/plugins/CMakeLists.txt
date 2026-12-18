@@ -18,7 +18,10 @@ rj_add_object_library(
 )
 target_link_libraries(
     rocjitsu_plugin_race_detector
-    INTERFACE $<TARGET_OBJECTS:rocjitsu_wait_counter_policy>
+    PRIVATE flatbuffers
+    INTERFACE
+        $<TARGET_OBJECTS:rocjitsu_wait_counter_policy>
+        $<TARGET_OBJECTS:rocjitsu_waitcheck_target>
 )
 
 rj_add_object_library(
@@ -30,6 +33,13 @@ rj_add_object_library(
     rocjitsu_plugin_instruction_mix
     instruction_mix/plugin.cpp
 )
+
+rj_add_object_library(
+    rocjitsu_plugin_lds_banks
+    lds_banks/plugin.cpp
+    lds_banks/bank_model.cpp
+)
+target_link_libraries(rocjitsu_plugin_lds_banks PRIVATE flatbuffers)
 
 if(ROCJITSU_ENABLE_PERFSIM_PLUGIN)
     rj_add_object_library(
@@ -100,9 +110,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 wait_policy_objects
                 rocjitsu_wait_counter_policy
             )
+            rj_vptr_free_object_library(wait_target_objects rocjitsu_waitcheck_target)
             target_link_libraries(
                 ${plugin_objects}
-                INTERFACE $<TARGET_OBJECTS:${wait_policy_objects}>
+                INTERFACE
+                    $<TARGET_OBJECTS:${wait_policy_objects}>
+                    $<TARGET_OBJECTS:${wait_target_objects}>
             )
         endif()
         # Link the plugin's own logic. Any simulator code it references is
@@ -112,7 +125,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         # nothing from the simulator at load time.
         target_link_libraries(
             ${target}
-            PRIVATE ${plugin_objects} rocm_runtime::runtime_headers
+            PRIVATE
+                ${plugin_objects}
+                rocm_runtime::runtime_headers
+                rj_arith_headers
+                rocjitsu_host_arrays
         )
         add_dependencies(${target} flatbuffers_schemas)
         # Hide everything except the loader exports (which carry an explicit
@@ -156,6 +173,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # the soname from that name, so the output name must carry the hyphen too.
     rj_add_plugin_so(instruction-mix rocjitsu_plugin_instruction_mix
         ${CMAKE_CURRENT_SOURCE_DIR}/instruction_mix/plugin_export.cpp
+    )
+    rj_add_plugin_so(lds-banks rocjitsu_plugin_lds_banks
+        ${CMAKE_CURRENT_SOURCE_DIR}/lds_banks/plugin_export.cpp
     )
     if(ROCJITSU_ENABLE_PERFSIM_PLUGIN)
         rj_add_plugin_so(perfsim rocjitsu_plugin_perfsim
