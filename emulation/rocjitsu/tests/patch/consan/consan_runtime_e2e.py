@@ -356,7 +356,7 @@ def process_group_members(group):
     return sorted(members)
 
 
-def describe_hung_process(pid):
+def describe_hung_process(pid, gdb, deadline):
     process = Path('/proc') / str(pid)
     command = read_proc(process / 'cmdline').replace('\0', ' ')
     lines = [f'process {pid}: {command}']
@@ -372,9 +372,12 @@ def describe_hung_process(pid):
             f'  thread {task.name} {read_proc(task / "comm")}: state {state}, '
             f'wchan {read_proc(task / "wchan")}, syscall {syscall}'
         )
-    gdb = shutil.which('gdb')
     if gdb is None:
         lines.append('  gdb not found; no user-space backtraces')
+        return lines
+    timeout = deadline - time.monotonic()
+    if timeout <= 0:
+        lines.append('  gdb time budget exhausted')
         return lines
     try:
         result = subprocess.run(
@@ -392,19 +395,24 @@ def describe_hung_process(pid):
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=GDB_TIMEOUT_SECONDS,
+            errors='replace',
+            timeout=timeout,
             check=False,
         )
         lines += [result.stdout, result.stderr]
     except subprocess.TimeoutExpired:
-        lines.append(f'  gdb did not finish within {GDB_TIMEOUT_SECONDS} seconds')
+        lines.append(f'  gdb did not finish within {timeout:g} seconds')
+    except OSError as error:
+        lines.append(f'  gdb could not start: {error.strerror}')
     return lines
 
 
 def describe_hung_group(group):
+    gdb = shutil.which('gdb')
+    deadline = time.monotonic() + GDB_TIMEOUT_SECONDS
     lines = []
     for pid in process_group_members(group):
-        lines += describe_hung_process(pid)
+        lines += describe_hung_process(pid, gdb, deadline)
     return '\n'.join(lines) + '\n'
 
 
@@ -466,7 +474,8 @@ class Driver:
                     *argv,
                 ]
         started = time.perf_counter()
-        process = subprocess.Popen(
+        hang = None
+        with subprocess.Popen(
             argv,
             env=environment or self.environment,
             stdout=subprocess.PIPE,
@@ -474,18 +483,20 @@ class Driver:
             text=True,
             start_new_session=True,
             preexec_fn=allow_any_tracer,
-        )
-        hang = None
-        try:
-            stdout, stderr = process.communicate(timeout=RUN_TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            hang = describe_hung_group(process.pid)
-        finally:
-            # Terminal interrupts do not reach the command's own session.
-            if process.returncode is None:
-                os.killpg(process.pid, signal.SIGKILL)
-        if hang is not None:
-            stdout, stderr = process.communicate()
+        ) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=RUN_TIMEOUT_SECONDS)
+            except subprocess.TimeoutExpired:
+                hang = describe_hung_group(process.pid)
+            finally:
+                # Terminal interrupts do not reach the command's own session.
+                if process.returncode is None:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            if hang is not None:
+                stdout, stderr = process.communicate()
         (self.directory / f'{label}.stdout').write_text(stdout)
         (self.directory / f'{label}.stderr').write_text(stderr)
         self.commands.append(
