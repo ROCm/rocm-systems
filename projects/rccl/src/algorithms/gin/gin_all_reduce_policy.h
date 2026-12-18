@@ -21,7 +21,8 @@
 constexpr int kGinAllReduceLsaCtas = 56;
 constexpr int kGinAllReduceLsaTwoShotCtasPerPeer = 8;
 constexpr int kGinAllReduceLsaTwoShotMaxCtas = kGinAllReduceLsaTwoShotCtasPerPeer * 16;
-constexpr int kGinAllReduceMaxRanks = 8;
+// Anvil's peer table (kGinAnvilIpcMaxRanks) bounds a fabric pod communicator to 16 ranks.
+constexpr int kGinAllReduceMaxRanks = 16;
 
 constexpr int kGinAllReduceMinBytes = 512ULL * 1024;
 constexpr int kGinAllReduceLsaThreadsPerCta = 512;
