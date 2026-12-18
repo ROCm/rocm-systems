@@ -272,6 +272,13 @@ HIP_TEST_CASE(Unit_hipMemcpy2DToArrayAsync_Capture) {
 
   constexpr size_t kHostRowBytes = sizeof(float) * kNumWidth;
   auto host_data = std::make_unique<float[]>(kNumWidth * kNumHeight);
+  auto read_back = std::make_unique<float[]>(kNumWidth * kNumHeight);
+  for (int i = 0; i < kNumWidth * kNumHeight; ++i) {
+    host_data[i] = static_cast<float>(i);
+  }
+  // The host buffer is pageable, so with hipMemcpyDefault the captured node has a pageable
+  // pointer on one side and the array on the other.
+  const auto kind = GENERATE(hipMemcpyHostToDevice, hipMemcpyDefault);
 
   hipStream_t stream = nullptr;
   HIP_CHECK(hipStreamCreate(&stream));
@@ -283,8 +290,15 @@ HIP_TEST_CASE(Unit_hipMemcpy2DToArrayAsync_Capture) {
   GENERATE_CAPTURE();
   BEGIN_CAPTURE(stream);
   HIP_CHECK(hipMemcpy2DToArrayAsync(device_array, 0, 0, host_data.get(), kHostRowBytes,
-                                    kHostRowBytes, kNumHeight, hipMemcpyHostToDevice, stream));
+                                    kHostRowBytes, kNumHeight, kind, stream));
   END_CAPTURE(stream);
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  HIP_CHECK(hipMemcpy2DFromArray(read_back.get(), kHostRowBytes, device_array, 0, 0, kHostRowBytes,
+                                 kNumHeight, hipMemcpyDeviceToHost));
+  for (int i = 0; i < kNumWidth * kNumHeight; ++i) {
+    REQUIRE(read_back[i] == host_data[i]);
+  }
 
   HIP_CHECK(hipStreamDestroy(stream));
   HIP_CHECK(hipFreeArray(device_array));
