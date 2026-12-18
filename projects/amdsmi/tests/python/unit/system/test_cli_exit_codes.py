@@ -1416,6 +1416,9 @@ class _FakeGpuLogger:
     def is_csv_format(self):
         return self.format == "csv"
 
+    def is_human_readable_format(self):
+        return True
+
     def print_output(self, multiple_device_enabled=False):
         pass
 
@@ -1508,6 +1511,7 @@ def _make_set_gpu_cmd(set_value):
     cmd.logger = _FakeGpuLogger()
     cmd.device_handles = []
     cmd.group_check_printed = True
+    cmd._set_hints = []  # set_value() empties the hint queue before set_gpu()
     cmd.helpers.is_baremetal = lambda: True
     cmd.helpers.get_gpu_id_from_device_handle = lambda input_device_handle: 0
     return cmd
