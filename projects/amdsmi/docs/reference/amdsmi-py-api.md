@@ -1439,7 +1439,7 @@ Field | Description | Units
 `gfx_voltage` | voltage gfx | mV
 `soc_voltage` | voltage soc | mV
 `mem_voltage` | voltage mem | mV
-`power_limit` | power limit | uW
+`power_limit` | power limit | W
 `ubb_power` | UBB (baseboard) node power | W
 
 Exceptions that can be thrown by `amdsmi_get_power_info` function:
