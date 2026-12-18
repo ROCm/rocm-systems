@@ -398,6 +398,17 @@ class GDAContext : public Context {
   __device__ void internal_getmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe,
                                            int qp_index);
 
+  /**
+   * @brief Collectivity of the PostGroup used by the workers of a tile operation at scope S.
+   *
+   * All lanes of a wavefront share one QP, so wavefront and workgroup workers use Uniform.
+   * Thread-scope workers use Fanout: only valid because the thread-level callers (tile_reduce)
+   * are single-thread calls by contract, so at most one lane of the wavefront is active.
+   */
+  template <APIScope S>
+  static constexpr WFCollectivity tile_worker_collectivity =
+      (S == APIScope::Thread) ? WFCollectivity::Fanout : WFCollectivity::Uniform;
+
   template <WFCollectivity C>
   __device__ void tile_finish_put(int pe, int qp_index, PostGroup<C> post_group);
 
@@ -414,22 +425,16 @@ class GDAContext : public Context {
    * own WQE. Lanes that already fell out of a striped loop are simply absent
    * from the group, so unequal per-lane chunk counts are fine.
    *
-   * These must not use PostGroup<WFCollectivity::Fanout>: it takes the SQ lock
-   * per lane and advances the SQ producer non-atomically, which is only valid
-   * when every active lane holds a *different* QP. With one QP per wave the
-   * lock holder cannot make progress until its peers leave the spin loop, so
-   * the wave deadlocks.
-   *
-   * @p pe must be wave-uniform here (it is, since it also selects the shared
-   * QP), so the collective group spans every active lane.
+   * @p post_group is reconverged at the post, so it may have been built before
+   * the striped loop: lanes that left the loop are dropped from the group.
    */
-  __device__ void tile_put_chunk_nbi(char* dst, const char* src, size_t bytes, int pe,
-                                     int qp_index);
-  __device__ void tile_get_chunk_nbi(char* dst, const char* src, size_t bytes, int pe,
-                                     int qp_index);
-  __device__ int tile_qp_index_for_worker(int pe, int worker_id, int worker_count);
-  __device__ void tile_quiet_gda_workers(int pe, int worker_id, int worker_count,
-                                         int wave_qp_index);
+  template <WFCollectivity C>
+  __device__ void tile_put_chunk_nbi(char* dst, const char* src, size_t bytes, int qp_index,
+                                     PostGroup<C> post_group);
+  template <WFCollectivity C>
+  __device__ void tile_get_chunk_nbi(char* dst, const char* src, size_t bytes, int qp_index,
+                                     PostGroup<C> post_group);
+
   /**
    * @brief Post one NBI put for a contiguous region.
    *
@@ -438,71 +443,87 @@ class GDAContext : public Context {
    * latency without extra link parallelism. Strided layouts stripe separately.
    * Does not quiet.
    */
-  __device__ void tile_put_contig_slices_nbi(char* dst, const char* src, size_t bytes, int pe,
-                                             int qp_index, int worker_id, int worker_count);
+  template <WFCollectivity C>
+  __device__ void tile_put_contig_slices_nbi(char* dst, const char* src, size_t bytes, int qp_index,
+                                             PostGroup<C> post_group, int worker_id,
+                                             int worker_count);
   /** @brief Post one NBI get for a contiguous region. See tile_put_contig_slices_nbi. */
-  __device__ void tile_get_contig_slices_nbi(char* dst, const char* src, size_t bytes, int pe,
-                                             int qp_index, int worker_id, int worker_count);
+  template <WFCollectivity C>
+  __device__ void tile_get_contig_slices_nbi(char* dst, const char* src, size_t bytes, int qp_index,
+                                             PostGroup<C> post_group, int worker_id,
+                                             int worker_count);
 
   /**
    * @brief Post NBI puts for contiguous rows, striped across workers.
    * Strides are in bytes between consecutive rows.
    */
+  template <WFCollectivity C>
   __device__ void tile_put_rows_nbi(char* dst_base, const char* src_base,
                                     size_t dst_row_stride_bytes, size_t src_row_stride_bytes,
-                                    size_t num_rows, size_t row_bytes, int pe, int qp_index,
-                                    int worker_id, int worker_count);
+                                    size_t num_rows, size_t row_bytes, int qp_index,
+                                    PostGroup<C> post_group, int worker_id, int worker_count);
 
   /**
    * @brief Post NBI puts for contiguous columns, striped across workers.
    * Strides are in bytes between consecutive columns.
    */
+  template <WFCollectivity C>
   __device__ void tile_put_cols_nbi(char* dst_base, const char* src_base,
                                     size_t dst_col_stride_bytes, size_t src_col_stride_bytes,
-                                    size_t num_cols, size_t col_bytes, int pe, int qp_index,
-                                    int worker_id, int worker_count);
+                                    size_t num_cols, size_t col_bytes, int qp_index,
+                                    PostGroup<C> post_group, int worker_id, int worker_count);
 
   /**
    * @brief Post NBI gets for contiguous rows, striped across workers.
    */
+  template <WFCollectivity C>
   __device__ void tile_get_rows_nbi(char* dst_base, const char* src_base,
                                     size_t dst_row_stride_bytes, size_t src_row_stride_bytes,
-                                    size_t num_rows, size_t row_bytes, int pe, int qp_index,
-                                    int worker_id, int worker_count);
+                                    size_t num_rows, size_t row_bytes, int qp_index,
+                                    PostGroup<C> post_group, int worker_id, int worker_count);
 
   /**
    * @brief Post NBI gets for contiguous columns, striped across workers.
    */
+  template <WFCollectivity C>
   __device__ void tile_get_cols_nbi(char* dst_base, const char* src_base,
                                     size_t dst_col_stride_bytes, size_t src_col_stride_bytes,
-                                    size_t num_cols, size_t col_bytes, int pe, int qp_index,
-                                    int worker_id, int worker_count);
+                                    size_t num_cols, size_t col_bytes, int qp_index,
+                                    PostGroup<C> post_group, int worker_id, int worker_count);
 
+  template <WFCollectivity C>
   __device__ void tile_put_strided_2d_nbi(char* dst_base, const char* src_base, size_t dst_s0,
                                           size_t dst_s1, size_t src_s0, size_t src_s1,
                                           size_t extent0, size_t extent1, size_t element_size,
-                                          int pe, int qp_index, int worker_id, int worker_count);
+                                          int qp_index, PostGroup<C> post_group, int worker_id,
+                                          int worker_count);
+  template <WFCollectivity C>
   __device__ void tile_get_strided_2d_nbi(char* dst_base, const char* src_base, size_t dst_s0,
                                           size_t dst_s1, size_t src_s0, size_t src_s1,
                                           size_t extent0, size_t extent1, size_t element_size,
-                                          int pe, int qp_index, int worker_id, int worker_count);
+                                          int qp_index, PostGroup<C> post_group, int worker_id,
+                                          int worker_count);
 
   /**
    * @brief Post NBI puts for an N-D strided tile, striped across workers.
    * A packed innermost dimension is posted as one transfer per run;
    * otherwise one transfer is posted per element.
    */
-  __device__ void tile_put_strided_nd_nbi(const TileView& view, int pe, int qp_index, int worker_id,
-                                          int worker_count);
+  template <WFCollectivity C>
+  __device__ void tile_put_strided_nd_nbi(const TileView& view, int qp_index,
+                                          PostGroup<C> post_group, int worker_id, int worker_count);
   /** @brief Post NBI gets for an N-D strided tile. See tile_put_strided_nd_nbi. */
-  __device__ void tile_get_strided_nd_nbi(const TileView& view, int pe, int qp_index, int worker_id,
-                                          int worker_count);
+  template <WFCollectivity C>
+  __device__ void tile_get_strided_nd_nbi(const TileView& view, int qp_index,
+                                          PostGroup<C> post_group, int worker_id, int worker_count);
 
+  template <APIScope S>
   __device__ void tile_put_gda_workers(void* dst_data, const void* src_data,
                                        const size_t* dst_strides, const size_t* src_strides,
                                        const size_t* start_coord, const size_t* boundary, int ndim,
                                        size_t element_size, int pe, int worker_id,
                                        int worker_count);
+  template <APIScope S>
   __device__ void tile_get_gda_workers(void* dst_data, const void* src_data,
                                        const size_t* dst_strides, const size_t* src_strides,
                                        const size_t* start_coord, const size_t* boundary, int ndim,
@@ -524,7 +545,7 @@ class GDAContext : public Context {
   __device__ T internal_amo_swap(void* dst, T value, int pe, int qp_index, PostGroup<C> post_group);
 
   /**
-   * @brief Get the Queue Pair index to use for a given PE
+   * @brief Get the Queue Pair index to use for a given PE.
    */
   template <WFCollectivity C>
   __device__ __forceinline__ uint32_t get_qp_index(int pe, PostGroup<C> post_group);
@@ -535,8 +556,18 @@ class GDAContext : public Context {
     uint32_t qp_index;
   };
 
+  /**
+   * @brief Get the PostGroup and Queue Pair index to use for a given PE.
+   */
   template <WFCollectivity C>
   __device__ __forceinline__ QPSelection<C> select_qp(int pe);
+
+  /**
+   * @brief Get the PostGroup and Queue Pair index to use for the workers of a tile operation.
+   */
+  template <APIScope S>
+  __device__ QPSelection<tile_worker_collectivity<S>> tile_select_qp(int pe, int worker_id,
+                                                                     int worker_count);
 
   // Temporary scratchpad memory used by internal barrier algorithms.
   int64_t* barrier_sync{nullptr};
@@ -687,7 +718,7 @@ class GDAContext : public Context {
                                     const size_t* start_coord, const size_t* boundary, int ndim,
                                     size_t element_size, int root, uint64_t flags);
 
-  template <typename T, ROCSHMEM_OP Op>
+  template <typename T, ROCSHMEM_OP Op, APIScope S>
   __device__ int tile_reduce_typed_impl(rocshmem_team_t team, const void* src_data,
                                         const size_t* src_strides, const size_t* start_coord,
                                         const size_t* boundary, int ndim, int root,

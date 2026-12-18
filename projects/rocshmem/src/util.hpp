@@ -399,6 +399,14 @@ __device__ __forceinline__ bool is_last_active_lane() {
   return is_last_active_lane(get_active_lane_mask());
 }
 
+/*
+ * Thread-level collectives (sync, barrier, tile_reduce, ...) are single-thread calls by contract.
+ * Checks, in debug builds only, that at most one lane of the calling wavefront is active.
+ */
+[[maybe_unused]] __device__ __forceinline__ void assert_single_thread_caller() {
+  assert(get_active_lane_count() == 1);
+}
+
 /**
  * Grid barrier implementation using a global counter.
  * All the work-groups must be co-resident on the GPU for this to work
