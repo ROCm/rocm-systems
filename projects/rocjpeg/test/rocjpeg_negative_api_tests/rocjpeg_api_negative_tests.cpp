@@ -2420,14 +2420,16 @@ int RocJpegApiNegativeTests::TestDecodeAfterFailedParse() {
         }
         return true;
     };
-    // Returns the number of bytes of destination k that no longer hold kOutputFill.
-    auto count_written = [&](int k) {
+    // Sets written to the number of bytes of destination k that no longer hold kOutputFill. Returns false if the
+    // output cannot be read back, so no caller mistakes a failed readback for a written or an untouched output.
+    auto count_written = [&](int k, size_t &written) {
         std::vector<uint8_t> output(output_size);
         if (hipMemcpy(output.data(), buffers[k].get(), output_size, hipMemcpyDeviceToHost) != hipSuccess) {
             std::cerr << "Failed to copy the output of destination " << k << " to the host" << std::endl;
-            return output_size;
+            return false;
         }
-        return static_cast<size_t>(std::count_if(output.begin(), output.end(), [](uint8_t value) { return value != kOutputFill; }));
+        written = static_cast<size_t>(std::count_if(output.begin(), output.end(), [](uint8_t value) { return value != kOutputFill; }));
+        return true;
     };
 
     // Runs rocJpegGetImageInfo and every decode function on stream handle index 1, which must return expected each time.
@@ -2498,7 +2500,10 @@ int RocJpegApiNegativeTests::TestDecodeAfterFailedParse() {
         }
         // The batches are checked before any image is submitted, so not even the valid image may be written.
         for (int k = 0; k < 2; k++) {
-            const size_t written = count_written(k);
+            size_t written = 0;
+            if (!count_written(k, written)) {
+                return EXIT_FAILURE;
+            }
             if (written != 0) {
                 std::cerr << "Decodes after " << label << ": Expected nothing written to destination " << k << " but " << written
                           << " of its " << output_size << " bytes were written" << std::endl;
@@ -2585,7 +2590,11 @@ int RocJpegApiNegativeTests::TestDecodeAfterFailedParse() {
                   << rocJpegGetErrorName(rocjpeg_status) << " (" << static_cast<int>(rocjpeg_status) << ")" << std::endl;
         return EXIT_FAILURE;
     }
-    if (count_written(1) == 0) {
+    size_t written = 0;
+    if (!count_written(1, written)) {
+        return EXIT_FAILURE;
+    }
+    if (written == 0) {
         std::cerr << "rocJpegDecode of the " << width << "x" << height << " flat JPEG parsed again after the failed parses: Expected the output to be written" << std::endl;
         return EXIT_FAILURE;
     }
