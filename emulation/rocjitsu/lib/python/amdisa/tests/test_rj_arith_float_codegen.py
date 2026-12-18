@@ -2576,6 +2576,9 @@ def test_cdna_ternary_selection_mapping(arch):
                 assert_not_routes_symbol(generated, inherited)
         if name.endswith('_F16'):
             assert ', true, true);' not in body
+        assert (
+            'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body
+        ) == (arch == 'cdna3')
         assert 'RJ_INTERNAL_ARITH_ALU_NEG_C' in body
 
 

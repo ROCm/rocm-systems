@@ -387,16 +387,27 @@ gfx942 and gfx950 FP32/FP64 MIN/MAX use the unsuffixed entries, which also selec
 two NaNs; with `IEEE=1` both models return the first signaling NaN, quieted. Those entries accept
 `bit_exact_strict_with_fp_status` and report RDNA status, so gfx942 and gfx950 callers must reject
 that mode before calling them, as the VM does. gfx942 also calls the `_gfx950` F16 MIN/MAX and
-F16/F32 MIN3/MAX3/MED3 entries (MI300A/X), and keeps `_gfx942` for packed FP16. gfx950 also
+F16/F32 MIN3/MAX3/MED3 entries (MI300A/X; because those `_gfx950` ternary entries report MI350X
+`TRAPSTS` in `bit_exact_strict_with_fp_status`, gfx942 callers must reject mode 3 before calling
+them, as the VM does), and keeps `_gfx942` for packed FP16. gfx950 also
 has propagating FP32 MINIMUM3/MAXIMUM3 and MI350X-calibrated packed FP16 MINIMUM3/MAXIMUM3
 (`_gfx950`, preserving quieted first-NaN payloads and selected denormals). gfx1250 supports
 numeric and propagating binary/ternary selection, including packed FP16 forms. Loose retains its
 respective numerical and output-control policies, with scalar, AVX2 and AVX-512 paths.
 
-FP-status reporting is not implemented for the suffixed CDNA selection entry points, so they return
-`RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS` in `bit_exact_strict_with_fp_status` and the VM stops
-execution. gfx950 propagating FP32 ternary selection
-ignores OMOD in every MODE and still applies CLAMP, as MI350X does. Selected NaN inputs are rejected
+On gfx950, the non-DPP `_gfx950` ternary selection entries (F16/F32 MIN3/MAX3/MED3 with `OMOD`
+clear or `mul:2`/`div:2`, and F32 MINIMUM3/MAXIMUM3 across all `OMOD` encodings) and packed FP16
+selection entries (`PK_MIN_F16`/`PK_MAX_F16` and `PK_MINIMUM3_F16`/`PK_MAXIMUM3_F16`) accept
+`bit_exact_strict_with_fp_status`. In that mode, MI350X-calibrated `TRAPSTS` causes (`INVALID` and
+staged `INPUT_DENORM`, with `MED3` requiring all three sources to be finite for `INPUT_DENORM` and
+F32 MINIMUM3/MAXIMUM3 not gating first-pair `INPUT_DENORM` on `C`) are accumulated only when
+`DX10_CLAMP == 0` and instruction `CLAMP` is clear; `mul:2` and `div:2` also suppress `TRAPSTS`
+updates on MIN3/MAX3/MED3 while leaving `TRAPSTS` reporting active on F32 MINIMUM3/MAXIMUM3 (which
+ignore `OMOD` in every MODE for both value and `TRAPSTS` while still honoring `CLAMP`). Unpacked
+`_gfx950` F16 MIN/MAX, `_gfx950` ternary DPP or MIN3/MAX3/MED3 `OMOD_4`, and the `_gfx942` and
+`_gfx1250` suffixed selection entry points do not implement FP-status reporting, so they return
+`RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS` in `bit_exact_strict_with_fp_status` and the VM
+stops execution. Selected NaN inputs are rejected
 for gfx1250 packed FP16 MINIMUM3/MAXIMUM3 and gfx1250 packed FP16 MINIMUM/MAXIMUM, pending target
 qualification. Rejection leaves the destination unchanged.
 
