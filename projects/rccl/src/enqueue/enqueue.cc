@@ -2039,7 +2039,7 @@ static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch,
         // RCCL: NCCL requires equal send and recv counts to self. RCCL also accepts different counts, as MPI does:
         // an out-of-place send larger than the recv is an error, and otherwise only the smaller size is copied.
         if (sendBytes != recvBytes) {
-          // In place, send and recv are one buffer and the copy changes nothing, so a larger send is not an error.
+          // A larger send is an error only out of place: in place, send and recv are one buffer.
           if (sendBytes > recvBytes && send->buff != recv->buff) {
             WARN("Mismatch between send and recv bytes to self: sending %zd bytes, but receiving only %zd bytes",
                  sendBytes, recvBytes);
