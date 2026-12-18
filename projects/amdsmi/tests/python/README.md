@@ -35,6 +35,7 @@ tests/python/
 ├── common/                 # shared runner + helpers (common.py, runcmd.py)
 ├── unit/                   # pure-logic tests
 │   ├── system/             #   test_bdf.py, test_check_res.py, NIC tests (test_*nic*.py)
+│   ├── cpu/                #   cli_metric_cpu_flags, cpu_getter_handle_validation
 │   └── gpu/                #   apu_metrics, ...
 ├── functional/             # hardware tests (require a live device + root)
 │   ├── gpu/  cpu/  ifoe/  system/
@@ -302,13 +303,19 @@ before `amdsmi_shut_down()`. `unit/system/test_cpu_state_restore_guard.py` enfor
 this. CLI classes initialize the library only in `setUpClass`, so one that writes
 CPU state must also initialize it in `setUp`.
 
-The restored settings are `CPU_STATE_ENTRIES` in `common/common.py`. A setting
-that does not return to its saved value fails the test with a `RESTORE FAILED`
-line. When a test starts writing a setting that has a getter, add an entry.
+The restored settings are `CPU_STATE_ENTRIES` in `common/common.py`. Settings that
+changed are written back in table order, then every saved setting is re-read, so a
+later write that disturbs an earlier one is caught. A setting that does not return
+to its saved value fails the test with a `RESTORE FAILED` line. When a test starts
+writing a setting that has a getter, add an entry. Order matters: APB status comes
+after the DF P-state range, because APB disable pins a DF P-state.
 
-Not restored: settings without a getter (socket boost limit, DF P-state range,
-GMI3 and xGMI link width, PCIe link rate, APB), LCLK DPM levels on NBIOs other
-than 0, and power-efficiency mode outside family 1Ah model 50h-5Fh. On
+The APB status, DF P-state range and xGMI width getters return `NOT_SUPPORTED`
+below HSMP protocol 7 and outside Family 1Ah Model 50h-5Fh. On those hosts the three
+settings are not saved, and the `test_pstate` / `test_xgmi` write tests skip.
+
+Not restored: settings without a getter (socket boost limit, GMI3 link width,
+PCIe link rate), LCLK DPM levels on NBIOs other than 0, and power-efficiency mode outside family 1Ah model 50h-5Fh. On
 multi-socket hosts, core boost limits on sockets other than 0 need the library
 fix for CPU core routing.
 

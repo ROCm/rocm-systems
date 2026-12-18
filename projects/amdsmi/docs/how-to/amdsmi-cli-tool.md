@@ -390,10 +390,12 @@ Gets metrics and performance information about the specified GPU.
 usage: amd-smi metric [-h] [-g GPU [GPU ...] | -U CPU [CPU ...] | -O CORE [CORE ...]]
                       [-w INTERVAL] [-W TIME] [-i ITERATIONS] [-m] [-u] [-p] [-c] [-t]
                       [-P] [-e] [-k] [-f] [-C] [-o] [-l] [-x] [-E] [-X] [--cpu-power-metrics]
-                      [--cpu-prochot] [--cpu-freq-metrics] [--cpu-c0-res]
+                      [--cpu-prochot] [--cpu-xgmi-link-width] [--cpu-apb-status]
+                      [--cpu-freq-metrics] [--cpu-c0-res]
                       [--cpu-lclk-dpm-level NBIOID] [--cpu-pwr-svi-telemetry-rails]
                       [--cpu-io-bandwidth IO_BW LINKID_NAME]
-                      [--cpu-xgmi-bandwidth XGMI_BW LINKID_NAME] [--cpu-metrics-ver]
+                      [--cpu-xgmi-bandwidth XGMI_BW LINKID_NAME] [--cpu-df-pstate-range]
+                      [--cpu-metrics-ver]
                       [--cpu-metrics-table] [--cpu-socket-energy] [--cpu-ddr-bandwidth]
                       [--cpu-temp] [--cpu-dimm-temp-range-rate DIMM_ADDR]
                       [--cpu-dimm-pow-consumption DIMM_ADDR]
@@ -435,6 +437,8 @@ Watch Arguments:
 CPU Arguments:
   --cpu-power-metrics                       CPU power metrics
   --cpu-prochot                             Displays prochot status
+  --cpu-xgmi-link-width                     Displays XGMI link width range, min and max values for the selected CPU. Values are encoded width levels (0-2), not lane counts: 0 = 2 lanes, 1 = 8 lanes, 2 = 16 lanes
+  --cpu-apb-status                          Displays APB status
   --cpu-freq-metrics                        Displays currentFclkMemclk frequencies and cclk frequency limit
   --cpu-c0-res                              Displays C0 residency
   --cpu-lclk-dpm-level NBIOID               Displays lclk dpm level range. Requires socket ID and NBOID as inputs
@@ -446,7 +450,8 @@ CPU Arguments:
                                              input parameters are bandwidth type(1,2,4) and link ID encodings
                                              i.e. P2, P3, G0 - G7
   --cpu-pwr-eff-mode                        Displays current power efficiency mode.
-                                             For Family 1Ah Models 50h-57h onwards and MODE= 4 or 5, displays utilization percentage and PPT limit in Watts.
+                                             For Family 1Ah Models 50h-5Fh and MODE= 4 or 5, displays utilization percentage and PPT limit in Watts.
+  --cpu-df-pstate-range                     Displays DF pstate range, min and max values for the selected CPU
   --cpu-metrics-ver                         Displays metrics table version
   --cpu-metrics-table                       Displays metric table
   --cpu-socket-energy                       Displays socket energy for the selected CPU socket
@@ -841,7 +846,7 @@ CPU Arguments:
   --cpu-pwr-eff-mode MODE [UTIL PPT_LIMIT] [MODE [UTIL PPT_LIMIT] ...]
                                                                  Sets the power efficiency mode policy. Input parameters,
                                                                   MODE(0=HighPerformance, 1=PowerEfficiency, 2=IOPerformance, 3=BalancedMemory, 4=BalancedCore, 5=BalancedCoreMemory),
-                                                                  For Family 1Ah Models 50h-57h onwards, UTIL(%)(0-100) and PPT_limit (in mW) required if MODE= 4 or 5
+                                                                  For Family 1Ah Models 50h-5Fh, UTIL(%)(0-100) and PPT_limit (in mW) required if MODE= 4 or 5
   --cpu-gmi3-link-width MIN_LW MAX_LW                            Sets max and min gmi3 link width range
   --cpu-pcie-link-rate LINK_RATE                                 Sets pcie link rate
   --cpu-df-pstate-range MAX_PSTATE MIN_PSTATE                    Sets max and min df-pstates

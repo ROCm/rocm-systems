@@ -22,6 +22,7 @@ Imported by every functional/unit leaf test and by all three runners
 
 import collections
 import contextlib
+import ctypes
 import fnmatch
 import importlib.util
 import inspect
@@ -408,6 +409,20 @@ def _same_pwr_efficiency_mode(saved, now):
     return saved == now if saved[0] in (4, 5) else saved[0] == now[0]
 
 
+def _restore_apb(handle, value):
+    if value["apb_disabled"]:
+        amdsmi.amdsmi_cpu_apb_disable(handle, value["pstate"])
+    else:
+        amdsmi.amdsmi_cpu_apb_enable(handle)
+
+
+def _same_apb(saved, now):
+    # pstate only means something while APB is disabled.
+    if saved["apb_disabled"] != now["apb_disabled"]:
+        return False
+    return not saved["apb_disabled"] or saved["pstate"] == now["pstate"]
+
+
 def _read_lclk_dpm_level(handle):
     level = amdsmi.amdsmi_get_cpu_socket_lclk_dpm_level(handle, 0)
     return (level["nbio_min_dpm_level"], level["nbio_max_dpm_level"])
@@ -435,6 +450,28 @@ CPU_STATE_ENTRIES = (
         "socket",
         _read_lclk_dpm_level,
         lambda h, v: amdsmi.amdsmi_set_cpu_socket_lclk_dpm_level(h, 0, *v),
+    ),
+    # The three getters below return NOT_SUPPORTED outside the library's HSMP
+    # read-back policy, so those sockets are not saved and never written.
+    # APB goes after the DF P-state range: APB disable pins a DF P-state.
+    CpuStateEntry(
+        "df_pstate_range",
+        "socket",
+        lambda h: amdsmi.amdsmi_get_cpu_df_pstate_range(h),
+        lambda h, v: amdsmi.amdsmi_set_cpu_df_pstate_range(h, v["min_pstate"], v["max_pstate"]),
+    ),
+    CpuStateEntry(
+        "apb_status",
+        "socket",
+        lambda h: amdsmi.amdsmi_get_cpu_apb_status(h),
+        _restore_apb,
+        same=_same_apb,
+    ),
+    CpuStateEntry(
+        "xgmi_width",
+        "socket",
+        lambda h: amdsmi.amdsmi_get_cpu_xgmi_width(h),
+        lambda h, v: amdsmi.amdsmi_set_cpu_xgmi_width(h, v["min_width"], v["max_width"]),
     ),
     # Last, so per-core limits override any socket-wide boost limit.
     CpuStateEntry(
@@ -1935,21 +1972,31 @@ class Common:
         if skipped and self.verbose == VERBOSITY_VERBOSE:
             self.print("\tCPU state not saved: " + ", ".join(skipped))
 
-    def restore_cpu_state(self):
-        """Write back the saved settings that changed and check each by reading it.
+    def cpu_state_saved(self, name, handle):
+        """True when save_cpu_state() saved setting *name* for this socket handle."""
+        key = ctypes.cast(handle, ctypes.c_void_p).value
+        return any(
+            entry.name == name and ctypes.cast(h, ctypes.c_void_p).value == key
+            for entry, _, h, _ in self._cpu_state
+        )
 
-        Failures are collected, not raised, so tearDown still reaches
-        amdsmi_shut_down(); the cleanup from save_cpu_state() reports them.
+    def restore_cpu_state(self):
+        """Write back the saved settings that changed, then re-read every saved one.
+
+        The check runs after all writes, since a later write can change a setting
+        that was already restored. Failures are collected, not raised, so tearDown
+        still reaches amdsmi_shut_down(); the cleanup from save_cpu_state() reports them.
         """
         saved, self._cpu_state = self._cpu_state, []
-        for entry, label, handle, value in saved:
-            failure = self._restore_cpu_item(entry, handle, value)
+        results = [self._write_cpu_item(entry, handle, value) for entry, _, handle, value in saved]
+        for n, (entry, label, handle, value) in enumerate(saved):
+            failure = results[n] or self._check_cpu_item(entry, handle, value)
             if failure:
                 self._cpu_restore_failures.append(
                     f"RESTORE FAILED: {entry.name} {label} {failure}, expected {value}"
                 )
 
-    def _restore_cpu_item(self, entry, handle, value):
+    def _write_cpu_item(self, entry, handle, value):
         same = entry.same or operator.eq
         with contextlib.suppress(Exception):
             if same(value, entry.read(handle)):
@@ -1958,11 +2005,14 @@ class Common:
             entry.restore(handle, value)
         except Exception as e:
             return f"write failed ({self._describe_cpu_error(e)})"
+        return None
+
+    def _check_cpu_item(self, entry, handle, value):
         try:
             now = entry.read(handle)
         except Exception as e:
             return f"read-back failed ({self._describe_cpu_error(e)})"
-        return None if same(value, now) else f"is {now}"
+        return None if (entry.same or operator.eq)(value, now) else f"is {now}"
 
     def _describe_cpu_error(self, exc):
         if isinstance(exc, amdsmi.AmdSmiException):
