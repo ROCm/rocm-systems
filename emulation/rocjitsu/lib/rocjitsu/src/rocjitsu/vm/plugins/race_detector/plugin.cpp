@@ -37,6 +37,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <functional>
 #include <ios>
@@ -125,6 +126,21 @@ bool exec_zero_memory_issue_counts(rocjitsu::IsaFamily arch) {
 bool is_buffer_load(const Instruction &inst) {
   return inst.amdgpu_memory_addressing() == amdgpu::MemoryAddressing::Buffer &&
          inst.amdgpu_memory_kind() == amdgpu::MemoryKind::Load;
+}
+
+// Return the operand that preserves every LDS word for a non-returning atomic
+// (CDNA5 ISA 11.2.1). Another wave order could change the word seen at issue.
+std::optional<uint32_t> cdna5_ds_identity(amdgpu::Operation operation) {
+  switch (operation) {
+  case amdgpu::Operation::DS_OR_B32:
+  case amdgpu::Operation::DS_XOR_B32:
+  case amdgpu::Operation::DS_ADD_U32:
+    return 0;
+  case amdgpu::Operation::DS_AND_B32:
+    return 0xffffffffu;
+  default:
+    return std::nullopt;
+  }
 }
 
 /// Ordinary buffer loads retain their counter slot when TYPE suppresses data.
@@ -1160,6 +1176,12 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
                  ? d.elem_size
                  : 0;
     };
+    std::optional<uint32_t> identity;
+    if (ldsAccess.read_modify_write && arch == rocjitsu::IsaFamily::Cdna5 &&
+        d.store_data.size() == wf.wf_size() * sizeof(uint32_t)) {
+      identity = cdna5_ds_identity(inst.amdgpu_operation());
+    }
+    uint64_t identityLanes = 0;
     const bool secondAccess = d.has_second_ds_address(wf.cu().arch(), ldsMask);
     IntervalSet src2Reads;
     const std::array<std::span<const uint64_t>, 2> addressSets{d.per_lane_addr,
@@ -1197,19 +1219,44 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
           src2Reads.append(static_cast<int>(address), static_cast<int>(address + bytes));
           continue;
         }
+        laneBytes[set][lane] = static_cast<uint32_t>(bytes);
+        // Identity lanes still count for ordering and tracing, but not data conflicts.
+        if (identity && atomicWidth(address, bytes) == sizeof(uint32_t)) {
+          uint32_t operand;
+          std::memcpy(&operand, d.store_data.data() + lane * sizeof(operand), sizeof(operand));
+          if (operand == *identity) {
+            identityLanes |= uint64_t{1} << lane;
+            continue;
+          }
+        }
         if (ldsAccess.aligned_atomic_bytes && !atomicWidth(address, bytes)) {
           ldsAccess.aligned_atomic_bytes = 0;
         }
-        laneBytes[set][lane] = static_cast<uint32_t>(bytes);
         intervals.append(static_cast<int>(address), static_cast<int>(address + bytes));
       }
     }
     intervals.finalize();
+    ldsAccess.has_access_outside_intervals = identityLanes != 0;
+    const auto conflictBytes = [&](size_t set, uint32_t lane) {
+      return identityLanes & (uint64_t{1} << lane) ? 0 : static_cast<int>(laneBytes[set][lane]);
+    };
     if (traces(wf, TraceLds)) {
       const auto direction = ldsAccess.read_modify_write ? "read_write"
                              : d.is_load                 ? "read"
                                                          : "write";
-      writeLdsTrace(wf, waveId, inst, direction, intervals);
+      if (identityLanes != 0) {
+        IntervalSet traceRanges = intervals;
+        for (uint64_t lanes = identityLanes; lanes; lanes &= lanes - 1) {
+          const unsigned lane = std::countr_zero(lanes);
+          const auto address = d.per_lane_addr[lane];
+          traceRanges.append(static_cast<int>(address),
+                             static_cast<int>(address + laneBytes[0][lane]));
+        }
+        traceRanges.finalize();
+        writeLdsTrace(wf, waveId, inst, direction, traceRanges);
+      } else {
+        writeLdsTrace(wf, waveId, inst, direction, intervals);
+      }
       src2Reads.finalize();
       writeLdsTrace(wf, waveId, inst, "read", src2Reads);
     }
@@ -1237,7 +1284,7 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
     if (defer_lds || checkReads || checkWrites) {
       for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
         for (size_t set = 0; set < numAddressSets; ++set) {
-          const int bytes = static_cast<int>(laneBytes[set][lane]);
+          const int bytes = conflictBytes(set, lane);
           if (bytes == 0) {
             continue;
           }
@@ -1262,7 +1309,7 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
     if (checkWrites && lds_waw_) {
       for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
         for (size_t set = 0; set < numAddressSets; ++set) {
-          const int bytes = static_cast<int>(laneBytes[set][lane]);
+          const int bytes = conflictBytes(set, lane);
           if (bytes == 0) {
             continue;
           }
