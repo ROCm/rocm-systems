@@ -44,10 +44,21 @@ option(CLR_BUILD_OCL "Build OCL" OFF)
 option(CLR_HRR_CODEGEN_CHECK "Generate and validate HRR generated sources during CLR builds" OFF)
 option(USE_NEW_HOSTCALL_IMPL
   "Use the new phase/occupancy-based hostcall implementation" OFF)
+option(CLR_BUILD_CODE_COVERAGE "Build with code coverage instrumentations" OFF)
 
 # Set default build type
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE "Release")
+endif()
+
+
+if (BUILD_CODE_COVERAGE)
+  if (NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    message(FATAL_ERROR "Code coverage only supports Clang. Not ${CMAKE_CXX_COMPILER_ID}")
+  endif()
+  # Should we narrow down to each project?
+  add_compile_options(-fprofile-instr-generate -fcoverage-mapping)
+  add_link_options(-fprofile-instr-generate -fcoverage-mapping)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/CLRHardening.cmake")
@@ -71,10 +82,12 @@ endif()
 message(STATUS "ROCM_PATH: ${ROCM_PATH}")
 
 if(CLR_BUILD_HIP)
-    message(STATUS "HIP Common Directory: ${HIP_COMMON_DIR}")
-    if(NOT DEFINED HIP_COMMON_DIR)
-        message(FATAL_ERROR "Please pass HIP using -DHIP_COMMON_DIR. HIP_COMMON_DIR is incorrect")
+    # The hip project sits beside the clr repo in the rocm-systems monorepo, so
+    # default HIP_COMMON_DIR to that sibling when the caller does not supply one.
+    if(NOT HIP_COMMON_DIR)
+        get_filename_component(HIP_COMMON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../hip" ABSOLUTE)
     endif()
+    message(STATUS "HIP Common Directory: ${HIP_COMMON_DIR}")
     # HIP_PLATFORM selects the HIP backend: "amd" (default) or "nvidia".
     # Pass -DHIP_PLATFORM=nvidia explicitly for NVIDIA builds.
     # Note: ENV{HIP_PLATFORM} (hipcc's env var) is intentionally not read here.

@@ -47,7 +47,7 @@ template <Op Operation, int Lanes, typename Call> void check(Call call) {
   auto invoke = [&](uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
                     const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
     if constexpr (Operation == Op::ShiftAdd) {
-      return call(flags, exec_mask, mode, d, a, b, c);
+      return call(flags, exec_mask, mode, d, a, b ? b[0] : nullptr, c);
     } else {
       return call(flags, exec_mask, mode, d, a, b);
     }

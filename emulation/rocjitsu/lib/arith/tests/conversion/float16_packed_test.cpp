@@ -217,9 +217,9 @@ TEST(ConversionF16PackGfx950, GuestRoundingModesAndFpStatusRejection) {
         const uint32_t *ap = a, *bp = b;
         const uint64_t flags = cpu | sem | (round << 24);
         if (sem == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-          EXPECT_EQ(rj_internal_arith_v_cvt_pk_f16_f32_w32_gfx950(flags, 1U, 0, &dp32, &ap, &bp),
+          EXPECT_EQ(rj_internal_arith_v_cvt_pk_f16_f32_w32_gfx950(flags, 1U, 0, dp32, ap, bp),
                     RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-          EXPECT_EQ(rj_internal_arith_v_cvt_pk_f16_f32_w64_gfx950(flags, 1ULL, 0, &dp64, &ap, &bp),
+          EXPECT_EQ(rj_internal_arith_v_cvt_pk_f16_f32_w64_gfx950(flags, 1ULL, 0, dp64, ap, bp),
                     RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           EXPECT_EQ(rj_internal_arith_v_cvt_pk_f16_f32_w32_gfx950(flags, 0U, 0, nullptr, nullptr,
                                                                   nullptr),
@@ -227,9 +227,9 @@ TEST(ConversionF16PackGfx950, GuestRoundingModesAndFpStatusRejection) {
           EXPECT_EQ(d32[0], 0xdeadbeefU);
           EXPECT_EQ(d64[0], 0xdeadbeefU);
         } else {
-          ASSERT_EQ(rj_internal_arith_v_cvt_pk_f16_f32_w32_gfx950(flags, 1U, 0, &dp32, &ap, &bp),
+          ASSERT_EQ(rj_internal_arith_v_cvt_pk_f16_f32_w32_gfx950(flags, 1U, 0, dp32, ap, bp),
                     RJ_INTERNAL_ARITH_SUCCESS);
-          ASSERT_EQ(rj_internal_arith_v_cvt_pk_f16_f32_w64_gfx950(flags, 1ULL, 0, &dp64, &ap, &bp),
+          ASSERT_EQ(rj_internal_arith_v_cvt_pk_f16_f32_w64_gfx950(flags, 1ULL, 0, dp64, ap, bp),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(d32[0], expected_by_round[round]);
           EXPECT_EQ(d64[0], expected_by_round[round]);

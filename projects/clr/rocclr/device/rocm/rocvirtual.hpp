@@ -598,7 +598,8 @@ class VirtualGPU : public device::VirtualDevice {
     //! Puts an armed spare into the slot and parks the shared signal
     bool ReplaceWithSpare(size_t slot);
 
-    //! Returns an armed signal from the spare pool, refilled with one batched allocation
+    //! Returns an armed plain signal: a spare, else one that ActiveSignal swapped out for an
+    //! interrupt signal, else one of a new batch
     ProfilingSignal* TakeSpare();
 
     //! Returns an armed host-memory signal, refilled with one batched allocation
@@ -1354,6 +1355,8 @@ class VirtualGPU : public device::VirtualDevice {
   bool dedicated_queue_;                  //!< TRUE if this VirtualGPU has a dedicated queue (e.g., null stream)
   bool queue_pinned_ = false;             //!< TRUE if queue is pinned by graph (blocks ReleaseHwQueue)
   hsa_queue_t* last_hwq_ = nullptr;       //!< Last HW queue used, for preferred re-acquisition hint
+  //! Threads in CompleteCpuWait() (several can sync one stream); ReleaseHwQueue() skips while > 0
+  std::atomic<uint32_t> cpu_waits_in_progress_{0};
 
   cl_command_type copy_command_type_;  //!< Type of the copy command, used for ROC profiler
                                        //!< OCL doesn't distinguish different copy types,

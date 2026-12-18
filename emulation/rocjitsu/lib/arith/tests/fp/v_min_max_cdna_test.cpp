@@ -83,7 +83,9 @@ void check(Call call, bool maximum) {
             auto r = input;
             uint32_t status = 0x80000000U;
             const uint64_t flags = cpu | semantics | (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
-            int error = call(flags, exec_mask, 0, r.v + aliasing_offset, r.v, r.v + Words, &status);
+            int error =
+                call(flags, exec_mask, 0, r.template operand<Words>(aliasing_offset),
+                     r.template operand<Words>(0), r.template operand<Words>(Words), &status);
             if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(error, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
