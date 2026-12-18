@@ -1,0 +1,1 @@
+* Fixed a grouped `ncclSend` and `ncclRecv` to the same rank with different counts writing past the receive buffer. A larger send now returns `ncclInvalidUsage`, and a smaller send fills only the start of the receive buffer.
