@@ -54,6 +54,12 @@ namespace late
 rocprofiler_status_t
 invoke_register_propagation();
 
+/**
+ * @brief Whether the current thread is synchronously re-propagating previously registered tables.
+ */
+bool
+is_repropagating_api_tables();
+
 }  // namespace late
 }  // namespace registration
 }  // namespace rocprofiler

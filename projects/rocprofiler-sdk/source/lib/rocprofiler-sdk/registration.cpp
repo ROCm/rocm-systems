@@ -1073,6 +1073,12 @@ supports_attachment()
 }
 
 void
+prepare_hsa_api_table_replay()
+{
+    if(late::is_repropagating_api_tables()) hsa::disable_dispatch_time_cache();
+}
+
+void
 init_logging()
 {
     common::init_logging("ROCPROFILER");
@@ -1588,6 +1594,12 @@ rocprofiler_set_api_table(const char* name,
         auto runtime_pc_sampling_table =
             (offsetof(::HsaApiTable, pc_sampling_ext_) < hsa_api_table_size);
 #endif
+
+        // restore_table temporarily removes the counted-queue acquisition hook. A counted queue
+        // acquired by another thread in that window can reuse signals without invalidating cached
+        // dispatch times, so conservatively use ROCr's native timing path for the rest of this HSA
+        // session after any replay.
+        rocprofiler::registration::prepare_hsa_api_table_replay();
 
         // needed for anytime initialization. If this is the first time the dispatch table is passed
         // to rocprofiler-sdk, this is a no-op. If a tool late initializes after another tool has

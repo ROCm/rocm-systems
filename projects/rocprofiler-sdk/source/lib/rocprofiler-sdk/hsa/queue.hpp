@@ -86,6 +86,9 @@ store_dispatch_time(hsa_signal_t                             signal,
 void
 disable_dispatch_time_cache_for_agent(hsa_agent_t agent);
 
+void
+disable_dispatch_time_cache();
+
 std::optional<hsa_status_t>
 query_dispatch_time(hsa_agent_t                        agent,
                     hsa_signal_t                       signal,
@@ -300,6 +303,8 @@ queue_init();
  * Counted queues bypass packet interception. After one is acquired, caching is disabled for its
  * agent until the final HSA shutdown so signal reuse cannot return an older intercepted dispatch.
  * Queries on intercepted queues for that agent then use ROCr's native barrier timing.
+ * If late HSA table re-propagation occurs before counted-queue coverage was installed, caching is
+ * disabled for every agent for that HSA session because preexisting counted queues are unknown.
  */
 void
 dispatch_time_init(HsaApiTable* table, uint64_t tbl_instance);

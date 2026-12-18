@@ -184,6 +184,7 @@ private:
 };
 
 alignas(64) auto dispatch_time_has_dispatches = std::atomic<bool>{false};
+alignas(64) auto dispatch_time_cache_disabled = std::atomic<bool>{false};
 // Installed HSA wrappers can run during SDK static-object teardown. Keep their mutex-bearing cache
 // alive for the process lifetime; HSA session shutdown clears its contents and policy flags.
 alignas(64) auto dispatch_time_cache_instance = std::atomic<dispatch_time_cache*>{nullptr};
@@ -312,6 +313,7 @@ dispatch_time_cache::forget(hsa_signal_t signal)
 void
 dispatch_time_cache::track(hsa_signal_t signal, hsa_signal_t pending, hsa_agent_t agent)
 {
+    if(dispatch_time_cache_disabled.load(std::memory_order_acquire)) return;
     if(is_disabled(agent)) return;
     signal  = plain_signal(signal);
     pending = plain_signal(pending);
@@ -353,6 +355,7 @@ dispatch_time_cache::query(hsa_agent_t                        agent,
                            query_type                         runtime_query) const
 {
     if(!time || !dispatch_time_has_dispatches.load(std::memory_order_acquire)) return std::nullopt;
+    if(dispatch_time_cache_disabled.load(std::memory_order_acquire)) return std::nullopt;
     if(is_disabled(agent)) return std::nullopt;
     signal = plain_signal(signal);
     return get_shard(signal).data.rlock([=](const map_type& data) -> std::optional<hsa_status_t> {
@@ -2105,6 +2108,12 @@ disable_dispatch_time_cache_for_agent(hsa_agent_t agent)
     if(auto* cache = get_dispatch_time_cache()) cache->disable(agent);
 }
 
+void
+disable_dispatch_time_cache()
+{
+    dispatch_time_cache_disabled.store(true, std::memory_order_release);
+}
+
 std::optional<hsa_status_t>
 query_dispatch_time(hsa_agent_t                        agent,
                     hsa_signal_t                       signal,
@@ -2520,6 +2529,7 @@ dispatch_time_reset()
     {
         cache->clear();
     }
+    dispatch_time_cache_disabled.store(false, std::memory_order_release);
 }
 }  // namespace hsa
 }  // namespace rocprofiler
