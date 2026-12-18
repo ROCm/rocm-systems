@@ -676,7 +676,7 @@ memory:
       targets: [asan]
       reason: "AIRUNTIME-2744 - huge memory usage, no point enabling it with ASAN; needs to be re-triaged."
     tags: [alloc, P1, managed_memory]
-  Unit_hipMemRangeGetAttribute_CoherencyMode_NoFineGrainDevicePool:
+  Unit_hipMemRangeGetAttribute_Positive_CoherencyMode_Host:
     <<: *level_default
     tags: [query, P0]
   Unit_hipMemRangeGetAttribute_Positive_ReadMostly_Basic:
