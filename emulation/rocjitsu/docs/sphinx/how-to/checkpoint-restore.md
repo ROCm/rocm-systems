@@ -86,6 +86,11 @@ also requires the process-owned wave resources and custom frontend bindings to
 be released or absent. The save diagnostic identifies the state that prevented
 the checkpoint.
 
+A checkpoint stores one compute-unit configuration for the whole topology, so a
+save also fails when XCDs hold different numbers of shader engines, shader
+engines hold different numbers of CUs, or CUs have different SGPR or VGPR
+blocks, LDS sizes or wave slot counts. No later tick can save such a VM.
+
 RDNA2 checkpoints can preserve an ordinary workgroup barrier, the LDS owned by a
 CU, and per-wave apertures. Complete externally backed scratch allocations and
 shared WGP reservations before saving. Older active RDNA2 records need enough
@@ -157,6 +162,13 @@ could produce identical files for an empty window and a live allocation. Restore
 returns `ROCJITSU_STATUS_INVALID_FILE` for an active wave missing these records.
 The LDS requirement applies only to active waves. An idle or active checkpoint
 can also be rejected because of its [saved arithmetic policy](../../configuration.md#cpu-arithmetic-policy).
+
+A checkpoint records the shader engine that receives each XCD's next
+workgroup, and the CU and the WGP half each shader engine tries first, so a
+restored VM places new workgroups where the original VM would. Checkpoints
+written before this state was recorded restore with every XCD starting at its
+first shader engine and every shader engine at its first CU and the first half
+of its first WGP.
 
 ## Save periodic checkpoints during a long simulation
 

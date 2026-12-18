@@ -33,6 +33,15 @@ public:
     return {result.dispatched, result.outcome};
   }
 
+  static bool fits_when_idle(const CommandProcessor &cp, const DispatchEntry &entry) {
+    return cp.fits_when_idle(entry);
+  }
+
+  /// Splits @p entry across @p cp's XCD peers, leaving @p entry with @p cp's share.
+  static void fan_out(CommandProcessor &cp, DispatchEntry &entry) {
+    cp.fan_out_dispatch(entry, {});
+  }
+
   static std::shared_ptr<Pm4ScratchPool> pending_pm4_scratch(CommandProcessor &cp) {
     std::lock_guard lock(cp.hw_queue_mutex_);
     for (auto &queue : cp.compute_queues_) {

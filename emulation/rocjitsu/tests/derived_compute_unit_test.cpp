@@ -24,6 +24,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <fstream>
@@ -304,6 +305,144 @@ TEST_F(DerivedComputeUnitTest, ZeroSimdVgprCapacityAdmitsBySlots) {
   }
 }
 
+TEST_F(DerivedComputeUnitTest, IdleCapacityCountsPerSimdVgprFiles) {
+  std::unique_ptr<SimdFileCu> cu = create_compute_unit<SimdFileCu>(
+      "simd_file_cu", config_for(rocjitsu::IsaFamily::Cdna3, 12), &memory, &l2, {});
+  ASSERT_NE(cu, nullptr);
+  // Twelve slots, three a SIMD. A 512-VGPR file holds one 264-VGPR wave, so
+  // four of them fit and a five-wave workgroup does not.
+  EXPECT_EQ(cu->idle_workgroup_capacity(5, 0, UINT32_MAX, 264), 0u);
+  EXPECT_EQ(cu->idle_workgroup_capacity(4, 0, UINT32_MAX, 264), 1u);
+  EXPECT_EQ(cu->idle_workgroup_capacity(4, 0, UINT32_MAX, 256), 2u);
+  // Without a VGPR count only the slots count.
+  EXPECT_EQ(cu->idle_workgroup_capacity(5), 2u);
+  // A 1024-VGPR file holds three such waves, as many as its SIMD's slots.
+  cu->capacity = 1024;
+  EXPECT_EQ(cu->idle_workgroup_capacity(5, 0, UINT32_MAX, 264), 2u);
+  EXPECT_EQ(cu->idle_workgroup_capacity(4, 0, UINT32_MAX, 512), 2u);
+  // Scratch IDs 0 to 5 leave SIMDs 0 and 1 two slots each and SIMDs 2 and 3
+  // one each; the files then hold two, two, one and one 512-VGPR waves.
+  cu->set_scratch_slots_per_cu(12);
+  EXPECT_EQ(cu->idle_workgroup_capacity(1, 0, 6, 512), 6u);
+  cu->capacity = 512;
+  EXPECT_EQ(cu->idle_workgroup_capacity(1, 0, 6, 512), 4u);
+  EXPECT_EQ(cu->idle_workgroup_capacity(1, 0, 6, 256), 6u);
+}
+
+TEST_F(DerivedComputeUnitTest, FanOutSkipsAnXcdWhoseSimdFilesCannotHoldAWorkgroup) {
+  // Two XCDs of one 12-slot CU each, whose SIMD files hold 512 and 1024 VGPRs.
+  for (const bool owner_fits : {false, true}) {
+    SCOPED_TRACE(owner_fits ? "the owner's SIMD files fit" : "the peer's SIMD files fit");
+    ComputeUnitCore::Config config = config_for(rocjitsu::IsaFamily::Cdna3, 12);
+    config.vgprs_per_wf = 512;
+    std::array<std::unique_ptr<SimdFileCu>, 2> cus;
+    for (uint32_t rank = 0; rank < cus.size(); ++rank) {
+      cus[rank] = create_compute_unit<SimdFileCu>("simd_file_cu" + std::to_string(rank), config,
+                                                  &memory, &l2, {});
+      ASSERT_NE(cus[rank], nullptr);
+    }
+    cus[owner_fits ? 0 : 1]->capacity = 1024;
+    CommandProcessor owner{"owner"}, peer{"peer"};
+    owner.add_compute_unit(cus[0].get());
+    peer.add_compute_unit(cus[1].get());
+    owner.set_xcd_topology(0, {&owner, &peer});
+    peer.set_xcd_topology(1, {&owner, &peer});
+
+    // Four five-wave workgroups of 264 VGPRs per wave: a 512-VGPR file holds
+    // one such wave, so that XCD's four SIMDs hold four of a group's five.
+    DispatchEntry entry;
+    entry.kind = DispatchPacketKind::Kernel;
+    entry.dispatch_id = 1;
+    entry.kernel_entry_pc = kProgram;
+    entry.total_wgs = entry.grid_wgs_x = 4;
+    entry.grid_yz_valid = true;
+    entry.sgprs_per_wf = 104;
+    entry.vgprs_per_wf = 264;
+    entry.kernel_wave_size = 64;
+    entry.wfs_per_workgroup = 5;
+    entry.workgroup_size_x = 320;
+    entry.grid_size_x = 4 * 320;
+    EXPECT_EQ(CommandProcessorPlacementTestAccess::fits_when_idle(owner, entry), owner_fits);
+    EXPECT_EQ(CommandProcessorPlacementTestAccess::fits_when_idle(peer, entry), !owner_fits);
+    // The XCD that fits takes the whole grid.
+    CommandProcessorPlacementTestAccess::fan_out(owner, entry);
+    EXPECT_EQ(entry.total_wgs, owner_fits ? 4u : 0u);
+  }
+}
+
+/// One XCD's CUs for a WGP fan-out test: their VGPR blocks and wave slots, in
+/// SPI order. The SPI pairs them two by two, so an odd last CU stays unpaired.
+struct WgpXcdCus {
+  std::vector<uint32_t> vgprs;
+  uint32_t slots = 2;
+};
+
+TEST_F(DerivedComputeUnitTest, WgpFanOutNeedsOnePairThatHoldsAWorkgroup) {
+  struct Case {
+    const char *name;
+    std::array<WgpXcdCus, 2> xcds;
+    uint32_t waves;
+  };
+  // XCD 0 cannot hold the workgroup on either half of a single WGP; XCD 1 can.
+  const std::array cases = {
+      // The unpaired CU has wide enough VGPR blocks, but only the pair runs
+      // WGP-mode work.
+      Case{"narrow pair and wide unpaired CU",
+           {WgpXcdCus{{128, 128, 256}, 2}, WgpXcdCus{{256, 256}, 2}},
+           1},
+      // Each half has one slot, and a workgroup's waves run on one half.
+      Case{"one slot a half", {WgpXcdCus{{256, 256}, 1}, WgpXcdCus{{256, 256}, 2}}, 2},
+  };
+  for (const Case &c : cases) {
+    for (const uint32_t owner_rank : {0u, 1u}) {
+      SCOPED_TRACE(testing::Message() << c.name << ", owner XCD " << owner_rank);
+      std::array<std::vector<std::unique_ptr<ClockedComputeUnit>>, 2> cus;
+      std::array<std::optional<ShaderProcessorInput>, 2> spis;
+      std::array<std::unique_ptr<CommandProcessor>, 2> cps;
+      for (uint32_t rank = 0; rank < 2; ++rank) {
+        cps[rank] = std::make_unique<CommandProcessor>("wgp_cp" + std::to_string(rank));
+        std::vector<ComputeUnitCore *> spi_cus;
+        for (const uint32_t vgprs : c.xcds[rank].vgprs) {
+          ComputeUnitCore::Config config =
+              config_for(rocjitsu::IsaFamily::Rdna2, c.xcds[rank].slots);
+          config.vgprs_per_wf = vgprs;
+          cus[rank].push_back(create_compute_unit<ClockedComputeUnit>(
+              "wgp_cu" + std::to_string(spi_cus.size()), config, &memory, &l2, {}, 0u));
+          ASSERT_NE(cus[rank].back(), nullptr);
+          spi_cus.push_back(cus[rank].back().get());
+          cps[rank]->add_compute_unit(spi_cus.back());
+        }
+        spis[rank].emplace(std::move(spi_cus));
+        cps[rank]->add_spi(&*spis[rank]);
+      }
+      const std::vector<CommandProcessor *> peers = {cps[0].get(), cps[1].get()};
+      for (uint32_t rank = 0; rank < 2; ++rank) {
+        cps[rank]->set_xcd_topology(rank, peers);
+      }
+
+      // Two WGP-mode workgroups of 256 VGPRs per Wave64 wave.
+      DispatchEntry entry;
+      entry.kind = DispatchPacketKind::Kernel;
+      entry.dispatch_id = 1;
+      entry.kernel_entry_pc = kProgram;
+      entry.total_wgs = entry.grid_wgs_x = 2;
+      entry.grid_yz_valid = true;
+      entry.wgp_mode = true;
+      entry.sgprs_per_wf = 104;
+      entry.vgprs_per_wf = 256;
+      entry.kernel_wave_size = 64;
+      entry.wfs_per_workgroup = c.waves;
+      entry.workgroup_size_x = 64 * c.waves;
+      entry.grid_size_x = 2 * entry.workgroup_size_x;
+      EXPECT_FALSE(CommandProcessorPlacementTestAccess::fits_when_idle(*cps[0], entry));
+      EXPECT_TRUE(CommandProcessorPlacementTestAccess::fits_when_idle(*cps[1], entry));
+      // XCD 1 takes the whole grid, whichever XCD owns the queue.
+      CommandProcessorPlacementTestAccess::fan_out(*cps[owner_rank], entry);
+      EXPECT_EQ(entry.total_wgs, owner_rank == 1 ? 2u : 0u);
+    }
+  }
+}
+
 /// A clocked CU model whose waves take scratch IDs from their shader engine.
 class SharedScratchCu : public ExecComputeUnit<simdojo::ExecMode::CLOCKED> {
 public:
@@ -454,6 +593,60 @@ TEST_F(ShaderEngineScratchTest, IdsStayBelowTheEnginesScratchWaves) {
   EXPECT_EQ(again->scratch_scoreboard_id(), 1u);
 }
 
+TEST_F(ShaderEngineScratchTest, IdleCapacityCountsTheEnginesSharedIds) {
+  // CU 1's fixed IDs, 4 to 7, are all at or past a limit of 4, but it may take
+  // any of engine 0's four IDs below the limit.
+  EXPECT_EQ(cus[1]->idle_workgroup_capacity(1, 0, 4), 4u);
+  EXPECT_EQ(cus[1]->idle_workgroup_capacity(2, 0, 4), 2u);
+  // Its four scratch slots bound it too, and below the limit it never holds
+  // more IDs than the engine has.
+  EXPECT_EQ(cus[1]->idle_workgroup_capacity(1, 0, 100), 4u);
+  EXPECT_EQ(cus[1]->idle_workgroup_capacity(1, 0, 3), 3u);
+  EXPECT_EQ(cus[1]->idle_workgroup_capacity(4, 0, 3), 0u);
+  // CUs that keep their fixed IDs count only the slots whose IDs are below it.
+  for (auto &cu : cus)
+    cu->shared = false;
+  EXPECT_EQ(cus[1]->idle_workgroup_capacity(1, 0, 4), 0u);
+  EXPECT_EQ(cus[1]->idle_workgroup_capacity(1, 0, 6), 2u);
+}
+
+TEST_F(ShaderEngineScratchTest, FitsWhenIdleSharesTheEnginesIdsAmongItsCus) {
+  DispatchEntry entry;
+  entry.kind = DispatchPacketKind::Kernel;
+  entry.dispatch_id = 1;
+  entry.kernel_entry_pc = kProgram;
+  entry.total_wgs = entry.grid_wgs_x = 2;
+  entry.grid_yz_valid = true;
+  entry.sgprs_per_wf = 104;
+  entry.vgprs_per_wf = 32;
+  entry.kernel_wave_size = 64;
+  entry.wfs_per_workgroup = 1;
+  entry.scratch_wave_limit_per_se = 4;
+  // With only CU 1 enabled, its fixed IDs are past the limit, but it may take
+  // the engine's.
+  entry.enabled_cus = std::vector<ComputeUnitCore *>{cus[1].get()};
+  EXPECT_TRUE(CommandProcessorPlacementTestAccess::fits_when_idle(cp, entry));
+  for (auto &cu : cus)
+    cu->shared = false;
+  EXPECT_FALSE(CommandProcessorPlacementTestAccess::fits_when_idle(cp, entry));
+  for (auto &cu : cus)
+    cu->shared = true;
+
+  // A cluster of two three-wave workgroups needs six of engine 0's IDs, and
+  // only four are below the limit, although each of CUs 0 and 1 holds one
+  // such workgroup alone.
+  entry.enabled_cus = std::vector<ComputeUnitCore *>{cus[0].get(), cus[1].get()};
+  entry.wfs_per_workgroup = 3;
+  entry.cluster_size_x = 2;
+  entry.cluster_size_y = entry.cluster_size_z = 1;
+  ASSERT_EQ(cus[0]->idle_workgroup_capacity(3, 0, 4), 1u);
+  ASSERT_EQ(cus[1]->idle_workgroup_capacity(3, 0, 4), 1u);
+  EXPECT_FALSE(CommandProcessorPlacementTestAccess::fits_when_idle(cp, entry));
+  // A limit of 6 leaves the engine IDs for both.
+  entry.scratch_wave_limit_per_se = 6;
+  EXPECT_TRUE(CommandProcessorPlacementTestAccess::fits_when_idle(cp, entry));
+}
+
 TEST_F(ShaderEngineScratchTest, FixedCusCannotRestoreAnEngineId) {
   for (auto &cu : cus)
     cu->shared = false;
@@ -463,6 +656,92 @@ TEST_F(ShaderEngineScratchTest, FixedCusCannotRestoreAnEngineId) {
   Wavefront *fixed = cus[0]->dispatch_wf_at(0, 0, kProgram, 104, 32, 0, std::nullopt);
   ASSERT_NE(fixed, nullptr);
   EXPECT_EQ(fixed->scratch_scoreboard_id(), 0u);
+}
+
+TEST_F(DerivedComputeUnitTest, FanOutParticipantsFollowTheFirstCuThatHoldsAWorkgroup) {
+  // Four XCDs of two four-slot CUs in shader engine 0, with four scratch slots
+  // each. XCD 0's first CU has too narrow an SGPR block and XCD 1's both do.
+  // XCDs 0 to 2 take the engine's scratch IDs; XCD 3's CUs keep their fixed
+  // IDs, its first CU 4 to 7 and its second 0 to 3.
+  struct XcdCus {
+    std::array<uint32_t, 2> sgprs;
+    bool shared;
+  };
+  constexpr std::array<XcdCus, 4> kXcds = {
+      {{{96, 104}, true}, {{96, 96}, true}, {{104, 104}, true}, {{104, 104}, false}}};
+  struct Xcds {
+    std::array<std::array<std::unique_ptr<SharedScratchCu>, 2>, 4> cus;
+    std::array<std::unique_ptr<CommandProcessor>, 4> cps;
+  };
+  const auto build = [&](Xcds &xcds) {
+    std::vector<CommandProcessor *> peers;
+    for (uint32_t rank = 0; rank < kXcds.size(); ++rank) {
+      xcds.cps[rank] = std::make_unique<CommandProcessor>("fan_out_cp" + std::to_string(rank));
+      for (uint32_t i = 0; i < 2; ++i) {
+        ComputeUnitCore::Config config = config_for(rocjitsu::IsaFamily::Cdna3, 4);
+        config.sgprs_per_wf = kXcds[rank].sgprs[i];
+        auto &cu = xcds.cus[rank][i];
+        cu = create_compute_unit<SharedScratchCu>(
+            "fan_out_cu" + std::to_string(rank) + std::to_string(i), config, &memory, &l2, {});
+        ASSERT_NE(cu, nullptr);
+        cu->shared = kXcds[rank].shared;
+        cu->set_shader_engine_location(0, kXcds[rank].shared ? i : 1 - i);
+        xcds.cps[rank]->add_compute_unit(cu.get());
+      }
+      xcds.cps[rank]->set_scratch_slots_per_cu(4);
+      peers.push_back(xcds.cps[rank].get());
+    }
+    for (uint32_t rank = 0; rank < kXcds.size(); ++rank) {
+      xcds.cps[rank]->set_xcd_topology(rank, peers);
+    }
+  };
+
+  struct Case {
+    const char *name;
+    uint32_t waves;
+    uint32_t scratch_wave_limit_per_se;
+    std::array<bool, 4> fits;
+  };
+  const std::array cases = {
+      Case{"scratch-free single wave", 1, UINT32_MAX, {true, false, true, true}},
+      // XCD 3's second CU holds the IDs below the limit.
+      Case{"four waves under a limit of 4", 4, 4, {true, false, true, true}},
+      Case{"two waves under a limit of 2", 2, 2, {true, false, true, true}},
+      // No CU holds two waves under a limit of 1, nor five waves; every XCD
+      // then takes a share.
+      Case{"two waves under a limit of 1", 2, 1, {false, false, false, false}},
+      Case{"five waves", 5, UINT32_MAX, {false, false, false, false}},
+  };
+  for (const Case &c : cases) {
+    const auto participants = static_cast<uint32_t>(std::ranges::count(c.fits, true));
+    for (uint32_t owner = 0; owner < kXcds.size(); ++owner) {
+      SCOPED_TRACE(testing::Message() << c.name << ", owner XCD " << owner);
+      Xcds xcds;
+      build(xcds);
+      if (HasFatalFailure()) {
+        return;
+      }
+      CommandProcessor &cp = *xcds.cps[owner];
+      DispatchEntry entry;
+      entry.kind = DispatchPacketKind::Kernel;
+      entry.dispatch_id = 1;
+      entry.kernel_entry_pc = kProgram;
+      entry.total_wgs = entry.grid_wgs_x = 12;
+      entry.grid_yz_valid = true;
+      entry.sgprs_per_wf = 104;
+      entry.vgprs_per_wf = 32;
+      entry.kernel_wave_size = 64;
+      entry.wfs_per_workgroup = c.waves;
+      entry.workgroup_size_x = 64 * c.waves;
+      entry.grid_size_x = 12 * entry.workgroup_size_x;
+      entry.scratch_wave_limit_per_se = c.scratch_wave_limit_per_se;
+      EXPECT_EQ(CommandProcessorPlacementTestAccess::fits_when_idle(cp, entry), c.fits[owner]);
+      // The XCDs that fit share the grid evenly, or all four do if none fits.
+      CommandProcessorPlacementTestAccess::fan_out(cp, entry);
+      const bool takes_share = participants == 0 || c.fits[owner];
+      EXPECT_EQ(entry.total_wgs, takes_share ? 12 / (participants == 0 ? 4 : participants) : 0u);
+    }
+  }
 }
 
 std::string read_file(const std::string &path) {

@@ -485,6 +485,41 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
         }
       }
     }
+    // Restore gives every CU the first CU's configuration. The register blocks
+    // and LDS decide which kernels a CU can run, and the wave slots how many
+    // waves it holds.
+    if (num_cus != 0) {
+      const auto *first_cu = first_xcd->shader_engine(0)->compute_unit(0);
+      const auto &first = first_cu->config();
+      for (const auto *xcd : soc.xcds()) {
+        for (const auto *se : xcd->shader_engines()) {
+          for (uint32_t i = 0; i < num_cus; ++i) {
+            const auto *cu = se->compute_unit(i);
+            const auto &config = cu->config();
+            if (config.sgprs_per_wf != first.sgprs_per_wf ||
+                config.vgprs_per_wf != first.vgprs_per_wf) {
+              return emit_error.emit()
+                     << "Cannot checkpoint compute units with different register blocks: "
+                     << cu->full_path() << " has " << config.sgprs_per_wf << " SGPRs and "
+                     << config.vgprs_per_wf << " VGPRs per wave, " << first_cu->full_path()
+                     << " has " << first.sgprs_per_wf << " and " << first.vgprs_per_wf;
+            }
+            if (config.lds_size_kb != first.lds_size_kb) {
+              return emit_error.emit()
+                     << "Cannot checkpoint compute units with different LDS sizes: "
+                     << cu->full_path() << " has " << config.lds_size_kb << " KiB, "
+                     << first_cu->full_path() << " has " << first.lds_size_kb << " KiB";
+            }
+            if (config.num_wf_slots != first.num_wf_slots) {
+              return emit_error.emit()
+                     << "Cannot checkpoint compute units with different wave slot counts: "
+                     << cu->full_path() << " has " << config.num_wf_slots << " slots, "
+                     << first_cu->full_path() << " has " << first.num_wf_slots;
+            }
+          }
+        }
+      }
+    }
   }
 
   // The serialization traversal must cover every CU, including those nested
@@ -854,8 +889,28 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
     auto *cp = soc.xcds()[0]->command_processor();
     auto name = builder.CreateString(cp->name());
     std::vector<uint32_t> cursors;
+    std::vector<flatbuffers::Offset<fb::ShaderEnginePlacementState>> placements;
     for (uint32_t i = 0; i < soc.num_xcds(); ++i) {
       const auto *xcd_cp = soc.xcd(i)->command_processor();
+      const amdgpu::CommandProcessor::ShaderEnginePlacement placement =
+          xcd_cp->shader_engine_placement();
+      const auto too_large = [](size_t cursor) { return cursor > UINT32_MAX; };
+      if (placement.next_spi > UINT32_MAX ||
+          std::ranges::any_of(placement.cluster_cursors, too_large) ||
+          std::ranges::any_of(placement.cu_cursors, too_large) ||
+          std::ranges::any_of(placement.wgp_cursors, too_large)) {
+        return emit_error.emit() << "Cannot checkpoint the shader-engine placement of XCD " << i;
+      }
+      const std::vector<uint32_t> cluster_cursors(placement.cluster_cursors.begin(),
+                                                  placement.cluster_cursors.end());
+      const std::vector<uint32_t> cu_cursors(placement.cu_cursors.begin(),
+                                             placement.cu_cursors.end());
+      const std::vector<uint32_t> wgp_cursors(placement.wgp_cursors.begin(),
+                                              placement.wgp_cursors.end());
+      placements.push_back(fb::CreateShaderEnginePlacementState(
+          builder, static_cast<uint32_t>(placement.next_spi), builder.CreateVector(cluster_cursors),
+          builder.CreateVector(cu_cursors), builder.CreateVector(wgp_cursors),
+          builder.CreateVector(placement.wgp_half_cursors)));
       if (xcd_cp->has_pending_aql_dispatch_work()) {
         return emit_error.emit() << "Cannot checkpoint AQL workgroups awaiting launch "
                                     "or a pending completion signal";
@@ -868,8 +923,9 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
       cursors.push_back(next);
     }
     const auto cursor_vec = builder.CreateVector(cursors);
+    const auto placement_vec = builder.CreateVector(placements);
     cp_offset = fb::CreateCommandProcessorState(builder, name, cp->dispatched_count(),
-                                                cp->next_cu_index(), cursor_vec);
+                                                cp->next_cu_index(), cursor_vec, placement_vec);
   }
 
   // Serialize GPU memory pages.
@@ -1039,6 +1095,39 @@ util::FailureOr<LoadedConfig> restore_checkpoint(const std::string &path,
       if (!soc_ptr->xcd(i)->command_processor()->restore_dispatch_id_sequence(i, cursors->size(),
                                                                               cursors->Get(i))) {
         return emit_error.emit() << "Invalid checkpoint dispatch ID cursor for XCD " << i;
+      }
+    }
+  }
+  if (const auto *cp_state = checkpoint->command_processor();
+      cp_state && cp_state->shader_engine_placement()) {
+    const auto *placements = cp_state->shader_engine_placement();
+    if (placements->size() != soc_ptr->num_xcds()) {
+      return emit_error.emit() << "Invalid checkpoint shader-engine placement count";
+    }
+    for (uint32_t i = 0; i < placements->size(); ++i) {
+      const fb::ShaderEnginePlacementState *saved = placements->Get(i);
+      amdgpu::CommandProcessor::ShaderEnginePlacement placement;
+      placement.next_spi = saved->next_shader_engine();
+      if (const auto *cluster_cursors = saved->cluster_cursors()) {
+        placement.cluster_cursors.assign(cluster_cursors->begin(), cluster_cursors->end());
+      }
+      if (const auto *cu_cursors = saved->cu_cursors()) {
+        placement.cu_cursors.assign(cu_cursors->begin(), cu_cursors->end());
+      } else {
+        placement.cu_cursors.assign(placement.cluster_cursors.size(), 0);
+      }
+      if (const auto *wgp_cursors = saved->wgp_cursors()) {
+        placement.wgp_cursors.assign(wgp_cursors->begin(), wgp_cursors->end());
+      } else {
+        placement.wgp_cursors.assign(placement.cluster_cursors.size(), 0);
+      }
+      if (const auto *wgp_half_cursors = saved->wgp_half_cursors()) {
+        placement.wgp_half_cursors.assign(wgp_half_cursors->begin(), wgp_half_cursors->end());
+      } else {
+        placement.wgp_half_cursors.assign(placement.cluster_cursors.size(), 0);
+      }
+      if (!soc_ptr->xcd(i)->command_processor()->restore_shader_engine_placement(placement)) {
+        return emit_error.emit() << "Invalid checkpoint shader-engine placement for XCD " << i;
       }
     }
   }

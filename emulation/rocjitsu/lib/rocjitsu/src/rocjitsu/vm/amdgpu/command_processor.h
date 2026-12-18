@@ -365,7 +365,7 @@ public:
         std::max(scratch_shader_engine_count_, cu->shader_engine_id() + 1);
     scratch_waves_per_se_ =
         std::max(scratch_waves_per_se_, cu->scratch_scoreboard_base() + cu->scratch_slots_per_cu());
-    cu->set_dispatch_driver(dispatch_threads_ > 1, doorbell_event_);
+    set_cu_dispatch_driver(*cu);
     if (auto rank = xcc_id()) {
       cu->set_xcc_id(*rank);
     }
@@ -435,6 +435,76 @@ public:
   }
 
   [[nodiscard]] size_t next_cu_index() const { return next_cu_; }
+
+  /// @brief Where this XCD places its next workgroups among its shader engines.
+  struct ShaderEnginePlacement {
+    size_t next_spi = 0; ///< SPI that receives the next workgroup or cluster.
+    /// Per SPI, where its next cluster starts: an index into spi_visible_cus()
+    /// of that SPI, or 0 if it has none.
+    std::vector<size_t> cluster_cursors;
+    /// Per SPI, the CU in its own order where its search for a CU for the next
+    /// ordinary workgroup starts (ShaderProcessorInput::cu_cursor()).
+    std::vector<size_t> cu_cursors;
+    /// Per SPI, the WGP where its search for a WGP for the next WGP-mode
+    /// workgroup starts (ShaderProcessorInput::wgp_cursor()).
+    std::vector<size_t> wgp_cursors;
+    /// Per SPI, the half, 0 or 1, of a WGP that its next WGP-mode workgroup
+    /// tries first (ShaderProcessorInput::wgp_half_cursor()).
+    std::vector<uint32_t> wgp_half_cursors;
+
+    bool operator==(const ShaderEnginePlacement &) const = default;
+  };
+
+  /// @brief This XCD's shader-engine placement, for checkpointing.
+  [[nodiscard]] ShaderEnginePlacement shader_engine_placement() const {
+    ShaderEnginePlacement placement{.next_spi = next_spi_,
+                                    .cluster_cursors = spi_cluster_cursors_,
+                                    .cu_cursors = {},
+                                    .wgp_cursors = {},
+                                    .wgp_half_cursors = {}};
+    for (const ShaderProcessorInput *spi : spis_) {
+      placement.cu_cursors.push_back(spi->cu_cursor());
+      placement.wgp_cursors.push_back(spi->wgp_cursor());
+      placement.wgp_half_cursors.push_back(spi->wgp_half_cursor());
+    }
+    return placement;
+  }
+
+  /// @brief Restore a placement that shader_engine_placement() returned on
+  /// the same topology, before any workgroup is placed.
+  /// @returns false, changing nothing, if @p placement does not name an
+  ///          existing SPI as the next one, and per SPI one cluster cursor that
+  ///          names one of its CP-visible CUs, one CU cursor that names one of
+  ///          its CUs, one WGP cursor that names one of its WGPs, and one WGP
+  ///          half cursor of 0 or 1.
+  bool restore_shader_engine_placement(const ShaderEnginePlacement &placement) {
+    if (placement.cluster_cursors.size() != spis_.size() ||
+        placement.cu_cursors.size() != spis_.size() ||
+        placement.wgp_cursors.size() != spis_.size() ||
+        placement.wgp_half_cursors.size() != spis_.size() ||
+        (spis_.empty() ? placement.next_spi != 0 : placement.next_spi >= spis_.size())) {
+      return false;
+    }
+    // An SPI without CUs or WGPs keeps its cursor at 0.
+    const auto names_one_of = [](size_t cursor, size_t count) {
+      return count == 0 ? cursor == 0 : cursor < count;
+    };
+    for (size_t i = 0; i < spis_.size(); ++i) {
+      if (!names_one_of(placement.cluster_cursors[i], spi_visible_cus(i).size()) ||
+          !names_one_of(placement.cu_cursors[i], spis_[i]->compute_units().size()) ||
+          !names_one_of(placement.wgp_cursors[i], spis_[i]->wgp_count()) ||
+          placement.wgp_half_cursors[i] > 1) {
+        return false;
+      }
+    }
+    next_spi_ = placement.next_spi;
+    spi_cluster_cursors_ = placement.cluster_cursors;
+    for (size_t i = 0; i < spis_.size(); ++i) {
+      spis_[i]->set_cu_cursor(placement.cu_cursors[i]);
+      spis_[i]->set_wgp_cursor(placement.wgp_cursors[i], placement.wgp_half_cursors[i]);
+    }
+    return true;
+  }
 
   /// Return the next id after wiring this XCD into its SoC.
   [[nodiscard]] uint32_t next_dispatch_id_for_topology(uint32_t rank, uint32_t count) const {
@@ -816,6 +886,9 @@ private:
   /// is returned. The caller must then fault the dispatch without retaining a
   /// reference into the queue entry container across that operation.
   [[nodiscard]] DispatchWorkgroupResult dispatch_workgroups(DispatchEntry &entry);
+  /// @brief The compute units of SPI @p spi_index that this CP dispatches to,
+  /// in the SPI's order.
+  [[nodiscard]] std::vector<ComputeUnitCore *> spi_visible_cus(size_t spi_index) const;
   [[nodiscard]] bool execute_aql_pm4(ComputeQueueRecord &queue, DispatchEntry &entry,
                                      simdojo::Tick now);
   void cancel_queue_dispatches(const ComputeQueueRecord &queue);
@@ -846,6 +919,14 @@ private:
   /// replicate_non_kernel_entry(), so a replica's entry list is the owner's whole
   /// sequence rather than a subsequence of it.
   void fan_out_dispatch(DispatchEntry &dp, const DispatchLaunchMetadata &launch_metadata);
+  /// @brief Test whether this XCD could hold one workgroup of @p entry, or one
+  /// whole cluster within a single shader engine, if its CUs were idle.
+  /// @details Considers only CUs that dispatch_may_use_cu() accepts, with their
+  /// wave-slot, scratch-slot, LDS, and per-SIMD VGPR limits. The CUs of a
+  /// shader engine that share its scratch IDs hold together no more waves than
+  /// it has IDs below the dispatch's limit. A WGP-mode workgroup needs a WGP
+  /// that ShaderProcessorInput::can_place_wgp_workgroups() accepts.
+  [[nodiscard]] bool fits_when_idle(const DispatchEntry &entry) const;
 
   /// @brief Give every peer XCD a copy of a packet that runs no shader.
   ///
@@ -953,19 +1034,47 @@ private:
   bool ace_dispatch_all();
 
   /// @brief Process all queues: dispatch undispatched entries, handle non-kernel entries.
-  void process_queues();
+  /// @return Whether it completed a packet that stopped fetch_from_queue() while
+  ///         packets may wait behind it (fetch_waits_on_blocking_packet).
+  bool process_queues();
 
+  /// @brief Whether this CP runs the functional quanta of its CUs in batches.
+  /// @details A batch runs every CU due at a tick before any refill at that tick
+  /// places workgroups on them. Several host dispatch threads run the batch on
+  /// the dispatch pool. A CP with fan-out peers also batches at one dispatch
+  /// thread, on its own engine thread: a peer's grid retirement wakes it from
+  /// another partition, and serially driven CUs could see that wake between
+  /// their quanta. So does a CP whose ISA has cluster barriers: a batch defers
+  /// a cluster barrier's completion until it rejoins, so resolving it at once
+  /// at one thread would let the barrier's waves resume, and free their slots,
+  /// earlier than at two. Timing mode never batches.
+  [[nodiscard]] bool batches_cu_quanta() const;
+  /// @brief Give @p cu the driver batches_cu_quanta() and dispatch_threads_ select.
+  /// @details Only several dispatch threads make the CU worker-owned. A CU batched
+  /// at one thread keeps its capacity event, which a driver that replaces its
+  /// pool-ready callback relies on.
+  void set_cu_dispatch_driver(ComputeUnitCore &cu);
+  /// @brief Move every CU to the driver batches_cu_quanta() now selects.
+  /// @param was_batched batches_cu_quanta() before the change.
+  void switch_cu_dispatch_drivers(bool was_batched);
   FunctionalQuantumResult run_active_cus_once(simdojo::Tick now);
   void prune_pooled_due_ticks();
   simdojo::Tick next_pooled_due_tick();
   void arm_dispatch_continuation(simdojo::Tick tick);
   void cancel_dispatch_continuation();
 
-  /// @brief Called from CU on_idle callback. In functional mode with quantum>0,
-  /// checks for stalled dispatches that can resume.
+  /// @brief Called from a CU's on_idle callback. Queues a dispatch continuation
+  /// at the current tick that refills the CUs with pending workgroups.
   void on_cu_idle();
 
-  /// @brief Wake the CP-owned functional driver after a pooled CU becomes runnable.
+  /// @brief Test whether a serially driven CU still has a quantum due this tick.
+  /// @details A batch runs every CU due at a tick before it refills any of them.
+  /// A capacity event or stall re-check under the serial driver defers its
+  /// refill while this holds, so that placement sees every workgroup that
+  /// retires at the tick.
+  [[nodiscard]] bool serial_quantum_due_this_tick() const;
+
+  /// @brief Wake the CP-owned functional driver after a batched CU becomes runnable.
   void on_cu_pool_ready(ComputeUnitCore *cu);
 
   /// @brief Queue scheduling: select next queue with undispatched entries.
@@ -1057,6 +1166,11 @@ private:
   size_t active_queue_registrations_ = 0;
 
   size_t next_cu_ = 0;
+  /// SPI that receives the next workgroup; advances past each SPI that accepts one.
+  size_t next_spi_ = 0;
+  /// Per SPI, where the next cluster planned on it starts: an index into
+  /// spi_visible_cus() of that SPI, or 0 if it has none.
+  std::vector<size_t> spi_cluster_cursors_;
   size_t next_queue_idx_ = 0;
   // Almost always accessed under hw_queue_mutex_, but the teardown path in
   // handle_doorbell() must clear it AFTER unlocking (stop_doorbell_monitor() joins
@@ -1067,6 +1181,9 @@ private:
   std::atomic<bool> is_primary_ = false;
   uint32_t workgroup_id_offset_ = 0;
   bool packed_tid_ = false;
+  // Whether the ISA has cluster barriers (gfx1250), which batches_cu_quanta()
+  // must then resolve at the same point however many host threads run a CU.
+  bool has_cluster_barriers_ = false;
   uint32_t next_dispatch_id_ = 1;
   // Step between successive dispatch ids from this CP. Set to the XCD count when
   // the SoC wires the topology so no two XCDs ever mint the same id.
@@ -1077,7 +1194,7 @@ private:
   std::atomic<uint64_t> dispatched_workgroups_{0};
   simdojo::ExecMode exec_mode_ = simdojo::ExecMode::FUNCTIONAL;
   uint32_t dispatch_threads_ = 1;
-  /// Protected by hw_queue_mutex_; true only while the CU batch owns its workers.
+  /// Protected by hw_queue_mutex_; true only while a CU batch runs.
   bool dispatch_workers_active_ = false;
   /// Queue registration IDs whose waves are cancelled but whose cache maintenance
   /// and submission callbacks must wait for the CU worker join. Protected by
@@ -1148,8 +1265,16 @@ private:
   };
   std::unordered_map<uint64_t, ClusterBarrierState> cluster_barriers_;
 
+  /// Deferred to the dispatch continuation while serial_quantum_due_this_tick()
+  /// holds.
   simdojo::Event doorbell_event_{this, simdojo::EventType::TIMER_CALLBACK};
+  /// Raised when workgroups retire and free CU resources. Like a doorbell, and
+  /// deferred the same way.
+  simdojo::Event capacity_event_{this, simdojo::EventType::TIMER_CALLBACK};
   simdojo::Event dispatch_continuation_event_{this, simdojo::EventType::TIMER_CALLBACK};
+  /// Doorbells deferred to the dispatch continuation and not yet served by a
+  /// pass.
+  uint32_t deferred_doorbells_ = 0;
   bool dispatch_continuation_pending_ = false;
   simdojo::Tick dispatch_continuation_tick_ = simdojo::kMaxTick;
   uintptr_t dispatch_continuation_generation_ = 0;
@@ -1241,6 +1366,7 @@ private:
   bool stall_recheck_pending_ = false;
   simdojo::Tick stall_recheck_tick_ = simdojo::kMaxTick;
   uintptr_t stall_recheck_generation_ = 0;
+  /// Like capacity_event_, deferred while serial_quantum_due_this_tick() holds.
   simdojo::Event stall_recheck_event_{this, simdojo::EventType::TIMER_CALLBACK};
 
   // Set when a queue stalls on a barrier or another unsatisfied dependency --

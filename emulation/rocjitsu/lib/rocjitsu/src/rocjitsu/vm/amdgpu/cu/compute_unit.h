@@ -310,9 +310,11 @@ public:
   /// @details Moves the wave to RUNNING, ready from the current cycle, and wakes
   /// whatever drives this CU, as placing it RUNNING would have. Call on this
   /// CU's engine thread, from an event rather than from inside a step of this
-  /// CU. A wave the debugger or its queue has paused stays paused until resumed.
-  /// A slot freed meanwhile may already hold a later wave, so a caller that
-  /// keeps a wave across events compares its dispatch_generation() first.
+  /// CU. Under with_wave_state_locked(), the wakeup waits until that call
+  /// releases the lock. A wave the debugger or its queue has paused stays
+  /// paused until resumed. A slot freed meanwhile may already hold a later
+  /// wave, so a caller that keeps a wave across events compares its
+  /// dispatch_generation() first.
   /// @returns false, changing nothing, unless @p wf is in PRE_LAUNCH, e.g. when
   ///          its workgroup was withdrawn meanwhile (see workgroup_withdrawn()).
   bool launch_wave(Wavefront &wf);
@@ -421,15 +423,18 @@ public:
   /// then replace that callback with set_on_pool_ready(). Do both after
   /// CommandProcessor::add_compute_unit(), which sets both itself. This holds
   /// only while the command processor keeps one dispatch thread: with more, its
-  /// dispatch pool can run run_quantum() on pool-driven CUs, and changing the
-  /// count with set_dispatch_threads() rewrites every CU's pool-driven mode.
+  /// dispatch pool can run run_quantum() on pool-driven CUs. Changing the count
+  /// with set_dispatch_threads(), or giving the command processor fan-out peers
+  /// with set_xcd_topology(), can rewrite every CU's pool-driven mode.
   /// Debug builds assert both conditions; the replaced callback and the
   /// deferred cycle below remain the driver's responsibility.
   ///
-  /// Dispatch invokes the pool-ready callback synchronously, before the command
-  /// processor has finished initializing the wave, so the callback must only
-  /// schedule a later cycle and return. Calling this from it can execute a wave
-  /// whose EXEC, identity and initial registers are not yet set.
+  /// Dispatch invokes the pool-ready callback synchronously once this CU's
+  /// wave-state lock is released, before the command processor has finished
+  /// initializing the wave, so the callback must only schedule a later cycle
+  /// and return. Calling this from it can execute a wave whose EXEC, identity
+  /// and initial registers are not yet set. A dispatch under
+  /// with_wave_state_locked() invokes it when that call releases the lock.
   /// @param selected_slots Bit i selects the wave in slot i.
   /// @returns The selected slots whose wave issued an instruction.
   uint64_t run_issue_cycle(uint64_t selected_slots);
@@ -598,6 +603,29 @@ public:
                             uint32_t vgprs_per_wf = 0,
                             uint32_t pending_shader_engine_scratch_waves = 0) const;
 
+  /// @brief Count the workgroups this CU could hold at once if it were idle.
+  ///
+  /// @details Uses the same slot, scratch-slot, LDS, and per-SIMD VGPR limits
+  /// as can_accept_workgroup(), but ignores current occupancy. Every wave slot
+  /// has its own register blocks, so those never bind before slots do.
+  /// @param num_wfs Number of wavefronts in each workgroup; must be nonzero.
+  /// @param lds_bytes LDS bytes required by each workgroup.
+  /// @param scratch_wave_limit_per_se Exclusive upper bound on physical scratch
+  ///                                  scoreboard IDs eligible for this dispatch.
+  ///                                  With shader-engine scratch IDs
+  ///                                  (takes_shader_engine_scratch_ids()) it
+  ///                                  bounds the engine's IDs, which all of the
+  ///                                  engine's CUs share, rather than each
+  ///                                  slot's fixed ID.
+  /// @param vgprs_per_wf VGPRs each wavefront allocates. With a per-SIMD VGPR
+  ///                     file (simd_vgpr_capacity()) each SIMD holds only as
+  ///                     many wavefronts as its file fits; 0 skips that limit.
+  /// @returns The number of such workgroups that fit side by side, counting
+  ///          every one of the engine's shared scratch IDs as this CU's.
+  uint32_t idle_workgroup_capacity(uint32_t num_wfs, uint32_t lds_bytes = 0,
+                                   uint32_t scratch_wave_limit_per_se = UINT32_MAX,
+                                   uint32_t vgprs_per_wf = 0) const;
+
   /// @brief Execute up to kFunctionalQuantum instructions, then yield.
   virtual bool execute_quantum() = 0;
 
@@ -696,6 +724,11 @@ public:
   /// @brief Retire the serial CU driver and return its next due tick.
   /// @returns kMaxTick when no serial driver was scheduled.
   virtual simdojo::Tick suspend_scheduled_work() = 0;
+
+  /// @brief Return the tick of the serial CU driver's next quantum.
+  /// @returns TICK_MAX when no serial quantum is scheduled, including while the
+  /// current quantum runs.
+  virtual simdojo::Tick scheduled_work_tick() const = 0;
 
   /// @brief Thread-safe scheduling for debugger resume from an ioctl thread.
   virtual void schedule_work_async() = 0;
@@ -1984,6 +2017,14 @@ public:
   /// @brief Number of physical VGPR registers in one allocation block.
   uint32_t vgpr_allocation_block_size() const { return vgpr_allocation_block_size_; }
 
+  /// @brief Test whether this CU's register blocks are wide enough for a wave.
+  /// @param sgprs SGPRs each wave of the dispatch may address.
+  /// @param vgprs VGPRs each wave of the dispatch may address.
+  /// @returns true if both counts fit in one SGPR and one VGPR allocation block.
+  bool fits_wave_registers(uint32_t sgprs, uint32_t vgprs) const {
+    return sgprs <= sgpr_allocation_block_size() && vgprs <= vgpr_allocation_block_size();
+  }
+
   /// @brief Number of physically stored lanes in each VGPR.
   uint32_t vgpr_storage_lane_count() const { return vgpr_storage_lane_count_; }
   ConstVgprStorage readable_vgpr_storage(uint32_t reg) const {
@@ -2513,8 +2554,16 @@ protected:
   bool has_pending_execution_notifications() const {
     return !pending_dispatch_failures_.empty() || !pending_queue_exceptions_.empty() ||
            !pending_wg_completions_.empty() || !pending_wg_withdrawals_.empty() ||
-           pending_capacity_change_ || !pending_execution_failures_.empty();
+           pending_capacity_change_ || !pending_dispatch_wakeups_.empty() ||
+           !pending_execution_failures_.empty();
   }
+
+  /// @brief Decide how a dispatch that reserved a wave, or launch_wave(), wakes this CU.
+  /// @details Call under the wave-state lock. When an enclosing WaveStateGuard
+  /// of this thread holds the lock, queues the wakeup for that guard's flush,
+  /// which delivers it on this thread.
+  /// @retval false The caller wakes the CU itself once it releases the lock.
+  bool defer_dispatch_wakeup();
 
   struct PendingQueueException {
     uint32_t queue_id;
@@ -2582,6 +2631,9 @@ protected:
   /// A completion turned into a withdrawal keeps its owner.
   std::vector<PendingWorkgroupNotice> pending_wg_withdrawals_;
   bool pending_capacity_change_ = false;
+  /// @brief Threads whose dispatch under an enclosing guard reserved a wave.
+  /// @details Each wakes the CU from its own flush; see defer_dispatch_wakeup().
+  std::vector<std::thread::id> pending_dispatch_wakeups_;
   struct PendingDispatchFailure {
     uint32_t queue_id = 0;
     uint32_t process_id = 0;
@@ -3059,6 +3111,8 @@ public:
     executing_ = true;
     schedule_next_tick(tick);
   }
+
+  simdojo::Tick scheduled_work_tick() const override { return scheduled_tick_; }
 
   simdojo::Tick suspend_scheduled_work() override {
     const simdojo::Tick tick = scheduled_tick_;

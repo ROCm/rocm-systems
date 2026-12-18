@@ -677,7 +677,7 @@ size_t ComputeUnitCore::dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_i
   if (engine_ids) {
     engine_scratch_ids = shader_engine_scratch_ids(scratch_wave_limit_per_se, waves.size()).lowest;
   }
-  std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
+  std::unique_lock<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
   assert(wfs_.size() == config_.num_wf_slots && "wavefront slots not properly initialized");
   // With per-SIMD VGPR files, the SIMDs' use grows with each wave placed here.
   const uint32_t simd_capacity = simd_vgpr_capacity();
@@ -740,7 +740,29 @@ size_t ComputeUnitCore::dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_i
     wave = wf;
     ++reserved;
   }
+  const bool wake_now = reserved != 0 && !defer_dispatch_wakeup();
+  wave_state_lock.unlock();
+  if (wake_now) {
+    schedule_work();
+  }
   return reserved;
+}
+
+bool ComputeUnitCore::defer_dispatch_wakeup() {
+  // A pool-driven CU's wakeup takes the command processor's queue lock, which
+  // ranks above the wave-state lock, so it runs only once this thread holds
+  // the wave-state lock no more. When an enclosing guard still holds it, that
+  // guard's flush delivers the wakeup on this thread, like the notifications
+  // this thread queues: a serially driven CU schedules its driver only from
+  // its engine thread.
+  if (wave_state_depth_ == 0) {
+    return false;
+  }
+  const std::thread::id self = std::this_thread::get_id();
+  if (std::ranges::find(pending_dispatch_wakeups_, self) == pending_dispatch_wakeups_.end()) {
+    pending_dispatch_wakeups_.push_back(self);
+  }
+  return true;
 }
 
 std::optional<uint32_t> ComputeUnitCore::shader_engine_scratch_id(uint32_t slot) const {
@@ -869,9 +891,15 @@ Wavefront *ComputeUnitCore::dispatch_wf_at(uint32_t wf_id, uint32_t wg_id, uint6
       return nullptr;
     }
   }
-  std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
-  return dispatch_wf_at_locked(wf_id, wg_id, pc, num_sgprs, num_vgprs, wave_size, register_block,
-                               shader_engine_scratch_id);
+  std::unique_lock<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
+  Wavefront *wf = dispatch_wf_at_locked(wf_id, wg_id, pc, num_sgprs, num_vgprs, wave_size,
+                                        register_block, shader_engine_scratch_id);
+  const bool wake_now = wf != nullptr && !defer_dispatch_wakeup();
+  wave_state_lock.unlock();
+  if (wake_now) {
+    schedule_work();
+  }
+  return wf;
 }
 
 Wavefront *
@@ -974,11 +1002,11 @@ ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id, uint64_t 
   if (wave_reservation_handler_) {
     wave_reservation_handler_(*wf);
   }
-  schedule_work();
   return wf;
 }
 
 bool ComputeUnitCore::launch_wave(Wavefront &wf) {
+  bool wake_now = false;
   {
     std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
     if (wf.state() != WfState::PRE_LAUNCH) {
@@ -986,10 +1014,14 @@ bool ComputeUnitCore::launch_wave(Wavefront &wf) {
     }
     wf.set_state(WfState::RUNNING);
     wf.set_ready_cycle(cycle_counter_);
+    wake_now = !defer_dispatch_wakeup();
   }
   // Released first: a pool-driven CU's wakeup takes the command processor's
-  // queue lock, which is acquired before the wave-state lock elsewhere.
-  schedule_work();
+  // queue lock, which is acquired before the wave-state lock elsewhere. Under
+  // an enclosing guard, that guard's flush wakes the CU instead.
+  if (wake_now) {
+    schedule_work();
+  }
   return true;
 }
 
@@ -1055,6 +1087,7 @@ void ComputeUnitCore::flush_execution_notifications() {
   // takes the wave-state lock next.
   for (;;) {
     bool capacity_changed = false;
+    bool dispatch_wakeup = false;
     std::vector<PendingExecutionFailure> execution_failures;
     std::vector<PendingDispatchFailure> failures;
     std::vector<PendingQueueException> exceptions;
@@ -1072,7 +1105,8 @@ void ComputeUnitCore::flush_execution_notifications() {
         take_owned_notices(pending_wg_withdrawals_, withdrawn, self);
         take_owned_notices(pending_wg_completions_, completions, self);
         capacity_changed = std::exchange(pending_capacity_change_, false);
-        if (withdrawn.empty() && completions.empty() && !capacity_changed) {
+        dispatch_wakeup = std::erase(pending_dispatch_wakeups_, self) != 0;
+        if (withdrawn.empty() && completions.empty() && !capacity_changed && !dispatch_wakeup) {
           return;
         }
       }
@@ -1131,6 +1165,8 @@ void ComputeUnitCore::flush_execution_notifications() {
       retire_(ready);
     if (capacity_changed && capacity_event_ && engine())
       engine()->schedule_event_now(capacity_event_);
+    if (dispatch_wakeup)
+      schedule_work();
   }
 }
 
@@ -2030,6 +2066,50 @@ bool ComputeUnitCore::can_accept_workgroup(uint32_t num_wfs, uint32_t lds_bytes,
   }
 
   return true;
+}
+
+uint32_t ComputeUnitCore::idle_workgroup_capacity(uint32_t num_wfs, uint32_t lds_bytes,
+                                                  uint32_t scratch_wave_limit_per_se,
+                                                  uint32_t vgprs_per_wf) const {
+  assert(num_wfs != 0 && "a workgroup has at least one wavefront");
+  // With per-SIMD VGPR files, each SIMD holds the lesser of its eligible slots
+  // and the wavefronts its file fits. dispatch_wfs() fills any eligible slot
+  // whose SIMD has room, so the workgroups together reach that total.
+  const uint32_t simd_capacity = simd_vgpr_capacity();
+  const bool by_simd = simd_capacity != 0 && vgprs_per_wf != 0;
+  // With shader-engine scratch IDs a slot's fixed ID does not matter, but the
+  // engine's CUs share its IDs, so this CU alone holds at most all of them.
+  const bool engine_ids = uses_shader_engine_scratch_ids(scratch_wave_limit_per_se);
+  std::array<uint32_t, kMaxVgprFileSimds> simd_slots{};
+  uint64_t slots = 0;
+  const size_t slot_limit = eligible_slot_limit(scratch_wave_limit_per_se);
+  for (size_t slot = 0; slot < slot_limit; ++slot) {
+    if (scratch_wave_limit_per_se != UINT32_MAX && !engine_ids &&
+        static_cast<uint64_t>(scratch_scoreboard_base_) + slot >= scratch_wave_limit_per_se) {
+      continue;
+    }
+    if (by_simd) {
+      ++simd_slots[simd_of(slot)];
+    } else {
+      ++slots;
+    }
+  }
+  if (by_simd) {
+    const uint32_t simd_waves = simd_capacity / vgprs_per_wf;
+    for (const uint32_t simd_slot_count : simd_slots) {
+      slots += std::min(simd_slot_count, simd_waves);
+    }
+  }
+  if (engine_ids) {
+    slots = std::min<uint64_t>(
+        slots, std::min(scratch_wave_limit_per_se, shader_engine_scratch_->waves_per_se()));
+  }
+  uint64_t capacity = slots / num_wfs;
+  if (lds_bytes > 0) {
+    const uint64_t aligned = lds_allocation_bytes(arch(), lds_bytes);
+    capacity = std::min(capacity, uint64_t{config_.lds_size_kb} * 1024u / aligned);
+  }
+  return static_cast<uint32_t>(capacity);
 }
 
 void ComputeUnitCore::retry_paused_queue_memory(uint32_t process_id, uint32_t queue_id,
@@ -5069,8 +5149,9 @@ uint32_t ComputeUnitCore::instruction_fetch_bytes(rocjitsu::IsaFamily arch, uint
 uint64_t ComputeUnitCore::run_issue_cycle(uint64_t selected_slots) {
   assert(wfs_.size() <= 64 && "issue-cycle slot masks cover at most 64 wave slots");
   // The ownership a driver can lose without noticing: CommandProcessor's
-  // add_compute_unit() and set_dispatch_threads() rewrite pool-driven mode,
-  // after which the serial tick or the dispatch pool also issues for this CU.
+  // add_compute_unit(), set_dispatch_threads() and set_xcd_topology() rewrite
+  // pool-driven mode, after which the serial tick or the dispatch pool also
+  // issues for this CU.
   assert((!engine() || pool_driven()) &&
          "a clocked driver must own the CU's execution: set_pool_driven(true)");
   assert(!dispatch_worker_owned_ &&

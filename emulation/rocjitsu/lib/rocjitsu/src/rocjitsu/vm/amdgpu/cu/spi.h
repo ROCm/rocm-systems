@@ -37,6 +37,13 @@
 namespace rocjitsu {
 namespace amdgpu {
 
+/// @brief Test whether a dispatch may place workgroups on @p cu.
+/// @details The queue's CU mask must enable @p cu, and its register blocks must
+/// be wide enough for the registers each of the dispatch's waves may address.
+inline bool dispatch_may_use_cu(const DispatchEntry &entry, const ComputeUnitCore &cu) {
+  return entry.allows_cu(&cu) && cu.fits_wave_registers(entry.sgprs_per_wf, entry.vgprs_per_wf);
+}
+
 /// @brief Shader Processor Input — queues workgroups and dispatches to CUs.
 class ShaderProcessorInput {
 public:
@@ -267,6 +274,35 @@ public:
       }
     }
   }
+  /// @brief Index, in this SPI's CU order, where select_cu() starts its search.
+  [[nodiscard]] size_t cu_cursor() const { return next_cu_; }
+
+  /// @brief Start select_cu()'s next search at CU @p cursor of this SPI, which
+  /// must name one of its CUs, or be 0 for an SPI without any.
+  void set_cu_cursor(size_t cursor) {
+    assert(cus_.empty() ? cursor == 0 : cursor < cus_.size());
+    next_cu_ = cursor;
+  }
+
+  /// @brief Number of WGPs, each a pair of consecutive CUs of this SPI.
+  [[nodiscard]] size_t wgp_count() const { return wgps_.size(); }
+
+  /// @brief Index of the WGP where a WGP-mode workgroup's search starts.
+  [[nodiscard]] size_t wgp_cursor() const { return next_wgp_; }
+
+  /// @brief Half, 0 or 1, of a WGP that a WGP-mode workgroup tries first.
+  [[nodiscard]] uint32_t wgp_half_cursor() const { return next_wgp_half_; }
+
+  /// @brief Start the next WGP-mode search at WGP @p wgp, trying its half
+  /// @p half first. @p wgp must name one of this SPI's WGPs, or be 0 for an SPI
+  /// without any, and @p half must be 0 or 1.
+  void set_wgp_cursor(size_t wgp, uint32_t half) {
+    assert(wgps_.empty() ? wgp == 0 : wgp < wgps_.size());
+    assert(half <= 1);
+    next_wgp_ = wgp;
+    next_wgp_half_ = half;
+  }
+
   /// @brief Legacy: select a CU with capacity for direct dispatch.
   ///
   /// @details Used by dispatch_workgroups() fallback path when SPIs are not
@@ -278,7 +314,7 @@ public:
     for (size_t attempt = 0; attempt < cus_.size(); ++attempt) {
       size_t idx = (next_cu_ + attempt) % cus_.size();
       auto *cu = cus_[idx];
-      if (!entry.allows_cu(cu)) {
+      if (!dispatch_may_use_cu(entry, *cu)) {
         continue;
       }
       const size_t wgp_index = cu_to_wgp_[idx];
@@ -317,6 +353,8 @@ public:
       size_t wgp_index = (next_wgp_ + attempt) % wgps_.size();
       auto &wgp = *wgps_[wgp_index];
 
+      // The queue's CU mask must enable both halves of the WGP. Register width is
+      // checked per half below, because the workgroup's waves run on one of them.
       if (!entry.allows_cu(wgp.cu0) || !entry.allows_cu(wgp.cu1)) {
         continue;
       }
@@ -338,7 +376,8 @@ public:
       ComputeUnitCore *selected = nullptr;
       for (uint32_t half = 0; half < 2; ++half) {
         auto *candidate = ((next_wgp_half_ + half) & 1u) == 0 ? wgp.cu0 : wgp.cu1;
-        if (candidate->can_accept_workgroup(entry.wfs_per_workgroup, 0,
+        if (candidate->fits_wave_registers(entry.sgprs_per_wf, entry.vgprs_per_wf) &&
+            candidate->can_accept_workgroup(entry.wfs_per_workgroup, 0,
                                             entry.scratch_wave_limit_per_se, entry.vgprs_per_wf)) {
           selected = candidate;
           next_wgp_half_ = (next_wgp_half_ + half + 1) & 1u;
@@ -392,6 +431,33 @@ public:
     }
     return static_cast<uint32_t>(
         std::min<uint64_t>(max_bytes, std::numeric_limits<uint32_t>::max()));
+  }
+
+  /// @brief Whether a WGP of this SPI could hold one WGP-mode workgroup of
+  /// @p entry once idle, as allocate_workgroup() places it.
+  /// @details The queue's mask must allow both halves of the WGP and the
+  /// paired LDS must hold the workgroup. allocate_workgroup() runs all of a
+  /// workgroup's waves on one half, so one half of the same WGP must also have
+  /// register blocks wide enough for them and room for all of them.
+  bool can_place_wgp_workgroups(const DispatchEntry &entry) const {
+    return std::ranges::any_of(wgps_, [&](const auto &wgp) {
+      if (!entry.allows_cu(wgp->cu0) || !entry.allows_cu(wgp->cu1)) {
+        return false;
+      }
+      const rocjitsu::IsaFamily arch = wgp->cu0->arch();
+      const uint64_t aligned = lds_allocation_bytes(arch, entry.group_segment_fixed_size);
+      if (aligned > wgp->lds.size_bytes() ||
+          (arch_is_rdna(arch) && aligned > arch_lds_bytes(arch))) {
+        return false;
+      }
+      const auto holds_waves = [&](const ComputeUnitCore *half) {
+        return half->fits_wave_registers(entry.sgprs_per_wf, entry.vgprs_per_wf) &&
+               half->idle_workgroup_capacity(entry.wfs_per_workgroup, 0,
+                                             entry.scratch_wave_limit_per_se,
+                                             entry.vgprs_per_wf) != 0;
+      };
+      return holds_waves(wgp->cu0) || holds_waves(wgp->cu1);
+    });
   }
 
   const std::vector<ComputeUnitCore *> &compute_units() const { return cus_; }

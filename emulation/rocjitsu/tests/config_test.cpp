@@ -48,20 +48,32 @@
 
 #include "simdojo/sim/simulation.h"
 
+#include "rocjitsu/base/rj_compiler.h"
+RJ_DIAGNOSTIC_PUSH
+RJ_DIAGNOSTIC_IGNORE_PEDANTIC
+#include "hsa/amd_hsa_queue.h"
+RJ_DIAGNOSTIC_POP
+
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <exception>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <future>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <optional>
+#include <ostream>
+#include <random>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -1766,91 +1778,382 @@ TEST(ConfigLoaderTest, LoadCdna2Config) {
                                           loaded.device.num_cu_per_sh * loaded.device.simd_per_cu);
 }
 
-util::FailureOr<std::pair<uint32_t, uint32_t>>
-run_two_spi_dispatch(util::DiagnosticEmitter emit_error) {
-  const char *json = R"({"config_version":1,"max_ticks":10000,"num_threads":1,
-    "vm":{"arch":"cdna3"},
-    "topology":{
-      "root":{
-        "name":"soc","type":"soc",
-        "children":[
-          {"name":"vram","type":"gpu_memory"},
-          {"name":"xcd0","type":"xcd","children":[
-            {"name":"l2","type":"l2_cache"},
-            {"name":"cp","type":"command_processor"},
-            {"name":"se0","type":"shader_engine","children":[
-              {"name":"cu0","type":"compute_unit","config":[
-                {"key":"num_wf_slots","value":"10"},
-                {"key":"sgprs_per_wf","value":"104"},
-                {"key":"vgprs_per_wf","value":"256"},
-                {"key":"lds_size_kb","value":"64"}
-              ]}
-            ]},
-            {"name":"se1","type":"shader_engine","children":[
-              {"name":"cu0","type":"compute_unit","config":[
-                {"key":"num_wf_slots","value":"10"},
-                {"key":"sgprs_per_wf","value":"104"},
-                {"key":"vgprs_per_wf","value":"256"},
-                {"key":"lds_size_kb","value":"64"}
-              ]}
-            ]}
-          ]}
-        ]
-      },
-      "links":[
-        {"src":"xcd0.cp.req_0","dst":"xcd0.se0.cu0.cpl","latency":1,"weight":2},
-        {"src":"xcd0.cp.req_1","dst":"xcd0.se1.cu0.cpl","latency":1,"weight":2},
-        {"src":"xcd0.se0.cu0.req","dst":"xcd0.l2.cpl_0","latency":1,"weight":10},
-        {"src":"xcd0.se1.cu0.req","dst":"xcd0.l2.cpl_1","latency":1,"weight":10}
-      ]
+/// Shapes of the two-CU topology that build_two_cu_soc() loads.
+enum class TwoCuLayout {
+  ShaderEngines, ///< One XCD whose two shader engines each hold one CU.
+  Wgp,           ///< One shader engine whose two CUs form a WGP.
+  Xcds,          ///< Two XCDs that each hold one CU, fed by a fan-out queue.
+  /// Two XCDs that each hold two shader engines of one CU, fed by a fan-out
+  /// queue. CU i is on XCD i / 2 and its shader engine i % 2, and takes the
+  /// register blocks, LDS and wave slots of index i / 2.
+  XcdShaderEngines,
+  /// Two XCDs fed by a fan-out queue: XCD 0 holds two shader engines of one CU
+  /// with the resources of index 0, and XCD 1 one shader engine of one CU with
+  /// those of index 1. CU i is on XCD i / 2 and its shader engine i % 2.
+  XcdUnevenShaderEngines,
+  /// One XCD whose two shader engines each hold two CUs in one shader array.
+  /// CU i is CU i % 2 of shader engine i / 2, and takes the register blocks,
+  /// LDS and wave slots of index i / 2.
+  ShaderEnginePairs,
+  /// One XCD whose one shader engine holds four CUs, two WGPs, in one shader
+  /// array. Every CU takes the register blocks, LDS and wave slots of index 0.
+  ShaderEngineQuad,
+  /// One XCD whose two shader engines each hold four CUs in one shader array.
+  /// CU i is CU i % 4 of shader engine i / 4, and takes the register blocks,
+  /// LDS and wave slots of index i / 4.
+  ShaderEngineQuads,
+};
+
+/// Whether the topology @p layout names spreads its CUs over two XCDs.
+bool spans_xcds(TwoCuLayout layout) {
+  return layout == TwoCuLayout::Xcds || layout == TwoCuLayout::XcdShaderEngines ||
+         layout == TwoCuLayout::XcdUnevenShaderEngines;
+}
+
+/// Register blocks of each CU, and the kernel to run, for run_two_spi_dispatch().
+struct TwoSpiDispatch {
+  std::string arch = "cdna3";
+  TwoCuLayout layout = TwoCuLayout::ShaderEngines;
+  std::array<uint32_t, 2> sgprs_per_wf{104, 104}; ///< SGPR block of each CU.
+  std::array<uint32_t, 2> vgprs_per_wf{256, 256}; ///< VGPR block of each CU.
+  std::array<uint32_t, 2> lds_size_kb{64, 64};    ///< LDS of each CU, in KiB.
+  std::array<uint32_t, 2> num_wf_slots{10, 10};   ///< Wave slots of each CU.
+  uint32_t kernel_sgprs = 104;      ///< SGPRs the kernel descriptor requests; 0 leaves the field 0.
+  uint32_t kernel_vgprs = 256;      ///< VGPRs the kernel descriptor requests.
+  uint32_t shared_vgprs = 0;        ///< Shared VGPRs it requests on RDNA1/RDNA2, a multiple of 8.
+  uint32_t vgpr_granule = 8;        ///< Descriptor VGPR count granule.
+  uint32_t group_segment_bytes = 0; ///< LDS each workgroup requests.
+  uint16_t wavefront_size = 64;
+  bool wgp_mode = false;
+  uint32_t num_workgroups = 2; ///< Single-wave workgroups to dispatch.
+  uint32_t dispatch_threads = 1;
+  uint32_t owner_xcd = 0; ///< XCD whose command processor owns the queue.
+  bool pm4 = false;       ///< Launch with PM4 DISPATCH_DIRECT instead of AQL.
+  std::vector<uint32_t> code;
+};
+
+/// Which CU a workgroup ran on, and the s5 it halted with.
+struct TwoSpiWorkgroup {
+  uint32_t cu = UINT32_MAX; ///< 0 or 1 in topology order; UINT32_MAX if it never halted.
+  uint32_t s5 = 0;
+
+  bool operator==(const TwoSpiWorkgroup &) const = default;
+};
+
+/// Per-workgroup results of run_two_spi_dispatch(), indexed by workgroup id.
+using TwoSpiDispatchResult = util::FailureOr<std::vector<TwoSpiWorkgroup>>;
+
+/// A loaded two-CU topology, its engine, and a recorder of halted waves.
+struct TwoCuSoc {
+  config::LoadedConfig loaded;
+  std::unique_ptr<simdojo::SimulationEngine> engine;
+  SoC *soc = nullptr;
+  rocjitsu::test::HaltSnapshotPlugin *halts = nullptr;
+  std::vector<amdgpu::ComputeUnitCore *> cus;
+
+  /// Index of @p cu in topology order, or UINT32_MAX if it is none of the CUs.
+  uint32_t cu_index(simdojo::ComponentID cu) const {
+    for (uint32_t i = 0; i < cus.size(); ++i) {
+      if (cus[i]->id() == cu) {
+        return i;
+      }
     }
-  })";
+    return UINT32_MAX;
+  }
+};
+
+util::Result attach_two_cu_soc(const TwoSpiDispatch &params, config::LoadedConfig loaded,
+                               TwoCuSoc &out, util::DiagnosticEmitter emit_error);
+
+/// Load the topology @p params.layout names. Each CU has the wave slots,
+/// register blocks and LDS @p params gives it.
+util::Result build_two_cu_soc(const TwoSpiDispatch &params, TwoCuSoc &out,
+                              util::DiagnosticEmitter emit_error) {
+  // CU @p name of its shader engine, with the resources of index @p blocks.
+  auto named_cu_config = [&](size_t name, size_t blocks) {
+    return R"({"name":"cu)" + std::to_string(name) + R"(","type":"compute_unit","config":[
+                {"key":"num_wf_slots","value":")" +
+           std::to_string(params.num_wf_slots[blocks]) + R"("},
+                {"key":"sgprs_per_wf","value":")" +
+           std::to_string(params.sgprs_per_wf[blocks]) + R"("},
+                {"key":"vgprs_per_wf","value":")" +
+           std::to_string(params.vgprs_per_wf[blocks]) + R"("},
+                {"key":"lds_size_kb","value":")" +
+           std::to_string(params.lds_size_kb[blocks]) + R"("}
+              ]})";
+  };
+  auto cu_config = [&](size_t cu) {
+    return named_cu_config(params.layout == TwoCuLayout::Wgp ? cu : 0, cu % 2);
+  };
+  auto shader_engine = [](uint32_t se, const std::string &cus) {
+    return R"({"name":"se)" + std::to_string(se) + R"(","type":"shader_engine","children":[)" +
+           cus + "]}";
+  };
+  auto xcd = [](uint32_t index, const std::string &engines) {
+    return R"({"name":"xcd)" + std::to_string(index) + R"(","type":"xcd","children":[
+      {"name":"l2","type":"l2_cache"},{"name":"cp","type":"command_processor"},)" +
+           engines + "]}";
+  };
+  // XCD of each CU, and its path below the SoC.
+  std::vector<uint32_t> cu_xcds{0, 0};
+  std::vector<std::string> paths;
+  std::string xcds;
+  switch (params.layout) {
+  case TwoCuLayout::Wgp:
+    paths = {"xcd0.se0.cu0", "xcd0.se0.cu1"};
+    xcds = xcd(0, shader_engine(0, cu_config(0) + "," + cu_config(1)));
+    break;
+  case TwoCuLayout::ShaderEngines:
+    paths = {"xcd0.se0.cu0", "xcd0.se1.cu0"};
+    xcds = xcd(0, shader_engine(0, cu_config(0)) + "," + shader_engine(1, cu_config(1)));
+    break;
+  case TwoCuLayout::Xcds:
+    cu_xcds = {0, 1};
+    paths = {"xcd0.se0.cu0", "xcd1.se0.cu0"};
+    xcds = xcd(0, shader_engine(0, cu_config(0))) + "," + xcd(1, shader_engine(0, cu_config(1)));
+    break;
+  case TwoCuLayout::XcdShaderEngines:
+    cu_xcds = {0, 0, 1, 1};
+    paths = {"xcd0.se0.cu0", "xcd0.se1.cu0", "xcd1.se0.cu0", "xcd1.se1.cu0"};
+    for (uint32_t index : {0u, 1u}) {
+      xcds += (index ? "," : "") + xcd(index, shader_engine(0, named_cu_config(0, index)) + "," +
+                                                  shader_engine(1, named_cu_config(0, index)));
+    }
+    break;
+  case TwoCuLayout::XcdUnevenShaderEngines:
+    cu_xcds = {0, 0, 1};
+    paths = {"xcd0.se0.cu0", "xcd0.se1.cu0", "xcd1.se0.cu0"};
+    xcds = xcd(0, shader_engine(0, named_cu_config(0, 0)) + "," +
+                      shader_engine(1, named_cu_config(0, 0))) +
+           "," + xcd(1, shader_engine(0, named_cu_config(0, 1)));
+    break;
+  case TwoCuLayout::ShaderEnginePairs:
+    cu_xcds = {0, 0, 0, 0};
+    paths = {"xcd0.se0.cu0", "xcd0.se0.cu1", "xcd0.se1.cu0", "xcd0.se1.cu1"};
+    xcds = xcd(0, shader_engine(0, named_cu_config(0, 0) + "," + named_cu_config(1, 0)) + "," +
+                      shader_engine(1, named_cu_config(0, 1) + "," + named_cu_config(1, 1)));
+    break;
+  case TwoCuLayout::ShaderEngineQuad:
+  case TwoCuLayout::ShaderEngineQuads: {
+    const uint32_t engines = params.layout == TwoCuLayout::ShaderEngineQuad ? 1 : 2;
+    std::string engine_list;
+    for (uint32_t se = 0; se < engines; ++se) {
+      std::string cus;
+      for (uint32_t cu = 0; cu < 4; ++cu) {
+        paths.push_back("xcd0.se" + std::to_string(se) + ".cu" + std::to_string(cu));
+        cus += (cu ? "," : "") + named_cu_config(cu, se);
+      }
+      engine_list += (se ? "," : "") + shader_engine(se, cus);
+    }
+    cu_xcds.assign(paths.size(), 0);
+    xcds = xcd(0, engine_list);
+    break;
+  }
+  }
+  std::string links;
+  for (size_t cu = 0; cu < paths.size(); ++cu) {
+    const std::string xcd_path = "xcd" + std::to_string(cu_xcds[cu]);
+    // The CP's dispatch ports, like the L2's, are numbered within the XCD.
+    const auto port =
+        std::to_string(std::count(cu_xcds.begin(), cu_xcds.begin() + cu, cu_xcds[cu]));
+    links += (cu ? "," : "") + std::string(R"({"src":")") + xcd_path + ".cp.req_" + port +
+             R"(","dst":")" + paths[cu] + R"(.cpl","latency":1,"weight":2},{"src":")" + paths[cu] +
+             R"(.req","dst":")" + xcd_path + ".l2.cpl_" + port + R"(","latency":1,"weight":10})";
+  }
+  // Shader-array geometry backs the HW_ID CU_ID and WAVE_HW_ID1 WGP_ID reads.
+  // Every shader engine must match it, so only the two- and four-CU engines
+  // declare it.
+  uint32_t cus_per_array = 0;
+  if (params.layout == TwoCuLayout::ShaderEnginePairs) {
+    cus_per_array = 2;
+  } else if (params.layout == TwoCuLayout::ShaderEngineQuad ||
+             params.layout == TwoCuLayout::ShaderEngineQuads) {
+    cus_per_array = 4;
+  }
+  const std::string geometry =
+      cus_per_array ? R"(,"gpu":{"device":{"num_sdma_engines":0,"num_cu_per_sh":)" +
+                          std::to_string(cus_per_array) + R"(,"num_shader_arrays_per_engine":1}})"
+                    : "";
+  const std::string json =
+      R"({"config_version":1,"max_ticks":100000,"num_threads":1,"vm":{"arch":")" + params.arch +
+      R"(")" + geometry + R"(},"topology":{"root":{"name":"soc","type":"soc",
+    "children":[{"name":"vram","type":"gpu_memory"},)" +
+      xcds + R"(]},"links":[)" + links + "]}}";
 
   auto loaded_result = config::load_config_from_string(json, rocjitsu::kEmbeddedSchema, emit_error);
   if (loaded_result.failed()) {
     return util::Result::failure();
   }
-  auto loaded = std::move(loaded_result).value();
-  auto *soc = loaded.soc();
-
-  simdojo::SimulationEngine engine(loaded.engine_config);
-  engine.topology().set_root(loaded.take_root());
-  if (loaded.wire_links(engine.topology(), emit_error).failed()) {
-    return util::Result::failure();
-  }
-  if (engine.create(emit_error).failed()) {
-    return util::Result::failure();
-  }
-
-  rocjitsu::test::DispatchCountPlugin *dispatch_count = nullptr;
-  soc->set_plugin_group(rocjitsu::test::make_dispatch_count_group(&dispatch_count));
-
-  using namespace rocjitsu::amdhsa;
-  kernel_descriptor_t kd{};
-  kd.kernel_code_entry_byte_offset = sizeof(kernel_descriptor_t);
-  RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT,
-                     ((256 / 8) - 1));
-  RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT,
-                     ((104 / 8) - 1));
-  RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_USER_SGPR_COUNT, 2);
-
-  constexpr uint64_t KD_ADDR = 0x1000;
-  soc->memory()->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), KD_ADDR);
-  soc->memory()->write32(KD_ADDR + sizeof(kernel_descriptor_t), 0xFFFFFFFF);
-
-  auto *xcd = soc->xcd(0);
-  auto *cp = xcd->command_processor();
-  cp->set_dispatch_threads(2);
-  assert(cp->dispatch_threads() == 2);
-
-  test::AqlQueue queue(soc->memory(), cp);
-  queue.dispatch(KD_ADDR, 128, 64);
-
-  engine.step();
-
-  return std::pair{dispatch_count->for_cu(xcd->shader_engine(0)->compute_unit(0)),
-                   dispatch_count->for_cu(xcd->shader_engine(1)->compute_unit(0))};
+  return attach_two_cu_soc(params, std::move(loaded_result).value(), out, emit_error);
 }
+
+/// Run @p loaded, the topology @p params.layout names, on a new engine in
+/// @p out, and record its halted waves.
+util::Result attach_two_cu_soc(const TwoSpiDispatch &params, config::LoadedConfig loaded,
+                               TwoCuSoc &out, util::DiagnosticEmitter emit_error) {
+  out.loaded = std::move(loaded);
+  out.soc = out.loaded.soc();
+  out.engine = std::make_unique<simdojo::SimulationEngine>(out.loaded.engine_config);
+  out.engine->topology().set_root(out.loaded.take_root());
+  if (out.loaded.wire_links(out.engine->topology(), emit_error).failed()) {
+    return util::Result::failure();
+  }
+  if (out.engine->create(emit_error).failed()) {
+    return util::Result::failure();
+  }
+  out.soc->set_plugin_group(rocjitsu::test::make_halt_snapshot_group(&out.halts));
+  out.soc->set_dispatch_threads(params.dispatch_threads);
+  auto *xcd0 = out.soc->xcd(0);
+  switch (params.layout) {
+  case TwoCuLayout::Wgp:
+    out.cus = {xcd0->shader_engine(0)->compute_unit(0), xcd0->shader_engine(0)->compute_unit(1)};
+    break;
+  case TwoCuLayout::ShaderEngines:
+    out.cus = {xcd0->shader_engine(0)->compute_unit(0), xcd0->shader_engine(1)->compute_unit(0)};
+    break;
+  case TwoCuLayout::Xcds:
+    out.cus = {xcd0->shader_engine(0)->compute_unit(0),
+               out.soc->xcd(1)->shader_engine(0)->compute_unit(0)};
+    break;
+  case TwoCuLayout::XcdShaderEngines:
+    for (uint32_t index : {0u, 1u}) {
+      auto *xcd = out.soc->xcd(index);
+      out.cus.push_back(xcd->shader_engine(0)->compute_unit(0));
+      out.cus.push_back(xcd->shader_engine(1)->compute_unit(0));
+    }
+    break;
+  case TwoCuLayout::XcdUnevenShaderEngines:
+    out.cus = {xcd0->shader_engine(0)->compute_unit(0), xcd0->shader_engine(1)->compute_unit(0),
+               out.soc->xcd(1)->shader_engine(0)->compute_unit(0)};
+    break;
+  case TwoCuLayout::ShaderEnginePairs:
+    for (uint32_t se : {0u, 1u}) {
+      out.cus.push_back(xcd0->shader_engine(se)->compute_unit(0));
+      out.cus.push_back(xcd0->shader_engine(se)->compute_unit(1));
+    }
+    break;
+  case TwoCuLayout::ShaderEngineQuad:
+  case TwoCuLayout::ShaderEngineQuads:
+    for (uint32_t se = 0; se < (params.layout == TwoCuLayout::ShaderEngineQuad ? 1u : 2u); ++se) {
+      for (uint32_t cu = 0; cu < 4; ++cu) {
+        out.cus.push_back(xcd0->shader_engine(se)->compute_unit(cu));
+      }
+    }
+    break;
+  }
+  return util::Result::success();
+}
+
+/// COMPUTE_PGM_RSRC1 for @p params' kernel.
+uint32_t two_cu_rsrc1(const TwoSpiDispatch &params) {
+  using namespace rocjitsu::amdhsa;
+  uint32_t rsrc1 = 0;
+  RJ_AMDHSA_BITS_SET(rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT,
+                     ((params.kernel_vgprs / params.vgpr_granule) - 1));
+  if (params.kernel_sgprs != 0) {
+    RJ_AMDHSA_BITS_SET(rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT,
+                       ((params.kernel_sgprs / 8) - 1));
+  }
+  RJ_AMDHSA_BITS_SET(rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE, params.wgp_mode);
+  return rsrc1;
+}
+
+/// Write @p params' kernel descriptor at @p kd_addr, with @p code just after it.
+void write_two_cu_kernel(const TwoSpiDispatch &params, const std::vector<uint32_t> &code,
+                         amdgpu::GpuMemory *memory, uint64_t kd_addr) {
+  rocjitsu::amdhsa::kernel_descriptor_t kd{};
+  kd.kernel_code_entry_byte_offset = sizeof(kd);
+  kd.compute_pgm_rsrc1 = two_cu_rsrc1(params);
+  kd.group_segment_fixed_size = params.group_segment_bytes;
+  RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc3,
+                     rocjitsu::amdhsa::COMPUTE_PGM_RSRC3_GFX10_PLUS_SHARED_VGPR_COUNT,
+                     params.shared_vgprs / 8);
+  memory->load_image(reinterpret_cast<const uint8_t *>(&kd), sizeof(kd), kd_addr);
+  memory->load_image(reinterpret_cast<const uint8_t *>(code.data()), code.size() * sizeof(uint32_t),
+                     kd_addr + sizeof(kd));
+}
+
+/// Launch @p params' kernel with a PM4 DISPATCH_DIRECT of
+/// @p params.num_workgroups single-wave workgroups on a DRM queue of @p cp.
+util::Result submit_two_cu_pm4(const TwoSpiDispatch &params, amdgpu::GpuMemory *memory,
+                               amdgpu::CommandProcessor *cp, util::DiagnosticEmitter emit_error) {
+  // COMPUTE_PGM_LO holds the code address in 256-byte units.
+  constexpr uint32_t kCode = 0x8000, kIb = 0x4000, kQueue = 71;
+  memory->load_image(reinterpret_cast<const uint8_t *>(params.code.data()),
+                     params.code.size() * sizeof(uint32_t), kCode);
+  amdgpu::ComputeQueueConfig queue{};
+  queue.queue_id = kQueue;
+  if (!cp->register_drm_queue(std::move(queue))) {
+    return emit_error.emit() << "cannot register the PM4 queue";
+  }
+  const uint32_t words[] = {
+      0xc0037600,
+      amdgpu::kPm4ComputeNumThreadX,
+      params.wavefront_size,
+      1,
+      1,
+      0xc0027600,
+      amdgpu::kPm4ComputePgmLo,
+      kCode >> 8,
+      0,
+      0xc0017600,
+      amdgpu::kPm4ComputePgmRsrc1,
+      two_cu_rsrc1(params),
+      // DISPATCH_DIRECT of num_workgroups x 1 x 1, with COMPUTE_SHADER_EN.
+      0xc0031500,
+      params.num_workgroups,
+      1,
+      1,
+      1,
+  };
+  memory->load_image(reinterpret_cast<const uint8_t *>(words), sizeof(words), kIb);
+  amdgpu::Pm4Submission submission;
+  submission.buffers.push_back({kIb, static_cast<uint32_t>(std::size(words))});
+  if (!cp->submit_pm4(kQueue, 0, std::move(submission))) {
+    return emit_error.emit() << "cannot submit the PM4 dispatch";
+  }
+  return util::Result::success();
+}
+
+/// Run @p params.num_workgroups single-wave workgroups to completion on the
+/// topology build_two_cu_soc() loads. The queue fans out when the CUs are on
+/// different XCDs.
+TwoSpiDispatchResult run_two_spi_dispatch(const TwoSpiDispatch &params,
+                                          util::DiagnosticEmitter emit_error) {
+  TwoCuSoc two;
+  if (build_two_cu_soc(params, two, emit_error).failed()) {
+    return util::Result::failure();
+  }
+  constexpr uint64_t KD_ADDR = 0x1000;
+  auto *cp = two.soc->xcd(params.owner_xcd)->command_processor();
+  std::optional<test::AqlQueue> queue;
+  if (params.pm4) {
+    if (submit_two_cu_pm4(params, two.soc->memory(), cp, emit_error).failed()) {
+      return util::Result::failure();
+    }
+  } else {
+    write_two_cu_kernel(params, params.code, two.soc->memory(), KD_ADDR);
+    queue.emplace(two.soc->memory(), cp, test::AqlQueue::DEFAULT_RING_ADDR,
+                  test::AqlQueue::DEFAULT_RING_SIZE, test::AqlQueue::DEFAULT_READ_PTR_ADDR,
+                  test::AqlQueue::DEFAULT_WRITE_PTR_ADDR, test::AqlQueue::DEFAULT_DOORBELL_ADDR,
+                  /*xcd_fanout=*/spans_xcds(params.layout));
+    queue->dispatch(KD_ADDR, params.num_workgroups * params.wavefront_size, params.wavefront_size);
+  }
+
+  two.engine->run();
+
+  std::vector<TwoSpiWorkgroup> workgroups(params.num_workgroups);
+  for (const auto &snapshot : two.halts->snapshots()) {
+    if (snapshot.wg_id < workgroups.size()) {
+      workgroups[snapshot.wg_id] = {two.cu_index(snapshot.cu_id), snapshot.sgpr(5)};
+    }
+  }
+  return workgroups;
+}
+
+/// The CDNA3 kernel `s_mov_b32 s96, 1; s_mov_b32 s5, s96; s_endpgm`, which
+/// needs an SGPR block of at least 97 registers to leave s5 equal to 1.
+std::vector<uint32_t> cdna3_copy_s96_kernel() { return {0xBEE00081, 0xBE850060, 0xBF810000}; }
 
 TEST(ConfigLoaderTest, ImageAddressingUsesEachDeviceIdentity) {
   // These devices share one ISA but KMD reports different tiling registers.
@@ -5036,13 +5339,1315 @@ TEST(ConfigLoaderTest, DispatchDistributesAcrossCUs) {
 }
 
 TEST(ConfigLoaderTest, DispatchPlacementDoesNotFollowHostThreadCount) {
-  util::StringDiagnostic diagnostic;
-  auto result = run_two_spi_dispatch(diagnostic.emitter());
-  ASSERT_TRUE(result.succeeded()) << diagnostic.message();
-  auto [se0_wfs, se1_wfs] = result.value();
+  // 22 single-wave workgroups fill both ten-slot engines, so the last two are
+  // placed only after earlier workgroups retire.
+  TwoSpiDispatch params;
+  params.num_workgroups = 22;
+  params.code = cdna3_copy_s96_kernel();
 
-  EXPECT_EQ(se0_wfs, 2u);
-  EXPECT_EQ(se1_wfs, 0u);
+  util::StringDiagnostic diagnostic;
+  params.dispatch_threads = 1;
+  TwoSpiDispatchResult serial = run_two_spi_dispatch(params, diagnostic.emitter());
+  ASSERT_TRUE(serial.succeeded()) << diagnostic.message();
+  params.dispatch_threads = 2;
+  TwoSpiDispatchResult threaded = run_two_spi_dispatch(params, diagnostic.emitter());
+  ASSERT_TRUE(threaded.succeeded()) << diagnostic.message();
+
+  // Workgroups are dealt to the shader engines in turn, however many host
+  // threads dispatch them.
+  std::vector<TwoSpiWorkgroup> expected(params.num_workgroups);
+  for (uint32_t wg = 0; wg < params.num_workgroups; ++wg) {
+    expected[wg] = {wg % 2, 1};
+  }
+  EXPECT_EQ(serial.value(), expected);
+  EXPECT_EQ(threaded.value(), serial.value());
+}
+
+/// Shader engine that each workgroup read from HW_ID, keyed by (kernel tag,
+/// workgroup id).
+using TaggedShaderEngines = std::map<std::pair<uint32_t, uint32_t>, uint32_t>;
+
+/// Write @p count kernels for @p params at @p kd_addr, 0x100 bytes apart.
+/// Kernel t stores HW_ID.SE_ID in s5 and its tag t in s6.
+void write_tagged_shader_engine_kernels(const TwoSpiDispatch &params, amdgpu::GpuMemory *memory,
+                                        uint64_t kd_addr, uint32_t count) {
+  for (uint32_t tag = 0; tag < count; ++tag) {
+    // s_getreg_b32 s5, hwreg(HW_ID, 13, 3); s_mov_b32 s6, tag; s_endpgm
+    write_two_cu_kernel(params, {0xB8851344, 0xBE860080 + tag, 0xBF810000}, memory,
+                        kd_addr + tag * 0x100);
+  }
+}
+
+/// Shader engine of every workgroup that halted on @p two, by (tag, workgroup id).
+TaggedShaderEngines tagged_shader_engines(const TwoCuSoc &two) {
+  TaggedShaderEngines engines;
+  for (const auto &snapshot : two.halts->snapshots()) {
+    engines[{snapshot.sgpr(6), snapshot.wg_id}] = snapshot.sgpr(5);
+  }
+  return engines;
+}
+
+/// On the two-engine CDNA3 topology, queue A dispatches @p first_workgroups
+/// single-wave workgroups and then one more, and queue B dispatches one. The
+/// kernels are tagged 0, 1 and 2, in that order.
+util::FailureOr<TaggedShaderEngines> run_two_queue_dispatch(uint32_t first_workgroups,
+                                                            uint32_t dispatch_threads,
+                                                            util::DiagnosticEmitter emit_error) {
+  TwoSpiDispatch params;
+  params.dispatch_threads = dispatch_threads;
+  TwoCuSoc two;
+  if (build_two_cu_soc(params, two, emit_error).failed()) {
+    return util::Result::failure();
+  }
+  constexpr uint64_t KD_ADDR = 0x1000;
+  write_tagged_shader_engine_kernels(params, two.soc->memory(), KD_ADDR, 3);
+
+  auto *cp = two.soc->xcd(0)->command_processor();
+  test::AqlQueue queue_a(two.soc->memory(), cp);
+  constexpr uint64_t kRingB = 0xF0200000;
+  test::AqlQueue queue_b(two.soc->memory(), cp, kRingB, test::AqlQueue::DEFAULT_RING_SIZE,
+                         kRingB + 0x10000, kRingB + 0x10008, kRingB + 0x10010,
+                         /*xcd_fanout=*/false, /*queue_id=*/2);
+  queue_a.dispatch(KD_ADDR, first_workgroups * 64, 64);
+  queue_a.dispatch(KD_ADDR + 0x100, 64, 64);
+  queue_b.dispatch(KD_ADDR + 0x200, 64, 64);
+
+  two.engine->run();
+  return tagged_shader_engines(two);
+}
+
+/// On the two-engine CDNA3 topology, one queue dispatches @p workgroups
+/// single-wave workgroups, one BarrierAND packet per entry of
+/// @p barrier_dependencies, and @p workgroups more. Barrier b waits on
+/// barrier_dependencies[b] signals that are already satisfied. The two kernels
+/// are tagged 0 and 1.
+util::FailureOr<TaggedShaderEngines>
+run_dispatch_around_barriers(uint32_t workgroups, std::span<const uint32_t> barrier_dependencies,
+                             uint32_t dispatch_threads, util::DiagnosticEmitter emit_error) {
+  TwoSpiDispatch params;
+  params.dispatch_threads = dispatch_threads;
+  TwoCuSoc two;
+  if (build_two_cu_soc(params, two, emit_error).failed()) {
+    return util::Result::failure();
+  }
+  constexpr uint64_t KD_ADDR = 0x1000;
+  write_tagged_shader_engine_kernels(params, two.soc->memory(), KD_ADDR, 2);
+
+  test::AqlQueue queue(two.soc->memory(), two.soc->xcd(0)->command_processor());
+  queue.dispatch(KD_ADDR, workgroups * 64, 64);
+  constexpr uint64_t SIGNAL_ADDR = 0x60000;
+  uint64_t next_signal = SIGNAL_ADDR;
+  for (const uint32_t dependencies : barrier_dependencies) {
+    std::vector<uint64_t> signals;
+    for (uint32_t i = 0; i < dependencies; ++i) {
+      // The signal value, 0, sits at byte 8 of the signal object.
+      two.soc->memory()->write64(next_signal + 8, 0);
+      signals.push_back(next_signal);
+      next_signal += 0x40;
+    }
+    queue.barrier_and(signals);
+  }
+  queue.dispatch(KD_ADDR + 0x100, workgroups * 64, 64);
+
+  two.engine->run();
+  return tagged_shader_engines(two);
+}
+
+TEST(ConfigLoaderTest, TwoQueueDispatchOrderDoesNotFollowHostThreadCount) {
+  // Queue A's first dispatch fills both ten-slot engines, so its second
+  // dispatch and queue B's are placed only as workgroups retire. Which engine
+  // each lands on must not depend on how many host threads run the CUs.
+  for (uint32_t first_workgroups = 18; first_workgroups <= 27; ++first_workgroups) {
+    SCOPED_TRACE(testing::Message() << first_workgroups << " workgroups first");
+    util::StringDiagnostic diagnostic;
+    auto serial = run_two_queue_dispatch(first_workgroups, 1, diagnostic.emitter());
+    ASSERT_TRUE(serial.succeeded()) << diagnostic.message();
+    auto threaded = run_two_queue_dispatch(first_workgroups, 2, diagnostic.emitter());
+    ASSERT_TRUE(threaded.succeeded()) << diagnostic.message();
+    EXPECT_EQ(serial.value().size(), first_workgroups + 2);
+    EXPECT_EQ(threaded.value(), serial.value());
+  }
+}
+
+TEST(ConfigLoaderTest, DispatchAfterBarrierDoesNotFollowHostThreadCount) {
+  // The first grid fills both ten-slot engines. The barriers keep the second
+  // grid in the ring until they complete, which they do once the rest of the
+  // first grid is placed as workgroups retire. Which engine each workgroup of
+  // either grid lands on must not depend on how many host threads run the CUs,
+  // with one barrier, two in a row, or a wait on six signals split over two
+  // barriers of five and one.
+  const std::vector<std::vector<uint32_t>> barrier_cases = {{0}, {0, 0}, {5, 1}};
+  for (const std::vector<uint32_t> &barriers : barrier_cases) {
+    for (uint32_t workgroups = 18; workgroups <= 27; ++workgroups) {
+      SCOPED_TRACE(testing::Message() << barriers.size() << " barriers, first with " << barriers[0]
+                                      << " dependencies, " << workgroups << " workgroups per grid");
+      util::StringDiagnostic diagnostic;
+      auto serial = run_dispatch_around_barriers(workgroups, barriers, 1, diagnostic.emitter());
+      ASSERT_TRUE(serial.succeeded()) << diagnostic.message();
+      auto threaded = run_dispatch_around_barriers(workgroups, barriers, 2, diagnostic.emitter());
+      ASSERT_TRUE(threaded.succeeded()) << diagnostic.message();
+      EXPECT_EQ(serial.value().size(), 2 * workgroups);
+      EXPECT_EQ(threaded.value(), serial.value());
+    }
+  }
+}
+
+/// On the two-engine CDNA3 topology, queue A dispatches one single-wave
+/// workgroup, and queue B an empty BarrierAND and then eleven two-wave
+/// workgroups. The kernels are tagged 0 and 1.
+util::FailureOr<TaggedShaderEngines>
+run_two_queue_dispatch_after_barrier(uint32_t dispatch_threads,
+                                     util::DiagnosticEmitter emit_error) {
+  TwoSpiDispatch params;
+  params.dispatch_threads = dispatch_threads;
+  TwoCuSoc two;
+  if (build_two_cu_soc(params, two, emit_error).failed()) {
+    return util::Result::failure();
+  }
+  constexpr uint64_t KD_ADDR = 0x1000;
+  write_tagged_shader_engine_kernels(params, two.soc->memory(), KD_ADDR, 2);
+
+  auto *cp = two.soc->xcd(0)->command_processor();
+  test::AqlQueue queue_a(two.soc->memory(), cp);
+  constexpr uint64_t kRingB = 0xF0200000;
+  test::AqlQueue queue_b(two.soc->memory(), cp, kRingB, test::AqlQueue::DEFAULT_RING_SIZE,
+                         kRingB + 0x10000, kRingB + 0x10008, kRingB + 0x10010,
+                         /*xcd_fanout=*/false, /*queue_id=*/2);
+  queue_a.dispatch(KD_ADDR, 64, 64);
+  queue_b.barrier_and(std::span<const uint64_t>{});
+  queue_b.dispatch(KD_ADDR + 0x100, 11 * 128, 128);
+
+  two.engine->run();
+  return tagged_shader_engines(two);
+}
+
+TEST(ConfigLoaderTest, TwoQueueDispatchAfterEmptyBarrierDoesNotFollowHostThreadCount) {
+  // Queue B's barrier holds its grid back until a stall re-check, which can
+  // fire at the tick a serially run CU still has a quantum due. Queue A's wave
+  // and B's two-wave workgroups overfill both ten-slot engines, so B's last
+  // workgroup is placed only as others retire, and which engine it lands on
+  // must not depend on how many host threads run the CUs.
+  util::StringDiagnostic diagnostic;
+  auto serial = run_two_queue_dispatch_after_barrier(1, diagnostic.emitter());
+  ASSERT_TRUE(serial.succeeded()) << diagnostic.message();
+  ASSERT_EQ(serial.value().size(), 12u);
+  for (uint32_t run = 0; run < 5; ++run) {
+    SCOPED_TRACE(testing::Message() << "run " << run);
+    auto threaded = run_two_queue_dispatch_after_barrier(2, diagnostic.emitter());
+    ASSERT_TRUE(threaded.succeeded()) << diagnostic.message();
+    EXPECT_EQ(threaded.value(), serial.value());
+  }
+}
+
+/// One packet of the sequence run_packet_sequence() submits: a dispatch of
+/// @c workgroups workgroups of @c waves Wave64 waves each, or an empty
+/// BarrierAND when @c workgroups is 0.
+struct SequencePacket {
+  uint32_t workgroups = 0;
+  uint32_t waves = 1;
+};
+
+std::ostream &operator<<(std::ostream &os, const SequencePacket &packet) {
+  if (packet.workgroups == 0) {
+    return os << "barrier";
+  }
+  return os << packet.workgroups << "x" << packet.waves;
+}
+
+/// The CU, in topology order, and the HW_ID.SE_ID of each workgroup, by
+/// (kernel tag, workgroup id).
+using TaggedPlacements = std::map<std::pair<uint32_t, uint32_t>, std::pair<uint32_t, uint32_t>>;
+
+/// Submit @p packets, without barrier bits, to one queue of XCD 0 on the
+/// topology @p layout names, which fans out when the layout spans two XCDs,
+/// and run them to completion on one engine thread and @p dispatch_threads
+/// host dispatch threads. The n-th dispatch runs the kernel tagged n. The
+/// queue's doorbell rings once more, with the same write index, at each tick
+/// of @p repeated_doorbells.
+util::FailureOr<TaggedPlacements>
+run_packet_sequence(TwoCuLayout layout, std::span<const SequencePacket> packets,
+                    uint32_t dispatch_threads, util::DiagnosticEmitter emit_error,
+                    std::span<const simdojo::Tick> repeated_doorbells = {}) {
+  TwoSpiDispatch params;
+  params.layout = layout;
+  params.dispatch_threads = dispatch_threads;
+  TwoCuSoc two;
+  if (build_two_cu_soc(params, two, emit_error).failed()) {
+    return util::Result::failure();
+  }
+  constexpr uint64_t KD_ADDR = 0x1000;
+  const auto dispatches = static_cast<uint32_t>(
+      std::ranges::count_if(packets, [](const SequencePacket &p) { return p.workgroups != 0; }));
+  write_tagged_shader_engine_kernels(params, two.soc->memory(), KD_ADDR, dispatches);
+
+  test::AqlQueue queue(two.soc->memory(), two.soc->xcd(0)->command_processor(),
+                       test::AqlQueue::DEFAULT_RING_ADDR, test::AqlQueue::DEFAULT_RING_SIZE,
+                       test::AqlQueue::DEFAULT_READ_PTR_ADDR,
+                       test::AqlQueue::DEFAULT_WRITE_PTR_ADDR,
+                       test::AqlQueue::DEFAULT_DOORBELL_ADDR, spans_xcds(layout));
+  uint32_t tag = 0;
+  for (const SequencePacket &packet : packets) {
+    if (packet.workgroups == 0) {
+      queue.barrier_and(std::span<const uint64_t>{});
+      continue;
+    }
+    const auto group_size = static_cast<uint16_t>(packet.waves * 64);
+    queue.dispatch(KD_ADDR + tag * 0x100, packet.workgroups * group_size, group_size);
+    ++tag;
+  }
+  for (const simdojo::Tick tick : repeated_doorbells) {
+    two.engine->schedule_event_async(two.soc->xcd(0)->command_processor()->doorbell_event(), tick);
+  }
+
+  two.engine->run();
+  TaggedPlacements placements;
+  for (const auto &snapshot : two.halts->snapshots()) {
+    placements[{snapshot.sgpr(6), snapshot.wg_id}] = {two.cu_index(snapshot.cu_id),
+                                                      snapshot.sgpr(5)};
+  }
+  return placements;
+}
+
+/// Run @p packets on @p layout with one and with two host dispatch threads,
+/// @p repeats times each, and expect every workgroup to run on the same CU and
+/// read the same HW_ID.SE_ID every time.
+void expect_sequence_placement_ignores_host_threads(TwoCuLayout layout,
+                                                    std::span<const SequencePacket> packets,
+                                                    uint32_t repeats = 1) {
+  uint32_t workgroups = 0;
+  for (const SequencePacket &packet : packets) {
+    workgroups += packet.workgroups;
+  }
+  util::StringDiagnostic diagnostic;
+  auto reference = run_packet_sequence(layout, packets, 1, diagnostic.emitter());
+  ASSERT_TRUE(reference.succeeded()) << diagnostic.message();
+  ASSERT_EQ(reference.value().size(), workgroups);
+  for (uint32_t repeat = 0; repeat < repeats; ++repeat) {
+    for (const uint32_t threads : {1u, 2u}) {
+      if (repeat == 0 && threads == 1) {
+        continue;
+      }
+      SCOPED_TRACE(testing::Message() << threads << " dispatch threads, run " << repeat);
+      auto placements = run_packet_sequence(layout, packets, threads, diagnostic.emitter());
+      ASSERT_TRUE(placements.succeeded()) << diagnostic.message();
+      ASSERT_EQ(placements.value().size(), workgroups);
+      for (const auto &[group, expected] : reference.value()) {
+        EXPECT_EQ(placements.value().at(group), expected)
+            << "dispatch " << group.first << " workgroup " << group.second
+            << " (CU, SE_ID) with one dispatch thread vs this run";
+      }
+    }
+  }
+}
+
+TEST(ConfigLoaderTest, RepeatedDoorbellDoesNotMakePlacementFollowHostThreadCount) {
+  // 22 single-wave workgroups fill both ten-slot engines, so the last two are
+  // placed only after earlier workgroups retire. A doorbell that rings again
+  // without new packets must not refill between the quanta of two serially run
+  // CUs due at the same tick. The engine runs at most eight host-injected
+  // events at a tick before a local one, so the ninth and later rings there
+  // follow the first CU's quantum.
+  const std::array<SequencePacket, 1> packets = {{{22, 1}}};
+  for (const simdojo::Tick tick : {1u, 2u, 3u, 4u}) {
+    for (const uint32_t rings : {0u, 1u, 9u, 10u, 17u}) {
+      const std::vector<simdojo::Tick> ticks(rings, tick);
+      for (const uint32_t threads : {1u, 2u, 4u}) {
+        SCOPED_TRACE(testing::Message() << threads << " dispatch threads, " << rings
+                                        << " repeated doorbells at tick " << tick);
+        util::StringDiagnostic diagnostic;
+        auto placements = run_packet_sequence(TwoCuLayout::ShaderEngines, packets, threads,
+                                              diagnostic.emitter(), ticks);
+        ASSERT_TRUE(placements.succeeded()) << diagnostic.message();
+        ASSERT_EQ(placements.value().size(), 22u);
+        // Workgroups are dealt to the shader engines in turn.
+        for (const auto &[group, placement] : placements.value()) {
+          EXPECT_EQ(placement, std::make_pair(group.second % 2, group.second % 2))
+              << "workgroup " << group.second << " (CU, SE_ID)";
+        }
+      }
+    }
+  }
+}
+
+TEST(ConfigLoaderTest, FanoutRefillDoesNotFollowHostThreadCount) {
+  // Two XCDs of two ten-slot shader engines take a fan-out queue's grids.
+  // When one XCD retires the last workgroup of a grid it wakes the other,
+  // whose refill must see the same retirements at its current tick however
+  // many host threads run its CUs.
+  const std::vector<std::vector<SequencePacket>> sequences = {
+      // A one-workgroup grid, then 41 single-wave workgroups.
+      {{1, 1}, {41, 1}},
+      // Three-wave, four-wave and single-wave workgroups around empty
+      // barriers.
+      {{25, 3}, {}, {}, {7, 4}, {}, {12, 1}},
+  };
+  for (const std::vector<SequencePacket> &packets : sequences) {
+    SCOPED_TRACE(testing::Message() << testing::PrintToString(packets));
+    expect_sequence_placement_ignores_host_threads(TwoCuLayout::XcdShaderEngines, packets, 5);
+  }
+}
+
+TEST(ConfigLoaderTest, MixedPacketSequencesDoNotFollowHostThreadCount) {
+  // Mixed sequences of dispatches of 1 to 45 workgroups of one to four waves,
+  // and runs of one or two empty barriers, on a fan-out queue across two XCDs.
+  // The sequences come from a fixed seed, so every run checks the same ones.
+  std::mt19937 random(17751);
+  const auto below = [&](uint32_t bound) { return static_cast<uint32_t>(random() % bound); };
+  for (uint32_t sequence = 0; sequence < 32; ++sequence) {
+    std::vector<SequencePacket> packets;
+    const uint32_t length = 2 + below(4);
+    for (uint32_t i = 0; i < length; ++i) {
+      if (i != 0 && below(3) == 0) {
+        packets.resize(packets.size() + 1 + below(2));
+        continue;
+      }
+      packets.push_back({1 + below(45), 1 + below(4)});
+    }
+    SCOPED_TRACE(testing::Message()
+                 << "sequence " << sequence << ": " << testing::PrintToString(packets));
+    expect_sequence_placement_ignores_host_threads(TwoCuLayout::XcdShaderEngines, packets);
+  }
+}
+
+/// The CU, in topology order, and the WAVE_HW_ID1.WGP_ID of each workgroup,
+/// by workgroup id.
+using WgpPlacements = std::map<uint32_t, std::pair<uint32_t, uint32_t>>;
+
+/// On one gfx1250 XCD of two shader engines with two two-slot CUs each, one
+/// queue dispatches a cluster of four single-wave workgroups that wait on
+/// their cluster barrier, then @p workgroups single-wave workgroups. Runs on
+/// @p dispatch_threads host dispatch threads and returns where each of the
+/// later workgroups ran.
+util::FailureOr<WgpPlacements> run_after_cluster_barrier(uint32_t workgroups,
+                                                         uint32_t dispatch_threads,
+                                                         util::DiagnosticEmitter emit_error) {
+  TwoSpiDispatch params;
+  params.arch = "cdna5";
+  params.layout = TwoCuLayout::ShaderEnginePairs;
+  params.sgprs_per_wf = {128, 128};
+  params.vgprs_per_wf = {512, 512};
+  params.num_wf_slots = {2, 2};
+  params.kernel_vgprs = 512;
+  params.vgpr_granule = 16;
+  params.wavefront_size = 32;
+  params.dispatch_threads = dispatch_threads;
+  TwoCuSoc two;
+  if (build_two_cu_soc(params, two, emit_error).failed()) {
+    return util::Result::failure();
+  }
+  auto *memory = two.soc->memory();
+  constexpr uint64_t kCluster = 0x1000, kGroups = 0x1100;
+  // s_mov_b32 s6, 0; s_barrier_signal -3; s_barrier_wait -3; s_endpgm
+  write_two_cu_kernel(params, {0xBE860080, 0xBE804EC3, 0xBF94FFFD, 0xBFB00000}, memory, kCluster);
+  // s_getreg_b32 s5, hwreg(WAVE_HW_ID1, 10, 4); s_mov_b32 s6, 1; s_endpgm
+  write_two_cu_kernel(params, {0xB8851A97, 0xBE860081, 0xBFB00000}, memory, kGroups);
+
+  test::AqlQueue queue(memory, two.soc->xcd(0)->command_processor());
+  queue.dispatch_clustered(kCluster, /*cluster_count_x=*/1, /*cluster_size_x=*/4,
+                           params.wavefront_size);
+  queue.dispatch(kGroups, workgroups * params.wavefront_size, params.wavefront_size);
+  two.engine->run();
+
+  WgpPlacements placements;
+  for (const auto &snapshot : two.halts->snapshots()) {
+    if (snapshot.sgpr(6) == 1) {
+      placements[snapshot.wg_id] = {two.cu_index(snapshot.cu_id), snapshot.sgpr(5)};
+    }
+  }
+  return placements;
+}
+
+TEST(ConfigLoaderTest, DispatchAfterClusterBarrierDoesNotFollowHostThreadCount) {
+  // The cluster fills one shader engine and the next four workgroups the
+  // other, so the fifth is placed only once a workgroup retires. The cluster
+  // retires when its barrier releases, which must take as long on one host
+  // dispatch thread as on two, so the fifth workgroup lands on the same WGP.
+  util::StringDiagnostic diagnostic;
+  auto serial = run_after_cluster_barrier(5, 1, diagnostic.emitter());
+  ASSERT_TRUE(serial.succeeded()) << diagnostic.message();
+  auto threaded = run_after_cluster_barrier(5, 2, diagnostic.emitter());
+  ASSERT_TRUE(threaded.succeeded()) << diagnostic.message();
+  ASSERT_EQ(serial.value().size(), 5u);
+  for (const auto &[group, expected] : serial.value()) {
+    EXPECT_EQ(threaded.value().at(group), expected)
+        << "workgroup " << group << " (CU, WGP_ID) with one dispatch thread vs two";
+  }
+}
+
+TEST(ConfigLoaderTest, PoolReadyWakeupRunsOutsideTheWaveStateLock) {
+  // A fan-out XCD's CUs wake its command processor through their pool-ready
+  // callback, which takes the command processor's queue lock. Queue teardown
+  // takes that lock and then a CU's wave-state lock, so a dispatch must not
+  // wake the CU while its thread still holds the wave-state lock, even when
+  // the dispatch runs under with_wave_state_locked(). The callback here reads
+  // the CU's wave count from another thread, which blocks for as long as the
+  // dispatching thread holds that lock.
+  TwoSpiDispatch params;
+  params.layout = TwoCuLayout::XcdShaderEngines;
+  TwoCuSoc two;
+  util::StringDiagnostic diagnostic;
+  ASSERT_TRUE(build_two_cu_soc(params, two, diagnostic.emitter()).succeeded())
+      << diagnostic.message();
+  amdgpu::ComputeUnitCore *cu = two.cus.at(0);
+  ASSERT_TRUE(cu->pool_driven());
+  uint32_t wakeups = 0;
+  uint32_t locked_wakeups = 0;
+  // A probe that finds the lock held finishes only once the dispatch releases
+  // it, so keep every probe here rather than wait for it in the callback.
+  std::vector<std::future<size_t>> probes;
+  cu->set_on_pool_ready([&] {
+    ++wakeups;
+    probes.push_back(std::async(std::launch::async, [cu] { return cu->num_wfs(); }));
+    if (probes.back().wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
+      ++locked_wakeups;
+    }
+  });
+  const uint32_t sgprs = params.sgprs_per_wf[0];
+  const uint32_t vgprs = params.vgprs_per_wf[0];
+  ASSERT_NE(cu->dispatch_wf(0, 0x2000, sgprs, vgprs), nullptr);
+  EXPECT_EQ(wakeups, 1u);
+  ASSERT_NE(cu->dispatch_wf_at(5, 1, 0x2000, sgprs, vgprs), nullptr);
+  EXPECT_EQ(wakeups, 2u);
+  cu->with_wave_state_locked([&] {
+    ASSERT_NE(cu->dispatch_wf(2, 0x2000, sgprs, vgprs), nullptr);
+    ASSERT_NE(cu->dispatch_wf_at(7, 3, 0x2000, sgprs, vgprs), nullptr);
+    EXPECT_EQ(wakeups, 2u) << "a dispatch woke the CU inside with_wave_state_locked()";
+  });
+  EXPECT_EQ(wakeups, 3u);
+  EXPECT_EQ(locked_wakeups, 0u) << "a dispatch woke the CU under its wave-state lock";
+}
+
+TEST(ConfigLoaderTest, DeferredDispatchWakeupStaysWithItsThread) {
+  // A dispatch under with_wave_state_locked() leaves the CU's wakeup to that
+  // call's flush. Another thread that takes and releases the wave-state lock
+  // before that flush must leave the wakeup to the dispatching thread, as it
+  // leaves that thread's notifications: a serially driven CU schedules its
+  // driver only from its engine thread.
+  TwoSpiDispatch params;
+  params.layout = TwoCuLayout::XcdShaderEngines;
+  TwoCuSoc two;
+  util::StringDiagnostic diagnostic;
+  ASSERT_TRUE(build_two_cu_soc(params, two, diagnostic.emitter()).succeeded())
+      << diagnostic.message();
+  amdgpu::ComputeUnitCore *cu = two.cus.at(0);
+  ASSERT_TRUE(cu->pool_driven());
+  std::vector<std::thread::id> wakeup_threads;
+  cu->set_on_pool_ready([&] { wakeup_threads.push_back(std::this_thread::get_id()); });
+  std::optional<size_t> wakeups_before_flush;
+  std::thread::id other_thread;
+  cu->set_notification_flush_hook_for_testing([&] {
+    std::thread other([&] { cu->with_wave_state_locked([] {}); });
+    other_thread = other.get_id();
+    other.join();
+    wakeups_before_flush = wakeup_threads.size();
+  });
+  cu->with_wave_state_locked([&] {
+    ASSERT_NE(cu->dispatch_wf(0, 0x2000, params.sgprs_per_wf[0], params.vgprs_per_wf[0]), nullptr);
+  });
+  ASSERT_TRUE(wakeups_before_flush.has_value()) << "the dispatching thread did not flush";
+  EXPECT_EQ(*wakeups_before_flush, 0u) << "another thread woke the CU first";
+  ASSERT_EQ(wakeup_threads.size(), 1u);
+  EXPECT_EQ(wakeup_threads[0], std::this_thread::get_id())
+      << (wakeup_threads[0] == other_thread ? "the other thread woke the CU"
+                                            : "an unknown thread woke the CU");
+}
+
+/// From a new queue, run one single-wave workgroup of the kernel tagged 1 that
+/// write_tagged_shader_engine_kernels() wrote at @p kd_addr on @p two, whose
+/// engine has not run yet. Returns the shader engine the workgroup read from
+/// HW_ID, or UINT32_MAX if it never ran.
+uint32_t shader_engine_of_next_workgroup(TwoCuSoc &two, uint64_t kd_addr) {
+  constexpr uint64_t kRing = 0xF0200000;
+  test::AqlQueue queue(two.soc->memory(), two.soc->xcd(0)->command_processor(), kRing,
+                       test::AqlQueue::DEFAULT_RING_SIZE, kRing + 0x10000, kRing + 0x10008,
+                       kRing + 0x10010, /*xcd_fanout=*/false, /*queue_id=*/2);
+  queue.dispatch(kd_addr + 0x100, 64, 64);
+  two.engine->run();
+  const TaggedShaderEngines engines = tagged_shader_engines(two);
+  const auto workgroup = engines.find({1, 0});
+  return workgroup == engines.end() ? UINT32_MAX : workgroup->second;
+}
+
+TEST(CheckpointTest, RestoredVmPlacesWorkgroupsOnTheOriginalShaderEngines) {
+  // Workgroups are dealt to the two shader engines in turn, so after an odd
+  // number of them the next one goes to shader engine 1. A VM restored from a
+  // checkpoint saved then must deal its next workgroup to the same engine. The
+  // source's engine has shut down once it ran, so its next engine is read from
+  // its command processor.
+  for (uint32_t retired = 1; retired <= 4; ++retired) {
+    SCOPED_TRACE(testing::Message() << retired << " workgroups before the checkpoint");
+    const TwoSpiDispatch params;
+    util::StringDiagnostic diagnostic;
+    TwoCuSoc source;
+    ASSERT_TRUE(build_two_cu_soc(params, source, diagnostic.emitter()).succeeded())
+        << diagnostic.message();
+    constexpr uint64_t KD_ADDR = 0x1000;
+    write_tagged_shader_engine_kernels(params, source.soc->memory(), KD_ADDR, 2);
+    test::AqlQueue queue(source.soc->memory(), source.soc->xcd(0)->command_processor());
+    queue.dispatch(KD_ADDR, retired * 64, 64);
+    source.engine->run();
+    ASSERT_EQ(tagged_shader_engines(source).size(), retired);
+
+    test::ScopedTempFile file;
+    ASSERT_TRUE(file.initialize("rocjitsu-shader-engine-placement-"));
+    ASSERT_TRUE(config::save_checkpoint(file.path(), *source.soc, 0, source.loaded.engine_config, 1,
+                                        diagnostic.emitter())
+                    .succeeded())
+        << diagnostic.message();
+    config::LoadedConfig restored_config;
+    ASSERT_TRUE(test::restore_valid_checkpoint(file.path(), restored_config));
+    TwoCuSoc restored;
+    ASSERT_TRUE(
+        attach_two_cu_soc(params, std::move(restored_config), restored, diagnostic.emitter())
+            .succeeded())
+        << diagnostic.message();
+
+    const auto *source_cp = source.soc->xcd(0)->command_processor();
+    EXPECT_EQ(source_cp->shader_engine_placement().next_spi, retired % 2);
+    EXPECT_EQ(restored.soc->xcd(0)->command_processor()->shader_engine_placement(),
+              source_cp->shader_engine_placement());
+    EXPECT_EQ(shader_engine_of_next_workgroup(restored, KD_ADDR), retired % 2);
+  }
+}
+
+/// Where a workgroup ran: its CU in topology order and the HW_ID.SE_ID and
+/// HW_ID.CU_ID it read.
+struct HwIdPlacement {
+  uint32_t cu = UINT32_MAX;
+  uint32_t se_id = 0;
+  uint32_t cu_id = 0;
+
+  bool operator==(const HwIdPlacement &) const = default;
+};
+
+std::ostream &operator<<(std::ostream &os, const HwIdPlacement &placement) {
+  return os << "CU " << placement.cu << " (SE_ID " << placement.se_id << ", CU_ID "
+            << placement.cu_id << ")";
+}
+
+/// On @p two, whose engine has not run yet, dispatch two workgroups of the
+/// kernel tagged 1 at @p kd_addr from one queue, then one of the kernel tagged
+/// 2 from a queue that may use every CU but shader engine 0's CU 1. Returns
+/// where each ran, by (tag, workgroup id).
+std::map<std::pair<uint32_t, uint32_t>, HwIdPlacement> place_after_restore(TwoCuSoc &two,
+                                                                           uint64_t kd_addr) {
+  auto *cp = two.soc->xcd(0)->command_processor();
+  constexpr uint64_t kRingA = 0xF0200000, kRingB = 0xF0400000;
+  test::AqlQueue queue_a(two.soc->memory(), cp, kRingA, test::AqlQueue::DEFAULT_RING_SIZE,
+                         kRingA + 0x10000, kRingA + 0x10008, kRingA + 0x10010,
+                         /*xcd_fanout=*/false, /*queue_id=*/2);
+  test::AqlQueue queue_b(two.soc->memory(), cp, kRingB, test::AqlQueue::DEFAULT_RING_SIZE,
+                         kRingB + 0x10000, kRingB + 0x10008, kRingB + 0x10010,
+                         /*xcd_fanout=*/false, /*queue_id=*/3);
+  cp->set_queue_cu_selection(
+      /*queue_id=*/3, /*process_id=*/0,
+      amdgpu::QueueCuSelection(std::in_place, {two.cus[0], two.cus[2], two.cus[3]}));
+  queue_a.dispatch(kd_addr + 0x100, 2 * 64, 64);
+  queue_b.dispatch(kd_addr + 0x200, 64, 64);
+  two.engine->run();
+  std::map<std::pair<uint32_t, uint32_t>, HwIdPlacement> placements;
+  for (const auto &snapshot : two.halts->snapshots()) {
+    placements[{snapshot.sgpr(6), snapshot.wg_id}] = {two.cu_index(snapshot.cu_id),
+                                                      snapshot.sgpr(5), snapshot.sgpr(7)};
+  }
+  return placements;
+}
+
+TEST(CheckpointTest, RestoredVmResumesEachShaderEnginesCuCursor) {
+  // Two 48 KiB workgroups on CUs of 64 KiB take CU 0 of each shader engine,
+  // so each engine's next workgroup goes to its CU 1. After a checkpoint saved
+  // then, two more take CU 1 of each engine, and a third, which may not use
+  // shader engine 0's CU 1, goes to shader engine 0's CU 0, its next CU. A VM
+  // restored from that checkpoint must place all three the same way.
+  TwoSpiDispatch params;
+  params.layout = TwoCuLayout::ShaderEnginePairs;
+  params.group_segment_bytes = 48 * 1024;
+  util::StringDiagnostic diagnostic;
+  TwoCuSoc source;
+  ASSERT_TRUE(build_two_cu_soc(params, source, diagnostic.emitter()).succeeded())
+      << diagnostic.message();
+  constexpr uint64_t KD_ADDR = 0x1000;
+  for (uint32_t tag = 0; tag < 3; ++tag) {
+    // s_getreg_b32 s5, hwreg(HW_ID, 13, 3); s_getreg_b32 s7, hwreg(HW_ID, 8, 4);
+    // s_mov_b32 s6, tag; s_endpgm
+    write_two_cu_kernel(params, {0xB8851344, 0xB8871A04, 0xBE860080 + tag, 0xBF810000},
+                        source.soc->memory(), KD_ADDR + tag * 0x100);
+  }
+  {
+    test::AqlQueue queue(source.soc->memory(), source.soc->xcd(0)->command_processor());
+    queue.dispatch(KD_ADDR, 2 * 64, 64);
+    source.engine->run();
+  }
+  ASSERT_EQ(source.halts->snapshots().size(), 2u);
+
+  test::ScopedTempFile file;
+  ASSERT_TRUE(file.initialize("rocjitsu-cu-cursor-"));
+  ASSERT_TRUE(config::save_checkpoint(file.path(), *source.soc, 0, source.loaded.engine_config, 1,
+                                      diagnostic.emitter())
+                  .succeeded())
+      << diagnostic.message();
+  config::LoadedConfig restored_config;
+  ASSERT_TRUE(test::restore_valid_checkpoint(file.path(), restored_config));
+  TwoCuSoc restored;
+  ASSERT_TRUE(attach_two_cu_soc(params, std::move(restored_config), restored, diagnostic.emitter())
+                  .succeeded())
+      << diagnostic.message();
+
+  const auto *source_cp = source.soc->xcd(0)->command_processor();
+  EXPECT_EQ(source_cp->shader_engine_placement().cu_cursors, (std::vector<size_t>{1, 1}));
+  EXPECT_EQ(restored.soc->xcd(0)->command_processor()->shader_engine_placement(),
+            source_cp->shader_engine_placement());
+  const std::map<std::pair<uint32_t, uint32_t>, HwIdPlacement> expected{
+      {{1, 0}, {1, 0, 1}}, {{1, 1}, {3, 1, 1}}, {{2, 0}, {0, 0, 0}}};
+  EXPECT_EQ(place_after_restore(restored, KD_ADDR), expected);
+}
+
+/// Where a workgroup ran on gfx1100: its CU in topology order and the
+/// WAVE_HW_ID1 WGP_ID, SIMD_ID[0] and SE_ID it read.
+struct WgpHwIdPlacement {
+  uint32_t cu = UINT32_MAX;
+  uint32_t wgp_id = 0;
+  uint32_t simd_id0 = 0;
+  uint32_t se_id = 0;
+
+  bool operator==(const WgpHwIdPlacement &) const = default;
+};
+
+std::ostream &operator<<(std::ostream &os, const WgpHwIdPlacement &placement) {
+  return os << "CU " << placement.cu << " (WGP_ID " << placement.wgp_id << ", SIMD_ID[0] "
+            << placement.simd_id0 << ", SE_ID " << placement.se_id << ")";
+}
+
+/// Parameters of a gfx1100 topology @p layout names, for Wave64 workgroups of
+/// one wave in WGP mode, or CU mode when @p wgp_mode is false.
+TwoSpiDispatch gfx1100_quad_params(TwoCuLayout layout, bool wgp_mode = true) {
+  TwoSpiDispatch params;
+  params.arch = "rdna3";
+  params.layout = layout;
+  params.kernel_vgprs = 32;
+  params.vgpr_granule = 4; // Wave64
+  params.wgp_mode = wgp_mode;
+  return params;
+}
+
+/// Write gfx1100 kernels tagged 0, 1 and 2 at @p kd_addr, 0x100 bytes apart,
+/// in WGP mode but for the last, which runs in CU mode.
+void write_gfx1100_wgp_kernels(TwoCuLayout layout, amdgpu::GpuMemory *memory, uint64_t kd_addr) {
+  for (uint32_t tag = 0; tag < 3; ++tag) {
+    // s_getreg_b32 s5, hwreg(HW_REG_HW_ID1, 8, 1); s_getreg_b32 s7, hwreg(HW_REG_HW_ID1, 10, 4);
+    // s_getreg_b32 s8, hwreg(HW_REG_HW_ID1, 18, 3); s_mov_b32 s6, tag; s_endpgm
+    write_two_cu_kernel(gfx1100_quad_params(layout, tag != 2),
+                        {0xB8850217, 0xB8871A97, 0xB8881497, 0xBE860080 + tag, 0xBFB00000}, memory,
+                        kd_addr + tag * 0x100);
+  }
+}
+
+/// Where each workgroup that halted on @p two ran, by (tag, workgroup id).
+std::map<std::pair<uint32_t, uint32_t>, WgpHwIdPlacement> wgp_placements(const TwoCuSoc &two) {
+  std::map<std::pair<uint32_t, uint32_t>, WgpHwIdPlacement> placements;
+  for (const auto &snapshot : two.halts->snapshots()) {
+    placements[{snapshot.sgpr(6), snapshot.wg_id}] = {
+        two.cu_index(snapshot.cu_id), snapshot.sgpr(7), snapshot.sgpr(5), snapshot.sgpr(8)};
+  }
+  return placements;
+}
+
+/// On gfx1100 @p layout, run @p retired WGP-mode workgroups of the kernel
+/// tagged 0 that write_gfx1100_wgp_kernels() wrote at @p kd_addr, save a
+/// checkpoint, and restore it into @p restored. @p source keeps the VM that
+/// saved it.
+void checkpoint_after_wgp_workgroups(TwoCuLayout layout, uint32_t retired, uint64_t kd_addr,
+                                     TwoCuSoc &source, TwoCuSoc &restored) {
+  const TwoSpiDispatch params = gfx1100_quad_params(layout);
+  util::StringDiagnostic diagnostic;
+  ASSERT_TRUE(build_two_cu_soc(params, source, diagnostic.emitter()).succeeded())
+      << diagnostic.message();
+  write_gfx1100_wgp_kernels(layout, source.soc->memory(), kd_addr);
+  {
+    test::AqlQueue queue(source.soc->memory(), source.soc->xcd(0)->command_processor());
+    queue.dispatch(kd_addr, retired * 64, 64);
+    source.engine->run();
+  }
+  ASSERT_EQ(source.halts->snapshots().size(), retired);
+
+  test::ScopedTempFile file;
+  ASSERT_TRUE(file.initialize("rocjitsu-wgp-cursor-"));
+  ASSERT_TRUE(config::save_checkpoint(file.path(), *source.soc, 0, source.loaded.engine_config, 1,
+                                      diagnostic.emitter())
+                  .succeeded())
+      << diagnostic.message();
+  config::LoadedConfig restored_config;
+  ASSERT_TRUE(test::restore_valid_checkpoint(file.path(), restored_config));
+  ASSERT_TRUE(attach_two_cu_soc(params, std::move(restored_config), restored, diagnostic.emitter())
+                  .succeeded())
+      << diagnostic.message();
+  EXPECT_EQ(restored.soc->xcd(0)->command_processor()->shader_engine_placement(),
+            source.soc->xcd(0)->command_processor()->shader_engine_placement());
+}
+
+TEST(CheckpointTest, RestoredVmResumesEachShaderEnginesWgpCursor) {
+  // WGP-mode workgroups take the WGPs of a shader engine in turn, and the CUs
+  // of a WGP in turn across them. One Wave64 workgroup takes CU 0 of WGP 0, so
+  // the next takes CU 1 of WGP 1, which reads WGP_ID 1 and SIMD_ID[0] 1. After
+  // two, the next takes CU 0 of WGP 0 again, and after three CU 1 of WGP 1.
+  // A VM restored from a checkpoint saved after each count must place its next
+  // workgroup the same way.
+  for (uint32_t retired = 1; retired <= 3; ++retired) {
+    SCOPED_TRACE(testing::Message() << retired << " workgroups before the checkpoint");
+    constexpr uint64_t KD_ADDR = 0x1000;
+    TwoCuSoc source, restored;
+    ASSERT_NO_FATAL_FAILURE(checkpoint_after_wgp_workgroups(TwoCuLayout::ShaderEngineQuad, retired,
+                                                            KD_ADDR, source, restored));
+    const auto placement = source.soc->xcd(0)->command_processor()->shader_engine_placement();
+    EXPECT_EQ(placement.wgp_cursors, (std::vector<size_t>{retired % 2}));
+    EXPECT_EQ(placement.wgp_half_cursors, (std::vector<uint32_t>{retired % 2}));
+
+    constexpr uint64_t kRing = 0xF0200000;
+    test::AqlQueue queue(restored.soc->memory(), restored.soc->xcd(0)->command_processor(), kRing,
+                         test::AqlQueue::DEFAULT_RING_SIZE, kRing + 0x10000, kRing + 0x10008,
+                         kRing + 0x10010, /*xcd_fanout=*/false, /*queue_id=*/2);
+    queue.dispatch(KD_ADDR + 0x100, 64, 64);
+    restored.engine->run();
+    const uint32_t odd = retired % 2;
+    const std::map<std::pair<uint32_t, uint32_t>, WgpHwIdPlacement> expected{
+        {{1, 0}, {3 * odd, odd, odd, 0}}};
+    EXPECT_EQ(wgp_placements(restored), expected);
+  }
+}
+
+TEST(CheckpointTest, RestoredWgpCursorsKeepEachQueuesShaderEngine) {
+  // Two WGP-mode workgroups take CU 0 of the first WGP of each shader engine,
+  // so each engine's next WGP-mode workgroup goes to CU 1 of its second WGP.
+  // After a checkpoint saved then, two more do so, and a CU-mode workgroup
+  // from a queue that may not use shader engine 0's second WGP goes to shader
+  // engine 0's first, which is idle. A VM restored from that checkpoint must
+  // place all three the same way, rather than fill both first WGPs and so
+  // send the CU-mode workgroup to shader engine 1.
+  constexpr uint64_t KD_ADDR = 0x1000;
+  TwoCuSoc source, restored;
+  ASSERT_NO_FATAL_FAILURE(checkpoint_after_wgp_workgroups(TwoCuLayout::ShaderEngineQuads, 2,
+                                                          KD_ADDR, source, restored));
+  const auto placement = source.soc->xcd(0)->command_processor()->shader_engine_placement();
+  EXPECT_EQ(placement.wgp_cursors, (std::vector<size_t>{1, 1}));
+  EXPECT_EQ(placement.wgp_half_cursors, (std::vector<uint32_t>{1, 1}));
+
+  auto *cp = restored.soc->xcd(0)->command_processor();
+  constexpr uint64_t kRingA = 0xF0200000, kRingB = 0xF0400000;
+  test::AqlQueue queue_a(restored.soc->memory(), cp, kRingA, test::AqlQueue::DEFAULT_RING_SIZE,
+                         kRingA + 0x10000, kRingA + 0x10008, kRingA + 0x10010,
+                         /*xcd_fanout=*/false, /*queue_id=*/2);
+  test::AqlQueue queue_b(restored.soc->memory(), cp, kRingB, test::AqlQueue::DEFAULT_RING_SIZE,
+                         kRingB + 0x10000, kRingB + 0x10008, kRingB + 0x10010,
+                         /*xcd_fanout=*/false, /*queue_id=*/3);
+  std::vector<amdgpu::ComputeUnitCore *> allowed = restored.cus;
+  allowed.erase(allowed.begin() + 2, allowed.begin() + 4);
+  cp->set_queue_cu_selection(/*queue_id=*/3, /*process_id=*/0,
+                             amdgpu::QueueCuSelection(std::in_place, std::move(allowed)));
+  queue_a.dispatch(KD_ADDR + 0x100, 2 * 64, 64);
+  queue_b.dispatch(KD_ADDR + 0x200, 64, 64);
+  restored.engine->run();
+  const std::map<std::pair<uint32_t, uint32_t>, WgpHwIdPlacement> expected{
+      {{1, 0}, {3, 1, 1, 0}}, {{1, 1}, {7, 1, 1, 1}}, {{2, 0}, {0, 0, 0, 0}}};
+  EXPECT_EQ(wgp_placements(restored), expected);
+}
+
+TEST(CheckpointTest, SaveRejectsComputeUnitsWithDifferentRegisterBlocks) {
+  // A checkpoint stores one CU configuration, which restore gives every CU, so
+  // CUs whose SGPR or VGPR blocks differ cannot be saved. Matching blocks save
+  // and restore unchanged.
+  struct Blocks {
+    std::array<uint32_t, 2> sgprs;
+    std::array<uint32_t, 2> vgprs;
+    bool saves;
+  };
+  for (const Blocks &blocks :
+       {Blocks{{96, 104}, {256, 256}, false}, Blocks{{104, 96}, {256, 256}, false},
+        Blocks{{104, 104}, {256, 128}, false}, Blocks{{104, 104}, {256, 256}, true},
+        Blocks{{96, 96}, {128, 128}, true}}) {
+    SCOPED_TRACE(testing::Message()
+                 << "SGPR blocks " << blocks.sgprs[0] << "," << blocks.sgprs[1] << ", VGPR blocks "
+                 << blocks.vgprs[0] << "," << blocks.vgprs[1]);
+    TwoSpiDispatch params;
+    params.sgprs_per_wf = blocks.sgprs;
+    params.vgprs_per_wf = blocks.vgprs;
+    util::StringDiagnostic diagnostic;
+    TwoCuSoc source;
+    ASSERT_TRUE(build_two_cu_soc(params, source, diagnostic.emitter()).succeeded())
+        << diagnostic.message();
+
+    test::ScopedTempFile file;
+    ASSERT_TRUE(file.initialize("rocjitsu-register-blocks-"));
+    const util::Result saved = config::save_checkpoint(
+        file.path(), *source.soc, 0, source.loaded.engine_config, 1, diagnostic.emitter());
+    if (!blocks.saves) {
+      EXPECT_TRUE(saved.failed());
+      EXPECT_THAT(diagnostic.message(),
+                  testing::HasSubstr("Cannot checkpoint compute units with different register "
+                                     "blocks"));
+      EXPECT_THAT(diagnostic.message(), testing::HasSubstr(source.cus[1]->full_path() + " has "));
+      continue;
+    }
+    ASSERT_TRUE(saved.succeeded()) << diagnostic.message();
+    config::LoadedConfig restored_config;
+    ASSERT_TRUE(test::restore_valid_checkpoint(file.path(), restored_config));
+    TwoCuSoc restored;
+    ASSERT_TRUE(
+        attach_two_cu_soc(params, std::move(restored_config), restored, diagnostic.emitter())
+            .succeeded())
+        << diagnostic.message();
+    for (const amdgpu::ComputeUnitCore *cu : restored.cus) {
+      EXPECT_EQ(cu->config().sgprs_per_wf, blocks.sgprs[0]);
+      EXPECT_EQ(cu->config().vgprs_per_wf, blocks.vgprs[0]);
+    }
+  }
+}
+
+TEST(CheckpointTest, SaveRejectsComputeUnitsWithDifferentLdsOrWaveSlots) {
+  // Restore gives every CU the stored CU's LDS and wave slots too, so CUs whose
+  // LDS or wave slots differ cannot be saved, whether they sit on different
+  // XCDs or on different shader engines of one. Matching CUs save and restore.
+  struct Case {
+    TwoCuLayout layout;
+    std::array<uint32_t, 2> lds_size_kb;
+    std::array<uint32_t, 2> num_wf_slots;
+    const char *rejection; ///< Start of the save error, or null if it saves.
+  };
+  constexpr const char *kLds = "Cannot checkpoint compute units with different LDS sizes: ";
+  constexpr const char *kSlots =
+      "Cannot checkpoint compute units with different wave slot counts: ";
+  for (const Case &c : {Case{TwoCuLayout::Xcds, {32, 64}, {10, 10}, kLds},
+                        Case{TwoCuLayout::ShaderEngines, {64, 32}, {10, 10}, kLds},
+                        Case{TwoCuLayout::ShaderEngines, {64, 64}, {10, 1}, kSlots},
+                        Case{TwoCuLayout::Xcds, {32, 32}, {10, 10}, nullptr},
+                        Case{TwoCuLayout::ShaderEngines, {32, 32}, {1, 1}, nullptr}}) {
+    SCOPED_TRACE(testing::Message()
+                 << (c.layout == TwoCuLayout::Xcds ? "two XCDs" : "two shader engines") << ", LDS "
+                 << c.lds_size_kb[0] << "," << c.lds_size_kb[1] << " KiB, wave slots "
+                 << c.num_wf_slots[0] << "," << c.num_wf_slots[1]);
+    TwoSpiDispatch params;
+    params.layout = c.layout;
+    params.lds_size_kb = c.lds_size_kb;
+    params.num_wf_slots = c.num_wf_slots;
+    util::StringDiagnostic diagnostic;
+    TwoCuSoc source;
+    ASSERT_TRUE(build_two_cu_soc(params, source, diagnostic.emitter()).succeeded())
+        << diagnostic.message();
+
+    test::ScopedTempFile file;
+    ASSERT_TRUE(file.initialize("rocjitsu-cu-resources-"));
+    const util::Result saved = config::save_checkpoint(
+        file.path(), *source.soc, 0, source.loaded.engine_config, 1, diagnostic.emitter());
+    if (c.rejection) {
+      EXPECT_TRUE(saved.failed());
+      EXPECT_THAT(diagnostic.message(),
+                  testing::HasSubstr(c.rejection + source.cus[1]->full_path() + " has "));
+      continue;
+    }
+    ASSERT_TRUE(saved.succeeded()) << diagnostic.message();
+    config::LoadedConfig restored_config;
+    ASSERT_TRUE(test::restore_valid_checkpoint(file.path(), restored_config));
+    TwoCuSoc restored;
+    ASSERT_TRUE(
+        attach_two_cu_soc(params, std::move(restored_config), restored, diagnostic.emitter())
+            .succeeded())
+        << diagnostic.message();
+    for (const amdgpu::ComputeUnitCore *cu : restored.cus) {
+      EXPECT_EQ(cu->config().lds_size_kb, c.lds_size_kb[0]);
+      EXPECT_EQ(cu->num_wf_slots(), c.num_wf_slots[0]);
+    }
+  }
+}
+
+TEST(ConfigLoaderTest, DispatchSkipsShaderEnginesWithNarrowSgprBlocks) {
+  // The kernel requests 104 SGPRs and uses s96, so it cannot run on the engine
+  // whose CU has 96-register SGPR blocks, whichever engine that is.
+  for (const std::array<uint32_t, 2> sgprs :
+       {std::array<uint32_t, 2>{104, 96}, std::array<uint32_t, 2>{96, 104}}) {
+    SCOPED_TRACE(testing::Message() << "SGPR blocks " << sgprs[0] << "," << sgprs[1]);
+    TwoSpiDispatch params;
+    params.sgprs_per_wf = sgprs;
+    params.code = cdna3_copy_s96_kernel();
+
+    util::StringDiagnostic diagnostic;
+    TwoSpiDispatchResult result = run_two_spi_dispatch(params, diagnostic.emitter());
+    ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+    const uint32_t wide = sgprs[0] == 104 ? 0 : 1;
+    EXPECT_EQ(result.value(), (std::vector<TwoSpiWorkgroup>{{wide, 1}, {wide, 1}}));
+  }
+}
+
+TEST(ConfigLoaderTest, FanoutDispatchUsesTheLdsOfEveryXcd) {
+  // Workgroups that each request 48 KiB of LDS fit only on XCD 1, whose CU
+  // has 64 KiB where XCD 0's has 32 KiB. A fanned-out dispatch may run on any
+  // XCD, so it runs there whichever XCD owns the queue.
+  for (const uint32_t owner : {0u, 1u}) {
+    SCOPED_TRACE(testing::Message() << "owner XCD " << owner);
+    TwoSpiDispatch params;
+    params.layout = TwoCuLayout::Xcds;
+    params.owner_xcd = owner;
+    params.lds_size_kb = {32, 64};
+    params.group_segment_bytes = 48 * 1024;
+    params.code = {0xBF810000}; // s_endpgm
+
+    util::StringDiagnostic diagnostic;
+    TwoSpiDispatchResult result = run_two_spi_dispatch(params, diagnostic.emitter());
+    ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+    ASSERT_EQ(result.value().size(), 2u);
+    for (const TwoSpiWorkgroup &workgroup : result.value()) {
+      EXPECT_EQ(workgroup.cu, 1u);
+    }
+  }
+}
+
+/// Addresses of the amd_queue_t and doorbell run_gfx1250_kfd_scratch_cluster() uses.
+constexpr uint64_t kGfx1250KfdQueue = 0xF0010000, kGfx1250KfdDoorbell = 0xF0020000;
+
+/// Load @p params' topology into @p two and run a cluster of two single-Wave32
+/// workgroups with 64 private bytes per lane on a gfx1250 KFD queue owned by
+/// XCD @p owner and fanned out to every XCD. The queue's scratch ring provides
+/// ten waves per shader engine, so it sets the per-engine scratch stride.
+void run_gfx1250_kfd_scratch_cluster(const TwoSpiDispatch &params, uint32_t owner, TwoCuSoc &two) {
+  util::StringDiagnostic diagnostic;
+  ASSERT_TRUE(build_two_cu_soc(params, two, diagnostic.emitter()).succeeded())
+      << diagnostic.message();
+  auto *memory = two.soc->memory();
+  constexpr uint64_t kKernel = 0x1000, kScratch = 0x200000;
+  constexpr uint32_t kPrivateBytes = 64;
+  write_two_cu_kernel(params, {0xBFB00000}, memory, kKernel); // s_endpgm
+  memory->write32(kKernel +
+                      offsetof(rocjitsu::amdhsa::kernel_descriptor_t, private_segment_fixed_size),
+                  kPrivateBytes);
+
+  amd_queue_v2_t queue_desc{};
+  queue_desc.scratch_backing_memory_location = kScratch;
+  // Ten waves per shader engine of 64 bytes per lane, in 256-byte units.
+  queue_desc.compute_tmpring_size = 10u | ((kPrivateBytes * 32 / 256) << 12);
+  queue_desc.write_dispatch_id = 1;
+  memory->load_image(reinterpret_cast<const uint8_t *>(&queue_desc), sizeof(queue_desc),
+                     kGfx1250KfdQueue);
+  memory->write64(kGfx1250KfdDoorbell, 1);
+  amdgpu::AmdExtKernelDispatchPacket packet{};
+  packet.header = HSA_PACKET_TYPE_VENDOR_SPECIFIC;
+  packet.amd_format = amdgpu::kHsaAmdPacketTypeExtKernelDispatch;
+  packet.setup = 1;
+  packet.workgroup_size_x = params.wavefront_size;
+  packet.workgroup_size_y = packet.workgroup_size_z = 1;
+  packet.cluster_count_x = packet.cluster_count_y = packet.cluster_count_z = 1;
+  packet.cluster_size_x = 2;
+  packet.cluster_size_y = packet.cluster_size_z = 1;
+  packet.kernel_object = kKernel;
+  memory->load_image(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet),
+                     test::AqlQueue::DEFAULT_RING_ADDR);
+
+  amdgpu::ComputeQueueConfig queue{};
+  queue.queue_id = 1;
+  queue.ring_base_va = test::AqlQueue::DEFAULT_RING_ADDR;
+  queue.ring_size = test::AqlQueue::DEFAULT_RING_SIZE;
+  queue.read_ptr_va = kGfx1250KfdQueue + offsetof(amd_queue_t, read_dispatch_id);
+  queue.write_ptr_va = kGfx1250KfdQueue + offsetof(amd_queue_t, write_dispatch_id);
+  queue.doorbell_va = kGfx1250KfdDoorbell;
+  queue.doorbell_mode = amdgpu::QueueDoorbellMode::VmPolled;
+  queue.uses_kfd_queue_abi = true;
+  queue.xcd_fanout = true;
+  auto *cp = two.soc->xcd(owner)->command_processor();
+  ASSERT_NE(cp->register_queue(std::move(queue)), 0u);
+  two.engine->schedule_event_now(cp->doorbell_event());
+  two.engine->run();
+}
+
+TEST(ConfigLoaderTest, Gfx1250FanoutScratchAdmissionUsesTheWidestXcd) {
+  // A gfx1250 KFD queue provisions ten scratch waves per shader engine. XCD
+  // 0's CUs have one wave slot each, so each of its engines has one scratch
+  // ID; XCD 1's have ten. A cluster of two single-wave workgroups with private
+  // memory fits only on an engine of XCD 1. Both XCDs have two engines and the
+  // queue sets the stride, so they share one scratch layout, and a fanned-out
+  // dispatch runs there whichever XCD owns the queue.
+  for (const uint32_t owner : {0u, 1u}) {
+    SCOPED_TRACE(testing::Message() << "owner XCD " << owner);
+    TwoSpiDispatch params;
+    params.arch = "cdna5";
+    params.layout = TwoCuLayout::XcdShaderEngines;
+    params.sgprs_per_wf = {128, 128};
+    params.vgprs_per_wf = {512, 512};
+    params.num_wf_slots = {1, 10};
+    params.kernel_vgprs = 512;
+    params.vgpr_granule = 16;
+    params.wavefront_size = 32;
+    TwoCuSoc two;
+    ASSERT_NO_FATAL_FAILURE(run_gfx1250_kfd_scratch_cluster(params, owner, two));
+
+    ASSERT_EQ(two.halts->snapshots().size(), 2u);
+    const uint32_t first_cu = two.cu_index(two.halts->snapshots().front().cu_id);
+    EXPECT_GE(first_cu, 2u) << "the cluster ran on XCD 0";
+    for (const auto &snapshot : two.halts->snapshots()) {
+      EXPECT_EQ(two.cu_index(snapshot.cu_id), first_cu) << "workgroup " << snapshot.wg_id;
+    }
+    EXPECT_EQ(two.soc->memory()->read64(kGfx1250KfdQueue + offsetof(amd_queue_t, read_dispatch_id)),
+              1u);
+    for (uint32_t xcd = 0; xcd < 2; ++xcd) {
+      EXPECT_FALSE(two.soc->xcd(xcd)->command_processor()->queue_faulted_for_test(1, 0))
+          << "xcd" << xcd;
+    }
+  }
+}
+
+TEST(ConfigLoaderTest, Gfx1250FanoutScratchOnUnevenEnginesKeepsTheOwnersBound) {
+  // XCD 0 has two shader engines of one CU with one wave slot, XCD 1 one engine
+  // of one CU with ten. Each XCD multiplies its XCC index by its own engine
+  // count, so the XCDs do not share one scratch layout even with the queue's
+  // stride. A queue owned by XCD 0 keeps its bound of one scratch ID per engine
+  // and rejects the two-workgroup cluster; one owned by XCD 1 runs it there.
+  for (const uint32_t owner : {0u, 1u}) {
+    SCOPED_TRACE(testing::Message() << "owner XCD " << owner);
+    TwoSpiDispatch params;
+    params.arch = "cdna5";
+    params.layout = TwoCuLayout::XcdUnevenShaderEngines;
+    params.sgprs_per_wf = {128, 128};
+    params.vgprs_per_wf = {512, 512};
+    params.num_wf_slots = {1, 10};
+    params.kernel_vgprs = 512;
+    params.vgpr_granule = 16;
+    params.wavefront_size = 32;
+    TwoCuSoc two;
+    ASSERT_NO_FATAL_FAILURE(run_gfx1250_kfd_scratch_cluster(params, owner, two));
+
+    if (owner == 0) {
+      EXPECT_TRUE(two.halts->snapshots().empty());
+      EXPECT_TRUE(two.soc->xcd(0)->command_processor()->queue_faulted_for_test(1, 0));
+    } else {
+      ASSERT_EQ(two.halts->snapshots().size(), 2u);
+      for (const auto &snapshot : two.halts->snapshots()) {
+        EXPECT_EQ(two.cu_index(snapshot.cu_id), 2u) << "workgroup " << snapshot.wg_id;
+      }
+      EXPECT_FALSE(two.soc->xcd(1)->command_processor()->queue_faulted_for_test(1, 0));
+    }
+  }
+}
+
+TEST(ConfigLoaderTest, Gfx1250FanoutScratchWithoutAQueueStrideKeepsTheOwnersBound) {
+  // Without a queue-provided stride each XCD lays out its scratch slots with
+  // its own scratch IDs per engine: ten on XCD 0, one on XCD 1. XCD 0's second
+  // ID would then share XCD 1's first slot, so a queue owned by XCD 1 keeps
+  // its bound of one ID per engine, and every workgroup reloads what it stored.
+  TwoSpiDispatch params;
+  params.arch = "cdna5";
+  params.layout = TwoCuLayout::Xcds;
+  params.sgprs_per_wf = {128, 128};
+  params.vgprs_per_wf = {512, 512};
+  params.num_wf_slots = {10, 1};
+  params.kernel_vgprs = 512;
+  params.vgpr_granule = 16;
+  params.wavefront_size = 32;
+  util::StringDiagnostic diagnostic;
+  TwoCuSoc two;
+  ASSERT_TRUE(build_two_cu_soc(params, two, diagnostic.emitter()).succeeded())
+      << diagnostic.message();
+  auto *memory = two.soc->memory();
+  constexpr uint64_t kKernel = 0x1000;
+  constexpr uint32_t kPrivateBytes = 64, kWorkgroups = 3;
+  write_two_cu_kernel(params,
+                      {
+                          0x7e000275,                         // v_mov_b32 v0, ttmp9
+                          0xed06807c, 0x00000000, 0x00000000, // scratch_store_b32 off, v0, off
+                          0xbfc10000,                         // s_wait_storecnt 0
+                          0xee0b007c, 0x000c0000, 0x00000000, // global_wb scope:SCOPE_SYS
+                          0xbfc10000,                         // s_wait_storecnt 0
+                          0xee0ac07c, 0x000c0000, 0x00000000, // global_inv scope:SCOPE_SYS
+                          0xbfc00000,                         // s_wait_loadcnt 0
+                          0xbf830001,                         // s_sleep 1
+                          0xed05007c, 0x00000001, 0x00000000, // scratch_load_b32 v1, off, off
+                          0xbfc00000,                         // s_wait_loadcnt 0
+                          0x7e0a0501,                         // v_readfirstlane_b32 s5, v1
+                          0xbfb00000,                         // s_endpgm
+                      },
+                      memory, kKernel);
+  memory->write32(kKernel +
+                      offsetof(rocjitsu::amdhsa::kernel_descriptor_t, private_segment_fixed_size),
+                  kPrivateBytes);
+  auto *cp = two.soc->xcd(1)->command_processor();
+  test::AqlQueue queue(memory, cp, test::AqlQueue::DEFAULT_RING_ADDR,
+                       test::AqlQueue::DEFAULT_RING_SIZE, test::AqlQueue::DEFAULT_READ_PTR_ADDR,
+                       test::AqlQueue::DEFAULT_WRITE_PTR_ADDR,
+                       test::AqlQueue::DEFAULT_DOORBELL_ADDR, /*xcd_fanout=*/true);
+  queue.dispatch(kKernel, kWorkgroups * params.wavefront_size, params.wavefront_size);
+  two.engine->run();
+
+  ASSERT_EQ(two.halts->snapshots().size(), kWorkgroups);
+  std::array<uint32_t, 2> workgroups_per_cu{};
+  for (const auto &snapshot : two.halts->snapshots()) {
+    const uint32_t cu = two.cu_index(snapshot.cu_id);
+    ASSERT_LT(cu, workgroups_per_cu.size());
+    ++workgroups_per_cu[cu];
+    EXPECT_EQ(snapshot.sgpr(5), snapshot.wg_id) << "workgroup " << snapshot.wg_id;
+  }
+  EXPECT_EQ(workgroups_per_cu, (std::array<uint32_t, 2>{2, 1}));
+  for (uint32_t xcd = 0; xcd < 2; ++xcd) {
+    EXPECT_FALSE(two.soc->xcd(xcd)->command_processor()->queue_faulted_for_test(1, 0))
+        << "xcd" << xcd;
+  }
+}
+
+TEST(ConfigLoaderTest, FanoutDispatchSkipsXcdsWithNarrowRegisterBlocks) {
+  // A fanned-out dispatch keeps the registers its descriptor requests on every
+  // XCD, whichever XCD owns the queue, so it runs only on the XCD wide enough.
+  for (const uint32_t owner : {0u, 1u}) {
+    SCOPED_TRACE(testing::Message() << "owner XCD " << owner);
+    {
+      TwoSpiDispatch params;
+      params.layout = TwoCuLayout::Xcds;
+      params.owner_xcd = owner;
+      params.sgprs_per_wf = {96, 104};
+      params.code = cdna3_copy_s96_kernel();
+
+      util::StringDiagnostic diagnostic;
+      TwoSpiDispatchResult result = run_two_spi_dispatch(params, diagnostic.emitter());
+      ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+      EXPECT_EQ(result.value(), (std::vector<TwoSpiWorkgroup>{{1, 1}, {1, 1}}));
+    }
+    {
+      TwoSpiDispatch params;
+      params.arch = "cdna5";
+      params.layout = TwoCuLayout::Xcds;
+      params.owner_xcd = owner;
+      params.sgprs_per_wf = {128, 128};
+      params.vgprs_per_wf = {256, 512};
+      params.kernel_vgprs = 512;
+      params.vgpr_granule = 16;
+      params.wavefront_size = 32;
+      params.code = {0xBFB00000}; // s_endpgm
+
+      util::StringDiagnostic diagnostic;
+      TwoSpiDispatchResult result = run_two_spi_dispatch(params, diagnostic.emitter());
+      ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+      ASSERT_EQ(result.value().size(), 2u);
+      EXPECT_EQ(result.value()[0].cu, 1u);
+      EXPECT_EQ(result.value()[1].cu, 1u);
+    }
+  }
+}
+
+TEST(ConfigLoaderTest, Gfx1250DispatchWithoutSgprCountNeedsImplicitAllocation) {
+  // A gfx1250 descriptor whose SGPR field is zero gets the fixed 106-SGPR
+  // allocation, so its kernel can use s96 and runs only on the CU wide enough.
+  for (const std::array<uint32_t, 2> sgprs :
+       {std::array<uint32_t, 2>{128, 96}, std::array<uint32_t, 2>{96, 128}}) {
+    SCOPED_TRACE(testing::Message() << "SGPR blocks " << sgprs[0] << "," << sgprs[1]);
+    TwoSpiDispatch params;
+    params.arch = "cdna5";
+    params.sgprs_per_wf = sgprs;
+    params.vgprs_per_wf = {512, 512};
+    params.kernel_sgprs = 0;
+    params.kernel_vgprs = 512;
+    params.vgpr_granule = 16;
+    params.wavefront_size = 32;
+    // s_mov_b32 s96, 1; s_mov_b32 s5, s96; s_endpgm
+    params.code = {0xBEE00081, 0xBE850060, 0xBFB00000};
+
+    util::StringDiagnostic diagnostic;
+    TwoSpiDispatchResult result = run_two_spi_dispatch(params, diagnostic.emitter());
+    ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+    const uint32_t wide = sgprs[0] == 128 ? 0 : 1;
+    EXPECT_EQ(result.value(), (std::vector<TwoSpiWorkgroup>{{wide, 1}, {wide, 1}}));
+  }
+}
+
+TEST(ConfigLoaderTest, Pm4DispatchSkipsShaderEnginesWithNarrowSgprBlocks) {
+  // COMPUTE_PGM_RSRC1 requests 104 SGPRs and the kernel uses s96, so on CDNA3
+  // each wave needs a 104-SGPR allocation, which only one engine's CU has.
+  for (const std::array<uint32_t, 2> sgprs :
+       {std::array<uint32_t, 2>{104, 96}, std::array<uint32_t, 2>{96, 104}}) {
+    for (const uint32_t workgroups : {1u, 2u}) {
+      SCOPED_TRACE(testing::Message() << "SGPR blocks " << sgprs[0] << "," << sgprs[1] << ", "
+                                      << workgroups << " workgroups");
+      TwoSpiDispatch params;
+      params.pm4 = true;
+      params.sgprs_per_wf = sgprs;
+      params.num_workgroups = workgroups;
+      params.code = cdna3_copy_s96_kernel();
+
+      util::StringDiagnostic diagnostic;
+      TwoSpiDispatchResult result = run_two_spi_dispatch(params, diagnostic.emitter());
+      ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+      const uint32_t wide = sgprs[0] == 104 ? 0 : 1;
+      EXPECT_EQ(result.value(), std::vector<TwoSpiWorkgroup>(workgroups, {wide, 1}));
+    }
+  }
+}
+
+TEST(ConfigLoaderTest, DispatchSkipsShaderEnginesWithNarrowVgprBlocks) {
+  // gfx1250 has no AccVGPR bank, so the configured VGPR block is the physical one.
+  for (const std::array<uint32_t, 2> vgprs :
+       {std::array<uint32_t, 2>{512, 256}, std::array<uint32_t, 2>{256, 512}}) {
+    SCOPED_TRACE(testing::Message() << "VGPR blocks " << vgprs[0] << "," << vgprs[1]);
+    TwoSpiDispatch params;
+    params.arch = "cdna5";
+    params.sgprs_per_wf = {128, 128};
+    params.vgprs_per_wf = vgprs;
+    params.kernel_vgprs = 512;
+    params.vgpr_granule = 16;
+    params.wavefront_size = 32;
+    params.code = {0xBFB00000}; // s_endpgm
+
+    util::StringDiagnostic diagnostic;
+    TwoSpiDispatchResult result = run_two_spi_dispatch(params, diagnostic.emitter());
+    ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+    const uint32_t wide = vgprs[0] == 512 ? 0 : 1;
+    ASSERT_EQ(result.value().size(), 2u);
+    EXPECT_EQ(result.value()[0].cu, wide);
+    EXPECT_EQ(result.value()[1].cu, wide);
+  }
+}
+
+TEST(ConfigLoaderTest, WgpDispatchRunsOnTheHalfWithWideEnoughBlocks) {
+  // A WGP-mode workgroup's waves all run on one CU of the pair, so only that CU
+  // needs blocks wide enough for the 256 VGPRs the kernel requests.
+  for (const std::array<uint32_t, 2> vgprs :
+       {std::array<uint32_t, 2>{256, 128}, std::array<uint32_t, 2>{128, 256}}) {
+    SCOPED_TRACE(testing::Message() << "VGPR blocks " << vgprs[0] << "," << vgprs[1]);
+    TwoSpiDispatch params;
+    params.arch = "rdna2";
+    params.layout = TwoCuLayout::Wgp;
+    params.vgprs_per_wf = vgprs;
+    params.vgpr_granule = 4; // Wave64
+    params.wgp_mode = true;
+    params.code = {0xBF810000}; // s_endpgm
+
+    util::StringDiagnostic diagnostic;
+    TwoSpiDispatchResult result = run_two_spi_dispatch(params, diagnostic.emitter());
+    ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+    const uint32_t wide = vgprs[0] == 256 ? 0 : 1;
+    ASSERT_EQ(result.value().size(), 2u);
+    EXPECT_EQ(result.value()[0].cu, wide);
+    EXPECT_EQ(result.value()[1].cu, wide);
+  }
+}
+
+TEST(ConfigLoaderTest, FanoutSharedVgprsAreCheckedAgainstEveryXcd) {
+  // Only XCD1's CU has blocks wide enough for 128 private and 8 shared VGPRs,
+  // or for 136 private ones. Either request runs there, whichever XCD owns
+  // the queue.
+  for (const uint32_t owner : {0u, 1u}) {
+    for (const uint32_t shared : {0u, 8u}) {
+      SCOPED_TRACE(testing::Message()
+                   << "owner XCD " << owner << ", " << shared << " shared VGPRs");
+      TwoSpiDispatch params;
+      params.arch = "rdna2";
+      params.layout = TwoCuLayout::Xcds;
+      params.owner_xcd = owner;
+      params.vgprs_per_wf = {128, 256};
+      params.kernel_vgprs = 136 - shared;
+      params.shared_vgprs = shared;
+      params.vgpr_granule = 4;    // Wave64
+      params.code = {0xBF810000}; // s_endpgm
+
+      util::StringDiagnostic diagnostic;
+      TwoSpiDispatchResult result = run_two_spi_dispatch(params, diagnostic.emitter());
+      ASSERT_TRUE(result.succeeded()) << diagnostic.message();
+      ASSERT_EQ(result.value().size(), 2u);
+      EXPECT_EQ(result.value()[0].cu, 1u);
+      EXPECT_EQ(result.value()[1].cu, 1u);
+    }
+  }
 }
 
 std::string functional_quantum_checkpoint_config(uint32_t first, uint32_t second,
