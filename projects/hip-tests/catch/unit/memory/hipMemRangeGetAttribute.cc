@@ -10,12 +10,11 @@
 #include <utils.hh>
 
 #if HT_AMD
-
  //Checks that `hipMemRangeGetAttribute` reports `hipMemRangeCoherencyModeFineGrain`
  //for host memory allocated with `hipHostMallocCoherent`.
 HIP_TEST_CASE(Unit_hipMemRangeGetAttribute_Positive_CoherencyMode_Host) {
   const auto backend = HipTest::ActiveBackend();
-  if (backend == HipTest::Backend::kPal || (HT_WIN && backend == HipTest::Backend::kUnknown)) {
+  if (backend == HipTest::Backend::kPal) {
     HIP_SKIP_TEST("PAL does not support hipMemRangeAttributeCoherencyMode.");
   }
 

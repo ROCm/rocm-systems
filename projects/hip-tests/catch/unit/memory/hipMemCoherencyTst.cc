@@ -184,7 +184,7 @@ HIP_TEST_CASE(Unit_hipMallocManaged_CoherentTstWthAdvise) {
 #if HT_AMD
 HIP_TEST_CASE(Unit_hipMalloc_CoherentTst) {
   const auto backend = HipTest::ActiveBackend();
-  if (backend == HipTest::Backend::kPal || (HT_WIN && backend == HipTest::Backend::kUnknown)) {
+  if (backend == HipTest::Backend::kPal) {
     HIP_SKIP_TEST("PAL does not support hipMemRangeAttributeCoherencyMode.");
   }
 
