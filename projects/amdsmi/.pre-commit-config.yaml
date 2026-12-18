@@ -91,8 +91,8 @@ repos:
     -   id: amdsmi-build-script-tests
         name: amd-smi build script tests
         description: >-
-            Run every test in tests/amdsmi_build (run_amdsmi_build.py and its helpers), and when
-            amdsmi_helpers.py changes, the test that compares its GPU rule with the build script's.
+            Run every test in tests/amdsmi_build, also when amdsmi_cli/amdsmi_helpers.py changes,
+            because one test compares its GPU rule with the build script's.
         entry: python3 -B -m unittest discover -s projects/amdsmi/tests/amdsmi_build
         language: system
         pass_filenames: false

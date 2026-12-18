@@ -638,6 +638,25 @@ class RunCommandTests(unittest.TestCase):
             self.assertIn("resolved libs", text)
             self.assertIn("missing dependencies:", text)
 
+    def test_a_failed_check_writes_to_the_log_it_is_given_across_seconds(self):
+        with tempfile.TemporaryDirectory() as td:
+            log_dir = Path(td)
+            with mock.patch.object(rab, "_timestamp", return_value="T1"), redirect_stdout(
+                io.StringIO()
+            ):
+                log_path = rab.run_command(
+                    ["echo", "resolved libs"], name="verify-lib-deps", log_dir=log_dir
+                )
+            with mock.patch.object(rab, "_timestamp", return_value="T2"):
+                with self.assertRaises(rab.CommandError) as ctx:
+                    rab._fail_stage(
+                        "verify-lib-deps", ["ldd"], "missing dependencies:\nx", log_dir, log_path
+                    )
+            self.assertEqual(ctx.exception.log_path, log_path)
+            self.assertIn("resolved libs", log_path.read_text())
+            self.assertIn("missing dependencies:", log_path.read_text())
+            self.assertEqual(len(list(log_dir.glob("*.log"))), 1)
+
 
 class BuildWheelTests(unittest.TestCase):
     def _build_commands(self, version_info, setuptools_major=84):
@@ -695,6 +714,83 @@ class BuildWheelTests(unittest.TestCase):
         commands = self._build_commands((3, 8, 10))
         self.assertNotIn("python-wheel", commands)
         self.assertIn("make-package", commands)
+
+
+class MainResultFileTests(unittest.TestCase):
+    def _run_main(self, verify_mode="no-gpu"):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        tmp = Path(tmpdir.name)
+        cfg = rab.RunnerConfig(
+            project_dir=tmp / "amdsmi",
+            build_dir=tmp / "build",
+            package_manager="apt",
+            package_format="deb",
+            log_dir=tmp / "logs",
+            test_results_dir=tmp / "results",
+            retries=1,
+            build_type="Release",
+            jobs=1,
+            os_label="Test",
+            refresh_apt=False,
+            skip_setuptools_upgrade=True,
+            install_more_itertools=False,
+            qa_rpaths=False,
+            skip_build=True,
+            skip_install=False,
+            verify_mode="auto",
+            upgrade_from=None,
+            python_interpreters=None,
+        )
+        artifact = tmp / "build" / "amd-smi-lib.deb"
+        patches = [
+            mock.patch.object(rab, "parse_args", return_value=cfg),
+            mock.patch.object(rab, "repair_cmake"),
+            mock.patch.object(rab, "clean_stale_artifacts"),
+            mock.patch.object(rab, "install_build_prereqs"),
+            mock.patch.object(rab, "install_netlink_deps"),
+            mock.patch.object(rab, "locate_package", return_value=artifact),
+            mock.patch.object(rab, "verify_cpack_paths"),
+            mock.patch.object(rab, "verify_python_versions"),
+            mock.patch.object(rab, "install_package", return_value=verify_mode),
+            mock.patch.object(rab, "verify_wheel_site_packages"),
+            mock.patch.object(rab, "verify_soname_distinct"),
+            mock.patch.object(rab, "verify_dual_copy"),
+            mock.patch.object(rab.sys, "argv", ["run_amdsmi_build.py"]),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        with redirect_stdout(io.StringIO()):
+            rab.main()
+        return tmp / "results", artifact
+
+    def test_install_result_names_the_verification_mode_that_ran(self):
+        results, artifact = self._run_main("no-gpu")
+        self.assertEqual(
+            (results / "install_result.txt").read_text(),
+            f"INSTALL PASSED\nPackage: {artifact}\nVerification: no-gpu\n",
+        )
+
+    def test_install_result_follows_the_mode_install_package_returns(self):
+        results, _ = self._run_main("full")
+        self.assertIn("Verification: full", (results / "install_result.txt").read_text())
+
+    def test_every_passing_stage_writes_its_result_file(self):
+        results, _ = self._run_main()
+        written = {p.name for p in results.glob("*_result.txt")}
+        self.assertEqual(
+            written,
+            {
+                "build_result.txt",
+                "cpack_path_result.txt",
+                "python_versions_result.txt",
+                "install_result.txt",
+                "verify_wheel_result.txt",
+                "pkg_conflict_result.txt",
+                "dual_copy_result.txt",
+            },
+        )
 
 
 class UpgradeSetuptoolsTests(unittest.TestCase):

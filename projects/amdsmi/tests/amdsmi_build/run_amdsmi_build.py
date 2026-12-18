@@ -88,8 +88,10 @@ Verification
 --verify-mode picks how the install is verified. The checks that need no driver always run:
 the library's dependencies, `amd-smi --help` and the module import. "full" adds `amd-smi
 version` and amdsmi_init(), which need the amdgpu driver; "no-gpu" stops before them; "auto"
-(default) is full when an AMD GPU is on the PCI bus, otherwise no-gpu. Without the driver,
-`amd-smi --help` exits with code 206 ("Drivers not loaded"), which no-gpu accepts. CI passes
+(default) is full when an AMD GPU is on the PCI bus and not bound to another driver (such as
+vfio-pci), otherwise no-gpu. Without the driver,
+`amd-smi --help` exits with code 206 ("Drivers not loaded"), which no-gpu accepts; the CLI uses
+the same code when the library fails to initialize, so 206 does not tell the two apart. CI passes
 "full" so a runner that loses its GPU fails instead of passing as no-gpu.
 
 Output
@@ -886,11 +888,17 @@ def resolve_verify_mode(mode: str) -> str:
     return "full" if host_has_amd_gpu() else "no-gpu"
 
 
-def _fail_stage(name: str, cmd: List[str], message: str, log_dir: Path) -> NoReturn:
-    """Raise a CommandError for a check that is not a command, with a log of why."""
+def _fail_stage(
+    name: str, cmd: List[str], message: str, log_dir: Path, log_path: Optional[Path] = None
+) -> NoReturn:
+    """Raise a CommandError for a check that is not a command, with a log of why.
+
+    Pass the log of the command whose output failed the check, so the reason and that output
+    stay in one file even if the clock ticks between the two.
+    """
     log_dir.mkdir(parents=True, exist_ok=True)
-    log_path = log_dir / f"{_timestamp()}-{name}.log"
-    # Append: run_command() may have written this log in the same second.
+    if log_path is None:
+        log_path = log_dir / f"{_timestamp()}-{name}.log"
     with log_path.open("a", encoding="utf-8") as fh:
         fh.write(message + "\n")
     raise CommandError(name, cmd, 1, log_path)
@@ -918,7 +926,11 @@ def verify_library_deps(cfg: "RunnerConfig", rocm_binary: Path) -> None:
     missing = [ln.strip() for ln in read_log(log_path).splitlines() if "not found" in ln]
     if missing:
         _fail_stage(
-            "verify-lib-deps", cmd, "missing dependencies:\n" + "\n".join(missing), cfg.log_dir
+            "verify-lib-deps",
+            cmd,
+            "missing dependencies:\n" + "\n".join(missing),
+            cfg.log_dir,
+            log_path,
         )
 
 
@@ -966,8 +978,8 @@ def verify_install(cfg: "RunnerConfig", rocm_binary: Path, mode: str) -> str:
         ("verify-import", [verify_python, "-c", import_only]),
     ]
     if mode == "full":
-        # `amd-smi version` and amdsmi_init() need the amdgpu driver, so a host with a GPU
-        # and no working driver fails here.
+        # A host with a GPU and no driver already fails at `amd-smi --help` above. These two
+        # catch a driver that loads but does not work.
         import_smoke = (
             "import amdsmi; "
             "print('amdsmi from:', amdsmi.__file__); "
@@ -1322,8 +1334,8 @@ def parse_args() -> RunnerConfig:
         default="auto",
         help="How to verify the install. full: `amd-smi version` and amdsmi_init(), which "
         "need the amdgpu driver. no-gpu: checks that need no driver (library dependencies, "
-        "CLI starts, module imports). auto (default): full when an AMD GPU is on the PCI bus, "
-        "otherwise no-gpu.",
+        "CLI starts, module imports). auto (default): full when an AMD GPU is on the PCI bus and "
+        "not bound to another driver, otherwise no-gpu.",
     )
     parser.add_argument(
         "--upgrade-from",
