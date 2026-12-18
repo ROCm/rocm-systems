@@ -419,6 +419,42 @@ TEST(HostDispatchXmlMicrotest, CaseNameIsNotQualified)
     EXPECT_NE(qualified.find("name=\"Case\""), std::string::npos);
 }
 
+TEST(HostDispatchXmlMicrotest, TextInsideCdataIsNotQualified)
+{
+    // A failure message is the test's own text, written verbatim into CDATA; one that quotes
+    // gtest XML must come out as the test wrote it. Attribute values cannot hold the markers:
+    // gtest escapes their quotes.
+    const std::string body = "expected <testsuite name=\"X\"> with classname=\"Y\"";
+    const std::string qualified = applyQualifier(
+        "<testsuite name=\"Suite\"><testcase name=\"Case\" classname=\"Suite\">"
+        "<failure message=\"m\"><![CDATA[" + body + "]]></failure>"
+        "</testcase></testsuite>",
+        "Micro");
+    EXPECT_NE(qualified.find("<testsuite name=\"Micro/Suite\""), std::string::npos) << qualified;
+    EXPECT_NE(qualified.find("classname=\"Micro/Suite\""), std::string::npos) << qualified;
+    EXPECT_NE(qualified.find("<![CDATA[" + body + "]]>"), std::string::npos) << qualified;
+}
+
+TEST(HostDispatchXmlMicrotest, AttributesAfterACdataSectionAreStillQualified)
+{
+    const std::string qualified = applyQualifier(
+        "<testcase name=\"A\" classname=\"Suite\"><failure><![CDATA[classname=\"Z\"]]>"
+        "</failure></testcase><testcase name=\"B\" classname=\"Suite\"/>",
+        "Micro");
+    EXPECT_EQ(qualified,
+              "<testcase name=\"A\" classname=\"Micro/Suite\"><failure>"
+              "<![CDATA[classname=\"Z\"]]></failure></testcase>"
+              "<testcase name=\"B\" classname=\"Micro/Suite\"/>");
+}
+
+TEST(HostDispatchXmlMicrotest, AnUnterminatedCdataSectionIsCopiedVerbatim)
+{
+    // Only a truncated report has one; nothing after it is markup, so nothing is rewritten.
+    const std::string xml = "<testcase classname=\"S\"><failure><![CDATA[classname=\"Z\"";
+    EXPECT_EQ(applyQualifier(xml, "Micro"),
+              "<testcase classname=\"Micro/S\"><failure><![CDATA[classname=\"Z\"");
+}
+
 // ── parseChildReport ────────────────────────────────────────────────
 
 // A minimal but structurally faithful child report.
@@ -738,36 +774,6 @@ TEST(HostDispatchArgsMicrotest, AnExplicitFilterFlagBeatsTheEnvironment)
     EXPECT_EQ(parseArgs({"--gtest_filter=*Flag.*"}, "", "*Env.*").filter, "*Flag.*");
 }
 
-TEST(HostDispatchArgsMicrotest, GtestAlsoRunDisabledEnvironmentSelectsAndForwards)
-{
-    // Left to the children alone, the DISABLED_ cases would run in a binary sent "*" and be
-    // skipped in one sent a name list, because this process would not have selected them.
-    const Options options = parseArgs({}, "", "", "1");
-    EXPECT_TRUE(options.alsoRunDisabled);
-    EXPECT_EQ(options.passthrough,
-              (std::vector<std::string>{"--gtest_also_run_disabled_tests"}));
-}
-
-TEST(HostDispatchArgsMicrotest, GtestAlsoRunDisabledFollowsGtestsFalsehood)
-{
-    // gtest's rule for its boolean variables: "0" is the only false value, unset aside. An empty
-    // value is set, so it is true -- reading it as false would skip the DISABLED_ cases a caller
-    // writing GTEST_ALSO_RUN_DISABLED_TESTS= asked gtest for.
-    EXPECT_FALSE(parseArgs({}, "", "", std::nullopt).alsoRunDisabled);
-    EXPECT_FALSE(parseArgs({}, "", "", "0").alsoRunDisabled);
-    EXPECT_TRUE(parseArgs({}, "", "", "").alsoRunDisabled);
-    EXPECT_TRUE(parseArgs({}, "", "", "anything else").alsoRunDisabled);
-}
-
-TEST(HostDispatchArgsMicrotest, TheDisabledFlagIsForwardedOnceWhenTheEnvironmentAgrees)
-{
-    // The flag and the variable say the same thing; a child must not be sent it twice.
-    const Options options = parseArgs({"--gtest_also_run_disabled_tests"}, "", "", "1");
-    EXPECT_TRUE(options.alsoRunDisabled);
-    EXPECT_EQ(options.passthrough,
-              (std::vector<std::string>{"--gtest_also_run_disabled_tests"}));
-}
-
 TEST(HostDispatchArgsMicrotest, OutputDirectoryGetsGtestsDefaultFilename)
 {
     EXPECT_EQ(parseArgs({"--gtest_output=xml:/tmp/reports/"}).outputPath,
@@ -783,14 +789,24 @@ TEST(HostDispatchArgsMicrotest, UnrecognisedFlagsAreForwardedToTheChildren)
               (std::vector<std::string>{"--gtest_shuffle", "--gtest_repeat=3", "--verbose"}));
 }
 
-TEST(HostDispatchArgsMicrotest, AlsoRunDisabledIsBothActedOnAndForwarded)
+TEST(HostDispatchArgsMicrotest, AlsoRunDisabledFlagsAreCollectedForGtestNotForwarded)
 {
-    // The only flag that is both: the children need it to run their DISABLED_ cases, and the
-    // dispatcher needs it or gtest would not select those cases for dispatch at all, leaving the
-    // caller's flag silently ineffective.
-    const Options options = parseArgs({"--gtest_also_run_disabled_tests"});
-    EXPECT_TRUE(options.alsoRunDisabled);
-    EXPECT_EQ(options.passthrough, (std::vector<std::string>{"--gtest_also_run_disabled_tests"}));
+    // gtest reads them (applyDisabledFlags), and the children are sent its verdict instead: an
+    // =1 or =0 forwarded verbatim would have the children decide differently from the selection.
+    const std::vector<std::string> flags = {"--gtest_also_run_disabled_tests",
+                                            "--gtest_also_run_disabled_tests=0"};
+    const Options options = parseArgs(flags);
+    EXPECT_EQ(options.disabledFlags, flags);
+    EXPECT_TRUE(options.passthrough.empty());
+}
+
+TEST(HostDispatchArgsMicrotest, ALookalikeOfTheDisabledFlagIsForwarded)
+{
+    // Not gtest's flag, and gtest would take an unknown --gtest_ flag for --help.
+    const Options options = parseArgs({"--gtest_also_run_disabled_testsX"});
+    EXPECT_TRUE(options.disabledFlags.empty());
+    EXPECT_EQ(options.passthrough,
+              (std::vector<std::string>{"--gtest_also_run_disabled_testsX"}));
 }
 
 TEST(HostDispatchArgsMicrotest, ListTestsIsActedOnNotForwarded)
@@ -974,6 +990,16 @@ void addManifest(const ScopedDir &dir, const std::vector<std::string> &binaries)
     addFile(dir, "micro/host_test_binaries.txt", contents);
 }
 
+// The lines *manifest* refused, in order.
+std::vector<std::string> rejectedLines(const Manifest &manifest)
+{
+    std::vector<std::string> lines;
+    for (const RejectedLine &rejected : manifest.rejected) {
+        lines.push_back(rejected.line);
+    }
+    return lines;
+}
+
 }  // namespace
 
 TEST(HostDispatchManifestMicrotest, OnlyTheBinariesThisBuildProducedAreFronted)
@@ -986,7 +1012,7 @@ TEST(HostDispatchManifestMicrotest, OnlyTheBinariesThisBuildProducedAreFronted)
     addFile(tree, "micro/rccl-UnitTestsMicroStale");
     addManifest(tree, {"rccl-UnitTestsMicroCrypt"});
 
-    EXPECT_EQ(manifestBinaries(binaryDirectory(tree.path())),
+    EXPECT_EQ(readManifest(binaryDirectory(tree.path())).binaries,
               std::vector<std::string>{"rccl-UnitTestsMicroCrypt"});
 }
 
@@ -999,7 +1025,7 @@ TEST(HostDispatchManifestMicrotest, ABinaryNamedOutsideTheConventionIsStillFront
     const ScopedDir tree("rccl-dispatch-test");
     addManifest(tree, {"rccl-UnitTestsMicroCrypt", "rccl-HostTestsCrypt"});
 
-    EXPECT_EQ(manifestBinaries(binaryDirectory(tree.path())),
+    EXPECT_EQ(readManifest(binaryDirectory(tree.path())).binaries,
               (std::vector<std::string>{"rccl-UnitTestsMicroCrypt", "rccl-HostTestsCrypt"}));
 }
 
@@ -1026,7 +1052,9 @@ TEST(HostDispatchManifestMicrotest, NoManifestFrontsNothing)
     const ScopedDir tree("rccl-dispatch-test");
     addFile(tree, "micro/rccl-UnitTestsMicroCrypt");
 
-    EXPECT_TRUE(manifestBinaries(binaryDirectory(tree.path())).empty());
+    const Manifest manifest = readManifest(binaryDirectory(tree.path()));
+    EXPECT_TRUE(manifest.binaries.empty());
+    EXPECT_TRUE(manifest.rejected.empty());
 }
 
 TEST(HostDispatchManifestMicrotest, ManifestLinesSurviveBeingCopiedThroughWindows)
@@ -1037,7 +1065,7 @@ TEST(HostDispatchManifestMicrotest, ManifestLinesSurviveBeingCopiedThroughWindow
     addFile(tree, "micro/host_test_binaries.txt",
             "rccl-UnitTestsMicroCrypt\r\n\r\nrccl-UnitTestsMicroInit  \r\n");
 
-    EXPECT_EQ(manifestBinaries(binaryDirectory(tree.path())),
+    EXPECT_EQ(readManifest(binaryDirectory(tree.path())).binaries,
               (std::vector<std::string>{"rccl-UnitTestsMicroCrypt", "rccl-UnitTestsMicroInit"}));
 }
 
@@ -1050,8 +1078,9 @@ TEST(HostDispatchManifestMicrotest, AManifestEntryThatIsAPathIsRefused)
     addFile(tree, "micro/host_test_binaries.txt",
             "../../../bin/rm\n/bin/rm\nrccl-UnitTestsMicroCrypt\n");
 
-    EXPECT_EQ(manifestBinaries(binaryDirectory(tree.path())),
-              std::vector<std::string>{"rccl-UnitTestsMicroCrypt"});
+    const Manifest manifest = readManifest(binaryDirectory(tree.path()));
+    EXPECT_EQ(manifest.binaries, std::vector<std::string>{"rccl-UnitTestsMicroCrypt"});
+    EXPECT_EQ(rejectedLines(manifest), (std::vector<std::string>{"../../../bin/rm", "/bin/rm"}));
 }
 
 TEST(HostDispatchManifestMicrotest, AnEntryThatIsThisExecutableIsRefused)
@@ -1067,8 +1096,10 @@ TEST(HostDispatchManifestMicrotest, AnEntryThatIsThisExecutableIsRefused)
     ASSERT_FALSE(ec) << ec.message();
     addManifest(tree, {"rccl-UnitTestsHostAllRenamed", "rccl-UnitTestsMicroCrypt"});
 
-    EXPECT_EQ(manifestBinaries(binaryDirectory(tree.path())),
-              std::vector<std::string>{"rccl-UnitTestsMicroCrypt"});
+    const Manifest manifest = readManifest(binaryDirectory(tree.path()));
+    EXPECT_EQ(manifest.binaries, std::vector<std::string>{"rccl-UnitTestsMicroCrypt"});
+    EXPECT_EQ(rejectedLines(manifest),
+              std::vector<std::string>{"rccl-UnitTestsHostAllRenamed"});
 }
 
 TEST(HostDispatchManifestMicrotest, ANameTheManifestRepeatsIsFrontedOnce)
@@ -1080,8 +1111,10 @@ TEST(HostDispatchManifestMicrotest, ANameTheManifestRepeatsIsFrontedOnce)
     addManifest(tree, {"rccl-UnitTestsMicroCrypt", "rccl-UnitTestsMicroInit",
                        "rccl-UnitTestsMicroCrypt"});
 
-    EXPECT_EQ(manifestBinaries(binaryDirectory(tree.path())),
+    const Manifest manifest = readManifest(binaryDirectory(tree.path()));
+    EXPECT_EQ(manifest.binaries,
               (std::vector<std::string>{"rccl-UnitTestsMicroCrypt", "rccl-UnitTestsMicroInit"}));
+    EXPECT_EQ(rejectedLines(manifest), std::vector<std::string>{"rccl-UnitTestsMicroCrypt"});
 }
 
 // ── the listing each binary is asked for ───────────────────────────
@@ -2157,6 +2190,9 @@ public:
                 --strayReaps_;
                 return kStrayPid;
             }
+            if (failReapAfter_ && (*failReapAfter_)-- == 0) {
+                return pid_t{-1};
+            }
             const auto reapable = std::find_if(live_.rbegin(), live_.rend(), [this](pid_t pid) {
                 if (hanging_.count(pid) == 0 || killed_.count(pid) != 0) {
                     return true;
@@ -2214,6 +2250,10 @@ public:
     // The child started *index*-th leaves no report behind, as a binary dying partway does.
     void silenceChild(size_t index) { silent_.insert(static_cast<pid_t>(100 + index)); }
 
+    // The child started *index*-th leaves something behind in its process group when it exits,
+    // a descendant that ignored the SIGTERM the binary itself died of.
+    void leaveGroupBehind(size_t index) { leftBehind_.insert(static_cast<pid_t>(100 + index)); }
+
     // The run is asked to stop once *spawns* children have been started, standing in for the
     // SIGTERM an outer watchdog sends partway through.
     void stopAfter(size_t spawns) { stopAfter_ = spawns; }
@@ -2221,6 +2261,9 @@ public:
     // The next *count* reaps return kStrayPid, a child this process has that the scheduler
     // never started.
     void reapStrays(size_t count) { strayReaps_ = count; }
+
+    // Once *reaps* reaps have succeeded, every later one fails, as waitpid does with ECHILD.
+    void failReapAfter(size_t reaps) { failReapAfter_ = reaps; }
     static constexpr pid_t kStrayPid = 99;
 
     TerminatedFn terminated()
@@ -2249,10 +2292,33 @@ public:
         return [this] { return now_; };
     }
 
+    // Signals to a whole group: true while the group has a member, which a group the test has
+    // left behind (leaveGroupBehind) does until it is sent SIGKILL.
+    GroupKillFn killGroup()
+    {
+        return [this](pid_t group, int signal) {
+            groupSignals_.push_back({group, signal});
+            const bool alive = leftBehind_.count(group) != 0;
+            if (signal == SIGKILL) {
+                leftBehind_.erase(group);
+            }
+            return alive;
+        };
+    }
+
+    // A wait advances the clock to its end, as nothing in the fake wakes it sooner.
+    WaitFn wait()
+    {
+        return [this](std::chrono::steady_clock::time_point until) {
+            ++waits_;
+            now_ = std::max(now_, until);
+        };
+    }
+
     SchedulerOperations ops()
     {
-        return SchedulerOperations{spawn(),  reapNewestFirst(), kill(),
-                                   now(),    reportPaths(),     terminated()};
+        return SchedulerOperations{spawn(),        reapNewestFirst(), kill(), now(),
+                                   reportPaths(),  terminated(),      killGroup(), wait()};
     }
 
     const std::vector<Started> &started() const { return started_; }
@@ -2260,6 +2326,12 @@ public:
     size_t inFlightHighWater() const { return inFlightHighWater_; }
     // Every signal the scheduler sent, in order, as (pid, signal).
     const std::vector<std::pair<pid_t, int>> &signals() const { return signals_; }
+    // Every signal the scheduler sent to a group alone, in order, as (group, signal).
+    const std::vector<std::pair<pid_t, int>> &groupSignals() const { return groupSignals_; }
+    // How many times the scheduler slept with nothing to reap.
+    size_t waits() const { return waits_; }
+    std::chrono::steady_clock::time_point clock() const { return now_; }
+
     // How many reaps were given a deadline to wait until rather than left to block.
     size_t boundedReaps() const { return boundedReaps_; }
     // The returnOnStop each reap was given, in order.
@@ -2295,6 +2367,10 @@ private:
     size_t inFlightHighWater_ = 0;
     std::optional<size_t> stopAfter_;
     size_t strayReaps_ = 0;
+    std::optional<size_t> failReapAfter_;
+    std::set<pid_t> leftBehind_;
+    std::vector<std::pair<pid_t, int>> groupSignals_;
+    size_t waits_ = 0;
     pid_t nextPid_ = 100;
 };
 
@@ -2370,6 +2446,29 @@ TEST(HostDispatchSchedulerMicrotest, AStrayChildDoesNotAbandonTheRunningOnes)
     EXPECT_EQ(fragments.size(), 2u);
     EXPECT_EQ(failures, 0);
     EXPECT_TRUE(fake.signals().empty());
+}
+
+TEST(HostDispatchSchedulerMicrotest, AFailedReapReportsSelectionsStillQueued)
+{
+    // One job at a time, so Beta and Gamma are still queued when the reap fails. Each must still
+    // appear in the report as a failure rather than silently vanish.
+    const ScopedDir dir("rccl-host-dispatch-scheduler");
+    FakeScheduler fake(dir.path());
+    fake.failReapAfter(0);
+    const std::vector<Selection> selections = {schedulerSelection("Alpha", 1),
+                                               schedulerSelection("Beta", 1),
+                                               schedulerSelection("Gamma", 1)};
+    const std::vector<std::vector<std::string>> filters = {
+        childFilters(selections[0]), childFilters(selections[1]), childFilters(selections[2])};
+
+    int failures = 0;
+    const std::vector<SuiteFragment> fragments =
+        runSelections(selections, filters, ScheduleOptions{1, ReportFormat::Xml, {}, ""},
+                      fake.ops(), failures);
+
+    EXPECT_EQ(fake.started().size(), 1u);
+    EXPECT_EQ(fragments.size(), 3u);
+    EXPECT_EQ(failures, 3);
 }
 
 TEST(HostDispatchSchedulerMicrotest, PartsOfOneBinaryNeverRunAtTheSameTime)
@@ -2555,6 +2654,101 @@ TEST(HostDispatchSchedulerMicrotest, AChildStillRunningAtItsDeadlineIsTermedThen
     ASSERT_EQ(fake.signals().size(), 2u);
     EXPECT_EQ(fake.signals()[0], std::make_pair(pid_t{100}, SIGTERM));
     EXPECT_EQ(fake.signals()[1], std::make_pair(pid_t{100}, SIGKILL));
+}
+
+TEST(HostDispatchSchedulerMicrotest, WhatABinaryLeavesInItsGroupIsKilledWhenTheGraceRunsOut)
+{
+    // A binary that dies of its SIGTERM is reaped at once, but a descendant that ignored the
+    // signal is still in its group. Tracking ended with the reap, so that descendant used to
+    // outlive the run; the grace the binary was given has to be honoured for its group too.
+    const ScopedDir dir("rccl-host-dispatch-scheduler");
+    FakeScheduler fake(dir.path());
+    const Selection selection = schedulerSelection("Alpha", 1);
+    fake.hangChild(0);
+    fake.outrunSignal(0);   // exits on the SIGTERM, so the escalation never reaches its SIGKILL
+    fake.leaveGroupBehind(0);
+
+    int failures = 0;
+    runSelections({selection}, {childFilters(selection)},
+                  ScheduleOptions{1, ReportFormat::Xml, {}, "", std::chrono::seconds{30}},
+                  fake.ops(), failures);
+
+    ASSERT_EQ(fake.signals().size(), 1u);
+    EXPECT_EQ(fake.signals()[0], std::make_pair(pid_t{100}, SIGTERM));
+    ASSERT_EQ(fake.groupSignals().size(), 2u);
+    EXPECT_EQ(fake.groupSignals()[0], std::make_pair(pid_t{100}, 0));
+    EXPECT_EQ(fake.groupSignals()[1], std::make_pair(pid_t{100}, SIGKILL));
+    // Not sooner: the grace is the descendants' chance to act on the SIGTERM too.
+    EXPECT_EQ(fake.waits(), 1u);
+    EXPECT_GE(fake.clock() - std::chrono::steady_clock::time_point{},
+              std::chrono::seconds{30} + kTerminateGrace);
+}
+
+TEST(HostDispatchSchedulerMicrotest, AnEmptiedGroupIsNeitherKilledNorWaitedFor)
+{
+    // The usual case: the SIGTERM took the whole group. Waiting out its grace would add 5 s to
+    // every stop for nothing.
+    const ScopedDir dir("rccl-host-dispatch-scheduler");
+    FakeScheduler fake(dir.path());
+    const Selection selection = schedulerSelection("Alpha", 1);
+    fake.hangChild(0);
+    fake.outrunSignal(0);
+
+    int failures = 0;
+    runSelections({selection}, {childFilters(selection)},
+                  ScheduleOptions{1, ReportFormat::Xml, {}, "", std::chrono::seconds{30}},
+                  fake.ops(), failures);
+
+    ASSERT_EQ(fake.groupSignals().size(), 1u);
+    EXPECT_EQ(fake.groupSignals()[0], std::make_pair(pid_t{100}, 0));
+    EXPECT_EQ(fake.waits(), 0u);
+}
+
+TEST(HostDispatchSchedulerMicrotest, AGroupAlreadySentItsSigkillIsNotChased)
+{
+    // A binary that held out to its SIGKILL took its group with it: kill(-pid) reaches every
+    // member, so there is nothing left to ask about.
+    const ScopedDir dir("rccl-host-dispatch-scheduler");
+    FakeScheduler fake(dir.path());
+    const Selection selection = schedulerSelection("Alpha", 1);
+    fake.hangChild(0);
+    fake.leaveGroupBehind(0);
+
+    int failures = 0;
+    runSelections({selection}, {childFilters(selection)},
+                  ScheduleOptions{1, ReportFormat::Xml, {}, "", std::chrono::seconds{30}},
+                  fake.ops(), failures);
+
+    EXPECT_TRUE(fake.groupSignals().empty());
+    EXPECT_EQ(fake.waits(), 0u);
+}
+
+TEST(HostDispatchSchedulerMicrotest, AFailedReapStillKillsWhatABinaryLeftInItsGroup)
+{
+    // A failed reap ends the loop before a lingering group's grace runs out. Leaving the group
+    // alive there would let its descendant outlive the run, so it is killed on the way out.
+    const ScopedDir dir("rccl-host-dispatch-scheduler");
+    FakeScheduler fake(dir.path());
+    const std::vector<Selection> selections = {schedulerSelection("Alpha", 1),
+                                               schedulerSelection("Beta", 1)};
+    fake.hangChild(0);
+    fake.outrunSignal(0);   // exits on its SIGTERM, leaving its group to linger
+    fake.leaveGroupBehind(0);
+    fake.hangChild(1);      // holds out to its SIGKILL, so the reap loop is still running
+    fake.failReapAfter(2);  // the timed-out wait, then Alpha; the next reap fails
+
+    int failures = 0;
+    runSelections(selections, {childFilters(selections[0]), childFilters(selections[1])},
+                  ScheduleOptions{2, ReportFormat::Xml, {}, "", std::chrono::seconds{30}},
+                  fake.ops(), failures);
+
+    ASSERT_EQ(fake.groupSignals().size(), 2u);
+    EXPECT_EQ(fake.groupSignals()[0], std::make_pair(pid_t{100}, 0));
+    EXPECT_EQ(fake.groupSignals()[1], std::make_pair(pid_t{100}, SIGKILL));
+    // At once, not after the grace: nothing is left to wait for it.
+    EXPECT_EQ(fake.waits(), 0u);
+    EXPECT_LT(fake.clock() - std::chrono::steady_clock::time_point{},
+              std::chrono::seconds{30} + kTerminateGrace);
 }
 
 TEST(HostDispatchSchedulerMicrotest, ATimedOutChildIsReportedAsATimeoutNotAMissingReport)

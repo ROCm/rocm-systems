@@ -82,10 +82,9 @@ class CocoPathsTest(unittest.TestCase):
                 self.assertEqual(detect.coco_paths([path], "develop"), [])
 
     def test_host_test_registration_paths_are_excluded_on_develop(self):
-        # Adding a micro binary also touches its CTest categories and the test runner.
+        # The front door's CTest categories and the test runner.
         for path in [
-            "projects/rccl/test/test_categories_micro.yaml",
-            "projects/rccl/test/test_categories_micro_net.yaml",
+            "projects/rccl/test/test_categories_host_all.yaml",
             "projects/rccl/tools/scripts/test_runner/configs/ci-precheckin.json",
             "projects/rccl/tools/scripts/test_runner/lib/test_executor.py",
         ]:
@@ -196,7 +195,7 @@ class MainTest(unittest.TestCase):
         changed = [
             "projects/rccl/test/host/net-test.cc",
             "projects/rccl/test/host/CMakeLists.txt",
-            "projects/rccl/test/test_categories_micro_net.yaml",
+            "projects/rccl/test/test_categories_host_all.yaml",
             "projects/rccl/tools/scripts/test_runner/configs/ci-precheckin.json",
             "projects/rccl/tools/scripts/test_runner/lib/test_executor.py",
         ]
