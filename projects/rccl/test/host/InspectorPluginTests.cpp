@@ -319,10 +319,10 @@ TEST_F(InspectorOutputFileTest,
 }
 
 TEST_F(InspectorOutputFileTest,
-       GetOrCreateFileHandle_PreCreatedWorldWritableFile_IsNarrowed) {
+       GetOrCreateFileHandle_PreCreatedWorldWritableFile_IsReplaced) {
   // The creation mode is only applied when open() creates the file, so a file
-  // left at the predictable output path keeps its 0666 unless the writer
-  // narrows it. The file is ours, so it is opened, but its write bits go.
+  // left at the predictable output path would keep its 0666. When truncating,
+  // the old file is unlinked and recreated, so the new one has no write bits.
   const std::string path = root_ + "/nccl_inspector_metrics_uuid0.prom";
   WriteFile(path, "");
   ASSERT_EQ(chmod(path.c_str(), 0666), 0);
@@ -332,6 +332,23 @@ TEST_F(InspectorOutputFileTest,
       dumper.get(), "uuid0", path.c_str(), /*currentTime=*/1);
 
   ASSERT_EQ(opened, 1);
+  const int perms = PermsOf(path);
+  EXPECT_EQ(perms & S_IWGRP, 0)
+      << "wrote into a group-writable file, mode " << std::oct << perms;
+  EXPECT_EQ(perms & S_IWOTH, 0)
+      << "wrote into a world-writable file, mode " << std::oct << perms;
+}
+
+TEST_F(InspectorOutputFileTest,
+       OpenForAppend_PreCreatedWorldWritableFile_IsNarrowed) {
+  // Append reopens the existing file rather than replacing it, so the write
+  // bits must be removed in place. The file is ours, so it is opened.
+  const std::string path = root_ + "/append.prom";
+  WriteFile(path, "");
+  ASSERT_EQ(chmod(path.c_str(), 0666), 0);
+
+  ASSERT_GE(test_jsonOpenAppendTell(path.c_str()), 0);
+
   const int perms = PermsOf(path);
   EXPECT_EQ(perms & S_IWGRP, 0)
       << "wrote into a group-writable file, mode " << std::oct << perms;
