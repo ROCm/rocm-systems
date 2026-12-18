@@ -400,6 +400,8 @@ def describe_hung_process(pid, gdb, deadline):
             check=False,
         )
         lines += [result.stdout, result.stderr]
+        if result.returncode:
+            lines.append(f'  gdb exited with status {result.returncode}')
     except subprocess.TimeoutExpired:
         lines.append(f'  gdb did not finish within {timeout:g} seconds')
     except OSError as error:
@@ -410,8 +412,12 @@ def describe_hung_process(pid, gdb, deadline):
 def describe_hung_group(group):
     gdb = shutil.which('gdb')
     deadline = time.monotonic() + GDB_TIMEOUT_SECONDS
+    try:
+        members = process_group_members(group)
+    except OSError as error:
+        return f'process list unavailable: {error.strerror}\n'
     lines = []
-    for pid in process_group_members(group):
+    for pid in members:
         lines += describe_hung_process(pid, gdb, deadline)
     return '\n'.join(lines) + '\n'
 
@@ -481,6 +487,8 @@ class Driver:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            # Killing the command can leave a partial multibyte character.
+            errors='backslashreplace',
             start_new_session=True,
             preexec_fn=allow_any_tracer,
         ) as process:
@@ -512,7 +520,7 @@ class Driver:
             (self.directory / f'{label}.hang').write_text(hang)
             raise AssertionError(
                 f'{label}: no exit after {RUN_TIMEOUT_SECONDS} seconds\n'
-                f'command: {" ".join(argv)}\n{hang}'
+                f'command: {argv!r}\n{hang}'
                 f'--- stdout ---\n{stdout}--- stderr ---\n{stderr}'
             )
         if process.returncode == 77:

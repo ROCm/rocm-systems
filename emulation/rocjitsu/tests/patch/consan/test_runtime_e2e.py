@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -170,6 +171,29 @@ class RuntimeIntegration(unittest.TestCase):
             self.assertEqual(len(pids), 2)
             for pid in pids:
                 self.assertTrue(exits_within(pid, 5), f'process {pid} survived')
+
+    def test_timeout_keeps_the_command_when_diagnostics_fail(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            consan_runtime_e2e, 'RUN_TIMEOUT_SECONDS', 0.5
+        ), mock.patch.object(
+            consan_runtime_e2e,
+            'process_group_members',
+            side_effect=PermissionError(13, 'Permission denied'),
+        ):
+            driver = Driver(argparse.Namespace(root=Path(directory), case='disjoint'))
+            command = [
+                sys.executable,
+                '-c',
+                'import os, time; os.write(1, bytes([226])); time.sleep(30)',
+            ]
+            with self.assertRaisesRegex(
+                AssertionError, 'prepare: no exit after 0.5 seconds'
+            ) as raised:
+                driver.run('prepare', command)
+            message = str(raised.exception)
+            self.assertIn(f'command: {command!r}', message)
+            self.assertIn('process list unavailable: Permission denied', message)
+            self.assertEqual((driver.directory / 'prepare.stdout').read_text(), r'\xe2')
 
     @unittest.skipUnless(shutil.which('gdb'), 'gdb is not installed')
     def test_hung_commands_include_a_gdb_backtrace(self):
