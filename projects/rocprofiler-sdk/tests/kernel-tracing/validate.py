@@ -49,14 +49,12 @@ def test_app_dispatch_time(dispatch_times):
         (row for row in trace if row["Kernel_Name"] == "copyA"),
         key=lambda row: int(row["Dispatch_Id"]),
     )
-    assert len(application) == 8
-    # Each application interval contributes two kernels. Builds with counted-queue support add two
-    # final kernels that exercise one signal first on the intercepted queue and then on a counted
-    # queue.
-    assert len(kernels) in (2 * len(application), 2 * len(application) + 2)
+    # Builds with counted-queue support add one application interval and one traced intercepted
+    # kernel. The following counted dispatch bypasses SDK interception and therefore has no trace.
+    assert (len(application), len(kernels)) in ((8, 16), (9, 17))
 
     # Each iteration queries the first kernel and then submits a second one with a barrier.
-    for query, kernel in zip(application, kernels[: 2 * len(application) : 2]):
+    for query, kernel in zip(application, kernels[::2]):
         assert int(query["End"]) - int(query["Start"]) == int(
             kernel["End_Timestamp"]
         ) - int(kernel["Start_Timestamp"])
