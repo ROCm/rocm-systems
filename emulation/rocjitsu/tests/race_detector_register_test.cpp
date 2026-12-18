@@ -3,9 +3,14 @@
 
 #include "execution_plugin_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/async_mma_policy.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna2/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
+#include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 
@@ -290,6 +295,49 @@ protected:
     exec(1);
   }
 
+  void check_repeated_load_wait() {
+    const auto producer =
+        legacy() ? program.emit(cdna4::build_flat(cdna4::kFlatLoadDwordFlat,
+                                                  {.seg = 2, .addr = 16, .saddr = 0x7f, .vdst = 2}))
+                 : program.emit(cdna5::build_vglobal(
+                       cdna5::kGlobalLoadB32Vglobal,
+                       {.saddr = kModernNullSelector, .vdst = 2, .vaddr = 16}));
+    // Issue the same load once with EXEC=1 and again with EXEC=2.
+    if (legacy()) {
+      program.emit(
+          cdna4::build_sop2(cdna4::kSLshlB32Sop2, {.ssrc0 = 126, .ssrc1 = 129, .sdst = 126}));
+      program.emit(cdna4::build_sopc(cdna4::kSCmpEqU32Sopc, {.ssrc0 = 126, .ssrc1 = 130}));
+    } else {
+      program.emit(
+          cdna5::build_sop2(cdna5::kSLshlB32Sop2, {.ssrc0 = 126, .ssrc1 = 129, .sdst = 126}));
+      program.emit(cdna5::build_sopc(cdna5::kSCmpEqU32Sopc, {.ssrc0 = 126, .ssrc1 = 130}));
+    }
+    const auto producer_word =
+        static_cast<ptrdiff_t>((producer - Program::kEntry) / sizeof(uint32_t));
+    const auto next_word = static_cast<ptrdiff_t>(program.words.size()) + 1;
+    const auto offset = static_cast<uint16_t>(producer_word - next_word);
+    if (legacy()) {
+      program.emit(cdna4::build_sopp(cdna4::kSCbranchScc1Sopp, {.simm16 = offset}));
+    } else {
+      program.emit(cdna5::build_sopp(cdna5::kSCbranchScc1Sopp, {.simm16 = offset}));
+    }
+    ASSERT_TRUE(vgpr_read(2));
+    const auto output = reports(harness.sink->str());
+    ASSERT_EQ(output.size(), 1u) << harness.sink->str();
+    const auto &report = output.front();
+    const auto counter = legacy() ? "vmcnt" : "loadcnt";
+    EXPECT_EQ(report.fields.at("producer_pc"), std::format("{:#x}", producer));
+    EXPECT_EQ(report.fields.at("required_wait"), "0");
+    EXPECT_EQ(report.fields.at("lanes"), "0x2");
+    EXPECT_NE(report.trace.find(std::format("pending counters: {} <= 0.", counter)),
+              std::string::npos)
+        << report.trace;
+    EXPECT_NE(
+        report.trace.find(std::format("    v2: result at PC {:#x}, {} <= 1", producer, counter)),
+        std::string::npos)
+        << report.trace;
+  }
+
   bool vgpr_read(uint32_t vgpr, uint8_t lanes_to_read = 3) {
     exec(lanes_to_read);
     const uint64_t consumer =
@@ -453,6 +501,162 @@ TEST_F(Gfx1250RegisterCapacityTest, MixedFlatAdvancesLoadcnt) {
     vmem_load(/*vgpr=*/1);
   flat_load(/*vgpr=*/2, FlatRoute::Mixed);
   EXPECT_FALSE(vgpr_read(0));
+}
+
+TEST_F(Gfx1250RegisterCapacityTest, MixedFlatReportsBothCountersForOneRegister) {
+  flat_load(2, FlatRoute::Mixed);
+  ASSERT_TRUE(vgpr_read(2));
+  const auto output = reports(harness.sink->str());
+  ASSERT_EQ(output.size(), 1u) << harness.sink->str();
+  EXPECT_EQ(output[0].fields.at("registers"), "v2");
+  EXPECT_NE(output[0].trace.find("pending counters: loadcnt <= 0, dscnt <= 0."), std::string::npos)
+      << output[0].trace;
+}
+
+TEST_F(Gfx1250RegisterCapacityTest, SameProducerPcReportsTheStricterWaitAndItsLane) {
+  check_repeated_load_wait();
+}
+
+TEST_F(Gfx950RegisterCapacityTest, SameProducerPcReportsTheStricterWaitAndItsLane) {
+  check_repeated_load_wait();
+}
+
+TEST_F(Gfx1250RegisterCapacityTest, GroupedReadsKeepOverlappingRegisterWidths) {
+  program.emit(cdna5::build_vglobal(cdna5::kGlobalLoadB64Vglobal,
+                                    {.saddr = kModernNullSelector, .vdst = 2, .vaddr = 16}));
+  const auto consumer = program.emit(
+      cdna5::build_vop3(cdna5::kVLshlrevB64Vop3, {.vdst = 6, .src0 = 258, .src1 = 258}));
+  program.emit(cdna5::build_sopp(cdna5::kSEndpgmSopp));
+  ASSERT_NO_FATAL_FAILURE(harness.run(program.words, 32, 32));
+  const auto output = reports(harness.sink->str());
+  ASSERT_EQ(output.size(), 1u) << harness.sink->str();
+  EXPECT_EQ(output[0].fields.at("consumer_pc"), std::format("{:#x}", consumer));
+  EXPECT_EQ(output[0].fields.at("registers"), "v2,v[2:3]");
+}
+
+TEST_F(Gfx1250RegisterCapacityTest, SwapGroupsInterleavedReadsAndWrites) {
+  vmem_load(2);
+  vmem_load(3);
+  program.emit(cdna5::build_vop1(cdna5::kVSwaprelB32Vop1, {.src0 = 258, .vdst = 3}));
+  program.emit(cdna5::build_sopp(cdna5::kSEndpgmSopp));
+  harness.run(program.words, 32, 32);
+  const auto output = reports(harness.sink->str());
+  ASSERT_EQ(output.size(), 2u) << harness.sink->str();
+  EXPECT_EQ(output[0].fields.at("access"), "read");
+  EXPECT_EQ(output[0].fields.at("registers"), "v2,v3");
+  EXPECT_EQ(output[1].fields.at("access"), "write");
+  EXPECT_EQ(output[1].fields.at("registers"), "v3,v2");
+  for (const Report &report : output) {
+    EXPECT_EQ(report.fields.at("reg"), "3");
+    EXPECT_EQ(report.fields.at("required_wait"), "0");
+    EXPECT_NE(report.trace.find("    v2: result at PC 0x1044, loadcnt <= 1\n"), std::string::npos)
+        << report.trace;
+  }
+}
+
+TEST_F(Gfx950RegisterCapacityTest, GroupsWaitsByCounter) {
+  load(/*lds=*/false, 2);
+  load(/*lds=*/true, 3);
+  load(/*lds=*/false, 4);
+  program.emit(cdna4::build_vop2(cdna4::kVAddF32Vop2, {.src0 = 258, .vsrc1 = 3, .vdst = 5}));
+  program.emit(cdna4::build_sopp(cdna4::kSEndpgmSopp));
+  harness.run(program.words, 64, 64, 256);
+  const auto output = reports(harness.sink->str());
+  ASSERT_EQ(output.size(), 1u) << harness.sink->str();
+  EXPECT_NE(output[0].trace.find("pending counters: vmcnt <= 1, lgkmcnt <= 0.\n"
+                                 "  The access also depends on:\n"
+                                 "    v2: result at PC 0x1044, vmcnt <= 1\n"),
+            std::string::npos)
+      << output[0].trace;
+}
+
+TEST(RegisterHazardPluginTest, Gfx11ImageStoreGroupsCoordinateAndPayloadReads) {
+  constexpr uint64_t texels = 0x8000;
+  for (const auto *arch : {"rdna3", "rdna3_5"}) {
+    for (const uint16_t wait : {2, 1, 0}) {
+      SCOPED_TRACE(testing::Message() << arch << " vmcnt=" << wait);
+      DiagnosticHarness harness;
+      ASSERT_NO_FATAL_FAILURE(harness.initialize(arch));
+      harness.fixture.mem->write32(texels, 0);
+      harness.probe->dispatch = [&](std::span<Wavefront *> waves) {
+        auto &wave = *waves.front();
+        auto &cu = *harness.fixture.cu();
+        const auto sb = wave.sgpr_alloc().base;
+        const auto vb = wave.vgpr_alloc().base;
+        cu.write_sgpr(sb, texels >> 8);
+        cu.write_sgpr(sb + 1, (61u << 20) | (2u << 30)); // RGBA32_UINT, width 3
+        cu.write_sgpr(sb + 2, 1u << 14);                 // height 2
+        cu.write_sgpr(sb + 3, (9u << 28) | 4u | (5u << 3) | (6u << 6) | (7u << 9));
+        cu.write_sgpr(sb + 4, 63); // 64-texel row pitch
+        cu.write_vgpr(vb, 0, 0);
+        cu.write_vgpr(vb + 1, 0, 0);
+        cu.write_vgpr(vb + 9, 0, 0);
+      };
+      Program program;
+      const auto load = [&](uint8_t reg) {
+        program.emit(rdna3_5::build_mimg(rdna3_5::kImageLoadMimg,
+                                         {.dim = 1, .unorm = 1, .dmask = 1, .vdata = reg}));
+      };
+      load(8);
+      load(10);
+      program.emit(rdna3_5::build_sopp(rdna3_5::kSWaitcntSopp,
+                                       {.simm16 = static_cast<uint16_t>(0x3f7 | (wait << 10))}));
+      const auto consumer = program.emit(rdna3_5::build_mimg(
+          rdna3_5::kImageStoreMimg, {.dim = 1, .unorm = 1, .dmask = 1, .vaddr = 8, .vdata = 10}));
+      program.emit(rdna3_5::build_sopp(rdna3_5::kSEndpgmSopp));
+      ASSERT_NO_FATAL_FAILURE(harness.run(program.words, 1, 1));
+      const auto output = reports(harness.sink->str());
+      ASSERT_EQ(output.size(), wait ? 1u : 0u) << harness.sink->str();
+      if (wait) {
+        EXPECT_EQ(output[0].fields.at("consumer_pc"), std::format("{:#x}", consumer));
+        EXPECT_EQ(output[0].fields.at("access"), "read");
+        EXPECT_EQ(output[0].fields.at("registers"), wait == 2 ? "v8,v10" : "v10");
+        EXPECT_NE(output[0].trace.find("pending counters: vmcnt <= 0."), std::string::npos)
+            << output[0].trace;
+      }
+    }
+  }
+}
+
+TEST(RegisterHazardPluginTest, Rdna2GroupsScalarDestinationAndImplicitExecWrite) {
+  for (const bool wait_exp : {false, true}) {
+    for (const bool wait_lgkm : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "wait_exp=" << wait_exp << " wait_lgkm=" << wait_lgkm);
+      DiagnosticHarness harness;
+      ASSERT_NO_FATAL_FAILURE(harness.initialize("rdna2"));
+      harness.fixture.mem->write32(0x8000, 0);
+      harness.probe->dispatch = [&](std::span<Wavefront *> waves) {
+        auto &wave = *waves.front();
+        auto &cu = *harness.fixture.cu();
+        cu.write_sgpr(wave.sgpr_alloc().base, 0x8000);
+        cu.write_sgpr(wave.sgpr_alloc().base + 1, 0);
+        wave.set_m0(0);
+        cu.write_vgpr(wave.vgpr_alloc().base + 8, 0, 1);
+      };
+      Program program;
+      program.emit(rdna2::build_ds(rdna2::kDsGwsInitDs, {.gds = 1, .data0 = 8}));
+      program.emit(rdna2::build_smem(rdna2::kSLoadDwordSmem, {.sdata = 8, .soffset = 0x7d}));
+      const uint16_t threshold = 0xc00f | (wait_exp ? 0 : 7u << 4) | (wait_lgkm ? 0 : 63u << 8);
+      program.emit(rdna2::build_sopp(rdna2::kSWaitcntSopp, {.simm16 = threshold}));
+      const auto consumer =
+          program.emit(rdna2::build_sop1(rdna2::kSAndSaveExecB64Sop1, {.ssrc0 = 193, .sdst = 8}));
+      program.emit(rdna2::build_sopp(rdna2::kSEndpgmSopp));
+      ASSERT_NO_FATAL_FAILURE(harness.run(program.words, 1, 1, 256));
+      const auto output = reports(harness.sink->str());
+      ASSERT_EQ(output.size(), wait_exp && wait_lgkm ? 0u : 1u) << harness.sink->str();
+      if (!output.empty()) {
+        EXPECT_EQ(output[0].fields.at("consumer_pc"), std::format("{:#x}", consumer));
+        EXPECT_EQ(output[0].fields.at("access"), "write");
+        EXPECT_EQ(output[0].fields.at("registers"), wait_lgkm  ? "exec"
+                                                    : wait_exp ? "s8"
+                                                               : "s8,exec");
+        EXPECT_EQ(output[0].trace.find("lgkmcnt <= 0") != std::string::npos, !wait_lgkm)
+            << output[0].trace;
+        EXPECT_EQ(output[0].trace.find("expcnt <= 0") != std::string::npos, !wait_exp)
+            << output[0].trace;
+      }
+    }
+  }
 }
 
 TEST_F(Gfx1250RegisterCapacityTest, MixedFlatResultNeedsBothWaitsWhenReadingBothLanes) {
@@ -736,15 +940,19 @@ TEST(RegisterHazardPluginTest, CompletedDispatchReleasesOnlyItsOwnReportSites) {
                                           0,
                                           std::nullopt,
                                           std::nullopt};
+  const auto observe = [&](Wavefront &wave) {
+    group.onAmdgpuRegisterHazard(finding, wave);
+    group.onAmdgpuAfterExecuteInstruction(wave.pc, Instruction("consumer", nullptr), wave);
+  };
   begin_dispatch(*first, 1, "first");
   begin_dispatch(*other, 2, "other");
-  group.onAmdgpuRegisterHazard(finding, *first);
-  group.onAmdgpuRegisterHazard(finding, *other);
+  observe(*first);
+  observe(*other);
   group.onAmdgpuWavefrontHalted(*first);
   group.onAmdgpuDispatchExecutionEnd(1);
   begin_dispatch(*first, 1, "reused");
-  group.onAmdgpuRegisterHazard(finding, *other);
-  group.onAmdgpuRegisterHazard(finding, *first);
+  observe(*other);
+  observe(*first);
   const auto output = reports(harness.sink->str());
   ASSERT_EQ(output.size(), 3u) << harness.sink->str();
   EXPECT_EQ(output[0].fields.at("kernel"), "first");
@@ -803,6 +1011,8 @@ TEST(RegisterHazardPluginTest, MissingEvidenceKeepsFindingAndLogicalWaveContext)
                                          std::nullopt,
                                          std::nullopt};
   h.fixture.plugin_group_->onAmdgpuRegisterHazard(hazard, *wave);
+  h.fixture.plugin_group_->onAmdgpuAfterExecuteInstruction(wave->pc,
+                                                           Instruction("consumer", nullptr), *wave);
   const auto output = reports(h.sink->str());
   ASSERT_EQ(output.size(), 1u);
   EXPECT_EQ(output[0].fields.at("kernel"), "racy_kernel");
@@ -815,6 +1025,64 @@ TEST(RegisterHazardPluginTest, MissingEvidenceKeepsFindingAndLogicalWaveContext)
   EXPECT_EQ(output[0].fields.at("bytes"), "0x6");
   EXPECT_NE(output[0].trace.find("0x100  (encoding unavailable)"), std::string::npos);
   EXPECT_NE(output[0].trace.find("0x200  (encoding unavailable)"), std::string::npos);
+}
+
+TEST(RegisterHazardPluginTest, OneInstructionsHazardsFormOneReportNamedByTheStrictestWait) {
+  DiagnosticHarness h;
+  ASSERT_NO_FATAL_FAILURE(h.initialize());
+  auto *wave = h.fixture.cu()->dispatch_wf(0, 0x200, 104, 256);
+  ASSERT_NE(wave, nullptr);
+  std::array<Wavefront *, 1> waves{wave};
+  h.fixture.plugin_group_->onAmdgpuWorkgroupDispatched(0, 0, 256, 104, waves);
+  const auto hazard = [&](uint64_t producer, uint16_t reg, uint32_t required) {
+    h.fixture.plugin_group_->onAmdgpuRegisterHazard(
+        {RegisterHazardObservation::Dependency::MemoryResult, producer, 0x200,
+         RegisterRef{RegClass::VGPR, reg, 2}, 1, 0xf, false, WaitCounterKind::Load, required,
+         std::nullopt, std::nullopt},
+        *wave);
+  };
+  hazard(0x100, 4, 2);
+  hazard(0x108, 6, 0);
+  hazard(0x104, 8, 1);
+  hazard(0x108, 6, 0);
+  // Reports wait until the instruction finishes; halting the wave finishes it.
+  EXPECT_TRUE(reports(h.sink->str()).empty());
+  h.fixture.plugin_group_->onAmdgpuWavefrontHalted(*wave);
+  const auto output = reports(h.sink->str());
+  ASSERT_EQ(output.size(), 1u) << h.sink->str();
+  EXPECT_EQ(output[0].fields.at("reg"), "6");
+  EXPECT_EQ(output[0].fields.at("required_wait"), "0");
+  EXPECT_EQ(output[0].fields.at("producer_pc"), "0x108");
+  EXPECT_EQ(output[0].fields.at("registers"), "v[4:5],v[6:7],v[8:9]");
+  EXPECT_NE(output[0].trace.find("  The access also depends on:\n"
+                                 "    v[4:5]: result at PC 0x100, vmcnt <= 2\n"
+                                 "    v[8:9]: result at PC 0x104, vmcnt <= 1\n"),
+            std::string::npos)
+      << output[0].trace;
+}
+
+TEST(RegisterHazardPluginTest, GroupedReportsNameSpecialRegisters) {
+  DiagnosticHarness h;
+  ASSERT_NO_FATAL_FAILURE(h.initialize());
+  auto *wave = h.fixture.cu()->dispatch_wf(0, 0x200, 104, 256);
+  ASSERT_NE(wave, nullptr);
+  std::array<Wavefront *, 1> waves{wave};
+  h.fixture.plugin_group_->onAmdgpuWorkgroupDispatched(0, 0, 256, 104, waves);
+  const auto hazard = [&](RegisterRef reg, uint32_t required) {
+    h.fixture.plugin_group_->onAmdgpuRegisterHazard(
+        {RegisterHazardObservation::Dependency::MemoryResult, 0x100, 0x200, reg, 1, 0xf, false,
+         WaitCounterKind::Load, required, std::nullopt, std::nullopt},
+        *wave);
+  };
+  hazard(RegisterRef{RegClass::VGPR, 4, 2}, 0);
+  hazard(RegisterRef{RegClass::EXEC, 0, 2}, 1);
+  hazard(RegisterRef{RegClass::M0, 0, 1}, 1);
+  h.fixture.plugin_group_->onAmdgpuWavefrontHalted(*wave);
+  const auto output = reports(h.sink->str());
+  ASSERT_EQ(output.size(), 1u) << h.sink->str();
+  EXPECT_EQ(output[0].fields.at("registers"), "v[4:5],exec,m0");
+  EXPECT_NE(output[0].trace.find("    exec: result at PC 0x100, vmcnt <= 1\n"), std::string::npos)
+      << output[0].trace;
 }
 
 TEST(RegisterHazardPluginTest, FailedDisassemblyDoesNotSuppressAnotherObservation) {
@@ -837,11 +1105,15 @@ TEST(RegisterHazardPluginTest, FailedDisassemblyDoesNotSuppressAnotherObservatio
                                    InstructionSnapshot{0x100, std::span(load).first(1)},
                                    std::nullopt};
   harness.fixture.plugin_group_->onAmdgpuRegisterHazard(hazard, *wave);
+  harness.fixture.plugin_group_->onAmdgpuAfterExecuteInstruction(
+      wave->pc, Instruction("consumer", nullptr), *wave);
   EXPECT_EQ(wave->instruction_execution_error(), InstructionExecutionError::PluginFailure);
   EXPECT_TRUE(reports(harness.sink->str()).empty());
   wave->clear_instruction_execution_error();
   hazard.producer_instruction.emplace(0x100, load);
   harness.fixture.plugin_group_->onAmdgpuRegisterHazard(hazard, *wave);
+  harness.fixture.plugin_group_->onAmdgpuAfterExecuteInstruction(
+      wave->pc, Instruction("consumer", nullptr), *wave);
   EXPECT_EQ(reports(harness.sink->str()).size(), 1u);
 }
 

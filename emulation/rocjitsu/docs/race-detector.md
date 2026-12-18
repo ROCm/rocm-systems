@@ -109,18 +109,19 @@ report was captured from the gfx950 example above; PCs, register assignments,
 and dispatch IDs can vary between builds and runs:
 
 ```
-RACE kernel=transpose_lds symbol=_Z13transpose_ldsPKiPi dispatch=2 type=LDS access=read reg=508 wave=0 lane=0 wg=0,0,0 conflict=unknown
+RACE kernel=transpose_lds symbol=_Z13transpose_ldsPKiPi dispatch=2 type=LDS access=read reg=508 wave=0 lane=0 wg=0,0,0 conflict=RAW producer_wave=1 producer_pc=0x71ba64c7d71c consumer_pc=0x71ba64c7d728 code_base=0x71ba64c7c000
 Race on LDS byte 508 [workgroup (0, 0, 0), wave 0, lane 0]: read-after-write (RAW).
-  Current access: read at PC 0x73aee4951728.
-  Conflict: transfer from VGPRs into LDS at PC 0x73aee495171c, wave 1.
+  Current access: read at PC 0x71ba64c7d728 (code object 0x1728).
+  Conflict: transfer from VGPRs into LDS at PC 0x71ba64c7d71c (code object 0x171c), wave 1.
   Completion for wave 1 is not guaranteed; pending counters: lgkmcnt.
   The detector observed no synchronization between waves 1 and 0 for this access.
-       PC              Instruction
-  ==>  0x73aee495171c  ds_write_b32 v0, v1  ; <-- wave 1
+       Code object addresses; the code object is loaded at 0x71ba64c7c000.
+       PC      Instruction
+  ==>  0x171c  ds_write_b32 v0, v1  ; <-- wave 1
        Execution trace below is for wave 0.
-       0x73aee495171c  ds_write_b32 v0, v1
-       0x73aee4951724  v_sub_u32_e32 v1, 0, v0
-  ==>  0x73aee4951728  ds_read_b32 v1, v1 offset:508  ; <-- wave 0 lane 0
+       0x171c  ds_write_b32 v0, v1
+       0x1724  v_sub_u32_e32 v1, 0, v0
+  ==>  0x1728  ds_read_b32 v1, v1 offset:508  ; <-- wave 0 lane 0
 END_RACE
 ```
 
@@ -130,6 +131,12 @@ without a barrier in between. The `kernel` field is a compact display name, and
 `symbol` is the exact ELF symbol when rocjitsu can resolve it. If a name cannot
 be resolved, rocjitsu reports `?` for the unresolved field. The fix is to add
 `__syncthreads()` between the write and the read.
+
+The `conflict` field gives the hazard: `RAW`, `WAR` or `WAW`. `producer_pc` is
+the earlier, conflicting access and `consumer_pc` the reported one; LDS reports
+also give `producer_wave`. When rocjitsu knows where the kernel's code object is
+loaded, `code_base` gives that address, and the description and trace show code
+object addresses, which match `llvm-objdump` output for the code object.
 
 The completion line refers to the conflicting memory operation. Here, wave 1
 has not satisfied its `lgkmcnt` wait requirement. Even if that requirement
@@ -197,6 +204,19 @@ length in 32-bit register words, and `lanes` and `bytes` are overlap masks.
 immediately before the consumer executes. Earlier waits may need a lower
 threshold because additional operations can issue before the consumer.
 
+An instruction's pending register reads produce one report, and its pending
+writes produce another. The dependency with the lowest required wait names the
+report, `registers` lists every pending register, and the description lists
+the other dependencies with their producers and required waits. The completion
+line gives the required threshold for each pending counter, such as
+`vmcnt <= 1, lgkmcnt <= 0`. Waits for different counters are independent, so
+each threshold is needed.
+
+A register report describes the first racing execution of its instruction in
+the dispatch. Later executions of the same instruction and access direction, by
+any wave or along any path, are suppressed. After fixing a reported wait, rerun
+the kernel to check other paths to the same instruction.
+
 Each trace row is disassembled from its own captured bytes, so code rewrites or
 unmapping do not change the reported instructions. Within the reporting wave,
 the displayed span starts at the first matching producer PC and encoding and
@@ -243,9 +263,8 @@ operations, and control-flow instructions are always shown individually.
 The installed plugin writes a summary at destruction during VM teardown or
 plugin-group replacement. The loader discards simulation output from rejected
 candidates. The summary counts emitted reports and suppressed observations.
-For register hazards, the detector suppresses repeats within a dispatch for the
-same producer PC, consumer PC, register class and index, access direction,
-dependency kind and counter. A later consumer or the write half of a
+For register hazards, the detector suppresses repeats of a consumer PC and
+access direction within a dispatch. A later consumer or the write half of a
 read-modify-write can report the same pending producer. For LDS hazards, the
 detector suppresses another report when either PC has already been reported in
 that dispatch. The structured `RACE` header and `END_RACE` delimiter let
