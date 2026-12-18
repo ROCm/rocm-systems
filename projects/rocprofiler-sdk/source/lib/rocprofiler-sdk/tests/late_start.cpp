@@ -89,8 +89,11 @@ TEST_F(LateStartTest, multiple_calls_safe)
     // Calling invoke_register_propagation() multiple times should be safe
     // Even if it fails (no register loaded), repeated calls should not crash
 
+    EXPECT_FALSE(rocprofiler::registration::late::is_repropagating_api_tables());
     auto status1 = rocprofiler::registration::late::invoke_register_propagation();
+    EXPECT_FALSE(rocprofiler::registration::late::is_repropagating_api_tables());
     auto status2 = rocprofiler::registration::late::invoke_register_propagation();
+    EXPECT_FALSE(rocprofiler::registration::late::is_repropagating_api_tables());
 
     // Both calls should have the same result
     EXPECT_EQ(status1, status2) << "Multiple calls should return same status";

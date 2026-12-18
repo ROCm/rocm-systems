@@ -346,6 +346,32 @@ TEST(hsa, dispatch_time_counted_queue_fallback)
     EXPECT_EQ(hsa::query_dispatch_time(agent, signal, &time, query), HSA_STATUS_SUCCESS);
 }
 
+TEST(hsa, dispatch_time_late_start_fallback)
+{
+    namespace hsa = ::rocprofiler::hsa;
+    hsa::dispatch_time_reset();
+    hsa::dispatch_time_cache_wrappers_removed();
+    auto cleanup = ::rocprofiler::common::scope_destructor{hsa::dispatch_time_reset};
+    auto agent   = hsa_agent_t{1};
+    auto signal  = hsa_signal_t{64};
+    auto pending = hsa_signal_t{128};
+    auto time    = hsa_amd_profiling_dispatch_time_t{};
+    auto query   = +[](hsa_agent_t, hsa_signal_t value, hsa_amd_profiling_dispatch_time_t* result) {
+        *result = {value.handle, value.handle + 10};
+        return HSA_STATUS_SUCCESS;
+    };
+
+    EXPECT_FALSE(hsa::dispatch_time_cache_has_counted_queue_coverage());
+    hsa::disable_dispatch_time_cache();
+    hsa::track_dispatch_time(signal, pending, agent);
+    EXPECT_FALSE(hsa::query_dispatch_time(agent, signal, &time, query));
+
+    // A final HSA shutdown resets the conservative fallback for a new HSA session.
+    hsa::dispatch_time_reset();
+    hsa::track_dispatch_time(signal, pending, agent);
+    EXPECT_EQ(hsa::query_dispatch_time(agent, signal, &time, query), HSA_STATUS_SUCCESS);
+}
+
 TEST(hsa, high_precision_timestamp_contexts)
 {
     namespace ctx = ::rocprofiler::context;
