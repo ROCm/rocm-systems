@@ -122,8 +122,10 @@ IntervalSet lds_range_bytes(const RaceDetector &detector, std::span<const LdsByt
   return bytes;
 }
 
-/// Whether a DS access is the LDS flush LLVM emits: a `ds_or_b32` of zero from
-/// lanes 0 to 5 to one dword (docs/race-detector.md, "LDS flush reporting").
+/// Match the OR in LLVM's LDS flush: lanes 0 to 5 OR zero into one dword in
+/// a single `ds_or_b32`. The wait is checked separately. We don't combine
+/// lanes across instructions, so six one-lane ORs or two three-lane ORs on
+/// the same dword can still lead to a MISSING_FLUSH report.
 bool is_lds_flush(const Instruction &inst, const amdgpu::VectorMemState &d,
                   std::span<const uint32_t, 64> laneBytes, std::span<const uint64_t> addresses) {
   constexpr uint32_t kLanes = 6;

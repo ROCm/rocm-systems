@@ -19,6 +19,11 @@ namespace rocjitsu::plugins::race_detector {
 /// earlier DS or FLAT write, when no LDS flush is ordered between the write and
 /// the copy.
 ///
+/// Tensor and asynchronous loads into LDS can trigger a check, but the plugin
+/// does not record them as earlier writes here. For example, the sequence
+/// `tensor_load_to_lds`, `s_wait_tensorcnt 0`, `tensor_store_from_lds` on the
+/// same bytes is not checked for a missing flush between the two transfers.
+///
 /// The plugin passes recordFlush() only the flush that docs/race-detector.md,
 /// "LDS flush reporting", describes.
 ///

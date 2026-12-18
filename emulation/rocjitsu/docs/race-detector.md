@@ -346,16 +346,18 @@ each such access under the subtarget feature
 `needs-lds-flush-for-async-lds-access`
 ([llvm/llvm-project#250834](https://github.com/llvm/llvm-project/pull/250834)).
 LLVM emits the flush as a `ds_or_b32` of zero from lanes 0 to 5 to one dword,
-followed by `s_wait_dscnt 0`. The check recognizes only that `ds_or_b32` as a
-flush. It does not add up active lanes across instructions, even when all the
-ORs target the same dword. Any other instruction that writes LDS, such as an OR
-from other lanes, an OR of a nonzero value or a FLAT atomic, is a write.
+followed by `s_wait_dscnt 0`. The plugin recognizes the OR and tracks its
+completion separately. It does not add up active lanes across instructions,
+even when all the ORs target the same dword. An OR from other lanes, an OR of
+a nonzero value or a FLAT atomic counts as a write, not a flush.
 
 With `lds_flush` enabled, the plugin reports a tensor or asynchronous store
 from LDS to global memory if it reads bytes written by a DS or FLAT instruction
 without an intervening flush. To also check loads from global memory into LDS,
 enable `lds_waw`: these loads overwrite the earlier write's bytes. Neither
-option enables the other.
+option enables the other. In both modes, only DS and FLAT writes are tracked
+as earlier writes. For example, the check does not cover a tensor load into
+LDS followed by a tensor store from the same bytes.
 
 Within a wave, the check considers writes issued before the copy. A write by
 another wave must be ordered before the copy by a barrier or an LDS barrier
