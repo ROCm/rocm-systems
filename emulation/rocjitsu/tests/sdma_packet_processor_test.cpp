@@ -980,6 +980,41 @@ TEST(SdmaPacketProcessorTest, AtomicIncrementDoesNotReportSignalCompletion) {
   EXPECT_EQ(completions, 0u);
 }
 
+TEST(SdmaPacketProcessorTest, Gfx1250CopyAddsToItsSignalOnceAfterTheDataWrite) {
+  PacketProcessorFixture fixture;
+  ASSERT_TRUE(fixture.access);
+  constexpr uint32_t kSource = 0x1800;
+  constexpr uint32_t kDestination = 0x2800;
+  // An XIO counter can occupy any translated, aligned GPU address.
+  constexpr uint32_t kSignal = 0x1000;
+  fixture.memory->store<uint32_t>(kSource, 0x11223344);
+  fixture.memory->store<uint64_t>(kSignal, 7);
+  fixture.memory->set_unavailable_compare_exchange(kSignal);
+  SdmaPacketCallbacks callbacks;
+  callbacks.signal_completed = [] { ADD_FAILURE() << "ADD64 increments an ordinary counter"; };
+  SdmaPacketProcessor processor(SdmaPacketDialect::Gfx1250, std::move(callbacks));
+  // WAIT=0 places the six copy dwords immediately after the header. The
+  // five signal dwords are the ADD64 opcode, address and 64-bit addend.
+  const std::array<uint32_t, 12> packet = {0x80000001, 3,    0,       kSource, 0, kDestination,
+                                           0,          0x6f, kSignal, 0,       5, 1};
+  const auto blocked = processor.process({.available_dwords = packet,
+                                          .access = *fixture.access,
+                                          .continuation = fixture.continuation});
+  ASSERT_EQ(blocked.packet.status, PacketProcessStatus::Blocked);
+  EXPECT_EQ(fixture.memory->load<uint32_t>(kDestination), 0x11223344u);
+  EXPECT_EQ(fixture.memory->load<uint64_t>(kSignal), 7u);
+
+  // A concurrent counter update survives the resumed compare/exchange.
+  fixture.memory->store<uint64_t>(kSignal, 9);
+  const auto resumed = processor.process(
+      {.available_dwords = {}, .access = *fixture.access, .continuation = fixture.continuation});
+  ASSERT_EQ(resumed.packet.status, PacketProcessStatus::Complete);
+  EXPECT_EQ(resumed.packet.retirement_bytes, sizeof(packet));
+  EXPECT_EQ(fixture.memory->load<uint64_t>(kSignal), 0x1'0000'000eu);
+  EXPECT_EQ(fixture.memory->write_calls(kDestination), 1u);
+  EXPECT_EQ(fixture.memory->successful_compare_exchanges(), 1u);
+}
+
 TEST(SdmaPacketProcessorTest, SwapSignalDecrementReportsCompletion) {
   for (const bool signal : {false, true}) {
     SCOPED_TRACE(signal);
