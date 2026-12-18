@@ -16,6 +16,7 @@
 #include <iostream>
 #include <regex>
 #include <sstream>
+#include <utility>
 #include <vector>
 
 #include "amd_smi/impl/amd_smi_utils.h"
@@ -131,6 +132,21 @@ std::string LastLine(std::string text) {
   return last_newline == std::string::npos ? text : text.substr(last_newline + 1);
 }
 
+// A fetch that failed: there is no text and no upstream commit.
+FetchResult FetchFailed(std::string reason) {
+  FetchResult result;
+  result.unable_reason = std::move(reason);
+  return result;
+}
+
+// Text read from `where`. The caller sets upstream_commit when it looks the commit up.
+FetchResult Fetched(std::string text, std::string where) {
+  FetchResult result;
+  result.text = std::move(text);
+  result.source = std::move(where);
+  return result;
+}
+
 // Downloads `url` with the first of curl, wget and python3 on PATH, or says why it could not.
 FetchResult FetchUrl(const std::string& url) {
   // Quiet modes print only errors, and stderr joins the output, so a failure keeps its reason.
@@ -154,11 +170,11 @@ FetchResult FetchUrl(const std::string& url) {
     }
   }
   if (tool == nullptr) {
-    return {"", "no download tool on PATH (tried curl, wget, python3)", ""};
+    return FetchFailed("no download tool on PATH (tried curl, wget, python3)");
   }
   const CommandResult attempt = RunCommand(tool->argv);
   if (!attempt.started) {
-    return {"", "could not start " + tool->name + ": " + attempt.output, ""};
+    return FetchFailed("could not start " + tool->name + ": " + attempt.output);
   }
   if (attempt.status != 0) {
     std::string reason =
@@ -168,10 +184,10 @@ FetchResult FetchUrl(const std::string& url) {
     if (!error_line.empty()) {
       reason += ": " + error_line;
     }
-    return {"", reason, ""};
+    return FetchFailed(reason);
   }
   const std::string& out = attempt.output;
-  return {out, "", url + " (via " + tool->name + ")"};
+  return Fetched(out, url + " (via " + tool->name + ")");
 }
 
 // The text between the first `open` and the next `close` after it, or "".
@@ -208,9 +224,11 @@ FetchResult Fetch(const UpstreamSource& source) {
   if (const char* local = std::getenv(source.local_file_env)) {
     std::string text = ReadTextFile(local);
     if (text.empty()) {
-      return {"", std::string(source.local_file_env) + "=" + local + " is missing or empty", ""};
+      return FetchFailed(std::string(source.local_file_env) + "=" + local + " is missing or empty");
     }
-    return {text, "", std::string("file ") + local, "not looked up (local file)"};
+    FetchResult result = Fetched(text, std::string("file ") + local);
+    result.upstream_commit = "not looked up (local file)";
+    return result;
   }
   FetchResult result = FetchUrl(source.url);
   if (result.unable_reason.empty()) {
