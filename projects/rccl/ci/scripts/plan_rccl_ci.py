@@ -18,16 +18,55 @@ SUITES = {
     "jax": ("gfx94X-dcgpu", True),
     "madengine": ("gfx950-dcgpu", True),
     "accl-profiler": ("gfx950-dcgpu", True),
+    "nccl-m2n": ("gfx950-dcgpu", True),
 }
 FAMILIES = ("gfx94X-dcgpu", "gfx950-dcgpu")
 
+# Nightly suites that also gate a pull request, but only one that touches the
+# code they cover. Gating every pull request would swamp the GPU pool.
+PRESUBMIT_PATHS = {
+    "nccl-m2n": (
+        "projects/rccl/contrib/nccl_m2n/",
+        "projects/rccl/bindings/nccl_m2n/",
+        # The Python lane builds and installs this wheel before nccl.m2n.
+        "projects/rccl/bindings/nccl4py/",
+        "projects/rccl/ci/scripts/test_nccl_m2n.py",
+        ".github/workflows/therock-rccl-test-nccl-m2n.yml",
+        # The RCCL surface nccl_m2n compiles against or calls, and no more.
+        # Its sources include exactly two RCCL headers, nccl.h and
+        # nccl_device.h, and reach the library through the device API, GIN
+        # and windows. Transport, collectives and src/device are reached only
+        # through librccl itself, so a change there does not land here.
+        "projects/rccl/src/nccl.h.in",
+        "projects/rccl/src/include/nccl_device.h",
+        "projects/rccl/src/include/nccl_device/",
+        "projects/rccl/src/include/gin/",
+        "projects/rccl/src/gin/",
+        "projects/rccl/src/dev_runtime.cc",
+    ),
+}
 
-def select_suites(event_name: str, selection: str = "auto") -> list[str]:
+
+def presubmit_suites(paths: list[str]) -> list[str]:
+    """Nightly suites whose own paths this change touches."""
+    return [
+        name
+        for name, prefixes in PRESUBMIT_PATHS.items()
+        if any(path.startswith(prefixes) for path in paths)
+    ]
+
+
+def select_suites(
+    event_name: str, selection: str = "auto", changed: list[str] | None = None
+) -> list[str]:
     if selection == "auto":
         scheduled = event_name in {"schedule", "workflow_dispatch"}
-        return [
+        names = [
             name for name, (_, nightly) in SUITES.items() if scheduled or not nightly
         ]
+        if not scheduled:
+            names += [n for n in presubmit_suites(changed or []) if n not in names]
+        return names
     names = [name.strip() for name in selection.split(",")]
     if any(name not in SUITES for name in names):
         raise ValueError(
@@ -53,8 +92,9 @@ def runnable_suites(
     family: str,
     build_result: str,
     artifact_run_id: str,
+    changed: list[str] | None = None,
 ) -> list[str]:
-    suites = select_suites(event_name, selection)
+    suites = select_suites(event_name, selection, changed)
     if family not in FAMILIES:
         raise ValueError(f"Unsupported AMDGPU family: {family}")
     # A skipped build is valid only for explicit artifact reuse.
@@ -105,7 +145,15 @@ def main() -> None:
     parser.add_argument("--artifact-run-id", default="")
     args = parser.parse_args()
     try:
-        suites = select_suites(args.event_name, args.test_suites)
+        presubmit = args.event_name not in {"schedule", "workflow_dispatch"}
+        # Only this job checks out deep enough to diff, so it resolves the
+        # selection once and the per-family job is handed the result.
+        changed = (
+            changed_files()
+            if presubmit and args.test_suites == "auto" and not args.amdgpu_family
+            else []
+        )
+        suites = select_suites(args.event_name, args.test_suites, changed)
         if args.amdgpu_family:
             outputs = {
                 "suites": runnable_suites(
@@ -125,6 +173,7 @@ def main() -> None:
                 "run_linux_ci": runs_ci,
                 "test_scope": scope,
                 "amdgpu_families": families_for(args.test_suites, suites),
+                "test_suites": ",".join(suites),
             }
     except ValueError as exc:
         parser.error(str(exc))
