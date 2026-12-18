@@ -25,7 +25,7 @@
 #include "lib/rocprofiler-sdk/pc_sampling/defines.hpp"
 
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
-#    include "lib/common/logging.hpp"
+#    include "lib/rocprofiler-sdk/pc_sampling/hsa_adapter.hpp"
 #    include "lib/rocprofiler-sdk/pc_sampling/service.hpp"
 #endif
 
@@ -49,34 +49,29 @@ is_configured_on_agent(rocprofiler_agent_id_t agent_id)
 #endif
 }
 
-std::optional<rocprofiler_context_id_t>
-pc_sampling_context_on_agent(rocprofiler_agent_id_t agent_id)
-{
-#if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
-    if(is_hsa_initialized().load())
-    {
-        if(const auto* session = get_agent_session(agent_id)) return session->context_id;
-    }
-#else
-    (void) agent_id;
-#endif
-    return std::nullopt;
-}
-
 void
-kernel_dispatch_phase_exit_hook(const ::rocprofiler::hsa::packet_data_t& packet,
-                                context::correlation_id*                 correlation_id)
+kernel_dispatch_phase_exit_hook(const ::rocprofiler::hsa::Queue*              queue,
+                                const ::rocprofiler::hsa::rocprofiler_packet& kernel_packet,
+                                std::shared_ptr<::rocprofiler::hsa::queue_info_session_t>& session,
+                                ::rocprofiler::hsa::packet_data_t&                         packet,
+                                ::rocprofiler::hsa::inst_pkt_t& /*inst_pkt*/,
+                                kernel_dispatch::profiling_time /*dispatch_time*/)
 {
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
-    // Late attachment can make sampling visible after dispatch. Retire only owned references.
-    if(!correlation_id || !packet.has_pc_sampling_ref) return;
-
-    // The queue can be destroyed before inline completion. Agent sessions survive detach.
-    auto* session = get_agent_session(packet.callback_record.dispatch_info.agent_id);
-    ROCP_FATAL_IF(!session) << "Missing PC sampling session for a tracked dispatch";
-    session->cid_manager->cid_async_activity_completed(correlation_id);
+    // Route by dispatch-time ownership, not current service configuration. During late attach,
+    // configuration can become visible after this dispatch was submitted. Only a dispatch that
+    // acquired the PC-sampling reference alongside its marker may enqueue that reference for
+    // retirement.
+    if(!packet.has_pc_sampling_ref) return;
+    if(!session) return;
+    CHECK(queue);
+    const auto* agent = queue->get_agent().get_rocp_agent();
+    CHECK(agent);
+    hsa::kernel_completion_cb(agent, kernel_packet, *session);
 #else
-    (void) correlation_id;
+    (void) queue;
+    (void) kernel_packet;
+    (void) session;
     (void) packet;
 #endif
 }
