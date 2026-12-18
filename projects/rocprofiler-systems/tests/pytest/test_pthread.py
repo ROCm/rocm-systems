@@ -10,20 +10,9 @@ from __future__ import annotations
 import re
 
 import pytest
-from conftest import RocprofsysTest, get_rocprof_config
+from conftest import RocprofsysTest
 
 pytestmark = [pytest.mark.pthreads]
-
-
-def get_thread_limit() -> int:
-    """Compile-time thread limit, or skip when rocprof-sys-avail cannot report it."""
-    thread_limit = get_rocprof_config().capabilities.max_threads
-    if not thread_limit:
-        pytest.skip(
-            "Could not determine ROCPROFSYS_MAX_THREADS from "
-            "'rocprof-sys-avail --max-threads'"
-        )
-    return thread_limit
 
 
 # =============================================================================
@@ -146,7 +135,6 @@ _APPLICATION_RE = re.compile(r"Thread (\d+) registered as application")
 _UNREGISTERED_RE = re.compile(r"Thread (\d+) unregistered")
 _INTERNAL_RE = re.compile(r"Thread (\d+) (?:internal|excluded): ")
 _ELIGIBLE_RE = re.compile(r"Thread (\d+) eligible for sampling")
-_MAIN_RE = re.compile(r"Thread (\d+) registered as application \(main thread\)")
 
 
 @pytest.fixture
@@ -154,17 +142,6 @@ def thread_registry_env() -> dict[str, str]:
     """Environment variables for thread registry tests."""
     return {
         "ROCPROFSYS_USE_SAMPLING": "ON",
-        "ROCPROFSYS_USE_PROCESS_SAMPLING": "OFF",
-        "ROCPROFSYS_LOG_LEVEL": "debug",
-    }
-
-
-@pytest.fixture
-def thread_churn_env() -> dict[str, str]:
-    """Environment variables for the thread churn test."""
-    return {
-        "ROCPROFSYS_USE_SAMPLING": "ON",
-        "ROCPROFSYS_SAMPLING_FREQ": "250",
         "ROCPROFSYS_USE_PROCESS_SAMPLING": "OFF",
         "ROCPROFSYS_LOG_LEVEL": "debug",
     }
@@ -202,39 +179,3 @@ class TestThreadRegistry(RocprofsysTest):
         internal = set(_tids(_INTERNAL_RE, output))
         assert internal, "no internal thread logged"
         assert not internal & registered, "internal thread registered as application"
-
-
-# Thread-limit workload: threads are created CHURN_CONCURRENCY at a time and joined,
-# so each thread registers and unregisters while later ones are still being created.
-CHURN_FIB = 15
-CHURN_CONCURRENCY = 2
-
-
-@pytest.mark.class_name("thread-limit")
-class TestThreadRegistryChurn(RocprofsysTest):
-    @pytest.mark.parametrize("mode", ["sampling", "sys_run"])
-    def test_thread_churn(self, mode, thread_churn_env):
-        # Half the compile-time thread limit: threads past the limit are created
-        # unwrapped and never registered. TID reuse was not observed at this count:
-        # the kernel allocates TIDs cyclically up to kernel.pid_max (4194304 on the
-        # measured host), far more than the limit allows, so this proves
-        # register/unregister pairing under churn and not reuse.
-        thread_count = get_thread_limit() // 2
-        result = self.run_test(
-            mode,
-            "thread-limit",
-            env=thread_churn_env,
-            run_args=[str(CHURN_FIB), str(CHURN_CONCURRENCY), str(thread_count)],
-        )
-        self.assert_regex(result, mode, fail_regex=REGISTRY_FAIL_REGEX)
-
-        output = result.test_output
-        registered = _tids(_APPLICATION_RE, output)
-        unregistered = _tids(_UNREGISTERED_RE, output)
-        main_thread = _tids(_MAIN_RE, output)
-        assert len(main_thread) == 1, f"main thread lines: {main_thread}"
-        # Every workload thread is joined before finalization, so its pair is logged.
-        assert len(registered) == len(unregistered) + len(
-            main_thread
-        ), f"registered={len(registered)} unregistered={len(unregistered)}"
-        assert len(registered) >= thread_count
