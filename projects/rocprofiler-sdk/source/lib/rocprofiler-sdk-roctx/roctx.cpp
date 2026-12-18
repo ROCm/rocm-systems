@@ -199,10 +199,9 @@ roctxRangeReplayApiTable_t roctx_range_replay_init_table = {
 // roctxRangePushA as the very first roctx call in the process lazily runs get_table_impl().
 // The definition is inside the linkage block. GCC -Wpedantic rejects an initializer on an
 // extern declaration, and the ROCm 6.4 build treats that warning as an error.
-extern "C"
-{
-    ROCTX_HIDDEN_API roctxRangeReplayApiTable_t* roctx_range_replay_table_ptr =
-        &roctx_range_replay_init_table;
+extern "C" {
+ROCTX_HIDDEN_API roctxRangeReplayApiTable_t* roctx_range_replay_table_ptr =
+    &roctx_range_replay_init_table;
 }
 
 namespace
