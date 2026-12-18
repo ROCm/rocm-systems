@@ -751,7 +751,8 @@ inspectorResult_t inspectorDumpThread::inspectorStateDumpJSON(const char* output
     snprintf(tmp, sizeof(tmp), "%s/%s-pid%d.log", output_root, hostname, getpid());
     jsonResult_t result = jsonInitFileOutput(&jfo, tmp);
     if (jsonSuccess != result) {
-      INFO_INSPECTOR("Cannot open %s for writing: %s", tmp, jsonErrorString(result));
+      INFO_INSPECTOR("Cannot open %s for writing: %s (%s)", tmp,
+                     jsonErrorString(result), strerror(errno));
       return inspectorFileOpenError;
     }
   }
