@@ -57,6 +57,8 @@ struct DbtHostConfig {
 /// tools hook translates guest code and maps guest-agent execution calls to the
 /// selected hardware or simulated host agent.
 struct DbtGuestConfig {
+  std::optional<uint64_t> host_cpu_flags =
+      std::nullopt;              ///< Explicit host dispatch for guest-code translation.
   bool enabled = false;          ///< True when GuestKfd mode is active.
   std::string guest_isa;         ///< Guest ISA advertised by the synthetic agent.
   DbtHostConfig host;            ///< Host translation and execution target.

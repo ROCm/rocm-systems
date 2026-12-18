@@ -709,13 +709,29 @@ function(dl_fat_object_flags OUT_VAR)
 endfunction()
 
 # dl_add_fat_object(<name> <source> [SUPPRESS_WARNINGS] [DEPFILE_TRACKING]
-#                   [DEFINES ...] [EXTRA_FLAGS ...] [EXTRA_DEPENDS ...])
+#                   [GPU_TARGETS ...] [DEFINES ...] [EXTRA_FLAGS ...]
+#                   [EXTRA_DEPENDS ...])
 # Builds ${DEVICE_BUILD_DIR}/<name>.o and appends it to DEVICE_LINKER_OBJECTS.
+# GPU_TARGETS (bare names, e.g. gfx942) limits the object to those of the
+# build's targets; if none of them are being built, the object is skipped.
 function(dl_add_fat_object NAME SRC)
   cmake_parse_arguments(FO "SUPPRESS_WARNINGS;DEPFILE_TRACKING" ""
-    "DEFINES;EXTRA_FLAGS;EXTRA_DEPENDS" ${ARGN})
+    "GPU_TARGETS;DEFINES;EXTRA_FLAGS;EXTRA_DEPENDS" ${ARGN})
   if(FO_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR "dl_add_fat_object(${NAME}): unknown arguments: ${FO_UNPARSED_ARGUMENTS}")
+  endif()
+  set(_arch_flags ${DL_OFFLOAD_ARCH_FLAGS})
+  if(FO_GPU_TARGETS)
+    set(_arch_flags "")
+    foreach(_gpu ${DL_GPU_TARGETS})
+      if(_gpu IN_LIST FO_GPU_TARGETS)
+        list(APPEND _arch_flags "--offload-arch=${DL_TARGET_ID_${_gpu}}")
+      endif()
+    endforeach()
+    if(NOT _arch_flags)
+      message(STATUS "Device Linker: skipping ${NAME}, none of ${FO_GPU_TARGETS} in GPU_TARGETS")
+      return()
+    endif()
   endif()
   set(_obj "${DEVICE_BUILD_DIR}/${NAME}.o")
   list(TRANSFORM FO_DEFINES PREPEND "-D")
@@ -734,7 +750,7 @@ function(dl_add_fat_object NAME SRC)
   add_custom_command(
     OUTPUT  ${_obj}
     COMMAND ${DL_CLANG}
-      -x hip ${DL_OFFLOAD_ARCH_FLAGS}
+      -x hip ${_arch_flags}
       ${_common}
       ${_flags}
       ${FO_EXTRA_FLAGS}
@@ -783,14 +799,21 @@ foreach(_coll all_reduce reduce_scatter all_gather alltoall)
 endforeach()
 foreach(_coll all_reduce reduce_scatter all_gather alltoall)
   foreach(_proto "" _ll _ll128)
+    # all_reduce has no fabric LL128 launcher: AllReduce LL128 lives in dda_all_reduce_fabric_ll.
+    if(_coll STREQUAL "all_reduce" AND _proto STREQUAL "_ll128")
+      continue()
+    endif()
     dl_add_fat_object(dda_${_coll}_fabric${_proto}
       ${_dda_dir}/${_coll}/dda_${_coll}_fabric${_proto}.cu.cpp SUPPRESS_WARNINGS)
   endforeach()
 endforeach()
+dl_add_fat_object(dda_broadcast_ipc ${_dda_dir}/broadcast/dda_broadcast_ipc.cu.cpp)
 foreach(_proto _ll _ll128)
   dl_add_fat_object(dda_broadcast_fabric${_proto}
     ${_dda_dir}/broadcast/dda_broadcast_fabric${_proto}.cu.cpp SUPPRESS_WARNINGS)
 endforeach()
+dl_add_fat_object(dda_all_gather_fabric_hier
+  ${_dda_dir}/all_gather/dda_all_gather_fabric_hier.cu.cpp SUPPRESS_WARNINGS)
 
 # ===========================================================================
 # Symmetric kernels: per-instantiation device TUs from gensrc/symmetric/.
@@ -829,8 +852,55 @@ if(ENABLE_ROCSHMEM_GIN)
 endif()
 
 # ===========================================================================
+# rccl_ep_capi.hip: the expert-parallel C ABI and its kernels, when
+# ENABLE_RCCL_EP_IN_LIBRCCL is set. Off by default: the standalone
+# librccl_ep.so is the normal artifact and librccl's ABI is unchanged.
+#
+# HIP-native, so read from the source tree rather than ${HIPIFY_DIR}.
+# gfx942 and gfx950 only, the targets rccl_ep is written for: its fp8 code
+# accounts for their two e4m3 formats (fnuz and OCP), and its wave64 kernels
+# would build silently for a wave32 target and run wrong there.
+# ROCM_VERSION is passed explicitly because <nccl_device.h> is gated on it.
+# src/CMakeLists.txt checks after the link that librccl.so exports the C ABI.
+# ===========================================================================
+if(ENABLE_RCCL_EP_IN_LIBRCCL)
+  set(_rccl_ep_dir "${PROJECT_SOURCE_DIR}/src/algorithms/rccl_ep")
+  set(_rccl_ep_targets "")
+  foreach(_gpu IN LISTS DL_GPU_TARGETS)
+    if(_gpu STREQUAL "gfx942" OR _gpu STREQUAL "gfx950")
+      list(APPEND _rccl_ep_targets "${_gpu}")
+    endif()
+  endforeach()
+  if(NOT _rccl_ep_targets)
+    message(FATAL_ERROR
+      "ENABLE_RCCL_EP_IN_LIBRCCL needs gfx942 or gfx950 in GPU_TARGETS, the "
+      "targets rccl_ep is written for; this build has neither "
+      "(${DL_GPU_TARGETS}). Leave the option off to get the standalone "
+      "librccl_ep.so.")
+  endif()
+  dl_add_fat_object(rccl_ep_capi ${_rccl_ep_dir}/python/rccl_ep_capi.hip
+    DEPFILE_TRACKING
+    GPU_TARGETS ${_rccl_ep_targets}
+    DEFINES ROCM_VERSION=${ROCM_VERSION}
+    EXTRA_FLAGS -I${_rccl_ep_dir})
+  message(STATUS "Device Linker: rccl_ep in librccl for ${_rccl_ep_targets}")
+endif()
+
+# ===========================================================================
 # Top-level target
 # ===========================================================================
+if(ENABLE_FULL_COVERAGE)
+  # Coverage tools need the individual fat objects: librccl.so extraction may
+  # expose only its first bundle. Relative paths survive build-tree publication.
+  rccl_get_device_coverage_objects(
+    "${PROJECT_BINARY_DIR}" "${COMMON_FAT_OBJ}" _coverage_objects
+    "${DEVICE_LINKER_OBJECTS}")
+  file(GENERATE OUTPUT "${DEVICE_BUILD_DIR}/coverage_objects.txt"
+    CONTENT "$<JOIN:${_coverage_objects},\n>\n")
+else()
+  file(REMOVE "${DEVICE_BUILD_DIR}/coverage_objects.txt")
+endif()
+
 add_custom_target(device_linker_build ALL
   DEPENDS ${DEVICE_LINKER_OBJECTS} ${DEVICE_ELF_SYMLINKS}
 )

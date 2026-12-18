@@ -70,7 +70,7 @@ class ScopedFakeAmppDevice {
 
     // config/ is the shared staging area the write path validates/commits
     // against (rsmi_dev_ampp_profile_configure() in rocm_smi_ampp.cc).
-    WriteFile(root_ / "device" / "app_modes" / "config" / "writable_slot_mask", "0x20");
+    WriteFile(root_ / "device" / "app_modes" / "config" / "writable_profile_mask", "0x20");
     WriteFile(root_ / "device" / "app_modes" / "config" / "profile", "");
     WriteFile(root_ / "device" / "app_modes" / "config" / "node_power_limit", "");
     WriteFile(root_ / "device" / "app_modes" / "config" / "commit", "");

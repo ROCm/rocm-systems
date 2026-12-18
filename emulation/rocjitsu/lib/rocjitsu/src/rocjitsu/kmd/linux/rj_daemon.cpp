@@ -180,7 +180,8 @@ bool send_with_fd_exact(int socket, const void *data, size_t size, util::UniqueH
 /// @details DBG_TRAP ENABLE sends three: the debugger's notifier, and the
 /// authorization the daemon needs to reach the debuggee's address space --
 /// /proc/<pid>/mem, plus the /proc/<pid> directory that pins the identity that
-/// fd belongs to. GEM_VA MAP sends its backing in the first slot instead.
+/// fd belongs to. GEM_VA MAP and DMA-BUF requests send their backing in the
+/// first slot instead.
 /// Ownership is RAII, so descriptors the VM declines to adopt are released
 /// with the request rather than leaked for the life of the connection.
 struct ReceivedFds {
@@ -191,9 +192,10 @@ struct ReceivedFds {
 
 bool receive_header_with_fds(int socket, RpcHeader *header, ReceivedFds *fds) {
   int received_fds[3] = {-1, -1, -1};
-  size_t received_fd_count = std::size(received_fds);
+  size_t received_fd_count;
   ssize_t header_bytes = 0;
   do {
+    received_fd_count = std::size(received_fds);
     header_bytes = rpc_recv_msg(socket, header, sizeof(*header), received_fds, &received_fd_count);
   } while (header_bytes < 0 && errno == EINTR);
   if (received_fd_count > 0) {
@@ -661,6 +663,17 @@ private:
       return RequestDisposition::Disconnect;
     }
 
+    // Only the transferred descriptor identifies the backing in this process.
+    // IMPORT_DMABUF keeps its own duplicate. Reply with the original input fd.
+    auto *dmabuf_fd = ioctl_dmabuf_input_fd(request->ioctl_cmd, arguments);
+    uint32_t client_fd = 0;
+    if (dmabuf_fd) {
+      if (!input_fds.notifier || input_fds.target_mem || input_fds.target_proc) {
+        return RequestDisposition::Disconnect;
+      }
+      client_fd = std::exchange(*dmabuf_fd, static_cast<uint32_t>(input_fds.notifier.get()));
+    }
+
     rj_vm_cmd_t command{};
     command.cmd = request->ioctl_cmd;
     command.buf = arguments;
@@ -673,6 +686,9 @@ private:
     command.in_proc_handle = input_fds.target_proc.get();
     if (rj_vm_execute_as(daemon_->vm, process_id_, &command) != ROCJITSU_STATUS_SUCCESS) {
       return RequestDisposition::Disconnect;
+    }
+    if (dmabuf_fd) {
+      *dmabuf_fd = client_fd;
     }
     // The VM clears each handle it took ownership of; drop ours to match, so
     // RAII does not close a descriptor the debug session now owns.

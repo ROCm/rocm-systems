@@ -49,10 +49,11 @@ configuration alongside the JSONL file to retain topology and device settings.
 
 The current producer accumulates across resets for the lifetime of the VM and
 emits only epoch `0`. The run's `accumulation_scope` is `session`. Each registered
-GPU has attempt, completed, failed, and overflow fields for function-level, bus,
-and lost-connection resets, independently of metric and scope filters. An
-unfinished reset marks output incomplete. A completed reset failure is recorded
-as a failure even if the VM subsequently recovers.
+GPU reports `attempts`, `completed`, `failed`, and `overflow` for function-level,
+bus, lost-connection, and driver-requested SMU MODE2 resets, independently of
+metric and scope filters. The `mode2` entry counts accepted reset commands,
+including failed attempts and successful retries on the same PCI connection.
+An unfinished reset marks output incomplete.
 
 PCI reset drains frontend operations and owned queues but can preserve other
 queues and does not establish a barrier for every producer. Consequently it

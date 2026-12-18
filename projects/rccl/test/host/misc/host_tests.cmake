@@ -96,6 +96,11 @@ if(NOT BUILD_TESTS OR TLS_BACKEND STREQUAL "OPENSSL3")
       fakes/debug_fakes.cc
       fakes/socket_fakes.cc)
   target_include_directories(rccl-UnitTestsMicroMiscCryptOpenssl3 PRIVATE ${OPENSSL_INCLUDE_DIR})
+  # The OpenSSL 3 contexts as the library sets them up; libssl is dlopen'd at run time.
+  rccl_add_misc_micro_binary(rccl-UnitTestsMicroMiscCryptTls crypt-tls-test.cc
+    EXTRA_DEFS NCCL_TLS_BACKEND_OPENSSL3=1)
+  target_include_directories(rccl-UnitTestsMicroMiscCryptTls PRIVATE ${OPENSSL_INCLUDE_DIR})
+  target_link_libraries(rccl-UnitTestsMicroMiscCryptTls PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
 rccl_add_misc_micro_binary(rccl-UnitTestsMicroMiscDvsymbols dvsymbols-test.cc

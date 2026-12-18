@@ -110,7 +110,7 @@ class AnvilLib {
   // access to singleton
   static AnvilLib& getInstance();
 
-  AnvilLib(const AnvilLib&) = delete;
+  AnvilLib(const AnvilLib&)            = delete;
   AnvilLib& operator=(const AnvilLib&) = delete;
 
  public:
@@ -139,6 +139,10 @@ class AnvilLib {
   void disconnectRemotePeer(uint64_t peerKey);
   // This process's queues per engine, across both maps. Empty when the engine total is unknown.
   std::vector<uint32_t> queuesPerEngine() const;
+  // SDMA engines on the GPU, odd ones included; 0 when unknown. On MI450 the MES scheduler places
+  // queues round-robin over all of them whatever engine a queue asks for, so this, not the
+  // usable-engine count, is how many queues can each have an engine to themselves.
+  uint32_t sdmaEngineCount() const { return numSdmaEnginesTotal_; }
 
  private:
   /*
@@ -153,16 +157,16 @@ class AnvilLib {
    * 6         5 3 2 4 6 1 0 7
    * 7         3 6 4 2 1 5 7 0
    */
-  static constexpr size_t kMi300xOamMapDim = 8;
-  std::array<std::array<int, kMi300xOamMapDim>, kMi300xOamMapDim> mi300xOamMap = {{
-      {0, 7, 6, 1, 2, 4, 5, 3},
-      {7, 0, 1, 5, 4, 2, 3, 6},
-      {5, 1, 0, 6, 7, 3, 2, 4},
-      {1, 6, 5, 0, 3, 7, 4, 2},
-      {2, 4, 7, 3, 0, 5, 6, 1},
-      {4, 2, 3, 7, 6, 0, 1, 5},
-      {5, 3, 2, 4, 6, 1, 0, 7},
-      {3, 6, 4, 2, 1, 5, 7, 0}}};
+  static constexpr size_t kMi300xOamMapDim                                     = 8;
+  std::array<std::array<int, kMi300xOamMapDim>, kMi300xOamMapDim> mi300xOamMap = {
+      {{0, 7, 6, 1, 2, 4, 5, 3},
+       {7, 0, 1, 5, 4, 2, 3, 6},
+       {5, 1, 0, 6, 7, 3, 2, 4},
+       {1, 6, 5, 0, 3, 7, 4, 2},
+       {2, 4, 7, 3, 0, 5, 6, 1},
+       {4, 2, 3, 7, 6, 0, 1, 5},
+       {5, 3, 2, 4, 6, 1, 0, 7},
+       {3, 6, 4, 2, 1, 5, 7, 0}}};
 
   uint32_t numSdmaEngines_{0};
   uint32_t numSdmaXgmiEngines_{0};
@@ -233,7 +237,6 @@ inline void EnablePeerAccess(int const deviceId, int const peerDeviceId) {
               << " (" << hipGetErrorString(error) << ")\n";
   }
 }
-
 
 }  // namespace sdma_anvil
 

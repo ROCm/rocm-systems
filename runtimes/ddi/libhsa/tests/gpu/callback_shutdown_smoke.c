@@ -24,8 +24,13 @@ static bool dormant_handler(hsa_signal_value_t value, void *arg) {
 
 static bool shutdown_handler(hsa_signal_value_t value, void *arg) {
   (void)value;
-  (void)arg;
   unsigned status = hsa_shut_down();
+  // Keep the first callback's lease past the synchronous five-second drain
+  // deadline. The helper must finish without a second public shutdown.
+  if (arg != NULL && status == HSA_STATUS_SUCCESS) {
+    unsigned remaining = 6;
+    while (remaining != 0) remaining = sleep(remaining);
+  }
   atomic_store_explicit(&callback_status, status, memory_order_release);
   return false;
 }
@@ -57,10 +62,11 @@ int main(void) {
         !check("register dormant", hsa_amd_signal_async_handler(
             dormant, HSA_SIGNAL_CONDITION_EQ, 0, dormant_handler, NULL)) ||
         !check("register shutdown", hsa_amd_signal_async_handler(
-            trigger, HSA_SIGNAL_CONDITION_EQ, 0, shutdown_handler, NULL)))
+            trigger, HSA_SIGNAL_CONDITION_EQ, 0, shutdown_handler,
+            cycle == 0 ? &callback_status : NULL)))
       return 2;
     hsa_signal_store_screlease(trigger, 0);
-    int64_t deadline = monotonic_milliseconds() + 5000;
+    int64_t deadline = monotonic_milliseconds() + (cycle == 0 ? 11000 : 5000);
     unsigned status;
     do {
       status = atomic_load_explicit(&callback_status, memory_order_acquire);

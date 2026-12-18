@@ -217,12 +217,18 @@ class FakeGroups : public amd::rdc::RdcGroupSettings {
     return info_calls_;
   }
 
+  int info_calls(rdc_gpu_group_t group) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return group_info_calls_[group];
+  }
+
   rdc_status_t rdc_group_gpu_get_info(rdc_gpu_group_t group, rdc_group_info_t* info) override {
     std::lock_guard<std::mutex> lock(mutex_);
     ++info_calls_;
+    ++group_info_calls_[group];
     const auto it = gpus_.find(group);
     if (it == gpus_.end()) {
-      return RDC_ST_NOT_FOUND;
+      return RDC_ST_GROUP_NOT_FOUND;
     }
     switch (how_[group]) {
       case Report::kUnfilled:
@@ -247,7 +253,10 @@ class FakeGroups : public amd::rdc::RdcGroupSettings {
   rdc_status_t rdc_group_gpu_create(const char*, rdc_gpu_group_t*) override {
     return RDC_ST_NOT_SUPPORTED;
   }
-  rdc_status_t rdc_group_gpu_destroy(rdc_gpu_group_t) override { return RDC_ST_NOT_SUPPORTED; }
+  rdc_status_t rdc_group_gpu_destroy(rdc_gpu_group_t group) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return gpus_.erase(group) == 1 ? RDC_ST_OK : RDC_ST_GROUP_NOT_FOUND;
+  }
   rdc_status_t rdc_group_gpu_add(rdc_gpu_group_t, uint32_t) override {
     return RDC_ST_NOT_SUPPORTED;
   }
@@ -271,10 +280,11 @@ class FakeGroups : public amd::rdc::RdcGroupSettings {
 
  private:
   std::mutex mutex_;
-  const std::map<rdc_gpu_group_t, std::vector<uint32_t>> gpus_ = {
+  std::map<rdc_gpu_group_t, std::vector<uint32_t>> gpus_ = {
       {kAll, {0, 1, 2, 3}}, {kFirst, {0}}, {kSecond, {1}}, {kNone, {}}, {kUnknown, {0, kGpus, 1}}};
   std::map<rdc_gpu_group_t, Report> how_;
   int info_calls_ = 0;
+  std::map<rdc_gpu_group_t, int> group_info_calls_;
 };
 
 // A setting with any type value, as a client can send one: the value is copied
@@ -546,6 +556,26 @@ TEST_F(Config, SetRejectsAnUnknownSettingType) {
   }
   EXPECT_TRUE(calls().empty());
   EXPECT_EQ(get(kAll).first, RDC_ST_NOT_FOUND);
+}
+
+// The settings of a destroyed group were reported as set, and rdc_config_clear()
+// failed and kept them. Its GPUs keep the values: RDC no longer knows which they are.
+TEST_F(Config, GetAndClearDropTheSettingsOfADestroyedGroup) {
+  ASSERT_EQ(set(kFirst, kPower, 400), RDC_ST_OK);
+  ASSERT_EQ(set(kSecond, kPower, 300), RDC_ST_OK);
+  ASSERT_EQ(groups_->rdc_group_gpu_destroy(kFirst), RDC_ST_OK);
+  ASSERT_EQ(groups_->rdc_group_gpu_destroy(kSecond), RDC_ST_OK);
+  const size_t from = calls_so_far();
+
+  EXPECT_EQ(get(kFirst).first, RDC_ST_GROUP_NOT_FOUND);
+  EXPECT_EQ(get(kFirst).first, RDC_ST_NOT_FOUND);
+  EXPECT_EQ(clear(kSecond), RDC_ST_GROUP_NOT_FOUND);
+  EXPECT_EQ(get(kSecond).first, RDC_ST_NOT_FOUND);
+  EXPECT_EQ(clear(kSecond), RDC_ST_OK);
+
+  EXPECT_TRUE(calls("", from).empty());
+  EXPECT_EQ(gpu(0).cap_uw, 400 * kMicro);
+  EXPECT_EQ(gpu(1).cap_uw, 300 * kMicro);
 }
 
 // An empty group is a bad parameter, whatever the stack held: the status used
@@ -865,4 +895,18 @@ TEST_F(ConfigMonitor, PutsBackAClockLimitWhenThePowerCapCannotBeRead) {
   set_gpu(0, changed);
   ASSERT_TRUE(wait_for_passes(3, 1)) << "the monitoring thread made no pass";
   EXPECT_EQ(gpu(0).gfx_max_mhz, 1500u);
+}
+
+// The monitoring thread drops the settings of a destroyed group: it looked the
+// group up, and logged the failure, every period for good.
+TEST_F(ConfigMonitor, DropsTheSettingsOfADestroyedGroup) {
+  ASSERT_EQ(set(kFirst, kPower, 400), RDC_ST_OK);
+  ASSERT_EQ(set(kSecond, kPower, 300), RDC_ST_OK);
+  ASSERT_EQ(groups_->rdc_group_gpu_destroy(kFirst), RDC_ST_OK);
+  // Four lookups take a pass that starts after the destroy.
+  ASSERT_TRUE(wait_for_passes(2, 2));
+  const int lookups = groups_->info_calls(kFirst);
+  ASSERT_TRUE(wait_for_passes(3, 1));
+  EXPECT_EQ(groups_->info_calls(kFirst), lookups);
+  EXPECT_EQ(get(kSecond).first, RDC_ST_OK);
 }

@@ -220,14 +220,15 @@ template <bool Sparse>
 void gfx1250_integer_avx512vnni(uint64_t controls, bool clamp, uint32_t *const *d,
                                 const uint32_t *const *a, const uint32_t *const *b,
                                 const uint32_t *const *c, const uint32_t *const *index) {
-  const unsigned sign_key = unsigned(controls & (RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B));
+  const unsigned sign_key =
+      unsigned(controls & (RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B));
   if constexpr (!Sparse) {
     switch (sign_key) {
     case 0:
       return dense_vnni<false, false>(controls, clamp, d, a, b, c, index);
-    case RJ_ARITH_WMMA_SIGNED_A:
+    case RJ_INTERNAL_ARITH_WMMA_SIGNED_A:
       return dense_vnni<true, false>(controls, clamp, d, a, b, c, index);
-    case RJ_ARITH_WMMA_SIGNED_B:
+    case RJ_INTERNAL_ARITH_WMMA_SIGNED_B:
       return dense_vnni<false, true>(controls, clamp, d, a, b, c, index);
     default:
       return dense_vnni<true, true>(controls, clamp, d, a, b, c, index);
@@ -236,9 +237,9 @@ void gfx1250_integer_avx512vnni(uint64_t controls, bool clamp, uint32_t *const *
     switch (sign_key) {
     case 0:
       return sparse_vnni<false, true>(controls, clamp, d, a, b, c, index);
-    case RJ_ARITH_WMMA_SIGNED_A:
+    case RJ_INTERNAL_ARITH_WMMA_SIGNED_A:
       return sparse_vnni<true, false>(controls, clamp, d, a, b, c, index);
-    case RJ_ARITH_WMMA_SIGNED_B:
+    case RJ_INTERNAL_ARITH_WMMA_SIGNED_B:
       return sparse_vnni<false, false>(controls, clamp, d, a, b, c, index);
     default:
       return sparse_vnni<true, true>(controls, clamp, d, a, b, c, index);

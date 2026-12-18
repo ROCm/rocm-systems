@@ -31,17 +31,17 @@ void check_arithmetic(bool inject_nonfinite) {
     }
   }
   const auto levels = supported_cpu_levels();
-  for (uint64_t controls :
-       {0U, RJ_ARITH_WMMA_NEG_C, RJ_ARITH_WMMA_ABS_C, RJ_ARITH_WMMA_NEG_C | RJ_ARITH_WMMA_ABS_C}) {
+  for (uint64_t controls : {0U, RJ_INTERNAL_ARITH_WMMA_NEG_C, RJ_INTERNAL_ARITH_WMMA_ABS_C,
+                            RJ_INTERNAL_ARITH_WMMA_NEG_C | RJ_INTERNAL_ARITH_WMMA_ABS_C}) {
     float expected[8][32];
     for (int reg = 0; reg < 8; ++reg) {
       for (int lane = 0; lane < 32; ++lane) {
         int row = reg + 8 * (lane / 16), col = lane % 16;
         float acc = std::bit_cast<float>(input[4 + reg][lane]);
-        if (controls & RJ_ARITH_WMMA_ABS_C) {
+        if (controls & RJ_INTERNAL_ARITH_WMMA_ABS_C) {
           acc = std::fabs(acc);
         }
-        if (controls & RJ_ARITH_WMMA_NEG_C) {
+        if (controls & RJ_INTERNAL_ARITH_WMMA_NEG_C) {
           acc = -acc;
         }
         for (int k = 0; k < 4; ++k) {
@@ -66,18 +66,19 @@ void check_arithmetic(bool inject_nonfinite) {
             c[reg] = storage[4 + reg].data();
             d[reg] = storage[aliasing_offset + reg].data();
           }
-          int status = rj_arith_v_wmma_f32_16x16x4_f32_w32(cpu | semantics, controls, d, a, b, c);
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
-            ASSERT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+          int status =
+              rj_internal_arith_v_wmma_f32_16x16x4_f32_w32(cpu | semantics, controls, d, a, b, c);
+          if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            ASSERT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             EXPECT_EQ(storage, input);
             continue;
           }
-          ASSERT_EQ(status, RJ_ARITH_SUCCESS);
+          ASSERT_EQ(status, RJ_INTERNAL_ARITH_SUCCESS);
           for (int reg = 0; reg < 8; ++reg) {
             for (int lane = 0; lane < 32; ++lane) {
               // Full FP32 inputs share MFMA's bound for fused versus unfused cancellation.
-              expect_f32(d[reg][lane], expected[reg][lane], RJ_ARITH_SEMANTICS_LOOSE,
+              expect_f32(d[reg][lane], expected[reg][lane], RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
                          /*atol=*/0.002, /*rtol=*/1e-5);
             }
           }
@@ -85,9 +86,9 @@ void check_arithmetic(bool inject_nonfinite) {
       }
     }
   }
-  EXPECT_EQ(rj_arith_v_wmma_f32_16x16x4_f32_w32(RJ_ARITH_SEMANTICS_LOOSE, 1ULL << 63, nullptr,
-                                                nullptr, nullptr, nullptr),
-            RJ_ARITH_ERROR_INVALID_FLAGS);
+  EXPECT_EQ(rj_internal_arith_v_wmma_f32_16x16x4_f32_w32(
+                RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 1ULL << 63, nullptr, nullptr, nullptr, nullptr),
+            RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
 }
 TEST(WmmaGfx1250F32, Arithmetic) { check_arithmetic(true); }
 TEST(WmmaGfx1250F32, FiniteArithmetic) { check_arithmetic(false); }

@@ -81,7 +81,7 @@ else()
 endif()
 
 if(NOT _rj_groups_resolved EQUAL 0)
-    add_compile_definitions(RJ_LOG_GROUPS=${_rj_groups_resolved})
+    list(APPEND RJ_HEADER_DEFINITIONS RJ_LOG_GROUPS=${_rj_groups_resolved})
     message(
         STATUS
         "rocjitsu: log groups enabled: ${RJ_LOG_GROUPS} (bitmask=${_rj_groups_resolved})"

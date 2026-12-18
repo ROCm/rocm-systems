@@ -9,8 +9,8 @@
 
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <cstdint>
 #include <limits>
@@ -51,12 +51,9 @@ scalar_register_for_selector(const Wavefront &wf, uint32_t selector) {
   return std::nullopt;
 }
 
-/// @brief Resolve and validate one complete scalar-register range.
-/// @details Every dword must name consecutive storage in one architectural
-/// register file. NULL is a single selector that discards or supplies the
-/// complete operand independently of its width.
+namespace detail {
 [[nodiscard]] inline std::optional<ScalarRegisterRange>
-resolve_scalar_storage_range(const Wavefront &wf, uint32_t selector, uint32_t count) {
+resolve_scalar_storage_slow(const Wavefront &wf, uint32_t selector, uint32_t count) {
   if (count == 0 || count > std::numeric_limits<uint8_t>::max() ||
       selector > UINT32_MAX - (count - 1)) {
     return std::nullopt;
@@ -87,6 +84,22 @@ resolve_scalar_storage_range(const Wavefront &wf, uint32_t selector, uint32_t co
     return std::nullopt;
   }
   return first;
+}
+
+} // namespace detail
+
+/// @brief Resolve and validate one complete scalar-register range.
+/// @details Every dword must name consecutive storage in one architectural
+/// register file. NULL is a single selector that discards or supplies the
+/// complete operand independently of its width.
+[[nodiscard]] inline std::optional<ScalarRegisterRange>
+resolve_scalar_storage_range(const Wavefront &wf, uint32_t selector, uint32_t count) {
+  // The direct window consists entirely of allocated, consecutive SGPRs.
+  if (wf.has_direct_sgprs(selector, count)) [[likely]] {
+    return ScalarRegisterRange{ScalarRegisterStorage::SGPR, static_cast<uint16_t>(selector),
+                               static_cast<uint8_t>(count)};
+  }
+  return detail::resolve_scalar_storage_slow(wf, selector, count);
 }
 
 /// Capture TTMP permission at issue for accesses that can complete after a trap transition.

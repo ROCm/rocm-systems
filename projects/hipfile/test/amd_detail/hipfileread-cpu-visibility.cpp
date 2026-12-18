@@ -66,6 +66,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <format>
 #include <hip/hip_runtime_api.h>
 #include <iostream>
 #include <limits>
@@ -76,7 +77,6 @@
 #include <pthread.h>
 #include <sched.h>
 #include <span>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -144,15 +144,22 @@ class Failures {
 public:
     /// @brief Records a failure
     ///
-    /// @tparam Parts Types of the values that make up the description
-    /// @param parts Values streamed one after another to form the description
-    template <typename... Parts> void add(const Parts &...parts)
+    /// @param description Description of the failure
+    void add(std::string description)
     {
-        std::ostringstream description;
-        (description << ... << parts);
         const std::lock_guard<std::mutex> lock{mutex};
-        descriptions.push_back(description.str());
+        descriptions.push_back(std::move(description));
         failed.store(true, std::memory_order_relaxed);
+    }
+
+    /// @brief Records a failure with a formatted description
+    ///
+    /// @tparam Args Types of the values that the description formats
+    /// @param format Format string for the description, as std::format() takes it
+    /// @param args Values that the format string formats
+    template <typename... Args> void add(std::format_string<Args...> format, Args &&...args)
+    {
+        add(std::format(format, std::forward<Args>(args)...));
     }
 
     /// @brief Checks whether any failure has been recorded
@@ -409,21 +416,22 @@ openDevice(const std::string &path)
     struct stat statbuf;
     if (stat(path.c_str(), &statbuf) != 0) {
         const int err{errno};
-        std::cerr << "Unable to find " << path << ": " << std::strerror(err) << '\n';
+        std::cerr << std::format("Unable to find {}: {}\n", path, std::strerror(err));
         return {};
     }
     if (!S_ISBLK(statbuf.st_mode)) {
-        std::cerr << path << " is not a block device; use --directory for a file on a file system\n";
+        std::cerr << std::format("{} is not a block device; use --directory for a file on a file system\n",
+                                 path);
         return {};
     }
     const int fd{open(path.c_str(), O_RDWR | O_EXCL | O_CLOEXEC)};
     if (fd == -1) {
         const int err{errno};
         if (err == EBUSY) {
-            std::cerr << path << " is busy: it is mounted or in use by another program\n";
+            std::cerr << std::format("{} is busy: it is mounted or in use by another program\n", path);
         }
         else {
-            std::cerr << "Unable to open " << path << ": " << std::strerror(err) << '\n';
+            std::cerr << std::format("Unable to open {}: {}\n", path, std::strerror(err));
         }
         return {};
     }
@@ -496,15 +504,15 @@ checkReadVisibility(int fd, hipFileHandle_t handle, void *device_buffer, const O
 
     // The file holds both patterns, the second starting at buffer_size
     if (buffer_size > std::numeric_limits<size_t>::max() / 2 || !std::in_range<hoff_t>(2 * buffer_size)) {
-        failures.add("The buffer is too large to test (", buffer_size, " bytes)");
+        failures.add("The buffer is too large to test ({} bytes)", buffer_size);
         return failures.take();
     }
 
     const size_t cache_line_size{cpuCacheLineSize()};
     if (cache_line_size % sizeof(uint32_t) != 0 || PATTERN_CHUNK_SIZE % cache_line_size != 0 ||
         buffer_size % cache_line_size != 0 || address(device_buffer) % cache_line_size != 0) {
-        failures.add("The buffer must be aligned to, and a multiple of, the ", cache_line_size,
-                     "-byte CPU cache line size");
+        failures.add("The buffer must be aligned to, and a multiple of, the {}-byte CPU cache line size",
+                     cache_line_size);
         return failures.take();
     }
     const size_t cache_line_stride{cache_line_size / sizeof(uint32_t)};
@@ -515,7 +523,7 @@ checkReadVisibility(int fd, hipFileHandle_t handle, void *device_buffer, const O
     // No two lines share a value in either pattern, so a watcher can tell its
     // line's old and new values from data meant for any other line.
     if (2 * cache_line_count > size_t{UINT32_MAX} + 1) {
-        failures.add("The buffer has too many cache lines (", cache_line_count, ") for unique 32-bit values");
+        failures.add("The buffer has too many cache lines ({}) for unique 32-bit values", cache_line_count);
         return failures.take();
     }
     auto pattern_value{[cache_line_count](size_t pattern, size_t line) {
@@ -536,7 +544,7 @@ checkReadVisibility(int fd, hipFileHandle_t handle, void *device_buffer, const O
             }
             if (!writeAll(fd, std::as_bytes(values),
                           static_cast<hoff_t>(pattern * buffer_size + chunk_offset))) {
-                failures.add("Writing the test patterns failed: ", std::strerror(errno));
+                failures.add("Writing the test patterns failed: {}", std::strerror(errno));
                 return failures.take();
             }
             if (pattern == 0 && hipMemcpy(bytesAt(device_buffer, chunk_offset), values.data(), chunk_bytes,
@@ -553,7 +561,7 @@ checkReadVisibility(int fd, hipFileHandle_t handle, void *device_buffer, const O
     // The fastpath's direct reads bypass the page cache, so the patterns must be
     // in storage before the first hipFileRead
     if (fdatasync(fd) != 0) {
-        failures.add("Flushing the test patterns to storage failed: ", std::strerror(errno));
+        failures.add("Flushing the test patterns to storage failed: {}", std::strerror(errno));
         return failures.take();
     }
 
@@ -596,7 +604,7 @@ checkReadVisibility(int fd, hipFileHandle_t handle, void *device_buffer, const O
 
             watchers.emplace_back([&, w, line, value, cpu]() {
                 if (!pinCurrentThread(cpu)) {
-                    failures.add("Watcher ", w, " could not be pinned to CPU ", cpu);
+                    failures.add("Watcher {} could not be pinned to CPU {}", w, cpu);
                 }
 
                 for (size_t iteration{0};; iteration++) {
@@ -608,8 +616,9 @@ checkReadVisibility(int fd, hipFileHandle_t handle, void *device_buffer, const O
                     const uint32_t old_value{pattern_value(iteration % 2, line)};
                     const uint32_t new_value{pattern_value((iteration + 1) % 2, line)};
                     if (*value != old_value) {
-                        failures.add("Iteration ", iteration, ", watcher ", w, " (cache line ", line,
-                                     "): did not observe the previous value");
+                        failures.add(
+                            "Iteration {}, watcher {} (cache line {}): did not observe the previous value",
+                            iteration, w, line);
                     }
                     watchers_ready.fetch_add(1, std::memory_order_release);
 
@@ -617,19 +626,25 @@ checkReadVisibility(int fd, hipFileHandle_t handle, void *device_buffer, const O
                         const ReadState state{read_state.load(std::memory_order_acquire)};
                         // The acquire load orders cacheable memory, but PCIe GPU memory is mapped
                         // write-combined, which x86 allows to be read speculatively and out of order.
+                        // The fence orders reads of GPU memory, which ThreadSanitizer doesn't track.
+                        HIPFILE_WARN_TSAN_FENCE_OFF
                         std::atomic_thread_fence(std::memory_order_seq_cst);
+                        HIPFILE_WARN_TSAN_FENCE_ON
                         const uint32_t observed{*value};
                         if (observed == new_value) {
                             break;
                         }
                         if (observed != old_value) {
-                            failures.add("Iteration ", iteration, ", watcher ", w, " (cache line ", line,
-                                         "): observed an unexpected value: ", observed);
+                            failures.add(
+                                "Iteration {}, watcher {} (cache line {}): observed an unexpected value: {}",
+                                iteration, w, line, observed);
                             break;
                         }
                         if (state == ReadState::Succeeded) {
-                            failures.add("Iteration ", iteration, ", watcher ", w, " (cache line ", line,
-                                         "): observed a stale value after hipFileRead returned");
+                            failures.add(
+                                "Iteration {}, watcher {} (cache line {}): observed a stale value after "
+                                "hipFileRead returned",
+                                iteration, w, line);
                             break;
                         }
                         if (state == ReadState::Failed) {
@@ -643,7 +658,7 @@ checkReadVisibility(int fd, hipFileHandle_t handle, void *device_buffer, const O
         }
 
         if (!pinCurrentThread(reader_cpu)) {
-            failures.add("The thread calling hipFileRead could not be pinned to CPU ", reader_cpu);
+            failures.add("The thread calling hipFileRead could not be pinned to CPU {}", reader_cpu);
         }
 
         for (size_t iteration{0}; (!options.iterations || iteration < *options.iterations) &&
@@ -667,15 +682,15 @@ checkReadVisibility(int fd, hipFileHandle_t handle, void *device_buffer, const O
             // hipFileRead sets errno only when it returns -1; other negative values are
             // negated hipFileOpError_t codes
             if (nbytes == -1) {
-                failures.add("Iteration ", iteration, ": hipFileRead failed: ", std::strerror(read_errno));
+                failures.add("Iteration {}: hipFileRead failed: {}", iteration, std::strerror(read_errno));
             }
             else if (nbytes < 0) {
-                failures.add("Iteration ", iteration, ": hipFileRead failed with hipFile error ", -nbytes,
-                             ": ", hipFileGetOpErrorString(static_cast<hipFileOpError_t>(-nbytes)));
+                failures.add("Iteration {}: hipFileRead failed with hipFile error {}: {}", iteration, -nbytes,
+                             hipFileGetOpErrorString(static_cast<hipFileOpError_t>(-nbytes)));
             }
             else if (!read_succeeded) {
-                failures.add("Iteration ", iteration, ": hipFileRead returned ", nbytes, " of ", buffer_size,
-                             " bytes");
+                failures.add("Iteration {}: hipFileRead returned {} of {} bytes", iteration, nbytes,
+                             buffer_size);
             }
 
             iteration_boundary.arrive_and_wait();
@@ -742,19 +757,19 @@ runCheck(const Options &options)
 
     const int signal_number{stop_signal.load(std::memory_order_relaxed)};
     if (signal_number != 0) {
-        std::cerr << "Stopped by " << (signal_number == SIGTERM ? "SIGTERM" : "SIGINT") << '\n';
+        std::cerr << std::format("Stopped by {}\n", signal_number == SIGTERM ? "SIGTERM" : "SIGINT");
     }
     if (!failures.empty()) {
         for (const auto &failure : failures) {
             std::cerr << failure << '\n';
         }
-        std::cerr << passed_iterations << " iterations passed before the failure\n";
+        std::cerr << std::format("{} iterations passed before the failure\n", passed_iterations);
         return false;
     }
 
-    std::cout << passed_iterations << " iterations of " << options.buffer_size << " bytes on "
-              << options.cpu_count << (options.cpu_count == 1 ? " CPU" : " CPUs") << " passed in "
-              << elapsed.count() << " s\n";
+    std::cout << std::format("{} iterations of {} bytes on {} {} passed in {:g} s\n", passed_iterations,
+                             options.buffer_size, options.cpu_count, options.cpu_count == 1 ? "CPU" : "CPUs",
+                             elapsed.count());
     return true;
 }
 
@@ -849,14 +864,16 @@ main(int argc, char **argv)
         return EXIT_FAILURE;
     }
     if (device_arg && !force_arg) {
-        std::cerr << "Warning: --device overwrites the start of " << args::get(device_arg)
-                  << ", destroying any file system, partition table, or data there. Use --force to "
-                     "run the test on it anyway.\n";
+        std::cerr << std::format(
+            "Warning: --device overwrites the start of {}, destroying any file system, "
+            "partition table, or data there. Use --force to run the test on it anyway.\n",
+            args::get(device_arg));
         return EXIT_FAILURE;
     }
     if (!buffer_size) {
-        std::cerr << "--buffer-size must be a number of bytes, optionally followed by K, M, or G: "
-                  << args::get(buffer_size_arg) << '\n';
+        std::cerr << std::format(
+            "--buffer-size must be a number of bytes, optionally followed by K, M, or G: {}\n",
+            args::get(buffer_size_arg));
         return EXIT_FAILURE;
     }
     if (options.buffer_size == 0 || options.buffer_size % BUFFER_SIZE_GRANULARITY != 0) {
@@ -864,8 +881,8 @@ main(int argc, char **argv)
         return EXIT_FAILURE;
     }
     if (options.buffer_size > maxReadSize()) {
-        std::cerr << "--buffer-size can be at most " << maxReadSize()
-                  << " bytes, the most one hipFileRead can read\n";
+        std::cerr << std::format("--buffer-size can be at most {} bytes, the most one hipFileRead can read\n",
+                                 maxReadSize());
         return EXIT_FAILURE;
     }
     if (args::get(cpus_arg) == 0) {
@@ -874,13 +891,14 @@ main(int argc, char **argv)
     }
     if (args::get(cpus_arg) > max_cpu_count) {
         if (max_cpu_count < allowed_cpu_count) {
-            std::cerr << "Using " << max_cpu_count << " CPUs: a watcher for each of the " << max_cpu_count - 1
-                      << " cache lines of the " << options.buffer_size
-                      << "-byte buffer, and the thread calling hipFileRead\n";
+            std::cerr << std::format(
+                "Using {} CPUs: a watcher for each of the {} cache lines of the {}-byte buffer, "
+                "and the thread calling hipFileRead\n",
+                max_cpu_count, max_cpu_count - 1, options.buffer_size);
         }
         else {
-            std::cerr << "Using " << max_cpu_count << (max_cpu_count == 1 ? " CPU" : " CPUs")
-                      << ", all this process may run on\n";
+            std::cerr << std::format("Using {} {}, all this process may run on\n", max_cpu_count,
+                                     max_cpu_count == 1 ? "CPU" : "CPUs");
         }
     }
 
@@ -892,18 +910,21 @@ main(int argc, char **argv)
     int large_bar{};
     if (hipGetDevice(&device) != hipSuccess ||
         hipDeviceGetAttribute(&large_bar, hipDeviceAttributeIsLargeBar, device) != hipSuccess) {
-        std::cerr << "Unable to query HIP device " << device << '\n';
+        std::cerr << std::format("Unable to query HIP device {}\n", device);
         return EXIT_FAILURE;
     }
     if (!large_bar) {
         // Keep this marker synchronized with SKIP_REGULAR_EXPRESSION in test/amd_detail/CMakeLists.txt.
-        std::cerr << "VRAM is not CPU-accessible on device " << device
-                  << "; the test needs a PCIe GPU with a large BAR or a GPU connected via XGMI\n";
+        std::cerr << std::format(
+            "VRAM is not CPU-accessible on device {}; the test needs a PCIe GPU with a large "
+            "BAR or a GPU connected via XGMI\n",
+            device);
         return EXIT_FAILURE;
     }
 
     if (!stopOnSignals()) {
-        std::cerr << "Unable to install the SIGTERM and SIGINT handlers: " << std::strerror(errno) << '\n';
+        std::cerr << std::format("Unable to install the SIGTERM and SIGINT handlers: {}\n",
+                                 std::strerror(errno));
         return EXIT_FAILURE;
     }
 

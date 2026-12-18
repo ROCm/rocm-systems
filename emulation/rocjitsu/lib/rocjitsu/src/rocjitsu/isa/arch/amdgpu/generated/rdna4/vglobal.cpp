@@ -37,6 +37,7 @@ GlobalLoadU8Vglobal::GlobalLoadU8Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
@@ -74,6 +75,7 @@ GlobalLoadI8Vglobal::GlobalLoadI8Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
@@ -111,6 +113,7 @@ GlobalLoadU16Vglobal::GlobalLoadU16Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
@@ -148,6 +151,7 @@ GlobalLoadI16Vglobal::GlobalLoadI16Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
@@ -185,6 +189,7 @@ GlobalLoadB32Vglobal::GlobalLoadB32Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
@@ -222,6 +227,7 @@ GlobalLoadB64Vglobal::GlobalLoadB64Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
@@ -259,6 +265,7 @@ GlobalLoadB96Vglobal::GlobalLoadB96Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
@@ -296,6 +303,7 @@ GlobalLoadB128Vglobal::GlobalLoadB128Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
@@ -333,6 +341,7 @@ GlobalStoreB8Vglobal::GlobalStoreB8Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   vsrc.set_register_byte_mask(0x1);
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::STORECNT, amdgpu::MemoryCompletionClass::UNORDERED}});
@@ -370,6 +379,7 @@ GlobalStoreB16Vglobal::GlobalStoreB16Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   vsrc.set_register_byte_mask(0x3);
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::STORECNT, amdgpu::MemoryCompletionClass::UNORDERED}});
@@ -407,6 +417,7 @@ GlobalStoreB32Vglobal::GlobalStoreB32Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::STORECNT, amdgpu::MemoryCompletionClass::UNORDERED}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -443,6 +454,7 @@ GlobalStoreB64Vglobal::GlobalStoreB64Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::STORECNT, amdgpu::MemoryCompletionClass::UNORDERED}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -479,6 +491,7 @@ GlobalStoreB96Vglobal::GlobalStoreB96Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::STORECNT, amdgpu::MemoryCompletionClass::UNORDERED}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -515,6 +528,7 @@ GlobalStoreB128Vglobal::GlobalStoreB128Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::STORECNT, amdgpu::MemoryCompletionClass::UNORDERED}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -551,6 +565,7 @@ GlobalLoadD16U8Vglobal::GlobalLoadD16U8Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -595,6 +610,7 @@ GlobalLoadD16I8Vglobal::GlobalLoadD16I8Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -639,6 +655,7 @@ GlobalLoadD16B16Vglobal::GlobalLoadD16B16Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -683,6 +700,7 @@ GlobalLoadD16HiU8Vglobal::GlobalLoadD16HiU8Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -727,6 +745,7 @@ GlobalLoadD16HiI8Vglobal::GlobalLoadD16HiI8Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -771,6 +790,7 @@ GlobalLoadD16HiB16Vglobal::GlobalLoadD16HiB16Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
   flags_ |= MEMORY_WAIT_PRODUCER;
@@ -815,6 +835,7 @@ GlobalStoreD16HiB8Vglobal::GlobalStoreD16HiB8Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   vsrc.set_register_byte_mask(0x4);
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::STORECNT, amdgpu::MemoryCompletionClass::UNORDERED}});
@@ -853,6 +874,7 @@ GlobalStoreD16HiB16Vglobal::GlobalStoreD16HiB16Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= DIRECT_REGISTER_ACCESSES;
   vsrc.set_register_byte_mask(0xc);
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::STORECNT, amdgpu::MemoryCompletionClass::UNORDERED}});
@@ -985,9 +1007,10 @@ DecodeResult decodeGlobalWbVglobal(const MachineInst *opcode,
 }
 } // namespace detail
 
-GlobalAtomicSwapB32Vglobal::GlobalAtomicSwapB32Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_swap_b32", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicSwapB32Vglobal)),
+VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands::VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+    std::in_place_index_t<0>, std::string_view mnemonic, const MachineInst *inst,
+    InstructionExecutionId id)
+    : Vglobal(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
       vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
             reinterpret_cast<const OpEncoding *>(inst)->vaddr),
@@ -1014,6 +1037,12 @@ GlobalAtomicSwapB32Vglobal::GlobalAtomicSwapB32Vglobal(const MachineInst *inst)
       (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
                                               : amdgpu::MemoryCompletionClass::UNORDERED)}});
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+GlobalAtomicSwapB32Vglobal::GlobalAtomicSwapB32Vglobal(const MachineInst *inst)
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_swap_b32", inst,
+          InstructionExecutionId::GlobalAtomicSwapB32Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_SWAP_B32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1077,34 +1106,9 @@ DecodeResult decodeGlobalAtomicCmpswapB32Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicAddU32Vglobal::GlobalAtomicAddU32Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_add_u32", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicAddU32Vglobal)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_add_u32", inst,
+          InstructionExecutionId::GlobalAtomicAddU32Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_ADD_U32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1122,34 +1126,9 @@ DecodeResult decodeGlobalAtomicAddU32Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicSubU32Vglobal::GlobalAtomicSubU32Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_sub_u32", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicSubU32Vglobal)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_sub_u32", inst,
+          InstructionExecutionId::GlobalAtomicSubU32Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_SUB_U32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1167,34 +1146,9 @@ DecodeResult decodeGlobalAtomicSubU32Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicSubClampU32Vglobal::GlobalAtomicSubClampU32Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_sub_clamp_u32", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicSubClampU32Vglobal)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_sub_clamp_u32", inst,
+          InstructionExecutionId::GlobalAtomicSubClampU32Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_SUB_CLAMP_U32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1213,34 +1167,9 @@ DecodeResult decodeGlobalAtomicSubClampU32Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicMinI32Vglobal::GlobalAtomicMinI32Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_min_i32", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicMinI32Vglobal)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_min_i32", inst,
+          InstructionExecutionId::GlobalAtomicMinI32Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_MIN_I32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1258,34 +1187,9 @@ DecodeResult decodeGlobalAtomicMinI32Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicMinU32Vglobal::GlobalAtomicMinU32Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_min_u32", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicMinU32Vglobal)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_min_u32", inst,
+          InstructionExecutionId::GlobalAtomicMinU32Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_MIN_U32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1303,34 +1207,9 @@ DecodeResult decodeGlobalAtomicMinU32Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicMaxI32Vglobal::GlobalAtomicMaxI32Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_max_i32", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicMaxI32Vglobal)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_max_i32", inst,
+          InstructionExecutionId::GlobalAtomicMaxI32Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_MAX_I32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1348,34 +1227,9 @@ DecodeResult decodeGlobalAtomicMaxI32Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicMaxU32Vglobal::GlobalAtomicMaxU32Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_max_u32", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicMaxU32Vglobal)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_max_u32", inst,
+          InstructionExecutionId::GlobalAtomicMaxU32Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_MAX_U32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1393,34 +1247,9 @@ DecodeResult decodeGlobalAtomicMaxU32Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicAndB32Vglobal::GlobalAtomicAndB32Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_and_b32", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicAndB32Vglobal)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_and_b32", inst,
+          InstructionExecutionId::GlobalAtomicAndB32Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_AND_B32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1438,34 +1267,9 @@ DecodeResult decodeGlobalAtomicAndB32Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicOrB32Vglobal::GlobalAtomicOrB32Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_or_b32", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicOrB32Vglobal)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_or_b32", inst,
+          InstructionExecutionId::GlobalAtomicOrB32Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_OR_B32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1483,34 +1287,9 @@ DecodeResult decodeGlobalAtomicOrB32Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicXorB32Vglobal::GlobalAtomicXorB32Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_xor_b32", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicXorB32Vglobal)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_xor_b32", inst,
+          InstructionExecutionId::GlobalAtomicXorB32Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_XOR_B32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1528,34 +1307,9 @@ DecodeResult decodeGlobalAtomicXorB32Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicIncU32Vglobal::GlobalAtomicIncU32Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_inc_u32", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicIncU32Vglobal)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_inc_u32", inst,
+          InstructionExecutionId::GlobalAtomicIncU32Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_INC_U32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1573,34 +1327,9 @@ DecodeResult decodeGlobalAtomicIncU32Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicDecU32Vglobal::GlobalAtomicDecU32Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_dec_u32", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicDecU32Vglobal)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_dec_u32", inst,
+          InstructionExecutionId::GlobalAtomicDecU32Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_DEC_U32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1617,9 +1346,10 @@ DecodeResult decodeGlobalAtomicDecU32Vglobal(const MachineInst *opcode,
 }
 } // namespace detail
 
-GlobalAtomicSwapB64Vglobal::GlobalAtomicSwapB64Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_swap_b64", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicSwapB64Vglobal)),
+VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands::VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+    std::in_place_index_t<1>, std::string_view mnemonic, const MachineInst *inst,
+    InstructionExecutionId id)
+    : Vglobal(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
       vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
             reinterpret_cast<const OpEncoding *>(inst)->vaddr),
@@ -1646,6 +1376,12 @@ GlobalAtomicSwapB64Vglobal::GlobalAtomicSwapB64Vglobal(const MachineInst *inst)
       (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
                                               : amdgpu::MemoryCompletionClass::UNORDERED)}});
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+GlobalAtomicSwapB64Vglobal::GlobalAtomicSwapB64Vglobal(const MachineInst *inst)
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<1>, "global_atomic_swap_b64", inst,
+          InstructionExecutionId::GlobalAtomicSwapB64Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_SWAP_B64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1709,34 +1445,9 @@ DecodeResult decodeGlobalAtomicCmpswapB64Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicAddU64Vglobal::GlobalAtomicAddU64Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_add_u64", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicAddU64Vglobal)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<1>, "global_atomic_add_u64", inst,
+          InstructionExecutionId::GlobalAtomicAddU64Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_ADD_U64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1754,34 +1465,9 @@ DecodeResult decodeGlobalAtomicAddU64Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicSubU64Vglobal::GlobalAtomicSubU64Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_sub_u64", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicSubU64Vglobal)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<1>, "global_atomic_sub_u64", inst,
+          InstructionExecutionId::GlobalAtomicSubU64Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_SUB_U64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1799,34 +1485,9 @@ DecodeResult decodeGlobalAtomicSubU64Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicMinI64Vglobal::GlobalAtomicMinI64Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_min_i64", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicMinI64Vglobal)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<1>, "global_atomic_min_i64", inst,
+          InstructionExecutionId::GlobalAtomicMinI64Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_MIN_I64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1844,34 +1505,9 @@ DecodeResult decodeGlobalAtomicMinI64Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicMinU64Vglobal::GlobalAtomicMinU64Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_min_u64", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicMinU64Vglobal)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<1>, "global_atomic_min_u64", inst,
+          InstructionExecutionId::GlobalAtomicMinU64Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_MIN_U64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1889,34 +1525,9 @@ DecodeResult decodeGlobalAtomicMinU64Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicMaxI64Vglobal::GlobalAtomicMaxI64Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_max_i64", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicMaxI64Vglobal)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<1>, "global_atomic_max_i64", inst,
+          InstructionExecutionId::GlobalAtomicMaxI64Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_MAX_I64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1934,34 +1545,9 @@ DecodeResult decodeGlobalAtomicMaxI64Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicMaxU64Vglobal::GlobalAtomicMaxU64Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_max_u64", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicMaxU64Vglobal)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<1>, "global_atomic_max_u64", inst,
+          InstructionExecutionId::GlobalAtomicMaxU64Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_MAX_U64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -1979,34 +1565,9 @@ DecodeResult decodeGlobalAtomicMaxU64Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicAndB64Vglobal::GlobalAtomicAndB64Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_and_b64", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicAndB64Vglobal)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<1>, "global_atomic_and_b64", inst,
+          InstructionExecutionId::GlobalAtomicAndB64Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_AND_B64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -2024,34 +1585,9 @@ DecodeResult decodeGlobalAtomicAndB64Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicOrB64Vglobal::GlobalAtomicOrB64Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_or_b64", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicOrB64Vglobal)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<1>, "global_atomic_or_b64", inst,
+          InstructionExecutionId::GlobalAtomicOrB64Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_OR_B64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -2069,34 +1605,9 @@ DecodeResult decodeGlobalAtomicOrB64Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicXorB64Vglobal::GlobalAtomicXorB64Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_xor_b64", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicXorB64Vglobal)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<1>, "global_atomic_xor_b64", inst,
+          InstructionExecutionId::GlobalAtomicXorB64Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_XOR_B64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -2114,34 +1625,9 @@ DecodeResult decodeGlobalAtomicXorB64Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicIncU64Vglobal::GlobalAtomicIncU64Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_inc_u64", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicIncU64Vglobal)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<1>, "global_atomic_inc_u64", inst,
+          InstructionExecutionId::GlobalAtomicIncU64Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_INC_U64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -2159,34 +1645,9 @@ DecodeResult decodeGlobalAtomicIncU64Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicDecU64Vglobal::GlobalAtomicDecU64Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_dec_u64", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicDecU64Vglobal)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<1>, "global_atomic_dec_u64", inst,
+          InstructionExecutionId::GlobalAtomicDecU64Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_DEC_U64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -2226,34 +1687,9 @@ DecodeResult decodeGlobalWbinvVglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicCondSubU32Vglobal::GlobalAtomicCondSubU32Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_cond_sub_u32", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicCondSubU32Vglobal)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_cond_sub_u32", inst,
+          InstructionExecutionId::GlobalAtomicCondSubU32Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_COND_SUB_U32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -2272,34 +1708,9 @@ DecodeResult decodeGlobalAtomicCondSubU32Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicMinNumF32Vglobal::GlobalAtomicMinNumF32Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_min_num_f32", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicMinNumF32Vglobal)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_min_num_f32", inst,
+          InstructionExecutionId::GlobalAtomicMinNumF32Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_MIN_NUM_F32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -2318,34 +1729,9 @@ DecodeResult decodeGlobalAtomicMinNumF32Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicMaxNumF32Vglobal::GlobalAtomicMaxNumF32Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_max_num_f32", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicMaxNumF32Vglobal)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_max_num_f32", inst,
+          InstructionExecutionId::GlobalAtomicMaxNumF32Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_MAX_NUM_F32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -2440,34 +1826,9 @@ DecodeResult decodeGlobalStoreBlockVglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicAddF32Vglobal::GlobalAtomicAddF32Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_add_f32", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicAddF32Vglobal)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_add_f32", inst,
+          InstructionExecutionId::GlobalAtomicAddF32Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_ADD_F32);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -2563,34 +1924,9 @@ DecodeResult decodeGlobalLoadTrB64Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicPkAddF16Vglobal::GlobalAtomicPkAddF16Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_pk_add_f16", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicPkAddF16Vglobal)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_pk_add_f16", inst,
+          InstructionExecutionId::GlobalAtomicPkAddF16Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_PK_ADD_F16);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -2609,34 +1945,9 @@ DecodeResult decodeGlobalAtomicPkAddF16Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicPkAddBf16Vglobal::GlobalAtomicPkAddBf16Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_pk_add_bf16", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicPkAddBf16Vglobal)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), gpumem_in(32, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<0>, "global_atomic_pk_add_bf16", inst,
+          InstructionExecutionId::GlobalAtomicPkAddBf16Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_PK_ADD_BF16);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }
@@ -2655,34 +1966,9 @@ DecodeResult decodeGlobalAtomicPkAddBf16Vglobal(const MachineInst *opcode,
 } // namespace detail
 
 GlobalAtomicOrderedAddB64Vglobal::GlobalAtomicOrderedAddB64Vglobal(const MachineInst *inst)
-    : Vglobal("global_atomic_ordered_add_b64", reinterpret_cast<const OpEncoding *>(inst),
-              selected_exec_fn(InstructionExecutionId::GlobalAtomicOrderedAddB64Vglobal)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      vaddr(vflat_vaddr_bits(reinterpret_cast<const OpEncoding *>(inst)), OperandType::OPR_VGPR,
-            reinterpret_cast<const OpEncoding *>(inst)->vaddr),
-      vsrc(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vsrc),
-      saddr(64, OperandType::OPR_SREG, reinterpret_cast<const OpEncoding *>(inst)->saddr),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), gpumem_in(64, OperandType::OPR_GPUMEM, 0) {
-  src_operands_[0] = &vaddr;
-  src_operands_[1] = &vsrc;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  num_src_ = 3;
-  num_dst_ = 1;
-  if (inst_.saddr != OPR_SREG_NULL) {
-    src_operands_[num_src_++] = &saddr;
-  }
-  if (amdgpu::gfx12_atomic_returns(inst_.th)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info({amdgpu::MemoryCounterObligation{
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::WaitCounterType::LOADCNT
-                                              : amdgpu::WaitCounterType::STORECNT),
-      (amdgpu::gfx12_atomic_returns(inst_.th) ? amdgpu::MemoryCompletionClass::VMEM
-                                              : amdgpu::MemoryCompletionClass::UNORDERED)}});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : VglobalVdstVaddrVsrcSaddrGpumemGpumemInOperands(
+          std::in_place_index<1>, "global_atomic_ordered_add_b64", inst,
+          InstructionExecutionId::GlobalAtomicOrderedAddB64Vglobal) {
   set_amdgpu_operation(amdgpu::Operation::GLOBAL_ATOMIC_ORDERED_ADD_B64);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Global, amdgpu::MemoryKind::Atomic);
 }

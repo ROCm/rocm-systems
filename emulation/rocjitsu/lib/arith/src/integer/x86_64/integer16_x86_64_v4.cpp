@@ -18,14 +18,16 @@ namespace rocjitsu::arith {
 template <Integer16 Op, bool Signed, bool Packed>
 void integer16_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
                          const uint32_t *b) {
-  const int d_shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  const int d_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   if constexpr (!Packed) {
-    mode = (mode & RJ_ARITH_ALU_HIGH_A ? RJ_ARITH_PK_LO_A_HIGH : 0) |
-           (mode & RJ_ARITH_ALU_HIGH_B ? RJ_ARITH_PK_LO_B_HIGH : 0) |
-           (mode & RJ_ARITH_ALU_CLAMP ? RJ_ARITH_PK_CLAMP : 0);
+    mode = (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? RJ_INTERNAL_ARITH_PK_LO_A_HIGH : 0) |
+           (mode & RJ_INTERNAL_ARITH_ALU_HIGH_B ? RJ_INTERNAL_ARITH_PK_LO_B_HIGH : 0) |
+           (mode & RJ_INTERNAL_ARITH_ALU_CLAMP ? RJ_INTERNAL_ARITH_PK_CLAMP : 0);
   }
-  auto sa = packed_integer_selection(mode & RJ_ARITH_PK_LO_A_HIGH, mode & RJ_ARITH_PK_HI_A_LOW);
-  auto sb = packed_integer_selection(mode & RJ_ARITH_PK_LO_B_HIGH, mode & RJ_ARITH_PK_HI_B_LOW);
+  auto sa = packed_integer_selection(mode & RJ_INTERNAL_ARITH_PK_LO_A_HIGH,
+                                     mode & RJ_INTERNAL_ARITH_PK_HI_A_LOW);
+  auto sb = packed_integer_selection(mode & RJ_INTERNAL_ARITH_PK_LO_B_HIGH,
+                                     mode & RJ_INTERNAL_ARITH_PK_HI_B_LOW);
   for (int lane = 0; lane < 32; lane += 16) {
     auto x =
         _mm512_shuffle_epi8(_mm512_loadu_si512(reinterpret_cast<const __m512i *>(a + lane)), sa);
@@ -33,12 +35,12 @@ void integer16_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *d, const u
         _mm512_shuffle_epi8(_mm512_loadu_si512(reinterpret_cast<const __m512i *>(b + lane)), sb);
     __m512i result;
     if constexpr (Op == Integer16::Add) {
-      result = mode & RJ_ARITH_PK_CLAMP
+      result = mode & RJ_INTERNAL_ARITH_PK_CLAMP
                    ? (Signed ? _mm512_adds_epi16(x, y) : _mm512_adds_epu16(x, y))
                    : _mm512_add_epi16(x, y);
     }
     if constexpr (Op == Integer16::Sub) {
-      result = mode & RJ_ARITH_PK_CLAMP
+      result = mode & RJ_INTERNAL_ARITH_PK_CLAMP
                    ? (Signed ? _mm512_subs_epi16(x, y) : _mm512_subs_epu16(x, y))
                    : _mm512_sub_epi16(x, y);
     }
@@ -51,7 +53,7 @@ void integer16_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *d, const u
     if constexpr (Op == Integer16::Mul || Op == Integer16::MulClamp) {
       result = _mm512_mullo_epi16(x, y);
       if constexpr (Op == Integer16::MulClamp) {
-        if (mode & RJ_ARITH_PK_CLAMP) {
+        if (mode & RJ_INTERNAL_ARITH_PK_CLAMP) {
           auto overflow =
               _mm512_cmpneq_epi16_mask(_mm512_mulhi_epu16(x, y), _mm512_setzero_si512());
           result = _mm512_mask_mov_epi16(result, overflow, _mm512_set1_epi16(-1));

@@ -35,6 +35,7 @@ DETAILS = " =============== Diagnostic Details =================="
 LIMITS = 13
 NO_LIMIT = "No temperature or voltage limit could be compared."
 STACK_LIMIT = 2 << 20  # a diagnostic response is about 7 MB
+RDC_ST_NOT_SUPPORTED = 1  # rdci exits with the status of a call that failed
 
 
 def _small_stack():
@@ -140,6 +141,20 @@ def _in_range(gpus):
     return " ".join(f"GPU {g}: {LIMITS} limits in range." for g in gpus)
 
 
+def _device_lines(details, check):
+    """The " Device N" lines rdci prints under one check's info line, before the next check's."""
+    lines = None
+    for line in details:
+        if line.startswith(check + ":"):
+            lines = []
+        elif lines is not None:
+            if not line.startswith(" Device "):
+                break
+            lines.append(line)
+    assert lines is not None, details
+    return lines
+
+
 def test_topology_pairs_the_groups_gpus_by_index(tools, tmp_path):
     with _rdcd(tools, tmp_path, gpus=3) as d:
         status, details = _diag(d, _group(d, "topology", [1, 2]))
@@ -211,10 +226,12 @@ def test_processes_that_start_while_the_list_is_read_are_named(tools, tmp_path):
     assert len(info) == 1, details
     pids = [int(p) for p in re.findall(r"Process: (\d+),", info[0])]
     assert len(pids) >= 3, info  # 2, and 1 more than the count call found
-    # The fake runs process 1000 + i on GPU i % RDC_FAKE_GPUS.
+    # The fake runs process 1000 + i on GPU i % RDC_FAKE_GPUS. Only this check's lines: the ROCr
+    # checks print a line per GPU too.
+    processes = _device_lines(details, PROCESSES)
     for gpu in range(NUM_GPUS):
         on_gpu = " ".join(str(p) for p in pids if (p - 1000) % NUM_GPUS == gpu)
-        lines = [line for line in details if line.startswith(f" Device {gpu} ")]
+        lines = [line for line in processes if line.startswith(f" Device {gpu} ")]
         assert lines == ([f" Device {gpu} Running process: {on_gpu}"] if on_gpu else []), details
 
 
@@ -236,11 +253,12 @@ def test_each_check_of_an_empty_group_is_skipped(tools, tmp_path):
         assert _info(check, "The group has no GPU.") in details, details
 
 
-def test_a_custom_run_logs_no_error(tools, tmp_path):
+def test_a_custom_run_is_not_supported_and_logs_no_error(tools, tmp_path):
     with _rdcd(tools, tmp_path) as d:
         gid = _group(d, "custom", range(NUM_GPUS))
         for _ in range(3):
-            d.ok("diag", "-g", gid, "-r", "1", "-c", "custom", timeout=60)
+            r = d.rdci("diag", "-g", gid, "-r", "1", "-c", "custom", timeout=60)
+            assert r.returncode == RDC_ST_NOT_SUPPORTED, f"{r.returncode}\n{r.stdout}{r.stderr}"
         log = d.out_log.read_text(errors="replace")
     errors = [line for line in log.splitlines() if " ERROR " in line]
     assert not [line for line in errors if "Custom diagnostic run" in line], errors

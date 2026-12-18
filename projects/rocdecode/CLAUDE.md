@@ -55,8 +55,11 @@ HIP, libva, libdrm_amdgpu, pthreads. Optional: FFmpeg (>= 4.0.4) for samples, ex
 **Always-on tests (no FFmpeg needed):**
 - `video_decodeRaw-{HEVC,AVC,AV1,VP9}` — raw elementary bitstream decode
 - `rocdec_Decode-HEVC` — low-level C API decode (rocdecDecode sample)
-- `rocDecode_Negative_API_Tests` — invalid parameter tests for all public API functions
+- `rocDecode_Negative_API_Tests` — invalid parameter tests for all public API functions, plus crafted malformed IVF files (bad frame sizes, short headers, truncated AV1 sequence headers) that `rocDecCreateBitstreamReader` must probe without crashing
 - `video_decodeCaps` — query hardware decoder capabilities (videoDecodeCaps sample)
+- `rocDecode_Destroy_At_Exit_Test` — destroys a decoder from a static object's destructor at process exit, after rocDecode's internal VA context is gone
+- `rocDecode_Device_Context_Test` — decoder on device N used from a thread on device 0: frames imported and freed, caller's device restored (skipped with fewer than two GPUs)
+- `video_decodeRaw-invalid-mem-type` — videoDecodeRaw with `-m 9` must fail with RocVideoDecoder's invalid output surface memory type error
 
 
 **Extended tests (require FFmpeg + `ENABLE_EXTENDED_TESTS=ON`):**

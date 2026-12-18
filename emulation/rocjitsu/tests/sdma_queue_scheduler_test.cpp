@@ -912,6 +912,122 @@ TEST_F(SdmaQueueSchedulerTest, GracefulDetachPreservesBlockedPacketStateUntilItD
   EXPECT_TRUE(gpu_vm_.unregister_address_space(address_space_));
 }
 
+TEST_F(SdmaQueueSchedulerTest, DestroyPreservesRetiredPacketUntilCursorIsPublished) {
+  constexpr uint32_t destination = 0x300;
+  const std::array<uint32_t, 4> fence = {5, destination, 0, 17};
+  memory_->store(kRing, fence);
+  auto publish = std::make_shared<std::atomic<bool>>(false);
+  SdmaPacketCallbacks callbacks;
+  callbacks.admit_memory_ingress = [publish](const GpuVmAccess &,
+                                             std::span<const MemoryIngressSpan> spans) {
+    for (const auto &span : spans) {
+      if (span.address == kReadPointer && span.access == VmAccessKind::Write && !publish->load()) {
+        return MemoryIngressAdmission{.outcome = VmAccessOutcome::Unavailable, .permit = {}};
+      }
+    }
+    return MemoryIngressAdmission{};
+  };
+  const auto queue = scheduler_.attach(queue_info(), std::move(callbacks));
+  ASSERT_TRUE(queue);
+  ASSERT_EQ(scheduler_.notify(queue, sizeof(fence)), QueueSubmissionStatus::Accepted);
+  ASSERT_TRUE(wait_until([&] { return memory_->load<uint32_t>(destination) == 17; }));
+  EXPECT_EQ(scheduler_.prepare_detach(queue, QueueCloseMode::Destroy),
+            QueuePrepareCloseStatus::Busy);
+  EXPECT_EQ(memory_->load<uint64_t>(kReadPointer), 0u);
+  memory_->store<uint32_t>(destination, 42); // A retry must not replay the fence.
+  publish->store(true);
+  ASSERT_TRUE(wait_until([&] { return memory_->load<uint64_t>(kReadPointer) == sizeof(fence); }));
+  EXPECT_EQ(scheduler_.prepare_detach(queue, QueueCloseMode::Destroy),
+            QueuePrepareCloseStatus::Ready);
+  EXPECT_EQ(memory_->load<uint32_t>(destination), 42u);
+}
+
+TEST_F(SdmaQueueSchedulerTest, OnlyPermanentRemovalCancelsAPollAfterAFence) {
+  constexpr uint32_t indirect = 0x200;
+  constexpr uint32_t destination = 0x300;
+  constexpr uint32_t poll = 0x308;
+  const std::array<uint32_t, 4> first = {5, destination, 0, 17};
+  const std::array<uint32_t, 6> wait = {8u | (1u << 31) | (3u << 28), poll, 0, 1, UINT32_MAX, 0};
+  const std::array<uint32_t, 4> last = {5, destination, 0, 42};
+  constexpr uint32_t dwords = first.size() + wait.size() + last.size();
+  const std::array<uint32_t, 6> root = {4, indirect, 0, dwords, 0, 0};
+
+  GpuQueueRegistry queues(gpu_vm_);
+  auto info = registration_info();
+  info.binding_factory = std::make_shared<SdmaQueueBindingFactory>(scheduler_);
+  for (bool use_indirect : {false, true}) {
+    SCOPED_TRACE(use_indirect);
+    memory_->store<uint64_t>(kReadPointer, 0);
+    memory_->store<uint32_t>(poll, 0);
+    memory_->store<uint32_t>(destination, 0);
+    if (use_indirect) {
+      memory_->store(kRing, root);
+    }
+    const uint64_t base = use_indirect ? indirect : kRing;
+    memory_->store(base, first);
+    memory_->store(base + sizeof(first), wait);
+    memory_->store(base + sizeof(first) + sizeof(wait), last);
+    const auto attempts = memory_->atomic_load_attempts_at(poll);
+    const QueueHandle queue = queues.register_queue(info);
+    ASSERT_TRUE(queue);
+    ASSERT_TRUE(
+        queues.submit_producer(queue, use_indirect ? sizeof(root) : dwords * sizeof(uint32_t)));
+    ASSERT_TRUE(wait_until([&] { return memory_->atomic_load_attempts_at(poll) > attempts; }));
+    EXPECT_EQ(memory_->load<uint32_t>(destination), 17u);
+
+    // MES would restore the initial cursor and replay the fence.
+    ASSERT_EQ(queues.unregister_queue(queue, QueueCloseMode::Preempt).status,
+              QueueCloseStatus::Busy);
+    ASSERT_TRUE(queues.unregister_queue(queue, QueueCloseMode::Destroy));
+    memory_->store<uint32_t>(poll, 1);
+    EXPECT_EQ(memory_->load<uint32_t>(destination), 17u);
+    EXPECT_EQ(memory_->load<uint64_t>(kReadPointer), use_indirect ? 0u : sizeof(first));
+  }
+}
+
+TEST_F(SdmaQueueSchedulerTest, DestroyDiscardsConditionalSkipWaitingForMoreInput) {
+  constexpr uint32_t condition = 0x300;
+  const std::array<uint32_t, 5> conditional = {9, condition, 0, 1, 7};
+  memory_->store(kRing, conditional);
+  const auto queue = scheduler_.attach(queue_info(), {});
+  ASSERT_TRUE(queue);
+  ASSERT_EQ(scheduler_.notify(queue, sizeof(conditional)), QueueSubmissionStatus::Accepted);
+  ASSERT_TRUE(wait_until([&] { return memory_->read_attempts() != 0; }));
+  EXPECT_EQ(scheduler_.prepare_detach(queue, QueueCloseMode::Preempt),
+            QueuePrepareCloseStatus::Busy);
+  EXPECT_EQ(scheduler_.prepare_detach(queue, QueueCloseMode::Destroy),
+            QueuePrepareCloseStatus::Ready);
+  EXPECT_EQ(memory_->load<uint64_t>(kReadPointer), 0u);
+}
+
+TEST_F(SdmaQueueSchedulerTest, ProducerFaultDuringCursorPublicationMakesDestroyTerminal) {
+  constexpr uint32_t destination = 0x300;
+  const std::array<uint32_t, 4> fence = {5, destination, 0, 17};
+  memory_->store(kRing, fence);
+  SdmaPacketCallbacks callbacks;
+  callbacks.admit_memory_ingress = [](const GpuVmAccess &,
+                                      std::span<const MemoryIngressSpan> spans) {
+    for (const auto &span : spans) {
+      if (span.address == kReadPointer && span.access == VmAccessKind::Write) {
+        return MemoryIngressAdmission{.outcome = VmAccessOutcome::Unavailable, .permit = {}};
+      }
+    }
+    return MemoryIngressAdmission{};
+  };
+  auto info = queue_info();
+  info.host_accessible = true;
+  const auto queue = scheduler_.attach(info, std::move(callbacks));
+  ASSERT_TRUE(queue);
+  ASSERT_EQ(scheduler_.notify(queue, sizeof(fence)), QueueSubmissionStatus::Accepted);
+  ASSERT_TRUE(wait_until([&] { return memory_->load<uint32_t>(destination) == 17; }));
+  memory_->return_next_atomic_load(VmAccessOutcome::Faulted);
+  ASSERT_EQ(scheduler_.notify(queue, sizeof(fence) + 4), QueueSubmissionStatus::Accepted);
+  ASSERT_TRUE(wait_until([&] { return memory_->atomic_load_attempts_at(kWritePointer) == 2; }));
+  EXPECT_EQ(scheduler_.prepare_detach(queue, QueueCloseMode::Destroy),
+            QueuePrepareCloseStatus::Faulted);
+  EXPECT_TRUE(scheduler_.detach(queue));
+}
+
 TEST_F(SdmaQueueSchedulerTest, DisableRejectsBlockedPacketStateSoGracefulDetachCanDrain) {
   memory_->store<uint32_t>(kRing, 0);
   memory_->set_reads_unavailable(true);

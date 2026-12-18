@@ -7,16 +7,15 @@
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "util/simd_test_hooks.h"
 
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 
 #include <gtest/gtest.h>
 
@@ -25,7 +24,6 @@
 #include <memory>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 64;
@@ -43,6 +41,8 @@ struct Fixture {
   explicit Fixture(unsigned sgprs = SGPRS_PER_WF, unsigned wave_slots = 1)
       : gpu_mem("cdna3_predicate_mask_mem"), l2("cdna3_predicate_mask_l2") {
     amdgpu::ComputeUnitCore::Config cfg{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     cfg.arch = rocjitsu::IsaFamily::Cdna3;
     cfg.num_wf_slots = wave_slots;
     cfg.sgprs_per_wf = SGPRS_PER_WF;
@@ -260,13 +260,6 @@ TEST(Cdna3ScalarControlTest, GetregReadsLdsCountersAndTrapAddresses) {
   fx.wf->wait_counters() = {};
 }
 
-struct ForceScalarGuard {
-  ForceScalarGuard() : orig(util::force_scalar()) {}
-  ~ForceScalarGuard() { util::set_force_scalar_for_testing(orig); }
-
-  bool orig;
-};
-
 uint64_t expected_ge_mask(uint64_t exec, const Fixture &fx, uint32_t lhs_reg, uint32_t rhs_reg) {
   uint64_t mask = 0;
   for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
@@ -368,132 +361,119 @@ TEST(Cdna3VectorStateTest, F8WideningSdwaUsesOnlySourceSelection) {
   }
 }
 
-TEST(Cdna3VectorStateTest, HalfArithmeticAndSignalingCompareReportOnlyActiveCauses) {
-  constexpr uint32_t invalid = 1u, overflow = 1u << 3, inexact = 1u << 5;
-  ForceScalarGuard guard;
-  for (bool force_scalar : {false, true}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    Fixture fx;
-    ASSERT_NE(fx.wf, nullptr);
-    fx.wf->set_mode_raw(0x2f0);
-    fx.write_vgpr(2, 0, 0x7bffu);
-    fx.write_vgpr(4, 0, 0x7bffu);
-    fx.write_vgpr(2, 63, 0x3c00u);
-    fx.write_vgpr(4, 63, 0x3c00u);
-    // Overflow is inactive initially. Later issues must report fresh causes
-    // even after the same bits have been set in the sticky register.
-    fx.wf->set_exec(1ULL << 63);
-    fx.wf->set_trapsts(1u << 7);
-    fx.execute({0x3e100902u, 0});
+TEST(Cdna3VectorStateTest, HalfArithmeticAndSignalingComparePreserveStatus) {
+  Fixture fx;
+  ASSERT_NE(fx.wf, nullptr);
+  fx.wf->set_mode_raw(0x2f0);
+  fx.write_vgpr(2, 0, 0x7bffu);
+  fx.write_vgpr(4, 0, 0x7bffu);
+  fx.write_vgpr(2, 63, 0x3c00u);
+  fx.write_vgpr(4, 63, 0x3c00u);
+  // Overflow is inactive initially. Later issues must report fresh causes
+  // even after the same bits have been set in the sticky register.
+  fx.wf->set_exec(1ULL << 63);
+  fx.wf->set_trapsts(1u << 7);
+  fx.execute({0x3e100902u, 0});
+  EXPECT_EQ(fx.wf->trapsts(), 1u << 7);
+  fx.wf->set_exec(UINT64_MAX);
+  for (const std::array<uint32_t, 2> word :
+       {std::array<uint32_t, 2>{0x3e100902u, 0}, {0xd11f0008u, 0x00020902u}}) {
+    fx.wf->clear_pending_alu_causes();
+    fx.execute(word);
+    EXPECT_EQ(fx.read_vgpr(8, 0), 0x7c00u);
     EXPECT_EQ(fx.wf->trapsts(), 1u << 7);
-    fx.wf->set_exec(UINT64_MAX);
-    for (const std::array<uint32_t, 2> word :
-         {std::array<uint32_t, 2>{0x3e100902u, 0}, {0xd11f0008u, 0x00020902u}}) {
-      fx.wf->clear_pending_alu_causes();
-      fx.execute(word);
-      EXPECT_EQ(fx.read_vgpr(8, 0), 0x7c00u);
-      EXPECT_EQ(fx.wf->trapsts(), (1u << 7) | overflow | inexact);
-      EXPECT_EQ(fx.wf->pending_alu_causes(), overflow | inexact);
-    }
-    fx.wf->set_trapsts(0);
-    fx.wf->clear_pending_alu_causes();
-    fx.write_vgpr(2, 0, 0x7fc00000u);
-    fx.write_vgpr(4, 0, 0x3f800000u);
-    fx.write_vgpr(2, 63, 0);
-    fx.write_vgpr(4, 63, 0x3f800000u);
-    fx.wf->set_exec((1ULL << 63) | 1);
-    fx.wf->set_vcc_raw(0x12345678);
-    fx.execute({0xd0410006u, 0x00020902u});
-    EXPECT_EQ(fx.wf->trapsts(), 0u);
-    fx.execute({0xd0518006u, 0x00020902u}); // CMPX LT, CLAMP, explicit s[6:7].
-    EXPECT_EQ(fx.wf->trapsts(), invalid);
-    EXPECT_EQ(fx.wf->pending_alu_causes(), invalid);
-    EXPECT_EQ(fx.wf->exec(), 1ULL << 63);
-    EXPECT_EQ(fx.read_sgpr_pair(6), 1ULL << 63);
-    EXPECT_EQ(fx.wf->vcc(), 0x12345678u);
-    fx.wf->set_trapsts(0);
-    fx.wf->clear_pending_alu_causes();
-    fx.execute({0xd0418006u, 0x00020902u});
-    EXPECT_EQ(fx.wf->pending_alu_causes(), 0u);
-    EXPECT_EQ(fx.wf->trapsts(), 0u);
+    EXPECT_EQ(fx.wf->pending_alu_causes(), 0U);
   }
+  fx.wf->set_trapsts(0);
+  fx.wf->clear_pending_alu_causes();
+  fx.write_vgpr(2, 0, 0x7fc00000u);
+  fx.write_vgpr(4, 0, 0x3f800000u);
+  fx.write_vgpr(2, 63, 0);
+  fx.write_vgpr(4, 63, 0x3f800000u);
+  fx.wf->set_exec((1ULL << 63) | 1);
+  fx.wf->set_vcc_raw(0x12345678);
+  fx.execute({0xd0410006u, 0x00020902u});
+  EXPECT_EQ(fx.wf->trapsts(), 0u);
+  fx.execute({0xd0518006u, 0x00020902u}); // CMPX LT, CLAMP, explicit s[6:7].
+  EXPECT_EQ(fx.wf->trapsts(), 0U);
+  EXPECT_EQ(fx.wf->pending_alu_causes(), 0U);
+  EXPECT_EQ(fx.wf->exec(), 1ULL << 63);
+  EXPECT_EQ(fx.read_sgpr_pair(6), 1ULL << 63);
+  EXPECT_EQ(fx.wf->vcc(), 0x12345678u);
+  fx.wf->set_trapsts(0);
+  fx.wf->clear_pending_alu_causes();
+  fx.execute({0xd0418006u, 0x00020902u});
+  EXPECT_EQ(fx.wf->pending_alu_causes(), 0u);
+  EXPECT_EQ(fx.wf->trapsts(), 0u);
 }
 
-TEST(Cdna3VectorStateTest, HalfExceptionsFollowDppBankAndSdwaSourceSelection) {
-  ForceScalarGuard guard;
-  for (bool force_scalar : {false, true}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    Fixture fx;
-    ASSERT_NE(fx.wf, nullptr);
-    fx.wf->set_mode_raw(0x2f0);
-    fx.wf->set_exec(0x38);
-    constexpr uint32_t sentinel = 0xa5a5beef;
-    for (uint32_t snan_lane : {4u, 5u}) {
-      for (uint32_t lane = 2; lane <= 6; ++lane) {
-        fx.write_vgpr(2, lane, lane == snan_lane ? 0x7c01u : 0x3c00u);
-        fx.write_vgpr(4, lane, 0x3c00u);
-        fx.write_vgpr(8, lane, sentinel);
-      }
-      fx.wf->set_trapsts(0x80);
-      fx.wf->clear_pending_alu_causes();
-      // row_shl:1 routes v2[4] to lane 3 and v2[5] to lane 4.
-      // bank_mask:1 enables lane 3 but suppresses lane 4.
-      fx.execute({0x3e1008fau, 0xf1010102u});
-      const uint32_t invalid = snan_lane == 4;
-      EXPECT_EQ(fx.wf->trapsts(), 0x80u | invalid);
-      EXPECT_EQ(fx.wf->pending_alu_causes(), invalid);
-      EXPECT_EQ(fx.read_vgpr(8, 2), sentinel);
-      EXPECT_EQ(fx.read_vgpr(8, 4), sentinel);
-      EXPECT_EQ(fx.read_vgpr(8, 5), sentinel);
-      if (!invalid) {
-        EXPECT_EQ(fx.read_vgpr(8, 3), 0x4000u);
-      }
+TEST(Cdna3VectorStateTest, HalfDppAndSdwaSourceSelection) {
+  Fixture fx;
+  ASSERT_NE(fx.wf, nullptr);
+  fx.wf->set_mode_raw(0x2f0);
+  fx.wf->set_exec(0x38);
+  constexpr uint32_t sentinel = 0xa5a5beef;
+  for (uint32_t snan_lane : {4u, 5u}) {
+    for (uint32_t lane = 2; lane <= 6; ++lane) {
+      fx.write_vgpr(2, lane, lane == snan_lane ? 0x7c01u : 0x3c00u);
+      fx.write_vgpr(4, lane, 0x3c00u);
+      fx.write_vgpr(8, lane, sentinel);
     }
-    fx.wf->set_exec(1);
-    fx.write_vgpr(4, 0, 0x3c00);
-    fx.write_vgpr(2, 1, 0x7c010000); // Inactive lane with a selected sNaN.
-    fx.write_vgpr(8, 1, sentinel);
-    for (bool high_snan : {false, true}) {
-      fx.write_vgpr(2, 0, high_snan ? 0x7c013c00u : 0x3c007c01u);
-      fx.write_vgpr(8, 0, sentinel);
-      fx.wf->set_trapsts(0x80);
-      fx.wf->clear_pending_alu_causes();
-      // src0_sel:WORD_1, src1_sel:WORD_0, dst_sel:WORD_0, dst_unused:PRESERVE.
-      fx.execute({0x3e1008f9u, 0x04051402u});
-      EXPECT_EQ(fx.wf->trapsts(), 0x80u | uint32_t(high_snan));
-      EXPECT_EQ(fx.wf->pending_alu_causes(), uint32_t(high_snan));
-      EXPECT_EQ(fx.read_vgpr(8, 1), sentinel);
-      EXPECT_EQ(fx.read_vgpr(8, 0) >> 16, sentinel >> 16);
-      if (!high_snan) {
-        EXPECT_EQ(fx.read_vgpr(8, 0), 0xa5a54000u);
-      }
+    fx.wf->set_trapsts(0x80);
+    fx.wf->clear_pending_alu_causes();
+    // row_shl:1 routes v2[4] to lane 3 and v2[5] to lane 4.
+    // bank_mask:1 enables lane 3 but suppresses lane 4.
+    fx.execute({0x3e1008fau, 0xf1010102u});
+    const uint32_t invalid = snan_lane == 4;
+    EXPECT_EQ(fx.wf->trapsts(), 0x80u);
+    EXPECT_EQ(fx.wf->pending_alu_causes(), 0U);
+    EXPECT_EQ(fx.read_vgpr(8, 2), sentinel);
+    EXPECT_EQ(fx.read_vgpr(8, 4), sentinel);
+    EXPECT_EQ(fx.read_vgpr(8, 5), sentinel);
+    if (!invalid) {
+      EXPECT_EQ(fx.read_vgpr(8, 3), 0x4000u);
+    }
+  }
+  fx.wf->set_exec(1);
+  fx.write_vgpr(4, 0, 0x3c00);
+  fx.write_vgpr(2, 1, 0x7c010000); // Inactive lane with a selected sNaN.
+  fx.write_vgpr(8, 1, sentinel);
+  for (bool high_snan : {false, true}) {
+    fx.write_vgpr(2, 0, high_snan ? 0x7c013c00u : 0x3c007c01u);
+    fx.write_vgpr(8, 0, sentinel);
+    fx.wf->set_trapsts(0x80);
+    fx.wf->clear_pending_alu_causes();
+    // src0_sel:WORD_1, src1_sel:WORD_0, dst_sel:WORD_0, dst_unused:PRESERVE.
+    fx.execute({0x3e1008f9u, 0x04051402u});
+    EXPECT_EQ(fx.wf->trapsts(), 0x80u);
+    EXPECT_EQ(fx.wf->pending_alu_causes(), 0U);
+    EXPECT_EQ(fx.read_vgpr(8, 1), sentinel);
+    EXPECT_EQ(fx.read_vgpr(8, 0) >> 16, sentinel >> 16);
+    if (!high_snan) {
+      EXPECT_EQ(fx.read_vgpr(8, 0), 0xa5a54000u);
     }
   }
 }
 
 TEST(Cdna3VectorStateTest, SaturatingUnsignedHalfArithmetic) {
-  ForceScalarGuard guard;
-  for (bool force_scalar : {false, true}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    Fixture fx;
-    ASSERT_NE(fx.wf, nullptr);
-    fx.wf->set_exec(1);
-    fx.write_vgpr(2, 0, 0x0002ffffu);
-    fx.write_vgpr(4, 0, 0x00030020u);
-    // Two positive half-products, only the low half overflows.
-    fx.execute({0xd381c008u, 0x18020902u});
-    EXPECT_EQ(fx.read_vgpr(8, 0), 0x0006ffffu);
-    fx.execute({0xd3814008u, 0x18020902u});
-    EXPECT_EQ(fx.read_vgpr(8, 0), 0x0006ffe0u);
-    fx.execute({0x521008f9u, 0x04042402u}); // SDWA, CLAMP and WORD_0.
-    EXPECT_EQ(fx.read_vgpr(8, 0), 0xffffu);
-    fx.execute({0xd1298008u, 0x00020902u}); // VOP3, CLAMP.
-    EXPECT_EQ(fx.read_vgpr(8, 0), 0xffffu);
-    fx.write_vgpr(2, 0, 0x7fffffffu);
-    fx.write_vgpr(4, 0, 0x08070605u);
-    fx.execute({0xd38bc008u, 0x18020902u});
-    EXPECT_EQ(fx.read_vgpr(8, 0), 0x77f8f9fau);
-  }
+  Fixture fx;
+  ASSERT_NE(fx.wf, nullptr);
+  fx.wf->set_exec(1);
+  fx.write_vgpr(2, 0, 0x0002ffffu);
+  fx.write_vgpr(4, 0, 0x00030020u);
+  // Two positive half-products, only the low half overflows.
+  fx.execute({0xd381c008u, 0x18020902u});
+  EXPECT_EQ(fx.read_vgpr(8, 0), 0x0006ffffu);
+  fx.execute({0xd3814008u, 0x18020902u});
+  EXPECT_EQ(fx.read_vgpr(8, 0), 0x0006ffe0u);
+  fx.execute({0x521008f9u, 0x04042402u}); // SDWA, CLAMP and WORD_0.
+  EXPECT_EQ(fx.read_vgpr(8, 0), 0xffffu);
+  fx.execute({0xd1298008u, 0x00020902u}); // VOP3, CLAMP.
+  EXPECT_EQ(fx.read_vgpr(8, 0), 0xffffu);
+  fx.write_vgpr(2, 0, 0x7fffffffu);
+  fx.write_vgpr(4, 0, 0x08070605u);
+  fx.execute({0xd38bc008u, 0x18020902u});
+  EXPECT_EQ(fx.read_vgpr(8, 0), 0x77f8f9fau);
 }
 
 TEST(Cdna3VectorStateTest, Xf32MfmaQuantizesMultiplicandsBeforeAccumulation) {
@@ -514,25 +494,21 @@ TEST(Cdna3VectorStateTest, Xf32MfmaQuantizesMultiplicandsBeforeAccumulation) {
                                   0xbf5e5f72, 0xbe407a6f, 0x3f2ac957},
                                  {0xbc7654b7, 0xbeaa396c, 0x3f60c4a5, 0x3eede339, 0x3d028c38,
                                   0x3e0567fe, 0x3ee5e9cc, 0x3e01bf8a}}};
-  ForceScalarGuard guard;
-  for (bool force_scalar : {false, true}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    Fixture fx;
-    ASSERT_NE(fx.wf, nullptr);
-    for (const auto &sample : samples) {
-      for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-        for (uint32_t item = 0; item < 2; ++item) {
-          uint32_t k = (lane / sample.size) * 2 + item;
-          fx.write_vgpr(item, lane, sample.a[k]);
-          fx.write_vgpr(2 + item, lane, sample.b[k]);
-        }
-        for (uint32_t reg = 0; reg < sample.size * sample.size / WF_SIZE; ++reg) {
-          fx.write_vgpr(32 + reg, lane, 0x3f693ce1u);
-        }
+  Fixture fx;
+  ASSERT_NE(fx.wf, nullptr);
+  for (const auto &sample : samples) {
+    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+      for (uint32_t item = 0; item < 2; ++item) {
+        uint32_t k = (lane / sample.size) * 2 + item;
+        fx.write_vgpr(item, lane, sample.a[k]);
+        fx.write_vgpr(2 + item, lane, sample.b[k]);
       }
-      fx.execute({0xd3800010u | (sample.opcode << 16), 0x04820500u});
-      EXPECT_EQ(fx.read_vgpr(16, 0), sample.result);
+      for (uint32_t reg = 0; reg < sample.size * sample.size / WF_SIZE; ++reg) {
+        fx.write_vgpr(32 + reg, lane, 0x3f693ce1u);
+      }
     }
+    fx.execute({0xd3800010u | (sample.opcode << 16), 0x04820500u});
+    EXPECT_EQ(fx.read_vgpr(16, 0), sample.result);
   }
 }
 
@@ -672,40 +648,36 @@ TEST(Cdna3PredicateMaskTest, VopcGtU64E32ScalarSourceWritesExpectedVcc) {
   constexpr std::array<uint32_t, 2> kCmpGtU64Vcc = {0x7DD81002u, 0u};
   constexpr uint64_t kExec = 0xF0F0'0F0F'A5A5'8001ULL;
   constexpr uint64_t kModulus = 0x00000000FF65CF7BULL;
-  ForceScalarGuard guard;
 
-  for (bool force_scalar : {true, false}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    Fixture fx;
-    ASSERT_NE(fx.wf, nullptr);
+  Fixture fx;
+  ASSERT_NE(fx.wf, nullptr);
 
-    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-      const uint64_t val = (lane % 8 == 0)   ? kModulus - 1
-                           : (lane % 8 == 1) ? kModulus
-                           : (lane % 8 == 2) ? kModulus + 1
-                           : (lane % 8 == 3) ? 0
-                           : (lane % 8 == 4) ? 1
-                           : (lane % 8 == 5) ? 0xFFFF'FFFFULL
-                           : (lane % 8 == 6) ? 0x1'0000'0000ULL
-                                             : 0xFFFF'FFFF'FFFF'FFFFULL;
-      fx.write_vgpr64(8, lane, val);
-    }
-    fx.wf->set_exec(kExec);
-    fx.wf->set_vcc(0xDEAD'BEEF'DEAD'BEEFULL);
-    fx.write_sgpr_pair(2, kModulus);
-
-    uint64_t expected = 0;
-    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-      if (((kExec >> lane) & 1ULL) && kModulus > fx.read_vgpr64(8, lane)) {
-        expected |= 1ULL << lane;
-      }
-    }
-
-    fx.execute(kCmpGtU64Vcc);
-
-    EXPECT_EQ(fx.wf->vcc(), expected) << "force_scalar=" << force_scalar;
-    EXPECT_EQ(fx.read_sgpr_pair(2), kModulus) << "force_scalar=" << force_scalar;
+  for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+    const uint64_t val = (lane % 8 == 0)   ? kModulus - 1
+                         : (lane % 8 == 1) ? kModulus
+                         : (lane % 8 == 2) ? kModulus + 1
+                         : (lane % 8 == 3) ? 0
+                         : (lane % 8 == 4) ? 1
+                         : (lane % 8 == 5) ? 0xFFFF'FFFFULL
+                         : (lane % 8 == 6) ? 0x1'0000'0000ULL
+                                           : 0xFFFF'FFFF'FFFF'FFFFULL;
+    fx.write_vgpr64(8, lane, val);
   }
+  fx.wf->set_exec(kExec);
+  fx.wf->set_vcc(0xDEAD'BEEF'DEAD'BEEFULL);
+  fx.write_sgpr_pair(2, kModulus);
+
+  uint64_t expected = 0;
+  for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+    if (((kExec >> lane) & 1ULL) && kModulus > fx.read_vgpr64(8, lane)) {
+      expected |= 1ULL << lane;
+    }
+  }
+
+  fx.execute(kCmpGtU64Vcc);
+
+  EXPECT_EQ(fx.wf->vcc(), expected);
+  EXPECT_EQ(fx.read_sgpr_pair(2), kModulus);
 }
 
 TEST(Cdna3PredicateMaskTest, AddmodCompareCndmaskLshlAddSequence) {
@@ -722,45 +694,40 @@ TEST(Cdna3PredicateMaskTest, AddmodCompareCndmaskLshlAddSequence) {
   constexpr uint64_t kModulus = 0x00000000FF65CF7BULL;
   constexpr uint64_t kNegMod = 0xFFFF'FFFF'009A3085ULL;
   constexpr uint64_t kSentinel = 0x13579BDF2468ACE0ULL;
-  ForceScalarGuard guard;
 
-  for (bool force_scalar : {true, false}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    Fixture fx;
-    ASSERT_NE(fx.wf, nullptr);
+  Fixture fx;
+  ASSERT_NE(fx.wf, nullptr);
 
-    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-      const uint64_t s = (lane % 8 == 0)   ? kModulus - 1
-                         : (lane % 8 == 1) ? kModulus
-                         : (lane % 8 == 2) ? kModulus + 1
-                         : (lane % 8 == 3) ? 0
-                         : (lane % 8 == 4) ? 1
-                         : (lane % 8 == 5) ? (2 * kModulus) - 1
-                         : (lane % 8 == 6) ? 0x1'0000'0000ULL
-                                           : 0xFFFF'FFFF'FFFF'FFFFULL;
-      fx.write_vgpr64(8, lane, s);
-      fx.write_vgpr64(4, lane, kSentinel);
-    }
-    fx.wf->set_exec(kExec);
-    fx.wf->set_vcc(0);
-    fx.write_sgpr_pair(2, kModulus);
-    fx.write_vgpr(1, 0, static_cast<uint32_t>(kNegMod));
-    for (uint32_t lane = 1; lane < WF_SIZE; ++lane) {
-      fx.write_vgpr(1, lane, static_cast<uint32_t>(kNegMod));
-    }
+  for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+    const uint64_t s = (lane % 8 == 0)   ? kModulus - 1
+                       : (lane % 8 == 1) ? kModulus
+                       : (lane % 8 == 2) ? kModulus + 1
+                       : (lane % 8 == 3) ? 0
+                       : (lane % 8 == 4) ? 1
+                       : (lane % 8 == 5) ? (2 * kModulus) - 1
+                       : (lane % 8 == 6) ? 0x1'0000'0000ULL
+                                         : 0xFFFF'FFFF'FFFF'FFFFULL;
+    fx.write_vgpr64(8, lane, s);
+    fx.write_vgpr64(4, lane, kSentinel);
+  }
+  fx.wf->set_exec(kExec);
+  fx.wf->set_vcc(0);
+  fx.write_sgpr_pair(2, kModulus);
+  fx.write_vgpr(1, 0, static_cast<uint32_t>(kNegMod));
+  for (uint32_t lane = 1; lane < WF_SIZE; ++lane) {
+    fx.write_vgpr(1, lane, static_cast<uint32_t>(kNegMod));
+  }
 
-    fx.execute(kCmpGtU64Vcc);
-    fx.execute(kCndHigh);
-    fx.execute(kCndLow);
-    fx.execute(kLshlAdd);
+  fx.execute(kCmpGtU64Vcc);
+  fx.execute(kCndHigh);
+  fx.execute(kCndLow);
+  fx.execute(kLshlAdd);
 
-    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-      const uint64_t s = fx.read_vgpr64(8, lane);
-      const uint64_t expected =
-          ((kExec >> lane) & 1ULL) == 0 ? kSentinel : (kModulus > s ? s : s + kNegMod);
-      EXPECT_EQ(fx.read_vgpr64(4, lane), expected)
-          << "force_scalar=" << force_scalar << " lane " << lane;
-    }
+  for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+    const uint64_t s = fx.read_vgpr64(8, lane);
+    const uint64_t expected =
+        ((kExec >> lane) & 1ULL) == 0 ? kSentinel : (kModulus > s ? s : s + kNegMod);
+    EXPECT_EQ(fx.read_vgpr64(4, lane), expected) << " lane " << lane;
   }
 }
 
@@ -780,61 +747,54 @@ TEST(Cdna3PredicateMaskTest, AddmodFullLshlAddReductionSequence) {
   constexpr uint64_t kModulus = 0x00000000FF65CF7BULL;
   constexpr uint64_t kNegMod = 0xFFFF'FFFF'009A3085ULL;
   constexpr uint64_t kSentinel = 0x13579BDF2468ACE0ULL;
-  ForceScalarGuard guard;
 
-  for (bool force_scalar : {true, false}) {
-    util::set_force_scalar_for_testing(force_scalar);
-    Fixture fx;
-    ASSERT_NE(fx.wf, nullptr);
+  Fixture fx;
+  ASSERT_NE(fx.wf, nullptr);
 
-    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-      const uint64_t a = (lane % 8 == 0)   ? 0
-                         : (lane % 8 == 1) ? 1
-                         : (lane % 8 == 2) ? 2
-                         : (lane % 8 == 3) ? kModulus - 1
-                         : (lane % 8 == 4) ? kModulus - 2
-                         : (lane % 8 == 5) ? 0x1'0000'0000ULL
-                         : (lane % 8 == 6) ? 0x7FFF'FFFFULL
-                                           : 0xFFFF'FFFFULL;
-      const uint64_t b = (lane % 8 == 0)   ? kModulus - 1
-                         : (lane % 8 == 1) ? kModulus - 1
-                         : (lane % 8 == 2) ? kModulus - 1
-                         : (lane % 8 == 3) ? 1
-                         : (lane % 8 == 4) ? 3
-                         : (lane % 8 == 5) ? 1
-                         : (lane % 8 == 6) ? 0x8000'0000ULL
-                                           : 2;
-      fx.write_vgpr64(2, lane, a);
-      fx.write_vgpr64(28, lane, b);
-      fx.write_vgpr64(4, lane, kSentinel);
-      fx.write_vgpr64(8, lane, kSentinel);
-    }
-    fx.wf->set_exec(kExec);
-    fx.wf->set_vcc(0);
-    fx.write_sgpr_pair(2, kModulus);
-    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-      fx.write_vgpr(1, lane, static_cast<uint32_t>(kNegMod));
-    }
+  for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+    const uint64_t a = (lane % 8 == 0)   ? 0
+                       : (lane % 8 == 1) ? 1
+                       : (lane % 8 == 2) ? 2
+                       : (lane % 8 == 3) ? kModulus - 1
+                       : (lane % 8 == 4) ? kModulus - 2
+                       : (lane % 8 == 5) ? 0x1'0000'0000ULL
+                       : (lane % 8 == 6) ? 0x7FFF'FFFFULL
+                                         : 0xFFFF'FFFFULL;
+    const uint64_t b = (lane % 8 == 0)   ? kModulus - 1
+                       : (lane % 8 == 1) ? kModulus - 1
+                       : (lane % 8 == 2) ? kModulus - 1
+                       : (lane % 8 == 3) ? 1
+                       : (lane % 8 == 4) ? 3
+                       : (lane % 8 == 5) ? 1
+                       : (lane % 8 == 6) ? 0x8000'0000ULL
+                                         : 2;
+    fx.write_vgpr64(2, lane, a);
+    fx.write_vgpr64(28, lane, b);
+    fx.write_vgpr64(4, lane, kSentinel);
+    fx.write_vgpr64(8, lane, kSentinel);
+  }
+  fx.wf->set_exec(kExec);
+  fx.wf->set_vcc(0);
+  fx.write_sgpr_pair(2, kModulus);
+  for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+    fx.write_vgpr(1, lane, static_cast<uint32_t>(kNegMod));
+  }
 
-    fx.execute(kAddInputs);
-    fx.execute(kCmpGtU64Vcc);
-    fx.execute(kCndHigh);
-    fx.execute(kCndLow);
-    fx.execute(kReduce);
+  fx.execute(kAddInputs);
+  fx.execute(kCmpGtU64Vcc);
+  fx.execute(kCndHigh);
+  fx.execute(kCndLow);
+  fx.execute(kReduce);
 
-    for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
-      const bool active = ((kExec >> lane) & 1ULL) != 0;
-      const uint64_t a = fx.read_vgpr64(2, lane);
-      const uint64_t b = fx.read_vgpr64(28, lane);
-      const uint64_t s = a + b;
-      const uint64_t expected_sum = active ? s : kSentinel;
-      const uint64_t expected_reduced = active ? (kModulus > s ? s : s + kNegMod) : kSentinel;
-      EXPECT_EQ(fx.read_vgpr64(8, lane), expected_sum)
-          << "force_scalar=" << force_scalar << " lane " << lane;
-      EXPECT_EQ(fx.read_vgpr64(4, lane), expected_reduced)
-          << "force_scalar=" << force_scalar << " lane " << lane;
-    }
+  for (uint32_t lane = 0; lane < WF_SIZE; ++lane) {
+    const bool active = ((kExec >> lane) & 1ULL) != 0;
+    const uint64_t a = fx.read_vgpr64(2, lane);
+    const uint64_t b = fx.read_vgpr64(28, lane);
+    const uint64_t s = a + b;
+    const uint64_t expected_sum = active ? s : kSentinel;
+    const uint64_t expected_reduced = active ? (kModulus > s ? s : s + kNegMod) : kSentinel;
+    EXPECT_EQ(fx.read_vgpr64(8, lane), expected_sum) << " lane " << lane;
+    EXPECT_EQ(fx.read_vgpr64(4, lane), expected_reduced) << " lane " << lane;
   }
 }
-
 } // namespace

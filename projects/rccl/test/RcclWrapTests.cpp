@@ -12,6 +12,7 @@
 #include <memory>
 #include <string>
 
+#include "algorithms/dda/dda_init_detail.h"
 #include "archinfo.h"
 #include "ce_coll.h"
 #include "comm.h"
@@ -202,7 +203,7 @@ TEST(Rcclwrap, RcclUpdateCollectiveProtocol_UsesLL128WhenInRange)
 
     size_t nBytes = 1024;
 
-    rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+    rcclUpdateCollectiveProtocol(comm, nBytes, &info, nullptr);
     EXPECT_TRUE(info.protocol == NCCL_PROTO_LL128 || info.protocol == NCCL_PROTO_LL);
 
     CleanupMockComm(comm);
@@ -230,7 +231,7 @@ TEST(Rcclwrap, RcclUpdateCollectiveProtocol_WarnsOnGfx942Arch)
     info.protocol = NCCL_PROTO_UNDEF;
     size_t nBytes = 1024; // 1024 per rank for 4 ranks
 
-    rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+    rcclUpdateCollectiveProtocol(comm, nBytes, &info, nullptr);
     EXPECT_EQ(info.protocol, NCCL_PROTO_UNDEF);
 
     CleanupMockComm(comm);
@@ -253,7 +254,7 @@ TEST(Rcclwrap, RcclUpdateCollectiveProtocol_HonorsUserProtocolEnv)
     info.protocol = NCCL_PROTO_UNDEF;
     size_t nBytes = 1024; // 1024 per rank for 4 ranks
 
-    rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+    rcclUpdateCollectiveProtocol(comm, nBytes, &info, nullptr);
     EXPECT_EQ(info.protocol, NCCL_PROTO_UNDEF);
 
     CleanupMockComm(comm);
@@ -278,7 +279,7 @@ TEST(Rcclwrap, RcclUpdateCollectiveProtocol_SimpleFallbackWhenNoRanges)
     info.protocol     = NCCL_PROTO_UNDEF;
     size_t nBytes     = 2048; // 1024 per rank for 4 ranks
 
-    rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+    rcclUpdateCollectiveProtocol(comm, nBytes, &info, nullptr);
     EXPECT_EQ(info.protocol, NCCL_PROTO_SIMPLE);
 
     CleanupMockComm(comm);
@@ -3193,7 +3194,8 @@ TEST(RcclDdaTierThresholds, Gfx1250_RankScaledCaps)
 
 // Only gfx1250 scales its caps with the comm: on gfx942/gfx950 a 64-rank comm resolves
 // the same caps as an 8-rank one, and the two-shot ceilings keep the env defaults.
-// On gfx1250 both two-shot ceilings follow their tier caps.
+// On gfx1250 the LL128 two-shot ceiling follows its tier cap. The SPX AllReduce LL tier
+// is not rank-scaled, so the LL two-shot ceiling keeps the env default there too.
 TEST(RcclDdaTierThresholds, RankScalingOnlyOnGfx1250)
 {
     RUN_ISOLATED_TEST_WITH_ENV(
@@ -3216,7 +3218,7 @@ TEST(RcclDdaTierThresholds, RankScalingOnlyOnGfx1250)
             }
             InitDdaDecisionComm(*comm, "gfx1250", 16, 1, /*symmetricSupport=*/false);
             comm->archThresholds = rcclGetArchThresholds("gfx1250");
-            EXPECT_EQ(rcclDdaLLTwoShotThreshold(comm.get()), 16 * MiB);
+            EXPECT_EQ(rcclDdaLLTwoShotThreshold(comm.get()), 2 * MiB);
             EXPECT_EQ(rcclDdaLL128TwoShotThreshold(comm.get()), 256 * MiB);
         },
         {});
@@ -3229,6 +3231,32 @@ TEST(RcclDdaTierThresholds, ForceCeScratchPerArch)
     EXPECT_FALSE(rcclGetArchThresholds("gfx1250")->forceCeScratch);
     EXPECT_TRUE(rcclGetArchThresholds("gfx950")->forceCeScratch);
     EXPECT_TRUE(rcclGetArchThresholds("gfx942")->forceCeScratch);
+}
+
+// Banked DDA IPC scratch is on by default on gfx950 and gfx942; gfx1250 has no DDA IPC path.
+TEST(RcclDdaTierThresholds, IpcBankedScratchPerArch)
+{
+    EXPECT_FALSE(rcclGetArchThresholds("gfx1250")->ddaIpcBankedScratch);
+    EXPECT_TRUE(rcclGetArchThresholds("gfx950")->ddaIpcBankedScratch);
+    EXPECT_TRUE(rcclGetArchThresholds("gfx942")->ddaIpcBankedScratch);
+}
+
+// The banked archs' DDA IPC caps fit the banked layout: host copies stage below the banks, an AllGather shard in a bank.
+TEST(RcclDdaTierThresholds, IpcBankedScratchFitsTheArchCaps)
+{
+    const size_t payload = nccl_dda_detail::ddaIpcPayloadBytes(DDA_IPC_BUFFER_SIZE, /*banked=*/true);
+    for (const char* arch : {"gfx950", "gfx942"})
+    {
+        const rcclArchThresholds* t = rcclGetArchThresholds(arch);
+        ASSERT_NE(t, nullptr);
+        EXPECT_TRUE(t->ddaIpcBankedScratch);
+        auto cap = [t](int f) { return std::max(t->ddaVmmMax[f], t->ddaVmmMaxGraph[f]); };
+        for (int f : {ncclFuncAllReduce, ncclFuncReduceScatter, ncclFuncAlltoAll})
+        {
+            EXPECT_LE(cap(f), payload) << arch << " func " << f;
+        }
+        EXPECT_LE(cap(ncclFuncAllGather) / nccl_dda_detail::kDdaNranks, nccl_dda_detail::kDdaIpcStagingBankBytes) << arch;
+    }
 }
 
 // The DDA IPC AllReduce tree kernel copies its own input up to 4 MiB on gfx942 and gfx950; gfx1250 keeps the host copy.
@@ -3257,7 +3285,7 @@ TEST(RcclDdaTierThresholds, SymTdmWindowPerArch)
     EXPECT_EQ(spx->symTdmMinR2[ncclFuncAllGather], 64 * MiB);
     EXPECT_EQ(spx->symTdmMaxR2[ncclFuncAllGather], 128 * MiB);
     EXPECT_EQ(spx->symTdmMaxR2Graph[ncclFuncAllGather], 4096 * MiB);
-    EXPECT_EQ(spx->symTdmCrossTrayMaxR2[ncclFuncAllGather], 512 * MiB);
+    EXPECT_EQ(spx->symTdmCrossTrayMaxR2[ncclFuncAllGather], 1024 * MiB);
     const rcclArchThresholds* tables[] = {spx, rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX),
                                           rcclGetArchThresholds("gfx950"), rcclGetArchThresholds("gfx942")};
     for (const rcclArchThresholds* t : tables)
@@ -3290,9 +3318,10 @@ TEST(RcclDdaTierThresholds, TuningPartitionTablePerArch)
     EXPECT_EQ(dpx->arTreeLLMaxPerRank, (size_t)256 * 1024);
     EXPECT_EQ(dpx->ddaLLMax[ncclFuncAlltoAll], (size_t)128 * 1024);
     EXPECT_EQ(dpx->ddaLLMax[ncclFuncBroadcast], (size_t)16 * 1024);
-    EXPECT_EQ(dpx->ddaLL128Max[ncclFuncBroadcast], (size_t)128 * 1024);
+    // The LL128 Broadcast ceilings cover the two-shot kernel: 8 MiB on DPX, 32 MiB on SPX.
+    EXPECT_EQ(dpx->ddaLL128Max[ncclFuncBroadcast], (size_t)8 * 1024 * 1024);
     EXPECT_EQ(spx->ddaLLMax[ncclFuncBroadcast], (size_t)16 * 1024);
-    EXPECT_EQ(spx->ddaLL128Max[ncclFuncBroadcast], (size_t)128 * 1024);
+    EXPECT_EQ(spx->ddaLL128Max[ncclFuncBroadcast], (size_t)32 * 1024 * 1024);
     EXPECT_NE(spx->agRingLL128MaxPerRank, dpx->agRingLL128MaxPerRank);
     // DPX sets total-byte broadcast ceilings. SPX leaves them 0.
     EXPECT_EQ(dpx->bcRingLLMaxBytes, (size_t)16 * 1024);
@@ -3474,7 +3503,7 @@ TEST(RcclAlltoAllDecision, Gfx1250_DdaLL_Band)
 }
 
 // gfx1250, message just above the LL ceiling and within the LL128 band
-// (ddaLL128Max[A2A] = 16 MiB total):
+// (ddaLL128Max[A2A] = 64 MiB total on SPX):
 // rcclSelectAlltoAll must choose RCCL_DDA_FABRIC_LL128.
 TEST(RcclAlltoAllDecision, Gfx1250_DdaLL128_Band)
 {
@@ -3497,7 +3526,7 @@ TEST(RcclAlltoAllDecision, Gfx1250_DdaLL128_Band)
     EXPECT_EQ(dec.algo, RCCL_DDA_FABRIC_LL128);
 }
 
-// gfx1250: above the 16 MiB LL128 cap AlltoAll takes DDA VMM up to its 256 MiB cap, then Direct p2p.
+// gfx1250: above the 64 MiB LL128 cap AlltoAll takes DDA VMM up to its 256 MiB cap, then Direct p2p.
 TEST(RcclAlltoAllDecision, Gfx1250_AboveDdaCap_DirectFallback)
 {
     auto comm = std::make_unique<ncclComm>();
@@ -3523,25 +3552,50 @@ TEST(RcclAlltoAllDecision, Gfx1250_AboveDdaCap_DirectFallback)
     }
 }
 
-// gfx1250 DPX table, 8 ranks: DDA LL to 128 KiB total, DDA LL128 above it to 16 MiB, DDA VMM past that.
-TEST(RcclAlltoAllDecision, Gfx1250Dpx_A2aBands)
+// Builds a gfx1250 comm on one tuning-table partition and checks the AlltoAll path taken at each total size.
+static void ExpectGfx1250A2aBands(rcclTuningPartition partition, int nRanks,
+                                  const std::vector<std::pair<size_t, int>>& cases)
 {
     auto comm = std::make_unique<ncclComm>();
     auto topo = std::make_unique<ncclTopoSystem>();
-    InitA2ADecisionComm(*comm, *topo, "gfx1250", 8);
-    comm->archThresholds = rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX);
+    InitA2ADecisionComm(*comm, *topo, "gfx1250", nRanks);
+    comm->archThresholds = rcclGetArchThresholds("gfx1250", partition);
     ASSERT_NE(comm->archThresholds, nullptr);
-    const size_t align = 16u * (size_t)comm->nRanks;
-    const std::pair<size_t, int> cases[] = {{128ul << 10, RCCL_DDA_FABRIC_LL},
-                                            {(128ul << 10) + align, RCCL_DDA_FABRIC_LL128},
-                                            {16ul << 20, RCCL_DDA_FABRIC_LL128},
-                                            {(16ul << 20) + align, RCCL_DDA_FABRIC_VMM}};
     for (const auto& c : cases)
     {
         rcclCollDecision dec{};
-        ASSERT_EQ(SelectA2A(*comm, c.first, dec), ncclSuccess) << c.first;
-        EXPECT_EQ(dec.algo, c.second) << c.first;
+        ASSERT_EQ(SelectA2A(*comm, c.first, dec), ncclSuccess) << nRanks << " " << c.first;
+        EXPECT_EQ(dec.algo, c.second) << nRanks << " " << c.first;
     }
+}
+
+// gfx1250 SPX table: DDA LL to 128 KiB total, DDA LL128 above it to 64 MiB, DDA VMM past that, from 2 to 64 ranks.
+TEST(RcclAlltoAllDecision, Gfx1250Spx_A2aBands)
+{
+    for (int nRanks : {2, 4, 8, 16, 32, 64})
+    {
+        const size_t align = 16u * (size_t)nRanks;
+        ExpectGfx1250A2aBands(RCCL_TUNING_PARTITION_SPX, nRanks,
+                              {{128ul << 10, RCCL_DDA_FABRIC_LL},
+                               {(128ul << 10) + align, RCCL_DDA_FABRIC_LL128},
+                               {32ul << 20, RCCL_DDA_FABRIC_LL128},
+                               {64ul << 20, RCCL_DDA_FABRIC_LL128},
+                               {(64ul << 20) + align, RCCL_DDA_FABRIC_VMM},
+                               {128ul << 20, RCCL_DDA_FABRIC_VMM}});
+    }
+}
+
+// gfx1250 DPX table, 8 ranks: DDA LL to 128 KiB total, DDA LL128 above it to 16 MiB, DDA VMM past that.
+TEST(RcclAlltoAllDecision, Gfx1250Dpx_A2aBands)
+{
+    const int nRanks   = 8;
+    const size_t align = 16u * (size_t)nRanks;
+    ExpectGfx1250A2aBands(RCCL_TUNING_PARTITION_DPX, nRanks,
+                          {{128ul << 10, RCCL_DDA_FABRIC_LL},
+                           {(128ul << 10) + align, RCCL_DDA_FABRIC_LL128},
+                           {16ul << 20, RCCL_DDA_FABRIC_LL128},
+                           {(16ul << 20) + align, RCCL_DDA_FABRIC_VMM},
+                           {32ul << 20, RCCL_DDA_FABRIC_VMM}});
 }
 
 // gfx1250 DPX table, 8 ranks, bf16: out of place, buffer offsets of 1 and 2 bytes take the band a 256-byte aligned
@@ -3642,7 +3696,7 @@ TEST(RcclAlltoAllDecision, UnsupportedArch_DirectFallback)
 // The function is a pure CE-capability gate: recv registered AND totalBytes
 // within ceRegMax[AG].  symMaxR2 arbitration is a selector-level concern
 // (symEligible) and is intentionally absent here, matching AllReduce and
-// AlltoAll.  gfx1250 table: ceRegMax[AG] = 8 GiB.
+// AlltoAll.  gfx1250 tables: ceRegMax[AG] = 32 MiB (SPX), 0 (DPX).
 // ---------------------------------------------------------------------------
 namespace
 {

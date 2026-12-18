@@ -24,10 +24,23 @@ namespace rocjitsu::amdgpu {
 /// @brief Test-only access to legacy compatibility implementation details.
 class LegacyAddressSpaceTestAccess {
 public:
+  static uintptr_t shared_backing_base(unsigned major, unsigned minor, uint64_t inode) {
+    return LegacyAddressSpace::shared_backing_base(major, minor, inode);
+  }
+
+  static uintptr_t backing_key_for(const void *address) {
+    const auto mapping = rocjitsu::host_mapping_lock().lock_shared();
+    return LegacyAddressSpace::host_backing_key(reinterpret_cast<uintptr_t>(address));
+  }
+
   static auto *backing_atomic_mutex_for(const void *address) {
     const auto mapping = rocjitsu::host_mapping_lock().lock_shared();
     return &LegacyAddressSpace::backing_atomic_mutex(
         LegacyAddressSpace::host_backing_key(reinterpret_cast<uintptr_t>(address)));
+  }
+
+  static auto lock_contended_reader(LegacyAddressSpace::BackingStripeLock &stripe) {
+    return stripe.lock_contended_reader();
   }
 
   static uint64_t rejected_identity_accesses(const LegacyAddressSpace &address_space) {

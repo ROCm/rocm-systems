@@ -39,10 +39,15 @@ foreach(
         alignment
         trace-exits
         unsupported
+        unsupported-only
+        unknown-matrix
+        native-scalar-only
+        v4-hidden-args
 )
     set(_variant_object ${_fixture_dir}/multi-entry-${_variant}.o)
     set(_variant_image ${_fixture_dir}/multi-entry-${_variant}.hsaco)
     set(_variant_defines -DMK_BARRIER=1)
+    set(_code_object_version 5)
     if(_variant STREQUAL "loop")
         list(APPEND _variant_defines -DMK_LOOP=1)
     elseif(_variant STREQUAL "mixed")
@@ -63,13 +68,23 @@ foreach(
         set(_variant_defines -DMK_TRACE_EXIT_STRESS=1)
     elseif(_variant STREQUAL "unsupported")
         set(_variant_defines -DMK_UNSUPPORTED_C=1)
+    elseif(_variant STREQUAL "unsupported-only")
+        set(_variant_defines -DMK_UNSUPPORTED_C=1 -DMK_ENTRY_MASK=4)
+    elseif(_variant STREQUAL "unknown-matrix")
+        set(_variant_defines -DMK_UNKNOWN_MATRIX_C=1)
+    elseif(_variant STREQUAL "native-scalar-only")
+        set(_variant_defines -DMK_NATIVE_SCALAR=1 -DMK_ENTRY_MASK=4)
+    elseif(_variant STREQUAL "v4-hidden-args")
+        set(_variant_defines -DMK_V4_HIDDEN_ARGS=1)
+        set(_code_object_version 4)
     endif()
     add_custom_command(
         OUTPUT ${_variant_object}
         COMMAND
             ${CMAKE_CXX_COMPILER_LAUNCHER} ${AMDCXX} -x assembler-with-cpp
-            -target amdgcn-amd-amdhsa -mcpu=gfx1250 -mcode-object-version=5
-            -mno-wavefrontsize64 ${_variant_defines} -c
+            -target amdgcn-amd-amdhsa -mcpu=gfx1250
+            -mcode-object-version=${_code_object_version} -mno-wavefrontsize64
+            ${_variant_defines} -c
             ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/multi_entry.s -o
             ${_variant_object}
         DEPENDS fixtures/multi_entry.s ${AMDCXX}
