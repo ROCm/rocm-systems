@@ -3432,10 +3432,11 @@ hipError_t hipDeviceGetStreamPriorityRange(int* leastPriority, int* greatestPrio
  * Destroys the specified stream.
  *
  * This function returns immediately without waiting for the stream's queued work to complete.
- * The stream handle is invalidated and the stream is removed from all synchronization
- * bookkeeping before the call returns; any commands already queued to the stream continue to
- * execute and complete asynchronously, and the stream's resources are released once that work
- * has drained.
+ * The stream handle is invalidated synchronously (it no longer passes validity checks) before
+ * the call returns; any commands already queued to the stream continue to execute and complete
+ * asynchronously, and the stream's resources are released once that work has drained. Device-wide
+ * synchronization (e.g. hipDeviceSynchronize, or hipStreamSynchronize on the null stream) still
+ * waits for the queued work of streams destroyed this way until their resources are released.
  *
  * Because destruction no longer implies synchronization, callers that depend on the stream's
  * work having completed (for example, before reading results or freeing buffers) must

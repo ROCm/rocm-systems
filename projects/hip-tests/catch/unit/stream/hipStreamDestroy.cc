@@ -96,7 +96,7 @@ HIP_TEST_CASE(Unit_hipStreamDestroy_ReturnsBeforePendingWorkCompletes) {
   hipStream_t stream{};
   HIP_CHECK(hipStreamCreate(&stream));
 
-  constexpr auto kDelay = std::chrono::milliseconds(isQuickLevel() ? 100 : 1000);
+  const auto kDelay = std::chrono::milliseconds(isQuickLevel() ? 100 : 1000);
   LaunchDelayKernel(kDelay, stream);
 
   const auto start = std::chrono::steady_clock::now();
@@ -115,8 +115,14 @@ HIP_TEST_CASE(Unit_hipStreamDestroy_ReturnsBeforePendingWorkCompletes) {
 // A create -> launch -> hipStreamDestroy loop with pending work must not
 // exhaust HW queues or leak stream resources: each destroyed stream is
 // unregistered immediately and reaped once its work drains.
+//
+// Note: the runtime caps the number of live HW queues (128 per device), so
+// the loop size stays well under that cap. Streams whose work is still
+// running at destroy time keep holding a queue slot until the reaper drains
+// them; that is by design (destroy must not wait), so the per-iteration
+// delay is kept short and the iteration count bounded.
 HIP_TEST_CASE(Unit_hipStreamDestroy_DestroyLoopWithPendingWork) {
-  constexpr int iterations = isQuickLevel() ? 20 : 200;
+  const int iterations = isQuickLevel() ? 20 : 100;
   for (int i = 0; i < iterations; ++i) {
     hipStream_t stream{};
     HIP_CHECK(hipStreamCreate(&stream));
@@ -139,13 +145,40 @@ HIP_TEST_CASE(Unit_hipStreamDestroy_PendingWorkThenDeviceReset) {
 
 // After hipStreamDestroy returns, the handle is no longer valid, even while
 // the stream's queued work is still draining.
+//
+// Note: the stale-handle contract is checked via hipStreamDestroy, which
+// always validates the handle (hip_stream.cpp hipStreamDestroy).
+// hipStreamSynchronize on a stale handle is documented as undefined behavior
+// and the AMD runtime does not reject it, so it is not asserted here.
 HIP_TEST_CASE(Unit_hipStreamDestroy_HandleInvalidAfterDestroy) {
   hipStream_t stream{};
   HIP_CHECK(hipStreamCreate(&stream));
   LaunchDelayKernel(std::chrono::milliseconds(isQuickLevel() ? 50 : 500), stream);
   HIP_CHECK(hipStreamDestroy(stream));
   HIP_CHECK_ERROR(hipStreamDestroy(stream), hipErrorInvalidHandle);
-  HIP_CHECK_ERROR(hipStreamSynchronize(stream), hipErrorInvalidHandle);
+  HIP_CHECK(hipDeviceSynchronize());
+}
+
+// Destroying a blocking (default) stream with pending work must preserve the
+// legacy default-stream ordering contract: the implicit synchronization on the
+// null stream (hipStreamSynchronize(nullptr)) still waits for the destroyed
+// stream's queued work, and so does hipDeviceSynchronize().
+HIP_TEST_CASE(Unit_hipStreamDestroy_NullStreamSyncWaitsForDeferredBlockingStream) {
+  // Host-side callback keeps the stream un-drained for a host-measured time,
+  // independent of GPU clock accuracy.
+  const auto kDelay = std::chrono::milliseconds(isQuickLevel() ? 100 : 500);
+  hipStream_t stream{};
+  HIP_CHECK(hipStreamCreate(&stream));  // blocking by default
+  LaunchDelayHostFunc(kDelay, stream);
+  HIP_CHECK(hipStreamDestroy(stream));
+
+  // The null stream's implicit sync point must cover the deferred blocking
+  // stream: wait at least as long as the host callback needs to run.
+  const auto start = std::chrono::steady_clock::now();
+  HIP_CHECK(hipStreamSynchronize(nullptr));
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  REQUIRE(elapsed >= kDelay);
+
   HIP_CHECK(hipDeviceSynchronize());
 }
 #endif

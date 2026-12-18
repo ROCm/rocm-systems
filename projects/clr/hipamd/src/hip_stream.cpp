@@ -170,33 +170,20 @@ hip::Graph* Stream::EndCapture(bool preserveInvalidated) {
 bool Stream::Create() { return create(); }
 
 // ================================================================================================
-void Stream::Unregister(hip::Stream* stream) {
-  stream->device().removeFromActiveQueues(stream);
-  stream->GetDevice()->RemoveStream(stream);
-}
+// Removes the stream from the device stream set, which invalidates its handle
+// (hip::isValid starts failing, and null-stream implicit synchronization via
+// Device::SyncAllStreams stops seeing it). The creation reference and the
+// device active-queue membership are kept: parked deferred-destroy streams
+// must stay visible to device-wide synchronization until their queued work
+// drains.
+void Stream::Unregister(hip::Stream* stream) { stream->GetDevice()->RemoveStream(stream); }
 
 // ================================================================================================
 void Stream::Destroy(hip::Stream* stream, bool forceDestroy) {
   Unregister(stream);
+  stream->device().removeFromActiveQueues(stream);
   stream->SetForceDestroy(forceDestroy);
   stream->release();
-}
-
-// ================================================================================================
-// CL_CALLBACK signature: void(cl_event, int32_t, void*). Runs on the command
-// queue thread (or the HSA async signal handler thread on direct dispatch) when
-// the deferred-destroy marker completes. Never destroys the stream here:
-// ~Stream()/HostQueue::terminate() would wait for (or tear down) the very queue
-// whose completion thread we are running on, deadlocking or freeing the queue
-// out from under the completion path. DestroyDeferred already parked the stream
-// on the device's pending-destroy reaper before arming this callback, and the
-// reaper releases the stream from a safe thread on a later drain, so this
-// callback has nothing left to do.
-void CL_CALLBACK Stream::DeferredDestroyCallback(cl_event event, int32_t command_exec_status,
-                                                 void* user_data) {
-  (void)event;
-  (void)command_exec_status;
-  (void)user_data;
 }
 
 // ================================================================================================
@@ -213,27 +200,15 @@ void Stream::DestroyDeferred() {
   // tracking cleanup already happened in hipStreamDestroy.
   Unregister(this);
 
-  amd::Marker* marker = new amd::Marker(*this, /*userVisible=*/false);
-  if (marker == nullptr) {
-    // No marker: fall back to immediate destruction on this thread.
-    Destroy(this);
-    return;
-  }
-
-  // Park the stream on the device's pending-destroy reaper BEFORE arming the
-  // callback: the reaper takes over the creation reference here (no extra
-  // retain), and the callback that fires when the marker completes must not
-  // destroy the stream on the queue's own completion thread (see above).
-  // Parking first also keeps the ordering safe if the marker completes (or
-  // even fires the callback inline) before enqueue() returns.
+  // Park the stream on the device's pending-destroy reaper, which takes over
+  // the creation reference (no extra retain) and releases it once the queued
+  // work has drained. The stream stays on the device's active-queue list
+  // until then, so device-wide synchronization (hipDeviceSynchronize and the
+  // null-stream path through Device::SyncAllStreams) still waits for its
+  // queued work. The final release runs HostQueue::terminate() on whichever
+  // API thread drains it; on the PAL path terminate() waits for the queued
+  // work itself, so nothing is torn down out from under a running queue.
   device_->EnqueueDeferredStreamDestroy(this);
-
-  marker->setCallback(CL_COMPLETE, &Stream::DeferredDestroyCallback, this,
-                      /*blocking=*/false);
-  marker->enqueue();
-  // enqueue() retains the command for the queue; drop the creator's reference
-  // so the marker is freed once its completion has been processed.
-  marker->release();
 }
 
 // ================================================================================================

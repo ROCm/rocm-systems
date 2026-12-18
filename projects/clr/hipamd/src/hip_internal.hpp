@@ -441,12 +441,12 @@ namespace hip {
     }
 
     static void Destroy(hip::Stream* stream, bool forceDestroy = false);
-    /// Unregisters the stream from the device stream set and the device's
-    /// active-queue list, which invalidates its handle (hip::isValid and
-    /// null-stream synchronization stop seeing it), but does not release the
-    /// creation reference. Memory-pool and capture-tracking cleanup is done by
-    /// the caller (hipStreamDestroy). The caller keeps ownership and must still
-    /// release the stream once it is safe to do so.
+    /// Unregisters the stream from the device stream set, which invalidates
+    /// its handle (hip::isValid and null-stream synchronization stop seeing
+    /// it), but does not release the creation reference. Memory-pool and
+    /// capture-tracking cleanup is done by the caller (hipStreamDestroy). The
+    /// caller keeps ownership and must still release the stream once it is
+    /// safe to do so.
     static void Unregister(hip::Stream* stream);
     virtual bool terminate();
 
@@ -455,8 +455,7 @@ namespace hip {
     /// the stream once its work completes). The stream is unregistered and its
     /// handle invalidated synchronously; its creation reference is then handed
     /// to a pending-destroy reaper. The stream object itself is only released
-    /// once the queued work has drained, from a thread outside the stream's own
-    /// completion callback (see Device::DrainDeferredStreamDestroys).
+    /// once the queued work has drained (see Device::DrainDeferredStreamDestroys).
     void DestroyDeferred();
 
     // --- Stream capture ---
@@ -564,13 +563,6 @@ namespace hip {
 
   private:
     ~Stream();
-
-    /// Callback invoked on the command queue thread when the deferred-destroy
-    /// marker completes. The stream was already parked on the device's
-    /// pending-destroy reaper before the marker was armed, so this only records
-    /// that the work drained; the stream is never destroyed on this thread.
-    static void CL_CALLBACK DeferredDestroyCallback(cl_event event, int32_t command_exec_status,
-                                                    void* user_data);
 
     //! Null-stream signal this stream waits on; retained so HwQueueTracker won't re-arm it.
     std::atomic<void*> blocked_on_signal_{nullptr};
@@ -730,12 +722,12 @@ namespace hip {
     /// Hands a stream whose queued work is still running over to this device's
     /// pending-destroy reaper. The stream is already unregistered; the reaper
     /// takes over its creation reference and releases it once the work has
-    /// drained, on a thread other than the stream's own completion callback.
+    /// drained. The stream stays on the device's active-queue list until then,
+    /// so device-wide synchronization still waits for its queued work.
     void EnqueueDeferredStreamDestroy(Stream* stream);
     /// Releases every stream parked on this device's pending-destroy reaper
-    /// whose queued work has completed. Streams still running are kept for a
-    /// later drain. Never waits on the GPU, so it is safe to call from any
-    /// API thread, including the stream's own completion-callback thread.
+    /// whose queued work has completed (or failed). Streams still running are
+    /// kept for a later drain. Never waits on the GPU.
     void DrainDeferredStreamDestroys();
     /// Releases every stream parked on this device's pending-destroy reaper,
     /// waiting for each one's queued work to finish. Used when the device or
