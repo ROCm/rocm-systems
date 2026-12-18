@@ -261,6 +261,17 @@ class MonitorCommands:
             logging.debug(
                 "Unable to load GPU Metrics table for %s | %s", gpu_id, e.get_error_info()
             )
+        # The library reports each compute partition's own GFX activity; gpu_metrics hold
+        # the whole GPU's, on its first partition only. Read it with them, before the
+        # reads below can wake an idle GPU into a busy sample.
+        gfx_activity = None
+        if args.gfx:
+            try:
+                gfx_activity = amdsmi_interface.amdsmi_get_gpu_activity(args.gpu)["gfx_activity"]
+            except amdsmi_exception.AmdSmiLibraryException as e:
+                logging.debug(
+                    "Failed to get gfx activity on gpu %s | %s", gpu_id, e.get_error_info()
+                )
 
         # Workaround for XCP (partition) metrics not providing num_partition in v1.9+/v1.1+
         # Provides original formatting for earlier metric versions
@@ -453,7 +464,9 @@ class MonitorCommands:
             self.logger.table_header += "GFX_CLK".rjust(10)
 
             try:
-                gfx_util = gpu_metrics_info["average_gfx_activity"]
+                gfx_util = gfx_activity
+                if gfx_util is None:
+                    gfx_util = gpu_metrics_info["average_gfx_activity"]
                 activity_unit = "%"
                 if gfx_util != "N/A":
                     monitor_values["gfx"] = gfx_util

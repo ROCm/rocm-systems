@@ -99,6 +99,7 @@ def _load_default_module(
         amdsmi_get_fw_info=_raise,
         amdsmi_get_gpu_vbios_info=_raise,
         amdsmi_get_gpu_metrics_info=_raise,
+        amdsmi_get_gpu_activity=_raise,
         amdsmi_get_gpu_memory_partition=_raise,
         amdsmi_get_gpu_accelerator_partition_profile=_raise,
         amdsmi_get_gpu_asic_info=_raise,
