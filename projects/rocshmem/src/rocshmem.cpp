@@ -717,6 +717,7 @@ __host__ void* rocshmem_ptr(const void* dest, int pe) {
   }
 
   delete_default_allocator();
+  rocm_fini();
   // TODO This crashes
   // MPIInstance::mpilib_dl_close();
 }
