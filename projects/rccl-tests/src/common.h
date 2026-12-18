@@ -408,6 +408,7 @@ typedef enum { ncclCoarse        = 0,
                nccl_NUM_MTYPES   = 4 } ncclMemoryType_t;
 extern const char *test_memorytypes[nccl_NUM_MTYPES];
 extern int deviceCtaCount; // number of CTAs for device implementation
+extern bool deviceCtaCountSet; // -V was given with a valid count
 extern int deviceImpl;     // selected -D device implementation (0 = host); lets per-collective
                            // device-timing hooks pick the matching timed kernel.
 // In-kernel device timing (AllToAll -D 3/4): --device_timing 0=off, 1=augment, 2=device-only.

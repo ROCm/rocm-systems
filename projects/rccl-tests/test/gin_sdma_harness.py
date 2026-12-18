@@ -114,6 +114,7 @@ def gin_perf_argv(exe, size, dtype, ctas, extra=None, impl=3):
     `extra` is inserted after `-D` and before `-V`, so the AllToAll vs
     AllGather/Broadcast `-A 1` gap is an explicit extra rather than a
     copy-paste drift. AllToAll omits `-A 1`; the others pass extra=["-A", "1"].
+    ctas=None omits -V, leaving the CTA count to the collective.
     """
     args = [
         exe,
@@ -131,9 +132,9 @@ def gin_perf_argv(exe, size, dtype, ctas, extra=None, impl=3):
         str(impl),
     ]
     args += list(extra or [])
+    if ctas is not None:
+        args += ["-V", str(ctas)]
     args += [
-        "-V",
-        str(ctas),
         "-d",
         dtype,
         "-c",
