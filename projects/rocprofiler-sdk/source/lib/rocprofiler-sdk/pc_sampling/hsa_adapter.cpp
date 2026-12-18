@@ -27,7 +27,9 @@
 
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
 
+#    include "lib/common/filesystem.hpp"
 #    include "lib/common/logging.hpp"
+#    include "lib/rocprofiler-sdk/agent.hpp"
 #    include "lib/rocprofiler-sdk/context/context.hpp"
 #    include "lib/rocprofiler-sdk/hsa/hsa.hpp"
 #    include "lib/rocprofiler-sdk/hsa/queue_controller.hpp"
@@ -35,15 +37,21 @@
 #    include "lib/rocprofiler-sdk/pc_sampling/service.hpp"
 #    include "lib/rocprofiler-sdk/pc_sampling/types.hpp"
 #    include "lib/rocprofiler-sdk/pc_sampling/utils.hpp"
+#    include "lib/rocprofiler-sdk/platform/agent.hpp"
 
 #    include <hsa/hsa.h>
 #    include <hsa/hsa_ext_amd.h>
 #    include <hsa/hsa_ven_amd_pc_sampling.h>
 
+#    include <fmt/format.h>
+#    include <unistd.h>
+
+#    include <fstream>
 #    include <mutex>
 #    include <optional>
 #    include <shared_mutex>
 #    include <stdexcept>
+#    include <system_error>
 
 namespace rocprofiler
 {
@@ -181,6 +189,89 @@ data_ready_callback(void*                                client_callback_data,
         }
     });
 }
+
+// KFD lists the process's queues in sysfs. The queue controller cannot answer this: queues
+// created before the SDK registered are adopted only on their next write-index access.
+bool
+process_has_compute_queue(uint64_t gpu_id)
+{
+    namespace fs = rocprofiler::common::filesystem;
+
+    constexpr int kfd_queue_type_compute = 0;  // KFD_QUEUE_TYPE_COMPUTE
+
+    auto ec          = std::error_code{};
+    auto queues_path = fs::path{fmt::format("/sys/class/kfd/kfd/proc/{}/queues", getpid())};
+    // Unreadable (e.g., a PID namespace hides this process's KFD entry): assume queues exist.
+    if(!fs::is_directory(queues_path, ec)) return true;
+
+    for(auto itr = fs::directory_iterator{queues_path, ec}; !ec && itr != fs::directory_iterator{};
+        itr.increment(ec))
+    {
+        auto gpu_id_ifs   = std::ifstream{(itr->path() / "gpuid").string()};
+        auto type_ifs     = std::ifstream{(itr->path() / "type").string()};
+        auto queue_gpu_id = uint64_t{0};
+        auto queue_type   = -1;
+        if((gpu_id_ifs >> queue_gpu_id) && (type_ifs >> queue_type) && queue_gpu_id == gpu_id &&
+           queue_type == kfd_queue_type_compute)
+            return true;
+    }
+    return false;
+}
+
+// Creating a KFD PC sampling session enables trap temporaries (TTMP) setup, but on GPUs
+// without always-on TTMP setup KFD programs it only when it next rebuilds the runlist, e.g., on
+// queue creation. Until then, waves on queues created before the session report an invalid
+// dispatch index, so their samples cannot be attributed to a dispatch.
+bool
+needs_queue_remap(const rocprofiler_agent_t* agent)
+{
+    // Restricted to targets on which the remap was validated.
+    constexpr uint32_t gfx90a = 90010;
+    if(agent->gfx_target_version != gfx90a) return false;
+
+    const auto* info = rocprofiler::agent::get_agent_info(agent->id);
+    if(info && (info->debug_prop & platform::debug_prop_dispatch_info_always_valid) != 0)
+        return false;
+
+    return process_has_compute_queue(agent->gpu_id);
+}
+
+// Creating and destroying a queue makes KFD rebuild the runlist, which applies the TTMP setup to
+// the existing queues. Waves already running keep their stale TTMPs; this does not matter, since
+// only dispatches submitted after configuration completes are tracked for PC sampling.
+void
+remap_existing_queues(hsa_agent_t hsa_agent)
+{
+    const auto* controller = rocprofiler::hsa::get_queue_controller();
+    if(!controller) return;
+
+    // The controller's table holds the ROCr functions, so this queue is never intercepted. Nothing
+    // is submitted to it, so it uses the minimum size and UINT32_MAX ("no estimate") segment sizes.
+    const auto&  core_table = controller->get_core_table();
+    uint32_t     queue_size = 0;
+    hsa_queue_t* queue      = nullptr;
+    auto         status =
+        core_table.hsa_agent_get_info_fn(hsa_agent, HSA_AGENT_INFO_QUEUE_MIN_SIZE, &queue_size);
+    if(status == HSA_STATUS_SUCCESS)
+        status = core_table.hsa_queue_create_fn(hsa_agent,
+                                                queue_size,
+                                                HSA_QUEUE_TYPE_SINGLE,
+                                                nullptr,
+                                                nullptr,
+                                                UINT32_MAX,
+                                                UINT32_MAX,
+                                                &queue);
+    if(status != HSA_STATUS_SUCCESS)
+    {
+        ROCP_WARNING << fmt::format(
+            "Failed to remap queues for PC sampling: {} ({}). Samples from queues created before "
+            "PC sampling was configured may not be attributed to dispatches",
+            rocprofiler::hsa::get_hsa_status_string(status),
+            static_cast<int>(status));
+        return;
+    }
+    core_table.hsa_queue_destroy_fn(queue);
+}
 }  // namespace
 
 rocprofiler::hsa::rocprofiler_packet
@@ -316,7 +407,9 @@ pc_sampling_service_finish_configuration(context::pc_sampling_service* service)
         if(!agent_session->hsa_agent.has_value()) continue;
 
         // Create PC sampling session on the ROCr level.
-        // ROCr reuses IOCTL session with `agent_session->ioctl_pcs_id`.
+        // ROCr reuses IOCTL session with `agent_session->ioctl_pcs_id`. Its session creation may
+        // create internal queues, so look for queues that existed before it.
+        const bool   remap  = needs_queue_remap(agent_session->agent);
         hsa_status_t status = pc_sampling_table_->hsa_ven_amd_pcs_create_from_id_fn(
             agent_session->ioctl_pcs_id,
             agent_session->hsa_agent.value(),
@@ -334,6 +427,10 @@ pc_sampling_service_finish_configuration(context::pc_sampling_service* service)
             ROCP_ERROR << "HSA runtime failed to finish configuring PC sampling service"
                        << " on the agent with id: " << agent_session->agent->id.handle << "\n";
             std::runtime_error("PC sampling config on the HSA/ROCr level failed");
+        }
+        else if(remap)
+        {
+            remap_existing_queues(agent_session->hsa_agent.value());
         }
 
         // TODO: any better way of informing the parser about what buffer is used for a
