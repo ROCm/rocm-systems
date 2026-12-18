@@ -227,6 +227,18 @@ protected:
   AddressSpaceHandle address_space_;
 };
 
+TEST(QueueRingLayoutTest, ConvertsDwordsWithoutTruncatingTheByteCount) {
+  constexpr uint64_t max_dwords = UINT32_MAX / sizeof(uint32_t);
+  static_assert(!queue_ring_layout_from_dwords(0, 0, 0, 0));
+  static_assert(!queue_ring_layout_from_dwords(0, max_dwords + 1, 0, 0));
+  constexpr auto ring = queue_ring_layout_from_dwords(0x1000, max_dwords, 0x2000, 0x3000);
+  ASSERT_TRUE(ring);
+  EXPECT_EQ(ring->size_bytes, max_dwords * sizeof(uint32_t));
+  EXPECT_EQ(ring->base_address, 0x1000u);
+  EXPECT_EQ(ring->consumer_pointer_address, 0x2000u);
+  EXPECT_EQ(ring->producer_pointer_address, 0x3000u);
+}
+
 TEST_F(GpuQueueRegistryTest, RegistrationFailuresRollBackAddressSpaceRetention) {
   auto rejected = factory_control();
   rejected->result = FactoryControl::Result::Reject;

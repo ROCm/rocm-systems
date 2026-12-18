@@ -2552,11 +2552,12 @@ bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, ui
                            priority_);
     }
   }
-  // Optimization for native AQL path in Windows has problems with PM4 emulation,
-  // skipping the doorbell will not wake up the AQL worker thread
+  // Batch doorbells where each ring is a KMD submit (Windows, and WSL via librocdxg), not
+  // where it is an MMIO store (native Linux/KFD). Skipping does not work with PM4
+  // emulation: a skipped doorbell never wakes the AQL->PM4 worker thread.
   uint32_t skip_limit = DEBUG_CLR_DOORBELL_SKIP;
   bool ring_for_non_profiler_signal = attach_signal && (packet->completion_signal.handle != 0);
-  bool ring_doorbell = IS_LINUX || dev().IsPm4Emulation() || blocking ||
+  bool ring_doorbell = dev().IsDoorbellCheap() || dev().IsPm4Emulation() || blocking ||
                        (skippedDispatches_ >= skip_limit) || ring_for_non_profiler_signal;
   if (ring_doorbell) {
     ringQueueDoorbell(index);

@@ -86,6 +86,7 @@ endforeach()
 set(PCI_FRONTEND_SOURCES
     lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/gpu_pci_device.h
     lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/gpu_pci_device.cpp
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/gfx1250/mes_registers.h
     lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/mes_block_model.h
     lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/mes_block_model.cpp
     lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/sdma_block_model.h

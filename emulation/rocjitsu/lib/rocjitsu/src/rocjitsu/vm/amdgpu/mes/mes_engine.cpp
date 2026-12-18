@@ -1,161 +1,26 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "rocjitsu/vm/amdgpu/mes_engine.h"
+#include "rocjitsu/vm/amdgpu/mes/mes_engine.h"
+#include "rocjitsu/vm/amdgpu/mes/mes_protocol.h"
 
+#include "rocjitsu/vm/amdgpu/queue_registers.h"
 #include "rocjitsu/vm/amdgpu/sdma_queue_binding_factory.h"
 #include "util/log.h"
-
-#include "rocjitsu/base/rj_compiler.h"
-RJ_DIAGNOSTIC_PUSH
-RJ_DIAGNOSTIC_IGNORE_PEDANTIC
-#include "hsa/amd_hsa_queue.h"
-RJ_DIAGNOSTIC_POP
 
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cstring>
 #include <format>
 #include <optional>
+#include <span>
+#include <string_view>
 #include <utility>
 
 namespace rocjitsu::amdgpu {
 namespace {
-constexpr uint32_t kDoorbellOffsetMask = 0x0ffffffc;
-constexpr uint32_t kQueueSizeMask = 0x3f;
 
-constexpr uint32_t kMesApiTypeScheduler = 1;
-constexpr uint32_t kMesApiSetHwResources = 0;
-constexpr uint32_t kMesApiSetSchedulingConfig = 1;
-constexpr uint32_t kMesApiAddQueue = 2;
-constexpr uint32_t kMesApiRemoveQueue = 3;
-constexpr uint32_t kMesApiPerformYield = 4;
-constexpr uint32_t kMesApiChangeGangPriority = 5;
-constexpr uint32_t kMesApiSuspend = 6;
-constexpr uint32_t kMesApiResume = 7;
-constexpr uint32_t kMesApiReset = 8;
-constexpr uint32_t kMesApiSetLogBuffer = 9;
-constexpr uint32_t kMesApiQuerySchedulerStatus = 11;
-constexpr uint32_t kMesApiSetDebugVmid = 13;
-constexpr uint32_t kMesApiMisc = 14;
-constexpr uint32_t kMesApiUpdateRootPageTable = 15;
-constexpr uint32_t kMesApiAmdLog = 16;
-constexpr uint32_t kMesApiSetSeMode = 17;
-constexpr uint32_t kMesApiSetGangSubmit = 18;
-constexpr uint32_t kMesApiSetHwResources1 = 19;
-constexpr uint32_t kMesApiInvalidateTlbs = 20;
 constexpr uint32_t kMesManagedQueueIdBase = uint32_t{1} << 31;
-constexpr uint32_t kMesFrameDwords = 64;
-constexpr uint32_t kMesFrameBytes = kMesFrameDwords * sizeof(uint32_t);
-constexpr uint32_t kAddQueueMqdAddressDword = 20;
-constexpr uint32_t kAddQueueDoorbellDword = 18;
-constexpr uint32_t kAddQueueWritePointerMcAddressDword = 22;
-constexpr uint32_t kAddQueueTypeDword = 28;
-constexpr uint32_t kAddQueueSizeDword = 30;
-constexpr uint32_t kAddQueueProcessContextAddressDword = 10;
-constexpr uint32_t kRemoveQueueDoorbellDword = 1;
-constexpr uint32_t kInvalidateTlbsSelectorDword = 6;
-constexpr uint32_t kUpdateRootPageTableBaseDword = 2;
-constexpr uint32_t kUpdateRootProcessContextAddressDword = 4;
-constexpr uint32_t kMesQueueTypeCompute = 1;
-constexpr uint32_t kMesQueueTypeSdma = 2;
-constexpr uint32_t kMesQueueTypeScheduler = 3;
-
-constexpr uint32_t kMqdFirstDword = 130;
-constexpr uint32_t kMqdVmidDword = 131;
-constexpr uint32_t kMqdQueueBaseLowDword = 136;
-constexpr uint32_t kMqdQueueBaseHighDword = 137;
-constexpr uint32_t kMqdReadPointerAddressLowDword = 139;
-constexpr uint32_t kMqdReadPointerAddressHighDword = 140;
-constexpr uint32_t kMqdWritePointerAddressLowDword = 141;
-constexpr uint32_t kMqdWritePointerAddressHighDword = 142;
-constexpr uint32_t kMqdDoorbellControlDword = 143;
-constexpr uint32_t kMqdQueueControlDword = 145;
-constexpr uint32_t kMqdAqlControlDword = 181;
-constexpr uint32_t kMqdNoUpdateReadPointer = 0x08000000;
-constexpr uint32_t kMqdLastDword = kMqdAqlControlDword;
-
-constexpr uint32_t kSdmaMqdQueueControlDword = 0;
-constexpr uint32_t kSdmaMqdQueueBaseLowDword = 1;
-constexpr uint32_t kSdmaMqdQueueBaseHighDword = 2;
-constexpr uint32_t kSdmaMqdReadPointerLowDword = 3;
-constexpr uint32_t kSdmaMqdReadPointerHighDword = 4;
-constexpr uint32_t kSdmaMqdReadPointerAddressLowDword = 7;
-constexpr uint32_t kSdmaMqdReadPointerAddressHighDword = 8;
-constexpr uint32_t kSdmaMqdDoorbellDword = 17;
-constexpr uint32_t kSdmaMqdWritePointerAddressLowDword = 24;
-constexpr uint32_t kSdmaMqdWritePointerAddressHighDword = 25;
-constexpr uint32_t kSdmaMqdContextSwitchStatusDword = 30;
-// Model terminal SDMA stops with GC 12.1 CONTEXT_SWITCH_STATUS.QUEUE_HANG_EXCEPTION.
-// This keeps the stop with the MQD without classifying individual hardware faults.
-constexpr uint32_t kSdmaQueueHangException = 1u << 5;
-constexpr uint32_t kSdmaMqdEngineIdDword = 126;
-constexpr uint32_t kSdmaMqdQueueIdDword = 127;
-constexpr uint32_t kSdmaQueueSizeMask = 0x0000003e;
-constexpr uint32_t kSdmaQueueSizeShift = 1;
-
-uint64_t join(uint32_t low, uint32_t high) {
-  return static_cast<uint64_t>(low) | (static_cast<uint64_t>(high) << 32);
-}
-
-uint32_t dword(const std::array<std::byte, kMesFrameBytes> &frame, uint32_t index) {
-  uint32_t value = 0;
-  std::memcpy(&value, frame.data() + index * sizeof(value), sizeof(value));
-  return value;
-}
-
-uint64_t qword(const std::array<std::byte, kMesFrameBytes> &frame, uint32_t index) {
-  uint64_t value = 0;
-  std::memcpy(&value, frame.data() + index * sizeof(uint32_t), sizeof(value));
-  return value;
-}
-
-uint32_t dword(std::span<const std::byte> bytes, uint32_t index) {
-  uint32_t value = 0;
-  std::memcpy(&value, bytes.data() + index * sizeof(value), sizeof(value));
-  return value;
-}
-
-uint64_t qword(std::span<const std::byte> bytes, uint32_t index) {
-  uint64_t value = 0;
-  std::memcpy(&value, bytes.data() + index * sizeof(uint32_t), sizeof(value));
-  return value;
-}
-
-std::optional<uint32_t> status_dword(uint32_t opcode) {
-  switch (opcode) {
-  case kMesApiSetHwResources:
-    return 50;
-  case kMesApiSetSchedulingConfig:
-    return 34;
-  case kMesApiAddQueue:
-    return 38;
-  case kMesApiRemoveQueue:
-  case kMesApiSetLogBuffer:
-  case kMesApiUpdateRootPageTable:
-  case kMesApiAmdLog:
-  case kMesApiSetSeMode:
-    return 6;
-  case kMesApiPerformYield:
-  case kMesApiQuerySchedulerStatus:
-  case kMesApiSetDebugVmid:
-  case kMesApiMisc:
-  case kMesApiSetGangSubmit:
-  case kMesApiSetHwResources1:
-  case kMesApiInvalidateTlbs:
-    return 2;
-  case kMesApiChangeGangPriority:
-  case kMesApiSuspend:
-    return 8;
-  case kMesApiResume:
-    return 4;
-  case kMesApiReset:
-    return 28;
-  default:
-    return std::nullopt;
-  }
-}
 
 } // namespace
 
@@ -250,7 +115,7 @@ void MesEngine::reap_orphaned_address_spaces() {
   });
 }
 
-MesEngine::Queue MesEngine::kernel_queue(const MesKernelQueue &queue) {
+MesEngine::Queue MesEngine::kernel_queue(const ComputeHqd &queue) {
   return {
       .ring_base = queue.ring_base,
       .read_pointer_address = queue.read_pointer_address,
@@ -261,92 +126,53 @@ MesEngine::Queue MesEngine::kernel_queue(const MesKernelQueue &queue) {
       .aql = false,
       .address_space = {},
       .queue_handle = {},
-      .kind = QueueKind::Mes,
+      .kind = MesQueueKind::Mes,
   };
 }
 
-MesEngine::QueueLookup MesEngine::queue_from_mqd(uint64_t mqd_address, QueueKind kind,
+MesEngine::QueueLookup MesEngine::queue_from_mqd(uint64_t mqd_address, MesQueueKind kind,
                                                  const amdgpu::GpuVmAccess &gart_access) const {
-  if (kind == QueueKind::Sdma) {
-    constexpr std::size_t kSdmaMqdBytes = (kSdmaMqdQueueIdDword + 1) * sizeof(uint32_t);
-    std::array<std::byte, kSdmaMqdBytes> mqd{};
-    if (mqd_address == 0) {
-      return {amdgpu::VmAccessOutcome::Malformed, std::nullopt};
-    }
-    const amdgpu::VmAccessOutcome outcome = gart_access.read(mqd_address, mqd);
-    if (outcome != amdgpu::VmAccessOutcome::Complete) {
+  if (kind == MesQueueKind::Sdma) {
+    SdmaMqd mqd{};
+    const VmAccessOutcome outcome = protocol_.read_sdma(gart_access, mqd_address, mqd);
+    if (outcome != VmAccessOutcome::Complete) {
       return {outcome, std::nullopt};
     }
-    const uint32_t queue_size =
-        (dword(mqd, kSdmaMqdQueueControlDword) & kSdmaQueueSizeMask) >> kSdmaQueueSizeShift;
-    if (queue_size >= 30) {
-      return {amdgpu::VmAccessOutcome::Malformed, std::nullopt};
-    }
-    return {
-        amdgpu::VmAccessOutcome::Complete,
-        Queue{
-            .ring_base =
-                join(dword(mqd, kSdmaMqdQueueBaseLowDword), dword(mqd, kSdmaMqdQueueBaseHighDword))
-                << 8,
-            .read_pointer_address = join(dword(mqd, kSdmaMqdReadPointerAddressLowDword),
-                                         dword(mqd, kSdmaMqdReadPointerAddressHighDword)),
-            .write_pointer_address = join(dword(mqd, kSdmaMqdWritePointerAddressLowDword),
-                                          dword(mqd, kSdmaMqdWritePointerAddressHighDword)),
-            .initial_read_pointer = join(dword(mqd, kSdmaMqdReadPointerLowDword),
-                                         dword(mqd, kSdmaMqdReadPointerHighDword)),
-            .mqd_address = mqd_address,
-            .ring_dwords = uint64_t{1} << queue_size,
-            .doorbell_offset = dword(mqd, kSdmaMqdDoorbellDword) & kDoorbellOffsetMask,
-            .queue_id = dword(mqd, kSdmaMqdQueueIdDword),
-            .engine_id = dword(mqd, kSdmaMqdEngineIdDword),
-            .sdma_context_switch_status = dword(mqd, kSdmaMqdContextSwitchStatusDword),
-            .active = true,
-            .address_space = {},
-            .queue_handle = {},
-            .kind = kind,
-        }};
+    return {outcome, Queue{
+                         .ring_base = mqd.ring.base_address,
+                         .read_pointer_address = mqd.ring.read_pointer_address,
+                         .write_pointer_address = mqd.write_pointer_address,
+                         .initial_read_pointer = mqd.ring.read_pointer,
+                         .mqd_address = mqd_address,
+                         .ring_dwords = mqd.ring.size_bytes / sizeof(uint32_t),
+                         .doorbell_offset = mqd.ring.doorbell_offset,
+                         .engine_id = mqd.engine_id,
+                         .sdma_context_switch_status = mqd.context_switch_status,
+                         .active = true,
+                         .address_space = {},
+                         .queue_handle = {},
+                         .kind = kind,
+                     }};
   }
 
-  constexpr std::size_t kMqdBytes = (kMqdLastDword - kMqdFirstDword + 1) * sizeof(uint32_t);
-  std::array<std::byte, kMqdBytes> mqd{};
-  if (mqd_address == 0) {
-    return {amdgpu::VmAccessOutcome::Malformed, std::nullopt};
-  }
-  const amdgpu::VmAccessOutcome outcome =
-      gart_access.read(mqd_address + kMqdFirstDword * sizeof(uint32_t), mqd);
-  if (outcome != amdgpu::VmAccessOutcome::Complete) {
+  ComputeMqd mqd{};
+  const VmAccessOutcome outcome = protocol_.read_compute(gart_access, mqd_address, mqd);
+  if (outcome != VmAccessOutcome::Complete) {
     return {outcome, std::nullopt};
   }
-  const auto field = [&mqd](uint32_t absolute_dword) {
-    return dword(mqd, absolute_dword - kMqdFirstDword);
-  };
-  const uint32_t queue_size = field(kMqdQueueControlDword) & kQueueSizeMask;
-  if (queue_size >= 30) {
-    return {amdgpu::VmAccessOutcome::Malformed, std::nullopt};
-  }
-  return {amdgpu::VmAccessOutcome::Complete,
-          Queue{
-              .ring_base = join(field(kMqdQueueBaseLowDword), field(kMqdQueueBaseHighDword)) << 8,
-              .read_pointer_address = join(field(kMqdReadPointerAddressLowDword),
-                                           field(kMqdReadPointerAddressHighDword)),
-              .write_pointer_address = join(field(kMqdWritePointerAddressLowDword),
-                                            field(kMqdWritePointerAddressHighDword)),
-              .ring_dwords = uint64_t{1} << (queue_size + 1),
-              .doorbell_offset = field(kMqdDoorbellControlDword) & kDoorbellOffsetMask,
-              .process_id = field(kMqdVmidDword),
-              .queue_id = static_cast<uint32_t>(
-                  (field(kMqdDoorbellControlDword) & kDoorbellOffsetMask) / sizeof(uint32_t)),
-              // ADD_QUEUE is the operation that activates the hardware queue. The
-              // compute self-test deliberately supplies an MQD with HQD_ACTIVE clear
-              // and no legacy DOORBELL_EN bit, and expects MES to make it runnable
-              // while mapping it.
-              .active = true,
-              .aql = (field(kMqdQueueControlDword) & kMqdNoUpdateReadPointer) != 0 ||
-                     field(kMqdAqlControlDword) != 0,
-              .address_space = {},
-              .queue_handle = {},
-              .kind = kind,
-          }};
+  return {outcome, Queue{
+                       .ring_base = mqd.hqd.ring_base,
+                       .read_pointer_address = mqd.hqd.read_pointer_address,
+                       .write_pointer_address = mqd.hqd.write_pointer_address,
+                       .ring_dwords = mqd.hqd.ring_dwords,
+                       .doorbell_offset = mqd.hqd.doorbell_offset,
+                       // ADD_QUEUE activates the MQD even with HQD_ACTIVE and DOORBELL_EN clear.
+                       .active = true,
+                       .aql = mqd.aql,
+                       .address_space = {},
+                       .queue_handle = {},
+                       .kind = kind,
+                   }};
 }
 
 bool MesEngine::bind_process_address_space(Queue &queue,
@@ -369,7 +195,7 @@ bool MesEngine::bind_process_address_space(Queue &queue,
         fault_sink.report_vm_fault(process_id, address, access);
       };
     }
-    const amdgpu::AddressSpaceHandle handle = gpu_vm_.register_unrouted_gfx12_address_space(
+    const amdgpu::AddressSpaceHandle handle = gpu_vm_.register_unrouted_gfx_address_space(
         queue.process_id, queue.page_table_base, physical_memory, std::move(fault_reporter));
     if (!handle) {
       return false;
@@ -432,8 +258,8 @@ bool MesEngine::update_process_address_space(uint64_t process_context_address,
     return false;
   }
 
-  if (!gpu_vm_.replace_gfx12_address_space_root(matching->second.handle, page_table_base,
-                                                std::move(memory))) {
+  if (!gpu_vm_.replace_gfx_address_space_root(matching->second.handle, page_table_base,
+                                              std::move(memory))) {
     return false;
   }
 
@@ -446,85 +272,42 @@ bool MesEngine::update_process_address_space(uint64_t process_context_address,
   return true;
 }
 
-bool MesEngine::register_aql_queue(Queue &queue) {
-  if (queue.write_pointer_address < offsetof(amd_queue_t, write_dispatch_id) ||
-      queue.ring_dwords > UINT32_MAX / sizeof(uint32_t)) {
+bool MesEngine::register_compute_queue(Queue &queue) {
+  const auto layout = queue_ring_layout_from_dwords(
+      queue.ring_base, queue.ring_dwords, queue.read_pointer_address, queue.write_pointer_address);
+  if (!layout || next_queue_ordinal_ >= kMesManagedQueueIdBase) {
     return false;
   }
-  if (next_queue_ordinal_ >= kMesManagedQueueIdBase) {
-    return false;
+  const QueuePacketFormat format = queue.aql ? QueuePacketFormat::Aql : QueuePacketFormat::Pm4;
+  Pm4PacketCallbacks callbacks;
+  if (!queue.aql) {
+    callbacks.write_uconfig_register = [writer = callbacks_.pm4_uconfig_writer()](uint64_t dword,
+                                                                                  uint32_t value) {
+      return writer && writer(dword, value) ? Pm4RegisterWriteStatus::Complete
+                                            : Pm4RegisterWriteStatus::Rejected;
+    };
   }
-  const std::optional<ComputeQueueBindingPlan> plan =
-      compute_bindings_.make_aql(next_queue_ordinal_);
-  if (!plan || !plan->factory) {
-    return false;
-  }
-  queue.queue_id = kMesManagedQueueIdBase | next_queue_ordinal_;
-  queue.queue_handle = queue_registry_.register_queue({
-      .identity = {.address_space = queue.address_space,
-                   .interrupt_sink = interrupt_sink_,
-                   .process_id = queue.process_id,
-                   .process_identity_kind = ProcessIdentityKind::Pasid,
-                   .queue_id = queue.queue_id},
-      .ring = {.base_address = queue.ring_base,
-               .size_bytes = static_cast<uint32_t>(queue.ring_dwords * sizeof(uint32_t)),
-               .consumer_pointer_address = queue.read_pointer_address,
-               .producer_pointer_address = queue.write_pointer_address},
-      .doorbell = callbacks_.queue_doorbell(static_cast<uint32_t>(queue.doorbell_offset),
-                                            QueuePacketFormat::Aql),
-      .binding_factory = plan->factory,
-      .abi = QueueAbi::KfdAql,
-      .queue_descriptor_address =
-          queue.write_pointer_address - offsetof(amd_queue_t, write_dispatch_id),
-      .xcd_fanout = plan->xcd_fanout,
-      .type = amdgpu::QueueType::Compute,
-      .packet_format = amdgpu::QueuePacketFormat::Aql,
-  });
-  return static_cast<bool>(queue.queue_handle);
-}
-
-bool MesEngine::register_pm4_queue(Queue &queue) {
-  if (queue.ring_dwords == 0 || queue.ring_dwords > UINT32_MAX / sizeof(uint32_t) ||
-      next_queue_ordinal_ >= kMesManagedQueueIdBase) {
+  std::optional<QueueRegistrationRequest> request = compute_bindings_.make_compute_request(
+      next_queue_ordinal_, format, *layout, std::move(callbacks));
+  if (!request) {
     return false;
   }
   queue.queue_id = kMesManagedQueueIdBase | next_queue_ordinal_;
-  amdgpu::Pm4PacketCallbacks packet_callbacks{
-      .write_uconfig_register = [writer = callbacks_.pm4_uconfig_writer()](uint64_t register_dword,
-                                                                           uint32_t value) {
-        if (!writer || !writer(register_dword, value)) {
-          return amdgpu::Pm4RegisterWriteStatus::Rejected;
-        }
-        return amdgpu::Pm4RegisterWriteStatus::Complete;
-      }};
-  const std::optional<ComputeQueueBindingPlan> plan =
-      compute_bindings_.make_pm4(next_queue_ordinal_, std::move(packet_callbacks));
-  if (!plan || !plan->factory) {
-    return false;
-  }
-  queue.queue_handle = queue_registry_.register_queue({
-      .identity = {.address_space = queue.address_space,
-                   .interrupt_sink = interrupt_sink_,
-                   .process_id = queue.process_id,
-                   .process_identity_kind = ProcessIdentityKind::Pasid,
-                   .queue_id = queue.queue_id},
-      .ring = {.base_address = queue.ring_base,
-               .size_bytes = static_cast<uint32_t>(queue.ring_dwords * sizeof(uint32_t)),
-               .consumer_pointer_address = queue.read_pointer_address,
-               .producer_pointer_address = queue.write_pointer_address},
-      .doorbell = callbacks_.queue_doorbell(static_cast<uint32_t>(queue.doorbell_offset),
-                                            QueuePacketFormat::Pm4),
-      .binding_factory = plan->factory,
-      .xcd_fanout = plan->xcd_fanout,
-      .type = amdgpu::QueueType::Compute,
-      .packet_format = amdgpu::QueuePacketFormat::Pm4,
-  });
+  request->identity = {.address_space = queue.address_space,
+                       .interrupt_sink = interrupt_sink_,
+                       .process_id = queue.process_id,
+                       .process_identity_kind = ProcessIdentityKind::Pasid,
+                       .queue_id = queue.queue_id};
+  request->doorbell =
+      callbacks_.queue_doorbell(static_cast<uint32_t>(queue.doorbell_offset), format);
+  queue.queue_handle = queue_registry_.register_queue(*request);
   return static_cast<bool>(queue.queue_handle);
 }
 
 bool MesEngine::register_sdma_queue(Queue &queue) {
-  if (sdma_queue_binding_factory_ == nullptr || queue.ring_dwords == 0 ||
-      queue.ring_dwords > UINT32_MAX / sizeof(uint32_t) ||
+  const auto layout = queue_ring_layout_from_dwords(
+      queue.ring_base, queue.ring_dwords, queue.read_pointer_address, queue.write_pointer_address);
+  if (sdma_queue_binding_factory_ == nullptr || !layout ||
       next_queue_ordinal_ >= kMesManagedQueueIdBase) {
     return false;
   }
@@ -534,15 +317,12 @@ bool MesEngine::register_sdma_queue(Queue &queue) {
                    .interrupt_sink = interrupt_sink_,
                    .process_id = queue.process_id,
                    .queue_id = queue.queue_id},
-      .ring = {.base_address = queue.ring_base,
-               .size_bytes = static_cast<uint32_t>(queue.ring_dwords * sizeof(uint32_t)),
-               .consumer_pointer_address = queue.read_pointer_address,
-               .producer_pointer_address = queue.write_pointer_address},
+      .ring = *layout,
       .doorbell = callbacks_.queue_doorbell(static_cast<uint32_t>(queue.doorbell_offset),
                                             QueuePacketFormat::Sdma),
       .binding_factory = sdma_queue_binding_factory_,
       .initial_consumer_cursor = queue.initial_read_pointer,
-      .initially_terminal = (queue.sdma_context_switch_status & kSdmaQueueHangException) != 0,
+      .initially_terminal = (queue.sdma_context_switch_status & protocol_.sdma_terminal_mask) != 0,
       .engine_id = queue.engine_id,
       .type = amdgpu::QueueType::Sdma,
       .packet_format = amdgpu::QueuePacketFormat::Sdma,
@@ -662,16 +442,16 @@ VmAccessOutcome MesEngine::remove_queue(uint64_t doorbell_offset, PendingMesFram
       return closed.status == QueueCloseStatus::Busy ? VmAccessOutcome::Unavailable
                                                      : VmAccessOutcome::Faulted;
     }
-    if (queue->kind == QueueKind::Sdma && closed.preemption.consumer_cursor) {
+    if (queue->kind == MesQueueKind::Sdma && closed.preemption.consumer_cursor) {
       pending.sdma_save_ =
           SdmaQueueSave{queue->mqd_address, *closed.preemption.consumer_cursor, std::nullopt};
       if (closed.preemption.terminal) {
         pending.sdma_save_->context_switch_status =
-            queue->sdma_context_switch_status | kSdmaQueueHangException;
+            queue->sdma_context_switch_status | protocol_.sdma_terminal_mask;
       }
     }
   }
-  if (!queue->queue_handle && queue->kind == QueueKind::Sdma) {
+  if (!queue->queue_handle && queue->kind == MesQueueKind::Sdma) {
     return VmAccessOutcome::Faulted;
   }
   mapped_queues_.erase(queue);
@@ -680,36 +460,24 @@ VmAccessOutcome MesEngine::remove_queue(uint64_t doorbell_offset, PendingMesFram
   return VmAccessOutcome::Complete;
 }
 
-MesDoorbellDisposition MesEngine::process_queue(Queue queue, uint64_t write_pointer,
-                                                const MesDoorbellContext &context) {
+DoorbellDisposition MesEngine::process_queue(Queue queue, uint64_t write_pointer,
+                                             const MesDoorbellContext &context) {
   switch (queue.kind) {
-  case QueueKind::Mes:
+  case MesQueueKind::Mes:
     return process_mes_queue(queue, write_pointer, context);
-  case QueueKind::Compute:
-  case QueueKind::Sdma:
-    return MesDoorbellDisposition::Faulted;
+  case MesQueueKind::Compute:
+  case MesQueueKind::Sdma:
+    return DoorbellDisposition::Faulted;
   }
-  return MesDoorbellDisposition::Faulted;
+  return DoorbellDisposition::Faulted;
 }
 
-amdgpu::VmAccessOutcome MesEngine::execute_mes_semantic(std::span<const std::byte> frame,
-                                                        uint32_t opcode,
+amdgpu::VmAccessOutcome MesEngine::execute_mes_semantic(const MesOperation &operation,
                                                         const MesDoorbellContext &context,
                                                         PendingMesFrame &pending) {
-  if (opcode == kMesApiAddQueue) {
+  if (const auto *add = std::get_if<MesAddQueue>(&operation)) {
     reap_orphaned_address_spaces();
-    const uint64_t mqd_address = qword(frame, kAddQueueMqdAddressDword);
-    const uint32_t queue_type = dword(frame, kAddQueueTypeDword);
-    QueueKind kind = QueueKind::Mes;
-    if (queue_type == kMesQueueTypeCompute) {
-      kind = QueueKind::Compute;
-    } else if (queue_type == kMesQueueTypeSdma) {
-      kind = QueueKind::Sdma;
-    } else if (queue_type != kMesQueueTypeScheduler) {
-      util::Logger::warn(
-          std::format("{}: unsupported MES queue type {}", diagnostic_name_, queue_type));
-      return amdgpu::VmAccessOutcome::Malformed;
-    }
+    const uint64_t mqd_address = add->mqd_address;
     // A second MES ring can restore this MQD while the first is retrying its save.
     for (const auto &[doorbell, other] : pending_mes_frames_) {
       if (other.sdma_save_ && other.sdma_save_->mqd_address == mqd_address) {
@@ -717,43 +485,42 @@ amdgpu::VmAccessOutcome MesEngine::execute_mes_semantic(std::span<const std::byt
                                                        : VmAccessOutcome::Unavailable;
       }
     }
-    QueueLookup lookup = queue_from_mqd(mqd_address, kind, pending.access_);
+    QueueLookup lookup = queue_from_mqd(mqd_address, add->kind, pending.access_);
     if (lookup.outcome_ != amdgpu::VmAccessOutcome::Complete || !lookup.queue_) {
       util::Logger::warn(std::format("{}: cannot read the MES ADD_QUEUE MQD at {:#x}",
                                      diagnostic_name_, mqd_address));
       return lookup.outcome_;
     }
     Queue &mapped = *lookup.queue_;
-    mapped.page_table_base = qword(frame, 2);
-    mapped.process_context_address = qword(frame, kAddQueueProcessContextAddressDword);
+    mapped.page_table_base = add->page_table_base;
+    mapped.process_context_address = add->process_context_address;
     // MES's process_id is the PASID. CP_HQD_VMID is a hardware VMID and is
     // still zero in the MQD when the driver hands the queue to MES, before
     // firmware would assign one.
-    mapped.process_id = dword(frame, 1);
+    mapped.process_id = add->process_id;
     bool created_address_space = false;
     std::shared_ptr<PhysicalMemoryAccess> physical_memory;
-    if (mapped.kind == QueueKind::Compute || mapped.kind == QueueKind::Sdma) {
+    if (mapped.kind == MesQueueKind::Compute || mapped.kind == MesQueueKind::Sdma) {
       physical_memory = context.make_physical_memory();
     }
-    if (mapped.kind == QueueKind::Compute &&
+    if (mapped.kind == MesQueueKind::Compute &&
         !bind_process_address_space(mapped, physical_memory, created_address_space)) {
       util::Logger::warn(std::format("{}: cannot attach compute queue at doorbell {:#x}",
                                      diagnostic_name_, mapped.doorbell_offset));
       return amdgpu::VmAccessOutcome::Faulted;
     }
-    if (mapped.kind == QueueKind::Sdma) {
-      mapped.doorbell_offset =
-          static_cast<uint64_t>(dword(frame, kAddQueueDoorbellDword)) * sizeof(uint32_t);
-      if (const uint32_t ring_dwords = dword(frame, kAddQueueSizeDword); ring_dwords != 0) {
-        mapped.ring_dwords = ring_dwords;
+    if (mapped.kind == MesQueueKind::Sdma) {
+      mapped.doorbell_offset = add->doorbell_offset;
+      if (add->ring_dwords != 0) {
+        mapped.ring_dwords = add->ring_dwords;
       }
       // KFD restores without ringing the doorbell. Sample the producer even
       // when RPTR is zero, since a submission may arrive while evicted. The
       // ADD_QUEUE buffer is in VMID 0; the MQD poll address is in the process VM.
       uint64_t producer = mapped.initial_read_pointer;
-      const uint64_t write_pointer_mc = qword(frame, kAddQueueWritePointerMcAddressDword);
+      const uint64_t write_pointer_mc = add->write_pointer_mc;
       if (write_pointer_mc != 0 &&
-          (mapped.sdma_context_switch_status & kSdmaQueueHangException) == 0) {
+          (mapped.sdma_context_switch_status & protocol_.sdma_terminal_mask) == 0) {
         const AtomicLoadResult loaded =
             pending.access_.atomic_load(write_pointer_mc, sizeof(uint64_t));
         if (loaded.outcome != VmAccessOutcome::Complete) {
@@ -772,8 +539,8 @@ amdgpu::VmAccessOutcome MesEngine::execute_mes_semantic(std::span<const std::byt
         pending.sdma_resume_ = SdmaQueueResume{mapped.queue_handle, producer};
       }
     }
-    if (mapped.kind == QueueKind::Compute) {
-      const bool registered = mapped.aql ? register_aql_queue(mapped) : register_pm4_queue(mapped);
+    if (mapped.kind == MesQueueKind::Compute) {
+      const bool registered = register_compute_queue(mapped);
       if (!registered) {
         rollback_created_address_space(mapped, created_address_space);
         util::Logger::warn(std::format("{}: cannot attach {} queue at doorbell {:#x}",
@@ -788,18 +555,17 @@ amdgpu::VmAccessOutcome MesEngine::execute_mes_semantic(std::span<const std::byt
                                      mapped.doorbell_offset));
       return committed;
     }
-  } else if (opcode == kMesApiRemoveQueue) {
-    const uint64_t doorbell_offset =
-        static_cast<uint64_t>(dword(frame, kRemoveQueueDoorbellDword)) * sizeof(uint32_t);
+  } else if (const auto *remove = std::get_if<MesRemoveQueue>(&operation)) {
+    const uint64_t doorbell_offset = remove->doorbell_offset;
     const amdgpu::VmAccessOutcome removed = remove_queue(doorbell_offset, pending);
     if (removed != amdgpu::VmAccessOutcome::Complete) {
       util::Logger::warn(std::format("{}: cannot remove queue at doorbell {:#x}", diagnostic_name_,
                                      doorbell_offset));
       return removed;
     }
-  } else if (opcode == kMesApiUpdateRootPageTable) {
-    const uint64_t page_table_base = qword(frame, kUpdateRootPageTableBaseDword);
-    const uint64_t process_context_address = qword(frame, kUpdateRootProcessContextAddressDword);
+  } else if (const auto *update = std::get_if<MesUpdateRoot>(&operation)) {
+    const uint64_t page_table_base = update->page_table_base;
+    const uint64_t process_context_address = update->process_context_address;
     std::shared_ptr<PhysicalMemoryAccess> physical_memory = context.make_physical_memory();
     if (!update_process_address_space(process_context_address, page_table_base,
                                       std::move(physical_memory))) {
@@ -807,20 +573,12 @@ amdgpu::VmAccessOutcome MesEngine::execute_mes_semantic(std::span<const std::byt
                                      diagnostic_name_, page_table_base, process_context_address));
       return amdgpu::VmAccessOutcome::Faulted;
     }
-  } else if (opcode == kMesApiInvalidateTlbs) {
-    const uint32_t selector = dword(frame, kInvalidateTlbsSelectorDword);
-    const uint8_t selector_kind = static_cast<uint8_t>(selector);
-    const uint16_t selector_id = static_cast<uint16_t>(selector >> 16);
-    if (selector_kind != 0) {
-      util::Logger::warn(std::format("{}: unsupported MES TLB invalidation selector {} for id {}",
-                                     diagnostic_name_, selector_kind, selector_id));
-      return amdgpu::VmAccessOutcome::Malformed;
-    }
-    const auto address_space = address_spaces_.find(selector_id);
+  } else if (const auto *invalidate = std::get_if<MesInvalidateTlbs>(&operation)) {
+    const auto address_space = address_spaces_.find(invalidate->pasid);
     if (address_space == address_spaces_.end() ||
         !gpu_vm_.invalidate(address_space->second.handle)) {
       util::Logger::warn(
-          std::format("{}: cannot invalidate PASID {}", diagnostic_name_, selector_id));
+          std::format("{}: cannot invalidate PASID {}", diagnostic_name_, invalidate->pasid));
       return amdgpu::VmAccessOutcome::Faulted;
     }
   }
@@ -862,15 +620,14 @@ amdgpu::VmAccessOutcome MesEngine::publish_mes_frame(PendingMesFrame &pending) {
     // the stop visible before publishing a cursor that skips the failed COPY.
     if (save.context_switch_status) {
       const VmAccessOutcome outcome =
-          publish(save.mqd_address + kSdmaMqdContextSwitchStatusDword * sizeof(uint32_t),
-                  *save.context_switch_status);
+          publish(save.mqd_address + protocol_.sdma_status_offset, *save.context_switch_status);
       if (outcome != VmAccessOutcome::Complete) {
         return outcome;
       }
       save.context_switch_status.reset();
     }
     const VmAccessOutcome outcome =
-        publish(save.mqd_address + kSdmaMqdReadPointerLowDword * sizeof(uint32_t), save.cursor);
+        publish(save.mqd_address + protocol_.sdma_cursor_offset, save.cursor);
     if (outcome != VmAccessOutcome::Complete) {
       return outcome;
     }
@@ -893,13 +650,13 @@ bool MesEngine::same_source(const PendingMesFrame &pending,
          pending.source_generation_ == context.source_generation();
 }
 
-MesDoorbellDisposition MesEngine::process_mes_queue(Queue queue, uint64_t write_pointer,
-                                                    const MesDoorbellContext &context) {
+DoorbellDisposition MesEngine::process_mes_queue(Queue queue, uint64_t write_pointer,
+                                                 const MesDoorbellContext &context) {
   const uint64_t ring_dwords = queue.ring_dwords;
   const uint64_t ring_bytes = ring_dwords * sizeof(uint32_t);
   if (!queue.active || queue.ring_base == 0 || queue.read_pointer_address == 0 ||
-      ring_dwords == 0 || write_pointer < kMesFrameDwords) {
-    return MesDoorbellDisposition::Faulted;
+      ring_dwords == 0 || write_pointer < protocol_.frame_dwords) {
+    return DoorbellDisposition::Faulted;
   }
 
   uint64_t read_pointer = 0;
@@ -909,12 +666,12 @@ MesDoorbellDisposition MesEngine::process_mes_queue(Queue queue, uint64_t write_
   if (pending_frame != pending_mes_frames_.end()) {
     PendingMesFrame &pending = pending_frame->second;
     if (pending.phase_ == MesFramePhase::Terminal) {
-      return MesDoorbellDisposition::Faulted;
+      return DoorbellDisposition::Faulted;
     }
     if (!same_source(pending, context)) {
       pending.phase_ = MesFramePhase::Terminal;
       pending.terminal_outcome_ = amdgpu::VmAccessOutcome::Malformed;
-      return MesDoorbellDisposition::Faulted;
+      return DoorbellDisposition::Faulted;
     }
     if (pending.queue_.ring_base != queue.ring_base ||
         pending.queue_.read_pointer_address != queue.read_pointer_address ||
@@ -925,14 +682,14 @@ MesDoorbellDisposition MesEngine::process_mes_queue(Queue queue, uint64_t write_
                       diagnostic_name_, queue.doorbell_offset, pending.frame_read_pointer_));
       pending.phase_ = MesFramePhase::Terminal;
       pending.terminal_outcome_ = amdgpu::VmAccessOutcome::Malformed;
-      return MesDoorbellDisposition::Faulted;
+      return DoorbellDisposition::Faulted;
     }
     const amdgpu::VmAccessOutcome outcome = publish_mes_frame(pending);
     if (outcome == amdgpu::VmAccessOutcome::Unavailable) {
-      return MesDoorbellDisposition::Retry;
+      return DoorbellDisposition::Retry;
     }
     if (outcome != amdgpu::VmAccessOutcome::Complete) {
-      return MesDoorbellDisposition::Faulted;
+      return DoorbellDisposition::Faulted;
     }
     read_pointer = pending.next_read_pointer_;
     pending_mes_frames_.erase(pending_frame);
@@ -940,7 +697,7 @@ MesDoorbellDisposition MesEngine::process_mes_queue(Queue queue, uint64_t write_
     const amdgpu::AddressSpaceHandle gart = gpu_vm_.gart_address_space();
     access = gpu_vm_.snapshot_pinned(gart);
     if (!access) {
-      return MesDoorbellDisposition::Faulted;
+      return DoorbellDisposition::Faulted;
     }
     std::array<std::byte, sizeof(uint64_t)> raw_read_pointer{};
     const amdgpu::VmAccessOutcome outcome =
@@ -948,94 +705,78 @@ MesDoorbellDisposition MesEngine::process_mes_queue(Queue queue, uint64_t write_
     if (outcome != amdgpu::VmAccessOutcome::Complete) {
       util::Logger::warn(std::format("{}: cannot read the MES queue read pointer at {:#x}",
                                      diagnostic_name_, queue.read_pointer_address));
-      return outcome == amdgpu::VmAccessOutcome::Unavailable ? MesDoorbellDisposition::Retry
-                                                             : MesDoorbellDisposition::Faulted;
+      return outcome == amdgpu::VmAccessOutcome::Unavailable ? DoorbellDisposition::Retry
+                                                             : DoorbellDisposition::Faulted;
     }
     read_pointer = std::bit_cast<uint64_t>(raw_read_pointer);
   }
 
   const uint64_t pending = write_pointer - read_pointer;
-  if (pending > ring_dwords || (pending % kMesFrameDwords) != 0) {
+  if (pending > ring_dwords || (pending % protocol_.frame_dwords) != 0) {
     util::Logger::warn(std::format("{}: MES doorbell moved from {} to {} dwords in a {}-dword ring",
                                    diagnostic_name_, read_pointer, write_pointer, ring_dwords));
-    return MesDoorbellDisposition::Faulted;
+    return DoorbellDisposition::Faulted;
   }
 
   if (read_pointer != write_pointer && !access) {
     access = gpu_vm_.snapshot_pinned(gpu_vm_.gart_address_space());
     if (!access) {
-      return MesDoorbellDisposition::Faulted;
+      return DoorbellDisposition::Faulted;
     }
   }
 
   while (read_pointer != write_pointer) {
-    std::array<std::byte, kMesFrameBytes> frame{};
     const uint64_t ring_offset = (read_pointer % ring_dwords) * sizeof(uint32_t);
-    const std::size_t first =
-        std::min<std::size_t>(frame.size(), static_cast<std::size_t>(ring_bytes - ring_offset));
-    amdgpu::VmAccessOutcome outcome =
-        access->read(queue.ring_base + ring_offset, std::span(frame).first(first));
-    if (outcome == amdgpu::VmAccessOutcome::Complete && first != frame.size()) {
-      outcome = access->read(queue.ring_base, std::span(frame).subspan(first));
-    }
-    if (outcome != amdgpu::VmAccessOutcome::Complete) {
+    const MesFrameResult frame =
+        protocol_.read_frame(*access, queue.ring_base, ring_bytes, ring_offset);
+    if (const auto *outcome = std::get_if<VmAccessOutcome>(&frame)) {
       util::Logger::warn(std::format("{}: cannot read a MES frame at {:#x}", diagnostic_name_,
                                      queue.ring_base + ring_offset));
-      return outcome == amdgpu::VmAccessOutcome::Unavailable ? MesDoorbellDisposition::Retry
-                                                             : MesDoorbellDisposition::Faulted;
+      return *outcome == VmAccessOutcome::Unavailable ? DoorbellDisposition::Retry
+                                                      : DoorbellDisposition::Faulted;
     }
-
-    const uint32_t header = dword(frame, 0);
-    const uint32_t type = header & 0xf;
-    const uint32_t opcode = (header >> 4) & 0xff;
-    const uint32_t frame_dwords = (header >> 12) & 0xff;
-    const std::optional<uint32_t> status_at = status_dword(opcode);
-    if (type != kMesApiTypeScheduler || frame_dwords != kMesFrameDwords || !status_at) {
-      util::Logger::warn(std::format("{}: unsupported MES frame type {}, opcode {}, size {} dwords",
-                                     diagnostic_name_, type, opcode, frame_dwords));
-      return MesDoorbellDisposition::Faulted;
+    if (const auto *error = std::get_if<MesDecodeError>(&frame)) {
+      if (error->unsupported_queue_type) {
+        reap_orphaned_address_spaces();
+      }
+      util::Logger::warn(std::format("{}: {} at MES ring address {:#x}", diagnostic_name_,
+                                     error->message, queue.ring_base + ring_offset));
+      return DoorbellDisposition::Faulted;
     }
-
-    const uint64_t completion_address = qword(frame, *status_at);
-    const uint64_t completion_value = qword(frame, *status_at + 2);
-    if (completion_address == 0) {
-      util::Logger::warn(std::format("{}: cannot publish MES opcode {} completion at {:#x}",
-                                     diagnostic_name_, opcode, completion_address));
-      return MesDoorbellDisposition::Faulted;
-    }
-
-    PendingMesFrame pending_frame(queue, *access, read_pointer, read_pointer + kMesFrameDwords,
-                                  completion_address, completion_value, context.source_identity(),
+    const auto &command = std::get<MesCommand>(frame);
+    PendingMesFrame pending_frame(queue, *access, read_pointer,
+                                  read_pointer + protocol_.frame_dwords, command.completion_address,
+                                  command.completion_value, context.source_identity(),
                                   context.source_generation());
     auto [pending_it, inserted] =
         pending_mes_frames_.try_emplace(queue.doorbell_offset, std::move(pending_frame));
     if (!inserted) {
-      return MesDoorbellDisposition::Faulted;
+      return DoorbellDisposition::Faulted;
     }
 
     const amdgpu::VmAccessOutcome semantic =
-        execute_mes_semantic(frame, opcode, context, pending_it->second);
+        execute_mes_semantic(command.operation, context, pending_it->second);
     if (semantic == amdgpu::VmAccessOutcome::Unavailable) {
       // Retryable semantic dependencies either precede any state change (for
       // example, an unavailable ADD_QUEUE MQD) or preserve the prior queue
       // generation until its committed consumer progress has been published.
       pending_mes_frames_.erase(pending_it);
-      return MesDoorbellDisposition::Retry;
+      return DoorbellDisposition::Retry;
     }
     if (semantic != amdgpu::VmAccessOutcome::Complete) {
       // Semantic helpers either commit completely or roll back before reporting
       // failure. Leave a rejected frame unretired so the guest may correct it;
       // only a failure after a successful semantic commit is terminalized.
       pending_mes_frames_.erase(pending_it);
-      return MesDoorbellDisposition::Faulted;
+      return DoorbellDisposition::Faulted;
     }
     pending_it->second.phase_ = MesFramePhase::Completion;
     const amdgpu::VmAccessOutcome publication = publish_mes_frame(pending_it->second);
     if (publication == amdgpu::VmAccessOutcome::Unavailable) {
-      return MesDoorbellDisposition::Retry;
+      return DoorbellDisposition::Retry;
     }
     if (publication != amdgpu::VmAccessOutcome::Complete) {
-      return MesDoorbellDisposition::Faulted;
+      return DoorbellDisposition::Faulted;
     }
 
     read_pointer = pending_it->second.next_read_pointer_;
@@ -1043,14 +784,14 @@ MesDoorbellDisposition MesEngine::process_mes_queue(Queue queue, uint64_t write_
   }
 
   callbacks_.publish_queue_pointers(read_pointer, write_pointer);
-  return MesDoorbellDisposition::Complete;
+  return DoorbellDisposition::Complete;
 }
 
-MesDoorbellDisposition MesEngine::notify_doorbell(uint64_t byte_offset, uint64_t write_pointer,
-                                                  const std::optional<MesKernelQueue> &direct_queue,
-                                                  const MesDoorbellContext &context) {
+DoorbellDisposition MesEngine::notify_doorbell(uint64_t byte_offset, uint64_t write_pointer,
+                                               const std::optional<ComputeHqd> &direct_queue,
+                                               const MesDoorbellContext &context) {
   if (!frontend_attached_) {
-    return MesDoorbellDisposition::Faulted;
+    return DoorbellDisposition::Faulted;
   }
   util::Logger::cp([&](auto &os) {
     os << std::format("{}: doorbell {:#x} <- {}", diagnostic_name_, byte_offset, write_pointer);
@@ -1062,23 +803,16 @@ MesDoorbellDisposition MesEngine::notify_doorbell(uint64_t byte_offset, uint64_t
       const amdgpu::QueueSubmissionResult result =
           queue_registry_.submit_producer(mapped->queue_handle, write_pointer);
       if (!result.found) {
-        return MesDoorbellDisposition::Faulted;
+        return DoorbellDisposition::Faulted;
       }
-      switch (result.status) {
-      case amdgpu::QueueSubmissionStatus::Accepted:
-        return MesDoorbellDisposition::Complete;
-      case amdgpu::QueueSubmissionStatus::Retry:
-        return MesDoorbellDisposition::Retry;
-      case amdgpu::QueueSubmissionStatus::Faulted:
-        return MesDoorbellDisposition::Faulted;
-      }
+      return doorbell_disposition(result.status);
     }
     return process_queue(*mapped, write_pointer, context);
   }
   if (direct_queue && direct_queue->doorbell_offset == byte_offset) {
     return process_queue(kernel_queue(*direct_queue), write_pointer, context);
   }
-  return MesDoorbellDisposition::Ignored;
+  return DoorbellDisposition::Ignored;
 }
 
 } // namespace rocjitsu::amdgpu
