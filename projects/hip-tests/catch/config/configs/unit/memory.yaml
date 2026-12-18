@@ -2815,6 +2815,9 @@ memory:
       targets: [amd_wsl, asan]
       reason: "AIRUNTIME-2744 - test soft-hangs in the stress test on 13/09/23; ASAN run temporarily disabled until PR #5287 is merged; gfx1201 (amd_wsl) self-skips because the GPU does not support managed memory; needs to be re-triaged on asan."
     tags: [query, P1, managed_memory]
+  Unit_hipStreamAttachMemAsync_Positive_NoEffect:
+    <<: *level_default
+    tags: [query, P1, managed_memory]
   Unit_hipMemGetAddressRange_Positive:
     <<: *level_default
     disabled:

@@ -548,8 +548,10 @@ memory range. The attributes are given in :cpp:enum:`hipMemRangeAttribute`.
 Asynchronously attach memory to a stream
 --------------------------------------------------------------------------------
 
-The :cpp:func:`hipStreamAttachMemAsync()` function attaches memory to a stream,
-which can reduce the amount of memory transferred, when managed memory is used.
-When the memory is attached to a stream using this function, it only gets
-transferred between devices, when a kernel that is launched on this stream needs
-access to the memory.
+The :cpp:func:`hipStreamAttachMemAsync()` function associates managed memory
+with a stream. On devices without concurrent managed access, the association
+restricts which streams can access the memory, so that the CPU can access it
+while other streams are running. AMD GPUs don't restrict access to managed
+memory, so on AMD GPUs the association has no effect. The CPU and every device
+can access the memory regardless of the association, and the association
+doesn't change where the memory resides.
