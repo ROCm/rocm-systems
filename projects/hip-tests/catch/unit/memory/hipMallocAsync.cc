@@ -771,6 +771,8 @@ HIP_TEST_CASE(Unit_hipMallocAsync_InteriorPointer_Memcpy2DAsync) {
  *  - HIP_VERSION >= 6.2
  */
 HIP_TEST_CASE(Unit_hipMallocAsync_NullStream_WhileOtherStreamCaptures_NoSegfault) {
+  checkMempoolSupported(0)
+
   hipStream_t capture_stream;
   HIP_CHECK(hipStreamCreate(&capture_stream));
 
