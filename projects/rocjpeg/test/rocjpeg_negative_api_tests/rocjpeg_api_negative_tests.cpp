@@ -1480,7 +1480,8 @@ int RocJpegApiNegativeTests::TestInvalidStreamParse() {
     // coded in one scan that holds every component. Such a stream is valid, so it must give
     // ROCJPEG_STATUS_JPEG_NOT_SUPPORTED, not ROCJPEG_STATUS_BAD_JPEG, which says the stream is corrupt. Previously every
     // one of them gave ROCJPEG_STATUS_BAD_JPEG. The first scan header of the multi-scan image (frame components 1, 2,
-    // 3) is replaced by other component subsets, which stay unsupported, and by headers that are invalid in a baseline frame.
+    // 3, one scan each) is replaced by headers that make the stream invalid in a baseline frame. Its later scans code
+    // components 2 and 3, so a first scan that codes either of them codes it twice and leaves component 1 uncoded.
     struct ScanHeaderCase {
         const char *name;
         std::vector<uint8_t> components;  // a component identifier and a table byte for each scan component
@@ -1488,10 +1489,10 @@ int RocJpegApiNegativeTests::TestInvalidStreamParse() {
     };
     const ScanHeaderCase scan_header_cases[] = {
         {"component 1 (the image as coded)", {1, 0x00}, ROCJPEG_STATUS_JPEG_NOT_SUPPORTED},
-        {"component 2", {2, 0x11}, ROCJPEG_STATUS_JPEG_NOT_SUPPORTED},
-        {"components 1 and 2", {1, 0x00, 2, 0x11}, ROCJPEG_STATUS_JPEG_NOT_SUPPORTED},
-        {"components 1 and 3", {1, 0x00, 3, 0x11}, ROCJPEG_STATUS_JPEG_NOT_SUPPORTED},
-        {"components 2 and 3", {2, 0x11, 3, 0x11}, ROCJPEG_STATUS_JPEG_NOT_SUPPORTED},
+        {"component 2, which a later scan codes again", {2, 0x11}, ROCJPEG_STATUS_BAD_JPEG},
+        {"components 1 and 2, 2 coded again later", {1, 0x00, 2, 0x11}, ROCJPEG_STATUS_BAD_JPEG},
+        {"components 1 and 3, 3 coded again later", {1, 0x00, 3, 0x11}, ROCJPEG_STATUS_BAD_JPEG},
+        {"components 2 and 3, both coded again later", {2, 0x11, 3, 0x11}, ROCJPEG_STATUS_BAD_JPEG},
         {"component 4, which the frame does not have", {4, 0x00}, ROCJPEG_STATUS_BAD_JPEG},
         {"components 3 and 2, out of frame order", {3, 0x11, 2, 0x11}, ROCJPEG_STATUS_BAD_JPEG},
         {"component 2 twice", {2, 0x11, 2, 0x11}, ROCJPEG_STATUS_BAD_JPEG},
@@ -1537,8 +1538,9 @@ int RocJpegApiNegativeTests::TestInvalidStreamParse() {
                   << rocJpegGetErrorName(rocjpeg_status) << " (" << static_cast<int>(rocjpeg_status) << ")" << std::endl;
         return EXIT_FAILURE;
     }
-    // A multi-scan stream that is corrupt in a way a single-scan stream would be rejected for stays invalid: cut right
-    // after its first scan header, so the scan has no coded data, or without quantization tables.
+    // A multi-scan stream that is corrupt stays invalid: cut right after its first scan header, so the scan has no coded
+    // data, without quantization tables, with its later scans cut off so that components are never coded, or with a
+    // later scan header cut short.
     struct CorruptMultiScanCase {
         const char *name;
         std::vector<uint8_t> data;
@@ -1557,6 +1559,28 @@ int RocJpegApiNegativeTests::TestInvalidStreamParse() {
         return EXIT_FAILURE;
     }
     corrupt_multi_scan_cases.push_back({"without quantization tables", without_dqt});
+    // Inside entropy-coded data a 0xFF is followed only by a stuffed 0x00 or a restart marker, so the first 0xFF 0xDA
+    // after a scan header starts the next scan header, and the 0xFF 0xC4 just before it the tables of that scan.
+    auto find_marker_after = [&multi_scan](size_t offset, uint8_t marker) {
+        const uint8_t pattern[] = {0xFF, marker};
+        return static_cast<size_t>(std::search(multi_scan.begin() + offset, multi_scan.end(), pattern, pattern + 2) - multi_scan.begin());
+    };
+    const size_t second_sos_offset = find_marker_after(multi_scan_sos_offset + 10, 0xDA);
+    const size_t second_dht_offset = find_marker_after(multi_scan_sos_offset + 10, 0xC4);
+    const size_t third_sos_offset = find_marker_after(second_sos_offset + 10, 0xDA);
+    const size_t third_dht_offset = find_marker_after(second_sos_offset + 10, 0xC4);
+    if (third_sos_offset + 10 > multi_scan.size() || second_dht_offset > second_sos_offset || third_dht_offset > third_sos_offset) {
+        std::cerr << "The multi-scan image no longer has three scans, each after its own Huffman tables." << std::endl;
+        return EXIT_FAILURE;
+    }
+    std::vector<uint8_t> first_scan_only(multi_scan.begin(), multi_scan.begin() + second_dht_offset);
+    first_scan_only.insert(first_scan_only.end(), {0xFF, 0xD9});
+    corrupt_multi_scan_cases.push_back({"with only its first scan and EOI", first_scan_only});
+    std::vector<uint8_t> two_scans_only(multi_scan.begin(), multi_scan.begin() + third_dht_offset);
+    two_scans_only.insert(two_scans_only.end(), {0xFF, 0xD9});
+    corrupt_multi_scan_cases.push_back({"with only its first two scans and EOI", two_scans_only});
+    corrupt_multi_scan_cases.push_back({"cut inside its second scan header",
+                                        std::vector<uint8_t>(multi_scan.begin(), multi_scan.begin() + second_sos_offset + 6)});
     for (const CorruptMultiScanCase &corrupt_case : corrupt_multi_scan_cases) {
         rocjpeg_status = rocJpegStreamParse(corrupt_case.data.data(), corrupt_case.data.size(), rocjpeg_stream_handle_);
         if (rocjpeg_status != ROCJPEG_STATUS_BAD_JPEG) {

@@ -271,6 +271,19 @@ class RocJpegStreamParser {
         bool ParseDHT();
 
         /**
+         * @brief Checks a scan header of a frame coded in more than one scan and records the components it codes.
+         * @param scan_header A pointer to the scan header's length field.
+         * @return True if the scan header is valid, false otherwise.
+         */
+        bool CheckMultiScanHeader(const uint8_t *scan_header);
+
+        /**
+         * @brief Checks the scans after the first one of a frame coded in more than one scan.
+         * @return True if the later scans are valid and every frame component is coded, false otherwise.
+         */
+        bool ParseRemainingScans();
+
+        /**
          * @brief Parses the Define Restart Interval (DRI) marker.
          * @return True if the DRI marker is successfully parsed, false otherwise.
          */
@@ -302,6 +315,7 @@ class RocJpegStreamParser {
         JpegStreamParameters jpeg_stream_parameters_; ///< JPEG stream parameters.
         bool stream_not_supported_ = false; ///< Set when the last parse failed on a valid but unsupported stream.
         bool multi_scan_frame_ = false; ///< Set when the first scan does not hold every frame component.
+        uint32_t coded_components_ = 0; ///< Bit i is set when a scan of a multi-scan frame codes frame component i.
         std::mutex mutex_; ///< Mutex for thread safety.
 };
 

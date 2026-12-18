@@ -51,6 +51,7 @@ bool RocJpegStreamParser::ParseJpegStream(const uint8_t *jpeg_stream, uint32_t j
     std::lock_guard<std::mutex> lock(mutex_);
     stream_not_supported_ = false;
     multi_scan_frame_ = false;
+    coded_components_ = 0;
     if (jpeg_stream == nullptr) {
         CriticalLog(g_rocjpeg_logger, "Invalid argument!");
         FunctionExitLog(g_rocjpeg_logger);
@@ -261,6 +262,10 @@ bool RocJpegStreamParser::ParseJpegStream(const uint8_t *jpeg_stream, uint32_t j
     }
 
     if (multi_scan_frame_) {
+        if (!ParseRemainingScans()) {
+            FunctionExitLog(g_rocjpeg_logger);
+            return false;
+        }
         ErrorLog(g_rocjpeg_logger, "Unsupported JPEG: the first scan codes only some of the " +
             ROCJPEG_TOSTR(static_cast<int>(jpeg_stream_parameters_.picture_parameter_buffer.num_components)) +
             " frame components, so the image is coded in more than one scan, which is not supported!");
@@ -820,31 +825,12 @@ bool RocJpegStreamParser::ParseSOS() {
     // example one scan per component (non-interleaved). Such a stream is valid,
     // but the decoder handles only a frame coded in a single scan that holds
     // every component, so it is reported as unsupported rather than invalid.
-    // The scan's components and Huffman selectors are checked here, and
     // ParseJpegStream reports the stream as unsupported only after the checks
-    // that follow the scan header pass, so that a corrupt stream stays invalid.
+    // that follow the scan header and every later scan pass, so that a corrupt
+    // stream stays invalid.
     if (num_components < frame_components) {
-        uint32_t frame_index = 0;
-        for (uint32_t i = 0; i < num_components; i++) {
-            const uint8_t scan_component_id = stream_[3 + 2 * i];
-            const uint8_t scan_table = stream_[4 + 2 * i];
-            if ((scan_table & 0xF) >= HUFFMAN_TABLES || (scan_table >> 4) >= HUFFMAN_TABLES) {
-                ErrorLog(g_rocjpeg_logger, "Invalid JPEG: SOS component " + ROCJPEG_TOSTR(i) +
-                    " selects Huffman table byte " + ROCJPEG_TOSTR(static_cast<int>(scan_table)) +
-                    ", but baseline JPEG allows only tables 0 and 1!");
-                return false;
-            }
-            while (frame_index < frame_components &&
-                   jpeg_stream_parameters_.picture_parameter_buffer.components[frame_index].component_id != scan_component_id) {
-                frame_index++;
-            }
-            if (frame_index == frame_components) {
-                ErrorLog(g_rocjpeg_logger, "Invalid JPEG: SOS component " + ROCJPEG_TOSTR(i) + " (id " +
-                    ROCJPEG_TOSTR(static_cast<int>(scan_component_id)) +
-                    ") is not a frame component or is out of frame order!");
-                return false;
-            }
-            frame_index++;
+        if (!CheckMultiScanHeader(stream_)) {
+            return false;
         }
         multi_scan_frame_ = true;
         return true;
@@ -912,6 +898,141 @@ bool RocJpegStreamParser::ParseSOS() {
     return true;
 }
 
+
+/**
+ * @brief Checks one scan header of a frame coded in more than one scan.
+ *
+ * ISO/IEC 10918-1 B.2.3: each scan lists frame components in frame order and
+ * selects baseline Huffman tables 0 or 1, and A.2 codes each component in
+ * exactly one scan of a sequential frame. The components the scan codes are
+ * added to coded_components_.
+ *
+ * @param scan_header A pointer to the scan header's length field. The caller has
+ *        checked that the header fits in the stream and holds its components.
+ * @return true if the scan header is valid, false otherwise.
+ */
+bool RocJpegStreamParser::CheckMultiScanHeader(const uint8_t *scan_header) {
+    const uint32_t num_components = scan_header[2];
+    const uint32_t frame_components = jpeg_stream_parameters_.picture_parameter_buffer.num_components;
+    if (num_components == 0 || num_components > frame_components) {
+        ErrorLog(g_rocjpeg_logger, "Invalid JPEG: a scan header has " + ROCJPEG_TOSTR(num_components) +
+            " components, but the frame has " + ROCJPEG_TOSTR(frame_components) + "!");
+        return false;
+    }
+    uint32_t frame_index = 0;
+    for (uint32_t i = 0; i < num_components; i++) {
+        const uint8_t scan_component_id = scan_header[3 + 2 * i];
+        const uint8_t scan_table = scan_header[4 + 2 * i];
+        if ((scan_table & 0xF) >= HUFFMAN_TABLES || (scan_table >> 4) >= HUFFMAN_TABLES) {
+            ErrorLog(g_rocjpeg_logger, "Invalid JPEG: SOS component " + ROCJPEG_TOSTR(i) +
+                " selects Huffman table byte " + ROCJPEG_TOSTR(static_cast<int>(scan_table)) +
+                ", but baseline JPEG allows only tables 0 and 1!");
+            return false;
+        }
+        while (frame_index < frame_components &&
+               jpeg_stream_parameters_.picture_parameter_buffer.components[frame_index].component_id != scan_component_id) {
+            frame_index++;
+        }
+        if (frame_index == frame_components) {
+            ErrorLog(g_rocjpeg_logger, "Invalid JPEG: SOS component " + ROCJPEG_TOSTR(i) + " (id " +
+                ROCJPEG_TOSTR(static_cast<int>(scan_component_id)) +
+                ") is not a frame component or is out of frame order!");
+            return false;
+        }
+        if (coded_components_ & (1u << frame_index)) {
+            ErrorLog(g_rocjpeg_logger, "Invalid JPEG: frame component " + ROCJPEG_TOSTR(frame_index) + " (id " +
+                ROCJPEG_TOSTR(static_cast<int>(scan_component_id)) + ") is coded in more than one scan!");
+            return false;
+        }
+        coded_components_ |= 1u << frame_index;
+        frame_index++;
+    }
+    return true;
+}
+
+/**
+ * @brief Checks the scans that follow the first scan of a frame coded in more
+ *        than one scan.
+ *
+ * Walks the stream from the first scan's entropy-coded data to the EOI marker,
+ * or to the end of the stream. Between scans only marker segments may appear,
+ * each with a length that fits in the stream, and a second frame header or SOI
+ * is invalid. Every scan header is checked with CheckMultiScanHeader, and every
+ * frame component must be coded by one of the scans.
+ *
+ * @return true if the later scans are valid and code every frame component, false otherwise.
+ */
+bool RocJpegStreamParser::ParseRemainingScans() {
+    const uint8_t *p = jpeg_stream_parameters_.slice_data_buffer;
+    bool in_scan = true;
+    while (p != nullptr && p < stream_end_) {
+        if (*p != 0xFF) {
+            if (!in_scan) {
+                ErrorLog(g_rocjpeg_logger, "Invalid JPEG: data at offset " +
+                    ROCJPEG_TOSTR(static_cast<uint32_t>(p - stream_start_)) + " is outside of any scan!");
+                return false;
+            }
+            p++;
+            continue;
+        }
+        // Any number of 0xFF fill bytes may precede a marker (B.1.1.2).
+        while (p < stream_end_ && *p == 0xFF) {
+            p++;
+        }
+        if (p >= stream_end_) {
+            // A trailing 0xFF run is fill or a truncated marker, as in ParseEOI.
+            break;
+        }
+        const uint8_t marker = *p++;
+        if (marker == 0x00 || (marker >= RST0 && marker <= RST7)) {
+            // Byte stuffing and restart markers belong to entropy-coded data.
+            if (!in_scan) {
+                ErrorLog(g_rocjpeg_logger, "Invalid JPEG: entropy-coded data outside of any scan!");
+                return false;
+            }
+            continue;
+        }
+        if (marker == EOI) {
+            break;
+        }
+        if (marker == 0x01) {
+            continue;
+        }
+        if (marker == SOI || IsFrameMarker(marker)) {
+            ErrorLog(g_rocjpeg_logger, "Invalid JPEG: SOI or a frame header follows the first scan!");
+            return false;
+        }
+        if (stream_end_ - p < 2) {
+            ErrorLog(g_rocjpeg_logger, "Truncated JPEG: marker segment length runs past the end of the stream!");
+            return false;
+        }
+        const uint16_t length = swap_bytes(p);
+        if (length < 2 || length > stream_end_ - p) {
+            ErrorLog(g_rocjpeg_logger, "Invalid JPEG: marker segment length (" + ROCJPEG_TOSTR(length) +
+                ") after the first scan is out of bounds!");
+            return false;
+        }
+        if (marker == SOS) {
+            if (length < 6 || length < 6 + 2 * static_cast<uint32_t>(p[2])) {
+                ErrorLog(g_rocjpeg_logger, "Truncated JPEG: a later SOS segment is too small for its components!");
+                return false;
+            }
+            if (!CheckMultiScanHeader(p)) {
+                return false;
+            }
+            in_scan = true;
+        } else {
+            in_scan = false;
+        }
+        p += length;
+    }
+    const uint32_t frame_components = jpeg_stream_parameters_.picture_parameter_buffer.num_components;
+    if (coded_components_ != (1u << frame_components) - 1) {
+        ErrorLog(g_rocjpeg_logger, "Invalid JPEG: the scans do not code every frame component!");
+        return false;
+    }
+    return true;
+}
 
 /**
  * @brief Parses the Define Restart Interval (DRI) marker in the JPEG stream.
