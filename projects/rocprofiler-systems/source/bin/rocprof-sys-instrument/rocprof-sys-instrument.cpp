@@ -3365,21 +3365,21 @@ find_explicit_dyn_api_rt(std::string_view base_name, const strvec_t& user_paths)
 std::string
 resolve_soname_link(const std::string& lib_path)
 {
-    namespace fs = std::filesystem;
-    auto ec      = std::error_code{};
-    if(!fs::is_symlink(lib_path, ec))
+    namespace fs  = std::filesystem;
+    auto err_code = std::error_code{};
+    if(!fs::is_symlink(lib_path, err_code))
     {
         return lib_path;
     }
-    auto target = fs::read_symlink(lib_path, ec);
-    if(ec)
+    auto target = fs::read_symlink(lib_path, err_code);
+    if(err_code)
     {
         return lib_path;
     }
     auto resolved =
         target.is_absolute() ? target : fs::path{ lib_path }.parent_path() / target;
-    return fs::is_regular_file(resolved, ec) ? resolved.lexically_normal().string()
-                                             : lib_path;
+    return fs::is_regular_file(resolved, err_code) ? resolved.lexically_normal().string()
+                                                   : lib_path;
 }
 
 void
