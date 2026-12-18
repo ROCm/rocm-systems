@@ -105,6 +105,8 @@ typedef enum {
   RCCL_AG_GIN_SDMA,     // AllGather via GIN LSA/SDMA
   RCCL_HOST_HIER_ALLREDUCE, // AllReduce as intra-host RS, inter-host AR, intra-host AG on split comms
   RCCL_FP8_WIDEN_REDUCESCATTER, // fp8 ReduceScatter summed in float and rounded once (rcclFp8WidenedReduceScatter)
+  // Appended so the values of the entries above stay stable.
+  RCCL_DDA_FABRIC_HIER, // DDA fabric, hierarchical AllGather (rail alltoall + sibling broadcast)
   RCCL_ALGO_COUNT
 } rcclAddonAlgos_t;
 
@@ -417,6 +419,7 @@ RCCL_PARAM_DECLARE(DdaLL);
 RCCL_PARAM_DECLARE(DdaLLThreshold);
 RCCL_PARAM_DECLARE(DdaLL128);
 RCCL_PARAM_DECLARE(DdaLL128Threshold);
+RCCL_PARAM_DECLARE(DdaAgHier);
 RCCL_PARAM_DECLARE(DdaEnable);
 // Defined in enqueue.cc. When 0, addon launches through rcclAddonLaunch skip doneEvent
 // wait/record; destroy/abort must device-sync before tearing down peer mappings.
@@ -503,19 +506,6 @@ size_t rcclDdaEntryThreshold(const ncclComm* comm, ncclFunc_t func);
 // selector (reporting) and taskAppend (dispatch) so the two cannot disagree.
 bool rcclAllGatherCeRegisteredWindow(const ncclComm* comm, size_t totalBytes, ncclSymRegType_t winRegType,
                                      bool graphMode);
-
-// Payload cap used to size comm->ddaScratch: max of every DDA protocol table
-// entry (LL / LL128 / VMM, including R2 and graph VMM variants) plus
-// ceNonRegMax for collectives that stage through ddaScratch (not AllReduce
-// 2-shot, which uses ceARTmpBuf). Env DDA_*_THRESHOLD, when set, is also
-// folded in. With no table, the same pre-table DDA defaults the selectors
-// use are folded in so scratch is not smaller than the VMM/LL/LL128 window.
-// All table values are total message bytes; no per-rank scaling is applied.
-//
-// Graph VMM (ddaVmmMaxGraph) is part of that max even for comms that never
-// capture: scratch is allocated once at init so a later capture can still
-// fit. On gfx1250 that is AllReduce 256 MiB whenever it is the largest entry.
-size_t rcclDdaScratchPayloadCap(const ncclComm* comm);
 
 // Returns true when the DDA fast path should be attempted for this arch/size.
 // `threshold` is the per-collective cap from rcclDdaEntryThreshold(). 0 disables

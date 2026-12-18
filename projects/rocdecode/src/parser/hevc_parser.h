@@ -310,6 +310,11 @@ protected:
      */
     void EmptyDpb();
 
+    /*! \brief Function to remove the current picture, which has not been decoded, from the DPB, the output
+     *         list and the decode buffer pool, leaving the other pictures in place.
+     */
+    void DropCurrentPicture();
+
     /*! \brief Function to send out the remaining pictures that need for output in DPB buffer.
      * \return Code in ParserResult form.
      */

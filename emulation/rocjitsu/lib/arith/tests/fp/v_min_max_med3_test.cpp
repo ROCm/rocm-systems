@@ -127,8 +127,8 @@ TEST(FpLegacyMedian, SignedZeroOrdering) {
         r.v[2][lane] = 0;
         r.v[3][lane] = 0;
       }
-      ASSERT_EQ(sample.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0xffffffffU, 0, r.v + 3, r.v,
-                            r.v + 1, r.v + 2, nullptr),
+      ASSERT_EQ(sample.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0xffffffffU, 0, r.v[3], r.v[0],
+                            r.v[1], r.v[2], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 32; ++lane) {
         EXPECT_EQ(r.v[3][lane], sample.negative_zero);
@@ -148,7 +148,7 @@ TEST(FpTernaryF16, GuestOmodRounding) {
       ASSERT_EQ(rj_internal_arith_v_min3_f16_w32(
                     cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE |
                         RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | rounding,
-                    1, RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+                    1, RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[3], r.v[0], r.v[1], r.v[2], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(read_fp(r.v + 3, 0, 16), rounding ? 0x7bffU : 0x7c00U);
     }
@@ -170,7 +170,7 @@ TEST(FpLegacyMedian, NanSourcePriority) {
       ASSERT_EQ(
           rj_internal_arith_v_med3_f32_w32(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                                                RJ_INTERNAL_ARITH_FP_IEEE_MODE,
-                                           1, 0, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+                                           1, 0, r.v[3], r.v[0], r.v[1], r.v[2], nullptr),
           RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], sample[3]);
     }
@@ -193,12 +193,12 @@ TEST(SelectionRdnaStatus, CapturedFp32Intermediate) {
       ASSERT_EQ(rj_internal_arith_v_min3_f32_w64_gfx10(
                     cpu | semantics | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
                         (sample[1] ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0),
-                    uint64_t(1) << 63, 0, &d, &a, &b, &c, &causes),
+                    uint64_t(1) << 63, 0, d, a, b, c, &causes),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(causes, 0x100u | sample[2]);
       causes = 0x100;
-      ASSERT_EQ(rj_internal_arith_v_min3_num_f32_w64_gfx12(cpu | semantics, uint64_t(1) << 63, 0,
-                                                           &d, &a, &b, &c, &causes),
+      ASSERT_EQ(rj_internal_arith_v_min3_num_f32_w64_gfx12(cpu | semantics, uint64_t(1) << 63, 0, d,
+                                                           a, b, c, &causes),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(causes, 0x100u | (x[63] == 0x7fc00001 ? 2u : 3u));
     }
@@ -233,7 +233,7 @@ TEST(FpRdnaTernaryStatus, CapturedStagePriorityAndScaling) {
       x[3] = 0x7f800001; // Inactive poison.
       const uint32_t *a = x, *b = y, *c = z;
       uint32_t *d = result, status = 0x40;
-      ASSERT_EQ(row.entry(cpu | policy, 1U << 17, row.modifiers, &d, &a, &b, &c, &status),
+      ASSERT_EQ(row.entry(cpu | policy, 1U << 17, row.modifiers, d, a, b, c, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(status, 0x40u | row.causes);
       EXPECT_EQ(result[17], row.value);
@@ -259,7 +259,7 @@ TEST(FpRdnaTernaryStatus, Wave64DppUsesRoutedFirstSourceInActiveRows) {
       uint32_t *d = x, causes = 0x40;
       ASSERT_EQ(rj_internal_arith_v_max3_num_f32_w64_gfx12(
                     cpu | semantics, uint64_t{1} << 33,
-                    route | (uint64_t{rows} << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT), &d, &a, &b, &c,
+                    route | (uint64_t{rows} << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT), d, a, b, c,
                     &causes),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(x[33], rows == 4 ? 0x40000000u : 0xdeadbeefu);

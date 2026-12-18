@@ -16,7 +16,7 @@ namespace {
 // before changing outputs.
 template <bool Signed>
 int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d, uint32_t *carry,
-        const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+        const uint32_t *a, const uint32_t *b, const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate(flags, mode & ~RJ_INTERNAL_ARITH_ALU_CLAMP)) {
     return error;
   }
@@ -39,7 +39,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d, u
   uint64_t result[32];
   uint32_t output_carry = 0;
   for (int lane = 0; lane < 32; ++lane) {
-    uint32_t av = a[0][lane], bv = b[0][lane];
+    uint32_t av = a[lane], bv = b[lane];
     uint64_t cv = c[0][lane] | (uint64_t(c[1][lane]) << 32), product;
     if constexpr (Signed) {
       int64_t sa = int64_t(av) - (int64_t(av >> 31) << 32),
@@ -84,8 +84,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d, u
 // changing outputs.
 template <bool Signed>
 int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *const *d,
-               uint64_t *carry, const uint32_t *const *a, const uint32_t *const *b,
-               const uint32_t *const *c) {
+               uint64_t *carry, const uint32_t *a, const uint32_t *b, const uint32_t *const *c) {
   uint32_t output[2] = {};
 
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
@@ -95,10 +94,10 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *cons
   if (exec_mask) {
     for (int half = 0; half < 2; ++half) {
       uint32_t *dest[] = {d[0] + half * 32, d[1] + half * 32};
-      const uint32_t *source_a = a[0] + half * 32, *source_b = b[0] + half * 32;
+      const uint32_t *source_a = a + half * 32, *source_b = b + half * 32;
       const uint32_t *source_c[] = {c[0] + half * 32, c[1] + half * 32};
       if (int error = run<Signed>(flags, uint32_t(exec_mask >> (half * 32)), mode, dest,
-                                  output + half, &source_a, &source_b, source_c)) {
+                                  output + half, source_a, source_b, source_c)) {
         return error;
       }
     }
@@ -117,8 +116,8 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *cons
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mad_co_u64_u32_w32(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
-                                           uint32_t *carry, const uint32_t *const *a,
-                                           const uint32_t *const *b, const uint32_t *const *c) {
+                                           uint32_t *carry, const uint32_t *a, const uint32_t *b,
+                                           const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -132,8 +131,8 @@ int rj_internal_arith_v_mad_co_u64_u32_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mad_co_i64_i32_w32(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
-                                           uint32_t *carry, const uint32_t *const *a,
-                                           const uint32_t *const *b, const uint32_t *const *c) {
+                                           uint32_t *carry, const uint32_t *a, const uint32_t *b,
+                                           const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -147,8 +146,8 @@ int rj_internal_arith_v_mad_co_i64_i32_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mad_u64_u32_w32(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
-                                        uint32_t *carry, const uint32_t *const *a,
-                                        const uint32_t *const *b, const uint32_t *const *c) {
+                                        uint32_t *carry, const uint32_t *a, const uint32_t *b,
+                                        const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -160,8 +159,8 @@ int rj_internal_arith_v_mad_u64_u32_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mad_i64_i32_w32(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
-                                        uint32_t *carry, const uint32_t *const *a,
-                                        const uint32_t *const *b, const uint32_t *const *c) {
+                                        uint32_t *carry, const uint32_t *a, const uint32_t *b,
+                                        const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -173,8 +172,8 @@ int rj_internal_arith_v_mad_i64_i32_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mad_co_u64_u32_w64(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
-                                           uint64_t *carry, const uint32_t *const *a,
-                                           const uint32_t *const *b, const uint32_t *const *c) {
+                                           uint64_t *carry, const uint32_t *a, const uint32_t *b,
+                                           const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -188,8 +187,8 @@ int rj_internal_arith_v_mad_co_u64_u32_w64(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mad_co_i64_i32_w64(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
-                                           uint64_t *carry, const uint32_t *const *a,
-                                           const uint32_t *const *b, const uint32_t *const *c) {
+                                           uint64_t *carry, const uint32_t *a, const uint32_t *b,
+                                           const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -203,8 +202,8 @@ int rj_internal_arith_v_mad_co_i64_i32_w64(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mad_u64_u32_w64(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
-                                        uint64_t *carry, const uint32_t *const *a,
-                                        const uint32_t *const *b, const uint32_t *const *c) {
+                                        uint64_t *carry, const uint32_t *a, const uint32_t *b,
+                                        const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -216,8 +215,8 @@ int rj_internal_arith_v_mad_u64_u32_w64(uint64_t flags, uint64_t exec_mask,
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_mad_i64_i32_w64(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
-                                        uint64_t *carry, const uint32_t *const *a,
-                                        const uint32_t *const *b, const uint32_t *const *c) {
+                                        uint64_t *carry, const uint32_t *a, const uint32_t *b,
+                                        const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -229,7 +228,7 @@ int rj_internal_arith_v_mad_i64_i32_w64(uint64_t flags, uint64_t exec_mask,
 // output.
 int rj_internal_arith_v_mad_nc_u64_u32_w32(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           const uint32_t *a, const uint32_t *b,
                                            const uint32_t *const *c) {
   uint32_t carry;
   return rj_internal_arith_v_mad_co_u64_u32_w32(flags, exec_mask, instruction_flags, d, &carry, a,
@@ -240,7 +239,7 @@ int rj_internal_arith_v_mad_nc_u64_u32_w32(uint64_t flags, uint32_t exec_mask,
 // output.
 int rj_internal_arith_v_mad_nc_i64_i32_w32(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           const uint32_t *a, const uint32_t *b,
                                            const uint32_t *const *c) {
   uint32_t carry;
   return rj_internal_arith_v_mad_co_i64_i32_w32(flags, exec_mask, instruction_flags, d, &carry, a,
@@ -251,7 +250,7 @@ int rj_internal_arith_v_mad_nc_i64_i32_w32(uint64_t flags, uint32_t exec_mask,
 // output.
 int rj_internal_arith_v_mad_nc_u64_u32_w64(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           const uint32_t *a, const uint32_t *b,
                                            const uint32_t *const *c) {
   uint64_t carry;
   return rj_internal_arith_v_mad_co_u64_u32_w64(flags, exec_mask, instruction_flags, d, &carry, a,
@@ -262,7 +261,7 @@ int rj_internal_arith_v_mad_nc_u64_u32_w64(uint64_t flags, uint64_t exec_mask,
 // output.
 int rj_internal_arith_v_mad_nc_i64_i32_w64(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
+                                           const uint32_t *a, const uint32_t *b,
                                            const uint32_t *const *c) {
   uint64_t carry;
   return rj_internal_arith_v_mad_co_i64_i32_w64(flags, exec_mask, instruction_flags, d, &carry, a,

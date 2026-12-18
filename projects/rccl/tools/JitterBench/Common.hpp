@@ -41,13 +41,3 @@ THE SOFTWARE.
 #define GetXccId(val) \
   val = 0
 #endif
-
-// Macro for collecting HW_REG_HW_ID
-#if defined(__gfx1100__) || defined(__gfx1101__) || defined(__gfx1102__) || defined(__gfx1151__) || \
-    defined(__gfx1170__) || defined(__gfx1171__) || defined(__NVCC__)
-#define GetHwId(val) \
-  val = 0
-#else
-#define GetHwId(val) \
-  asm volatile ("s_getreg_b32 %0, hwreg(HW_REG_HW_ID)" : "=s" (val));
-#endif

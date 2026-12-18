@@ -830,14 +830,13 @@ private:
     // An internal constructor which doesn't do the "(pData != nullptr) ? numElements : 0" validation.
     // This is an optimization for cases where we're guaranteed that this invariant must already hold.
     template<typename T>
+    requires std::is_trivially_copyable_v<T> // only trivially copyable types can be stored as a sequence of bytes
+#if PAL_CLIENT_INTERFACE_MAJOR_VERSION < 1012
+        || std::is_void_v<T>
+#endif
     ConstByteSpan(const T* pData, size_t numElements, _detail::NullInvariantHolds)
         : Base(reinterpret_cast<const std::byte*>(pData), ElementSize<T>() * numElements, _detail::NullInvariantHolds{})
-    {
-        // The C++ spec only lets us manipulate a type's underlying "object representation" if it's trivially copyable.
-        // Void is permitted because it is already a typeless view of raw bytes.
-        static_assert(std::is_trivially_copyable_v<T> || std::is_void_v<T>,
-                      "Only trivially copyable types can be stored as a sequence of bytes!");
-    }
+    {}
 
     friend class ByteSpan;
 };
@@ -1017,14 +1016,12 @@ private:
     // An internal constructor which doesn't do the "(pData != nullptr) ? numElements : 0" validation.
     // This is an optimization for cases where we're guaranteed that this invariant must already hold.
     template<typename T>
+    requires std::is_trivially_copyable_v<T> // only trivially copyable types can be stored as a sequence of bytes
+#if PAL_CLIENT_INTERFACE_MAJOR_VERSION < 1012
+        || std::is_void_v<T>
+#endif
     ByteSpan(T* pData, size_t numElements, _detail::NullInvariantHolds)
-        : Base(reinterpret_cast<std::byte*>(pData), ElementSize<T>() * numElements, _detail::NullInvariantHolds{})
-    {
-        // The C++ spec only lets us manipulate a type's underlying "object representation" if it's trivially copyable.
-        // Void is permitted because it is already a typeless view of raw bytes.
-        static_assert(std::is_trivially_copyable_v<T> || std::is_void_v<T>,
-                      "Only trivially copyable types can be stored as a sequence of bytes!");
-    }
+        : Base(reinterpret_cast<std::byte*>(pData), ElementSize<T>() * numElements, _detail::NullInvariantHolds{}) {}
 };
 
 /**

@@ -26,7 +26,7 @@ template <int Lanes, bool WithCarry = true, typename Call>
 void check_mad64(Call call, bool is_signed) {
   using Mask = WaveMask<Lanes>;
   auto invoke = [&](uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, Mask *carry,
-                    const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+                    const uint32_t *a, const uint32_t *b, const uint32_t *const *c) {
     if constexpr (WithCarry) {
       return call(flags, exec_mask, mode, d, carry, a, b, c);
     } else {
@@ -49,7 +49,7 @@ void check_mad64(Call call, bool is_signed) {
       [&](uint64_t flags, uint64_t mode) {
         auto r = input;
         Mask carry = ~Mask(0);
-        int error = invoke(flags, ~Mask(0), mode, r.v + 8, &carry, r.v, r.v + 2, r.v + 4);
+        int error = invoke(flags, ~Mask(0), mode, r.v + 8, &carry, r.v[0], r.v[2], r.v + 4);
         expect_integer_registers(r, input);
         EXPECT_EQ(carry, ~Mask(0));
         EXPECT_EQ(invoke(flags, ~Mask(0), mode, nullptr, &carry, nullptr, nullptr, nullptr),
@@ -103,8 +103,8 @@ void check_mad64(Call call, bool is_signed) {
           }
           uint32_t *dest[] = {r.v[offset], r.v[offset + !repeated]};
           ASSERT_EQ(invoke(cpu | semantics, exec_mask, mode, exec_mask ? dest : nullptr,
-                           static_cast<Mask *>(storage), exec_mask ? r.v : nullptr,
-                           exec_mask ? r.v + 2 : nullptr, exec_mask ? r.v + 4 : nullptr),
+                           static_cast<Mask *>(storage), exec_mask ? r.v[0] : nullptr,
+                           exec_mask ? r.v[2] : nullptr, exec_mask ? r.v + 4 : nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           std::memcpy(&carry, storage, sizeof carry);
           if constexpr (WithCarry) {

@@ -23,7 +23,7 @@ namespace {
 template <bool Bf16, int WaveSize, bool Packed>
 [[gnu::noinline]] void swmmac16_exact_scalar(uint64_t flags, uint32_t mode, uint32_t *const *dest,
                                              const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *index) {
+                                             const uint32_t *index) {
   uint32_t result[Packed ? 4 : 8][32] = {};
   int key = rocjitsu::arith::SwmmacIndex<16, 32, WaveSize>::shift(mode);
   for (int row = 0; row < 16; ++row) {
@@ -77,7 +77,7 @@ template <bool Bf16, int WaveSize, bool Packed>
 template <bool Bf16, int WaveSize, bool Packed>
 [[gnu::noinline]] void swmmac16_loose_scalar(uint32_t mode, bool saturate, uint32_t *const *dest,
                                              const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *index) {
+                                             const uint32_t *index) {
   // Decode the inputs for scalar accumulation; snapshot tied D as C.
   rocjitsu::arith::SwmmacFloatInputs input;
   rocjitsu::arith::swmmac16_prepare<Bf16, WaveSize, Packed>(input, mode, dest, a, b, index);
@@ -96,7 +96,7 @@ template <bool Bf16, int WaveSize, bool Packed>
 // Validation errors leave D unchanged.
 template <bool Bf16, int WaveSize, bool Packed>
 int swmmac(uint64_t flags, uint32_t mode, uint32_t *const *d, const uint32_t *const *a,
-           const uint32_t *const *b, const uint32_t *const *index) {
+           const uint32_t *const *b, const uint32_t *index) {
   const uint32_t known =
       rocjitsu::arith::kWmmaInstructionFlags | rocjitsu::arith::SwmmacIndex<16, 32, WaveSize>::mask;
   if (int error =
@@ -155,7 +155,7 @@ int swmmac(uint64_t flags, uint32_t mode, uint32_t *const *d, const uint32_t *co
 int rj_internal_arith_v_swmmac_f32_16x16x32_f16_w32(uint64_t flags, uint64_t instruction_flags,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index) {
+                                                    const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -171,7 +171,7 @@ int rj_internal_arith_v_swmmac_f32_16x16x32_f16_w32(uint64_t flags, uint64_t ins
 int rj_internal_arith_v_swmmac_f32_16x16x32_bf16_w32(uint64_t flags, uint64_t instruction_flags,
                                                      uint32_t *const *d, const uint32_t *const *a,
                                                      const uint32_t *const *b,
-                                                     const uint32_t *const *index) {
+                                                     const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -187,7 +187,7 @@ int rj_internal_arith_v_swmmac_f32_16x16x32_bf16_w32(uint64_t flags, uint64_t in
 int rj_internal_arith_v_swmmac_f16_16x16x32_f16_w32(uint64_t flags, uint64_t instruction_flags,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index) {
+                                                    const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -203,7 +203,7 @@ int rj_internal_arith_v_swmmac_f16_16x16x32_f16_w32(uint64_t flags, uint64_t ins
 int rj_internal_arith_v_swmmac_bf16_16x16x32_bf16_w32(uint64_t flags, uint64_t instruction_flags,
                                                       uint32_t *const *d, const uint32_t *const *a,
                                                       const uint32_t *const *b,
-                                                      const uint32_t *const *index) {
+                                                      const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -219,7 +219,7 @@ int rj_internal_arith_v_swmmac_bf16_16x16x32_bf16_w32(uint64_t flags, uint64_t i
 int rj_internal_arith_v_swmmac_f32_16x16x32_f16_w64(uint64_t flags, uint64_t instruction_flags,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index) {
+                                                    const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -235,7 +235,7 @@ int rj_internal_arith_v_swmmac_f32_16x16x32_f16_w64(uint64_t flags, uint64_t ins
 int rj_internal_arith_v_swmmac_f32_16x16x32_bf16_w64(uint64_t flags, uint64_t instruction_flags,
                                                      uint32_t *const *d, const uint32_t *const *a,
                                                      const uint32_t *const *b,
-                                                     const uint32_t *const *index) {
+                                                     const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -251,7 +251,7 @@ int rj_internal_arith_v_swmmac_f32_16x16x32_bf16_w64(uint64_t flags, uint64_t in
 int rj_internal_arith_v_swmmac_f16_16x16x32_f16_w64(uint64_t flags, uint64_t instruction_flags,
                                                     uint32_t *const *d, const uint32_t *const *a,
                                                     const uint32_t *const *b,
-                                                    const uint32_t *const *index) {
+                                                    const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -267,7 +267,7 @@ int rj_internal_arith_v_swmmac_f16_16x16x32_f16_w64(uint64_t flags, uint64_t ins
 int rj_internal_arith_v_swmmac_bf16_16x16x32_bf16_w64(uint64_t flags, uint64_t instruction_flags,
                                                       uint32_t *const *d, const uint32_t *const *a,
                                                       const uint32_t *const *b,
-                                                      const uint32_t *const *index) {
+                                                      const uint32_t *index) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

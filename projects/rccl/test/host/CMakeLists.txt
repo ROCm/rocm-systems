@@ -339,7 +339,8 @@ foreach(_dda_param
     "RCCL_PARAM(DdaLLOneShotThreshold, \"DDA_LL_ONESHOT_THRESHOLD\", (size_t)(1) * 1024 * 1024)"
     "RCCL_PARAM(DdaLL128OneShotThreshold, \"DDA_LL128_ONESHOT_THRESHOLD\", (size_t)(4) * 1024 * 1024)"
     "RCCL_PARAM(DdaLL128AsyncWire, \"DDA_LL128_ASYNC_WIRE\", 0)"
-    "RCCL_PARAM(DdaLL128ArPeerParallel, \"DDA_LL128_AR_PEER_PARALLEL\", 1)")
+    "RCCL_PARAM(DdaLL128ArPeerParallel, \"DDA_LL128_AR_PEER_PARALLEL\", 1)"
+    "RCCL_PARAM(DdaAgHier, \"DDA_AG_HIER\", 0)")
   rccl_assert_source_line("${_rccl_src_root}/rccl_wrap.cc" "${_dda_param}" "algorithms/dda/dda-coll-seams.cc")
   rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/algorithms/dda/dda-coll-seams.cc" "${_dda_param}"
     "the rccl_wrap.cc DDA param")
@@ -1091,6 +1092,7 @@ set(_MICRO_ROOT_TEST_DEFS
   COMM_DUMP_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/commDump.cc"
   DEV_RUNTIME_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/dev_runtime.cc"
   DEV_RUNTIME_SEGMENTS_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/dev_runtime_segments.cc"
+  GENK_RUNTIME_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/genk_runtime.cc"
   GROUP_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/group.cc"
   RCCL_DEV_RUNTIME_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/rccl_dev_runtime.cc"
   SYM_KERNELS_HOST_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/gensrc/symmetric/sym_kernels_host.cc"
@@ -1133,6 +1135,10 @@ rccl_add_unit_micro_binary(rccl-UnitTestsMicroDevRuntime dev-runtime-test.cc ${_
     RCCL_COLLECTIVE_STUBS_OMIT_P2P     # p2p_tmp.cc is compiled real
     RCCL_COLLECTIVE_STUBS_OMIT_RMA     # rma.cc is compiled real
     RCCL_COLLECTIVE_STUBS_OMIT_RMA_CE) # and rma_ce.cc
+
+rccl_add_unit_micro_binary(rccl-UnitTestsMicroGenkRuntime genk-runtime-test.cc ${_MICRO_ROOT_TEST_ARGS}
+  SOURCES
+    fakes/nccl_fakes.cc)
 
 rccl_add_unit_micro_binary(rccl-UnitTestsMicroGroup group-test.cc ${_MICRO_ROOT_TEST_ARGS}
   SOURCES
