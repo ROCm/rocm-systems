@@ -603,6 +603,10 @@ TEST_F(DdaAllReduceFabricLLMicrotest, LLOneShotEligible_IpcNeedsTheLLRegionAndEp
   mock_.setIpcResourcesPresent();
   comm().archName = const_cast<char*>("gfx942");
   EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, 64));
+  comm().archName = const_cast<char*>("gfx1200");
+  EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, 64));
+  comm().archName = const_cast<char*>("gfx1201");
+  EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, 64));
 }
 
 // The IPC slot is a 4 MiB bank's per-rank share, 256 KiB of payload, whatever the Simple scratch below it holds. The

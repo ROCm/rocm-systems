@@ -704,7 +704,7 @@ TEST(DdaIpcBankedScratchMicrotest, EveryDefaultCapFitsTheBankedLayout) {
   state.stagingBankBytes = nccl_dda_detail::kDdaIpcStagingBankBytes;
   state.stagingBankPeerPtrsDev = table;
   // Host-copy footprints (AR tree, RS and A2A host copy) stage the whole message below the banks.
-  for (const char* arch : {"gfx950", "gfx942"}) {
+  for (const char* arch : {"gfx950", "gfx942", "gfx1200", "gfx1201"}) {
     SCOPED_TRACE(arch);
     const rcclArchThresholds* thresholds = rcclGetArchThresholds(arch);
     ASSERT_NE(nullptr, thresholds);

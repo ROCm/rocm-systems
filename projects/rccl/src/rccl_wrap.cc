@@ -1174,8 +1174,7 @@ namespace {
 // by hand (unit tests) and resolves them like an SPX comm.
 inline const rcclArchThresholds* extAlgoArchTable(const ncclComm* comm) {
   if (comm == nullptr) return nullptr;
-  if (rcclParamIgnoreArchTable() && !IsArchMatch(comm->archName, "gfx942")
-                                 && !IsArchMatch(comm->archName, "gfx950")) return nullptr;
+  if (rcclParamIgnoreArchTable() && !rcclDdaIpcArch(comm->archName)) return nullptr;
   return comm->archThresholds != nullptr ? comm->archThresholds : rcclGetArchThresholds(comm->archName);
 }
 

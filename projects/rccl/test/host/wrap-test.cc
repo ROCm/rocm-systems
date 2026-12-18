@@ -10439,7 +10439,7 @@ TEST(WrapMicrotestIsolated, DdaIpcArTreeKernelCopyMaxBytes_FromTable) {
         g_loadParam = [&ignoreTable](const char* env, int64_t def) -> int64_t {
           return std::strcmp(env, "RCCL_IGNORE_ARCH_TABLE") == 0 ? ignoreTable : def;
         };
-        for (const char* arch : {"gfx942", "gfx950"}) {
+        for (const char* arch : {"gfx942", "gfx950", "gfx1200", "gfx1201"}) {
           ncclComm* comm = MakeCommWithArch(arch);
           comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
           ASSERT_NE(nullptr, comm->archThresholds) << arch;

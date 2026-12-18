@@ -135,10 +135,10 @@ uint32_t nextLLFlag(uint32_t epoch) {
   return epoch + 1 == 0 ? 2 : epoch + 1;
 }
 
-// gfx950 or gfx942, the arches whose tables give Broadcast an IPC LL tier.
+// gfx950, gfx942, or gfx120x, the arches whose tables give Broadcast an IPC LL tier.
 bool isBcDdaIpcArch(const ncclComm* comm) {
   const std::string arch = comm->archName != nullptr ? comm->archName : "";
-  return arch.rfind("gfx950", 0) == 0 || arch.rfind("gfx942", 0) == 0;
+  return arch.rfind("gfx950", 0) == 0 || arch.rfind("gfx942", 0) == 0 || arch.rfind("gfx120", 0) == 0;
 }
 
 // gfx950 or gfx942 with no env var that moves Broadcast off its table tier, so init allocates the LL epoch cells.

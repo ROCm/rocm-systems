@@ -336,6 +336,10 @@ TEST_F(DdaReduceScatterFabricLLMicrotest, Eligible_IpcNeedsTheLLRegionAndFitsIts
   mock_.setIpcResourcesPresent();
   comm().archName = const_cast<char*>("gfx942");
   EXPECT_TRUE(Eligible(4));
+  comm().archName = const_cast<char*>("gfx1200");
+  EXPECT_TRUE(Eligible(4));
+  comm().archName = const_cast<char*>("gfx1201");
+  EXPECT_TRUE(Eligible(4));
   comm().archName = const_cast<char*>("gfx1250");
   EXPECT_FALSE(Eligible(4));
 }

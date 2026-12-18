@@ -608,7 +608,8 @@ TEST_F(DdaReduceScatterFabricLL, ReReadPathIsB128) {
   RecordProperty("rereadPath", b128 ? "b128" : "dword");
   std::printf("[ INFO     ] DdaReduceScatterFabricLL re-read path on %s: %s\n", arch.c_str(), b128 ? "b128" : "dword");
   const bool productionArch =
-    arch.rfind("gfx942", 0) == 0 || arch.rfind("gfx950", 0) == 0 || arch.rfind("gfx1250", 0) == 0;
+    arch.rfind("gfx942", 0) == 0 || arch.rfind("gfx950", 0) == 0 || arch.rfind("gfx120", 0) == 0 ||
+    arch.rfind("gfx1250", 0) == 0;
   if (kForceOff) {
     EXPECT_FALSE(b128) << "DWORDX4_INTRINSICS_FORCE_OFF build still took the b128 path";
     return;

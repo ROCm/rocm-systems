@@ -70,7 +70,8 @@ bool isDdaIpcArch()
     }
     const std::string arch(props.gcnArchName);
     return arch.find("gfx942") != std::string::npos
-           || arch.find("gfx950") != std::string::npos;
+           || arch.find("gfx950") != std::string::npos
+           || arch.find("gfx120") != std::string::npos;
 }
 
 // ASSERT_MPI_* skips healthy ranks, so rank 0 can hide a peer's failure.
