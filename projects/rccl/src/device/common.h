@@ -13,9 +13,7 @@
 #include "op128.h"
 #include "reduce_kernel.h"
 #include "device_table.h"
-#if !defined(__HIP_PLATFORM_AMD__)
 #include "network/unpack/unpack_defs.h"
-#endif
 #define NCCL_MAX_DEV_ARITY (NCCL_MAX_TREE_ARITY - 1)  // Using balanced tree instead of split tree
 
 #define __syncwarp()

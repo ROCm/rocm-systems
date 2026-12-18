@@ -7,9 +7,7 @@
  ************************************************************************/
 
 #include "rccl_metadata.h"
-#if !defined(__HIP_PLATFORM_AMD__)
 #include "network/unpack/unpack.h"
-#endif
 #include "coll_sizes.h"
 #include <cassert>
 

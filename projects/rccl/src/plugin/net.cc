@@ -407,7 +407,8 @@ ncclResult_t ncclNetInit(struct ncclComm* comm) {
           ncclNetPluginInitialized = true;
           break;
         } else {
-          NCCLCHECK(ncclNetPluginFinalize(comm, pluginIndex, false));
+          // Retry on the next communicator. A failed device check can also be a transient getProperties error.
+          NCCLCHECK(ncclNetPluginFinalize(comm, pluginIndex, /*isAssigned=*/false));
         }
       }
     }
@@ -439,7 +440,7 @@ ncclResult_t ncclNetInitFromParent(struct ncclComm* comm, struct ncclComm* paren
 ncclResult_t ncclNetFinalize(struct ncclComm* comm) {
   int pluginIndex = comm->netPluginIndex;
   std::lock_guard<std::mutex> lock(netPluginMutex);
-  NCCLCHECK(ncclNetPluginFinalize(comm, pluginIndex, true));
+  NCCLCHECK(ncclNetPluginFinalize(comm, pluginIndex, /*isAssigned=*/true));
   return ncclSuccess;
 }
 

@@ -510,12 +510,8 @@ TEST_F(PluginNetMicrotest, CheckDeviceVersionAcceptsHostAndRejectsUnpackOnAmd) {
   EXPECT_TRUE(Logged(NCCL_LOG_WARN, "NCCL_NET_DEVICE_UNPACK is not supported on AMD GPUs")) << log;
 }
 
-TEST_F(PluginNetMicrotest, CheckDeviceVersionRejectsOtherUnpackVersionsAndUnknownTypes) {
+TEST_F(PluginNetMicrotest, CheckDeviceVersionRejectsUnknownTypesAndPropagatesPropertyErrors) {
   ncclNet_t net = FakeNet<kExtA>::Make("ExtA");
-  g_net[kExtA].deviceType = NCCL_NET_DEVICE_UNPACK;
-  g_net[kExtA].deviceVersion = NCCL_NET_DEVICE_UNPACK_VERSION + 1;
-  EXPECT_EQ(ncclNetCheckDeviceVersion(comm_.get(), &net, 0), ncclInternalError);
-
   g_net[kExtA].deviceType = NCCL_NET_DEVICE_GIN_ANVIL_SDMA;  // a real enumerator the net check has no case for
   EXPECT_EQ(ncclNetCheckDeviceVersion(comm_.get(), &net, 0), ncclInternalError);
 
