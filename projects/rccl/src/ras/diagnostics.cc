@@ -95,6 +95,7 @@ ncclResult_t rasDiagnosticsContextInit(struct rasDiagnosticsContext* ctx, const 
   }
 
   ctx->hasCommFilter = true;
+  ctx->generation = comm->peerInfo[0].rasDiagGeneration;
   ctx->commFilter.commHash = comm->commHash;
   ctx->commFilter.hostHash = comm->peerInfo[0].hostHash;
   ctx->commFilter.pidHash = comm->peerInfo[0].pidHash;
@@ -299,11 +300,11 @@ ncclResult_t rasCollDiagInit(struct rasCollRequest** pReq, size_t* pReqLen, char
   struct rasDiagnosticsContext ctx = {};
 
   ctx.hasCommFilter = (*pReq)->diag.hasCommFilter;
+  ctx.generation = (*pReq)->diag.generation;
   if (ctx.hasCommFilter) ctx.commFilter = (*pReq)->diag.commFilter;
 
   *pReqLen = rasCollDataLength(RAS_COLL_DIAG);
-  NCCLCHECK(rasDiagnosticsCollectLocalPeerPayload(&ctx, pData, pNData));
-  return ncclSuccess;
+  return rasDiagnosticsCollectLocalPeerPayload(&ctx, pData, pNData);
 }
 
 // RAS_COLL_DIAG merge hook: variable-size payload concatenation. Peer payloads are self-delimiting
@@ -367,6 +368,8 @@ ncclResult_t rasDiagnosticsResume(struct rasClient* client) {
     if (finishRet != ncclSuccess) WARN("RAS diagnostics reporter finish returned %d", finishRet);
   }
 
+  // Rank 0 owns the final report. Keep it alive until the reporter has finished.
+  if (diagnostics->ctx.hasCommFilter) rasDiagInitFinished(diagnostics->ctx.commFilter, diagnostics->ctx.generation);
   rasCollFree(coll);
   client->coll = nullptr;
   rasDiagnosticsClientCleanup(client);
@@ -535,6 +538,7 @@ ncclResult_t rasDiagnosticsStart(struct rasClient* client) {
   req.timeout = client->timeout;
   req.type = RAS_COLL_DIAG;
   req.diag.hasCommFilter = ctx->hasCommFilter;
+  req.diag.generation = ctx->generation;
   if (ctx->hasCommFilter) req.diag.commFilter = ctx->commFilter;
 
   NCCLCHECKGOTO(rasNetSendCollReq(&req, &allDone, &client->coll), ret, fail);

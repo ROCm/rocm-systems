@@ -1537,16 +1537,12 @@ ParserResult HevcVideoParser::ParseSps(uint8_t *nalu, size_t size) {
         CHECK_ALLOWED_MAX("SubWidthC * (conf_win_left_offset + conf_win_right_offset)", static_cast<uint64_t>(sub_width_c_) * (static_cast<uint64_t>(sps_ptr->conf_win_left_offset) + sps_ptr->conf_win_right_offset), static_cast<uint64_t>(sps_ptr->pic_width_in_luma_samples) - 1);
         CHECK_ALLOWED_MAX("SubHeightC * (conf_win_top_offset + conf_win_bottom_offset)", static_cast<uint64_t>(sub_height_c_) * (static_cast<uint64_t>(sps_ptr->conf_win_top_offset) + sps_ptr->conf_win_bottom_offset), static_cast<uint64_t>(sps_ptr->pic_height_in_luma_samples) - 1);
     }
+    // Only the syntax range is checked here. Whether the bit depth is supported is decided by the
+    // decoder caps, so the sequence callback has to see it and be able to reject the stream.
     sps_ptr->bit_depth_luma_minus8 = Parser::ExpGolomb::ReadUe(nalu, offset);
-    if ( sps_ptr->bit_depth_luma_minus8 != 0 && sps_ptr->bit_depth_luma_minus8 != 2) {
-        ErrorLog(g_rocdec_logger, "bit_depth_luma_minus8 = " + ROCDEC_TOSTR(sps_ptr->bit_depth_luma_minus8) + " is not supported");
-        return PARSER_OUT_OF_RANGE;
-    }
+    CHECK_ALLOWED_RANGE("bit_depth_luma_minus8", sps_ptr->bit_depth_luma_minus8, 0, 8);
     sps_ptr->bit_depth_chroma_minus8 = Parser::ExpGolomb::ReadUe(nalu, offset);
-    if ( sps_ptr->bit_depth_chroma_minus8 != 0 && sps_ptr->bit_depth_chroma_minus8 != 2) {
-        ErrorLog(g_rocdec_logger, "bit_depth_chroma_minus8 = " + ROCDEC_TOSTR(sps_ptr->bit_depth_chroma_minus8) + " is not supported");
-        return PARSER_OUT_OF_RANGE;
-    }
+    CHECK_ALLOWED_RANGE("bit_depth_chroma_minus8", sps_ptr->bit_depth_chroma_minus8, 0, 8);
     sps_ptr->log2_max_pic_order_cnt_lsb_minus4 = Parser::ExpGolomb::ReadUe(nalu, offset);
     CHECK_ALLOWED_RANGE("log2_max_pic_order_cnt_lsb_minus4", sps_ptr->log2_max_pic_order_cnt_lsb_minus4, 0, 12);
     sps_ptr->sps_sub_layer_ordering_info_present_flag = Parser::GetBit(nalu, offset);

@@ -4,6 +4,7 @@
 //! Native queue event delivery and scratch fault recovery.
 
 use super::*;
+use crate::admission::InFlightToken;
 use rocddi::device::gpu::queue::{
     AqlQueueException, aql_scratch_lanes, decode_aql_queue_exception, decode_kfd_queue_exception,
     replace_scratch_owner,
@@ -42,10 +43,57 @@ impl PendingCallback {
 
     /// Invokes detached callback work while the worker retains queue lifetime.
     fn invoke(self) {
-        // SAFETY: Queue destruction joins this worker before callback data expires.
+        // SAFETY: The worker join or counted handle's token retains the public
+        // queue and its callback registration until this call returns.
         CallbackScope::run(|| unsafe {
             (self.callback)(self.status, self.queue as *mut HsaQueue, self.data.as_ptr())
         });
+    }
+}
+
+/// Recipients admitted under the registry lock for one hardware queue error.
+enum QueueCallbacks {
+    /// An ordinary queue or the default unhandled-error policy.
+    Single(PendingCallback),
+    /// Explicit handlers on currently active borrowers of a pooled queue.
+    Counted(Vec<(PendingCallback, InFlightToken)>),
+}
+
+impl QueueCallbacks {
+    /// Retains each counted callback through delivery even if release starts
+    /// immediately after the registry lock is dropped.
+    fn counted(state: &QueueState, key: usize, status: Status) -> Option<Self> {
+        let mut callbacks = Vec::new();
+        for (&public, counted) in &state.counted_queues {
+            if counted.hardware_queue != key {
+                continue;
+            }
+            if let Some(handler) = &counted.callback {
+                let token = handler.inflight.enter()?;
+                callbacks.push((
+                    PendingCallback {
+                        callback: handler.function,
+                        status,
+                        queue: public,
+                        data: handler.data,
+                    },
+                    token,
+                ));
+            }
+        }
+        (!callbacks.is_empty()).then_some(Self::Counted(callbacks))
+    }
+
+    /// Invokes the handlers after leaving the registry lock.
+    fn invoke(self) {
+        match self {
+            Self::Single(callback) => callback.invoke(),
+            Self::Counted(callbacks) => {
+                for (callback, _token) in callbacks {
+                    callback.invoke();
+                }
+            }
+        }
     }
 }
 
@@ -62,7 +110,7 @@ unsafe extern "C" fn default_queue_error(
 /// Result of processing one queue event before native rearming.
 struct QueueEventOutcome {
     /// Callback to run after leaving the registry lock, if any.
-    callback: Option<PendingCallback>,
+    callback: Option<QueueCallbacks>,
     /// Whether the native event should be armed for another notification.
     rearm: bool,
 }
@@ -100,8 +148,13 @@ fn pending_callback(
     runtime: &crate::session::HsaSession,
     key: usize,
     status: Status,
-) -> Option<PendingCallback> {
+) -> Option<QueueCallbacks> {
     let queue = runtime.queue_state.queues.get(&key)?;
+    if queue.counted_pool_key.is_some() {
+        if let Some(callbacks) = QueueCallbacks::counted(&runtime.queue_state, key, status) {
+            return Some(callbacks);
+        }
+    }
     PendingCallback::new(
         queue.callback,
         runtime.config.queue_fault_message_enabled,
@@ -109,14 +162,21 @@ fn pending_callback(
         queue.public_handle,
         queue.callback_data,
     )
+    .map(QueueCallbacks::Single)
 }
 
-/// Prepares the user error callback after a queue fault.
+/// Excludes a failed queue from reuse before any callback is admitted or deferred.
 fn pending_error_callback(
     runtime: &mut crate::session::HsaSession,
     key: usize,
     status: Status,
-) -> Option<PendingCallback> {
+) -> Option<QueueCallbacks> {
+    runtime
+        .queue_state
+        .queues
+        .get_mut(&key)?
+        .terminal_error
+        .get_or_insert(status);
     if status == MEMORY_FAULT {
         // Publish the affected queue so a running system event worker can
         // attach the process fault's address and reason.
@@ -172,7 +232,7 @@ fn handle_queue_event(key: usize, observed: SignalValue) -> Option<QueueEventOut
         // SAFETY: Backing remains owned until clearing the stopped descriptor succeeds.
         if let Err(error) = unsafe { native.clear_scratch() } {
             return Some(QueueEventOutcome {
-                callback: pending_callback(runtime, key, map_error(error)),
+                callback: pending_error_callback(runtime, key, map_error(error)),
                 rearm: false,
             });
         }
@@ -212,7 +272,7 @@ fn handle_queue_event(key: usize, observed: SignalValue) -> Option<QueueEventOut
             dispatch_private_segment(queue)
         else {
             return Some(QueueEventOutcome {
-                callback: pending_callback(runtime, key, ERROR),
+                callback: pending_error_callback(runtime, key, ERROR),
                 rearm: false,
             });
         };
@@ -312,7 +372,7 @@ fn handle_queue_event(key: usize, observed: SignalValue) -> Option<QueueEventOut
         ),
         Err(status) => (
             QueueEventOutcome {
-                callback: pending_callback(runtime, key, status),
+                callback: pending_error_callback(runtime, key, status),
                 rearm: false,
             },
             None,
@@ -374,7 +434,13 @@ fn reclaim_idle_scratch(key: usize, stop: &AtomicBool) -> Result<(), Status> {
     {
         return Ok(());
     }
-    let (read, write) = queue.native.progress().map_err(map_error)?;
+    let (read, write) = queue
+        .native
+        .progress()
+        .map_err(map_error)
+        .inspect_err(|&status| {
+            queue.terminal_error.get_or_insert(status);
+        })?;
     if read == 0 {
         return Ok(());
     }
@@ -386,8 +452,11 @@ fn reclaim_idle_scratch(key: usize, stop: &AtomicBool) -> Result<(), Status> {
     let idle = queue
         .scratch_idle_since
         .is_some_and(|since| since.elapsed() >= Duration::from_millis(100));
-    if !queue.scratch_reclaim_pending
-        && let Some(control) = queue.native.info().aql_control
+    if let Some(control) = queue
+        .native
+        .info()
+        .aql_control
+        .filter(|_| !queue.scratch_reclaim_pending)
     {
         // Use-once scratch has its own CP retirement event (512). Do not
         // overlap that protocol with asynchronous index-bound reclamation.
@@ -411,7 +480,10 @@ fn reclaim_idle_scratch(key: usize, stop: &AtomicBool) -> Result<(), Status> {
         native.reclaim_scratch(stop),
         || native.check().is_ok(),
         &mut queue.scratch_reclaim_pending,
-    )? {
+    )
+    .inspect_err(|&status| {
+        queue.terminal_error.get_or_insert(status);
+    })? {
         return Ok(());
     }
     let old = backing.scratch.take();
@@ -544,12 +616,19 @@ pub(super) fn queue_event_worker(
                     return std::ops::ControlFlow::Break(());
                 }
             }
-            thread::sleep(Duration::from_micros(20));
             std::ops::ControlFlow::Continue(())
         })
         .is_break()
         {
             return;
+        }
+        // Sleep outside admission. Checkout wakes a cached queue promptly.
+        // Keep polling even when idle for late errors, observer failure,
+        // shutdown and scratch reclamation independent of the shared mailbox.
+        if signal.cached.load(Ordering::Acquire) {
+            thread::park_timeout(Duration::from_millis(1));
+        } else {
+            thread::sleep(Duration::from_micros(20));
         }
     }
 }
@@ -576,6 +655,58 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a qualified GPU and KFD runtime; run in isolation"]
+    fn cached_private_queue_services_late_errors_before_reuse() {
+        assert_eq!(crate::hsa_init(), SUCCESS);
+        let slot = rocddi::memory::storage::RetainOnDrop::new(DispatchQueue::error_slot().unwrap());
+        // SAFETY: Retain the slot through checked retirement, even on panic.
+        let queue = unsafe {
+            DispatchQueue::create(
+                HsaAgent {
+                    handle: GPU_AGENT_BASE,
+                },
+                0,
+                &slot,
+            )
+        }
+        .unwrap();
+        let key = queue.handle().as_ptr() as usize;
+        {
+            let guard = lock().unwrap();
+            let state = &guard.as_ref().unwrap().queue_state;
+            let signal = state.queues[&key].event_signal();
+            assert!(!signal.cached.load(Ordering::Acquire));
+            queue.cache(state).unwrap();
+            assert!(signal.cached.load(Ordering::Acquire));
+            assert!(queue.checkout(state));
+            assert!(!signal.cached.load(Ordering::Acquire));
+            queue.cache(state).unwrap();
+            // SAFETY: The registry retains the idle queue and its mapped
+            // signal. Inject a CP invalid-packet notification atomically.
+            unsafe { &*(signal.inactive_address as *const AmdSignal) }
+                .value
+                .store(32, Ordering::Release);
+            assert!(!queue.checkout(state));
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while slot.load(Ordering::Acquire) == SUCCESS {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "missing idle queue error"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(slot.load(Ordering::Acquire), INVALID_PACKET_FORMAT);
+        {
+            let guard = lock().unwrap();
+            assert!(queue.checkout(&guard.as_ref().unwrap().queue_state));
+        }
+        queue.retire().unwrap();
+        drop(slot.into_inner());
+        assert_eq!(crate::hsa_shut_down(), SUCCESS);
+    }
+
+    #[test]
     fn explicit_queue_callback_preserves_arguments_and_overrides_default_policy() {
         for report_errors in [false, true] {
             let mut probe = CallbackProbe {
@@ -598,6 +729,149 @@ mod tests {
         // SAFETY: The null argument has no storage to retain.
         let data = unsafe { CallbackArg::new(std::ptr::null_mut()) };
         assert!(PendingCallback::new(None, false, MEMORY_FAULT, 0, data).is_none());
+    }
+
+    #[test]
+    fn counted_callbacks_follow_live_handles_and_drain_before_release() {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+
+        let hardware = HsaQueue {
+            queue_type: QUEUE_TYPE_MULTI,
+            features: QUEUE_FEATURE_KERNEL_DISPATCH,
+            base_address: std::ptr::null_mut(),
+            doorbell_signal: HsaSignal { handle: 0 },
+            size: 64,
+            reserved: 0,
+            id: 7,
+        };
+        let key = (&raw const hardware) as usize;
+        let mut state = QueueState::new(1);
+        let mut probes = std::array::from_fn::<_, 2, _>(|_| CallbackProbe {
+            status: SUCCESS,
+            queue: 0,
+            in_callback: false,
+        });
+        // The test inspects the probes between deliveries. Derive callback
+        // pointers directly from storage without retaining mutable reborrows.
+        let handles = [&raw mut probes[0], &raw mut probes[1]].map(|probe| {
+            // SAFETY: Hardware and probes remain live through delivery and release.
+            let counted = unsafe {
+                CountedQueue::new(
+                    key,
+                    (1, 0),
+                    Some(record_error),
+                    CallbackArg::new(probe.cast()),
+                )
+            }
+            .unwrap();
+            let public = counted.public_pointer() as usize;
+            state.counted_queues.insert(public, counted);
+            public
+        });
+        let pending = QueueCallbacks::counted(&state, key, MEMORY_FAULT).unwrap();
+        let first = state.counted_queues.remove(&handles[0]).unwrap();
+        let (send, recv) = channel();
+        let release = thread::spawn(move || {
+            send.send(()).unwrap();
+            first.release();
+            send.send(()).unwrap();
+        });
+        recv.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            recv.recv_timeout(Duration::from_millis(20)),
+            Err(RecvTimeoutError::Timeout)
+        );
+        pending.invoke();
+        recv.recv_timeout(Duration::from_secs(1)).unwrap();
+        release.join().unwrap();
+        for (probe, handle) in probes.iter().zip(handles) {
+            assert_eq!(probe.queue, handle);
+            assert_eq!(probe.status, MEMORY_FAULT);
+            assert!(probe.in_callback);
+        }
+        QueueCallbacks::counted(&state, key, INVALID_PACKET_FORMAT)
+            .unwrap()
+            .invoke();
+        assert_eq!(probes[0].status, MEMORY_FAULT);
+        assert_eq!(probes[1].status, INVALID_PACKET_FORMAT);
+        state.counted_queues.remove(&handles[1]).unwrap().release();
+        assert!(QueueCallbacks::counted(&state, key, ERROR).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires a qualified GPU and KFD runtime; run in isolation"]
+    fn private_dispatch_observes_fault_before_callback_delivery() {
+        assert_eq!(crate::hsa_init(), SUCCESS);
+        let slot = rocddi::memory::storage::RetainOnDrop::new(DispatchQueue::error_slot().unwrap());
+        // SAFETY: Retain the slot through checked retirement, even on panic.
+        let queue = unsafe {
+            DispatchQueue::create(
+                HsaAgent {
+                    handle: GPU_AGENT_BASE,
+                },
+                0,
+                &slot,
+            )
+        }
+        .unwrap();
+        assert_eq!(queue.check(), Ok(()));
+        // Keep delivery pending, as when a system handler owns notification.
+        let key = queue.handle().as_ptr() as usize;
+        let outcome = handle_queue_event(key, 16).unwrap();
+        assert!(!outcome.rearm);
+        assert_eq!(slot.load(Ordering::Acquire), SUCCESS);
+        assert_eq!(queue.check(), Err(MEMORY_FAULT));
+        drop(outcome);
+        queue.retire().unwrap();
+        drop(slot.into_inner());
+        assert_eq!(crate::hsa_shut_down(), SUCCESS);
+    }
+
+    #[test]
+    #[ignore = "requires a qualified GPU and KFD runtime; run in isolation"]
+    fn terminal_event_excludes_a_counted_queue_even_after_its_last_release() {
+        assert_eq!(crate::hsa_init(), SUCCESS);
+        {
+            let mut guard = lock().unwrap();
+            let runtime = guard.as_mut().unwrap();
+            runtime.queue_state.counted_queue_limit = 1;
+            runtime.config.queue_fault_message_enabled = false;
+        }
+        // SAFETY: Each call supplies writable queue storage and no callback.
+        let acquire = |output: &mut *mut HsaQueue| unsafe {
+            hsa_amd_counted_queue_acquire(
+                HsaAgent {
+                    handle: GPU_AGENT_BASE,
+                },
+                QUEUE_TYPE_MULTI,
+                AMD_QUEUE_PRIORITY_NORMAL,
+                None,
+                std::ptr::null_mut(),
+                0,
+                output,
+            )
+        };
+        let mut public = std::ptr::null_mut();
+        assert_eq!(acquire(&mut public), SUCCESS);
+        let key =
+            hardware_queue_key(&lock().unwrap().as_ref().unwrap().queue_state, public).unwrap();
+        // Inject a firmware fault observation into the frontend of an idle
+        // native queue. No failing GPU packet or native stop is required.
+        let outcome = handle_queue_event(key, 16).unwrap();
+        assert!(!outcome.rearm && outcome.callback.is_none());
+        {
+            let guard = lock().unwrap();
+            let record = &guard.as_ref().unwrap().queue_state.queues[&key];
+            assert!(record.vm_faulted && !record.shareable());
+            assert!(!record.inactivated && !record.teardown_started);
+        }
+        let mut next = std::ptr::null_mut();
+        assert_eq!(acquire(&mut next), OUT_OF_RESOURCES);
+        // SAFETY: The logical handle is still live and no work was submitted.
+        assert_eq!(unsafe { hsa_amd_counted_queue_release(public) }, SUCCESS);
+        assert_eq!(acquire(&mut next), OUT_OF_RESOURCES);
+        assert!(next.is_null());
+        assert_eq!(crate::hsa_shut_down(), SUCCESS);
     }
 
     #[cfg(target_os = "linux")]
@@ -796,3 +1070,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod correlation_tests;

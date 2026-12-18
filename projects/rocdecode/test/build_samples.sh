@@ -72,15 +72,17 @@ fi
 # resolve dependencies from the wrong install tree.
 export ROCM_PATH="$ROCM_PATH_EFF"
 
-for sample in rocdecDecode videoDecode videoDecodeBatch videoDecodeMem \
-              videoDecodeMultiFiles videoDecodePerf videoDecodePicFiles \
-              videoDecodeRaw videoDecodeRGB videoToSequence videoDecodeCaps \
-              videoDecodeAsync; do
-  echo "=== Building $sample ==="
-  mkdir -p "$PROJECT_ROOT/samples/${sample}/build"
-  cmake -S "$PROJECT_ROOT/samples/${sample}" -B "$PROJECT_ROOT/samples/${sample}/build" 2>&1 | tail -2
-  cmake --build "$PROJECT_ROOT/samples/${sample}/build" --target clean "${CONFIG_ARGS[@]}" 2>&1 | tail -2
-  cmake --build "$PROJECT_ROOT/samples/${sample}/build" --parallel "$JOBS" "${CONFIG_ARGS[@]}" 2>&1 | tail -2
+# The sample apps, plus test tools built the same way, so they keep compiling as the library and
+# utils headers change.
+for app in samples/rocdecDecode samples/videoDecode samples/videoDecodeBatch samples/videoDecodeMem \
+           samples/videoDecodeMultiFiles samples/videoDecodePerf samples/videoDecodePicFiles \
+           samples/videoDecodeRaw samples/videoDecodeRGB samples/videoToSequence samples/videoDecodeCaps \
+           samples/videoDecodeAsync test/tools/streamProbe; do
+  echo "=== Building $app ==="
+  mkdir -p "$PROJECT_ROOT/${app}/build"
+  cmake -S "$PROJECT_ROOT/${app}" -B "$PROJECT_ROOT/${app}/build" 2>&1 | tail -2
+  cmake --build "$PROJECT_ROOT/${app}/build" --target clean "${CONFIG_ARGS[@]}" 2>&1 | tail -2
+  cmake --build "$PROJECT_ROOT/${app}/build" --parallel "$JOBS" "${CONFIG_ARGS[@]}" 2>&1 | tail -2
 done
 
-echo "=== All sample apps built ==="
+echo "=== All sample apps and test tools built ==="

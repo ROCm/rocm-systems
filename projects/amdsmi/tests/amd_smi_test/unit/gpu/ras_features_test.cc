@@ -408,4 +408,51 @@ TEST(GpuUnit, RAS_FEATURES__PermissionDeniedIsNotSupported) {
   ExpectNoFileOpens(watch);
 }
 
+// UMC (bit 0) | SDMA (bit 1): two enabled blocks, so a failure in one must not
+// be hidden by the other succeeding.
+constexpr char kUmcSdmaMaskLine[] = "feature mask: 0x3\n";
+constexpr char kSdmaCountLine[] = "ue: 2\nce: 1\n";
+
+// An enabled block whose count file can't be opened (EACCES) must surface
+// NO_PERM instead of SUCCESS with an undercounted total.
+TEST(GpuUnit, RAS_FEATURES__BlockReadPermissionDeniedReturnsNoPerm) {
+  constexpr mode_t kNoPermissions = 0000;
+
+  ScopedAmdsmiInit smi_init;
+  FakeSysfsTree tree;
+  tree.WriteFile("card0/device/ras/features", kUmcSdmaMaskLine);
+  tree.WriteFile("card0/device/ras/umc_err_count", "ue: 50\nce: 50\n");
+  tree.WriteFile("card0/device/ras/sdma_err_count", kSdmaCountLine);
+  tree.SetPermissions("card0/device/ras/umc_err_count", kNoPermissions);
+  ScopedOverride<std::string> root_guard(test_hooks::SysfsDrmRoot, test_hooks::SetSysfsDrmRoot,
+                                         tree.root());
+
+  ScopedRocmSmiDevice rocm_device(tree.root() + "/card0");
+  AMDSmiDrm drm;
+  AMDSmiGPUDevice gpu_device(rocm_device.index(), "card0", amdsmi_bdf_t{}, drm);
+  ScopedProcessorRegistration registration(&gpu_device);
+
+  auto read_total_ecc_count = [&] {
+    amdsmi_error_count_t ec = {};
+    return CallTotalEccCount_NoMock(registration.handle(), "card0", &ec, AMDSMI_STATUS_NO_PERM);
+  };
+  EXPECT_EQ(amd::smi::testing::RunAsUnprivilegedUser(read_total_ecc_count), AMDSMI_STATUS_NO_PERM);
+}
+
+// An enabled block whose count file is empty must surface UNEXPECTED_DATA
+// instead of SUCCESS with an undercounted total.
+TEST(GpuUnit, RAS_FEATURES__EmptyBlockCountFileReturnsUnexpectedData) {
+  ScopedAmdsmiInit smi_init;
+  FakeSysfsTree tree;
+  tree.WriteFile("card0/device/ras/features", kUmcSdmaMaskLine);
+  tree.WriteFile("card0/device/ras/umc_err_count", "");
+  tree.WriteFile("card0/device/ras/sdma_err_count", kSdmaCountLine);
+  ScopedOverride<std::string> root_guard(test_hooks::SysfsDrmRoot, test_hooks::SetSysfsDrmRoot,
+                                         tree.root());
+
+  amdsmi_error_count_t ec = {};
+  EXPECT_EQ(CallTotalEccCount(tree, "card0", &ec, AMDSMI_STATUS_UNEXPECTED_DATA),
+            AMDSMI_STATUS_UNEXPECTED_DATA);
+}
+
 }  // namespace

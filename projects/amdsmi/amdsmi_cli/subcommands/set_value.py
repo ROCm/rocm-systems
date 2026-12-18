@@ -1009,6 +1009,7 @@ class SetValueCommands:
             return
 
         results = []
+        available_str = None  # Lazily fetched writable-profile list, shared across failures.
         for profile_entry in writable_profiles:
             profile_name = profile_entry["name"]
             fields = profile_entry["fields"]
@@ -1028,9 +1029,26 @@ class SetValueCommands:
             except amdsmi_exception.AmdSmiLibraryException as e:
                 if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
                     raise PermissionError("Command requires elevation") from e
-                results.append(
+                error_msg = (
                     f"{profile_name}: [{e.get_error_info(detailed=False)}] Unable to configure"
                 )
+                if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_INVAL:
+                    # The saved name no longer resolves (renamed, now a
+                    # duplicate, or now unsafe) -- list the current writable
+                    # profiles so the user can pick a valid one instead.
+                    if available_str is None:
+                        try:
+                            _, ampp_profiles = amdsmi_interface.amdsmi_get_ampp_profiles(args.gpu)
+                            available_str = ", ".join(
+                                p["name"] for p in ampp_profiles if p["is_writable"]
+                            )
+                        except amdsmi_exception.AmdSmiLibraryException as get_error:
+                            available_str = "Unable to fetch available AMPP profiles"
+                            logging.debug(
+                                f"Failed to fetch available AMPP profiles: {get_error.get_error_info()}"
+                            )
+                    error_msg += f" (Writable AMPP Profiles: [{available_str}])"
+                results.append(error_msg)
                 self.helpers.error_collector.record_library_error(e.get_error_code())
 
         self.logger.store_output(args.gpu, "ampp_configure", results)

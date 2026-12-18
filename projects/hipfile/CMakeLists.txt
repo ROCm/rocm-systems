@@ -9,19 +9,37 @@
 # value, which breaks the download.
 cmake_minimum_required(VERSION 3.25.2)
 
-# Set the library version in a variable so we can use
-# it in *.in files and avoid version mismatch.
-set(HIPFILE_LIBRARY_MAJOR 0)
-set(HIPFILE_LIBRARY_MINOR 7)
-set(HIPFILE_LIBRARY_PATCH 0)
-set(HIPFILE_LIBRARY_VERSION "${HIPFILE_LIBRARY_MAJOR}.${HIPFILE_LIBRARY_MINOR}.${HIPFILE_LIBRARY_PATCH}")
+# The version is set only in include/hipfile.h, by the
+# HIPFILE_VERSION_* macros, and read from there. docs/conf.py reads the
+# same lines.
+set(HIPFILE_VERSION_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/include/hipfile.h")
+file(STRINGS "${HIPFILE_VERSION_HEADER}" HIPFILE_VERSION_LINES
+    REGEX "^#define[ \t]+HIPFILE_VERSION_(MAJOR|MINOR|PATCH)[ \t]")
+foreach(part IN ITEMS MAJOR MINOR PATCH)
+    string(REGEX MATCH
+        "#define[ \t]+HIPFILE_VERSION_${part}[ \t]+([0-9]+)[ \t]*(;|$)"
+        match "${HIPFILE_VERSION_LINES}")
+    # Not if(NOT CMAKE_MATCH_1): CMake treats a version number of 0 as false
+    if(match STREQUAL "")
+        message(FATAL_ERROR
+            "HIPFILE_VERSION_${part} isn't defined as a number in "
+            "${HIPFILE_VERSION_HEADER}")
+    endif()
+    set(HIPFILE_VERSION_${part} "${CMAKE_MATCH_1}")
+endforeach()
+# Reconfigure when the header changes, so that a new version takes
+# effect without anyone having to rerun CMake
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${HIPFILE_VERSION_HEADER}")
+set(HIPFILE_LIBRARY_VERSION
+    "${HIPFILE_VERSION_MAJOR}.${HIPFILE_VERSION_MINOR}.${HIPFILE_VERSION_PATCH}")
 
 # Set the SOVERSION to the major library version (this is the default
 # but we set it explicitly to convey intent).
 #
 # Changes to minor and patch releases must NEVER break the ABI. This
 # includes things like reordering struct fields that don't break the API.
-set(HIPFILE_LIBRARY_SOVERSION "${HIPFILE_LIBRARY_MAJOR}")
+set(HIPFILE_LIBRARY_SOVERSION "${HIPFILE_VERSION_MAJOR}")
 
 project("hipfile"
     VERSION ${HIPFILE_LIBRARY_VERSION}
@@ -62,10 +80,11 @@ set(HIPFILE_TEST_COMMON_PATH "${CMAKE_CURRENT_SOURCE_DIR}/test/common")
 set(HIPFILE_AMD_TEST_PATH "${CMAKE_CURRENT_SOURCE_DIR}/test/amd_detail")
 set(HIPFILE_THIRD_PARTY_PATH "${CMAKE_CURRENT_SOURCE_DIR}/third-party")
 
-# Map the deprecated AIS_* options to their HIPFILE_* replacements
+# Map the deprecated AIS_* options to their HIPFILE_* replacements, and warn
+# about removed options
 #
 # NOTE: This has to be done BEFORE any of the HIPFILE_* options are declared!
-include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/HipFileDeprecatedAISOptions.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/HipFileDeprecatedOptions.cmake")
 
 set(HIPFILE_CXX_STANDARD "20" CACHE STRING "C++ standard to build with")
 set_property(CACHE HIPFILE_CXX_STANDARD PROPERTY STRINGS "20" "23" "26")
@@ -284,11 +303,6 @@ if(HIPFILE_USE_CODE_COVERAGE AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     message(FATAL_ERROR
         "HIPFILE_USE_CODE_COVERAGE requires Clang as the C++ compiler (CMAKE_CXX_COMPILER)")
 endif()
-
-#----------------------------------------------
-# Clang "safe buffer" warnings and suggestions
-#----------------------------------------------
-include(HipFileClangSafeBuffers)
 
 #----------------
 # Run clang-tidy

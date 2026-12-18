@@ -1,0 +1,73 @@
+# Build the documentation with Doxygen and Sphinx, as Read the Docs does, and
+# fail on any Sphinx warning
+
+name: "hipFile Sphinx"
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - 'projects/hipfile/docs/**'
+      - 'projects/hipfile/include/hipfile.h'
+      - '.github/workflows/hipfile-sphinx.yml'
+  pull_request:
+    paths:
+      - 'projects/hipfile/docs/**'
+      - 'projects/hipfile/include/hipfile.h'
+      - '.github/workflows/hipfile-sphinx.yml'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  hipfile-sphinx:
+    name: "hipFile: Build the documentation with Sphinx"
+    # The same OS as .readthedocs.yaml, so apt installs the same Doxygen
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            projects/hipfile
+            .github/workflows
+          persist-credentials: false
+
+      # The same Python version as .readthedocs.yaml. The pinned requirements
+      # don't install on Python 3.13 or later.
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: 'pip'
+          cache-dependency-path: projects/hipfile/docs/sphinx/requirements.txt
+
+      - name: Install Doxygen and the Sphinx packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends doxygen
+          python -m pip install --upgrade pip
+          python -m pip install -r projects/hipfile/docs/sphinx/requirements.txt
+
+      # Breathe reads Doxygen's XML from docs/doxygen/xml. Doxygen's own
+      # warnings are checked by the hipfile-doc target in hipfile-doxygen.yml.
+      - name: Run Doxygen
+        run: |
+          cd projects/hipfile/docs/doxygen
+          doxygen --version
+          doxygen Doxyfile
+
+      # rocm_docs fetches its list of ROCm projects from GitHub unless
+      # external_projects_remote_repository is empty, and warns if the fetch
+      # fails, as it can when GitHub rate-limits the unauthenticated request.
+      # Emptying it uses the list bundled with the pinned rocm-docs-core.
+      - name: Build the documentation with Sphinx
+        run: |
+          cd projects/hipfile
+          python -m sphinx -b html -W --keep-going \
+            -D external_projects_remote_repository= \
+            docs "${RUNNER_TEMP}/html"

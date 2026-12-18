@@ -11,9 +11,8 @@ other and none of them corresponds to what the phase actually did.
 
 **Range replay** on this line covers a sequence by re-running the application's own code. The
 application marks the phase with `sigsetjmp`. After each pass the SDK restores device memory and
-the host regions the application registered, then `siglongjmp`s back to that mark. Recorded
-packets are not re-submitted. A range whose tool does not set `host_replay` runs once and closes
-with `PACKET_REPLAY_UNSUPPORTED`.
+the host regions the application registered, then `siglongjmp`s back to that mark. The SDK does not
+record or re-submit dispatch packets.
 
 | | Kernel replay | Host range replay |
 |---|---|---|
@@ -28,34 +27,29 @@ Range replay is **experimental**. The public header is
 its per-agent replay window, and its pass-count and localized-context-toggle semantics, so a tool
 that already drives kernel replay reuses most of its pass logic unchanged.
 
-## Host replay is the replay
-
-`rocprofiler_range_replay_end` does not re-submit recorded packets. The diagram below is the
-recording path this branch no longer replays. Supported replay is host replay: the tool sets
-`host_replay`, and the application opens the range with `ROCPROFILER_RANGE_REPLAY_HOST_BEGIN`.
-See [Host range replay](range_replay_host.md).
-
-## Record live, then replay
+## How a range runs
 
 The essential difference from kernel replay is *when* the SDK gets control. Kernel replay intercepts
 a dispatch and expands it into `N` passes before returning. A range has already run by the time the
-tool closes it, so the SDK cannot drive its first execution — it records it instead:
+tool closes it, so the SDK cannot drive its first execution. The application drives every pass, and
+the SDK sets up each one:
 
 ```text
-rocprofiler_range_replay_begin(id)
-    CONFIG callback (ENTER then EXIT)  ->  tool returns the pass count for this range
+ROCPROFILER_RANGE_REPLAY_HOST_BEGIN(id)
+    sigsetjmp in the application's frame, then rocprofiler_range_replay_begin(id)
+    CONFIG callback (ENTER then EXIT)  ->  tool returns the pass count
+    fence every GPU queue, snapshot device memory on every agent and the registered host regions
 
-    <the application's dispatches>     ->  recorded from WriteInterceptor; kernarg bytes copied
-                                           out; device-memory snapshot taken before the first
-                                           one executes.  This is PASS 0 -- the application's
-                                           own execution, forwarded unmodified.
+    <the application's code for the range>   ->  PASS 0: the application's own execution,
+                                                 forwarded unmodified
 
 rocprofiler_range_replay_end()
-    take the per-agent writer lock, drain the agent
+    fence every GPU queue
     for pass = 1 .. N-1:
         restore the entry snapshot
         PASS PHASE_ENTER          ->  tool may toggle its contexts for this pass
-        re-submit the recorded dispatches, serialized
+        siglongjmp to the sigsetjmp; the application runs the range's code again
+        (end() is reached again)
         PASS PHASE_EXIT
         ask the tool whether to continue
     CLOSE callback                ->  status, dispatch count, divergence count
@@ -66,27 +60,17 @@ tool to configure, since the dispatches have already been submitted by the time 
 A tool that wants pass 0 measured configures its services normally and uses the `PASS` toggles only
 to change what is collected on the *re-executed* passes.
 
-## Host replay (`sigsetjmp` / `siglongjmp`)
-
-Packet replay re-submits the recorded packets and never runs the host code inside the range again,
-which is why it declines ranges with copies, several streams, graphs, or host computation that feeds
-the kernels. Host replay is the alternate path for those ranges. The tool sets `host_replay` on the
-CONFIG record. The application opens the range with `ROCPROFILER_RANGE_REPLAY_HOST_BEGIN`, which
-takes a `sigsetjmp` in the caller's frame. `rocprofiler_range_replay_end` then fences every GPU queue,
-restores device memory on every GPU agent plus the host regions registered with
-`rocprofiler_range_replay_host_track_memory`, and `siglongjmp`s back. The application's own code runs
-again for every pass, so copies, memsets, multiple streams, graph launches, balanced allocations and
-host calls are all part of each pass.
-
-See [Host range replay](range_replay_host.md) for the protocol, the application's contract, what is
+The application's code is the program, so copies, memsets, multiple streams and agents, graph
+launches, balanced allocations and host calls are all part of every pass. See
+[Host range replay](range_replay_host.md) for the protocol, the application's contract, what is
 restored, and what still declines.
 
 ## Soundness is checked, not enforced
 
-Replaying a range is only meaningful if re-running the recorded dispatches from the restored
-snapshot reproduces what the application's own execution did. That holds when the range is
-**self-contained under the snapshot's coverage**: everything the recorded dispatches read is either
-captured by the snapshot or unchanged across passes.
+Replaying a range is only meaningful if re-running it from the restored snapshot reproduces what
+the application's own execution did. That holds when the range is **self-contained under the
+snapshot's coverage**: everything the range's dispatches read is either captured by the snapshot or
+unchanged across passes.
 
 The SDK cannot enforce that property — it would have to constrain the application. So it checks the
 conditions it can observe and *declines* a range that fails any of them. A declined range is not
@@ -105,15 +89,13 @@ experimental/range_replay.h           public payload struct, status enum, begin/
         |
         +-- range_replay/
         |     api.cpp                 begin/end, context validation
-        |     range_state.cpp         eligibility bookkeeping, the recorder, decline channels
+        |     range_state.cpp         eligibility bookkeeping, dispatch counting, decline channels
         |     replay_callbacks.cpp    CONFIG / PASS / CLOSE delivery, pass-count decisions
-        |     executor.cpp            snapshot, kernarg staging, the pass loop, restore
-        |     host_replay.cpp         host replay: all-agent fence/snapshot/restore, host regions
-        |     retained_kernarg.cpp    the kernarg block kept for each agent's next range
+        |     host_replay.cpp         all-agent fence/snapshot/restore, host regions, the pass loop
         |     digest.cpp              region hashing and divergence counting
         |
-        +-- hsa/replay_window.cpp     per-agent lock, drains, ring submit, passthrough gate
-        +-- hsa/queue.cpp             recording hook, foreign-dispatch detection
+        +-- hsa/replay_window.cpp     per-agent lock, drains, queue barrier
+        +-- hsa/queue.cpp             dispatch counting, foreign-dispatch detection
         +-- hsa/async_copy.cpp        device-write detection
         |
         +-- kernel_replay/            reused unchanged: memory_tracker, memory_snapshot,
@@ -123,24 +105,22 @@ experimental/range_replay.h           public payload struct, status enum, begin/
 `range_state.cpp` and `digest.cpp` are deliberately free of GPU dependencies. The eligibility
 decision table and the divergence hashing are the two parts most likely to be wrong in a way that
 silently produces misleading measurements, so both are unit tested directly rather than only through
-hardware integration tests; the executor consumes an already-decided record.
+hardware integration tests.
 
 ## Carve-outs
 
-Packet range replay is scoped to what the existing snapshot can restore correctly. Host replay
-lifts the rows marked *(packet only)*; see [Host range replay](range_replay_host.md).
+Host replay is scoped to what the snapshot can restore correctly.
 
 | Not supported in v1 | Consequence |
 |---|---|
-| More than one queue or agent per range *(packet only)* | declined (`MULTI_QUEUE` / `MULTI_AGENT`) |
-| Unified / managed memory, host memory, fine-grained memory, VM-mapped allocations | not restored between passes; not detected — see the divergence check |
-| Host state *(packet only)* | never rewound; a range whose kernels consume values the host recomputed inside it is not a replay candidate |
-| HIP graph launches inside a range *(packet only)* | declined (`GRAPH_LAUNCH`) |
-| Async copies into device memory inside a range *(packet only)* | declined (`MEMORY_COPY_IN_RANGE`) |
-| Code objects loaded inside a range (lazy module loading, JIT) *(packet only)* | declined (`CODE_OBJECT_CHANGED_IN_RANGE`); host replay instead warns on a first-pass load and does not rewind that code object's module variables; launch each kernel once before the range |
-| Code objects unloaded inside a range (`hipModuleUnload`) | declined (`CODE_OBJECT_CHANGED_IN_RANGE`) in both packet and host modes |
+| Unified / managed memory, fine-grained memory, VM-mapped allocations | not restored between passes; not detected — see the divergence check |
+| Host memory the application did not register | not rewound; a range whose kernels consume values the host recomputed from unregistered state is not a replay candidate |
+| Other threads dispatching or copying to a device inside a range | declined (`CONCURRENT_DISPATCH` / `MEMORY_COPY_IN_RANGE`) |
+| Device allocations left allocated or freed across a range | declined (`ALLOCATION_CHANGED_IN_RANGE`) |
+| Code objects loaded inside a range (lazy module loading, JIT) | warns on a first-pass load and does not rewind that code object's module variables; launch each kernel once before the range |
+| Code objects unloaded inside a range (`hipModuleUnload`) | declined (`CODE_OBJECT_CHANGED_IN_RANGE`) |
 | Kernels that call `printf` | replayed output is printed again (hostcall `printf`, HIP's default) or lost (`-mprintf-kind=buffered`); see [Soundness and declining](range_replay_soundness.md) |
-| Concurrency within a pass | passes are serialized dispatch-by-dispatch, so concurrency-sensitive measurements differ from pass 0 |
+| Packet re-submit | removed: a range is replayed by re-running the application's host code |
 
 ## Multi-GPU and collectives
 
@@ -162,8 +142,10 @@ and **a range declined on one rank must be abandoned on all of them**.
 For host replay this is provided by `peer_sync_cb`, a collective the tool implements (an
 `MPI_Allreduce` with `MPI_BAND` is enough) and the SDK calls at the end of every pass on every
 process. The ranks AND their "eligible" and "continue" flags, and all of them restore and re-run, or
-all of them stop at the same boundary, before any rank has rewound its memory. See
-[Host range replay](range_replay_host.md#multi-process-jobs-mpi).
+all of them stop at the same boundary, before any rank has rewound its memory. This works for both
+ranges opened with `roctxRangePushA` / `roctxRangePop` (where the same range name hashes to the same
+`range_id` on every rank) and the `#ifdef`-guarded `ROCPROFILER_RANGE_REPLAY_HOST_BEGIN` macro
+front-end. See [Host range replay](range_replay_host.md#multi-process-jobs-mpi).
 
 Host-side and network state is the harder limit. Intra-node collectives over xGMI are
 peer-to-peer device writes, which the snapshot covers. Inter-node collectives involve a host proxy
@@ -178,11 +160,11 @@ interesting counters are.
   `ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY` domain, its three operations, the payload struct,
   pass-count semantics, the localized context toggles, and how a tool configures range replay.
 - **[Soundness and declining](range_replay_soundness.md)** — what makes a range replayable, the
-  decline decision table and why each condition is checked, the cross-thread decline channel, the
-  kernarg-recycling problem, the interceptor passthrough gate, and the optional divergence check.
+  decline decision table and why each condition is checked, the cross-thread decline channel, and the
+  optional divergence check.
 - **[Host range replay](range_replay_host.md)** — the `sigsetjmp` / `siglongjmp` path that re-runs
   the application's own code per pass: the begin macro, registered host memory, the application's
   contract, and the time-stepping integration test.
-- **[Performance](range_replay_performance.md)** — the two-term cost model, why the fixed window
-  cost is paid once per range rather than once per dispatch, what the two nightly perf tests
-  measure, and why a declined range must never be timed.
+- **[Performance](range_replay_performance.md)** — the cost model, why the fixed window cost is paid
+  once per range rather than once per dispatch, how to read the phase timings, and why a declined
+  range must never be timed.

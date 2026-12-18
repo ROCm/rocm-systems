@@ -54,7 +54,7 @@ template <int Op> void arithmetic() {
               }
             }
             const uint64_t mode =
-                (signs & 3) | ((signs & 12) << 1) | (clamp ? RJ_ARITH_PK_CLAMP : 0);
+                (signs & 3) | ((signs & 12) << 1) | (clamp ? RJ_INTERNAL_ARITH_PK_CLAMP : 0);
             for (int aliasing_offset : {0, 1, 4, 8, 12}) {
               auto storage = input;
               const uint32_t *x[4], *y[4], *z[4];
@@ -67,14 +67,16 @@ template <int Op> void arithmetic() {
               }
               int status;
               if constexpr (Op == 0) {
-                status = rj_arith_v_pk_add_nc_u64_w32(cpu | semantics, exec_mask, mode, d, x, y);
+                status = rj_internal_arith_v_pk_add_nc_u64_w32(cpu | semantics, exec_mask, mode, d,
+                                                               x, y);
               } else if constexpr (Op == 1) {
-                status = rj_arith_v_pk_sub_nc_u64_w32(cpu | semantics, exec_mask, mode, d, x, y);
+                status = rj_internal_arith_v_pk_sub_nc_u64_w32(cpu | semantics, exec_mask, mode, d,
+                                                               x, y);
               } else {
-                status =
-                    rj_arith_v_pk_lshl_add_u64_w32(cpu | semantics, exec_mask, mode, d, x, y, z);
+                status = rj_internal_arith_v_pk_lshl_add_u64_w32(cpu | semantics, exec_mask, mode,
+                                                                 d, x, y, z);
               }
-              ASSERT_EQ(status, RJ_ARITH_SUCCESS);
+              ASSERT_EQ(status, RJ_INTERNAL_ARITH_SUCCESS);
               for (int element = 0; element < 2; ++element) {
                 for (int lane = 0; lane < 32; ++lane) {
                   const int reg = element * 2;
@@ -86,10 +88,10 @@ template <int Op> void arithmetic() {
                     } else {
                       // Wide signed reference keeps mathematical source negation before saturation.
                       __int128_t left = lhs, right = rhs;
-                      if (mode & (RJ_ARITH_PK_NEG_LO_A << (3 * element))) {
+                      if (mode & (RJ_INTERNAL_ARITH_PK_NEG_LO_A << (3 * element))) {
                         left = -left;
                       }
-                      if (mode & (RJ_ARITH_PK_NEG_LO_B << (3 * element))) {
+                      if (mode & (RJ_INTERNAL_ARITH_PK_NEG_LO_B << (3 * element))) {
                         right = -right;
                       }
                       __int128_t value = Op == 0 ? left + right : left - right;
@@ -114,21 +116,22 @@ TEST(PackedU64Gfx1251, Add) { arithmetic<0>(); }
 TEST(PackedU64Gfx1251, Subtract) { arithmetic<1>(); }
 TEST(PackedU64Gfx1251, ShiftAdd) { arithmetic<2>(); }
 TEST(PackedU64Gfx1251, ApiContract) {
-  constexpr uint64_t binary = RJ_ARITH_PK_NEG_LO_A | RJ_ARITH_PK_NEG_LO_B | RJ_ARITH_PK_NEG_HI_A |
-                              RJ_ARITH_PK_NEG_HI_B | RJ_ARITH_PK_CLAMP;
+  constexpr uint64_t binary = RJ_INTERNAL_ARITH_PK_NEG_LO_A | RJ_INTERNAL_ARITH_PK_NEG_LO_B |
+                              RJ_INTERNAL_ARITH_PK_NEG_HI_A | RJ_INTERNAL_ARITH_PK_NEG_HI_B |
+                              RJ_INTERNAL_ARITH_PK_CLAMP;
   expect_invalid_flags(
       [](uint64_t f, uint64_t m) {
-        return rj_arith_v_pk_add_nc_u64_w32(f, 0, m, nullptr, nullptr, nullptr);
+        return rj_internal_arith_v_pk_add_nc_u64_w32(f, 0, m, nullptr, nullptr, nullptr);
       },
       binary);
   expect_invalid_flags(
       [](uint64_t f, uint64_t m) {
-        return rj_arith_v_pk_sub_nc_u64_w32(f, 0, m, nullptr, nullptr, nullptr);
+        return rj_internal_arith_v_pk_sub_nc_u64_w32(f, 0, m, nullptr, nullptr, nullptr);
       },
       binary);
   expect_invalid_flags(
       [](uint64_t f, uint64_t m) {
-        return rj_arith_v_pk_lshl_add_u64_w32(f, 0, m, nullptr, nullptr, nullptr, nullptr);
+        return rj_internal_arith_v_pk_lshl_add_u64_w32(f, 0, m, nullptr, nullptr, nullptr, nullptr);
       },
       0);
 }

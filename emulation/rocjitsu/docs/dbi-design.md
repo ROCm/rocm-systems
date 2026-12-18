@@ -114,7 +114,7 @@ current limits.
 
 - Multiple queued `InstrumentationPoint`s per `patch()` call are supported; sites sharing the same `(probe_obj, probe_symbol)` reuse one copied probe body, and a site whose declared argument count, argument sources, or mask policy disagrees with the first declaration of that probe is rejected. All-or-nothing: any per-site failure fails the whole patch.
 - Single `.text` section (multi-text is fatal).
-- `ReplaceWithInst` omits one complete 4/8/12-byte source instruction and executes an independently sized replacement sequence in its trampoline, including empty deletion. `BeforeInst` relocates an ordinary anchor. Callable `AfterInst` relocates the same supported anchors and observes their resulting state; callable sites follow the [admission contract](#key-design-constraint). Callable `KernelEntry` runs once through the descriptor stub and composes before a before-site on the original entry. The stub returns to the original entry instruction in place. Callable `KernelExit` runs before `s_endpgm` without a return branch. Other kinds are rejected.
+- `ReplaceWithInst` omits one complete 4/8/12-byte source instruction and executes an independently sized replacement sequence in its trampoline, including empty deletion. `BeforeInst` relocates an ordinary anchor. Callable `AfterInst` relocates the same supported anchors and observes their resulting state. Callable sites follow the [admission contract](#key-design-constraint). Callable `KernelEntry` runs once through the descriptor stub and composes before a before-site on the original entry. The stub returns to the original entry instruction in place, so `KernelEntry` supports decoded entry instructions wider than the ordinary 4/8-byte relocation limit. Callable `KernelExit` runs before `s_endpgm` without a return branch. CDNA5 also admits an exact terminal `MSG_DEALLOC_VGPRS`/`s_endpgm` bundle, replayed contiguously after the callback. Other kinds are rejected.
 - Replacement and observation requests share a batch. A replacement can carry its callable probe directly or coalesce one same-site callable BeforeInst. Probe analysis reflects all replacements in the batch; pristine CFG/liveness cannot be reused for the changed guest program.
 - For observational points, `probe_obj` + `probe_symbol` are **consumed**: set both to request a probe-call trampoline, or leave both empty for the inline nop. Setting only one is fatal.
 - `filter_flags` is still a reserved milestone guardrail; a non-default value is fatal until it gains a real consumer. `force_full_exec` is consumed by callable points (see [Mask policy](#mask-policy)); points without a probe reject it because they have no call envelope whose mask could be widened.
@@ -289,7 +289,7 @@ the instruction; addressing and storage must be valid at the observation point.
 | Register addressing | The anchor must preserve VGPR bank selection. GPR indexing and VSKIP must be proven disabled where the ISA supports them; unproven state is rejected. |
 | Register usage | Before preservation planning, `AfterInst` requires enumerable physical VGPR accesses and liveness propagated across resolved guest calls and returns, including recognized computed jumps to kernel entries. Relative or GPR-indexed usage is rejected. |
 | Allocated storage | Every kernel that can reach the site must use static VGPR allocation. Admission also rejects `AfterInst` at or after an unproven `s_alloc_vgpr` or VGPR/scratch release. |
-| Register hazards | Callable `AfterInst` is conservatively rejected throughout code objects containing MFMA/SMFMAC, or CDNA5 matrix or transcendental producers, until the required register dependency spacing can be proven. |
+| Register hazards | Default callable `AfterInst` rejects code objects containing MFMA/SMFMAC or CDNA5 matrix/TRANS producers. The explicit `Cdna5CallableSpacing::ConservativeKnownProducers` policy admits dense `v_wmma_f32_16x16x32_f16` and decoded TRANS producers by emitting eight full-mask `v_nop`s before every envelope VGPR access, including backups and argument copies. Other matrix families remain rejected; direct producer `AfterInst` anchors retain their stricter gate. |
 | Instruction order | Callable `AfterInst` rejects CDNA5 code objects containing packed permutes that require an immediate safe VALU follower. Moving either the permute or its follower can break that adjacency. |
 
 Inherited GPR indexing, VSKIP, and storage availability also constrain callable
@@ -316,6 +316,19 @@ or dispatch that bypasses the call, a cycle, or a nested call prevents this
 leaf-helper proof. The separate closed-text MODE analysis can follow nested
 calls. For a helper that adjusts its caller's return PC, every caller must
 supply a continuation that the adjustment maps to a kernel entry.
+
+The CDNA5 spacing policy addresses guest producer dependencies on entry to
+an envelope. Copied probes remain free of matrix and TRANS producers, so they
+introduce no corresponding co-execution dependency on return. Ordinary register
+moves use hardware dependency resolution; scratch fills retain their explicit
+completion waits. ConSan resumes the original LDS or completing barrier anchor
+and preserves its later guest waits and arithmetic. It does not insert a callback
+at a WMMA instruction.
+
+The historical default `BeforeInst`/`KernelExit` path does not establish general
+CDNA5 matrix/TRANS spacing. Clients retaining that default must qualify their observation points
+independently. Both ConSan native-LDS and execution-trace lowering opt into the
+bounded policy on CDNA5; unknown matrix families remain compilation failures.
 
 Independent of placement, copied probes on CDNA1–4 must not enable VSKIP:
 the envelope uses vector instructions for restoration, even with `force_full_exec`.
@@ -767,7 +780,7 @@ public:
 
 ISA-independent register-file model. `RegisterRef` is `(RegClass, uint16_t index, uint8_t width)` measured in 32-bit lanes. `RegisterSet` is three disjoint bitsets (SGPR / VGPR / ACC_VGPR) sized to the union of CDNA and RDNA hardware bounds (`REGISTER_SET_MAX_*`). For scratch selection across both families, `REGISTER_SET_ALLOCATABLE_SGPRS` gives the conservative `min(CDNA, RDNA)` bound.
 
-`RegisterSet` aliases the header-only `RegisterSetT`, selecting `RegisterSetWordType::Avx2M256` on AVX2 targets and `RegisterSetWordType::StandardUint64` otherwise. The enum selects an internal storage type (`__m256i` or a scalar unsigned integer) without passing vector types as template arguments. The register-set unit tests instantiate both storage types in AVX2 builds so the scalar fallback remains compiled and tested.
+RegisterSet uses fixed `uint64_t` words on every host. Bulk operations dispatch through `lib/array`. Its [tests](../lib/array/tests/) exercise the scalar backend and each SIMD tier supported by the host.
 
 `RegisterSet` exposes `expand` / `erase` / `contains` / `none` / `size` / `intersects`, the standard set operators (`|=`, `&=`, `-=`), and a `for_each` visitor that yields tracked single-lane `RegisterRef`s in (SGPR, VGPR, AccVGPR) ascending-index order.
 
@@ -912,7 +925,7 @@ A point may carry `probe_args`, a list of 32-bit values handed to the probe, eac
 
 **The framework's entry storage can be passed as a value.** `ProbeArgSource::LogBufferPtrLo` / `LogBufferPtrHi` name argument slots filled from `TrampolinePlan::entry_storage_base`, the persistent SGPR pair the kernel-entry prologue loaded the DBI payload pointer into. Unlike the `EXEC` sources, these read a pair that is live across the whole kernel rather than one the envelope just saved, so `plan_probe_call` keeps every dead-register choice off it at every site of such a kernel, not only the ones passing the pointer on. Liveness cannot supply that exclusion: the prologue's write lives in the cave, so the pair reads dead at every anchor. Three things fail the site closed: a plan naming no pair, a pair outside the kernel's ordinary SGPRs, and a probe body that writes the pair (nothing saves and restores it, so the value would be gone for every later site). `s_movrel*` anywhere in the kernel fails the entry prologue closed, since the storage floor is an operand scan that an M0-displaced write can land above. The prologue is not idempotent, so it runs from a stub only dispatch reaches (see *Placement*). `Instrumentor::patch()` requires an explicit `CallerSuppliedWrapper` binding for entry-storage arguments; resource changes also require a supported AMDHSA metadata note. Both patch entry points enforce this binding. Tests may skip that gate through `InstrumentorTestAccess` to inspect a plan or construct the wrapper themselves; the prologue planner's validation still runs.
 
-`kMaxProbeArgVgprs` is 16, an arbitrary cap. The convention fills `v0` upward through `v30` (`v31` is the packed workitem id), so 31 dwords is the most that arrive in registers; the cap sits well inside that because the free-register search would refuse an argument block near 31 long before the convention did, and only single-dword integer arguments have been measured.
+`kMaxProbeArgVgprs` is 24 single-dword arguments, the largest measured tensor sampling callback. The calling convention fills `v0` upward through `v30` and reserves `v31` for the packed workitem ID. The destination kernel must own every argument VGPR.
 
 **Emission.** `emit_probe_call()` writes the values with `v_mov_b32 vN, <literal>` (or `v_mov_b32 vN, <sgpr>` for a register-sourced slot, anchor `EXEC` or entry storage, which costs one word rather than two) **inside the full-mask window**, after the spill prologue and last before the call is set up. Three things fix that position:
 
@@ -995,9 +1008,23 @@ The prologue is **not idempotent**: a second run would load through the guest ke
 
 ### The kernarg wrapper contract
 
-The offsets the prologue bakes in come from `make_kernarg_extension_layout(desc.kernarg_size, {kDbiEntryPayloadLayout})`: a byte-for-byte copy of the guest's kernarg image, then the guest's own kernarg pointer, then the 8-byte DBI payload. Copying the prefix is what keeps CP kernarg preloads and source kernarg offsets valid.
+The instrumentor writes a `.rocjitsu.kernarg` record for the kernel under variant
+`kDbiKernargVariantName` (`"dbi"`) with one payload named
+`kDbiEntryPayloadName` (`"dbi-log-buffer"`). A `CallerSuppliedWrapper` runtime
+passes that record's `original_kernarg_size` and payload size and alignment to
+`make_kernarg_extension_layout`. The prologue uses the same original extent and
+payload layout for its load offsets. The instrumentor resolves the original
+extent from the kernel's named AMDHSA metadata before writing the record and
+building the prologue, whether the source descriptor's `kernarg_size` is zero
+or nonzero. A nonzero descriptor size must agree with the metadata; zero
+leaves the extent unspecified. For a metadata extent of 176 bytes, the saved
+original pointer is at byte 176 and the 8-byte DBI payload is at byte 184.
+The wrapper copies the original argument bytes at the start to preserve source
+kernarg offsets.
 
-On the success path the instrumentor writes a `.rocjitsu.kernarg` record under variant `kDbiKernargVariantName` (`"dbi"`) with one payload named `kDbiEntryPayloadName` (`"dbi-log-buffer"`), so a runtime can build a conforming wrapper without reproducing the prologue's arithmetic. Records are keyed by `(kernel_name, variant_name)`, which discriminates within one serialized payload rather than across sections: the loader-side reader stops at the first section of this name, so the instrumentor refuses an object that already carries one.
+Records are keyed by `(kernel_name, variant_name)` within one serialized
+payload. The loader-side reader stops at the first section of this name, so
+the instrumentor refuses an object that already carries one.
 
 With `CallerSuppliedWrapper`, the instrumentor grows descriptor `kernarg_size`
 to the shared wrapper layout and updates the corresponding metadata through the

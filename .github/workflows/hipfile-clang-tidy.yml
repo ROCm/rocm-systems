@@ -1,4 +1,4 @@
-name: hipfile-clang-tidy
+name: "hipFile clang-tidy"
 run-name: Run clang-tidy analysis on hipFile
 
 env:
@@ -9,7 +9,7 @@ env:
   # (ROCm 10.2 is LLVM 24).
   AIS_CLANG_TIDY_VERSION: 24
   # Ubuntu codename for the apt.llvm.org repository, matching the CI image.
-  AIS_CLANG_TIDY_DISTRO: noble
+  AIS_CLANG_TIDY_DISTRO: resolute
 
 on:
   workflow_call:
@@ -26,7 +26,7 @@ permissions:
 jobs:
   clang_tidy:
     name: clang-tidy
-    runs-on: [ubuntu-24.04]
+    runs-on: [ubuntu-26.04]
     steps:
       - name: Set AIS CI container name
         # On non-pull_request triggering workflows, AIS_PR_NUMBER may be empty.
@@ -91,6 +91,11 @@ jobs:
         # otherwise. apt.llvm.org creates the versioned repository when the
         # release branches, which is also when the snapshot moves on to the next
         # version, so this follows the switch without a workflow change.
+        #
+        # The image keeps the package lists from when it was built, and AMD can
+        # change a ROCm repo's release info (its Label, for example) after
+        # that, which apt-get update rejects without
+        # --allow-releaseinfo-change.
         run: |
           docker exec \
             -t \
@@ -99,7 +104,7 @@ jobs:
             "${AIS_CONTAINER_NAME}" \
             /bin/bash -c '
               set -e
-              apt-get update
+              apt-get update --allow-releaseinfo-change
               apt-get install -y --no-install-recommends ca-certificates curl gnupg
               curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
                 -o /etc/apt/trusted.gpg.d/apt.llvm.org.asc
@@ -111,7 +116,7 @@ jobs:
               echo "Installing clang-tidy-${AIS_CLANG_TIDY_VERSION} from apt.llvm.org ${suite}"
               echo "deb http://apt.llvm.org/${AIS_CLANG_TIDY_DISTRO}/ ${suite} main" \
                 > /etc/apt/sources.list.d/llvm.list
-              apt-get update
+              apt-get update --allow-releaseinfo-change
               apt-get install -y --no-install-recommends "clang-tidy-${AIS_CLANG_TIDY_VERSION}"
               "clang-tidy-${AIS_CLANG_TIDY_VERSION}" --version
             '

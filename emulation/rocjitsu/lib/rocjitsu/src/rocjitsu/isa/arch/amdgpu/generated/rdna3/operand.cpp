@@ -229,6 +229,9 @@ Operand::Operand(int size_bits, OperandType opr_type, int encoding_value)
     break;
   }
   is_vgpr_ = is_vgpr_operand_type(opr_type);
+  if (execution_backend_) {
+    initialize_scalar_encoding(is_immediate_type(opr_type), has_register_selector());
+  }
 }
 
 Operand::Operand(int size_bits, OperandType opr_type, int encoding_value, bool packed_16bit_source,
@@ -394,6 +397,9 @@ Operand::Operand(int size_bits, OperandType opr_type, int encoding_value, bool p
     break;
   }
   is_vgpr_ = is_vgpr_operand_type(opr_type);
+  if (execution_backend_) {
+    initialize_scalar_encoding(is_immediate_type(opr_type), has_register_selector());
+  }
 }
 
 Operand::Operand(int size_bits, OperandType opr_type, unsigned short encoding_value,
@@ -1400,9 +1406,9 @@ bool Operand::execution_backend_available() const {
          (!delegate() || delegate()->execution_backend_available());
 }
 
-bool Operand::simd_capable() const {
-  decltype(ExecutionBackend::simd_capable) callback =
-      execution_backend_ ? execution_backend_->simd_capable : nullptr;
+bool Operand::supports_bulk_access() const {
+  decltype(ExecutionBackend::supports_bulk_access) callback =
+      execution_backend_ ? execution_backend_->supports_bulk_access : nullptr;
   return callback ? (this->*callback)() : false;
 }
 
@@ -1508,87 +1514,70 @@ void Operand::write_scalar64(amdgpu::Wavefront &wf, uint64_t val) const {
   (this->*callback)(wf, val);
 }
 
-std::optional<uint32_t> Operand::simd_vgpr_base_impl(const amdgpu::Wavefront &wf) const {
-  decltype(ExecutionBackend::simd_vgpr_base) callback =
-      execution_backend_ ? execution_backend_->simd_vgpr_base : nullptr;
+std::optional<uint32_t> Operand::vgpr_base_impl(const amdgpu::Wavefront &wf) const {
+  decltype(ExecutionBackend::vgpr_base) callback =
+      execution_backend_ ? execution_backend_->vgpr_base : nullptr;
   return callback ? (this->*callback)(wf) : std::nullopt;
 }
 
-std::optional<uint32_t> Operand::simd_vgpr_base_mut_impl(amdgpu::Wavefront &wf) const {
-  decltype(ExecutionBackend::simd_vgpr_base_mut) callback =
-      execution_backend_ ? execution_backend_->simd_vgpr_base_mut : nullptr;
+std::optional<uint32_t> Operand::vgpr_base_mut_impl(amdgpu::Wavefront &wf) const {
+  decltype(ExecutionBackend::vgpr_base_mut) callback =
+      execution_backend_ ? execution_backend_->vgpr_base_mut : nullptr;
   return callback ? (this->*callback)(wf) : std::nullopt;
 }
 
-amdgpu::ConstVgprStorage Operand::simd_vgpr_storage_impl(const amdgpu::Wavefront &wf) const {
-  decltype(ExecutionBackend::simd_vgpr_storage) callback =
-      execution_backend_ ? execution_backend_->simd_vgpr_storage : nullptr;
+amdgpu::ConstVgprStorage Operand::vgpr_storage_impl(const amdgpu::Wavefront &wf) const {
+  decltype(ExecutionBackend::vgpr_storage) callback =
+      execution_backend_ ? execution_backend_->vgpr_storage : nullptr;
   return callback ? (this->*callback)(wf) : amdgpu::ConstVgprStorage{};
 }
 
-amdgpu::VgprStorage Operand::simd_vgpr_storage_mut_impl(amdgpu::Wavefront &wf) const {
-  decltype(ExecutionBackend::simd_vgpr_storage_mut) callback =
-      execution_backend_ ? execution_backend_->simd_vgpr_storage_mut : nullptr;
+amdgpu::VgprStorage Operand::vgpr_storage_mut_impl(amdgpu::Wavefront &wf) const {
+  decltype(ExecutionBackend::vgpr_storage_mut) callback =
+      execution_backend_ ? execution_backend_->vgpr_storage_mut : nullptr;
   return callback ? (this->*callback)(wf) : amdgpu::VgprStorage{};
 }
 
-amdgpu::ConstVgprStoragePair64
-Operand::simd_vgpr_storage64_impl(const amdgpu::Wavefront &wf) const {
-  decltype(ExecutionBackend::simd_vgpr_storage64) callback =
-      execution_backend_ ? execution_backend_->simd_vgpr_storage64 : nullptr;
+amdgpu::ConstVgprStoragePair64 Operand::vgpr_storage64_impl(const amdgpu::Wavefront &wf) const {
+  decltype(ExecutionBackend::vgpr_storage64) callback =
+      execution_backend_ ? execution_backend_->vgpr_storage64 : nullptr;
   return callback ? (this->*callback)(wf) : amdgpu::ConstVgprStoragePair64{};
 }
 
-amdgpu::VgprStoragePair64 Operand::simd_vgpr_storage64_mut_impl(amdgpu::Wavefront &wf) const {
-  decltype(ExecutionBackend::simd_vgpr_storage64_mut) callback =
-      execution_backend_ ? execution_backend_->simd_vgpr_storage64_mut : nullptr;
+amdgpu::VgprStoragePair64 Operand::vgpr_storage64_mut_impl(amdgpu::Wavefront &wf) const {
+  decltype(ExecutionBackend::vgpr_storage64_mut) callback =
+      execution_backend_ ? execution_backend_->vgpr_storage64_mut : nullptr;
   return callback ? (this->*callback)(wf) : amdgpu::VgprStoragePair64{};
 }
 
-void Operand::simd_notify_read_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask,
+void Operand::notify_vgpr_read_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask,
                                     uint8_t byte_mask) const {
-  if (decltype(ExecutionBackend::simd_notify_read) callback =
-          execution_backend_ ? execution_backend_->simd_notify_read : nullptr) {
+  if (decltype(ExecutionBackend::notify_vgpr_read) callback =
+          execution_backend_ ? execution_backend_->notify_vgpr_read : nullptr) {
     (this->*callback)(wf, lane_mask, byte_mask);
   }
 }
 
-void Operand::simd_notify_read_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
-                                        uint8_t byte_mask) const {
-  if (decltype(ExecutionBackend::simd_notify_read_mut) callback =
-          execution_backend_ ? execution_backend_->simd_notify_read_mut : nullptr) {
-    (this->*callback)(wf, lane_mask, byte_mask);
-  }
-}
-
-void Operand::simd_notify_read64_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask,
+void Operand::notify_vgpr_read64_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask,
                                       uint8_t byte_mask) const {
-  if (decltype(ExecutionBackend::simd_notify_read64) callback =
-          execution_backend_ ? execution_backend_->simd_notify_read64 : nullptr) {
+  if (decltype(ExecutionBackend::notify_vgpr_read64) callback =
+          execution_backend_ ? execution_backend_->notify_vgpr_read64 : nullptr) {
     (this->*callback)(wf, lane_mask, byte_mask);
   }
 }
 
-void Operand::simd_notify_read64_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
-                                          uint8_t byte_mask) const {
-  if (decltype(ExecutionBackend::simd_notify_read64_mut) callback =
-          execution_backend_ ? execution_backend_->simd_notify_read64_mut : nullptr) {
-    (this->*callback)(wf, lane_mask, byte_mask);
-  }
-}
-
-void Operand::simd_notify_write_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
+void Operand::notify_vgpr_write_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
                                          uint8_t byte_mask) const {
-  if (decltype(ExecutionBackend::simd_notify_write_mut) callback =
-          execution_backend_ ? execution_backend_->simd_notify_write_mut : nullptr) {
+  if (decltype(ExecutionBackend::notify_vgpr_write_mut) callback =
+          execution_backend_ ? execution_backend_->notify_vgpr_write_mut : nullptr) {
     (this->*callback)(wf, lane_mask, byte_mask);
   }
 }
 
-void Operand::simd_notify_write64_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
+void Operand::notify_vgpr_write64_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
                                            uint8_t byte_mask) const {
-  if (decltype(ExecutionBackend::simd_notify_write64_mut) callback =
-          execution_backend_ ? execution_backend_->simd_notify_write64_mut : nullptr) {
+  if (decltype(ExecutionBackend::notify_vgpr_write64_mut) callback =
+          execution_backend_ ? execution_backend_->notify_vgpr_write64_mut : nullptr) {
     (this->*callback)(wf, lane_mask, byte_mask);
   }
 }

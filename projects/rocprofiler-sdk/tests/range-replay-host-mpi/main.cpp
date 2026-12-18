@@ -30,13 +30,20 @@
 // using its data, the MPI calls would not pair up (a hang) or the passes would end in different
 // states (a failed check).
 //
+// By default (RR_MPI_FRONTEND=roctx) every rank marks the range with the function-based ROCTx
+// calls (roctxRangePushA / roctxRangePop / roctxTrackHostMemory), linking only libroctx. Every
+// rank passes the same range name (kRangeName), which hashes to the same deterministic range_id
+// across the job. Setting RR_MPI_FRONTEND=macro exercises the #ifdef-guarded sigsetjmp/begin/end
+// side option (including the unarmed HOST_JMP_NOT_SET scenario).
+//
 // Checks, per rank: every pass ends with the same device checksum and the same reduced value, the
-// host state registered with rocprofiler_range_replay_host_track_memory shows one execution of the
-// range rather than one per pass, and the number of passes and MPI calls is what the scenario
-// expects. Results are also written to RR_MPI_OUT.app.rank<R>.txt for the validator.
+// tracked host state shows one execution of the range rather than one per pass, and the number of
+// passes and MPI calls is what the scenario expects. Results are also written to
+// RR_MPI_OUT.app.rank<R>.txt for the validator.
 
 #include "common.hpp"
 
+#include <rocprofiler-sdk-roctx/roctx.h>
 #include <rocprofiler-sdk/experimental/range_replay.h>
 
 #include <hip/hip_runtime.h>
@@ -115,8 +122,6 @@ struct resources_t
     int    rank   = 0;
     int    size   = 1;
     bool   leak   = false;
-
-    decltype(&rocprofiler_range_replay_get_host_pass) get_pass = nullptr;
 };
 
 int
@@ -131,11 +136,8 @@ device_checksum(resources_t& r, double& out)
 }
 
 int
-range_body(resources_t& r)
+range_body(resources_t& r, uint64_t pass)
 {
-    uint64_t pass = 0;
-    r.get_pass(&pass);
-
     const int next = (r.rank + 1) % r.size;
     const int prev = (r.rank + r.size - 1) % r.size;
 
@@ -190,17 +192,22 @@ range_body(resources_t& r)
     ++g_passes_run;
     return EXIT_SUCCESS;
 }
-}  // namespace
 
-int
-main(int argc, char** argv)
+void
+run_roctx_range(resources_t& r)
 {
-    MPI_Init(&argc, &argv);
+    roctxTrackHostMemory(&g_host, sizeof(g_host));
 
-    auto r = resources_t{};
-    MPI_Comm_rank(MPI_COMM_WORLD, &r.rank);
-    MPI_Comm_size(MPI_COMM_WORLD, &r.size);
+    const int pass = roctxRangePushA(kRangeName);
+    if(range_body(r, static_cast<uint64_t>(pass < 0 ? 0 : pass)) != EXIT_SUCCESS)
+        MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+    (void) roctxRangePop();
+}
 
+#if !defined(ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO)
+void
+run_macro_range(resources_t& r, bool arm)
+{
     auto* begin_fn = reinterpret_cast<decltype(&rocprofiler_range_replay_begin)>(
         dlsym(RTLD_DEFAULT, "rocprofiler_range_replay_begin"));
     auto* end_fn = reinterpret_cast<decltype(&rocprofiler_range_replay_end)>(
@@ -209,49 +216,15 @@ main(int argc, char** argv)
         dlsym(RTLD_DEFAULT, "rocprofiler_range_replay_host_jmpbuf"));
     auto* track_fn = reinterpret_cast<decltype(&rocprofiler_range_replay_host_track_memory)>(
         dlsym(RTLD_DEFAULT, "rocprofiler_range_replay_host_track_memory"));
-    r.get_pass = reinterpret_cast<decltype(&rocprofiler_range_replay_get_host_pass)>(
+    auto* get_pass_fn = reinterpret_cast<decltype(&rocprofiler_range_replay_get_host_pass)>(
         dlsym(RTLD_DEFAULT, "rocprofiler_range_replay_get_host_pass"));
 
     if(begin_fn == nullptr || end_fn == nullptr || jmpbuf_fn == nullptr || track_fn == nullptr ||
-       r.get_pass == nullptr)
+       get_pass_fn == nullptr)
     {
         fprintf(stderr, "[app] FAIL: the range replay host API is not in this process\n");
         MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
     }
-
-    const auto mode         = env_str("RR_MPI_MODE", "replay");
-    const int  special_rank = env_int("RR_MPI_SPECIAL_RANK", 1);
-    const int  expect       = env_int("RR_MPI_EXPECT_PASSES", 4);
-    const auto out_prefix   = env_str("RR_MPI_OUT", "");
-    const bool special      = (r.rank == special_rank);
-    const bool want_leak    = special && mode == "leak";
-    const bool arm          = !(special && mode == "unarmed");
-
-    int device_count = 0;
-    HIP_CHECK(hipGetDeviceCount(&device_count));
-    HIP_CHECK(hipSetDevice(r.rank % device_count));
-
-    HIP_CHECK(hipMalloc(&r.u, kCells * sizeof(float)));
-    HIP_CHECK(hipMalloc(&r.d_halo, kHalo * sizeof(float)));
-    HIP_CHECK(hipHostMalloc(&r.h_send, kHalo * sizeof(float), hipHostMallocDefault));
-    HIP_CHECK(hipHostMalloc(&r.h_recv, kHalo * sizeof(float), hipHostMallocDefault));
-
-    // Load every module and warm HIP's copy path outside the range, as the single-process test
-    // does. The warm-up also runs the MPI calls once so that the transport is connected before the
-    // range's first exchange.
-    rr_mpi_init<<<64, 256>>>(r.u, kCells, static_cast<float>(r.rank * 1000));
-    HIP_CHECK(hipGetLastError());
-    HIP_CHECK(hipDeviceSynchronize());
-    if(range_body(r) != EXIT_SUCCESS) return EXIT_FAILURE;
-
-    rr_mpi_init<<<64, 256>>>(r.u, kCells, static_cast<float>(r.rank * 1000));
-    HIP_CHECK(hipGetLastError());
-    HIP_CHECK(hipDeviceSynchronize());
-    g_host       = host_state_t{};
-    g_passes_run = 0;
-    g_mpi_calls  = 0;
-    r.leak       = want_leak;
-    MPI_Barrier(MPI_COMM_WORLD);
 
     if(track_fn(&g_host, sizeof(g_host)) != ROCPROFILER_STATUS_SUCCESS)
     {
@@ -276,12 +249,78 @@ main(int argc, char** argv)
         MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
     }
 
-    if(range_body(r) != EXIT_SUCCESS) MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+    uint64_t pass = 0;
+    get_pass_fn(&pass);
+    if(range_body(r, pass) != EXIT_SUCCESS) MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
 
     if(const auto status = end_fn(); status != ROCPROFILER_STATUS_SUCCESS)
     {
         fprintf(stderr, "[app] FAIL: end returned status %d\n", static_cast<int>(status));
         MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+    }
+}
+#endif
+}  // namespace
+
+int
+main(int argc, char** argv)
+{
+    MPI_Init(&argc, &argv);
+
+    auto r = resources_t{};
+    MPI_Comm_rank(MPI_COMM_WORLD, &r.rank);
+    MPI_Comm_size(MPI_COMM_WORLD, &r.size);
+
+    const auto frontend     = env_str("RR_MPI_FRONTEND", "roctx");
+    const auto mode         = env_str("RR_MPI_MODE", "replay");
+    const int  special_rank = env_int("RR_MPI_SPECIAL_RANK", 1);
+    const int  expect       = env_int("RR_MPI_EXPECT_PASSES", 4);
+    const auto out_prefix   = env_str("RR_MPI_OUT", "");
+    const bool special      = (r.rank == special_rank);
+    const bool want_leak    = special && mode == "leak";
+    const bool arm          = !(special && mode == "unarmed");
+    const bool use_macro    = (frontend == "macro");
+
+    int device_count = 0;
+    HIP_CHECK(hipGetDeviceCount(&device_count));
+    HIP_CHECK(hipSetDevice(r.rank % device_count));
+
+    HIP_CHECK(hipMalloc(&r.u, kCells * sizeof(float)));
+    HIP_CHECK(hipMalloc(&r.d_halo, kHalo * sizeof(float)));
+    HIP_CHECK(hipHostMalloc(&r.h_send, kHalo * sizeof(float), hipHostMallocDefault));
+    HIP_CHECK(hipHostMalloc(&r.h_recv, kHalo * sizeof(float), hipHostMallocDefault));
+
+    // Load every module and warm HIP's copy path outside the range, as the single-process test
+    // does. The warm-up also runs the MPI calls once so that the transport is connected before the
+    // range's first exchange.
+    rr_mpi_init<<<64, 256>>>(r.u, kCells, static_cast<float>(r.rank * 1000));
+    HIP_CHECK(hipGetLastError());
+    HIP_CHECK(hipDeviceSynchronize());
+    if(range_body(r, 0) != EXIT_SUCCESS) return EXIT_FAILURE;
+
+    rr_mpi_init<<<64, 256>>>(r.u, kCells, static_cast<float>(r.rank * 1000));
+    HIP_CHECK(hipGetLastError());
+    HIP_CHECK(hipDeviceSynchronize());
+    g_host       = host_state_t{};
+    g_passes_run = 0;
+    g_mpi_calls  = 0;
+    r.leak       = want_leak;
+    MPI_Barrier(MPI_COMM_WORLD);
+
+    if(use_macro)
+    {
+#if !defined(ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO)
+        run_macro_range(r, arm);
+#else
+        fprintf(stderr,
+                "[app] FAIL: RR_MPI_FRONTEND=macro unavailable when "
+                "ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO is defined\n");
+        MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
+#endif
+    }
+    else
+    {
+        run_roctx_range(r);
     }
 
     // The range is closed and runs once from here on.
@@ -337,14 +376,16 @@ main(int argc, char** argv)
     if(!out_prefix.empty())
     {
         std::ofstream out{out_prefix + ".app.rank" + std::to_string(r.rank) + ".txt"};
+        out << "frontend=" << frontend << "\n";
         out << "passes_run=" << g_passes_run << "\n";
         out << "mpi_calls=" << g_mpi_calls << "\n";
         out << "host_steps=" << g_host.steps << "\n";
         out << "consistent=" << consistent << "\n";
         out << "result=" << (ok ? "PASS" : "FAIL") << "\n";
     }
-    printf("[app] rank %d passes=%d mpi_calls=%lu host_steps=%lu %s\n",
+    printf("[app] rank %d frontend=%s passes=%d mpi_calls=%lu host_steps=%lu %s\n",
            r.rank,
+           frontend.c_str(),
            g_passes_run,
            static_cast<unsigned long>(g_mpi_calls),
            static_cast<unsigned long>(g_host.steps),

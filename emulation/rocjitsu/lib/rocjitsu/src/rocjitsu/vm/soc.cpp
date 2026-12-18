@@ -79,19 +79,28 @@ void SoC::set_statistics(StatisticsSessionHandle session, uint32_t gpu_index) {
   set_plugin_group(std::move(group));
 }
 
+bool SoC::has_pending_statistics_work(std::optional<uint32_t> process_id,
+                                      std::optional<uint32_t> queue_id) {
+  if (!statistics_) {
+    return false;
+  }
+  bool pending = sdma_queue_scheduler_.has_pending_statistics_work(process_id, queue_id);
+  for_each_cp([&](amdgpu::CommandProcessor *cp) {
+    pending |= cp->has_pending_statistics_work(process_id, queue_id);
+  });
+  for (const amdgpu::ComputeUnitCore *cu : all_cus()) {
+    if (process_id ? cu->has_active_wfs_for_process(*process_id, queue_id) : cu->has_active_wfs()) {
+      return true;
+    }
+  }
+  return pending;
+}
+
 void SoC::mark_statistics_incomplete_if_pending(std::optional<uint32_t> process_id,
                                                 std::optional<uint32_t> queue_id) {
-  if (!statistics_)
-    return;
-  if (sdma_queue_scheduler_.has_pending_statistics_work(process_id, queue_id))
+  if (has_pending_statistics_work(process_id, queue_id)) {
     statistics_->value.mark_incomplete();
-  for_each_cp([&](amdgpu::CommandProcessor *cp) {
-    if (cp->has_pending_statistics_work(process_id, queue_id))
-      statistics_->value.mark_incomplete();
-  });
-  for (const amdgpu::ComputeUnitCore *cu : all_cus())
-    if (process_id ? cu->has_active_wfs_for_process(*process_id, queue_id) : cu->has_active_wfs())
-      statistics_->value.mark_incomplete();
+  }
 }
 
 void SoC::release_vm_resources() {
@@ -387,33 +396,57 @@ void SoC::set_dispatch_threads(uint32_t threads) {
   apply_dispatch_threads();
 }
 
+void SoC::limit_dispatch_threads(uint32_t ceiling) {
+  dispatch_thread_limit_ = std::max(ceiling, 1u);
+  if (dispatch_threads_ > dispatch_thread_limit_) {
+    apply_dispatch_threads();
+  }
+}
+
+uint32_t SoC::max_cp_dispatch_width() const {
+  size_t widest = 1;
+  for (const auto *xcd : xcds_) {
+    if (const auto *cp = xcd->command_processor()) {
+      widest = std::max(widest, cp->compute_units().size());
+    }
+  }
+  return static_cast<uint32_t>(widest);
+}
+
 void SoC::apply_dispatch_threads() {
   // Each XCD caller uses at most CUs-1 workers. Concurrent callers share the
   // SoC pool, so its capacity is not limited to the largest individual XCD.
-  // Fewer engine partitions can leave some of this maximum capacity unused.
+  // Fewer engine partitions can leave some of this maximum capacity unused; a
+  // caller that runs a single partition limits the width to
+  // max_cp_dispatch_width().
   size_t capacity = 1;
   for_each_cp([&capacity](auto *cp) {
     if (!cp->compute_units().empty()) {
       capacity += cp->compute_units().size() - 1;
     }
   });
-  uint32_t effective_threads =
-      static_cast<uint32_t>(std::min<size_t>(requested_dispatch_threads_, capacity));
+  uint32_t effective_threads = static_cast<uint32_t>(
+      std::min<size_t>({requested_dispatch_threads_, dispatch_thread_limit_, capacity}));
   if (exec_mode_ != simdojo::ExecMode::FUNCTIONAL) {
     effective_threads = 1;
   }
 
-  std::unique_ptr<amdgpu::CpuDispatchPool> new_pool;
-  if (effective_threads > 1) {
-    new_pool = std::make_unique<amdgpu::CpuDispatchPool>(effective_threads);
+  // A pool of the wrong width is released before its replacement is built, so
+  // the two sets of workers never exist together.
+  const uint32_t pool_threads = dispatch_pool_ ? dispatch_pool_->thread_count() : 1;
+  if (pool_threads != effective_threads) {
+    for_each_cp([](auto *cp) { cp->set_shared_dispatch_pool(nullptr); });
+    dispatch_pool_.reset();
+    if (effective_threads > 1) {
+      dispatch_pool_ = std::make_unique<amdgpu::CpuDispatchPool>(effective_threads);
+    }
   }
 
-  auto *pool = new_pool.get();
+  auto *pool = dispatch_pool_.get();
   for_each_cp([pool, effective_threads](auto *cp) {
     cp->set_shared_dispatch_pool(pool);
     cp->set_dispatch_threads(effective_threads);
   });
-  dispatch_pool_ = std::move(new_pool);
   dispatch_threads_ = effective_threads;
 }
 

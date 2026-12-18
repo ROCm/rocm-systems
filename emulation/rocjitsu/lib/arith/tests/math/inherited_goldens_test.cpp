@@ -16,13 +16,14 @@
 namespace {
 
 using namespace rocjitsu::arith::test;
-using Call = decltype(&rj_arith_v_rcp_f32_w32);
+using Call = decltype(&rj_internal_arith_v_rcp_f32_w32);
 
 // Preserve selected reduction/rounding boundaries and NaN policies on every CPU path.
 TEST(InheritedMathGoldens, Encodings) {
-  const Call calls[] = {rj_arith_v_rcp_f32_w32, rj_arith_v_rsq_f32_w32, rj_arith_v_sqrt_f32_w32,
-                        rj_arith_v_log_f32_w32, rj_arith_v_exp_f32_w32, rj_arith_v_sin_f32_w32,
-                        rj_arith_v_cos_f32_w32};
+  const Call calls[] = {rj_internal_arith_v_rcp_f32_w32,  rj_internal_arith_v_rsq_f32_w32,
+                        rj_internal_arith_v_sqrt_f32_w32, rj_internal_arith_v_log_f32_w32,
+                        rj_internal_arith_v_exp_f32_w32,  rj_internal_arith_v_sin_f32_w32,
+                        rj_internal_arith_v_cos_f32_w32};
   const struct {
     int operation;
     uint32_t input, expected;
@@ -49,9 +50,10 @@ TEST(InheritedMathGoldens, Encodings) {
     for (const auto &sample : cases) {
       Registers<2, 32> r;
       r.v[0][0] = sample.input;
-      const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
-                             (sample.quiet ? RJ_ARITH_FP_IEEE_MODE : 0);
-      ASSERT_EQ(calls[sample.operation](flags, 1, 0, r.v + 1, r.v, nullptr), RJ_ARITH_SUCCESS);
+      const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                             (sample.quiet ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
+      ASSERT_EQ(calls[sample.operation](flags, 1, 0, r.v[1], r.v[0], nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[1][0], sample.expected)
           << "operation=" << sample.operation << " input=" << sample.input << " cpu=" << cpu;
     }
@@ -69,9 +71,9 @@ void check_digest(Call call, uint32_t first, int count, uint64_t expected, bool 
       r.v[0][lane] = fraction ? first | std::bit_cast<uint32_t>(float(base + lane) * 0x1p-24f)
                               : first + uint32_t(base + lane);
     }
-    ASSERT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, 0xffffffffU, 0, r.v + 1,
-                   r.v, nullptr),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(
+        call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0xffffffffU, 0, r.v[1], r.v[0], nullptr),
+        RJ_INTERNAL_ARITH_SUCCESS);
     for (int lane = 0; lane < 32; ++lane) {
       digest = capture_hash_word(digest, r.v[1][lane]);
     }
@@ -79,15 +81,15 @@ void check_digest(Call call, uint32_t first, int count, uint64_t expected, bool 
   EXPECT_EQ(digest, expected) << "first=" << first;
 }
 
-// Reuse the former gfx1100/gfx1201 capture digests without keeping a second implementation.
+// gfx1151 Wave32 and Wave64 (MODE 0xf0) reproduce these gfx1100 and gfx1201 digests.
 TEST(InheritedMathGoldens, CompleteDomains) {
-  check_digest(rj_arith_v_rcp_f32_w32_gfx12, 0x3f800000, 1 << 23, 0xd54ec24992572df9ULL);
-  check_digest(rj_arith_v_rsq_f32_w32_gfx12, 0x3f800000, 1 << 24, 0x010bc79eb6e48cafULL);
-  check_digest(rj_arith_v_sqrt_f32_w32_gfx12, 0x3f800000, 1 << 24, 0x514d49d31f12176bULL);
-  check_digest(rj_arith_v_log_f32_w32_gfx12, 0x3f000000, 1 << 24, 0xc33a54efbae098beULL);
-  check_digest(rj_arith_v_exp_f32_w32_gfx12, 0, 1 << 24, 0x68959bb684f42e5fULL,
+  check_digest(rj_internal_arith_v_rcp_f32_w32_gfx12, 0x3f800000, 1 << 23, 0xd54ec24992572df9ULL);
+  check_digest(rj_internal_arith_v_rsq_f32_w32_gfx12, 0x3f800000, 1 << 24, 0x010bc79eb6e48cafULL);
+  check_digest(rj_internal_arith_v_sqrt_f32_w32_gfx12, 0x3f800000, 1 << 24, 0x514d49d31f12176bULL);
+  check_digest(rj_internal_arith_v_log_f32_w32_gfx12, 0x3f000000, 1 << 24, 0xc33a54efbae098beULL);
+  check_digest(rj_internal_arith_v_exp_f32_w32_gfx12, 0, 1 << 24, 0x68959bb684f42e5fULL,
                /*fraction=*/true);
-  check_digest(rj_arith_v_exp_f32_w32_gfx12, 0x80000000, 1 << 24, 0x88b75684494db8d3ULL,
+  check_digest(rj_internal_arith_v_exp_f32_w32_gfx12, 0x80000000, 1 << 24, 0x88b75684494db8d3ULL,
                /*fraction=*/true);
 }
 

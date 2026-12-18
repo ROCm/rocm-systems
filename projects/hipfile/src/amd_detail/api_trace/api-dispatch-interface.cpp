@@ -4,11 +4,38 @@
  */
 
 #include "api_trace/api-trace-internal.h"
+#include "util.h"
+
+#include <type_traits>
+#include <utility>
+
+namespace hipFile {
+
+const char *
+dispatchOpErrorString(std::underlying_type_t<hipFileOpError_t> status)
+{
+    using status_int_t = std::underlying_type_t<hipFileOpError_t>;
+
+    // Converting a value outside the enum's range of values to the enum type
+    // is undefined behavior. Every value from the smallest enumerator to the
+    // largest is inside the range. The rest aren't hipFile errors, so they
+    // don't go through the dispatch table.
+    if (std::cmp_less(status, static_cast<status_int_t>(hipFileSuccess)) ||
+        std::cmp_greater(status, static_cast<status_int_t>(hipFileIOMaxError))) {
+        return opErrorString(status);
+    }
+    return GetHipFileDispatchTable()->pfn_hipfile_get_op_error_string(static_cast<hipFileOpError_t>(status));
+}
+
+} // namespace hipFile
 
 const char *
 hipFileGetOpErrorString(hipFileOpError_t status)
 {
-    return hipFile::GetHipFileDispatchTable()->pfn_hipfile_get_op_error_string(status);
+    // A C caller may pass a status outside the enum's range of values, and an
+    // lvalue-to-rvalue load of such a value as the enum type is undefined
+    // behavior. Read its bits as the underlying integer type instead.
+    return hipFile::dispatchOpErrorString(hipFile::enumBits(status));
 }
 hipFileError_t
 hipFileHandleRegister(hipFileHandle_t *fh, hipFileDescr_t *descr)

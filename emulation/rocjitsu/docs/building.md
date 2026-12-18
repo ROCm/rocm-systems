@@ -2,17 +2,19 @@
 
 ## Prerequisites
 
-- CMake 3.22+ (3.28+ when `ROCJITSU_ENABLE_VFIO=ON`)
+- CMake 3.22+ (3.28+ when `ROCJITSU_ENABLE_VFIO=ON`, which also needs an x86-64 host)
 - C++20 compiler (GCC 13+, Clang 16+)
 - Python 3.10+ (for ISA code generation, the VFIO guest launcher, and the Python execution API)
 - `runtimes/api-headers` from the same source checkout (HSA and Linux UAPI headers)
+- zlib development headers and library for compressed HIP bundles
 - ROCm toolchain (optional, for HIP test kernels and daemon tests)
 
 When VFIO is enabled, configuration fails immediately on CMake older than 3.28;
 the non-VFIO build keeps the repository-wide 3.22 minimum.
 
 Third-party dependencies (Google Test, FlatBuffers) are fetched
-automatically via CMake `FetchContent`.
+automatically via CMake `FetchContent`. CMake uses an installed Zstandard
+package when available and otherwise fetches the pinned source archive.
 
 ## Quick start
 
@@ -41,7 +43,7 @@ configuration. Keep that header tree at a matching revision.
 | `RJ_RUNTIME_API_HEADERS_SOURCE_DIR` | `../../runtimes/api-headers` | Source directory of the shared runtime API headers |
 | `RJ_INSTALL_MINIDEBUGINFO` | `ON` on Linux | Compress private ELF symbols in the installed Release `librocjitsu.so` for GDB |
 | `LTO` | `OFF` | Enable link-time optimization for Release/RelWithDebInfo |
-| `ROCJITSU_ENABLE_VFIO` | `OFF` | Build Linux VFIO-user support; requires CMake 3.28+ and Linux 6.1+ UAPI headers |
+| `ROCJITSU_ENABLE_VFIO` | `OFF` | Build Linux VFIO-user support; requires an x86-64 host, CMake 3.28+ and Linux 6.1+ UAPI headers |
 
 Linux Release installs retain private function names in the compressed
 `.gnu_debugdata` section when the toolchain provides objcopy and readelf.

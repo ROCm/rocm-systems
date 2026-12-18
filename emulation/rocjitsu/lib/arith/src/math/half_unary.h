@@ -12,6 +12,12 @@
 
 namespace rocjitsu::arith {
 
+// CDNA callers retain the original numeric-only SQRT policy and validation order.
+int cdna_sqrt_f16_w32(uint64_t flags, uint32_t mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+                      uint32_t *status);
+int cdna_sqrt_f16_w64(uint64_t flags, uint64_t mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+                      uint32_t *status);
+
 // RCP/RSQ/SQRT use the captured FP32 approximation followed by half narrowing.
 template <Unary Op>
 constexpr bool half_unary_rcp_rsq_sqrt = Op == Unary::Rcp || Op == Unary::Rsq || Op == Unary::Sqrt;
@@ -30,11 +36,16 @@ template <Unary Op>
 void half_unary_loose_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
                                 const uint32_t *a);
 
-// Exact FP16 RCP/RSQ/SQRT using the inherited approximation and half narrowing.
-// Preserve inactive lanes and the unselected half; D may alias A.
-// Requires AVX2 and validated instruction controls.
+// Exact FP16 RCP/RSQ/SQRT/EXP/LOG through native FP32 SIMD, with exact
+// special-value handling and half narrowing. TRANS ignores guest ROUND, so the
+// callers clear it before dispatch. Preserve inactive lanes and the unselected
+// half; D may alias A. Requires validated instruction controls.
 template <Unary Op>
-void half_unary_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
+void half_trans_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
+                                const uint32_t *a, bool quiet_snan);
+
+template <Unary Op>
+void half_trans_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
                                 const uint32_t *a, bool quiet_snan);
 
 // Exact FP16 TRUNC/CEIL/FLOOR/RNDNE/FREXP_MANT/FRACT, with half selection and modifiers.

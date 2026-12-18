@@ -2,13 +2,17 @@
 # Host range replay in an MPI job: every rank replays the same range, in lockstep.
 #
 # main.cpp is a ring halo-exchange solver (MPI_Sendrecv + MPI_Allreduce every step) run inside one
-# range opened with the host-begin protocol on each rank. client.cpp implements peer_sync_cb with
-# MPI collectives, so the ranks agree at each pass boundary whether to restore and re-run, or to
-# stop. The scenarios cover:
-#   - every rank replaying the range for four passes (the collectives must pair up on every pass),
-#   - ranks that ask for different pass counts (the job runs the smaller),
-#   - one rank declining (a device allocation leaked inside the range): all ranks run it once,
-#   - one rank not arming the jump buffer: all ranks run it once.
+# range on each rank. By default (RR_MPI_FRONTEND=roctx) ranks mark the range with the
+# function-based ROCTx API (roctxRangePushA / roctxRangePop / roctxTrackHostMemory); the
+# #ifdef-guarded macro front-end is exercised as a side option (RR_MPI_FRONTEND=macro).
+# client.cpp implements peer_sync_cb with MPI collectives, so the ranks agree at each pass boundary
+# whether to restore and re-run, or to stop. The scenarios cover:
+#   - ROCTx: every rank replaying the range for four passes in lockstep,
+#   - ROCTx: ranks asking for different pass counts (the job runs the smaller),
+#   - ROCTx: one rank opting out (1 pass): all ranks stop at pass 0 without deadlocking,
+#   - ROCTx: one rank declining (a device allocation leaked inside the range): all ranks run once,
+#   - macro: four lockstep passes via the #ifdef-guarded macro front-end,
+#   - macro: one rank not arming the jump buffer: all ranks run once.
 #
 cmake_minimum_required(VERSION 3.21.0 FATAL_ERROR)
 
@@ -60,8 +64,9 @@ target_link_libraries(
     range-replay-host-mpi-client PRIVATE rocprofiler-sdk::rocprofiler-sdk
                                          rocprofiler-sdk::tests-build-flags MPI::MPI_CXX)
 
-# The application resolves the range replay entry points with dlsym instead of linking the
-# SDK, like the single-process host replay test.
+# The application links libroctx for the primary roctxRangePushA / roctxRangePop /
+# roctxTrackHostMemory front-end and resolves the legacy macro entry points with dlsym
+# when RR_MPI_FRONTEND=macro is requested.
 set_source_files_properties(main.cpp PROPERTIES LANGUAGE HIP)
 add_executable(range-replay-host-mpi-testapp)
 target_sources(range-replay-host-mpi-testapp PRIVATE main.cpp common.hpp)
@@ -69,8 +74,12 @@ target_include_directories(range-replay-host-mpi-testapp
                            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(
     range-replay-host-mpi-testapp
-    PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers rocprofiler-sdk::tests-build-flags
-            Threads::Threads ${CMAKE_DL_LIBS} MPI::MPI_CXX)
+    PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers
+            rocprofiler-sdk::rocprofiler-sdk-roctx-shared-library
+            rocprofiler-sdk::tests-build-flags
+            Threads::Threads
+            ${CMAKE_DL_LIBS}
+            MPI::MPI_CXX)
 add_dependencies(range-replay-host-mpi-testapp range-replay-host-mpi-client)
 
 if(ROCPROFILER_MEMCHECK_PRELOAD_ENV_VALUE)
@@ -105,26 +114,42 @@ function(add_rr_host_mpi_test NAME)
         )
 endfunction()
 
-# Every rank replays the range: four passes, restores in lockstep.
+# Every rank replays the ROCTx range: four passes, restores in lockstep.
 add_rr_host_mpi_test(test-range-replay-host-mpi-replay ENVIRONMENT
-                     "RR_MPI_PASSES=4;RR_MPI_EXPECT_PASSES=4")
+                     "RR_MPI_FRONTEND=roctx;RR_MPI_PASSES=4;RR_MPI_EXPECT_PASSES=4")
 
-# Rank 1 asks for two passes, rank 0 for four: both run two.
-add_rr_host_mpi_test(test-range-replay-host-mpi-uneven-passes ENVIRONMENT
-                     "RR_MPI_PASSES=4;RR_MPI_PASSES_SPECIAL=2;RR_MPI_EXPECT_PASSES=2")
+# ROCTx: rank 1 asks for two passes, rank 0 for four: both run two.
+add_rr_host_mpi_test(
+    test-range-replay-host-mpi-uneven-passes ENVIRONMENT
+    "RR_MPI_FRONTEND=roctx;RR_MPI_PASSES=4;RR_MPI_PASSES_SPECIAL=2;RR_MPI_EXPECT_PASSES=2"
+    )
 
-# Rank 1 leaks a device allocation inside the range (declines ALLOCATION_CHANGED_IN_RANGE
-# = 12): rank 0 declines with PEER_DECLINED = 17, and both run the range once.
+# ROCTx: rank 1 opts out (NO_PASS_COUNT = 2) while rank 0 asks for four passes: rank 1
+# still meets rank 0 at the pass-0 PASS_END boundary so rank 0 declines with PEER_DECLINED
+# = 11 and neither rank hangs.
+add_rr_host_mpi_test(
+    test-range-replay-host-mpi-peer-opt-out
+    ENVIRONMENT
+    "RR_MPI_FRONTEND=roctx;RR_MPI_PASSES=4;RR_MPI_PASSES_SPECIAL=1;RR_MPI_EXPECT_PASSES=1;RR_MPI_EXPECT_STATUS=11;RR_MPI_SPECIAL_STATUS=2"
+    )
+
+# ROCTx: rank 1 leaks a device allocation inside the range (declines
+# ALLOCATION_CHANGED_IN_RANGE = 7): rank 0 declines with PEER_DECLINED = 11, and both run
+# the range once.
 add_rr_host_mpi_test(
     test-range-replay-host-mpi-peer-declines
     ENVIRONMENT
-    "RR_MPI_MODE=leak;RR_MPI_PASSES=4;RR_MPI_EXPECT_PASSES=1;RR_MPI_EXPECT_STATUS=17;RR_MPI_SPECIAL_STATUS=12"
+    "RR_MPI_FRONTEND=roctx;RR_MPI_MODE=leak;RR_MPI_PASSES=4;RR_MPI_EXPECT_PASSES=1;RR_MPI_EXPECT_STATUS=11;RR_MPI_SPECIAL_STATUS=7"
     )
 
-# Rank 1 does not arm the jump buffer (HOST_JMP_NOT_SET = 15): rank 0 declines with
-# PEER_DECLINED = 17, and both run the range once.
+# Side option: macro front-end replays four passes in lockstep.
+add_rr_host_mpi_test(test-range-replay-host-mpi-macro-replay ENVIRONMENT
+                     "RR_MPI_FRONTEND=macro;RR_MPI_PASSES=4;RR_MPI_EXPECT_PASSES=4")
+
+# Side option (macro): rank 1 does not arm the jump buffer (HOST_JMP_NOT_SET = 10): rank 0
+# declines with PEER_DECLINED = 11, and both run the range once.
 add_rr_host_mpi_test(
     test-range-replay-host-mpi-peer-unarmed
     ENVIRONMENT
-    "RR_MPI_MODE=unarmed;RR_MPI_PASSES=4;RR_MPI_EXPECT_PASSES=1;RR_MPI_EXPECT_STATUS=17;RR_MPI_SPECIAL_STATUS=15"
+    "RR_MPI_FRONTEND=macro;RR_MPI_MODE=unarmed;RR_MPI_PASSES=4;RR_MPI_EXPECT_PASSES=1;RR_MPI_EXPECT_STATUS=11;RR_MPI_SPECIAL_STATUS=10"
     )

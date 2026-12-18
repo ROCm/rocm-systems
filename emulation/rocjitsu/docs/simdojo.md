@@ -4,7 +4,7 @@ A simulation framework for modeling hardware systems as hierarchical compound
 graphs [1]. Runs a conservative barrier-based Parallel Discrete Event
 Simulation (PDES) [2][3] with Lower Bound on Time Stamp (LBTS)
 synchronization. Untimed (functional) components participate in the same
-event loop via the `Functional<Base>` CRTP mixin.
+event loop via the `Functional<Base>` mixin.
 
 ## File Overview
 
@@ -19,20 +19,21 @@ event loop via the `Functional<Base>` CRTP mixin.
 | `link.h` | Link and QueuedLink carry messages between ports |
 | `component.cpp` | Component ownership, port construction and link delivery |
 | `clock_domain.h` | ClockDomain (frequency, period, phase offset) |
-| `clocked.h` | `Clocked<Base>` Curiously Recurring Template Pattern (CRTP) mixin for clock-driven components |
+| `clocked.h` | `Clocked<Base>` mixin for clock-driven components |
 | `topology.h` | Topology, Partition, AdjacencyGraph, Partitioner |
 | `topology.cpp` | Topology wiring, graph construction, multilevel Fiduccia-Mattheyses (FM) partitioning |
-| `functional.h` | `Functional<Base>` CRTP mixin for untimed components |
+| `functional.h` | `Functional<Base>` mixin for untimed components |
 | `exec_mode.h` | ExecMode enum (FUNCTIONAL, CLOCKED) and `ExecBase<Mode, Base>` alias |
 | `pacing_controller.h` | PacingController - PI-controlled wall-clock pacing with token bucket burst absorption |
 | `simulation.h` | PartitionContext, SimulationEngine |
 | `simulation.cpp` | Engine run loop, event dispatch, LBTS computation (multi-threaded) |
 | `components/memory_interface.h` | MemoryInterface - abstract byte-addressed memory controller |
 | `components/cache.h` | `Cache<NumSets, Assoc, LineSizeBits>` - set-associative cache template |
+| `components/bounded_pipe.h` | `BoundedPipe<T>` admits queued requests to a fixed-latency pipeline |
 | `components/sparse_memory.h` | SparseMemory - page-allocated flat address space |
 | `components/retained_memory_range.h` | RetainedMemoryRange - a bounded view that keeps existing storage alive |
 | `components/register_file.h` | RegisterFile - typed register storage with read/write interface |
-| `components/vector_reg.h` | `VectorReg<N, T>` - SIMD-width vector register type |
+| `components/vector_reg.h` | `VectorReg<N, T>` - Simulated vector register with one element per guest lane |
 | *(uses `util/debug_print.h`)* | Conditional debug output (`util::debug` namespace) |
 
 ---
@@ -139,10 +140,24 @@ phase offset. Derived domains can be created with a frequency divider,
 modeling clock hierarchies (e.g., a 1 GHz core clock deriving a 500 MHz
 memory clock).
 
-The `Clocked<Base>` CRTP mixin adds clock-driven behavior to any component
-type. Subclasses override `advance(Tick now)`, which is called on each
-rising edge. Return true to continue clocking, false to halt. The mixin
-handles self-scheduling automatically.
+`domain.edge(cycle)` rounds the elapsed time since the phase offset down to
+whole ticks. For example, at 3 GHz the first three edges after phase zero
+are at ticks 333, 666 and 1000. Adding the rounded `period()` repeatedly
+would lose one tick every three cycles. `cycle_at_or_after(tick)` gives
+the first cycle whose edge reaches that tick. `next_edge(tick)` returns
+the corresponding tick. Cycle zero is the phase offset. A component
+starts on cycle one. With one worker, an edge at `kMaxTick` runs once
+and the clock stops. With multiple workers, the scheduler treats
+`kMaxTick` as idle. The engine can report quiescence while that edge is
+still pending and `running()` is true. Schedule required work before
+`kMaxTick` in a partitioned simulation.
+
+The `Clocked<Base>` mixin adds clock-driven behavior to any component
+type. Subclasses override the virtual `advance(Tick now)` callback, which
+runs on each scheduled rising edge. Return true to schedule the next
+edge and false to halt. During `advance()`, `clock_cycle()` is the absolute
+cycle in the domain, including skipped cycles. A stopped clock resumes
+on that same grid with `resume_clock(earliest_tick)`.
 
 ```cpp
 class Pipeline : public Clocked<Component> {
@@ -159,9 +174,18 @@ and `CompositeComponent`:
 class CPU : public Clocked<CompositeComponent> { ... };
 ```
 
+For a pipeline with fixed latency and bounded input, `BoundedPipe<T>`
+counts reservations against the queue capacity. Each `tick(cycle)`
+completes at most one request and then admits at most one. A producer
+accepting a request after that tick waits for the next admission.
+`next_event_cycle(cycle)` gives the earliest useful cycle for the owner
+to tick again, assuming no further input. It returns `kMaxCycle` if the
+pipe is empty or the next event lies beyond the cycle range. A request
+due exactly at `kMaxCycle` can complete then. A later one stays in flight.
+
 ### Functional Components
 
-The `Functional<Base>` CRTP mixin is the untimed counterpart to `Clocked`.
+The `Functional<Base>` mixin is the untimed counterpart to `Clocked`.
 Subclasses override `advance(Tick now)`, which is called repeatedly with a
 monotonic tick counter (synthetic timestamp, not wall time). Return true to
 continue advancing, false to halt. Used for components that model behavior
@@ -233,7 +257,7 @@ number and its backing offset so cache maintenance can recognize aliases.
 
 **RegisterFile** (`register_file.h`) provides typed register storage with
 indexed read/write access. **VectorReg** (`vector_reg.h`) models a
-SIMD-width vector register with per-element access.
+guest vector register with one element per lane.
 
 ### Register-file storage
 
@@ -253,11 +277,12 @@ following dimensions:
 | Complete vector backing   | 1,280 MiB                                  |
 
 `RegisterFile` divides the physical VGPR index space into fixed 4 KiB chunks.
-An untouched chunk is represented by a null entry and reads as zero; its
-storage is allocated and zero-initialized on the first mutable access. Retiring
-a wave makes wholly covered chunks logically absent and clears any shared
-boundary chunk. Each lazy register file retains up to 64 KiB of retired chunks,
-which are zeroed when reused; excess chunks release their allocations.
+An untouched chunk is represented by a null entry and reads as zero. Its
+first mutable access takes a cleared spare or allocates a new, zeroed chunk.
+Retiring a wave makes wholly covered chunks logically absent and clears any
+shared boundary chunk. Each lazy register file clears and retains up to
+128 KiB of retired chunks, enough to initialize work-item IDs for 32 waves
+without allocating new storage. Excess chunks release their allocations.
 `materialized_chunk_count()` excludes these retained spares.
 The implementation uses only portable C++ allocation and does not require
 virtual-memory APIs. Mutable handles and handles into materialized registers
@@ -491,7 +516,7 @@ and the resulting event queue heads. The function then updates
 The barrier provides a consistent global snapshot without per-channel null
 messages or vector clocks.
 
-**Quiescence detection**: if `global_lbts = TICK_MAX` after a barrier, all
+**Quiescence detection**: if `global_lbts = kMaxTick` after a barrier, all
 partitions are idle. The [primary protocol](#primary-component-protocol)
 determines whether the engine waits or stops.
 

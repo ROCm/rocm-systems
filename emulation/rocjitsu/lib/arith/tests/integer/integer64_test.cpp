@@ -47,7 +47,7 @@ template <Op Operation, int Lanes, typename Call> void check(Call call) {
   auto invoke = [&](uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
                     const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
     if constexpr (Operation == Op::ShiftAdd) {
-      return call(flags, exec_mask, mode, d, a, b, c);
+      return call(flags, exec_mask, mode, d, a, b ? b[0] : nullptr, c);
     } else {
       return call(flags, exec_mask, mode, d, a, b);
     }
@@ -58,15 +58,15 @@ template <Op Operation, int Lanes, typename Call> void check(Call call) {
         int status = invoke(flags, ~Mask(0), mode, r.v + 8, r.v, r.v + 2, r.v + 4);
         expect_integer_registers(r, input);
         EXPECT_EQ(invoke(flags, ~Mask(0), mode, nullptr, nullptr, nullptr, nullptr),
-                  RJ_ARITH_ERROR_INVALID_FLAGS);
+                  RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
         return status;
       },
-      RJ_ARITH_ALU_CLAMP);
+      RJ_INTERNAL_ARITH_ALU_CLAMP);
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
       for (int scenario = 0; scenario < 7; ++scenario) {
         auto exec_mask = exec_mask_for_case<Lanes>(scenario < 5 ? scenario : 3);
-        uint64_t mode = scenario >= 5 ? RJ_ARITH_ALU_CLAMP : 0;
+        uint64_t mode = scenario >= 5 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0;
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << scenario);
         // Offset 1 crosses source tuples; -1 makes both destinations coincide.
         for (int alias : {8, 0, 1, 2, 4, -1}) {
@@ -87,7 +87,7 @@ template <Op Operation, int Lanes, typename Call> void check(Call call) {
           ASSERT_EQ(invoke(cpu | semantics, exec_mask, mode, exec_mask ? dest : nullptr,
                            exec_mask ? r.v : nullptr, exec_mask ? r.v + 2 : nullptr,
                            exec_mask ? r.v + 4 : nullptr),
-                    RJ_ARITH_SUCCESS);
+                    RJ_INTERNAL_ARITH_SUCCESS);
           expect_integer_registers(r, expected);
         }
       }
@@ -96,19 +96,23 @@ template <Op Operation, int Lanes, typename Call> void check(Call call) {
 }
 } // namespace
 
-TEST(Integer64AddW32, Arithmetic) { check<Op::Add, 32>(rj_arith_v_add_nc_u64_w32); }
-TEST(Integer64AddW64, Arithmetic) { check<Op::Add, 64>(rj_arith_v_add_nc_u64_w64); }
-TEST(Integer64SubW32, Arithmetic) { check<Op::Sub, 32>(rj_arith_v_sub_nc_u64_w32); }
-TEST(Integer64SubW64, Arithmetic) { check<Op::Sub, 64>(rj_arith_v_sub_nc_u64_w64); }
-TEST(Integer64MulW32, Arithmetic) { check<Op::Mul, 32>(rj_arith_v_mul_u64_w32); }
-TEST(Integer64MulW64, Arithmetic) { check<Op::Mul, 64>(rj_arith_v_mul_u64_w64); }
-TEST(Integer64MinUW32, Arithmetic) { check<Op::MinU, 32>(rj_arith_v_min_u64_w32); }
-TEST(Integer64MinUW64, Arithmetic) { check<Op::MinU, 64>(rj_arith_v_min_u64_w64); }
-TEST(Integer64MaxUW32, Arithmetic) { check<Op::MaxU, 32>(rj_arith_v_max_u64_w32); }
-TEST(Integer64MaxUW64, Arithmetic) { check<Op::MaxU, 64>(rj_arith_v_max_u64_w64); }
-TEST(Integer64MinIW32, Arithmetic) { check<Op::MinI, 32>(rj_arith_v_min_i64_w32); }
-TEST(Integer64MinIW64, Arithmetic) { check<Op::MinI, 64>(rj_arith_v_min_i64_w64); }
-TEST(Integer64MaxIW32, Arithmetic) { check<Op::MaxI, 32>(rj_arith_v_max_i64_w32); }
-TEST(Integer64MaxIW64, Arithmetic) { check<Op::MaxI, 64>(rj_arith_v_max_i64_w64); }
-TEST(Integer64ShiftAddW32, Arithmetic) { check<Op::ShiftAdd, 32>(rj_arith_v_lshl_add_u64_w32); }
-TEST(Integer64ShiftAddW64, Arithmetic) { check<Op::ShiftAdd, 64>(rj_arith_v_lshl_add_u64_w64); }
+TEST(Integer64AddW32, Arithmetic) { check<Op::Add, 32>(rj_internal_arith_v_add_nc_u64_w32); }
+TEST(Integer64AddW64, Arithmetic) { check<Op::Add, 64>(rj_internal_arith_v_add_nc_u64_w64); }
+TEST(Integer64SubW32, Arithmetic) { check<Op::Sub, 32>(rj_internal_arith_v_sub_nc_u64_w32); }
+TEST(Integer64SubW64, Arithmetic) { check<Op::Sub, 64>(rj_internal_arith_v_sub_nc_u64_w64); }
+TEST(Integer64MulW32, Arithmetic) { check<Op::Mul, 32>(rj_internal_arith_v_mul_u64_w32); }
+TEST(Integer64MulW64, Arithmetic) { check<Op::Mul, 64>(rj_internal_arith_v_mul_u64_w64); }
+TEST(Integer64MinUW32, Arithmetic) { check<Op::MinU, 32>(rj_internal_arith_v_min_u64_w32); }
+TEST(Integer64MinUW64, Arithmetic) { check<Op::MinU, 64>(rj_internal_arith_v_min_u64_w64); }
+TEST(Integer64MaxUW32, Arithmetic) { check<Op::MaxU, 32>(rj_internal_arith_v_max_u64_w32); }
+TEST(Integer64MaxUW64, Arithmetic) { check<Op::MaxU, 64>(rj_internal_arith_v_max_u64_w64); }
+TEST(Integer64MinIW32, Arithmetic) { check<Op::MinI, 32>(rj_internal_arith_v_min_i64_w32); }
+TEST(Integer64MinIW64, Arithmetic) { check<Op::MinI, 64>(rj_internal_arith_v_min_i64_w64); }
+TEST(Integer64MaxIW32, Arithmetic) { check<Op::MaxI, 32>(rj_internal_arith_v_max_i64_w32); }
+TEST(Integer64MaxIW64, Arithmetic) { check<Op::MaxI, 64>(rj_internal_arith_v_max_i64_w64); }
+TEST(Integer64ShiftAddW32, Arithmetic) {
+  check<Op::ShiftAdd, 32>(rj_internal_arith_v_lshl_add_u64_w32);
+}
+TEST(Integer64ShiftAddW64, Arithmetic) {
+  check<Op::ShiftAdd, 64>(rj_internal_arith_v_lshl_add_u64_w64);
+}

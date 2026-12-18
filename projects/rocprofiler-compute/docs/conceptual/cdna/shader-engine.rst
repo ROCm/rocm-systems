@@ -3,7 +3,7 @@
    :keywords: Omniperf, ROCm Compute Profiler, ROCm, profiler, tool, Instinct, accelerator, shader, engine, sL1D, L1I, workgroup manager, SPI
 
 ******************
-Shader engine (SE)
+Shader Engine (SE)
 ******************
 
 The :doc:`compute units <compute-unit>` on a CDNA™ architecture-based GPUs are grouped

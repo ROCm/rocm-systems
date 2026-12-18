@@ -330,6 +330,35 @@ TEST_F(JobRace, RemoveDuringAStartLeavesTheIdUsable) {
   }
 }
 
+// While its start runs, a job is not found: the start can still fail. A reader got
+// RDC_ST_OK, and empty statistics, for a start that then failed.
+TEST_F(JobRace, AJobIsNotFoundUntilItsStartHasWorked) {
+  for (int round = 0; round < 10; ++round) {
+    cache().held = false;
+    cache().go = false;
+    cache().hold_next_start = true;
+    rdc_status_t started = RDC_ST_UNKNOWN_ERROR;
+    std::atomic<bool> start_done{false};
+    std::thread starter([&] {
+      started = start(1, "job");
+      start_done = true;
+    });
+    // The read comes while the start holds between the cache and the watch table.
+    while (!cache().held && !start_done) {
+      std::this_thread::yield();
+    }
+    const bool raced = !start_done;
+    const rdc_status_t during = get("job");
+    cache().go = true;
+    starter.join();
+    ASSERT_TRUE(raced) << "round " << round;
+    ASSERT_EQ(during, RDC_ST_NOT_FOUND) << "round " << round;
+    ASSERT_EQ(started, RDC_ST_OK) << "round " << round;
+    ASSERT_EQ(get("job"), RDC_ST_OK) << "round " << round;
+    remove("job");
+  }
+}
+
 TEST_F(JobRace, AStartOfAnIdWaitsForItsStop) {
   ASSERT_EQ(start(1, "job"), RDC_ST_OK);
   cache().held = false;

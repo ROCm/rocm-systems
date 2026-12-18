@@ -208,8 +208,17 @@ load_dbt_guest_config_from_file(const std::string &path, util::DiagnosticEmitter
     return util::Result::failure();
   return with_parsed_simulation_config_json(
       strict_json.value(), rocjitsu::kEmbeddedSchema, emit_error,
-      [emit_error](const fb::SimulationConfig *config) {
-        return dbt_guest_from_fb(config->dbt_guest(), emit_error);
+      [emit_error](const fb::SimulationConfig *config) -> util::FailureOr<DbtGuestConfig> {
+        auto guest = dbt_guest_from_fb(config->dbt_guest(), emit_error);
+        if (guest.failed()) {
+          return util::Result::failure();
+        }
+        auto cpu = host_cpu_override_from_fb(*config, emit_error);
+        if (cpu.failed()) {
+          return util::Result::failure();
+        }
+        guest.value().host_cpu_flags = cpu.value();
+        return guest;
       },
       false);
 }

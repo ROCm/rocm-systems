@@ -332,6 +332,27 @@ TEST_F(TuningGeneralMicrotest, RingModelSimIsInvalidWithoutBandwidth) {
   EXPECT_EQ(0, result.valid);
 }
 
+// ncclTuningGetTime drops the size term when bw <= 0, so Ring must reject any such cell, not only the -1 sentinel.
+// Priced as latency only, a zero-bandwidth Ring would look cheapest.
+TEST_F(TuningGeneralMicrotest, RingModelSimIsInvalidForAnyNonPositiveBandwidth) {
+  comm_->nNodes = 1;
+  comm_->nRanks = 4;
+  comm_->nChannels = 4;
+  for (float bandwidth : {0.0f, -0.5f}) {
+    comm_->tuningContext.generalLatencies[ncclFuncAllReduce][NCCL_ALGO_RING][NCCL_PROTO_SIMPLE] = 10.0f;
+    comm_->tuningContext.generalBandwidths[ncclFuncAllReduce][NCCL_ALGO_RING][NCCL_PROTO_SIMPLE] = bandwidth;
+    ncclTuningInput_t input = MakeTimeInput(1 << 20, 1, ncclFloat32);
+    input.func = ncclFuncAllReduce;
+    ncclTuningResult_t result = NCCL_TUNING_RESULT_INIT;
+    result.algo = NCCL_ALGO_RING;
+    result.proto = NCCL_PROTO_SIMPLE;
+    result.valid = 1;
+    EXPECT_EQ(ncclSuccess, ncclTuningRingModelSim(&input, &result, nullptr)) << "bw=" << bandwidth;
+    EXPECT_EQ(0, result.valid) << "bw=" << bandwidth;
+    EXPECT_FLOAT_EQ(-1.0f, result.timeUs) << "bw=" << bandwidth;
+  }
+}
+
 TEST_F(TuningGeneralMicrotest, RingModelInitRejectsNonAlgoProtoIds) {
   EXPECT_EQ(ncclInvalidUsage, ncclTuningRingModelInit(comm_.get(), -1, nullptr, nullptr));
   EXPECT_EQ(ncclInvalidUsage, ncclTuningRingModelInit(comm_.get(), NCCL_TUNING_COUNT, nullptr, nullptr));

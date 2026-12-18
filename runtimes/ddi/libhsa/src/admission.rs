@@ -11,6 +11,18 @@ use std::time::Duration;
 /// One bit closes admission; lower bits count work in this gate.
 const ADMISSION_CLOSED: usize = 1 << (usize::BITS - 1);
 
+/// Counts a new operation without carrying into the closed bit.
+fn admit_open(state: usize) -> Option<usize> {
+    (state < ADMISSION_CLOSED - 1).then(|| state + 1)
+}
+
+/// Extends a live lease after closure without reopening a saturated gate.
+fn admit_inherited(state: usize) -> Option<usize> {
+    (ADMISSION_CLOSED + 1..usize::MAX)
+        .contains(&state)
+        .then(|| state + 1)
+}
+
 /// Process admission shared by public and unlocked HSA work. Queue-local
 /// trackers remain separate because queue destruction has its own lifetime.
 static PROCESS_ADMISSION: std::sync::LazyLock<Arc<InFlightTracker>> =
@@ -150,11 +162,21 @@ impl InFlightTracker {
         if !crate::platform::process_is_current() {
             return None;
         }
+        self.admit()?;
+        Some(self.token(TrackerOwner::Shared(self.clone())))
+    }
+
+    /// The caller checks the fork witness before accessing the static gate.
+    pub(crate) fn enter_static(&'static self) -> Option<InFlightToken> {
+        self.admit()?;
+        Some(self.token(TrackerOwner::Static(self)))
+    }
+
+    /// Increments the gate count after the caller checks process ownership.
+    fn admit(&self) -> Option<()> {
         let admitted = self
             .state
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                (state < ADMISSION_CLOSED - 1).then_some(state + 1)
-            });
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, admit_open);
         if admitted.is_err() {
             // An admitted call or callback may perform nested HSA work after
             // close. Its same-thread parent lease keeps the generation alive.
@@ -163,18 +185,19 @@ impl InFlightTracker {
                 return None;
             }
             self.state
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                    (ADMISSION_CLOSED + 1..usize::MAX)
-                        .contains(&state)
-                        .then_some(state + 1)
-                })
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, admit_inherited)
                 .ok()?;
         }
-        Some(InFlightToken {
-            tracker: Some(self.clone()),
+        Some(())
+    }
+
+    /// Binds an admitted operation to its generation and cleanup mode.
+    fn token(&self, owner: TrackerOwner) -> InFlightToken {
+        InFlightToken {
+            tracker: Some(owner),
             generation: self.generation.load(Ordering::Acquire),
             cleanup: ApiLeaseScope::cleanup(),
-        })
+        }
     }
 
     /// Grants one internal teardown lease only after a matching process
@@ -197,7 +220,7 @@ impl InFlightTracker {
             )
             .ok()?;
         Some(InFlightToken {
-            tracker: Some(self.clone()),
+            tracker: Some(TrackerOwner::Shared(self.clone())),
             generation,
             cleanup: true,
         })
@@ -230,14 +253,10 @@ impl InFlightTracker {
             return None;
         }
         self.state
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                (ADMISSION_CLOSED + 1..usize::MAX)
-                    .contains(&state)
-                    .then_some(state + 1)
-            })
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, admit_inherited)
             .ok()?;
         Some(InFlightToken {
-            tracker: Some(self.clone()),
+            tracker: Some(TrackerOwner::Shared(self.clone())),
             generation,
             cleanup: true,
         })
@@ -307,10 +326,20 @@ impl InFlightTracker {
     }
 }
 
+/// Public API operations use the process gate. Its static owner
+/// outlives every token, so these operations need only update admission,
+/// avoiding two more contended atomic operations on the Arc count.
+enum TrackerOwner {
+    /// A session or object can release its reference during the call.
+    Shared(Arc<InFlightTracker>),
+    /// The process owns the gate for the lifetime of the library.
+    Static(&'static InFlightTracker),
+}
+
 /// One registered operation that must finish before runtime teardown.
 pub(crate) struct InFlightToken {
     /// Counter decremented when this operation leaves its native work.
-    tracker: Option<Arc<InFlightTracker>>,
+    tracker: Option<TrackerOwner>,
     /// Generation retained by this token, or zero for an object-local drain.
     generation: u64,
     /// Selects cleanup cancellation for nested HSA calls.
@@ -385,6 +414,10 @@ impl Drop for InFlightToken {
         let Some(tracker) = self.tracker.as_ref() else {
             return;
         };
+        let tracker: &InFlightTracker = match tracker {
+            TrackerOwner::Shared(owner) => owner,
+            TrackerOwner::Static(owner) => owner,
+        };
         let previous = tracker.state.fetch_sub(1, Ordering::AcqRel);
         if previous == ADMISSION_CLOSED + 1 {
             let _idle = tracker
@@ -398,16 +431,19 @@ impl Drop for InFlightToken {
 
 /// Admits one raw-handle operation for its full callback duration.
 pub(crate) fn enter_public_raw_handle() -> Option<InFlightToken> {
+    // Check before entering TLS or initializing the shared gate after fork.
     if !crate::platform::process_is_current() {
         return None;
     }
     #[cfg(test)]
-    return TEST_PUBLIC_RAW_GATE
-        .with(|slot| slot.borrow().clone())
-        .unwrap_or_else(|| TEST_RAW_HANDLES.clone())
-        .enter();
+    if let Some(gate) = TEST_PUBLIC_RAW_GATE.with(|slot| slot.borrow().clone()) {
+        return gate.enter();
+    }
+    #[cfg(test)]
+    let gate = &**TEST_RAW_HANDLES;
     #[cfg(not(test))]
-    PROCESS_ADMISSION.enter()
+    let gate = &**PROCESS_ADMISSION;
+    gate.enter_static()
 }
 
 #[cfg(test)]
@@ -441,6 +477,17 @@ static TEST_RAW_HANDLES: std::sync::LazyLock<Arc<InFlightTracker>> =
 #[allow(clippy::unwrap_used)]
 mod raw_handle_tests {
     use super::*;
+
+    #[test]
+    fn saturated_admission_never_carries_into_or_out_of_the_closed_bit() {
+        for state in [ADMISSION_CLOSED - 1, usize::MAX] {
+            assert_eq!(admit_open(state), None);
+            assert_eq!(admit_inherited(state), None);
+        }
+        assert_eq!(admit_open(ADMISSION_CLOSED - 2), Some(ADMISSION_CLOSED - 1));
+        assert_eq!(admit_inherited(usize::MAX - 1), Some(usize::MAX));
+        assert_eq!(admit_inherited(ADMISSION_CLOSED), None);
+    }
 
     #[test]
     fn shutdown_waits_for_admitted_raw_calls() {

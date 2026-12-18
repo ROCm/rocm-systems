@@ -22,8 +22,6 @@ THE SOFTWARE.
 
 #pragma once
 
-#ifdef ROCDECODE_USE_DLOPEN_VA
-
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -156,5 +154,3 @@ private:
     template <typename T>
     void LoadSym(LibHandle handle, const char *name, T *&fn_ptr);
 };
-
-#endif // ROCDECODE_USE_DLOPEN_VA

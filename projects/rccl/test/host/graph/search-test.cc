@@ -261,6 +261,123 @@ TEST_F(SearchMicrotest, Compute_CollNetDirectUsesCollCapableNics) {
   }
 }
 
+// --- Host allocations logged by the recursive search steps
+// Step scratch uses ncclCallocQuiet, so only a logged ncclCalloc in a step shows up as a "Host Calloc" line.
+
+int HostCallocsLoggedBy(const char* func) {
+  int n = 0;
+  for (const LogLine& l : g_logs) {
+    if (l.text.find("Host Calloc") != std::string::npos && l.text.find(func) != std::string::npos) n++;
+  }
+  return n;
+}
+
+TEST_F(SearchMicrotest, Compute_IntraNodeSearchStepsLogNoHostAllocation) {
+  Use(XgmiSystem(4));
+  g_logs.clear();
+
+  GraphPtr ring = Compute(0, NCCL_TOPO_PATTERN_RING);
+
+  ASSERT_EQ(6, ring->nChannels);  // the search walked every GPU of every channel
+  ASSERT_GE(HostCallocsLoggedBy("(ncclTopoCompute)"), 1) << "the fake log captures the allocations of the search";
+  EXPECT_EQ(0, HostCallocsLoggedBy("(ncclTopoSearchRec")) << "a search step allocated through the logged ncclCalloc";
+}
+
+TEST_F(SearchMicrotest, Compute_InterNodeSearchSelectsEachNetListOnce) {
+  Use(XgmiSystem(2, 1, true), 4);
+  g_logs.clear();
+
+  GraphPtr ring = Compute(0, NCCL_TOPO_PATTERN_RING);
+  int ringLists = HostCallocsLoggedBy("(ncclTopoSelectNets)");
+  int ringStepAllocs = HostCallocsLoggedBy("(ncclTopoSearchRec");
+  g_logs.clear();
+  GraphPtr tree = Compute(1, NCCL_TOPO_PATTERN_BALANCED_TREE);
+
+  ASSERT_GE(ring->nChannels, 1);
+  ASSERT_GE(tree->nChannels, 1);
+  EXPECT_EQ(0, ringStepAllocs + HostCallocsLoggedBy("(ncclTopoSearchRec"))
+      << "a search step allocated its NET list or GPU scratch instead of using the selection cache";
+  // One list per distinct (typeInter, gpu) the search queries; a cache miss on a repeated key adds one.
+  EXPECT_EQ(3, ringLists) << "ring";
+  EXPECT_EQ(15, HostCallocsLoggedBy("(ncclTopoSelectNets)")) << "balanced tree";
+}
+
+// --- Speed pre-filter: the most loaded GPU's NVLink load, in channels, for graph->minChannels channels
+
+TEST_F(SearchMicrotest, GraphMaxGpuLoad_IntraNodeRingLoopsBackSoEveryGpuCarriesEveryChannel) {
+  Use(XgmiSystem(4));
+  ASSERT_EQ(4, system_->nodes[DEV].count);
+  GraphPtr graph = NewGraph(0, NCCL_TOPO_PATTERN_RING, 8);
+  float load = -1;
+
+  ASSERT_EQ(ncclSuccess, ncclTopoGraphMaxGpuLoad(system_.get(), graph.get(), &load));
+
+  EXPECT_FLOAT_EQ(8, load);
+}
+
+TEST_F(SearchMicrotest, GraphMaxGpuLoad_ChainsSpareTheLastGpuOfEachChannel) {
+  Use(XgmiSystem(4));
+  float load = -1;
+
+  for (int pattern : {NCCL_TOPO_PATTERN_TREE, NCCL_TOPO_PATTERN_BALANCED_TREE, NCCL_TOPO_PATTERN_SPLIT_TREE}) {
+    GraphPtr graph = NewGraph(1, pattern, 8);
+    ASSERT_EQ(ncclSuccess, ncclTopoGraphMaxGpuLoad(system_.get(), graph.get(), &load));
+    EXPECT_FLOAT_EQ(8 - 8 / 4, load) << "pattern " << pattern;
+  }
+}
+
+TEST_F(SearchMicrotest, GraphMaxGpuLoad_InterNodeRingEndsOnANicSoItIsAChain) {
+  Use(XgmiSystem(2, 1, true), 4);
+  ASSERT_EQ(2, system_->nodes[DEV].count);
+  GraphPtr graph = NewGraph(0, NCCL_TOPO_PATTERN_RING, 8);
+  float load = -1;
+
+  ASSERT_EQ(ncclSuccess, ncclTopoGraphMaxGpuLoad(system_.get(), graph.get(), &load));
+
+  EXPECT_FLOAT_EQ(8 - 8 / 2, load);
+}
+
+TEST_F(SearchMicrotest, GraphMaxGpuLoad_NvlsHeadCarriesOneMoreChannel) {
+  Use(XgmiSystem(4));
+  GraphPtr graph = NewGraph(3, NCCL_TOPO_PATTERN_NVLS, 8);
+  float load = -1;
+
+  ASSERT_EQ(ncclSuccess, ncclTopoGraphMaxGpuLoad(system_.get(), graph.get(), &load));
+
+  EXPECT_FLOAT_EQ(9, load);
+}
+
+TEST_F(SearchMicrotest, GraphMaxGpuLoad_CollNetDirectSpreadsThePeersOverTheOtherGpus) {
+  Use(XgmiSystem(4));
+  GraphPtr graph = NewGraph(4, NCCL_TOPO_PATTERN_COLLNET_DIRECT, 7);
+  float load = -1;
+
+  ASSERT_EQ(ncclSuccess, ncclTopoGraphMaxGpuLoad(system_.get(), graph.get(), &load));
+
+  EXPECT_FLOAT_EQ(1 + 6.0f / 3, load);
+}
+
+TEST_F(SearchMicrotest, GraphMaxGpuLoad_SingleGpuCarriesEveryChannel) {
+  Use(XgmiSystem(1));
+  GraphPtr graph = NewGraph(1, NCCL_TOPO_PATTERN_BALANCED_TREE, 8);
+  float load = -1;
+
+  ASSERT_EQ(ncclSuccess, ncclTopoGraphMaxGpuLoad(system_.get(), graph.get(), &load));
+
+  EXPECT_FLOAT_EQ(8, load);
+}
+
+TEST_F(SearchMicrotest, GraphMaxGpuLoad_UnknownPatternSkipsNoSpeed) {
+  Use(XgmiSystem(4));
+  GraphPtr graph = NewGraph(0, 99, 8);
+  float load = -1;
+
+  ASSERT_EQ(ncclSuccess, ncclTopoGraphMaxGpuLoad(system_.get(), graph.get(), &load));
+
+  EXPECT_FLOAT_EQ(0, load);
+  EXPECT_TRUE(Logged("No speed pre-filter bound for graph pattern 99; trying every speed"));
+}
+
 // --- Bandwidth accounting along a path
 
 TEST_F(SearchMicrotest, FollowPath_IntelPciHopsCostTwentyPercentMore) {
@@ -634,6 +751,7 @@ TEST_F(SearchNetsMicrotest, SelectNets_CachedPerTypeAndGpuAndMatchesTheComputedL
   ASSERT_EQ(ncclSuccess, ncclTopoSelectNetsCacheCreate(system_.get()));
   EXPECT_EQ(ncclInternalError, ncclTopoSelectNetsCacheCreate(system_.get())) << "a second install is rejected";
 
+  g_logs.clear();
   const int* first = nullptr;
   int count = 0;
   ASSERT_EQ(ncclSuccess, ncclTopoSelectNets(system_.get(), PATH_PHB, 0, &first, &count));
@@ -643,6 +761,7 @@ TEST_F(SearchNetsMicrotest, SelectNets_CachedPerTypeAndGpuAndMatchesTheComputedL
   ASSERT_EQ(ncclSuccess, ncclTopoSelectNets(system_.get(), PATH_PHB, 0, &again, &againCount));
   EXPECT_EQ(first, again) << "the second query reuses the cached list";
   EXPECT_EQ(count, againCount);
+  EXPECT_EQ(1, HostCallocsLoggedBy("(ncclTopoSelectNets)")) << "the list is allocated on the first query only";
 
   const int* other = nullptr;
   int otherCount = 0;
