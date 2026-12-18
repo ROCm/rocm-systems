@@ -585,9 +585,12 @@ public:
 
                 ReadValues(cmd_buffer, config, se_index);
 
-                builder.BuildWriteUConfigRegPacket(cmd_buffer, Primitives::SQ_THREAD_TRACE_SIZE_ADDR, 0);
-                builder.BuildWriteUConfigRegPacket(cmd_buffer, Primitives::SQ_THREAD_TRACE_BASE_ADDR, 0);
-                builder.BuildWriteUConfigRegPacket(cmd_buffer, Primitives::SQ_THREAD_TRACE_BASE2_ADDR, 0);
+                builder.BuildWriteUConfigRegPacket(
+                    cmd_buffer, Primitives::SQ_THREAD_TRACE_SIZE_ADDR, 0);
+                builder.BuildWriteUConfigRegPacket(
+                    cmd_buffer, Primitives::SQ_THREAD_TRACE_BASE_ADDR, 0);
+                builder.BuildWriteUConfigRegPacket(
+                    cmd_buffer, Primitives::SQ_THREAD_TRACE_BASE2_ADDR, 0);
             }
         }
         else
@@ -622,9 +625,12 @@ public:
 
                     if (Primitives::GFXIP_LEVEL >= 12)
                     {
-                        WriteConfigPacket(cmd_buffer, Primitives::SQ_THREAD_TRACE_BUF0_SIZE_ADDR, 0);
-                        WriteConfigPacket(cmd_buffer, Primitives::SQ_THREAD_TRACE_BUF0_BASE_LO_ADDR, 0);
-                        WriteConfigPacket(cmd_buffer, Primitives::SQ_THREAD_TRACE_BUF0_BASE_HI_ADDR, 0);
+                        WriteConfigPacket(
+                            cmd_buffer, Primitives::SQ_THREAD_TRACE_BUF0_SIZE_ADDR, 0);
+                        WriteConfigPacket(
+                            cmd_buffer, Primitives::SQ_THREAD_TRACE_BUF0_BASE_LO_ADDR, 0);
+                        WriteConfigPacket(
+                            cmd_buffer, Primitives::SQ_THREAD_TRACE_BUF0_BASE_HI_ADDR, 0);
                     }
                 }
             }
