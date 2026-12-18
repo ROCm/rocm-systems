@@ -134,8 +134,13 @@ public:
   /// Satisfy the event's obligations covered by one wait-counter update.
   /// Returns true once every obligation for the event has been satisfied.
   bool satisfyEventWaitCounter(EventId, amdgpu::WaitCounterType);
-  bool appendCounterOnly(EventId id, amdgpu::MemoryCounterObligation issue,
-                         EventRegistry::RoutedChanges *changes) {
+  template <typename OnSatisfied>
+  bool satisfyEventWaitCounter(EventId eventId, amdgpu::WaitCounterType waitCounter,
+                               OnSatisfied &&onSatisfied) {
+    return events_.satisfyWaitCounter(eventId, waitCounter, std::forward<OnSatisfied>(onSatisfied));
+  }
+  std::optional<uint8_t> appendCounterOnly(EventId id, amdgpu::MemoryCounterObligation issue,
+                                           EventRegistry::RoutedChanges *changes) {
     return events_.appendCounterOnly(id, issue, changes);
   }
 
@@ -206,8 +211,9 @@ public:
     return amdgpu::whole_element_bytes_in_range(address, bytes, elementBytes, ldsSizeBytes_);
   }
 
-  void restoreRoutedChanges(const EventRegistry::RoutedChanges &changes) {
-    events_.restoreRoutedChanges(changes);
+  template <typename OnRestored>
+  void restoreRoutedChanges(const EventRegistry::RoutedChanges &changes, OnRestored &&onRestored) {
+    events_.restoreRoutedChanges(changes, std::forward<OnRestored>(onRestored));
   }
   const EventRegistry &events() const { return events_; }
 
@@ -425,7 +431,7 @@ private:
   void refreshStaleCoverage();
 
   struct LdsChunkCounts {
-    int bytes = 0;
+    int64_t bytes = 0;
     /// When bytes > 0, a nonnegative owner proves that every counted event
     /// is an ordinary LDS access from this wave. -1 makes no ownership claim.
     /// Removing events preserves a known owner; a mixed chunk stays
