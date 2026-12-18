@@ -38,8 +38,19 @@ types = [
     ("unsigned int", "uint"),
     ("unsigned long", "ulong"),
     ("unsigned long long", "ulonglong"),
+    ("__half", "half"),
+    ("__hip_bfloat16", "bfloat16"),
+    ("int8_t", "int8"),
+    ("int16_t", "int16"),
+    ("int32_t", "int32"),
+    ("int64_t", "int64"),
+    ("uint8_t", "uint8"),
+    ("uint16_t", "uint16"),
+    ("uint32_t", "uint32"),
+    ("uint64_t", "uint64"),
+    ("size_t", "size"),
+    ("ptrdiff_t", "ptrdiff"),
 ]
-
 
 def put_api(T, TNAME):
     return (
@@ -260,12 +271,6 @@ def generate_p_api():
  */\n"""
     for type_, tname_ in types:
         expanded_code += p_api(type_, tname_)
-    expanded_code += """__device__ ATTR_NO_INLINE void rocshmem_ctx_int64_p(
-    rocshmem_ctx_t ctx, int64_t *dest, int64_t value,
-    int pe);
-__device__ ATTR_NO_INLINE void rocshmem_int64_p(
-    int64_t *dest, int64_t value, int pe);
-"""
     return expanded_code
 
 
