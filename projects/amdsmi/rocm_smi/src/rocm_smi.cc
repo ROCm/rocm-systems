@@ -1373,8 +1373,7 @@ static rsmi_status_t get_power_profiles(
   if (val_vec.size() > RSMI_MAX_NUM_POWER_PROFILES + 1 || val_vec.empty()) {
     return RSMI_STATUS_UNEXPECTED_SIZE;
   }
-  // -1 for the header line, below
-  p->num_profiles = static_cast<uint32_t>(val_vec.size() - 1);
+  p->num_profiles = 0;
   bool current = false;
   p->current = RSMI_PWR_PROF_PRST_INVALID;  // init to an invalid value
   p->available_profiles = 0;
@@ -1400,6 +1399,9 @@ static rsmi_status_t get_power_profiles(
       p->current = prof;
     }
   }
+
+  // Some GPUs print clock lines under each profile, so count profiles, not lines.
+  p->num_profiles = static_cast<uint32_t>(std::bitset<64>(p->available_profiles).count());
 
   assert(p->current != RSMI_PWR_PROF_PRST_INVALID);
   return RSMI_STATUS_SUCCESS;
