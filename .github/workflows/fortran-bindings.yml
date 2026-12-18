@@ -26,7 +26,7 @@ permissions:
 
 env:
   # Bump on purpose: a generator change must not fail unrelated header PRs.
-  GENERATOR_REF: c73ff72a47f5203a54862d51a388e63dcfd37541
+  GENERATOR_REF: 21be8c593214e889de310e991ba529d59f3369a2
 
 jobs:
   generate:
