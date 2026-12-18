@@ -64,8 +64,8 @@ ncclResult_t reshardComputeLocalBytes(int logRank, const char* apiPrefix, const 
 ncclResult_t reshardComputeStagingGinCounts(int logRank, int numCtas, size_t maxPeers, int* signalCount,
                                             int* counterCount);
 
-/* On ROCm, fail with ncclInvalidUsage on configurations that are not validated yet: the PIPE copy
- * algorithm and a GIN backend other than the proxy. NCCL_M2N_ENABLE_EXPERIMENTAL=1 runs them with a
+/* On ROCm, fail with ncclInvalidUsage on configurations that are not validated yet: PIPE without
+ * a confirmed GIN proxy, or a non-proxy GIN backend. NCCL_M2N_ENABLE_EXPERIMENTAL=1 runs them with a
  * warning instead. DIRECT only warns, also when one process drives several GPUs: a rank cannot tell
  * this consistently with its peers, and failing on some ranks only would hang the others. */
 ncclResult_t reshardCheckValidatedConfig(const char* apiName, int logRank, ReshardCopyAlgorithm copyAlgo,

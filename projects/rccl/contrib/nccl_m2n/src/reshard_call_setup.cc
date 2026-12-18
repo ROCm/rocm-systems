@@ -154,21 +154,20 @@ ncclResult_t reshardCheckValidatedConfig(const char* apiName, int logRank, Resha
   static std::atomic<uint64_t> devicesSeen{0};
   const bool experimental = gReshardEnableExperimental;
 
-  if (copyAlgo == RESHARD_COPY_ALGO_PIPE) {
+  const bool proxyGin = propsResult == ncclSuccess && commProps && commProps->ginType == NCCL_GIN_TYPE_PROXY;
+  if (copyAlgo == RESHARD_COPY_ALGO_PIPE && !proxyGin) {
     if (!experimental) {
       NCCL_M2N_FAIL(ncclInvalidUsage, logRank,
-                    "%s: NCCL_RESHARD_COPY_ALGORITHM=PIPE is experimental and not validated on ROCm yet; set "
-                    "NCCL_M2N_ENABLE_EXPERIMENTAL=1 to try PIPE",
+                    "%s: PIPE requires GIN proxy on ROCm. Set NCCL_GIN_TYPE=2 before communicator creation "
+                    "or set NCCL_M2N_ENABLE_EXPERIMENTAL=1 to try an unvalidated configuration",
                     apiName);
     }
     if (!warnedPipe.exchange(true)) {
-      RESHARD_WARN(logRank, "%s: running the PIPE copy algorithm, which is not validated on ROCm yet "
-                            "(NCCL_M2N_ENABLE_EXPERIMENTAL=1)", apiName);
+      RESHARD_WARN(logRank, "%s: running PIPE without a confirmed GIN proxy (NCCL_M2N_ENABLE_EXPERIMENTAL=1)",
+                   apiName);
     }
-  }
-
-  if (propsResult == ncclSuccess && commProps->ginType != NCCL_GIN_TYPE_NONE &&
-      commProps->ginType != NCCL_GIN_TYPE_PROXY) {
+  } else if (propsResult == ncclSuccess && commProps && commProps->ginType != NCCL_GIN_TYPE_NONE &&
+             commProps->ginType != NCCL_GIN_TYPE_PROXY) {
     if (!experimental) {
       NCCL_M2N_FAIL(ncclInvalidUsage, logRank,
                     "%s: the communicator uses GIN type %d, but nccl_m2n is validated on ROCm only with the GIN "
