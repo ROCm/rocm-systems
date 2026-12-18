@@ -7574,8 +7574,8 @@ rocprofiler-sdk:
           block: SQ
           event: 237
     - name: SP_VALU_FLOPS_FP16
-      description: Number of FP16 VALU operations, excluding transcendental operations. FMA
-        counts as 2.
+      description: Number of FP16 VALU operations, excluding transcendental operations. FMA counts 
+        as 2.
       properties: []
       definitions:
         - architectures:
@@ -7591,8 +7591,8 @@ rocprofiler-sdk:
           block: SP
           event: 941
     - name: SP_VALU_FLOPS_FP32
-      description: Number of FP32 VALU operations, excluding transcendental operations. FMA
-        counts as 2.
+      description: Number of FP32 VALU operations, excluding transcendental operations. FMA counts 
+        as 2.
       properties: []
       definitions:
         - architectures:
@@ -7608,8 +7608,8 @@ rocprofiler-sdk:
           block: SP
           event: 943
     - name: SP_VALU_FLOPS_FP64
-      description: Number of FP64 VALU operations, excluding transcendental operations. FMA
-        counts as 2.
+      description: Number of FP64 VALU operations, excluding transcendental operations. FMA counts 
+        as 2.
       properties: []
       definitions:
         - architectures:
