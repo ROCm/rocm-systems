@@ -49,7 +49,11 @@ passes:
    length, one claim per bullet, and the code line behind each claim.
 6. **Falsify** — before a line goes under `Checked clean`, and for each claim in
    the PR text, commit messages, replies and comments (an OS, kernel or library
-   behavior given as the reason for the code included), run A5.
+   behavior given as the reason for the code included), run A5. Items the
+   author has decided or declined, listed in the dispatch or the PR, are not
+   a list to skip: A5 tests each reason, and an item whose reason fails is
+   reported again. (#14962: three of the five comments in one maintainer
+   round had been raised in earlier pre-flight reviews and declined.)
 
 Show the walk before the findings: a `Walk notes` block with one line per
 changed function and test, listing only what applies:
@@ -57,6 +61,10 @@ changed function and test, listing only what applies:
 - every global or static the function touches (not only those the diff
   changes), and the lock held at each access
 - each early return, and what the caller receives
+- each side effect with a cost or a lasting effect (a fork, a probe, a
+  once-flag set, a large allocation), including one a callee runs, that comes
+  before a step that can fail: a failure path that did not need it is a
+  finding (A4; move the effect after the step; TS1 for the test)
 - each skip (`continue`, a `return` out of a per-item lambda): every case its
   condition covers (absent, unreadable, exited), and whether the caller can
   see each one without logs (ST3)
@@ -193,7 +201,25 @@ review.
   listed, no lookup made) says nothing about it. (#12620: a cache of
   `/proc/devices`' majors was removed after a benchmark with no process on any
   GPU, so no lookup ran; with 200 processes on the GPU a listing then took 2.2
-  times as long.)
+  times as long.) Code the change moves from `amdsmi_init()` onto every call,
+  or adds to a public call that already did work (a statistics call that now
+  reads the whole RDMA list first), is counted the same way, through each
+  callee into the other library: its stack frame (compile the callee with
+  Clang `-O0 -fstack-usage`: unoptimized Clang reserves a temporary for
+  `*p = {}` on a large struct in the frame, on every call), its allocations
+  and zeroing passes, syscalls, and holds of a process-wide lock. A costly or
+  lasting effect (a fork, a probe, a once-flag) that runs before a step that
+  can fail is counted on that failure path too: move it after the step. A cost
+  the author keeps is reported, as a 💡 with its follow-up. A reason the PR
+  gives at one site (memset, not `= {}`, to keep a temporary off the stack) is
+  checked at every function on that path, callees in other components
+  included; a measurement that weakens it is a finding, not a number to leave
+  out. (#14962: amd-smi cleared the RDMA list with memset to keep a 558 KiB
+  temporary off the stack, while the NIC library getter one call down kept
+  `*info = {}`, a 572,376-byte frame in a Clang Debug build, now reached on
+  every RDMA call; each RDMA statistics call gained a full RDMA read, a
+  558 KiB allocation zeroed twice; `amdsmi_get_ainic_info()` started the MTU
+  probe, which forks per port, before two reads that could fail.)
 - **A5 Falsify before you clear** — for each line you are about to put under
   `Checked clean`, and each claim in the PR text, commit messages, replies,
   the reasons given for declined findings and for code removed as unreachable,
@@ -261,6 +287,7 @@ Scan the diff for these signals first; each one makes its items mandatory.
 | A cache, memo, static, once-flag, or any value kept between calls | A2, CL1 |
 | A new syscall, or a new read of `/proc`, `/sys` or the environment | A3, ST2 |
 | A new read or syscall inside a loop over processes, devices or files | A4 |
+| Untouched code the diff runs more often, earlier or from a new public call (an init-time read now made per call) | Exposed (Gates): ST, CL, CX5, A4, TS1; DC3 for its docs |
 
 Gates:
 
@@ -271,8 +298,12 @@ Gates:
   new; code moved into a new function or signature is, and so is any other line
   whose logic the diff rewrites, even to keep its old behavior. Problems in
   untouched code that the change relies on are 📋 FUTURE WORK, reported as
-  follow-ups (siblings of the bug being fixed are BR5); idioms in untouched code
-  are dropped.
+  follow-ups (siblings of the bug being fixed are BR5), unless the change makes
+  that code run more often, earlier or from a new public call (a read that ran
+  once in `amdsmi_init()` now runs on every call): that code is Exposed, and
+  ST, CL, CX5, A4 and TS1 apply to it as to new code. Untouched text that the
+  change makes read as the opposite of a sentence it adds is Exposed too
+  (DC3). Other idioms in untouched code are dropped.
 - **PY** applies to Python diffs, and PY4 also to the CLI callers of a call
   whose statuses the diff changes (ST1); **DC** to docs, comments,
   `amdsmi.h` and `CHANGELOG.md`, or to behavior they describe.
@@ -424,6 +455,12 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   fixtures the PR adds before accepting it. (#14948: no test failed without
   the `cleanup()` after a failed init until a NIC-only init was made to fail
   past the NIC context, with one AI NIC more than the NIC library lists.)
+  Where several public entry points reach the guard and one of them runs a
+  side effect (a probe, a fork) before the guarded step, that one needs its
+  own case (⚠️, not ❌, when another entry point already tests the guard).
+  (#14962: a test showed that a failed RDMA read started no MTU probe through
+  `amdsmi_get_nic_rdma_dev_info()`, while `amdsmi_get_ainic_info()` started
+  the probe before both of its reads.)
 - **TS2 Assertions that can fail** — An expected value computed by the code
   under test, a check that is always true (an unsigned `>= 0`, a helper that
   calls the function it checks), or an `ASSERT_*` inside a `void` lambda (it
@@ -740,7 +777,12 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   After a call or a parser is replaced, grep the comments for its name, and
   drop the includes it leaves without a user. (#12620: a comment still
   explained a case through `sscanf()` after the file stopped using it, beside
-  an include whose last user had gone.)
+  an include whose last user had gone.) A fact added to one of two parallel
+  texts (a guide's port and RDMA sections, a getter's `amdsmi.h` block and its
+  guide section) goes in the other too, or the other reads as the opposite.
+  (#14962: the guide's RDMA section gained "read on every call", while its port
+  section, which `amdsmi.h` describes the same way, did not, so its data read
+  as the copy taken at `amdsmi_init()`.)
 - **DC4 Runnable examples, matching messages** — Doc examples run as written
   (every name defined, no state leaking between snippets), call only public
   APIs, follow the existing example pattern (initialize, get handles, clean up
@@ -769,7 +811,13 @@ Cite the item ID (e.g. `ST2`) at the start of every finding's first bullet.
   contradicts matter only when the PR is not squash-merged: check them, and
   say which. Test counts and results belong to the head they ran on: a develop
   merge that brings tests makes them stale. The body keeps the template's
-  section headings.
+  section headings. A body that says what a command shows when a call fails
+  names every command that reaches the call (`git grep` its Python name in
+  `amdsmi_cli/`) and what each one shows, given the scope of the `try` around
+  it. (#14962: the body named `amd-smi static --nic`, while
+  `metric --nic --rdma` then emptied that NIC's RDMA block, and
+  `version --nic_version`, with one `try` around its NIC loop, showed the error
+  text for every NIC.)
 - **PR2 Out of scope, on record** — Problems found along the way become a
   follow-up PR or ticket linked in the thread: not silent scope creep, not
   silently dropped.
@@ -886,10 +934,10 @@ finding.
 
 | Marker | Use for |
 |--------|---------|
-| **❌ BLOCKING** | Hardware-specific fix with no failure record, raw input or validation on the affected hardware (EV1–EV3); a driver or firmware cause asserted without ruling out amd-smi, or a supported feature removed instead of fixed (RC1, RC3); behavior changed on paths the bug never reaches (BR2); hand-edited generated files (BR3); `SUCCESS` that hides a failure (ST1); a new guard no test catches (TS1); changed meaning or layout of an existing field, struct, enum or status, or a public item removed without deprecation (AP1, AP7); reachable UB, races or lifetime bugs (CL1, CL2, CX5); title or body that no longer matches the diff (PR1); new policy with no agreed rationale (PR3) |
-| **⚠️ IMPORTANT** | Every other EV, RC, BR, ST, TS, AP and CL finding; PY1–PY4; DC1–DC4; CX4; CX5 without reachable UB; CX9; PR2, PR4 |
-| **💡 SUGGESTION** | CX1–CX3, CX6–CX8 |
-| **📋 FUTURE WORK** | Pre-existing problems the diff exposes but doesn't cause, filed per PR2 |
+| **❌ BLOCKING** | Hardware-specific fix with no failure record, raw input or validation on the affected hardware (EV1–EV3); a driver or firmware cause asserted without ruling out amd-smi, or a supported feature removed instead of fixed (RC1, RC3); behavior changed on paths the bug never reaches (BR2); hand-edited generated files (BR3); `SUCCESS` that hides a failure (ST1); a new guard no test catches (TS1; a missing per-entry-point case for a guard another entry point tests is ⚠️); changed meaning or layout of an existing field, struct, enum or status, or a public item removed without deprecation (AP1, AP7); reachable UB, races or lifetime bugs (CL1, CL2, CX5); title or body that no longer matches the diff (PR1); new policy with no agreed rationale (PR3) |
+| **⚠️ IMPORTANT** | Every other EV, RC, BR, ST, TS, AP and CL finding; A1–A5 findings that break no ❌ item, except an A4 cost the author keeps; PY1–PY4; DC1–DC4; CX4; CX5 without reachable UB; CX9; PR2, PR4; a PR1 command list that misses a command |
+| **💡 SUGGESTION** | CX1–CX3, CX6–CX8; an A4 cost the author keeps |
+| **📋 FUTURE WORK** | Pre-existing problems the diff relies on but doesn't cause, filed per PR2 (Exposed code is not one: see the Gates) |
 
 ## Output
 

@@ -36,6 +36,7 @@ When given a **diff and changed files**, review the code through a skeptic lens.
 - New C API functions: Must justify the full cascade cost (header → impl → wrapper → interface → CLI → docs)
 - New Python wrappers: Is the underlying C function actually needed by Python consumers?
 - Build system changes: Does this add complexity to an already complex packaging story (RPM/DEB + pip + system install)?
+- Evidence is not scope: never ask to drop a measurement or a fact because it weakens the PR's own reasoning (a frame size, a timing, a caller). Ask what it means for the code instead. (#14962: a reply's note that the NIC library getter one call down took a 572,376-byte frame was cut because it weakened the reply; the next maintainer review asked for that getter's fix.)
 
 ### Mode 2: Rebuttal Review (Round 2 — Thorough mode only)
 
