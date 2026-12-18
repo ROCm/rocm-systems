@@ -31,6 +31,39 @@ inline constexpr FlatPrivateLayout flat_private_layout(rocjitsu::IsaFamily arch)
   }
 }
 
+/// Generic private pointers on CDNA5 (globally addressable scratch). SRC_FLAT_SCRATCH_BASE
+/// reads { SH_MEM_BASES.PRIVATE_BASE[63:58], wave64, lane slot, SCRATCH_BASE >> 7 (wave32) or
+/// >> 8 (wave64) at bits 51:2 / 50:2, 2'0 } and a lane's pointer adds lane << 52 (lane << 51)
+/// and its private byte offset to it. The scratch hardware turns such a pointer back into the
+/// dword-interleaved global address; the architected SCRATCH_BASE stays the raw backing address.
+inline constexpr unsigned kEncodedPrivateTagShift = 58;
+inline constexpr uint64_t kEncodedPrivateWave64Bit = uint64_t{1} << 57;
+/// Bits 63:57 of a generic address: the private aperture tag and the wave64 flag.
+inline constexpr uint64_t kEncodedPrivateTagMask = ~uint64_t{0} << 57;
+
+inline constexpr unsigned encoded_private_lane_shift(unsigned wave_size) {
+  return wave_size == 64 ? 51 : 52;
+}
+
+/// @brief SRC_FLAT_SCRATCH_BASE of a CDNA5 wave.
+inline uint64_t encode_flat_scratch_base(uint64_t private_aperture_base, uint64_t scratch_base,
+                                         unsigned wave_size) {
+  const bool wave64 = wave_size == 64;
+  const unsigned scratch_shift = wave64 ? 8 : 7;
+  const uint64_t scratch_field =
+      (scratch_base >> scratch_shift) & ((uint64_t{1} << (57 - scratch_shift)) - 1);
+  return ((private_aperture_base >> kEncodedPrivateTagShift) << kEncodedPrivateTagShift) |
+         (wave64 ? kEncodedPrivateWave64Bit : 0) | (scratch_field << 2);
+}
+
+/// @brief Value a source operand reads for SRC_FLAT_SCRATCH_BASE.
+/// @details Only CDNA5 encodes it; every other architecture reads the raw scratch base.
+inline uint64_t flat_scratch_base_operand(const Wavefront &wf) {
+  return wf.cu().arch() == rocjitsu::IsaFamily::Cdna5
+             ? encode_flat_scratch_base(wf.private_aperture_base(), wf.scratch_base(), wf.wf_size())
+             : wf.scratch_base();
+}
+
 /// Map private bytes to the dword-interleaved scratch backing shared by all lanes.
 constexpr uint64_t scratch_lane_address(uint64_t base, uint64_t offset, unsigned lane,
                                         unsigned wave_size) {
@@ -63,18 +96,22 @@ inline FlatAddress translate_flat_address(const Wavefront &wf, uint64_t address,
   }
   uint64_t offset;
   if (layout == FlatPrivateLayout::EncodedLane) {
-    if (!wf.scratch_lane_size()) {
+    // The private aperture tag and the wave size flag select the encoding, as in hardware;
+    // an unprogrammed aperture has no tag to match.
+    if (!wf.scratch_lane_size() || !wf.private_aperture_base()) {
       return {address + segment_offset};
     }
-    const unsigned shift = wf.wf_size() == 64 ? 51 : 52;
-    const uint64_t mask = uint64_t{wf.wf_size() - 1} << shift;
-    const uint64_t base = wf.scratch_base() & ~mask;
-    const uint64_t without_lane = address & ~mask;
-    if (without_lane < base || without_lane - base > UINT32_MAX) {
+    const unsigned shift = encoded_private_lane_shift(wf.wf_size());
+    const uint64_t base =
+        encode_flat_scratch_base(wf.private_aperture_base(), wf.scratch_base(), wf.wf_size());
+    const uint64_t lane_mask = uint64_t{wf.wf_size() - 1} << shift;
+    const uint64_t without_lane = address & ~lane_mask;
+    if (((without_lane ^ base) & kEncodedPrivateTagMask) != 0 || without_lane < base ||
+        without_lane - base > UINT32_MAX) {
       return {address + segment_offset};
     }
     offset = without_lane - base;
-    lane = (address & mask) >> shift;
+    lane = (address & lane_mask) >> shift;
   } else if (wf.flat_pointer32()) {
     const uint64_t base = wf.private_aperture_base();
     if (!base || address < base || address > wf.private_aperture_limit()) {

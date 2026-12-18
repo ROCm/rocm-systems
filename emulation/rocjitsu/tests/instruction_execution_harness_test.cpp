@@ -51,6 +51,7 @@
 #include "rocjitsu/isa/arch/amdgpu/rdna4/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/decoder.h"
@@ -1375,6 +1376,8 @@ TEST(Gfx1250MemoryExecutionHarness, B64AtomicsPreflightEveryParticipatingLane) {
       cfg.vgprs_per_wf = 32;
       cfg.lds_size_kb = 64;
       Gfx1250MemoryTestCu cu("atomic", cfg, &memory, &l2);
+      constexpr uint64_t private_base = 0x1000'0000'0000'0000ULL;
+      cu.set_apertures(0, 0, private_base, private_base + 0xffff);
       auto *wf = cu.dispatch_wf(0, 0, 128, 32, 32);
       ASSERT_NE(wf, nullptr);
       wf->set_exec(3);
@@ -1385,7 +1388,11 @@ TEST(Gfx1250MemoryExecutionHarness, B64AtomicsPreflightEveryParticipatingLane) {
       constexpr uint64_t global = 0x2000;
       constexpr uint32_t lds_offset = 16;
       const uint64_t base = local ? lds_offset : global;
-      const uint64_t second = valid ? base + 8 : local ? base + 4 : (uint64_t{1} << 52) | 0x10000;
+      const uint64_t second =
+          valid ? base + 8
+          : local
+              ? base + 4
+              : amdgpu::encode_flat_scratch_base(private_base, 0x10000, 32) + (uint64_t{1} << 52);
       const uint32_t vgpr = wf->vgpr_alloc().base;
       for (unsigned lane = 0; lane < 2; ++lane) {
         const uint64_t address = lane ? second : base;
@@ -1511,7 +1518,9 @@ template <typename Isa> void check_mixed_flat_global_scratch_lds(rocjitsu::IsaFa
       cfg.lds_size_kb = 64;
       MemoryTestCu<Isa> cu("three_way_flat", cfg, &memory, &l2);
       constexpr uint64_t shared_base = uint64_t{1} << 48;
-      constexpr uint64_t private_base = uint64_t{2} << 48;
+      // CDNA5 matches a pointer's top bits against the private aperture tag.
+      const uint64_t private_base =
+          arch == rocjitsu::IsaFamily::Cdna5 ? 0x1000'0000'0000'0000ULL : uint64_t{2} << 48;
       constexpr uint64_t global_base = 0x4000;
       constexpr uint64_t scratch_base = 0x8000;
       constexpr uint32_t offset = 32;
@@ -1550,7 +1559,9 @@ template <typename Isa> void check_mixed_flat_global_scratch_lds(rocjitsu::IsaFa
         // CDNA5 private pointers encode the lane above bit 51. RDNA4 pointers
         // instead identify the private aperture; the issuing lane selects backing.
         const uint64_t private_address =
-            is_cdna5 ? scratch_base + offset + (uint64_t{lane} << 52) : private_base + offset;
+            is_cdna5 ? amdgpu::encode_flat_scratch_base(private_base, scratch_base, 32) + offset +
+                           (uint64_t{lane} << 52)
+                     : private_base + offset;
         const uint64_t address = lane == global_lane   ? global_base + lane * 128 + offset
                                  : lane == shared_lane ? shared_base + lane * 128 + offset
                                                        : private_address;

@@ -5119,6 +5119,95 @@ TEST(Gfx10KfdTest, AllDeviceOrdinalsUseTheHardwareApertureTags) {
   }
 }
 
+TEST_F(KfdIoctlTest, Gfx9AperturesStayPerGpuWithA48BitGpuvm) {
+  auto first_soc = load_standalone_soc(CONFIG_PATH);
+  auto second_soc = load_standalone_soc(CONFIG_PATH);
+  ASSERT_NE(first_soc, nullptr);
+  ASSERT_NE(second_soc, nullptr);
+  rocjitsu::SimulatedKfd driver({first_soc.get(), second_soc.get()}, {kGpuId, kGpuId + 1});
+  ASSERT_GE(driver.open(), 0);
+  std::array<kfd_process_device_apertures, 2> apertures{};
+  kfd_ioctl_get_process_apertures_new_args args{};
+  args.kfd_process_device_apertures_ptr = reinterpret_cast<uint64_t>(apertures.data());
+  args.num_of_nodes = apertures.size();
+  ASSERT_EQ(driver.ioctl(AMDKFD_IOC_GET_PROCESS_APERTURES_NEW, &args), 0);
+  ASSERT_EQ(args.num_of_nodes, apertures.size());
+  for (size_t i = 0; i < apertures.size(); ++i) {
+    const uint64_t stride = i * 0x10000000000ULL;
+    EXPECT_EQ(apertures[i].lds_base, (1ull << 48) + stride);
+    EXPECT_EQ(apertures[i].scratch_base, (2ull << 48) + stride);
+    EXPECT_EQ(apertures[i].gpuvm_limit, (1ull << 47) - 1);
+  }
+  driver.close();
+}
+
+// GC 12.1 reports the windows of kfd_init_apertures_v12() on every GPU, in both
+// GET_PROCESS_APERTURES_NEW and the debugger's device snapshot. rocm-dbgapi ORs
+// the LDS, private and GPUVM limits into the mask of significant address bits,
+// and ROCgdb reads every bit outside it as an address-space tag, so the private
+// limit has to span the lane id that globally addressable scratch places in bits
+// 52 and up of a generic private pointer.
+TEST_F(KfdIoctlCdna5Test, AperturesMatchTheGc121DriverInProcessAperturesAndSnapshot) {
+  constexpr uint64_t kLdsBase = 0x2000000000000000ULL;
+  constexpr uint64_t kPrivateBase = 0x1000000000000000ULL;
+  const auto expect_gc121 = [&](uint64_t lds_base, uint64_t lds_limit, uint64_t scratch_base,
+                                uint64_t scratch_limit, uint64_t gpuvm_base, uint64_t gpuvm_limit) {
+    EXPECT_EQ(lds_base, kLdsBase);
+    EXPECT_EQ(lds_limit, kLdsBase + (4ULL << 30) - 1);
+    EXPECT_EQ(scratch_base, kPrivateBase);
+    EXPECT_EQ(scratch_limit, kPrivateBase + (1ULL << 57) - 1);
+    EXPECT_EQ(gpuvm_base, 0x10000ULL);
+    EXPECT_EQ(gpuvm_limit, (1ULL << 56) - 1);
+  };
+
+  std::array<kfd_process_device_apertures, 2> apertures{};
+  {
+    // Two GPUs: the windows carry no per-ordinal shift.
+    auto first_soc = load_standalone_soc(CDNA5_CONFIG_PATH);
+    auto second_soc = load_standalone_soc(CDNA5_CONFIG_PATH);
+    ASSERT_NE(first_soc, nullptr);
+    ASSERT_NE(second_soc, nullptr);
+    rocjitsu::SimulatedKfd multi_gpu_driver({first_soc.get(), second_soc.get()},
+                                            {kCdna5GpuId, kCdna5GpuId + 1});
+    ASSERT_GE(multi_gpu_driver.open(), 0);
+    kfd_ioctl_get_process_apertures_new_args args{};
+    args.kfd_process_device_apertures_ptr = reinterpret_cast<uint64_t>(apertures.data());
+    args.num_of_nodes = apertures.size();
+    ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_GET_PROCESS_APERTURES_NEW, &args), 0);
+    ASSERT_EQ(args.num_of_nodes, apertures.size());
+    for (size_t i = 0; i < apertures.size(); ++i) {
+      EXPECT_EQ(apertures[i].gpu_id, kCdna5GpuId + i);
+      expect_gc121(apertures[i].lds_base, apertures[i].lds_limit, apertures[i].scratch_base,
+                   apertures[i].scratch_limit, apertures[i].gpuvm_base, apertures[i].gpuvm_limit);
+    }
+    multi_gpu_driver.close();
+  }
+
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = make_debug_fd();
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+  kfd_dbg_device_info_entry entry{};
+  kfd_ioctl_dbg_trap_args snapshot{};
+  snapshot.pid = enable.pid;
+  snapshot.op = KFD_IOC_DBG_TRAP_GET_DEVICE_SNAPSHOT;
+  snapshot.device_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(&entry);
+  snapshot.device_snapshot.num_devices = 1;
+  snapshot.device_snapshot.entry_size = sizeof(entry);
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
+  EXPECT_EQ(entry.gpu_id, kCdna5GpuId);
+  expect_gc121(entry.lds_base, entry.lds_limit, entry.scratch_base, entry.scratch_limit,
+               entry.gpuvm_base, entry.gpuvm_limit);
+
+  // Lane 11's generic pointer to a private variable, as ROCgdb saw it.
+  const uint64_t significant_bits = entry.lds_limit | entry.scratch_limit | entry.gpuvm_limit;
+  constexpr uint64_t kLane11PrivatePointer = 0xb07fefe8b7000cULL;
+  EXPECT_EQ(kLane11PrivatePointer & ~significant_bits, 0u);
+  // Bits above the VA's 57 bits and outside both windows stay address-space tags.
+  EXPECT_NE(~significant_bits & (7ULL << 57), 0u);
+}
+
 TEST_F(KfdIoctlTest, QueueDeletionReportsOnlyTheOwningDeviceToTheDebugger) {
   constexpr uint32_t kSecondGpuId = kGpuId + 1;
   auto first_soc = load_standalone_soc(CONFIG_PATH);

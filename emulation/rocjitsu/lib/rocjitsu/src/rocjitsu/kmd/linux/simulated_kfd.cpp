@@ -6978,6 +6978,27 @@ int SimulatedKfd::get_process_apertures_ioctl(void *arg) {
 }
 
 kfd_process_device_apertures SimulatedKfd::gpu_apertures(uint32_t ordinal) const {
+  if (ordinal < gpus_.size() && gpus_[ordinal].soc->arch() == rocjitsu::IsaFamily::Cdna5) {
+    // Mirrors kfd_init_apertures_v12() (amdkfd/kfd_flat_memory.c) with the GC 12.1
+    // values from gmc_v12_0_sw_init(): a 4 GiB LDS window at 2^61 and a 2^57-byte
+    // private window at 2^60. Globally addressable scratch puts the lane id in
+    // bits 52 and up of a generic private pointer, and dbgapi derives the
+    // address-space tag bits from these limits, so the private limit has to cover
+    // them. Every GPU reports the same windows. The GPUVM limit is the lower half
+    // of the 57-bit VA around the hole (AMDGPU_GMC_HOLE_START).
+    constexpr uint64_t lds_base = 0x2000000000000000ULL;
+    constexpr uint64_t scratch_base = 0x1000000000000000ULL;
+    return {
+        .lds_base = lds_base,
+        .lds_limit = lds_base + 0xFFFFFFFFULL,
+        .scratch_base = scratch_base,
+        .scratch_limit = scratch_base + (1ULL << 57) - 1,
+        .gpuvm_base = 0x10000ULL,
+        .gpuvm_limit = (1ULL << 56) - 1,
+        .gpu_id = gpus_[ordinal].gpu_id,
+        .pad = 0,
+    };
+  }
   // GFX10 SH_MEM_BASES represents each aperture by its high 16-bit tag.
   const bool gfx10 =
       ordinal < gpus_.size() && (gpus_[ordinal].soc->arch() == rocjitsu::IsaFamily::Rdna1 ||
