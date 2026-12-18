@@ -12,6 +12,8 @@
 #include "hip_event.hpp"
 #include "hip_mempool_impl.hpp"
 
+#include <map>
+
 namespace hip {
 
 std::vector<hip::Stream*> g_captureStreams;
@@ -79,18 +81,21 @@ inline hipMemcpy3DParms ihipLinearAsMemcpy3DParms(void* dst, const void* src, si
 inline hipError_t ihipGraphAddNode(hip::GraphNode* graphNode, hip::Graph* graph,
                                    hip::GraphNode* const* pDependencies, size_t numDependencies,
                                    bool capture, int devId) {
-  graph->AddNode(graphNode);
-  std::unordered_set<hip::GraphNode*> DuplicateDep;
-  for (size_t i = 0; i < numDependencies; i++) {
-    if ((!hip::GraphNode::isNodeValid(pDependencies[i])) ||
-        (graph != pDependencies[i]->GetParentGraph())) {
-      return hipErrorInvalidValue;
+  {
+    amd::ScopedLock lock(graph->NodeLock());
+    graph->AddNode(graphNode);
+    std::unordered_set<hip::GraphNode*> DuplicateDep;
+    for (size_t i = 0; i < numDependencies; i++) {
+      if ((!hip::GraphNode::isNodeValid(pDependencies[i])) ||
+          (graph != pDependencies[i]->GetParentGraph())) {
+        return hipErrorInvalidValue;
+      }
+      if (DuplicateDep.find(pDependencies[i]) != DuplicateDep.end()) {
+        return hipErrorInvalidValue;
+      }
+      DuplicateDep.insert(pDependencies[i]);
+      pDependencies[i]->AddEdgeDep(graphNode);
     }
-    if (DuplicateDep.find(pDependencies[i]) != DuplicateDep.end()) {
-      return hipErrorInvalidValue;
-    }
-    DuplicateDep.insert(pDependencies[i]);
-    pDependencies[i]->AddEdgeDep(graphNode);
   }
   if (capture == false) {
     {
@@ -290,7 +295,8 @@ hipError_t ihipGraphAddMemsetNode(hip::GraphNode** pGraphNode, hip::Graph* graph
 hipError_t capturehipLaunchKernelCommon(hipStream_t& stream, const void*& hostFunction,
                                         dim3& gridDim, dim3& blockDim, void**& args,
                                         size_t& sharedMemBytes, dim3& clusterDim,
-                                        bool& clusterDimsSpecified) {
+                                        bool& clusterDimsSpecified,
+                                        const amd::DynDataPrefetchConfig* dynDataPrefetchConfig) {
   ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
           "[hipGraph] Current capture node LaunchKernel on stream : %p (cluster %u,%u,%u%s)",
           stream, clusterDim.x, clusterDim.y, clusterDim.z,
@@ -318,6 +324,11 @@ hipError_t capturehipLaunchKernelCommon(hipStream_t& stream, const void*& hostFu
                              s->DeviceId(), 0, 0, 0, nodeClusterDim);
   if (status != hipSuccess) {
     return status;
+  }
+  // Keep the launch's dynamic data prefetch regions on the node; otherwise the replayed
+  // dispatch silently loses them.
+  if (dynDataPrefetchConfig != nullptr && dynDataPrefetchConfig->isEnabled()) {
+    static_cast<hip::GraphKernelNode*>(pGraphNode)->SetDynDataPrefetchConfig(*dynDataPrefetchConfig);
   }
   s->SetLastCapturedNode(pGraphNode);
   return hipSuccess;
@@ -1060,6 +1071,49 @@ hipError_t capturehipMemcpyBatchAsync(hipStream_t& stream, void**& dsts, void**&
 
   hip::Stream* capture_stream = reinterpret_cast<hip::Stream*>(stream);
   hip::GraphNode* graph_node = new hip::GraphMemcpyBatchNode(&nodeParams);
+  status = ihipGraphAddNode(graph_node, capture_stream->GetCaptureGraph(),
+                            capture_stream->GetLastCapturedNodes().data(),
+                            capture_stream->GetLastCapturedNodes().size());
+  if (status != hipSuccess) {
+    return status;
+  }
+  capture_stream->SetLastCapturedNode(graph_node);
+  return hipSuccess;
+}
+
+// Checks extended batch memcpy node parameters with hipExtMemcpyBatchAsync's rules.
+static hipError_t ValidateExtMemcpyBatchNodeParams(const hipExtMemcpyBatchNodeParams* params) {
+  return ihipValidateMemcpyBatch(params->dsts, params->srcs, params->sizes, params->sizesDst,
+                                 params->waits, params->signals, params->count, params->attrs,
+                                 params->attrsIdxs, params->numAttrs, /*failIdx=*/nullptr,
+                                 /*allowDisabledCopies=*/false);
+}
+
+hipError_t capturehipExtMemcpyBatchAsync(hipStream_t& stream, void**& dsts, void**& srcs,
+                                         size_t*& sizes, size_t*& sizesDst,
+                                         hipExtMemcpyWait*& waits, hipExtMemcpySignal*& signals,
+                                         size_t& count, hipExtMemcpyAttributes*& attrs,
+                                         size_t*& attrsIdxs, size_t& numAttrs) {
+  ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
+          "[hipGraph] Current capture node ExtMemcpyBatch on stream : %p", stream);
+  hipExtMemcpyBatchNodeParams nodeParams{};
+  nodeParams.dsts = dsts;
+  nodeParams.srcs = srcs;
+  nodeParams.sizes = sizes;
+  nodeParams.sizesDst = sizesDst;
+  nodeParams.waits = waits;
+  nodeParams.signals = signals;
+  nodeParams.count = count;
+  nodeParams.attrs = attrs;
+  nodeParams.attrsIdxs = attrsIdxs;
+  nodeParams.numAttrs = numAttrs;
+  hipError_t status = ValidateExtMemcpyBatchNodeParams(&nodeParams);
+  if (status != hipSuccess) {
+    return status;
+  }
+
+  hip::Stream* capture_stream = reinterpret_cast<hip::Stream*>(stream);
+  hip::GraphNode* graph_node = new hip::GraphExtMemcpyBatchNode(&nodeParams);
   status = ihipGraphAddNode(graph_node, capture_stream->GetCaptureGraph(),
                             capture_stream->GetLastCapturedNodes().data(),
                             capture_stream->GetLastCapturedNodes().size());
@@ -2969,6 +3023,30 @@ hipError_t hipGraphExecHostNodeSetParams(hipGraphExec_t hGraphExec, hipGraphNode
   }));
 }
 
+// Pairs captured nodes by capture stream and position on that stream, which stays the same across
+// recaptures even when several threads capture into the graph. Leaves newNodes in its original
+// order, to be paired by position, unless every node can be paired this way.
+static void PairNodesByCaptureOrigin(const std::vector<GraphNode*>& oldNodes,
+                                     std::vector<GraphNode*>& newNodes) {
+  std::map<std::pair<const void*, uint64_t>, size_t> oldIndex;
+  for (size_t i = 0; i < oldNodes.size(); ++i) {
+    if (oldNodes[i]->GetCaptureStream() == nullptr ||
+        !oldIndex.emplace(std::make_pair(oldNodes[i]->GetCaptureStream(),
+                                         oldNodes[i]->GetCaptureSeq()), i).second) {
+      return;
+    }
+  }
+  std::vector<GraphNode*> paired(oldNodes.size(), nullptr);
+  for (auto* node : newNodes) {
+    auto it = oldIndex.find(std::make_pair(node->GetCaptureStream(), node->GetCaptureSeq()));
+    if (it == oldIndex.end() || paired[it->second] != nullptr) {
+      return;
+    }
+    paired[it->second] = node;
+  }
+  newNodes = std::move(paired);
+}
+
 hipError_t hipGraphExecUpdate(hipGraphExec_t hGraphExec, hipGraph_t hGraph,
                               hipGraphNode_t* hErrorNode_out,
                               hipGraphExecUpdateResult* updateResult_out) {
@@ -2999,6 +3077,7 @@ hipError_t hipGraphExecUpdate(hipGraphExec_t hGraphExec, hipGraph_t hGraph,
 
   std::unordered_map<hip::GraphNode*, hip::GraphNode*> newToOldNodeMap;
   if (!originalTopologyUnchanged) {
+    PairNodesByCaptureOrigin(oldGraphExecNodes, newGraphNodes);
     newToOldNodeMap.reserve(newGraphNodeCount);
     for (size_t i = 0; i < newGraphNodeCount; ++i) {
       newToOldNodeMap.emplace(newGraphNodes[i], oldGraphExecNodes[i]);
@@ -3648,6 +3727,16 @@ hipError_t hipGraphAddNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
                                 reinterpret_cast<hip::GraphNode* const*>(pDependencies),
                                 numDependencies, false);
       break;
+    case hipGraphNodeTypeExtMemcpyBatch:
+      status = ValidateExtMemcpyBatchNodeParams(&nodeParams->extMemcpyBatch);
+      if (status != hipSuccess) {
+        HIP_RETURN(status);
+      }
+      node = new hip::GraphExtMemcpyBatchNode(&nodeParams->extMemcpyBatch);
+      status = ihipGraphAddNode(node, reinterpret_cast<hip::Graph*>(graph),
+                                reinterpret_cast<hip::GraphNode* const*>(pDependencies),
+                                numDependencies, false);
+      break;
     default:
       status = hipErrorInvalidValue;
       break;
@@ -3973,6 +4062,14 @@ hipError_t ihipGraphNodeSetParams(hip::GraphNode* n, hipGraphNodeParams* nodePar
       status = reinterpret_cast<hip::GraphMemcpyBatchNode*>(n)->SetParams(
           &nodeParams->memcpyBatch, exec);
       break;
+    case hipGraphNodeTypeExtMemcpyBatch:
+      status = ValidateExtMemcpyBatchNodeParams(&nodeParams->extMemcpyBatch);
+      if (status != hipSuccess) {
+        break;
+      }
+      status = reinterpret_cast<hip::GraphExtMemcpyBatchNode*>(n)->SetParams(
+          &nodeParams->extMemcpyBatch, exec);
+      break;
     default:
       status = hipErrorInvalidValue;
       break;
@@ -4047,6 +4144,9 @@ hipError_t hipGraphNodeGetParams(hipGraphNode_t node, hipGraphNodeParams* nodePa
       break;
     case hipGraphNodeTypeMemcpyBatch:
       reinterpret_cast<hip::GraphMemcpyBatchNode*>(n)->GetParams(&params.memcpyBatch);
+      break;
+    case hipGraphNodeTypeExtMemcpyBatch:
+      reinterpret_cast<hip::GraphExtMemcpyBatchNode*>(n)->GetParams(&params.extMemcpyBatch);
       break;
     case hipGraphNodeTypeEmpty:
       break;

@@ -86,6 +86,12 @@ static bool smi_not_available_from_u16(uint32_t v) {
   return smi_not_available(v) || v == std::numeric_limits<uint16_t>::max();
 }
 
+// smi_not_available() for a uint64_t gpu_metrics field amd-smi copies from the driver's
+// 32-bit one, such as the PCIe NAK counts: a value it cannot read is UINT32_MAX there.
+static bool smi_not_available_from_u32(uint64_t v) {
+  return smi_not_available(v) || v == std::numeric_limits<uint32_t>::max();
+}
+
 RdcMetricFetcherImpl::RdcMetricFetcherImpl() : task_started_(true) {
   // kick off another thread for async fetch
   updater_ = std::async(std::launch::async, [this]() {
@@ -604,21 +610,27 @@ rdc_status_t RdcMetricFetcherImpl::bulk_fetch_smi_fields(
     rdc_gpu_field_t* fields, uint32_t fields_count,
     std::vector<rdc_gpu_field_value_t>& results) {  // NOLINT
   const std::set<rdc_field_t> rdc_bulk_fields = {
-      RDC_FI_GPU_CLOCK,    // current_gfxclk * 1000000
-      RDC_FI_MEMORY_TEMP,  // temperature_mem
-      RDC_FI_GPU_TEMP,     // temperature_edge
-      RDC_FI_POWER_USAGE,  // average_socket_power
-      RDC_FI_GPU_UTIL      // average_gfx_activity
+      RDC_FI_GPU_CLOCK,                        // current_gfxclk * 1000000
+      RDC_FI_MEMORY_TEMP,                      // temperature_mem
+      RDC_FI_GPU_TEMP,                         // temperature_edge
+      RDC_FI_POWER_USAGE,                      // average_socket_power
+      RDC_FI_GPU_UTIL,                         // average_gfx_activity
+      RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY,  // pcie_lc_perf_other_end_recovery
+      RDC_FI_PCIE_NAK_SENT_COUNT_ACC,          // pcie_nak_sent_count_acc
+      RDC_FI_PCIE_NAK_RCVD_COUNT_ACC           // pcie_nak_rcvd_count_acc
   };
 
-  // Organize the fields per GPU. A partition's clock and activity are left to its own
-  // read (fetch_gpu_partition_field_()): gpu_metrics holds the whole GPU's.
+  // Organize the fields per GPU. A partition's clock, activity and PCIe counts are left to
+  // its own read (fetch_gpu_partition_field_()): gpu_metrics holds the whole GPU's.
   std::map<uint32_t, std::vector<rdc_field_t>> bulk_fields;
   for (uint32_t i = 0; i < fields_count; i++) {
     const rdc_field_t field_id = fields[i].field_id;
-    if ((field_id == RDC_FI_GPU_CLOCK || field_id == RDC_FI_GPU_UTIL) &&
-        rdc_get_info_from_entity_index(fields[i].gpu_index).entity_role ==
-            RDC_DEVICE_ROLE_PARTITION_INSTANCE) {
+    const bool partition_reads_it = field_id == RDC_FI_GPU_CLOCK || field_id == RDC_FI_GPU_UTIL ||
+                                    field_id == RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY ||
+                                    field_id == RDC_FI_PCIE_NAK_SENT_COUNT_ACC ||
+                                    field_id == RDC_FI_PCIE_NAK_RCVD_COUNT_ACC;
+    if (partition_reads_it && rdc_get_info_from_entity_index(fields[i].gpu_index).entity_role ==
+                                  RDC_DEVICE_ROLE_PARTITION_INSTANCE) {
       continue;
     }
     if (rdc_bulk_fields.find(field_id) != rdc_bulk_fields.end()) {
@@ -688,6 +700,19 @@ rdc_status_t RdcMetricFetcherImpl::bulk_fetch_smi_fields(
         case RDC_FI_GPU_UTIL:  // average_gfx_activity
           if (smi_not_available(gpu_metrics.average_gfx_activity)) continue;
           value.field_value.value.l_int = static_cast<int64_t>(gpu_metrics.average_gfx_activity);
+          break;
+        case RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY:
+          if (smi_not_available_from_u32(gpu_metrics.pcie_lc_perf_other_end_recovery)) continue;
+          value.field_value.value.l_int =
+              static_cast<int64_t>(gpu_metrics.pcie_lc_perf_other_end_recovery);
+          break;
+        case RDC_FI_PCIE_NAK_SENT_COUNT_ACC:
+          if (smi_not_available_from_u32(gpu_metrics.pcie_nak_sent_count_acc)) continue;
+          value.field_value.value.l_int = static_cast<int64_t>(gpu_metrics.pcie_nak_sent_count_acc);
+          break;
+        case RDC_FI_PCIE_NAK_RCVD_COUNT_ACC:
+          if (smi_not_available_from_u32(gpu_metrics.pcie_nak_rcvd_count_acc)) continue;
+          value.field_value.value.l_int = static_cast<int64_t>(gpu_metrics.pcie_nak_rcvd_count_acc);
           break;
         default:
           value.field_value.status = RDC_ST_NOT_SUPPORTED;

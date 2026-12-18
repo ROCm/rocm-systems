@@ -4,6 +4,7 @@
 #include "rocjitsu/vm/soc.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/stats/execution_statistics.h"
+#include "rocjitsu/vm/amdgpu/target_profile.h"
 #include "util/result.h"
 
 #include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
@@ -18,37 +19,30 @@
 #include <vector>
 
 namespace rocjitsu {
-namespace {
-
-amdgpu::SdmaPacketDialect sdma_dialect(rocjitsu::IsaFamily arch) {
-  if (arch == rocjitsu::IsaFamily::Cdna5) {
-    return amdgpu::SdmaPacketDialect::Gfx1250;
-  }
-  if (arch == rocjitsu::IsaFamily::Rdna4) {
-    return amdgpu::SdmaPacketDialect::Rdna4;
-  }
-  if (arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5) {
-    return amdgpu::SdmaPacketDialect::Gfx11Plus;
-  }
-  if (arch == rocjitsu::IsaFamily::Cdna2 || arch == rocjitsu::IsaFamily::Cdna3 ||
-      arch == rocjitsu::IsaFamily::Cdna4 || arch == rocjitsu::IsaFamily::Rdna2) {
-    return amdgpu::SdmaPacketDialect::LegacyExtendedCount;
-  }
-  return amdgpu::SdmaPacketDialect::Legacy;
-}
-
-} // namespace
-
 SoC::SoC(std::string name, amdgpu::GpuMemory *memory, rocjitsu::IsaFamily arch)
     : simdojo::CompositeComponent(std::move(name)), arch_(arch),
-      sdma_queue_scheduler_(gpu_vm_, cache_coherence_, sdma_dialect(arch_)),
-      queue_registry_(gpu_vm_), mes_engine_(gpu_vm_, queue_registry_, *this), memory_(memory) {
+      gpu_vm_(amdgpu::gpu_target_profile(arch).page_tables),
+      sdma_queue_scheduler_(gpu_vm_, cache_coherence_, amdgpu::gpu_target_profile(arch).sdma),
+      queue_registry_(gpu_vm_), memory_(memory) {
   set_weight(0);
   [[maybe_unused]] const bool installed = install_internal_address_space(memory_);
   assert(installed && "fresh SoC must accept its internal GPU address space");
 }
 
 SoC::~SoC() { release_vm_resources(); }
+
+amdgpu::MesEngine *SoC::mes_engine() {
+  const auto *protocol = amdgpu::gpu_target_profile(arch_).mes;
+  if (!protocol) {
+    return nullptr;
+  }
+  if (!mes_engine_) {
+    amdgpu::ComputeQueueBindingProvider &bindings = *this;
+    mes_engine_ =
+        std::make_unique<amdgpu::MesEngine>(gpu_vm_, queue_registry_, bindings, *protocol);
+  }
+  return mes_engine_.get();
+}
 
 void SoC::set_statistics(StatisticsSessionHandle session, uint32_t gpu_index) {
   if (session == statistics_ && gpu_index == statistics_gpu_index_)
@@ -79,19 +73,28 @@ void SoC::set_statistics(StatisticsSessionHandle session, uint32_t gpu_index) {
   set_plugin_group(std::move(group));
 }
 
+bool SoC::has_pending_statistics_work(std::optional<uint32_t> process_id,
+                                      std::optional<uint32_t> queue_id) {
+  if (!statistics_) {
+    return false;
+  }
+  bool pending = sdma_queue_scheduler_.has_pending_statistics_work(process_id, queue_id);
+  for_each_cp([&](amdgpu::CommandProcessor *cp) {
+    pending |= cp->has_pending_statistics_work(process_id, queue_id);
+  });
+  for (const amdgpu::ComputeUnitCore *cu : all_cus()) {
+    if (process_id ? cu->has_active_wfs_for_process(*process_id, queue_id) : cu->has_active_wfs()) {
+      return true;
+    }
+  }
+  return pending;
+}
+
 void SoC::mark_statistics_incomplete_if_pending(std::optional<uint32_t> process_id,
                                                 std::optional<uint32_t> queue_id) {
-  if (!statistics_)
-    return;
-  if (sdma_queue_scheduler_.has_pending_statistics_work(process_id, queue_id))
+  if (has_pending_statistics_work(process_id, queue_id)) {
     statistics_->value.mark_incomplete();
-  for_each_cp([&](amdgpu::CommandProcessor *cp) {
-    if (cp->has_pending_statistics_work(process_id, queue_id))
-      statistics_->value.mark_incomplete();
-  });
-  for (const amdgpu::ComputeUnitCore *cu : all_cus())
-    if (process_id ? cu->has_active_wfs_for_process(*process_id, queue_id) : cu->has_active_wfs())
-      statistics_->value.mark_incomplete();
+  }
 }
 
 void SoC::release_vm_resources() {
@@ -103,7 +106,9 @@ void SoC::release_vm_resources() {
   // Composite children (including CPs) may be adopted by VirtualMachine.
   // Release every child-held VM lease before either owner's child list starts
   // destroying components, while gpu_vm_ is still alive.
-  (void)mes_engine_.teardown_queues();
+  if (mes_engine_) {
+    (void)mes_engine_->teardown_queues();
+  }
   queue_registry_.close_all();
   for_each_cp([](amdgpu::CommandProcessor *cp) { cp->shutdown(); });
   sdma_queue_scheduler_.shutdown();
@@ -325,29 +330,28 @@ util::Result SoC::configure(const Config &config, util::DiagnosticEmitter emit_e
 }
 
 util::Result SoC::set_arch(rocjitsu::IsaFamily arch, util::DiagnosticEmitter emit_error) {
-  if (!sdma_queue_scheduler_.set_packet_dialect(sdma_dialect(arch))) {
+  const auto profile = amdgpu::gpu_target_profile(arch);
+  const bool change_format = profile.page_tables != amdgpu::gpu_target_profile(arch_).page_tables;
+  if (change_format &&
+      gpu_vm_.active_address_spaces() != (gpu_vm_.lookup(internal_address_space_) ? 1u : 0u)) {
+    return emit_error.emit() << "SoC page-table format cannot change with guest address spaces";
+  }
+  if (!sdma_queue_scheduler_.set_packet_dialect(profile.sdma)) {
     return emit_error.emit() << "SoC architecture cannot change while copy queues are active";
+  }
+  if (change_format) {
+    gpu_vm_.configure_page_tables(profile.page_tables);
   }
   arch_ = arch;
   return util::Result::success();
 }
 
-std::optional<amdgpu::ComputeQueueBindingPlan> SoC::make_aql(uint32_t /*queue_ordinal*/) {
-  amdgpu::CommandProcessor *owner = assign_queue_owner_cp(0);
-  if (owner == nullptr) {
-    return std::nullopt;
-  }
-  // The PCI discovery profile currently exposes one graphics instance even
-  // when the simulation config contains additional XCDs. A MES-created queue
-  // must therefore stay on its selected owner: fanning it out would execute on
-  // XCDs the guest did not size resources such as scratch for. The simulated
-  // KFD path enables fan-out separately when it publishes every XCD.
-  return amdgpu::ComputeQueueBindingPlan{
-      .factory = amdgpu::make_compute_queue_binding_factory(*owner), .xcd_fanout = false};
-}
-
-std::optional<amdgpu::ComputeQueueBindingPlan> SoC::make_pm4(uint32_t /*queue_ordinal*/,
-                                                             amdgpu::Pm4PacketCallbacks callbacks) {
+std::optional<amdgpu::ComputeQueueBindingPlan>
+SoC::make_compute_plan(uint32_t /*ordinal*/, amdgpu::QueuePacketFormat /*format*/,
+                       amdgpu::Pm4PacketCallbacks callbacks) {
+  // PCI discovery exposes one graphics instance. The guest only sizes
+  // resources such as scratch for that instance. The simulated KFD path
+  // enables fan-out separately when it publishes every XCD.
   amdgpu::CommandProcessor *owner = assign_queue_owner_cp(0);
   if (owner == nullptr) {
     return std::nullopt;

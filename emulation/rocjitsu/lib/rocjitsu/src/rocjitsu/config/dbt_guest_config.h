@@ -57,6 +57,8 @@ struct DbtHostConfig {
 /// tools hook translates guest code and maps guest-agent execution calls to the
 /// selected hardware or simulated host agent.
 struct DbtGuestConfig {
+  std::optional<uint64_t> host_cpu_flags =
+      std::nullopt;              ///< Explicit host dispatch for guest-code translation.
   bool enabled = false;          ///< True when GuestKfd mode is active.
   std::string guest_isa;         ///< Guest ISA advertised by the synthetic agent.
   DbtHostConfig host;            ///< Host translation and execution target.
@@ -138,6 +140,11 @@ bool write_dbt_runtime_config_handoff(const std::string &config_path, const DbtG
 /// @brief Parse the config path and optional resolved GPU ID from a runtime handoff.
 /// @returns std::nullopt when the first line does not contain a config path.
 std::optional<DbtRuntimeConfigHandoff> parse_dbt_runtime_config_handoff(std::string_view contents);
+
+/// Parse a previously read configuration and validate its resolved host ID.
+util::FailureOr<DbtGuestConfig>
+parse_dbt_guest_config_from_handoff(const DbtRuntimeConfigHandoff &handoff, const std::string &json,
+                                    util::DiagnosticEmitter emit_error);
 
 /// @brief Load and validate the DBT guest config referenced by a runtime handoff.
 /// @returns Failure with a diagnostic when loading the referenced config fails,

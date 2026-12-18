@@ -162,7 +162,7 @@ void GpuQueueRegistry::release_operation(const std::shared_ptr<QueueRecord> &que
   condition_.notify_all();
 }
 
-void GpuQueueRegistry::close(std::shared_ptr<QueueRecord> queue) {
+void GpuQueueRegistry::close(std::shared_ptr<QueueRecord> queue, QueueHandle handle) {
   queue->close_binding();
   const bool released = gpu_vm_.release_queue(queue->identity.address_space);
   assert(released);
@@ -171,6 +171,19 @@ void GpuQueueRegistry::close(std::shared_ptr<QueueRecord> queue) {
     std::lock_guard lock(mutex_);
     assert(queue->state == QueueState::Closing);
     assert(active_closes_ != 0);
+    // Reserve the identity until the binding and its VM lease are gone.
+    // close_all() already detached every slot with admission disabled.
+    if (handle) {
+      Slot &slot = slots_[handle.slot];
+      assert(slot.generation == handle.generation);
+      assert(slot.queue == queue);
+      slot.queue.reset();
+      ++slot.generation;
+      if (slot.generation == 0) {
+        ++slot.generation;
+      }
+      free_slots_.push_back(handle.slot);
+    }
     queue->state = QueueState::Dead;
     --active_closes_;
     condition_.notify_all();
@@ -239,7 +252,16 @@ QueueReconfigureResult GpuQueueRegistry::reconfigure_queue(QueueHandle handle,
   if (!queue) {
     return {};
   }
+  std::lock_guard control(queue->control_mutex);
   return {.found = true, .status = queue->binding->reconfigure(request)};
+}
+
+QueueCuSelectionStatus GpuQueueRegistry::set_cu_mask(QueueHandle handle, const QueueCuMask &mask) {
+  OperationLease queue = acquire_operation(handle);
+  if (!queue)
+    return QueueCuSelectionStatus::Stale;
+  std::lock_guard control(queue->control_mutex);
+  return queue->binding->set_cu_mask(mask);
 }
 
 QueueSubmissionResult GpuQueueRegistry::submit_producer(QueueHandle handle,
@@ -255,7 +277,19 @@ QueueCloseResult GpuQueueRegistry::unregister_queue(QueueHandle handle, QueueClo
   std::shared_ptr<QueueRecord> queue;
   {
     std::unique_lock lock(mutex_);
-    condition_.wait(lock, [this]() { return !close_all_in_progress_; });
+    // Preemption and forced removal fence any earlier close before the caller releases
+    // queue memory. A graceful close may reopen the handle for us to cancel.
+    condition_.wait(lock, [&]() {
+      if (close_all_in_progress_) {
+        return false;
+      }
+      if (mode == QueueCloseMode::Graceful || !handle || handle.slot >= slots_.size()) {
+        return true;
+      }
+      const Slot &slot = slots_[handle.slot];
+      return slot.generation != handle.generation || !slot.queue ||
+             slot.queue->state != QueueState::Closing;
+    });
     queue = find_locked(handle);
     if (!queue) {
       return {};
@@ -268,6 +302,7 @@ QueueCloseResult GpuQueueRegistry::unregister_queue(QueueHandle handle, QueueClo
   QueuePreemptionState preemption;
   const QueuePrepareCloseStatus prepared =
       mode == QueueCloseMode::ForceCancel ? QueuePrepareCloseStatus::Ready
+      : mode == QueueCloseMode::Destroy   ? queue->binding->prepare_destroy_close()
       : mode == QueueCloseMode::Preempt   ? queue->binding->prepare_preempt_close(preemption)
                                           : queue->binding->prepare_close();
   if (prepared != QueuePrepareCloseStatus::Ready) {
@@ -280,19 +315,7 @@ QueueCloseResult GpuQueueRegistry::unregister_queue(QueueHandle handle, QueueClo
                                                                 : QueueCloseStatus::Faulted};
   }
 
-  {
-    std::lock_guard lock(mutex_);
-    Slot &slot = slots_[handle.slot];
-    assert(slot.generation == handle.generation);
-    assert(slot.queue == queue);
-    slot.queue.reset();
-    ++slot.generation;
-    if (slot.generation == 0) {
-      ++slot.generation;
-    }
-    free_slots_.push_back(handle.slot);
-  }
-  close(std::move(queue));
+  close(std::move(queue), handle);
   return {.found = true, .status = QueueCloseStatus::Closed, .preemption = preemption};
 }
 

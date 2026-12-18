@@ -11,10 +11,8 @@
 #include "core/demangler.hpp"
 #include "core/node_info.hpp"
 #include "core/perfetto/category_registry.hpp"
-#include "core/perfetto/counter_track.hpp"
 #include "core/perfetto/emitter.hpp"
 #include "core/perfetto/engine.hpp"
-#include "core/track_registry.hpp"
 #include "core/utility.hpp"
 #include "library/pmc/collectors/hipfile/sample.hpp"
 #include "library/pmc/collectors/hipfile/types.hpp"
@@ -27,7 +25,9 @@
 #include <charconv>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <functional>
+#include <map>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -38,6 +38,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <rocprofiler-sdk/buffer_tracing.h>
 #include <rocprofiler-sdk/context.h>
@@ -53,7 +54,109 @@ namespace rocprofsys::trace_cache
 
 namespace
 {
+// Per-counter-category track table. Each <Tp> instantiation owns its own
+// map of CounterTrack handles keyed by (numeric index, sub-index) so a
+// caller writing TRACE_COUNTER for tag <Tp> can look up or lazily create
+// the track without colliding with other tag types. Mutex-protected
+// because emplace() mutates the underlying maps; at() is only safe while
+// no concurrent emplace fires on the same _idx, and production call sites
+// guard emplace under std::call_once before the first at().
+template <typename Tp>
+struct counter_track
+{
+    using category_type = Tp;
+    using track_map_t   = std::map<std::uint32_t, std::vector<::perfetto::CounterTrack>>;
+    using name_map_t = std::map<std::uint32_t, std::vector<std::unique_ptr<std::string>>>;
+    using data_t     = std::pair<name_map_t, track_map_t>;
+
+    static auto   init() { (void) get_data(); }
+    static auto   exists(size_t _idx, std::int64_t _n = -1);
+    static size_t size(size_t _idx);
+    static auto emplace(size_t _idx, const std::string& _v, const char* _units = nullptr,
+                        const char* _category = nullptr, std::int64_t _mult = 1,
+                        bool _incr = false);
+
+    static ::perfetto::CounterTrack at(size_t _idx, size_t _n)
+    {
+        std::lock_guard<std::mutex> const _lk{ get_mutex() };
+        return get_data().second.at(_idx).at(_n);
+    }
+
+private:
+    static data_t& get_data()
+    {
+        static auto _v = data_t{};
+        return _v;
+    }
+    static std::mutex& get_mutex()
+    {
+        static std::mutex _m{};
+        return _m;
+    }
+};
+
+template <typename Tp>
+auto
+counter_track<Tp>::exists(size_t _idx, std::int64_t _n)
+{
+    std::lock_guard<std::mutex> const _lk{ get_mutex() };
+    bool const                        _v = get_data().second.contains(_idx);
+    if(_n < 0 || !_v)
+    {
+        return _v;
+    }
+    return static_cast<size_t>(_n) < get_data().second.at(_idx).size();
+}
+
+template <typename Tp>
+size_t
+counter_track<Tp>::size(size_t _idx)
+{
+    std::lock_guard<std::mutex> _lk{ get_mutex() };
+    bool                        _v = get_data().second.contains(_idx);
+    if(!_v)
+    {
+        return 0;
+    }
+    return get_data().second.at(_idx).size();
+}
+
+template <typename Tp>
+auto
+counter_track<Tp>::emplace(size_t _idx, const std::string& _v, const char* _units,
+                           const char* _category, std::int64_t _mult, bool _incr)
+{
+    std::lock_guard<std::mutex> const _lk{ get_mutex() };
+    auto&                             _name_data  = get_data().first[_idx];
+    auto&                             _track_data = get_data().second[_idx];
+
+    auto const  _index     = _track_data.size();
+    auto&       _name      = _name_data.emplace_back(std::make_unique<std::string>(_v));
+    const char* _name_cstr = _name->c_str();
+    const char* _unit_name = nullptr;
+    if(_units && strlen(_units) > 0)
+    {
+        auto& _unit_str = _name_data.emplace_back(std::make_unique<std::string>(_units));
+        _unit_name      = _unit_str->c_str();
+    }
+    _track_data.emplace_back(
+        ::perfetto::CounterTrack{ ::perfetto::DynamicString{ _name_cstr } }
+            .set_unit_name(_unit_name)
+            .set_category(_category)
+            .set_unit_multiplier(_mult)
+            .set_is_incremental(_incr));
+    return _index;
+}
+
 constexpr const char* ROCM_COUNTER_UNIT = "Unit Count";
+
+struct pmc_track_info
+{
+    const char*                        default_units;
+    std::function<bool(std::uint64_t)> exists_fn;
+    std::function<void(std::uint64_t, const std::string&, const std::string&)> emplace_fn;
+    std::function<void(std::uint64_t, std::uint64_t, std::uint64_t, double)>   trace_fn;
+};
 
 struct annotation_entry
 {
@@ -167,14 +270,10 @@ resolve_kfd_migration_gpu_bucket(
 
 template <typename CategoryT>
 ::perfetto::Track
-get_track(CategoryT, const std::string& name, std::uint64_t hash_arg)
+get_track(core::perfetto::track_names_t& _track_uuids, CategoryT, const std::string& name,
+          std::uint64_t hash_arg)
 {
     auto _uuid = core::perfetto::get_perfetto_category_uuid<CategoryT>(hash_arg);
-
-    const std::lock_guard<std::mutex> _lk{
-        core::perfetto::get_perfetto_track_uuids_mutex()
-    };
-    auto& _track_uuids = core::perfetto::get_perfetto_track_uuids();
 
     const auto _parent = core::perfetto::get_active_process_track();
     if(_track_uuids.find(_uuid) == _track_uuids.end())
@@ -190,61 +289,51 @@ get_track(CategoryT, const std::string& name, std::uint64_t hash_arg)
     return ::perfetto::Track(_uuid, _parent);
 }
 
-using amd_smi_gfx_track   = core::perfetto::counter_track<category::amd_smi_gfx_busy>;
-using amd_smi_umc_track   = core::perfetto::counter_track<category::amd_smi_umc_busy>;
-using amd_smi_mm_track    = core::perfetto::counter_track<category::amd_smi_mm_busy>;
-using amd_smi_temp_track  = core::perfetto::counter_track<category::amd_smi_temp>;
-using amd_smi_power_track = core::perfetto::counter_track<category::amd_smi_power>;
-using amd_smi_mem_track   = core::perfetto::counter_track<category::amd_smi_memory_usage>;
-using amd_smi_vcn_track   = core::perfetto::counter_track<category::amd_smi_vcn_activity>;
-using amd_smi_jpeg_track = core::perfetto::counter_track<category::amd_smi_jpeg_activity>;
-using amd_smi_xgmi_link_width_track =
-    core::perfetto::counter_track<category::amd_smi_xgmi_link_width>;
-using amd_smi_xgmi_link_speed_track =
-    core::perfetto::counter_track<category::amd_smi_xgmi_link_speed>;
-using amd_smi_xgmi_read_track =
-    core::perfetto::counter_track<category::amd_smi_xgmi_read_data>;
-using amd_smi_xgmi_write_track =
-    core::perfetto::counter_track<category::amd_smi_xgmi_write_data>;
-using amd_smi_pcie_link_width_track =
-    core::perfetto::counter_track<category::amd_smi_pcie_link_width>;
-using amd_smi_pcie_link_speed_track =
-    core::perfetto::counter_track<category::amd_smi_pcie_link_speed>;
+using amd_smi_gfx_track             = counter_track<category::amd_smi_gfx_busy>;
+using amd_smi_umc_track             = counter_track<category::amd_smi_umc_busy>;
+using amd_smi_mm_track              = counter_track<category::amd_smi_mm_busy>;
+using amd_smi_temp_track            = counter_track<category::amd_smi_temp>;
+using amd_smi_power_track           = counter_track<category::amd_smi_power>;
+using amd_smi_mem_track             = counter_track<category::amd_smi_memory_usage>;
+using amd_smi_vcn_track             = counter_track<category::amd_smi_vcn_activity>;
+using amd_smi_jpeg_track            = counter_track<category::amd_smi_jpeg_activity>;
+using amd_smi_xgmi_link_width_track = counter_track<category::amd_smi_xgmi_link_width>;
+using amd_smi_xgmi_link_speed_track = counter_track<category::amd_smi_xgmi_link_speed>;
+using amd_smi_xgmi_read_track       = counter_track<category::amd_smi_xgmi_read_data>;
+using amd_smi_xgmi_write_track      = counter_track<category::amd_smi_xgmi_write_data>;
+using amd_smi_pcie_link_width_track = counter_track<category::amd_smi_pcie_link_width>;
+using amd_smi_pcie_link_speed_track = counter_track<category::amd_smi_pcie_link_speed>;
 using amd_smi_pcie_bandwidth_acc_track =
-    core::perfetto::counter_track<category::amd_smi_pcie_bandwidth_acc>;
+    counter_track<category::amd_smi_pcie_bandwidth_acc>;
 using amd_smi_pcie_bandwidth_inst_track =
-    core::perfetto::counter_track<category::amd_smi_pcie_bandwidth_inst>;
-using amd_smi_sdma_track = core::perfetto::counter_track<category::amd_smi_sdma_usage>;
-using amd_smi_gfx_clock_track =
-    core::perfetto::counter_track<category::amd_smi_gfx_clock>;
-using amd_smi_mem_clock_track =
-    core::perfetto::counter_track<category::amd_smi_mem_clock>;
-using amd_smi_nic_rx_cnp_pkts_track =
-    core::perfetto::counter_track<category::amd_smi_nic_rx_cnp_pkts>;
-using amd_smi_nic_tx_cnp_pkts_track =
-    core::perfetto::counter_track<category::amd_smi_nic_tx_cnp_pkts>;
+    counter_track<category::amd_smi_pcie_bandwidth_inst>;
+using amd_smi_sdma_track            = counter_track<category::amd_smi_sdma_usage>;
+using amd_smi_gfx_clock_track       = counter_track<category::amd_smi_gfx_clock>;
+using amd_smi_mem_clock_track       = counter_track<category::amd_smi_mem_clock>;
+using amd_smi_nic_rx_cnp_pkts_track = counter_track<category::amd_smi_nic_rx_cnp_pkts>;
+using amd_smi_nic_tx_cnp_pkts_track = counter_track<category::amd_smi_nic_tx_cnp_pkts>;
 using amd_smi_nic_rx_ucast_bytes_track =
-    core::perfetto::counter_track<category::amd_smi_nic_rx_ucast_bytes>;
+    counter_track<category::amd_smi_nic_rx_ucast_bytes>;
 using amd_smi_nic_tx_ucast_bytes_track =
-    core::perfetto::counter_track<category::amd_smi_nic_tx_ucast_bytes>;
+    counter_track<category::amd_smi_nic_tx_ucast_bytes>;
 using amd_smi_nic_rx_ucast_pkts_track =
-    core::perfetto::counter_track<category::amd_smi_nic_rx_ucast_pkts>;
+    counter_track<category::amd_smi_nic_rx_ucast_pkts>;
 using amd_smi_nic_tx_ucast_pkts_track =
-    core::perfetto::counter_track<category::amd_smi_nic_tx_ucast_pkts>;
+    counter_track<category::amd_smi_nic_tx_ucast_pkts>;
 using amd_smi_nic_tx_rdma_ack_timeout_track =
-    core::perfetto::counter_track<category::amd_smi_nic_tx_rdma_ack_timeout>;
+    counter_track<category::amd_smi_nic_tx_rdma_ack_timeout>;
 using amd_smi_nic_resp_tx_pkt_seq_err_track =
-    core::perfetto::counter_track<category::amd_smi_nic_resp_tx_pkt_seq_err>;
+    counter_track<category::amd_smi_nic_resp_tx_pkt_seq_err>;
 using amd_smi_nic_req_rx_pkt_seq_err_track =
-    core::perfetto::counter_track<category::amd_smi_nic_req_rx_pkt_seq_err>;
+    counter_track<category::amd_smi_nic_req_rx_pkt_seq_err>;
 using amd_smi_nic_req_rx_impl_nak_seq_err_track =
-    core::perfetto::counter_track<category::amd_smi_nic_req_rx_impl_nak_seq_err>;
+    counter_track<category::amd_smi_nic_req_rx_impl_nak_seq_err>;
 
 // Unified Memory counter tracks
 using unified_memory_migration_throughput_track =
-    core::perfetto::counter_track<category::unified_memory_migration_throughput>;
+    counter_track<category::unified_memory_migration_throughput>;
 using unified_memory_fault_rate_track =
-    core::perfetto::counter_track<category::unified_memory_fault_rate>;
+    counter_track<category::unified_memory_fault_rate>;
 
 template <typename Track>
 bool
@@ -373,14 +462,15 @@ emit_pcie_metrics(std::uint32_t device_id, size_t ts,
 
 template <typename Category>
 void
-write_sampling_track_data(const struct backtrace_region_sample& _sample,
+write_sampling_track_data(core::perfetto::track_names_t&        track_names,
+                          const struct backtrace_region_sample& _sample,
                           bool                                  use_annotations)
 {
     auto       thread_id = _sample.thread_id;
     auto const main_name = _sample.name;
 
     auto const track =
-        get_track(Category{}, std::string{ _sample.track_name }, thread_id);
+        get_track(track_names, Category{}, std::string{ _sample.track_name }, thread_id);
 
     auto add_annotations = [&](::perfetto::EventContext& ctx) {
         if(!use_annotations)
@@ -420,7 +510,8 @@ write_sampling_track_data(const struct backtrace_region_sample& _sample,
 
 template <typename CategoryT>
 void
-write_in_time_sample_data(CategoryT, const in_time_sample& _sample, bool use_annotations)
+write_in_time_sample_data(core::perfetto::track_names_t& track_names, CategoryT,
+                          const in_time_sample& _sample, bool use_annotations)
 {
     const auto event_metadata = nlohmann::json::parse(_sample.event_metadata);
 
@@ -433,7 +524,7 @@ write_in_time_sample_data(CategoryT, const in_time_sample& _sample, bool use_ann
 
     const auto track_uuid = std::hash<std::string>{}(track_name);
 
-    auto track                    = get_track(CategoryT{}, track_name, track_uuid);
+    auto track = get_track(track_names, CategoryT{}, track_name, track_uuid);
     auto add_perfetto_annotations = [&](::perfetto::EventContext ctx) {
         if(!use_annotations)
         {
@@ -453,23 +544,25 @@ write_in_time_sample_data(CategoryT, const in_time_sample& _sample, bool use_ann
 // based on runtime category_enum_id, using category_type_id mapping from categories.hpp
 template <size_t... Idx>
 bool
-dispatch_in_time_sample(size_t category_enum_id, const in_time_sample& _sample,
+dispatch_in_time_sample(core::perfetto::track_names_t& track_names,
+                        size_t category_enum_id, const in_time_sample& _sample,
                         bool use_annotations, std::index_sequence<Idx...>)
 {
     return ((category_enum_id == Idx
-                 ? (write_in_time_sample_data(category_type_id_t<Idx>{}, _sample,
-                                              use_annotations),
+                 ? (write_in_time_sample_data(track_names, category_type_id_t<Idx>{},
+                                              _sample, use_annotations),
                     true)
                  : false) ||
             ...);
 }
 
 inline bool
-dispatch_in_time_sample(size_t category_enum_id, const in_time_sample& _sample,
+dispatch_in_time_sample(core::perfetto::track_names_t& track_names,
+                        size_t category_enum_id, const in_time_sample& _sample,
                         bool use_annotations)
 {
     return dispatch_in_time_sample(
-        category_enum_id, _sample, use_annotations,
+        track_names, category_enum_id, _sample, use_annotations,
         rocprofsys::utility::make_index_sequence_range<1, ROCPROFSYS_CATEGORY_LAST>{});
 }
 
@@ -479,44 +572,43 @@ hip_activity_stream_track_desc(std::uint64_t _stream_id_v)
     return fmt::format("HIP Activity Stream {}", _stream_id_v);
 }
 
-template <typename QueueCategory, typename QueueTrackFactory, typename Annotate>
+template <typename QueueCategory, typename QueueTrackFactory, typename StreamTrackFactory,
+          typename Annotate>
 void
 emit_grouped_event(bool group_by_queue, QueueCategory queue_cat,
-                   QueueTrackFactory&& make_queue_track, std::uint64_t stream_id,
-                   const char* push_name, const char* pop_name, std::uint64_t beg_ts,
-                   std::uint64_t end_ts, std::uint64_t corr_id, const Annotate& annotate)
+                   QueueTrackFactory&&  make_queue_track,
+                   StreamTrackFactory&& make_stream_track, const char* push_name,
+                   const char* pop_name, std::uint64_t beg_ts, std::uint64_t end_ts,
+                   std::uint64_t corr_id, const Annotate& annotate)
 {
     const auto _flow = ::perfetto::Flow::ProcessScoped(corr_id);
     if(group_by_queue)
     {
         const auto _track = std::forward<QueueTrackFactory>(make_queue_track)();
-        core::perfetto::push_perfetto(queue_cat, push_name, _track, beg_ts, _flow,
-                                      annotate);
-        core::perfetto::pop_perfetto(queue_cat, pop_name, _track, end_ts);
+        core::perfetto::push_perfetto_track(queue_cat, push_name, _track, beg_ts, _flow,
+                                            annotate);
+        core::perfetto::pop_perfetto_track(queue_cat, pop_name, _track, end_ts);
     }
     else
     {
-        const auto _track = core::perfetto::get_perfetto_track(
-            category::rocm_hip_stream{}, hip_activity_stream_track_desc, stream_id);
-        core::perfetto::push_perfetto(category::rocm_hip_stream{}, push_name, _track,
-                                      beg_ts, _flow, annotate);
-        core::perfetto::pop_perfetto(category::rocm_hip_stream{}, pop_name, _track,
-                                     end_ts);
+        const auto _track = std::forward<StreamTrackFactory>(make_stream_track)();
+        core::perfetto::push_perfetto_track(category::rocm_hip_stream{}, push_name,
+                                            _track, beg_ts, _flow, annotate);
+        core::perfetto::pop_perfetto_track(category::rocm_hip_stream{}, pop_name, _track,
+                                           end_ts);
     }
 }
 }  // namespace
 
 perfetto_processor_t::perfetto_processor_t(
     const std::shared_ptr<metadata_registry>& metadata,
-    const std::shared_ptr<agent_manager>& agent_mngr, pid_t pid,
-    [[maybe_unused]] pid_t ppid, rocprofsys::track_registry& tracks)
+    const std::shared_ptr<agent_manager>& agent_mngr, pid_t pid)
 : sample_processor_interface()
 , m_metadata(*metadata)
 , m_process_id(pid)
 , m_agent_manager(*agent_mngr)
 , m_use_annotations(config::get_perfetto_annotations())
 , m_default_group_by_queue(config::get_group_by_queue())
-, m_tracks(tracks)
 {
     for(const auto& agent_ptr : m_agent_manager.get_agents())
     {
@@ -537,11 +629,8 @@ void
 perfetto_processor_t::prepare_for_processing()
 {
     LOG_DEBUG("Preparing perfetto processor for pid={}", m_process_id);
-    // Bind this parser thread to the engine-owned registry so track-uuid
-    // creates land in the engine's registry instead of the lazy
-    // process-global default. Tag the thread's emissions with our pid so
-    // the cached interceptor TLS keys them correctly.
-    set_active_track_registry(&m_tracks);
+    // Tag this parser thread's emissions with our pid so the cached interceptor
+    // TLS keys them correctly.
     core::set_emitting_pid(static_cast<int>(m_process_id));
     // Emit the per-pid ProcessTrack descriptor up front so every per-pid
     // sink carries it (and so single_file concat shows the cached pid as
@@ -555,16 +644,9 @@ template <typename CategoryT, typename FuncT, typename... Args>
 ::perfetto::Track
 perfetto_processor_t::get_or_create_track(CategoryT, FuncT&& desc_gen, Args&&... args)
 {
-    const auto _uuid = core::perfetto::get_perfetto_category_uuid<CategoryT>(args...);
-    auto const it    = m_track_cache.find(_uuid);
-    if(it != m_track_cache.end())
-    {
-        return it->second;
-    }
-    auto _track = core::perfetto::get_perfetto_track(
-        CategoryT{}, std::forward<FuncT>(desc_gen), std::forward<Args>(args)...);
-    m_track_cache.emplace(_uuid, _track);
-    return _track;
+    return core::perfetto::get_perfetto_track(m_track_names, CategoryT{},
+                                              std::forward<FuncT>(desc_gen),
+                                              std::forward<Args>(args)...);
 }
 
 ::perfetto::ThreadTrack
@@ -669,8 +751,12 @@ perfetto_processor_t::handle(const kernel_dispatch_sample& _kds)
         return get_or_create_track(category::rocm_kernel_dispatch{}, _track_desc,
                                    _agent_device_id, _queue_id_handle);
     };
+    auto const _make_stream_track = [&] {
+        return get_or_create_track(category::rocm_hip_stream{},
+                                   hip_activity_stream_track_desc, _stream_handle);
+    };
     emit_grouped_event(_group_by_queue, category::rocm_kernel_dispatch{},
-                       _make_queue_track, _stream_handle, kernel_name.c_str(),
+                       _make_queue_track, _make_stream_track, kernel_name.c_str(),
                        kernel_name.c_str(), _beg_ts, _end_ts, _corr_id, add_annotations);
 }
 
@@ -694,7 +780,7 @@ perfetto_processor_t::handle(const scratch_memory_sample& _sms)
 // allocation_size field, so counter tracks are not needed
 #if ROCPROFSYS_ROCM_VERSION >= 70002
     using counter_track =
-        core::perfetto::counter_track<rocprofiler_buffer_tracing_scratch_memory_record_t>;
+        counter_track<rocprofiler_buffer_tracing_scratch_memory_record_t>;
 
     if(!counter_track::exists(_agent_device_id))
     {
@@ -738,9 +824,13 @@ perfetto_processor_t::handle(const scratch_memory_sample& _sms)
     auto const _make_queue_track = [&] {
         return get_or_create_track(category::rocm_scratch_memory{}, _track_desc_events);
     };
+    auto const _make_stream_track = [&] {
+        return get_or_create_track(category::rocm_hip_stream{},
+                                   hip_activity_stream_track_desc, _stream_id);
+    };
     emit_grouped_event(_group_by_queue, category::rocm_scratch_memory{},
-                       _make_queue_track, _stream_id, _sms.name.data(), "", _beg_ts,
-                       _end_ts, _corr_id, add_perfetto_annotations);
+                       _make_queue_track, _make_stream_track, _sms.name.data(), "",
+                       _beg_ts, _end_ts, _corr_id, add_perfetto_annotations);
 }
 
 void
@@ -789,9 +879,13 @@ perfetto_processor_t::handle(const memory_copy_sample& _mcs)
         return get_or_create_track(category::rocm_memory_copy{}, _track_desc,
                                    _dst_agent_log_node_id, _thrd_id);
     };
+    auto const _make_stream_track = [&] {
+        return get_or_create_track(category::rocm_hip_stream{},
+                                   hip_activity_stream_track_desc, _stream_id);
+    };
     emit_grouped_event(_group_by_queue, category::rocm_memory_copy{}, _make_queue_track,
-                       _stream_id, _mcs.name.data(), "", _beg_ts, _end_ts, _corr_id,
-                       add_perfetto_annotations);
+                       _make_stream_track, _mcs.name.data(), "", _beg_ts, _end_ts,
+                       _corr_id, add_perfetto_annotations);
 }
 
 void
@@ -835,9 +929,9 @@ perfetto_processor_t::handle([[maybe_unused]] const memory_allocate_sample& _mas
         auto _agent_logical_node_id =
             m_agent_manager.get_agent_by_handle(_mas.agent_id_handle).logical_node_id;
 
-        const auto _track = core::perfetto::get_perfetto_track(
-            category::rocm_memory_allocate{}, _track_desc, _agent_logical_node_id,
-            _thrd_id);
+        const auto _track =
+            get_or_create_track(category::rocm_memory_allocate{}, _track_desc,
+                                _agent_logical_node_id, _thrd_id);
 
         auto add_perfetto_annotations = [&](::perfetto::EventContext ctx) {
             if(!m_use_annotations)
@@ -855,11 +949,11 @@ perfetto_processor_t::handle([[maybe_unused]] const memory_allocate_sample& _mas
                                 { .key = "address", .value = _addr_val } });
         };
 
-        core::perfetto::push_perfetto(category::rocm_memory_allocate{}, operation, _track,
-                                      _beg_ts, ::perfetto::Flow::ProcessScoped(_corr_id),
-                                      add_perfetto_annotations);
-        core::perfetto::pop_perfetto(category::rocm_memory_allocate{}, "", _track,
-                                     _end_ts);
+        core::perfetto::push_perfetto_track(
+            category::rocm_memory_allocate{}, operation, _track, _beg_ts,
+            ::perfetto::Flow::ProcessScoped(_corr_id), add_perfetto_annotations);
+        core::perfetto::pop_perfetto_track(category::rocm_memory_allocate{}, "", _track,
+                                           _end_ts);
     }
 #endif
 }
@@ -969,19 +1063,15 @@ perfetto_processor_t::handle(const region_sample& _rs)
 void
 perfetto_processor_t::handle(const cpu_pmc_sample& _cpu_sample)
 {
-    using process_page_track = core::perfetto::counter_track<category::process_page>;
-    using process_virt_track = core::perfetto::counter_track<category::process_virt>;
-    using process_peak_track = core::perfetto::counter_track<category::process_peak>;
-    using process_cntx_track =
-        core::perfetto::counter_track<category::process_context_switch>;
-    using process_flts_track =
-        core::perfetto::counter_track<category::process_page_fault>;
-    using process_user_track =
-        core::perfetto::counter_track<category::process_user_mode_time>;
-    using process_kern_track =
-        core::perfetto::counter_track<category::process_kernel_mode_time>;
-    using cpu_freq_track = core::perfetto::counter_track<category::cpu_freq>;
-    using cpu_load_track = core::perfetto::counter_track<category::cpu_load>;
+    using process_page_track = counter_track<category::process_page>;
+    using process_virt_track = counter_track<category::process_virt>;
+    using process_peak_track = counter_track<category::process_peak>;
+    using process_cntx_track = counter_track<category::process_context_switch>;
+    using process_flts_track = counter_track<category::process_page_fault>;
+    using process_user_track = counter_track<category::process_user_mode_time>;
+    using process_kern_track = counter_track<category::process_kernel_mode_time>;
+    using cpu_freq_track     = counter_track<category::cpu_freq>;
+    using cpu_load_track     = counter_track<category::cpu_load>;
 
     struct core_freq_sample
     {
@@ -1157,8 +1247,7 @@ perfetto_processor_t::handle(const cpu_pmc_sample& _cpu_sample)
 void
 perfetto_processor_t::handle(const gpu_perf_counter_sample& _gpu_perf_counter)
 {
-    using counter_collection_track =
-        core::perfetto::counter_track<category::rocm_counter_collection>;
+    using counter_collection_track = counter_track<category::rocm_counter_collection>;
 
     const auto _ts        = _gpu_perf_counter.timestamp;
     const auto _device_id = _gpu_perf_counter.device_id;
@@ -1188,26 +1277,23 @@ void
 perfetto_processor_t::handle([[maybe_unused]] const backtrace_region_sample& _bts)
 {
     (_bts.category == trait::name<category::timer_sampling>::value)
-        ? write_sampling_track_data<category::timer_sampling>(_bts, m_use_annotations)
-        : write_sampling_track_data<category::overflow_sampling>(_bts, m_use_annotations);
+        ? write_sampling_track_data<category::timer_sampling>(m_track_names, _bts,
+                                                              m_use_annotations)
+        : write_sampling_track_data<category::overflow_sampling>(m_track_names, _bts,
+                                                                 m_use_annotations);
 }
 
 void
 perfetto_processor_t::handle([[maybe_unused]] const pmc_event_with_sample& _pmc)
 {
-    using counter_collection_track =
-        core::perfetto::counter_track<category::rocm_counter_collection>;
-    using thread_cpu_time_track =
-        core::perfetto::counter_track<category::thread_cpu_time>;
-    using thread_peak_memory_track =
-        core::perfetto::counter_track<category::thread_peak_memory>;
-    using thread_context_switch_track =
-        core::perfetto::counter_track<category::thread_context_switch>;
-    using thread_page_fault_track =
-        core::perfetto::counter_track<category::thread_page_fault>;
+    using counter_collection_track    = counter_track<category::rocm_counter_collection>;
+    using thread_cpu_time_track       = counter_track<category::thread_cpu_time>;
+    using thread_peak_memory_track    = counter_track<category::thread_peak_memory>;
+    using thread_context_switch_track = counter_track<category::thread_context_switch>;
+    using thread_page_fault_track     = counter_track<category::thread_page_fault>;
     using thread_hardware_counter_track =
-        core::perfetto::counter_track<category::thread_hardware_counter>;
-    using comm_data_track = core::perfetto::counter_track<category::comm_data>;
+        counter_track<category::thread_hardware_counter>;
+    using comm_data_track = counter_track<category::comm_data>;
 
     static const std::unordered_map<size_t, pmc_track_info> PMC_TRACK_MAP = {
         { ROCPROFSYS_CATEGORY_ROCM_COUNTER_COLLECTION,
@@ -1573,7 +1659,7 @@ perfetto_processor_t::handle([[maybe_unused]] const ainic_pmc_sample& _nic_sampl
 void
 perfetto_processor_t::handle(const hipfile_pmc_sample& _hipfile_sample)
 {
-    using hipfile_track = core::perfetto::counter_track<category::hipfile>;
+    using hipfile_track = counter_track<category::hipfile>;
     namespace collector = pmc::collectors::hipfile;
 
     const auto _ts        = _hipfile_sample.timestamp;
@@ -1605,11 +1691,13 @@ void
 perfetto_processor_t::handle([[maybe_unused]] const in_time_sample& _sample)
 {
     // Dispatch based on category_enum_id using the category type mapping
-    if(!dispatch_in_time_sample(_sample.category_enum_id, _sample, m_use_annotations))
+    if(!dispatch_in_time_sample(m_track_names, _sample.category_enum_id, _sample,
+                                m_use_annotations))
     {
         LOG_DEBUG("Unknown in_time_sample category_enum_id: {}, using user category",
                   _sample.category_enum_id);
-        write_in_time_sample_data(category::user{}, _sample, m_use_annotations);
+        write_in_time_sample_data(m_track_names, category::user{}, _sample,
+                                  m_use_annotations);
     }
 }
 
@@ -1620,7 +1708,7 @@ perfetto_processor_t::emit_kfd_event(const kfd_sample& sample)
     const auto track_name = std::string(sample.track_name);
     const auto name       = sample.name;
     const auto track_hash = std::hash<std::string>{}(track_name);
-    auto       track      = get_track(CategoryT{}, track_name, track_hash);
+    auto       track      = get_track(m_track_names, CategoryT{}, track_name, track_hash);
 
     auto add_annotations = [&](::perfetto::EventContext ctx) {
         if(!m_use_annotations)

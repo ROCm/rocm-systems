@@ -10,9 +10,27 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/operand.h"
 #include "rocjitsu/isa/arch/amdgpu/rdna2/isa.h"
+#include <utility>
 
 namespace rocjitsu {
 namespace rdna2 {
+
+enum class InstructionExecutionId : size_t;
+
+class Sop1SdstSsrc0SdstExecSccSdstExecInOperands : public Sop1 {
+protected:
+  Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index_t<0>, std::string_view mnemonic,
+                                             const MachineInst *inst, InstructionExecutionId id);
+  Sop1SdstSsrc0SdstExecSccSdstExecInOperands(std::in_place_index_t<1>, std::string_view mnemonic,
+                                             const MachineInst *inst, InstructionExecutionId id);
+
+public:
+  Operand sdst;
+  Operand ssrc0;
+  Operand sdst_exec;
+  Operand scc;
+  Operand sdst_exec_in;
+};
 
 class SMovB32Sop1 : public Sop1 {
 public:
@@ -282,15 +300,10 @@ public:
   Operand pc;
 };
 
-class SAndSaveexecB64Sop1 : public Sop1 {
+class SAndSaveexecB64Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SAndSaveexecB64Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
 class SOrSaveexecB64Sop1 : public Sop1 {
@@ -304,70 +317,40 @@ public:
   Operand sdst_exec_in;
 };
 
-class SXorSaveexecB64Sop1 : public Sop1 {
+class SXorSaveexecB64Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SXorSaveexecB64Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
-class SAndn2SaveexecB64Sop1 : public Sop1 {
+class SAndn2SaveexecB64Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SAndn2SaveexecB64Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
-class SOrn2SaveexecB64Sop1 : public Sop1 {
+class SOrn2SaveexecB64Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SOrn2SaveexecB64Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
-class SNandSaveexecB64Sop1 : public Sop1 {
+class SNandSaveexecB64Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SNandSaveexecB64Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
-class SNorSaveexecB64Sop1 : public Sop1 {
+class SNorSaveexecB64Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SNorSaveexecB64Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
-class SXnorSaveexecB64Sop1 : public Sop1 {
+class SXnorSaveexecB64Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SXnorSaveexecB64Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
 class SQuadmaskB32Sop1 : public Sop1 {
@@ -433,48 +416,28 @@ public:
   Operand scc;
 };
 
-class SAndn1SaveexecB64Sop1 : public Sop1 {
+class SAndn1SaveexecB64Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SAndn1SaveexecB64Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
-class SOrn1SaveexecB64Sop1 : public Sop1 {
+class SOrn1SaveexecB64Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SOrn1SaveexecB64Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
-class SAndn1WrexecB64Sop1 : public Sop1 {
+class SAndn1WrexecB64Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SAndn1WrexecB64Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
-class SAndn2WrexecB64Sop1 : public Sop1 {
+class SAndn2WrexecB64Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SAndn2WrexecB64Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
 class SBitreplicateB64B32Sop1 : public Sop1 {
@@ -485,15 +448,10 @@ public:
   Operand ssrc0;
 };
 
-class SAndSaveexecB32Sop1 : public Sop1 {
+class SAndSaveexecB32Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SAndSaveexecB32Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
 class SOrSaveexecB32Sop1 : public Sop1 {
@@ -507,114 +465,64 @@ public:
   Operand sdst_exec_in;
 };
 
-class SXorSaveexecB32Sop1 : public Sop1 {
+class SXorSaveexecB32Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SXorSaveexecB32Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
-class SAndn2SaveexecB32Sop1 : public Sop1 {
+class SAndn2SaveexecB32Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SAndn2SaveexecB32Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
-class SOrn2SaveexecB32Sop1 : public Sop1 {
+class SOrn2SaveexecB32Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SOrn2SaveexecB32Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
-class SNandSaveexecB32Sop1 : public Sop1 {
+class SNandSaveexecB32Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SNandSaveexecB32Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
-class SNorSaveexecB32Sop1 : public Sop1 {
+class SNorSaveexecB32Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SNorSaveexecB32Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
-class SXnorSaveexecB32Sop1 : public Sop1 {
+class SXnorSaveexecB32Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SXnorSaveexecB32Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
-class SAndn1SaveexecB32Sop1 : public Sop1 {
+class SAndn1SaveexecB32Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SAndn1SaveexecB32Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
-class SOrn1SaveexecB32Sop1 : public Sop1 {
+class SOrn1SaveexecB32Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SOrn1SaveexecB32Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
-class SAndn1WrexecB32Sop1 : public Sop1 {
+class SAndn1WrexecB32Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SAndn1WrexecB32Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
-class SAndn2WrexecB32Sop1 : public Sop1 {
+class SAndn2WrexecB32Sop1 : public Sop1SdstSsrc0SdstExecSccSdstExecInOperands {
 public:
   SAndn2WrexecB32Sop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
-  Operand sdst;
-  Operand ssrc0;
-  Operand sdst_exec;
-  Operand scc;
-  Operand sdst_exec_in;
 };
 
 class SMovrelsd2B32Sop1 : public Sop1 {
