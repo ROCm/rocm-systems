@@ -7,6 +7,7 @@
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/completion_tracker.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
+#include "rocjitsu/vm/amdgpu/device_cache_maintenance.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/hbm_controller.h"
@@ -476,7 +477,7 @@ public:
                                          const PreparedWritebackResolver &resolve_writeback,
                                          const CanonicalLineWitnessResolver &resolve_witness,
                                          std::chrono::milliseconds admission_retry_budget) {
-    return DeviceCacheCoherence::acquire_scoped_alias_maintenance_group_with_budget(
+    return DeviceCacheCoherence::Maintenance::acquire_scoped_alias_group(
         domains, aliases, resolve_writeback, resolve_witness, admission_retry_budget);
   }
 };

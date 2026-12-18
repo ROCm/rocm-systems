@@ -125,10 +125,13 @@ int invoke_dot(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_f
   }
 }
 
+using DotCheck = void (*)(uint32_t actual, uint32_t a, uint32_t b, uint32_t c, uint32_t old,
+                          uint64_t flags, uint32_t instruction_flags);
+
 // Only loose arithmetic uses the mathematical reference.
-template <int Lanes, bool Accumulate, bool HasStatus, typename Call, typename Check>
-void check_loose_dot(Call call, const Registers<4, Lanes> &input, Check check, uint32_t modifiers,
-                     bool has_exact, uint64_t guest_flags = 0) {
+template <int Lanes, bool Accumulate, bool HasStatus, typename Call>
+void check_loose_dot(Call call, const Registers<4, Lanes> &input, DotCheck check,
+                     uint32_t modifiers, bool has_exact, uint64_t guest_flags = 0) {
   using Mask = WaveMask<Lanes>;
   expect_alu_invalid_flags<true>(
       [&](uint64_t flags, uint64_t instruction_flags) {
