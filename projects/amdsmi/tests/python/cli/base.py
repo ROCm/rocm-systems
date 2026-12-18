@@ -137,14 +137,26 @@ class TestCliBase(unittest.TestCase):
     # regression the sweep should catch.
     NOT_SUPPORTED_TOLERANT_COMMANDS = {"set", "reset"}
 
-    # Exit codes a single argument may also answer with, beyond NOT_SUPPORTED
+    # Exit codes a single argument may also answer with, beyond NOT_SUPPORTED. On a
+    # multi-GPU host a set command reaching every GPU (no --gpu, or --gpu all) may also
+    # answer MIXED_DEVICE_ERRORS (CreateCmds).
     SWEEP_TOLERATED_CODES = {
-        # Not all ASICs support setting all modes, which is an invalid set option
-        "set": {"--memory-partition": amdsmi.AmdSmiStatus.INVAL},
+        "set": {
+            # Not all ASICs support setting all modes, which is an invalid set option
+            "--memory-partition": [amdsmi.AmdSmiStatus.INVAL],
+            # A value sized from one GPU can be out of range for another, and a current
+            # cap of 0 refuses every write.
+            "--power-cap": [AmdSmiExitCode.INVALID_PARAMETER_VALUE],
+            # The sweep writes MAX before MIN, and that write can narrow the range.
+            "--clk-limit": [AmdSmiExitCode.INVALID_PARAMETER_VALUE],
+            # A level count sized from one GPU can be out of range for another, and DPM
+            # level counts change at runtime.
+            "--clk-level": [AmdSmiExitCode.INVALID_PARAMETER_VALUE],
+        },
         # This reset is a read -- the kernel clears xgmi_error when it is read --
         # so the read's errno becomes the reset's status, and some drivers reject
         # it with EINVAL.
-        "reset": {"--xgmierr": amdsmi.AmdSmiStatus.INVAL},
+        "reset": {"--xgmierr": [amdsmi.AmdSmiStatus.INVAL]},
     }
 
     # The only flags ``metric --nic`` accepts. The parser rejects any GPU or CPU
@@ -625,6 +637,7 @@ class TestCliBase(unittest.TestCase):
         ok = [self.PASS]
         if cmd_name in self.NOT_SUPPORTED_TOLERANT_COMMANDS:
             ok.append(amdsmi.AmdSmiStatus.NOT_SUPPORTED)
+        multi_gpu = cmd_name == "set" and len(self.static_data["gpu_data"]) > 1
         for list1_arg in list1_args:
             if list1_arg != "pass":
                 cmds.append((f"{cmd} {list1_arg} {self.AddLogLevel}", ok))
@@ -667,7 +680,9 @@ class TestCliBase(unittest.TestCase):
             cmd, cond = cmd_cond
             tolerated = self._lookup(self.SWEEP_TOLERATED_CODES, cmd)
             if tolerated is not None:
-                cond = [*ok, tolerated]
+                cond = [*ok, *tolerated]
+            if multi_gpu and ("--gpu" not in cmd.split() or " --gpu all " in cmd):
+                cond = [*cond, AmdSmiExitCode.MIXED_DEVICE_ERRORS]
             while self.openCurlyBrace in cmd:
                 items = cmd.split()
                 # Find gpu index. No --gpu, "all" or a bdf all target every device.
@@ -749,11 +764,6 @@ class TestCliBase(unittest.TestCase):
                     ):
                         cmd = ""
                     else:
-                        # A current cap of 0 means the CLI refuses every write to this
-                        # sensor, whatever value is asked for.
-                        current_cap = power_type["socket_power_limit"]
-                        if isinstance(current_cap, dict) and current_cap["value"] == 0:
-                            cond = [*ok, AmdSmiExitCode.INVALID_PARAMETER_VALUE]
                         # The CLI clamps its lower bound to 1, so a reported min of 0
                         # is refused rather than being the smallest settable cap.
                         min_power = max(power_type["min_power_limit"]["value"], 1)
@@ -784,19 +794,10 @@ class TestCliBase(unittest.TestCase):
                     if value is None:
                         cmd = ""
                     else:
-                        # The sweep writes MAX before MIN, and that write can narrow the
-                        # range, so a value probed from the snapshot may no longer fit.
-                        cond = [*ok, AmdSmiExitCode.INVALID_PARAMETER_VALUE]
                         cmd = cmd.replace(nameStr, f"{clk_type} {bound} {value}", 1)
                 elif "clk_level" in nameStr:
                     clk_type = CLK_LEVEL_TYPES[nameStr]
                     count = self._clk_level_count(clk_type, gpu_index, explicit_gpu)
-                    if clk_type != "PCIE":
-                        # A DPM table's length is a runtime value, not a fixed property:
-                        # the same device reports fewer levels when the domain is idle.
-                        # The CLI re-reads it as the command runs, so a mask sized here
-                        # can name a level it no longer accepts.
-                        cond = [*ok, AmdSmiExitCode.INVALID_PARAMETER_VALUE]
                     if count:
                         levels = " ".join(str(level) for level in range(count))
                         cmd = cmd.replace(nameStr, f"{clk_type} {levels}", 1)
