@@ -229,8 +229,9 @@ def _run_nic_version(nic_infos: list) -> dict:
 class TestVersionNicDriver(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        # These tests need no hardware, only the CLI file: without it they fail instead of skipping.
         if _VERSION_PATH is None or not _VERSION_PATH.is_file():
-            raise unittest.SkipTest(f"amd-smi CLI version.py not found (looked in {_CLI_DIR})")
+            raise FileNotFoundError(f"amd-smi CLI version.py not found (looked in {_CLI_DIR})")
 
     def test_lists_each_nic_driver_version(self) -> None:
         output = _run_nic_version([_nic("25.06.4.001"), _nic("25.06.4.002")])
