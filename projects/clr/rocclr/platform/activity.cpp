@@ -183,6 +183,7 @@ const char* getOclCommandKindString(cl_command_type commandType) {
   switch (commandType) {
     CASE_STRING(0, InternalMarker);
     CASE_STRING(CL_COMMAND_MARKER, Marker);
+    CASE_STRING(ROCCLR_COMMAND_LLM_PHASE, LlmPhase);
     CASE_STRING(CL_COMMAND_NDRANGE_KERNEL, KernelExecution);
     CASE_STRING(CL_COMMAND_READ_BUFFER, CopyDeviceToHost);
     CASE_STRING(CL_COMMAND_WRITE_BUFFER, CopyHostToDevice);
