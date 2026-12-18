@@ -378,9 +378,9 @@ void ProfilingSignal::CacheTimingData(hsa_agent_t gpu_device, bool completed, bo
   // Lock needed as async handler thread can also touch this structure
   std::scoped_lock lock(lock_);
 
-  // Return if timing is already cached. refresh translates it again (ROCr re-reads the ticks from
-  // the signal), so both ends of an elapsed time use the same ROCr clock pair; only an event,
-  // which holds the signal of its completed use, passes it.
+  // Return if timing is already cached. refresh translates it again with ROCr's current clock pair
+  // (ROCr re-reads the ticks from the signal); only an event, which holds the signal of its
+  // completed use, passes it.
   if (cached_timing_.valid_ && !refresh) {
     return;
   }

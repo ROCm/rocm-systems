@@ -123,8 +123,9 @@ hipError_t Event::elapsedTime(Event& eStop, float& ms) {
     awaitEventCompletion();
     eStop.awaitEventCompletion();
     // Stop first: if ROCr needs a newer clock pair for the stop end (normally the later tick), the
-    // start end translated next uses it too (roc::Device::getHwEventTime), unless another thread
-    // re-reads the pair in between (rare)
+    // start end translated next uses it too, unless another thread re-reads the pair in between
+    // (rare). This holds for direct-dispatch events (EventDD::time -> roc::Device::getHwEventTime);
+    // other events return the times cached when their Timestamp was processed.
     const int64_t stop_ns = eStop.time(false);
     const int64_t start_ns = time(false);
     ms = static_cast<float>(stop_ns - start_ns) * kNsToMs;
