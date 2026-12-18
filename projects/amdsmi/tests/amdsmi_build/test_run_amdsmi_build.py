@@ -434,6 +434,44 @@ class SummarizeTests(unittest.TestCase):
         self.assertIn("MATCH", excerpt)
         self.assertNotIn("\nc\n", excerpt)
 
+    def test_a_line_that_does_not_fit_stops_all_further_context(self):
+        log = (
+            "n0\nn1\n"
+            + "L" * 60
+            + "\nMATCH1\nafter-1-m1\nafter-2-m1\n"
+            + "filler\n" * 5
+            + "before-2-m2\nbefore-1-m2\nMATCH2\nafter-1-m2\nafter-2-m2\n"
+            + "filler\n" * 50
+            + "end\n"
+        )
+        with mock.patch.object(rab, "SUMMARY_TAIL_LINES", 1), mock.patch.object(
+            rab, "SUMMARY_MAX_CHARS", 50
+        ):
+            excerpt = rab._excerpt(log, re.compile("MATCH"), before=2, after=2)
+        self.assertIn("MATCH1", excerpt)
+        self.assertIn("MATCH2", excerpt)
+        for line in ("n1", "after-1-m1", "after-2-m1", "before-1-m2", "before-2-m2", "after-1-m2"):
+            self.assertNotIn(line, excerpt)
+
+    def test_gtest_failure_keeps_exactly_six_lines_above_it(self):
+        pre = "".join(f"pre {i}\n" for i in range(10))
+        post = "".join(f"post {i}\n" for i in range(100))
+        log = pre + "[  FAILED  ] Suite.A\n" + post + "Exit code: 1\n"
+        text = self._summary_text("amdsmi_tests.log", log)
+        self.assertIn("pre 4\n", text)
+        self.assertNotIn("pre 3\n", text)
+        self.assertNotIn("post 0\n", text)
+
+    def test_nic_failing_check_keeps_its_detail_lines(self):
+        checks = "".join(f"  PASS: check {i}\n" for i in range(177))
+        failing = "  FAIL: check 50\n" + "".join(f"    detail {c}\n" for c in "abcd")
+        checks = checks.replace("  PASS: check 50\n", failing)
+        text = self._summary_text(
+            "test_nic_log_suite.log", checks + "\n177 tests run, 1 failed\nExit code: 1\n"
+        )
+        self.assertIn("detail c", text)
+        self.assertNotIn("detail d", text)
+
 
 if __name__ == "__main__":
     unittest.main()

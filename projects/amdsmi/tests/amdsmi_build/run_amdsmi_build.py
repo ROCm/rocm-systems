@@ -1251,11 +1251,7 @@ SUMMARY_MAX_CHARS = 20000
 
 
 def _excerpt(
-    text: str,
-    pattern: Optional[Pattern] = None,
-    head: int = 0,
-    before: int = 0,
-    after: int = 0,
+    text: str, pattern: Optional[Pattern] = None, head: int = 0, before: int = 0, after: int = 0
 ) -> str:
     """Short, fenced view of a log, with context around the matching lines, nearest first.
 
@@ -1399,7 +1395,9 @@ def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[P
         rc = _exit_code(text)
         if rc:
             failures.append(f"{suite_log.stem} (exit {rc})")
-            details.append(f"#### {suite_log.stem}: exit {rc}\n\n" + _excerpt(text, nic_fail_re))
+            details.append(
+                f"#### {suite_log.stem}: exit {rc}\n\n" + _excerpt(text, nic_fail_re, after=3)
+            )
 
     # 5. example test results (segfault detection)
     crash_re = _re.compile(r"segfault|SIGSEGV|abort", _re.IGNORECASE)
