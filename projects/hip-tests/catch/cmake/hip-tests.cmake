@@ -4,6 +4,39 @@
 
 include(Catch)
 
+# Captured here (not inside a function) so it reflects this file's own directory
+# regardless of which subdirectory later calls hip_gen_exe_target().
+set(_HIPTESTS_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}")
+
+#-----------------------------------------------------------------------------
+# Host-side code coverage (via llvm-cov)
+#
+# Pairs with THEROCK_HIP_CODE_COVERAGE in projects/clr/hipamd/src/CMakeLists.txt,
+# which instruments libamdhip64 itself. This option gives each discovered test
+# case its own LLVM_PROFILE_FILE so ctest runs don't clobber each other's
+# .profraw data; merge/report with tools/llvm-coverage.sh afterward.
+#-----------------------------------------------------------------------------
+option(THEROCK_HIPTESTS_CODE_COVERAGE "Give each test its own LLVM_PROFILE_FILE for llvm-cov coverage (pairs with THEROCK_HIP_CODE_COVERAGE)" OFF)
+
+# Registers a deferred ctest include (resolved at test-discovery time, since
+# PRE_TEST-mode test names aren't known at configure time) that assigns each test
+# case in test_list_name its own LLVM_PROFILE_FILE.
+function(hiptests_wire_coverage test_list_name)
+  if(NOT THEROCK_HIPTESTS_CODE_COVERAGE)
+    return()
+  endif()
+  set(coverage_include_file "${CMAKE_CURRENT_BINARY_DIR}/${test_list_name}_coverage_include.cmake")
+  set_property(
+    DIRECTORY APPEND PROPERTY
+    TEST_INCLUDE_FILES
+    "${_HIPTESTS_CMAKE_DIR}/HipTestsSetCoverageFile.cmake"
+    "${coverage_include_file}"
+  )
+  file(WRITE "${coverage_include_file}"
+    "hiptests_set_coverage_file(\"${test_list_name}\" \"${CMAKE_CURRENT_BINARY_DIR}\")"
+  )
+endfunction()
+
 ###############################################################################
 # current staging
 # function to be called by all tests
@@ -132,18 +165,22 @@ function(hip_gen_exe_target)
       # ON: register all tests (including [disabled]-tagged ones) as enabled in ctest.
       # Binary tags are unchanged; ctest just does not set DISABLED TRUE for them.
       catch_discover_tests("${_EXE_NAME}"
+        TEST_LIST "${_EXE_NAME}_TESTS"
         DISCOVERY_MODE PRE_TEST
         ADD_TAGS_AS_LABELS
         PROPERTIES ${_DISCOVER_PROPERTIES}
       )
+      hiptests_wire_coverage("${_EXE_NAME}_TESTS")
     else()
       # Default: exclude [disabled] from enabled set, register separately as DISABLED TRUE.
       catch_discover_tests("${_EXE_NAME}"
         TEST_SPEC "~[disabled]"
+        TEST_LIST "${_EXE_NAME}_TESTS"
         DISCOVERY_MODE PRE_TEST
         ADD_TAGS_AS_LABELS
         PROPERTIES ${_DISCOVER_PROPERTIES}
       )
+      hiptests_wire_coverage("${_EXE_NAME}_TESTS")
       catch_discover_tests("${_EXE_NAME}"
         TEST_SPEC "[disabled]"
         TEST_LIST "${_EXE_NAME}_DISABLED_TESTS"
@@ -151,6 +188,7 @@ function(hip_gen_exe_target)
         ADD_TAGS_AS_LABELS
         PROPERTIES ${_DISCOVER_PROPERTIES} DISABLED TRUE
       )
+      hiptests_wire_coverage("${_EXE_NAME}_DISABLED_TESTS")
     endif()
     file(GLOB CTEST_INC_FILES "${CMAKE_CURRENT_BINARY_DIR}/${_EXE_NAME}-*_include.cmake")
     set_property(GLOBAL APPEND PROPERTY G_INSTALL_CTEST_INCLUDE_FILES ${CTEST_INC_FILES})
