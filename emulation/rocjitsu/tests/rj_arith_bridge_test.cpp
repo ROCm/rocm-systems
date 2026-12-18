@@ -21156,27 +21156,17 @@ TEST(ArithBridgeTest, ScaledWidenGfx950LayoutsAndPolicies) {
           ASSERT_TRUE(instruction.succeeded());
           fixture.recorder->reads.clear();
           fixture.recorder->writes.clear();
-          const bool status_rejected =
-              form.destination != 2 && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
-          if (status_rejected) {
-            ASSERT_TRUE(
-                fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).failed());
-            EXPECT_TRUE(fixture.recorder->writes.empty());
-          } else {
-            ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                            .succeeded());
-          }
+          ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                          .succeeded());
           int shift = form.packed && form.source != 0 ? 16 * (selector & 1) : 8 * (selector & 3);
-          if (!status_rejected) {
-            for (const auto &read : fixture.recorder->reads) {
-              if (read.reg == unsigned(a)) {
-                EXPECT_EQ(read.bytes, (form.packed && form.source != 0 ? 3u : 1u) << (shift / 8));
-              }
+          for (const auto &read : fixture.recorder->reads) {
+            if (read.reg == unsigned(a)) {
+              EXPECT_EQ(read.bytes, (form.packed && form.source != 0 ? 3u : 1u) << (shift / 8));
             }
           }
           for (int lane = 0; lane < lanes; ++lane) {
             uint32_t expected[] = {initial[0][lane], initial[1][lane]};
-            if (!status_rejected && ((exec_mask >> lane) & 1)) {
+            if ((exec_mask >> lane) & 1) {
               int exponent = (initial[b][lane] >> 23) & 255;
               for (int element = 0; element < (form.packed ? 2 : 1); ++element) {
                 uint8_t code =
@@ -21547,29 +21537,19 @@ TEST(ArithBridgeTest, ScaledNarrowGfx950LayoutsAndPolicies) {
             fixture.recorder->reads.clear();
             fixture.recorder->writes.clear();
           }
-          const bool status_rejected = (form.source != 2 || (form.fp4 && form.stochastic)) &&
-                                       semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
-          if (status_rejected) {
-            ASSERT_TRUE(
-                fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).failed());
-            if (fixture.recorder) {
-              EXPECT_TRUE(fixture.recorder->writes.empty());
-            }
-          } else {
-            ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                            .succeeded());
-            if (fixture.recorder) {
-              for (const auto &read : fixture.recorder->reads) {
-                if (read.reg == unsigned(a) && a != destination) {
-                  EXPECT_EQ(read.bytes, form.stochastic && form.source != 0 && !form.fp4 ? 3 : 15);
-                }
+          ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                          .succeeded());
+          if (fixture.recorder) {
+            for (const auto &read : fixture.recorder->reads) {
+              if (read.reg == unsigned(a) && a != destination) {
+                EXPECT_EQ(read.bytes, form.stochastic && form.source != 0 && !form.fp4 ? 3 : 15);
               }
             }
           }
           for (int lane = 0; lane < lanes; ++lane) {
             uint32_t expected = input[destination][lane];
             int exponent = (input[c][lane] >> 23) & 255;
-            if (!status_rejected && ((exec_mask >> lane) & 1)) {
+            if ((exec_mask >> lane) & 1) {
               auto narrow = [&](uint32_t raw, uint32_t seed) -> uint32_t {
                 float decoded = form.source == 0   ? std::bit_cast<float>(raw)
                                 : form.source == 1 ? util::f16_to_f32(uint16_t(raw))
@@ -21711,15 +21691,25 @@ TEST(ArithBridgeTest, ShortScaledSpecialScaleSucceedsStrictWithoutOperandReads) 
 TEST(ArithBridgeTest, ScaledOppositeModeDenormalRoutingGfx950) {
   struct Case {
     uint16_t opcode;
-    uint32_t a, scale, expect_mode_0x30, expect_mode_0xc0;
-    bool status_free;
+    bool ternary;
+    uint32_t a, seed, scale, expect_mode_0x30, expect_mode_0xc0;
+    uint32_t trapsts_mode_0x30, trapsts_mode_0xc0;
   };
   // MODE 0x30 preserves F32/BF16 denormals while flushing F16/F64; MODE 0xc0 flips them.
+  // MI350X Wave 5 opposite-denorm captures prove SR_PK_FP4_BF16 follows F16/F64 denorm mode.
   const Case cases[] = {
-      {cdna4::kVCvtScalef32PkFp8F16Vop3, 0x00000001U, 0x35800000U, 0xdead0000U, 0xdead0018U, false},
-      {cdna4::kVCvtScalef32PkFp8Bf16Vop3, 0x00000001U, 0x00800000U, 0xdead0004U, 0xdead0000U, true},
-      {cdna4::kVCvtScalef32PkF16Fp4Vop3, 0x00000001U, 0x35800000U, 0x00000000U, 0x00000008U, false},
-      {cdna4::kVCvtScalef32PkBf16Fp4Vop3, 0x00000001U, 0x00800000U, 0x00000040U, 0x00000000U, true},
+      {cdna4::kVCvtScalef32PkFp8F16Vop3, false, 0x00000001U, 0U, 0x35800000U, 0xdead0000U,
+       0xdead0018U, 0x04U, 0x06U},
+      {cdna4::kVCvtScalef32PkFp8Bf16Vop3, false, 0x00000001U, 0U, 0x00800000U, 0xdead0004U,
+       0xdead0000U, 0x04U, 0x04U},
+      {cdna4::kVCvtScalef32PkF16Fp4Vop3, false, 0x00000001U, 0U, 0x35800000U, 0x00000000U,
+       0x00000008U, 0x34U, 0x04U},
+      {cdna4::kVCvtScalef32PkBf16Fp4Vop3, false, 0x00000001U, 0U, 0x00800000U, 0x00000040U,
+       0x00000000U, 0x04U, 0x04U},
+      {cdna4::kVCvtScalef32SrPkFp4Bf16Vop3, true, 0x00000001U, 0xffffffffU, 0x00800000U,
+       0xdeadbe00U, 0xdeadbe01U, 0x04U, 0x06U},
+      {cdna4::kVCvtScalef32SrFp8F16Vop3, true, 0x00007c01U, 0U, 0x7f800000U, 0xdeadbeffU,
+       0xdeadbeffU, 0x05U, 0x05U},
   };
   for (auto semantics :
        {ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
@@ -21728,24 +21718,28 @@ TEST(ArithBridgeTest, ScaledOppositeModeDenormalRoutingGfx950) {
         BridgeFixture f(rocjitsu::IsaFamily::Cdna4, 64, ArithmeticPolicy{semantics});
         f.wave->set_exec(1);
         f.wave->set_mode_raw(mode);
-        f.wave->set_trapsts(0x01U);
+        f.wave->set_trapsts(0x04U);
         f.cu->write_vgpr(f.base(), 0, c.a);
-        f.cu->write_vgpr(f.base() + 1, 0, c.scale);
+        if (c.ternary) {
+          f.cu->write_vgpr(f.base() + 1, 0, c.seed);
+          f.cu->write_vgpr(f.base() + 3, 0, c.scale);
+        } else {
+          f.cu->write_vgpr(f.base() + 1, 0, c.scale);
+        }
         f.cu->write_vgpr(f.base() + 2, 0, 0xdeadbeefU);
-        const auto words = cdna4::build_vop3(c.opcode, {.vdst = 2, .src0 = 256, .src1 = 257});
+        const auto words =
+            c.ternary
+                ? cdna4::build_vop3(c.opcode, {.vdst = 2, .src0 = 256, .src1 = 257, .src2 = 259})
+                : cdna4::build_vop3(c.opcode, {.vdst = 2, .src0 = 256, .src1 = 257});
         auto instruction = f.decoder->decode_window(words);
         ASSERT_TRUE(instruction.succeeded());
-        const bool rejected =
-            !c.status_free && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
-        if (rejected) {
-          ASSERT_TRUE(f.cu->execute_instruction(instruction.value().get(), *f.wave).failed());
-          EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0xdeadbeefU);
-        } else {
-          ASSERT_TRUE(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded());
-          EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0),
-                    mode == 0x30U ? c.expect_mode_0x30 : c.expect_mode_0xc0);
-        }
-        EXPECT_EQ(f.wave->trapsts(), 0x01U);
+        ASSERT_TRUE(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded());
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0),
+                  mode == 0x30U ? c.expect_mode_0x30 : c.expect_mode_0xc0);
+        uint32_t expect_trapsts = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus
+                                      ? (mode == 0x30U ? c.trapsts_mode_0x30 : c.trapsts_mode_0xc0)
+                                      : 0x04U;
+        EXPECT_EQ(f.wave->trapsts(), expect_trapsts);
       }
     }
   }
