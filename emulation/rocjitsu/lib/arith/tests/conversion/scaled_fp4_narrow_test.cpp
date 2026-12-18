@@ -82,7 +82,8 @@ template <int Lanes, int Src, bool Stochastic, typename Call> void check(Call ca
         return (old & ~(0xffU << shift)) | ((lo | (hi << 4)) << shift);
       },
       conversion_bits, RJ_INTERNAL_ARITH_CVT_BYTE_3, true,
-      RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS, 0, Src == 2 && !Stochastic);
+      RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS, 0, Src == 2 && !Stochastic,
+      /*status_noop_exact=*/false, /*reports_status=*/Src != 2 || Stochastic);
   if constexpr (Stochastic && Src == 0) {
     // Compare disjoint and upper-source-aliased destinations with identical
     // initial bits. The shared contract checks above cover the other aliases.
@@ -93,10 +94,10 @@ template <int Lanes, int Src, bool Stochastic, typename Call> void check(Call ca
       }
       uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
       ASSERT_EQ(call(flags, ~WaveMask<Lanes>(0), RJ_INTERNAL_ARITH_CVT_BYTE_2, registers.v[6],
-                     registers.v, registers.v[2], registers.v[4]),
+                     registers.v, registers.v[2], registers.v[4], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       ASSERT_EQ(call(flags, ~WaveMask<Lanes>(0), RJ_INTERNAL_ARITH_CVT_BYTE_2, registers.v[1],
-                     registers.v, registers.v[2], registers.v[4]),
+                     registers.v, registers.v[2], registers.v[4], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         EXPECT_EQ(registers.v[1][lane], registers.v[6][lane]);
@@ -195,23 +196,21 @@ TEST(ScaledFp4NarrowCapturedCorners, Mi350xExponentOnlyScaleAndSpecialExponent) 
         s[0] = row.scale;
         uint32_t *dp = d;
         const uint32_t *ap = a, *bp = b, *sp = s;
-        const int err = rj_internal_arith_v_cvt_scalef32_pk_fp4_f32_w64_gfx950(cpu | sem, 1ULL, 0,
-                                                                               dp, ap, bp, sp);
-        if (sem == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-          ASSERT_EQ(err, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-          EXPECT_EQ(d[0], row.d_init);
-        } else {
-          ASSERT_EQ(err, RJ_INTERNAL_ARITH_SUCCESS);
-          EXPECT_EQ(d[0], row.expected);
-        }
+        uint32_t trapsts = 0U;
+        ASSERT_EQ(rj_internal_arith_v_cvt_scalef32_pk_fp4_f32_w64_gfx950(cpu | sem, 1ULL, 0, dp, ap,
+                                                                         bp, sp, &trapsts),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(d[0], row.expected);
+        EXPECT_EQ(trapsts, 0U);
       }
     }
-    // MI350X Wave 4A asymmetry (raw HW_REG_TRAPSTS[8:0], no remapping): v_cvt_scalef32_pk_fp4_bf16
-    // leaves TRAPSTS == 0x00 across all 8 MODE presets, whereas v_cvt_scalef32_sr_pk_fp4_bf16
-    // latches INPUT_DENORM (0x02 at idx=73: A=0xb6c98049, B=0x7f7fffff, S=0x00000000 with denormals
-    // allowed, 0x00 when flushed) and INVALID | INPUT_DENORM (0x03 at idx=286: A=0x7f810001,
-    // B=0x4f800000, S=0x3f800000 with denormals allowed, 0x01 INVALID when flushed), including when
-    // DX10_CLAMP is set.
+    // MI350X Wave 4A & Wave 5 asymmetry (raw HW_REG_TRAPSTS[8:0], no remapping):
+    // v_cvt_scalef32_pk_fp4_bf16 leaves TRAPSTS == 0x00 across all 30 MODE presets, whereas
+    // v_cvt_scalef32_sr_pk_fp4_bf16 latches INPUT_DENORM (0x02 at idx=73: A=0xb6c98049,
+    // B=0x7f7fffff, S=0x00000000 with denormals allowed, 0x00 when flushed) and
+    // INVALID | INPUT_DENORM (0x03 at idx=286: A=0x7f810001, B=0x4f800000, S=0x3f800000 with
+    // denormals allowed, 0x01 INVALID when flushed), including when DX10_CLAMP is set or scale
+    // exponent is 255.
     uint32_t d[64]{}, a[64]{}, seed[64]{}, s[64]{};
     uint32_t *dp = d;
     const uint32_t *ap = a, *seedp = seed, *sp = s;
@@ -225,12 +224,18 @@ TEST(ScaledFp4NarrowCapturedCorners, Mi350xExponentOnlyScaleAndSpecialExponent) 
                     ap, sp),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(d[0], src_a == 0xb6c98049U ? 0xa5a5a5faU : 0xa5a5a570U);
-      d[0] = 0xdeadbeefU;
-      EXPECT_EQ(rj_internal_arith_v_cvt_scalef32_sr_pk_fp4_bf16_w64_gfx950(
-                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, dp,
-                    ap, seedp, sp),
-                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-      EXPECT_EQ(d[0], 0xdeadbeefU);
+      for (bool flush_in : {false, true}) {
+        d[0] = 0xa5a5a500U;
+        uint32_t trapsts = 0x04U;
+        ASSERT_EQ(rj_internal_arith_v_cvt_scalef32_sr_pk_fp4_bf16_w64_gfx950(
+                      cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                          (flush_in ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0),
+                      1ULL, 0, dp, ap, seedp, sp, &trapsts),
+                  RJ_INTERNAL_ARITH_SUCCESS);
+        uint32_t expected_cause =
+            src_a == 0xb6c98049U ? (flush_in ? 0U : 0x02U) : (flush_in ? 0x01U : 0x03U);
+        EXPECT_EQ(trapsts, 0x04U | expected_cause);
+      }
     }
   }
 }

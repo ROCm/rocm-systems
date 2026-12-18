@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // gfx950 single/pair scaled widening from FP4/FP8/BF8. Shares scale decoding,
-// destination packing and validation across formats; preserves the inherited
-// Rocjitsu model without claiming newly established hardware bit-exactness.
+// destination packing, validation, and MI350X mode-3 TRAPSTS reporting.
 
 #include "conversion/scaled_widen.h"
 #include "common/exec_mask.h"
@@ -40,7 +39,7 @@ template <Source Format> float decode(uint32_t code) {
 // controls before touching operands, including for an empty EXEC mask.
 template <int Lanes, Source Src, Destination Dst, bool Packed>
 int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-            const uint32_t *a, const uint32_t *b) {
+            const uint32_t *a, const uint32_t *b, uint32_t *trapsts) {
   constexpr uint64_t selectors =
       Packed && Src != Source::Fp4 ? RJ_INTERNAL_ARITH_ALU_HIGH_A : RJ_INTERNAL_ARITH_CVT_BYTE_3;
   constexpr uint64_t modifiers =
@@ -48,11 +47,9 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   if (int error = validate(flags, mode & ~modifiers, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
     return error;
   }
-  // MI350X Wave 4A: F32/F16 scaled widening latches OVERFLOW/UNDERFLOW/INEXACT in TRAPSTS,
-  // whereas BF16 scaled widening leaves TRAPSTS unchanged across all 8 guest MODE presets.
   if constexpr (Dst != Destination::Bf16) {
-    if (reports_fp_status(flags)) {
-      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    if (missing_fp_status(flags, exec_mask, trapsts)) {
+      return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
     }
   }
   if (!exec_mask) {
@@ -61,6 +58,44 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   const bool flush_output = (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
   int shift = Packed && Src != Source::Fp4 ? (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0)
                                            : 8 * int((mode >> 16) & 3);
+  uint32_t causes = 0;
+  if constexpr (Dst != Destination::Bf16) {
+    if (reports_fp_status(flags)) {
+      // Accumulate MI350X TRAPSTS causes before any direct destination stores so
+      // operands that overlap D are inspected intact across SIMD and scalar paths.
+      for (uint64_t active = exec_mask; active; active &= active - 1) {
+        int lane = __builtin_ctzll(active);
+        uint32_t exponent = (b[lane] >> 23) & 255;
+        if (exponent == 255) {
+          continue;
+        }
+        float scale = as_float(exponent ? exponent << 23 : 0x00400000U);
+        uint32_t raw = a[lane] >> shift;
+        for (int element = 0; element < (Packed ? 2 : 1); ++element) {
+          float decoded = decode<Src>(raw >> (element * (Src == Source::Fp4 ? 4 : 8)));
+          uint32_t dec_mag = as_bits(decoded) & 0x7fffffffU;
+          if (dec_mag == 0U || dec_mag >= 0x7f800000U) {
+            continue;
+          }
+          float prod = decoded * scale;
+          uint32_t encoded = encode_scaled_widen<Dst>(prod, false, flush_output);
+          if constexpr (Dst == Destination::F32) {
+            if ((encoded & 0x7fffffffU) == 0x7f800000U) {
+              causes |= RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
+            } else if ((encoded & 0x7fffffffU) == 0U) {
+              causes |= RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
+            }
+          } else {
+            if ((encoded & 0x7fffU) == 0x7c00U) {
+              causes |= RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
+            } else if ((encoded & 0x7c00U) == 0U && f16_to_float(uint16_t(encoded)) != prod) {
+              causes |= RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW | RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
+            }
+          }
+        }
+      }
+    }
+  }
   [[maybe_unused]] const int destination_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   [[maybe_unused]] const bool use_simd = Dst == Destination::F16
                                              ? (exec_mask & (exec_mask - 1)) != 0
@@ -69,6 +104,11 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   if (use_simd && cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     scaled_widen_x86_64_v4(Lanes, exec_mask, Src, Dst, Packed, false, flush_output, shift,
                            destination_shift, d, a, b);
+    if constexpr (Dst != Destination::Bf16) {
+      if (reports_fp_status(flags)) {
+        *trapsts |= causes;
+      }
+    }
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -76,6 +116,11 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   if (use_simd && cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     scaled_widen_x86_64_v3(Lanes, exec_mask, Src, Dst, Packed, false, flush_output, shift,
                            destination_shift, d, a, b);
+    if constexpr (Dst != Destination::Bf16) {
+      if (reports_fp_status(flags)) {
+        *trapsts |= causes;
+      }
+    }
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
@@ -120,6 +165,11 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
       d[word][lane] = result[word][lane];
     }
   }
+  if constexpr (Dst != Destination::Bf16) {
+    if (reports_fp_status(flags)) {
+      *trapsts |= causes;
+    }
+  }
   return RJ_INTERNAL_ARITH_SUCCESS;
 }
 } // namespace
@@ -128,166 +178,180 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
 int rj_internal_arith_v_cvt_scalef32_pk_f32_fp8_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                            uint64_t instruction_flags,
                                                            uint32_t *const *d, const uint32_t *a,
-                                                           const uint32_t *b) {
+                                                           const uint32_t *b, uint32_t *trapsts) {
   return convert<32, Source::Fp8, Destination::F32, true>(flags, exec_mask, instruction_flags, d, a,
-                                                          b);
+                                                          b, trapsts);
 }
 
 // Scale and widen FP8 to F32, two elements per active lane.
 int rj_internal_arith_v_cvt_scalef32_pk_f32_fp8_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                            uint64_t instruction_flags,
                                                            uint32_t *const *d, const uint32_t *a,
-                                                           const uint32_t *b) {
+                                                           const uint32_t *b, uint32_t *trapsts) {
   return convert<64, Source::Fp8, Destination::F32, true>(flags, exec_mask, instruction_flags, d, a,
-                                                          b);
+                                                          b, trapsts);
 }
 
 // Scale and widen FP8 to F32, one element per active lane.
 int rj_internal_arith_v_cvt_scalef32_f32_fp8_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                         uint64_t instruction_flags, uint32_t *d,
-                                                        const uint32_t *a, const uint32_t *b) {
+                                                        const uint32_t *a, const uint32_t *b,
+                                                        uint32_t *trapsts) {
   return convert<32, Source::Fp8, Destination::F32, false>(flags, exec_mask, instruction_flags, &d,
-                                                           a, b);
+                                                           a, b, trapsts);
 }
 
 // Scale and widen FP8 to F32, one element per active lane.
 int rj_internal_arith_v_cvt_scalef32_f32_fp8_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                         uint64_t instruction_flags, uint32_t *d,
-                                                        const uint32_t *a, const uint32_t *b) {
+                                                        const uint32_t *a, const uint32_t *b,
+                                                        uint32_t *trapsts) {
   return convert<64, Source::Fp8, Destination::F32, false>(flags, exec_mask, instruction_flags, &d,
-                                                           a, b);
+                                                           a, b, trapsts);
 }
 
 // Scale and widen BF8 to F32, two elements per active lane.
 int rj_internal_arith_v_cvt_scalef32_pk_f32_bf8_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                            uint64_t instruction_flags,
                                                            uint32_t *const *d, const uint32_t *a,
-                                                           const uint32_t *b) {
+                                                           const uint32_t *b, uint32_t *trapsts) {
   return convert<32, Source::Bf8, Destination::F32, true>(flags, exec_mask, instruction_flags, d, a,
-                                                          b);
+                                                          b, trapsts);
 }
 
 // Scale and widen BF8 to F32, two elements per active lane.
 int rj_internal_arith_v_cvt_scalef32_pk_f32_bf8_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                            uint64_t instruction_flags,
                                                            uint32_t *const *d, const uint32_t *a,
-                                                           const uint32_t *b) {
+                                                           const uint32_t *b, uint32_t *trapsts) {
   return convert<64, Source::Bf8, Destination::F32, true>(flags, exec_mask, instruction_flags, d, a,
-                                                          b);
+                                                          b, trapsts);
 }
 
 // Scale and widen BF8 to F32, one element per active lane.
 int rj_internal_arith_v_cvt_scalef32_f32_bf8_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                         uint64_t instruction_flags, uint32_t *d,
-                                                        const uint32_t *a, const uint32_t *b) {
+                                                        const uint32_t *a, const uint32_t *b,
+                                                        uint32_t *trapsts) {
   return convert<32, Source::Bf8, Destination::F32, false>(flags, exec_mask, instruction_flags, &d,
-                                                           a, b);
+                                                           a, b, trapsts);
 }
 
 // Scale and widen BF8 to F32, one element per active lane.
 int rj_internal_arith_v_cvt_scalef32_f32_bf8_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                         uint64_t instruction_flags, uint32_t *d,
-                                                        const uint32_t *a, const uint32_t *b) {
+                                                        const uint32_t *a, const uint32_t *b,
+                                                        uint32_t *trapsts) {
   return convert<64, Source::Bf8, Destination::F32, false>(flags, exec_mask, instruction_flags, &d,
-                                                           a, b);
+                                                           a, b, trapsts);
 }
 
 // Scale and widen FP4 to F32, two elements per active lane.
 int rj_internal_arith_v_cvt_scalef32_pk_f32_fp4_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                            uint64_t instruction_flags,
                                                            uint32_t *const *d, const uint32_t *a,
-                                                           const uint32_t *b) {
+                                                           const uint32_t *b, uint32_t *trapsts) {
   return convert<32, Source::Fp4, Destination::F32, true>(flags, exec_mask, instruction_flags, d, a,
-                                                          b);
+                                                          b, trapsts);
 }
 
 // Scale and widen FP4 to F32, two elements per active lane.
 int rj_internal_arith_v_cvt_scalef32_pk_f32_fp4_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                            uint64_t instruction_flags,
                                                            uint32_t *const *d, const uint32_t *a,
-                                                           const uint32_t *b) {
+                                                           const uint32_t *b, uint32_t *trapsts) {
   return convert<64, Source::Fp4, Destination::F32, true>(flags, exec_mask, instruction_flags, d, a,
-                                                          b);
+                                                          b, trapsts);
 }
 
 // Scale and widen FP8 to F16, two elements per active lane.
 int rj_internal_arith_v_cvt_scalef32_pk_f16_fp8_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                            uint64_t instruction_flags, uint32_t *d,
-                                                           const uint32_t *a, const uint32_t *b) {
+                                                           const uint32_t *a, const uint32_t *b,
+                                                           uint32_t *trapsts) {
   return convert<32, Source::Fp8, Destination::F16, true>(flags, exec_mask, instruction_flags, &d,
-                                                          a, b);
+                                                          a, b, trapsts);
 }
 
 // Scale and widen FP8 to F16, two elements per active lane.
 int rj_internal_arith_v_cvt_scalef32_pk_f16_fp8_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                            uint64_t instruction_flags, uint32_t *d,
-                                                           const uint32_t *a, const uint32_t *b) {
+                                                           const uint32_t *a, const uint32_t *b,
+                                                           uint32_t *trapsts) {
   return convert<64, Source::Fp8, Destination::F16, true>(flags, exec_mask, instruction_flags, &d,
-                                                          a, b);
+                                                          a, b, trapsts);
 }
 
 // Scale and widen FP8 to F16, one element per active lane.
 int rj_internal_arith_v_cvt_scalef32_f16_fp8_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                         uint64_t instruction_flags, uint32_t *d,
-                                                        const uint32_t *a, const uint32_t *b) {
+                                                        const uint32_t *a, const uint32_t *b,
+                                                        uint32_t *trapsts) {
   return convert<32, Source::Fp8, Destination::F16, false>(flags, exec_mask, instruction_flags, &d,
-                                                           a, b);
+                                                           a, b, trapsts);
 }
 
 // Scale and widen FP8 to F16, one element per active lane.
 int rj_internal_arith_v_cvt_scalef32_f16_fp8_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                         uint64_t instruction_flags, uint32_t *d,
-                                                        const uint32_t *a, const uint32_t *b) {
+                                                        const uint32_t *a, const uint32_t *b,
+                                                        uint32_t *trapsts) {
   return convert<64, Source::Fp8, Destination::F16, false>(flags, exec_mask, instruction_flags, &d,
-                                                           a, b);
+                                                           a, b, trapsts);
 }
 
 // Scale and widen BF8 to F16, two elements per active lane.
 int rj_internal_arith_v_cvt_scalef32_pk_f16_bf8_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                            uint64_t instruction_flags, uint32_t *d,
-                                                           const uint32_t *a, const uint32_t *b) {
+                                                           const uint32_t *a, const uint32_t *b,
+                                                           uint32_t *trapsts) {
   return convert<32, Source::Bf8, Destination::F16, true>(flags, exec_mask, instruction_flags, &d,
-                                                          a, b);
+                                                          a, b, trapsts);
 }
 
 // Scale and widen BF8 to F16, two elements per active lane.
 int rj_internal_arith_v_cvt_scalef32_pk_f16_bf8_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                            uint64_t instruction_flags, uint32_t *d,
-                                                           const uint32_t *a, const uint32_t *b) {
+                                                           const uint32_t *a, const uint32_t *b,
+                                                           uint32_t *trapsts) {
   return convert<64, Source::Bf8, Destination::F16, true>(flags, exec_mask, instruction_flags, &d,
-                                                          a, b);
+                                                          a, b, trapsts);
 }
 
 // Scale and widen BF8 to F16, one element per active lane.
 int rj_internal_arith_v_cvt_scalef32_f16_bf8_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                         uint64_t instruction_flags, uint32_t *d,
-                                                        const uint32_t *a, const uint32_t *b) {
+                                                        const uint32_t *a, const uint32_t *b,
+                                                        uint32_t *trapsts) {
   return convert<32, Source::Bf8, Destination::F16, false>(flags, exec_mask, instruction_flags, &d,
-                                                           a, b);
+                                                           a, b, trapsts);
 }
 
 // Scale and widen BF8 to F16, one element per active lane.
 int rj_internal_arith_v_cvt_scalef32_f16_bf8_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                         uint64_t instruction_flags, uint32_t *d,
-                                                        const uint32_t *a, const uint32_t *b) {
+                                                        const uint32_t *a, const uint32_t *b,
+                                                        uint32_t *trapsts) {
   return convert<64, Source::Bf8, Destination::F16, false>(flags, exec_mask, instruction_flags, &d,
-                                                           a, b);
+                                                           a, b, trapsts);
 }
 
 // Scale and widen FP4 to F16, two elements per active lane.
 int rj_internal_arith_v_cvt_scalef32_pk_f16_fp4_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                            uint64_t instruction_flags, uint32_t *d,
-                                                           const uint32_t *a, const uint32_t *b) {
+                                                           const uint32_t *a, const uint32_t *b,
+                                                           uint32_t *trapsts) {
   return convert<32, Source::Fp4, Destination::F16, true>(flags, exec_mask, instruction_flags, &d,
-                                                          a, b);
+                                                          a, b, trapsts);
 }
 
 // Scale and widen FP4 to F16, two elements per active lane.
 int rj_internal_arith_v_cvt_scalef32_pk_f16_fp4_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                            uint64_t instruction_flags, uint32_t *d,
-                                                           const uint32_t *a, const uint32_t *b) {
+                                                           const uint32_t *a, const uint32_t *b,
+                                                           uint32_t *trapsts) {
   return convert<64, Source::Fp4, Destination::F16, true>(flags, exec_mask, instruction_flags, &d,
-                                                          a, b);
+                                                          a, b, trapsts);
 }
 
 // Scale and widen FP8 to BF16, two elements per active lane.
@@ -295,7 +359,7 @@ int rj_internal_arith_v_cvt_scalef32_pk_bf16_fp8_w32_gfx950(uint64_t flags, uint
                                                             uint64_t instruction_flags, uint32_t *d,
                                                             const uint32_t *a, const uint32_t *b) {
   return convert<32, Source::Fp8, Destination::Bf16, true>(flags, exec_mask, instruction_flags, &d,
-                                                           a, b);
+                                                           a, b, nullptr);
 }
 
 // Scale and widen FP8 to BF16, two elements per active lane.
@@ -303,7 +367,7 @@ int rj_internal_arith_v_cvt_scalef32_pk_bf16_fp8_w64_gfx950(uint64_t flags, uint
                                                             uint64_t instruction_flags, uint32_t *d,
                                                             const uint32_t *a, const uint32_t *b) {
   return convert<64, Source::Fp8, Destination::Bf16, true>(flags, exec_mask, instruction_flags, &d,
-                                                           a, b);
+                                                           a, b, nullptr);
 }
 
 // Scale and widen BF8 to BF16, two elements per active lane.
@@ -311,7 +375,7 @@ int rj_internal_arith_v_cvt_scalef32_pk_bf16_bf8_w32_gfx950(uint64_t flags, uint
                                                             uint64_t instruction_flags, uint32_t *d,
                                                             const uint32_t *a, const uint32_t *b) {
   return convert<32, Source::Bf8, Destination::Bf16, true>(flags, exec_mask, instruction_flags, &d,
-                                                           a, b);
+                                                           a, b, nullptr);
 }
 
 // Scale and widen BF8 to BF16, two elements per active lane.
@@ -319,7 +383,7 @@ int rj_internal_arith_v_cvt_scalef32_pk_bf16_bf8_w64_gfx950(uint64_t flags, uint
                                                             uint64_t instruction_flags, uint32_t *d,
                                                             const uint32_t *a, const uint32_t *b) {
   return convert<64, Source::Bf8, Destination::Bf16, true>(flags, exec_mask, instruction_flags, &d,
-                                                           a, b);
+                                                           a, b, nullptr);
 }
 
 // Scale and widen FP4 to BF16, two elements per active lane.
@@ -327,7 +391,7 @@ int rj_internal_arith_v_cvt_scalef32_pk_bf16_fp4_w32_gfx950(uint64_t flags, uint
                                                             uint64_t instruction_flags, uint32_t *d,
                                                             const uint32_t *a, const uint32_t *b) {
   return convert<32, Source::Fp4, Destination::Bf16, true>(flags, exec_mask, instruction_flags, &d,
-                                                           a, b);
+                                                           a, b, nullptr);
 }
 
 // Scale and widen FP4 to BF16, two elements per active lane.
@@ -335,5 +399,5 @@ int rj_internal_arith_v_cvt_scalef32_pk_bf16_fp4_w64_gfx950(uint64_t flags, uint
                                                             uint64_t instruction_flags, uint32_t *d,
                                                             const uint32_t *a, const uint32_t *b) {
   return convert<64, Source::Fp4, Destination::Bf16, true>(flags, exec_mask, instruction_flags, &d,
-                                                           a, b);
+                                                           a, b, nullptr);
 }

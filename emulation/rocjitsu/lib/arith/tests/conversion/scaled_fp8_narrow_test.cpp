@@ -116,7 +116,10 @@ template <int Lanes, int Src, bool Bf8, bool Stochastic, typename Call> void che
         return (old & ~selected) | (value << shift);
       },
       conversion_bits, Stochastic ? RJ_INTERNAL_ARITH_CVT_BYTE_3 : RJ_INTERNAL_ARITH_ALU_HIGH_D,
-      true, RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS, 0, Src == 2);
+      true,
+      RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+          (Src != 2 ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0),
+      0, Src == 2, /*status_noop_exact=*/false, /*reports_status=*/Src != 2);
 }
 } // namespace
 
@@ -267,16 +270,14 @@ TEST(ScaledFp8NarrowCapturedCorners, Mi350xInfOvflAndZeroScaleExponent) {
           s[0] = row.scale;
           uint32_t *dp = d;
           const uint32_t *ap = a, *bp = b, *sp = s;
-          uint64_t flags = cpu | sem | (ovfl ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);
-          const int err = rj_internal_arith_v_cvt_scalef32_sr_fp8_f32_w64_gfx950(flags, 1ULL, 0, dp,
-                                                                                 ap, bp, sp);
-          if (sem == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-            ASSERT_EQ(err, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-            EXPECT_EQ(d[0], row.d_init);
-          } else {
-            ASSERT_EQ(err, RJ_INTERNAL_ARITH_SUCCESS);
-            EXPECT_EQ(d[0], ovfl ? row.expect_ovfl1 : row.expect_ovfl0);
-          }
+          uint32_t trapsts = 0x04U;
+          uint64_t flags = cpu | sem | (ovfl ? RJ_INTERNAL_ARITH_FP16_OVFL : 0) |
+                           RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+          ASSERT_EQ(rj_internal_arith_v_cvt_scalef32_sr_fp8_f32_w64_gfx950(flags, 1ULL, 0, dp, ap,
+                                                                           bp, sp, &trapsts),
+                    RJ_INTERNAL_ARITH_SUCCESS);
+          EXPECT_EQ(d[0], ovfl ? row.expect_ovfl1 : row.expect_ovfl0);
+          EXPECT_EQ(trapsts, 0x04U);
         }
       }
 
@@ -285,32 +286,36 @@ TEST(ScaledFp8NarrowCapturedCorners, Mi350xInfOvflAndZeroScaleExponent) {
       // idx=280: D=0x5a5aa5a5, A=-Inf, B=0x00000001, S=0x00000000 -> 0x5a5a00ff;
       // idx=309: D=0x490d81cd, A=-1.0, B=0x00008000, S=0x80000000 -> 0x490d04ff / 0x490d00ff.
       struct PkRow {
-        uint32_t d_init, a, b, scale, expect_keep, expect_flush;
+        uint32_t d_init, a, b, scale, expect_keep, expect_flush, expect_trapsts_keep;
       };
       const PkRow pk_rows[] = {
-          {0xa5a50000U, 0x00000000U, 0x00000000U, 0x00000000U, 0xa5a50000U, 0xa5a50000U},
-          {0xa5a50000U, 0x00400000U, 0x00400000U, 0x00000000U, 0xa5a53838U, 0xa5a50000U},
-          {0x5a5aa5a5U, 0xff800000U, 0x00000001U, 0x00000000U, 0x5a5a00ffU, 0x5a5a00ffU},
-          {0x490d81cdU, 0xbf800000U, 0x00008000U, 0x80000000U, 0x490d04ffU, 0x490d00ffU},
+          {0xa5a50000U, 0x00000000U, 0x00000000U, 0x00000000U, 0xa5a50000U, 0xa5a50000U, 0U},
+          {0xa5a50000U, 0x00400000U, 0x00400000U, 0x00000000U, 0xa5a53838U, 0xa5a50000U, 0x02U},
+          {0x5a5aa5a5U, 0xff800000U, 0x00000001U, 0x00000000U, 0x5a5a00ffU, 0x5a5a00ffU, 0x02U},
+          {0x490d81cdU, 0xbf800000U, 0x00008000U, 0x80000000U, 0x490d04ffU, 0x490d00ffU, 0x02U},
+          {0x5a5aa5a5U, 0x7f800001U, 0x00000001U, 0x7f800000U, 0x5a5affffU, 0x5a5affffU, 0x03U},
       };
       for (const auto &row : pk_rows) {
         for (bool flush_in : {false, true}) {
-          uint32_t d[64]{}, a[64]{}, b[64]{}, s[64]{};
-          d[0] = row.d_init;
-          a[0] = row.a;
-          b[0] = row.b;
-          s[0] = row.scale;
-          uint32_t *dp = d;
-          const uint32_t *ap = a, *bp = b, *sp = s;
-          uint64_t flags = cpu | sem | (flush_in ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
-          const int err = rj_internal_arith_v_cvt_scalef32_pk_fp8_f32_w64_gfx950(flags, 1ULL, 0, dp,
-                                                                                 ap, bp, sp);
-          if (sem == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-            ASSERT_EQ(err, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-            EXPECT_EQ(d[0], row.d_init);
-          } else {
-            ASSERT_EQ(err, RJ_INTERNAL_ARITH_SUCCESS);
+          for (bool dx10_off : {false, true}) {
+            uint32_t d[64]{}, a[64]{}, b[64]{}, s[64]{};
+            d[0] = row.d_init;
+            a[0] = row.a;
+            b[0] = row.b;
+            s[0] = row.scale;
+            uint32_t trapsts = 0U;
+            uint64_t flags = cpu | sem |
+                             (flush_in ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
+                             (dx10_off ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0);
+            ASSERT_EQ(rj_internal_arith_v_cvt_scalef32_pk_fp8_f32_w64_gfx950(flags, 1ULL, 0, d, a,
+                                                                             b, s, &trapsts),
+                      RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(d[0], flush_in ? row.expect_flush : row.expect_keep);
+            uint32_t expected_ts =
+                sem == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && dx10_off
+                    ? (flush_in ? (row.expect_trapsts_keep & 0x01U) : row.expect_trapsts_keep)
+                    : 0U;
+            EXPECT_EQ(trapsts, expected_ts);
           }
         }
       }
