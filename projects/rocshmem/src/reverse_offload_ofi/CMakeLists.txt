@@ -1,10 +1,14 @@
-# Find libfabric (PKG_CONFIG_PATH already extended by top-level CMakeLists
-# when LIBFABRIC_DIR is set)
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(LIBFABRIC REQUIRED libfabric)
+# libfabric is loaded at runtime via dlopen; no compile-time link required.
+# If LIBFABRIC_DIR is set we still pull in the include path so that the system
+# headers can be used for verification builds, but it is not mandatory.
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+  pkg_check_modules(LIBFABRIC QUIET libfabric)
+endif()
 
 target_sources(${PROJECT_NAME} PRIVATE
     ofi_transport.cpp
+    ofi_wrapper.cpp
     ro_ofi_team.cpp
     context_ro_ofi_device.cpp
     context_ro_ofi_host.cpp
@@ -15,9 +19,10 @@ target_sources(${PROJECT_NAME} PRIVATE
 )
 
 target_include_directories(${PROJECT_NAME} PRIVATE
-    ${LIBFABRIC_INCLUDE_DIRS}
+    ${LIBFABRIC_INCLUDE_DIRS}   # optional; empty when libfabric headers absent
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/..
 )
 
-target_link_libraries(${PROJECT_NAME} PRIVATE ${LIBFABRIC_LINK_LIBRARIES})
+# dl is required for dlopen/dlsym in ofi_wrapper.cpp
+target_link_libraries(${PROJECT_NAME} PRIVATE dl)
