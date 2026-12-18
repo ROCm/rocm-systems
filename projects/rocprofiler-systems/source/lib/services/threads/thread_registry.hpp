@@ -46,7 +46,13 @@ public:
     [[nodiscard("the membership result must be used")]] bool is_internal(
         pid_type tid) const;
 
-    /// Adds @p subscriber for the registry's life. It must outlive the registry.
+    /**
+     * @brief Adds @p subscriber for the registry's life, then calls its register_thread
+     * for every application thread already listed, in TID order, on the calling thread.
+     *
+     * Must not run while another thread is being added or removed: such a thread can be
+     * missed or reported twice. @p subscriber must outlive the registry.
+     */
     void subscribe(thread_subscriber_interface& subscriber);
 
     /**

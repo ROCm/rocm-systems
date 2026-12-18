@@ -10,6 +10,8 @@
 #include "logger/logger.hpp"
 #include "services/cpu_hw_counter/papi_service.hpp"
 #include "services/cpu_hw_counter/types.hpp"
+#include "services/threads/thread_registry.hpp"
+#include "services/threads/types.hpp"
 
 #include <gtest/gtest.h>
 
@@ -253,6 +255,24 @@ TEST(cpu_hw_counter_papi_service,
 
     EXPECT_TRUE(rig.state.event_sets.empty());
     EXPECT_EQ(rig.state.unregister_thread_calls, 0);
+    EXPECT_TRUE(rig.read_rows().empty());
+}
+
+TEST(cpu_hw_counter_papi_service, is_driven_by_the_thread_registry_as_a_subscriber)
+{
+    const rig_type rig;
+    rig.configure_and_start();
+    rocprofsys::services::threads::thread_registry registry;
+    registry.add_thread(k_first_tid,
+                        rocprofsys::services::threads::thread_kind::application);
+    registry.subscribe(*rig.service);
+    EXPECT_EQ(tids_of(rig.read_rows()), std::vector<pid_t>{ k_first_tid });
+
+    registry.add_thread(k_first_tid + 1,
+                        rocprofsys::services::threads::thread_kind::application);
+    registry.remove_thread(k_first_tid);
+    EXPECT_EQ(tids_of(rig.read_rows()), std::vector<pid_t>{ k_first_tid + 1 });
+    registry.remove_thread(k_first_tid + 1);
     EXPECT_TRUE(rig.read_rows().empty());
 }
 

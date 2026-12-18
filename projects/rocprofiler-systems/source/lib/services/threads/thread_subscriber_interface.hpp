@@ -15,7 +15,8 @@ namespace rocprofsys::services::threads
  * alive). They run outside the registry lock, only for application threads: internal
  * threads are never published. Implementations must be cheap and must not create
  * threads; an adapter that needs another thread owns the hop (for example by queueing to
- * its own worker).
+ * its own worker). Threads already listed when the subscriber is added are told through
+ * register_thread on the subscribing thread (thread_registry::subscribe).
  */
 class thread_subscriber_interface
 {

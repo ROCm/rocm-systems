@@ -138,9 +138,18 @@ thread_registry::is_internal(pid_type tid) const
 void
 thread_registry::subscribe(thread_subscriber_interface& subscriber)
 {
-    const auto            internal = state::thread::scoped(state::thread::Internal);
-    const std::lock_guard lock{ m_mutex };
-    m_subscribers.push_back(&subscriber);
+    std::vector<pid_type> existing;
+    {
+        const auto            internal = state::thread::scoped(state::thread::Internal);
+        const std::lock_guard lock{ m_mutex };
+        m_subscribers.push_back(&subscriber);
+        existing.assign(m_application.begin(), m_application.end());
+    }
+    std::ranges::sort(existing);
+    for(const auto tid : existing)
+    {
+        subscriber.register_thread(tid);
+    }
 }
 
 std::vector<thread_subscriber_interface*>

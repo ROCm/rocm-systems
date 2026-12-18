@@ -122,6 +122,28 @@ TEST(thread_registry,
     EXPECT_FALSE(registry.contains(k_tid_a));
 }
 
+TEST(thread_registry, subscribe_tells_the_subscriber_about_listed_application_threads)
+{
+    thread_registry registry;
+    registry.add_thread(k_tid_b, thread_kind::application);
+    registry.add_thread(k_tid_a, thread_kind::application);
+    registry.add_thread(k_tid_c, thread_kind::internal);
+
+    StrictMock<mock_thread_subscriber> subscriber;
+    {
+        const InSequence order;
+        EXPECT_CALL(subscriber, register_thread(k_tid_a));
+        EXPECT_CALL(subscriber, register_thread(k_tid_b));
+    }
+    registry.subscribe(subscriber);
+
+    EXPECT_CALL(subscriber, unregister_thread(k_tid_a));
+    registry.remove_thread(k_tid_a);
+    EXPECT_CALL(subscriber, unregister_thread(k_tid_b));
+    registry.remove_thread(k_tid_b);
+    registry.remove_thread(k_tid_c);
+}
+
 TEST(thread_registry, dump_lists_both_sets)
 {
     thread_registry registry;
