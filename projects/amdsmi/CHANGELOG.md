@@ -344,6 +344,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed wrong CPU DIMM power and thermal readings in the Python library on Python 3.14 and later**.  
   - `amdsmi_get_cpu_dimm_power_consumption()` and `amdsmi_get_cpu_dimm_thermal_sensor()` returned the wrong update rate and DIMM address, and `amdsmi_get_cpu_dimm_thermal_sensor()` also returned the wrong temperature.
 
+- **Fixed `amd-smi set --ampp-configure @<path>` stopping the restore at a profile whose field value is not an integer**.  
+  - A profile with a string, decimal or `true`/`false` field value is now reported as malformed and skipped, and the remaining profiles in the file are still restored.
+
 ### Upcoming Changes
 
 - **`amdsmi_get_gpu_driver_info()` and `amdsmi_driver_info_t` will be removed in a future major release**.  
