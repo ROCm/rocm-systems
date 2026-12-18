@@ -566,8 +566,10 @@ neither guarantees exactness nor requests FP status. Omission (or
 for the complete expert choice, including strict modes.
 
 The flag composes with `--cpu-thread-budget` and `--wait-checking`. Mirage also
-accepts the persistent profile option `arithmetic_semantics`; `--bit-exact` takes
-precedence over that option and `-o arithmetic_semantics=MODE` when enabled.
+accepts a persistent `emulator.options.arithmetic_semantics` in the profile.
+Specify arithmetic in the profile or the simulator config, never both. The
+`--bit-exact` flag overrides that single policy. Generic `-o arithmetic_…`
+launch options are rejected.
 The native launcher rejects it with `--attach`: select the policy when starting
 the daemon. Both launchers reject an explicit CPU policy override with hardware
 DBT execution, which does not execute CPU arithmetic, or an enabled DBT guest

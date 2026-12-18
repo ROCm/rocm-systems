@@ -282,6 +282,7 @@ fn profile(nodes: u32) -> ProfileDef {
         name: "stub".to_string(),
         description: None,
         emulator: EmulatorDef {
+            launch_bit_exact: false,
             extra: Default::default(),
             emulator: "stub".to_string(),
             plugins: PluginsDef::default(),

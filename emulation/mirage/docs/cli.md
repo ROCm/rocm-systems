@@ -190,12 +190,10 @@ which is the better of the two failures for a checkpoint request.
   (correct results, no timing model — the default) or clocked emulation.
 * `-o`/`--option KEY=VALUE` sets an emulator option directly. Repeatable.
   Values that look like integers or booleans are stored as such. Keys are
-  checked against the chosen backend's own schema and an unknown one is
-  refused, naming what the backend does accept — or saying that it
-  accepts none and pointing at the agent and topology instead, which is
-  the case for `rocjitsu`. A typo'd option is otherwise indistinguishable
-  from one the emulator ignored. `mirage emulators -l` lists the options
-  each backend takes.
+  checked against the selected backend's schema. An unknown key reports the
+  available options; `mirage emulators -l` also lists them. The rocjitsu
+  emulator option `arithmetic_semantics` is profile-only. Use `--bit-exact`
+  for a one-run override.
 * `--plugin NAME` enables an execution plugin (e.g. `race`, `logging`)
   with its schema defaults. Repeatable, and merged with whatever the
   profile already enables. An unknown name is refused and the available
@@ -205,6 +203,9 @@ which is the better of the two failures for a checkpoint request.
   `rocjitsu --config`). The path is made absolute, so it resolves
   regardless of the workload's working directory, and a file that does
   not exist is refused by name rather than handed to the backend.
+
+  The `rocjitsu-dbt` hardware backend rejects both `--config` and a saved
+  `emulator.options.config` because it does not load a simulator config.
 
   With an explicit file, the flags that would
   have gone into a synthesised config cannot also be honoured:
@@ -228,13 +229,14 @@ which is the better of the two failures for a checkpoint request.
   permitting approximate fallback elsewhere (`bit_exact_best_effort`). It does
   not require FP status or guarantee exactness. For strict modes and the default,
   use the expert [JSON policy](../../rocjitsu/docs/configuration.md#cpu-arithmetic-policy).
-  If the profile saves `arithmetic_semantics`, that option overrides the policy
-  in `--config` even with `--bit-exact=false`. Remove the profile option to
-  use the policy from the file.
+  Supply arithmetic in one JSON source: either the saved profile's
+  `emulator.options.arithmetic_semantics` or the simulator config's top-level
+  `arithmetic`. Supplying both is an error even with `--bit-exact`.
+  To customize a bundled simulator config, copy it, edit its arithmetic
+  policy and pass the copy with `--config`. Use a profile without an arithmetic setting.
 
-  When enabled, the flag wins over the profile option or
-  `-o arithmetic_semantics=MODE`, works with profiles and `--config`, and composes
-  with thread-budget and wait-checking overrides in one session copy. Hardware
+  The flag overrides the selected policy and composes with thread-budget and
+  wait-checking overrides in one session copy. Hardware
   DBT execution rejects a CPU policy override; an external
   `dbt_guest.simulator_config` must be configured in the host simulator instead.
   Other emulator backends reject unsupported options.
