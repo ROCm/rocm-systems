@@ -9368,6 +9368,7 @@ TEST(RaceDetectorPluginTest, Rdna1TexelStatusIsAFullDwordResultOnActiveLanes) {
   cu->write_sgpr(sb + 1, (20u << 20) | (1u << 29)); // 1x1 R32_UINT.
   cu->write_sgpr(sb + 3, (9u << 28) | 4);
   cu->write_sgpr(sb + 5, 256u << 8); // Warn for LOD below 1.0.
+  cu->write_sgpr(sb + 10, 1u << 26); // Mip filtering enables the warning.
   cu->write_sgpr(sb + 12, 0x4000);
   cu->write_sgpr(sb + 14, 0x3000);
   cu->write_sgpr(sb + 15, (3u << 28) | (20u << 12));
@@ -9648,7 +9649,8 @@ TEST(RaceDetectorPluginTest, Gfx10PackedImageOperandsMatchWaitChecksAndRegisterR
         {rdna1::kImageGetResinfoMimg, 1, {0x7e000001}, 0, false},
     };
     if (arch == rocjitsu::IsaFamily::Rdna2) {
-      transfers.push_back({rdna2::kImageMsaaLoadMimg, 6, {3, 7, 2}, msaa_offset, true, true});
+      // On a four-sample surface DMASK=1 fetches fragment zero for every index.
+      transfers.push_back({rdna2::kImageMsaaLoadMimg, 6, {3, 7, 2}, 188, true, true});
     }
     unsigned base_address = 0x200000;
     for (const auto &test : transfers) {
@@ -9938,6 +9940,7 @@ TEST(RaceDetectorPluginTest, Gfx10IssuedEmptyFetchCountsTowardsPartialVmcnt) {
     cu->write_sgpr(sb + 3, (9u << 28) | 4u);
     cu->write_sgpr(sb + 4, rdna1 ? 0 : 63);           // GFX10.3 encodes the 256-byte row pitch.
     cu->write_sgpr(sb + 5, rdna1 ? 256u << 8 : 0);    // LWE reports LOD below 1.0.
+    cu->write_sgpr(sb + 10, rdna1 ? 1u << 26 : 0);    // Mip filtering enables the warning.
     cu->write_sgpr(sb + 12, rdna1 ? 0x5000 : 0x4000); // TFE reads the sparse page on RDNA1.
     cu->write_sgpr(sb + 14, 256);
     cu->write_sgpr(sb + 15, (3u << 28) | (20u << 12));
