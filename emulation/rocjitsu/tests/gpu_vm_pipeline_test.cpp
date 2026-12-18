@@ -125,6 +125,8 @@ public:
 
   explicit TestExternalAddressSpace(std::size_t size = 64 * 1024) : bytes_(size) {}
 
+  bool supports_translated_local_cache() const override { return local_cache_coherent; }
+
   amdgpu::VmDataRoute classify_data_route(uint64_t address, std::size_t size,
                                           amdgpu::VmAccessKind access) const override {
     if (data_route) {
@@ -293,6 +295,7 @@ public:
   }
 
   bool atomic_allowed_ = true;
+  bool local_cache_coherent = false;
   std::function<amdgpu::VmDataRoute(uint64_t, std::size_t, amdgpu::VmAccessKind)> data_route;
   amdgpu::VmMemoryDomain translation_domain = amdgpu::VmMemoryDomain::System;
   amdgpu::VmAccessOutcome next_atomic_load_outcome = amdgpu::VmAccessOutcome::Complete;
@@ -3278,6 +3281,46 @@ TEST(GpuVmPipeline, UnreadyGartRemainsOnTranslatedPathUntilPublication) {
   EXPECT_TRUE(wf->wait_counters().empty());
   EXPECT_EQ(cu->read_sgpr_storage(wf->sgpr_alloc().base + kDestination), kExternalValue);
   EXPECT_EQ(sim.memory->read32(kAperture), kLegacyValue);
+}
+
+TEST(GpuVmPipeline, ProcessTlbFlushLetsAqlLoadsProgressPastRetiredLocalCacheView) {
+  TranslatedPipelineContext context;
+  ASSERT_NO_FATAL_FAILURE(context.initialize());
+  ASSERT_NE(context.wf, nullptr);
+  auto &vm = context.sim.soc->gpu_vm();
+  const auto pin = vm.snapshot_pinned(context.address_space, amdgpu::GpuVm::PinKind::AqlPacket);
+  ASSERT_TRUE(pin);
+  context.wf->set_vm_access(util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*pin));
+  context.external->local_cache_coherent = true;
+  context.external->translation_domain = amdgpu::VmMemoryDomain::Local;
+  amdgpu::GlobalMemPipeline pipeline(&context.cu->l1_vector(), context.cu->l2());
+  constexpr uint64_t kAddress = 0x200;
+  const auto destination = context.wf->vgpr_alloc().base + 8;
+  const auto load = [&] {
+    auto state = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+    state->elem_size = sizeof(uint32_t);
+    state->num_elems = 1;
+    state->is_load = true;
+    state->wf_size = context.wf->wf_size();
+    state->exec_mask = 1;
+    state->lane_mask = 1;
+    state->dst_reg_base = destination;
+    state->per_lane_addr[0] = kAddress;
+    EXPECT_EQ(pipeline.issue(new TestMemoryInstruction(std::move(state)), *context.wf),
+              amdgpu::VmAccessOutcome::Complete);
+    return context.cu->read_vgpr(destination, 0);
+  };
+  context.external->store(kAddress, 17u);
+  EXPECT_EQ(load(), 17u);
+  EXPECT_EQ(load(), 17u);
+  ASSERT_EQ(context.external->read_calls, 1u);
+
+  context.external->store(kAddress, 29u);
+  ASSERT_TRUE(vm.invalidate(context.address_space, amdgpu::GpuVm::Invalidation::ProcessTlbFlush));
+  ASSERT_TRUE(pin->is_current());
+  EXPECT_EQ(load(), 29u);
+  EXPECT_EQ(context.external->read_calls, 2u);
+  EXPECT_EQ(context.external->last_read.size, sizeof(uint32_t));
 }
 
 TEST(GpuVmPipeline, TranslatedVectorLoadAndStoreCoalesceInExternalBacking) {

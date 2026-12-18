@@ -129,6 +129,7 @@ public:
   std::atomic<bool> valid{true};
   std::atomic<bool> can_rewalk_packet{false};
   std::atomic<std::size_t> pending_transfers{0};
+  std::atomic<uint64_t> process_tlb_epoch{0};
   const VmLocalGrants *const local_grants;
   const uint64_t cache_identity;
 
@@ -747,6 +748,13 @@ bool GpuVmAccess::same_root_lineage(const GpuVmAccess &other) const {
   return access_state_ != nullptr && other.access_state_ != nullptr &&
          address_space_ == other.address_space_ &&
          access_state_->root_lineage == other.access_state_->root_lineage;
+}
+
+VmCacheNamespace GpuVmAccess::translation_namespace() const {
+  const uint64_t epoch =
+      access_state_ ? access_state_->process_tlb_epoch.load(std::memory_order_acquire) : 0;
+  return {.address_space = address_space_,
+          .translation_epoch = epoch ? epoch : info_.translation_epoch};
 }
 
 std::shared_ptr<VmTransferEffectGate> GpuVmAccess::retain_effect_gate() const {
@@ -2351,6 +2359,7 @@ void GpuVm::revoke_access_state_locked(Binding &binding, Invalidation kind) {
           state->root_lineage == binding.access_state->root_lineage &&
           state->pending_transfers.load(std::memory_order_acquire) == 0 &&
           state->can_rewalk_packet.load(std::memory_order_relaxed)) {
+        state->process_tlb_epoch.store(binding.translation_epoch, std::memory_order_release);
         return false;
       }
       state->valid = false;
@@ -2549,12 +2558,12 @@ bool GpuVm::invalidate(AddressSpaceHandle handle, Invalidation kind) {
       binding->access_state->translator, binding->access_state->physical_memory,
       binding->access_state->fault_reporter, binding->access_state->cache_write_sequence,
       binding->access_state->root_lineage);
-  revoke_access_state_locked(*binding, kind);
-  binding->access_state = std::move(replacement);
   ++binding->translation_epoch;
   if (binding->translation_epoch == 0) {
     ++binding->translation_epoch;
   }
+  revoke_access_state_locked(*binding, kind);
+  binding->access_state = std::move(replacement);
   return true;
 }
 
@@ -2708,8 +2717,8 @@ std::optional<GpuVmAccess> GpuVm::snapshot_pinned(AddressSpaceHandle handle, Pin
       binding->access_state->fault_reporter, binding->access_state->cache_write_sequence,
       binding->access_state->root_lineage);
   if (kind == PinKind::SdmaPacket ||
-      (kind == PinKind::Pm4Packet && !binding->legacy_cache_compatible && !binding->device_gart &&
-       !access_state->local_grants)) {
+      ((kind == PinKind::AqlPacket || kind == PinKind::Pm4Packet) &&
+       !binding->legacy_cache_compatible && !binding->device_gart && !access_state->local_grants)) {
     access_state->can_rewalk_packet.store(true, std::memory_order_relaxed);
   }
   binding->pinned_access_states.emplace_back(access_state);

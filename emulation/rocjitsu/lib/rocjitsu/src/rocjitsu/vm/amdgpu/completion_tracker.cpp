@@ -243,6 +243,12 @@ VmAccessOutcome CompletionTracker::deliver_completion(DispatchEntry &entry) {
     }
     if (flush_required) {
       const VmAccessOutcome flushed = flush_caches(entry.process_id, access);
+      if (flushed == VmAccessOutcome::Revoked && access && access->revoked() &&
+          entry.execution_access && entry.execution_access->value.is_current()) {
+        // A second flush can retire the ordinary cache view during maintenance.
+        // Recheck the pin and the new epoch before publishing this grid share.
+        return VmAccessOutcome::Unavailable;
+      }
       if (flushed != VmAccessOutcome::Complete) {
         return flushed;
       }
@@ -291,7 +297,7 @@ CompletionTracker::advance_queue_idle_publication(QueueIdlePublicationState &sta
       if (!state.address_space) {
         return VmAccessOutcome::Faulted;
       }
-      if (std::optional<GpuVmAccess> access = gpu_vm_.snapshot_pinned(state.address_space)) {
+      if (auto access = gpu_vm_.snapshot_pinned(state.address_space, GpuVm::PinKind::AqlPacket)) {
         state.access = util::IntrusiveSharedPtr<GpuVmAccessSnapshot>::make(std::move(*access));
       } else {
         return VmAccessOutcome::Faulted;
@@ -370,9 +376,8 @@ CompletionTracker::advance_queue_idle_publication(QueueIdlePublicationState &sta
 VmAccessOutcome CompletionTracker::prepare_completion_access(DispatchEntry &entry,
                                                              bool &flush_required) {
   CompletionPublicationState &state = entry.completion_publication;
-  if (state.flush_access) {
-    return state.flush_access->value.is_current() ? VmAccessOutcome::Complete
-                                                  : VmAccessOutcome::Revoked;
+  if (state.flush_access && state.flush_access->value.is_current()) {
+    return VmAccessOutcome::Complete;
   }
   if (!entry.address_space) {
     return VmAccessOutcome::Faulted;
@@ -381,7 +386,7 @@ VmAccessOutcome CompletionTracker::prepare_completion_access(DispatchEntry &entr
     // A wave may recover a revoked fetch after only no-effect instructions.
     // Recapture only when no potentially effectful instruction ran and no
     // cache write was admitted since this dispatch began.
-    if (!entry.execution_effect_possible ||
+    if (state.flush_access || !entry.execution_effect_possible ||
         entry.execution_effect_possible->load(std::memory_order_acquire) ||
         entry.execution_cache_write_sequence == UINT64_MAX ||
         entry.execution_access->value.cache_write_sequence() !=
@@ -406,8 +411,25 @@ VmAccessOutcome CompletionTracker::prepare_completion_access(DispatchEntry &entr
   if (!ordinary) {
     return VmAccessOutcome::Faulted;
   }
-  if (entry.execution_translation_epoch != 0 &&
-      ordinary->info().translation_epoch != entry.execution_translation_epoch) {
+  const bool changed = entry.execution_translation_epoch != 0 &&
+                       ordinary->info().translation_epoch != entry.execution_translation_epoch;
+  // Translated AQL stores write through. A surviving pin can finish under
+  // the same root if no cache write could be stranded in the retired epoch.
+  // Signal publication and slot retirement stay on the original pin.
+  const GpuVmAccess *pin = entry.execution_access ? &entry.execution_access->value : nullptr;
+  const bool crossed_flush = changed && pin && !entry.pm4_abi &&
+                             pin->info().translation_epoch == entry.execution_translation_epoch &&
+                             pin->same_root_lineage(*ordinary) &&
+                             pin->translation_namespace() == ordinary->cache_namespace() &&
+                             entry.execution_cache_write_sequence != UINT64_MAX &&
+                             pin->cache_write_sequence() == entry.execution_cache_write_sequence;
+  if (!ordinary->is_current()) {
+    return VmAccessOutcome::Unavailable;
+  }
+  if (state.flush_access && !crossed_flush) {
+    return VmAccessOutcome::Revoked;
+  }
+  if (changed && !crossed_flush) {
     // A no-fence AQL barrier has no cache effects of its own. Its retained
     // transaction can finish after root replacement without flushing the
     // replacement's cache; CP gates predecessors when the header requires it.
@@ -433,8 +455,9 @@ VmAccessOutcome CompletionTracker::prepare_completion_access(DispatchEntry &entr
   }
   const bool legacy_vmid_zero =
       ordinary->info().vmid == 0 && ordinary->info().legacy_cache_compatible;
-  if (ordinary->cache_namespace() != entry.execution_access->value.cache_namespace() ||
-      (ordinary->info().vmid != entry.process_id && !legacy_vmid_zero) || !ordinary->is_current() ||
+  if ((!crossed_flush &&
+       ordinary->cache_namespace() != entry.execution_access->value.cache_namespace()) ||
+      (ordinary->info().vmid != entry.process_id && !legacy_vmid_zero) ||
       !entry.execution_access->value.is_current()) {
     return VmAccessOutcome::Revoked;
   }
