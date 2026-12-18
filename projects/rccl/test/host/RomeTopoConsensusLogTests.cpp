@@ -6,18 +6,18 @@
 
 // Vote-outcome tests for rcclCheckRomeTopoModelIdxConsensus.
 //
-// These live in the host-only binary rather than next to the rest of the
+// These live in a host-only micro binary rather than next to the rest of the
 // RomeTopoConsensus tests because they assert on what the function *logged*,
-// and that is only observable here. rccl-HostUnitTests links the stub
-// ncclDebugLog from test/host/wrapper_link_stubs.cpp, which writes WARN
-// straight to stderr; rccl-UnitTests, which also compiles
+// and that is only observable here. rccl-UnitTestsMicroRomeTopoConsensusLog
+// links the fake ncclDebugLog from test/host/fakes/nccl_fakes.cc, which writes
+// every message straight to stderr; rccl-UnitTests, which also compiles
 // test/RomeTopoConsensusTests.cpp, links the real logger, where output goes to
 // ncclDebugFile (stdout by default) and the default ERROR level suppresses WARN
 // entirely. Keeping these cases out of the shared file avoids assertions that
 // would depend on which logger happens to be linked.
 
 #include "graph/rome_topo_consensus.h"
-#include "common/LogCapture.hpp"
+#include "../common/LogCapture.hpp"
 #include "gtest/gtest.h"
 
 #include <string>
