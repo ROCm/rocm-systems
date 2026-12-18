@@ -205,21 +205,36 @@ jobs:
         run: |
           sudo -n chmod 1777 /dev/shm
           df -h /dev/shm
-          sudo -n apt-get -o Acquire::Retries=5 update
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-            build-essential \
-            ca-certificates \
-            curl \
-            git \
-            libclang-rt-dev \
-            libdrm-dev \
-            libfdt1 \
-            libgtest-dev \
-            libzstd-dev \
-            zlib1g-dev \
-            ninja-build \
-            tini \
-            clang
+          # A mirror can be partway through a sync. Retry the update and install
+          # together after clearing cached lists and waiting, so each attempt
+          # fetches fresh indexes even if it reaches an older mirror server.
+          for attempt in 1 2 3 4 5; do
+            if sudo -n apt-get -o Acquire::Retries=5 update &&
+              sudo -n DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+                build-essential \
+                ca-certificates \
+                curl \
+                git \
+                libclang-rt-dev \
+                libdrm-dev \
+                libfdt1 \
+                libgtest-dev \
+                libzstd-dev \
+                zlib1g-dev \
+                ninja-build \
+                tini \
+                clang; then
+              break
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "apt-get failed on attempt ${attempt}/5" >&2
+              exit 1
+            fi
+            delay=$((attempt * 30))
+            echo "apt-get failed on attempt ${attempt}/5; clearing cached lists and retrying in ${delay}s" >&2
+            sudo -n find /var/lib/apt/lists -mindepth 1 -delete
+            sleep "${delay}"
+          done
 
       - name: Checkout rocm-systems
         uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -1154,12 +1169,28 @@ jobs:
         if: ${{ !cancelled() && matrix.name == 'release' && steps.build_rocjitsu.outcome == 'success' }}
         shell: bash
         run: |
-          sudo -n DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
-            mesa-vulkan-drivers \
-            libvulkan1 \
-            libdrm-amdgpu1 \
-            libpng-dev \
-            pkg-config
+          # A mirror can be partway through a sync. Retry the update and install
+          # together after clearing cached lists and waiting, so each attempt
+          # fetches fresh indexes even if it reaches an older mirror server.
+          for attempt in 1 2 3 4 5; do
+            if sudo -n apt-get -o Acquire::Retries=5 update &&
+              sudo -n DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+                mesa-vulkan-drivers \
+                libvulkan1 \
+                libdrm-amdgpu1 \
+                libpng-dev \
+                pkg-config; then
+              break
+            fi
+            if [ "$attempt" -eq 5 ]; then
+              echo "apt-get failed on attempt ${attempt}/5" >&2
+              exit 1
+            fi
+            delay=$((attempt * 30))
+            echo "apt-get failed on attempt ${attempt}/5; clearing cached lists and retrying in ${delay}s" >&2
+            sudo -n find /var/lib/apt/lists -mindepth 1 -delete
+            sleep "${delay}"
+          done
           # The recorded Vulkan CTS baselines used these versions. Fail here
           # if an old container mirror cannot provide RDNA4-capable userspace.
           dpkg --compare-versions "$(dpkg-query -W -f='${Version}' mesa-vulkan-drivers)" ge 25.2.8
