@@ -4412,7 +4412,7 @@ TEST(GpuMemoryTest, RefusedClientWriteReportsAnUndeterminedCause) {
 /// order. It reads procfs, and rocjitsu interposes open() and close() with
 /// hooks that take the interposer's descriptor lock -- which a DRM GEM_VA
 /// ioctl holds while it calls into the page table. Reaching those hooks here
-/// would close an ABBA cycle, so the probe issues raw syscalls instead.
+/// would invert the lock order, so the probe uses the libc pass-through table.
 ///
 /// This covers the page-table half of that order under contention and bounds
 /// it in time. It does not drive a real GEM_VA ioctl: that side needs the

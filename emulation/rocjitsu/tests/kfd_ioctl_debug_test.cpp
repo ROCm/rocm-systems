@@ -19,6 +19,7 @@
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "scoped_temp.h"
+#include "syscall_error_filter.h"
 
 #include "rocjitsu/base/rj_compiler.h"
 RJ_DIAGNOSTIC_PUSH
@@ -691,6 +692,22 @@ TEST_F(KfdIoctlTest, DbgTrapEnablePopulatesRuntimeInfoThenDisable) {
   EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &dis), 0);
 }
 
+TEST_F(KfdIoctlTest, DbgTrapPinsLiveProcessWithoutPidfdOpen) {
+  const int fd = make_debug_fd();
+  // Keep the missing-operation simulation local to this calling thread.
+  std::thread caller([&] {
+    rocjitsu::test::set_syscall_error(SYS_pidfd_open, ENOSYS);
+    kfd_ioctl_dbg_trap_args args{};
+    args.pid = static_cast<uint32_t>(getpid());
+    args.op = KFD_IOC_DBG_TRAP_ENABLE;
+    args.enable.dbg_fd = fd;
+    ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &args), 0);
+    args.op = KFD_IOC_DBG_TRAP_DISABLE;
+    EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &args), 0);
+  });
+  caller.join();
+}
+
 TEST_F(KfdIoctlTest, DbgTrapDoubleEnableReturnsEALREADY) {
   kfd_ioctl_dbg_trap_args args{};
   args.pid = static_cast<uint32_t>(getpid());
@@ -837,7 +854,7 @@ TEST_F(KfdIoctlTest, DbgTrapEnableAcceptsPrimaryKfdDescriptor) {
   EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &disable), 0);
 }
 
-TEST_F(KfdIoctlTest, DbgTrapNotificationFallsBackWhenClone3IsUnavailable) {
+TEST_F(KfdIoctlTest, DbgTrapNotificationFallsBackWhenClonePidfdIsUnavailable) {
   constexpr uint64_t kException = KFD_EC_MASK(EC_QUEUE_WAVE_TRAP);
   alignas(rocjitsu::amdgpu::kAqlPacketBytes) std::array<uint8_t, 4096> ring{};
   uint64_t read_pointer = 0;
@@ -871,14 +888,7 @@ TEST_F(KfdIoctlTest, DbgTrapNotificationFallsBackWhenClone3IsUnavailable) {
   snapshot.queue_snapshot.entry_size = sizeof(snapshot_entry);
   ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
 
-  struct CloneFailures {
-    int clone3_error;
-    std::optional<int> clone_pidfd_error;
-  };
-  for (const auto &[clone3_error, clone_pidfd_error] :
-       std::array{CloneFailures{ENOSYS, std::nullopt}, CloneFailures{EPERM, std::nullopt},
-                  CloneFailures{ENOSYS, EINVAL}}) {
-    driver_->set_debug_notification_clone3_error_for_testing(clone3_error);
+  for (int clone_pidfd_error : {EINVAL, EPERM}) {
     driver_->set_debug_notification_clone_pidfd_error_for_testing(clone_pidfd_error);
     ASSERT_TRUE(driver_->notify_debug_event_for_testing(create.queue_id, kException,
                                                         /*retain_on_rejection=*/false));
@@ -900,7 +910,6 @@ TEST_F(KfdIoctlTest, DbgTrapNotificationFallsBackWhenClone3IsUnavailable) {
     EXPECT_EQ(::waitpid(-1, &status, WNOHANG | __WCLONE), -1);
     EXPECT_EQ(errno, ECHILD);
   }
-  driver_->set_debug_notification_clone3_error_for_testing(std::nullopt);
   driver_->set_debug_notification_clone_pidfd_error_for_testing(std::nullopt);
 }
 

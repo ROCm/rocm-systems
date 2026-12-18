@@ -70,13 +70,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         )
     endif()
 
-    # A separate executable lets --wrap hide modern stat symbols without
+    # A separate executable lets --wrap hide newer libc symbols without
     # affecting any other test or the interposer's own symbol resolution.
     add_executable(
         libc_passthrough_test
         libc_passthrough_test.cpp
-        ../lib/rocjitsu/src/rocjitsu/kmd/linux/host_word_wait.cpp
         ../lib/rocjitsu/src/rocjitsu/kmd/linux/host_calls.cpp
+        ../lib/rocjitsu/src/rocjitsu/kmd/linux/host_process.cpp
+        ../lib/rocjitsu/src/rocjitsu/kmd/linux/host_word_wait.cpp
         ../lib/rocjitsu/src/rocjitsu/kmd/linux/libc_passthrough.cpp
     )
     target_include_directories(
@@ -85,7 +86,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
     target_link_libraries(
         libc_passthrough_test
-        PRIVATE GTest::gtest_main Threads::Threads ${CMAKE_DL_LIBS}
+        PRIVATE GTest::gtest Threads::Threads ${CMAKE_DL_LIBS}
     )
     target_link_options(
         libc_passthrough_test
@@ -94,6 +95,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
     rj_configure_target(libc_passthrough_test WARNINGS)
     add_test(NAME LibcPassthrough.NativeStat COMMAND libc_passthrough_test)
+    add_test(
+        NAME LibcPassthrough.MissingOptionalSymbols
+        COMMAND libc_passthrough_test --missing-optional-symbols
+    )
     # Force the old ABI only on hosts for which the resolver knows the
     # stat version even when the build headers omit _STAT_VER.
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64|aarch64|arm64)$")
@@ -4564,9 +4569,13 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 endif()
 
+add_library(early_mmap_worker SHARED early_mmap_worker_test.cpp)
+rj_configure_target(early_mmap_worker TEST)
+target_link_libraries(early_mmap_worker PRIVATE Threads::Threads)
 add_library(early_mmap_preload SHARED early_mmap_preload_test.cpp)
+target_link_libraries(early_mmap_preload PRIVATE ${CMAKE_DL_LIBS})
 rj_configure_target(early_mmap_preload TEST)
-add_dependencies(early_mmap_preload rocjitsu_shared)
+add_dependencies(early_mmap_preload rocjitsu_shared early_mmap_worker)
 
 add_executable(early_mmap_driver early_mmap_driver_test.cpp)
 rj_configure_target(early_mmap_driver TEST)
@@ -4574,7 +4583,7 @@ rj_configure_target(early_mmap_driver TEST)
 if(RJ_INSTALL_TESTS)
     rj_install_test_target(early_mmap_driver)
     install(
-        TARGETS early_mmap_preload
+        TARGETS early_mmap_preload early_mmap_worker
         LIBRARY DESTINATION ${RJ_INSTALL_TEST_BIN_DIR}
     )
 endif()
@@ -4582,18 +4591,19 @@ endif()
 # Keep rocjitsu before early_mmap_preload in LD_PRELOAD (after any shared
 # sanitizer runtimes). The loader maps rocjitsu first, but runs
 # early_mmap_preload's constructor before init_interposer(). That constructor
-# calls mmap/munmap early enough to exercise the pre-init fallback; verifying the
-# exact path directly would require adding observable test state to the
-# interposer.
+# holds the loader lock in dlopen while a worker maps, grows and unmaps a page.
 rj_add_test(
     REQUIRES_INTERPOSER
     NAME "InterposerTest.EarlyMmapBeforeRocjitsuConstructor"
+    TIMEOUT 15
     COMMAND $<TARGET_FILE:early_mmap_driver>
     ENVIRONMENT
         "LD_PRELOAD=${RJ_SANITIZER_PRELOAD_PREFIX}$<TARGET_FILE:rocjitsu_shared>:$<TARGET_FILE:early_mmap_preload>"
+        "RJ_TEST_EARLY_MMAP_WORKER=$<TARGET_FILE:early_mmap_worker>"
     INSTALL_COMMAND "bin/early_mmap_driver"
     INSTALL_ENVIRONMENT
         "LD_PRELOAD=${RJ_SANITIZER_PRELOAD_PREFIX}\${RJ_INSTALLED_LIBDIR}/${CMAKE_SHARED_LIBRARY_PREFIX}rocjitsu${CMAKE_SHARED_LIBRARY_SUFFIX}:bin/${CMAKE_SHARED_LIBRARY_PREFIX}early_mmap_preload${CMAKE_SHARED_LIBRARY_SUFFIX}"
+        "RJ_TEST_EARLY_MMAP_WORKER=bin/${CMAKE_SHARED_LIBRARY_PREFIX}early_mmap_worker${CMAKE_SHARED_LIBRARY_SUFFIX}"
 )
 
 # hsa_init() under the interposer must not call into the runtime before it
@@ -4690,6 +4700,7 @@ foreach(_config IN ITEMS gfx1100_w7900 gfx1201_r9700 gfx950_mi350x_kmd_2gpu)
         _case
         IN
         ITEMS
+            ChildDescriptorScanBypassesSecondaryPreload
             ParkedBinaryWaitRetainsSignalAcrossReset
             UnrelatedFenceWakePreservesWaitInterruption
             BorrowedDisplayDescriptorUsesSimulatedIdentity
@@ -4964,6 +4975,7 @@ if(NOT (RJ_ENABLE_UBSAN AND RJ_UBSAN_VPTR))
         APPEND _rj_interposer_dup_tests
         FcntlDupfdReplacesStaleDrmTracking
         RedirectOverIdleDebuggerIdentityKeepsSessionLive
+        RedirectOverProcStatDebuggerIdentityKeepsSessionLive
         Dup2PreservesHiddenEventBacking
         Dup3PreservesHiddenEventBacking
         Dup2PreservesHiddenAllocationBacking

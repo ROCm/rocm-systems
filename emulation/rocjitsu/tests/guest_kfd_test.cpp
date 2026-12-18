@@ -27,6 +27,8 @@ RJ_DIAGNOSTIC_POP
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <latch>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -642,7 +644,7 @@ static int private_host_kfd(int app_fd, int keeper) {
     if (fd == app_fd || fd == keeper)
       continue;
     char name[64]{};
-    if (syscall(SYS_readlinkat, AT_FDCWD, entry.path().c_str(), name, sizeof(name) - 1) > 0 &&
+    if (::readlinkat(AT_FDCWD, entry.path().c_str(), name, sizeof(name) - 1) > 0 &&
         std::string_view(name) == kKfdPath)
       return fd;
   }
@@ -699,6 +701,53 @@ static void check_concurrent_hardware_waits(int app_fd, int keeper, int pipe_rea
   }
 }
 
+// A discrete GPU uses a process-wide KFD signal page. Supply its GTT buffer
+// when the first CREATE_EVENT finds that no runtime has installed one yet.
+static void create_hardware_signal_event(int fd, uint32_t gpu_id, const std::filesystem::path &node,
+                                         kfd_ioctl_create_event_args &event) {
+  if (ioctl(fd, AMDKFD_IOC_CREATE_EVENT, &event) == 0) {
+    return;
+  }
+  ASSERT_EQ(errno, ENOMEM);
+  std::ifstream properties(node / "properties");
+  std::string key, value;
+  while (properties >> key >> value && key != "drm_render_minor") {
+  }
+  ASSERT_EQ(key, "drm_render_minor");
+  const int render = open(("/dev/dri/renderD" + value).c_str(), O_RDWR | O_CLOEXEC);
+  ASSERT_GE(render, 0) << std::strerror(errno);
+  kfd_ioctl_acquire_vm_args vm{};
+  vm.gpu_id = gpu_id;
+  vm.drm_fd = render;
+  const int acquire_error = ioctl(fd, AMDKFD_IOC_ACQUIRE_VM, &vm) < 0 ? errno : 0;
+  EXPECT_EQ(close(render), 0);
+  ASSERT_EQ(acquire_error, 0) << std::strerror(acquire_error);
+
+  kfd_ioctl_alloc_memory_of_gpu_args page{};
+  page.gpu_id = gpu_id;
+  page.size = KFD_SIGNAL_EVENT_LIMIT * sizeof(uint64_t);
+  page.flags = KFD_IOC_ALLOC_MEM_FLAGS_GTT | KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE |
+               KFD_IOC_ALLOC_MEM_FLAGS_COHERENT;
+  // Reserve an aligned VA for the lifetime of the registered signal page.
+  static std::unique_ptr<void, decltype(&std::free)> va(nullptr, &std::free);
+  if (!va) {
+    void *reserved = nullptr;
+    ASSERT_EQ(posix_memalign(&reserved, getpagesize(), page.size), 0);
+    va.reset(reserved);
+  }
+  page.va_addr = reinterpret_cast<uintptr_t>(va.get());
+  ASSERT_EQ(ioctl(fd, AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &page), 0) << std::strerror(errno);
+  event.event_page_offset = page.handle;
+  if (ioctl(fd, AMDKFD_IOC_CREATE_EVENT, &event) < 0) {
+    const int error = errno;
+    kfd_ioctl_free_memory_of_gpu_args free_page{page.handle};
+    // If KFD registered the page before event creation failed, it retains the
+    // page until process teardown and refuses an explicit free with EPERM.
+    EXPECT_TRUE(ioctl(fd, AMDKFD_IOC_FREE_MEMORY_OF_GPU, &free_page) == 0 || errno == EPERM);
+    FAIL() << "CREATE_EVENT: " << std::strerror(error);
+  }
+}
+
 static void check_hardware_wakeup(int app_fd, int keeper, int pipe_read) {
   // A poll must still reach the same host KFD if there is no room for
   // another descriptor. Use a missing event so no GPU work is required.
@@ -720,10 +769,12 @@ static void check_hardware_wakeup(int app_fd, int keeper, int pipe_read) {
   // The kernel, not an internal KFD pin, must get the last slot.
   // Select a physical GPU for the SMI request from the merged topology.
   kfd_ioctl_smi_events_args smi{};
+  std::filesystem::path physical_node;
   for (const auto &node : std::filesystem::directory_iterator(topology_nodes_path())) {
     uint32_t id = 0;
     if (read_gpu_id((node.path() / "gpu_id").string(), &id) && id != 0 && id != kGuestGpuId) {
       smi.gpuid = id;
+      physical_node = node.path();
       break;
     }
   }
@@ -733,7 +784,7 @@ static void check_hardware_wakeup(int app_fd, int keeper, int pipe_read) {
   kfd_ioctl_create_event_args create{};
   create.event_type = KFD_IOC_EVENT_SIGNAL;
   create.auto_reset = 1;
-  ASSERT_EQ(ioctl(app_fd, AMDKFD_IOC_CREATE_EVENT, &create), 0);
+  ASSERT_NO_FATAL_FAILURE(create_hardware_signal_event(app_fd, smi.gpuid, physical_node, create));
   kfd_event_data event{};
   event.event_id = create.event_id;
   kfd_ioctl_wait_events_args wait{};
@@ -767,16 +818,24 @@ static void check_hardware_wakeup(int app_fd, int keeper, int pipe_read) {
     ASSERT_GE(original, 0);
     if (exhaust) {
       ASSERT_LT(original, last);
-      ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &one), 0);
     }
     int waited = -1;
-    std::atomic<bool> entered{false};
+    int limit_error = 0;
+    std::latch entered{1}, wait_returned{1}, limit_restored{1};
     std::jthread waiter([&] {
-      entered.store(true);
+      // Limit only the KFD operations. Instrumented C++ thread startup and
+      // teardown can need two descriptors for a runtime diagnostic pipe.
+      if (exhaust && setrlimit(RLIMIT_NOFILE, &one) < 0)
+        limit_error = errno;
+      entered.count_down();
+      if (limit_error != 0)
+        return;
       waited = ioctl(app_fd, AMDKFD_IOC_WAIT_EVENTS, &wait);
+      wait_returned.count_down();
+      limit_restored.wait();
     });
-    while (!entered.load())
-      std::this_thread::yield();
+    entered.wait();
+    ASSERT_EQ(limit_error, 0) << std::strerror(limit_error);
     if (pin_slot >= 0) {
       const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
       while (fcntl(pin_slot, F_GETFD) < 0 && std::chrono::steady_clock::now() < deadline)
@@ -822,11 +881,14 @@ static void check_hardware_wakeup(int app_fd, int keeper, int pipe_read) {
     kfd_ioctl_set_event_args signal{};
     signal.event_id = create.event_id;
     const int sent = ioctl(app_fd, AMDKFD_IOC_SET_EVENT, &signal);
-    waiter.join();
+    wait_returned.wait();
     if (exhaust || pin_slot >= 0) {
       EXPECT_EQ(close(original), 0);
     }
-    ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &limit), 0);
+    const int restore_error = setrlimit(RLIMIT_NOFILE, &limit) < 0 ? errno : 0;
+    limit_restored.count_down();
+    waiter.join();
+    ASSERT_EQ(restore_error, 0) << std::strerror(restore_error);
     EXPECT_EQ(sent, 0);
     EXPECT_EQ(waited, 0);
     EXPECT_EQ(wait.wait_result, KFD_IOC_WAIT_RESULT_COMPLETE);

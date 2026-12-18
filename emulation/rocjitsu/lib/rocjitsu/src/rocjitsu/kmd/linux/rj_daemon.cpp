@@ -5,6 +5,7 @@
 
 #include "rocjitsu/kmd/linux/host_mapping_lock.h"
 #include "rocjitsu/kmd/linux/kfd_ioctl_utils.h"
+#include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
 #include "rocjitsu/kmd/linux/rpc.h"
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
@@ -35,7 +36,6 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <sys/un.h>
 #include <thread>
 #include <unistd.h>
@@ -611,7 +611,7 @@ private:
           } else {
             std::shared_ptr<void> backing(host, [size = request.map_size](void *ptr) {
               auto lock = host_mapping_lock().lock_exclusive();
-              ::syscall(SYS_munmap, ptr, size);
+              host_call(libc_passthrough().munmap, ::munmap, ptr, size);
             });
             auto transaction = driver->begin_gem_va_transaction(process_id_);
             response.result =

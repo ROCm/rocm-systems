@@ -1286,8 +1286,7 @@ TEST_F(SimulatedKfdTest, ImportedDmabufAliasesPreserveWholeTransactions) {
   ASSERT_EQ(vm.memory()->transaction_policy().bytes(), sizeof(Transaction));
   const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
   const size_t size = 2 * page;
-  util::UniqueHandle fd(
-      static_cast<int>(syscall(SYS_memfd_create, "rj-import-alias", MFD_CLOEXEC)));
+  util::UniqueHandle fd(::memfd_create("rj-import-alias", MFD_CLOEXEC));
   ASSERT_GE(fd.get(), 0);
   ASSERT_EQ(ftruncate(fd.get(), size), 0);
   auto unmap = [size](void *ptr) {
@@ -3032,16 +3031,16 @@ TEST(PrivateKfdFdTest, ProcReaderAllocatesOnCallerInSparseReservation) {
   ASSERT_EQ(munmap(range + page, span - 2 * page), 0);
   // A glibc malloc arena also fits in this hole. Keep allocations
   // on the caller even when procfs itself needs a private file table.
-  const auto caller = syscall(SYS_gettid);
+  const auto caller = std::this_thread::get_id();
   rlimit saved{};
   ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &saved), 0);
   const rlimit limit{3, saved.rlim_max};
   ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &limit), 0);
   const int status = rocjitsu::read_proc_file("/proc/self/maps", [&](rocjitsu::ProcReader f) {
-    if (syscall(SYS_gettid) != caller)
+    if (std::this_thread::get_id() != caller)
       return EINVAL;
     std::string text(16384, ' ');
-    return f.invoke(SYS_read, text.data(), text.size()) > 0 ? 0 : EIO;
+    return f.read(text.data(), text.size()) > 0 ? 0 : EIO;
   });
   ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &saved), 0);
   ASSERT_EQ(status, 0);
@@ -3091,7 +3090,7 @@ TEST(PrivateKfdFdTest, QueryDuringInstalledSwapAfterSourceClose) {
   EXPECT_EQ(close(source), 0);
   EXPECT_EQ(rocjitsu::read_vm_maps([](rocjitsu::ProcReader fd) {
               char first;
-              return fd.invoke(SYS_read, &first, 1) == 1 ? 0 : EIO;
+              return fd.read(&first, 1) == 1 ? 0 : EIO;
             }),
             0);
   Files owned;

@@ -5,12 +5,13 @@
 /// @brief dlsym(RTLD_NEXT) libc pass-through table.
 
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
-#include "rocjitsu/kmd/linux/syscall_compat.h"
 
 #include "util/dynamic_loader.h"
 
 #include <cassert>
 #include <cerrno>
+#include <charconv>
+#include <cstring>
 #include <dlfcn.h>
 #include <sys/mman.h>
 
@@ -39,7 +40,6 @@ void LibcPassthrough::resolve_once() {
   read = util::lookup_symbol<decltype(read)>(handle, "read");
   write = util::lookup_symbol<decltype(write)>(handle, "write");
   ioctl = util::lookup_symbol<decltype(ioctl)>(handle, "ioctl");
-  syscall = util::lookup_symbol<decltype(syscall)>(handle, "syscall");
   mmap = util::lookup_symbol<decltype(mmap)>(handle, "mmap");
   munmap = util::lookup_symbol<decltype(munmap)>(handle, "munmap");
   mremap = util::lookup_symbol<decltype(mremap)>(handle, "mremap");
@@ -155,13 +155,34 @@ void LibcPassthrough::resolve_once() {
   pidfd_open = util::lookup_symbol<decltype(pidfd_open)>(handle, "pidfd_open");
   close_range = util::lookup_symbol<decltype(close_range)>(handle, "close_range");
   getdents64 = util::lookup_symbol<decltype(getdents64)>(handle, "getdents64");
+  sem_clockwait = util::lookup_symbol<decltype(sem_clockwait)>(handle, "sem_clockwait");
+  // Resolve the child scanner in the parent. RTLD_NEXT can name another
+  // preload with an initialized function pointer but an inherited locked mutex.
+  if (void *libc = dlopen("libc.so.6", RTLD_NOLOAD | RTLD_NOW)) {
+    fork_scan.openat = util::lookup_symbol<decltype(fork_scan.openat)>(libc, "openat");
+    fork_scan.close = util::lookup_symbol<decltype(fork_scan.close)>(libc, "close");
+    fork_scan.getdents64 = util::lookup_symbol<decltype(getdents64)>(libc, "getdents64");
+    fork_scan.getdirentries64 =
+        util::lookup_symbol<decltype(fork_scan.getdirentries64)>(libc, "getdirentries64");
+    fork_fstat = util::lookup_symbol<decltype(fork_fstat)>(libc, "fstat");
+#if defined(_STAT_VER) || defined(__x86_64__) || defined(__aarch64__)
+    if (!fork_fstat) {
+      fork_fxstat = util::lookup_symbol<decltype(fork_fxstat)>(libc, "__fxstat");
+      if (fork_fxstat) {
+        fork_fstat = [](int fd, struct stat *buf) {
+          return libc_passthrough().fork_fxstat(stat_version, fd, buf);
+        };
+      }
+    }
+#endif
+    dlclose(libc);
+  }
   // Keep ready() false unless every required interposed libc entry point was
   // resolved. In release builds the asserts disappear, so the boolean must not
   // claim readiness while any later call would dereference a null function
   // pointer.
-  sem_clockwait = util::lookup_symbol<decltype(sem_clockwait)>(handle, "sem_clockwait");
   const bool initialized =
-      openat && close && read && write && ioctl && syscall && mmap && munmap && mprotect &&
+      openat && close && read && write && ioctl && mmap && munmap && mremap && mprotect &&
       madvise && memfd_create && dup && dup2 && dup3 && fcntl && fopen && freopen && opendir &&
       readdir && closedir && stat && lstat && access && fstat_fn && readlink_fn && realpath_fn &&
       fork && getsockname && sendmsg && recvmsg && shmget && shmat && shmdt && shmctl &&
@@ -198,23 +219,72 @@ int create_scratch_fd(const char *name) {
   return scratch;
 }
 
-int host_close_range(unsigned int first, unsigned int last, int flags) {
+bool visit_open_descriptors(bool (*visit)(int)) {
   const auto &host = libc_passthrough();
-  if (host.close_range) {
-    return host.close_range(first, last, flags);
-  }
-  auto call = host.syscall ? host.syscall : ::syscall;
-  return call(SYS_close_range, static_cast<unsigned long>(first), static_cast<unsigned long>(last),
-              static_cast<long>(flags));
+  const DescriptorScan scan{host.openat ? host.openat : ::openat, host.close ? host.close : ::close,
+                            host.getdents64, ::getdirentries64};
+  return scan.visit(visit);
 }
 
-ssize_t host_getdents64(int fd, void *buffer, size_t size) {
-  const auto &host = libc_passthrough();
-  if (host.getdents64) {
-    return host.getdents64(fd, buffer, size);
+bool DescriptorScan::visit(bool (*visitor)(int)) const {
+  if (!openat || !close || (!getdents64 && !getdirentries64)) {
+    return false;
   }
-  auto call = host.syscall ? host.syscall : ::syscall;
-  return call(SYS_getdents64, static_cast<long>(fd), buffer, size);
+  ScopedCancellationDisable guard;
+  const int directory = openat(AT_FDCWD, "/proc/self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+  if (directory < 0) {
+    return false;
+  }
+  // Directory streams allocate and can encounter locks held at fork. Both
+  // libc interfaces return dirent64 records in caller-owned storage.
+  const bool complete = [&] {
+    alignas(dirent64) char buffer[4096];
+    off64_t base = 0;
+    for (;;) {
+      const ssize_t count = getdents64 ? getdents64(directory, buffer, sizeof(buffer))
+                                       : getdirentries64(directory, buffer, sizeof(buffer), &base);
+      if (count < 0 && errno == EINTR) {
+        continue;
+      }
+      if (count <= 0) {
+        return count == 0;
+      }
+      size_t remaining = static_cast<size_t>(count);
+      const char *entry = buffer;
+      while (remaining > 0) {
+        constexpr size_t kNameOffset = offsetof(dirent64, d_name);
+        if (remaining <= kNameOffset || remaining > sizeof(buffer)) {
+          errno = EIO;
+          return false;
+        }
+        decltype(dirent64::d_reclen) length;
+        std::memcpy(&length, entry + offsetof(dirent64, d_reclen), sizeof(length));
+        if (length <= kNameOffset || length > remaining) {
+          errno = EIO;
+          return false;
+        }
+        const char *name = entry + kNameOffset;
+        entry += length;
+        remaining -= length;
+        if (*name == '.') {
+          continue;
+        }
+        int fd;
+        const auto result = std::from_chars(name, entry, fd);
+        if (result.ec != std::errc{} || result.ptr == entry || *result.ptr != '\0' || fd < 0) {
+          errno = EIO;
+          return false;
+        }
+        if (fd != directory && !visitor(fd)) {
+          return false;
+        }
+      }
+    }
+  }();
+  const int saved_errno = errno;
+  close(directory);
+  errno = saved_errno;
+  return complete;
 }
 
 } // namespace rocjitsu

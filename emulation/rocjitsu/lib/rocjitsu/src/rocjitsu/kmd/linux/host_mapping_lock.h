@@ -65,10 +65,9 @@ private:
 ///
 /// Holding this shared for the whole check-and-modify, and exclusive around
 /// every mapping call the interposer sees or the driver makes for itself,
-/// removes that window. It is deliberately taken around the bare syscall and
-/// nothing else: the driver's own mapping work re-enters the memory model and
-/// takes its VMID lock, so widening this to cover that would invert the two
-/// orders and deadlock.
+/// removes that window. The exclusive lock covers the host mapping operation.
+/// The driver's surrounding work takes the memory model's VMID lock. Extending
+/// the exclusive lock to cover that work would invert the lock order.
 ///
 /// Exactly one of these exists per process, because what it guards -- this
 /// process's mapping layout -- is per-process. Hanging it off a GpuMemory or a

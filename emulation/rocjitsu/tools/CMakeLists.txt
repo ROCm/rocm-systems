@@ -215,7 +215,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         ${ROCJITSU_SRC_DIR}/rocjitsu/kmd/linux/host_calls.cpp
     )
     target_compile_definitions(rocjitsu_memory PRIVATE RJ_STANDALONE_KEEPER)
-    target_link_libraries(rocjitsu_memory PRIVATE util Threads::Threads)
+    target_link_libraries(
+        rocjitsu_memory
+        PRIVATE util Threads::Threads ${CMAKE_DL_LIBS}
+    )
     rj_configure_target(rocjitsu_memory PRIVATE_INCLUDES WARNINGS)
     set_target_properties(
         rocjitsu_memory
