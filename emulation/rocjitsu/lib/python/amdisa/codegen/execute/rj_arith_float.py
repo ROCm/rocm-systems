@@ -2316,12 +2316,22 @@ def gen_scaled_narrow(ctx: ExecuteContext) -> str | None:
     if len(ctx.dst_ops) != 1 or len(ctx.src_ops) != operands:
         return None
     func = 'rj_internal_arith_' + name.lower() + '_gfx950'
-    denorm = 'fp_denorm_mode_f16_f64' if name.endswith('_F16') else 'fp_denorm_mode_f32'
+    # MI350X Wave 5 opposite-denorm captures prove SR_PK_FP4_BF16 follows
+    # FP_DENORM_MODE_F16_F64, unlike the status-silent BF16 narrowing forms.
+    denorm = (
+        'fp_denorm_mode_f16_f64'
+        if name.endswith('_F16') or name == 'V_CVT_SCALEF32_SR_PK_FP4_BF16'
+        else 'fp_denorm_mode_f32'
+    )
     lines = [
         '  uint64_t flags = wf.cu().arithmetic_flags();',
         '  if (wf.fp16_ovfl()) flags |= RJ_INTERNAL_ARITH_FP16_OVFL;',
         f'  if (!(wf.{denorm}() & 1)) flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;',
     ]
+    if not fp4 and not name.endswith('_BF16'):
+        lines += [
+            '  if (!wf.dx10_clamp()) flags |= RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;'
+        ]
     if stochastic or fp4:
         lines += [
             '  const unsigned byte = (inst_.op_sel >> 2) & 3;',
@@ -2343,7 +2353,11 @@ def gen_scaled_narrow(ctx: ExecuteContext) -> str | None:
         source_bytes = None
     ternary = operands == 3
     pair_a = fp4 and stochastic and f32
-    special_policy = f', false, true, {str(stochastic).lower()}' if fp4 else ''
+    special_policy = (
+        f', false, {str(fp4).lower()}, {str(stochastic).lower()}'
+        if fp4 or stochastic
+        else ''
+    )
     second = f'&{ctx.src_ops[1]}' if ternary else 'nullptr'
     narrow = ''
     if not f32 and source_bytes == '0xF':
