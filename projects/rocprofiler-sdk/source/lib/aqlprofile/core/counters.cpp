@@ -95,7 +95,11 @@ GetCounter(Pm4Factory*                                    pm4_factory,
            std::map<block_des_t, uint32_t, lt_block_des>& index_map,
            int                                            num_sp_events)
 {
-    const GpuBlockInfo* block_info = pm4_factory->GetBlockInfo(event.block_name);
+    // SP selects on the SQ block are allocated like SP block events, on the SP counters.
+    const uint32_t      block_name = pm4_factory->IsSqSpEvent(event)
+                                         ? static_cast<uint32_t>(AQLPROFILE_BLOCK_NAME_SP)
+                                         : static_cast<uint32_t>(event.block_name);
+    const GpuBlockInfo* block_info = pm4_factory->GetBlockInfo(block_name);
     const block_des_t   block_des  = {block_info->id, event.block_index};
     const auto          ret        = index_map.insert({block_des, 0});
     auto                reg_index  = ret.first->second;
@@ -106,6 +110,10 @@ GetCounter(Pm4Factory*                                    pm4_factory,
         event.bInternal = true;
         return {visible_id, reg_index, block_des, block_info};
     }
+
+    // ACCUM_PREV reads the previous SQ counter, which is not the SP counter backing an SP event.
+    if(event.flags.raw && pm4_factory->IsSqSpEvent(event))
+        throw std::runtime_error("SQ counter flags are not supported for SP events");
 
     if(event.flags.raw)
     {
@@ -123,18 +131,7 @@ GetCounter(Pm4Factory*                                    pm4_factory,
         }
     }
 
-    if(pm4_factory->IsSqSpEvent(event))
-    {
-        // SQ counter 2k uses the same registers as SP counter k, so share the SP block's slots.
-        const GpuBlockInfo* sp_info =
-            pm4_factory->GetBlockInfo(static_cast<uint32_t>(AQLPROFILE_BLOCK_NAME_SP));
-        auto& sp_index = index_map.insert({{sp_info->id, event.block_index}, 0}).first->second;
-        if(sp_index >= sp_info->counter_count)
-            throw std::runtime_error("Event is out of block counter registers number limit");
-        return {visible_id, 2 * sp_index++, block_des, block_info};
-    }
-
-    if(event.block_name == HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ)
+    if(block_name == HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ)
     {
         if(reg_index < num_sp_events)
             reg_index = 2 * reg_index + 1;
@@ -633,6 +630,8 @@ aqlprofile_get_pmc_info(const aqlprofile_pmc_profile_t* profile,
             break;
             case AQLPROFILE_INFO_COUNTER_BLOCK:
             {
+                if(!profile->events || profile->event_count == 0 || !value)
+                    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
                 const auto& event                   = profile->events[0];
                 *reinterpret_cast<uint32_t*>(value) = pm4_factory->IsSqSpEvent(event)
                                                           ? AQLPROFILE_BLOCK_NAME_SP

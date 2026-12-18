@@ -64,7 +64,7 @@ public:
 
     bool IsSqSpEvent(const aqlprofile_pmc_event_t& event) const override
     {
-        return event.block_name == HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ && event.flags.raw == 0 &&
+        return event.block_name == HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ &&
                event.event_id > SqcPerfSelDummyLast && event.event_id < SpPerfSelDummyLast;
     }
 

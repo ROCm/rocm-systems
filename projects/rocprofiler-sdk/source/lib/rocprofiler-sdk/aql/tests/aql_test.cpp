@@ -147,6 +147,9 @@ TEST(aql_profile, too_many_counters)
 
 TEST(aql_profile, sp_counters_share_sq_counters)
 {
+#if defined(ROCPROFILER_EXTERNAL_AQLPROFILE) && ROCPROFILER_EXTERNAL_AQLPROFILE
+    GTEST_SKIP() << "Requires the bundled AQLProfile SP counter placement";
+#endif
     ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
     rocprofiler::test_init();
     auto agents = rocprofiler::hsa::get_queue_controller()->get_supported_agents();

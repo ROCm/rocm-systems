@@ -1336,6 +1336,26 @@ TEST_F(AqlProfileV2ApiTest, PmcGfx125xSqSpEventsUseSpSlots)
         EXPECT_EQ(counter_block(sp(940)), uint32_t{AQLPROFILE_BLOCK_NAME_SP});
         EXPECT_EQ(counter_block(sq(4)), uint32_t{HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ});
         EXPECT_EQ(counter_block(sq(1022)), uint32_t{HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ});
+
+        uint32_t                       block = 0;
+        const auto                     ev    = sq(942);
+        const aqlprofile_pmc_profile_t no_events{agent, nullptr, 0};
+        const aqlprofile_pmc_profile_t one_event{agent, &ev, 1};
+        EXPECT_EQ(aqlprofile_get_pmc_info(&no_events, AQLPROFILE_INFO_COUNTER_BLOCK, &block),
+                  HSA_STATUS_ERROR_INVALID_ARGUMENT);
+        EXPECT_EQ(aqlprofile_get_pmc_info(&one_event, AQLPROFILE_INFO_COUNTER_BLOCK, nullptr),
+                  HSA_STATUS_ERROR_INVALID_ARGUMENT);
+
+        // ACCUM_PREV would read the SQ counter before the SP slot, not the SP event.
+        auto accumulated                 = sq(941);
+        accumulated.flags.sq_flags.accum = AQLPROFILE_ACCUMULATION_LO_RES;
+        EXPECT_EQ(create({sq(940), accumulated}, nullptr), HSA_STATUS_ERROR);
+
+        if(std::string_view{gfxip} == "gfx1250")
+        {
+            EXPECT_TRUE(aqlprofile_spm_is_event_supported(agent, sq(4)));
+            EXPECT_FALSE(aqlprofile_spm_is_event_supported(agent, sq(942)));
+        }
     }
 }
 
