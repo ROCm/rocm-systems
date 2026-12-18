@@ -6,6 +6,9 @@
 
 #include <hip_test_common.hh>
 #include <hip_test_process.hh>
+#include <resource_guards.hh>
+
+#include "hipIpcHandleHex.hh"
 
 /**
  * @addtogroup hipIpcCloseMemHandle hipIpcCloseMemHandle
@@ -24,8 +27,8 @@
 /**
  * Test Description
  * ------------------------
- *  - Checks that memory stays mapped if reference count doesn't reach zero.
- *  - Checks that memory stays mapped if handle is closed in second process.
+ *  - The imported pointer stays device memory until the final close, then becomes unregistered.
+ *  - The exporter's allocation stays mapped after the importer closes the handle.
  * Test source
  * ------------------------
  *  - unit/device/hipIpcCloseMemHandle.cc
@@ -35,56 +38,22 @@
  *  - HIP_VERSION >= 5.2
  */
 HIP_TEST_CASE(Unit_hipIpcCloseMemHandle_Positive_Reference_Counting) {
-  int fd[2];
-  REQUIRE(pipe(fd) == 0);
+  constexpr size_t kAllocationSize = 1024;
+  const LinearAllocGuard<unsigned char> allocation(LinearAllocs::hipMalloc, kAllocationSize);
+  hipIpcMemHandle_t handle{};
+  HIP_CHECK(hipIpcGetMemHandle(&handle, allocation.ptr()));
+  int device{};
+  HIP_CHECK(hipGetDevice(&device));
 
-  // The fork must be performed before the runtime is initialized(so before any API that implicitly
-  // initializes it). The pipe in conjunction with wait is then used to impose total ordering
-  // between parent and child process. Because total ordering is imposed regular CATCH assertions
-  // should be safe to use
-  auto pid = fork();
-  REQUIRE(pid >= 0);
-  if (pid == 0) {  // child
-    REQUIRE(close(fd[1]) == 0);
+  hip::SpawnProc child("hipIpcMemHandle_Exe", true, true);
+  child.setEnv("HIP_IPC_HANDLE", ipcHandleToHex(handle));
+  const int status = child.run(std::to_string(device));
+  INFO(child.getOutput());
+  REQUIRE(status == 0);
 
-    hipIpcMemHandle_t handle;
-    REQUIRE(read(fd[0], &handle, sizeof(handle)) >= 0);
-    REQUIRE(close(fd[0]) == 0);
-
-    void *child_ptr1, *child_ptr2;
-    HIP_CHECK(hipIpcOpenMemHandle(&child_ptr1, handle, hipIpcMemLazyEnablePeerAccess));
-    HIP_CHECK(hipIpcOpenMemHandle(&child_ptr2, handle, hipIpcMemLazyEnablePeerAccess));
-
-    REQUIRE(child_ptr1 == child_ptr2);
-
-    HIP_CHECK(hipIpcCloseMemHandle(child_ptr1));
-    hipPointerAttribute_t attributes;
-    HIP_CHECK(hipPointerGetAttributes(&attributes, child_ptr1));
-    HIP_CHECK(hipPointerGetAttributes(&attributes, child_ptr2));
-
-    HIP_CHECK(hipIpcCloseMemHandle(child_ptr2));
-    HIP_CHECK_ERROR(hipPointerGetAttributes(&attributes, child_ptr1), hipErrorInvalidValue);
-    HIP_CHECK_ERROR(hipPointerGetAttributes(&attributes, child_ptr2), hipErrorInvalidValue);
-
-    exit(0);
-  } else {  // parent
-    REQUIRE(close(fd[0]) == 0);
-
-    void* ptr;
-    hipIpcMemHandle_t handle;
-    HIP_CHECK(hipMalloc(&ptr, 1024));
-    HIP_CHECK(hipIpcGetMemHandle(&handle, ptr));
-
-    REQUIRE(write(fd[1], &handle, sizeof(handle)) >= 0);
-    REQUIRE(close(fd[1]) == 0);
-
-    REQUIRE(wait(NULL) >= 0);
-
-    hipPointerAttribute_t attributes;
-    HIP_CHECK(hipPointerGetAttributes(&attributes, ptr));
-
-    HIP_CHECK(hipFree(ptr));
-  }
+  hipPointerAttribute_t attributes{};
+  HIP_CHECK(hipPointerGetAttributes(&attributes, allocation.ptr()));
+  REQUIRE(attributes.type == hipMemoryTypeDevice);
 }
 #endif
 
