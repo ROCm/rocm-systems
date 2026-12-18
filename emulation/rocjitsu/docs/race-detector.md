@@ -346,8 +346,9 @@ each such access under the subtarget feature
 ([llvm/llvm-project#250834](https://github.com/llvm/llvm-project/pull/250834)).
 LLVM emits the flush as a `ds_or_b32` of zero from lanes 0 to 5 to one dword,
 followed by `s_wait_dscnt 0`. The check recognizes only that `ds_or_b32` as a
-flush. Any other instruction that writes LDS, such as an OR from other lanes, an
-OR of a nonzero value or a FLAT atomic, is a write.
+flush. It does not add up active lanes across instructions, even when all the
+ORs target the same dword. Any other instruction that writes LDS, such as an OR
+from other lanes, an OR of a nonzero value or a FLAT atomic, is a write.
 
 With the `lds_flush` option enabled, the plugin reports a tensor or asynchronous
 copy that accesses LDS bytes stored by an earlier DS or FLAT write, when no
