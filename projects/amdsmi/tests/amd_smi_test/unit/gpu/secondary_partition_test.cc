@@ -110,6 +110,11 @@ TEST(GpuUnit, SecondaryPartitionReportsTheModeOfItsGpu) {
   uint32_t own_isolation = 0;
   EXPECT_EQ(rsmi_dev_process_isolation_get(0, nullptr), RSMI_STATUS_NOT_SUPPORTED);
   EXPECT_EQ(rsmi_dev_process_isolation_get(0, &own_isolation), RSMI_STATUS_NOT_SUPPORTED);
+  char own[16] = {};
+  EXPECT_EQ(rsmi_dev_compute_partition_get(0, own, sizeof(own)), RSMI_STATUS_NOT_SUPPORTED);
+  EXPECT_EQ(rsmi_dev_memory_partition_get(0, own, sizeof(own)), RSMI_STATUS_NOT_SUPPORTED);
+  EXPECT_EQ(rsmi_dev_memory_partition_capabilities_get(0, own, sizeof(own)),
+            RSMI_STATUS_NOT_SUPPORTED);
 }
 
 // CPX has no fixed partition count. Without gpu_metrics, the count is the number of per-partition

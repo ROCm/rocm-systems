@@ -22,7 +22,6 @@
 #include <set>
 #include <sstream>
 #include <string>
-#include <type_traits>
 #include <vector>
 
 #include "amd_smi/impl/amd_smi_test_overrides.h"
@@ -816,14 +815,6 @@ static const std::set<DevInfoTypes> kDevPartitionParentFiles = {
     kDevMemoryPartition,  kDevAvailableMemoryPartition,  kDevProcessIsolation,
 };
 
-static thread_local bool t_partition_parent_files = false;
-
-ScopedPartitionParentFiles::ScopedPartitionParentFiles() : previous_(t_partition_parent_files) {
-  t_partition_parent_files = true;
-}
-
-ScopedPartitionParentFiles::~ScopedPartitionParentFiles() { t_partition_parent_files = previous_; }
-
 // The PCI device directory of a secondary compute partition, or "" for any other device. KFD
 // reports a partition at the address of its GPU, with the partition index in the function bits.
 static std::string partition_parent_dir(const std::string& path, uint64_t bdfid) {
@@ -840,7 +831,7 @@ static std::string partition_parent_dir(const std::string& path, uint64_t bdfid)
 }
 
 template <typename T>
-int Device::openSysfsFileStream(DevInfoTypes type, T* fs, const char* str) {
+int Device::openSysfsFileStream(DevInfoTypes type, T* fs, const char* str, bool gpu_files) {
   auto sysfs_path = path_;
   std::ostringstream ss;
 
@@ -888,8 +879,7 @@ int Device::openSysfsFileStream(DevInfoTypes type, T* fs, const char* str) {
         LOG_ERROR(ss);
         return ret;
       }
-    } else if (std::is_same_v<T, std::ifstream> && t_partition_parent_files &&
-               kDevPartitionParentFiles.count(type) != 0) {
+    } else if (gpu_files && kDevPartitionParentFiles.count(type) != 0) {
       const std::string parent = partition_parent_dir(path_, bdfid_);
       if (!parent.empty()) {
         sysfs_path = parent + "/" + kDevAttribNameMap.at(type);
@@ -962,14 +952,14 @@ int Device::readDebugInfoStr(DevInfoTypes type, std::string* retStr) {
   return 0;
 }
 
-int Device::readDevInfoStr(DevInfoTypes type, std::string* retStr) {
+int Device::readDevInfoStr(DevInfoTypes type, std::string* retStr, bool gpu_files) {
   std::ifstream fs;
   int ret = 0;
   std::ostringstream ss;
 
   assert(retStr != nullptr);
 
-  ret = openSysfsFileStream(type, &fs);
+  ret = openSysfsFileStream(type, &fs, nullptr, gpu_files);
   if (ret != 0) {
     ss << "Could not read device info string for DevInfoType (" << get_type_string(type)
        << "), returning " << std::to_string(ret);
@@ -1127,14 +1117,14 @@ int Device::writeDevInfo(DevInfoTypes type, std::string val) {
   return -1;
 }
 
-int Device::readDevInfoLine(DevInfoTypes type, std::string* line) {
+int Device::readDevInfoLine(DevInfoTypes type, std::string* line, bool gpu_files) {
   int ret;
   std::ifstream fs;
   std::ostringstream ss;
 
   assert(line != nullptr);
 
-  ret = openSysfsFileStream(type, &fs);
+  ret = openSysfsFileStream(type, &fs, nullptr, gpu_files);
   if (ret != 0) {
     ss << "Could not read DevInfoLine for DevInfoType (" << get_type_string(type) << ")";
     LOG_ERROR(ss);
@@ -1540,7 +1530,7 @@ int Device::readDevInfo(DevInfoTypes type, std::size_t b_size, void* p_binary_da
   return 0;
 }
 
-int Device::readDevInfo(DevInfoTypes type, std::string* val) {
+int Device::readDevInfo(DevInfoTypes type, std::string* val, bool gpu_files) {
   assert(val != nullptr);
 
   switch (type) {
@@ -1586,7 +1576,7 @@ int Device::readDevInfo(DevInfoTypes type, std::string* val) {
     case kDevPtlSupported:
     case kDevPtlStatus:
     case kDevPtlFormat:
-      return readDevInfoStr(type, val);
+      return readDevInfoStr(type, val, gpu_files);
       break;
 
     default:
@@ -1647,12 +1637,9 @@ void Device::fillSupportedFuncs(void) {
   std::string dev_rt = path_ + "/device";
   bool mand_depends_met;
   std::shared_ptr<VariantMap> supported_variants;
-  // A getter of a secondary compute partition can read these attributes from its GPU, but only
-  // inside a ScopedPartitionParentFiles; DeviceAPISupported() reports such a getter accordingly.
   const std::string partition_parent = partition_parent_dir(path_, bdfid_);
-  const auto read_from_parent = [&partition_parent](const std::string& func, const char* file) {
-    const bool is_get = func.size() > 4 && func.compare(func.size() - 4, 4, "_get") == 0;
-    return is_get && !partition_parent.empty() &&
+  const auto read_from_parent = [&partition_parent](const char* file) {
+    return !partition_parent.empty() &&
            std::any_of(kDevPartitionParentFiles.begin(), kDevPartitionParentFiles.end(),
                        [file](DevInfoTypes type) {
                          return std::strcmp(kDevAttribNameMap.at(type), file) == 0;
@@ -1675,7 +1662,7 @@ void Device::fillSupportedFuncs(void) {
       debugfs_path += "/";
       debugfs_path += *dep;
       if (!FileExists(dep_path.c_str()) && !FileExists(debugfs_path.c_str())) {
-        if (!read_from_parent(it->first, *dep)) {
+        if (!read_from_parent(*dep)) {
           mand_depends_met = false;
           break;
         }
@@ -1735,7 +1722,8 @@ static bool subvariant_match(const std::shared_ptr<SubVariant>* sv, uint64_t sub
   return false;
 }
 
-bool Device::DeviceAPISupported(std::string name, uint64_t variant, uint64_t sub_variant) {
+bool Device::DeviceAPISupported(std::string name, uint64_t variant, uint64_t sub_variant,
+                                bool gpu_files) {
   SupportedFuncMapIt func_it;
   VariantMapIt var_it;
 
@@ -1743,7 +1731,7 @@ bool Device::DeviceAPISupported(std::string name, uint64_t variant, uint64_t sub
   func_it = supported_funcs_.find(name);
 
   if (func_it == supported_funcs_.end()) {
-    return t_partition_parent_files && partition_parent_funcs_.count(name) != 0;
+    return gpu_files && partition_parent_funcs_.count(name) != 0;
   }
 
   if (variant != RSMI_DEFAULT_VARIANT) {
@@ -1800,7 +1788,7 @@ rsmi_status_t storeParameter<rsmi_compute_partition_type_t>(uint32_t dv_ind) {
   }
   const uint32_t kLen = 128;
   char data[kLen];
-  rsmi_status_t ret = rsmi_dev_compute_partition_get(dv_ind, data, kLen);
+  rsmi_status_t ret = ::rsmi_dev_compute_partition_get(dv_ind, data, kLen);
   rsmi_status_t storeRet;
 
   if (ret == RSMI_STATUS_SUCCESS) {
@@ -1839,7 +1827,7 @@ rsmi_status_t storeParameter<rsmi_memory_partition_type_t>(uint32_t dv_ind) {
   if (doesFileExist) {
     return returnStatus;
   }
-  rsmi_status_t ret = rsmi_dev_memory_partition_get(dv_ind, data, kDatalength);
+  rsmi_status_t ret = ::rsmi_dev_memory_partition_get(dv_ind, data, kDatalength);
   rsmi_status_t storeRet;
 
   if (ret == RSMI_STATUS_SUCCESS) {

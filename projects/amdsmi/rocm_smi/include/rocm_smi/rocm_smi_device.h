@@ -207,8 +207,10 @@ class Device {
   std::string get_power_stabilization_root_path(void) const;
 
   int readDevInfo(DevInfoTypes type, uint64_t* val);
-  int readDevInfoLine(DevInfoTypes type, std::string* line);
-  int readDevInfo(DevInfoTypes type, std::string* val);
+  // With gpu_files, a secondary compute partition reads a partition attribute that its own device
+  // lacks from its GPU's PCI device. Only the getters that report the GPU's values pass it.
+  int readDevInfoLine(DevInfoTypes type, std::string* line, bool gpu_files = false);
+  int readDevInfo(DevInfoTypes type, std::string* val, bool gpu_files = false);
   int readDevInfo(DevInfoTypes type, std::vector<std::string>* retVec);
   int readDevInfo(DevInfoTypes type, std::size_t b_size, void* p_binary_data);
   std::string get_sys_file_path_by_type(DevInfoTypes type, bool getPathOnly = false) const;
@@ -238,7 +240,8 @@ class Device {
 
   void fillSupportedFuncs(void);
   void DumpSupportedFunctions(void);
-  bool DeviceAPISupported(std::string name, uint64_t variant, uint64_t sub_variant);
+  bool DeviceAPISupported(std::string name, uint64_t variant, uint64_t sub_variant,
+                          bool gpu_files = false);
   rsmi_status_t storeDevicePartitions(uint32_t dv_ind);
   template <typename T>
   std::string readBootPartitionState(uint32_t dv_ind);
@@ -287,9 +290,10 @@ class Device {
   template <typename T>
   int openDebugFileStream(DevInfoTypes type, T* fs, const char* str = nullptr);
   template <typename T>
-  int openSysfsFileStream(DevInfoTypes type, T* fs, const char* str = nullptr);
+  int openSysfsFileStream(DevInfoTypes type, T* fs, const char* str = nullptr,
+                          bool gpu_files = false);
   int readDebugInfoStr(DevInfoTypes type, std::string* retStr);
-  int readDevInfoStr(DevInfoTypes type, std::string* retStr);
+  int readDevInfoStr(DevInfoTypes type, std::string* retStr, bool gpu_files = false);
   int readDevInfoMultiLineStr(DevInfoTypes type, std::vector<std::string>* retVec);
   int readDevInfoBinary(DevInfoTypes type, std::size_t b_size, void* p_binary_data);
   int writeDevInfoStr(DevInfoTypes type, std::string valStr, bool returnWriteErr = false);
@@ -299,7 +303,8 @@ class Device {
   std::unordered_set<rsmi_event_group_t, evt::RSMIEventGrpHashFunction> supported_event_groups_;
   // std::map<std::string, uint64_t> kfdNodePropMap_;
   SupportedFuncMap supported_funcs_;
-  // Getters of a secondary compute partition supported only by reading the files of its GPU.
+  // Functions whose files a secondary compute partition has only on its GPU. DeviceAPISupported()
+  // counts them for a getter that reads the GPU's files.
   std::unordered_set<std::string> partition_parent_funcs_;
 
   int evt_notif_anon_fd_;
@@ -314,20 +319,6 @@ class Device {
 
   // New dynamic GPU metrics support
   bool m_is_dynamic_gpu_metrics_supported = false;
-};
-
-// While one is alive, a secondary compute partition reads the partition attributes of its GPU on
-// this thread. Only the amd_smi getters that report them create one, so a set, or any other read,
-// sees only the files of the partition itself.
-class ScopedPartitionParentFiles {
- public:
-  ScopedPartitionParentFiles();
-  ~ScopedPartitionParentFiles();
-  ScopedPartitionParentFiles(const ScopedPartitionParentFiles&) = delete;
-  ScopedPartitionParentFiles& operator=(const ScopedPartitionParentFiles&) = delete;
-
- private:
-  bool previous_;
 };
 
 }  // namespace amd::smi
