@@ -485,9 +485,11 @@ pending CDNA5 qualification. Their VOPD ADD-family and FMA slots keep the gfx12 
 The status-preserving RDNA entries above are not shared with CDNA. gfx1250
 mixed FMA uses `_gfx1250` entries with the RDNA4 values: explicit mode 3 returns
 `UNSUPPORTED_FP_STATUS` without a status write. The CDNA and gfx1250 CLASS, MULLIT,
-TRIG_PREOP (except gfx950), packed-RTZ (except non-DPP gfx942/gfx950), integer-to-FP64,
+TRIG_PREOP (except gfx942/gfx950), packed-RTZ (except non-DPP gfx942/gfx950), integer-to-FP64,
 floor/nearest conversion (except non-DPP gfx942/gfx950) and FP16 DOT2 (except gfx950) entries still
-reject mode 3. `v_trig_preop_f64_*_gfx950`, non-DPP `v_cvt_pk_rtz_f16_f32_*_{gfx942,gfx950}` (with
+reject mode 3. `v_trig_preop_f64_*_{gfx942,gfx950}` (1184-bit table on MI300X and MI350X, while
+older CDNA/Radeon permissive modes retain the 1201-bit `_gfx908` table), non-DPP
+`v_cvt_pk_rtz_f16_f32_*_{gfx942,gfx950}` (with
 `OMOD` clear or `mul:2` on `gfx942`), non-DPP `v_cvt_{floor,nearest}_i32_f32_*_{gfx942,gfx950}`
 (plain VOP1 and VOP3 in the VM; active DPP and SDWA reject mode 3), and
 `v_dot2_f32_f16_*_gfx950`/`v_dot2c_f32_f16_*_gfx950` accept mode 3 and

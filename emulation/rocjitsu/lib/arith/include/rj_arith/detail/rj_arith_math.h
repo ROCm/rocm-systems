@@ -63,12 +63,27 @@ int rj_internal_arith_v_log_legacy_f32_w64_gfx950(uint64_t flags, uint64_t exec_
                                                   uint64_t instruction_flags, uint32_t *d,
                                                   const uint32_t *a, uint32_t *trapsts);
 
-// CDNA TRIG_PREOP: A/D each span two VGPRs; B is one selector VGPR (low five bits). gfx942/gfx950
-// gate OMOD on output flushing and !IEEE; gfx1250 always applies it. With no OMOD, tiny pieces
-// remain even under guest output flushing. ABS_A/NEG_A are accepted but cannot change A's exponent.
-// CLAMP caps results at one. Loose shares this integer model; bit_exact_strict and
+// Inherited CDNA TRIG_PREOP (_gfx908 for older CDNA/Radeon permissive modes, plus _gfx1250):
+// A/D each span two VGPRs; B is one selector VGPR (low five bits). _gfx908 gates OMOD on output
+// flushing and !IEEE; _gfx1250 always applies it. With no OMOD, tiny pieces remain even under
+// guest output flushing. ABS_A/NEG_A are accepted but cannot change A's exponent. CLAMP caps
+// results at one. Loose shares this 1201-bit integer model; bit_exact_strict and
 // bit_exact_strict_with_fp_status are unsupported, FP status unused. Inputs may alias destinations.
 // Errors/inactive lanes preserve outputs; zero EXEC permits nulls.
+int rj_internal_arith_v_trig_preop_f64_w32_gfx908(uint64_t flags, uint32_t exec_mask,
+                                                  uint64_t instruction_flags, uint32_t *const *d,
+                                                  const uint32_t *const *a, const uint32_t *b,
+                                                  uint32_t *state);
+int rj_internal_arith_v_trig_preop_f64_w64_gfx908(uint64_t flags, uint64_t exec_mask,
+                                                  uint64_t instruction_flags, uint32_t *const *d,
+                                                  const uint32_t *const *a, const uint32_t *b,
+                                                  uint32_t *state);
+// MI300X (gfx942) and MI350X (gfx950) TRIG_PREOP: use the 1184-bit hardware table and
+// output-flush/OMOD rules (flushing subnormal pieces under FP_FLUSH_OUTPUT_DENORMALS and before
+// active OMOD when FP_FLUSH_OUTPUT_DENORMALS && !IEEE, independent of FP_ROUND), calibrated
+// against MI300X and MI350X captures across all semantics including bit_exact_strict and
+// bit_exact_strict_with_fp_status (leaving state unchanged, as V_TRIG_PREOP_F64 never raises
+// TRAPSTS).
 int rj_internal_arith_v_trig_preop_f64_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
                                                   const uint32_t *const *a, const uint32_t *b,
@@ -77,10 +92,6 @@ int rj_internal_arith_v_trig_preop_f64_w64_gfx942(uint64_t flags, uint64_t exec_
                                                   uint64_t instruction_flags, uint32_t *const *d,
                                                   const uint32_t *const *a, const uint32_t *b,
                                                   uint32_t *state);
-// MI350X (gfx950) TRIG_PREOP: uses the 1184-bit hardware table and output-flush/OMOD rules,
-// calibrated against MI350X captures in bit_exact_strict, and
-// bit_exact_strict_with_fp_status (leaving state unchanged, as MI350X V_TRIG_PREOP_F64 never
-// raises TRAPSTS).
 int rj_internal_arith_v_trig_preop_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
                                                   const uint32_t *const *a, const uint32_t *b,
