@@ -657,8 +657,8 @@ struct DirectBackendContext<BackendType::IPC_BACKEND> {
 #endif
 
 template <BackendType B>
-__device__ __forceinline__ typename DirectBackendContext<B>::Type* get_backend_ctx(
-    rocshmem_ctx_t ctx) {
+__device__ __forceinline__
+    typename DirectBackendContext<B>::Type* get_backend_ctx(rocshmem_ctx_t ctx) {
   return static_cast<typename DirectBackendContext<B>::Type*>(get_base_internal_ctx(ctx));
 }
 
