@@ -183,7 +183,7 @@ Write docstrings as plain sentences and name other functions, classes, and const
 
 - Never use reStructuredText markup in docstrings: no `:func:`, `:data:`, `:class:`, `:meth:`, `:mod:`, `:param:`, `:returns:`, or `:raises:`.
 - Never use double-backtick literals.
-- Keep the existing `Args:` / `Returns:` block style where a function needs one.
+- Write a plain docstring that says what the function does. Add an `Args:` / `Returns:` block when the parameters or the return value need explaining. Both styles are fine.
 
 ### Example
 
