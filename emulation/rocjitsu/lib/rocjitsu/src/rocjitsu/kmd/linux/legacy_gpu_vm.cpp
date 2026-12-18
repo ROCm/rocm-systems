@@ -319,10 +319,11 @@ public:
         if (route.route != VmDataRoute::Local || route.candidate != LegacyDeferredCandidate::None) {
           return {.outcome = VmAccessOutcome::Faulted};
         }
-      }
-      // Atomics also mutate backing without entering the deferred WRITE path.
-      if (access == VmAccessKind::Atomic && !raw_write_route_is_local(address, size)) {
-        return {.outcome = VmAccessOutcome::Faulted};
+        if (access == VmAccessKind::Atomic &&
+            !(route.synchronous_peer_atomic && route.first_extent_bytes >= size) &&
+            !raw_write_route_is_local(address, size)) {
+          return {.outcome = VmAccessOutcome::Faulted};
+        }
       }
     }
     return access_admission_ ? access_admission_(address, size, access) : VmAccessAdmission{};

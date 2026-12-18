@@ -160,6 +160,7 @@ public:
         : fifo(fifo), writeback(writeback) {}
     uint16_t fifo;
     VmemWriteback writeback;
+    bool native_vmem = false;
   };
   explicit MemoryWaitScoreboard(MemoryWaitShadow &shadow, const Wavefront *wave = nullptr)
       : pending_(shadow), wave_(wave) {
@@ -233,8 +234,8 @@ public:
   /// Apply counter capacity for the given EXEC mask and any explicit instruction waits.
   void before(const Instruction &inst, rocjitsu::IsaFamily arch, uint64_t exec = ~uint64_t{0});
   /// Whether an instruction issued with EXEC zero can count toward this classified counter.
-  static bool counts_with_zero_exec(const Instruction &inst, rocjitsu::IsaFamily arch,
-                                    WaitCounterKind counter);
+  bool counts_with_zero_exec(const Instruction &inst, rocjitsu::IsaFamily arch,
+                             WaitCounterKind counter) const;
   /// Return whether address preparation can change which lanes supply VDATA.
   static bool needs_prepared_payload_lanes(const Instruction &inst, rocjitsu::IsaFamily arch);
   void check_instruction(const Instruction &inst, Wavefront &wf);
@@ -294,21 +295,25 @@ public:
     access_pending(pending_.canonical(reg), lanes, bytes, write, ordered_write_order);
   }
 
-  const std::optional<InstructionSnapshot> &bound_instruction() const { return instruction_; }
+  std::optional<InstructionSnapshot> bound_instruction() const {
+    return observed_ ? InstructionSnapshot::capture_encoding(pc_, *observed_) : std::nullopt;
+  }
 
-  /// With an observer, retain ordinary dependencies until the modeled wait or completion.
+  /// @brief Set the reporting context for the current issue.
+  /// @details A non-null instruction is borrowed for synchronous issue checks.
+  /// Deferred writebacks carry their own snapshot from issue.
+  /// With an observer, ordinary dependencies persist until the wait or completion.
   void bind(uint64_t pc, void *context, Reporter reporter, const Instruction *observed = nullptr) {
     pc_ = pc;
     context_ = context;
     reporter_ = reporter;
-    if (observed || observing_) [[unlikely]] {
-      bind_observation(observed);
-    }
+    observing_ = observed != nullptr;
+    observed_ = observed;
   }
   const std::vector<Event> &events() const { return events_; }
 
 private:
-  [[gnu::cold]] void bind_observation(const Instruction *observed);
+  void add_event(Event &event, bool ordered_native_result, bool capture_bound_instruction);
   static constexpr size_t kCounters = static_cast<size_t>(WaitCounterKind::Count);
   bool cancel_issue_units(uint64_t pc, const std::array<uint32_t, kCounters> &units);
   static constexpr size_t kRegisters = MemoryWaitShadow::kRegisters;
@@ -320,7 +325,8 @@ private:
   void access_pending(RegisterRef reg, uint64_t lanes, uint8_t bytes, bool write,
                       WriteOrder ordered_write_order);
   void check_pending(RegisterRef reg, uint64_t lanes, uint8_t bytes, bool write,
-                     WriteOrder ordered_write_order, const DeferredWrite *deferred);
+                     WriteOrder ordered_write_order, const DeferredWrite *deferred,
+                     uint8_t excluded_bytes = 0);
   void rebuild_mask();
   void clear_destination(const Event &event);
   void record_event(Event &event, bool ordered_native_result);
@@ -384,7 +390,7 @@ private:
   // Keep predecessors of only the newest coalescing issue in each counter,
   // without adding history work to the usual non-overlapping issue path.
   std::vector<SupersededEvent> superseded_;
-  std::optional<InstructionSnapshot> instruction_;
+  const Instruction *observed_ = nullptr;
 };
 
 } // namespace amdgpu

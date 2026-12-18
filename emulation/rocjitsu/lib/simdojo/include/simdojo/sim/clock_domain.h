@@ -18,8 +18,6 @@
 
 namespace simdojo {
 
-template <typename Base> class Clocked;
-
 /// @brief A clock domain defines a shared clock source for simulation
 /// components.
 ///
@@ -52,11 +50,14 @@ public:
   /// @param[in] divisor Frequency divisor (parent freq / divisor).
   /// @param[in] phase_offset Additional phase offset in simulation ticks.
   /// @param emit_error Destination for failure diagnostics. Omitting it discards the message.
-  /// @returns A domain, or diagnosed failure for a zero divisor or derived frequency.
+  /// @returns A domain, or failure for an invalid divisor, frequency or phase.
   util::FailureOr<ClockDomain> derive(std::string name, uint32_t divisor, Tick phase_offset = 0,
                                       util::DiagnosticEmitter emit_error = {}) const {
     if (divisor == 0) {
       return emit_error.emit() << "Clock divisor must be positive";
+    }
+    if (phase_offset > kMaxTick - phase_offset_) {
+      return emit_error.emit() << "Derived clock phase exceeds the simulation tick range";
     }
     return create(std::move(name), frequency_ / divisor, phase_offset_ + phase_offset, emit_error);
   }
@@ -99,30 +100,21 @@ public:
   /// product of an edge index and TICKS_PER_SECOND can exceed 64 bits, so it
   /// is formed in util::uint128_t.
   /// @param edge_index Edge index.
-  /// @returns The edge's tick, or TICK_MAX if it lies beyond TICK_MAX.
+  /// @returns The edge's tick, or kMaxTick if it lies beyond kMaxTick.
   Tick edge(uint64_t edge_index) const {
     const util::uint128_t offset =
         exact_ ? util::uint128_t{edge_index} * period_
                : util::uint128_t{edge_index} * TICKS_PER_SECOND / frequency_;
-    if (offset > TICK_MAX - phase_offset_) {
-      return TICK_MAX;
+    if (offset > kMaxTick - phase_offset_) {
+      return kMaxTick;
     }
     return phase_offset_ + static_cast<Tick>(offset);
   }
 
   /// @brief Return the tick of the first edge at or after @p tick.
   /// @param tick Simulation tick.
-  /// @returns The edge's tick, or TICK_MAX if it lies beyond TICK_MAX.
+  /// @returns The edge's tick, or kMaxTick if it lies beyond kMaxTick.
   Tick next_edge(Tick tick) const { return edge(cycle_at_or_after(tick)); }
-
-private:
-  // Clocked numbers its edges with cycle_at_or_after().
-  template <typename> friend class Clocked;
-
-  // Only create() calls this constructor, after validating a usable frequency.
-  ClockDomain(std::string name, uint64_t frequency_hz, Tick phase_offset)
-      : name_(std::move(name)), frequency_(frequency_hz), period_(TICKS_PER_SECOND / frequency_hz),
-        phase_offset_(phase_offset), exact_(TICKS_PER_SECOND % frequency_hz == 0) {}
 
   /// @brief Return the index of the first edge at or after @p tick.
   /// @details The inverse of edge(): edge(cycle_at_or_after(t)) >= t, and the
@@ -138,6 +130,12 @@ private:
     const util::uint128_t scaled = util::uint128_t{tick - phase_offset_} * frequency_;
     return static_cast<uint64_t>((scaled + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND);
   }
+
+private:
+  // Only create() calls this constructor, after validating a usable frequency.
+  ClockDomain(std::string name, uint64_t frequency_hz, Tick phase_offset)
+      : name_(std::move(name)), frequency_(frequency_hz), period_(TICKS_PER_SECOND / frequency_hz),
+        phase_offset_(phase_offset), exact_(TICKS_PER_SECOND % frequency_hz == 0) {}
 
   const std::string name_;
   const uint64_t frequency_;

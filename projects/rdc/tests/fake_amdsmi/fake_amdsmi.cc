@@ -1020,9 +1020,12 @@ amdsmi_status_t amdsmi_get_gpu_metrics_info(amdsmi_processor_handle processor_ha
   m.vcn_activity[0] = V(kVCN_ACTIVITY_PCT, p->gpu);  // one decoder, the others not available
   m.num_partition = static_cast<uint16_t>(g_cfg.parts);
   m.vram_max_bandwidth = 5300;
-  m.pcie_nak_sent_count_acc = p->gpu;
-  m.pcie_nak_rcvd_count_acc = p->gpu;
-  m.pcie_lc_perf_other_end_recovery = p->gpu;
+  // PCIe errors grow with time, as the accumulators above: every 10 ms GPU g counts g + 1 NAKs
+  // sent, twice as many received and three times as many link recoveries.
+  const uint32_t naks = static_cast<uint32_t>(acc / 10 * (p->gpu + 1));
+  m.pcie_nak_sent_count_acc = naks;
+  m.pcie_nak_rcvd_count_acc = 2 * naks;
+  m.pcie_lc_perf_other_end_recovery = 3 * naks;
   m.pcie_replay_count_acc = 0;
   m.pcie_replay_rover_count_acc = 0;
   m.pcie_l0_to_recov_count_acc = 0;

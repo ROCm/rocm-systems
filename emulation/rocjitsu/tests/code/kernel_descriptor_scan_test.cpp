@@ -52,7 +52,7 @@ TEST(KernelDescriptorScan, HardwareRootsRespectPreloadFamilyAndExtent) {
   EXPECT_FALSE(kernel_hardware_entry_candidates(kernel, rocjitsu::IsaFamily::Invalid, 512));
   EXPECT_FALSE(kernel_hardware_entry_candidates(kernel, rocjitsu::IsaFamily::Rv64i, 512));
   RJ_AMDHSA_BITS_SET(kernel.descriptor.kernarg_preload, amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, 3);
-  for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+  for (auto arch : {IsaFamily::Cdna2, IsaFamily::Cdna3, IsaFamily::Cdna4}) {
     const std::optional<std::vector<uint64_t>> roots =
         kernel_hardware_entry_candidates(kernel, arch, 512);
     ASSERT_TRUE(roots);
