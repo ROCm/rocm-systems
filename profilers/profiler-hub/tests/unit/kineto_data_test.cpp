@@ -28,9 +28,10 @@ constexpr committed_file_t committed_files[] = {
     { "backward_thread.json", 4369 },     { "amd_trace.json.gz", 6785 },
     { "triton_example.json.gz", 2221 },   { "trace_compare_base.json.gz", 1594 },
     { "simple_add_trace.json.gz", 3040 }, { "simple_add_et.json.gz", 1724 },
+    { "g2_resnet50.json.gz", 790029 },
 };
 
-constexpr uintmax_t committed_total = 68559;
+constexpr uintmax_t committed_total = 858588;
 
 // H-06
 TEST(KinetoData, CommittedFilesMatchManifest)

@@ -25,9 +25,12 @@ repos:
       - id: end-of-file-fixer
       - id: check-yaml
       - id: check-added-large-files
-        # Public MR ISA XMLs are intentionally checked-in vendor inputs; each
-        # existing architecture file already exceeds the generic size limit.
-        exclude: ^shared/machine-readable-isa/isa/
+        # shared/machine-readable-isa/isa/: public MR ISA XMLs are intentionally
+        # checked-in vendor inputs; each existing architecture file already
+        # exceeds the generic size limit.
+        # profilers/profiler-hub/tests/data/kineto/: the Kineto test traces
+        # include one real 790 KB ResNet-50 trace, committed on purpose.
+        exclude: ^(shared/machine-readable-isa/isa/|profilers/profiler-hub/tests/data/kineto/)
 
   # Two black hooks so that directories with skip-string-normalization
   # (listed in the first hook) are kept separate from directories where
