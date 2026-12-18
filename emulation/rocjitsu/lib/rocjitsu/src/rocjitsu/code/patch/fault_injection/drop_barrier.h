@@ -20,13 +20,33 @@ namespace rocjitsu {
 
 struct FaultBarrierRecord;
 
+// Shared by selection previews and emitted mutant diagnostics.
+inline constexpr std::string_view kDestructiveDropWarning =
+    "Destructive partial Drop may hang the workload.";
+inline constexpr std::string_view kClusterBarrierAssumption =
+    "Cluster barrier -3 assumes a clustered dispatch with multiple workgroups per cluster; "
+    "it is inert otherwise. A valid pristine barrier requires exactly one signal per workgroup "
+    "after workgroup synchronization, with every wave waiting. Static qualification does not "
+    "verify workgroup size or this protocol.";
+
+enum class DropProfile { Logical, Physical };
+enum class PhysicalDropForm { StandaloneWait, Signal, Wait };
+/// @brief A single physical instruction. Pair members retain their peer's offset.
+struct PhysicalDropSite {
+  StaticBarrierMember member;
+  PhysicalDropForm form;
+  int32_t barrier_id;
+  std::optional<uint64_t> peer_offset;
+};
+
 /// @brief Context-bound exact handle with inspectable selection facts.
 /// @details Read-only fact snapshots belong to this handle; inspecting them does not
 /// extend the source lifetime. References remain valid while this selection is alive.
 /// Selection binds these facts to an immutable private record; apply uses that record
 /// after checking source identity, without rediscovery.
 ///
-/// barrier() always exposes only the primary barrier. For a group, companion()
+/// For a physical request, inspect physical_site() instead of barrier().
+/// For logical requests barrier() exposes only the primary barrier. For a group, companion()
 /// holds the second barrier. To visit all selected source instructions in order,
 /// iterate barrier().members and then companion()->members if companion() is
 /// present. After a successful apply, DropBarrierResult::physical_edit_count
@@ -35,6 +55,7 @@ class DropBarrierSelection {
 public:
   FaultMutationKind kind() const { return kind_; }
   const FaultMutationOwner &owner() const { return owner_; }
+  const std::optional<PhysicalDropSite> &physical_site() const { return physical_site_; }
   const StaticBarrier &barrier() const { return barrier_; }
   const std::optional<StaticBarrier> &companion() const { return companion_; }
   bool belongs_to(const FaultMutationContext &context) const;
@@ -43,6 +64,7 @@ private:
   FaultMutationKind kind_ = FaultMutationKind::DropBarrier;
   FaultMutationOwner owner_;
   StaticBarrier barrier_;
+  std::optional<PhysicalDropSite> physical_site_;
   std::weak_ptr<const AmdGpuCodeObject> source_;
   std::weak_ptr<const FaultBarrierRecord> record_;
   size_t ordinal_ = 0;
@@ -51,6 +73,9 @@ private:
   friend FailureOr<DropBarrierSelection> select_drop_barrier_group(const DropBarrierSelection &,
                                                                    const DropBarrierSelection &,
                                                                    FaultMutationError &);
+  friend FailureOr<DropBarrierSelection> select_physical_drop(const FaultBarrierInventory &,
+                                                              const struct PhysicalDropSelector &,
+                                                              FaultMutationError &);
   friend FailureOr<DropBarrierSelection> select_drop_barrier(const FaultBarrierInventory &,
                                                              const struct DropBarrierSelector &,
                                                              FaultMutationError &);
@@ -67,12 +92,18 @@ public:
   const FaultMutationSection &section() const;
   const FaultMutationOwner &owner() const;
   std::span<const StaticBarrier> barriers() const;
+  std::span<const PhysicalDropSite> physical_sites() const;
 
 private:
   FaultBarrierInventory() = default;
+  DropProfile profile_ = DropProfile::Logical;
   std::shared_ptr<const FaultBarrierRecord> record_;
-  friend FailureOr<FaultBarrierInventory>
-  discover_drop_barriers(const FaultMutationContext &, std::string_view, FaultMutationError &);
+  friend FailureOr<FaultBarrierInventory> discover_drop_barriers(const FaultMutationContext &,
+                                                                 std::string_view,
+                                                                 FaultMutationError &, DropProfile);
+  friend FailureOr<DropBarrierSelection> select_physical_drop(const FaultBarrierInventory &,
+                                                              const struct PhysicalDropSelector &,
+                                                              FaultMutationError &);
   friend FailureOr<DropBarrierSelection> select_drop_barrier(const FaultBarrierInventory &,
                                                              const struct DropBarrierSelector &,
                                                              FaultMutationError &);
@@ -91,6 +122,18 @@ struct DropBarrierSelector {
 select_drop_barrier(const FaultBarrierInventory &inventory, const DropBarrierSelector &selector,
                     FaultMutationError &error);
 
+/// @brief Select one physical member in source order. Exact handles win over ordinals.
+/// @details Selection is also the dry run. Replaying a pair member by exact handle
+/// requires the same explicit permission as selecting it by ordinal.
+struct PhysicalDropSelector {
+  std::optional<DropBarrierSelection> exact;
+  size_t ordinal = 0;
+  bool allow_destructive = false;
+};
+[[nodiscard]] FailureOr<DropBarrierSelection>
+select_physical_drop(const FaultBarrierInventory &inventory, const PhysicalDropSelector &selector,
+                     FaultMutationError &error);
+
 /// @brief Bind two complete single-barrier selections from one live kernel record.
 /// @details The primary must end before the companion starts. Neither adjacency nor
 /// a shared basic block is required between the two complete barriers.
@@ -108,6 +151,7 @@ struct FaultMutationCapability {
   rj_code_target_id_t target;
   uint32_t wave_size;
   std::string_view admission;
+  std::string_view physical_forms;
 };
 /// @brief One logical Drop and its output evidence; emission alone leaves qualification unverified.
 struct DropBarrierResult {
@@ -125,7 +169,12 @@ struct DropBarrierResult {
 [[nodiscard]] std::vector<FaultMutationCapability> fault_mutation_capabilities();
 
 /// @brief Inventory one exact kernel, allowing independent siblings in one .text.
-/// @details ABI admission follows the shared ELF reader and DBI patcher. Requires an admitted
+/// @details The default logical profile exposes barriers(). The physical profile
+/// exposes physical_sites() for qualified RDNA4/CDNA5 pair members or RDNA4
+/// kernels containing only standalone wait 0 barriers. ROCclr helpers are
+/// excluded from physical selection. A pair member requires destructive opt-in
+/// because removing it alone may hang a workload.
+/// ABI admission follows the shared ELF reader and DBI patcher. Requires an admitted
 /// family/target/wave, complete file-backed executable .text at its declared address, and loaded
 /// descriptors resolving to the analyzed entries. Reject ambiguous entry names, malformed
 /// descriptors, overlapping virtual load ranges, and additional full or partial file aliases
@@ -140,7 +189,7 @@ struct DropBarrierResult {
 /// function/kernel owners outside .text require broader ownership analysis.
 [[nodiscard]] FailureOr<FaultBarrierInventory>
 discover_drop_barriers(const FaultMutationContext &context, std::string_view entry,
-                       FaultMutationError &error);
+                       FaultMutationError &error, DropProfile profile = DropProfile::Logical);
 
 /// @brief Resolve an immutable same-context record and emit its complete members.
 /// @details Each member is replaced by a branch to a NOP trampoline and continuation.
