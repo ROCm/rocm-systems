@@ -10,12 +10,15 @@
 (``bindings/ir/CMakeLists.txt`` and the standalone ``bindings/ir/Makefile``)
 and has to match the ``NCCL_IR_EXPORT`` definitions in
 ``nccl_device_wrapper{,__impl}.h``.  A name missing from a list is silently
-internalized and dead-stripped; a by-value name added to a list drags an
-unlowerable function into every consumer's codegen.  The two lists agreed at
-the 14c0221 base; the shim commit on this branch then extended only the CMake
-copy, so the Makefile lacked all 50 ``_P``/``_X`` shims and still listed the
-four by-value GIN/composite barrier Init/Sync it had demoted.  This test
-would have caught that.
+internalized and dead-stripped.  The two lists agreed at the 14c0221 base;
+the shim commit on this branch then extended only the CMake copy, so the
+Makefile lacked all 50 ``_P``/``_X`` shims.  This test would have caught that.
+
+The upstream by-value barrier-session thunks stay public (develop's
+``test_barrier_session_exports`` requires it).  FlyDSL cannot call them: its
+FFI is scalar-only and AMDGPU codegen has no lowering for a struct parameter.
+The binding table therefore binds only the ``_P`` shims, and ``slim_bitcode``
+internalizes everything else before FlyDSL links the module.
 
 Also checks that every symbol the FlyDSL binding table binds is public,
 except the one known gap (D5: ``ncclLocalReduceSumCopy_F32_P`` has no
@@ -44,6 +47,14 @@ pytestmark = pytest.mark.skipif(
 
 #: Bound by the FlyDSL table but not defined by the wrapper yet (D5).
 KNOWN_UNDEFINED_BINDINGS = {"ncclLocalReduceSumCopy_F32_P"}
+
+#: Upstream barrier-session thunks that take ncclCoopAny / handles by value.
+BY_VALUE_BARRIER_THUNKS = {
+    "ncclLsaBarrierSessionInit", "ncclLsaBarrierSessionArrive",
+    "ncclLsaBarrierSessionWait", "ncclLsaBarrierSessionSync",
+    "ncclGinBarrierSessionInit", "ncclGinBarrierSessionInitAllContexts",
+    "ncclGinBarrierSessionSync", "ncclBarrierSessionInit", "ncclBarrierSessionSync",
+}
 
 
 def _strip_cmake_comments(text: str) -> str:
@@ -93,11 +104,6 @@ def _exported_definitions() -> set[str]:
     return set(re.findall(r"\bNCCL_IR_EXPORT\b\s+(?:[\w:]+[\s*]+)*?\**(\w+)\s*\(", text))
 
 
-def _demoted() -> set[str]:
-    text = (_IR / "nccl_device_wrapper.h").read_text()
-    return set(re.findall(r"^NCCL_IR_DEMOTED\s+\w+\s+(\w+)\s*\(", text, re.M))
-
-
 def _ops_symbols() -> tuple[str, ...]:
     spec = importlib.util.spec_from_file_location("_rccl_ops_ut", _OPS_PY)
     assert spec is not None and spec.loader is not None
@@ -129,10 +135,14 @@ def test_every_export_is_listed():
     assert not unlisted, f"NCCL_IR_EXPORT but internalized away: {unlisted}"
 
 
-def test_demoted_by_value_functions_are_not_public():
-    leaked = sorted(_demoted() & set(_cmake_public_api()))
-    assert _demoted(), "parser found no NCCL_IR_DEMOTED declarations"
-    assert not leaked, leaked
+def test_by_value_barrier_thunks_stay_public():
+    missing = sorted(BY_VALUE_BARRIER_THUNKS - set(_cmake_public_api()))
+    assert not missing, missing
+
+
+def test_flydsl_table_binds_no_by_value_thunk():
+    bound = sorted(BY_VALUE_BARRIER_THUNKS & set(_ops_symbols()))
+    assert not bound, bound
 
 
 def test_flydsl_table_symbols_are_public():
