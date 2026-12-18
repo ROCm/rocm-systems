@@ -148,6 +148,30 @@ class Toolchain:
                 cmd.append(f"--rocm-path={self.rocm}")
         return cmd + ["--offload-device-only", *args]
 
+    def codegen_command(self, arch, flags, out, ir):
+        """Assembly from the device IR that command() wrote.
+
+        ROCm 7's clang writes IR for -fgpu-rdc --offload-device-only -S, even with
+        -fno-offload-lto. The IR is already optimized, so only codegen runs, as newer
+        clang does for -S.
+        """
+        return [
+            self.hipcxx,
+            "-target",
+            "amdgcn-amd-amdhsa",
+            f"-mcpu={arch}",
+            "-x",
+            "ir",
+            "-w",
+            *codegen_flags(flags),
+            "-Xclang",
+            "-disable-llvm-passes",
+            "-S",
+            "-o",
+            out,
+            ir,
+        ]
+
     def tdm_missing(self, workdir, flags):
         """None if this compiler, with `flags`, can build the gfx1250 TDM path, else the reason."""
         if not self.hipcxx:
@@ -164,6 +188,32 @@ class Toolchain:
             self._no_tdm[workdir] = None if proc.returncode == 0 else reason
         no = self._no_tdm[workdir]
         return no and f"{self.hipcxx}: {no}"
+
+
+def codegen_flags(flags: list[str]) -> list[str]:
+    """The -O and -mllvm options of `flags`, the ones codegen of optimized IR uses."""
+    out = []
+    it = iter(flags)
+    for flag in it:
+        if flag.startswith("-O"):
+            out.append(flag)
+        elif flag == "-mllvm":
+            out.extend([flag, next(it, "")])
+    return out
+
+
+def is_ir(text: str) -> bool:
+    return text.startswith("; ModuleID")
+
+
+def run_compile(cmd: list[str], out: str) -> tuple[int, str, str]:
+    """(exit code, contents of `out` if it succeeded, command line and output) of `cmd`."""
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    text = ""
+    if proc.returncode == 0:
+        with open(out) as f:
+            text = f.read()
+    return proc.returncode, text, " ".join(cmd) + "\n" + proc.stdout + proc.stderr
 
 
 def default_toolchain(conf: dict | None) -> Toolchain:
@@ -535,13 +585,14 @@ class Runner:
         tc, arch, src = job
         out = self._asm_path(tc, arch, src)
         os.makedirs(os.path.dirname(out), exist_ok=True)
-        cmd = tc.command(arch, "-S", *self.tree.flags(tc), "-o", out, src)
-        proc = subprocess.run(cmd, capture_output=True, text=True)
-        asm = ""
-        if proc.returncode == 0:
-            with open(out) as f:
-                asm = f.read()
-        return proc.returncode, asm, " ".join(cmd) + "\n" + proc.stdout + proc.stderr
+        flags = self.tree.flags(tc)
+        rc, asm, log = run_compile(tc.command(arch, "-S", *flags, "-o", out, src), out)
+        if rc == 0 and is_ir(asm):
+            ir = out[: -len(".s")] + ".ll"
+            os.replace(out, ir)
+            rc, asm, more = run_compile(tc.codegen_command(arch, flags, out, ir), out)
+            log += more
+        return rc, asm, log
 
     def run(
         self,
