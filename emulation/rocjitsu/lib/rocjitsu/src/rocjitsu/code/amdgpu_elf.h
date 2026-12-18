@@ -41,6 +41,7 @@ inline constexpr uint8_t ELFCLASS64 = 2;
 inline constexpr uint8_t ELFDATA2LSB = 1;
 
 inline constexpr uint8_t ELFOSABI_NONE = 0;
+inline constexpr uint8_t ELFOSABI_GNU = 3;
 inline constexpr uint8_t ELFOSABI_AMDGPU_HSA = 64;
 
 inline constexpr int ELFABIVERSION_AMDGPU_HSA_V2 = 0;
@@ -56,10 +57,16 @@ inline constexpr Elf_Half ET_REL = 1;
 inline constexpr Elf_Half ET_DYN = 3;
 
 inline constexpr Elf_Half SHN_UNDEF = 0;
+inline constexpr Elf_Half SHN_LORESERVE = 0xff00;
 inline constexpr Elf_Half SHN_ABS = 0xfff1;
+inline constexpr Elf_Half SHN_XINDEX = 0xffff;
 
 inline constexpr uint32_t EF_AMDGPU_MACH = 0x0ff;
 inline constexpr uint32_t EF_AMDGPU_MACH_NONE = 0;
+inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX900 = 0x2c;
+inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX90C = 0x32;
+inline constexpr uint32_t EF_AMDGPU_FEATURE_SRAMECC_V4 = 0xc00;
+inline constexpr uint32_t EF_AMDGPU_FEATURE_SRAMECC_OFF_V4 = 0x800;
 inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX908 = 0x30;
 inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX90A = 0x3f;
 inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX940 = 0x40;
@@ -70,6 +77,7 @@ inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX1010 = 0x33;
 inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX1030 = 0x36;
 inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX1100 = 0x41;
 inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX1150 = 0x43;
+inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX1151 = 0x4a;
 inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX1200 = 0x48;
 inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX1250 = 0x49;
 inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX1251 = 0x5a;
@@ -131,6 +139,7 @@ inline constexpr rocjitsu::IsaFamily arch_for_elf_mach(uint32_t mach) {
   case EF_AMDGPU_MACH_AMDGCN_GFX1100:
     return rocjitsu::IsaFamily::Rdna3;
   case EF_AMDGPU_MACH_AMDGCN_GFX1150:
+  case EF_AMDGPU_MACH_AMDGCN_GFX1151:
     return rocjitsu::IsaFamily::Rdna3_5;
   case EF_AMDGPU_MACH_AMDGCN_GFX1200:
   case EF_AMDGPU_MACH_AMDGCN_GFX1201:
@@ -166,6 +175,8 @@ inline constexpr const char *elf_mach_name(uint32_t mach) {
     return "gfx1100";
   case EF_AMDGPU_MACH_AMDGCN_GFX1150:
     return "gfx1150";
+  case EF_AMDGPU_MACH_AMDGCN_GFX1151:
+    return "gfx1151";
   case EF_AMDGPU_MACH_AMDGCN_GFX1200:
     return "gfx1200";
   case EF_AMDGPU_MACH_AMDGCN_GFX1201:
@@ -608,17 +619,12 @@ classify_text_symbol_relocation(RocrRelocationSectionMode mode, uint64_t relocat
   return TextSymbolRelocationAction::RequiresSymbolMapping;
 }
 
-/// @brief Whether a supported modern ROCr dynamic write enters an address range.
-/// @details Includes writes starting before the range and overflowing intervals.
-/// Explicit-target/static, inert and unsupported forms keep their separate policy.
-[[nodiscard]] inline bool elf_has_rocr_dynamic_write_in_range(std::span<const uint8_t> image,
-                                                              const Elf64_Ehdr &header,
-                                                              std::span<const Elf64_Shdr> sections,
-                                                              uint64_t range_vaddr,
-                                                              uint64_t range_size) {
-  if (range_size == 0) {
-    return false;
-  }
+/// @brief Test each loader write against a set of protected locations.
+/// @details A write extending beyond the address space cannot be proven disjoint.
+template <typename Overlaps>
+[[nodiscard]] bool
+elf_has_rocr_dynamic_write(std::span<const uint8_t> image, const Elf64_Ehdr &header,
+                           std::span<const Elf64_Shdr> sections, Overlaps overlaps) {
   for (const Elf64_Shdr &relocs : sections) {
     if (classify_rocr_relocation_section(header, sections, relocs) !=
             RocrRelocationSectionMode::Dynamic ||
@@ -638,13 +644,28 @@ classify_text_symbol_relocation(RocrRelocationSectionMode mode, uint64_t relocat
       }
       const uint64_t place = relocation.r_offset;
       if (*write_size > std::numeric_limits<uint64_t>::max() - place ||
-          (place >= range_vaddr && place - range_vaddr < range_size) ||
-          (place < range_vaddr && range_vaddr - place < *write_size)) {
+          overlaps(place, *write_size)) {
         return true;
       }
     }
   }
   return false;
+}
+
+/// @brief Whether a supported modern ROCr dynamic write enters an address range.
+/// @details Includes writes starting before the range and overflowing intervals.
+/// Explicit-target/static, inert and unsupported forms keep their separate policy.
+[[nodiscard]] inline bool elf_has_rocr_dynamic_write_in_range(std::span<const uint8_t> image,
+                                                              const Elf64_Ehdr &header,
+                                                              std::span<const Elf64_Shdr> sections,
+                                                              uint64_t range_vaddr,
+                                                              uint64_t range_size) {
+  if (range_size == 0) {
+    return false;
+  }
+  return elf_has_rocr_dynamic_write(image, header, sections, [&](uint64_t place, uint64_t size) {
+    return place >= range_vaddr ? place - range_vaddr < range_size : range_vaddr - place < size;
+  });
 }
 
 /// @brief Return whether a relocation record applies to storage loaded at runtime.

@@ -1,0 +1,603 @@
+{
+  "system_configurations": {
+    "name": "RCCL-Validate-MI355X-Ruby-Sockets",
+    "description": "Ruby-only sockets validation (MI355X/MI350X, Broadcom bnxt_re backend NICs): existing NET/Socket tests, rccl-tests over NET/Socket, and RMA/GIN PROXY suites over the RMA/Socket backend. IB is disabled so the sockets NET plugin and RMA_SOCKET_PROXY are the only network stack in play."
+  },
+  "paths": {
+    "workdir": "${WORKDIR:-$PWD}",
+    "rocm_path": "${ROCM_PATH:-/opt/rocm}",
+    "mpi_path": "${MPI_PATH:-/opt/ompi}"
+  },
+  "env_variables": {
+    "NCCL_NET": "Socket",
+    "NCCL_IB_DISABLE": "1",
+    "NCCL_NET_PLUGIN": "none",
+    "NCCL_ENV_PLUGIN": "none",
+    "NCCL_SOCKET_IFNAME": "${RUBY_SOCKET_IFNAME:-benic1p1,benic2p1,benic3p1,benic4p1,benic5p1,benic6p1,benic7p1,benic8p1}",
+    "HSA_NO_SCRATCH_RECLAIM": "1",
+    "NCCL_IGNORE_CPU_AFFINITY": "1",
+    "NCCL_DEBUG": "INFO",
+    "NCCL_DEBUG_SUBSYS": "NET,INIT,COLL,TUNING"
+  },
+  "mpi_args": [
+    "--prefix /opt/sre-tools/ompi",
+    "--mca pml ob1",
+    "--mca btl ^openib",
+    "--mca plm_rsh_no_tree_spawn 1",
+    "--mca oob_tcp_if_include fenic0",
+    "--mca btl_tcp_if_include fenic0",
+    "--mca plm_rsh_agent \"ssh -p 2224 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q\"",
+    "--bind-to none"
+  ],
+  "build_configuration": {
+    "install_flags": [
+      "--debug",
+      "-t",
+      "-l",
+      "--log-trace",
+      "--enable-code-coverage",
+      "--enable-mpi-tests",
+      "--no_clean"
+    ],
+    "cmake_options": "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DEMIT_LLVM_IR=OFF -DBITCODE_LIB_ARCH=gfx950",
+    "parallel_jobs": 64
+  },
+  "rccl_tests_build_configuration": {
+    "enabled": true,
+    "source_dir": "${RCCL_TESTS_DIR:-${WORKDIR}/../rccl-tests}",
+    "install_script": "install.sh",
+    "install_flags": [
+      "--mpi",
+      "--enable-device-api",
+      "--gpu_targets",
+      "gfx950"
+    ],
+    "rccl_home": "${RCCL_HOME:-${WORKDIR}/build/debug}",
+    "env_variables": {}
+  },
+  "test_configurations": {
+    "default": {
+      "env_variables": {},
+      "rerun_env_variables": {
+        "NCCL_DEBUG": "INFO"
+      }
+    },
+    "perf_base": {
+      "is_gtest": false,
+      "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/all_reduce_perf",
+      "num_ranks": 8,
+      "num_nodes": 1,
+      "num_gpus": 8,
+      "timeout": 300,
+      "command_args": "-b 8 -e 1G -f 2 -g 1 -n 3 -w 2 -c 1 -d all -o all",
+      "env_variables": {}
+    },
+    "socket_unit_tests": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsFixturesDebug",
+      "num_ranks": 1,
+      "num_nodes": 1,
+      "num_gpus": 8,
+      "timeout": 0,
+      "tests": [
+        {
+          "name": "NetSocket",
+          "description": "Network socket tests",
+          "test_filter": "NetSocketTests.*"
+        },
+        {
+          "name": "Socket_BootstrapPollNoBusyLoop",
+          "description": "With NCCL_SOCKET_POLL_TIMEOUT_MSEC set, a receiver blocked on a slow peer sleeps in poll() (low CPU); the control case with the param at 0 reproduces the pre-fix busy loop (high CPU).",
+          "test_filter": "SocketPollTimeout.*",
+          "timeout": 120
+        }
+      ]
+    },
+    "socket_net_transport_multinode": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "env_variables": {
+        "NCCL_NET_SHARED_COMMS": "1",
+        "NCCL_NET_SHARED_BUFFERS": "1",
+        "NCCL_IB_DISABLE": "1",
+        "NCCL_NET": "Socket"
+      },
+      "tests": [
+        {
+          "name": "NET_AllTests_2Nodes_ETH",
+          "description": "All network transport tests over Ethernet across two nodes",
+          "test_filter": "NetTransportMPITest.*",
+          "timeout": 600
+        },
+        {
+          "name": "NET_NetGraphRegister_2Nodes",
+          "description": "Network transport test with graph buffer registration across two nodes",
+          "test_filter": "NetTransportMPITest.NetGraphRegisterBufferTest",
+          "timeout": 120,
+          "env_variables": {
+            "NCCL_LEGACY_CUDA_REGISTER": "1",
+            "NCCL_GRAPH_REGISTER": "1"
+          }
+        }
+      ]
+    },
+    "socket_perf_bf16_1node": {
+      "extends": "perf_base",
+      "timeout": 300,
+      "command_args": "-b 1K -e 1G -f 1024 -g 1 -n 5 -w 2 -c 1 -d bfloat16"
+    },
+    "socket_transport": {
+      "extends": "socket_perf_bf16_1node",
+      "env_variables": {
+        "NCCL_IB_DISABLE": "1",
+        "NCCL_NET": "Socket",
+        "NCCL_P2P_DISABLE": "1",
+        "NCCL_SHM_DISABLE": "1"
+      },
+      "tests": [
+        {
+          "name": "Socket_Combined",
+          "description": "Combined NCCL_SOCKET_RETRY_CNT + NCCL_SOCKET_RETRY_SLEEP_MSEC + NCCL_NSOCKS_PERTHREAD + NCCL_SOCKET_NTHREADS",
+          "command_args": "-o all",
+          "env_variables": {
+            "NCCL_SOCKET_RETRY_CNT": "50",
+            "NCCL_SOCKET_RETRY_SLEEP_MSEC": "200",
+            "NCCL_NSOCKS_PERTHREAD": "4",
+            "NCCL_SOCKET_NTHREADS": "2"
+          }
+        }
+      ]
+    },
+    "socket_rccl_tests_2x8": {
+      "extends": "perf_base",
+      "num_ranks": 16,
+      "num_nodes": 2,
+      "num_gpus": 8,
+      "timeout": 1800,
+      "command_args": "-b 8 -e 1G -f 2 -g 1 -n 3 -w 2 -c 1 -d bfloat16",
+      "env_variables": {
+        "NCCL_GIN_ENABLE": "0"
+      },
+      "tests": [
+        {
+          "name": "Socket_SendRecv_2x8",
+          "description": "sendrecv over NET/Socket, 2 nodes x 8 ranks (inter-node traffic on sockets)",
+          "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/sendrecv_perf"
+        },
+        {
+          "name": "Socket_AllReduce_2x8",
+          "description": "all_reduce over NET/Socket, 2 nodes x 8 ranks",
+          "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/all_reduce_perf"
+        },
+        {
+          "name": "Socket_AllGather_2x8",
+          "description": "all_gather over NET/Socket, 2 nodes x 8 ranks",
+          "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/all_gather_perf"
+        },
+        {
+          "name": "Socket_ReduceScatter_2x8",
+          "description": "reduce_scatter over NET/Socket, 2 nodes x 8 ranks",
+          "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/reduce_scatter_perf"
+        },
+        {
+          "name": "Socket_Broadcast_2x8",
+          "description": "broadcast over NET/Socket, 2 nodes x 8 ranks",
+          "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/broadcast_perf"
+        },
+        {
+          "name": "Socket_AllToAll_2x8",
+          "description": "alltoall over NET/Socket, 2 nodes x 8 ranks",
+          "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/alltoall_perf"
+        },
+        {
+          "name": "Socket_AllToAllV_2x8",
+          "description": "alltoallv over NET/Socket, 2 nodes x 8 ranks",
+          "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/alltoallv_perf"
+        },
+        {
+          "name": "Socket_AllReduce_2x8_AllNet",
+          "description": "all_reduce with P2P and SHM disabled so intra-node ranks also move data over NET/Socket loopback",
+          "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/all_reduce_perf",
+          "env_variables": {
+            "NCCL_P2P_DISABLE": "1",
+            "NCCL_SHM_DISABLE": "1"
+          }
+        }
+      ]
+    },
+    "socket_gin_device_mpi": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 600,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none"
+      },
+      "tests": [
+        {
+          "name": "GIN_DeviceMPI_AllTests",
+          "description": "GIN proxy device-side MPI tests over sockets (RMA/Socket) across two nodes (includes Recycle_* and GinProxyNthreadsSplitTests)",
+          "test_filter": "GinMPIDeviceTests.*:GinProxyNthreadsSplitTests.*-GinMPIDeviceTests.Signal_ExplicitWeak:GinMPIDeviceTests.Signal_ExplicitStrong:GinMPIDeviceTests.GinContextCount_ReportsRoundedUp",
+          "timeout": 600
+        },
+        {
+          "name": "GIN_Signal_ExplicitWeak",
+          "description": "Weak GIN signal publishes its bundled put over the GIN proxy",
+          "test_filter": "GinMPIDeviceTests.Signal_ExplicitWeak"
+        },
+        {
+          "name": "GIN_Signal_ExplicitStrong",
+          "description": "GIN proxy (NCCL_GIN_TYPE=2) drops the strong bit; a pass shows same-QP order, not strong-signal enforcement",
+          "test_filter": "GinMPIDeviceTests.Signal_ExplicitStrong"
+        },
+        {
+          "name": "GIN_MultiContext_NonPowerOf2",
+          "description": "Multi-context GIN with a non-power-of-2 context count (NCCL_GIN_NCONTEXTS=3)",
+          "test_filter": "GinMPIDeviceTests.MultiContext_NonPowerOf2",
+          "env_variables": {
+            "NCCL_GIN_NCONTEXTS": "3"
+          }
+        },
+        {
+          "name": "GIN_ContextCount_ReportsRoundedUp",
+          "description": "ginContextCount reports the allocation after rounding up to NCCL_GIN_NCONNECTIONS=2",
+          "test_filter": "GinMPIDeviceTests.GinContextCount_ReportsRoundedUp",
+          "env_variables": {
+            "NCCL_GIN_NCONNECTIONS": "2"
+          }
+        },
+        {
+          "name": "GIN_SignalReset_MultiContext",
+          "description": "resetSignal on one GIN context leaves the other contexts' reads and offsets intact (NCCL_GIN_NCONTEXTS=4)",
+          "test_filter": "GinMPIDeviceTests.SignalReset_IsPerContext_MultiContext",
+          "env_variables": {
+            "NCCL_GIN_NCONTEXTS": "4"
+          }
+        },
+        {
+          "name": "GIN_RailConnection_Create",
+          "description": "RAIL GIN connection type; requires rail-only mode (NCCL_CROSS_NIC=0)",
+          "test_filter": "GinMPIDeviceTests.RailConnection_Create",
+          "env_variables": {
+            "NCCL_CROSS_NIC": "0"
+          }
+        },
+        {
+          "name": "GIN_ProxyNthreads_2",
+          "description": "GIN PROXY Recycle/SplitShare/Put/HealthyBarrier under NCCL_GIN_PROXY_NTHREADS=2 (AICOMRCCL-2017 / NVIDIA/nccl#2279)",
+          "test_filter": "GinMPIDeviceTests.Recycle_*:GinProxyNthreadsSplitTests.SplitShare_SecondDevCommPut:GinMPIDeviceTests.Put_BasicAndOffsets:GinBarrierTimeoutMPITest.HealthyBarrierReturnsSuccess",
+          "env_variables": {
+            "NCCL_GIN_PROXY_NTHREADS": "2"
+          }
+        },
+        {
+          "name": "GIN_ProxyNthreads_4",
+          "description": "GIN PROXY Recycle/SplitShare/Put/HealthyBarrier under NCCL_GIN_PROXY_NTHREADS=4 (AICOMRCCL-2017 / NVIDIA/nccl#2279)",
+          "test_filter": "GinMPIDeviceTests.Recycle_*:GinProxyNthreadsSplitTests.SplitShare_SecondDevCommPut:GinMPIDeviceTests.Put_BasicAndOffsets:GinBarrierTimeoutMPITest.HealthyBarrierReturnsSuccess",
+          "env_variables": {
+            "NCCL_GIN_PROXY_NTHREADS": "4"
+          }
+        }
+      ]
+    },
+    "socket_host_api_graph_single_node": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_LSA_TEAM_SIZE": "1",
+        "NCCL_P2P_DISABLE": "1",
+        "NCCL_SHM_DISABLE": "1",
+        "NCCL_GDRCOPY_ENABLE": "0"
+      },
+      "tests": [
+        {
+          "name": "HostApi_GraphCaptureReplayPutWait_ProxyPath_NoGdrCopy",
+          "description": "Captured ncclPutSignal/ncclWaitSignal between two ranks of one node replays through RMA/Socket: NCCL_LSA_TEAM_SIZE=1 puts each rank in its own LSA team, so the put leaves the CE path, and NCCL_GDRCOPY_ENABLE=0 makes the persistent signal host-backed",
+          "test_filter": "HostApiTest.GraphCaptureReplayPutWaitProxyPath"
+        }
+      ]
+    },
+    "socket_gin_barrier_session": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 4,
+      "num_nodes": 2,
+      "num_gpus": 2,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none"
+      },
+      "tests": [
+        {
+          "name": "GIN_BarrierSession_LsaOnly",
+          "description": "ncclBarrierSession LSA-only: intra-node symmetric-memory barrier (no GIN), with 2 ranks/node so the LSA team is non-trivial",
+          "test_filter": "GinMPIDeviceTests.BarrierSession_LsaOnly"
+        },
+        {
+          "name": "GIN_BarrierSession_Hybrid",
+          "description": "ncclBarrierSession hybrid: inner LSA composed with outer rail-GIN barrier; the rail arm crosses nodes",
+          "test_filter": "GinMPIDeviceTests.BarrierSession_Hybrid",
+          "env_variables": {
+            "NCCL_GIN_TYPE": "2",
+            "NCCL_GIN_ENABLE": "1"
+          }
+        }
+      ]
+    },
+    "socket_gin_reducescatter_sym": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 4,
+      "num_nodes": 2,
+      "num_gpus": 2,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none"
+      },
+      "tests": [
+        {
+          "name": "GIN_ReduceScatter_Symmetric",
+          "description": "Symmetric-memory ReduceScatter (RailA2A_LsaLD) sum + avg; requires >=2 ranks/node across >=2 nodes",
+          "test_filter": "GinMPIDeviceTests.ReduceScatter_Symmetric*"
+        }
+      ]
+    },
+    "socket_gin_allgather_sym": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 4,
+      "num_nodes": 2,
+      "num_gpus": 2,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none"
+      },
+      "tests": [
+        {
+          "name": "GIN_AllGather_Symmetric",
+          "description": "Symmetric-memory multi-node AllGather (RailRing_LsaST): GIN ring over the rail team + LSA store broadcast; requires >=2 ranks/node across >=2 nodes",
+          "test_filter": "GinMPIDeviceTests.AllGather_Symmetric*"
+        },
+        {
+          "name": "GIN_AllGather_RailRing_MultiChunk",
+          "description": "RailRing_LsaST AllGather of 787459 floats per rank on one CTA: rotated chunk start, wrap at the end of the block and a 4108-byte final chunk, two varied runs per placement",
+          "test_filter": "GinMPIDeviceTests.AllGather_RailRing_MultiChunk",
+          "env_variables": {
+            "NCCL_SYM_CTAS": "1"
+          }
+        },
+        {
+          "name": "GIN_AllGather_RailRing_ByteTail",
+          "description": "RailRing_LsaST AllGather on uint8 counts 17/1021/4101/12301, out of place and in place: the LSA broadcast's misaligned byte head and 1-byte tail must land exactly on every peer",
+          "test_filter": "GinMPIDeviceTests.AllGather_RailRing_ByteTail"
+        }
+      ]
+    },
+    "socket_gin_negative": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none"
+      },
+      "tests": [
+        {
+          "name": "GIN_Disable_Error",
+          "description": "Negative path: ncclDevCommCreate must reject GIN bring-up when NCCL_GIN_ENABLE=0",
+          "test_filter": "GinMPIDeviceTests.Disable_Error",
+          "env_variables": {
+            "NCCL_GIN_ENABLE": "0"
+          }
+        },
+        {
+          "name": "GIN_Invalid_SignalPool",
+          "description": "Oversized GIN signal pool is silently clamped; basic put round-trip still works",
+          "test_filter": "GinMPIDeviceTests.Invalid_SignalPool",
+          "env_variables": {
+            "NCCL_GIN_SIGNAL_POOL_SIZE": "0x40000000"
+          }
+        },
+        {
+          "name": "GIN_Invalid_CounterPool",
+          "description": "Oversized GIN counter pool is silently clamped; basic put round-trip still works",
+          "test_filter": "GinMPIDeviceTests.Invalid_CounterPool",
+          "env_variables": {
+            "NCCL_GIN_COUNTER_POOL_SIZE": "0x40000000"
+          }
+        }
+      ]
+    },
+    "socket_gin_nccl_timeout_tests_multinode": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 4,
+      "num_nodes": 2,
+      "num_gpus": 2,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_DEBUG": "INFO",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "HSA_NO_SCRATCH_RECLAIM": "1",
+        "NCCL_ENV_PLUGIN": "none"
+      },
+      "tests": [
+        {
+          "name": "Gin_HealthyBarrierReturnsSuccess",
+          "description": "GIN rail device barrier over sockets (RMA/Socket): all peers arrive -> ncclSuccess",
+          "test_filter": "GinBarrierTimeoutMPITest.HealthyBarrierReturnsSuccess"
+        },
+        {
+          "name": "Gin_AbsentPeerProducesTimeout",
+          "description": "GIN rail device barrier over sockets (RMA/Socket): absent rail peer -> ncclTimeout",
+          "test_filter": "GinBarrierTimeoutMPITest.AbsentPeerProducesTimeout"
+        },
+        {
+          "name": "Gin_ZeroBudgetAbsentPeerTimesOut",
+          "description": "GIN rail device barrier over sockets (RMA/Socket): zero budget + absent peer -> immediate ncclTimeout",
+          "test_filter": "GinBarrierTimeoutMPITest.ZeroBudgetAbsentPeerTimesOut"
+        },
+        {
+          "name": "Gin_RepeatedHealthyBarriersSucceed",
+          "description": "GIN rail device barrier over sockets (RMA/Socket): 32 sequential healthy barriers",
+          "test_filter": "GinBarrierTimeoutMPITest.RepeatedHealthyBarriersSucceed"
+        },
+        {
+          "name": "Gin_RecoversAfterTimeout",
+          "description": "GIN rail device barrier over sockets (RMA/Socket): fresh comm healthy after a timeout",
+          "test_filter": "GinBarrierTimeoutMPITest.RecoversAfterTimeout"
+        },
+        {
+          "name": "Gin_BackToBackTimeouts",
+          "description": "GIN rail device barrier over sockets (RMA/Socket): 4 sequential stuck barriers each yield ncclTimeout",
+          "test_filter": "GinBarrierTimeoutMPITest.BackToBackTimeouts"
+        }
+      ]
+    },
+    "socket_device_api_gin": {
+      "extends": "perf_base",
+      "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/alltoall_perf",
+      "command_args": "-b 8 -e 64M -f 2 -g 1 -n 3 -w 2 -c 1",
+      "env_variables": {
+        "NCCL_CUMEM_ENABLE": "1",
+        "HSA_FORCE_FINE_GRAIN_PCIE": "1",
+        "NCCL_GIN_TYPE": "2",
+        "HSA_NO_SCRATCH_RECLAIM": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "RCCL_ENABLE_INTRANET": "1",
+        "NCCL_GIN_ENABLE": "1"
+      },
+      "tests": [
+        {
+          "name": "DeviceAPI_GIN_D3_NoDmabuf",
+          "description": "GIN device-API alltoall over RMA/Socket, symmetric window + multimem depth 3 (-R 2 -D 3), NCCL_DMABUF_ENABLE NOT set",
+          "command_args": "-R 2 -D 3"
+        },
+        {
+          "name": "DeviceAPI_GIN_D4_NoDmabuf",
+          "description": "GIN device-API alltoall over RMA/Socket, symmetric window + multimem depth 4 (-R 2 -D 4), NCCL_DMABUF_ENABLE NOT set",
+          "command_args": "-R 2 -D 4"
+        }
+      ],
+      "num_ranks": 16,
+      "num_nodes": 2,
+      "num_gpus": 8,
+      "timeout": 900
+    }
+  },
+  "test_suites": [
+    {
+      "name": "Sockets - NET Socket Unit Tests + Bootstrap Poll (single node)",
+      "description": "NetSocketTests and SocketPollTimeout under NCCL_NET=Socket / NCCL_IB_DISABLE=1",
+      "config": "socket_unit_tests",
+      "enabled": true
+    },
+    {
+      "name": "Sockets - NET Transport MPI (2 nodes)",
+      "description": "NetTransportMPITest forced onto NET/Socket across two nodes (NCCL_IB_DISABLE=1)",
+      "config": "socket_net_transport_multinode",
+      "enabled": true
+    },
+    {
+      "name": "Sockets - rccl-tests Socket Transport Knob Sweep (single node)",
+      "description": "NCCL_SOCKET_RETRY_CNT / RETRY_SLEEP_MSEC / NSOCKS_PERTHREAD / SOCKET_NTHREADS sweep on NET/Socket",
+      "config": "socket_transport",
+      "enabled": true
+    },
+    {
+      "name": "Sockets - rccl-tests Collectives (2 nodes x 8 ranks)",
+      "description": "sendrecv/all_reduce/all_gather/reduce_scatter/broadcast/alltoall/alltoallv over NET/Socket, plus an all-NET all_reduce with P2P/SHM disabled",
+      "config": "socket_rccl_tests_2x8",
+      "enabled": true
+    },
+    {
+      "name": "Sockets GIN - Device MPI Proxy Tests (RMA/Socket)",
+      "description": "GIN PROXY device-side MPI tests over the RMA/Socket backend across two nodes",
+      "config": "socket_gin_device_mpi",
+      "enabled": true
+    },
+    {
+      "name": "Sockets GIN - Host API Graph Replay (RMA/Socket, single node)",
+      "description": "Captured host-API put/wait replayed over RMA/Socket on one node (NCCL_LSA_TEAM_SIZE=1, P2P/SHM disabled, GDRCopy off so the signal is host-backed)",
+      "config": "socket_host_api_graph_single_node",
+      "enabled": true
+    },
+    {
+      "name": "Sockets GIN - BarrierSession LSA + Hybrid (RMA/Socket)",
+      "description": "ncclBarrierSession LSA-only and hybrid LSA+GIN barrier with the rail arm on RMA/Socket",
+      "config": "socket_gin_barrier_session",
+      "enabled": true
+    },
+    {
+      "name": "Sockets GIN - ReduceScatter Symmetric (RMA/Socket)",
+      "description": "Symmetric-memory ReduceScatter (RailA2A_LsaLD) over RMA/Socket, 2 ranks/node across 2 nodes",
+      "config": "socket_gin_reducescatter_sym",
+      "enabled": true
+    },
+    {
+      "name": "Sockets GIN - AllGather Symmetric (RMA/Socket)",
+      "description": "Symmetric-memory AllGather (RailRing_LsaST) over RMA/Socket, 2 ranks/node across 2 nodes",
+      "config": "socket_gin_allgather_sym",
+      "enabled": true
+    },
+    {
+      "name": "Sockets GIN - Negative / Pool Limits (RMA/Socket)",
+      "description": "GIN disabled-path rejection and oversized signal/counter pool clamp tests with the RMA/Socket backend",
+      "config": "socket_gin_negative",
+      "enabled": true
+    },
+    {
+      "name": "Sockets GIN - ncclTimeout Barrier Tests (RMA/Socket, 4-rank, 2-node)",
+      "description": "ncclTimeout GIN rail device-barrier healthy/absent-peer/zero-budget/repeated/recover/back-to-back over RMA/Socket",
+      "config": "socket_gin_nccl_timeout_tests_multinode",
+      "enabled": true
+    },
+    {
+      "name": "Sockets GIN - rccl-tests Device API alltoall (RMA/Socket, 2 nodes x 8 ranks)",
+      "description": "GIN device-API alltoall (-R 2 -D 3 / -D 4) over RMA/Socket; requires rccl-tests built with --enable-device-api",
+      "config": "socket_device_api_gin",
+      "enabled": true
+    }
+  ]
+}

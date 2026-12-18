@@ -29,30 +29,22 @@ namespace rocprofiler
 namespace range_replay
 {
 void
-submission_hook(const hsa::Queue*                     queue,
-                const hsa::rocprofiler_packet*        packets,
-                uint64_t                              pkt_count,
-                bool                                  graph_launch_active,
-                hsa_amd_queue_intercept_packet_writer writer)
+submission_hook(const hsa::Queue* queue, const hsa::rocprofiler_packet* packets, uint64_t pkt_count)
 {
-    // The writer was how packet replay injected an entry-snapshot barrier. This line does not
-    // re-submit packets, so a non-host range is not snapshotted on the submit path.
-    (void) writer;
     // No open range means this submit cannot affect one.
-    if(!any_range_open() || this_thread_replaying()) return;
+    if(!any_range_open()) return;
 
     const auto& _queue = *CHECK_NOTNULL(queue);
 
     // Tell every other thread's open range about this submit before this thread records its own.
-    // A host range on another thread treats a dispatch to any agent as overlap; a packet range
-    // only cares about its own agent.
+    // A host range on another thread treats a dispatch to any agent as overlap.
     if(const auto* rocp_agent = _queue.get_agent().get_rocp_agent(); rocp_agent != nullptr)
     {
         note_foreign_dispatch(rocp_agent->id.handle);
     }
 
     if(auto* open_range = current_range(); open_range != nullptr)
-        note_submission(_queue, packets, pkt_count, graph_launch_active);
+        note_submission(_queue, packets, pkt_count);
 }
 }  // namespace range_replay
 }  // namespace rocprofiler

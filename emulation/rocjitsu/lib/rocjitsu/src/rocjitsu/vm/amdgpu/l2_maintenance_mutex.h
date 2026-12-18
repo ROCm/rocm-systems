@@ -22,13 +22,13 @@
 
 #pragma once
 
+#include "util/reader_shard.h"
+
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <mutex>
-#include <thread>
 
 #if defined(__SANITIZE_THREAD__)
 #define ROCJITSU_L2_MUTEX_TSAN 1
@@ -184,13 +184,7 @@ private:
   alignas(64) std::atomic<uint32_t> writer_pending_{0};
   alignas(64) std::mutex writers_;
 
-  static std::size_t reader_shard() {
-    // Thread identity keeps inline acquisition and release consistent across
-    // translation units and shared libraries, without shared TLS registration.
-    static thread_local const std::size_t shard =
-        std::hash<std::thread::id>{}(std::this_thread::get_id()) % kReaderShards;
-    return shard;
-  }
+  static std::size_t reader_shard() { return util::reader_shard<kReaderShards>(); }
 
   void reopen_admission() {
     // Release suffices under the C++ wait/notify rules. Use seq_cst to order the

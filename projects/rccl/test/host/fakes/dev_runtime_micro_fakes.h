@@ -64,6 +64,11 @@ extern std::function<ncclResult_t(struct ncclComm*, void*, size_t, void*[NCCL_GI
                                   ncclGinWindow_t[NCCL_GIN_MAX_CONNECTIONS],
                                   uint32_t[NCCL_GIN_MAX_ACTIVE_BACKENDS], int, bool, int)>
     g_devrGinRegister;
+// rcclGinRegisterMultiSeg: same arguments with multiSegment true; defaults to g_devrGinRegister.
+extern std::function<ncclResult_t(struct ncclComm*, void*, size_t, void*[NCCL_GIN_MAX_CONNECTIONS],
+                                  ncclGinWindow_t[NCCL_GIN_MAX_CONNECTIONS],
+                                  uint32_t[NCCL_GIN_MAX_ACTIVE_BACKENDS], int, bool, int)>
+    g_devrGinRegisterMultiSeg;
 extern std::function<ncclResult_t(struct ncclComm*, void*[NCCL_GIN_MAX_CONNECTIONS],
                                   uint32_t const[NCCL_GIN_MAX_ACTIVE_BACKENDS])>
     g_devrGinDeregister;
@@ -94,6 +99,8 @@ extern std::function<ncclResult_t(void*, size_t, struct ncclComm*, bool, int)> g
 // dev_runtime_micro_fakes.cc. (The CFT team accessors it also added are in
 // fakes/nccl_device_core_fakes.h with the rest of the ncclTeam* family.)
 extern std::function<ncclResult_t(struct ncclComm*, int* /*cftSize*/, int* /*cftMcSize*/)> g_devrComputeCftSizes;
+// symBindTeamLe (real in cft_dev_runtime.cc); defaults to success.
+extern std::function<ncclResult_t(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId)> g_devrSymBindTeamLe;
 
 // symTeamObtainUcLe / symTeamObtainMcLe create the CFT logical endpoints for a team. The last
 // argument is `counted`, which picks the counted or uncounted slot. Defaults succeed without
@@ -107,6 +114,9 @@ extern DevrSymTeamObtainLeFn g_devrSymTeamObtainMcLe;
 extern std::function<ncclResult_t(struct ncclComm*)> g_devrRmaProxyConnectOnce;
 extern std::function<ncclResult_t(struct ncclComm*, void*, size_t, void*[NCCL_GIN_MAX_CONNECTIONS])>
     g_devrRmaProxyRegister;
+// rcclRmaProxyRegisterMultiSeg: defaults to g_devrRmaProxyRegister.
+extern std::function<ncclResult_t(struct ncclComm*, void*, size_t, void*[NCCL_GIN_MAX_CONNECTIONS])>
+    g_devrRmaProxyRegisterMultiSeg;
 extern std::function<ncclResult_t(struct ncclComm*, void*[NCCL_GIN_MAX_CONNECTIONS])> g_devrRmaProxyDeregister;
 
 

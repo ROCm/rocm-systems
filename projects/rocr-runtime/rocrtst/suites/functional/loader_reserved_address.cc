@@ -45,8 +45,7 @@ void LoaderReservedAddressTest::SetUp(void) {
   ASSERT_SUCCESS(
       hsa_system_major_extension_supported(HSA_EXTENSION_AMD_LOADER, 1, &minor, &supported));
   ASSERT_TRUE(supported);
-  // The reported minor stays 0. The 1.04 entry points are checked below.
-  ASSERT_EQ(minor, uint16_t{0});
+  ASSERT_GE(minor, uint16_t{4});
   ASSERT_SUCCESS(
       hsa_system_get_major_extension_table(HSA_EXTENSION_AMD_LOADER, 1, sizeof(loader_), &loader_));
   ASSERT_NE(loader_.hsa_ven_amd_loader_code_object_reader_get_load_size, nullptr);

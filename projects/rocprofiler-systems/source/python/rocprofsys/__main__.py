@@ -50,6 +50,25 @@ except NameError:
             exec_(compile(f.read(), filename, "exec"), globals, locals)
 
 
+# Conventional shell status for a process ended by SIGINT (128 + 2).
+_EXIT_STATUS_INTERRUPTED = 130
+
+
+def exit_status(exc):
+    """Map a SystemExit raised by the profiled script to a process exit status.
+
+    Follows the interpreter's own rules: no code means success, an int is used
+    as is, and anything else is printed to stderr and means failure.
+    """
+    code = exc.code
+    if code is None:
+        return 0
+    if isinstance(code, int):
+        return code
+    print(code, file=sys.stderr)
+    return 1
+
+
 def find_script(script_name):
     """Find the script.
 
@@ -276,7 +295,7 @@ def apply_config_option(config_path):
 
 
 def main(main_args=sys.argv):
-    """Main function"""
+    """Main function. Returns the exit status of the profiled script."""
 
     opts = None
     argv = None
@@ -379,6 +398,7 @@ def main(main_args=sys.argv):
     builtins.__dict__["trace"] = prof
     builtins.__dict__["notrace"] = fake
 
+    exit_code = 0
     try:
         try:
             if not opts.builtin:
@@ -389,8 +409,10 @@ def main(main_args=sys.argv):
                 execfile(script_file, ns, ns)
             else:
                 prof.runctx(f"execfile_({script_file!r}, globals())", ns, ns)
-        except (KeyboardInterrupt, SystemExit):
-            pass
+        except KeyboardInterrupt:
+            exit_code = _EXIT_STATUS_INTERRUPTED
+        except SystemExit as e:
+            exit_code = exit_status(e)
         finally:
             if not opts.builtin:
                 prof.stop()
@@ -400,6 +422,9 @@ def main(main_args=sys.argv):
         exc_type, exc_value, exc_traceback = sys.exc_info()
         traceback.print_exception(exc_type, exc_value, exc_traceback, limit=10)
         print(f"Exception - {e}")
+        exit_code = 1
+
+    return exit_code
 
 
 if __name__ == "__main__":
@@ -413,7 +438,8 @@ if __name__ == "__main__":
         args = [args[0]] + ["--", _ROCPROFSYS_PYTHON_SCRIPT_FILE] + args[1:]
         os.environ["ROCPROFSYS_USE_PID"] = "ON"
 
-    main(args)
+    exit_code = main(args)
     from .libpyrocprofsys import finalize
 
     finalize()
+    sys.exit(exit_code)

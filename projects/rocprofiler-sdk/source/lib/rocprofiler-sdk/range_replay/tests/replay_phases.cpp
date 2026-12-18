@@ -130,9 +130,9 @@ make_plan(uint64_t total_passes, bool indefinite)
     return plan;
 }
 
-// Run the executor's pass loop against a plan and report which passes it would have run. This is
-// the loop in executor.cpp::execute_range, with the device work removed: passes are numbered from
-// 1 because pass 0 is the application's own execution.
+// Run the host pass loop against a plan and report which passes it would have run. This is the
+// loop in host_replay.cpp::finish_pass, with the device work removed: passes are numbered from 1
+// because pass 0 is the application's own execution.
 std::vector<uint64_t>
 passes_run(const rr::range_plan_t& plan, uint64_t safety_limit = 32)
 {
@@ -515,12 +515,12 @@ TEST(range_replay_phases, close_reports_the_outcome_once)
 {
     observations obs{};
 
-    run_range(obs, /*n_passes=*/1, ROCPROFILER_RANGE_REPLAY_STATUS_MULTI_QUEUE);
+    run_range(obs, /*n_passes=*/1, ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH);
 
     EXPECT_EQ(obs.close_enter_count, 1);
     EXPECT_EQ(obs.close_exit_count, 1);
     EXPECT_EQ(obs.close_range_id, RANGE_ID);
-    EXPECT_EQ(obs.close_status, ROCPROFILER_RANGE_REPLAY_STATUS_MULTI_QUEUE);
+    EXPECT_EQ(obs.close_status, ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH);
     EXPECT_EQ(obs.close_dispatches, 4u);
     EXPECT_EQ(obs.close_divergence, 0u);
 }

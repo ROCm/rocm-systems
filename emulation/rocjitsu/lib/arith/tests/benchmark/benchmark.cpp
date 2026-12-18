@@ -71,6 +71,7 @@ int main(int argc, char **argv) {
   bench::add_dot(cases);
   bench::add_fp(cases);
   bench::add_math(cases);
+  bench::add_graphics(cases);
   std::stable_sort(cases.begin(), cases.end(), bench::benchmark_less);
   if (bench::run(cases, options, stderr).failed()) {
     return 1;

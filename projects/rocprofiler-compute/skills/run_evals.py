@@ -4,7 +4,7 @@
 
 """Run the skill evaluation datasets through Claude Code.
 
-CI runs only the skillscope structural checks. This script is the manual gate
+CI runs only the skillgauge structural checks. This script is the manual gate
 for routing and behavior: run it before a release to check that
 each skill still routes on the prompts it should and stays quiet on the ones
 it should not.
@@ -132,14 +132,14 @@ def _require_minimum(skill: Path, cases: list[dict[str, Any]]) -> None:
 
 
 def workspace_dir(skill: Path, workspace: str) -> Path:
-    """Join ``workspace`` onto the skill directory the way skillscope does."""
+    """Join ``workspace`` onto the skill directory the way skillgauge does."""
     return skill / workspace
 
 
 def build_workspace(root: Path, skill: Path, case: dict[str, Any]) -> Path:
     """Install every skill and seed a scratch workspace with the case's files.
 
-    Like skillscope, the contents of the case's workspace directory, relative
+    Like skillgauge, the contents of the case's workspace directory, relative
     to the skill, land at the workspace root.
     """
     workspace = root / "workspace"

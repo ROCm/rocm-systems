@@ -7,9 +7,9 @@
 ROCprofiler-SDK range replay (experimental)
 ============================================
 
-Range replay re-executes a **recorded sequence of dispatches** inside one application run, restoring
-device memory to the sequence's entry state before each re-execution so every pass observes identical
-inputs. Where :ref:`kernel-replay-sdk-api` repeats one dispatch, range replay repeats a phase — an
+Range replay re-executes **a phase of the application's own code** inside one application run,
+restoring device memory (and registered host memory) to the phase's entry state before each
+re-execution so every pass observes identical inputs. Where :ref:`kernel-replay-sdk-api` repeats one dispatch, range replay repeats a phase — an
 iteration, a layer, a collective step — whose kernels feed each other and therefore cannot be
 measured one at a time.
 
@@ -51,25 +51,11 @@ interception. A process that never configures the domain pays neither cost.
 Mark a range
 ------------
 
-.. code-block:: cpp
-
-    rocprofiler_range_replay_begin(iteration_index);  // CONFIG callback fires here
-
-    // ... the application's dispatches for this phase: recorded, and executed as pass 0 ...
-
-    rocprofiler_range_replay_end();                   // PASS callbacks, then CLOSE
-
-Ranges are thread-scoped and do not nest; only the marking thread's dispatches are recorded.
-``rocprofiler_range_replay_end()`` blocks until the extra passes have run.
-
-Mark a range that re-runs host code
------------------------------------
-
-When the range contains copies, several streams, graph launches, or host computation the kernels
-depend on, packet replay declines it. Host replay re-runs the application's own code instead: the
-tool sets ``host_replay`` during ``CONFIG`` and the application opens the range with the macro, which
-takes a ``sigsetjmp`` in the caller's frame. ``rocprofiler_range_replay_end()`` restores device
-memory and registered host memory, then ``siglongjmp``\ s back for each extra pass.
+The tool supplies ``pass_count_cb`` during ``CONFIG``, and the application opens the range with the
+macro, which takes a ``sigsetjmp`` in the caller's frame. ``rocprofiler_range_replay_end()``
+restores device memory and registered host memory, then ``siglongjmp``\ s back for each extra pass. The application's
+own code between the two calls is what runs again, so copies, several streams, graph launches, and
+host computation are all part of the range.
 
 .. code-block:: cpp
 
@@ -90,6 +76,10 @@ a region that wraps past the end of the address space returns
 ``ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT``. See :ref:`range-replay-host` for the contract (no C++
 objects with destructors live across the jump, ``volatile`` for modified locals, balanced
 allocations, synchronize every participating device before begin and before end).
+
+Ranges are thread-scoped and do not nest. Calling ``rocprofiler_range_replay_begin()`` directly
+without the macro observes the range but never re-executes it: the application runs the range once
+and ``CLOSE`` reports ``ROCPROFILER_RANGE_REPLAY_STATUS_HOST_JMP_NOT_SET``.
 
 Operations and payload
 ----------------------
@@ -134,7 +124,7 @@ Same semantics as kernel replay, with pass 0 reinterpreted as the application's 
 
 * ``NULL`` — the range is observed but never re-executed.
 * returns ``1`` — same as ``NULL``.
-* returns ``N > 1`` — the recording is re-executed ``N - 1`` times; ``replay_continue_cb`` may still
+* returns ``N > 1`` — the range is re-executed ``N - 1`` times; ``replay_continue_cb`` may still
   stop early.
 * returns ``0`` — indefinite; ``replay_continue_cb`` is required.
 
@@ -151,15 +141,15 @@ pass ran, otherwise the reason. A declined range is not an error — the applica
 never altered — but a tool that aggregates per-pass measurements must drop a declined range's data
 rather than treat its single pass as a complete set.
 
-The statuses a tool is most likely to see in practice are ``MULTI_QUEUE`` and ``MULTI_AGENT`` (the
-phase spans more than one HIP stream or device), ``CONCURRENT_DISPATCH`` (another thread was
-submitting to the same device), and ``MEMORY_COPY_IN_RANGE`` (the phase contains an ``hipMemcpy`` to
-device memory). See :ref:`range-replay-soundness` for the complete table.
+The statuses a tool is most likely to see in practice are ``HOST_JMP_NOT_SET`` (the application did
+not open the range with the macro), ``CONCURRENT_DISPATCH`` (another thread was submitting to a GPU,
+or a fence timed out), ``MEMORY_COPY_IN_RANGE`` (another thread copied into device memory), and
+``ALLOCATION_CHANGED_IN_RANGE`` (the range leaked or replaced a device allocation). See :ref:`range-replay-soundness` for the complete table.
 
 Verifying a range once
 ----------------------
 
-Setting ``ROCPROF_RANGE_REPLAY_VERIFY`` in the environment makes the SDK hash the snapshot regions
+Setting ``ROCPROFILER_RANGE_REPLAY_VERIFY`` in the environment makes the SDK hash the snapshot regions
 after the application's execution and again after the final pass, reporting how many differ as
 ``divergence_count`` on ``CLOSE``. A non-zero value means the range reads state the snapshot does not
 cover, so its passes describe different inputs even though every eligibility check passed. Use it to

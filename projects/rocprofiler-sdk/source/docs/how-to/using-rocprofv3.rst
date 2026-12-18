@@ -1661,9 +1661,9 @@ Here are the properties of the JSON output schema:
             - **max_engine_clk_fcompute** `(integer)`: Maximum engine clock for F compute.
             - **sdma_fw_version** `(object)`: SDMA firmware version.
                - **uCodeSDMA** `(integer, required)`: SDMA microcode version.
-               - **uCodeRes** `(integer, required)`: Reserved microcode version.
+               - **uCodeRes** `(integer, required)`: Full 16-bit compute (MEC) microcode version.
             - **fw_version** `(object)`: Firmware version.
-               - **uCode** `(integer, required)`: Microcode version.
+               - **uCode** `(integer, required)`: Low 10 bits of the compute microcode version.
                - **Major** `(integer, required)`: Major version.
                - **Minor** `(integer, required)`: Minor version.
                - **Stepping** `(integer, required)`: Stepping version.

@@ -36,7 +36,7 @@
  *
  * USAGE:
  *
- * The macros are used in ON/OFF pairs. (i.e. H5_WARN_FOO_(ON|OFF)). To
+ * The macros are used in ON/OFF pairs. (i.e. HIPFILE_WARN_FOO_(ON|OFF)). To
  * suppress a warning, add the OFF macro before the offending line(s) of
  * code, and to turn it back on, add the ON macro.
  *
@@ -159,4 +159,21 @@
 #else
 #define HIPFILE_WARN_UNSAFE_BUFFER_USAGE_OFF
 #define HIPFILE_WARN_UNSAFE_BUFFER_USAGE_ON
+#endif
+
+/* Suppress GCC's warning that ThreadSanitizer doesn't support
+ * std::atomic_thread_fence()
+ *
+ * ThreadSanitizer doesn't see the ordering that a fence provides, but
+ * some code needs one: Taskflow's work-stealing queues use fences, and
+ * a fence is the only way to order reads of write-combined GPU memory.
+ * GCC reports the warning where the fence is inlined, so third-party
+ * code that uses fences still raises it.
+ */
+#if !defined(__clang__) && defined(__GNUC__) && __GNUC__ >= 11
+#define HIPFILE_WARN_TSAN_FENCE_OFF HIPFILE_WARN_OFF("tsan")
+#define HIPFILE_WARN_TSAN_FENCE_ON  HIPFILE_WARN_ON("tsan")
+#else
+#define HIPFILE_WARN_TSAN_FENCE_OFF
+#define HIPFILE_WARN_TSAN_FENCE_ON
 #endif

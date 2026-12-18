@@ -68,6 +68,20 @@ include ( utils )
 include ( hsa_common )
 include ( GNUInstallDirs )
 
+## ROCm install root, used to locate the ROCm LLVM toolchain.
+if(NOT DEFINED ROCM_PATH)
+  if(DEFINED ENV{ROCM_PATH})
+    set(ROCM_PATH "$ENV{ROCM_PATH}" CACHE STRING "ROCm installation directory.")
+  elseif(CMAKE_PREFIX_PATH)
+    list(GET CMAKE_PREFIX_PATH 0 _first_prefix_path)
+    set(ROCM_PATH "${_first_prefix_path}" CACHE STRING "ROCm installation directory.")
+    unset(_first_prefix_path)
+  else()
+    set(ROCM_PATH "${CMAKE_INSTALL_PREFIX}" CACHE STRING "ROCm installation directory.")
+  endif()
+endif()
+message(STATUS "ROCM_PATH: ${ROCM_PATH}")
+
 ## Adjust target name for static builds
 ## Original name will be an interface target that adds --whole-archive linker options around the target.
 if( NOT ${BUILD_SHARED_LIBS} )
@@ -258,6 +272,7 @@ set ( SRCS core/driver/driver.cpp
            core/util/small_heap.cpp
            core/util/timer.cpp
            core/util/flag.cpp
+           core/util/logging.cpp
            core/runtime/amd_blit_kernel.cpp
            core/runtime/amd_blit_sdma.cpp
            core/runtime/amd_cpu_agent.cpp
@@ -384,8 +399,6 @@ if(${IMAGE_SUPPORT})
                    image/image_manager_gfx12.cpp
                    image/image_lut_kv.cpp
                    image/image_lut_gfx11.cpp
-                   image/blit_object_gfx7xx.cpp
-                   image/blit_object_gfx8xx.cpp
                    image/blit_object_gfx9xx.cpp
                    image/blit_kernel.cpp
                    ${CMAKE_CURRENT_BINARY_DIR}/image/blit_src/opencl_blit_objects.cpp )

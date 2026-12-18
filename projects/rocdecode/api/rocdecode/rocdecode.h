@@ -181,9 +181,15 @@ typedef struct _RocdecDecodeCaps {
 typedef struct _RocDecoderCreateInfo {
     uint8_t device_id;                     /**< IN: the device id for which a decoder should be created
                                                 0 for the first device, 1 for the second device on the system, etc.*/
-    uint32_t width;                        /**< IN: Coded sequence width in pixels */
-    uint32_t height;                       /**< IN: Coded sequence height in pixels */
-    uint32_t num_decode_surfaces;          /**< IN: Maximum number of internal decode surfaces */
+    uint32_t width;                        /**< IN: Coded sequence width in pixels. rocDecCreateDecoder returns ROCDEC_NOT_SUPPORTED
+                                                if it is outside the RocdecDecodeCaps::min_width to max_width range that
+                                                rocDecGetDecoderCaps reports for this device_id, codec_type, chroma_format and
+                                                bit_depth_minus_8 */
+    uint32_t height;                       /**< IN: Coded sequence height in pixels. Same rule as width, against
+                                                RocdecDecodeCaps::min_height and max_height */
+    uint32_t num_decode_surfaces;          /**< IN: Maximum number of internal decode surfaces, 1 to 255 (the largest value of
+                                                RocdecVideoFormat::min_num_decode_surfaces). rocDecCreateDecoder returns
+                                                ROCDEC_INVALID_PARAMETER for any other value */
     rocDecVideoCodec codec_type;           /**< IN: rocDecVideoCodec_XXX */
     rocDecVideoChromaFormat chroma_format; /**< IN: rocDecVideoChromaFormat_XXX */
     uint32_t bit_depth_minus_8;            /**< IN: The value "BitDepth minus 8" */
@@ -199,10 +205,15 @@ typedef struct _RocDecoderCreateInfo {
         int16_t top;
         int16_t right;
         int16_t bottom;
-    } display_rect;                         /**< IN: area of the frame that should be displayed */
+    } display_rect;                         /**< IN: area of the frame that should be displayed (right and bottom exclusive).
+                                                 Not applied by rocDecGetVideoFrame, which returns the whole decoded surface;
+                                                 the application offsets into it. An empty rectangle means width x height */
     rocDecVideoSurfaceFormat output_format; /**< IN: rocDecVideoSurfaceFormat_XXX */
-    uint32_t target_width;                  /**< IN: Post-processed output width (Should be aligned to 2) */
-    uint32_t target_height;                 /**< IN: Post-processed output height (Should be aligned to 2) */
+    uint32_t target_width;                  /**< IN: Post-processed output width (Should be aligned to 2). Scaling is not
+                                                 supported yet: must be 0 or the display_rect width (optionally rounded up
+                                                 to even), otherwise rocDecCreateDecoder returns ROCDEC_NOT_SUPPORTED */
+    uint32_t target_height;                 /**< IN: Post-processed output height (Should be aligned to 2). Same rule as
+                                                 target_width, against the display_rect height */
     uint32_t num_output_surfaces;           /**< IN: Maximum number of output surfaces simultaneously mapped */
     struct {
         int16_t left;
@@ -235,9 +246,12 @@ typedef struct _RocdecDecodeStatus {
 typedef struct _RocdecReconfigureDecoderInfo {
     uint32_t width;               /**< IN: Coded sequence width in pixels, MUST be < = max_width defined at RocDecoderCreateInfo */
     uint32_t height;              /**< IN: Coded sequence height in pixels, MUST be < = max_height defined at RocDecoderCreateInfo */
-    uint32_t target_width;        /**< IN: Post processed output width */
-    uint32_t target_height;       /**< IN: Post Processed output height */
-    uint32_t num_decode_surfaces; /**< IN: Maximum number of internal decode surfaces */
+    uint32_t target_width;        /**< IN: Post processed output width. Same rule as RocDecoderCreateInfo::target_width,
+                                       otherwise rocDecReconfigureDecoder returns ROCDEC_NOT_SUPPORTED */
+    uint32_t target_height;       /**< IN: Post Processed output height. Same rule as RocDecoderCreateInfo::target_height */
+    uint32_t num_decode_surfaces; /**< IN: Maximum number of internal decode surfaces. Same rule as
+                                       RocDecoderCreateInfo::num_decode_surfaces, otherwise rocDecReconfigureDecoder
+                                       returns ROCDEC_INVALID_PARAMETER */
     uint32_t bit_depth_minus_8;   /**< IN: The Value "BitDepth minus 8" */
     uint32_t reserved_1[11];      /**< Reserved for future use. Set to Zero */
     struct {
@@ -245,7 +259,7 @@ typedef struct _RocdecReconfigureDecoderInfo {
         int16_t top;
         int16_t right;
         int16_t bottom;
-    } display_rect; /**< IN: area of the frame that should be displayed */
+    } display_rect; /**< IN: area of the frame that should be displayed. See RocDecoderCreateInfo::display_rect */
     struct {
         int16_t left;
         int16_t top;
@@ -1694,14 +1708,19 @@ typedef struct _RocdecProcParams {
 /*****************************************************************************************************/
 //! \fn rocDecStatus ROCDECAPI rocDecCreateDecoder(rocDecDecoderHandle *decoder_handle, RocDecoderCreateInfo *decoder_create_info)
 //! \ingroup group_amd_rocdecode
-//! Create the decoder object based on decoder_create_info. A handle to the created decoder is returned
+//! Create the decoder object based on decoder_create_info. A handle to the created decoder is returned in
+//! *decoder_handle; if the call fails and decoder_handle isn't NULL, *decoder_handle is set to NULL instead.
+//! Returns ROCDEC_NOT_SUPPORTED if target_width/target_height request scaling, which is not supported yet. Otherwise,
+//! if querying the decode capabilities of device_id fails, for example because device_id doesn't exist or no GPU is
+//! visible, returns the error status that rocDecGetDecoderCaps returns rather than ROCDEC_NOT_SUPPORTED.
 /*****************************************************************************************************/
 extern rocDecStatus ROCDECAPI rocDecCreateDecoder(rocDecDecoderHandle *decoder_handle, RocDecoderCreateInfo *decoder_create_info);
 
 /*****************************************************************************************************/
 //! \fn rocDecStatus ROCDECAPI rocDecDestroyDecoder(rocDecDecoderHandle decoder_handle)
 //! \ingroup group_amd_rocdecode
-//! Destroy the decoder object
+//! Destroy the decoder object. Only a successful rocDecCreateDecoder call returns one: a failed call sets the
+//! caller's handle variable to NULL, so there is nothing to destroy.
 /*****************************************************************************************************/
 extern rocDecStatus ROCDECAPI rocDecDestroyDecoder(rocDecDecoderHandle decoder_handle);
 
@@ -1712,19 +1731,21 @@ extern rocDecStatus ROCDECAPI rocDecDestroyDecoder(rocDecDecoderHandle decoder_h
 //! 1. Application fills IN parameters codec_type, chroma_format and BitDepthMinus8 of RocdecDecodeCaps structure
 //! 2. On calling rocdecGetDecoderCaps, driver fills OUT parameters (for GPU device) if the IN parameters are supported
 //!    If IN parameters passed to the driver are not supported by AMD-VCN-HW, then all OUT params are set to 0.
-//! Returns ROCDEC_SUCCESS with is_supported = 0 when the VA driver stack is usable but does not report support for the
-//! requested configuration. That reflects what the installed driver and libva expose, not necessarily a hardware
-//! limitation. If no decode profile could be probed at all -- an unusable VA driver stack -- ROCDEC_NOT_INITIALIZED is
-//! returned instead, so a wholly broken stack is not reported as "unsupported". Callers that treat "unsupported" as a
-//! reason to skip should check the status first and treat a failure as an error.
+//! Returns ROCDEC_SUCCESS with is_supported = 0 when decoding is available on the device but the requested configuration
+//! is not supported. If decoding can't be initialized on the device, or no decode capability can be queried, an error
+//! status such as ROCDEC_RUNTIME_ERROR or ROCDEC_NOT_INITIALIZED is returned instead, so a failure is not reported as
+//! "unsupported". Callers that treat "unsupported" as a reason to skip should check the status first and treat a
+//! failure as an error.
 /**********************************************************************************************************************/
 extern rocDecStatus ROCDECAPI rocDecGetDecoderCaps(RocdecDecodeCaps *decode_caps);
 
 /*****************************************************************************************************/
 //! \fn rocDecStatus ROCDECAPI rocDecDecodeFrame(rocDecDecoderHandle decoder_handle, RocdecPicParams *pic_params)
 //! \ingroup group_amd_rocdecode
-//! Decodes a single picture
-//! Submits the frame for HW decoding
+//! Decodes a single picture.
+//! Submits the frame for HW decoding.
+//! The call doesn't modify pic_params or the data it points to, whether it succeeds or fails, so the same
+//! RocdecPicParams can be submitted again, for example to another decoder.
 /*****************************************************************************************************/
 extern rocDecStatus ROCDECAPI rocDecDecodeFrame(rocDecDecoderHandle decoder_handle, RocdecPicParams *pic_params);
 
@@ -1741,8 +1762,9 @@ extern rocDecStatus ROCDECAPI rocDecGetDecodeStatus(rocDecDecoderHandle decoder_
 /*********************************************************************************************************/
 //! \fn rocDecStatus ROCDECAPI rocDecReconfigureDecoder(rocDecDecoderHandle decoder_handle, RocdecReconfigureDecoderInfo *reconfig_params)
 //! \ingroup group_amd_rocdecode
-//! Used to reuse single decoder for multiple clips. Currently supports resolution change, resize params
-//! params, target area params change for same codec. Must be called during RocdecParserParams::pfn_sequence_callback
+//! Used to reuse single decoder for multiple clips. Currently supports resolution change and display area change
+//! for same codec. Must be called during RocdecParserParams::pfn_sequence_callback
+//! Returns ROCDEC_NOT_SUPPORTED if target_width/target_height request scaling, which is not supported yet.
 /*********************************************************************************************************/
 extern rocDecStatus ROCDECAPI rocDecReconfigureDecoder(rocDecDecoderHandle decoder_handle, RocdecReconfigureDecoderInfo *reconfig_params);
 
@@ -1751,8 +1773,9 @@ extern rocDecStatus ROCDECAPI rocDecReconfigureDecoder(rocDecDecoderHandle decod
 //!                                           uint32_t *dev_mem_ptr, uint32_t *horizontal_pitch,
 //!                                           RocdecProcParams *vid_postproc_params);
 //! \ingroup group_amd_rocdecode
-//! Post-process and map video frame corresponding to pic_idx for use in HIP. Returns HIP device pointer and associated
+//! Map video frame corresponding to pic_idx for use in HIP. Returns HIP device pointer and associated
 //! pitch(horizontal stride) of the video frame. Returns device memory pointers and pitch for each plane (Y, U and V) separately
+//! No post-processing is done: the pointers address the whole decoded surface, without cropping to display_rect or scaling.
 //! horizontal_pitch is a pointer to an unsigned 32-bit integer array of size 3.
 //! Please note that this API is a blocking call. If the video frame associated with the pic_idx is not ready, the call
 //! will wait for the decoding to complete before mapping the video frame for use in HIP.
@@ -1764,7 +1787,8 @@ extern rocDecStatus ROCDECAPI rocDecGetVideoFrame(rocDecDecoderHandle decoder_ha
 /*****************************************************************************************************/
 //! \fn const char* ROCDECAPI rocDecGetErrorName(rocDecStatus rocdec_status)
 //! \ingroup group_amd_rocdecode
-//! Return name of the specified error code in text form.
+//! Return name of the specified status code in text form, for example "ROCDEC_SUCCESS" for ROCDEC_SUCCESS.
+//! Returns "UNKNOWN_ERROR" for a value that isn't a rocDecStatus code.
 /*****************************************************************************************************/
 extern const char *ROCDECAPI rocDecGetErrorName(rocDecStatus rocdec_status);
 

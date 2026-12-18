@@ -48,8 +48,6 @@ Settings::Settings() {
   pinnedMinXferSize_ =
       flagIsDefault(GPU_PINNED_MIN_XFER_SIZE) ? 64 * Ki : GPU_PINNED_MIN_XFER_SIZE * Mi;
 
-  sdmaCopyThreshold_ = GPU_FORCE_BLIT_COPY_SIZE * Ki;
-
   // Don't support Denormals for single precision by default
   singleFpDenorm_ = false;
 
@@ -62,7 +60,11 @@ Settings::Settings() {
   lcWavefrontSize64_ = true;
   imageBufferWar_ = false;
 
-  sdma_p2p_threshold_ = ROC_P2P_SDMA_SIZE * Ki;
+  // An explicit GPU_FORCE_BLIT_COPY_SIZE=0 forces SDMA; OpenCL's implicit 0 does not.
+  constexpr size_t kP2pBlitSize = 1024 * Ki;  // built-in P2P/IPC shader cutoff
+  const bool forceSdma = !flagIsDefault(GPU_FORCE_BLIT_COPY_SIZE) && GPU_FORCE_BLIT_COPY_SIZE == 0;
+  sdma_p2p_threshold_ = forceSdma ? 0 : std::max(kP2pBlitSize, sdmaCopyThreshold_);
+
   hmmFlags_ = (!flagIsDefault(ROC_HMM_FLAGS)) ? ROC_HMM_FLAGS : 0;
 
   rocr_backend_ = true;
@@ -173,6 +175,8 @@ bool Settings::create(bool fullProfile, const amd::Isa& isa, bool enableXNACK, b
       (gfxipMajor == 12 && gfxipMinor >= 5)) {
     sdma_swap_supported_ = true;
     sdma_swap_alignment_ = (gfxipMajor == 12) ? 32 : 64;
+    // Batch waits/signals are enabled on the same ASICs as swap.
+    sdma_wait_signal_supported_ = true;
   }
 
   setKernelArgImpl(isa, pcieStoresNeedFlush);
@@ -222,6 +226,9 @@ bool Settings::create(bool fullProfile, const amd::Isa& isa, bool enableXNACK, b
     sdma_indirect_supported_ = true;
     sdma_indirect_max_size_ = 0x3fffffff;  // ROCr MaxSingleLinearCopySize
   }
+
+  // Older SDMA polls compare one dword.
+  sdma_poll64_supported_ = (gfxipMajor == 12 && gfxipMinor >= 5);
 
   sdma_asymmetric_swap_supported_ = false;
 

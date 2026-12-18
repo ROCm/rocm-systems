@@ -1,26 +1,29 @@
 (range-replay-performance)=
 # Range replay performance
 
-Range replay's cost model is the reason the service exists, so it is also what its performance
-tests measure.
+Range replay's cost model is the reason the service exists: a phase of many dispatches pays the
+replay window's cost once, not once per dispatch.
 
 ## The cost model
 
-A replayed range pays three kinds of cost:
+A host-replayed range pays three kinds of cost:
 
 | Cost | Scales with | Paid |
 | --- | --- | --- |
-| Replay window: agent drain, entry and exit snapshots of the tracked inventory, restore at range exit | Tracked device memory footprint | Once per range |
-| Restore of the entry snapshot before each replayed pass | Tracked device memory footprint | Once per pass |
-| Dispatch execution and kernarg staging | Dispatches x passes | Per dispatch, per pass |
+| Fence of every compute queue, entry snapshot of the tracked inventory on every GPU agent, copy of each registered host region | Tracked device memory footprint, registered host bytes | Once per range |
+| Fence, restore of the entry snapshot, and `memcpy` of each registered host region before each extra pass | Tracked device memory footprint, registered host bytes | Once per pass |
+| Execution of the application's own code for the range | The range's own runtime | Per pass, at the application's own speed |
 
 Kernel replay opens a window per dispatch, so a phase of `K` dispatches pays the window cost and
 the per-pass restores `K` times. Range replay opens one window for the whole range and pays them
 once. That difference is the service's entire justification, and it grows with `K`.
 
 It also means the two services are not interchangeable at small `K`. For a single dispatch the two
-do the same work, and range replay adds the bookkeeping of recording the range for no benefit. The
-win begins as soon as a range holds more than one dispatch and increases from there.
+do the same work, and range replay adds the fences for no benefit. The win begins as soon as a range
+holds more than one dispatch and increases from there.
+
+Size ranges so the snapshot is small relative to the range's runtime. A range of microseconds over a
+multi-gigabyte footprint spends nearly all its time in the restore.
 
 ## What range replay shares with kernel replay
 
@@ -29,110 +32,58 @@ Range replay takes and restores its snapshots with kernel replay's snapshot code
 --- fewer regions captured, cheaper host staging, faster copies --- lowers range replay's per-range
 and per-pass costs the same way, with no change on the range replay side.
 
-The window around the snapshots is range replay's own, and follows kernel replay's:
-
-- the barrier that drains the range's queue before the entry snapshot completes on a signal taken
-  from the SDK's signal pool, rather than on one created and destroyed per range;
-- the kernarg block the passes read is kept for the agent's next range (below);
-- each range's phases are logged at INFO (below).
-
 Two differences from kernel replay matter when changing the shared snapshot code:
 
-- Range replay holds two snapshots of the agent at once: the entry snapshot for the whole range,
-  and the exit snapshot from the close until the exit restore, plus a third while the divergence
-  check runs. Each is captured with `snap(hsa_agent_t)`, which stores it in one arena of pinned
-  host memory and frees that arena when the snapshot is destroyed. A range keeps no snapshot memory
-  once it closes, so every range allocates its arenas again.
+- Host replay snapshots every GPU agent, not one, and keeps the snapshots until the range closes. A
+  snapshot is captured with `snap(hsa_agent_t)`, which stores it in one arena of pinned host memory
+  and frees that arena when the snapshot is destroyed. A range keeps no snapshot memory once it
+  closes, so every range allocates its arenas again.
 - The divergence check reads the snapshots' copies from the host, which is why range replay stores
   them in pinned host memory. A snapshot stored in device memory would have to be read back, or
   hashed on the device, before the check could compare it.
 
-### The kernarg block is kept between ranges
-
-Each pass reads its arguments from one kernarg block the executor allocates from the agent's
-kernarg pool and maps for the agent. Rather than freeing it when the range closes, the executor
-keeps it, and the next range on the same agent reuses it when it is at least as large as that range
-needs and no more than twice as large. A block outside that bound is freed, and the range allocates
-its own. Each agent holds at most one block, it is kept only after the last pass that read it has
-drained, it never enters a snapshot (the memory tracker does not track kernarg pool memory), and it
-is released with the process.
-
 ### Reading the phase timings
 
-With `ROCPROFILER_LOG_LEVEL=info`, each replayed range logs two lines:
+With `ROCPROFILER_LOG_LEVEL=info`, each host range logs one line when its entry snapshot is taken:
 
 ```text
-range replay: range <id> entry: drain <t> ms, snapshot <t> ms (<bytes> bytes in <n> regions)
-range replay: range <id> (<n> dispatches) phases: lock+drain <t> ms, exit snapshot <t> ms
-    (<bytes> bytes in <n> regions), kernarg staging <t> ms (<bytes> bytes, reused|allocated|none),
-    <n> passes <t> ms, <n> restores <t> ms, verify <t> ms|off, exit restore <t> ms, window <t> ms
+range replay: host range <id> entry: fence <t> ms, snapshot <t> ms (<bytes> device bytes on <n> agents,
+    <bytes> host bytes in <n> regions)
 ```
 
-The first is logged when the entry snapshot is taken, before the range's first dispatch reaches the
-GPU, and the second when the window closes. The restores grow with the pass count, the passes with
-dispatches times passes, and everything else is paid once per range, which is the split the scaling
-and amortization tests below depend on. A kernarg staging block that is `allocated` on every range
-of a steady loop means consecutive ranges' kernarg footprints differ by more than a factor of two.
+With `ROCPROFILER_LOG_LEVEL=trace`, each pass boundary also logs how long its restore took:
 
-## What the tests measure
+```text
+range replay: host range <id> restore before pass <n>: <t> ms
+```
 
-Both live in `tests/range-replay-perf/` and are registered only when
-`ROCPROFILER_BUILD_NIGHTLY_PERF_CTESTS` is on, matching `tests/kernel-replay-perf/`. Wall-time
-tests on a shared, multi-tenant CI runner measure the neighbours as much as the code, so they are a
-trend across nightly runs rather than a per-commit gate.
-
-### `test-range-replay-perf-scaling`
-
-Holds the range fixed and varies the pass count, `P=2` against `P=5`, bounding how fast wall time
-may grow.
-
-The baseline is `P=2` rather than `P=1`. A pass count below 2 means the range is recorded and
-closed without any re-execution, so a `P=1` sample times the application rather than the replay,
-and a ratio against it reports the cost of enabling replay at all instead of per-pass scaling.
-Comparing two replayed configurations keeps the once-per-range fixed cost on both sides of the
-ratio, which is what makes the ratio a per-pass measurement. Because that fixed cost does not scale
-with `P`, the expected ratio is well below `P_high / P_base`.
-
-### `test-range-replay-perf-amortization`
-
-Holds the pass count and the memory footprint fixed and sweeps the dispatches per range across
-`1, 2, 4, 8`. Perfect amortization puts the ratio of the longest range to the shortest near `1.0`;
-paying the window cost per dispatch would put it near `8.0`. The cap sits between the two.
-
-This is the check with no kernel replay analogue, and no other test in the suite can see what it
-sees: the scaling test holds the dispatch count constant, so a regression that reintroduced
-per-dispatch windows would pass it unchanged.
-
-For the sweep to mean anything the dispatches have to be cheap relative to the snapshot. The
-workload's kernel therefore writes a small fixed slice rather than the whole ballast --- sizing the
-working set to the footprint would tie the two costs together, and the sweep would measure GPU work
-growing linearly with the dispatch count instead of whether the window cost was amortized.
+The entry line is the once-per-range cost. The restore lines are the per-pass cost and grow with the
+pass count.
 
 ## Why a declined range cannot be timed
 
-Every decline path abandons the range during recording: no snapshot is taken, no pass loop runs and
-nothing is restored. A declined range is therefore dramatically *faster* than a replayed one.
+A range that declines at `begin` takes no snapshot and runs no extra pass, and one that declines
+after a pass stops there. A declined range is therefore dramatically *faster* than a replayed one.
 
-A perf harness that only timed the application would read a newly introduced decline --- a
-regression that made ordinary ranges ineligible --- as a large improvement, and go green. So the
-numbers are only collected alongside proof that they measure a replay: the tool asserts that every
-range reached `CLOSE` with status `REPLAYED` and recorded the dispatch count the application
-issued, and the python drivers refuse to record a sample otherwise.
+A harness that only timed the application would read a newly introduced decline --- a regression that
+made ordinary ranges ineligible --- as a large improvement, and go green. So measure a range only
+alongside proof that it was replayed: assert that every range reached `CLOSE` with status `REPLAYED`
+and reported the dispatch count the application issued.
 
-## Interpreting a failure
+## Interpreting a slowdown
 
-A ratio breach is a starting point, not a verdict. Check in order:
-
-1. Whether the run was noisy. Each configuration is sampled several times and compared on medians,
-   and the reported spread says how much to trust the number.
-2. Whether the footprint changed. Both costs move with the tracked inventory, so a change in what
-   the memory tracker considers live moves the fixed cost without any replay regression.
-3. For an amortization breach specifically, whether something began opening a window per dispatch
-   again --- for example a snapshot or drain that moved inside the recorded dispatch loop rather
-   than staying at the range boundary.
-4. Which phase moved. Rerun the failing configuration with `ROCPROFILER_LOG_LEVEL=info` and compare
-   the per-range phase lines against a good run: a change in the snapshot or restore times points at
-   the shared snapshot code, a change in the passes at dispatch execution.
+1. Check whether the footprint changed. Both the once-per-range and the per-pass costs move with the
+   tracked inventory, so a change in what the memory tracker considers live moves them without any
+   replay regression.
+2. Check how many bytes of host memory the application registers (via `roctxTrackHostMemory` or
+   `rocprofiler_range_replay_host_track_memory`). Each registered region is copied at entry and
+   again before every re-executed pass.
+3. Check whether another GPU is running a long kernel. Host replay fences every GPU's compute queues,
+   so a long kernel elsewhere holds the range in the fence until it finishes or the fence timeout
+   (`ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS`) declines the range.
+4. Rerun with `ROCPROFILER_LOG_LEVEL=info` and compare the entry line against a good run: a change in
+   the snapshot time points at the shared snapshot code, a change in the fence time at other GPU
+   work.
 
 ## Closed-form model
 
@@ -140,33 +91,18 @@ Write `P` for the total pass count (`pass_count_cb`, counting the application's 
 `K` for the dispatches inside the range, and `B` for the tracked device bytes on the agents the
 range snapshots.
 
-**Packet replay** (one queue, one agent):
-
-```text
-T_packet(P, K, B) = T_window(B) + (P - 1) * T_restore(B) + (P - 1) * K * t_dispatch
-
-T_window(B) = T_drain + T_entry_snapshot(B) + T_exit_snapshot(B)
-            + T_exit_restore(B) + T_kernarg
-```
-
-**Kernel replay** of the same `K` dispatches opens that window once per dispatch:
+**Kernel replay** opens a snapshot/restore window once per dispatch:
 
 ```text
 T_kernel(P, K, B) = K * (T_window_k(B) + (P - 1) * T_restore(B)) + K * P * t_kernel
 ```
 
-`T_window_k` is the same snapshot code. When the kernels are cheap next to the snapshot, `t_dispatch`
-and `t_kernel` drop out and `T_kernel / T_packet ≈ K`. That is the amortization the nightly test
-checks: the ratio of an 8-dispatch range to a 1-dispatch range stays near 1 for range replay and
-would sit near 8 if the window moved back inside the dispatch loop. At `K = 1` the two services do
-the same copies and range replay adds recording, so packet range replay is the wrong tool for a
-single kernel.
-
-**Host replay** does not record packets and does not take an exit snapshot. It snapshots every GPU
-agent, because the range may use any of them. `A` is the time of one execution of the application
-code between begin and end. `B_h` is the sum of the registered host region sizes, not the size of
-their union: overlapping registrations are separate copies, newest first, so each byte ends on its
-earliest capture and the copy cost is the sum.
+**Host range replay** does not record packets and does not take an exit snapshot. It snapshots every
+GPU agent once per range, because the range may use any of them. `A` is the time of one execution of
+the application code inside the range (marked with `roctxRangePushA` / `roctxRangePop` or the
+optional `#ifdef`-guarded macro front-end). `B_h` is the sum of the registered host region sizes,
+not the size of their union: overlapping registrations are separate copies, newest first, so each
+byte ends on its earliest capture and the copy cost is the sum.
 
 ```text
 T_host(P, B, B_h, A) = T_entry + (P - 1) * (T_fence + T_restore(B) + T_restore_host(B_h) + A)
@@ -174,16 +110,15 @@ T_host(P, B, B_h, A) = T_entry + (P - 1) * (T_fence + T_restore(B) + T_restore_h
 T_entry = T_fence + T_snapshot(B) + T_capture_host(B_h)
 ```
 
-`T_fence` is a barrier on every compute queue, plus the dispatch-handler drain. Asynchronous copies and non-compute queues are not waited on here; the application synchronizes those before begin and before end. A tool callback that submits after that barrier is caught
-by the per-agent submit epoch: the writer locks are dropped, the queues are fenced again, and the
-epochs are re-checked, at most 8 times, then the range declines `CONCURRENT_DISPATCH`. A range whose
-application has already synchronized pays one fence. The passes run at the application's own speed,
-streams included, which is why `A` can be smaller than `K * t_kernel` when the range overlaps
-queues. Packet replay cannot use that overlap: it re-submits one dispatch at a time.
-
-Packet replay is the cheaper path when the range is eligible for it. Host replay is how a range
-with copies, several queues, graphs, or host values that feed the kernels becomes replayable. It is
-not a faster packet replay of a single-queue kernel chain.
+When kernels are cheap next to the device snapshot and `B_h` is small, `T_kernel / T_host` scales
+with `K` because host range replay pays the snapshot/restore window once per range rather than once
+per dispatch. `T_fence` is a barrier on every compute queue, plus the dispatch-handler drain.
+Asynchronous copies and non-compute queues are not waited on here; the application synchronizes
+those before range entry and before range exit. A tool callback that submits after that barrier is
+caught by the per-agent submit epoch: the writer locks are dropped, the queues are fenced again, and
+the epochs are re-checked, at most 8 times, then the range declines `CONCURRENT_DISPATCH`. A range
+whose application has already synchronized pays one fence. The passes run at the application's own
+speed, overlapping streams included, which is why `A` can be smaller than `K * t_kernel`.
 
 Registrations do not carry from one range to the next. A loop of `R` ranges pays `T_capture_host`
 once per range.
@@ -191,10 +126,10 @@ once per range.
 ### Host-region term, measured without a GPU
 
 `T_snapshot` and `T_restore` move device memory and are what `ROCPROFILER_LOG_LEVEL=info` phase lines
-and the nightly perf tests report. This machine has no KFD device, so those terms stay symbolic
-here. The host terms are ordinary copies, and they were measured by repeating the same operations
-the implementation uses: `vector::assign` of the source bytes for capture, and `memcpy` back for
-restore. Overlap was checked against the earliest-capture rule (0 mismatched bytes).
+and GPU perf tests report. The host terms are ordinary copies, and were measured by repeating the
+same operations the implementation uses: `vector::assign` of the source bytes for capture, and
+`memcpy` back for restore. Overlap was checked against the earliest-capture rule (0 mismatched
+bytes).
 
 | Bytes | Capture | Restore |
 | --- | --- | --- |
@@ -224,9 +159,7 @@ a volatile load plus a compare, measured **0.25 ns**. The previous exclusive map
 a thread that keeps submitting to the same agent never takes the map lock. A new agent still takes
 it, once.
 
-### What still has to be timed on a GPU
+### Recording timing samples
 
-The nightly tests (`test-range-replay-perf-scaling`, `test-range-replay-perf-amortization`) are the
-device-footprint half of `T_packet`. They were not run here: `/dev/kfd` is not present. A host range
-that declines after entry has already paid `T_entry`, so a declined sample is still the wrong thing
-to record as a speedup. Keep the existing rule: store a sample only when `CLOSE` says `REPLAYED`.
+A host range that declines after entry has already paid `T_entry`, so a declined sample is still the
+wrong thing to record as a speedup. Always store a timing sample only when `CLOSE` says `REPLAYED`.

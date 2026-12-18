@@ -76,6 +76,18 @@ pub(crate) struct HostAllocation {
 }
 
 impl HostAllocation {
+    #[allow(clippy::unused_self, reason = "shared host backing interface")]
+    pub(crate) fn place_on_node(
+        &self,
+        _node: u32,
+        _allocator: crate::memory::storage::Allocator,
+    ) -> Result<(), Error> {
+        Err(Error::Operation {
+            kind: ErrorKind::Unsupported,
+            detail: "host NUMA placement",
+        })
+    }
+
     pub(crate) fn create(size: u64, alignment: u64, process: u32) -> Result<Shared<Self>, Error> {
         Self::create_backing(size, alignment, process, false)
     }
@@ -478,6 +490,7 @@ pub(crate) fn host_memory_capabilities() -> Result<HostMemoryCapabilities, Error
             granularity: page,
             maximum_size: isize::MAX as u64,
         },
+        numa_node_limit: 0,
         remappable_backing: true,
         reservation: Some(HostReservationCapabilities {
             reservation_granularity: page,

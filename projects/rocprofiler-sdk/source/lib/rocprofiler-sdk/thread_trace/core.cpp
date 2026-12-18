@@ -138,7 +138,7 @@ thread_trace_parameter_pack::are_params_valid() const
         return false;
     }
 
-    if(target_cu > 0xF) return false;
+    if(target_cu > 0xF) return false;    // negative values are resolved per agent
     if(simd_select > 0xF) return false;  // Only 16 CUs and 4 SIMDs
 
     return true;
@@ -838,6 +838,22 @@ finalize()
     ROCP_TRACE << "Finalize called";
     for(auto& ctx : context::get_registered_contexts())
     {
+        // A forked child inherits the tracers but not their producer/consumer threads, queues or
+        // signals. Stopping them would join threads that only exist in the parent, or wait on a
+        // stop packet that never runs, and hang the child at exit. Leak them, as the other
+        // services do (see internal_threading::fork_stale()).
+        if(internal_threading::fork_stale())
+        {
+            auto* mctx =
+                context::get_mutable_registered_context(rocprofiler_context_id_t{ctx->context_idx});
+            if(mctx)
+            {
+                (void) mctx->device_thread_trace.release();
+                (void) mctx->dispatch_thread_trace.release();
+            }
+            continue;
+        }
+
         if(ctx->device_thread_trace) ctx->device_thread_trace->resource_deinit();
         if(ctx->dispatch_thread_trace) ctx->dispatch_thread_trace->resource_deinit();
     }

@@ -27,6 +27,7 @@ struct KernelDescriptorInfo {
   /// Kernel entry relative to the selected executable section (usually .text).
   uint64_t entry_text_offset = 0;
   rocjitsu::amdhsa::kernel_descriptor_t descriptor{}; ///< Raw descriptor bytes.
+  uint64_t descriptor_vaddr = 0; ///< ELF virtual address of the descriptor symbol.
 };
 
 /// @brief Legacy CDNA preload firmware enters 256 bytes beyond the ordinary entry.
@@ -36,7 +37,7 @@ inline constexpr uint64_t kKernargPreloadSkipBytes = 256;
 /// @brief Derive hardware-entry candidates for one descriptor inside the text extent.
 /// @details A missing/out-of-range candidate fails. The caller must verify every
 /// candidate is a decoded instruction/block boundary before using it as a root.
-/// CDNA3/4 preload adds a firmware entry; CDNA5 does not.
+/// Preloading adds a firmware entry on CDNA2 through CDNA4.
 [[nodiscard]] std::optional<std::vector<uint64_t>>
 kernel_hardware_entry_candidates(const KernelDescriptorInfo &kernel, rocjitsu::IsaFamily arch,
                                  uint64_t text_size);
@@ -53,7 +54,8 @@ kernel_hardware_entry_candidates(const KernelDescriptorInfo &kernel, rocjitsu::I
 /// offsets refer to that image's layout, pre-growth when scanning an input object.
 [[nodiscard]] std::vector<KernelDescriptorInfo>
 scan_kernel_descriptors(std::span<const uint8_t> image, uint64_t text_offset, uint64_t text_size,
-                        std::optional<size_t> text_section_index = std::nullopt);
+                        std::optional<size_t> text_section_index = std::nullopt,
+                        bool include_weak = false);
 
 /// @brief SGPRs at the top of a CDNA kernel's allocation that hold special
 ///        registers rather than ordinary ones.
