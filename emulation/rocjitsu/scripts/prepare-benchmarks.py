@@ -9,6 +9,7 @@ import hashlib
 import io
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -592,6 +593,88 @@ class Preparation:
             'rocjitsu-build', ['build/tools/rocjitsu/rocjitsu', 'build/librocjitsu.so']
         )
         self.sources()
+
+    def clean_host_build(self):
+        self.sources()
+        build = self.root / 'clean-host-build'
+        build.mkdir()
+        cmake = '/usr/bin/cmake'
+        clang = '/usr/bin/clang++-18'
+        ninja = '/usr/bin/ninja'
+        jobs = 32
+        host_env = {
+            'PATH': '/usr/bin:/bin',
+            'LD_LIBRARY_PATH': '',
+            'ROCM_PATH': '',
+            'HIP_PATH': '',
+            'LC_ALL': 'C',
+        }
+        versions = {
+            f'{tool}_version': self.run(
+                tool + '-version', [path, '--version'], True, env_overrides=host_env
+            ).split('\n', 1)[0]
+            for tool, path in [('clang', clang), ('cmake', cmake), ('ninja', ninja)]
+        }
+        self.run(
+            'configure',
+            [
+                cmake,
+                '-S',
+                self.env['ROCJITSU_SOURCE_DIR'],
+                '-B',
+                build,
+                '-G',
+                'Ninja',
+                f'-DCMAKE_MAKE_PROGRAM={ninja}',
+                '-DCMAKE_C_COMPILER=/usr/bin/clang-18',
+                f'-DCMAKE_CXX_COMPILER={clang}',
+                '-DCMAKE_C_COMPILER_LAUNCHER=',
+                '-DCMAKE_CXX_COMPILER_LAUNCHER=',
+                '-DCMAKE_BUILD_TYPE=Release',
+                '-DBUILD_TESTING=ON',
+                '-DCMAKE_GTEST_DISCOVER_TESTS_DISCOVERY_MODE=PRE_TEST',
+                '-DROCM_PATH=',
+            ],
+            env_overrides=host_env,
+        )
+        elapsed = build / 'elapsed-seconds.txt'
+        # Start timing after the wrapper applies the reserved-core policy.
+        self.run(
+            'build',
+            [
+                '/usr/bin/python3',
+                '-E',
+                '-s',
+                '/usr/local/libexec/rocjitsu-benchmark-runner/benchmark_run.py',
+                '--',
+                '/usr/bin/time',
+                '-f',
+                '%e',
+                '-o',
+                elapsed,
+                cmake,
+                '--build',
+                build,
+                '--parallel',
+                str(jobs),
+            ],
+            env_overrides=host_env,
+        )
+        seconds = float(elapsed.read_text())
+        require(math.isfinite(seconds) and seconds > 0, 'Invalid clean build timing')
+        self.sources()
+        (self.root / 'reports/clean-host-build.json').write_text(
+            json.dumps(
+                dict(
+                    recipe='Release with tests (v1)',
+                    parallel_jobs=jobs,
+                    seconds=seconds,
+                    **versions,
+                ),
+                indent=2,
+            )
+            + '\n'
+        )
 
     def binary_inventory(self, name, paths):
         inventory = {}
@@ -1385,6 +1468,7 @@ class Preparation:
             self.root / p
             for p in (
                 'build/CMakeCache.txt',
+                'clean-host-build/CMakeCache.txt',
                 'rocisa-build/CMakeCache.txt',
                 'tensile-native/CMakeCache.txt',
                 'full-tensile-native/CMakeCache.txt',
@@ -1495,6 +1579,7 @@ def main():
         choices=(
             'dependencies',
             'rocjitsu',
+            'clean-host-build',
             'rocisa',
             'tensilelite-build',
             'tensilelite-generate',

@@ -148,6 +148,23 @@ null. No catalog generation, downstream manifest check or dedicated validator
 stage is part of this boundary. Local browser tests are not hosted publication
 or release evidence.
 
+## Clean host build time
+
+After the runtime suite returns, the workflow configures a fresh build tree
+with Ubuntu Clang 18, Ninja, Release, and tests enabled. The build runs with 32
+jobs under the benchmark runner's reserved-core policy. Compiler launchers and
+ROCm SDK discovery are disabled. The timer covers the default build target,
+including generation, compilation, and linking. CMake configuration, dependency
+downloads during configuration, test discovery, and test execution are outside
+the timer.
+
+A successful measurement adds `publication.build_time` to the same run and
+source commit. The field contains elapsed seconds, a versioned build recipe,
+the job count, and the Clang, CMake, and Ninja versions. Overview charts
+develop history by run date and keeps each runner and toolchain configuration
+in its own series. The build step retains diagnostics when it fails, so the
+runtime result can still be published without a build-time point.
+
 ## Immutable runs
 
 The same path with identical bytes is reusable; different content at an existing

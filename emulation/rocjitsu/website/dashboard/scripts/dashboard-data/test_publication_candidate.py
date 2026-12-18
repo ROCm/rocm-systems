@@ -3,6 +3,7 @@
 """Publication-only gate: run with CANDIDATE_FILE after workflow enrichment."""
 
 import json
+import math
 import os
 from pathlib import Path
 
@@ -39,3 +40,17 @@ def test_required_publication_field(candidate, field):
     assert (
         isinstance(value, str) and value.strip()
     ), f'{field} must be a nonempty string (not null)'
+
+
+def test_optional_build_time(candidate):
+    publication = candidate['publication']
+    if 'build_time' not in publication:
+        return
+    build = publication['build_time']
+    assert isinstance(build, dict)
+    for field in ('recipe', 'clang_version', 'cmake_version', 'ninja_version'):
+        assert isinstance(build.get(field), str) and build[field].strip(), field
+    jobs = build.get('parallel_jobs')
+    assert type(jobs) is int and jobs > 0
+    seconds = build.get('seconds')
+    assert type(seconds) in (int, float) and math.isfinite(seconds) and seconds > 0

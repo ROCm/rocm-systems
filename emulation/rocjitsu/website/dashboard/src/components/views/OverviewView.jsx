@@ -3,6 +3,7 @@ import { Box, Stack } from '@mui/material';
 import { hasCommitTimestamp, sortRunsByCommit } from '../../data/runOrdering';
 import { formatShortDate } from '../../utils/formatters';
 import { isValidTimestamp } from '../../utils/timestamp';
+import BuildTimeHistory from '../overview/BuildTimeHistory';
 import DurationHistory from '../overview/DurationHistory';
 import LargestChanges from '../overview/LargestChanges';
 import MetricsGrid from '../overview/MetricsGrid';
@@ -24,6 +25,7 @@ export default function OverviewView({ viewModel, data, state }) {
       <DurationHistory projection={viewModel} catalogs={catalogs} onRangeChange={state.setHistoryRange} onCatalogChange={state.setOverviewCatalogId} />
       <LargestChanges projection={viewModel} catalogs={catalogs} />
     </Box>
+    <BuildTimeHistory runs={data.runs} />
     <RecentRuns data={data} filters={state.filters} />
   </Stack>;
 }

@@ -322,6 +322,7 @@ jobs:
             ca-certificates \
             ccache \
             clang \
+            clang-18 \
             cmake \
             git \
             jq \
@@ -335,6 +336,7 @@ jobs:
             ninja-build \
             python3 \
             python3-dev \
+            time \
             util-linux \
             zlib1g-dev
 
@@ -512,14 +514,30 @@ jobs:
             echo "::warning::Suite completed with benchmark failures; preserving results."
           fi
 
+      - name: Measure clean host build
+        id: build-time
+        if: steps.benchmark.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 20
+        run: /usr/bin/python3 "${WORKFLOW_SOURCE_DIR}/scripts/prepare-benchmarks.py" clean-host-build
+
       - name: Record result workflow revision
         if: ${{ always() && (steps.benchmark.outcome == 'success' || steps.benchmark.outcome == 'failure') }}
+        env:
+          BUILD_TIME_OUTCOME: ${{ steps.build-time.outcome }}
         run: |
           result="${ROCJITSU_RESULT_DIR}/run.json"
           if [[ -f "$result" ]]; then
+            build_time=null
+            if [[ "${BUILD_TIME_OUTCOME:-}" == success ]]; then
+              build_time="$(cat "${BENCHMARK_DIR}/reports/clean-host-build.json")"
+            fi
             tmp="$(mktemp "${result}.XXXXXX")"
             if jq --arg sha "${GITHUB_SHA}" \
-                '.publication.workflow_commit_sha = $sha' \
+                --argjson build_time "$build_time" '
+                  .publication.workflow_commit_sha = $sha |
+                  if $build_time != null then .publication.build_time = $build_time else . end
+                ' \
                 "$result" > "$tmp"; then
               mv -- "$tmp" "$result"
             else

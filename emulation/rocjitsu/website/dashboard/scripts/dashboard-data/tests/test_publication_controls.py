@@ -285,18 +285,34 @@ def test_artifact_records_workflow_pin_without_publication(publication, status):
     assert not ctx.candidate.exists()
 
 
-def test_selected_source_and_workflow_revisions_reach_real_consumer(publication):
+@pytest.mark.parametrize('build_outcome', ['success', 'failure'])
+def test_selected_source_and_workflow_revisions_reach_real_consumer(
+    publication, build_outcome
+):
     ctx = publication
     benchmark = yaml.safe_load(WORKFLOW.read_text())['jobs']['benchmark']
     record = next(
         s for s in benchmark['steps'] if s['name'] == 'Record result workflow revision'
     )
+    build_time = {
+        'recipe': 'Release with tests (v1)',
+        'parallel_jobs': 32,
+        'seconds': 124.36,
+        'clang_version': 'Ubuntu clang version 18.1.3',
+        'cmake_version': 'cmake version 3.28.3',
+        'ninja_version': '1.11.1',
+    }
+    build_reports = ctx.candidate.parent / 'reports'
+    build_reports.mkdir(parents=True)
+    (build_reports / 'clean-host-build.json').write_text(json.dumps(build_time))
     recorded = subprocess.run(
         ['bash', '-e', '-o', 'pipefail', '-c', record['run']],
         env={
             **ctx.env,
             'ROCJITSU_RESULT_DIR': ctx.env['RESULTS_DOWNLOAD_DIR'],
             'GITHUB_SHA': ctx.env['WORKFLOW_COMMIT_SHA'],
+            'BENCHMARK_DIR': str(build_reports.parent),
+            'BUILD_TIME_OUTCOME': build_outcome,
         },
         capture_output=True,
         text=True,
@@ -364,6 +380,19 @@ console.log(JSON.stringify({ normalized: data.allRuns[0], raw: sourceData.runs[0
         'commit': 'b' * 40,
     }
     assert consumed['normalized']['pullRequest']['number'] == 42
+    if build_outcome == 'success':
+        assert consumed['raw']['publication']['build_time'] == build_time
+        assert consumed['normalized']['buildTime'] == {
+            'recipe': build_time['recipe'],
+            'parallelJobs': 32,
+            'seconds': 124.36,
+            'clangVersion': build_time['clang_version'],
+            'cmakeVersion': build_time['cmake_version'],
+            'ninjaVersion': build_time['ninja_version'],
+        }
+    else:
+        assert 'build_time' not in consumed['raw']['publication']
+        assert consumed['normalized']['buildTime'] is None
     assert consumed['raw'] == json.loads(ctx.candidate.read_text())
     assert consumed['raw']['provenance'] == ctx.raw['provenance']
 
@@ -386,7 +415,7 @@ def test_enriched_candidate_passes_gate_without_changing_bytes(publication, opti
     before = ctx.candidate.read_bytes()
     result = execute('Validate publication candidate', ctx)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert '9 passed' in result.stdout
+    assert '10 passed' in result.stdout
     assert ctx.candidate.read_bytes() == before
     assert not ctx.data.exists()
 

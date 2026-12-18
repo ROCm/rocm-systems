@@ -3,6 +3,27 @@ import { expect, test } from '@playwright/test';
 import { createMaintainedPublication } from '../fixtures/maintainedDataset.js';
 import { downloadSource, inspectResult, installPublication, openDashboard, ready } from './helpers/dashboard.js';
 
+test('clean host build history selects the latest develop setup and keeps earlier setups available', async ({ page }) => {
+  const publication = createMaintainedPublication();
+  const buildTime = {
+    recipe: 'Release with tests (v1)', parallel_jobs: 32,
+    clang_version: 'Ubuntu clang version 18.1.3', cmake_version: 'cmake version 3.28.3', ninja_version: '1.11.1',
+  };
+  publication.runs[0].publication.build_time = { ...buildTime, seconds: 180 };
+  publication.runs[1].publication.build_time = { ...buildTime, seconds: 170 };
+  publication.runs[2].publication.build_time = { ...buildTime, seconds: 160, clang_version: 'Ubuntu clang version 18.1.4' };
+  publication.runs.at(-1).publication.build_time = { ...buildTime, seconds: 1 };
+  await installPublication(page, { publication });
+  await openDashboard(page);
+  await expect(page.getByRole('heading', { name: 'Clean host build time' })).toBeVisible();
+  await expect(page.getByRole('img', { name: 'Clean host build time in seconds by run date' })).toBeVisible();
+  await expect(page.getByText('Latest build: 160.00 s', { exact: false })).toBeVisible();
+  await page.getByRole('combobox', { name: 'Build setup' }).click();
+  await expect(page.getByRole('option')).toHaveCount(2);
+  await page.getByRole('option', { name: /clang version 18\.1\.3/ }).click();
+  await expect(page.getByText('Latest build: 170.00 s', { exact: false })).toBeVisible();
+});
+
 test('literal inherited-property metadata namespaces render safely in both comparison tables', async ({ page }) => {
   const publication = createMaintainedPublication();
   for (const run of publication.runs) run.provenance = {

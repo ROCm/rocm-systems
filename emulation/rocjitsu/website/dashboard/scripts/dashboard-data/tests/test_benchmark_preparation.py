@@ -815,6 +815,7 @@ def test_workflow_preparation_order_pins_and_timeout_authority(tmp_path):
         'Build rocjitsu',
         'Prepare benchmark providers',
         'Run performance suite',
+        'Measure clean host build',
     ]
     assert [names.index(name) for name in required] == sorted(
         names.index(name) for name in required
@@ -841,7 +842,7 @@ def test_workflow_preparation_order_pins_and_timeout_authority(tmp_path):
         'Build rocjitsu',
     ]
     setup += ['Record checked Tensile revision', 'Install benchmark dependencies']
-    setup += required[:-1]
+    setup += required[:3]
     assert all('timeout-minutes' not in by_name[name] for name in setup)
     # Workflow limits are authoritative, not additive or reserved headroom.
     assert {
@@ -850,6 +851,7 @@ def test_workflow_preparation_order_pins_and_timeout_authority(tmp_path):
         if 'timeout-minutes' in step
     } == {
         'Run performance suite': 180,
+        'Measure clean host build': 20,
     }
     assert workflow['jobs']['benchmark']['timeout-minutes'] == 240
     assert workflow['jobs']['publish']['timeout-minutes'] == 30
@@ -873,8 +875,61 @@ def test_workflow_preparation_order_pins_and_timeout_authority(tmp_path):
         by_name['Checkout pinned native nanobind']['with']['submodules'] == 'recursive'
     )
     assert 'steps.providers.outcome' in by_name['Run performance suite']['if']
+    assert (
+        by_name['Measure clean host build']['if']
+        == "steps.benchmark.outcome == 'success'"
+    )
+    assert by_name['Measure clean host build']['continue-on-error'] is True
     assert by_name['Collect preparation diagnostics']['if'] == 'always()'
     assert by_name['Clean owned benchmark scratch']['if'] == 'always()'
+
+
+@pytest.mark.parametrize('failure', [False, True])
+def test_clean_host_build_records_only_successful_uncached_builds(tmp_path, failure):
+    ctx = load_helper().Preparation(environment(tmp_path))
+    ctx.start('clean-host-build')
+    build_dir = ctx.root / 'clean-host-build'
+
+    def run(label, argv, capture=False, env_overrides=None):
+        assert env_overrides['ROCM_PATH'] == env_overrides['LD_LIBRARY_PATH'] == ''
+        if capture:
+            return f'{label} first line\nsecond line'
+        if label == 'configure':
+            assert build_dir.is_dir() and not list(build_dir.iterdir())
+            assert argv[argv.index('-B') + 1] == build_dir
+            assert '-DCMAKE_CXX_COMPILER=/usr/bin/clang++-18' in argv
+            assert '-DCMAKE_C_COMPILER_LAUNCHER=' in argv
+            assert '-DCMAKE_CXX_COMPILER_LAUNCHER=' in argv
+            assert '-DBUILD_TESTING=ON' in argv
+            assert '-DROCM_PATH=' in argv
+        if label == 'build':
+            assert argv[argv.index('--') + 1] == '/usr/bin/time'
+            assert argv[-4:] == ['--build', build_dir, '--parallel', '32']
+            (build_dir / 'elapsed-seconds.txt').write_text('124.36\n')
+            if failure:
+                raise ValueError('build failed')
+        return ''
+
+    report = ctx.root / 'reports/clean-host-build.json'
+    with mock.patch.object(ctx, 'sources'), mock.patch.object(
+        ctx, 'run', side_effect=run
+    ):
+        if failure:
+            with pytest.raises(ValueError, match='build failed'):
+                ctx.clean_host_build()
+        else:
+            ctx.clean_host_build()
+    if failure:
+        assert not report.exists()
+    else:
+        assert json.loads(report.read_text()) == {
+            'recipe': 'Release with tests (v1)',
+            'parallel_jobs': 32,
+            'seconds': 124.36,
+            'clang_version': 'clang-version first line',
+            'cmake_version': 'cmake-version first line',
+            'ninja_version': 'ninja-version first line',
+        }
 
 
 def fixture_preparation(tmp_path, inherited_target=None):

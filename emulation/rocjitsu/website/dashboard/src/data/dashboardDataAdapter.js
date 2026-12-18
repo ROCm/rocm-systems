@@ -62,6 +62,16 @@ function normalizeResult(row) {
   return { ...row, testId: `${configurationKey(row.target, row.thread_policy)}:${row.id}`, logicalTestId: row.id, mode: row.thread_policy, durationSeconds, unavailableReason };
 }
 
+function normalizeBuildTime(value) {
+  const fields = ['recipe', 'clang_version', 'cmake_version', 'ninja_version'];
+  if (!object(value) || !fields.every((field) => text(value[field])) || !isTimingNumber(value.seconds)
+    || !Number.isSafeInteger(value.parallel_jobs) || value.parallel_jobs < 1) return null;
+  return {
+    recipe: value.recipe, seconds: value.seconds, parallelJobs: value.parallel_jobs,
+    clangVersion: value.clang_version, cmakeVersion: value.cmake_version, ninjaVersion: value.ninja_version,
+  };
+}
+
 function normalizeRun(run) {
   const publication = run.publication;
   const source = publication.source;
@@ -74,6 +84,7 @@ function normalizeRun(run) {
     runId: publication.id, catalogId: summary.benchmark_suite,
     timestamp: summary.timestamp, finishedAt: summary.finished_at ?? null, commitTimestamp: native.rocjitsu_commit_timestamp,
     trigger: publication.trigger, machineId: publication.machine_label, branch: source.branch,
+    buildTime: normalizeBuildTime(publication.build_time),
     ...(object(source.base) ? { sourceBase: { ...source.base } } : {}),
     ...(object(pr) ? { pullRequest: { ...pr, ...(pr.url && !safePublishedUrl(pr.url) ? { url: undefined } : {}) } } : {}),
     environmentId: JSON.stringify(environment.map(({ key, value }) => [key, value])),
