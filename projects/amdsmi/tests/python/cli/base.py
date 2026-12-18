@@ -65,7 +65,7 @@ EXIT_CODE_NAMES = _build_exit_code_names()
 
 
 def _describe_codes(codes):
-    """Accepted exit codes, named, for a failure message."""
+    """Accepted exit codes, named, for a verdict line."""
     named = ", ".join(f"{EXIT_CODE_NAMES.get(code, 'UNKNOWN')}({code})" for code in codes)
     return f"[{named}]"
 
@@ -1198,18 +1198,27 @@ class TestCliBase(unittest.TestCase):
             )
 
         tolerates_pass = self.PASS in accept
+        expected = _describe_codes(accept)
         if file_error is not None and tolerates_pass:
-            return Verdict(f" Failure: {file_error}", True)
+            received = "PASS" if not rc else "FAIL"
+            return Verdict(
+                f" Failure: Received {received} ({detail}) but {file_error}, expected {expected}",
+                True,
+            )
 
         if not rc:
             if accept == (self.PASS,):
                 return Verdict(f" Success: Received and Expected PASS ({detail})", False)
-            return Verdict(f" Success: Received PASS ({detail})", False)
+            return Verdict(f" Success: Received PASS ({detail}), expected {expected}", False)
         # A non-zero code accepted alongside PASS is leniency, not a declared outcome.
         if tolerates_pass:
             prefix = "Unsupported" if rc == amdsmi.AmdSmiStatus.NOT_SUPPORTED else "Success"
-            return Verdict(f" {prefix}: Received and Allowed FAIL ({detail})", False)
-        return Verdict(f" Success: Received and Expected FAIL ({detail})", False)
+            return Verdict(
+                f" {prefix}: Received and Allowed FAIL ({detail}), expected {expected}", False
+            )
+        return Verdict(
+            f" Success: Received and Expected FAIL ({detail}), expected {expected}", False
+        )
 
     def RunCmds(self, cmds):
         errors = []
