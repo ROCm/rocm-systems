@@ -5,8 +5,9 @@
  ************************************************************************/
 
 // ROCM-33800: 1-rank grouped send/recv to self at 256 P2P channels per peer must complete.
-// ROCM-36619: a 1-rank send to self longer than its recv must fail in ncclGroupEnd without writing;
-// a shorter one must copy only the send size into the start of the receive buffer.
+// ROCM-36619: a 1-rank out-of-place send to self longer than its recv must fail in ncclGroupEnd without
+// writing; a shorter one must copy only the send size into the start of the receive buffer, and an
+// in-place pair of either size must leave the buffer unchanged.
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>
@@ -141,6 +142,43 @@ ProcessIsolatedTestRunner::TestConfig selfPair(const std::string& name, size_t s
         .withEnvironment({{"NCCL_DEBUG", "WARN"}})
         .withTimeout(std::chrono::seconds(kTimeoutSeconds));
 }
+
+// An in-place send to self with a count different from its recv must leave the buffer unchanged.
+void selfSendRecvInPlace(size_t sendCount, size_t recvCount)
+{
+    int dev = 0;
+    HIP_CHECK(hipSetDevice(dev));
+    ncclComm_t comm;
+    ASSERT_EQ(ncclCommInitAll(&comm, 1, &dev), ncclSuccess);
+    hipStream_t stream;
+    HIP_CHECK(hipStreamCreate(&stream));
+    const size_t count = std::max(sendCount, recvCount);
+    float*       buf   = nullptr;
+    HIP_CHECK(hipMalloc(&buf, count * sizeof(float)));
+    std::vector<float> in(count), out(count, 0.0f);
+    std::iota(in.begin(), in.end(), 1.0f);
+    HIP_CHECK(hipMemcpy(buf, in.data(), count * sizeof(float), hipMemcpyHostToDevice));
+
+    ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+    ASSERT_EQ(ncclSend(buf, sendCount, ncclFloat32, 0, comm, stream), ncclSuccess);
+    ASSERT_EQ(ncclRecv(buf, recvCount, ncclFloat32, 0, comm, stream), ncclSuccess);
+    ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
+    HIP_CHECK(hipStreamSynchronize(stream));
+
+    HIP_CHECK(hipMemcpy(out.data(), buf, count * sizeof(float), hipMemcpyDeviceToHost));
+    EXPECT_EQ(in, out);
+    HIP_EXPECT(hipFree(buf));
+    HIP_EXPECT(hipStreamDestroy(stream));
+    EXPECT_EQ(ncclCommDestroy(comm), ncclSuccess);
+}
+
+ProcessIsolatedTestRunner::TestConfig selfPairInPlace(const std::string& name, size_t sendCount, size_t recvCount)
+{
+    return ProcessIsolatedTestRunner::TestConfig(name, [=] { selfSendRecvInPlace(sendCount, recvCount); })
+        .withNumGpus(1)
+        .withEnvironment({{"NCCL_DEBUG", "WARN"}})
+        .withTimeout(std::chrono::seconds(kTimeoutSeconds));
+}
 } // namespace
 
 TEST(SendRecv, SingleRankGroupedSendRecvToSelf)
@@ -161,6 +199,8 @@ TEST(SendRecv, SingleRankSelfSendRecvSizes)
                        selfPair("SendLessThanRecvAllChannels", kLargeCount, kLargeCount + 1024),
                        selfPair("SendLessThanRecvFewerSendChannels", kMultiPartCount, kLargeCount + 1024),
                        selfPair("SendZeroRecvSome", 0, kShortCount),
-                       selfPair("EqualSizes", kLargeCount, kLargeCount));
+                       selfPair("EqualSizes", kLargeCount, kLargeCount),
+                       selfPairInPlace("InPlaceSendMoreThanRecv", 2 * kShortCount, kShortCount),
+                       selfPairInPlace("InPlaceSendMoreThanRecvMultiPart", kMultiPartCount + 1024, kMultiPartCount));
 }
 } // namespace RcclUnitTesting
