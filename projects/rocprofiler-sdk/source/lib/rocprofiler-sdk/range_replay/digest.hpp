@@ -77,7 +77,7 @@ count_divergent(const region_digests_t& lhs, const region_digests_t& rhs);
 digest::region_digests_t
 snapshot_digests(const kernel_replay::memory_snapshot::snapshot_t& snapshot);
 
-// True when divergence checking is enabled (ROCPROF_RANGE_REPLAY_VERIFY). Reads the environment
+// True when divergence checking is enabled (ROCPROFILER_RANGE_REPLAY_VERIFY). Reads the environment
 // once.
 bool
 divergence_check_enabled();

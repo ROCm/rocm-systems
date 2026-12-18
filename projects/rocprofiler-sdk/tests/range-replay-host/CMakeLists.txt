@@ -43,6 +43,7 @@ set(CMAKE_HIP_EXTENSIONS OFF)
 set(CMAKE_HIP_STANDARD_REQUIRED ON)
 
 find_package(rocprofiler-sdk REQUIRED COMPONENTS headers shared-library)
+find_package(rocprofiler-sdk-roctx REQUIRED)
 find_package(Threads REQUIRED)
 
 add_library(range-replay-host-timestep-client SHARED)
@@ -84,7 +85,7 @@ function(add_rr_host_test NAME)
         TIMEOUT 180
         LABELS "integration-tests;range-replay"
         PRELOAD "${PRELOAD_ENV}"
-        ENVIRONMENT "ROCPROF_RANGE_REPLAY_VERIFY=1" ${arg_ENVIRONMENT}
+        ENVIRONMENT "ROCPROFILER_RANGE_REPLAY_VERIFY=1" ${arg_ENVIRONMENT}
         PASS_REGULAR_EXPRESSION "\\[rr-host\\] PASS"
         FAIL_REGULAR_EXPRESSION
             "\\[rr-host\\] FAIL|\\[rr-host\\] error|\\[app\\] FAIL|${ROCPROFILER_DEFAULT_FAIL_REGEX}"
@@ -111,10 +112,6 @@ add_rr_host_test(test-range-replay-host-continue-cb ENVIRONMENT
 add_rr_host_test(test-range-replay-host-local-stop ENVIRONMENT
                  "RR_HOST_PASSES=4;RR_HOST_EXPECT_PASSES=4;RR_HOST_STOP_PASS=2")
 
-# The same range with the tool not setting host_replay runs once and is declined.
-add_rr_host_test(test-range-replay-host-packet-declines ENVIRONMENT
-                 "RR_HOST_TOOL_MODE=packet;RR_HOST_PASSES=4;RR_HOST_EXPECT_PASSES=1")
-
 # Host replay requested, but the application did not arm the jump buffer: declined, runs
 # once.
 add_rr_host_test(
@@ -126,10 +123,10 @@ add_rr_host_test(
 #
 # Fence timeout: fence_timeout.cpp opens a host range while a kernel on another stream
 # spins, so the fence at begin gives up after
-# ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS and the range declines with
-# CONCURRENT_DISPATCH and runs once. Its body releases the kernel, and a second range
-# opened after that replays. The tool checks both CLOSE statuses and pass counts; the
-# application checks how long begin waited and every pass's result.
+# ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS and the range declines with FENCE_TIMEOUT
+# and runs once. Its body releases the kernel, and a second range opened after that
+# replays. The tool checks both CLOSE statuses and pass counts; the application checks how
+# long begin waited and every pass's result.
 #
 add_library(range-replay-host-fence-timeout-client SHARED)
 target_sources(range-replay-host-fence-timeout-client PRIVATE fence_timeout_client.cpp
@@ -170,9 +167,131 @@ rocprofiler_add_integration_execute_test(
     TIMEOUT 60
     LABELS "integration-tests;range-replay"
     PRELOAD "${FENCE_TIMEOUT_PRELOAD_ENV}"
-    ENVIRONMENT "ROCPROF_RANGE_REPLAY_VERIFY=1"
+    ENVIRONMENT "ROCPROFILER_RANGE_REPLAY_VERIFY=1"
                 "ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS=1000"
     PASS_REGULAR_EXPRESSION "\\[rr-fence\\] PASS"
     FAIL_REGULAR_EXPRESSION
         "\\[rr-fence\\] FAIL|\\[rr-fence\\] error|\\[app\\] FAIL|${ROCPROFILER_DEFAULT_FAIL_REGEX}"
     )
+
+#
+# Function-based ROCTx host range replay correctness tests: GPU kernel chain +
+# roctxTrackHostMemory + nested replayable & disabled ranges + ROCTX_DISABLE_RANGE_REPLAY
+# negative test + macro-vs-roctx equivalence + ROCTx marker tracing coexistence.
+#
+add_library(range-replay-host-roctx-client SHARED)
+target_sources(range-replay-host-roctx-client PRIVATE roctx_client.cpp roctx_range.hpp)
+target_include_directories(range-replay-host-roctx-client
+                           PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(
+    range-replay-host-roctx-client PRIVATE rocprofiler-sdk::rocprofiler-sdk
+                                           rocprofiler-sdk::tests-build-flags)
+
+set_source_files_properties(roctx_main.cpp PROPERTIES LANGUAGE HIP)
+set_source_files_properties(roctx_disabled_helper.cpp
+                            PROPERTIES COMPILE_DEFINITIONS ROCTX_DISABLE_RANGE_REPLAY)
+
+add_executable(range-replay-host-roctx-testapp)
+target_sources(range-replay-host-roctx-testapp
+               PRIVATE roctx_main.cpp roctx_disabled_helper.cpp roctx_range.hpp)
+target_include_directories(range-replay-host-roctx-testapp
+                           PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(
+    range-replay-host-roctx-testapp
+    PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers
+            rocprofiler-sdk-roctx::rocprofiler-sdk-roctx
+            rocprofiler-sdk::tests-build-flags Threads::Threads ${CMAKE_DL_LIBS})
+add_dependencies(range-replay-host-roctx-testapp range-replay-host-roctx-client)
+
+if(ROCPROFILER_MEMCHECK_PRELOAD_ENV_VALUE)
+    set(ROCTX_PRELOAD_ENV
+        "${ROCPROFILER_MEMCHECK_PRELOAD_ENV_VALUE}:$<TARGET_FILE:range-replay-host-roctx-client>"
+        )
+else()
+    set(ROCTX_PRELOAD_ENV "$<TARGET_FILE:range-replay-host-roctx-client>")
+endif()
+
+rocprofiler_add_integration_execute_test(
+    test-range-replay-host-roctx-correctness
+    COMMAND $<TARGET_FILE:range-replay-host-roctx-testapp>
+    DEPENDS range-replay-host-roctx-client
+    TIMEOUT 180
+    LABELS "integration-tests;range-replay"
+    PRELOAD "${ROCTX_PRELOAD_ENV}"
+    ENVIRONMENT "ROCPROFILER_RANGE_REPLAY_VERIFY=1" "RR_ROCTX_PASSES=4"
+                "RR_ROCTX_MARKER_TRACE=1"
+    PASS_REGULAR_EXPRESSION "\\[rr-roctx\\] PASS"
+    FAIL_REGULAR_EXPRESSION
+        "\\[rr-roctx\\] FAIL|\\[rr-roctx\\] error|\\[roctx-app\\] FAIL|${ROCPROFILER_DEFAULT_FAIL_REGEX}"
+    )
+
+rocprofiler_add_integration_execute_test(
+    test-range-replay-host-roctx-continue-cb
+    COMMAND $<TARGET_FILE:range-replay-host-roctx-testapp>
+    DEPENDS range-replay-host-roctx-client
+    TIMEOUT 180
+    LABELS "integration-tests;range-replay"
+    PRELOAD "${ROCTX_PRELOAD_ENV}"
+    ENVIRONMENT "ROCPROFILER_RANGE_REPLAY_VERIFY=1" "RR_ROCTX_PASSES=5"
+                "RR_ROCTX_CONTINUE=1"
+    PASS_REGULAR_EXPRESSION "\\[rr-roctx\\] PASS"
+    FAIL_REGULAR_EXPRESSION
+        "\\[rr-roctx\\] FAIL|\\[rr-roctx\\] error|\\[roctx-app\\] FAIL|${ROCPROFILER_DEFAULT_FAIL_REGEX}"
+    )
+
+#
+# Function-based ROCTx host range replay performance tests: 1. Zero-replay fast-path
+# overhead when no range-replay tool is attached. 2. Opted-out range overhead +
+# function-based vs. macro-based per-pass replay overhead.
+#
+add_library(range-replay-host-perf-client SHARED)
+target_sources(range-replay-host-perf-client PRIVATE perf_client.cpp)
+target_include_directories(range-replay-host-perf-client
+                           PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(
+    range-replay-host-perf-client PRIVATE rocprofiler-sdk::rocprofiler-sdk
+                                          rocprofiler-sdk::tests-build-flags)
+
+set_source_files_properties(perf_main.cpp PROPERTIES LANGUAGE HIP)
+add_executable(range-replay-host-perf-testapp)
+target_sources(range-replay-host-perf-testapp
+               PRIVATE perf_main.cpp roctx_disabled_helper.cpp roctx_range.hpp)
+target_include_directories(range-replay-host-perf-testapp
+                           PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(
+    range-replay-host-perf-testapp
+    PRIVATE rocprofiler-sdk::rocprofiler-sdk-headers
+            rocprofiler-sdk-roctx::rocprofiler-sdk-roctx
+            rocprofiler-sdk::tests-build-flags Threads::Threads ${CMAKE_DL_LIBS})
+add_dependencies(range-replay-host-perf-testapp range-replay-host-perf-client)
+
+if(ROCPROFILER_MEMCHECK_PRELOAD_ENV_VALUE)
+    set(PERF_PRELOAD_ENV
+        "${ROCPROFILER_MEMCHECK_PRELOAD_ENV_VALUE}:$<TARGET_FILE:range-replay-host-perf-client>"
+        )
+else()
+    set(PERF_PRELOAD_ENV "$<TARGET_FILE:range-replay-host-perf-client>")
+endif()
+
+rocprofiler_add_integration_execute_test(
+    test-range-replay-host-roctx-perf-notool
+    COMMAND $<TARGET_FILE:range-replay-host-perf-testapp>
+    TIMEOUT 120
+    LABELS "integration-tests;range-replay"
+    ENVIRONMENT "RR_PERF_MODE=notool"
+    PASS_REGULAR_EXPRESSION "\\[rr-perf\\] PASS"
+    FAIL_REGULAR_EXPRESSION
+        "\\[rr-perf\\] FAIL|\\[rr-perf\\] error|${ROCPROFILER_DEFAULT_FAIL_REGEX}")
+
+rocprofiler_add_integration_execute_test(
+    test-range-replay-host-roctx-perf-replay
+    COMMAND $<TARGET_FILE:range-replay-host-perf-testapp>
+    DEPENDS range-replay-host-perf-client
+    TIMEOUT 180
+    LABELS "integration-tests;range-replay"
+    PRELOAD "${PERF_PRELOAD_ENV}"
+    ENVIRONMENT "ROCPROFILER_RANGE_REPLAY_VERIFY=1" "RR_PERF_MODE=replay"
+                "RR_PERF_PASSES=4"
+    PASS_REGULAR_EXPRESSION "\\[rr-perf\\] PASS"
+    FAIL_REGULAR_EXPRESSION
+        "\\[rr-perf\\] FAIL|\\[rr-perf\\] error|${ROCPROFILER_DEFAULT_FAIL_REGEX}")

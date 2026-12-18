@@ -163,9 +163,10 @@ struct config : output_config
     bool kernel_replay = get_env("ROCPROF_KERNEL_REPLAY", false);
 
     // Range replay collects the same groups once per marked phase instead of once per dispatch.
-    // It re-runs the application's own code, which must open the range with the sigsetjmp macro
-    // (ROCPROFILER_RANGE_REPLAY_HOST_BEGIN).
-    bool range_replay = get_env("ROCPROF_RANGE_REPLAY", false);
+    // It re-runs the application's own code for ranges opened with roctxRangePushA / roctxRangePop
+    // (or the #ifdef-guarded ROCPROFILER_RANGE_REPLAY_HOST_BEGIN macro side option).
+    bool        range_replay            = get_env("ROCPROF_RANGE_REPLAY", false);
+    std::string range_replay_range_name = get_env("ROCPROF_RANGE_REPLAY_RANGE_NAME", "");
 
     int         mpi_size              = get_mpi_size();
     int         mpi_rank              = get_mpi_rank();

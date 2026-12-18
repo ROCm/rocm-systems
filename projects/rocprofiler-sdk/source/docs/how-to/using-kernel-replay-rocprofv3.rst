@@ -206,18 +206,22 @@ Range replay
 ============
 
 ``--replay-mode range-host`` collects every ``--pmc`` group once per phase the application marks,
-instead of once per dispatch. For each extra pass it re-runs the application's own code between
-``ROCPROFILER_RANGE_REPLAY_HOST_BEGIN`` and ``rocprofiler_range_replay_end``, so copies, several
-streams, graph launches, and host computation inside the phase take part. Device memory, and host
-memory the application registered with ``rocprofiler_range_replay_host_track_memory``, are restored
-to their values at the start of the phase before each extra pass. The SDK does not record or
-re-submit dispatch packets.
+instead of once per dispatch. For each extra pass it re-runs the application's own code inside the
+marked phase, so copies, several streams, graph launches, and host computation inside the phase
+take part. Device memory, and host memory the application registered with ``roctxTrackHostMemory``
+(or ``rocprofiler_range_replay_host_track_memory``), are restored to their values at the start of
+the phase before each extra pass. The SDK does not record or re-submit dispatch packets.
 
-The application has to open the range with ``ROCPROFILER_RANGE_REPLAY_HOST_BEGIN``, because the
-``sigsetjmp`` must be in the application's own frame. ``rocprofv3`` does not insert that jump, and
-it does not open a range around ``roctx`` ranges. If the application never opens a range, the run
-is an ordinary run with one pass of counters. If it calls ``rocprofiler_range_replay_begin``
-directly, the range runs once and reports ``PACKET_REPLAY_UNSUPPORTED``.
+The primary front-end uses ordinary ROCTx function calls (``roctxRangePushA`` / ``roctxRangePop``
+/ ``roctxTrackHostMemory``) compiled against the replay-aware ``rocprofiler-sdk-roctx/roctx.h``
+header (on x86-64 Linux, ``roctxRangePushA`` binds to ``roctxRangePushAReplayable`` with
+``returns_twice`` unless ``ROCTX_DISABLE_RANGE_REPLAY`` is defined). Use ``--replay-range-name``
+to replay only ROCTx ranges with a specific message; otherwise every replayable range is replayed.
+The ``#if !defined(ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO)`` macro front-end
+(``ROCPROFILER_RANGE_REPLAY_HOST_BEGIN`` / ``rocprofiler_range_replay_end``) is also supported as
+a side option. If the application never opens a replayable range, the run is an ordinary run with
+one pass of counters. If it calls ``rocprofiler_range_replay_begin`` without arming a jump buffer,
+the range runs once and reports ``HOST_JMP_NOT_SET``.
 
 ``--replay-mode range-host`` requires ``--kernel-replay-beta-enabled`` and counter collection, and
 it rejects ``--att``, PC sampling, and ``--spm`` for the same reason kernel replay does. A phase
@@ -227,6 +231,7 @@ submits GPU work during the phase. See :ref:`range-replay-conceptual` for the fu
 .. code-block:: shell
 
    rocprofv3 --pmc SQ_WAVES --pmc TCC_HIT --replay-mode range-host --kernel-replay-beta-enabled -- ./app
+   rocprofv3 --pmc SQ_WAVES --pmc TCC_HIT --replay-mode range-host --replay-range-name timestep --kernel-replay-beta-enabled -- ./app
 
 Range replay is experimental. The SDK service is not in a ROCm release yet.
 

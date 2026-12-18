@@ -190,7 +190,11 @@ The following table lists the commonly used ``rocprofv3`` command-line options c
                 </tr>
                 <tr>
                     <td>--replay-mode {kernel,range-host,application}</td>
-                    <td>(beta) Select the counter-collection replay strategy. 'kernel' collects all --pmc groups in a single application run by replaying each dispatch once per group with device-memory snapshot/restore between passes, instead of re-running the whole application per group. 'range-host' does the same for each phase the application marks, by re-running the application's own code between ROCPROFILER_RANGE_REPLAY_HOST_BEGIN and rocprofiler_range_replay_end once per counter group. kernel and range-host require --pmc and --kernel-replay-beta-enabled. 'application' (default) re-runs the whole application once per counter group. <a href="https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/using-kernel-replay-rocprofv3.html">Read more...</a></td>
+                    <td>(beta) Select the counter-collection replay strategy. 'kernel' collects all --pmc groups in a single application run by replaying each dispatch once per group with device-memory snapshot/restore between passes, instead of re-running the whole application per group. 'range-host' does the same for each phase the application marks, by re-running the application's own code between roctxRangePushA and roctxRangePop (or the #ifdef-guarded ROCPROFILER_RANGE_REPLAY_HOST_BEGIN / rocprofiler_range_replay_end macro option) once per counter group. kernel and range-host require --pmc and --kernel-replay-beta-enabled. 'application' (default) re-runs the whole application once per counter group. <a href="https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/using-kernel-replay-rocprofv3.html">Read more...</a></td>
+                </tr>
+                <tr>
+                    <td>--replay-range-name NAME</td>
+                    <td>(beta) With --replay-mode range-host, replay only roctxRangePushA ranges whose message matches NAME (other ranges run once as ordinary markers). When omitted, every marked range is replayed. <a href="https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/using-kernel-replay-rocprofv3.html">Read more...</a></td>
                 </tr>
                 <tr>
                     <td>--kernel-replay-beta-enabled [BOOL]</td>

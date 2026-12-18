@@ -32,8 +32,8 @@ from rj_arith_headers import (
 # Expected architecture routing of the shared entry points. RDNA3 owns the unsuffixed
 # entries, RDNA4 the _gfx12 entries, CDNA3 (gfx942) the _gfx942 entries, and CDNA4
 # (gfx950) the _gfx950 entries. Gfx10 conversions accept numeric mode 2 based on
-# RDNA1/2 captures; CDNA1/2 remain isolated through _gfx9. RDNA3.5 routing
-# is owned by its separate qualification change.
+# RDNA1/2 captures. CDNA1/2 use _gfx9. RDNA 3.5 shares the RDNA3 conversion
+# entries measured on gfx1151.
 # These are spelled out rather than imported so changing the map fails these tests.
 CONVERSION_SUFFIX = {
     'rdna3': '',
@@ -192,7 +192,7 @@ def context(
     )
 
 
-@pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])
+@pytest.mark.parametrize('arch', ['rdna3', 'rdna3_5', 'rdna4'])
 @pytest.mark.parametrize('name', sorted(FMA_F32))
 def test_fma_operands_modifiers_and_optional_state(arch, name):
     accumulate = name in ('V_FMAC_F32', 'V_FMAC_DX9_ZERO_F32')
@@ -206,7 +206,9 @@ def test_fma_operands_modifiers_and_optional_state(arch, name):
     assert ('RJ_INTERNAL_ARITH_ALU_NEG_C' in body) == (not accumulate and not literal)
     assert ('RJ_INTERNAL_ARITH_ALU_ABS_C' in body) == (not accumulate and not literal)
     suffix = '_gfx12' if arch == 'rdna4' else ''
-    if arch == 'rdna3' and (literal or name == 'V_FMA_F32'):
+    if arch in ('rdna3', 'rdna3_5') and (
+        literal or name == 'V_FMA_F32' or (arch == 'rdna3_5' and name == 'V_FMAC_F32')
+    ):
         suffix = '_gfx10'
     operation = 'fma_dx9_zero' if 'DX9_ZERO' in name else 'fma'
     for wave in (32, 64):
@@ -5029,7 +5031,7 @@ def test_older_legacy_multiply_bindings(arch):
 
 
 def test_gfx1150_generated_migrated_arithmetic_uses_unsuffixed_rdna3():
-    """Check this reroute's families without requiring the separate qualification PR."""
+    """Check the emitted RDNA 3.5 arithmetic calls, including the DX9 status entry."""
     root = (
         Path(__file__).resolve().parents[3]
         / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated/rdna3_5'
