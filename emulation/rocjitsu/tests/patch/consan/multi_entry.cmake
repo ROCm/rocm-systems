@@ -111,6 +111,42 @@ foreach(
     )
 endforeach()
 
+# The base fixture has three entries. The wide catalog exceeds only the entry
+# budget. The dense catalog has 800 entries and exceeds only the node budget.
+set(_catalog_images)
+foreach(_variant IN ITEMS wide dense)
+    if(_variant STREQUAL "wide")
+        set(_extra_entries 1090)
+        set(_argument_count 0)
+    else()
+        set(_extra_entries 797)
+        set(_argument_count 8)
+    endif()
+    set(_catalog_base ${_fixture_dir}/multi-entry-catalog-${_variant})
+    add_custom_command(
+        OUTPUT ${_catalog_base}.hsaco
+        BYPRODUCTS ${_catalog_base}.s ${_catalog_base}.o
+        COMMAND
+            ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/generate_catalog.py
+            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/multi_entry.s
+            ${_catalog_base}.s ${_extra_entries} ${_argument_count}
+        COMMAND
+            ${CMAKE_CXX_COMPILER_LAUNCHER} ${AMDCXX} -x assembler-with-cpp
+            -target amdgcn-amd-amdhsa -mcpu=gfx1250 -mcode-object-version=5
+            -mno-wavefrontsize64 -DMK_BARRIER=1 -DMK_MIXED=1 -c
+            ${_catalog_base}.s -o ${_catalog_base}.o
+        COMMAND
+            ${ROCM_PATH}/lib/llvm/bin/ld.lld -shared ${_catalog_base}.o -o
+            ${_catalog_base}.hsaco
+        DEPENDS fixtures/generate_catalog.py fixtures/multi_entry.s ${AMDCXX}
+        VERBATIM
+    )
+    list(APPEND _catalog_images ${_catalog_base}.hsaco)
+endforeach()
+add_custom_target(consan_catalog_fixtures DEPENDS ${_catalog_images})
+add_dependencies(consan_multi_entry_fixture consan_catalog_fixtures)
+
 set(_multi_abi_object ${_fixture_dir}/multi-entry-abi.o)
 set(_multi_abi_image ${_fixture_dir}/multi-entry-abi.hsaco)
 add_custom_command(
