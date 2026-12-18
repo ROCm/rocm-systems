@@ -4,13 +4,16 @@
 #include "test_upstream_drift_utils.h"
 
 #include <fcntl.h>
+#include <poll.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <climits>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -36,13 +39,16 @@ struct DownloadTool {
 
 struct CommandResult {
   bool started = false;
-  int status = 0;      // as returned by pclose(); 0 on success
-  std::string output;  // the body on success; the tool's error text, or why it did not start
+  bool timed_out = false;  // killed after kDownloadTimeoutSeconds
+  int status = 0;          // as returned by waitpid(); 0 on success
+  std::string output;      // the body on success; the tool's error text, or why it did not start
 };
 
 constexpr size_t kDownloadChunkSize = 4096;
-constexpr int kConnectTimeoutSeconds = 5;
-constexpr int kDownloadTimeoutSeconds = 20;
+constexpr int kConnectTimeoutSeconds = 5;  // how long curl waits to connect
+// The most one download may take. curl enforces it itself (--max-time); wget and python only
+// time out each read, so RunCommand() kills any tool still running after this long.
+constexpr int kDownloadTimeoutSeconds = 25;
 constexpr size_t kShaLength = 40;
 
 // python3 fallback: argv[1] is the URL and argv[2] the timeout; refuses a redirect off https.
@@ -73,7 +79,7 @@ bool OnPath(const std::string& tool) {
 }
 
 // Runs argv[0] (found on PATH) directly with no shell, stdin from /dev/null and stderr merged
-// into the captured output.
+// into the captured output. Kills it if it runs longer than kDownloadTimeoutSeconds.
 CommandResult RunCommand(const std::vector<std::string>& argv) {
   CommandResult result;
   int fds[2];
@@ -104,8 +110,26 @@ CommandResult RunCommand(const std::vector<std::string>& argv) {
   }
 
   result.started = true;
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(kDownloadTimeoutSeconds);
   char buf[kDownloadChunkSize];
   for (;;) {
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          deadline - std::chrono::steady_clock::now())
+                          .count();
+    if (left <= 0) {
+      result.timed_out = true;
+      kill(pid, SIGKILL);
+      break;
+    }
+    pollfd output_ready = {fds[0], POLLIN, 0};
+    const int polled = poll(&output_ready, 1, static_cast<int>(left));
+    if (polled == 0 || (polled < 0 && errno == EINTR)) {
+      continue;  // the deadline check above decides whether to keep waiting
+    }
+    if (polled < 0) {
+      break;
+    }
     const ssize_t n = read(fds[0], buf, sizeof(buf));
     if (n > 0) {
       result.output.append(buf, static_cast<size_t>(n));
@@ -172,9 +196,16 @@ FetchResult FetchUrl(const std::string& url) {
   if (tool == nullptr) {
     return FetchFailed("no download tool on PATH (tried curl, wget, python3)");
   }
+  // stderr is unbuffered, so this shows while the download runs.
+  std::cerr << "[  FETCHING  ] " << url << " with " << tool->name << " (up to "
+            << kDownloadTimeoutSeconds << " s)\n";
   const CommandResult attempt = RunCommand(tool->argv);
   if (!attempt.started) {
     return FetchFailed("could not start " + tool->name + ": " + attempt.output);
+  }
+  if (attempt.timed_out) {
+    return FetchFailed(tool->name + " did not finish within " +
+                       std::to_string(kDownloadTimeoutSeconds) + " s");
   }
   if (attempt.status != 0) {
     std::string reason =

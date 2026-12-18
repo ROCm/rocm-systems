@@ -302,6 +302,18 @@ definitions fails the test.
 **When upstream cannot be fetched** (offline, rate limited), the test prints `UNVERIFIED` with the
 reason and passes. The variable named by the source's `local_file_env` points it at a local copy.
 
+**How the original is fetched.** `FetchUpstream()` fetches each source once per test run and
+caches the result by URL, failures included, so every test that compares the same file shares one
+download. It tries `url` (kernel.org) first and `fallback_url` (GitHub) if that fails; after a
+successful fetch from `url` it reads `history_feed_url` for the newest upstream commit. Downloads
+use the first of curl, wget and python3 on `PATH`, run directly without a shell and over https
+only. Before each download the test prints `[  FETCHING  ]` with the URL, the tool and its time
+limit. A download that runs past its limit is killed and the fetch fails with that reason; curl
+also has a limit on how long it waits to connect. Both limits are defined in
+`test_upstream_drift_utils.cc` (`kDownloadTimeoutSeconds` and `kConnectTimeoutSeconds`). A source
+makes at most two downloads, so on a slow or unreachable network it adds at most twice the download
+limit to a run; a working link takes well under a second.
+
 **To add one:**
 
 1. Describe the file with an `UpstreamSource`: its URLs, the offline variable and the last
