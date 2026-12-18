@@ -20,6 +20,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
 * `hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported` is now reported only when `hipDeviceAttributeGPUDirectRDMASupported` is set, as with CUDA's `CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED`. Devices without a large BAR, such as APUs, previously reported GPUDirect RDMA with VMM while reporting no GPUDirect RDMA support.
+* On Windows, the free memory that `hipMemGetInfo` reports for a discrete GPU now accounts for VRAM that other processes hold on the device, as on Linux. Previously it covered only the calling process, so applications that sized their allocations from it could overcommit the GPU and have part of their memory moved to system memory. The value is now lower, by the VRAM resident on the adapter (including the desktop's). OpenCL `CL_DEVICE_GLOBAL_FREE_MEMORY_AMD` reports the same value. APUs, and systems where the OS query fails, keep the previous per-process value.
 
 ## HIP 7.18.0 for ROCm 10.3.0
 
