@@ -4,10 +4,12 @@
 #include "rocjitsu/vm/amdgpu/pci/graphics_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/register_layouts.h"
 
+#include "rocjitsu/vm/amdgpu/hsa_clock.h"
 #include "util/log.h"
 
 #include <bit>
 #include <format>
+#include <optional>
 #include <utility>
 
 namespace rocjitsu {
@@ -76,6 +78,12 @@ std::vector<RegisterClaim> GraphicsBlockModel::claims() const {
       {layout_.selector_segment, layout_.sh_mem_config, 1},
       {kGcControlSegment, kScratchRegister0, 1},
   };
+  if (layout_.rlc_clock) {
+    for (const uint32_t reg : {layout_.rlc_clock->count_low, layout_.rlc_clock->count_high,
+                               layout_.rlc_clock->capture}) {
+      result.push_back({kGcControlSegment, reg, 1});
+    }
+  }
   if (layout_.xcp_control) {
     result.push_back({kGcControlSegment, layout_.xcp_control, 1});
   }
@@ -95,6 +103,13 @@ bool GraphicsBlockModel::reset() {
   defined = registers_.define(layout_.selector_segment, layout_.sh_mem_bases, 0) && defined;
   defined = registers_.define(layout_.selector_segment, layout_.sh_mem_config, 0) && defined;
   defined = registers_.define(kGcControlSegment, kScratchRegister0, 0) && defined;
+  if (layout_.rlc_clock) {
+    defined =
+        registers_.define_read_only(kGcControlSegment, layout_.rlc_clock->count_low, 0) && defined;
+    defined =
+        registers_.define_read_only(kGcControlSegment, layout_.rlc_clock->count_high, 0) && defined;
+    defined = registers_.define(kGcControlSegment, layout_.rlc_clock->capture, 0) && defined;
+  }
   if (layout_.xcp_control) {
     defined =
         registers_.define_read_only(kGcControlSegment, layout_.xcp_control, layout_.xcp_reset) &&
@@ -117,6 +132,18 @@ bool GraphicsBlockModel::reset() {
 }
 
 void GraphicsBlockModel::observe_register_write(uint64_t byte_offset, PciMemoryAccess &memory) {
+  if (layout_.rlc_clock &&
+      registers_.resolve(kGcControlSegment, layout_.rlc_clock->capture) == byte_offset) {
+    if ((registers_.read(kGcControlSegment, layout_.rlc_clock->capture) & 1u) != 0) {
+      // KFD reads the halves separately to calibrate GPU profiling timestamps.
+      const uint64_t tick = amdgpu::gpu_timestamp(layout_.rlc_clock->timestamp_arch);
+      (void)registers_.write(kGcControlSegment, layout_.rlc_clock->count_low,
+                             static_cast<uint32_t>(tick));
+      (void)registers_.write(kGcControlSegment, layout_.rlc_clock->count_high,
+                             static_cast<uint32_t>(tick >> 32));
+    }
+    return;
+  }
   if (registers_.resolve(layout_.selector_segment, layout_.selector) == byte_offset) {
     selected_vmid_ =
         (registers_.read(layout_.selector_segment, layout_.selector) >> kGrbmVmidShift) &

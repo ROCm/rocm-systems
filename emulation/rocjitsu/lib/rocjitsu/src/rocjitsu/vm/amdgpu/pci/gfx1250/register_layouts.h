@@ -23,6 +23,7 @@ inline constexpr GraphicsRegisterLayout kGc121 = {
     .sh_mem_config = 0x09e4,
     .private_base_shift = 10,
     .private_size = uint64_t{1} << 57,
+    .rlc_clock = std::nullopt,
     .cache = GraphicsCacheRegisters{.data_operation = 0x290c,
                                     .instruction_operation = 0x297a,
                                     .complete = 2},

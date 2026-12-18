@@ -66,7 +66,7 @@ inline constexpr SdmaUserQueueRegisterLayout kSdma44UserQueues = {
     .ring = amdgpu::kSdmaV44Ring,
 };
 
-constexpr GraphicsRegisterLayout gc9_layout() {
+constexpr GraphicsRegisterLayout gc9_layout(IsaFamily isa) {
   return {
       .max_shader_engines = 8,
       .address_config = 0x0642,
@@ -76,6 +76,9 @@ constexpr GraphicsRegisterLayout gc9_layout() {
       .sh_mem_config = 0x030d,
       .private_base_shift = 0,
       .private_size = uint64_t{1} << 32,
+      .rlc_clock =
+          RlcClockRegisters{
+              .timestamp_arch = isa, .count_low = 0x4c24, .count_high = 0x4c25, .capture = 0x4c26},
       .cache = std::nullopt,
       .xcp_control = 0x5828, // CP_HYP_XCP_CTL in GC segment 1.
       .xcp_reset = 1u << 3,  // NUM_XCC_IN_XCP = 1, VIRTUAL_XCC_ID = 0.
