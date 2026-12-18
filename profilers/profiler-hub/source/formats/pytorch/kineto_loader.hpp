@@ -4,7 +4,10 @@
 #pragma once
 
 #include "category_class.hpp"
+#include "gzip_codec.hpp"
+#include "input_file.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -125,6 +128,11 @@ append_json_string(std::string& out, std::string_view text);
 
 // Reads a plain or gzipped Kineto JSON file into memory. @p cancelled is polled before
 // each chunk of input is read; once it returns true the call throws operation_cancelled.
+// @p chunk_bytes sizes the input and output buffers.
 loaded_trace_t
-load_kineto(const std::string& path, std::function<bool()> cancelled = {});
+load_kineto(const std::string&    path,
+            std::function<bool()> cancelled,
+            const file_system&    fs,
+            const gzip_codec&     codec,
+            std::size_t           chunk_bytes = 1 << 20);
 }  // namespace profiler_hub::pytorch

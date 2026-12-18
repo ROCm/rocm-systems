@@ -8,6 +8,7 @@
 #include "formats/rocpd/rocpd_source.hpp"
 #if PROFILER_HUB_ENABLE_PYTORCH_KINETO
 #    include "formats/pytorch/kineto_probe.hpp"
+#    include "formats/pytorch/kineto_production.hpp"
 #    include "formats/pytorch/pytorch_source.hpp"
 #endif
 #if PROFILER_HUB_ENABLE_ROCPD_V2
@@ -61,6 +62,20 @@ std::unique_ptr<format_source>
 open_pytorch_source(const source_request_t& request)
 {
     return std::make_unique<pytorch::pytorch_source>(request);
+}
+
+bool
+pytorch_matches(const std::string& path)
+{
+    return pytorch::kineto_prefix_matches(
+        path, pytorch::production_file_system(), pytorch::production_gzip_codec());
+}
+
+reader_types::file_probe_result_t
+pytorch_probe(const std::string& path)
+{
+    return pytorch::probe_kineto(
+        path, pytorch::production_file_system(), pytorch::production_gzip_codec());
 }
 #endif
 
@@ -136,8 +151,8 @@ format_entries()
                                            { "pytorch",
                                              trace_schema_t::pytorch_kineto,
                                              pytorch_supports,
-                                             pytorch::kineto_prefix_matches,
-                                             pytorch::probe_kineto,
+                                             pytorch_matches,
+                                             pytorch_probe,
                                              open_pytorch_source,
                                              nullptr,
                                              nullptr,

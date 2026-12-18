@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: MIT
 
 #include "kineto_loader.hpp"
+#include "gzip_codec.hpp"
+#include "input_file.hpp"
 #include "sql_cancel.hpp"
 #include "utility.hpp"
 
 #include <nlohmann/json.hpp>
-#include <zlib.h>
 
 #include <algorithm>
 #include <cctype>
@@ -32,34 +33,30 @@ class input_buf final : public std::streambuf
 {
 public:
     explicit input_buf(const std::string&    path,
-                       std::function<bool()> cancelled = {},
-                       std::size_t           chunk     = 1 << 20)
-    : m_fp{ std::fopen(path.c_str(), "rb") }
+                       std::function<bool()> cancelled,
+                       const file_system&    fs,
+                       const gzip_codec&     codec,
+                       std::size_t           chunk = 1 << 20)
+    : m_file{ fs.open_read(path) }
     , m_cancelled{ std::move(cancelled) }
     , m_in(chunk)
     , m_out(chunk)
     {
-        if(!m_fp) throw std::runtime_error("cannot open " + path);
+        if(!m_file) throw std::runtime_error("cannot open " + path);
 
         unsigned char magic[2] = {};
-        const auto    n        = std::fread(magic, 1, sizeof(magic), m_fp.get());
-        std::fseek(m_fp.get(), 0, SEEK_SET);
+        const auto    n        = m_file->read(magic, sizeof(magic));
+        m_file->rewind();
         m_gzip = n == 2 && magic[0] == 0x1f && magic[1] == 0x8b;
         if(m_gzip)
         {
-            if(inflateInit2(&m_zs, 15 + 16) != Z_OK)
-            {
-                throw std::runtime_error("inflateInit2 failed");
-            }
-            m_zs_ready = true;
+            m_stream = codec.open_stream();
+            if(!m_stream) throw std::runtime_error("inflateInit2 failed");
         }
         setg(m_out.data(), m_out.data(), m_out.data());
     }
 
-    ~input_buf() override
-    {
-        if(m_zs_ready) inflateEnd(&m_zs);
-    }
+    ~input_buf() override = default;
 
     input_buf(const input_buf&)            = delete;
     input_buf& operator=(const input_buf&) = delete;
@@ -91,21 +88,17 @@ protected:
     }
 
 private:
-    std::size_t fill_plain()
-    {
-        return std::fread(m_out.data(), 1, m_out.size(), m_fp.get());
-    }
+    std::size_t fill_plain() { return m_file->read(m_out.data(), m_out.size()); }
 
     std::size_t fill_gzip()
     {
         while(true)
         {
-            if(m_zs.avail_in == 0)
+            if(m_buffers.avail_in == 0)
             {
-                m_zs.avail_in = static_cast<uInt>(
-                    std::fread(m_in.data(), 1, m_in.size(), m_fp.get()));
-                m_zs.next_in = m_in.data();
-                if(m_zs.avail_in == 0)
+                m_buffers.avail_in = m_file->read(m_in.data(), m_in.size());
+                m_buffers.next_in  = m_in.data();
+                if(m_buffers.avail_in == 0)
                 {
                     if(!m_member_ended) m_error = "unexpected end of gzip stream";
                     return 0;
@@ -113,42 +106,43 @@ private:
             }
             if(m_member_ended)
             {
-                while(m_zs.avail_in != 0 && *m_zs.next_in == 0)
+                while(m_buffers.avail_in != 0 && *m_buffers.next_in == 0)
                 {
-                    ++m_zs.next_in;
-                    --m_zs.avail_in;
+                    ++m_buffers.next_in;
+                    --m_buffers.avail_in;
                 }
-                if(m_zs.avail_in == 0) continue;
-                inflateReset(&m_zs);
+                if(m_buffers.avail_in == 0) continue;
+                m_stream->reset();
                 m_member_ended = false;
             }
 
-            m_zs.next_out  = reinterpret_cast<Bytef*>(m_out.data());
-            m_zs.avail_out = static_cast<uInt>(m_out.size());
-            const int r    = inflate(&m_zs, Z_NO_FLUSH);
-            if(r != Z_OK && r != Z_STREAM_END)
+            m_buffers.next_out  = reinterpret_cast<unsigned char*>(m_out.data());
+            m_buffers.avail_out = m_out.size();
+            const auto r        = m_stream->inflate(m_buffers);
+            if(r != gzip_status_t::ok && r != gzip_status_t::stream_end)
             {
-                m_error = m_zs.msg != nullptr ? m_zs.msg : "inflate failed";
+                const char* msg = m_stream->message();
+                m_error         = msg != nullptr ? msg : "inflate failed";
                 return 0;
             }
-            if(r == Z_STREAM_END) m_member_ended = true;
+            if(r == gzip_status_t::stream_end) m_member_ended = true;
 
-            const std::size_t n = m_out.size() - m_zs.avail_out;
+            const std::size_t n = m_out.size() - m_buffers.avail_out;
             if(n != 0) return n;
         }
     }
 
-    std::unique_ptr<std::FILE, common::file_closer> m_fp;
-    std::function<bool()>                           m_cancelled;
-    std::vector<unsigned char>                      m_in;
-    std::vector<char>                               m_out;
-    z_stream                                        m_zs{};
-    bool                                            m_zs_ready     = false;
-    bool                                            m_gzip         = false;
-    bool                                            m_member_ended = false;
-    bool                                            m_done         = false;
-    std::string                                     m_error;
-    std::uint64_t                                   m_inflate_ms = 0;
+    std::unique_ptr<input_file>  m_file;
+    std::function<bool()>        m_cancelled;
+    std::vector<unsigned char>   m_in;
+    std::vector<char>            m_out;
+    std::unique_ptr<gzip_stream> m_stream;
+    gzip_buffers_t               m_buffers{};
+    bool                         m_gzip         = false;
+    bool                         m_member_ended = false;
+    bool                         m_done         = false;
+    std::string                  m_error;
+    std::uint64_t                m_inflate_ms = 0;
 };
 
 bool
@@ -965,12 +959,16 @@ append_json_string(std::string& out, std::string_view text)
 }
 
 loaded_trace_t
-load_kineto(const std::string& path, std::function<bool()> cancelled)
+load_kineto(const std::string&    path,
+            std::function<bool()> cancelled,
+            const file_system&    fs,
+            const gzip_codec&     codec,
+            std::size_t           chunk_bytes)
 {
     const auto t0 = common::steady_clock_t::now();
 
     loaded_trace_t t{};
-    input_buf      buf{ path, std::move(cancelled) };
+    input_buf      buf{ path, std::move(cancelled), fs, codec, chunk_bytes };
     std::istream   is{ &buf };
     sax_handler    handler{ t };
 

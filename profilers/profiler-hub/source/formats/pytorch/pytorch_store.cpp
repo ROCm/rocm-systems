@@ -3,6 +3,7 @@
 
 #include "pytorch_store.hpp"
 
+#include "kineto_production.hpp"
 #include "utility.hpp"
 
 #include <fmt/format.h>
@@ -158,7 +159,8 @@ pytorch_store_t
 load_store(const std::string& path, std::function<bool()> cancelled)
 {
     const auto t0    = common::steady_clock_t::now();
-    auto       trace = load_kineto(path, std::move(cancelled));
+    auto       trace = load_kineto(
+        path, std::move(cancelled), production_file_system(), production_gzip_codec());
     if(trace.events.empty())
     {
         throw std::runtime_error("no X events with ts and dur in " + path);

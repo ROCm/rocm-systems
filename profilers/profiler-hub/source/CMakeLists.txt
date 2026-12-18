@@ -92,12 +92,16 @@ if(PROFILER_HUB_ENABLE_PYTORCH_KINETO)
         ${CMAKE_CURRENT_LIST_DIR}/common/utility.hpp
         ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/category_class.cpp
         ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/category_class.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/gzip_codec.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/input_file.hpp
         ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/kineto_format.cpp
         ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/kineto_format.hpp
         ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/kineto_loader.cpp
         ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/kineto_loader.hpp
         ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/kineto_probe.cpp
         ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/kineto_probe.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/kineto_production.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/kineto_production.hpp
         ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/pytorch_catalog.cpp
         ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/pytorch_catalog.hpp
         ${CMAKE_CURRENT_LIST_DIR}/formats/pytorch/pytorch_source.cpp
