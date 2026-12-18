@@ -10,7 +10,7 @@
 namespace amd::smi {
 
 // What FormatEvtNotifMessage() makes of one KFD SMI event line.
-struct EvtNotifResult {
+struct [[nodiscard]] EvtNotifResult {
   std::string message;     // the message rsmi_event_notification_get() reports
   std::string event_name;  // the event's name for the log, such as "QUEUE_EVICTION"
   // Empty, or why the line is invalid, such as "line has 2 of 4 required fields; missing node,

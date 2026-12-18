@@ -58,7 +58,7 @@ struct EvtMessageState {
 // builder with the count one higher, and BuildAndCheckRequiredFields() does not compile unless the
 // two are equal. To add or change an event, see the note above FormatEvtNotifMessage().
 template <int FormatValueCount, int AddedFieldCount = 0>
-class EvtMessageBuilder {
+class [[nodiscard]] EvtMessageBuilder {
   // The builder that adds the field after this one: same format, one more field added.
   using NextFieldBuilder = EvtMessageBuilder<FormatValueCount, AddedFieldCount + 1>;
 
