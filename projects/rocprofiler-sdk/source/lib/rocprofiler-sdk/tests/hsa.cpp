@@ -28,6 +28,8 @@
 #include "lib/rocprofiler-sdk/hsa/async_copy.hpp"
 #include "lib/rocprofiler-sdk/hsa/hsa.hpp"
 #include "lib/rocprofiler-sdk/hsa/queue.hpp"
+#include "lib/rocprofiler-sdk/registration.hpp"
+#include "lib/rocprofiler-sdk/registration/late.hpp"
 
 #include <gtest/gtest.h>
 
@@ -346,11 +348,10 @@ TEST(hsa, dispatch_time_counted_queue_fallback)
     EXPECT_EQ(hsa::query_dispatch_time(agent, signal, &time, query), HSA_STATUS_SUCCESS);
 }
 
-TEST(hsa, dispatch_time_late_start_fallback)
+TEST(hsa, dispatch_time_hsa_replay_falls_back)
 {
     namespace hsa = ::rocprofiler::hsa;
     hsa::dispatch_time_reset();
-    hsa::dispatch_time_cache_wrappers_removed();
     auto cleanup = ::rocprofiler::common::scope_destructor{hsa::dispatch_time_reset};
     auto agent   = hsa_agent_t{1};
     auto signal  = hsa_signal_t{64};
@@ -361,9 +362,14 @@ TEST(hsa, dispatch_time_late_start_fallback)
         return HSA_STATUS_SUCCESS;
     };
 
-    EXPECT_FALSE(hsa::dispatch_time_cache_has_counted_queue_coverage());
-    hsa::disable_dispatch_time_cache();
     hsa::track_dispatch_time(signal, pending, agent);
+    hsa::store_dispatch_time(signal, pending, HSA_STATUS_SUCCESS, {100, 200});
+    ASSERT_EQ(hsa::query_dispatch_time(agent, signal, &time, query), HSA_STATUS_SUCCESS);
+    EXPECT_EQ(time.start, 100);
+    EXPECT_EQ(time.end, 200);
+
+    auto replay_scope = ::rocprofiler::registration::late::scoped_api_table_repropagation{};
+    ::rocprofiler::registration::prepare_hsa_api_table_replay();
     EXPECT_FALSE(hsa::query_dispatch_time(agent, signal, &time, query));
 
     // A final HSA shutdown resets the conservative fallback for a new HSA session.

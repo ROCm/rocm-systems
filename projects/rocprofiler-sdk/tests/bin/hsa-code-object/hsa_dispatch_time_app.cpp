@@ -28,6 +28,8 @@
 
 #include "hsa_code_object_app.h"
 
+#include <hsa/hsa_api_trace_version.h>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -332,6 +334,9 @@ main(int argc, char** argv)
     auto intercepted_time = hsa_amd_profiling_dispatch_time_t{};
     status                = wait_and_get_time(reused_signal, intercepted_time);
     RET_IF_HSA_ERR(status)
+    if(application_times.is_open())
+        application_times << intercepted_time.start * ns_per_tick << ','
+                          << intercepted_time.end * ns_per_tick << '\n';
 
     auto* counted_queue = static_cast<hsa_queue_t*>(nullptr);
     status              = hsa_amd_counted_queue_acquire(agent,
