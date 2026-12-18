@@ -4863,7 +4863,7 @@
         },
         {
           "name": "DDA_IpcAlltoAllIndexData_8Ranks",
-          "description": "DDA IPC AlltoAll from one block to multi-pass grids, with in-kernel staging and, past 512 KiB per peer under a lifted table cap, the host pre-copy; fp32/bf16, out-of-place and in-place, three back-to-back calls with new data each, every word checked on every rank",
+          "description": "DDA IPC AlltoAll from one block to multi-pass grids, with in-kernel staging and, past 512 KiB per peer under a lifted table cap, the host pre-copy; fp32/bf16, out-of-place and in-place, three back-to-back calls with new data each, every word checked on every rank; then every size on both sides of the arch's default DDA cap, each followed by a DDA IPC AllReduce",
           "test_filter": "DdaIpcMPI_IndexData.AlltoAll*"
         },
         {
