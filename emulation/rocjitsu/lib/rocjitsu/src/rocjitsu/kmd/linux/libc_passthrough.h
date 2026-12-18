@@ -15,7 +15,9 @@
 #include <fcntl.h>
 #include <mutex>
 #include <poll.h>
+#include <pthread.h>
 #include <sched.h>
+#include <semaphore.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/prctl.h>
@@ -124,6 +126,7 @@ public:
   int (*pidfd_open)(pid_t, unsigned int) = nullptr;
   int (*close_range)(unsigned int, unsigned int, int) = nullptr;
   ssize_t (*getdents64)(int, void *, size_t) = nullptr;
+  int (*sem_clockwait)(sem_t *, clockid_t, const timespec *) = nullptr;
 
   /// @brief Return true after all required symbols have been resolved.
   [[nodiscard]] bool ready() const { return initialized_.load(std::memory_order_acquire); }
@@ -162,9 +165,24 @@ decltype(auto) host_call(Function resolved, Fallback fallback, Args... args) {
   return (resolved ? resolved : fallback)(args...);
 }
 
+/// @brief Keep internal libc operations from consuming a caller's deferred cancellation.
+/// @details With exceptions disabled, native thread exit skips C++ destructors.
+/// A cancellation point inside a driver lock could leave that lock held forever.
+class ScopedCancellationDisable {
+public:
+  ScopedCancellationDisable() { pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &previous_); }
+  ~ScopedCancellationDisable() { pthread_setcancelstate(previous_, nullptr); }
+  ScopedCancellationDisable(const ScopedCancellationDisable &) = delete;
+  ScopedCancellationDisable &operator=(const ScopedCancellationDisable &) = delete;
+
+private:
+  int previous_;
+};
+
 /// @brief Close an optional host descriptor, including before pass-through is resolved.
 inline void host_close_fd(int fd) {
   if (fd >= 0) {
+    ScopedCancellationDisable guard;
     host_call(libc_passthrough().close, ::close, fd);
   }
 }

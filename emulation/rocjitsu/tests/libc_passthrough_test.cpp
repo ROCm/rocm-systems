@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "rocjitsu/kmd/linux/host_word_wait.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 
 #include <gtest/gtest.h>
@@ -10,17 +11,103 @@
 #include <barrier>
 #include <cerrno>
 #include <climits>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/wait.h>
 #include <thread>
 
 namespace {
 std::atomic<unsigned> openat_resolutions{0};
-}
+
+struct WaitExit {
+  bool during_setup;
+  bool destroyed = false;
+  bool returned = false;
+  std::atomic<uint32_t> word{0};
+};
+thread_local WaitExit *wait_exit = nullptr;
+thread_local bool interrupt_poll = false;
+thread_local rocjitsu::HostWaitGeneration *notify_without_fd = nullptr;
+thread_local bool *observed_poll = nullptr;
+thread_local bool *signal_pending_at_post = nullptr;
+volatile std::sig_atomic_t wake_signal_delivered = 0;
+} // namespace
 
 extern "C" void *__real_dlsym(void *, const char *);
+extern "C" int __real_sem_init(sem_t *, int, unsigned);
+extern "C" int __real_sem_destroy(sem_t *);
+extern "C" int __real_sem_post(sem_t *);
+
+namespace {
+void before_poll(nfds_t count, const timespec *timeout) {
+  if (notify_without_fd) {
+    EXPECT_EQ(count, 0u);
+    EXPECT_NE(timeout, nullptr);
+    if (timeout) {
+      EXPECT_EQ(timeout->tv_sec, 0);
+      EXPECT_LE(timeout->tv_nsec, 2'000'000L);
+    }
+    notify_without_fd->notify();
+    notify_without_fd = nullptr;
+  }
+  if (observed_poll) {
+    *observed_poll = true;
+  }
+  if (interrupt_poll) {
+    interrupt_poll = false;
+    pthread_kill(pthread_self(), SIGUSR1);
+  }
+}
+} // namespace
+
+extern "C" int __real_ppoll(pollfd *, nfds_t, const timespec *, const sigset_t *);
+extern "C" int __wrap_ppoll(pollfd *fds, nfds_t count, const timespec *timeout,
+                            const sigset_t *mask) {
+  before_poll(count, timeout);
+  return __real_ppoll(fds, count, timeout, mask);
+}
+
+#if defined(__GLIBC__)
+// Fortified callers can reach glibc's checked entry point directly.
+extern "C" int __real___ppoll_chk(pollfd *, nfds_t, const timespec *, const sigset_t *, size_t);
+extern "C" int __wrap___ppoll_chk(pollfd *fds, nfds_t count, const timespec *timeout,
+                                  const sigset_t *mask, size_t fds_size) {
+  before_poll(count, timeout);
+  return __real___ppoll_chk(fds, count, timeout, mask, fds_size);
+}
+#endif
+
+extern "C" int __wrap_sem_init(sem_t *event, int shared, unsigned value) {
+  const int result = __real_sem_init(event, shared, value);
+  if (result == 0 && wait_exit && wait_exit->during_setup) {
+    pthread_kill(pthread_self(), SIGSYS);
+  }
+  return result;
+}
+
+extern "C" int __wrap_sem_destroy(sem_t *event) {
+  if (wait_exit && !wait_exit->during_setup) {
+    pthread_kill(pthread_self(), SIGSYS);
+  }
+  const int result = __real_sem_destroy(event);
+  if (wait_exit) {
+    wait_exit->destroyed = result == 0;
+  }
+  return result;
+}
+
+extern "C" int __wrap_sem_post(sem_t *event) {
+  if (signal_pending_at_post) {
+    sigset_t pending{};
+    *signal_pending_at_post = pthread_kill(pthread_self(), SIGUSR1) == 0 &&
+                              sigpending(&pending) == 0 && sigismember(&pending, SIGUSR1) == 1;
+  }
+  return __real_sem_post(event);
+}
 
 // Exercise the real legacy libc entry points on modern hosts too.
 extern "C" void *__wrap_dlsym(void *handle, const char *name) {
@@ -42,6 +129,207 @@ extern "C" void *__wrap_dlsym(void *handle, const char *name) {
     }
   }
   return __real_dlsym(handle, name);
+}
+
+TEST(LibcPassthroughTest, NotificationAfterRegistrationSurvivesUntilTheWait) {
+  auto &host = rocjitsu::libc_passthrough();
+  host.resolve();
+  ASSERT_TRUE(host.ready());
+  static std::atomic<uint32_t> word{1};
+  const auto saved = host.sem_clockwait;
+  host.sem_clockwait = [](sem_t *event, clockid_t clock, const timespec *) {
+    EXPECT_EQ(clock, CLOCK_MONOTONIC);
+    // Include unrelated words sharing a bucket. Only the matching word
+    // may post, and a post before the thread blocks must remain available.
+    std::array<std::atomic<uint32_t>, 1024> unrelated{};
+    for (const auto &other : unrelated) {
+      rocjitsu::HostWordWait::wake(other);
+    }
+    EXPECT_EQ(sem_trywait(event), -1);
+    EXPECT_EQ(errno, EAGAIN);
+    rocjitsu::HostWordWait::wake(word);
+    const int result = sem_trywait(event);
+    EXPECT_EQ(result, 0);
+    return result;
+  };
+  rocjitsu::HostWordWait::wait(word, 1, 1000000L);
+  host.sem_clockwait = saved;
+}
+
+TEST(LibcPassthroughTest, BackingLockWakeDefersSignalsUntilAfterUnlock) {
+  auto &host = rocjitsu::libc_passthrough();
+  host.resolve();
+  ASSERT_TRUE(host.ready());
+  struct sigaction action {
+  }, previous{};
+  action.sa_handler = +[](int) { wake_signal_delivered = 1; };
+  sigemptyset(&action.sa_mask);
+  ASSERT_EQ(sigaction(SIGUSR1, &action, &previous), 0);
+
+  static std::atomic<uint32_t> word{0};
+  const auto saved = host.sem_clockwait;
+  host.sem_clockwait = +[](sem_t *event, clockid_t, const timespec *) {
+    rocjitsu::HostWordWait::wake(word);
+    const int result = sem_trywait(event);
+    EXPECT_EQ(result, 0);
+    return result;
+  };
+  bool pending = false;
+  wake_signal_delivered = 0;
+  signal_pending_at_post = &pending;
+  rocjitsu::HostWordWait::wait(word, 0, 1000000L);
+  signal_pending_at_post = nullptr;
+  host.sem_clockwait = saved;
+  EXPECT_EQ(sigaction(SIGUSR1, &previous, nullptr), 0);
+  EXPECT_TRUE(pending);
+  EXPECT_EQ(wake_signal_delivered, 1);
+}
+
+TEST(LibcPassthroughTest, OneSignalDuringInterruptibleWaitSetupReturnsEintr) {
+  struct sigaction action {
+  }, previous{};
+  action.sa_handler = +[](int) {};
+  sigemptyset(&action.sa_mask);
+  ASSERT_EQ(sigaction(SIGUSR1, &action, &previous), 0);
+  rocjitsu::HostWaitGeneration word;
+  timespec deadline{};
+  ASSERT_EQ(clock_gettime(CLOCK_MONOTONIC, &deadline), 0);
+  ++deadline.tv_sec;
+  interrupt_poll = true;
+  EXPECT_EQ(rocjitsu::HostWaitGeneration::Waiter{}.wait_until(word, 0, &deadline), EINTR);
+  EXPECT_FALSE(interrupt_poll);
+  EXPECT_EQ(sigaction(SIGUSR1, &previous, nullptr), 0);
+}
+
+TEST(LibcPassthroughTest, BlockedSignalRemainsPendingAcrossInterruptibleWait) {
+  struct sigaction action {
+  }, saved{};
+  action.sa_handler = +[](int) {};
+  sigemptyset(&action.sa_mask);
+  ASSERT_EQ(sigaction(SIGUSR1, &action, &saved), 0);
+  sigset_t blocked, previous, pending, current;
+  sigemptyset(&blocked);
+  sigaddset(&blocked, SIGUSR1);
+  ASSERT_EQ(pthread_sigmask(SIG_BLOCK, &blocked, &previous), 0);
+  rocjitsu::HostWaitGeneration word;
+  timespec deadline{};
+  EXPECT_EQ(clock_gettime(CLOCK_MONOTONIC, &deadline), 0);
+  deadline.tv_nsec += 20'000'000;
+  deadline.tv_sec += deadline.tv_nsec / 1'000'000'000;
+  deadline.tv_nsec %= 1'000'000'000;
+  interrupt_poll = true;
+  EXPECT_EQ(rocjitsu::HostWaitGeneration::Waiter{}.wait_until(word, 0, &deadline), ETIMEDOUT);
+  EXPECT_FALSE(interrupt_poll);
+  EXPECT_EQ(pthread_sigmask(SIG_SETMASK, nullptr, &current), 0);
+  EXPECT_EQ(sigismember(&current, SIGUSR1), 1);
+  EXPECT_EQ(sigpending(&pending), 0);
+  EXPECT_EQ(sigismember(&pending, SIGUSR1), 1);
+  const timespec zero{};
+  EXPECT_EQ(sigtimedwait(&blocked, nullptr, &zero), SIGUSR1);
+  EXPECT_EQ(pthread_sigmask(SIG_SETMASK, &previous, nullptr), 0);
+  EXPECT_EQ(sigaction(SIGUSR1, &saved, nullptr), 0);
+}
+
+TEST(LibcPassthroughTest, ExhaustedDescriptorsStillObserveGenerationChanges) {
+  auto &host = rocjitsu::libc_passthrough();
+  host.resolve();
+  const auto saved = host.eventfd;
+  host.eventfd = [](unsigned, int) noexcept {
+    errno = EMFILE;
+    return -1;
+  };
+  rocjitsu::HostWaitGeneration word;
+  timespec deadline{};
+  EXPECT_EQ(clock_gettime(CLOCK_MONOTONIC, &deadline), 0);
+  ++deadline.tv_sec;
+  notify_without_fd = &word;
+  EXPECT_EQ(rocjitsu::HostWaitGeneration::Waiter{}.wait_until(word, 0, &deadline), 0);
+  EXPECT_EQ(notify_without_fd, nullptr);
+  notify_without_fd = nullptr;
+  host.eventfd = saved;
+}
+
+TEST(LibcPassthroughTest, InternalWaitAndClosePreserveDeferredCancellation) {
+  rocjitsu::libc_passthrough().resolve();
+  struct State {
+    int fd;
+    rocjitsu::HostWaitGeneration word{};
+    bool returned = false;
+    bool polled = false;
+  } state{::open("/dev/null", O_RDONLY | O_CLOEXEC)};
+  ASSERT_GE(state.fd, 0);
+  pthread_t thread;
+  const auto wait_and_close = +[](void *argument) -> void * {
+    auto &owner = *static_cast<State *>(argument);
+    timespec deadline{};
+    if (clock_gettime(CLOCK_MONOTONIC, &deadline) != 0 || pthread_cancel(pthread_self()) != 0) {
+      return nullptr;
+    }
+    // Cancellation is pending on entry. Only the explicit test at the end
+    // may consume it, after releasing the driver's internal resources.
+    ++deadline.tv_sec;
+    observed_poll = &owner.polled;
+    (void)rocjitsu::HostWaitGeneration::Waiter{}.wait_until(owner.word, 0, &deadline);
+    observed_poll = nullptr;
+    rocjitsu::host_close_fd(owner.fd);
+    owner.returned = true;
+    pthread_testcancel();
+    return nullptr;
+  };
+  ASSERT_EQ(pthread_create(&thread, nullptr, wait_and_close, &state), 0);
+  void *result = nullptr;
+  ASSERT_EQ(pthread_join(thread, &result), 0);
+  EXPECT_EQ(result, PTHREAD_CANCELED);
+  EXPECT_TRUE(state.returned);
+  EXPECT_TRUE(state.polled);
+  if (!state.returned) {
+    ::close(state.fd);
+  }
+}
+
+TEST(LibcPassthroughTest, NativeExitDuringWaitSetupOrRemovalReleasesTheWaiter) {
+  auto &host = rocjitsu::libc_passthrough();
+  host.resolve();
+  // glibc can load the unwinder on the first native exit. Do that outside
+  // the signal handler even when this test runs alone.
+  pthread_t first;
+  const auto exit_thread = +[](void *) -> void * { pthread_exit(nullptr); };
+  ASSERT_EQ(pthread_create(&first, nullptr, exit_thread, nullptr), 0);
+  ASSERT_EQ(pthread_join(first, nullptr), 0);
+  struct sigaction action {
+  }, previous{};
+  action.sa_handler = +[](int) { pthread_exit(nullptr); };
+  sigemptyset(&action.sa_mask);
+  ASSERT_EQ(sigaction(SIGSYS, &action, &previous), 0);
+
+  // Exercise both transitions even on a libc without sem_clockwait.
+  const auto saved = host.sem_clockwait;
+  host.sem_clockwait = [](sem_t *, clockid_t, const timespec *) { return 0; };
+  // A native thread avoids freeing a std::thread closure during signal exit.
+  const auto run_wait = +[](void *argument) -> void * {
+    wait_exit = static_cast<WaitExit *>(argument);
+    rocjitsu::HostWordWait::wait(wait_exit->word, 0, 1000000L);
+    wait_exit->returned = true;
+    return nullptr;
+  };
+  for (bool during_setup : {true, false}) {
+    SCOPED_TRACE(during_setup);
+    WaitExit observation{during_setup};
+    pthread_t worker;
+    const int started = pthread_create(&worker, nullptr, run_wait, &observation);
+    EXPECT_EQ(started, 0);
+    if (started != 0) {
+      break;
+    }
+    EXPECT_EQ(pthread_join(worker, nullptr), 0);
+    EXPECT_FALSE(observation.returned);
+    EXPECT_TRUE(observation.destroyed);
+    if (observation.destroyed) {
+      rocjitsu::HostWordWait::wake(observation.word);
+    }
+  }
+  host.sem_clockwait = saved;
+  EXPECT_EQ(sigaction(SIGSYS, &previous, nullptr), 0);
 }
 
 TEST(LibcPassthroughTest, StatEntryPointsPreserveMetadataAndErrors) {

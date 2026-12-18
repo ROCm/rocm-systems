@@ -8,8 +8,8 @@
 
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/kmd/linux/host_access_guard.h"
-#include "rocjitsu/kmd/linux/host_futex.h"
 #include "rocjitsu/kmd/linux/host_mapping_lock.h"
+#include "rocjitsu/kmd/linux/host_word_wait.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/legacy_page_table.h"
@@ -1977,13 +1977,11 @@ private:
                 "atomic lock stripe count must be a power of two");
 
   // Ordinary copies hold these briefly. Waiters can also park when an owner
-  // takes a guarded host fault or allocates sparse backing. They park on the
-  // stripe word itself rather than in the library's shared waiter buckets,
-  // and release skips the wake syscall when its parked-waiter hint is zero.
-  // A racing registration can miss that wake; bounded timed retries are
-  // required for progress. Notification-only protocols elsewhere cannot
-  // replace their ordering with this best-effort hint without timed retries.
-  using BackingLock = util::ConditionalWakeSpinlock<HostFutexParking<>>;
+  // takes a guarded host fault or allocates sparse backing. Each wake picks
+  // a waiter for this stripe. Release skips the wake when the parked-waiter
+  // hint is zero. A racing registration can miss that wake, so each waiter
+  // uses bounded timed retries.
+  using BackingLock = util::ConditionalWakeSpinlock<HostWordWait>;
   static_assert(sizeof(BackingLock) == 2 * sizeof(uint32_t));
 
   // Cold stripes use one lock. If a reader contends, it enables separate

@@ -159,6 +159,7 @@ void LibcPassthrough::resolve_once() {
   // resolved. In release builds the asserts disappear, so the boolean must not
   // claim readiness while any later call would dereference a null function
   // pointer.
+  sem_clockwait = util::lookup_symbol<decltype(sem_clockwait)>(handle, "sem_clockwait");
   const bool initialized =
       openat && close && read && write && ioctl && syscall && mmap && munmap && mprotect &&
       madvise && memfd_create && dup && dup2 && dup3 && fcntl && fopen && freopen && opendir &&
