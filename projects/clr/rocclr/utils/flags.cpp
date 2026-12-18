@@ -62,6 +62,11 @@ const char* removeQuotes(const char* Value) {
 }
 }  // namespace
 
+#if !defined(_WIN32)
+// POSIX leaves declaring environ to the program; glibc only declares it under _GNU_SOURCE.
+extern char** environ;
+#endif
+
 namespace amd {
 
 #ifdef __APPLE__

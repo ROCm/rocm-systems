@@ -65,7 +65,9 @@
 #endif /*!_LP64*/
 #define LP64_SWITCH(lp32, lp64) NOT_LP64(lp32) LP64_ONLY(lp64)
 
-#ifdef __linux__
+// FreeBSD runs the same KFD-based ROCm path as Linux, so it is treated as
+// Linux here.
+#if defined(__linux__) || defined(__FreeBSD__)
 #define IS_LINUX true
 #define LINUX_ONLY(x) x
 #define NOT_LINUX(x)
@@ -76,8 +78,9 @@
 
 // TLS model for thread-local variables. initial-exec is only safe on x86_64; other
 // architectures (e.g. ppc64le) have a smaller static TLS block, and dlopen()ing the
-// library fails with "cannot allocate memory in static TLS block".
-#if defined(__x86_64__)
+// library fails with "cannot allocate memory in static TLS block". FreeBSD's rtld
+// keeps only a small static TLS reserve for dlopen() on every architecture.
+#if defined(__x86_64__) && !defined(__FreeBSD__)
 #define ROCCLR_TLS_MODEL __attribute__((tls_model("initial-exec")))
 #else
 #define ROCCLR_TLS_MODEL __attribute__((tls_model("global-dynamic")))
