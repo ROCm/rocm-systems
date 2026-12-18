@@ -35,6 +35,32 @@ public:
   }
 };
 
+// SMUIO 15.0.8 exposes the free-running GPU clock to the KFD clock query.
+class SmuIoGoldenClock final : public IpBlockModel {
+public:
+  explicit SmuIoGoldenClock(IpRegisterWindow registers)
+      : IpBlockModel("SMUIO golden clock", std::move(registers)) {}
+  std::vector<RegisterClaim> claims() const override {
+    return {{0, kMcmConfig, 1}, {1, kCounterUpper, 2}};
+  }
+  bool reset() override {
+    return registers_.define_read_only(0, kMcmConfig, 0) &&
+           registers_.define_counter(1, kCounterUpper,
+                                     [] {
+                                       return static_cast<uint32_t>(
+                                           amdgpu::gpu_timestamp(IsaFamily::Cdna5) >> 32);
+                                     }) &&
+           registers_.define_counter(1, kCounterLower, [] {
+             return static_cast<uint32_t>(amdgpu::gpu_timestamp(IsaFamily::Cdna5));
+           });
+  }
+
+private:
+  static constexpr uint32_t kMcmConfig = 0x23;
+  static constexpr uint32_t kCounterUpper = 0x30;
+  static constexpr uint32_t kCounterLower = 0x31;
+};
+
 // mp_15_0_8_offset.h, smu_v15_0_8_ppsmc.h and smu_v15_0_8_pmfw.h.
 constexpr uint32_t kSegment = 2;
 constexpr uint32_t kMessage = 0x68;
@@ -123,6 +149,10 @@ constexpr SmuMailboxLayout kMailbox = {
 std::unique_ptr<IpBlockModel> make_gfx1250_smu(const IpBlock &block, IpRegisterWindow registers) {
   return supports_smu(block) ? std::make_unique<SmuBlockModel>(std::move(registers), kMailbox)
                              : nullptr;
+}
+
+std::unique_ptr<IpBlockModel> gfx1250_make_smuio(const IpBlock &, IpRegisterWindow registers) {
+  return std::make_unique<SmuIoGoldenClock>(std::move(registers));
 }
 
 std::unique_ptr<IpBlockModel> make_gfx1250_smn_window(const GpuPciDeviceSpec &spec,

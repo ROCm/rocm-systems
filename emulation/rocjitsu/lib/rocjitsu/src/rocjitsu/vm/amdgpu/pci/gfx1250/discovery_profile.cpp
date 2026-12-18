@@ -67,6 +67,7 @@ IpDiscoverySpec gfx1250_discovery_spec(const GpuDiscoveryTopology &topology) {
                          .revision = 8,
                          .register_bases = bases(kMpBases)});
   spec.blocks.push_back(kMp11508Ip.instance(0, bases(kMpBases)));
+  spec.blocks.push_back(kSmuIo1508Ip.instance(0, {0x16800, 0x16a00}));
   spec.blocks.push_back({.hardware_id = IpHardwareId::OssSys,
                          .instance = 0,
                          .major = 7,

@@ -147,6 +147,9 @@ public:
   /// @copydoc define
   bool define_read_only(uint32_t segment_index, uint32_t dword, uint32_t value);
 
+  /// @brief Model a read-only register with a free-running value.
+  bool define_counter(uint32_t segment_index, uint32_t dword, RegisterAperture::ReadCounter sample);
+
   /// @brief What a register holds.
   /// @returns Its value, or zero when it is not reachable. Zero rather than an
   ///          optional because every caller is decoding a field the driver has
