@@ -317,6 +317,7 @@ if(BUILD_TESTS)
     ScatterTests.cpp
     TeamTopologyTests.cpp
     UniqueIdHexTests.cpp
+    P2pBufferReuseTests.cpp
     P2pChannelScalingTests.cpp
     P2pMaxCtasTests.cpp
     PipeUtilsTests.cpp
