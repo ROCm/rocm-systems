@@ -48,6 +48,8 @@ subtrees:
       subtrees:
       - entries:
         - file: how-to/kernel-replay-example-stream
+        - file: how-to/kernel-replay-example-rocprofv3
+          title: Example with rocprofv3
         - file: how-to/using-kernel-replay-rocprofv3
           title: Using kernel replay with rocprofv3
         - file: how-to/using-kernel-replay

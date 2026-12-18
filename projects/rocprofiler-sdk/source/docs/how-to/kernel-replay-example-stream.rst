@@ -11,8 +11,8 @@ Example: Check a stream benchmark for bottlenecks in one run
 This example collects three groups of hardware counters for every kernel launch of a small HIP
 application, in one run of the application. A tool that uses the kernel replay API of
 ROCprofiler-SDK runs each kernel launch three times and collects one group on each pass. The
-application itself is not changed. The last section collects the same counters with ``rocprofv3``
-instead of the tool.
+application itself is not changed. :ref:`kernel-replay-example-rocprofv3` collects the same
+counters with ``rocprofv3`` instead of the tool.
 
 For what kernel replay is and how it works, see :ref:`kernel-replay-overview`.
 
@@ -25,8 +25,7 @@ For what kernel replay is and how it works, see :ref:`kernel-replay-overview`.
 
    The output in `Output`_ was recorded on 14 December 2026 on an AMD Instinct MI325X
    (``gfx942``). Each block says what was left out. The full test output is in
-   `CDash build 4812049 <https://my.cdash.org/build/4812049>`_. One other block, under
-   `The same counters with rocprofv3`_, is from a different program, and the text says so.
+   `CDash build 4812049 <https://my.cdash.org/build/4812049>`_.
 
 Scenario: look for an obvious GPU bottleneck
 ============================================
@@ -197,27 +196,6 @@ Ubuntu 22.04, AMD Instinct MI325X (``gfx942``), tests ``kernel-replay-stream`` a
 ``rocprofv3-test-kernel-replay-stream-print-passes``. The full output is in
 `CDash build 4812049 <https://my.cdash.org/build/4812049>`_.
 
-One block on this page is from a different program. It is the terminal output under
-`The same counters with rocprofv3`_, and it comes from the following run.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 30 70
-
-   * -
-     - Kernel replay terminal output (`The same counters with rocprofv3`_)
-   * - Application
-     - ``kernel-replay``, the test program in ``tests/bin/kernel-replay``. It is not the
-       application of this example.
-   * - Profiler
-     - ``rocprofv3 --replay-mode kernel`` with five counter groups
-   * - GPU
-     - AMD Instinct MI325X (``gfx942``)
-   * - Software
-     - Ubuntu 22.04. ROCprofiler-SDK built from the ``develop`` branch.
-   * - Date
-     - 14 December 2026
-
 How the example executes
 ========================
 
@@ -256,7 +234,7 @@ rocpd output
 
 The tool of this example prints text. A rocpd database is written by ``rocprofv3``, which
 collects the same three groups for the same application with the following command. See
-`The same counters with rocprofv3`_ for the options.
+:ref:`kernel-replay-example-rocprofv3` for the options.
 
 .. code-block:: bash
 
@@ -440,83 +418,6 @@ Tips and best practices
   launches before it. Use a run without replay for timings.
 * **Pin the performance level when you compare groups.** The profiler does not fix the clocks.
   See :ref:`gpu-performance-level`.
-
-.. _kernel-replay-example-rocprofv3:
-
-The same counters with rocprofv3
-================================
-
-``rocprofv3`` is itself a tool that uses the kernel replay API. It collects the three groups
-without the tool of this example, and it writes the results to files:
-
-.. code-block:: bash
-
-   ./build/bin/rocprofv3 --replay-mode kernel --kernel-replay-beta-enabled \
-       --pmc SQ_WAVES SQ_INSTS_VALU GRBM_COUNT \
-       --pmc SQ_WAVES SQ_INSTS_VALU GRBM_GUI_ACTIVE \
-       --pmc SQ_WAVES SQ_INSTS_VALU SQ_INSTS_SMEM \
-       --kernel-include-regex stream_ \
-       --output-format csv json rocpd -d stream-out -o out \
-       -- ./build/bin/kernel-replay-stream 1048576 2
-
-* ``--replay-mode kernel`` selects kernel replay, and ``--kernel-replay-beta-enabled``
-  acknowledges that it is experimental. Both are needed.
-* Each ``--pmc`` option is one counter group and one pass.
-* ``--kernel-include-regex stream_`` replays only the kernels whose name matches, which is what
-  the tool does with ``replay_pass_count``.
-* The two arguments of the application are the array size and the number of time steps.
-
-The run writes ``out_results.db`` (rocpd), ``out_results.json``, ``out_counter_collection.csv``,
-and ``out_agent_info.csv`` into ``stream-out``. `Output`_ describes where the pass is in each of
-them. The differences from the tool are:
-
-* The tool decides in code which launches are replayed and what each pass collects. ``rocprofv3``
-  decides from the command line or an input file.
-* The tool prints its results. ``rocprofv3`` writes files that ``rocpd`` and other programs read.
-
-The SDK's tests run this command as
-``tests.integration.execute.rocprofv3-test-kernel-replay-stream-generate``, and
-``rocprofv3-test-kernel-replay-stream-print-passes`` prints the rows of its output files. That
-test only prints; the validate test of the same run checks the files.
-
-The following output is from a real kernel replay run with ``rocprofv3``, **but of a different
-program**: ``kernel-replay``, the test program of the SDK, with five counter groups. `Machine
-setup`_ describes the run. The command was:
-
-.. code-block:: bash
-
-   rocprofv3 --pmc SQ_WAVES SQ_INSTS_VALU GRBM_COUNT \
-       --pmc SQ_WAVES SQ_INSTS_VALU GRBM_GUI_ACTIVE \
-       --pmc SQ_WAVES SQ_INSTS_VALU SQ_INSTS_SALU \
-       --pmc SQ_WAVES SQ_INSTS_VALU SQ_INSTS_SMEM \
-       --pmc SQ_WAVES SQ_INSTS_VALU SQ_INSTS_LDS \
-       --replay-mode kernel --kernel-replay-beta-enabled \
-       --output-format csv json rocpd -d kernel-replay -o out \
-       -- kernel-replay 1048576 1
-
-The program printed the following lines. The log lines of ``rocprofv3`` that came before them
-are not shown:
-
-.. code-block:: text
-
-   vecAdd: n=1048576 iters=1 OK
-   saxpy: n=1048576 iters=1 OK
-   vecScale: n=1048576 iters=1 OK
-   [rstest] launch=1/3 y[0]=102.000 expected=102.000 buffer_applications=1.000 device_counter=1 nonuniform=0
-   [rstest] launch=2/3 y[0]=104.000 expected=104.000 buffer_applications=2.000 device_counter=2 nonuniform=0
-   [rstest] launch=3/3 y[0]=106.000 expected=106.000 buffer_applications=3.000 device_counter=3 nonuniform=0
-   [rstest] PASS: buffer and __device__ global each grew exactly once per launch over 3 launches (restore reverted inputs between passes)
-   kernel-replay: all kernels completed
-
-In the preceding output, every kernel ran five times, and the program's results are those of
-one execution of each launch. The run wrote ``out_counter_collection.csv``,
-``out_agent_info.csv``, ``out_results.json``, and ``out_results.db`` into the ``kernel-replay``
-directory. The SDK's test then checked those files as described under
-`Validation methodology`_.
-
-For the options, the kernel filters, the input file form, and the cost, see
-:ref:`using-kernel-replay-rocprofv3`. To collect the groups without kernel replay, by running
-the whole application once per group, see :ref:`using-application-replay`.
 
 Complete source of the example
 ==============================

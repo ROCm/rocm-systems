@@ -223,9 +223,10 @@ rotated across dispatches instead (see *Iteration based counter multiplexing* in
 Example
 ========
 
-:ref:`kernel-replay-example-stream` runs a HIP application with six kernels under kernel replay
-with three counter groups. Its last section, :ref:`kernel-replay-example-rocprofv3`, uses the
-``rocprofv3`` options of this page on that application and reads the JSON, CSV, and rocpd output.
+:ref:`kernel-replay-example-rocprofv3` runs the ``rocprofv3`` options of this page on a HIP
+application with six kernels and three counter groups, and shows how to read the JSON, CSV, and
+rocpd output. :ref:`kernel-replay-example-stream` runs the same application with a tool that uses
+the kernel replay API.
 
 Comparing the ways to collect several counter groups
 ====================================================
