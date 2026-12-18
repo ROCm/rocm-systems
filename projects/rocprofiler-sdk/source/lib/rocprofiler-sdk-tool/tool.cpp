@@ -72,6 +72,7 @@
 #include <rocprofiler-sdk/dispatch_counting_service.h>
 #include <rocprofiler-sdk/experimental/counters.h>
 #include <rocprofiler-sdk/experimental/kernel_replay.h>
+#include <rocprofiler-sdk/experimental/range_replay.h>
 #include <rocprofiler-sdk/experimental/registration.h>
 #include <rocprofiler-sdk/experimental/spm.h>
 #include <rocprofiler-sdk/experimental/thread_trace.h>
@@ -2081,7 +2082,7 @@ counter_dispatch_callback(rocprofiler_dispatch_counting_service_data_t dispatch_
     {
         return;
     }
-    else if(tool::get_config().kernel_replay)
+    else if(tool::get_config().kernel_replay || tool::get_config().range_replay)
     {
         // Under kernel replay every targeted dispatch selects its group deterministically by pass
         // index: inside a replay pass the SDK publishes current_pass (tl_current_replay_pass); a
@@ -2130,7 +2131,7 @@ counter_record_callback(rocprofiler_dispatch_counting_service_data_t dispatch_da
     counter_record.stream_id     = get_ext_attribution(&dispatch_data).stream_id;
     counter_record.dispatch_data = dispatch_data;
 
-    if(tool::get_config().kernel_replay)
+    if(tool::get_config().kernel_replay || tool::get_config().range_replay)
     {
         // user_data was packed in counter_dispatch_callback (synchronous, pass-ordered), so
         // replay_pass stays tied to the counter group actually collected for this pass rather than
@@ -2661,6 +2662,47 @@ kernel_replay_callback(rocprofiler_callback_tracing_record_t record,
     }
 }
 
+// Range replay asks for one pass count per range, before it knows which agent the range will
+// bind to. Use the widest counter-group list any agent has, which is the list the user asked
+// for when every agent implements those counters.
+uint64_t range_replay_pass_count_callback(uint64_t /*range_id*/,
+                                          rocprofiler_user_data_t /*user_data*/)
+{
+    auto n = size_t{0};
+    for(const auto& entry : get_agent_profiles().profiles)
+        n = std::max(n, entry.second.size());
+    return (n == 0) ? 1 : n;
+}
+
+void
+range_replay_callback(rocprofiler_callback_tracing_record_t record,
+                      rocprofiler_user_data_t* /*user_data*/,
+                      void* /*data*/)
+{
+    if(record.kind != ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY) return;
+
+    auto* payload = static_cast<rocprofiler_callback_tracing_range_replay_data_t*>(record.payload);
+
+    if(record.operation == ROCPROFILER_RANGE_REPLAY_CONFIG &&
+       record.phase == ROCPROFILER_CALLBACK_PHASE_ENTER)
+    {
+        const auto& range_name_filter = tool::get_config().range_replay_range_name;
+        if(!range_name_filter.empty() &&
+           (payload->range_name == nullptr || range_name_filter != payload->range_name))
+            return;
+        payload->pass_count_cb = range_replay_pass_count_callback;
+    }
+    else if(record.operation == ROCPROFILER_RANGE_REPLAY_PASS)
+    {
+        // current_pass is 1-based: pass 0 is the application's own run and publishes nothing, so
+        // the counter callback's value_or(0) selects group 0 for it and group N for pass N.
+        if(record.phase == ROCPROFILER_CALLBACK_PHASE_ENTER)
+            tl_current_replay_pass = payload->current_pass;
+        else if(record.phase == ROCPROFILER_CALLBACK_PHASE_EXIT)
+            tl_current_replay_pass.reset();
+    }
+}
+
 struct real_callbacks_t
 {};
 
@@ -2689,6 +2731,7 @@ struct tracing_callbacks_t
     , counter_record{counter_record_callback}
     , att_dispatch_consecutive_kernel{att_dispatch_consecutive_kernel_callback}
     , kernel_replay{kernel_replay_callback}
+    , range_replay{range_replay_callback}
     {}
 
     explicit tracing_callbacks_t(dummy_callbacks_t)
@@ -2703,6 +2746,7 @@ struct tracing_callbacks_t
     , counter_dispatch{dummy_counter_dispatch_callback}
     , counter_record{dummy_counter_record_callback}
     , kernel_replay{dummy_callback_tracing_callback}
+    , range_replay{dummy_callback_tracing_callback}
     {}
 
     const rocprofiler_callback_tracing_cb_t               code_object_tracing             = nullptr;
@@ -2719,6 +2763,7 @@ struct tracing_callbacks_t
     const rocprofiler_dispatch_counting_record_cb_t       counter_record                  = nullptr;
     const rocprofiler_callback_tracing_cb_t               att_dispatch_consecutive_kernel = nullptr;
     const rocprofiler_callback_tracing_cb_t               kernel_replay                   = nullptr;
+    const rocprofiler_callback_tracing_cb_t               range_replay                    = nullptr;
 };
 
 auto
@@ -3144,6 +3189,22 @@ apply_core_capability_gates(tool::config& cfg)
     // before counter collection starts when the library cannot replay
     if(cfg.kernel_replay && !core_supports_kind(ROCPROFILER_CALLBACK_TRACING_KERNEL_REPLAY))
         cfg.kernel_replay = false;
+
+    if(cfg.range_replay && cfg.kernel_replay)
+    {
+        ROCP_WARNING << "ROCPROF_RANGE_REPLAY and ROCPROF_KERNEL_REPLAY are both set; "
+                        "using range replay";
+        cfg.kernel_replay = false;
+    }
+
+    if(cfg.range_replay && !cfg.counter_collection)
+    {
+        ROCP_ERROR << "ROCPROF_RANGE_REPLAY requires counter collection "
+                      "(ROCPROF_COUNTER_COLLECTION); continuing without range replay";
+        cfg.range_replay = false;
+    }
+    if(cfg.range_replay && !core_supports_kind(ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY))
+        cfg.range_replay = false;
 }
 }  // namespace
 
@@ -3891,6 +3952,32 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
                          "kernel replay tracing configure failed");
 
         start_context(kernel_replay_ctx, "kernel replay");
+    }
+
+    // Range replay: one snapshot window per marked phase. Applications mark ranges with
+    // roctxRangePushA / roctxRangePop / roctxTrackHostMemory (primary) or the #ifdef-guarded
+    // ROCPROFILER_RANGE_REPLAY_HOST_BEGIN / rocprofiler_range_replay_end macro option.
+    if(tool::get_config().range_replay)
+    {
+        auto range_replay_ctx = rocprofiler_context_id_t{0};
+
+        ROCPROFILER_CALL(rocprofiler_create_context(&range_replay_ctx),
+                         "failed to create range replay context");
+
+        ROCPROFILER_CALL(skip_if_unsupported(rocprofiler_configure_callback_tracing_service(
+                                                 range_replay_ctx,
+                                                 ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY,
+                                                 nullptr,
+                                                 0,
+                                                 callbacks.range_replay,
+                                                 nullptr),
+                                             ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY),
+                         "range replay tracing configure failed");
+
+        start_context(range_replay_ctx, "range replay");
+
+        ROCP_INFO << "range replay: counter groups are collected once per marked phase "
+                     "(roctxRangePushA/roctxRangePop or ROCPROFILER_RANGE_REPLAY_HOST_BEGIN).";
     }
 
     if(tool::get_config().benchmark_mode != tool::config::benchmark::execution_profile)
