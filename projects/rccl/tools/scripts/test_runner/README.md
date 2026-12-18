@@ -515,6 +515,7 @@ python test_runner.py --config test_config_sample.json --no-build --skip-tests \
 - Writes `.profraw` files to `<workspace>/logs/rawfiles/` using hostname, PID, and module identifiers; multi-node runs require the workspace path to be shared by every host
 - Merges profiles with `llvm-profdata`
 - Generates reports with `llvm-cov show` and `llvm-cov report`
+- With full coverage, the test kernels are instrumented too. Their device code objects live inside each test binary's `.hip_fatbin`, so the runner writes the instrumented ones to `<workspace>/logs/test-device-objects/` and passes each to `llvm-cov` as an `--object`, next to `librccl.so`'s `device-*.elf`. That credits `src/` device code reached only from test kernels (for example the `nccl_device` headers)
 - Filters out irrelevant files (test/, gtest, external dependencies)
 
 ## Result Emission & Dashboard
