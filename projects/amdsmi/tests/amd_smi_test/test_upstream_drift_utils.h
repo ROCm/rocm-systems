@@ -12,8 +12,8 @@
 // first of curl, wget and python3 found on PATH, one attempt each and no retry. The environment
 // variable named by `local_file_env` supplies a local copy instead.
 
-#ifndef TESTS_AMD_SMI_TEST_TEST_UPSTREAM_DRIFT_H_
-#define TESTS_AMD_SMI_TEST_TEST_UPSTREAM_DRIFT_H_
+#ifndef TESTS_AMD_SMI_TEST_TEST_UPSTREAM_DRIFT_UTILS_H_
+#define TESTS_AMD_SMI_TEST_TEST_UPSTREAM_DRIFT_UTILS_H_
 
 #include <istream>
 #include <map>
@@ -86,4 +86,4 @@ std::string ExtractStruct(const std::string& text, const std::string& name);
 
 }  // namespace amd::smi::testing
 
-#endif  // TESTS_AMD_SMI_TEST_TEST_UPSTREAM_DRIFT_H_
+#endif  // TESTS_AMD_SMI_TEST_TEST_UPSTREAM_DRIFT_UTILS_H_

@@ -13,12 +13,12 @@
 // handled and that no value the kernel sends is dropped from the message. The rest make the fake
 // kernel fail the init, mask and stop calls, or serve two GPUs, to check how the library reports
 // and recovers.
-// The upstream comparisons use test_upstream_drift.h: if upstream cannot be fetched, they are not
-// run and a message says why (for example a 429 rate limit). The header comes from git.kernel.org,
-// then from GitHub. The newest upstream commit that changed it is printed with each comparison,
-// next to the commit last verified (kKfdIoctlUpstream). The two local headers are read from
-// kfd_headers/ next to the test binary, where the tests package installs them, and from the source
-// tree when the tests run from the build directory.
+// The upstream comparisons use test_upstream_drift_utils.h: if upstream cannot be fetched, they are
+// not run and a message says why (for example a 429 rate limit). The header comes from
+// git.kernel.org, then from GitHub. The newest upstream commit that changed it is printed with each
+// comparison, next to the commit last verified (kKfdIoctlUpstream). The two local headers are read
+// from kfd_headers/ next to the test binary, where the tests package installs them, and from the
+// source tree when the tests run from the build directory.
 //
 // See docs/design/faking-external-interfaces.md for the fake-device pattern.
 //
@@ -59,7 +59,7 @@
 #include "test_base.h"
 #include "test_common.h"
 #include "test_fixture_utils.h"
-#include "test_upstream_drift.h"
+#include "test_upstream_drift_utils.h"
 
 namespace {
 

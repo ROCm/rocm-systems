@@ -1,9 +1,9 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Checks the readers and the fetch override in test_upstream_drift.h with inline text. Nothing here
-// uses the network: the fetch tests set the source's local-file variable, so FetchUpstream() never
-// downloads.
+// Checks the readers and the fetch override in test_upstream_drift_utils.h with inline text.
+// Nothing here uses the network: the fetch tests set the source's local-file variable, so
+// FetchUpstream() never downloads.
 
 #include <gtest/gtest.h>
 #include <unistd.h>
@@ -14,7 +14,7 @@
 #include <sstream>
 #include <string>
 
-#include "test_upstream_drift.h"
+#include "test_upstream_drift_utils.h"
 
 namespace {
 

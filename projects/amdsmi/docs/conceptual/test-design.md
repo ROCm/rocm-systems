@@ -259,7 +259,7 @@ A drift check compares a file copied into this repository, such as a Linux kerne
 upstream original, so a change upstream is noticed here instead of by a user. Its purpose is to
 find the places where our code needs to handle something better, in coordination with the owner of
 the original (for a kernel header, the driver). It is a unit test (no hardware), and the one kind
-of unit test that is allowed to use the network. The shared helper is `test_upstream_drift.h`;
+of unit test that is allowed to use the network. The shared helper is `test_upstream_drift_utils.h`;
 `unit/gpu/kfd_event_formats_test.cc` is the reference example.
 
 **Use one when** the repository keeps a copy of a definition owned elsewhere (a kernel header, a

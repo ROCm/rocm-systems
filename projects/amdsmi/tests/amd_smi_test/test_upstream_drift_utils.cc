@@ -1,7 +1,7 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "test_upstream_drift.h"
+#include "test_upstream_drift_utils.h"
 
 #include <fcntl.h>
 #include <spawn.h>
