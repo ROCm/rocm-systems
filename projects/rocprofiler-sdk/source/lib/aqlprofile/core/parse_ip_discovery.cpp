@@ -121,7 +121,7 @@ parse_ip_instances(int die_num, const fs::path& diepath, const std::string& ipna
     const fs::path dir_path = fs::path(diepath) / ipname;
     if(!fs::exists(dir_path) || !fs::is_directory(dir_path))
     {
-        throw std::runtime_error("sysfs path does not exist or is not a directory: " +
+        throw std::runtime_error("IP discovery path does not exist or is not a directory: " +
                                  dir_path.string());
     }
 
@@ -239,8 +239,9 @@ use_custom_ip_discovery_path()
  * @param bdf The PCI Bus/Device/Function (BDF) value (32-bit unsigned integer).
  * @return table The discovery table where parsed IP instance data will be stored.
  *
- * @throws std::runtime_error If the sysfs directory does not exist, is not a directory,
- *                            or if no IP instances are found.
+ * @throws std::runtime_error If AQLPROFILE_INTERNAL_CUSTOM_IP_DISCOVERY_PATH is set but empty,
+ *                            if the IP discovery directory does not exist or is not a
+ *                            directory, or if no IP instances are found.
  *
  * @details
  * - Uses `AQLPROFILE_INTERNAL_CUSTOM_IP_DISCOVERY_PATH` as the PCI device directory when it is set.

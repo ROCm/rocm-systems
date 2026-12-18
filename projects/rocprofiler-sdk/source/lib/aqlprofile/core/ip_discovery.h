@@ -48,8 +48,9 @@ struct discovery_table_entry_t
 
 using discovery_table_t = std::vector<discovery_table_entry_t>;
 
-// AQLPROFILE_INTERNAL_CUSTOM_IP_DISCOVERY_PATH overrides the sysfs PCI device directory.
-// This is primarily useful for deterministic packet-generation tests.
+// AQLPROFILE_INTERNAL_CUSTOM_IP_DISCOVERY_PATH replaces the sysfs PCI device directory, so the IP
+// discovery tree is read from <path>/ip_discovery. Only gfx10 to gfx12 read it; gfx9 uses
+// built-in register offsets.
 bool
 use_custom_ip_discovery_path();
 

@@ -100,19 +100,18 @@ navi_ip_offset_table_discovery_sysfs(uint32_t domain, uint32_t bdf)
         return nullptr;
     }
 
-    // Note: never cleanup, keep in memory to prevent issue with global destructor
-    struct reg_base_offset_table* reg_table = new reg_base_offset_table();
+    auto reg_table = std::make_unique<reg_base_offset_table>();
 
     // helper lambda to initialize blocks
     auto init_hwip = [&](amd_hw_ip_block_type hwip, const auto& entry) {
         if(hwip == AIGC_HWIP)
             std::copy(std::begin(entry.segments),
                       std::end(entry.segments),
-                      std::begin(reg_table->reg_offset[GC_HWIP][entry.instance + 8]));
+                      std::begin(reg_table->reg_offset[GC_HWIP].at(entry.instance + 8)));
         else
             std::copy(std::begin(entry.segments),
                       std::end(entry.segments),
-                      std::begin(reg_table->reg_offset[hwip][entry.instance]));
+                      std::begin(reg_table->reg_offset[hwip].at(entry.instance)));
     };
 
     for(auto& entry : table)
@@ -131,5 +130,6 @@ navi_ip_offset_table_discovery_sysfs(uint32_t domain, uint32_t bdf)
         }
     }
 
-    return reg_table;
+    // Note: never cleanup, keep in memory to prevent issue with global destructor
+    return reg_table.release();
 }
