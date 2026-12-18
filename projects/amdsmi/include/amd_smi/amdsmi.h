@@ -10510,7 +10510,7 @@ amdsmi_status_t amdsmi_get_nic_port_ifindex(amdsmi_processor_handle processor_ha
  *  whether any RDMA device was reported. The state is read on every call, over the RDMA devices
  *  found at ::amdsmi_init(): a device whose RDMA driver is unbound after that is left out (with
  *  none left, the struct is zeroed), and a device that appears later is not reported. The MTUs
- *  are probed on the first call and not refreshed.
+ *  are probed on the first call that lists an RDMA device, and not refreshed.
  *
  *  @param[in] processor_handle NIC for which to query
  *

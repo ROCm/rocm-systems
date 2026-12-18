@@ -21,9 +21,10 @@
 #include "rocm_smi/rocm_smi_logger.h"
 
 namespace amd::smi {
+// No MTU probe here: read_rdma_dev() runs it once a read lists an RDMA device. The lock keeps the
+// probe's MTU writes out of this copy.
 amdsmi_status_t AMDSmiAINICDevice::amd_query_nic_info(AINICInfo& info) const {
   const auto lock = std::lock_guard<std::mutex>{m_rdma_mtu_mutex};
-  fill_rdma_mtu_once_locked();
   info = ai_nic_info_;
   return AMDSMI_STATUS_SUCCESS;
 }
@@ -64,7 +65,8 @@ void AMDSmiAINICDevice::copy_rdma_mtu(amdsmi_nic_rdma_devices_info_t& rdma_dev) 
 
 amdsmi_status_t AMDSmiAINICDevice::read_rdma_dev(amdsmi_nic_rdma_devices_info_t& rdma_dev) const {
   const auto status = AMDSmiSystem::getInstance().read_ainic_rdma_dev_info(bdf(), &rdma_dev);
-  if (status == AMDSMI_STATUS_SUCCESS) {
+  // The probe forks per port, so it runs only for a read that lists a device to set the MTU on.
+  if ((status == AMDSMI_STATUS_SUCCESS) && (rdma_dev.num_rdma_dev > 0)) {
     copy_rdma_mtu(rdma_dev);
   }
   return status;

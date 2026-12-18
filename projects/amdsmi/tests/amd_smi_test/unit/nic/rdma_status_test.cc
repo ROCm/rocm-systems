@@ -540,25 +540,67 @@ smi_nic_status_t CountMtuProbe(smi_nic_ctx_t, uint64_t, smi_nic_rdma_devices_inf
   return SMI_NIC_STATUS_SUCCESS;
 }
 
-// A failed RDMA read returns its status without the MTU, so it does not start the probe, which
-// forks per port.
-TEST_F(NicUnit, FailedRdmaReadDoesNotProbeTheMtu) {
+// The stub getters, with an MTU probe that counts its calls.
+const amd::smi::nic_info_getters_t& CountingGetters() {
   static const amd::smi::nic_info_getters_t kCountingGetters = [] {
     amd::smi::nic_info_getters_t getters = kStubGetters;
     getters.rdma_mtu = CountMtuProbe;
     return getters;
   }();
+  return kCountingGetters;
+}
+
+// What discovery stored for the probe tests: one RDMA device with one port of unknown MTU.
+std::unique_ptr<AMDSmiAINICDevice::AINICInfo> DiscoveredRdmaPort() {
   auto discovered = std::make_unique<AMDSmiAINICDevice::AINICInfo>();
   AddRdmaPort(AddRdmaDevice(discovered->rdma_dev, "rdma0"), "eth0", 1, "ACTIVE", kUnknownMtu,
               kUnknownMtu);
-  RegisteredNic nic(*discovered);
-  nic_set_info_getters_for_testing(&kCountingGetters);
-  g_mtu_probes = 0;
-  g_status[kRdma] = SMI_NIC_STATUS_ERROR;
+  return discovered;
+}
 
+// A failed port or RDMA read returns its status without the MTU, so it does not start the probe,
+// which forks per port. amdsmi_get_ainic_info() reads both, amdsmi_get_nic_rdma_dev_info() only
+// the RDMA info.
+TEST_F(NicUnit, FailedPortOrRdmaReadDoesNotProbeTheMtu) {
+  const auto discovered = DiscoveredRdmaPort();
+  RegisteredNic nic(*discovered);
+  nic_set_info_getters_for_testing(&CountingGetters());
+  g_mtu_probes = 0;
+  auto info = std::make_unique<AMDSmiAINICDevice::AINICInfo>();
   auto rdma = std::make_unique<amdsmi_nic_rdma_devices_info_t>();
+
+  g_status[kPort] = SMI_NIC_STATUS_ERROR;
+  EXPECT_EQ(amdsmi_get_ainic_info(nic.handle(), info.get()), AMDSMI_STATUS_API_FAILED);
+  EXPECT_EQ(g_mtu_probes, 0);
+  g_status[kPort] = SMI_NIC_STATUS_SUCCESS;
+  g_status[kRdma] = SMI_NIC_STATUS_ERROR;
+  EXPECT_EQ(amdsmi_get_ainic_info(nic.handle(), info.get()), AMDSMI_STATUS_API_FAILED);
+  EXPECT_EQ(g_mtu_probes, 0);
   EXPECT_EQ(amdsmi_get_nic_rdma_dev_info(nic.handle(), rdma.get()), AMDSMI_STATUS_API_FAILED);
   EXPECT_EQ(g_mtu_probes, 0);
+
+  g_status[kRdma] = SMI_NIC_STATUS_SUCCESS;
+  EXPECT_EQ(amdsmi_get_ainic_info(nic.handle(), info.get()), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(g_mtu_probes, 1);
+}
+
+// A read that lists no RDMA device, as with the RDMA driver unbound, has no port to set the MTU
+// on, so it does not start the probe either. The first read that lists one does.
+TEST_F(NicUnit, EmptyRdmaReadDoesNotProbeTheMtu) {
+  const auto discovered = DiscoveredRdmaPort();
+  RegisteredNic nic(*discovered);
+  nic_set_info_getters_for_testing(&CountingGetters());
+  g_mtu_probes = 0;
+  auto info = std::make_unique<AMDSmiAINICDevice::AINICInfo>();
+  auto rdma = std::make_unique<amdsmi_nic_rdma_devices_info_t>();
+
+  g_status[kRdma] = SMI_NIC_STATUS_DRIVER_NOT_LOADED;
+  EXPECT_EQ(amdsmi_get_ainic_info(nic.handle(), info.get()), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(info->rdma_dev.num_rdma_dev, 0);
+  EXPECT_EQ(amdsmi_get_nic_rdma_dev_info(nic.handle(), rdma.get()), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(rdma->num_rdma_dev, 0);
+  EXPECT_EQ(g_mtu_probes, 0);
+
   g_status[kRdma] = SMI_NIC_STATUS_SUCCESS;
   EXPECT_EQ(amdsmi_get_nic_rdma_dev_info(nic.handle(), rdma.get()), AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(g_mtu_probes, 1);

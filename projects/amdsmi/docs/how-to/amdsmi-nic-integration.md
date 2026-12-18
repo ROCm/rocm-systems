@@ -610,7 +610,8 @@ reported.
 device in a short-lived child process, because opening it loads the vendor's
 user-space provider, which can crash or hang. The child is stopped after two
 seconds and handles fatal signals itself, so a failing provider costs the MTU and
-nothing else. The MTUs are probed on the first call and not refreshed.
+nothing else. The MTUs are probed on the first call that lists an RDMA device,
+and not refreshed.
 
 ### NIC statistics
 

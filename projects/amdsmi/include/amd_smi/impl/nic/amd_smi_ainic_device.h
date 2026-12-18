@@ -45,9 +45,9 @@ class AMDSmiAINICDevice : public AMDSmiProcessor {
   const amdsmi_nic_driver_info_t& driver() const { return ai_nic_info_.driver; }
   const amdsmi_nic_numa_info_t& numa() const { return ai_nic_info_.numa; }
   const amdsmi_nic_port_info_t& port() const { return ai_nic_info_.port; }
-  // The RDMA MTU is probed on first use (the probe forks per port) and read under the fill's
-  // lock. read_rdma_dev() reads the RDMA info now and sets that MTU on it, matching by device
-  // name and port number.
+  // read_rdma_dev() reads the RDMA info now and sets the RDMA MTU on it, matching by device name
+  // and port number. The MTU is probed (the probe forks per port) by the first read that lists an
+  // RDMA device, and read under the fill's lock.
   amdsmi_status_t read_rdma_dev(amdsmi_nic_rdma_devices_info_t& rdma_dev) const;
   uint8_t nic_type() const { return ai_nic_info_.type; }
   uint32_t capability() const { return ai_nic_info_.capability; }
