@@ -2487,9 +2487,6 @@ memory:
     tags: [transfer, image, P1]
   Unit_hipDrvMemcpy3DAsync_Positive_Basic:
     <<: *level_default
-    disabled:
-      targets: [amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated; gfx1201 (amd_wsl) FAIL: false -> false."
     tags: [transfer, P1]
   Unit_hipDrvMemcpy3DAsync_Positive_Synchronization_Behavior:
     <<: *level_default
@@ -3153,15 +3150,9 @@ memory:
     tags: [alloc, P1]
   Unit_hipHostAlloc_Basic:
     <<: *level_default
-    disabled:
-      targets: [amd_windows, amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated; temporarily disabled after Windows PSDB failed (SWDEV-468258), gfx1201 (amd_windows) FAIL: false -> false and gfx1201 (amd_wsl) FAIL: false -> false."
     tags: [alloc, P1]
   Unit_hipHostAlloc_Default:
     <<: *level_default
-    disabled:
-      targets: [amd_windows, amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated; temporarily disabled after Windows PSDB failed (SWDEV-468258), gfx1201 (amd_windows) FLAKY (passed then failed within 10 runs) and gfx1201 (amd_wsl) FAIL: false -> false."
     tags: [alloc, P1]
   Unit_hipHostAlloc_Negative_NonCoherent:
     <<: *level_default
