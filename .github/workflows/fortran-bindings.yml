@@ -26,7 +26,7 @@ permissions:
 
 env:
   # Bump on purpose: a generator change must not fail unrelated header PRs.
-  GENERATOR_REF: c73ff72a47f5203a54862d51a388e63dcfd37541
+  GENERATOR_REF: 21be8c593214e889de310e991ba529d59f3369a2
 
 jobs:
   generate:
@@ -62,8 +62,14 @@ jobs:
           version: '1.12'
       - uses: julia-actions/cache@9353db09a0f2bbbdec6f41791918c75d37391b36 # v3.5.0
 
-      - name: Install gfortran
-        run: sudo apt-get update && sudo apt-get install -y gfortran
+      # amdflang comes from rocm-sdk-core on TheRock's stable index, which holds
+      # releases only, so this takes the latest release.
+      - name: Install amdflang
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/rocm"
+          "${RUNNER_TEMP}/rocm/bin/pip" install --index-url https://stable.repo.amd.com/rocm/whl-next/ rocm-sdk-core
+          "${RUNNER_TEMP}/rocm/bin/pip" show rocm-sdk-core | grep '^Version'
+          "${RUNNER_TEMP}/rocm/bin/amdflang" --version
 
       - name: Generate the binding
         env:
@@ -82,8 +88,9 @@ jobs:
           fi
           generator/gen.sh "${overwrite[@]}" "${LIB}"
 
-      - name: Compile the binding with gfortran
+      - name: Compile the binding with amdflang
         env:
+          FC: ${{ runner.temp }}/rocm/bin/amdflang
           ROCM_FORTRAN_DIR: ${{ runner.temp }}/fortran/rocm-systems
         run: bash generator/check_mods.sh
 
