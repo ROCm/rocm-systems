@@ -477,6 +477,12 @@ std::string GetAdjacentThunkLibraryPath(const std::string& library_name) {
       HSAKMT_PFN(hsaKmtMemoryCpuMap) = (HSAKMT_DEF(hsaKmtMemoryCpuMap)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtMemoryCpuMap");
       if (HSAKMT_PFN(hsaKmtMemoryCpuMap) == nullptr) goto LOAD_ERROR;
 
+      /* Optional: a thunk predating this API leaves these null and callers treat that as
+         "not supported", rather than failing to load the runtime at all. */
+      HSAKMT_PFN(hsaKmtMemoryCpuMapToVa) = (HSAKMT_DEF(hsaKmtMemoryCpuMapToVa)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtMemoryCpuMapToVa");
+      HSAKMT_PFN(hsaKmtMemoryCpuUnmapFromVa) = (HSAKMT_DEF(hsaKmtMemoryCpuUnmapFromVa)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtMemoryCpuUnmapFromVa");
+      HSAKMT_PFN(hsaKmtMemoryCopyLinear) = (HSAKMT_DEF(hsaKmtMemoryCopyLinear)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtMemoryCopyLinear");
+
       HSAKMT_PFN(hsaKmtGetNodeWallclockFrequency) = (HSAKMT_DEF(hsaKmtGetNodeWallclockFrequency)*)rocr::os::GetExportAddress(thunk_handle, "hsaKmtGetNodeWallclockFrequency");
       if (HSAKMT_PFN(hsaKmtGetNodeWallclockFrequency) == nullptr) goto LOAD_ERROR;
 
@@ -632,6 +638,18 @@ LOAD_ERROR:
       HSAKMT_PFN(hsaKmtMemoryGetCpuAddr) = (HSAKMT_DEF(hsaKmtMemoryGetCpuAddr)*)(&hsaKmtMemoryGetCpuAddr);
       HSAKMT_PFN(hsaKmtGetAmdGPUDeviceFd) = (HSAKMT_DEF(hsaKmtGetAmdGPUDeviceFd)*)(&hsaKmtGetAmdGPUDeviceFd);
       HSAKMT_PFN(hsaKmtMemoryCpuMap) = (HSAKMT_DEF(hsaKmtMemoryCpuMap)*)(&hsaKmtMemoryCpuMap);
+#if defined(_WIN32)
+      // A WSL/DXG notion, bound through librocdxg on the dynamic branch. Taking the address
+      // here would fail to link if the native thunk does not export them; KfdDriver guards
+      // each call on a null pfn, exactly as for HSAKMT_STATUS_NOT_IMPLEMENTED.
+      HSAKMT_PFN(hsaKmtMemoryCpuMapToVa) = nullptr;
+      HSAKMT_PFN(hsaKmtMemoryCpuUnmapFromVa) = nullptr;
+      HSAKMT_PFN(hsaKmtMemoryCopyLinear) = nullptr;
+#else
+      HSAKMT_PFN(hsaKmtMemoryCpuMapToVa) = (HSAKMT_DEF(hsaKmtMemoryCpuMapToVa)*)(&hsaKmtMemoryCpuMapToVa);
+      HSAKMT_PFN(hsaKmtMemoryCpuUnmapFromVa) = (HSAKMT_DEF(hsaKmtMemoryCpuUnmapFromVa)*)(&hsaKmtMemoryCpuUnmapFromVa);
+      HSAKMT_PFN(hsaKmtMemoryCopyLinear) = (HSAKMT_DEF(hsaKmtMemoryCopyLinear)*)(&hsaKmtMemoryCopyLinear);
+#endif
       HSAKMT_PFN(hsaKmtGetNodeWallclockFrequency) = (HSAKMT_DEF(hsaKmtGetNodeWallclockFrequency)*)(&hsaKmtGetNodeWallclockFrequency);
 
       DRM_PFN(amdgpu_device_initialize) = (DRM_DEF(amdgpu_device_initialize)*)(&amdgpu_device_initialize);
