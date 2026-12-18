@@ -9,6 +9,7 @@
 #include "rocjitsu/code/kernel_symbol.h"
 #include "rocjitsu/kmd/linux/host_mapping_lock.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
+#include "rocjitsu/kmd/linux/private_kfd_fd.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory_access.h"
 #include "rocjitsu/vm/amdgpu/l1_scalar_cache.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
@@ -4237,6 +4238,37 @@ TEST(GpuMemoryTest, UnreadableProcMapsIsNotReportedAsAProtectionViolation) {
 
   EXPECT_EQ(answer, amdgpu::PageWritability::Indeterminate)
       << "a writable page was called unwritable because procfs could not be opened";
+}
+
+// A displaced file may still be flushing after the source has
+// closed. A simultaneous native receive also excludes table copies.
+TEST(GpuMemoryTest, PendingRedirectAndReceivePreserveWriteChecks) {
+  using amdgpu::GpuMemoryTestAccess;
+  using amdgpu::PageWritability;
+  using rocjitsu::PrivateKfdFd;
+  IdentityHostPage page;
+  ASSERT_NE(page.data, nullptr);
+  const int source = open("/dev/null", O_RDONLY);
+  // The two files have the same identity. A pending redirect
+  // supplies no evidence about whether Linux sampled its source.
+  const int target = open("/dev/null", O_RDONLY);
+  ASSERT_GE(source, 3);
+  ASSERT_GE(target, 3);
+  PrivateKfdFd::Replacement swap;
+  ASSERT_TRUE(swap.reserve(source, target));
+  EXPECT_EQ(dup2(source, target), target);
+  EXPECT_EQ(close(source), 0);
+  PrivateKfdFd::install([&] {
+    EXPECT_EQ(GpuMemoryTestAccess::page_writability(page.data), PageWritability::Writable);
+    EXPECT_EQ(mprotect(page.data, KfdProcess::kPageSize, PROT_READ), 0);
+    EXPECT_NE(GpuMemoryTestAccess::page_writability(page.data), PageWritability::Writable);
+    EXPECT_EQ(mprotect(page.data, KfdProcess::kPageSize, PROT_NONE), 0);
+    EXPECT_NE(GpuMemoryTestAccess::page_writability(page.data), PageWritability::Writable);
+    return 0;
+  });
+  swap.returned();
+  swap.finish(true);
+  EXPECT_EQ(close(target), 0);
 }
 
 /// @brief Absent memory and protected memory are different faults.

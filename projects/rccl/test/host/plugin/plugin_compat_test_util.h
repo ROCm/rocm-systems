@@ -34,7 +34,8 @@ inline ncclResult_t RecordConnect(void* ctx, void* handles[], int nranks, int ra
   return ncclInProgress;
 }
 
-// Calls the adapter's connect() with a set abort flag; the older plugin must get every other argument unchanged.
+// Calls the adapter's connect() with a set abort flag, then with none (the flag may be NULL); the older plugin must
+// get every other argument unchanged.
 template <typename Adapter>
 void ExpectConnectForwardsAllButTheAbortFlag(const Adapter* adapter) {
   g_connect = {};
@@ -50,6 +51,9 @@ void ExpectConnectForwardsAllButTheAbortFlag(const Adapter* adapter) {
   EXPECT_EQ(2, g_connect.rank);
   EXPECT_EQ(listen, g_connect.listenComm);
   EXPECT_EQ(&collComm, g_connect.collComm);
+  g_connect = {};
+  EXPECT_EQ(ncclInProgress, adapter->connect(ctx, handles, 4, 2, listen, &collComm, nullptr));
+  EXPECT_EQ(listen, g_connect.listenComm);
 }
 
 }  // namespace plugin_compat_test

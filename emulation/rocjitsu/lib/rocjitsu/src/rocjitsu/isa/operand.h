@@ -70,7 +70,8 @@ public:
     if (count == 0) {
       return;
     }
-    rj_array_copy_u32(cpu_flags_, values, data_ + lane_base, static_cast<int>(count), bit_mask);
+    rj_internal_array_copy_u32(cpu_flags_, values, data_ + lane_base, static_cast<int>(count),
+                               bit_mask);
   }
 
   // Publish a complete window, retaining shared-register mirroring in this owner.
@@ -91,8 +92,8 @@ public:
         }
         return;
       }
-      rj_array_copy_masked_u32(cpu_flags_, data_ + lane_base, values, static_cast<int>(count), mask,
-                               bit_mask);
+      rj_internal_array_copy_masked_u32(cpu_flags_, data_ + lane_base, values,
+                                        static_cast<int>(count), mask, bit_mask);
       return;
     }
     assert(lane_count_ == 64);
@@ -123,11 +124,11 @@ public:
       const uint32_t chunk = std::min(count - offset, 32U - lane % 32);
       const uint64_t selected = (mask >> offset) & util::mask<uint64_t>(chunk);
       if (selected) {
-        rj_array_copy_masked_u32(cpu, data_ + lane, values + offset, static_cast<int>(chunk),
-                                 selected, bit_mask);
+        rj_internal_array_copy_masked_u32(cpu, data_ + lane, values + offset,
+                                          static_cast<int>(chunk), selected, bit_mask);
         // Mirror the complete updated word, including preserved bytes.
-        rj_array_copy_masked_u32(cpu, data_ + (lane ^ 32), data_ + lane, static_cast<int>(chunk),
-                                 selected, UINT32_MAX);
+        rj_internal_array_copy_masked_u32(cpu, data_ + (lane ^ 32), data_ + lane,
+                                          static_cast<int>(chunk), selected, UINT32_MAX);
       }
       offset += chunk;
     }
@@ -160,7 +161,8 @@ public:
     if (count == 0) {
       return;
     }
-    rj_array_copy_u32(cpu_flags_, values, data_ + lane_base, static_cast<int>(count), bit_mask);
+    rj_internal_array_copy_u32(cpu_flags_, values, data_ + lane_base, static_cast<int>(count),
+                               bit_mask);
   }
 
 private:

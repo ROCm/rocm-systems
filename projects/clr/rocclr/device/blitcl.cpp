@@ -99,10 +99,11 @@ const char* BlitLinearSourceCode = BLIT_KERNELS(
     }
 
     // copy_mode is the element size (16 or 4) for a cached copy. Above 16 it selects a 16-byte
-    // copy with nontemporal stores (17) or nontemporal loads and stores (18). The range check
-    // keeps the compiler from turning the selection into a switch, so the cached 16-byte loop
-    // stays first. Each mode has its own loop: with a shared loop the compiler merges the plain
-    // and nontemporal accesses and drops the hint.
+    // copy with nontemporal stores (17), nontemporal loads and stores (18), or a cached copy
+    // that keeps four loads in flight (19). The range check keeps the compiler from turning the
+    // selection into a switch, so the cached 16-byte loop stays first. Each mode has its own
+    // loop: with a shared loop the compiler merges the plain and nontemporal accesses and drops
+    // the hint.
     __kernel void __amd_rocclr_copyBuffer(__global uchar* src, __global uchar* dst, ulong size,
                                           uint remainder, uint copy_mode, ulong end_ptr,
                                           uint next_chunk, uint workgroup_size) {
@@ -117,6 +118,30 @@ const char* BlitLinearSourceCode = BLIT_KERNELS(
         while ((ulong)(&dstD[id]) < end_ptr) {
           dstD[id] = srcD[id];
           id += next_chunk;
+        }
+      } else if (copy_mode == sizeof(ulong2) + 3) {
+        __global ulong2* srcD = (__global ulong2*)(src);
+        __global ulong2* dstD = (__global ulong2*)(dst);
+        // A pointer compare against end_ptr cannot be evaluated ahead, so only one load is
+        // ever in flight. An element count can: end_ptr - dstD is a multiple of sizeof(ulong2).
+        ulong n_elems = (end_ptr - (ulong)dstD) / sizeof(ulong2);
+        ulong stride = next_chunk;
+        if (id + 3 * stride < n_elems) {
+          ulong2 r0 = srcD[id], r1 = srcD[id + stride];
+          ulong2 r2 = srcD[id + 2 * stride], r3 = srcD[id + 3 * stride];
+          ulong c0 = id, c1 = id + stride, c2 = id + 2 * stride, c3 = id + 3 * stride;
+          for (id += 4 * stride; id + 3 * stride < n_elems; id += 4 * stride) {
+            ulong2 n0 = srcD[id], n1 = srcD[id + stride];
+            ulong2 n2 = srcD[id + 2 * stride], n3 = srcD[id + 3 * stride];
+            dstD[c0] = r0; dstD[c1] = r1; dstD[c2] = r2; dstD[c3] = r3;
+            r0 = n0; r1 = n1; r2 = n2; r3 = n3;
+            c0 = id; c1 = id + stride; c2 = id + 2 * stride; c3 = id + 3 * stride;
+          }
+          dstD[c0] = r0; dstD[c1] = r1; dstD[c2] = r2; dstD[c3] = r3;
+        }
+        // Whatever the four-wide passes left.
+        for (; id < n_elems; id += stride) {
+          dstD[id] = srcD[id];
         }
       } else if (copy_mode > sizeof(ulong2)) {
         __global ulong2* srcD = (__global ulong2*)(src);

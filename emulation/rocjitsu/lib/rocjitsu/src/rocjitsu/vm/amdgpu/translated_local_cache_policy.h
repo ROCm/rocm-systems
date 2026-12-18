@@ -27,9 +27,8 @@ struct TranslatedLocalLine {
 inline uint64_t translated_mapping_attributes(const VmTranslation &translation) {
   const VmPermissions rights = translation.permissions;
   return static_cast<uint64_t>(translation.mtype) |
-         (translation.gfx12_pte_mtype
-              ? (static_cast<uint64_t>(*translation.gfx12_pte_mtype) + 1) << 8
-              : 0) |
+         (translation.gfx_pte_mtype ? (static_cast<uint64_t>(*translation.gfx_pte_mtype) + 1) << 8
+                                    : 0) |
          (static_cast<uint64_t>(rights.readable) << 16) |
          (static_cast<uint64_t>(rights.writable) << 17) |
          (static_cast<uint64_t>(rights.executable) << 18);

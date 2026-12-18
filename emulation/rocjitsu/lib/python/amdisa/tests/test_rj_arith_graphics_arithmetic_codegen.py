@@ -57,7 +57,7 @@ def test_mullit_loose_policy_and_modifiers(arch):
         'OMOD_2',
         'CLAMP',
     ):
-        assert 'RJ_ARITH_ALU_' + modifier in body
+        assert 'RJ_INTERNAL_ARITH_ALU_' + modifier in body
     suffix = {
         'rdna1': '_gfx10',
         'rdna2': '_gfx10',
@@ -66,10 +66,14 @@ def test_mullit_loose_policy_and_modifiers(arch):
         'rdna4': '_gfx12',
         'cdna5': '_gfx1250',
     }[arch]
-    assert_routes_symbol(body, f'rj_arith_v_mullit_f32_w32{suffix}')
-    assert_routes_symbol(body, f'rj_arith_v_mullit_f32_w64{suffix}')
-    assert routes_symbol(body, 'rj_arith_v_mullit_f32_w32_gfx12') == (arch == 'rdna4')
-    assert routes_symbol(body, 'rj_arith_v_mullit_f32_w32_gfx1250') == (arch == 'cdna5')
+    assert_routes_symbol(body, f'rj_internal_arith_v_mullit_f32_w32{suffix}')
+    assert_routes_symbol(body, f'rj_internal_arith_v_mullit_f32_w64{suffix}')
+    assert routes_symbol(body, 'rj_internal_arith_v_mullit_f32_w32_gfx12') == (
+        arch == 'rdna4'
+    )
+    assert routes_symbol(body, 'rj_internal_arith_v_mullit_f32_w32_gfx1250') == (
+        arch == 'cdna5'
+    )
     assert (
         gen_mullit(
             context('cdna2', 'V_MULLIT_F32', ['d'], ['a', 'b', 'c'], is_vop3=True)
@@ -84,15 +88,19 @@ def test_interp_operand_controls_and_policy(arch, name):
     body = gen_interp(
         context(arch, name, ['d'], ['a', 'b', 'c'], enc_name='ENC_VINTERP')
     )
-    assert_routes_to(body, 'rj_arith_' + name.lower(), '')
+    assert_routes_to(body, 'rj_internal_arith_' + name.lower(), '')
     assert 'gfx115_interp' not in body
     assert 'arithmetic_flags()' in body
     assert 'reports_state' not in body
     assert 'wait_exp' not in body
     assert 'd, a, b, c' in body
-    assert ('RJ_ARITH_ALU_HIGH_A' in body) == ('F16' in name)
-    assert ('RJ_ARITH_ALU_HIGH_C' in body) == ('F16' in name and '_P10_' in name)
-    assert ('RJ_ARITH_ALU_HIGH_D' in body) == ('F16' in name and '_P2_' in name)
+    assert ('RJ_INTERNAL_ARITH_ALU_HIGH_A' in body) == ('F16' in name)
+    assert ('RJ_INTERNAL_ARITH_ALU_HIGH_C' in body) == (
+        'F16' in name and '_P10_' in name
+    )
+    assert ('RJ_INTERNAL_ARITH_ALU_HIGH_D' in body) == (
+        'F16' in name and '_P2_' in name
+    )
     assert (
         gen_interp(
             context('cdna5', name, ['d'], ['a', 'b', 'c'], enc_name='ENC_VINTERP')
@@ -139,17 +147,17 @@ def test_cube_reuses_ternary_adapter_and_guest_policies(arch):
     for name in CUBE_NAMES:
         body = gen_cube(context(arch, name, ['dst'], ['x', 'y', 'z'], is_vop3=True))
         arch_suffix = '_gfx12' if arch == 'rdna4' else ''
-        api = 'rj_arith_' + name.lower()
-        assert_routes_symbol(body, api + '_w64' + arch_suffix)
+        func = 'rj_internal_arith_' + name.lower()
+        assert_routes_symbol(body, func + '_w64' + arch_suffix)
         assert 'execute_dpp_ternary32' in body.native_dpp
         assert 'decode_native_dpp(*this, wf)' in body.native_dpp
-        assert_routes_symbol(body.native_dpp, api + '_w32' + arch_suffix)
+        assert_routes_symbol(body.native_dpp, func + '_w32' + arch_suffix)
         assert 'execute_ternary32' in body
         assert 'wf.exec() & wf.vgpr_write_mask()' in body
         assert 'arithmetic_flags()' in body
         assert 'fp_round_mode_f32()' in body
-        assert 'RJ_ARITH_FP_IEEE_MODE' in body
-        assert ('RJ_ARITH_FP_DX10_CLAMP_OFF' in body) == (arch == 'rdna3')
+        assert 'RJ_INTERNAL_ARITH_FP_IEEE_MODE' in body
+        assert ('RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF' in body) == (arch == 'rdna3')
         assert 'arithmetic_reports_fp_status' not in body
         for modifier in (
             'ABS_A',
@@ -161,7 +169,7 @@ def test_cube_reuses_ternary_adapter_and_guest_policies(arch):
             'OMOD_2',
             'CLAMP',
         ):
-            assert 'RJ_ARITH_ALU_' + modifier in body
+            assert 'RJ_INTERNAL_ARITH_ALU_' + modifier in body
         assert gen_cube(context(arch, name, ['dst'], ['x', 'y'], is_vop3=True)) is None
         assert (
             gen_cube(context(arch, name, ['dst'], ['x', 'y', 'z'], is_vop3=False))
@@ -178,8 +186,8 @@ def test_cdna_cube_reuses_matching_nan_and_omod_policy(arch):
     for name in sorted(CUBE_NAMES):
         body = gen_cube(context(arch, name, ['d'], ['x', 'y', 'z'], is_vop3=True))
         suffix = '_gfx12' if arch == 'cdna5' else ''
-        assert_routes_to(body, f'rj_arith_{name.lower()}', suffix)
-        assert ('RJ_ARITH_FP_DX10_CLAMP_OFF' in body) == (arch != 'cdna5')
+        assert_routes_to(body, f'rj_internal_arith_{name.lower()}', suffix)
+        assert ('RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF' in body) == (arch != 'cdna5')
         assert 'wf.fp_round_mode_f32()' in body
         assert 'wf.ieee_mode()' in body
         assert 'd, x, y, z' in body
@@ -210,7 +218,7 @@ def test_older_graphics_routes_and_preserves_interpolation_dispatch(arch):
                     assert 'amdgpu::execute_gfx10_interp<' in body
                 elif arch == 'rdna3_5':
                     assert 'amdgpu::arith::execute_interp<' in body
-                    assert 'rj_arith_v_interp_' in body
+                    assert 'rj_internal_arith_v_interp_' in body
                     assert 'gfx115_interp' not in body
                 else:
                     assert (
@@ -222,7 +230,7 @@ def test_older_graphics_routes_and_preserves_interpolation_dispatch(arch):
                     '#include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h"'
                     in source
                 )
-                assert 'rj_arith_v_' + family.lower() in body
+                assert 'rj_internal_arith_v_' + family.lower() in body
                 assert 'amdgpu::execute_v_' not in body
     assert found['Cube'] == (8 if arch == 'rdna3_5' else 4)
     assert found['Mullit'] == (

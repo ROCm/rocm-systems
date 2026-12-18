@@ -64,7 +64,7 @@ static uint64_t detect_cpu_flags() {
 
   return rocjitsu::cpu::decode_cpu(s);
 #else
-  return RJ_CPU_BASELINE;
+  return RJ_INTERNAL_CPU_BASELINE;
 #endif
 }
 
@@ -72,13 +72,13 @@ namespace {
 constexpr struct {
   uint64_t level;
   const char *name;
-} cpu_levels[] = {{RJ_CPU_BASELINE, "scalar"},
-                  {RJ_CPU_X86_64_V3, "x86-64-v3"},
-                  {RJ_CPU_X86_64_V4, "x86-64-v4"},
-                  {RJ_CPU_X86_64_ZEN4, "x86-64-zen4"}};
+} cpu_levels[] = {{RJ_INTERNAL_CPU_BASELINE, "scalar"},
+                  {RJ_INTERNAL_CPU_X86_64_V3, "x86-64-v3"},
+                  {RJ_INTERNAL_CPU_X86_64_V4, "x86-64-v4"},
+                  {RJ_INTERNAL_CPU_X86_64_ZEN4, "x86-64-zen4"}};
 } // namespace
 
-uint64_t rj_cpu_init_flags(const char *cpu_level) {
+uint64_t rj_internal_cpu_init_flags(const char *cpu_level) {
   if (!cpu_level) {
     return detect_cpu_flags();
   }
@@ -87,12 +87,12 @@ uint64_t rj_cpu_init_flags(const char *cpu_level) {
       return entry.level;
     }
   }
-  return RJ_CPU_BASELINE;
+  return RJ_INTERNAL_CPU_BASELINE;
 }
 
-const char *rj_cpu_name(uint64_t flags) {
+const char *rj_internal_cpu_name(uint64_t flags) {
   for (const auto &entry : cpu_levels) {
-    if ((flags & RJ_CPU_LEVEL_MASK) == entry.level) {
+    if ((flags & RJ_INTERNAL_CPU_LEVEL_MASK) == entry.level) {
       return entry.name;
     }
   }
