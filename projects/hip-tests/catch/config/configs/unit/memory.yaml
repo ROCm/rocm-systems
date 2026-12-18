@@ -1474,6 +1474,9 @@ memory:
   Unit_hipPointerGetAttributes_GpuIter_Unregistered_Memory:
     <<: *level_default
     tags: [query, P1]
+  Unit_hipPointerGetAttributes_ConcurrentFreeStress:
+    <<: *level_default
+    tags: [query, P1]
   Unit_hipExtMallocWithFlags_Positive_Basic:
     <<: *level_default
     tags: [alloc, P0]

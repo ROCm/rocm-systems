@@ -148,6 +148,22 @@ uint ReferenceCountedObject::retain() {
   return prev + 1;
 }
 
+bool ReferenceCountedObject::tryRetain() {
+  // CAS loop: increment only while the count is strictly positive. A count of 0
+  // means the last reference has been dropped and the object is being destroyed
+  // (or has been); retaining it would resurrect it and cause a double-free.
+  uint expected = referenceCount_.load(std::memory_order_relaxed);
+  while (expected != 0) {
+    if (referenceCount_.compare_exchange_weak(expected, expected + 1,
+                                              std::memory_order_acq_rel,
+                                              std::memory_order_relaxed)) {
+      return true;
+    }
+    // expected is refreshed by compare_exchange_weak on failure; loop again.
+  }
+  return false;
+}
+
 uint ReferenceCountedObject::release() {
   uint newCount = referenceCount_.fetch_sub(1, std::memory_order_acq_rel) - 1;
   if (newCount == 0) {

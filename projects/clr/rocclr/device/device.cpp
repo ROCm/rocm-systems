@@ -401,6 +401,28 @@ MemObjMap::LookupResult MemObjMap::findMemObjNoLock(const void* ptr, Device* dev
   return {nullptr, 0, 0};
 }
 
+// MemObjMap::FindMemObjRef out-of-line definitions. They live here, not in
+// device.hpp, because release() is virtual on amd::Memory and the header only
+// sees an incomplete type.
+
+MemObjMap::FindMemObjRef::~FindMemObjRef() {
+  if (mem_ != nullptr) mem_->release();
+}
+
+MemObjMap::FindMemObjRef& MemObjMap::FindMemObjRef::operator=(FindMemObjRef&& other) noexcept {
+  if (this != &other) {
+    reset();
+    mem_ = other.mem_;
+    other.mem_ = nullptr;
+  }
+  return *this;
+}
+
+void MemObjMap::FindMemObjRef::reset() {
+  if (mem_ != nullptr) mem_->release();
+  mem_ = nullptr;
+}
+
 amd::Memory* MemObjMap::FindMemObj(const void* k, size_t* offset, Device* dev) {
   std::shared_lock lock(AllocatedLock_);
   auto result = findMemObjNoLock(k, dev);
@@ -408,6 +430,29 @@ amd::Memory* MemObjMap::FindMemObj(const void* k, size_t* offset, Device* dev) {
     *offset = result.offset;
   }
   return result.memory;
+}
+
+MemObjMap::FindMemObjRef MemObjMap::FindMemObjRetained(const void* k, size_t* offset, Device* dev) {
+  FindMemObjRef ref;
+  std::shared_lock lock(AllocatedLock_);
+  auto result = findMemObjNoLock(k, dev);
+  if (result.memory != nullptr) {
+    // Retain under AllocatedLock_ so a concurrent RemoveMemObj + release cannot
+    // destroy the object while the caller still uses it. tryRetain() (rather than
+    // retain()) tolerates the free path having already dropped its reference: if
+    // the count is already 0, the object is being destroyed, so return empty
+    // instead of resurrecting it (#18131). Note this is only safe because free
+    // paths remove the map entry under AllocatedLock_ before their final
+    // release(); a stale entry with a zeroed count could otherwise still match
+    // the range check above (release() stores 1 before delete this).
+    if (result.memory->tryRetain()) {
+      ref.set(result.memory);
+    }
+  }
+  if (offset != nullptr) {
+    *offset = result.offset;
+  }
+  return ref;
 }
 
 amd::Memory* MemObjMap::FindOverlap(const void* ptr, size_t size) {
@@ -686,6 +731,33 @@ amd::Memory* MemObjMap::FindVirtualMemObj(const void* k) {
   } else {
     return nullptr;
   }
+}
+
+MemObjMap::FindMemObjRef MemObjMap::FindVirtualMemObjRetained(const void* k) {
+  FindMemObjRef ref;
+  std::shared_lock lock(AllocatedLock_);
+  uintptr_t key = reinterpret_cast<uintptr_t>(k);
+  auto it = VirtualMemObjMap_.upper_bound(key);
+  if (it == VirtualMemObjMap_.begin()) {
+    return ref;
+  }
+
+  --it;
+  amd::Memory* mem = it->second;
+  if (key >= it->first && key < (it->first + mem->getSize())) {
+    // Retain under AllocatedLock_ so a concurrent removal + release cannot destroy
+    // the object while the caller still uses it. tryRetain() (rather than retain())
+    // tolerates the free path having already dropped its reference: if the count is
+    // already 0, the object is being destroyed, so return empty instead of
+    // resurrecting it (#18131). This relies on hipMemAddressFree removing the
+    // VirtualMemObjMap_ entry before its final release(), so a stale entry with a
+    // zeroed count cannot still match the range check above (release() stores 1
+    // before delete this).
+    if (mem->tryRetain()) {
+      ref.set(mem);
+    }
+  }
+  return ref;
 }
 
 void MemObjMap::AddIpcHandleMemObj(const IpcMemHandle& k, amd::Memory* v) {
