@@ -9,9 +9,11 @@ from pathlib import Path
 import subprocess
 
 
-def run(command: list[str], environment: dict[str, str] | None = None) -> str:
+def run(
+    command: list[str], environment: dict[str, str] | None = None, *, cwd: Path | None = None
+) -> str:
     completed = subprocess.run(
-        command, capture_output=True, text=True, check=False, env=environment
+        command, capture_output=True, text=True, check=False, env=environment, cwd=cwd
     )
     if completed.returncode:
         raise RuntimeError(
