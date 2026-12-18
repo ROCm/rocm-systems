@@ -20,6 +20,7 @@
 #include <functional>
 #include <initializer_list>
 #include <map>
+#include <array>
 #include <memory>
 #include <new>
 #include <optional>
@@ -134,6 +135,9 @@ static int g_trRingChannelsInstalled = -1;
 #undef __get_cpuid
 #undef ncclOsTopoGetStrFromSys
 #undef ncclIommuPassthroughOk
+
+// After the unit: its headers must be first included under the free()/calloc() seam above.
+#include "fakes/topo_net_stubs.h"  // g_rcclTopoGetRecvPxnRanks
 
 // These net fakes live here, not in init_fakes.cc: they set comm->ncclNet, which needs the layout only this TU sees.
 static ncclNet_t g_microFakeNet = [] {
@@ -12353,6 +12357,7 @@ struct Tr_AllGatherInfo {
   float localNetBw;
   int localCollNetCount;
   int isAllNvlink;
+  int pxnRecvRelay;
   bool nicFused;
   int minCTAs;
   int maxCTAs;
@@ -13486,6 +13491,86 @@ TEST_F(InitMicrotest, InitTransportsRank_EveryPeerAllNvlink_KeepsIsAllNvlinkSet)
   EXPECT_EQ(1, c.get()->isAllNvlink);  // positive anchor for the clear above
 }
 
+// Receive-side PXN (RCCL_PXN_RECV): each rank reports whether a P2P receive of its own may be relayed, and
+// one such rank is enough for the communicator to leave user buffers unregistered (comm->pxnRecvUsed).
+TEST_F(InitMicrotest, InitTransportsRank_RecvPxnOff_AsksNothingAndNoRankRelays) {
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  ScopedHook mayRelay(g_rcclTopoRecvPxnMayRelay, [](ncclComm*, int* may) {
+    *may = 1;
+    return ncclSuccess;
+  });
+  int reported = -1;
+  const auto gathers = Tr_InstallGathers(c, {}, [&](int r, Tr_AllGatherInfo& row) {
+    if (r == 0) reported = row.pxnRecvRelay;
+  });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_EQ(0, mayRelay.calls);
+  EXPECT_EQ(0, reported);
+  EXPECT_FALSE(c.get()->pxnRecvUsed);
+}
+
+TEST_F(InitMicrotest, InitTransportsRank_RecvPxnOn_ReportsWhatTheTopologyAnswersForThisRank) {
+  for (int value : {1, 2}) {
+    for (int answer : {0, 1}) {
+      SCOPED_TRACE(testing::Message() << "RCCL_PXN_RECV=" << value << " may relay " << answer);
+      SetParams({{"RCCL_PXN_RECV", value}});
+      TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+      Tr_ReachAllGather3(c, "gfx900");
+      ScopedHook mayRelay(g_rcclTopoRecvPxnMayRelay, [&](ncclComm* comm, int* may) {
+        EXPECT_EQ(c.get(), comm);
+        *may = answer;
+        return ncclSuccess;
+      });
+      int reported = -1;
+      const auto gathers = Tr_InstallGathers(c, {}, [&](int r, Tr_AllGatherInfo& row) {
+        if (r == 0) reported = row.pxnRecvRelay;
+      });
+      EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+      EXPECT_EQ(1, mayRelay.calls);
+      EXPECT_EQ(answer, reported);
+      EXPECT_EQ(answer == 1, c.get()->pxnRecvUsed);  // every row mirrors this rank's
+    }
+  }
+}
+
+// One NIC per GPU on this node, a node with fewer NICs elsewhere: its senders must not register either.
+TEST_F(InitMicrotest, InitTransportsRank_AnyPeerMayRelayReceives_SetsPxnRecvUsed) {
+  SetParams({{"RCCL_PXN_RECV", 2}});
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  ScopedHook mayRelay(g_rcclTopoRecvPxnMayRelay, [](ncclComm*, int* may) {
+    *may = 0;
+    return ncclSuccess;
+  });
+  const auto gathers = Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) {
+    if (r == 3) row.pxnRecvRelay = 1;
+  });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_TRUE(c.get()->pxnRecvUsed);
+}
+
+// A peer that relays is honoured even where this process was started without the switch.
+TEST_F(InitMicrotest, InitTransportsRank_PeerMayRelayReceivesWithTheSwitchOffHere_SetsPxnRecvUsed) {
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  const auto gathers = Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) {
+    if (r == 1) row.pxnRecvRelay = 1;
+  });
+  EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_TRUE(c.get()->pxnRecvUsed);
+}
+
+TEST_F(InitMicrotest, InitTransportsRank_RecvPxnRelayLookupFails_PropagatesThatCode) {
+  SetParams({{"RCCL_PXN_RECV", 1}});
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx900");
+  ScopedHook mayRelay(g_rcclTopoRecvPxnMayRelay, [](ncclComm*, int*) { return ncclSystemError; });
+  const auto gathers = Tr_InstallGathers(c);
+  EXPECT_EQ(ncclSystemError, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_FALSE(c.get()->pxnRecvUsed);
+}
+
 TEST_F(InitMicrotest, InitTransportsRank_PeerOnAnotherCpuArch_MarksTheCommMixed) {
   TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
   Tr_ReachAllGather3(c, "gfx900");
@@ -14306,4 +14391,189 @@ TEST_F(InitMicrotest, ProgressCounterGpuTimerScale_RateUnavailable_FallsBackToRa
     EXPECT_EQ(0u, scale.nsPerTickFrac);
     EXPECT_NE(std::string::npos, log.find("wall-clock rate unavailable")) << "rate " << rateKHz;
   }
+}
+
+// --- Receive-side PXN through the proxy of the rank next to the NIC (rcclRecvPxnAttachProxies) ---
+// With RCCL_PXN_RECV=2 a rank receives through the proxies of other local ranks. recvSetup only uses a
+// proxy this function attached, so it lists them (rcclTopoGetRecvPxnRanks) and opens the receive side of
+// each. initTransportsRank calls it before it sets up or defers the first connection, far past the
+// rung-4 terminator; that call is pinned at configure time (CMakeLists.txt).
+namespace {
+struct RecvPxnAttachScene {
+  std::vector<int> relays;                         // what the topology lists
+  ncclResult_t listResult = ncclSuccess;
+  int connectFailsAt = -1;                         // index of the connect that fails
+  std::vector<std::array<int, 3>> connects;        // (transport, send, proxy rank)
+  std::vector<void*> freed;
+  int* listed = nullptr;
+  std::unique_ptr<ncclComm> comm = std::make_unique<ncclComm>();
+
+  ScopedHook<ncclResult_t(ncclComm*, int**, int*)> list{g_rcclTopoGetRecvPxnRanks,
+                                                        [this](ncclComm* c, int** ranks, int* n) {
+    EXPECT_EQ(comm.get(), c);
+    if (listResult != ncclSuccess) return listResult;
+    *n = (int)relays.size();
+    *ranks = nullptr;
+    if (!relays.empty()) {
+      listed = static_cast<int*>(::malloc(relays.size() * sizeof(int)));
+      std::copy(relays.begin(), relays.end(), listed);
+      *ranks = listed;
+    }
+    return ncclSuccess;
+  }};
+  ScopedHook<ncclResult_t(ncclComm*, int, int, int, ncclProxyConnector*)> connect{
+      g_proxyConnect, [this](ncclComm* c, int transport, int send, int proxyRank, ncclProxyConnector*) {
+        EXPECT_EQ(comm.get(), c);
+        connects.push_back({transport, send, proxyRank});
+        return (int)connects.size() - 1 == connectFailsAt ? ncclRemoteError : ncclSuccess;
+      }};
+  ScopedHook<void(void*)> freeSpy{g_microFree, [this](void* p) {
+    freed.push_back(p);
+    ::free(p);
+  }};
+};
+}  // namespace
+
+TEST_F(InitMicrotest, RecvPxnAttachProxies_SwitchOffOrStagingFromTheOwnProxy_AsksNothing) {
+  for (int value : {0, 1, 3}) {
+    SCOPED_TRACE(value);
+    SetParams({{"RCCL_PXN_RECV", value}});
+    RecvPxnAttachScene s;
+    s.relays = {2};
+    EXPECT_EQ(ncclSuccess, rcclRecvPxnAttachProxies(s.comm.get()));
+    EXPECT_EQ(0, s.list.calls);
+    EXPECT_EQ(0, s.connect.calls);
+  }
+  SetParams({});  // the default is off
+  RecvPxnAttachScene s;
+  EXPECT_EQ(ncclSuccess, rcclRecvPxnAttachProxies(s.comm.get()));
+  EXPECT_EQ(0, s.list.calls);
+}
+
+TEST_F(InitMicrotest, RecvPxnAttachProxies_ThroughRelayProxies_OpensTheReceiveSideOfEach) {
+  SetParams({{"RCCL_PXN_RECV", 2}});
+  RecvPxnAttachScene s;
+  s.relays = {2, 0};  // a rank that alternates between two NICs
+  EXPECT_EQ(ncclSuccess, rcclRecvPxnAttachProxies(s.comm.get()));
+  EXPECT_EQ(1, s.list.calls);
+  EXPECT_EQ((std::vector<std::array<int, 3>>{{TRANSPORT_NET, 0, 2}, {TRANSPORT_NET, 0, 0}}), s.connects);
+  EXPECT_EQ(std::vector<void*>{s.listed}, s.freed);
+}
+
+TEST_F(InitMicrotest, RecvPxnAttachProxies_RankNextToItsNic_ConnectsNothing) {
+  SetParams({{"RCCL_PXN_RECV", 2}});
+  RecvPxnAttachScene s;
+  EXPECT_EQ(ncclSuccess, rcclRecvPxnAttachProxies(s.comm.get()));
+  EXPECT_EQ(1, s.list.calls);
+  EXPECT_EQ(0, s.connect.calls);
+}
+
+TEST_F(InitMicrotest, RecvPxnAttachProxies_FailuresAreReturnedAndTheListIsFreed) {
+  SetParams({{"RCCL_PXN_RECV", 2}});
+  {
+    RecvPxnAttachScene s;
+    s.listResult = ncclInternalError;
+    EXPECT_EQ(ncclInternalError, rcclRecvPxnAttachProxies(s.comm.get()));
+    EXPECT_EQ(0, s.connect.calls);
+  }
+  RecvPxnAttachScene s;
+  s.relays = {2, 0, 1};
+  s.connectFailsAt = 1;
+  EXPECT_EQ(ncclRemoteError, rcclRecvPxnAttachProxies(s.comm.get()));
+  EXPECT_EQ(2, s.connect.calls);  // the failure ends the walk
+  EXPECT_EQ(std::vector<void*>{s.listed}, s.freed);
+}
+
+// --- RCCL_PXN_RECV=1: several processes on one relay GPU (rcclRecvPxnCheckGpuSharing) ---
+// Every process that receives through a relay GPU opens a context on it, and receives can stall once
+// several processes share that GPU. Rank 0 asks the topology how many do on its host and warns from four.
+// The call is past the rung-4 terminator and pinned at configure time (CMakeLists.txt).
+namespace {
+struct RecvPxnSharingScene {
+  int maxProcs = 0;
+  int relayRank = -1;
+  ncclResult_t result = ncclSuccess;
+  std::unique_ptr<ncclComm> comm = std::make_unique<ncclComm>();
+  ScopedHook<ncclResult_t(ncclComm*, int*, int*)> sharing{g_rcclTopoRecvPxnGpuSharing,
+                                                         [this](ncclComm* c, int* procs, int* relay) {
+    EXPECT_EQ(comm.get(), c);
+    *procs = maxProcs;
+    *relay = relayRank;
+    return result;
+  }};
+
+  RecvPxnSharingScene() { comm->pxnRecvUsed = true; }
+  std::string Run(ncclResult_t expect = ncclSuccess) {
+    return RcclUnitTesting::CaptureLog([&] { EXPECT_EQ(expect, rcclRecvPxnCheckGpuSharing(comm.get())); });
+  }
+};
+}  // namespace
+
+TEST_F(InitMicrotest, RecvPxnCheckGpuSharing_FourProcessesOnARelayGpu_WarnsAndNamesTheOtherValue) {
+  SetParams({{"RCCL_PXN_RECV", 1}});
+  RecvPxnSharingScene s;
+  s.maxProcs = 4;
+  s.relayRank = 6;
+
+  const std::string log = s.Run();
+
+  EXPECT_EQ(1, s.sharing.calls);
+  EXPECT_NE(std::string::npos, log.find("RCCL_PXN_RECV=1: 4 processes receive on the GPU of rank 6")) << log;
+  EXPECT_NE(std::string::npos, log.find("Consider RCCL_PXN_RECV=2")) << log;
+}
+
+TEST_F(InitMicrotest, RecvPxnCheckGpuSharing_FewerProcesses_SaysNothing) {
+  SetParams({{"RCCL_PXN_RECV", 1}});
+  for (int procs : {0, 1, 3}) {
+    RecvPxnSharingScene s;
+    s.maxProcs = procs;
+    s.relayRank = 2;
+
+    const std::string log = s.Run();
+
+    EXPECT_EQ(1, s.sharing.calls) << procs;
+    EXPECT_EQ(std::string::npos, log.find("RCCL_PXN_RECV")) << procs << ": " << log;
+  }
+}
+
+// Value 2 keeps every receive in the process that owns the GPU; with the switch off nothing is relayed.
+TEST_F(InitMicrotest, RecvPxnCheckGpuSharing_OnlyForStagingFromTheOwnProxy) {
+  for (int value : {0, 2}) {
+    SetParams({{"RCCL_PXN_RECV", value}});
+    RecvPxnSharingScene s;
+    s.maxProcs = 8;
+
+    const std::string log = s.Run();
+
+    EXPECT_EQ(0, s.sharing.calls) << value;
+    EXPECT_EQ(std::string::npos, log.find("RCCL_PXN_RECV")) << value;
+  }
+}
+
+TEST_F(InitMicrotest, RecvPxnCheckGpuSharing_NoRankRelaysOrNotRankZero_AsksNothing) {
+  SetParams({{"RCCL_PXN_RECV", 1}});
+  {
+    RecvPxnSharingScene s;
+    s.maxProcs = 8;
+    s.comm->pxnRecvUsed = false;  // one NIC per GPU: no P2P receive is relayed
+    s.Run();
+    EXPECT_EQ(0, s.sharing.calls);
+  }
+  RecvPxnSharingScene s;
+  s.maxProcs = 8;
+  s.comm->rank = 5;  // one line per communicator: rank 0 speaks for its host
+  const std::string log = s.Run();
+  EXPECT_EQ(0, s.sharing.calls);
+  EXPECT_EQ(std::string::npos, log.find("RCCL_PXN_RECV"));
+}
+
+TEST_F(InitMicrotest, RecvPxnCheckGpuSharing_LookupFails_ReturnsThatCode) {
+  SetParams({{"RCCL_PXN_RECV", 1}});
+  RecvPxnSharingScene s;
+  s.maxProcs = 8;
+  s.result = ncclInternalError;
+
+  const std::string log = s.Run(ncclInternalError);
+
+  EXPECT_EQ(std::string::npos, log.find("processes receive on the GPU"));
 }

@@ -2109,6 +2109,39 @@ static ncclResult_t startInitRasDiagnostics(struct ncclComm* comm) {
   return ncclSuccess;
 }
 
+// RCCL_PXN_RECV=1 opens a context on the relay GPU from every process that receives through it, and
+// receives can stall once several processes share that GPU. Rank 0 says so for its host.
+static constexpr int rcclRecvPxnGpuProcsWarn = 4;
+static ncclResult_t rcclRecvPxnCheckGpuSharing(struct ncclComm* comm) {
+  if (rcclParamPxnRecv() != 1 || !comm->pxnRecvUsed || comm->rank != 0) return ncclSuccess;
+  int maxProcs = 0, relayRank = -1;
+  NCCLCHECK(rcclTopoRecvPxnGpuSharing(comm, &maxProcs, &relayRank));
+  if (maxProcs >= rcclRecvPxnGpuProcsWarn) {
+    WARN("RCCL_PXN_RECV=1: %d processes receive on the GPU of rank %d, which can stall the receives. Consider "
+         "RCCL_PXN_RECV=2 when this many GPUs share a NIC.",
+         maxProcs, relayRank);
+  }
+  return ncclSuccess;
+}
+
+// Receive-side PXN through the proxy of the rank next to the NIC (RCCL_PXN_RECV=2): attach to the proxies
+// this rank may receive through. This has to happen before the first connection is set up, and during
+// init: the op pool of a proxy is unlinked once init is over. recvSetup only relays through a proxy that
+// was attached here.
+static ncclResult_t rcclRecvPxnAttachProxies(struct ncclComm* comm) {
+  if (rcclParamPxnRecv() != 2) return ncclSuccess;
+  int* relayRanks = NULL;
+  int nranks = 0;
+  NCCLCHECK(rcclTopoGetRecvPxnRanks(comm, &relayRanks, &nranks));
+  ncclResult_t ret = ncclSuccess;
+  for (int r = 0; r < nranks && ret == ncclSuccess; r++) {
+    struct ncclProxyConnector proxyConn;
+    ret = ncclProxyConnect(comm, TRANSPORT_NET, 0, relayRanks[r], &proxyConn);
+  }
+  free(relayRanks);
+  return ret;
+}
+
 static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* parent,
                                        uint64_t timers[TIMERS_INIT_COUNT]) {
   // We use 2 AllGathers
@@ -2169,6 +2202,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     float localNetBw;
     int localCollNetCount;
     int isAllNvlink;
+    int pxnRecvRelay; // RCCL_PXN_RECV: a P2P receive of this rank may be relayed
     bool nicFused;
     int minCTAs;
     int maxCTAs;
@@ -2813,6 +2847,9 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
 
   NCCLCHECKGOTO(ncclTopoPathAllNVLink(comm->topo, &comm->isAllNvlink), ret, fail);
   allGather3Data[rank].isAllNvlink = comm->isAllNvlink;
+  if (rcclParamPxnRecv() != 0) {
+    NCCLCHECKGOTO(rcclTopoRecvPxnMayRelay(comm, &allGather3Data[rank].pxnRecvRelay), ret, fail);
+  }
 
   comm->nChannels = std::min(treeGraph->nChannels, ringGraph->nChannels);
 
@@ -2932,6 +2969,9 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
     }
     if (!allGather3Data[r].isAllNvlink) {
       comm->isAllNvlink = 0;
+    }
+    if (allGather3Data[r].pxnRecvRelay) {
+      comm->pxnRecvUsed = true;
     }
     comm->minNetCount = std::min(comm->minNetCount, allGather3Data[r].localNetCountByBw);
     comm->minLocalNetBw = std::min(comm->minLocalNetBw, allGather3Data[r].localNetBw);
@@ -3217,6 +3257,10 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   } else {
     comm->planner.rmaTaskQueues = NULL;
   }
+
+  // Receive-side PXN does not depend on send-side PXN, nor on what sets the connections up later.
+  NCCLCHECKGOTO(rcclRecvPxnCheckGpuSharing(comm), ret, fail);
+  NCCLCHECKGOTO(rcclRecvPxnAttachProxies(comm), ret, fail);
 
   comm->runtimeConn = comm->cuMemSupport && ncclParamRuntimeConnect();
   if (comm->runtimeConn) {
