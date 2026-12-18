@@ -138,7 +138,8 @@ TEST(GpuUnit, SecondaryCpxPartitionCountsThePartitionsOfItsGpu) {
   EXPECT_EQ(profile.profile_type, AMDSMI_ACCELERATOR_PARTITION_CPX);
   EXPECT_EQ(profile.num_partitions, 8u);
 
-  // A single value or a partly numeric line is not a per-partition list.
+  // A single value or a partly numeric line is not a per-partition list. With no list, the count is
+  // unknown.
   for (const char* isolation : {"0", "0 0 x 0"}) {
     tree.WriteFile(std::string(kParent) + "enforce_isolation", std::string(isolation) + "\n");
     profile = {};
@@ -147,6 +148,12 @@ TEST(GpuUnit, SecondaryCpxPartitionCountsThePartitionsOfItsGpu) {
               AMDSMI_STATUS_SUCCESS);
     EXPECT_EQ(profile.num_partitions, std::numeric_limits<uint32_t>::max()) << isolation;
   }
+  tree.RemoveFile(std::string(kParent) + "enforce_isolation");
+  profile = {};
+  ASSERT_EQ(
+      amdsmi_get_gpu_accelerator_partition_profile(topology.handle(kNode), &profile, partition_id),
+      AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(profile.num_partitions, std::numeric_limits<uint32_t>::max());
 }
 
 // A set on a secondary partition, through amd_smi or rsmi, and the profile config getter that tries

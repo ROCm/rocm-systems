@@ -4928,15 +4928,24 @@ amdsmi_status_t amdsmi_get_gpu_accelerator_partition_profile(
       // Note: # of XCDs is max # of partitions CPX supports
       uint16_t tmp_xcd_count = 0;
       amdsmi_status_t xcd_status = amdsmi_get_gpu_xcd_counter(processor_handle, &tmp_xcd_count);
-      uint32_t count = 0;
       if (xcd_status == AMDSMI_STATUS_SUCCESS) {
         profile->num_partitions = tmp_xcd_count;
-      } else if (rsmi_wrapper(amd::smi::rsmi_dev_compute_partition_count_get, processor_handle, 0,
-                              &count, true) == AMDSMI_STATUS_SUCCESS &&
-                 count > 1) {
+      } else {
         // Without gpu_metrics (always the case on a secondary partition), count the per-partition
         // values in enforce_isolation. A single value is the unpartitioned format, not a CPX count.
-        profile->num_partitions = count;
+        uint32_t count = 0;
+        const amdsmi_status_t count_status = rsmi_wrapper(
+            amd::smi::rsmi_dev_compute_partition_count_get, processor_handle, 0, &count, true);
+        if (count_status == AMDSMI_STATUS_SUCCESS && count > 1) {
+          profile->num_partitions = count;
+        } else {
+          ss << __PRETTY_FUNCTION__
+             << " | CPX partition count unknown: amdsmi_get_gpu_xcd_counter() "
+             << smi_amdgpu_get_status_string(xcd_status, false)
+             << ", rsmi_dev_compute_partition_count_get() "
+             << smi_amdgpu_get_status_string(count_status, false) << ", count " << count;
+          LOG_DEBUG(ss);
+        }
       }
     }
   }
