@@ -500,9 +500,9 @@ QueueController::add_queue(hsa_queue_t*           id,
         }
     }
 
-    // Interposition-state creation wants the same answer as the signal-less gate:
-    // only a compute queue's AQL ring can be interposed.
-    if(is_compute)
+    // Queues supplied by rocattach already carry its packet interceptor. Create inline
+    // interposition state only for SDK-owned compute queues.
+    if(is_compute && !is_attach)
     {
         queue_interposition::create_queue_state(id);
     }
@@ -701,7 +701,7 @@ QueueController::init(CoreApiTable& core_table, AmdExtTable& ext_table)
         {
             // Attach table was previously registered, so we need to
             // - Load and instrument queues that the attach library captured
-            // - NOT instrument the HSA API as the attach library has already done so
+            // - Leave queue creation to the attachment helper
             queue_controller_load_attach_queues();
         }
         else
