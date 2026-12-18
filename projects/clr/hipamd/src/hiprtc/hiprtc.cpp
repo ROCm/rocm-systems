@@ -379,7 +379,7 @@ hiprtcResult hiprtcLinkComplete(hiprtcLinkState hip_link_state, void** bin_out, 
     HIPRTC_RETURN(HIPRTC_ERROR_INVALID_INPUT);
   }
 
-  if (!rtc_link_prog_ptr->LinkComplete(bin_out, size_out)) {
+  if (rtc_link_prog_ptr->LinkComplete(bin_out, size_out) != hipSuccess) {
     HIPRTC_RETURN(HIPRTC_ERROR_LINKING);
   }
 

@@ -1488,11 +1488,7 @@ hipError_t hipLinkComplete(hipLinkState_t hip_link_state, void** bin_out, size_t
     HIP_RETURN(hipErrorInvalidValue);
   }
 
-  if (!hip_link_prog_ptr->LinkComplete(bin_out, size_out)) {
-    HIP_RETURN(hipErrorInvalidConfiguration);
-  }
-
-  HIP_RETURN(hipSuccess);
+  HIP_RETURN(hip_link_prog_ptr->LinkComplete(bin_out, size_out));
 }
 
 hipError_t hipLinkDestroy(hipLinkState_t hip_link_state) {

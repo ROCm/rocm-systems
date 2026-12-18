@@ -256,6 +256,19 @@ if(HIP_PLATFORM MATCHES "amd")
                   COMMENT "Compiling addKernel.code")
   add_custom_target(addKernel_code DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/addKernel.code)
 
+  get_filename_component(hip_compiler_dir "${CMAKE_HIP_COMPILER}" DIRECTORY)
+  find_program(AMD_LLVM_SPIRV amd-llvm-spirv HINTS "${hip_compiler_dir}")
+  if(AMD_LLVM_SPIRV)
+    add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/functionVariants.spv
+      COMMAND ${AMD_LLVM_SPIRV} --spirv-ext=+SPV_INTEL_function_variants
+              ${CMAKE_CURRENT_SOURCE_DIR}/functionVariants.ll -o functionVariants.spv
+      DEPENDS functionVariants.ll
+      VERBATIM)
+    add_custom_target(functionVariants_spv DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/functionVariants.spv)
+    set_property(SOURCE hipLinkCreate.cc APPEND PROPERTY COMPILE_DEFINITIONS HIP_TEST_FUNCTION_VARIANTS)
+    set_property(GLOBAL APPEND PROPERTY G_INSTALL_CUSTOM_TARGETS ${CMAKE_CURRENT_BINARY_DIR}/functionVariants.spv)
+  endif()
+
   # TODO - Rock build failure from clang
   if(NOT WIN32)
     add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/addKernel.spv
@@ -472,6 +485,12 @@ if(HIP_PLATFORM MATCHES "amd")
   # Wire kernel artifacts to ModuleTest so `make ModuleTest` builds them.
   # These are loaded at runtime by tests in the ModuleTest binary.
   add_dependencies(ModuleTest copyKernel_code copyKernel_s)
+  if(TARGET functionVariants_spv)
+    add_dependencies(ModuleTest functionVariants_spv)
+    if(TARGET hipLinkCreate)
+      add_dependencies(hipLinkCreate functionVariants_spv)
+    endif()
+  endif()
   add_dependencies(ModuleTest addKernel_code)
   add_dependencies(ModuleTest fatbin_mismatch_module)
   # Application whose own kernels are built for gfx900+gfx906 only, like fatbin_mismatch_module:

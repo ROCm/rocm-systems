@@ -7896,12 +7896,10 @@ hipError_t hipLinkAddFile(hipLinkState_t state, hipJitInputType type, const char
  * @brief Completes the linking of the given program.
  * @param [in]   state hip link state
  * @param [out]  hipBinOut  Upon success, points to the output binary
- * @param [out]  sizeOut  Size of the binary is stored (optional)
+ * @param [out]  sizeOut  Upon success, receives the size of the output binary
  *
- * @returns #hipSuccess #hipErrorInvalidValue
- *
- * If adding the data fails, it will
- * @return #hipErrorInvalidConfiguration
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidConfiguration
+ * @retval #hipErrorInvalidImage The SPIR-V translator rejected the input image.
  *
  * @see hipError_t
  */

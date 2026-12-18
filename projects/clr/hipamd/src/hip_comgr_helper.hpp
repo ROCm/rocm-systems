@@ -105,10 +105,10 @@ bool linkLLVMBitcode(const comgr_helper::ComgrDataSetUniqueHandle& linkInputs,
 bool createExecutable(const comgr_helper::ComgrDataSetUniqueHandle& linkInputs,
                       const std::string& isa, const std::vector<std::string>& exeOptions,
                       std::string& buildLog, std::vector<char>& executable, bool spirv_bc = false);
-bool convertSPIRVToLLVMBC(const comgr_helper::ComgrDataSetUniqueHandle& linkInputs,
-                          const std::string& isa, const std::vector<std::string>& linkOptions,
-                          std::string& buildLog,
-                          comgr_helper::ComgrDataSetUniqueHandle& linkOutputs);
+hipError_t convertSPIRVToLLVMBC(const comgr_helper::ComgrDataSetUniqueHandle& linkInputs,
+                                const std::string& isa, const std::vector<std::string>& linkOptions,
+                                std::string& buildLog,
+                                comgr_helper::ComgrDataSetUniqueHandle& linkOutputs);
 bool demangleName(const std::string& mangledName, std::string& demangledName);
 std::string handleMangledName(std::string loweredName);
 bool fillMangledNames(const std::vector<char>& executable,
@@ -232,7 +232,7 @@ class LinkProgram : public RTCProgram {
   bool AddLinkerFile(const std::string& file_path, hipJitInputType input_type);
   bool AddLinkerData(const void* image_ptr, size_t image_size, const std::string& link_file_name,
                      hipJitInputType input_type);
-  bool LinkComplete(void** bin_out, size_t* size_out);
+  hipError_t LinkComplete(void** bin_out, size_t* size_out);
   void AppendLinkerOptions() { AppendOptions(HIPRTC_LINK_OPTIONS_APPEND, &link_options_); }
   static bool isLinkerValid(LinkProgram* link_program);
 };

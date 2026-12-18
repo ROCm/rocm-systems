@@ -326,25 +326,24 @@ bool linkLLVMBitcode(const comgr_helper::ComgrDataSetUniqueHandle& linkInputs,
   return true;
 }
 
-bool convertSPIRVToLLVMBC(const comgr_helper::ComgrDataSetUniqueHandle& linkInputs,
-                          const std::string& isa, const std::vector<std::string>& linkOptions,
-                          std::string& buildLog, comgr_helper::ComgrDataSetUniqueHandle& linkOutputs) {
+hipError_t convertSPIRVToLLVMBC(const comgr_helper::ComgrDataSetUniqueHandle& linkInputs,
+                                const std::string& isa, const std::vector<std::string>& linkOptions,
+                                std::string& buildLog,
+                                comgr_helper::ComgrDataSetUniqueHandle& linkOutputs) {
   comgr_helper::ComgrActionInfoUniqueHandle action;
 
   if (!createAction(action, linkOptions, isa, AMD_COMGR_LANGUAGE_NONE)) {
-    return false;
+    return hipErrorInvalidConfiguration;
   }
 
-  if (amd::Comgr::do_action(AMD_COMGR_ACTION_TRANSLATE_SPIRV_TO_BC, action.get(), linkInputs.get(),
-                            linkOutputs.get()) != AMD_COMGR_STATUS_SUCCESS) {
-    return false;
+  const auto status = amd::Comgr::do_action(AMD_COMGR_ACTION_TRANSLATE_SPIRV_TO_BC, action.get(),
+                                            linkInputs.get(), linkOutputs.get());
+  if (status != AMD_COMGR_STATUS_SUCCESS) {
+    extractBuildLog(linkOutputs, buildLog);
+    return status == AMD_COMGR_STATUS_ERROR ? hipErrorInvalidImage : hipErrorInvalidConfiguration;
   }
 
-  if (!extractBuildLog(linkOutputs, buildLog)) {
-    return false;
-  }
-
-  return true;
+  return extractBuildLog(linkOutputs, buildLog) ? hipSuccess : hipErrorInvalidConfiguration;
 }
 
 bool createExecutable(const comgr_helper::ComgrDataSetUniqueHandle& linkInputs,
@@ -953,23 +952,23 @@ bool LinkProgram::AddLinkerData(const void* image_ptr, size_t image_size,
   return AddLinkerDataImpl(llvm_code_object_view, input_type, link_file_name);
 }
 
-bool LinkProgram::LinkComplete(void** bin_out, size_t* size_out) {
+hipError_t LinkProgram::LinkComplete(void** bin_out, size_t* size_out) {
   if (!findIsa()) {
-    return false;
+    return hipErrorInvalidConfiguration;
   }
 
   hip::comgr_helper::ComgrDataSetUniqueHandle link_output;
   if (link_output.Create() != AMD_COMGR_STATUS_SUCCESS) {
-    return false;
+    return hipErrorInvalidConfiguration;
   }
   if (data_kind_ == AMD_COMGR_DATA_KIND_SPIRV) {
     // Convert SPIRV Unbundled code object to LLVM Bitcode
-    if (!helpers::convertSPIRVToLLVMBC(link_input_, isa_, link_options_, build_log_,
-                                       link_output)) {
-      LogError("Error in hip Linker: unable to convert SPIRV to BC");
-      return false;
+    const auto status =
+        helpers::convertSPIRVToLLVMBC(link_input_, isa_, link_options_, build_log_, link_output);
+    if (status != hipSuccess) {
+      LogPrintfError("Unable to translate SPIR-V to LLVM bitcode: %s", build_log_.c_str());
+      return status;
     }
-
   }
 
   const auto& bc_input = data_kind_ == AMD_COMGR_DATA_KIND_SPIRV ? link_output : link_input_;
@@ -977,7 +976,7 @@ bool LinkProgram::LinkComplete(void** bin_out, size_t* size_out) {
   std::vector<char> llvm_bitcode;
   if (!helpers::linkLLVMBitcode(bc_input, isa_, link_options_, build_log_, llvm_bitcode)) {
     LogError("Error in hip linker: unable to add device libs to linked bitcode");
-    return false;
+    return hipErrorInvalidConfiguration;
   }
 
   std::string linkedFileName = "LLVMBitcode.bc";
@@ -985,7 +984,7 @@ bool LinkProgram::LinkComplete(void** bin_out, size_t* size_out) {
   if (!helpers::addCodeObjData(exec_input_, llvm_bitcode_view, linkedFileName,
                                AMD_COMGR_DATA_KIND_BC)) {
     LogError("Error in hip linker: unable to add linked bitcode");
-    return false;
+    return hipErrorInvalidConfiguration;
   }
 
   std::vector<std::string> exe_options = getLinkOptions(link_args_);
@@ -1002,13 +1001,13 @@ bool LinkProgram::LinkComplete(void** bin_out, size_t* size_out) {
   if (!helpers::createExecutable(exec_input_, isa_, exe_options, build_log_, executable_,
                                  data_kind_ == AMD_COMGR_DATA_KIND_SPIRV)) {
     LogPrintfInfo("Error in hip linker: unable to create exectuable: %s", build_log_.c_str());
-    return false;
+    return hipErrorInvalidConfiguration;
   }
 
   *size_out = executable_.size();
   *bin_out = executable_.data();
 
-  return true;
+  return hipSuccess;
 }
 
 
