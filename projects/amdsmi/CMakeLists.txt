@@ -177,6 +177,18 @@ cmake_dependent_option(
     "BUILD_SHARED_LIBS AND AUTO_BUILD_STATIC_LIBS"
     OFF
 )
+# The static archive is a shipped library only when it is the library being
+# built (a static-only build). With BUILD_SHARED_LIBS on, the static archive
+# exists only to link tests or examples (AUTO_BUILD_STATIC_LIBS /
+# BUILD_BOTH_LIBS), and must not be installed: it holds test-only setters
+# (AMDSMI_TEST_HOOK in amd_smi_test_overrides.h) whose hiding via visibility
+# applies only when a shared object links them.
+if(NOT BUILD_SHARED_LIBS)
+    set(_AMD_SMI_INSTALL_STATIC ON)
+else()
+    set(_AMD_SMI_INSTALL_STATIC OFF)
+endif()
+set(_AMD_SMI_INSTALL_STATIC ${_AMD_SMI_INSTALL_STATIC} CACHE INTERNAL "install the amd_smi static archive")
 
 # Set share path here because project name != amd_smi
 set(SHARE_INSTALL_PREFIX "${CMAKE_INSTALL_DATAROOTDIR}/${AMD_SMI}" CACHE STRING "Tests and Example install directory")
