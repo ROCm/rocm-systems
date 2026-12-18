@@ -1121,7 +1121,7 @@ int rj_internal_arith_v_cvt_f64_i32_w32(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *a);
 
-// gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X).
+// gfx942 and gfx950 share the RDNA3 numeric and status-preserving model (MI300X and MI350X).
 int rj_internal_arith_v_cvt_f64_i32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *const *d,
                                                const uint32_t *a);
@@ -1143,7 +1143,7 @@ int rj_internal_arith_v_cvt_f64_u32_w32(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *a);
 
-// gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X).
+// gfx942 and gfx950 share the RDNA3 numeric and status-preserving model (MI300X and MI350X).
 int rj_internal_arith_v_cvt_f64_u32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *const *d,
                                                const uint32_t *a);

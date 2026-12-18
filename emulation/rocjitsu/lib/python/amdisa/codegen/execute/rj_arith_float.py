@@ -582,10 +582,15 @@ CDNA_TERNARY_SELECTION = {
     f'V_{op}_F{width}' for op in ('MIN3', 'MAX3', 'MED3') for width in (16, 32)
 }
 
-# MI300X (CDNA3) legacy selection matches MI350X: first of two NaNs at IEEE=0, -0
-# ordered below +0 in MED3, and the F16 MIN3/MAX3/MED3 forms keep D[31:16] (MI300A).
-# These call the _gfx950 entries.
-CDNA3_GFX950_SELECTION = {'V_MIN_F16', 'V_MAX_F16'} | CDNA_TERNARY_SELECTION
+# MI300X (CDNA3) legacy selection matches MI350X: first of two NaNs at IEEE=0 (including
+# V_PK_MIN/MAX_F16), -0 ordered below +0 in MED3, F16 MIN3/MAX3/MED3 forms keep D[31:16]
+# (MI300A/MI300X), and mode-3 TRAPSTS input causes match _gfx950.
+CDNA3_GFX950_SELECTION = {
+    'V_MIN_F16',
+    'V_MAX_F16',
+    'V_PK_MIN_F16',
+    'V_PK_MAX_F16',
+} | CDNA_TERNARY_SELECTION
 
 FLOAT_NAMES = (
     CUBE_NAMES
@@ -2926,9 +2931,20 @@ def gen_float_binary64(ctx: ExecuteContext) -> str | None:
         and not (arch.startswith('rdna') and mnemonic in SELECTION_F64[arch])
     ):
         lines = inherited_half_qualification_guard(arch) + lines
-    if arch in ('cdna3', 'cdna4') and mnemonic in SELECTION_F64[arch]:
-        # The unsuffixed entries do not model CDNA FP status; reject mode 3 before writeback.
-        lines = cdna4_qualification_guard() + lines
+    if arch in ('cdna3', 'cdna4') and mnemonic in SELECTION_F64[arch] and is_vop3:
+        # Guard unmeasured VOP3 modifier combinations in mode 3 before writeback.
+        unmeasured = (
+            'inst_.omod == 3' if arch == 'cdna3' else '(inst_.omod != 0 || inst_.clamp)'
+        )
+        lines = [
+            f'  if ({unmeasured} && wf.exec() &&',
+            '      (wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==',
+            '          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
+            '    wf.report_instruction_execution_error(',
+            '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
+            '    return;',
+            '  }',
+        ] + lines
     lines += [
         f'  amdgpu::arith::execute_float_binary64(wf, {wave_api(func, 32)}, {wave_api(func, 64)},',
         '      wf.cu().arithmetic_flags(), modifiers,',
@@ -3166,9 +3182,17 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         and mnemonic in SELECTION_F32[arch]
     ):
         lines = inherited_half_qualification_guard(arch) + lines
-    if arch in ('cdna3', 'cdna4') and mnemonic in SELECTION_F32[arch]:
-        # The unsuffixed entries do not model CDNA FP status; reject mode 3 before writeback.
-        lines = cdna4_qualification_guard() + lines
+    if arch == 'cdna4' and mnemonic in SELECTION_F32[arch] and is_vop3:
+        # MI350X V_MIN/MAX_F32 VOP3 captures cover plain, clamp, and mul:2; guard mul:4/div:2 in mode 3.
+        lines = [
+            '  if (inst_.omod >= 2 && wf.exec() &&',
+            '      (wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==',
+            '          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
+            '    wf.report_instruction_execution_error(',
+            '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
+            '    return;',
+            '  }',
+        ] + lines
     modifiers = '0'
     if is_vop3:
         lines += [
@@ -3245,6 +3269,16 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
     body = with_selection_dpp(
         ctx, func, rdna_ordinary_arithmetic_body(ctx, func, lines)
     )
+    if arch in ('cdna3', 'cdna4') and not is_vop3 and mnemonic in SELECTION_F32[arch]:
+        body.dpp_prefix = (
+            '  if ((inst_.src0 == amdgpu::SRC_DPP || inst_.src0 == amdgpu::SRC_SDWA) && wf.exec() &&\n'
+            '      (wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==\n'
+            '          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {\n'
+            '    wf.report_instruction_execution_error(\n'
+            '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+            '    return;\n'
+            '  }\n'
+        )
     if arch.startswith('rdna') and mnemonic in ordinary:
         native = (
             'rj_internal_arith_'
@@ -3971,7 +4005,12 @@ def gen_packed_binary16(ctx: ExecuteContext) -> str | None:
     if arch == 'cdna5' and mnemonic == 'V_PK_ADD_F16':
         func = 'rj_internal_arith_v_pk_add_f16_gfx1250'
     if not arithmetic and arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4'):
-        func += '_gfx950' if arch == 'cdna4' else '_gfx942'
+        func += (
+            '_gfx950'
+            if arch == 'cdna4'
+            or (arch == 'cdna3' and mnemonic in CDNA3_GFX950_SELECTION)
+            else '_gfx942'
+        )
     if arch == 'cdna5' and mnemonic in ('V_PK_MINIMUM_F16', 'V_PK_MAXIMUM_F16'):
         func += '_gfx1250'
     if (older or arch in ('cdna3', 'cdna4')) and mnemonic == 'V_PK_ADD_F16':
@@ -4319,6 +4358,16 @@ def gen_float_binary16(ctx: ExecuteContext) -> str | None:
             or (arch == 'cdna3' and mnemonic in CDNA3_GFX950_SELECTION)
             else '_gfx942'
         )
+        if arch == 'cdna4' and is_vop3:
+            lines += [
+                '  if ((inst_.omod != 0 || inst_.clamp) && wf.exec() &&',
+                '      (wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==',
+                '          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
+                '    wf.report_instruction_execution_error(',
+                '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
+                '    return;',
+                '  }',
+            ]
     if arch == 'cdna5' and mnemonic in CDNA_HALF_SELECTION:
         func += '_gfx1250'
     modifiers = '0'
@@ -4388,9 +4437,20 @@ def gen_float_binary16(ctx: ExecuteContext) -> str | None:
         + (', true' if arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4') else '')
         + ');',
     ]
-    return with_selection_dpp(
+    body = with_selection_dpp(
         ctx, func, rdna_ordinary_arithmetic_body(ctx, func, lines)
     )
+    if arch in ('cdna3', 'cdna4') and not is_vop3 and mnemonic in CDNA_HALF_SELECTION:
+        body.dpp_prefix = (
+            '  if ((inst_.src0 == amdgpu::SRC_DPP || inst_.src0 == amdgpu::SRC_SDWA) && wf.exec() &&\n'
+            '      (wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==\n'
+            '          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {\n'
+            '    wf.report_instruction_execution_error(\n'
+            '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+            '    return;\n'
+            '  }\n'
+        )
+    return body
 
 
 def gen_float_fma16(ctx: ExecuteContext) -> str | None:
@@ -4790,7 +4850,19 @@ def gen_float_ternary_selection(ctx: ExecuteContext) -> str | None:
     lines = (
         inherited_half_qualification_guard(arch)
         if (older_selection or arch in OLDER_SELECTION_ARCHS) and not reports
-        else (cdna4_qualification_guard() if arch == 'cdna3' else [])
+        else (
+            [
+                '  if (inst_.omod == 3 && wf.exec() &&',
+                '      (wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==',
+                '          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
+                '    wf.report_instruction_execution_error(',
+                '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
+                '    return;',
+                '  }',
+            ]
+            if arch == 'cdna3'
+            else []
+        )
     )
     wave32, wave64 = wave_api(func, 32), wave_api(func, 64)
     if half:

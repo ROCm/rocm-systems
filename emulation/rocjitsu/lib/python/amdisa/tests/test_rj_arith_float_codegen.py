@@ -2512,11 +2512,40 @@ def test_cdna_legacy_selection_routes_first_nan_entries(arch):
             )
             assert_routes_to(body, 'rj_internal_arith_' + name.lower(), suffix)
             assert ('execute_sdwa_selection<32' in body) == (not vop3)
-            assert_fp_status_only_guard(body, True)
+            assert (
+                'semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||'
+                not in body
+            )
+            if not vop3:
+                assert (
+                    'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
+                    not in body
+                )
+                assert (
+                    'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
+                    in body.dpp_prefix
+                )
+            elif arch == 'cdna4':
+                assert 'inst_.omod >= 2' in body
+                assert (
+                    'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
+                    in body
+                )
+            else:
+                assert (
+                    'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
+                    not in body
+                )
     for name in ('V_MIN_F64', 'V_MAX_F64'):
         body = gen_float_binary64(context(arch, name, ['d'], ['a', 'b'], is_vop3=True))
         assert_routes_to(body, 'rj_internal_arith_' + name.lower(), suffix)
-        assert_fp_status_only_guard(body, True)
+        assert (
+            'semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||' not in body
+        )
+        assert 'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body
+        assert (
+            'inst_.omod == 3' if arch == 'cdna3' else '(inst_.omod != 0 || inst_.clamp)'
+        ) in body
     # The DPP/SDWA handlers and every VOP3 form must leave the inherited entries too.
     root = (
         Path(__file__).resolve().parents[3]
@@ -2589,6 +2618,7 @@ def test_cdna_ternary_selection_mapping(arch):
         assert (
             'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body
         ) == (arch == 'cdna3')
+        assert ('inst_.omod == 3' in body) == (arch == 'cdna3')
         assert 'RJ_INTERNAL_ARITH_ALU_NEG_C' in body
 
 
@@ -2632,15 +2662,11 @@ def test_cdna_half_selection_policy_mapping(arch):
                     opsel_exprs=('low', 'high'),
                 )
             )
-            # MI300X (CDNA3) V_MIN_F16/V_MAX_F16 match MI350X; packed forms do not.
+            # MI300X (CDNA3) and MI350X (CDNA4) unpacked and packed F16 MIN/MAX share _gfx950.
             suffix = (
                 '_gfx1250'
                 if arch == 'cdna5' and (not packed or op in ('MINIMUM', 'MAXIMUM'))
-                else (
-                    '_gfx950'
-                    if arch == 'cdna4' or (arch == 'cdna3' and not packed)
-                    else '_gfx942' if arch == 'cdna3' else ''
-                )
+                else '_gfx950' if arch in ('cdna3', 'cdna4') else ''
             )
             assert_routes_to(body, 'rj_internal_arith_' + name.lower(), suffix)
             assert_routes_to(generated, 'rj_internal_arith_' + name.lower(), suffix)
