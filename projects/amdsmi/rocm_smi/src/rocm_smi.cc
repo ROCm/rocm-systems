@@ -16,6 +16,7 @@
 #include <cassert>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
@@ -2132,6 +2133,22 @@ rsmi_status_t rsmi_dev_gpu_clk_freq_set(uint32_t dv_ind, rsmi_clk_type_t clk_typ
   CATCH
 }
 
+// The per-partition values of an enforce_isolation line, or none unless every field is a number.
+static std::vector<int> enforce_isolation_values(const std::string& line) {
+  std::istringstream iss(line);
+  std::vector<int> values;
+  for (std::string field; iss >> field;) {
+    int value = 0;
+    const char* last = field.data() + field.size();
+    const auto [ptr, ec] = std::from_chars(field.data(), last, value);
+    if (ec != std::errc() || ptr != last) {
+      return {};
+    }
+    values.push_back(value);
+  }
+  return values;
+}
+
 rsmi_status_t amd::smi::rsmi_dev_process_isolation_get(uint32_t dv_ind, uint32_t* pisolate,
                                                        bool gpu_files) {
   std::ostringstream ss;
@@ -2171,10 +2188,7 @@ rsmi_status_t amd::smi::rsmi_dev_process_isolation_get(uint32_t dv_ind, uint32_t
   $ cat /sys/class/drm/cardX/device/enforce_isolation
    0 0 1 0
   */
-  std::stringstream iss(str_val);
-  int number;
-  std::vector<int> partition_status;
-  while (iss >> number) partition_status.push_back(number);
+  const std::vector<int> partition_status = enforce_isolation_values(str_val);
   if (partition_status.size() <= partition_id) {
     ss << __PRETTY_FUNCTION__ << " | ======= end ======="
        << ", the sysfs line " << str_val << " does not have the partition_id " << partition_id;
@@ -2199,16 +2213,13 @@ rsmi_status_t amd::smi::rsmi_dev_compute_partition_count_get(uint32_t dv_ind, ui
   rsmi_status_t ret =
       get_dev_value_line(amd::smi::kDevProcessIsolation, dv_ind, &str_val, gpu_files);
   if (ret != RSMI_STATUS_SUCCESS) {
-    return ret == RSMI_STATUS_FILE_ERROR ? RSMI_STATUS_NOT_SUPPORTED : ret;
+    return ret;
   }
-  std::stringstream iss(str_val);
-  int value;
-  uint32_t values = 0;
-  while (iss >> value) ++values;
-  if (values == 0 || !iss.eof()) {
+  const std::vector<int> values = enforce_isolation_values(str_val);
+  if (values.empty()) {
     return RSMI_STATUS_UNEXPECTED_DATA;
   }
-  *count = values;
+  *count = static_cast<uint32_t>(values.size());
   return RSMI_STATUS_SUCCESS;
 }
 
@@ -2244,12 +2255,7 @@ rsmi_status_t rsmi_dev_process_isolation_set(uint32_t dv_ind, uint32_t pisolate)
 
   // craft the string need to be writeen.
   // (1) parse the read enforce_isolation data into a vector
-  std::stringstream iss(str_val);
-  int number;
-  std::vector<int> partition_status;
-  while (iss >> number) {
-    partition_status.push_back(number);
-  }
+  std::vector<int> partition_status = enforce_isolation_values(str_val);
 
   // (2) Validate the data
   if (partition_status.size() <= partition_id) {

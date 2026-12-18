@@ -308,6 +308,7 @@ TEST(GpuUnit, ComputePartitionCountCountsTheEnforceIsolationValues) {
       {"1", RSMI_STATUS_SUCCESS, 1},
       {"0 1 0 0", RSMI_STATUS_SUCCESS, 4},
       {"0 0 x 0", RSMI_STATUS_UNEXPECTED_DATA, 0},
+      {"0 2147483648", RSMI_STATUS_UNEXPECTED_DATA, 0},
       {"", RSMI_STATUS_UNEXPECTED_DATA, 0},
   };
   for (const auto& [line, status, expected] : cases) {
@@ -316,4 +317,25 @@ TEST(GpuUnit, ComputePartitionCountCountsTheEnforceIsolationValues) {
     EXPECT_EQ(amd::smi::rsmi_dev_compute_partition_count_get(0, &count, false), status) << line;
     EXPECT_EQ(count, expected) << line;
   }
+}
+
+// The process isolation getter and setter use enforce_isolation only when the whole line parses, so
+// a set does not write back a shortened list.
+TEST(GpuUnit, ProcessIsolationRejectsAPartlyNumericLine) {
+  constexpr uint32_t kGpuNode = 1;
+  FakeSysfsTree tree;
+  WriteGpuNode(tree, kGpuNode, /*card_idx=*/0, 4242);
+  tree.WriteFile("card0/device/enforce_isolation", "1 x 0\n");
+  FakeKfdTopology topology(tree);
+  const ScopedOverride<bool> root(amd::smi::test_hooks::AssumeRoot,
+                                  amd::smi::test_hooks::SetAssumeRoot, true);
+
+  uint32_t isolation = 0;
+  EXPECT_EQ(rsmi_dev_process_isolation_get(0, &isolation), RSMI_STATUS_UNEXPECTED_DATA);
+  EXPECT_EQ(rsmi_dev_process_isolation_set(0, 0), RSMI_STATUS_UNEXPECTED_DATA);
+  EXPECT_EQ(tree.ReadFile("card0/device/enforce_isolation"), "1 x 0");
+
+  tree.WriteFile("card0/device/enforce_isolation", "1 1 0\n");
+  EXPECT_EQ(rsmi_dev_process_isolation_set(0, 0), RSMI_STATUS_SUCCESS);
+  EXPECT_EQ(tree.ReadFile("card0/device/enforce_isolation"), "0 1 0 ");
 }
