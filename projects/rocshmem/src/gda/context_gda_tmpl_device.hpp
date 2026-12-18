@@ -1244,6 +1244,17 @@ __device__ T GDAContext::internal_amo_swap(void* dst, T value, int pe, int qp_in
  ****************************** INLINE FUNCTIONS ******************************
  *****************************************************************************/
 
+template <GDAContext::APIScope Scope>
+__device__ __forceinline__ bool GDAContext::is_scope_leader() {
+  if constexpr (Scope == APIScope::Thread) {
+    return true;
+  } else if constexpr (Scope == APIScope::Wavefront) {
+    return is_thread_zero_in_wave();
+  } else if constexpr (Scope == APIScope::Workgroup) {
+    return is_thread_zero_in_block();
+  }
+}
+
 /**
  * @brief Get the Queue Pair index for a given PE based on a atomic counter
  *        This ensures even distribution of requests across multiple QPs
@@ -1350,7 +1361,7 @@ __device__ inline void GDAContext::tile_get_chunk_nbi(char* dst, const char* src
  *  - Thread, Wavefront, or a single-wavefront Workgroup: the QP is chosen by select_qp.
  *  - Multi-wavefront Workgroup: a deterministic QP per wavefront.
  */
-template <APIScope S>
+template <GDAContext::APIScope S>
 __device__ inline auto GDAContext::tile_select_qp(int pe, int worker_id, int worker_count)
     -> QPSelection<tile_worker_collectivity<S>> {
   constexpr WFCollectivity C = tile_worker_collectivity<S>;
@@ -1536,7 +1547,7 @@ __device__ inline void GDAContext::tile_get_strided_nd_nbi(const TileView& view,
   }
 }
 
-template <APIScope S>
+template <GDAContext::APIScope S>
 __device__ inline void GDAContext::tile_put_gda_workers(
     void* dst_data, const void* src_data, const size_t* dst_strides, const size_t* src_strides,
     const size_t* start_coord, const size_t* boundary, int ndim, size_t element_size, int pe,
@@ -1632,7 +1643,7 @@ __device__ inline void GDAContext::tile_put_gda_workers(
   qps[qp_index].quiet(post_group);
 }
 
-template <APIScope S>
+template <GDAContext::APIScope S>
 __device__ inline void GDAContext::tile_get_gda_workers(
     void* dst_data, const void* src_data, const size_t* dst_strides, const size_t* src_strides,
     const size_t* start_coord, const size_t* boundary, int ndim, size_t element_size, int pe,
@@ -2286,7 +2297,7 @@ __device__ inline bool gda_tile_is_contiguous(const size_t* strides, const size_
   return true;
 }
 
-template <typename T, ROCSHMEM_OP Op, APIScope S>
+template <typename T, ROCSHMEM_OP Op, GDAContext::APIScope S>
 __device__ inline int GDAContext::tile_reduce_typed_impl(
     rocshmem_team_t team, const void* src_data, const size_t* src_strides,
     const size_t* start_coord, const size_t* boundary, int ndim, int root, size_t segment_start,

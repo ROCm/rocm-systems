@@ -75,23 +75,6 @@ struct SymmBufferInfo {
   uint32_t rkey;
 };
 
-enum class APIScope {
-  Thread,    /* Individual communications for all active threads in the wavefront. */
-  Wavefront, /* Single collaborative communication for entire wavefront. */
-  Workgroup, /* Single collaborative communication for entire workgroup. */
-};
-
-template <APIScope Scope>
-__device__ __forceinline__ bool is_scope_leader() {
-  if constexpr (Scope == APIScope::Thread) {
-    return true;
-  } else if constexpr (Scope == APIScope::Wavefront) {
-    return is_thread_zero_in_wave();
-  } else if constexpr (Scope == APIScope::Workgroup) {
-    return is_thread_zero_in_block();
-  }
-}
-
 enum class WFCollectivity {
   Thread,  /* All N active threads individually post WQEs to M different QPs, M <= N */
   Fanout,  /* All N active threads individually post WQEs to N different QPs */

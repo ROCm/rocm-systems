@@ -398,6 +398,15 @@ class GDAContext : public Context {
   __device__ void internal_getmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe,
                                            int qp_index);
 
+  enum class APIScope {
+    Thread,    /* Individual communications for all active threads in the wavefront. */
+    Wavefront, /* Single collaborative communication for entire wavefront. */
+    Workgroup, /* Single collaborative communication for entire workgroup. */
+  };
+
+  template <APIScope Scope>
+  static __device__ __forceinline__ bool is_scope_leader();
+
   /**
    * @brief Collectivity of the PostGroup used by the workers of a tile operation at scope S.
    *
