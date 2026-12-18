@@ -3,22 +3,26 @@
 
 // A secondary compute partition reads the partition mode of its GPU from the GPU's PCI device.
 // amdgpu creates the partition attributes only on the PCI device. The render node of a secondary
-// partition belongs to an amdgpu_xcp platform device, so a container given only that partition
-// saw no mode. Runs the real discovery over a fake KFD, DRM and PCI tree, with no GPU.
+// partition belongs to an amdgpu_xcp platform device, which has none of them. Runs the real
+// discovery over a fake KFD, DRM and PCI tree, with no GPU.
 
 #include <gtest/gtest.h>
 #include <sys/inotify.h>
 
+#include <cerrno>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
 #include <limits>
 #include <string>
+#include <tuple>
+#include <utility>
 
 #include "amd_smi/amdsmi.h"
 #include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "rocm_smi/rocm_smi.h"
 #include "rocm_smi/rocm_smi_main.h"
+#include "rocm_smi/rocm_smi_utils.h"
 #include "test_fixture_utils.h"
 
 namespace {
@@ -34,14 +38,14 @@ constexpr uint32_t kPartition = 1;
 constexpr const char* kParent = "pci/0000:85:00.0/";
 
 // KFD reports the partition at the address of its GPU, with the partition index in the function
-// bits. Its render node belongs to the platform device amdgpu_xcp_3, not to the PCI device.
-void WriteSecondaryPartition(FakeSysfsTree& tree) {
+// bits or, with some drivers, in bits 31:28. Its render node belongs to the platform device
+// amdgpu_xcp_3, not to the PCI device.
+void WriteSecondaryPartition(FakeSysfsTree& tree, uint32_t location_id = (kBus << 8) | kPartition) {
   tree.WriteFile(std::to_string(kNode) + "/gpu_id", "4242\n");
   tree.WriteFile(std::to_string(kNode) + "/properties",
                  "hive_id 0\nsimd_arrays_per_engine 1\narray_count 1\ncu_per_simd_array 1\n"
                  "location_id " +
-                     std::to_string((kBus << 8) | kPartition) +
-                     "\ndomain 0\ndrm_render_minor 129\n");
+                     std::to_string(location_id) + "\ndomain 0\ndrm_render_minor 129\n");
   tree.WriteFile(std::to_string(kNode) + "/io_links/.keep", "");
   tree.WriteFile("amdgpu_xcp_3/drm/card1/.keep", "");
   tree.WriteFile("amdgpu_xcp_3/drm/renderD129/.keep", "");
@@ -200,9 +204,9 @@ TEST(GpuUnit, SecondaryPartitionSetsAreNotSupported) {
   EXPECT_FALSE(fs::exists(tree.root() + "/amdgpu_xcp_3/current_compute_partition"));
 }
 
-// A device whose render node belongs to a PCI device, for example an SR-IOV VF, reports only its
-// own attributes, even when a PCI device at function 0 of its address has a mode.
-TEST(GpuUnit, PciDeviceWithoutModeDoesNotReadAnotherFunction) {
+// Only a render node that belongs to an amdgpu_xcp device reads the GPU's files. A PCI device
+// without a mode of its own reports none, even when the PCI device tree has one at its address.
+TEST(GpuUnit, PciDeviceWithoutModeReportsNoMode) {
   constexpr uint32_t kGpuNode = 1;
   constexpr uint32_t kGpuCard = 0;
   FakeSysfsTree tree;
@@ -214,4 +218,102 @@ TEST(GpuUnit, PciDeviceWithoutModeDoesNotReadAnotherFunction) {
   char mode[16] = {};
   EXPECT_EQ(amdsmi_get_gpu_compute_partition(topology.handle(kGpuNode), mode, sizeof(mode)),
             AMDSMI_STATUS_NOT_SUPPORTED);
+}
+
+// The partition index is in the function bits, where it can be 4 or more, or in bits 31:28. Either
+// way the partition reads the files of its GPU at function 0, and its own enforce_isolation value.
+TEST(GpuUnit, SecondaryPartitionFindsItsGpuInEitherAddressLayout) {
+  constexpr uint32_t kFunctionBitsPartition = 5;
+  constexpr uint32_t kHighBitsPartition = 3;
+  for (const auto& [location_id, partition] :
+       {std::pair{(kBus << 8) | kFunctionBitsPartition, kFunctionBitsPartition},
+        std::pair{(kHighBitsPartition << 28) | (kBus << 8), kHighBitsPartition}}) {
+    FakeSysfsTree tree;
+    WriteSecondaryPartition(tree, location_id);
+    std::string isolation = "0 0 0 0 0 0 0 0";
+    isolation[2 * partition] = '1';
+    WriteParent(tree, "CPX", isolation);
+    PciRoot pci(tree);
+    FakeKfdTopology topology(tree);
+    const amdsmi_processor_handle handle = topology.handle(kNode);
+
+    char mode[16] = {};
+    EXPECT_EQ(amdsmi_get_gpu_compute_partition(handle, mode, sizeof(mode)), AMDSMI_STATUS_SUCCESS);
+    EXPECT_STREQ(mode, "CPX") << location_id;
+    uint32_t isolated = 0;
+    EXPECT_EQ(amdsmi_get_gpu_process_isolation(handle, &isolated), AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(isolated, 1u) << location_id;
+    amdsmi_accelerator_partition_profile_t profile{};
+    uint32_t partition_id[8] = {};
+    EXPECT_EQ(amdsmi_get_gpu_accelerator_partition_profile(handle, &profile, partition_id),
+              AMDSMI_STATUS_SUCCESS);
+    EXPECT_EQ(partition_id[0], partition) << location_id;
+  }
+}
+
+// Without the PCI device of its GPU, or with a device link that no longer resolves, a secondary
+// partition reports no mode.
+TEST(GpuUnit, SecondaryPartitionWithoutItsGpuReportsNoMode) {
+  FakeSysfsTree tree;
+  WriteSecondaryPartition(tree);
+  WriteParent(tree, "DPX", "0 0");
+  PciRoot pci(tree);
+  FakeKfdTopology topology(tree);
+  const amdsmi_processor_handle handle = topology.handle(kNode);
+  char mode[16] = {};
+  ASSERT_EQ(amdsmi_get_gpu_compute_partition(handle, mode, sizeof(mode)), AMDSMI_STATUS_SUCCESS);
+
+  {
+    PciRoot no_pci(tree, "no_pci");
+    EXPECT_EQ(amdsmi_get_gpu_compute_partition(handle, mode, sizeof(mode)),
+              AMDSMI_STATUS_NOT_SUPPORTED);
+  }
+  const fs::path link = fs::path(tree.root()) / "renderD129" / "device";
+  fs::remove(link);
+  fs::create_directory_symlink("../amdgpu_xcp_9", link);
+  EXPECT_EQ(amdsmi_get_gpu_compute_partition(handle, mode, sizeof(mode)),
+            AMDSMI_STATUS_NOT_SUPPORTED);
+}
+
+// Only the partition attributes come from the GPU: its compute_partition_mem_alloc_mode stays
+// unsupported on a secondary partition, also for a read that asks for the GPU's files.
+TEST(GpuUnit, SecondaryPartitionReadsOnlyThePartitionAttributesOfItsGpu) {
+  FakeSysfsTree tree;
+  WriteSecondaryPartition(tree);
+  WriteParent(tree, "DPX", "0 0");
+  tree.WriteFile(std::string(kParent) + "compute_partition_mem_alloc_mode", "CAPPING\n");
+  PciRoot pci(tree);
+  FakeKfdTopology topology(tree);
+
+  amdsmi_accelerator_partition_mem_alloc_mode_t mode{};
+  EXPECT_EQ(amdsmi_get_gpu_accelerator_partition_mem_alloc_mode(topology.handle(kNode), &mode),
+            AMDSMI_STATUS_NOT_SUPPORTED);
+  std::string value;
+  EXPECT_EQ(amd::smi::RocmSMI::getInstance().devices()[0]->readDevInfo(
+                amd::smi::kDevComputePartitionMemAllocMode, &value, true),
+            ENOENT);
+}
+
+// rsmi_dev_compute_partition_count_get() counts the values of a whole enforce_isolation line.
+TEST(GpuUnit, ComputePartitionCountCountsTheEnforceIsolationValues) {
+  constexpr uint32_t kGpuNode = 1;
+  FakeSysfsTree tree;
+  WriteGpuNode(tree, kGpuNode, /*card_idx=*/0, 4242);
+  FakeKfdTopology topology(tree);
+
+  uint32_t count = 0;
+  EXPECT_EQ(amd::smi::rsmi_dev_compute_partition_count_get(0, &count, false),
+            RSMI_STATUS_NOT_SUPPORTED);
+  const std::tuple<const char*, rsmi_status_t, uint32_t> cases[] = {
+      {"1", RSMI_STATUS_SUCCESS, 1},
+      {"0 1 0 0", RSMI_STATUS_SUCCESS, 4},
+      {"0 0 x 0", RSMI_STATUS_UNEXPECTED_DATA, 0},
+      {"", RSMI_STATUS_UNEXPECTED_DATA, 0},
+  };
+  for (const auto& [line, status, expected] : cases) {
+    tree.WriteFile("card0/device/enforce_isolation", std::string(line) + "\n");
+    count = 0;
+    EXPECT_EQ(amd::smi::rsmi_dev_compute_partition_count_get(0, &count, false), status) << line;
+    EXPECT_EQ(count, expected) << line;
+  }
 }
