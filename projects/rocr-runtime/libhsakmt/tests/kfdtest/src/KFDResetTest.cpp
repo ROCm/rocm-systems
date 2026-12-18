@@ -23,6 +23,7 @@
 
 #include "KFDResetTest.hpp"
 
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -80,6 +81,84 @@ std::atomic<bool> s_DeviceWedged{false};
  * fresh one.
  */
 std::atomic<bool> s_ParentCrossedFullReset{false};
+
+/*
+ * Why the rest of a kfdtest process can no longer be trusted, e.g. it went
+ * through a full reset: later tests would run on a GPU and KFD process state
+ * they did not set up. The first reason wins. s_RunTrust is the process-wide
+ * instance checked in SetUp(); ResetLaneLogicTest uses its own.
+ */
+class RunTrust {
+ public:
+    RunTrust() : m_Set(false) {}
+
+    // Record @reason, seen in test @test; false if a reason was already recorded.
+    bool Mark(const std::string &reason, const std::string &test) {
+        std::lock_guard<std::mutex> lock(m_Lock);
+        if (m_Set)
+            return false;
+        m_Set = true;
+        m_Reason = reason;
+        m_Test = test;
+        return true;
+    }
+
+    bool Untrusted() const {
+        std::lock_guard<std::mutex> lock(m_Lock);
+        return m_Set;
+    }
+
+    // "<reason> in <test>", empty while trusted.
+    std::string Reason() const {
+        std::lock_guard<std::mutex> lock(m_Lock);
+        return m_Set ? m_Reason + " in " + m_Test : std::string();
+    }
+
+    // SetUp() failure message of a later test.
+    std::string Message() const {
+        return "reset lane: this kfdtest process can no longer be trusted: " + Reason() +
+               "; run each full-reset test in its own kfdtest invocation";
+    }
+
+ private:
+    mutable std::mutex m_Lock;
+    bool m_Set;
+    std::string m_Reason;
+    std::string m_Test;
+};
+
+RunTrust s_RunTrust;
+
+// "Suite.Test" of the running test, or "(no test)" outside one.
+std::string CurrentTestName() {
+    const ::testing::TestInfo *t = ::testing::UnitTest::GetInstance()->current_test_info();
+    if (!t)
+        return "(no test)";
+    return std::string(t->test_case_name()) + "." + t->name();
+}
+
+/*
+ * True for the kernel messages of a completed full GPU reset:
+ * amdgpu_device_sched_resume() "GPU reset(N) succeeded!" and the amdgpu reset
+ * path's "VRAM is lost due to GPU reset!".
+ * A failed reset is not matched: it already fails the test and wedges the device.
+ */
+bool IsFullResetRecord(const std::string &text) {
+    static const std::string kReset = "GPU reset(";
+    static const std::string kOk = ") succeeded";
+
+    if (text.find("VRAM is lost due to GPU reset") != std::string::npos)
+        return true;
+    for (size_t p = text.find(kReset); p != std::string::npos; p = text.find(kReset, p)) {
+        p += kReset.size();
+        size_t d = p;
+        while (d < text.size() && isdigit((unsigned char)text[d]))
+            d++;
+        if (d > p && text.compare(d, kOk.size(), kOk) == 0)
+            return true;
+    }
+    return false;
+}
 
 HSAuint64 NowMs() {
     return GetSystemTickCountInMicroSec() / 1000;
@@ -437,6 +516,17 @@ class KmsgMonitor {
         return res;
     }
 
+    // Find the first in-scope record of this test, at any level, for which @pred holds.
+    bool Find(bool (*pred)(const std::string &), std::string *text) {
+        Poll();
+        for (const Record &r : m_Records)
+            if (pred(r.text)) {
+                *text = r.text;
+                return true;
+            }
+        return false;
+    }
+
  private:
     // Search @text for @p; a regex engine error is recorded as a check failure.
     bool Matches(const DmesgPattern &p, const std::string &text) {
@@ -629,7 +719,7 @@ void ResetPeer::Close() {
 KFDResetTest::KFDResetTest()
     : m_Node(0), m_CheckSnapshotOnTearDown(true), m_VramToleranceBytes(1 << 20),
       m_ParentPid(0), m_GpuId(0), m_Scheduler(QueueScheduler::NoHws), m_Ready(false),
-      m_BaseUp(false) {
+      m_BaseUp(false), m_ExpectedScope(ResetScope::None) {
     m_Baseline.activeCpHqds = 0;
     m_Baseline.vramUsedBytes = 0;
 }
@@ -758,7 +848,11 @@ void KFDResetTest::SetUp() {
         FAIL() << "reset lane: device wedged by an earlier test; reboot required";
 
     // The base SetUp re-opens KFD and maps memory in the parent, which the parent's KFD
-    // process and VM cannot survive after a full reset.
+    // process and VM cannot survive after a full reset; and a test that found the process
+    // untrustworthy (MarkRunUntrustworthy()) leaves state no later test set up. Every
+    // setter of s_ParentCrossedFullReset also marks s_RunTrust with its reason.
+    if (s_RunTrust.Untrusted())
+        FAIL() << s_RunTrust.Message();
     if (s_ParentCrossedFullReset.load())
         FAIL() << "reset lane: this kfdtest process already went through a full reset; "
                   "run each full-reset test in its own kfdtest invocation";
@@ -853,6 +947,16 @@ void KFDResetTest::TearDown() {
                 EXPECT_TRUE(SnapshotMatches(m_Baseline, 10000));
             }
             EXPECT_TRUE(CheckDmesg());
+        }
+
+        // A full reset the test did not expect: the parent's KFD process and VM crossed it.
+        // The None/PerQueue expectations already fail this test; stop the later ones too.
+        std::string line;
+        if (m_Ready && m_Kmsg && m_ExpectedScope != ResetScope::Full &&
+            m_Kmsg->Find(IsFullResetRecord, &line)) {
+            s_ParentCrossedFullReset.store(true);
+            MarkRunUntrustworthy("it already went through a full reset the test did not "
+                                 "expect (\"" + line + "\")");
         }
     }
     m_Children.clear();
@@ -1259,6 +1363,7 @@ AssertionResult KFDResetTest::ForceFullReset(FullResetMethod method, HSAuint64 *
                                   << ": device may be wedged; reboot if it does not recover";
     // The parent's KFD process and VM crossed the reset (see s_ParentCrossedFullReset).
     s_ParentCrossedFullReset.store(true);
+    MarkRunUntrustworthy("it already went through a full reset (ForceFullReset)");
     const HSAuint64 ms = NowMs() - start;
     LOG() << "Full reset finished after " << ms << " ms: " << line << std::endl;
     if (elapsedMs)
@@ -1302,6 +1407,7 @@ AssertionResult KFDResetTest::ForceFullReset(FullResetMethod method, HSAuint64 *
  * Each regex is commented with the kernel function printing the message.
  */
 void KFDResetTest::ExpectReset(ResetScope scope) {
+    m_ExpectedScope = scope;
     if (!m_Kmsg)
         return;
 
@@ -1389,6 +1495,18 @@ AssertionResult KFDResetTest::WaitForDmesg(const std::string &re, unsigned int t
     if (!m_Kmsg)
         return AssertionFailure() << "kernel log monitor not running";
     return m_Kmsg->Wait(re, timeoutMs, line);
+}
+
+void KFDResetTest::MarkRunUntrustworthy(const std::string &reason) {
+    if (getpid() != m_ParentPid) {
+        ADD_FAILURE() << "MarkRunUntrustworthy() must be called from the parent; report the "
+                         "condition over the ResetPeer";
+        return;
+    }
+    const std::string test = CurrentTestName();
+    if (s_RunTrust.Mark(reason, test))
+        LOG() << "Reset lane: later KFDReset tests in this process will fail: " << reason
+              << " in " << test << std::endl;
 }
 
 AssertionResult KFDResetTest::CheckDmesg() {
@@ -1980,3 +2098,55 @@ TEST_F(KFDResetTest, SmokeGpuRecoverFullReset) {
 }
 
 #undef FULL_RESET_SMOKE
+
+/*
+ * ResetLaneLogicTest: GPU-free checks of the reset lane's decision helpers. Not
+ * named KFDReset*, so they run in the default ASIC filters and not in the reset
+ * profiles. They use their own RunTrust and never touch s_RunTrust, which would
+ * fail every later KFDReset test of the run.
+ */
+TEST(ResetLaneLogicTest, FullResetRecord) {
+    EXPECT_TRUE(IsFullResetRecord("amdgpu 0000:83:00.0: GPU reset(5) succeeded!"));
+    EXPECT_TRUE(IsFullResetRecord("amdgpu 0000:83:00.0: VRAM is lost due to GPU reset!"));
+
+    EXPECT_FALSE(IsFullResetRecord("amdgpu 0000:83:00.0: GPU reset(5) failed with error -110"));
+    EXPECT_FALSE(IsFullResetRecord("amdgpu 0000:83:00.0: GPU reset begin!"));
+    EXPECT_FALSE(IsFullResetRecord("amdgpu 0000:83:00.0: GPU reset() succeeded!"));
+    EXPECT_FALSE(IsFullResetRecord("amdgpu 0000:83:00.0: queue id 0x0 at pasid 1 is reset"));
+    EXPECT_FALSE(IsFullResetRecord("amdgpu: Queues reset on process 1234"));
+    EXPECT_FALSE(IsFullResetRecord(
+        "amdgpu 0000:83:00.0: GPU reset: queues of 1 process(es) are no longer usable"));
+    EXPECT_FALSE(IsFullResetRecord(""));
+}
+
+TEST(ResetLaneLogicTest, FirstReasonWins) {
+    RunTrust trust;
+
+    EXPECT_FALSE(trust.Untrusted());
+    EXPECT_EQ("", trust.Reason());
+
+    EXPECT_TRUE(trust.Mark("XCC desync", "KFDResetTest.SnapshotNoOp"));
+    EXPECT_TRUE(trust.Untrusted());
+    EXPECT_FALSE(trust.Mark("it already went through a full reset (ForceFullReset)",
+                            "KFDResetTest.Other"));
+    EXPECT_EQ("XCC desync in KFDResetTest.SnapshotNoOp", trust.Reason());
+
+    const std::string msg = trust.Message();
+    EXPECT_NE(std::string::npos, msg.find("can no longer be trusted: XCC desync in "
+                                          "KFDResetTest.SnapshotNoOp;")) << msg;
+    EXPECT_EQ(std::string::npos, msg.find("KFDResetTest.Other")) << msg;
+}
+
+TEST(ResetLaneLogicTest, ForceFullResetMessage) {
+    RunTrust trust;
+
+    trust.Mark("it already went through a full reset (ForceFullReset)",
+               "KFDResetTest.SmokeGpuRecoverFullReset");
+    const std::string msg = trust.Message();
+    EXPECT_NE(std::string::npos, msg.find("already went through a full reset")) << msg;
+    EXPECT_NE(std::string::npos, msg.find("KFDResetTest.SmokeGpuRecoverFullReset")) << msg;
+}
+
+TEST(ResetLaneLogicTest, CurrentTestName) {
+    EXPECT_EQ("ResetLaneLogicTest.CurrentTestName", CurrentTestName());
+}

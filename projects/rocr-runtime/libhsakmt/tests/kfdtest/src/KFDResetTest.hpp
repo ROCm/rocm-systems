@@ -51,6 +51,8 @@
  *   queues; do post-reset GPU work in a child (DeviceUsable() already does).
  * - Unmet preconditions FAIL with "reset lane misconfigured: ..." rather than
  *   skipping, so a misconfigured lane can never pass silently.
+ * - A full reset in the kernel log without ExpectReset(ResetScope::Full), or a
+ *   MarkRunUntrustworthy() call, fails every later KFDReset test of the process.
  */
 
 // How ForceFullReset() resets the whole GPU.
@@ -235,6 +237,8 @@ class KFDResetTest : public KFDBaseComponentTest {
                                             std::string *line = nullptr);
     // Check the kernel log so far against the expectations.
     ::testing::AssertionResult CheckDmesg();
+    // Parent only: fail every later KFDReset test in this process at SetUp, naming @reason.
+    void MarkRunUntrustworthy(const std::string &reason);
 
     // Capture the current KFD/device state.
     ::testing::AssertionResult TakeSnapshot(ResetSnapshot *snapshot);
@@ -264,6 +268,7 @@ class KFDResetTest : public KFDBaseComponentTest {
     QueueScheduler m_Scheduler;
     bool m_Ready;
     bool m_BaseUp;  // KFDBaseComponentTest::SetUp() ran, so TearDown() must undo it
+    ResetScope m_ExpectedScope;  // last ExpectReset() scope, judged in TearDown()
 };
 
 #endif  // __KFD_RESET_TEST__H__

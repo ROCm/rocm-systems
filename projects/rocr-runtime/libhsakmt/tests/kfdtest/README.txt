@@ -78,6 +78,14 @@ process and VM went through the reset, so every later KFDReset* test (including
 a second full reset) in the same process fails at once, by design, before it
 touches the device.
 
+The same happens when a test sees a full reset it did not expect in the kernel
+log ("GPU reset(N) succeeded!" or "VRAM is lost due to GPU reset!" without
+ExpectReset(ResetScope::Full)), or calls MarkRunUntrustworthy() for a condition
+the log cannot show (e.g. an XCC desync): every later KFDReset* test in that
+kfdtest process fails in SetUp with "this kfdtest process can no longer be
+trusted: <reason> in <Suite.Test>", naming the test that caused it. Start a new
+kfdtest invocation to continue.
+
 Unmet preconditions are not skipped: such a test FAILS with
 "reset lane misconfigured: <reason>" (e.g. any test with sched_policy=2, a
 *_HwsOnly test on a MES GPU, or a *_NoCwsr test with CWSR enabled).
@@ -106,4 +114,8 @@ rebooted, which is why the outer timeout is mandatory.
 Naming: tests in this lane are named KFDReset*; add the suffix _HwsOnly to a
 test that needs the HWS scheduler and _NoCwsr to one that needs
 cwsr_enable=0, and include FullReset in the name of any test that does a
-full reset, so the profiles above pick them up correctly.
+full reset, so the profiles above pick them up correctly. A test that detects
+a state later tests must not run on, but that the kernel log does not show,
+calls MarkRunUntrustworthy("<reason>") from the parent (a child reports the
+condition to the parent over its ResetPeer). The GPU-free ResetLaneLogicTest.*
+tests check this logic and run in the default per-ASIC filters.
