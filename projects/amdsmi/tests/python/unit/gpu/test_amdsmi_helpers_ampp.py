@@ -210,7 +210,7 @@ class TestAmppValidators(unittest.TestCase):
         }
         self.assertEqual(
             self.helpers_cls.format_ampp_field(field),
-            ("node_power_management_balancing_mode", "2 (1=Frequency, 2=Power)"),
+            ("node_power_management_balancing_mode", "2 (1=Power, 2=Frequency)"),
         )
 
     def test_format_ampp_field_known_name_unknown_value_falls_back_but_keeps_rename(self):

@@ -2017,15 +2017,16 @@ a fixed profile count or field set. This is unrelated to the legacy
 version once, followed by a `PROFILE`/`ACTIVE`/`WRITABLE`/`CONFIGURED` block
 per profile. Configured profiles also list a `FIELDS` block with each
 field's name, unit, current value, and (when published by the driver)
-guidance-only min/max bounds. A small, known set of fields instead replace
-the unit and min/max bounds with a decoded value legend listing every known
-value (e.g. `BOOST_MODE: 1 (0=No Boost, 1=Boost)`); some of those are also
-shown under a relabeled name (e.g. `NODE_POWER_MANAGEMENT_BALANCING_MODE`,
-labeled from the driver's `node_power_balancing_mode`). A separate field is
-relabeled only, without decoding its value (`NODE_POWER_MANAGEMENT_LIMIT`,
-keeping its normal unit/bounds rendering). This decoding/relabeling is
-human-readable output only -- `--ampp --json` always shows each field's raw
-driver name, value, unit, and bounds, undecoded.
+guidance-only min/max bounds. A small, known set of fields instead replaces
+the unit and min/max bounds with a decoded value legend when the current
+value has a known label (e.g. `BOOST_MODE: 1 (0=No Boost, 1=Boost)`); any
+other value keeps the normal rendering. Some of those fields are also shown
+under a relabeled name (e.g. `NODE_POWER_MANAGEMENT_BALANCING_MODE`, labeled
+from the driver's `node_power_balancing_mode`). A separate field is relabeled
+only, without decoding its value (`NODE_POWER_MANAGEMENT_LIMIT`, keeping its
+normal unit/bounds rendering). This decoding/relabeling is human-readable
+output only; `--ampp --json` always shows each field's raw driver name,
+value, unit, and bounds, undecoded.
 
 ```shell-session
 ~$ amd-smi static --gpu 0 --ampp
@@ -2063,7 +2064,7 @@ typically lowercase (`ppt0_limit`) on disk. A small set of fields are
 relabeled in the `FIELDS` block for readability (e.g. the driver's
 `node_power_limit` is displayed as `NODE_POWER_MANAGEMENT_LIMIT`); for
 these, `KEY` may be either the driver's original name or that displayed
-name -- `static --ampp --json` always shows the raw name.
+name; `static --ampp --json` always shows the raw name.
 
 `--ampp-configure` also accepts `@<path>` in place of `PROFILE_NAME
 KEY=VALUE ...`, restoring every writable profile with staged fields found in

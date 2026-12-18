@@ -1482,9 +1482,8 @@ class AMDSMIParser(argparse.ArgumentParser):
                     key, _, raw_value = token.partition("=")
                     key = key.strip()
                     raw_value = raw_value.strip()
-                    # A key copied straight out of `static --ampp`'s FIELDS
-                    # block may be a display name for a renamed field; map it
-                    # back to the raw name before validating/sending it.
+                    # A display-name KEY (from `static --ampp`'s FIELDS block)
+                    # resolves back to its raw driver name here.
                     key = AMDSMIHelpers.resolve_ampp_field_key(key)
                     # Shares its checks with the @<file> restore path (set_value.py)
                     # via AMDSMIHelpers so the two can't drift apart.

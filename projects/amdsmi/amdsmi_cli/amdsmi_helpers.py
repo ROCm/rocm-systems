@@ -3758,7 +3758,7 @@ class AMDSMIHelpers:
         "boost_mode": {"display_name": None, "value_labels": {0: "No Boost", 1: "Boost"}},
         "node_power_balancing_mode": {
             "display_name": "node_power_management_balancing_mode",
-            "value_labels": {1: "Frequency", 2: "Power"},
+            "value_labels": {1: "Power", 2: "Frequency"},
         },
         "node_power_boost_mode": {
             "display_name": "node_power_management_boost_mode",
@@ -3771,22 +3771,15 @@ class AMDSMIHelpers:
 
     @staticmethod
     def _normalize_ampp_field_key(name):
-        """Lowercased, whitespace-normalized lookup key for
-        AMPP_FIELD_DISPLAY_OVERRIDES -- deliberately more permissive than
-        amdsmi_configure_ampp_profile()'s own ASCII case-insensitive match,
-        to tolerate minor spelling drift against this table specifically.
+        """Lookup key for AMPP_FIELD_DISPLAY_OVERRIDES: lowercased and
+        whitespace-normalized, more permissive than the driver's own match.
         """
         return name.strip().lower().replace(" ", "_")
 
     @staticmethod
     def format_ampp_field(field):
-        """Return (display_name, formatted_value) for one AMPP field dict
-        (as returned by amdsmi_get_ampp_fields), applying
-        AMPP_FIELD_DISPLAY_OVERRIDES when the field name has a known override.
-
-        Falls back to the raw "<value> <unit> (min=.., max=..)" rendering
-        when there is no override, or when an override's value doesn't match
-        one of its known value_labels (e.g. an unexpected driver value).
+        """Return (display_name, formatted_value), decoding/renaming via
+        AMPP_FIELD_DISPLAY_OVERRIDES when known, else the raw rendering.
         """
         lookup_name = AMDSMIHelpers._normalize_ampp_field_key(field["name"])
         override = AMDSMIHelpers.AMPP_FIELD_DISPLAY_OVERRIDES.get(lookup_name)
@@ -3808,11 +3801,8 @@ class AMDSMIHelpers:
 
     @staticmethod
     def ampp_display_name(raw_name):
-        """Just the display-name half of format_ampp_field's rename, for
-        callers that only have a name (no full field dict) -- e.g. the
-        --ampp-configure confirmation message, which should echo back the
-        same name `static --ampp` shows rather than the raw key it resolved
-        to internally.
+        """Display-name half of format_ampp_field's rename, used to echo
+        the lowercase display name in --ampp-configure's confirmation message.
         """
         lookup_name = AMDSMIHelpers._normalize_ampp_field_key(raw_name)
         override = AMDSMIHelpers.AMPP_FIELD_DISPLAY_OVERRIDES.get(lookup_name)
@@ -3820,17 +3810,14 @@ class AMDSMIHelpers:
 
     @staticmethod
     def resolve_ampp_field_key(key):
-        """Inverse of format_ampp_field's rename, for the --ampp-configure
-        write direction: if *key* matches some override's display_name
-        (case-insensitively), return that override's raw key instead, so a
-        name copied straight out of `static --ampp`'s output is also
-        accepted. Anything else (an already-raw name, or an unknown field)
-        passes through unchanged.
+        """Inverse of format_ampp_field's rename: maps a display_name
+        (case-insensitively) back to its raw key; anything else passes
+        through unchanged.
         """
         lookup_name = AMDSMIHelpers._normalize_ampp_field_key(key)
         for raw_name, override in AMDSMIHelpers.AMPP_FIELD_DISPLAY_OVERRIDES.items():
             if override["display_name"] is None:
-                continue  # decode-only override, not a rename -- nothing to resolve
+                continue  # decode-only override, not a rename, nothing to resolve
             if override["display_name"] == lookup_name:
                 return raw_name
         return key

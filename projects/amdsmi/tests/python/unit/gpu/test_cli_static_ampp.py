@@ -111,11 +111,10 @@ class _FakeClkTypeForHelpersImport:
 
 def _import_real_amdsmi_helpers():
     """Load the REAL ``AMDSMIHelpers`` class so ``_FakeHelpers`` below can
-    delegate ``format_ampp_field``/``ampp_display_name`` to it instead of
-    hand-duplicating ``AMPP_FIELD_DISPLAY_OVERRIDES`` -- otherwise this
-    file's copy could silently drift from the shipped table/formatting.
-    Same pattern as ``test_cli_ampp_configure.py``'s
-    ``_import_real_amdsmi_helpers()``.
+    delegate ``format_ampp_field`` to it instead of hand-duplicating
+    ``AMPP_FIELD_DISPLAY_OVERRIDES`` -- otherwise this file's copy could
+    silently drift from the shipped table/formatting. Same pattern as
+    ``test_cli_ampp_configure.py``'s ``_import_real_amdsmi_helpers()``.
     """
     if not HELPERS_PATH:
         return None
@@ -151,13 +150,17 @@ def _import_real_amdsmi_helpers():
         AmdSmiParameterException=_FakeLibraryException,
     )
     amdsmi_pkg = fake_module("amdsmi", amdsmi_interface=interface, amdsmi_exception=exception)
+    # amdsmi_helpers does "from amdsmi_init import *", so the stub must expose
+    # the two names it uses: a real amdsmi_init import mutates global state
+    # (sys.tracebacklimit, signal handlers, atexit).
+    init_mod = fake_module("amdsmi_init", amdsmi_interface=interface, amdsmi_exception=exception)
 
     restore = stub_modules_at_import(
         {
             "amdsmi": amdsmi_pkg,
             "amdsmi.amdsmi_interface": interface,
             "amdsmi.amdsmi_exception": exception,
-            "amdsmi_init": None,
+            "amdsmi_init": init_mod,
         }
     )
     try:
@@ -254,14 +257,11 @@ class _FakeLogger:
 class _FakeHelpers:
     """Minimal helpers stub for the single-GPU ampp path.
 
-    ``ampp_display_name``/``format_ampp_field`` delegate to the real
-    ``AMDSMIHelpers`` (loaded by ``_import_real_amdsmi_helpers()`` above)
-    instead of a hand-duplicated copy of ``AMPP_FIELD_DISPLAY_OVERRIDES``, so
-    this test can't silently pass against a stale table.
+    ``format_ampp_field`` delegates to the real ``AMDSMIHelpers`` (loaded by
+    ``_import_real_amdsmi_helpers()`` above) instead of a hand-duplicated copy
+    of ``AMPP_FIELD_DISPLAY_OVERRIDES``, so this test can't silently pass
+    against a stale table.
     """
-
-    def ampp_display_name(self, raw_name):
-        return _RealAMDSMIHelpers.ampp_display_name(raw_name)
 
     def format_ampp_field(self, field):
         return _RealAMDSMIHelpers.format_ampp_field(field)
@@ -549,7 +549,7 @@ class TestCliStaticAmpp(unittest.TestCase):
         )
         self.assertEqual(
             profile_0["fields"],
-            {"node_power_management_balancing_mode": "2 (1=Frequency, 2=Power)"},
+            {"node_power_management_balancing_mode": "2 (1=Power, 2=Frequency)"},
         )
 
     def test_unknown_value_for_overridden_field_falls_back_to_raw_rendering(self):
@@ -627,16 +627,12 @@ class TestCliStaticAmpp(unittest.TestCase):
         )
 
     def test_json_output_decode_only_field_name_unchanged(self):
-        # BOOST_MODE/MAX_UCIE_DPM_LEVEL/MIN_UCIE_DPM_LEVEL were never renamed, so
-        # JSON's "name" must stay exactly as the driver reported it --
-        # including its original case -- rather than being normalized to the
-        # override table's own (lowercase) key. Only the value legend is
-        # decode-only, and that stays out of JSON entirely -- "value" below
-        # is the raw int, not "1 (0=No Boost, 1=Boost)".
+        # JSON keeps the driver's name byte-for-byte, including case;
+        # only the human-readable view normalizes/decodes it.
         self.holder["get_profiles"] = lambda: ("1.0", copy.deepcopy(_PROFILES))
         self.holder["get_fields"] = lambda _name: [
             {
-                "name": "boost_mode",
+                "name": "Boost_Mode",
                 "unit": "-",
                 "value": 1,
                 "limit_min": 0,
@@ -646,7 +642,7 @@ class TestCliStaticAmpp(unittest.TestCase):
         ]
         static_dict = self._run_ampp("json")
         field = static_dict["ampp"]["profiles"][0]["fields"][0]
-        self.assertEqual(field["name"], "boost_mode")
+        self.assertEqual(field["name"], "Boost_Mode")
         self.assertEqual(field["value"], 1)
 
     def test_json_output_field_without_override_unaffected(self):

@@ -538,9 +538,9 @@ class TestSetGpuAmppConfigureCallSite(unittest.TestCase):
     def test_configure_success_message_shows_display_name_not_raw_name(self):
         # The parser already resolves a display-name KEY (e.g.
         # NODE_POWER_MANAGEMENT_BALANCING_MODE) to its raw field name before
-        # it reaches here, so `fields` only ever carries the raw name -- the
-        # success message must translate it back to the display name users
-        # actually typed/saw, not echo the internal raw name.
+        # it reaches here, so `fields` only ever carries the raw name. The
+        # success message must translate it back to the lowercase display
+        # name, not echo the internal raw name.
         self.interface.amdsmi_configure_ampp_profile = lambda *a, **k: None
 
         ampp_configure = _AmppConfigureArgs(
