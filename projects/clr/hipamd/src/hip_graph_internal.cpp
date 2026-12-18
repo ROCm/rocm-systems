@@ -2032,7 +2032,17 @@ bool GraphExecBase::TopologicalOrder() {
   memAllocNodes_.clear();
   for (auto* node : topoOrder_) {
     if (node->GetType() == hipGraphNodeTypeMemAlloc) {
-      memAllocNodes_.push_back(static_cast<GraphMemAllocNode*>(node));
+      auto* allocNode = static_cast<GraphMemAllocNode*>(node);
+      auto* graph = allocNode->GetParentGraph();
+      // Only track alloc nodes without a matching explicit free node.
+      // For alloc+free pairs the free node returns physical memory to the pool;
+      // including such nodes in memAllocNodes_ causes FreeNodeAllocations to see a
+      // stale MemObjMap entry pointing to memory now owned by another exec and free
+      // it incorrectly, or to call IsBusyMemory on a pointer the pool already deleted
+      // during trimming.
+      if (graph == nullptr || graph->HasNoMatchingFreeNode(allocNode->GetDptr())) {
+        memAllocNodes_.push_back(allocNode);
+      }
     }
   }
   return true;
