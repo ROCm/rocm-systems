@@ -1359,6 +1359,8 @@ ncclResult_t ncclTopoCheckCrossNicSupport(bool* supported) {
   return ncclSuccess;
 }
 
+bool ncclTopoCrossNicIsAuto() { return ncclParamCrossNic() == 2; }
+
 ncclResult_t ncclTopoCheckNicFused(struct ncclComm* comm, bool* fused) {
   int nDev = 0;
   int devId = 0;

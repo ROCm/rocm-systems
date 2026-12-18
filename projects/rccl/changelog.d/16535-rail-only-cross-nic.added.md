@@ -1,0 +1,1 @@
+* Added `NCCL_CROSS_NIC_PROBE` (default 1) and `NCCL_CROSS_NIC_PROBE_TIMEOUT_MS` (default 5000) to control the cross-rail reachability probe that runs at communicator init when `NCCL_CROSS_NIC` is unset, cuMem is enabled and GIN/RMA would connect full-mesh.

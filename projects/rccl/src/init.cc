@@ -49,6 +49,8 @@
 #include <unistd.h>
 #include "graph/topo.h"
 #include "graph/rome_topo_consensus.h"
+#include "bootstrap_agree.h"
+#include <chrono>
 #include "graph/xml.h"
 #include "archinfo.h"
 #include "param.h"
@@ -2109,6 +2111,189 @@ static ncclResult_t startInitRasDiagnostics(struct ncclComm* comm) {
   return ncclSuccess;
 }
 
+// [RCCL] Cross-rail reachability probe (AICOMRCCL-4084).
+// NCCL_CROSS_NIC defaults to 2 ("auto"), which ncclTopoCheckCrossNicSupport() reports as "cross-NIC
+// supported". GIN and host RMA then connect every NIC to every remote NIC. On rail-only fabrics
+// (NIC k reaches only NIC k on other nodes) the first cross-rail transfer fails during init, on some
+// ranks only, and ncclCommInitRank aborts. When the setting is auto and GIN/RMA would use full-mesh,
+// send one small message per rank to a different-rail NIC on the next node, with a deadline, and let
+// all ranks agree on the result before choosing FULL vs RAIL. The probe never fails init: any error
+// or timeout counts as "cross-rail unreachable".
+NCCL_PARAM(CrossNicProbe, "CROSS_NIC_PROBE", 1);
+NCCL_PARAM(CrossNicProbeTimeoutMs, "CROSS_NIC_PROBE_TIMEOUT_MS", 5000);
+
+#define RCCL_XNIC_PROBE_TAG 0x7843
+
+// Set once a probe in this process found cross-rail RDMA unreachable. Later communicators
+// skip the probe (and its timeout) when any member rank has this set; see the agreement below.
+static bool rcclXnicProbeFailedOnce = false;
+
+struct rcclXnicProbeInfo {
+  char handle[NCCL_NET_HANDLE_MAXSIZE];
+  int dev;
+  int valid;
+};
+
+// Same-rail is approximated as "same local net device index", consistent with how rail-only
+// fabrics are wired (rail k = local NIC k on every node).
+static int rcclXnicProbeTarget(const struct rcclXnicProbeInfo* info, int rank, int cr, int nNodes) {
+  if (!info[rank].valid) return -1;
+  int node = rank / cr, local = rank % cr, nextNode = (node + 1) % nNodes;
+  for (int k = 1; k < cr; k++) {
+    int t = nextNode * cr + (local + k) % cr;
+    if (info[t].valid && info[t].dev != info[rank].dev) return t;
+  }
+  return -1;
+}
+
+static ncclResult_t rcclCrossNicProbe(struct ncclComm* comm, bool* reachable, int* failedTarget) {
+  *reachable = true;
+  *failedTarget = -1;
+  const int cr = comm->contiguousRanksPerHost;
+  const int nNodes = comm->nRanks / cr;
+  struct rcclXnicProbeInfo* info = NULL;
+  void* lComm = NULL;
+  void* sComm = NULL;
+  void** rComms = NULL;
+  void** rReqs = NULL;
+  void** rMh = NULL;
+  void* sReq = NULL;
+  void* sMh = NULL;
+  int* inbound = NULL;
+  int nIn = 0, nAccepted = 0, target = -1;
+  int sendBuf = comm->rank;
+  int* recvBufs = NULL;
+  bool ok = true, sendDone = false;
+  int nRecvDone = 0;
+  ncclResult_t ret = ncclSuccess;
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ncclParamCrossNicProbeTimeoutMs());
+  auto expired = [&]() { return std::chrono::steady_clock::now() > deadline; };
+
+  NCCLCHECKGOTO(ncclCalloc(&info, comm->nRanks), ret, exit);
+  {
+    struct rcclXnicProbeInfo* me = info + comm->rank;
+    int64_t netId;
+    me->valid = (ncclTopoGetLocalNet(comm->topo, comm->rank, 0, &netId, &me->dev) == ncclSuccess);
+    if (me->valid) {
+      ncclResult_t r;
+      NOWARN(r = comm->ncclNet->listen(comm->netContext, me->dev, me->handle, &lComm), NCCL_NET);
+      if (r != ncclSuccess) { me->valid = 0; lComm = NULL; }
+    }
+  }
+  // Every rank takes part in the allgather and the final agreement, whatever happens locally.
+  NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, info, sizeof(*info)), ret, exit);
+
+  target = rcclXnicProbeTarget(info, comm->rank, cr, nNodes);
+  NCCLCHECKGOTO(ncclCalloc(&inbound, comm->nRanks), ret, exit);
+  for (int r = 0; r < comm->nRanks; r++) {
+    if (rcclXnicProbeTarget(info, r, cr, nNodes) == comm->rank) inbound[nIn++] = r;
+  }
+  if (nIn > 0) {
+    NCCLCHECKGOTO(ncclCalloc(&rComms, nIn), ret, exit);
+    NCCLCHECKGOTO(ncclCalloc(&rReqs, nIn), ret, exit);
+    NCCLCHECKGOTO(ncclCalloc(&rMh, nIn), ret, exit);
+    NCCLCHECKGOTO(ncclCalloc(&recvBufs, nIn), ret, exit);
+  }
+
+  // Connect / accept, polling until everything is up or the deadline passes.
+  while (ok && ((target >= 0 && sComm == NULL) || nAccepted < nIn)) {
+    ncclResult_t r = ncclSuccess;
+    if (target >= 0 && sComm == NULL) {
+      NOWARN(r = comm->ncclNet->connect(comm->netContext, info[comm->rank].dev, info[target].handle, &sComm, NULL),
+             NCCL_NET);
+      if (r != ncclSuccess) { ok = false; sComm = NULL; break; }
+    }
+    if (nAccepted < nIn && lComm) {
+      NOWARN(r = comm->ncclNet->accept(lComm, rComms + nAccepted, NULL), NCCL_NET);
+      if (r != ncclSuccess) { ok = false; break; }
+      if (rComms[nAccepted]) nAccepted++;
+    }
+    if (COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire) || expired()) ok = false;
+  }
+
+  // One small host-memory message each way.
+  if (ok) {
+    ncclResult_t r = ncclSuccess;
+    if (sComm) {
+      NOWARN(r = comm->ncclNet->regMr(sComm, &sendBuf, sizeof(sendBuf), NCCL_PTR_HOST, &sMh), NCCL_NET);
+      if (r != ncclSuccess) { ok = false; sMh = NULL; }
+    }
+    for (int i = 0; ok && i < nAccepted; i++) {
+      NOWARN(r = comm->ncclNet->regMr(rComms[i], recvBufs + i, sizeof(int), NCCL_PTR_HOST, rMh + i), NCCL_NET);
+      if (r != ncclSuccess) { ok = false; rMh[i] = NULL; }
+    }
+    sendDone = (sComm == NULL);
+    while (ok && (!sendDone || nRecvDone < nAccepted)) {
+      if (!sendDone) {
+        if (sReq == NULL) {
+          NOWARN(r = comm->ncclNet->isend(sComm, &sendBuf, sizeof(sendBuf), RCCL_XNIC_PROBE_TAG, sMh, NULL, &sReq),
+                 NCCL_NET);
+          if (r != ncclSuccess) { ok = false; break; }
+        }
+        if (sReq) {
+          int done = 0;
+          NOWARN(r = comm->ncclNet->test(sReq, &done, NULL), NCCL_NET);
+          if (r != ncclSuccess) { ok = false; break; }
+          if (done) { sendDone = true; sReq = NULL; }
+        }
+      }
+      for (int i = 0; i < nAccepted; i++) {
+        if (rComms[i] == NULL) continue;  // finished
+        if (rReqs[i] == NULL) {
+          void* data = recvBufs + i;
+          size_t size = sizeof(int);
+          int tag = RCCL_XNIC_PROBE_TAG;
+          NOWARN(r = comm->ncclNet->irecv(rComms[i], 1, &data, &size, &tag, rMh + i, NULL, rReqs + i), NCCL_NET);
+          if (r != ncclSuccess) { ok = false; break; }
+        }
+        if (rReqs[i]) {
+          int done = 0;
+          NOWARN(r = comm->ncclNet->test(rReqs[i], &done, NULL), NCCL_NET);
+          if (r != ncclSuccess) { ok = false; break; }
+          if (done) {
+            rReqs[i] = NULL;
+            nRecvDone++;
+            // Keep the comm for cleanup but mark the slot finished by moving it out of the active set.
+            NOWARN(comm->ncclNet->deregMr(rComms[i], rMh[i]), NCCL_NET);
+            rMh[i] = NULL;
+            NOWARN(comm->ncclNet->closeRecv(rComms[i]), NCCL_NET);
+            rComms[i] = NULL;
+          }
+        }
+      }
+      if (COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire) || expired()) ok = false;
+    }
+  }
+  if (!ok && target >= 0) *failedTarget = target;
+
+  // Agree across all ranks. Reached by every rank, ok or not, within ~the deadline.
+  {
+    int okInt = ok ? 1 : 0;
+    NCCLCHECKGOTO(ncclBootstrapAllReduceMin(comm, &okInt), ret, exit);
+    *reachable = (okInt == 1);
+  }
+
+exit:
+  // Requests that never completed are abandoned; closing the comms releases them.
+  if (sComm) {
+    if (sMh) NOWARN(comm->ncclNet->deregMr(sComm, sMh), NCCL_NET);
+    NOWARN(comm->ncclNet->closeSend(sComm), NCCL_NET);
+  }
+  for (int i = 0; i < nAccepted; i++) {
+    if (rComms[i] == NULL) continue;
+    if (rMh[i]) NOWARN(comm->ncclNet->deregMr(rComms[i], rMh[i]), NCCL_NET);
+    NOWARN(comm->ncclNet->closeRecv(rComms[i]), NCCL_NET);
+  }
+  if (lComm) NOWARN(comm->ncclNet->closeListen(lComm), NCCL_NET);
+  free(recvBufs);
+  free(rMh);
+  free(rReqs);
+  free(rComms);
+  free(inbound);
+  free(info);
+  return ret;
+}
+
 static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* parent,
                                        uint64_t timers[TIMERS_INIT_COUNT]) {
   // We use 2 AllGathers
@@ -3366,6 +3551,45 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   }
 
   NCCLCHECKGOTO(ncclTopoPathAllDirectNVLink(comm->topo, &comm->isAllDirectNvlink), ret, fail);
+  // [RCCL] With NCCL_CROSS_NIC at its default (auto), confirm cross-rail reachability before GIN/RMA
+  // pick full-mesh connectivity. All inputs to the gate are values every rank already agreed on.
+  if (globalCrossNicSupport && comm->nNodes > 1 && comm->contiguousRanksPerHost != INT_MAX &&
+      comm->contiguousRanksPerHost > 1 && comm->nRanks % comm->contiguousRanksPerHost == 0 &&
+      ncclParamCrossNicProbe() != 0 && ncclCuMemEnable() &&
+      (ginGateAllows(globalGinTypeBitMask, comm) || (globalRmaPluginSupport && comm->cuMemGdrSupport))) {
+    // One agreement covers both inputs: 0 = some rank set NCCL_CROSS_NIC explicitly (no probe),
+    // 1 = all auto and some rank already saw a failed probe (demote without probing), 2 = probe.
+    int mode = !ncclTopoCrossNicIsAuto() ? 0 : (COMPILER_ATOMIC_LOAD(&rcclXnicProbeFailedOnce, std::memory_order_relaxed) ? 1 : 2);
+    NCCLCHECKGOTO(ncclBootstrapAllReduceMin(comm, &mode), ret, fail);
+    if (mode == 1) {
+      globalCrossNicSupport = false;
+      INFO(NCCL_INIT | NCCL_NET, "Cross-NIC probe: skipped, an earlier probe found the fabric rail-only; using "
+           "rail-connected GIN/RMA");
+    } else if (mode == 2) {
+      bool reachable = true;
+      int failedTarget = -1;
+      auto t0 = std::chrono::steady_clock::now();
+      NCCLCHECKGOTO(rcclCrossNicProbe(comm, &reachable, &failedTarget), ret, fail);
+      double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      if (!reachable) {
+        globalCrossNicSupport = false;
+        COMPILER_ATOMIC_STORE(&rcclXnicProbeFailedOnce, true, std::memory_order_relaxed);
+        if (failedTarget >= 0) {
+          INFO(NCCL_INIT | NCCL_NET, "Cross-NIC probe: rank %d could not reach rank %d on a different rail",
+               comm->rank, failedTarget);
+        }
+        if (comm->rank == 0) {
+          WARN("NCCL_CROSS_NIC is unset (auto) and cross-rail RDMA failed between nodes (probe took %.0f ms): "
+               "the fabric looks rail-only. Using rail-connected GIN/RMA. Set NCCL_CROSS_NIC=0 to skip this probe "
+               "(any 'async fatal event' / CQE errors just above come from the probe).", ms);
+        }
+      } else {
+        INFO(NCCL_INIT | NCCL_NET, "Cross-NIC probe: cross-rail RDMA reachable (%.1f ms); keeping full-mesh GIN/RMA",
+             ms);
+      }
+    }
+  }
+
   comm->globalGinSupport = NCCL_GIN_CONNECTION_NONE;
   if (ginGateAllows(globalGinTypeBitMask, comm)) {
     NCCLCHECKGOTO(ncclGinSetDefaultBackend(comm, globalGinTypeBitMask), ret, fail);
