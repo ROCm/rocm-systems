@@ -309,7 +309,13 @@ gfx950 FP16 SFU (`v_{rcp,rsq,sqrt,exp,log,sin,cos}_f16_gfx950`), FP32 SFU
 (`v_div_scale_{f32,f64}_gfx950`, `v_div_fmas_{f32,f64}_gfx950`, and
 `v_div_fixup_{f16,legacy_f16,f32,f64}_gfx950`) are calibrated against MI350X
 hardware captures and accept `bit_exact_strict` across register, non-`row_newbcast`
-`DPP16`, and non-prescaled `SDWA` encodings (plus active register `OMOD` on
+`DPP16`, and non-prescaled `SDWA` encodings (with `v_{rcp,rsq,sqrt}_f64_gfx950`
+also accepting `bit_exact_strict_with_fp_status` with `DX10_CLAMP`/`CLAMP`/`OMOD`
+`TRAPSTS` suppression and active `mul:2`/`div:2` under RNE or input-flushed RTZ while
+rejecting `mul:4` and other active FP64 roundings, plus active `mul:2` on FP16/FP32 SFU
+VOP3 and `SDWA` while FP16 `mul:4`/`div:2` and `v_rcp_iflag_f32_gfx950` `SDWA` `OMOD`
+remain rejected, active VOP3 `mul:2`/`div:2` on FP32 SFUs and
+`v_rcp_iflag_f32_gfx950`, active register `OMOD` on
 `v_{rcp,exp}_f32_gfx950` and active `SDWA` `OMOD` with preserved FP32
 subnormals on `v_{rcp,rsq}_f32_gfx950`); `DIV_SCALE` including `OMOD`/`CLAMP`
 (no architectural FP-status output), `v_div_fmas_{f32,f64}_gfx950` (RNE/RTZ with

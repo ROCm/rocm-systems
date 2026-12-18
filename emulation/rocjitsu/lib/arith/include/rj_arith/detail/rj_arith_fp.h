@@ -3208,8 +3208,10 @@ int rj_internal_arith_v_sqrt_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a, uint32_t *excp_flag_user);
 
-// Effective OMOD scaling rejects bit_exact_strict; bit_exact_strict_with_fp_status returns
-// UNSUPPORTED_FP_STATUS.
+// MI350X-calibrated FP64 TRANS-unit entry points qualify bit_exact_strict and
+// bit_exact_strict_with_fp_status (including active mul:2 and div:2 under RNE or input-flushed
+// RTZ); uncaptured active FP64 roundings and mul:4 reject strict modes, and gated-off mul:4
+// rejects bit_exact_strict_with_fp_status.
 int rj_internal_arith_v_rcp_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a, uint32_t *trapsts);
