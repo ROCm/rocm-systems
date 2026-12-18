@@ -22,3 +22,5 @@ install(
 
 # Adding Benchmark Workloads
 add_subdirectory(mandelbrot)
+
+add_subdirectory(range-replay-perf)

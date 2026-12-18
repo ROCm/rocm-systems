@@ -17,4 +17,4 @@ add_test(NAME test-benchmark-replay-bookkeeping
                  ${CMAKE_CURRENT_SOURCE_DIR} -p "test_*.py" -v)
 
 set_tests_properties(test-benchmark-replay-bookkeeping
-                     PROPERTIES TIMEOUT 120 LABELS "benchmark;kernel-replay")
+                     PROPERTIES TIMEOUT 120 LABELS "benchmark;kernel-replay;range-replay")
