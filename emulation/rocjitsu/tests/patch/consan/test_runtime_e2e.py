@@ -7,6 +7,7 @@ import argparse
 from pathlib import Path
 import shutil
 import signal
+import subprocess
 import tempfile
 import time
 import unittest
@@ -118,11 +119,9 @@ class RuntimeIntegration(unittest.TestCase):
                 )
                 command = ['prepare', 'original', 'target', 'entry', 'artifact']
                 with mock.patch('consan_runtime_e2e.subprocess.Popen') as popen:
-                    popen.return_value.communicate.return_value = (
-                        'prepared',
-                        'rejected',
-                    )
-                    popen.return_value.returncode = status
+                    process = popen.return_value.__enter__.return_value
+                    process.communicate.return_value = ('prepared', 'rejected')
+                    process.returncode = status
                     if status:
                         with self.assertRaisesRegex(
                             AssertionError, 'expected exit 0, got 2'
@@ -183,6 +182,31 @@ class RuntimeIntegration(unittest.TestCase):
             report = (driver.directory / 'prepare.hang').read_text()
             self.assertRegex(report, r'(?m)^#0 .*nanosleep')
 
+    def test_gdb_shares_one_timeout_across_the_process_group(self):
+        with mock.patch.object(
+            consan_runtime_e2e, 'process_group_members', return_value=[-1, -2, -3]
+        ), mock.patch.object(
+            consan_runtime_e2e.shutil, 'which', return_value='gdb'
+        ), mock.patch.object(
+            consan_runtime_e2e.time, 'monotonic', side_effect=[100, 100, 125, 130]
+        ), mock.patch.object(
+            consan_runtime_e2e.subprocess,
+            'run',
+            side_effect=[
+                subprocess.CompletedProcess([], 0, 'backtrace', ''),
+                subprocess.TimeoutExpired('gdb', 5),
+                subprocess.CompletedProcess([], 0, '', ''),
+            ],
+        ) as run:
+            report = consan_runtime_e2e.describe_hung_group(-1)
+        self.assertEqual(
+            [call.kwargs['timeout'] for call in run.call_args_list], [30, 5]
+        )
+        self.assertIn('backtrace', report)
+        self.assertIn('gdb did not finish within 5 seconds', report)
+        self.assertIn('gdb time budget exhausted', report)
+        self.assertIn('process -3:', report)
+
     def test_interrupted_commands_are_killed(self):
         # The command runs in its own session, so a terminal interrupt reaches
         # only the driver.
@@ -201,6 +225,8 @@ class RuntimeIntegration(unittest.TestCase):
         (process,) = processes
         try:
             self.assertEqual(process.wait(timeout=5), -signal.SIGKILL)
+            self.assertTrue(process.stdout.closed)
+            self.assertTrue(process.stderr.closed)
         finally:
             if process.poll() is None:
                 process.kill()
