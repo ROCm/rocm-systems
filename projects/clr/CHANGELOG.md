@@ -28,6 +28,10 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * `hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported` is now reported only when `hipDeviceAttributeGPUDirectRDMASupported` is set, as with CUDA's `CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED`. Devices without a large BAR, such as APUs, previously reported GPUDirect RDMA with VMM while reporting no GPUDirect RDMA support.
 * Fixed `hipMemcpyBatchAsync`, `hipExtMemcpyBatchAsync`, and `hipMemcpy3DBatchAsync` with `hipMemcpySrcAccessOrderDuringApiCall` to preserve host source bytes through deferred execution, including pitched and pinned sources. Repeated source regions share one snapshot per batch and executing device, released on completion. Each stream can reuse one idle 4 KiB buffer. Snapshot allocation failure returns `hipErrorOutOfMemory`. Extended swap and indirect operations with this access order complete before return and may wait for earlier stream work.
 
+### Optimized
+
+* Reduced HIP start-up time on Linux by caching the code object of the runtime's internal copy and fill (blit) kernels on disk, in `$XDG_CACHE_HOME/rocclr` or `~/.cache/rocclr`. Without the cache, every process compiles these kernels through Comgr when it creates its first queue. Set `ROC_BLIT_PROGRAM_CACHE=0` or `AMD_COMGR_CACHE=0` to turn the cache off.
+
 ## HIP 7.18.0 for ROCm 10.3.0
 
 ### Added
