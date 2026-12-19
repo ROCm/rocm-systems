@@ -213,8 +213,6 @@ RCCL_IR_NAMED_API += ncclLsaBarrierSessionWait_P
 RCCL_IR_NAMED_API += ncclLsaBarrierSessionSync_P
 # [C] Multimem
 RCCL_IR_NAMED_API += ncclDevComm_LsaMultimem_P
-RCCL_IR_NAMED_API += ncclGetMultimemPointer_P
-RCCL_IR_NAMED_API += ncclGetLsaMultimemPointer_X
 # [C] Resource buffers
 RCCL_IR_NAMED_API += ncclGetResourceBufferLocalPointer_X
 RCCL_IR_NAMED_API += ncclGetResourceBufferLsaPointer_X

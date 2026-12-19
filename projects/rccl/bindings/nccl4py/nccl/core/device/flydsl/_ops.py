@@ -262,24 +262,6 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "pure": False,
         "section": "D",
     },
-    "multimem_pointer": {
-        "symbol": "ncclGetMultimemPointer_P",
-        "args": ["uint64",    # ncclWindow_t w
-                 "uint64",    # size_t offset
-                 "uint64"],   # mcBasePtr (the flattened handle)
-        "ret": "uint64",      # void*
-        "pure": True,
-        "section": "D",
-    },
-    "lsa_multimem_pointer": {
-        "symbol": "ncclGetLsaMultimemPointer_X",
-        "args": ["uint64",    # ncclWindow_t w
-                 "uint64",    # size_t offset
-                 "uint64"],   # ncclDevComm const* comm
-        "ret": "uint64",      # void*
-        "pure": True,
-        "section": "D",
-    },
 
 
     "resource_buffer_local_pointer": {
@@ -430,6 +412,11 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
     # -- GIN layer 2: data movement ---------------------------------------
     # All take ncclTeam AND ncclCoopAny by value upstream; the _P shims take
     # a coop pointer and flatten the team into {nRanks, rank, stride}.
+    #
+    # Signal op: 0=inc, 1=add; any other value is inc.
+    # given/required release scope: 0=thread, 1=block, 2=device, 3=system.
+    # This is HIP's numbering, not libcu++'s (where system is 0, as in the
+    # cute binding); any other value is system.
     "gin_put_value": {
         "symbol": "ncclGinPutValue_P",
         "args": ["uint64",                       # ncclGin_C* net
@@ -615,3 +602,7 @@ SYMBOLS: tuple[str, ...] = tuple(
 #     `ptr addrspace(5) byref(%struct.ncclTeam) align 4`, where the
 #     alignment is load-bearing: getting it wrong corrupts rather than
 #     failing to link (cf. NCCL issue #2242 / PR #2243).
+#
+# ncclGetMultimemPointer, ncclGetLsaMultimemPointer
+#     No AMD target has multimem, so these would return an unmapped
+#     multicast address.

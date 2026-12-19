@@ -304,8 +304,6 @@ set(RCCL_DEVICE_BC_PUBLIC_API
 
     # [C] Multimem
     ncclDevComm_LsaMultimem_P
-    ncclGetMultimemPointer_P
-    ncclGetLsaMultimemPointer_X
 
     # [C] Resource buffers
     ncclGetResourceBufferLocalPointer_X

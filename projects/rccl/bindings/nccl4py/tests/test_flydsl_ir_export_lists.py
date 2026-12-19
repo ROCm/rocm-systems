@@ -144,17 +144,35 @@ def test_flydsl_table_symbols_are_public():
     assert not missing, missing
 
 
-CUDA_ONLY_MULTIMEM_RESOURCE_POINTERS = {
+MULTIMEM_POINTER_SHIMS = {
+    "ncclGetMultimemPointer_P",
+    "ncclGetLsaMultimemPointer_X",
     "ncclGetResourceBufferMultimemPointer_X",
     "ncclGetResourceBufferLsaMultimemPointer_X",
 }
 
 
-def test_cuda_only_multimem_resource_pointers_stay_out():
-    # core.h builds ncclGetResourceBuffer{,Lsa}MultimemPointer on CUDA only
-    # (no AMD target has multimem), so shims over them cannot compile for HIP.
-    present = CUDA_ONLY_MULTIMEM_RESOURCE_POINTERS & (
+def test_multimem_pointer_shims_stay_out():
+    # No AMD target has multimem: these would return an unmapped multicast
+    # address, and core.h builds the resource-buffer ones on CUDA only.
+    present = MULTIMEM_POINTER_SHIMS & (
         set(_cmake_public_api()) | set(_make_public_api())
         | _exported_definitions() | set(_ops_symbols()))
     assert not present, sorted(present)
+
+
+#: Enums with no fixed underlying type: casting an out-of-range int to one is
+#: undefined behaviour, so FFI ints go through ncclIrOrder / ncclIrScope /
+#: ncclIrSignalOp instead.
+UNFIXED_ENUM_CASTS = re.compile(
+    r"\(\s*(?:cuda::memory_order|cuda::thread_scope|ncclGinSignalOp_t)\s*\)")
+
+
+def test_shims_do_not_cast_ints_to_unfixed_enums():
+    for name in ("nccl_device_wrapper.h", "nccl_device_wrapper__impl.h"):
+        text = (_IR / name).read_text()
+        text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
+        text = re.sub(r"//[^\n]*", "", text)
+        casts = [text.count("\n", 0, m.start()) + 1 for m in UNFIXED_ENUM_CASTS.finditer(text)]
+        assert not casts, f"{name}: unchecked enum casts on lines {casts}"
 

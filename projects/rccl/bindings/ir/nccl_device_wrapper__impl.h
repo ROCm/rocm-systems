@@ -437,16 +437,8 @@ NCCL_IR_EXPORT void ncclDevComm_LsaMultimem_P(ncclDevComm const* comm, unsigned 
      on with no diagnostic. */
   *outMcBasePtr = (unsigned long long)(uintptr_t)comm->lsaMultimem.mcBasePtr;
 }
-
-NCCL_IR_EXPORT void* ncclGetMultimemPointer_P(ncclWindow_t w, size_t offset, unsigned long long mcBasePtr) {
-  ncclMultimemHandle mm;
-  mm.mcBasePtr = (void*)(uintptr_t)mcBasePtr;
-  return ncclGetMultimemPointer(w, offset, mm);
-}
-
-NCCL_IR_EXPORT void* ncclGetLsaMultimemPointer_X(ncclWindow_t w, size_t offset, ncclDevComm const* comm) {
-  return ncclGetLsaMultimemPointer(w, offset, *comm);
-}
+/* No ncclGet{,Lsa}MultimemPointer shims: no AMD target has multimem, so they
+ * would return an unmapped multicast address. */
 
 /* ---- resource-buffer pointer accessors (FlyDSL binding) ---------------
  * core.h declares these NCCL_IR_EXTERN_C, but each takes ncclDevComm by
@@ -562,9 +554,29 @@ NCCL_IR_EXPORT unsigned long long ncclGinGetSignalShadowPtr_P(ncclGin_C* net, un
 
 /* ---- GIN layer 2: data movement -------------------------------------- *
  * PutValue / Put / Signal take ncclTeam and ncclCoopAny by value and two
- * cuda::thread_scope enums. Flatten the structs and pass the scopes as int.
- * ncclTeam field order is {nRanks, rank, stride} per core.h:47.
+ * cuda::thread_scope enums. Flatten the structs and pass the scopes and the
+ * signal op as int. ncclTeam field order is {nRanks, rank, stride} per core.h:47.
+ *
+ * Scopes: 0=thread, 1=block, 2=device, 3=system (HIP's numbering, not
+ * libcu++'s, where system is 0); any other value is system. Signal ops:
+ * 0=inc, 1=add; any other value is inc.
  */
+static __device__ inline cuda::thread_scope ncclIrScope(int s) {
+  switch (s) {
+  case 0:
+    return cuda::thread_scope_thread;
+  case 1:
+    return cuda::thread_scope_block;
+  case 2:
+    return cuda::thread_scope_device;
+  default:
+    return cuda::thread_scope_system;
+  }
+}
+
+static __device__ inline ncclGinSignalOp_t ncclIrSignalOp(int op) {
+  return op == 1 ? ncclGinSignalAdd : ncclGinSignalInc;
+}
 
 NCCL_IR_EXPORT void ncclGinPutValue_P(ncclGin_C* net, int teamNRanks, int teamRank, int teamStride, int peer,
                                       ncclWindow_t dstWin, unsigned long long dstOffset, unsigned long long value,
@@ -576,8 +588,8 @@ NCCL_IR_EXPORT void ncclGinPutValue_P(ncclGin_C* net, int teamNRanks, int teamRa
   team.rank = teamRank;
   team.stride = teamStride;
   ncclGinPutValue(net, team, peer, dstWin, (size_t)dstOffset, (uint64_t)value, (size_t)size, isSignal != 0,
-                  (ncclGinSignal_t)signalId, (ncclGinSignalOp_t)signalOp, (uint64_t)signalOpArg, *coop, false, nullptr,
-                  (cuda::thread_scope)givenRelease, (cuda::thread_scope)requiredRelease);
+                  (ncclGinSignal_t)signalId, ncclIrSignalOp(signalOp), (uint64_t)signalOpArg, *coop, false, nullptr,
+                  ncclIrScope(givenRelease), ncclIrScope(requiredRelease));
 }
 
 NCCL_IR_EXPORT void ncclGinPut_P(ncclGin_C* net, int teamNRanks, int teamRank, int teamStride, int peer,
@@ -591,9 +603,9 @@ NCCL_IR_EXPORT void ncclGinPut_P(ncclGin_C* net, int teamNRanks, int teamRank, i
   team.rank = teamRank;
   team.stride = teamStride;
   ncclGinPut(net, team, peer, dstWin, (size_t)dstOffset, srcWin, (size_t)srcOffset, (size_t)bytes, isSignal != 0,
-             (ncclGinSignal_t)signalId, (ncclGinSignalOp_t)signalOp, (uint64_t)signalOpArg, isCounter != 0,
-             (ncclGinCounter_t)counterId, *coop, false, nullptr, (cuda::thread_scope)givenRelease,
-             (cuda::thread_scope)requiredRelease);
+             (ncclGinSignal_t)signalId, ncclIrSignalOp(signalOp), (uint64_t)signalOpArg, isCounter != 0,
+             (ncclGinCounter_t)counterId, *coop, false, nullptr, ncclIrScope(givenRelease),
+             ncclIrScope(requiredRelease));
 }
 
 NCCL_IR_EXPORT void ncclGinSignal_P(ncclGin_C* net, int teamNRanks, int teamRank, int teamStride, int peer,
@@ -603,9 +615,8 @@ NCCL_IR_EXPORT void ncclGinSignal_P(ncclGin_C* net, int teamNRanks, int teamRank
   team.nRanks = teamNRanks;
   team.rank = teamRank;
   team.stride = teamStride;
-  ncclGinSignal(net, team, peer, isSignal != 0, (ncclGinSignal_t)signalId, (ncclGinSignalOp_t)signalOp,
-                (uint64_t)signalOpArg, *coop, false, nullptr, (cuda::thread_scope)givenRelease,
-                (cuda::thread_scope)requiredRelease);
+  ncclGinSignal(net, team, peer, isSignal != 0, (ncclGinSignal_t)signalId, ncclIrSignalOp(signalOp),
+                (uint64_t)signalOpArg, *coop, false, nullptr, ncclIrScope(givenRelease), ncclIrScope(requiredRelease));
 }
 
 /* Team accessors: a put needs the WORLD team, which the kernel cannot
