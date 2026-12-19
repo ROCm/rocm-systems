@@ -22,6 +22,8 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ### Resolved issues
 
+* A CU-masked stream's hardware queue whose last reference was released on the async-events thread is now destroyed the next time an application thread creates a stream or destroys a CU-masked stream. Previously up to 8 such queues stayed allocated after `hipStreamDestroy`; on devices that time-slice a process once it holds more queues than the hardware has slots, they slowed down the remaining CU-masked streams.
+* Fixed a hang when several threads create and destroy CU-masked streams concurrently: a deferred queue destroy ran while the device's virtual-GPU list lock was held and waited for the async-events thread, which was blocked on the same lock.
 * Fixed `hipMemset3D` and `hipMemset3DAsync` overwriting intervening rows in cropped full-width subvolumes. Direct, asynchronous and captured fills honor the allocation slice height, and reject invalid slice heights or out-of-allocation strided spans.
 * Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
