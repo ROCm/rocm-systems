@@ -21,6 +21,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Added ``amd-smi metric --nic --rdma [idx]`` and the Python ``amdsmi_get_nic_rdma_port_statistics()``**.  
   - Prints the RDMA hardware counters of each RDMA port of an AI-NIC. The Python function returns a dictionary of counter name to value.
 
+- **Added `amdsmi_get_cper_json()` to return the decoded event report of a CPER record**.  
+  - Returns the events, AFIDs, and FRUs of a record as JSON, in C and Python. There is no CLI change. Building now needs GCC 10 or newer.
+
 - **Added ``amd-smi metric --nic --sensors`` and ``amdsmi_get_nic_hwmon_sensors()``**.  
   - Shows every temperature, voltage and power sensor of a NIC with its limits and alarm flags, as the ``sensors`` command does. Also available from Python.
 

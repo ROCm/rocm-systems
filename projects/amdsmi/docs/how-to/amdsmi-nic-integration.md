@@ -1642,7 +1642,7 @@ be loaded on the platform performing the queries.
 
 ### Build system
 
-The BM AMD SMI library uses CMake (≥ 3.20) with a C++17-compatible compiler.
+The BM AMD SMI library uses CMake (≥ 3.20) with a C++20-capable compiler (GCC 10 or later).
 The NIC library (``amdsminic``) is built as part of the main library. The netlink
 transport backend links libnl-3, which the top-level build requires (a bundled
 copy or ``pkg-config``); the ioctl backend stays the runtime fallback.

@@ -22,7 +22,8 @@ the software versions specified were used during development; earlier
 versions are not guaranteed to work.
 
 * CMake (v3.15.0 or later) -- `python3 -m pip install cmake`
-* g++ (v5.4.0 or later)
+* g++ (v10.0.0 or later) -- the bundled addc-base decoder is C++20 and needs `<span>`;
+  on Ubuntu 20.04 install `g++-10` and build with `CC=gcc-10 CXX=g++-10`
 * libdrm-dev (for Ubuntu and Debian)
 * libssl-dev (for Ubuntu and Debian)
 * libdrm-devel (for RPM-based distributions)
@@ -74,6 +75,21 @@ Users that wish to also build the AMD SMI Rust interface will also need the foll
    ```
 
    To build with AddressSanitizer instrumentation, see [Build with AddressSanitizer](#build_asan).
+
+(static_lib)=
+## Link AMD SMI statically
+
+A static AMD SMI library (`-DBUILD_SHARED_LIBS=OFF`, or `libamd_smi_static` when
+`BUILD_BOTH_LIBS` builds both) needs the bundled addc-base CPER decoder at link
+time. It is installed beside it as `libamd_smi_addc.a`, and the exported CMake
+targets link it for you.
+
+The `amd_smi_` prefix of that file only keeps it from colliding with another
+addc-base archive's file name. It hides nothing: the `addc_*` functions inside
+it are global symbols. An application that links its own copy of addc-base as
+well as static AMD SMI gets two definitions of the same functions, possibly of
+different versions. Such an application should link the shared
+`libamd_smi.so`, which keeps addc-base's symbols internal.
 
 (rebuild_py_wrapper)=
 ## Rebuild the Python wrapper
