@@ -206,6 +206,12 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amd-smi reset --gpureset` reporting only the requested GPU on XGMI hives**.  
   - Resetting a GPU that shares an XGMI hive with other GPUs now names those GPUs, asks for confirmation before any GPU is reset, and lists them in the output.
 
+- **Fixed a secondary partition reporting its partition mode and process isolation as `N/A`**.  
+  - A secondary partition, such as the only partition given to a container, now reports the compute and memory partition mode and the memory partition capabilities of its GPU, and its own process isolation setting, in the partition getters, `amd-smi`, `amd-smi partition --current`/`--memory` and `amd-smi static`. `amd-smi partition --accelerator` still shows `N/A` there, and `amd-smi set --process-isolation` now reports a setting that the partition already has instead of failing.
+
+- **Fixed the CPX partition count without readable GPU metrics**.  
+  - `amdsmi_get_gpu_accelerator_partition_profile()` now reports `num_partitions` of a CPX GPU or partition whose GPU metrics cannot be read, such as a secondary partition. A count it cannot find stays `0xFFFFFFFF`, which `amdsmi_accelerator_partition_profile_t` now documents; the binary ABI is unchanged.
+
 - **Fixed `amd-smi ras --cper` crashing with `TypeError` when no GPU devices are available**.  
   - When the `amdgpu` driver is not loaded, the command now exits with a clear driver-not-loaded message and exit code 206 instead of an unhandled exception.
 

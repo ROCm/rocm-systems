@@ -1257,7 +1257,9 @@ typedef struct {
  */
 typedef struct {
   amdsmi_accelerator_partition_type_t profile_type;  //!< SPX, DPX, QPX, CPX and so on
-  uint32_t num_partitions;  //!< On MI300X: SPX=>1, DPX=>2, QPX=>4, CPX=>8; length of resources
+  uint32_t num_partitions;  //!< On MI300X: SPX=>1, DPX=>2, QPX=>4, CPX=>8; length of resources.
+                            //!< amdsmi_get_gpu_accelerator_partition_profile() sets 0xFFFFFFFF
+                            //!< when the count is unknown.
   amdsmi_nps_caps_t memory_caps;  //!< Possible memory partition capabilities
   uint32_t profile_index;         /**< Index in the profiles array in
                                        amdsmi_accelerator_partition_profile_t */

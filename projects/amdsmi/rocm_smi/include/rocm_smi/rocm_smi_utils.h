@@ -140,6 +140,21 @@ std::string print_rsmi_od_volt_freq_regions(uint32_t num_regions, rsmi_freq_volt
 bool is_sudo_user();
 rsmi_status_t rsmi_get_gfx_target_version(uint32_t dv_ind, std::string* gfx_version);
 rsmi_status_t rsmi_dev_number_of_computes_get(uint32_t dv_ind, uint32_t* num_computes);
+// The rsmi getters of the same names, which pass gpu_files to Device::readDevInfo().
+rsmi_status_t rsmi_dev_compute_partition_get(uint32_t dv_ind, char* compute_partition, uint32_t len,
+                                             bool gpu_files);
+rsmi_status_t rsmi_dev_compute_partition_supported_xcp_configs_get(uint32_t dv_ind,
+                                                                   char* supported_configs,
+                                                                   uint32_t len, bool gpu_files);
+rsmi_status_t rsmi_dev_memory_partition_get(uint32_t dv_ind, char* memory_partition, uint32_t len,
+                                            bool gpu_files);
+rsmi_status_t rsmi_dev_memory_partition_capabilities_get(uint32_t dv_ind,
+                                                         char* memory_partition_caps, uint32_t len,
+                                                         bool gpu_files);
+rsmi_status_t rsmi_dev_process_isolation_get(uint32_t dv_ind, uint32_t* pisolate, bool gpu_files);
+// Counts the per-partition values in enforce_isolation, read as by the getters above.
+rsmi_status_t rsmi_dev_compute_partition_count_get(uint32_t dv_ind, uint32_t* count,
+                                                   bool gpu_files);
 
 std::string leftTrim(const std::string& s);
 std::string rightTrim(const std::string& s);

@@ -16,6 +16,7 @@
 #include <cassert>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
@@ -238,13 +239,13 @@ static rsmi_power_profile_preset_masks power_prof_string_to_int(std::string pow_
 }
 
 static rsmi_status_t get_dev_value_str(amd::smi::DevInfoTypes type, uint32_t dv_ind,
-                                       std::string* val_str) {
+                                       std::string* val_str, bool gpu_files = false) {
   assert(val_str != nullptr);
   if (val_str == nullptr) {
     return RSMI_STATUS_INVALID_ARGS;
   }
   GET_DEV_FROM_INDX
-  int ret = dev->readDevInfo(type, val_str);
+  int ret = dev->readDevInfo(type, val_str, gpu_files);
 
   return amd::smi::ErrnoToRsmiStatus(ret);
 }
@@ -282,13 +283,13 @@ static rsmi_status_t get_dev_value_int(amd::smi::DevInfoTypes type, uint32_t dv_
 }
 
 static rsmi_status_t get_dev_value_line(amd::smi::DevInfoTypes type, uint32_t dv_ind,
-                                        std::string* val_str) {
+                                        std::string* val_str, bool gpu_files = false) {
   assert(val_str != nullptr);
   if (val_str == nullptr) {
     return RSMI_STATUS_INVALID_ARGS;
   }
   GET_DEV_FROM_INDX
-  int ret = dev->readDevInfoLine(type, val_str);
+  int ret = dev->readDevInfoLine(type, val_str, gpu_files);
 
   return amd::smi::ErrnoToRsmiStatus(ret);
 }
@@ -2132,11 +2133,29 @@ rsmi_status_t rsmi_dev_gpu_clk_freq_set(uint32_t dv_ind, rsmi_clk_type_t clk_typ
   CATCH
 }
 
-rsmi_status_t rsmi_dev_process_isolation_get(uint32_t dv_ind, uint32_t* pisolate) {
+// The per-partition values of an enforce_isolation line, or none unless every field is a number.
+static std::vector<int> enforce_isolation_values(const std::string& line) {
+  std::istringstream iss(line);
+  std::vector<int> values;
+  for (std::string field; iss >> field;) {
+    int value = 0;
+    const char* last = field.data() + field.size();
+    const auto [ptr, ec] = std::from_chars(field.data(), last, value);
+    if (ec != std::errc() || ptr != last) {
+      return {};
+    }
+    values.push_back(value);
+  }
+  return values;
+}
+
+rsmi_status_t amd::smi::rsmi_dev_process_isolation_get(uint32_t dv_ind, uint32_t* pisolate,
+                                                       bool gpu_files) {
   std::ostringstream ss;
   ss << __PRETTY_FUNCTION__ << "| ======= start ======= dev_ind:" << dv_ind;
   LOG_TRACE(ss);
-  CHK_SUPPORT_NAME_ONLY(pisolate)
+  GET_DEV_FROM_INDX
+  CHK_API_SUPPORT_GPU_FILES(pisolate, RSMI_DEFAULT_VARIANT, RSMI_DEFAULT_VARIANT, gpu_files)
 
   // the enforce_isolation sysfs is in this format <partition_id, enable_flag>
   // Get the partition_id. For SPX, the partition_id will be 0.
@@ -2146,7 +2165,8 @@ rsmi_status_t rsmi_dev_process_isolation_get(uint32_t dv_ind, uint32_t* pisolate
   DEVICE_MUTEX
 
   std::string str_val;
-  rsmi_status_t ret = get_dev_value_line(amd::smi::kDevProcessIsolation, dv_ind, &str_val);
+  rsmi_status_t ret =
+      get_dev_value_line(amd::smi::kDevProcessIsolation, dv_ind, &str_val, gpu_files);
   if (ret == RSMI_STATUS_FILE_ERROR) {
     ss << __PRETTY_FUNCTION__ << " | ======= end ======="
        << ", get_dev_value_str() ret was RSMI_STATUS_FILE_ERROR "
@@ -2168,10 +2188,7 @@ rsmi_status_t rsmi_dev_process_isolation_get(uint32_t dv_ind, uint32_t* pisolate
   $ cat /sys/class/drm/cardX/device/enforce_isolation
    0 0 1 0
   */
-  std::stringstream iss(str_val);
-  int number;
-  std::vector<int> partition_status;
-  while (iss >> number) partition_status.push_back(number);
+  const std::vector<int> partition_status = enforce_isolation_values(str_val);
   if (partition_status.size() <= partition_id) {
     ss << __PRETTY_FUNCTION__ << " | ======= end ======="
        << ", the sysfs line " << str_val << " does not have the partition_id " << partition_id;
@@ -2179,6 +2196,30 @@ rsmi_status_t rsmi_dev_process_isolation_get(uint32_t dv_ind, uint32_t* pisolate
     return RSMI_STATUS_UNEXPECTED_DATA;
   }
   *pisolate = static_cast<uint32_t>(partition_status[partition_id]);
+  return RSMI_STATUS_SUCCESS;
+}
+
+rsmi_status_t rsmi_dev_process_isolation_get(uint32_t dv_ind, uint32_t* pisolate) {
+  return amd::smi::rsmi_dev_process_isolation_get(dv_ind, pisolate, false);
+}
+
+rsmi_status_t amd::smi::rsmi_dev_compute_partition_count_get(uint32_t dv_ind, uint32_t* count,
+                                                             bool gpu_files) {
+  GET_DEV_FROM_INDX
+  CHK_API_SUPPORT_GPU_FILES(count, RSMI_DEFAULT_VARIANT, RSMI_DEFAULT_VARIANT, gpu_files)
+  DEVICE_MUTEX
+
+  std::string str_val;
+  rsmi_status_t ret =
+      get_dev_value_line(amd::smi::kDevProcessIsolation, dv_ind, &str_val, gpu_files);
+  if (ret != RSMI_STATUS_SUCCESS) {
+    return ret;
+  }
+  const std::vector<int> values = enforce_isolation_values(str_val);
+  if (values.empty()) {
+    return RSMI_STATUS_UNEXPECTED_DATA;
+  }
+  *count = static_cast<uint32_t>(values.size());
   return RSMI_STATUS_SUCCESS;
 }
 
@@ -2214,12 +2255,7 @@ rsmi_status_t rsmi_dev_process_isolation_set(uint32_t dv_ind, uint32_t pisolate)
 
   // craft the string need to be writeen.
   // (1) parse the read enforce_isolation data into a vector
-  std::stringstream iss(str_val);
-  int number;
-  std::vector<int> partition_status;
-  while (iss >> number) {
-    partition_status.push_back(number);
-  }
+  std::vector<int> partition_status = enforce_isolation_values(str_val);
 
   // (2) Validate the data
   if (partition_status.size() <= partition_id) {
@@ -5986,7 +6022,8 @@ rsmi_status_t rsmi_topo_get_p2p_status(uint32_t dv_ind_src, uint32_t dv_ind_dst,
   CATCH
 }
 
-static rsmi_status_t get_compute_partition(uint32_t dv_ind, std::string& compute_partition) {
+static rsmi_status_t get_compute_partition(uint32_t dv_ind, std::string& compute_partition,
+                                           bool gpu_files = false) {
   TRY std::ostringstream ss;
   ss << __PRETTY_FUNCTION__ << " | ======= start =======, " << dv_ind;
   LOG_TRACE(ss);
@@ -5995,7 +6032,7 @@ static rsmi_status_t get_compute_partition(uint32_t dv_ind, std::string& compute
 
   DEVICE_MUTEX
   rsmi_status_t ret =
-      get_dev_value_str(amd::smi::kDevComputePartition, dv_ind, &compute_partition_str);
+      get_dev_value_str(amd::smi::kDevComputePartition, dv_ind, &compute_partition_str, gpu_files);
   if (ret != RSMI_STATUS_SUCCESS) {
     return ret;
   }
@@ -6019,8 +6056,8 @@ static rsmi_status_t get_compute_partition(uint32_t dv_ind, std::string& compute
   CATCH
 }
 
-rsmi_status_t rsmi_dev_compute_partition_get(uint32_t dv_ind, char* compute_partition,
-                                             uint32_t len) {
+rsmi_status_t amd::smi::rsmi_dev_compute_partition_get(uint32_t dv_ind, char* compute_partition,
+                                                       uint32_t len, bool gpu_files) {
   TRY std::ostringstream ss;
   ss << __PRETTY_FUNCTION__ << " | ======= start =======, dv_ind = " << dv_ind;
   LOG_TRACE(ss);
@@ -6037,7 +6074,7 @@ rsmi_status_t rsmi_dev_compute_partition_get(uint32_t dv_ind, char* compute_part
   CHK_SUPPORT_NAME_ONLY(compute_partition)
 
   std::string returning_compute_partition;
-  rsmi_status_t ret = get_compute_partition(dv_ind, returning_compute_partition);
+  rsmi_status_t ret = get_compute_partition(dv_ind, returning_compute_partition, gpu_files);
 
   if (ret != RSMI_STATUS_SUCCESS) {
     ss << __PRETTY_FUNCTION__ << " | ======= end ======= "
@@ -6071,6 +6108,11 @@ rsmi_status_t rsmi_dev_compute_partition_get(uint32_t dv_ind, char* compute_part
   LOG_TRACE(ss);
   return ret;
   CATCH
+}
+
+rsmi_status_t rsmi_dev_compute_partition_get(uint32_t dv_ind, char* compute_partition,
+                                             uint32_t len) {
+  return amd::smi::rsmi_dev_compute_partition_get(dv_ind, compute_partition, len, false);
 }
 
 static rsmi_status_t is_available_compute_partition(uint32_t dv_ind,
@@ -6334,16 +6376,15 @@ rsmi_status_t rsmi_dev_compute_partition_capabilities_get(uint32_t dv_ind,
   CATCH
 }
 
-rsmi_status_t rsmi_dev_compute_partition_supported_xcp_configs_get(uint32_t dv_ind,
-                                                                   char* supported_configs,
-                                                                   uint32_t len) {
+rsmi_status_t amd::smi::rsmi_dev_compute_partition_supported_xcp_configs_get(
+    uint32_t dv_ind, char* supported_configs, uint32_t len, bool gpu_files) {
   TRY std::ostringstream ss;
   ss << __PRETTY_FUNCTION__ << " | ======= start =======, " << dv_ind;
   LOG_TRACE(ss);
   DEVICE_MUTEX
   std::string supported_xcp_configs;
-  rsmi_status_t ret =
-      get_dev_value_line(amd::smi::kDevSupportedXcpConfigs, dv_ind, &supported_xcp_configs);
+  rsmi_status_t ret = get_dev_value_line(amd::smi::kDevSupportedXcpConfigs, dv_ind,
+                                         &supported_xcp_configs, gpu_files);
   if (ret != RSMI_STATUS_SUCCESS) {
     ss << __PRETTY_FUNCTION__ << " | ======= end ======= "
        << " | FAIL "
@@ -6376,6 +6417,13 @@ rsmi_status_t rsmi_dev_compute_partition_supported_xcp_configs_get(uint32_t dv_i
   LOG_TRACE(ss);
   return ret;
   CATCH
+}
+
+rsmi_status_t rsmi_dev_compute_partition_supported_xcp_configs_get(uint32_t dv_ind,
+                                                                   char* supported_configs,
+                                                                   uint32_t len) {
+  return amd::smi::rsmi_dev_compute_partition_supported_xcp_configs_get(dv_ind, supported_configs,
+                                                                        len, false);
 }
 
 rsmi_status_t rsmi_dev_compute_partition_supported_nps_configs_get(uint32_t dv_ind,
@@ -6723,7 +6771,8 @@ rsmi_status_t rsmi_dev_compute_partition_resource_profile_get(
   CATCH
 }
 
-static rsmi_status_t get_memory_partition(uint32_t dv_ind, std::string& memory_partition) {
+static rsmi_status_t get_memory_partition(uint32_t dv_ind, std::string& memory_partition,
+                                          bool gpu_files = false) {
   TRY std::ostringstream ss;
   ss << __PRETTY_FUNCTION__ << " | ======= start =======, " << dv_ind;
   LOG_TRACE(ss);
@@ -6731,7 +6780,7 @@ static rsmi_status_t get_memory_partition(uint32_t dv_ind, std::string& memory_p
   std::string val_str;
 
   DEVICE_MUTEX
-  rsmi_status_t ret = get_dev_value_str(amd::smi::kDevMemoryPartition, dv_ind, &val_str);
+  rsmi_status_t ret = get_dev_value_str(amd::smi::kDevMemoryPartition, dv_ind, &val_str, gpu_files);
 
   if (ret != RSMI_STATUS_SUCCESS) {
     return ret;
@@ -6887,7 +6936,8 @@ rsmi_status_t rsmi_dev_memory_partition_set(uint32_t dv_ind,
   CATCH
 }
 
-rsmi_status_t rsmi_dev_memory_partition_get(uint32_t dv_ind, char* memory_partition, uint32_t len) {
+rsmi_status_t amd::smi::rsmi_dev_memory_partition_get(uint32_t dv_ind, char* memory_partition,
+                                                      uint32_t len, bool gpu_files) {
   TRY std::ostringstream ss;
   ss << __PRETTY_FUNCTION__ << " | ======= start =======, " << dv_ind;
   LOG_TRACE(ss);
@@ -6905,7 +6955,7 @@ rsmi_status_t rsmi_dev_memory_partition_get(uint32_t dv_ind, char* memory_partit
   CHK_SUPPORT_NAME_ONLY(memory_partition)
 
   std::string returning_memory_partition;
-  rsmi_status_t ret = get_memory_partition(dv_ind, returning_memory_partition);
+  rsmi_status_t ret = get_memory_partition(dv_ind, returning_memory_partition, gpu_files);
 
   if (ret != RSMI_STATUS_SUCCESS) {
     ss << __PRETTY_FUNCTION__ << " | ======= end ======= "
@@ -6941,9 +6991,13 @@ rsmi_status_t rsmi_dev_memory_partition_get(uint32_t dv_ind, char* memory_partit
   CATCH
 }
 
-rsmi_status_t rsmi_dev_memory_partition_capabilities_get(uint32_t dv_ind,
-                                                         char* memory_partition_caps,
-                                                         uint32_t len) {
+rsmi_status_t rsmi_dev_memory_partition_get(uint32_t dv_ind, char* memory_partition, uint32_t len) {
+  return amd::smi::rsmi_dev_memory_partition_get(dv_ind, memory_partition, len, false);
+}
+
+rsmi_status_t amd::smi::rsmi_dev_memory_partition_capabilities_get(uint32_t dv_ind,
+                                                                   char* memory_partition_caps,
+                                                                   uint32_t len, bool gpu_files) {
   TRY std::ostringstream ss;
   ss << __PRETTY_FUNCTION__ << " | ======= start =======, " << dv_ind;
   LOG_TRACE(ss);
@@ -6964,7 +7018,7 @@ rsmi_status_t rsmi_dev_memory_partition_capabilities_get(uint32_t dv_ind,
 
   std::string availableMemoryPartitions;
   rsmi_status_t ret = get_dev_value_line(amd::smi::kDevAvailableMemoryPartition, dv_ind,
-                                         &availableMemoryPartitions);
+                                         &availableMemoryPartitions, gpu_files);
   if (ret != RSMI_STATUS_SUCCESS) {
     ss << __PRETTY_FUNCTION__ << " | ======= end ======= "
        << " | FAIL "
@@ -6998,6 +7052,13 @@ rsmi_status_t rsmi_dev_memory_partition_capabilities_get(uint32_t dv_ind,
   LOG_TRACE(ss);
   return ret;
   CATCH
+}
+
+rsmi_status_t rsmi_dev_memory_partition_capabilities_get(uint32_t dv_ind,
+                                                         char* memory_partition_caps,
+                                                         uint32_t len) {
+  return amd::smi::rsmi_dev_memory_partition_capabilities_get(dv_ind, memory_partition_caps, len,
+                                                              false);
 }
 
 rsmi_status_t rsmi_dev_partition_id_get(uint32_t dv_ind, uint32_t* partition_id) {
