@@ -34,56 +34,72 @@ pytestmark = pytest.mark.skipif(
 
 
 # ---------------------------------------------------------------------------
-# Oracle: identical arithmetic to host_peer_ptr() in IR_test.cpp, which in
-# turn mirrors core__funcs.h. Deliberately written out rather than imported,
-# because the point is to check the device result against an independent
-# computation.
+# Oracle: identical arithmetic to peer_delta4G()/host_peer_ptr() in
+# IR_test.cpp, which in turn mirrors core__funcs.h. Deliberately written out
+# rather than imported, because the point is to check the device result
+# against an independent computation.
 # ---------------------------------------------------------------------------
 
-def host_peer_ptr(base, lsa_rank, stride4g, offset, tm_rank, tm_stride, peer):
+def peer_delta4g(lsa_rank, stride4g, tm_rank, tm_stride, peer):
+    """The window's lsaPeerDelta4G entry for the peer, as the host fills it
+    for a contiguous LSA team."""
     i = lsa_rank + (peer - tm_rank) * tm_stride
-    delta4g = ctypes.c_uint32(ctypes.c_int32(i).value
-                              * ctypes.c_int32(stride4g).value).value
+    return ctypes.c_int32(ctypes.c_int32(i).value
+                          * ctypes.c_int32(stride4g).value).value
+
+
+def peer_world_rank(world_rank, tm_rank, tm_stride, peer):
+    """The index ncclGetPeerPointer reads lsaPeerDelta4G at."""
+    return world_rank + (peer - tm_rank) * tm_stride
+
+
+def host_peer_ptr(base, delta4g, offset):
     lo = base & 0xFFFFFFFF
-    hi = ctypes.c_uint32((base >> 32) + delta4g).value
+    hi = ctypes.c_uint32((base >> 32) + ctypes.c_uint32(delta4g).value).value
     return ((hi << 32) | lo) + offset
 
 
+# worldRank = tm_rank * tm_stride: the caller's own world rank, so every
+# peer's world rank is >= 0.
 # lsaRank, worldRank, stride4G, offset, tm_nRanks, tm_rank, tm_stride, peer
 PEER_CASES = [
     (0, 0, 0, 0, 1, 0, 1, 0),
     (0, 0, 1, 64, 2, 0, 1, 1),
-    (0, 0, 1, 64, 2, 1, 1, 0),
+    (0, 1, 1, 64, 2, 1, 1, 0),
     (0, 0, 2, 128, 4, 0, 1, 3),
     (0, 0, 1, 0, 8, 0, 2, 4),
     (5, 0, 1, 0, 1, 0, 1, 0),
     (0, 0, 1, 0xDEADBEEF, 1, 0, 1, 0),
     (0, 0, 0x10, 0, 2, 0, 1, 1),
-    (3, 0, 2, 512, 4, 1, 1, 2),
+    (3, 1, 2, 512, 4, 1, 1, 2),
     (0, 0, 7, 0, 1, 0, 1, 0),
     (0, 0, 1, 0xCAFEBABE, 2, 0, 1, 1),
-    (2, 0, 1, 0, 3, 1, 1, 2),
-    (0, 0, 4, 0x1000, 2, 1, 1, 0),
-    (1, 0, 1, 8, 4, 2, 1, 3),
+    (2, 1, 1, 0, 3, 1, 1, 2),
+    (0, 1, 4, 0x1000, 2, 1, 1, 0),
+    (1, 2, 1, 8, 4, 2, 1, 3),
     (0, 0, 15, 0x40000000, 1, 0, 1, 0),
-    (4, 0, 3, 16, 8, 3, 2, 6),
+    (4, 6, 3, 16, 8, 3, 2, 6),
     (0, 0, 0, 0xFFFFFFFF, 1, 0, 1, 0),      # max offset
     (0, 0, 0xFFFF, 0, 2, 0, 1, 1),          # large stride
     (-1, 0, 1, 0, 1, 0, 1, 0),              # negative lsaRank
-    (0, 0, 1, 0, 4, 3, 1, 0),               # wrap-around peer
+    (0, 3, 1, 0, 4, 3, 1, 0),               # wrap-around peer
 ]
 
 BASE = 0x100000000
 
 # ncclWindow_vidmem field offsets, from impl/core__types.h and confirmed
 # against the getelementptrs in ncclGetPeerPointerTeam's own IR body:
-#   +8  lsaFlatBase (ptr), +16 lsaRank (i32), +24 stride4G (i32)
+#   +8  lsaFlatBase (ptr), +20 worldRank (i32), +96 lsaPeerDelta4G (ptr)
 # Only these three are read, so the test builds a partial window rather
 # than mirroring the whole struct -- which would drift.
 WIN_LSA_FLAT_BASE = 8
-WIN_LSA_RANK = 16
-WIN_STRIDE_4G = 24
-WIN_BYTES = 64
+WIN_WORLD_RANK = 20
+WIN_PEER_DELTA4G = 96
+WIN_BYTES = 128
+
+# lsaPeerDelta4G entries; every case's peer world rank is below this.
+DELTA_TABLE_SIZE = 64
+DELTA4G_INVALID = -2**31  # NCCL_LSA_PEER_DELTA4G_INVALID (INT_MIN)
 
 
 @flyc.kernel
@@ -124,23 +140,34 @@ def launch(out_lo: fx.Int32, out_hi: fx.Int32,
         grid=(1, 1, 1), block=(1, 1, 1), stream=stream)
 
 
-def _make_window(lsa_rank, stride4g):
+def _put_u64(host, byte_off, value):
+    host[byte_off // 4] = ctypes.c_int32(value & 0xFFFFFFFF).value
+    host[byte_off // 4 + 1] = ctypes.c_int32(value >> 32).value
+
+
+def _make_window(world_rank, deltas):
     """Device-side partial ncclWindow_vidmem with the three read fields."""
     buf = torch.zeros(WIN_BYTES // 4, dtype=torch.int32, device="cuda")
     host = torch.zeros(WIN_BYTES // 4, dtype=torch.int32)
-    host[WIN_LSA_FLAT_BASE // 4] = ctypes.c_int32(BASE & 0xFFFFFFFF).value
-    host[WIN_LSA_FLAT_BASE // 4 + 1] = ctypes.c_int32(BASE >> 32).value
-    host[WIN_LSA_RANK // 4] = lsa_rank
-    host[WIN_STRIDE_4G // 4] = ctypes.c_int32(stride4g).value
+    _put_u64(host, WIN_LSA_FLAT_BASE, BASE)
+    host[WIN_WORLD_RANK // 4] = world_rank
+    _put_u64(host, WIN_PEER_DELTA4G, deltas.data_ptr())
     buf.copy_(host)
     return buf
 
 
 @pytest.mark.parametrize("case", PEER_CASES, ids=range(len(PEER_CASES)))
 def test_get_peer_pointer_team(case):
-    lsa_rank, _world, stride4g, offset, nranks, rank, tm_stride, peer = case
+    lsa_rank, world_rank, stride4g, offset, nranks, rank, tm_stride, peer = case
 
-    win = _make_window(lsa_rank, stride4g)
+    world = peer_world_rank(world_rank, rank, tm_stride, peer)
+    assert 0 <= world < DELTA_TABLE_SIZE
+    delta4g = peer_delta4g(lsa_rank, stride4g, rank, tm_stride, peer)
+    deltas = torch.full((DELTA_TABLE_SIZE,), DELTA4G_INVALID, dtype=torch.int32)
+    deltas[world] = delta4g
+    deltas = deltas.cuda()
+
+    win = _make_window(world_rank, deltas)
     out = torch.zeros(4, dtype=torch.int32, device="cuda")
 
     olo, ohi = ops.split_pointer(out.data_ptr())
@@ -153,6 +180,5 @@ def test_get_peer_pointer_team(case):
     torch.cuda.synchronize()
 
     got = (int(out[0]) & 0xFFFFFFFF) | ((int(out[1]) & 0xFFFFFFFF) << 32)
-    expected = host_peer_ptr(BASE, lsa_rank, stride4g, offset,
-                             rank, tm_stride, peer)
+    expected = host_peer_ptr(BASE, delta4g, offset)
     assert got == expected, f"got {got:#x}, expected {expected:#x}"

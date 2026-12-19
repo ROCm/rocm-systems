@@ -39,9 +39,12 @@ pytestmark = pytest.mark.skipif(
 DEVCOMM_SYMS = ["ncclDevComm_Rank", "ncclDevComm_NRanks",
                 "ncclDevComm_LsaRank", "ncclDevComm_LsaSize"]
 SHIM_SYMS = ["ncclLocalReduceSumCopy_F32_P"]
+# A by-value thunk and its _P shim, both in every build with the shim layer.
+BARRIER_SYMS = ["ncclLsaBarrierSessionArrive", "ncclLsaBarrierSessionArrive_P"]
 
 _HAVE_DEVCOMM = _bitcode.has_symbols(DEVCOMM_SYMS)
 _HAVE_SHIMS = _bitcode.has_symbols(SHIM_SYMS)
+_HAVE_BARRIER_SHIM = _bitcode.has_symbols(BARRIER_SYMS)
 
 needs_devcomm = pytest.mark.skipif(
     not _HAVE_DEVCOMM,
@@ -49,6 +52,10 @@ needs_devcomm = pytest.mark.skipif(
 )
 needs_shims = pytest.mark.skipif(
     not _HAVE_SHIMS,
+    reason="ncclLocalReduceSumCopy_F32_P absent: not defined in bindings/ir",
+)
+needs_barrier_shim = pytest.mark.skipif(
+    not _HAVE_BARRIER_SHIM,
     reason="_P shims absent: RCCL built without the [D] shim layer",
 )
 
@@ -252,15 +259,17 @@ def test_all_devcomm_accessors_present():
     """All ten, not just the four this module binds.
 
     The fix is per-symbol, so a partial application is possible and would
-    otherwise go unnoticed until a consumer needed the eleventh.
+    otherwise go unnoticed until a consumer needed the eleventh. The six
+    handle getters return a struct by value, so the bitcode exports their
+    out-pointer ``_P`` forms instead.
     """
     available = _bitcode.exported_symbols()
     expected = [
         "ncclDevComm_Rank", "ncclDevComm_NRanks", "ncclDevComm_LsaRank",
-        "ncclDevComm_LsaSize", "ncclDevComm_LsaBarrier",
-        "ncclDevComm_RailGinBarrier", "ncclDevComm_HybridLsaBarrier",
-        "ncclDevComm_HybridRailGinBarrier", "ncclDevComm_WorldGinBarrier",
-        "ncclDevComm_LsaMultimem",
+        "ncclDevComm_LsaSize", "ncclDevComm_LsaBarrier_P",
+        "ncclDevComm_RailGinBarrier_P", "ncclDevComm_HybridLsaBarrier_P",
+        "ncclDevComm_HybridRailGinBarrier_P", "ncclDevComm_WorldGinBarrier_P",
+        "ncclDevComm_LsaMultimem_P",
     ]
     missing = [s for s in expected if s not in available]
     assert not missing, f"stripped: {missing}"
@@ -275,7 +284,7 @@ def test_session_size_getters_present():
         assert s in available, f"{s} stripped by globaldce"
 
 
-@needs_shims
+@needs_barrier_shim
 def test_no_shim_takes_a_struct_by_value():
     """The entire point of the [D] layer.
 
@@ -300,8 +309,8 @@ def test_no_shim_takes_a_struct_by_value():
     )
 
 
-@needs_shims
-def test_byvalue_originals_still_refuse_to_slim():
+@needs_barrier_shim
+def test_byvalue_originals_still_refuse_to_slim(tmp_path):
     """The shims add a surface; they do not fix the originals.
 
     If this ever stops raising, the by-value entry points became
@@ -309,5 +318,5 @@ def test_byvalue_originals_still_refuse_to_slim():
     """
     bc = _bitcode.find_bitcode()
     with pytest.raises(_bitcode.RcclBitcodeError, match="struct-by-value"):
-        _bitcode.slim_bitcode(bc, ["ncclLocalReduceSumCopy_F32"],
-                              out="/tmp/_rccl_byval_check.bc", cache=False)
+        _bitcode.slim_bitcode(bc, ["ncclLsaBarrierSessionArrive"],
+                              out=tmp_path / "byval.bc", cache=False)

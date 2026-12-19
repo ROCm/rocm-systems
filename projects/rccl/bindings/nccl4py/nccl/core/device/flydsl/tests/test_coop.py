@@ -173,7 +173,7 @@ def k_lanes(out_lo: fx.Int32, out_hi: fx.Int32,
 
 @flyc.jit
 def launch_lanes(a: fx.Int32, b: fx.Int32, c: fx.Int32, d: fx.Int32,
-                 e: fx.Int32, f: fx.Int32, n: int = WARP,
+                 e: fx.Int32, f: fx.Int32, n: fx.Int32 = WARP,
                  stream: fx.Stream = fx.Stream(None)):
     k_lanes(a, b, c, d, e, f).launch(grid=(1, 1, 1), block=(n, 1, 1),
                                      stream=stream)
@@ -369,46 +369,37 @@ def test_b6_coop_sync_warp_span():
 # Negative: the symbols we deliberately do not bind
 # ---------------------------------------------------------------------------
 
-def test_byvalue_symbols_are_not_bound():
+def test_byvalue_symbols_are_not_bound(tmp_path):
     """Binding a by-value entry point would crash codegen, so it must not happen.
 
     Guards against someone adding a row to RCCL_DEVICE_FUNCTIONS for a
     ReduceCopy/Multimem/BarrierSession entry point without the
-    monomorphized shim it needs.
+    monomorphized shim it needs. A bare ``ncclLsaReduceSum_F32`` is
+    forbidden; ``ncclLsaReduceSum_F32_P`` is the supported way to reach the
+    same operation.
 
-    The ``_P`` shims are exempt: that suffix *is* the shim, taking
-    ``ncclCoopAny`` by pointer and flattening ``ncclTeam``. A bare
-    ``ncclLsaReduceSum_F32`` is forbidden; ``ncclLsaReduceSum_F32_P`` is
-    the supported way to reach the same operation.
+    Checked against the signatures in the bitcode rather than the names:
+    ``slim_bitcode`` refuses to keep any struct-by-value parameter.
     """
-    from nccl.core.device.flydsl import RCCL_DEVICE_FUNCTIONS
+    from nccl.core.device.flydsl import SYMBOLS, _bitcode
 
-    forbidden = ("ReduceSum", "LsaCopy", "Multimem", "BarrierSession",
-                 "LocalReduceSumCopy")
-    bound = [s["symbol"] for s in RCCL_DEVICE_FUNCTIONS.values()]
-    for sym in bound:
-        if sym.endswith("_P"):
-            continue  # flat shim: by-pointer coop, flattened team
-        assert not any(f in sym for f in forbidden), (
-            f"{sym} takes ncclCoopAny by value; a scalar FFI cannot express "
-            "it and AMDGPU codegen cannot lower it. Bind the _P shim "
-            f"({sym}_P) instead, or add one to nccl_device_wrapper.h."
-        )
+    bc = _bitcode.find_bitcode()
+    bound = sorted(set(SYMBOLS) & _bitcode.exported_symbols(bc))
+    _bitcode.slim_bitcode(bc, bound, out=tmp_path / "slim.bc", cache=False)
 
 
-def test_shim_variants_are_marked_fix_dependent():
-    """Any _P symbol must be gated, since stock RCCL does not have it.
+def test_unmarked_symbols_are_in_the_bitcode():
+    """A binding the bitcode may lack must be marked ``requires_fix``.
 
-    Without the marker a test would hard-fail rather than skip on an
-    unfixed build, which turns a missing-feature into a false regression.
+    Without the marker a test would hard-fail rather than skip on a build
+    without it, which turns a missing feature into a false regression.
     """
-    from nccl.core.device.flydsl import RCCL_DEVICE_FUNCTIONS
+    from nccl.core.device.flydsl import _bitcode
+    from nccl.core.device.flydsl._ops import BASE_SYMBOLS
 
-    for name, spec in RCCL_DEVICE_FUNCTIONS.items():
-        if spec["symbol"].endswith("_P"):
-            assert spec.get("requires_fix"), (
-                f"{name} binds a _P shim but is not marked requires_fix"
-            )
+    available = _bitcode.exported_symbols()
+    missing = sorted(s for s in BASE_SYMBOLS if s not in available)
+    assert not missing, f"bound without requires_fix but not in the bitcode: {missing}"
 
 
 def test_fp8_entry_points_are_absent():
