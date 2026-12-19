@@ -37,9 +37,12 @@
 #include <hsa/hsa.h>
 #include <hsa/hsa_ext_amd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstring>
+#include <functional>
 #include <future>
 #include <memory>
 #include <thread>
@@ -181,6 +184,93 @@ TEST(queue_interposition, load_write_index_returns_virtual_wptr)
     QueueState state{};
     state.virtual_wptr.store(99);
     EXPECT_EQ(load_write_index_impl(&state), 99u);
+}
+
+TEST(queue_interposition, completion_group_ends_empty_batch)
+{
+    EXPECT_TRUE(completion_group_ends({}).empty());
+}
+
+TEST(queue_interposition, completion_group_ends_pooled_signals_share_one_group)
+{
+    EXPECT_EQ(completion_group_ends({0}), (completion_group_ends_t{0}));
+    EXPECT_EQ(completion_group_ends({0, 0, 0}), (completion_group_ends_t{2}));
+}
+
+// AIPROFSDK-1322: an application signal released only when a later dispatch of its batch
+// completes deadlocks once that dispatch sits behind a barrier waiting on the signal, so the
+// dispatch carrying an application signal must end its own group.
+TEST(queue_interposition, completion_group_ends_app_signal_followed_by_later_dispatches)
+{
+    EXPECT_EQ(completion_group_ends({7, 0}), (completion_group_ends_t{0, 1}));
+    EXPECT_EQ(completion_group_ends({0, 7, 0}), (completion_group_ends_t{1, 2}));
+    EXPECT_EQ(completion_group_ends({0, 7, 0, 8, 0}), (completion_group_ends_t{1, 3, 4}));
+    EXPECT_EQ(completion_group_ends({7, 8, 9}), (completion_group_ends_t{0, 1, 2}));
+    EXPECT_EQ(completion_group_ends({0, 7}), (completion_group_ends_t{1}));
+}
+
+// A drop on a signal shared by several dispatches does not identify the dispatch, so every use
+// of it stays in one group.
+TEST(queue_interposition, completion_group_ends_shared_signal_stays_in_one_group)
+{
+    EXPECT_EQ(completion_group_ends({7, 7}), (completion_group_ends_t{1}));
+    EXPECT_EQ(completion_group_ends({7, 8, 7, 0}), (completion_group_ends_t{2, 3}));
+    EXPECT_EQ(completion_group_ends({7, 8, 8, 9}), (completion_group_ends_t{0, 2, 3}));
+    EXPECT_EQ(completion_group_ends({7, 8, 7, 8}), (completion_group_ends_t{3}));
+}
+
+TEST(queue_interposition, completion_group_ends_every_batch_shape)
+{
+    // each dispatch is pooled (0) or completes one of three application signals
+    constexpr auto num_kinds      = uint32_t{4};
+    constexpr auto max_dispatches = size_t{7};
+    auto           num_shapes     = uint32_t{1};
+    for(size_t n = 1; n <= max_dispatches; ++n)
+    {
+        num_shapes *= num_kinds;
+        for(uint32_t shape = 0; shape < num_shapes; ++shape)
+        {
+            auto app_signal = completion_group_signals_t{};
+            for(auto digits = shape; app_signal.size() < n; digits /= num_kinds)
+                app_signal.emplace_back(digits % num_kinds);
+
+            const auto ends = completion_group_ends(app_signal);
+            ASSERT_FALSE(ends.empty()) << "n=" << n << " shape=" << shape;
+            EXPECT_EQ(ends.back(), n - 1) << "n=" << n << " shape=" << shape;
+            EXPECT_EQ(std::adjacent_find(ends.begin(), ends.end(), std::greater_equal<>{}),
+                      ends.end())
+                << "group ends out of order: n=" << n << " shape=" << shape;
+
+            for(size_t i = 0; i < n; ++i)
+            {
+                // a signal used at or before i and again after it
+                auto shared_across = false;
+                for(size_t j = 0; j <= i; ++j)
+                {
+                    for(size_t k = i + 1; k < n; ++k)
+                        shared_across |= (app_signal[j] != 0 && app_signal[j] == app_signal[k]);
+                }
+
+                const auto is_end = std::find(ends.begin(), ends.end(), i) != ends.end();
+                if(shared_across)
+                {
+                    EXPECT_FALSE(is_end) << "uses of a shared signal split at dispatch " << i
+                                         << ": n=" << n << " shape=" << shape;
+                }
+                else if(app_signal[i] != 0)
+                {
+                    EXPECT_TRUE(is_end)
+                        << "application signal of dispatch " << i
+                        << " waits on a later dispatch: n=" << n << " shape=" << shape;
+                }
+                else if(i + 1 < n)
+                {
+                    EXPECT_FALSE(is_end) << "pooled dispatch " << i << " ends a group: n=" << n
+                                         << " shape=" << shape;
+                }
+            }
+        }
+    }
 }
 
 namespace

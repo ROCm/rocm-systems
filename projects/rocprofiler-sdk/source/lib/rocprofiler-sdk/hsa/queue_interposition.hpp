@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include "lib/common/container/small_vector.hpp"
 #include "lib/common/synchronized.hpp"
 
 #include <hsa/amd_hsa_queue.h>
@@ -244,6 +245,25 @@ hw_queue_drained(uint64_t real_rdid, uint64_t next_submit_pos)
 {
     return real_rdid >= next_submit_pos;
 }
+
+using completion_group_signals_t = common::container::small_vector<uint64_t, 8>;
+using completion_group_ends_t    = common::container::small_vector<size_t, 8>;
+
+/// Splits a doorbell batch into completion groups, each retired when the completion signal of
+/// its last dispatch drops, and returns the index of every group's last dispatch. app_signal[i]
+/// is the handle of the application signal dispatch i completes, or 0 for a pooled signal.
+///
+/// The 1 added to an application signal must come off when its own dispatch completes: the
+/// signal can gate packets on this queue or on another one, so waiting for a later packet of the
+/// same batch adds a dependency the application never made, and a cycle once that packet sits
+/// behind a barrier on the signal. Every dispatch with an application signal therefore ends a
+/// group; dispatches with pooled signals join the group that follows.
+///
+/// The exception is a signal used by several dispatches of the batch. A drop on it does not
+/// say which dispatch completed, and releasing it for one group would satisfy the wait of
+/// another, so all of its uses stay in one group.
+completion_group_ends_t
+completion_group_ends(const completion_group_signals_t& app_signal);
 
 // Close signal-less admission and snapshot the submit position in ONE gate_lock
 // section: set admission_closed (no later batch can register against this queue's
