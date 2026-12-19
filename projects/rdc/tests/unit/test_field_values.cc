@@ -283,7 +283,7 @@ std::ostream& operator<<(std::ostream& os, const Read& read) {
 
 Read value_of(int64_t value) { return {RDC_ST_OK, value}; }
 
-Read none(rdc_status_t status) { return {status, 0}; }
+Read none(rdc_status_t status) { return {static_cast<int>(status), 0}; }
 
 Read read_field(RdcMetricFetcherImpl& fetcher, uint32_t index, rdc_field_t field) {
   rdc_field_value value = dirty_value();
