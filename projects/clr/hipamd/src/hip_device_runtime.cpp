@@ -468,6 +468,9 @@ hipError_t hipDeviceGetAttribute(int* pi, hipDeviceAttribute_t attr, int device)
     case hipDeviceAttributeMaxDynDataPrefetchRegions:
       *pi = static_cast<int>(g_devices[device]->devices()[0]->info().maxDynDataPrefetchRegions_);
       break;
+    case hipDeviceAttributeL3CacheSize:
+      *pi = static_cast<int>(g_devices[device]->devices()[0]->info().l3CacheSize_);
+      break;
     default:
       HIP_RETURN(hipErrorInvalidValue);
   }
