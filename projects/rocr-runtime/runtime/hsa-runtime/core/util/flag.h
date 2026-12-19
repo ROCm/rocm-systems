@@ -338,6 +338,19 @@ class Flag {
     var = os::GetEnvVar("HSA_SIGNAL_WAIT_ABORT_TIMEOUT");
     signal_abort_timeout_ = var.empty() ? 0 : atoi(var.c_str());
 
+    // How long a kernel-blit submission may wait for ring room while the ring makes no progress
+    // at all before it fails with HSA_STATUS_ERROR_OUT_OF_RESOURCES, in ms. 0 waits indefinitely.
+    var = os::GetEnvVar("HSA_BLIT_RING_WAIT_TIMEOUT_MS");
+    // Decimal only. A value that is not a plain number keeps the default rather than reading as
+    // 0 (wait forever), and an out-of-range value saturates rather than wrapping to 0.
+    blit_ring_wait_timeout_ms_ = 5000;
+    if (!var.empty() && var[0] >= '0' && var[0] <= '9') {
+      char* end = nullptr;
+      const unsigned long long ms = strtoull(var.c_str(), &end, 10);
+      if (end != nullptr && *end == '\0')
+        blit_ring_wait_timeout_ms_ = ms > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(ms);
+    }
+
     /* Valid inputs are 0-99, HIGH, MAX */
     var = os::GetEnvVar("HSA_ASYNCEVENTS_THREAD_PRIORITY");
     async_events_thread_priority_ = os::OS_THREAD_PRIORITY_DEFAULT;
@@ -572,6 +585,8 @@ class Flag {
 
   uint32_t signal_abort_timeout() const { return signal_abort_timeout_; }
 
+  uint32_t blit_ring_wait_timeout_ms() const { return blit_ring_wait_timeout_ms_; }
+
   int async_events_thread_priority() const { return async_events_thread_priority_; }
 
   bool enable_3d_swizzle() const { return enable_3d_swizzle_; }
@@ -672,6 +687,7 @@ class Flag {
   bool wait_any_;
   bool dev_mem_queue_buf_;
   uint32_t signal_abort_timeout_;
+  uint32_t blit_ring_wait_timeout_ms_;
   int async_events_thread_priority_;
   bool enable_3d_swizzle_ = false;
   bool enable_dtif_;

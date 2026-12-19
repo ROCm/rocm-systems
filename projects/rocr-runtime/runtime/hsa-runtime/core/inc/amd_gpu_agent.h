@@ -775,13 +775,26 @@ class GpuAgent : public GpuAgentInt {
 
   // @brief AQL queues for cache management and blit compute usage.
   enum QueueEnum {
-    QueueUtility,     // Cache management and device to {host,device} blit compute
-    QueueBlitOnly,    // Host to device blit
-    QueuePCSampling,  // Dedicated high priority queue for PC Sampling
+    QueueCacheInvalidate,  // Code-cache invalidation PM4, kept off any queue a blit copy can
+                           // hold a dependency-gated barrier on, so it never queues behind one.
+                           // Created on first invalidation only; see CacheInvalidateQueue().
+    QueueUtility,          // Device to {host,device} blit compute, and cache invalidation when
+                           // QueueCacheInvalidate cannot be created
+    QueueBlitOnly,         // Host to device blit
+    QueuePCSampling,       // Dedicated high priority queue for PC Sampling
     QueueCount
   };
 
   lazy_ptr<core::Queue> queues_[QueueCount];
+
+  // @brief The queue code-cache invalidation runs on: QueueCacheInvalidate, created on first use,
+  // or QueueUtility if that creation fails (for example when user queues have used up the queue
+  // count), which is where invalidation ran before it had a queue of its own.
+  core::Queue* CacheInvalidateQueue();
+
+  // @brief Set once QueueCacheInvalidate creation has failed, so later invalidations go straight
+  // to QueueUtility instead of retrying the creation on every call.
+  std::atomic<bool> cache_invalidate_queue_failed_{false};
 
   // @brief The CP firmware's capabilities, read from the utility queue's caps once, on first
   // query.
