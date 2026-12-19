@@ -5727,7 +5727,7 @@ hsa_status_t GpuAgent::PcSamplingFlushDeviceBuffersPerXCC_PM4(
   // ExecutePM4 stages the command stream in the queue's single indirect buffer and returns as
   // soon as the doorbell is rung, so a concurrent submission would overwrite commands the
   // command processor has not fetched yet. Hold the lock across both submit-and-wait pairs.
-  std::lock_guard<std::mutex> pm4_lock(pcs_pm4_mutex_);
+  std::lock_guard<FairMutex> pm4_lock(pcs_pm4_mutex_);
 
   uint32_t next_buffer;
   uint64_t reset_write_val;
@@ -6058,7 +6058,7 @@ void GpuAgent::PcSamplingThreadPerXCC(pcs_data_t& pcs_data, uint32_t xcc_id,
 
       // Flush device buffer to host buffer (under per-XCC mutex)
       {
-        std::lock_guard<std::mutex> lock(xcc.host_buffer_mutex);
+        std::lock_guard<FairMutex> lock(xcc.host_buffer_mutex);
 
         hsa_status_t flush_status = pcs_data.use_pm4_fallback
             ? PcSamplingFlushDeviceBuffersPerXCC_PM4(&pcs_data, session, xcc_id)
@@ -6111,7 +6111,7 @@ void GpuAgent::PcSamplingDeliverAggregatedSamples(pcs_data_t& pcs_data,
   // This immediately frees space in per-XCC buffers, reducing overflow risk.
   for (uint32_t xcc_id = 0; xcc_id < pcs_data.num_xcc; xcc_id++) {
     per_xcc_pcs_data_t& xcc = pcs_data.xcc_data[xcc_id];
-    std::lock_guard<std::mutex> lock(xcc.host_buffer_mutex);
+    std::lock_guard<FairMutex> lock(xcc.host_buffer_mutex);
 
     uint8_t* host_buffer_begin = xcc.host_buffer_begin;
     uint64_t read_offset = xcc.host_read_offset;
@@ -6235,7 +6235,7 @@ hsa_status_t GpuAgent::PcSamplingFlush(pcs::PcsRuntime::PcSamplingSession& sessi
 
   for (uint32_t xcc_id = 0; xcc_id < pcs_data->num_xcc; xcc_id++) {
     per_xcc_pcs_data_t& xcc = pcs_data->xcc_data[xcc_id];
-    std::lock_guard<std::mutex> lock(xcc.host_buffer_mutex);
+    std::lock_guard<FairMutex> lock(xcc.host_buffer_mutex);
 
     // Two swaps == net identity: which_buffer returns to the worker's bound half.
     // BOTH drains MUST run unconditionally regardless of the first status; an odd
@@ -6278,7 +6278,7 @@ hsa_status_t GpuAgent::PcSamplingFlush(pcs::PcsRuntime::PcSamplingSession& sessi
     // Copy samples from all XCCs into staging buffer, up to buffer_size
     for (uint32_t xcc_id = 0; xcc_id < pcs_data->num_xcc && staging_offset < buffer_size; xcc_id++) {
       per_xcc_pcs_data_t& xcc = pcs_data->xcc_data[xcc_id];
-      std::lock_guard<std::mutex> lock(xcc.host_buffer_mutex);
+      std::lock_guard<FairMutex> lock(xcc.host_buffer_mutex);
 
       uint8_t* host_buffer_begin = xcc.host_buffer_begin;
       uint64_t read_offset = xcc.host_read_offset;

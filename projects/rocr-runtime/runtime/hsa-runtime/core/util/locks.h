@@ -45,6 +45,10 @@
 #ifndef HSA_RUNTIME_CORE_UTIL_LOCKS_H_
 #define HSA_RUNTIME_CORE_UTIL_LOCKS_H_
 
+#include <condition_variable>
+#include <cstdint>
+#include <mutex>
+
 #include "utils.h"
 #include "os.h"
 
@@ -137,6 +141,39 @@ class SpinMutex {
 
   /// @brief: Disable copiable and assignable ability.
   DISALLOW_COPY_AND_ASSIGN(SpinMutex);
+};
+
+/// @brief: FIFO (ticket) mutex. Waiters acquire the lock in arrival order.
+/// std::mutex makes no fairness guarantee: a thread that unlocks and immediately locks again
+/// can keep winning, and a waiter starves for as long as that loop runs. Use this lock where
+/// one party re-acquires in a tight loop and another must still get in within a bounded number
+/// of hand-offs. Satisfies BasicLockable, so it works with std::lock_guard.
+class FairMutex {
+ public:
+  FairMutex() = default;
+
+  void lock() {
+    std::unique_lock<std::mutex> guard(mutex_);
+    const uint64_t ticket = next_ticket_++;
+    turn_.wait(guard, [this, ticket]() { return now_serving_ == ticket; });
+  }
+
+  void unlock() {
+    {
+      std::lock_guard<std::mutex> guard(mutex_);
+      now_serving_++;
+    }
+    turn_.notify_all();
+  }
+
+ private:
+  std::mutex mutex_;
+  std::condition_variable turn_;
+  uint64_t next_ticket_ = 0;
+  uint64_t now_serving_ = 0;
+
+  /// @brief: Disable copiable and assignable ability.
+  DISALLOW_COPY_AND_ASSIGN(FairMutex);
 };
 
 class KernelEvent {

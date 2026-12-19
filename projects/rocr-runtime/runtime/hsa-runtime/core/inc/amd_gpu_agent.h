@@ -1166,7 +1166,10 @@ class GpuAgent : public GpuAgentInt {
     hsa_signal_t done_sig1;                   // Signal for buffer 1 completion
     uint64_t host_write_offset;               // Write offset into host buffer (mutex-protected)
     uint64_t host_read_offset;                // Read offset from host buffer (mutex-protected)
-    std::mutex host_buffer_mutex;             // Serializes XCC thread vs PcSamplingFlush()
+    // Serializes the XCC thread, the consumer thread and PcSamplingFlush() for this XCC. FIFO
+    // because the XCC thread re-locks it back to back when sampling outpaces the drain;
+    // with std::mutex that loop could starve PcSamplingFlush() indefinitely.
+    FairMutex host_buffer_mutex;
     uint8_t* host_buffer_begin;               // Cached: start of this XCC's host buffer partition
     std::atomic<size_t> lost_sample_count;    // Per-XCC lost sample counter (atomic for lock-free access)
 
@@ -1269,7 +1272,9 @@ class GpuAgent : public GpuAgentInt {
   // flight on that queue at a time. The per-XCC flush threads and PcSamplingFlush all
   // share the queue, as do the hosttrap and stochastic sessions.
   // Lock order: host_buffer_mutex -> pcs_pm4_mutex_.
-  std::mutex pcs_pm4_mutex_;
+  // FIFO so that each per-XCC drain thread and PcSamplingFlush get the queue in turn. With
+  // std::mutex, one drain thread that re-locks in a tight loop could starve the others.
+  FairMutex pcs_pm4_mutex_;
 
   /// @brief XGMI CPU<->GPU
   bool xgmi_cpu_gpu_;
