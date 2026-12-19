@@ -19,6 +19,16 @@ Documentation for rocJPEG is available at
 * Fixed `rocJpegStreamParse` returning `ROCJPEG_STATUS_BAD_JPEG`, the status for a corrupt stream, for valid baseline JPEG images coded in more than one scan, for example one scan per component (non-interleaved). It now returns `ROCJPEG_STATUS_JPEG_NOT_SUPPORTED` for them. Decoding such images remains unsupported.
 * Fixed the YUV planar output of 4:2:0 and 4:2:2 images writing the V channel with the pitch of the U channel. When the two pitches differed, the V rows were written in the wrong place, and with a V pitch smaller than the U pitch, past the end of the V channel.
 * Fixed a race between `rocJpegDestroy` on the last handle and a concurrent `rocJpegCreate` that could leave the new handle without the runtime-loaded VA library, so its next VA call crashed.
+* Fixed the native, YUV planar, and Y outputs failing with `ROCJPEG_STATUS_EXECUTION_FAILED` for some crops that reach the bottom edge of the image when the crop is done after decoding (`hw_roi_decode` is 0 in `RocJpegDecodeCaps`).
+
+### Changed
+
+* As the RGB outputs already did, the native, YUV planar, and Y outputs now require each destination channel to be device memory on the device that the handle was created on, for example allocated with `hipMalloc`. rocJPEG does not check this, and other memory can crash the application.
+* `rocJpegCreate` now returns `ROCJPEG_STATUS_EXECUTION_FAILED` on a GPU that rocJPEG was not built for (one missing from `GPU_TARGETS`), because every output format now uses rocJPEG's GPU kernels. Previously the handle was created and the native output was decoded, but the outputs that need a GPU kernel returned success without writing all of the image.
+
+### Optimized
+
+* The native, YUV planar, and Y outputs are now copied to the destination images by a batched HIP kernel, with a few launches for each batch instead of one copy for each plane of each image. This lowers the CPU and GPU cost of these outputs, most for batches of small images.
 
 ## rocJPEG 1.14.0 for ROCm 10.3.0
 
