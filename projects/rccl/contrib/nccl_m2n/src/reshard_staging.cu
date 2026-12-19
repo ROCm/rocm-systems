@@ -2678,15 +2678,16 @@ extern "C" ncclResult_t ncclReshard(ncclM2nHandle_t handle, ncclComm_t comm, con
     NCCL_M2N_CHECK(m2nWaitCommReady(comm));
   }
   const ReshardCopyAlgorithm copyAlgo = reshardGetCopyAlgorithm();
-  int parentCommSize = 0;
-  NCCL_M2N_CHECK(ncclCommCount(comm, &parentCommSize));
-  const bool pipeSplitCandidate = copyAlgo == RESHARD_COPY_ALGO_PIPE && tensorRepCount(dstTensor) > 1;
-  reshardResolveAdaptiveScaleConfig(parentCommSize, copyAlgo == RESHARD_COPY_ALGO_PACK || pipeSplitCandidate);
-
   int world_rank = 0, world_size = 0;
   NCCL_M2N_CHECK(ncclCommUserRank(comm, &world_rank));
   NCCL_M2N_CHECK(ncclCommCount(comm, &world_size));
   NCCL_M2N_CHECK(validateReshardMeshBounds(src_mesh, dst_mesh, world_size, world_rank));
+  const bool pipeSplitCandidate = copyAlgo == RESHARD_COPY_ALGO_PIPE && tensorRepCount(dstTensor) > 1;
+  const bool reuseParent = pipeSplitCandidate && !gReshardSplitCommSet && !gReshardLbModeSet &&
+    !gReshardSplitSingleRepInjectSet && world_size <= reshardGetSplitAutoParentThreshold() &&
+    reshardPreferPipeParent(*srcMesh, *dstMesh, world_size, reshardGetGpusPerNode(), reshardGetPipeNetMode());
+  reshardResolveAdaptiveScaleConfig(world_size, copyAlgo == RESHARD_COPY_ALGO_PACK ||
+                                                 (pipeSplitCandidate && !reuseParent));
   NCCL_M2N_CHECK(reshardValidateActiveBuffers("ncclReshard", world_rank, &src_local, &dst_local));
 
   auto check_shard_global_size = [&](const char* side, const ncclDistTensor_t* tensor,

@@ -348,6 +348,17 @@ inline int reshardGetSplitAutoParentThreshold() {
   return gReshardSplitAutoParentThreshold;
 }
 
+// A pair of adjacent, full-width meshes has one configured node per
+// side. Reuse the parent for DEVICE transfers instead of creating both
+// split communicators on the first replicated tensor. Use only metadata
+// shared by every rank so all participants make the same decision.
+inline bool reshardPreferPipeParent(const ncclMesh_t& src, const ncclMesh_t& dst, int parentSize,
+                                    int width, ReshardPipeNetMode mode) {
+  if (mode != RESHARD_PIPE_NET_DEVICE || width <= 0 || parentSize != 2LL * width) return false;
+  return src.startRank == 0 && dst.startRank == width &&
+         1LL * src.dims[0] * src.dims[1] == width && 1LL * dst.dims[0] * dst.dims[1] == width;
+}
+
 /* Resolve per-call defaults. splitCapable is true for the reshard paths that
  * can use commA/commB; explicit env settings remain visible on every path,
  * but unsupported paths never dispatch split comm. */
