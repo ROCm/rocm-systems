@@ -5,7 +5,9 @@
  */
 
 #include <hip_test_common.hh>
-#include <hip/hip_ext.h>
+#if HT_AMD
+#include <hip/hip_ext.h>  // hipExtLaunchKernelGGL; nvcc can't compile this header
+#endif
 #include <hip_test_checkers.hh>
 #include <algorithm>
 #include <iostream>
