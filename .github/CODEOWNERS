@@ -118,6 +118,7 @@
 
 # Shared components
 /shared/rocm-trace/                                                   @ROCm/rocm-devtools-team
+/shared/resource-usage-analysis/                                      @ROCm/rocshmem-reviewers @ROCm/rccl-reviewers
 
 # Documentation-specific ownership by project (last to take precedence)
 

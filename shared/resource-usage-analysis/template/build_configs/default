@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+###############################################################################
+# Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
+#
+# SPDX-License-Identifier: MIT
+###############################################################################
+# Build config for resource_usage_compare.sh. The contract every build config
+# follows:
+#   - it runs in an empty build directory (the current directory);
+#   - "$@" are cmake arguments from the tool (the GPU target, --cmake-arg,
+#     --commitN-extra-args) and go last, so they win;
+#   - the source to build is $RUA_SOURCE_DIR (the commit's worktree, not this
+#     checkout); $RUA_BUILD_JOBS is the requested parallelism;
+#   - it only has to compile the device code to be measured: no install, and
+#     no targets beyond the ones that contain kernels.
+set -euo pipefail
+
+generator=()
+command -v ninja >/dev/null 2>&1 && generator=(-G Ninja)
+
+# Targets that contain the kernels to measure; empty builds everything.
+targets=()
+
+target_args=()
+(( ${#targets[@]} )) && target_args=(--target "${targets[@]}")
+
+cmake "${generator[@]}" -DCMAKE_BUILD_TYPE=Release "$@" -S "$RUA_SOURCE_DIR" -B .
+cmake --build . --parallel "${RUA_BUILD_JOBS:-$(nproc)}" "${target_args[@]}"
