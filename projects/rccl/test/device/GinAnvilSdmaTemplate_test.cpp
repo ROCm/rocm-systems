@@ -1562,8 +1562,7 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_MultiSegmentFusedSignalsLastSegment) {
   }
 }
 
-// PutValue's source is a thread-private copy the SDMA engine cannot read, so at any threshold the value is
-// stored directly: the record-only stub logs no put, the value lands anyway, and no queue is marked.
+// At any threshold PutValue stores directly: the record-only stub logs no put, the value lands, no queue is marked.
 TEST_F(GinAnvilSdmaTemplateTest, PutValue_StoresDirectlyAtAnyThreshold) {
   for (const int threshold : {0, static_cast<int>(sizeof(uint64_t))}) {
     SCOPED_TRACE(::testing::Message() << "sdmaThreshold=" << threshold);
@@ -1578,10 +1577,10 @@ TEST_F(GinAnvilSdmaTemplateTest, PutValue_StoresDirectlyAtAnyThreshold) {
   }
 }
 
-// Below the threshold a signalled PutValue still stores directly and signals through signalPeer, never fused into
+// Above the threshold a signalled PutValue still stores directly and signals through signalPeer, never fused into
 // an SDMA put, even where fusion is on. Only a strong signal drains the peer's queue. A dst resolve miss drops the
 // value but still signals.
-TEST_F(GinAnvilSdmaTemplateTest, PutValue_BelowThresholdSignalsAfterDirectStore) {
+TEST_F(GinAnvilSdmaTemplateTest, PutValue_AboveThresholdSignalsAfterDirectStore) {
   constexpr uint64_t kVal = 0x1122334455667788ULL;
   for (const bool fusedSignal : {false, true}) {
     for (const bool strong : {false, true}) {
