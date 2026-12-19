@@ -70,6 +70,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -108,6 +109,14 @@ auto s_consumer_transition_in_progress = std::atomic<bool>{false};
 // code waits for zero so a resync cannot finish while a producer still has a
 // pending hardware advance that would leave real_wdid ahead of virtual_wptr.
 auto s_bypass_inflight = std::atomic<uint32_t>{0};
+
+amd_signal_t*
+get_amd_signal(hsa_signal_t signal)
+{
+    // The ROCr signal handle is the address of its ABI descriptor.
+    // NOLINTNEXTLINE(performance-no-int-to-ptr)
+    return reinterpret_cast<amd_signal_t*>(signal.handle);
+}
 
 bool
 has_active_queue_interposition_consumers()
@@ -171,8 +180,7 @@ lookup_queue_state(const hsa_queue_t* queue, bool create_if_missing)
 queue_state_ptr_t
 lookup_queue_state_by_doorbell(hsa_signal_t signal, bool create_if_missing)
 {
-    // NOLINTNEXTLINE(performance-no-int-to-ptr)
-    const auto* _amd_signal = reinterpret_cast<amd_signal_t*>(signal.handle);
+    const auto* _amd_signal = get_amd_signal(signal);
 
     if(!_amd_signal) return queue_state_ptr_t{};
 
@@ -432,9 +440,10 @@ get_doorbell_tls()
 // session whose completion bookkeeping runs when it does.
 struct pending_completion
 {
-    hsa_signal_t                          completion_signal = {};
-    hsa_signal_value_t                    starting_value    = 0;
-    std::shared_ptr<queue_info_session_t> session           = {};
+    hsa_signal_t                          completion_signal  = {};
+    hsa_signal_value_t                    starting_value     = 0;
+    std::shared_ptr<queue_info_session_t> session            = {};
+    hsa_signal_t                          application_signal = {};
 };
 
 using pending_completion_vector_t = std::vector<pending_completion>;
@@ -573,10 +582,13 @@ constexpr auto drain_warn_interval = std::chrono::seconds{30};
 // How often a wait re-tests the condition it is waiting on.
 constexpr auto poll_interval = std::chrono::milliseconds{1};
 
+using ready_fences_t                = std::vector<std::shared_ptr<std::promise<void>>>;
+thread_local bool on_record_emitter = false;
+
 class completion_monitor;
 
 void
-move_incoming_to_active(completion_monitor&);
+move_incoming_to_active(completion_monitor&, ready_fences_t*);
 void
 retire_completed(completion_monitor&, pending_completion_vector_t&);
 void
@@ -593,7 +605,7 @@ class completion_monitor
     // stop_completion_monitor has joined it.
     std::vector<pending_completion> active = {};
 
-    friend void move_incoming_to_active(completion_monitor&);
+    friend void move_incoming_to_active(completion_monitor&, ready_fences_t*);
     friend void retire_completed(completion_monitor&, pending_completion_vector_t&);
     friend void force_retire_all(completion_monitor&);
     friend void completion_monitor_loop(completion_monitor&);
@@ -611,6 +623,9 @@ public:
     // Registered but not yet retired (inbox + active). Lets other threads see whether
     // anything is outstanding without touching the monitor-private `active`.
     std::atomic<uint64_t> inflight = {0};
+
+    // Accessed under incoming's lock alongside the wake signal.
+    ready_fences_t ready_fences = {};
 
     // Runs emit_dispatch_records, which calls into tool code, so the monitor thread only does
     // bounded work between waits. One thread, because records are emitted in retirement order. Not
@@ -709,20 +724,8 @@ release_completion_signals(const std::shared_ptr<queue_info_session_t>& session,
         if(completed)
             batch.dispatch_times.emplace_back(kernel_dispatch::get_dispatch_time(*session, packet));
 
-        if(packet.pooled_signal)
-        {
-            // Back to the pool only once the GPU is done with it: Queue::create_signal re-acquires
-            // the same handle a released slot held, so a signal a running kernel will still
-            // decrement would hand that decrement to the next dispatch. Keeping the slot marked in
-            // use instead leaves a leak pool::clear reports.
-            if(completed) Queue::release_signal(packet.pooled_signal);
-        }
-        else
-        {
-            // The application waits on this one and apply_signal_path added 1 to it, so the
-            // subtract is unconditional: skipping it leaves the application waiting forever.
-            get_core_table()->hsa_signal_subtract_relaxed_fn(packet.completion_signal, 1);
-        }
+        // Only release slots whose GPU write has completed.
+        if(completed) Queue::release_signal(packet.pooled_signal);
     }
 
     return batch;
@@ -855,6 +858,7 @@ submit_to_task_group(kfd::signal_less_hub_t::proven& proven)
     // work that is queued but not yet counted is work a drain reports as absent.
     mon.inflight.fetch_add(1, std::memory_order_relaxed);
     mon.record_emitter->async([&mon, _held]() {
+        on_record_emitter = true;
         // Armed first: a throwing tool callback must not strand the counter every drain polls.
         auto _dtor = common::scope_destructor{
             [&mon]() { mon.inflight.fetch_sub(1, std::memory_order_release); }};
@@ -968,6 +972,7 @@ retire_completion_async(completion_monitor&                          mon,
     // object may be unloaded the moment a drain returns, and records naming its kernels must
     // already be out. Only this path decrements.
     mon.record_emitter->async([&mon, _batch = std::move(batch)]() mutable {
+        on_record_emitter = true;
         // Armed first: a throwing tool callback must not strand the counter every drain polls.
         auto _dtor = common::scope_destructor{
             [&mon]() { mon.inflight.fetch_sub(1, std::memory_order_release); }};
@@ -975,11 +980,75 @@ retire_completion_async(completion_monitor&                          mon,
     });
 }
 
+// An application signal can unblock work on this queue or another one. Forward it
+// independently of the final packet of the doorbell batch and of tool callbacks.
+struct dispatch_forward
+{
+    hsa_signal_t                             proxy;
+    hsa_signal_t                             application;
+    decltype(&hsa_signal_subtract_screlease) subtract;
+    decltype(&hsa_signal_destroy)            destroy;
+};
+
+void
+forward_completion(hsa_signal_t                             proxy,
+                   hsa_signal_t                             application,
+                   decltype(&hsa_signal_subtract_screlease) subtract)
+{
+    const auto* source = get_amd_signal(proxy);
+    auto*       target = get_amd_signal(application);
+    target->start_ts   = source->start_ts;
+    target->end_ts     = source->end_ts;
+    subtract(application, 1);
+}
+
+void
+complete_dispatch(completion_monitor&                          mon,
+                  const std::shared_ptr<queue_info_session_t>& session,
+                  hsa_signal_t                                 application)
+{
+    if(application.handle != 0)
+        forward_completion(session->packet_data.front().completion_signal,
+                           application,
+                           get_core_table()->hsa_signal_subtract_screlease_fn);
+    retire_completion_async(mon, session, true);
+}
+
+bool
+forward_dispatch(hsa_signal_value_t, void* data)
+{
+    std::unique_ptr<dispatch_forward> forward{static_cast<dispatch_forward*>(data)};
+    forward_completion(forward->proxy, forward->application, forward->subtract);
+    forward->destroy(forward->proxy);
+    return false;
+}
+
+// ROCr owns this unfinished signal until the GPU completes. The handler needs
+// neither the profiler session nor the pool, both of which may already be gone.
+void
+hand_off_forward(const pending_completion& pending)
+{
+    auto* slot  = pending.session->packet_data.front().pooled_signal;
+    auto  proxy = std::exchange(slot->get().value, hsa_signal_t{});
+    Queue::release_signal(slot);
+    auto* core = get_core_table();
+    auto  forward =
+        std::make_unique<dispatch_forward>(dispatch_forward{proxy,
+                                                            pending.application_signal,
+                                                            core->hsa_signal_subtract_screlease_fn,
+                                                            core->hsa_signal_destroy_fn});
+    auto status = get_amd_ext_table()->hsa_amd_signal_async_handler_fn(
+        proxy, HSA_SIGNAL_CONDITION_LT, pending.starting_value, forward_dispatch, forward.get());
+    ROCP_FATAL_IF(status != HSA_STATUS_SUCCESS) << "failed to register dispatch completion";
+    forward.release();
+}
+
 // Move any newly-registered waits from the shared inbox into `active`.
 void
-move_incoming_to_active(completion_monitor& mon)
+move_incoming_to_active(completion_monitor& mon, ready_fences_t* fences)
 {
-    mon.incoming.wlock([&mon](auto& inbox) {
+    mon.incoming.wlock([&](auto& inbox) {
+        if(fences) fences->swap(mon.ready_fences);
         for(auto& pending : inbox)
             mon.active.emplace_back(std::move(pending));
         inbox.clear();
@@ -999,7 +1068,7 @@ retire_completed(completion_monitor& mon, pending_completion_vector_t& scratch)
     {
         if(has_completed(pending))
         {
-            retire_completion_async(mon, pending.session, true);
+            complete_dispatch(mon, pending.session, pending.application_signal);
         }
         else
             scratch.emplace_back(std::move(pending));
@@ -1026,7 +1095,13 @@ force_retire_all(completion_monitor& mon)
         const auto completed = has_completed(pending);
         if(!completed) ++incomplete;
 
-        retire_completion_async(mon, pending.session, completed);
+        if(completed)
+            complete_dispatch(mon, pending.session, pending.application_signal);
+        else
+        {
+            if(pending.application_signal.handle != 0) hand_off_forward(pending);
+            retire_completion_async(mon, pending.session, false);
+        }
     }
     mon.active.clear();
 
@@ -1051,20 +1126,24 @@ completion_monitor_loop(completion_monitor& mon)
 
     while(true)
     {
-        move_incoming_to_active(mon);
+        move_incoming_to_active(mon, nullptr);
 
         // Reset the wake signal before waiting: any producer bump that happened while
         // we were processing is folded into this pass by the drain above, and a bump
         // that arrives after this store re-satisfies the wait so we never miss it.
         get_core_table()->hsa_signal_store_screlease_fn(mon.wake_signal, 0);
 
-        // One more drain closes the window between the pre-wait drain and the reset.
-        move_incoming_to_active(mon);
+        ready_fences_t fences;
+        move_incoming_to_active(mon, &fences);
+        if(!fences.empty())
+        {
+            retire_completed(mon, scratch);
+            mon.record_emitter->async([fences = std::move(fences)]() {
+                for(const auto& fence : fences)
+                    fence->set_value();
+            });
+        }
 
-        // Break only when stop is requested. stop_completion_monitor moves the state to `stopped`
-        // and bumps `wake_signal`, so the wait always returns even if no completion signal
-        // transitions. get_fini_status() does not break: the monitor keeps retiring through
-        // finalization until it is stopped.
         if(mon.state.load(std::memory_order_acquire) == monitor_state::stopped) break;
 
         if(mon.active.empty())
@@ -1342,8 +1421,9 @@ write_interceptor(Queue*                                queue,
         // both to write the replayed signal into the right submitted packet field.
         struct dispatch_pkt_ref
         {
-            size_t transformed_index = 0;
-            bool   is_ext            = false;
+            size_t       transformed_index  = 0;
+            bool         is_ext             = false;
+            hsa_signal_t application_signal = {};
         };
         auto _dispatch_pkt_index = std::vector<dispatch_pkt_ref>{};
 
@@ -1360,10 +1440,8 @@ write_interceptor(Queue*                                queue,
             return nullptr;
         };
 
-        // The three signal-path steps, factored so the normal !_signal_less_batch
-        // branch and the register_batch refusal fallback cannot drift: borrow a pooled signal if
-        // the app supplied none, bump its value by 1, and record it on the packet.
-        // Returns the completion signal written into pd.kernel_packet.
+        // ROCr and HIP may recycle application signals as soon as the GPU finishes.
+        // Give each dispatch private storage for its completion and timestamps.
         auto apply_signal_path = [&create_signal](packet_data_t& pd, bool is_ext) -> hsa_signal_t {
             (void) is_ext;
 #if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x0D
@@ -1372,8 +1450,9 @@ write_interceptor(Queue*                                queue,
 #else
             auto& _cs = pd.kernel_packet.kernel_dispatch.completion_signal;
 #endif
-            if(_cs == null_signal) pd.pooled_signal = create_signal(&_cs);
-            get_core_table()->hsa_signal_add_scacq_screl_fn(_cs, 1);
+            _cs              = null_signal;
+            pd.pooled_signal = CHECK_NOTNULL(create_signal(&_cs));
+            get_core_table()->hsa_signal_store_relaxed_fn(_cs, 1);
             pd.completion_signal = _cs;
             return _cs;
         };
@@ -1552,8 +1631,8 @@ write_interceptor(Queue*                                queue,
 
             // emplace the kernel packet; record its submitted index (and ext-ness) so
             // the refusal fallback can write a replayed signal into the right submitted slot.
-            _dispatch_pkt_index.push_back(
-                dispatch_pkt_ref{transformed_packets.size(), is_ext_kernel_dispatch});
+            _dispatch_pkt_index.push_back(dispatch_pkt_ref{
+                transformed_packets.size(), is_ext_kernel_dispatch, pkt_info.completion_signal});
             transformed_packets.emplace_back(kernel_packet);
 
             ROCP_FATAL_IF(!is_kernel_dispatch && !is_ext_kernel_dispatch)
@@ -1633,6 +1712,32 @@ write_interceptor(Queue*                                queue,
                 _evicted.size());
         }
 
+        if(!_signal_less_batch)
+        {
+            size_t keep = 0;
+            for(size_t i = 0; i < _info_session.packet_data.size(); ++i)
+            {
+                auto& packet   = _info_session.packet_data[i];
+                auto  original = _dispatch_pkt_index[i].application_signal;
+                if(original.handle == 0)
+                {
+                    if(keep != i) _info_session.packet_data[keep] = std::move(packet);
+                    ++keep;
+                    continue;
+                }
+                auto session = std::make_shared<queue_info_session_t>(
+                    queue_info_session_t{.queue          = _info_session.queue,
+                                         .tid            = _info_session.tid,
+                                         .enqueue_ts     = _info_session.enqueue_ts,
+                                         .correlation_id = _info_session.correlation_id,
+                                         .packet_data    = {}});
+                auto signal = packet.completion_signal;
+                session->packet_data.emplace_back(std::move(packet));
+                deferred_completions.emplace_back(
+                    pending_completion{signal, 1, std::move(session), original});
+            }
+            _info_session.packet_data.resize(keep);
+        }
         // A signal-less batch has no completion signal to wait on.
         if(!_info_session.packet_data.empty() && !_signal_less_batch)
         {
@@ -1969,6 +2074,15 @@ process_doorbell_impl(const queue_state_ptr_t& state,
         const auto completed = has_completed(orphan);
         if(!completed) ++incomplete;
 
+        if(orphan.application_signal.handle != 0)
+        {
+            if(completed)
+                forward_completion(orphan.completion_signal,
+                                   orphan.application_signal,
+                                   get_core_table()->hsa_signal_subtract_screlease_fn);
+            else
+                hand_off_forward(orphan);
+        }
         retired.emplace_back(release_completion_signals(orphan.session, completed));
     }
 
@@ -2315,7 +2429,7 @@ notify_queue_interposition_consumer_context_stopped(const context::context* ctx)
         // asynchronously; Stop does not wait on it.
         if(cur == 1 && s_intercept_installed.load(std::memory_order_acquire))
         {
-            auto lk = std::lock_guard<std::mutex>{s_consumer_transition_mutex};
+            auto lk = std::unique_lock<std::mutex>{s_consumer_transition_mutex};
             cur     = s_active_queue_interposition_consumers.load(std::memory_order_acquire);
             if(cur == 0) return;
             if(cur == 1)
@@ -2341,6 +2455,28 @@ notify_queue_interposition_consumer_context_stopped(const context::context* ctx)
                cur, cur - 1, std::memory_order_acq_rel, std::memory_order_acquire))
             return;
     }
+}
+
+// Flush only records ready at the snapshot. An emitter callback can flush the
+// published buffer directly, but cannot wait for its own worker to run a fence.
+void
+flush_ready_dispatches()
+{
+    if(on_record_emitter || has_active_queue_interposition_consumers() ||
+       !supports_queue_interposition() || registration::get_fini_status() != 0 ||
+       internal_threading::fork_stale())
+        return;
+    auto& mon = get_completion_monitor();
+    if(mon.inflight.load(std::memory_order_acquire) == 0) return;
+    auto fence  = std::make_shared<std::promise<void>>();
+    auto done   = fence->get_future();
+    bool queued = mon.incoming.wlock([&](auto&) {
+        if(mon.state.load(std::memory_order_acquire) != monitor_state::active) return false;
+        mon.ready_fences.emplace_back(fence);
+        get_core_table()->hsa_signal_store_screlease_fn(mon.wake_signal, 1);
+        return true;
+    });
+    if(queued) done.wait();
 }
 
 uint64_t
@@ -2423,7 +2559,8 @@ stop_completion_monitor()
 
     auto& mon = get_completion_monitor();
 
-    mon.thread.wlock([&mon](auto& monitor_thread) {
+    ready_fences_t fences;
+    mon.thread.wlock([&mon, &fences](auto& monitor_thread) {
         // The transition is inside the lock, not before it: a start that took this lock in the gap
         // would read the value this exchange just wrote, admit itself, and move-assign onto a
         // handle nobody has joined, which is a std::terminate.
@@ -2437,7 +2574,7 @@ stop_completion_monitor()
         // The monitor retired what it could before exiting, but a producer already in the doorbell
         // path may have enqueued since. This drain is the last one: a producer whose inbox lock
         // precedes it is retired here, and one that follows is declined.
-        move_incoming_to_active(mon);
+        move_incoming_to_active(mon, &fences);
         force_retire_all(mon);
 
         get_core_table()->hsa_signal_destroy_fn(mon.wake_signal);
@@ -2456,6 +2593,8 @@ stop_completion_monitor()
     // immediately once finalization has begun, leaving force_retire_all above and this join to
     // dispose of everything.
     if(mon.record_emitter) mon.record_emitter->join();
+    for(const auto& fence : fences)
+        fence->set_value();
 }
 
 void
