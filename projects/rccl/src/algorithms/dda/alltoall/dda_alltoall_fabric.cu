@@ -24,6 +24,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 #include <utility>
 
 // Push model: each rank writes its chunks into peers' scratch instead of reading from them.
@@ -52,6 +53,17 @@ using nccl_dda_detail::DdaFabricBarrierState;
 // kernel is instantiated for int8_t, so `bytes` is the per-block element count.
 static inline std::pair<dim3, dim3> ddaAllToAllFabricGeom(ncclComm* comm, size_t bytes) {
   return dda::common::getGridAndBlockDims(bytes, 1, comm->ddaFabricMaxBlocks);
+}
+
+// The pull kernel stages sendbuff into scratch itself when the whole input is at most this many bytes; above it the
+// host pre-copies the input. The in-kernel copy runs on at most ddaFabricMaxBlocks blocks, its cost grows with the
+// total, and it saves only the pre-kernel copy's launch, so it is limited to the sizes where that beat the host copy
+// on the DDA IPC AlltoAll (gfx942, 8 ranks, up to 512 KiB per peer). The in-kernel copy is unmeasured on gfx1250.
+// The per-peer bytes and the rank count are the same on every rank, so all ranks launch the same variant.
+constexpr size_t kDdaA2AFabricKernelCopyMaxBytes = 4ULL * 1024 * 1024;
+
+static inline bool ddaAllToAllFabricStagesInKernel(size_t totalBytes) {
+  return totalBytes <= kDdaA2AFabricKernelCopyMaxBytes;
 }
 
 // Automatic pieces: one per MiB of the chunk per peer, clamped to 1..maxPieces (vector: 16, TDM: 32).
@@ -327,28 +339,36 @@ static ncclResult_t ncclAllToAllDdaFabricTyped(const void* sendbuff, void* recvb
   INFO(NCCL_COLL, "DDA fabric AllToAll: launching kernel: nRanks=%d count=%zu grid=%u block=%u%s", nRanks, count,
        grid.x, block.x, unroll);
 
-  // Stage sendbuff into this rank's scratch before the peer exchange. A single
-  // host-launched cudaMemcpyAsync avoids the per-block in-kernel copy race on
-  // the fabric path.
-  CUDACHECK(cudaMemcpyAsync(comm->ddaScratch, sendbuff, totalBytes, cudaMemcpyDeviceToDevice, stream));
+  const bool copyInKernel = ddaAllToAllFabricStagesInKernel(totalBytes);
+  if (!copyInKernel) {
+    CUDACHECK(cudaMemcpyAsync(comm->ddaScratch, sendbuff, totalBytes, cudaMemcpyDeviceToDevice, stream));
+  }
 
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
-  switch (nRanks) {
-  case 4:
-    hipExtLaunchKernelGGL((dda::common::ddaAllToAllFabric<T, 4>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff), count, comm->rank, nRanks,
+  // Every variant takes the same arguments; only the instantiation differs.
+  auto launch = [&](auto kernel) {
+    hipExtLaunchKernelGGL(kernel, grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs,
+                          static_cast<T*>(recvbuff), count, static_cast<const T*>(sendbuff), comm->rank, nRanks,
                           barrierHost);
-    break;
-  case 8:
-    hipExtLaunchKernelGGL((dda::common::ddaAllToAllFabric<T, 8>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff), count, comm->rank, nRanks,
-                          barrierHost);
-    break;
-  default:
-    hipExtLaunchKernelGGL((dda::common::ddaAllToAllFabric<T, 0>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff), count, comm->rank, nRanks,
-                          barrierHost);
-    break;
+  };
+  auto launchForRanks = [&](auto copyInKernelTag) {
+    constexpr bool kCopyInKernel = decltype(copyInKernelTag)::value;
+    switch (nRanks) {
+    case 4:
+      launch(dda::common::ddaAllToAllFabric<T, 4, kCopyInKernel>);
+      break;
+    case 8:
+      launch(dda::common::ddaAllToAllFabric<T, 8, kCopyInKernel>);
+      break;
+    default:
+      launch(dda::common::ddaAllToAllFabric<T, 0, kCopyInKernel>);
+      break;
+    }
+  };
+  if (copyInKernel) {
+    launchForRanks(std::true_type{});
+  } else {
+    launchForRanks(std::false_type{});
   }
 
   CUDACHECK(cudaGetLastError());
@@ -360,6 +380,9 @@ static ncclResult_t ncclAllToAllDdaFabricTyped(const void* sendbuff, void* recvb
 
 bool ncclAllToAllDdaFabricEligible(ncclComm* comm, const void* sendbuff, void* recvbuff, size_t count,
                                    ncclDataType_t datatype) {
+  // No pointer check: each rank passes its own buffers, so a rank-local refusal would leave its peers waiting in the
+  // barrier for a kernel it never runs. The kernels' 16 B accesses to the user buffers take any alignment (amdhsa
+  // runs the GPU in unaligned access mode); the scratch that peers read is always aligned.
   (void)sendbuff;
   (void)recvbuff;
   if (comm == nullptr || comm->bootstrap == nullptr) {

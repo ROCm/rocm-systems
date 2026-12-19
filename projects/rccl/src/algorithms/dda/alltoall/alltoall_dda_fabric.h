@@ -20,21 +20,19 @@
 
 namespace dda::common {
 
-template <typename T, int NRANKS_CT>
+// kCopyInKernel: the kernel stages sendbuff into this rank's scratch itself; otherwise the host
+// copied it there before the launch. The host picks the variant (ddaAllToAllFabricStagesInKernel).
+template <typename T, int NRANKS_CT, bool kCopyInKernel>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
   __global__ void ddaAllToAllFabric(T* const* __restrict__ ipcbuffs, T* __restrict__ recvbuff, size_t count,
-                                    int selfRank, int nRanks, FabricGpuBarrier barrier) {
-  // Release-acquire barrier ensures the stream-ordered scratch write is visible to peers.
-  barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>();
-
+                                    const T* __restrict__ sendbuff, int selfRank, int nRanks,
+                                    FabricGpuBarrier barrier) {
   // use uint4 to do 16-byte loads to maximize memory efficiency. We assume
   // that count % countPerThread == 0, enforced before kernel launch.
-  const int nRanksEff = (NRANKS_CT > 0) ? NRANKS_CT : nRanks;
-  // Fully unroll when the clique size is a compile-time constant; otherwise
-  // partially unroll 8-wide for the runtime fallback (Option A).
-  constexpr int kUnroll = (NRANKS_CT > 0) ? NRANKS_CT : 8;
+  // sendbuff and recvbuff need not be 16-byte aligned: amdhsa runs the GPU in
+  // unaligned access mode, where a 16-byte global access takes any address.
   const size_t countPerRank = count;
   constexpr auto countPerThread = sizeof(uint4) / sizeof(T);
   const auto gtIdx = blockDim.x * blockIdx.x + threadIdx.x;
@@ -43,15 +41,14 @@ __launch_bounds__(512)
   const auto idxEnd = countPerRank;
   const auto idxStride = gridDim.x * blockDim.x * countPerThread;
 
-  for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
-#pragma unroll kUnroll
-    for (int r = 0; r < nRanksEff; ++r) {
-      int srcRank = r;
-      size_t srcIdx = idx + selfRank * idxEnd;
-      size_t destIdx = idx + r * idxEnd;
-      *reinterpret_cast<uint4*>(&recvbuff[destIdx]) = reinterpret_cast<const uint4*>(&ipcbuffs[srcRank][srcIdx])[0];
-    }
+  // Block b stages the idx set that block b reads on every peer, so the per-block-index barrier publishes it.
+  // The host-staged variant uses the same release-acquire barrier, so both variants pair with each other.
+  if constexpr (kCopyInKernel) {
+    allToAllStage<T, NRANKS_CT>(sendbuff, ipcbuffs[selfRank], nRanks, idxStart, idxEnd, idxStride);
   }
+  barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>();
+
+  allToAllRead<T, NRANKS_CT>(ipcbuffs, recvbuff, selfRank, nRanks, idxStart, idxEnd, idxStride);
 
   // barrier to ensure remote ranks won't free their buffers until I'm done
   barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, false /* hasSubsequentMemAccess */>();
