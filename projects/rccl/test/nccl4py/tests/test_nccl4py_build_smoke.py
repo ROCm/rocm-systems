@@ -31,6 +31,7 @@ CPU_SMOKE_TESTS = (
     "tests/test_flydsl_abi_check.py",
     "tests/test_flydsl_b128_lowering.py",
     "tests/test_flydsl_bitcode_slim.py",
+    "tests/test_flydsl_ir_export_lists.py",
 )
 
 GPU_SMOKE_TESTS = (

@@ -163,6 +163,7 @@ and internalizes the entire public API. Add -D__clang_llvm_bitcode_lib__ to the 
      * linking librccl_device.bc into the device-side image. */
     #define NCCL_IR_EXPORT extern "C" __device__
   #endif
+
 #endif
 
 /* [RCCL] NCCL_IR_EXTERN_C used to come from nccl_device/utility.h; upstream
@@ -197,10 +198,11 @@ NCCL_IR_EXPORT size_t ncclBarrierSession_C_size();
  *
  * ncclDevComm is a public C struct, the following accessors are deprecated and will be removed.
  */
-NCCL_IR_EXTERN_C __device__ int                  ncclDevComm_Rank(ncclDevComm const* comm);
-NCCL_IR_EXTERN_C __device__ int                  ncclDevComm_NRanks(ncclDevComm const* comm);
-NCCL_IR_EXTERN_C __device__ int                  ncclDevComm_LsaRank(ncclDevComm const* comm);
-NCCL_IR_EXTERN_C __device__ int                  ncclDevComm_LsaSize(ncclDevComm const* comm);
+NCCL_IR_EXPORT int                               ncclDevComm_Rank(ncclDevComm const* comm);
+NCCL_IR_EXPORT int                               ncclDevComm_NRanks(ncclDevComm const* comm);
+NCCL_IR_EXPORT int                               ncclDevComm_LsaRank(ncclDevComm const* comm);
+NCCL_IR_EXPORT int                               ncclDevComm_LsaSize(ncclDevComm const* comm);
+NCCL_IR_EXPORT unsigned long long                ncclDevComm_sizeof();
 NCCL_IR_EXTERN_C __device__ ncclLsaBarrierHandle ncclDevComm_LsaBarrier(ncclDevComm const* comm);
 NCCL_IR_EXTERN_C __device__ ncclGinBarrierHandle ncclDevComm_RailGinBarrier(ncclDevComm const* comm);
 NCCL_IR_EXTERN_C __device__ ncclLsaBarrierHandle ncclDevComm_HybridLsaBarrier(ncclDevComm const* comm);
@@ -228,6 +230,26 @@ NCCL_IR_EXPORT void* ncclGetPeerPointerTeam(
 struct ncclLsaBarrierSession_C {
   ncclLsaBarrierSession<ncclCoopAny> bar;
 };
+
+/* ---- pointer-taking shims (_P) ----
+ *
+ * The by-value ncclCoopAny parameter on the barrier family cannot cross a
+ * scalar FFI. These take it by pointer instead; semantics are identical.
+ * Mirrors upstream NVIDIA/nccl 4682d4f2, which makes the same change by
+ * introducing ncclIrCoop const*.
+ */
+NCCL_IR_EXPORT void ncclLsaBarrierSessionInitH_P(ncclLsaBarrierSession_C* session,
+                                                 const ncclCoopAny* coop,
+                                                 const ncclDevComm* comm,
+                                                 int teamNRanks, int teamRank, int teamStride,
+                                                 const ncclLsaBarrierHandle* handle,
+                                                 uint32_t index);
+NCCL_IR_EXPORT void ncclLsaBarrierSessionArrive_P(ncclLsaBarrierSession_C* session,
+                                                  const ncclCoopAny* coop, int order);
+NCCL_IR_EXPORT void ncclLsaBarrierSessionWait_P(ncclLsaBarrierSession_C* session,
+                                                const ncclCoopAny* coop, int order);
+NCCL_IR_EXPORT void ncclLsaBarrierSessionSync_P(ncclLsaBarrierSession_C* session,
+                                                const ncclCoopAny* coop, int order);
 
 /* Coop initialization and utility */
 NCCL_IR_EXPORT void ncclCoopAnyInitThread(ncclCoopAny* coop);
@@ -358,6 +380,28 @@ NCCL_IR_EXPORT void ncclBarrierSessionSync(
 // passed to Init, while the ncclDevComm the ncclGin_C was built from is alive. Does not free storage.
 NCCL_IR_EXPORT
 void ncclBarrierSessionDestroy(ncclBarrierSession_C* session);
+
+/* Pointer-taking shims (_P) for the GIN and composite sessions: ncclTeam is
+ * flattened to {nRanks, rank, stride} and ncclGinBarrierHandle to
+ * {signal0, unused}; `order` is a libcu++ memory_order value. */
+NCCL_IR_EXPORT void ncclGinBarrierSessionInit_P(ncclGinBarrierSession_C* session,
+                                                ncclCoopAny const* coop,
+                                                ncclGin_C const* net,
+                                                int teamNRanks, int teamRank, int teamStride,
+                                                unsigned int handleSignal0, unsigned int handleUnused,
+                                                unsigned int index);
+NCCL_IR_EXPORT void ncclGinBarrierSessionSync_P(ncclGinBarrierSession_C* session,
+                                                ncclCoopAny const* coop, int order, unsigned int fence);
+NCCL_IR_EXPORT void ncclBarrierSessionInit_P(ncclBarrierSession_C* session,
+                                             ncclCoopAny const* coop,
+                                             int innerNRanks, int innerRank, int innerStride,
+                                             int outerNRanks, int outerRank, int outerStride,
+                                             ncclGin_C const* net,
+                                             ncclLsaBarrierHandle const* innerBar,
+                                             unsigned int outerSignal0, unsigned int outerUnused,
+                                             unsigned int index);
+NCCL_IR_EXPORT void ncclBarrierSessionSync_P(ncclBarrierSession_C* session,
+                                             ncclCoopAny const* coop, int order, unsigned int fence);
 
 /* ReduceCopy APIs */
 #if defined(__HIPCC__)

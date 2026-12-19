@@ -41,6 +41,17 @@ def _exported(ir):
     return set(re.findall(r"^define (?!internal |private )[^@\n]*@(\w+)\(", ir, re.M))
 
 
+def _makefile_public_api(ir_dir):
+    """RCCL_DEVICE_BC_PUBLIC_API as bindings/ir/Makefile expands it."""
+    proc = subprocess.run(
+        ["make", "-s", "-C", ir_dir, "-f", "Makefile", "NCCL_EMIT_LLVM_IR=1",
+         "--eval", "__print_api: ; @echo $(RCCL_DEVICE_BC_PUBLIC_API)", "__print_api"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    assert proc.returncode == 0 and proc.stdout.strip(), (
+        f"could not evaluate RCCL_DEVICE_BC_PUBLIC_API in bindings/ir/Makefile: {proc.stderr[-2000:]}")
+    return set(proc.stdout.strip().split(","))
+
+
 @pytest.mark.ir_device
 @pytest.mark.peer_pointer
 def test_get_peer_pointer_team(run_gtest, summarize_gtest):
@@ -157,18 +168,16 @@ def test_barrier_session_exports(ir_bitcode, paths):
     exported = _exported(_disassemble(paths, ir_bitcode))
 
     with open(os.path.join(ir_dir, "CMakeLists.txt")) as fh:
-        public_api = re.search(r"^set\(RCCL_DEVICE_BC_PUBLIC_API\b(.*?)\)", fh.read(), re.M | re.S)
+        # Strip comments first: a comment may contain parentheses.
+        cmake_text = re.sub(r"#[^\n]*", "", fh.read())
+    public_api = re.search(r"^set\(RCCL_DEVICE_BC_PUBLIC_API\b(.*?)\)", cmake_text, re.M | re.S)
     assert public_api, "could not read set(RCCL_DEVICE_BC_PUBLIC_API ...) in bindings/ir/CMakeLists.txt"
-    listed = set(re.sub(r"#[^\n]*", "", public_api.group(1)).split())
+    listed = set(public_api.group(1).split())
 
     # NCCL_IR_EXPORT's `retain` keeps a thunk in the Makefile-built bitcode whether or not
     # its name is in RCCL_DEVICE_BC_PUBLIC_API, so the bitcode check cannot catch a name
-    # missing from the Makefile's list. Read the list itself.
-    with open(os.path.join(ir_dir, "Makefile")) as fh:
-        make_api = re.search(r"^RCCL_DEVICE_BC_PUBLIC_API\s*:=(.*)$",
-                             fh.read().replace("\\\n", " "), re.M)
-    assert make_api, "could not read RCCL_DEVICE_BC_PUBLIC_API := ... in bindings/ir/Makefile"
-    make_listed = set(re.findall(r"\bnccl\w*", make_api.group(1)))
+    # missing from the Makefile's list. Read the list itself, as make expands it.
+    make_listed = _makefile_public_api(ir_dir)
 
     problems = [f"{where}: missing {', '.join(sorted(declared - have))}"
                 for where, have in ((f"exported from {ir_bitcode}", exported),
