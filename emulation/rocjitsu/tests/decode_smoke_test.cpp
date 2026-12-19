@@ -825,6 +825,22 @@ TEST(DecoderSmokeTest, Gfx1201SingleImageAddressUsesCanonicalRegisterSpelling) {
   }
 }
 
+TEST(DecoderSmokeTest, Gfx12SampleCompareGradientsGroupTrailingAddressWords) {
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Rdna4);
+  auto inst =
+      decoder->decode_window(rdna4::build_vsample(rdna4::kImageSampleCDVsample, {.dim = 1,
+                                                                                 .dmask = 1,
+                                                                                 .vdata = 8,
+                                                                                 .samp = 8,
+                                                                                 .vaddr0 = 10,
+                                                                                 .vaddr1 = 20,
+                                                                                 .vaddr2 = 30,
+                                                                                 .vaddr3 = 40}));
+  ASSERT_TRUE(inst.succeeded());
+  EXPECT_NE(inst.value()->disassemble().find("[v10, v20, v30, v[40:43]]"), std::string::npos)
+      << inst.value()->disassemble();
+}
+
 TEST(DecoderSmokeTest, Gfx1201ImageDataWidthUsesMaskPackingAndStatus) {
   struct TestCase {
     const char *name;
