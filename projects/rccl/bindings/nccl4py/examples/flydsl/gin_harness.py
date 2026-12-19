@@ -86,6 +86,12 @@ def _store_u64(addr, idx, val):
                          memory_order=fx.AtomicOrdering.Monotonic, syncscope="one-as")
 
 
+def _store_lsa_time(addr, idx, val):
+    """Store at a per-CTA index (a device value, unlike _store_u64's constant)."""
+    fx.generic_store(_flag_ptr(fx.Uint64(addr) + _u64(idx) * 8), fx.Int64(val),
+                     memory_order=fx.AtomicOrdering.Monotonic)
+
+
 def _load_u64(addr, idx):
     words = []
     for half in (0, 1):
@@ -354,9 +360,8 @@ def _make_lsa(vec):
         for i in fx.range(warmup + iters):
             n = base + _u64(i) + 1
             if i == warmup:
-                if b == 0:
-                    if t == 0:
-                        _store_u64(out, 0, _clock())
+                if t == 0:
+                    _store_lsa_time(out, b, _clock())
             if initiator == 0:
                 if t == 0:
                     v = _read_flag(my_flag)
@@ -374,9 +379,8 @@ def _make_lsa(vec):
                     while v < n:
                         v = _read_flag(my_flag)
                 fx.gpu.barrier()
-        if b == 0:
-            if t == 0:
-                _store_u64(out, 1, _clock())
+        if t == 0:
+            _store_lsa_time(out, b + LSA_MAX_BLOCKS, _clock())
 
     @flyc.kernel
     def k_lsa_stream(win_lo: fx.Int32, win_hi: fx.Int32, buf_lo: fx.Int32, buf_hi: fx.Int32,
@@ -391,9 +395,8 @@ def _make_lsa(vec):
         nvec = fx.Int32(fx.Uint32(c["chunk"] >> shift))
         out = ops.recombine(out_lo, out_hi)
         if initiator != 0:
-            if b == 0:
-                if t == 0:
-                    _store_u64(out, 0, _clock())
+            if t == 0:
+                _store_lsa_time(out, b, _clock())
             for i in fx.range(iters):
                 for e in fx.range(t, nvec, LSA_THREADS):
                     copy_one(src, dst, e)
@@ -404,8 +407,7 @@ def _make_lsa(vec):
                 v = _read_flag(c["my_ack"])
                 while v < ack_n:
                     v = _read_flag(c["my_ack"])
-                if b == 0:
-                    _store_u64(out, 1, _clock())
+                _store_lsa_time(out, b + LSA_MAX_BLOCKS, _clock())
         else:
             if t == 0:
                 data_n = c["base"] + 1
@@ -566,6 +568,8 @@ class GinRank:
         # flags then ack flags. Both sides of a pair keep both ranks' counts.
         self.lsa_raised = {r: [0] * (2 * LSA_MAX_BLOCKS) for r in range(nranks)}
         self.lsa_bases = torch.zeros(4 * LSA_MAX_BLOCKS, dtype=torch.int64, device=self.device)
+        # Per-CTA start ticks, then per-CTA end ticks.
+        self.lsa_times = torch.zeros(2 * LSA_MAX_BLOCKS, dtype=torch.int64, device=self.device)
         torch.cuda.synchronize()
         self.probe = self._probe(nbytes)
         self.tick_hz = None
@@ -679,22 +683,26 @@ class GinRank:
         self.lsa_bases.copy_(torch.tensor(self.lsa_raised[self.rank] + self.lsa_raised[peer],
                                           dtype=torch.int64))
         args = _halves(self.window.handle, self.buf.data_ptr(), self.lsa_bases.data_ptr(),
-                       self.slot, nbytes // blocks, self.out.data_ptr())
+                       self.slot, nbytes // blocks, self.lsa_times.data_ptr())
         launch = _LSA[vec][0 if kind == "pingpong" else 1]
         launch(*args, fx.Int32(self.nranks), fx.Int32(self.rank), fx.Int32(peer),
                fx.Int32(int(initiator)), *[fx.Int32(c) for c in counts], blocks=blocks)
         torch.cuda.synchronize()
         return blocks
 
+    def _lsa_elapsed(self, blocks):
+        """First CTA start to last CTA end: each CTA copies its own chunk."""
+        ts = self.lsa_times.tolist()
+        start = min(ts[:blocks])
+        end = max(ts[LSA_MAX_BLOCKS:LSA_MAX_BLOCKS + blocks])
+        return (end - start) & ((1 << 64) - 1)
+
     def lsa_pingpong(self, peer, initiator, nbytes, warmup, iters):
         blocks = self._lsa("pingpong", peer, initiator, nbytes, warmup, iters)
         for b in range(blocks):
             self.lsa_raised[self.rank][b] += warmup + iters
             self.lsa_raised[peer][b] += warmup + iters
-        if initiator:
-            t0, t1 = self.out[:2].tolist()
-            return (t1 - t0) & ((1 << 64) - 1)
-        return None
+        return self._lsa_elapsed(blocks) if initiator else None
 
     def lsa_stream(self, peer, initiator, nbytes, iters):
         blocks = self._lsa("stream", peer, initiator, nbytes, iters)
@@ -702,10 +710,7 @@ class GinRank:
         for b in range(blocks):
             self.lsa_raised[receiver][b] += 1
             self.lsa_raised[sender][b + LSA_MAX_BLOCKS] += 1
-        if initiator:
-            t0, t1 = self.out[:2].tolist()
-            return (t1 - t0) & ((1 << 64) - 1)
-        return None
+        return self._lsa_elapsed(blocks) if initiator else None
 
     def close(self):
         torch.cuda.synchronize()
