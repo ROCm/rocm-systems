@@ -147,7 +147,10 @@ def test_abi_reader_still_returns_int():
 
 
 def test_flydsl_target_chip_is_none_without_flydsl(monkeypatch):
-    monkeypatch.setitem(sys.modules, "flydsl", None)
+    # The submodules too: an import finds a cached dotted name before it
+    # looks at the parent, and an earlier test may have imported FlyDSL.
+    for name in ("flydsl", "flydsl.compiler", "flydsl.compiler.backends"):
+        monkeypatch.setitem(sys.modules, name, None)
     assert B.flydsl_target_chip() is None
 
 
