@@ -300,6 +300,9 @@ def build_qemu_arguments(
     p2v_switch_topology: bool = False,
     p2v_atomic_root: bool = False,
     smp: int = 1,
+    *,
+    read_only_disk: Path | None = None,
+    tcg_cpu: Literal["qemu64", "max"] = "qemu64",
 ) -> list[str]:
     if smp < 1:
         raise GuestRunError("guest CPU count must be positive")
@@ -311,13 +314,13 @@ def build_qemu_arguments(
         )
     if p2v_atomic_root and not p2v_switch_topology:
         raise GuestRunError("P2V AtomicOp root requires the switch topology")
-    cpu = "host,+hypervisor" if accelerator == "kvm" else "qemu64,+hypervisor"
+    cpu = "host" if accelerator == "kvm" else tcg_cpu
     arguments = [
         str(qemu),
         "-accel",
         accelerator,
         "-cpu",
-        cpu,
+        f"{cpu},+hypervisor",
         "-m",
         memory,
         "-object",
@@ -412,6 +415,32 @@ def build_qemu_arguments(
                     separators=(",", ":"),
                     sort_keys=True,
                 ),
+            ]
+        )
+    if read_only_disk is not None:
+        # Let Q35 allocate a free slot after the GPU and network assignments.
+        # JSON preserves filenames containing commas even in nested options.
+        drive = {
+            "driver": "raw",
+            "node-name": "rocjitsu-disk0",
+            "read-only": True,
+            "file": {
+                "driver": "file",
+                "filename": str(read_only_disk),
+                "read-only": True,
+            },
+        }
+        disk = {
+            "driver": "virtio-blk-pci",
+            "bus": "pcie.0",
+            "drive": drive["node-name"],
+        }
+        arguments.extend(
+            [
+                "-blockdev",
+                json.dumps(drive, separators=(",", ":"), sort_keys=True),
+                "-device",
+                json.dumps(disk, separators=(",", ":"), sort_keys=True),
             ]
         )
     arguments.extend(
@@ -688,6 +717,12 @@ def parse_arguments(arguments: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel", required=True, type=Path)
     parser.add_argument("--initramfs", required=True, type=Path)
+    parser.add_argument(
+        "--read-only-disk",
+        type=Path,
+        metavar="PATH",
+        help="attach a raw disk image as a read-only virtio block device",
+    )
     parser.add_argument("--qemu", required=True, type=Path)
     parser.add_argument("--rocjitsu", required=True, type=Path)
     parser.add_argument("--config", required=True, type=Path)
@@ -735,6 +770,12 @@ def parse_arguments(arguments: list[str] | None = None) -> argparse.Namespace:
         "--net-mac", metavar="MAC", help="unicast MAC for the socket network NIC"
     )
     parser.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto")
+    parser.add_argument(
+        "--tcg-cpu",
+        choices=("qemu64", "max"),
+        default="qemu64",
+        help="guest CPU model under TCG (default qemu64)",
+    )
     parser.add_argument(
         "--smp",
         type=positive_cpu_count,
@@ -785,6 +826,11 @@ def main(arguments: list[str] | None = None) -> int:
             socket_network = SocketNetwork("mcast", args.net_socket_mcast, args.net_mac)
         kernel = require_file(args.kernel, "guest kernel")
         initramfs = require_file(args.initramfs, "guest initramfs")
+        disk = (
+            require_file(args.read_only_disk, "guest disk")
+            if args.read_only_disk is not None
+            else None
+        )
         qemu = require_executable(args.qemu, "QEMU")
         rocjitsu = require_executable(args.rocjitsu, "rocjitsu")
         config = require_file(args.config, "rocjitsu config")
@@ -819,6 +865,8 @@ def main(arguments: list[str] | None = None) -> int:
             args.p2v_switch_topology,
             args.p2v_atomic_root,
             args.smp,
+            read_only_disk=disk,
+            tcg_cpu=args.tcg_cpu,
         )
         server_arguments = [
             str(rocjitsu),
