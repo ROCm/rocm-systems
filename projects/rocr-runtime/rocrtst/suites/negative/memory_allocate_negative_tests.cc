@@ -45,6 +45,8 @@
 
 
 #include <fcntl.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
 #include <algorithm>
 #include <iostream>
 #include <vector>
@@ -57,6 +59,7 @@
 #include "common/hsatimer.h"
 #include "gtest/gtest.h"
 #include "hsa/hsa.h"
+#include "kfd_ioctl.h"
 
 static const uint32_t kNumBufferElements = 256;
 
@@ -321,12 +324,36 @@ typedef struct test_validation_data_t {
   uint64_t expected_address;
 } test_validation_data;
 
+// System event handlers cannot be unregistered. They stay registered until the runtime
+// singleton is destroyed (at the end of the test, or at process exit under ROCRTST_ASAN),
+// so the data they point at is static. One handler and one instance serve all agents.
+static test_validation_data ring_buffer_free_data;
+
+// KFD refuses to unmap a buffer that backs a live user queue only on kernels with user-queue
+// buffer validation (upstream v6.12, KFD ioctl 1.17). The validation landed while KFD reported
+// 1.16, and v6.11 also reports 1.16 without it, so 1.17 is the first version that implies it.
+// On a kernel without validation the free succeeds, the CP faults on the freed ring and the
+// process can crash, so the test must not run there.
+static bool KfdValidatesQueueBuffers() {
+  const int kfd_fd = open("/dev/kfd", O_RDWR | O_CLOEXEC);
+  if (kfd_fd < 0) return false;
+  kfd_ioctl_get_version_args args = {};
+  const bool ok = ioctl(kfd_fd, AMDKFD_IOC_GET_VERSION, &args) == 0;
+  close(kfd_fd);
+  return ok && (args.major_version > 1 || (args.major_version == 1 && args.minor_version >= 17));
+}
+
 hsa_status_t CallbackSystemErrorHandling(const hsa_amd_event_t* event, void* data) {
   test_validation_data* user_data = reinterpret_cast<test_validation_data*>(data);
 
+  // Delivered to every registered handler when the runtime shuts down at the end of the test.
+  if (event->event_type == HSA_AMD_SYSTEM_SHUTDOWN_EVENT) return HSA_STATUS_SUCCESS;
+
   if (event->event_type != HSA_AMD_GPU_MEMORY_ERROR_EVENT) {
+    // Not the event this test provokes. Leave it to the runtime's default handling
+    // instead of reporting it as handled.
     std::cout << "ERROR: Invalid error type" << std::endl;
-    return HSA_STATUS_SUCCESS;
+    return HSA_STATUS_ERROR;
   }
 
   const hsa_amd_gpu_memory_error_info_t& error_info =
@@ -359,6 +386,13 @@ void MemoryAllocateNegativeTest::FreeQueueRingBufferTest(void) {
     PrintMemorySubtestHeader("RingBufferFree");
   }
 
+  if (!KfdValidatesQueueBuffers()) {
+    std::cout << "  RingBufferFree SKIPPED: KFD lacks user-queue buffer validation "
+                 "(needs KFD ioctl 1.17+)." << std::endl;
+    if (verbosity() > 0) std::cout << kSubTestSeparator << std::endl;
+    return;
+  }
+
   // find all cpu agents
   std::vector<hsa_agent_t> cpus;
   err = hsa_iterate_agents(rocrtst::IterateCPUAgents, &cpus);
@@ -368,6 +402,10 @@ void MemoryAllocateNegativeTest::FreeQueueRingBufferTest(void) {
   std::vector<hsa_agent_t> gpus;
   err = hsa_iterate_agents(rocrtst::IterateGPUAgents, &gpus);
   ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+
+  ring_buffer_free_data = {};
+  ASSERT_SUCCESS(hsa_amd_register_system_event_handler(CallbackSystemErrorHandling,
+                                                       &ring_buffer_free_data));
 
   for (unsigned int i = 0; i < gpus.size(); ++i) {
     FreeQueueRingBufferTest(gpus[i]);
@@ -435,8 +473,7 @@ void MemoryAllocateNegativeTest::FreeQueueRingBufferTest(hsa_agent_t gpuAgent) {
 
   hsa_queue_t* queue[kMaxQueue];  // command queue
   uint32_t i;
-  test_validation_data user_data = {};
-  ASSERT_SUCCESS( hsa_amd_register_system_event_handler(CallbackSystemErrorHandling, &user_data));
+  test_validation_data& user_data = ring_buffer_free_data;
   for (i = 0; i < kMaxQueue; ++i) {
     // create queue
     ASSERT_SUCCESS(hsa_queue_create(gpuAgent, kMaxQueueSizeForAgent, HSA_QUEUE_TYPE_SINGLE, NULL,
