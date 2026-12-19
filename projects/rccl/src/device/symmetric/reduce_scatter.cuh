@@ -466,16 +466,16 @@ __device__ __forceinline__ void ncclSymkRun_ReduceScatter_HierLsaLDST(ncclSymkDe
           if (role.thread_rank() == 0) hierWaitFlags(comm, credit, nPeers, seq + round - 1);
           role.sync();
         }
-        hierReduceSend<T>(comm, scaleIn, scaleUp, red, role, input + lo, dw.nElts, slotsBuf, round, n, chunkBytes,
-                          aligned);
+        hierReduceSend<T>(comm, scaleIn, scaleUp, hierNoRail(), red, role, input + lo, dw.nElts, slotsBuf, round, n,
+                          chunkBytes, aligned);
         role.sync();
         if (role.thread_rank() == 0) hierRaiseUp(comm, scaleUp, flagsBuf, /*base=*/0, seq + round + 1);
       } else {
         char const* slots = hierSlots(comm, scaleUp, slotsBuf, scaleUp.rank, round, chunkBytes);
         if (role.thread_rank() == 0) hierWaitFlags(comm, ready, nPeers, seq + round + 1);
         role.sync();
-        hierReduceFinish<T>(comm, scaleIn, scaleUp, red, role, input + lo, dw.nElts, slots, output + lo, n, chunkBytes,
-                            aligned);
+        hierReduceFinish</*PostOp=*/true, T>(comm, scaleIn, scaleUp, hierNoRail(), red, role, input + lo, dw.nElts,
+                                             slots, output + lo, n, chunkBytes, aligned);
         role.sync();
         if (role.thread_rank() == 0) hierRaiseDown(comm, scaleUp, flagsBuf, /*base=*/scaleUp.nRanks, seq + round + 1);
       }

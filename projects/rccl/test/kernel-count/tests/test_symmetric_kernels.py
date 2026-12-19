@@ -36,15 +36,16 @@ GENERATE_PY = RCCL_ROOT / "src" / "device" / "symmetric" / "generate.py"
 # If a change moves these numbers, update them here AND explain in the PR
 # description WHY. Do not blind-update.
 # ---------------------------------------------------------------------------
-EXPECTED_TOTAL = 48
+EXPECTED_TOTAL = 50
 EXPECTED_PER_COLL = {
     "AllGather": 4,
-    "AllReduce": 12,
+    "AllReduce": 14,
     "ReduceScatter": 32,
 }
 EXPECTED_DIMS = {
     "coll": {"AllGather", "AllReduce", "ReduceScatter"},
-    "algo": {"LL", "ST", "RailRing_LsaST", "HierLsaST", "AGxLL_R", "RSxLD_AGxST", "LD", "RailA2A_LsaLD", "HierLsaLDST"},
+    "algo": {"LL", "ST", "RailRing_LsaST", "HierLsaST", "AGxLL_R", "RSxLD_AGxST", "LD", "RailA2A_LsaLD", "HierLsaLDST",
+             "Hier2LsaLDST", "Hier3LsaLDST"},
     "red": {"sum", "avg"},
     "ty": {"f32", "f16", "bf16", "f8e4m3", "f8e5m2"},
 }
@@ -62,10 +63,10 @@ EXPECTED_DIMS = {
 # arch from one that only asks whether any target was given.
 GPU_TARGETS_WITHOUT_TDM = "gfx942;gfx950"
 GPU_TARGETS_WITH_TDM = "gfx942;gfx1250"
-EXPECTED_TDM_TOTAL = 65
+EXPECTED_TDM_TOTAL = 67
 EXPECTED_TDM_PER_COLL = {
     "AllGather": 6,
-    "AllReduce": 17,
+    "AllReduce": 19,
     "ReduceScatter": 42,
 }
 EXPECTED_TDM_ALGOS = {"TmaST", "HierLsaTmaST", "RSxTmaLD_AGxTmaST", "TmaLD"}

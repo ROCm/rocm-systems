@@ -1252,7 +1252,8 @@ inline size_t rcclAgSymMinR2Cap(struct ncclComm* comm, const rcclArchThresholds*
 // The same for the hierarchical AllReduce, which is built for fp32 and bf16 only.
 inline bool rcclArHierSymWindow(struct ncclComm* comm, const rcclArchThresholds* table, ncclDataType_t datatype) {
   return table != nullptr && table->arHierSymMinR2 != 0 && ncclSymkHierGroups(comm) > 0 &&
-         (datatype == ncclFloat32 || datatype == ncclBfloat16);
+         (datatype == ncclFloat32 || datatype == ncclBfloat16) &&
+         rcclArHierHostsOk(table, comm->topo != nullptr ? comm->topo->nHosts : 1);
 }
 inline size_t rcclArSymMaxR2Cap(struct ncclComm* comm, const rcclArchThresholds* table, ncclDataType_t datatype,
                                 bool graphMode) {

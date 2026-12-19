@@ -19,7 +19,8 @@
   X(ncclSymkDevKernel_AllGather_HierLsaST) \
   X(ncclSymkDevKernel_AllReduce_AGxLL_R_sum_f32) \
   X(ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_f32) \
-  X(ncclSymkDevKernel_AllReduce_HierLsaLDST_sum_f32) \
+  X(ncclSymkDevKernel_AllReduce_Hier2LsaLDST_sum_f32) \
+  X(ncclSymkDevKernel_AllReduce_Hier3LsaLDST_sum_f32) \
   X(ncclSymkDevKernel_ReduceScatter_LL_sum_f32) \
   X(ncclSymkDevKernel_ReduceScatter_LD_sum_f32) \
   X(ncclSymkDevKernel_ReduceScatter_RailA2A_LsaLD_sum_f32) \
@@ -31,7 +32,8 @@
   X(ncclSymkDevKernel_ReduceScatter_RailA2A_LsaLD_sum_f16) \
   X(ncclSymkDevKernel_AllReduce_AGxLL_R_sum_bf16) \
   X(ncclSymkDevKernel_AllReduce_RSxLD_AGxST_sum_bf16) \
-  X(ncclSymkDevKernel_AllReduce_HierLsaLDST_sum_bf16) \
+  X(ncclSymkDevKernel_AllReduce_Hier2LsaLDST_sum_bf16) \
+  X(ncclSymkDevKernel_AllReduce_Hier3LsaLDST_sum_bf16) \
   X(ncclSymkDevKernel_ReduceScatter_LL_sum_bf16) \
   X(ncclSymkDevKernel_ReduceScatter_LD_sum_bf16) \
   X(ncclSymkDevKernel_ReduceScatter_RailA2A_LsaLD_sum_bf16) \
