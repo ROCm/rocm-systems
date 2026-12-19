@@ -59,41 +59,30 @@ template <typename T, typename... Args> inline std::string ToString(T first, Arg
   return ToString(first) + ", " + ToString(args...);
 }
 
-inline void PrintHiprtcPathOnce() {
-  static std::once_flag printed_flag;
-  std::call_once(printed_flag, []() { amd::Os::PrintLibraryLocation(); });
-}
-
 inline bool IsComgrReady() {
   std::call_once(amd::Comgr::initialized, amd::Comgr::LoadLib);
   return amd::Comgr::IsReady();
 }
 
-// init flags once
-inline bool InitFlagsOnce() {
-  static bool initialized = false;
-  if (!initialized) {
-    initialized = amd::Flag::init();
-  }
-  return initialized;
+inline bool InitOnce() {
+  static const bool init_successful = [] {
+    if (!amd::Flag::init()) {
+      LogError("hiprtc flags initialization failed");
+      return false;
+    }
+    amd::Os::PrintLibraryLocation();
+    return true;
+  }();
+  return init_successful;
 }
 
 }  // namespace internal
 }  // namespace hiprtc
 
-#define PRINT_HIPRTC_PATH()                                                                        \
-  do {                                                                                             \
-    hiprtc::internal::PrintHiprtcPathOnce();                                                       \
-  } while (0)
-
-// hiprtcInit lock
-static amd::Monitor g_hiprtcInitlock{};
 #define HIPRTC_INIT_API_INTERNAL(...)                                                              \
-  amd::ScopedLock lock(g_hiprtcInitlock);                                                          \
-  if (!hiprtc::internal::InitFlagsOnce()) {                                                        \
+  if (!hiprtc::internal::InitOnce()) {                                                             \
     HIPRTC_RETURN(HIPRTC_ERROR_INTERNAL_ERROR);                                                    \
-  }                                                                                                \
-  PRINT_HIPRTC_PATH();
+  }
 
 #define HIPRTC_INIT_API(...)                                                                       \
   HIPRTC_INIT_API_INTERNAL(0, __VA_ARGS__)                                                         \
