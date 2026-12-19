@@ -62,6 +62,7 @@
 #include "core/inc/amd_hsa_loader.hpp"
 #include "core/inc/amd_hsa_code.hpp"
 #include "core/inc/amd_aie_section.h"
+#include "inc/amd_hsa_codeobj_debug_event.h"
 #include "inc/amd_hsa_kernel_code.h"
 #include "amd_hsa_locks.hpp"
 
@@ -437,6 +438,8 @@ public:
   std::string getUri() const override;
 
   link_map r_debug_info;
+  // Stable while listed; r_debug_info.l_ld points here. load_id 0: no active announcement.
+  amd_codeobj_debug_event_t debug_state = {};
 };
 
 //===----------------------------------------------------------------------===//
