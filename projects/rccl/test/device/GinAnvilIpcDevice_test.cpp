@@ -57,6 +57,40 @@ TEST_F(GinAnvilIpcDeviceTest, IpcPut_RoundtripSizes) {
   }
 }
 
+// Guard bytes around dst must stay untouched.
+TEST_F(GinAnvilIpcDeviceTest, IpcPut_LoopRemaindersAndMisalignment) {
+  constexpr int kGuard = 32;
+  constexpr int kMax = 1024 + 37;
+  constexpr int kBuf = kGuard + 16 + kMax + kGuard;
+  std::vector<uint8_t> pattern(kBuf);
+  for (int i = 0; i < kBuf; ++i) pattern[static_cast<size_t>(i)] = static_cast<uint8_t>(i * 131 + (i >> 8) * 7 + 1);
+
+  DeviceBuffer<uint8_t> d_src(kBuf);
+  DeviceBuffer<uint8_t> d_dst(kBuf);
+  d_src.copyFrom(pattern);
+
+  for (int n : {1, 8, 15, 16, 17, 24, 31, 40, 61, 64, 77, 91, 99, 112, 120, 127, 128, 129, 136, 143, 144, 255, 256,
+                300, 1024, kMax}) {
+    for (int srcOff : {0, 1, 4, 8, 13}) {
+      for (int dstOff : {0, 3, 8}) {
+        d_dst.zero();
+        kernelIpcPutRoundtrip<<<1, 1>>>(d_dst.ptr + kGuard + dstOff, d_src.ptr + kGuard + srcOff, n);
+        syncAndCheck();
+        auto got = d_dst.copyTo();
+        int bad = 0;
+        for (int i = 0; i < kBuf && bad < 4; ++i) {
+          const int j = i - kGuard - dstOff;
+          const uint8_t expect = (j >= 0 && j < n) ? pattern[static_cast<size_t>(kGuard + srcOff + j)] : 0;
+          if (got[static_cast<size_t>(i)] != expect) {
+            ++bad;
+            ADD_FAILURE() << "n=" << n << " srcOff=" << srcOff << " dstOff=" << dstOff << " byte " << j;
+          }
+        }
+      }
+    }
+  }
+}
+
 __global__ void kernelIpcPutScalar(uint8_t* dst, uint64_t val, int nbytes) {
   nccl::gin::anvil::ipcPutScalar(dst, &val, static_cast<size_t>(nbytes));
 }
