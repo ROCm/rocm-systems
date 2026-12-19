@@ -30,8 +30,9 @@ typedef struct rj_internal_arith_image_lod_controls {
 // source/destination VGPR overlap. Decoded input/control records must not overlap D. Extents must
 // be positive; dimensions=1..3, anisotropy=0 (isotropic) or a power of two <=16,
 // first_level<=last_level, mip_filter=0..2. Other control fields have their decoded ISA ranges. No
-// guest FP controls or status apply. The unsuffixed and _gfx10 entries use
-// the inherited LOD model and reject both strict modes.
+// guest FP controls or status apply. In all bit-exact modes the unsuffixed entries take
+// level-zero extents and subtract first_level after footprint quantization. Loose takes
+// the extents of first_level. The _gfx10 entries reject both strict modes.
 int rj_internal_arith_image_get_lod_w32(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const rj_internal_arith_image_gradients *quad_inputs,
@@ -49,8 +50,8 @@ int rj_internal_arith_image_get_lod_w64_gfx10(uint64_t flags, uint64_t exec_mask
                                               const rj_internal_arith_image_gradients *quad_inputs,
                                               const rj_internal_arith_image_lod_controls *controls);
 
-// RDNA 3.5 uses the extents of mip level zero and subtracts first_level after
-// footprint quantization. Both strict modes are supported and preserve status.
+// The _gfx1150 entries take level-zero extents in every mode. The same
+// footprint and bias ordering apply to RDNA 3, 3.5 and 4 bit-exact queries.
 int rj_internal_arith_image_get_lod_w32_gfx1150(
     uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
     const rj_internal_arith_image_gradients *quad_inputs,
@@ -61,7 +62,7 @@ int rj_internal_arith_image_get_lod_w64_gfx1150(
     const rj_internal_arith_image_lod_controls *controls);
 
 // Prefetched ray/node operands for IMAGE_BVH_INTERSECT_RAY. Node types are
-// tags 0..3 (triangles), 4 (FP16 boxes), 5 (FP32 boxes), 6/7 (not intersected).
+// tags 0..3 (triangles), 4 (FP16 or high-precision boxes), 5 (FP32 boxes), 6/7 (not intersected).
 // Direction and inverse are separate ISA operands; do not recompute either.
 typedef struct rj_internal_arith_bvh_ray {
   float origin[3], direction[3], inverse[3];
@@ -71,6 +72,7 @@ typedef struct rj_internal_arith_bvh_ray {
 
 typedef struct rj_internal_arith_bvh_controls {
   uint32_t grow, sort, sort_enabled, barycentrics, pointer_flags;
+  uint32_t gfx12, sort_triangles_first, box_node_64b;
 } rj_internal_arith_bvh_controls;
 
 // Compute IMAGE_BVH/IMAGE_BVH64 intersection arithmetic from already fetched nodes. Pointer-width
@@ -79,9 +81,9 @@ typedef struct rj_internal_arith_bvh_controls {
 // words. FETCH_MASK identifies successful fetches; other active lanes return four invalid words.
 // EXEC selects destination writes. D uses four VGPRs and may overlap inputs; all operands are
 // captured before writes. Controls are the decoded resource fields; grow is 0..255, sort is 0..3
-// and other fields are 0/1. The unsuffixed entries use the inherited gfx11 model and reject
-// strict modes. For RDNA 3.5, the _gfx1150 entries implement the gfx1151 intersection rules
-// in all bit-exact modes. No guest FP controls or status apply. Host controls must be default.
+// and other fields are 0/1. GFX12 selects the RDNA 4 pointer-flag and child sorting rules.
+// SORT_TRIANGLES_FIRST and BOX_NODE_64B require GFX12. Both wave widths support all bit-exact modes
+// on RDNA 3, 3.5 and 4. No guest FP controls or status apply. Host controls must be default.
 int rj_internal_arith_image_bvh_intersect_ray_w32(uint64_t flags, uint32_t exec_mask,
                                                   uint64_t instruction_flags, uint32_t *const *d,
                                                   const void *nodes, uint32_t node_stride,

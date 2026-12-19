@@ -24,7 +24,7 @@
 //
 // A kernel on a second stream spins until the host releases it through fine-grained host memory.
 // The first range opens while it spins. The fence at begin cannot get past that kernel, so with a
-// short ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS the range declines with CONCURRENT_DISPATCH
+// short ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS the range declines with FENCE_TIMEOUT
 // after about that long, runs once, and the application carries on. The range body releases the
 // spinner before it launches anything, so none of its own work waits behind the spinner, even when
 // HIP puts both streams on one HSA queue. The second range opens after the spinner returned and

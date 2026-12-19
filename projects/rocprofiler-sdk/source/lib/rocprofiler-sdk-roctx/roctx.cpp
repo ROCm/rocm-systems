@@ -197,8 +197,11 @@ roctxRangeReplayApiTable_t roctx_range_replay_init_table = {
 // Read directly by roctxRangePushAReplayable in roctx_stub.S; hidden so it is non-preemptible and
 // works under RTLD_LOCAL. Starts pointing at roctx_range_replay_init_table so that calling
 // roctxRangePushA as the very first roctx call in the process lazily runs get_table_impl().
-extern "C" ROCTX_HIDDEN_API roctxRangeReplayApiTable_t* roctx_range_replay_table_ptr =
+// Use an extern "C" block (not `extern` on an initialized definition) so GCC -Werror accepts it.
+extern "C" {
+ROCTX_HIDDEN_API roctxRangeReplayApiTable_t* roctx_range_replay_table_ptr =
     &roctx_range_replay_init_table;
+}
 
 namespace
 {

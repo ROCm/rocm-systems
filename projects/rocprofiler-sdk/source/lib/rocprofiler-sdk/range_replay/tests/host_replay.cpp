@@ -693,7 +693,7 @@ TEST(range_replay_host, gpu_work_that_outlasts_the_pass_fence_declines_instead_o
 
     const auto result = range_replay::host::finish_pass(ctx);
     EXPECT_EQ(result.next_pass, 0U);
-    EXPECT_EQ(result.status, ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH);
+    EXPECT_EQ(result.status, ROCPROFILER_RANGE_REPLAY_STATUS_FENCE_TIMEOUT);
     EXPECT_EQ(value, 8) << "a range whose fence timed out must not restore its entry state";
 
     queue.async_complete();
@@ -740,7 +740,7 @@ TEST(range_replay_host, gpu_work_a_continuation_callback_leaves_running_declines
 
         const auto result = range_replay::host::finish_pass(ctx);
         EXPECT_EQ(result.next_pass, 0U) << "continue_replay=" << continue_replay;
-        EXPECT_EQ(result.status, ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH)
+        EXPECT_EQ(result.status, ROCPROFILER_RANGE_REPLAY_STATUS_FENCE_TIMEOUT)
             << "continue_replay=" << continue_replay;
         EXPECT_EQ(value, 8) << "continue_replay=" << continue_replay;
 
@@ -783,7 +783,7 @@ TEST(range_replay_host, a_ring_that_stays_full_declines_the_fence_and_returns_it
 
     const auto result = range_replay::host::finish_pass(ctx);
     EXPECT_EQ(result.next_pass, 0U);
-    EXPECT_EQ(result.status, ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH);
+    EXPECT_EQ(result.status, ROCPROFILER_RANGE_REPLAY_STATUS_FENCE_TIMEOUT);
     EXPECT_EQ(value, 8) << "a range whose fence timed out must not restore its entry state";
     EXPECT_EQ(ring.write_index.load(), ring.read_index.load() + rrt::fake_ring_t::size)
         << "a fence that found no free slot must not claim one";
@@ -807,7 +807,7 @@ TEST(range_replay_host, a_barrier_that_outlasts_the_fence_keeps_its_signal_out_o
     end_first_pass(ctx, value, std::chrono::milliseconds{20});
 
     const auto result = range_replay::host::finish_pass(ctx);
-    EXPECT_EQ(result.status, ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH);
+    EXPECT_EQ(result.status, ROCPROFILER_RANGE_REPLAY_STATUS_FENCE_TIMEOUT);
     EXPECT_EQ(value, 8);
     ASSERT_EQ(ring.write_index.load(), 1U) << "the fence writes one barrier";
     const auto completion = ring.packets.front().completion_signal;
@@ -845,7 +845,7 @@ TEST(range_replay_host, one_fence_waits_one_budget_however_many_queues_it_covers
         const auto start  = std::chrono::steady_clock::now();
         const auto result = range_replay::host::finish_pass(ctx);
         elapsed           = std::chrono::steady_clock::now() - start;
-        EXPECT_EQ(result.status, ROCPROFILER_RANGE_REPLAY_STATUS_CONCURRENT_DISPATCH);
+        EXPECT_EQ(result.status, ROCPROFILER_RANGE_REPLAY_STATUS_FENCE_TIMEOUT);
         EXPECT_EQ(value, 8);
     }
     EXPECT_LT(elapsed, budget * 3 / 2)

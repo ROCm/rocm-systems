@@ -34,18 +34,20 @@ int inherited_half_math(Call call, uint64_t flags, Mask exec_mask, uint64_t mode
   return call(flags, exec_mask, mode, d, a, state);
 }
 
-// Forward MI350X-validated FP16 SFU semantics; reject uncaptured active OMOD in strict mode 2.
+// Forward MI350X-validated FP16 SFU semantics (including VOP3 and SDWA mul:2); reject uncaptured
+// active OMOD_4 / OMOD_HALF in strict mode 2.
 template <typename Call, typename Mask>
 int gfx950_half_math(Call call, uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d,
                      const uint32_t *a, uint32_t *trapsts) {
   const uint64_t semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  const bool active_omod = (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) &&
-                           (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
+  const uint64_t omod = mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK;
+  const bool omod_captured = omod == RJ_INTERNAL_ARITH_ALU_OMOD_2;
+  const bool active_omod = omod && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
                            !(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
   return rocjitsu::arith::with_sdwa_half_finalization(
       flags, exec_mask, mode, d, [&](uint64_t core_mode) {
         uint64_t call_flags = flags;
-        if (active_omod) {
+        if (!omod_captured && active_omod) {
           if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
             if (int error = call(call_flags, 0, core_mode, nullptr, nullptr, nullptr)) {
               return error;
