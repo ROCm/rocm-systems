@@ -3446,14 +3446,31 @@ void VirtMemoryTestBasic::FabricImportedHandlePointerInfo(hsa_agent_t gpu_agent,
   ASSERT_SUCCESS(hsa_amd_vmem_address_reserve(&addr, alloc_size, 0, 0));
   ASSERT_SUCCESS(hsa_amd_vmem_map(addr, alloc_size, 0, imported_handle, 0));
 
+  /* Placement of a fabric-imported handle is resolved on the first per-agent import in
+   * hsa_amd_vmem_set_access so we do not blindly import through gpu_agents()[0] at import time. */
+  hsa_amd_memory_access_desc_t access_desc = {HSA_ACCESS_PERMISSION_RW, gpu_agent};
+  ASSERT_SUCCESS(hsa_amd_vmem_set_access(addr, alloc_size, &access_desc, 1));
+
   /* ROCM-30769: an imported handle has no local MemoryRegion, so resolving an agent owner
-   * through it dereferences NULL.
-   *
-   * A fabric import carries no dmabuf, so its placement is never recovered and must return
-   * no owner. */
+   * through it dereferences NULL. */
   if (verbosity() > 0) {
     std::cout << "    Pointer info on fabric-imported VA " << addr << std::endl;
   }
+
+  /* ROCM-35879: without a resolved owner, HIP treats a peer's fabric memory as local and copies
+   * to it with a shader instead of SDMA. */
+  hsa_agent_t resolved_agent = {};
+  const bool placement_known = VmemImportResolvedAgent(imported_handle, &resolved_agent);
+  if (placement_known) {
+    EXPECT_EQ(resolved_agent.handle, gpu_agent.handle)
+        << "imported handle resolved to a device other than the exporter";
+  } else if (verbosity() > 0) {
+    std::cout << "    Import placement not recoverable on this system - owner not checked."
+              << std::endl;
+  }
+
+  /* pointer_info reports no owner for an import; owner coverage comes from
+   * hsa_amd_vmem_get_vmem_info above. */
   QueryVmemPointerInfo(addr, hsa_agent_t{0});
 
   EXPECT_SUCCESS(hsa_amd_vmem_unmap(addr, alloc_size));
