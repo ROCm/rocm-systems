@@ -136,7 +136,8 @@ enum class XcpStats { kNone, kGpu, kPartition };
 struct Config {
   uint32_t gpus = 4;
   uint32_t parts = 1;
-  uint32_t listed = 1;  // processors amdsmi_get_processor_handles() lists per socket
+  uint32_t listed = 1;       // processors amdsmi_get_processor_handles() lists per socket
+  uint32_t listed_from = 0;  // the first partition it lists
   bool partitionable = false;
   uint32_t hives = 1;
   bool poison = false;
@@ -418,6 +419,7 @@ void load_config_locked() {
   c.partitionable = getenv("RDC_FAKE_PARTITIONS") != nullptr;
   c.parts = env_u32("RDC_FAKE_PARTITIONS", 1, 1, kMaxParts);
   c.listed = env_u32("RDC_FAKE_LISTED", c.parts, 1, c.parts);
+  c.listed_from = env_u32("RDC_FAKE_LISTED_FROM", 0, 0, c.parts - c.listed);
   c.hives = env_u32("RDC_FAKE_HIVES", 1, 1, kMaxGpus);
   c.poison = env_u32("RDC_FAKE_POISON", 0, 0, 1) != 0;
   c.event_wait_ms = env_u32("RDC_FAKE_EVENT_WAIT_MS", 100, 0, 60000);
@@ -730,7 +732,7 @@ amdsmi_status_t amdsmi_get_processor_handles(amdsmi_socket_handle socket_handle,
   }
   uint32_t n = std::min(*processor_count, g_cfg.listed);
   for (uint32_t i = 0; i < n; ++i)
-    processor_handles[i] = make_proc_handle(s->gpu * g_cfg.parts + i);
+    processor_handles[i] = make_proc_handle(s->gpu * g_cfg.parts + g_cfg.listed_from + i);
   *processor_count = n;
   return AMDSMI_STATUS_SUCCESS;
 }
@@ -785,6 +787,12 @@ amdsmi_status_t amdsmi_get_gpu_kfd_info(amdsmi_processor_handle processor_handle
   info->kfd_id = 0x1000 + p->flat;
   info->node_id = p->flat + 1;
   info->current_partition_id = p->part;
+  // What amd-smi reports for the IDs it cannot read.
+  if (sentinel(__func__, p)) {
+    info->kfd_id = UINT64_MAX;
+    info->node_id = UINT32_MAX;
+    info->current_partition_id = UINT32_MAX;
+  }
   return AMDSMI_STATUS_SUCCESS;
 }
 
