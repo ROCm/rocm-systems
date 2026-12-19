@@ -788,7 +788,9 @@ __forceinline__ __HOST_DEVICE__
 #endif
 
 __MAKE_VECTOR_TYPE__(uchar, unsigned char);
-__MAKE_VECTOR_TYPE__(char, char);
+// char and signed char are distinct types, so char1-char4 must be built from
+// signed char to match CUDA, which declares charN with signed char members.
+__MAKE_VECTOR_TYPE__(char, signed char);
 __MAKE_VECTOR_TYPE__(ushort, unsigned short);
 __MAKE_VECTOR_TYPE__(short, short);
 __MAKE_VECTOR_TYPE__(uint, unsigned int);
@@ -1256,10 +1258,14 @@ template <> struct HIP_vector_type<double, 16> {
 };
 
 // Type aliasing
-using char1 = HIP_vector_type<char, 1>;
-using char2 = HIP_vector_type<char, 2>;
-using char3 = HIP_vector_type<char, 3>;
-using char4 = HIP_vector_type<char, 4>;
+// char and signed char are distinct types, so the charN aliases must use
+// signed char to match CUDA, which declares charN with signed char members.
+using char1 = HIP_vector_type<signed char, 1>;
+using char2 = HIP_vector_type<signed char, 2>;
+using char3 = HIP_vector_type<signed char, 3>;
+using char4 = HIP_vector_type<signed char, 4>;
+// char8/char16 remain plain char: CUDA does not define them, and the MSVC
+// path specializes HIP_vector_type<char, 8/16> to __m64/__m128i.
 using char8 = HIP_vector_type<char, 8>;
 using char16 = HIP_vector_type<char, 16>;
 using uchar1 = HIP_vector_type<unsigned char, 1>;
@@ -1391,10 +1397,13 @@ template <typename T> struct HIP_vector_type<T, 16> {
 };
 
 // Type aliasing
-using char1 = HIP_vector_type<char, 1>;
-using char2 = HIP_vector_type<char, 2>;
-using char3 = HIP_vector_type<char, 3>;
-using char4 = HIP_vector_type<char, 4>;
+// char and signed char are distinct types, so the charN aliases must use
+// signed char to match CUDA, which declares charN with signed char members.
+using char1 = HIP_vector_type<signed char, 1>;
+using char2 = HIP_vector_type<signed char, 2>;
+using char3 = HIP_vector_type<signed char, 3>;
+using char4 = HIP_vector_type<signed char, 4>;
+// char8/char16 remain plain char: CUDA does not define them.
 using char8 = HIP_vector_type<char, 8>;
 using char16 = HIP_vector_type<char, 16>;
 using uchar1 = HIP_vector_type<unsigned char, 1>;
