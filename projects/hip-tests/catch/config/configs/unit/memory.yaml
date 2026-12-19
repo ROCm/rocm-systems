@@ -2845,6 +2845,9 @@ memory:
       targets: [gfx1251]
       reason: "AIRUNTIME-2744 - gfx12/gfx13: fails. AMD-GFX-Modeling/ffm#3362; needs to be re-triaged."
     tags: [query, P1, managed_memory]
+  Unit_hipMemAdvise_SplitVramRestoreBoundary:
+    <<: *level_2
+    tags: [query]
   Unit_hipMemRangeGetAttributes_Positive_Basic:
     <<: *level_default
     tags: [query, P1, managed_memory]
