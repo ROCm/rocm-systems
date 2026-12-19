@@ -18,3 +18,12 @@ synchronization:
   Unit_hipFree_SkipsWorkSubmittedDuringCall:
     <<: *level_default
     tags: [synchronization, P1]
+  Unit_hipDeviceSynchronize_WaitsForAllBusyStreams:
+    <<: *level_default
+    tags: [synchronization, P1]
+  Unit_hipStreamSynchronize_NullStream_WaitsForAllBusyStreams:
+    <<: *level_default
+    tags: [synchronization, P1]
+  Unit_hipFree_WaitsForAllBusyStreams:
+    <<: *level_default
+    tags: [synchronization, P1]
