@@ -73,6 +73,10 @@ same domain for timing, PC sampling, or thread trace.
   per-dispatch snapshot cost model, the range the regression tests actually cover, the specific
   performance problems visible in the implementation, and how the cost behaves as device capacity
   outpaces host-link bandwidth across accelerator generations.
+- **[rocpd schema](kernel_replay_rocpd_schema.md)** — `counters_collection` sums a counter's
+  hardware instances within one replay pass and averages over the passes that collected it, so a
+  counter repeated in several groups is not multiplied by the pass count. The individual readings
+  remain in `rocpd_pmc_event`.
 - **[Test coverage](kernel_replay_testing.md)** — what replay is tested for at each level, which
   checks need a GPU and which deliberately do not, the known gaps, and where a new test belongs.
 - **[Downstream tools](kernel_replay_downstream_tools.md)** — what it would take for
