@@ -33,15 +33,16 @@ NCCL_DEVICE_INLINE void ipcPutScalar(void* dst, const void* src, size_t bytes) {
 
 namespace detail {
 
-struct IpcChunk16 {
-  uint64_t lo, hi;
-};
+// A vector value, not a struct filled by memcpy: the compiler keeps such a struct in
+// scratch or LDS, and reading it back before a store waits like any other load.
+typedef uint32_t IpcChunk16 __attribute__((ext_vector_type(4)));
+typedef uint32_t IpcChunk16Unaligned __attribute__((ext_vector_type(4), aligned(1), may_alias));
 
 NCCL_DEVICE_INLINE void ipcLoad16(IpcChunk16& v, const char* s) {
-  __builtin_memcpy(&v, s, 16);
+  v = *reinterpret_cast<const IpcChunk16Unaligned*>(s);
 }
 NCCL_DEVICE_INLINE void ipcStore16(char* d, const IpcChunk16& v) {
-  __builtin_memcpy(d, &v, 16);
+  *reinterpret_cast<IpcChunk16Unaligned*>(d) = v;
 }
 
 }  // namespace detail
