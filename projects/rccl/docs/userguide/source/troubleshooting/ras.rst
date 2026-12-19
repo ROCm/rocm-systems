@@ -213,7 +213,9 @@ will declare the process dead (permanently):
     The missing rank: 21
 
 RAS will simply stop attempting to communicate with such processes over the RAS network anymore, leaving it up to the
-user to determine if any additional action is warranted.
+application to decide whether to recover. A missing reply or a peer that RAS considers dead
+describes what is reachable over the RAS network. To shrink a communicator, the launcher or
+application must establish which parent ranks to exclude and communicate the same list to all survivors.
 
 .. _ras_json:
 
@@ -228,7 +230,7 @@ being the default.  The equivalent wire-level protocol command is ``SET FORMAT <
 RCCL emits a ``field_notes`` object in the document itself that records the HIP/RCCL equivalent of the CUDA/NCCL key names.
 
 HIP / RCCL mapping
-^^^^^^^^^^^^^^^^^
+^^^^^^^^^^^^^^^^^^
 
 .. list-table::
    :header-rows: 1
@@ -404,10 +406,10 @@ job:
 
 .. code::
 
-  ncclras CONTROL PROFILER_MASK none            # disable all profiler events job-wide
-  ncclras CONTROL PROFILER_MASK coll,kernelch   # enable a subset of events
-  ncclras CONTROL PROFILER_MASK all             # enable all events
-  ncclras CONTROL PROFILER_MASK 0x42            # raw hexadecimal mask
+  rcclras CONTROL PROFILER_MASK none            # disable all profiler events job-wide
+  rcclras CONTROL PROFILER_MASK coll,kernelch   # enable a subset of events
+  rcclras CONTROL PROFILER_MASK all             # enable all events
+  rcclras CONTROL PROFILER_MASK 0x42            # raw hexadecimal mask
 
 The equivalent wire-level command is ``CONTROL PROFILER_MASK <value>`` (e.g., ``echo "CONTROL PROFILER_MASK
 none" | nc localhost 28028``), to which RAS replies ``OK``.  The ``<value>``
@@ -429,8 +431,8 @@ the graph is recaptured.
 RAS Diagnostics
 ---------------
 
-RAS diagnostics provide a readiness probe for NCCL jobs by comparing GPU inventory, PCI configuration, CUDA and
-NVIDIA graphics driver versions, network devices, and NCCL configuration across ranks.
+RAS diagnostics compare GPU inventory, driver versions, PCI configuration, network devices, and
+RCCL configuration across ranks. On AMD GPUs the report uses HIP, AMD SMI, and the host kernel log.
 
 RAS diagnostics run asynchronously, so collection and reporting may be delayed. For short-lived communicators, this may
 result in incomplete information.
@@ -441,16 +443,13 @@ Available Checks
 The report includes results for the following checks:
 
 * **GPU inventory:** Checks that communicator ranks report the same number of GPUs and use the same GPU model.
-* **CUDA driver version:** Checks that all ranks report the same CUDA version supported by the driver.
-* **NVIDIA graphics driver version:** Checks that the graphics driver version reported through NVML is consistent across
-  all ranks.
-* **Volatile ECC errors:** Checks volatile SRAM and DRAM ECC error counters for the GPU used by each rank.
-* **Xid and SXid events:** Scans the host kernel log for GPU Xids and NVSwitch SXids, maps each event to the host
-  where it was detected, and classifies it into predefined guidance groups using the
-  `Xid Error Catalog <https://docs.nvidia.com/deploy/xid-errors/analyzing-xid-catalog.html>`_ and
-  `Fabric Manager guide <https://docs.nvidia.com/hgx-platforms/fabric-manager-user-guide/index.html>`_.
-* **NVLink state:** Checks that ranks report the same number of NVLinks, that every link is active, and that all active
-  links run at the same speed.
+* **Driver versions:** Compares the HIP driver version and the AMD GPU driver version across ranks.
+* **ECC errors:** Reports uncorrectable or deferred GPU errors. Correctable errors are reported when
+  their count reaches the configured ``NCCL_DIAGNOSTICS_ECC_THRESHOLD``.
+* **Kernel log:** Reports recognized ``amdgpu`` faults such as GPU resets, ring timeouts, and page faults.
+  The Xid/SXid check also recognizes NVIDIA events when present in the host log.
+* **XGMI state:** On AMD, compares XGMI link counts across ranks and reports inactive links. This check
+  does not measure link speed.
 * **Network-device consistency:** Checks that each network device the plugin exposes is present on every node, that its
   type, speed, link layer, port state and Data Direct use are consistent across ranks, that any port whose state can
   be read is active, and that the devices used within one node are consistent with each other. The report shows one
@@ -533,12 +532,12 @@ RAS diagnostics can be requested at any time while an application is running, re
 ``NCCL_RUN_RAS_DIAGNOSTICS`` is set. An on-demand request runs diagnostics for all communicators currently known to the
 responding RAS peers.
 
-RAS diagnostics can be triggered through the ``ncclras`` client with the ``-D`` option:
+RAS diagnostics can be triggered through the ``rcclras`` client with the ``-D`` option:
 
 .. code::
 
-  ncclras -D
-  ncclras -h <host> -p 28028 -D
+  rcclras -D
+  rcclras -h <host> -p 28028 -D
 
 RAS diagnostics can also be triggered directly through the text protocol with netcat:
 
@@ -546,13 +545,13 @@ RAS diagnostics can also be triggered directly through the text protocol with ne
 
   echo diagnostics | nc <host> 28028
 
-RAS returns the report over the TCP connection that submitted the request. The ``ncclras`` client prints the response
+RAS returns the report over the TCP connection that submitted the request. The ``rcclras`` client prints the response
 to its standard output.
 
 .. warning::
 
    ``NCCL_RAS_ADDR`` configures the RAS listening address used by NCCL processes. When a non-default address is
-   configured, the host and port in the ``ncclras`` or netcat command must be updated accordingly. See
+   configured, the host and port in the ``rcclras`` or netcat command must be updated accordingly. See
    :ref:`env_NCCL_RAS_ADDR` for address configuration and security considerations.
 
 Output Format
@@ -565,26 +564,18 @@ These reports bypass ``NCCL_DEBUG`` and ``NCCL_DEBUG_SUBSYS`` filtering and are 
 select it with ``NCCL_DEBUG=INFO`` (or ``TRACE``) and ``NCCL_DEBUG_SUBSYS=DIAG`` (or ``ALL``).
 General RAS subsystem debug messages use the RAS subsystem.
 
-For example, an on-demand report with no reported issues might look like:
+For example, an excerpt from an AMD GPU report might look like:
 
 .. code::
 
-  node042:12345 NCCL DIAG === RAS Diagnostics ===
-  node042:12345 NCCL DIAG [OK]   GPU inventory: 4x NVIDIA H100 per node consistent across 8 ranks in comm 0x1234
-  node042:12345 NCCL DIAG [OK]   CUDA driver version: 13000 consistent across 8 ranks in comm 0x1234
+  node042:12345 NCCL DIAG [OK]   GPU inventory: 8x AMD Instinct MI355X per node consistent across 8 ranks in comm 0x1234
   node042:12345 NCCL DIAG [OK]   ECC: no uncorrected volatile errors across 8 ranks in comm 0x1234
-  node042:12345 NCCL DIAG [OK]   NVLink: 18 links per GPU, all active at consistent speed across 8 ranks in comm 0x1234
-  node042:12345 NCCL DIAG [OK]   NCCL environment: NCCL_* env vars consistent across 8 ranks in comm 0x1234
-  node042:12345 NCCL DIAG [OK]   rdma_topo check: passed on 8/8 ranks in comm 0x1234
-  node042:12345 NCCL DIAG [OK]   Xid/SXid: no events requiring immediate attention across 2 hosts
-  node042:12345 NCCL DIAG [OK]   NVIDIA graphics driver version: 610.47.03 consistent across 8 ranks in comm 0x1234
-  node042:12345 NCCL DIAG [OK]   Net device: NIC configuration consistent across 2 nodes in comm 0x1234
-  node042:12345 NCCL DIAG RAS diagnostics completed in 12.3 ms across 8 RAS peers
+  node042:12345 NCCL DIAG [OK]   XGMI: 7 links per GPU, all active across 8 ranks in comm 0x1234
 
 .. note::
 
-   Some checks may be omitted from the report when they are not applicable. For example, the NVLink check is omitted
-   on PCIe-only systems and the network-device check is skipped for network plugins other than the recognized
+   Some checks may be omitted from the report when they are not applicable. For example, the XGMI check is omitted
+   on systems without XGMI links and the network-device check is skipped for network plugins other than the recognized
    verbs-based InfiniBand/RoCE plugins.
 
 Result lines use the following tags:

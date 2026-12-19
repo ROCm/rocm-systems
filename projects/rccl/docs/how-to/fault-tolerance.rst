@@ -60,16 +60,17 @@ call stack.
      - Fatal. Abort the communicator and re-create it.
    * - ``ncclRemoteError``
      - A remote process exited or a network error occurred.
-     - Fatal. Abort the communicator, then shrink out the failed ranks or re-create it.
+     - Use :ref:`ft-shrink` to keep the surviving ranks, or abort and re-create the communicator.
    * - ``ncclInProgress``
      - The call is still running (non-blocking mode).
      - Poll with :cpp:func:`ncclCommGetAsyncError`.
    * - ``ncclTimeout``
      - An operation exceeded its time limit, for example an unresponsive peer.
-     - Fatal. Abort the communicator, then shrink out the failed ranks or re-create it.
+     - Use :ref:`ft-shrink` to keep the surviving ranks, or abort and re-create the communicator.
 
-A fatal error applies to all communicators in the same group. To recover, call
-:cpp:func:`ncclCommAbort` on every affected communicator and re-create it.
+Stop issuing collectives on the affected communicator. Keep the parent handle
+until recovery completes if you plan to shrink it. :cpp:func:`ncclCommAbort`
+destroys the handle. After abort, recovery requires a new communicator.
 
 .. _async-errors:
 
@@ -108,8 +109,8 @@ asynchronous errors at the same time, instead of blocking in
            if (hipErr != hipErrorNotReady) return 1;           // HIP failure
 
            ncclResult_t asyncErr = ncclSuccess;
-           ncclCommGetAsyncError(comm, &asyncErr);
-           if (asyncErr != ncclSuccess) {                      // peer/network died
+           ncclResult_t rc = ncclCommGetAsyncError(comm, &asyncErr);
+           if (rc != ncclSuccess || (asyncErr != ncclSuccess && asyncErr != ncclInProgress)) {
                ncclCommAbort(comm);
                return 2;
            }
@@ -169,33 +170,49 @@ Shrinking a communicator
 
 :cpp:func:`ncclCommShrink` creates a new communicator by removing ranks from an
 existing one. Only the ranks that remain call it; the excluded ranks must not.
-Remaining ranks are renumbered contiguously.
+Remaining ranks are renumbered contiguously, preserving their relative order.
+
+All survivors must agree on the same list of ranks **in the parent communicator**.
+A launcher can record each worker's rank when it starts, observe a process exit,
+and send the exclusion list to the survivors over a separate control channel.
+:cpp:func:`ncclCommGetAsyncError` reports a communicator's state. It does not
+identify a failed rank. An incomplete ``rcclras -v`` snapshot means that data is
+missing and can also result from loss of connectivity.
+
+The example below runs on each survivor with a non-blocking parent. Once the
+launcher has distributed the exclusion list, each survivor revokes the parent,
+waits for revoke to finish, and then shrinks it. The asynchronous shrink is
+started on the parent. Wait for its completion before reading the child handle.
+The example uses ``waitForAsyncResult`` from :ref:`async-errors`. The caller
+owns the output handle and coordinates cleanup or restart if recovery fails.
+Use an application watchdog to bound recovery if another survivor stops responding.
 
 .. code-block:: cpp
 
-   // Drop one failed rank and continue on the survivors.
-   int        excludeList[] = { failedRank };
-   int        excludeCount  = 1;
-   ncclComm_t newComm       = nullptr;
+   ncclResult_t recoverSurvivors(ncclComm_t parent, int* excluded, int count,
+                                 ncclComm_t* child) {
+       ncclResult_t rc = ncclCommRevoke(parent, NCCL_REVOKE_DEFAULT);
+       if (rc != ncclSuccess && rc != ncclInProgress) return rc;
+       rc = waitForAsyncResult(parent);
+       if (rc != ncclSuccess) return rc;
 
-   if (myRank != failedRank) {
-       ncclResult_t res = ncclCommShrink(comm, excludeList, excludeCount,
-                                         &newComm, nullptr, NCCL_SHRINK_ABORT);
-       if (res != ncclSuccess) {
-           ncclCommAbort(comm);
-           return res;
+       rc = ncclCommShrink(parent, excluded, count, child, nullptr, NCCL_SHRINK_DEFAULT);
+       if (rc != ncclSuccess && rc != ncclInProgress) return rc;
+       for (;;) {
+           rc = waitForAsyncResult(parent);
+           if (rc != ncclSuccess) return rc;
+           // The initialization thread publishes the child handle asynchronously.
+           ncclComm_t ready = __atomic_load_n(child, __ATOMIC_ACQUIRE);
+           if (ready != nullptr) return waitForAsyncResult(ready);
+           sched_yield();
        }
-
-       // newComm has (nRanks - excludeCount) ranks, renumbered 0..N-1.
-       int newRank = -1, newSize = 0;
-       ncclCommUserRank(newComm, &newRank);
-       ncclCommCount(newComm, &newSize);
-
-       // ... run collectives on newComm ...
-
-       ncclCommDestroy(newComm);
    }
-   ncclCommDestroy(comm);   // parent no longer needed
+
+After this function returns ``ncclSuccess``, the survivors can call
+:cpp:func:`ncclCommUserRank` and :cpp:func:`ncclCommCount` on the child and
+resume collectives on it. If the launcher uses MPI, a barrier on the original
+``MPI_COMM_WORLD`` still includes the failed process. Coordinate recovery on a
+channel that can reach just the survivors.
 
 Shrink flags:
 
@@ -203,6 +220,30 @@ Shrink flags:
   aborted by :cpp:func:`ncclCommRevoke`.
 * ``NCCL_SHRINK_ABORT`` -- abort in-flight work on the parent first, then shrink.
   Use this when shrinking directly after a failure, without a preceding revoke.
+
+Four-rank example
+-----------------
+
+In a single-node run with one process per GPU, parent ranks 0, 1, 2 and 3
+contributed 1, 2, 3 and 4 to an all-reduce. All four received 10. The launcher
+then stopped rank 2 **between collectives** and confirmed the exit of its child
+process. The first ``rcclras -v`` snapshot after the exit showed ``INCOMPLETE``
+and identified rank 2 on GPU 2. A later snapshot also showed ``DEAD`` for that
+process, meaning that RAS could no longer reach it.
+
+In this run, the launcher supplied ``{2}`` to all three survivors. They used
+``NCCL_SHRINK_ABORT`` directly on the idle parent. Original ranks 0, 1 and 3
+became child ranks 0, 1 and 2, on the same GPUs as before. Ten consecutive
+all-reduces on the child returned ``1 + 2 + 4 = 7`` on every survivor.
+Repeating the run with ``recoverSurvivors`` above gave the same ranks and sums.
+In the direct-shrink run, ``rcclras -v`` showed both communicators:
+
+.. code-block:: text
+
+   Group     Comms     Nodes     Ranks     Ranks     Ranks    Status  Errors
+       #  in group  per comm  per node  per comm  in group
+       0         1         1         3         4         3   RUNNING  INCOMPLETE
+       1         1         1         3         3         3   RUNNING      OK
 
 .. _ft-grow:
 
@@ -283,33 +324,10 @@ Revoking a communicator
 the communicator, so it can recover from a peer that failed mid-collective.
 Output buffers of an aborted collective contain undefined data.
 
-The typical flow is *collective, revoke, shrink, continue*. Because revoke
-already aborts in-flight work, the shrink uses ``NCCL_SHRINK_DEFAULT``.
-
-.. code-block:: cpp
-
-   // A collective is in flight on the parent when a peer fails.
-   ncclAllReduce(sendBuf, recvBuf, count, ncclFloat, ncclSum, parent, stream);
-
-   // 1. Revoke aborts the in-flight collective but keeps `parent` usable.
-   ncclCommRevoke(parent, NCCL_REVOKE_DEFAULT);
-   MPI_Barrier(MPI_COMM_WORLD);   // all healthy ranks agree to recover
-
-   // 2. Build a smaller communicator from the survivors (DEFAULT, not ABORT).
-   ncclComm_t child = NCCL_COMM_NULL;
-   if (myRank != failedRank) {
-       ncclCommShrink(parent, excludeList, excludeCount,
-                      &child, nullptr, NCCL_SHRINK_DEFAULT);
-   }
-   MPI_Barrier(MPI_COMM_WORLD);
-
-   // 3. Continue on the child communicator.
-   if (child != NCCL_COMM_NULL) {
-       ncclAllReduce(sendBuf, recvBuf, count, ncclFloat, ncclSum, child, stream);
-       hipStreamSynchronize(stream);
-       ncclCommDestroy(child);
-   }
-   ncclCommDestroy(parent);
+After a peer fails during a collective, each survivor calls
+:cpp:func:`ncclCommRevoke` on the parent and waits for completion. It can then
+use ``NCCL_SHRINK_DEFAULT`` with the agreed exclusion list. The code in
+:ref:`ft-shrink` shows both steps for a non-blocking communicator.
 
 Behavior:
 
