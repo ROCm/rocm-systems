@@ -40,13 +40,12 @@ namespace util {
 /// An uncontended acquisition is one compare-exchange, and a release
 /// is one store plus a load of the parked-waiter count in the same cache
 /// line. A contended acquisition spins briefly and then parks on the lock
-/// word itself through a futex with a bounded timeout. Release has no
+/// word with a bounded timeout. Release has no
 /// store-load fence, so a waiter that registers while a release is in flight
 /// can miss its wakeup; it then rechecks the lock when its park times out.
 /// Each failed recheck doubles the timeout up to kMaxParkNs; scheduling can
-/// extend any sleep beyond its timeout. Parking on the lock word avoids the
-/// standard library's shared waiter buckets, in which one unrelated sleeper
-/// makes every release enter the kernel.
+/// extend any sleep beyond its timeout. The per-lock waiter count prevents
+/// an unrelated sleeper from making an uncontended release issue a wake.
 ///
 /// @tparam Parking Host wait policy with wait(word, expected, timeout_ns) and
 /// wake(word). Wait must return after its timeout even if a wake is missed.
@@ -71,7 +70,7 @@ public:
 #endif
     state_.store(kFree, std::memory_order_release);
     if (parked_.load(std::memory_order_relaxed) != 0) {
-      Parking::wake(futex_word());
+      Parking::wake(state_);
     }
 #ifdef CONDITIONAL_WAKE_SPINLOCK_TSAN
     __tsan_mutex_post_unlock(this, 0);
@@ -100,12 +99,7 @@ private:
   static constexpr long kFirstParkNs = 50'000;
   static constexpr long kMaxParkNs = 2'000'000;
 
-  // The kernel waits on the 32-bit word itself.
   static_assert(std::atomic<uint32_t>::is_always_lock_free);
-  static_assert(sizeof(std::atomic<uint32_t>) == sizeof(uint32_t) &&
-                alignof(std::atomic<uint32_t>) == alignof(uint32_t));
-
-  uint32_t *futex_word() noexcept { return reinterpret_cast<uint32_t *>(&state_); }
 
   bool try_acquire() noexcept {
     uint32_t expected = kFree;
@@ -138,9 +132,8 @@ private:
       // this recheck or raced it; the timeout bounds that race.
       parked_.fetch_add(1, std::memory_order_seq_cst);
       if (state_.load(std::memory_order_seq_cst) != kFree) {
-        // One bounded wait. Wakeup, timeout, EINTR and EAGAIN all return to
-        // the ownership recheck, and none of them resets the backoff.
-        Parking::wait(futex_word(), kLocked, timeout_ns);
+        // Every return rechecks ownership without resetting the backoff.
+        Parking::wait(state_, kLocked, timeout_ns);
       }
       parked_.fetch_sub(1, std::memory_order_relaxed);
       if (try_acquire()) {
@@ -166,7 +159,7 @@ private:
 
 namespace util {
 
-/// @brief Without futex timeouts, other hosts keep the existing parking Spinlock.
+/// @brief Other hosts keep the existing parking Spinlock.
 template <typename Parking> using ConditionalWakeSpinlock = Spinlock;
 
 } // namespace util

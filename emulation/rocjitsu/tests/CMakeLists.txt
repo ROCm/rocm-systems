@@ -75,6 +75,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(
         libc_passthrough_test
         libc_passthrough_test.cpp
+        ../lib/rocjitsu/src/rocjitsu/kmd/linux/host_word_wait.cpp
         ../lib/rocjitsu/src/rocjitsu/kmd/linux/host_calls.cpp
         ../lib/rocjitsu/src/rocjitsu/kmd/linux/libc_passthrough.cpp
     )
@@ -86,7 +87,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         libc_passthrough_test
         PRIVATE GTest::gtest_main Threads::Threads ${CMAKE_DL_LIBS}
     )
-    target_link_options(libc_passthrough_test PRIVATE "-Wl,--wrap=dlsym")
+    target_link_options(
+        libc_passthrough_test
+        PRIVATE
+            "-Wl,--wrap=dlsym,--wrap=sem_init,--wrap=sem_destroy,--wrap=sem_post,--wrap=ppoll,--wrap=__ppoll_chk"
+    )
     rj_configure_target(libc_passthrough_test WARNINGS)
     add_test(NAME LibcPassthrough.NativeStat COMMAND libc_passthrough_test)
     # Force the old ABI only on hosts for which the resolver knows the
@@ -4686,6 +4691,8 @@ foreach(_config IN ITEMS gfx1100_w7900 gfx1201_r9700 gfx950_mi350x_kmd_2gpu)
         _case
         IN
         ITEMS
+            ParkedBinaryWaitRetainsSignalAcrossReset
+            UnrelatedFenceWakePreservesWaitInterruption
             BorrowedDisplayDescriptorUsesSimulatedIdentity
             DumpPolicyRetainsTheMappedFileAcrossDescriptorReuse
     )
@@ -4745,6 +4752,7 @@ set(_rj_hook_interposer_cases
     PrivateCollisionPreservesReusedEventfd
     PrivateCollisionPreservesLastVacantSlot
     TimelineWaitAllowsThreadExitFromSignal
+    TransferAllowsThreadExitFromSignal
     LiveSvmDenialEndsOnHostVmaReplacement
     ${_rj_maintenance_interposer_cases}
 )
@@ -5231,6 +5239,7 @@ endif()
 rj_add_interposer_test_suite(
     InterposerSyncobjTest
     TimelineWaitAllowsThreadExitFromSignal
+    TransferAllowsThreadExitFromSignal
     ENVIRONMENT ${_rj_signal_exit_env}
 )
 
