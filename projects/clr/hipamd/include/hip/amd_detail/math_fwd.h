@@ -34,7 +34,8 @@ __device__ __HIP_DEPRECATED_OCML __attribute__((const)) unsigned int __ockl_udot
     HIP_vector_base<unsigned short, 2>::Native_vec_, unsigned int, bool);
 
 __device__ __HIP_DEPRECATED_OCML __attribute__((const)) int __ockl_sdot4(
-    HIP_vector_base<char, 4>::Native_vec_, HIP_vector_base<char, 4>::Native_vec_, int, bool);
+    HIP_vector_base<signed char, 4>::Native_vec_, HIP_vector_base<signed char, 4>::Native_vec_, int,
+    bool);
 
 __device__ __HIP_DEPRECATED_OCML __attribute__((const)) unsigned int __ockl_udot4(
     HIP_vector_base<unsigned char, 4>::Native_vec_, HIP_vector_base<unsigned char, 4>::Native_vec_,
