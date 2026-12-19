@@ -433,13 +433,23 @@ jobs:
               echo "::error::mode=pr requires a full 40-hex pr_sha"
               exit 1
             fi
+            # Name the pass that failed, so the annotations of the job (and the
+            # comment of the fork workflow, which quotes them) say it. A cancel
+            # (exit 130 from run_coco, or 143) is not a failure of the pass.
+            # The baselines are read first, so that a failed read is not blamed
+            # on a pass.
+            pass_desc=''
+            trap 'status=$?; if [[ -n "${pass_desc}" && ! " 0 130 143 " =~ " ${status} " ]]; then echo "::error::The ${pass_desc} of coco failed (exit ${status})."; fi' EXIT
+            test_baseline=$(job_baseline "${JOB}")
             # Superset first, into the same -o tree the test pass reads its
             # stacks back out of.
             if [[ -n "${BUILD_JOB}" ]]; then
-              coco_pr "${BUILD_JOB}" "${BUILD_LOG}" --build-only \
-                --baseline-stack "$(job_baseline "${BUILD_JOB}")"
+              build_baseline=$(job_baseline "${BUILD_JOB}")
+              pass_desc="build-only pass (${BUILD_JOB})"
+              coco_pr "${BUILD_JOB}" "${BUILD_LOG}" --build-only --baseline-stack "${build_baseline}"
             fi
-            coco_pr "${JOB}" "${LOG_FILE}" --baseline-stack "$(job_baseline "${JOB}")"
+            pass_desc="test pass (${JOB})"
+            coco_pr "${JOB}" "${LOG_FILE}" --baseline-stack "${test_baseline}"
           elif [[ "${MODE}" == 'run' ]]; then
             echo "==> coco run --job ${JOB} --trigger-kind ${TRIGGER_KIND} ${COCO_ARGS}"
             run_coco run \
