@@ -26,9 +26,12 @@ downstream consumer of the library.
 - Windows/MSVC build support. When SQLite is fetched, Windows downloads the
   official amalgamation zip instead of running `./configure`.
 - `storage_t` takes a RocPD schema version. No version, and `version_t{}`, both write 3.0.1. An explicit 3.0.0 is also accepted. Every other version fails initialization.
+- `ph_get_event_groups()` and `ph_release_event_groups()` return event groups: duration events that share a non-zero rocpd `stack_id` in one file, such as a HIP launch with its kernels and copies. Each group comes back whole and in start order, and its members are placed like the rows of their tracks. The filter selects groups by time window, tracks, and event types, or by the events to look up. `PH_EVENT_GROUP_SOURCE_INDEX` reads from an index built when the trace loads, which a track cache keeps in `groups.bin`. `PH_EVENT_GROUP_SOURCE_DATABASE` queries the database on each request. Only RocPD v3 traces have groups.
+- The C++ `reader_t` adds `get_event_group_keys()`, `get_grouped_events()`, `get_event_group_members()`, and `get_event_group_id()`.
 
 ### Changed
 
+- The track cache format is now version 3, which adds the event group file. Caches from an earlier version are rebuilt when they are opened.
 - CMake configure now prints the profiler-hub version and the RocPD schema version. The project version moved to a `VERSION` file.
 - Public C++ headers moved from `<prefix>/include/profiler-hub/*.hpp` to
   `<prefix>/include/profiler-hub/cpp/*.hpp` (e.g.
