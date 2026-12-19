@@ -91,6 +91,7 @@ CPU_SMOKE_TESTS = (
     "tests/test_struct_buffer_semantics.py",
     "tests/test_flydsl_abi_check.py",
     "tests/test_flydsl_b128_lowering.py",
+    "tests/test_flydsl_bitcode_select.py",
     "tests/test_flydsl_ir_export_lists.py",
 )
 
