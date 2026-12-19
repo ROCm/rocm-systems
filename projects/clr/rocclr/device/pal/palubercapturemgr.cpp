@@ -231,6 +231,7 @@ void UberTraceCaptureMgr::PreDispatch(VirtualGPU* gpu, const pal::Kernel& kernel
           RgpSqttMarkerEventType::CmdCopyBuffer,
           RgpSqttMarkerEventType::CmdCopyBuffer,
           RgpSqttMarkerEventType::CmdFillBuffer,
+          RgpSqttMarkerEventType::CmdFillBuffer,
           RgpSqttMarkerEventType::CmdFillImage,
           RgpSqttMarkerEventType::CmdScheduler};
 
