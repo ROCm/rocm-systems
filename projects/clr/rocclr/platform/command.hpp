@@ -308,7 +308,8 @@ union CopyMetadata {
     uint32_t copyEnginePreference_ : 2;
     uint32_t srcAccessOrder_ : 2;       //!< Source access ordering for batch copies
     uint32_t copyOpType_ : 3;           //!< Operation type (CopyOpType)
-    uint32_t reserved_ : 24;            //!< Reserved for future use
+    uint32_t hostSnapshot_ : 1;         //!< Pinned source retained until batch completion
+    uint32_t reserved_ : 23;            //!< Reserved for future use
   };
   uint32_t flags_;
   CopyMetadata() : flags_(0) {}
@@ -317,6 +318,7 @@ union CopyMetadata {
         copyEnginePreference_(copyEnginePreference),
         srcAccessOrder_(kSrcAccessOrderStream),
         copyOpType_(kCopyOpLinear),
+        hostSnapshot_(0),
         reserved_(0) {}
   CopyMetadata(bool isAsync, CopyEnginePreference copyEnginePreference,
                SrcAccessOrder srcAccessOrder)
@@ -324,6 +326,7 @@ union CopyMetadata {
         copyEnginePreference_(copyEnginePreference),
         srcAccessOrder_(srcAccessOrder),
         copyOpType_(kCopyOpLinear),
+        hostSnapshot_(0),
         reserved_(0) {}
 };
 
@@ -1330,14 +1333,17 @@ struct BatchCopyRectOp {
   BufferRect src_rect;  //!< Source origin, row pitch and slice pitch
   BufferRect dst_rect;  //!< Destination origin, row pitch and slice pitch
   Coord3D size;         //!< Box width in bytes, height and depth
+  CopyMetadata metadata;  //!< Copy metadata for this operation
 
   BatchCopyRectOp(Memory* src_memory_arg, Memory* dst_memory_arg, const BufferRect& src_rect_arg,
-                  const BufferRect& dst_rect_arg, const Coord3D& size_arg)
+                  const BufferRect& dst_rect_arg, const Coord3D& size_arg,
+                  CopyMetadata metadata_arg = CopyMetadata())
       : src_memory(src_memory_arg),
         dst_memory(dst_memory_arg),
         src_rect(src_rect_arg),
         dst_rect(dst_rect_arg),
-        size(size_arg) {}
+        size(size_arg),
+        metadata(metadata_arg) {}
 };
 
 /*! \brief  A batch copy memory command for multiple buffer-to-buffer copies

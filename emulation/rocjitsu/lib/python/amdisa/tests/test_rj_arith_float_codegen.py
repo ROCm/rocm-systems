@@ -1210,6 +1210,16 @@ def test_conversion32_modifiers_and_state_policy(arch):
             assert ('inst_.omod' in body) == (vop3 and not fixed_round)
             assert ('RJ_INTERNAL_ARITH_ALU_ABS_A' in body) == (vop3 and not to_float)
             assert ('RJ_INTERNAL_ARITH_ALU_NEG_A' in body) == (vop3 and not to_float)
+            guarded_e32_mode3 = fixed_round and arch in ('cdna3', 'cdna4') and not vop3
+            assert (
+                'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body
+            ) == guarded_e32_mode3
+            assert bool(getattr(body, 'dpp_prefix', '')) == guarded_e32_mode3
+            if guarded_e32_mode3:
+                assert (
+                    'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
+                    in body.dpp_prefix
+                )
         assert gen_conversion32(context(arch, name, ['dst'], [], is_vop3=True)) is None
 
 
@@ -1322,7 +1332,9 @@ def test_normalized_conversion_layouts_and_state_contract(arch):
             assert ('RJ_INTERNAL_ARITH_ALU_HIGH_B' in body) == (
                 packed and half and vop3
             )
-            assert ('RJ_INTERNAL_ARITH_ALU_HIGH_D' in body) == (not packed)
+            assert ('RJ_INTERNAL_ARITH_ALU_HIGH_D' in body) == (
+                not packed or (vop3 and half and arch in ('rdna3', 'rdna4'))
+            )
             # Unary RDNA VOP3 forwards OMOD for its pre-gfx12 status suppression.
             assert ('RJ_INTERNAL_ARITH_ALU_OMOD_2' in body) == (
                 vop3 and not packed and arch.startswith('rdna')
@@ -2574,6 +2586,9 @@ def test_cdna_ternary_selection_mapping(arch):
                 assert_not_routes_symbol(generated, inherited)
         if name.endswith('_F16'):
             assert ', true, true);' not in body
+        assert (
+            'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body
+        ) == (arch == 'cdna3')
         assert 'RJ_INTERNAL_ARITH_ALU_NEG_C' in body
 
 

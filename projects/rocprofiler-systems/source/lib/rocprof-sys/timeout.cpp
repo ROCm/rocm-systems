@@ -141,6 +141,8 @@ void
 ensure_ci_timeout_backtrace(double             ci_timeout_seconds,
                             std::promise<void> ci_timeout_ready)
 {
+    const auto internal_state_guard = state::thread::scoped(state::thread::Internal);
+
     ci_timeout_ready.set_value();
 
     thread_info::init(true);

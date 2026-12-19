@@ -1688,6 +1688,11 @@
           "test_filter": "DdaIpcEligibilityTest.*"
         },
         {
+          "name": "DirectA2aAllReduceEligibilityTest",
+          "description": "gfx1151 DIRECT_A2A AllReduce eligibility tests",
+          "test_filter": "DirectA2aAllReduceEligibilityTest.*:DirectA2aAllReduceEligibility.*"
+        },
+        {
           "name": "CeAlltoAllEligibilityTest",
           "description": "CE AlltoAll eligibility gating tests matching taskAppend (CTA_POLICY_ZERO, sysmem, capture, group depth)",
           "test_filter": "CeAlltoAllEligibilityTest.*"
@@ -4786,6 +4791,166 @@
       ]
     },
 
+    "gin_mixed_segment_put": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_NET": "IB",
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "RCCL_TEST_NET_MSEG_REQUIRE": "1",
+        "NCCL_ENV_PLUGIN": "none"
+      },
+      "tests": [
+        {
+          "name": "GIN_SingleSegmentMixedTag_2x1",
+          "test_filter": "GinMixedSegmentMPITests.SingleSegmentMixedTag"
+        },
+        {
+          "name": "GIN_DeviceHostBoundaries_2x1",
+          "test_filter": "GinMixedSegmentMPITests.PutAcrossDeviceHostBoundaries"
+        },
+        {
+          "name": "GIN_HostSegmentPut_2x1",
+          "test_filter": "GinMixedSegmentMPITests.PutFromHostSegment"
+        },
+        {
+          "name": "GIN_SingleSegmentMixedTag_2x2",
+          "test_filter": "GinMixedSegmentMPITests.SingleSegmentMixedTag",
+          "num_ranks": 4,
+          "num_gpus": 2
+        },
+        {
+          "name": "GIN_DeviceHostBoundaries_2x2",
+          "test_filter": "GinMixedSegmentMPITests.PutAcrossDeviceHostBoundaries",
+          "num_ranks": 4,
+          "num_gpus": 2
+        },
+        {
+          "name": "GIN_HostSegmentPut_2x2",
+          "test_filter": "GinMixedSegmentMPITests.PutFromHostSegment",
+          "num_ranks": 4,
+          "num_gpus": 2
+        },
+        {
+          "name": "GIN_DeviceHostPutFence_2x1",
+          "test_filter": "GinMixedSegmentMPITests.PutFenceAcrossDeviceHostBoundaries"
+        },
+        {
+          "name": "GIN_HostSegmentPutFence_2x1",
+          "test_filter": "GinMixedSegmentMPITests.PutFenceFromHostSegment"
+        },
+        {
+          "name": "GIN_DeviceHostPutFence_2x2",
+          "test_filter": "GinMixedSegmentMPITests.PutFenceAcrossDeviceHostBoundaries",
+          "num_ranks": 4,
+          "num_gpus": 2
+        },
+        {
+          "name": "GIN_HostSegmentPutFence_2x2",
+          "test_filter": "GinMixedSegmentMPITests.PutFenceFromHostSegment",
+          "num_ranks": 4,
+          "num_gpus": 2
+        }
+      ]
+    },
+    "gin_allgather_2x2": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_SYM_GIN_KERNELS_ENABLE": "1",
+        "RCCL_DDA_ENABLE": "0"
+      },
+      "num_nodes": 2,
+      "num_ranks": 4,
+      "num_gpus": 2,
+      "tests": [
+        {
+          "name": "AllGather_Symmetric",
+          "test_filter": "GinMPIDeviceTests.AllGather_Symmetric"
+        },
+        {
+          "name": "AllGather_Symmetric_InPlace",
+          "test_filter": "GinMPIDeviceTests.AllGather_Symmetric_InPlace"
+        },
+        {
+          "name": "AllGather_RailRing_ByteTail",
+          "test_filter": "GinMPIDeviceTests.AllGather_RailRing_ByteTail"
+        }
+      ]
+    },
+    "gin_allgather_3x2": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_SYM_GIN_KERNELS_ENABLE": "1",
+        "RCCL_DDA_ENABLE": "0"
+      },
+      "num_nodes": 3,
+      "num_ranks": 6,
+      "num_gpus": 2,
+      "tests": [
+        {
+          "name": "AllGather_Symmetric",
+          "test_filter": "GinMPIDeviceTests.AllGather_Symmetric"
+        },
+        {
+          "name": "AllGather_Symmetric_InPlace",
+          "test_filter": "GinMPIDeviceTests.AllGather_Symmetric_InPlace"
+        },
+        {
+          "name": "AllGather_RailRing_ByteTail",
+          "test_filter": "GinMPIDeviceTests.AllGather_RailRing_ByteTail"
+        }
+      ]
+    },
+    "gin_profiler_2x2": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_SYM_GIN_KERNELS_ENABLE": "1",
+        "RCCL_DDA_ENABLE": "0"
+      },
+      "num_nodes": 2,
+      "num_ranks": 4,
+      "num_gpus": 2,
+      "tests": [
+        {
+          "name": "GinAllGatherPhases",
+          "test_filter": "ProfilerKernelChMPITest.GinAllGatherPhases"
+        }
+      ]
+    },
     "gin_device_get_flush": {
       "extends": "default",
       "is_gtest": true,
@@ -6568,6 +6733,12 @@
       "enabled": true
     },
     {
+      "name": "GIN Mixed-Segment Put",
+      "description": "Public GIN puts across device/host boundaries with payload, guards, completion counts, and acquire-release Put-fenced visibility",
+      "config": "gin_mixed_segment_put",
+      "enabled": true
+    },
+    {
       "name": "GIN Device MPI - Get/Flush Visibility",
       "description": "GIN proxy device-side get + flush / flushAsync + wait visibility and a put burst over RoCE across two nodes",
       "config": "gin_device_get_flush",
@@ -6583,6 +6754,24 @@
       "name": "GIN Device MPI - Get/Flush Visibility (1 MiB post cap)",
       "description": "GIN get/flush tests with RCCL_IB_MAX_MSG_SIZE=1 MiB",
       "config": "gin_device_get_flush_max_msg",
+      "enabled": true
+    },
+    {
+      "name": "GIN AllGather - 2 Nodes x 2 Ranks",
+      "description": "Check collective data and the selected symmetric kernel",
+      "config": "gin_allgather_2x2",
+      "enabled": true
+    },
+    {
+      "name": "GIN AllGather - 3 Nodes x 2 Ranks",
+      "description": "Check collective data and the selected symmetric kernel",
+      "config": "gin_allgather_3x2",
+      "enabled": true
+    },
+    {
+      "name": "GIN AllGather Profiler - 2 Nodes x 2 Ranks",
+      "description": "Check collective data and balanced kernel-phase records",
+      "config": "gin_profiler_2x2",
       "enabled": true
     },
     {

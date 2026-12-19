@@ -498,8 +498,16 @@ void ImageGather4CLzOVsample::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void ImageGetLodVsample::execute_impl(amdgpu::Wavefront &wf) {
-  wf.report_instruction_execution_error(
-      amdgpu::InstructionExecutionError::UnimplementedInstruction);
+  amdgpu::execute_image_lod(wf, inst_.rsrc, inst_.samp, inst_.vdata,
+                            amdgpu::gfx12_image_address_registers(inst_),
+                            {.dmask = uint32_t(inst_.dmask),
+                             .dim = uint32_t(inst_.dim),
+                             .a16 = bool(inst_.a16),
+                             .d16 = bool(inst_.d16),
+                             .r128 = bool(inst_.r128),
+                             .tfe = bool(inst_.tfe),
+                             .lwe = bool(inst_.lwe),
+                             .unorm = bool(inst_.unorm)});
 }
 
 void ImageSampleDG16Vsample::execute_impl(amdgpu::Wavefront &wf) {

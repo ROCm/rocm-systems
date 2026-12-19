@@ -661,7 +661,25 @@ TEST_F(KfdIoctlTest, DbgTrapEnablePopulatesRuntimeInfoThenDisable) {
   args.enable.rinfo_ptr = reinterpret_cast<uint64_t>(&info);
   args.enable.rinfo_size = sizeof(info);
 
-  EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &args), 0);
+  int enabled = -1;
+  auto enable = [&] {
+    pthread_cancel(pthread_self());
+    enabled = driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &args);
+    pthread_testcancel();
+  };
+  pthread_t thread{};
+  ASSERT_EQ(pthread_create(
+                &thread, nullptr,
+                [](void *arg) -> void * {
+                  (*static_cast<decltype(enable) *>(arg))();
+                  return nullptr;
+                },
+                &enable),
+            0);
+  void *result = nullptr;
+  ASSERT_EQ(pthread_join(thread, &result), 0);
+  EXPECT_EQ(result, PTHREAD_CANCELED);
+  EXPECT_EQ(enabled, 0);
   EXPECT_EQ(args.enable.rinfo_size, sizeof(kfd_runtime_info));
   EXPECT_EQ(info.runtime_state, static_cast<uint32_t>(DEBUG_RUNTIME_STATE_ENABLED));
   EXPECT_EQ(info.r_debug, 0xcafef00dULL);
@@ -688,7 +706,7 @@ TEST_F(KfdIoctlTest, DbgTrapDoubleEnableReturnsEALREADY) {
 // driver serializes them without a data race or torn session state — every call
 // returns one of the well-defined codes, never a crash or a bogus errno. Uses
 // self-debug (target pid == getpid()) so the whole cycle stays on debug_sessions_mutex_
-// and runtime_mutex_. In local mode the session never owns dbg_fd, so a single
+// and runtime_mutex_. The session retains its own reference, so a single
 // shared eventfd can back every ENABLE.
 TEST_F(KfdIoctlTest, DbgTrapConcurrentEnableDisableIsRaceFree) {
   const int fd = make_debug_fd();
@@ -1746,6 +1764,49 @@ TEST_F(KfdIoctlTest, RuntimeEnableRetainsMaskedProcessEventUntilEnabled) {
   acknowledge.pid = pid;
   acknowledge.op = KFD_IOC_DBG_TRAP_SEND_RUNTIME_EVENT;
   EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &acknowledge), 0);
+}
+
+TEST_F(KfdIoctlTest, DbgTrapNotifierAvoidsAPendingReplacement) {
+  constexpr uint64_t mask = KFD_EC_MASK(EC_PROCESS_RUNTIME);
+  const auto pid = static_cast<uint32_t>(getpid());
+  const int notifier = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+  ASSERT_GE(notifier, 0);
+  debug_fds_.push_back(notifier);
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = pid;
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = notifier;
+  enable.enable.exception_mask = mask;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+  const int source = memfd_create("application", MFD_CLOEXEC);
+  ASSERT_GE(source, 0);
+  const uint64_t sentinel = 42;
+  ASSERT_EQ(pwrite(source, &sentinel, sizeof(sentinel), 0), sizeof(sentinel));
+  const int keeper = dup(notifier);
+  ASSERT_GE(keeper, 0);
+  debug_fds_.push_back(keeper);
+  ASSERT_EQ(dup2(source, notifier), notifier);
+  const int slot = dup(source);
+  ASSERT_GE(slot, 0);
+  rocjitsu::PrivateKfdFd::Replacement pending;
+  ASSERT_TRUE(pending.reserve(source, slot));
+  EXPECT_EQ(close(slot), 0);
+  driver_->set_debug_notification_write_hook_for_testing(
+      [&] { EXPECT_EQ(dup2(source, slot), slot); });
+  driver_->raise_process_debug_event_for_testing(pid, mask);
+  pollfd ready{keeper, POLLIN, 0};
+  EXPECT_EQ(poll(&ready, 1, 2000), 1);
+  driver_->set_debug_notification_write_hook_for_testing({});
+  pending.returned();
+  EXPECT_FALSE(pending.complete());
+  EXPECT_TRUE(pending.finish());
+  uint64_t value = 0;
+  EXPECT_EQ(read(keeper, &value, sizeof(value)), sizeof(value));
+  EXPECT_EQ(value, 1u);
+  EXPECT_EQ(pread(slot, &value, sizeof(value), 0), sizeof(value));
+  EXPECT_EQ(value, sentinel);
+  EXPECT_EQ(close(slot), 0);
+  EXPECT_EQ(close(source), 0);
 }
 
 TEST_F(KfdIoctlTest, DbgTrapProcessRetryPreservesCombinedEventOwnershipAcrossBitReplacement) {
