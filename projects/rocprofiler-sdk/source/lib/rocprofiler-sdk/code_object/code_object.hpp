@@ -112,6 +112,11 @@ accum_vgpr_count(std::string_view name, kernel_descriptor_t kernel_code);
 void
 iterate_loaded_code_objects(code_object_iterator_t&& func);
 
+// Deliver LOAD notifications for every currently loaded code object and kernel symbol that has not
+// already been delivered to this context. The per-object user_data maps are the delivery record.
+void
+replay_context(const context::context* ctx);
+
 void
 initialize(HsaApiTable* table);
 

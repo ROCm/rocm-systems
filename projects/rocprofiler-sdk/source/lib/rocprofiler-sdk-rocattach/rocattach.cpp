@@ -188,12 +188,16 @@ build_environment_buffer()
             // only take envvars starting with ROCP
             continue;
         }
-        constexpr auto register_library_env = "ROCPROFILER_REGISTER_LIBRARY=";
-        if(std::string_view{var}.find(register_library_env) == 0)
+        constexpr auto register_library_env  = "ROCPROFILER_REGISTER_LIBRARY=";
+        constexpr auto tool_libraries_env    = "ROCP_TOOL_LIBRARIES=";
+        constexpr auto attachment_marker_env = "ROCPROFILER_REGISTER_TOOL_ATTACHED=";
+        if(std::string_view{var}.find(register_library_env) == 0 ||
+           std::string_view{var}.find(tool_libraries_env) == 0 ||
+           std::string_view{var}.find(attachment_marker_env) == 0)
         {
-            // ROCPROFILER_REGISTER_LIBRARY is set by the attaching process's SDK and may
-            // contain a host-only, fully versioned path. Do not propagate it to the target;
-            // let rocprofiler-register resolve the SDK in the target environment.
+            // These variables describe startup libraries in the attaching process. They
+            // may contain host-only paths and must not replace the target's startup
+            // configuration. The attachment tool path is passed explicitly.
             continue;
         }
 
@@ -396,6 +400,18 @@ setup(int pid)
         session = &(sessions->at(pid).session);
     }
 
+    auto environment_buffer_addr = static_cast<void*>(nullptr);
+    auto tool_lib_path_addr      = static_cast<void*>(nullptr);
+    auto tool_lib_path_len       = size_t{0};
+    auto setup_complete          = false;
+    auto rollback                = common::scope_destructor{[&]() {
+        if(setup_complete) return;
+
+        session->detach();
+        auto lg = get_sessions_lock_guard();
+        sessions->erase(pid);
+    }};
+
     ROCP_TRACE << "[rocprofiler-sdk-rocattach] Attempting attachment to pid " << pid;
     status = session->attach();
     if(status != ROCATTACH_STATUS_SUCCESS)
@@ -425,13 +441,12 @@ setup(int pid)
     };
 
     // Build and write environment buffer to target process
-    auto  environment_buffer      = build_environment_buffer();
-    void* environment_buffer_addr = nullptr;
-    auto  free_environment_buffer = common::scope_destructor{[&]() {
+    auto environment_buffer      = build_environment_buffer();
+    auto free_environment_buffer = common::scope_destructor{[&]() {
         unmap_target_buffer(
             environment_buffer_addr, environment_buffer.size(), "environment buffer");
     }};
-    status                        = write_data_to_target(
+    status                       = write_data_to_target(
         *session, "environment buffer", environment_buffer, environment_buffer_addr);
     if(status != ROCATTACH_STATUS_SUCCESS)
     {
@@ -439,11 +454,10 @@ setup(int pid)
     }
 
     // Build and write tool library path to target process.
-    size_t               tool_lib_path_len = strlen(tool_lib_path) + 1;
+    tool_lib_path_len = strlen(tool_lib_path) + 1;
     std::vector<uint8_t> tool_lib_buffer(tool_lib_path, tool_lib_path + tool_lib_path_len);
 
-    void* tool_lib_path_addr = nullptr;
-    auto  free_tool_lib_path = common::scope_destructor{
+    auto free_tool_lib_path = common::scope_destructor{
         [&]() { unmap_target_buffer(tool_lib_path_addr, tool_lib_path_len, "tool library path"); }};
     status =
         write_data_to_target(*session, "tool library path", tool_lib_buffer, tool_lib_path_addr);
@@ -477,6 +491,7 @@ setup(int pid)
         return ROCATTACH_STATUS_ERROR;
     }
 
+    setup_complete = true;
     return ROCATTACH_STATUS_SUCCESS;
 }
 
