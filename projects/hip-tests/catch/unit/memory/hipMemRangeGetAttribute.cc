@@ -9,6 +9,25 @@
 #include <resource_guards.hh>
 #include <utils.hh>
 
+#if HT_AMD
+ //Checks that `hipMemRangeGetAttribute` reports `hipMemRangeCoherencyModeFineGrain`
+ //for host memory allocated with `hipHostMallocCoherent`.
+HIP_TEST_CASE(Unit_hipMemRangeGetAttribute_Positive_CoherencyMode_Host) {
+  const auto backend = HipTest::ActiveBackend();
+  if (backend == HipTest::Backend::kPal) {
+    HIP_SKIP_TEST("PAL does not support hipMemRangeAttributeCoherencyMode.");
+  }
+
+  const auto size = GENERATE(kPageSize, size_t{8} << 20);
+  CAPTURE(size);
+  LinearAllocGuard<void> host(LinearAllocs::hipHostMalloc, size, hipHostMallocCoherent);
+  uint32_t mode = hipMemRangeCoherencyModeIndeterminate;
+  HIP_CHECK(hipMemRangeGetAttribute(&mode, sizeof(mode), hipMemRangeAttributeCoherencyMode,
+                                    host.ptr(), host.size_bytes()));
+  REQUIRE(mode == hipMemRangeCoherencyModeFineGrain);
+}
+#endif  // HT_AMD
+
 HIP_TEST_CASE(Unit_hipMemRangeGetAttribute_Positive_ReadMostly_Basic) {
   CHECK_MANAGED_MEMORY_SUPPORT
 

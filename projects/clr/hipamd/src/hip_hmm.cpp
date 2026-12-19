@@ -64,6 +64,9 @@ static_assert(static_cast<uint32_t>(hipMemRangeAttributeAccessedBy) ==
 static_assert(static_cast<uint32_t>(hipMemRangeAttributeLastPrefetchLocation) ==
                   amd::MemRangeAttribute::LastPrefetchLocation,
               "Enum mismatch with ROCclr!");
+static_assert(static_cast<uint32_t>(hipMemRangeAttributeCoherencyMode) ==
+                  amd::MemRangeAttribute::CoherencyMode,
+              "Enum mismatch with ROCclr!");
 
 // ================================================================================================
 static bool AllDevicesSupportPageableMemoryAccess() {
@@ -356,7 +359,6 @@ hipError_t hipMemRangeGetAttribute(void* data, size_t data_size, hipMemRangeAttr
   // Shouldn't matter for which device the interface is called
   amd::Device* dev = g_devices[0]->devices()[0];
 
-  // Get the allocation attribute from AMD HMM
   if (!dev->GetSvmAttributes(&data, &data_size, reinterpret_cast<int*>(&attribute), 1, dev_ptr,
                              count)) {
     HIP_RETURN(hipErrorInvalidValue);
@@ -395,7 +397,6 @@ hipError_t hipMemRangeGetAttributes(void** data, size_t* data_sizes,
 
   // Shouldn't matter for which device the interface is called
   amd::Device* dev = g_devices[0]->devices()[0];
-  // Get the allocation attributes from AMD HMM
   if (!dev->GetSvmAttributes(data, data_sizes, reinterpret_cast<int*>(attributes), num_attributes,
                              dev_ptr, count)) {
     HIP_RETURN(hipErrorInvalidValue);

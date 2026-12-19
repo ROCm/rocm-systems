@@ -1052,7 +1052,7 @@ enum hipLimit_t {
 
 #define hipDeviceMallocDefault 0x0  ///< Default device memory allocation flag.
 
-/** Memory is allocated in fine grained region of device.*/
+/** Request fine-grained device memory when supported. */
 #define hipDeviceMallocFinegrained 0x1
 
 /** Memory represents a HSA signal.*/
@@ -4350,6 +4350,10 @@ hipError_t hipMalloc(void** ptr, size_t size);
  *  The memory allocation flag should be either #hipDeviceMallocDefault,
  *  #hipDeviceMallocFinegrained, #hipDeviceMallocUncached, or #hipMallocSignalMemory.
  *  If the flag is any other value, the API returns #hipErrorInvalidValue.
+ *
+ *  @note On devices without fine-grained device memory, a #hipDeviceMallocFinegrained request
+ *  may allocate coarse-grained memory instead. Applications that require fine-grained coherency
+ *  should query #hipDeviceAttributeFineGrainSupport with #hipDeviceGetAttribute before allocating.
  *
  *  @returns #hipSuccess, #hipErrorOutOfMemory, #hipErrorInvalidValue (bad context, null *ptr)
  *
