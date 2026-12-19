@@ -20,8 +20,8 @@
 #define LOG_INFO(...)              ((void)0)
 #define LOG_TRACE(...)             ((void)0)
 
-// Device-side. Unlike rocSHMEM's LOGD (which reads __constant__ logd_constants
-// for the PE/flags), the GIN build carries no device globals, so these emit a
+// Device-side. Unlike rocSHMEM's LOGD (which reads constmem.logd for the
+// PE/flags), the GIN build carries no device globals, so these emit a
 // plain constmem-free device printf gated at compile time on BUILD_DEBUG_DEVICE.
 #define LOGD_ERROR_ABORT(fmt, ...) do { LOGD_ERROR(fmt, ##__VA_ARGS__); __builtin_trap(); } while (0)
 #if defined(BUILD_DEBUG_DEVICE)
