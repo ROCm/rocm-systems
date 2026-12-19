@@ -176,6 +176,8 @@ poll_timeout_ms()
 struct processor_state
 {
     std::unordered_map<uint32_t, pair_state> by_gpu = {};
+    // Drained EOPs awaiting resolution; empty between batches.
+    kernel_end_run<signal_less_hub_t> ends = {};
 
     pair_state& for_gpu(uint32_t gpu_id)
     {
@@ -315,6 +317,7 @@ struct reader_state
     ~reader_state();
 
     reader_state(const reader_state&) = delete;
+
     reader_state& operator=(const reader_state&) = delete;
 };
 
@@ -646,7 +649,9 @@ session_has_pending(const dlog_session& s)
 // STAGE 2, processor thread: pairs start/eop and drives the hub's time-as-
 // generation resolution. All the lock-taking work lives here, off
 // the ring-reading path. It runs no client callback itself; hand_off_proven()
-// submits to the task group. Exactly one hub lock per record, no map, no clock.
+// submits to the task group. EOPs resolve in runs of up to kernel_end_run::kLength
+// under one hub lock, and each run is one emitter task: per-kernel lock and task
+// traffic would contend with every enqueuing thread on every GPU.
 uint64_t
 process_batch(processor_state& proc, const record_batch& batch)
 {
@@ -664,29 +669,36 @@ process_batch(processor_state& proc, const record_batch& batch)
         _pairing.last_evict_ns = batch.now_ns;
     }
 
-    return pair_records(
+    auto& _hub    = signal_less_hub();
+    auto  _on_run = [](signal_less_batch_t&& proven, size_t ends) {
+        if(!proven.empty()) note_signal_less(signal_less_counter::eop_proven, proven.size());
+        if(proven.size() != ends)
+            note_signal_less(signal_less_counter::eop_unmatched, ends - proven.size());
+        hand_off_proven(std::move(proven));
+    };
+
+    const auto _seen = pair_records(
         batch.records.data(),
         batch.records.size(),
         _pairing,
         batch.now_ns,
-        [_gpu](const drained_record& rec) {
+        [_gpu, &proc, &_hub, &_on_run](const drained_record& rec) {
             // gpu_id stamped from the ring this record came from: a record can only
             // ever match a dispatch enqueued on the same GPU. No generation.
-            auto key =
-                correlation_key{doorbell_off_to_page_slot(rec.doorbell_off), rec.dispatch_id, _gpu};
-            auto _start = rec.start_known ? std::optional<uint64_t>{rec.start_ticks} : std::nullopt;
-
             // Signal-less: this EOP IS the completion event. The hub selects the
             // entry whose window contains the START tick.
-            if(auto _proven =
-                   signal_less_hub().record_kernel_end(key, _start, rec.end_ticks, rec.region))
-            {
-                note_signal_less(signal_less_counter::eop_proven);
-                hand_off_proven(std::move(*_proven));
-                return;
-            }
-            note_signal_less(signal_less_counter::eop_unmatched);
+            proc.ends.add(
+                _hub,
+                signal_less_hub_t::kernel_end{
+                    correlation_key{
+                        doorbell_off_to_page_slot(rec.doorbell_off), rec.dispatch_id, _gpu},
+                    rec.start_known ? std::optional<uint64_t>{rec.start_ticks} : std::nullopt,
+                    rec.end_ticks,
+                    rec.region},
+                _on_run);
         });
+    proc.ends.flush(_hub, _on_run);
+    return _seen;
 }
 
 // A processor backlog peak is not a loss: those batches were copied out of the
@@ -1129,7 +1141,9 @@ reader_loop()
         {
             uint64_t v = 0;
             while(::read(fds[kControlPollSlot].fd, &v, sizeof(v)) == sizeof(v))
-            {}
+            {
+                // Drain unread events to avoid an immediate poll rewake.
+            }
         }
 
         // Consume each woken stream's kernel notify count BEFORE draining. The

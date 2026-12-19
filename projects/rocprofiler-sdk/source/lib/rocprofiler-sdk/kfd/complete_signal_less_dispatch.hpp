@@ -26,6 +26,7 @@
 #include "lib/rocprofiler-sdk/kfd/correlation_types.hpp"
 
 #include <cstdint>
+#include <exception>
 #include <optional>
 #include <utility>
 
@@ -240,6 +241,26 @@ run_complete_signal_less_dispatch(const std::optional<uint64_t>& start_ticks,
     // has no record to produce, so there is deliberately no branch for it.
     if(_outcome == finalize_outcome::result_ready) emit(_start_ns, _end_ns);
     return _outcome;
+}
+
+// Complete every record of a batch in order. A throwing completion must not strand
+// the records after it, so all run and the FIRST exception is rethrown at the end.
+template <typename BatchT, typename CompleteFn>
+void
+run_complete_signal_less_batch(BatchT& batch, CompleteFn&& complete)
+{
+    auto _first_error = std::exception_ptr{};
+    for(auto& _record : batch)
+    {
+        try
+        {
+            complete(std::move(_record));
+        } catch(...)
+        {
+            if(!_first_error) _first_error = std::current_exception();
+        }
+    }
+    if(_first_error) std::rethrow_exception(_first_error);
 }
 
 }  // namespace kfd
