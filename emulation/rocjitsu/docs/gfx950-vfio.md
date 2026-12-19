@@ -100,6 +100,24 @@ for boot and shutdown in the host's `timeout`. The launcher's
   Iris skips the 128-row copy-engine gather. Leave the mask unset for
   DeepSeek V3 and Llama 4 Scout.
 
+### Run the Iris test corpus
+
+The rocjitsu-test-corpus Iris suite includes gfx942 and gfx950 two- and
+eight-rank points and three two-rank gfx1250 TDM collectives. Generate a
+configuration from the matching device profile in the rocjitsu tree.
+
+```sh
+python3 scripts/make-iris-config.py --target gfx950 --ranks 8 \
+  --output /tmp/iris-gfx950-8.json
+```
+
+Supply the generated file to the VFIO launcher or to `rocjitsu --daemon`.
+Use `amdgpu.vramlimit=4096` with the generated 4 GiB BAR. For gfx942,
+install the distribution's GC 9.4.3 and SDMA 4.4.2 firmware in the
+guest. For gfx1250, use the stock MES guest settings in
+`docs/qemu-vfio.md`. The corpus checkout's `corpus/iris/README.md`
+lists the Python packages, XIO build and pytest commands for each mode.
+
 ### Check both copy-engine paths
 
 For two GPUs with 4 GiB of VRAM each, use this as the guest workload
