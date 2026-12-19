@@ -6,6 +6,10 @@
 /// clocked driver that chooses which waves issue.
 
 #include "compute_unit_test_util.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
@@ -20,6 +24,8 @@
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/plugins/memory_access_observation.h"
+#include "simdojo/sim/clock_domain.h"
+#include "simdojo/sim/simulation.h"
 #include "util/statistics.h"
 
 #include <gtest/gtest.h>
@@ -32,6 +38,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -55,7 +62,8 @@ constexpr uint32_t kVgprs = 256;
 /// Initialize the two-slot CU in @p cu over @p memory.
 void make_cu(std::unique_ptr<ComputeUnitCore> &cu, GpuMemory &memory, L2Cache &l2,
              rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Rdna4,
-             MemoryWaitDiagnostics wait_diagnostics = MemoryWaitDiagnostics::Warn) {
+             MemoryWaitDiagnostics wait_diagnostics = MemoryWaitDiagnostics::Warn,
+             simdojo::ExecMode mode = simdojo::ExecMode::FUNCTIONAL) {
   l2.set_backing_memory(&memory);
   ComputeUnitCore::Config config{};
   config.arch = arch;
@@ -65,7 +73,7 @@ void make_cu(std::unique_ptr<ComputeUnitCore> &cu, GpuMemory &memory, L2Cache &l
   config.vgprs_per_wf = kVgprs;
   config.lds_size_kb = 64;
   ASSERT_NO_FATAL_FAILURE(
-      rocjitsu::test::initialize_compute_unit(cu, "clocked_cu", config, &memory, &l2));
+      rocjitsu::test::initialize_compute_unit(cu, "clocked_cu", config, &memory, &l2, mode));
 }
 
 /// A statistics scope that records only the metrics named in @p include.
@@ -144,6 +152,98 @@ protected:
   std::array<Wavefront *, kSlots> waves{};
 };
 
+void expect_shader_reads(IsaFamily arch, simdojo::Tick phase, simdojo::Tick restored_ticks,
+                         uint64_t restored_cycles) {
+  const auto domain = simdojo::ClockDomain::create("shader", 3'000'000'000, phase);
+  ASSERT_TRUE(domain.succeeded());
+  const auto &clock = domain.value();
+  for (uint32_t threads : {1u, 2u}) {
+    SCOPED_TRACE(threads);
+    GpuMemory memory{"memory"};
+    L2Cache l2{"l2"};
+    std::unique_ptr<ComputeUnitCore> unit;
+    ASSERT_NO_FATAL_FAILURE(
+        make_cu(unit, memory, l2, arch, MemoryWaitDiagnostics::Warn, simdojo::ExecMode::CLOCKED));
+    auto *cu = unit.get();
+    ASSERT_TRUE(cu->bind_issue_driver(clock, [] {}).succeeded());
+    cu->restore_model_realtime(restored_ticks);
+    cu->restore_cycle_count(41);
+    for (uint8_t i = 0; i < 3; ++i) {
+      const auto dest = static_cast<uint8_t>(i * 2);
+      if (arch == IsaFamily::Cdna5) {
+        const auto read = cdna5::build_sop1(cdna5::kSGetShaderCyclesU64, {.sdst = dest});
+        memory.write32(kProgram + i * 4, read[0]);
+      } else {
+        const auto read = cdna3::build_smem(cdna3::kSMemtime, {.sdata = dest});
+        memory.write32(kProgram + i * 8, read[0]);
+        memory.write32(kProgram + i * 8 + 4, read[1]);
+      }
+    }
+
+    simdojo::SimulationEngine engine({.num_threads = threads});
+    auto root = std::make_unique<simdojo::CompositeComponent>("root");
+    root->add_child(std::move(unit));
+    engine.topology().set_root(std::move(root));
+    ASSERT_TRUE(engine.topology()
+                    .partition_manual(
+                        threads, [&](simdojo::Component *c) { return c == cu ? threads - 1 : 0; })
+                    .succeeded());
+    ASSERT_TRUE(engine.create().succeeded());
+    Wavefront *wave = cu->dispatch_wf(0, kProgram, kSgprs, kVgprs);
+    ASSERT_NE(wave, nullptr);
+
+    constexpr uint64_t kFirstEdge = 301;
+    uint64_t edge = kFirstEdge;
+    simdojo::Event issue(
+        cu, simdojo::EventType::TIMER_CALLBACK, [&](simdojo::Tick now, simdojo::Message *) {
+          if (edge == kFirstEdge) {
+            wave->delay_nop_issue(1);
+            cu->skip_idle_issue_cycles(1);
+          }
+          EXPECT_EQ(cu->run_issue_cycle(1), 1u);
+          EXPECT_EQ(wave->cu().shader_cycles(), restored_cycles + edge);
+          EXPECT_EQ(wave->realtime_timestamp(),
+                    (restored_ticks + now) / (simdojo::TICKS_PER_SECOND / 1'000'000'000));
+          ++edge;
+        });
+    simdojo::Event later(engine.topology().root(), simdojo::EventType::TIMER_CALLBACK);
+    for (unsigned i = 0; i < 3; ++i) {
+      engine.schedule_event(&issue, clock.edge(kFirstEdge + i));
+    }
+    engine.schedule_event(&later, clock.edge(999));
+    ASSERT_EQ(engine.run().reason, simdojo::ExitReason::COMPLETED);
+
+    EXPECT_EQ(cu->cycle_count(), 45u);
+    for (unsigned i = 0; i < 3; ++i) {
+      const auto read =
+          wave->debug_read_sgpr(i * 2) | (uint64_t{wave->debug_read_sgpr(i * 2 + 1)} << 32);
+      EXPECT_EQ(read, restored_cycles + kFirstEdge + i) << "read " << i;
+    }
+    if (threads > 1) {
+      // Only partition zero advanced past the shader's last edge.
+      EXPECT_EQ(engine.global_time(), clock.edge(999));
+      EXPECT_EQ(cu->model_realtime_timestamp(), restored_ticks + clock.edge(kFirstEdge + 2));
+    }
+    wave->halt();
+  }
+}
+
+TEST(ClockedShaderTimeTest, SamplesTheIssuePartitionAndPreservesRelativeNopDelays) {
+  expect_shader_reads(IsaFamily::Cdna3, 1700, 2 * simdojo::TICKS_PER_SECOND, 6'000'000'000);
+}
+
+TEST(ClockedShaderTimeTest, Gfx1250ReadsCyclesOnSuccessiveIssueEdges) {
+  expect_shader_reads(IsaFamily::Cdna5, 1700, 0, 0);
+}
+
+TEST(ClockedShaderTimeTest, FractionalEpochPreservesUnitIncrements) {
+  // With phase one, edge one of a 3 GHz domain falls at tick 334.
+  for (const auto arch : {IsaFamily::Cdna3, IsaFamily::Cdna5}) {
+    SCOPED_TRACE(static_cast<unsigned>(arch));
+    expect_shader_reads(arch, 1, 2 * simdojo::TICKS_PER_SECOND + 334, 6'000'000'001);
+  }
+}
+
 TEST_F(ClockedIssueCycleTest, IssuesOnlySelectedSlots) {
   EXPECT_EQ(cu->run_issue_cycle(0b10), 0b10u);
   EXPECT_EQ(waves[0]->pc, kProgram);
@@ -157,6 +257,115 @@ TEST_F(ClockedIssueCycleTest, IssuesOnlySelectedSlots) {
   EXPECT_EQ(cu->run_issue_cycle(0b11), 0b11u);
   EXPECT_EQ(waves[0]->pc, kProgram + 4);
   EXPECT_EQ(waves[1]->pc, kProgram + 8);
+}
+
+TEST_F(ClockedIssueCycleTest, RecordsOnlyWhatIssuedAndOwnsTheEncoding) {
+  std::array<ComputeUnitCore::IssueRecord, kSlots> records;
+  EXPECT_EQ(cu->run_issue_cycle(1, records), 1u);
+  const auto &first = records[0];
+  EXPECT_EQ(first.pc, kProgram);
+  EXPECT_EQ(first.generation, waves[0]->dispatch_generation());
+  ASSERT_EQ(first.encoding().size(), 1u);
+  EXPECT_EQ(first.encoding()[0], kMovS5);
+  EXPECT_EQ(first.charges.size, 0);
+  EXPECT_EQ(records[1].word_count, 0u);
+  EXPECT_EQ(cu->run_issue_cycle(2, records), 2u);
+  memory.write32(kProgram, kEndpgm);
+  EXPECT_EQ(first.encoding()[0], kMovS5);
+}
+
+TEST_F(ClockedIssueCycleTest, FlatAllocatesBothCountersButOnlyAddressedDomainsRespond) {
+  constexpr uint32_t address = 0x70000;
+  // flat_load_b32 v0, v[2:3] from global memory, then an ordinary ALU instruction.
+  memory.write32(kVectorProgram, 0xec05007c);
+  memory.write32(kVectorProgram + 4, 0);
+  memory.write32(kVectorProgram + 8, 2);
+  memory.write32(kVectorProgram + 12, kMovS5);
+  memory.write32(address, 42);
+  Wavefront &wave = *waves[0];
+  wave.pc = kVectorProgram;
+  wave.set_exec(1);
+  const uint32_t base = wave.vgpr_alloc().base;
+  cu->write_vgpr(base + 2, 0, address);
+  cu->write_vgpr(base + 3, 0, 0);
+  std::array<ComputeUnitCore::IssueRecord, kSlots> records;
+  ASSERT_EQ(cu->run_issue_cycle(1, records), 1u);
+  EXPECT_EQ(cu->read_vgpr(base, 0), 42u);
+  EXPECT_EQ(records[0].charges.size, 2);
+  ASSERT_EQ(records[0].response_tokens().size, 1);
+  EXPECT_EQ(records[0].response_tokens().types[0], WaitCounterType::LOADCNT);
+  ASSERT_EQ(cu->run_issue_cycle(1, records), 1u);
+  EXPECT_EQ(records[0].charges.size, 0);
+  EXPECT_EQ(records[0].response_tokens().size, 0);
+}
+
+TEST_F(ClockedIssueCycleTest, RetirementStaysOnTheProducingThread) {
+  waves[0]->set_dispatch_id(7);
+  cu->begin_workgroup(7, 0, 1);
+  unsigned completed = 0;
+  const auto owner = std::this_thread::get_id();
+  cu->set_retirement_handler([&](std::span<const ComputeUnitCore::RetiredWorkgroup> groups) {
+    EXPECT_EQ(std::this_thread::get_id(), owner);
+    ASSERT_EQ(groups.size(), 1u);
+    EXPECT_EQ(groups.front().dispatch_id, 7u);
+    ++completed;
+  });
+  cu->set_notification_flush_hook_for_testing([&] {
+    // Queue teardown can take a wave guard between unlock and publication.
+    std::thread teardown([&] { cu->with_wave_state_locked([] {}); });
+    teardown.join();
+    EXPECT_EQ(completed, 0u);
+  });
+  cu->with_wave_state_locked([&] { waves[0]->halt(); });
+  EXPECT_EQ(completed, 1u);
+  cu->set_retirement_handler({});
+}
+
+TEST_F(ClockedIssueCycleTest, IdleAdvanceHonorsNopSleepAndReadyWaiters) {
+  waves[0]->delay_nop_issue(3);
+  waves[0]->set_sleep_cycles(5);
+  waves[1]->set_sleep_cycles(Wavefront::kSleepForever);
+  ASSERT_TRUE(cu->issue_cycle_idle());
+  cu->skip_idle_issue_cycles(5);
+  EXPECT_EQ(cu->cycle_count(), 5u);
+  EXPECT_EQ(waves[0]->sleep_cycles(), 3u);
+  EXPECT_EQ(waves[1]->sleep_cycles(), Wavefront::kSleepForever);
+  waves[0]->set_debug_suspended(true);
+  cu->skip_idle_issue_cycles(10);
+  EXPECT_EQ(waves[0]->sleep_cycles(), 3u);
+  waves[0]->set_debug_suspended(false);
+  waves[0]->set_state(WfState::WAITCNT);
+  EXPECT_FALSE(cu->issue_cycle_idle());
+  cu->run_issue_cycle(0);
+  EXPECT_EQ(waves[0]->state(), WfState::RUNNING);
+  waves[1]->set_state(WfState::BARRIER);
+  EXPECT_FALSE(cu->issue_cycle_idle());
+}
+
+TEST_F(ClockedIssueCycleTest, HeldSlotsStayDormantAcrossPausesAndRejectStaleLaunches) {
+  waves[0]->halt();
+  const uint64_t old = waves[1]->dispatch_generation();
+  waves[1]->halt();
+  std::array<Wavefront *, kSlots> held;
+  ASSERT_EQ(cu->dispatch_wfs(held, 0, kProgram, kSgprs, kVgprs, 0, UINT32_MAX,
+                             ComputeUnitCore::Launch::Held),
+            kSlots);
+  auto &wave = *held[1];
+  EXPECT_TRUE(cu->has_active_wfs());
+  EXPECT_FALSE(cu->has_runnable_wfs());
+  wave.set_runtime_suspended(true);
+  EXPECT_FALSE(cu->has_runnable_wfs());
+  wave.set_runtime_suspended(false);
+  wave.set_debug_suspended(true);
+  EXPECT_FALSE(cu->has_runnable_wfs());
+  wave.set_debug_suspended(false);
+  EXPECT_FALSE(cu->has_runnable_wfs());
+  EXPECT_FALSE(cu->launch_wave(wave, old));
+  EXPECT_EQ(cu->run_issue_cycle(3), 0u);
+  EXPECT_TRUE(cu->launch_wave(wave, wave.dispatch_generation()));
+  EXPECT_FALSE(cu->launch_wave(wave, wave.dispatch_generation()));
+  EXPECT_TRUE(cu->has_runnable_wfs());
+  EXPECT_EQ(cu->run_issue_cycle(3), 2u);
 }
 
 TEST_F(ClockedIssueCycleTest, HaltedWaveDoesNotIssueAndLeavesItsSlot) {
@@ -580,6 +789,29 @@ TEST(ClockedIssueChargesTest, AFaultedAccessChargesNothing) {
   EXPECT_EQ(charges.size, 0u);
 }
 
+TEST(ClockedIssueChargesTest, AFaultedFlatLoadHasNoResponse) {
+  GpuMemory memory{"flat_memory"};
+  L2Cache l2{"flat_l2"};
+  GpuVm vm;
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2));
+  const auto address_space = vm.register_address_space(
+      0, std::make_shared<DataOutcomeTranslator>(VmAccessOutcome::Faulted),
+      std::make_shared<GpuMemoryPhysicalAccess>(memory));
+  ASSERT_TRUE(address_space);
+  cu->set_gpu_vm(&vm);
+  Wavefront *wave = nullptr;
+  ASSERT_NO_FATAL_FAILURE(dispatch_flat_load(*cu, memory, kGlobalData, wave));
+  wave->set_address_space(address_space);
+  std::array<ComputeUnitCore::IssueRecord, kSlots> records;
+  EXPECT_EQ(cu->run_issue_cycle(1, records), 1u);
+  EXPECT_EQ(records[0].charges.size, 0);
+  EXPECT_EQ(records[0].response_tokens().size, 0);
+  if (!wave->is_halted()) {
+    wave->halt();
+  }
+}
+
 TEST(ClockedIssueChargesTest, EachInstructionStartsAFreshRecord) {
   // The clocked driver issues instruction after instruction from a slot; the
   // record holds only the latest one's charges.
@@ -814,7 +1046,7 @@ TEST(ClockedIssueChargesTest, AFirstSignalHoldsAKmcntWaitUntilItsResponse) {
   wait.kmcnt = 0;
   slot.waiting = wait;
   EXPECT_TRUE(slot.waiting_on_counters());
-  slot.memory_returned(1, charged, 20);
+  slot.memory_returned(1, charged);
   EXPECT_FALSE(slot.waiting_on_counters());
   EXPECT_EQ(slot.memory_tokens, 0u);
   for (Wavefront *member : {wave, peer}) {

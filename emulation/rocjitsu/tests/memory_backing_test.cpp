@@ -271,8 +271,20 @@ void check_export_policy_without_memfd_xattrs() {
   ASSERT_NE(view, MAP_FAILED);
   EXPECT_EQ(view[17], 0x5a);
   EXPECT_EQ(munmap(view, 4096), 0);
-  EXPECT_EQ(rocjitsu::reopen_memory_backing(alias, O_RDWR), -1);
-  EXPECT_EQ(errno, EACCES);
+  // A caller with CAP_DAC_OVERRIDE can still reopen a mode-000 memfd.
+  // The token must enforce the same permissions as the native descriptor.
+  const int native = open(("/proc/self/fd/" + std::to_string(backing)).c_str(), O_RDWR);
+  if (native < 0) {
+    ASSERT_EQ(errno, EACCES);
+    EXPECT_EQ(rocjitsu::reopen_memory_backing(alias, O_RDWR), -1);
+    EXPECT_EQ(errno, EACCES);
+  } else {
+    ASSERT_EQ(close(native), 0);
+    const int reopened = rocjitsu::reopen_memory_backing(alias, O_RDWR);
+    ASSERT_GE(reopened, 0);
+    EXPECT_EQ(rocjitsu::fcntl_memory_backing(reopened, F_GETFL) & O_ACCMODE, O_RDWR);
+    EXPECT_EQ(close(reopened), 0);
+  }
   ASSERT_EQ(fchmod(backing, 0600), 0);
   const int upgraded = rocjitsu::reopen_memory_backing(alias, O_RDWR);
   ASSERT_GE(upgraded, 0);

@@ -7,6 +7,8 @@
 #include "ordinary_fixture.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 
 #include <algorithm>
 #include <array>
@@ -23,6 +25,76 @@ namespace rocjitsu::test {
 
 inline constexpr std::array<OrdinaryTargetCase, 2> kCdna5OrdinaryAddressCases = {
     kOrdinaryTargetCases[0], kOrdinaryTargetCases[1]};
+inline constexpr std::array<OrdinaryTargetCase, 4> kRdna4OrdinaryAddressCases = {
+    kOrdinaryTargetCases[2], kOrdinaryTargetCases[3], kOrdinaryTargetCases[4],
+    kOrdinaryTargetCases[5]};
+
+inline std::vector<uint8_t> make_ordinary_address_fallthrough_elf(const OrdinaryTargetCase &fixture,
+                                                                  bool split_functions,
+                                                                  bool explicit_branch) {
+  const std::array<uint32_t, 3> load = ordinary_load_words(2, -4);
+  const uint32_t bookkeeping =
+      explicit_branch ? build_s_branch(0, fixture.arch).value() : kOrdinaryDelay;
+  // Both symbol layouts have the same instructions: load at 4, function/block
+  // boundary at 24, invalidate at 28, then a second independent acquire.
+  std::vector<uint32_t> words = {ordinary_vccz_branch(5, fixture.arch)};
+  words.insert(words.end(), load.begin(), load.end());
+  words.insert(words.end(),
+               {kOrdinaryWaitLoadZero, bookkeeping, build_s_nop(0, fixture.arch).value()});
+  words.insert(words.end(), kOrdinaryAcquireCache.begin(), kOrdinaryAcquireCache.end());
+  append_ordinary_invalidate_wait(words, fixture.arch);
+  const std::vector<uint32_t> later = ordinary_acquire_words(fixture.arch, 2, 4);
+  words.insert(words.end(), later.begin(), later.end());
+  words.push_back(build_s_endpgm(fixture.arch).value());
+  std::vector<uint8_t> image = make_amdgpu_kernel_elf(words, 0, 3, fixture.machine, 3, 0, false,
+                                                      false, false, false, fixture.wave == 32);
+  image[EI_DATA] = ELFDATA2LSB;
+  image[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
+  const uint64_t text_size = words.size() * sizeof(uint32_t);
+  if (!add_ordinary_function_symbol(image, 0, split_functions ? 24 : text_size, "test_kernel") ||
+      (split_functions && !add_ordinary_function_symbol(image, 24, text_size - 24, "cache_helper")))
+    return {};
+  return image;
+}
+
+struct OrdinaryAddressParityCase {
+  std::vector<uint8_t> image;
+  const char *kernel;
+  uint64_t offset;
+  const char *name;
+};
+
+inline std::vector<OrdinaryAddressParityCase>
+rdna4_ordinary_address_parity_cases(const OrdinaryTargetCase &fixture) {
+  std::vector<OrdinaryAddressParityCase> cases = {
+      {.image = make_ordinary_elf(fixture, 2, 0, false, true),
+       .kernel = "test_kernel",
+       .offset = 0,
+       .name = "LaterCache"},
+      {.image = make_ordinary_poll_elf(fixture, 32),
+       .kernel = "test_kernel",
+       .offset = 128,
+       .name = "MaximumBoundedLoopPrefix"},
+  };
+  std::vector<uint32_t> combined_wait = ordinary_acquire_words(fixture.arch);
+  combined_wait[3] = 0xbfc80001u;
+  cases.push_back({.image = make_ordinary_words_elf(fixture, std::move(combined_wait)),
+                   .kernel = "test_kernel",
+                   .offset = 0,
+                   .name = "CombinedLoadCompletionWait"});
+  for (bool shared : {false, true}) {
+    const uint64_t offset = shared ? 512 : 0;
+    std::vector<uint8_t> image =
+        shared ? make_shared_ordinary_elf(fixture) : make_ordinary_elf(fixture);
+    if (!zero_ordinary_function_size(image, offset))
+      image.clear();
+    cases.push_back({.image = std::move(image),
+                     .kernel = shared ? "test_kernel0" : "test_kernel",
+                     .offset = offset,
+                     .name = shared ? "ZeroSizedHelper" : "ZeroSizedKernel"});
+  }
+  return cases;
+}
 
 inline std::array<uint32_t, 3> cdna5_ordinary_address_words(uint32_t scope = 2, int32_t offset = 0,
                                                             bool modifiers = false) {
@@ -44,6 +116,34 @@ inline std::vector<uint8_t> make_cdna5_ordinary_address_elf(const OrdinaryTarget
                                                             uint32_t scope = 2, int32_t offset = 0,
                                                             bool modifiers = false) {
   const std::array<uint32_t, 3> load = cdna5_ordinary_address_words(scope, offset, modifiers);
+  std::vector<uint32_t> words = ordinary_acquire_words(fixture.arch, scope, offset, true);
+  std::copy(load.begin(), load.end(), words.begin());
+  return make_ordinary_words_elf(fixture, std::move(words));
+}
+
+inline std::array<uint32_t, 3> modern_ordinary_address_words(const OrdinaryTargetCase &fixture,
+                                                             uint32_t scope = 2, int32_t offset = 0,
+                                                             bool modifiers = false) {
+  if (fixture.arch == IsaFamily::Cdna5)
+    return cdna5_ordinary_address_words(scope, offset, modifiers);
+  const uint8_t flag = static_cast<uint8_t>(modifiers);
+  return rdna4::build_vglobal(rdna4::kGlobalLoadB32Vglobal,
+                              {.saddr = 4,
+                               .nv = flag,
+                               .vdst = 7,
+                               .sve = flag,
+                               .scope = static_cast<uint8_t>(scope),
+                               .th = modifiers ? uint8_t{6} : uint8_t{0},
+                               .vsrc = modifiers ? uint8_t{6} : uint8_t{0},
+                               .vaddr = 10,
+                               .ioffset = static_cast<uint32_t>(offset) & 0xffffffu});
+}
+
+inline std::vector<uint8_t> make_modern_ordinary_address_elf(const OrdinaryTargetCase &fixture,
+                                                             uint32_t scope = 2, int32_t offset = 0,
+                                                             bool modifiers = false) {
+  const std::array<uint32_t, 3> load =
+      modern_ordinary_address_words(fixture, scope, offset, modifiers);
   std::vector<uint32_t> words = ordinary_acquire_words(fixture.arch, scope, offset, true);
   std::copy(load.begin(), load.end(), words.begin());
   return make_ordinary_words_elf(fixture, std::move(words));

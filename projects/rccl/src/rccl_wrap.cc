@@ -37,6 +37,7 @@ THE SOFTWARE.
 #include "info.h"
 #include "ce_coll.h"
 #include "algorithms/dda/all_reduce/dda_all_reduce.h"
+#include "algorithms/direct_a2a/all_reduce/direct_a2a_all_reduce.h"
 #include "algorithms/dda/all_gather/dda_all_gather.h"
 #include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
 #if defined(ENABLE_ROCSHMEM_GIN)
@@ -1152,6 +1153,9 @@ ncclResult_t rcclGetAlgoName(int algo, const char** algoName) {
     case rcclAddonAlgos_t::RCCL_HOST_HIER_ALLREDUCE:
       *algoName = "HierAR";
       break;
+    case rcclAddonAlgos_t::RCCL_DIRECT_A2A:
+      *algoName = "DIRECT_A2A";
+      break;
     case rcclAddonAlgos_t::RCCL_FP8_WIDEN_REDUCESCATTER:
       *algoName = "Fp8Wide";
       break;
@@ -2263,6 +2267,15 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
       INFO(NCCL_TUNING, "AR symk disqualified: msgBytes=%zu < symMinR2=%zu", msgBytes, symMinR2);
     if (!query && symkRequested && symSuppressedByMax)
       INFO(NCCL_TUNING, "AR symk disqualified: msgBytes=%zu > symMaxR2=%zu", msgBytes, symMaxR2);
+
+    // gfx1151 one-GPU-per-node NET path. Its topology gate is disjoint from CE (nNodes == 1) and DDA, so it
+    // returns directly instead of joining the candidate search below. The implicit launch order, which this path
+    // cannot take, is rank-local and so decided in CommInit: a rank under it leaves the whole comm without scratch.
+    if (!symEligible && (!ceCapturing || comm->directA2aGraph) && ncclGroupDepth == 0 &&
+        rcclDirectA2aAllReduceEligible(comm, count, datatype, op)) {
+      decision->algo = RCCL_DIRECT_A2A;
+      return rcclSelectDone("AR", query, decision);
+    }
 
 
   // develop's single "will CE AllReduce service this call" gate (collectives.cc

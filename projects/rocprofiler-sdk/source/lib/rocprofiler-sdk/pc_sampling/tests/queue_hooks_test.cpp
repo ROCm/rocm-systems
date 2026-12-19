@@ -33,6 +33,7 @@
 #    include "lib/rocprofiler-sdk/hsa/hsa.hpp"
 #    include "lib/rocprofiler-sdk/hsa/queue_controller.hpp"
 #    include "lib/rocprofiler-sdk/pc_sampling/cid_manager.hpp"
+#    include "lib/rocprofiler-sdk/pc_sampling/hsa_adapter.hpp"
 #    include "lib/rocprofiler-sdk/pc_sampling/parser/pc_record_interface.hpp"
 #    include "lib/rocprofiler-sdk/pc_sampling/service.hpp"
 #    include "lib/rocprofiler-sdk/pc_sampling/types.hpp"
@@ -44,6 +45,30 @@
 
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
 using namespace rocprofiler::counters::test_constants;
+namespace pcs = rocprofiler::pc_sampling;
+
+namespace rocprofiler
+{
+namespace hsa
+{
+class PCSamplingQueueHooksFakeQueue : public Queue
+{
+public:
+    PCSamplingQueueHooksFakeQueue(const AgentCache& agent, rocprofiler_queue_id_t id)
+    : Queue(agent, get_api_table())
+    , m_agent(agent)
+    , m_id(id)
+    {}
+
+    const AgentCache&      get_agent() const final { return m_agent; }
+    rocprofiler_queue_id_t get_id() const final { return m_id; }
+
+private:
+    const AgentCache&      m_agent;
+    rocprofiler_queue_id_t m_id = {};
+};
+}  // namespace hsa
+}  // namespace rocprofiler
 #endif
 
 namespace
@@ -77,44 +102,149 @@ TEST(pc_sampling_queue_hooks, is_configured_on_agent_unconfigured)
 
 TEST(pc_sampling_queue_hooks, exit_hook_unmarked_packet_is_noop)
 {
-    auto packet = rocprofiler::hsa::packet_data_t{};
+    rocprofiler::hsa::rocprofiler_packet                    kern_pkt{};
+    std::shared_ptr<rocprofiler::hsa::queue_info_session_t> null_session;
+    rocprofiler::hsa::packet_data_t                         packet{};
+    rocprofiler::hsa::inst_pkt_t                            inst_pkt{};
+
     EXPECT_FALSE(packet.has_pc_sampling_ref);
-    rocprofiler::pc_sampling::kernel_dispatch_phase_exit_hook(packet, nullptr);
+
+    rocprofiler::pc_sampling::kernel_dispatch_phase_exit_hook(
+        nullptr,
+        kern_pkt,
+        null_session,
+        packet,
+        inst_pkt,
+        rocprofiler::kernel_dispatch::profiling_time{});
+
+    SUCCEED();
 }
 
-TEST(pc_sampling_queue_hooks, exit_hook_null_correlation_is_noop)
+TEST(pc_sampling_queue_hooks, exit_hook_marked_packet_with_null_session_is_noop)
 {
-    auto packet                = rocprofiler::hsa::packet_data_t{};
+    rocprofiler::hsa::rocprofiler_packet                    kern_pkt{};
+    std::shared_ptr<rocprofiler::hsa::queue_info_session_t> null_session;
+    rocprofiler::hsa::packet_data_t                         packet{};
+    rocprofiler::hsa::inst_pkt_t                            inst_pkt{};
+
     packet.has_pc_sampling_ref = true;
-    rocprofiler::pc_sampling::kernel_dispatch_phase_exit_hook(packet, nullptr);
+
+    rocprofiler::pc_sampling::kernel_dispatch_phase_exit_hook(
+        nullptr,
+        kern_pkt,
+        null_session,
+        packet,
+        inst_pkt,
+        rocprofiler::kernel_dispatch::profiling_time{});
+
+    SUCCEED();
 }
 
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
-TEST(pc_sampling_queue_hooks, completion_retires_owned_reference_without_queue)
+// The ROCr table entries below are plain function pointers, so the fakes cannot capture.
+int          pcs_flush_count  = 0;
+hsa_status_t pcs_start_status = HSA_STATUS_SUCCESS;
+
+class pc_sampling_ring_reuse : public ::testing::Test
 {
-    using namespace rocprofiler;
-    constexpr auto agent_id    = rocprofiler_agent_id_t{424243};
-    auto           pcs_session = std::make_shared<pc_sampling::PCSAgentSession>();
-    pcs_session->parser        = std::make_unique<PCSamplingParserContext>();
-    pcs_session->cid_manager =
-        std::make_unique<pc_sampling::PCSCIDManager>(pcs_session->parser.get());
-    auto& sessions = pc_sampling::get_global_pc_sampling_sessions();
-    ASSERT_TRUE(
-        sessions.wlock([&](auto& map) { return map.emplace(agent_id, pcs_session).second; }));
+protected:
+    void SetUp() override
+    {
+        pcs_flush_count  = 0;
+        pcs_start_status = HSA_STATUS_SUCCESS;
 
-    auto packet                                   = hsa::packet_data_t{};
-    packet.callback_record.dispatch_info.agent_id = agent_id;
-    auto correlation                              = context::correlation_id{2, 1, 123};
-    pc_sampling::kernel_dispatch_phase_exit_hook(packet, &correlation);
-    pcs_session->cid_manager->manage_cids_explicit([]() {});
-    EXPECT_EQ(correlation.get_ref_count(), 2u);
+        agent.id.handle      = 424244;
+        session->agent       = &agent;
+        session->hsa_agent   = hsa_agent_t{42};
+        session->parser      = std::make_unique<PCSamplingParserContext>();
+        session->cid_manager = std::make_unique<pcs::PCSCIDManager>(session->parser.get());
+        service.agent_sessions.emplace(agent.id, session);
+        ASSERT_TRUE(pcs::get_global_pc_sampling_sessions().wlock(
+            [&](auto& map) { return map.emplace(agent.id, session).second; }));
 
-    packet.has_pc_sampling_ref = true;
-    pc_sampling::kernel_dispatch_phase_exit_hook(packet, &correlation);
-    EXPECT_EQ(correlation.get_ref_count(), 2u);
-    pcs_session->cid_manager->manage_cids_explicit([]() {});
-    EXPECT_EQ(correlation.get_ref_count(), 1u);
-    sessions.wlock([&](auto& map) { map.erase(agent_id); });
+        auto& table = rocprofiler::hsa::get_table();
+        saved_amd   = table.amd_ext_;
+        saved_pcs   = table.pc_sampling_ext_;
+        amd         = *saved_amd;
+        sampling    = *saved_pcs;
+        amd.hsa_amd_queue_get_info_fn =
+            [](hsa_queue_t*, hsa_queue_info_attribute_t attr, void* out) {
+                if(attr == HSA_AMD_QUEUE_INFO_AGENT)
+                    *static_cast<hsa_agent_t*>(out) = hsa_agent_t{42};
+                else if(attr == HSA_AMD_QUEUE_INFO_DOORBELL_ID)
+                    *static_cast<uint64_t*>(out) = 8;
+                else
+                    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+                return HSA_STATUS_SUCCESS;
+            };
+        sampling.hsa_ven_amd_pcs_start_fn = [](hsa_ven_amd_pcs_t) { return pcs_start_status; };
+        sampling.hsa_ven_amd_pcs_stop_fn  = [](hsa_ven_amd_pcs_t) { return HSA_STATUS_SUCCESS; };
+        sampling.hsa_ven_amd_pcs_flush_fn = [](hsa_ven_amd_pcs_t) {
+            ++pcs_flush_count;
+            return HSA_STATUS_SUCCESS;
+        };
+        table.amd_ext_         = &amd;
+        table.pc_sampling_ext_ = &sampling;
+
+        queue.size = 64;
+    }
+
+    void TearDown() override
+    {
+        auto& table            = rocprofiler::hsa::get_table();
+        table.amd_ext_         = saved_amd;
+        table.pc_sampling_ext_ = saved_pcs;
+        pcs::get_global_pc_sampling_sessions().wlock([&](auto& map) { map.erase(agent.id); });
+    }
+
+    // Legacy path: ROCr invokes the marker callback with the packet's ring index.
+    void dispatch_marker(uint64_t index)
+    {
+        auto packet = pcs::hsa::generate_marker_packet_for_kernel(nullptr, {}, index + 1);
+        packet.marker.callback(&packet.marker, &queue, index);
+    }
+
+    rocprofiler_agent_t                       agent     = {};
+    std::shared_ptr<pcs::PCSAgentSession>     session   = std::make_shared<pcs::PCSAgentSession>();
+    rocprofiler::context::pc_sampling_service service   = {};
+    AmdExtTable*                              saved_amd = nullptr;
+    PcSamplingExtTable*                       saved_pcs = nullptr;
+    AmdExtTable                               amd       = {};
+    PcSamplingExtTable                        sampling  = {};
+    hsa_queue_t                               queue     = {};
+};
+
+TEST_F(pc_sampling_ring_reuse, flush_skipped_only_before_first_start)
+{
+    dispatch_marker(0);
+    dispatch_marker(64);
+    EXPECT_EQ(pcs_flush_count, 0);
+
+    pcs::hsa::pc_sampling_service_start(&service);
+    dispatch_marker(128);  // The dispatches before start still populated the parser.
+    EXPECT_EQ(pcs_flush_count, 1);
+
+    pcs::hsa::pc_sampling_service_stop(&service);
+    EXPECT_EQ(pcs_flush_count, 2);  // Explicit drain.
+
+    dispatch_marker(192);  // Stopping does not disable collision handling.
+    EXPECT_EQ(pcs_flush_count, 3);
+    dispatch_marker(193);  // A fresh slot still needs no flush.
+    EXPECT_EQ(pcs_flush_count, 3);
+
+    pcs::hsa::pc_sampling_service_start(&service);
+    dispatch_marker(257);
+    EXPECT_EQ(pcs_flush_count, 4);
+}
+
+TEST_F(pc_sampling_ring_reuse, failed_start_still_enables_flush)
+{
+    pcs_start_status = HSA_STATUS_ERROR;
+    pcs::hsa::pc_sampling_service_start(&service);
+
+    dispatch_marker(0);
+    dispatch_marker(64);
+    EXPECT_EQ(pcs_flush_count, 1);
 }
 
 TEST(pc_sampling_queue_hooks, dispatch_provenance_controls_reference_retirement)
@@ -164,19 +294,33 @@ TEST(pc_sampling_queue_hooks, dispatch_provenance_controls_reference_retirement)
         rocprofiler::common::scope_destructor{[&]() { hsa_ready.store(prev_ready); }};
     ASSERT_TRUE(rocprofiler::pc_sampling::is_configured_on_agent(rocp_agent->id));
 
+    auto queue =
+        rocprofiler::hsa::PCSamplingQueueHooksFakeQueue(agent, rocprofiler_queue_id_t{.handle = 1});
+
     const auto run_case = [&](bool marked, uint64_t internal_id) {
         SCOPED_TRACE(marked ? "marked dispatch" : "unmarked dispatch submitted before attachment");
         auto correlation_id =
             rocprofiler::context::correlation_id{1, rocprofiler_thread_id_t{1}, internal_id};
-        auto packet                                   = rocprofiler::hsa::packet_data_t{};
-        packet.callback_record.dispatch_info.agent_id = rocp_agent->id;
+        auto packet = rocprofiler::hsa::packet_data_t{};
         if(marked)
         {
             correlation_id.add_ref_count();
             packet.has_pc_sampling_ref = true;
         }
 
-        rocprofiler::pc_sampling::kernel_dispatch_phase_exit_hook(packet, &correlation_id);
+        auto session = std::make_shared<rocprofiler::hsa::queue_info_session_t>(
+            rocprofiler::hsa::queue_info_session_t{.queue          = queue,
+                                                   .correlation_id = &correlation_id});
+        auto kernel_packet = rocprofiler::hsa::rocprofiler_packet{};
+        auto inst_packets  = rocprofiler::hsa::inst_pkt_t{};
+
+        rocprofiler::pc_sampling::kernel_dispatch_phase_exit_hook(
+            &queue,
+            kernel_packet,
+            session,
+            packet,
+            inst_packets,
+            rocprofiler::kernel_dispatch::profiling_time{});
 
         const auto flush = []() {};
         pcs_session->cid_manager->manage_cids_explicit(flush);
