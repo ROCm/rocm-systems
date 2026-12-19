@@ -1879,7 +1879,9 @@ int rj_internal_arith_v_cvt_sr_bf8_f16_w64_gfx1250(uint64_t flags, uint64_t exec
 // gfx1250 widens OCP canonicalizing every NaN to 0xffc00000, with single FP8 CLAMP selecting
 // unsigned E5M3, whose only NaN 0xff widens to 0x7fc00000.
 // Single conversions select CVT_BYTE; packed conversions select a half with HIGH_A and write two
-// VGPRs.
+// VGPRs. Single _gfx950 FP32 widenings also accept guest FP32
+// controls plus OMOD (active when !IEEE && FLUSH_OUTPUT_DENORMALS, flushing -0.0f to +0.0f) and
+// CLAMP to [0, 1] (mapping NaNs to +0.0f unless DX10_CLAMP_OFF), preserving zero TRAPSTS in mode 3.
 int rj_internal_arith_v_cvt_f32_fp8_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
                                                const uint32_t *a);
