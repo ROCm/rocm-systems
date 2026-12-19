@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import functools
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -107,10 +108,45 @@ def s2_cases(tmp_path_factory):
     return get
 
 
+NO_GH = "tests may not run the real gh; use the fake_gh fixture of test_publish.py"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def no_real_gh(tmp_path_factory):
+    """Keeps every test off GitHub: the gh first on PATH fails, and any other gh finds no
+    token and an empty login. A test that reaches gh without fake_gh then fails, rather than
+    acting with the login of the developer who runs it."""
+    bin_dir = tmp_path_factory.mktemp("no_gh")
+    gh = bin_dir / "gh"
+    gh.write_text(f"#!/bin/sh\necho '{NO_GH}' >&2\nexit 4\n")
+    gh.chmod(0o755)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+        mp.setenv("GH_CONFIG_DIR", str(tmp_path_factory.mktemp("no_gh_config")))
+        for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):
+            mp.delenv(name, raising=False)
+        yield
+
+
+ANCHOR_HINT = (
+    "A test of the DME sync tooling edits this file at that text; if an RDC change moved the "
+    "text, update the anchor in projects/rdc/tools/tests."
+)
+
+
 def edit(root: Path, rel: str, old: str, new: str, count: int = 1) -> None:
+    """Replaces old with new in root/rel. If old is not there as written, the one text that
+    differs from it only in the widths of its runs of spaces and tabs (as when clang-format
+    realigns comments) stands in for it."""
     p = root / rel
     text = p.read_text()
-    assert text.count(old) >= 1, f"{rel}: anchor not found: {old[:80]!r}"
+    if old not in text:
+        pattern = r"[ \t]+".join(re.escape(part) for part in re.split(r"[ \t]+", old))
+        forms = set(re.findall(pattern, text))
+        assert forms, f"{rel}: anchor not found: {old[:80]!r}. {ANCHOR_HINT}"
+        assert len(forms) == 1, f"{rel}: anchor matches {len(forms)} texts: {old[:80]!r}"
+        (form,) = forms
+        new, old = new.replace(old, form), form
     p.write_text(text.replace(old, new, count))
 
 
