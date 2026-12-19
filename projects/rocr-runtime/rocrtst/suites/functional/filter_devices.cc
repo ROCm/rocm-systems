@@ -3,6 +3,7 @@
 * 
 * SPDX-License-Identifier: MIT
 */
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <vector>
@@ -142,10 +143,25 @@ void FilterDevicesTest::TestRocrVisibleDevicesFiltering() {
   }
 
   // ROCR_VISIBLE_DEVICES=GPU-XX (UUID selection)
+  // "GPU-XX" is the documented sentinel for a device that does not report a
+  // real UUID (e.g. no thunk/firmware support). RVD treats that literal as
+  // terminating and matches zero devices by design, so this subtest cannot
+  // run on hardware without UUID support.
+  static const char kNoUuidSentinel[] = "GPU-XX";
+  bool uuid_supported = !gpu_uuids.empty() &&
+      std::none_of(gpu_uuids.begin(), gpu_uuids.end(),
+                   [](const std::string& u) { return u == kNoUuidSentinel; });
+
   if (verbosity() > 0) {
     std::cout << "Testing with UUID filters." << std::endl;
   }
-  if (!gpu_uuids.empty()) {
+  if (!uuid_supported) {
+    if (verbosity() > 0) {
+      std::cout << "GPU UUID not supported on this device, skipping UUID filter subtest."
+                 << std::endl;
+      std::cout << kSubTestSeparator << std::endl;
+    }
+  } else {
     std::string uuid_filter = gpu_uuids[0];
     rocrtst::SetEnv("ROCR_VISIBLE_DEVICES", uuid_filter.c_str());
     ASSERT_SUCCESS(hsa_shut_down());
