@@ -18,6 +18,7 @@ set(TEST_SRC
     hipMemcpy3D.cc
     hipMemcpy3D_old.cc
     hipMemcpy3DAsync.cc
+    hipMemcpy3DDeepPinned.cc
     hipMemcpy3DAsync_old.cc
     hipMemcpyParam2D.cc
     hipMemcpyParam2DAsync.cc
