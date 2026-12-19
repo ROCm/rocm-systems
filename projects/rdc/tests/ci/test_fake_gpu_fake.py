@@ -493,6 +493,8 @@ print(json.dumps([st, v.build]))
         ("RDC_FAKE_GFXCLK_HOLES", "9"),
         ("RDC_FAKE_GFXCLKS", "1000,fast"),
         ("RDC_FAKE_GFXCLKS", "1,2,3,4,5,6,7,8,9"),
+        ("RDC_FAKE_XCC_BUSY", "100,busy"),
+        ("RDC_FAKE_XCC_BUSY", "1,2,3,4,5,6,7,8,9"),
         ("RDC_FAKE_CPER_LENGTH", "-1"),
         ("RDC_FAKE_CPER_BYTES", "all"),
         ("RDC_FAKE_CPER_AFID", "one"),

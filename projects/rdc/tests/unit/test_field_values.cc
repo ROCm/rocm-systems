@@ -119,6 +119,8 @@ constexpr const char* kKnobs[] = {
     "RDC_FAKE_SENTINEL",
     "RDC_FAKE_UNFILLED",
     "RDC_FAKE_VERSION_BUILD_NULL",
+    "RDC_FAKE_LISTED_FROM",
+    "RDC_FAKE_XCC_BUSY",
 };
 
 bool is_knob(const std::string& name) {
@@ -502,6 +504,161 @@ TEST(FieldValues, APartitionClockReadingOfZeroCounts) {
             });
 }
 
+// A GPU listed as one partition of a split GPU reports its partition's own GFX activity: the
+// mean busy of the XCCs its partition metrics report, not amdsmi_get_gpu_activity()'s, which in
+// the fake is the whole GPU's on each partition. The loads are those of the hardware check: none,
+// on partition 0, on partition 1, and on both.
+TEST(FieldValues, AListedPartitionReportsItsOwnUtilization) {
+  struct Load {
+    const char* xcc_busy;  // the GPU's 8 XCCs, 4 for each partition
+    int64_t util[2];       // GPU 0 (partition 0) and GPU 1 (partition 1)
+  };
+  const Load loads[] = {{"0,0,0,0,0,0,0,0", {0, 0}},
+                        {"100,100,100,100,0,0,0,0", {100, 0}},
+                        {"0,0,0,0,100,100,100,100", {0, 100}},
+                        {"100,100,100,100,100,100,100,100", {100, 100}}};
+  for (const Load& load : loads) {
+    SCOPED_TRACE(load.xcc_busy);
+    with_fake({{"RDC_FAKE_GPUS", "1"},
+               {"RDC_FAKE_PARTITIONS", "2"},
+               {"RDC_FAKE_XCC_BUSY", load.xcc_busy}},
+              [&load](RdcMetricFetcherImpl& fetcher) {
+                for (uint32_t gpu : {0u, 1u}) {
+                  SCOPED_TRACE("GPU " + std::to_string(gpu));
+                  amdsmi_gpu_metrics_t metrics = {};
+                  ASSERT_EQ(amdsmi_get_gpu_partition_metrics_info(handle_of(gpu), &metrics),
+                            AMDSMI_STATUS_SUCCESS);
+                  ASSERT_EQ(metrics.xcp_stats[0].gfx_busy_inst[3], load.util[gpu]);
+                  ASSERT_EQ(metrics.xcp_stats[0].gfx_busy_inst[4], UINT32_MAX);
+                  amdsmi_engine_usage_t usage = {};
+                  ASSERT_EQ(amdsmi_get_gpu_activity(handle_of(gpu), &usage), AMDSMI_STATUS_SUCCESS);
+                  ASSERT_EQ(usage.gfx_activity, Gpu0::GFX_ACTIVITY_PCT);
+                  rdc_field_value value = dirty_value();
+                  ASSERT_EQ(fetcher.fetch_smi_field(gpu, RDC_FI_GPU_UTIL, &value), RDC_ST_OK);
+                  EXPECT_EQ(value.status, RDC_ST_OK);
+                  EXPECT_EQ(value.type, INTEGER);
+                  EXPECT_EQ(value.value.l_int, load.util[gpu]);
+                }
+              });
+  }
+}
+
+// The mean is rounded, and only XCCs with a reading count: amd-smi reports one without as
+// UINT32_MAX.
+TEST(FieldValues, AListedPartitionsUtilizationIsTheRoundedMeanOfItsXccReadings) {
+  with_fake({{"RDC_FAKE_GPUS", "1"},
+             {"RDC_FAKE_PARTITIONS", "2"},
+             {"RDC_FAKE_XCC_BUSY", "40,41,4294967295,4294967295,33,34,34,4294967295"}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              const int64_t expected[] = {41, 34};  // 40.5 and 33.67
+              for (uint32_t gpu : {0u, 1u}) {
+                rdc_field_value value = dirty_value();
+                ASSERT_EQ(fetcher.fetch_smi_field(gpu, RDC_FI_GPU_UTIL, &value), RDC_ST_OK);
+                EXPECT_EQ(value.value.l_int, expected[gpu]) << "GPU " << gpu;
+              }
+            });
+}
+
+// A busy value above 100 is not a reading either, whatever it is: AMD SMI's Python API shows it
+// as N/A. A partition whose XCCs report only such values has no utilization.
+TEST(FieldValues, AListedPartitionsUtilizationCountsOnlyBusyValuesUpTo100) {
+  with_fake({{"RDC_FAKE_GPUS", "1"},
+             {"RDC_FAKE_PARTITIONS", "2"},
+             {"RDC_FAKE_XCC_BUSY", "100,0,101,4294967294,101,200,65535,4294967294"}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              rdc_field_value value = dirty_value();
+              ASSERT_EQ(fetcher.fetch_smi_field(0, RDC_FI_GPU_UTIL, &value), RDC_ST_OK);
+              EXPECT_EQ(value.value.l_int, 50);  // 100 and 0
+              value = dirty_value();
+              EXPECT_NE(fetcher.fetch_smi_field(1, RDC_FI_GPU_UTIL, &value), RDC_ST_OK);
+              EXPECT_EQ(value.status, RDC_ST_NO_DATA);
+              EXPECT_EQ(value.value.l_int, 0);
+            });
+}
+
+// A GPU that is not split, in SPX or not partitionable at all, reports
+// amdsmi_get_gpu_activity()'s GFX activity, as before, whatever its partition metrics say, also
+// when AMD SMI cannot read its KFD partition ID.
+TEST(FieldValues, AnUnsplitGpuReportsItsGfxActivity) {
+  const std::string busy = "100,100,100,100,100,100,100,100";
+  const struct {
+    const char* what;
+    Knobs knobs;
+    amdsmi_status_t partition_metrics;  // what the fake's partition metrics read returns
+    uint32_t partition_id;              // the KFD partition ID the fake reports
+  } cases[] = {
+      {"SPX",
+       {{"RDC_FAKE_GPUS", "2"}, {"RDC_FAKE_PARTITIONS", "1"}, {"RDC_FAKE_XCC_BUSY", busy}},
+       AMDSMI_STATUS_SUCCESS,
+       0},
+      {"not partitionable",
+       {{"RDC_FAKE_GPUS", "2"}, {"RDC_FAKE_XCC_BUSY", busy}},
+       AMDSMI_STATUS_NOT_SUPPORTED,
+       0},
+      {"SPX, KFD partition ID not available",
+       {{"RDC_FAKE_GPUS", "2"},
+        {"RDC_FAKE_PARTITIONS", "1"},
+        {"RDC_FAKE_XCC_BUSY", busy},
+        {"RDC_FAKE_SENTINEL", "amdsmi_get_gpu_kfd_info"}},
+       AMDSMI_STATUS_SUCCESS,
+       UINT32_MAX},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.what);
+    with_fake(c.knobs, [&c](RdcMetricFetcherImpl& fetcher) {
+      amdsmi_gpu_metrics_t metrics = {};
+      ASSERT_EQ(amdsmi_get_gpu_partition_metrics_info(handle_of(0), &metrics), c.partition_metrics);
+      if (c.partition_metrics == AMDSMI_STATUS_SUCCESS) {
+        ASSERT_EQ(metrics.xcp_stats[0].gfx_busy_inst[7], 100u);
+      }
+      for (uint32_t gpu : {0u, 1u}) {
+        amdsmi_kfd_info_t kfd = {};
+        ASSERT_EQ(amdsmi_get_gpu_kfd_info(handle_of(gpu), &kfd), AMDSMI_STATUS_SUCCESS);
+        ASSERT_EQ(kfd.current_partition_id, c.partition_id);
+        amdsmi_engine_usage_t usage = {};
+        ASSERT_EQ(amdsmi_get_gpu_activity(handle_of(gpu), &usage), AMDSMI_STATUS_SUCCESS);
+        ASSERT_NE(usage.gfx_activity, 100u);
+        rdc_field_value value = dirty_value();
+        ASSERT_EQ(fetcher.fetch_smi_field(gpu, RDC_FI_GPU_UTIL, &value), RDC_ST_OK);
+        EXPECT_EQ(value.value.l_int, static_cast<int64_t>(usage.gfx_activity)) << "GPU " << gpu;
+      }
+    });
+  }
+}
+
+// A GPU that is the only visible partition of a split GPU, as in a container that opens one
+// partition, is alone on its socket and still reports its partition's own GFX activity. The fake
+// lists partition 0, whose GPU reports two partitions, or partition 1, whose KFD partition ID is
+// 1; amdsmi_get_gpu_activity() reports the whole GPU's on either.
+TEST(FieldValues, TheOnlyVisiblePartitionOfASplitGpuReportsItsOwnUtilization) {
+  const struct {
+    const char* from;  // RDC_FAKE_LISTED_FROM: the partition the fake lists
+    int64_t util;      // its own GFX activity
+  } cases[] = {{"0", 100}, {"1", 0}};
+  for (const auto& c : cases) {
+    SCOPED_TRACE(std::string("partition ") + c.from);
+    with_fake({{"RDC_FAKE_GPUS", "1"},
+               {"RDC_FAKE_PARTITIONS", "2"},
+               {"RDC_FAKE_LISTED", "1"},
+               {"RDC_FAKE_LISTED_FROM", c.from},
+               {"RDC_FAKE_XCC_BUSY", "100,100,100,100,0,0,0,0"}},
+              [&c](RdcMetricFetcherImpl& fetcher) {
+                ASSERT_EQ(amd::rdc::get_flat_gpu_table()->size(), 1u);
+                amdsmi_kfd_info_t kfd = {};
+                ASSERT_EQ(amdsmi_get_gpu_kfd_info(handle_of(0), &kfd), AMDSMI_STATUS_SUCCESS);
+                ASSERT_EQ(kfd.current_partition_id, std::stoul(c.from));
+                amdsmi_engine_usage_t usage = {};
+                ASSERT_EQ(amdsmi_get_gpu_activity(handle_of(0), &usage), AMDSMI_STATUS_SUCCESS);
+                ASSERT_NE(usage.gfx_activity, c.util);
+                rdc_field_value value = dirty_value();
+                ASSERT_EQ(fetcher.fetch_smi_field(0, RDC_FI_GPU_UTIL, &value), RDC_ST_OK);
+                EXPECT_EQ(value.status, RDC_ST_OK);
+                EXPECT_EQ(value.type, INTEGER);
+                EXPECT_EQ(value.value.l_int, c.util);
+              });
+  }
+}
+
 // More CPER entries than the headers buffer holds, which amd-smi never reports:
 // only the buffer's entries are read. Under AddressSanitizer, a read past it is
 // reported.
@@ -686,8 +843,8 @@ TEST(FieldStatus, AFailedReadCarriesItsRdcStatus) {
        RDC_ST_BAD_PARAMETER},
       {"partition memory total", memory_fails, partition(0, 1), RDC_FI_GPU_MEMORY_TOTAL,
        RDC_ST_NOT_SUPPORTED},
-      {"partition utilization, which the fake does not report per partition", two_partitions,
-       partition(0, 1), RDC_FI_GPU_UTIL, RDC_ST_NO_DATA},
+      {"partition utilization, which the fake's gpu_metrics does not report per partition",
+       two_partitions, partition(0, 1), RDC_FI_GPU_UTIL, RDC_ST_NO_DATA},
       {"no such field", {}, 0, static_cast<rdc_field_t>(9999), RDC_ST_NOT_SUPPORTED},
   };
   for (const auto& c : cases) {
@@ -808,17 +965,137 @@ TEST(FieldStatus, TheBulkFetchLeavesAPartitionsClockAndActivityToItsOwnRead) {
         rdc_gpu_field_t fields[] = {{partition(0, 1), RDC_FI_GPU_UTIL},
                                     {partition(0, 1), RDC_FI_GPU_CLOCK},
                                     {partition(0, 1), RDC_FI_GPU_TEMP},
-                                    {0, RDC_FI_GPU_UTIL}};
+                                    {0, RDC_FI_GPU_CLOCK}};
         std::vector<rdc_gpu_field_value_t> results;
         ASSERT_EQ(fetcher.bulk_fetch_smi_fields(fields, 4, results), RDC_ST_OK);
         std::set<std::pair<uint32_t, uint32_t>> read;
         for (const auto& v : results) read.insert({v.gpu_index, v.field_value.field_id});
         EXPECT_EQ(read, (std::set<std::pair<uint32_t, uint32_t>>{
-                            {0, RDC_FI_GPU_UTIL}, {partition(0, 1), RDC_FI_GPU_TEMP}}));
-        // The fake reports no per-partition activity.
+                            {0, RDC_FI_GPU_CLOCK}, {partition(0, 1), RDC_FI_GPU_TEMP}}));
+        // The fake's gpu_metrics, which a partition instance reads, has no per-partition activity.
         rdc_field_value value = dirty_value();
         EXPECT_NE(fetcher.fetch_smi_field(partition(0, 1), RDC_FI_GPU_UTIL, &value), RDC_ST_OK);
       });
+}
+
+// Nor is the utilization of a GPU listed as one partition of a split GPU: its gpu_metrics has the
+// whole GPU's activity. Its own read, which a bulk fetch's caller makes for the fields the bulk
+// fetch leaves out (RdcSmiLib), reports its partition's. A GPU that is not split is still read
+// in bulk.
+TEST(FieldStatus, TheBulkFetchLeavesAListedPartitionsUtilizationToItsOwnRead) {
+  with_fake({{"RDC_FAKE_GPUS", "2"},
+             {"RDC_FAKE_PARTITIONS", "2"},
+             {"RDC_FAKE_XCC_BUSY", "100,100,100,100,0,0,0,0"}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              // GPUs 0 and 1 are the partitions of fake GPU 0, GPUs 2 and 3 those of fake GPU 1.
+              rdc_gpu_field_t fields[] = {{0, RDC_FI_GPU_UTIL},
+                                          {1, RDC_FI_GPU_UTIL},
+                                          {2, RDC_FI_GPU_UTIL},
+                                          {3, RDC_FI_GPU_UTIL},
+                                          {0, RDC_FI_GPU_TEMP}};
+              std::vector<rdc_gpu_field_value_t> results;
+              ASSERT_EQ(fetcher.bulk_fetch_smi_fields(fields, 5, results), RDC_ST_OK);
+              ASSERT_EQ(results.size(), 1u);
+              EXPECT_EQ(results[0].gpu_index, 0u);
+              EXPECT_EQ(results[0].field_value.field_id, RDC_FI_GPU_TEMP);
+              const int64_t own[] = {100, 0, 100, 0};
+              for (uint32_t gpu = 0; gpu < 4; ++gpu) {
+                rdc_field_value value = dirty_value();
+                ASSERT_EQ(fetcher.fetch_smi_field(gpu, RDC_FI_GPU_UTIL, &value), RDC_ST_OK);
+                EXPECT_EQ(value.value.l_int, own[gpu]) << "GPU " << gpu;
+              }
+            });
+  with_fake({{"RDC_FAKE_GPUS", "3"},
+             {"RDC_FAKE_PARTITIONS", "1"},
+             {"RDC_FAKE_XCC_BUSY", "100,100,100,100,0,0,0,0"}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              // Three GPUs in SPX. GPU 100 does not exist: nothing reads it.
+              rdc_gpu_field_t fields[] = {{0, RDC_FI_GPU_UTIL},
+                                          {1, RDC_FI_GPU_UTIL},
+                                          {2, RDC_FI_GPU_UTIL},
+                                          {100, RDC_FI_GPU_UTIL}};
+              std::vector<rdc_gpu_field_value_t> results;
+              ASSERT_EQ(fetcher.bulk_fetch_smi_fields(fields, 4, results), RDC_ST_OK);
+              EXPECT_EQ(gpus_of(results), (std::vector<uint32_t>{0, 1, 2}));
+              ASSERT_FALSE(results.empty());
+              EXPECT_EQ(results[0].field_value.value.l_int, Gpu0::GFX_ACTIVITY_PCT);
+            });
+}
+
+// So is that of a GPU that is the only visible partition of a split GPU, alone on its socket: the
+// fake lists partition 0, or partition 1, of each of its two GPUs (RDC GPUs 0 and 1).
+TEST(FieldStatus, TheBulkFetchLeavesTheOnlyVisiblePartitionsUtilizationToItsOwnRead) {
+  const struct {
+    const char* from;  // RDC_FAKE_LISTED_FROM: the partition the fake lists
+    int64_t util;      // its own GFX activity
+  } cases[] = {{"0", 100}, {"1", 0}};
+  for (const auto& c : cases) {
+    SCOPED_TRACE(std::string("partition ") + c.from);
+    with_fake({{"RDC_FAKE_GPUS", "2"},
+               {"RDC_FAKE_PARTITIONS", "2"},
+               {"RDC_FAKE_LISTED", "1"},
+               {"RDC_FAKE_LISTED_FROM", c.from},
+               {"RDC_FAKE_XCC_BUSY", "100,100,100,100,0,0,0,0"}},
+              [&c](RdcMetricFetcherImpl& fetcher) {
+                ASSERT_EQ(amd::rdc::get_flat_gpu_table()->size(), 2u);
+                rdc_gpu_field_t fields[] = {
+                    {0, RDC_FI_GPU_UTIL}, {1, RDC_FI_GPU_UTIL}, {1, RDC_FI_GPU_TEMP}};
+                std::vector<rdc_gpu_field_value_t> results;
+                ASSERT_EQ(fetcher.bulk_fetch_smi_fields(fields, 3, results), RDC_ST_OK);
+                ASSERT_EQ(results.size(), 1u);
+                EXPECT_EQ(results[0].gpu_index, 1u);
+                EXPECT_EQ(results[0].field_value.field_id, RDC_FI_GPU_TEMP);
+                for (uint32_t gpu : {0u, 1u}) {
+                  rdc_field_value value = dirty_value();
+                  ASSERT_EQ(fetcher.fetch_smi_field(gpu, RDC_FI_GPU_UTIL, &value), RDC_ST_OK);
+                  EXPECT_EQ(value.value.l_int, c.util) << "GPU " << gpu;
+                }
+              });
+  }
+}
+
+// A listed partition whose own read fails, or reports no XCC, has no utilization from that read,
+// rather than the whole GPU's: its value never changes scope. The next read that succeeds reports
+// its own again.
+TEST(FieldStatus, AListedPartitionWithoutItsOwnUtilizationHasNone) {
+  const Knobs split = {{"RDC_FAKE_GPUS", "1"},
+                       {"RDC_FAKE_PARTITIONS", "2"},
+                       {"RDC_FAKE_XCC_BUSY", "100,100,100,100,0,0,0,0"}};
+  auto read = [](RdcMetricFetcherImpl& fetcher, uint32_t gpu, rdc_field_value* value) {
+    *value = dirty_value();
+    return fetcher.fetch_smi_field(gpu, RDC_FI_GPU_UTIL, value);
+  };
+  Knobs fails = split;
+  fails.emplace_back("RDC_FAKE_FAIL",
+                     "amdsmi_get_gpu_partition_metrics_info@1=AMDSMI_STATUS_NOT_SUPPORTED");
+  with_fake(fails, [&read](RdcMetricFetcherImpl& fetcher) {
+    rdc_field_value value;
+    EXPECT_NE(read(fetcher, 1, &value), RDC_ST_OK);
+    EXPECT_EQ(value.status, RDC_ST_NOT_SUPPORTED);
+    EXPECT_EQ(value.value.l_int, 0);
+    ASSERT_EQ(read(fetcher, 0, &value), RDC_ST_OK);
+    EXPECT_EQ(value.value.l_int, 100);
+  });
+  Knobs no_reading = split;
+  no_reading.emplace_back("RDC_FAKE_SENTINEL", "amdsmi_get_gpu_partition_metrics_info@0");
+  with_fake(no_reading, [&read](RdcMetricFetcherImpl& fetcher) {
+    rdc_field_value value;
+    EXPECT_NE(read(fetcher, 0, &value), RDC_ST_OK);
+    EXPECT_EQ(value.status, RDC_ST_NO_DATA);
+    EXPECT_EQ(value.value.l_int, 0);
+    ASSERT_EQ(read(fetcher, 1, &value), RDC_ST_OK);
+    EXPECT_EQ(value.value.l_int, 0);
+  });
+  Knobs once = split;
+  once.emplace_back("RDC_FAKE_FAIL_ONCE", "amdsmi_get_gpu_partition_metrics_info@0");
+  with_fake(once, [&read](RdcMetricFetcherImpl& fetcher) {
+    rdc_field_value value;
+    EXPECT_NE(read(fetcher, 0, &value), RDC_ST_OK);
+    EXPECT_EQ(value.status, RDC_ST_UNKNOWN_ERROR);
+    EXPECT_EQ(value.value.l_int, 0);
+    ASSERT_EQ(read(fetcher, 0, &value), RDC_ST_OK);
+    EXPECT_EQ(value.value.l_int, 100);
+  });
 }
 
 // Nor are a partition's PCIe counts, which its own read does not report.
