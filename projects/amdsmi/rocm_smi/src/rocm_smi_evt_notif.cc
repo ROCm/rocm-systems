@@ -49,14 +49,12 @@ struct EvtMessageState {
 };
 
 // Formats the fields of one KFD event line. sscanf converts fields left to right and returns how
-// many it converted, so field n is valid only if n <= that count; later fields read N/A. Add
-// fields in the order of sscanf's arguments. Older kernels omit trailing fields: mark those
-// optional.
+// many it converted, so field n is valid only if n <= that count; later fields read N/A.
 //
-// Every value the sscanf format stores needs one Add...() call. FormatValueCount is how many values
-// the format stores; AddedFieldCount is how many Add...() calls came before. Each call returns a
-// builder with the count one higher, and BuildAndCheckRequiredFields() does not compile unless the
-// two are equal. To add or change an event, see the note above FormatEvtNotifMessage().
+// FormatValueCount is how many values the sscanf format stores and AddedFieldCount how many
+// Add...() calls came before. Each call returns a builder with the count one higher, so
+// BuildAndCheckRequiredFields() compiles only when the two are equal. To add or change an event,
+// see the note above FormatEvtNotifMessage().
 template <int FormatValueCount, int AddedFieldCount = 0>
 class [[nodiscard]] EvtMessageBuilder {
   // The builder that adds the field after this one: same format, one more field added.
@@ -166,13 +164,19 @@ class [[nodiscard]] EvtMessageBuilder {
 // Match what the kernel prints, not how its macro would be scanned. Use a literal character where
 // the kernel prints one (the ':' in VMFAULT). Where it prints one space before free text, use
 // %*1[ ] and then %255[^\n]: a plain space in a scanf format skips any amount of whitespace, so
-// it drops an empty name's PID and a name's leading spaces. Capture that text with AddText().
+// it drops a name's leading spaces. Capture that text with AddText().
 //
-// To add or change an event: declare the variable, update the sscanf format and its arguments, and
-// add the matching Add...() call in the same position as the argument (the builder numbers fields
-// by call order; a wrong number of calls does not compile). A field that older kernels do not send
-// goes after MarkRemainingOptional(); so does a field a newer kernel appends, so that older
-// kernels' lines stay valid. Then update the event's tests in kfd_event_formats_test.cc.
+// Each event's case scans the payload with EVT_SCAN, then chains one Add...() call per value and
+// ends with BuildAndCheckRequiredFields():
+//   EvtMessageBuilder builder = EVT_SCAN(message, "%x:%255[^\n]\n", &pid, task_name);
+//   return builder.AddDecimal("PID", pid).AddText("task name", task_name)
+//       .BuildAndCheckRequiredFields("VMFAULT");
+// Each call adds "<label>: <value>", two spaces apart, so this reads "PID: 6699  task name: myapp".
+//
+// To add or change an event, keep the Add...() calls in the order of the sscanf arguments. Put a
+// field that older kernels do not send, or that a newer kernel appends, after
+// MarkRemainingOptional(), so older kernels' lines stay valid. Then update the event's tests in
+// kfd_event_formats_test.cc.
 EvtNotifResult FormatEvtNotifMessage(uint32_t event, const std::string& payload) {
   const char* message = payload.c_str();
 

@@ -1,24 +1,20 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Hardware-free tests for the KFD SMI event messages reported by the public
-// amdsmi_get_gpu_event_notification(). Each test registers a synthetic GPU and runs the same public
-// flow as the functional events test (init, set mask, get, stop) against a fake /dev/kfd and KFD
-// event stream (ScopedFakeKfdEventStream), queuing a kernel event line between the mask and get
-// calls. Each payload is built with the kernel's own KFD_EVENT_FMT_* macros (kfd_event_formats.h),
-// so a parser format that drifts from them (wrong base, width, or spacing) fails here instead of
-// printing stale stack values. Three more tests compare that header, the event and trigger enums,
-// and the SMI ioctl definitions in rocm_smi's kfd_ioctl.h with the kernel's upstream master, so a
-// kernel change is caught too. Two more check that every event and format the kernel defines is
-// handled and that no value the kernel sends is dropped from the message. The rest make the fake
-// kernel fail the init, mask and stop calls, or serve two GPUs, to check how the library reports
-// and recovers.
-// The upstream comparisons use test_upstream_drift_utils.h: if upstream cannot be fetched, they are
-// not run and a message says why (for example a 429 rate limit). The header comes from
-// git.kernel.org, then from GitHub. The newest upstream commit that changed it is printed with each
-// comparison, next to the commit last verified (kKfdIoctlUpstream). The two local headers are read
-// from kfd_headers/ next to the test binary, where the tests package installs them, and from the
-// source tree when the tests run from the build directory.
+// Hardware-free tests for the KFD SMI event messages from amdsmi_get_gpu_event_notification().
+// Most tests run the public flow (init, set mask, get, stop) on a synthetic GPU against a fake
+// /dev/kfd and event stream (ScopedFakeKfdEventStream). Payloads are built with the kernel's own
+// KFD_EVENT_FMT_* macros (kfd_event_formats.h), so a parser that drifts from them fails here.
+//
+// What they cover:
+//   - each event's message: older kernels' shorter lines, bad payloads, free text, the NONE and
+//     unknown events, and the event mask;
+//   - which lines are parse errors, checked on the parser directly;
+//   - that every kernel event and value is handled, the longest message fits, and every field has
+//     the shape the CLI expects;
+//   - rocm_smi's kfd_ioctl.h against the kernel's upstream copy (see "Upstream drift checks" in
+//     docs/conceptual/test-design.md);
+//   - init, mask and stop failures, and two GPUs sharing one KFD handle.
 //
 // See docs/design/faking-external-interfaces.md for the fake-device pattern.
 //
