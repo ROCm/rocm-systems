@@ -79,10 +79,6 @@ is_attached();
 bool
 supports_attachment();
 
-// call tool_attach function for all registered clients
-rocprofiler_status_t
-attach();
-
 // call tool_detach function for all registered clients
 rocprofiler_status_t
 detach();

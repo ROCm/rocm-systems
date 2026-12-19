@@ -50,8 +50,8 @@ expect_reattach_config_rejected() {
 
     echo "Reattaching with changed ${option_name}..."
     LD_PRELOAD="${ROCPROF_PRELOAD}" "${ROCPROFV3}" --attach "${APP_PID}" \
-        --attach-duration-msec 500 -s -f ${OUTPUT_FORMAT} --stats --summary \
-        --group-by-queue --attach-sync-output -d "${OUTPUT_DIR}/${OUTPUT_SUBDIR}" \
+        --attach-duration-msec 500 "${COLLECTION_ARGS[@]}" \
+        --attach-sync-output -d "${OUTPUT_DIR}/${OUTPUT_SUBDIR}" \
         --log-level "${LOG_LEVEL}" --selected-regions "${selected_regions}" \
         --selected-regions-ref-count "${selected_regions_ref_count}" \
         >"${log_file}" 2>&1 || exit_code=$?
@@ -78,18 +78,48 @@ expect_reattach_config_rejected() {
     echo "Reattachment rejected changed ${option_name} as expected"
 }
 
+expect_direct_filter_rejected() {
+    local option_name=$1
+    local env_assignment=$2
+    local log_file="${OUTPUT_DIR}/${OUTPUT_SUBDIR}/reject-${option_name}.log"
+    local exit_code=0
+
+    # Bypass the rocprofv3 configuration cache without removing it.
+    env "${env_assignment}" LD_PRELOAD="${ROCPROF_PRELOAD}" \
+        "${ROCPROF_ATTACH}" --pid "${APP_PID}" --attach-children=false --attach-duration-msec 500 \
+        >"${log_file}" 2>&1 || exit_code=$?
+
+    if [ "${exit_code}" -ne 1 ] ||
+        ! grep -Fq "Reattach cannot change --${option_name}" "${log_file}"; then
+        echo "Expected direct reattachment to reject --${option_name}; exit code: ${exit_code}"
+        cat "${log_file}"
+        return 1
+    fi
+
+    if ! kill -0 "${APP_PID}" 2>/dev/null; then
+        echo "Test application exited after the rejected reattachment"
+        cat "${log_file}"
+        return 1
+    fi
+}
+
 # Arguments
 TEST_APP=$1
 ROCPROFV3=$2
+ROCPROF_ATTACH="$(dirname "${ROCPROFV3}")/rocprof-attach"
 OUTPUT_DIR=${3:-${PWD}}
 LOG_LEVEL=${4:-info}
 OUTPUT_FILENAME=${5:-out}
+FILTER_REJECTION=${6:-false}
 
 # Set environment variables required for attachment
 export ROCP_TOOL_ATTACH=1
 
 OUTPUT_SUBDIR="attachment-output"
-OUTPUT_FORMAT="json rocpd"
+COLLECTION_ARGS=(-s -f json rocpd --stats --summary --group-by-queue)
+if [ "${FILTER_REJECTION}" = true ]; then
+    COLLECTION_ARGS=(--kernel-trace -f json)
+fi
 SELECTED_REGION_ARGS=(--selected-regions false --selected-regions-ref-count false)
 APP_PID=""
 
@@ -148,8 +178,8 @@ echo "First attachment: Attaching profiler to PID $APP_PID for 500 milliseconds.
 # Run first rocprofv3 with --attach option.
 # No -o flag: the process uses the default %hostname%/%pid% naming.
 LD_PRELOAD="${ROCPROF_PRELOAD}" "${ROCPROFV3}" --attach "${APP_PID}" \
-    --attach-duration-msec 500 -s -f ${OUTPUT_FORMAT} --stats --summary \
-    --group-by-queue --attach-sync-output -d "${OUTPUT_DIR}/${OUTPUT_SUBDIR}" \
+    --attach-duration-msec 500 "${COLLECTION_ARGS[@]}" \
+    --attach-sync-output -d "${OUTPUT_DIR}/${OUTPUT_SUBDIR}" \
     --log-level "${LOG_LEVEL}" "${SELECTED_REGION_ARGS[@]}" &
 FIRST_ROCPROF_PID=$!
 ROCPROF_PID=$FIRST_ROCPROF_PID
@@ -200,18 +230,24 @@ fi
 # Wait for the application to be ready for second attachment
 wait_for_attach_ready $APP_PID
 
-# Changing either selected-region control must be rejected before a second attachment.
-expect_reattach_config_rejected selected_regions true false
-expect_reattach_config_rejected selected_regions_ref_count false true
+if [ "${FILTER_REJECTION}" = true ]; then
+    expect_direct_filter_rejected kernel-include-regex "ROCPROF_KERNEL_FILTER_INCLUDE_REGEX=nonexistent_kernel"
+    expect_direct_filter_rejected kernel-exclude-regex "ROCPROF_KERNEL_FILTER_EXCLUDE_REGEX=simple_kernel"
+    expect_direct_filter_rejected kernel-iteration-range "ROCPROF_KERNEL_FILTER_RANGE=1"
+else
+    # Changing either selected-region control must be rejected before a second attachment.
+    expect_reattach_config_rejected selected_regions true false
+    expect_reattach_config_rejected selected_regions_ref_count false true
+fi
 
-# Second attachment
+# Second successful attachment; validation checks that the original collection still works.
 echo "Second attachment: Attaching profiler to PID $APP_PID for 500 milliseconds..."
 
 # Run second rocprofv3 with --attach option.
 # No -o flag: the process uses the default %hostname%/%pid% naming.
 LD_PRELOAD="${ROCPROF_PRELOAD}" "${ROCPROFV3}" --attach "${APP_PID}" \
-    --attach-duration-msec 500 -s -f ${OUTPUT_FORMAT} --stats --summary \
-    --group-by-queue --attach-sync-output -d "${OUTPUT_DIR}/${OUTPUT_SUBDIR}" \
+    --attach-duration-msec 500 "${COLLECTION_ARGS[@]}" \
+    --attach-sync-output -d "${OUTPUT_DIR}/${OUTPUT_SUBDIR}" \
     --log-level "${LOG_LEVEL}" "${SELECTED_REGION_ARGS[@]}" &
 SECOND_ROCPROF_PID=$!
 ROCPROF_PID=$SECOND_ROCPROF_PID
@@ -276,8 +312,12 @@ for src in "${APP_OUTPUT_DIR}/${APP_PID}"_*.json "${APP_OUTPUT_DIR}/${APP_PID}"_
     echo "Copied $(basename $src) -> ${dst_name}"
 done
 
-# Verify the well-known files exist
-for expected_file in "${OUTPUT_FILENAME}_results.json" "${OUTPUT_FILENAME}_results.db"; do
+# Verify the well-known files exist.
+expected_files=("${OUTPUT_FILENAME}_results.json")
+if [ "${FILTER_REJECTION}" != true ]; then
+    expected_files+=("${OUTPUT_FILENAME}_results.db")
+fi
+for expected_file in "${expected_files[@]}"; do
     if [ ! -f "${OUTPUT_DIR}/${OUTPUT_SUBDIR}/${expected_file}" ]; then
         echo "Error: Expected output file ${OUTPUT_DIR}/${OUTPUT_SUBDIR}/${expected_file} not found"
         exit 1

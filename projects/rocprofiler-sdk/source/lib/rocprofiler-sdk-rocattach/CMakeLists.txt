@@ -42,9 +42,11 @@ target_include_directories(
               $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/source/include>
               $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
+# Search the selected register package before the ROCm includes pulled in by the SDK.
 target_link_libraries(
     rocprofiler-sdk-rocattach-shared-library
-    PRIVATE rocprofiler-sdk::rocprofiler-sdk-shared-library
+    PRIVATE rocprofiler-register::rocprofiler-register-headers
+            rocprofiler-sdk::rocprofiler-sdk-shared-library
             rocprofiler-sdk::rocprofiler-sdk-headers
             rocprofiler-sdk::rocprofiler-sdk-build-flags
             rocprofiler-sdk::rocprofiler-sdk-memcheck

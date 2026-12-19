@@ -64,6 +64,7 @@
 #include "lib/output/tmp_file.hpp"
 #include "lib/output/tmp_file_buffer.hpp"
 
+#include <rocprofiler-register/rocprofiler-register.h>
 #include <rocprofiler-sdk/agent.h>
 #include <rocprofiler-sdk/buffer_tracing.h>
 #include <rocprofiler-sdk/callback_tracing.h>
@@ -2895,11 +2896,6 @@ tool_attach(rocprofiler_client_detach_t /*detach_func*/,
             uint64_t                  context_ids_length,
             void* /*tool_data*/)
 {
-    // Reset the detach output flag for this new session. If the process exits during this
-    // attach (without a corresponding tool_detach), tool_fini will see false and generate
-    // output for whatever was captured. tool_detach sets it true when it produces output.
-    detach_output_generated = false;
-
     // reset any existing output thread from prior tool usage
     // Only log if previous attachment used async mode (where background thread may still be
     // running)
@@ -2910,23 +2906,25 @@ tool_attach(rocprofiler_client_detach_t /*detach_func*/,
     }
     ::output_generation_thread.wlock([](auto& thread_ptr) { reset_output_thread(thread_ptr); });
 
-    // save the existing config for comparison
-    auto original_config = tool::get_config();
-
-    // reset config for attach (i.e. re-parse environment variables)
-    tool::get_config() = tool::config{};
+    const auto& original_config  = tool::get_config();
+    auto        requested_config = tool::config{};
 
     // re-parsing restores options that tool_init turned off, so turn them off again before the
     // comparison
-    apply_core_capability_gates(tool::get_config());
+    apply_core_capability_gates(requested_config);
 
-    // ensure the config has not changed which services were requested.
-    // NOTE: this is a temporary restriction
-    ROCP_FATAL_IF(!tool::is_attach_invariant(tool::get_config(), original_config))
-        << "configuration mismatch between initial tool load and attach. rocprofv3 does not "
-           "support changing the set of enabled tracing services between initial load and attach. "
-           "After the initial attachment, it is recommended to just use `rocprofv3 --pid=<pid> [-o "
-           "<output_file> -d <output_directory> ...]` to attach to a new process.";
+    if(requested_config.kernel_filter_include != original_config.kernel_filter_include)
+        return ROCP_ATTACH_RESULT_KERNEL_INCLUDE_MISMATCH;
+    if(requested_config.kernel_filter_exclude != original_config.kernel_filter_exclude)
+        return ROCP_ATTACH_RESULT_KERNEL_EXCLUDE_MISMATCH;
+    if(requested_config.kernel_filter_range != original_config.kernel_filter_range)
+        return ROCP_ATTACH_RESULT_KERNEL_RANGE_MISMATCH;
+    if(!tool::is_attach_invariant(requested_config, original_config))
+        return ROCP_ATTACH_RESULT_CONFIG_MISMATCH;
+
+    tool::get_config() = std::move(requested_config);
+    // If this accepted session exits without a detach, tool_fini produces its output.
+    detach_output_generated = false;
 
     assign_attach_output_session_suffix();
 
@@ -2961,7 +2959,7 @@ tool_attach(rocprofiler_client_detach_t /*detach_func*/,
         }
     }
 
-    return 0;
+    return ROCP_ATTACH_RESULT_SUCCESS;
 }
 
 namespace

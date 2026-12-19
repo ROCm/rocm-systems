@@ -22,12 +22,15 @@
 
 #include "hsa-runtime.hpp"
 
+#include <rocprofiler-register/rocprofiler-register.h>
+
 #include <dlfcn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <cerrno>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -134,8 +137,9 @@ run_child(std::string_view mode,
 
     if(mode == "attach-core")
     {
-        using register_attach_t = int (*)(const char*, const char*);
-        auto* register_attach   = reinterpret_cast<register_attach_t>(
+        using register_attach_t =
+            rocprofiler_register_error_code_t (*)(const char*, const char*);
+        auto* register_attach = reinterpret_cast<register_attach_t>(
             dlsym(RTLD_DEFAULT, "rocprofiler_register_attach"));
         if(register_attach == nullptr)
         {
@@ -143,10 +147,63 @@ run_child(std::string_view mode,
             return 1;
         }
 
-        // the SDK fixture has no rocprofiler_attach, so only the core selection matters
-        register_attach(nullptr, "runtime-soname-unused-tool");
+        constexpr auto* tool   = "runtime-soname-unused-tool";
+        constexpr auto* filter = "ROCPROF_KERNEL_FILTER_INCLUDE_REGEX";
+        constexpr auto* extra  = "ROCPROF_TEST_REJECTED_ATTACH_ONLY";
+        if(setenv(filter, "original", 1) != 0 || unsetenv(extra) != 0 ||
+           register_attach(nullptr, tool) != ROCP_REG_SUCCESS)
+        {
+            std::cerr << "Test FAILED: initial attachment was not accepted\n";
+            return 1;
+        }
         if(!verify_loaded_library("rocprofiler_set_api_table", expected_sdk_library))
             return 1;
+
+        constexpr char assignments[] = "ROCPROF_KERNEL_FILTER_INCLUDE_REGEX\0rejected\0"
+                                       "ROCPROF_TEST_REJECTED_ATTACH_ONLY\0new";
+        struct
+        {
+            uint32_t count;
+            char     data[sizeof(assignments)];
+        } request{ 2, {} };
+        std::memcpy(request.data, assignments, sizeof(assignments));
+
+        if(register_attach(reinterpret_cast<const char*>(&request), tool) !=
+           ROCP_REG_ATTACH_KERNEL_INCLUDE_MISMATCH)
+        {
+            std::cerr << "Test FAILED: attach did not propagate the filter rejection\n";
+            return 1;
+        }
+        const auto* restored = std::getenv(filter);
+        if(!restored || std::string_view{ restored } != "original" ||
+           std::getenv(extra) || register_attach(nullptr, tool) != ROCP_REG_SUCCESS)
+        {
+            std::cerr << "Test FAILED: rejected attach did not restore the accepted "
+                         "environment\n";
+            return 1;
+        }
+        // An ordinary SDK error can have the same value as a register filter error.
+        if(setenv(filter, "non-protocol-error", 1) != 0)
+        {
+            std::cerr << "Test FAILED: could not configure the SDK fixture to return an "
+                         "ordinary SDK error\n";
+            return 1;
+        }
+        const auto status = register_attach(nullptr, tool);
+        if(status != ROCP_REG_ROCPROFILER_ERROR)
+        {
+            std::cerr << "Test FAILED: expected a generic attach error ("
+                      << ROCP_REG_ROCPROFILER_ERROR << ") for an ordinary SDK error, got "
+                      << status << '\n';
+            return 1;
+        }
+        if(setenv(filter, "original", 1) != 0 ||
+           register_attach(nullptr, tool) != ROCP_REG_SUCCESS)
+        {
+            std::cerr << "Test FAILED: could not reattach with the original filter after "
+                         "a generic SDK error\n";
+            return 1;
+        }
     }
 
     return 0;
@@ -303,15 +360,15 @@ main(int argc, char** argv)
     auto register_library = runtime_directory / argv[3];
     if(!copy_library(argv[2], register_library)) return 1;
 
-    auto sdk_expected                 = fs::path{};
-    auto attach_expected              = fs::path{};
-    auto run_sdk                      = false;
-    auto run_attach                   = false;
-    auto additional_library_directory = fs::path{};
-    auto register_library_override    = fs::path{};
-    auto expect_sdk_success           = true;
-    auto attach_mode                  = "attach";
-    auto attach_sdk_expected          = fs::path{};
+    auto        sdk_expected                 = fs::path{};
+    auto        attach_expected              = fs::path{};
+    auto        run_sdk                      = false;
+    auto        run_attach                   = false;
+    auto        additional_library_directory = fs::path{};
+    auto        register_library_override    = fs::path{};
+    auto        expect_sdk_success           = true;
+    const auto* attach_mode                  = "attach";
+    auto        attach_sdk_expected          = fs::path{};
 
     auto create_additional_library_directory = [&]() {
         additional_library_directory = runtime_directory / "global";

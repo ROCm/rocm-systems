@@ -632,7 +632,17 @@ def attach(
         raise RuntimeError(f"Exception during library load and attachment: {e}")
 
     if attach_status != 0:
-        raise RuntimeError(
+        get_status_string = getattr(c_lib, "rocattach_get_status_string", None)
+        if get_status_string is not None:
+            get_status_string.restype = ctypes.c_char_p
+            get_status_string.argtypes = [ctypes.c_int]
+            detail = get_status_string(attach_status)
+            if detail:
+                raise AttachError(
+                    f"Attach to PID {pid} failed: {detail.decode(errors='replace')} "
+                    f"(status {attach_status})"
+                )
+        raise AttachError(
             f"Calling attach in {attach_library} returned non-zero status {attach_status}"
         )
 

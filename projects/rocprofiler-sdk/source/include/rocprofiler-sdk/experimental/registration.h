@@ -57,6 +57,10 @@ typedef void (*rocprofiler_client_detach_t)(rocprofiler_client_id_t);
  * configuration.
  * @param [in] tool_data `tool_data` field returned from ::rocprofiler_configure_attach in
  * ::rocprofiler_tool_configure_result_t.
+ * @return Zero on success, or nonzero to reject the attachment. The
+ * `ROCP_ATTACH_RESULT_*` rejection codes in rocprofiler-register.h report specific
+ * attach failures; other nonzero values are treated as a generic rejection.
+ * On rejection the tool must leave its contexts in their pre-attach state.
  */
 ROCPROFILER_SDK_EXPERIMENTAL
 typedef int (*rocprofiler_tool_attach_t)(rocprofiler_client_detach_t detach_func,

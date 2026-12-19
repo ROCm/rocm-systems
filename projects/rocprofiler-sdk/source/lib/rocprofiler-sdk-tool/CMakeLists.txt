@@ -26,9 +26,11 @@ endif()
 add_library(rocprofiler-sdk-tool SHARED)
 target_sources(rocprofiler-sdk-tool PRIVATE ${TOOL_SOURCES} ${TOOL_HEADERS})
 
+# Search the selected register package before the ROCm includes pulled in by the SDK.
 target_link_libraries(
     rocprofiler-sdk-tool
-    PRIVATE rocprofiler-sdk::rocprofiler-sdk-shared-library
+    PRIVATE rocprofiler-register::rocprofiler-register-headers
+            rocprofiler-sdk::rocprofiler-sdk-shared-library
             rocprofiler-sdk::rocprofiler-sdk-headers
             rocprofiler-sdk::rocprofiler-sdk-build-flags
             rocprofiler-sdk::rocprofiler-sdk-memcheck

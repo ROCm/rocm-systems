@@ -84,7 +84,8 @@ add_executable(rocprofiler-sdk-lib-tests-shared)
 target_sources(rocprofiler-sdk-lib-tests-shared PRIVATE ${rocprofiler_shared_lib_sources})
 target_link_libraries(
     rocprofiler-sdk-lib-tests-shared
-    PRIVATE rocprofiler-sdk::rocprofiler-sdk-shared-library
+    PRIVATE rocprofiler-register::rocprofiler-register-headers
+            rocprofiler-sdk::rocprofiler-sdk-shared-library
             rocprofiler-sdk::rocprofiler-sdk-common-library
             rocprofiler-sdk::rocprofiler-sdk-amd-comgr
             rocprofiler-sdk::rocprofiler-sdk-hsa-runtime

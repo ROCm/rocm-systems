@@ -20,6 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include "lib/rocprofiler-sdk/registration/attach.hpp"
 #include "lib/rocprofiler-sdk/registration.hpp"
 
 #include <rocprofiler-sdk/defines.h>
@@ -27,13 +28,13 @@
 
 ROCPROFILER_EXTERN_C_INIT
 
-rocprofiler_status_t
+int
 rocprofiler_attach(void) ROCPROFILER_API;
 
 rocprofiler_status_t
 rocprofiler_detach(void) ROCPROFILER_API;
 
-rocprofiler_status_t
+int
 rocprofiler_attach(void)
 {
     return rocprofiler::registration::attach();

@@ -29,6 +29,7 @@
 #include "lib/common/scope_destructor.hpp"
 #include "lib/common/static_object.hpp"
 
+#include <rocprofiler-register/rocprofiler-register.h>
 #include <rocprofiler-sdk-rocattach/defines.h>
 #include <rocprofiler-sdk-rocattach/rocattach.h>
 #include <rocprofiler-sdk-rocattach/types.h>
@@ -88,6 +89,30 @@ ROCATTACH_STATUS_STRING(ROCATTACH_STATUS_ERROR_PTRACE_OPERATION_NOT_PERMITTED,
                         "ptrace returned EPERM, operation not permitted")
 ROCATTACH_STATUS_STRING(ROCATTACH_STATUS_ERROR_PTRACE_PROCESS_NOT_FOUND,
                         "ptrace returned ESRCH, no such process")
+ROCATTACH_STATUS_STRING(ROCATTACH_STATUS_ERROR_CONFIG_MISMATCH,
+                        "Reattach cannot change the collection configuration")
+ROCATTACH_STATUS_STRING(ROCATTACH_STATUS_ERROR_KERNEL_INCLUDE_MISMATCH,
+                        "Reattach cannot change --kernel-include-regex")
+ROCATTACH_STATUS_STRING(ROCATTACH_STATUS_ERROR_KERNEL_EXCLUDE_MISMATCH,
+                        "Reattach cannot change --kernel-exclude-regex")
+ROCATTACH_STATUS_STRING(ROCATTACH_STATUS_ERROR_KERNEL_RANGE_MISMATCH,
+                        "Reattach cannot change --kernel-iteration-range")
+
+rocattach_status_t
+translate_attach_rejection(uint64_t status)
+{
+    switch(status)
+    {
+        case ROCP_REG_ATTACH_CONFIG_MISMATCH: return ROCATTACH_STATUS_ERROR_CONFIG_MISMATCH;
+        case ROCP_REG_ATTACH_KERNEL_INCLUDE_MISMATCH:
+            return ROCATTACH_STATUS_ERROR_KERNEL_INCLUDE_MISMATCH;
+        case ROCP_REG_ATTACH_KERNEL_EXCLUDE_MISMATCH:
+            return ROCATTACH_STATUS_ERROR_KERNEL_EXCLUDE_MISMATCH;
+        case ROCP_REG_ATTACH_KERNEL_RANGE_MISMATCH:
+            return ROCATTACH_STATUS_ERROR_KERNEL_RANGE_MISMATCH;
+        default: return ROCATTACH_STATUS_ERROR;
+    }
+}
 
 template <size_t Idx, size_t... Tail>
 const char*
@@ -406,6 +431,22 @@ setup(int pid)
     }
     ROCP_TRACE << "[rocprofiler-sdk-rocattach] Attachment success to pid " << pid;
 
+    // On a target-side rejection, release the ptrace session after the remote buffers are freed.
+    // Do not invoke the target's tool detach: it did not accept the attach.
+    auto rejected                 = false;
+    auto release_rejected_session = common::scope_destructor{[&]() {
+        if(!rejected) return;
+        if(auto detach_status = session->detach(); detach_status != ROCATTACH_STATUS_SUCCESS)
+        {
+            ROCP_ERROR
+                << "[rocprofiler-sdk-rocattach] Failed to release rejected attachment to pid "
+                << pid << ". status: " << detach_status;
+            return;
+        }
+        auto lg = get_sessions_lock_guard();
+        sessions->erase(pid);
+    }};
+
     // Buffers written to the target are unmapped on every return path, except after a failed call
     // into the target: its state is then unknown. rocprofiler_register_attach copies both strings,
     // so they can be unmapped once it returns, whatever its return value.
@@ -470,11 +511,14 @@ setup(int pid)
     }
     else if(retval != 0)
     {
+        rejected              = true;
+        auto rejection_status = translate_attach_rejection(retval);
         ROCP_ERROR
             << "[rocprofiler-sdk-rocattach] rocprofiler-register::rocprofiler_register_attach "
-               "function returned non-zero status in target process "
-            << pid << ". return: " << retval;
-        return ROCATTACH_STATUS_ERROR;
+               "rejected attachment to pid "
+            << pid << ": " << rocattach_get_status_string(rejection_status) << " (target status "
+            << retval << ")";
+        return rejection_status;
     }
 
     return ROCATTACH_STATUS_SUCCESS;

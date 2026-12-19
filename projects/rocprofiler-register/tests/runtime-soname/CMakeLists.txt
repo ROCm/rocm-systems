@@ -63,8 +63,10 @@ else()
 endif()
 
 add_executable(test-runtime-soname-only test-runtime-soname-only.cpp)
-target_link_libraries(test-runtime-soname-only PRIVATE rocprofiler-register::tests-common
-                                                       hsa-runtime::hsa-runtime)
+target_link_libraries(
+    test-runtime-soname-only
+    PRIVATE rocprofiler-register::tests-common hsa-runtime::hsa-runtime
+            ${RUNTIME_SONAME_HEADERS_TARGET})
 add_dependencies(test-runtime-soname-only runtime-soname-sdk-fixture
                  runtime-soname-sdk-v0-fixture runtime-soname-attach-fixture)
 

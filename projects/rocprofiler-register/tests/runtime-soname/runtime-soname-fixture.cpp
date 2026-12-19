@@ -26,6 +26,8 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <string_view>
 
 #if defined(ROCPROFILER_REGISTER_TEST_SDK_FIXTURE)
 
@@ -39,6 +41,20 @@ rocprofiler_set_api_table(const char*, uint64_t, uint64_t, void**, uint64_t)
 {
     std::puts("runtime SONAME SDK fixture loaded");
     return 0;
+}
+
+int
+rocprofiler_attach() ROCPROFILER_REGISTER_TEST_PUBLIC_API;
+
+int
+rocprofiler_attach()
+{
+    const auto* filter = std::getenv("ROCPROF_KERNEL_FILTER_INCLUDE_REGEX");
+    if(filter && std::string_view{ filter } == "rejected")
+        return ROCP_ATTACH_RESULT_KERNEL_INCLUDE_MISMATCH;
+    if(filter && std::string_view{ filter } == "non-protocol-error")
+        return ROCP_REG_ATTACH_KERNEL_INCLUDE_MISMATCH;
+    return ROCP_ATTACH_RESULT_SUCCESS;
 }
 }
 

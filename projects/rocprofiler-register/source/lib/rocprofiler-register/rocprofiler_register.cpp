@@ -39,8 +39,10 @@
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <cstdlib>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <regex>
 #include <stdexcept>
 #include <string>
@@ -379,6 +381,14 @@ ROCP_REG_DEFINE_ERROR_MESSAGE(
 ROCP_REG_DEFINE_ERROR_MESSAGE(ROCP_REG_ATTACHMENT_NOT_AVAILABLE,
                               "rocprofiler-register attach was invoked, but the "
                               "attachment library was never loaded.")
+ROCP_REG_DEFINE_ERROR_MESSAGE(ROCP_REG_ATTACH_CONFIG_MISMATCH,
+                              "Reattach cannot change the collection configuration")
+ROCP_REG_DEFINE_ERROR_MESSAGE(ROCP_REG_ATTACH_KERNEL_INCLUDE_MISMATCH,
+                              "Reattach cannot change --kernel-include-regex")
+ROCP_REG_DEFINE_ERROR_MESSAGE(ROCP_REG_ATTACH_KERNEL_EXCLUDE_MISMATCH,
+                              "Reattach cannot change --kernel-exclude-regex")
+ROCP_REG_DEFINE_ERROR_MESSAGE(ROCP_REG_ATTACH_KERNEL_RANGE_MISMATCH,
+                              "Reattach cannot change --kernel-iteration-range")
 
 auto
 get_this_library_path()
@@ -890,8 +900,36 @@ rocp_invoke_registrations(bool invoke_all)
     return ROCP_REG_SUCCESS;
 }
 
+struct attach_environment
+{
+    void set(const char* name, const char* value)
+    {
+        const auto* previous = std::getenv(name);
+        changes.emplace_back(
+            name, previous ? std::optional<std::string>{ previous } : std::nullopt);
+        setenv(name, value, 1);
+    }
+
+    void commit() { changes.clear(); }
+
+    ~attach_environment()
+    {
+        // Restore in reverse order in case a variable was set more than once.
+        for(auto itr = changes.rbegin(); itr != changes.rend(); ++itr)
+        {
+            if(itr->second)
+                setenv(itr->first.c_str(), itr->second->c_str(), 1);
+            else
+                unsetenv(itr->first.c_str());
+        }
+    }
+
+private:
+    std::vector<std::pair<std::string, std::optional<std::string>>> changes;
+};
+
 void
-load_environment_buffer(const char* environment_buffer)
+load_environment_buffer(const char* environment_buffer, attach_environment& environment)
 {
     // environment_buffer is a null-character delimited list of name value pairs.
     // Each name and value is delimited separately.
@@ -914,7 +952,7 @@ load_environment_buffer(const char* environment_buffer)
         position += strlen(value) + 1;
 
         LOG(INFO) << "Attachment adding environment variable: " << name << "=" << value;
-        setenv(name, value, 1);
+        environment.set(name, value);
     }
 }
 
@@ -1279,24 +1317,17 @@ rocprofiler_register_attach(const char* environment_buffer, const char* tool_lib
     LOG(INFO) << "rocprofiler_register_attach started with tool_lib_path: "
               << tool_lib_path;
 
-    // Set default tool library path if not provided
-    setenv("ROCPROFILER_REGISTER_TOOL_ATTACHED", "1", 1);
+    auto environment = attach_environment{};
+    environment.set("ROCPROFILER_REGISTER_TOOL_ATTACHED", "1");
 
     LOG_IF(FATAL, tool_lib_path == nullptr)
         << "ROCP_TOOL_LIBRARIES is set, but tool_lib_path is NULL. "
            "This is not supported. Please provide a valid tool library path.";
 
-    // TODO: should save old environment variables if they get overwritten and restore
-    // them on detach
-    // load_environment_buffer(environment_buffer);
-
-    // Use provided path. Must come after load_environment_buffer to ensure override
-    setenv("ROCP_TOOL_LIBRARIES", tool_lib_path, 1);
+    environment.set("ROCP_TOOL_LIBRARIES", tool_lib_path);
     LOG(INFO) << "Using provided tool library: " << tool_lib_path;
 
-    // TODO: should save old environment variables if they get overwritten and restore
-    // them on detach
-    load_environment_buffer(environment_buffer);
+    load_environment_buffer(environment_buffer, environment);
 
     // No previous tool library was attached
     if(prev_tool_lib_path.empty())
@@ -1317,7 +1348,18 @@ rocprofiler_register_attach(const char* environment_buffer, const char* tool_lib
 
     LOG(INFO) << "rocprofiler-sdk attach completed.";
 
-    return (_ret == 0) ? ROCP_REG_SUCCESS : ROCP_REG_ROCPROFILER_ERROR;
+    switch(_ret)
+    {
+        case ROCP_ATTACH_RESULT_SUCCESS: environment.commit(); return ROCP_REG_SUCCESS;
+        case ROCP_ATTACH_RESULT_CONFIG_MISMATCH: return ROCP_REG_ATTACH_CONFIG_MISMATCH;
+        case ROCP_ATTACH_RESULT_KERNEL_INCLUDE_MISMATCH:
+            return ROCP_REG_ATTACH_KERNEL_INCLUDE_MISMATCH;
+        case ROCP_ATTACH_RESULT_KERNEL_EXCLUDE_MISMATCH:
+            return ROCP_REG_ATTACH_KERNEL_EXCLUDE_MISMATCH;
+        case ROCP_ATTACH_RESULT_KERNEL_RANGE_MISMATCH:
+            return ROCP_REG_ATTACH_KERNEL_RANGE_MISMATCH;
+        default: return ROCP_REG_ROCPROFILER_ERROR;
+    }
 }
 
 //

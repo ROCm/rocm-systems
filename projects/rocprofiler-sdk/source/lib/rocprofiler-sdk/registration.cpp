@@ -900,7 +900,27 @@ invoke_client_finalizers()
     return true;
 }
 
-rocprofiler_status_t
+void
+detach_client(client_library& client)
+{
+    context::stop_client_contexts(client.internal_client_id);
+
+    hsa::async_copy_sync();
+    hsa::queue_controller_sync();
+    // Terminal fail-closed fence: client detach frees the tool's callback and buffer machinery.
+    // On timeout this abandons+disables signal-less process-wide. No-op with the feature off.
+    kfd::signal_less_fence_completions();
+    pc_sampling::service_sync(client.internal_client_id);
+
+    auto fini_status = get_fini_status();
+    if(fini_status == 0) set_fini_status(-1);
+    if(client.configure_attach_result->tool_detach)
+        client.configure_attach_result->tool_detach(client.configure_attach_result->tool_data);
+    if(fini_status == 0) set_fini_status(fini_status);
+    context::deactivate_client_contexts(client.internal_client_id);
+}
+
+rocprofiler_attach_result_t
 invoke_client_attaches()
 {
     ROCP_INFO << "Calling tool_attach for all registered clients. # of clients: "
@@ -909,11 +929,12 @@ invoke_client_attaches()
     if(!get_clients())
     {
         ROCP_INFO << "No registered clients to attach";
-        return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+        return ROCP_ATTACH_RESULT_ERROR;
     }
 
-    auto ret              = ROCPROFILER_STATUS_ERROR_NOT_IMPLEMENTED;
-    auto invoked_attaches = false;
+    auto ret                      = ROCP_ATTACH_RESULT_ERROR;
+    auto attached_clients         = std::vector<client_library*>{};
+    auto newly_configured_clients = std::vector<client_library*>{};
     for(auto& itr : *get_clients())
     {
         if(itr && itr->configure_attach_result && itr->configure_attach_result->tool_attach)
@@ -923,13 +944,21 @@ invoke_client_attaches()
             ROCP_INFO << fmt::format(
                 "Client {} is attaching... Number of contexts: {}", itr->name, _contexts.size());
 
-            itr->configure_attach_result->tool_attach(nullptr,
-                                                      _contexts.data(),
-                                                      _contexts.size(),
-                                                      itr->configure_attach_result->tool_data);
+            auto result = decode_tool_attach_result(
+                itr->configure_attach_result->tool_attach(nullptr,
+                                                          _contexts.data(),
+                                                          _contexts.size(),
+                                                          itr->configure_attach_result->tool_data));
+            if(result != ROCP_ATTACH_RESULT_SUCCESS)
+            {
+                for(auto client = attached_clients.rbegin(); client != attached_clients.rend();
+                    ++client)
+                    detach_client(**client);
+                return result;
+            }
 
-            ret              = ROCPROFILER_STATUS_SUCCESS;
-            invoked_attaches = true;
+            ret = ROCP_ATTACH_RESULT_SUCCESS;
+            attached_clients.emplace_back(&*itr);
         }
         else if(itr && itr->configured_by_attach)
         {
@@ -941,8 +970,8 @@ invoke_client_attaches()
                 "when it was loaded by this attach, but it does not support detach or reattach",
                 itr->get_name());
 
-            itr->configured_by_attach = false;
-            ret                       = ROCPROFILER_STATUS_SUCCESS;
+            newly_configured_clients.emplace_back(&*itr);
+            ret = ROCP_ATTACH_RESULT_SUCCESS;
         }
         else if(itr)
         {
@@ -952,7 +981,9 @@ invoke_client_attaches()
         }
     }
 
-    if(invoked_attaches && get_attach_status())
+    for(auto* client : newly_configured_clients)
+        client->configured_by_attach = false;
+    if(!attached_clients.empty() && get_attach_status())
         get_attach_status()->is_attached.store(true, std::memory_order_release);
 
     return ret;
@@ -975,23 +1006,7 @@ invoke_client_detaches()
     {
         if(itr && itr->configure_attach_result && itr->configure_attach_result->tool_detach)
         {
-            context::stop_client_contexts(itr->internal_client_id);
-
-            hsa::async_copy_sync();
-            hsa::queue_controller_sync();
-            // Terminal fail-closed fence: client detach frees the tool's callback
-            // and buffer machinery next, so no callback-capable signal-less completion
-            // may survive. On timeout this abandons+disables signal-less process-wide
-            // (correct here -- the client is going away). No-op with the feature off.
-            kfd::signal_less_fence_completions();
-            pc_sampling::service_sync(itr->internal_client_id);
-
-            auto _fini_status = get_fini_status();
-            if(_fini_status == 0) set_fini_status(-1);
-            itr->configure_attach_result->tool_detach(itr->configure_attach_result->tool_data);
-            if(_fini_status == 0) set_fini_status(_fini_status);
-            context::deactivate_client_contexts(itr->internal_client_id);
-
+            detach_client(*itr);
             ret = ROCPROFILER_STATUS_SUCCESS;
         }
         else if(itr)
@@ -1268,7 +1283,7 @@ finalize()
 #endif
 }
 
-rocprofiler_status_t
+rocprofiler_attach_result_t
 attach()
 {
     if(get_clients() && get_tool_library_load_failed())
@@ -1276,7 +1291,7 @@ attach()
         ROCP_ERROR << "attach failed because a ROCP_TOOL_LIBRARIES library could not be loaded "
                       "when this process first configured rocprofiler-sdk. Restart the process "
                       "to retry";
-        return ROCPROFILER_STATUS_ERROR;
+        return ROCP_ATTACH_RESULT_ERROR;
     }
 
     return invoke_client_attaches();

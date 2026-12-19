@@ -22,6 +22,7 @@
 
 #pragma once
 
+#include <rocprofiler-register/rocprofiler-register.h>
 #include <rocprofiler-sdk/experimental/registration.h>
 #include <rocprofiler-sdk/registration.h>
 
@@ -31,6 +32,27 @@ namespace rocprofiler
 {
 namespace registration
 {
+// Call tool_attach for all registered clients.
+rocprofiler_attach_result_t
+attach();
+
+inline rocprofiler_attach_result_t
+decode_tool_attach_result(int result)
+{
+    switch(result)
+    {
+        case ROCP_ATTACH_RESULT_SUCCESS: return ROCP_ATTACH_RESULT_SUCCESS;
+        case ROCP_ATTACH_RESULT_CONFIG_MISMATCH: return ROCP_ATTACH_RESULT_CONFIG_MISMATCH;
+        case ROCP_ATTACH_RESULT_KERNEL_INCLUDE_MISMATCH:
+            return ROCP_ATTACH_RESULT_KERNEL_INCLUDE_MISMATCH;
+        case ROCP_ATTACH_RESULT_KERNEL_EXCLUDE_MISMATCH:
+            return ROCP_ATTACH_RESULT_KERNEL_EXCLUDE_MISMATCH;
+        case ROCP_ATTACH_RESULT_KERNEL_RANGE_MISMATCH:
+            return ROCP_ATTACH_RESULT_KERNEL_RANGE_MISMATCH;
+        default: return ROCP_ATTACH_RESULT_ERROR;
+    }
+}
+
 // Global lookup can pair configure and attach symbols from different clients. Accept only the
 // configure owner's callback; RTLD_NOLOAD recovers it without loading a new shared object.
 inline rocprofiler_configure_attach_func_t

@@ -73,6 +73,7 @@ add_subdirectory(registration)
 
 target_link_libraries(
     rocprofiler-sdk-object-library
+    PRIVATE rocprofiler-register::rocprofiler-register-headers
     PUBLIC rocprofiler-sdk::rocprofiler-sdk-headers
     PRIVATE rocprofiler-sdk::rocprofiler-sdk-build-flags
             rocprofiler-sdk::rocprofiler-sdk-sanitizer
