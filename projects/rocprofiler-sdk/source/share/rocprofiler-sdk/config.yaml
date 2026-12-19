@@ -652,6 +652,10 @@ rocprofiler-sdk:
             - gfx1171
           block: GL1C
           event: 22
+        - architectures:
+            - gfx1201
+          block: GL1C
+          event: 38
     - name: GL1C_REQ_READ_32B
       description: "Count of read requests for 32B of data"
       properties: []
@@ -3724,6 +3728,10 @@ rocprofiler-sdk:
             - gfx1251
           block: SQ
           event: 664
+        - architectures:
+            - gfx1201
+          block: SQ
+          event: 327
     - name: SQC_DCACHE_MISSES_DUPLICATE
       description: Number of misses that were duplicates (access to a non-resident, miss pending 
         CL). (per-SQ, per-Bank, nondeterministic)
@@ -3751,6 +3759,10 @@ rocprofiler-sdk:
             - gfx1251
           block: SQ
           event: 665
+        - architectures:
+            - gfx1201
+          block: SQ
+          event: 328
     - name: SQC_DCACHE_REQ
       description: Number of requests (post-bank-serialization). (per-SQ, per-Bank)
       properties: []
@@ -4225,6 +4237,10 @@ rocprofiler-sdk:
             - gfx1171
           block: SQ
           event: 283
+        - architectures:
+            - gfx1201
+          block: SQ
+          event: 315
     - name: SQC_TC_REQ
       description: Total number of TC requests that were issued by instruction and constant caches. 
         (No-Masking, nondeterministic)
@@ -14896,6 +14912,10 @@ rocprofiler-sdk:
             - gfx1171
           block: GL1C
           event: 1
+        - architectures:
+            - gfx1201
+          block: GL1C
+          event: 1
     - name: GL1C_BUSY_sum
       description: >-
         Sum across all GL1C instances. Number of cycles with a request pending. The counter is not
@@ -14909,6 +14929,9 @@ rocprofiler-sdk:
             - gfx1153
             - gfx1170
             - gfx1171
+          expression: reduce(GL1C_BUSY,sum)
+        - architectures:
+            - gfx1201
           expression: reduce(GL1C_BUSY,sum)
     - name: GL1C_CYCLE
       description: >-
@@ -14924,6 +14947,10 @@ rocprofiler-sdk:
             - gfx1171
           block: GL1C
           event: 0
+        - architectures:
+            - gfx1201
+          block: GL1C
+          event: 0
     - name: GL1C_CYCLE_sum
       description: >-
         Sum across all GL1C instances. Number of cycles. The counter is not windowable.
@@ -14936,6 +14963,9 @@ rocprofiler-sdk:
             - gfx1153
             - gfx1170
             - gfx1171
+          expression: reduce(GL1C_CYCLE,sum)
+        - architectures:
+            - gfx1201
           expression: reduce(GL1C_CYCLE,sum)
     - name: GL1C_GL2_REQ_READ
       description: Sum of the 32-byte, 64-byte, and 128-byte read requests to GL2.
@@ -15015,6 +15045,10 @@ rocprofiler-sdk:
             - gfx1171
           block: GL1C
           event: 7
+        - architectures:
+            - gfx1201
+          block: GL1C
+          event: 9
     - name: GL1C_GL2_REQ_READ_64B_sum
       description: >-
         Sum across all GL1C instances: Reads requesting a 64B return from GL2
@@ -15027,6 +15061,9 @@ rocprofiler-sdk:
             - gfx1153
             - gfx1170
             - gfx1171
+          expression: reduce(GL1C_GL2_REQ_READ_64B,sum)
+        - architectures:
+            - gfx1201
           expression: reduce(GL1C_GL2_REQ_READ_64B,sum)
     - name: GL1C_GL2_REQ_READ_LATENCY
       description: Cycles in flight for reads, atomics w/ return, nop_rtn0
@@ -15628,6 +15665,10 @@ rocprofiler-sdk:
             - gfx1251
           block: GL2C
           event: 69
+        - architectures:
+            - gfx1201
+          block: GL2C
+          event: 2
     - name: GL2C_BUSY_sum
       description: >-
         Sum across all GL2C instances: Number of cycles we have a request pending. Not windowable.
@@ -15640,6 +15681,9 @@ rocprofiler-sdk:
             - gfx1153
             - gfx1170
             - gfx1171
+          expression: reduce(GL2C_BUSY,sum)
+        - architectures:
+            - gfx1201
           expression: reduce(GL2C_BUSY,sum)
     - name: GL2C_COMPRESSED_READ_96_REQ
       description: >-
@@ -15689,6 +15733,10 @@ rocprofiler-sdk:
             - gfx1251
           block: GL2C
           event: 68
+        - architectures:
+            - gfx1201
+          block: GL2C
+          event: 1
     - name: GL2C_CYCLE_sum
       description: >-
         Sum across all GL2C instances: Number of cycles. Not windowable.
@@ -15701,6 +15749,9 @@ rocprofiler-sdk:
             - gfx1153
             - gfx1170
             - gfx1171
+          expression: reduce(GL2C_CYCLE,sum)
+        - architectures:
+            - gfx1201
           expression: reduce(GL2C_CYCLE,sum)
     - name: GL2C_EA_RDREQ_DRAM
       description: >-
@@ -15829,6 +15880,10 @@ rocprofiler-sdk:
             - gfx1171
           block: GL2C
           event: 75
+        - architectures:
+            - gfx1201
+          block: GL2C
+          event: 80
     - name: GL2C_READ_128_REQ_sum
       description: >-
         Sum across all GL2C instances: Number of uncompressed 128 byte read requests. This is measured
@@ -15842,6 +15897,9 @@ rocprofiler-sdk:
             - gfx1153
             - gfx1170
             - gfx1171
+          expression: reduce(GL2C_READ_128_REQ,sum)
+        - architectures:
+            - gfx1201
           expression: reduce(GL2C_READ_128_REQ,sum)
     - name: GL2C_READ_32_REQ
       description: >-
@@ -15862,6 +15920,10 @@ rocprofiler-sdk:
             - gfx1251
           block: GL2C
           event: 94
+        - architectures:
+            - gfx1201
+          block: GL2C
+          event: 78
     - name: GL2C_READ_32_REQ_sum
       description: >-
         Sum across all GL2C instances: Number of uncompressed 32 byte read requests. This is measured
@@ -15875,6 +15937,9 @@ rocprofiler-sdk:
             - gfx1153
             - gfx1170
             - gfx1171
+          expression: reduce(GL2C_READ_32_REQ,sum)
+        - architectures:
+            - gfx1201
           expression: reduce(GL2C_READ_32_REQ,sum)
     - name: GL2C_READ_64_REQ
       description: >-
@@ -15890,6 +15955,10 @@ rocprofiler-sdk:
             - gfx1171
           block: GL2C
           event: 74
+        - architectures:
+            - gfx1201
+          block: GL2C
+          event: 79
     - name: GL2C_READ_64_REQ_sum
       description: >-
         Sum across all GL2C instances: Number of uncompressed 64 byte read requests. This is measured
@@ -15903,6 +15972,9 @@ rocprofiler-sdk:
             - gfx1153
             - gfx1170
             - gfx1171
+          expression: reduce(GL2C_READ_64_REQ,sum)
+        - architectures:
+            - gfx1201
           expression: reduce(GL2C_READ_64_REQ,sum)
     - name: GL2C_READ_sum
       description: >-
@@ -16112,6 +16184,9 @@ rocprofiler-sdk:
             - gfx1170
             - gfx1171
           expression: reduce(SQC_DCACHE_MISSES,sum)
+        - architectures:
+            - gfx1201
+          expression: reduce(SQC_DCACHE_MISSES,sum)
     - name: SQC_DCACHE_REQ_sum
       description: >-
         Sum across all SQC instances: Number of requests (post-bank-serialization).
@@ -16260,6 +16335,9 @@ rocprofiler-sdk:
             - gfx1153
             - gfx1170
             - gfx1171
+          expression: reduce(SQC_TC_INST_REQ,sum)
+        - architectures:
+            - gfx1201
           expression: reduce(SQC_TC_INST_REQ,sum)
     - name: SQ_BUSY_CYCLES_avr
       description: SQ_BUSY_CYCLES averaged over SQ (shader engine) instances. The Shader Processor 
@@ -16974,6 +17052,10 @@ rocprofiler-sdk:
             - gfx1171
           block: TCP
           event: 10
+        - architectures:
+            - gfx1201
+          block: TCP
+          event: 10
     - name: TCP_REQ_READ_sum
       description: >-
         Sum across all TCP instances: Total cache read requests
@@ -16986,6 +17068,9 @@ rocprofiler-sdk:
             - gfx1153
             - gfx1170
             - gfx1171
+          expression: reduce(TCP_REQ_READ,sum)
+        - architectures:
+            - gfx1201
           expression: reduce(TCP_REQ_READ,sum)
     - name: TCP_REQ_WRITE
       description: Total cache write requests
@@ -17000,6 +17085,10 @@ rocprofiler-sdk:
             - gfx1171
           block: TCP
           event: 14
+        - architectures:
+            - gfx1201
+          block: TCP
+          event: 14
     - name: TCP_REQ_WRITE_sum
       description: >-
         Sum across all TCP instances: Total cache write requests
@@ -17012,6 +17101,9 @@ rocprofiler-sdk:
             - gfx1153
             - gfx1170
             - gfx1171
+          expression: reduce(TCP_REQ_WRITE,sum)
+        - architectures:
+            - gfx1201
           expression: reduce(TCP_REQ_WRITE,sum)
     - name: TCP_REQ_sum
       description: >-
@@ -17052,6 +17144,27 @@ rocprofiler-sdk:
             - gfx1170
             - gfx1171
           expression: reduce(TCP_TCP_TA_REQ_STALL,sum)
+    - name: GL1C_REQ_READ_128B_sum
+      description: Sum of GL1C_REQ_READ_128B across hardware instances.
+      properties: []
+      definitions:
+        - architectures:
+            - gfx1201
+          expression: reduce(GL1C_REQ_READ_128B,sum)
+    - name: SQC_DCACHE_DUPLICATE_MISSES
+      description: Alias of SQC_DCACHE_MISSES_DUPLICATE.
+      properties: []
+      definitions:
+        - architectures:
+            - gfx1201
+          expression: SQC_DCACHE_MISSES_DUPLICATE
+    - name: SQC_DCACHE_DUPLICATE_MISSES_sum
+      description: Sum of SQC_DCACHE_DUPLICATE_MISSES across hardware instances.
+      properties: []
+      definitions:
+        - architectures:
+            - gfx1201
+          expression: reduce(SQC_DCACHE_DUPLICATE_MISSES,sum)
   fw-restriction-schema-version: 2
   firmware_restrictions:
     - affected_architectures:
