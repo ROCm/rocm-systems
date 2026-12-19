@@ -1910,19 +1910,22 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
 
   const bool fused = coordinator->IsGfx125Plus();
 
-  // The rendezvous decrement has no non-atomic variant, so every engine this
-  // call uses needs the 64-bit platform atomic, not only the coordinator's.
-  if (fused) {
-    bool all_atomic = coordinator->PlatformAtomicSupport();
-    for (uint32_t d = 0; all_atomic && d < num_entries; ++d)
-      all_atomic = engines[d].blit->PlatformAtomicSupport();
-    if (!all_atomic) {
-      LogPrint(HSA_AMD_LOG_FLAG_SDMA,
-               "SDMA FanOut(%s): refused, gfx125+ fan-out needs 64-bit platform atomics "
-               "on every participating engine",
-               op_name);
-      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-    }
+  // Whether every engine this call uses has the 64-bit platform atomic. Both
+  // rendezvous paths below decide from this one value. Every engine of an
+  // agent currently reports its agent's link to the nearest CPU, so the
+  // engines agree; checking each one keeps the decision independent of which
+  // engine coordinates.
+  bool all_engines_atomic = coordinator->PlatformAtomicSupport();
+  for (uint32_t d = 0; all_engines_atomic && d < num_entries; ++d)
+    all_engines_atomic = engines[d].blit->PlatformAtomicSupport();
+
+  // The fused rendezvous decrement has no non-atomic variant.
+  if (fused && !all_engines_atomic) {
+    LogPrint(HSA_AMD_LOG_FLAG_SDMA,
+             "SDMA FanOut(%s): refused, gfx125+ fan-out needs 64-bit platform atomics "
+             "on every participating engine",
+             op_name);
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
 
   const bool need_prologue = !fused || profiling_enabled();
@@ -1970,7 +1973,7 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
   // With platform atomics one counter initialised to the group count serves all
   // groups. Without them the engine has no decrement packet, so each group
   // fences a signal of its own to 0 and the epilogue polls every one of them.
-  const bool use_body_signals = !fused && !coordinator->PlatformAtomicSupport();
+  const bool use_body_signals = !fused && !all_engines_atomic;
   const size_t num_groups = engine_groups.size();
 
   // On the fused path the coordinator never waits on its own contribution: its
