@@ -6,6 +6,7 @@
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
 #include "rocjitsu/vm/plugins/race_detector/core/types.h"
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -29,8 +30,7 @@ namespace rocjitsu::plugins::race_detector {
 ///
 /// A write by the copying wave is checked whenever it issued before the copy.
 /// A write by another wave is checked only once a barrier or an LDS barrier
-/// cell orders it before the copy; before that, the detector reports the pair
-/// as a race.
+/// cell orders it before the copy. Unordered pairs are left to the race checks.
 class LdsFlushTracker {
 public:
   /// Whether `event`, an LDS access, is ordered before an access by `accessor`.

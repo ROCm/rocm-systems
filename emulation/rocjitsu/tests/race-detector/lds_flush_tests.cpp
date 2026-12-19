@@ -3,6 +3,7 @@
 
 #include "rocjitsu/vm/plugins/race_detector/core/lds_flush.h"
 #include <algorithm>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <set>
 #include <span>

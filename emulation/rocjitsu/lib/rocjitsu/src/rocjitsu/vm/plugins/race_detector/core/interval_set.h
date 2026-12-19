@@ -4,7 +4,9 @@
 #pragma once
 #include <algorithm>
 #include <cassert>
+#include <cstddef>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace rocjitsu::plugins::race_detector {
