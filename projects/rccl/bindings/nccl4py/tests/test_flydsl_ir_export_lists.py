@@ -1,0 +1,155 @@
+# Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# See LICENSE.txt for more license information
+
+"""Drift guard for the bitcode's public surface (CPU only, text level).
+
+``librccl_device.bc`` exports exactly the names passed to
+``opt -internalize-public-api-list``.  That list is hand-maintained twice
+(``bindings/ir/CMakeLists.txt`` and the standalone ``bindings/ir/Makefile``)
+and has to match the ``NCCL_IR_EXPORT`` definitions in
+``nccl_device_wrapper{,__impl}.h``.  A name missing from a list is silently
+internalized and dead-stripped.
+
+The upstream by-value barrier-session thunks stay public (develop's
+``test_barrier_session_exports`` requires it).  FlyDSL cannot call them: its
+FFI is scalar-only and AMDGPU codegen has no lowering for a struct parameter.
+The binding table therefore binds only the ``_P`` shims, and ``slim_bitcode``
+internalizes everything else before FlyDSL links the module.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+_HERE = Path(__file__).resolve()
+_N4P = _HERE.parents[1]
+_IR = _N4P.parent / "ir"
+
+pytestmark = pytest.mark.skipif(
+    not (_IR / "CMakeLists.txt").is_file(),
+    reason="bindings/ir not present next to nccl4py (installed package?)",
+)
+
+#: Upstream barrier-session thunks that take ncclCoopAny / handles by value.
+BY_VALUE_BARRIER_THUNKS = {
+    "ncclLsaBarrierSessionInit", "ncclLsaBarrierSessionArrive",
+    "ncclLsaBarrierSessionWait", "ncclLsaBarrierSessionSync",
+    "ncclGinBarrierSessionInit", "ncclGinBarrierSessionInitAllContexts",
+    "ncclGinBarrierSessionSync", "ncclBarrierSessionInit", "ncclBarrierSessionSync",
+}
+
+
+def _strip_cmake_comments(text: str) -> str:
+    return "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+
+
+def _cmake_list(text: str, var: str) -> list[str]:
+    # Strip comments first: group comments may contain parentheses.
+    text = _strip_cmake_comments(text)
+    m = re.search(rf"set\({var}\s+([^)]*)\)", text)
+    assert m, var
+    return m.group(1).split()
+
+
+def _cmake_public_api() -> list[str]:
+    text = (_IR / "CMakeLists.txt").read_text()
+    names = _cmake_list(text, "RCCL_DEVICE_BC_PUBLIC_API")
+    all_t = _cmake_list(text, "RCCL_IR_ALL_TYPES")
+    mm_t = _cmake_list(text, "RCCL_IR_MULTIMEM_TYPES")
+    for ops, types in ((r"foreach\(_op ([^)]*)\)\s*foreach\(_ty \$\{RCCL_IR_ALL_TYPES\}\)", all_t),
+                       (r"foreach\(_op ([^)]*)\)\s*foreach\(_ty \$\{RCCL_IR_MULTIMEM_TYPES\}\)", mm_t)):
+        m = re.search(ops, text)
+        assert m
+        names += [f"{op}_{t}" for op in m.group(1).split() for t in types]
+    return names
+
+
+def _make_public_api() -> list[str]:
+    make = shutil.which("make")
+    if make:
+        res = subprocess.run(
+            [make, "-s", "-C", str(_IR), "-f", "Makefile", "NCCL_EMIT_LLVM_IR=1",
+             "--eval", "__print_api: ; @echo $(RCCL_DEVICE_BC_PUBLIC_API)", "__print_api"],
+            capture_output=True, text=True,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip().split(",")
+    pytest.skip("make unavailable or could not evaluate the Makefile")
+
+
+def _exported_definitions() -> set[str]:
+    text = ((_IR / "nccl_device_wrapper.h").read_text()
+            + (_IR / "nccl_device_wrapper__impl.h").read_text())
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"//[^\n]*", "", text)
+    text = re.sub(r"^\s*#\s*define[^\n]*(?:\\\n[^\n]*)*", "", text, flags=re.M)
+    return set(re.findall(r"\bNCCL_IR_EXPORT\b\s+(?:[\w:]+[\s*]+)*?\**(\w+)\s*\(", text))
+
+
+def test_cmake_list_has_no_duplicates():
+    names = _cmake_public_api()
+    dup = sorted({n for n in names if names.count(n) > 1})
+    assert not dup, dup
+
+
+def test_cmake_and_makefile_lists_agree():
+    cm, mk = set(_cmake_public_api()), set(_make_public_api())
+    assert cm == mk, {"only_cmake": sorted(cm - mk), "only_makefile": sorted(mk - cm)}
+
+
+def test_every_listed_name_is_an_export():
+    missing = sorted(set(_cmake_public_api()) - _exported_definitions())
+    assert not missing, f"listed but not NCCL_IR_EXPORT (would be absent): {missing}"
+
+
+def test_every_export_is_listed():
+    unlisted = sorted(_exported_definitions() - set(_cmake_public_api()))
+    # FP8 thunks are compiled only on some targets and are not listed.
+    unlisted = [n for n in unlisted if not re.search(r"_F8E[45]M[23]$", n)]
+    assert not unlisted, f"NCCL_IR_EXPORT but internalized away: {unlisted}"
+
+
+def test_by_value_barrier_thunks_stay_public():
+    missing = sorted(BY_VALUE_BARRIER_THUNKS - set(_cmake_public_api()))
+    assert not missing, missing
+
+
+MULTIMEM_POINTER_SHIMS = {
+    "ncclGetMultimemPointer_P",
+    "ncclGetLsaMultimemPointer_X",
+    "ncclGetResourceBufferMultimemPointer_X",
+    "ncclGetResourceBufferLsaMultimemPointer_X",
+}
+
+
+def test_multimem_pointer_shims_stay_out():
+    # No AMD target has multimem: these would return an unmapped multicast
+    # address, and core.h builds the resource-buffer ones on CUDA only.
+    present = MULTIMEM_POINTER_SHIMS & (
+        set(_cmake_public_api()) | set(_make_public_api())
+        | _exported_definitions())
+    assert not present, sorted(present)
+
+
+#: Enums with no fixed underlying type: casting an out-of-range int to one is
+#: undefined behaviour, so FFI ints go through ncclIrOrder / ncclIrScope /
+#: ncclIrSignalOp instead.
+UNFIXED_ENUM_CASTS = re.compile(
+    r"\(\s*(?:cuda::memory_order|cuda::thread_scope|ncclGinSignalOp_t)\s*\)")
+
+
+def test_shims_do_not_cast_ints_to_unfixed_enums():
+    for name in ("nccl_device_wrapper.h", "nccl_device_wrapper__impl.h"):
+        text = (_IR / name).read_text()
+        text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
+        text = re.sub(r"//[^\n]*", "", text)
+        casts = [text.count("\n", 0, m.start()) + 1 for m in UNFIXED_ENUM_CASTS.finditer(text)]
+        assert not casts, f"{name}: unchecked enum casts on lines {casts}"
+
