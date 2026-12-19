@@ -893,6 +893,14 @@ bool MapMemory(void* va, size_t size, MemProt perms, int fd, uint64_t cpu_addr) 
                             MAP_SHARED | MAP_FIXED, fd, cpu_addr);
   if (mapped_ptr != va)
       return false;
+
+  /* This madvise() call is needed to avoid additional references to mapped BOs
+   * in child processes after a fork. mmap() clears VM_DONTCOPY, so this
+   * has to be re-applied every time the range is mapped.
+   */
+  if (::madvise(va, size, MADV_DONTFORK) != 0)
+    debug_warning(false && "madvise with MADV_DONTFORK failed");
+
   return true;
 }
 
