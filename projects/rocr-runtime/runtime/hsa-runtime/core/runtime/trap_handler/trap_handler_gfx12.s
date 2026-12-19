@@ -52,6 +52,16 @@
   .set HAVE_VOP3PX_FIXUP                           , 0
 .endif
 
+// From GFX12.5, s_getreg_b32 does not wait for ALU idle, and a read of STATUS,
+// STATE_PRIV, EXCP_FLAG_PRIV or EXCP_FLAG_USER must be preceded by
+// s_wait_alu 0; the compiler emits the same wait before every such read on
+// these targets. On GFX12.0 s_getreg_b32 waits for ALU idle itself.
+.macro WAIT_ALU_BEFORE_STATE_GETREG
+.if .amdgcn.gfx_generation_minor >= 5
+  s_wait_alu        0
+.endif
+.endm
+
 .set DOORBELL_ID_SIZE                              , 10
 .set DOORBELL_ID_MASK                              , ((1 << DOORBELL_ID_SIZE) - 1)
 .set EC_QUEUE_WAVE_ABORT_M0                        , (1 << (DOORBELL_ID_SIZE + 0))
@@ -240,6 +250,7 @@
 .check_hosttrap:
   // ttmp[14:15] points to TMA2.
   // Scratch registers: ttmp[2:3], ttmp[4:5], ttmp10, ttmp13
+  WAIT_ALU_BEFORE_STATE_GETREG
   s_getreg_b32      ttmp2, hwreg(HW_REG_EXCP_FLAG_PRIV)     // On gfx12, EXCP_FLAG_PRIV.b7
   s_bitcmp1_b32     ttmp2, SQ_WAVE_EXCP_FLAG_PRIV_HT_SHIFT  // Test Host Trap bit.
   s_cbranch_scc0    .check_stochastic                       // If not HT, check for stochastic sampling
@@ -369,6 +380,7 @@
   // - EXCP_FLAG_PRIV.ADDR_WATCH && TRAP_CTL.WATCH   -> WAVE_TRAP
   // - (EXCP_FLAG_USER[ALU] & TRAP_CTRL[ALU]) != 0   -> WAVE_MATH_ERROR
 .check_exceptions:
+  WAIT_ALU_BEFORE_STATE_GETREG
   s_getreg_b32      ttmp2, hwreg(HW_REG_EXCP_FLAG_PRIV)
   s_getreg_b32      ttmp13, hwreg(HW_REG_TRAP_CTRL)
 
@@ -412,6 +424,7 @@
   s_or_b32          ttmp3, ttmp3, EC_QUEUE_WAVE_TRAP_M0
 
 .not_addr_watch:
+  WAIT_ALU_BEFORE_STATE_GETREG
   s_getreg_b32      ttmp2, hwreg(HW_REG_EXCP_FLAG_USER, SQ_WAVE_EXCP_FLAG_USER_MATH_EXCP_SHIFT, SQ_WAVE_EXCP_FLAG_USER_MATH_EXCP_SIZE)
   s_and_b32         ttmp13, ttmp13, SQ_WAVE_TRAP_CTRL_MATH_EXCP_MASK
   s_and_b32         ttmp2, ttmp2, ttmp13
@@ -438,12 +451,14 @@
   s_min_u32         ttmp2, ttmp2, 0xF
   s_lshl_b32        ttmp2, ttmp2, TTMP6_SAVED_TRAP_ID_SHIFT
   s_or_b32          ttmp6, ttmp6, ttmp2
+  WAIT_ALU_BEFORE_STATE_GETREG
   s_getreg_b32      ttmp2, hwreg(HW_REG_WAVE_STATE_PRIV, SQ_WAVE_STATE_PRIV_HALT_SHIFT, 1)
   s_lshl_b32        ttmp2, ttmp2, TTMP6_SAVED_STATUS_HALT_SHIFT
   s_or_b32          ttmp6, ttmp6, ttmp2
 .elseif .amdgcn.gfx_generation_minor == 5
   // Save halt status in ttmp6.
   s_andn2_b32       ttmp6, ttmp6, TTMP6_SAVED_STATUS_HALT_MASK
+  WAIT_ALU_BEFORE_STATE_GETREG
   s_getreg_b32      ttmp2, hwreg(HW_REG_WAVE_STATE_PRIV, SQ_WAVE_STATE_PRIV_HALT_SHIFT, 1)
   s_lshl_b32        ttmp2, ttmp2, TTMP6_SAVED_STATUS_HALT_SHIFT
   s_or_b32          ttmp6, ttmp6, ttmp2
@@ -641,6 +656,7 @@
   // perf_snapshot sampling lock, causing no other waves to be sampled by perf_snapshot.
 
   // Testing if the trap is caused by perf_snapshot (stochastic sampling HW).
+  WAIT_ALU_BEFORE_STATE_GETREG
   s_getreg_b32      ttmp13, hwreg(HW_REG_EXCP_FLAG_PRIV)                // On gfx12, EXCP_FLAG_PRIV.b7
   s_bitcmp1_b32     ttmp13, SQ_WAVE_EXCP_FLAG_PRIV_PERF_SNAPSHOT_SHIFT  // Test perf_snapshot (stochastic) bit.
   s_cbranch_scc0    .lost_sample_restore                                // If not, skip lock release
@@ -910,6 +926,7 @@
   // EXEC is 0x1
 
   // Check perf_snapshot bit to determine if a trap caused by stochastic sampling.
+  WAIT_ALU_BEFORE_STATE_GETREG
   s_getreg_b32      ttmp13, hwreg(HW_REG_EXCP_FLAG_PRIV)     // On gfx12, EXCP_FLAG_PRIV.b7
   s_bitcmp1_b32     ttmp13, SQ_WAVE_EXCP_FLAG_PRIV_PERF_SNAPSHOT_SHIFT // Test Performance Snapshot bit.
   s_cbranch_scc1    .fill_sample_stoch  // jump if a trap is caused by the perf_snapshot block
@@ -1193,6 +1210,7 @@
  // - Does NOT modify user-visible state except MODE register (intentional fixup)
 
  // In this case no further progress is expected so fixup is not needed
+  WAIT_ALU_BEFORE_STATE_GETREG
   s_getreg_b32   ttmp10, hwreg(HW_REG_EXCP_FLAG_PRIV)
   s_bitcmp1_b32  ttmp10, SQ_WAVE_EXCP_FLAG_PRIV_MEMVIOL_SHIFT
   s_cbranch_scc1 .fixup_done
@@ -1356,6 +1374,7 @@
 
   // If SAVE_CONTEXT was set, re-assert it to ensure the trap handler is
   // re-entered.
+  WAIT_ALU_BEFORE_STATE_GETREG
   s_getreg_b32      ttmp2, hwreg(HW_REG_EXCP_FLAG_PRIV, SQ_WAVE_EXCP_FLAG_PRIV_SAVE_CONTEXT, 1)
   s_and_b32         ttmp2, ttmp2, ttmp2
   s_cbranch_scc0    .no_ctx_save

@@ -102,6 +102,7 @@
   s_or_b32          ttmp3, ttmp3, EC_QUEUE_WAVE_TRAP_M0
 
 .check_exceptions:
+  s_wait_alu        0                                       // s_getreg_b32 of STATUS/STATE_PRIV/EXCP_FLAG_* requires ALU idle
   s_getreg_b32      ttmp2, hwreg(HW_REG_EXCP_FLAG_PRIV)
   s_getreg_b32      ttmp13, hwreg(HW_REG_TRAP_CTRL)
 
@@ -147,6 +148,7 @@
   s_or_b32          ttmp3, ttmp3, EC_QUEUE_WAVE_TRAP_M0
 
 .not_addr_watch:
+  s_wait_alu        0                                       // s_getreg_b32 of STATUS/STATE_PRIV/EXCP_FLAG_* requires ALU idle
   s_getreg_b32      ttmp2, hwreg(HW_REG_EXCP_FLAG_USER)
   s_bitcmp1_b32     ttmp2, SQ_WAVE_EXCP_FLAG_USER_ALU_CONSUME_NAN_SHIFT
   s_cbranch_scc0    .not_alu_consume_nan
@@ -176,6 +178,7 @@
 
   // Save halt status in ttmp6
   s_andn2_b32       ttmp6, ttmp6, TTMP6_SAVED_STATUS_HALT_MASK
+  s_wait_alu        0                                       // s_getreg_b32 of STATUS/STATE_PRIV/EXCP_FLAG_* requires ALU idle
   s_getreg_b32      ttmp2, hwreg(HW_REG_WAVE_STATE_PRIV, SQ_WAVE_STATE_PRIV_HALT_SHIFT, 1)
   s_lshl_b32        ttmp2, ttmp2, TTMP6_SAVED_STATUS_HALT_SHIFT
   s_or_b32          ttmp6, ttmp6, ttmp2
