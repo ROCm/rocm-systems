@@ -177,6 +177,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **`amdsmi_configure_ampp_profile()` / `--ampp-configure` now match field names case-insensitively**.  
   - `amd-smi static --ampp` displays field names uppercased (e.g. `PPT0_LIMIT`) but the driver's own names are typically lowercase (`ppt0_limit`); either casing is now accepted.
 
+- **`clk_deep_sleep` from `amdsmi_get_clock_info()` is a true/false value again on Linux bare metal** (breaking).  
+  - It is 1 (`True` in Python) while the clock is in deep sleep and 0 (`False`) otherwise. This reverses the ROCm 7.0.0 change that made it return the sleep clock in MHz (255 when there was none).
+
 ### Removed
 
 - **Removed the ``FW`` block from ``amd-smi static --nic``** (breaking).  

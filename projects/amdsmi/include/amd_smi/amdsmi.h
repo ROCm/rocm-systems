@@ -1500,7 +1500,8 @@ typedef struct {
   uint32_t min_clk;        //!< In MHz
   uint32_t max_clk;        //!< In MHz
   uint8_t clk_locked;      //!< True/False
-  uint8_t clk_deep_sleep;  //!< True/False
+  uint8_t clk_deep_sleep;  //!< 1 while the clock is in deep sleep, 0 otherwise.
+                           //!< UINT8_MAX when unavailable
   uint32_t reserved[4];
 } amdsmi_clk_info_t;
 
