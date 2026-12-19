@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rj_arith/detail/rj_arith_scalar.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/accvgpr_layout.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/register_modifiers.h"
@@ -16,16 +17,41 @@
 #include "rocjitsu/vm/amdgpu/cu/mma_admission.h"
 
 #include "rocjitsu/isa/arch/amdgpu/cdna3/sgpr_layout.h"
+#include "rocjitsu/isa/arch/amdgpu/cdna4/isa.h"
+#include "rocjitsu/isa/arch/amdgpu/cdna5/isa.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna1/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna1/encodings.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna2/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna2/encodings.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna2/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/encodings.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/encodings.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/encodings.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna3/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna3/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/alu_exceptions.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/ds_transpose.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/machine_insts_scalar.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_dense_matrix_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_static_resolve.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/tensor_dma.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/instruction.h"
@@ -506,8 +532,9 @@ ComputeUnitCore::ComputeUnitCore(std::string name, const Config &config, GpuMemo
   // Admitted built-in architectures always provide a decoder.
   assert(decoder_ && "validated ComputeUnit architecture must provide a decoder");
 
-  direct_alu_hints_ = config.arch == IsaFamily::Rdna3 || config.arch == IsaFamily::Rdna3_5 ||
-                      config.arch == IsaFamily::Rdna4 || config.arch == IsaFamily::Cdna5;
+  direct_gfx11_gfx12_encodings_ =
+      config.arch == IsaFamily::Rdna3 || config.arch == IsaFamily::Rdna3_5 ||
+      config.arch == IsaFamily::Rdna4 || config.arch == IsaFamily::Cdna5;
 
   // Decoded instructions use heap storage: cache entries and asynchronous
   // work can outlive an issue quantum and move between execution workers.
@@ -3751,6 +3778,291 @@ RJ_NOINLINE ComputeUnitCore::InstructionVmSnapshot *&ComputeUnitCore::instructio
   return instruction_vm_snapshot_;
 }
 
+namespace {
+
+// These CDNA5 SOP2 instructions read two 32-bit values and write a 32-bit
+// result and SCC. Use the same arithmetic entry points as their decoded handlers.
+struct ScalarIntegerOp {
+  uint16_t opcode;
+  decltype(&rj_internal_arith_s_add_co_i32) execute;
+};
+
+constexpr ScalarIntegerOp kScalarIntegerOps[] = {
+    {cdna5::kSAddCoU32Sop2, rj_internal_arith_s_add_co_u32},
+    {cdna5::kSSubCoU32Sop2, rj_internal_arith_s_sub_co_u32},
+    {cdna5::kSAddCoI32Sop2, rj_internal_arith_s_add_co_i32},
+    {cdna5::kSSubCoI32Sop2, rj_internal_arith_s_sub_co_i32},
+    {cdna5::kSLshlB32Sop2, rj_internal_arith_s_lshl_b32},
+    {cdna5::kSLshrB32Sop2, rj_internal_arith_s_lshr_b32},
+    {cdna5::kSAshrI32Sop2, rj_internal_arith_s_ashr_i32},
+    {cdna5::kSMinI32Sop2, rj_internal_arith_s_min_i32},
+    {cdna5::kSMinU32Sop2, rj_internal_arith_s_min_u32},
+    {cdna5::kSMaxI32Sop2, rj_internal_arith_s_max_i32},
+    {cdna5::kSMaxU32Sop2, rj_internal_arith_s_max_u32},
+    {cdna5::kSAndB32Sop2, rj_internal_arith_s_and_b32},
+    {cdna5::kSOrB32Sop2, rj_internal_arith_s_or_b32},
+    {cdna5::kSXorB32Sop2, rj_internal_arith_s_xor_b32},
+};
+
+constexpr auto kScalarIntegerHandlers = [] {
+  std::array<decltype(ScalarIntegerOp::execute), 32> handlers{};
+  for (const auto &op : kScalarIntegerOps) {
+    handlers[op.opcode] = op.execute;
+  }
+  return handlers;
+}();
+
+struct ScalarIntegerResult {
+  uint32_t value;
+  uint32_t scc;
+};
+
+bool evaluate_scalar_integer(const ComputeUnitCore &cu, const Wavefront &wf, Sop2MachineInst inst,
+                             uint32_t literal, ScalarIntegerResult &result) {
+  assert(inst.op < kScalarIntegerHandlers.size());
+  const auto arithmetic = kScalarIntegerHandlers[inst.op];
+  if (!arithmetic || !wf.has_direct_sgprs(inst.sdst, 1)) {
+    return false;
+  }
+  // An ordinary SGPR and SCC each occupy one non-aliased shadow slot.
+  // Any possible overlap takes the decoded path with its full diagnostics.
+  const auto &shadow = wf.memory_wait_shadow();
+  const auto pending = [&](uint16_t index, bool write) {
+    return shadow.test(MemoryWaitShadow::index({RegClass::SGPR, index, 1}), write);
+  };
+  if (pending(inst.sdst, true) ||
+      shadow.test(MemoryWaitShadow::index({RegClass::SCC, 0, 1}), true)) {
+    return false;
+  }
+  const auto read = [&](uint16_t index, uint32_t &value) {
+    if (index < kFlatScratchSelectorFirst) {
+      if (!wf.has_direct_sgprs(index, 1) || pending(index, false)) {
+        return false;
+      }
+      // The caller excludes observers and has_direct_sgprs proves ownership.
+      value = cu.read_sgpr_storage(wf.sgpr_alloc().base + index);
+    } else if (index >= 128 && index <= 208) {
+      value = static_cast<uint32_t>(*resolve_src_scalar_statically(index));
+    } else if (index == 255) {
+      value = literal;
+    } else {
+      // This includes 64-bit literals and invalid mixed literal widths.
+      return false;
+    }
+    return true;
+  };
+  uint32_t a, b;
+  return read(inst.ssrc0, a) && read(inst.ssrc1, b) &&
+         arithmetic(cu.arithmetic_flags(), 0, &result.value, a, b, &result.scc) ==
+             RJ_INTERNAL_ARITH_SUCCESS;
+}
+
+enum class DirectSopp { None, AluHint, WaitDs, WaitTensor };
+
+// A single masked comparison rejects unrelated instructions before checking
+// the exact SOPP encodings and their supported families. These encodings
+// accept any immediate and have no register operands.
+inline DirectSopp direct_sopp(uint32_t prefix, IsaFamily arch) {
+  constexpr uint32_t delay = rdna4::build_sopp(rdna4::kSDelayAluSopp)[0];
+  constexpr uint32_t wait = rdna4::build_sopp(rdna4::kSWaitAluSopp)[0];
+  constexpr uint32_t ds = rdna4::build_sopp(rdna4::kSWaitDscntSopp)[0];
+  constexpr uint32_t tensor = cdna5::build_sopp(cdna5::kSWaitTensorcntSopp)[0];
+  static_assert(rdna4::kSDelayAluSopp == rdna3::kSDelayAluSopp &&
+                rdna4::kSDelayAluSopp == rdna3_5::kSDelayAluSopp &&
+                rdna4::kSDelayAluSopp == cdna5::kSDelayAluSopp);
+  static_assert(rdna4::kSWaitAluSopp == rdna3::kSWaitcntDepctrSopp &&
+                rdna4::kSWaitAluSopp == rdna3_5::kSWaitcntDepctrSopp &&
+                rdna4::kSWaitAluSopp == cdna5::kSWaitAluSopp);
+  static_assert(ds == cdna5::build_sopp(cdna5::kSWaitDscntSopp)[0]);
+  static_assert(cdna5::Sopp::validate_encoding().succeeded() &&
+                rdna4::Sopp::validate_encoding().succeeded());
+  constexpr auto shared = ~((delay ^ wait) | (delay ^ ds) | (delay ^ tensor));
+  if ((prefix & shared) != (delay & shared)) {
+    return DirectSopp::None;
+  }
+  if (prefix == delay || prefix == wait) {
+    return DirectSopp::AluHint;
+  }
+  if (prefix == ds && (arch == IsaFamily::Cdna5 || arch == IsaFamily::Rdna4)) {
+    return DirectSopp::WaitDs;
+  }
+  return prefix == tensor && arch == IsaFamily::Cdna5 ? DirectSopp::WaitTensor : DirectSopp::None;
+}
+
+// Keep the counter retirement and physical wait checks out of the common
+// instruction loop. All unselected counters return to no-wait.
+RJ_NOINLINE void issue_gfx12_wait(Wavefront &wave, MemoryWaitScoreboard *scoreboard, DirectSopp op,
+                                  uint32_t word) {
+  static_assert(WaitCounters::DSCNT_MAX == WaitCounters::TENSORCNT_MAX);
+  const auto threshold = static_cast<uint8_t>(word & WaitCounters::DSCNT_MAX);
+  const bool ds = op == DirectSopp::WaitDs;
+  if (scoreboard && threshold != WaitCounters::DSCNT_MAX) {
+    scoreboard->wait(ds ? WaitCounterKind::Ds : WaitCounterKind::Tensor, threshold);
+  }
+  wave.wait_for(ds ? WaitTarget{.dscnt = threshold} : WaitTarget{.tensorcnt = threshold});
+}
+
+// The high nine bits identify the complete scalar binary opcode or an
+// eligible SOPP, LDS or VOP3P group. These groups require an exact
+// opcode and architecture match before dispatch.
+enum class DirectFormat : uint8_t { None, Sopp, Lds, Integer, Wmma };
+
+// GFX9 loads can share their high nine bits with GFX11+ stores.
+constexpr auto kGfx9DirectFormats = [] {
+  std::array<DirectFormat, 512> formats{};
+  for (uint16_t op : {cdna4::kDsReadB32Ds, cdna4::kDsReadB64Ds, cdna4::kDsReadB128Ds}) {
+    formats[cdna4::build_ds(op)[0] >> 23] = DirectFormat::Lds;
+  }
+  return formats;
+}();
+
+constexpr auto kDirectFormats = [] {
+  std::array<DirectFormat, 512> formats{};
+  formats[rdna4::build_sopp(rdna4::kSWaitAluSopp)[0] >> 23] = DirectFormat::Sopp;
+  for (uint16_t op : {cdna5::kDsLoadB32Vds, cdna5::kDsLoadB64Vds, cdna5::kDsLoadB128Vds,
+                      cdna5::kDsLoad2addrB32Vds, cdna5::kDsLoad2addrB64Vds,
+                      cdna5::kDsLoad2addrStride64B32Vds, cdna5::kDsLoad2addrStride64B64Vds}) {
+    formats[cdna5::build_vds(op)[0] >> 23] = DirectFormat::Lds;
+  }
+  for (uint16_t op : {cdna5::kVWmmaF3216x16x32F16Vop3p, cdna5::kVWmmaF3216x16x32Bf16Vop3p}) {
+    formats[cdna5::build_vop3p(op)[0] >> 23] = DirectFormat::Wmma;
+  }
+  for (const auto &op : kScalarIntegerOps) {
+    formats[cdna5::build_sop2(op.opcode)[0] >> 23] = DirectFormat::Integer;
+  }
+  return formats;
+}();
+
+} // namespace
+
+// Resolve full-wave register banks once for both dependency checks and dense
+// arithmetic. Only plain VGPR operands and canonical E8M0 scales qualify.
+template <size_t Words>
+bool ComputeUnitCore::try_issue_dense_cdna5_wmma(Wavefront &wave,
+                                                 std::array<uint32_t, Words> words) {
+  static_assert(Words == 2 || Words == 4);
+  constexpr bool scaled = Words == 4;
+  if (config_.arch != IsaFamily::Cdna5 || !uses_registry_decoder_ || wave.recording_issue() ||
+      wave.in_trap_handler() || (wave.mode_raw() & Wavefront::VSKIP_BIT) ||
+      wave.exec() != UINT32_MAX || !plugin_group_->empty() || ScopedOperandDelegate::active()) {
+    return false;
+  }
+  const auto code =
+      std::bit_cast<cdna5::Vop3pMachineInst>(std::array{words[Words - 2], words[Words - 1]});
+  constexpr unsigned first = cdna5::OPR_SRC_VGPR_VGPR_MIN;
+  static_assert(first == cdna5::OPR_SRC_VGPR_OR_INLINE_VGPR_MIN);
+  static_assert(cdna5::Isa::WF_SIZE_MAX == 32 && !cdna5::Isa::MODE_HAS_GPR_IDX_EN);
+  constexpr unsigned width = 8;
+  if (code.src0 < first || code.src1 < first || code.src2 < first || code.neg || code.neg_hi ||
+      (!scaled && code.opsel) || code.clamp || wave.gpr_idx_en()) {
+    return false;
+  }
+  // The selectors exclude DPP and literal extensions. Honor any further
+  // format constraints; the ordinary decoder owns rejection and diagnostics.
+  if (cdna5::Vop3p::validate_encoding({}, &code, {}, cdna5::LiteralSupport::None).failed()) {
+    return false;
+  }
+  const unsigned a = code.src0 - first + (wave.vgpr_msb_for_role(VgprMsbRole::Src0) << 8);
+  const unsigned b = code.src1 - first + (wave.vgpr_msb_for_role(VgprMsbRole::Src1) << 8);
+  const unsigned c = code.src2 - first + (wave.vgpr_msb_for_role(VgprMsbRole::Src2) << 8);
+  const unsigned d = code.vdst + (wave.vgpr_msb_for_role(VgprMsbRole::Dst) << 8);
+  const auto allocation = wave.vgpr_alloc();
+  const unsigned limit = std::min<unsigned>(allocation.count, REGISTER_SET_MAX_VGPRS);
+  const auto base = allocation.base;
+  auto *state = config_.memory_wait_checks_enabled() ? wave.memory_wait_scoreboard() : nullptr;
+  unsigned a_width = width, b_width = width;
+  const uint32_t *sa = nullptr, *sb = nullptr;
+  uint64_t controls = 0;
+  if constexpr (scaled) {
+    const auto scale = std::bit_cast<cdna5::Vop3pMachineInst>(std::array{words[0], words[1]});
+    constexpr unsigned neutral = cdna5::OPR_SRC_SIMPLE_POS_INT_MIN;
+    static_assert(first == cdna5::OPR_SRC_SIMPLE_VGPR_MIN);
+    const unsigned fa = code.opsel, fb = (code.opsel_hi_2 << 2) | code.opsel_hi;
+    // E8M0 is legal for every mixed input format. Reject other scale
+    // formats, noncanonical selectors, scalar operands and reserved fields.
+    if (scale.vdst || scale.neg || scale.neg_hi || scale.clamp || scale.opsel > 1 ||
+        scale.opsel_hi > 1 || scale.opsel_hi_2 || (scale.src2 != neutral && scale.src2 != first) ||
+        fa > 4 || fb > 4) {
+      return false;
+    }
+    // Scale selectors use bank zero independently of the matrix MSBs.
+    const auto packed = [&](unsigned selector) -> const uint32_t * {
+      if (selector == neutral) {
+        static constexpr auto ones = [] {
+          std::array<uint32_t, 32> lanes{};
+          lanes.fill(0x7f7f7f7f);
+          return lanes;
+        }();
+        return ones.data();
+      }
+      if (selector < first || selector - first >= limit ||
+          (state && wave.memory_wait_shadow().pending_vgpr(selector - first, 1))) {
+        return nullptr;
+      }
+      return RegisterAccess(wave).try_bulk_read_vgpr(base + selector - first);
+    };
+    sa = packed(scale.src0);
+    sb = packed(scale.src1);
+    if (!sa || !sb) {
+      return false;
+    }
+    const auto registers = [](unsigned format) { return format < 2 ? 16u : format < 4 ? 12u : 8u; };
+    a_width = registers(fa);
+    b_width = registers(fb);
+    controls = fa | (fb << 3) | (scale.opsel ? RJ_INTERNAL_ARITH_WMMA_SCALE_ROW_A : 0) |
+               (scale.opsel_hi ? RJ_INTERNAL_ARITH_WMMA_SCALE_ROW_B : 0);
+  }
+  if (std::max({a + a_width, b + b_width, c + width, d + width}) > limit) {
+    return false;
+  }
+  if (state && !state->empty()) {
+    const auto &shadow = wave.memory_wait_shadow();
+    // Both EXEC halves share a shadow byte. Check a tied accumulator once.
+    if (shadow.test(MemoryWaitShadow::index({RegClass::EXEC, 0, 1}), true) ||
+        shadow.pending_vgpr(a, a_width) || shadow.pending_vgpr(b, b_width) ||
+        shadow.pending_vgpr(c, width) || (d != c && shadow.pending_vgpr(d, width))) {
+      return false;
+    }
+  }
+  wave.begin_instruction_execution();
+  wave.take_plugin_after_execute();
+  ++wave.trace_inst_count_;
+  wave.note_potential_execution_effect();
+  if (state) {
+    state->bind(wave.pc, &wave, &ComputeUnitCore::report_memory_wait);
+  }
+  wave.clear_pending_alu_causes();
+  wave.clear_setreg_vgpr_msb_hazard();
+  const bool bf16 = code.op == cdna5::kVWmmaF3216x16x32Bf16Vop3p;
+  if constexpr (scaled) {
+    const auto entry = [sa, sb](auto... operands) {
+      return rj_internal_arith_v_wmma_scale_f32_16x16x128_f8f6f4_w32(operands..., sa, sb);
+    };
+    arith::exec_dense_fp_matrix<16, 8, 32>(wave, entry, arithmetic_flags(), controls, base + d,
+                                           base + a, base + b, base + c, std::nullopt, UINT32_MAX,
+                                           UINT32_MAX, a_width, b_width);
+  } else {
+    const auto entry = bf16 ? rj_internal_arith_v_wmma_f32_16x16x32_bf16_w32
+                            : rj_internal_arith_v_wmma_f32_16x16x32_f16_w32;
+    arith::exec_dense_fp_matrix<8, 8, 32>(wave, entry, arithmetic_flags(), 0, base + d, base + a,
+                                          base + b, base + c, std::nullopt);
+  }
+  if (wave.instruction_execution_failed()) [[unlikely]] {
+    if (wave.instruction_execution_error_detail()) {
+      execution_failure_detail_ = wave.instruction_execution_error_detail();
+    }
+    const auto name = scaled ? "v_wmma_scale_f32_16x16x128_f8f6f4"
+                      : bf16 ? "v_wmma_f32_16x16x32_bf16"
+                             : "v_wmma_f32_16x16x32_f16";
+    fail_wave_instruction(wave, name, wave.pc, wave.instruction_execution_error(),
+                          std::exchange(execution_failure_detail_, {}));
+    return true;
+  }
+  record_gws_instruction_progress(wave.process_id());
+  wave.pc += Words * sizeof(uint32_t);
+  return true;
+}
+
 template <bool EnableAsync, bool RetainedSync, bool Record>
 [[gnu::always_inline]] inline ComputeUnitCore::IssueOutcome ComputeUnitCore::issue_instruction_impl(
     Wavefront *const active, InstructionVmSnapshot *&snapshot_slot,
@@ -3959,39 +4271,161 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
     return IssueOutcome::NotIssued;
   }
 
-  if constexpr (!EnableAsync && !util::Logger::group_enabled(util::Logger::GROUP_VM)) {
-    // These single-word SOPP encodings accept every immediate. ALU results
-    // are already available on synchronous issue and neither dependency
-    // counter retires a memory event. Keep fetch, accounting and per-issue
-    // state changes, but avoid allocating and dispatching an empty handler.
-    constexpr auto delay = rdna4::kSDelayAluSopp;
-    constexpr auto wait = rdna4::kSWaitAluSopp;
-    static_assert(delay == rdna3::kSDelayAluSopp && delay == rdna3_5::kSDelayAluSopp &&
-                  delay == cdna5::kSDelayAluSopp);
-    static_assert(wait == rdna3::kSWaitcntDepctrSopp && wait == rdna3_5::kSWaitcntDepctrSopp &&
-                  wait == cdna5::kSWaitAluSopp);
-    const uint32_t prefix = words[0] & 0xffff0000u;
-    if ((prefix == rdna4::build_sopp(delay)[0] || prefix == rdna4::build_sopp(wait)[0]) &&
-        direct_alu_hints_ && !debugger_active && !observes_before_execute_instruction_ &&
-        !observes_after_execute_instruction_ && !plugin_group_->observes_register_hazards() &&
-        !ScopedOperandDelegate::active()) {
-      active->begin_instruction_execution();
-      ++active->trace_inst_count_;
-      active->note_potential_execution_effect();
-      if (config_.memory_wait_checks_enabled()) {
-        if (auto *scoreboard = active->memory_wait_scoreboard()) {
-          scoreboard->bind(active->pc, active, &ComputeUnitCore::report_memory_wait);
+  // A clocked driver needs the full issue record, including routed responses.
+  if constexpr (!EnableAsync && !Record && !util::Logger::group_enabled(util::Logger::GROUP_VM)) {
+    // Keep register and counter handling outside the common dispatch loop.
+    const auto try_direct = [](ComputeUnitCore &cu, Wavefront &wf, const decltype(words) &encoding,
+                               DirectFormat format) RJ_NOINLINE {
+      const uint32_t prefix = encoding[0] & 0xffff0000u;
+      if (format == DirectFormat::Lds) {
+        // GFX9, GFX11 and GFX12 share these ordinary one-address LDS loads.
+        // Match the format and zero reserved, GDS, and unused data fields.
+        // The transfer helper checks the opcode and admits pairs only on CDNA5.
+        static_assert(cdna5::Isa::WF_SIZE_MAX == 32 && !cdna5::Isa::MODE_HAS_GPR_IDX_EN);
+        // Adding format-specific validation must also revisit this shortcut.
+        static_assert(cdna5::Vds::validate_encoding().succeeded() &&
+                      rdna4::Vds::validate_encoding().succeeded() &&
+                      rdna3::Ds::validate_encoding().succeeded() &&
+                      rdna3_5::Ds::validate_encoding().succeeded());
+        // Check the three prefixes and the positions of all shared byte fields.
+        constexpr auto layout = [](auto build, uint16_t narrow, uint16_t pair, uint16_t wide) {
+          return std::array{build(narrow, {}), build(pair, {}), build(wide, {}),
+                            build(wide, {.offset0 = 0x81,
+                                         .offset1 = 0x82,
+                                         .addr = 0x84,
+                                         .data0 = 0x88,
+                                         .data1 = 0x90,
+                                         .vdst = 0xa0})};
+        };
+        constexpr auto ds = layout(cdna5::build_vds, cdna5::kDsLoadB32Vds, cdna5::kDsLoadB64Vds,
+                                   cdna5::kDsLoadB128Vds);
+        static_assert(ds == layout(rdna3::build_ds, rdna3::kDsLoadB32Ds, rdna3::kDsLoadB64Ds,
+                                   rdna3::kDsLoadB128Ds));
+        static_assert(ds == layout(rdna3_5::build_ds, rdna3_5::kDsLoadB32Ds, rdna3_5::kDsLoadB64Ds,
+                                   rdna3_5::kDsLoadB128Ds));
+        static_assert(ds == layout(rdna4::build_vds, rdna4::kDsLoadB32Vds, rdna4::kDsLoadB64Vds,
+                                   rdna4::kDsLoadB128Vds));
+        constexpr auto b32 = ds[0][0];
+        static_assert(rdna3::build_ds(rdna3::kDsLoadB32Ds, {.gds = 1})[0] == (b32 | (1u << 17)) &&
+                      rdna3_5::build_ds(rdna3_5::kDsLoadB32Ds, {.gds = 1})[0] ==
+                          (b32 | (1u << 17)));
+        constexpr auto vds = cdna5::build_vds(0)[0];
+        constexpr auto vds_opcode = cdna5::build_vds(UINT8_MAX)[0] ^ vds;
+        // GFX9 shifts the opcode down one bit and places ACC above it.
+        // Match only ordinary VGPR loads. GDS and ACC require the full decoder.
+        constexpr auto gfx9_opcode = cdna4::build_ds(UINT8_MAX)[0] ^ vds;
+        static_assert(cdna4::build_ds(0)[0] == vds && (gfx9_opcode << 1) == vds_opcode);
+        static_assert(cdna1::Ds::validate_encoding().succeeded() &&
+                      cdna2::Ds::validate_encoding().succeeded() &&
+                      cdna3::Ds::validate_encoding().succeeded() &&
+                      cdna4::Ds::validate_encoding().succeeded());
+        constexpr auto gfx9_ds =
+            layout(cdna4::build_ds, cdna4::kDsReadB32Ds, cdna4::kDsReadB64Ds, cdna4::kDsReadB128Ds);
+        static_assert(gfx9_ds == layout(cdna1::build_ds, cdna1::kDsReadB32Ds, cdna1::kDsReadB64Ds,
+                                        cdna1::kDsReadB128Ds));
+        static_assert(gfx9_ds == layout(cdna2::build_ds, cdna2::kDsReadB32Ds, cdna2::kDsReadB64Ds,
+                                        cdna2::kDsReadB128Ds));
+        static_assert(gfx9_ds == layout(cdna3::build_ds, cdna3::kDsReadB32Ds, cdna3::kDsReadB64Ds,
+                                        cdna3::kDsReadB128Ds));
+        static_assert([](auto encodings) {
+          for (auto &code : encodings)
+            code[0] = (code[0] & ~gfx9_opcode) | ((code[0] & gfx9_opcode) << 1);
+          return encodings;
+        }(gfx9_ds) == ds);
+        const bool gfx9 = !cu.direct_gfx11_gfx12_encodings_;
+        if ((prefix & ~(gfx9 ? gfx9_opcode : vds_opcode)) != vds || !cu.uses_registry_decoder_ ||
+            (wf.mode_raw() & Wavefront::VSKIP_BIT) || wf.recording_issue() ||
+            wf.exec() != wf.lane_mask() || wf.gpr_idx_en() || cu.config_.xcnt_checks_enabled() ||
+            !cu.plugin_group_->empty() || cu.routed_memory_listener_ ||
+            ScopedOperandDelegate::active()) {
+          return false;
+        }
+        const std::array pair{encoding[0], encoding[1]};
+        const auto code = std::bit_cast<cdna5::VdsMachineInst>(pair);
+        const uint8_t opcode = gfx9 ? std::bit_cast<cdna4::DsMachineInst>(pair).op : code.op;
+        if (code.data0 || code.data1 ||
+            !cu.try_issue_dense_lds_load(wf, code.addr, code.vdst, opcode,
+                                         static_cast<uint16_t>(encoding[0]))) {
+          return false;
+        }
+        wf.clear_pending_alu_causes();
+        wf.clear_setreg_vgpr_msb_hazard();
+        cu.record_gws_instruction_progress(wf.process_id());
+        wf.pc += sizeof(code);
+        return true;
+      }
+
+      if (format == DirectFormat::Wmma) {
+        constexpr auto f16 = cdna5::build_vop3p(cdna5::kVWmmaF3216x16x32F16Vop3p)[0];
+        constexpr auto bf16 = cdna5::build_vop3p(cdna5::kVWmmaF3216x16x32Bf16Vop3p)[0];
+        if (prefix == f16 || prefix == bf16) {
+          return cu.try_issue_dense_cdna5_wmma(wf, std::array{encoding[0], encoding[1]});
+        }
+        // A scale32 prefix and a narrow mixed matrix occupy four words.
+        constexpr auto scale = cdna5::build_vop3p(0x35)[0];
+        constexpr auto mixed = cdna5::build_vop3p(cdna5::kVWmmaF3216x16x128F8f6f4Vop3p)[0];
+        static_assert((scale >> 23) == (bf16 >> 23));
+        return prefix == scale && (encoding[2] & 0xffff0000u) == mixed &&
+               cu.try_issue_dense_cdna5_wmma(
+                   wf, std::array{encoding[0], encoding[1], encoding[2], encoding[3]});
+      }
+
+      if (cu.observes_before_execute_instruction_ || cu.observes_after_execute_instruction_ ||
+          cu.plugin_group_->observes_register_hazards() || ScopedOperandDelegate::active()) {
+        return false;
+      }
+      DirectSopp op = DirectSopp::None;
+      const auto integer = std::bit_cast<Sop2MachineInst>(encoding[0]);
+      ScalarIntegerResult result;
+      if (format == DirectFormat::Integer) {
+        if (cu.observes_register_access_ || wf.in_trap_handler() ||
+            !evaluate_scalar_integer(cu, wf, integer, encoding[1], result)) {
+          return false;
+        }
+      } else {
+        op = direct_sopp(prefix, cu.config_.arch);
+        if (op == DirectSopp::None) {
+          return false;
         }
       }
-      active->clear_pending_alu_causes();
-      active->clear_setreg_vgpr_msb_hazard();
-      record_gws_instruction_progress(vmid);
-      if constexpr (Record) {
-        record->words[0] = words[0];
-        record->word_count = 1;
+      wf.begin_instruction_execution();
+      // Decoded scalar issue clears a stale after-execute request. Keep
+      // the existing direct ALU hints' state handling unchanged.
+      if (op != DirectSopp::AluHint) {
+        wf.take_plugin_after_execute();
       }
-      active->pc += sizeof(words[0]);
-      return IssueOutcome::Issued;
+      ++wf.trace_inst_count_;
+      wf.note_potential_execution_effect();
+      auto *scoreboard =
+          cu.config_.memory_wait_checks_enabled() ? wf.memory_wait_scoreboard() : nullptr;
+      if (scoreboard) {
+        scoreboard->bind(wf.pc, &wf, &ComputeUnitCore::report_memory_wait);
+      }
+      wf.clear_pending_alu_causes();
+      wf.clear_setreg_vgpr_msb_hazard();
+      size_t count = 1;
+      if (format == DirectFormat::Integer) {
+        (void)RegisterAccess(wf).write_sgpr(wf.sgpr_alloc().base + integer.sdst, result.value);
+        wf.write_scc(result.scc != 0);
+        count += integer.ssrc0 == 255 || integer.ssrc1 == 255;
+      } else if (op != DirectSopp::AluHint) {
+        issue_gfx12_wait(wf, scoreboard, op, encoding[0]);
+      }
+      cu.record_gws_instruction_progress(wf.process_id());
+      wf.pc += count * sizeof(encoding[0]);
+      return true;
+    };
+    // A replaced decoder must see every instruction on both encoding families.
+    if (!debugger_active && (direct_gfx11_gfx12_encodings_ ||
+                             (uses_registry_decoder_ && arch_is_cdna_4_or_lower(config_.arch)))) {
+      const auto &formats = direct_gfx11_gfx12_encodings_ ? kDirectFormats : kGfx9DirectFormats;
+      const auto format = formats[words[0] >> 23];
+      if (format != DirectFormat::None &&
+          (format == DirectFormat::Sopp || format == DirectFormat::Lds ||
+           config_.arch == IsaFamily::Cdna5) &&
+          try_direct(*this, *active, words, format)) {
+        return IssueOutcome::Issued;
+      }
     }
   }
 

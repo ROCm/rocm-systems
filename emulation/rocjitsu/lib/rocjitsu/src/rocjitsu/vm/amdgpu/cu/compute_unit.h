@@ -2072,7 +2072,7 @@ public:
     decoded_inst_cache_.clear();
     scalar_memory_storage_ = {};
     vector_memory_storage_ = {};
-    direct_alu_hints_ = false;
+    direct_gfx11_gfx12_encodings_ = false;
     uses_registry_decoder_ = false;
     decoder_ = std::move(decoder);
   }
@@ -2325,6 +2325,13 @@ protected:
   /// @brief Fetch, decode, execute one instruction from the given wavefront.
   IssueOutcome issue_instruction(Wavefront *wf,
                                  InstructionVmSnapshot *&snapshot_slot = instruction_vm_snapshot_);
+  /// Check and complete a canonical, unobserved, synchronous full-wave LDS load.
+  /// Rejection leaves all issue effects to the ordinary decoder and pipeline.
+  bool try_issue_dense_lds_load(Wavefront &wf, uint8_t src_reg, uint8_t dst_reg, uint8_t opcode,
+                                uint16_t encoded_offset);
+  /// Returns false without issue effects if a fetched dense WMMA needs the decoder.
+  template <size_t Words>
+  bool try_issue_dense_cdna5_wmma(Wavefront &wf, std::array<uint32_t, Words> words);
   /// @brief Try the diagnostic adjacent-MMA batch modes before ordinary issue.
   /// @brief Issue a bounded MMA window and drain it before returning to scheduling.
   void issue_async_instruction(Wavefront *wf, MmaAdmissionCache *admission, uint32_t wave_size,
@@ -2456,7 +2463,7 @@ protected:
   uint32_t scratch_scoreboard_base_ = 0;
   bool sram_ecc_ = false;
   const bool setreg_vgpr_msb_fixup_ = false;
-  bool direct_alu_hints_ = false;
+  bool direct_gfx11_gfx12_encodings_ = false;
   bool uses_registry_decoder_ = true;
   std::unique_ptr<Decoder> decoder_;
   SgprFile sgpr_file_{"sgpr"};

@@ -151,6 +151,7 @@ public:
   void set_fault_handler(FaultHandler handler) { fault_handler_ = std::move(handler); }
   /// @brief Bind optional observations while the pipeline has no owned instructions.
   void set_statistics(const stats::ScopeHandle &scope, std::string_view pipeline);
+  bool tracks_lifecycle() const { return statistics_.track_lifecycle(); }
   /// @brief Settle outstanding statistics after producer quiescence, before export.
   /// @details Idempotent; does not cancel architectural work or retire callbacks.
   void finish_statistics();

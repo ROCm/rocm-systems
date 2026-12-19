@@ -15,6 +15,7 @@
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/instruction_timing.h"
 #include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront_slot.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
@@ -1177,6 +1178,163 @@ TEST_F(ClockedIssueCycleTest, ReportsTheCopyOfTheCodeItIssued) {
   // Another slot's record is its own; a slot the CU lacks has none.
   EXPECT_TRUE(cu->issued_instruction(1).encoding.empty());
   EXPECT_TRUE(cu->issued_instruction(kSlots).encoding.empty());
+}
+
+TEST(ClockedIssueRecordTest, Cdna5ScalarIntegerIssueMatchesDecodedExecution) {
+  GpuMemory memory{"scalar_memory"};
+  L2Cache l2{"scalar_l2"};
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2, IsaFamily::Cdna5));
+  std::vector<uint32_t> program;
+  for (auto op :
+       {cdna5::kSAddCoU32Sop2, cdna5::kSSubCoU32Sop2, cdna5::kSAddCoI32Sop2, cdna5::kSSubCoI32Sop2,
+        cdna5::kSLshlB32Sop2, cdna5::kSLshrB32Sop2, cdna5::kSAshrI32Sop2, cdna5::kSMinI32Sop2,
+        cdna5::kSMinU32Sop2, cdna5::kSMaxI32Sop2, cdna5::kSMaxU32Sop2, cdna5::kSAndB32Sop2,
+        cdna5::kSOrB32Sop2, cdna5::kSXorB32Sop2}) {
+    // Aliased and independent SGPRs, EXEC_LO, and integer inline boundaries.
+    for (uint8_t src : {0, 1, 101, 126, 128, 192, 193, 208}) {
+      program.push_back(cdna5::build_sop2(op, {.ssrc0 = 0, .ssrc1 = src, .sdst = 0})[0]);
+    }
+    for (auto fields : {cdna5::Sop2BuilderFields{0, 255}, {255, 0}, {255, 255}}) {
+      program.push_back(cdna5::build_sop2(op, fields)[0]);
+      program.push_back(0xcdef1234u);
+    }
+  }
+  for (size_t i = 0; i < program.size(); ++i) {
+    memory.write32(kProgram + 4 * i, program[i]);
+  }
+  auto *wave = cu->dispatch_wf(0, kProgram, kSgprs, kVgprs);
+  ASSERT_NE(wave, nullptr);
+  wave->set_exec(0);
+  wave->set_mode_raw(wave->mode_raw() | Wavefront::VSKIP_BIT);
+  const auto base = wave->sgpr_alloc().base;
+  auto decoder = Decoder::create(IsaFamily::Cdna5);
+  cu->write_sgpr(base + 1, 0x7fffffffu);
+  cu->write_sgpr(base + 101, 0x12345678u);
+  size_t index = 0;
+  while (index != program.size()) {
+    SCOPED_TRACE(index);
+    const auto words = std::span(program).subspan(index);
+    auto decoded = decoder->decode_window(words);
+    ASSERT_TRUE(decoded.succeeded());
+    const size_t count = decoded.value()->size() / sizeof(uint32_t);
+    cu->write_sgpr(base, 0x80000001u);
+    ASSERT_TRUE(cu->execute_instruction(decoded.value().get(), *wave).succeeded());
+    const uint32_t expected = cu->read_sgpr(base);
+    const bool scc = wave->read_scc();
+
+    const auto pc = wave->pc;
+    for (bool clocked : {false, true}) {
+      SCOPED_TRACE(clocked);
+      wave->pc = pc;
+      cu->write_sgpr(base, 0x80000001u);
+      wave->write_scc(!scc);
+      wave->request_plugin_after_execute();
+      wave->arm_setreg_vgpr_msb_hazard();
+      if (clocked) {
+        ASSERT_EQ(cu->run_issue_cycle(1), 1u);
+      } else {
+        ASSERT_TRUE(cu->step());
+      }
+      EXPECT_FALSE(wave->plugin_after_execute_requested());
+      EXPECT_FALSE(wave->setreg_vgpr_msb_hazard());
+      EXPECT_EQ(wave->pc, pc + 4 * count);
+      EXPECT_EQ(cu->read_sgpr(base), expected);
+      EXPECT_EQ(wave->read_scc(), scc);
+    }
+    const auto issued = cu->issued_instruction(0);
+    EXPECT_EQ(issued.pc, pc);
+    EXPECT_TRUE(std::ranges::equal(issued.encoding, words.first(count)));
+    index += count;
+  }
+  wave->halt();
+}
+
+TEST(FunctionalScalarIssueTest, Cdna5ScalarIntegerIssueRejectsMixedLiteralWidths) {
+  GpuMemory memory{"scalar_memory"};
+  L2Cache l2{"scalar_l2"};
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2, IsaFamily::Cdna5));
+  memory.write32(kProgram, cdna5::build_sop2(cdna5::kSAddCoI32Sop2,
+                                             {.ssrc0 = 255, .ssrc1 = 254, .sdst = 2})[0]);
+  cu->set_illegal_inst_handler([](Wavefront &wave) {
+    wave.set_debug_halted(true);
+    return true;
+  });
+  auto *wave = cu->dispatch_wf(0, kProgram, kSgprs, kVgprs);
+  ASSERT_NE(wave, nullptr);
+  cu->write_sgpr(wave->sgpr_alloc().base + 2, 17);
+  (void)cu->step();
+  EXPECT_TRUE(wave->debug_halted());
+  EXPECT_EQ(wave->pc, kProgram);
+  EXPECT_EQ(cu->read_sgpr(wave->sgpr_alloc().base + 2), 17u);
+  wave->halt();
+}
+
+TEST(FunctionalScalarIssueTest, Cdna5ScalarIntegerIssueKeepsPendingDependencies) {
+  GpuMemory memory{"scalar_memory"};
+  L2Cache l2{"scalar_l2"};
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2, IsaFamily::Cdna5));
+  memory.write32(kProgram,
+                 cdna5::build_sop2(cdna5::kSAddCoI32Sop2, {.ssrc0 = 0, .ssrc1 = 1, .sdst = 2})[0]);
+  auto *wave = cu->dispatch_wf(0, kProgram, kSgprs, kVgprs);
+  ASSERT_NE(wave, nullptr);
+  auto &state = wave->ensure_memory_wait_scoreboard();
+  for (RegisterRef pending : {RegisterRef{RegClass::SGPR, 0, 1},
+                              {RegClass::SGPR, 1, 1},
+                              {RegClass::SGPR, 2, 1},
+                              {RegClass::SCC, 0, 1},
+                              {RegClass::SGPR, 3, 1}}) {
+    SCOPED_TRACE(pending.index);
+    for (auto counter : {WaitCounterKind::Km, WaitCounterKind::X}) {
+      wave->pc = kProgram;
+      state.clear();
+      state.add({state.issue(counter, true), kProgram - 8, ~0ull, pending, counter, 0xf});
+      const auto before = cu->memory_wait_diagnostic_count();
+      const auto replay_before = cu->xcnt_diagnostic_count();
+      ASSERT_TRUE(cu->step());
+      // A held replay source conflicts only with writes.
+      const bool writes = pending.cls == RegClass::SCC || pending.index == 2;
+      EXPECT_EQ(cu->xcnt_diagnostic_count() - replay_before,
+                counter == WaitCounterKind::X && writes ? 1u : 0u);
+      EXPECT_EQ(cu->memory_wait_diagnostic_count() - before,
+                counter == WaitCounterKind::Km && pending.index != 3 ? 1u : 0u);
+    }
+  }
+  wave->halt();
+}
+
+TEST(FunctionalScalarIssueTest, Cdna5ScalarIntegerIssueNotifiesRegisterObservers) {
+  class Observer final : public ExecutionPlugin {
+  public:
+    Observer() : ExecutionPlugin("scalar_observer") {}
+    bool observes_before_execute_instruction() const override { return false; }
+    bool observes_after_execute_instruction() const override { return false; }
+    void onAmdgpuReadSgpr(const Wavefront *, uint32_t) override { ++reads; }
+    void onAmdgpuWriteScalarRegister(const Wavefront *, RegisterRef reg) override {
+      writes += reg.cls == RegClass::SGPR;
+    }
+    unsigned reads = 0;
+    unsigned writes = 0;
+  };
+  GpuMemory memory{"scalar_memory"};
+  L2Cache l2{"scalar_l2"};
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(make_cu(cu, memory, l2, IsaFamily::Cdna5));
+  auto plugins = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto observer = std::make_unique<Observer>();
+  auto &counts = *observer;
+  ASSERT_TRUE(plugins->add(std::move(observer)));
+  cu->set_plugin_group(std::move(plugins));
+  memory.write32(kProgram,
+                 cdna5::build_sop2(cdna5::kSAddCoI32Sop2, {.ssrc0 = 0, .ssrc1 = 1, .sdst = 2})[0]);
+  auto *wave = cu->dispatch_wf(0, kProgram, kSgprs, kVgprs);
+  ASSERT_NE(wave, nullptr);
+  ASSERT_TRUE(cu->step());
+  EXPECT_EQ(counts.reads, 2u);
+  EXPECT_EQ(counts.writes, 1u);
+  wave->halt();
 }
 
 TEST(ClockedIssueRecordTest, ReportsALiteralWithItsInstruction) {

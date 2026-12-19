@@ -14,6 +14,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <span>
@@ -79,6 +80,23 @@ public:
     assert(index + width <= REGISTER_SET_MAX_VGPRS);
     if (width == 1) {
       return bytes_[index] != 0;
+    }
+    // Probe the first and last words entirely inside each tuple. Together
+    // they cover all bytes, and any overlap is harmless for a nonzero test.
+    const auto nonzero = [&]<typename Word>() {
+      Word first, last;
+      std::memcpy(&first, bytes_.data() + index, sizeof(Word));
+      std::memcpy(&last, bytes_.data() + index + width - sizeof(Word), sizeof(Word));
+      return (first | last) != 0;
+    };
+    if (width >= 2 && width <= 3) {
+      return nonzero.operator()<uint16_t>();
+    }
+    if (width >= 4 && width <= 8) {
+      return nonzero.operator()<uint32_t>();
+    }
+    if (width >= 9 && width <= 16) {
+      return nonzero.operator()<uint64_t>();
     }
     for (unsigned i = 0; i < width; ++i) {
       if (bytes_[index + i]) {
@@ -274,6 +292,8 @@ public:
                                  rocjitsu::IsaFamily arch) const;
   /// Admission can force completion before the incoming instruction reads its operands.
   void backpressure(WaitCounterKind counter, uint32_t capacity, uint32_t incoming_units = 1);
+  /// Issue one unobserved LDS load after proving its private VGPR result independent.
+  void issue_independent_lds_load(uint64_t lanes, uint16_t first, uint8_t width);
   void add(Event event, bool ordered_native_result = false);
   /// Capture older overwrite thresholds before the conditional result occupies a counter position.
   std::unique_ptr<DeferredWrite> defer_write(RegisterRef reg) const;

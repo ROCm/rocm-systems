@@ -113,6 +113,12 @@ public:
   /// is intended for diagnostics and allocation tests.
   size_t materialized_size_bytes() const { return materialized_bytes_; }
 
+  /// Borrow the resident bytes for a synchronous read. The view is invalidated
+  /// when a write or reservation grows the backing.
+  std::span<const uint8_t> materialized_prefix() const {
+    return {data_.get(), materialized_bytes_};
+  }
+
   /// @brief Read a single byte from LDS. OOB returns 0.
   uint8_t read8(uint32_t addr) const {
     if (addr >= capacity_bytes_ || addr >= materialized_bytes_) {
