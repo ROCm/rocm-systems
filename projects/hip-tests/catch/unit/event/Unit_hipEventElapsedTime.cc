@@ -5,7 +5,9 @@
  */
 
 #include <hip_test_common.hh>
+#include <hip/hip_ext.h>
 #include <hip_test_checkers.hh>
+#include <algorithm>
 #include <iostream>
 #include <utils.hh>
 /**
@@ -219,6 +221,80 @@ HIP_TEST_CASE(Unit_hipEventElapsedTime_Verify_Capture) {
   HIP_CHECK(hipEventDestroy(start));
   HIP_CHECK(hipEventDestroy(stop));
 }
+
+#if HT_AMD
+namespace {
+constexpr int kElapsedTimeThreads = 64;
+
+// A dependent loop, so the kernel takes some time. Each thread stores its result, so the loop is
+// not optimized away.
+__global__ void ElapsedTimeKernel(unsigned* out, int loops) {
+  unsigned v = threadIdx.x;
+  for (int i = 0; i < loops; ++i) {
+    v = v * 3u + 1u;
+  }
+  out[threadIdx.x] = v;
+}
+}  // namespace
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Times many kernels with the start and stop events of `hipExtLaunchKernelGGL` and checks
+ *    that no elapsed time is negative. The start event's marker is queued before the kernel on
+ *    the same stream and the stop event ends with the kernel, so the elapsed time is >= 0.
+ *    Each pair is read twice, since the runtime may translate the events' GPU times again on
+ *    each call.
+ *    -# 2000 launches
+ *      - Expected output: every elapsed time is >= 0
+ *  - A negative value is the symptom of the two events' GPU times being turned into host times
+ *    with different GPU/CPU clock pairs. It needs a late clock pair, so the test rarely fails
+ *    without the fix either; it guards the result, it does not reproduce the race reliably.
+ * Test source
+ * ------------------------
+ *  - unit/event/Unit_hipEventElapsedTime.cc
+ * Test requirements
+ * ------------------------
+ *  - Platform specific (AMD)
+ */
+HIP_TEST_CASE(Unit_hipEventElapsedTime_ExtLaunch_NonNegative) {
+  constexpr int kLaunches = 2000;
+
+  hipStream_t stream;
+  HIP_CHECK(hipStreamCreate(&stream));
+  hipEvent_t start, stop;
+  HIP_CHECK(hipEventCreate(&start));
+  HIP_CHECK(hipEventCreate(&stop));
+  unsigned* out = nullptr;
+  HIP_CHECK(hipMalloc(&out, kElapsedTimeThreads * sizeof(unsigned)));
+
+  int negative = 0;
+  float min_ms = 0.0f;
+  for (int i = 0; i < kLaunches; ++i) {
+    hipExtLaunchKernelGGL(ElapsedTimeKernel, dim3(1), dim3(kElapsedTimeThreads), 0, stream, start,
+                          stop, 0, out, 1000);
+    HIP_CHECK(hipGetLastError());
+    HIP_CHECK(hipEventSynchronize(stop));
+    for (int read = 0; read < 2; ++read) {
+      float ms = 0.0f;
+      HIP_CHECK(hipEventElapsedTime(&ms, start, stop));
+      if (ms < 0.0f) {
+        ++negative;
+        min_ms = std::min(min_ms, ms);
+      }
+    }
+  }
+
+  HIP_CHECK(hipFree(out));
+  HIP_CHECK(hipEventDestroy(stop));
+  HIP_CHECK(hipEventDestroy(start));
+  HIP_CHECK(hipStreamDestroy(stream));
+
+  INFO("negative elapsed times: " << negative << " of " << 2 * kLaunches << ", most negative "
+                                  << min_ms << " ms");
+  REQUIRE(negative == 0);
+}
+#endif  // HT_AMD
 
 /**
  * End doxygen group EventTest.
