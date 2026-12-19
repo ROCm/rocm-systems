@@ -2500,18 +2500,20 @@ hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSl
       currentSegBatch.packet_batches.emplace_back();
     }
 
+    // Mark this graph as needing the hidden heap. The device heap itself is allocated and
+    // initialized once per device, but each graph must know to request that initialization.
+    // Check every node: the loop below captures consecutive nodes as one batch.
+    for (const auto& segmentNode : segment.nodes) {
+      if (segmentNode->GetType() == hipGraphNodeTypeKernel &&
+          reinterpret_cast<hip::GraphKernelNode*>(segmentNode)->HasHiddenHeap()) {
+        SetHiddenHeap();
+        break;
+      }
+    }
+
     size_t i = 0;
     while (i < segment.nodes.size()) {
       auto& node = segment.nodes[i];
-
-      // Check if kernel node requires hidden heap and set it for the entire graph
-      if (node->GetType() == hipGraphNodeTypeKernel) {
-        static bool initialized = false;
-        if (!initialized && reinterpret_cast<hip::GraphKernelNode*>(node)->HasHiddenHeap()) {
-          SetHiddenHeap();
-          initialized = true;
-        }
-      }
 
       if (node->GraphCaptureEnabled()) {
         // Start of a new batch
@@ -2742,9 +2744,29 @@ hipError_t GraphExecSegmented::CaptureAQLPackets() {
 }
 
 // ================================================================================================
+bool GraphExecSegmented::HasHiddenHeap() const {
+  if (hasHiddenHeap_) {
+    return true;
+  }
+  // Run() is only called on the root exec, so it must also see heap kernels in child graphs.
+  for (const auto& segment : segments_) {
+    auto* child = dynamic_cast<const GraphExecSegmented*>(segment.child_graph_ptr);
+    if (child != nullptr && child->HasHiddenHeap()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// ================================================================================================
 hipError_t GraphExecSegmented::UpdateAQLPacket(hip::GraphNode* node) {
   if (node->GetType() == hipGraphNodeTypeGraph) {
     return hipSuccess;
+  }
+  // An update can switch a kernel node to one that uses the hidden heap.
+  if (node->GetType() == hipGraphNodeTypeKernel &&
+      reinterpret_cast<hip::GraphKernelNode*>(node)->HasHiddenHeap()) {
+    SetHiddenHeap();
   }
   auto rebuildPackets = [&]() {
     for (auto* packetBatch : updatedPacketBatches_) {
