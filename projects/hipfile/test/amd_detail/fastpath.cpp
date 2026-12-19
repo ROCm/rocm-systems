@@ -51,13 +51,8 @@ HIPFILE_WARN_NO_GLOBAL_CTOR_OFF
 static int       SCORE_ACCEPT{100};
 static const int SCORE_REJECT{-1};
 
-#if defined(STATX_DIOALIGN)
 static const uint32_t DEFAULT_MEM_ALIGN{4};
 static const uint32_t DEFAULT_OFFSET_ALIGN{512};
-#else
-static const uint32_t DEFAULT_MEM_ALIGN{4096};
-static const uint32_t DEFAULT_OFFSET_ALIGN{4096};
-#endif
 
 namespace hipFile {
 inline bool

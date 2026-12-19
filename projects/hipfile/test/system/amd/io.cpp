@@ -3,12 +3,12 @@
  * SPDX-License-Identifier: MIT
  */
 
-#include "context.h"
 #include "configuration.h"
+#include "context.h"
+#include "direct-io-alignment.h"
 #include "hipfile-literals.h"
 #include "hipfile-warnings.h"
 #include "hipfile.h"
-
 #include "io-test.h"
 #include "mhip.h"
 #include "test-common.h"
@@ -16,14 +16,17 @@
 
 #include <array>
 #include <bit>
-#include <cstdlib>
+#include <cerrno>
+#include <cstdint>
 #include <fcntl.h>
 #include <format>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
+#include <hip/hip_version.h>
 #include <linux/stat.h>
 #include <string>
+#include <sys/stat.h>
 #include <system_error>
 #include <thread>
 #include <unistd.h>
@@ -41,31 +44,38 @@ struct HipFileIo : public testing::TestWithParam<IoTestParam> {
 
     Tmpfile              tmpfile;
     size_t               tmpfile_size;
-    uint32_t             tmpfile_dio_offset_align;
-    hipFileHandle_t      tmpfile_handle;
-    void                *unregistered_device_buffer;
+    uint32_t             tmpfile_dio_offset_align{};
+    hipFileHandle_t      tmpfile_handle{};
+    void                *unregistered_device_buffer{};
     size_t               unregistered_device_buffer_size;
     std::vector<uint8_t> host_buffer;
 
     HipFileIo()
-        : tmpfile{test_env.ais_capable_dir}, tmpfile_size{1_MiB}, tmpfile_dio_offset_align{4_KiB},
-          tmpfile_handle{nullptr}, unregistered_device_buffer{nullptr},
+        : tmpfile{test_env.ais_capable_dir}, tmpfile_size{1_MiB},
           unregistered_device_buffer_size{tmpfile_size}, host_buffer(tmpfile_size)
     {
-#if defined(STATX_DIOALIGN)
+    }
+
+protected:
+    void setUpDirectIoAlignment()
+    {
         struct statx stx {};
-        if (0 == statx(tmpfile.fd, "", AT_EMPTY_PATH, STATX_DIOALIGN, &stx) &&
-            stx.stx_mask & STATX_DIOALIGN) {
-            if (std::popcount(stx.stx_dio_offset_align) != 1) {
-                throw std::runtime_error("Invalid statx dio offset");
-            }
-            tmpfile_dio_offset_align = stx.stx_dio_offset_align;
+        ASSERT_EQ(0, statx(tmpfile.fd, "", AT_EMPTY_PATH, statxDioAlign, &stx));
+        const auto alignments = directIoAlignment(stx);
+#ifdef STATX_DIOALIGN
+        if ((stx.stx_mask & STATX_DIOALIGN) != 0) {
+            ASSERT_EQ(alignments.stx_dio_mem_align, stx.stx_dio_mem_align);
+            ASSERT_EQ(alignments.stx_dio_offset_align, stx.stx_dio_offset_align);
         }
 #endif
+        tmpfile_dio_offset_align = alignments.stx_dio_offset_align;
+        ASSERT_TRUE(std::has_single_bit(tmpfile_dio_offset_align));
     }
 
     void SetUp() override
     {
+        ASSERT_NO_FATAL_FAILURE(setUpDirectIoAlignment());
+
         // Disable all backends
         Context<Configuration>::get()->fastpath(false);
         Context<Configuration>::get()->fallback(false);

@@ -43,6 +43,7 @@ Recent changes may not be listed here. Each change adds its entry as a file in [
 * `hipFileGetOpErrorString()` no longer has undefined behavior when given a status that isn't one of the `hipFileOpError_t` values. It returns "Unknown hipFile error" for any such status.
 * `hipFileRead()`, `hipFileWrite()`, `hipFileReadAsync()`, and `hipFileWriteAsync()` now check that an I/O fits in its buffer before choosing a backend for it, and return `hipFileInvalidValue` (negated, for `hipFileRead()` and `hipFileWrite()`) for one that doesn't. Previously, if no backend accepted such an I/O, for example because the fastpath rejected it and the compatibility path was disabled with `HIPFILE_ALLOW_COMPAT_MODE=false`, they returned `hipFileInternalError`, and `ais-stats` could count it under "Fastpath Rejections". As before, `hipFileRead()` and `hipFileWrite()` return -1 and set `errno` to `EINVAL` for a negative file or buffer offset.
 * A CMake project that links the `hip::hipfile` target from `find_package(hipfile)` now gets HIP's include directory and the `__HIP_PLATFORM_AMD__` definition that `hipfile.h` needs, and `find_package(hipfile)` now finds the `hip` package itself. Previously, the project had to call `find_package(hip)` and link `hip::host` itself, or `hipfile.h` didn't compile.
+* hipFile built with Linux headers prior to 6.1 will now use the direct I/O alignments, if returned by statx on the running kernel. This allows Fastpath transfers with offsets or sizes smaller than 4096 bytes when the file supports them.
 
 ### Removed
 
