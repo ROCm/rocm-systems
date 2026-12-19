@@ -182,7 +182,7 @@ TEST_F(IpDiscoveryProfile, PublishesEverySegmentTheDriverIndexesInto) {
       {rocjitsu::IpHardwareId::Mp1, 15},  {rocjitsu::IpHardwareId::OssSys, 2},
       {rocjitsu::IpHardwareId::Nbif, 6},  {rocjitsu::IpHardwareId::Hdp, 2},
       {rocjitsu::IpHardwareId::MmHub, 2}, {rocjitsu::IpHardwareId::AtHub, 2},
-      {rocjitsu::IpHardwareId::Sdma0, 4},
+      {rocjitsu::IpHardwareId::Sdma0, 4}, {rocjitsu::IpHardwareId::SmuIo, 2},
   };
 
   const std::vector<rocjitsu::IpBlock> &blocks = gfx1250_spec().blocks;
@@ -218,6 +218,7 @@ TEST_F(IpDiscoveryProfile, PublishesEverySegmentTheDriverIndexesInto) {
        {0x00016000, 0x00016200, 0x0001CE00, 0x00DC0000, 0x00E00000, 0x00E40000, 0x00E80000,
         0x00EC0000, 0x00F00000, 0x02400400, 0x0243FC00, 0x0244D400, 0x03200000, 0x03240000,
         0x03280000}},
+      {rocjitsu::IpHardwareId::SmuIo, 15, 0, 8, {0x16800, 0x16a00}},
       {rocjitsu::IpHardwareId::OssSys, 7, 1, 0, {0x000010A0, 0x0240A000}},
       {rocjitsu::IpHardwareId::Nbif,
        7,

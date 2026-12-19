@@ -12,6 +12,7 @@
 namespace rocjitsu {
 
 inline constexpr ManagementBlockProfile kGfx1250Management[] = {
+    {kSmuIo1508Ip, gfx1250_make_smuio},
     {kMp11508Ip, make_gfx1250_smu},
 };
 

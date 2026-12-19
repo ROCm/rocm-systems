@@ -156,6 +156,30 @@ constexpr uint64_t kSmuMessage = (0x1ce00 + 0x68) * 4;
 constexpr uint64_t kSmuResponse = kSmuMessage + 4;
 constexpr uint64_t kSmuArg0 = kSmuMessage + 8;
 
+TEST_F(GpuDevice, SmuIoClockTracksTheGpuProfilingDomainAcrossReset) {
+  constexpr uint64_t high = (0x16a00 + 0x30) * 4;
+  constexpr uint64_t low = high + 4;
+  const auto sample = [&] {
+    const auto before = rocjitsu::amdgpu::gpu_timestamp(rocjitsu::IsaFamily::Cdna5);
+    const uint32_t first_hi = read_register_at(high);
+    uint32_t lo = read_register_at(low);
+    const uint32_t hi = read_register_at(high);
+    if (first_hi != hi) {
+      lo = read_register_at(low);
+    }
+    const uint64_t tick = (uint64_t{hi} << 32) | lo;
+    EXPECT_GE(tick, before);
+    EXPECT_LE(tick, rocjitsu::amdgpu::gpu_timestamp(rocjitsu::IsaFamily::Cdna5));
+    return tick;
+  };
+  const uint64_t first = sample();
+  write_register_at(high, 0xffffffffu);
+  write_register_at(low, 0xffffffffu);
+  EXPECT_GT(sample(), first);
+  ASSERT_TRUE(device_.reset(simdojo::ResetKind::FunctionLevel).succeeded());
+  EXPECT_GT(sample(), first);
+}
+
 TEST_F(GpuDevice, SmuReportsReadinessAndTheSelectedFirmwareInterface) {
   write_register_at(0x38, 0x03b10024);
   EXPECT_EQ(read_register_at(0x3c), 1u);

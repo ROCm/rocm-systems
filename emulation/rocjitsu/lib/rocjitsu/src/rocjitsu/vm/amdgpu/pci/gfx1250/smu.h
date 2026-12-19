@@ -10,6 +10,7 @@ namespace rocjitsu {
 class GpuPciDeviceSpec;
 
 std::unique_ptr<IpBlockModel> make_gfx1250_smu(const IpBlock &block, IpRegisterWindow registers);
+std::unique_ptr<IpBlockModel> gfx1250_make_smuio(const IpBlock &, IpRegisterWindow registers);
 std::unique_ptr<IpBlockModel> make_gfx1250_smn_window(const GpuPciDeviceSpec &spec,
                                                       IpRegisterWindow registers);
 
