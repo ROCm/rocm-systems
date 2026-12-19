@@ -5968,9 +5968,9 @@
           "test_filter": "SymCheckMode_Registration.DebugGlobal_UserOffsetMismatch_Rejected"
         },
         {
-          "name": "SymCheckMode_Registration_DefaultAccepts",
-          "description": "Without NCCL_CHECK_MODE the same mismatch is accepted on the fast path.",
-          "test_filter": "SymCheckMode_Registration.Default_RegistrationMismatch_Accepted"
+          "name": "SymCheckMode_Registration_DefaultMatching",
+          "description": "Without NCCL_CHECK_MODE the registered path still runs and reduces correctly.",
+          "test_filter": "SymCheckMode_Registration.Default_MatchingRegistration_Succeeds"
         }
       ]
     },
