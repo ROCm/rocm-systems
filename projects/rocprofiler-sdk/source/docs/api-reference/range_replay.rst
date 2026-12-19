@@ -136,8 +136,9 @@ never altered — but a tool that aggregates per-pass measurements must drop a d
 rather than treat its single pass as a complete set.
 
 The statuses a tool is most likely to see in practice are ``HOST_JMP_NOT_SET`` (the application did
-not open the range with the macro), ``CONCURRENT_DISPATCH`` (another thread was submitting to a GPU,
-or a fence timed out), ``MEMORY_COPY_IN_RANGE`` (another thread copied into device memory), and
+not open the range with the macro), ``CONCURRENT_DISPATCH`` (another thread was submitting to a GPU),
+``FENCE_TIMEOUT`` (a fence still had GPU work running when its timeout ran out),
+``MEMORY_COPY_IN_RANGE`` (another thread copied into device memory), and
 ``ALLOCATION_CHANGED_IN_RANGE`` (the range leaked or replaced a device allocation). See :ref:`range-replay-soundness` for the complete table.
 
 Verifying a range once
