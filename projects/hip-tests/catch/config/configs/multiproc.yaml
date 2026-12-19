@@ -9,18 +9,28 @@ multiproc:
     disabled:
       targets: [amd_wsl]
       reason: "AIRUNTIME-3125 - failure on device side. Needs to be triaged"
-  Unit_hipDeviceGet_MaskedDevices: *level_default
-  Unit_hipDeviceGetPCIBusId_MaskedDevices: *level_default
+  Unit_hipDeviceGet_MaskedDevices:
+    <<: *level_default
+    tags: [multigpu]
+  Unit_hipDeviceGetPCIBusId_MaskedDevices:
+    <<: *level_default
+    tags: [multigpu]
   Unit_hipDeviceGetPCIBusId_CheckPciBusIDWithLspci:
     <<: *level_default
     disabled:
       targets: [amd_wsl]
       reason: "AIRUNTIME-2892 - needs to be further investigated; no valid PCI BDF in WSL. gfx1201 (amd_wsl) FAIL: deviceMatchCount == deviceCount -> 0 == 1."
-  Unit_hipDeviceTotalMem_MaskedDevices: *level_default
-  Unit_hipDeviceGetAttribute_MaskedDevices: *level_default
+  Unit_hipDeviceTotalMem_MaskedDevices:
+    <<: *level_default
+    tags: [multigpu]
+  Unit_hipDeviceGetAttribute_MaskedDevices:
+    <<: *level_default
+    tags: [multigpu]
   Unit_hipGetDeviceCount_MaskedDevices: *level_default
   Unit_hipGetDeviceProperties_MaskedDevices: *level_default
-  Unit_hipIpcEventHandle_Functional: *level_default
+  Unit_hipIpcEventHandle_Functional:
+    <<: *level_default
+    tags: [multigpu]
   Unit_hipIpcEventHandle_ParameterValidation: *level_default
   Unit_hipIpcMemAccess_Semaphores:
     <<: *level_default

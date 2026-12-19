@@ -273,8 +273,7 @@ TEST_CASE("Relaxed_SameDevice_SyncInvalidates", "[graph][capture][multithreaded]
  * Expected (per CUDA Tests 2-4): Thread A's capture is NOT invalidated.
  * Different-device sync APIs do not trigger cross-device invalidation.
  */
-TEST_CASE("Global_DifferentDevice_SyncDoesNotInvalidate",
-          "[graph][capture][multithreaded][multi_device]") {
+HIP_TEST_CASE(Global_DifferentDevice_SyncDoesNotInvalidate) {
   const int deviceCount = HipTest::getDeviceCount();
   if (deviceCount < 2) {
     HIP_SKIP_TEST(
@@ -360,8 +359,7 @@ TEST_CASE("Global_DifferentDevice_SyncDoesNotInvalidate",
  * Expected (per CUDA Test 1): Thread A's capture is NOT invalidated.
  * This is the original ROCM-1945 scenario that was fixed.
  */
-TEST_CASE("ThreadLocal_DifferentDevice_SyncDoesNotInvalidate",
-          "[graph][capture][multithreaded][multi_device]") {
+HIP_TEST_CASE(ThreadLocal_DifferentDevice_SyncDoesNotInvalidate) {
   const int deviceCount = HipTest::getDeviceCount();
   if (deviceCount < 2) {
     HIP_SKIP_TEST(
@@ -441,8 +439,7 @@ TEST_CASE("ThreadLocal_DifferentDevice_SyncDoesNotInvalidate",
  *
  * Expected (per CUDA Test 5): Thread A's capture is NOT invalidated.
  */
-TEST_CASE("Relaxed_DifferentDevice_SyncDoesNotInvalidate",
-          "[graph][capture][multithreaded][multi_device]") {
+HIP_TEST_CASE(Relaxed_DifferentDevice_SyncDoesNotInvalidate) {
   const int deviceCount = HipTest::getDeviceCount();
   if (deviceCount < 2) {
     HIP_SKIP_TEST(
@@ -526,8 +523,7 @@ TEST_CASE("Relaxed_DifferentDevice_SyncDoesNotInvalidate",
  * triggers CHECK_STREAM_CAPTURING() on the null stream. Device-scoped invalidation
  * means it should only affect captures on the same device.
  */
-TEST_CASE("ThreadLocal_GraphLaunch_DifferentDevice",
-          "[graph][capture][multithreaded][multi_device]") {
+HIP_TEST_CASE(ThreadLocal_GraphLaunch_DifferentDevice) {
   const int deviceCount = HipTest::getDeviceCount();
   if (deviceCount < 2) {
     HIP_SKIP_TEST(

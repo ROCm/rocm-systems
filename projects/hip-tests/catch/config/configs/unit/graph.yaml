@@ -855,6 +855,18 @@ graph:
   Unit_hipStreamBeginCapture_Negative_InvalidationReachesSiblingForks:
     <<: *level_default
     tags: [capture]
+  Global_DifferentDevice_SyncDoesNotInvalidate:
+    <<: *level_default
+    tags: [capture, multithreaded, multigpu]
+  ThreadLocal_DifferentDevice_SyncDoesNotInvalidate:
+    <<: *level_default
+    tags: [capture, multithreaded, multigpu]
+  Relaxed_DifferentDevice_SyncDoesNotInvalidate:
+    <<: *level_default
+    tags: [capture, multithreaded, multigpu]
+  ThreadLocal_GraphLaunch_DifferentDevice:
+    <<: *level_default
+    tags: [capture, multithreaded, multigpu]
   Unit_hipGraphAddMemcpyNode1D_Functional:
     <<: *level_default
     tags: [node]
@@ -1088,7 +1100,7 @@ graph:
     tags: [node]
   Unit_hipGraphExtMemcpyBatchNode_Positive_BroadcastPeerToPeer:
     <<: *level_2
-    tags: [node]
+    tags: [node, multigpu]
   Unit_hipGraphExtMemcpyBatchNode_Positive_AsymmetricSwap:
     <<: *level_2
     disabled:
@@ -1725,13 +1737,13 @@ graph:
     disabled:
       targets: [amd_windows, amd_linux]
       reason: "AIRUNTIME-2744 - ROCM-22772: self-skips because there are fewer than two GPUs (cross-device) -- not locally verifiable; further investigation needed; gfx1201 (amd_windows) self-skips because there are fewer than two GPUs (numDevices < 2); needs to be re-triaged on amd_linux"
-    tags: [exec]
+    tags: [exec, multigpu]
   Unit_hipGraphCrossDeviceLaunch_ExplicitNodes:
     <<: *level_default
     disabled:
       targets: [amd_windows]
       reason: "AIRUNTIME-2744 - gfx1201 (amd_windows) self-skips because there are fewer than two GPUs (numDevices < 2); needs to be re-triaged"
-    tags: [exec]
+    tags: [exec, multigpu]
   Unit_hipGraphStreamPool_InstantiateFootprint:
     <<: *level_default
     disabled:
