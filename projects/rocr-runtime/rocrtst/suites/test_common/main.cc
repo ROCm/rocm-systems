@@ -92,6 +92,7 @@
 #include "suites/functional/concurrent_init_shutdown.h"
 #include "suites/functional/concurrent_shutdown.h"
 #include "suites/functional/concurrent_async_copy.h"
+#include "suites/functional/sdma_preemption.h"
 #include "suites/functional/reference_count.h"
 #include "suites/functional/pc_sampling_extension_table_test.h"
 #include "suites/functional/signal_concurrent.h"
@@ -301,6 +302,13 @@ TEST(rocrtstFunc, Basic_Memory_Copy_Test) {
   if (!RunCustomTestProlog(&bmc)) return;
   bmc.TestBasicMemoryCopy();
   RunCustomTestEpilog(&bmc);
+}
+
+TEST(rocrtstFunc, SDMA_Preemption_Stress) {
+  SdmaPreemptionTest sps;
+  if (!RunCustomTestProlog(&sps)) return;
+  sps.PreemptionStressTest();
+  RunCustomTestEpilog(&sps);
 }
 
 TEST(rocrtstStress, Multithreaded_Memory_Copy_Test) {
