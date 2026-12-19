@@ -177,6 +177,41 @@ AMDGPU can reuse that page after initialization. Reset the PCI function
 before rebinding the driver. A function reset or VFIO disconnect restores
 the image and the posted bit.
 
+### Verify a GPU-issued SDMA copy to host memory on gfx1250
+
+The gfx1250 lane in [qemu-minimal issue 278][xio-doorbell-issue] builds
+ROCm XIO at `fb388d551d2a271bba773c576a2d091bbfee611a` with OSS7 enabled.
+Its final copy also increments a completion counter. With the wait bit
+clear, the fused packet takes 12 dwords. This XIO revision emits all 19
+dwords of the maximum layout, so SDMA interprets the unused wait words as
+copy operands. The server's SDMA cursor reaches `0x12c` after nine ordinary
+copies and the 12-dword packet.
+
+To exercise the fused packet, apply the producer fix to that XIO revision
+before building the guest's `xio-tester`. Run these commands from the
+rocjitsu directory with `XIO` pointing to the XIO checkout.
+
+```sh
+git -C "$XIO" apply "$PWD/patches/rocm-xio/gfx1250-copy-signal.patch"
+cmake -S "$XIO" -B "$XIO/build" -DOFFLOAD_ARCH=gfx1250 -DXIO_SDMA_OSS7=ON
+cmake --build "$XIO/build" --target xio-tester
+```
+
+An unmodified build of the same revision with `-DXIO_SDMA_OSS7=OFF` uses
+separate copy and atomic packets. Both builds ring the queue from the GPU.
+Run the installed tester in the guest and check for the LFSR verification
+of all ten iterations.
+
+```sh
+sudo env ROCXIO_ROCJITSU=1 HSA_FORCE_FINE_GRAIN_PCIE=1 \
+  xio-tester sdma-ep p2p --to-host --iterations 10 --verify --verbose
+```
+
+The producer fix can be dropped once the guest pins an XIO revision that
+reserves and emits the compact packet.
+
+[xio-doorbell-issue]: https://github.com/sbates130272/qemu-minimal/issues/278
+
 ### Load an offline Iris environment
 
 Keep large userspace packages outside the initramfs. The guest launcher can

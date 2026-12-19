@@ -63,6 +63,8 @@ constexpr uint8_t kSubopFence64 = 2;
 constexpr uint8_t kSubopPollMemory64 = 5;
 constexpr uint8_t kAtomicAdd32 = 15;
 constexpr uint8_t kAtomicAdd64 = 47;
+constexpr uint8_t kSignalAdd64 = 0x6f;
+constexpr uint8_t kSignalSub64 = 0x70;
 
 constexpr std::size_t kTransferBytes = 4096;
 constexpr std::size_t kSwapSteps = 4;
@@ -192,9 +194,8 @@ public:
     std::vector<std::byte> indirect;
     bool wait_enabled = false;
     bool signal_enabled = false;
-    bool signal_decrement = false;
     uint64_t signal_address = 0;
-    uint64_t signal_data = 0;
+    std::optional<uint64_t> signal_addend;
     bool cas_expected_valid = false;
     uint64_t cas_expected = 0;
     bool completes_signal = false;
@@ -490,10 +491,10 @@ private:
          (word(frame, 2) & 7u) != 0 || !valid_range(operation.address, sizeof(uint64_t)))) {
       return false;
     }
-    if (operation.signal_enabled &&
-        ((word(frame, signal_base) & ~0x007c007fu) != 0 ||
-         (word(frame, signal_base) & 0x7f) != 0x70 || (word(frame, signal_base + 1) & 7u) != 0 ||
-         !valid_range(operation.signal_address, sizeof(uint64_t)))) {
+    if (operation.signal_enabled && ((word(frame, signal_base) & ~0x007c007fu) != 0 ||
+                                     (word(frame, signal_base) & 0x7f) != kSignalSub64 ||
+                                     (word(frame, signal_base + 1) & 7u) != 0 ||
+                                     !valid_range(operation.signal_address, sizeof(uint64_t)))) {
       return false;
     }
     return true;
@@ -556,8 +557,14 @@ private:
           const uint32_t signal_op = word(frame, signal_base) & 0x7f;
           operation.signal_address =
               join(word(frame, signal_base + 1) & ~0x7u, word(frame, signal_base + 2));
-          operation.signal_data = join(word(frame, signal_base + 3), word(frame, signal_base + 4));
-          operation.signal_decrement = operation.signal_address > 0x1000 && signal_op == 0x70;
+          const uint64_t data = join(word(frame, signal_base + 3), word(frame, signal_base + 4));
+          if (signal_op == kSignalSub64 && operation.signal_address > 0x1000) {
+            operation.signal_addend = uint64_t{0} - data;
+            operation.completes_signal = true;
+          } else if (format_.linear_signal_add && subopcode == kSubopLinear &&
+                     signal_op == kSignalAdd64) {
+            operation.signal_addend = data;
+          }
         }
         if (operation.swapping && !valid_swap(frame, operation, copy_base, signal_base)) {
           return SdmaPacketExecutionOutcome::Malformed;
@@ -948,19 +955,19 @@ private:
       operation.phase = 1;
     }
     if (operation.phase == 1) {
-      if (operation.signal_decrement) {
+      if (operation.signal_addend) {
         MemoryIngressAdmission admitted =
-            admit_memory_ingress(operation.signal_address, sizeof(uint64_t), VmAccessKind::Read);
+            admit_memory_ingress(operation.signal_address, sizeof(uint64_t), VmAccessKind::Atomic);
         if (admitted.outcome != VmAccessOutcome::Complete) {
           return map_outcome(admitted.outcome);
         }
-        const VmAccessOutcome outcome = access_->read(
-            operation.signal_address, std::span(operation.scratch).first(sizeof(uint64_t)),
-            operation.io_progress);
-        if (outcome != VmAccessOutcome::Complete) {
-          return map_outcome(outcome);
+        const AtomicLoadResult loaded =
+            access_->atomic_load(operation.signal_address, sizeof(uint64_t));
+        if (loaded.outcome != VmAccessOutcome::Complete) {
+          return map_outcome(loaded.outcome);
         }
-        operation.io_progress = 0;
+        operation.cas_expected = loaded.value;
+        operation.cas_expected_valid = true;
       }
       operation.phase = 2;
     }
@@ -1033,7 +1040,7 @@ private:
       operation.destination_index = 0;
     }
     operation.phase = 4;
-    if (operation.signal_decrement) {
+    if (operation.signal_addend) {
       MemoryIngressAdmission admitted =
           admit_memory_ingress(operation.signal_address, sizeof(uint64_t), VmAccessKind::Atomic);
       if (admitted.outcome != VmAccessOutcome::Complete) {
@@ -1046,13 +1053,12 @@ private:
       if (cache_lease.value().outcome == CacheMaintenanceOutcome::Retry) {
         return SdmaPacketExecutionOutcome::Unavailable;
       }
-      const SdmaPacketExecutionOutcome outcome =
-          atomic_fetch_add(operation, operation.signal_address, sizeof(uint64_t),
-                           uint64_t{0} - operation.signal_data);
+      const SdmaPacketExecutionOutcome outcome = atomic_fetch_add(
+          operation, operation.signal_address, sizeof(uint64_t), *operation.signal_addend);
       if (outcome != SdmaPacketExecutionOutcome::Complete) {
         return outcome;
       }
-      if (callbacks_.signal_completed) {
+      if (operation.completes_signal && callbacks_.signal_completed) {
         callbacks_.signal_completed();
       }
     }
