@@ -348,7 +348,7 @@ device:
     tags: [config, gl2_residency, P0]
   Unit_hipDeviceLimit_PersistingL2Cache_Concurrency:
     <<: *level_2
-    tags: [config, gl2_residency]
+    tags: [config, gl2_residency, multigpu]
   Unit_hipDeviceLimit_PersistingL2Cache_NegativeParams:
     <<: *level_2
     tags: [config, gl2_residency]
