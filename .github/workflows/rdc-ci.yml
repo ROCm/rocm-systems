@@ -862,7 +862,7 @@ jobs:
       uses: actions/cache/restore@v4
       with:
         path: ${{ env.GRPC_ROOT }}
-        key: grpc-${{ env.GRPC_VERSION }}-static-hidden-clang-${{ env.CLANG_ID }}-rocm-dev-ubuntu-22.04-7.2
+        key: grpc-${{ env.GRPC_VERSION }}-static-hidden-no-libz-so-clang-${{ env.CLANG_ID }}-rocm-dev-ubuntu-22.04-7.2
 
     - name: Build and install gRPC
       if: ${{ steps.grpc-cache.outputs.cache-hit != 'true' }}
@@ -881,8 +881,11 @@ jobs:
           third_party/zlib
         # Static and position-independent, as TheRock links it into RDC, with
         # the hidden visibility presets of TheRock's gRPC build
-        # (third-party/grpc/pre_hook_therock-grpc.cmake). The bundled zlib's
-        # examples link its shared library, whose symbols the presets hide.
+        # (third-party/grpc/pre_hook_therock-grpc.cmake). The presets hide the
+        # symbols of the bundled zlib's shared library. Skip its examples
+        # (they link it) and zlib's own install (RDC's configure puts
+        # ${GRPC_ROOT}/lib on LD_LIBRARY_PATH, so clang would load that libz).
+        # gRPC still installs the static zlib it links.
         cmake -S /tmp/grpc -B /tmp/grpc/build \
           -DgRPC_INSTALL=ON \
           -DgRPC_BUILD_TESTS=OFF \
@@ -892,6 +895,7 @@ jobs:
           -DCMAKE_CXX_VISIBILITY_PRESET=hidden \
           -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON \
           -DZLIB_BUILD_EXAMPLES=OFF \
+          -DSKIP_INSTALL_LIBRARIES=ON \
           -DABSL_PROPAGATE_CXX_STD=ON \
           -DCMAKE_INSTALL_PREFIX="${GRPC_ROOT}" \
           -DCMAKE_INSTALL_LIBDIR=lib \
@@ -904,7 +908,7 @@ jobs:
       uses: actions/cache/save@v4
       with:
         path: ${{ env.GRPC_ROOT }}
-        key: grpc-${{ env.GRPC_VERSION }}-static-hidden-clang-${{ env.CLANG_ID }}-rocm-dev-ubuntu-22.04-7.2
+        key: grpc-${{ env.GRPC_VERSION }}-static-hidden-no-libz-so-clang-${{ env.CLANG_ID }}-rocm-dev-ubuntu-22.04-7.2
 
     - name: Restore .ccache
       id: ccache
