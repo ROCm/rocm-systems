@@ -19,9 +19,10 @@ from rocm_kpack.artifact_splitter import (
     ExtractedKernel,
     base_arch,
 )
-from bundle_test_utils import make_fatbin
+from bundle_test_utils import make_ccob, make_fatbin
 from elf_test_utils import patch_hip_fatbin_size
 from rocm_kpack.artifact_utils import read_artifact_manifest, write_artifact_manifest
+from rocm_kpack.ccob_parser import extract_code_objects_from_fatbin
 from rocm_kpack.coff.kpack_transform import HIPF_MAGIC as COFF_HIPF_MAGIC
 from rocm_kpack.coff.kpack_transform import HIPK_MAGIC as COFF_HIPK_MAGIC
 from rocm_kpack.coff.kpack_transform import WRAPPER_SIZE as COFF_WRAPPER_SIZE
@@ -34,6 +35,7 @@ from rocm_kpack.database_handlers import (
 )
 from rocm_kpack.elf.kpack_transform import HIPF_MAGIC as ELF_HIPF_MAGIC
 from rocm_kpack.elf.surgery import ElfSurgery
+from rocm_kpack.kpack import PackedKernelArchive
 from rocm_kpack.kpack_transform import kpack_offload_binary, read_kpack_ref_marker
 from rocm_kpack.tools.split_artifacts import batch_split, parse_artifact_name
 from rocm_kpack.tools.verify_artifacts import ArtifactVerifier
@@ -414,15 +416,27 @@ class TestArtifactSplitterIntegration:
         pass used to re-enter kpack_offload_binary() and abort with
         "Section '.rocm_kpack_ref' already exists".
 
-        The .hip_fatbin here is patched below one page so that
-        conservative_zero_page() declines and the section stays SHT_PROGBITS.
-        That isolates this from the separated-debug-file case: the SHT_NOBITS
-        guard cannot classify this binary, only the .rocm_kpack_ref marker can.
+        The .hip_fatbin here is a real bundle compressed with make_ccob() so
+        it drops below one page; conservative_zero_page() declines and the
+        section stays SHT_PROGBITS. That isolates this from the
+        separated-debug-file case: the SHT_NOBITS guard cannot classify this
+        binary, only the .rocm_kpack_ref marker can.
         """
+        pristine = (
+            test_assets_dir / "bundled_binaries/linux/cov5/libtest_kernel_single.so"
+        )
+        original_fatbin = ElfSurgery.read_section(pristine, ".hip_fatbin")
+        expected_gfx1100 = next(
+            obj.data
+            for obj in extract_code_objects_from_fatbin(original_fatbin)
+            if obj.target == "hipv4-amdgcn-amd-amdhsa--gfx1100"
+        )
+        compressed = make_ccob(original_fatbin)
         source = patch_hip_fatbin_size(
-            test_assets_dir / "bundled_binaries/linux/cov5/libtest_kernel_single.so",
+            pristine,
             tmp_path / "libsmall.so",
-            new_size=3000,
+            new_size=len(compressed),
+            content=compressed,
         )
         input_dir, prefix = self._make_single_binary_artifact(
             tmp_path, "lib/libtest.so", source
@@ -440,6 +454,19 @@ class TestArtifactSplitterIntegration:
             "already-split case rather than the SHT_NOBITS case"
         )
         assert list(first_output.glob("test_lib_gfx*")), "pass 1 must split something"
+
+        kpack_file = (
+            first_output
+            / "test_lib_gfx1100"
+            / prefix
+            / ".kpack"
+            / "test_lib_gfx1100.kpack"
+        )
+        archive = PackedKernelArchive.read(kpack_file)
+        assert (
+            archive.get_kernel(f"{prefix}/lib/libtest.so#0", "gfx1100")
+            == expected_gfx1100
+        ), "split must preserve the real gfx1100 code object byte-for-byte"
 
         # Second pass over the already-split generic artifact must not raise.
         second_output = tmp_path / "output_pass2"
@@ -504,11 +531,15 @@ class TestArtifactSplitterIntegration:
         the processed binary is discovered, and preserve any previous output.
         """
         if binary_format == "elf":
+            pristine = (
+                test_assets_dir / "bundled_binaries/linux/cov5/libtest_kernel_single.so"
+            )
+            compressed = make_ccob(ElfSurgery.read_section(pristine, ".hip_fatbin"))
             source = patch_hip_fatbin_size(
-                test_assets_dir
-                / "bundled_binaries/linux/cov5/libtest_kernel_single.so",
+                pristine,
                 tmp_path / "small.so",
-                new_size=3000,
+                new_size=len(compressed),
+                content=compressed,
             )
         else:
             source = (
