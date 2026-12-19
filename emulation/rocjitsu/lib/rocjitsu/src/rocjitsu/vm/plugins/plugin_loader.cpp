@@ -208,9 +208,7 @@ std::string resolve_plugin_path(const std::string &soname, const std::string &pl
     }
     if (origin.is_executable) {
 #if defined(RJ_PLUGIN_LOADER_BUILD_CLI_DIR) && defined(RJ_PLUGIN_LOADER_BUILD_PLUGIN_DIR)
-      const std::filesystem::path build_cli_directory =
-          util::canonical_host_path(RJ_PLUGIN_LOADER_BUILD_CLI_DIR);
-      if (!build_cli_directory.empty() && origin.directory == build_cli_directory) {
+      if (origin.directory == RJ_PLUGIN_LOADER_BUILD_CLI_DIR) {
         if (std::string path = existing_plugin_path(
                 std::filesystem::path(RJ_PLUGIN_LOADER_BUILD_PLUGIN_DIR) / soname);
             !path.empty()) {
@@ -218,15 +216,15 @@ std::string resolve_plugin_path(const std::string &soname, const std::string &pl
         }
       }
 #endif
-      // An installed CLI searches only the library directories inside its own
-      // prefix. The build CLI uses the exact configured directory above.
-      for (const char *library_directory : {"lib", "lib64"}) {
-        if (std::string path =
-                existing_plugin_path(origin.directory / ".." / library_directory / soname);
-            !path.empty()) {
-          return path;
-        }
+      // The installed CLI searches only its configured library directory. In
+      // particular, multiarch libdirs must not broaden lookup above the prefix.
+#if defined(RJ_PLUGIN_LOADER_INSTALL_PLUGIN_DIR)
+      if (std::string path =
+              existing_plugin_path(origin.directory / RJ_PLUGIN_LOADER_INSTALL_PLUGIN_DIR / soname);
+          !path.empty()) {
+        return path;
       }
+#endif
     }
   }
 #endif
