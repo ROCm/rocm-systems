@@ -1444,8 +1444,8 @@ DecodeResult decodeImageGather4CLzOVsample(const MachineInst *opcode,
 } // namespace detail
 
 ImageGetLodVsample::ImageGetLodVsample(const MachineInst *inst)
-    : ImageAddressInstruction("image_get_lod", reinterpret_cast<const OpEncoding *>(inst),
-                              selected_exec_fn(InstructionExecutionId::ImageGetLodVsample)),
+    : Vsample("image_get_lod", reinterpret_cast<const OpEncoding *>(inst),
+              selected_exec_fn(InstructionExecutionId::ImageGetLodVsample)),
       vdata(mimg_vdata_bits(reinterpret_cast<const OpEncoding *>(inst), false, false, true, true),
             OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdata),
       vaddr(96, OperandType::OPR_VGPR, 0),
@@ -1459,9 +1459,54 @@ ImageGetLodVsample::ImageGetLodVsample(const MachineInst *inst)
   num_src_ = 3;
   num_dst_ = 1;
   vaddr.apply_fieldless_caps(false, false, false);
+  if (mimg_has_status(&inst_, true)) {
+    flags_ |= INCLUDES_UNWRITTEN_LAST_VGPR;
+  } else if (inst_.tfe) {
+    flags_ |= RESERVES_UNWRITTEN_VGPR;
+  }
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::IMAGE_GET_LOD);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Image, amdgpu::MemoryKind::Other);
+}
+
+bool ImageGetLodVsample::should_print_src_operand(uint8_t operand_index) const {
+  return src_operands_[operand_index] == &vaddr || Vsample::should_print_src_operand(operand_index);
+}
+
+void ImageGetLodVsample::append_src_operand(std::string &out, uint8_t operand_index) const {
+  if (src_operands_[operand_index] != &vaddr) {
+    Vsample::append_src_operand(out, operand_index);
+    return;
+  }
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16));
+  if (count == 1) {
+    out += "v" + std::to_string(registers[0]);
+    return;
+  }
+  out += "[";
+  for (uint32_t index = 0; index < count; ++index) {
+    if (index != 0) {
+      out += ", ";
+    }
+    out += "v" + std::to_string(registers[index]);
+  }
+  out += "]";
+}
+
+void ImageGetLodVsample::implicit_uses(RegisterSet &uses) const {
+  Vsample::implicit_uses(uses);
+  const auto registers = amdgpu::gfx12_image_address_registers(inst_);
+  const uint32_t count = (inst_.dmask || inst_.lwe)
+                             ? (amdgpu::image_coordinate_register_count(inst_.dim, bool(inst_.a16)))
+                             : 0u;
+  for (uint32_t index = 0; index < count; ++index) {
+    uses.expand(RegisterRef{RegClass::VGPR, static_cast<uint16_t>(registers[index]), 1});
+  }
+}
+
+bool ImageGetLodVsample::tracks_explicit_source(uint8_t operand_index) const {
+  return !(!(inst_.dmask || inst_.lwe) || src_operands_[operand_index] == &vaddr);
 }
 
 namespace detail {

@@ -299,6 +299,10 @@ void ComputeQueue::AqlToPm4Thread(ComputeQueue* queue) {
   while (true) {
     if (queue->thread_stop_) break;
 
+    // Outside the valid-packet gate below, so an idle queue still drains the
+    // retire list once its fence completes.
+    queue->ReclaimRetiredScratch();
+
     if (!queue->IsInvalidPacket()) {
       hsa_status_t status = queue->Process();
       if (status != HSA_STATUS_SUCCESS) {
@@ -442,6 +446,10 @@ ComputeQueue::~ComputeQueue() {
   }
 
   device->DestroyQueue(this);
+
+  // Only safe after DestroyQueue(): joining the threads above stops submission,
+  // not execution, and in-flight frames still carry these bases in their PM4.
+  ReclaimRetiredScratch(true);
 
   if (scratch_base_) {
     auto scratch_gpu_mem = GpuMemory::Convert(scratch_mem_);
@@ -594,7 +602,28 @@ void ComputeQueue::InitScratchSRD() {
   return;
 }
 
+// Free scratch buffers the GPU has retired. force=true releases everything without
+// reading the fence, for teardown after DestroyQueue() has invalidated its mapping.
+void ComputeQueue::ReclaimRetiredScratch(bool force) {
+  if (retired_scratch_.empty()) return;
+
+  // A poisoned fence reads as ~0 and so releases everything: the context is reset.
+  const uint64_t completed = (!force && sync_addr) ? LoadSyncValue(sync_addr) : 0;
+
+  size_t keep = 0;
+  for (size_t i = 0; i < retired_scratch_.size(); ++i) {
+    if (!force && completed < retired_scratch_[i].second) {
+      retired_scratch_[keep++] = retired_scratch_[i];
+      continue;
+    }
+    if (auto *mem = GpuMemory::Convert(retired_scratch_[i].first)) delete mem;
+  }
+  retired_scratch_.resize(keep);
+}
+
 bool ComputeQueue::UpdateScratch(uint32_t private_segment_size, bool wave32) {
+  ReclaimRetiredScratch();
+
   const uint32_t wavefront = wave32 ? 32 : 64;
   const uint32_t alignment = 1024 / wavefront;
   private_segment_size = rocr::AlignUp(private_segment_size, alignment);
@@ -623,8 +652,9 @@ bool ComputeQueue::UpdateScratch(uint32_t private_segment_size, bool wave32) {
     return false;
 
   if (scratch_base_) {
-    auto scratch_gpu_mem = GpuMemory::Convert(scratch_mem_);
-    delete scratch_gpu_mem;
+    // Not freed here: frames already submitted still carry this base in their PM4,
+    // so unmapping it now faults. Released once the fence reaches sync_point.
+    retired_scratch_.emplace_back(scratch_mem_, sync_point);
   }
 
   scratch_size_per_wave_ = scratch_size_per_wave;
