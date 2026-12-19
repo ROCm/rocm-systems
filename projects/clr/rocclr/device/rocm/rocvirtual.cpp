@@ -3060,8 +3060,11 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(amd::AlignedVector64<uint8_t>& flatP
     }
     if (isKernelDispatch) {
       auto kit = dev().KernelMap().find(hostPkt->kernel_object);
+      // Report the mangled name, matching what the HIP profiler stores for
+      // graph kernel nodes (kernel->name()). getDemangledName() would make
+      // the profiler's per-node kernel-name match fail and report zeros.
       const char* kname = kit != dev().KernelMap().end()
-                              ? kit->second.getDemangledName().c_str()
+                              ? kit->second.name().c_str()
                               : "<unknown>";
       if (record_dispatches) {
         // index() is this vGPU's slot, i.e. the stream this batch was dispatched
@@ -3073,8 +3076,10 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(amd::AlignedVector64<uint8_t>& flatP
         }
       }
       if (kLogBatch) {
+        const std::string kname_demangled =
+            kit != dev().KernelMap().end() ? kit->second.getDemangledName() : std::string("<unknown>");
         ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_KERN2,
-                "Graph ShaderName : %s, device id : %u", kname, dev().index());
+                "Graph ShaderName : %s, device id : %u", kname_demangled.c_str(), dev().index());
         if (isBaseKernelDispatch) {
           logAqlDispatchPacket(roc_device_, gpu_queue_, hdr, written, slotIdx, priority_);
         } else {

@@ -44,17 +44,20 @@ struct DispatchOpInfo {
 };
 
 // Extract the uint32 values of every 4-byte kernel parameter from a packed
-// {uint32 size; value[size]} blob.
+// {uint32 size; value[size]} blob. Parameters of other sizes (e.g. the
+// leading 8-byte pointer) are skipped, not fatal.
 std::vector<uint32_t> ExtractParamValues(const std::vector<uint8_t>& blob) {
   std::vector<uint32_t> values;
   size_t off = 0;
   while (off + sizeof(uint32_t) <= blob.size()) {
     uint32_t size = 0;
     std::memcpy(&size, blob.data() + off, sizeof(size));
-    if (size != sizeof(uint32_t) || off + sizeof(uint32_t) + size > blob.size()) break;
-    uint32_t value = 0;
-    std::memcpy(&value, blob.data() + off + sizeof(uint32_t), sizeof(value));
-    values.push_back(value);
+    if (size == 0 || off + sizeof(uint32_t) + size > blob.size()) break;
+    if (size == sizeof(uint32_t)) {
+      uint32_t value = 0;
+      std::memcpy(&value, blob.data() + off + sizeof(uint32_t), sizeof(value));
+      values.push_back(value);
+    }
     off += sizeof(uint32_t) + size;
   }
   return values;
@@ -82,8 +85,13 @@ void CollectGraphLaunchDispatches(std::vector<std::vector<DispatchOpInfo>>& laun
       if (!r->api_name || strncmp(r->api_name, "hipGraphLaunch", 14) != 0) continue;
       if (!r->has_gpu_activity) continue;
       std::vector<DispatchOpInfo> ops;
+      // The embedded gpu field holds op[0] and gpu_op_count holds the record
+      // total; gpu.next is the head of the spill chain holding ops 2..N.
+      // (Per hip_profiler_ext.h: "gpu.gpu_op_count gives the total count; for
+      // graph launches with more than one op, gpu.next is the head of the
+      // spill linked list (ops 2..N).")
       const hipGpuActivityExt* g = &r->gpu;
-      for (uint32_t k = 0; g && k < g->gpu_op_count; ++k) {
+      for (uint32_t k = 0; g && k < r->gpu.gpu_op_count; ++k, g = g->next) {
         if (g->op == HIP_OP_DISPATCH_EXT) {
           DispatchOpInfo op;
           op.grid_x  = g->grid_x;
@@ -93,7 +101,6 @@ void CollectGraphLaunchDispatches(std::vector<std::vector<DispatchOpInfo>>& laun
           }
           ops.push_back(std::move(op));
         }
-        g = g->next;
       }
       if (!ops.empty()) launches.push_back(std::move(ops));
     }
@@ -102,6 +109,10 @@ void CollectGraphLaunchDispatches(std::vector<std::vector<DispatchOpInfo>>& laun
 
 // Build a graph with two nodes of the same kernel, distinct grid/block dims
 // and distinct arguments; instantiate it.
+// The profiler must already be enabled when this runs: the built-in profiler
+// captures each kernel node's dims/args inside the hipGraphInstantiate
+// interceptor, so instantiating before hipProfilerEnableExt leaves the exec
+// with no captured node table and graph dispatch records report no dims/args.
 void CreateTestExecutableGraph(hipGraphExec_t* graph_exec, float* out_d) {
   hipGraph_t graph;
   HIP_CHECK(hipGraphCreate(&graph, 0));
@@ -155,14 +166,16 @@ HIP_TEST_CASE(Unit_hipGraph_ProfilerGraphNodeReuse_18262) {
   float* out_d = nullptr;
   HIP_CHECK(hipMalloc(&out_d, kOutElems * sizeof(float)));
 
+  // Enable the profiler BEFORE building/instantiating the graph so the
+  // instantiate interceptor captures the kernel nodes' dims/args (#18262).
+  uint64_t start_id = 0;
+  HIP_CHECK(hipProfilerEnableExt(&start_id, 0));
+
   hipGraphExec_t graph_exec = nullptr;
   CreateTestExecutableGraph(&graph_exec, out_d);
 
   constexpr int kSeqLaunches   = 3;
   constexpr int kConcLaunches  = 2;
-
-  uint64_t start_id = 0;
-  HIP_CHECK(hipProfilerEnableExt(&start_id, 0));
 
   hipStream_t stream_a = nullptr;
   hipStream_t stream_b = nullptr;
