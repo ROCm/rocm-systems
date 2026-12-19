@@ -16,6 +16,22 @@
 # Keep runtime paths in a small per-target object. The forced header
 # preserves the original command-line macros' visibility and availability,
 # while all consumers can share cached objects between workspace prefixes.
+
+# Return the physical output directory for a target defined in the given
+# project-relative binary subdirectory. Runtime origin checks treat this value
+# as a trust anchor, so resolve the build root while it is owned by CMake rather
+# than following that path again after the build has been removed.
+function(rj_resolve_build_directory output relative_directory)
+    file(REAL_PATH "${PROJECT_BINARY_DIR}" directory)
+    if(relative_directory)
+        cmake_path(APPEND directory "${relative_directory}")
+    endif()
+    if(CMAKE_CONFIGURATION_TYPES)
+        cmake_path(APPEND directory "$<CONFIG>")
+    endif()
+    set(${output} "${directory}" PARENT_SCOPE)
+endfunction()
+
 function(rj_add_test_path target name value)
     _rj_add_build_path(${target} ${name} "${value}" rocjitsu::test test_build_paths)
 endfunction()

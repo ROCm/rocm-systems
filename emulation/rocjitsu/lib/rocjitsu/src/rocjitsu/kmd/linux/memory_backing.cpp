@@ -30,6 +30,7 @@
 #include <linux/memfd.h>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <poll.h>
 #include <sched.h>
 #include <string>
@@ -298,29 +299,88 @@ struct AllocationFlagsXattr {
   uint32_t flags = 0;
 };
 
-std::string keeper_path() {
+enum class ModuleOriginKind { Library, Executable, Cli };
+
+struct ModuleOrigin {
+  std::filesystem::path directory;
+  ModuleOriginKind kind = ModuleOriginKind::Library;
+};
+
+ModuleOrigin capture_module_origin() {
   Dl_info info{};
-  if (dladdr(reinterpret_cast<void *>(&create_memory_backing), &info) && info.dli_fname) {
-    const std::filesystem::path library = util::canonical_host_path(info.dli_fname);
-    if (!library.empty()) {
-      const std::filesystem::path library_dir = library.parent_path();
-      // The same object is linked into the interposer, CLI, and unit tests.
-      // Resolve each supported installed layout relative to that object.
-      for (const char *relative : {RJ_MEMORY_KEEPER_INSTALL_PATH, RJ_MEMORY_KEEPER_BIN_INSTALL_PATH,
-                                   RJ_MEMORY_KEEPER_TEST_INSTALL_PATH}) {
-        const auto installed = library_dir / relative;
-        if (host_call(libc_passthrough().access, ::access, installed.c_str(), X_OK) == 0) {
-          return installed.string();
-        }
+  if (!dladdr(reinterpret_cast<void *>(&capture_module_origin), &info) || !info.dli_fname) {
+    return {};
+  }
+  const std::filesystem::path module = util::canonical_host_path(info.dli_fname);
+  if (module.empty()) {
+    return {};
+  }
+  const std::filesystem::path executable = util::canonical_host_path("/proc/self/exe");
+  return {module.parent_path(), !executable.empty() && module == executable
+                                    ? ModuleOriginKind::Executable
+                                    : ModuleOriginKind::Library};
+}
+
+std::optional<ModuleOrigin> &prepared_module_origin() {
+  static std::optional<ModuleOrigin> origin;
+  return origin;
+}
+
+// Explicit hosts own libc entry points, so resolve the loader's exact path
+// while the DSO is initialized. This follows symlinked path components in
+// loader order instead of normalizing them lexically before filesystem lookup.
+#if defined(RJ_DISABLE_INTERPOSER)
+const ModuleOrigin kModuleOrigin = capture_module_origin();
+#endif
+
+ModuleOrigin resolve_module_origin() {
+  if (const auto &prepared = prepared_module_origin()) {
+    return *prepared;
+  }
+  // The interposer prepares its keeper from an ELF constructor. That can run
+  // before this translation unit's dynamic initializers, but still precedes
+  // application code and any working-directory change. Resolve and retain its
+  // spelling directly after InterposerContext has initialized the libc
+  // pass-throughs. A child forked before its first GPU access then inherits the
+  // original directory instead of reinterpreting a relative loader path.
+#if defined(RJ_DISABLE_INTERPOSER)
+  return kModuleOrigin;
+#else
+  static const ModuleOrigin origin = capture_module_origin();
+  return origin;
+#endif
+}
+
+std::string keeper_path() {
+  const ModuleOrigin origin = resolve_module_origin();
+  if (!origin.directory.empty()) {
+    // A configured physical build output is authoritative. Match it before
+    // any install-relative candidate, which can escape a private build tree.
+    const char *const build_directories[] = {
+        RJ_MEMORY_KEEPER_BUILD_LIBDIR,
+#ifdef RJ_MEMORY_KEEPER_BUILD_BINDIR
+        RJ_MEMORY_KEEPER_BUILD_BINDIR,
+        RJ_MEMORY_KEEPER_BUILD_TESTDIR,
+#endif
+    };
+    for (const char *directory : build_directories) {
+      if (*directory && origin.directory == directory) {
+        return RJ_MEMORY_KEEPER_BUILD_PATH;
       }
-      // Match actual build output directories, not arbitrary descendants: an
-      // install staging prefix may itself live beneath the build directory.
-      for (const char *directory : {RJ_MEMORY_KEEPER_BUILD_LIBDIR, RJ_MEMORY_KEEPER_BUILD_BINDIR,
-                                    RJ_MEMORY_KEEPER_BUILD_TESTDIR}) {
-        if (*directory && library_dir == util::canonical_host_path(directory)) {
-          return RJ_MEMORY_KEEPER_BUILD_PATH;
-        }
-      }
+    }
+    // Each installed image uses only the relative path for its own layout.
+    // Probing another image's path can escape a multiarch prefix.
+    const char *installed_path = RJ_MEMORY_KEEPER_INSTALL_PATH;
+#ifdef RJ_MEMORY_KEEPER_BIN_INSTALL_PATH
+    if (origin.kind == ModuleOriginKind::Cli) {
+      installed_path = RJ_MEMORY_KEEPER_BIN_INSTALL_PATH;
+    } else if (origin.kind == ModuleOriginKind::Executable) {
+      installed_path = RJ_MEMORY_KEEPER_TEST_INSTALL_PATH;
+    }
+#endif
+    const auto installed = origin.directory / installed_path;
+    if (host_call(libc_passthrough().access, ::access, installed.c_str(), X_OK) == 0) {
+      return installed.string();
     }
   }
   // An installed object must not silently use a helper from another build.
@@ -1213,6 +1273,18 @@ int send_backing_files(int socket, bool &disconnected, std::span<BackingFile> fi
 }
 
 } // namespace
+
+bool prepare_memory_keeper_origin(const char *module_path) {
+  if (!module_path) {
+    return false;
+  }
+  const std::filesystem::path module = util::canonical_host_path(module_path);
+  if (module.empty()) {
+    return false;
+  }
+  prepared_module_origin() = ModuleOrigin{module.parent_path(), ModuleOriginKind::Cli};
+  return true;
+}
 
 int prepare_memory_keeper() {
   // Bootstrap creates several transient channels but returns no descriptor.

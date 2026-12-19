@@ -31,7 +31,10 @@ def main():
         for name in ('first', 'second'):
             workspace = root / name
             workspace.mkdir()
+            physical_build = workspace / 'physical-build'
+            physical_build.mkdir()
             build = workspace / 'build'
+            build.symlink_to(physical_build, target_is_directory=True)
             env['CCACHE_BASEDIR'] = str(workspace)
             (workspace / 'CMakeLists.txt').write_text(
                 'cmake_minimum_required(VERSION 3.22)\n'
@@ -39,10 +42,16 @@ def main():
                 'include("${HELPER}")\n'
                 'add_executable(probe main.cpp)\n'
                 'set_property(TARGET probe PROPERTY CXX_COMPILER_LAUNCHER "${LAUNCHER}")\n'
+                'rj_resolve_build_directory(RESOLVED_BUILD "")\n'
                 'rj_add_build_path(probe FIXTURE_PATH "${CMAKE_CURRENT_BINARY_DIR}")\n'
+                'rj_add_build_path(probe FIXTURE_ORIGIN "${RESOLVED_BUILD}")\n'
             )
             (workspace / 'main.cpp').write_text(
-                '#include <cstdio>\nint main() { std::puts(FIXTURE_PATH); }\n'
+                '#include <cstdio>\n'
+                'int main() {\n'
+                '  std::puts(FIXTURE_PATH);\n'
+                '  std::puts(FIXTURE_ORIGIN);\n'
+                '}\n'
             )
             subprocess.run(
                 [
@@ -65,10 +74,11 @@ def main():
                 env={**env, 'CCACHE_DISABLE': '1'},
             )
             subprocess.run([cmake, '--build', build], check=True, env=env)
-            actual = subprocess.check_output([build / 'probe'], text=True).rstrip('\n')
-            if actual != str(build):
+            actual = subprocess.check_output([build / 'probe'], text=True).splitlines()
+            expected = [str(build), str(build.resolve())]
+            if actual != expected:
                 raise RuntimeError(
-                    f'{name} build resolved {actual!r}, expected {str(build)!r}'
+                    f'{name} build resolved {actual!r}, expected {expected!r}'
                 )
 
         # Of the four compiles, only the second main.cpp can hit. Each path

@@ -101,6 +101,29 @@ endfunction()
 
 rj_configure_cli(rocjitsu_bin)
 set_target_properties(rocjitsu_bin PROPERTIES OUTPUT_NAME rocjitsu)
+rj_resolve_build_directory(_rj_cli_build_directory "tools/rocjitsu")
+rj_resolve_build_directory(_rj_plugin_build_directory "")
+file(
+    RELATIVE_PATH
+    _rj_plugin_install_directory
+    "${CMAKE_INSTALL_FULL_BINDIR}"
+    "${CMAKE_INSTALL_FULL_LIBDIR}"
+)
+rj_add_build_path(
+    rocjitsu_plugin_loader_host
+    RJ_PLUGIN_LOADER_BUILD_CLI_DIR
+    "${_rj_cli_build_directory}"
+)
+rj_add_build_path(
+    rocjitsu_plugin_loader_host
+    RJ_PLUGIN_LOADER_BUILD_PLUGIN_DIR
+    "${_rj_plugin_build_directory}"
+)
+rj_add_build_path(
+    rocjitsu_plugin_loader_host
+    RJ_PLUGIN_LOADER_INSTALL_PLUGIN_DIR
+    "${_rj_plugin_install_directory}"
+)
 
 if(BUILD_TESTING)
     rj_configure_cli(rocjitsu_test_bin)
