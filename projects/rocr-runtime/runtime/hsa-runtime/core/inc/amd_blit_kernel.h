@@ -318,6 +318,11 @@ class BlitKernel : public core::Blit {
   /// MaxReservationPackets.
   static constexpr uint32_t kReservationRingDivisor = 2;
 
+  /// Read-index publication step assumed by PadToReadIndexStep. Measured, not specified: GFX12.5
+  /// A0 firmware publishes the read index in steps of 8 packets and leaves an idle queue's last
+  /// partial step unpublished. Measured exact on idle queues: gfx942, gfx1102 and gfx1201.
+  static constexpr uint64_t kReadIndexStep = 8;
+
   /// Packet layout of one swap submission; see ShapeSwapCopy.
   struct SwapShape {
     uint64_t dispatches;
@@ -352,6 +357,13 @@ class BlitKernel : public core::Blit {
 
   /// Writes @p count no-op barrier packets from @p index on; the caller rings the doorbell.
   void WriteNoOpBarriers(uint64_t index, uint64_t count);
+
+  /// GFX12.5 only. After a failed TryAcquireWriteIndex: when between 1 and kReadIndexStep - 1
+  /// packets are unconsumed, submits no-op barriers that bring the unconsumed span to one step so
+  /// the queue publishes its read index up to the write index once they retire (after at most two
+  /// pads when the last publish was off-step).
+  /// Call with reservation_lock_ held.
+  void PadToReadIndexStep();
 
   /// Capacity of one kernarg payload ring slot. Sized by the largest
   /// consumer: a broadcast destination list of kMaxBroadcastDstPerDispatch
@@ -617,6 +629,10 @@ class BlitKernel : public core::Blit {
 
   /// Number of CUs on the underlying agent.
   int num_cus_;
+
+  /// True on targets whose queue read index is measured to lag an idle queue (GFX12.5), where
+  /// PadToReadIndexStep acts. Set once in Initialize.
+  bool pad_read_index_step_;
 };
 }  // namespace amd
 }  // namespace rocr

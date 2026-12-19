@@ -540,7 +540,8 @@ BlitKernel::BlitKernel(core::Queue* queue)
       bytes_queued_(0),
       last_queued_(0),
       pending_search_index_(0),
-      num_cus_(0) {
+      num_cus_(0),
+      pad_read_index_step_(false) {
   completion_signal_.handle = 0;
 }
 
@@ -583,6 +584,10 @@ hsa_status_t BlitKernel::Initialize(const core::Agent& agent) {
 
   // Obtain the number of compute units in the underlying agent.
   num_cus_ = gpuAgent->properties().NumFComputeCores / 4;
+
+  // Only GFX12.5 is measured to leave an idle queue's read index behind its write index.
+  const core::Isa* isa = gpuAgent->supported_isas()[0];
+  pad_read_index_step_ = isa->GetMajorVersion() == 12 && isa->GetMinorVersion() == 5;
 
   // Assemble shaders to AQL code objects; an unbuilt optional shader is left
   // unregistered rather than failing blit engine init.
@@ -1277,6 +1282,8 @@ hsa_status_t BlitQueueBudget::Reserve() {
     for (const Participant& p : q->participants) markers += p.blit->KernargMarkersFor(p.kernargs);
     const uint32_t packets = uint32_t(q->packets + markers);
     if (!lead->TryAcquireWriteIndex(packets, &q->start)) {
+      // Refused without waiting, but let a retry of this call find the lagging room published.
+      lead->PadToReadIndexStep();
       status = HSA_STATUS_ERROR_OUT_OF_RESOURCES;
       break;
     }
@@ -1394,6 +1401,7 @@ uint64_t BlitKernel::AcquireWriteIndexUnreserved(uint32_t num_packet,
       }
       return write_index;
     }
+    PadToReadIndexStep();
     lock->unlock();
     os::YieldThread();
   }
@@ -1618,6 +1626,28 @@ void BlitKernel::WriteNoOpBarriers(uint64_t index, uint64_t count) {
     atomic_header.store(header, std::memory_order_release);
 #endif
   }
+}
+
+void BlitKernel::PadToReadIndexStep() {
+  // GFX12.5 publishes the read index once per kReadIndexStep retired packets and leaves an idle
+  // queue's last partial step unpublished, so a request close to the ring size can wait behind up
+  // to kReadIndexStep - 1 retired packets forever. No-op barriers that bring the unconsumed span to
+  // one full step retire at once and make the queue publish it. Sized from the published read
+  // index rather than from write alignment, so it also reaches the write index after an exact
+  // off-step publish (a queue update), in at most two pads. Only after a failed fit, and
+  // self-limiting: once a full step is unconsumed, nothing is added until the read index moves.
+  if (!pad_read_index_step_) return;
+  // Read index first: it never passes any later-loaded write index.
+  const uint64_t read = queue_->LoadReadIndexRelaxed();
+  const uint64_t write = queue_->LoadWriteIndexRelaxed();
+  const uint64_t unconsumed = write - read;
+  if (unconsumed == 0 || unconsumed >= kReadIndexStep) return;
+  const uint64_t pad = kReadIndexStep - unconsumed;
+  // Pad exactly at the observed write index; if another writer moved it, the next failed fit
+  // retries. Room is guaranteed: write + pad - read is one step, far below the ring size.
+  if (queue_->CasWriteIndexAcqRel(write, write + pad) != write) return;
+  WriteNoOpBarriers(write, pad);
+  ReleaseWriteIndex(write, uint32_t(pad));
 }
 
 hsa_status_t BlitKernel::SubmitEmptyCopyCommand(std::vector<core::Signal*>& dep_signals,
