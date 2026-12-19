@@ -8,8 +8,11 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
-- **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
+- **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.
   - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
+
+- **Fixed a partially read KFD process directory reporting success**.
+  - A directory read that fails while a process's KFD files are listed is now reported as an error instead of the GPUs read before the failure, so `amd-smi process` and the process APIs no longer miss a GPU a process holds.
 
 ## amd_smi_lib for ROCm 10.3.0
 
