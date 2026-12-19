@@ -196,6 +196,7 @@ struct config : output_config
     std::vector<std::set<std::string>> counters               = {};
     std::set<std::string>              spm_counters           = {};
     std::vector<att_perfcounter>       att_param_perfcounters = {};
+    std::vector<uint64_t>              att_replay_passes      = {};
 
     std::queue<CollectionPeriod> collection_periods = {};
     uint64_t counter_groups_random_seed = get_env("ROCPROF_COUNTER_GROUPS_RANDOM_SEED", 0);
@@ -372,6 +373,7 @@ config::save(ArchiveT& ar) const
     CFG_SERIALIZE_MEMBER(att_param_perfcounters);
     CFG_SERIALIZE_MEMBER(att_param_perf_ctrl);
     CFG_SERIALIZE_MEMBER(att_consecutive_kernels);
+    CFG_SERIALIZE_MEMBER(att_replay_passes);
 
     // serialize the base class
     static_cast<const base_type*>(this)->save(ar);

@@ -94,6 +94,21 @@ def pytest_addoption(parser):
     parser.addoption("--n-elems", type=int, default=1048576)
     parser.addoption("--baseline-json", help="optional 1-pass baseline JSON for scaling")
     parser.addoption("--max-scaling-ratio", type=float, default=10.0)
+    parser.addoption(
+        "--thread-trace-passes",
+        action="store",
+        nargs="+",
+        type=int,
+        default=None,
+        help="the run used --att: the replay passes every profiled dispatch must be traced on",
+    )
+    parser.addoption(
+        "--expected-counters",
+        action="store",
+        nargs="+",
+        default=None,
+        help="union of the counters across the run's groups (defaults to the five-group set)",
+    )
 
 
 def pytest_generate_tests(metafunc):
@@ -130,6 +145,16 @@ def expected_passes(request):
 @pytest.fixture
 def expected_dispatch_count(request):
     return request.config.getoption("--expected-dispatch-count")
+
+
+@pytest.fixture
+def expected_thread_trace_passes(request):
+    return request.config.getoption("--thread-trace-passes")
+
+
+@pytest.fixture
+def expected_counters(request):
+    return request.config.getoption("--expected-counters")
 
 
 @pytest.fixture
