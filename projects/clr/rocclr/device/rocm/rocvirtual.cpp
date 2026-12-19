@@ -6794,6 +6794,29 @@ void VirtualGPU::CompleteCpuWait(amd::Command& cmd) {
 }
 
 // ================================================================================================
+void VirtualGPU::CompleteFinishedCommands(amd::HostQueue& queue, amd::Command* last) {
+  // A launch in any order has no barrier bit and can finish before the commands ahead of it
+  if ((last != nullptr) && (last->type() == CL_COMMAND_NDRANGE_KERNEL) &&
+      static_cast<amd::NDRangeKernelCommand*>(last)->getAnyOrderLaunchFlag()) {
+    last = nullptr;
+  }
+  amd::Command* finished = nullptr;
+  {
+    // The batch update must be lock protected, see Command::enqueue()
+    std::scoped_lock lock(execution());
+    // The queue executes in order, so the whole batch finished if its last command did
+    finished = queue.TakeSubmissionBatch(last);
+    if (finished == nullptr) {
+      // Otherwise the commands at the head, as far as their own signals tell
+      finished = queue.TakeFinishedSubmissions(
+          [this](amd::Command& command) { return dev().IsHwEventReady(command.event()); });
+    }
+  }
+  // Complete without the lock, as in CompleteCpuWait(): the commands belong to the caller now
+  updateCommandsState(finished);
+}
+
+// ================================================================================================
 ProfilingSignal* VirtualGPU::dispatchSplitEndMarker() {
   alignas(64) hsa_amd_barrier_value_packet_t wait_value_packet{};
   alignas(64) hsa_barrier_and_packet_t wait_and_packet{};

@@ -693,8 +693,20 @@ hipError_t hipStreamQuery_common(hipStream_t stream) {
   const bool wait = (stream == nullptr);
   hip::Stream* hip_stream = hip::getStream(stream, wait);
 
+  // A query completes the commands the device finished on the calling thread, which is usually
+  // the one that submitted them. Left to a marker, the whole batch completes on the async handler
+  // thread, often while this thread is already submitting again.
+  const bool complete_finished = DEBUG_CLR_QUERY_COMPLETES_BATCH;
+  if (complete_finished) {
+    hip_stream->vdev()->CompleteFinishedCommands(*hip_stream, nullptr);
+  }
+
   if (hip_stream->vdev()->isFenceDirty()) {
     amd::Command* command = new amd::Marker(*hip_stream, kMarkerDisableFlush);
+    if (complete_finished) {
+      // The marker joins the batch instead of taking it for the async handler
+      command->KeepSubmissionBatch();
+    }
     command->enqueue();
     command->release();
   }
@@ -714,6 +726,11 @@ hipError_t hipStreamQuery_common(hipStream_t stream) {
   bool ready = command->queue()->device().IsHwEventReady(event);
   if (!ready) {
     ready = (command->status() == CL_COMPLETE);
+  }
+  if (ready && complete_finished) {
+    // The stream finished everything it submitted, including the commands with no signal of
+    // their own. The command stays retained for the call, which identifies it as the last one.
+    hip_stream->vdev()->CompleteFinishedCommands(*hip_stream, command);
   }
   command->release();
 
