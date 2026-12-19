@@ -181,3 +181,20 @@ every environment has.
   subfolder capped at ≤4K for a faster sanity check. Each run reports its own elapsed time.
 
 See `test/README.md` for details.
+
+## Code coverage
+
+The `/coverage` skill (`test/code_coverage.py`, Linux only) measures LLVM source-based
+coverage of `librocdecode.so` (lines, functions, branches, regions) over the tests `/validate`
+runs. Like `/perf-check`, it is **on-demand**, not a soft prompt after changes.
+
+- It installs an instrumented Debug build into `ROCM_PATH`, runs CTest and conformance as
+  separate phases, then reinstalls the regular library (unless `keep` is given). Never run
+  `/perf-check` while the instrumented library is installed.
+- The report shows each phase's **unique** lines (covered by no other phase), so a test group
+  can be judged useful or redundant. Runs made with the same instrumented library merge into
+  accumulated coverage (`/coverage merge <run_dir>...`).
+- Results go to `ROCDECODE_COVERAGE_DIR` (default `$HOME/rocDecode_coverage`); start with
+  `dashboard.html`, generated from the template `test/coverage_dashboard.html`.
+
+See `test/README.md` for details.

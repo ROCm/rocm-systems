@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<!--
+Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+Coverage dashboard template. code_coverage.py replaces the data placeholder
+below with the run's JSON and writes the result as dashboard.html.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rocDecode code coverage</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f7;
+  --surface-1: #fcfcfb;
+  --text-primary: #0b0b0b;
+  --text-secondary: #52514e;
+  --text-muted: #898781;
+  --track: #e1e0d9;
+  --border: rgba(11, 11, 11, 0.10);
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+  --series-5: #e87ba4;
+  --series-6: #008300;
+  --series-7: #6250d6;
+  --series-8: #e34948;
+  --shared: #898781;
+  --good: #0ca30c;
+  --fair: #fab219;
+  --low: #ec835a;
+  --poor: #d03b3b;
+  --tag-ink: #0b0b0b;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0d0d0d;
+    --surface-1: #1a1a19;
+    --text-primary: #f0efec;
+    --text-secondary: #c3c2b7;
+    --text-muted: #898781;
+    --track: #2c2c2a;
+    --border: rgba(255, 255, 255, 0.10);
+    --series-1: #3987e5;
+    --series-2: #d95926;
+    --series-3: #199e70;
+    --series-4: #c98500;
+    --series-5: #d55181;
+    --series-6: #008300;
+    --series-7: #9085e9;
+    --series-8: #e66767;
+    --shared: #6b6a65;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --page: #0d0d0d;
+  --surface-1: #1a1a19;
+  --text-primary: #f0efec;
+  --text-secondary: #c3c2b7;
+  --text-muted: #898781;
+  --track: #2c2c2a;
+  --border: rgba(255, 255, 255, 0.10);
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+  --series-5: #d55181;
+  --series-6: #008300;
+  --series-7: #9085e9;
+  --series-8: #e66767;
+  --shared: #6b6a65;
+}
+
+* { box-sizing: border-box; }
+html { background: #f9f9f7; }
+@media (prefers-color-scheme: dark) { html:where(:not([data-theme="light"])) { background: #0d0d0d; } }
+html[data-theme="dark"] { background: #0d0d0d; }
+body { margin: 0; }
+.viz-root {
+  min-height: 100vh;
+  background: var(--page);
+  color: var(--text-primary);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.4;
+  padding: 32px 40px 24px;
+}
+h1 { font-size: 28px; font-weight: 700; margin: 0 0 4px; }
+h2 { font-size: 16px; font-weight: 700; margin: 0; display: inline; }
+.sub { color: var(--text-secondary); margin: 0 0 12px; }
+.hint { color: var(--text-muted); font-size: 13px; margin-left: 6px; }
+.muted { color: var(--text-muted); }
+.secondary { color: var(--text-secondary); }
+.num { font-variant-numeric: tabular-nums; }
+
+.toprow { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; }
+.chip { border: 1px solid var(--border); border-radius: 6px; padding: 3px 10px; color: var(--text-secondary); background: var(--surface-1); }
+.chip b { color: var(--text-primary); margin-left: 6px; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; color: var(--text-secondary); font-size: 13px; }
+.key { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 10px; height: 10px; border-radius: 2px; display: inline-block; flex: none; }
+
+.card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 20px 24px; margin-bottom: 16px; }
+.grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 16px; }
+@media (max-width: 1100px) { .grid2 { grid-template-columns: minmax(0, 1fr); } }
+
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px; align-items: center; }
+@media (max-width: 900px) { .hero { grid-template-columns: minmax(0, 1fr); } }
+.hero-title { font-weight: 700; font-size: 16px; margin-bottom: 4px; }
+.hero-line { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+.hero-num { font-size: 64px; font-weight: 700; line-height: 1.1; }
+.tag { font-size: 12px; font-weight: 700; letter-spacing: 0.04em; padding: 2px 8px; border-radius: 4px; color: var(--tag-ink); align-self: center; }
+.meter { position: relative; margin-top: 16px; }
+.meter-track { height: 28px; background: var(--track); border-radius: 4px; overflow: hidden; }
+.meter-fill { height: 100%; border-radius: 0 4px 4px 0; }
+.ticks { display: flex; justify-content: space-between; color: var(--text-muted); font-size: 12px; margin-top: 6px; }
+.tiles { display: flex; gap: 12px; flex-wrap: wrap; }
+.tile { border: 1px solid var(--border); border-radius: 8px; padding: 14px 18px; min-width: 160px; }
+.tile-label { display: flex; align-items: center; gap: 6px; color: var(--text-secondary); }
+.tile-value { font-size: 32px; font-weight: 700; margin: 2px 0; }
+
+.rows { margin-top: 16px; display: grid; gap: 4px; }
+.row { display: grid; align-items: center; gap: 12px; padding: 5px 4px; border-radius: 4px; outline: none; }
+.row:hover, .row:focus { background: var(--track); }
+.row-area { grid-template-columns: 150px minmax(80px, 1fr) 64px 96px 52px; }
+.row-file { grid-template-columns: minmax(0, 1.6fr) minmax(80px, 1fr) 64px 100px; }
+.row-contrib { grid-template-columns: 150px minmax(120px, 1fr) minmax(150px, auto); }
+a.row { color: inherit; text-decoration: none; }
+a.row:hover .file-base, a.row:focus .file-base { text-decoration: underline; }
+td a { color: inherit; }
+.name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mono { font-family: ui-monospace, "SFMono-Regular", Menlo, monospace; font-size: 13px; }
+.pct { font-weight: 700; text-align: right; }
+.bar-track { height: 8px; background: var(--track); border-radius: 4px; overflow: hidden; }
+.bar-fill { height: 100%; border-radius: 0 4px 4px 0; }
+.stack { display: flex; height: 14px; gap: 2px; }
+.stack > span { height: 100%; }
+.stack > span:last-child { border-radius: 0 4px 4px 0; }
+.uniq { display: flex; gap: 12px; color: var(--text-secondary); font-size: 13px; }
+.row-total { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 9px; font-weight: 700; }
+
+.phase-tiles { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 16px; }
+.phase-tiles .tile { min-width: 220px; }
+.status-pass { color: var(--text-secondary); }
+.status-fail { color: var(--text-primary); font-weight: 700; }
+
+.assess { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 32px; margin-top: 12px; }
+@media (max-width: 900px) { .assess { grid-template-columns: minmax(0, 1fr); } }
+.assess h3 { font-size: 14px; margin: 0 0 6px; display: flex; align-items: center; gap: 8px; }
+.assess ul { margin: 0; padding-left: 18px; color: var(--text-secondary); }
+.assess li { margin: 4px 0; }
+.assess li b { color: var(--text-primary); }
+.assess p { margin: 0 0 6px; color: var(--text-secondary); }
+.assess .wide { grid-column: 1 / -1; }
+details { margin-top: 4px; }
+summary { cursor: pointer; font-weight: 700; }
+table { border-collapse: collapse; margin-top: 12px; width: 100%; }
+th, td { text-align: right; padding: 4px 10px; border-bottom: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--text-secondary); font-weight: 600; }
+.foot { color: var(--text-muted); font-size: 12px; margin-top: 8px; }
+
+#tip { position: fixed; pointer-events: none; z-index: 10; display: none; background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); font-size: 13px; min-width: 180px; }
+#tip .t-title { color: var(--text-secondary); margin-bottom: 4px; }
+#tip .t-row { display: flex; align-items: center; gap: 8px; }
+#tip .t-key { width: 12px; height: 3px; border-radius: 2px; flex: none; }
+#tip .t-val { font-weight: 700; margin-left: auto; padding-left: 12px; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <h1>rocDecode code coverage</h1>
+  <p class="sub" id="subtitle"></p>
+  <div class="toprow">
+    <div class="chips" id="chips"></div>
+    <div class="legend" id="status-legend"></div>
+  </div>
+
+  <section class="card hero" id="hero"></section>
+
+  <section class="card" id="assessment">
+    <h2>Assessment</h2><span class="hint">generated from this run's numbers</span>
+    <div class="assess" id="assess"></div>
+  </section>
+
+  <div class="grid2">
+    <section class="card">
+      <h2>Line coverage by area</h2><span class="hint">covered / total lines</span>
+      <div class="rows" id="areas"></div>
+    </section>
+    <section class="card">
+      <h2>Least-covered files</h2><span class="hint" id="files-hint"></span>
+      <div class="rows" id="files"></div>
+    </section>
+  </div>
+
+  <section class="card" id="contrib-card">
+    <h2>What each test phase contributes</h2><span class="hint">share of each area's lines · unique = covered by no other phase</span>
+    <div class="phase-tiles" id="phase-tiles"></div>
+    <div class="legend" id="contrib-legend" style="margin-top: 16px"></div>
+    <div class="rows" id="contrib"></div>
+  </section>
+
+  <section class="card">
+    <details>
+      <summary>Table view</summary>
+      <div id="tables"></div>
+    </details>
+  </section>
+
+  <p class="foot" id="footer"></p>
+  <div id="tip" role="tooltip"></div>
+</div>
+
+<script type="application/json" id="coverage-data">__COVERAGE_DATA__</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("coverage-data").textContent);
+const nf = new Intl.NumberFormat("en-US");
+const STATUS = [
+  { min: 80, key: "good", label: "Good", range: "≥ 80%" },
+  { min: 60, key: "fair", label: "Fair", range: "60–80%" },
+  { min: 40, key: "low", label: "Low", range: "40–60%" },
+  { min: 0, key: "poor", label: "Poor", range: "< 40%" },
+];
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined && text !== null) e.textContent = text;
+  return e;
+}
+function pct(c, n) { return n ? (100 * c) / n : null; }
+function fmtPct(p) { return p === null ? "n/a" : p.toFixed(1) + "%"; }
+function status(p) { return STATUS.find((s) => p !== null && p >= s.min) || STATUS[3]; }
+function swatch(color) { const s = el("span", "sw"); s.style.background = color; return s; }
+function phaseColor(i) { return "var(--series-" + ((i % 8) + 1) + ")"; }
+
+// Tooltip: one floating element; rows are [color | null, label, value].
+const tip = document.getElementById("tip");
+function attachTip(node, title, rows) {
+  node.tabIndex = 0;
+  const show = (x, y) => {
+    tip.replaceChildren(el("div", "t-title", title));
+    for (const [color, label, value] of rows) {
+      const r = el("div", "t-row");
+      const k = el("span", "t-key");
+      if (color) k.style.background = color;
+      r.append(k, el("span", null, label), el("span", "t-val", value));
+      tip.append(r);
+    }
+    tip.style.display = "block";
+    const w = tip.offsetWidth, h = tip.offsetHeight;
+    tip.style.left = Math.min(x + 14, window.innerWidth - w - 8) + "px";
+    tip.style.top = Math.min(y + 14, window.innerHeight - h - 8) + "px";
+  };
+  node.addEventListener("pointermove", (e) => show(e.clientX, e.clientY));
+  node.addEventListener("pointerleave", () => { tip.style.display = "none"; });
+  node.addEventListener("focus", () => { const r = node.getBoundingClientRect(); show(r.left + 40, r.bottom); });
+  node.addEventListener("blur", () => { tip.style.display = "none"; });
+}
+
+function bar(p, color) {
+  const track = el("div", "bar-track");
+  const fill = el("div", "bar-fill");
+  fill.style.width = (p || 0) + "%";
+  fill.style.background = color;
+  track.append(fill);
+  return track;
+}
+
+// --- header ---
+const meta = D.meta;
+document.getElementById("subtitle").textContent = [
+  meta.git_head ? "HEAD " + meta.git_head.slice(0, 11) + (meta.git_dirty && meta.git_dirty !== "0" ? " (+" + meta.git_dirty + " uncommitted api/src files)" : "") : null,
+  meta.date ? meta.date.replace("T", " ") : null,
+  meta.runs > 1 ? meta.runs + " runs merged" : null,
+  "phases: " + D.phases.map((p) => p.name).join(", "),
+  meta.rocm_path ? "ROCM_PATH " + meta.rocm_path : null,
+].filter(Boolean).join(" · ");
+
+const chips = document.getElementById("chips");
+for (const p of D.phases.concat(D.phases_no_data || [])) {
+  const c = el("span", "chip", p.name);
+  c.append(el("b", null, p.status || "merged"));
+  chips.append(c);
+}
+const legend = document.getElementById("status-legend");
+for (const s of STATUS) {
+  const k = el("span", "key");
+  k.append(swatch("var(--" + s.key + ")"), el("span", null, s.label + " " + s.range));
+  legend.append(k);
+}
+
+// --- hero ---
+const T = D.totals;
+const lineP = pct(T.lines.covered, T.lines.count);
+const hs = status(lineP);
+const hero = document.getElementById("hero");
+const left = el("div");
+left.append(el("div", "hero-title", "Total line coverage"));
+const line = el("div", "hero-line");
+line.append(el("span", "hero-num", fmtPct(lineP)));
+const tag = el("span", "tag", hs.label.toUpperCase());
+tag.style.background = "var(--" + hs.key + ")";
+line.append(tag);
+const detail = el("span", "secondary");
+detail.append(el("b", null, nf.format(T.lines.covered)),
+  document.createTextNode(" of " + nf.format(T.lines.count) + " lines covered · " +
+  nf.format(T.lines.count - T.lines.covered) + " missed"));
+line.append(detail);
+left.append(line);
+const meter = el("div", "meter");
+const mt = el("div", "meter-track");
+const mf = el("div", "meter-fill");
+mf.style.width = lineP + "%";
+mf.style.background = "var(--" + hs.key + ")";
+mt.append(mf);
+meter.append(mt);
+const ticks = el("div", "ticks");
+for (const t of ["0%", "25%", "50%", "75%", "100%"]) ticks.append(el("span", null, t));
+meter.append(ticks);
+left.append(meter);
+const tiles = el("div", "tiles");
+for (const [label, key] of [["Functions", "functions"], ["Branches", "branches"], ["Regions", "regions"]]) {
+  const m = T[key];
+  const p = pct(m.covered, m.count);
+  const s = status(p);
+  const tile = el("div", "tile");
+  const lab = el("div", "tile-label");
+  lab.append(swatch("var(--" + s.key + ")"), el("span", null, label));
+  tile.append(lab, el("div", "tile-value", fmtPct(p)),
+    el("div", "muted num", nf.format(m.covered) + " / " + nf.format(m.count)));
+  attachTip(tile, label, [[null, "Status", s.label], [null, "Covered", nf.format(m.covered)], [null, "Total", nf.format(m.count)]]);
+  tiles.append(tile);
+}
+hero.append(left, tiles);
+
+// --- areas ---
+const areas = document.getElementById("areas");
+for (const a of D.areas) {
+  const p = pct(a.lines.covered, a.lines.count);
+  const s = status(p);
+  const r = el("div", "row row-area");
+  r.append(el("span", "name", a.name), bar(p, "var(--" + s.key + ")"), el("span", "pct num", fmtPct(p)),
+    el("span", "muted num", nf.format(a.lines.covered) + " / " + nf.format(a.lines.count)),
+    el("span", "muted num", a.files + (a.files === 1 ? " file" : " files")));
+  attachTip(r, a.name, [
+    [null, "Status", s.label],
+    [null, "Lines", fmtPct(p)],
+    [null, "Functions", fmtPct(pct(a.functions.covered, a.functions.count))],
+    [null, "Branches", fmtPct(pct(a.branches.covered, a.branches.count))],
+  ]);
+  areas.append(r);
+}
+
+// --- least-covered files ---
+const MIN_LINES = 100, MAX_FILES = 12;
+document.getElementById("files-hint").textContent = "files with at least " + MIN_LINES + " lines · covered / total lines";
+const files = D.files.filter((f) => f.lines.count >= MIN_LINES)
+  .sort((x, y) => pct(x.lines.covered, x.lines.count) - pct(y.lines.covered, y.lines.count))
+  .slice(0, MAX_FILES);
+const fileRows = document.getElementById("files");
+for (const f of files) {
+  const p = pct(f.lines.covered, f.lines.count);
+  const s = status(p);
+  const name = el("span", "name mono");
+  const slash = f.path.lastIndexOf("/");
+  name.append(el("span", "muted", "src/" + f.path.slice(0, slash + 1)), el("span", "file-base", f.path.slice(slash + 1)));
+  // Each file opens llvm-cov's line-by-line page (hit counts, uncovered lines and branches).
+  const r = el("a", "row row-file");
+  r.href = f.href;
+  r.append(name, bar(p, "var(--" + s.key + ")"), el("span", "pct num", fmtPct(p)),
+    el("span", "muted num", nf.format(f.lines.covered) + " / " + nf.format(f.lines.count)));
+  attachTip(r, "src/" + f.path, [
+    [null, "Status", s.label],
+    [null, "Lines", fmtPct(p)],
+    [null, "Functions", fmtPct(pct(f.functions.covered, f.functions.count))],
+    [null, "Branches", fmtPct(pct(f.branches.covered, f.branches.count))],
+    [null, "", "click to view source"],
+  ]);
+  fileRows.append(r);
+}
+
+// --- phase contribution ---
+const C = D.contribution;
+if (!C || D.phases.length === 0) {
+  document.getElementById("contrib-card").style.display = "none";
+} else {
+  const ptiles = document.getElementById("phase-tiles");
+  D.phases.forEach((p, i) => {
+    const tile = el("div", "tile");
+    const lab = el("div", "tile-label");
+    lab.append(swatch(phaseColor(i)), el("span", null, p.name));
+    if (p.status) lab.append(el("span", p.status === "PASSED" ? "status-pass" : "status-fail", "· " + p.status));
+    tile.append(lab, el("div", "tile-value", nf.format(p.unique) + " unique"),
+      el("div", "muted", fmtPct(pct(p.unique, C.merged)) + " of merged · " +
+        fmtPct(pct(p.covered, C.instrumented)) + " covered alone"));
+    ptiles.append(tile);
+  });
+  for (const p of D.phases_no_data || []) {
+    const tile = el("div", "tile");
+    const lab = el("div", "tile-label");
+    lab.append(el("span", null, p.name));
+    if (p.status) lab.append(el("span", p.status === "PASSED" ? "status-pass" : "status-fail", "· " + p.status));
+    tile.append(lab, el("div", "tile-value", "no data"), el("div", "muted", "no profile was written; not in the numbers below"));
+    ptiles.append(tile);
+  }
+  if (D.phases.length > 1) {
+    const t = el("div", "tile");
+    const lab = el("div", "tile-label");
+    lab.append(swatch("var(--shared)"), el("span", null, "shared (2+ phases)"));
+    t.append(lab, el("div", "tile-value", nf.format(C.shared)),
+      el("div", "muted", fmtPct(pct(C.shared, C.merged)) + " of merged lines"));
+    ptiles.append(t);
+  }
+
+  const cl = document.getElementById("contrib-legend");
+  D.phases.forEach((p, i) => {
+    const k = el("span", "key");
+    k.append(swatch(phaseColor(i)), el("span", null, "only " + p.name));
+    cl.append(k);
+  });
+  if (D.phases.length > 1) {
+    const k = el("span", "key");
+    k.append(swatch("var(--shared)"), el("span", null, "shared"));
+    cl.append(k);
+  }
+  const k = el("span", "key");
+  k.append(swatch("var(--track)"), el("span", null, "not covered"));
+  cl.append(k);
+
+  const rows = document.getElementById("contrib");
+  for (const a of C.areas) {
+    const r = el("div", "row row-contrib" + (a.name === "Total" ? " row-total" : ""));
+    const stack = el("div", "stack");
+    const segs = [];
+    if (D.phases.length > 1) segs.push(["var(--shared)", a.shared]);
+    D.phases.forEach((p, i) => segs.push([phaseColor(i), a.unique[i]]));
+    segs.push(["var(--track)", a.instrumented - a.merged]);
+    for (const [color, n] of segs) {
+      if (!n) continue;
+      const s = el("span");
+      s.style.flex = n + " 0 0";
+      s.style.background = color;
+      stack.append(s);
+    }
+    const uniq = el("span", "uniq num");
+    D.phases.forEach((p, i) => {
+      const u = el("span", "key");
+      u.append(swatch(phaseColor(i)), el("span", null, "+" + nf.format(a.unique[i])));
+      uniq.append(u);
+    });
+    r.append(el("span", "name", a.name), stack, uniq);
+    const tipRows = D.phases.map((p, i) => [phaseColor(i), "only " + p.name, nf.format(a.unique[i])]);
+    if (D.phases.length > 1) tipRows.push(["var(--shared)", "shared", nf.format(a.shared)]);
+    tipRows.push(["var(--track)", "not covered", nf.format(a.instrumented - a.merged)]);
+    attachTip(r, a.name + " · " + nf.format(a.instrumented) + " lines", tipRows);
+    rows.append(r);
+  }
+}
+
+// --- assessment ---
+// Rule-based reading of the numbers above, so the text stays true for every run.
+// parts: strings, or {b: text} for emphasis.
+function sentence(tag, parts) {
+  const e = el(tag);
+  for (const part of parts) e.append(typeof part === "string" ? document.createTextNode(part) : el("b", null, part.b));
+  return e;
+}
+function section(title, color, items, wide) {
+  const box = el("div", wide ? "wide" : null);
+  const h = el("h3");
+  if (color) h.append(swatch(color));
+  h.append(document.createTextNode(title));
+  box.append(h);
+  const ul = el("ul");
+  for (const parts of items) ul.append(sentence("li", parts));
+  box.append(ul);
+  return box;
+}
+(function assessment() {
+  const assess = document.getElementById("assess");
+  const branchP = pct(T.branches.covered, T.branches.count);
+  const regionP = pct(T.regions.covered, T.regions.count);
+  const funcP = pct(T.functions.covered, T.functions.count);
+  const areaP = (a, m) => pct(a[m].covered, a[m].count);
+
+  // Summary
+  const summary = [[
+    "Overall line coverage is ", { b: fmtPct(lineP) }, " (" + hs.label + "). ",
+    { b: fmtPct(funcP) }, " of functions are called at least once; " +
+    nf.format(T.functions.count - T.functions.covered) + " are never called.",
+  ]];
+  const gap = lineP - branchP;
+  // The numbers show how many branch outcomes were taken, not which; the cause given
+  // for a large gap is the typical one, so it is worded as such.
+  if (gap >= 15) {
+    summary.push(["Branch coverage (", { b: fmtPct(branchP) }, ") trails line coverage by ",
+      { b: gap.toFixed(1) + " points" }, " and region coverage is " + fmtPct(regionP) +
+      ": many lines run with their decisions going only one way. Typically that is the error " +
+      "side of checks (if (error) { ... return; }), which valid input never triggers; the " +
+      "per-file pages show which outcomes were never taken."]);
+  } else {
+    summary.push(["Branch coverage is ", { b: fmtPct(branchP) }, " against " + fmtPct(lineP) +
+      " line coverage and " + fmtPct(regionP) + " region coverage."]);
+  }
+  for (const [phase, codecs] of Object.entries(meta.conformance_missing || {})) {
+    summary.push([{ b: "Incomplete " + phase + ": " }, "no " + codecs.join(", ") +
+      " streams were found under " + (meta.conformance_dir || "ROCDECODE_CONFORMANCE_DIR") +
+      ", so those parsers' coverage and this phase's unique lines are understated. " +
+      "Point ROCDECODE_CONFORMANCE_DIR at the full stream set and re-run."]);
+  }
+  assess.append(section("Summary", null, summary, true));
+
+  // Strengths
+  const strong = D.areas.filter((a) => areaP(a, "lines") >= 80)
+    .sort((x, y) => areaP(y, "lines") - areaP(x, "lines"))
+    .map((a) => [{ b: a.name }, " · " + fmtPct(areaP(a, "lines")) + " lines, " + fmtPct(areaP(a, "branches")) + " branches"]);
+  if (!strong.length) strong.push(["No area reaches 80% line coverage yet."]);
+  assess.append(section("Good (≥ 80% lines)", "var(--good)", strong));
+
+  // Needs improvement
+  const weak = D.areas.filter((a) => areaP(a, "lines") < 60 || (areaP(a, "branches") !== null && areaP(a, "branches") < 45))
+    .sort((x, y) => areaP(x, "lines") - areaP(y, "lines"))
+    .map((a) => {
+      const l = areaP(a, "lines"), b = areaP(a, "branches");
+      const why = [];
+      if (l < 60) why.push("whole code paths never run");
+      if (b !== null && (b < 45 || l - b >= 25)) why.push("error/edge branches rarely taken");
+      const text = why.join(", and ");
+      return [{ b: a.name }, " · " + fmtPct(l) + " lines, " + fmtPct(b) + " branches. " +
+        text.charAt(0).toUpperCase() + text.slice(1) + "."];
+    });
+  if (files.length) {
+    const f = files[0];
+    weak.push(["Least-covered large file: ", { b: "src/" + f.path }, " at " + fmtPct(pct(f.lines.covered, f.lines.count)) +
+      " (click it below to see the uncovered lines)"]);
+  }
+  if (weak.length === 0) weak.push(["No area is below 60% lines or 45% branches."]);
+  assess.append(section("Needs improvement (< 60% lines or < 45% branches)", "var(--low)", weak));
+
+  // Test phases
+  const noData = (D.phases_no_data || []).map((p) => [{ b: p.name }, " (" + (p.status || "no result") +
+    ") wrote no coverage data, so it is missing from every number here; check its log in logs/."]);
+  if (C && D.phases.length > 1) {
+    const items = noData.slice();
+    const merged = C.merged;
+    const redundant = D.phases.filter((p) => p.unique < 0.01 * merged);
+    if (redundant.length) {
+      for (const p of redundant) {
+        items.push([{ b: p.name }, " adds only " + nf.format(p.unique) + " lines no other phase reaches (" +
+          fmtPct(pct(p.unique, merged)) + " of merged): a redundancy candidate for coverage purposes."]);
+      }
+    } else {
+      items.push(["No phase is redundant: each covers lines no other phase reaches (" +
+        D.phases.map((p) => p.name + " " + nf.format(p.unique)).join(", ") + ")."]);
+    }
+    for (const a of C.areas) {
+      if (a.name === "Total" || !a.merged) continue;
+      D.phases.forEach((p, i) => {
+        const share = a.unique[i] / a.merged;
+        if (share === 1) {
+          items.push([{ b: a.name }, ": all of its covered lines come only from ", { b: p.name },
+            ". Nothing else exercises this area."]);
+        } else if (share >= 0.9) {
+          items.push([{ b: a.name }, ": " + Math.floor(share * 100) + "% of its covered lines come only from ",
+            { b: p.name }, "; the other phases add the remaining " + nf.format(a.merged - a.unique[i]) + " lines."]);
+        }
+      });
+    }
+    D.phases.forEach((p, i) => {
+      const big = C.areas.filter((a) => a.name !== "Total" && a.unique[i] >= 100 && a.unique[i] / a.merged < 0.9)
+        .sort((x, y) => y.unique[i] - x.unique[i]);
+      if (big.length) {
+        items.push([{ b: p.name }, " is the only phase reaching " +
+          big.map((a) => nf.format(a.unique[i]) + " lines in " + a.name).join(", ") + "."]);
+      }
+    });
+    for (const a of C.areas) {
+      const area = D.areas.find((x) => x.name === a.name);
+      if (!area || areaP(area, "lines") >= 70 || !a.merged) continue;
+      const uniq = a.unique.reduce((x, y) => x + y, 0);
+      if (uniq < 0.1 * a.merged) {
+        items.push([{ b: a.name }, " (" + fmtPct(areaP(area, "lines")) + " lines): the phases mostly overlap here (" +
+          nf.format(uniq) + " lines unique to any one phase), so repeating the same kind of test won't help. " +
+          "It needs new test content: other streams or features, or malformed input for the error paths."]);
+      }
+    }
+    assess.append(section("Test phases", "var(--series-1)", items, true));
+  } else if (D.phases.length === 1) {
+    assess.append(section("Test phases", "var(--series-1)",
+      noData.concat([["Only one phase with coverage data (" + D.phases[0].name + ") in this report; run or merge more phases to compare what each contributes."]]), true));
+  }
+
+  // How to read
+  assess.append(section("How to read the metrics", null, [
+    [{ b: "Lines" }, ": did the line run at all. A line counts as covered if anything on it ran."],
+    [{ b: "Branches" }, ": did each condition go both ways (true and false). A check whose error side never fires is half covered: this is the best measure of error-handling coverage."],
+    [{ b: "Regions" }, ": did every block of code run, including small ones inside a line (e.g. one side of a ? : or an early return). Each block counts once, however long, so many small untested error blocks pull it down."],
+    [{ b: "Functions" }, ": was each function called at least once."],
+    ["Bands: Good ≥ 80% · Fair 60–80% · Low 40–60% · Poor < 40%."],
+  ], true));
+})();
+
+// --- table view ---
+function table(headers, body) {
+  const t = el("table");
+  const hr = el("tr");
+  for (const h of headers) hr.append(el("th", null, h));
+  t.append(hr);
+  for (const row of body) {
+    const tr = el("tr");
+    for (const v of row) {
+      const td = el("td");
+      if (v instanceof Node) td.append(v); else td.textContent = v;
+      tr.append(td);
+    }
+    t.append(tr);
+  }
+  return t;
+}
+const tables = document.getElementById("tables");
+tables.append(table(["Area", "Lines", "Covered", "Total", "Functions", "Branches", "Status"],
+  D.areas.concat([Object.assign({ name: "Total" }, T)]).map((a) => {
+    const p = pct(a.lines.covered, a.lines.count);
+    return [a.name, fmtPct(p), nf.format(a.lines.covered), nf.format(a.lines.count),
+      fmtPct(pct(a.functions.covered, a.functions.count)), fmtPct(pct(a.branches.covered, a.branches.count)), status(p).label];
+  })));
+if (C && D.phases.length) {
+  const headers = ["Area", "Lines"].concat(D.phases.map((p) => "only " + p.name), ["Shared", "Merged"]);
+  tables.append(table(headers, C.areas.map((a) =>
+    [a.name, nf.format(a.instrumented)].concat(a.unique.map((u) => nf.format(u)), [nf.format(a.shared), nf.format(a.merged)]))));
+}
+tables.append(table(["File", "Lines", "Covered", "Total"],
+  D.files.map((f) => [Object.assign(el("a", null, "src/" + f.path), { href: f.href }), fmtPct(pct(f.lines.covered, f.lines.count)), nf.format(f.lines.covered), nf.format(f.lines.count)])));
+
+document.getElementById("footer").textContent =
+  "LLVM source-based coverage of librocdecode.so host code (instrumented Debug build; the host decoder is not built). " +
+  "Totals, areas and files use llvm-cov's summary; the phase panel uses its per-line lcov data, whose line count differs slightly (" +
+  (C ? nf.format(C.instrumented) : "-") + " vs " + nf.format(T.lines.count) + " lines).";
+</script>
+</body>
+</html>
