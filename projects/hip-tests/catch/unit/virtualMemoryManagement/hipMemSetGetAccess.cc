@@ -1620,6 +1620,94 @@ HIP_TEST_CASE(Unit_hipMemSetAccessHost_devicealloc) {
   HIP_CHECK(hipMemRelease(handle));
 }
 /**
+ * Test Description
+ * ------------------------
+ *    - Enabling peer access must not change the access of an existing VMM range.
+ * Map a VMM chunk on device 1 and grant access to device 1 only with hipMemSetAccess().
+ * Then make device 0 enable peer access to device 1. hipMemGetAccess() for device 0 must
+ * still return hipMemAccessFlagsProtNone, because VMM access is changed only by
+ * hipMemSetAccess() (the same contract as cuMemGetAccess after cuCtxEnablePeerAccess).
+ * An explicit hipMemSetAccess() for device 0 must still work afterwards.
+ * ------------------------
+ *    - unit/virtualMemoryManagement/hipMemSetGetAccess.cc
+ * Test requirements
+ * ------------------------
+ *    - Two devices with peer access, HIP_VERSION >= 6.1
+ */
+HIP_TEST_CASE(Unit_hipMemSetAccess_PeerEnableKeepsVmmAccess) {
+  int device_count = 0;
+  HIP_CHECK(hipGetDeviceCount(&device_count));
+  if (device_count < 2) {
+    HIP_SKIP_TEST("Requires two GPUs");
+    return;
+  }
+  hipDevice_t owner, peer;
+  HIP_CHECK(hipDeviceGet(&owner, 1));
+  HIP_CHECK(hipDeviceGet(&peer, 0));
+  checkVMMSupported(owner);
+  int can_access = 0;
+  HIP_CHECK(hipDeviceCanAccessPeer(&can_access, 0, 1));
+  if (!can_access) {
+    HIP_SKIP_TEST("Requires peer access from GPU 0 to GPU 1");
+    return;
+  }
+
+  HIP_CHECK(hipSetDevice(1));
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = owner;
+  size_t granularity = 0;
+  HIP_CHECK(
+      hipMemGetAllocationGranularity(&granularity, &prop, hipMemAllocationGranularityMinimum));
+  REQUIRE(granularity > 0);
+  const size_t size_mem = granularity;
+  hipMemGenericAllocationHandle_t handle;
+  HIP_CHECK(hipMemCreate(&handle, size_mem, &prop, 0));
+  void* ptr = nullptr;
+  HIP_CHECK(hipMemAddressReserve(&ptr, size_mem, 0, 0, 0));
+  HIP_CHECK(hipMemMap(ptr, size_mem, 0, handle, 0));
+  HIP_CHECK(hipMemRelease(handle));
+  hipMemAccessDesc desc{};
+  desc.location.type = hipMemLocationTypeDevice;
+  desc.location.id = owner;
+  desc.flags = hipMemAccessFlagsProtReadWrite;
+  HIP_CHECK(hipMemSetAccess(ptr, size_mem, &desc, 1));
+
+  hipMemLocation peer_loc{};
+  peer_loc.type = hipMemLocationTypeDevice;
+  peer_loc.id = peer;
+  unsigned long long flags = 0;  // NOLINT
+  HIP_CHECK(hipMemGetAccess(&flags, &peer_loc, ptr));
+  REQUIRE(flags == hipMemAccessFlagsProtNone);
+
+  // Device 0 asks for access to device 1's memory. This must not grant device 0
+  // access to device 1's VMM ranges.
+  HIP_CHECK(hipSetDevice(0));
+  const hipError_t enable = hipDeviceEnablePeerAccess(1, 0);
+  REQUIRE((enable == hipSuccess || enable == hipErrorPeerAccessAlreadyEnabled));
+  HIP_CHECK(hipDeviceSynchronize());
+
+  flags = 0;
+  HIP_CHECK(hipMemGetAccess(&flags, &peer_loc, ptr));
+  REQUIRE(flags == hipMemAccessFlagsProtNone);
+
+  // Explicit grant still works.
+  desc.location.id = peer;
+  HIP_CHECK(hipMemSetAccess(ptr, size_mem, &desc, 1));
+  flags = 0;
+  HIP_CHECK(hipMemGetAccess(&flags, &peer_loc, ptr));
+  REQUIRE(flags == hipMemAccessFlagsProtReadWrite);
+
+  if (enable == hipSuccess) {
+    HIP_CHECK(hipDeviceDisablePeerAccess(1));
+  }
+  HIP_CHECK(hipSetDevice(1));
+  HIP_CHECK(hipMemUnmap(ptr, size_mem));
+  HIP_CHECK(hipMemAddressFree(ptr, size_mem));
+}
+
+/**
  * End doxygen group VirtualMemoryManagementTest.
  * @}
  */
