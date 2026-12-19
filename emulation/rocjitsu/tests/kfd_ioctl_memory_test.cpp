@@ -38,7 +38,6 @@
 #include <span>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <sys/syscall.h>
 #include <thread>
 #include <tuple>
 #include <unistd.h>
@@ -225,7 +224,7 @@ TEST_F(KfdIoctlTest, AdjacentUnalignedImportsShareCacheLineSafely) {
   std::array<kfd_ioctl_import_dmabuf_args, 2> imports{};
   uint32_t gpu_id = kGpuId;
   for (size_t index = 0; index < imports.size(); ++index) {
-    fds[index] = static_cast<int>(syscall(SYS_memfd_create, "kfd_split_line", MFD_CLOEXEC));
+    fds[index] = ::memfd_create("kfd_split_line", MFD_CLOEXEC);
     ASSERT_GE(fds[index], 0);
     ASSERT_EQ(ftruncate(fds[index], 64), 0);
     auto &import = imports[index];
@@ -421,8 +420,7 @@ TEST_F(KfdIoctlTest, SplitResidentVramAliasesRefuseDirtyLineWitness) {
 
   std::array<std::shared_ptr<const rocjitsu::KfdProcess::GpuBacking>, 2> backings;
   for (auto &backing : backings) {
-    const int fd = static_cast<int>(
-        syscall(SYS_memfd_create, "kfd_split_witness", MFD_CLOEXEC | MFD_ALLOW_SEALING));
+    const int fd = ::memfd_create("kfd_split_witness", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     ASSERT_GE(fd, 0);
     ASSERT_EQ(ftruncate(fd, kHalfLine), 0);
     ASSERT_EQ(fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK), 0);

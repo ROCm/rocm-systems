@@ -163,7 +163,7 @@ LegacyAddressSpace::find_backing_key_range(uintptr_t address, uint64_t generatio
       struct procmap_query query {};
       query.size = sizeof(query);
       query.query_flags = PROCMAP_QUERY_VMA_SHARED | PROCMAP_QUERY_COVERING_OR_NEXT_VMA;
-      while (fd.invoke(SYS_ioctl, PROCMAP_QUERY, &query) == 0) {
+      while (fd.ioctl(PROCMAP_QUERY, &query) == 0) {
         if (query.vma_start < query.query_addr || query.vma_end <= query.vma_start ||
             !(query.vma_flags & PROCMAP_QUERY_VMA_SHARED)) {
           return false;
@@ -181,7 +181,7 @@ LegacyAddressSpace::find_backing_key_range(uintptr_t address, uint64_t generatio
       char buffer[8192];
       off_t position = 0;
       for (;;) {
-        const long got = fd.invoke(SYS_pread64, buffer, sizeof(buffer), position);
+        const long got = fd.pread(buffer, sizeof(buffer), position);
         if (got < 0 && errno == EINTR) {
           continue;
         }
@@ -224,6 +224,7 @@ LegacyAddressSpace::find_backing_key_range(uintptr_t address, uint64_t generatio
       index.complete = false;
       // Read the actual mappings, including views that existed before the
       // first KFD open. Bypass the interposer as in host_page_writability().
+      ScopedCancellationDisable guard;
       const int saved_errno = errno;
       rocjitsu::read_vm_maps([&](ProcReader fd) {
         index.complete = index.query_shared_mappings(fd);
@@ -261,7 +262,7 @@ static PageWritability query_writability(ProcReader fd, uintptr_t address, uintp
   struct procmap_query query {};
   query.size = sizeof(query);
   query.query_addr = address;
-  if (fd.invoke(SYS_ioctl, PROCMAP_QUERY, &query) == 0) {
+  if (fd.ioctl(PROCMAP_QUERY, &query) == 0) {
     if (vma_end) {
       *vma_end = query.vma_end;
     }
@@ -280,7 +281,7 @@ static PageWritability query_writability(ProcReader fd, uintptr_t address, uintp
   off_t position = 0;
   PageWritability answer = PageWritability::Indeterminate;
   for (bool reading = true; reading;) {
-    const long got = fd.invoke(SYS_pread64, chunk, sizeof(chunk), position);
+    const long got = fd.pread(chunk, sizeof(chunk), position);
     if (got < 0) {
       // A signal arriving mid-read says nothing about the mapping.
       if (errno == EINTR) {
@@ -348,7 +349,8 @@ PageWritability LegacyAddressSpace::host_page_writability(const uint8_t *page, u
     const auto size = static_cast<uintptr_t>(getpagesize());
     const auto start = address - address % size;
     constexpr int populate_write = 23; // MADV_POPULATE_WRITE since Linux 5.14.
-    if (syscall(SYS_madvise, start, size, populate_write) == 0) {
+    if (host_call(libc_passthrough().madvise, ::madvise, reinterpret_cast<void *>(start), size,
+                  populate_write) == 0) {
       if (vma_end)
         *vma_end = start + size;
       return PageWritability::Writable;

@@ -20,6 +20,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <semaphore>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -197,7 +198,7 @@ public:
   void shutdown_socket() {
     std::lock_guard lock(mutex_);
     if (get() >= 0)
-      syscall(SYS_shutdown, get(), SHUT_RDWR);
+      ::shutdown(get(), SHUT_RDWR);
   }
 
   // Take the source number and acquire the alias in the same critical
@@ -351,7 +352,7 @@ public:
     auto n = installs_.load();
     for (;;) {
       if (n < 0) {
-        syscall(SYS_sched_yield);
+        ::sched_yield();
         n = installs_.load();
       } else if (installs_.compare_exchange_weak(n, n + 1)) {
         break;
@@ -989,7 +990,7 @@ template <typename F> int PrivateKfdFd::close_stream(int fd, F invoke, bool libc
           slot->original_.reset();
       if (fd >= kFirstPrivate && libc_stream) {
         const int saved = errno;
-        if (syscall(SYS_fcntl, fd, F_GETFD) >= 0) {
+        if (host_call(libc_passthrough().fcntl, ::fcntl, fd, F_GETFD) >= 0) {
           stream.high_close = ++close_serial_;
           stream.identity = file_identity(fd);
         }
@@ -1012,7 +1013,7 @@ template <typename F> int PrivateKfdFd::close_stream(int fd, F invoke, bool libc
       link = &link->load()->next;
     link->store(stream.next.load());
     while (readers_.load())
-      syscall(SYS_sched_yield);
+      ::sched_yield();
   };
   const int result = guard.allow(invoke, remove);
   remove();
@@ -1117,7 +1118,7 @@ inline bool PrivateKfdFd::guard_holes(bool public_fd, bool observer) {
       scratch = host_call(host.openat, ::openat, AT_FDCWD, path,
                           O_CREAT | O_EXCL | O_RDONLY | O_CLOEXEC, 0600);
       if (scratch >= 0)
-        syscall(SYS_unlinkat, AT_FDCWD, path, 0);
+        ::unlinkat(AT_FDCWD, path, 0);
     }
     if (scratch < 0)
       return false;
@@ -1253,9 +1254,9 @@ inline int PrivateKfdFd::release_stdio(int guards, int fd) {
       const int flags = host_call(libc_passthrough().fcntl, ::fcntl, i, F_GETFL);
       struct stat current {
       }, expected{};
-      if (flags < 0 || !(flags & O_PATH) || syscall(SYS_fstat, i, &current) != 0 ||
-          syscall(SYS_newfstatat, AT_FDCWD, kGuard, &expected, 0) != 0 ||
-          current.st_dev != expected.st_dev || current.st_ino != expected.st_ino)
+      if (flags < 0 || !(flags & O_PATH) || ::fstatat(i, "", &current, AT_EMPTY_PATH) != 0 ||
+          ::fstatat(AT_FDCWD, kGuard, &expected, 0) != 0 || current.st_dev != expected.st_dev ||
+          current.st_ino != expected.st_ino)
         continue;
       host_close_fd(i);
     }
@@ -1469,8 +1470,8 @@ private:
         release_stack();
         return ENOMEM;
       }
-      syscall(SYS_madvise, stack_, kBytes, MADV_NOHUGEPAGE);
-      if (syscall(SYS_mprotect, stack_, page, PROT_NONE) != 0)
+      host_call(libc_passthrough().madvise, ::madvise, stack_, kBytes, MADV_NOHUGEPAGE);
+      if (host_call(libc_passthrough().mprotect, ::mprotect, stack_, page, PROT_NONE) != 0)
         return errno;
       return pthread_attr_setstack(&attr, stacks_[i] + page, kBytes - page);
     }
@@ -1481,8 +1482,8 @@ private:
     if (stack_ == MAP_FAILED)
       return;
     const size_t page = static_cast<size_t>(getpagesize());
-    syscall(SYS_mprotect, stack_, page, PROT_READ | PROT_WRITE);
-    syscall(SYS_madvise, stack_, kBytes, MADV_DONTNEED);
+    host_call(libc_passthrough().mprotect, ::mprotect, stack_, page, PROT_READ | PROT_WRITE);
+    host_call(libc_passthrough().madvise, ::madvise, stack_, kBytes, MADV_DONTNEED);
     stack_ = MAP_FAILED;
     owners_[slot_].store(0);
     if (vm_query_)
@@ -1516,14 +1517,14 @@ private:
     // older kernels: it can contact a blocked filesystem server.
     char path[64], name[64]{};
     std::snprintf(path, sizeof(path), "/proc/thread-self/fd/%u", fd);
-    if (syscall(SYS_readlinkat, AT_FDCWD, path, name, sizeof(name) - 1) < 0)
-      return syscall(SYS_fcntl, fd, F_GETFD) < 0 && errno == EBADF;
+    if (::readlinkat(AT_FDCWD, path, name, sizeof(name) - 1) < 0)
+      return host_call(libc_passthrough().fcntl, ::fcntl, fd, F_GETFD) < 0 && errno == EBADF;
     // Without F_DUPFD_QUERY the private eventfd probe keeps two
     // references to /proc/self/fdinfo/<slot>. The calling thread
     // holds the registry lock across this check and the table copy.
     if (std::strncmp(name, "/proc/", 6) == 0 && *PrivateKfdFd::find(static_cast<int>(fd))) {
       char pid[16]{};
-      if (syscall(SYS_readlinkat, AT_FDCWD, "/proc/self", pid, sizeof(pid) - 1) <= 0)
+      if (::readlinkat(AT_FDCWD, "/proc/self", pid, sizeof(pid) - 1) <= 0)
         return false;
       std::snprintf(path, sizeof(path), "/proc/%s/fdinfo/", pid);
       const size_t prefix = std::strlen(path);
@@ -1589,9 +1590,16 @@ private:
     for (unsigned i = 0; i <= last; ++i)
       if (!can_copy(i))
         return EMFILE;
-    if (syscall(SYS_close_range, first, ~0U, unshare_files) != 0)
+    // Copy only the bounded prefix, even on older libc. A separate unshare
+    // duplicates the rest of the table and can flush unrelated files.
+    auto unshare_range = [](unsigned low, unsigned high) {
+      if (auto close_range = libc_passthrough().close_range)
+        return close_range(low, high, unshare_files);
+      return static_cast<int>(::syscall(SYS_close_range, low, high, unshare_files));
+    };
+    if (unshare_range(first, ~0U) != 0)
       return EMFILE;
-    if (keep > 0 && syscall(SYS_close_range, 0U, first - 2U, unshare_files) != 0)
+    if (keep > 0 && unshare_range(0U, first - 2U) != 0)
       return EMFILE;
     return 0;
   }
@@ -1618,12 +1626,34 @@ public:
   explicit ProcReader(int fd, IsolatedFileTable *table = nullptr) : fd_(fd), table_(table) {}
   int fd() const { return fd_; }
 
-  template <typename... Args> long invoke(long operation, Args... args) const {
+  ssize_t read(void *buffer, size_t count) const {
+    return invoke(
+        [&](int fd) { return host_call(libc_passthrough().read, ::read, fd, buffer, count); });
+  }
+
+  ssize_t pread(void *buffer, size_t count, off_t offset) const {
+    return invoke([&](int fd) { return ::pread(fd, buffer, count, offset); });
+  }
+
+  int ioctl(unsigned long request, void *data) const {
+    return invoke(
+        [&](int fd) { return host_call(libc_passthrough().ioctl, ::ioctl, fd, request, data); });
+  }
+
+  void close() const {
+    invoke([](int fd) {
+      host_close_fd(fd);
+      return 0;
+    });
+  }
+
+private:
+  template <typename Operation> long invoke(Operation operation) const {
     if (!table_)
-      return syscall(operation, fd_, args...);
+      return operation(fd_);
     long result = -1;
     const int error = table_->call([&] {
-      result = syscall(operation, fd_, args...);
+      result = operation(fd_);
       return result < 0 ? errno : 0;
     });
     if (error)
@@ -1631,7 +1661,6 @@ public:
     return result;
   }
 
-private:
   int fd_;
   IsolatedFileTable *table_;
 };
@@ -1640,9 +1669,11 @@ private:
 template <typename Read>
 int read_proc_file(const char *path, const Read &read, int flags = O_RDONLY | O_CLOEXEC,
                    IsolatedFileTable *worker = nullptr, bool recheck = false) {
+  DeferCancellation guard;
   PrivateKfdFd source(PrivateKfdFd::Mode::Busy);
   auto open = [&] {
-    return static_cast<int>(syscall(SYS_openat, AT_FDCWD, path, flags | O_CLOEXEC, 0));
+    return static_cast<int>(
+        host_call(libc_passthrough().openat, ::openat, AT_FDCWD, path, flags | O_CLOEXEC, 0));
   };
   source.open_observer(open);
   if (source)
@@ -1670,7 +1701,7 @@ int read_proc_file(const char *path, const Read &read, int flags = O_RDONLY | O_
     return status;
   const ProcReader reader(fd, worker);
   const int error = read(reader);
-  reader.invoke(SYS_close);
+  reader.close();
   return error;
 }
 

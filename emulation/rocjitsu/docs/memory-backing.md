@@ -179,8 +179,8 @@ The helper execs with an independent address space, detaches from application
 job control, and watches its owner's pidfd and an open-file-description lock
 on an empty memfd. When `memfd_create` returns `ENOSYS`, the lease, synthetic
 DRM descriptors, and proc snapshots use unnamed files on `/dev/shm`. When
-`pidfd_open` returns `ENOSYS`, the owner opens `/proc/self/stat` and sends the
-file descriptor to the helper over their private startup socket. This pins the
+libc lacks `pidfd_open` or the kernel returns `ENOSYS`, the owner opens
+`/proc/self/stat` and sends the descriptor over the startup socket. This pins the
 owner even when the mounted procfs belongs to an ancestor PID namespace. The
 helper polls that descriptor for exit and checks it before accepting private
 connections.
@@ -214,11 +214,12 @@ limit.
 The owner records the helper's kernel-supplied PID from the inherited startup
 channel. Before sending a backing descriptor, it checks the listener's PID
 and credentials against the process identity reported at startup. On kernels
-with 64-bit pidfs, the helper's pidfd inode identifies that process across PID
-reuse. Otherwise the owner requires a private cookie from the startup channel
-before transferring a backing descriptor. If the helper cannot answer before
-the timeout and its lifetime is ambiguous, preparation returns `EAGAIN` and
-preserves its lease. Preparation can be retried when the helper responds.
+with 64-bit pidfs and a working libc `pidfd_open`, the helper's pidfd inode
+identifies that process across PID reuse. Otherwise the owner requires a private
+cookie from the startup channel before transferring a backing descriptor. If
+the helper cannot answer before the timeout and its lifetime is ambiguous,
+preparation returns `EAGAIN` and preserves its lease. Preparation can be retried
+when the helper responds.
 
 Allocation and metadata requests use temporary private connections for both
 requests and responses. Consecutive nonempty topology files share a connection. The helper

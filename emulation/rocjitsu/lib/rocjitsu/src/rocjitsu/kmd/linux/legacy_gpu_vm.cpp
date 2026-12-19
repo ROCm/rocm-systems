@@ -41,7 +41,7 @@ public:
 
 } // namespace
 
-// The legacy KMD target provides the host futex calls used by these backing locks.
+// The legacy KMD target provides the wait and wake operations for backing locks.
 // Keep this path with its caller so standalone VM consumers can link independently.
 size_t
 LegacyAddressSpace::try_read_rows(uint64_t address, uint64_t stride, size_t row_bytes,
