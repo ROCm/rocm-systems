@@ -41,7 +41,7 @@ constexpr size_t kPluginPathLimit = 255;
 constexpr uint32_t kCpuClockMonotonic = 1;
 constexpr uint32_t kCpuClockRealtime = 2;
 
-// The parent scores a GTEST_SKIP in its isolated child as a pass, so the child hands its skip back through this file.
+// Names the file the isolated child writes its skip reason to; the parent skips with that reason.
 constexpr char kSkipFileEnv[] = "RCCL_UT_PROFILER_V8_SKIP_FILE";
 
 // Built and installed beside the test binary.

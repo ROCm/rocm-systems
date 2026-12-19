@@ -543,9 +543,8 @@ struct RasCase
 };
 
 // Runs, each in its own process, the cases that fit the visible GPU count. The GPU count is checked here in the
-// parent: an isolated run ends in EXPECT_TRUE(), so a GTEST_SKIP() inside an isolated case is reported as a pass.
-// When no case fits, gtest reports a real skip. A case process exits 0 on a skip, which the parent records as a pass,
-// so a case process that cannot fit the case the parent started it for, for example after a failed HIP init, fails.
+// parent, which knows the count; when no case fits, the test skips without starting a process. A case process
+// that cannot fit the case the parent started it for, for example after a failed HIP init, fails rather than skips.
 static void runRasCases(const std::vector<RasCase>& cases)
 {
     const int nGpus = caseGateGpus();

@@ -92,8 +92,7 @@ std::string inspectorPluginPath() {
   return "";
 }
 
-// Call in the parent before RUN_ISOLATED_TEST: a GTEST_SKIP inside the isolated child is scored as
-// a pass, so a skip decided there would report both tests as PASSED without running them.
+// Call in the parent before RUN_ISOLATED_TEST, so a test that cannot run skips without starting a child.
 std::string inspectorSkipReason() {
   if (std::getenv(ProcessIsolatedTestRunner::kReexecMarkerEnvVar) == nullptr) {
     const int nGpus = gpuCountViaFreshImage();

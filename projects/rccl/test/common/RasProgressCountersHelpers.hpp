@@ -9,8 +9,8 @@
 // RasProgressCountersSlotTests.cpp, RasProgressCountersInFlightTests.cpp).
 //
 // Every test runs in a process-isolated child (ProcessIsolatedTestRunner) so that the counters env vars reach
-// the parameter cache of a fresh process. The parent decides whether the test can run at all, because a
-// GTEST_SKIP inside the child is reported to the parent as a pass.
+// the parameter cache of a fresh process. The parent decides whether the test can run at all, because EnvVars
+// reports 0 GPUs inside the child.
 
 #include <gtest/gtest.h>
 #include <hip/hip_runtime.h>

@@ -98,7 +98,7 @@ std::string latestPluginPath() {
   return "";
 }
 
-// Call before RUN_ISOLATED_TEST: the parent scores a GTEST_SKIP inside the isolated child as a pass.
+// Call before RUN_ISOLATED_TEST, so a test that cannot run skips without starting a child.
 std::string skipReason(bool usesLatestPlugin) {
   // The re-exec'd child runs the TEST body again on its way into RUN_ISOLATED_TEST; the parent has checked.
   if (getenv(ProcessIsolatedTestRunner::kReexecMarkerEnvVar) != nullptr) {
@@ -169,7 +169,7 @@ constexpr int kRanks = 2;
 constexpr int kBlockedConnectTimeoutMs = 30000;
 // Every rank blocks in connect() within seconds; this only stops a hung init from hanging the test.
 constexpr int kBlockedByDeadlineSeconds = 60;
-// Names the file a child hands its skip reason to, since a GTEST_SKIP in an isolated child scores as a pass.
+// Names the file a child hands its skip reason to; the parent skips with that reason.
 constexpr char kSkipFileEnv[] = "RCCL_UT_GIN_RMA_ABORT_SKIP_FILE";
 // Set to 1 where cuMem works, so a comm without the device API fails the test instead of skipping it.
 constexpr char kRequireEnv[] = "RCCL_TEST_GIN_RMA_ABORT_REQUIRE";
