@@ -771,6 +771,7 @@ class Device : public NullDevice {
 
   //! Look up per-queue extras (metadata ring buffer and placement).
   QueueExtras GetQueueExtras(hsa_queue_t* queue);
+  uint64_t graphQueuePeer(uint64_t launch_id) const override;
 
   //! Return the pre-computed metadata packet version header bits
   uint32_t MetadataVersionHeader() const { return metadata_version_header_; }
@@ -985,7 +986,7 @@ class Device : public NullDevice {
   };
   //! a vector for keeping Pool of HSA queues with low, normal and high priorities for recycling
   std::vector<std::map<hsa_queue_t*, QueueInfo, QueueCompare>> queuePool_;
-  amd::Monitor active_queue_access_;            //!< Lock to serialise virtual gpu list access
+  mutable amd::Monitor active_queue_access_;    //!< Lock to serialise virtual gpu list access
   std::atomic<uint32_t> num_queues_[QueuePriority::Total] = {};  //!< Per-priority queue counters
 
   //! Use dynamic queues mode to get a queue from pool

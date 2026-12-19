@@ -3699,6 +3699,40 @@ void Device::getHwEventTime(const amd::Event& event, uint64_t* start, uint64_t* 
 }
 
 // ================================================================================================
+uint64_t Device::graphQueuePeer(uint64_t launch_id) const {
+  auto skip = [launch_id](const char* reason) {
+    ClPrint(amd::LOG_INFO, amd::LOG_QUEUE, "DEBUG_HIP_GRAPH_SEPARATE_BRANCH not applied: %s",
+            reason);
+    return launch_id;
+  };
+  if (isa().versionMajor() != 12 || isa().versionMinor() != 0 || isa().versionStepping() != 1) {
+    return skip("device is not gfx1201");
+  }
+  if (settings().max_hw_queues_ != 4) return skip("GPU_MAX_HW_QUEUES is not 4");
+  if (settings().dynamic_queues_ != 1) return skip("DEBUG_HIP_DYNAMIC_QUEUES is not 1");
+  amd::ScopedLock lock(active_queue_access_);
+  const auto& pool = queuePool_[QueuePriority::Normal];
+  if (pool.size() != 4) return skip("normal-priority queue pool does not hold 4 queues");
+  if (!queuePool_[QueuePriority::Low].empty() || !queuePool_[QueuePriority::High].empty()) {
+    return skip("low- or high-priority queues are in use");
+  }
+  // QueueCompare sorts by hsa_queue_t::id, which ROCr assigns from a per-process creation counter.
+  uint64_t ordered[4];
+  size_t position = 0;
+  size_t launch = pool.size();
+  for (const auto& entry : pool) {
+    if (entry.second.hasDedicatedQueue_) return skip("a pooled queue has a dedicated owner");
+    if (entry.first->id == launch_id) launch = position;
+    ordered[position++] = entry.first->id;
+  }
+  if (launch == pool.size()) return skip("launch queue is not in the normal-priority pool");
+  const uint64_t peer = ordered[(launch + 2) % pool.size()];
+  ClPrint(amd::LOG_INFO, amd::LOG_QUEUE,
+          "DEBUG_HIP_GRAPH_SEPARATE_BRANCH: branch avoids queue %lu (launch queue %lu)", peer,
+          launch_id);
+  return peer;
+}
+
 hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
                                       hsa_queue_t* preferred,
                                       const std::unordered_set<uint64_t>* excluded_ids) {
