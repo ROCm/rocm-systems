@@ -217,6 +217,11 @@ class Ops:
                                      g.out.data_ptr(), g.slot, chunk, skew),
                             fx.Int32(flush), fx.Int32(fence))
         torch.cuda.synchronize()
+        return self.stale_bytes(chunk)
+
+    def stale_bytes(self, chunk):
+        """Bytes of the peers' chunks in the snapshot that differ from their pattern."""
+        g = self.g
         stale = 0
         for p in range(g.nranks):
             if p != g.rank:
@@ -240,10 +245,11 @@ class Ops:
         self.counted += g.nranks - 1
         _launch_counter(*self._common(), *_halves(g.out.data_ptr(), g.slot, chunk, self.counted))
         torch.cuda.synchronize()
-        fails = []
-        if int(g.out[0]) != self.counted:
-            fails.append(f"counter {int(g.out[0])} != {self.counted}")
-        return fails
+        return self.check_counter(self.counted)
+
+    def check_counter(self, want):
+        got = int(self.g.out[0])
+        return [f"counter {got} != {want}"] if got != want else []
 
 
 def rank_main(rank, nranks, uid, backend, barrier, slot, soak_rounds):
@@ -281,13 +287,15 @@ def rank_main(rank, nranks, uid, backend, barrier, slot, soak_rounds):
             expect(f"put_value {'add' if add else 'inc'}: {f}", False)
 
     # Controls: the checks must catch a corrupted byte and a wrong count.
-    o.prepare(chunks[-1])
-    step(lambda: o.barrier_put(chunks[-1], "put"))
-    o.snap[(rank + 1) % nranks * chunks[-1]] ^= 0xFF
-    peer = (rank + 1) % nranks
-    caught = not torch.equal(o.snap[peer * chunks[-1]:(peer + 1) * chunks[-1]],
-                             pattern(peer, chunks[-1], g.device))
-    expect("control: corrupted byte not detected", caught)
+    chunk = chunks[-1]
+    o.prepare(chunk)
+    stale = step(lambda: o.barrier_put(chunk, "flush"))
+    o.snap[(rank + 1) % nranks * chunk] ^= 0xFF
+    corrupted = o.stale_bytes(chunk)
+    expect(f"control: one corrupted byte counted as {corrupted - stale} stale", corrupted == stale + 1)
+    o.prepare(chunk)
+    step(lambda: o.counter(chunk))
+    expect("control: wrong counter value not detected", bool(o.check_counter(o.counted + 1)))
 
     t0 = time.monotonic()
     for i in range(soak_rounds):
