@@ -141,7 +141,7 @@ template void half_minmax3_x86_64_v3<Minmax3::MedianCdna>(uint64_t, uint32_t, ui
 // A NaN here forces an unsupported-semantics error, so an inactive lane holding guest
 // garbage must not contribute; masked loads zero those lanes instead of reading them.
 bool packed_f16_has_nan_x86_64_v3(uint64_t exec_mask, int lanes, uint32_t mode,
-                                  const uint32_t *const *const *inputs, int count) {
+                                  const uint32_t *const *inputs, int count) {
   // A zero-EXEC call carries no operands: callers validate that way, so read none.
   if (!exec_mask) {
     return false;
@@ -158,7 +158,7 @@ bool packed_f16_has_nan_x86_64_v3(uint64_t exec_mask, int lanes, uint32_t mode,
     // Keep only the magnitudes of the halves this operand actually contributes.
     const auto mask =
         _mm256_set1_epi32(int((uses_lo ? 0x00007fffU : 0U) | (uses_hi ? 0x7fff0000U : 0U)));
-    const uint32_t *src = inputs[op][0];
+    const uint32_t *src = inputs[op];
     for (int lane = 0; lane < lanes; lane += 8) {
       const uint32_t active = uint32_t(exec_mask >> lane) & 0xffu;
       if (!active) {

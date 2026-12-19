@@ -10,13 +10,12 @@
 
 namespace rocjitsu::test {
 namespace mfma_detail {
-using Entry = decltype(&rj_internal_arith_v_mfma_i32_16x16x32_i8_w64);
 
 // Run one legal register shape on a single-wave fixture, preserving observed lane sets.
 template <int M, int K, int Batch>
 void execute(amdgpu::ComputeUnitCore &cu, uint32_t d, uint32_t a, uint32_t b, uint32_t c,
              uint32_t constant, uint32_t cbsz, uint32_t abid, uint32_t blgp, bool clamp,
-             Entry entry) {
+             auto entry) {
   auto *wave = cu.wf(0);
   ASSERT_NE(wave, nullptr);
   uint64_t flags = cu.arithmetic_flags() | (clamp ? RJ_INTERNAL_ARITH_FP16_OVFL : 0);

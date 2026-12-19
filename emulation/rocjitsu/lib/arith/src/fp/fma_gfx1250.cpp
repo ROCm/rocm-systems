@@ -22,113 +22,109 @@ int gfx1250_fma(uint64_t flags, Mask exec_mask, Args... args) {
 } // namespace
 
 int rj_internal_arith_v_fma_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
-                                            const uint32_t *const *c, uint32_t *) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, const uint32_t *b, const uint32_t *c,
+                                            uint32_t *) {
   return gfx1250_fma<rocjitsu::arith::gfx12_fma_f16_w32_numeric>(flags, exec_mask,
                                                                  instruction_flags, d, a, b, c);
 }
 
 int rj_internal_arith_v_fma_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
-                                            const uint32_t *const *c, uint32_t *) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, const uint32_t *b, const uint32_t *c,
+                                            uint32_t *) {
   return gfx1250_fma<rocjitsu::arith::gfx12_fma_f16_w64_numeric>(flags, exec_mask,
                                                                  instruction_flags, d, a, b, c);
 }
 
 int rj_internal_arith_v_fma_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
-                                            const uint32_t *const *c, uint32_t *) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, const uint32_t *b, const uint32_t *c,
+                                            uint32_t *) {
   return gfx1250_fma<rj_internal_arith_v_fma_f32_w32_gfx12>(flags, exec_mask, instruction_flags, d,
                                                             a, b, c);
 }
 
 int rj_internal_arith_v_fma_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
-                                            const uint32_t *const *c, uint32_t *) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, const uint32_t *b, const uint32_t *c,
+                                            uint32_t *) {
   return gfx1250_fma<rj_internal_arith_v_fma_f32_w64_gfx12>(flags, exec_mask, instruction_flags, d,
                                                             a, b, c);
 }
 
 int rj_internal_arith_v_fmac_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             uint32_t *) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b, uint32_t *) {
   return gfx1250_fma<rj_internal_arith_v_fmac_f32_w32_gfx12>(flags, exec_mask, instruction_flags, d,
                                                              a, b);
 }
 
 int rj_internal_arith_v_fmac_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             uint32_t *) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b, uint32_t *) {
   return gfx1250_fma<rj_internal_arith_v_fmac_f32_w64_gfx12>(flags, exec_mask, instruction_flags, d,
                                                              a, b);
 }
 
 int rj_internal_arith_v_fmamk_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a, uint32_t literal,
-                                              const uint32_t *const *b, uint32_t *) {
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, uint32_t literal,
+                                              const uint32_t *b, uint32_t *) {
   return gfx1250_fma<rj_internal_arith_v_fmamk_f32_w32_gfx12>(flags, exec_mask, instruction_flags,
                                                               d, a, literal, b);
 }
 
 int rj_internal_arith_v_fmamk_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a, uint32_t literal,
-                                              const uint32_t *const *b, uint32_t *) {
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, uint32_t literal,
+                                              const uint32_t *b, uint32_t *) {
   return gfx1250_fma<rj_internal_arith_v_fmamk_f32_w64_gfx12>(flags, exec_mask, instruction_flags,
                                                               d, a, literal, b);
 }
 
 int rj_internal_arith_v_fmaak_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t literal, uint32_t *) {
   return gfx1250_fma<rj_internal_arith_v_fmaak_f32_w32_gfx12>(flags, exec_mask, instruction_flags,
                                                               d, a, b, literal);
 }
 
 int rj_internal_arith_v_fmaak_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                              uint64_t instruction_flags, uint32_t *const *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              uint64_t instruction_flags, uint32_t *d,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t literal, uint32_t *) {
   return gfx1250_fma<rj_internal_arith_v_fmaak_f32_w64_gfx12>(flags, exec_mask, instruction_flags,
                                                               d, a, b, literal);
 }
 
 int rj_internal_arith_v_pk_fma_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c, uint32_t *) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c, uint32_t *) {
   return gfx1250_fma<rocjitsu::arith::gfx12_pk_fma_f16_w32_numeric>(flags, exec_mask,
                                                                     instruction_flags, d, a, b, c);
 }
 
 int rj_internal_arith_v_pk_fma_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
-                                               const uint32_t *const *c, uint32_t *) {
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
+                                               const uint32_t *c, uint32_t *) {
   return gfx1250_fma<rocjitsu::arith::gfx12_pk_fma_f16_w64_numeric>(flags, exec_mask,
                                                                     instruction_flags, d, a, b, c);
 }
 
 int rj_internal_arith_v_pk_fmac_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
-                                                uint32_t *) {
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b, uint32_t *) {
   return gfx1250_fma<rocjitsu::arith::gfx12_pk_fmac_f16_w32_numeric>(flags, exec_mask,
                                                                      instruction_flags, d, a, b);
 }
 
 int rj_internal_arith_v_pk_fmac_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
-                                                uint32_t *) {
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b, uint32_t *) {
   return gfx1250_fma<rocjitsu::arith::gfx12_pk_fmac_f16_w64_numeric>(flags, exec_mask,
                                                                      instruction_flags, d, a, b);
 }

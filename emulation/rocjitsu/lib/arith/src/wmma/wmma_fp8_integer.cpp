@@ -22,9 +22,9 @@ public:
   const uint32_t *a[2], *b[2], *c[8];
   uint32_t *d[8];
 
-  Wave32Views(uint32_t *const *dst, const uint32_t *const *lhs, const uint32_t *const *rhs,
+  Wave32Views(uint32_t *const *dst, const uint32_t *lhs, const uint32_t *rhs,
               const uint32_t *const *acc)
-      : a{lhs[0], lhs[0] + 32}, b{rhs[0], rhs[0] + 32} {
+      : a{lhs, lhs + 32}, b{rhs, rhs + 32} {
     for (int reg = 0; reg < 8; ++reg) {
       c[reg] = acc[reg % 4] + 32 * (reg / 4);
       d[reg] = dst[reg % 4] + 32 * (reg / 4);
@@ -162,7 +162,7 @@ int floating(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
 // the Wave32 evaluator's aliasing and error guarantees.
 template <bool Bf8A, bool Bf8B>
 int floating_wave64(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
-                    const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+                    const uint32_t *a, const uint32_t *b, const uint32_t *const *c) {
   if (int error =
           rocjitsu::arith::validate(flags,
                                     instruction_flags & ~uint64_t(RJ_INTERNAL_ARITH_WMMA_NEG_C |
@@ -264,7 +264,7 @@ int integer(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
 // the two captured saturation stages; D may alias inputs and errors preserve D.
 template <int Bits, int K>
 int integer_wave64(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
-                   const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+                   const uint32_t *a, const uint32_t *b, const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate(flags, instruction_flags &
                                                        ~uint64_t(RJ_INTERNAL_ARITH_WMMA_SIGNED_A |
                                                                  RJ_INTERNAL_ARITH_WMMA_SIGNED_B |
@@ -327,11 +327,10 @@ int rj_internal_arith_v_wmma_i32_16x16x16_iu8_w32_gfx12(uint64_t flags, uint64_t
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
 int rj_internal_arith_v_wmma_i32_16x16x16_iu4_w32_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c) {
-  return integer<4, 16>(flags, instruction_flags, d, a, b, c);
+  return integer<4, 16>(flags, instruction_flags, d, &a, &b, c);
 }
 
 // Evaluate gfx12 Wave32 INT4 WMMA (K=32) into INT32 D.
@@ -348,36 +347,44 @@ int rj_internal_arith_v_wmma_i32_16x16x32_iu4_w32_gfx12(uint64_t flags, uint64_t
 // Evaluate gfx12 Wave64 FP8/FP8 WMMA (K=16) into FP32 D.
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_internal_arith_v_wmma_f32_16x16x16_fp8_fp8_w64_gfx12(
-    uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
-    const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_wmma_f32_16x16x16_fp8_fp8_w64_gfx12(uint64_t flags,
+                                                            uint64_t instruction_flags,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
+                                                            const uint32_t *const *c) {
   return floating_wave64<false, false>(flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx12 Wave64 FP8/BF8 WMMA (K=16) into FP32 D.
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_internal_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12(
-    uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
-    const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12(uint64_t flags,
+                                                            uint64_t instruction_flags,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
+                                                            const uint32_t *const *c) {
   return floating_wave64<false, true>(flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx12 Wave64 BF8/FP8 WMMA (K=16) into FP32 D.
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_internal_arith_v_wmma_f32_16x16x16_bf8_fp8_w64_gfx12(
-    uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
-    const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_wmma_f32_16x16x16_bf8_fp8_w64_gfx12(uint64_t flags,
+                                                            uint64_t instruction_flags,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
+                                                            const uint32_t *const *c) {
   return floating_wave64<true, false>(flags, instruction_flags, d, a, b, c);
 }
 
 // Evaluate gfx12 Wave64 BF8/BF8 WMMA (K=16) into FP32 D.
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
-int rj_internal_arith_v_wmma_f32_16x16x16_bf8_bf8_w64_gfx12(
-    uint64_t flags, uint64_t instruction_flags, uint32_t *const *d, const uint32_t *const *a,
-    const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_wmma_f32_16x16x16_bf8_bf8_w64_gfx12(uint64_t flags,
+                                                            uint64_t instruction_flags,
+                                                            uint32_t *const *d, const uint32_t *a,
+                                                            const uint32_t *b,
+                                                            const uint32_t *const *c) {
   return floating_wave64<true, true>(flags, instruction_flags, d, a, b, c);
 }
 
@@ -385,9 +392,8 @@ int rj_internal_arith_v_wmma_f32_16x16x16_bf8_bf8_w64_gfx12(
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
 int rj_internal_arith_v_wmma_i32_16x16x16_iu8_w64_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c) {
   return integer_wave64<8, 16>(flags, instruction_flags, d, a, b, c);
 }
@@ -396,9 +402,8 @@ int rj_internal_arith_v_wmma_i32_16x16x16_iu8_w64_gfx12(uint64_t flags, uint64_t
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
 int rj_internal_arith_v_wmma_i32_16x16x16_iu4_w64_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c) {
   return integer_wave64<4, 16>(flags, instruction_flags, d, a, b, c);
 }
@@ -407,9 +412,8 @@ int rj_internal_arith_v_wmma_i32_16x16x16_iu4_w64_gfx12(uint64_t flags, uint64_t
 // C supplies the accumulator; D may overlap A, B, or C.
 // Errors leave D unchanged; EXEC does not restrict this operation.
 int rj_internal_arith_v_wmma_i32_16x16x32_iu4_w64_gfx12(uint64_t flags, uint64_t instruction_flags,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c) {
   return integer_wave64<4, 32>(flags, instruction_flags, d, a, b, c);
 }

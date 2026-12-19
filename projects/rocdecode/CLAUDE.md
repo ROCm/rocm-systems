@@ -59,6 +59,7 @@ HIP, libva, libdrm_amdgpu, pthreads. Optional: FFmpeg (>= 4.0.4) for samples, ex
 - `video_decodeCaps` — query hardware decoder capabilities (videoDecodeCaps sample)
 - `rocDecode_Destroy_At_Exit_Test` — destroys a decoder from a static object's destructor at process exit, after rocDecode's internal VA context is gone
 - `rocDecode_Device_Context_Test` — decoder on device N used from a thread on device 0: frames imported and freed, caller's device restored (skipped with fewer than two GPUs)
+- `rocDecode_Parser_Recovery_Test` — per codec, a parser whose sequence callback rejected a stream must call it again for the next stream and parse it in full (parser only, no GPU)
 - `video_decodeRaw-invalid-mem-type` — videoDecodeRaw with `-m 9` must fail with RocVideoDecoder's invalid output surface memory type error
 
 

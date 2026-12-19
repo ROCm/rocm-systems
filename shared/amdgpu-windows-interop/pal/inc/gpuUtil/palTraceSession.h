@@ -324,8 +324,6 @@ public:
     virtual void OnGlobalConfigUpdated(DevDriver::StructuredValue* pJsonConfig) = 0;
 };
 
-#define COMPRESSION_ARG_VERSION 949
-
 /**
 ***********************************************************************************************************************
 * @interface ITraceSource
@@ -339,27 +337,17 @@ public:
 class ITraceSource
 {
 public:
-#if PAL_CLIENT_INTERFACE_MAJOR_VERSION >= COMPRESSION_ARG_VERSION
-
     /// Base class constructor
-    ITraceSource() : m_useCompression(false)
-    { }
+    ITraceSource() : m_useCompression(false) { }
 
     /// Called by the associated session to update the current trace configuration. Will parse out common config options
     /// then pass to OnConfigUpdated to allow derived classes to parse other options.
     ///
     /// @param [in] pJsonConfig  Configuration data formatted as json and stored as DevDriver's StructuredValue object
     void OnConfigUpdated(DevDriver::StructuredValue* pJsonConfig);
-#else
-    /// Called by the associated session to update the current trace configuration
-    ///
-    /// @param [in] pJsonConfig  Configuration data formatted as json and stored as DevDriver's StructuredValue object
-    virtual void OnConfigUpdated(DevDriver::StructuredValue* pJsonConfig) = 0;
-#endif
 
     /// @brief Virtual destructor to ensure proper cleanup of derived classes.
-    virtual ~ITraceSource()
-    { }
+    virtual ~ITraceSource() { }
 
     /// Returns a bitmask that represents which GPUs are relevant to this trace source
     ///
@@ -446,7 +434,6 @@ public:
     /// @returns true if multiple instances of this trace sources can co-exist in one session, false otherwise.
     virtual bool AllowMultipleInstances() const { return false; }
 
-#if PAL_CLIENT_INTERFACE_MAJOR_VERSION >= COMPRESSION_ARG_VERSION
 protected:
     /// Called by OnConfigUpdated to allow derived classes to update the current trace configuration.
     /// Default implementation is empty.
@@ -455,7 +442,6 @@ protected:
     virtual void OnConfigUpdatedDerived(DevDriver::StructuredValue* pJsonConfig) { }
 
     bool m_useCompression;
-#endif
 };
 
 /**

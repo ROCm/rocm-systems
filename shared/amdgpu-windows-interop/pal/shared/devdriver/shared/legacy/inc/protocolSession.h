@@ -143,7 +143,7 @@ namespace DevDriver
         virtual Version GetVersion() const = 0;
         virtual Protocol GetProtocol() const = 0;
 
-        // Helper functions for working with SizedPayloadContainers and managing back-compat.
+        // Helper functions for working with SizedPayloadContainers and managing backward compatibility.
         Result SendPayload(const SizedPayloadContainer& payload, uint32 timeoutInMs);
 
         Result ReceivePayload(SizedPayloadContainer* pPayload, uint32 timeoutInMs);

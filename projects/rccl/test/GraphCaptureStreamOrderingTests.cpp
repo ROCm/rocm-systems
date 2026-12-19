@@ -597,6 +597,94 @@ TEST_F(GraphCaptureStreamOrdering, InterleavedUserWorkNetTransport)
                  {{"NCCL_P2P_DISABLE", "1"}, {"NCCL_SHM_DISABLE", "1"}, {"NCCL_NET", "Socket"}}));
 }
 
+// RCCL_GRAPH_PROXY_BATCH=1: one host node per graph uploads the proxy ops of every captured collective at the start
+// of each replay, so later collectives run with no host node of their own. The GRAPH_STREAM_ORDERING=0 variant,
+// where the later collectives are ordered after the first through the graph origin rather than deviceStream, is
+// registered but skipped: that path waits on serialEvent with hipStreamWaitEvent(hipEventWaitExternal) while the
+// user stream is capturing, and ROCm mishandles that call once the stream's capture frontier is not empty. This
+// capture starts with a memset, so the first collective segfaults inside hipStreamWaitEvent. The defect is in the
+// runtime, not in RCCL -- a capture built from plain HIP calls reproduces it -- so re-enable the case once it is
+// fixed.
+TEST_F(GraphCaptureStreamOrdering, ProxyBatchNetTransport)
+{
+    auto body = [] {
+        withHarness(kRanks, [](Harness& h) {
+            constexpr int kRounds = 6;
+            Graphs        g;
+            ASSERT_NO_FATAL_FAILURE(capture(h, hipStreamCaptureModeThreadLocal, [&] {
+                fillOp(h, &Harness::a, &Harness::s, [](int r) { return r + 1; });
+                for(int i = 0; i < kRounds; i++)
+                {
+                    allReduceOp(h, &Harness::a, &Harness::s);
+                    addOp(h, &Harness::a, &Harness::s, i + 1);
+                }
+            }, g));
+
+            for(int r = 0; r < h.nRanks; r++)
+            {
+                GraphShape shape;
+                ASSERT_NO_FATAL_FAILURE(analyzeRank(g, r, shape));
+                EXPECT_EQ(shape.count('H'), 1) << "rank " << r << ": " << shape.describe();
+                EXPECT_TRUE(shape.allBefore('H', 'C')) << "rank " << r << ": " << shape.describe();
+            }
+
+            uint32_t expected = 3;
+            for(int i = 0; i < kRounds; i++) expected = (i == 0 ? expected : 2 * expected) + (i + 1);
+            replayAndExpect(h, g, &Harness::s, {{&Harness::a, expected}}, 5);
+        });
+    };
+    const EnvMap net = {{"NCCL_P2P_DISABLE", "1"}, {"NCCL_SHM_DISABLE", "1"}, {"NCCL_NET", "Socket"},
+                        {"RCCL_GRAPH_PROXY_BATCH", "1"}};
+    EnvMap ordering0 = net;
+    ordering0["NCCL_GRAPH_STREAM_ORDERING"] = "0";
+    auto skipUntilTheRuntimeCaptureFix = [] {
+        GTEST_SKIP() << "NCCL_GRAPH_STREAM_ORDERING=0 segfaults in hipStreamWaitEvent(hipEventWaitExternal) when the "
+                        "capture already holds work";
+    };
+    RUN_ISOLATED_TESTS_WITH_OPTIONS(parallelOptions(), isolated("Socket", body, net),
+                                    isolated("Socket_StreamOrdering0", skipUntilTheRuntimeCaptureFix, ordering0));
+}
+
+// Comms split with splitShare use the same connections, so a graph that interleaves their collectives must have
+// their proxy ops posted in kernel order (A1 B1 A2), not grouped per comm.
+TEST_F(GraphCaptureStreamOrdering, ProxyBatchSplitShareInterleaved)
+{
+    auto body = [] {
+        withHarness(kRanks, [](Harness& h) {
+            std::vector<ncclComm_t> split(h.nRanks, nullptr);
+            ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+            for(int r = 0; r < h.nRanks; r++)
+                EXPECT_EQ(ncclCommSplit(h.comms[r], 0, r, &split[r], nullptr), ncclSuccess);
+            ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
+            std::vector<RCCLTestGuards::NcclCommAutoGuard> splitGuards;
+            for(int r = 0; r < h.nRanks; r++) splitGuards.push_back(RCCLTestGuards::makeCommAutoGuard(split[r]));
+
+            auto splitAllReduce = [&] {
+                ASSERT_EQ(ncclGroupStart(), ncclSuccess);
+                for(int r = 0; r < h.nRanks; r++)
+                    EXPECT_EQ(ncclAllReduce(h.b[r], h.b[r], kCount, ncclUint32, ncclSum, split[r], h.s[r]),
+                              ncclSuccess);
+                ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
+            };
+
+            Graphs g;
+            ASSERT_NO_FATAL_FAILURE(capture(h, hipStreamCaptureModeThreadLocal, [&] {
+                fillOp(h, &Harness::a, &Harness::s, [](int r) { return r + 1; });
+                fillOp(h, &Harness::b, &Harness::s, [](int r) { return 10 * (r + 1); });
+                allReduceOp(h, &Harness::a, &Harness::s); // A1: a = 3
+                splitAllReduce();                         // B1: b = 30
+                allReduceOp(h, &Harness::a, &Harness::s); // A2: a = 6
+                splitAllReduce();                         // B2: b = 60
+            }, g));
+
+            replayAndExpect(h, g, &Harness::s, {{&Harness::a, 6}, {&Harness::b, 60}}, 5);
+        });
+    };
+    const EnvMap env = {{"NCCL_P2P_DISABLE", "1"}, {"NCCL_SHM_DISABLE", "1"}, {"NCCL_NET", "Socket"},
+                        {"NCCL_COMM_SPLIT_SHARE_RESOURCES", "1"}, {"RCCL_GRAPH_PROXY_BATCH", "1"}};
+    RUN_ISOLATED_TESTS_WITH_OPTIONS(parallelOptions(), isolated("SplitShare", body, env));
+}
+
 // The user stream already depends on two branches (fork/join with plain HIP work on a
 // second stream) when RCCL launches; RCCL itself only sees one stream.
 TEST_F(GraphCaptureStreamOrdering, ForkJoinBeforeCollective)
