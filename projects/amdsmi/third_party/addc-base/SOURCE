@@ -1,0 +1,5 @@
+https://github.com/amd/addc-base.git 4f92ff40ff295eb1db2cdaa146a897e3cec6d0ab
+tag 3.6.0
+tree e61ba143b2a8d6abdb16c353c51ad1b319f5e510
+upstream/ is the whole tag, unmodified: its git tree hash is the line above.
+nlohmann_json/ is nlohmann/json 3.12.0 (include.zip, sha256 b8cb0ef2dd7f57f18933997c9934bb1fa962594f701cd5a8d3c2c80541559372).
