@@ -2634,15 +2634,17 @@ static ncclResult_t implicitOrderFinish(struct ncclComm* comm, struct ncclCudaGr
   return ncclSuccess;
 }
 
-// GRAPH_STREAM_ORDERING=0: makes a capture on the graph origin wait on serialEvent via
-// hipEventWaitExternal, which HIP allows on the origin stream during capture. That wait is what
-// serializes graph launches of one communicator.
-static ncclResult_t rcclGraphOriginWaitSerialEvent(struct ncclComm* comm, cudaStream_t stream) {
+// GRAPH_STREAM_ORDERING=0: makes a capture on the graph origin wait on serialEvent, which is what
+// serializes graph launches of one communicator. The wait is built as a graph node
+// (ncclCudaGraphWaitEvent) rather than with a capture-time hipStreamWaitEvent(hipEventWaitExternal),
+// which corrupts the capture once the origin's frontier is not empty.
+static ncclResult_t rcclGraphOriginWaitSerialEvent(struct ncclComm* comm, struct ncclCudaGraph graph,
+                                                   cudaStream_t stream) {
   struct ncclStrongStream* ss = &comm->sharedRes->deviceStream;
   if (!COMPILER_ATOMIC_LOAD(&ss->graphOriginCaptured, std::memory_order_relaxed)) {
-    // Bootstrap: signal serialEvent on the live stream so the first graph's ExternalWait
-    // node can fire immediately. The wait stays unconditional, so graph structure is identical
-    // across all captures (ExternalWait always present) and hipGraphExecUpdate succeeds.
+    // Bootstrap: signal serialEvent on the live stream so the first graph's wait node can fire
+    // immediately. The wait stays unconditional, so graph structure is identical across all captures
+    // (the wait node is always present) and hipGraphExecUpdate succeeds.
     // Latch after the record so a failed record is retried instead of suppressed for good.
     CUDACHECK(cudaEventRecord(ss->serialEvent, ss->liveStream));
     COMPILER_ATOMIC_STORE(&ss->graphOriginCaptured, true, std::memory_order_relaxed);
@@ -2650,7 +2652,7 @@ static ncclResult_t rcclGraphOriginWaitSerialEvent(struct ncclComm* comm, cudaSt
   // everCaptured still has to be set: ncclStrongStream{Acquire,Release} read it to interlock
   // non-captured work with graphs when a comm sharing this sharedRes uses graphUsageMode=2.
   COMPILER_ATOMIC_STORE(&ss->everCaptured, true, std::memory_order_relaxed);
-  CUDACHECK(cudaStreamWaitEvent(stream, ss->serialEvent, hipEventWaitExternal));
+  NCCLCHECK(ncclCudaGraphWaitEvent(graph, ss->serialEvent, stream));
   return ncclSuccess;
 }
 
@@ -2661,7 +2663,7 @@ static ncclResult_t rcclAddonCaptureOrderBegin(struct ncclComm* comm, cudaStream
                                                struct rcclAddonLaunchState* state) {
   struct ncclStrongStream* ss = &comm->sharedRes->deviceStream;
   if (!ncclGraphStreamOrderingSerialize(comm)) {
-    return rcclGraphOriginWaitSerialEvent(comm, stream);
+    return rcclGraphOriginWaitSerialEvent(comm, state->graph, stream);
   }
   NCCLCHECK(ncclStrongStreamAcquire(state->graph, ss, /*concurrent=*/false, &state->deviceStream));
   state->deviceStreamAcquired = true;
@@ -2952,7 +2954,7 @@ ncclResult_t ncclLaunchPrepare(struct ncclComm* comm) {
     if (useLaunchStream) {
       // GRAPH_STREAM_ORDERING=0: run kernels on the graph origin (launchStream) without a
       // secondary captureStream.
-      NCCLCHECKGOTO(rcclGraphOriginWaitSerialEvent(comm, launchStream), result, failure);
+      NCCLCHECKGOTO(rcclGraphOriginWaitSerialEvent(comm, planner->capturingGraph, launchStream), result, failure);
       deviceStream = launchStream;
     } else {
       NCCLCHECKGOTO(ncclStrongStreamAcquire(planner->capturingGraph, &comm->sharedRes->deviceStream,

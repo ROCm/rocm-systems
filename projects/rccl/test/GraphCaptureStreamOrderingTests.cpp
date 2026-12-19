@@ -844,6 +844,26 @@ TEST_F(GraphCaptureStreamOrdering, EagerAroundCapture)
                                     isolated("TwoStreamEager", [=] { body(true); }));
 }
 
+// GRAPH_STREAM_ORDERING=0 orders captured collectives through the graph origin, so every captured launch makes
+// that stream wait on serialEvent. The wait has to work wherever the capture already stands: the case above only
+// covers a capture whose first node is the collective, and one collective. Here user work is captured first and
+// two collectives follow, which is what a capture of a real iteration looks like.
+TEST_F(GraphCaptureStreamOrdering, StreamOrdering0WithCapturedWorkBeforeTheCollective)
+{
+    RUN_ISOLATED_TESTS_WITH_OPTIONS(parallelOptions(), isolated("StreamOrdering0", [] {
+        withHarness(kRanks, [](Harness& h) {
+            Graphs g;
+            ASSERT_NO_FATAL_FAILURE(capture(h, hipStreamCaptureModeThreadLocal, [&] {
+                fillOp(h, &Harness::a, &Harness::s, [](int r) { return r + 1; }); // a = r + 1
+                allReduceOp(h, &Harness::a, &Harness::s);                         // a = 3
+                addOp(h, &Harness::a, &Harness::s, 1);                            // a = 4
+                allReduceOp(h, &Harness::a, &Harness::s);                         // a = 8
+            }, g));
+            replayAndExpect(h, g, &Harness::s, {{&Harness::a, 8}}, 3);
+        });
+    }, {{"NCCL_GRAPH_STREAM_ORDERING", "0"}}));
+}
+
 // Two graphs captured from the same communicators at the same time on different
 // streams, with launches interleaved. Each graph's deviceStream capture must only ever
 // see that graph's nodes.

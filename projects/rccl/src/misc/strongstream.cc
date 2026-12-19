@@ -285,18 +285,14 @@ ncclResult_t ncclStrongStreamAcquiredWorkStream(struct ncclCudaGraph graph, stru
   return ncclSuccess;
 }
 
-// Add `event` as a record node on `stream` with stream's current capture frontier
-// as explicit dependencies. If updateFrontier is true, advance stream's capture
-// pointer to that node (needed for captureStream so subsequent NCCL work on the
-// same stream depends on the record). For the graph origin stream pass false —
-// the origin's frontier must not be modified or nodes captured on it after NCCL
-// will get unexpected topology that breaks cudaGraphExecUpdate.
+// Give `node` stream's current capture frontier as explicit dependencies. If updateFrontier is true,
+// advance stream's capture pointer to that node (needed for captureStream so subsequent NCCL work on the
+// same stream depends on it). For the graph origin stream pass false when the node must not join the
+// origin's chain — its frontier must not be modified or nodes captured on it after NCCL will get
+// unexpected topology that breaks cudaGraphExecUpdate.
 #if ROCM_VERSION >= 60100
-static ncclResult_t recordEventOnStream(struct ncclCudaGraph graph, cudaEvent_t event, cudaStream_t stream,
-                                        bool updateFrontier) {
-  cudaGraphNode_t recordNode;
-  CUDACHECK(cudaGraphAddEventRecordNode(&recordNode, graph.graph, nullptr, 0, event));
-
+static ncclResult_t attachNodeToFrontier(struct ncclCudaGraph graph, cudaGraphNode_t node, cudaStream_t stream,
+                                         bool updateFrontier) {
   cudaStreamCaptureStatus status;
   cudaGraphNode_t const* nodes;
   size_t count = 0;
@@ -311,7 +307,7 @@ static ncclResult_t recordEventOnStream(struct ncclCudaGraph graph, cudaEvent_t 
     cudaGraphEdgeData const* edges;
     CUDACHECK(hipStreamGetCaptureInfo_v3(stream, &status, nullptr, nullptr, &nodes, &edges, &count));
     for (int i = 0; i < (int)count; i++) {
-      CUDACHECK(cudaGraphAddDependencies_v2(graph.graph, &nodes[i], &recordNode, &edges[i], 1));
+      CUDACHECK(cudaGraphAddDependencies_v2(graph.graph, &nodes[i], &node, &edges[i], 1));
     }
   }
 #else
@@ -322,22 +318,30 @@ static ncclResult_t recordEventOnStream(struct ncclCudaGraph graph, cudaEvent_t 
     CUDACHECK(res);
     for (int i = 0; i < (int)count; i++) {
 #if CUDART_VERSION >= 13000
-      CUDACHECK(cudaGraphAddDependencies_v2(graph.graph, &nodes[i], &recordNode, nullptr, 1));
+      CUDACHECK(cudaGraphAddDependencies_v2(graph.graph, &nodes[i], &node, nullptr, 1));
 #else
-      CUDACHECK(cudaGraphAddDependencies(graph.graph, &nodes[i], &recordNode, 1));
+      CUDACHECK(cudaGraphAddDependencies(graph.graph, &nodes[i], &node, 1));
 #endif
     }
   }
 
   if (updateFrontier) {
 #if CUDART_VERSION >= 13000
-    CUDACHECK(cudaStreamUpdateCaptureDependencies_v2(stream, &recordNode, nullptr, 1,
+    CUDACHECK(cudaStreamUpdateCaptureDependencies_v2(stream, &node, nullptr, 1,
                                                      cudaStreamSetCaptureDependencies));
 #else
-    CUDACHECK(cudaStreamUpdateCaptureDependencies(stream, &recordNode, 1, cudaStreamSetCaptureDependencies));
+    CUDACHECK(cudaStreamUpdateCaptureDependencies(stream, &node, 1, cudaStreamSetCaptureDependencies));
 #endif
   }
   return ncclSuccess;
+}
+
+// Add `event` as a record node on `stream`, as described for attachNodeToFrontier.
+static ncclResult_t recordEventOnStream(struct ncclCudaGraph graph, cudaEvent_t event, cudaStream_t stream,
+                                        bool updateFrontier) {
+  cudaGraphNode_t recordNode;
+  CUDACHECK(cudaGraphAddEventRecordNode(&recordNode, graph.graph, nullptr, 0, event));
+  return attachNodeToFrontier(graph, recordNode, stream, updateFrontier);
 }
 #endif
 
@@ -380,6 +384,28 @@ ncclResult_t ncclCudaGraphRecordEvent(struct ncclCudaGraph graph, cudaEvent_t ev
   if (graph.graphId != ULLONG_MAX) {
     NCCLCHECK(recordEventOnStream(graph, event, stream, /*updateFrontier=*/false));
   }
+#endif
+  return ncclSuccess;
+}
+
+// Wait on `event` as a graph node with `stream`'s current capture frontier as dependencies, then advance the
+// frontier to that node so the work after it waits. The counterpart of ncclCudaGraphRecordEvent, and the way
+// GRAPH_STREAM_ORDERING=0 makes a capture wait for the previous launch of the same communicator. The event is
+// recorded outside this graph (or by a node that follows this one), so the wait is on that external record.
+// Capture's own cudaStreamWaitEvent(..., cudaEventWaitExternal) expresses the same thing, but on ROCm it
+// corrupts the capture unless the stream's frontier is still empty: with any node already captured the
+// process segfaults, or the capture ends with "unjoined work", or a later wait fails as out of memory.
+ncclResult_t ncclCudaGraphWaitEvent(struct ncclCudaGraph graph, cudaEvent_t event, cudaStream_t stream) {
+#if ROCM_VERSION >= 60100
+  if (graph.graphId == ULLONG_MAX) {
+    CUDACHECK(cudaStreamWaitEvent(stream, event, 0));
+    return ncclSuccess;
+  }
+  cudaGraphNode_t waitNode;
+  CUDACHECK(cudaGraphAddEventWaitNode(&waitNode, graph.graph, nullptr, 0, event));
+  NCCLCHECK(attachNodeToFrontier(graph, waitNode, stream, /*updateFrontier=*/true));
+#else
+  CUDACHECK(cudaStreamWaitEvent(stream, event, 0));
 #endif
   return ncclSuccess;
 }
