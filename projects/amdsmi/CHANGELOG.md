@@ -344,6 +344,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed wrong CPU DIMM power and thermal readings in the Python library on Python 3.14 and later**.  
   - `amdsmi_get_cpu_dimm_power_consumption()` and `amdsmi_get_cpu_dimm_thermal_sensor()` returned the wrong update rate and DIMM address, and `amdsmi_get_cpu_dimm_thermal_sensor()` also returned the wrong temperature.
 
+- **Fixed `amd-smi set --fan` asking for elevation as root on GPUs whose fan speed cannot be set from the host**.  
+  - `amd-smi set --fan` and `amdsmi_set_gpu_fan_speed()` now report the operation as not supported on these GPUs and no longer switch the fan to manual mode.
+
 ### Upcoming Changes
 
 - **`amdsmi_get_gpu_driver_info()` and `amdsmi_driver_info_t` will be removed in a future major release**.  

@@ -108,9 +108,9 @@ class Monitor {
   uint32_t getVoltSensorIndex(rsmi_voltage_type_t type);
   rsmi_voltage_type_t getVoltSensorEnum(uint64_t ind);
   void fillSupportedFuncs(SupportedFuncMap* supported_funcs);
+  std::string MakeMonitorPath(MonitorTypes type, uint32_t sensor_id);
 
  private:
-  std::string MakeMonitorPath(MonitorTypes type, uint32_t sensor_id);
   std::string path_;
   const RocmSMI_env_vars* env_;
   std::map<rsmi_temperature_type_t, uint32_t> temp_type_index_map_;

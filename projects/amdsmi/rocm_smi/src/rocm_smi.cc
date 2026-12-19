@@ -3919,6 +3919,15 @@ rsmi_status_t rsmi_dev_fan_speed_set(uint32_t dv_ind, uint32_t sensor_ind, uint6
 
     ++sensor_ind;  // fan sysfs files have 1-based indices
 
+    // amdgpu drops the write bits of pwm# when the host cannot set the fan speed.
+    // Check before the fan is switched to manual mode.
+    bool read_only = false;
+    const std::string pwm_path =
+        dev->monitor()->MakeMonitorPath(amd::smi::kMonFanSpeed, sensor_ind);
+    if (amd::smi::isReadOnlyForAll(pwm_path, &read_only) == 0 && read_only) {
+      return RSMI_STATUS_NOT_SUPPORTED;
+    }
+
     // Set fan mode to manual (pwm1_enable = 1)
     ret = set_dev_mon_value<uint64_t>(amd::smi::kMonFanCntrlEnable, dv_ind, sensor_ind, 1);
     if (ret != RSMI_STATUS_SUCCESS) {
