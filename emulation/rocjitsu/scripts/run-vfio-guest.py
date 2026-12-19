@@ -599,15 +599,13 @@ def stop_after_failure(process: subprocess.Popen[Any]) -> None:
 
 def finish_server(
     process: subprocess.Popen[Any],
-    shutdown_grace: float | None = None,
+    shutdown_grace: float,
     stop_requested: bool = False,
 ) -> None:
     """Stop rocjitsu, force-killing it if cooperative shutdown stalls."""
 
     status = process.poll()
     if status is None:
-        if shutdown_grace is None:
-            shutdown_grace = SERVER_SHUTDOWN_GRACE_SECONDS
         if not stop_requested:
             try:
                 process.send_signal(signal.SIGTERM)
@@ -796,6 +794,12 @@ def parse_arguments(arguments: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_STARTUP_TIMEOUT_SECONDS,
         help="seconds to wait for rocjitsu to create and announce its VFIO-user socket",
     )
+    parser.add_argument(
+        "--shutdown-timeout",
+        type=positive_seconds,
+        default=SERVER_SHUTDOWN_GRACE_SECONDS,
+        help="seconds to wait for rocjitsu to exit after SIGTERM (default %(default)g)",
+    )
     parser.add_argument("--expect-log", action="append", default=[])
     parser.add_argument("--reject-log", action="append", default=[])
     parser.add_argument("--dry-run", action="store_true")
@@ -894,6 +898,7 @@ def main(arguments: list[str] | None = None) -> int:
                 None
             )
             socket_identities: dict[Path, SocketIdentity] = {}
+            guest_returncode: int | None = None
             server_stop_requested = False
             try:
                 with block_termination_signals() as child_signal_mask:
@@ -923,7 +928,6 @@ def main(arguments: list[str] | None = None) -> int:
                         server_stop_requested = True
                     except ProcessLookupError:
                         pass
-                check_guest_log(guest_log_path, args.expect_log, args.reject_log)
             except (GuestRunError, OSError, subprocess.SubprocessError) as error:
                 run_error = error
             finally:
@@ -947,7 +951,9 @@ def main(arguments: list[str] | None = None) -> int:
                         if server is not None:
                             try:
                                 finish_server(
-                                    server, stop_requested=server_stop_requested
+                                    server,
+                                    args.shutdown_timeout,
+                                    stop_requested=server_stop_requested,
                                 )
                             except (
                                 GuestRunError,
@@ -986,6 +992,15 @@ def main(arguments: list[str] | None = None) -> int:
                             f"{run_error}; cleanup also received: {error}"
                         )
 
+            if guest_returncode == 0:
+                try:
+                    check_guest_log(guest_log_path, args.expect_log, args.reject_log)
+                except (GuestRunError, OSError) as error:
+                    run_error = (
+                        GuestRunError(f"{error}; cleanup also failed: {run_error}")
+                        if run_error is not None
+                        else error
+                    )
             if run_error is not None:
                 raise run_error
 
