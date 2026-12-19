@@ -33,7 +33,8 @@ TRIPWIRE = frozenset(
     fopen freopen fdopen fclose open openat creat write dup2 access unlink remove rename mkdir rmdir
     kill waitpid _exit mmap mprotect syscall ifstream ofstream fstream basic_ofstream basic_ifstream
     basic_fstream basic_filebuf filebuf wfilebuf wifstream wofstream wfstream tmpfile tmpnam mkstemp
-    mkdtemp filesystem FilePath StreamingListener SocketWriter log_call write_log_locked
+    mkdtemp filesystem FilePath StreamingListener SocketWriter
+    log_call write_log_locked hold_delivered_events
     load_config_locked parse_rules parse_shifted env_u32 env_int g_log system_clock gettimeofday
     clock_gettime bit_cast add_pointer add_pointer_t __restrict __restrict__ typedef decltype union
     typeof template new delete bitand and
@@ -83,7 +84,7 @@ SAFE_TEST_NAMES = SAFE_TEST_CALLS | frozenset(
     "Knobs Gpu0 kHzPerMHz RdcMetricFetcherImpl amd rdc Unfilled".split()
 )
 ASSIGN_OPS = frozenset("= += -= *= /= %= &= |= ^= <<= >>= ++ -- and_eq or_eq xor_eq".split())
-FILE_KNOBS = ("RDC_FAKE_LOG", "RDC_FAKE_ARM")
+FILE_KNOBS = ("RDC_FAKE_LOG", "RDC_FAKE_ARM", "RDC_FAKE_EVENT_HOLD")
 
 ENUM_ROW = re.compile(r"^\s*RDC_(FI|HEALTH)_[A-Z0-9_]+(\s*=\s*\d+)?,(\s*//[^\n]*)?$")
 FIELD_ROW = re.compile(
@@ -157,6 +158,7 @@ DANGEROUS_BASE_FUNCTIONS = {
         "load_config_locked",
         "parse_shifted",
         "write_log_locked",
+        "hold_delivered_events",
         "armed",
     },
     "test": {
@@ -884,7 +886,7 @@ def lexical_rules(tokens: list[cxx.Token], lines: set[int]) -> list[str]:
             if "::" in t.text:
                 errs.append(f"{where}: a string literal may not contain '::'")
             if any(knob in t.text for knob in FILE_KNOBS):
-                errs.append(f"{where}: RDC_FAKE_LOG and RDC_FAKE_ARM may not appear")
+                errs.append(f"{where}: the file knobs ({', '.join(FILE_KNOBS)}) may not appear")
             if "??" in t.text:
                 errs.append(f"{where}: no '??' sequences")
         elif t.kind == "chr":

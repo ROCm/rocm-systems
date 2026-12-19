@@ -477,6 +477,15 @@ void log_call(const char* api, int64_t gpu, bool failed = false) {
   write_log_locked(api, gpu, failed);
 }
 
+// RDC_FAKE_EVENT_HOLD: as amd-smi, a call that read events still waits for more until its timeout
+// ends, and only then returns those it read. The file tells a test that a call holds events.
+void hold_delivered_events(int timeout_ms) {
+  if (g_cfg.event_hold_path.empty()) return;
+  if (FILE* held = fopen(g_cfg.event_hold_path.c_str(), "w")) fclose(held);
+  std::this_thread::sleep_for(std::chrono::milliseconds(
+      std::min<int>(std::max(timeout_ms, 0), static_cast<int>(g_cfg.event_wait_ms))));
+}
+
 constexpr uint64_t kSocketBit = 1ULL << 31;
 
 amdsmi_processor_handle make_proc_handle(uint64_t flat) {
@@ -1413,14 +1422,7 @@ amdsmi_status_t amdsmi_get_gpu_event_notification(int timeout_ms, uint32_t* num_
         *num_elem = static_cast<uint32_t>(g_cfg.events_count);
       }
       lock.unlock();
-      if (!g_cfg.event_hold_path.empty()) {
-        // RDC_FAKE_EVENT_HOLD: as amd-smi, a call that read events still waits for more until
-        // its timeout ends, and only then returns those it read. The file tells a test that a
-        // call holds events.
-        if (FILE* held = fopen(g_cfg.event_hold_path.c_str(), "w")) fclose(held);
-        std::this_thread::sleep_for(std::chrono::milliseconds(
-            std::min<int>(std::max(timeout_ms, 0), static_cast<int>(g_cfg.event_wait_ms))));
-      }
+      hold_delivered_events(timeout_ms);
       return AMDSMI_STATUS_SUCCESS;
     }
   }
