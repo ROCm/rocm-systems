@@ -92,6 +92,134 @@ typedef struct SDMA_PKT_COPY_LINEAR_TAG {
 static_assert(sizeof(SDMA_PKT_COPY_LINEAR) == 7 * sizeof(unsigned int),
               "SDMA PKT Linear doesn't have 7 dwords");
 
+/*
+ * Linear sub-window copy (gfx9 SDMA, OP=1 SUB_OP=4): copies a rect_x * rect_y * rect_z box of
+ * 2^element-byte elements. Addresses are DWORD aligned; offset_x carries the sub-DWORD remainder
+ * in elements. Pitch and slice pitch are in elements and, like the rect sizes, encoded minus one.
+ */
+typedef struct SDMA_PKT_COPY_LINEAR_SUB_WINDOW_TAG {
+  static const unsigned int pitch_bits = 19;
+  static const unsigned int slice_bits = 28;
+  static const unsigned int rect_xy_bits = 14;
+  static const unsigned int rect_z_bits = 11;
+
+  union {
+    struct {
+      unsigned int op : 8;
+      unsigned int sub_op : 8;
+      unsigned int reserved_0 : 13;
+      unsigned int element : 3;
+    };
+    unsigned int DW_0_DATA;
+  } HEADER_UNION;
+
+  union {
+    struct {
+      unsigned int src_addr_31_0 : 32;
+    };
+    unsigned int DW_1_DATA;
+  } SRC_ADDR_LO_UNION;
+
+  union {
+    struct {
+      unsigned int src_addr_63_32 : 32;
+    };
+    unsigned int DW_2_DATA;
+  } SRC_ADDR_HI_UNION;
+
+  union {
+    struct {
+      unsigned int src_offset_x : 14;
+      unsigned int reserved_0 : 2;
+      unsigned int src_offset_y : 14;
+      unsigned int reserved_1 : 2;
+    };
+    unsigned int DW_3_DATA;
+  } SRC_PARAMETER_1_UNION;
+
+  union {
+    struct {
+      unsigned int src_offset_z : 11;
+      unsigned int reserved_0 : 2;
+      unsigned int src_pitch : pitch_bits;
+    };
+    unsigned int DW_4_DATA;
+  } SRC_PARAMETER_2_UNION;
+
+  union {
+    struct {
+      unsigned int src_slice_pitch : slice_bits;
+      unsigned int reserved_0 : 4;
+    };
+    unsigned int DW_5_DATA;
+  } SRC_PARAMETER_3_UNION;
+
+  union {
+    struct {
+      unsigned int dst_addr_31_0 : 32;
+    };
+    unsigned int DW_6_DATA;
+  } DST_ADDR_LO_UNION;
+
+  union {
+    struct {
+      unsigned int dst_addr_63_32 : 32;
+    };
+    unsigned int DW_7_DATA;
+  } DST_ADDR_HI_UNION;
+
+  union {
+    struct {
+      unsigned int dst_offset_x : 14;
+      unsigned int reserved_0 : 2;
+      unsigned int dst_offset_y : 14;
+      unsigned int reserved_1 : 2;
+    };
+    unsigned int DW_8_DATA;
+  } DST_PARAMETER_1_UNION;
+
+  union {
+    struct {
+      unsigned int dst_offset_z : 11;
+      unsigned int reserved_0 : 2;
+      unsigned int dst_pitch : pitch_bits;
+    };
+    unsigned int DW_9_DATA;
+  } DST_PARAMETER_2_UNION;
+
+  union {
+    struct {
+      unsigned int dst_slice_pitch : slice_bits;
+      unsigned int reserved_0 : 4;
+    };
+    unsigned int DW_10_DATA;
+  } DST_PARAMETER_3_UNION;
+
+  union {
+    struct {
+      unsigned int rect_x : rect_xy_bits;
+      unsigned int reserved_0 : 2;
+      unsigned int rect_y : rect_xy_bits;
+      unsigned int reserved_1 : 2;
+    };
+    unsigned int DW_11_DATA;
+  } RECT_PARAMETER_1_UNION;
+
+  union {
+    struct {
+      unsigned int rect_z : rect_z_bits;
+      unsigned int reserved_0 : 5;
+      unsigned int dst_swap : 2;
+      unsigned int reserved_1 : 6;
+      unsigned int src_swap : 2;
+      unsigned int reserved_2 : 6;
+    };
+    unsigned int DW_12_DATA;
+  } RECT_PARAMETER_2_UNION;
+} SDMA_PKT_COPY_LINEAR_SUB_WINDOW, *PSDMA_PKT_COPY_LINEAR_SUB_WINDOW;
+static_assert(sizeof(SDMA_PKT_COPY_LINEAR_SUB_WINDOW) == 13 * sizeof(unsigned int),
+              "SDMA PKT Linear Sub-Window doesn't have 13 dwords");
+
 typedef struct SDMA_PKT_WRITE_UNTILED_TAG {
   union {
     struct {

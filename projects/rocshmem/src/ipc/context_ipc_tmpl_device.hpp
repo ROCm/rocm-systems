@@ -986,8 +986,11 @@ __device__ inline int IPCContext::tile_put(void* dst_data, const void* src_data,
     return ROCSHMEM_ERROR;
   }
 
-  tile_memcpy_rma<MemcpyKind::Put, TileScope::Lane>(remote_base, src_data, dst_strides, src_strides,
-                                                    start_coord, boundary, ndim, element_size);
+  ipcImpl_.ipcTileCopy<MemcpyKind::Put, TileScope::Lane>(
+      tile_make_view(remote_base, src_data, dst_strides, src_strides, start_coord, boundary, ndim,
+                     element_size),
+      pe);
+
   ipcImpl_.ipcQuiet();
   return ROCSHMEM_SUCCESS;
 }
@@ -1005,8 +1008,10 @@ __device__ inline int IPCContext::tile_put_wave(void* dst_data, const void* src_
     return ROCSHMEM_ERROR;
   }
 
-  tile_memcpy_rma<MemcpyKind::Put, TileScope::Wave>(remote_base, src_data, dst_strides, src_strides,
-                                                    start_coord, boundary, ndim, element_size);
+  ipcImpl_.ipcTileCopy<MemcpyKind::Put, TileScope::Wave>(
+      tile_make_view(remote_base, src_data, dst_strides, src_strides, start_coord, boundary, ndim,
+                     element_size),
+      pe);
   if (is_thread_zero_in_wave()) {
     ipcImpl_.ipcQuiet();
   }
@@ -1025,8 +1030,10 @@ __device__ inline int IPCContext::tile_put_wg(void* dst_data, const void* src_da
     return ROCSHMEM_ERROR;
   }
 
-  tile_memcpy_rma<MemcpyKind::Put, TileScope::Wg>(remote_base, src_data, dst_strides, src_strides,
-                                                  start_coord, boundary, ndim, element_size);
+  ipcImpl_.ipcTileCopy<MemcpyKind::Put, TileScope::Wg>(
+      tile_make_view(remote_base, src_data, dst_strides, src_strides, start_coord, boundary, ndim,
+                     element_size),
+      pe);
   if (get_flat_block_id() == 0) {
     ipcImpl_.ipcQuiet();
   }
@@ -1047,8 +1054,10 @@ __device__ inline int IPCContext::tile_get(void* dst_data, const void* src_data,
     return ROCSHMEM_ERROR;
   }
 
-  tile_memcpy_rma<MemcpyKind::Get, TileScope::Lane>(dst_data, remote_base, dst_strides, src_strides,
-                                                    start_coord, boundary, ndim, element_size);
+  ipcImpl_.ipcTileCopy<MemcpyKind::Get, TileScope::Lane>(
+      tile_make_view(dst_data, remote_base, dst_strides, src_strides, start_coord, boundary, ndim,
+                     element_size),
+      pe);
   ipcImpl_.ipcQuiet();
   return ROCSHMEM_SUCCESS;
 }
@@ -1066,8 +1075,10 @@ __device__ inline int IPCContext::tile_get_wave(void* dst_data, const void* src_
     return ROCSHMEM_ERROR;
   }
 
-  tile_memcpy_rma<MemcpyKind::Get, TileScope::Wave>(dst_data, remote_base, dst_strides, src_strides,
-                                                    start_coord, boundary, ndim, element_size);
+  ipcImpl_.ipcTileCopy<MemcpyKind::Get, TileScope::Wave>(
+      tile_make_view(dst_data, remote_base, dst_strides, src_strides, start_coord, boundary, ndim,
+                     element_size),
+      pe);
   if (is_thread_zero_in_wave()) {
     ipcImpl_.ipcQuiet();
   }
@@ -1086,8 +1097,10 @@ __device__ inline int IPCContext::tile_get_wg(void* dst_data, const void* src_da
     return ROCSHMEM_ERROR;
   }
 
-  tile_memcpy_rma<MemcpyKind::Get, TileScope::Wg>(dst_data, remote_base, dst_strides, src_strides,
-                                                  start_coord, boundary, ndim, element_size);
+  ipcImpl_.ipcTileCopy<MemcpyKind::Get, TileScope::Wg>(
+      tile_make_view(dst_data, remote_base, dst_strides, src_strides, start_coord, boundary, ndim,
+                     element_size),
+      pe);
   if (get_flat_block_id() == 0) {
     ipcImpl_.ipcQuiet();
   }

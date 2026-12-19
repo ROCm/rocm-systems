@@ -299,6 +299,112 @@ __device__ __forceinline__ T uncached_load(T* src) {
   return val;
 }
 
+__device__ __forceinline__ void wait_on_vmem_stores([[maybe_unused]] int waits) {
+#if defined(__GFX12__)
+  switch (waits) {
+  case 15:
+    asm volatile("s_wait_storecnt 15" ::: "memory");
+    break;
+  case 14:
+    asm volatile("s_wait_storecnt 14" ::: "memory");
+    break;
+  case 13:
+    asm volatile("s_wait_storecnt 13" ::: "memory");
+    break;
+  case 12:
+    asm volatile("s_wait_storecnt 12" ::: "memory");
+    break;
+  case 11:
+    asm volatile("s_wait_storecnt 11" ::: "memory");
+    break;
+  case 10:
+    asm volatile("s_wait_storecnt 10" ::: "memory");
+    break;
+  case 9:
+    asm volatile("s_wait_storecnt 9" ::: "memory");
+    break;
+  case 8:
+    asm volatile("s_wait_storecnt 8" ::: "memory");
+    break;
+  case 7:
+    asm volatile("s_wait_storecnt 7" ::: "memory");
+    break;
+  case 6:
+    asm volatile("s_wait_storecnt 6" ::: "memory");
+    break;
+  case 5:
+    asm volatile("s_wait_storecnt 5" ::: "memory");
+    break;
+  case 4:
+    asm volatile("s_wait_storecnt 4" ::: "memory");
+    break;
+  case 3:
+    asm volatile("s_wait_storecnt 3" ::: "memory");
+    break;
+  case 2:
+    asm volatile("s_wait_storecnt 2" ::: "memory");
+    break;
+  case 1:
+    asm volatile("s_wait_storecnt 1" ::: "memory");
+    break;
+  default:
+    asm volatile("s_wait_storecnt 0" ::: "memory");
+    break;
+  }
+#elif defined(__gfx90a__) || defined(__gfx942__) || defined(__gfx950__) || defined(__GFX11__)
+  switch (waits) {
+  case 15:
+    asm volatile("s_waitcnt vmcnt(15)" ::: "memory");
+    break;
+  case 14:
+    asm volatile("s_waitcnt vmcnt(14)" ::: "memory");
+    break;
+  case 13:
+    asm volatile("s_waitcnt vmcnt(13)" ::: "memory");
+    break;
+  case 12:
+    asm volatile("s_waitcnt vmcnt(12)" ::: "memory");
+    break;
+  case 11:
+    asm volatile("s_waitcnt vmcnt(11)" ::: "memory");
+    break;
+  case 10:
+    asm volatile("s_waitcnt vmcnt(10)" ::: "memory");
+    break;
+  case 9:
+    asm volatile("s_waitcnt vmcnt(9)" ::: "memory");
+    break;
+  case 8:
+    asm volatile("s_waitcnt vmcnt(8)" ::: "memory");
+    break;
+  case 7:
+    asm volatile("s_waitcnt vmcnt(7)" ::: "memory");
+    break;
+  case 6:
+    asm volatile("s_waitcnt vmcnt(6)" ::: "memory");
+    break;
+  case 5:
+    asm volatile("s_waitcnt vmcnt(5)" ::: "memory");
+    break;
+  case 4:
+    asm volatile("s_waitcnt vmcnt(4)" ::: "memory");
+    break;
+  case 3:
+    asm volatile("s_waitcnt vmcnt(3)" ::: "memory");
+    break;
+  case 2:
+    asm volatile("s_waitcnt vmcnt(2)" ::: "memory");
+    break;
+  case 1:
+    asm volatile("s_waitcnt vmcnt(1)" ::: "memory");
+    break;
+  default:
+    asm volatile("s_waitcnt vmcnt(0)" ::: "memory");
+    break;
+  }
+#endif
+}
+
 }  // namespace rocshmem
 
 #endif  // LIBRARY_SRC_ASSEMBLY_HPP_

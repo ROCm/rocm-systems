@@ -74,23 +74,29 @@ if(NOT ROCSHMEM_NATIVE_LINK_JOBS MATCHES "^[1-9][0-9]*$")
   message(FATAL_ERROR "ROCSHMEM_NATIVE_LINK_JOBS must be a positive integer")
 endif()
 
+include(CheckCXXCompilerFlag)
+
 function(_rocshmem_set_native_link_jobs target)
   if(NOT ROCSHMEM_NATIVE_LINK_JOBS GREATER 1)
     return()
   endif()
-  if(NOT HIP_CLANG_SUPPORTS_PARALLEL_JOBS)
-    message(WARNING
-      "HIP --offload-jobs is unavailable; linking ${target} with one device-link job")
-    return()
-  endif()
   if(DEFINED HIP_CLANG_NUM_PARALLEL_JOBS AND HIP_CLANG_NUM_PARALLEL_JOBS GREATER 1)
     message(WARNING
-      "HIP_CLANG_NUM_PARALLEL_JOBS already sets --offload-jobs; "
+      "HIP_CLANG_NUM_PARALLEL_JOBS already sets parallel link jobs; "
       "skipping ROCSHMEM_NATIVE_LINK_JOBS for ${target}")
     return()
   endif()
-  target_link_options(${target} PRIVATE
-    "--offload-jobs=${ROCSHMEM_NATIVE_LINK_JOBS}")
+  check_cxx_compiler_flag("--offload-jobs=1" ROCSHMEM_SUPPORTS_OFFLOAD_JOBS)
+  if(ROCSHMEM_SUPPORTS_OFFLOAD_JOBS)
+    target_link_options(${target} PRIVATE
+      "--offload-jobs=${ROCSHMEM_NATIVE_LINK_JOBS}")
+  elseif(HIP_CLANG_SUPPORTS_PARALLEL_JOBS)
+    target_link_options(${target} PRIVATE
+      "-parallel-jobs=${ROCSHMEM_NATIVE_LINK_JOBS}")
+  else()
+    message(WARNING
+      "HIP --offload-jobs and -parallel-jobs are unavailable; linking ${target} with one device-link job")
+  endif()
 endfunction()
 
 option(BUILD_CTESTS "Register tests with CTest for tier-based execution" ON)
