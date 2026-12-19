@@ -375,6 +375,11 @@ class Command : public Event {
   GraphPacketCaptureContext* graphCapture_ = nullptr;  //!< Capture context, owned by the graph node
  protected:
   bool cpu_wait_ = false;  //!< If true, then the command was issued for CPU/GPU sync
+  //! The CPU wait runs in HostQueue::WaitFinish(), not enqueue(). Set before enqueue() and not
+  //! changed, so enqueue() can read it after the marker is visible to the other threads, which
+  //! may already have claimed cpu_wait_pending_
+  bool defer_cpu_wait_ = false;
+  std::atomic<bool> cpu_wait_pending_{false};  //!< A deferred CPU wait nobody has claimed yet
 
   //! The Events that need to complete before this command is submitted.
   EventWaitList eventWaitList_;
@@ -582,6 +587,17 @@ class Command : public Event {
 
   //! Check if this command(should be a marker) requires CPU wait
   bool CpuWaitRequested() const { return cpu_wait_; }
+
+  //! Before enqueue(): enqueue() submits this CPU-wait marker without waiting for it, and the
+  //! first HostQueue::WaitFinish() on it completes it (direct dispatch only)
+  void DeferCpuWait() {
+    assert(cpu_wait_ && "Only a CPU-wait marker can defer its wait");
+    defer_cpu_wait_ = true;
+    cpu_wait_pending_.store(true, std::memory_order_relaxed);
+  }
+  //! True for exactly one caller, which must then complete the deferred CPU wait: another thread
+  //! syncing the same queue can get this marker as the queue's last command and wait for it too
+  bool ClaimDeferredCpuWait() { return defer_cpu_wait_ && cpu_wait_pending_.exchange(false); }
 };
 
 class UserEvent : public Command {
