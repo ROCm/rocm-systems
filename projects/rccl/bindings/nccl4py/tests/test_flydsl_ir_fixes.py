@@ -8,15 +8,9 @@
 Two symbol families exist only when RCCL is built with those fixes, so
 every test here skips rather than fails against a stock build:
 
-* **ncclDevComm_\\* accessors** -- previously declared ``NCCL_IR_EXTERN_C``
-  rather than ``NCCL_IR_EXPORT``, so ``globaldce`` stripped them and zero
-  ``@ncclDevComm*`` defines reached the artifact.
-
-* **The [D] ``_P`` shims** -- flat variants of entry points that take
-  ``ncclCoopAny`` by value. The originals cannot be expressed by a scalar
-  FFI *and* cannot be lowered by AMDGPU (``Unknown type!`` at
-  ``ValueTypes.cpp:254``), so before the shims these were unreachable from
-  FlyDSL by two independent mechanisms.
+* the ``ncclDevComm_*`` accessors, exported with ``NCCL_IR_EXPORT``;
+* the [D] ``_P`` shims, pointer-taking variants of the entry points that
+  take ``ncclCoopAny`` by value.
 """
 
 from __future__ import annotations

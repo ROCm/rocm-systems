@@ -35,13 +35,25 @@ torch = pytest.importorskip("torch")
 flyc = pytest.importorskip("flydsl.compiler")
 fx = pytest.importorskip("flydsl.expr")
 
-from nccl.core.device.flydsl import COOP_ANY_BYTES, ops  # noqa: E402
+from nccl.core.device.flydsl import COOP_ANY_BYTES, _bitcode, ops  # noqa: E402
 
-pytestmark = pytest.mark.skipif(
-    not torch.cuda.is_available(), reason="requires a GPU"
-)
+COOP_SYMS = ["ncclCoopAnyInitThread", "ncclCoopAnyInitWarp",
+             "ncclCoopAnyInitLanes", "ncclCoopAnyInitWarpSpan",
+             "ncclCoopAnyInitCta", "ncclCoopThreadRank", "ncclCoopSize",
+             "ncclCoopNumThreads", "ncclCoopSync"]
 
-WARP = 64  # gfx9 wave64; asserted by test_warp_size_is_what_we_assume
+pytestmark = [
+    pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a GPU"),
+    pytest.mark.skipif(
+        not _bitcode.has_symbols(COOP_SYMS),
+        reason="librccl_device.bc not found, or it lacks the coop entry points",
+    ),
+]
+
+#: Every expectation below is derived from the wave size, as IR_test.cpp
+#: derives it from warpSize: 64 on gfx9, 32 on gfx12.
+WARP = (torch.cuda.get_device_properties(0).warp_size
+        if torch.cuda.is_available() else 64)
 
 
 def _coop_scratch(n_threads):
@@ -118,11 +130,6 @@ def _check(results, exp_size, exp_rank):
         er = exp_rank(t)
         if er is not None:
             assert rank == er, f"tid={t}: rank {rank} != {er}"
-
-
-def test_warp_size_is_what_we_assume():
-    """Every expectation below is derived from the wave size."""
-    assert torch.cuda.get_device_properties(0).warp_size == WARP
 
 
 # ---------------------------------------------------------------------------
@@ -207,32 +214,39 @@ def test_b3_coop_init_lanes(name):
     Critical: ``nccl::utility::lanemask_lt()`` is still **32-bit** on AMD
     wave64 (``hip_compat.h`` returns ``0xFFFFFFFF`` for any lane >= 32), so
     ``thread_rank()`` is not the lane index for the upper half of the wave.
-    B3a in IR_test.cpp returns -1 (skip) for ``t >= 32`` for exactly this
-    reason, and the bitcode agrees -- LLVM proved the return range of
-    ``thread_rank<ncclCoopLanes>`` is ``range(i32 0, 33)``, i.e. it can
-    never exceed 32 regardless of lane.
+    B3a in IR_test.cpp skips the rank of lanes ``t >= 32`` under the full
+    mask for exactly this reason, and the bitcode agrees -- LLVM proved the
+    return range of ``thread_rank<ncclCoopLanes>`` is ``range(i32 0, 33)``,
+    i.e. it can never exceed 32 regardless of lane.  Under the other masks
+    the upper lanes' ranks are still exact: lane 63 alone in ``upper_lane``
+    has rank 0.
 
     Asserting true 64-lane ranks here would be asserting a feature RCCL
     does not currently have on AMD. See ``test_b3_upper_lane_rank_is_
     capped_on_wave64``, which pins the limitation deliberately.
+
+    ``size()`` and ``num_threads()`` are the mask's popcount on every lane,
+    members or not, so both are checked on all of them; the rank only on
+    members.
     """
+    if name == "upper_lane" and WARP < 64:
+        pytest.skip("requires a 64-lane wave")
     mask = MASKS[name]
-    results = _run_lanes(mask)
     popcount = bin(mask & ((1 << WARP) - 1)).count("1")
-    for t, (size, rank, nthreads) in enumerate(results):
-        if not ((mask >> t) & 1):
-            continue  # not in the group; RCCL leaves these unspecified
-        assert size == popcount, f"tid={t}: size {size} != {popcount}"
-        assert nthreads == size
-        if WARP >= 64 and t >= 32:
-            continue  # 32-bit lanemask_lt; see docstring
-        assert rank == _lane_rank_in_mask(mask, t)
+
+    def exp_rank(t):
+        if name == "full" and WARP >= 64 and t >= 32:
+            return None  # 32-bit lanemask_lt; see docstring
+        return _lane_rank_in_mask(mask, t)
+
+    _check(_run_lanes(mask), lambda t: popcount, exp_rank)
 
 
 def test_b3_upper_lane_rank_is_capped_on_wave64():
     """Pin the 32-bit-lanemask limitation rather than leaving it implicit.
 
-    This asserts the CURRENT AMD behavior, not the desirable one. If RCCL
+    This asserts the CURRENT AMD behavior, not the desirable one. Under the
+    full mask, lanes 32 to 63 all get ``popc(0xFFFFFFFF) = 32``. If RCCL
     ever widens ``nccl_lanemask_lt`` to 64 bits, this test fails and the
     skip in ``test_b3_coop_init_lanes`` should be removed with it.
     """
@@ -240,23 +254,23 @@ def test_b3_upper_lane_rank_is_capped_on_wave64():
         pytest.skip("requires a 64-lane wave")
     results = _run_lanes((1 << 64) - 1)
     ranks_upper = [results[t][1] for t in range(32, 64)]
-    assert max(ranks_upper) <= 32, (
-        "thread_rank now exceeds 32 for upper lanes -- lanemask_lt may have "
-        "been widened to 64-bit. Remove the t>=32 skip in "
-        "test_b3_coop_init_lanes."
+    assert ranks_upper == [32] * 32, (
+        f"thread_rank of lanes 32-63 is {ranks_upper}, not 32 each -- "
+        "lanemask_lt may have been widened to 64-bit. Remove the t>=32 skip "
+        "in test_b3_coop_init_lanes."
     )
 
 
 def test_b3_ignores_nonexistent_lanes():
     """Ported from B3e: mask 0xffffffff00000000, expected size 32 on wave64.
 
-    The upper-half bits survive ``ncclCoopLaneWindow`` masking, so the
-    group is the 32 upper lanes -- not 64, and not 0.
+    On wave64 the upper-half bits survive ``ncclCoopLaneWindow`` masking, so
+    the group is the 32 upper lanes -- not 64, and not 0.  On wave32 the
+    window is the low 32 bits, so the group is empty.
     """
     mask = 0xFFFFFFFF00000000
-    results = _run_lanes(mask)
     expected = 32 if WARP > 32 else 0
-    assert results[0][0] == expected
+    _check(_run_lanes(mask), lambda t: expected, lambda t: None)
 
 
 # ---------------------------------------------------------------------------
@@ -332,13 +346,17 @@ def _make_sync_kernel(init_name):
 
 
 @pytest.mark.parametrize(
-    "init_name",
-    ["coop_init_thread", "coop_init_warp", "coop_init_cta"],
+    "init_name,n",
+    [("coop_init_thread", WARP), ("coop_init_warp", WARP),
+     ("coop_init_cta", 2 * WARP)],
 )
-def test_b6_coop_sync(init_name):
-    """Completion check: a hung sync shows up as a slot still zero."""
+def test_b6_coop_sync(init_name, n):
+    """Completion check: a hung sync shows up as a slot still zero.
+
+    The CTA case spans two waves, as B6 in IR_test.cpp does with 128
+    threads, so its sync has to wait on the other wave.
+    """
     k = _make_sync_kernel(init_name)
-    n = WARP
     scr = _coop_scratch(n)
     out = torch.zeros(n, dtype=torch.int32, device="cuda")
     olo, ohi = ops.split_pointer(out.data_ptr())
@@ -381,20 +399,25 @@ def test_byvalue_symbols_are_not_bound(tmp_path):
     Checked against the signatures in the bitcode rather than the names:
     ``slim_bitcode`` refuses to keep any struct-by-value parameter.
     """
-    from nccl.core.device.flydsl import SYMBOLS, _bitcode
+    from nccl.core.device.flydsl import SYMBOLS
 
     bc = _bitcode.find_bitcode()
     bound = sorted(set(SYMBOLS) & _bitcode.exported_symbols(bc))
     _bitcode.slim_bitcode(bc, bound, out=tmp_path / "slim.bc", cache=False)
 
 
+@pytest.mark.skipif(
+    not _bitcode.has_symbols(["ncclLsaBarrierSessionArrive_P"]),
+    reason="_P shims absent: RCCL built without the [D] shim layer",
+)
 def test_unmarked_symbols_are_in_the_bitcode():
-    """A binding the bitcode may lack must be marked ``requires_fix``.
+    """A bitcode with the shim layer defines every row not marked ``requires_fix``.
 
-    Without the marker a test would hard-fail rather than skip on a build
-    without it, which turns a missing feature into a false regression.
+    Most rows are ``_P``/``_X`` shims that came with that layer, so an older
+    bitcode lacks them and the test skips there.  Binding a missing symbol
+    raises, so this catches a misspelt or unexported row before a kernel
+    does.
     """
-    from nccl.core.device.flydsl import _bitcode
     from nccl.core.device.flydsl._ops import BASE_SYMBOLS
 
     available = _bitcode.exported_symbols()
