@@ -1605,8 +1605,8 @@ typedef struct hipExternalSemaphoreWaitParams_st {
 } hipExternalSemaphoreWaitParams;
 
 /**
- * Internal use only. This API may change in the future
- * Pre-Compiled header for online compilation
+ * Deprecated. HIP no longer embeds a pre-compiled header, so this always
+ * returns a null pointer and a size of 0. Kept for binary compatibility.
  */
 void __hipGetPCH(const char** pch, unsigned int* size);
 
