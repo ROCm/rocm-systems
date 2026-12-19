@@ -470,18 +470,37 @@ void RdcMetricFetcherImpl::get_pcie_throughput(const RdcFieldKey& key) {
 }
 
 // Whether GPU index gpu_index, as rdc_device_get_all() lists it, is one partition of a GPU split
-// into several: AMD SMI lists the partitions of a split GPU on one socket, so that socket has more
+// into several. AMD SMI lists the partitions of a split GPU on one socket, so that socket has more
 // than one slot in the GPU table (RdcPartitionImpl counts such a GPU as one partition by the same
-// rule). Any other entity index, such as a partition instance's, is past the table.
+// rule). When only one partition of a split GPU is visible, as in a container that opens one, its
+// socket has one slot: then a nonzero KFD partition ID marks a partition other than the first,
+// which cannot read its GPU's partition count, and a count above one marks the first. The slot
+// count needs no AMD SMI call and comes first; the count, for which AMD SMI also reads the GPU's
+// gpu_metrics, comes last. Any other entity index, such as a partition instance's, is past the
+// table.
 static bool is_partition_of_split_gpu(uint32_t gpu_index) {
   const std::shared_ptr<const GpuHandleTable> table = get_flat_gpu_table();
   if (gpu_index >= table->size()) {
     return false;
   }
-  const uint32_t socket = (*table)[gpu_index].socket_index;
-  return std::count_if(table->begin(), table->end(), [socket](const GpuHandleEntry& entry) {
-           return entry.socket_index == socket;
-         }) > 1;
+  const GpuHandleEntry& gpu = (*table)[gpu_index];
+  const uint32_t socket = gpu.socket_index;
+  if (std::count_if(table->begin(), table->end(), [socket](const GpuHandleEntry& entry) {
+        return entry.socket_index == socket;
+      }) > 1) {
+    return true;
+  }
+  if (!gpu.available) {
+    return false;  // reads nothing either way
+  }
+  uint32_t partition_id = 0;
+  if (get_kfd_partition_id(gpu.handle, &partition_id) == AMDSMI_STATUS_SUCCESS &&
+      !smi_not_available(partition_id) && partition_id != 0) {
+    return true;
+  }
+  uint16_t num_partitions = 0;
+  return get_num_partition(gpu_index, &num_partitions) == AMDSMI_STATUS_SUCCESS &&
+         num_partitions > 1;
 }
 
 // The GFX activity of a partition: the rounded mean busy percentage of the XCCs its own partition
