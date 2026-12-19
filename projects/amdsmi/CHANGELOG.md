@@ -197,6 +197,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - Corrected `counter_resolution` from 15.3 to 15.2587890625 microjoules per count, exactly 2^-16 joules per count.
   - Clarified the energy-counter documentation in `amdsmi_gpu_metrics_t` and `amdsmi_get_energy_count()`. Socket power remains in watts and counter resolution remains in microjoules per count; public signatures, structure layouts and binary ABI are unchanged.
 
+- **Fixed the documented units of `amdsmi_process_info_t`'s `vram_usage` and `cu_occupancy`** (documentation-only ABI change).  
+  - The header gave `vram_usage` in MB and `cu_occupancy` as a percent; `amdsmi_get_gpu_compute_process_info()` and `amdsmi_get_gpu_compute_process_info_by_pid()` return bytes and a number of compute units.
+
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
 
