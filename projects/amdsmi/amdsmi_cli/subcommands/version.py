@@ -106,14 +106,17 @@ class VersionCommands:
             self.logger.output["nic_driver_version"] = nic_version_str
         elif args.nic_version:
             try:
-                ainic_device_handles = self.helpers.get_ainic_handles()
-                for nic_id, device_handle in enumerate(ainic_device_handles):
-                    nic_info = amdsmi_interface.amdsmi_get_ainic_info(device_handle, True)
-                    if nic_version_str != "":
-                        nic_version_str += ", "
-                    nic_version_str += (
-                        nic_info["DRIVER"]["NAME"] + "." + nic_info["DRIVER"]["VERSION"]
-                    )
+                nic_versions = []
+                for device_handle in self.helpers.get_ainic_handles():
+                    # A failed read shows on its own NIC, not in place of every NIC's version.
+                    try:
+                        nic_info = amdsmi_interface.amdsmi_get_ainic_info(device_handle, True)
+                        driver = nic_info["DRIVER"]
+                        nic_versions.append(driver["NAME"] + "." + driver["VERSION"])
+                    except amdsmi_exception.AmdSmiLibraryException as e:
+                        nic_versions.append(e.get_error_info())
+                if nic_versions:
+                    nic_version_str = ", ".join(nic_versions)
             except amdsmi_exception.AmdSmiLibraryException as e:
                 nic_version_str = e.get_error_info()
             self.logger.output["nic_driver_version"] = nic_version_str
