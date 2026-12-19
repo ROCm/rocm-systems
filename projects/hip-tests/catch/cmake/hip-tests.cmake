@@ -44,6 +44,49 @@ function(hip_add_exe_to_target)
 
 endfunction()
 
+# Registers a ctest that runs one Catch2 test case of TARGET with ENVIRONMENT set, for flags
+# that must be in place before HIP init. The test is added to the build tree and to the
+# installed package. catch_discover_tests can't express this: the same test case is often
+# registered more than once with different values, and its include file name ignores both
+# TEST_SUFFIX and PROPERTIES.
+function(hip_add_env_test)
+  cmake_parse_arguments(PARSE_ARGV 0 ARG "" "NAME;TARGET;TEST_CASE" "ENVIRONMENT")
+  add_test(NAME ${ARG_NAME}
+    COMMAND ${CMAKE_COMMAND} -E env ${ARG_ENVIRONMENT}
+      $<TARGET_FILE:${ARG_TARGET}> "${ARG_TEST_CASE}")
+  if(DEFINED HIP_TEST_LABELS)
+    set_tests_properties(${ARG_NAME} PROPERTIES LABELS "${HIP_TEST_LABELS}")
+  endif()
+
+  # Must not match the "<target>-*_include.cmake" glob in hip_gen_exe_target, or a stale copy
+  # would be installed twice. EXE_PATH and LIB_PATH are defined by the header that
+  # relative_paths.py prepends at install time.
+  set(include_file "${CMAKE_CURRENT_BINARY_DIR}/${ARG_TARGET}_env_include.cmake")
+  get_property(include_files GLOBAL PROPERTY G_HIP_ENV_TEST_INCLUDE_FILES)
+  if(NOT include_file IN_LIST include_files)
+    file(WRITE "${include_file}" [=[
+set(_env_test_dl_mods)
+foreach(_path IN LISTS LIB_PATH)
+  list(PREPEND _env_test_dl_mods "LD_LIBRARY_PATH=path_list_prepend:${_path}")
+endforeach()
+]=])
+    set_property(GLOBAL APPEND PROPERTY G_HIP_ENV_TEST_INCLUDE_FILES "${include_file}")
+    set_property(GLOBAL APPEND PROPERTY G_INSTALL_CTEST_INCLUDE_FILES "${include_file}")
+  endif()
+
+  set(EXE_NAME "${ARG_TARGET}${CMAKE_EXECUTABLE_SUFFIX}")
+  set(LABELS "${HIP_TEST_LABELS}")
+  string(CONFIGURE [=[
+add_test([==[@ARG_NAME@]==] "${EXE_PATH}/@EXE_NAME@" [==[@ARG_TEST_CASE@]==])
+set_tests_properties([==[@ARG_NAME@]==] PROPERTIES
+  WORKING_DIRECTORY "${EXE_PATH}"
+  ENVIRONMENT [==[@ARG_ENVIRONMENT@]==]
+  ENVIRONMENT_MODIFICATION "${_env_test_dl_mods}"
+  LABELS [==[@LABELS@]==])
+]=] test_commands @ONLY)
+  file(APPEND "${include_file}" "${test_commands}")
+endfunction()
+
 function(hip_gen_exe_target)
   set(options)
   set(args NAME TEST_TARGET_NAME PLATFORM COMPILE_OPTIONS STANDALONE_FLAG)
