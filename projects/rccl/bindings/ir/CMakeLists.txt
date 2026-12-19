@@ -452,18 +452,19 @@ string(REPLACE ";" "," RCCL_DEVICE_BC_PUBLIC_API_CSV "${RCCL_DEVICE_BC_PUBLIC_AP
 # BITCODE_LIB_ARCH keeps the historical paths (obj/llvm_ir/librccl_device.*,
 # lib/librccl_device.bc); every arch, BITCODE_LIB_ARCH included, also gets
 # lib/librccl_device.<arch>.bc, which the FlyDSL loader prefers.
-# The loader would also prefer a per-arch file left by an earlier configure with
-# a different arch list, which nothing rebuilds, so remove those here.
-file(GLOB _rccl_ir_bc_on_disk ${LIBDIR}/librccl_device.gfx*.bc)
-foreach(_bc ${_rccl_ir_bc_on_disk})
-  get_filename_component(_bc_name ${_bc} NAME)
-  string(REGEX REPLACE "^librccl_device\\.(.*)\\.bc$" "\\1" _bc_arch "${_bc_name}")
-  list(FIND RCCL_IR_BITCODE_ARCHS "${_bc_arch}" _bc_idx)
-  if(_bc_idx EQUAL -1)
-    message(STATUS "RCCL IR: removing ${_bc_name}: ${_bc_arch} is not in BITCODE_LIB_ARCH{,S}")
-    file(REMOVE ${_bc})
+# The loader would also prefer a per-arch file an earlier configure emitted for
+# an arch since dropped from the list, which nothing rebuilds, so remove those.
+# Only archs this build emitted are removed: the ir-device suite runs the
+# standalone Makefile against the same lib/.
+foreach(_arch ${RCCL_IR_BITCODE_ARCHS_EMITTED})
+  list(FIND RCCL_IR_BITCODE_ARCHS "${_arch}" _idx)
+  if(_idx EQUAL -1 AND EXISTS ${LIBDIR}/librccl_device.${_arch}.bc)
+    message(STATUS "RCCL IR: removing librccl_device.${_arch}.bc: ${_arch} is not in BITCODE_LIB_ARCH{,S}")
+    file(REMOVE ${LIBDIR}/librccl_device.${_arch}.bc)
   endif()
 endforeach()
+set(RCCL_IR_BITCODE_ARCHS_EMITTED "${RCCL_IR_BITCODE_ARCHS}" CACHE INTERNAL
+    "Archs emitted as lib/librccl_device.<arch>.bc by the last configure")
 rccl_ir_add_bitcode(${BITCODE_LIB_ARCH} ${OBJDIR} ${FINAL_BC})
 set(FINAL_BC_PER_ARCH)
 foreach(_arch ${RCCL_IR_BITCODE_ARCHS})

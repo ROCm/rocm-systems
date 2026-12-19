@@ -11,7 +11,10 @@ standalone Makefile, then reads the generated clang rules:
 
   * every arch in BITCODE_LIB_ARCHS, plus BITCODE_LIB_ARCH, gets its own
     clang rule and lib/librccl_device.<arch>.bc;
-  * a lib/librccl_device.<arch>.bc for an arch no longer listed is removed;
+  * CMake removes a lib/librccl_device.<arch>.bc it emitted for an arch no
+    longer listed and keeps other per-arch files; the Makefile's llvm_ir keeps
+    them all (the ir-device suite shares a CMake build's lib/), its clean
+    removes them;
   * with ENABLE_ROCSHMEM_GIN (and the rocSHMEM sdma/ headers) the library
     compiles the proxy and Anvil SDMA GIN backends, never rocSHMEM GDA, and
     searches the staged sdma/ header directory; without it, proxy only.
@@ -88,21 +91,26 @@ def test_cmake_one_rule_and_file_per_arch(configure):
     assert "obj/llvm_ir/gfx942/librccl_device.bc.unoptimized" in rules
 
 
-def _stale_lib(libdir):
-    """lib/ as an earlier build with gfx942, gfx950 and gfx1100 left it."""
+def _lib_after_gfx1100_build(libdir):
+    """lib/ after this build emitted gfx950, gfx942 and gfx1100, and the other
+    build system (CMake or the Makefile) emitted gfx1250 into the same lib/."""
     libdir.mkdir(parents=True, exist_ok=True)
-    for name in ("librccl_device.bc", "librccl_device.gfx942.bc",
-                 "librccl_device.gfx950.bc", "librccl_device.gfx1100.bc"):
+    for name in ("librccl_device.bc", "librccl_device.gfx942.bc", "librccl_device.gfx950.bc",
+                 "librccl_device.gfx1100.bc", "librccl_device.gfx1250.bc"):
         (libdir / name).write_text("")
 
 
-def test_cmake_removes_per_arch_bitcode_no_longer_listed(configure, tmp_path):
+_KEPT = ["librccl_device.bc", "librccl_device.gfx1250.bc",
+         "librccl_device.gfx942.bc", "librccl_device.gfx950.bc"]
+
+
+def test_cmake_removes_per_arch_bitcode_it_no_longer_builds(configure, tmp_path):
+    configure("BITCODE_LIB_ARCH=gfx950", "BITCODE_LIB_ARCHS=gfx942;gfx1100")
     lib = tmp_path / "build" / "lib"
-    _stale_lib(lib)
+    _lib_after_gfx1100_build(lib)
     out, _ = configure("BITCODE_LIB_ARCH=gfx950", "BITCODE_LIB_ARCHS=gfx942")
     assert "RCCL IR: removing librccl_device.gfx1100.bc" in out
-    assert sorted(p.name for p in lib.iterdir()) == [
-        "librccl_device.bc", "librccl_device.gfx942.bc", "librccl_device.gfx950.bc"]
+    assert sorted(p.name for p in lib.iterdir()) == _KEPT
 
 
 def test_cmake_gin_proxy_only_without_rocshmem(configure):
@@ -141,13 +149,11 @@ def test_makefile_one_rule_per_arch(paths, tmp_path):
         assert f"-o {tmp_path}/lib/librccl_device.{arch}.bc" in out, arch
 
 
-def test_makefile_removes_per_arch_bitcode_no_longer_listed(paths, tmp_path):
-    _stale_lib(tmp_path / "lib")
-    out = _make_dry_run(paths, str(tmp_path), "BITCODE_LIB_ARCH=gfx950",
-                        "BITCODE_LIB_ARCHS=gfx942")
-    assert f"rm -f {tmp_path}/lib/librccl_device.gfx1100.bc\n" in out
-    assert _make_dry_run(paths, str(tmp_path), "BITCODE_LIB_ARCH=gfx950",
-                         "BITCODE_LIB_ARCHS=gfx942 gfx1100").count("rm -f") == 0
+def test_makefile_keeps_other_per_arch_bitcode_until_clean(paths, tmp_path):
+    # The ir-device suite runs llvm_ir once per ARCH against a CMake build's lib/.
+    _lib_after_gfx1100_build(tmp_path / "lib")
+    out = _make_dry_run(paths, str(tmp_path), "BITCODE_LIB_ARCH=gfx942")
+    assert "rm " not in out
     assert f"{tmp_path}/lib/librccl_device.gfx*.bc" in _make_dry_run(
         paths, str(tmp_path), goal="clean")
 
