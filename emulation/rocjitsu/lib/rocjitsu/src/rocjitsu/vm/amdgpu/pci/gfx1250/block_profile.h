@@ -33,6 +33,7 @@ inline constexpr PciBlockProfile kGfx1250Blocks = {
         {
             .version = kSdma710Ip,
             .driver_rings = kSdma71,
+            .direct_user_queues = nullptr,
         },
     .gc_hub = kGc121Hub,
     .mm_hub = kMmHub41,

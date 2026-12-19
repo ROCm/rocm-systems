@@ -87,6 +87,9 @@ SdmaRingStatus SdmaRingConsumer::latch(SdmaRingStatus outcome,
                                        std::optional<uint32_t> malformed_header) {
   if (outcome == SdmaRingStatus::Faulted || outcome == SdmaRingStatus::Malformed) {
     if (!terminal_) {
+      if (cursor() == 0) {
+        faulted_first_packet_bytes_ = packet_words_.size() * sizeof(uint32_t);
+      }
       if (malformed_header) {
         const uint32_t header = *malformed_header;
         util::Logger::warn(std::format("malformed SDMA packet (root or indirect): "
@@ -148,10 +151,10 @@ SdmaRingStatus SdmaRingConsumer::ensure_packet_bytes(uint64_t producer,
   const VmAccessOutcome outcome =
       ring_reader_.read(*access_, cursor(), packet_bytes_, packet_fetch_progress_, ingress);
   if (outcome != VmAccessOutcome::Complete) {
-    const SdmaRingStatus status = map(outcome);
-    // No root packet has executed when fetching its first bytes faults at zero.
-    first_fetch_fault_ = status == SdmaRingStatus::Faulted && cursor() == 0;
-    return status;
+    // A header probe can request more bytes before executing the command.
+    // A failed fetch of those bytes leaves the whole packet retryable.
+    packet_words_.clear();
+    return map(outcome);
   }
 
   packet_words_.resize(packet_bytes_.size() / sizeof(uint32_t));
@@ -388,9 +391,13 @@ QueuePreemptionState SdmaRingConsumer::preemption_state(bool terminal, bool dire
   // suffix has no fetched header to count again.
   const std::size_t pending = publication_pending() ? 0 : pending_conditional_bytes_;
   const std::size_t consumed = direct && pending ? packet_bytes_.size() : 0;
+  // After a first-command execution fault the device has consumed its root
+  // bytes, even though the guest's memory RPTR still records zero retirement.
+  const uint64_t saved_cursor =
+      direct && terminal && cursor() == 0 ? faulted_first_packet_bytes_ : cursor() + consumed;
   return {.consumer_cursor =
-              cursor_journal_.initialized() ? std::optional{cursor() + consumed} : std::nullopt,
-          .terminal = terminal && !(direct && first_fetch_fault_),
+              cursor_journal_.initialized() ? std::optional{saved_cursor} : std::nullopt,
+          .terminal = terminal && (!direct || saved_cursor != 0),
           .pending_conditional_bytes = pending - consumed};
 }
 
@@ -415,7 +422,7 @@ void SdmaRingConsumer::reset() {
   cursor_journal_.reset(config_.initial_cursor);
   pending_conditional_bytes_ = config_.pending_conditional_bytes;
   terminal_.reset();
-  first_fetch_fault_ = false;
+  faulted_first_packet_bytes_ = 0;
 }
 
 void SdmaRingConsumer::cancel_in_flight() noexcept { clear_in_flight(); }
