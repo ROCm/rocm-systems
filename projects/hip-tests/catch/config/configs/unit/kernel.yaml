@@ -117,6 +117,9 @@ kernel:
   Unit_hipExtDynDataPrefetch_GraphCaptureKeepsLaunchDescriptor:
     <<: *level_default
     tags: [launch, graph, P1]
+  Unit_hipExtDynDataPrefetch_Cooperative:
+    <<: *level_default
+    tags: [launch, P1]
   Unit_KernelStackSize:
     <<: *level_default
     unsupported:
