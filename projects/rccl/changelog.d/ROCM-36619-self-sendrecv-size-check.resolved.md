@@ -1,0 +1,1 @@
+* Fixed a grouped `ncclSend` and `ncclRecv` to the same rank with different counts writing past the receive buffer or misplacing data. A larger out-of-place send now returns `ncclInvalidUsage`, and otherwise only the smaller count is copied.
