@@ -27,7 +27,9 @@ multiproc:
     <<: *level_default
     tags: [multigpu]
   Unit_hipGetDeviceCount_MaskedDevices: *level_default
-  Unit_hipGetDeviceProperties_MaskedDevices: *level_default
+  Unit_hipGetDeviceProperties_MaskedDevices:
+    <<: *level_default
+    tags: [multigpu]
   Unit_hipIpcEventHandle_Functional:
     <<: *level_default
     tags: [multigpu]

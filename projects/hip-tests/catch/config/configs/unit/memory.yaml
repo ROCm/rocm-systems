@@ -1038,7 +1038,7 @@ memory:
     tags: [transfer, P1]
   Unit_hipMemcpyBatchAsync_Mixed_Functional:
     <<: *level_default
-    tags: [transfer]
+    tags: [transfer, multigpu]
   Unit_hipMemcpyBatchAsync_MixedDirections_BackToBack:
     <<: *level_default
     tags: [transfer, stream]
