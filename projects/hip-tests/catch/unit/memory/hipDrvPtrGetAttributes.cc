@@ -98,7 +98,7 @@ HIP_TEST_CASE(Unit_hipDrvPtrGetAttributes_Functional) {
     int* dev{nullptr};
     int* dev_ptr{nullptr};
     int* dev_ptr1{nullptr};
-    unsigned int range_size;
+    size_t range_size = ~size_t{0};
     int* start_addr{nullptr};
     void* data[5];
     data[0] = (&memory_type);
