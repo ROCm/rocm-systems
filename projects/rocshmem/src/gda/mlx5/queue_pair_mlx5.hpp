@@ -11,8 +11,8 @@
 #include "gda/mlx5/provider_gda_mlx5.hpp"
 #include "gda/queue_pair/queue_pair_device.hpp"
 
-#define GDA_MLX5_LOCK_USE_S_SLEEP  1
-#define GDA_MLX5_LOCK_USE_S_WAKEUP (0 && GDA_MLX5_LOCK_USE_S_SLEEP)
+// wake sleeping waves on unlock; only useful when LOCK_S_SLEEP_DELAY > 0
+#define GDA_MLX5_LOCK_USE_S_WAKEUP 0
 
 namespace rocshmem {
 
@@ -53,10 +53,8 @@ class QueuePairMLX5 : public QueuePairDevice<QueuePairMLX5> {
   gda_mlx5_device_sq sq;
   gda_mlx5_device_cq cq;
 
-#if GDA_MLX5_LOCK_USE_S_SLEEP
-  // sleep for up to 64 * LOCK_S_SLEEP_DELAY clock cycles
+  // sleep for up to 64 * LOCK_S_SLEEP_DELAY clock cycles between lock attempts; 0 spins
   static constexpr int LOCK_S_SLEEP_DELAY = 2;
-#endif
 
  public:
   __host__ explicit QueuePairMLX5(uint32_t qpn, QueuePairInitInfo&& init_info,
@@ -116,8 +114,12 @@ class QueuePairMLX5 : public QueuePairDevice<QueuePairMLX5> {
   __device__ void ring_doorbell(uint64_t sq_post, const gda_mlx5_wqe& wqe);
   __device__ void poll_cq_until(uint16_t requested_available_slots);
 
-  static __device__ void acquire_lock(uint32_t* lock);
+  static __device__ bool try_acquire_lock(uint32_t* lock);
   static __device__ void release_lock(uint32_t* lock);
+
+  // Runs body with the SQ lock held by leader if PostOptions is ThreadSafe; body releases it.
+  template <typename PostOptions, typename Body>
+  __device__ void with_sq_lock(uint64_t group, bool leader, Body&& body);
 
   __device__ __forceinline__ uint16_t get_wqe_idx(uint8_t lane_id) {
     return static_cast<uint16_t>(sq.post + lane_id);
@@ -129,7 +131,7 @@ class QueuePairMLX5 : public QueuePairDevice<QueuePairMLX5> {
   }
 
   template <typename PostOptions>
-  __device__ void lock_pollcq(int wqe_count);
+  __device__ void wait_sq_space(int wqe_count);
 
   template <typename PostOptions>
   __device__ void post_ringdb_unlock(int wqe_count, const gda_mlx5_wqe& wqe);
@@ -140,16 +142,23 @@ class QueuePairMLX5 : public QueuePairDevice<QueuePairMLX5> {
 #endif
 };
 
-template <typename PostOptions>
-__device__ void QueuePairMLX5::lock_pollcq(int wqe_count) {
-  if constexpr (PostOptions::ThreadSafe || PostOptions::CheckSQ) {
-    if constexpr (PostOptions::ThreadSafe) {
-      acquire_lock(&sq.lock);
-    }
-    if constexpr (PostOptions::CheckSQ) {
-      poll_cq_until(wqe_count);
-    }
+template <typename PostOptions, typename Body>
+__device__ __forceinline__ void QueuePairMLX5::with_sq_lock(uint64_t group, bool leader,
+                                                            Body&& body) {
+  if constexpr (PostOptions::ThreadSafe) {
+    for_each_locked_group<LOCK_S_SLEEP_DELAY>(
+        group, leader, [&] { return try_acquire_lock(&sq.lock); }, body);
   } else {
+    body();
+  }
+}
+
+// called with the SQ lock held if PostOptions::ThreadSafe
+template <typename PostOptions>
+__device__ void QueuePairMLX5::wait_sq_space(int wqe_count) {
+  if constexpr (PostOptions::CheckSQ) {
+    poll_cq_until(wqe_count);
+  } else if constexpr (!PostOptions::ThreadSafe) {
     // need to at least acquire so that post counter is visible
     __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
   }
@@ -179,37 +188,42 @@ __device__ __noinline__ void QueuePairMLX5::post_wqe_rma(uintptr_t laddr, uint32
                                                          PostOpt<Options...>) {
   using PostOptions   = PostOpt<Options...>;
   uint32_t byte_count = static_cast<uint32_t>(size);
-  if (wf_info.is_pe_group_last) {
-    // acquire SQ lock and poll until we have enough WQEBB for all lanes using this QP
-    lock_pollcq<PostOptions>(wf_info.num_pe_group_lanes);
-  }
-  /* Only the PE group's last lane takes the SQ lock. Without a wave barrier the compiler may
-   * move the other lanes' reads of lock-protected state (sq.post) ahead of the lock. */
-  __builtin_amdgcn_wave_barrier();
+  // the PE group's last lane holds the SQ lock
+  with_sq_lock<PostOptions>(wf_info.qp_group_mask(), wf_info.is_pe_group_last, [&] {
+    if (wf_info.is_pe_group_last) {
+      // poll until we have enough WQEBB for all lanes using this QP
+      wait_sq_space<PostOptions>(wf_info.num_pe_group_lanes);
+    }
+    /* Only the PE group's last lane takes the SQ lock. Without a wave barrier the compiler may
+     * move the other lanes' reads of lock-protected state (sq.post) ahead of the lock. */
+    __builtin_amdgcn_wave_barrier();
 
-  // wqe_idx is the logical WQE id that wraps at 0xFFFF, sq_idx is the index into the actual SQ
-  uint16_t wqe_idx = get_wqe_idx(wf_info.pe_group_logical_lane_id);
-  uint16_t sq_idx  = get_sq_idx(wqe_idx);
+    // wqe_idx is the logical WQE id that wraps at 0xFFFF, sq_idx is the index into the actual SQ
+    uint16_t wqe_idx = get_wqe_idx(wf_info.pe_group_logical_lane_id);
+    uint16_t sq_idx  = get_sq_idx(wqe_idx);
 
-  // can we inline the data into the WQE?
-  bool send_inline = can_inline<Op>(size);
+    // can we inline the data into the WQE?
+    bool send_inline = can_inline<Op>(size);
 
-  // should we update CQ for this WQE?
-  uint8_t fm_ce_se = PostOptions::signal_completion(wf_info) ? MLX5_WQE_CTRL_CQ_UPDATE : 0;
+    // should we update CQ for this WQE?
+    uint8_t fm_ce_se = PostOptions::signal_completion(wf_info) ? MLX5_WQE_CTRL_CQ_UPDATE : 0;
 
-  // construct the WQE on the stack
-  gda_mlx5_wqe wqe{
-      wqe_idx,    static_cast<uint8_t>(Op), qp_num, fm_ce_se, raddr, rkey, laddr, lkey, byte_count,
-      send_inline};
+    // construct the WQE on the stack
+    gda_mlx5_wqe wqe{wqe_idx,    static_cast<uint8_t>(Op),
+                     qp_num,     fm_ce_se,
+                     raddr,      rkey,
+                     laddr,      lkey,
+                     byte_count, send_inline};
 
-  // copy to SQ
-  sq.buf[sq_idx] = wqe;
+    // copy to SQ
+    sq.buf[sq_idx] = wqe;
 
-  if (wf_info.is_pe_group_last) {
-    /* increment post counter, ring doorbell, and release SQ lock
-     * we are the last thread in the wavefront, so we have the last WQE posted */
-    post_ringdb_unlock<PostOptions>(wf_info.num_pe_group_lanes, wqe);
-  }
+    if (wf_info.is_pe_group_last) {
+      /* increment post counter, ring doorbell, and release SQ lock
+       * we are the last thread in the wavefront, so we have the last WQE posted */
+      post_ringdb_unlock<PostOptions>(wf_info.num_pe_group_lanes, wqe);
+    }
+  });
 }
 
 // precondition: called with all active lanes using different QPs
@@ -219,29 +233,33 @@ __device__ __noinline__ void QueuePairMLX5::post_wqe_rma_single(uintptr_t laddr,
                                                                 size_t size, PostOpt<Options...>) {
   using PostOptions   = PostOpt<Options...>;
   uint32_t byte_count = static_cast<uint32_t>(size);
-  // acquire SQ lock and poll until we have enough space for at least one WQEBB
-  lock_pollcq<PostOptions>(1);
+  with_sq_lock<PostOptions>(1ull << __lane_id(), true, [&] {
+    // poll until we have enough space for at least one WQEBB
+    wait_sq_space<PostOptions>(1);
 
-  // wqe_idx is the logical WQE id that wraps at 0xFFFF, sq_idx is the index into the actual SQ
-  uint16_t wqe_idx = get_wqe_idx(0);
-  uint16_t sq_idx  = get_sq_idx(wqe_idx);
+    // wqe_idx is the logical WQE id that wraps at 0xFFFF, sq_idx is the index into the actual SQ
+    uint16_t wqe_idx = get_wqe_idx(0);
+    uint16_t sq_idx  = get_sq_idx(wqe_idx);
 
-  // can we inline the data into the WQE?
-  bool send_inline = can_inline<Op>(size);
+    // can we inline the data into the WQE?
+    bool send_inline = can_inline<Op>(size);
 
-  // should we update CQ for this WQE?
-  uint8_t fm_ce_se = PostOptions::signal_completion_single() ? MLX5_WQE_CTRL_CQ_UPDATE : 0;
+    // should we update CQ for this WQE?
+    uint8_t fm_ce_se = PostOptions::signal_completion_single() ? MLX5_WQE_CTRL_CQ_UPDATE : 0;
 
-  // construct the WQE on the stack
-  gda_mlx5_wqe wqe{
-      wqe_idx,    static_cast<uint8_t>(Op), qp_num, fm_ce_se, raddr, rkey, laddr, lkey, byte_count,
-      send_inline};
+    // construct the WQE on the stack
+    gda_mlx5_wqe wqe{wqe_idx,    static_cast<uint8_t>(Op),
+                     qp_num,     fm_ce_se,
+                     raddr,      rkey,
+                     laddr,      lkey,
+                     byte_count, send_inline};
 
-  // copy to SQ
-  sq.buf[sq_idx] = wqe;
+    // copy to SQ
+    sq.buf[sq_idx] = wqe;
 
-  // increment post counter, ring doorbell for this WQE, and release SQ lock
-  post_ringdb_unlock<PostOptions>(1, wqe);
+    // increment post counter, ring doorbell for this WQE, and release SQ lock
+    post_ringdb_unlock<PostOptions>(1, wqe);
+  });
 }
 
 // can be called with all active lanes using any number of different QPs, don't assume anything
@@ -250,54 +268,60 @@ __device__ __noinline__ QueuePairMLX5::amo_ret_t<Fetch> QueuePairMLX5::post_wqe_
     uintptr_t raddr, uint32_t rkey, uint64_t swap_add, uint64_t compare,
     const ActiveWFInfo& wf_info, PostOpt<Options...>) {
   static_assert(Fetch != AMOFetchType::NonBlocking, "non-blocking AMOs not yet implemented");
-  using PostOptions = PostOpt<Options...>;
-  if (wf_info.is_pe_group_last) {
-    // acquire SQ lock and poll until we have enough WQEBB for all lanes using this QP
-    lock_pollcq<PostOptions>(wf_info.num_pe_group_lanes);
-  }
-  // see post_wqe_rma: other lanes read sq.post and fetching_atomic_idx
-  __builtin_amdgcn_wave_barrier();
-
-  uint64_t* atomic_laddr = get_atomic_addr<Fetch>();
-  uint32_t atomic_lkey   = get_atomic_lkey<Fetch>();
-  if constexpr (Fetch == AMOFetchType::Blocking) {
-    uint32_t atomic_idx =
-        (fetching_atomic_idx + wf_info.pe_group_logical_lane_id) % FETCHING_ATOMIC_CNT;
-    atomic_laddr += atomic_idx;
-  }
-
-  // wqe_idx is the logical WQE id that wraps at 0xFFFF, sq_idx is the index into the actual SQ
-  uint16_t wqe_idx = get_wqe_idx(wf_info.pe_group_logical_lane_id);
-  uint16_t sq_idx  = get_sq_idx(wqe_idx);
-
-  // should we update CQ for this WQE?
-  uint8_t fm_ce_se = PostOptions::signal_completion(wf_info) ? MLX5_WQE_CTRL_CQ_UPDATE : 0;
-
-  // construct the WQE on the stack
-  gda_mlx5_wqe wqe{wqe_idx,
-                   static_cast<uint8_t>(Op),
-                   qp_num,
-                   fm_ce_se,
-                   raddr,
-                   rkey,
-                   swap_add,
-                   compare,
-                   reinterpret_cast<uintptr_t>(atomic_laddr),
-                   atomic_lkey};
-
-  // copy to SQ
-  sq.buf[sq_idx] = wqe;
-
-  if (wf_info.is_pe_group_last) {
-    // increment fetching-atomic counter
-    if constexpr (Fetch == AMOFetchType::Blocking) {
-      fetching_atomic_idx += wf_info.num_pe_group_lanes;
+  using PostOptions      = PostOpt<Options...>;
+  uint64_t* atomic_laddr = nullptr;
+  // the PE group's last lane holds the SQ lock
+  with_sq_lock<PostOptions>(wf_info.qp_group_mask(), wf_info.is_pe_group_last, [&] {
+    if (wf_info.is_pe_group_last) {
+      // poll until we have enough WQEBB for all lanes using this QP
+      wait_sq_space<PostOptions>(wf_info.num_pe_group_lanes);
     }
-    /* increment post counter, ring doorbell, and release SQ lock
-     * we are the last thread in the wavefront, so we have the last WQE posted */
-    post_ringdb_unlock<PostOptions>(wf_info.num_pe_group_lanes, wqe);
-    // wait until fetch completes
+    // see post_wqe_rma: other lanes read sq.post and fetching_atomic_idx
+    __builtin_amdgcn_wave_barrier();
+
+    atomic_laddr         = get_atomic_addr<Fetch>();
+    uint32_t atomic_lkey = get_atomic_lkey<Fetch>();
     if constexpr (Fetch == AMOFetchType::Blocking) {
+      uint32_t atomic_idx =
+          (fetching_atomic_idx + wf_info.pe_group_logical_lane_id) % FETCHING_ATOMIC_CNT;
+      atomic_laddr += atomic_idx;
+    }
+
+    // wqe_idx is the logical WQE id that wraps at 0xFFFF, sq_idx is the index into the actual SQ
+    uint16_t wqe_idx = get_wqe_idx(wf_info.pe_group_logical_lane_id);
+    uint16_t sq_idx  = get_sq_idx(wqe_idx);
+
+    // should we update CQ for this WQE?
+    uint8_t fm_ce_se = PostOptions::signal_completion(wf_info) ? MLX5_WQE_CTRL_CQ_UPDATE : 0;
+
+    // construct the WQE on the stack
+    gda_mlx5_wqe wqe{wqe_idx,
+                     static_cast<uint8_t>(Op),
+                     qp_num,
+                     fm_ce_se,
+                     raddr,
+                     rkey,
+                     swap_add,
+                     compare,
+                     reinterpret_cast<uintptr_t>(atomic_laddr),
+                     atomic_lkey};
+
+    // copy to SQ
+    sq.buf[sq_idx] = wqe;
+
+    if (wf_info.is_pe_group_last) {
+      // increment fetching-atomic counter
+      if constexpr (Fetch == AMOFetchType::Blocking) {
+        fetching_atomic_idx += wf_info.num_pe_group_lanes;
+      }
+      /* increment post counter, ring doorbell, and release SQ lock
+       * we are the last thread in the wavefront, so we have the last WQE posted */
+      post_ringdb_unlock<PostOptions>(wf_info.num_pe_group_lanes, wqe);
+    }
+  });
+  // wait until fetch completes, outside the lock
+  if constexpr (Fetch == AMOFetchType::Blocking) {
+    if (wf_info.is_pe_group_last) {
       quiet_single();
     }
   }
@@ -314,45 +338,48 @@ template <QueuePairMLX5::OpCode Op, AMOFetchType Fetch, typename... Options>
 __device__ __noinline__ QueuePairMLX5::amo_ret_t<Fetch> QueuePairMLX5::post_wqe_amo_single(
     uintptr_t raddr, uint32_t rkey, uint64_t swap_add, uint64_t compare, PostOpt<Options...>) {
   static_assert(Fetch != AMOFetchType::NonBlocking, "non-blocking AMOs not yet implemented");
-  using PostOptions = PostOpt<Options...>;
-  // acquire SQ lock and poll until we have enough space for at least one WQEBB
-  lock_pollcq<PostOptions>(1);
+  using PostOptions      = PostOpt<Options...>;
+  uint64_t* atomic_laddr = nullptr;
+  with_sq_lock<PostOptions>(1ull << __lane_id(), true, [&] {
+    // poll until we have enough space for at least one WQEBB
+    wait_sq_space<PostOptions>(1);
 
-  uint64_t* atomic_laddr = get_atomic_addr<Fetch>();
-  uint32_t atomic_lkey   = get_atomic_lkey<Fetch>();
-  if constexpr (Fetch == AMOFetchType::Blocking) {
-    uint32_t atomic_idx = fetching_atomic_idx % FETCHING_ATOMIC_CNT;
-    atomic_laddr += atomic_idx;
-  }
+    atomic_laddr         = get_atomic_addr<Fetch>();
+    uint32_t atomic_lkey = get_atomic_lkey<Fetch>();
+    if constexpr (Fetch == AMOFetchType::Blocking) {
+      uint32_t atomic_idx = fetching_atomic_idx % FETCHING_ATOMIC_CNT;
+      atomic_laddr += atomic_idx;
+    }
 
-  // wqe_idx is the logical WQE id that wraps at 0xFFFF, sq_idx is the index into the actual SQ
-  uint16_t wqe_idx = get_wqe_idx(0);
-  uint16_t sq_idx  = get_sq_idx(wqe_idx);
+    // wqe_idx is the logical WQE id that wraps at 0xFFFF, sq_idx is the index into the actual SQ
+    uint16_t wqe_idx = get_wqe_idx(0);
+    uint16_t sq_idx  = get_sq_idx(wqe_idx);
 
-  // should we update CQ for this WQE?
-  uint8_t fm_ce_se = PostOptions::signal_completion_single() ? MLX5_WQE_CTRL_CQ_UPDATE : 0;
+    // should we update CQ for this WQE?
+    uint8_t fm_ce_se = PostOptions::signal_completion_single() ? MLX5_WQE_CTRL_CQ_UPDATE : 0;
 
-  // construct the WQE on the stack
-  gda_mlx5_wqe wqe{wqe_idx,
-                   static_cast<uint8_t>(Op),
-                   qp_num,
-                   fm_ce_se,
-                   raddr,
-                   rkey,
-                   swap_add,
-                   compare,
-                   reinterpret_cast<uintptr_t>(atomic_laddr),
-                   atomic_lkey};
+    // construct the WQE on the stack
+    gda_mlx5_wqe wqe{wqe_idx,
+                     static_cast<uint8_t>(Op),
+                     qp_num,
+                     fm_ce_se,
+                     raddr,
+                     rkey,
+                     swap_add,
+                     compare,
+                     reinterpret_cast<uintptr_t>(atomic_laddr),
+                     atomic_lkey};
 
-  // copy to SQ
-  sq.buf[sq_idx] = wqe;
+    // copy to SQ
+    sq.buf[sq_idx] = wqe;
 
-  // increment fetching-atomic counter
-  if constexpr (Fetch == AMOFetchType::Blocking) {
-    fetching_atomic_idx += 1;
-  }
-  // increment post counter, ring doorbell for this WQE, and release SQ lock
-  post_ringdb_unlock<PostOptions>(1, wqe);
+    // increment fetching-atomic counter
+    if constexpr (Fetch == AMOFetchType::Blocking) {
+      fetching_atomic_idx += 1;
+    }
+    // increment post counter, ring doorbell for this WQE, and release SQ lock
+    post_ringdb_unlock<PostOptions>(1, wqe);
+  });
   // wait until fetch completes
   if constexpr (Fetch == AMOFetchType::Blocking) {
     quiet_single();
@@ -498,20 +525,17 @@ __device__ __forceinline__ void QueuePairMLX5::ring_doorbell(uint64_t sq_post,
              db_val.wqe_header.opmod_idx_opcode, db_val.wqe_header.qpn_ds);
 }
 
-__device__ __forceinline__ void QueuePairMLX5::acquire_lock(uint32_t* lock) {
+__device__ __forceinline__ bool QueuePairMLX5::try_acquire_lock(uint32_t* lock) {
   /* acquire lock when new value 1 (locked) is exchanged with prior value 0 (unlocked)
    *
    * the __ATOMIC_ACQUIRE load synchronizes with the __ATOMIC_RELEASE store in release_lock(),
    * but not with the (implicit) __ATOMIC_RELAXED store part of the exchange
    * this is fine, since we only need to ensure happens-before between the threads
    * that released and acquired the lock, not between the different threads contending on the lock
-   * when they (eventually) acquire the lock, *then* they will synchronize */
-  while (__scoped_atomic_exchange_n(lock, 1, __ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE)) {
-#if GDA_MLX5_LOCK_USE_S_SLEEP
-    // sleep so we don't hammer the memory
-    __builtin_amdgcn_s_sleep(LOCK_S_SLEEP_DELAY);
-#endif
-  }
+   * when they (eventually) acquire the lock, *then* they will synchronize
+   *
+   * callers retry through for_each_locked_group(), sleeping LOCK_S_SLEEP_DELAY between rounds */
+  return !__scoped_atomic_exchange_n(lock, 1, __ATOMIC_ACQUIRE, __MEMORY_SCOPE_DEVICE);
 }
 
 __device__ __forceinline__ void QueuePairMLX5::release_lock(uint32_t* lock) {
