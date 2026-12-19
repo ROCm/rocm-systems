@@ -702,6 +702,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#lds-flush-reporting" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LDS flush reporting
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-this-plugin-detects" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2045,6 +2056,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#lds-flush-reporting" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LDS flush reporting
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-this-plugin-detects" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2460,9 +2482,60 @@ wait and barrier rules, including the exemption for matching LDS atomics.
 Enable LDS write-after-write checking with:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"wait_checking"</span><span class="p">:</span><span class="w"> </span><span class="s2">"on"</span><span class="p">,</span><span class="w"> </span><span class="nt">"require_all_plugins"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">"plugins"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"race"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"lds_waw"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
 </code></pre></div>
-<p>LDS read-after-write and write-after-read checks and register race checks
-remain enabled regardless of this option. The detector continues tracking
-LDS writes for those checks.</p>
+<p>The <code>lds_waw</code> option also controls write-after-write reports in the
+<a href="#lds-flush-reporting">LDS flush check</a>. LDS read-after-write and
+write-after-read checks and register race checks remain enabled regardless of
+this option. The detector continues tracking LDS writes for those checks.</p>
+<h2 id="lds-flush-reporting">LDS flush reporting<a class="headerlink" href="#lds-flush-reporting" title="Permanent link">&para;</a></h2>
+<p>gfx1250 requires an LDS flush between a DS or FLAT store to LDS and a later
+tensor, asynchronous or cluster access to LDS. LLVM inserts the flush before
+each such access under the subtarget feature
+<code>needs-lds-flush-for-async-lds-access</code>
+(<a href="https://github.com/llvm/llvm-project/pull/250834">llvm/llvm-project#250834</a>).
+LLVM emits the flush as a <code>ds_or_b32</code> of zero from lanes 0 to 5 to one dword,
+followed by <code>s_wait_dscnt 0</code>. The plugin recognizes the OR and tracks its
+completion separately. It does not add up active lanes across instructions,
+even when all the ORs target the same dword. An OR from other lanes, an OR of
+a nonzero value or a FLAT atomic counts as a write, not a flush.</p>
+<p>With <code>lds_flush</code> enabled, the plugin reports a tensor or asynchronous store
+from LDS to global memory if it reads bytes written by a DS or FLAT instruction
+without an intervening flush. To also check loads from global memory into LDS,
+enable <code>lds_waw</code>: these loads overwrite the earlier write's bytes. Neither
+option enables the other. In both modes, only DS and FLAT writes are tracked
+as earlier writes. For example, the check does not cover a tensor load into
+LDS followed by a tensor store from the same bytes.</p>
+<p>Within a wave, the check considers writes issued before the copy. A write by
+another wave must be ordered before the copy by a barrier or an LDS barrier
+cell. Otherwise the two accesses race.</p>
+<p>A flush by the writing wave is ordered after the wave's earlier
+writes; a flush by another wave needs a barrier or barrier cell between the
+write and the flush. A flush is ordered before a copy by the flushing wave once
+a DS wait completes it, and before a copy by another wave once a barrier or
+barrier cell orders it. A byte that a later write of the same wave overwrites is
+checked only against the later write.</p>
+<p>Suppose a barrier orders a DS store before a tensor store from the same bytes,
+but a second DS store to those bytes races with the tensor store. The race is
+present in either execution order. If the emulator issues the tensor store
+first, it can also report a missing flush for the first DS store. If it issues
+the second DS store first, that store has replaced the first in the tracker.
+For a tensor load into LDS instead, both the write-after-write race and the
+missing-flush check require <code>lds_waw</code>.</p>
+<p>The check applies only to the issuing workgroup's LDS on CDNA 5, not to a
+peer workgroup's LDS targeted by a cluster multicast. Both options are off
+by default. To check both directions:</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"wait_checking"</span><span class="p">:</span><span class="w"> </span><span class="s2">"on"</span><span class="p">,</span><span class="w"> </span><span class="nt">"require_all_plugins"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">"plugins"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"race"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"lds_flush"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">"lds_waw"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+</code></pre></div>
+<p>Each finding is a <code>MISSING_FLUSH</code> block ending with <code>END_MISSING_FLUSH</code>. Its
+header gives the copy's <code>pc</code> and <code>offset</code> from the kernel entry, the write's
+<code>writer_wave</code>, <code>writer_pc</code> and <code>writer_offset</code>, and <code>bytes</code>, the lowest range of
+bytes shared by the copy and the write. The plugin reports each pair of copy and
+write instructions once per dispatch. Its summary counts the blocks.</p>
+<p>The race checks treat a flush's <code>ds_or_b32</code> as an atomic update of LDS, whether
+or not <code>lds_flush</code> is enabled. A copy that accesses the flush's dword and is not
+ordered after the flush is reported as a <code>RACE</code> with the flush. The race checks
+report an LDS race only if neither of its PCs has been reported in the dispatch.
+After a copy's race with a flush, a later race of the copy with an unordered
+store to other bytes is therefore not reported.</p>
 <h2 id="what-this-plugin-detects">What this plugin detects<a class="headerlink" href="#what-this-plugin-detects" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>VGPR races</strong>: a vector register is read or overwritten by an instruction
@@ -3035,6 +3108,7 @@ regardless of the order the waves execute in:</p>
     ├── wave_race_state.h/.cpp  per-wave LDS events and wait-counter resolution
     ├── event_registry.h      append-only event store with prefix trimming
     ├── interval_set.h        half-open byte range tracking for LDS
+    ├── lds_flush.h           LDS writes awaiting a flush before a copy (gfx1250)
     ├── types.h               core enum types and structs
     ├── common_register.h     memory event types and ordering
     └── dim3d.h               3D coordinate helpers
@@ -3051,8 +3125,11 @@ regardless of the order the waves execute in:</p>
 <li><code>race_detector_counter_capacity_tests.cpp</code> — counter-capacity backpressure,
   for the combined counters before GFX12 and the gfx1250 split counters.</li>
 <li><code>interval_set_tests.cpp</code> — unit tests for <code>IntervalSet</code>.</li>
+<li><code>lds_flush_tests.cpp</code> — unit tests for <code>LdsFlushTracker</code>: which writes and
+  flushes it retains, and the number of calls to its <code>OrderedBefore</code> function.</li>
 <li><code>execution_plugin_race_test.cpp</code> — drives the plugin's hooks, including
-  tensor DMA transfers, async copies and LDS barrier cells on gfx1250.</li>
+  tensor DMA transfers, async copies, LDS barrier cells and the LDS flush check
+  on gfx1250.</li>
 <li><code>wait_hazard_test.cpp</code> — wait/readiness tests shared with the core checker.</li>
 <li>The <code>race</code> suite in
   <a href="https://github.com/ROCm/rocjitsu-test-corpus">ROCm/rocjitsu-test-corpus</a>
