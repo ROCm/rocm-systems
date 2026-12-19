@@ -27,6 +27,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 * Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
 * `hipDeviceAttributeGPUDirectRDMAWithHipVMMSupported` is now reported only when `hipDeviceAttributeGPUDirectRDMASupported` is set, as with CUDA's `CU_DEVICE_ATTRIBUTE_GPU_DIRECT_RDMA_WITH_CUDA_VMM_SUPPORTED`. Devices without a large BAR, such as APUs, previously reported GPUDirect RDMA with VMM while reporting no GPUDirect RDMA support.
 * Fixed `hipMemcpyBatchAsync`, `hipExtMemcpyBatchAsync`, and `hipMemcpy3DBatchAsync` with `hipMemcpySrcAccessOrderDuringApiCall` to preserve host source bytes through deferred execution, including pitched and pinned sources. Repeated source regions share one snapshot per batch and executing device, released on completion. Each stream can reuse one idle 4 KiB buffer. Snapshot allocation failure returns `hipErrorOutOfMemory`. Extended swap and indirect operations with this access order complete before return and may wait for earlier stream work.
+* `hipMemcpyToSymbol`, `hipMemcpyFromSymbol`, `hipMemcpyToSymbolAsync` and `hipMemcpyFromSymbolAsync` now accept `hipMemcpyDefault` and infer the copy direction from the pointer, as CUDA does, both directly and when captured into a graph. They used to return `hipErrorInvalidMemcpyDirection`.
 
 ## HIP 7.18.0 for ROCm 10.3.0
 
