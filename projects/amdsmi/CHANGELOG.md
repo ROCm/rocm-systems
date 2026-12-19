@@ -6,7 +6,23 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ## amd_smi_lib for ROCm 10.4.0
 
+### Changed
+
+- **`amd-smi event` renames two message keys** (breaking).  
+  - Scripts that read these keys in JSON or CSV output, or in the message text from `amdsmi_get_gpu_event_notification()`, must be updated:
+    - `MIGRATE_START` and `MIGRATE_END`: `nd` is now `ns`.
+    - `PAGE_FAULT_END`: `migrate_udpate` is now `migrate_update`.
+
 ### Resolved Issues
+
+- **Fixed `amdsmi_get_gpu_event_notification()` reporting wrong values for several event types**.  
+  - Event messages now match what the kernel sends:
+    - `QUEUE_EVICTION` and `QUEUE_RESTORE` report their real `pid` and `node`, and `QUEUE_EVICTION` its trigger.
+    - Migrate, page fault and unmap events report full 64-bit addresses and sizes, in hex.
+    - `MIGRATE_END` reports a negative `error_code`.
+    - Task names and reset causes are shown in full, spaces included, so `Web Content` is no longer reported as `Web`.
+    - `PROCESS_START` and `PROCESS_END` keep the `PID` when the task name is empty, instead of reporting `PID:UNKNOWN`.
+    - A field an older kernel does not send, such as `error_code` in `MIGRATE_END`, reads `N/A`.
 
 - **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
   - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
@@ -199,12 +215,6 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
-
-- **Fixed `amdsmi_get_gpu_event_notification()` reporting wrong values for several event types**.  
-  - `QUEUE_EVICTION` and `QUEUE_RESTORE` messages carried an uninitialized `pid`, `node` and trigger, because the message was parsed with a format missing the space the kernel emits. `MIGRATE_START` and `MIGRATE_END` parsed `start` and `size` as decimal although the kernel prints them in hex, and the page fault, migrate and unmap events read addresses and sizes into 32-bit fields although the kernel prints 64-bit values. The `VMFAULT`, `PROCESS_START` and `PROCESS_END` messages cut a task name at its first space, so `Web Content` was reported as `Web`.
-  - `MIGRATE_END` now reports a negative `error_code` correctly, and the message labels `nd:` and `migrate_udpate:` are now `ns:` and `migrate_update:`.
-  - Fields an older kernel does not send, such as `error_code` in `MIGRATE_END` and `rescheduled` in `QUEUE_RESTORE`, are now reported as `N/A` instead of an uninitialized value, and a line too short for any known layout is logged.
-  - `amd-smi event` now shows task names and reset causes exactly as reported.
 
 - **Fixed `amd-smi reset --gpureset` resetting only the first GPU on UALink systems**.  
   - Each UALink GPU is now reset individually; GPUs in an XGMI hive are still reset once per hive.
