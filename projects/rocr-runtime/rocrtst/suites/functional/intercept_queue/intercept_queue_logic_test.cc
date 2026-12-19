@@ -93,6 +93,60 @@ TEST(PlanSubmit, MarkerPacketsExcludedFromSubmitCount) {
   EXPECT_EQ(p.submitted_count, 7u);  // 10 - 3 markers
 }
 
+// EffectiveRead: the read index used for slot accounting once a retry barrier has retired.
+
+TEST(EffectiveRead, RetiredInsideWindowReplacesStaleRead) {
+  EXPECT_EQ(EffectiveRead(/*read=*/10, /*write=*/20, /*retired=*/15), 15u);
+  EXPECT_EQ(EffectiveRead(/*read=*/10, /*write=*/20, /*retired=*/20), 20u);  // up to write
+}
+
+TEST(EffectiveRead, RetiredAtOrBelowReadIsIgnored) {
+  EXPECT_EQ(EffectiveRead(/*read=*/10, /*write=*/20, /*retired=*/10), 10u);
+  EXPECT_EQ(EffectiveRead(/*read=*/10, /*write=*/20, /*retired=*/3), 10u);
+  EXPECT_EQ(EffectiveRead(/*read=*/10, /*write=*/20, /*retired=*/0), 10u);  // none recorded
+}
+
+TEST(EffectiveRead, RetiredAboveWriteIsIgnored) {
+  EXPECT_EQ(EffectiveRead(/*read=*/10, /*write=*/20, /*retired=*/21), 10u);
+}
+
+TEST(PlanSubmit, StaleReadAfterRetiredBarrierDoesNotStall) {
+  // Regression for the stall after a retry barrier completes: the ring is empty (the barrier
+  // was the last packet, at index B), but the hardware read index still lags a full ring
+  // behind. Slot accounting on the stale read sees a full ring and submits nothing, with no
+  // barrier to wake it, so the overflow packets are never drained.
+  const uint64_t b = 2000;
+  const uint64_t write = b + 1;
+  const uint64_t stale_read = write - kQSize;
+  const uint64_t retired = b;
+
+  auto stale = PlanSubmit(write, stale_read, kQSize, /*count=*/4, /*marker=*/0,
+                          /*pending=*/false, /*overflow=*/true);
+  EXPECT_EQ(stale.submitted_count, 0u);
+  EXPECT_FALSE(stale.insert_retry_barrier);
+
+  auto fixed = PlanSubmit(write, EffectiveRead(stale_read, write, retired), kQSize, /*count=*/4,
+                          /*marker=*/0, /*pending=*/false, /*overflow=*/true);
+  EXPECT_EQ(fixed.submitted_count, 4u);
+  EXPECT_FALSE(fixed.insert_retry_barrier);
+}
+
+TEST(PlanSubmit, PendingBarrierStillReservesSlotForReplacement) {
+  // While a retry barrier is pending, PlanSubmit must still reserve one slot so packets
+  // written after the barrier cannot fill the ring and block the replacement barrier.
+  const uint64_t write = kQSize - 2, read = 0;  // 2 free slots
+  auto p = PlanSubmit(write, read, kQSize, /*count=*/2, /*marker=*/0,
+                      /*pending=*/true, /*overflow=*/true);
+  EXPECT_EQ(p.submitted_count, 0u);
+  EXPECT_FALSE(p.insert_retry_barrier);
+
+  const uint64_t write3 = kQSize - 3;  // 3 free slots
+  auto p3 = PlanSubmit(write3, read, kQSize, /*count=*/3, /*marker=*/0,
+                       /*pending=*/true, /*overflow=*/true);
+  EXPECT_EQ(p3.submitted_count, 2u);  // leaves 1 slot reserved
+  EXPECT_FALSE(p3.insert_retry_barrier);
+}
+
 // Exhaustive guard: across a wide range of (possibly inconsistent) snapshots, the two
 // safety invariants must always hold so the ring copy can never go OOB or overcommit.
 TEST(PlanSubmit, InvariantsHoldOverManySnapshots) {
