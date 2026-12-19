@@ -86,13 +86,19 @@ class DefaultCommands:
                 gpu_metrics = amdsmi_interface.amdsmi_get_gpu_metrics_info(processor)
             except amdsmi_exception.AmdSmiLibraryException:
                 gpu_metrics = amdsmi_interface._NA_amdsmi_get_gpu_metrics_info()
-            # The library reports each compute partition's own GFX activity; gpu_metrics
-            # hold the whole GPU's, on its first partition only. Read it with them, before
-            # the reads below can wake an idle GPU into a busy sample.
-            try:
-                gfx_activity = amdsmi_interface.amdsmi_get_gpu_activity(processor)["gfx_activity"]
-            except amdsmi_exception.AmdSmiLibraryException:
-                gfx_activity = None
+            # gpu_metrics hold the whole GPU's GFX activity, on its first partition only; the
+            # library reports a compute partition's own, so ask it for those partitions alone,
+            # before the reads below can wake an idle GPU into a busy sample.
+            gfx_activity = None
+            if self.helpers.is_split_compute_partition(processor):
+                try:
+                    gfx_activity = amdsmi_interface.amdsmi_get_gpu_activity(processor)[
+                        "gfx_activity"
+                    ]
+                except amdsmi_exception.AmdSmiLibraryException as e:
+                    logging.debug(
+                        "Failed to get gfx activity for gpu %s | %s", gpu_id, e.get_error_info()
+                    )
 
             # partition info
             try:

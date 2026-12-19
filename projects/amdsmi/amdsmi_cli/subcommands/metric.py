@@ -414,26 +414,10 @@ class MetricCommands:
                 )
             if args.partition:
                 gpu_partition_metrics = partition_metrics
-            elif partition_metrics is not None:
-                # Only a split GPU has partitions after the first; the first
-                # partition reports the mode.
-                partition_id = partition_metric_info["partition_id"]
-                is_split = partition_id not in (0, "N/A")
-                if not is_split:
-                    try:
-                        profile = amdsmi_interface.amdsmi_get_gpu_accelerator_partition_profile(
-                            args.gpu
-                        )
-                        mode = profile["partition_profile"]["profile_type"]
-                        is_split = mode not in ("SPX", "N/A")
-                    except amdsmi_exception.AmdSmiLibraryException as e:
-                        logging.debug(
-                            "Failed to get compute partition mode for gpu %s | %s",
-                            gpu_id,
-                            e.get_error_info(),
-                        )
-                if is_split:
-                    split_partition_metrics = partition_metrics
+            elif partition_metrics is not None and self.helpers.is_split_compute_partition(
+                args.gpu, partition_metric_info["partition_id"]
+            ):
+                split_partition_metrics = partition_metrics
 
         if self.logger.is_json_format():
             values_dict["gpu"] = int(gpu_id)
