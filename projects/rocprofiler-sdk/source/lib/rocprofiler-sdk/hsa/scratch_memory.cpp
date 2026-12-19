@@ -503,7 +503,7 @@ impl(Args... args)
 
         rocprofiler::hsa::get_queue_controller()->iterate_queues(
             [&](const rocprofiler::hsa::Queue* queue_ptr) {
-                if(queue_ptr->intercept_queue()->id == hsa_queue->id)
+                if(queue_ptr->get_id().handle == hsa_queue->id)
                 {
                     _agent_id   = queue_ptr->get_agent().get_rocp_agent()->id;
                     found_agent = true;

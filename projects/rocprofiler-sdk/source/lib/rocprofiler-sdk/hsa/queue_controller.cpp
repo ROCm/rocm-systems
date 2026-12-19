@@ -160,8 +160,12 @@ create_queue(hsa_agent_t        agent,
 hsa_status_t
 destroy_queue(hsa_queue_t* hsa_queue)
 {
-    if(get_queue_controller()) get_queue_controller()->destroy_queue(hsa_queue);
-    return HSA_STATUS_SUCCESS;
+    auto* controller = get_queue_controller();
+    if(!controller) return HSA_STATUS_SUCCESS;
+
+    // The wrapper replaces the runtime's hsa_queue_destroy, so the runtime queue is released
+    // inside destroy_queue while the queue entry is still visible to runtime callbacks.
+    return controller->destroy_queue(hsa_queue, controller->get_core_table().hsa_queue_destroy_fn);
 }
 
 #if defined(HSA_AMD_EXT_API_TABLE_STEP_VERSION) && HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x10
@@ -548,12 +552,19 @@ QueueController::adopt_queue(hsa_queue_t* id, std::unique_ptr<Queue> queue)
 void
 QueueController::destroy_queue(hsa_queue_t* id)
 {
-    if(!id) return;
+    (void) destroy_queue(id, nullptr);
+}
+
+hsa_status_t
+QueueController::destroy_queue(hsa_queue_t*                                 id,
+                               decltype(CoreApiTable::hsa_queue_destroy_fn) destroy_fn)
+{
+    if(!id) return (destroy_fn != nullptr) ? destroy_fn(id) : HSA_STATUS_SUCCESS;
 
     const auto* queue = get_queue(*id);
 
     // return if queue does not exist
-    if(!queue) return;
+    if(!queue) return (destroy_fn != nullptr) ? destroy_fn(id) : HSA_STATUS_SUCCESS;
 
     const auto _queue_token = queue->get_id().handle;
 
@@ -619,8 +630,24 @@ QueueController::destroy_queue(hsa_queue_t* id)
 
     queue_interposition::destroy_queue_state(id);
     queue->sync();
+
+    // Release the runtime queue before erasing from _queues so synchronous runtime callbacks
+    // fired during destruction (such as scratch memory free events) can still resolve the
+    // queue's agent via iterate_queues().
+    hsa_status_t status = HSA_STATUS_SUCCESS;
+    if(destroy_fn != nullptr)
+    {
+        status = destroy_fn(id);
+    }
+
     if(queue->block_signal.handle != 0) get_core_table().hsa_signal_destroy_fn(queue->block_signal);
-    _queues.wlock([&](auto& map) { map.erase(id); });
+    _queues.wlock([&](auto& map) {
+        if(auto it = map.find(id); it != map.end() && it->second.get() == queue)
+        {
+            map.erase(it);
+        }
+    });
+    return status;
 }
 
 ClientID
@@ -723,7 +750,7 @@ QueueController::get_queue(const hsa_queue_t& _hsa_queue) const
         [](const queue_map_t& _data, const hsa_queue_t& _inp) -> const Queue* {
             for(const auto& itr : _data)
             {
-                if(itr.first->id == _inp.id) return itr.second.get();
+                if(itr.second && itr.second->get_id().handle == _inp.id) return itr.second.get();
             }
             return nullptr;
         },

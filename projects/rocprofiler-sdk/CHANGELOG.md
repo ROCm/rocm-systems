@@ -71,6 +71,7 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 - Fixed a hang when a library that contains HIP code is loaded with `dlopen` while a HIP call on another thread loads a code object, with a tool that uses code object tracing active (such as PyTorch's Kineto integration). The code object load callback took glibc's `dl_load_lock` while HIP held its code object lock, the reverse of the order `dlopen` takes them.
 - Fixed `rocpd` summary never producing the marker summary (marker_summary), including with --region-categories MARKER.
 - Fixed a child process `fork`ed from a profiled application sometimes never returning from `fork()` and outliving the application with `/dev/kfd` open, most often when it was `fork`ed while `rocprofv3` was writing output after a termination signal. GPU use in a `fork`ed child that does not `exec` remains unsupported.
+- Fixed `hsa_queue_destroy` not releasing the queue while a tool intercepts queues (kernel dispatch tracing, `--hip-runtime-trace`, PyTorch's Kineto integration, and others). The intercepted call returned success without destroying the queue, so every queue an application destroyed stayed allocated until the process exited. `hipStreamDestroy` on a stream from `hipExtStreamCreateWithCUMask` leaked its hardware queue, and stream creation failed with `hipErrorOutOfMemory` after about 125 create and destroy cycles.
 
 ### Known issues
 
