@@ -1,1 +1,0 @@
-* gfx950 and gfx942 single-node 8-rank DDA IPC flat `ncclAllReduce`, `ncclAllGather`, `ncclReduceScatter` and `ncclAllToAll` alternate between two 8 MiB staging banks and skip their end-of-call barrier, leaving 16 MiB less scratch for Simple and copy-engine paths.

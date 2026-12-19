@@ -1,1 +1,0 @@
-* Fixed a GPU memory fault, or a misleading `ncclRemoteError`, when a collective, send, receive, or signal operation was issued on a communicator after `ncclCommFinalize`. These calls now return `ncclInvalidUsage`.
