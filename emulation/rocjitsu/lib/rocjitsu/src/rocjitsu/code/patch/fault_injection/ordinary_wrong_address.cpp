@@ -124,6 +124,61 @@ bool valid_extent(const FaultMutationSection &section, std::span<const uint8_t> 
          size <= image.size() - section.file_offset - offset;
 }
 
+Result validate_identity(const OrdinaryAcquireRecord *record, const OrdinaryAcquireSite &site,
+                         const std::shared_ptr<const AmdGpuCodeObject> &source,
+                         FaultMutationError &error) {
+  if (!record || record->source.lock() != source ||
+      std::ranges::find(record->sites, site) == record->sites.end() ||
+      std::ranges::find(site.affected_owners, record->owner) == site.affected_owners.end())
+    return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
+                                 "selection belongs to another or expired ordinary acquire source");
+  return Result::success();
+}
+
+struct ValidatedLoad {
+  const std::vector<uint8_t> &bytes;
+  std::vector<uint32_t> words;
+};
+
+FailureOr<ValidatedLoad> validate_load(const OrdinaryAcquireRecord &record,
+                                       const OrdinaryAcquireSite &site,
+                                       std::span<const uint8_t> image, rj_code_target_id_t target,
+                                       FaultMutationError &error) {
+  const uint64_t offset = site.offset;
+  for (const std::pair<const uint64_t, std::vector<uint8_t>> &proof : record.source_bytes) {
+    const uint64_t proof_offset = proof.first;
+    const std::vector<uint8_t> &bytes = proof.second;
+    if (!valid_extent(record.section, image, proof_offset, bytes.size()))
+      return reject_fault_mutation(error, FaultMutationErrorCode::ValidationFailure,
+                                   "invalid ordinary acquire proof extent", proof_offset);
+    if (std::memcmp(image.data() + record.section.file_offset + proof_offset, bytes.data(),
+                    bytes.size()) != 0)
+      return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
+                                   "ordinary acquire proof bytes changed", proof_offset);
+  }
+  const std::map<uint64_t, std::vector<uint8_t>>::const_iterator expected =
+      record.source_bytes.find(offset);
+  const uint32_t size = site.instruction_size;
+  if (expected == record.source_bytes.end() || expected->second.size() != size ||
+      size % sizeof(uint32_t) != 0 || !valid_extent(record.section, image, offset, size))
+    return reject_fault_mutation(error, FaultMutationErrorCode::ValidationFailure,
+                                 "invalid ordinary load extent", offset);
+  std::vector<uint32_t> original(size / sizeof(uint32_t));
+  std::memcpy(original.data(), expected->second.data(), size);
+  std::unique_ptr<Decoder> decoder = Decoder::create(default_isa_target_registry(), target);
+  if (!decoder)
+    return reject_fault_mutation(error, FaultMutationErrorCode::ValidationFailure,
+                                 "missing ordinary load decoder", offset);
+  const DecodeResult decoded = decoder->decode_window(original, offset);
+  const std::optional<int32_t> original_offset = read_load_offset(target, site, original);
+  if (decoded.failed() || static_cast<uint32_t>(decoded.value()->size()) != size ||
+      decoded.value()->mnemonic() != site.form || !original_offset ||
+      *original_offset != site.byte_offset || !load_scope_matches(site, original))
+    return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
+                                 "stale ordinary load form, offset, or scope", offset);
+  return ValidatedLoad{.bytes = expected->second, .words = std::move(original)};
+}
+
 } // namespace
 
 std::vector<OrdinaryWrongAddressCapability> ordinary_wrong_address_capabilities() {
@@ -160,13 +215,8 @@ apply_ordinary_wrong_address(const FaultMutationContext &context,
                              const OrdinaryAcquireSelection &selection,
                              std::optional<uint32_t> byte_delta, FaultMutationError &error) {
   error = {};
-  if (!selection.record_ || selection.record_->source.lock() != context.source_ ||
-      std::ranges::find(selection.record_->sites, selection.site_) ==
-          selection.record_->sites.end() ||
-      std::ranges::find(selection.site_.affected_owners, selection.record_->owner) ==
-          selection.site_.affected_owners.end())
-    return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
-                                 "selection belongs to another or expired ordinary acquire source");
+  if (validate_identity(selection.record_.get(), selection.site_, context.source_, error).failed())
+    return Result::failure();
   const OrdinaryAcquireSite &site = selection.site_;
   const uint64_t offset = site.offset;
   if (!byte_delta || *byte_delta == 0 || *byte_delta % sizeof(uint32_t) != 0 ||
@@ -179,47 +229,17 @@ apply_ordinary_wrong_address(const FaultMutationContext &context,
     return reject_fault_mutation(error, FaultMutationErrorCode::UnsupportedForm,
                                  "selected acquire profile has no ordinary address recipe", offset);
 
-  const std::span<const uint8_t> image = context.image();
-  for (const std::pair<const uint64_t, std::vector<uint8_t>> &proof :
-       selection.record_->source_bytes) {
-    const uint64_t proof_offset = proof.first;
-    const std::vector<uint8_t> &bytes = proof.second;
-    if (!valid_extent(selection.record_->section, image, proof_offset, bytes.size()))
-      return reject_fault_mutation(error, FaultMutationErrorCode::ValidationFailure,
-                                   "invalid ordinary acquire proof extent", proof_offset);
-    if (std::memcmp(image.data() + selection.record_->section.file_offset + proof_offset,
-                    bytes.data(), bytes.size()) != 0)
-      return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
-                                   "ordinary acquire proof bytes changed", proof_offset);
-  }
-  const std::map<uint64_t, std::vector<uint8_t>>::const_iterator expected =
-      selection.record_->source_bytes.find(offset);
-  const uint32_t size = site.instruction_size;
-  if (expected == selection.record_->source_bytes.end() || expected->second.size() != size ||
-      size % sizeof(uint32_t) != 0 ||
-      !valid_extent(selection.record_->section, image, offset, size))
-    return reject_fault_mutation(error, FaultMutationErrorCode::ValidationFailure,
-                                 "invalid ordinary load extent", offset);
-  std::vector<uint32_t> original(size / sizeof(uint32_t));
-  std::memcpy(original.data(), expected->second.data(), size);
-  std::unique_ptr<Decoder> decoder = Decoder::create(default_isa_target_registry(), target);
-  if (!decoder)
-    return reject_fault_mutation(error, FaultMutationErrorCode::ValidationFailure,
-                                 "missing ordinary load decoder", offset);
-  const DecodeResult decoded = decoder->decode_window(original, offset);
-  const std::optional<int32_t> original_offset = read_load_offset(target, site, original);
-  if (decoded.failed() || static_cast<uint32_t>(decoded.value()->size()) != size ||
-      decoded.value()->mnemonic() != site.form || !original_offset ||
-      *original_offset != site.byte_offset || !load_scope_matches(site, original))
-    return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
-                                 "stale ordinary load form, offset, or scope", offset);
+  const FailureOr<ValidatedLoad> load =
+      validate_load(*selection.record_, site, context.image(), target, error);
+  if (load.failed())
+    return Result::failure();
 
-  const int64_t replacement_offset = static_cast<int64_t>(*original_offset) + *byte_delta;
+  const int64_t replacement_offset = static_cast<int64_t>(site.byte_offset) + *byte_delta;
   if (replacement_offset % static_cast<int64_t>(sizeof(uint32_t)) != 0)
     return reject_fault_mutation(error, FaultMutationErrorCode::InvalidParameters,
                                  "ordinary delta produces an unaligned byte offset", offset);
   const std::optional<std::vector<uint32_t>> replacement =
-      replace_load_offset(target, site, original, replacement_offset);
+      replace_load_offset(target, site, load.value().words, replacement_offset);
   if (!replacement)
     return reject_fault_mutation(error, FaultMutationErrorCode::InvalidParameters,
                                  "ordinary delta overflows the profile's encoded offset", offset);
@@ -227,7 +247,8 @@ apply_ordinary_wrong_address(const FaultMutationContext &context,
   FailureOr<std::unique_ptr<Instrumentor>> fork = context.fork_instrumentor(error);
   if (fork.failed())
     return Result::failure();
-  InstructionReplacement edit = {.expected_bytes = expected->second,
+  const uint32_t size = site.instruction_size;
+  InstructionReplacement edit = {.expected_bytes = load.value().bytes,
                                  .replacement_bytes = std::vector<uint8_t>(size)};
   std::memcpy(edit.replacement_bytes.data(), replacement->data(), size);
   std::unique_ptr<Instrumentor> instrumentor = std::move(fork).value();
