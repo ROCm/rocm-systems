@@ -934,6 +934,37 @@ TEST(GpuUnit, PartitionMetricsNarrowerBusyRowsReachThePublicFields) {
   EXPECT_EQ(xcp.vcn_busy[1], UINT16_MAX);
 }
 
+// A row wider than the public field converts value by value: what fits arrives,
+// and a value too large for the field, like the row's own all-ones, stays
+// not-applicable instead of being truncated.
+TEST(GpuUnit, PartitionMetricsWiderBusyRowsKeepValuesThatDoNotFitUnset) {
+  PRINT_VERBOSITY();
+
+  const auto blob =
+      BuildDynamicBlob({{AttrId::GFX_BUSY_INST, {100, uint64_t{UINT32_MAX} + 1, UINT64_MAX}},
+                        {AttrId::JPEG_BUSY, {7, 70000, UINT64_MAX}},
+                        {AttrId::VCN_BUSY, {9, UINT16_MAX - 1}}},
+                       AttrType::TYPE_UINT64, 1);
+  FakeMetricsDevice fake_device("partition_u64_busy");
+  const auto* bytes = reinterpret_cast<const uint8_t*>(blob.data());
+  fake_device.WritePartitionMetrics(std::vector<uint8_t>(bytes, bytes + blob.size()));
+
+  const ScopedRocmSmiDevice library_device(fake_device.path());
+  rsmi_gpu_metrics_t metrics{};
+  ASSERT_EQ(rsmi_dev_gpu_partition_metrics_info_get(library_device.index(), &metrics),
+            rsmi_status_t::RSMI_STATUS_SUCCESS);
+
+  const auto& xcp = metrics.xcp_stats[0];
+  EXPECT_EQ(xcp.gfx_busy_inst[0], 100u);
+  EXPECT_EQ(xcp.gfx_busy_inst[1], UINT32_MAX);
+  EXPECT_EQ(xcp.gfx_busy_inst[2], UINT32_MAX);
+  EXPECT_EQ(xcp.jpeg_busy[0], 7u);
+  EXPECT_EQ(xcp.jpeg_busy[1], UINT16_MAX);
+  EXPECT_EQ(xcp.jpeg_busy[2], UINT16_MAX);
+  EXPECT_EQ(xcp.vcn_busy[0], 9u);
+  EXPECT_EQ(xcp.vcn_busy[1], UINT16_MAX - 1);
+}
+
 // The PLX reading comes out of gpu_metrics, so drive it from a device whose
 // table really was read rather than from a hand-built struct: an APU leaves the
 // sensor at the sentinel, which is what makes the query unsupported.
