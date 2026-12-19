@@ -6269,12 +6269,18 @@ hsa_status_t GpuAgent::PcSamplingFlush(pcs::PcsRuntime::PcSamplingSession& sessi
   // Start with any data already accumulated in staging buffer from normal operation.
   // Protected by delivery_mutex - no atomic needed
   uint8_t* staging_buffer = pcs_data->staging_buffer;
-  bool more_data = true;
   size_t staging_offset = pcs_data->staging_offset;
 
-  while (more_data) {
-    more_data = false;
+  // Deliver what each XCC's host buffer holds now. Samples that arrive while a flush runs during
+  // an active session are left for the consumer thread, so the flush always terminates.
+  std::vector<uint64_t> flush_end(pcs_data->num_xcc);
+  for (uint32_t xcc_id = 0; xcc_id < pcs_data->num_xcc; xcc_id++) {
+    per_xcc_pcs_data_t& xcc = pcs_data->xcc_data[xcc_id];
+    std::lock_guard<decltype(xcc.host_buffer_mutex)> lock(xcc.host_buffer_mutex);
+    flush_end[xcc_id] = xcc.host_write_offset;
+  }
 
+  while (true) {
     // Copy samples from all XCCs into staging buffer, up to buffer_size
     for (uint32_t xcc_id = 0; xcc_id < pcs_data->num_xcc && staging_offset < buffer_size; xcc_id++) {
       per_xcc_pcs_data_t& xcc = pcs_data->xcc_data[xcc_id];
@@ -6282,7 +6288,7 @@ hsa_status_t GpuAgent::PcSamplingFlush(pcs::PcsRuntime::PcSamplingSession& sessi
 
       uint8_t* host_buffer_begin = xcc.host_buffer_begin;
       uint64_t read_offset = xcc.host_read_offset;
-      uint64_t write_offset = xcc.host_write_offset;
+      uint64_t write_offset = flush_end[xcc_id];
 
       while (read_offset + session.sample_size() <= write_offset && staging_offset < buffer_size) {
         size_t available_bytes = write_offset - read_offset;
@@ -6308,19 +6314,26 @@ hsa_status_t GpuAgent::PcSamplingFlush(pcs::PcsRuntime::PcSamplingSession& sessi
         xcc.host_read_offset = read_offset;
         staging_offset += bytes_to_copy;
       }
-
-      // Check if this XCC still has more data
-      if (xcc.host_read_offset + session.sample_size() <= xcc.host_write_offset) {
-        more_data = true;
-      }
     }
+
+    // No sample fits in an empty staging buffer: nothing more can be delivered.
+    if (staging_offset == 0) break;
 
     // Make one callback with combined staging buffer
-    if (staging_offset > 0) {
-      session.HandleSampleData(staging_buffer, staging_offset, nullptr, 0, total_lost_samples);
-      total_lost_samples = 0;  // Only report lost samples on first callback
-      staging_offset = 0;      // Reset for next iteration
+    session.HandleSampleData(staging_buffer, staging_offset, nullptr, 0, total_lost_samples);
+    total_lost_samples = 0;  // Only report lost samples on first callback
+    staging_offset = 0;      // Reset for next iteration
+
+    // Check every XCC for remaining samples, not only the ones visited above: when the staging
+    // buffer fills before the loop reaches the later XCCs, their samples must still be delivered
+    // here, because the next session start discards whatever is left in the host buffers.
+    // host_read_offset only moves under delivery_mutex, which this function holds.
+    bool more_data = false;
+    for (uint32_t xcc_id = 0; xcc_id < pcs_data->num_xcc && !more_data; xcc_id++) {
+      more_data = pcs_data->xcc_data[xcc_id].host_read_offset + session.sample_size() <=
+                  flush_end[xcc_id];
     }
+    if (!more_data) break;
   }
 
   // Reset staging offset after flush completes
