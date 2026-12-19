@@ -720,6 +720,13 @@ namespace hip {
     /// Wait for the pending barriers of all deferred IPC signals on this device and free them.
     void DrainDeferredIpcSignals();
 
+    /// Transfer an internal stream of a destroyed graph exec to this device's deferred list.
+    void EnqueueDeferredGraphStream(Stream* stream);
+    /// Destroy the deferred internal graph streams of this device, waiting for their work.
+    void DrainDeferredGraphStreams();
+    /// Destroy an internal graph stream, waiting for its work.
+    static void DestroyGraphStream(Stream* stream);
+
     // --- Device activity ---
 
     void SetActiveStatus() { isActive_.store(true, std::memory_order_release); }
@@ -807,6 +814,9 @@ namespace hip {
     /// Drain inline once the queue reaches this many entries, bounding memory if an app
     /// destroys many IPC events without an intervening device sync.
     static constexpr size_t kDeferredIpcDrainThreshold = 256;
+
+    std::mutex deferredGraphStreamsLock_;        //!< Guards deferredGraphStreams_
+    std::vector<Stream*> deferredGraphStreams_;  //!< Internal streams of destroyed graph execs
   };
 
   /// Per-thread state aggregator for HIP runtime (one instance per thread via thread_local).
