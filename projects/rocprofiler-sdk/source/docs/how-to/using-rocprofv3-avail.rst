@@ -59,10 +59,10 @@ Sample output (truncated):
    Name                          : gfx1100
    PMC                           :
 
-   processor_id_low               capability                     local_mem_size                size
-   unique_id                      min_latency                    weight                        node_from
-   version_major                  version_minor                  mem_clk_max                   num_xcc
-   width                          flags                          size_in_bytes                 array_count
+   capability                     local_mem_size                 num_xcc                       array_count
+   max_engine_clk_fcompute        fw_version                     sdma_fw_version               simd_count
+   wave_front_size                simd_per_cu                    cu_per_simd_array             max_waves_per_simd
+   gfx_target_version             lds_size_in_kb                 num_gws                       simd_id_base
 
 - To list basic info for all the agents, use:
 
@@ -141,10 +141,10 @@ Sample output (truncated):
    logical_node_type_id          : 0
    PMC                           :
 
-   processor_id_low               capability                     local_mem_size                size
-   unique_id                      min_latency                    weight                        node_from
-   version_major                  version_minor                  mem_clk_max                   num_xcc
-   width                          flags                          size_in_bytes                 array_count
+   capability                     local_mem_size                 num_xcc                       array_count
+   max_engine_clk_fcompute        fw_version                     sdma_fw_version               simd_count
+   wave_front_size                simd_per_cu                    cu_per_simd_array             max_waves_per_simd
+   gfx_target_version             lds_size_in_kb                 num_gws                       simd_id_base
 
 - To list the pmc info, use:
 
@@ -160,8 +160,8 @@ Sample output (truncated):
 
    GPU:0
    Name:gfx1100
-   Counter_Name        :   processor_id_low
-   Description         :   Constant value processor_id_low from agent properties
+   Counter_Name        :   capability
+   Description         :   Constant value capability from agent properties
 
    Counter_Name        :   ALUStalledByLDS
    Description         :   The percentage of GPUTime ALU units are stalled by the LDS input queue being full or the output queue being not ready. If there are LDS bank conflicts, reduce them. Otherwise, try reducing the number of LDS accesses if possible. Value range: 0% (optimal) to 100% (bad).

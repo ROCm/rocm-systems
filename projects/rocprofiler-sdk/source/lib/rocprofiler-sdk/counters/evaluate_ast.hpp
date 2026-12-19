@@ -207,8 +207,18 @@ std::optional<std::set<Metric>>
 get_required_hardware_counters(const std::unordered_map<std::string, EvaluateASTMap>& asts,
                                const std::string&                                     agent,
                                const Metric&                                          metric);
-int64_t
+/**
+ * Read an agent property for a constant counter. Returns std::nullopt when the property has no
+ * value mapping, so callers never mistake an unmapped property for a real reading of 0.
+ */
+std::optional<int64_t>
 get_agent_property(std::string_view property, const rocprofiler_agent_t& agent);
+
+/**
+ * Whether get_agent_property() can produce a value for this property.
+ */
+bool
+has_agent_property(std::string_view property);
 }  // namespace counters
 }  // namespace rocprofiler
 
