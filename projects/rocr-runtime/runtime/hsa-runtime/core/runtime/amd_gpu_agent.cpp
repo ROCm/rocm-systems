@@ -1113,7 +1113,8 @@ core::Blit* GpuAgent::CreateBlitKernel(core::Queue* queue) {
 void GpuAgent::InitDma() {
   // Setup lazy init pointers on queues and blits.
   auto queue_lambda = [this](HSA::hsa_amd_queue_priority_internal_t priority = HSA::HSA_AMD_QUEUE_PRIORITY_NORMAL) {
-    auto queue = CreateInterceptibleQueue(false);
+    // Own the queue immediately so a later throw tears it down instead of leaking it.
+    std::unique_ptr<core::Queue> queue(CreateInterceptibleQueue(false));
     if (queue == nullptr)
       throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES,
                                "Internal queue creation failed.");
@@ -1122,7 +1123,7 @@ void GpuAgent::InitDma() {
       if (queue->SetPriority(priority) != HSA_STATUS_SUCCESS)
         throw AMD::hsa_exception(HSA_STATUS_ERROR,
                                 "Failed to increase queue priority for PC Sampling");
-    return queue;
+    return queue.release();
   };
 
   // Enable profiling on the internal blit copy queues right after creation to avoid
