@@ -58,8 +58,6 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
                  "int32",    # team.stride
                  "int32"],   # peer
         "ret": "uint64",     # void*
-        "pure": True,
-        "section": "A",
     },
 
     # -- [B] coop groups ---------------------------------------------------
@@ -76,23 +74,17 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "symbol": "ncclCoopAnyInitThread",
         "args": ["uint64"],
         "ret": "void",
-        "pure": False,
-        "section": "B",
     },
     "coop_init_warp": {
         "symbol": "ncclCoopAnyInitWarp",
         "args": ["uint64"],
         "ret": "void",
-        "pure": False,
-        "section": "B",
     },
     "coop_init_lanes": {
         "symbol": "ncclCoopAnyInitLanes",
         "args": ["uint64",    # ncclCoopAny* coop
                  "uint64"],   # ncclCoopMask_t lane_mask (i64 in the IR)
         "ret": "void",
-        "pure": False,
-        "section": "B",
     },
     "coop_init_warp_span": {
         "symbol": "ncclCoopAnyInitWarpSpan",
@@ -102,8 +94,6 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
                  "int32",     # id
                  "uint64"],   # void* barrierLds
         "ret": "void",
-        "pure": False,
-        "section": "B",
         # barrierLds may be 0 for data-only use (size/rank/num_threads).
         # It must be real LDS for coop_sync -- see ops.coop_sync.
     },
@@ -111,40 +101,27 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "symbol": "ncclCoopAnyInitCta",
         "args": ["uint64"],
         "ret": "void",
-        "pure": False,
-        "section": "B",
     },
 
-    # Accessors. Not `pure`: they load through the vtable pointer, so they
-    # depend on memory the init wrote. Marking them pure would license the
-    # compiler to hoist them above their own initialization.
     "coop_thread_rank": {
         "symbol": "ncclCoopThreadRank",
         "args": ["uint64"],
         "ret": "int32",
-        "pure": False,
-        "section": "B",
     },
     "coop_size": {
         "symbol": "ncclCoopSize",
         "args": ["uint64"],
         "ret": "int32",
-        "pure": False,
-        "section": "B",
     },
     "coop_num_threads": {
         "symbol": "ncclCoopNumThreads",
         "args": ["uint64"],
         "ret": "int32",
-        "pure": False,
-        "section": "B",
     },
     "coop_sync": {
         "symbol": "ncclCoopSync",
         "args": ["uint64"],
         "ret": "void",
-        "pure": False,
-        "section": "B",
     },
 
     # -- [A'] ncclDevComm field accessors ---------------------------------
@@ -161,27 +138,27 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
     # and lsaRank -- the accessors read +8/+12/+20/+24.
     "devcomm_rank": {
         "symbol": "ncclDevComm_Rank",
-        "args": ["uint64"], "ret": "int32", "pure": True, "section": "A",
+        "args": ["uint64"], "ret": "int32",
         "requires_fix": True,
     },
     "devcomm_nranks": {
         "symbol": "ncclDevComm_NRanks",
-        "args": ["uint64"], "ret": "int32", "pure": True, "section": "A",
+        "args": ["uint64"], "ret": "int32",
         "requires_fix": True,
     },
     "devcomm_lsa_rank": {
         "symbol": "ncclDevComm_LsaRank",
-        "args": ["uint64"], "ret": "int32", "pure": True, "section": "A",
+        "args": ["uint64"], "ret": "int32",
         "requires_fix": True,
     },
     "devcomm_lsa_size": {
         "symbol": "ncclDevComm_LsaSize",
-        "args": ["uint64"], "ret": "int32", "pure": True, "section": "A",
+        "args": ["uint64"], "ret": "int32",
         "requires_fix": True,
     },
     "devcomm_sizeof": {
         "symbol": "ncclDevComm_sizeof",
-        "args": [], "ret": "uint64", "pure": True, "section": "A",
+        "args": [], "ret": "uint64",
     },
 
     # -- [C] barrier family, via the local pointer-taking _P shims ---------
@@ -259,8 +236,6 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "args": ["uint64",    # ncclDevComm const* comm
                  "uint64"],   # unsigned long long* out mcBasePtr
         "ret": "void",
-        "pure": False,
-        "section": "D",
     },
 
 
@@ -269,8 +244,6 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "args": ["uint64",    # ncclDevComm const* comm
                  "uint32"],   # ncclDevResourceHandle
         "ret": "uint64",
-        "pure": True,
-        "section": "E",
     },
     "resource_buffer_lsa_pointer": {
         "symbol": "ncclGetResourceBufferLsaPointer_X",
@@ -278,8 +251,6 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
                  "uint32",    # handle
                  "int32"],    # peer
         "ret": "uint64",
-        "pure": True,
-        "section": "E",
     },
     "resource_buffer_peer_pointer": {
         "symbol": "ncclGetResourceBufferPeerPointer_X",
@@ -290,8 +261,6 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
                  "int32",     # team.stride
                  "int32"],    # peer
         "ret": "uint64",
-        "pure": True,
-        "section": "E",
     },
 
 
@@ -299,8 +268,6 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "symbol": "ncclGin_C_sizeof",
         "args": [],
         "ret": "uint64",
-        "pure": True,
-        "section": "F",
     },
     "gin_init": {
         "symbol": "ncclGin_C_init_P",
@@ -309,64 +276,46 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
                  "uint64",    # ncclDevComm const* comm
                  "int32"],    # contextIndex
         "ret": "void",
-        "pure": False,
-        "section": "F",
     },
     "gin_read_signal": {
         "symbol": "ncclGinReadSignal_P",
         "args": ["uint64", "uint32", "int32", "int32"],   # net, signal, bits, ord
         "ret": "uint64",
-        "pure": False,
-        "section": "F",
     },
     "gin_read_counter": {
         "symbol": "ncclGinReadCounter_P",
         "args": ["uint64", "uint32", "int32", "int32"],   # net, counter, bits, ord
         "ret": "uint64",
-        "pure": False,
-        "section": "F",
     },
     "gin_reset_signal": {
         "symbol": "ncclGinResetSignal_P",
         "args": ["uint64", "uint32"],
         "ret": "void",
-        "pure": False,
-        "section": "F",
     },
     "gin_reset_counter": {
         "symbol": "ncclGinResetCounter_P",
         "args": ["uint64", "uint32"],
         "ret": "void",
-        "pure": False,
-        "section": "F",
     },
     "gin_flush": {
         "symbol": "ncclGinFlush_P",
         "args": ["uint64", "uint64", "int32"],            # net, coop*, ord
         "ret": "void",
-        "pure": False,
-        "section": "F",
     },
     "gin_wait_signal": {
         "symbol": "ncclGinWaitSignal_P",
         "args": ["uint64", "uint64", "uint32", "uint64", "int32", "int32"],
         "ret": "void",
-        "pure": False,
-        "section": "F",
     },
     "gin_wait_counter": {
         "symbol": "ncclGinWaitCounter_P",
         "args": ["uint64", "uint64", "uint32", "uint64", "int32", "int32"],
         "ret": "void",
-        "pure": False,
-        "section": "F",
     },
     "gin_signal_shadow_ptr": {
         "symbol": "ncclGinGetSignalShadowPtr_P",
         "args": ["uint64", "uint32"],
         "ret": "uint64",
-        "pure": True,
-        "section": "F",
     },
 
 
@@ -374,8 +323,6 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "symbol": "ncclGin_BackendMaskAll",
         "args": [],
         "ret": "uint32",
-        "pure": True,
-        "section": "F",
     },
 
 
@@ -383,29 +330,21 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "symbol": "ncclGin_C_connectionId_P",
         "args": ["uint64"],
         "ret": "uint32",
-        "pure": True,
-        "section": "F",
     },
     "gin_context_id": {
         "symbol": "ncclGin_C_contextId_P",
         "args": ["uint64"],
         "ret": "uint32",
-        "pure": True,
-        "section": "F",
     },
     "gin_handle": {
         "symbol": "ncclGin_C_ginHandle_P",
         "args": ["uint64"],
         "ret": "uint64",
-        "pure": True,
-        "section": "F",
     },
     "gin_shadows": {
         "symbol": "ncclGin_C_signalShadows_P",
         "args": ["uint64"],
         "ret": "uint64",
-        "pure": True,
-        "section": "F",
     },
 
 
@@ -428,8 +367,6 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
                  "uint64",                       # ncclCoopAny const* coop
                  "int32", "int32"],              # given/required release
         "ret": "void",
-        "pure": False,
-        "section": "F",
     },
     "gin_put": {
         "symbol": "ncclGinPut_P",
@@ -444,8 +381,6 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
                  "uint64",
                  "int32", "int32"],
         "ret": "void",
-        "pure": False,
-        "section": "F",
     },
     "gin_signal": {
         "symbol": "ncclGinSignal_P",
@@ -456,29 +391,21 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
                  "uint64",
                  "int32", "int32"],
         "ret": "void",
-        "pure": False,
-        "section": "F",
     },
     "world_nranks": {
         "symbol": "ncclDevComm_WorldTeam_NRanks_P",
         "args": ["uint64"],
         "ret": "int32",
-        "pure": True,
-        "section": "F",
     },
     "world_rank": {
         "symbol": "ncclDevComm_WorldTeam_Rank_P",
         "args": ["uint64"],
         "ret": "int32",
-        "pure": True,
-        "section": "F",
     },
     "world_stride": {
         "symbol": "ncclDevComm_WorldTeam_Stride_P",
         "args": ["uint64"],
         "ret": "int32",
-        "pure": True,
-        "section": "F",
     },
 
 
@@ -486,8 +413,6 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "symbol": "ncclGin_C_initRSM_P",
         "args": ["uint64", "uint32", "uint64", "int32", "int32"],
         "ret": "void",
-        "pure": False,
-        "section": "F",
     },
 
 
@@ -497,11 +422,11 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
     # each thread needs its own storage.
     "gin_barrier_session_sizeof": {
         "symbol": "ncclGinBarrierSession_C_size",
-        "args": [], "ret": "uint64", "pure": True, "section": "F",
+        "args": [], "ret": "uint64",
     },
     "barrier_session_c_sizeof": {
         "symbol": "ncclBarrierSession_C_size",
-        "args": [], "ret": "uint64", "pure": True, "section": "F",
+        "args": [], "ret": "uint64",
     },
     "gin_barrier_init": {
         "symbol": "ncclGinBarrierSessionInit_P",
@@ -511,12 +436,12 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
                  "int32", "int32", "int32",     # team nRanks, rank, stride
                  "uint32", "uint32",            # handle signal0, unused
                  "uint32"],                     # index
-        "ret": "void", "pure": False, "section": "F",
+        "ret": "void",
     },
     "gin_barrier_sync": {
         "symbol": "ncclGinBarrierSessionSync_P",
         "args": ["uint64", "uint64", "int32", "uint32"],
-        "ret": "void", "pure": False, "section": "F",
+        "ret": "void",
     },
     "hybrid_barrier_init": {
         "symbol": "ncclBarrierSessionInit_P",
@@ -528,12 +453,12 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
                  "uint64",                      # ncclLsaBarrierHandle*
                  "uint32", "uint32",            # outer signal0, unused
                  "uint32"],                     # index
-        "ret": "void", "pure": False, "section": "F",
+        "ret": "void",
     },
     "hybrid_barrier_sync": {
         "symbol": "ncclBarrierSessionSync_P",
         "args": ["uint64", "uint64", "int32", "uint32"],
-        "ret": "void", "pure": False, "section": "F",
+        "ret": "void",
     },
     # Runs ~ncclBarrierSession, whose inner LSA session writes its epoch back
     # for the next session on this handle and index. Call it from every
@@ -541,38 +466,31 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
     "hybrid_barrier_destroy": {
         "symbol": "ncclBarrierSessionDestroy",
         "args": ["uint64"],                     # session
-        "ret": "void", "pure": False, "section": "F",
+        "ret": "void",
     },
     "devcomm_world_gin_barrier": {
         "symbol": "ncclDevComm_WorldGinBarrier_P",
         "args": ["uint64", "uint64", "uint64"],
-        "ret": "void", "pure": False, "section": "F",
+        "ret": "void",
     },
     "devcomm_rail_gin_barrier": {
         "symbol": "ncclDevComm_RailGinBarrier_P",
         "args": ["uint64", "uint64", "uint64"],
-        "ret": "void", "pure": False, "section": "F",
+        "ret": "void",
     },
     "devcomm_hybrid_rail_gin_barrier": {
         "symbol": "ncclDevComm_HybridRailGinBarrier_P",
         "args": ["uint64", "uint64", "uint64"],
-        "ret": "void", "pure": False, "section": "F",
+        "ret": "void",
     },
     "devcomm_hybrid_lsa_barrier": {
         "symbol": "ncclDevComm_HybridLsaBarrier_P",
         "args": ["uint64", "uint64"],
-        "ret": "void", "pure": False, "section": "F",
+        "ret": "void",
     },
 
 }
 
-
-#: Symbols that exist only with the bindings/ir fixes applied. Used to skip
-#: rather than fail when running against a stock RCCL build.
-FIX_DEPENDENT_SYMBOLS: frozenset[str] = frozenset(
-    spec["symbol"] for spec in RCCL_DEVICE_FUNCTIONS.values()
-    if spec.get("requires_fix")
-)
 
 #: Symbols present in any RCCL build.
 BASE_SYMBOLS: tuple[str, ...] = tuple(
@@ -594,11 +512,10 @@ SYMBOLS: tuple[str, ...] = tuple(
 #
 # ncclLsaBarrierSession{Init,Arrive,Wait,Sync}, ncclLsaReduceSum_*,
 # ncclLsaCopy_*, ncclLsaReduceSumCopy_*, ncclMultimem*, ncclLocalReduceSumCopy_*
-#     All take `%"struct.ncclCoopAny::Storage"` by value -- 72 of the 99
-#     exported functions do.  A scalar FFI cannot express a struct
-#     parameter, and AMDGPU codegen cannot lower one either.  The barrier
-#     sessions are bound through the _P shims above; the others would need
-#     shims in bindings/ir that take `ncclCoopAny*` instead.  Several take
+#     Take ncclCoopAny by value; see _bitcode.slim_bitcode for why that is
+#     unbindable.  The barrier sessions are bound through the _P shims
+#     above; the others would need shims in bindings/ir that take
+#     `ncclCoopAny*` instead.  Several take
 #     `ptr addrspace(5) byref(%struct.ncclTeam) align 4`, where the
 #     alignment is load-bearing: getting it wrong corrupts rather than
 #     failing to link (cf. NCCL issue #2242 / PR #2243).

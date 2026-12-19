@@ -140,3 +140,5 @@ def test_new_config_and_requirement_fields_reach_lowpp():
     )._to_lowpp()
     expected = (lowpp.GinConnectionType.CUSTOM_STRIDE, 8, lowpp.GinType.PROXY)
     assert (reqs.gin_connection_type, reqs.gin_custom_stride, reqs.gin_type) == expected
+    assert reqs.version == lowpp.__version_code__
+    assert nccl.NCCLDevCommRequirements(version=22800)._to_lowpp().version == 22800
