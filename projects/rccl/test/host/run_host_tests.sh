@@ -285,6 +285,13 @@ do_device_table_guards() {
   python3 "$RCCL_ROOT/src/device/test_generate_device_table.py" -v
 }
 
+# gfx125x arch guards (maint/check-gfx125x-guards.py), also a pre-commit hook; its unit tests
+# include a run over the whole tree.
+do_gfx125x_guards() {
+  echo "==> gfx125x arch guards (unittest: test/test_check_gfx125x_guards.py)"
+  python3 "$RCCL_ROOT/test/test_check_gfx125x_guards.py" -v
+}
+
 # Provision (once) the shared pytest venv the guard suites run in, so the lean
 # host-test image needs no system pytest. Prints its path. See test/kernel-count.
 guard_venv() {
@@ -350,6 +357,7 @@ do_guards() {
   do_makefile_depflags || rc=1
   do_gin_allgather_prerequisites || rc=1
   do_device_table_guards || rc=1
+  do_gfx125x_guards || rc=1
   do_kernel_count_guards || rc=1
   do_tuner_embed_guards || rc=1
   do_tuner_optimize_guards || rc=1

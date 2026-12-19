@@ -9,6 +9,7 @@
 #ifndef NCCL_DEVICE_H_
 #define NCCL_DEVICE_H_
 
+#include "nccl_device/rccl_arch.h"
 #include "nccl.h"
 #include "rccl_float8.h"
 #if ROCM_VERSION >= 60000
@@ -66,9 +67,10 @@ extern const char* ncclProtoStr[NCCL_NUM_PROTOCOLS];
 
 // Per-warp TDM staging. 4KB is the mover's floor; 16KB measured best. In ncclShmemData, so
 // every kernel pays the LDS: 167KB of 320KB at 16KB/warp. The arch check cannot move to CMake:
-// it must be zero on every device pass that is not gfx1250, or those kernels reserve LDS they
-// can never use. Host and non-gfx1250 passes therefore see 0 and the member disappears.
-#if ENABLE_TDM_SIMPLE && (defined(__gfx1250__) || defined(__gfx1250_strict__))
+// it must be zero on every device pass that is not gfx125x, or those kernels reserve LDS they
+// can never use. Host and non-gfx125x passes therefore see 0 and the member disappears. The
+// host enables TDM SIMPLE on the same arches via rcclIsGfx125x() (archinfo.h).
+#if ENABLE_TDM_SIMPLE && RCCL_IS_GFX125X()
 #define RCCL_TDM_STAGE_BYTES_PER_WARP 16384
 #else
 #define RCCL_TDM_STAGE_BYTES_PER_WARP 0
@@ -190,13 +192,13 @@ static_assert(NCCL_LL_CLEAN_MASK % NCCL_STEPS == 0, "Invalid NCCL_LL_CLEAN_MASK 
 #endif
 
 /* Note regarding LL128 macros settings in RCCL below:
- * Device code: NCCL_LL128_LINESIZE is arch-dependent (128 for gfx1250, 64 otherwise).
+ * Device code: NCCL_LL128_LINESIZE is arch-dependent (128 for gfx125x, 64 otherwise).
  * Host code: Must NOT use these macros for logic as they default to 64. Instead use
  * rcclLL128LineElemsFromArch() / rcclLL128DataElemsFromArch() (archinfo.h) or
  * comm->ll128LineElems / comm->ll128DataElems (and proxyState->* in the net proxy). */
 
 #if __HIP_DEVICE_COMPILE__
-#if (defined(__gfx1250__) || defined(__gfx1250_strict__))
+#if RCCL_IS_GFX125X()
 #define NCCL_LL128_LINESIZE 128
 #else
 #define NCCL_LL128_LINESIZE 64
@@ -215,12 +217,12 @@ static_assert(NCCL_LL_CLEAN_MASK % NCCL_STEPS == 0, "Invalid NCCL_LL_CLEAN_MASK 
 #endif
 
 /* Same host/device split as NCCL_LL128_LINESIZE above.
- * Device code: 32 on gfx1250 (wider slices roughly double large-message LL128 bandwidth),
+ * Device code: 32 on gfx125x (wider slices roughly double large-message LL128 bandwidth),
  * 8 elsewhere. Host code: must NOT use this macro for logic as it defaults to 8. Use
  * rcclLL128ShmemElemsPerThreadFromArch() (archinfo.h) or comm->ll128ShmemElemsPerThread
  * instead. */
 #if __HIP_DEVICE_COMPILE__
-#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+#if RCCL_IS_GFX125X()
 #define NCCL_LL128_SHMEM_ELEMS_PER_THREAD 32
 #else
 #define NCCL_LL128_SHMEM_ELEMS_PER_THREAD 8

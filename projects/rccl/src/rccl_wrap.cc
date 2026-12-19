@@ -3860,17 +3860,15 @@ bool rcclIsArchSupportedForFunc(struct ncclTaskColl* info, const char* archName)
   if (info->protocol == NCCL_PROTO_LL128) {
 #if defined(ENABLE_LL128)
     if (info->acc)
-      supported =
-        (IsArchMatch(archName, "gfx942") || IsArchMatch(archName, "gfx950") || IsArchMatch(archName, "gfx1250"));
+      supported = (IsArchMatch(archName, "gfx942") || IsArchMatch(archName, "gfx950") || rcclIsGfx125x(archName));
     else
       supported = (IsArchMatch(archName, "gfx942") || IsArchMatch(archName, "gfx950") ||
-                   IsArchMatch(archName, "gfx90a") || IsArchMatch(archName, "gfx1250"));
+                   IsArchMatch(archName, "gfx90a") || rcclIsGfx125x(archName));
 #else
     supported = false;
 #endif
   } else if (info->acc) {
-    supported =
-      (IsArchMatch(archName, "gfx942") || IsArchMatch(archName, "gfx950") || IsArchMatch(archName, "gfx1250"));
+    supported = (IsArchMatch(archName, "gfx942") || IsArchMatch(archName, "gfx950") || rcclIsGfx125x(archName));
   }
 
   return supported;

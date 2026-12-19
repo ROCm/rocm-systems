@@ -27,6 +27,7 @@
 #include <cuda_runtime.h>
 #endif
 
+#include "../../../include/nccl_device/rccl_arch.h"
 #include "algorithms/dda/device/CollCommon.h"
 
 namespace dda::common {
@@ -74,7 +75,7 @@ __launch_bounds__(512)
   const size_t slot = ddaLLPeerSlotPkts(bankSize, nRanks);
   const size_t chunkWords = nPk * 2; // uint32 words per shard chunk
 
-#if (defined(__gfx1250__) || defined(__gfx1250_strict__)) && __has_builtin(__builtin_amdgcn_global_prefetch)
+#if RCCL_IS_GFX125X() && __has_builtin(__builtin_amdgcn_global_prefetch)
   // Prefetch the send chunks into L2 before the epoch barrier, one 128B line per 16 lanes; th 1 walks page tables.
   if ((threadIdx.x & 15) == 0 && (size_t)blockIdx.x * blockDim.x + threadIdx.x < nPk) {
     const size_t lineOff = ((size_t)blockIdx.x * blockDim.x + threadIdx.x) * 8;

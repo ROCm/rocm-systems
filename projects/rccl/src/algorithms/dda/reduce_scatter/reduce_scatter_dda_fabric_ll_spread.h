@@ -14,6 +14,7 @@
 
 #include <hip/hip_runtime.h>
 
+#include "../../../include/nccl_device/rccl_arch.h"
 #include "algorithms/dda/device/CollCommon.h"
 #include "algorithms/dda/reduce_scatter/reduce_scatter_dda_fabric_ll.h"
 
@@ -139,7 +140,7 @@ __launch_bounds__(kDdaLLRsSpreadThreads)
   }
   // Orders epoch reads before ddaSetLLEpoch and the ldsAborted reset before phase 2. The LDS-only barrier ignores
   // global loads, hence the wait.
-#if defined(__gfx1250__) || defined(__gfx1250_strict__)
+#if RCCL_IS_GFX125X()
   asm volatile("s_wait_loadcnt 0x0\n\ts_wait_kmcnt 0x0" ::: "memory");
 #endif
   ddaLLSpreadLdsBarrier();

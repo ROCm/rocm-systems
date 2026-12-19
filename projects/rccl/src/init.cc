@@ -2669,17 +2669,15 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   INFO(NCCL_INIT, "Cheap post-send fence is %s (Simple%s)", comm->cheapPostSendFenceOff ? "OFF" : "ON",
        comm->cudaArch == 1250 ? " and LL128" : "; LL128 always uses the full fence");
 #if ENABLE_TDM_SIMPLE
-  // gfx1250 only; the mover entry points are deleted elsewhere.
-  comm->tdmSimpleEnable =
-    rcclParamTdmSimpleEnable() && IsArchMatch(comm->topo->nodes[GPU].nodes[idx].gpu.gcn, "gfx1250");
+  // gfx125x only, matching RCCL_TDM_STAGE_BYTES_PER_WARP; the mover entry points are deleted elsewhere.
+  comm->tdmSimpleEnable = rcclParamTdmSimpleEnable() && rcclIsGfx125x(comm->topo->nodes[GPU].nodes[idx].gpu.gcn);
   if (comm->tdmSimpleEnable) INFO(NCCL_INIT, "TDM SIMPLE path enabled");
   comm->tdmSimpleReduceEnable =
-    rcclParamTdmSimpleReduceEnable() && IsArchMatch(comm->topo->nodes[GPU].nodes[idx].gpu.gcn, "gfx1250");
+    rcclParamTdmSimpleReduceEnable() && rcclIsGfx125x(comm->topo->nodes[GPU].nodes[idx].gpu.gcn);
   if (comm->tdmSimpleReduceEnable) INFO(NCCL_INIT, "TDM SIMPLE reduce path enabled");
 #endif
 #if ENABLE_TDM_PRIM_LL128
-  comm->tdmLl128Enable =
-    rcclParamTdmLl128Enable() && IsArchMatch(comm->topo->nodes[GPU].nodes[idx].gpu.gcn, "gfx1250");
+  comm->tdmLl128Enable = rcclParamTdmLl128Enable() && rcclIsGfx125x(comm->topo->nodes[GPU].nodes[idx].gpu.gcn);
   if (comm->tdmLl128Enable) INFO(NCCL_INIT, "TDM LL128 path enabled");
 #endif
   // RCCL: Only use one slice per primitive on some single node gfx9xx systems, only currently enabled for AllReduce, ReduceScatter, and AllGather

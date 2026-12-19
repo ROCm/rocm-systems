@@ -25,6 +25,9 @@ THE SOFTWARE.
 
 #include <stdint.h>
 #include <string.h>
+#include <initializer_list>
+
+#include "nccl_device/rccl_arch.h"
 
 /*
 #include <hip/hip_runtime_api.h>
@@ -46,10 +49,20 @@ inline bool rcclIsGfx1151Gfx117x(char const* arch) {
   return IsArchMatch(arch, "gfx1151") || IsArchMatch(arch, "gfx117");
 }
 
+/* Host Code: the arches device code compiles for under RCCL_IS_GFX125X(), taken from
+ * RCCL_GFX125X_ARCH_NAMES beside it in rccl_arch.h. Use it wherever the host must agree
+ * with a device-side RCCL_IS_GFX125X() choice. Tuning policy keys on "gfx1250" instead. */
+inline bool rcclIsGfx125x(char const* arch) {
+  for (char const* name : {RCCL_GFX125X_ARCH_NAMES}) {
+    if (IsArchMatch(arch, name)) return true;
+  }
+  return false;
+}
+
 /* Host Code: Must match NCCL_LL128_LINESIZE / NCCL_LL128_LINEELEMS in device
  * code for the same arch. */
 inline int rcclLL128LineElemsFromArch(char const* arch) {
-  return IsArchMatch(arch, "gfx1250") ? 128 / (int)sizeof(uint64_t) : 64 / (int)sizeof(uint64_t);
+  return rcclIsGfx125x(arch) ? 128 / (int)sizeof(uint64_t) : 64 / (int)sizeof(uint64_t);
 }
 inline int rcclLL128DataElemsFromArch(char const* arch) {
   return rcclLL128LineElemsFromArch(arch) - 1;
@@ -61,13 +74,13 @@ inline int rcclLL128DataElemsFromArch(char const* arch) {
  * gfx9xx = 4 * 7 = 28. Derived from rcclLL128DataElemsFromArch so the value
  * stays in sync if the line size ever changes. */
 inline int rcclLL128ElemsPerThreadFromArch(char const* arch) {
-  int linesPerThread = IsArchMatch(arch, "gfx1250") ? 8 : 4;
+  int linesPerThread = rcclIsGfx125x(arch) ? 8 : 4;
   return linesPerThread * rcclLL128DataElemsFromArch(arch);
 }
 
 /* Host Code: Must match NCCL_LL128_SHMEM_ELEMS_PER_THREAD in device code for the same arch. */
 inline int rcclLL128ShmemElemsPerThreadFromArch(char const* arch) {
-  return IsArchMatch(arch, "gfx1250") ? 32 : 8;
+  return rcclIsGfx125x(arch) ? 32 : 8;
 }
 
 /* Host Code: Must match the rccl_float8 / rccl_bfloat8 typedef selection in rccl_float8.h
@@ -77,7 +90,7 @@ inline int rcclLL128ShmemElemsPerThreadFromArch(char const* arch) {
  * rcclFp8ToFloat ignores this answer. */
 inline bool rcclFp8DeviceIsFnuz(char const* arch) {
   return !(IsArchMatch(arch, "gfx950") || IsArchMatch(arch, "gfx117") || IsArchMatch(arch, "gfx1200") ||
-           IsArchMatch(arch, "gfx1201") || IsArchMatch(arch, "gfx1250"));
+           IsArchMatch(arch, "gfx1201") || rcclIsGfx125x(arch));
 }
 
 #endif // ARCHINFO_H
