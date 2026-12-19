@@ -58,6 +58,18 @@ def test_explicit_bitcode_wins(monkeypatch, tmp_path, rccl_home_bc):
     assert B.find_bitcode() == rccl_home_bc
 
 
+def test_installed_bitcode_is_found_under_lib_rccl(monkeypatch, tmp_path, rccl_home_bc):
+    rccl_home_bc.unlink()
+    installed = tmp_path / "rocm" / "lib" / "rccl" / "librccl_device.bc"
+    installed.parent.mkdir(parents=True)
+    installed.write_bytes(b"")
+    monkeypatch.setenv("ROCM_PATH", str(tmp_path / "rocm"))
+    assert B.find_bitcode() == installed
+    # Under one root, the installed location wins over a build tree's lib/.
+    (tmp_path / "rocm" / "lib" / "librccl_device.bc").write_bytes(b"")
+    assert B.find_bitcode() == installed
+
+
 def test_missing_explicit_bitcode_raises(monkeypatch, tmp_path, rccl_home_bc):
     # $RCCL_HOME has a bitcode; it must not be picked silently instead.
     monkeypatch.setenv("RCCL_DEVICE_BC", str(tmp_path / "missing.bc"))

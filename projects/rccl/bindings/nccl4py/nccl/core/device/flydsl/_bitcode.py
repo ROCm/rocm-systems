@@ -8,7 +8,8 @@
 Three jobs, in order:
 
 1. **Find** the bitcode. ``$RCCL_DEVICE_BC`` wins, and must name a file;
-   otherwise ``$RCCL_HOME/lib``, then ``$ROCM_PATH/lib``. There is no wheel
+   otherwise ``lib/rccl`` (where RCCL installs it), then ``lib`` (a build
+   tree), under ``$RCCL_HOME`` and then ``$ROCM_PATH``. There is no wheel
    fallback -- unlike NVIDIA's ``nvidia-nccl-cu12``, no ROCm wheel ships
    ``librccl_device.bc``, because ``EMIT_LLVM_IR`` is OFF by default and the
    artifact must be built from source.
@@ -67,10 +68,13 @@ _BC_NAME = "librccl_device.bc"
 
 
 def _candidates() -> Iterable[tuple[str, Path]]:
+    # `make install` puts the bitcode in lib/rccl/ (CMakeLists.txt); a build
+    # tree has it in lib/.
     for var in ("RCCL_HOME", "ROCM_PATH"):
         root = os.environ.get(var)
         if root:
-            yield f"${var}/lib/{_BC_NAME}", Path(root) / "lib" / _BC_NAME
+            for sub in ("lib/rccl", "lib"):
+                yield f"${var}/{sub}/{_BC_NAME}", Path(root) / sub / _BC_NAME
 
 
 def find_bitcode() -> Path:
@@ -86,7 +90,8 @@ def find_bitcode() -> Path:
             return Path(explicit)
         raise RcclBitcodeError(
             f"$RCCL_DEVICE_BC is {explicit}, which is not a file. Point it at "
-            f"{_BC_NAME}, or unset it to search $RCCL_HOME/lib and $ROCM_PATH/lib."
+            f"{_BC_NAME}, or unset it to search lib/rccl and lib under "
+            "$RCCL_HOME and $ROCM_PATH."
         )
 
     tried: list[str] = []
