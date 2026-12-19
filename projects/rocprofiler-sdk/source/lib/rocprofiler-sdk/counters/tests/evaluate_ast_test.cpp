@@ -1554,3 +1554,42 @@ TEST(evaluate_ast, counter_reduction_dimension)
         }
     }
 }
+
+TEST(evaluate_ast, counter_expansion_cycle)
+{
+    using namespace rocprofiler::counters;
+
+    std::unordered_map<std::string, Metric> metrics = {
+        {"SQ_WAVES", Metric("gfx9", "SQ_WAVES", "a", "1", "a", "", "", 0)},
+        {"CYCLE_A", Metric("gfx9", "CYCLE_A", "a", "1", "a", "CYCLE_B+SQ_WAVES", "", 1)},
+        {"CYCLE_B", Metric("gfx9", "CYCLE_B", "a", "1", "a", "CYCLE_A+1", "", 2)},
+        {"SELF", Metric("gfx9", "SELF", "a", "1", "a", "SELF*2", "", 3)},
+        {"TWICE", Metric("gfx9", "TWICE", "a", "1", "a", "SQ_WAVES*2", "", 4)},
+        {"DIAMOND", Metric("gfx9", "DIAMOND", "a", "1", "a", "TWICE+TWICE", "", 5)}};
+
+    std::unordered_map<std::string, EvaluateAST> asts;
+    for(const auto& [val, metric] : metrics)
+    {
+        RawAST* ast = nullptr;
+        auto*   buf = yy_scan_string(metric.expression().empty() ? metric.name().c_str()
+                                                                 : metric.expression().c_str());
+        yyparse(&ast);
+        ASSERT_TRUE(ast) << metric.name();
+        asts.emplace(val, EvaluateAST({.handle = metric.id()}, metrics, *ast, "gfx9"));
+        yy_delete_buffer(buf);
+        delete ast;
+    }
+
+    // cyclic definitions are reported instead of recursing until the stack overflows
+    for(const auto* name : {"CYCLE_A", "CYCLE_B", "SELF"})
+    {
+        std::set<Metric> required;
+        EXPECT_THROW(asts.at(name).get_required_counters(asts, required), std::runtime_error)
+            << name;
+    }
+
+    // a derived counter used more than once in one expression is not a cycle
+    std::set<Metric> required;
+    EXPECT_NO_THROW(asts.at("DIAMOND").get_required_counters(asts, required));
+    EXPECT_EQ(required, (std::set<Metric>{metrics.at("SQ_WAVES")}));
+}
