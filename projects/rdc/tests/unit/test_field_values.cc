@@ -749,6 +749,23 @@ TEST(FieldValues, APartitionInstancesActivityIsTheRoundedMeanOfItsReadings) {
       });
 }
 
+// A busy value above 100 is not a reading either, for an XCC or for a decoder: AMD SMI's Python
+// API shows it as N/A. A partition whose XCCs, or decoders, report only such values has no value.
+TEST(FieldValues, APartitionInstancesActivityCountsOnlyBusyValuesUpTo100) {
+  with_fake(
+      {{"RDC_FAKE_GPUS", "1"},
+       {"RDC_FAKE_PARTITIONS", "2"},
+       {"RDC_FAKE_XCC_BUSY", "100,0,101,4294967294,101,200,65535,4294967294"},
+       {"RDC_FAKE_VCN_BUSY", "100,101,200,65534"}},
+      [](RdcMetricFetcherImpl& fetcher) {
+        EXPECT_EQ(read_field(fetcher, partition(0, 0), RDC_FI_GPU_UTIL), value_of(50));
+        EXPECT_EQ(read_field(fetcher, partition(0, 0), RDC_FI_GPU_MM_DEC_UTIL), value_of(100));
+        EXPECT_EQ(read_field(fetcher, partition(0, 1), RDC_FI_GPU_UTIL), none(RDC_ST_NO_DATA));
+        EXPECT_EQ(read_field(fetcher, partition(0, 1), RDC_FI_GPU_MM_DEC_UTIL),
+                  none(RDC_ST_NO_DATA));
+      });
+}
+
 // A partition instance of a GPU without partition metrics, as with a driver that has none, reads
 // its row of the whole GPU's xcp_stats, as before: the mean of the busy values with a reading in
 // row P, rounded down. In gpu_metrics 1.8 that row is the partition's own
