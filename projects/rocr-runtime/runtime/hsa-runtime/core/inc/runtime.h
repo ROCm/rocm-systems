@@ -1080,6 +1080,11 @@ class Runtime {
  private:
   void CheckVirtualMemApiSupport();
 
+  /// @brief Returns the GPU agent registered on @p node_id, or nullptr when that node is not
+  /// registered or carries no GPU agent. Used by the fault and exception handlers, which must
+  /// neither insert into ::agents_by_node_ nor index an empty or non-GPU agent list.
+  Agent* FaultingGpuAgent(uint32_t node_id) const;
+
   bool virtual_mem_api_supported_;
   bool xnack_enabled_;
 
