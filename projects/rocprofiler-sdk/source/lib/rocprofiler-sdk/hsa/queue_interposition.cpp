@@ -65,6 +65,7 @@
 #include <hsa/hsa_ext_amd.h>
 #include <pthread.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -72,10 +73,12 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(__x86_64__) || defined(__i386__)
@@ -439,9 +442,10 @@ struct inline_completion_session
     queue_info_session_t::packet_data_array_t packet_data    = {};
 };
 
-// One in-flight completion wait: a batch's completion signal, the value it was
-// enqueued at (the signal drops below this once the kernel completes), and the
-// session whose completion bookkeeping runs when it does.
+// One in-flight completion wait: the completion signal of one completion group of a
+// batch (see write_interceptor), the value it was enqueued at (the signal drops below
+// this once the kernel completes), and the session whose completion bookkeeping runs
+// when it does.
 struct pending_completion
 {
     hsa_signal_t                               completion_signal = {};
@@ -537,6 +541,34 @@ ring_buffer_writer(const void* pkts, uint64_t pkt_count)
 }
 
 }  // namespace
+
+completion_group_ends_t
+completion_group_ends(const completion_group_signals_t& app_signal)
+{
+    using signal_use_t = std::pair<uint64_t, size_t>;
+
+    auto _uses = common::container::small_vector<signal_use_t, 8>{};
+    for(size_t i = 0; i < app_signal.size(); ++i)
+    {
+        if(app_signal[i] != 0) _uses.emplace_back(app_signal[i], i);
+    }
+    std::sort(_uses.begin(), _uses.end());
+
+    auto _last_use = [&_uses](uint64_t signal) {
+        const auto _next = signal_use_t{signal, std::numeric_limits<size_t>::max()};
+        return std::prev(std::upper_bound(_uses.begin(), _uses.end(), _next))->second;
+    };
+
+    // _reach: the last dispatch using any application signal seen so far
+    auto _ends  = completion_group_ends_t{};
+    auto _reach = size_t{0};
+    for(size_t i = 0; i < app_signal.size(); ++i)
+    {
+        if(app_signal[i] != 0) _reach = std::max(_reach, _last_use(app_signal[i]));
+        if((app_signal[i] != 0 || i + 1 == app_signal.size()) && _reach <= i) _ends.emplace_back(i);
+    }
+    return _ends;
+}
 
 namespace
 {
@@ -1605,9 +1637,7 @@ write_interceptor(Queue*                                queue,
             _info_session.packet_data.emplace_back(std::move(_packet_data));
         }
 
-        auto last_completion_signal = null_signal;
-        auto current_signal_value   = hsa_signal_value_t{0};
-        auto _shared_info_session   = std::shared_ptr<inline_completion_session>{};
+        auto _completion_groups = pending_completion_vector_t{};
 
         // Register the whole batch BEFORE the writer publishes any packet, so a
         // firmware record can never arrive for a dispatch the hub has not seen.
@@ -1669,34 +1699,47 @@ write_interceptor(Queue*                                queue,
         // A signal-less batch has no completion signal to wait on.
         if(!_info_session.packet_data.empty() && !_signal_less_batch)
         {
-            last_completion_signal = _info_session.packet_data.back().completion_signal;
+            auto _app_signal = completion_group_signals_t{};
+            _app_signal.reserve(_info_session.packet_data.size());
+            for(const auto& itr : _info_session.packet_data)
+                _app_signal.emplace_back(
+                    (itr.pooled_signal == nullptr) ? itr.completion_signal.handle : uint64_t{0});
 
-            ROCP_FATAL_IF(last_completion_signal == null_signal)
-                << "invalid completion signal in the last packet of the batch";
+            auto _first = size_t{0};
+            for(auto _last : completion_group_ends(_app_signal))
+            {
+                auto _group = std::make_shared<inline_completion_session>(
+                    inline_completion_session{.tid            = _info_session.tid,
+                                              .enqueue_ts     = _info_session.enqueue_ts,
+                                              .correlation_id = _info_session.correlation_id,
+                                              .packet_data    = packet_data_array_t{}});
+                for(auto k = _first; k <= _last; ++k)
+                    _group->packet_data.emplace_back(std::move(_info_session.packet_data[k]));
+                _first = _last + 1;
 
-            current_signal_value =
-                get_core_table()->hsa_signal_load_scacquire_fn(last_completion_signal);
+                const auto _signal = _group->packet_data.back().completion_signal;
+                ROCP_FATAL_IF(_signal == null_signal)
+                    << "invalid completion signal in the last packet of a completion group";
 
-            ROCP_INFO << fmt::format(
-                "  Enqueued batch with completion signal {{.handle={}}} with value {}",
-                last_completion_signal.handle,
-                current_signal_value);
+                const auto _value = get_core_table()->hsa_signal_load_scacquire_fn(_signal);
 
-            _shared_info_session =
-                std::make_shared<inline_completion_session>(std::move(_info_session));
+                ROCP_INFO << fmt::format("  Enqueued {} dispatch(es) with completion signal "
+                                         "{{.handle={}}} with value {}",
+                                         _group->packet_data.size(),
+                                         _signal.handle,
+                                         _value);
+
+                _completion_groups.emplace_back(
+                    pending_completion{_signal, _value, std::move(_group)});
+            }
         }
 
-        // Copy packets into the real queue before creating the completion wait. The caller
+        // Copy packets into the real queue before creating the completion waits. The caller
         // defers registration until after it publishes the final doorbell.
         _writer(std::move(transformed_packets));
 
-        if(_shared_info_session)
-        {
-            auto pending = pending_completion{
-                last_completion_signal, current_signal_value, std::move(_shared_info_session)};
-
-            deferred_completions.emplace_back(std::move(pending));
-        }
+        for(auto& _pending : _completion_groups)
+            deferred_completions.emplace_back(std::move(_pending));
     };
 
     ROCP_TRACE_IF(pkt_count > 1) << fmt::format(
