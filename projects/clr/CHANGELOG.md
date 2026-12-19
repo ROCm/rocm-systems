@@ -62,6 +62,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
     - OpenCL / Direct3D 9 (CL-D3D9) interoperability in the ROCm runtime on Windows, enabling OpenCL applications to share resources with Direct3D 9. This expands compatibility with multimedia workloads and frameworks, including AMF, that rely on CL-D3D9 integration.
 
 ### Resolved issues
+* Fixed HIP cluster occupancy queries to use the launch stream's device and CU mask. Masked results are conservative when shader engine placement is unknown.
 
 * Fixed `hipGetSymbolAddress`, `hipGetSymbolSize`, `hipMemcpyToSymbol`, and `hipMemcpyFromSymbol` incorrectly returning `hipErrorInvalidSymbol` for `__managed__` variables. These APIs now correctly resolve and access managed variables, including triggering deferred allocation when required, enabling full support for `__managed__` variables across HIP symbol APIs.
 * Fixed a use-after-free issue that could cause intermittent hangs, segmentation faults, or other runtime failures when `hipEventQuery` or `hipEventSynchronize` were called on events recorded to a stream that had subsequently been destroyed. The fix removes a stale stream dependency during event state validation, improving the reliability of event query and synchronization operations and aligning behavior with CUDA.
