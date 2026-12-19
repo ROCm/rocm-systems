@@ -77,28 +77,19 @@ class QueuePairMLX5 : public QueuePairDevice<QueuePairMLX5> {
   __host__ ~QueuePairMLX5()                                     = default;
 
  public:
-  template <OpCode Op, typename... Options>
+  template <OpCode Op, WFCollectivity C, typename... Options>
   __device__ __noinline__ void post_wqe_rma(uintptr_t laddr, uint32_t lkey, uintptr_t raddr,
-                                            uint32_t rkey, size_t size, const ActiveWFInfo& wf_info,
+                                            uint32_t rkey, size_t size, PostGroup<C> post_group,
                                             PostOpt<Options...> = {});
 
-  template <OpCode Op, typename... Options>
-  __device__ __noinline__ void post_wqe_rma_single(uintptr_t laddr, uint32_t lkey, uintptr_t raddr,
-                                                   uint32_t rkey, size_t size,
-                                                   PostOpt<Options...> = {});
-
-  template <OpCode Op, AMOFetchType Fetch, typename... Options>
+  template <OpCode Op, AMOFetchType Fetch, WFCollectivity C, typename... Options>
   __device__ __noinline__ amo_ret_t<Fetch> post_wqe_amo(uintptr_t raddr, uint32_t rkey,
                                                         uint64_t swap_add, uint64_t compare,
-                                                        const ActiveWFInfo& wf_info,
+                                                        PostGroup<C> post_group,
                                                         PostOpt<Options...> = {});
 
-  template <OpCode Op, AMOFetchType Fetch, typename... Options>
-  __device__ __noinline__ amo_ret_t<Fetch> post_wqe_amo_single(uintptr_t raddr, uint32_t rkey,
-                                                               uint64_t swap_add, uint64_t compare,
-                                                               PostOpt<Options...> = {});
-
-  __device__ __noinline__ void quiet_single();
+  template <WFCollectivity C>
+  __device__ __noinline__ void quiet(PostGroup<C> post_group);
 
   __device__ __forceinline__ uint64_t cq_target();
 
@@ -172,30 +163,30 @@ __device__ void QueuePairMLX5::post_ringdb_unlock(int wqe_count, const gda_mlx5_
 }
 
 // can be called with all active lanes using any number of different QPs, don't assume anything
-template <QueuePairMLX5::OpCode Op, typename... Options>
+template <QueuePairMLX5::OpCode Op, WFCollectivity C, typename... Options>
 __device__ __noinline__ void QueuePairMLX5::post_wqe_rma(uintptr_t laddr, uint32_t lkey,
                                                          uintptr_t raddr, uint32_t rkey,
-                                                         size_t size, const ActiveWFInfo& wf_info,
+                                                         size_t size, PostGroup<C> post_group,
                                                          PostOpt<Options...>) {
   using PostOptions   = PostOpt<Options...>;
   uint32_t byte_count = static_cast<uint32_t>(size);
-  if (wf_info.is_pe_group_last) {
+  if (post_group.is_last()) {
     // acquire SQ lock and poll until we have enough WQEBB for all lanes using this QP
-    lock_pollcq<PostOptions>(wf_info.num_pe_group_lanes);
+    lock_pollcq<PostOptions>(post_group.size());
   }
   /* Only the PE group's last lane takes the SQ lock. Without a wave barrier the compiler may
    * move the other lanes' reads of lock-protected state (sq.post) ahead of the lock. */
   __builtin_amdgcn_wave_barrier();
 
   // wqe_idx is the logical WQE id that wraps at 0xFFFF, sq_idx is the index into the actual SQ
-  uint16_t wqe_idx = get_wqe_idx(wf_info.pe_group_logical_lane_id);
+  uint16_t wqe_idx = get_wqe_idx(post_group.thread_id());
   uint16_t sq_idx  = get_sq_idx(wqe_idx);
 
   // can we inline the data into the WQE?
   bool send_inline = can_inline<Op>(size);
 
   // should we update CQ for this WQE?
-  uint8_t fm_ce_se = PostOptions::signal_completion(wf_info) ? MLX5_WQE_CTRL_CQ_UPDATE : 0;
+  uint8_t fm_ce_se = PostOptions::signal_completion(post_group) ? MLX5_WQE_CTRL_CQ_UPDATE : 0;
 
   // construct the WQE on the stack
   gda_mlx5_wqe wqe{
@@ -205,55 +196,23 @@ __device__ __noinline__ void QueuePairMLX5::post_wqe_rma(uintptr_t laddr, uint32
   // copy to SQ
   sq.buf[sq_idx] = wqe;
 
-  if (wf_info.is_pe_group_last) {
+  if (post_group.is_last()) {
     /* increment post counter, ring doorbell, and release SQ lock
      * we are the last thread in the wavefront, so we have the last WQE posted */
-    post_ringdb_unlock<PostOptions>(wf_info.num_pe_group_lanes, wqe);
+    post_ringdb_unlock<PostOptions>(post_group.size(), wqe);
   }
 }
 
-// precondition: called with all active lanes using different QPs
-template <QueuePairMLX5::OpCode Op, typename... Options>
-__device__ __noinline__ void QueuePairMLX5::post_wqe_rma_single(uintptr_t laddr, uint32_t lkey,
-                                                                uintptr_t raddr, uint32_t rkey,
-                                                                size_t size, PostOpt<Options...>) {
-  using PostOptions   = PostOpt<Options...>;
-  uint32_t byte_count = static_cast<uint32_t>(size);
-  // acquire SQ lock and poll until we have enough space for at least one WQEBB
-  lock_pollcq<PostOptions>(1);
-
-  // wqe_idx is the logical WQE id that wraps at 0xFFFF, sq_idx is the index into the actual SQ
-  uint16_t wqe_idx = get_wqe_idx(0);
-  uint16_t sq_idx  = get_sq_idx(wqe_idx);
-
-  // can we inline the data into the WQE?
-  bool send_inline = can_inline<Op>(size);
-
-  // should we update CQ for this WQE?
-  uint8_t fm_ce_se = PostOptions::signal_completion_single() ? MLX5_WQE_CTRL_CQ_UPDATE : 0;
-
-  // construct the WQE on the stack
-  gda_mlx5_wqe wqe{
-      wqe_idx,    static_cast<uint8_t>(Op), qp_num, fm_ce_se, raddr, rkey, laddr, lkey, byte_count,
-      send_inline};
-
-  // copy to SQ
-  sq.buf[sq_idx] = wqe;
-
-  // increment post counter, ring doorbell for this WQE, and release SQ lock
-  post_ringdb_unlock<PostOptions>(1, wqe);
-}
-
 // can be called with all active lanes using any number of different QPs, don't assume anything
-template <QueuePairMLX5::OpCode Op, AMOFetchType Fetch, typename... Options>
+template <QueuePairMLX5::OpCode Op, AMOFetchType Fetch, WFCollectivity C, typename... Options>
 __device__ __noinline__ QueuePairMLX5::amo_ret_t<Fetch> QueuePairMLX5::post_wqe_amo(
-    uintptr_t raddr, uint32_t rkey, uint64_t swap_add, uint64_t compare,
-    const ActiveWFInfo& wf_info, PostOpt<Options...>) {
+    uintptr_t raddr, uint32_t rkey, uint64_t swap_add, uint64_t compare, PostGroup<C> post_group,
+    PostOpt<Options...>) {
   static_assert(Fetch != AMOFetchType::NonBlocking, "non-blocking AMOs not yet implemented");
   using PostOptions = PostOpt<Options...>;
-  if (wf_info.is_pe_group_last) {
+  if (post_group.is_last()) {
     // acquire SQ lock and poll until we have enough WQEBB for all lanes using this QP
-    lock_pollcq<PostOptions>(wf_info.num_pe_group_lanes);
+    lock_pollcq<PostOptions>(post_group.size());
   }
   // see post_wqe_rma: other lanes read sq.post and fetching_atomic_idx
   __builtin_amdgcn_wave_barrier();
@@ -261,17 +220,16 @@ __device__ __noinline__ QueuePairMLX5::amo_ret_t<Fetch> QueuePairMLX5::post_wqe_
   uint64_t* atomic_laddr = get_atomic_addr<Fetch>();
   uint32_t atomic_lkey   = get_atomic_lkey<Fetch>();
   if constexpr (Fetch == AMOFetchType::Blocking) {
-    uint32_t atomic_idx =
-        (fetching_atomic_idx + wf_info.pe_group_logical_lane_id) % FETCHING_ATOMIC_CNT;
+    uint32_t atomic_idx = (fetching_atomic_idx + post_group.thread_id()) % FETCHING_ATOMIC_CNT;
     atomic_laddr += atomic_idx;
   }
 
   // wqe_idx is the logical WQE id that wraps at 0xFFFF, sq_idx is the index into the actual SQ
-  uint16_t wqe_idx = get_wqe_idx(wf_info.pe_group_logical_lane_id);
+  uint16_t wqe_idx = get_wqe_idx(post_group.thread_id());
   uint16_t sq_idx  = get_sq_idx(wqe_idx);
 
   // should we update CQ for this WQE?
-  uint8_t fm_ce_se = PostOptions::signal_completion(wf_info) ? MLX5_WQE_CTRL_CQ_UPDATE : 0;
+  uint8_t fm_ce_se = PostOptions::signal_completion(post_group) ? MLX5_WQE_CTRL_CQ_UPDATE : 0;
 
   // construct the WQE on the stack
   gda_mlx5_wqe wqe{wqe_idx,
@@ -288,17 +246,17 @@ __device__ __noinline__ QueuePairMLX5::amo_ret_t<Fetch> QueuePairMLX5::post_wqe_
   // copy to SQ
   sq.buf[sq_idx] = wqe;
 
-  if (wf_info.is_pe_group_last) {
+  if (post_group.is_last()) {
     // increment fetching-atomic counter
     if constexpr (Fetch == AMOFetchType::Blocking) {
-      fetching_atomic_idx += wf_info.num_pe_group_lanes;
+      fetching_atomic_idx += post_group.size();
     }
     /* increment post counter, ring doorbell, and release SQ lock
      * we are the last thread in the wavefront, so we have the last WQE posted */
-    post_ringdb_unlock<PostOptions>(wf_info.num_pe_group_lanes, wqe);
+    post_ringdb_unlock<PostOptions>(post_group.size(), wqe);
     // wait until fetch completes
     if constexpr (Fetch == AMOFetchType::Blocking) {
-      quiet_single();
+      poll_cq_until(sq.depth);
     }
   }
   // only the last lane waited for the fetch result, so other lanes must not read it earlier
@@ -309,60 +267,13 @@ __device__ __noinline__ QueuePairMLX5::amo_ret_t<Fetch> QueuePairMLX5::post_wqe_
   }
 }
 
-// precondition: called with all active lanes using different QPs
-template <QueuePairMLX5::OpCode Op, AMOFetchType Fetch, typename... Options>
-__device__ __noinline__ QueuePairMLX5::amo_ret_t<Fetch> QueuePairMLX5::post_wqe_amo_single(
-    uintptr_t raddr, uint32_t rkey, uint64_t swap_add, uint64_t compare, PostOpt<Options...>) {
-  static_assert(Fetch != AMOFetchType::NonBlocking, "non-blocking AMOs not yet implemented");
-  using PostOptions = PostOpt<Options...>;
-  // acquire SQ lock and poll until we have enough space for at least one WQEBB
-  lock_pollcq<PostOptions>(1);
-
-  uint64_t* atomic_laddr = get_atomic_addr<Fetch>();
-  uint32_t atomic_lkey   = get_atomic_lkey<Fetch>();
-  if constexpr (Fetch == AMOFetchType::Blocking) {
-    uint32_t atomic_idx = fetching_atomic_idx % FETCHING_ATOMIC_CNT;
-    atomic_laddr += atomic_idx;
+template <WFCollectivity C>
+__device__ inline __noinline__ void QueuePairMLX5::quiet(PostGroup<C> post_group) {
+  // in debug builds, validates that the group is still valid for the current set of active lanes
+  assert(post_group.mask() == post_group.reconverge().mask());
+  if (post_group.is_last()) {
+    poll_cq_until(sq.depth);
   }
-
-  // wqe_idx is the logical WQE id that wraps at 0xFFFF, sq_idx is the index into the actual SQ
-  uint16_t wqe_idx = get_wqe_idx(0);
-  uint16_t sq_idx  = get_sq_idx(wqe_idx);
-
-  // should we update CQ for this WQE?
-  uint8_t fm_ce_se = PostOptions::signal_completion_single() ? MLX5_WQE_CTRL_CQ_UPDATE : 0;
-
-  // construct the WQE on the stack
-  gda_mlx5_wqe wqe{wqe_idx,
-                   static_cast<uint8_t>(Op),
-                   qp_num,
-                   fm_ce_se,
-                   raddr,
-                   rkey,
-                   swap_add,
-                   compare,
-                   reinterpret_cast<uintptr_t>(atomic_laddr),
-                   atomic_lkey};
-
-  // copy to SQ
-  sq.buf[sq_idx] = wqe;
-
-  // increment fetching-atomic counter
-  if constexpr (Fetch == AMOFetchType::Blocking) {
-    fetching_atomic_idx += 1;
-  }
-  // increment post counter, ring doorbell for this WQE, and release SQ lock
-  post_ringdb_unlock<PostOptions>(1, wqe);
-  // wait until fetch completes
-  if constexpr (Fetch == AMOFetchType::Blocking) {
-    quiet_single();
-    return *atomic_laddr;
-  }
-}
-
-// precondition: called with all active lanes using different QPs
-__device__ inline __noinline__ void QueuePairMLX5::quiet_single() {
-  poll_cq_until(sq.depth);
 }
 
 __device__ __forceinline__ uint64_t QueuePairMLX5::cq_target() {
@@ -410,7 +321,7 @@ __device__ __forceinline__ bool QueuePairMLX5::poll_cq_once(uint64_t target) {
   return consumed_slots <= sq_post - target;
 }
 
-// precondition: called with all active lanes using different QPs
+// precondition: called by at most one active lane per QP (e.g. the group leader)
 __device__ inline void QueuePairMLX5::poll_cq_until(uint16_t requested_available_slots) {
   uint16_t sq_depth = sq.depth;
 

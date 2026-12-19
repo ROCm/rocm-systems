@@ -51,14 +51,14 @@ __global__ void gin_put_kernel(rocshmem::QueuePair **qps,
                                void *dst, void *src, size_t nbytes,
                                int peer, uint32_t dst_rkey, uint32_t src_lkey) {
   if (threadIdx.x == 0 && blockIdx.x == 0) {
-    rocshmem::ActiveWFInfo wf_info(peer, rocshmem::ThreadScope::thread);
+    rocshmem::PostGroup<rocshmem::WFCollectivity::Thread> post_group{peer};
     printf("gin_put_kernel: peer=%d dst=%p src=%p bytes=%zu rkey=0x%x lkey=0x%x\n",
            peer, dst, src, nbytes, dst_rkey, src_lkey);
     uintptr_t dst_raddr = reinterpret_cast<uintptr_t>(dst);
     uintptr_t src_laddr = reinterpret_cast<uintptr_t>(src);
-    qps[peer]->put_nbi(dst_raddr, dst_rkey, src_laddr, src_lkey, nbytes, wf_info);
+    qps[peer]->put_nbi(dst_raddr, dst_rkey, src_laddr, src_lkey, nbytes, post_group);
     printf("gin_put_kernel: put posted, calling quiet\n");
-    qps[peer]->quiet(wf_info);
+    qps[peer]->quiet(post_group);
     printf("gin_put_kernel: quiet done\n");
   }
 }
@@ -68,13 +68,13 @@ __global__ void gin_atomic_kernel(rocshmem::QueuePair **qps,
                                              void *remote_addr, uint32_t rkey,
                                              int64_t value, int peer) {
   if (threadIdx.x == 0 && blockIdx.x == 0) {
-    rocshmem::ActiveWFInfo wf_info(peer, rocshmem::ThreadScope::thread);
+    rocshmem::PostGroup<rocshmem::WFCollectivity::Thread> post_group{peer};
     printf("gin_atomic_kernel: peer=%d addr=%p rkey=0x%x val=%lld\n",
            peer, remote_addr, rkey, (long long)value);
     uintptr_t raddr = reinterpret_cast<uintptr_t>(remote_addr);
-    qps[peer]->atomic_add(raddr, rkey, value, wf_info);
+    qps[peer]->atomic_add(raddr, rkey, value, post_group);
     printf("gin_atomic_kernel: atomic posted, calling quiet\n");
-    qps[peer]->quiet(wf_info);
+    qps[peer]->quiet(post_group);
     printf("gin_atomic_kernel: quiet done\n");
   }
 }
@@ -87,18 +87,18 @@ __global__ void gin_put_signal_kernel(rocshmem::QueuePair **qps,
                                        void *signal_addr, uint32_t signal_rkey,
                                        int peer) {
   if (threadIdx.x == 0 && blockIdx.x == 0) {
-    rocshmem::ActiveWFInfo wf_info(peer, rocshmem::ThreadScope::thread);
+    rocshmem::PostGroup<rocshmem::WFCollectivity::Thread> post_group{peer};
     static constexpr auto post_options = rocshmem::PostOpt{rocshmem::RingDB<false>};
     printf("gin_put_signal: peer=%d put dst=%p rkey=0x%x src=%p lkey=0x%x bytes=%zu\n",
            peer, dst, dst_rkey, src, src_lkey, nbytes);
     uintptr_t dst_raddr = reinterpret_cast<uintptr_t>(dst);
     uintptr_t src_laddr = reinterpret_cast<uintptr_t>(src);
     uintptr_t signal_raddr = reinterpret_cast<uintptr_t>(signal_addr);
-    qps[peer]->put_nbi(dst_raddr, dst_rkey, src_laddr, src_lkey, nbytes, wf_info, post_options);
+    qps[peer]->put_nbi(dst_raddr, dst_rkey, src_laddr, src_lkey, nbytes, post_group, post_options);
     printf("gin_put_signal: atomic signal=%p rkey=0x%x\n", signal_addr, signal_rkey);
-    qps[peer]->atomic_add(signal_raddr, signal_rkey, 1, wf_info);
+    qps[peer]->atomic_add(signal_raddr, signal_rkey, 1, post_group);
     printf("gin_put_signal: calling quiet\n");
-    qps[peer]->quiet(wf_info);
+    qps[peer]->quiet(post_group);
     printf("gin_put_signal: done\n");
   }
 }

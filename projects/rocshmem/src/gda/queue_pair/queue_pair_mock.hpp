@@ -72,30 +72,19 @@ class QueuePairMock : public QueuePairSHMEM<QueuePairMock> {
   __host__ ~QueuePairMock()                                     = default;
 
  public:
-  template <OpCode Op, typename... Options>
+  template <OpCode Op, WFCollectivity C, typename... Options>
   __device__ __forceinline__ void post_wqe_rma(uintptr_t laddr, uint32_t lkey, uintptr_t raddr,
-                                               uint32_t rkey, size_t size,
-                                               const ActiveWFInfo& wf_info,
+                                               uint32_t rkey, size_t size, PostGroup<C> post_group,
                                                PostOpt<Options...> = {});
 
-  template <OpCode Op, typename... Options>
-  __device__ __forceinline__ void post_wqe_rma_single(uintptr_t laddr, uint32_t lkey,
-                                                      uintptr_t raddr, uint32_t rkey, size_t size,
-                                                      PostOpt<Options...> = {});
-
-  template <OpCode Op, AMOFetchType Fetch, typename... Options>
+  template <OpCode Op, AMOFetchType Fetch, WFCollectivity C, typename... Options>
   __device__ __forceinline__ amo_ret_t<Fetch> post_wqe_amo(uintptr_t raddr, uint32_t rkey,
                                                            uint64_t swap_add, uint64_t compare,
-                                                           const ActiveWFInfo& wf_info,
+                                                           PostGroup<C> post_group,
                                                            PostOpt<Options...> = {});
 
-  template <OpCode Op, AMOFetchType Fetch, typename... Options>
-  __device__ __forceinline__ amo_ret_t<Fetch> post_wqe_amo_single(uintptr_t raddr, uint32_t rkey,
-                                                                  uint64_t swap_add,
-                                                                  uint64_t compare,
-                                                                  PostOpt<Options...> = {});
-
-  __device__ __forceinline__ void quiet_single();
+  template <WFCollectivity C>
+  __device__ __forceinline__ void quiet(PostGroup<C> post_group);
 
   __device__ __forceinline__ uint64_t cq_target();
 
@@ -161,23 +150,22 @@ class QueuePairMock : public QueuePairSHMEM<QueuePairMock> {
   }
 };
 
-template <QueuePairMock::OpCode Op, typename... Options>
+template <QueuePairMock::OpCode Op, WFCollectivity C, typename... Options>
 __device__ __forceinline__ void QueuePairMock::post_wqe_rma(uintptr_t laddr, uint32_t lkey,
                                                             uintptr_t raddr, uint32_t rkey,
-                                                            size_t size,
-                                                            const ActiveWFInfo& wf_info,
+                                                            size_t size, PostGroup<C> post_group,
                                                             PostOpt<Options...> options) {
   if (!laddr || !raddr) {
     return;
   }
 
-  if (wf_info.is_pe_group_first) {
-    __scoped_atomic_fetch_add(&rma_count, wf_info.num_pe_group_lanes, __ATOMIC_RELAXED,
+  if (post_group.is_first()) {
+    __scoped_atomic_fetch_add(&rma_count, post_group.size(), __ATOMIC_RELAXED,
                               __MEMORY_SCOPE_DEVICE);
-    posted += wf_info.num_pe_group_lanes;
+    posted += post_group.size();
     if constexpr (PostOpt<Options...>::ThreadSafe) {
-      __scoped_atomic_fetch_add(&thread_safe_post_count, wf_info.num_pe_group_lanes,
-                                __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+      __scoped_atomic_fetch_add(&thread_safe_post_count, post_group.size(), __ATOMIC_RELAXED,
+                                __MEMORY_SCOPE_DEVICE);
     }
   }
 
@@ -196,54 +184,23 @@ __device__ __forceinline__ void QueuePairMock::post_wqe_rma(uintptr_t laddr, uin
   }
 }
 
-template <QueuePairMock::OpCode Op, typename... Options>
-__device__ __forceinline__ void QueuePairMock::post_wqe_rma_single(uintptr_t laddr, uint32_t lkey,
-                                                                   uintptr_t raddr, uint32_t rkey,
-                                                                   size_t size,
-                                                                   PostOpt<Options...> options) {
-  if (!laddr || !raddr) {
-    return;
-  }
-
-  __scoped_atomic_fetch_add(&rma_count, 1, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
-  ++posted;
-  if constexpr (PostOpt<Options...>::ThreadSafe) {
-    __scoped_atomic_fetch_add(&thread_safe_post_count, 1, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
-  }
-
-  if (can_inline<Op>(size)) {
-    __scoped_atomic_fetch_add(&rma_inline_count, 1, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
-  }
-
-  if constexpr (Op == OpCode::RDMA_WRITE) {
-    // RDMA_WRITE: dest is raddr, src is laddr
-    memcpy(reinterpret_cast<void*>(raddr), reinterpret_cast<const void*>(laddr), size);
-  } else if constexpr (Op == OpCode::RDMA_READ) {
-    // RDMA_READ:  dest is laddr, src is raddr
-    memcpy(reinterpret_cast<void*>(laddr), reinterpret_cast<const void*>(raddr), size);
-  } else {
-    static_assert(false,
-                  "invalid OpCode: post_wqe_rma_single only supports RDMA_WRITE and RDMA_READ");
-  }
-}
-
-template <QueuePairMock::OpCode Op, AMOFetchType Fetch, typename... Options>
+template <QueuePairMock::OpCode Op, AMOFetchType Fetch, WFCollectivity C, typename... Options>
 __device__ __forceinline__ QueuePairMock::amo_ret_t<Fetch> QueuePairMock::post_wqe_amo(
-    uintptr_t raddr, uint32_t rkey, uint64_t swap_add, uint64_t compare,
-    const ActiveWFInfo& wf_info, PostOpt<Options...> options) {
+    uintptr_t raddr, uint32_t rkey, uint64_t swap_add, uint64_t compare, PostGroup<C> post_group,
+    PostOpt<Options...> options) {
   static_assert(Fetch != AMOFetchType::NonBlocking, "non-blocking AMOs not yet implemented");
   if (!raddr) {
     // Returns void{}, a prvalue of type void; or uint64_t{}, which performs zero-initialization
     return amo_ret_t<Fetch>{};
   }
 
-  if (wf_info.is_pe_group_first) {
-    __scoped_atomic_fetch_add(&amo_count, wf_info.num_pe_group_lanes, __ATOMIC_RELAXED,
+  if (post_group.is_first()) {
+    __scoped_atomic_fetch_add(&amo_count, post_group.size(), __ATOMIC_RELAXED,
                               __MEMORY_SCOPE_DEVICE);
-    posted += wf_info.num_pe_group_lanes;
+    posted += post_group.size();
     if constexpr (PostOpt<Options...>::ThreadSafe) {
-      __scoped_atomic_fetch_add(&thread_safe_post_count, wf_info.num_pe_group_lanes,
-                                __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+      __scoped_atomic_fetch_add(&thread_safe_post_count, post_group.size(), __ATOMIC_RELAXED,
+                                __MEMORY_SCOPE_DEVICE);
     }
   }
 
@@ -262,7 +219,7 @@ __device__ __forceinline__ QueuePairMock::amo_ret_t<Fetch> QueuePairMock::post_w
   }
 
   if constexpr (Fetch == AMOFetchType::Blocking) {
-    quiet(wf_info);
+    quiet(post_group);
     /* compare either:
      *   a) unmodified, if ATOMIC_CS and atomic_compare_exchange succeeded (i.e. same as *raddr)
      *   b) load raddr, if ATOMIC_CS and atomic_compare_exchange failed
@@ -271,50 +228,12 @@ __device__ __forceinline__ QueuePairMock::amo_ret_t<Fetch> QueuePairMock::post_w
   }
 }
 
-template <QueuePairMock::OpCode Op, AMOFetchType Fetch, typename... Options>
-__device__ __forceinline__ QueuePairMock::amo_ret_t<Fetch> QueuePairMock::post_wqe_amo_single(
-    uintptr_t raddr, uint32_t rkey, uint64_t swap_add, uint64_t compare,
-    PostOpt<Options...> options) {
-  static_assert(Fetch != AMOFetchType::NonBlocking, "non-blocking AMOs not yet implemented");
-  if (!raddr) {
-    // Returns void{}, a prvalue of type void; or uint64_t{}, which performs zero-initialization
-    return amo_ret_t<Fetch>{};
-  }
-
-  __scoped_atomic_fetch_add(&amo_count, 1, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
-  ++posted;
-  if constexpr (PostOpt<Options...>::ThreadSafe) {
-    __scoped_atomic_fetch_add(&thread_safe_post_count, 1, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
-  }
-
-  if constexpr (Op == OpCode::ATOMIC_CS) {
-    // ATOMIC_CS: obj is raddr, expected is &compare, desired is swap_add
-    __scoped_atomic_compare_exchange_n(reinterpret_cast<uint64_t*>(raddr), &compare, swap_add,
-                                       false, __ATOMIC_RELAXED, __ATOMIC_RELAXED,
-                                       __MEMORY_SCOPE_DEVICE);
-  } else if constexpr (Op == OpCode::ATOMIC_FA) {
-    // ATOMIC_FA: obj is raddr, arg is swap_add; compare is otherwise unused, use for fetch val
-    assert(compare == 0);
-    compare = __scoped_atomic_fetch_add(reinterpret_cast<uint64_t*>(raddr), swap_add,
-                                        __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
-  } else {
-    static_assert(false,
-                  "invalid OpCode: post_wqe_amo_single only supports ATOMIC_CS and ATOMIC_FA");
-  }
-
-  if constexpr (Fetch == AMOFetchType::Blocking) {
-    quiet_single();
-    /* compare either:
-     *   a) unmodified, if ATOMIC_CS and atomic_compare_exchange succeeded (i.e. same as *raddr)
-     *   b) load raddr, if ATOMIC_CS and atomic_compare_exchange failed
-     *   c) prior value at raddr, if ATOMIC_FA */
-    return compare;
-  }
-}
-
-__device__ __forceinline__ void QueuePairMock::quiet_single() {
+template <WFCollectivity C>
+__device__ __forceinline__ void QueuePairMock::quiet(PostGroup<C> post_group) {
   // Release ensures that prior stores and RMW occur before the increment of quiet_count
-  __scoped_atomic_fetch_add(&quiet_count, 1, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+  if (post_group.is_first()) {
+    __scoped_atomic_fetch_add(&quiet_count, 1, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+  }
 }
 
 __device__ __forceinline__ uint64_t QueuePairMock::cq_target() {
@@ -322,7 +241,7 @@ __device__ __forceinline__ uint64_t QueuePairMock::cq_target() {
 }
 
 __device__ __forceinline__ bool QueuePairMock::poll_cq_once(uint64_t target) {
-  quiet_single();
+  quiet(PostGroup<WFCollectivity::Fanout>{});
   ++polls;
   if (busy_polls != 0) {
     --busy_polls;

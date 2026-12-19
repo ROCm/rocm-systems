@@ -43,16 +43,10 @@ class QueuePairSHMEM : public QueuePairInterface<Provider> {
   using typename QueuePairInterface<Provider>::OpCode;
 
   using QueuePairInterface<Provider>::put_nbi;
-  using QueuePairInterface<Provider>::put_nbi_single;
   using QueuePairInterface<Provider>::get_nbi;
-  using QueuePairInterface<Provider>::get_nbi_single;
   using QueuePairInterface<Provider>::atomic_fetch_add;
-  using QueuePairInterface<Provider>::atomic_fetch_add_single;
   using QueuePairInterface<Provider>::atomic_add;
-  using QueuePairInterface<Provider>::atomic_add_single;
   using QueuePairInterface<Provider>::atomic_compare_swap;
-  using QueuePairInterface<Provider>::atomic_compare_swap_single;
-  using QueuePairInterface<Provider>::quiet;
   /**@}*/
 
   /**
@@ -88,25 +82,17 @@ class QueuePairSHMEM : public QueuePairInterface<Provider> {
    * @param[in] dest Destination symmetric address for data transmission.
    * @param[in] source Source symmetric address for data transmission.
    * @param[in] nelems Size in bytes of data transmission.
-   * @param[in] wf_info Wavefront information.
+   * @param[in] post_group Wavefront information.
    *
    * @tparam PostOptions Options to use when posting these WQEs.
    */
-  template <typename... PostOptions>
-  __device__ void put_nbi(void* dest, const void* source, size_t nelems,
-                          const ActiveWFInfo& wf_info, PostOpt<PostOptions...> post_options = {}) {
+  template <WFCollectivity C, typename... PostOptions>
+  __device__ void put_nbi(void* dest, const void* source, size_t nelems, PostGroup<C> post_group,
+                          PostOpt<PostOptions...> post_options = {}) {
     bool inlined_wqe       = Provider::template can_inline<OpCode::RDMA_WRITE>(nelems);
     auto [d_raddr, d_rkey] = provider().get_raddr_info(dest);
     auto [s_laddr, s_lkey] = provider().get_laddr_info(source, inlined_wqe);
-    provider().put_nbi(d_raddr, d_rkey, s_laddr, s_lkey, nelems, wf_info, post_options);
-  }
-  template <typename... PostOptions>
-  __device__ void put_nbi_single(void* dest, const void* source, size_t nelems,
-                                 PostOpt<PostOptions...> post_options = {}) {
-    bool inlined_wqe       = Provider::template can_inline<OpCode::RDMA_WRITE>(nelems);
-    auto [d_raddr, d_rkey] = provider().get_raddr_info(dest);
-    auto [s_laddr, s_lkey] = provider().get_laddr_info(source, inlined_wqe);
-    provider().put_nbi_single(d_raddr, d_rkey, s_laddr, s_lkey, nelems, post_options);
+    provider().put_nbi(d_raddr, d_rkey, s_laddr, s_lkey, nelems, post_group, post_options);
   }
 
   /**
@@ -118,23 +104,16 @@ class QueuePairSHMEM : public QueuePairInterface<Provider> {
    * @param[in] dest Destination symmetric address for data transmission.
    * @param[in] source Source symmetric address for data transmission.
    * @param[in] nelems Size in bytes of data transmission.
-   * @param[in] wf_info Wavefront information.
+   * @param[in] post_group Wavefront information.
    *
    * @tparam PostOptions Options to use when posting these WQEs.
    */
-  template <typename... PostOptions>
-  __device__ void get_nbi(void* dest, const void* source, size_t nelems,
-                          const ActiveWFInfo& wf_info, PostOpt<PostOptions...> post_options = {}) {
+  template <WFCollectivity C, typename... PostOptions>
+  __device__ void get_nbi(void* dest, const void* source, size_t nelems, PostGroup<C> post_group,
+                          PostOpt<PostOptions...> post_options = {}) {
     auto [d_laddr, d_lkey] = provider().get_laddr_info(dest);
     auto [s_raddr, s_rkey] = provider().get_raddr_info(source);
-    provider().get_nbi(d_laddr, d_lkey, s_raddr, s_rkey, nelems, wf_info, post_options);
-  }
-  template <typename... PostOptions>
-  __device__ void get_nbi_single(void* dest, const void* source, size_t nelems,
-                                 PostOpt<PostOptions...> post_options = {}) {
-    auto [d_laddr, d_lkey] = provider().get_laddr_info(dest);
-    auto [s_raddr, s_rkey] = provider().get_raddr_info(source);
-    provider().get_nbi_single(d_laddr, d_lkey, s_raddr, s_rkey, nelems, post_options);
+    provider().get_nbi(d_laddr, d_lkey, s_raddr, s_rkey, nelems, post_group, post_options);
   }
   /**@}*/
 
@@ -152,23 +131,17 @@ class QueuePairSHMEM : public QueuePairInterface<Provider> {
    *
    * @param[in] dest Destination symmetric address for data transmission.
    * @param[in] value Data value for the atomic operation.
-   * @param[in] wf_info Wavefront information.
+   * @param[in] post_group Wavefront information.
    *
    * @tparam PostOptions Options to use when posting these WQEs.
    *
    * @return An atomic value.
    */
-  template <typename... PostOptions>
-  __device__ uint64_t atomic_fetch_add(void* dest, uint64_t value, const ActiveWFInfo& wf_info,
+  template <WFCollectivity C, typename... PostOptions>
+  __device__ uint64_t atomic_fetch_add(void* dest, uint64_t value, PostGroup<C> post_group,
                                        PostOpt<PostOptions...> post_options = {}) {
     auto [d_raddr, d_rkey] = provider().get_raddr_info(dest);
-    return provider().atomic_fetch_add(d_raddr, d_rkey, value, wf_info, post_options);
-  }
-  template <typename... PostOptions>
-  __device__ uint64_t atomic_fetch_add_single(void* dest, uint64_t value,
-                                              PostOpt<PostOptions...> post_options = {}) {
-    auto [d_raddr, d_rkey] = provider().get_raddr_info(dest);
-    return provider().atomic_fetch_add_single(d_raddr, d_rkey, value, post_options);
+    return provider().atomic_fetch_add(d_raddr, d_rkey, value, post_group, post_options);
   }
 
 #if 0  // NON-BLOCKING AMOs NOT YET IMPLEMENTED
@@ -181,28 +154,20 @@ class QueuePairSHMEM : public QueuePairInterface<Provider> {
    * @param[in] fetch Symmetric address for fetched value.
    * @param[in] dest Destination symmetric address for data transmission.
    * @param[in] value Data value for the atomic operation.
-   * @param[in] wf_info Wavefront information.
+   * @param[in] post_group Wavefront information.
    *
    * @tparam PostOptions Options to use when posting these WQEs.
    *
    * @return An atomic value.
    */
-  template <typename... PostOptions>
+  template <WFCollectivity C, typename... PostOptions>
   __device__ void atomic_fetch_add_nbi(uint64_t *fetch, void *dest, uint64_t value,
-                                       const ActiveWFInfo& wf_info,
+                                       PostGroup<C> post_group,
                                        PostOpt<PostOptions...> post_options = {}) {
     auto [f_laddr, f_lkey] = provider().get_laddr_info(fetch);
     auto [d_raddr, d_rkey] = provider().get_raddr_info(dest);
     provider().atomic_fetch_add_nbi(
-        f_laddr, f_lkey, d_raddr, d_rkey, value, wf_info, post_options);
-  }
-  template <typename... PostOptions>
-  __device__ void atomic_fetch_add_nbi_single(uint64_t *fetch, void *dest, uint64_t value,
-                                              PostOpt<PostOptions...> post_options = {}) {
-    auto [f_laddr, f_lkey] = provider().get_laddr_info(fetch);
-    auto [d_raddr, d_rkey] = provider().get_raddr_info(dest);
-    provider().atomic_fetch_add_nbi_single(
-        f_laddr, f_lkey, d_raddr, d_rkey, value, post_options);
+        f_laddr, f_lkey, d_raddr, d_rkey, value, post_group, post_options);
   }
 #endif
 
@@ -214,21 +179,15 @@ class QueuePairSHMEM : public QueuePairInterface<Provider> {
    *
    * @param[in] dest Destination symmetric address for data transmission.
    * @param[in] value Data value for the atomic operation.
-   * @param[in] wf_info Wavefront information.
+   * @param[in] post_group Wavefront information.
    *
    * @tparam PostOptions Options to use when posting these WQEs.
    */
-  template <typename... PostOptions>
-  __device__ void atomic_add(void* dest, uint64_t value, const ActiveWFInfo& wf_info,
+  template <WFCollectivity C, typename... PostOptions>
+  __device__ void atomic_add(void* dest, uint64_t value, PostGroup<C> post_group,
                              PostOpt<PostOptions...> post_options = {}) {
     auto [d_raddr, d_rkey] = provider().get_raddr_info(dest);
-    provider().atomic_add(d_raddr, d_rkey, value, wf_info, post_options);
-  }
-  template <typename... PostOptions>
-  __device__ void atomic_add_single(void* dest, uint64_t value,
-                                    PostOpt<PostOptions...> post_options = {}) {
-    auto [d_raddr, d_rkey] = provider().get_raddr_info(dest);
-    provider().atomic_add_single(d_raddr, d_rkey, value, post_options);
+    provider().atomic_add(d_raddr, d_rkey, value, post_group, post_options);
   }
 
   /**
@@ -240,24 +199,18 @@ class QueuePairSHMEM : public QueuePairInterface<Provider> {
    * @param[in] dest Destination symmetric address for data transmission.
    * @param[in] cond Used in atomic comparisons.
    * @param[in] value Data value for the atomic operation.
-   * @param[in] wf_info Wavefront information.
+   * @param[in] post_group Wavefront information.
    *
    * @tparam PostOptions Options to use when posting these WQEs.
    *
    * @return An atomic value.
    */
-  template <typename... PostOptions>
+  template <WFCollectivity C, typename... PostOptions>
   __device__ uint64_t atomic_compare_swap(void* dest, uint64_t cond, uint64_t value,
-                                          const ActiveWFInfo& wf_info,
+                                          PostGroup<C> post_group,
                                           PostOpt<PostOptions...> post_options = {}) {
     auto [d_raddr, d_rkey] = provider().get_raddr_info(dest);
-    return provider().atomic_compare_swap(d_raddr, d_rkey, cond, value, wf_info, post_options);
-  }
-  template <typename... PostOptions>
-  __device__ uint64_t atomic_compare_swap_single(void* dest, uint64_t cond, uint64_t value,
-                                                 PostOpt<PostOptions...> post_options = {}) {
-    auto [d_raddr, d_rkey] = provider().get_raddr_info(dest);
-    return provider().atomic_compare_swap_single(d_raddr, d_rkey, cond, value, post_options);
+    return provider().atomic_compare_swap(d_raddr, d_rkey, cond, value, post_group, post_options);
   }
 
 #if 0  // NON-BLOCKING AMOs NOT YET IMPLEMENTED
@@ -271,30 +224,21 @@ class QueuePairSHMEM : public QueuePairInterface<Provider> {
    * @param[in] dest Destination symmetric address for data transmission.
    * @param[in] cond Used in atomic comparisons.
    * @param[in] value Data value for the atomic operation.
-   * @param[in] wf_info Wavefront information.
+   * @param[in] post_group Wavefront information.
    *
    * @tparam PostOptions Options to use when posting these WQEs.
    *
    * @return An atomic value.
    */
-  template <typename... PostOptions>
+  template <WFCollectivity C, typename... PostOptions>
   __device__ void atomic_compare_swap_nbi(uint64_t *fetch, void *dest,
                                           uint64_t cond, uint64_t value,
-                                          const ActiveWFInfo& wf_info,
+                                          PostGroup<C> post_group,
                                           PostOpt<PostOptions...> post_options = {}) {
     auto [f_laddr, f_lkey] = provider().get_laddr_info(fetch);
     auto [d_raddr, d_rkey] = provider().get_raddr_info(dest);
     provider().atomic_compare_swap_nbi(
-        f_laddr, f_lkey, d_raddr, d_rkey, cond, value, wf_info, post_options);
-  }
-  template <typename... PostOptions>
-  __device__ void atomic_compare_swap_nbi_single(uint64_t *fetch, void *dest,
-                                                 uint64_t cond, uint64_t value,
-                                                 PostOpt<PostOptions...> post_options = {}) {
-    auto [f_laddr, f_lkey] = provider().get_laddr_info(fetch);
-    auto [d_raddr, d_rkey] = provider().get_raddr_info(dest);
-    provider().atomic_compare_swap_nbi_single(
-        f_laddr, f_lkey, d_raddr, d_rkey, cond, value, post_options);
+        f_laddr, f_lkey, d_raddr, d_rkey, cond, value, post_group, post_options);
   }
 #endif
 
@@ -307,29 +251,22 @@ class QueuePairSHMEM : public QueuePairInterface<Provider> {
    * @param[in] dest Destination symmetric address for data transmission.
    * @param[in] cond Used in atomic comparisons.
    * @param[in] value Data value for the atomic operation.
-   * @param[in] wf_info Wavefront information.
+   * @param[in] post_group Wavefront information.
    *
    * @tparam PostOptions Options to use when posting these WQEs.
    *
    *
    * @return An atomic value.
    */
-  template <typename... PostOptions>
+  template <WFCollectivity C, typename... PostOptions>
   __device__ void atomic_compare_swap_nofetch(void* dest, uint64_t cond, uint64_t value,
-                                              const ActiveWFInfo& wf_info,
+                                              PostGroup<C> post_group,
                                               PostOpt<PostOptions...> post_options = {}) {
+    assert(post_group.mask() == post_group.reconverge().mask());
     auto [d_raddr, d_rkey] = provider().get_raddr_info(dest);
     /* QueuePairInterface doesn't provide atomic_compare_swap_nofetch */
     provider().template post_wqe_amo<OpCode::ATOMIC_CS, AMOFetchType::NonFetching>(
-        d_raddr, d_rkey, value, cond, wf_info, post_options);
-  }
-  template <typename... PostOptions>
-  __device__ void atomic_compare_swap_nofetch_single(void* dest, uint64_t cond, uint64_t value,
-                                                     PostOpt<PostOptions...> post_options = {}) {
-    auto [d_raddr, d_rkey] = provider().get_raddr_info(dest);
-    /* QueuePairInterface doesn't provide atomic_compare_swap_nofetch_single */
-    provider().template post_wqe_amo_single<OpCode::ATOMIC_CS, AMOFetchType::NonFetching>(
-        d_raddr, d_rkey, value, cond, post_options);
+        d_raddr, d_rkey, value, cond, post_group, post_options);
   }
   /**@}*/
 };

@@ -76,10 +76,9 @@ __device__ void GDAContext::putmem(void* dest, const void* source, size_t nelems
     ipcImpl_.ipcCopy<MemcpyKind::PutBlocking>(remote, const_cast<void*>(source), nelems, local_pe);
     return;
   }
-  ActiveWFInfo wf_info(pe);
-  int qp_index = get_qp_index(pe, wf_info);
-  qps[qp_index].put_nbi(dest, source, nelems, wf_info);
-  qps[qp_index].quiet(wf_info);
+  auto [post_group, qp_index] = select_qp<WFCollectivity::Thread>(pe);
+  qps[qp_index].put_nbi(dest, source, nelems, post_group);
+  qps[qp_index].quiet(post_group);
 }
 
 __device__ void GDAContext::getmem(void* dest, const void* source, size_t nelems, int pe) {
@@ -90,10 +89,9 @@ __device__ void GDAContext::getmem(void* dest, const void* source, size_t nelems
     ipcImpl_.ipcCopy<MemcpyKind::GetBlocking>(dest, remote, nelems, local_pe);
     return;
   }
-  ActiveWFInfo wf_info(pe);
-  int qp_index = get_qp_index(pe, wf_info);
-  qps[qp_index].get_nbi(dest, source, nelems, wf_info);
-  qps[qp_index].quiet(wf_info);
+  auto [post_group, qp_index] = select_qp<WFCollectivity::Thread>(pe);
+  qps[qp_index].get_nbi(dest, source, nelems, post_group);
+  qps[qp_index].quiet(post_group);
 }
 
 __device__ void GDAContext::putmem_nbi(void* dest, const void* source, size_t nelems, int pe) {
@@ -104,9 +102,8 @@ __device__ void GDAContext::putmem_nbi(void* dest, const void* source, size_t ne
     ipcImpl_.ipcCopy<MemcpyKind::Put>(remote, const_cast<void*>(source), nelems, local_pe);
     return;
   }
-  ActiveWFInfo wf_info(pe);
-  int qp_index = get_qp_index(pe, wf_info);
-  qps[qp_index].put_nbi(dest, source, nelems, wf_info);
+  auto [post_group, qp_index] = select_qp<WFCollectivity::Thread>(pe);
+  qps[qp_index].put_nbi(dest, source, nelems, post_group);
 }
 
 __device__ void GDAContext::getmem_nbi(void* dest, const void* source, size_t nelems, int pe) {
@@ -117,9 +114,8 @@ __device__ void GDAContext::getmem_nbi(void* dest, const void* source, size_t ne
     ipcImpl_.ipcCopy<MemcpyKind::Get>(dest, remote, nelems, local_pe);
     return;
   }
-  ActiveWFInfo wf_info(pe);
-  int qp_index = get_qp_index(pe, wf_info);
-  qps[qp_index].get_nbi(dest, source, nelems, wf_info);
+  auto [post_group, qp_index] = select_qp<WFCollectivity::Thread>(pe);
+  qps[qp_index].get_nbi(dest, source, nelems, post_group);
 }
 
 __device__ void GDAContext::fence() {
@@ -132,9 +128,12 @@ __device__ void GDAContext::fence() {
    * delivery; only the multi-QP case requires an explicit per-QP quiet.
    */
   if (num_qps_per_pe > 1) {
-    ActiveWFInfo wf_info(ctx_id_);
-    for (uint32_t i = 0; i < num_qps; i++) {
-      qps[i].quiet(wf_info);
+    // Use a Uniform post group to simplify distribution of QPs to the active threads
+    PostGroup<WFCollectivity::Uniform> dist_group{ctx_id_};
+    for (uint32_t i = dist_group.thread_id(); i < num_qps; i += dist_group.size()) {
+      // All threads in the wave are quieting different QPs => Fanout
+      PostGroup<WFCollectivity::Fanout> post_group{i};
+      qps[i].quiet(post_group);
     }
   }
 
@@ -159,10 +158,13 @@ __device__ void GDAContext::fence(int pe) {
    * quiet on each QP associated with `pe`.
    */
   if (num_qps_per_pe > 1) {
-    ActiveWFInfo wf_info(ctx_id_);
-    for (uint32_t i = 0; i < num_qps_per_pe; i++) {
+    // Distribute the QPs for a PE to the subgroup of threads that are fencing that PE
+    PostGroup<WFCollectivity::Thread> dist_group{pe};
+    for (uint32_t i = dist_group.thread_id(); i < num_qps_per_pe; i += dist_group.size()) {
+      // All threads in the wave are quieting different QPs => Fanout
+      PostGroup<WFCollectivity::Fanout> post_group{i};
       int qp_index = i * constmem.num_pes + pe;
-      qps[qp_index].quiet(wf_info);
+      qps[qp_index].quiet(post_group);
     }
   }
 
@@ -180,22 +182,19 @@ __device__ void GDAContext::fence(int pe) {
 }
 
 __device__ void GDAContext::quiet() {
-  ActiveWFInfo wf_info(ctx_id_);
-  internal_quiet(wf_info);
-}
-
-__device__ void GDAContext::internal_quiet(ActiveWFInfo& wf_info) {
-  for (uint32_t i = 0; i < num_qps; i++) {
-    qps[i].quiet(wf_info);
-  }
-  ipcImpl_.ipcQuiet();
+  // All active threads are quieting the same context
+  PostGroup<WFCollectivity::Uniform> dist_group{ctx_id_};
+  internal_quiet(dist_group);
 }
 
 __device__ void GDAContext::pe_quiet(size_t pe) {
-  ActiveWFInfo wf_info(ctx_id_);
-  for (uint32_t i = 0; i < num_qps_per_pe; i++) {
+  // Distribute the QPs for a PE to the subgroup of threads that are quieting that PE
+  PostGroup<WFCollectivity::Thread> dist_group{pe};
+  for (uint32_t i = dist_group.thread_id(); i < num_qps_per_pe; i += dist_group.size()) {
+    // All threads in the wave are quieting different QPs => Fanout
+    PostGroup<WFCollectivity::Fanout> post_group{i};
     int qp_index = i * constmem.num_pes + pe;
-    qps[qp_index].quiet(wf_info);
+    qps[qp_index].quiet(post_group);
   }
   ipcImpl_.ipcQuiet();
 }
@@ -222,11 +221,10 @@ __device__ void GDAContext::putmem_wg(void* dest, const void* source, size_t nel
                                                  local_pe);
     return;
   }
-  if (is_thread_zero_in_block()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wg);
-    int qp_index = get_qp_index(pe, wf_info);
-    qps[qp_index].put_nbi(dest, source, nelems, wf_info);
-    qps[qp_index].quiet(wf_info);
+  if (is_scope_leader<APIScope::Workgroup>()) {
+    auto [post_group, qp_index] = select_qp<WFCollectivity::Fanout>(pe);
+    qps[qp_index].put_nbi(dest, source, nelems, post_group);
+    qps[qp_index].quiet(post_group);
   }
 }
 
@@ -238,11 +236,10 @@ __device__ void GDAContext::getmem_wg(void* dest, const void* source, size_t nel
     ipcImpl_.ipcCopy_wg<MemcpyKind::GetBlocking>(dest, remote, nelems, local_pe);
     return;
   }
-  if (is_thread_zero_in_block()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wg);
-    int qp_index = get_qp_index(pe, wf_info);
-    qps[qp_index].get_nbi(dest, source, nelems, wf_info);
-    qps[qp_index].quiet(wf_info);
+  if (is_scope_leader<APIScope::Workgroup>()) {
+    auto [post_group, qp_index] = select_qp<WFCollectivity::Fanout>(pe);
+    qps[qp_index].get_nbi(dest, source, nelems, post_group);
+    qps[qp_index].quiet(post_group);
   }
 }
 
@@ -254,10 +251,9 @@ __device__ void GDAContext::putmem_nbi_wg(void* dest, const void* source, size_t
     ipcImpl_.ipcCopy_wg<MemcpyKind::Put>(remote, const_cast<void*>(source), nelems, local_pe);
     return;
   }
-  if (is_thread_zero_in_block()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wg);
-    int qp_index = get_qp_index(pe, wf_info);
-    qps[qp_index].put_nbi(dest, source, nelems, wf_info);
+  if (is_scope_leader<APIScope::Workgroup>()) {
+    auto [post_group, qp_index] = select_qp<WFCollectivity::Fanout>(pe);
+    qps[qp_index].put_nbi(dest, source, nelems, post_group);
   }
 }
 
@@ -269,10 +265,9 @@ __device__ void GDAContext::getmem_nbi_wg(void* dest, const void* source, size_t
     ipcImpl_.ipcCopy_wg<MemcpyKind::Get>(dest, remote, nelems, local_pe);
     return;
   }
-  if (is_thread_zero_in_block()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wg);
-    int qp_index = get_qp_index(pe, wf_info);
-    qps[qp_index].get_nbi(dest, source, nelems, wf_info);
+  if (is_scope_leader<APIScope::Workgroup>()) {
+    auto [post_group, qp_index] = select_qp<WFCollectivity::Fanout>(pe);
+    qps[qp_index].get_nbi(dest, source, nelems, post_group);
   }
 }
 
@@ -285,11 +280,10 @@ __device__ void GDAContext::putmem_wave(void* dest, const void* source, size_t n
                                                    local_pe);
     return;
   }
-  if (is_thread_zero_in_wave()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wave);
-    int qp_index = get_qp_index(pe, wf_info);
-    qps[qp_index].put_nbi(dest, source, nelems, wf_info);
-    qps[qp_index].quiet(wf_info);
+  if (is_scope_leader<APIScope::Wavefront>()) {
+    auto [post_group, qp_index] = select_qp<WFCollectivity::Fanout>(pe);
+    qps[qp_index].put_nbi(dest, source, nelems, post_group);
+    qps[qp_index].quiet(post_group);
   }
 }
 
@@ -301,11 +295,10 @@ __device__ void GDAContext::getmem_wave(void* dest, const void* source, size_t n
     ipcImpl_.ipcCopy_wave<MemcpyKind::GetBlocking>(dest, remote, nelems, local_pe);
     return;
   }
-  if (is_thread_zero_in_wave()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wave);
-    int qp_index = get_qp_index(pe, wf_info);
-    qps[qp_index].get_nbi(dest, source, nelems, wf_info);
-    qps[qp_index].quiet(wf_info);
+  if (is_scope_leader<APIScope::Wavefront>()) {
+    auto [post_group, qp_index] = select_qp<WFCollectivity::Fanout>(pe);
+    qps[qp_index].get_nbi(dest, source, nelems, post_group);
+    qps[qp_index].quiet(post_group);
   }
 }
 
@@ -317,10 +310,9 @@ __device__ void GDAContext::putmem_nbi_wave(void* dest, const void* source, size
     ipcImpl_.ipcCopy_wave<MemcpyKind::Put>(remote, const_cast<void*>(source), nelems, local_pe);
     return;
   }
-  if (is_thread_zero_in_wave()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wave);
-    int qp_index = get_qp_index(pe, wf_info);
-    qps[qp_index].put_nbi(dest, source, nelems, wf_info);
+  if (is_scope_leader<APIScope::Wavefront>()) {
+    auto [post_group, qp_index] = select_qp<WFCollectivity::Fanout>(pe);
+    qps[qp_index].put_nbi(dest, source, nelems, post_group);
   }
 }
 
@@ -332,27 +324,26 @@ __device__ void GDAContext::getmem_nbi_wave(void* dest, const void* source, size
     ipcImpl_.ipcCopy_wave<MemcpyKind::Get>(dest, remote, nelems, local_pe);
     return;
   }
-  if (is_thread_zero_in_wave()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wave);
-    int qp_index = get_qp_index(pe, wf_info);
-    qps[qp_index].get_nbi(dest, source, nelems, wf_info);
+  if (is_scope_leader<APIScope::Wavefront>()) {
+    auto [post_group, qp_index] = select_qp<WFCollectivity::Fanout>(pe);
+    qps[qp_index].get_nbi(dest, source, nelems, post_group);
   }
 }
 
 // TODO: copied from IPC, needs review
 __device__ void GDAContext::putmem_signal(void* dest, const void* source, size_t nelems,
                                           uint64_t* sig_addr, uint64_t signal, int sig_op, int pe) {
-  ActiveWFInfo wf_info(pe);
-  int qp_index = get_qp_index(pe, wf_info);
-  internal_putmem(dest, source, nelems, pe, qp_index, wf_info);
-  qps[qp_index].quiet(wf_info);
+  auto [post_group, qp_index] = select_qp<WFCollectivity::Thread>(pe);
+  internal_putmem(dest, source, nelems, pe, qp_index, post_group);
+  // TODO: can skip quiet for RDMA due to ordering, need fence for IPC
+  qps[qp_index].quiet(post_group);
 
   switch (sig_op) {
   case ROCSHMEM_SIGNAL_SET:
-    internal_amo_swap<uint64_t>(static_cast<void*>(sig_addr), signal, pe, qp_index, wf_info);
+    internal_amo_swap<uint64_t>(static_cast<void*>(sig_addr), signal, pe, qp_index, post_group);
     break;
   case ROCSHMEM_SIGNAL_ADD:
-    internal_amo_add<uint64_t>(static_cast<void*>(sig_addr), signal, pe, qp_index, wf_info);
+    internal_amo_add<uint64_t>(static_cast<void*>(sig_addr), signal, pe, qp_index, post_group);
     break;
   default:
     LOGD_WARN("[%s] Invalid sig_op value (%d)", __func__, sig_op);
@@ -364,17 +355,16 @@ __device__ void GDAContext::putmem_signal(void* dest, const void* source, size_t
 __device__ void GDAContext::putmem_signal_wg(void* dest, const void* source, size_t nelems,
                                              uint64_t* sig_addr, uint64_t signal, int sig_op,
                                              int pe) {
-  if (is_thread_zero_in_block()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wg);
-    int qp_index = get_qp_index(pe, wf_info);
-    internal_putmem_wg(dest, source, nelems, pe, qp_index, wf_info);
-    qps[qp_index].quiet(wf_info);
+  if (is_scope_leader<APIScope::Workgroup>()) {
+    auto [post_group, qp_index] = select_qp<WFCollectivity::Fanout>(pe);
+    internal_putmem_wg(dest, source, nelems, pe, qp_index);
+    qps[qp_index].quiet(post_group);
     switch (sig_op) {
     case ROCSHMEM_SIGNAL_SET:
-      internal_amo_swap<uint64_t>(static_cast<void*>(sig_addr), signal, pe, qp_index, wf_info);
+      internal_amo_swap<uint64_t>(static_cast<void*>(sig_addr), signal, pe, qp_index, post_group);
       break;
     case ROCSHMEM_SIGNAL_ADD:
-      internal_amo_add<uint64_t>(static_cast<void*>(sig_addr), signal, pe, qp_index, wf_info);
+      internal_amo_add<uint64_t>(static_cast<void*>(sig_addr), signal, pe, qp_index, post_group);
       break;
     default:
       LOGD_WARN("[%s] Invalid sig_op value (%d)", __func__, sig_op);
@@ -387,17 +377,16 @@ __device__ void GDAContext::putmem_signal_wg(void* dest, const void* source, siz
 __device__ void GDAContext::putmem_signal_wave(void* dest, const void* source, size_t nelems,
                                                uint64_t* sig_addr, uint64_t signal, int sig_op,
                                                int pe) {
-  if (is_thread_zero_in_wave()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wave);
-    int qp_index = get_qp_index(pe, wf_info);
-    internal_putmem_wave(dest, source, nelems, pe, qp_index, wf_info);
-    qps[qp_index].quiet(wf_info);
+  if (is_scope_leader<APIScope::Wavefront>()) {
+    auto [post_group, qp_index] = select_qp<WFCollectivity::Fanout>(pe);
+    internal_putmem_wave(dest, source, nelems, pe, qp_index);
+    qps[qp_index].quiet(post_group);
     switch (sig_op) {
     case ROCSHMEM_SIGNAL_SET:
-      internal_amo_swap<uint64_t>(static_cast<void*>(sig_addr), signal, pe, qp_index, wf_info);
+      internal_amo_swap<uint64_t>(static_cast<void*>(sig_addr), signal, pe, qp_index, post_group);
       break;
     case ROCSHMEM_SIGNAL_ADD:
-      internal_amo_add<uint64_t>(static_cast<void*>(sig_addr), signal, pe, qp_index, wf_info);
+      internal_amo_add<uint64_t>(static_cast<void*>(sig_addr), signal, pe, qp_index, post_group);
       break;
     default:
       LOGD_WARN("[%s] Invalid sig_op value (%d)", __func__, sig_op);
@@ -426,20 +415,18 @@ __device__ void GDAContext::putmem_signal_nbi_wave(void* dest, const void* sourc
 }
 
 __device__ uint64_t GDAContext::signal_fetch(const uint64_t* sig_addr) {
-  ActiveWFInfo wf_info(constmem.my_pe);
-  int qp_index  = get_qp_index(constmem.my_pe, wf_info);
-  uint64_t* dst = const_cast<uint64_t*>(sig_addr);
+  auto [post_group, qp_index] = select_qp<WFCollectivity::Thread>(constmem.my_pe);
+  uint64_t* dst               = const_cast<uint64_t*>(sig_addr);
   return internal_amo_fetch_add<uint64_t>(static_cast<void*>(dst), 0, constmem.my_pe, qp_index,
-                                          wf_info);
+                                          post_group);
 }
 
 __device__ uint64_t GDAContext::signal_fetch_wg(const uint64_t* sig_addr) {
-  if (is_thread_zero_in_block()) {
-    ActiveWFInfo wf_info(constmem.my_pe, ThreadScope::wg);
-    int qp_index      = get_qp_index(constmem.my_pe, wf_info);
-    uint64_t* dst     = const_cast<uint64_t*>(sig_addr);
+  if (is_scope_leader<APIScope::Workgroup>()) {
+    auto [post_group, qp_index] = select_qp<WFCollectivity::Fanout>(constmem.my_pe);
+    uint64_t* dst               = const_cast<uint64_t*>(sig_addr);
     wg_signal_scratch = internal_amo_fetch_add<uint64_t>(static_cast<void*>(dst), 0, constmem.my_pe,
-                                                         qp_index, wf_info);
+                                                         qp_index, post_group);
   }
   __syncthreads();
   return wg_signal_scratch;
@@ -447,48 +434,20 @@ __device__ uint64_t GDAContext::signal_fetch_wg(const uint64_t* sig_addr) {
 
 __device__ uint64_t GDAContext::signal_fetch_wave(const uint64_t* sig_addr) {
   uint64_t value = 0;
-  if (is_thread_zero_in_wave()) {
-    ActiveWFInfo wf_info(constmem.my_pe, ThreadScope::wave);
-    int qp_index  = get_qp_index(constmem.my_pe, wf_info);
-    uint64_t* dst = const_cast<uint64_t*>(sig_addr);
+  if (is_scope_leader<APIScope::Wavefront>()) {
+    auto [post_group, qp_index] = select_qp<WFCollectivity::Fanout>(constmem.my_pe);
+    uint64_t* dst               = const_cast<uint64_t*>(sig_addr);
     value = internal_amo_fetch_add<uint64_t>(static_cast<void*>(dst), 0, constmem.my_pe, qp_index,
-                                             wf_info);
+                                             post_group);
   }
   __threadfence_block();
-  value = __shfl(value, 0);
+  value = __hip_readfirstlane(value);
   return value;
 }
 
 // internal functions used by collective operations
-__device__ void GDAContext::internal_putmem(void* dest, const void* source, size_t nelems, int pe,
-                                            int qp_index, ActiveWFInfo& wf_info) {
-  int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
-    uint64_t L_offset = reinterpret_cast<char*>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
-    ipcImpl_.ipcCopy<MemcpyKind::PutBlocking>(ipcImpl_.ipc_bases[local_pe] + L_offset,
-                                              const_cast<void*>(source), nelems, local_pe);
-    return;
-  }
-  qps[qp_index].put_nbi(dest, source, nelems, wf_info);
-  qps[qp_index].quiet(wf_info);
-}
-
-__device__ void GDAContext::internal_getmem(void* dest, const void* source, size_t nelems, int pe,
-                                            int qp_index, ActiveWFInfo& wf_info) {
-  const char* src_typed = reinterpret_cast<const char*>(source);
-  int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
-    uint64_t L_offset = const_cast<char*>(src_typed) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
-    ipcImpl_.ipcCopy<MemcpyKind::GetBlocking>(dest, ipcImpl_.ipc_bases[local_pe] + L_offset, nelems,
-                                              local_pe);
-    return;
-  }
-  qps[qp_index].get_nbi(dest, source, nelems, wf_info);
-  qps[qp_index].quiet(wf_info);
-}
-
 __device__ void GDAContext::internal_putmem_wg(void* dest, const void* source, size_t nelems,
-                                               int pe, int qp_index, ActiveWFInfo& wf_info) {
+                                               int pe, int qp_index) {
   int local_pe{-1};
   if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset = reinterpret_cast<char*>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
@@ -496,14 +455,15 @@ __device__ void GDAContext::internal_putmem_wg(void* dest, const void* source, s
                                                  const_cast<void*>(source), nelems, local_pe);
     return;
   }
-  if (is_thread_zero_in_block()) {
-    qps[qp_index].put_nbi(dest, source, nelems, wf_info);
-    qps[qp_index].quiet(wf_info);
+  if (is_scope_leader<APIScope::Workgroup>()) {
+    PostGroup<WFCollectivity::Fanout> post_group{pe};
+    qps[qp_index].put_nbi(dest, source, nelems, post_group);
+    qps[qp_index].quiet(post_group);
   }
 }
 
 __device__ void GDAContext::internal_getmem_wg(void* dest, const void* source, size_t nelems,
-                                               int pe, int qp_index, ActiveWFInfo& wf_info) {
+                                               int pe, int qp_index) {
   const char* src_typed = reinterpret_cast<const char*>(source);
   int local_pe{-1};
   if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
@@ -512,14 +472,15 @@ __device__ void GDAContext::internal_getmem_wg(void* dest, const void* source, s
                                                  nelems, local_pe);
     return;
   }
-  if (is_wave_zero_in_block()) {
-    qps[qp_index].get_nbi(dest, source, nelems, wf_info);
-    qps[qp_index].quiet(wf_info);
+  if (is_scope_leader<APIScope::Workgroup>()) {
+    PostGroup<WFCollectivity::Fanout> post_group{pe};
+    qps[qp_index].get_nbi(dest, source, nelems, post_group);
+    qps[qp_index].quiet(post_group);
   }
 }
 
 __device__ void GDAContext::internal_putmem_wave(void* dest, const void* source, size_t nelems,
-                                                 int pe, int qp_index, ActiveWFInfo& wf_info) {
+                                                 int pe, int qp_index) {
   int local_pe{-1};
   if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset = reinterpret_cast<char*>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
@@ -527,14 +488,15 @@ __device__ void GDAContext::internal_putmem_wave(void* dest, const void* source,
                                                    const_cast<void*>(source), nelems, local_pe);
     return;
   }
-  if (is_thread_zero_in_wave()) {
-    qps[qp_index].put_nbi(dest, source, nelems, wf_info);
-    qps[qp_index].quiet(wf_info);
+  if (is_scope_leader<APIScope::Wavefront>()) {
+    PostGroup<WFCollectivity::Fanout> post_group{pe};
+    qps[qp_index].put_nbi(dest, source, nelems, post_group);
+    qps[qp_index].quiet(post_group);
   }
 }
 
 __device__ void GDAContext::internal_getmem_wave(void* dest, const void* source, size_t nelems,
-                                                 int pe, int qp_index, ActiveWFInfo& wf_info) {
+                                                 int pe, int qp_index) {
   const char* src_typed = reinterpret_cast<const char*>(source);
   int local_pe{-1};
   if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
@@ -543,39 +505,15 @@ __device__ void GDAContext::internal_getmem_wave(void* dest, const void* source,
                                                    nelems, local_pe);
     return;
   }
-  if (is_thread_zero_in_wave()) {
-    qps[qp_index].get_nbi(dest, source, nelems, wf_info);
-    qps[qp_index].quiet(wf_info);
+  if (is_scope_leader<APIScope::Wavefront>()) {
+    PostGroup<WFCollectivity::Fanout> post_group{pe};
+    qps[qp_index].get_nbi(dest, source, nelems, post_group);
+    qps[qp_index].quiet(post_group);
   }
-}
-
-__device__ void GDAContext::internal_putmem_nbi(void* dest, const void* source, size_t nelems,
-                                                int pe, int qp_index, ActiveWFInfo& wf_info) {
-  int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
-    uint64_t L_offset = reinterpret_cast<char*>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
-    ipcImpl_.ipcCopy<MemcpyKind::Put>(ipcImpl_.ipc_bases[local_pe] + L_offset,
-                                      const_cast<void*>(source), nelems, local_pe);
-    return;
-  }
-  qps[qp_index].put_nbi(dest, source, nelems, wf_info);
-}
-
-__device__ void GDAContext::internal_getmem_nbi(void* dest, const void* source, size_t nelems,
-                                                int pe, int qp_index, ActiveWFInfo& wf_info) {
-  const char* src_typed = reinterpret_cast<const char*>(source);
-  int local_pe{-1};
-  if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
-    uint64_t L_offset = const_cast<char*>(src_typed) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
-    ipcImpl_.ipcCopy<MemcpyKind::Get>(dest, ipcImpl_.ipc_bases[local_pe] + L_offset, nelems,
-                                      local_pe);
-    return;
-  }
-  qps[qp_index].get_nbi(dest, source, nelems, wf_info);
 }
 
 __device__ void GDAContext::internal_putmem_nbi_wg(void* dest, const void* source, size_t nelems,
-                                                   int pe, int qp_index, ActiveWFInfo& wf_info) {
+                                                   int pe, int qp_index) {
   int local_pe{-1};
   if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset = reinterpret_cast<char*>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
@@ -583,13 +521,14 @@ __device__ void GDAContext::internal_putmem_nbi_wg(void* dest, const void* sourc
                                          const_cast<void*>(source), nelems, local_pe);
     return;
   }
-  if (is_wave_zero_in_block()) {
-    qps[qp_index].put_nbi(dest, source, nelems, wf_info);
+  if (is_scope_leader<APIScope::Workgroup>()) {
+    PostGroup<WFCollectivity::Fanout> post_group{pe};
+    qps[qp_index].put_nbi(dest, source, nelems, post_group);
   }
 }
 
 __device__ void GDAContext::internal_getmem_nbi_wg(void* dest, const void* source, size_t nelems,
-                                                   int pe, int qp_index, ActiveWFInfo& wf_info) {
+                                                   int pe, int qp_index) {
   const char* src_typed = reinterpret_cast<const char*>(source);
   int local_pe{-1};
   if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
@@ -598,13 +537,14 @@ __device__ void GDAContext::internal_getmem_nbi_wg(void* dest, const void* sourc
                                          local_pe);
     return;
   }
-  if (is_wave_zero_in_block()) {
-    qps[qp_index].get_nbi(dest, source, nelems, wf_info);
+  if (is_scope_leader<APIScope::Workgroup>()) {
+    PostGroup<WFCollectivity::Fanout> post_group{pe};
+    qps[qp_index].get_nbi(dest, source, nelems, post_group);
   }
 }
 
 __device__ void GDAContext::internal_putmem_nbi_wave(void* dest, const void* source, size_t nelems,
-                                                     int pe, int qp_index, ActiveWFInfo& wf_info) {
+                                                     int pe, int qp_index) {
   int local_pe{-1};
   if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
     uint64_t L_offset = reinterpret_cast<char*>(dest) - ipcImpl_.ipc_bases[ipcImpl_.shm_rank];
@@ -612,13 +552,14 @@ __device__ void GDAContext::internal_putmem_nbi_wave(void* dest, const void* sou
                                            const_cast<void*>(source), nelems, local_pe);
     return;
   }
-  if (is_thread_zero_in_wave()) {
-    qps[qp_index].put_nbi(dest, source, nelems, wf_info);
+  if (is_scope_leader<APIScope::Wavefront>()) {
+    PostGroup<WFCollectivity::Fanout> post_group{pe};
+    qps[qp_index].put_nbi(dest, source, nelems, post_group);
   }
 }
 
 __device__ void GDAContext::internal_getmem_nbi_wave(void* dest, const void* source, size_t nelems,
-                                                     int pe, int qp_index, ActiveWFInfo& wf_info) {
+                                                     int pe, int qp_index) {
   const char* src_typed = reinterpret_cast<const char*>(source);
   int local_pe{-1};
   if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
@@ -627,8 +568,9 @@ __device__ void GDAContext::internal_getmem_nbi_wave(void* dest, const void* sou
                                            local_pe);
     return;
   }
-  if (is_thread_zero_in_wave()) {
-    qps[qp_index].get_nbi(dest, source, nelems, wf_info);
+  if (is_scope_leader<APIScope::Wavefront>()) {
+    PostGroup<WFCollectivity::Fanout> post_group{pe};
+    qps[qp_index].get_nbi(dest, source, nelems, post_group);
   }
 }
 

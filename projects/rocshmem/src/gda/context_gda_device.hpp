@@ -267,21 +267,21 @@ class GDAContext : public Context {
                                            int nelems, int pe_root);
 
   __device__ void internal_put_broadcastmem_wg(void* dst, const void* src, int nelems, int pe_root,
-                                               int PE_start, int logPE_stride, int PE_size,
-                                               ActiveWFInfo& wf_info);  // NOLINT(runtime/int)
+                                               int PE_start, int logPE_stride,
+                                               int PE_size);  // NOLINT(runtime/int)
 
-  __device__ void internal_get_broadcastmem_wg(void* dst, const void* src, int nelems, int pe_root,
-                                               ActiveWFInfo& wf_info);  // NOLINT(runtime/int)
+  __device__ void internal_get_broadcastmem_wg(void* dst, const void* src, int nelems,
+                                               int pe_root);  // NOLINT(runtime/int)
 
   __device__ void internal_broadcastmem_wave(rocshmem_team_t team, void* dst, const void* src,
                                              int nelems, int pe_root);
 
   __device__ void internal_get_broadcastmem_wave(void* dst, const void* src, int nelems,
-                                                 int pe_root, ActiveWFInfo& wf_info);
+                                                 int pe_root);
 
   __device__ void internal_put_broadcastmem_wave(void* dst, const void* src, int nelems,
-                                                 int pe_root, int pe_start, int stride, int pe_size,
-                                                 ActiveWFInfo& wf_info);
+                                                 int pe_root, int pe_start, int stride,
+                                                 int pe_size);
 
   __device__ void broadcastmem_linear_thread_puts_wave(rocshmem_team_t team, void* dst,
                                                        const void* src, int nelems, int PE_root);
@@ -316,108 +316,134 @@ class GDAContext : public Context {
   __device__ void alltoallmem_linear_thread_puts_wave(rocshmem_team_t team, void* dst,
                                                       const void* src, int nelems);
 
-  __device__ void internal_sync(int pe, int PE_start, int stride, int PE_size, int64_t* pSync,
-                                ActiveWFInfo& wf_info);
+  /**
+   * @brief Barrier algorithms.
+   *
+   * The thread-level sync/barrier functions are only ever run by a single active lane of a wave:
+   * they are single-thread calls by contract, so internal wave or workgroup callers must first
+   * elect a leader. They therefore can post using PostGroup<WFCollectivity::Fanout>.
+   */
+  __device__ void internal_sync(int pe, int PE_start, int stride, int PE_size, int64_t* pSync);
 
-  __device__ void internal_sync_wave(int pe, int PE_start, int stride, int PE_size, int64_t* pSync,
-                                     ActiveWFInfo& wf_info);
+  __device__ void internal_sync_wave(int pe, int PE_start, int stride, int PE_size, int64_t* pSync);
 
-  __device__ void internal_sync_wg(int pe, int PE_start, int stride, int PE_size, int64_t* pSync,
-                                   ActiveWFInfo& wf_info);
+  __device__ void internal_sync_wg(int pe, int PE_start, int stride, int PE_size, int64_t* pSync);
 
   __device__ void internal_direct_barrier(int pe, int PE_start, int stride, int n_pes,
-                                          int64_t* pSync, ActiveWFInfo& wf_info);
+                                          int64_t* pSync);
 
   __device__ void internal_direct_barrier_wg(int pe, int PE_start, int stride, int n_pes,
-                                             int64_t* pSync, ActiveWFInfo& wf_info);
+                                             int64_t* pSync);
 
   __device__ void internal_atomic_barrier(int pe, int PE_start, int stride, int n_pes,
-                                          int64_t* pSync, ActiveWFInfo& wf_info);
+                                          int64_t* pSync);
 
   template <typename T, ROCSHMEM_OP Op>
-  __device__ void internal_direct_allreduce_wg(T* dst, const T* src, int nelems, GDATeam* team_obj,
-                                               ActiveWFInfo& wf_info);
+  __device__ void internal_direct_allreduce_wg(T* dst, const T* src, int nelems, GDATeam* team_obj);
 
   template <typename T, ROCSHMEM_OP Op>
   __device__ void internal_direct_allreduce_wave(T* dst, const T* src, int nelems,
-                                                 GDATeam* team_obj, ActiveWFInfo& wf_info);
+                                                 GDATeam* team_obj);
 
   template <typename T, ROCSHMEM_OP Op>
   __device__ void internal_ring_allreduce_wg(T* dst, const T* src, int nelems, GDATeam* team_obj,
-                                             int n_seg, int seg_size, int chunk_size,
-                                             ActiveWFInfo& wf_info);
+                                             int n_seg, int seg_size, int chunk_size);
 
   template <typename T, ROCSHMEM_OP Op>
   __device__ void internal_ring_allreduce_wave(T* dst, const T* src, int nelems, GDATeam* team_obj,
-                                               int n_seg, int seg_size, int chunk_size,
-                                               ActiveWFInfo& wf_info);
+                                               int n_seg, int seg_size, int chunk_size);
 
+  /**
+   * @brief Point-to-point internals taking a PostGroup<C> that is valid for qp_index: C describes
+   * how the calling lanes share QPs (see PostGroup). The _wg and _wave variants below instead elect
+   * their own leader and post from a single lane, so they do not take one.
+   */
+  template <WFCollectivity C>
   __device__ void internal_putmem(void* dest, const void* source, size_t nelems, int pe,
-                                  int qp_index, ActiveWFInfo& wf_info);
+                                  int qp_index, PostGroup<C> post_group);
 
+  template <WFCollectivity C>
   __device__ void internal_getmem(void* dest, const void* source, size_t nelems, int pe,
-                                  int qp_index, ActiveWFInfo& wf_info);
+                                  int qp_index, PostGroup<C> post_group);
 
   __device__ void internal_putmem_wg(void* dest, const void* source, size_t nelems, int pe,
-                                     int qp_index, ActiveWFInfo& wf_info);
+                                     int qp_index);
 
   __device__ void internal_getmem_wg(void* dest, const void* source, size_t nelems, int pe,
-                                     int qp_index, ActiveWFInfo& wf_info);
+                                     int qp_index);
 
   __device__ void internal_putmem_wave(void* dest, const void* source, size_t nelems, int pe,
-                                       int qp_index, ActiveWFInfo& wf_info);
+                                       int qp_index);
 
   __device__ void internal_getmem_wave(void* dest, const void* source, size_t nelems, int pe,
-                                       int qp_index, ActiveWFInfo& wf_info);
+                                       int qp_index);
 
+  template <WFCollectivity C>
   __device__ void internal_putmem_nbi(void* dest, const void* source, size_t nelems, int pe,
-                                      int qp_index, ActiveWFInfo& wf_info);
+                                      int qp_index, PostGroup<C> post_group);
 
+  template <WFCollectivity C>
   __device__ void internal_getmem_nbi(void* dest, const void* source, size_t nelems, int pe,
-                                      int qp_index, ActiveWFInfo& wf_info);
+                                      int qp_index, PostGroup<C> post_group);
 
   __device__ void internal_putmem_nbi_wg(void* dest, const void* source, size_t nelems, int pe,
-                                         int qp_index, ActiveWFInfo& wf_info);
+                                         int qp_index);
 
   __device__ void internal_getmem_nbi_wg(void* dest, const void* source, size_t nelems, int pe,
-                                         int qp_index, ActiveWFInfo& wf_info);
+                                         int qp_index);
 
   __device__ void internal_putmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe,
-                                           int qp_index, ActiveWFInfo& wf_info);
+                                           int qp_index);
 
   __device__ void internal_getmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe,
-                                           int qp_index, ActiveWFInfo& wf_info);
+                                           int qp_index);
 
-  __device__ void tile_finish_put(int pe, int qp_index, ActiveWFInfo& wf_info);
+  enum class APIScope {
+    Thread,    /* Individual communications for all active threads in the wavefront. */
+    Wavefront, /* Single collaborative communication for entire wavefront. */
+    Workgroup, /* Single collaborative communication for entire workgroup. */
+  };
 
-  __device__ void tile_finish_get(int pe, int qp_index, ActiveWFInfo& wf_info);
+  template <APIScope Scope>
+  static __device__ __forceinline__ bool is_scope_leader();
+
+  /**
+   * @brief Collectivity of the PostGroup used by the workers of a tile operation at scope S.
+   *
+   * All lanes of a wavefront share one QP, so wavefront and workgroup workers use Uniform.
+   * Thread-scope workers use Fanout: only valid because the thread-level callers (tile_reduce)
+   * are single-thread calls by contract, so at most one lane of the wavefront is active.
+   */
+  template <APIScope S>
+  static constexpr WFCollectivity tile_worker_collectivity =
+      (S == APIScope::Thread) ? WFCollectivity::Fanout : WFCollectivity::Uniform;
+
+  template <WFCollectivity C>
+  __device__ void tile_finish_put(int pe, int qp_index, PostGroup<C> post_group);
+
+  template <WFCollectivity C>
+  __device__ void tile_finish_get(int pe, int qp_index, PostGroup<C> post_group);
 
   /**
    * @brief Post a single NBI put/get chunk from every participating lane.
    *
    * All lanes of the wave that reach the call share @p qp_index, so they post
-   * through the wave-collective path (put_nbi/get_nbi with an ActiveWFInfo
+   * through the group-collective path (put_nbi/get_nbi with a PostGroup
    * built from the current execution mask). That path elects one lane to take
    * the SQ lock and reserve slots for the whole group, then each lane fills its
    * own WQE. Lanes that already fell out of a striped loop are simply absent
    * from the group, so unequal per-lane chunk counts are fine.
    *
-   * These must not use the *_single posters: those take the SQ lock per lane
-   * and advance the SQ producer non-atomically, which is only valid when every
-   * active lane holds a *different* QP. With one QP per wave the lock holder
-   * cannot make progress until its peers leave the spin loop, so the wave
-   * deadlocks.
-   *
-   * @p pe must be wave-uniform here (it is, since it also selects the shared
-   * QP), so the collective group spans every active lane.
+   * @p post_group is reconverged at the post, so it may have been built before
+   * the striped loop: lanes that left the loop are dropped from the group.
    */
-  __device__ void tile_put_chunk_nbi(char* dst, const char* src, size_t bytes, int pe,
-                                     int qp_index);
-  __device__ void tile_get_chunk_nbi(char* dst, const char* src, size_t bytes, int pe,
-                                     int qp_index);
-  __device__ int tile_qp_index_for_worker(int pe, int worker_id, int worker_count);
-  __device__ void tile_quiet_gda_workers(int pe, int worker_id, int worker_count,
-                                         int wave_qp_index);
+  template <WFCollectivity C>
+  __device__ void tile_put_chunk_nbi(char* dst, const char* src, size_t bytes, int qp_index,
+                                     PostGroup<C> post_group);
+  template <WFCollectivity C>
+  __device__ void tile_get_chunk_nbi(char* dst, const char* src, size_t bytes, int qp_index,
+                                     PostGroup<C> post_group);
+
   /**
    * @brief Post one NBI put for a contiguous region.
    *
@@ -426,93 +452,131 @@ class GDAContext : public Context {
    * latency without extra link parallelism. Strided layouts stripe separately.
    * Does not quiet.
    */
-  __device__ void tile_put_contig_slices_nbi(char* dst, const char* src, size_t bytes, int pe,
-                                             int qp_index, int worker_id, int worker_count);
+  template <WFCollectivity C>
+  __device__ void tile_put_contig_slices_nbi(char* dst, const char* src, size_t bytes, int qp_index,
+                                             PostGroup<C> post_group, int worker_id,
+                                             int worker_count);
   /** @brief Post one NBI get for a contiguous region. See tile_put_contig_slices_nbi. */
-  __device__ void tile_get_contig_slices_nbi(char* dst, const char* src, size_t bytes, int pe,
-                                             int qp_index, int worker_id, int worker_count);
+  template <WFCollectivity C>
+  __device__ void tile_get_contig_slices_nbi(char* dst, const char* src, size_t bytes, int qp_index,
+                                             PostGroup<C> post_group, int worker_id,
+                                             int worker_count);
 
   /**
    * @brief Post NBI puts for contiguous rows, striped across workers.
    * Strides are in bytes between consecutive rows.
    */
+  template <WFCollectivity C>
   __device__ void tile_put_rows_nbi(char* dst_base, const char* src_base,
                                     size_t dst_row_stride_bytes, size_t src_row_stride_bytes,
-                                    size_t num_rows, size_t row_bytes, int pe, int qp_index,
-                                    int worker_id, int worker_count);
+                                    size_t num_rows, size_t row_bytes, int qp_index,
+                                    PostGroup<C> post_group, int worker_id, int worker_count);
 
   /**
    * @brief Post NBI puts for contiguous columns, striped across workers.
    * Strides are in bytes between consecutive columns.
    */
+  template <WFCollectivity C>
   __device__ void tile_put_cols_nbi(char* dst_base, const char* src_base,
                                     size_t dst_col_stride_bytes, size_t src_col_stride_bytes,
-                                    size_t num_cols, size_t col_bytes, int pe, int qp_index,
-                                    int worker_id, int worker_count);
+                                    size_t num_cols, size_t col_bytes, int qp_index,
+                                    PostGroup<C> post_group, int worker_id, int worker_count);
 
   /**
    * @brief Post NBI gets for contiguous rows, striped across workers.
    */
+  template <WFCollectivity C>
   __device__ void tile_get_rows_nbi(char* dst_base, const char* src_base,
                                     size_t dst_row_stride_bytes, size_t src_row_stride_bytes,
-                                    size_t num_rows, size_t row_bytes, int pe, int qp_index,
-                                    int worker_id, int worker_count);
+                                    size_t num_rows, size_t row_bytes, int qp_index,
+                                    PostGroup<C> post_group, int worker_id, int worker_count);
 
   /**
    * @brief Post NBI gets for contiguous columns, striped across workers.
    */
+  template <WFCollectivity C>
   __device__ void tile_get_cols_nbi(char* dst_base, const char* src_base,
                                     size_t dst_col_stride_bytes, size_t src_col_stride_bytes,
-                                    size_t num_cols, size_t col_bytes, int pe, int qp_index,
-                                    int worker_id, int worker_count);
+                                    size_t num_cols, size_t col_bytes, int qp_index,
+                                    PostGroup<C> post_group, int worker_id, int worker_count);
 
+  template <WFCollectivity C>
   __device__ void tile_put_strided_2d_nbi(char* dst_base, const char* src_base, size_t dst_s0,
                                           size_t dst_s1, size_t src_s0, size_t src_s1,
                                           size_t extent0, size_t extent1, size_t element_size,
-                                          int pe, int qp_index, int worker_id, int worker_count);
+                                          int qp_index, PostGroup<C> post_group, int worker_id,
+                                          int worker_count);
+  template <WFCollectivity C>
   __device__ void tile_get_strided_2d_nbi(char* dst_base, const char* src_base, size_t dst_s0,
                                           size_t dst_s1, size_t src_s0, size_t src_s1,
                                           size_t extent0, size_t extent1, size_t element_size,
-                                          int pe, int qp_index, int worker_id, int worker_count);
+                                          int qp_index, PostGroup<C> post_group, int worker_id,
+                                          int worker_count);
 
   /**
    * @brief Post NBI puts for an N-D strided tile, striped across workers.
    * A packed innermost dimension is posted as one transfer per run;
    * otherwise one transfer is posted per element.
    */
-  __device__ void tile_put_strided_nd_nbi(const TileView& view, int pe, int qp_index, int worker_id,
-                                          int worker_count);
+  template <WFCollectivity C>
+  __device__ void tile_put_strided_nd_nbi(const TileView& view, int qp_index,
+                                          PostGroup<C> post_group, int worker_id, int worker_count);
   /** @brief Post NBI gets for an N-D strided tile. See tile_put_strided_nd_nbi. */
-  __device__ void tile_get_strided_nd_nbi(const TileView& view, int pe, int qp_index, int worker_id,
-                                          int worker_count);
+  template <WFCollectivity C>
+  __device__ void tile_get_strided_nd_nbi(const TileView& view, int qp_index,
+                                          PostGroup<C> post_group, int worker_id, int worker_count);
 
+  template <APIScope S>
   __device__ void tile_put_gda_workers(void* dst_data, const void* src_data,
                                        const size_t* dst_strides, const size_t* src_strides,
                                        const size_t* start_coord, const size_t* boundary, int ndim,
                                        size_t element_size, int pe, int worker_id,
                                        int worker_count);
+  template <APIScope S>
   __device__ void tile_get_gda_workers(void* dst_data, const void* src_data,
                                        const size_t* dst_strides, const size_t* src_strides,
                                        const size_t* start_coord, const size_t* boundary, int ndim,
                                        size_t element_size, int pe, int worker_id,
                                        int worker_count);
 
-  __device__ void internal_quiet(ActiveWFInfo& wf_info);
+  template <WFCollectivity C>
+  __device__ void internal_quiet(PostGroup<C> dist_group);
 
-  template <typename T>
-  __device__ void internal_amo_add(void* dst, T value, int pe, int qp_index, ActiveWFInfo& wf_info);
+  template <typename T, WFCollectivity C>
+  __device__ void internal_amo_add(void* dst, T value, int pe, int qp_index,
+                                   PostGroup<C> post_group);
 
-  template <typename T>
+  template <typename T, WFCollectivity C>
   __device__ T internal_amo_fetch_add(void* dst, T value, int pe, int qp_index,
-                                      ActiveWFInfo& wf_info);
+                                      PostGroup<C> post_group);
 
-  template <typename T>
-  __device__ T internal_amo_swap(void* dst, T value, int pe, int qp_index, ActiveWFInfo& wf_info);
+  template <typename T, WFCollectivity C>
+  __device__ T internal_amo_swap(void* dst, T value, int pe, int qp_index, PostGroup<C> post_group);
 
   /**
-   * @brief Get the Queue Pair index to use for a given PE
+   * @brief Get the Queue Pair index to use for a given PE.
    */
-  __device__ __forceinline__ uint32_t get_qp_index(int pe, ActiveWFInfo wf_info);
+  template <WFCollectivity C>
+  __device__ __forceinline__ uint32_t get_qp_index(int pe, PostGroup<C> post_group);
+
+  template <WFCollectivity C>
+  struct QPSelection {
+    PostGroup<C> post_group;
+    uint32_t qp_index;
+  };
+
+  /**
+   * @brief Get the PostGroup and Queue Pair index to use for a given PE.
+   */
+  template <WFCollectivity C>
+  __device__ __forceinline__ QPSelection<C> select_qp(int pe);
+
+  /**
+   * @brief Get the PostGroup and Queue Pair index to use for the workers of a tile operation.
+   */
+  template <APIScope S>
+  __device__ QPSelection<tile_worker_collectivity<S>> tile_select_qp(int pe, int worker_id,
+                                                                     int worker_count);
 
   // Temporary scratchpad memory used by internal barrier algorithms.
   int64_t* barrier_sync{nullptr};
@@ -663,7 +727,7 @@ class GDAContext : public Context {
                                     const size_t* start_coord, const size_t* boundary, int ndim,
                                     size_t element_size, int root, uint64_t flags);
 
-  template <typename T, ROCSHMEM_OP Op>
+  template <typename T, ROCSHMEM_OP Op, APIScope S>
   __device__ int tile_reduce_typed_impl(rocshmem_team_t team, const void* src_data,
                                         const size_t* src_strides, const size_t* start_coord,
                                         const size_t* boundary, int ndim, int root,
