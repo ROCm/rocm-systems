@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci" / "scripts"))
 import plan_rccl_ci as planner
@@ -157,6 +158,7 @@ def test_cli_outputs_focused_build_matrix(tmp_path):
         "run_linux_ci": "true",
         "test_scope": "smoke",
         "amdgpu_families": '["gfx950-dcgpu"]',
+        "test_suites": "accl-profiler",
     }
 
 
@@ -177,3 +179,63 @@ def test_cli_rejects_unknown_suite_before_writing_outputs(tmp_path):
     )
     assert result.returncode == 2
     assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    "changed,expected",
+    [
+        (["projects/rccl/contrib/nccl_m2n/src/foo.cu"], True),
+        (["projects/rccl/bindings/nccl_m2n/setup.py"], True),
+        # The Python lane builds this wheel, so a change here changes the run.
+        (["projects/rccl/bindings/nccl4py/nccl/core/utils.py"], True),
+        # Sibling bindings the lane never builds must not trigger it.
+        (["projects/rccl/bindings/ir/foo.py"], False),
+        # The RCCL surface nccl_m2n compiles against or calls.
+        (["projects/rccl/src/nccl.h.in"], True),
+        (["projects/rccl/src/include/nccl_device.h"], True),
+        (["projects/rccl/src/include/nccl_device/impl/gin__funcs.h"], True),
+        (["projects/rccl/src/include/gin/gin_host.h"], True),
+        (["projects/rccl/src/gin/gin_host.cc"], True),
+        (["projects/rccl/src/dev_runtime.cc"], True),
+        # Reached only through librccl, so they must not trigger it.
+        (["projects/rccl/src/transport/net_ib.cc"], False),
+        (["projects/rccl/src/device/all_reduce.h"], False),
+        (["projects/rccl/src/init.cc"], False),
+        (["projects/rccl/src/include/comm.h"], False),
+        (["projects/rccl/ci/scripts/test_nccl_m2n.py"], True),
+        ([".github/workflows/therock-rccl-test-nccl-m2n.yml"], True),
+        (["projects/rccl/src/transport.cc"], False),
+        ([], False),
+    ],
+)
+def test_nccl_m2n_gates_only_pull_requests_touching_its_own_code(changed, expected):
+    selected = planner.select_suites("pull_request", "auto", changed)
+    assert ("nccl-m2n" in selected) is expected
+    # The always-on presubmit suites are unaffected either way.
+    assert {"single-node", "rocprof"} <= set(selected)
+
+
+def test_a_scheduled_run_still_gets_every_nightly_suite():
+    assert set(planner.select_suites("schedule", "auto", [])) == set(planner.SUITES)
+
+
+def test_presubmit_paths_name_only_known_suites():
+    assert set(planner.PRESUBMIT_PATHS) <= set(planner.SUITES)
+    for name in planner.PRESUBMIT_PATHS:
+        assert planner.SUITES[name][1] is True
+
+
+def test_presubmit_paths_match_the_workflow_filter():
+    """The planner and the trigger must agree, or a run starts and selects nothing."""
+    workflow = (
+        Path(__file__).resolve().parents[3] / ".github/workflows/therock-rccl-ci.yml"
+    )
+    filters = yaml.safe_load(workflow.read_text())[True]["pull_request"]["paths"]
+    planned = {p.rstrip("/") for p in planner.PRESUBMIT_PATHS["nccl-m2n"]}
+    assert {f.removesuffix("/**") for f in filters} == planned
+
+
+@pytest.mark.parametrize("path", sorted(planner.PRESUBMIT_PATHS["nccl-m2n"]))
+def test_every_presubmit_path_exists(path):
+    """A renamed path would silently stop gating, with nothing to notice it."""
+    assert (Path(__file__).resolve().parents[3] / path).exists(), path
