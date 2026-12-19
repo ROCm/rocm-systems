@@ -222,18 +222,25 @@ def test_flydsl_loader_reads_the_built_bitcode(ir_bitcode, paths):
     check_target passes when bitcode_target_chip finds no target-cpu, and
     check_gin_backend trusts bitcode_gin_backend_mask, so both must read the
     real llvm-dis output: the chip is the one the bitcode was built for, and
-    the mask has the proxy backend, plus Anvil SDMA when the rocSHMEM sdma/
-    headers were staged, and no other.
+    the mask is exactly the proxy backend, plus Anvil SDMA when the rocSHMEM
+    sdma/ headers were staged.
     """
     bitcode = _flydsl_bitcode_module(paths)
     arch = paths.ARCH.split(":")[0]
     assert bitcode.bitcode_target_chip(ir_bitcode) == arch
     assert bitcode.check_target(ir_bitcode, arch) == (arch, arch)
 
+    # As the bindings/ir Makefile decides: RCCL_IR_GIN_ANVIL_SDMA, else whether
+    # the RCCL build staged the sdma/ headers.
+    sdma = os.environ.get("RCCL_IR_GIN_ANVIL_SDMA")
+    if sdma is None:
+        sdma = "1" if os.path.isfile(os.path.join(
+            paths.RCCL_BUILD, "include", "nccl_device", "gin", "anvil_sdma", "sdma",
+            "anvil_device.hpp")) else "0"
+    want = (1 << _GIN_PROXY) | ((1 << _GIN_ANVIL_SDMA) if sdma == "1" else 0)
     mask = bitcode.bitcode_gin_backend_mask(ir_bitcode)
-    assert mask & (1 << _GIN_PROXY), f"{ir_bitcode}: GIN backend mask {mask:#x} lacks PROXY"
-    assert not mask & ~((1 << _GIN_PROXY) | (1 << _GIN_ANVIL_SDMA)), (
-        f"{ir_bitcode}: GIN backend mask {mask:#x} has backends other than PROXY and ANVIL_SDMA")
+    assert mask == want, (f"{ir_bitcode}: GIN backend mask {mask:#x}, want {want:#x} "
+                          f"(PROXY{' and ANVIL_SDMA' if sdma == '1' else ' only'})")
 
 
 @pytest.mark.ir_device
