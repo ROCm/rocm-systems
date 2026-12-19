@@ -61,10 +61,7 @@ def input_data(request):
 
 @pytest.fixture
 def expected_dispatches(request):
-    """Kernel nodes the workload launches, which is the floor on dispatch records rather
-    than the exact total. Per replay: one root node, then per layer `width` branch kernels
-    and one join. The geometry is passed in by the test definition so it cannot drift from
-    the arguments the workload actually ran with."""
+    """Each replay launches one root and, per layer, one kernel per branch and one join."""
     width = request.config.getoption("--width")
     depth = request.config.getoption("--depth")
     replays = request.config.getoption("--replays")
