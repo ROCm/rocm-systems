@@ -85,6 +85,30 @@ def test_explicit_file_wins_whatever_the_chip(no_bc_env, tmp_path):
     assert B.find_bitcode("gfx950") == want
 
 
+@pytest.mark.parametrize("explicit", ["missing.bc", "emptydir"])
+def test_explicit_path_that_resolves_to_nothing_raises(no_bc_env, tmp_path, explicit):
+    (tmp_path / "emptydir").mkdir()
+    _touch(tmp_path / "home" / "lib" / "librccl_device.gfx950.bc")
+    no_bc_env.setenv("RCCL_DEVICE_BC", str(tmp_path / explicit))
+    no_bc_env.setenv("RCCL_HOME", str(tmp_path / "home"))
+    with pytest.raises(B.RcclBitcodeError, match=r"RCCL_DEVICE_BC is set"):
+        B.find_bitcode("gfx950")
+
+
+def test_suffixed_chip_picks_its_own_bitcode(no_bc_env, tmp_path):
+    _touch(tmp_path / "librccl_device.gfx1250.bc")
+    want = _touch(tmp_path / "librccl_device.gfx1250-strict.bc")
+    no_bc_env.setenv("RCCL_DEVICE_BC", str(tmp_path))
+    assert B.find_bitcode("gfx1250-strict") == want
+
+
+def test_suffixed_chip_never_takes_the_base_chip_bitcode(no_bc_env, tmp_path):
+    _touch(tmp_path / "librccl_device.gfx1250.bc")
+    want = _touch(tmp_path / "librccl_device.bc")
+    no_bc_env.setenv("RCCL_DEVICE_BC", str(tmp_path))
+    assert B.find_bitcode("gfx1250-strict") == want
+
+
 def test_install_tree_lib_rccl_is_searched(no_bc_env, tmp_path):
     want = _touch(tmp_path / "lib" / "rccl" / "librccl_device.gfx950.bc")
     no_bc_env.setenv("ROCM_PATH", str(tmp_path))
@@ -142,6 +166,21 @@ def test_chip_found_in_either_location(backend, want):
     assert B._chip_from_backend(backend)[0] == want
 
 
+class BackendStrict050(Backend050):
+    def pipeline_fragments(self, *, compile_hints):
+        return ['rocdl-attach-target{O=2 abi=600 chip=gfx1250-strict triple=amdgcn-amd-amdhsa}']
+
+
+class BackendStrict055(Backend055):
+    def gpu_module_targets(self, *, compile_hints, link_libs=()):
+        return ['#rocdl.target<O = 2, chip = "gfx1250-strict", features = "+wavefrontsize32">']
+
+
+@pytest.mark.parametrize("backend", [BackendStrict050(), BackendStrict055()])
+def test_chip_keeps_its_suffix(backend):
+    assert B._chip_from_backend(backend)[0] == "gfx1250-strict"
+
+
 def test_abi_reader_still_returns_int():
     assert B._abi_from_backend(Backend055())[0] == 600
 
@@ -172,6 +211,19 @@ def test_target_cpu_is_read_from_the_ir(monkeypatch):
     ir = 'attributes #0 = { "amdgpu-flat-work-group-size"="1,1024" "target-cpu"="gfx942" }\n'
     monkeypatch.setattr(B, "_disassemble", lambda bc: ir)
     assert B.bitcode_target_chip("x.bc") == "gfx942"
+
+
+@pytest.mark.parametrize("cpu", ["gfx1250-strict", "gfx9-4-generic"])
+def test_target_cpu_keeps_its_suffix(monkeypatch, cpu):
+    ir = f'attributes #0 = {{ "target-cpu"="{cpu}" "target-features"="+wavefrontsize32" }}\n'
+    monkeypatch.setattr(B, "_disassemble", lambda bc: ir)
+    assert B.bitcode_target_chip("x.bc") == cpu
+
+
+def test_base_chip_bitcode_is_refused_for_a_suffixed_chip(monkeypatch):
+    monkeypatch.setattr(B, "bitcode_target_chip", lambda bc: "gfx1250")
+    with pytest.raises(B.RcclBitcodeError, match="built for gfx1250"):
+        B.check_target("x.bc", "gfx1250-strict")
 
 
 def test_target_mismatch_raises(monkeypatch):
