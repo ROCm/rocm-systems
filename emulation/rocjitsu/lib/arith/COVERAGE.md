@@ -317,18 +317,24 @@ VOP3 and `SDWA` while FP16 `mul:4`/`div:2` and `v_rcp_iflag_f32_gfx950` `SDWA` `
 remain rejected, active VOP3 `mul:2`/`div:2` on FP32 SFUs and
 `v_rcp_iflag_f32_gfx950`, active register `OMOD` on
 `v_{rcp,exp}_f32_gfx950` and active `SDWA` `OMOD` with preserved FP32
-subnormals on `v_{rcp,rsq}_f32_gfx950`); `DIV_SCALE` including `OMOD`/`CLAMP`
-(no architectural FP-status output), `v_div_fmas_{f32,f64}_gfx950` (RNE/RTZ with
-preserved input/output denormals and `CLAMP`/`OMOD` clear), and
-`v_div_fixup_{f16,legacy_f16,f32,f64}_gfx950` (RNE/RTZ across all four
-`FP_DENORM` modes with `CLAMP`/`OMOD`/DPP clear) also accept
-`bit_exact_strict_with_fp_status` (`DX10_CLAMP`-gated `TRAPSTS`: suppression under
-`DX10_CLAMP == 1` is captured on MI350X at `MODE = 0x300..0x3f0` with `IEEE = 1`,
-while `0x1f0` with `IEEE = 0` follows the same `DX10_CLAMP` gate pending a
-dedicated `0x1f0` capture), while
+subnormals on `v_{rcp,rsq}_f32_gfx950`, plus active `OMOD_2` (`mul:2`) under RNE or
+input-flushed RTZ on unclamped `VCC=0` `v_div_fmas_{f32,f64}_gfx950` and unclamped
+non-DPP `v_div_fixup_{f16,f32,f64}_gfx950` without `FP16_OVFL` on `F16`, flushing
+subnormal quotients to `+0.0` before doubling); `DIV_SCALE` including `OMOD`/`CLAMP`
+(no architectural FP-status output), `v_div_fmas_{f32,f64}_gfx950`, and
+`v_div_fixup_{f16,legacy_f16,f32,f64}_gfx950` also accept
+`bit_exact_strict_with_fp_status` across all four guest rounding modes and all four
+input/output `FP_DENORM` combinations (`DX10_CLAMP`-gated `TRAPSTS`, captured across
+30 MI350X `MODE` presets including `0x100`/`0x1f0`/`0x300..0x3f0` `DX10_CLAMP == 1`
+suppression, exact subnormal `DIV_FMAS` output-flush `0x30`, and `TRAPSTS`
+suppression under `CLAMP` or qualified `OMOD_2` on `VCC=0` `DIV_FMAS` and non-legacy
+non-DPP `DIV_FIXUP`), while
 unmeasured `bit_exact_strict_with_fp_status` controls return
-`UNSUPPORTED_FP_STATUS`, while `row_newbcast` `DPP16` and uncaptured effective
-`OMOD` paths remain rejected in strict exact modes. CDNA3 and CDNA4
+`UNSUPPORTED_FP_STATUS`, while uncaptured effective `OMOD` paths and `row_newbcast`
+`DPP16` (except in the direct `v_div_fixup_{f16,legacy_f16}_*_gfx950` C APIs, which
+do not gate `row_newbcast` in mode 2 when `OMOD` is inactive and reject all F16 DPP
+in mode 3; VOP3 `V_DIV_FIXUP_*` cannot encode DPP in the VM) remain rejected in
+strict exact modes. CDNA3 and CDNA4
 `V_{EXP,LOG}_LEGACY_F32` (`_gfx942`/`_gfx950`, while CDNA1/2 `_gfx908` retains
 the loose-only base-2 approximation) implement the MI300X/MI350X-captured
 retired signed-zero and `IEEE`/`DX10_CLAMP` `NaN` contract across modes 0–3 on
