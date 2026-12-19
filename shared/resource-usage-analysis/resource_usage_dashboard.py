@@ -22,7 +22,12 @@ Usage:
         --branch-csv   res-def456.csv --branch-commit def456 \\
         --diff-csv res_diff_VGPRs.csv \\
         --out dashboard.html
+
+Text, read or written (the page too), is UTF-8 whatever the locale (see
+resource_usage_to_csv.py).
 """
+
+from __future__ import annotations
 
 import argparse
 import csv
@@ -30,75 +35,99 @@ import html
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).parent))
-import resource_usage_diff as rud  # reuse NUMERIC_COLS/labels/colors/to_num --
+# The diff's columns, labels, colors and matching rules, so the page always
+# agrees with the CSV/PNG report.
+import resource_usage_diff as rud  # noqa: E402
+from resource_usage_to_csv import utf8_mode  # noqa: E402
 
-# keeps dashboard numbers in lockstep with the existing CSV/PNG report instead
-# of a second, possibly-drifting implementation of the same matching logic.
-
-NUMERIC_COLS = rud.NUMERIC_COLS
-REPORT_COLS = rud.REPORT_COLS
-RESOURCE_LABELS = rud.RESOURCE_LABELS
-OCC_COL = rud.OCC_COL
-OCC_LABEL = rud.OCC_LABEL
-to_num = rud.to_num
+# resource_call_tree.py's `json` output, passed through to the page as is.
+CallTree = dict[str, Any]
 
 
-def script_json(obj):
+def script_json(obj: object) -> str:
     """JSON to embed in a <script> element. '<' only occurs inside JSON
     strings, where \\u003c means the same, so no value (e.g. a demangled
     name from a CSV) can close the element or open a comment in it."""
     return json.dumps(obj, separators=(",", ":")).replace("<", "\\u003c")
 
 
-def load_kernels(csv_path: Path):
-    with open(csv_path, newline="") as f:
+def read_rows(path: Path) -> list[rud.CsvRow]:
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
         return list(csv.DictReader(f))
 
 
-def compute_stats(rows):
-    stats = {"kernel_count": len(rows)}
-    for col in NUMERIC_COLS:
+def kernel_key(r: rud.CsvRow) -> tuple[str, str, str]:
+    """Which kernel a row is, as resource_usage_diff.py matches them."""
+    return (r["arch"], r["build_config"], rud.match_key_name(r["mangled_name"]))
+
+
+def collapse_occurrences(rows: list[rud.CsvRow]) -> list[dict[str, Any]]:
+    """One entry per kernel and distinct numbers, with the build steps
+    ("origins") it came from, in CSV order. A kernel can be code-generated
+    by several build steps (with -fgpu-rdc, a library kernel in every
+    executable's device link), mostly with the same result. A value the
+    row's "unresolved" column lists (see resource_usage_to_csv.py) is
+    unknown, "?"; a value the row does not have stays empty."""
+    entries: dict[tuple[object, ...], dict[str, Any]] = {}
+    for r in rows:
+        unknown = rud.unresolved_cols(r)
+        group = entries.setdefault(
+            kernel_key(r) + rud.signature(r),
+            {
+                "key": "/".join(kernel_key(r)),
+                "demangled_name": r.get("demangled_name", ""),
+                **{
+                    c: "?" if c in unknown else r.get(c, "")
+                    for c in [*rud.NUMERIC_COLS, rud.DYNAMIC_STACK_COL]
+                },
+                "origins": [],
+                "n": 0,
+            },
+        )
+        group["n"] += 1
+        if r.get("origin") and r["origin"] not in group["origins"]:
+            group["origins"].append(r["origin"])
+    return list(entries.values())
+
+
+def compute_stats(rows: list[rud.CsvRow]) -> dict[str, Any]:
+    """Kernels are counted once however often they occur; the maxima and
+    averages are over each kernel's distinct results."""
+    entries = collapse_occurrences(rows)
+    kernels = {e["key"] for e in entries}
+    stats: dict[str, Any] = {"kernel_count": len(kernels)}
+    for col in rud.NUMERIC_COLS:
         # Kernels without a value (see resource_usage_diff.py) are left out.
-        vals = [v for v in (rud.num_or_none(r.get(col)) for r in rows) if v is not None]
+        vals = [v for v in (rud.num_or_none(e[col]) for e in entries) if v is not None]
         stats[col] = {
             "max": max(vals) if vals else 0,
             "avg": round(sum(vals) / len(vals), 1) if vals else 0,
         }
-    stats["spill_count"] = sum(
-        1
-        for r in rows
-        if to_num(r.get("SGPRsSpill", 0)) > 0 or to_num(r.get("VGPRsSpill", 0)) > 0
+    stats["spill_count"] = len(
+        {
+            e["key"]
+            for e in entries
+            if rud.to_num(e["SGPRsSpill"]) > 0 or rud.to_num(e["VGPRsSpill"]) > 0
+        }
     )
-    stats["dynamic_stack_count"] = sum(
-        1 for r in rows if r.get("DynamicStack") == "True"
+    stats["dynamic_stack_count"] = len(
+        {e["key"] for e in entries if e["DynamicStack"] == "True"}
     )
     return stats
 
 
-def load_diff_rows(diff_csv_path: Path):
-    """Read an already-generated res_diff_<Column>.csv (see resource_usage_diff.py).
-
-    write_csv() there writes the same row set/fields for every --sort-by choice
-    (only row order differs), so any one of the 8 per-metric CSVs carries the
-    full multi-metric diff data -- metric selection in the dashboard is a
-    client-side re-sort/re-color over this single embedded dataset, not 8
-    separate fetches.
-    """
-    with open(diff_csv_path, newline="") as f:
-        return list(csv.DictReader(f))
-
-
-def render_stat_cards(stats):
-    def card(label, value):
+def render_stat_cards(stats: dict[str, Any]) -> str:
+    def card(label: str, value: object) -> str:
         return f'<div class="stat-card"><div class="stat-value">{value}</div><div class="stat-label">{html.escape(label)}</div></div>'
 
     cards = [
         card("Kernels", stats["kernel_count"]),
         card("Max VGPRs", stats["VGPRs"]["max"]),
         card("Max SGPRs", stats["TotalSGPRs"]["max"]),
-        card("Avg Occupancy [waves/SIMD]", stats[OCC_COL]["avg"]),
+        card("Avg Occupancy [waves/SIMD]", stats[rud.OCC_COL]["avg"]),
         card("Kernels with spills", stats["spill_count"]),
         card("Kernels with dynamic stack", stats["dynamic_stack_count"]),
     ]
@@ -108,7 +137,7 @@ def render_stat_cards(stats):
 NOTES_HTML = f"""
 <section class="notes">
   <h2>Reading this report</h2>
-  <p><strong>{html.escape(OCC_LABEL)}</strong> is not an independent resource: it is the
+  <p><strong>{html.escape(rud.OCC_LABEL)}</strong> is not an independent resource: it is the
   compiler's resident-wavefront count per SIMD, capped by whichever of the VGPR file, the
   SGPR file, or the LDS budget is tightest for that specific kernel. It can move in a
   different direction than any single resource column -- e.g. VGPRs can go up while
@@ -116,6 +145,20 @@ NOTES_HTML = f"""
   <p><strong>Dynamic stack</strong> is a boolean compiler remark (does this kernel need a
   dynamically-sized stack frame), not a resource count -- a kernel gaining one is a real
   codegen change worth noticing even when register/spill counts don't move.</p>
+  <p><strong>Built by</strong> (shown when a kernel occurs more than once): the build step
+  that code-generated it, from the build tool's progress line. A kernel can be compiled by
+  several steps, e.g. with -fgpu-rdc a library kernel in every executable's device link;
+  each different result is its own row, and the comparison pairs each step's result with
+  the same step's on the other side.</p>
+  <p>In the <strong>All kernels</strong> table, <strong>?</strong> marks a value that is
+  unknown: the CSV's <code>unresolved</code> column lists it, because LLVM resolves it only
+  in the finished code object (the kernel makes an indirect call, or calls a function of
+  another translation unit without -fgpu-rdc) or because the project's collector marked it
+  unknown. A blank cell means the build reported no value for that column, e.g. AGPRs on a
+  target without them, or a remark field the CSV converter dropped as corrupted. The
+  comparison counts a change, of a metric or of the dynamic stack, as unknown when either
+  side's value is unknown or only one side has a value; with no value on either side, and
+  unknown on neither, it is unchanged.</p>
 __PROJECT_NOTES__
 </section>
 """
@@ -264,20 +307,32 @@ document.querySelectorAll(".commit-toggle button").forEach(b => {{
 }});
 
 // --- sortable / filterable kernel table (active commit only) -------------
-const COLUMNS = ["demangled_name", ...METRICS.map(m => m.key), "DynamicStack"];
-const HEAD_LABELS = ["Kernel", ...METRICS.map(m => m.label), "Dyn. Stack"];
+// One row per kernel and distinct result; "Built by" only when some kernel
+// occurs more than once (see "Reading this report").
+const SHOW_ORIGIN = Object.values(KERNELS_BY_COMMIT).some(ks =>
+  ks.some(k => k.n > 1) || new Set(ks.map(k => k.key)).size < ks.length);
+const builtBy = origins => origins.length
+  ? origins[0] + (origins.length > 1 ? ` (+${{origins.length - 1}} more)` : "") : "";
+const COLUMNS = ["demangled_name", ...(SHOW_ORIGIN ? ["origins"] : []),
+                 ...METRICS.map(m => m.key), "DynamicStack"];
+const HEAD_LABELS = ["Kernel", ...(SHOW_ORIGIN ? ["Built by"] : []),
+                     ...METRICS.map(m => m.label), "Dyn. Stack"];
+const TEXT_COLS = new Set(["demangled_name", "origins", "DynamicStack"]);
 let sortCol = METRICS[0].key, sortDesc = true;
+
+function tableValue(k, col) {{
+  return col === "origins" ? builtBy(k.origins) : TEXT_COLS.has(col) ? k[col] : toNum(k[col]);
+}}
 
 function renderTable() {{
   const filter = document.getElementById("searchBox").value.toLowerCase();
   const kernels = KERNELS_BY_COMMIT[activeCommit];
   const rows = kernels.filter(k => k.demangled_name.toLowerCase().includes(filter));
   rows.sort((a, b) => {{
-    const av = sortCol === "demangled_name" || sortCol === "DynamicStack" ? a[sortCol] : toNum(a[sortCol]);
-    const bv = sortCol === "demangled_name" || sortCol === "DynamicStack" ? b[sortCol] : toNum(b[sortCol]);
+    const av = tableValue(a, sortCol), bv = tableValue(b, sortCol);
     if (av < bv) return sortDesc ? 1 : -1;
     if (av > bv) return sortDesc ? -1 : 1;
-    return 0;
+    return a.demangled_name < b.demangled_name ? -1 : a.demangled_name > b.demangled_name ? 1 : 0;
   }});
   const tbody = document.querySelector("#kernelTable tbody");
   tbody.textContent = "";
@@ -285,7 +340,14 @@ function renderTable() {{
     const tr = document.createElement("tr");
     for (const col of COLUMNS) {{
       const td = document.createElement("td");
-      td.textContent = k[col] ?? "";
+      if (col === "origins") {{
+        td.textContent = builtBy(k.origins);
+        td.title = k.origins.join("\\n");
+      }} else {{
+        td.textContent = k[col] ?? "";
+        if (k[col] === "?") td.title = "unknown (in the CSV's unresolved column): LLVM resolves it " +
+                                       "only in the finished code object, or the collector marked it unknown";
+      }}
       tr.appendChild(td);
     }}
     tbody.appendChild(tr);
@@ -323,23 +385,46 @@ setActiveCommit(activeCommit);
 // --- comparison table (baseline vs branch, all kernels, no top-N cap) ----
 if (DIFF_ROWS.length) {{
   let diffMetric = METRICS[0].key;
-  // diffSort.key: "name" | "status" | "delta:<metric>" (|change|, sign ignored)
-  //               | "dynstack" (flips first)
+  // diffSort.key: "name" | "origin" | "status" | "delta:<metric>" (|change|,
+  // sign ignored) | "dynstack" (flips first). A metric header and the
+  // dropdown both set diffMetric, which the summary line describes.
   let diffSort = {{ key: "delta:" + diffMetric, desc: true }};
-  const DIFF_COLUMNS = ["demangled_name", "status"];
-  const DIFF_HEAD_LABELS = ["Kernel", "Status"];
-  const DIFF_SORT_KEYS = ["name", "status", ...METRICS.map(m => "delta:" + m.key), "dynstack"];
-  const DIFF_ALL_LABELS = [...DIFF_HEAD_LABELS, ...METRICS.map(m => m.label), "Dyn. Stack"];
+  const SHOW_DIFF_ORIGIN = DIFF_ROWS.some(r =>
+    toNum(r.occurrence_count_baseline) > 1 || toNum(r.occurrence_count_branch) > 1);
+  const originsOf = r => r.origin ? r.origin.split("; ") : [];
+  const DIFF_SORT_KEYS = ["name", ...(SHOW_DIFF_ORIGIN ? ["origin"] : []), "status",
+                          ...METRICS.map(m => "delta:" + m.key), "dynstack"];
+  const DIFF_ALL_LABELS = ["Kernel", ...(SHOW_DIFF_ORIGIN ? ["Built by"] : []), "Status",
+                           ...METRICS.map(m => m.label), "Dyn. Stack"];
   const stackFlipped = r => r.DynamicStack_changed === "True";
-  // A kernel on both sides with this metric on one side only: its change is unknown.
+  // A kernel on both sides whose change of this metric is unknown: a side's
+  // value is unknown, or only one side has a value (resource_usage_diff.py
+  // leaves its delta empty). No value on either side is no change, delta 0.
   const unknownDelta = (r, m) => r.status === "common" && r[m + "_delta"] === "";
+  // The same for the dynamic stack, whose DynamicStack_changed is then empty.
+  const stackUnknown = r => r.status === "common" && r.DynamicStack_changed === "";
+  const UNKNOWN_CHANGE = "the change is unknown, since a side's value is unknown " +
+                         "or only one side has a value";
+  const metricLabel = m => METRICS.find(x => x.key === m).label;
+  const kernelsIn = rows => new Set(rows.map(r => r.arch + "/" + r.build_config + "/" + r.mangled_name)).size;
 
   function diffSortValue(r, key) {{
     if (key === "name") return r.demangled_name;
+    if (key === "origin") return builtBy(originsOf(r));
     if (key === "status") return r.status;
-    if (key === "dynstack") return stackFlipped(r) ? 1 : 0;
-    const [kind, m] = key.split(":");
-    return Math.abs(toNum(r[m + "_delta"]));  // magnitude of change, sign ignored
+    // As in the diff CSVs: changes (a metric's by size), then unknown
+    // changes, then added/removed, then unchanged.
+    if (r.status !== "common") return 1;
+    if (key === "dynstack") return stackFlipped(r) ? 3 : stackUnknown(r) ? 2 : 0;
+    const m = key.slice("delta:".length);
+    if (unknownDelta(r, m)) return 2;
+    const d = Math.abs(toNum(r[m + "_delta"]));
+    return d ? 3 + d : 0;
+  }}
+
+  function setDiffMetric(m) {{
+    diffMetric = m;
+    document.getElementById("diffMetricPicker").value = m;
   }}
 
   function diffMetricPicker() {{
@@ -350,7 +435,7 @@ if (DIFF_ROWS.length) {{
       picker.appendChild(opt);
     }}
     picker.addEventListener("change", () => {{
-      diffMetric = picker.value;
+      setDiffMetric(picker.value);
       diffSort = {{ key: "delta:" + diffMetric, desc: true }};
       renderDiffTable();
     }});
@@ -362,12 +447,13 @@ if (DIFF_ROWS.length) {{
     DIFF_SORT_KEYS.forEach((key, i) => {{
       const th = document.createElement("th");
       th.textContent = DIFF_ALL_LABELS[i];
-      th.title = i < 2 ? "Click to sort"
+      th.title = !key.startsWith("delta:") && key !== "dynstack" ? "Click to sort"
         : key === "dynstack" ? "Click to sort dynamic-stack changes first; click again to reverse"
         : "Click to sort by size of change (sign ignored); click again to reverse";
       th.addEventListener("click", () => {{
         if (diffSort.key === key) diffSort.desc = !diffSort.desc;
-        else diffSort = {{ key, desc: key !== "name" && key !== "status" ? true : false }};
+        else diffSort = {{ key, desc: key.startsWith("delta:") || key === "dynstack" }};
+        if (key.startsWith("delta:")) setDiffMetric(key.slice("delta:".length));
         renderDiffTable();
       }});
       tr.appendChild(th);
@@ -381,20 +467,29 @@ if (DIFF_ROWS.length) {{
       const av = diffSortValue(a, diffSort.key), bv = diffSortValue(b, diffSort.key);
       if (av < bv) return diffSort.desc ? 1 : -1;
       if (av > bv) return diffSort.desc ? -1 : 1;
-      return 0;
+      return a.demangled_name < b.demangled_name ? -1 : a.demangled_name > b.demangled_name ? 1 : 0;
     }});
 
     const changed = rows.filter(r => r.status === "common" && toNum(r[diffMetric + "_delta"]) !== 0);
     const flips = rows.filter(stackFlipped);
     const unknown = rows.filter(r => unknownDelta(r, diffMetric));
-    const added = rows.filter(r => r.status === "added");
-    const removed = rows.filter(r => r.status === "removed");
+    const stackUnknowns = rows.filter(stackUnknown);
+    // Kernels only one side has; an added/removed row of a kernel both
+    // sides have is one of its builds (count_mismatch, marked "*").
+    const recounted = rows.filter(r => r.count_mismatch === "True");
+    const added = rows.filter(r => r.status === "added" && r.count_mismatch !== "True");
+    const removed = rows.filter(r => r.status === "removed" && r.count_mismatch !== "True");
+    // Kernels, and the rows when a kernel has several (see "Built by").
+    const count = rs => kernelsIn(rs) + (rs.length !== kernelsIn(rs) ? ` (${{rs.length}} rows)` : "");
     document.getElementById("diffSummary").textContent =
-      `${{changed.length}} changed, ${{flips.length}} dynamic-stack ` +
-      `${{flips.length === 1 ? "change" : "changes"}}, ${{added.length}} added, ` +
-      `${{removed.length}} removed` +
-      (unknown.length ? `, ${{unknown.length}} unknown (a value on one side only)` : "") +
-      ` (of ${{rows.length}} shown)`;
+      `${{metricLabel(diffMetric)}}: ${{count(changed)}} changed` +
+      (unknown.length ? `, ${{count(unknown)}} unknown` : "") +
+      `. Dynamic stack: ${{count(flips)}} changed` +
+      (stackUnknowns.length ? `, ${{count(stackUnknowns)}} unknown` : "") +
+      `. ${{count(added)}} added, ${{count(removed)}} removed` +
+      (recounted.length ? `, ${{kernelsIn(recounted)}} built a different number of times (*)` : "") +
+      `. Showing ${{kernelsIn(rows)}} kernels` +
+      (rows.length !== kernelsIn(rows) ? ` (${{rows.length}} rows).` : ".");
 
     const tbody = document.querySelector("#diffTable tbody");
     tbody.textContent = "";
@@ -410,13 +505,29 @@ if (DIFF_ROWS.length) {{
     for (const r of rows) {{
       const tr = document.createElement("tr");
       const nameTd = document.createElement("td"); nameTd.textContent = r.demangled_name; tr.appendChild(nameTd);
-      const statusTd = document.createElement("td"); statusTd.textContent = r.status; tr.appendChild(statusTd);
+      if (SHOW_DIFF_ORIGIN) {{
+        const td = document.createElement("td");
+        td.textContent = builtBy(originsOf(r));
+        td.title = originsOf(r).join("\\n");
+        tr.appendChild(td);
+      }}
+      const statusTd = document.createElement("td");
+      statusTd.textContent = r.status + (r.count_mismatch === "True" ? " *" : "");
+      if (r.count_mismatch === "True")
+        statusTd.title = `* occurs ${{r.occurrence_count_baseline}} times in the baseline, ` +
+                         `${{r.occurrence_count_branch}} in the branch`;
+      tr.appendChild(statusTd);
       for (const m of METRICS) {{
         const bv = r[m.key + "_baseline"] || "-";
         const nv = r[m.key + "_branch"] || "-";
+        if (r.status !== "common") {{
+          // No counterpart, so no change to color: just the value it has.
+          const v = r.status === "added" ? nv : bv;
+          cell(tr, v, `${{r.status}}: ${{bv}} → ${{nv}}`, COLOR_NEUTRAL);
+          continue;
+        }}
         if (unknownDelta(r, m.key)) {{
-          cell(tr, `${{nv}} (?)`, `${{bv}} → ${{nv}}: no value on one side, so the change is unknown`,
-               COLOR_UNKNOWN);
+          cell(tr, `${{nv}} (?)`, `${{bv}} → ${{nv}}: ${{UNKNOWN_CHANGE}}`, COLOR_UNKNOWN);
           continue;
         }}
         const delta = toNum(r[m.key + "_delta"]);
@@ -427,6 +538,8 @@ if (DIFF_ROWS.length) {{
       if (stackFlipped(r)) {{
         cell(tr, `${{sb}} → ${{sn}}`, sn === "True" ? "gained a dynamic stack" : "lost its dynamic stack",
              sn === "True" ? COLOR_BAD : COLOR_GOOD);
+      }} else if (stackUnknown(r)) {{
+        cell(tr, `${{sn}} (?)`, `${{sb}} → ${{sn}}: ${{UNKNOWN_CHANGE}}`, COLOR_UNKNOWN);
       }} else {{
         cell(tr, r.status === "removed" ? sb : sn, `${{sb}} → ${{sn}}`, COLOR_NEUTRAL);
       }}
@@ -447,13 +560,15 @@ if (DIFF_ROWS.length) {{
 """
 
 
-def render_comparison_section(diff_rows, baseline_commit, branch_commit):
+def render_comparison_section(
+    diff_rows: list[rud.CsvRow], baseline_commit: str, branch_commit: str
+) -> str:
     if not diff_rows:
         return ""
     return f"""
   <section class="comparison-section">
     <h2>Baseline vs Branch &mdash; {html.escape(rud.short_commit(baseline_commit, 12))} &rarr; {html.escape(rud.short_commit(branch_commit, 12))}</h2>
-    <p class="legend">Each cell shows the branch value with &Delta; from baseline; background: green = improved, red = regressed, gray = unchanged (lower is better except Occupancy, where higher is better). Click a column header to sort by the size of that metric's change (branch &minus; baseline, sign ignored, so &minus;8 ranks above +6); a second click reverses the order. The dropdown does the same for the chosen metric. <strong>Dyn. Stack</strong> is red when a kernel gains a dynamic stack and green when it loses one. <strong>?</strong> marks a metric a kernel has on one side only (the CSV has no value on the other), so its change is unknown.</p>
+    <p class="legend">Each cell shows the branch value with &Delta; from baseline; background: green = improved, red = regressed, gray = unchanged (lower is better except Occupancy, where higher is better). An added or removed kernel has no &Delta;: its cells show the value it has, on gray. Click a column header to sort by the size of that metric's change (branch &minus; baseline, sign ignored, so &minus;8 ranks above +6; then unknown changes, added/removed, unchanged); a second click reverses the order. The dropdown does the same, and the line above the table counts the chosen metric. <strong>Dyn. Stack</strong> is red when a kernel gains a dynamic stack and green when it loses one. <strong>?</strong> marks a change that is unknown, of a metric or of the dynamic stack: a side's value is unknown (<strong>?</strong> in the All kernels table below), or only one side has a value. <strong>-</strong> is a side without a value, unknown or not reported; with no value on either side and neither unknown, nothing changed. <strong>*</strong> after the status: the kernel is built a different number of times on the two sides; its added or removed rows are those builds (see Built by), not a new or deleted kernel.</p>
     <div class="controls">
       <label for="diffMetricPicker">Rank by |&Delta;| of:</label>
       <select id="diffMetricPicker"></select>
@@ -470,9 +585,8 @@ def render_comparison_section(diff_rows, baseline_commit, branch_commit):
 """
 
 
-def render_commit_toggle(baseline_commit, branch_commit):
-    if not branch_commit:
-        return ""
+def render_commit_toggle(baseline_commit: str, branch_commit: str) -> str:
+    """The baseline/branch buttons of a comparison."""
     b_short = rud.short_commit(baseline_commit, 12) or "baseline"
     n_short = rud.short_commit(branch_commit, 12) or "branch"
     return (
@@ -505,9 +619,10 @@ CALL_TREE_SECTION_HTML = """
       <table id="ctTable"><thead><tr></tr></thead><tbody></tbody></table>
     </div>
     <div id="ctDetail" class="ct-detail"></div>
-    <h2 style="margin-top:20px">What keeps <code>norecurse</code> from being inferred (all kernels)</h2>
-    <p class="legend">Callees that make LLVM assume recursion, and with it a dynamic stack, counted per
-    call edge into a dynamic-stack kernel's call graph.</p>
+    <h2 style="margin-top:20px">Callees whose calls make the stack dynamic (all kernels)</h2>
+    <p class="legend">Callees without <code>norecurse</code> (LLVM then assumes recursion) and callees
+    the module only declares (the backend counts a call to a declaration as an indirect call), with
+    the number of dynamic-stack kernels whose call graph has such a call.</p>
     <div id="ctBlame" class="ct-cols"></div>
   </section>
 """
@@ -566,17 +681,26 @@ const GOOD = "__COLOR_GOOD__", BAD = "__COLOR_BAD__", NEUTRAL = "#3a3f44";
 const SIDES = ["baseline", "branch"].filter(s => CT[s]);
 const TWO = SIDES.length === 2;
 const MAX_DEPTH = 16;
+const NSGPR_TIP = "numbered SGPRs (s0..sN), without VCC, flat_scratch and XNACK, " +
+  "which TotalSGPRs in the tables above includes";
 const METRICS = [
   {key: "alloc", label: "Alloc VGPR"}, {key: "vgpr", label: "VGPR"}, {key: "agpr", label: "AGPR"},
-  {key: "sgpr", label: "SGPR"}, {key: "scratch", label: "Scratch [B]"}, {key: "dyn", label: "Dyn. stack"},
+  {key: "sgpr", label: "nSGPR", tip: NSGPR_TIP}, {key: "scratch", label: "Scratch [B]"},
+  {key: "dyn", label: "Dyn. stack"},
 ];
 
 // Internal-linkage kernels end in ".intern.<hash>", and the hash changes with
-// the build's paths: match the two sides without it (as resource_usage_diff.py
-// does), by the full name only where that is ambiguous. Each side's own name
-// (row.m) is what its funcs/dynstack are keyed by.
+// the build's paths; `resource_call_tree.py merge` keys a function whose
+// definitions differ between its inputs "<name>@<input>", and that depends on
+// the other inputs. Match the two sides without either (as
+// resource_usage_diff.py does), by the full name only where that is
+// ambiguous. Each side's own name (row.m) is what its funcs/dynstack are
+// keyed by. (Mangled names never contain "@".)
 const INTERN_RE = new RegExp(__INTERN_RE__);
-const mkey = m => m.replace(INTERN_RE, "");
+const mkey = m => m.replace(/@[^@]*$/, "").replace(INTERN_RE, "");
+// Pseudo-callees, e.g. "(indirect/unknown call: module maximum)": they carry
+// register counts LLVM assumes, but no scratch.
+const isPseudo = m => m.startsWith("(");
 const KMAP = new Map();   // match key -> {baseline?: row, branch?: row}
 const DYN = {};           // side -> mangled kernel -> dynstack entry
 for (const s of SIDES) {
@@ -608,7 +732,7 @@ function statCards() {
             scratch: Math.max(0, ...ks.map(k => k.scratch)), n: ks.length};
   };
   const v = Object.fromEntries(SIDES.map(s => [s, per(s)]));
-  const fmt = key => TWO ? `${v.baseline[key]} → ${v.branch[key]}` : `${v.baseline[key]}`;
+  const fmt = key => TWO ? `${v.baseline[key]} → ${v.branch[key]}` : `${v[SIDES[0]][key]}`;
   const cards = [["Kernels", fmt("n")], ["Kernels with dynamic stack", fmt("dyn")],
                  ["Max Alloc VGPR", fmt("alloc")], ["Max scratch [B/lane]", fmt("scratch")]];
   if (TWO) {
@@ -643,14 +767,15 @@ function sortValue(r, key) {
   if (key === "name") return r.name;
   if (key === "peak") return r.n ? peakOf("branch", r.n) : peakOf("baseline", r.b);
   if (TWO) return Math.abs(delta(r, key));   // size of change, like the table above
-  return r.b[key];
+  return (r.b || r.n)[key];
 }
 
 function buildHeader() {
   const tr = document.querySelector("#ctTable thead tr");
   COLS.forEach(c => {
     const th = el("th", "", c.label);
-    th.title = TWO && METRICS.includes(c) ? "Sort by size of change (sign ignored)" : "Click to sort";
+    th.title = (c.tip ? c.tip + ". " : "") +
+      (TWO && METRICS.includes(c) ? "Sort by size of change (sign ignored)" : "Click to sort");
     th.addEventListener("click", () => {
       if (sort.key === c.key) sort.desc = !sort.desc;
       else sort = {key: c.key, desc: c.key !== "name" && c.key !== "peak"};
@@ -711,7 +836,7 @@ function renderTable() {
 }
 
 // ---- call tree ---------------------------------------------------------------
-// Functions reachable from root, without any .intern.<hash> suffix.
+// Functions reachable from root, as match keys (see mkey).
 function reachable(s, root) {
   const seen = new Set(), stack = [root];
   while (stack.length) {
@@ -737,8 +862,14 @@ function nodeRow(s, fn, ctx, cyc, hasKids) {
   row.append(num(f.own[0], f.tot[0], "8.5ch", "v", "VGPR own/total"));
   row.append(el("span", "num", f.own[1] ? `+${f.own[1]}a` : ""));
   row.lastChild.style.width = "5ch";
-  row.append(num(f.own[2], f.tot[2], "8.5ch", "s", "SGPR own/total"));
-  row.append(num(f.own[3], f.tot[3], "10ch", "B", "scratch own/total [bytes/lane]"));
+  row.append(num(f.own[2], f.tot[2], "8.5ch", "s", "numbered SGPR own/total"));
+  if (isPseudo(fn)) {
+    row.append(el("span", "num", "-"));
+    row.lastChild.style.width = "10ch";
+    row.lastChild.title = "no scratch is counted for it";
+  } else {
+    row.append(num(f.own[3], f.tot[3], "10ch", "B", "scratch own/total [bytes/lane]"));
+  }
   const nm = el("span", "nm", f.d);
   nm.title = f.d + "\n" + fn;
   for (const fl of f.fl) nm.append(el("span", "badge " + fl, fl));
@@ -756,7 +887,7 @@ function nodeRow(s, fn, ctx, cyc, hasKids) {
 function kidsOf(s, fn, ctx) {
   const fs = CT[s].funcs;
   return (fs[fn] ? fs[fn].c : [])
-    .filter(c => { const f = fs[c]; return !f || f.tot[0] >= ctx.minV || f.tfl.some(x => x !== "EXTERNAL"); })
+    .filter(c => { const f = fs[c]; return !f || f.tot[0] >= ctx.minV || f.tfl.length > 0; })
     .sort((a, b) => ((fs[b] || {tot: [0]}).tot[0] - (fs[a] || {tot: [0]}).tot[0]) || (a < b ? -1 : 1));
 }
 
@@ -798,9 +929,10 @@ function dynPanel(s, m) {
   const box = el("div", "ct-dyn");
   const e = DYN[s].get(m);
   if (!e) { box.append(el("div", "why", "No dynamic stack.")); return box; }
-  const fl = e.flags;
+  // By LLVM's flag names: has_dyn_sized_stack is also set without an alloca
+  // (see ALLOCA in the legend below).
   box.append(el("strong", "", "Dynamic stack: "),
-             document.createTextNode(`recursion=${fl.has_recursion} indirect=${fl.has_indirect_call} alloca=${fl.has_dyn_sized_stack}`));
+             document.createTextNode(Object.entries(e.flags).map(([x, v]) => `${x}=${v}`).join(" ")));
   const ul = el("ul");
   for (const src of e.sources) {
     const li = el("li");
@@ -811,7 +943,8 @@ function dynPanel(s, m) {
       const cu = el("ul");
       for (const c of src.calls) {
         const cl = el("li");
-        cl.append(document.createTextNode("calls " + dname(s, c.callee) + ", not norecurse:"));
+        cl.append(document.createTextNode("calls " + dname(s, c.callee) +
+                                          (c.decl ? ", a declaration:" : ", not norecurse:")));
         const ru = el("ul");
         for (const r of c.reasons) ru.append(el("li", "why", r));
         cl.append(ru);
@@ -823,8 +956,8 @@ function dynPanel(s, m) {
   }
   box.append(ul);
   if (!CT[s].has_ir)
-    box.append(el("div", "why", "Why each callee is not norecurse needs the module's IR: this JSON was " +
-      "written without `resource_call_tree.py json --ir <module IR>`."));
+    box.append(el("div", "why", "Why each callee is not norecurse, and which callees are only declared, " +
+      "needs the module's IR: this JSON was written without `resource_call_tree.py json --ir <module IR>`."));
   return box;
 }
 
@@ -853,7 +986,7 @@ function renderDetail() {
     c.append(el("h4", "", `${s === "baseline" ? "Baseline" : "Branch"} (${CT.labels[s]})`));
     if (!k) { c.append(el("div", "why", "kernel not present")); cols.append(c); continue; }
     c.append(el("div", "totals",
-      `Alloc ${k.alloc} (VGPR ${k.vgpr}, AGPR ${k.agpr})  ·  SGPR ${k.sgpr}  ·  ` +
+      `Alloc ${k.alloc} (VGPR ${k.vgpr}, AGPR ${k.agpr})  ·  nSGPR ${k.sgpr}  ·  ` +
       `scratch ${k.scratch} B/lane  ·  dynamic stack ${k.dyn ? "yes" : "no"}`));
     if (k.peak_path.length > 1)
       c.append(el("div", "path", "VGPR peak path: " + k.peak_path.map(f => shortName(dname(s, f), 60)).join("  →  ")));
@@ -868,12 +1001,20 @@ function renderDetail() {
   root.append(cols);
   const legend = el("p", "legend");
   legend.style.marginTop = "8px";
-  legend.textContent = "Each row: own/total VGPR, own AGPR, own/total SGPR, own/total scratch, function. " +
-    "Total = max over callees (scratch: own frame + deepest callee). Highlighted = the call chain that " +
-    "sets the kernel's VGPR peak. Only functions that survive as real calls appear; inlined code is " +
-    "folded into its caller. REC = has_recursion (forces a dynamic stack), INDIRECT = indirect call, " +
-    "ALLOCA = dynamically sized stack object, EXTERNAL = no definition in the module; new/gone = " +
-    "called from this kernel on only one side.";
+  legend.textContent = "Each row: own/total VGPR, own AGPR, own/total numbered SGPR (nSGPR: " +
+    "s0..sN, without VCC, flat_scratch and XNACK), own/total scratch, function. Total = max over " +
+    "callees (scratch: own frame + deepest callee). Highlighted = the call chain that sets the " +
+    "kernel's VGPR peak. Only functions that survive as real calls appear; inlined code is folded " +
+    "into its caller. REC = has_recursion (forces a dynamic stack), INDIRECT = indirect call or call " +
+    "to a function not defined in this module, ALLOCA = has_dyn_sized_stack: a dynamically sized " +
+    "stack object, or (LLVM sets it for these too) an indirect call or a call to a function only " +
+    "declared in the module; new/gone = " +
+    "called from this kernel on only one side. Two kinds of rows are not functions: " +
+    "\"(indirect/unknown call: module maximum = ...)\" is the largest VGPR/AGPR/SGPR count of any " +
+    "non-kernel function, which LLVM assumes for such a call, and names the functions that set it; " +
+    "\"(cycle: callee value folded by LLVM into f)\": LLVM leaves out the call that closes a " +
+    "recursion cycle and writes the callee's register counts into f's max() as numbers, so f's " +
+    "total is the larger of the two.";
   root.append(legend);
 }
 
@@ -890,7 +1031,7 @@ function renderBlame() {
     } else {
       const t = el("table");
       const hr = el("tr");
-      ["edges", "callee", "reason"].forEach(h => hr.append(el("th", "", h)));
+      ["kernels", "callee", "reason"].forEach(h => hr.append(el("th", "", h)));
       t.append(hr);
       for (const [callee, reason, n] of CT[s].blame.slice(0, 25)) {
         const tr = el("tr");
@@ -915,16 +1056,19 @@ renderBlame();
 """
 
 
-def load_call_tree(path):
+def load_call_tree(path: Path | None) -> CallTree | None:
     if not path:
         return None
     if not path.exists():
         sys.exit(f"error: call-tree json not found: {path}")
-    with open(path) as f:
-        return json.load(f)
+    with open(path, encoding="utf-8", errors="surrogateescape") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        sys.exit(f"error: {path} is not resource_call_tree.py json output")
+    return data
 
 
-def render_call_tree(args):
+def render_call_tree(args: argparse.Namespace) -> tuple[str, str]:
     """-> (section_html, script_html); both empty when no call tree was given."""
     base, branch = load_call_tree(args.call_tree_baseline), load_call_tree(
         args.call_tree_branch
@@ -937,13 +1081,12 @@ def render_call_tree(args):
             "branch": rud.short_commit(args.branch_commit, 12) or "branch",
         }
     }
-    # Only the side(s) present; a one-sided comparison renders as a snapshot.
+    # Only the side(s) present, each under its own name; with one side the
+    # section renders as that side's snapshot.
     if base is not None:
         data["baseline"] = base
     if branch is not None:
-        data["branch" if base is not None else "baseline"] = branch
-        if base is None:
-            data["labels"]["baseline"] = data["labels"]["branch"]
+        data["branch"] = branch
     payload = script_json(data)
     js = (
         CALL_TREE_JS.replace("__COLOR_GOOD__", rud.COLOR_GOOD)
@@ -963,34 +1106,29 @@ DEFAULT_CALL_TREE_LEGEND = (
 )
 
 
-def _read_html(path):
+def _read_html(path: Path | None) -> str:
     """Contents of a project-provided HTML fragment, or "" when not given."""
     if path is None:
         return ""
     if not path.exists():
         sys.exit(f"error: HTML fragment not found: {path}")
-    return path.read_text().strip()
+    return path.read_text(encoding="utf-8", errors="surrogateescape").strip()
 
 
-def render_page(args, baseline_rows, branch_rows, diff_rows):
-    metrics = [{"key": c, "label": RESOURCE_LABELS[c]} for c in REPORT_COLS] + [
-        {"key": OCC_COL, "label": OCC_LABEL}
+def render_page(
+    args: argparse.Namespace,
+    baseline_rows: list[rud.CsvRow],
+    branch_rows: list[rud.CsvRow] | None,
+    diff_rows: list[rud.CsvRow],
+) -> str:
+    metrics = [{"key": c, "label": rud.RESOURCE_LABELS[c]} for c in rud.REPORT_COLS] + [
+        {"key": rud.OCC_COL, "label": rud.OCC_LABEL}
     ]
 
-    def kernels_json(rows):
-        return [
-            {
-                "demangled_name": r.get("demangled_name", ""),
-                "DynamicStack": r.get("DynamicStack", ""),
-                **{c: r.get(c, "") for c in NUMERIC_COLS},
-            }
-            for r in rows
-        ]
-
-    kernels_by_commit = {"baseline": kernels_json(baseline_rows)}
+    kernels_by_commit = {"baseline": collapse_occurrences(baseline_rows)}
     stats_html_by_commit = {"baseline": render_stat_cards(compute_stats(baseline_rows))}
     if branch_rows is not None:
-        kernels_by_commit["branch"] = kernels_json(branch_rows)
+        kernels_by_commit["branch"] = collapse_occurrences(branch_rows)
         stats_html_by_commit["branch"] = render_stat_cards(compute_stats(branch_rows))
 
     baseline_short = (
@@ -999,10 +1137,9 @@ def render_page(args, baseline_rows, branch_rows, diff_rows):
         else "(working tree)"
     )
     prefix = f"{args.project} resource usage" if args.project else "Resource usage"
-    if args.branch_commit:
-        title = (
-            f"{prefix} — {baseline_short} vs {rud.short_commit(args.branch_commit, 12)}"
-        )
+    if branch_rows is not None:
+        branch_short = rud.short_commit(args.branch_commit, 12) or "branch"
+        title = f"{prefix} — {baseline_short} vs {branch_short}"
     else:
         title = f"{prefix} — {baseline_short}"
 
@@ -1016,37 +1153,47 @@ def render_page(args, baseline_rows, branch_rows, diff_rows):
         comparison_section=render_comparison_section(
             diff_rows, args.baseline_commit, args.branch_commit
         ),
-        commit_toggle=render_commit_toggle(args.baseline_commit, args.branch_commit),
+        commit_toggle=(
+            render_commit_toggle(args.baseline_commit, args.branch_commit)
+            if branch_rows is not None
+            else ""
+        ),
         notes=NOTES_HTML.replace("__PROJECT_NOTES__", _read_html(args.notes_html)),
         call_tree_section=call_tree_section,
         call_tree_script=call_tree_script,
         kernels_by_commit_json=script_json(kernels_by_commit),
         stats_html_by_commit_json=script_json(stats_html_by_commit),
         metrics_json=script_json(metrics),
-        top_n=args.top,
-        occ_col=OCC_COL,
+        occ_col=rud.OCC_COL,
         color_good=rud.COLOR_GOOD,
         color_bad=rud.COLOR_BAD,
-        color_neutral=rud.COLOR_NEUTRAL,
         diff_rows_json=script_json(diff_rows),
     )
 
 
-def main():
+def main() -> None:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument(
         "--baseline-csv", required=True, type=Path, help="this commit's res-<sha>.csv"
     )
-    ap.add_argument("--baseline-commit", default="", help="this commit's sha/ref")
+    ap.add_argument(
+        "--baseline-commit",
+        default="",
+        help="this commit's label (default: the CSV's commit column)",
+    )
     ap.add_argument(
         "--branch-csv",
         type=Path,
         default=None,
         help="the other commit's res-<sha>.csv (omit for a single-commit snapshot)",
     )
-    ap.add_argument("--branch-commit", default="", help="the other commit's sha/ref")
+    ap.add_argument(
+        "--branch-commit",
+        default="",
+        help="the other commit's label (default: the CSV's commit column)",
+    )
     ap.add_argument(
         "--diff-csv",
         type=Path,
@@ -1084,43 +1231,47 @@ def main():
         help="HTML fragment describing which kernels the 'Call tree' section shows",
     )
     ap.add_argument("--out", required=True, type=Path, help="output HTML path")
-    ap.add_argument(
-        "--top",
-        type=int,
-        default=20,
-        help="unused (kept for compatibility with existing callers) -- the per-commit "
-        "chart this used to size was removed since the sortable/scrollable 'All "
-        "kernels' table already covers top-by-any-metric",
-    )
     args = ap.parse_args()
+    if args.branch_csv is None:
+        for flag, value in (
+            ("--branch-commit", args.branch_commit),
+            ("--diff-csv", args.diff_csv),
+            ("--call-tree-branch", args.call_tree_branch),
+        ):
+            if value:
+                ap.error(f"{flag} needs --branch-csv")
 
     if not args.baseline_csv.exists():
         sys.exit(f"error: baseline csv not found: {args.baseline_csv}")
-    baseline_rows = load_kernels(args.baseline_csv)
+    baseline_rows = read_rows(args.baseline_csv)
     if not baseline_rows:
         sys.exit(f"error: no kernel rows in {args.baseline_csv}")
+    args.baseline_commit = args.baseline_commit or baseline_rows[0].get("commit", "")
 
     branch_rows = None
     if args.branch_csv:
         if not args.branch_csv.exists():
             sys.exit(f"error: branch csv not found: {args.branch_csv}")
-        branch_rows = load_kernels(args.branch_csv)
+        branch_rows = read_rows(args.branch_csv)
         if not branch_rows:
             sys.exit(f"error: no kernel rows in {args.branch_csv}")
+        args.branch_commit = args.branch_commit or branch_rows[0].get("commit", "")
 
     diff_rows = []
     if args.diff_csv:
-        if branch_rows is None:
-            sys.exit("error: --diff-csv requires --branch-csv/--branch-commit")
         if not args.diff_csv.exists():
             sys.exit(f"error: diff csv not found: {args.diff_csv}")
-        diff_rows = load_diff_rows(args.diff_csv)
+        # Any one res_diff_<Column>.csv has every column; they differ only in
+        # row order, and the page sorts by any column itself.
+        diff_rows = read_rows(args.diff_csv)
 
     html_out = render_page(args, baseline_rows, branch_rows, diff_rows)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(html_out)
+    # UTF-8, as the page says (<meta charset>).
+    args.out.write_text(html_out, encoding="utf-8", errors="surrogateescape")
     print(f"Wrote dashboard to {args.out}")
 
 
 if __name__ == "__main__":
+    utf8_mode()
     main()

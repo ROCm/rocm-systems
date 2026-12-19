@@ -1,4 +1,6 @@
-# shellcheck shell=bash
+# shellcheck shell=bash disable=SC2034
+# (SC2034: resource_usage_compare.sh sources this file and reads the settings
+# it sets, which shellcheck cannot see from here.)
 ###############################################################################
 # Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
 #
@@ -52,9 +54,11 @@ RUA_GPU_TARGET_CMAKE_VARS="GPU_TARGETS"
 #                  the remarks in $RUA_SUMMARY_LOG). May also write variant
 #                  CSVs $RUA_CACHE_DIR/res-$RUA_KEY@<variant>.csv, which get
 #                  their own diff and dashboard (rua_measure_bitcode does).
-# rua_report <dir> Extra reports in the report dir; what it prints is shown
-#                  and kept as project_report.txt. RUA_KEY_1/RUA_CACHE_DIR_1
-#                  (and _2 for a comparison) say where each side's files are.
+#                  If it fails, the commit is measured again next time.
+# rua_report <dir> Extra reports in the report dir, which every run clears
+#                  first; what it prints is shown and kept as
+#                  project_report.txt. RUA_KEY_1/RUA_CACHE_DIR_1 (and _2 for
+#                  a comparison) say where each side's files are.
 # rua_call_tree <dir>  Write call_tree.json (resource_call_tree.py json),
 #                  call_tree.txt, dynstack.txt and asm/*.s into <dir> for
 #                  --call-tree; runs only when a commit is built, not for a

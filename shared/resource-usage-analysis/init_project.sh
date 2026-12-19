@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 ###############################################################################
 # Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
 #
@@ -31,10 +31,15 @@ reldir="tools/resource-usage-analysis"
 targets=()
 force=false
 
+_need_arg() {
+  # $1 = flag name, $2 = remaining arg count (including the flag itself)
+  (( $2 >= 2 )) || { echo "ERROR: $1 requires an argument" >&2; exit 1; }
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --target) targets+=("$2"); shift 2 ;;
-    --dir)    reldir="$2"; shift 2 ;;
+    --target) _need_arg "$1" "$#"; targets+=("$2"); shift 2 ;;
+    --dir)    _need_arg "$1" "$#"; reldir="$2"; shift 2 ;;
     --force)  force=true; shift ;;
     -h|--help) sed -n '7,/^#####/p' "${BASH_SOURCE[0]}" | head -n -1 | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "ERROR: unknown option $1" >&2; exit 1 ;;
@@ -54,12 +59,14 @@ esac
 # Which CMake variable the project takes its GPU targets from. Projects using
 # rocm-cmake read GPU_TARGETS (older ones AMDGPU_TARGETS); projects that
 # enable CMake's HIP language read CMAKE_HIP_ARCHITECTURES.
+# NUL-separated: paths may hold spaces and quotes, which plain xargs splits
+# at or chokes on.
 cmake_files() {
   find "$project" \( -name build -o -name 'build-*' -o -name third-party -o -name third_party \
          -o -name external -o -name .git \) -prune -o \
-       \( -name CMakeLists.txt -o -name '*.cmake' \) -type f -print
+       \( -name CMakeLists.txt -o -name '*.cmake' \) -type f -print0
 }
-mentions() { cmake_files | xargs -r grep -l -E "$1" 2>/dev/null | head -n 1; }
+mentions() { cmake_files | xargs -0 -r grep -l -E -e "$1" 2>/dev/null | head -n 1; }
 if [[ -n "$(mentions '\bGPU_TARGETS\b')" ]]; then
   vars="GPU_TARGETS"
 elif [[ -n "$(mentions '(LANGUAGES[^)]*\bHIP\b|enable_language\(\s*HIP|CMAKE_HIP_ARCHITECTURES)')" ]]; then
