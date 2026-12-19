@@ -965,17 +965,24 @@ class GpuAgent : public GpuAgentInt {
   // op of the batch is reserved.
   lazy_ptr<core::Blit>& RectBlit(hsa_amd_copy_direction_t dir, core::Agent* peer_agent);
 
-  // Plans DmaCopyBatchFallback for @p op on the engaged blit queue budget. Waits for
-  // @p dep_signals on the host for a LINEAR op, as the fallback does.
+  // True when every LINEAR op of @p ops that DmaCopyBatchFallback serves fits one reservation
+  // together, so each is gated on @p num_deps dependency signals on the GPU instead of waiting
+  // for them on the host. Plan and submit of one batch call must see the same answer.
+  bool FallbackLinearOnGpu(const hsa_amd_memory_copy_op_t* ops, uint32_t num_ops,
+                           size_t num_deps);
+
+  // Plans DmaCopyBatchFallback for @p op on the engaged blit queue budget. Unless
+  // @p linear_on_gpu, waits for @p dep_signals on the host for a LINEAR op, as the fallback does.
   hsa_status_t PlanDmaCopyBatchFallback(const hsa_amd_memory_copy_op_t& op,
-                                        std::vector<core::Signal*>& dep_signals);
+                                        std::vector<core::Signal*>& dep_signals,
+                                        bool linear_on_gpu);
 
   // SDMA-disabled shader-blit fallback for a single DmaCopyBatch op.  LINEAR,
   // swap and broadcast use their own blit shaders; indirect/rect have no shader
-  // equivalent and are rejected.
+  // equivalent and are rejected. @p linear_on_gpu: see FallbackLinearOnGpu.
   hsa_status_t DmaCopyBatchFallback(
       const hsa_amd_memory_copy_op_t& op,
-      std::vector<core::Signal*>& dep_signals);
+      std::vector<core::Signal*>& dep_signals, bool linear_on_gpu = false);
 
   // Linear swap: exchanges the contents of src and dst buffers.  Uses the SDMA
   // swap sub-op where the engine has one, else the swap shader blit.

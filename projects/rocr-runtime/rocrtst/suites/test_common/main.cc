@@ -60,6 +60,7 @@
 #include "suites/functional/memory_fragment.h"
 #include "suites/functional/device_mem_no_host_access.h"
 #include "suites/functional/memory_fill.h"
+#include "suites/functional/memory_copy_batch_fallback.h"
 #include "suites/functional/memory_copy_engine.h"
 #include "suites/functional/batch_copy_dep_signal_limit_test.h"
 #include "suites/functional/concurrent_first_copy.h"
@@ -546,6 +547,41 @@ TEST(rocrtstFunc, MemoryCopyEngine_Concurrent_First_D2H) {
     if (!RunCustomTestProlog(&cf)) return;
     cf.TestConcurrentFirstDeviceToHostCopy();
     RunCustomTestEpilog(&cf);
+}
+
+TEST(rocrtstFunc, MemoryCopyBatchFallback_Scalar) {
+    MemoryCopyBatchFallbackTest cb;
+    if (!RunCustomTestProlog(&cb)) return;
+    cb.ScalarLinearDependencyTest();
+    RunCustomTestEpilog(&cb);
+}
+
+TEST(rocrtstFunc, MemoryCopyBatchFallback_List) {
+    MemoryCopyBatchFallbackTest cb;
+    if (!RunCustomTestProlog(&cb)) return;
+    cb.ListLinearDependencyTest();
+    RunCustomTestEpilog(&cb);
+}
+
+TEST(rocrtstFunc, MemoryCopyBatchFallback_Concurrent) {
+    MemoryCopyBatchFallbackTest cb;
+    if (!RunCustomTestProlog(&cb)) return;
+    cb.ConcurrentListFallbackTest();
+    RunCustomTestEpilog(&cb);
+}
+
+TEST(rocrtstFunc, MemoryCopyBatchFallback_DependencyOrdering) {
+    MemoryCopyBatchFallbackTest cb;
+    if (!RunCustomTestProlog(&cb)) return;
+    cb.ListLinearDependencyOrderingTest();
+    RunCustomTestEpilog(&cb);
+}
+
+TEST(rocrtstFunc, MemoryCopyBatchFallback_ContendedGated) {
+    MemoryCopyBatchFallbackTest cb;
+    if (!RunCustomTestProlog(&cb)) return;
+    cb.ContendedGatedListFallbackTest();
+    RunCustomTestEpilog(&cb);
 }
 
 TEST(rocrtstFunc, Scratch_Dynamic_Growth_Test) {
