@@ -4,6 +4,7 @@
 #pragma once
 
 #include "rj_arith/detail/rj_arith_common.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/alu_cause_model.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
 #include "rocjitsu/isa/operand.h"
@@ -58,6 +59,13 @@ inline void execute_division(Wavefront &wave, Wave32 wave32, Wave64 wave64, uint
       c(registers, wave, third, exec_mask);
   uint64_t condition = 0;
   uint32_t causes = 0;
+  if constexpr (Op == DivisionOperation::Fixup) {
+    causes = model_alu_causes<Width>(wave, exec_mask, flags, modifiers, a.operand(), b.operand(),
+                                     c.operand());
+  } else if constexpr (Op == DivisionOperation::Fmas) {
+    causes = model_alu_div_fmas_causes<Width>(wave, exec_mask, flags, modifiers, a.operand(),
+                                              b.operand(), c.operand(), old_condition);
+  }
   const auto invoke = [&](auto output, uint64_t write_mask) {
     if constexpr (Op == DivisionOperation::Scale) {
       if (wave.wf_size() == 32) {

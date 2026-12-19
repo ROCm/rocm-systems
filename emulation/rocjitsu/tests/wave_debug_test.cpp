@@ -7,8 +7,14 @@
 #include "compute_unit_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna3/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna4/isa.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna1/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna1/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
@@ -37,11 +43,16 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -3281,6 +3292,854 @@ TEST(WaveDebugTest, EnabledExceptionIsDeliveredAfterAnEarlierDisabledOccurrence)
   fx.cu->write_vgpr(vbase + 0, 0, std::bit_cast<uint32_t>(kHuge));
   fx.cu->step();
   EXPECT_EQ(handler_calls, 1u) << "second, enabled occurrence was not delivered";
+}
+
+// Runs one VALU instruction on lane 0 and VGPR0 (v[0:1] for FP64) as its result. FP32 sources
+// are v1..v3 and FP64 sources v[2:3], v[4:5] and v[6:7].
+struct ValuTrapRun {
+  unsigned traps;
+  uint32_t trapsts;
+  uint64_t result;
+};
+
+struct ValuTrapOptions {
+  bool dx10_clamp = false;
+  bool fp64 = false;
+  bool vcc = false;
+  uint8_t vgpr_msb = 0; // gfx12+: nonzero VGPR banks, which share MODE bits with pre-gfx12 enables.
+  std::optional<std::array<uint64_t, 3>> lane1 = std::nullopt; // Sources of a second lane.
+  unsigned lane = 0;  // The only active lane: it owns EXEC, VCC, the sources and the result.
+  uint32_t round = 0; // MODE.FP_ROUND for FP32 and FP64: nearest even, up, down, toward zero.
+  // MODE.FP_DENORM: FP32 in bits 1:0, FP64 in bits 3:2; in each, bit 0 keeps input and bit 1
+  // output denormals.
+  uint32_t denorm = 0xf;
+};
+
+ValuTrapRun run_valu_with_enables(rocjitsu::IsaFamily arch, amdgpu::ArithmeticSemantics semantics,
+                                  std::span<const uint32_t> words, std::array<uint64_t, 3> sources,
+                                  uint32_t enables, ValuTrapOptions options = {}) {
+  WaveDebugFixture f(arch, 1, 1);
+  if (!f.cu) {
+    ADD_FAILURE() << "compute unit was not created";
+    return {};
+  }
+  f.cu->restore_arithmetic_policy({semantics});
+  for (size_t i = 0; i < words.size(); ++i) {
+    f.gpu_mem.write32(kKernelAddr + i * 4, words[i]);
+  }
+  f.gpu_mem.write32(kKernelAddr + words.size() * 4, kSEndpgm);
+  auto *wave = f.dispatch(kKernelAddr);
+  if (!wave) {
+    ADD_FAILURE() << "wave was not dispatched";
+    return {};
+  }
+  wave->set_exec(options.lane1 ? 3 : uint64_t{1} << options.lane);
+  wave->set_vcc(options.vcc ? uint64_t{1} << options.lane : 0);
+  // IEEE mode off; denormals, rounding and DX10_CLAMP as requested.
+  const uint32_t mode = (options.denorm & 0xfu) << amdgpu::Wavefront::FP_DENORM_SHIFT |
+                        (options.round & 3u) * 0x5u |
+                        (options.dx10_clamp ? amdgpu::Wavefront::DX10_CLAMP_BIT : 0u);
+  if (wave->uses_separate_trap_ctrl()) {
+    wave->set_mode_raw(mode);
+    wave->set_gfx12_trap_ctrl_raw(enables);
+    if (options.vgpr_msb) {
+      wave->set_vgpr_msb_mode(options.vgpr_msb);
+      EXPECT_NE(wave->mode_raw() & amdgpu::kAluExceptionModeMask, 0u);
+    }
+  } else {
+    wave->set_mode_raw(mode | (enables << amdgpu::kAluExceptionModeShift));
+  }
+  const uint32_t vbase = wave->vgpr_alloc().base;
+  for (uint32_t i = 0; i < sources.size(); ++i) {
+    const uint32_t reg = options.fp64 ? vbase + 2 + 2 * i : vbase + 1 + i;
+    f.cu->write_vgpr(reg, options.lane, uint32_t(sources[i]));
+    if (options.fp64) {
+      f.cu->write_vgpr(reg + 1, options.lane, uint32_t(sources[i] >> 32));
+    }
+    if (options.lane1) {
+      f.cu->write_vgpr(reg, 1, uint32_t((*options.lane1)[i]));
+    }
+  }
+  f.cu->write_vgpr(vbase, options.lane, 0xdeadbeefu);
+  if (options.fp64) {
+    f.cu->write_vgpr(vbase + 1, options.lane, 0xdeadbeefu);
+  }
+  ValuTrapRun run{};
+  f.cu->set_trap_handler_resolver([](const amdgpu::Wavefront &) {
+    return amdgpu::ComputeUnitCore::TrapHandlerConfig{.runtime_traps = true};
+  });
+  f.cu->set_alu_exception_handler([&](amdgpu::Wavefront &, bool) {
+    ++run.traps;
+    return false; // Observe delivery without stopping the wave.
+  });
+  f.cu->step();
+  run.trapsts = wave->trapsts() & amdgpu::kAluExceptionTrapstsMask;
+  run.result = f.cu->read_vgpr(vbase, options.lane);
+  if (options.fp64) {
+    run.result |= uint64_t(f.cu->read_vgpr(vbase + 1, options.lane)) << 32;
+  }
+  return run;
+}
+
+constexpr uint32_t kCauseInvalid = 1u << 0, kCauseDiv0 = 1u << 2, kCauseOverflow = 1u << 3,
+                   kCauseInexact = 1u << 5, kCauseIntDiv0 = 1u << 6, kAllCauses = 0x7f;
+
+uint32_t bits(float value) { return std::bit_cast<uint32_t>(value); }
+
+// The causes come from the enabled trap, not from the semantics that executes the instruction.
+TEST(WaveDebugTest, Cdna4AluTrapEnablesClassifyCausesUnderEverySemanticsMode) {
+  const auto sqrt =
+      cdna4::build_vop3(cdna4::kVSqrtF32Vop3, {.vdst = 0, .src0 = 257, .src1 = 0, .src2 = 0});
+  const auto mul = cdna4::build_vop3(cdna4::kVMulF32Vop3, {.vdst = 0, .src0 = 257, .src1 = 258});
+  const auto fixup = cdna4::build_vop3(cdna4::kVDivFixupF32Vop3,
+                                       {.vdst = 0, .src0 = 257, .src1 = 258, .src2 = 259});
+  const auto rcp_iflag =
+      cdna4::build_vop3(cdna4::kVRcpIflagF32Vop3, {.vdst = 0, .src0 = 257, .src1 = 0, .src2 = 0});
+  constexpr float kMax = std::numeric_limits<float>::max();
+  struct Case {
+    const char *name;
+    std::span<const uint32_t> words;
+    std::array<uint64_t, 3> sources;
+    uint32_t causes;
+  };
+  const Case cases[] = {
+      {"sqrt(-1)", sqrt, {bits(-1.0f), 0, 0}, kCauseInvalid},
+      {"1 / 0", fixup, {bits(1.0f), bits(0.0f), bits(1.0f)}, kCauseDiv0},
+      {"max * 2", mul, {bits(kMax), bits(2.0f), 0}, kCauseOverflow | kCauseInexact},
+      {"rcp_iflag(0)", rcp_iflag, {bits(0.0f), 0, 0}, kCauseIntDiv0},
+  };
+  for (const auto semantics :
+       {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExactBestEffort,
+        amdgpu::ArithmeticSemantics::BitExactStrict}) {
+    for (const auto &c : cases) {
+      SCOPED_TRACE(std::string(c.name) + ", semantics " +
+                   amdgpu::arithmetic_semantics_name(semantics));
+      // No enable: the wave keeps the configured semantics and records nothing.
+      const auto none =
+          run_valu_with_enables(rocjitsu::IsaFamily::Cdna4, semantics, c.words, c.sources, 0);
+      EXPECT_EQ(none.traps, 0u);
+      EXPECT_EQ(none.trapsts, 0u);
+      // Enabling one raised cause traps once and records every cause of the instruction.
+      const auto enabled = run_valu_with_enables(rocjitsu::IsaFamily::Cdna4, semantics, c.words,
+                                                 c.sources, c.causes & -c.causes);
+      EXPECT_EQ(enabled.traps, 1u);
+      EXPECT_EQ(enabled.trapsts, c.causes);
+      EXPECT_EQ(enabled.result, none.result);
+      // An unrelated enable does not trap.
+      const auto other =
+          run_valu_with_enables(rocjitsu::IsaFamily::Cdna4, semantics, c.words, c.sources,
+                                c.causes == kCauseInvalid ? kCauseDiv0 : kCauseInvalid);
+      EXPECT_EQ(other.traps, 0u);
+      EXPECT_EQ(other.result, none.result);
+    }
+  }
+}
+
+// One line per modelled table row and one probe per line of its list: the probe's full cause
+// mask must be recorded, its lowest cause traps once, no other enable traps, and the result never
+// depends on the enables. A second probe separates a row from the plausible sibling stem that a
+// signaling NaN cannot: it reports INVALID for almost every operation.
+TEST(WaveDebugTest, AluTrapModelsEveryTableRow) {
+  constexpr uint64_t kSnan32 = 0x7fa00000u, kSnan64 = 0x7ff4000000000000u;
+  constexpr uint64_t kInf32 = 0x7f800000u, kNegInf32 = 0xff800000u;
+  constexpr uint64_t kInf64 = 0x7ff0000000000000u, kOne64 = 0x3ff0000000000000u;
+  constexpr uint64_t kNegOne32 = 0xbf800000u, kNegOne64 = 0xbff0000000000000u;
+  constexpr uint64_t kMax32 = 0x7f7fffffu, kMax64 = 0x7fefffffffffffffu;
+  constexpr uint64_t kBig32 = 0x7f000000u, kBig64 = 0x7fe0000000000000u; // Overflow once scaled.
+  constexpr uint64_t kTwo32 = 0x40000000u, kTwo64 = 0x4000000000000000u;
+  constexpr uint64_t kDenorm = 1, kOne32 = 0x3f800000u, kZero = 0;
+  constexpr uint64_t kHuge = 0x7fc00000u; // As an exponent: ldexp overflows.
+  using Family = rocjitsu::IsaFamily;
+  struct Probe {
+    std::array<uint64_t, 3> values;
+    uint32_t causes;
+  };
+  struct Row {
+    const char *name;
+    Family arch;
+    uint16_t opcode;
+    bool fp64;
+    unsigned sources;
+    std::vector<Probe> probes;
+    bool vcc = false;
+  };
+  constexpr auto c4 = Family::Cdna4;
+  constexpr auto c5 = Family::Cdna5; // RDNA4-native selection and DX9 rows.
+  const Row rows[] = {
+      {"sqrt", c4, cdna4::kVSqrtF32Vop3, false, 1, {{{kNegOne32}, 1}, {{kZero}, 0}}},
+      {"rcp", c4, cdna4::kVRcpF32Vop3, false, 1, {{{kZero}, 4}, {{kMax32}, 0x30}}},
+      {"rsq", c4, cdna4::kVRsqF32Vop3, false, 1, {{{kNegOne32}, 1}, {{kZero}, 4}}},
+      {"exp", c4, cdna4::kVExpF32Vop3, false, 1, {{{kSnan32}, 1}, {{kBig32}, 0x28}}},
+      {"log", c4, cdna4::kVLogF32Vop3, false, 1, {{{kNegOne32}, 1}, {{kZero}, 4}}},
+      {"sin", c4, cdna4::kVSinF32Vop3, false, 1, {{{kInf32}, 1}, {{kDenorm}, 0x32}}},
+      {"cos", c4, cdna4::kVCosF32Vop3, false, 1, {{{kInf32}, 1}, {{kDenorm}, 0}}},
+      {"fract",
+       c4,
+       cdna4::kVFractF32Vop3,
+       false,
+       1,
+       {{{kSnan32}, 1}, {{kNegOne32}, 0}, {{kInf32}, 1}}},
+      {"trunc",
+       c4,
+       cdna4::kVTruncF32Vop3,
+       false,
+       1,
+       {{{kSnan32}, 1}, {{kNegOne32}, 0}, {{kInf32}, 0}}},
+      {"ceil",
+       c4,
+       cdna4::kVCeilF32Vop3,
+       false,
+       1,
+       {{{kSnan32}, 1}, {{kNegOne32}, 0}, {{kInf32}, 0}}},
+      {"floor",
+       c4,
+       cdna4::kVFloorF32Vop3,
+       false,
+       1,
+       {{{kSnan32}, 1}, {{kNegOne32}, 0}, {{kInf32}, 0}}},
+      {"rndne",
+       c4,
+       cdna4::kVRndneF32Vop3,
+       false,
+       1,
+       {{{kSnan32}, 1}, {{kNegOne32}, 0}, {{kInf32}, 0}}},
+      {"frexp_mant",
+       c4,
+       cdna4::kVFrexpMantF32Vop3,
+       false,
+       1,
+       {{{kSnan32}, 1}, {{kNegOne32}, 0}, {{kInf32}, 1}}},
+      {"frexp_exp",
+       c4,
+       cdna4::kVFrexpExpI32F32Vop3,
+       false,
+       1,
+       {{{kSnan32}, 1}, {{kNegOne32}, 0}, {{kInf32}, 1}}},
+      {"f64 sqrt", c4, cdna4::kVSqrtF64Vop3, true, 1, {{{kNegOne64}, 1}, {{kZero}, 0}}},
+      {"f64 rcp", c4, cdna4::kVRcpF64Vop3, true, 1, {{{kZero}, 4}, {{kDenorm}, 0x2a}}},
+      {"f64 rsq", c4, cdna4::kVRsqF64Vop3, true, 1, {{{kNegOne64}, 1}, {{kZero}, 4}}},
+      {"f64 fract",
+       c4,
+       cdna4::kVFractF64Vop3,
+       true,
+       1,
+       {{{kSnan64}, 1}, {{kNegOne64}, 0}, {{kInf64}, 1}}},
+      {"f64 trunc",
+       c4,
+       cdna4::kVTruncF64Vop3,
+       true,
+       1,
+       {{{kSnan64}, 1}, {{kNegOne64}, 0}, {{kInf64}, 0}}},
+      {"f64 ceil",
+       c4,
+       cdna4::kVCeilF64Vop3,
+       true,
+       1,
+       {{{kSnan64}, 1}, {{kNegOne64}, 0}, {{kInf64}, 0}}},
+      {"f64 floor",
+       c4,
+       cdna4::kVFloorF64Vop3,
+       true,
+       1,
+       {{{kSnan64}, 1}, {{kNegOne64}, 0}, {{kInf64}, 0}}},
+      {"f64 rndne",
+       c4,
+       cdna4::kVRndneF64Vop3,
+       true,
+       1,
+       {{{kSnan64}, 1}, {{kNegOne64}, 0}, {{kInf64}, 0}}},
+      {"f64 frexp_mant",
+       c4,
+       cdna4::kVFrexpMantF64Vop3,
+       true,
+       1,
+       {{{kSnan64}, 1}, {{kNegOne64}, 0}, {{kInf64}, 1}}},
+      {"f64 frexp_exp",
+       c4,
+       cdna4::kVFrexpExpI32F64Vop3,
+       true,
+       1,
+       {{{kSnan64}, 1}, {{kNegOne64}, 0}, {{kInf64}, 1}}},
+      {"add",
+       c4,
+       cdna4::kVAddF32Vop3,
+       false,
+       2,
+       {{{kInf32, kNegInf32}, 1}, {{kDenorm, kOne32}, 0x22}}},
+      {"sub", c4, cdna4::kVSubF32Vop3, false, 2, {{{kInf32, kInf32}, 1}}},
+      {"subrev", c4, cdna4::kVSubrevF32Vop3, false, 2, {{{kInf32, kInf32}, 1}}},
+      {"mul",
+       c4,
+       cdna4::kVMulF32Vop3,
+       false,
+       2,
+       {{{kMax32, kTwo32}, 0x28}, {{kZero, kInf32}, 1}, {{kDenorm, kOne32}, 2}}},
+      {"mul_legacy",
+       c4,
+       cdna4::kVMulLegacyF32Vop3,
+       false,
+       2,
+       {{{kSnan32, kOne32}, 1}, {{kZero, kInf32}, 0}}},
+      {"mul_dx9_zero",
+       c5,
+       cdna5::kVMulDx9ZeroF32Vop3,
+       false,
+       2,
+       {{{kSnan32, kOne32}, 1}, {{kZero, kInf32}, 0}}},
+      {"ldexp", c4, cdna4::kVLdexpF32Vop3, false, 2, {{{kSnan32, 1}, 1}, {{kOne32, kHuge}, 0x28}}},
+      {"min_num", c5, cdna5::kVMinNumF32Vop3, false, 2, {{{kSnan32, kOne32}, 1}}},
+      {"max_num", c5, cdna5::kVMaxNumF32Vop3, false, 2, {{{kSnan32, kOne32}, 1}}},
+      {"minimum", c5, cdna5::kVMinimumF32Vop3, false, 2, {{{kSnan32, kOne32}, 1}}},
+      {"maximum", c5, cdna5::kVMaximumF32Vop3, false, 2, {{{kSnan32, kOne32}, 1}}},
+      {"f64 add",
+       c4,
+       cdna4::kVAddF64Vop3,
+       true,
+       2,
+       {{{kMax64, kMax64}, 0x28}, {{kDenorm, kOne64}, 0x22}}},
+      {"f64 mul", c4, cdna4::kVMulF64Vop3, true, 2, {{{kSnan64, kOne64}, 1}, {{kZero, kInf64}, 1}}},
+      {"f64 ldexp",
+       c4,
+       cdna4::kVLdexpF64Vop3,
+       true,
+       2,
+       {{{kSnan64, 1}, 1}, {{kOne64, kHuge}, 0x28}}},
+      {"f64 min_num", c5, cdna5::kVMinNumF64Vop3, true, 2, {{{kSnan64, kOne64}, 1}}},
+      {"f64 max_num", c5, cdna5::kVMaxNumF64Vop3, true, 2, {{{kSnan64, kOne64}, 1}}},
+      {"f64 minimum", c5, cdna5::kVMinimumF64Vop3, true, 2, {{{kSnan64, kOne64}, 1}}},
+      {"f64 maximum", c5, cdna5::kVMaximumF64Vop3, true, 2, {{{kSnan64, kOne64}, 1}}},
+      {"fma",
+       c4,
+       cdna4::kVFmaF32Vop3,
+       false,
+       3,
+       {{{kInf32, kZero, kOne32}, 1}, {{kOne32, kOne32, kSnan32}, 1}}},
+      {"fmac", c4, cdna4::kVFmacF32Vop3, false, 2, {{{kInf32, kZero}, 1}}},
+      {"f64 fma", c4, cdna4::kVFmaF64Vop3, true, 3, {{{kSnan64, kOne64, kOne64}, 1}}},
+      {"div_fixup", c4, cdna4::kVDivFixupF32Vop3, false, 3, {{{kOne32, kZero, kOne32}, 4}}},
+      {"f64 div_fixup", c4, cdna4::kVDivFixupF64Vop3, true, 3, {{{kOne64, kZero, kOne64}, 4}}},
+      // C above one scales up by 2^64 or 2^128, and only the scaled sum overflows: the cause
+      // proves that VCC reached the model.
+      {"div_fmas", c4, cdna4::kVDivFmasF32Vop3, false, 3, {{{kBig32, kOne32, kTwo32}, 0x28}}, true},
+      // gfx1250 waves have 32 lanes, so these take the narrowed wave32 condition.
+      {"gfx1250 div_fmas",
+       c5,
+       cdna5::kVDivFmasF32Vop3,
+       false,
+       3,
+       {{{kBig32, kOne32, kTwo32}, 0x28}},
+       true},
+      {"gfx1250 f64 div_fmas",
+       c5,
+       cdna5::kVDivFmasF64Vop3,
+       true,
+       3,
+       {{{kBig64, kOne64, kTwo64}, 0x28}},
+       true},
+      {"f64 div_fmas",
+       c4,
+       cdna4::kVDivFmasF64Vop3,
+       true,
+       3,
+       {{{kBig64, kOne64, kTwo64}, 0x28}},
+       true},
+  };
+  const auto words = [](const Row &row) {
+    const auto source = [&](unsigned i) {
+      return i < row.sources ? uint16_t((row.fp64 ? 258 : 257) + (row.fp64 ? 2 : 1) * i)
+                             : uint16_t(0);
+    };
+    if (row.arch == Family::Cdna5) {
+      return cdna5::build_vop3(
+          row.opcode, {.vdst = 0, .src0 = source(0), .src1 = source(1), .src2 = source(2)});
+    }
+    return cdna4::build_vop3(row.opcode,
+                             {.vdst = 0, .src0 = source(0), .src1 = source(1), .src2 = source(2)});
+  };
+  for (const auto &row : rows) {
+    const auto encoded = words(row);
+    for (const auto &probe : row.probes) {
+      SCOPED_TRACE(std::string(row.name) + " " + std::to_string(probe.values[0]));
+      const auto run = [&](uint32_t enables, bool vcc) {
+        return run_valu_with_enables(row.arch, amdgpu::ArithmeticSemantics::Loose, encoded,
+                                     probe.values, enables, {.fp64 = row.fp64, .vcc = vcc});
+      };
+      const auto none = run(0, row.vcc);
+      EXPECT_EQ(none.traps, 0u);
+      EXPECT_EQ(none.trapsts, 0u);
+      const uint32_t enable = probe.causes ? probe.causes & -probe.causes : kAllCauses;
+      const auto enabled = run(enable, row.vcc);
+      EXPECT_EQ(enabled.traps, probe.causes ? 1u : 0u);
+      EXPECT_EQ(enabled.trapsts, probe.causes);
+      EXPECT_EQ(enabled.result, none.result);
+      // Causes latch even when no enable matches them.
+      const auto unrelated = run(kAllCauses & ~probe.causes, row.vcc);
+      EXPECT_EQ(unrelated.traps, 0u);
+      EXPECT_EQ(unrelated.trapsts, probe.causes);
+      if (row.vcc) {
+        EXPECT_EQ(run(enable, false).traps, 0u) << "an unset VCC must not scale";
+      }
+    }
+  }
+}
+
+// A wave64 DIV_FMAS decides its scaling per lane from all 64 bits of VCC. A + C is exact, so only
+// the scaled sum raises anything.
+TEST(WaveDebugTest, Cdna4DivFmasReadsVccBit63) {
+  const auto f32 = cdna4::build_vop3(cdna4::kVDivFmasF32Vop3,
+                                     {.vdst = 0, .src0 = 257, .src1 = 258, .src2 = 259});
+  const auto f64 = cdna4::build_vop3(cdna4::kVDivFmasF64Vop3,
+                                     {.vdst = 0, .src0 = 258, .src1 = 260, .src2 = 262});
+  struct Case {
+    const char *name;
+    std::span<const uint32_t> words;
+    std::array<uint64_t, 3> sources;
+    bool fp64;
+  };
+  const Case cases[] = {
+      {"f32", f32, {0x7e800000u, bits(1.0f), 0x7e800000u}, false},
+      {"f64", f64, {0x7fd0000000000000u, 0x3ff0000000000000u, 0x7fd0000000000000u}, true},
+  };
+  for (const auto &c : cases) {
+    SCOPED_TRACE(c.name);
+    const auto run = [&](bool vcc) {
+      return run_valu_with_enables(rocjitsu::IsaFamily::Cdna4, amdgpu::ArithmeticSemantics::Loose,
+                                   c.words, c.sources, kCauseOverflow,
+                                   {.fp64 = c.fp64, .vcc = vcc, .lane = 63});
+    };
+    const auto scaled = run(true);
+    EXPECT_EQ(scaled.traps, 1u);
+    EXPECT_EQ(scaled.trapsts, 0x28u);
+    const auto unscaled = run(false);
+    EXPECT_EQ(unscaled.traps, 0u);
+    EXPECT_EQ(unscaled.trapsts, 0u);
+  }
+}
+
+// Before gfx12, hardware reports nothing while MODE.DX10_CLAMP is set.
+TEST(WaveDebugTest, Cdna4Dx10ClampSuppressesModelledAluCauses) {
+  const auto sqrt =
+      cdna4::build_vop3(cdna4::kVSqrtF32Vop3, {.vdst = 0, .src0 = 257, .src1 = 0, .src2 = 0});
+  const auto run =
+      run_valu_with_enables(rocjitsu::IsaFamily::Cdna4, amdgpu::ArithmeticSemantics::Loose, sqrt,
+                            {bits(-1.0f), 0, 0}, kCauseInvalid, {.dx10_clamp = true});
+  EXPECT_EQ(run.traps, 0u);
+  EXPECT_EQ(run.trapsts, 0u);
+  // DIV_FMAS has its own gate: its scaled overflow must stay silent too.
+  const auto fmas = cdna4::build_vop3(cdna4::kVDivFmasF32Vop3,
+                                      {.vdst = 0, .src0 = 257, .src1 = 258, .src2 = 259});
+  const auto scaled = run_valu_with_enables(
+      rocjitsu::IsaFamily::Cdna4, amdgpu::ArithmeticSemantics::Loose, fmas,
+      {0x7f000000u, bits(1.0f), 0x40000000u}, kCauseOverflow, {.dx10_clamp = true, .vcc = true});
+  EXPECT_EQ(scaled.traps, 0u);
+  EXPECT_EQ(scaled.trapsts, 0u);
+}
+
+// gfx12 and CDNA5 keep the enables in TRAP_CTRL, which MODE's VGPR bank bits must not alias.
+TEST(WaveDebugTest, Gfx12AluTrapCtrlClassifiesCausesUnderLooseSemantics) {
+  constexpr float kMax = std::numeric_limits<float>::max();
+  const auto cdna5_sqrt =
+      cdna5::build_vop3(cdna5::kVSqrtF32Vop3, {.vdst = 0, .src0 = 257, .src1 = 0, .src2 = 0});
+  const auto cdna5_mul =
+      cdna5::build_vop3(cdna5::kVMulF32Vop3, {.vdst = 0, .src0 = 257, .src1 = 258});
+  const auto rdna4_mul =
+      rdna4::build_vop3(rdna4::kVMulF32Vop3, {.vdst = 0, .src0 = 257, .src1 = 258});
+  struct Case {
+    rocjitsu::IsaFamily arch;
+    std::span<const uint32_t> words;
+    std::array<uint64_t, 3> sources;
+    uint32_t cause;
+  };
+  const Case cases[] = {
+      {rocjitsu::IsaFamily::Cdna5, cdna5_sqrt, {bits(-1.0f), 0, 0}, kCauseInvalid},
+      {rocjitsu::IsaFamily::Cdna5, cdna5_mul, {bits(kMax), bits(2.0f), 0}, kCauseOverflow},
+      {rocjitsu::IsaFamily::Rdna4, rdna4_mul, {bits(kMax), bits(2.0f), 0}, kCauseOverflow},
+  };
+  for (const auto &c : cases) {
+    SCOPED_TRACE(c.arch);
+    const auto enabled = run_valu_with_enables(c.arch, amdgpu::ArithmeticSemantics::Loose, c.words,
+                                               c.sources, c.cause);
+    EXPECT_EQ(enabled.traps, 1u);
+    EXPECT_NE(enabled.trapsts & c.cause, 0u);
+    const auto disabled =
+        run_valu_with_enables(c.arch, amdgpu::ArithmeticSemantics::Loose, c.words, c.sources, 0);
+    EXPECT_EQ(disabled.traps, 0u);
+    EXPECT_EQ(disabled.trapsts, 0u);
+  }
+}
+
+// MODE[18:12] hold VGPR banks on gfx12+. A nonzero bank is not an enabled trap, so the gate must
+// confirm the layout rather than trust the bits it finds.
+TEST(WaveDebugTest, Gfx1250VgprBanksInModeAreNotAluTrapEnables) {
+  const auto sqrt =
+      cdna5::build_vop3(cdna5::kVSqrtF32Vop3, {.vdst = 0, .src0 = 257, .src1 = 0, .src2 = 0});
+  // Bank 1 for the unused SRC2 role leaves the executed operands in bank 0.
+  const auto run =
+      run_valu_with_enables(rocjitsu::IsaFamily::Cdna5, amdgpu::ArithmeticSemantics::Loose, sqrt,
+                            {bits(-1.0f), 0, 0}, 0, {.vgpr_msb = 0x10});
+  EXPECT_EQ(run.traps, 0u);
+  EXPECT_EQ(run.trapsts, 0u);
+  EXPECT_NE(run.result, 0xdeadbeefu) << "the instruction must have executed";
+}
+
+// Mode 3 keeps each instruction's own reporting. gfx10 SIN skips classification under OMOD, which
+// the RDNA4 model would not, so a second evaluation would show up as INVALID here.
+TEST(WaveDebugTest, StrictFpStatusUsesTheInstructionsOwnCauses) {
+  for (const uint8_t omod : {0, 1}) {
+    SCOPED_TRACE(int(omod));
+    const auto sin = rdna1::build_vop3(
+        rdna1::kVSinF32Vop3, {.vdst = 0, .src0 = 257, .src1 = 0, .src2 = 0, .omod = omod});
+    const auto run = run_valu_with_enables(rocjitsu::IsaFamily::Rdna1,
+                                           amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus,
+                                           sin, {0x7f800000u, 0, 0}, kCauseInvalid);
+    EXPECT_EQ(run.traps, omod ? 0u : 1u);
+    EXPECT_EQ(run.trapsts, omod ? 0u : kCauseInvalid);
+  }
+}
+
+// DPP lane masks decide which lanes compute: a lane that cannot write reports nothing.
+TEST(WaveDebugTest, StagedDppMaskedLanesDoNotReportCauses) {
+  const auto mul =
+      cdna4::build_vop2(cdna4::kVMulF32Vop2, {.src0 = amdgpu::SRC_DPP, .vsrc1 = 2, .vdst = 0})[0];
+  for (const uint32_t row_mask : {0xfu, 0x0u}) {
+    SCOPED_TRACE(row_mask);
+    // v_mul_f32_dpp v0, v1, v2 quad_perm:[0,1,2,3] on +Inf * 0.
+    const std::array<uint32_t, 2> words{mul, (row_mask << 28) | (0xfu << 24) | (0xe4u << 8) | 1u};
+    const auto run =
+        run_valu_with_enables(rocjitsu::IsaFamily::Cdna4, amdgpu::ArithmeticSemantics::Loose, words,
+                              {0x7f800000u, 0, 0}, kCauseInvalid);
+    EXPECT_EQ(run.traps, row_mask ? 1u : 0u);
+    EXPECT_EQ(run.trapsts, row_mask ? kCauseInvalid : 0u);
+    EXPECT_EQ(run.result == 0xdeadbeefu, row_mask == 0);
+  }
+}
+
+// RDNA4's native DPP adapters take their lane routing inside the arithmetic entry point, so loose
+// mode must report exactly what mode 3 reports for the same routed operands.
+TEST(WaveDebugTest, NativeDppAdaptersReportLikeStrictFpStatus) {
+  using Mode = amdgpu::ArithmeticSemantics;
+  constexpr uint32_t kIdentity = 0xe4, kBroadcastLane0 = 0x00, kSwapPair = 0xe1, kRowShr1 = 0x111;
+  const auto dpp = [](uint32_t control, uint32_t row_mask = 0xf) {
+    return (row_mask << 28) | (0xfu << 24) | (control << 8) | 1u;
+  };
+  const auto vop1 = [](uint16_t op) {
+    return rdna4::build_vop1(op, {.src0 = amdgpu::SRC_DPP, .vdst = 0})[0];
+  };
+  const auto vop2 = [](uint16_t op) {
+    return rdna4::build_vop2(op, {.src0 = amdgpu::SRC_DPP, .vsrc1 = 2, .vdst = 0})[0];
+  };
+  struct Case {
+    const char *name;
+    uint32_t first;
+    uint32_t dpp;
+    std::array<uint64_t, 3> sources;
+    uint32_t cause;
+    unsigned traps; // The mode 3 reference: masked and unreachable lanes report nothing.
+    std::optional<std::array<uint64_t, 3>> lane1 = std::nullopt;
+    std::optional<uint32_t> vop3_high = std::nullopt; // Second word of a VOP3 encoding.
+  };
+  const uint32_t sqrt = vop1(rdna4::kVSqrtF32Vop1), mul = vop2(rdna4::kVMulF32Vop2);
+  const auto ldexp =
+      rdna4::build_vop3(rdna4::kVLdexpF32Vop3, {.vdst = 0, .src0 = amdgpu::SRC_DPP, .src1 = 258});
+  const Case cases[] = {
+      {"sqrt", sqrt, dpp(kIdentity), {bits(-1.0f), 0, 0}, kCauseInvalid, 1},
+      {"rcp", vop1(rdna4::kVRcpF32Vop1), dpp(kIdentity), {0, 0, 0}, kCauseDiv0, 1},
+      {"mul", mul, dpp(kIdentity), {0x7f800000u, 0, 0}, kCauseInvalid, 1},
+      {"min_num",
+       vop2(rdna4::kVMinNumF32Vop2),
+       dpp(kIdentity),
+       {0x7fa00000u, bits(1.0f), 0},
+       kCauseInvalid,
+       1},
+      {"fmac", vop2(rdna4::kVFmacF32Vop2), dpp(kIdentity), {0x7f800000u, 0, 0}, kCauseInvalid, 1},
+      {"sqrt row_mask:0", sqrt, dpp(kIdentity, 0), {bits(-1.0f), 0, 0}, kCauseInvalid, 0},
+      {"mul row_mask:0", mul, dpp(kIdentity, 0), {0x7f800000u, 0, 0}, kCauseInvalid, 0},
+      {"sqrt quad_perm:[0,0,0,0]",
+       sqrt,
+       dpp(kBroadcastLane0),
+       {bits(-1.0f), 0, 0},
+       kCauseInvalid,
+       1},
+      {"mul row_shr:1", mul, dpp(kRowShr1), {0x7f800000u, 0, 0}, kCauseInvalid, 0},
+      // A = (1, +Inf) times B = (0, 1): only a route that takes lane 1's +Inf into lane 0 raises.
+      {"mul identity, two lanes",
+       mul,
+       dpp(kIdentity),
+       {bits(1.0f), 0, 0},
+       kCauseInvalid,
+       0,
+       std::array<uint64_t, 3>{0x7f800000u, bits(1.0f), 0}},
+      // Native DPP LDEXP takes the exponent as integer data through execute_dpp_ldexp_or_fixup.
+      {"ldexp",
+       ldexp[0],
+       dpp(kIdentity),
+       {bits(1.0f), 0x7fc00000u, 0},
+       0x28,
+       1,
+       std::nullopt,
+       ldexp[1]},
+      {"ldexp row_mask:0",
+       ldexp[0],
+       dpp(kIdentity, 0),
+       {bits(1.0f), 0x7fc00000u, 0},
+       0x28,
+       0,
+       std::nullopt,
+       ldexp[1]},
+      {"mul quad_perm:[1,0,2,3]",
+       mul,
+       dpp(kSwapPair),
+       {bits(1.0f), 0, 0},
+       kCauseInvalid,
+       1,
+       std::array<uint64_t, 3>{0x7f800000u, bits(1.0f), 0}},
+  };
+  for (const auto &c : cases) {
+    SCOPED_TRACE(c.name);
+    const std::vector<uint32_t> words = c.vop3_high
+                                            ? std::vector<uint32_t>{c.first, *c.vop3_high, c.dpp}
+                                            : std::vector<uint32_t>{c.first, c.dpp};
+    const auto strict =
+        run_valu_with_enables(rocjitsu::IsaFamily::Rdna4, Mode::BitExactStrictWithFpStatus, words,
+                              c.sources, c.cause, {.lane1 = c.lane1});
+    const auto loose = run_valu_with_enables(rocjitsu::IsaFamily::Rdna4, Mode::Loose, words,
+                                             c.sources, c.cause, {.lane1 = c.lane1});
+    EXPECT_EQ(strict.traps, c.traps) << "the mode 3 reference";
+    EXPECT_EQ(loose.traps, strict.traps);
+    EXPECT_EQ(loose.trapsts, strict.trapsts);
+  }
+}
+
+// SDWA adapters that return before the common writeback must still publish their causes.
+TEST(WaveDebugTest, SdwaPathsPublishModelledCauses) {
+  constexpr uint32_t kSdwa = 0x00060601u;  // v1, dword in and out.
+  constexpr uint32_t kSdwa2 = 0x06060601u; // Also a dword src1.
+  constexpr float kInf = std::numeric_limits<float>::infinity();
+  struct Case {
+    const char *name;
+    rocjitsu::IsaFamily arch;
+    uint32_t first;
+    uint32_t sdwa;
+    std::array<uint64_t, 3> sources;
+  };
+  const Case cases[] = {
+      // execute_cdna_integral_unary's SDWA branch.
+      {"gfx950 trunc",
+       rocjitsu::IsaFamily::Cdna4,
+       cdna4::build_vop1(cdna4::kVTruncF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0],
+       kSdwa,
+       {0x7fa00000u, 0, 0}},
+      // execute_float_round_sdwa.
+      {"gfx908 trunc",
+       rocjitsu::IsaFamily::Cdna1,
+       cdna1::build_vop1(cdna1::kVTruncF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0],
+       kSdwa,
+       {0x7fa00000u, 0, 0}},
+      // execute_exponent_sdwa.
+      {"gfx908 frexp_exp",
+       rocjitsu::IsaFamily::Cdna1,
+       cdna1::build_vop1(cdna1::kVFrexpExpI32F32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0],
+       kSdwa,
+       {0x7fa00000u, 0, 0}},
+      // execute_float_unary_sdwa, whose default leaves the entry point's status unpublished.
+      {"gfx908 fract",
+       rocjitsu::IsaFamily::Cdna1,
+       cdna1::build_vop1(cdna1::kVFractF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0],
+       kSdwa,
+       {0x7fa00000u, 0, 0}},
+      {"gfx908 frexp_mant",
+       rocjitsu::IsaFamily::Cdna1,
+       cdna1::build_vop1(cdna1::kVFrexpMantF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0],
+       kSdwa,
+       {0x7fa00000u, 0, 0}},
+      {"gfx10 fract",
+       rocjitsu::IsaFamily::Rdna1,
+       rdna1::build_vop1(rdna1::kVFractF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0],
+       kSdwa,
+       {0x7fa00000u, 0, 0}},
+      {"gfx10 frexp_mant",
+       rocjitsu::IsaFamily::Rdna1,
+       rdna1::build_vop1(rdna1::kVFrexpMantF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0],
+       kSdwa,
+       {0x7fa00000u, 0, 0}},
+      // execute_legacy_multiply32.
+      {"gfx908 mul_legacy",
+       rocjitsu::IsaFamily::Cdna1,
+       cdna1::build_vop2(cdna1::kVMulLegacyF32Vop2,
+                         {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 2, .vdst = 0})[0],
+       kSdwa2,
+       {0x7fa00000u, bits(1.0f), 0}},
+      // execute_cdna1_binary32, whose loose gfx908 entry reports no status of its own.
+      {"gfx908 mul",
+       rocjitsu::IsaFamily::Cdna1,
+       cdna1::build_vop2(cdna1::kVMulF32Vop2, {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 2, .vdst = 0})[0],
+       kSdwa2,
+       {bits(kInf), bits(0.0f), 0}},
+      {"gfx908 add",
+       rocjitsu::IsaFamily::Cdna1,
+       cdna1::build_vop2(cdna1::kVAddF32Vop2, {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 2, .vdst = 0})[0],
+       kSdwa2,
+       {bits(kInf), bits(-kInf), 0}},
+  };
+  for (const auto &c : cases) {
+    SCOPED_TRACE(c.name);
+    const std::array<uint32_t, 2> words{c.first, c.sdwa};
+    const auto run = run_valu_with_enables(c.arch, amdgpu::ArithmeticSemantics::Loose, words,
+                                           c.sources, kCauseInvalid);
+    EXPECT_EQ(run.traps, 1u);
+    EXPECT_EQ(run.trapsts, kCauseInvalid);
+  }
+}
+
+// SDWA passes MODE's rounding through for its output. The model of a fixed-rounding core must drop
+// it, because the RDNA4 entries of RCP_IFLAG, SIN and COS reject any other rounding mode.
+TEST(WaveDebugTest, SdwaFixedRoundingCausesIgnoreTheGuestRoundingMode) {
+  constexpr uint32_t kSdwa = 0x00060601u; // v1, dword in and out.
+  constexpr float kInf = std::numeric_limits<float>::infinity();
+  struct Case {
+    const char *name;
+    rocjitsu::IsaFamily arch;
+    uint32_t first;
+    uint32_t source;
+    uint32_t causes;
+  };
+  const Case cases[] = {
+      {"gfx950 rcp_iflag(+0)", rocjitsu::IsaFamily::Cdna4,
+       cdna4::build_vop1(cdna4::kVRcpIflagF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0],
+       bits(0.0f), kCauseIntDiv0},
+      {"gfx950 sin(+inf)", rocjitsu::IsaFamily::Cdna4,
+       cdna4::build_vop1(cdna4::kVSinF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0], bits(kInf),
+       kCauseInvalid},
+      {"gfx950 cos(+inf)", rocjitsu::IsaFamily::Cdna4,
+       cdna4::build_vop1(cdna4::kVCosF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0], bits(kInf),
+       kCauseInvalid},
+      {"gfx10 sin(+inf)", rocjitsu::IsaFamily::Rdna1,
+       rdna1::build_vop1(rdna1::kVSinF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0], bits(kInf),
+       kCauseInvalid},
+  };
+  for (const auto &c : cases) {
+    SCOPED_TRACE(c.name);
+    const std::array<uint32_t, 2> words{c.first, kSdwa};
+    const auto run = run_valu_with_enables(c.arch, amdgpu::ArithmeticSemantics::Loose, words,
+                                           {c.source, 0, 0}, c.causes, {.round = 1});
+    EXPECT_EQ(run.traps, 1u);
+    EXPECT_EQ(run.trapsts, c.causes);
+  }
+}
+
+// Only the model of a fixed row drops MODE's rounding. A guest row's causes follow it: adding 1 to
+// max_finite is only INEXACT to nearest but overflows rounding up. The SDWA output of a fixed row
+// follows it too: with OMOD x4, which gfx950 applies only while FP32 output denormals flush,
+// RCP_IFLAG of the smallest normal overflows to +Inf to nearest but stays at max_finite rounding
+// down. Every trap stays enabled so that the model runs beside that output.
+TEST(WaveDebugTest, SdwaGuestRowsAndOutputsKeepTheGuestRoundingMode) {
+  constexpr uint32_t kSdwa2 = 0x06060601u;     // v1 and v2, dword in and out.
+  constexpr uint32_t kSdwaOmod4 = 0x00068601u; // v1, dword in and out, OMOD x4.
+  constexpr uint32_t kMaxFinite = 0x7f7fffffu, kInf = 0x7f800000u, kMinNormal = 0x00800000u;
+  constexpr uint32_t kFlushF32Output = 0xd;
+  const std::array<uint32_t, 2> add{
+      cdna4::build_vop2(cdna4::kVAddF32Vop2, {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 2, .vdst = 0})[0],
+      kSdwa2};
+  for (uint32_t round : {0u, 1u}) {
+    SCOPED_TRACE(round ? "add up" : "add nearest");
+    const auto run =
+        run_valu_with_enables(rocjitsu::IsaFamily::Cdna4, amdgpu::ArithmeticSemantics::Loose, add,
+                              {kMaxFinite, bits(1.0f), 0}, kCauseInexact, {.round = round});
+    EXPECT_EQ(run.traps, 1u);
+    EXPECT_EQ(run.trapsts, round ? kCauseOverflow | kCauseInexact : kCauseInexact);
+  }
+  const std::array<uint32_t, 2> rcp_iflag{
+      cdna4::build_vop1(cdna4::kVRcpIflagF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0],
+      kSdwaOmod4};
+  for (uint32_t round : {0u, 2u}) {
+    SCOPED_TRACE(round ? "rcp_iflag down" : "rcp_iflag nearest");
+    const auto run = run_valu_with_enables(
+        rocjitsu::IsaFamily::Cdna4, amdgpu::ArithmeticSemantics::Loose, rcp_iflag,
+        {kMinNormal, 0, 0}, kAllCauses, {.round = round, .denorm = kFlushF32Output});
+    EXPECT_EQ(run.result, round ? kMaxFinite : kInf);
+  }
+}
+
+// A failed instruction publishes no causes, whether the entry point rejects the request (gfx908
+// legacy multiply has no mode 2, and leaves its destination alone) or a register-write hook fails
+// after the arithmetic succeeded. Executing it directly keeps the failed wave's state, which the
+// issue path would reset.
+TEST(WaveDebugTest, FailedSdwaInstructionsPublishNoModelledCauses) {
+  class RejectWrites final : public ExecutionPlugin {
+  public:
+    RejectWrites() : ExecutionPlugin("reject_vgpr_writes") {}
+    void onAmdgpuWriteVgprLanes(const amdgpu::Wavefront *wave, uint32_t, uint64_t,
+                                uint8_t) override {
+      if (armed && wave) {
+        wave->report_instruction_execution_error(amdgpu::InstructionExecutionError::PluginFailure,
+                                                 "VGPR write rejected");
+      }
+    }
+    bool armed = false;
+  };
+  using Error = amdgpu::InstructionExecutionError;
+  using Mode = amdgpu::ArithmeticSemantics;
+  using Family = rocjitsu::IsaFamily;
+  constexpr uint32_t kSdwa = 0x00060601u, kSdwa2 = 0x06060601u;
+  struct Case {
+    const char *name;
+    Family arch;
+    Mode mode;
+    uint32_t first;
+    uint32_t sdwa;
+    bool reject_writes;
+    Error error;
+  };
+  const uint32_t mul_legacy = cdna1::build_vop2(
+      cdna1::kVMulLegacyF32Vop2, {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 2, .vdst = 0})[0];
+  const uint32_t mul =
+      cdna1::build_vop2(cdna1::kVMulF32Vop2, {.src0 = amdgpu::SRC_SDWA, .vsrc1 = 2, .vdst = 0})[0];
+  const uint32_t trunc1 =
+      cdna1::build_vop1(cdna1::kVTruncF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0];
+  const uint32_t trunc4 =
+      cdna4::build_vop1(cdna4::kVTruncF32Vop1, {.src0 = amdgpu::SRC_SDWA, .vdst = 0})[0];
+  const Case cases[] = {
+      {"mul_legacy mode 2", Family::Cdna1, Mode::BitExactStrict, mul_legacy, kSdwa2, false,
+       Error::UnsupportedOperandValue},
+      {"mul_legacy write hook", Family::Cdna1, Mode::Loose, mul_legacy, kSdwa2, true,
+       Error::PluginFailure},
+      // The shared SDWA binary writer; the loose gfx908 entry reports no status of its own.
+      {"gfx908 mul write hook", Family::Cdna1, Mode::Loose, mul, kSdwa2, true,
+       Error::PluginFailure},
+      {"gfx908 trunc write hook", Family::Cdna1, Mode::Loose, trunc1, kSdwa, true,
+       Error::PluginFailure},
+      {"gfx950 trunc write hook", Family::Cdna4, Mode::Loose, trunc4, kSdwa, true,
+       Error::PluginFailure},
+  };
+  for (const auto &c : cases) {
+    SCOPED_TRACE(c.name);
+    WaveDebugFixture f(c.arch, 1, 1);
+    ASSERT_NE(f.cu, nullptr);
+    f.cu->restore_arithmetic_policy({c.mode});
+    auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    auto plugin = std::make_unique<RejectWrites>();
+    auto *rejecter = plugin.get();
+    ASSERT_TRUE(group->add(std::move(plugin)));
+    f.cu->set_plugin_group(group);
+    auto *wave = f.dispatch(kKernelAddr);
+    ASSERT_NE(wave, nullptr);
+    wave->set_exec(1);
+    wave->set_mode_raw(0xf0u | (kCauseInvalid << amdgpu::kAluExceptionModeShift));
+    const uint32_t vbase = wave->vgpr_alloc().base;
+    f.cu->write_vgpr(vbase, 0, 0xdeadbeefu);
+    f.cu->write_vgpr(vbase + 1, 0, 0x7fa00000u);
+    f.cu->write_vgpr(vbase + 2, 0, bits(1.0f));
+    const std::array<uint32_t, 2> words{c.first, c.sdwa};
+    auto inst = Decoder::create(c.arch)->decode_window(words);
+    ASSERT_TRUE(inst.succeeded());
+    rejecter->armed = c.reject_writes;
+    EXPECT_TRUE(f.cu->execute_instruction(inst.value().get(), *wave).failed());
+    EXPECT_EQ(wave->instruction_execution_error(), c.error);
+    // A write hook runs after the store, so only a rejected request leaves the destination alone.
+    EXPECT_EQ(f.cu->read_vgpr(vbase, 0) == 0xdeadbeefu, !c.reject_writes);
+    EXPECT_EQ(wave->trapsts(), 0u);
+    EXPECT_EQ(wave->pending_alu_causes(), 0u);
+  }
 }
 
 TEST(WaveDebugTest, Gfx10HalfAddSuppressesEncodedOmodCauses) {

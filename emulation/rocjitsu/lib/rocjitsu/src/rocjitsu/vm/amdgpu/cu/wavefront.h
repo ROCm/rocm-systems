@@ -1262,6 +1262,12 @@ public:
   /// @brief Record EXCP causes raised by the instruction currently executing.
   void raise_alu_causes(uint32_t causes) { pending_alu_causes_ |= causes; }
 
+  /// @brief Operation whose FP causes the arithmetic adapters model for this instruction.
+  /// @details The CU sets it for every instruction, but the adapters read it only while an ALU
+  /// trap is enabled, so other waves keep their configured semantics.
+  Operation alu_cause_operation() const { return alu_cause_operation_; }
+  void set_alu_cause_operation(Operation operation) { alu_cause_operation_ = operation; }
+
   /// @brief Whether the debugger has stopped this wave (trapped or suspended).
   /// @details A debug-halted wave keeps its slot and all register state; the
   /// scheduler skips it so the CU can go quiescent without retiring the wave.
@@ -1590,6 +1596,7 @@ public:
     }
     trapsts_ = 0;
     pending_alu_causes_ = 0;
+    alu_cause_operation_ = Operation::Unknown;
     lds_source_read_ = {};
     exec_written_words_ = 0;
     pending_traps_ = 0;
@@ -1641,6 +1648,7 @@ private:
   uint8_t prefetch_lines_ = 0;
   uint32_t mode_raw_ = 0;           ///< MODE register state.
   uint32_t pending_alu_causes_ = 0; ///< EXCP causes from the current instruction.
+  Operation alu_cause_operation_ = Operation::Unknown;
   uint8_t clause_remaining_ = 0;
   uint8_t clause_kind_ = 0;
   uint8_t clause_interval_ = 0;

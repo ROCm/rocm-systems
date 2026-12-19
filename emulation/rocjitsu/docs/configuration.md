@@ -617,12 +617,35 @@ without synchronized initialization during instruction execution.
 
 Modes 0–3 are totally ordered: larger values impose stricter requirements.
 For migrated instructions with architectural FP status, mode 3 requires faithful reporting.
-Modes 0–2 leave FP status untouched; ordinary results such as comparison masks,
-SCC, EXEC and explicit register writes remain required in every mode. Matrix
-instructions and DIV_SCALE have no FP status output. DIV_SCALE still writes its
-ordinary per-lane condition mask in every semantics mode. On observed gfx1201,
-FP8/BF8 DOT4 and FP32-output DOT2 likewise leave FP status unchanged, including
-invalid and inexact cases; mode 3 accepts those instructions.
+Modes 0–2 leave FP status untouched, except that a wave with an ALU exception trap
+enabled records modelled causes (see **ALU exception traps** below); ordinary
+results such as comparison masks, SCC, EXEC and explicit register writes remain
+required in every mode. Matrix instructions and DIV_SCALE have no FP status
+output. DIV_SCALE still writes its ordinary per-lane condition mask in every
+semantics mode. On observed gfx1201, FP8/BF8 DOT4 and FP32-output DOT2 likewise
+leave FP status unchanged, including invalid and inexact cases; mode 3 accepts
+those instructions.
+
+**ALU exception traps.** A wave with any ALU exception trap enabled (`MODE.EXCP_EN`
+before gfx12, `TRAP_CTRL` from gfx12) also records FP causes in modes 0–2, so a
+debugger or trap handler sees the exception without mode 3. The causes come from
+the RDNA4 model of the same operation on every architecture, while the result of
+the instruction still follows the configured semantics, and a missing model never
+fails the instruction. The model covers the ordinary vector ALU forms (VOP1, VOP2
+and VOP3, including DPP and SDWA) of these FP32 and FP64 families: add, subtract,
+multiply (including DX9/legacy), FMA and FMAC, division helpers (DIV_FIXUP,
+DIV_FMAS), SQRT, RCP, RSQ, RCP_IFLAG, EXP, LOG, SIN and COS (FP32), LDEXP,
+FRACT, FREXP, TRUNC, CEIL, FLOOR, RNDNE and the RDNA4 MIN_NUM, MAX_NUM, MINIMUM
+and MAXIMUM. Other forms of those operations keep the configured status behavior
+even with a trap enabled: scalar FP such as `s_mul_f32` (see the example above),
+dual-issue VOPD such as `v_dual_mul_f32`, and the gfx12 pseudo-scalar `v_s_*`
+transcendentals. Not modelled: FP16, packed, conversion and compare instructions,
+MAD and MAC, FMA_DX9_ZERO, three-operand min/max/med, MULLIT, TRIG_PREOP, TANH,
+the legacy CDNA MIN/MAX and exponent forms, and FMAC_F64 and the literal-operand
+FMA forms. INEXACT, UNDERFLOW and INPUT_DENORM follow RDNA4 rules and can differ
+on CDNA. Before gfx12 a set `MODE.DX10_CLAMP` suppresses every cause. Waves with
+no trap enabled model nothing and leave TRAPSTS unchanged. Mode 3 keeps the
+instruction's own reporting.
 
 Decoding, register
 addressing, memory operations, scheduling, HWREG access and trap delivery remain
