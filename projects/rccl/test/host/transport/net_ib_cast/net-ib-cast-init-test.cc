@@ -22,6 +22,7 @@
 
 #include "../../../common/LogCapture.hpp"
 #include "../../../common/ProcessIsolatedTestRunner.hpp"
+#include "ScopedDir.h"
 #include "fakes/env_fakes.h"
 #include "fakes/gdr_peermem_fakes.h"
 #include "fakes/gdr_probe_fakes.h"
@@ -577,6 +578,15 @@ TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_RequestedCap_OverridesThePortL
   EXPECT_EQ(IbCastMaxPostSendBytes, 4u * 1024u * 1024u);
 }
 
+// The test build floors the cap at 1 MiB (RCCL_TEST_IB_CAST_SMALL_MIN_CAP); shipping builds floor it at 128 MiB.
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_RequestedCapBelowFloor_WarnsAndUsesFloor) {
+  params_.Set("RCCL_IB_MAX_MSG_SIZE", 4096);
+  World().AddHca("ionic_0").ports[0].max_msg_sz = 4u * 1024u * 1024u;
+  std::string log = CaptureLog([&] { ASSERT_EQ(Init(), ncclSuccess); });
+  EXPECT_TRUE(LogHas(log, "RCCL_IB_MAX_MSG_SIZE=4096 is below the IB-CAST minimum")) << log;
+  EXPECT_EQ(IbCastMaxPostSendBytes, 1u * 1024u * 1024u);
+}
+
 TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_UnsetMaxMsgSize_UsesTheSmallerPort) {
   World().AddHca("ionic_0").ports[0].max_msg_sz = 4u * 1024u * 1024u;
   World().AddHca("ionic_1").ports[0].max_msg_sz = 2u * 1024u * 1024u;
@@ -861,6 +871,27 @@ TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_AsyncThreadsStartOnTheSortedDe
   ASSERT_EQ(IbCastNDevs, 2);
   EXPECT_STREQ(IbCastDevs[0].devName, "ionic_1");
   EXPECT_EQ(atStart, (std::vector<std::string>{IbCastDevs[0].devName, IbCastDevs[1].devName}));
+}
+
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_SharedSystemGuidPublishesEachHfiAdapterGuid) {
+  ScopedDir sysfs("rccl-ib-cast-hfi");
+  for (int i = 0; i < 2; ++i) {
+    const std::string name = "hfi1_" + std::to_string(i);
+    FakeHca& hca = World().AddHca(name.c_str());
+    hca.attr.sys_image_guid = 0xabc;
+    hca.attr.node_guid = 0x100 + i;
+    hca.ports[0] = FakeIbWorld::ActivePort(IBV_LINK_LAYER_INFINIBAND);
+    const auto path = std::filesystem::path(sysfs.path()) / name;
+    ASSERT_LT(path.string().size(), sizeof(hca.device.ibdev_path));
+    std::strcpy(hca.device.ibdev_path, path.c_str());
+    std::filesystem::create_directories(path / "device");
+    std::filesystem::create_symlink("/sys/bus/pci/drivers/hfi1", path / "device/driver");
+  }
+  PciPaths({{"hfi1_0", "/sys/devices/pci0000:00/0000:01:00.0"}, {"hfi1_1", "/sys/devices/pci0000:80/0000:81:00.0"}});
+  ASSERT_EQ(Init(), ncclSuccess);
+  ASSERT_EQ(IbCastNDevs, 2);
+  EXPECT_EQ(IbCastDevs[0].guid, 0x100u);
+  EXPECT_EQ(IbCastDevs[1].guid, 0x101u);
 }
 
 TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_TwoPortsOfOneNic_GetDistinctRealPorts) {
@@ -1191,6 +1222,31 @@ TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_ByOrderAlone_OnlyReportsTheSch
   std::string log = CaptureLog([&] { ASSERT_EQ(Init(), ncclSuccess); });
   EXPECT_FALSE(LogHas(log, "BY_ORDER")) << log;
   EXPECT_EQ(g_ibCastReportMatchingSchemeCalls, 1);
+}
+
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_SchedulerOnWithByOrder_WarnsItIsUnsupported) {
+  World().AddHca("ionic_0");
+  ScopedHook byOrder(g_ibCastByOrderRequested, [] { return true; });
+  ScopedHook sched(g_ibCastQpSchedInitParms, [](struct ncclIbQpSchedParms* p) {
+    p->enable = true;
+    return ncclSuccess;
+  });
+  std::string log = CaptureLog([&] { ASSERT_EQ(Init(), ncclSuccess); });
+  EXPECT_TRUE(LogHas(log, "unsupported combination")) << log;
+  EXPECT_TRUE(castGlobalQpSchedParms.enable);
+}
+
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_SchedulerOnWithOooRq_ReportsStaticWeights) {
+  World().AddHca("ionic_0");
+  params_.Set("IB_OOO_RQ", 1);
+  ScopedHook sched(g_ibCastQpSchedInitParms, [](struct ncclIbQpSchedParms* p) {
+    p->enable = true;
+    return ncclSuccess;
+  });
+  ScopedDebugLogging info(NCCL_LOG_INFO, NCCL_ALL);
+  std::string log = CaptureLog([&] { ASSERT_EQ(Init(), ncclSuccess); });
+  EXPECT_TRUE(LogHas(log, "QP weights do not adapt")) << log;
+  EXPECT_FALSE(LogHas(log, "unsupported combination")) << log;
 }
 
 class NetIbCastInitMicrotestIsolated : public NetIbCastInitMicrotest {};

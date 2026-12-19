@@ -33,6 +33,11 @@ namespace rocdecode {
 rocDecStatus ROCDECAPI
 rocDecCreateDecoder(rocDecDecoderHandle *decoder_handle, RocDecoderCreateInfo *decoder_create_info) {
     FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(decoder_handle) + ", " + RocDecFmtPtr(decoder_create_info));
+    // A failed create returns NULL in *decoder_handle. Clearing it first covers every failure below, so a caller that
+    // destroys the handle after a failed create can't destroy a stale handle left in its variable.
+    if (decoder_handle != nullptr) {
+        *decoder_handle = nullptr;
+    }
     if (decoder_handle == nullptr || decoder_create_info == nullptr) {
         CriticalLog(g_rocdec_logger, "Null pointer");
         FunctionExitLog(g_rocdec_logger);
@@ -50,8 +55,9 @@ rocDecCreateDecoder(rocDecDecoderHandle *decoder_handle, RocDecoderCreateInfo *d
     rocDecStatus ret = ROCDEC_SUCCESS;
     try {
         // Construct the VaContext singleton (which loads the VA-API libraries and can throw) before
-        // InitializeDecoder. Its codec check goes through rocDecGetDecoderCaps, which catches a loader
-        // failure itself and would report it as ROCDEC_NOT_SUPPORTED instead.
+        // InitializeDecoder, so a loader failure is caught below and the create returns
+        // ROCDEC_NOT_INITIALIZED with no handle, ahead of any error that InitializeDecoder would report
+        // for decoder_create_info.
         VaContext::GetInstance();
         ret = static_cast<DecHandle *>(handle)->roc_decoder_->InitializeDecoder();
     }
@@ -60,6 +66,13 @@ rocDecCreateDecoder(rocDecDecoderHandle *decoder_handle, RocDecoderCreateInfo *d
         delete static_cast<DecHandle *>(handle);
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_NOT_INITIALIZED;
+    }
+    if (ret != ROCDEC_SUCCESS) {
+        // A failed create returns no handle, so the caller has nothing to destroy. Free what InitializeDecoder
+        // allocated before it failed, such as the VA display and surfaces, here.
+        delete static_cast<DecHandle *>(handle);
+        FunctionExitLog(g_rocdec_logger);
+        return ret;
     }
     *decoder_handle = handle;
     FunctionExitLog(g_rocdec_logger);
@@ -240,6 +253,9 @@ const char* ROCDECAPI rocDecGetErrorName(rocDecStatus rocdec_status) {
     FunctionEntryLogWithArgs(g_rocdec_logger, ROCDEC_TOSTR(rocdec_status));
     const char* name;
     switch (rocdec_status) {
+        case ROCDEC_SUCCESS:
+            name = "ROCDEC_SUCCESS";
+            break;
         case ROCDEC_DEVICE_INVALID:
             name = "ROCDEC_DEVICE_INVALID";
             break;

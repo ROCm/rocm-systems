@@ -50,6 +50,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -88,8 +89,44 @@ namespace {
 constexpr int kDaemonReadyTimeoutMs = 30'000;
 constexpr uint32_t kMaxProcessGridWorldSize = 4096;
 
+// A native daemon cannot intercept libc closing a standard slot.
+// Keep readiness and private files above stderr for its full lifetime.
+// Only the server owns this table. Leave the application's slots alone.
+bool prepare_daemon_stdio(int &ready_fd) {
+  if (ready_fd >= 0 && ready_fd <= STDERR_FILENO) {
+    int moved = fcntl(ready_fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    if (moved < 0)
+      return false;
+    close(ready_fd);
+    ready_fd = moved;
+  }
+  for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; ++fd) {
+    if (fcntl(fd, F_GETFD) >= 0)
+      continue;
+    if (errno != EBADF)
+      return false;
+    const int slot = open("/dev/null", O_RDWR | O_CLOEXEC);
+    if (slot < 0)
+      return false;
+    if (slot != fd) {
+      close(slot);
+      errno = EBUSY;
+      return false;
+    }
+  }
+  return true;
+}
+
 int run_daemon_server(std::optional<config::ConfigParseScope> &parse_scope, const char *config_path,
                       const std::string &socket_path, int ready_fd, bool trace_fabric_effects) {
+  if (!prepare_daemon_stdio(ready_fd)) {
+    const int error = errno;
+    if (ready_fd >= 0)
+      close(ready_fd);
+    std::cerr << std::format("rocjitsu: failed to prepare daemon descriptors: {}\n",
+                             strerror(error));
+    return 1;
+  }
   sigset_t daemon_signals;
   sigemptyset(&daemon_signals);
   sigaddset(&daemon_signals, SIGINT);
@@ -1050,6 +1087,10 @@ std::vector<char *> argv_pointers(std::vector<std::string> &args) {
 bool reject_hardware_dbt_overrides(const config::LaunchOverrides &overrides) {
   if (overrides.empty())
     return false;
+  if (!overrides.component_config.empty()) {
+    std::cerr << "rocjitsu: --component-config cannot be combined with hardware-backed dbt_guest\n";
+    return true;
+  }
   if (overrides.exec_mode) {
     std::cerr << "rocjitsu: --exec-mode cannot be combined with hardware-backed dbt_guest\n";
     return true;
@@ -1108,6 +1149,10 @@ bool reject_dbt_guest_launch_overrides(const config::LaunchOverrides &overrides,
   // must reach.
   if (reject_dbt_guest_simulator_config_override(overrides.exec_mode.has_value(), "--exec-mode",
                                                  "exec_mode", dbt_guest))
+    return true;
+  if (reject_dbt_guest_simulator_config_override(!overrides.component_config.empty(),
+                                                 "--component-config", "topology.overrides",
+                                                 dbt_guest))
     return true;
   if (reject_dbt_guest_simulator_config_override(overrides.gpus_per_node.has_value(),
                                                  "--gpus-per-node", "vm.gpu.num_gpus", dbt_guest))
@@ -1347,6 +1392,10 @@ void print_usage() {
          "                    Replace cpu_thread_budget for this launch only; the\n"
          "                    config file is left unchanged. Zero selects automatic\n"
          "                    sizing. Not available with --attach.\n"
+         "  --component-config TYPE:KEY=VALUE[,KEY=VALUE...]\n"
+         "                    Override every component of TYPE for this launch. Repeatable.\n"
+         "                    Top-level CU policies take precedence. Unavailable with\n"
+         "                    --attach, hardware DBT, or an external simulator_config.\n"
          "  --wait-checking <mode>, --wait-checking=<mode>\n"
          "                    Override every CU and GPU for this launch:\n"
          "                    off disables checks, on enables ordinary checks, and\n"
@@ -1539,6 +1588,16 @@ int main(int argc, char *argv[]) {
     flag_overrides.exec_mode = flags.exec_mode->value();
   }
   overrides.plugins = flags.plugin->values();
+  for (const auto &spec : flags.component_config->values()) {
+    util::StringDiagnostic diagnostic;
+    auto entries = config::parse_component_config(spec, diagnostic.emitter());
+    if (entries.failed()) {
+      std::cerr << "rocjitsu: " << diagnostic.message() << '\n';
+      return 1;
+    }
+    for (auto &entry : entries.value())
+      overrides.component_config.push_back(std::move(entry));
+  }
   if (flags.gpus_per_node->value()) {
     if (*flags.gpus_per_node->value() == 0) {
       std::cerr << "rocjitsu: --gpus-per-node requires a positive integer\n";
@@ -1694,6 +1753,10 @@ int main(int argc, char *argv[]) {
   }
   if (overrides.wait_checking && attach_mode) {
     std::cerr << "rocjitsu: --wait-checking cannot be combined with --attach\n";
+    return 1;
+  }
+  if (!overrides.component_config.empty() && attach_mode) {
+    std::cerr << "rocjitsu: --component-config cannot be combined with --attach\n";
     return 1;
   }
   if (overrides.num_threads && attach_mode) {

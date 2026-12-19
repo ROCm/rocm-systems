@@ -24,19 +24,19 @@ int invoke(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d
            const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
            uint32_t *status) {
   if constexpr (Op == 0) {
-    return rj_arith_v_pk_add_f64_w32(flags, exec_mask, mode, d, a, b, status);
+    return rj_internal_arith_v_pk_add_f64_w32(flags, exec_mask, mode, d, a, b, status);
   }
   if constexpr (Op == 1) {
-    return rj_arith_v_pk_mul_f64_w32(flags, exec_mask, mode, d, a, b, status);
+    return rj_internal_arith_v_pk_mul_f64_w32(flags, exec_mask, mode, d, a, b, status);
   }
   if constexpr (Op == 2) {
-    return rj_arith_v_pk_fma_f64_w32(flags, exec_mask, mode, d, a, b, c, status);
+    return rj_internal_arith_v_pk_fma_f64_w32(flags, exec_mask, mode, d, a, b, c, status);
   }
   if constexpr (Op == 3) {
-    return rj_arith_v_pk_min_num_f64_w32(flags, exec_mask, mode, d, a, b, status);
+    return rj_internal_arith_v_pk_min_num_f64_w32(flags, exec_mask, mode, d, a, b, status);
   }
   if constexpr (Op == 4) {
-    return rj_arith_v_pk_max_num_f64_w32(flags, exec_mask, mode, d, a, b, status);
+    return rj_internal_arith_v_pk_max_num_f64_w32(flags, exec_mask, mode, d, a, b, status);
   }
 }
 // Check the inherited nearest/preserved-denormal model; decoded tests cover guest MODE boundaries.
@@ -70,8 +70,10 @@ template <int Op> void arithmetic() {
     input.v[9][3] = 0x7ff80000U;
   }
   const auto cpus = supported_cpu_levels();
-  for (uint64_t mode : {0U, RJ_ARITH_PK_NEG_LO_A | RJ_ARITH_PK_NEG_HI_B, RJ_ARITH_PK_CLAMP,
-                        RJ_ARITH_PK_CLAMP | RJ_ARITH_PK_NEG_LO_A | RJ_ARITH_PK_NEG_HI_B}) {
+  for (uint64_t mode : {0U, RJ_INTERNAL_ARITH_PK_NEG_LO_A | RJ_INTERNAL_ARITH_PK_NEG_HI_B,
+                        RJ_INTERNAL_ARITH_PK_CLAMP,
+                        RJ_INTERNAL_ARITH_PK_CLAMP | RJ_INTERNAL_ARITH_PK_NEG_LO_A |
+                            RJ_INTERNAL_ARITH_PK_NEG_HI_B}) {
     double expected[2][32];
     for (int element = 0; element < 2; ++element) {
       for (int lane = 0; lane < 32; ++lane) {
@@ -107,7 +109,7 @@ template <int Op> void arithmetic() {
             value = Op == 3 ? std::fmin(x, y) : std::fmax(x, y);
           }
         }
-        if (mode & RJ_ARITH_PK_CLAMP) {
+        if (mode & RJ_INTERNAL_ARITH_PK_CLAMP) {
           value = std::isnan(value) || value <= 0 ? 0 : value > 1 ? 1 : value;
         }
         expected[element][lane] = value;
@@ -129,15 +131,16 @@ template <int Op> void arithmetic() {
             uint32_t status = 0xbadc0deU;
             int error = invoke<Op>(cpu | semantics, exec_mask, mode, d, x, y, z, &status);
             ASSERT_EQ(status, 0xbadc0deU);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-              ASSERT_EQ(error, semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                                   ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                                   : RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+            if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+              ASSERT_EQ(error,
+                        semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                            ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                            : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               storage.expect_preserved(input, 0, 0);
               continue;
             }
-            ASSERT_EQ(error, RJ_ARITH_SUCCESS);
+            ASSERT_EQ(error, RJ_INTERNAL_ARITH_SUCCESS);
             for (int element = 0; element < 2; ++element) {
               for (int lane = 0; lane < 32; ++lane) {
                 double value = read(storage, aliasing_offset + 2 * element, lane);
@@ -173,9 +176,10 @@ TEST(PackedF64Gfx1251, MinimumNumber) { arithmetic<3>(); }
 TEST(PackedF64Gfx1251, MaximumNumber) { arithmetic<4>(); }
 // Check every unsupported modifier and reserved semantics before pointer access.
 template <int Op> void contract() {
-  constexpr uint64_t supported = RJ_ARITH_PK_NEG_LO_A | RJ_ARITH_PK_NEG_LO_B |
-                                 RJ_ARITH_PK_NEG_HI_A | RJ_ARITH_PK_NEG_HI_B | RJ_ARITH_PK_CLAMP |
-                                 (Op == 2 ? RJ_ARITH_PK_NEG_LO_C | RJ_ARITH_PK_NEG_HI_C : 0);
+  constexpr uint64_t supported =
+      RJ_INTERNAL_ARITH_PK_NEG_LO_A | RJ_INTERNAL_ARITH_PK_NEG_LO_B |
+      RJ_INTERNAL_ARITH_PK_NEG_HI_A | RJ_INTERNAL_ARITH_PK_NEG_HI_B | RJ_INTERNAL_ARITH_PK_CLAMP |
+      (Op == 2 ? RJ_INTERNAL_ARITH_PK_NEG_LO_C | RJ_INTERNAL_ARITH_PK_NEG_HI_C : 0);
   expect_invalid_flags(
       [](uint64_t flags, uint64_t mode) {
         return invoke<Op>(flags, 0, mode, nullptr, nullptr, nullptr, nullptr, nullptr);
