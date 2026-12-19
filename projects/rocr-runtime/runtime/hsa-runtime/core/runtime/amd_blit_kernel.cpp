@@ -55,6 +55,7 @@
 #include "core/util/timer.h"
 #include "core/util/utils.h"
 #include "core/util/logging.h"
+#include "core/inc/ailirocr620_stall_probe.h"
 
 namespace rocr {
 namespace AMD {
@@ -721,6 +722,30 @@ hsa_status_t BlitKernel::Destroy() {
   return HSA_STATUS_SUCCESS;
 }
 
+// AILIROCR-620 HANG PROBE - DO NOT MERGE. Completion wait for the host-waited copy and fill,
+// cut into bounded slices so a stall is reported from the waiting thread. Caller holds lock_.
+hsa_signal_value_t BlitKernel::Ailirocr620WaitCompletion(const char* site) {
+  ailirocr620::StallWatch watch(site);
+  hsa_signal_value_t v;
+  while ((v = HSA::hsa_signal_wait_scacquire(completion_signal_, HSA_SIGNAL_CONDITION_LT, 1,
+                                             ailirocr620::WaitSliceTicks(),
+                                             HSA_WAIT_STATE_ACTIVE)) >= 1) {
+    if (watch.Expired()) {
+      ailirocr620::Report(
+          "STALL site=\"%s\" ctx=\"%s\" elapsed=%llu ms node=%u blit_queue=%p hsa_queue_id=%llu "
+          "size=%u read_idx=%llu write_idx=%llu signal_value=%lld",
+          watch.site(), watch.ctx(), (unsigned long long)watch.ElapsedMs(), agent_->node_id(),
+          (void*)queue_, (unsigned long long)queue_->amd_queue_.hsa_queue.id,
+          queue_->amd_queue_.hsa_queue.size,
+          (unsigned long long)queue_->LoadReadIndexRelaxed(),
+          (unsigned long long)queue_->LoadWriteIndexRelaxed(),
+          (long long)HSA::hsa_signal_load_relaxed(completion_signal_));
+      ailirocr620::DumpProcessOnce("blit completion wait stalled");
+    }
+  }
+  return v;
+}
+
 hsa_status_t BlitKernel::SubmitLinearCopyCommand(void* dst, const void* src,
                                                  size_t size) {
   // Protect completion_signal_.
@@ -748,8 +773,9 @@ hsa_status_t BlitKernel::SubmitLinearCopyCommand(void* dst, const void* src,
   }
 
   // Wait for the packet to finish.
-  if (HSA::hsa_signal_wait_scacquire(completion_signal_, HSA_SIGNAL_CONDITION_LT, 1, uint64_t(-1),
-                                     HSA_WAIT_STATE_ACTIVE) != 0) {
+  // AILIROCR-620 HANG PROBE - DO NOT MERGE. Waited in one second slices so a stall is
+  // reported with live queue state; still unbounded, and a value of 1 keeps waiting.
+  if (Ailirocr620WaitCompletion("BlitKernel::SubmitLinearCopyCommand completion wait") != 0) {
     // Signal wait returned unexpected value.
     return HSA_STATUS_ERROR;
   }
@@ -1040,8 +1066,9 @@ hsa_status_t BlitKernel::SubmitLinearFillCommand(void* ptr, uint32_t value,
   ReleaseWriteIndex(write_index_temp, total_num_packet);
 
   // Wait for the packet to finish.
-  if (HSA::hsa_signal_wait_scacquire(completion_signal_, HSA_SIGNAL_CONDITION_LT, 1, uint64_t(-1),
-                                     HSA_WAIT_STATE_ACTIVE) != 0) {
+  // AILIROCR-620 HANG PROBE - DO NOT MERGE. Waited in one second slices so a stall is
+  // reported with live queue state; still unbounded, and a value of 1 keeps waiting.
+  if (Ailirocr620WaitCompletion("BlitKernel::SubmitLinearFillCommand completion wait") != 0) {
     // Signal wait returned unexpected value.
     return HSA_STATUS_ERROR;
   }
