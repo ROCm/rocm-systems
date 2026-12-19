@@ -48,9 +48,12 @@
  * - 1.20 - Trap handler support for expert scheduling mode available
  * - 1.21 - Debugger support to subscribe to LDS out-of-address exceptions
  * - 1.22 - Add queue creation with metadata ring base address
+ * - 1.23 - Add profiler control ioctl to enable/disable profiler on a process
+ * - 1.24 - Enable SVM no-access attributes
+ * - 1.25 - Add  PCI domain in kfd_dbg_device_info_entry
  */
 #define KFD_IOCTL_MAJOR_VERSION 1
-#define KFD_IOCTL_MINOR_VERSION 22
+#define KFD_IOCTL_MINOR_VERSION 25
 
 struct kfd_ioctl_get_version_args {
 	__u32 major_version;	/* from KFD */
@@ -150,7 +153,7 @@ struct kfd_dbg_device_info_entry {
 	__u32 capability;
 	__u32 debug_prop;
 	__u32 capability2;
-	__u32 pad;
+	__u32 pci_domain;
 };
 
 /* For kfd_ioctl_set_memory_policy_args.default_policy and alternate_policy */
@@ -253,17 +256,6 @@ struct kfd_ioctl_dbg_wave_control_args {
 };
 
 #define KFD_INVALID_FD     0xffffffff
-
-struct kfd_ioctl_dbg_trap_args_deprecated {
-	__u64 exception_mask; /* to KFD */
-	__u64 ptr;     /* to KFD -- used for pointer arguments: queue arrays */
-	__u32 pid;     /* to KFD */
-	__u32 op;      /* to KFD */
-	__u32 data1;   /* to KFD */
-	__u32 data2;   /* to KFD */
-	__u32 data3;   /* to KFD */
-	__u32 data4;   /* to KFD */
-};
 
 /* Matching HSA_EVENTTYPE */
 #define KFD_IOC_EVENT_SIGNAL			0
@@ -598,95 +590,6 @@ struct kfd_ioctl_smi_events_args {
 	__u32 anon_fd;	/* from KFD */
 };
 
-/**
- * kfd_ioctl_spm_op - SPM ioctl operations
- *
- * @KFD_IOCTL_SPM_OP_ACQUIRE: acquire exclusive access to SPM
- * @KFD_IOCTL_SPM_OP_RELEASE: release exclusive access to SPM
- * @KFD_IOCTL_SPM_OP_SET_DEST_BUF: set or unset destination buffer for SPM streaming
- */
-enum kfd_ioctl_spm_op {
-	KFD_IOCTL_SPM_OP_ACQUIRE,
-	KFD_IOCTL_SPM_OP_RELEASE,
-	KFD_IOCTL_SPM_OP_SET_DEST_BUF
-};
-
-/**
- * kfd_ioctl_spm_args - Arguments for SPM ioctl
- *
- * @op[in]:            specifies the operation to perform
- * @gpu_id[in]:        GPU ID of the GPU to profile
- * @dst_buf[in]:       used for the address of the destination buffer
- *                      in @KFD_IOCTL_SPM_SET_DEST_BUFFER
- * @buf_size[in]:      size of the destination buffer
- * @timeout[in/out]:   [in]: timeout in milliseconds, [out]: amount of time left
- *                      `in the timeout window
- * @bytes_copied[out]: total amount of data that was copied to the previous dest_buf
- * @has_data_loss:     total count for sub-block which has data loss
- *
- * This ioctl performs different functions depending on the @op parameter.
- *
- * KFD_IOCTL_SPM_OP_ACQUIRE
- * ------------------------
- *
- * Acquires exclusive access of SPM on the specified @gpu_id for the calling process.
- * This must be called before using KFD_IOCTL_SPM_OP_SET_DEST_BUF.
- *
- * KFD_IOCTL_SPM_OP_RELEASE
- * ------------------------
- *
- * Releases exclusive access of SPM on the specified @gpu_id for the calling process,
- * which allows another process to acquire it in the future.
- *
- * KFD_IOCTL_SPM_OP_SET_DEST_BUF
- * -----------------------------
- *
- * If @dst_buf is NULL, the destination buffer address is unset and copying of counters
- * is stopped.
- *
- * If @dst_buf is not NULL, it specifies the pointer to a new destination buffer.
- * @buf_size specifies the size of the buffer.
- *
- * If @timeout is non-0, the call will wait for up to @timeout ms for the previous
- * buffer to be filled. If previous buffer to be filled before timeout, the @timeout
- * will be updated value with the time remaining. If the timeout is exceeded, the function
- * copies any partial data available into the previous user buffer and returns success.
- * The amount of valid data in the previous user buffer is indicated by @bytes_copied.
- *
- * If @timeout is 0, the function immediately replaces the previous destination buffer
- * without waiting for the previous buffer to be filled. That means the previous buffer
- * may only be partially filled, and @bytes_copied will indicate how much data has been
- * copied to it.
- *
- * If data was lost, e.g. due to a ring buffer overflow, @has_data_loss will be non-0.
- *
- * Returns negative error code on failure, 0 on success.
- */
-struct kfd_ioctl_spm_args {
-	__u64 dest_buf;
-	__u32 buf_size;
-	__u32 op;
-	__u32 timeout;
-	__u32 gpu_id;
-	__u32 bytes_copied;
-	__u32 has_data_loss;
-};
-
-/**
- * kfd_ioctl_spm_buffer_header - SPM Buffer header for kfd_ioctl_spm_args->dest_buf
- *
- * @version        [out]: spm versiom
- * @bytes_copied   [out]: amount of data for each sub-block
- * @has_data_loss: [out]: boolean indicating whether data was lost for each sub-block
- *                        (e.g. due to a ring-buffer overflow)
- */
-struct kfd_ioctl_spm_buffer_header {
-	__u32 version; /* 0-23: minor 24-31: major */
-	__u32 bytes_copied;
-	__u32 has_data_loss;
-	__u32 reserved[5];
-};
-
 /*
  * SVM event tracing via SMI system management interface
  *
@@ -789,7 +692,7 @@ enum kfd_criu_op {
 };
 
 /**
- * kfd_ioctl_criu_args - Arguments perform CRIU operation
+ * struct kfd_ioctl_criu_args - Arguments perform CRIU operation
  * @devices:		[in/out] User pointer to memory location for devices information.
  * 			This is an array of type kfd_criu_device_bucket.
  * @bos:		[in/out] User pointer to memory location for BOs information
@@ -797,11 +700,11 @@ enum kfd_criu_op {
  * @priv_data:		[in/out] User pointer to memory location for private data
  * @priv_data_size:	[in/out] Size of priv_data in bytes
  * @num_devices:	[in/out] Number of GPUs used by process. Size of @devices array.
- * @num_bos		[in/out] Number of BOs used by process. Size of @bos array.
+ * @num_bos:		[in/out] Number of BOs used by process. Size of @bos array.
  * @num_objects:	[in/out] Number of objects used by process. Objects are opaque to
  *				 user application.
  * @pid:		[in/out] PID of the process being checkpointed
- * @op			[in] Type of operation (kfd_criu_op)
+ * @op:			[in] Type of operation (kfd_criu_op)
  *
  * Return: 0 on success, -errno on failure
  */
@@ -837,44 +740,12 @@ struct kfd_criu_bo_bucket {
 
 /* CRIU IOCTLs - END */
 /**************************************************************************************************/
+
 /* Register offset inside the remapped mmio page
  */
 enum kfd_mmio_remap {
 	KFD_MMIO_REMAP_HDP_MEM_FLUSH_CNTL = 0,
 	KFD_MMIO_REMAP_HDP_REG_FLUSH_CNTL = 4,
-};
-
-struct kfd_ioctl_ipc_export_handle_args {
-	__u64 handle;		/* to KFD */
-	__u32 share_handle[4];	/* from KFD */
-	__u32 gpu_id;		/* to KFD */
-	__u32 flags;		/* to KFD */
-};
-
-struct kfd_ioctl_ipc_import_handle_args {
-	__u64 handle;		/* from KFD */
-	__u64 va_addr;		/* to KFD */
-	__u64 mmap_offset;	/* from KFD */
-	__u32 share_handle[4];	/* to KFD */
-	__u32 gpu_id;		/* to KFD */
-	__u32 flags;		/* from KFD */
-};
-
-struct kfd_ioctl_cross_memory_copy_deprecated_args {
-	/* to KFD: Process ID of the remote process */
-	__u32 pid;
-	/* to KFD: See above definition */
-	__u32 flags;
-	/* to KFD: Source GPU VM range */
-	__u64 src_mem_range_array;
-	/* to KFD: Size of above array */
-	__u64 src_mem_array_size;
-	/* to KFD: Destination GPU VM range */
-	__u64 dst_mem_range_array;
-	/* to KFD: Size of above array */
-	__u64 dst_mem_array_size;
-	/* from KFD: Total amount of bytes copied */
-	__u64 bytes_copied;
 };
 
 /* Guarantee host access to memory */
@@ -895,7 +766,7 @@ struct kfd_ioctl_cross_memory_copy_deprecated_args {
 #define KFD_IOCTL_SVM_FLAG_EXT_COHERENT        0x00000080
 
 /**
- * kfd_ioctl_svm_op - SVM ioctl operations
+ * enum kfd_ioctl_svm_op - SVM ioctl operations
  *
  * @KFD_IOCTL_SVM_OP_SET_ATTR: Modify one or more attributes
  * @KFD_IOCTL_SVM_OP_GET_ATTR: Query one or more attributes
@@ -917,7 +788,7 @@ enum kfd_ioctl_svm_location {
 };
 
 /**
- * kfd_ioctl_svm_attr_type - SVM attribute types
+ * enum kfd_ioctl_svm_attr_type - SVM attribute types
  *
  * @KFD_IOCTL_SVM_ATTR_PREFERRED_LOC: gpuid of the preferred location, 0 for
  *                                    system memory
@@ -946,7 +817,7 @@ enum kfd_ioctl_svm_attr_type {
 };
 
 /**
- * kfd_ioctl_svm_attribute - Attributes as pairs of type and value
+ * struct kfd_ioctl_svm_attribute - Attributes as pairs of type and value
  *
  * The meaning of the @value depends on the attribute type.
  *
@@ -959,7 +830,7 @@ struct kfd_ioctl_svm_attribute {
 };
 
 /**
- * kfd_ioctl_svm_args - Arguments for SVM ioctl
+ * struct kfd_ioctl_svm_args - Arguments for SVM ioctl
  *
  * @op specifies the operation to perform (see enum
  * @kfd_ioctl_svm_op).  @start_addr and @size are common for all
@@ -1006,7 +877,7 @@ struct kfd_ioctl_svm_args {
 };
 
 /**
- * kfd_ioctl_set_xnack_mode_args - Arguments for set_xnack_mode
+ * struct kfd_ioctl_set_xnack_mode_args - Arguments for set_xnack_mode
  *
  * @xnack_enabled:       [in/out] Whether to enable XNACK mode for this process
  *
@@ -1186,15 +1057,15 @@ struct kfd_runtime_info {
 #define KFD_RUNTIME_ENABLE_MODE_TTMP_SAVE_MASK	2
 
 /**
- * kfd_ioctl_runtime_enable_args - Arguments for runtime enable
+ * struct kfd_ioctl_runtime_enable_args - Arguments for runtime enable
  *
  * Coordinates debug exception signalling and debug device enablement with runtime.
  *
- * @r_debug - pointer to user struct for sharing information between ROCr and the debuggger
- * @mode_mask - mask to set mode
+ * @r_debug: pointer to user struct for sharing information between ROCr and the debuggger
+ * @mode_mask: mask to set mode
  *	KFD_RUNTIME_ENABLE_MODE_ENABLE_MASK - enable runtime for debugging, otherwise disable
  *	KFD_RUNTIME_ENABLE_MODE_TTMP_SAVE_MASK - enable trap temporary setup (ignore on disable)
- * @capabilities_mask - mask to notify runtime on what KFD supports
+ * @capabilities_mask: mask to notify runtime on what KFD supports
  *
  * Return - 0 on SUCCESS.
  *	  - EBUSY if runtime enable call already pending.
@@ -1289,17 +1160,15 @@ enum kfd_dbg_trap_operations {
 };
 
 /**
- * kfd_ioctl_dbg_trap_enable_args
- *
- *     Arguments for KFD_IOC_DBG_TRAP_ENABLE.
+ * struct kfd_ioctl_dbg_trap_enable_args - Arguments for KFD_IOC_DBG_TRAP_ENABLE.
  *
  *     Enables debug session for target process. Call @op KFD_IOC_DBG_TRAP_DISABLE in
  *     kfd_ioctl_dbg_trap_args to disable debug session.
  *
- *     @exception_mask (IN)	- exceptions to raise to the debugger
- *     @rinfo_ptr      (IN)	- pointer to runtime info buffer (see kfd_runtime_info)
- *     @rinfo_size     (IN/OUT)	- size of runtime info buffer in bytes
- *     @dbg_fd	       (IN)	- fd the KFD will nofify the debugger with of raised
+ *     @exception_mask: (IN) - exceptions to raise to the debugger
+ *     @rinfo_ptr:      (IN) - pointer to runtime info buffer (see kfd_runtime_info)
+ *     @rinfo_size:     (IN/OUT) - size of runtime info buffer in bytes
+ *     @dbg_fd:	        (IN) - fd the KFD will nofify the debugger with of raised
  *				  exceptions set in exception_mask.
  *
  *     Generic errors apply (see kfd_dbg_trap_operations).
@@ -1319,15 +1188,14 @@ struct kfd_ioctl_dbg_trap_enable_args {
 };
 
 /**
- * kfd_ioctl_dbg_trap_send_runtime_event_args
+ * struct kfd_ioctl_dbg_trap_send_runtime_event_args - Arguments for
+ * KFD_IOC_DBG_TRAP_SEND_RUNTIME_EVENT.
  *
- *
- *     Arguments for KFD_IOC_DBG_TRAP_SEND_RUNTIME_EVENT.
  *     Raises exceptions to runtime.
  *
- *     @exception_mask (IN) - exceptions to raise to runtime
- *     @gpu_id	       (IN) - target device id
- *     @queue_id       (IN) - target queue id
+ *     @exception_mask: (IN) - exceptions to raise to runtime
+ *     @gpu_id:	        (IN) - target device id
+ *     @queue_id:       (IN) - target queue id
  *
  *     Generic errors apply (see kfd_dbg_trap_operations).
  *     Return - 0 on SUCCESS.
@@ -1344,12 +1212,12 @@ struct kfd_ioctl_dbg_trap_send_runtime_event_args {
 };
 
 /**
- * kfd_ioctl_dbg_trap_set_exceptions_enabled_args
+ * struct kfd_ioctl_dbg_trap_set_exceptions_enabled_args - Arguments for
+ * KFD_IOC_SET_EXCEPTIONS_ENABLED
  *
- *     Arguments for KFD_IOC_SET_EXCEPTIONS_ENABLED
  *     Set new exceptions to be raised to the debugger.
  *
- *     @exception_mask (IN) - new exceptions to raise the debugger
+ *     @exception_mask: (IN) - new exceptions to raise the debugger
  *
  *     Generic errors apply (see kfd_dbg_trap_operations).
  *     Return - 0 on SUCCESS.
@@ -1359,16 +1227,16 @@ struct kfd_ioctl_dbg_trap_set_exceptions_enabled_args {
 };
 
 /**
- * kfd_ioctl_dbg_trap_set_wave_launch_override_args
+ * struct kfd_ioctl_dbg_trap_set_wave_launch_override_args - Arguments for
+ * KFD_IOC_DBG_TRAP_SET_WAVE_LAUNCH_OVERRIDE
  *
- *     Arguments for KFD_IOC_DBG_TRAP_SET_WAVE_LAUNCH_OVERRIDE
  *     Enable HW exceptions to raise trap.
  *
- *     @override_mode	     (IN)     - see kfd_dbg_trap_override_mode
- *     @enable_mask	     (IN/OUT) - reference kfd_dbg_trap_mask.
+ *     @override_mode:	     (IN)     - see kfd_dbg_trap_override_mode
+ *     @enable_mask:	     (IN/OUT) - reference kfd_dbg_trap_mask.
  *					IN is the override modes requested to be enabled.
  *					OUT is referenced in Return below.
- *     @support_request_mask (IN/OUT) - reference kfd_dbg_trap_mask.
+ *     @support_request_mask: (IN/OUT) - reference kfd_dbg_trap_mask.
  *					IN is the override modes requested for support check.
  *					OUT is referenced in Return below.
  *
@@ -1385,36 +1253,38 @@ struct kfd_ioctl_dbg_trap_set_wave_launch_override_args {
 	__u32 override_mode;
 	__u32 enable_mask;
 	__u32 support_request_mask;
+	/* private: */
 	__u32 pad;
 };
 
 /**
- * kfd_ioctl_dbg_trap_set_wave_launch_mode_args
+ * struct kfd_ioctl_dbg_trap_set_wave_launch_mode_args - Arguments for
+ * KFD_IOC_DBG_TRAP_SET_WAVE_LAUNCH_MODE
  *
- *     Arguments for KFD_IOC_DBG_TRAP_SET_WAVE_LAUNCH_MODE
  *     Set wave launch mode.
  *
- *     @mode (IN) - see kfd_dbg_trap_wave_launch_mode
+ *     @launch_mode: (IN) - see kfd_dbg_trap_wave_launch_mode
  *
  *     Generic errors apply (see kfd_dbg_trap_operations).
  *     Return - 0 on SUCCESS.
  */
 struct kfd_ioctl_dbg_trap_set_wave_launch_mode_args {
 	__u32 launch_mode;
+	/* private: */
 	__u32 pad;
 };
 
 /**
- * kfd_ioctl_dbg_trap_suspend_queues_ags
+ * struct kfd_ioctl_dbg_trap_suspend_queues_args - Arguments for
+ * KFD_IOC_DBG_TRAP_SUSPEND_QUEUES
  *
- *     Arguments for KFD_IOC_DBG_TRAP_SUSPEND_QUEUES
  *     Suspend queues.
  *
- *     @exception_mask	(IN) - raised exceptions to clear
- *     @queue_array_ptr (IN) - pointer to array of queue ids (u32 per queue id)
+ *     @exception_mask:	(IN) - raised exceptions to clear
+ *     @queue_array_ptr: (IN) - pointer to array of queue ids (u32 per queue id)
  *			       to suspend
- *     @num_queues	(IN) - number of queues to suspend in @queue_array_ptr
- *     @grace_period	(IN) - wave time allowance before preemption
+ *     @num_queues:	(IN) - number of queues to suspend in @queue_array_ptr
+ *     @grace_period:	(IN) - wave time allowance before preemption
  *			       per 1K GPU clock cycle unit
  *
  *     Generic errors apply (see kfd_dbg_trap_operations).
@@ -1442,14 +1312,14 @@ struct kfd_ioctl_dbg_trap_suspend_queues_args {
 };
 
 /**
- * kfd_ioctl_dbg_trap_resume_queues_args
+ * struct kfd_ioctl_dbg_trap_resume_queues_args - Arguments for
+ * KFD_IOC_DBG_TRAP_RESUME_QUEUES
  *
- *     Arguments for KFD_IOC_DBG_TRAP_RESUME_QUEUES
  *     Resume queues.
  *
- *     @queue_array_ptr (IN) - pointer to array of queue ids (u32 per queue id)
+ *     @queue_array_ptr: (IN) - pointer to array of queue ids (u32 per queue id)
  *			       to resume
- *     @num_queues	(IN) - number of queues to resume in @queue_array_ptr
+ *     @num_queues:	(IN) - number of queues to resume in @queue_array_ptr
  *
  *     Generic errors apply (see kfd_dbg_trap_operations).
  *     Return - Number of queues resumed on SUCCESS.
@@ -1462,20 +1332,21 @@ struct kfd_ioctl_dbg_trap_suspend_queues_args {
 struct kfd_ioctl_dbg_trap_resume_queues_args {
 	__u64 queue_array_ptr;
 	__u32 num_queues;
+	/* private: */
 	__u32 pad;
 };
 
 /**
- * kfd_ioctl_dbg_trap_set_node_address_watch_args
+ * struct kfd_ioctl_dbg_trap_set_node_address_watch_args - Arguments for
+ * KFD_IOC_DBG_TRAP_SET_NODE_ADDRESS_WATCH
  *
- *     Arguments for KFD_IOC_DBG_TRAP_SET_NODE_ADDRESS_WATCH
  *     Sets address watch for device.
  *
- *     @address	(IN)  - watch address to set
- *     @mode    (IN)  - see kfd_dbg_trap_address_watch_mode
- *     @mask    (IN)  - watch address mask
- *     @gpu_id  (IN)  - target gpu to set watch point
- *     @id      (OUT) - watch id allocated
+ *     @address: (IN)  - watch address to set
+ *     @mode:    (IN)  - see kfd_dbg_trap_address_watch_mode
+ *     @mask:    (IN)  - watch address mask
+ *     @gpu_id:  (IN)  - target gpu to set watch point
+ *     @id:      (OUT) - watch id allocated
  *
  *     Generic errors apply (see kfd_dbg_trap_operations).
  *     Return - 0 on SUCCESS.
@@ -1492,13 +1363,13 @@ struct kfd_ioctl_dbg_trap_set_node_address_watch_args {
 };
 
 /**
- * kfd_ioctl_dbg_trap_clear_node_address_watch_args
+ * struct kfd_ioctl_dbg_trap_clear_node_address_watch_args - Arguments for
+ * KFD_IOC_DBG_TRAP_CLEAR_NODE_ADDRESS_WATCH
  *
- *     Arguments for KFD_IOC_DBG_TRAP_CLEAR_NODE_ADDRESS_WATCH
  *     Clear address watch for device.
  *
- *     @gpu_id  (IN)  - target device to clear watch point
- *     @id      (IN) - allocated watch id to clear
+ *     @gpu_id:  (IN)  - target device to clear watch point
+ *     @id:      (IN) - allocated watch id to clear
  *
  *     Generic errors apply (see kfd_dbg_trap_operations).
  *     Return - 0 on SUCCESS.
@@ -1511,12 +1382,12 @@ struct kfd_ioctl_dbg_trap_clear_node_address_watch_args {
 };
 
 /**
- * kfd_ioctl_dbg_trap_set_flags_args
+ * struct kfd_ioctl_dbg_trap_set_flags_args - Arguments for
+ * KFD_IOC_DBG_TRAP_SET_FLAGS
  *
- *     Arguments for KFD_IOC_DBG_TRAP_SET_FLAGS
  *     Sets flags for wave behaviour.
  *
- *     @flags (IN/OUT) - IN = flags to enable, OUT = flags previously enabled
+ *     @flags: (IN/OUT) - IN = flags to enable, OUT = flags previously enabled
  *
  *     Generic errors apply (see kfd_dbg_trap_operations).
  *     Return - 0 on SUCCESS.
@@ -1524,13 +1395,13 @@ struct kfd_ioctl_dbg_trap_clear_node_address_watch_args {
  */
 struct kfd_ioctl_dbg_trap_set_flags_args {
 	__u32 flags;
+	/* private: */
 	__u32 pad;
 };
 
 /**
- * kfd_ioctl_dbg_trap_query_debug_event_args
- *
- *     Arguments for KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT
+ * struct kfd_ioctl_dbg_trap_query_debug_event_args - Arguments for
+ * KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT
  *
  *     Find one or more raised exceptions. This function can return multiple
  *     exceptions from a single queue or a single device with one call. To find
@@ -1540,9 +1411,9 @@ struct kfd_ioctl_dbg_trap_set_flags_args {
  *     However, clearing an exception prevents retrieving further information
  *     about it with KFD_IOC_DBG_TRAP_QUERY_EXCEPTION_INFO.
  *
- *     @exception_mask (IN/OUT) - exception to clear (IN) and raised (OUT)
- *     @gpu_id	       (OUT)    - gpu id of exceptions raised
- *     @queue_id       (OUT)    - queue id of exceptions raised
+ *     @exception_mask: (IN/OUT) - exception to clear (IN) and raised (OUT)
+ *     @gpu_id:	        (OUT)    - gpu id of exceptions raised
+ *     @queue_id:       (OUT)    - queue id of exceptions raised
  *
  *     Generic errors apply (see kfd_dbg_trap_operations).
  *     Return - 0 on raised exception found
@@ -1557,16 +1428,16 @@ struct kfd_ioctl_dbg_trap_query_debug_event_args {
 };
 
 /**
- * kfd_ioctl_dbg_trap_query_exception_info_args
+ * struct kfd_ioctl_dbg_trap_query_exception_info_args - Arguments for
+ * KFD_IOC_DBG_TRAP_QUERY_EXCEPTION_INFO
  *
- *     Arguments KFD_IOC_DBG_TRAP_QUERY_EXCEPTION_INFO
  *     Get additional info on raised exception.
  *
- *     @info_ptr	(IN)	 - pointer to exception info buffer to copy to
- *     @info_size	(IN/OUT) - exception info buffer size (bytes)
- *     @source_id	(IN)     - target gpu or queue id
- *     @exception_code	(IN)     - target exception
- *     @clear_exception	(IN)     - clear raised @exception_code exception
+ *     @info_ptr:	(IN)	 - pointer to exception info buffer to copy to
+ *     @info_size:	(IN/OUT) - exception info buffer size (bytes)
+ *     @source_id:	(IN)     - target gpu or queue id
+ *     @exception_code:	(IN)     - target exception
+ *     @clear_exception: (IN)     - clear raised @exception_code exception
  *				   (0 = false, 1 = true)
  *
  *     Generic errors apply (see kfd_dbg_trap_operations).
@@ -1586,20 +1457,20 @@ struct kfd_ioctl_dbg_trap_query_exception_info_args {
 };
 
 /**
- * kfd_ioctl_dbg_trap_get_queue_snapshot_args
+ * struct kfd_ioctl_dbg_trap_queue_snapshot_args - Arguments for
+ * KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT
  *
- *     Arguments KFD_IOC_DBG_TRAP_GET_QUEUE_SNAPSHOT
  *     Get queue information.
  *
- *     @exception_mask	 (IN)	  - exceptions raised to clear
- *     @snapshot_buf_ptr (IN)	  - queue snapshot entry buffer (see kfd_queue_snapshot_entry)
- *     @num_queues	 (IN/OUT) - number of queue snapshot entries
+ *     @exception_mask:	 (IN)	  - exceptions raised to clear
+ *     @snapshot_buf_ptr: (IN)	  - queue snapshot entry buffer (see kfd_queue_snapshot_entry)
+ *     @num_queues:	 (IN/OUT) - number of queue snapshot entries
  *         The debugger specifies the size of the array allocated in @num_queues.
  *         KFD returns the number of queues that actually existed. If this is
  *         larger than the size specified by the debugger, KFD will not overflow
  *         the array allocated by the debugger.
  *
- *     @entry_size	 (IN/OUT) - size per entry in bytes
+ *     @entry_size:	 (IN/OUT) - size per entry in bytes
  *         The debugger specifies sizeof(struct kfd_queue_snapshot_entry) in
  *         @entry_size. KFD returns the number of bytes actually populated per
  *         entry. The debugger should use the KFD_IOCTL_MINOR_VERSION to determine,
@@ -1622,20 +1493,20 @@ struct kfd_ioctl_dbg_trap_queue_snapshot_args {
 };
 
 /**
- * kfd_ioctl_dbg_trap_get_device_snapshot_args
+ * struct kfd_ioctl_dbg_trap_device_snapshot_args - Arguments for
+ * KFD_IOC_DBG_TRAP_GET_DEVICE_SNAPSHOT
  *
- *     Arguments for KFD_IOC_DBG_TRAP_GET_DEVICE_SNAPSHOT
  *     Get device information.
  *
- *     @exception_mask	 (IN)	  - exceptions raised to clear
- *     @snapshot_buf_ptr (IN)	  - pointer to snapshot buffer (see kfd_dbg_device_info_entry)
- *     @num_devices	 (IN/OUT) - number of debug devices to snapshot
+ *     @exception_mask:	  (IN)	  - exceptions raised to clear
+ *     @snapshot_buf_ptr: (IN)	  - pointer to snapshot buffer (see kfd_dbg_device_info_entry)
+ *     @num_devices:	  (IN/OUT) - number of debug devices to snapshot
  *         The debugger specifies the size of the array allocated in @num_devices.
  *         KFD returns the number of devices that actually existed. If this is
  *         larger than the size specified by the debugger, KFD will not overflow
  *         the array allocated by the debugger.
  *
- *     @entry_size	 (IN/OUT) - size per entry in bytes
+ *     @entry_size:	  (IN/OUT) - size per entry in bytes
  *         The debugger specifies sizeof(struct kfd_dbg_device_info_entry) in
  *         @entry_size. KFD returns the number of bytes actually populated. The
  *         debugger should use KFD_IOCTL_MINOR_VERSION to determine, which fields
@@ -1658,12 +1529,10 @@ struct kfd_ioctl_dbg_trap_device_snapshot_args {
 };
 
 /**
- * kfd_ioctl_dbg_trap_args
+ * struct kfd_ioctl_dbg_trap_args - Arguments to debug target process.
  *
- * Arguments to debug target process.
- *
- *     @pid - target process to debug
- *     @op  - debug operation (see kfd_dbg_trap_operations)
+ *     @pid: target process to debug
+ *     @op:  debug operation (see kfd_dbg_trap_operations)
  *
  *     @op determines which union struct args to use.
  *     Refer to kern docs for each kfd_ioctl_dbg_trap_*_args struct.
@@ -1690,72 +1559,24 @@ struct kfd_ioctl_dbg_trap_args {
 	};
 };
 
-/**
- * kfd_ioctl_pc_sample_op - PC Sampling ioctl operations
- *
- * @KFD_IOCTL_PCS_OP_QUERY_CAPABILITIES: Query device PC Sampling capabilities
- * @KFD_IOCTL_PCS_OP_CREATE:             Register this process with a per-device PC sampler instance
- * @KFD_IOCTL_PCS_OP_DESTROY:            Unregister from a previously registered PC sampler instance
- * @KFD_IOCTL_PCS_OP_START:              Process begins taking samples from a previously registered PC sampler instance
- * @KFD_IOCTL_PCS_OP_STOP:               Process stops taking samples from a previously registered PC sampler instance
+/*
+ * KFD_IOC_PROFILER_VERSION_NUM history:
+ * - 1 - initial version
+ * - 2 - KFD_IOC_PROFILER_PMC lock also forces the perfmon clock on until the
+ *       lock is released or the process exits. lock == 0 with
+ *       perfcount_enable == 1 forces it on without CAP_PERFMON and without
+ *       locking, until lock == 0 with perfcount_enable == 0 or the process
+ *       exits
  */
-enum kfd_ioctl_pc_sample_op {
-	KFD_IOCTL_PCS_OP_QUERY_CAPABILITIES,
-	KFD_IOCTL_PCS_OP_CREATE,
-	KFD_IOCTL_PCS_OP_DESTROY,
-	KFD_IOCTL_PCS_OP_START,
-	KFD_IOCTL_PCS_OP_STOP,
-};
-
-/* Values have to be a power of 2*/
-#define KFD_IOCTL_PCS_FLAG_POWER_OF_2 0x00000001
-
-enum kfd_ioctl_pc_sample_method {
-	KFD_IOCTL_PCS_METHOD_HOSTTRAP = 1,
-	KFD_IOCTL_PCS_METHOD_STOCHASTIC,
-};
-
-enum kfd_ioctl_pc_sample_type {
-	KFD_IOCTL_PCS_TYPE_TIME_US,
-	KFD_IOCTL_PCS_TYPE_CLOCK_CYCLES,
-	KFD_IOCTL_PCS_TYPE_INSTRUCTIONS
-};
-
-struct kfd_pc_sample_info {
-	__u64 interval;      /* [IN] if PCS_TYPE_INTERVAL_US: sample interval in us
-	                      * if PCS_TYPE_CLOCK_CYCLES: sample interval in graphics core clk cycles
-	                      * if PCS_TYPE_INSTRUCTIONS: sample interval in instructions issued by
-	                      * graphics compute units
-	                      */
-	__u64 interval_min;  /* [OUT] */
-	__u64 interval_max;  /* [OUT] */
-	__u64 flags;         /* [OUT] indicate potential restrictions e.g FLAG_POWER_OF_2 */
-	__u32 method;        /* [IN/OUT] kfd_ioctl_pc_sample_method */
-	__u32 type;          /* [IN/OUT] kfd_ioctl_pc_sample_type */
-};
-
-#define KFD_IOCTL_PCS_QUERY_TYPE_FULL (1 << 0) /* If not set, return current */
-
-struct kfd_ioctl_pc_sample_args {
-	__u64 sample_info_ptr;   /* array of kfd_pc_sample_info */
-	__u32 num_sample_info;
-	__u32 op;                /* kfd_ioctl_pc_sample_op */
-	__u32 gpu_id;
-	__u32 trace_id;
-	__u32 flags;             /* kfd_ioctl_pcs_query flags */
-	__u32 version;
-};
-
-#define KFD_IOC_PROFILER_VERSION_NUM 1
+#define KFD_IOC_PROFILER_VERSION_NUM 2
 enum kfd_profiler_ops {
 	KFD_IOC_PROFILER_PMC = 0,
-	KFD_IOC_PROFILER_PC_SAMPLE = 1,
 	KFD_IOC_PROFILER_VERSION = 2,
 	KFD_IOC_PROFILER_PTL_CONTROL = 3,
 };
 
 /**
- * Enables/Disables GPU Specific profiler settings
+ * struct kfd_ioctl_pmc_settings - Enables/Disables GPU Specific profiler settings
  */
 struct kfd_ioctl_pmc_settings {
 	__u32 gpu_id;             /* This is the user_gpu_id */
@@ -1771,73 +1592,11 @@ struct kfd_ioctl_ptl_control {
 struct kfd_ioctl_profiler_args {
 	__u32 op;						/* kfd_profiler_op */
 	union {
-		struct kfd_ioctl_pc_sample_args pc_sample;
 		struct kfd_ioctl_pmc_settings  pmc;
 		struct kfd_ioctl_ptl_control   ptl;
 		__u32 version;				/* KFD_IOC_PROFILER_VERSION_NUM */
 	};
 };
-
-/**
- * kfd_ais_ops - AIS ioctl operations
- *
- * @KFD_IOC_AIS_READ:  Direct IO read from a file into VRAM
- * @KFD_IOC_AIS_WRITE: Direct IO write into a file into VRAM
- */
-enum kfd_ais_ops {
-	KFD_IOC_AIS_READ  = 1,
-	KFD_IOC_AIS_WRITE = 2,
-};
-
-/**
- * kfd_ais_in_args
- *
- * Arguments for AMDKFD_IOC_AIS_OP
- * AIS (AMD Infinity Storage) operations.
- *
- * @op            (IN) - kfd_ais_ops
- * @fd            (IN) - file descriptor of the file to read/write
- * @handle        (IN) - memory handle returned by alloc. Should be mapped to
- *                            the GPU with AMDKFD_IOC_MAP_MEMORY_TO_GPU.
- * @handle_offset (IN) - offset into the allocated memory to read/write
- * @file_offset   (IN) - offset from the beginning of the file to read/write
- * @size          (IN) - size in bytes to read/write
- */
-
-struct kfd_ais_in_args {
-	__u64 handle;         /* to KFD */
-	__u64 handle_offset;  /* to KFD */
-	__s64 file_offset;    /* to KFD */
-	__u64 size;           /* to KFD */
-	__u32 op;             /* to KFD */
-	__s32 fd;             /* to KFD */
-};
-
-/**
- * kfd_ais_out_args
- *
- * @size_copied     (OUT) KFD returns number of bytes transferred
- * @status          (OUT) 0 for success and -ve error values if failure
- */
-struct  kfd_ais_out_args {
-	__u64 size_copied;     /* from KFD */
-	__s32 status;          /* from KFD */
-	__s32 pad;             /* unused */
-};
-
-/**
- * Arguments for AMDKFD_IOC_AIS_OP
- *    AIS (AMD Infinity Storage) operations.
- *    See @kfd_ais_in_args and @kfd_ais_out_args
- */
-
-struct kfd_ioctl_ais_args {
-	union {
-		struct kfd_ais_in_args in;
-		struct kfd_ais_out_args out;
-	};
-};
-
 
 #define AMDKFD_IOCTL_BASE 'K'
 #define AMDKFD_IO(nr)			_IO(AMDKFD_IOCTL_BASE, nr)
@@ -1967,30 +1726,5 @@ struct kfd_ioctl_ais_args {
 
 #define AMDKFD_COMMAND_START		0x01
 #define AMDKFD_COMMAND_END		0x29
-
-/* non-upstream ioctls */
-#define AMDKFD_IOC_IPC_IMPORT_HANDLE                                    \
-		AMDKFD_IOWR(0x80, struct kfd_ioctl_ipc_import_handle_args)
-
-#define AMDKFD_IOC_IPC_EXPORT_HANDLE		\
-		AMDKFD_IOWR(0x81, struct kfd_ioctl_ipc_export_handle_args)
-
-#define AMDKFD_IOC_DBG_TRAP_DEPRECATED                  \
-                AMDKFD_IOWR(0x82, struct kfd_ioctl_dbg_trap_args_deprecated)
-
-#define AMDKFD_IOC_CROSS_MEMORY_COPY_DEPRECATED	\
-		AMDKFD_IOWR(0x83, struct kfd_ioctl_cross_memory_copy_deprecated_args)
-
-#define AMDKFD_IOC_RLC_SPM		\
-		AMDKFD_IOWR(0x84, struct kfd_ioctl_spm_args)
-
-#define AMDKFD_IOC_PC_SAMPLE		\
-		AMDKFD_IOWR(0x85, struct kfd_ioctl_pc_sample_args)
-
-#define AMDKFD_IOC_AIS_OP			\
-		AMDKFD_IOWR(0x87, struct kfd_ioctl_ais_args)
-
-#define AMDKFD_COMMAND_START_2		0x80
-#define AMDKFD_COMMAND_END_2		0x88
 
 #endif
