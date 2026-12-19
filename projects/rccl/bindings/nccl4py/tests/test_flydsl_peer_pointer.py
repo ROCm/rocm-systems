@@ -12,7 +12,7 @@ from the same reference arithmetic the C++ test uses, so these assertions
 check FlyDSL against RCCL's own oracle rather than against a restatement of
 it.
 
-Requires a GPU and ``$RCCL_DEVICE_BC``; skips cleanly without them.
+Requires a GPU and ``librccl_device.bc``; skips cleanly without them.
 """
 
 from __future__ import annotations
@@ -25,12 +25,15 @@ torch = pytest.importorskip("torch")
 flyc = pytest.importorskip("flydsl.compiler")
 fx = pytest.importorskip("flydsl.expr")
 
-from nccl.core.device import flydsl as rccl_fly  # noqa: E402
-from nccl.core.device.flydsl import ops  # noqa: E402
+from nccl.core.device.flydsl import _bitcode, ops  # noqa: E402
 
-pytestmark = pytest.mark.skipif(
-    not torch.cuda.is_available(), reason="requires a GPU"
-)
+pytestmark = [
+    pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a GPU"),
+    pytest.mark.skipif(
+        not _bitcode.has_symbols(["ncclGetPeerPointerTeam"]),
+        reason="librccl_device.bc not found, or it lacks ncclGetPeerPointerTeam",
+    ),
+]
 
 
 # ---------------------------------------------------------------------------

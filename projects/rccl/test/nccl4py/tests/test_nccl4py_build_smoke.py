@@ -42,6 +42,9 @@ GPU_SMOKE_TESTS = (
     "tests/test_coll_config.py",
     "tests/test_comm_config.py",
     "tests/test_bindings_version.py",
+    "tests/test_flydsl_coop.py",
+    "tests/test_flydsl_ir_fixes.py",
+    "tests/test_flydsl_peer_pointer.py",
 )
 
 
