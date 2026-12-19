@@ -1340,6 +1340,18 @@ TEST_F(PathsP2pChannelsMicrotest, P2pChannels_SaturationTilesThePoolOverThePeers
   EXPECT_EQ(8, comm_->p2pnChannelsPerPeer);
 }
 
+// A peer limit of 1 tiles the whole 256-channel pool onto one peer. A P2P work stores its channel counts
+// in uint8_t, where 256 is zero, so the per-peer count stops at 128.
+TEST_F(PathsP2pChannelsMicrotest, P2pChannels_PerPeerCountFitsTheWorkChannelFields) {
+  Setup(BuildWithPaths(XgmiSystem(4, 1, false, "gfx1250")), 4, 1, MAXCHANNELS);
+  comm_->config.maxP2pPeers = 1;
+
+  Compute();
+
+  EXPECT_EQ(256, comm_->p2pnChannels);
+  EXPECT_EQ(128, comm_->p2pnChannelsPerPeer);
+}
+
 TEST_F(PathsP2pChannelsMicrotest, P2pChannels_MultiNodeHalvesPerPeerToFitOneRound) {
   Setup(BuildWithPaths(XgmiSystem(1, 1, true)), 8, 8, 8);
 
