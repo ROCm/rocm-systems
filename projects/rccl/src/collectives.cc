@@ -9,6 +9,7 @@
 #include "bootstrap.h"
 #include "collectives.h"
 #include "config/collconfig.h"
+#include "channel.h"
 #include "enqueue.h"
 #include "graph/topo.h"
 #include "group.h"

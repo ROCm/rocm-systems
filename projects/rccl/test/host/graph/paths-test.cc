@@ -1399,6 +1399,28 @@ TEST_F(PathsP2pChannelsMicrotest, P2pChannels_GrowCommAgreesOnTheSmallestCount) 
   EXPECT_EQ(ncclSystemError, ncclTopoComputeP2pChannels(comm_.get()));
 }
 
+// Gather places Base parts, so the grow reconcile has to bring Base under the
+// reconciled pool the way it does the stride, or the parts past the pool alias.
+TEST_F(PathsP2pChannelsMicrotest, P2pChannels_GrowCommClampsTheUnhalvedCountToTheReconciledPool) {
+  Setup(BuildWithPaths(System(Cpu(0, PartitionedSwitch("mlopart=\"0\"", "mlopart=\"1\"")))), 2, 1, 64);
+  ASSERT_EQ(ncclSuccess, ncclTopoComputePaths(system_.get(), comm_.get()));
+  comm_->config.maxP2pPeers = 2 * NCCL_MAX_DEV_WORK_P2P_PER_BATCH;
+  comm_->hasMloPart = true;
+  comm_->isGrow = true;
+  ScopedHook bootstrapAllGather(g_bootstrapAllGather, [](void*, void* data, int) {
+    int* v = static_cast<int*>(data);
+    v[1] = 8;  // another rank reached a pool of 8
+    return ncclSuccess;
+  });
+
+  Compute();
+
+  EXPECT_EQ(8, comm_->p2pnChannels);
+  EXPECT_LE(comm_->p2pnChannelsPerPeer, comm_->p2pnChannels);
+  EXPECT_LE(comm_->p2pnChannelsPerPeerBase, comm_->p2pnChannels);
+  EXPECT_GE(comm_->p2pnChannelsPerPeerBase, comm_->p2pnChannelsPerPeer);
+}
+
 TEST_F(PathsP2pChannelsMicrotest, PerPeer_MloPartSiblingsUseTheStatedCount) {
   Setup(BuildWithPaths(System(Cpu(0, PartitionedSwitch("mlopart=\"0\"", "mlopart=\"1\"")))), 2, 1, 64);
 
@@ -1418,8 +1440,34 @@ TEST_F(PathsP2pChannelsMicrotest, P2pChannels_MloPartSingleNodeFitsThePeersInOne
     Compute();
 
     EXPECT_EQ(64, comm_->p2pnChannels) << mloPart;
-    EXPECT_EQ(mloPart ? 32 : 64, comm_->p2pnChannelsPerPeer) << mloPart;  // 32 doubled; 2 rounds fit 32 each
+    // 32 doubled; 2 rounds of 32 exactly fill the pool, which >= halves once more.
+    EXPECT_EQ(mloPart ? 16 : 64, comm_->p2pnChannelsPerPeer) << mloPart;
+    EXPECT_EQ(64, comm_->p2pnChannelsPerPeerBase) << mloPart;
   }
+}
+
+// The exact-fit rule can be turned off: RCCL_P2P_HALVE_EXACT_FIT=0 halves only a count that overfills the
+// pool, so the 2 rounds of 32 that exactly fill 64 channels keep 32 per peer. Gather's count is the same either way.
+TEST_F(PathsP2pChannelsMicrotest, P2pChannels_MloPartExactFitHalvingHonorsTheOptOut) {
+  struct Case {
+    int64_t exactFit;
+    int expectedPerPeer;
+  } cases[] = {{1, 16}, {0, 32}};
+  for (const Case& cs : cases) {
+    g_params.clear();
+    g_params["RCCL_P2P_HALVE_EXACT_FIT"] = cs.exactFit;
+    Setup(BuildWithPaths(System(Cpu(0, PartitionedSwitch("mlopart=\"0\"", "mlopart=\"1\"")))), 2, 1, 64);
+    ASSERT_EQ(ncclSuccess, ncclTopoComputePaths(system_.get(), comm_.get()));
+    comm_->config.maxP2pPeers = 2 * NCCL_MAX_DEV_WORK_P2P_PER_BATCH;
+    comm_->hasMloPart = true;
+
+    Compute();
+
+    EXPECT_EQ(64, comm_->p2pnChannels) << cs.exactFit;
+    EXPECT_EQ(cs.expectedPerPeer, comm_->p2pnChannelsPerPeer) << cs.exactFit;
+    EXPECT_EQ(64, comm_->p2pnChannelsPerPeerBase) << cs.exactFit;
+  }
+  g_params.clear();
 }
 
 // --- Trim

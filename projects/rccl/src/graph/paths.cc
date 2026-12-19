@@ -1370,6 +1370,9 @@ NCCL_PARAM(P2pCuReduceScaleEnable, "P2P_CU_REDUCE_SCALE_ENABLE", 0);
 // uses deliberately oversubscribes channels across rounds.
 // Unset defaults to on for gfx1250, off elsewhere.
 RCCL_PARAM(SaturateP2pNChannels, "SATURATE_P2P_NCHANNELS", RCCL_VALUE_UNSET);
+// The single-node MLOPart halving loop also halves a count that exactly fills the channel pool. 0 keeps
+// the older rule, which halves only a count that overfills it.
+RCCL_PARAM(P2pHalveExactFit, "P2P_HALVE_EXACT_FIT", 1);
 // The gfx1250 CE P2P path allocates one staging buffer and event ring per channel;
 // its connections share one stream per proxy thread. Capping channels limits VMM
 // resources and avoids over-subscribing SDMA queues.
@@ -1573,14 +1576,15 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
     // at 8 channels per peer, 15.0 at 4 and 29.6 at 1; over the 8 partitions of one device it
     // runs 74.3 at 64 and 144.8 at 16.
     //
-    // Strictly greater, where the branch above is >=, so a plan that exactly fills the pool is
-    // left alone instead of halved once more. Exactly full is one round, which is all either loop
-    // is after; the >= above goes a step past its own comment, and that step is not free here
-    // because it is the case that keeps coming up -- 8 partitions land on 16 channels per peer
-    // over 4 rounds and 16 partitions on 8 over 8, both exactly 64. Halving either would cost
-    // about a quarter of the bandwidth: 8 partitions run 1 GiB sendrecv at 120.9 GB/s with 16
-    // channels per peer and 88.5 with 8. The >= is left as it is because the net-bound branch has
-    // its own history and is not what this change is about.
+    // >=, as the branch above, so a plan that exactly fills the pool is halved once more. Exactly
+    // full still contends: 16 partitions (a DPX node) land on 8 channels per peer over 8 rounds,
+    // exactly 64, and 1 GiB alltoall runs 201 GB/s with 4 channels per peer and 113 with 8. A
+    // collective with one receiver at a time (gather) keeps the unhalved count as its part count;
+    // see rcclP2pKeepsUnhalvedParts. Send/recv are not exempt, since grouped send/recv to many
+    // peers behaves like alltoall. Where it costs is the exact fit of 8 partitions on one
+    // device: 1 GiB send/recv ran 120.9 GB/s at 16 channels per peer and 88.5 at 8, an older
+    // measurement that was not repeated for this rule. RCCL_P2P_HALVE_EXACT_FIT=0 restores the
+    // older rule, which halves only a count that overfills the pool.
     //
     // Gated on MLOPart because that is the configuration the contention was measured in: a
     // whole-device (SPX) comm has its own per-peer counts and channel pool and is left as it was.
@@ -1600,8 +1604,14 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
     // declines to run, and ncclTopoGetNchannels() hands it straight back as the count for every
     // remote peer, so halving it here would undo it. Multi-node is the network's bottleneck to
     // size against, not the on-package fabric's.
+    // Gather keeps this unhalved count as its part count (rcclP2pPartCount). The
+    // halving below sets the channel stride the device inverts with, which alltoall, alltoallv
+    // and scatter keep.
+    comm->p2pnChannelsPerPeerBase = comm->p2pnChannelsPerPeer;
     if (comm->nNodes == 1 && comm->hasMloPart) {
-      while (comm->p2pnChannelsPerPeer * divUp(maxP2pPeers, NCCL_MAX_DEV_WORK_P2P_PER_BATCH) >
+      // An exact fit counts as full unless RCCL_P2P_HALVE_EXACT_FIT=0: see the comment above.
+      const int exactFit = rcclParamP2pHalveExactFit() != 0 ? 1 : 0;
+      while (comm->p2pnChannelsPerPeer * divUp(maxP2pPeers, NCCL_MAX_DEV_WORK_P2P_PER_BATCH) + exactFit >
                comm->p2pnChannels &&
              comm->p2pnChannelsPerPeer > 1)
         comm->p2pnChannelsPerPeer /= 2;
@@ -1615,16 +1625,20 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
   // rcclCommSetP2pShiftSize (rccl_wrap.cc), run after this, falls back to bit reversal
   // when that would be smaller than p2pnChannelsPerPeer.
   comm->p2pnChannelsPerPeer = std::min(comm->p2pnChannelsPerPeer, comm->p2pnChannels);
+  // Gather places Base parts, and a part at or past the pool aliases another one.
+  comm->p2pnChannelsPerPeerBase = std::min(comm->p2pnChannelsPerPeerBase, comm->p2pnChannels);
 
   // Same grow reconciliation as ncclTopoPostset, for p2p channels (the grow path
   // skips the tpP2pNChannels clamp, so arch-specific p2p caps can diverge).
   if (comm->isGrow) {
     NCCLCHECK(ncclTopoReconcileGrowChannels(comm, &comm->p2pnChannels));
     comm->p2pnChannelsPerPeer = std::min(comm->p2pnChannelsPerPeer, comm->p2pnChannels);
+    comm->p2pnChannelsPerPeerBase = std::min(comm->p2pnChannelsPerPeerBase, comm->p2pnChannels);
   }
 
-  INFO(NCCL_INIT | NCCL_TUNING, "P2P channels: p2pnChannels=%d p2pnChannelsPerPeer=%d maxP2pPeers=%d",
-       comm->p2pnChannels, comm->p2pnChannelsPerPeer, maxP2pPeers);
+  INFO(NCCL_INIT | NCCL_TUNING,
+       "P2P channels: p2pnChannels=%d p2pnChannelsPerPeer=%d p2pnChannelsPerPeerBase=%d maxP2pPeers=%d",
+       comm->p2pnChannels, comm->p2pnChannelsPerPeer, comm->p2pnChannelsPerPeerBase, maxP2pPeers);
 
   // Init channels that weren't used so far
   for (int c = comm->nChannels; c < std::max(comm->nChannels, comm->p2pnChannels); c++) NCCLCHECK(initChannel(comm, c));

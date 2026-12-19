@@ -1440,7 +1440,7 @@ int rcclP2pTaskParts(struct ncclComm* comm, ncclFunc_t collAPI, int peer) {
     int partsThatFit = comm->p2pnChannels / (comm->nRanks - 1);
     return std::min(comm->p2pnChannelsPerPeer, partsThatFit >= 1 ? pow2Down(partsThatFit) : 1);
   }
-  return comm->p2pnChannelsPerPeer;
+  return rcclP2pPartCount(comm, collAPI);
 }
 
 RCCL_PARAM_DECLARE(SaturateP2pNChannels);
@@ -1516,6 +1516,18 @@ static inline int p2pPayloadPerChunk(int chunkSize, int protocol) {
   return protocol == NCCL_PROTO_LL ? chunkSize / 2 : chunkSize;
 }
 
+// Channel base of one direction (dir 0 recv, 1 send) of a round's work. Gather scales the round
+// so each round gets its own block of parts; the other collectives, send/recv included, do not. The scale comes from the direction's
+// own collective, which both ends of a message share, so the two ends agree on a base even when
+// the other direction of the pair belongs to a collective with a different scale. A direction
+// with no task moves no data, so it takes the other direction's scale.
+static uint8_t rcclP2pWorkBase(struct ncclComm* comm, int p2pRound, struct ncclTaskP2p* const* p2pTasks, int dir) {
+  struct ncclTaskP2p* task = p2pTasks[dir] ? p2pTasks[dir] : p2pTasks[1 - dir];
+  int scale = task ? rcclP2pBaseScale(comm, task->collAPI) : 1;
+  if (scale < 1) scale = 1;
+  return rcclP2pScaledRoundBase(comm, p2pRound, rcclEffectiveP2pBatchEnable(comm), scale);
+}
+
 // Put p2p op in plan assuming there is sizeof(ncclDevWorkBatch) in batch budget
 // and sizeof(ncclDevWorkP2p) in work budget. "sendRank" and "recvRank" must
 // match the corresponding values for this round of the p2p schedule (no -1's).
@@ -1553,7 +1565,11 @@ static ncclResult_t addP2pToPlan(struct ncclComm* comm, struct ncclKernelPlan* p
   // communicator flag. Keying the map to eligibility collapsed large AllToAll
   // onto the flags-off layout and forced a dual pre-connect. Channel base must
   // also match task_posttuning / init, which have no per-op size.
-  uint8_t base = ncclP2pChannelBaseForRound(comm, p2pRound, rcclEffectiveP2pBatchEnable(comm));
+  // Per-direction base (recv=0, send=1); equal unless the two tasks differ in scale.
+  uint8_t base[2] = {rcclP2pWorkBase(comm, p2pRound, p2pTasks, 0), rcclP2pWorkBase(comm, p2pRound, p2pTasks, 1)};
+  // A self pair has no peer to agree with, so it uses one base: part p of both directions lands on the
+  // same channel for the self copy (see the part clamp above).
+  if (selfSend && p2pTasks[0] && p2pTasks[1]) base[0] = base[1];
   struct ncclProxyOp proxyOps[2] = {};
   int nProxyOps = selfSend ? 0 : 2;
   // Latency-bound send/recv uses one of two separately-generated kernel variants:
@@ -1619,16 +1635,31 @@ static ncclResult_t addP2pToPlan(struct ncclComm* comm, struct ncclKernelPlan* p
     p2pChMax[dir] = kChannels[dir] > 0 ? std::min(kChannels[dir], nChannelsMax) : nChannelsMax;
     p2pChMin[dir] =
       kChannels[dir] > 0 ? p2pChMax[dir] : ((comm->nNodes <= 1 && asymmetric) ? nChannelsMax : nChannelsMin);
+    // A direction never takes more parts than its own collective places. They differ inside one
+    // pair on a halved comm (gather or send/recv next to alltoall or scatter), where the pair's
+    // bound is the larger count but only the smaller block of the alltoall direction is connected.
+    if (p2pTasks[dir]) {
+      p2pChMax[dir] = std::min(p2pChMax[dir], taskParts[dir]);
+      p2pChMin[dir] = std::min(p2pChMin[dir], p2pChMax[dir]);
+    }
+  }
+  // A self pair copies each send part into the recv part on the same channel (sendrecv.h isCopy), so
+  // both directions must split the bytes into the same parts. Their clamps can differ (16 parts for a
+  // gather, 4 for a send/recv or alltoall on the same halved comm), so both take the smaller bound.
+  if (selfSend && p2pTasks[0] && p2pTasks[1]) {
+    int maxParts = std::min(p2pChMax[0], p2pChMax[1]);
+    p2pChMax[0] = p2pChMax[1] = maxParts;
+    p2pChMin[0] = p2pChMin[1] = std::min(std::min(p2pChMin[0], p2pChMin[1]), maxParts);
   }
   int a2aMinPeers = NCCL_NET_ATTR_UNDEF, a2aMaxPeers = NCCL_NET_ATTR_UNDEF;
   int connStepSize[2] = {0, 0};
   if (!selfSend) {
     for (int part = 0; part < nChannelsMax; part++) {
-      int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, part, comm->p2pnChannelsPerPeer, comm->nNodes,
-                                            comm->p2pChannelShiftSize);
-      struct ncclChannelPeer** channelPeers = comm->channels[channelId].peers;
       for (int dir = 0; dir <= 1; dir++) {
         if (part >= taskParts[dir]) continue;
+        int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base[dir], part, comm->p2pnChannelsPerPeer,
+                                              comm->nNodes, comm->p2pChannelShiftSize);
+        struct ncclChannelPeer** channelPeers = comm->channels[channelId].peers;
         int peerRank = dir ? sendRank : recvRank;
         struct ncclConnector* conn =
           dir ? &channelPeers[peerRank]->send[connIndex[dir]] : &channelPeers[peerRank]->recv[connIndex[dir]];
@@ -1747,7 +1778,7 @@ static ncclResult_t addP2pToPlan(struct ncclComm* comm, struct ncclKernelPlan* p
           int regFlag = 0;
           NCCLCHECKGOTO(ncclCalloc(&handles[dir], nChannelsMax), ret, cleanup);
           for (int part = 0; part < taskParts[dir]; part++) {
-            int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, part, comm->p2pnChannelsPerPeer,
+            int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base[dir], part, comm->p2pnChannelsPerPeer,
                                                   comm->nNodes, comm->p2pChannelShiftSize);
             struct ncclChannelPeer** channelPeers = comm->channels[channelId].peers;
             int peerRank = dir ? sendRank : recvRank;
@@ -1763,7 +1794,7 @@ static ncclResult_t addP2pToPlan(struct ncclComm* comm, struct ncclKernelPlan* p
       } else if (bytes[dir] > 0 && addrs[dir] && protocol[dir] == NCCL_PROTO_SIMPLE && !selfSend) {
         int peerRank = dir ? sendRank : recvRank;
         int regFlag = 0;
-        int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, 0, comm->p2pnChannelsPerPeer, comm->nNodes,
+        int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base[dir], 0, comm->p2pnChannelsPerPeer, comm->nNodes,
                                               comm->p2pChannelShiftSize);
         struct ncclChannelPeer** channelPeers = comm->channels[channelId].peers;
         struct ncclConnector* conn =
@@ -1812,8 +1843,9 @@ static ncclResult_t addP2pToPlan(struct ncclComm* comm, struct ncclKernelPlan* p
 
   struct ncclDevWorkP2p* work;
   work = (struct ncclDevWorkP2p*)(workNode + 1);
-  work->nP2pChannels = comm->p2pnChannels;
-  work->channelBase = base;
+  work->nP2pChannelsLog2 = countOneBits(std::max(comm->p2pnChannels, 1) - 1);  // the pool is a power of two
+  work->channelBase = base[1];
+  work->recvChannelBase = base[0];
   work->nSendChannels = nChannels[1];
   work->sendProtoLL = protoLatency[1];
   work->sendNetReg = netRegistered[1];
@@ -1880,72 +1912,90 @@ static ncclResult_t addP2pToPlan(struct ncclComm* comm, struct ncclKernelPlan* p
       if (p2pTasks[i]) p2pTasks[i]->p2pPairId = plan->p2pPairCounter;
     }
   }
-  for (int part = 0; part < nChannelsMax; part++) {
-    int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, part, comm->p2pnChannelsPerPeer, comm->nNodes,
-                                          comm->p2pChannelShiftSize);
-    plan->channelMask.masks[channelId / 64] |= uint64_t(1) << (channelId % 64);
-    // Each direction uses its first nChannels[dir] parts; track per-direction
-    // channels so the profiler emits KernelCh per direction (see profiler.cc).
-    if (profileP2p) {
-      for (int i = 0; i < 2; i++)
-        if (part < nChannels[i]) p2pDirChannelMask[i] |= uint64_t(1) << channelId;
-    }
-    // Add batch first.
-    int funcIdx = ncclDevFuncId_P2p(useLL128SendRecv);
-    if (funcIdx < 0) {
-      WARN("%s: unsupported collective. Please ensure the collective has been enabled in build.", __func__);
-      return ncclInvalidUsage;
-    }
-    addWorkBatchToPlan(comm, plan, channelId, ncclDevWorkTypeP2p, funcIdx, NCCL_PROGRESS_P2P_COUNTER_INDEX, workOffset,
-                       p2pRound, batchP2P);
-    // Add proxy ops.
-    for (int dir = 0; dir < nProxyOps; dir++) {
-      // Partition steps across channels.
-      int nParts = dir ? work->nSendChannels : work->nRecvChannels;
-      void* addr = dir ? work->sendAddr : work->recvAddr;
-      size_t bytes = dir ? work->sendBytes : work->recvBytes;
-      if (ncclProfilerProxyDiagEnabled()) {
-        proxyOps[dir].totalBytes = bytes;
+  {
+    // Channels this work runs on. Each direction places its parts from its own base, so the two
+    // directions share all of their channels when the bases are equal and only part of them when
+    // they are not. chanPart[c][dir] is the part direction dir has on channel c, or -1.
+    int chanPart[MAXCHANNELS][2];
+    int chanOrder[2 * MAXCHANNELS];
+    int nChanOrder = 0;
+    for (int c = 0; c < comm->p2pnChannels; c++) chanPart[c][0] = chanPart[c][1] = -1;
+    for (int part = 0; part < nChannelsMax; part++) {
+      for (int dir = 0; dir < 2; dir++) {
+        if (part >= nChannels[dir]) continue;
+        int c = ncclP2pChannelForPart(comm->p2pnChannels, base[dir], part, comm->p2pnChannelsPerPeer, comm->nNodes,
+                                      comm->p2pChannelShiftSize);
+        if (chanPart[c][0] < 0 && chanPart[c][1] < 0) chanOrder[nChanOrder++] = c;
+        chanPart[c][dir] = part;
       }
-      proxyOps[dir].recvbuff = nullptr;
-      if (nParts <= part) {
-        proxyOps[dir].nsteps = 0;
-      } else if (bytes == 0) {
-        proxyOps[dir].nsteps = 1;
-        proxyOps[dir].nbytes = 0;
-      } else {
-        size_t chunkDataSize = u32fp8Decode(dir ? work->sendChunkSize_u32fp8 : work->recvChunkSize_u32fp8);
-        size_t partBeg, partEnd;
-        ncclP2pPartBounds(nParts, part, bytes, &partBeg, &partEnd);
-        if (proxyOps[dir].reg) {
-          (dir ? proxyOps[dir].sendbuff : proxyOps[dir].recvbuff) = (uint8_t*)addr + partBeg;
-          (dir ? proxyOps[dir].sendMhandle : proxyOps[dir].recvMhandle) = handles[dir][part];
-          proxyOps[dir].nbytes = partEnd - partBeg;
-          proxyOps[dir].nsteps = DIVUP(proxyOps[dir].nbytes, NCCL_MAX_NET_SIZE);
+    }
+    for (int ci = 0; ci < nChanOrder; ci++) {
+      int channelId = chanOrder[ci];
+      plan->channelMask.masks[channelId / 64] |= uint64_t(1) << (channelId % 64);
+      // Each direction uses its first nChannels[dir] parts; track per-direction
+      // channels so the profiler emits KernelCh per direction (see profiler.cc).
+      if (profileP2p) {
+        for (int i = 0; i < 2; i++)
+          if (chanPart[channelId][i] >= 0) p2pDirChannelMask[i] |= uint64_t(1) << channelId;
+      }
+      // Add batch first.
+      int funcIdx = ncclDevFuncId_P2p(useLL128SendRecv);
+      if (funcIdx < 0) {
+        WARN("%s: unsupported collective. Please ensure the collective has been enabled in build.", __func__);
+        return ncclInvalidUsage;
+      }
+      addWorkBatchToPlan(comm, plan, channelId, ncclDevWorkTypeP2p, funcIdx, NCCL_PROGRESS_P2P_COUNTER_INDEX,
+                         workOffset, p2pRound, batchP2P);
+      // Add proxy ops.
+      for (int dir = 0; dir < nProxyOps; dir++) {
+        // Partition steps across channels.
+        int part = chanPart[channelId][dir];
+        int nParts = dir ? work->nSendChannels : work->nRecvChannels;
+        void* addr = dir ? work->sendAddr : work->recvAddr;
+        size_t bytes = dir ? work->sendBytes : work->recvBytes;
+        if (ncclProfilerProxyDiagEnabled()) {
+          proxyOps[dir].totalBytes = bytes;
+        }
+        proxyOps[dir].recvbuff = nullptr;
+        if (part < 0 || nParts <= part) {
+          proxyOps[dir].nsteps = 0;
+        } else if (bytes == 0) {
+          proxyOps[dir].nsteps = 1;
+          proxyOps[dir].nbytes = 0;
         } else {
-          proxyOps[dir].nsteps = divUp(partEnd - partBeg, chunkDataSize);
-          proxyOps[dir].nbytes = std::min(partEnd - partBeg, chunkDataSize);
+          size_t chunkDataSize = u32fp8Decode(dir ? work->sendChunkSize_u32fp8 : work->recvChunkSize_u32fp8);
+          size_t partBeg, partEnd;
+          ncclP2pPartBounds(nParts, part, bytes, &partBeg, &partEnd);
+          if (proxyOps[dir].reg) {
+            (dir ? proxyOps[dir].sendbuff : proxyOps[dir].recvbuff) = (uint8_t*)addr + partBeg;
+            (dir ? proxyOps[dir].sendMhandle : proxyOps[dir].recvMhandle) = handles[dir][part];
+            proxyOps[dir].nbytes = partEnd - partBeg;
+            proxyOps[dir].nsteps = DIVUP(proxyOps[dir].nbytes, NCCL_MAX_NET_SIZE);
+          } else {
+            proxyOps[dir].nsteps = divUp(partEnd - partBeg, chunkDataSize);
+            proxyOps[dir].nbytes = std::min(partEnd - partBeg, chunkDataSize);
+          }
+          if (proxyOps[dir].protocol == NCCL_PROTO_LL) {
+            // Convert data bytes to wire bytes (legacy LL carries one flag word per data word).
+            proxyOps[dir].nbytes *= 2;
+            proxyOps[dir].nbytes = roundUp(proxyOps[dir].nbytes, sizeof(union ncclLLFifoLine));
+          } else if (proxyOps[dir].protocol == NCCL_PROTO_LL128) {
+            // Convert data bytes to wire bytes (LL128 data lines carry an extra flag word).
+            proxyOps[dir].nbytes = divUp(proxyOps[dir].nbytes, comm->ll128DataElems * sizeof(uint64_t)) *
+                                   comm->ll128LineElems * sizeof(uint64_t);
+          }
         }
-        if (proxyOps[dir].protocol == NCCL_PROTO_LL) {
-          // Convert data bytes to wire bytes (legacy LL carries one flag word per data word).
-          proxyOps[dir].nbytes *= 2;
-          proxyOps[dir].nbytes = roundUp(proxyOps[dir].nbytes, sizeof(union ncclLLFifoLine));
-        } else if (proxyOps[dir].protocol == NCCL_PROTO_LL128) {
-          // Convert data bytes to wire bytes (LL128 data lines carry an extra flag word).
-          proxyOps[dir].nbytes = divUp(proxyOps[dir].nbytes, comm->ll128DataElems * sizeof(uint64_t)) *
-                                 comm->ll128LineElems * sizeof(uint64_t);
-        }
-      }
 
-      if (proxyOps[dir].nsteps != 0) {
-        // Calculate the opCount after adding batch since then the batch count will
-        // equal one plus the batch index this p2p settled in.
-        proxyOps[dir].channelId = channelId;
-        proxyOps[dir].opCount = uint64_t(comm->planner.wipPlan.channels[channelId].nWorkBatchesP2p) << 1 | 1;
-        proxyOps[dir].nChannels = nChannels[dir];
-        proxyOps[dir].nPeers = a2aMaxPeers;
-        proxyOps[dir].minPeers = a2aMinPeers;
-        NCCLCHECKGOTO(ncclAddProxyOpIfNeeded(comm, plan, &proxyOps[dir]), ret, cleanup);
+        if (proxyOps[dir].nsteps != 0) {
+          // Calculate the opCount after adding batch since then the batch count will
+          // equal one plus the batch index this p2p settled in.
+          proxyOps[dir].channelId = channelId;
+          proxyOps[dir].opCount = uint64_t(comm->planner.wipPlan.channels[channelId].nWorkBatchesP2p) << 1 | 1;
+          proxyOps[dir].nChannels = nChannels[dir];
+          proxyOps[dir].nPeers = a2aMaxPeers;
+          proxyOps[dir].minPeers = a2aMinPeers;
+          NCCLCHECKGOTO(ncclAddProxyOpIfNeeded(comm, plan, &proxyOps[dir]), ret, cleanup);
+        }
       }
     }
   }
@@ -1970,18 +2020,50 @@ static int calcP2pChannelCount(size_t totalSize, int minChannels, int maxChannel
   return nChannels;
 }
 
+// Parts one task can place, bounded the way addP2pToPlan bounds them: the task's own part count, or the
+// whole stride when a large network message replaces its copy-engine connector.
+static int rcclP2pTaskReservationParts(struct ncclComm* comm, struct ncclTaskP2p* task) {
+  int parts = rcclP2pTaskParts(comm, task->collAPI, task->root);
+  if (comm->p2pNet && task->bytes > rcclParamP2pNetThreshold() && rcclP2pTaskUsesCe(comm, task->collAPI, task->root))
+    parts = comm->p2pnChannelsPerPeer;
+  return parts;
+}
+
 static int rcclP2pReservationChannels(struct ncclComm* comm, struct ncclTaskP2p* recv, struct ncclTaskP2p* send) {
   int channels = 1;
   struct ncclTaskP2p* tasks[2] = {recv, send};
   for (int dir = 0; dir < 2; dir++) {
     if (tasks[dir] == nullptr) continue;
-    int taskChannels = rcclP2pTaskParts(comm, tasks[dir]->collAPI, tasks[dir]->root);
-    if (comm->p2pNet && tasks[dir]->bytes > rcclParamP2pNetThreshold() &&
-        rcclP2pTaskUsesCe(comm, tasks[dir]->collAPI, tasks[dir]->root))
-      taskChannels = comm->p2pnChannelsPerPeer;
-    channels = std::max(channels, taskChannels);
+    channels = std::max(channels, rcclP2pTaskReservationParts(comm, tasks[dir]));
   }
   return channels;
+}
+
+// Worst-case number of channels, and so of new work batches, one pair adds to a plan. The two directions
+// of a pair run on the union of their channel blocks (addP2pToPlan). The blocks coincide unless the
+// directions belong to collectives with different base scales (gather next to scatter or alltoall on a
+// halved comm), in which case they can be disjoint and the union is larger than either direction.
+// A self pair runs both directions on one block of the smaller part count.
+static int rcclP2pPairReservationChannels(struct ncclComm* comm, struct ncclTaskP2p* recv, struct ncclTaskP2p* send,
+                                          int p2pRound, int pairChannelsMax, bool selfPair) {
+  struct ncclTaskP2p* p2pTasks[2] = {recv, send};
+  int parts[2] = {0, 0};
+  for (int dir = 0; dir < 2; dir++) {
+    if (p2pTasks[dir]) parts[dir] = std::min(pairChannelsMax, rcclP2pTaskReservationParts(comm, p2pTasks[dir]));
+  }
+  if (selfPair && recv && send) {
+    return std::max(1, std::min(parts[0], parts[1]));
+  }
+  struct channelMasks channelMask = {};
+  for (int dir = 0; dir < 2; dir++) {
+    uint8_t base = rcclP2pWorkBase(comm, p2pRound, p2pTasks, dir);
+    for (int part = 0; part < parts[dir]; part++) {
+      int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, part, comm->p2pnChannelsPerPeer, comm->nNodes,
+                                            comm->p2pChannelShiftSize);
+      channelMask.masks[channelId / 64] |= uint64_t(1) << (channelId % 64);
+    }
+  }
+  return std::max(1, countOneBits(channelMask));
 }
 
 static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch, int* p2pRound,
@@ -2053,24 +2135,35 @@ static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch,
         comm->planner.nTasksP2pRecv -= 1;
       } else {
         // Isolated collective tasks have the same bounds in both directions.
+        // The stride bounds a pair's parts, as it always did. Only a halved single-node comm places
+        // more parts than the stride (gather uses the unhalved count), so only there
+        // does the bound follow the task's part count.
         int pairMaxCTAs = std::max(send ? send->maxCTAs : 0, recv ? recv->maxCTAs : 0);
-        int pairChannelsMax = std::min(comm->p2pnChannelsPerPeer, pairMaxCTAs);
+        int taskChannels = rcclP2pReservationChannels(comm, recv, send);
+        int pairPartsBound =
+          rcclP2pHalvedSingleNode(comm) ? std::max(comm->p2pnChannelsPerPeer, taskChannels) : comm->p2pnChannelsPerPeer;
+        int pairChannelsMax = std::min(pairPartsBound, pairMaxCTAs);
         int maxCTAs = std::min(planMaxCTAs, pairMaxCTAs);
+        struct ncclTaskP2p* p2pTasks[2] = {recv, send};
         if (maxCTAs < MAXCHANNELS) {
           // RCCL: multi-word channel mask, and the same round base / part mapping addP2pToPlan uses.
           struct channelMasks channelMask = plan->channelMask;
-          int base = ncclP2pChannelBaseForRound(comm, *p2pRound, rcclEffectiveP2pBatchEnable(comm));
-          for (int part = 0; part < pairChannelsMax; part++) {
-            int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, part, comm->p2pnChannelsPerPeer,
-                                                  comm->nNodes, comm->p2pChannelShiftSize);
-            channelMask.masks[channelId / 64] |= uint64_t(1) << (channelId % 64);
+          for (int dir = 0; dir < 2; dir++) {
+            uint8_t base = rcclP2pWorkBase(comm, *p2pRound, p2pTasks, dir);
+            for (int part = 0; part < pairChannelsMax; part++) {
+              int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, part, comm->p2pnChannelsPerPeer,
+                                                    comm->nNodes, comm->p2pChannelShiftSize);
+              channelMask.masks[channelId / 64] |= uint64_t(1) << (channelId % 64);
+            }
           }
           // The cap covers the union across peers, not just each peer's stripe.
           if (countOneBits(channelMask) > maxCTAs) return ncclSuccess;
         }
-        // Ensure room for worst case of one new batch per channel. Cap by both the round's
+        // Ensure room for worst case of one new batch per channel. Each direction is capped by both the round's
         // maxCTAs-derived pairChannelsMax and the CE-connector-aware per-task channel policy.
-        int reservationChannels = std::min(pairChannelsMax, rcclP2pReservationChannels(comm, recv, send));
+        // A mixed pair places work on the union of its two directions' blocks, so reserve that union.
+        int reservationChannels = rcclP2pPairReservationChannels(comm, recv, send, *p2pRound, pairChannelsMax,
+                                                                 /*selfPair=*/sendRank == comm->rank);
         if (!ncclTestBudget(budget, plan->nWorkBatches + reservationChannels,
                             plan->workBytes + sizeof(struct ncclDevWorkP2p))) {
           if (plan->nWorkBatches == 0) {
@@ -2082,7 +2175,6 @@ static ncclResult_t scheduleP2pTasksToPlan(struct ncclComm* comm, int* p2pEpoch,
           return ncclSuccess;
         }
         planMaxCTAs = maxCTAs;
-        struct ncclTaskP2p* p2pTasks[2] = {recv, send};
         NCCLCHECK(addP2pToPlan(comm, plan, std::min(minChannelsPerPeer, pairChannelsMax), pairChannelsMax, *p2pRound,
                                sendRank, sendBuff, sendBytes, recvRank, recvBuff, recvBytes, send ? send->opCount : 0,
                                recv ? recv->opCount : 0, p2pTasks));
@@ -4476,56 +4568,56 @@ static ncclResult_t p2pTaskAppend(struct ncclComm* comm, struct ncclInfo* info, 
       // planner->peers[peer].send/recvSeen is private to each comm, so we need to set it anyway.
       // Leave it clear when only some parts are connected, so a later task to this peer that uses
       // all of them still connects the rest.
-      if (nParts == comm->p2pnChannelsPerPeer || connIndex == NCCL_CONN_IDX_P2P_CE) seen = true;
+      // A halved single-node comm can carry a gather block and an alltoall block for the same peer,
+      // so a flag set by one collective would hide the other's channels from later tasks. A CE
+      // connector has one block, so it can be marked.
+      if ((nParts == comm->p2pnChannelsPerPeer && !rcclP2pHalvedSingleNode(comm)) ||
+          connIndex == NCCL_CONN_IDX_P2P_CE) {
+        seen = true;
+      }
       int round = 0;
       while (peer != (isSendNotRecv ? comm->p2pSchedule[round].sendRank : comm->p2pSchedule[round].recvRank)) {
         round += 1;
       }
-      uint8_t base = ncclP2pChannelBaseForRound(comm, round, rcclEffectiveP2pBatchEnable(comm));
+      // This collective's own block: the work places each direction from its own collective's
+      // scale (see rcclP2pWorkBase), so no other block is needed.
+      uint8_t base = rcclP2pScaledRoundBase(comm, round, rcclEffectiveP2pBatchEnable(comm),
+                                            rcclP2pBaseScale(comm, collAPI));
       for (int c = 0; c < nParts; c++) {
-          int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, c, comm->p2pnChannelsPerPeer, comm->nNodes,
-                                                comm->p2pChannelShiftSize);
-          if (isSendNotRecv) {
-            if (comm->channels[channelId].peers[peer]->send[connIndex].hasSeen == 0) {
-              // P2P uses only 1 connector
-              // the send/recv connector is shared among split shared comms. We need to set hasSeen to
-              // 1 in order to avoid duplicate connection setup if user group sendrecv ops with split
-              // shared comms together.
-              comm->channels[channelId].peers[peer]->send[connIndex].hasSeen = 1;
-              comm->channels[channelId].peers[peer]->send[connIndex].p2pOnly = 1;
-              // comm->connectSend[peer] |= (1UL<<channelId);
-              comm->connectSend[peer + CHANNEL_MASK_OFFSET(comm->nRanks, connIndex)].masks[channelId / 64] |=
-                (1UL << (channelId % 64));
-              ncclGroupCommPreconnect(comm);
-            }
-            if (comm->p2pNet && comm->channels[channelId].peers[peer]->send[NCCL_CONN_IDX_P2P_NET].hasSeen == 0) {
-              comm->channels[channelId].peers[peer]->send[NCCL_CONN_IDX_P2P_NET].hasSeen = 1;
-              comm->channels[channelId].peers[peer]->send[NCCL_CONN_IDX_P2P_NET].p2pOnly = 1;
-              // comm->connectSend[peer+comm->nRanks*NCCL_CONN_IDX_P2P_NET] |= (1UL<<channelId);
-              comm->connectSend[peer + comm->nRanks * NCCL_CONN_IDX_P2P_NET].masks[channelId / 64] |=
-                (1UL << (channelId % 64));
-              ncclGroupCommPreconnect(comm);
-            }
-          } else {
-            if (comm->channels[channelId].peers[peer]->recv[connIndex].hasSeen == 0) {
-              // P2P uses only 1 connector
-              comm->channels[channelId].peers[peer]->recv[connIndex].hasSeen = 1;
-              comm->channels[channelId].peers[peer]->recv[connIndex].p2pOnly = 1;
-              // comm->connectRecv[peer] |= (1UL<<channelId);
-              comm->connectRecv[peer + CHANNEL_MASK_OFFSET(comm->nRanks, connIndex)].masks[channelId / 64] |=
-                (1UL << (channelId % 64));
-              ncclGroupCommPreconnect(comm);
-            }
-            if (comm->p2pNet && comm->channels[channelId].peers[peer]->recv[NCCL_CONN_IDX_P2P_NET].hasSeen == 0) {
-              comm->channels[channelId].peers[peer]->recv[NCCL_CONN_IDX_P2P_NET].hasSeen = 1;
-              comm->channels[channelId].peers[peer]->recv[NCCL_CONN_IDX_P2P_NET].p2pOnly = 1;
-              // comm->connectRecv[peer+comm->nRanks*NCCL_CONN_IDX_P2P_NET] |= (1UL<<channelId);
-              comm->connectRecv[peer + comm->nRanks * NCCL_CONN_IDX_P2P_NET].masks[channelId / 64] |=
-                (1UL << (channelId % 64));
-              ncclGroupCommPreconnect(comm);
-            }
+        int channelId = ncclP2pChannelForPart(comm->p2pnChannels, base, c, comm->p2pnChannelsPerPeer, comm->nNodes,
+                                              comm->p2pChannelShiftSize);
+        if (isSendNotRecv) {
+          if (comm->channels[channelId].peers[peer]->send[connIndex].hasSeen == 0) {
+            comm->channels[channelId].peers[peer]->send[connIndex].hasSeen = 1;
+            comm->channels[channelId].peers[peer]->send[connIndex].p2pOnly = 1;
+            comm->connectSend[peer + CHANNEL_MASK_OFFSET(comm->nRanks, connIndex)].masks[channelId / 64] |=
+              (1UL << (channelId % 64));
+            ncclGroupCommPreconnect(comm);
+          }
+          if (comm->p2pNet && comm->channels[channelId].peers[peer]->send[NCCL_CONN_IDX_P2P_NET].hasSeen == 0) {
+            comm->channels[channelId].peers[peer]->send[NCCL_CONN_IDX_P2P_NET].hasSeen = 1;
+            comm->channels[channelId].peers[peer]->send[NCCL_CONN_IDX_P2P_NET].p2pOnly = 1;
+            comm->connectSend[peer + comm->nRanks * NCCL_CONN_IDX_P2P_NET].masks[channelId / 64] |=
+              (1UL << (channelId % 64));
+            ncclGroupCommPreconnect(comm);
+          }
+        } else {
+          if (comm->channels[channelId].peers[peer]->recv[connIndex].hasSeen == 0) {
+            comm->channels[channelId].peers[peer]->recv[connIndex].hasSeen = 1;
+            comm->channels[channelId].peers[peer]->recv[connIndex].p2pOnly = 1;
+            comm->connectRecv[peer + CHANNEL_MASK_OFFSET(comm->nRanks, connIndex)].masks[channelId / 64] |=
+              (1UL << (channelId % 64));
+            ncclGroupCommPreconnect(comm);
+          }
+          if (comm->p2pNet && comm->channels[channelId].peers[peer]->recv[NCCL_CONN_IDX_P2P_NET].hasSeen == 0) {
+            comm->channels[channelId].peers[peer]->recv[NCCL_CONN_IDX_P2P_NET].hasSeen = 1;
+            comm->channels[channelId].peers[peer]->recv[NCCL_CONN_IDX_P2P_NET].p2pOnly = 1;
+            comm->connectRecv[peer + comm->nRanks * NCCL_CONN_IDX_P2P_NET].masks[channelId / 64] |=
+              (1UL << (channelId % 64));
+            ncclGroupCommPreconnect(comm);
           }
         }
+      }
         // A direct CE task may switch to the P2P-NET connector at plan time for
         // large messages. Keep that connector's masks uncapped while the CE
         // connector itself stays within its per-peer resource limit.

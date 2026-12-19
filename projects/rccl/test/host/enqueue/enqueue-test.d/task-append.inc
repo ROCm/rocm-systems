@@ -850,6 +850,120 @@ TEST_F(EnqueueMicrotest, PlannerSetCapturingGraph_StreamsFromDifferentGraphs_Are
   EXPECT_FALSE(ncclCudaGraphValid(sc.cc.get()->planner.capturingGraph));
 }
 
+namespace {
+constexpr int kAppendRanks = 4;
+constexpr int kAppendRank = 1;
+constexpr int kAppendPeer = 2;  // round 1 as a send target and round 3 as a recv source
+constexpr int kAppendSendRound = 1;
+constexpr int kAppendRecvRound = 3;
+constexpr int kAppendChannels = 64;
+constexpr int kAppendStride = 4;
+constexpr int kAppendBase = 16;
+constexpr int kAppendConnIndex = 1;
+
+// A halved single-node MLOPart comm (Base 16, stride 4) with the schedule, channel and connect state that
+// p2pTaskAppend's preconnect walks, so the channels it claims can be read back off the connect masks.
+struct P2pAppendScene : CeAppendScene {
+  std::vector<std::remove_pointer_t<decltype(ncclComm::p2pSchedule)>> schedule;
+  std::vector<ncclKernelPlanner::Peer> peers;
+  std::vector<struct channelMasks> connectSend;
+  std::vector<struct channelMasks> connectRecv;
+  std::vector<ncclChannelPeer> channelPeers;
+  std::vector<ncclChannelPeer*> peerSlots;
+  float buffer[256] = {};
+
+  P2pAppendScene()
+    : schedule(kAppendRanks),
+      peers(kAppendRanks),
+      connectSend(kAppendRanks * NCCL_MAX_CONNS),
+      connectRecv(kAppendRanks * NCCL_MAX_CONNS),
+      channelPeers(static_cast<size_t>(kAppendChannels) * kAppendRanks),
+      peerSlots(static_cast<size_t>(kAppendChannels) * kAppendRanks) {
+    ncclComm* c = cc.get();
+    c->rank = kAppendRank;
+    c->nRanks = kAppendRanks;
+    c->nNodes = 1;
+    c->hasMloPart = true;
+    c->p2pnChannels = kAppendChannels;
+    c->p2pnChannelsPerPeer = kAppendStride;
+    c->p2pnChannelsPerPeerBase = kAppendBase;
+    c->p2pChannelShiftSize = 0;
+    c->config.maxCTAs = NCCL_CONFIG_UNDEF_INT;
+    for (int round = 0; round < kAppendRanks; round++) {
+      schedule[round].sendRank = (kAppendRank + round) % kAppendRanks;
+      schedule[round].recvRank = (kAppendRank - round + kAppendRanks) % kAppendRanks;
+    }
+    c->p2pSchedule = schedule.data();
+    c->planner.peers = peers.data();
+    c->connectSend = connectSend.data();
+    c->connectRecv = connectRecv.data();
+    for (int channelId = 0; channelId < kAppendChannels; channelId++) {
+      for (int peer = 0; peer < kAppendRanks; peer++) {
+        size_t slot = static_cast<size_t>(channelId) * kAppendRanks + peer;
+        peerSlots[slot] = &channelPeers[slot];
+      }
+      c->channels[channelId].peers = &peerSlots[static_cast<size_t>(channelId) * kAppendRanks];
+    }
+    c->preconnectNext = reinterpret_cast<ncclComm*>(0x1);  // ncclGroupCommPreconnect only acts on this value
+    ncclMemoryPoolConstruct(&c->memPool_ncclTaskP2p);
+  }
+  ~P2pAppendScene() { ncclGroupCommPreconnectHead = nullptr; }
+
+  ncclResult_t Append(bool isSendNotRecv, ncclFunc_t collAPI) {
+    ncclInfo info = MakeCollInfo(cc.get(), /*decisionValid=*/false, NCCL_ALGO_RING);
+    info.stream = kRawStream;
+    info.collConfig.maxCTAs = NCCL_CONFIG_UNDEF_INT;
+    return p2pTaskAppend(cc.get(), &info, isSendNotRecv ? ncclFuncSend : ncclFuncRecv, collAPI, buffer, 256,
+                         ncclFloat32, kAppendPeer, /*allowUB=*/false);
+  }
+  bool Seen(bool isSendNotRecv) {
+    return isSendNotRecv ? peers[kAppendPeer].sendSeen : peers[kAppendPeer].recvSeen;
+  }
+  std::vector<int> Claimed(bool isSendNotRecv) {
+    const struct channelMasks& mask = (isSendNotRecv ? connectSend : connectRecv)[kAppendPeer + CHANNEL_MASK_OFFSET(
+                                                                                    kAppendRanks, kAppendConnIndex)];
+    std::vector<int> channelIds;
+    for (int channelId = 0; channelId < MAXCHANNELS; channelId++) {
+      if (mask.masks[channelId / 64] & (1ULL << (channelId % 64))) channelIds.push_back(channelId);
+    }
+    return channelIds;
+  }
+  ncclConnector& Conn(bool isSendNotRecv, int channelId) {
+    ncclChannelPeer& peer = channelPeers[static_cast<size_t>(channelId) * kAppendRanks + kAppendPeer];
+    return isSendNotRecv ? peer.send[kAppendConnIndex] : peer.recv[kAppendConnIndex];
+  }
+};
+}  // namespace
+
+// On a halved single-node comm alltoall takes the stride (4 parts, base = round) and gather takes Base
+// (16 parts, base = round * 4), so one peer needs both blocks. The side must not be marked seen after the
+// alltoall, or the gather would skip its blocks.
+TEST_F(EnqueueMicrotest, P2pTaskAppend_HalvedMloPart_AlltoAllThenGatherToOnePeer_ConnectsBothBlocks) {
+  for (bool isSendNotRecv : {true, false}) {
+    P2pAppendScene sc;
+    const int round = isSendNotRecv ? kAppendSendRound : kAppendRecvRound;
+    std::vector<int> alltoallChannels;
+    std::vector<int> gatherChannels;
+    for (int part = 0; part < kAppendStride; part++) alltoallChannels.push_back(round * kAppendStride + part);
+    for (int part = 0; part < kAppendBase; part++) gatherChannels.push_back(round * kAppendBase + part);
+    std::vector<int> bothBlocks = alltoallChannels;
+    bothBlocks.insert(bothBlocks.end(), gatherChannels.begin(), gatherChannels.end());
+
+    ASSERT_EQ(ncclSuccess, sc.Append(isSendNotRecv, ncclFuncAlltoAll));
+    EXPECT_FALSE(sc.Seen(isSendNotRecv)) << "side " << isSendNotRecv;
+    EXPECT_EQ(alltoallChannels, sc.Claimed(isSendNotRecv)) << "side " << isSendNotRecv;
+    EXPECT_EQ(sc.cc.get(), ncclGroupCommPreconnectHead) << "side " << isSendNotRecv;
+
+    ASSERT_EQ(ncclSuccess, sc.Append(isSendNotRecv, ncclFuncGather));
+    EXPECT_FALSE(sc.Seen(isSendNotRecv)) << "side " << isSendNotRecv;
+    EXPECT_EQ(bothBlocks, sc.Claimed(isSendNotRecv)) << "side " << isSendNotRecv;
+    for (int channelId : bothBlocks) {
+      EXPECT_EQ(1, sc.Conn(isSendNotRecv, channelId).hasSeen)
+        << "side " << isSendNotRecv << " channel " << channelId;
+    }
+  }
+}
+
 // ===========================================================================
 // graphUsageMode warning -- collTaskAppend, p2pTaskAppend and ceCollTaskAppend log it, profiler.cc does not
 // ===========================================================================
