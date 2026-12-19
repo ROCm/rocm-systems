@@ -107,13 +107,20 @@ def find_bitcode(chip: str | None = None) -> Path:
     """
     if chip is None:
         chip = flydsl_target_chip()
+    explicit = os.environ.get("RCCL_DEVICE_BC")
     tried: list[str] = []
     for label, path in _candidates(chip):
+        # An explicit $RCCL_DEVICE_BC that resolves to nothing is an error, not
+        # a reason to pick up some other build from $RCCL_HOME or $ROCM_PATH.
+        if explicit and not label.startswith("$RCCL_DEVICE_BC"):
+            break
         tried.append(f"  {label} -> {path}")
         if path.is_file():
             return path
 
     searched = "\n".join(tried) if tried else "  (no relevant env vars set)"
+    if explicit:
+        searched += "\n  ($RCCL_DEVICE_BC is set, so $RCCL_HOME and $ROCM_PATH were not searched)"
     arch = chip or "<arch>"
     raise RcclBitcodeError(
         f"could not locate {_BC_NAME}"
@@ -184,8 +191,11 @@ def bitcode_code_object_version(bc: Path | str) -> int:
 # ``abi=600`` in a pass-pipeline fragment (FlyDSL <= 0.5.x before 0.5.5) and
 # ``abi = "600"`` inside a ``#rocdl.target<...>`` attribute (FlyDSL >= 0.5.5).
 _ABI_RE = re.compile(r'\babi\s*=\s*"?(\d+)"?')
+# A processor name, suffix included (gfx1250-strict, gfx9-4-generic); target-ID
+# features follow a ':' and are not part of it.
+_GFX = r"gfx[0-9a-z]+(?:-[0-9a-z]+)*"
 # ``chip=gfx950`` in the pipeline fragment, ``chip = "gfx950"`` in the attribute.
-_CHIP_RE = re.compile(r'\bchip\s*=\s*"?(gfx[0-9a-z]+)')
+_CHIP_RE = re.compile(r'\bchip\s*=\s*"?(' + _GFX + ")")
 
 
 def _abi_from_backend(backend) -> tuple[int | None, list[str]]:
@@ -293,7 +303,7 @@ def check_abi(bc: Path | str, *, strict: bool = True) -> tuple[int, int]:
     return bc_cov, fly_cov
 
 
-_TARGET_CPU_RE = re.compile(r'"target-cpu"="(gfx[0-9a-z]+)')
+_TARGET_CPU_RE = re.compile(r'"target-cpu"="(' + _GFX + ')"')
 
 
 def _disassemble(bc: Path | str) -> str:
