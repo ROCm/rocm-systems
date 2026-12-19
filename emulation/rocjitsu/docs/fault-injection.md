@@ -237,14 +237,15 @@ This check does not resolve relocation values or add ABI qualification.
 
 The Drop ownership profile admits closed direct CFGs with independent kernel
 entries. It rejects shared helpers/calls, indirect or unresolved flow,
-firmware-preload entries, and declared executable owners outside the analyzed
-text. LDS uses complete ownership facts for supported shared-helper, recovered-call
-and CDNA preload profiles as described below. Non-aliasing unselected sections
-are preserved; their executable flag alone
-does not imply another text section. Additional allocated executable sections
-must decode completely and satisfy the shared source checks before discovery
-can return an inventory. Detailed admission and diagnostics are in
-the [source context](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/fault_mutation_context.cpp)
+firmware-preload entries, and a declared descriptor owner that does not resolve
+in its owner inventory. LDS uses complete ownership facts for supported
+shared-helper, recovered-call and CDNA preload profiles as described below.
+Non-aliasing unselected sections are preserved. An object with an executable
+section other than `.text` is refused before discovery (see the ELF layout
+assumptions in [dbi-design.md](dbi-design.md#elf-layout-assumptions)); that
+limits executable sections, not where loaded code lives. Detailed admission and
+diagnostics are in the
+[source context](../lib/rocjitsu/src/rocjitsu/code/patch/fault_injection/fault_mutation_context.cpp)
 and [shared Instrumentor contract](../lib/rocjitsu/src/rocjitsu/code/patch/instrumentor.h).
 
 The LDS address profiles cover these exact instruction families:
@@ -349,6 +350,10 @@ implemented; see [replacement validation](dbi-design.md#instruction-replacement)
 
 Retained direct branches also reject when growth moves their source and
 destination differently, including later allocated sections and loaded tails.
+They also reject when either end lies where growth cannot place it: the old end
+of `.text`, the range above it before the first moved section or LOAD, or past
+the last LOAD. A fallthrough off the
+end of `.text` is such an edge.
 Full-text source facts include unreachable references, so discovery may succeed
 while apply rejects the complete Drop batch.
 

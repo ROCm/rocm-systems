@@ -2537,31 +2537,19 @@ TranslatedCodeObject BinaryTranslator::translate_impl(const AmdGpuCodeObject &ob
     }
   }
 
-  if (!has_supported_executable_section_layout(obj)) {
+  // Translation rearranges and grows .text, which relies on every ElfAssumption: among them one
+  // allocated executable section named .text, and relocation sections ROCr can dispatch with no
+  // R_AMDGPU_NONE in a dynamic one. Check them before examining any record.
+  ElfAssumption broken_assumption = ElfAssumption::OneExecutableText;
+  const FailureOr<RewritableCodeObject> rewritable =
+      RewritableCodeObject::verify(obj, broken_assumption);
+  if (rewritable.failed()) {
     append_error(result.diagnostics, DiagnosticKind::Legalization,
-                 "translation requires exactly one allocated executable section named .text");
+                 "code object is not rewritable: " +
+                     std::string(elf_assumption_message(broken_assumption)));
     return leave_unchanged();
   }
-
-  CodeObjectPatcher patcher(obj);
-
-  // Reject relocation-section metadata ROCr cannot materialize before examining
-  // individual records. ROCr then processes target-less SHT_RELA sections as
-  // dynamic relocations and rejects R_AMDGPU_NONE there; reject that form by
-  // record identity before place, symbol, executable-entry, or data-only handling.
-  if (patcher.has_malformed_rocr_relocation_section()) {
-    append_error(result.diagnostics, DiagnosticKind::Legalization,
-                 "code object has malformed ROCr relocation-section metadata; a nonzero "
-                 "SHT_NULL or out-of-range sh_info cannot identify a relocation target");
-    return leave_unchanged();
-  }
-
-  if (patcher.has_rocr_rejected_none_relocation()) {
-    append_error(result.diagnostics, DiagnosticKind::Legalization,
-                 "code object has R_AMDGPU_NONE outside a valid explicit-target relocation "
-                 "section; ROCr rejects this dynamic relocation form");
-    return leave_unchanged();
-  }
+  CodeObjectPatcher patcher(rewritable.value());
 
   auto text = patcher.text_bytes();
   if (auto refusal = translation_refusal(patcher, guest_arch_, host_arch_, target_mach_, options_,

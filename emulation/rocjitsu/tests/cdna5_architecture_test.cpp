@@ -201,6 +201,7 @@ std::vector<uint8_t> make_minimal_cdna5_elf(uint32_t elf_machine, std::span<cons
   text_shdr.sh_name = text_name;
   text_shdr.sh_type = SHT_PROGBITS;
   text_shdr.sh_flags = SHF_ALLOC | SHF_EXECINSTR;
+  text_shdr.sh_addr = text_offset;
   text_shdr.sh_offset = text_offset;
   text_shdr.sh_size = text.size();
   text_shdr.sh_addralign = alignof(uint32_t);
@@ -221,7 +222,7 @@ std::vector<uint8_t> make_minimal_cdna5_elf(uint32_t elf_machine, std::span<cons
   ehdr.e_ident[EI_VERSION] = 1;
   ehdr.e_ident[EI_OSABI] = ELFOSABI_AMDGPU_HSA;
   ehdr.e_ident[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
-  ehdr.e_type = ET_REL;
+  ehdr.e_type = ET_DYN;
   ehdr.e_machine = EM_AMDGPU;
   ehdr.e_version = 1;
   ehdr.e_shoff = shoff;

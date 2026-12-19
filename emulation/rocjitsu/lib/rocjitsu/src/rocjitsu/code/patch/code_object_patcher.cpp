@@ -61,6 +61,11 @@ namespace kd = rocjitsu::amdhsa;
   return phdrs;
 }
 
+template <typename Record>
+[[nodiscard]] bool same_records(std::span<const Record> lhs, std::span<const Record> rhs) {
+  return std::ranges::equal(std::as_bytes(lhs), std::as_bytes(rhs));
+}
+
 void write_elf_tables(std::vector<uint8_t> &image, const Elf64_Ehdr &ehdr,
                       std::span<const Elf64_Shdr> shdrs, std::span<const Elf64_Phdr> phdrs) {
   assert(image.size() >= sizeof(Elf64_Ehdr) && "ELF header out of bounds");
@@ -1115,48 +1120,80 @@ build_text_placement_index(uint64_t old_text_size, uint64_t new_text_size,
   return false;
 }
 
-/// @brief Shift `R_AMDGPU_RELATIVE64` addends that name an address past the growing `.text`.
+/// @brief Rewrite the relocation fields that name addresses past the growing `.text`, as @p plan
+/// moves them, in every relocation whose write address is an address: the write address, and an
+/// `R_AMDGPU_RELATIVE64` addend at or above the old `.text` end.
 ///
-/// @details Growing `.text` moves every allocated section above it, and the loader computes a
-/// relative relocation as load bias plus addend -- so an addend naming a moved section still names
-/// where that section used to be. The sibling pass above moves the relocation's *place*; this moves
-/// what it *points at*. Without it a C++ object's vptr slot is written with the pre-growth vtable
-/// address, and the first virtual call reads its function pointers out of whatever now occupies
-/// that memory.
-///
-/// Addends into `.text` are deliberately untouched: those name code, which does not simply shift,
-/// and relocate_relative_text_addends() rewrites them through the block placement map instead. The
-/// two are disjoint because a `.text` addend is below @p old_text_end_vaddr by construction.
-void shift_relative_addends_into_moved_sections(std::vector<uint8_t> &image, const Elf64_Ehdr &ehdr,
+/// @details The loader computes a relative relocation as load bias plus addend, so an addend naming
+/// moved storage must move with it. Without that, a C++ object's vptr slot is written with the
+/// pre-growth vtable address. Addends into `.text` name code, which
+/// relocate_relative_text_addends() moves through the block placement map instead, as
+/// relocate_text_symbols() moves the `.text` symbols other records name. Both find these records
+/// through sections and see every loader write, because each lies in an allocated data section
+/// (ElfAssumption::LoaderWritesInData). A record the loader ignores makes no write, so the plan
+/// moves its write address when it can and leaves it otherwise. Runs before any byte moves and
+/// writes nothing unless the plan can carry every other address.
+[[nodiscard]] bool relocate_addresses_past_text(std::vector<uint8_t> &image, const Elf64_Ehdr &ehdr,
                                                 std::span<const Elf64_Shdr> shdrs,
-                                                uint64_t old_text_end_vaddr, uint64_t delta) {
-  if (delta == 0) {
-    return;
-  }
+                                                const TextGrowthPlan &plan) {
+  struct Rewrite {
+    uint64_t file_offset = 0;
+    Elf64_Rela record = {};
+    uint64_t size = 0;
+  };
+  std::vector<Rewrite> rewrites;
+  TextGrowthRefusal reason = TextGrowthRefusal::InvalidLayout;
   for (const Elf64_Shdr &relocs : shdrs) {
-    if (relocs.sh_type != SHT_RELA || relocs.sh_entsize != sizeof(Elf64_Rela) ||
+    const bool has_addends = relocs.sh_type == SHT_RELA;
+    if ((!has_addends && relocs.sh_type != SHT_REL) ||
+        relocs.sh_entsize != (has_addends ? sizeof(Elf64_Rela) : sizeof(Elf64_Rel)) ||
         !image_contains_range(image.size(), relocs.sh_offset, relocs.sh_size)) {
       continue;
     }
-    const size_t count = relocs.sh_size / sizeof(Elf64_Rela);
+    // ET_DYN places are virtual addresses unless the section targets nonallocated metadata.
+    const bool places_are_addresses =
+        ehdr.e_type == ET_DYN &&
+        (relocs.sh_info == SHN_UNDEF ||
+         (relocs.sh_info < shdrs.size() && (shdrs[relocs.sh_info].sh_flags & SHF_ALLOC) != 0));
+    const RocrRelocationSectionMode mode = classify_rocr_relocation_section(ehdr, shdrs, relocs);
+    const size_t count = relocs.sh_size / relocs.sh_entsize;
     for (size_t i = 0; i < count; ++i) {
-      const uint64_t place = relocs.sh_offset + i * sizeof(Elf64_Rela);
-      Elf64_Rela rela{};
-      std::memcpy(&rela, image.data() + place, sizeof(rela));
-      if (elf_reloc_type(rela.r_info) != R_AMDGPU_RELATIVE64 || rela.r_addend < 0) {
-        continue;
+      const uint64_t file_offset = relocs.sh_offset + i * relocs.sh_entsize;
+      Elf64_Rela record{};
+      std::memcpy(&record, image.data() + file_offset, relocs.sh_entsize);
+      const Elf64_Rela original = record;
+      if (places_are_addresses && has_addends &&
+          elf_reloc_type(record.r_info) == R_AMDGPU_RELATIVE64 && record.r_addend >= 0 &&
+          static_cast<uint64_t>(record.r_addend) >= plan.text_end_vaddr()) {
+        const FailureOr<uint64_t> addend =
+            plan.relocated(static_cast<uint64_t>(record.r_addend), reason);
+        if (addend.failed() ||
+            addend.value() > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+          return false;
+        }
+        record.r_addend = static_cast<int64_t>(addend.value());
       }
-      if (!elf_relocation_place_is_allocated(ehdr, shdrs, relocs, rela.r_offset)) {
-        continue;
+      if (places_are_addresses) {
+        const FailureOr<uint64_t> place = plan.relocated_place(record.r_offset, reason);
+        if (place.failed()) {
+          if (classify_rocr_none_relocation(mode, record.r_info) ==
+              RocrNoneRelocationAction::Ignored) {
+            continue;
+          }
+          return false;
+        }
+        record.r_offset = place.value();
       }
-      const auto addend = static_cast<uint64_t>(rela.r_addend);
-      if (addend < old_text_end_vaddr || addend > std::numeric_limits<uint64_t>::max() - delta) {
-        continue;
+      if (record.r_offset != original.r_offset || record.r_addend != original.r_addend) {
+        rewrites.push_back(
+            {.file_offset = file_offset, .record = record, .size = relocs.sh_entsize});
       }
-      rela.r_addend = static_cast<int64_t>(addend + delta);
-      std::memcpy(image.data() + place, &rela, sizeof(rela));
     }
   }
+  for (const Rewrite &rewrite : rewrites) {
+    std::memcpy(image.data() + rewrite.file_offset, &rewrite.record, rewrite.size);
+  }
+  return true;
 }
 
 void shift_relocation_offsets_in_moved_sections(std::vector<uint8_t> &image, const Elf64_Ehdr &ehdr,
@@ -1218,6 +1255,23 @@ void shift_relocation_offsets_in_moved_sections(std::vector<uint8_t> &image, con
   }
 }
 
+// AMDHSA descriptors are named "<kernel>.kd". An unnamed 64-byte global object is ambiguous, so
+// the ABI suffix is required instead of treating stripped or minimized symbol records as
+// descriptors.
+[[nodiscard]] bool has_kernel_descriptor_name(const Elf64_Sym &symbol, const char *strtab,
+                                              size_t strtab_size) {
+  if (strtab == nullptr || strtab_size == 0 || symbol.st_name == 0) {
+    return false;
+  }
+  if (symbol.st_name >= strtab_size) {
+    return false;
+  }
+
+  const char *name = strtab + symbol.st_name;
+  const size_t len = strnlen(name, strtab_size - symbol.st_name);
+  return len > 3 && std::memcmp(name + len - 3, ".kd", 3) == 0;
+}
+
 [[nodiscard]] bool kernel_descriptor_symbol(const Elf64_Sym &symbol, const char *strtab,
                                             size_t strtab_size) {
   if (symbol.st_size != sizeof(KD)) {
@@ -1230,20 +1284,37 @@ void shift_relocation_offsets_in_moved_sections(std::vector<uint8_t> &image, con
       elf_symbol_bind(symbol.st_info) != kElfSymbolBindGlobal) {
     return false;
   }
+  return has_kernel_descriptor_name(symbol, strtab, strtab_size);
+}
 
-  // AMDHSA descriptors are named "<kernel>.kd". An unnamed 64-byte global
-  // object is ambiguous, so require the ABI suffix instead of treating stripped
-  // or minimized symbol records as descriptors.
-  if (strtab == nullptr || strtab_size == 0 || symbol.st_name == 0) {
-    return false;
+// File offset of the kernel descriptor @p symbol names, when the patcher can repair its entry
+// offset: kernel_descriptor_symbol() holds and the descriptor bytes lie in the image, in the
+// section the symbol names. The ElfAssumption check and the repair both use it, so they recognize
+// the same descriptors.
+[[nodiscard]] std::optional<uint64_t>
+repairable_kernel_descriptor(std::span<const uint8_t> image, std::span<const Elf64_Shdr> shdrs,
+                             const Elf64_Sym &symbol, const char *strtab, size_t strtab_size) {
+  if (!kernel_descriptor_symbol(symbol, strtab, strtab_size) || symbol.st_shndx == SHN_UNDEF ||
+      symbol.st_shndx == SHN_ABS || symbol.st_shndx >= shdrs.size()) {
+    return std::nullopt;
   }
-  if (symbol.st_name >= strtab_size) {
-    return false;
-  }
+  return kernel_descriptor_file_offset(shdrs, image.size(), symbol);
+}
 
-  const char *name = strtab + symbol.st_name;
-  const size_t len = strnlen(name, strtab_size - symbol.st_name);
-  return len > 3 && std::strcmp(name + len - 3, ".kd") == 0;
+// The string table a symbol table links to, or an empty span when the link or its bytes are
+// outside the image.
+[[nodiscard]] std::span<const char> symbol_string_table(std::span<const uint8_t> image,
+                                                        std::span<const Elf64_Shdr> shdrs,
+                                                        const Elf64_Shdr &symtab) {
+  if (symtab.sh_link >= shdrs.size()) {
+    return {};
+  }
+  const Elf64_Shdr &strtab = shdrs[symtab.sh_link];
+  if (!image_contains_range(image.size(), strtab.sh_offset, strtab.sh_size)) {
+    return {};
+  }
+  return {reinterpret_cast<const char *>(image.data() + strtab.sh_offset),
+          static_cast<size_t>(strtab.sh_size)};
 }
 
 void adjust_kernel_descriptor_entry_offsets_in_moved_sections(
@@ -1269,57 +1340,280 @@ void adjust_kernel_descriptor_entry_offsets_in_moved_sections(
       continue;
     }
 
-    const char *strtab = nullptr;
-    size_t strtab_size = 0;
-    if (symtab.sh_link < shdrs.size()) {
-      const Elf64_Shdr &strtab_shdr = shdrs[symtab.sh_link];
-      if (image_contains_range(image.size(), strtab_shdr.sh_offset, strtab_shdr.sh_size)) {
-        strtab = reinterpret_cast<const char *>(image.data() + strtab_shdr.sh_offset);
-        strtab_size = strtab_shdr.sh_size;
-      }
-    }
-
+    const std::span<const char> strtab = symbol_string_table(image, shdrs, symtab);
     const size_t count = symtab.sh_size / sizeof(Elf64_Sym);
     for (size_t i = 0; i < count; ++i) {
       const uint64_t symbol_offset = symtab.sh_offset + i * sizeof(Elf64_Sym);
       Elf64_Sym symbol{};
       std::memcpy(&symbol, image.data() + symbol_offset, sizeof(symbol));
 
-      if (!kernel_descriptor_symbol(symbol, strtab, strtab_size)) {
+      const std::optional<uint64_t> file_offset =
+          repairable_kernel_descriptor(image, shdrs, symbol, strtab.data(), strtab.size());
+      if (!file_offset || !shift_section_vaddr[symbol.st_shndx]) {
         continue;
       }
-      if (symbol.st_shndx == SHN_UNDEF || symbol.st_shndx == SHN_ABS ||
-          symbol.st_shndx >= shdrs.size()) {
-        continue;
-      }
-      if (!shift_section_vaddr[symbol.st_shndx]) {
-        continue;
-      }
-
-      const Elf64_Shdr &section = shdrs[symbol.st_shndx];
-      if (symbol.st_value < section.sh_addr) {
-        continue;
-      }
-
-      const uint64_t file_offset = section.sh_offset + (symbol.st_value - section.sh_addr);
-      if (!image_contains_range(image.size(), file_offset, sizeof(KD))) {
-        continue;
-      }
-      if (!adjusted_file_offsets.insert(file_offset).second) {
+      if (!adjusted_file_offsets.insert(*file_offset).second) {
         continue;
       }
 
       KD desc{};
-      std::memcpy(&desc, image.data() + file_offset, sizeof(desc));
+      std::memcpy(&desc, image.data() + *file_offset, sizeof(desc));
       assert(delta <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) &&
              "kernel descriptor shift too large");
       desc.kernel_code_entry_byte_offset -= static_cast<int64_t>(delta);
-      std::memcpy(image.data() + file_offset, &desc, sizeof(desc));
+      std::memcpy(image.data() + *file_offset, &desc, sizeof(desc));
     }
   }
 }
 
+// Storage that text growth moves: allocated sections at or above the old `.text` end, and
+// segments whose address and file bytes both follow `.text`. The moved range starts at the lowest
+// nonempty one of them.
+struct MovedStorage {
+  std::vector<bool> sections;
+  std::vector<bool> segments;
+  std::optional<uint64_t> start;
+};
+
+[[nodiscard]] MovedStorage moved_storage(std::span<const Elf64_Shdr> shdrs,
+                                         std::span<const Elf64_Phdr> phdrs, size_t text_index,
+                                         uint64_t text_end_vaddr, uint64_t text_end_file) {
+  MovedStorage moved{.sections = std::vector<bool>(shdrs.size(), false),
+                     .segments = std::vector<bool>(phdrs.size(), false),
+                     .start = std::nullopt};
+  const auto include_start = [&](uint64_t vaddr) {
+    moved.start = moved.start ? std::min(*moved.start, vaddr) : vaddr;
+  };
+  for (size_t i = 0; i < shdrs.size(); ++i) {
+    if (i == text_index || shdrs[i].sh_type == SHT_NULL) {
+      continue;
+    }
+    if ((shdrs[i].sh_flags & SHF_ALLOC) != 0 && shdrs[i].sh_addr >= text_end_vaddr) {
+      moved.sections[i] = true;
+      if (shdrs[i].sh_size != 0) {
+        include_start(shdrs[i].sh_addr);
+      }
+    }
+  }
+  for (size_t i = 0; i < phdrs.size(); ++i) {
+    const Elf64_Phdr &segment = phdrs[i];
+    if (segment.p_vaddr >= text_end_vaddr && segment.p_offset >= text_end_file) {
+      moved.segments[i] = true;
+      if (segment.p_type == PT_LOAD && segment.p_memsz != 0) {
+        include_start(segment.p_vaddr);
+      }
+    }
+  }
+  return moved;
+}
+
+// True if [vaddr, vaddr + size) lies inside one allocated, non-executable section.
+[[nodiscard]] bool write_in_one_data_section(std::span<const Elf64_Shdr> shdrs, uint64_t vaddr,
+                                             uint64_t size) {
+  return std::ranges::any_of(shdrs, [&](const Elf64_Shdr &section) {
+    return (section.sh_flags & SHF_ALLOC) != 0 && (section.sh_flags & SHF_EXECINSTR) == 0 &&
+           vaddr >= section.sh_addr && size <= section.sh_size &&
+           vaddr - section.sh_addr <= section.sh_size - size;
+  });
+}
+
+// The first ElfAssumption @p obj does not satisfy.
+[[nodiscard]] std::optional<ElfAssumption> violated_elf_assumption(const AmdGpuCodeObject &obj) {
+  if (!obj.is_valid()) {
+    return ElfAssumption::WellFormedTables;
+  }
+  const std::vector<const Section *> &text = obj.text_sections();
+  const std::vector<const Section *> &executable = obj.allocated_executable_sections();
+  if (text.size() != 1 || executable.size() != 1 || text.front() != executable.front() ||
+      !text.front()->sectionHeaderIndex()) {
+    return ElfAssumption::OneExecutableText;
+  }
+
+  const std::span<const uint8_t> image(reinterpret_cast<const uint8_t *>(obj.image_data()),
+                                       obj.image_size());
+  if (image.size() < sizeof(Elf64_Ehdr)) {
+    return ElfAssumption::WellFormedTables;
+  }
+  Elf64_Ehdr header{};
+  std::memcpy(&header, image.data(), sizeof(header));
+  if (header.e_type != ET_DYN) {
+    return ElfAssumption::LinkedSharedObject;
+  }
+  if (header.e_shentsize != sizeof(Elf64_Shdr) ||
+      (header.e_phnum != 0 && header.e_phentsize != sizeof(Elf64_Phdr))) {
+    return ElfAssumption::WellFormedTables;
+  }
+  const std::optional<std::vector<Elf64_Shdr>> shdrs =
+      read_elf_table<Elf64_Shdr>(image, header.e_shoff, header.e_shnum, header.e_shentsize);
+  const std::optional<std::vector<Elf64_Phdr>> phdrs =
+      read_elf_table<Elf64_Phdr>(image, header.e_phoff, header.e_phnum, header.e_phentsize);
+  const size_t text_index = *text.front()->sectionHeaderIndex();
+  if (!shdrs || !phdrs || text_index >= shdrs->size()) {
+    return ElfAssumption::WellFormedTables;
+  }
+  const Elf64_Shdr &text_header = (*shdrs)[text_index];
+  if (text_header.sh_size > std::numeric_limits<uint64_t>::max() - text_header.sh_addr ||
+      text_header.sh_size > std::numeric_limits<uint64_t>::max() - text_header.sh_offset) {
+    return ElfAssumption::WellFormedTables;
+  }
+  const uint64_t text_end_vaddr = text_header.sh_addr + text_header.sh_size;
+  const uint64_t text_end_file = text_header.sh_offset + text_header.sh_size;
+  const MovedStorage moved =
+      moved_storage(*shdrs, *phdrs, text_index, text_end_vaddr, text_end_file);
+
+  for (const Elf64_Phdr &segment : *phdrs) {
+    if (segment.p_type == PT_LOAD && segment.p_memsz != 0 && segment.p_vaddr >= text_end_vaddr &&
+        segment.p_offset < text_end_file) {
+      return ElfAssumption::MovedLoadsFollowText;
+    }
+  }
+
+  const auto in_text_end_gap = [&](uint64_t value) {
+    return value == text_end_vaddr ||
+           (value > text_end_vaddr && (!moved.start || value < *moved.start));
+  };
+  for (const Elf64_Shdr &relocs : *shdrs) {
+    const RocrRelocationSectionMode mode = classify_rocr_relocation_section(header, *shdrs, relocs);
+    if (mode == RocrRelocationSectionMode::Malformed) {
+      return ElfAssumption::RelocationsRocrAccepts;
+    }
+    if (mode != RocrRelocationSectionMode::Dynamic) {
+      continue;
+    }
+    // A partial trailing record is ignored, as every relocation reader does.
+    const std::optional<std::vector<Elf64_Rela>> records = read_elf_table<Elf64_Rela>(
+        image, relocs.sh_offset, relocs.sh_size / sizeof(Elf64_Rela), relocs.sh_entsize);
+    if (relocs.sh_entsize != sizeof(Elf64_Rela) || !records) {
+      return ElfAssumption::WellFormedTables;
+    }
+    std::optional<std::vector<Elf64_Sym>> symbols;
+    for (const Elf64_Rela &record : *records) {
+      const uint32_t type = elf_reloc_type(record.r_info);
+      if (type == R_AMDGPU_NONE) {
+        return ElfAssumption::RelocationsRocrAccepts;
+      }
+      const std::optional<uint64_t> write_size = rocr_dynamic_relocation_write_size(type);
+      if (!write_size || !write_in_one_data_section(*shdrs, record.r_offset, *write_size)) {
+        return ElfAssumption::LoaderWritesInData;
+      }
+      std::optional<uint64_t> value;
+      if (type == R_AMDGPU_RELATIVE64 && record.r_addend >= 0) {
+        value = static_cast<uint64_t>(record.r_addend);
+      }
+      const uint32_t symbol_index = elf_reloc_sym(record.r_info);
+      if (rocr_dynamic_relocation_uses_symbol_value(type) && symbol_index != 0) {
+        if (!symbols) {
+          if (relocs.sh_link >= shdrs->size()) {
+            return ElfAssumption::WellFormedTables;
+          }
+          const Elf64_Shdr &symtab = (*shdrs)[relocs.sh_link];
+          symbols = read_elf_table<Elf64_Sym>(
+              image, symtab.sh_offset, symtab.sh_size / sizeof(Elf64_Sym), symtab.sh_entsize);
+        }
+        if (!symbols || symbol_index >= symbols->size()) {
+          return ElfAssumption::WellFormedTables;
+        }
+        const Elf64_Sym &symbol = (*symbols)[symbol_index];
+        if (symbol.st_shndx == SHN_ABS) {
+          return ElfAssumption::NoAbsoluteSymbolRelocation;
+        }
+        // An undefined symbol resolves in another code object.
+        if (symbol.st_shndx != SHN_UNDEF) {
+          value = symbol.st_value + static_cast<uint64_t>(record.r_addend);
+        }
+      }
+      if (value && in_text_end_gap(*value)) {
+        return ElfAssumption::NoPointerAtTextEnd;
+      }
+    }
+  }
+
+  for (const Elf64_Shdr &symtab : *shdrs) {
+    if (symtab.sh_type != SHT_SYMTAB && symtab.sh_type != SHT_DYNSYM) {
+      continue;
+    }
+    const std::optional<std::vector<Elf64_Sym>> symbols = read_elf_table<Elf64_Sym>(
+        image, symtab.sh_offset, symtab.sh_size / sizeof(Elf64_Sym), symtab.sh_entsize);
+    if (symtab.sh_entsize != sizeof(Elf64_Sym) || !symbols) {
+      return ElfAssumption::WellFormedTables;
+    }
+    const std::span<const char> strtab = symbol_string_table(image, *shdrs, symtab);
+    for (const Elf64_Sym &symbol : *symbols) {
+      if (symbol.st_shndx == SHN_UNDEF) {
+        continue;
+      }
+      if (declares_kernel_descriptor(symbol, strtab)) {
+        const std::optional<uint64_t> descriptor =
+            names_kernel_descriptor(symbol, strtab, /*include_weak=*/true)
+                ? kernel_descriptor_file_offset(*shdrs, image.size(), symbol)
+                : std::nullopt;
+        const std::optional<uint64_t> entry =
+            descriptor ? kernel_descriptor_entry_vaddr(image, *descriptor, symbol) : std::nullopt;
+        if (!entry || *entry < text_header.sh_addr || *entry >= text_end_vaddr) {
+          return ElfAssumption::ScannableKernelDescriptors;
+        }
+        // The descriptor's storage must lie outside the .text that a rewrite replaces, by file
+        // offset and by address. kernel_descriptor_file_offset() keeps the file range inside the
+        // image; an address range that would wrap is refused.
+        const bool in_text_file =
+            *descriptor < text_end_file && text_header.sh_offset < *descriptor + sizeof(KD);
+        const bool in_text_vaddr =
+            symbol.st_value > std::numeric_limits<uint64_t>::max() - sizeof(KD) ||
+            (symbol.st_value < text_end_vaddr &&
+             text_header.sh_addr < symbol.st_value + sizeof(KD));
+        if (in_text_file || in_text_vaddr) {
+          return ElfAssumption::ScannableKernelDescriptors;
+        }
+      }
+      if (has_kernel_descriptor_name(symbol, strtab.data(), strtab.size()) &&
+          symbol.st_shndx < moved.sections.size() && moved.sections[symbol.st_shndx] &&
+          !repairable_kernel_descriptor(image, *shdrs, symbol, strtab.data(), strtab.size())) {
+        return ElfAssumption::RepairableMovedDescriptors;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 } // namespace
+
+std::string_view elf_assumption_message(ElfAssumption assumption) {
+  switch (assumption) {
+  case ElfAssumption::OneExecutableText:
+    return "the code object does not have exactly one allocated executable section named .text";
+  case ElfAssumption::WellFormedTables:
+    return "the code object has a header, relocation or symbol table rocjitsu cannot read";
+  case ElfAssumption::RelocationsRocrAccepts:
+    return "the code object has a relocation section with no valid target, or an R_AMDGPU_NONE "
+           "record ROCr rejects";
+  case ElfAssumption::LoaderWritesInData:
+    return "a loader relocation writes outside a single allocated non-executable section";
+  case ElfAssumption::NoPointerAtTextEnd:
+    return "a relocation value names the end of .text or the gap after it";
+  case ElfAssumption::MovedLoadsFollowText:
+    return "a LOAD above .text precedes .text in the file";
+  case ElfAssumption::NoAbsoluteSymbolRelocation:
+    return "a loader relocation names an absolute symbol";
+  case ElfAssumption::ScannableKernelDescriptors:
+    return "a kernel descriptor symbol is not a global or weak 64-byte descriptor in its "
+           "section's file bytes, outside .text, whose entry lies in .text";
+  case ElfAssumption::RepairableMovedDescriptors:
+    return "a kernel descriptor in storage that text growth moves is not one the patcher repairs";
+  case ElfAssumption::LinkedSharedObject:
+    return "the code object is not a linked shared object (ET_DYN)";
+  }
+  return "the code object does not satisfy an ELF layout assumption";
+}
+
+FailureOr<RewritableCodeObject> RewritableCodeObject::verify(const AmdGpuCodeObject &obj,
+                                                             ElfAssumption &failed) {
+  const std::optional<ElfAssumption> violated = violated_elf_assumption(obj);
+  if (violated) {
+    failed = *violated;
+    return Result::failure();
+  }
+  return RewritableCodeObject(obj);
+}
 
 std::optional<AllocatedDataSectionAddress>
 resolve_allocated_data_section_address(std::span<const Elf64_Shdr> sections, uint64_t vaddr) {
@@ -1356,6 +1650,11 @@ CodeObjectPatcher::CodeObjectPatcher(const AmdGpuCodeObject &obj)
     text_size_ = text_secs[0]->size();
     text_vaddr_ = text_secs[0]->vaddr();
   }
+}
+
+CodeObjectPatcher::CodeObjectPatcher(const RewritableCodeObject &obj)
+    : CodeObjectPatcher(obj.object()) {
+  rewritable_ = true;
 }
 
 std::span<uint8_t> CodeObjectPatcher::text_bytes() {
@@ -1651,8 +1950,8 @@ std::vector<uint64_t> CodeObjectPatcher::relative_text_addend_offsets() const {
       Elf64_Rela relocation = {};
       std::memcpy(&relocation, image_.data() + relocs.sh_offset + index * sizeof(Elf64_Rela),
                   sizeof(relocation));
+      // ROCr writes load bias plus addend whatever symbol the record names.
       if (elf_reloc_type(relocation.r_info) != R_AMDGPU_RELATIVE64 ||
-          elf_reloc_sym(relocation.r_info) != 0 ||
           !elf_relocation_place_is_allocated(header, sections, relocs, relocation.r_offset)) {
         continue;
       }
@@ -1665,12 +1964,165 @@ std::vector<uint64_t> CodeObjectPatcher::relative_text_addend_offsets() const {
   return offsets;
 }
 
+bool TextGrowthPlan::section_moves(size_t index) const {
+  return index < section_moves_.size() && section_moves_[index];
+}
+
+bool TextGrowthPlan::segment_moves(size_t index) const {
+  return index < segment_moves_.size() && segment_moves_[index];
+}
+
+FailureOr<uint64_t> TextGrowthPlan::relocated(uint64_t vaddr, TextGrowthRefusal &refusal) const {
+  if (growth_ == 0 || vaddr < text_end_vaddr_) {
+    return vaddr;
+  }
+  if ((load_end_ && vaddr > *load_end_) || vaddr > std::numeric_limits<uint64_t>::max() - delta_) {
+    refusal = TextGrowthRefusal::PastLoadEnd;
+    return Result::failure();
+  }
+  // The old end may name the end of .text or the start of what follows it; appended code takes
+  // that address over either way. Every LOAD above .text moves
+  // (ElfAssumption::MovedLoadsFollowText), so the moved range has no holes of storage that stays in
+  // place.
+  if (vaddr == text_end_vaddr_ || !moved_vaddr_ || vaddr < *moved_vaddr_) {
+    refusal = TextGrowthRefusal::Hole;
+    return Result::failure();
+  }
+  return vaddr + delta_;
+}
+
+FailureOr<uint64_t> TextGrowthPlan::relocated_place(uint64_t vaddr,
+                                                    TextGrowthRefusal &refusal) const {
+  if (growth_ == 0 || vaddr < text_end_vaddr_) {
+    return vaddr;
+  }
+  if ((load_end_ && vaddr >= *load_end_) || vaddr > std::numeric_limits<uint64_t>::max() - delta_) {
+    refusal = TextGrowthRefusal::PastLoadEnd;
+    return Result::failure();
+  }
+  if (!moved_vaddr_ || vaddr < *moved_vaddr_) {
+    refusal = TextGrowthRefusal::Hole;
+    return Result::failure();
+  }
+  return vaddr + delta_;
+}
+
+FailureOr<TextGrowthPlan> CodeObjectPatcher::plan_text_growth(uint64_t growth,
+                                                              TextGrowthRefusal &refusal) const {
+  if (!rewritable_) {
+    refusal = TextGrowthRefusal::NotRewritable;
+    return Result::failure();
+  }
+  const auto refuse = [&refusal] {
+    refusal = TextGrowthRefusal::InvalidLayout;
+    return Result::failure();
+  };
+  if (text_size_ == 0 || image_.size() < sizeof(Elf64_Ehdr) ||
+      !image_contains_range(image_.size(), text_offset_, text_size_)) {
+    return refuse();
+  }
+  Elf64_Ehdr header{};
+  std::memcpy(&header, image_.data(), sizeof(header));
+  const std::vector<Elf64_Shdr> shdrs = section_headers();
+  const std::vector<Elf64_Phdr> phdrs = read_program_headers(image_, header);
+  const std::optional<size_t> text_index =
+      validated_text_section(shdrs, text_section_index_, text_offset_, text_size_);
+  if (!text_index ||
+      text_size_ > std::numeric_limits<uint64_t>::max() - shdrs[*text_index].sh_addr) {
+    return refuse();
+  }
+  const uint64_t text_end_file = text_offset_ + text_size_;
+  const uint64_t text_end_vaddr = shdrs[*text_index].sh_addr + text_size_;
+
+  TextGrowthPlan plan;
+  plan.growth_ = growth;
+  plan.text_vaddr_ = shdrs[*text_index].sh_addr;
+  plan.text_end_vaddr_ = text_end_vaddr;
+  plan.section_moves_.assign(shdrs.size(), false);
+  plan.segment_moves_.assign(phdrs.size(), false);
+  plan.sections_ = shdrs;
+  plan.segments_ = phdrs;
+  if (growth == 0) {
+    return plan;
+  }
+
+  // insert_file_bytes() extends every LOAD containing the insertion point,
+  // including a segment ending there. A divergent mapping would expose cave
+  // bytes at another address, potentially replacing its original zero fill.
+  for (const Elf64_Phdr &segment : phdrs) {
+    if (segment.p_type != PT_LOAD || segment.p_offset >= text_end_file) {
+      continue;
+    }
+    const uint64_t insertion_offset = text_end_file - segment.p_offset;
+    if (insertion_offset > segment.p_filesz) {
+      continue;
+    }
+    if (!image_contains_range(image_.size(), segment.p_offset, segment.p_filesz) ||
+        segment.p_filesz > segment.p_memsz ||
+        segment.p_memsz > std::numeric_limits<uint64_t>::max() - segment.p_vaddr ||
+        segment.p_vaddr + insertion_offset != text_end_vaddr) {
+      return refuse();
+    }
+  }
+
+  // Padding preserves moved section alignment and LOAD congruence. It is
+  // executable segment filler rather than part of the replacement .text.
+  const std::optional<uint64_t> padded =
+      padded_insertion_size(shdrs, phdrs, text_end_file, text_end_vaddr, *text_index, growth,
+                            image_.max_size() - image_.size());
+  if (!padded) {
+    return refuse();
+  }
+  plan.delta_ = *padded;
+
+  MovedStorage moved = moved_storage(shdrs, phdrs, *text_index, text_end_vaddr, text_end_file);
+  plan.section_moves_ = std::move(moved.sections);
+  plan.segment_moves_ = std::move(moved.segments);
+  plan.moved_vaddr_ = moved.start;
+  bool appends_over_loaded_tail = false;
+  for (const Elf64_Phdr &segment : phdrs) {
+    if (segment.p_type != PT_LOAD) {
+      continue;
+    }
+    if (segment.p_memsz > std::numeric_limits<uint64_t>::max() - segment.p_vaddr) {
+      return refuse();
+    }
+    plan.load_end_ = segment.p_vaddr + segment.p_memsz;
+    appends_over_loaded_tail |=
+        segment.p_vaddr < text_end_vaddr && *plan.load_end_ > text_end_vaddr;
+  }
+  plan.moves_storage_ = plan.moved_vaddr_.has_value() || appends_over_loaded_tail;
+  return plan;
+}
+
 bool CodeObjectPatcher::replace_text(
     std::span<const uint8_t> new_text, std::span<const TextOffsetRelocation> text_relocations,
     std::span<const PcRelativeDataRelocation> data_relocations,
     std::span<const PcRelativeTextRelocation> code_relocations,
     bool require_every_text_symbol_mapped,
     const std::unordered_map<uint64_t, uint64_t> *canonical_code_pointer_placement) {
+  if (new_text.size() < text_size_) {
+    return false;
+  }
+  TextGrowthRefusal refusal = TextGrowthRefusal::InvalidLayout;
+  const FailureOr<TextGrowthPlan> plan = plan_text_growth(new_text.size() - text_size_, refusal);
+  return plan.succeeded() &&
+         replace_text(new_text, plan.value(), text_relocations, data_relocations, code_relocations,
+                      require_every_text_symbol_mapped, canonical_code_pointer_placement);
+}
+
+bool CodeObjectPatcher::replace_text(
+    std::span<const uint8_t> new_text, const TextGrowthPlan &plan,
+    std::span<const TextOffsetRelocation> text_relocations,
+    std::span<const PcRelativeDataRelocation> data_relocations,
+    std::span<const PcRelativeTextRelocation> code_relocations,
+    bool require_every_text_symbol_mapped,
+    const std::unordered_map<uint64_t, uint64_t> *canonical_code_pointer_placement) {
+  // A plan from a patcher built from a RewritableCodeObject is valid for any patcher with the same
+  // headers, so this patcher must carry that proof too.
+  if (!rewritable_) {
+    return false;
+  }
   // Keep fail-closed behavior for callers that assume word-aligned executable
   // sections; accepting a non-word-aligned replacement can break downstream
   // PC-relative patching and branch-distance checks.
@@ -1681,7 +2133,7 @@ bool CodeObjectPatcher::replace_text(
   if (text_size_ == 0) {
     return false;
   }
-  if (new_text.size() < text_size_) {
+  if (new_text.size() < text_size_ || new_text.size() - text_size_ != plan.growth()) {
     return false;
   }
   if (!image_contains_range(image_.size(), text_offset_, text_size_)) {
@@ -1703,6 +2155,11 @@ bool CodeObjectPatcher::replace_text(
   auto header = *ehdr;
   auto shdrs = section_headers();
   auto phdrs = read_program_headers(image_, header);
+  // The plan's masks and delta describe the headers it was made from.
+  if (!same_records<Elf64_Shdr>(shdrs, plan.sections_) ||
+      !same_records<Elf64_Phdr>(phdrs, plan.segments_)) {
+    return false;
+  }
 
   const auto text_index =
       validated_text_section(shdrs, text_section_index_, text_offset_, text_size_);
@@ -1715,13 +2172,17 @@ bool CodeObjectPatcher::replace_text(
   if (new_text.size() > std::numeric_limits<uint64_t>::max() - text_header.sh_addr) {
     return false;
   }
-  struct ResolvedDataRelocation {
+  // `.text` is found by name, so equal header tables do not prove the plan was made for this one.
+  if (plan.text_vaddr() != text_header.sh_addr ||
+      plan.text_end_vaddr() != text_header.sh_addr + text_size_) {
+    return false;
+  }
+  struct RelocatedDataTarget {
     PcRelativeDataRelocation relocation;
-    size_t target_section = 0;
-    uint64_t target_section_offset = 0;
+    uint64_t target_vaddr = 0;
   };
-  std::vector<ResolvedDataRelocation> resolved_data_relocations;
-  resolved_data_relocations.reserve(data_relocations.size());
+  std::vector<RelocatedDataTarget> relocated_data_targets;
+  relocated_data_targets.reserve(data_relocations.size());
   for (const PcRelativeDataRelocation &relocation : data_relocations) {
     if (relocation.target_getpc_offset > new_text.size() ||
         sizeof(uint32_t) > new_text.size() - relocation.target_getpc_offset ||
@@ -1729,101 +2190,57 @@ bool CodeObjectPatcher::replace_text(
         sizeof(uint64_t) > new_text.size() - relocation.target_literal_offset) {
       return false;
     }
-    const auto target =
-        resolve_allocated_data_section_address(shdrs, relocation.source_target_vaddr);
-    if (!target) {
+    // A target inside .text is code, which only the caller's placement can move.
+    const uint64_t target = relocation.source_target_vaddr;
+    if (target >= plan.text_vaddr() && target < plan.text_end_vaddr()) {
       return false;
     }
-    // In a well-formed image, abutting allocated sections lie on the same side of .text and shift
-    // by the same delta below, so either section reconstructs their shared boundary after growth.
-    resolved_data_relocations.push_back({.relocation = relocation,
-                                         .target_section = target->section_index,
-                                         .target_section_offset = target->section_offset});
+    TextGrowthRefusal reason = TextGrowthRefusal::InvalidLayout;
+    const FailureOr<uint64_t> relocated_target = plan.relocated(target, reason);
+    if (relocated_target.failed()) {
+      return false;
+    }
+    relocated_data_targets.push_back(
+        {.relocation = relocation, .target_vaddr = relocated_target.value()});
   }
   const uint64_t old_text_end_file = text_offset_ + text_size_;
   const uint64_t old_text_end_vaddr = text_header.sh_addr + text_size_;
-  const uint64_t growth = new_text.size() - text_size_;
+  const uint64_t growth = plan.growth();
 
   if (growth != 0) {
     const std::vector<Elf64_Shdr> original_sections = shdrs;
     const std::vector<Elf64_Phdr> original_segments = phdrs;
     const size_t original_image_size = image_.size();
-    // insert_file_bytes() extends every LOAD containing the insertion point,
-    // including a segment ending there. A divergent mapping would expose cave
-    // bytes at another address, potentially replacing its original zero fill.
-    for (const Elf64_Phdr &segment : phdrs) {
-      if (segment.p_type != PT_LOAD || segment.p_offset >= old_text_end_file) {
-        continue;
-      }
-      const uint64_t insertion_offset = old_text_end_file - segment.p_offset;
-      if (insertion_offset > segment.p_filesz) {
-        continue;
-      }
-      if (!image_contains_range(image_.size(), segment.p_offset, segment.p_filesz) ||
-          segment.p_filesz > segment.p_memsz ||
-          segment.p_memsz > std::numeric_limits<uint64_t>::max() - segment.p_vaddr ||
-          segment.p_vaddr + insertion_offset != old_text_end_vaddr) {
-        return false;
-      }
-    }
-
-    // Padding preserves moved section alignment and LOAD congruence. It is
-    // executable segment filler rather than part of the replacement .text.
-    const std::optional<uint64_t> padded =
-        padded_insertion_size(shdrs, phdrs, old_text_end_file, old_text_end_vaddr, *text_index,
-                              growth, image_.max_size() - image_.size());
-    if (!padded) {
+    // Relocation records still hold their original addresses here; they move with their section.
+    if (!relocate_addresses_past_text(image_, header, shdrs, plan)) {
       return false;
     }
-    const uint64_t padded_file_delta = *padded;
-
-    std::vector<uint8_t> inserted(padded_file_delta, 0);
-    std::vector<bool> shift_section_vaddr(shdrs.size(), false);
-    for (size_t i = 0; i < shdrs.size(); ++i) {
-      if (i == *text_index || shdrs[i].sh_type == SHT_NULL) {
-        continue;
-      }
-      if ((shdrs[i].sh_flags & SHF_ALLOC) != 0 && shdrs[i].sh_addr >= old_text_end_vaddr) {
-        shift_section_vaddr[i] = true;
-      }
-    }
-
-    std::vector<bool> shift_segment_vaddr(phdrs.size(), false);
-    for (size_t i = 0; i < phdrs.size(); ++i) {
-      if (phdrs[i].p_vaddr >= old_text_end_vaddr && phdrs[i].p_offset >= old_text_end_file) {
-        shift_segment_vaddr[i] = true;
-      }
-    }
-
+    const std::vector<uint8_t> inserted(plan.file_delta(), 0);
     insert_file_bytes(image_, header, shdrs, phdrs, old_text_end_file, inserted, *text_index, true);
 
     for (size_t i = 0; i < shdrs.size(); ++i) {
-      if (!shift_section_vaddr[i]) {
+      if (!plan.section_moves(i)) {
         continue;
       }
       [[maybe_unused]] const uint64_t old_addr = shdrs[i].sh_addr;
-      shdrs[i].sh_addr += padded_file_delta;
+      shdrs[i].sh_addr += plan.vaddr_delta();
       assert((shdrs[i].sh_addralign <= 1 ||
               shdrs[i].sh_addr % shdrs[i].sh_addralign == old_addr % shdrs[i].sh_addralign) &&
              "shifted allocated section lost its address alignment residue");
     }
 
-    shift_symbols_in_moved_sections(image_, header, shdrs, shift_section_vaddr, padded_file_delta);
-    shift_relocation_offsets_in_moved_sections(image_, header, shdrs, shift_section_vaddr,
-                                               padded_file_delta);
-    shift_relative_addends_into_moved_sections(image_, header, shdrs, old_text_end_vaddr,
-                                               padded_file_delta);
-    adjust_kernel_descriptor_entry_offsets_in_moved_sections(image_, shdrs, shift_section_vaddr,
-                                                             padded_file_delta);
+    shift_symbols_in_moved_sections(image_, header, shdrs, plan.section_moves_, plan.vaddr_delta());
+    adjust_kernel_descriptor_entry_offsets_in_moved_sections(image_, shdrs, plan.section_moves_,
+                                                             plan.vaddr_delta());
 
     for (size_t i = 0; i < phdrs.size(); ++i) {
-      if (!shift_segment_vaddr[i]) {
+      if (!plan.segment_moves(i)) {
         continue;
       }
-      assert((phdrs[i].p_align <= 1 || padded_file_delta % phdrs[i].p_align == 0) &&
+      assert((phdrs[i].p_align <= 1 || plan.vaddr_delta() % phdrs[i].p_align == 0) &&
              "text padding does not preserve shifted LOAD alignment");
-      phdrs[i].p_vaddr += padded_file_delta;
-      phdrs[i].p_paddr += padded_file_delta;
+      phdrs[i].p_vaddr += plan.vaddr_delta();
+      phdrs[i].p_paddr += plan.vaddr_delta();
       assert((phdrs[i].p_align <= 1 ||
               phdrs[i].p_offset % phdrs[i].p_align == phdrs[i].p_vaddr % phdrs[i].p_align) &&
              "shifted LOAD lost file/virtual address congruence");
@@ -1842,32 +2259,26 @@ bool CodeObjectPatcher::replace_text(
     return false;
   }
 
-  // Destinations in moved sections have their final addresses now. Unsectioned
-  // places remain fixed and must not overlap the newly appended executable text.
+  // Write addresses have their final values now. A write address below the old .text end stays,
+  // and must not overlap the newly appended executable text.
   if (elf_has_rocr_dynamic_write_in_range(image_, header, shdrs, text_header.sh_addr,
                                           new_text.size())) {
     return false;
   }
 
   std::memcpy(image_.data() + text_offset_, new_text.data(), new_text.size());
-  for (const ResolvedDataRelocation &resolved : resolved_data_relocations) {
-    // Unlike a code target, a data address may be the non-dereferenced end of a [begin, end) range.
-    if (resolved.target_section >= shdrs.size() ||
-        resolved.target_section_offset > shdrs[resolved.target_section].sh_size) {
-      return false;
-    }
-    const uint64_t target_vaddr =
-        shdrs[resolved.target_section].sh_addr + resolved.target_section_offset;
+  for (const RelocatedDataTarget &data_target : relocated_data_targets) {
+    const uint64_t target_vaddr = data_target.target_vaddr;
     if (text_header.sh_addr >
-            std::numeric_limits<uint64_t>::max() - resolved.relocation.target_getpc_offset ||
-        text_header.sh_addr + resolved.relocation.target_getpc_offset >
+            std::numeric_limits<uint64_t>::max() - data_target.relocation.target_getpc_offset ||
+        text_header.sh_addr + data_target.relocation.target_getpc_offset >
             std::numeric_limits<uint64_t>::max() - sizeof(uint32_t)) {
       return false;
     }
     const uint64_t getpc_result =
-        text_header.sh_addr + resolved.relocation.target_getpc_offset + sizeof(uint32_t);
+        text_header.sh_addr + data_target.relocation.target_getpc_offset + sizeof(uint32_t);
     const uint64_t delta = target_vaddr - getpc_result;
-    std::memcpy(image_.data() + text_offset_ + resolved.relocation.target_literal_offset, &delta,
+    std::memcpy(image_.data() + text_offset_ + data_target.relocation.target_literal_offset, &delta,
                 sizeof(delta));
   }
 

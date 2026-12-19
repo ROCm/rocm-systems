@@ -1266,10 +1266,15 @@ FailureOr<InputImage> InputImage::parse(std::span<const uint8_t> image, const Ta
 
   // Establish the original binary/entry/metadata bounds before CFG decoding.
   AmdGpuCodeObject object(image.data(), image.size());
-  if (!object.is_valid() || object.text_sections().size() != 1 ||
-      object.allocated_executable_sections().size() != 1) {
+  if (!object.is_valid()) {
     return reject(error, InputErrorCode::InvalidImage,
                   "expected one valid executable .text section");
+  }
+  // Instrumentation rewrites .text, which needs every ElfAssumption: one executable .text,
+  // readable relocation tables, and the rest. Check them before the object moves into the image.
+  ElfAssumption broken = ElfAssumption::OneExecutableText;
+  if (RewritableCodeObject::verify(object, broken).failed()) {
+    return reject(error, InputErrorCode::InvalidImage, std::string(elf_assumption_message(broken)));
   }
   const Section &text = *object.text_sections().front();
   if (text.size() > limits.text_bytes) {
@@ -1278,10 +1283,8 @@ FailureOr<InputImage> InputImage::parse(std::span<const uint8_t> image, const Ta
   std::vector<KernelDescriptorInfo> kernels =
       scan_kernel_descriptors(image, text.sectionOffset(), text.size(), text.sectionHeaderIndex());
   const CodeObjectPatcher patcher(object);
-  const bool unsupported_relocation = patcher.has_relocations_within_text() ||
-                                      patcher.has_unsupported_relocation_to_text() ||
-                                      patcher.has_malformed_rocr_relocation_section() ||
-                                      patcher.has_rocr_rejected_none_relocation();
+  const bool unsupported_relocation =
+      patcher.has_relocations_within_text() || patcher.has_unsupported_relocation_to_text();
   return InputImage(std::move(object), *profile, limits, std::move(kernels),
                     unsupported_relocation);
 }

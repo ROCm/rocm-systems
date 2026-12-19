@@ -46,6 +46,7 @@
 #include "../dbi/dbi_sim.h"
 #include "../dbi_test_util.h"
 #include "../instrumentor_test_access.h"
+#include "../rewritable_test_util.h"
 
 #include <gtest/gtest.h>
 
@@ -819,10 +820,13 @@ TEST(MakeTrampolinePlan, FillsCanonicalBodyAndCopiesSiteFields) {
 // 0.
 // Build a minimal gfx950 ELF whose .text holds @p words verbatim. Lets a test
 // embed a real multi-word instruction (e.g. an 8-byte SOP1 + literal) rather
-// than only s_nop fillers.
+// than only s_nop fillers. The object is linked (ET_DYN) without program
+// headers. Each allocated section's address is its file offset plus
+// kVaddrBase, so file offsets and addresses differ.
 std::vector<uint8_t>
 make_gfx950_elf_with_text_words(const std::vector<uint32_t> &words,
                                 uint32_t machine_flags = EF_AMDGPU_MACH_AMDGCN_GFX950) {
+  constexpr uint64_t kVaddrBase = 0x1000;
   const uint64_t text_offset = 0x100;
   const uint64_t text_size = words.size() * sizeof(uint32_t);
   const uint64_t rodata_size = 4;
@@ -843,7 +847,7 @@ make_gfx950_elf_with_text_words(const std::vector<uint32_t> &words,
   std::memcpy(ehdr.e_ident, EI_MAGIC, EI_MAGIC_SIZE);
   ehdr.e_ident[EI_CLASS] = ELFCLASS64;
   ehdr.e_ident[EI_OSABI] = ELFOSABI_AMDGPU_HSA;
-  ehdr.e_type = ET_REL;
+  ehdr.e_type = ET_DYN;
   ehdr.e_machine = EM_AMDGPU;
   ehdr.e_version = 1;
   ehdr.e_shoff = shoff;
@@ -864,6 +868,7 @@ make_gfx950_elf_with_text_words(const std::vector<uint32_t> &words,
   shdrs[1].sh_name = text_name;
   shdrs[1].sh_type = SHT_PROGBITS;
   shdrs[1].sh_flags = SHF_ALLOC | SHF_EXECINSTR;
+  shdrs[1].sh_addr = kVaddrBase + text_offset;
   shdrs[1].sh_offset = text_offset;
   shdrs[1].sh_size = text_size;
   shdrs[1].sh_addralign = sizeof(uint32_t);
@@ -871,6 +876,7 @@ make_gfx950_elf_with_text_words(const std::vector<uint32_t> &words,
   shdrs[2].sh_name = rodata_name;
   shdrs[2].sh_type = SHT_PROGBITS;
   shdrs[2].sh_flags = SHF_ALLOC;
+  shdrs[2].sh_addr = kVaddrBase + rodata_offset;
   shdrs[2].sh_offset = rodata_offset;
   shdrs[2].sh_size = rodata_size;
   shdrs[2].sh_addralign = sizeof(uint32_t);
@@ -916,7 +922,7 @@ std::vector<uint8_t> make_gfx950_elf_with_two_text_sections() {
   std::memcpy(ehdr.e_ident, EI_MAGIC, EI_MAGIC_SIZE);
   ehdr.e_ident[EI_CLASS] = ELFCLASS64;
   ehdr.e_ident[EI_OSABI] = ELFOSABI_AMDGPU_HSA;
-  ehdr.e_type = ET_REL;
+  ehdr.e_type = ET_DYN;
   ehdr.e_machine = EM_AMDGPU;
   ehdr.e_version = 1;
   ehdr.e_shoff = shoff;
@@ -938,6 +944,7 @@ std::vector<uint8_t> make_gfx950_elf_with_two_text_sections() {
   shdrs[1].sh_name = text_name;
   shdrs[1].sh_type = SHT_PROGBITS;
   shdrs[1].sh_flags = SHF_ALLOC | SHF_EXECINSTR;
+  shdrs[1].sh_addr = text1_offset;
   shdrs[1].sh_offset = text1_offset;
   shdrs[1].sh_size = text1_size;
   shdrs[1].sh_addralign = sizeof(uint32_t);
@@ -945,6 +952,7 @@ std::vector<uint8_t> make_gfx950_elf_with_two_text_sections() {
   shdrs[2].sh_name = text_name; // also named ".text"
   shdrs[2].sh_type = SHT_PROGBITS;
   shdrs[2].sh_flags = SHF_ALLOC | SHF_EXECINSTR;
+  shdrs[2].sh_addr = text2_offset;
   shdrs[2].sh_offset = text2_offset;
   shdrs[2].sh_size = text2_size;
   shdrs[2].sh_addralign = sizeof(uint32_t);
@@ -952,6 +960,7 @@ std::vector<uint8_t> make_gfx950_elf_with_two_text_sections() {
   shdrs[3].sh_name = rodata_name;
   shdrs[3].sh_type = SHT_PROGBITS;
   shdrs[3].sh_flags = SHF_ALLOC;
+  shdrs[3].sh_addr = rodata_offset;
   shdrs[3].sh_offset = rodata_offset;
   shdrs[3].sh_size = rodata_size;
   shdrs[3].sh_addralign = sizeof(uint32_t);
@@ -1372,14 +1381,14 @@ INSTANTIATE_TEST_SUITE_P(Providers, InstrumentorSourceTarget,
                            return info.param.name;
                          });
 
-TEST(InstrumentorPatch, PreservesAdditionalExecutableSectionAndDescriptorMapping) {
+// Marking the descriptor's section executable gives the image a second executable section, which
+// ElfAssumption::OneExecutableText refuses before any point is resolved.
+TEST(InstrumentorPatch, RefusesAdditionalExecutableSection) {
   constexpr rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4;
   constexpr util::FailureOr<uint32_t> nop = build_s_nop(0, arch);
   constexpr util::FailureOr<uint32_t> end = build_s_endpgm(arch);
-  constexpr util::FailureOr<uint32_t> branch = build_s_branch(1, arch);
   static_assert(nop.succeeded());
   static_assert(end.succeeded());
-  static_assert(branch.succeeded());
   std::vector<uint8_t> image =
       make_amdgpu_kernel_elf({nop.value(), end.value()}, 0, 3, EF_AMDGPU_MACH_AMDGCN_GFX950);
   const AmdGpuCodeObject original(image.data(), image.size());
@@ -1403,33 +1412,14 @@ TEST(InstrumentorPatch, PreservesAdditionalExecutableSectionAndDescriptorMapping
   ASSERT_EQ(source.allocated_executable_sections().size(), 2u);
   Instrumentor instrumentor(source, arch);
   instrumentor.add_point_by_offset(0);
+  const Instrumentor::ValidationResult validation = instrumentor.validate_points();
+  EXPECT_TRUE(validation.sites.empty());
+  test_support::expect_elf_assumption_refusal(validation.edit_error,
+                                              ElfAssumption::OneExecutableText);
   const InstrumentedCodeObject result = instrumentor.patch();
-  ASSERT_TRUE(result.errors.empty()) << result.errors.front();
-  const AmdGpuCodeObject candidate(result.elf_bytes.data(), result.elf_bytes.size());
-  ASSERT_TRUE(candidate.is_valid());
-  ASSERT_EQ(candidate.allocated_executable_sections().size(), 2u);
-  const CodeObjectPatcher patched(candidate);
-  const std::vector<Elf64_Shdr> after_sections = patched.section_headers();
-  ASSERT_LT(data_index, after_sections.size());
-  const Elf64_Shdr &after = after_sections[data_index];
-  EXPECT_EQ(after.sh_flags, rodata.sh_flags);
-  EXPECT_EQ(after.sh_size, rodata.sh_size);
-  auto expected = std::vector<uint8_t>(image.begin() + rodata.sh_offset,
-                                       image.begin() + rodata.sh_offset + rodata.sh_size);
-  amdhsa::kernel_descriptor_t descriptor = {};
-  std::memcpy(&descriptor, expected.data(), sizeof(descriptor));
-  // Layout growth moves the descriptor; only its relative entry field must change.
-  descriptor.kernel_code_entry_byte_offset +=
-      static_cast<int64_t>(rodata.sh_addr) - static_cast<int64_t>(after.sh_addr);
-  std::memcpy(expected.data(), &descriptor, sizeof(descriptor));
-  EXPECT_TRUE(
-      std::equal(expected.begin(), expected.end(), result.elf_bytes.begin() + after.sh_offset));
-  const std::optional<uint64_t> entry = patched_entry_text_offset(candidate);
-  ASSERT_TRUE(entry);
-  EXPECT_EQ(*entry, 0u);
-  const std::vector<uint32_t> words = section_words(candidate, ".text");
-  EXPECT_EQ(words.at(0), branch.value());
-  EXPECT_EQ(words.at(1), end.value());
+  EXPECT_TRUE(result.elf_bytes.empty());
+  EXPECT_TRUE(result.sites.empty());
+  test_support::expect_elf_assumption_refusal(result.edit_error, ElfAssumption::OneExecutableText);
 }
 
 TEST(InstrumentorPatch, RejectsGfx908SourceFamilyOverride) {
@@ -9303,11 +9293,14 @@ TEST(InstrumentorDisjointEntries, RejectsAllocatedExecutableCodeOutsideSelectedT
         EXPECT_EQ(result.entries.size(), 2u);
         continue;
       }
-      const std::string expected =
-          "entry requests require .text to be the sole allocated executable section";
+      // ElfAssumption::OneExecutableText refuses the second executable section before entry
+      // requests are planned.
+      const std::string expected(elf_assumption_message(ElfAssumption::OneExecutableText));
       EXPECT_EQ(validation.errors, std::vector<std::string>{expected});
       EXPECT_TRUE(validation.sites.empty());
       EXPECT_EQ(result.errors, std::vector<std::string>{expected});
+      test_support::expect_elf_assumption_refusal(result.edit_error,
+                                                  ElfAssumption::OneExecutableText);
       EXPECT_TRUE(result.elf_bytes.empty());
       EXPECT_TRUE(result.entries.empty());
       EXPECT_TRUE(result.sites.empty());
@@ -9352,11 +9345,13 @@ TEST(InstrumentorDisjointEntries, SoleExecutableSectionMustBeSelectedTextAndMate
     instrumentor.add_point_by_offset(260);
     const Instrumentor::ValidationResult validation = instrumentor.validate_points();
     const InstrumentedCodeObject result = instrumentor.patch();
-    const std::string expected =
-        "entry requests require .text to be the sole allocated executable section";
+    // ElfAssumption::OneExecutableText requires the one executable section to be .text.
+    const std::string expected(elf_assumption_message(ElfAssumption::OneExecutableText));
     EXPECT_EQ(validation.errors, std::vector<std::string>{expected});
     EXPECT_TRUE(validation.sites.empty());
     EXPECT_EQ(result.errors, std::vector<std::string>{expected});
+    test_support::expect_elf_assumption_refusal(result.edit_error,
+                                                ElfAssumption::OneExecutableText);
     EXPECT_TRUE(result.elf_bytes.empty());
     EXPECT_TRUE(result.entries.empty());
     EXPECT_TRUE(result.sites.empty());
@@ -9576,7 +9571,7 @@ TEST(InstrumentorDisjointEntries, CdnaGrowthRejectsAllMovedNumericSgprAliases) {
 }
 
 TEST(InstrumentorDisjointEntries, RejectsWeakAndAliasedDescriptorSymbolsBeforeDeduplication) {
-  for (const unsigned scenario : {0u, 1u, 2u, 3u}) {
+  for (const unsigned scenario : {0u, 1u, 2u, 3u, 4u}) {
     SCOPED_TRACE(scenario);
     std::vector<uint8_t> image = make_disjoint_entry_growth_image();
     const std::vector<KernelDescriptorInfo> kernels = entry_growth_kernels(image);
@@ -9599,11 +9594,49 @@ TEST(InstrumentorDisjointEntries, RejectsWeakAndAliasedDescriptorSymbolsBeforeDe
     } else if (scenario == 1) {
       // Two exported names resolve to one descriptor, but have separate metadata.
       symbols[2].st_value = symbols[1].st_value;
+    } else if (scenario == 4) {
+      // A weak descriptor in storage growth does not move passes admission, and entry requests
+      // refuse it themselves. Kernel 1's descriptor is copied into a new section in the free
+      // file bytes between the program headers and .text, below .text and outside it.
+      const auto text = std::ranges::find_if(sections, [](const Elf64_Shdr &section) {
+        return (section.sh_flags & SHF_EXECINSTR) != 0;
+      });
+      ASSERT_NE(text, sections.end());
+      constexpr uint64_t kWeakOffset = 0xc0;
+      using Descriptor = amdhsa::kernel_descriptor_t;
+      ASSERT_LE(header.e_phoff + header.e_phnum * sizeof(Elf64_Phdr), kWeakOffset);
+      ASSERT_LE(kWeakOffset + sizeof(Descriptor), text->sh_offset);
+      const uint64_t weak_vaddr = text->sh_addr - (text->sh_offset - kWeakOffset);
+      Descriptor descriptor = kernels[1].descriptor;
+      descriptor.kernel_code_entry_byte_offset =
+          static_cast<int64_t>(text->sh_addr + kernels[1].entry_text_offset - weak_vaddr);
+      std::memcpy(image.data() + kWeakOffset, &descriptor, sizeof(descriptor));
+      symbols[2].st_info = elf_symbol_info(kElfSymbolBindWeak, kElfSymbolTypeObject);
+      symbols[2].st_shndx = static_cast<uint16_t>(sections.size());
+      symbols[2].st_value = weak_vaddr;
+      std::memcpy(image.data() + symtab->sh_offset, symbols.data(),
+                  symbols.size() * sizeof(Elf64_Sym));
+      sections.push_back({.sh_name = 0,
+                          .sh_type = SHT_PROGBITS,
+                          .sh_flags = SHF_ALLOC,
+                          .sh_addr = weak_vaddr,
+                          .sh_offset = kWeakOffset,
+                          .sh_size = sizeof(Descriptor),
+                          .sh_link = 0,
+                          .sh_info = 0,
+                          .sh_addralign = sizeof(Descriptor),
+                          .sh_entsize = 0});
+      header.e_shoff = image.size();
+      header.e_shnum = static_cast<uint16_t>(sections.size());
+      image.resize(image.size() + sections.size() * sizeof(Elf64_Shdr));
+      std::memcpy(image.data() + header.e_shoff, sections.data(),
+                  sections.size() * sizeof(Elf64_Shdr));
+      std::memcpy(image.data(), &header, sizeof(header));
     }
     if (scenario < 2) {
       std::memcpy(image.data() + symtab->sh_offset, symbols.data(),
                   symbols.size() * sizeof(Elf64_Sym));
-    } else {
+    } else if (scenario != 4) {
       // Duplicate definitions across .symtab/.dynsym are legal only when the
       // name and descriptor location agree. Scenario 3 hides B's alias solely
       // in .dynsym, after the original descriptors have already been scanned.
@@ -9638,7 +9671,14 @@ TEST(InstrumentorDisjointEntries, RejectsWeakAndAliasedDescriptorSymbolsBeforeDe
       EXPECT_FALSE(result.elf_bytes.empty());
       continue;
     }
-    const std::string expected = scenario == 0 ? "weak kernel descriptor" : "descriptor aliases";
+    // A weak descriptor in moved storage is one the patcher does not repair, so
+    // ElfAssumption::RepairableMovedDescriptors refuses it before deduplication.
+    std::string expected = "descriptor aliases";
+    if (scenario == 0) {
+      expected = elf_assumption_message(ElfAssumption::RepairableMovedDescriptors);
+    } else if (scenario == 4) {
+      expected = "entry requests do not admit weak kernel descriptor symbols";
+    }
     if (validation.errors.empty() || result.errors.empty()) {
       ADD_FAILURE() << "expected rejection: " << expected;
       continue;

@@ -11,6 +11,7 @@
 #include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/code/kernel_scope.h"
 #include "rocjitsu/code/patch/checked_text_edits.h"
+#include "rocjitsu/code/patch/code_object_patcher.h"
 #include "rocjitsu/code/patch/fault_injection/fault_mutation_internal.h"
 #include "rocjitsu/code/patch/instrumentor.h"
 #include "rocjitsu/isa/decoder.h"
@@ -220,15 +221,14 @@ Result FaultMutationContext::analyze() const {
     return reject_fault_mutation(error, FaultMutationErrorCode::UnsupportedForm,
                                  "invalid code object");
   }
-  if (object.text_sections().size() != 1) {
+  // Mutation rewrites .text, which needs every ElfAssumption, among them that .text is the one
+  // allocated executable section. Check them before the first use of .text.
+  ElfAssumption broken = ElfAssumption::OneExecutableText;
+  if (RewritableCodeObject::verify(object, broken).failed()) {
     return reject_fault_mutation(error, FaultMutationErrorCode::UnsupportedForm,
-                                 "requires one executable .text; multi-text is unsupported");
+                                 std::string(elf_assumption_message(broken)));
   }
   const Section &text = *object.text_sections().front();
-  if ((text.flags() & (SHF_ALLOC | SHF_EXECINSTR)) != (SHF_ALLOC | SHF_EXECINSTR)) {
-    return reject_fault_mutation(error, FaultMutationErrorCode::UnsupportedForm,
-                                 "selected .text must be allocated and executable");
-  }
   // Establish load correspondence for every hardware entry, including siblings.
   // Section-relative descriptor facts alone do not prove a loader uses those bytes.
   const std::vector<KernelDescriptorInfo> kernels =
@@ -351,15 +351,9 @@ Result FaultMutationContext::analyze() const {
         }
       }
       const uint8_t type = elf_symbol_type(symbol.st_info);
+      // The profile owns .text only; a symbol in another section does not name its bytes.
+      // ElfAssumption::OneExecutableText limits executable sections, not where loaded code lives.
       if (symbol.st_shndx != text.sectionHeaderIndex()) {
-        if ((type == kElfSymbolTypeFunc || type == kElfSymbolTypeAmdGpuHsaKernel) &&
-            symbol.st_shndx < sections.size() &&
-            (sections[symbol.st_shndx].sh_flags & (SHF_ALLOC | SHF_EXECINSTR)) ==
-                (SHF_ALLOC | SHF_EXECINSTR)) {
-          return reject_fault_mutation(
-              error, FaultMutationErrorCode::UnsupportedForm,
-              "executable owners outside .text require broader ownership analysis");
-        }
         continue;
       }
       const bool external = elf_symbol_bind(symbol.st_info) != kElfSymbolBindLocal;
