@@ -955,8 +955,9 @@ TEST_F(ReclaimPlannerStateTest, ClearsP2pOnlyOnlyForConnectionsWithNoTransportCo
 // call site that touches this struct. rmaTaskQueues is allocated once at comm init and never
 // reallocated, so this silently nulls it on any group reaching reclaimPlannerState (even a plain
 // ncclGroupSimulateEnd() call); production's RMA enqueue path then indexes it unconditionally and
-// segfaults. This will start failing once reclaimPlannerState is fixed to restore rmaTaskQueues
-// like it does peers -- delete this test then (or turn it into real coverage).
+// segfaults. groupCleanup saves the pointer itself, so only ncclGroupSimulateEnd still loses it.
+// This will start failing once reclaimPlannerState is fixed to restore rmaTaskQueues like it
+// does peers -- delete this test then (or turn it into real coverage).
 TEST_F(ReclaimPlannerStateTest, KnownBug_RmaTaskQueuesNotRestoredAfterReclaim) {
   auto rmaTaskQueues =
     std::make_unique<struct ncclIntruQueue<struct ncclTaskRma, &ncclTaskRma::next>[]>(1);
@@ -1815,6 +1816,25 @@ class GroupCleanupTest : public ::testing::Test {
     ncclGroupCommJoin(comm, type);
     return comm;
   }
+
+  // Gives comm the per-context RMA queues that comm init allocates when numRmaCtx > 0.
+  static ncclIntruQueue<ncclTaskRma, &ncclTaskRma::next>* AttachRmaTaskQueues(ncclComm* comm, int numRmaCtx) {
+    comm->config.numRmaCtx = numRmaCtx;
+    comm->planner.rmaTaskQueues =
+      ncclMemoryStackAlloc<ncclIntruQueue<ncclTaskRma, &ncclTaskRma::next>>(&comm->memPermanent, numRmaCtx);
+    for (int i = 0; i < numRmaCtx; i++) ncclIntruQueueConstruct(&comm->planner.rmaTaskQueues[i]);
+    ncclMemoryPoolConstruct(&comm->memPool_ncclTaskRma);
+    return comm->planner.rmaTaskQueues;
+  }
+
+  // Queues one RMA task the way taskAppend does.
+  static ncclTaskRma* QueueRmaTask(ncclComm* comm, int ctx) {
+    ncclTaskRma* task = ncclMemoryPoolAlloc<ncclTaskRma>(&comm->memPool_ncclTaskRma, &comm->memPermanent);
+    task->ctx = ctx;
+    comm->planner.nTasksRma++;
+    ncclIntruQueueEnqueue(&comm->planner.rmaTaskQueues[ctx], task);
+    return task;
+  }
 };
 GroupCleanupTest* GroupCleanupTest::s_active = nullptr;
 
@@ -1837,6 +1857,56 @@ TEST_F(GroupCleanupTest, CollectiveType_ReclaimsPlannerAndSetsAsyncErrorOnlyForN
   EXPECT_EQ(reinterpret_cast<struct ncclMemoryPool::Cell*>(nonBlockingPlan), nonBlocking->memPool_ncclKernelPlan.head);
   EXPECT_EQ(std::vector<AsyncState>({{nonBlocking, ncclSystemError}}), asyncStates_)
     << "only the non-blocking comm, specifically, may receive ncclCommSetAsyncError";
+}
+
+// rmaTaskQueues is allocated once at comm init. A failed group must keep it, or the next RMA call
+// crashes in taskAppend (ROCM-36641), and must return the RMA tasks it never scheduled to the pool.
+TEST_F(GroupCleanupTest, CollectiveType_KeepsRmaTaskQueuesAndFreesQueuedTasks) {
+  ncclComm* comm = MakeJoinedComm(ncclGroupTaskTypeCollective, /*blocking=*/1);
+  auto* queues = AttachRmaTaskQueues(comm, /*numRmaCtx=*/2);
+  // Two tasks on ctx 0: with one, a drain loop and a single dequeue are indistinguishable.
+  ncclTaskRma* a = QueueRmaTask(comm, /*ctx=*/0);
+  ncclTaskRma* b = QueueRmaTask(comm, /*ctx=*/0);
+  ncclTaskRma* c = QueueRmaTask(comm, /*ctx=*/1);
+
+  groupCleanup(ncclGroupCommHead, &ncclAsyncJobs, ncclInvalidArgument);
+
+  EXPECT_EQ(queues, comm->planner.rmaTaskQueues);
+  EXPECT_TRUE(ncclIntruQueueEmpty(&queues[0]));
+  EXPECT_TRUE(ncclIntruQueueEmpty(&queues[1]));
+  // All three tasks are back in the pool. ncclMemoryPoolFree pushes at the head and the queues
+  // drain in order (a, b, then c), so the free list reads c, b, a.
+  auto* poolHead = comm->memPool_ncclTaskRma.head;
+  ASSERT_NE(nullptr, poolHead);
+  EXPECT_EQ(reinterpret_cast<struct ncclMemoryPool::Cell*>(c), poolHead);
+  ASSERT_NE(nullptr, poolHead->next);
+  EXPECT_EQ(reinterpret_cast<struct ncclMemoryPool::Cell*>(b), poolHead->next);
+  ASSERT_NE(nullptr, poolHead->next->next);
+  EXPECT_EQ(reinterpret_cast<struct ncclMemoryPool::Cell*>(a), poolHead->next->next);
+  EXPECT_EQ(nullptr, poolHead->next->next->next);
+}
+
+// The sequence from ROCM-36641 through the public entry point: a group fails with an argument
+// error (ncclEnqueueCheck records it in ncclGroupError), then the next RMA call joins a new group
+// and queues its task, which needs rmaTaskQueues to still be set.
+TEST_F(GroupCleanupTest, FailedGroupEnd_NextRmaCallCanQueueATask) {
+  ASSERT_EQ(ncclSuccess, ncclGroupStartInternal());
+  ncclComm* comm = MakeJoinedComm(ncclGroupTaskTypeCollective, /*blocking=*/1);
+  auto* queues = AttachRmaTaskQueues(comm, /*numRmaCtx=*/1);
+  QueueRmaTask(comm, /*ctx=*/0);  // a valid ncclPutSignal in the same group
+  ncclGroupError = ncclInvalidArgument;
+
+  EXPECT_EQ(ncclInvalidArgument, ncclGroupEndInternal());
+  ASSERT_EQ(queues, comm->planner.rmaTaskQueues) << "the failed group must not drop the RMA queues";
+  EXPECT_EQ(nullptr, ncclGroupCommHead[ncclGroupTaskTypeCollective]);
+
+  // The next RMA call: ncclEnqueueCheck opens a group, taskAppend joins it and queues into
+  // rmaTaskQueues[ctx].
+  ASSERT_EQ(ncclSuccess, ncclGroupStartInternal());
+  ncclGroupCommJoin(comm, ncclGroupTaskTypeCollective);
+  ncclTaskRma* next = QueueRmaTask(comm, /*ctx=*/0);
+  EXPECT_EQ(next, ncclIntruQueueHead(&queues[0]));
+  EXPECT_EQ(1, comm->planner.nTasksRma);
 }
 
 TEST_F(GroupCleanupTest, RawTaskType_DrainsRawTaskQueueAndResetsClassifiedQueues) {
