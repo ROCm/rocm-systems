@@ -6,6 +6,7 @@
 set(TEST_SRC
     hipMalloc.cc
     hipMemMixedAllocation.cc
+    hipMemApuOverCommit.cc
     memcpy.cc
     hipMemcpyMThreadMSize.cc
     hipMallocManagedStress.cc
