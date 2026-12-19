@@ -186,8 +186,8 @@ without it, configure CMake with:
 
 .. note::
 
-   ``ROCPROFSYS_USE_AINIC`` is also a runtime setting, and it defaults to ``false``.
-   Select the NICs to sample with ``--ai-nics`` or ``ROCPROFSYS_SAMPLING_AINICS``.
+   At runtime, AI NIC sampling is off until you select NICs with ``--ai-nics``
+   or ``ROCPROFSYS_SAMPLING_AINICS`` (default: ``none``).
 
 Verifying AI NIC compile-time support
 ---------------------------------------
