@@ -9,6 +9,8 @@
 #ifndef NET_DEVICE_UNPACK_DEFS_H
 #define NET_DEVICE_UNPACK_DEFS_H
 
+#if !defined(__HIP_PLATFORM_AMD__)
+
 #include <stdint.h>
 
 #include "device.h"
@@ -58,5 +60,7 @@ struct unpackGroupShmem {
   uint64_t head[NET_UNPACK_MAX_NPEERS];
   struct netUnpackMeta* g_meta[NET_UNPACK_MAX_NPEERS]; // head of handle to index into meta for meta copy
 };
+
+#endif // !defined(__HIP_PLATFORM_AMD__)
 
 #endif // NET_DEVICE_UNPACK_DEFS_H_
