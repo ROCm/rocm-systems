@@ -41,6 +41,12 @@ def pytest_addoption(parser):
         help="rocpd database written by the same run as --json-input",
     )
     parser.addoption(
+        "--csv-input",
+        action="store",
+        default=None,
+        help="counter collection CSV written by the same run as --json-input",
+    )
+    parser.addoption(
         "--passes",
         action="store",
         type=int,

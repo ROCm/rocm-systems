@@ -34,6 +34,7 @@ service (same idea as `samples/counter_collection/`).
 | `kernel-replay-spm` | 2 | Counters on pass 0, SPM on pass 1. |
 | `kernel-replay-opt-out` | 3 / 1 | Replays the `bump` kernel (`block.x == 67`); leaves `nudge` unreplayed. |
 | `kernel-replay-early-exit` | 4 / 2 | Sets `replay_continue` to stop after pass 1 even though `replay_pass_count` returns 4. |
+| `kernel-replay-stream` | 3 | A BabelStream-like application (`stream.cpp`) instead of `main.cpp`. Every launch of its kernels collects one counter group per pass; the tool prints one line per launch and pass. |
 
 ### Advanced: multi-service pass ordering
 
