@@ -195,11 +195,36 @@ WORKLOAD_CONFIGS = {
         # The shipped config profiles iterations 6-7, which at 2 nodes cost
         # 3.2x (BF16) and 3.7x (FP8) a steady iteration and leave the next two
         # elevated. Primus averages from iteration 3, so 15 iterations give 13
-        # measured ones at ~65 s (BF16) and ~116 s (FP8) each.
+        # measured ones. At the layout below that is ~113 s (BF16) and ~138 s
+        # (FP8) each, after two slow warm-up iterations (~330 s and ~220 s).
+        #
+        # Layout TP1 x PP1 x EP16 on 16 GPUs. The shipped TP1 x PP2 x EP8 keeps
+        # every EP group (ranks 0-7, 8-15) inside one node, so the MoE
+        # all-to-all never leaves XGMI and only the pipeline P2P crosses the
+        # fabric. With EP16 the one EP group is all 16 ranks, so each rank
+        # exchanges tokens with the 8 ranks of the other node over IB. The
+        # dense DP group is the same 16 ranks, so gradient/parameter
+        # collectives cross nodes too.
+        # The overrides MAD adds at <= 16 GPUs assume PP2 x VP2:
+        # recompute_num_layers 9 is 36 / (2 * 2), every layer of a chunk. One
+        # PP1 stage holds all 36, so the count follows (extra args come last,
+        # so they win). VP has to be off: an interleaved schedule needs PP > 1.
+        # Micro-batch is left to MAD (2 for BF16, 1 for FP8). TP2 was tried
+        # first and dropped: at TP2 the shared-expert wgrad GEMM on 8192 tokens
+        # (bf16, M=1440 N=2880 K=8192) fails in hipBLASLt with "HIPBLASLT
+        # Error: 6", and TP2 ran 2.2-2.5x slower than the shipped layout.
         "env_vars": {
             "PRIMUS_TRAIN_ITERS": "15",
             "PRIMUS_DISABLE_PROFILE": "1",
+            "PRIMUS_EXTRA_ARGS": "--tensor_model_parallel_size 1 "
+                "--pipeline_model_parallel_size 1 "
+                "--virtual_pipeline_model_parallel_size null "
+                "--expert_model_parallel_size 16 "
+                "--expert_tensor_parallel_size 1 "
+                "--recompute_num_layers 36",
         },
+        # EP16 and recompute 36 are for 16 GPUs; another scale is another layout.
+        "required_nodes": 2,
         "slurm_partition": "meta64",
         "gpus_per_node": 8,
         "time_limit": "04:00:00",  # one allocation, two runs, plus image staging
