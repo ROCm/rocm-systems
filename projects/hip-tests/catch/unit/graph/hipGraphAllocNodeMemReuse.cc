@@ -1016,5 +1016,112 @@ HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_CaptureEscapedUseAfterDestroy) {
 }
 
 /**
+ * Test Description
+ * ------------------------
+ *  - Verifies that hipGraphInstantiateFlagAutoFreeOnLaunch on one exec only frees
+ *    the allocations owned by that exec, not allocations owned by other execs
+ *    that share the device graph memory pool.
+ *  - Exec A (no flag, alloc -> kernel, no free node) is launched once and its
+ *    allocation must stay valid until the application frees it.
+ *  - Exec B (AutoFreeOnLaunch, same shape) is launched twice, so its second launch
+ *    auto-frees B's first-launch allocation.
+ *  - A's allocation must still hold its data and remain accessible by both a
+ *    memcpy and a kernel afterwards.
+ * Test source
+ * ------------------------
+ *  - /unit/graph/hipGraphAllocNodeMemReuse.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.14
+ */
+HIP_TEST_CASE(Unit_hipGraphAllocNodeMemReuse_AutoFreeOnLaunchKeepsOtherExecMemory) {
+  const int device = 0;
+  HIP_CHECK(hipSetDevice(device));
+
+  StreamGuard stream_guard(Streams::created);
+  hipStream_t stream = stream_guard.stream();
+
+  constexpr size_t kAllocSize = 4ULL * 1024 * 1024;
+  int64_t numElems = static_cast<int64_t>(kAllocSize / sizeof(float));
+  int gridSize = static_cast<int>((numElems + kBlockSize - 1) / kBlockSize);
+
+  resetGraphMemAttributes(device);
+
+  // Builds alloc -> fill kernel with no free node and returns the allocation's address.
+  auto buildGraph = [&](hipGraph_t* graph, float value) {
+    HIP_CHECK(hipGraphCreate(graph, 0));
+
+    hipMemAllocNodeParams allocParam;
+    memset(&allocParam, 0, sizeof(allocParam));
+    allocParam.bytesize = kAllocSize;
+    allocParam.poolProps.allocType = hipMemAllocationTypePinned;
+    allocParam.poolProps.location.id = device;
+    allocParam.poolProps.location.type = hipMemLocationTypeDevice;
+    hipGraphNode_t allocNode;
+    HIP_CHECK(hipGraphAddMemAllocNode(&allocNode, *graph, nullptr, 0, &allocParam));
+    REQUIRE(allocParam.dptr != nullptr);
+
+    void* dptr = allocParam.dptr;
+    void* kernelArgs[] = {&dptr, &value, &numElems};
+    hipKernelNodeParams kernelParam;
+    memset(&kernelParam, 0, sizeof(kernelParam));
+    kernelParam.func = reinterpret_cast<void*>(fillKernel);
+    kernelParam.gridDim = dim3(gridSize);
+    kernelParam.blockDim = dim3(kBlockSize);
+    kernelParam.kernelParams = kernelArgs;
+    hipGraphNode_t kernelNode;
+    HIP_CHECK(hipGraphAddKernelNode(&kernelNode, *graph, &allocNode, 1, &kernelParam));
+    return dptr;
+  };
+
+  constexpr float kValueA = 11.0f;
+  constexpr float kValueB = 22.0f;
+  hipGraph_t graphA, graphB;
+  void* ptrA = buildGraph(&graphA, kValueA);
+  void* ptrB = buildGraph(&graphB, kValueB);
+
+  hipGraphExec_t execA, execB;
+  HIP_CHECK(hipGraphInstantiateWithFlags(&execA, graphA, 0));
+  HIP_CHECK(hipGraphInstantiateWithFlags(&execB, graphB, hipGraphInstantiateFlagAutoFreeOnLaunch));
+
+  HIP_CHECK(hipGraphLaunch(execA, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  // The second launch of B auto-frees B's first allocation only.
+  HIP_CHECK(hipGraphLaunch(execB, stream));
+  HIP_CHECK(hipGraphLaunch(execB, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  // A's allocation is still owned by the application and must be intact.
+  std::vector<float> host(numElems, 0.0f);
+  HIP_CHECK(hipMemcpy(host.data(), ptrA, kAllocSize, hipMemcpyDeviceToHost));
+  for (int64_t i = 0; i < numElems; ++i) {
+    REQUIRE(host[i] == kValueA);
+  }
+
+  // And it must still be writable from a kernel.
+  constexpr float kRewrite = 33.0f;
+  fillKernel<<<gridSize, kBlockSize, 0, stream>>>(static_cast<float*>(ptrA), kRewrite, numElems);
+  HIP_CHECK(hipGetLastError());
+  HIP_CHECK(hipStreamSynchronize(stream));
+  HIP_CHECK(hipMemcpy(host.data(), ptrA, kAllocSize, hipMemcpyDeviceToHost));
+  REQUIRE(host[0] == kRewrite);
+  REQUIRE(host[numElems - 1] == kRewrite);
+
+  // B's latest allocation is also still live and holds B's data.
+  HIP_CHECK(hipMemcpy(host.data(), ptrB, kAllocSize, hipMemcpyDeviceToHost));
+  REQUIRE(host[0] == kValueB);
+  REQUIRE(host[numElems - 1] == kValueB);
+
+  HIP_CHECK(hipFreeAsync(ptrA, stream));
+  HIP_CHECK(hipFreeAsync(ptrB, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+  HIP_CHECK(hipGraphExecDestroy(execA));
+  HIP_CHECK(hipGraphExecDestroy(execB));
+  HIP_CHECK(hipGraphDestroy(graphA));
+  HIP_CHECK(hipGraphDestroy(graphB));
+}
+
+/**
  * @}
  */

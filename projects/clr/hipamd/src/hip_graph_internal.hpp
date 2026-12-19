@@ -727,6 +727,14 @@ class Graph {
     }
     return false;
   }
+
+  //! Returns true when this alloc VA has no matching explicit free node in the graph.
+  //! Used by GraphExecBase::TopologicalOrder to decide whether AutoFreeOnLaunch must
+  //! manage this allocation (it must not manage nodes that have a free node — the free
+  //! node handles cleanup and including them causes a double-free or wrong-owner free).
+  bool HasNoMatchingFreeNode(void* dptr) const {
+    return memAllocNodePtrs_.count(dptr) > 0;
+  }
   Graph(hip::Device* device, const Graph* original = nullptr)
       : pOriginalGraph_(original),
         id_(nextID.fetch_add(1, std::memory_order_relaxed)),
@@ -1031,8 +1039,6 @@ class Graph {
     }
     return false;
   }
-
-  void FreeAllMemory(hip::Stream* stream) { mem_pool_->FreeAllMemory(stream); }
 
   bool IsGraphInstantiated() const { return graphInstantiated_; }
 
@@ -3826,6 +3832,12 @@ class GraphMemAllocNode final : public GraphNode {
 
   virtual GraphNode* clone() const final { return new GraphMemAllocNode(*this); }
 
+  // Physical allocation currently mapped at this node's address, or nullptr if the VA is unmapped.
+  amd::Memory* MappedPhysMemory() const {
+    auto* sub_obj = amd::MemObjMap::FindMemObj(node_params_.dptr);
+    return (sub_obj != nullptr) ? sub_obj->getUserData().phys_mem_obj : nullptr;
+  }
+
   void ReleaseCachedMapping(MemoryPool* pool, hip::Stream* launch_stream = nullptr) {
     if (!mapped_) return;
     auto sub_obj = amd::MemObjMap::FindMemObj(node_params_.dptr);
@@ -3931,6 +3943,8 @@ class GraphMemAllocNode final : public GraphNode {
   void GetParams(hipMemAllocNodeParams* params) const {
     std::memcpy(params, &node_params_, sizeof(hipMemAllocNodeParams));
   }
+
+  void* GetDptr() const { return node_params_.dptr; }
 };
 
 // ================================================================================================

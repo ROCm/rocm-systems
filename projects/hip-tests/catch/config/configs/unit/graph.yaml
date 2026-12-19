@@ -2206,6 +2206,9 @@ graph:
       targets: [gfx1251]
       reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [node]
+  Unit_hipGraphAllocNodeMemReuse_AutoFreeOnLaunchKeepsOtherExecMemory:
+    <<: *level_default
+    tags: [node]
   Unit_hipGraphAllocNodeMemReuse_CaptureEscapedUseAfterDestroy:
     <<: *level_default
     tags: [node]
