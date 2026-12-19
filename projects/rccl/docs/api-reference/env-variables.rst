@@ -941,6 +941,21 @@ internal slot.
           A port that reports 0 does not participate. The same 128 MiB floor and
           128-byte rounding apply. ``0`` is treated as unset.
 
+    * - | ``RCCL_NET_LEGACY_STAGING``
+        | With cuMem enabled, prefer peermem over DMA-BUF for private
+          collective buffers on the built-in IB transport. The proxy must
+          share the process and GPU. If registration fails, RCCL retries
+          through HSA when DMA-BUF export is available.
+      - | ``0`` (default) keeps the standard allocation policy.
+        | ``1`` requests legacy staging even with forced DMA-BUF.
+
+    * - | ``RCCL_P2P_LEGACY_STAGING``
+        | With cuMem enabled, request legacy IPC for direct connections
+          between processes on the same host. RCCL falls back to cuMem
+          if the legacy IPC allocation fails.
+      - | ``0`` (default) keeps the standard IPC policy.
+        | ``1`` requests legacy staging. Set this on all ranks.
+
     * - | ``RCCL_NET_SHARED_HOST_HUGEPAGES``
         | Backs the host-memory shared P2P network staging pools (used by
           connections without GPU Direct RDMA) with 2 MiB pages, so each
