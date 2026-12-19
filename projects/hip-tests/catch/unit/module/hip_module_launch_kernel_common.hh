@@ -96,6 +96,12 @@ template <ExtModuleLaunchKernelSig* func> void ModuleLaunchKernelPositiveParamet
     const unsigned int z = GetDeviceAttribute(hipDeviceAttributeMaxBlockDimZ, 0);
     LaunchNOPKernel(1, 1, 1, 1, 1, z);
   }
+
+  // gfx12 has 16 bits for the workgroup id in Y/Z: 65536 workgroups is the largest valid grid.
+  if (IsGfx12()) {
+    SECTION("gfx12: gridDimY == 65536") { LaunchNOPKernel(1, 65536, 1, 1, 1, 1); }
+    SECTION("gfx12: gridDimZ == 65536") { LaunchNOPKernel(1, 1, 65536, 1, 1, 1); }
+  }
 }
 
 template <ExtModuleLaunchKernelSig* func> void ModuleLaunchKernelNegativeParameters(
@@ -157,6 +163,22 @@ template <ExtModuleLaunchKernelSig* func> void ModuleLaunchKernelNegativeParamet
     const unsigned int z = GetDeviceAttribute(hipDeviceAttributeMaxGridDimZ, 0) + 1u;
     HIP_CHECK_ERROR(func(f, 1, 1, z, 1, 1, 1, 0, nullptr, nullptr, nullptr, nullptr, nullptr, 0u),
                     expectedErrorLaunchParam);
+  }
+
+  // gfx12 has 16 bits for the workgroup id in Y/Z; larger grids must not launch silently truncated.
+  if (IsGfx12()) {
+    SECTION("gfx12: gridDimY == 65537") {
+      HIP_CHECK_ERROR(
+          func(f, 1, 65537, 1, 1, 1, 1, 0, nullptr, nullptr, nullptr, nullptr, nullptr, 0u),
+          expectedErrorLaunchParam);
+      (void)hipGetLastError();
+    }
+    SECTION("gfx12: gridDimZ == 65537") {
+      HIP_CHECK_ERROR(
+          func(f, 1, 1, 65537, 1, 1, 1, 0, nullptr, nullptr, nullptr, nullptr, nullptr, 0u),
+          expectedErrorLaunchParam);
+      (void)hipGetLastError();
+    }
   }
 
   SECTION("blockDimX > maxBlockDimX") {
