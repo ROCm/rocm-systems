@@ -2,12 +2,12 @@
   "entries": [
     {
       "name": "gin_anvil_ipc_put_loop",
-      "about": "ipcPut's 128-byte loop loads eight 16-byte chunks before storing them, with nothing in scratch. loops, loop_vmem_stores and calls keep the probe from passing vacuously.",
+      "about": "ipcPut's 128-byte loop loads eight 16-byte chunks before storing them, with nothing in scratch. loops max 1 keeps the sub-128 B tail free of loops (a byte loop adds one); loop_vmem_stores and calls keep the probe from passing vacuously.",
       "tu": {"source": "gin_anvil_ipc_copy_probe.cpp"},
       "kernels": ["GinAnvilIpcPutProbe"],
       "arches": ["gfx942", "gfx950", "gfx1250"],
       "checks": {
-        "loops": {"min": 1},
+        "loops": {"max": 1},
         "loop_vmem_stores": {"min": 8},
         "calls": {"max": 0},
         "scratch": {"max": 0}

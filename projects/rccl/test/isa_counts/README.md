@@ -170,7 +170,7 @@ compiles), `RCCL_ISA_TEST_KEEP_DIR` (keep sources and `.s` files) and
 | | `ll_store_loops` | `max` 7 vector loads per production LL store loop | user data costs up to 3; a lookup that reads memory costs 2 per peer, 16 for 8 unrolled peers |
 | `symk_tdm_deep_loop.json` | `tdm_deep_loop_lds_overlap` | `max` 4 serialized LDS reads in the TmaLD deep loop (tdm) | a value cached across the loop serialized 16 or more; the code before it at most 4 |
 | `symk_ld_occupancy.json` | `ld_occupancy`, `tdm_ld_occupancy` | occupancy `floor`, VGPR/SGPR spill and scratch `ceiling` of the LD kernels | occupancy may rise and spills fall; a lost wave or more spilling fails |
-| `gin_anvil_ipc_copy.json` | `gin_anvil_ipc_put_loop` | `min` 8 vector stores in `ipcPut`'s loop, `max` 0 scratch | batched loads before stores need the chunks in registers; `__builtin_memcpy` stores 2 per loop |
+| `gin_anvil_ipc_copy.json` | `gin_anvil_ipc_put_loop` | exactly 1 loop with `min` 8 vector stores in `ipcPut`, `max` 0 scratch | batched loads before stores need the chunks in registers; `__builtin_memcpy` stores 2 per loop |
 
 No guard uses `exact`: counts such as loads per loop or VGPRs move with
 unrelated codegen changes, and exact values would fail on them.
