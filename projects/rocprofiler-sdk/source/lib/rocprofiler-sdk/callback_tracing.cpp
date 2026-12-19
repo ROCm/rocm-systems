@@ -20,6 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include "lib/common/lite_trace_internal.hpp"
 #include "lib/common/scope_destructor.hpp"
 #include "lib/rocprofiler-sdk/code_object/code_object.hpp"
 #include "lib/rocprofiler-sdk/context/context.hpp"
@@ -158,6 +159,10 @@ rocprofiler_configure_callback_tracing_service(rocprofiler_context_id_t         
     // a tool built against a newer rocprofiler-sdk may pass kinds this library does not know
     if(kind <= ROCPROFILER_CALLBACK_TRACING_NONE || kind >= ROCPROFILER_CALLBACK_TRACING_LAST)
         return ROCPROFILER_STATUS_ERROR_KIND_NOT_FOUND;
+
+    if(rocprofiler::common::lite_trace::enabled() &&
+       !rocprofiler::common::lite_trace::is_allowed_callback_tracing_kind(kind))
+        return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
 
     if(unsupported.count(kind) > 0) return ROCPROFILER_STATUS_ERROR_NOT_IMPLEMENTED;
 
