@@ -11,13 +11,18 @@ are no hand-written bindings.  Import and call them from kernel code::
     from nccl.core.device.flydsl import ops
 
     @flyc.kernel
-    def k(out: fx.Int32, coop: fx.Int32):
+    def k(coop_lo: fx.Int32, coop_hi: fx.Int32):
+        coop = ops.recombine(coop_lo, coop_hi)
         ops.coop_init_warp(coop)
         r = ops.coop_thread_rank(coop)
 
+    # Host side: COOP_ANY_BYTES of device scratch per coop handle.
+    coop_lo, coop_hi = ops.split_pointer(scratch.data_ptr())
+
 Pointers cross the FFI as ``uint64``.  FlyDSL's kernel arguments cannot
 carry a 64-bit integer directly, so callers split addresses into two
-``Int32`` halves host-side and reassemble with :func:`recombine`.
+``Int32`` halves host-side with :func:`split_pointer` and reassemble them
+with :func:`recombine`.
 
 Binding is lazy: the bitcode is resolved, ABI-checked and slimmed on first
 attribute access, not at import.  Importing this module on a login node
@@ -34,29 +39,29 @@ from ._ops import COOP_ANY_BYTES, RCCL_DEVICE_FUNCTIONS, SYMBOLS
 __all__ = [
     "COOP_ANY_BYTES",
     "recombine",
+    "split_pointer",
+    "as_global_ptr",
     "bitcode_path",
     *RCCL_DEVICE_FUNCTIONS.keys(),
 ]
 
 _bound: dict[str, Callable[..., Any]] = {}
 _slim_bc: str | None = None
+_kept: frozenset[str] = frozenset()
 
 
 def bitcode_path() -> str:
     """Path to the slimmed bitcode, building it on first call.
 
-    Slims to whichever of the table's symbols the bitcode actually has.
-    Fix-dependent symbols (the ncclDevComm_* accessors, the [D] ``_P``
-    shims) are absent from a stock RCCL build, and asking ``internalize``
-    to keep a symbol that does not exist is an error -- so the set is
-    narrowed to what is present rather than assumed.
+    Slims to whichever of the table's symbols the bitcode actually has:
+    asking ``internalize`` to keep a symbol that does not exist is an error,
+    and a bitcode older than this tree lacks the newer shims.  Binding one
+    of the dropped symbols raises :class:`RcclBitcodeError`.
     """
-    global _slim_bc
+    global _slim_bc, _kept
     if _slim_bc is None:
-        # SYMBOLS already holds C symbol names. has_symbols() returns False
-        # for EVERY symbol when llvm-dis is missing (it swallows the
-        # RcclBitcodeError), which looks identical to a bad bitcode -- so
-        # compare against exported_symbols() and let a missing tool raise.
+        # has_symbols() returns False for every symbol when llvm-dis is
+        # missing, which looks like a bad bitcode; exported_symbols() raises.
         _have = set(_bitcode.exported_symbols())
         wanted = [s for s in SYMBOLS if s in _have]
         if not wanted:
@@ -64,18 +69,29 @@ def bitcode_path() -> str:
                 "none of this package's symbols are present in the bitcode"
             )
         _slim_bc = str(_bitcode.resolve(wanted))
+        _kept = frozenset(wanted)
     return _slim_bc
 
 
 def _bind(name: str) -> Callable[..., Any]:
     """Build one wrapper from its metadata row."""
+    spec = RCCL_DEVICE_FUNCTIONS[name]
+    path = bitcode_path()
+    if spec["symbol"] not in _kept:
+        # Linking it anyway leaves an undefined symbol, which MLIR's
+        # ModuleToObject aborts on with no diagnostic.
+        raise _bitcode.RcclBitcodeError(
+            f"ops.{name} needs {spec['symbol']}, which the bitcode does not "
+            "define; rebuild librccl_device.bc from the RCCL tree this "
+            "nccl4py comes from"
+        )
+
     from flydsl.compiler.extern_link import link_extern
     from flydsl.expr.extern import ffi
 
-    spec = RCCL_DEVICE_FUNCTIONS[name]
     return link_extern(
         ffi(spec["symbol"], list(spec["args"]), spec["ret"]),
-        bitcode_path=bitcode_path(),
+        bitcode_path=path,
     )
 
 

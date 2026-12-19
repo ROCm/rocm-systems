@@ -19,7 +19,8 @@ FFI is scalar-only and AMDGPU codegen has no lowering for a struct parameter.
 The binding table therefore binds only the ``_P`` shims, and ``slim_bitcode``
 internalizes everything else before FlyDSL links the module.
 
-Also checks that every symbol the FlyDSL binding table binds is public.
+Also checks that every symbol the FlyDSL binding table binds is public and
+that each row's argument and return widths match the C definition.
 """
 
 from __future__ import annotations
@@ -124,12 +125,61 @@ def _exported_definitions() -> set[str]:
     return {n for n in _export_declarations() if defined(n)}
 
 
-def _ops_symbols() -> tuple[str, ...]:
+def _ops_module():
     spec = importlib.util.spec_from_file_location("_rccl_ops_ut", _OPS_PY)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return mod.SYMBOLS
+    return mod
+
+
+def _ops_symbols() -> tuple[str, ...]:
+    return _ops_module().SYMBOLS
+
+
+def _prototypes() -> dict[str, tuple[str, str]]:
+    """``{name: (return type, parameter list)}`` of every C-linkage definition."""
+    text = ((_IR / "nccl_device_wrapper.h").read_text()
+            + (_IR / "nccl_device_wrapper__impl.h").read_text())
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    text = re.sub(r"//[^\n]*", "", text)
+    text = re.sub(r"^\s*#\s*define[^\n]*(?:\\\n[^\n]*)*", "", text, flags=re.M)
+    defs = re.findall(
+        r"\bNCCL_IR_(?:EXPORT|EXTERN_C)\b(?:\s+NCCL_DEVICE_INLINE\b)?"
+        r"\s+([\w:\s*]+?)\s*\b(\w+)\s*\(([^()]*)\)\s*\{", text)
+    return {name: (" ".join(ret.split()), params) for ret, name, params in defs}
+
+
+#: Register widths at the call boundary on AMD.  ncclTeam is passed flattened
+#: to its three ints (see _ops.py); any other aggregate is unbindable.
+_C_WIDTHS = {
+    "void": [],
+    "int": [32], "unsigned int": [32], "int32_t": [32], "uint32_t": [32],
+    "size_t": [64], "unsigned long long": [64], "uint64_t": [64],
+    "ncclWindow_t": [64], "ncclCoopMask_t": [64],
+    "ncclTeam": [32, 32, 32],
+}
+_FFI_WIDTHS = {"void": [], "int32": [32], "uint32": [32], "float32": [32],
+               "int64": [64], "uint64": [64], "float64": [64]}
+
+
+def _c_widths(decl: str, named: bool) -> list[int] | None:
+    if "*" in decl or "&" in decl:
+        return [64]
+    words = [w for w in decl.split() if w != "const"]
+    if named:
+        words = words[:-1]
+    return _C_WIDTHS.get(" ".join(words))
+
+
+def _c_signature(ret: str, params: str) -> tuple[list[int] | None, list[int] | None]:
+    args: list[int] = []
+    for p in filter(None, (p.strip() for p in params.split(","))):
+        w = _c_widths(p, named=True)
+        if w is None:
+            return _c_widths(ret, named=False), None
+        args += w
+    return _c_widths(ret, named=False), args
 
 
 def test_cmake_list_has_no_duplicates():
@@ -175,6 +225,26 @@ def test_flydsl_table_symbols_are_public():
     public = set(_cmake_public_api())
     missing = sorted(set(_ops_symbols()) - public)
     assert not missing, missing
+
+
+def test_flydsl_table_matches_prototypes():
+    # A row whose arg list drifts from its shim still links; it just passes
+    # arguments in the wrong registers.
+    protos = _prototypes()
+    bad = {}
+    for name, spec in _ops_module().RCCL_DEVICE_FUNCTIONS.items():
+        sym = spec["symbol"]
+        if sym not in protos:
+            bad[name] = f"no definition of {sym} in bindings/ir"
+            continue
+        c_ret, c_args = _c_signature(*protos[sym])
+        if c_ret is None or c_args is None:
+            bad[name] = f"{sym}{protos[sym]} has a parameter or return type with no scalar width"
+            continue
+        row = (_FFI_WIDTHS[spec["ret"]], [w for a in spec["args"] for w in _FFI_WIDTHS[a]])
+        if row != (c_ret, c_args):
+            bad[name] = f"table (ret, args) widths {row} != {sym} {(c_ret, c_args)}"
+    assert not bad, bad
 
 
 MULTIMEM_POINTER_SHIMS = {
