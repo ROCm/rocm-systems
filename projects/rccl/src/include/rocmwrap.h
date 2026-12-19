@@ -161,12 +161,20 @@ static inline hipError_t rcclHipProbe(hipError_t err) {
     } \
   } while (false)
 
+// WARN sets ncclLastError, so the fabric note also reaches ncclGetLastError().
+#define CUCHECK_WARN(err) \
+  do { \
+    char cuFabricNote[256]; \
+    rcclHipErrorFabricNote(cuFabricNote, sizeof(cuFabricNote)); \
+    WARN("HIP failure '%s' at %s:%d%s", hipGetErrorString(err), __FILE__, __LINE__, cuFabricNote); \
+  } while (false)
+
 // Check CUDA PFN driver calls
 #define CUCHECK(cmd) \
   do { \
     hipError_t err = cmd; \
     if (err != hipSuccess) { \
-      WARN("HIP failure '%s' at %s:%d", hipGetErrorString(err), __FILE__, __LINE__); \
+      CUCHECK_WARN(err); \
       (void)hipGetLastError(); /* clear sticky HIP error state */ \
       return ncclUnhandledCudaError; \
     } \
@@ -176,7 +184,7 @@ static inline hipError_t rcclHipProbe(hipError_t err) {
   do { \
     hipError_t err = cmd; \
     if (err != hipSuccess) { \
-      WARN("HIP failure '%s' at %s:%d", hipGetErrorString(err), __FILE__, __LINE__); \
+      CUCHECK_WARN(err); \
       (void)hipGetLastError(); /* clear sticky HIP error state */ \
       res = ncclUnhandledCudaError; \
       goto label; \

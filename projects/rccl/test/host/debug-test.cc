@@ -65,6 +65,12 @@ hipError_t hipGetDevice(int* dev) {
   *dev = g_device;
   return hipSuccess;
 }
+const char* hipGetErrorString(hipError_t) {
+  return "fake hip error";
+}
+hipError_t hipGetLastError() {
+  return hipSuccess;
+}
 int64_t ncclLoadParam(char const* /*env*/, int64_t /*deftVal*/, int64_t /*uninitialized*/, int64_t* /*cache*/,
                       int8_t* /*noCache*/) {
   return g_setThreadName;
@@ -836,6 +842,85 @@ TEST_F(DebugThreadNameMicrotest, SetThreadName_NonBinarySettingNamesOnlyStdThrea
   g_setThreadName = 2;
   EXPECT_EQ(NameOf([](std::thread& t) { ncclSetThreadName(t, "std"); }), "std");
   EXPECT_EQ(NameOf([](std::thread& t) { ncclSetThreadName(t.native_handle(), "posix"); }), initialName_);
+}
+
+// rcclCudaErrorHandler: what CUDACHECK reports. ERROR does not fill ncclLastError, so the handler does, and
+// rccl-tests prints that string after "unhandled cuda error /". This binary links neither amdsmi_wrap.cc nor a
+// rcclFabricErrorNote, so the weak hook is null and no fabric note is added.
+
+TEST_F(DebugMicrotest, CudaErrorHandler_ReportsCodeCallAndSiteInLogAndLastError) {
+  Init();
+  const int line = __LINE__ + 1;
+  EXPECT_EQ(rcclCudaErrorHandler(hipErrorInvalidValue, "hipFoo(ptr)"), ncclUnhandledCudaError);
+  const std::string msg = "HIP failure 1 'fake hip error' from hipFoo(ptr) at debug-test.cc:" + std::to_string(line);
+  EXPECT_EQ(std::string(ncclLastError), msg);
+  EXPECT_EQ(Output(), "node1:4242:77 [3] [FATAL ERROR]: " + msg + "\n");
+}
+
+// Teardown after an abort runs under NOWARN; its HIP failures must not replace the root cause the application reads.
+TEST_F(DebugMicrotest, CudaErrorHandler_UnderNoWarnKeepsTheLastError) {
+  Init();
+  std::snprintf(ncclLastError, sizeof(ncclLastError), "%s", "root cause");
+  ncclResult_t res = ncclSuccess;
+  NOWARN(res = rcclCudaErrorHandler(hipErrorInvalidValue, "hipFoo(ptr)"), NCCL_INIT);
+  EXPECT_EQ(res, ncclUnhandledCudaError);
+  EXPECT_EQ(std::string(ncclLastError), "root cause");
+  EXPECT_NE(Output().find("HIP failure 1 'fake hip error' from hipFoo(ptr)"), std::string::npos) << Output();
+}
+
+TEST_F(DebugMicrotest, CudaErrorHandler_WithoutACallOmitsFrom) {
+  Init();
+  const int line = __LINE__ + 1;
+  EXPECT_EQ(rcclCudaErrorHandler(hipErrorInvalidValue), ncclUnhandledCudaError);
+  EXPECT_EQ(std::string(ncclLastError), "HIP failure 1 'fake hip error' at debug-test.cc:" + std::to_string(line));
+}
+
+// The site is the caller's, which is what CUDACHECK expands to; a fixed site inside debug.h would name no caller.
+TEST_F(DebugMicrotest, CudaErrorHandler_CheckMacroReportsTheCheckedCall) {
+  Init();
+  const auto failing = []() -> ncclResult_t {
+    CUDACHECK(hipErrorInvalidValue);
+    return ncclSuccess;
+  };
+  EXPECT_EQ(failing(), ncclUnhandledCudaError);
+  EXPECT_NE(std::string(ncclLastError).find(" from hipErrorInvalidValue at debug-test.cc:"), std::string::npos)
+    << ncclLastError;
+}
+
+TEST_F(DebugMicrotest, CudaErrorHandler_CutsALongCallTo160Chars) {
+  Init();
+  const std::string call(300, 'x');
+  rcclCudaErrorHandler(hipErrorInvalidValue, call.c_str());
+  EXPECT_NE(std::string(ncclLastError).find("from " + std::string(160, 'x') + " at "), std::string::npos)
+    << ncclLastError;
+}
+
+// CUCHECK and CUCHECKGOTO report at WARN, which fills ncclLastError by itself. Without a fabric note the text
+// is what it was before the note existed.
+TEST_F(DebugMicrotest, CuCheck_WarnFillsLastErrorWithTheSite) {
+  Init();
+  const int line = __LINE__ + 2;
+  const auto failing = []() -> ncclResult_t {
+    CUCHECK(hipErrorInvalidValue);
+    return ncclSuccess;
+  };
+  EXPECT_EQ(failing(), ncclUnhandledCudaError);
+  EXPECT_EQ(std::string(ncclLastError), std::string("HIP failure 'fake hip error' at ") + __FILE__ + ":" +
+                                          std::to_string(line));
+}
+
+TEST_F(DebugMicrotest, CuCheckGoto_WarnFillsLastErrorWithTheSite) {
+  Init();
+  const int line = __LINE__ + 3;
+  const auto failing = []() -> ncclResult_t {
+    ncclResult_t ret = ncclSuccess;
+    CUCHECKGOTO(hipErrorInvalidValue, ret, fail);
+  fail:
+    return ret;
+  };
+  EXPECT_EQ(failing(), ncclUnhandledCudaError);
+  EXPECT_EQ(std::string(ncclLastError), std::string("HIP failure 'fake hip error' at ") + __FILE__ + ":" +
+                                          std::to_string(line));
 }
 
 }  // namespace

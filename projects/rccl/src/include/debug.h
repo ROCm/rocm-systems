@@ -11,6 +11,7 @@
 #include "nccl.h"
 #include "nccl_common.h"
 #include <stdio.h>
+#include <string.h>
 #include <thread>
 #include "compiler.h"
 
@@ -108,10 +109,37 @@ void ncclResetDebugInit();
 }
 #endif
 
-// RCCL custom error message handling.
-static inline ncclResult_t rcclCudaErrorHandler(cudaError_t err) {
-    // Print the cuda error
-  ERROR("HIP failure: '%s'", cudaGetErrorString(err));
+#if !defined(NCCL_OS_WINDOWS)
+// Weak so the host micro tests, which stub ncclDebugLog and link neither debug.cc nor
+// amdsmi_wrap.cc, still link. Null-check before calling.
+void ncclDebugSetLastError(const char* msg) __attribute__((weak));
+void rcclFabricErrorNote(char* note, size_t len) __attribute__((weak));
+#define RCCL_HAVE_ERROR_HOOKS 1
+#endif
+
+// Leaves note empty when there is nothing to add.
+static inline void rcclHipErrorFabricNote(char* note, size_t len) {
+  if (len > 0) note[0] = '\0';
+#ifdef RCCL_HAVE_ERROR_HOOKS
+  if (rcclFabricErrorNote) rcclFabricErrorNote(note, len);
+#endif
+}
+
+// RCCL custom error message handling. The defaulted file and line resolve at the caller.
+static inline ncclResult_t rcclCudaErrorHandler(cudaError_t err, const char* call = nullptr,
+                                                const char* file = __builtin_FILE(), int line = __builtin_LINE()) {
+  const char* slash = strrchr(file, '/');
+  const char* fileName = slash != nullptr ? slash + 1 : file;
+  char fabricNote[256];
+  rcclHipErrorFabricNote(fabricNote, sizeof(fabricNote));
+  char msg[512];
+  snprintf(msg, sizeof(msg), "HIP failure %d '%s'%s%.160s at %s:%d%s", (int)err, cudaGetErrorString(err),
+           call != nullptr ? " from " : "", call != nullptr ? call : "", fileName, line, fabricNote);
+  ncclDebugLog(NCCL_LOG_ERROR, NCCL_ALL, file, line, "%s", msg);
+  // ERROR does not set ncclLastError, which is what ncclGetLastError() and rccl-tests report.
+#ifdef RCCL_HAVE_ERROR_HOOKS
+  if (ncclDebugSetLastError) ncclDebugSetLastError(msg);
+#endif
 
     // Special error message here:
   switch (err) {
