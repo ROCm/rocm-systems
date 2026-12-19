@@ -1721,8 +1721,9 @@ protected:
     device.local_mem_size = kVramBytes;
     return rocjitsu::gpu_pci_spec_from_config(device, {});
   }
-  explicit GpuDeviceGfx950(rocjitsu::GpuPciDeviceSpec config = spec())
-      : GpuDeviceQueues(std::move(config), rocjitsu::IsaFamily::Cdna4) {}
+  explicit GpuDeviceGfx950(rocjitsu::GpuPciDeviceSpec config = spec(),
+                           rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4)
+      : GpuDeviceQueues(std::move(config), arch) {}
 
   void SetUp() override {
     ASSERT_TRUE(device_.usable());
@@ -1730,6 +1731,19 @@ protected:
   }
 
   static constexpr uint64_t gc(uint32_t reg) { return (0x2000u + reg) * 4; }
+
+  void check_translated_pm4_fence() {
+    program_process();
+    program_compute_queue(false);
+    ASSERT_EQ(command_processor_.registered_pm4_queue_count_for_test(), 1u);
+    const uint32_t packets[] = {0xc0033700, 0x100500, 0x12000, 0, 0xabcdef01};
+    for (size_t index = 0; index < std::size(packets); ++index) {
+      store_dword(kRingPhysical + index * 4, packets[index]);
+    }
+    ring_doorbell(kDefaultComputeDoorbell, std::size(packets));
+    EXPECT_EQ(transport_.dword_at(kRingFencePhysical), 0xabcdef01u);
+    EXPECT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), std::size(packets));
+  }
 
   static constexpr uint64_t atc(uint32_t reg) { return (0xc20u + reg) * 4; }
 
@@ -2082,16 +2096,29 @@ TEST_F(GpuDeviceGfx950, ComputeQueueBindsAnAqlVmidAndPinsTheRootUntilDequeue) {
 }
 
 TEST_F(GpuDeviceGfx950, ComputeQueueExecutesUserPm4ThroughItsOwnPageTable) {
-  program_process();
-  program_compute_queue(false);
-  ASSERT_EQ(command_processor_.registered_pm4_queue_count_for_test(), 1u);
-  const uint32_t packets[] = {0xc0033700, 0x100500, 0x12000, 0, 0xabcdef01};
-  for (size_t index = 0; index < std::size(packets); ++index) {
-    store_dword(kRingPhysical + index * 4, packets[index]);
+  check_translated_pm4_fence();
+}
+
+class GpuDeviceGfx942 : public GpuDeviceGfx950 {
+protected:
+  GpuDeviceGfx942() : GpuDeviceGfx950(mi300x_spec(), rocjitsu::IsaFamily::Cdna3) {}
+
+  static rocjitsu::GpuPciDeviceSpec mi300x_spec() {
+    rocjitsu::config::LoadedConfig loaded;
+    if (!rocjitsu::test::load_valid_config(rocjitsu::test::config_path("gfx942_cdna3.json"),
+                                           loaded)) {
+      ADD_FAILURE() << "could not load bundled MI300X profile";
+      return {};
+    }
+    auto config = rocjitsu::gpu_pci_spec_from_config(loaded.device, loaded.pci);
+    config.vram_bytes = kVramBytes;
+    config.vram_aperture_bytes = kVramBytes;
+    return config;
   }
-  ring_doorbell(kDefaultComputeDoorbell, std::size(packets));
-  EXPECT_EQ(transport_.dword_at(kRingFencePhysical), 0xabcdef01u);
-  EXPECT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), std::size(packets));
+};
+
+TEST_F(GpuDeviceGfx942, ComputeQueueExecutesUserPm4ThroughItsOwnPageTable) {
+  check_translated_pm4_fence();
 }
 
 TEST_F(GpuDeviceGfx950, RestoresAqlFromThePolledReservationWithoutAnotherDoorbell) {
@@ -2630,6 +2657,8 @@ TEST_F(GpuDeviceGfx950, KernelQueueRetiresSetResourcesAndUconfigOnTheSelectedPip
   for (uint32_t index = 1; index < 8; ++index) {
     store_dword(kRingPhysical + 4 * index, 0);
   }
+  store_dword(kRingPhysical + 16, 0x12345678); // cleaner shader address [39:8]
+  store_dword(kRingPhysical + 20, 0xab);       // cleaner shader address [47:40]
   store_dword(kRingPhysical + 32, 0xc0017900);
   store_dword(kRingPhysical + 36, 0x40);
   store_dword(kRingPhysical + 40, 0xdeadbeef);
@@ -2808,9 +2837,43 @@ TEST_F(GpuDeviceGfx950, ResetDiscardsPendingKernelQueueActivation) {
   EXPECT_EQ(command_processor_.registered_pm4_queue_count_for_test(), 0u);
 }
 
+TEST_F(GpuDeviceGfx942, PublishesMi300xPackageAndAsicRevision) {
+  const auto spec = mi300x_spec();
+  ASSERT_EQ(spec.id.device, 0x74a1u);
+  ASSERT_EQ(spec.asic_revision, 1u);
+  const rocjitsu::IpBlockIndex blocks(spec.discovery);
+  using Id = rocjitsu::IpHardwareId;
+  const auto expect_version = [&](Id id, uint8_t major, uint8_t minor, uint8_t revision) {
+    const auto *block = blocks.find(id, 0);
+    ASSERT_NE(block, nullptr);
+    EXPECT_TRUE(block->is(id, major, minor, revision));
+  };
+  expect_version(Id::Gc, 9, 4, 3);
+  expect_version(Id::Sdma0, 4, 4, 2);
+  expect_version(Id::OssSys, 4, 4, 2);
+  expect_version(Id::SmuIo, 13, 0, 3);
+
+  const auto check_straps = [&] {
+    EXPECT_EQ(vram_dword_at(0) & 0xffffffu, 0x02aa55u);
+    const uint32_t rom = vram_dword_at(0x48) & 0xffffu;
+    EXPECT_EQ(vram_dword_at(rom + 4), 0x4d4f5441u);
+    for (const auto &[dword, expected] :
+         {std::pair{0xd36u, 1u << 24}, std::pair{0x16823u, 1u << 2}}) {
+      std::array<std::byte, 4> bytes{};
+      ASSERT_EQ(device_.bar_access(rocjitsu::GpuPciDevice::kRegisterBar, bytes, dword * 4, false),
+                4);
+      EXPECT_EQ(std::bit_cast<uint32_t>(bytes), expected);
+    }
+  };
+  check_straps();
+  ASSERT_TRUE(device_.reset(simdojo::ResetKind::FunctionLevel).succeeded());
+  check_straps();
+}
+
 TEST_F(GpuDeviceGfx950, PartitionAndFramebufferRegistersFollowDiscoverySegments) {
   rocjitsu::GpuPciDeviceSpec relocated = spec();
   relocated.vram_bytes = 64ull << 20;
+  relocated.asic_revision = 1;
   constexpr uint32_t kShift = 0x40;
   for (rocjitsu::IpBlock &block : relocated.discovery.blocks) {
     if (block.hardware_id == rocjitsu::IpHardwareId::Nbif) {
@@ -2831,10 +2894,11 @@ TEST_F(GpuDeviceGfx950, PartitionAndFramebufferRegistersFollowDiscoverySegments)
         4);
     EXPECT_EQ(std::bit_cast<uint32_t>(bytes), expected) << "register " << dword;
   };
-  check(0xe82, 1);    // NBIF NPS1 capability.
-  check(0xe84, 0x10); // NBIF NPS1 status.
-  check(0xf828, 8);   // GC XCC count in XCP 0.
-  check(0x18c9d, 3);  // MMHUB inclusive top in 16 MiB units.
+  check(0xd36, 1u << 24); // NBIF ASIC revision.
+  check(0xe82, 1);        // NBIF NPS1 capability.
+  check(0xe84, 0x10);     // NBIF NPS1 status.
+  check(0xf828, 8);       // GC XCC count in XCP 0.
+  check(0x18c9d, 3);      // MMHUB inclusive top in 16 MiB units.
 }
 
 TEST_F(GpuDeviceGfx950, ExposesPostedAtomShadowAndSinglePartitionRegisters) {
@@ -7302,32 +7366,54 @@ TEST(GpuDeviceDiscovery, RejectsQueueFrontendsFromADifferentArchitecture) {
 }
 
 TEST(GpuDeviceDiscovery, DirectQueueRegistersRequireAMatchingFrontend) {
-  rocjitsu::config::KfdDeviceConfig device;
-  device.gfx_target_version = 90500;
-  device.local_mem_size = kVramBytes;
-  const auto direct = rocjitsu::gpu_pci_spec_from_config(device, {});
-  ASSERT_TRUE(rocjitsu::GpuPciDevice("direct", direct, nullptr).usable());
-  const auto mes = gfx1250_spec();
-  ASSERT_TRUE(rocjitsu::GpuPciDevice("mes", mes, nullptr).usable());
-  for (const auto id : {rocjitsu::IpHardwareId::AtHub, rocjitsu::IpHardwareId::Sdma0}) {
-    SCOPED_TRACE(static_cast<uint16_t>(id));
-    // Give each frontend the other one's register protocol, keeping its own
-    // register bases and instance count.
-    for (const auto *destination : {&direct, &mes}) {
-      auto mixed = *destination;
-      const auto &source = destination == &direct ? mes : direct;
-      const auto *other = rocjitsu::IpBlockIndex(source.discovery).find(id, 0);
-      ASSERT_NE(other, nullptr);
-      for (auto &block : mixed.discovery.blocks) {
-        if (block.hardware_id == id) {
-          block.major = other->major;
-          block.minor = other->minor;
-          block.revision = other->revision;
+  for (const uint32_t target : {90402u, 90500u}) {
+    SCOPED_TRACE(target);
+    rocjitsu::config::KfdDeviceConfig device;
+    device.gfx_target_version = target;
+    device.local_mem_size = kVramBytes;
+    const auto direct = rocjitsu::gpu_pci_spec_from_config(device, {});
+    ASSERT_TRUE(rocjitsu::GpuPciDevice("direct", direct, nullptr).usable());
+    const auto mes = gfx1250_spec();
+    ASSERT_TRUE(rocjitsu::GpuPciDevice("mes", mes, nullptr).usable());
+    for (const auto id : {rocjitsu::IpHardwareId::AtHub, rocjitsu::IpHardwareId::Sdma0}) {
+      SCOPED_TRACE(static_cast<uint16_t>(id));
+      // Give each frontend the other one's register protocol, keeping its own
+      // register bases and instance count.
+      for (const auto *destination : {&direct, &mes}) {
+        auto mixed = *destination;
+        const auto &source = destination == &direct ? mes : direct;
+        const auto *other = rocjitsu::IpBlockIndex(source.discovery).find(id, 0);
+        ASSERT_NE(other, nullptr);
+        for (auto &block : mixed.discovery.blocks) {
+          if (block.hardware_id == id) {
+            block.major = other->major;
+            block.minor = other->minor;
+            block.revision = other->revision;
+          }
         }
+        EXPECT_FALSE(rocjitsu::GpuPciDevice("mixed", mixed, nullptr).usable());
       }
-      EXPECT_FALSE(rocjitsu::GpuPciDevice("mixed", mixed, nullptr).usable());
     }
   }
+}
+
+TEST(GpuDeviceDiscovery, BindsOnlyTheAtHubRevisionSelectedByTheTarget) {
+  rocjitsu::config::KfdDeviceConfig device;
+  device.local_mem_size = kVramBytes;
+  device.gfx_target_version = 90402;
+  auto gfx942 = rocjitsu::gpu_pci_spec_from_config(device, {});
+  device.gfx_target_version = 90500;
+  const auto gfx950 = rocjitsu::gpu_pci_spec_from_config(device, {});
+  ASSERT_TRUE(rocjitsu::GpuPciDevice("gfx942", gfx942, nullptr).usable());
+  const auto *other_hub =
+      rocjitsu::IpBlockIndex(gfx950.discovery).find(rocjitsu::IpHardwareId::AtHub, 0);
+  ASSERT_NE(other_hub, nullptr);
+  for (auto &block : gfx942.discovery.blocks) {
+    if (block.hardware_id == rocjitsu::IpHardwareId::AtHub) {
+      block = *other_hub;
+    }
+  }
+  EXPECT_FALSE(rocjitsu::GpuPciDevice("gfx942-with-gfx950-at-hub", gfx942, nullptr).usable());
 }
 
 TEST(GpuDeviceDiscovery, RequiresGraphicsInstanceZeroForTheQueueFrontend) {

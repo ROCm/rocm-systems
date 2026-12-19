@@ -177,7 +177,7 @@ void GraphicsBlockModel::publish_selected_apertures(PciMemoryAccess &memory) {
     return;
   }
   // Both bases occupy 16 bits. GC 12.1 ignores the low ten private
-  // base bits, while GC 9.5 uses the full 16-bit field.
+  // base bits. gfx942 and gfx950 use the full 16-bit field.
   const uint32_t bases = sh_mem_bases_[selected_vmid_];
   const uint32_t shift = layout_.private_base_shift;
   const uint64_t private_base = uint64_t{(bases & 0xffff) >> shift} << (48 + shift);

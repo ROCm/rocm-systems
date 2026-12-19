@@ -142,6 +142,7 @@ GpuPciDeviceSpec gpu_pci_spec_from_config(const config::KfdDeviceConfig &device,
   spec.id.prog_if = static_cast<uint8_t>(pci.class_code & 0xff);
   spec.id.revision = static_cast<uint8_t>(device.pci_revision_id);
 
+  spec.asic_revision = device.revision_id;
   spec.vram_bytes = device.local_mem_size;
   // An unset aperture is resolved here rather than left for each consumer to
   // interpret, so everything downstream sees the same explicit window.

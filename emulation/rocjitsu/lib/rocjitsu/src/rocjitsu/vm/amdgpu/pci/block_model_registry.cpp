@@ -5,6 +5,7 @@
 
 #include "rocjitsu/vm/amdgpu/pci/at_hub_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/gfx1250/block_profile.h"
+#include "rocjitsu/vm/amdgpu/pci/gfx942/block_profile.h"
 #include "rocjitsu/vm/amdgpu/pci/gfx950/block_profile.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device.h"
 #include "rocjitsu/vm/amdgpu/pci/graphics_block_model.h"
@@ -22,7 +23,7 @@
 namespace rocjitsu {
 namespace {
 
-constexpr PciBlockProfile kBlockProfiles[] = {kGfx950Blocks, kGfx1250Blocks};
+constexpr PciBlockProfile kBlockProfiles[] = {kGfx942Blocks, kGfx950Blocks, kGfx1250Blocks};
 
 static_assert(std::ranges::all_of(kBlockProfiles,
                                   [](const auto &target) {
@@ -53,6 +54,7 @@ std::unique_ptr<IpBlockModel> make_management_model(const PciBlockProfile &targe
 /// Graphics and memory hubs share the invalidation engine model. Each
 /// discovery record selects its own register layout.
 const BlockModelBinding kBlockModels[] = {
+    {IpHardwareId::SmuIo, make_management_model, true},
     {IpHardwareId::Mp1, make_management_model, false},
     {IpHardwareId::Nbif,
      [](const PciBlockProfile &target, const IpBlock &block, const GpuPciDeviceSpec &spec,
