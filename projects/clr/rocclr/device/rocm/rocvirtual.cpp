@@ -2618,7 +2618,10 @@ void VirtualGPU::adjustHeader(uint16_t& header) {
   if (fence_state_ == amd::Device::kCacheStateSystem &&
       expected_fence_state == amd::Device::kCacheStateSystem) {
     const bool any_order = (header & kBarrierBit) == 0;
-    header = dispatchPacketHeader_;
+    // Keep the launch's packet type: a kernel dispatch packet on an extended-packet queue
+    constexpr uint16_t kTypeMask = ((1U << HSA_PACKET_HEADER_WIDTH_TYPE) - 1U)
+                                   << HSA_PACKET_HEADER_TYPE;
+    header = static_cast<uint16_t>((dispatchPacketHeader_ & ~kTypeMask) | (header & kTypeMask));
     if (any_order) {
       header &= ~kBarrierBit;
     }
