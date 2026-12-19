@@ -1,0 +1,218 @@
+- name: CPC_CPC_STAT_BUSY
+  definitions:
+    - architectures: [gfx9, gfx12]
+      block: CPC
+      event: 25
+      block_count: 1
+
+- name: CPF_CPF_STAT_BUSY
+  definitions:
+    - architectures: [gfx9]
+      block: CPF
+      event: 23
+      block_count: 1
+    - architectures: [gfx12]
+      block: CPF
+      event: 24
+      block_count: 1
+
+- name: GRBM_COUNT
+  definitions:
+    - architectures: [gfx9, gfx12]
+      block: GRBM
+      event: 0
+
+- name: SQ_CYCLES
+  definitions:
+    - architectures: [gfx9, gfx12]
+      block: SQ
+      event: 2
+
+- name: SQ_INSTS_VALU
+  definitions:
+    - architectures: [gfx9]
+      block: SQ
+      event: 26
+    - architectures: [gfx940, gfx941, gfx942, gfx950]
+      block: SQ
+      event: 26
+    - architectures: [gfx1200, gfx1201]
+      block: SQ
+      event: 50
+    - architectures: [gfx1250]
+      block: SQ
+      event: 128
+
+- name: SQ_INSTS_VALU_FLOPS_FP32
+  definitions:
+    - architectures: [gfx950]
+      block: SQ
+      event: 82
+      block_count: 10
+
+- name: SQ_INSTS_VALU_FLOPS_FP32_TRANS
+  definitions:
+    - architectures: [gfx950]
+      block: SQ
+      event: 85
+      block_count: 10
+
+- name: SQ_INSTS_VALU_FLOPS_FP64
+  definitions:
+    - architectures: [gfx950]
+      block: SQ
+      event: 83
+      block_count: 10
+
+- name: SQ_INSTS_VALU_FLOPS_FP64_TRANS
+  definitions:
+    - architectures: [gfx950]
+      block: SQ
+      event: 86
+      block_count: 10
+
+- name: SQ_WAVES
+  definitions:
+    - architectures: [gfx9, gfx12]
+      block: SQ
+      event: 4
+
+- name: TCC_ATOMIC
+  definitions:
+    - architectures: [gfx940, gfx941, gfx942]
+      block: TCC
+      event: 14
+      block_count: 16
+
+- name: TCC_EA0_ATOMIC
+  definitions:
+    - architectures: [gfx940, gfx941, gfx942]
+      block: TCC
+      event: 36
+      block_count: 16
+
+- name: TCC_EA0_RDREQ
+  definitions:
+    - architectures: [gfx940, gfx941, gfx942]
+      block: TCC
+      event: 38
+      block_count: 16
+    - architectures: [gfx950]
+      block: TCC
+      event: 42
+      block_count: 16
+
+- name: TCC_EA0_WRREQ_ATOMIC_DRAM
+  definitions:
+    - architectures: [gfx950]
+      block: TCC
+      event: 111
+      block_count: 16
+
+- name: TCC_EA0_WRREQ_DRAM
+  definitions:
+    - architectures: [gfx950]
+      block: TCC
+      event: 109
+      block_count: 16
+
+- name: TCC_EA0_WRREQ_WRITE_DRAM
+  definitions:
+    - architectures: [gfx950]
+      block: TCC
+      event: 110
+      block_count: 16
+
+- name: TCC_EA0_WRREQ_WRITE_DRAM_32B
+  definitions:
+    - architectures: [gfx950]
+      block: TCC
+      event: 115
+      block_count: 16
+
+- name: TCC_REQ
+  definitions:
+    - architectures: [gfx940, gfx941, gfx942]
+      block: TCC
+      event: 3
+      block_count: 16
+
+- name: TCP_CACHE_MISS
+  definitions:
+    - architectures: [gfx950]
+      block: TCP
+      event: 63
+      block_count: 10
+
+- name: TCP_TAGRAM0_REQ
+  definitions:
+    - architectures: [gfx950]
+      block: TCP
+      event: 59
+      block_count: 10
+
+- name: TCP_TAGRAM1_REQ
+  definitions:
+    - architectures: [gfx950]
+      block: TCP
+      event: 60
+      block_count: 10
+
+- name: TCP_TAGRAM2_REQ
+  definitions:
+    - architectures: [gfx950]
+      block: TCP
+      event: 61
+      block_count: 10
+
+- name: TCP_TAGRAM3_REQ
+  definitions:
+    - architectures: [gfx950]
+      block: TCP
+      event: 62
+      block_count: 10
+
+- name: TCP_TOTAL_CACHE_ACCESSES
+  definitions:
+    - architectures: [gfx940, gfx941, gfx942]
+      block: TCP
+      event: 60
+      block_count: 10
+    - architectures: [gfx950]
+      block: TCP
+      event: 58
+      block_count: 10
+
+- name: TCP_TOTAL_READ
+  definitions:
+    - architectures: [gfx90a]
+      block: TCP
+      event: 30
+      block_count: 16
+    - architectures: [gfx940, gfx941, gfx942]
+      block: TCP
+      event: 28
+      block_count: 10
+    - architectures: [gfx950]
+      block: TCP
+      event: 28
+      block_count: 10
+    - architectures: [gfx12]
+      block: TCP
+      event: 10
+      block_count: 2
+    - architectures: [gfx1250]
+      block: TCP
+      event: 14
+      block_count: 1
+
+- name: TCP_TOTAL_WRITE
+  definitions:
+    - architectures: [gfx90a]
+      block: TCP
+      event: 32
+      block_count: 16
+    - architectures: [gfx940, gfx941, gfx942, gfx950]
+      block: TCP
+      event: 30
+      block_count: 10
