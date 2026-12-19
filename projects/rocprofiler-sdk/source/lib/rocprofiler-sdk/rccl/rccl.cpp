@@ -205,22 +205,21 @@ notify_kernel_replay_rccl_enter(const Args&... args)
     else
     {
         if(!kernel_replay::has_registered_replay_context()) return;
-        namespace rccl_kr = kernel_replay::rccl_collective;
         if constexpr(OpIdx == ROCPROFILER_RCCL_API_ID_ncclGroupStart)
         {
-            rccl_kr::on_group_start();
+            kernel_replay::rccl_collective::on_group_start();
         }
         else if constexpr(OpIdx == ROCPROFILER_RCCL_API_ID_ncclCommDestroy ||
                           OpIdx == ROCPROFILER_RCCL_API_ID_ncclCommAbort)
         {
-            rccl_kr::unregister_comm(find_nccl_comm_arg(args...));
+            kernel_replay::rccl_collective::unregister_comm(find_nccl_comm_arg(args...));
         }
         else if constexpr(OpIdx != ROCPROFILER_RCCL_API_ID_ncclGroupEnd &&
                           OpIdx != ROCPROFILER_RCCL_API_ID_ncclCommInitAll &&
                           OpIdx != ROCPROFILER_RCCL_API_ID_ncclCommInitRank &&
                           OpIdx != ROCPROFILER_RCCL_API_ID_ncclCommInitRankConfig)
         {
-            rccl_kr::note_group_comm(find_nccl_comm_arg(args...));
+            kernel_replay::rccl_collective::note_group_comm(find_nccl_comm_arg(args...));
         }
     }
 }
@@ -238,17 +237,16 @@ notify_kernel_replay_rccl_exit(const RetT& ret, const Args&... args)
     else
     {
         if(!kernel_replay::has_registered_replay_context()) return;
-        namespace rccl_kr = kernel_replay::rccl_collective;
         if constexpr(OpIdx == ROCPROFILER_RCCL_API_ID_ncclGroupStart)
         {
             if constexpr(std::is_same_v<RetT, ncclResult_t>)
             {
-                if(ret != ncclSuccess) rccl_kr::on_group_end();
+                if(ret != ncclSuccess) kernel_replay::rccl_collective::on_group_end();
             }
         }
         else if constexpr(OpIdx == ROCPROFILER_RCCL_API_ID_ncclGroupEnd)
         {
-            rccl_kr::on_group_end();
+            kernel_replay::rccl_collective::on_group_end();
         }
         else if constexpr(OpIdx == ROCPROFILER_RCCL_API_ID_ncclCommInitAll)
         {
@@ -259,8 +257,8 @@ notify_kernel_replay_rccl_exit(const RetT& ret, const Args&... args)
                     auto tup   = std::forward_as_tuple(args...);
                     auto comms = std::get<0>(tup);
                     auto ndev  = std::get<1>(tup);
-                    rccl_kr::register_comm_init_all(reinterpret_cast<const void* const*>(comms),
-                                                    ndev);
+                    kernel_replay::rccl_collective::register_comm_init_all(
+                        reinterpret_cast<const void* const*>(comms), ndev);
                 }
             }
         }
@@ -276,7 +274,8 @@ notify_kernel_replay_rccl_exit(const RetT& ret, const Args&... args)
                     auto        nranks = std::get<1>(tup);
                     const auto& commid = std::get<2>(tup);
                     if(comm_p != nullptr)
-                        rccl_kr::register_comm_init_rank(*comm_p, nranks, &commid, sizeof(commid));
+                        kernel_replay::rccl_collective::register_comm_init_rank(
+                            *comm_p, nranks, &commid, sizeof(commid));
                 }
             }
         }
