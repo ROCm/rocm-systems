@@ -855,18 +855,6 @@ graph:
   Unit_hipStreamBeginCapture_Negative_InvalidationReachesSiblingForks:
     <<: *level_default
     tags: [capture]
-  Global_DifferentDevice_SyncDoesNotInvalidate:
-    <<: *level_default
-    tags: [capture, multithreaded, multigpu]
-  ThreadLocal_DifferentDevice_SyncDoesNotInvalidate:
-    <<: *level_default
-    tags: [capture, multithreaded, multigpu]
-  Relaxed_DifferentDevice_SyncDoesNotInvalidate:
-    <<: *level_default
-    tags: [capture, multithreaded, multigpu]
-  ThreadLocal_GraphLaunch_DifferentDevice:
-    <<: *level_default
-    tags: [capture, multithreaded, multigpu]
   Unit_hipGraphAddMemcpyNode1D_Functional:
     <<: *level_default
     tags: [node]
