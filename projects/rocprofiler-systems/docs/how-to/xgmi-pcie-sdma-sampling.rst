@@ -15,7 +15,7 @@ It allows you to gather key performance metrics for GPU-to-GPU communication via
 links, CPU-to-GPU communication via PCIe links, and asynchronous copy activity handled by
 the SDMA engines. Use this information to optimize multi-GPU workloads, identify
 communication bottlenecks, and analyze data transfer efficiency in high-performance
- computing applications.
+computing applications.
 
 __ https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-systems
 
