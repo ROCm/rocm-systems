@@ -1902,6 +1902,7 @@ def run(app_args, args, **kwargs):
         else os.environ.get("ROCPROF_OUTPUT_PATH", os.getcwd())
     )
 
+    app_env.pop("ROCPROF_OUTPUT_ROOT_PID", None)
     update_env("ROCPROF_OUTPUT_FILE_NAME", _output_file)
     update_env("ROCPROF_OUTPUT_PATH", _output_path)
     update_env("ROCPROF_OUTPUT_CONFIG_FILE", args.output_config, overwrite_if_true=True)
