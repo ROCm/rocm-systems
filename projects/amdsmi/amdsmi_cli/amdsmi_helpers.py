@@ -3557,6 +3557,30 @@ class AMDSMIHelpers:
             "num_xcp": num_xcp,
         }
 
+    def is_split_compute_partition(self, device_handle, partition_id=None):
+        """Whether ``device_handle`` is a compute partition of a GPU in a mode other than SPX.
+
+        The rule amdsmi_get_gpu_activity() follows to report a partition's own GFX activity:
+        the compute partition mode reads as anything but SPX or, when it cannot be read (only
+        a GPU's first partition has one), the partition ID is not 0. ``partition_id`` is
+        amdsmi_get_gpu_kfd_info()'s current_partition_id, read here if needed and not given.
+        """
+        try:
+            # The deprecated getter reads only the mode, as the library does;
+            # amdsmi_get_gpu_accelerator_partition_profile() also rereads gpu_metrics.
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                return amdsmi_interface.amdsmi_get_gpu_compute_partition(device_handle) != "SPX"
+        except amdsmi_exception.AmdSmiLibraryException:
+            pass
+        if partition_id is None:
+            try:
+                kfd_info = amdsmi_interface.amdsmi_get_gpu_kfd_info(device_handle)
+            except amdsmi_exception.AmdSmiLibraryException:
+                return False
+            partition_id = kfd_info["current_partition_id"]
+        return partition_id not in (0, "N/A")
+
     def get_gpu_board_temperatures(self, device_handle, gpu_id, logger):
         """Get GPU board temperature readings
 

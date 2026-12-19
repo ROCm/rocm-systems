@@ -2492,17 +2492,27 @@ AMGpuMetricsPublicLatestTupl_t GpuMetricsBaseDynamic_t::copy_internal_to_externa
     auto v = std::get_if<std::vector<T>>(&r.m_value);
     if (!v) {
       // A single-instance row parses as a scalar (MI450's one xGMI data
-      // counter); it is element 0. The driver may declare another width, so
-      // keep its all-ones "not reported", and values that do not fit, unset.
+      // counter); it is element 0. The driver may declare another width (MI450's
+      // partition busy rows are u8), so keep its all-ones "not reported", and
+      // values that do not fit, unset.
+      auto to_dst = [](auto x) -> T {
+        using S = decltype(x);
+        bool unset = x == std::numeric_limits<S>::max();
+        if constexpr (sizeof(S) > sizeof(T)) {
+          unset = unset || x > std::numeric_limits<T>::max();
+        }
+        return unset ? init_max_uint_types<T>() : static_cast<T>(x);
+      };
       std::visit(
           [&](const auto& x) {
             using S = std::decay_t<decltype(x)>;
             if constexpr (std::is_unsigned_v<S>) {
-              bool unset = x == std::numeric_limits<S>::max();
-              if constexpr (sizeof(S) > sizeof(T)) {
-                unset = unset || x > std::numeric_limits<T>::max();
+              dst[0] = to_dst(x);
+            } else if constexpr (is_vector<S>::value) {
+              if constexpr (std::is_unsigned_v<typename S::value_type>) {
+                const std::size_t n = std::min<std::size_t>(x.size(), cap);
+                std::transform(x.begin(), x.begin() + n, dst, to_dst);
               }
-              dst[0] = unset ? init_max_uint_types<T>() : static_cast<T>(x);
             }
           },
           r.m_value);

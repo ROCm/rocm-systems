@@ -270,6 +270,17 @@ class MonitorCommands:
         partition_id = partition_metric_info["partition_id"]
         num_partition = partition_metric_info["num_partition"]
 
+        # gpu_metrics hold the whole GPU's GFX activity, on its first partition only; the
+        # library reports a compute partition's own, so ask it for those partitions alone.
+        gfx_activity = None
+        if args.gfx and self.helpers.is_split_compute_partition(args.gpu, partition_id):
+            try:
+                gfx_activity = amdsmi_interface.amdsmi_get_gpu_activity(args.gpu)["gfx_activity"]
+            except amdsmi_exception.AmdSmiLibraryException as e:
+                logging.debug(
+                    "Failed to get gfx activity on gpu %s | %s", gpu_id, e.get_error_info()
+                )
+
         # Update logger for XCP display (only if applicable)
         self.logger.table_header += "XCP".rjust(5, " ")
         self.logger.store_output(
@@ -453,7 +464,9 @@ class MonitorCommands:
             self.logger.table_header += "GFX_CLK".rjust(10)
 
             try:
-                gfx_util = gpu_metrics_info["average_gfx_activity"]
+                gfx_util = gfx_activity
+                if gfx_util is None:
+                    gfx_util = gpu_metrics_info["average_gfx_activity"]
                 activity_unit = "%"
                 if gfx_util != "N/A":
                     monitor_values["gfx"] = gfx_util

@@ -86,6 +86,19 @@ class DefaultCommands:
                 gpu_metrics = amdsmi_interface.amdsmi_get_gpu_metrics_info(processor)
             except amdsmi_exception.AmdSmiLibraryException:
                 gpu_metrics = amdsmi_interface._NA_amdsmi_get_gpu_metrics_info()
+            # gpu_metrics hold the whole GPU's GFX activity, on its first partition only; the
+            # library reports a compute partition's own, so ask it for those partitions alone,
+            # before the reads below can wake an idle GPU into a busy sample.
+            gfx_activity = None
+            if self.helpers.is_split_compute_partition(processor):
+                try:
+                    gfx_activity = amdsmi_interface.amdsmi_get_gpu_activity(processor)[
+                        "gfx_activity"
+                    ]
+                except amdsmi_exception.AmdSmiLibraryException as e:
+                    logging.debug(
+                        "Failed to get gfx activity for gpu %s | %s", gpu_id, e.get_error_info()
+                    )
 
             # partition info
             try:
@@ -140,7 +153,9 @@ class DefaultCommands:
             # mem utilization, GPU utilization, power usage, and temperature from gpu_metrics
             if gpu_metrics != "N/A":
                 mem_util = gpu_metrics["average_umc_activity"]
-                gfx_util = gpu_metrics["average_gfx_activity"]
+                gfx_util = gfx_activity
+                if gfx_util is None:
+                    gfx_util = gpu_metrics["average_gfx_activity"]
                 if gpu_metrics["current_socket_power"] != "N/A":
                     current_power = gpu_metrics["current_socket_power"]
                 elif gpu_metrics["average_socket_power"] != "N/A":
