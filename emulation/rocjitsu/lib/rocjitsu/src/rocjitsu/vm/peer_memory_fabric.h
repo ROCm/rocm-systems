@@ -188,6 +188,11 @@ public:
   [[nodiscard]] bool allows_functional_atomic(uint32_t requester_gpu_id,
                                               uint32_t owner_gpu_id) const;
 
+  /// A snooped peer access requires both a functional shared-memory
+  /// route and device cache maintenance at the owner effect.
+  [[nodiscard]] bool allows_snooped_peer_access(uint32_t requester_gpu_id,
+                                                uint32_t owner_gpu_id) const;
+
   /// Retire clean translated lines after a synchronous peer atomic mutation.
   void publish_peer_atomic_write(uint64_t owner_offset, size_t size) const;
 
