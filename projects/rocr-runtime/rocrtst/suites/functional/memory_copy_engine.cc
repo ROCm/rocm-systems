@@ -458,3 +458,51 @@ void MemoryCopyEngineTest::PeerCopyTest() {
     ASSERT_TRUE(CheckPattern(host_dst.words(), kCopyWords, seed)) << "peer copy on engine " << dir;
   }
 }
+
+void MemoryCopyEngineTest::StatusAfterBlitCopiesTest() {
+  const hsa_agent_t gpu = *gpu_device1();
+  const hsa_agent_t cpu = *cpu_device();
+  const std::vector<hsa_agent_t> agents = {gpu, cpu};
+
+  SharedBuffer host_src, host_dst, dev;
+  ASSERT_SUCCESS(host_src.Allocate(cpu_pool(), kCopyBytes, agents));
+  ASSERT_SUCCESS(host_dst.Allocate(cpu_pool(), kCopyBytes, agents));
+  ASSERT_SUCCESS(dev.Allocate(device_pool(), kCopyBytes, agents));
+
+  constexpr int kRounds = 3;
+  for (int round = 0; round < kRounds; ++round) {
+    const uint32_t seed = 0x88u + round;
+    FillPattern(host_src.words(), kCopyWords, seed);
+    memset(host_dst.get(), 0, kCopyBytes);
+
+    // Plain copies in both directions; these build and use the host blit kernels.
+    ASSERT_TRUE(CopyAndWait(dev.get(), gpu, host_src.get(), cpu, kCopyBytes, "host to device"));
+    ASSERT_TRUE(CopyAndWait(host_dst.get(), cpu, dev.get(), gpu, kCopyBytes, "device to host"));
+    ASSERT_TRUE(CheckPattern(host_dst.words(), kCopyWords, seed)) << "round " << round;
+
+    // With nothing outstanding, each direction must report a free engine and copy on it.
+    const hsa_agent_t dirs[2][2] = {{gpu, cpu}, {cpu, gpu}};  // {dst, src}
+    for (int dir = 0; dir < 2; ++dir) {
+      const hsa_agent_t dst_agent = dirs[dir][0];
+      const hsa_agent_t src_agent = dirs[dir][1];
+      uint32_t free_mask = 0;
+      ASSERT_SUCCESS(hsa_amd_memory_copy_engine_status(dst_agent, src_agent, &free_mask))
+          << "round " << round << " direction " << dir;
+      ASSERT_NE(free_mask, 0u) << "round " << round << " direction " << dir;
+
+      hsa_amd_sdma_engine_id_t engine = HSA_AMD_SDMA_ENGINE_0;
+      ASSERT_SUCCESS(PickEngine(dst_agent, src_agent, &engine));
+      memset(host_dst.get(), 0, kCopyBytes);
+      if (dir == 0) {
+        ASSERT_TRUE(CopyOnEngineAndWait(dev.get(), gpu, host_src.get(), cpu, kCopyBytes, engine,
+                                        false, "host to device on engine"));
+        ASSERT_TRUE(CopyAndWait(host_dst.get(), cpu, dev.get(), gpu, kCopyBytes, "readback"));
+      } else {
+        ASSERT_TRUE(CopyOnEngineAndWait(host_dst.get(), cpu, dev.get(), gpu, kCopyBytes, engine,
+                                        false, "device to host on engine"));
+      }
+      ASSERT_TRUE(CheckPattern(host_dst.words(), kCopyWords, seed))
+          << "round " << round << " direction " << dir;
+    }
+  }
+}

@@ -525,6 +525,16 @@ TEST(rocrtstFunc, MemoryCopyEngine_Peer) {
     RunCustomTestEpilog(&ce);
 }
 
+TEST(rocrtstFunc, MemoryCopyEngine_StatusAfterBlitCopies) {
+    // Declared before the test object so the variable is restored after Close().
+    RestoreEnvironmentVariable restore_sdma("HSA_ENABLE_SDMA");
+    rocrtst::SetEnv("HSA_ENABLE_SDMA", "0");
+    MemoryCopyEngineTest ce;
+    if (!RunCustomTestProlog(&ce)) return;
+    ce.StatusAfterBlitCopiesTest();
+    RunCustomTestEpilog(&ce);
+}
+
 TEST(rocrtstFunc, BatchCopyDepSignalLimit_ManyDepSignals) {
     BatchCopyDepSignalLimitTest dt;
     if (!RunCustomTestProlog(&dt)) return;
