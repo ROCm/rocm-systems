@@ -95,6 +95,7 @@
 #include "suites/functional/reference_count.h"
 #include "suites/functional/pc_sampling_extension_table_test.h"
 #include "suites/functional/signal_concurrent.h"
+#include "suites/functional/signal_wait_race.h"
 #include "suites/functional/signal_allocation_validation.h"
 #include "suites/functional/signal_wait_multi.h"
 #include "suites/functional/signal_yielding_poll.h"
@@ -348,6 +349,13 @@ TEST(rocrtstFunc, Signal_Create_Concurrently) {
   if (!RunCustomTestProlog(&sd)) return;
   sd.TestSignalCreateConcurrent();
   RunCustomTestEpilog(&sd);
+}
+
+TEST(rocrtstFunc, Signal_Concurrent_Wait_Race) {
+  SignalWaitRaceTest swr;
+  if (!RunCustomTestProlog(&swr)) return;
+  swr.TestConcurrentWaitRace();
+  RunCustomTestEpilog(&swr);
 }
 
 TEST(rocrtstFunc, Signal_Allocation_Validation) {
