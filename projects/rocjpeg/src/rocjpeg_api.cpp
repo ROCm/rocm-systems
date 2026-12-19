@@ -150,7 +150,18 @@ RocJpegStatus ROCJPEGAPI rocJpegCreate(RocJpegBackend backend, int device_id, Ro
         return ROCJPEG_STATUS_NOT_INITIALIZED;
     }
     *handle = rocjpeg_handle;
-    RocJpegStatus ret = static_cast<RocJpegDecoderHandle *>(rocjpeg_handle)->rocjpeg_decoder->InitializeDecoder();
+    RocJpegStatus ret;
+    // An exception must not leave this C API: the caller gets the handle and an error status, as for any other
+    // initialization failure, and destroys the handle with rocJpegDestroy.
+    try {
+        ret = static_cast<RocJpegDecoderHandle *>(rocjpeg_handle)->rocjpeg_decoder->InitializeDecoder();
+    } catch (const std::exception& e) {
+        CriticalLog(g_rocjpeg_logger, "Error: Failed to initialize the rocJPEG decoder, " + ROCJPEG_STR(e.what()));
+        ret = ROCJPEG_STATUS_NOT_INITIALIZED;
+    } catch (...) {
+        CriticalLog(g_rocjpeg_logger, "Error: Failed to initialize the rocJPEG decoder");
+        ret = ROCJPEG_STATUS_NOT_INITIALIZED;
+    }
     FunctionExitLog(g_rocjpeg_logger);
     return ret;
 }
