@@ -550,6 +550,39 @@ TEST_F(EnqueueMicrotest, RedOpCreate_NullComm_RejectedByCommCheck) {
                                           ncclScalarHostImmediate, nullptr));
 }
 
+TEST_F(EnqueueMicrotest, RedOpCreate_InvalidDatatype_RejectedBeforeTakingASlot) {
+  // Both bounds of the range, with both residences: an error, a WARN, and no op or slot.
+  for (auto res : {ncclScalarHostImmediate, ncclScalarDevice}) {
+    for (int dt : {-1, int(ncclNumTypes)}) {
+      SCOPED_TRACE(::testing::Message() << "dt=" << dt << " res=" << int(res));
+      RedOpComm rc;
+      ncclRedOp_t op = ncclSum;
+      float s = 2.0f;
+      ncclResult_t r = ncclSuccess;
+      const std::string log = RcclUnitTesting::CaptureLog([&] {
+        r = ncclRedOpCreatePreMulSum_impl(&op, &s, ncclDataType_t(dt), res, rc.get());
+      });
+      EXPECT_EQ(ncclInvalidArgument, r);
+      EXPECT_TRUE(RcclUnitTesting::LogHas(log, "invalid type")) << "actual log:\n" << log;
+      EXPECT_EQ(ncclSum, op);
+      EXPECT_EQ(0, rc.get()->userRedOpCapacity);
+      EXPECT_EQ(0, rc.get()->userRedOpFreeHead);
+    }
+  }
+}
+
+TEST_F(EnqueueMicrotest, RedOpCreate_EveryValidDatatype_IsAccepted) {
+  // An off-by-one bound at either end rejects ncclInt8 (0) or ncclFloat8e5m2 (ncclNumTypes - 1).
+  for (int dt = 0; dt < int(ncclNumTypes); ++dt) {
+    RedOpComm rc;
+    ncclRedOp_t op = ncclSum;
+    double s = 0;
+    EXPECT_EQ(ncclSuccess, ncclRedOpCreatePreMulSum_impl(&op, &s, ncclDataType_t(dt),
+                                                         ncclScalarDevice, rc.get()))
+        << "dt=" << dt;
+  }
+}
+
 // ===========================================================================
 // Seams whose comments promised a tested rejection path. Driving them here so
 // the promise holds; the remaining declared-but-undriven seams are marked in
