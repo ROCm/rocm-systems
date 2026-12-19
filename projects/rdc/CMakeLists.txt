@@ -335,6 +335,20 @@ if(BUILD_STANDALONE)
     # these packages are later used in server and client targets
     find_package(protobuf HINTS ${GRPC_ROOT} CONFIG REQUIRED)
     find_package(gRPC ${GRPC_DESIRED_VERSION} HINTS ${GRPC_ROOT} CONFIG REQUIRED)
+    # gRPC and protobuf linked in, as TheRock links them: librdc_client.so then carries a copy
+    # of its own (rdc_libs/rdc_client/CMakeLists.txt). With a shared protobuf the process must
+    # hold one copy of the generated code, so a mix counts as shared.
+    get_target_property(RDC_GRPC_TYPE gRPC::grpc++ TYPE)
+    get_target_property(RDC_PROTOBUF_TYPE protobuf::libprotobuf TYPE)
+    if(RDC_GRPC_TYPE STREQUAL "STATIC_LIBRARY" AND RDC_PROTOBUF_TYPE STREQUAL "STATIC_LIBRARY")
+        set(RDC_GRPC_LINKED_IN ON)
+    else()
+        set(RDC_GRPC_LINKED_IN OFF)
+    endif()
+    message(
+        STATUS
+        "gRPC::grpc++ ${RDC_GRPC_TYPE}, protobuf ${RDC_PROTOBUF_TYPE}: linked in ${RDC_GRPC_LINKED_IN}"
+    )
 
     # Don't print grpc install because it floods the terminal
     set(OLD_CMAKE_INSTALL_MESSAGE ${CMAKE_INSTALL_MESSAGE})
