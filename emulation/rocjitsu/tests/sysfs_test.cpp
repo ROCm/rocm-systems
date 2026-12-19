@@ -495,6 +495,38 @@ TEST(SysfsTopologyTest, W7900PublishesComputeIpDiscoveryVersions) {
   }
 }
 
+TEST(SysfsTopologyTest, Rx9060XtPublishesKfdPropertiesAndGraphicsIpVersion) {
+  Sysfs sysfs;
+  util::StringDiagnostic diagnostic;
+  auto identity_result = config::load_device_identity(
+      std::string(CONFIG_DIR) + "/gfx1200_rx9060xt.json", kEmbeddedSchema, diagnostic.emitter());
+  ASSERT_TRUE(identity_result.succeeded()) << diagnostic.message();
+  const auto &identity = identity_result.value();
+  auto gpu = gpu_info_from_config(identity.device, 1);
+  gpu.drm_render_minor = 128;
+  const auto topology = sysfs.generate(gpu);
+  ASSERT_FALSE(topology.empty());
+
+  const auto gpu_path = topology + "/nodes/1";
+  auto props = read_properties(gpu_path + "/properties");
+  auto bank = read_properties(gpu_path + "/mem_banks/0/properties");
+  auto l2 = read_properties(gpu_path + "/caches/1/properties");
+  EXPECT_EQ(props["num_cp_queues"], 4u);
+  EXPECT_EQ(props["num_sdma_engines"], 2u);
+  EXPECT_EQ(props["num_sdma_queues_per_engine"], 6u);
+  EXPECT_EQ(props["max_engine_clk_fcompute"], 2780u);
+  EXPECT_EQ(bank["mem_clk_max"], 1258u);
+  EXPECT_EQ(l2["level"], 2u);
+  EXPECT_EQ(l2["cache_line_size"], 256u);
+
+  for (const std::string node : {"card0", "renderD128"}) {
+    const std::string base = sysfs.drm_path() + "/" + node + "/device/ip_discovery/die/0/";
+    EXPECT_EQ(read_sysfs_file(base + "11/0/major"), "12\n");
+    EXPECT_EQ(read_sysfs_file(base + "11/0/minor"), "0\n");
+    EXPECT_EQ(read_sysfs_file(base + "11/0/revision"), "0\n");
+  }
+}
+
 TEST(SysfsTopologyTest, R9700PublishesComputeIpDiscoveryVersions) {
   Sysfs sysfs;
   util::StringDiagnostic diagnostic;
