@@ -170,11 +170,45 @@ hip::Graph* Stream::EndCapture(bool preserveInvalidated) {
 bool Stream::Create() { return create(); }
 
 // ================================================================================================
+// Removes the stream from the device stream set, which invalidates its handle
+// (hip::isValid starts failing, and null-stream implicit synchronization via
+// Device::SyncAllStreams stops seeing it). The creation reference and the
+// device active-queue membership are kept: parked deferred-destroy streams
+// must stay visible to device-wide synchronization until their queued work
+// drains.
+void Stream::Unregister(hip::Stream* stream) { stream->GetDevice()->RemoveStream(stream); }
+
+// ================================================================================================
 void Stream::Destroy(hip::Stream* stream, bool forceDestroy) {
+  Unregister(stream);
   stream->device().removeFromActiveQueues(stream);
-  stream->GetDevice()->RemoveStream(stream);
   stream->SetForceDestroy(forceDestroy);
   stream->release();
+}
+
+// ================================================================================================
+void Stream::DestroyDeferred() {
+  if (getLastQueuedCommand(/*retain=*/false) == nullptr) {
+    // Nothing queued: destroy immediately.
+    Destroy(this);
+    return;
+  }
+
+  // Unregister synchronously so the handle stops being valid right away:
+  // validity checks (hip::isValid) and null-stream implicit synchronization
+  // must not see a stream the user already destroyed. Pool and capture
+  // tracking cleanup already happened in hipStreamDestroy.
+  Unregister(this);
+
+  // Park the stream on the device's pending-destroy reaper, which takes over
+  // the creation reference (no extra retain) and releases it once the queued
+  // work has drained. The stream stays on the device's active-queue list
+  // until then, so device-wide synchronization (hipDeviceSynchronize and the
+  // null-stream path through Device::SyncAllStreams) still waits for its
+  // queued work. The final release runs HostQueue::terminate() on whichever
+  // API thread drains it; on the PAL path terminate() waits for the queued
+  // work itself, so nothing is torn down out from under a running queue.
+  device_->EnqueueDeferredStreamDestroy(this);
 }
 
 // ================================================================================================
@@ -328,6 +362,10 @@ static hipError_t ihipStreamCreate(hipStream_t* stream, unsigned int flags,
   if (flags != hipStreamDefault && flags != hipStreamNonBlocking) {
     return hipErrorInvalidValue;
   }
+  // Reap any streams parked on this device's pending-destroy reaper whose
+  // queued work has finished. Cheap non-blocking pass; keeps the reaper list
+  // bounded for create/launch/destroy loops with pending work.
+  hip::getCurrentDevice()->DrainDeferredStreamDestroys();
   auto* hStream = new hip::Stream(hip::getCurrentDevice(), priority, flags, false, cuMask);
   if (!hStream->Create()) {
     hip::Stream::Destroy(hStream);
@@ -567,7 +605,12 @@ hipError_t hipStreamDestroy(hipStream_t stream) {
   }
   erase_from(hip::tls.capture_streams_);
 
-  hip::Stream::Destroy(s);
+  // Defer the destruction until the stream's queued work has finished, so this
+  // API returns without waiting (CUDA semantics; HIP documentation allows it).
+  // DestroyDeferred unregisters the stream synchronously (so the handle is no
+  // longer valid) and parks it on the device's pending-destroy reaper, which
+  // releases it once the work drains.
+  s->DestroyDeferred();
 
   HIP_RETURN(hipSuccess);
 }
