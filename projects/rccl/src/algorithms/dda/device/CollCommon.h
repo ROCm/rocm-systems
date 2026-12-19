@@ -234,6 +234,7 @@ static inline __device__ void reduceScatter(T* const* __restrict__ ipcbuffs, T* 
                                             int pattern) {
   static_assert(is_supported_type_v<T>, "dda: unsupported element type");
   static_assert(!kBatchPeers || NRANKS_CT > 0, "dda: batched peer loads need a compile-time rank count");
+  static_assert(!kBatchPeers || NRANKS_CT <= 8, "dda: batched peer loads keep one line per peer in registers");
   const int nRanks = (NRANKS_CT > 0) ? NRANKS_CT : nRanksRuntime;
   constexpr int kUnroll = (NRANKS_CT > 0) ? NRANKS_CT : 8;
   for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
