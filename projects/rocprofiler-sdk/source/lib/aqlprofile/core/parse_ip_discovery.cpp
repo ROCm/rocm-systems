@@ -29,11 +29,14 @@
 #include <algorithm>
 #include <filesystem>
 #include <unordered_map>
+#include <optional>
+#include <utility>
 #include <regex>
 #include <iomanip>
 #include <cassert>
 
-#include "lib/aqlprofile/core/ip_discovery.h"
+#include "lib/aqlprofile/core/ip_discovery.hpp"
+#include "lib/common/environment.hpp"
 
 #define PCI_BUS_NUM(x)  (((x) >> 8) & 0xff)
 #define PCI_SLOT(devfn) (((devfn) >> 3) & 0x1f)
@@ -43,6 +46,8 @@ namespace fs = std::filesystem;
 
 namespace
 {
+constexpr auto ip_discovery_path_env = "AQLPROFILE_INTERNAL_CUSTOM_IP_DISCOVERY_PATH";
+
 /**
  * @brief Reads a single integer (decimal or hexadecimal) from a sysfs file.
  *
@@ -71,29 +76,29 @@ read_sysfs_single_int(const fs::path& path)
 /**
  * @brief Reads base address segments from a sysfs file.
  *
- * This helper function reads a file containing hexadecimal values representing
- * base address segments and parses them into a `base_addr_segments_t` structure.
+ * This helper function reads a file containing one hexadecimal base address segment per line.
  *
  * @param fname The path to the sysfs file containing base address segments.
  *
- * @return An `std::optional<base_addr_segments_t>` containing the parsed base address segments
- *         if successful, or `std::nullopt` if the file does not exist, cannot be opened,
- *         or contains invalid data.
+ * @return An `std::optional<std::vector<uint32_t>>` containing every segment the file lists if
+ *         successful, or `std::nullopt` if the file does not exist, cannot be opened, or contains
+ *         invalid data.
  */
-std::optional<base_addr_segments_t>
+std::optional<std::vector<uint32_t>>
 read_sysfs_base_addr_segments(const fs::path& path)
 {
     std::ifstream file(path);
     if(!file.is_open()) return std::nullopt;  // Failed to open file
 
-    base_addr_segments_t segments{0};
-    std::string          databuf;
-    size_t               x = 0;
-    while(std::getline(file, databuf) && x < segments.size())
+    std::vector<uint32_t> segments{};
+    std::string           databuf;
+    while(std::getline(file, databuf))
     {
         std::stringstream ss(databuf);
-        ss >> std::hex >> segments[x++];
+        uint32_t          segment{0};
+        ss >> std::hex >> segment;
         if(ss.fail()) return std::nullopt;  // Failed to parse data
+        segments.push_back(segment);
     }
 
     return segments;
@@ -118,7 +123,7 @@ parse_ip_instances(int die_num, const fs::path& diepath, const std::string& ipna
     const fs::path dir_path = fs::path(diepath) / ipname;
     if(!fs::exists(dir_path) || !fs::is_directory(dir_path))
     {
-        throw std::runtime_error("sysfs path does not exist or is not a directory: " +
+        throw std::runtime_error("IP discovery path does not exist or is not a directory: " +
                                  dir_path.string());
     }
 
@@ -131,13 +136,14 @@ parse_ip_instances(int die_num, const fs::path& diepath, const std::string& ipna
 
         discovery_table_entry_t table_entry{};
         table_entry.die = die_num;
+        table_entry.id  = std::stoi(dir_entry.path().filename());
 
         // "/sys/bus/pci/devices/{domain_bdf_str}/ip_discovery/die{die_num}/{ipname}/{instance_num}"
         fs::path instance_path = dir_path / dir_entry.path().filename();
 
         // base_addr list
         if(auto segments = read_sysfs_base_addr_segments(instance_path / "base_addr"))
-            table_entry.segments = *segments;
+            table_entry.segments = std::move(*segments);
         else
             throw std::runtime_error("Failed to read IP base_addr segments for ipname=" + ipname +
                                      " die=" + std::to_string(die_num));
@@ -219,6 +225,12 @@ get_domain_bdf_str(uint32_t domain, uint32_t bdf)
 
 }  // namespace
 
+bool
+use_custom_ip_discovery_path()
+{
+    return rocprofiler::common::get_env_optional(ip_discovery_path_env).has_value();
+}
+
 /**
  * @brief Parses IP discovery information for a given PCI domain and BDF (Bus:Device.Function).
  *
@@ -230,13 +242,14 @@ get_domain_bdf_str(uint32_t domain, uint32_t bdf)
  * @param bdf The PCI Bus/Device/Function (BDF) value (32-bit unsigned integer).
  * @return table The discovery table where parsed IP instance data will be stored.
  *
- * @throws std::runtime_error If the sysfs directory does not exist, is not a directory,
- *                            or if no IP instances are found.
+ * @throws std::runtime_error If AQLPROFILE_INTERNAL_CUSTOM_IP_DISCOVERY_PATH is set but empty,
+ *                            if the IP discovery directory does not exist or is not a
+ *                            directory, or if no IP instances are found.
  *
  * @details
- * - Constructs the sysfs path for the PCI device using the domain and BDF values.
- * - Iterates over the dies in the `/sys/bus/pci/devices/{domain_bdf_str}/ip_discovery/die`
- * directory.
+ * - Uses `AQLPROFILE_INTERNAL_CUSTOM_IP_DISCOVERY_PATH` as the PCI device directory when it is set.
+ * - Otherwise, constructs the sysfs path for the PCI device using the domain and BDF values.
+ * - Iterates over the dies in the selected directory.
  * - For each die, iterates over the IP directories and calls `parse_ip_instances` to parse
  *   individual IP instance data.
  * - If no IP instances are found, throws an exception.
@@ -244,13 +257,20 @@ get_domain_bdf_str(uint32_t domain, uint32_t bdf)
 discovery_table_t
 parse_ip_discovery(uint32_t domain, uint32_t bdf)
 {
+    const auto ip_discovery_override = rocprofiler::common::get_env_optional(ip_discovery_path_env);
+    if(ip_discovery_override && ip_discovery_override->empty())
+        throw std::runtime_error(std::string{ip_discovery_path_env} + " is set but empty");
+
     // /sys/bus/pci/devices/{domain_bdf_str}/ip_discovery/die
-    const fs::path die_path =
+    const auto sysfs_path =
         fs::path("/sys/bus/pci/devices") / get_domain_bdf_str(domain, bdf) / "ip_discovery/die";
+
+    const fs::path die_path =
+        ip_discovery_override ? fs::path{*ip_discovery_override} / "ip_discovery/die" : sysfs_path;
 
     if(!fs::exists(die_path) || !fs::is_directory(die_path))
     {
-        throw std::runtime_error("sysfs path does not exist or is not a directory: " +
+        throw std::runtime_error("IP discovery path does not exist or is not a directory: " +
                                  die_path.string());
     }
 
