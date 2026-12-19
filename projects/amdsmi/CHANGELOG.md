@@ -11,6 +11,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
   - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
 
+- **Fixed the xGMI traffic counters showing `N/A` on MI450 GPUs with amdgpu 7.2 drivers**.  
+  - `amdsmi_get_gpu_metrics_info()` now reports MI450's xGMI traffic to and from the CPU in KB with these drivers, and `amd-smi xgmi -m` shows it for the CPU link. With 7.1 drivers, MI450 still reports the driver's raw counts in these fields, not KB.
+
 ## amd_smi_lib for ROCm 10.3.0
 
 ### Added
@@ -343,9 +346,6 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed wrong CPU DIMM power and thermal readings in the Python library on Python 3.14 and later**.  
   - `amdsmi_get_cpu_dimm_power_consumption()` and `amdsmi_get_cpu_dimm_thermal_sensor()` returned the wrong update rate and DIMM address, and `amdsmi_get_cpu_dimm_thermal_sensor()` also returned the wrong temperature.
-
-- **Fixed the xGMI traffic counters showing `N/A` on MI450 GPUs with amdgpu 7.2 drivers**.  
-  - `amdsmi_get_gpu_metrics_info()` now reports MI450's xGMI traffic to and from the CPU in KB with these drivers, and `amd-smi xgmi -m` shows it for the CPU link. With 7.1 drivers, MI450 still reports the driver's raw counts in these fields, not KB.
 
 ### Upcoming Changes
 
