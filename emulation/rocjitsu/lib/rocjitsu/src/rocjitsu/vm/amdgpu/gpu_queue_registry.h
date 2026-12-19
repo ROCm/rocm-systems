@@ -107,6 +107,7 @@ enum class QueueCloseStatus : uint8_t {
 struct QueuePreemptionState {
   std::optional<uint64_t> consumer_cursor = std::nullopt;
   bool terminal = false;
+  std::size_t pending_conditional_bytes = 0;
 };
 
 class QueueCloseResult {
@@ -282,6 +283,9 @@ struct QueueRegistrationRequest {
   std::optional<uint64_t> initial_consumer_cursor = std::nullopt;
   /// A preempted SDMA queue may have retired a packet that ended in a fault.
   bool initially_terminal = false;
+  /// A direct SDMA queue can save its evaluated COND_EXE before the skipped
+  /// bytes are doorbelled. Restore this extent at initial_consumer_cursor.
+  std::size_t pending_conditional_bytes = 0;
   QueueAbi abi = QueueAbi::Generic;
   uint64_t queue_descriptor_address = 0;
   /// GPU virtual address of the runtime queue exception status word.
