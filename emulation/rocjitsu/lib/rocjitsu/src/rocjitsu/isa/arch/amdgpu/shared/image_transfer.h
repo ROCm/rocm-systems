@@ -83,6 +83,12 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
   const auto arch = wf.cu().arch();
   const bool gfx12 = arch == rocjitsu::IsaFamily::Rdna4;
   const bool query = queried_lods != nullptr;
+  // The level-zero footprint is shared by gfx11 and gfx12. Only RDNA 3
+  // loose mode retains the view-relative footprint.
+  const bool level_zero_query =
+      query && (arch != rocjitsu::IsaFamily::Rdna3 ||
+                (wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK) !=
+                    RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
   const bool atomic = state.atomic_op != AtomicOp::NONE;
   state.check_texel_residency = !state.is_load && !atomic;
   const bool mip_transfer = transfer_mode == ImageTransferMode::Mip ||
@@ -250,7 +256,17 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
   const uint32_t swizzle = descriptor.swizzle_mode;
   uint32_t width = descriptor.width;
   uint32_t height = descriptor.height;
-  const uint32_t image_format = descriptor.data_format;
+  uint32_t image_format = descriptor.data_format;
+  if (level_zero_query) {
+    // GET_LOD returns FP32 without decoding texels. Accept the ordinary, block
+    // and YCbCr formats plus RDNA 4's 6E4_FLOAT.
+    const bool block = image_format >= 109 && image_format <= 122;
+    if (image_format > 89 && !block && image_format != 205 && image_format != 206 &&
+        !(gfx12 && image_format == 227)) {
+      return unsupported();
+    }
+    image_format = 22; // 32_FLOAT
+  }
   const auto bc = decode_image_block_format(image_format, false);
   const uint32_t unorm_format = image_srgb_storage_format(image_format, false);
   const uint32_t format = bc ? (bc->scalar() ? (bc->channels() == 1 ? 22 : 50) : 42) : unorm_format;
@@ -287,7 +303,8 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
   const auto mip_range = rdna_image_mip_range(arch, resource_words[1], resource_words[3]);
   const uint32_t first_level = mip_range.first;
   const uint32_t last_level = multisample ? 0 : mip_range.last;
-  const uint32_t perf_mod = descriptor.perf_mod;
+  // A short descriptor implies the full mip performance scale.
+  const uint32_t perf_mod = level_zero_query && controls.r128 ? 7 : descriptor.perf_mod;
   const double resident_min_lod = descriptor.min_lod / 256.0;
   const bool sample = sampler != ~0u;
   const bool one_dimensional = dim == kImageDim1d || dim == kImageDim1dArray;
@@ -386,7 +403,8 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
         (controls.gather && one_dimensional)) {
       return unsupported();
     }
-    if (resident_min_lod > last_level || !scalar_selector_range_is_backed(wf, sampler, 4)) {
+    if ((!level_zero_query && resident_min_lod > last_level) ||
+        !scalar_selector_range_is_backed(wf, sampler, 4)) {
       return empty_transfer();
     }
     std::array<uint32_t, 4> sampler_words{};
@@ -416,8 +434,8 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
     mag_filter = static_cast<uint32_t>(decoded_sampler.mag_filter);
     min_filter = static_cast<uint32_t>(decoded_sampler.min_filter);
     // Cube sampling uses the major footprint without anisotropic taps.
-    // Retain the sampler's LOD bias and mip performance controls below.
-    if (dim == kImageDimCube) {
+    // Level-zero LOD queries retain the ratio for either anisotropic filter.
+    if (dim == kImageDimCube && !level_zero_query) {
       mag_filter &= 1;
       min_filter &= 1;
     }
@@ -431,9 +449,11 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
     aniso_bias = decoded_sampler.aniso_bias;
     perf_mip = decoded_sampler.perf_mip;
     const auto supported_wrap = [](uint32_t wrap) { return wrap <= 3 || wrap == 6; };
-    if (!supported_wrap(wrap_x) || !supported_wrap(wrap_y) || decoded_sampler.filter_mode ||
-        decoded_sampler.mc_coord_trunc || decoded_sampler.force_degamma ||
-        decoded_sampler.z_filter || mip_filter > 2) {
+    const bool unsupported_filter = !supported_wrap(wrap_x) || !supported_wrap(wrap_y) ||
+                                    decoded_sampler.filter_mode || decoded_sampler.mc_coord_trunc ||
+                                    decoded_sampler.force_degamma || decoded_sampler.z_filter;
+    if (mip_filter > 2 || (unsupported_filter && !level_zero_query) ||
+        decoded_sampler.filter_mode > 2 || decoded_sampler.z_filter > 2) {
       return unsupported();
     }
     seamless_cube = dim == kImageDimCube && !decoded_sampler.disable_cube_wrap;
@@ -446,7 +466,8 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
       wrap_y = unnormalized_image_clamp(wrap_y);
     }
     truncate_coordinates = decoded_sampler.truncate_coordinates;
-    if (dim == kImageDimCube && !normalized) {
+    // A level-zero LOD query still unfolds neighboring cube faces for unnormalized queries.
+    if (dim == kImageDimCube && !normalized && !level_zero_query) {
       return unsupported();
     }
     state.image_srgb &= !decoded_sampler.skip_degamma;
@@ -686,7 +707,11 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
           return util::f16_to_f32(static_cast<uint16_t>(
               read_coordinate(coordinate_offset, component, true, source_lane)));
         }
-        return std::bit_cast<float>(read_coordinate(0, index, false, source_lane));
+        const uint32_t bits = read_coordinate(0, index, false, source_lane);
+        if (level_zero_query && (bits & 0x7f800000u) == 0) {
+          return 0.0f;
+        }
+        return std::bit_cast<float>(bits);
       };
       double u = read(coordinate_offset, lane),
              v = one_dimensional ? (implicit_y ? 0.0 : 0.5) : read(coordinate_offset + 1, lane);
@@ -772,16 +797,25 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
           // Unfold onto the quad origin's face. Choosing each lane's face
           // introduces different footprints where three cube faces meet.
           const auto unfolded = [&](uint32_t source_lane) -> std::optional<std::array<double, 2>> {
-            const double su = read(coordinate_offset, source_lane);
-            const double sv = one_dimensional ? (implicit_y ? 0.0 : 0.5)
-                                              : read(coordinate_offset + 1, source_lane);
+            double su = read(coordinate_offset, source_lane);
+            double sv = one_dimensional ? (implicit_y ? 0.0 : 0.5)
+                                        : read(coordinate_offset + 1, source_lane);
             const auto saturate_infinity = [](double value) {
               return std::isinf(value)
                          ? std::copysign(double(std::numeric_limits<float>::max()), value)
                          : value;
             };
             if (dim != kImageDimCube) {
+              if (level_zero_query) {
+                return std::array{su, sv};
+              }
               return std::array{saturate_infinity(su), saturate_infinity(sv)};
+            }
+            if (level_zero_query) {
+              // Cube coordinates are biased by one. Clamp before unfolding,
+              // mapping NaN to the low edge.
+              su = std::min(2.0, std::max(1.0, su));
+              sv = std::min(2.0, std::max(1.0, sv));
             }
             if (!std::isfinite(su) || !std::isfinite(sv)) {
               return std::nullopt;
@@ -796,6 +830,10 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
             }
             if (source_face / 2 == derivative_face / 2) {
               // Opposite faces select the coarsest available mip.
+              if (level_zero_query) {
+                const double infinity = std::numeric_limits<double>::infinity();
+                return std::array{infinity, infinity};
+              }
               unbounded_cube_footprint = true;
               return std::array{u, v};
             }
@@ -808,13 +846,27 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
             direction[source_face / 2] *= 2 - sign * direction[derivative_face / 2];
             direction[derivative_face / 2] = sign;
             const auto policy = image_cube_derivative_policy(derivative_face, source_face);
+            auto projected = image_cube_project(derivative_face, direction);
+            if (level_zero_query) {
+              // The neighboring face complements the 23-bit
+              // fraction for a reflected coordinate or a distance to its
+              // high edge. Exact endpoints are preserved.
+              for (uint32_t i = 0; i < 2; ++i) {
+                double &coord = (*projected)[i];
+                const int orientation = policy.rounding_directions[i];
+                if (orientation * coord < 0 && coord != std::floor(coord)) {
+                  coord += orientation * 0x1p-23;
+                }
+              }
+              return projected;
+            }
             // The right neighbor supplies dx; the bottom neighbor supplies dy.
             const uint32_t gradient = source_lane == quad.right() ? 0 : 2;
             for (uint32_t i = 0; i < 2; ++i) {
               gradient_rounding[gradient + i] = policy.rounding_directions[i];
               reflected_coordinates[gradient + i] = policy.reflected_coordinates[i];
             }
-            return image_cube_project(derivative_face, direction);
+            return projected;
           };
           // Implicit sampling uses the top and left edges of the whole quad,
           // even when this lane is on its bottom or right edge.
@@ -833,10 +885,13 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
           dyu = difference((*bl)[0], (*tl)[0], 2);
           dyv = difference((*bl)[1], (*tl)[1], 3);
         }
-        // GFX11/12 discard NaN derivatives and saturate infinite gradients.
+        // Sampling discards NaN derivatives and saturates infinite gradients.
         // Preserve NaNs until after quad subtraction: replacing a coordinate
         // with zero first would produce a spurious footprint.
-        const auto finite_gradient = [](double value) {
+        const auto finite_gradient = [level_zero_query](double value) {
+          if (level_zero_query) {
+            return value;
+          }
           return std::isnan(value) ? 0.0
                  : std::isinf(value)
                      ? std::copysign(double(std::numeric_limits<float>::max()), value)
@@ -1206,9 +1261,15 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
     alignas(64) uint32_t output[2][64]{};
     uint32_t *destinations[] = {output[0], output[1]};
     const bool anisotropic = !volume && ((min_filter | mag_filter) & 2);
+    const auto extent = [&](uint32_t size) {
+      // Corner-sampled coordinates span the intervals between texels at level zero.
+      if (level_zero_query && descriptor.corner_samples) {
+        --size;
+      }
+      return normalized ? std::max(1u, size >> (level_zero_query ? 0 : first_level)) : 1u;
+    };
     const rj_internal_arith_image_lod_controls control{
-        {normalized ? width : 1, normalized ? height : 1,
-         normalized ? std::max(1u, resource_depth >> first_level) : 1},
+        {extent(resource_width), extent(resource_height), extent(resource_depth)},
         spatial_components,
         anisotropic ? max_anisotropy : 0,
         lod_bias,
@@ -1221,12 +1282,14 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
         perf_mip,
         perf_mod};
     const uint64_t flags = wf.cu().arithmetic_flags();
+    const auto w32 = level_zero_query ? rj_internal_arith_image_get_lod_w32_gfx1150
+                                      : rj_internal_arith_image_get_lod_w32;
+    const auto w64 = level_zero_query ? rj_internal_arith_image_get_lod_w64_gfx1150
+                                      : rj_internal_arith_image_get_lod_w64;
     const int status =
         wf.wf_size() == 32
-            ? rj_internal_arith_image_get_lod_w32(flags, uint32_t(state.exec_mask), 0, destinations,
-                                                  lod_inputs, &control)
-            : rj_internal_arith_image_get_lod_w64(flags, state.exec_mask, 0, destinations,
-                                                  lod_inputs, &control);
+            ? w32(flags, uint32_t(state.exec_mask), 0, destinations, lod_inputs, &control)
+            : w64(flags, state.exec_mask, 0, destinations, lod_inputs, &control);
     if (status != RJ_INTERNAL_ARITH_SUCCESS) {
       return unsupported();
     }

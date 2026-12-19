@@ -38,7 +38,7 @@ int move(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
   }
   uint32_t zero[Lanes] = {};
   const uint32_t *source = a_count ? a[src_offset <= 255 && src < a_count ? src : 0] : zero;
-  return move_instruction(flags, exec_mask, mode, d + dst, &source);
+  return move_instruction(flags, exec_mask, mode, d[dst], source);
 }
 } // namespace
 

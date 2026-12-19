@@ -86,8 +86,10 @@ static constexpr PalDevice supportedPalDevices[] = {
     {11, 0, 3, "gfx1103", Pal::AsicRevision::HawkPoint1},
     {11, 0, 3, "gfx1103", Pal::AsicRevision::HawkPoint2},
     {11, 5, 0, "gfx1150", Pal::AsicRevision::Strix1},
+    {11, 5, 0, "gfx1150", Pal::AsicRevision::GorgonPoint1},
     {11, 5, 1, "gfx1151", Pal::AsicRevision::StrixHalo},
     {11, 5, 2, "gfx1152", Pal::AsicRevision::Krackan1},
+    {11, 5, 2, "gfx1152", Pal::AsicRevision::GorgonPoint2},
     {11, 5, 3, "gfx1153", Pal::AsicRevision::Krackan2},
     {11, 7, 0, "gfx1170", Pal::AsicRevision::Gfx1170},
     {11, 7, 1, "gfx1171", Pal::AsicRevision::Gfx1171},
@@ -947,7 +949,7 @@ bool Device::create(Pal::IDevice* device) {
   // palSettings ...
   palSettings->forceHighClocks = appProfile_.enableHighPerformanceState();
   palSettings->longRunningSubmissions = true;
-  palSettings->cmdBufBatchedSubmitChainLimit = 0;
+  palSettings->cmdBufBatchedSubmitChainLimit = 1;
   palSettings->disableResourceProcessingManager = true;
   // Make sure CP DMA can be used for all possible transfers
   palSettings->cpDmaCmdCopyMemoryMaxBytes = 0xFFFFFFFF;

@@ -47,7 +47,7 @@ template <int Lanes, int Kind, typename Call> void check(Call call) {
         const Mask exec_mask = Mask(1) | (Mask(1) << (Lanes - 1)) | Mask(0xaaae);
         uint32_t status = 0x1234;
         ASSERT_EQ(call(fp | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, exec_mask, 0,
-                       expected.v + aliasing_offset, &a, &b, &c, &status),
+                       expected.v[aliasing_offset], a, b, c, &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         ASSERT_EQ(status, 0x1234U);
         if (aliasing_offset == 3) {
@@ -70,8 +70,8 @@ template <int Lanes, int Kind, typename Call> void check(Call call) {
             const bool strict =
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-            const int result = call(fp | semantics | cpu, exec_mask, 0, actual.v + aliasing_offset,
-                                    &a, &b, &c, &status);
+            const int result = call(fp | semantics | cpu, exec_mask, 0, actual.v[aliasing_offset],
+                                    a, b, c, &status);
             ASSERT_EQ(result, strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                                      : RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(status, 0x1234U);

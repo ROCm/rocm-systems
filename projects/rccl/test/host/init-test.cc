@@ -2720,6 +2720,14 @@ TEST_F(InitMicrotest, CommInitAll_NegativeNdev_ReturnsInvalidArgument) {
   ncclComm_t comms[1] = {};
   EXPECT_EQ(ncclInvalidArgument, ncclCommInitAll_impl(comms, -1, nullptr));
 }
+TEST_F(InitMicrotest, CommInitAll_ZeroNdev_ReturnsInvalidArgument) {
+  // ROCM-36343: ndev == 0 used to pass validation and then read the never-written comms[0].
+  ncclComm_t comms[1] = {};
+  int devlist[1] = {0};
+  EXPECT_EQ(ncclInvalidArgument, ncclCommInitAll_impl(comms, 0, nullptr));
+  EXPECT_EQ(ncclInvalidArgument, ncclCommInitAll_impl(comms, 0, devlist));
+  EXPECT_EQ(nullptr, comms[0]);
+}
 TEST_F(InitMicrotest, CommInitAll_NullComms_ReturnsInvalidArgument) {
   EXPECT_EQ(ncclInvalidArgument, ncclCommInitAll_impl(nullptr, 2, nullptr));
 }
@@ -7571,6 +7579,40 @@ TEST_F(InitMicrotest, CommDestroySync_WaitsForDoneEventBeforeTheFp8RsScratchIsFr
   Teardown_RunDestroySync(c.get());
   EXPECT_EQ(2, eventSync.calls);
   c.get()->fp8RsWidenScratch = nullptr;
+  c.get()->doneEvent = nullptr;
+}
+
+// DIRECT_A2A reads directA2aScratch on the user's stream too, and its launches record doneEvent last, so destroy
+// waits on the same event before commFree frees that scratch.
+TEST_F(InitMicrotest, CommDestroySync_WaitsForDoneEventBeforeTheDirectA2aScratchIsFreed) {
+  Teardown_LifecycleComm c;
+  Teardown_AllowStreamCaptureExchange();
+  ScopedHook setDevice(g_hipSetDevice, [](int) { return hipSuccess; });
+  ScopedHook collTrace(g_collTraceDestroy, [](ncclComm*) { return ncclSuccess; });
+  ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
+  hipEvent_t waited = nullptr;
+  ScopedHook eventSync(g_hipEventSynchronize, [&](hipEvent_t ev) {
+    waited = ev;
+    return hipSuccess;
+  });
+  const hipEvent_t done = reinterpret_cast<hipEvent_t>(0x4030);
+  c.get()->doneEvent = done;
+
+  // No scratch was ever allocated: nothing to wait for.
+  EXPECT_EQ(ncclSuccess, Teardown_RunDestroySync(c.get()));
+  EXPECT_EQ(0, eventSync.calls);
+
+  int scratch = 0;
+  c.get()->directA2aScratch = &scratch;
+  EXPECT_EQ(ncclSuccess, Teardown_RunDestroySync(c.get()));
+  EXPECT_EQ(1, eventSync.calls);
+  EXPECT_EQ(done, waited);
+
+  // An abort does not wait on the user's stream.
+  *c.get()->abortFlag = 1;
+  Teardown_RunDestroySync(c.get());
+  EXPECT_EQ(1, eventSync.calls);
+  c.get()->directA2aScratch = nullptr;
   c.get()->doneEvent = nullptr;
 }
 

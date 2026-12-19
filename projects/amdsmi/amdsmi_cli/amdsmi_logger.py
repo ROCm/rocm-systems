@@ -243,6 +243,9 @@ class AMDSMILogger:
                             + "N/A".rjust(8)
                             + "\n"
                         )
+                    elif isinstance(process_dict["process_info"], str):
+                        # The error for a GPU whose process list could not be read
+                        table_values += process_dict["process_info"].rjust(17) + "\n"
                     else:
                         # Fix this herre
                         for process_key, process_value in process_dict["process_info"].items():
@@ -1221,7 +1224,7 @@ class AMDSMILogger:
             gpu_id, pid, process_name, gtt_mem, vram_mem, mem_usage, cu_occupancy, sdma_usage
         )
 
-    def print_default_output(self, output: Dict):
+    def print_default_output(self, output: Dict, process_list_errors=()):
         # some template lines
         default_line_1 = (
             "+------------------------------------------------------------------------------+"
@@ -1401,11 +1404,15 @@ class AMDSMILogger:
         print(self.PROCESS_TABLE_HEADER)
         print(default_line_5)
         elevated_permission_error = False
-        if len(output["processes"]) != 0:
+        if len(output["processes"]) != 0 or process_list_errors:
             for process in output["processes"]:
                 print(self._format_process_row(process))
                 if process["name"] == "N/A":
                     elevated_permission_error = True
+            # Then a row for each GPU whose processes cannot be read, as wide as
+            # the box, clipped rather than wrapped.
+            for gpu_id, list_error in process_list_errors:
+                print("|  {0:<76.76s}|".format(f"GPU {gpu_id}: {list_error}"))
         else:
             print(
                 "|  No running processes found                                                  |"

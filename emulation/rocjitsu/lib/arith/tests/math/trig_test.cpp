@@ -45,7 +45,7 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
         }
         ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                            RJ_INTERNAL_ARITH_FP_IEEE_MODE,
-                       WaveMask<Lanes>(~WaveMask<Lanes>(0)), 0, r.v + 1, r.v, nullptr),
+                       WaveMask<Lanes>(~WaveMask<Lanes>(0)), 0, r.v[1], r.v[0], nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < Lanes; ++lane) {
           half_table[base + lane] = uint16_t(r.v[1][lane]);
@@ -97,7 +97,7 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
           auto actual = input;
           auto exec_mask = exec_mask_for_case<Lanes>(scenario);
           uint32_t status = 0x80000000U;
-          ASSERT_EQ(call(cpu | semantics, exec_mask, mode, actual.v + d, actual.v, &status),
+          ASSERT_EQ(call(cpu | semantics, exec_mask, mode, actual.v[d], actual.v[0], &status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(status & 0xffffff80U, 0x80000000U);
           if (semantics != RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
@@ -178,8 +178,8 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
   expect_alu_invalid_flags<true>(
       [&](auto flags, auto mode) {
         uint32_t status = 0x80000000U;
-        int error = call(flags, WaveMask<Lanes>(~WaveMask<Lanes>(0)), mode, unchanged.v + 1,
-                         unchanged.v, &status);
+        int error = call(flags, WaveMask<Lanes>(~WaveMask<Lanes>(0)), mode, unchanged.v[1],
+                         unchanged.v[0], &status);
         unchanged.expect_preserved(random_input, 0, 0);
         EXPECT_EQ(status, 0x80000000U);
         return error;
@@ -187,26 +187,25 @@ template <int Lanes, bool Half, bool Gfx12, typename Call> void check_trig(Call 
       RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_OMOD_HALF |
           RJ_INTERNAL_ARITH_ALU_CLAMP |
           (Half ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D : 0));
-  if constexpr (Gfx12) {
-    // Existing gfx1201 exception captures: full half domain or a fixed FP32
-    // sign/exponent/mantissa corpus. Inactive signaling NaNs contribute nothing.
-    uint64_t hash = capture_hash_seed;
-    Registers<2, Lanes> r;
-    for (int lane = 0; lane < Lanes; ++lane) {
-      r.v[0][lane] = Half ? 0x7c01 : 0x7f800001;
-    }
-    for (int i = 0; i < 65536; ++i) {
-      r.v[0][0] = Half ? uint32_t(i) : (uint32_t(i) << 16) | ((uint32_t(i) * 0x9e37U) & 0xffffU);
-      uint32_t status = 0xffffff80U;
-      ASSERT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                     WaveMask<Lanes>(1), 0, r.v + 1, r.v, &status),
-                RJ_INTERNAL_ARITH_SUCCESS);
-      hash = capture_hash_word(hash, status & 127);
-    }
-    static const uint64_t hashes[] = {0x913b970847c228c5ULL, 0xe20e76a163b6a725ULL,
-                                      0xf472e5e37b9f5087ULL, 0x07408432d8c13fa5ULL};
-    EXPECT_EQ(hash, hashes[(Half ? 0 : 2) + int(cosine)]);
+  // gfx1151 (MODE 0xf0) and gfx1201 give the same causes over every FP16 input
+  // and this FP32 sample. Inactive signaling NaNs contribute nothing.
+  constexpr uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                             (Gfx12 ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
+  uint64_t hash = capture_hash_seed;
+  Registers<2, Lanes> r;
+  for (int lane = 0; lane < Lanes; ++lane) {
+    r.v[0][lane] = Half ? 0x7c01 : 0x7f800001;
   }
+  for (int i = 0; i < 65536; ++i) {
+    r.v[0][0] = Half ? uint32_t(i) : (uint32_t(i) << 16) | ((uint32_t(i) * 0x9e37U) & 0xffffU);
+    uint32_t status = 0xffffff80U;
+    ASSERT_EQ(call(flags, WaveMask<Lanes>(1), 0, r.v[1], r.v[0], &status),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    hash = capture_hash_word(hash, status & 127);
+  }
+  static const uint64_t hashes[] = {0x913b970847c228c5ULL, 0xe20e76a163b6a725ULL,
+                                    0xf472e5e37b9f5087ULL, 0x07408432d8c13fa5ULL};
+  EXPECT_EQ(hash, hashes[(Half ? 0 : 2) + int(cosine)]);
 }
 } // namespace
 
@@ -301,12 +300,12 @@ TEST(MathSinF32W32Gfx12, OutputDenormalSigns) {
       uint32_t status = 0;
       const auto flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
       ASSERT_EQ(rj_internal_arith_v_sin_f32_w32_gfx12(flags, 7, RJ_INTERNAL_ARITH_ALU_OMOD_HALF,
-                                                      r.v + 1, r.v, &status),
+                                                      r.v[1], r.v[0], &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[1][0], 0x80000000U);
       EXPECT_EQ(r.v[1][2], 0x80000000U);
       for (auto mode : {RJ_INTERNAL_ARITH_ALU_OMOD_2, RJ_INTERNAL_ARITH_ALU_OMOD_4}) {
-        ASSERT_EQ(rj_internal_arith_v_sin_f32_w32_gfx12(flags, 3, mode, r.v + 1, r.v, &status),
+        ASSERT_EQ(rj_internal_arith_v_sin_f32_w32_gfx12(flags, 3, mode, r.v[1], r.v[0], &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[1][1], 0U);
       }
@@ -340,7 +339,7 @@ TEST(MathTrigWave64, SubnormalWidthAndModifierCauses) {
             ASSERT_EQ(
                 call(flags, UINT64_C(1) << 63,
                      mod | (half ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D : 0),
-                     &dest, &src, &state),
+                     dest, src, &state),
                 RJ_INTERNAL_ARITH_SUCCESS);
             const uint32_t cause = cosine ? (half ? 0x22u : 0u) : 0x32u;
             const uint32_t expected =
@@ -375,8 +374,8 @@ TEST(MathTrigGfx10, SdwaSinPreservesSignalingPayloadUnderOmod) {
                            RJ_INTERNAL_ARITH_FP_ROUND_DOWN;
     for (uint64_t ieee : {UINT64_C(0), uint64_t(RJ_INTERNAL_ARITH_FP_IEEE_MODE)}) {
       ASSERT_EQ(rj_internal_arith_v_sin_f32_w32_gfx10(
-                    flags | ieee, 1, RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2,
-                    &dst, &src, &state),
+                    flags | ieee, 1, RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2, dst,
+                    src, &state),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(d[0], ieee ? 0x7fc01234u : 0x7f801234u);
       EXPECT_EQ(state, 0x55u);
@@ -401,7 +400,7 @@ TEST(MathOlderHalfTrig, Arithmetic) {
       uint32_t status = 0;
       auto call =
           cosine ? rj_internal_arith_v_cos_f16_w32_gfx908 : rj_internal_arith_v_sin_f16_w32_gfx908;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, UINT32_MAX, 0, &d, &a,
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, UINT32_MAX, 0, d, a,
                      &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 32; ++lane) {
@@ -427,9 +426,9 @@ TEST(MathTrigF32, SimdMatchesScalarAtIntervalBoundaries) {
         }
         constexpr uint64_t flags =
             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_INTERNAL_ARITH_FP_IEEE_MODE;
-        ASSERT_EQ(call(flags, ~0u, 0, r.v + 1, r.v, nullptr), RJ_INTERNAL_ARITH_SUCCESS);
+        ASSERT_EQ(call(flags, ~0u, 0, r.v[1], r.v[0], nullptr), RJ_INTERNAL_ARITH_SUCCESS);
         for (auto cpu : levels) {
-          ASSERT_EQ(call(flags | cpu, ~0u, 0, r.v + 2, r.v, nullptr), RJ_INTERNAL_ARITH_SUCCESS);
+          ASSERT_EQ(call(flags | cpu, ~0u, 0, r.v[2], r.v[0], nullptr), RJ_INTERNAL_ARITH_SUCCESS);
           for (unsigned i = 0; i < 32; ++i) {
             ASSERT_EQ(r.v[2][i], r.v[1][i]) << std::hex << r.v[0][i];
           }
