@@ -9,7 +9,7 @@ namespace rocjitsu::arith {
 // Evaluate validated prefetched rays with the named CPU features.
 void bvh_x86_64_v3(int lanes, uint64_t exec_mask, uint64_t fetch_mask, const void *nodes,
                    uint32_t node_stride, const rj_internal_arith_bvh_ray *rays,
-                   const rj_internal_arith_bvh_controls &controls, uint32_t *result) {
-  bvh::execute(lanes, exec_mask, fetch_mask, nodes, node_stride, rays, controls, result);
+                   const rj_internal_arith_bvh_controls &controls, uint32_t *result, bool exact) {
+  bvh::execute(lanes, exec_mask, fetch_mask, nodes, node_stride, rays, controls, result, exact);
 }
 } // namespace rocjitsu::arith

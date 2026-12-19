@@ -43,6 +43,11 @@ THE SOFTWARE.
 static amd::rdc::RdcLibraryLoader rdc_client_loader;
 static amd::rdc::RdcLibraryLoader rdc_embedded_loader;
 
+// The handler behind a handle, which rdc_connect() or rdc_start_embedded() made.
+static amd::rdc::RdcHandler* handler_of(rdc_handle_t p_rdc_handle) {
+  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle);
+}
+
 rdc_status_t rdc_init(uint64_t) { return RDC_ST_OK; }
 
 // Both libraries are loaded with RTLD_NODELETE, so open handles stay usable.
@@ -93,7 +98,7 @@ rdc_status_t rdc_disconnect(rdc_handle_t p_rdc_handle) {
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
-  delete static_cast<amd::rdc::RdcHandler*>(p_rdc_handle);
+  delete handler_of(p_rdc_handle);
   p_rdc_handle = nullptr;
   return RDC_ST_OK;
 }
@@ -136,17 +141,14 @@ rdc_status_t rdc_stop_embedded(rdc_handle_t p_rdc_handle) {
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
-  delete static_cast<amd::rdc::RdcHandler*>(p_rdc_handle);
+  delete handler_of(p_rdc_handle);
   p_rdc_handle = nullptr;
   return RDC_ST_OK;
 }
 
 rdc_status_t rdc_field_update_all(rdc_handle_t p_rdc_handle, uint32_t wait_for_update) {
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_field_update_all(wait_for_update);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_field_update_all(wait_for_update) : RDC_ST_INVALID_HANDLER;
 }
 
 rdc_status_t rdc_job_get_stats(rdc_handle_t p_rdc_handle, const char job_id[64],
@@ -158,7 +160,7 @@ rdc_status_t rdc_job_get_stats(rdc_handle_t p_rdc_handle, const char job_id[64],
     return RDC_ST_BAD_PARAMETER;
   }
 
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_job_get_stats(job_id, p_job_info);
+  return handler_of(p_rdc_handle)->rdc_job_get_stats(job_id, p_job_info);
 }
 
 rdc_status_t rdc_job_start_stats(rdc_handle_t p_rdc_handle, rdc_gpu_group_t groupId,
@@ -170,8 +172,7 @@ rdc_status_t rdc_job_start_stats(rdc_handle_t p_rdc_handle, rdc_gpu_group_t grou
     return RDC_ST_BAD_PARAMETER;
   }
 
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_job_start_stats(groupId, job_id, update_freq);
+  return handler_of(p_rdc_handle)->rdc_job_start_stats(groupId, job_id, update_freq);
 }
 
 rdc_status_t rdc_job_remove(rdc_handle_t p_rdc_handle, const char job_id[64]) {
@@ -182,15 +183,12 @@ rdc_status_t rdc_job_remove(rdc_handle_t p_rdc_handle, const char job_id[64]) {
     return RDC_ST_BAD_PARAMETER;
   }
 
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_job_remove(job_id);
+  return handler_of(p_rdc_handle)->rdc_job_remove(job_id);
 }
 
 rdc_status_t rdc_job_remove_all(rdc_handle_t p_rdc_handle) {
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_job_remove_all();
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_job_remove_all() : RDC_ST_INVALID_HANDLER;
 }
 
 rdc_status_t rdc_job_stop_stats(rdc_handle_t p_rdc_handle, const char job_id[64]) {
@@ -201,7 +199,7 @@ rdc_status_t rdc_job_stop_stats(rdc_handle_t p_rdc_handle, const char job_id[64]
     return RDC_ST_BAD_PARAMETER;
   }
 
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_job_stop_stats(job_id);
+  return handler_of(p_rdc_handle)->rdc_job_stop_stats(job_id);
 }
 
 rdc_status_t rdc_group_gpu_create(rdc_handle_t p_rdc_handle, rdc_group_type_t type,
@@ -220,17 +218,13 @@ rdc_status_t rdc_group_gpu_create(rdc_handle_t p_rdc_handle, rdc_group_type_t ty
     return RDC_ST_BAD_PARAMETER;
   }
 
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_group_gpu_create(type, group_name, p_rdc_group_id);
+  return handler_of(p_rdc_handle)->rdc_group_gpu_create(type, group_name, p_rdc_group_id);
 }
 
 rdc_status_t rdc_group_gpu_add(rdc_handle_t p_rdc_handle, rdc_gpu_group_t groupId,
                                uint32_t gpuIndex) {
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_group_gpu_add(groupId, gpuIndex);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_group_gpu_add(groupId, gpuIndex) : RDC_ST_INVALID_HANDLER;
 }
 
 // TODO: rewrite get_all to allow different types
@@ -243,8 +237,7 @@ rdc_status_t rdc_device_get_all(rdc_handle_t p_rdc_handle,
     return RDC_ST_INVALID_HANDLER;
   }
 
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_device_get_all(gpu_index_list, count);
+  return handler_of(p_rdc_handle)->rdc_device_get_all(gpu_index_list, count);
 }
 
 rdc_status_t rdc_device_get_attributes(rdc_handle_t p_rdc_handle, uint32_t gpu_index,
@@ -253,12 +246,8 @@ rdc_status_t rdc_device_get_attributes(rdc_handle_t p_rdc_handle, uint32_t gpu_i
     return RDC_ST_BAD_PARAMETER;
   }
   *p_rdc_attr = {};  // fields the handler does not fill read as 0, as rdc.h documents
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_device_get_attributes(gpu_index, p_rdc_attr);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_device_get_attributes(gpu_index, p_rdc_attr) : RDC_ST_INVALID_HANDLER;
 }
 
 rdc_status_t rdc_device_get_component_version(rdc_handle_t p_rdc_handle, rdc_component_t component,
@@ -270,8 +259,7 @@ rdc_status_t rdc_device_get_component_version(rdc_handle_t p_rdc_handle, rdc_com
     return RDC_ST_INVALID_HANDLER;
   }
 
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_device_get_component_version(component, p_rdc_compv);
+  return handler_of(p_rdc_handle)->rdc_device_get_component_version(component, p_rdc_compv);
 }
 
 rdc_status_t rdc_group_field_create(rdc_handle_t p_rdc_handle, uint32_t num_field_ids,
@@ -287,28 +275,21 @@ rdc_status_t rdc_group_field_create(rdc_handle_t p_rdc_handle, uint32_t num_fiel
     return RDC_ST_BAD_PARAMETER;
   }
 
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
+  return handler_of(p_rdc_handle)
       ->rdc_group_field_create(num_field_ids, field_ids, field_group_name, rdc_field_group_id);
 }
 
 rdc_status_t rdc_group_field_add_field(rdc_handle_t p_rdc_handle,
                                        rdc_field_grp_t rdc_field_group_id, rdc_field_t field_id) {
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_group_field_add_field(rdc_field_group_id, field_id);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_group_field_add_field(rdc_field_group_id, field_id) : RDC_ST_INVALID_HANDLER;
 }
 
 rdc_status_t rdc_group_field_get_info(rdc_handle_t p_rdc_handle, rdc_field_grp_t rdc_field_group_id,
                                       rdc_field_group_info_t* field_group_info) {
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_group_field_get_info(rdc_field_group_id, field_group_info);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_group_field_get_info(rdc_field_group_id, field_group_info)
+           : RDC_ST_INVALID_HANDLER;
 }
 
 rdc_status_t rdc_group_gpu_get_info(rdc_handle_t p_rdc_handle, rdc_gpu_group_t p_rdc_group_id,
@@ -320,8 +301,7 @@ rdc_status_t rdc_group_gpu_get_info(rdc_handle_t p_rdc_handle, rdc_gpu_group_t p
     return RDC_ST_INVALID_HANDLER;
   }
 
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_group_gpu_get_info(p_rdc_group_id, p_rdc_group_info);
+  return handler_of(p_rdc_handle)->rdc_group_gpu_get_info(p_rdc_group_id, p_rdc_group_info);
 }
 
 rdc_status_t rdc_group_get_all_ids(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id_list[],
@@ -333,8 +313,7 @@ rdc_status_t rdc_group_get_all_ids(rdc_handle_t p_rdc_handle, rdc_gpu_group_t gr
     return RDC_ST_INVALID_HANDLER;
   }
 
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_group_get_all_ids(group_id_list, count);
+  return handler_of(p_rdc_handle)->rdc_group_get_all_ids(group_id_list, count);
 }
 
 rdc_status_t rdc_group_field_get_all_ids(rdc_handle_t p_rdc_handle,
@@ -346,8 +325,7 @@ rdc_status_t rdc_group_field_get_all_ids(rdc_handle_t p_rdc_handle,
     return RDC_ST_INVALID_HANDLER;
   }
 
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_group_field_get_all_ids(field_group_id_list, count);
+  return handler_of(p_rdc_handle)->rdc_group_field_get_all_ids(field_group_id_list, count);
 }
 
 rdc_status_t rdc_field_watch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
@@ -362,7 +340,7 @@ rdc_status_t rdc_field_watch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id
     return RDC_ST_BAD_PARAMETER;
   }
 
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
+  return handler_of(p_rdc_handle)
       ->rdc_field_watch(group_id, field_group_id, update_freq, max_keep_age, max_keep_samples);
 }
 
@@ -375,8 +353,7 @@ rdc_status_t rdc_field_get_latest_value(rdc_handle_t p_rdc_handle, uint32_t gpu_
     return RDC_ST_INVALID_HANDLER;
   }
 
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_field_get_latest_value(gpu_index, field, value);
+  return handler_of(p_rdc_handle)->rdc_field_get_latest_value(gpu_index, field, value);
 }
 
 rdc_status_t rdc_field_get_value_since(rdc_handle_t p_rdc_handle, uint32_t gpu_index,
@@ -389,36 +366,25 @@ rdc_status_t rdc_field_get_value_since(rdc_handle_t p_rdc_handle, uint32_t gpu_i
     return RDC_ST_INVALID_HANDLER;
   }
 
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
+  return handler_of(p_rdc_handle)
       ->rdc_field_get_value_since(gpu_index, field, since_time_stamp, next_since_time_stamp, value);
 }
 
 rdc_status_t rdc_field_unwatch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                                rdc_field_grp_t field_group_id) {
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_field_unwatch(group_id, field_group_id);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_field_unwatch(group_id, field_group_id) : RDC_ST_INVALID_HANDLER;
 }
 
 rdc_status_t rdc_group_gpu_destroy(rdc_handle_t p_rdc_handle, rdc_gpu_group_t p_rdc_group_id) {
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_group_gpu_destroy(p_rdc_group_id);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_group_gpu_destroy(p_rdc_group_id) : RDC_ST_INVALID_HANDLER;
 }
 
 rdc_status_t rdc_group_field_destroy(rdc_handle_t p_rdc_handle,
                                      rdc_field_grp_t rdc_field_group_id) {
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_group_field_destroy(rdc_field_group_id);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_group_field_destroy(rdc_field_group_id) : RDC_ST_INVALID_HANDLER;
 }
 
 rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
@@ -434,7 +400,7 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
   if (raw_level < RDC_DIAG_LVL_SHORT || raw_level > RDC_DIAG_LVL_LONG) {
     return RDC_ST_BAD_PARAMETER;
   }
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
+  return handler_of(p_rdc_handle)
       ->rdc_diagnostic_run(group_id, static_cast<rdc_diag_level_t>(raw_level), config, config_size,
                            response, callback);
 }
@@ -443,12 +409,9 @@ rdc_status_t rdc_test_case_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_
                                rdc_diag_test_cases_t test_case, const char* config,
                                size_t config_size, rdc_diag_test_result_t* result,
                                rdc_diag_callback_t* callback) {
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_test_case_run(group_id, test_case, config, config_size, result, callback);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_test_case_run(group_id, test_case, config, config_size, result, callback)
+           : RDC_ST_INVALID_HANDLER;
 }
 
 rdc_status_t get_mixed_component_version(rdc_handle_t p_rdc_handle, mixed_component_t component,
@@ -460,8 +423,7 @@ rdc_status_t get_mixed_component_version(rdc_handle_t p_rdc_handle, mixed_compon
     return RDC_ST_INVALID_HANDLER;
   }
 
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->get_mixed_component_version(component, p_mixed_compv);
+  return handler_of(p_rdc_handle)->get_mixed_component_version(component, p_mixed_compv);
 }
 
 const char* rdc_status_string(rdc_status_t result) {
@@ -528,11 +490,8 @@ const char* rdc_diagnostic_result_string(rdc_diag_result_t result) {
 
 rdc_status_t rdc_config_set(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                             rdc_config_setting_t setting) {
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_config_set(group_id, setting);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_config_set(group_id, setting) : RDC_ST_INVALID_HANDLER;
 }
 
 rdc_status_t rdc_config_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
@@ -542,19 +501,13 @@ rdc_status_t rdc_config_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
   }
   // A call that fails reports no setting. total_settings was left as the caller had it.
   settings->total_settings = 0;
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_config_get(group_id, settings);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_config_get(group_id, settings) : RDC_ST_INVALID_HANDLER;
 }
 
 rdc_status_t rdc_config_clear(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id) {
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_config_clear(group_id);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_config_clear(group_id) : RDC_ST_INVALID_HANDLER;
 }
 
 const char* field_id_string(rdc_field_t field_id) {
@@ -585,37 +538,25 @@ rdc_field_t get_field_id_from_name(const char* name) {
 
 rdc_status_t rdc_health_set(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                             unsigned int components) {
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_health_set(group_id, components);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_health_set(group_id, components) : RDC_ST_INVALID_HANDLER;
 }
 
 rdc_status_t rdc_health_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                             unsigned int* components) {
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_health_get(group_id, components);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_health_get(group_id, components) : RDC_ST_INVALID_HANDLER;
 }
 
 rdc_status_t rdc_health_check(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                               rdc_health_response_t* response) {
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_health_check(group_id, response);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_health_check(group_id, response) : RDC_ST_INVALID_HANDLER;
 }
 
 rdc_status_t rdc_health_clear(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id) {
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_health_clear(group_id);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_health_clear(group_id) : RDC_ST_INVALID_HANDLER;
 }
 
 char* strncpy_with_null(char* dest, const char* src, size_t n) {
@@ -629,11 +570,8 @@ char* strncpy_with_null(char* dest, const char* src, size_t n) {
 
 rdc_status_t rdc_policy_set(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                             rdc_policy_t policy) {
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_policy_set(group_id, policy);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_policy_set(group_id, policy) : RDC_ST_INVALID_HANDLER;
 }
 
 rdc_status_t rdc_policy_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id, uint32_t* count,
@@ -641,22 +579,14 @@ rdc_status_t rdc_policy_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
   if (!count || !policies) {
     return RDC_ST_BAD_PARAMETER;  // a NULL argument, not a bad handle
   }
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_policy_get(group_id, count, policies);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_policy_get(group_id, count, policies) : RDC_ST_INVALID_HANDLER;
 }
 
 rdc_status_t rdc_policy_delete(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                                rdc_policy_condition_type_t condition_type) {
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_policy_delete(group_id, condition_type);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_policy_delete(group_id, condition_type) : RDC_ST_INVALID_HANDLER;
 }
 
 rdc_status_t rdc_policy_register(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
@@ -668,33 +598,26 @@ rdc_status_t rdc_policy_register(rdc_handle_t p_rdc_handle, rdc_gpu_group_t grou
   if (callback == nullptr) {
     return RDC_ST_BAD_PARAMETER;
   }
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_policy_register(group_id, callback);
+  return handler_of(p_rdc_handle)->rdc_policy_register(group_id, callback);
 }
 rdc_status_t rdc_policy_unregister(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id) {
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_policy_unregister(group_id);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_policy_unregister(group_id) : RDC_ST_INVALID_HANDLER;
 }
 rdc_status_t rdc_device_topology_get(rdc_handle_t p_rdc_handle, uint32_t gpu_index,
                                      rdc_device_topology_t* results) {
   if (!results) {
     return RDC_ST_BAD_PARAMETER;  // the client wrote through it
   }
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_device_topology_get(gpu_index, results);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_device_topology_get(gpu_index, results) : RDC_ST_INVALID_HANDLER;
 }
 rdc_status_t rdc_link_status_get(rdc_handle_t p_rdc_handle, rdc_link_status_t* results) {
   if (!results) {
     return RDC_ST_BAD_PARAMETER;  // the client wrote through it
   }
-  if (!p_rdc_handle) {
-    return RDC_ST_INVALID_HANDLER;
-  }
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_link_status_get(results);
+  auto* h = handler_of(p_rdc_handle);
+  return h ? h->rdc_link_status_get(results) : RDC_ST_INVALID_HANDLER;
 }
 
 rdc_status_t rdc_get_num_partition(rdc_handle_t p_rdc_handle, uint32_t index,
@@ -705,8 +628,7 @@ rdc_status_t rdc_get_num_partition(rdc_handle_t p_rdc_handle, uint32_t index,
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_get_num_partition(index, num_partition);
+  return handler_of(p_rdc_handle)->rdc_get_num_partition(index, num_partition);
 }
 
 rdc_status_t rdc_instance_profile_get(rdc_handle_t p_rdc_handle, uint32_t entity_index,
@@ -718,8 +640,7 @@ rdc_status_t rdc_instance_profile_get(rdc_handle_t p_rdc_handle, uint32_t entity
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
-  return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_instance_profile_get(entity_index, resource_type, profile);
+  return handler_of(p_rdc_handle)->rdc_instance_profile_get(entity_index, resource_type, profile);
 }
 
 // Keeps every path that get_rocm_path() returns, so that each returned pointer keeps its

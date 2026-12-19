@@ -14,6 +14,7 @@
 #include "rj_arith/detail/rj_arith_common.h"
 
 #include <algorithm>
+#include <functional>
 #include <gtest/gtest.h>
 #include <stdint.h>
 #include <type_traits>
@@ -104,12 +105,17 @@ template <int Width, int Operands, typename Call> void check_selection_omod_nan(
   }
 }
 
+// Share each driver across scalar policies, including references that capture the policy.
+template <int Operands>
+using SelectionReference = std::conditional_t<Operands == 2, std::function<double(double, double)>,
+                                              std::function<double(double, double, double)>>;
+
 // Test min/max/median selection, with the operation's independent
 // scalar expression supplied by its named test. Packed instructions write both
 // halves; ordinary FP16 instructions preserve the unselected half.
 template <int Width, int Lanes, int Operands, bool Packed = false, bool ReportsOrdinary = false,
-          typename Call, typename Reference>
-void check_selection(Call call, Reference reference) {
+          typename Call>
+void check_selection(Call call, const SelectionReference<Operands> &reference) {
   static_assert(Width == 16 || Width == 32 || Width == 64);
   static_assert(Lanes == 32 || Lanes == 64);
   static_assert(Operands == 2 || Operands == 3);

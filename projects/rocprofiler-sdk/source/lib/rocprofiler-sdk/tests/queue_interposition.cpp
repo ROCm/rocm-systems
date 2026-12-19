@@ -22,9 +22,13 @@
 
 #include "lib/rocprofiler-sdk/hsa/queue_interposition.hpp"
 #include "lib/common/scope_destructor.hpp"
+#include "lib/rocprofiler-sdk/agent.hpp"
 #include "lib/rocprofiler-sdk/context/context.hpp"
+#include "lib/rocprofiler-sdk/counters/tests/hsa_tables.hpp"
 #include "lib/rocprofiler-sdk/hsa/hsa.hpp"
+#include "lib/rocprofiler-sdk/hsa/queue_controller.hpp"
 #include "lib/rocprofiler-sdk/kfd/correlation_types.hpp"
+#include "lib/rocprofiler-sdk/pc_sampling/service.hpp"
 
 #include <gtest/gtest.h>
 
@@ -636,6 +640,107 @@ protected:
 
     CoreApiTable core_table_{};
 };
+
+#if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
+TEST_F(QueueInterpositionConsumerTransition, sampled_batch_matches_submitted_ring_slots)
+{
+    // Use a real queue for the agent and doorbell queries, but publish to a local
+    // ring so we can inspect the packets before hardware consumes them.
+    auto table     = HsaApiTable{};
+    table.core_    = &counters::test_constants::get_api_table();
+    table.amd_ext_ = &counters::test_constants::get_ext_table();
+    agent::construct_agent_cache(&table);
+    auto* controller = get_queue_controller();
+    controller->init(*table.core_, *table.amd_ext_);
+    if(controller->get_supported_agents().empty()) GTEST_SKIP() << "Requires a GPU";
+    const auto& gpu   = controller->get_supported_agents().begin()->second;
+    auto*       queue = static_cast<hsa_queue_t*>(nullptr);
+    ASSERT_EQ(hsa_queue_create(
+                  gpu.get_hsa_agent(), 256, HSA_QUEUE_TYPE_MULTI, nullptr, nullptr, 0, 0, &queue),
+              HSA_STATUS_SUCCESS);
+    auto     cleanup  = common::scope_destructor{[&]() { hsa_queue_destroy(queue); }};
+    uint64_t doorbell = 0;
+    ASSERT_EQ(hsa_amd_queue_get_info(queue, HSA_AMD_QUEUE_INFO_DOORBELL_ID, &doorbell),
+              HSA_STATUS_SUCCESS);
+    get_amd_ext_table()->hsa_amd_queue_get_info_fn   = hsa_amd_queue_get_info;
+    get_core_table()->hsa_signal_add_scacq_screl_fn  = hsa_signal_add_scacq_screl;
+    get_core_table()->hsa_signal_subtract_relaxed_fn = hsa_signal_subtract_relaxed;
+    auto pcs         = std::make_shared<pc_sampling::PCSAgentSession>();
+    pcs->agent       = gpu.get_rocp_agent();
+    pcs->hsa_agent   = gpu.get_hsa_agent();
+    pcs->method      = ROCPROFILER_PC_SAMPLING_METHOD_HOST_TRAP;
+    pcs->parser      = std::make_unique<PCSamplingParserContext>();
+    pcs->cid_manager = std::make_unique<pc_sampling::PCSCIDManager>(pcs->parser.get());
+    auto& sessions   = pc_sampling::get_global_pc_sampling_sessions();
+    ASSERT_TRUE(sessions.wlock([&](auto& map) { return map.emplace(pcs->agent->id, pcs).second; }));
+    const bool ready = pc_sampling::is_hsa_initialized().exchange(true);
+    auto       reset = common::scope_destructor{[&]() {
+        pc_sampling::is_hsa_initialized().store(ready);
+        sessions.wlock([&](auto& map) { map.erase(pcs->agent->id); });
+    }};
+
+    auto           state   = std::make_shared<QueueState>();
+    auto           ring    = std::vector<hsa_kernel_dispatch_packet_t>(queue->size);
+    const uint64_t base    = queue->size - 1;
+    auto           write   = base;
+    auto           read    = base;
+    state->hsa_queue       = queue;
+    state->ring_buf        = ring.data();
+    state->ring_size       = queue->size;
+    state->ring_mask       = queue->size - 1;
+    state->real_wdid       = &write;
+    state->real_rdid       = &read;
+    state->next_scan_pos   = base;
+    state->next_submit_pos = base;
+    state->virtual_wptr.store(base + 3);
+
+    auto signal = hsa_signal_t{};
+    ASSERT_EQ(hsa_signal_create(1, 0, nullptr, &signal), HSA_STATUS_SUCCESS);
+    auto release                  = common::scope_destructor{[&]() { hsa_signal_destroy(signal); }};
+    ring.back().header            = HSA_PACKET_TYPE_KERNEL_DISPATCH << HSA_PACKET_HEADER_TYPE;
+    ring.back().completion_signal = signal;
+    ring.back().kernel_object     = 11;
+    ring[0].header                = HSA_PACKET_TYPE_BARRIER_AND << HSA_PACKET_HEADER_TYPE;
+    ring[1]                       = ring.back();
+    ring[1].kernel_object         = 22;
+
+    ASSERT_TRUE(controller->adopt_queue(
+        queue, std::make_unique<Queue>(gpu, *table.core_, *table.amd_ext_, queue, nullptr, false)));
+    auto cid = context::correlation_id{1, 1, 123};
+    context::push_correlation_id(&cid);
+    auto ctx = context::context{};
+    make_dispatch_tracing_context(ctx);
+    notify_queue_interposition_consumer_context_started(&ctx);
+    process_doorbell_impl(state, base + 2, [](hsa_signal_t, hsa_signal_value_t) {});
+    context::pop_latest_correlation_id(&cid);
+    notify_queue_interposition_consumer_context_stopped(&ctx);
+    // The SDK Queue can disappear while the batch is still waiting on its signal.
+    controller->destroy_queue(queue);
+
+    EXPECT_EQ(write, base + 3);
+    EXPECT_EQ(ring.back().kernel_object, 11u);
+    EXPECT_EQ(ring[1].kernel_object, 22u);
+    // A collision in the real parser means a dispatch was reported at this slot.
+    auto key        = dispatch_pkt_id_t{};
+    key.device      = device_handle{static_cast<uint32_t>(pcs->agent->id.handle)};
+    key.doorbell_id = doorbell;
+    key.queue_size  = queue->size;
+    for(auto slot : {base, uint64_t{0}, uint64_t{1}})
+    {
+        key.write_index = slot;
+        EXPECT_EQ(pcs->parser->shouldFlipRocrBuffer(key), ring[slot].kernel_object != 0);
+    }
+    // Each kernel takes a signal-path and a sampling reference. Force retirement
+    // without GPU execution, then flush the two sampling references.
+    EXPECT_EQ(hsa_signal_load_scacquire(signal), 3);
+    EXPECT_EQ(cid.get_ref_count(), 5u);
+    stop_completion_monitor();
+    EXPECT_EQ(cid.get_ref_count(), 3u);
+    pcs->cid_manager->manage_cids_explicit([]() {});
+    EXPECT_EQ(cid.get_ref_count(), 1u);
+    EXPECT_EQ(hsa_signal_load_scacquire(signal), 1);
+}
+#endif
 
 TEST_F(QueueInterpositionConsumerTransition, start_resyncs_stale_shadow)
 {
