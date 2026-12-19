@@ -60,6 +60,7 @@
 #include "suites/functional/memory_fragment.h"
 #include "suites/functional/device_mem_no_host_access.h"
 #include "suites/functional/memory_fill.h"
+#include "suites/functional/memory_async_batch_copy.h"
 #include "suites/functional/memory_copy_engine.h"
 #include "suites/functional/batch_copy_dep_signal_limit_test.h"
 #include "suites/functional/concurrent_first_copy.h"
@@ -239,6 +240,118 @@ TEST(rocrtstFunc, MemoryFillTest) {
   if (!RunCustomTestProlog(&mf)) return;
   mf.MemoryFillTest();
   RunCustomTestEpilog(&mf);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_Linear_Single) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.LinearSingleTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_Linear_Multi) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.LinearMultiTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_Linear_Peer) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.LinearPeerTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_Broadcast) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.BroadcastTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_Broadcast_ShaderBlit) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.BroadcastShaderBlitTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_Swap) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.SwapTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_SwapWaitProfiling) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.SwapWaitProfilingTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_SwapWaitGatesUngatedSwap) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.SwapWaitGatesUngatedSwapTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_BroadcastEarlyRelease) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.BroadcastEarlyReleaseTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_Rect) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.RectTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_Indirect) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.IndirectTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_Dependency) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.DependencyTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_Mixed_Ops) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.MixedOpsTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_Negative) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.NegativeTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_WaitMaskUnencodable) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.WaitMaskUnencodableTest();
+  RunCustomTestEpilog(&bc);
+}
+
+TEST(rocrtstFunc, MemoryBatchCopy_Gated_Engine_Count) {
+  MemoryAsyncBatchCopy bc;
+  if (!RunCustomTestProlog(&bc)) return;
+  bc.GatedBatchEngineCountTest();
+  RunCustomTestEpilog(&bc);
 }
 
 TEST(rocrtstFunc, Concurrent_Init_Test) {
