@@ -23,6 +23,10 @@ add_executable(
     test_kernel_symbols_writer.cpp
     test_agent_writer.h
     test_agent_writer.cpp
+    test_marker_writer.h
+    test_marker_writer.cpp
+    test_pc_sample_writer.h
+    test_pc_sample_writer.cpp
     mocks.h
     mocks.cpp
     main.cpp

@@ -5,8 +5,7 @@ config_dir: /app/projects/rocprofiler-compute/src/rocprof_compute_soc/analysis_c
 device: 0
 dispatch: null
 experimental: true
-filter_blocks:
-- '21'
+filter_blocks: []
 format_rocprof_output: rocpd
 iteration_multiplexing: null
 kernel: null

@@ -1,47 +1,54 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Workload-time discovery and installation of ML API tracing backends.
+"""Workload-time installation of the ML API tracing backends.
 
-Backends are discovered by importing backends.<name> on demand. Each
-backend module must call register at import time.
+Each backend is the module backends/<name>.py with an install() function. A
+backend module is imported only when its framework is selected, so the workload
+never loads a framework that it does not trace.
 """
 
 import importlib
-from typing import Iterable, Set
+import sys
+from pathlib import Path
+from typing import List
 
-from ml_api_tracing.inject_roctx.backend_contract import get_backend
-from utils.logger import console_warning
+from ml_api_tracing.inject_roctx import marker_ranges
+from utils.logger import console_log, console_warning
 
-_BACKENDS_PKG = f"{__package__}.backends"
+_BACKENDS_PACKAGE = f"{__package__}.backends"
 
 
-def install_global_wraps(backends: Iterable[str] = ()) -> None:
-    """Install ROCTX instrumentation for each named backend.
+def install_global_wraps(frameworks: List[str]) -> None:
+    """Load the ROCTX bindings, then install the backend of each framework.
 
-    backends is an iterable of framework names (e.g. ["torch"]). Blank and
-    repeated names are skipped. Unknown or failing backends are skipped after a
-    warning.
+    A backend that fails to install is skipped after a warning.
     """
-    seen: Set[str] = set()
-    for raw_name in backends:
-        name = str(raw_name).strip()
-        if not name or name in seen:
-            continue
-        seen.add(name)
+    if not frameworks or not _load_roctx():
+        return
+    for name in dict.fromkeys(frameworks):
         try:
-            backend = get_backend(name)
-            if backend is None:
-                importlib.import_module(f"{_BACKENDS_PKG}.{name}")
-                backend = get_backend(name)
-            if backend is None:
-                raise RuntimeError(
-                    f"module {_BACKENDS_PKG}.{name} loaded "
-                    f"but did not register {name!r}"
-                )
-            backend.install()
+            importlib.import_module(f"{_BACKENDS_PACKAGE}.{name}").install()
         except Exception as exc:
             console_warning(
                 "inject_roctx",
                 f"backend {name!r} install failed; continuing: {exc}",
             )
+
+
+def _load_roctx() -> bool:
+    """Load the ROCTX Python bindings. Warn and return False when they are missing."""
+    python = f"python{sys.version_info.major}.{sys.version_info.minor}"
+    console_log("ml api trace", f"Workload Python Version: {python}")
+    if not marker_ranges.ensure_python_tier():
+        console_warning(
+            "ml api trace",
+            f"ROCTX bindings not found in {marker_ranges.roctx_candidate_paths()}; "
+            "skipping ML API instrumentation.",
+        )
+        return False
+    range_push = marker_ranges.get_python_tier_io()[0]
+    code = getattr(range_push, "__code__", None)
+    roctx_path = Path(code.co_filename).parent if code is not None else "<unknown>"
+    console_log("ml api trace", f"ROCTX module loaded from: {roctx_path}")
+    return True

@@ -17,7 +17,7 @@ GPUs at 256B address interleaving) which can largely operate
 independently. Mapping of incoming requests to a specific L2 channel is
 determined by a hashing mechanism that attempts to evenly distribute requests
 across the L2 channels. Requests that miss in the L2 cache are passed out to
-:ref:`Infinity Fabric™ <l2-fabric>` to be routed to the appropriate memory
+:ref:`Infinity Fabric <l2-fabric>` to be routed to the appropriate memory
 location.
 
 The L2 cache metrics reported by ROCm Compute Profiler are broken down into four
@@ -84,7 +84,7 @@ L2 cache accesses
 =================
 
 This section details the incoming requests to the L2 cache from the
-:doc:`vL1D <vector-l1-cache>` and other clients -- for instance, the
+:doc:`vL1D <vector-l1-cache>` and other clients, for instance, the
 :ref:`sL1D <desc-sL1D>` and :ref:`L1I <desc-l1i>` caches.
 
 .. tab-set::
@@ -124,7 +124,7 @@ L2-Fabric transactions
 Requests/data that miss in the L2 must be routed to memory in order to
 service them. The backing memory for a request may be local to the
 GPU (i.e., in the local high-bandwidth memory), in a remote
-GPU's memory, or even in the CPU's memory. Infinity Fabric
+GPU's memory, or even in the CPU's memory. Infinity Fabric™
 is responsible for routing these memory requests/data to the correct
 location and returning any fetched data to the L2 cache. The
 :ref:`l2-request-flow` describes the flow of these requests through
@@ -250,12 +250,12 @@ transaction breakdown table:
 .. note::
 
    On CDNA4 architecture-based MI350 Series GPUs, the per-destination bandwidth metrics in
-   the table above ("Read/Write/Atomic Bandwidth - HBM, - Infinity Fabric™, and
+   the table above ("Read/Write/Atomic Bandwidth - HBM, - Infinity Fabric, and
    - PCIe") are measured at the L2-Fabric interface and attribute traffic to a
    destination by request type, not by where the request was ultimately serviced. A
    request attributed to HBM may instead be served by the last level cache; a request
    attributed to Infinity Fabric may be served by the remote GPU's last level
-   cache rather than its HBM; and a request attributed to PCIe may be served by
+   cache rather than its HBM; and a request attributed to PCIe® may be served by
    host-side cache rather than host memory.
 
 .. _l2-fabric-stalls:

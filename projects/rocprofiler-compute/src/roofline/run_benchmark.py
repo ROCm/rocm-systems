@@ -24,6 +24,7 @@ from pathlib import Path
 from utils.mi_gpu_spec import mi_gpu_specs
 
 BENCHMARKING_SUPPORTED = mi_gpu_specs.get_roofline_archs()
+BENCHMARK_DIR = Path(__file__).parent / "benchmark"
 
 
 def run_roofline_benchmark(
@@ -37,9 +38,14 @@ def run_roofline_benchmark(
 
 def bench_class(gpu_arch: str) -> type:
     """Return the benchmark class of gpu_arch, e.g. Bench_gfx942 for "gfx942"."""
-    family = mi_gpu_specs.get_roofline_family(gpu_arch)
+    module_paths = list(BENCHMARK_DIR.glob(f"*/benchmark_{gpu_arch}.py"))
+    if len(module_paths) != 1:
+        raise ModuleNotFoundError(
+            f"Expected one benchmark module for {gpu_arch}, found {len(module_paths)}"
+        )
+    package = module_paths[0].parent.name
     module = importlib.import_module(
-        f"roofline.benchmark.{family}.benchmark_{gpu_arch}"
+        f"roofline.benchmark.{package}.benchmark_{gpu_arch}"
     )
     return getattr(module, f"Bench_{gpu_arch}")
 

@@ -18,7 +18,7 @@ AMD Instinct™ MI-series GPUs based on CDNA-CDNA4 architectures. All :ref:`wave
 
 The CU consists of several independent execution pipelines and functional units.
 The :doc:`/conceptual/cdna/pipeline-descriptions` section details the various
-execution pipelines -- VALU, SALU, LDS, scheduler, and so forth. The metrics
+execution pipelines (VALU, SALU, LDS, scheduler, and so forth). The metrics
 presented by ROCm Compute Profiler for these pipelines are described in
 :doc:`pipeline-metrics`. The :doc:`vL1D <vector-l1-cache>` cache and
 :doc:`LDS <local-data-share>` are described in their own sections.

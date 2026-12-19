@@ -4,7 +4,7 @@ Infinity Fabric transactions
 ============================
 
  For this example, consider the
- :dev-sample:`Infinity Fabric™ sample <fabric.hip>` distributed as a part of
+ :dev-sample:`Infinity Fabric sample <fabric.hip>` distributed as a part of
  ROCm Compute Profiler.
 
 This following code snippet launches a simple read-only kernel.
@@ -25,10 +25,10 @@ This following code snippet launches a simple read-only kernel.
      }
    }
 
-This happens twice -- once as a warm-up and once for analysis. Note that the
+This happens twice, once as a warm-up and once for analysis. Note that the
 buffer ``x`` is initialized to all zeros via a call to ``hipMemcpy`` on the
 host before the kernel is ever launched. Therefore, the following conditional
-is identically false -- and thus we expect no writes.
+is identically false, and thus we expect no writes.
 
 .. code-block:: cpp
 
@@ -73,7 +73,7 @@ In our first experiment, we consider the simplest possible case, a
      mdata:Unsigned
      remoteId:-1
    <...>
-   $ rocprof-compute analyze -p workloads/coarse_grained_local/mi200 -b 17.2.0 17.2.1 17.2.2 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4 -n per_kernel --dispatch 3
+   $ rocprof-compute analyze -p workloads/coarse_grained_local/mi200 -b 17.2.0 17.2.1 17.2.2 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4 --dispatch 3
    <...>
    17. L2 Cache
    17.2 L2 - Fabric Transactions
@@ -92,7 +92,7 @@ In our first experiment, we consider the simplest possible case, a
    ╞═════════╪═══════════════════════════════╪════════════════════════╪═══════════════╪═══════╪═══════╪═══════╪════════╡
    │ 17.4.0  │ Read - PCIe Stall             │ PCIe Stall             │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
-   │ 17.4.1  │ Read - Infinity Fabric™ Stall │ Infinity Fabric™ Stall │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
+   │ 17.4.1  │ Read - Infinity Fabric Stall  │ Infinity Fabric Stall  │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
    │ 17.4.2  │ Read - HBM Stall              │ HBM Stall              │ Read          │  0.07 │  0.07 │  0.07 │ Pct    │
    ╘═════════╧═══════════════════════════════╧════════════════════════╧═══════════════╧═══════╧═══════╧═══════╧════════╛
@@ -134,7 +134,7 @@ In addition, we see a small amount of :ref:`uncached <memory-type>` reads
   (**17.5.4**), for example, reading from CPU DRAM
 
 The above list is not exhaustive, nor are all of these guaranteed to be
-"uncached" – the exact implementation depends on the accelerator and
+"uncached"; the exact implementation depends on the accelerator and
 ROCm versions used. These read requests could be interrogated further in
 the :ref:`Scalar L1 Data Cache <desc-sl1d>` and
 :ref:`Instruction Cache <desc-l1i>` metric sections.
@@ -172,7 +172,7 @@ accelerator. Our code uses the ``hipExtMallocWithFlag`` API with the
      mdata:Unsigned
      remoteId:-1
    <...>
-   $ rocprof-compute analyze -p workloads/fine_grained_local/mi200 -b 17.2.0 17.2.1 17.2.2 17.2.3 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4  -n per_kernel --dispatch 3
+   $ rocprof-compute analyze -p workloads/fine_grained_local/mi200 -b 17.2.0 17.2.1 17.2.2 17.2.3 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4 --dispatch 3
    <...>
    17. L2 Cache
    17.2 L2 - Fabric Transactions
@@ -193,7 +193,7 @@ accelerator. Our code uses the ``hipExtMallocWithFlag`` API with the
    ╞═════════╪═══════════════════════════════╪════════════════════════╪═══════════════╪═══════╪═══════╪═══════╪════════╡
    │ 17.4.0  │ Read - PCIe Stall             │ PCIe Stall             │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
-   │ 17.4.1  │ Read - Infinity Fabric™ Stall │ Infinity Fabric™ Stall │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
+   │ 17.4.1  │ Read - Infinity Fabric Stall  │ Infinity Fabric Stall  │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
    │ 17.4.2  │ Read - HBM Stall              │ HBM Stall              │ Read          │  0.07 │  0.07 │  0.07 │ Pct    │
    ╘═════════╧═══════════════════════════════╧════════════════════════╧═══════════════╧═══════╧═══════╧═══════╧════════╛
@@ -254,7 +254,7 @@ substantial change in the L2-Fabric metrics:
      mdata:Unsigned
      remoteId:-1
    <...>
-   $ rocprof-compute analyze -p workloads/fine_grained_remote/mi200 -b 17.2.0 17.2.1 17.2.2 17.2.3 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4  -n per_kernel --dispatch 3
+   $ rocprof-compute analyze -p workloads/fine_grained_remote/mi200 -b 17.2.0 17.2.1 17.2.2 17.2.3 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4 --dispatch 3
    <...>
    17. L2 Cache
    17.2 L2 - Fabric Transactions
@@ -275,7 +275,7 @@ substantial change in the L2-Fabric metrics:
    ╞═════════╪═══════════════════════════════╪════════════════════════╪═══════════════╪═══════╪═══════╪═══════╪════════╡
    │ 17.4.0  │ Read - PCIe Stall             │ PCIe Stall             │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
-   │ 17.4.1  │ Read - Infinity Fabric™ Stall │ Infinity Fabric™ Stall │ Read          │ 17.85 │ 17.85 │ 17.85 │ Pct    │
+   │ 17.4.1  │ Read - Infinity Fabric Stall  │ Infinity Fabric Stall  │ Read          │ 17.85 │ 17.85 │ 17.85 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
    │ 17.4.2  │ Read - HBM Stall              │ HBM Stall              │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ╘═════════╧═══════════════════════════════╧════════════════════════╧═══════════════╧═══════╧═══════╧═══════╧════════╛
@@ -312,9 +312,9 @@ In addition, observe that:
 
 - we see that almost all of these requests are considered “remote”
   (**17.2.2**, **17.5.4**) are being routed to another
-  accelerator, or the CPU — in this case HIP Device 1 — and,
+  accelerator, or the CPU (in this case HIP Device 1), and,
 
-- we see a significantly larger percentage of AMD Infinity Fabric Read Stalls
+- we see a significantly larger percentage of AMD Infinity Fabric™ Read Stalls
   (**17.4.1**) as compared to the HBM Read Stalls in the
   :ref:`previous example <infinity-fabric-ex2>`.
 
@@ -322,7 +322,7 @@ These stalls correspond to reads that are going out over the AMD
 Infinity Fabric connection to another MI250 accelerator. In
 addition, because these are crossing between accelerators, we expect
 significantly lower achievable bandwidths as compared to the local
-accelerator’s HBM – this is reflected (indirectly) in the magnitude of
+accelerator’s HBM. This is reflected (indirectly) in the magnitude of
 the stall metric (**17.4.1**). Finally, we note that if our system contained
 only PCIe connected accelerators, these observations will differ.
 
@@ -346,7 +346,7 @@ fine-grained memory using the ``hipHostMalloc`` API:
      mdata:Unsigned
      remoteId:-1
    <...>
-   $ rocprof-compute analyze -p workloads/fine_grained_host/mi200 -b 17.2.0 17.2.1 17.2.2 17.2.3 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4  -n per_kernel --dispatch 3
+   $ rocprof-compute analyze -p workloads/fine_grained_host/mi200 -b 17.2.0 17.2.1 17.2.2 17.2.3 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4 --dispatch 3
    <...>
    17. L2 Cache
    17.2 L2 - Fabric Transactions
@@ -367,7 +367,7 @@ fine-grained memory using the ``hipHostMalloc`` API:
    ╞═════════╪═══════════════════════════════╪════════════════════════╪═══════════════╪═══════╪═══════╪═══════╪════════╡
    │ 17.4.0  │ Read - PCIe Stall             │ PCIe Stall             │ Read          │ 91.29 │ 91.29 │ 91.29 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
-   │ 17.4.1  │ Read - Infinity Fabric™ Stall │ Infinity Fabric™ Stall │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
+   │ 17.4.1  │ Read - Infinity Fabric Stall  │ Infinity Fabric Stall  │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
    │ 17.4.2  │ Read - HBM Stall              │ HBM Stall              │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ╘═════════╧═══════════════════════════════╧════════════════════════╧═══════════════╧═══════╧═══════╧═══════╧════════╛
@@ -423,7 +423,7 @@ allocation as coarse-grained:
      mdata:Unsigned
      remoteId:-1
    <...>
-   $ rocprof-compute analyze -p workloads/coarse_grained_host/mi200 -b 17.2.0 17.2.1 17.2.2 17.2.3 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4  -n per_kernel --dispatch 3
+   $ rocprof-compute analyze -p workloads/coarse_grained_host/mi200 -b 17.2.0 17.2.1 17.2.2 17.2.3 17.4.0 17.4.1 17.4.2 17.5.0 17.5.1 17.5.2 17.5.3 17.5.4 --dispatch 3
    <...>
    17. L2 Cache
    17.2 L2 - Fabric Transactions
@@ -444,7 +444,7 @@ allocation as coarse-grained:
    ╞═════════╪═══════════════════════════════╪════════════════════════╪═══════════════╪═══════╪═══════╪═══════╪════════╡
    │ 17.4.0  │ Read - PCIe Stall             │ PCIe Stall             │ Read          │ 91.27 │ 91.27 │ 91.27 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
-   │ 17.4.1  │ Read - Infinity Fabric™ Stall │ Infinity Fabric™ Stall │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
+   │ 17.4.1  │ Read - Infinity Fabric Stall  │ Infinity Fabric Stall  │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼───────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
    │ 17.4.2  │ Read - HBM Stall              │ HBM Stall              │ Read          │  0.00 │  0.00 │  0.00 │ Pct    │
    ╘═════════╧═══════════════════════════════╧════════════════════════╧═══════════════╧═══════╧═══════╧═══════╧════════╛
@@ -491,7 +491,7 @@ operations to fine-grained memory allocated on the host:
      mdata:Unsigned
      remoteId:-1
    <...>
-   $ rocprof-compute analyze -p workloads/fine_grained_host_writes/mi200 -b 17.2.4 17.2.5 17.2.6 17.2.7 17.2.8 17.4.3 17.4.4 17.4.5 17.4.6 17.5.5 17.5.6 17.5.7 17.5.8 17.5.9 17.5.10 -n per_kernel --dispatch 3
+   $ rocprof-compute analyze -p workloads/fine_grained_host_writes/mi200 -b 17.2.4 17.2.5 17.2.6 17.2.7 17.2.8 17.4.3 17.4.4 17.4.5 17.4.6 17.5.5 17.5.6 17.5.7 17.5.8 17.5.9 17.5.10 --dispatch 3
    <...>
    17. L2 Cache
    17.2 L2 - Fabric Transactions
@@ -514,7 +514,7 @@ operations to fine-grained memory allocated on the host:
    ╞═════════╪════════════════════════════════╪════════════════════════╪═══════════════╪═══════╪═══════╪═══════╪════════╡
    │ 17.4.3  │ Write - PCIe Stall             │ PCIe Stall             │ Write         │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼────────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
-   │ 17.4.4  │ Write - Infinity Fabric™ Stall │ Infinity Fabric™ Stall │ Write         │  0.00 │  0.00 │  0.00 │ Pct    │
+   │ 17.4.4  │ Write - Infinity Fabric Stall  │ Infinity Fabric Stall  │ Write         │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼────────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
    │ 17.4.5  │ Write - HBM Stall              │ HBM Stall              │ Write         │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼────────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
@@ -583,7 +583,7 @@ operations to the CPU’s DRAM.
      mdata:Unsigned
      remoteId:-1
    <...>
-   $ rocprof-compute analyze -p workloads/fine_grained_host_add/mi200 -b 17.2.4 17.2.5 17.2.6 17.2.7 17.2.8 17.4.3 17.4.4 17.4.5 17.4.6 17.5.5 17.5.6 17.5.7 17.5.8 17.5.9 17.5.10 -n per_kernel --dispatch 3
+   $ rocprof-compute analyze -p workloads/fine_grained_host_add/mi200 -b 17.2.4 17.2.5 17.2.6 17.2.7 17.2.8 17.4.3 17.4.4 17.4.5 17.4.6 17.5.5 17.5.6 17.5.7 17.5.8 17.5.9 17.5.10 --dispatch 3
    <...>
    17. L2 Cache
    17.2 L2 - Fabric Transactions
@@ -606,7 +606,7 @@ operations to the CPU’s DRAM.
    ╞═════════╪════════════════════════════════╪════════════════════════╪═══════════════╪═══════╪═══════╪═══════╪════════╡
    │ 17.4.3  │ Write - PCIe Stall             │ PCIe Stall             │ Write         │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼────────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
-   │ 17.4.4  │ Write - Infinity Fabric™ Stall │ Infinity Fabric™ Stall │ Write         │  0.00 │  0.00 │  0.00 │ Pct    │
+   │ 17.4.4  │ Write - Infinity Fabric Stall  │ Infinity Fabric Stall  │ Write         │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼────────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
    │ 17.4.5  │ Write - HBM Stall              │ HBM Stall              │ Write         │  0.00 │  0.00 │  0.00 │ Pct    │
    ├─────────┼────────────────────────────────┼────────────────────────┼───────────────┼───────┼───────┼───────┼────────┤
@@ -653,21 +653,3 @@ case of the MI250, to fine-grained memory.
 .. rubric:: Disclaimer
 
 PCIe® is a registered trademark of PCI-SIG Corporation.
-
-..
-   `Leave as possible future experiment to add
-
-
-   ### Experiment #2 - Non-temporal writes
-
-   If we take the same code (for convenience only) as previously described, we can demonstrate how to achieve 'streaming' writes, as described in the [L2 Cache Access metrics](L2_cache_metrics) section.
-   To see this, we use the Clang built-in [`__builtin_nontemporal_store`](https://clang.llvm.org/docs/LanguageExtensions.html#non-temporal-load-store-builtins), for example
-
-   ```
-   template<typename T>
-   __device__ void store (T* ptr, T val) {
-    __builtin_nontemporal_store(val, ptr);
-   }
-   ```
-
-   On an AMD MI2XX accelerator, for FP32 values this will generate a `global_store_dword` instruction, with the `glc` and `slc` bits set, described in [section 10.1](https://developer.amd.com/wp-content/resources/CDNA2_Shader_ISA_4February2022.pdf) of the CDNA2 ISA guide.`

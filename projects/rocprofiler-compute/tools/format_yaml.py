@@ -2,16 +2,15 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Write the metric equations of the panel configs, panel collectables and metric
-library YAML files in one form, which CONTRIBUTING.md describes."""
+"""Write the metric equations of the metric library YAML files in the form that the
+metric library README describes."""
 
 import argparse
+import ast
 import re
 import sys
-from dataclasses import dataclass
-from enum import Enum, auto
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 import yaml
 
@@ -19,152 +18,53 @@ import yaml
 # Configuration - Edit these to accommodate future YAML updates
 # =============================================================================
 
-# Path pattern of the panel collectables, whose top-level values are all equations
-COLLECTABLES_FILE_PATTERN = "analysis_configs/collectables/"
+# Path pattern of the metric library files, whose equations are normalized (a
+# substring of the path)
+LIBRARY_FILE_PATTERN = "metric_library/gfx"
+# Path pattern of build copies, which are skipped
+BUILD_DIR_PATTERN = "/build/"
 
-# Path patterns that contain metric equations to check (substrings matched against path)
-EQUATION_FILE_PATTERNS = [
-    "analysis_configs/gfx",
-    "metric_library/gfx",
-    COLLECTABLES_FILE_PATTERN,
-]
+# YAML keys of the metric library that contain metric equations
+EQUATION_KEYS = {"formula", "peak", "peak_empirical"}
 
-# Path suffixes to exclude from equation checking
-EQUATION_FILE_EXCLUDE_SUFFIXES = [
-    "_template.yaml",
-]
-
-# Path patterns to skip entirely (substrings matched against path)
-SKIP_FILE_PATTERNS = [
-    "/build/",
-    "profiling_config.yaml",
-]
-
-# YAML keys that contain metric equations ("formula" and "peak_empirical" in metric
-# library files)
-EQUATION_KEYS = {
-    "value",
-    "avg",
-    "min",
-    "max",
-    "std dev",
-    "expr",
-    "peak",
-    "formula",
-    "peak_empirical",
+# Python names have no $, so a $name variable is read with this prefix.
+VARIABLE_PREFIX = "ammolite__"
+# Aggregations whose constant factor goes in front of the call, so SUM(x * 2) is
+# written 2 * SUM(x).
+AGGREGATION_FUNCTIONS = frozenset({"SUM", "MIN", "MAX", "AVG"})
+# The text of each operator and how strongly it binds, which decides where an
+# equation needs parentheses.
+BINARY_OPERATORS = {
+    ast.Add: ("+", 1),
+    ast.Sub: ("-", 1),
+    ast.Mult: ("*", 2),
+    ast.Div: ("/", 2),
 }
-
-# Key of the column titles of a metric_table. The titles use the equation keys, but
-# they are not equations.
-HEADER_KEY = "header"
-
-# Aggregation functions whose constant factor moves out of the call
-AGGREGATION_FUNCTIONS = {"SUM", "MIN", "MAX", "AVG"}
-
-# Precedence of each binary operator, which decides where parentheses are needed
-OPERATOR_PRECEDENCE = {"+": 1, "-": 1, "*": 2, "/": 2}
-
-# Marks a per-channel template such as TCC_HIT[::_1]. Analyze expands the template
-# once for each channel, so the formatter leaves it as written.
+# A number such as 128, 0.5 or 1e9.
+NUMBER_RE = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+# Marks a per-channel template such as TCC_HIT[::_1], which is left as written.
 CHANNEL_PLACEHOLDER = "::_"
 
 
 def normalize_equation(equation: str) -> str:
-    """Return the equation in the form of the YAML files.
+    """Return a metric equation in the form that the metric library README describes.
 
-    Raises ValueError if the equation does not parse.
+    Raises ValueError if the text is not an equation.
     """
     if CHANNEL_PLACEHOLDER in equation:
         return equation
-
-    tree = Parser(Tokenizer(equation).tokenize()).parse()
-    return _serialize_ast(_normalize_ast(tree))
-
-
-def _normalize_ast(node: "ASTNode") -> "ASTNode":
-    """Return the tree with constants factored out of the aggregation functions."""
-    if isinstance(node, UnaryOpNode):
-        return UnaryOpNode(node.op, _normalize_ast(node.operand))
-    if isinstance(node, BinaryOpNode):
-        return BinaryOpNode(
-            node.op, _normalize_ast(node.left), _normalize_ast(node.right)
-        )
-    if isinstance(node, FunctionCallNode):
-        normalized_args = [_normalize_ast(arg) for arg in node.args]
-        return _factor_constant(FunctionCallNode(node.name, normalized_args))
-    return node
-
-
-def _factor_constant(call: "FunctionCallNode") -> "ASTNode":
-    """Return SUM(x * 2) as 2 * SUM(x), and the same for the other aggregations.
-
-    Numbers are never negative here, since a minus sign is a unary operation, so the
-    factor does not change MIN or MAX.
-    """
-    if call.name not in AGGREGATION_FUNCTIONS or len(call.args) != 1:
-        return call
-    product = call.args[0]
-    if not isinstance(product, BinaryOpNode) or product.op != "*":
-        return call
-    for factor, rest in ((product.left, product.right), (product.right, product.left)):
-        if isinstance(factor, NumberNode):
-            inner_call = _factor_constant(FunctionCallNode(call.name, [rest]))
-            return BinaryOpNode("*", factor, inner_call)
-    return call
-
-
-def _serialize_ast(
-    node: "ASTNode", parent_op: Optional[str] = None, is_right: bool = False
-) -> str:
-    """Write a syntax tree as an equation with only the parentheses it needs."""
-    if isinstance(node, NumberNode):
-        return node.value
-    if isinstance(node, (IdentifierNode, VariableNode)):
-        return node.name
-    if isinstance(node, UnaryOpNode):
-        operand_text = _serialize_ast(node.operand)
-        # -(a + b) keeps its parentheses: -a + b is a different equation
-        if isinstance(node.operand, BinaryOpNode):
-            operand_text = f"({operand_text})"
-        return f"{node.op}{operand_text}"
-    if isinstance(node, BinaryOpNode):
-        left_text = _serialize_ast(node.left, node.op)
-        right_text = _serialize_ast(node.right, node.op, is_right=True)
-        operation_text = f"{left_text} {node.op} {right_text}"
-        if _needs_parentheses(node.op, parent_op, is_right):
-            return f"({operation_text})"
-        return operation_text
-    args_text = ", ".join(_serialize_ast(arg) for arg in node.args)
-    return f"{node.name}({args_text})"
-
-
-def _needs_parentheses(op: str, parent_op: Optional[str], is_right: bool) -> bool:
-    """Return whether a binary operation under parent_op needs parentheses.
-
-    A right operand keeps them even where the result would be equal, such as
-    a + (b + c), so the evaluation order stays the same.
-    """
-    if parent_op is None:
-        return False
-    precedence = OPERATOR_PRECEDENCE[op]
-    parent_precedence = OPERATOR_PRECEDENCE[parent_op]
-    return precedence < parent_precedence or (
-        precedence == parent_precedence and is_right
-    )
+    return _write_equation(_factor_constants(_parse_equation(equation)))
 
 
 def extract_metric_equations(
     data: Dict[str, Any], path: str = ""
 ) -> List[Tuple[str, str]]:
-    """Return (key path, equation) for each equation in YAML data. Table headers
-    are skipped."""
+    """Return (key path, equation) of each equation field in YAML data."""
     equations = []
 
     if isinstance(data, dict):
         for key, value in data.items():
             current_path = f"{path}.{key}" if path else key
-            if key == HEADER_KEY:
-                continue
             if key in EQUATION_KEYS and isinstance(value, str):
                 equations.append((current_path, value))
             elif isinstance(value, dict):
@@ -178,48 +78,12 @@ def extract_metric_equations(
     return equations
 
 
-def file_equations(path: Path, data: Dict[str, Any]) -> List[Tuple[str, str]]:
-    """Return (key path, equation) of each equation in the YAML data of a file."""
-    if COLLECTABLES_FILE_PATTERN in str(path):
-        return [(name, value) for name, value in data.items() if isinstance(value, str)]
-    return extract_metric_equations(data)
-
-
-def _should_check_equations(path: Path) -> bool:
-    """Return True if the file contains metric equations to check."""
-    path_str = str(path)
-    for exclude_suffix in EQUATION_FILE_EXCLUDE_SUFFIXES:
-        if path_str.endswith(exclude_suffix):
-            return False
-    for pattern in EQUATION_FILE_PATTERNS:
-        if pattern in path_str:
-            return True
-    return False
-
-
-def _should_skip_file(path: Path) -> bool:
-    """Return True if the file should be skipped entirely."""
-    path_str = str(path)
-    for pattern in SKIP_FILE_PATTERNS:
-        if pattern in path_str:
-            return True
-    return False
-
-
-def _apply_fixes(content: str, fixes: List[Tuple[str, str]]) -> str:
-    """Replace each original equation with its normalized form in the YAML text."""
-    result = content
-    for original, normalized in fixes:
-        pattern = re.escape(original).replace(r"\ ", r"\s+")
-        result = re.sub(pattern, normalized, result, count=1)
-    return result
-
-
 def check_file(
     path: Path, fix: bool = False, show_diff: bool = False
 ) -> Tuple[bool, List[str]]:
-    """Check a YAML file for formatting issues. Returns (is_valid, issues)."""
-    if _should_skip_file(path):
+    """Check a metric library file for formatting issues. Returns (is_valid,
+    issues); other files have none."""
+    if LIBRARY_FILE_PATTERN not in str(path) or BUILD_DIR_PATTERN in str(path):
         return True, []
 
     try:
@@ -229,14 +93,14 @@ def check_file(
     except (yaml.YAMLError, OSError, UnicodeDecodeError) as e:
         return False, [f"Failed to parse YAML: {e}"]
 
-    if data is None or not _should_check_equations(path):
+    if data is None:
         return True, []
 
     parse_errors = []
     format_issues = []
     fixes = []
 
-    for eq_path, value in file_equations(path, data):
+    for eq_path, value in extract_metric_equations(data):
         try:
             normalized = normalize_equation(value)
         except ValueError as e:
@@ -303,227 +167,142 @@ def main() -> int:
     return 0
 
 
-class TokenType(Enum):
-    NUMBER = auto()
-    IDENTIFIER = auto()
-    VARIABLE = auto()
-    OPERATOR = auto()
-    LPAREN = auto()
-    RPAREN = auto()
-    COMMA = auto()
-    EOF = auto()
+def _apply_fixes(content: str, fixes: List[Tuple[str, str]]) -> str:
+    """Replace each original equation with its normalized form in the YAML text."""
+    result = content
+    for original, normalized in fixes:
+        pattern = re.escape(original).replace(r"\ ", r"\s+")
+        result = re.sub(pattern, normalized, result, count=1)
+    return result
 
 
-@dataclass
-class Token:
-    type: TokenType
-    value: str
-    pos: int
+def _parse_equation(equation: str) -> ast.expr:
+    """Return the syntax tree of a metric equation. Raises ValueError if the text
+    is not an equation."""
+    source = " ".join(equation.replace("$", VARIABLE_PREFIX).split())
+    try:
+        tree = ast.parse(source, mode="eval")
+    except SyntaxError as error:
+        raise ValueError(f"{error.msg} in {equation!r}") from error
+    return _EquationReader(source).visit(tree.body)
 
 
-class Tokenizer:
-    """Split a metric equation into numbers, names, operators, parentheses and
-    commas."""
+def _factor_constants(node: ast.expr) -> ast.expr:
+    """Return a copy of the tree with each constant factor of an aggregation in
+    front of its call."""
+    if isinstance(node, ast.UnaryOp):
+        return ast.UnaryOp(node.op, _factor_constants(node.operand))
+    if isinstance(node, ast.BinOp):
+        return ast.BinOp(
+            _factor_constants(node.left), node.op, _factor_constants(node.right)
+        )
+    if isinstance(node, ast.Call):
+        args = [_factor_constants(arg) for arg in node.args]
+        return _factor_constant(node.func.id, args)
+    return node
 
-    SINGLE_CHARACTER_TOKENS = {
-        "+": TokenType.OPERATOR,
-        "-": TokenType.OPERATOR,
-        "*": TokenType.OPERATOR,
-        "/": TokenType.OPERATOR,
-        "(": TokenType.LPAREN,
-        ")": TokenType.RPAREN,
-        ",": TokenType.COMMA,
-    }
 
-    def __init__(self, text: str) -> None:
-        self.text = text
-        self.pos = 0
+def _factor_constant(function: str, args: List[ast.expr]) -> ast.expr:
+    """Return the call function(args). SUM(x * 2) becomes 2 * SUM(x), and the same
+    for the other aggregations. A number is never negative here, since a minus
+    sign is a separate operation, so MIN and MAX keep their meaning."""
+    call = ast.Call(ast.Name(function, ast.Load()), args, [])
+    if function not in AGGREGATION_FUNCTIONS or len(args) != 1:
+        return call
+    product = args[0]
+    if not isinstance(product, ast.BinOp) or not isinstance(product.op, ast.Mult):
+        return call
+    for factor, rest in ((product.left, product.right), (product.right, product.left)):
+        if isinstance(factor, ast.Constant):
+            return ast.BinOp(factor, ast.Mult(), _factor_constant(function, [rest]))
+    return call
 
-    def _skip_whitespace(self) -> None:
-        while self.pos < len(self.text) and self.text[self.pos].isspace():
-            self.pos += 1
 
-    def _read_number(self) -> str:
-        start = self.pos
-        while self.pos < len(self.text) and self.text[self.pos] in "0123456789.":
-            self.pos += 1
-        if self.pos < len(self.text) and self.text[self.pos] in "eE":
-            self.pos += 1
-            if self.pos < len(self.text) and self.text[self.pos] in "+-":
-                self.pos += 1
-            while self.pos < len(self.text) and self.text[self.pos].isdigit():
-                self.pos += 1
-        return self.text[start : self.pos]
+def _write_equation(
+    node: ast.expr, parent_binding: int = 0, is_right: bool = False
+) -> str:
+    """Write a syntax tree as an equation with only the parentheses it needs.
 
-    def _read_name(self) -> str:
-        """Read an identifier, or a variable with its leading $."""
-        start = self.pos
-        self.pos += 1
-        while self.pos < len(self.text) and (
-            self.text[self.pos].isalnum() or self.text[self.pos] == "_"
+    An operation needs them when it binds less strongly than its parent. A right
+    operand that binds as strongly also keeps them, as in a + (b + c), so the
+    order of evaluation stays the same.
+    """
+    if isinstance(node, ast.Constant):
+        return node.text
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.UnaryOp):
+        operand_text = _write_equation(node.operand)
+        # -(a + b) keeps its parentheses: -a + b is a different equation.
+        if isinstance(node.operand, ast.BinOp):
+            operand_text = f"({operand_text})"
+        return f"-{operand_text}"
+    if isinstance(node, ast.BinOp):
+        operator, binding = BINARY_OPERATORS[type(node.op)]
+        left_text = _write_equation(node.left, binding)
+        right_text = _write_equation(node.right, binding, is_right=True)
+        operation_text = f"{left_text} {operator} {right_text}"
+        if binding < parent_binding or (binding == parent_binding and is_right):
+            return f"({operation_text})"
+        return operation_text
+    args_text = ", ".join(_write_equation(arg) for arg in node.args)
+    return f"{node.func.id}({args_text})"
+
+
+class _EquationReader(ast.NodeTransformer):
+    """Check that a Python syntax tree is a metric equation. Give its $name
+    variables back their $, and keep the text of each number, such as 1e9."""
+
+    def __init__(self, source: str) -> None:
+        self.source = source
+
+    def generic_visit(self, node: ast.AST) -> ast.AST:
+        text = ast.get_source_segment(self.source, node).replace(VARIABLE_PREFIX, "$")
+        raise ValueError(f"{text!r} is not part of an equation")
+
+    def visit_BinOp(self, node: ast.BinOp) -> ast.BinOp:
+        if type(node.op) not in BINARY_OPERATORS:
+            return self.generic_visit(node)
+        node.left = self.visit(node.left)
+        node.right = self.visit(node.right)
+        return node
+
+    def visit_UnaryOp(self, node: ast.UnaryOp) -> ast.UnaryOp:
+        if not isinstance(node.op, ast.USub):
+            return self.generic_visit(node)
+        node.operand = self.visit(node.operand)
+        return node
+
+    def visit_Call(self, node: ast.Call) -> ast.Call:
+        if (
+            not isinstance(node.func, ast.Name)
+            or VARIABLE_PREFIX in node.func.id
+            or node.keywords
+            or not node.args
         ):
-            self.pos += 1
-        return self.text[start : self.pos]
+            return self.generic_visit(node)
+        node.args = [self.visit(arg) for arg in node.args]
+        return node
 
-    def tokenize(self) -> List[Token]:
-        tokens = []
-        while self.pos < len(self.text):
-            self._skip_whitespace()
-            if self.pos >= len(self.text):
-                break
+    def visit_Name(self, node: ast.Name) -> ast.Name:
+        name = node.id
+        if name.startswith(VARIABLE_PREFIX):
+            name = "$" + name[len(VARIABLE_PREFIX) :]
+        # A $ inside a name, as in a$b
+        if VARIABLE_PREFIX in name:
+            return self.generic_visit(node)
+        node.id = name
+        return node
 
-            start_pos = self.pos
-            char = self.text[self.pos]
-
-            if char.isdigit() or (
-                char == "."
-                and self.pos + 1 < len(self.text)
-                and self.text[self.pos + 1].isdigit()
-            ):
-                tokens.append(Token(TokenType.NUMBER, self._read_number(), start_pos))
-            elif char == "$":
-                tokens.append(Token(TokenType.VARIABLE, self._read_name(), start_pos))
-            elif char.isalpha() or char == "_":
-                tokens.append(Token(TokenType.IDENTIFIER, self._read_name(), start_pos))
-            elif char in self.SINGLE_CHARACTER_TOKENS:
-                self.pos += 1
-                token_type = self.SINGLE_CHARACTER_TOKENS[char]
-                tokens.append(Token(token_type, char, start_pos))
-            else:
-                raise ValueError(f"Unknown character '{char}' at position {start_pos}")
-
-        tokens.append(Token(TokenType.EOF, "", self.pos))
-        return tokens
-
-
-@dataclass
-class ASTNode:
-    pass
-
-
-@dataclass
-class NumberNode(ASTNode):
-    value: str
-
-
-@dataclass
-class IdentifierNode(ASTNode):
-    name: str
-
-
-@dataclass
-class VariableNode(ASTNode):
-    name: str
-
-
-@dataclass
-class BinaryOpNode(ASTNode):
-    op: str
-    left: ASTNode
-    right: ASTNode
-
-
-@dataclass
-class UnaryOpNode(ASTNode):
-    op: str
-    operand: ASTNode
-
-
-@dataclass
-class FunctionCallNode(ASTNode):
-    name: str
-    args: List[ASTNode]
-
-
-class Parser:
-    """Build the syntax tree of a metric equation."""
-
-    def __init__(self, tokens: List[Token]) -> None:
-        self.tokens = tokens
-        self.pos = 0
-
-    def _current(self) -> Token:
-        return self.tokens[self.pos]
-
-    def _advance(self) -> Token:
-        token = self._current()
-        if self.pos < len(self.tokens) - 1:
-            self.pos += 1
-        return token
-
-    def _expect(self, token_type: TokenType) -> Token:
-        token = self._current()
-        if token.type != token_type:
-            raise ValueError(f"Expected {token_type}, got {token.type}")
-        return self._advance()
-
-    def parse(self) -> ASTNode:
-        tree = self._parse_additive()
-        token = self._current()
-        if token.type != TokenType.EOF:
-            raise ValueError(
-                f"Unexpected token after expression: {token.type} at pos {token.pos}"
-            )
-        return tree
-
-    def _parse_additive(self) -> ASTNode:
-        left = self._parse_multiplicative()
-        while (
-            self._current().type == TokenType.OPERATOR and self._current().value in "+-"
-        ):
-            op = self._advance().value
-            left = BinaryOpNode(op, left, self._parse_multiplicative())
-        return left
-
-    def _parse_multiplicative(self) -> ASTNode:
-        left = self._parse_unary()
-        while (
-            self._current().type == TokenType.OPERATOR and self._current().value in "*/"
-        ):
-            op = self._advance().value
-            left = BinaryOpNode(op, left, self._parse_unary())
-        return left
-
-    def _parse_unary(self) -> ASTNode:
-        if self._current().type == TokenType.OPERATOR and self._current().value == "-":
-            op = self._advance().value
-            return UnaryOpNode(op, self._parse_unary())
-        return self._parse_primary()
-
-    def _parse_primary(self) -> ASTNode:
-        token = self._current()
-
-        if token.type == TokenType.NUMBER:
-            self._advance()
-            return NumberNode(token.value)
-
-        if token.type == TokenType.VARIABLE:
-            self._advance()
-            return VariableNode(token.value)
-
-        if token.type == TokenType.IDENTIFIER:
-            name = self._advance().value
-            if self._current().type == TokenType.LPAREN:
-                self._advance()
-                args = self._parse_args()
-                self._expect(TokenType.RPAREN)
-                return FunctionCallNode(name, args)
-            return IdentifierNode(name)
-
-        if token.type == TokenType.LPAREN:
-            self._advance()
-            expr = self._parse_additive()
-            self._expect(TokenType.RPAREN)
-            return expr
-
-        raise ValueError(f"Unexpected token {token.type} at pos {token.pos}")
-
-    def _parse_args(self) -> List[ASTNode]:
-        args = [self._parse_additive()]
-        while self._current().type == TokenType.COMMA:
-            self._advance()
-            args.append(self._parse_additive())
-        return args
+    def visit_Constant(self, node: ast.Constant) -> ast.expr:
+        text = ast.get_source_segment(self.source, node)
+        # Python reads None, True and False as constants, but here they are names.
+        if node.value is None or isinstance(node.value, bool):
+            return ast.Name(text, ast.Load())
+        if not NUMBER_RE.fullmatch(text):
+            return self.generic_visit(node)
+        node.text = text
+        return node
 
 
 if __name__ == "__main__":

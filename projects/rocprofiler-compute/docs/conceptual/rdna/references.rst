@@ -1,7 +1,6 @@
 .. meta::
-   :description: ROCm Compute Profiler performance model — RDNA references
+   :description: ROCm Compute Profiler performance model: RDNA references
    :keywords: ROCm Compute Profiler, RDNA, RDNA3.5, RDNA4, gfx115x, gfx120x, HIP, documentation
-
 
 ==========
 References

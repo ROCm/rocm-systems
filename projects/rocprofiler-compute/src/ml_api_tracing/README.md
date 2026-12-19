@@ -17,7 +17,8 @@ the GPU kernels they launch, and for the analyze options that read the result.
   use pandas.
   - `launch.py` is the entry point. It installs the selected backends and runs
     the workload script.
-  - `installer.py` and `backend_contract.py` load and register the backends.
+  - `installer.py` loads the ROCTX bindings, then imports the module in
+    `backends/` of each selected framework and calls its `install()`.
   - `marker_ranges.py` pushes and pops the ROCTX ranges.
   - `backends/` has one module for each framework, and `torch_wraps.py` lists
     what the torch backend wraps.

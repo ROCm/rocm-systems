@@ -37,7 +37,7 @@ The Scalar L1 Data cache (sL1D) can cache data accessed from scalar load
 instructions (and scalar store instructions on GPUs where they exist)
 from wavefronts in the :doc:`CUs <compute-unit>`. The sL1D is shared between
 multiple CUs (:gcn-crash-course:`36`). The exact number of CUs depends on the
-architecture (3 CUs in GCN™ GPUs and AMD Instinct MI100 GPUs, 2 CUs in
+architecture (3 CUs in GCN™ GPUs and AMD Instinct™ MI100 GPUs, 2 CUs in
 AMD Instinct :ref:`MI2XX <mixxx-note>` GPUs), and is backed by the :doc:`L2 cache <l2-cache>`.
 
 In typical usage, the data in the sL1D is comprised of:

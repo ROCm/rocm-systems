@@ -1,0 +1,57 @@
+view: System Speed-of-Light
+alias: sol
+tables:
+- title: GPU Speed-of-Light
+  header:
+    metric: Metric
+    value: Avg
+    unit: Unit
+    peak: Peak
+    pct_of_peak: Percent of Peak
+  metrics:
+  - metric: lds.theoretical_bw
+    pct_of_peak: false
+  - metric: gl0.bw
+  - metric: l2.bw
+  - metric: gl2.fabric_rd_bw
+  - metric: gl2.fabric_wr_bw
+- title: Compute Throughput
+  header:
+    metric: Metric
+    value: Avg
+    unit: Unit
+    peak: Peak
+    pct_of_peak: Percent of Peak
+  metrics:
+  - metric: compute.valu_flops
+  - metric: compute.ipc
+- title: Memory Throughput
+  header:
+    metric: Metric
+    value: Avg
+    unit: Unit
+    peak: Peak
+    pct_of_peak: Percent of Peak
+  metrics:
+  - metric: gl0.bw
+  - metric: gl0.busy
+    pct_of_peak: false
+  - metric: lds.theoretical_bw
+    pct_of_peak: false
+  - metric: lds.util
+    pct_of_peak: false
+  - metric: gl2.hit_rate
+    pct_of_peak: false
+  - metric: l2.bw
+  - metric: gl2.util
+    pct_of_peak: false
+  - metric: gl2.fabric_rd_bw
+  - metric: gl2.fabric_wr_bw
+  - metric: sl1d.hit_rate_excl_dup
+    pct_of_peak: false
+  - metric: l1i.hit_rate_excl_dup
+    pct_of_peak: false
+  - metric: grbm.ta_busy
+    pct_of_peak: false
+  - metric: l1i.gl1_rd_bw
+  - metric: sl1d.gl1_rd_bw

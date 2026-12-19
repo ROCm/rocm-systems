@@ -32,14 +32,12 @@ def test_pc_sampling_analyze_basic(
     binary_handler_analyze_rocprof_compute,
     capsys,
 ) -> None:
-    """Run analyze on block 21 with default options and verify exit code 0."""
+    """Analyze a PC-sampling-only workload with default options."""
     workload_dir = integration_common.setup_workload_dir(PC_SAMPLING_WORKLOAD)
     code = binary_handler_analyze_rocprof_compute([
         "analyze",
         "--path",
         workload_dir,
-        "--block",
-        "21",
     ])
     assert code == 0
     captured = capsys.readouterr()
@@ -53,14 +51,12 @@ def test_pc_sampling_analyze_kernel_filter(
     binary_handler_analyze_rocprof_compute,
     capsys,
 ) -> None:
-    """Run analyze on block 21 with a single-kernel filter and verify exit code 0."""
+    """Analyze a PC-sampling-only workload with a single-kernel filter."""
     workload_dir = integration_common.setup_workload_dir(PC_SAMPLING_WORKLOAD)
     code = binary_handler_analyze_rocprof_compute([
         "analyze",
         "--path",
         workload_dir,
-        "--block",
-        "21",
         "--kernel",
         "0",
     ])
@@ -68,8 +64,8 @@ def test_pc_sampling_analyze_kernel_filter(
     captured = capsys.readouterr()
     assert "0.1 Top Kernels" in captured.out
     assert "0.2 Dispatch List" in captured.out
-    assert "21. PC Sampling" in captured.out
-    pc_sampling_output = captured.out.split("21. PC Sampling", maxsplit=1)[1]
+    assert "PC Sampling" in captured.out
+    pc_sampling_output = captured.out.split("PC Sampling", maxsplit=1)[1]
     assert "issue_count" in pc_sampling_output
     assert "stall_count" in pc_sampling_output
 
@@ -94,8 +90,6 @@ def test_pc_sampling_analyze_database_output(
             "analyze",
             "--path",
             str(workload_dir),
-            "--block",
-            "21",
             "--output-format",
             "db",
             "--output-name",
@@ -274,8 +268,6 @@ def test_pc_sampling_analyze_csv_output(
             "analyze",
             "--path",
             str(workload_dir),
-            "--block",
-            "21",
             "--output-format",
             "csv",
             "--output-name",

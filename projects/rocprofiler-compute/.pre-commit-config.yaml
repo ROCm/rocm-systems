@@ -59,17 +59,6 @@ repos:
         files: ^projects/rocprofiler-compute/.*\.(py|hip|cpp)$
         stages: [pre-commit]
 
-  # Local hook: sets metric ID validation
-  - repo: local
-    hooks:
-      - id: sets-metric-id-check
-        name: Sets metric ID validation
-        entry: bash -lc 'cd projects/rocprofiler-compute && python3 tools/validate_sets_metric_ids.py'
-        language: system
-        files: (sets/gfx.*_sets\.yaml|analysis_configs/gfx.*/\d{4}_.*\.yaml|mi_gpu_spec\.yaml)$
-        pass_filenames: false
-        stages: [pre-commit]
-
   # Local hook: metric library schema validation
   - repo: local
     hooks:
@@ -77,7 +66,7 @@ repos:
         name: Metric library validation
         entry: bash -lc 'cd projects/rocprofiler-compute && python3 tools/validate_metric_library.py'
         language: system
-        files: (metric_library/.*\.(yaml|py)|mi_gpu_spec\.yaml|tools/(validate_metric_library|format_yaml)\.py)$
+        files: (metric_library/.*\.(yaml|py)|metric_views/.*\.(yaml|py)|mi_gpu_spec\.yaml|tools/(validate_metric_library|format_yaml)\.py)$
         pass_filenames: false
         stages: [pre-commit]
 
@@ -88,19 +77,18 @@ repos:
         name: Membw tree spec metric validation
         entry: bash -lc 'cd projects/rocprofiler-compute && python3 tools/validate_membw_tree_spec.py'
         language: system
-        files: (_membw_tree_spec\.yaml|_membw_guidance\.yaml|3000_mem_bw.*\.yaml|membw_analysis/models\.py)$
+        files: (_membw_tree_spec\.yaml|_membw_guidance\.yaml|3000_mem_bw.*\.yaml|metric_library/.*\.yaml|membw_analysis/models\.py)$
         pass_filenames: false
         stages: [pre-commit]
 
-  # Local hook: hash consistency check
+  # Local hook: the metric descriptions were synced after the last metric edit
   - repo: local
     hooks:
       - id: hash-check
-        name: Hash consistency check
-        entry: python projects/rocprofiler-compute/tools/config_management/hash_checker.py
-        language: python
-        additional_dependencies: [pyyaml==6.0.3]
-        files: ^projects/rocprofiler-compute/
+        name: Metric config hash check
+        entry: bash -lc 'cd projects/rocprofiler-compute && python3 tools/config_management/hash_checker.py'
+        language: system
+        files: (metric_library/.*\.yaml|metric_views/.*\.yaml|config_management/(metric_descriptions/.*\.yaml|\.config_hashes\.json|hash_checker\.py)|docs/data/metrics/.*\.yaml)$
         pass_filenames: false
         stages: [pre-commit]
 
@@ -115,6 +103,17 @@ repos:
         pass_filenames: false
         stages: [pre-commit]
 
+  # Local hook: the stored test workloads hold the version in VERSION
+  - repo: local
+    hooks:
+      - id: workload-version-check
+        name: Stored workload version check
+        entry: bash -lc 'cd projects/rocprofiler-compute && python3 tools/validate_workload_versions.py'
+        language: system
+        files: ^projects/rocprofiler-compute/(VERSION|tests/workloads/.*/sysinfo\.csv|tools/validate_workload_versions\.py)$
+        pass_filenames: false
+        stages: [pre-commit]
+
   # Local hook: YAML and metric equation formatting
   - repo: local
     hooks:
@@ -123,6 +122,6 @@ repos:
         entry: python projects/rocprofiler-compute/tools/format_yaml.py --fix
         language: python
         additional_dependencies: [pyyaml==6.0.3]
-        files: ^projects/rocprofiler-compute/src/rocprof_compute_soc/(analysis_configs/(gfx|collectables/)|metric_library/gfx).*\.yaml$
+        files: ^projects/rocprofiler-compute/src/rocprof_compute_soc/metric_library/gfx.*\.yaml$
         pass_filenames: true
         stages: [pre-commit]

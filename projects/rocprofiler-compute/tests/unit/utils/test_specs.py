@@ -250,7 +250,7 @@ def test_reconstruct_specs_from_sysinfo_round_trip():
     saved sysinfo dict.
     """
     sysinfo = {
-        "version": "3",
+        "version": "3.0.0",
         "gpu_arch": "gfx1151",
         "num_gl1c": "8",
         "num_memory_channels": "8",
@@ -263,6 +263,26 @@ def test_reconstruct_specs_from_sysinfo_round_trip():
     assert isinstance(spec, MachineSpecsRDNA)
     assert spec.num_gl1c == "8"
     assert spec.num_memory_channels == "8"
+
+
+@pytest.mark.misc
+def test_reconstruct_specs_from_sysinfo_warns_on_another_version(monkeypatch):
+    """Analyze warns, naming both versions, when another version profiled the
+    workload."""
+    warnings = []
+    monkeypatch.setattr(specs, "get_version", lambda _home: {"version": "3.1.0"})
+    monkeypatch.setattr(
+        specs.mi_gpu_specs, "get_gpu_series", lambda *_args, **_kwargs: "RDNA3.5"
+    )
+    monkeypatch.setattr(specs, "console_warning", warnings.append)
+    sysinfo = {"version": "3.0.0", "gpu_arch": "gfx1151"}
+
+    generate_machine_specs(None, sysinfo)
+
+    assert warnings == [
+        "ROCm Compute Profiler 3.0.0 profiled this workload, and this is version "
+        "3.1.0. Analyze supports only workloads from the same version."
+    ]
 
 
 @pytest.mark.misc

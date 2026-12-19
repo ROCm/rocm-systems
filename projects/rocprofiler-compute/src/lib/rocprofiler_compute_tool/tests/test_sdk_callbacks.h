@@ -19,6 +19,9 @@ protected:
                                       const std::string& kernel_name    = "default",
                                       uint64_t           code_object_id = 0);
     void invoke_kernel_dispatch_callback(rocprofiler_tracing_operation_t operation);
+    void invoke_marker_callback(rocprofiler_callback_phase_t phase,
+                                uint64_t                     correlation_id,
+                                const char*                  message);
 
     static std::string convert_counters_per_pmc_to_str(const std::vector<std::vector<std::string>>& counters_per_pmc);
     static std::string convert_counters_to_str(const std::vector<std::string>& counters);

@@ -61,22 +61,19 @@ hipcc -g ea_hbm_read_bw.hip -o ea_hbm_read_bw
 ## Profiling
 
 ```bash
-# Note: --no-roof is optional and skips the
-# benchmarking that is unrelated to the our purpose
-
 # From the rocprofiler-compute root directory:
 
 # Profile baseline
 src/rocprof-compute profile -n ea_test_baseline \
     -b 30.3 \
-    --experimental --membw-analysis --no-roof \
+    --experimental --membw-analysis \
     --output-directory /tmp/ea_test_baseline \
     -- ./sample/membw_analysis_test_suite/ea/ea_hbm_read_bw
 
 # Profile optimized
 src/rocprof-compute profile -n ea_test_opt \
     -b 30.3 \
-    --experimental --membw-analysis --no-roof \
+    --experimental --membw-analysis \
     --output-directory /tmp/ea_test_opt \
     -- ./sample/membw_analysis_test_suite/ea/ea_hbm_read_bw opt
 ```

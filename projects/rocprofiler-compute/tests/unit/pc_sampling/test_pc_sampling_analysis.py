@@ -1,39 +1,43 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-from __future__ import annotations
-
 import argparse
 import json
 from pathlib import Path
+from typing import Dict, List, Optional, Tuple
 from unittest.mock import patch
 
 import pandas as pd
 import pytest
+from common import (
+    make_agent,
+    make_code_object,
+    make_dispatch,
+    make_host_trap_record,
+    make_kernel_symbol,
+    make_multiprocess_dispatch_tool_data,
+    make_record,
+    make_tool_data,
+)
 
 from pc_sampling import pc_sampling_analysis
+from pc_sampling.pc_samples import (
+    load_pc_sample_records,
+    pc_samples_from_sdk_json,
+)
 from pc_sampling.pc_sampling_analysis import (
     aggregate_instruction_lines,
     aggregate_pc_sample_records,
-    detect_pc_sampling_method,
     enrich_with_metadata,
     load_aggregated_pc_sampling,
-    load_pc_sample_records,
 )
 from rocprof_compute_analyze.analysis_db import db_analysis
 from utils import schema
-from utils.file_io import (
-    build_agent_to_gpu_map_from_json,
-    load_pc_sampling_results,
-    process_pc_sampling_kernel_trace,
-    process_pc_sampling_kernel_traces,
-)
+from utils.file_io import load_pc_sampling_results
 from utils.parser import (
     PMC_DISPATCH_INFO_TABLE_ID,
     PMC_KERNEL_TOP_TABLE_ID,
-    load_non_mertrics_table,
     load_pc_sampling_data,
-    load_table_data,
     nullify_unevaluated_metric_values,
 )
 from utils.utils_common import is_only_pc_sampling
@@ -75,146 +79,12 @@ STOCHASTIC_DISPLAY_COLUMNS = [
 # ── Helpers for building synthetic JSON / records ────────────
 
 
-def make_record(
-    code_object_id: int,
-    offset: int,
-    inst_index: int,
-    dispatch_id: int,
-    wave_issued: bool = True,
-    stall_reason: str | None = None,
-    inst_type: str | None = None,
-    exec_mask: int | None = None,
-    wave_cnt: int | None = None,
-) -> dict:
-    snapshot = {}
-    if stall_reason is not None:
-        snapshot["stall_reason"] = stall_reason
-    record = {
-        "pc": {
-            "code_object_id": code_object_id,
-            "code_object_offset": offset,
-        },
-        "dispatch_id": dispatch_id,
-        "wave_issued": wave_issued,
-        "snapshot": snapshot,
-    }
-    if inst_type is not None:
-        record["inst_type"] = inst_type
-    if exec_mask is not None:
-        record["exec_mask"] = exec_mask
-    if wave_cnt is not None:
-        record["wave_cnt"] = wave_cnt
-    return {"inst_index": inst_index, "record": record}
-
-
-def make_host_trap_record(
-    code_object_id: int,
-    offset: int,
-    inst_index: int,
-    dispatch_id: int,
-    exec_mask: int | None = None,
-    wave_cnt: int | None = None,
-) -> dict:
-    """A host_trap sample: no wave_issued / snapshot (no issue/stall info)."""
-    record = {
-        "pc": {
-            "code_object_id": code_object_id,
-            "code_object_offset": offset,
-        },
-        "dispatch_id": dispatch_id,
-    }
-    if exec_mask is not None:
-        record["exec_mask"] = exec_mask
-    if wave_cnt is not None:
-        record["wave_cnt"] = wave_cnt
-    return {
-        "inst_index": inst_index,
-        "record": record,
-    }
-
-
-def make_dispatch(
-    dispatch_id: int,
-    kernel_id: int,
-    agent_handle: int = 1,
-    start: int = 0,
-    end: int = 0,
-) -> dict:
-    """A kernel_dispatch buffer record mapping a dispatch to a kernel."""
-    return {
-        "start_timestamp": start,
-        "end_timestamp": end,
-        "dispatch_info": {
-            "dispatch_id": dispatch_id,
-            "kernel_id": kernel_id,
-            "agent_id": {"handle": agent_handle},
-        },
-    }
-
-
-def make_kernel_symbol(
-    kernel_id: int,
-    code_object_id: int,
-    formatted_kernel_name: str,
-) -> dict:
-    """A kernel_symbols entry mapping kernel/code-object ids to a name."""
-    return {
-        "kernel_id": kernel_id,
-        "code_object_id": code_object_id,
-        "formatted_kernel_name": formatted_kernel_name,
-    }
-
-
-def make_agent(handle: int, node_id: int, agent_type: int) -> dict:
-    """An agents entry (type 1 == CPU, type 2 == GPU)."""
-    return {"id": {"handle": handle}, "type": agent_type, "node_id": node_id}
-
-
-def make_code_object(
-    code_object_id: int,
-    load_base: int = 0,
-) -> dict:
-    """A code_objects catalog entry carrying load_base."""
-    return {"code_object_id": code_object_id, "load_base": load_base}
-
-
-def make_tool_data(
-    stochastic: list | None = None,
-    host_trap: list | None = None,
-    instructions: list | None = None,
-    comments: list | None = None,
-    kernel_symbols: list | None = None,
-    kernel_dispatch: list | None = None,
-    agents: list | None = None,
-    code_objects: list | None = None,
-    pid: int | None = 42,
-) -> dict:
-    """Build a single ``rocprofiler-sdk-tool[0]`` dict for the analyze paths."""
-    return {
-        "metadata": {"pid": pid},
-        "buffer_records": {
-            "pc_sample_stochastic": stochastic if stochastic is not None else [],
-            "pc_sample_host_trap": host_trap if host_trap is not None else [],
-            "kernel_dispatch": kernel_dispatch if kernel_dispatch is not None else [],
-        },
-        "strings": {
-            "pc_sample_instructions": (
-                instructions if instructions is not None else []
-            ),
-            "pc_sample_comments": comments if comments is not None else [],
-        },
-        "kernel_symbols": kernel_symbols if kernel_symbols is not None else [],
-        "agents": agents if agents is not None else [],
-        "code_objects": code_objects if code_objects is not None else [],
-    }
-
-
 def make_instruction_line_record(
     total_count: int,
-    issue_count: int | None,
-    stall_reasons: dict[str, int],
-    active_thread_percent: float | None,
-    wave_occupancy_percent: float | None,
+    issue_count: Optional[int],
+    stall_reasons: Dict[str, int],
+    active_thread_percent: Optional[float],
+    wave_occupancy_percent: Optional[float],
 ) -> pc_sampling_analysis.InstructionLineRecord:
     """Build one aggregated instruction line with the given counts."""
     return pc_sampling_analysis.InstructionLineRecord(
@@ -253,7 +123,7 @@ def make_display_row_tool_data(
     method: str,
     code_object_id: int,
     kernel_name: str,
-    instruction: str | None,
+    instruction: Optional[str],
     source_line: str,
     pid: int,
     offset: int = 0x10,
@@ -295,193 +165,43 @@ def make_pc_sampling_workload(kernel_name: str = "vecCopy") -> schema.Workload:
     )
 
 
-def make_multiprocess_dispatch_tool_data() -> list[dict]:
-    """Build colliding process-local dispatch IDs for one shared kernel."""
-    first_tool_data = make_tool_data(
-        kernel_symbols=[make_kernel_symbol(100, 5, "vecCopy")],
-        kernel_dispatch=[
-            make_dispatch(0, 100, start=10, end=20),
-            make_dispatch(1, 100, start=30, end=50),
-        ],
-        pid=101,
-    )
-    second_tool_data = make_tool_data(
-        kernel_symbols=[make_kernel_symbol(200, 7, "vecCopy")],
-        kernel_dispatch=[make_dispatch(0, 200, start=60, end=90)],
-        pid=202,
-    )
-    return [first_tool_data, second_tool_data]
-
-
 # ═══════════════════════════════════════════════════════════════
 # is_only_pc_sampling
 # ═══════════════════════════════════════════════════════════════
 
 
 @pytest.mark.parametrize(
-    "filter_blocks, expected",
+    "pc_sampling, filter_blocks, expected",
     [
-        ([], False),
-        (["21"], True),
-        (["pc_sampling"], True),
-        (["21", "pc_sampling"], True),
-        (["21", "2"], False),
-        (["2"], False),
+        (True, [], True),
+        (True, ["2"], False),
+        (False, [], False),
+        (False, ["2"], False),
     ],
 )
-def test_is_only_pc_sampling(filter_blocks: list[str], expected: bool) -> None:
-    """True only when every requested block is PC sampling (21 / pc_sampling)."""
-    assert is_only_pc_sampling(filter_blocks) is expected
+def test_is_only_pc_sampling(
+    pc_sampling: bool, filter_blocks: List[str], expected: bool
+) -> None:
+    """True only for --pc-sampling without any -b."""
+    assert is_only_pc_sampling(pc_sampling, filter_blocks) is expected
 
 
 @pytest.mark.parametrize(
-    "filter_blocks, expected",
+    "profiling_config, expected",
     [
-        ([], False),
-        (["21"], True),
-        (["pc_sampling"], True),
-        (["21", "pc_sampling"], True),
-        (["21", "2"], True),
-        (["2"], False),
+        ({"pc_sampling": True, "filter_blocks": []}, True),
+        ({"pc_sampling": True, "filter_blocks": ["2"]}, True),
+        ({"pc_sampling": False, "filter_blocks": ["2"]}, False),
+        ({"filter_blocks": ["2"]}, False),
     ],
 )
 def test_pc_sampling_collected(
-    filter_blocks: list[str], expected: bool, tmp_path: Path
+    profiling_config: dict, expected: bool, tmp_path: Path
 ) -> None:
-    """True when any collected block is PC sampling, including mixed runs."""
+    """True when the workload was profiled with --pc-sampling, mixed or not."""
     instance = make_db_analysis(str(tmp_path))
-    instance._profiling_config = {"filter_blocks": filter_blocks}
+    instance._profiling_config = profiling_config
     assert instance.pc_sampling_collected() is expected
-
-
-# ═══════════════════════════════════════════════════════════════
-# detect_pc_sampling_method
-# ═══════════════════════════════════════════════════════════════
-
-
-@pytest.mark.parametrize(
-    "stochastic, host_trap, expected",
-    [
-        (None, None, None),
-        ([make_record(1, 0x10, 0, dispatch_id=0)], None, "stochastic"),
-        (None, [make_record(1, 0x10, 0, dispatch_id=0)], "host_trap"),
-        (
-            [make_record(1, 0x10, 0, dispatch_id=0)],
-            [make_record(1, 0x10, 0, dispatch_id=0)],
-            "stochastic",
-        ),
-    ],
-)
-def test_detect_pc_sampling_method(
-    stochastic: list | None,
-    host_trap: list | None,
-    expected: str | None,
-) -> None:
-    """Detection prioritizes stochastic and returns None when no samples exist."""
-    tool_data = make_tool_data(stochastic=stochastic, host_trap=host_trap)
-    assert detect_pc_sampling_method(tool_data) == expected
-
-
-# ═══════════════════════════════════════════════════════════════
-# load_pc_sample_records
-# ═══════════════════════════════════════════════════════════════
-
-
-def test_load_pc_sample_records_empty() -> None:
-    """No samples yield an empty df that still carries the normalized columns."""
-    df = load_pc_sample_records(make_tool_data())
-    assert df.empty
-    assert "kernel_id" in df.columns
-    assert "stall_reason" in df.columns
-
-
-@pytest.mark.parametrize("placement", ["stochastic", "host_trap", "mixed"])
-def test_load_pc_sample_records_flattens_both_arrays(placement: str) -> None:
-    """Both sample arrays are flattened; kernel_id resolved via dispatch."""
-    s0 = make_record(5, 0x10, 0, dispatch_id=0)
-    s1 = make_record(5, 0x20, 1, dispatch_id=1)
-    if placement == "stochastic":
-        kwargs = {"stochastic": [s0, s1]}
-    elif placement == "host_trap":
-        kwargs = {"host_trap": [s0, s1]}
-    else:
-        kwargs = {"stochastic": [s0], "host_trap": [s1]}
-    tool_data = make_tool_data(
-        kernel_dispatch=[make_dispatch(0, 100), make_dispatch(1, 101)],
-        **kwargs,
-    )
-    df = load_pc_sample_records(tool_data)
-    assert len(df) == 2
-    by_offset = dict(zip(df["code_object_offset"], df["kernel_id"]))
-    assert by_offset[0x10] == 100
-    assert by_offset[0x20] == 101
-
-
-def test_load_pc_sample_records_missing_snapshot() -> None:
-    """A record without a snapshot key yields a None stall_reason, not an error."""
-    record = {
-        "inst_index": 0,
-        "record": {
-            "pc": {"code_object_id": 1, "code_object_offset": 0x10},
-            "dispatch_id": 0,
-            "wave_issued": False,
-        },
-    }
-    df = load_pc_sample_records(make_tool_data(stochastic=[record]))
-    assert len(df) == 1
-    assert df.iloc[0]["stall_reason"] is None
-
-
-def test_load_pc_sample_records_skips_incomplete_pc() -> None:
-    """Records missing code_object_id / offset / inst_index are skipped."""
-    valid = make_record(1, 0x10, 0, dispatch_id=0)
-    invalid = {
-        "inst_index": 0,
-        "record": {
-            "pc": {"code_object_id": None, "code_object_offset": 0x10},
-            "dispatch_id": 1,
-            "wave_issued": True,
-            "snapshot": {},
-        },
-    }
-    df = load_pc_sample_records(make_tool_data(stochastic=[valid, invalid]))
-    assert len(df) == 1
-
-
-def test_load_pc_sample_records_unmapped_dispatch_kernel_id_none() -> None:
-    """A dispatch_id absent from kernel_dispatch leaves kernel_id None."""
-    df = load_pc_sample_records(
-        make_tool_data(stochastic=[make_record(1, 0x10, 0, dispatch_id=99)])
-    )
-    assert df.iloc[0]["kernel_id"] is None
-
-
-def test_load_pc_sample_records_missing_wave_measurements_are_none() -> None:
-    """A record may omit either wave measurement without failing to normalize."""
-    sample = make_record(1, 0x10, 0, dispatch_id=0)
-    assert "exec_mask" not in sample["record"]
-    assert "wave_cnt" not in sample["record"]
-
-    records = load_pc_sample_records(make_tool_data(stochastic=[sample]))
-
-    assert {"exec_mask", "wave_cnt"}.issubset(records.columns)
-    assert pd.isna(records.iloc[0]["exec_mask"])
-    assert pd.isna(records.iloc[0]["wave_cnt"])
-
-
-def test_load_pc_sample_records_keeps_full_width_exec_mask() -> None:
-    """A full wave64 mask survives normalization bit for bit."""
-    all_ones_wave64 = 2**64 - 1
-    records = load_pc_sample_records(
-        make_tool_data(
-            stochastic=[
-                make_record(1, 0x10, 0, dispatch_id=0, exec_mask=all_ones_wave64),
-                make_record(1, 0x10, 1, dispatch_id=0),
-            ]
-        )
-    )
-
-    assert records.iloc[0]["exec_mask"] == all_ones_wave64
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -498,9 +218,8 @@ def test_aggregate_empty_records_returns_columns() -> None:
     assert result.empty
     for column in ("count", "issue_count", "stall_count", "stall_reason"):
         assert column in result.columns
-    # kernel_id / inst_index are carried since they are not group keys.
+    # kernel_id is carried since it is not a group key.
     assert "kernel_id" in result.columns
-    assert "inst_index" in result.columns
 
 
 def test_aggregate_counts_issued_and_stalled() -> None:
@@ -695,10 +414,10 @@ def test_aggregate_wave_means_include_every_sample_regardless_of_issue_state() -
 )
 def test_aggregate_wave_measurements_follow_field_presence_not_method(
     method: str,
-    exec_mask: int | None,
-    wave_cnt: int | None,
-    expected_active_thread_percent: float | None,
-    expected_wave_occupancy_percent: float | None,
+    exec_mask: Optional[int],
+    wave_cnt: Optional[int],
+    expected_active_thread_percent: Optional[float],
+    expected_wave_occupancy_percent: Optional[float],
 ) -> None:
     """Each sample contributes the measurements it carries, for either method."""
     if method == "host_trap":
@@ -869,9 +588,9 @@ def test_aggregate_wave_measurements_are_none_without_sys_info() -> None:
     ],
 )
 def test_aggregate_wave_measurements_require_usable_denominators(
-    sys_info: dict[str, str],
-    expected_active_thread_percent: float | None,
-    expected_wave_occupancy_percent: float | None,
+    sys_info: Dict[str, str],
+    expected_active_thread_percent: Optional[float],
+    expected_wave_occupancy_percent: Optional[float],
 ) -> None:
     """Each percentage is None unless its own denominator is usable."""
     records = load_pc_sample_records(
@@ -999,19 +718,32 @@ def test_aggregate_does_not_warn_when_every_mask_fits() -> None:
 # ═══════════════════════════════════════════════════════════════
 
 
-def make_aggregated_row(inst_index: int = 0, kernel_id: int = 100) -> pd.DataFrame:
+def make_aggregated_row(
+    code_object_id: int = 5, offset: int = 0x10, kernel_id: int = 100
+) -> pd.DataFrame:
     """A one-row aggregated df suitable for enrichment."""
-    return pd.DataFrame([{"inst_index": inst_index, "kernel_id": kernel_id}])
+    return pd.DataFrame([
+        {
+            "code_object_id": code_object_id,
+            "code_object_offset": offset,
+            "kernel_id": kernel_id,
+        }
+    ])
 
 
 def test_enrich_attach_subset_only_adds_requested_columns() -> None:
     """Only the requested attach columns are added."""
     tool_data = make_tool_data(
+        stochastic=[make_record(5, 0x10, 0, dispatch_id=0)],
         instructions=["v_mov"],
         comments=["/s/a.cpp:1"],
         kernel_symbols=[make_kernel_symbol(100, 5, "vecCopy")],
     )
-    df = enrich_with_metadata(make_aggregated_row(), tool_data, attach={"instruction"})
+    df = enrich_with_metadata(
+        make_aggregated_row(),
+        pc_samples_from_sdk_json(tool_data, []),
+        attach={"instruction"},
+    )
     assert "instruction" in df.columns
     assert "source_line" not in df.columns
     assert "kernel_name" not in df.columns
@@ -1019,18 +751,30 @@ def test_enrich_attach_subset_only_adds_requested_columns() -> None:
 
 def test_enrich_source_line_out_of_range_is_na() -> None:
     """An inst_index past the comment table yields the 'N/A' sentinel, not ''."""
-    tool_data = make_tool_data(instructions=["v_mov"], comments=["/s/a.cpp:1"])
+    tool_data = make_tool_data(
+        stochastic=[make_record(5, 0x10, 5, dispatch_id=0)],
+        instructions=["v_mov"],
+        comments=["/s/a.cpp:1"],
+    )
     df = enrich_with_metadata(
-        make_aggregated_row(inst_index=5), tool_data, attach={"source_line"}
+        make_aggregated_row(),
+        pc_samples_from_sdk_json(tool_data, []),
+        attach={"source_line"},
     )
     assert df.iloc[0]["source_line"] == "N/A"
 
 
 def test_enrich_empty_source_line_is_na() -> None:
     """An empty comment string yields the 'N/A' sentinel, not ''."""
-    tool_data = make_tool_data(instructions=["v_mov"], comments=[""])
+    tool_data = make_tool_data(
+        stochastic=[make_record(5, 0x10, 0, dispatch_id=0)],
+        instructions=["v_mov"],
+        comments=[""],
+    )
     df = enrich_with_metadata(
-        make_aggregated_row(inst_index=0), tool_data, attach={"source_line"}
+        make_aggregated_row(),
+        pc_samples_from_sdk_json(tool_data, []),
+        attach={"source_line"},
     )
     assert df.iloc[0]["source_line"] == "N/A"
 
@@ -1041,7 +785,9 @@ def test_enrich_kernel_name_unmapped_is_none() -> None:
         kernel_symbols=[make_kernel_symbol(100, 5, "vecCopy")],
     )
     df = enrich_with_metadata(
-        make_aggregated_row(kernel_id=999), tool_data, attach={"kernel_name"}
+        make_aggregated_row(kernel_id=999),
+        pc_samples_from_sdk_json(tool_data, []),
+        attach={"kernel_name"},
     )
     assert df.iloc[0]["kernel_name"] is None
 
@@ -1061,7 +807,9 @@ def test_load_aggregated_pc_sampling_happy_path() -> None:
         kernel_dispatch=[make_dispatch(0, 100)],
         code_objects=[make_code_object(5)],
     )
-    line = load_aggregated_pc_sampling(tool_data, {})[0].instruction_lines[0]
+    line = load_aggregated_pc_sampling(pc_samples_from_sdk_json(tool_data, []), {})[
+        0
+    ].instruction_lines[0]
     assert line.total_count == 1
     assert line.instruction == "v_mov"
     assert line.source == "/s/a.cpp:1"
@@ -1103,12 +851,16 @@ def test_wave_measurements_reach_both_the_terminal_frame_and_the_database(
     sys_info = {"wave_size": "64", "max_waves_per_cu": "32"}
     workload = schema.Workload(sys_info=pd.DataFrame([sys_info]))
 
-    display_frame = load_pc_sampling_data(workload, [tool_data])
+    display_frame = load_pc_sampling_data(
+        workload, [pc_samples_from_sdk_json(tool_data, [])], method
+    )
     assert display_frame.iloc[0]["active_thread_percent"] == 6.25
     if method == "stochastic":
         assert display_frame.iloc[0]["wave_occupancy_percent"] == 25.0
 
-    line = load_aggregated_pc_sampling(tool_data, sys_info)[0].instruction_lines[0]
+    line = load_aggregated_pc_sampling(
+        pc_samples_from_sdk_json(tool_data, []), sys_info
+    )[0].instruction_lines[0]
     assert line.active_thread_percent == 6.25
     assert line.wave_occupancy_percent == 25.0
 
@@ -1170,7 +922,9 @@ def test_load_pc_sampling_data_filtered_schema_and_sort(method: str) -> None:
         else STOCHASTIC_DISPLAY_COLUMNS
     )
     tool_data = setup_pc_sampling_data(method=method)
-    df = load_pc_sampling_data(make_pc_sampling_workload(), [tool_data])
+    df = load_pc_sampling_data(
+        make_pc_sampling_workload(), [pc_samples_from_sdk_json(tool_data, [])], method
+    )
     assert list(df.columns) == expected_columns
     assert df["Kernel_Name"].tolist() == ["vecCopy"]
     assert df["count"].tolist() == [2]
@@ -1178,22 +932,23 @@ def test_load_pc_sampling_data_filtered_schema_and_sort(method: str) -> None:
 
 @pytest.mark.parametrize("num_rows, expected_rows", [(1, 1), (0, 2), (None, 2)])
 def test_load_pc_sampling_data_num_rows_limit(
-    num_rows: int | None,
+    num_rows: Optional[int],
     expected_rows: int,
 ) -> None:
     """num_rows caps the kernel rows after sorting; 0 or None keeps every row."""
     df = load_pc_sampling_data(
         schema.Workload(),
-        [setup_pc_sampling_data()],
+        [pc_samples_from_sdk_json(setup_pc_sampling_data(), [])],
+        "host_trap",
         num_rows=num_rows,
     )
     assert len(df) == expected_rows
 
 
 def make_pc_sampling_guard_data(
-    instructions: list | None,
-    comments: list | None,
-    indices: tuple[int, int] = (0, 1),
+    instructions: Optional[list],
+    comments: Optional[list],
+    indices: Tuple[int, int] = (0, 1),
 ) -> dict:
     """Build tool data with caller-controlled instruction/comment tables."""
     samples = [
@@ -1233,13 +988,17 @@ def make_pc_sampling_guard_data(
     ],
 )
 def test_load_pc_sampling_data_filtered_out_of_range_index_guards(
-    instructions: list | None,
-    comments: list | None,
-    indices: tuple[int, int],
+    instructions: Optional[list],
+    comments: Optional[list],
+    indices: Tuple[int, int],
 ) -> None:
     """An inst_index past a string table still counts toward its kernel row."""
     tool_data = make_pc_sampling_guard_data(instructions, comments, indices)
-    df = load_pc_sampling_data(make_pc_sampling_workload(), [tool_data])
+    df = load_pc_sampling_data(
+        make_pc_sampling_workload(),
+        [pc_samples_from_sdk_json(tool_data, [])],
+        "host_trap",
+    )
     assert df["count"].tolist() == [2]
 
 
@@ -1251,13 +1010,17 @@ def test_load_pc_sampling_data_filtered_out_of_range_index_guards(
     ],
 )
 def test_load_pc_sampling_data_filtered_empty_string_table_keeps_the_kernel(
-    instructions: list | None,
-    comments: list | None,
+    instructions: Optional[list],
+    comments: Optional[list],
 ) -> None:
     """Count a kernel's samples even when an instruction or comment table is empty."""
     tool_data = make_pc_sampling_guard_data(instructions, comments)
     with patch("utils.parser.console_warning") as console_warning_mock:
-        df = load_pc_sampling_data(make_pc_sampling_workload(), [tool_data])
+        df = load_pc_sampling_data(
+            make_pc_sampling_workload(),
+            [pc_samples_from_sdk_json(tool_data, [])],
+            "host_trap",
+        )
     assert df["Kernel_Name"].tolist() == ["vecCopy"]
     assert df["count"].tolist() == [2]
     console_warning_mock.assert_not_called()
@@ -1290,7 +1053,11 @@ def test_load_pc_sampling_data_filtered_multi_dispatch_groupby() -> None:
         kernel_symbols=[make_kernel_symbol(100, 5, "vecCopy")],
         kernel_dispatch=[make_dispatch(0, 100), make_dispatch(1, 100)],
     )
-    df = load_pc_sampling_data(make_pc_sampling_workload(), [tool_data])
+    df = load_pc_sampling_data(
+        make_pc_sampling_workload(),
+        [pc_samples_from_sdk_json(tool_data, [])],
+        "stochastic",
+    )
     assert len(df) == 1
     row = df.iloc[0]
     assert row["count"] == 2
@@ -1308,13 +1075,17 @@ def test_load_pc_sampling_data_filtered_kernel_not_found() -> None:
     is absent from the kernel symbols.
     """
     tool_data = setup_pc_sampling_data()
-    df = load_pc_sampling_data(make_pc_sampling_workload("nonexistent"), [tool_data])
+    df = load_pc_sampling_data(
+        make_pc_sampling_workload("nonexistent"),
+        [pc_samples_from_sdk_json(tool_data, [])],
+        "host_trap",
+    )
     assert df.empty
 
 
 def test_load_pc_sampling_data_no_tool_data() -> None:
     """Return an empty DataFrame when no parsed tool data is provided."""
-    df = load_pc_sampling_data(schema.Workload(), [])
+    df = load_pc_sampling_data(schema.Workload(), None)
     assert df.empty
 
 
@@ -1369,7 +1140,9 @@ def test_load_pc_sampling_data_combines_code_objects_within_one_record(
         kernel_dispatch=[make_dispatch(0, 100), make_dispatch(1, 101)],
     )
 
-    df = load_pc_sampling_data(schema.Workload(), [tool_data])
+    df = load_pc_sampling_data(
+        schema.Workload(), [pc_samples_from_sdk_json(tool_data, [])], method
+    )
 
     expected_columns = (
         HOST_TRAP_DISPLAY_COLUMNS
@@ -1408,14 +1181,16 @@ def test_load_pc_sampling_data_no_filter_schema_parity(method: str) -> None:
     kernel_top_df = pd.DataFrame({"Kernel_Name": ["vecCopy", "vecAdd"]})
     no_filter = load_pc_sampling_data(
         schema.Workload(),
-        [tool_data],
+        [pc_samples_from_sdk_json(tool_data, [])],
+        method,
     )
     # Index 1 selects the second kernel-top row, not the first.
     single = load_pc_sampling_data(
         schema.Workload(
             filter_kernel_ids=[1], dfs={PMC_KERNEL_TOP_TABLE_ID: kernel_top_df}
         ),
-        [tool_data],
+        [pc_samples_from_sdk_json(tool_data, [])],
+        method,
     )
     assert list(no_filter.columns) == list(single.columns)
     assert "Kernel_Name" in no_filter.columns
@@ -1431,7 +1206,9 @@ def test_load_pc_sampling_data_multiple_kernels_error() -> None:
     tool_data = make_tool_data(stochastic=[make_record(100, 0x10, 0, dispatch_id=0)])
     workload = schema.Workload(filter_kernel_ids=[0, 1])
     with patch("utils.parser.console_error"):
-        df = load_pc_sampling_data(workload, [tool_data])
+        df = load_pc_sampling_data(
+            workload, [pc_samples_from_sdk_json(tool_data, [])], "stochastic"
+        )
     assert df.empty
 
 
@@ -1448,7 +1225,9 @@ def test_load_pc_sampling_data_single_kernel_valid() -> None:
         filter_kernel_ids=[0],
         dfs={PMC_KERNEL_TOP_TABLE_ID: pd.DataFrame({"Kernel_Name": ["vecCopy"]})},
     )
-    df = load_pc_sampling_data(workload, [tool_data])
+    df = load_pc_sampling_data(
+        workload, [pc_samples_from_sdk_json(tool_data, [])], "stochastic"
+    )
     assert not df.empty
 
 
@@ -1467,12 +1246,14 @@ def test_load_pc_sampling_data_single_kernel_out_of_bounds() -> None:
             })
         },
     )
-    df = load_pc_sampling_data(workload, [tool_data])
+    df = load_pc_sampling_data(
+        workload, [pc_samples_from_sdk_json(tool_data, [])], "stochastic"
+    )
     assert df.empty
 
 
-def test_load_pc_sampling_data_method_not_detected() -> None:
-    """Return an empty DataFrame when neither pc_sample array is populated."""
+def test_load_pc_sampling_data_method_not_named() -> None:
+    """Return an empty DataFrame when the profiling config names no method."""
     tool_data = make_tool_data(
         kernel_symbols=[make_kernel_symbol(100, 100, "vecCopy")],
         kernel_dispatch=[make_dispatch(0, 100)],
@@ -1481,83 +1262,14 @@ def test_load_pc_sampling_data_method_not_detected() -> None:
         filter_kernel_ids=[0],
         dfs={PMC_KERNEL_TOP_TABLE_ID: pd.DataFrame({"Kernel_Name": ["vecCopy"]})},
     )
-    df = load_pc_sampling_data(workload, [tool_data])
-    assert df.empty
-
-
-def test_load_pc_sampling_data_detects_method_after_empty_record() -> None:
-    """A zero-sample first process does not hide later sampled processes."""
-    empty_tool_data = make_tool_data(
-        kernel_dispatch=[make_dispatch(0, 100)],
-        pid=101,
-    )
-    sampled_tool_data = make_tool_data(
-        stochastic=[make_record(5, 0x10, 0, dispatch_id=0)],
-        instructions=["v_mov"],
-        comments=["/s/a.cpp:1"],
-        kernel_symbols=[make_kernel_symbol(100, 5, "vecCopy")],
-        kernel_dispatch=[make_dispatch(0, 100)],
-        code_objects=[make_code_object(5)],
-        pid=202,
-    )
-
-    expected = load_pc_sampling_data(
-        schema.Workload(),
-        [sampled_tool_data],
-    )
-    actual = load_pc_sampling_data(
-        schema.Workload(),
-        [empty_tool_data, sampled_tool_data],
-    )
-
-    pd.testing.assert_frame_equal(actual, expected)
-
-
-def test_load_pc_sampling_data_rejects_conflicting_methods() -> None:
-    """Records from one invocation must not mix PC sampling methods."""
-    host_trap_tool_data = setup_pc_sampling_data(method="host_trap")
-    stochastic_tool_data = setup_pc_sampling_data(method="stochastic")
-
-    with patch("utils.parser.console_error") as console_error_mock:
+    with patch("utils.parser.console_warning") as console_warning_mock:
         df = load_pc_sampling_data(
-            schema.Workload(),
-            [host_trap_tool_data, stochastic_tool_data],
+            workload, [pc_samples_from_sdk_json(tool_data, [])], None
         )
-
     assert df.empty
-    console_error_mock.assert_called_once()
-    assert "conflicting" in console_error_mock.call_args.args[0]
-    assert console_error_mock.call_args.kwargs == {"exit": False}
-
-
-@pytest.mark.parametrize(
-    "populated, expected_column_count",
-    [
-        ("host_trap", 3),  # host_trap-only is detected
-        ("both", 7),  # stochastic wins when both arrays are populated
-    ],
-)
-def test_load_pc_sampling_data_method_detection(
-    populated: str,
-    expected_column_count: int,
-) -> None:
-    """Single-kernel method detection: host_trap-only and stochastic-priority."""
-    kwargs = {"host_trap": [make_record(5, 0x10, 0, dispatch_id=0)]}
-    if populated == "both":
-        kwargs["stochastic"] = [make_record(5, 0x10, 0, dispatch_id=0)]
-    tool_data = make_tool_data(
-        instructions=["v_mov"],
-        comments=["/s/a.cpp:1"],
-        kernel_symbols=[make_kernel_symbol(100, 5, "vecCopy")],
-        kernel_dispatch=[make_dispatch(0, 100)],
-        **kwargs,
+    console_warning_mock.assert_called_once_with(
+        "PC sampling: the profiling config has no PC sampling method."
     )
-    workload = schema.Workload(
-        filter_kernel_ids=[0],
-        dfs={PMC_KERNEL_TOP_TABLE_ID: pd.DataFrame({"Kernel_Name": ["vecCopy"]})},
-    )
-    df = load_pc_sampling_data(workload, [tool_data])
-    assert len(df.columns) == expected_column_count
 
 
 def test_load_pc_sampling_data_no_filter_instruction_out_of_range() -> None:
@@ -1569,7 +1281,9 @@ def test_load_pc_sampling_data_no_filter_instruction_out_of_range() -> None:
         kernel_symbols=[make_kernel_symbol(100, 5, "vecCopy")],
         kernel_dispatch=[make_dispatch(0, 100)],
     )
-    df = load_pc_sampling_data(schema.Workload(), [tool_data])
+    df = load_pc_sampling_data(
+        schema.Workload(), [pc_samples_from_sdk_json(tool_data, [])], "stochastic"
+    )
     assert df["count"].tolist() == [1]
 
 
@@ -1613,7 +1327,8 @@ def test_load_pc_sampling_data_merges_rows_by_kernel_name() -> None:
 
     df = load_pc_sampling_data(
         schema.Workload(),
-        tool_data_records,
+        [pc_samples_from_sdk_json(tool_data, []) for tool_data in tool_data_records],
+        "host_trap",
     )
 
     actual_rows = set(df[["Kernel_Name", "count"]].itertuples(index=False, name=None))
@@ -1643,7 +1358,8 @@ def test_load_pc_sampling_data_retains_missing_instruction_metadata() -> None:
 
     df = load_pc_sampling_data(
         schema.Workload(),
-        tool_data_records,
+        [pc_samples_from_sdk_json(tool_data, []) for tool_data in tool_data_records],
+        "host_trap",
     )
 
     assert list(df["Kernel_Name"]) == ["sharedKernel"]
@@ -1716,7 +1432,11 @@ def test_load_pc_sampling_data_merges_multi_process_rows_by_kernel() -> None:
 
     df = load_pc_sampling_data(
         schema.Workload(sys_info=pd.DataFrame([{"max_waves_per_cu": "32"}])),
-        [first_tool_data, second_tool_data],
+        [
+            pc_samples_from_sdk_json(first_tool_data, []),
+            pc_samples_from_sdk_json(second_tool_data, []),
+        ],
+        "stochastic",
     )
 
     assert set(df["Kernel_Name"]) == {"sharedKernel", "distinctKernel"}
@@ -1764,7 +1484,11 @@ def test_load_pc_sampling_data_applies_top_n_across_process_rows() -> None:
 
     df = load_pc_sampling_data(
         schema.Workload(),
-        [first_tool_data, second_tool_data],
+        [
+            pc_samples_from_sdk_json(first_tool_data, []),
+            pc_samples_from_sdk_json(second_tool_data, []),
+        ],
+        "host_trap",
         num_rows=1,
     )
 
@@ -1912,133 +1636,6 @@ def test_load_pc_sampling_results_rejects_duplicate_process_ids(
 
 
 # ═══════════════════════════════════════════════════════════════
-# process_pc_sampling_kernel_trace
-# ═══════════════════════════════════════════════════════════════
-
-
-def test_process_pc_sampling_none_returns_empty() -> None:
-    """Return empty DataFrame with expected columns when tool_data is None."""
-    df = process_pc_sampling_kernel_trace(None)
-    assert df.empty
-    assert list(df.columns) == [
-        "Dispatch_Id",
-        "PID",
-        "Kernel_Name",
-        "Start_Timestamp",
-        "End_Timestamp",
-        "GPU_ID",
-    ]
-
-
-def test_process_pc_sampling_with_agent_info() -> None:
-    """Verify column selection, GPU mapping, kernel names, and timestamps."""
-    tool_data = make_tool_data(
-        kernel_symbols=[
-            make_kernel_symbol(12, 2, "vecCopy"),
-            make_kernel_symbol(13, 2, "vecAdd"),
-            make_kernel_symbol(14, 2, "vecMul"),
-        ],
-        kernel_dispatch=[
-            make_dispatch(
-                1, 12, agent_handle=20, start=1981199661678356, end=1981199662835032
-            ),
-            make_dispatch(2, 13, agent_handle=30, start=2000, end=3000),
-            make_dispatch(3, 14, agent_handle=99, start=4000, end=5000),
-        ],
-        agents=[
-            make_agent(handle=10, node_id=1, agent_type=1),
-            make_agent(handle=20, node_id=2, agent_type=2),
-            make_agent(handle=30, node_id=3, agent_type=2),
-        ],
-        pid=42,
-    )
-
-    df = process_pc_sampling_kernel_trace(tool_data)
-
-    # Correct shape and columns
-    assert len(df) == 3
-    assert list(df.columns) == [
-        "Dispatch_Id",
-        "PID",
-        "Kernel_Name",
-        "Start_Timestamp",
-        "End_Timestamp",
-        "GPU_ID",
-    ]
-
-    # Multi-GPU mapping: handle 20 -> GPU 0, handle 30 -> GPU 1, unknown -> 0
-    assert df["GPU_ID"].tolist() == [0, 1, 0]
-    assert df["PID"].tolist() == [42, 42, 42]
-    assert df["Kernel_Name"].tolist() == ["vecCopy", "vecAdd", "vecMul"]
-
-    # Timestamps passed through unchanged
-    assert df["Start_Timestamp"].iloc[0] == 1981199661678356
-    assert df["End_Timestamp"].iloc[0] == 1981199662835032
-
-
-def test_process_pc_sampling_no_gpu_agents() -> None:
-    """Default GPU_ID to 0 when no GPU agents are present."""
-    tool_data = make_tool_data(
-        kernel_symbols=[make_kernel_symbol(12, 2, "vecCopy")],
-        kernel_dispatch=[make_dispatch(1, 12, agent_handle=99, start=1000, end=2000)],
-        agents=[make_agent(handle=10, node_id=1, agent_type=1)],
-    )
-    df = process_pc_sampling_kernel_trace(tool_data)
-    assert len(df) == 1
-    assert df["GPU_ID"].iloc[0] == 0
-
-
-def test_process_pc_sampling_unmapped_kernel_id() -> None:
-    """A dispatch whose kernel_id is absent from kernel_symbols maps to None."""
-    tool_data = make_tool_data(
-        kernel_symbols=[make_kernel_symbol(12, 2, "vecCopy")],
-        kernel_dispatch=[make_dispatch(1, 999, agent_handle=20, start=1, end=2)],
-        agents=[make_agent(handle=20, node_id=2, agent_type=2)],
-    )
-    df = process_pc_sampling_kernel_trace(tool_data)
-    assert len(df) == 1
-    assert df.iloc[0]["Kernel_Name"] is None
-
-
-# ═══════════════════════════════════════════════════════════════
-# build_agent_to_gpu_map_from_json
-# ═══════════════════════════════════════════════════════════════
-
-
-def test_build_agent_to_gpu_map_single_gpu() -> None:
-    """Map one GPU agent to GPU index 0, ignoring CPU agents."""
-    agents = [
-        make_agent(handle=10, node_id=1, agent_type=1),
-        make_agent(handle=20, node_id=2, agent_type=2),
-    ]
-    assert build_agent_to_gpu_map_from_json(agents) == {20: 0}
-
-
-def test_build_agent_to_gpu_map_two_gpus() -> None:
-    """Assign sequential GPU indices to multiple GPU agents sorted by node_id."""
-    agents = [
-        make_agent(handle=10, node_id=1, agent_type=1),
-        make_agent(handle=30, node_id=3, agent_type=2),
-        make_agent(handle=20, node_id=2, agent_type=2),
-    ]
-    assert build_agent_to_gpu_map_from_json(agents) == {20: 0, 30: 1}
-
-
-def test_build_agent_to_gpu_map_no_gpu_agents() -> None:
-    """Return an empty map when no GPU agents are present."""
-    agents = [
-        make_agent(handle=10, node_id=1, agent_type=1),
-        make_agent(handle=11, node_id=2, agent_type=1),
-    ]
-    assert build_agent_to_gpu_map_from_json(agents) == {}
-
-
-def test_build_agent_to_gpu_map_empty() -> None:
-    """Return an empty map when the agents list is empty."""
-    assert build_agent_to_gpu_map_from_json([]) == {}
-
-
-# ═══════════════════════════════════════════════════════════════
 # load_pc_sampling_tool_data / calc_dispatch_data
 # ═══════════════════════════════════════════════════════════════
 
@@ -2050,46 +1647,27 @@ def make_db_analysis(workload_path: str) -> db_analysis:
     return instance
 
 
-def test_load_pc_sampling_tool_data_gate(tmp_path: Path) -> None:
-    """Tool data loads whenever PC sampling was collected, else returns empty."""
+def test_load_pc_sampling_gate(tmp_path: Path) -> None:
+    """PC sampling loads whenever it was collected, else it is None."""
     write_results_json(
         tmp_path / "42_ps_file_results.json", **sample_tool_data_kwargs()
     )
     instance = make_db_analysis(str(tmp_path))
 
-    instance._profiling_config = {"filter_blocks": ["21", "2"]}  # mixed
+    instance._profiling_config = {"pc_sampling": True, "filter_blocks": ["2"]}  # mixed
     assert instance.pc_sampling_collected() is True
     assert instance.pc_sampling_only() is False
-    assert instance.load_pc_sampling_tool_data(str(tmp_path))
+    mixed = instance.load_collected_pc_samples(str(tmp_path))
+    assert [process_samples.pid for process_samples in mixed] == [42]
 
-    instance._profiling_config = {"filter_blocks": ["21"]}  # pc sampling only
+    instance._profiling_config = {"pc_sampling": True, "filter_blocks": []}  # only
     assert instance.pc_sampling_only() is True
-    assert instance.load_pc_sampling_tool_data(str(tmp_path))
+    sampling_only = instance.load_collected_pc_samples(str(tmp_path))
+    assert [process_samples.pid for process_samples in sampling_only] == [42]
 
     instance._profiling_config = {"filter_blocks": ["2"]}  # counters only
     assert instance.pc_sampling_collected() is False
-    assert instance.load_pc_sampling_tool_data(str(tmp_path)) == []
-
-
-def test_pc_sampling_kernel_traces_renumber_colliding_dispatch_ids() -> None:
-    """Give every process's dispatch an id unique across the workload."""
-    combined_trace = process_pc_sampling_kernel_traces(
-        make_multiprocess_dispatch_tool_data()
-    )
-
-    # Both records carry a process-local dispatch 0.
-    assert combined_trace["Dispatch_Id"].tolist() == [1, 2, 3]
-    assert combined_trace["PID"].tolist() == [101, 101, 202]
-    assert combined_trace["Dispatch_Id"].is_unique
-
-
-def test_pc_sampling_kernel_traces_preserve_single_process_ids() -> None:
-    """Leave a lone process's dispatch ordering untouched."""
-    single_record = make_multiprocess_dispatch_tool_data()[:1]
-
-    combined_trace = process_pc_sampling_kernel_traces(single_record)
-
-    assert combined_trace["Dispatch_Id"].tolist() == [1, 2]
+    assert instance.load_collected_pc_samples(str(tmp_path)) == []
 
 
 def test_pc_sampling_multiprocess_dispatch_statistics_include_every_row(
@@ -2097,14 +1675,18 @@ def test_pc_sampling_multiprocess_dispatch_statistics_include_every_row(
 ) -> None:
     """Include every process-local dispatch in workload statistics."""
     workload = schema.Workload()
-    args = argparse.Namespace(time_unit="ns")
+    args = argparse.Namespace(time_unit="ns", pc_sampling_rows=10)
     instance = make_db_analysis(str(tmp_path))
 
     instance.build_pc_sampling_only_workload(
         workload,
         str(tmp_path),
         args,
-        make_multiprocess_dispatch_tool_data(),
+        [
+            pc_samples_from_sdk_json(tool_data, [])
+            for tool_data in make_multiprocess_dispatch_tool_data()
+        ],
+        "stochastic",
     )
 
     assert workload.raw_pmc["Dispatch_ID"].tolist() == [1, 2, 3]
@@ -2122,14 +1704,18 @@ def test_pc_sampling_dispatch_filter_selects_one_process(
 ) -> None:
     """Resolve a filtered dispatch ID to exactly one process's dispatch."""
     workload = schema.Workload(filter_dispatch_ids=["3"])
-    args = argparse.Namespace(time_unit="ns")
+    args = argparse.Namespace(time_unit="ns", pc_sampling_rows=10)
     instance = make_db_analysis(str(tmp_path))
 
     instance.build_pc_sampling_only_workload(
         workload,
         str(tmp_path),
         args,
-        make_multiprocess_dispatch_tool_data(),
+        [
+            pc_samples_from_sdk_json(tool_data, [])
+            for tool_data in make_multiprocess_dispatch_tool_data()
+        ],
+        "stochastic",
     )
 
     # Dispatch 3 is the second process's only dispatch; before renumbering it
@@ -2142,49 +1728,23 @@ def test_pc_sampling_dispatch_filter_selects_one_process(
     assert dispatch_info["PID"].tolist() == [202]
 
 
-def test_load_table_data_forwards_pc_sampling_tool_data() -> None:
-    """load_table_data forwards tool data to load_non_mertrics_table."""
-    sentinel = [{"sentinel": True}]
-    args = argparse.Namespace(debug_metric_expression=False)
-    workload = schema.Workload()
-    workload.sys_info = pd.DataFrame([{"gpu_arch": "gfx942"}])
-    with patch("utils.parser.load_non_mertrics_table") as mock_load_non_metrics:
-        with patch("utils.parser.eval_metric"):
-            with patch("utils.parser.apply_filters"):
-                load_table_data(
-                    workload=workload,
-                    dir_path="dir",
-                    args=args,
-                    dfs_expressions={},
-                    pc_sampling_tool_data=sentinel,
-                )
-    mock_load_non_metrics.assert_called_once()
-    assert mock_load_non_metrics.call_args.args[3] is sentinel
-
-
-def test_load_non_mertrics_table_populates_pc_sampling_from_tool_data(
+def test_build_pc_sampling_only_workload_fills_pc_sampling_table(
     tmp_path: Path,
 ) -> None:
-    """A ``from_pc_sampling`` table is populated when tool data is provided."""
-    args = argparse.Namespace(pc_sampling_rows=10)
+    """The PC sampling table is stored on the workload."""
     workload = schema.Workload()
-    workload.dfs = {2101: pd.DataFrame({"from_pc_sampling": [True]})}
-    tool_data = make_tool_data(**sample_tool_data_kwargs())
-    load_non_mertrics_table(
-        workload, str(tmp_path), args, pc_sampling_tool_data=[tool_data]
+    args = argparse.Namespace(time_unit="ns", pc_sampling_rows=10)
+    instance = make_db_analysis(str(tmp_path))
+
+    instance.build_pc_sampling_only_workload(
+        workload,
+        str(tmp_path),
+        args,
+        [pc_samples_from_sdk_json(make_tool_data(**sample_tool_data_kwargs()), [])],
+        "stochastic",
     )
-    assert not workload.dfs[2101].empty
 
-
-def test_load_non_mertrics_table_pc_sampling_empty_without_tool_data(
-    tmp_path: Path,
-) -> None:
-    """Without tool data the ``from_pc_sampling`` table stays empty (no crash)."""
-    args = argparse.Namespace(pc_sampling_rows=10)
-    workload = schema.Workload()
-    workload.dfs = {2101: pd.DataFrame({"from_pc_sampling": [True]})}
-    load_non_mertrics_table(workload, str(tmp_path), args)
-    assert workload.dfs[2101].empty
+    assert not workload.pc_sampling.empty
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -2210,7 +1770,10 @@ def test_aggregate_adds_inst_type_dict() -> None:
 
 def test_normalize_missing_tool_data_returns_empty() -> None:
     """An empty tool record yields no code-object records."""
-    assert load_aggregated_pc_sampling(make_tool_data(), {}) == []
+    assert (
+        load_aggregated_pc_sampling(pc_samples_from_sdk_json(make_tool_data(), []), {})
+        == []
+    )
 
 
 def test_normalize_groups_by_code_object_with_catalog() -> None:
@@ -2238,7 +1801,12 @@ def test_normalize_groups_by_code_object_with_catalog() -> None:
             make_code_object(6, load_base=0x2000),
         ],
     )
-    records = {r.code_object_id: r for r in load_aggregated_pc_sampling(tool_data, {})}
+    records = {
+        r.code_object_id: r
+        for r in load_aggregated_pc_sampling(
+            pc_samples_from_sdk_json(tool_data, []), {}
+        )
+    }
     assert records[5].load_base == 0x1000
     assert len(records[5].instruction_lines) == 2
     assert len(records[6].instruction_lines) == 1
@@ -2262,7 +1830,9 @@ def test_normalize_attributes_line_to_kernel_via_dispatch() -> None:
         kernel_dispatch=[make_dispatch(0, 100), make_dispatch(1, 101)],
         code_objects=[make_code_object(5)],
     )
-    lines = load_aggregated_pc_sampling(tool_data, {})[0].instruction_lines
+    lines = load_aggregated_pc_sampling(pc_samples_from_sdk_json(tool_data, []), {})[
+        0
+    ].instruction_lines
     by_offset = {line.code_object_offset: line.kernel_name for line in lines}
     assert by_offset[0x10] == "vecCopy"
     assert by_offset[0x20] == "vecAdd"
@@ -2296,7 +1866,9 @@ def test_normalize_instruction_line_counts_and_dicts() -> None:
         kernel_dispatch=[make_dispatch(0, 100)],
         code_objects=[make_code_object(5)],
     )
-    line = load_aggregated_pc_sampling(tool_data, {})[0].instruction_lines[0]
+    line = load_aggregated_pc_sampling(pc_samples_from_sdk_json(tool_data, []), {})[
+        0
+    ].instruction_lines[0]
     assert line.code_object_offset == 0x10
     assert line.instruction == "v_mov"
     assert line.total_count == 2
@@ -2315,7 +1887,9 @@ def test_normalize_host_trap_line_has_null_issue_stall() -> None:
         kernel_symbols=[make_kernel_symbol(100, 5, "vecCopy")],
         code_objects=[make_code_object(5)],
     )
-    line = load_aggregated_pc_sampling(tool_data, {})[0].instruction_lines[0]
+    line = load_aggregated_pc_sampling(pc_samples_from_sdk_json(tool_data, []), {})[
+        0
+    ].instruction_lines[0]
     assert line.total_count == 1
     assert line.issue_count is None
     assert line.stall_count is None
@@ -2331,7 +1905,7 @@ def test_normalize_unmapped_dispatch_yields_none_kernel() -> None:
         kernel_symbols=[make_kernel_symbol(100, 100, "vecCopy")],
         code_objects=[make_code_object(999)],
     )
-    record = load_aggregated_pc_sampling(tool_data, {})[0]
+    record = load_aggregated_pc_sampling(pc_samples_from_sdk_json(tool_data, []), {})[0]
     assert record.code_object_id == 999
     assert record.instruction_lines[0].kernel_name is None
 
@@ -2344,8 +1918,10 @@ def test_calc_dispatch_data_uses_provided_tool_data(tmp_path: Path) -> None:
         agents=[make_agent(handle=20, node_id=2, agent_type=2)],
     )
     instance = make_db_analysis(str(tmp_path))
-    instance._profiling_config = {"filter_blocks": ["21"]}  # pc_sampling_only -> True
-    result = instance.calc_dispatch_data({str(tmp_path): [tool_data]})
+    instance._profiling_config = {"pc_sampling": True, "filter_blocks": []}
+    result = instance.calc_dispatch_data({
+        str(tmp_path): [pc_samples_from_sdk_json(tool_data, [])]
+    })
     df = result[str(tmp_path)]
     assert list(df.columns) == [
         "dispatch_id",
@@ -2363,9 +1939,9 @@ def test_calc_dispatch_data_warns_for_empty_pc_sampling_results(
 ) -> None:
     """An empty collection emits the missing-results warning."""
     instance = make_db_analysis(str(tmp_path))
-    instance._profiling_config = {"filter_blocks": ["21"]}
+    instance._profiling_config = {"pc_sampling": True, "filter_blocks": []}
 
-    with patch("utils.file_io.console_warning") as warning:
+    with patch("pc_sampling.pc_samples.console_warning") as warning:
         result = instance.calc_dispatch_data({str(tmp_path): []})
 
     assert result[str(tmp_path)].empty
@@ -2379,10 +1955,13 @@ def test_calc_dispatch_data_stitches_pc_sampling_tool_records(
 ) -> None:
     """Combine dispatch rows from all PC sampling tool records."""
     instance = make_db_analysis(str(tmp_path))
-    instance._profiling_config = {"filter_blocks": ["21"]}
+    instance._profiling_config = {"pc_sampling": True, "filter_blocks": []}
 
     result = instance.calc_dispatch_data({
-        str(tmp_path): make_multiprocess_dispatch_tool_data()
+        str(tmp_path): [
+            pc_samples_from_sdk_json(tool_data, [])
+            for tool_data in make_multiprocess_dispatch_tool_data()
+        ]
     })
 
     df = result[str(tmp_path)]
