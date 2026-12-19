@@ -52,6 +52,7 @@ enum class FuzzTarget : uint8_t {
   Gfx1250,
   Gfx1251,
   Gfx1151,
+  Gfx1036,
   Count,
 };
 

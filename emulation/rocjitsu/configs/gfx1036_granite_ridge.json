@@ -1,0 +1,109 @@
+{
+  "config_version": 1,
+  "profile_aliases": ["gfx1036", "granite_ridge"],
+  "exec_mode": "functional",
+  "vm": {
+    "arch": "rdna2",
+    "target": "gfx1036",
+    "gpu": {
+      "device": {
+        "gpu_id": 1036,
+        "gfx_target_version": 100306,
+        "ip_versions": [
+          {"hardware_id": 11, "major": 10, "minor": 3, "revision": 6},
+          {"hardware_id": 42, "major": 5, "minor": 2, "revision": 6},
+          {"hardware_id": 108, "major": 7, "minor": 3, "revision": 0}
+        ],
+        "vendor_id": 4098,
+        "device_id": 5056,
+        "family_id": 149,
+        "unique_id": 0,
+        "marketing_name": "AMD Radeon Graphics",
+        "drm_render_minor": 128,
+        "revision_id": 1,
+        "pci_revision_id": 229,
+        "simd_count": 4,
+        "max_waves_per_simd": 16,
+        "num_shader_engines": 1,
+        "num_shader_arrays_per_engine": 1,
+        "num_cu_per_sh": 2,
+        "simd_per_cu": 2,
+        "wave_front_size": 32,
+        "max_slots_scratch_cu": 32,
+        "local_mem_size": 2147483648,
+        "vram_type": 10,
+        "lds_size_kb": 64,
+        "mem_width": 128,
+        "mem_clk_max": 2400,
+        "l1_size_kb": 16,
+        "l1_line_size": 128,
+        "l1_assoc": 0,
+        "l2_size_kb": 256,
+        "l2_line_size": 128,
+        "l2_assoc": 0,
+        "num_sdma_engines": 1,
+        "num_sdma_xgmi_engines": 0,
+        "num_sdma_queues_per_engine": 2,
+        "num_cp_queues": 8,
+        "max_engine_clk_fcompute": 2200,
+        "capability": 675521152,
+        "debug_prop": 1495
+      }
+    }
+  },
+  "topology": {
+    "root": {
+      "name": "soc",
+      "type": "soc",
+      "children": [
+        { "name": "vram", "type": "gpu_memory" },
+        {
+          "name": "xcd[0:1]",
+          "type": "xcd",
+          "children": [
+            { "name": "l2", "type": "l2_cache" },
+            { "name": "cp", "type": "command_processor" },
+            {
+              "name": "se[0:1]",
+              "type": "shader_engine",
+              "children": [
+                {
+                  "name": "cu[0:2]",
+                  "type": "compute_unit",
+                  "config": [
+                    { "key": "num_wf_slots", "value": "32" },
+                    { "key": "sgprs_per_wf", "value": "106" },
+                    { "key": "vgprs_per_wf", "value": "256" },
+                    { "key": "lds_size_kb", "value": "64" }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "links": [
+      {
+        "pattern": "xcd[i].cp.req_[j*2+k] -> xcd[i].se[j].cu[k].cpl",
+        "for_ranges": [
+          { "var_name": "i", "start": 0, "end": 1 },
+          { "var_name": "j", "start": 0, "end": 1 },
+          { "var_name": "k", "start": 0, "end": 2 }
+        ],
+        "latency": 1,
+        "weight": 2
+      },
+      {
+        "pattern": "xcd[i].se[j].cu[k].req -> xcd[i].l2.cpl_[j*2+k]",
+        "for_ranges": [
+          { "var_name": "i", "start": 0, "end": 1 },
+          { "var_name": "j", "start": 0, "end": 1 },
+          { "var_name": "k", "start": 0, "end": 2 }
+        ],
+        "latency": 1,
+        "weight": 10
+      }
+    ]
+  }
+}

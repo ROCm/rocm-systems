@@ -43,6 +43,7 @@ TEST(CodeTargetCApi, EveryBuiltinTargetHasEnumAndStringDecoderSelection) {
       std::pair{ROCJITSU_CODE_TARGET_GFX908, "gfx908"},
       std::pair{ROCJITSU_CODE_TARGET_GFX1010, "gfx1010"},
       std::pair{ROCJITSU_CODE_TARGET_GFX1030, "gfx1030"},
+      std::pair{ROCJITSU_CODE_TARGET_GFX1036, "gfx1036"},
       std::pair{ROCJITSU_CODE_TARGET_GFX1150, "gfx1150"},
       std::pair{ROCJITSU_CODE_TARGET_RV64I, "rv64i"},
   };

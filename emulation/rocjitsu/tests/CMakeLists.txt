@@ -4987,6 +4987,11 @@ rj_add_interposer_test_suite(
     PrimeReexportPreservesVramOwner
     CONFIG "${PROJECT_SOURCE_DIR}/configs/gfx950_mi350x_kmd_2gpu.json"
 )
+rj_add_interposer_test_suite(
+    InterposerDrmTest
+    GraniteRidgeReportsIntegratedGpuProperties
+    CONFIG "${PROJECT_SOURCE_DIR}/configs/gfx1036_granite_ridge.json"
+)
 foreach(_config IN ITEMS gfx1010_rx5700xt gfx1030_rx6800xt)
     rj_add_interposer_test_suite(
         InterposerDrmTest

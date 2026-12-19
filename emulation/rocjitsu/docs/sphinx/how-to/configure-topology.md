@@ -30,6 +30,7 @@ Pre-built configurations ship in the `configs/` directory:
 | `gfx1250_mi455x_kmd_4node_2gpu_if.json` | Four-node, two-GPU-per-node mixed P2P/NET fixture; see the [same-host RCCL gate](https://rocm.github.io/rocm-systems/rocjitsu/same-host-pod-rccl-gate/#run-this-gate) |
 | `gfx1010_rx5700xt.json` | Radeon RX 5700 XT (RDNA1), 40 active compute units |
 | `gfx1030_rx6800xt.json` | Radeon RX 6800 XT (RDNA2), 72 active compute units |
+| `gfx1036_granite_ridge.json` | Granite Ridge integrated Radeon Graphics (RDNA2), 2 compute units and a 2 GiB framebuffer |
 | `gfx1100_w7900.json` | Single RDNA3 GPU (standalone simulation) |
 | `gfx1151_8060s.json` | Single Radeon 8060S with 40 compute units (standalone simulation) |
 | `gfx1201_r9700.json` | Single RDNA4 GPU (standalone simulation) |

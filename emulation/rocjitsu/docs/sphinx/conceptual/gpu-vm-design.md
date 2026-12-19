@@ -179,7 +179,7 @@ architectures and RISC-V:
 | CDNA3 | gfx94x | GFX9 |
 | CDNA4 | gfx950 | GFX9 |
 | RDNA1 | gfx1010 | GFX10 |
-| RDNA2 | gfx1030 | GFX10 |
+| RDNA2 | gfx1030, gfx1036 | GFX10 |
 | RDNA3 | gfx1100 | GFX11 |
 | RDNA3.5 | gfx1150 | GFX11 |
 | RDNA4 | gfx1200 | GFX12 |

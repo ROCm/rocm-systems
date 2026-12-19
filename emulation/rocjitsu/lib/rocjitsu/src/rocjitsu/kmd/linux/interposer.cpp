@@ -6728,7 +6728,8 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
       }
       std::memset(out, 0, info->return_size);
       const uint32_t major = gpu->gfx_target_version / 10000;
-      const bool rdna_compute = gpu->gfx_target_version == 100100 ||
+      const bool granite_ridge = gpu->gfx_target_version == 100306;
+      const bool rdna_compute = granite_ridge || gpu->gfx_target_version == 100100 ||
                                 gpu->gfx_target_version == 100300 || major == 11 ||
                                 gpu->gfx_target_version / 100 == 1200;
 
@@ -6851,18 +6852,24 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
             }
           }
           dev.num_shader_visible_vgprs = major == 10 ? 1024 : 1536;
-          dev.num_tcc_blocks = gpu->mem_width / (major <= 11 ? 16 : 8);
+          // The integrated GPU shares the CPU memory bus. Its width does
+          // not determine the number of graphics cache controllers.
+          dev.num_tcc_blocks = granite_ridge ? 2 : gpu->mem_width / (major <= 11 ? 16 : 8);
           // Cache sizes in this ioctl are KiB, except MALL which is bytes.
           // RADV uses them to size mandatory graphics-queue preamble buffers.
           dev.tcp_cache_size = major == 10 ? 16 : 32;
           dev.sqc_data_cache_size = 16;
           dev.sqc_inst_cache_size = 32;
           dev.gl1c_cache_size = major == 10 ? 128 : 256;
-          dev.gl2c_cache_size = dev.num_tcc_blocks * 256;
+          dev.gl2c_cache_size = granite_ridge ? gpu->l2_size_kb : dev.num_tcc_blocks * 256;
           const uint32_t mall_mb_per_tcc =
               major == 10 ? (gpu->gfx_target_version == 100300 ? 8 : 0) : (major == 11 ? 4 : 2);
           dev.mall_size = uint64_t{dev.num_tcc_blocks} * mall_mb_per_tcc * 1024 * 1024;
           dev.num_rb_pipes = gpu->gfx_target_version == 100100 ? 16 : dev.num_shader_engines * 4;
+          if (granite_ridge) {
+            dev.ids_flags |= AMDGPU_IDS_FLAGS_FUSION;
+            dev.num_rb_pipes = 1;
+          }
           dev.enabled_rb_pipes_mask = util::mask<uint32_t>(std::min(dev.num_rb_pipes, 32u));
           dev.gc_double_offchip_lds_buf = 64;
         }

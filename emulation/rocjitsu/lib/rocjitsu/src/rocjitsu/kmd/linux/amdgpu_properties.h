@@ -139,8 +139,8 @@ inline std::optional<uint32_t> gfx_target_version_from_name(std::string_view nam
 
 constexpr uint32_t external_rev_id_for_gfx_target_version(uint32_t gfx_target_version,
                                                           uint32_t revision_id) {
-  // Navi10/Navi21 offsets from the amdgpu driver's nv_common_early_init.
-  if (gfx_target_version == 100100) {
+  // Navi10, Navi21 and Granite Ridge external ASIC revision offsets.
+  if (gfx_target_version == 100100 || gfx_target_version == 100306) {
     return revision_id + 0x1;
   }
   if (gfx_target_version == 100300) {
@@ -226,6 +226,10 @@ constexpr uint32_t gb_addr_config_for_gfx_target_version(uint32_t gfx_target_ver
   }
   if (gfx_target_version == 100300) {
     return 0x444;
+  }
+  if (gfx_target_version == 100306) {
+    // Granite Ridge integrated graphics report this register value.
+    return 0x42;
   }
   auto ip = decode_gfx_target_version(gfx_target_version);
   if (ip.major == 12 && ip.minor == 0) {

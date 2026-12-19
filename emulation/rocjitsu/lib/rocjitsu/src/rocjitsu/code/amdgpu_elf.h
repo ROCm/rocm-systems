@@ -75,6 +75,7 @@ inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX942 = 0x4c;
 inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX950 = 0x4f;
 inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX1010 = 0x33;
 inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX1030 = 0x36;
+inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX1036 = 0x45;
 inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX1100 = 0x41;
 inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX1150 = 0x43;
 inline constexpr uint32_t EF_AMDGPU_MACH_AMDGCN_GFX1151 = 0x4a;
@@ -135,6 +136,7 @@ inline constexpr rocjitsu::IsaFamily arch_for_elf_mach(uint32_t mach) {
   case EF_AMDGPU_MACH_AMDGCN_GFX1010:
     return rocjitsu::IsaFamily::Rdna1;
   case EF_AMDGPU_MACH_AMDGCN_GFX1030:
+  case EF_AMDGPU_MACH_AMDGCN_GFX1036:
     return rocjitsu::IsaFamily::Rdna2;
   case EF_AMDGPU_MACH_AMDGCN_GFX1100:
     return rocjitsu::IsaFamily::Rdna3;
@@ -171,6 +173,8 @@ inline constexpr const char *elf_mach_name(uint32_t mach) {
     return "gfx1010";
   case EF_AMDGPU_MACH_AMDGCN_GFX1030:
     return "gfx1030";
+  case EF_AMDGPU_MACH_AMDGCN_GFX1036:
+    return "gfx1036";
   case EF_AMDGPU_MACH_AMDGCN_GFX1100:
     return "gfx1100";
   case EF_AMDGPU_MACH_AMDGCN_GFX1150:

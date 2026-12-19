@@ -20,13 +20,13 @@ file(
     "${seed_directory}/seed-????.bin"
 )
 list(LENGTH emitted_seeds emitted_seed_count)
-if(NOT emitted_seed_count EQUAL 13)
+if(NOT emitted_seed_count EQUAL 14)
     message(
         FATAL_ERROR
-        "expected 13 padded seed names, found ${emitted_seed_count}"
+        "expected 14 padded seed names, found ${emitted_seed_count}"
     )
 endif()
-foreach(seed IN ITEMS seed-0000.bin seed-0012.bin)
+foreach(seed IN ITEMS seed-0000.bin seed-0013.bin)
     if(NOT EXISTS "${seed_directory}/${seed}")
         message(FATAL_ERROR "missing emitted seed ${seed}")
     endif()
