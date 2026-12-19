@@ -13,9 +13,11 @@
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4_packet_processor.h"
+#include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/plugins/plugin_config_resolver.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
+#include "util/statistics.h"
 
 #include <gtest/gtest.h>
 
@@ -27,6 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -4693,14 +4696,17 @@ int64_t read_tensor_statistic(const stats::Scope &scope, std::string_view name) 
 // terminal outcome. An unavailable transfer issues once before any data moves;
 // its eventual completion reports the original instruction PC.
 TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
-  class TensorDmaStepObserver final : public ExecutionPlugin {
+  class TensorDmaStepObserver final : public ExecutionPlugin,
+                                      public AmdgpuLdsDestinationWriteObserver {
   public:
     TensorDmaStepObserver() : ExecutionPlugin("tensor-dma-step") {}
+    bool observes_memory_routing() const override { return true; }
     bool observes_tensor_dma_issue() const override { return true; }
     bool observes_tensor_dma_memory_access() const override { return true; }
     void onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObservation &issue,
                                  const amdgpu::Wavefront &) override {
       ++issues;
+      issued = issue.instruction;
       lds_ranges.assign(issue.lds_ranges.begin(), issue.lds_ranges.end());
       if (on_issue) {
         on_issue();
@@ -4710,7 +4716,13 @@ TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
     onAmdgpuTensorDmaMemoryAccess(const amdgpu::TensorDmaMemoryAccessObservation &access) override {
       completion_pcs.push_back(access.pc);
     }
+    void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) override {
+      EXPECT_EQ(&inst, issued);
+      lds_writes.push_back(wf.lds().read32(wf.lds_base()));
+    }
     int issues = 0;
+    const Instruction *issued = nullptr;
+    std::vector<uint32_t> lds_writes;
     std::vector<amdgpu::TensorDmaLdsRange> lds_ranges;
     std::vector<uint64_t> completion_pcs;
     std::function<void()> on_issue;
@@ -4788,6 +4800,7 @@ TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
         EXPECT_EQ(context.wf->state(), amdgpu::WfState::VM_RETRY);
         EXPECT_EQ(destination_value(), kSentinel);
         EXPECT_TRUE(observer->completion_pcs.empty());
+        EXPECT_TRUE(observer->lds_writes.empty());
         EXPECT_EQ(metric("completed"), 0);
         EXPECT_EQ(metric("pending"), 1);
         EXPECT_EQ(metric("retry_depth"), 1);
@@ -4796,6 +4809,8 @@ TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
       const bool failed = outcome == amdgpu::VmAccessOutcome::Faulted;
       EXPECT_EQ(observer->issues, 1);
       EXPECT_EQ(destination_value(), failed ? kSentinel : kValue);
+      EXPECT_EQ(observer->lds_writes,
+                failed || store ? std::vector<uint32_t>{} : std::vector<uint32_t>{kValue});
       EXPECT_EQ(observer->completion_pcs,
                 failed ? std::vector<uint64_t>{} : std::vector<uint64_t>{kCodeAddress});
       EXPECT_EQ(context.wf->is_halted(), failed);

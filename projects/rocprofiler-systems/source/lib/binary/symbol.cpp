@@ -30,6 +30,9 @@ typedef Elf64_Xword Elf64_Relr;
 #include <dwarf.h>
 #include <elf-bfd.h>
 #include <elfutils/libdw.h>
+#include <functional>
+#include <iterator>
+#include <ranges>
 
 #include "common/path.hpp"
 #include "core/binary/fwd.hpp"
@@ -70,6 +73,24 @@ read_inliner_info(bfd* _inp)
     }
 
     return _data;
+}
+
+// Returns the contiguous slice of `_sorted` whose projected address satisfies
+// `_addr.contains(...)`. `_sorted` must be ordered by the projected address. A range
+// matches [low, high); a single address matches only low. Binary search replaces a
+// per-symbol linear scan, which made the line-info load O(symbols x rows).
+template <typename RangeT, typename ProjT>
+auto
+find_contained(RangeT& _sorted, const address_range& _addr, ProjT _proj)
+{
+    auto _begin =
+        std::ranges::lower_bound(_sorted, _addr.low, std::ranges::less{}, _proj);
+    auto _end = _addr.is_range()
+                    ? std::ranges::lower_bound(_begin, std::ranges::end(_sorted),
+                                               _addr.high, std::ranges::less{}, _proj)
+                    : std::ranges::upper_bound(_begin, std::ranges::end(_sorted),
+                                               _addr.low, std::ranges::less{}, _proj);
+    return std::ranges::subrange{ _begin, _end };
 }
 }  // namespace
 
@@ -153,13 +174,11 @@ symbol::operator bool() const
 size_t
 symbol::read_dwarf_entries(const std::deque<dwarf_entry>& _info)
 {
-    for(const auto& itr : _info)
-    {
-        if(address.contains(itr.address))
-        {
-            dwarf_info.emplace_back(itr);
-        }
-    }
+    // _info is sorted by address.low and holds only single-address rows
+    // (see dwarf_entry::process_dwarf), so containment depends on low alone.
+    auto const _matches = find_contained(
+        _info, address, [](const dwarf_entry& _entry) { return _entry.address.low; });
+    dwarf_info.insert(dwarf_info.end(), _matches.begin(), _matches.end());
 
     // make sure the dwarf info is sorted by address (low to high)
     std::ranges::sort(dwarf_info, [](const dwarf_entry& _lhs, const dwarf_entry& _rhs) {
@@ -209,13 +228,9 @@ symbol::read_dwarf_entries(const std::deque<dwarf_entry>& _info)
 size_t
 symbol::read_dwarf_breakpoints(const std::vector<uintptr_t>& _bkpts)
 {
-    for(const auto& itr : _bkpts)
-    {
-        if(address.contains(itr))
-        {
-            breakpoints.emplace_back(itr);
-        }
-    }
+    // _bkpts is sorted ascending by process_dwarf.
+    auto const _matches = find_contained(_bkpts, address, std::identity{});
+    breakpoints.insert(breakpoints.end(), _matches.begin(), _matches.end());
 
     // make sure the breakpoints are sorted low to high
     std::ranges::sort(breakpoints);

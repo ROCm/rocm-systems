@@ -56,8 +56,7 @@ class QueueDescProxy {
  public:
   QueueDescProxy() = default;
 
-  QueueDescProxy(size_t max_queues,
-                 const HIPAllocatorFinegrained& alloc = HIPAllocatorFinegrained())
+  QueueDescProxy(size_t max_queues, const MemoryAllocator& alloc = HIPAllocatorFinegrained())
       : alloc_{alloc}, proxy_{max_queues, alloc_}, max_queues_{max_queues} {
     auto* queue_descs{proxy_.get()};
     for (size_t i{0}; i < max_queues_; i++) {
@@ -77,7 +76,7 @@ class QueueDescProxy {
   __host__ __device__ queue_desc_t* get() { return proxy_.get(); }
 
  private:
-  HIPAllocatorFinegrained alloc_{};
+  MemoryAllocator alloc_{};
   ProxyT proxy_{};
 
   size_t max_queues_{};

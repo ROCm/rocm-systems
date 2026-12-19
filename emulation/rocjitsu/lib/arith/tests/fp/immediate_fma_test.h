@@ -43,8 +43,8 @@ void check_immediate_fma_input_flush(Call call) {
         r.v[1][lane] = MultiplyConstant ? 0U : maximum;
         r.v[2][lane] = 0;
         Literal literal = MultiplyConstant ? Literal(tiny_literal ? 1U : maximum) : Literal(0);
-        ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | flush, Mask(1) << lane, 0, r.v + 2,
-                       r.v, r.v + 1, literal, nullptr),
+        ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | flush, Mask(1) << lane, 0, r.v[2],
+                       r.v[0], r.v[1], literal, nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(r.v[2][lane], flush ? 0U : product);
       }
@@ -91,9 +91,8 @@ void check_immediate_fma_f16(Call entry_point, bool gfx12, const Cases &status_c
   static_assert(Lanes == 32 || Lanes == 64);
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   // Normalize the two ISA operand orders while retaining the immediate's type.
-  auto call = [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-                  const uint32_t *const *a, const uint32_t *const *b, uint16_t immediate,
-                  uint32_t *fp_status) {
+  auto call = [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
+                  const uint32_t *a, const uint32_t *b, uint16_t immediate, uint32_t *fp_status) {
     if constexpr (MultiplyConstant) {
       return entry_point(flags, exec_mask, instruction_flags, d, a, immediate, b, fp_status);
     } else {
@@ -104,10 +103,9 @@ void check_immediate_fma_f16(Call entry_point, bool gfx12, const Cases &status_c
   Registers input = rocjitsu::arith::test::make_fp_inputs<16, Lanes>();
   check_immediate_fma_input_flush<16, Lanes, MultiplyConstant>(call);
   check_fma_simd<16, Lanes>(
-      [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-          const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
-          uint32_t *status) {
-        return call(flags, exec_mask, instruction_flags, d, a, b, uint16_t(c[0][0]), status);
+      [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
+          const uint32_t *a, const uint32_t *b, const uint32_t *c, uint32_t *status) {
+        return call(flags, exec_mask, instruction_flags, d, a, b, uint16_t(c[0]), status);
       },
       {0}, /*check_register_input_flush=*/!MultiplyConstant);
 
@@ -118,7 +116,7 @@ void check_immediate_fma_f16(Call entry_point, bool gfx12, const Cases &status_c
         Mask exec_mask = ~Mask(0);
         uint32_t fp_status = 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
 
-        int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, r.v + 2,
+        int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0], r.v[2],
                           uint16_t(0x3555), &fp_status);
         r.expect_preserved(input, 0, 0);
         EXPECT_EQ(fp_status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0);
@@ -146,8 +144,8 @@ void check_immediate_fma_f16(Call entry_point, bool gfx12, const Cases &status_c
             uint64_t flags = cpu | semantics;
             uint32_t fp_status = 0x80000000U;
 
-            int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
-                              r.v + 2, uint16_t(0x3555), &fp_status);
+            int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0],
+                              r.v[2], uint16_t(0x3555), &fp_status);
             if (!gfx12 &&
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
@@ -191,7 +189,7 @@ void check_immediate_fma_f16(Call entry_point, bool gfx12, const Cases &status_c
           Mask exec_mask = Mask(1) << lane;
           uint32_t fp_status = 0x80000000U;
           ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                         exec_mask, instruction_flags, r.v + 6, r.v, r.v + 2, uint16_t(0x3c01),
+                         exec_mask, instruction_flags, r.v[6], r.v[0], r.v[2], uint16_t(0x3c01),
                          &fp_status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           uint32_t causes = test.causes;
@@ -202,14 +200,14 @@ void check_immediate_fma_f16(Call entry_point, bool gfx12, const Cases &status_c
             rocjitsu::arith::test::write_fp(r.v + 4, lane, 16, test.c, part);
           }
           ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                         exec_mask, instruction_flags, r.v + 6, r.v, r.v + 2, uint16_t(0x3c01),
+                         exec_mask, instruction_flags, r.v[6], r.v[0], r.v[2], uint16_t(0x3c01),
                          &fp_status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(fp_status, 0x40000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
           Registers before = r;
           exec_mask = 0;
           ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                         exec_mask, instruction_flags, r.v + 6, r.v, r.v + 2, uint16_t(0x3c01),
+                         exec_mask, instruction_flags, r.v[6], r.v[0], r.v[2], uint16_t(0x3c01),
                          &fp_status),
                     RJ_INTERNAL_ARITH_SUCCESS);
           r.expect_preserved(before, 0, 0);
@@ -261,9 +259,8 @@ void check_immediate_fma_f32(Call entry_point, bool gfx12) {
   static_assert(Lanes == 32 || Lanes == 64);
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   // Normalize the two ISA operand orders while retaining the immediate's type.
-  auto call = [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-                  const uint32_t *const *a, const uint32_t *const *b, uint32_t immediate,
-                  uint32_t *fp_status) {
+  auto call = [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
+                  const uint32_t *a, const uint32_t *b, uint32_t immediate, uint32_t *fp_status) {
     if constexpr (MultiplyConstant) {
       return entry_point(flags, exec_mask, instruction_flags, d, a, immediate, b, fp_status);
     } else {
@@ -283,7 +280,7 @@ void check_immediate_fma_f32(Call entry_point, bool gfx12) {
       r.v[2][0] = MultiplyConstant ? 0xbf800000U : 0x3f800001U;
       uint32_t status = 0x80000000U;
       ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | rounding, Mask(1), 0,
-                     r.v + 6, r.v, r.v + 2, MultiplyConstant ? 0x3f800001U : 0xbf800000U, &status),
+                     r.v[6], r.v[0], r.v[2], MultiplyConstant ? 0x3f800001U : 0xbf800000U, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[6][0], rounding == RJ_INTERNAL_ARITH_FP_ROUND_UP ? 0x34800001U : 0x34800000U);
       EXPECT_EQ(status, 0x80000000U);
@@ -296,7 +293,7 @@ void check_immediate_fma_f32(Call entry_point, bool gfx12) {
     uint32_t status = 0;
     int result = call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                           RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
-                      Mask(1), 0, r.v + 6, r.v, r.v + 2, 0x3f800000U, &status);
+                      Mask(1), 0, r.v[6], r.v[0], r.v[2], 0x3f800000U, &status);
     ASSERT_EQ(result, gfx12 ? RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS : RJ_INTERNAL_ARITH_SUCCESS);
     if (!gfx12) {
       EXPECT_EQ(r.v[6][0], 0x40000000U);
@@ -312,17 +309,16 @@ void check_immediate_fma_f32(Call entry_point, bool gfx12) {
       r.v[2][0] = 0x7f800000U;
       uint32_t status = 0x80000000U;
       ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(1), 0,
-                     r.v + 6, r.v, r.v + 2, 0x40490fdbU, &status),
+                     r.v[6], r.v[0], r.v[2], 0x40490fdbU, &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[6][0], MultiplyConstant ? 0x7f800000U : 0xffc00000U);
       EXPECT_EQ(status, MultiplyConstant ? 0x80000000U : 0x80000001U);
     }
   }
   check_fma_simd<32, Lanes>(
-      [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-          const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
-          uint32_t *status) {
-        return call(flags, exec_mask, instruction_flags, d, a, b, uint32_t(c[0][0]), status);
+      [&](uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
+          const uint32_t *a, const uint32_t *b, const uint32_t *c, uint32_t *status) {
+        return call(flags, exec_mask, instruction_flags, d, a, b, uint32_t(c[0]), status);
       },
       {0}, /*check_register_input_flush=*/!MultiplyConstant);
 
@@ -333,7 +329,7 @@ void check_immediate_fma_f32(Call entry_point, bool gfx12) {
         Mask exec_mask = ~Mask(0);
         uint32_t fp_status = 0x80000000U;
 
-        int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, r.v + 2,
+        int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0], r.v[2],
                           0x3eaaaaabU, &fp_status);
         r.expect_preserved(input, 0, 0);
         EXPECT_EQ(fp_status, 0x80000000U);
@@ -359,8 +355,8 @@ void check_immediate_fma_f32(Call entry_point, bool gfx12) {
             uint64_t flags = cpu | semantics;
             uint32_t fp_status = 0x80000000U;
 
-            int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
-                              r.v + 2, 0x3eaaaaabU, &fp_status);
+            int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset], r.v[0],
+                              r.v[2], 0x3eaaaaabU, &fp_status);
             if (!gfx12 &&
                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);

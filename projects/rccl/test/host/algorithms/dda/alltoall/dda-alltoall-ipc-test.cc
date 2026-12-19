@@ -31,17 +31,19 @@ void* const kSendbuff = reinterpret_cast<void*>(0x1000);
 void* const kRecvbuff = reinterpret_cast<void*>(0x2000);
 const hipStream_t kStream = reinterpret_cast<hipStream_t>(0x88);
 const hipEvent_t kStopEvent = reinterpret_cast<hipEvent_t>(0x77);
-// One 512-thread block of 16 B loads covers 8 KiB per peer; below that the kernel stages the copy itself.
+// One 512-thread block of 16 B loads covers 8 KiB per peer; above that the grid has more than one block.
 constexpr size_t kSingleBlockFloats = 8192 / 4;
+// Up to 512 KiB per peer the kernel stages the copy itself; above it the host copies into scratch first.
+constexpr size_t kCutoffFloats = (512u << 10) / 4;
 
 template <bool kStagingCopyInKernel>
 const void* Kernel() {
   return KernelPtr(&dda::common::ddaAllToAllIpc<int8_t, 8, false, kStagingCopyInKernel>);
 }
 
-template <bool kStagingCopyInKernel, bool kBanked, bool kAligned>
+template <bool kStagingCopyInKernel, bool kBanked, bool kAligned, bool kInPlace = false>
 const void* KernelOf() {
-  return KernelPtr(&dda::common::ddaAllToAllIpc<int8_t, 8, false, kStagingCopyInKernel, kBanked, kAligned>);
+  return KernelPtr(&dda::common::ddaAllToAllIpc<int8_t, 8, false, kStagingCopyInKernel, kBanked, kAligned, kInPlace>);
 }
 
 void* Addr(uintptr_t a) { return reinterpret_cast<void*>(a); }
@@ -181,27 +183,66 @@ TEST_F(DdaAlltoallIpcMicrotest, Launch_SingleBlockPayloadStagesInsideTheKernel) 
   EXPECT_TRUE(copies_.empty());
 }
 
-TEST_F(DdaAlltoallIpcMicrotest, Launch_LargerPayloadIsStagedIntoScratchBeforeTheKernel) {
-  ASSERT_EQ(Run(kSingleBlockFloats), ncclSuccess);
-  ASSERT_EQ(g_ddaLaunches.size(), 1u);
-  EXPECT_EQ(g_ddaLaunches[0].kernel, Kernel<false>());
+// Multi-block grids stage inside the kernel up to and including the per-peer cutoff.
+// kSingleBlockFloats itself (exactly 8 KiB per peer) is still one block, so start one 16 B step above it.
+TEST_F(DdaAlltoallIpcMicrotest, Launch_MultiBlockPayloadAlsoStagesInsideTheKernel) {
+  for (size_t count : {kSingleBlockFloats + 4, kSingleBlockFloats * 8, kCutoffFloats}) {
+    g_ddaLaunches.clear();
+    ASSERT_EQ(Run(count), ncclSuccess);
+    ASSERT_EQ(g_ddaLaunches.size(), 1u);
+    EXPECT_EQ(g_ddaLaunches[0].kernel, Kernel<true>()) << "count " << count;
+    EXPECT_GT(g_ddaLaunches[0].grid.x, 1u) << "count " << count;
+  }
+  EXPECT_TRUE(copies_.empty());
+}
+
+TEST_F(DdaAlltoallIpcMicrotest, Launch_AboveThePerPeerCutoffIsStagedIntoScratchBeforeTheKernel) {
+  ASSERT_EQ(Run(kCutoffFloats + 4), ncclSuccess);
   ASSERT_EQ(copies_.size(), 1u);
   EXPECT_EQ(copies_[0].dst, comm().ddaScratch);
   EXPECT_EQ(copies_[0].src, kSendbuff);
-  EXPECT_EQ(copies_[0].bytes, 8 * kSingleBlockFloats * 4);
+  EXPECT_EQ(copies_[0].bytes, 8 * (kCutoffFloats + 4) * 4);
   EXPECT_EQ(copies_[0].kind, hipMemcpyDeviceToDevice);
   EXPECT_EQ(copies_[0].stream, kStream);
   EXPECT_EQ(copies_[0].launchesBefore, 0u);
+  ASSERT_EQ(g_ddaLaunches.size(), 1u);
+  EXPECT_EQ(g_ddaLaunches[0].kernel, Kernel<false>());
+  EXPECT_EQ(g_ddaLaunches[0].grid.x, 24u);
 }
 
+// The cutoff is on bytes per peer, so a 2-byte type reaches it at twice the element count.
+TEST_F(DdaAlltoallIpcMicrotest, Launch_CutoffIsPerPeerBytesNotElements) {
+  ASSERT_EQ(Run(kCutoffFloats * 2, ncclFloat16), ncclSuccess);
+  EXPECT_TRUE(copies_.empty());
+  ASSERT_EQ(Run(kCutoffFloats * 2 + 8, ncclBfloat16), ncclSuccess);
+  ASSERT_EQ(copies_.size(), 1u);
+  EXPECT_EQ(copies_[0].bytes, 8 * (kCutoffFloats * 2 + 8) * 2);
+  ASSERT_EQ(g_ddaLaunches.size(), 2u);
+  EXPECT_EQ(g_ddaLaunches[0].kernel, Kernel<true>());
+  EXPECT_EQ(g_ddaLaunches[1].kernel, Kernel<false>());
+}
+
+TEST_F(DdaAlltoallIpcMicrotest, Staging_InKernelUpToAndIncludingTheCutoff) {
+  using dda::common::DdaA2aIpcStaging;
+  using dda::common::ddaAlltoAllIpcStaging;
+  EXPECT_EQ(dda::common::kDdaA2aIpcKernelCopyMaxBytes, 512u << 10);
+  EXPECT_EQ(ddaAlltoAllIpcStaging(16, 1), DdaA2aIpcStaging::InKernel);
+  EXPECT_EQ(ddaAlltoAllIpcStaging(kCutoffFloats, 4), DdaA2aIpcStaging::InKernel);
+  EXPECT_EQ(ddaAlltoAllIpcStaging(kCutoffFloats + 4, 4), DdaA2aIpcStaging::HostPreCopy);
+  // The default 4 MiB AlltoAll cap at 8 ranks lands exactly on the cutoff.
+  EXPECT_EQ(ddaAlltoAllIpcStaging((4u << 20) / 8, 1), DdaA2aIpcStaging::InKernel);
+}
+
+// The stop event is taken before the staging copy, so a failed copy still consumes it.
 TEST_F(DdaAlltoallIpcMicrotest, Launch_StagingCopyErrorIsReportedWithoutLaunching) {
   g_hipMemcpyAsync = [](void*, const void*, size_t, hipMemcpyKind, hipStream_t) { return hipErrorInvalidValue; };
-  EXPECT_EQ(Run(kSingleBlockFloats), ncclUnhandledCudaError);
+  EXPECT_EQ(Run(kCutoffFloats + 4), ncclUnhandledCudaError);
   EXPECT_TRUE(g_ddaLaunches.empty());
+  EXPECT_EQ(comm().addonStopEvent, nullptr);
 }
 
 TEST_F(DdaAlltoallIpcMicrotest, Launch_PassesBuffersPerPeerBytesRankAndBarrier) {
-  for (size_t count : {size_t{8}, kSingleBlockFloats * 2}) {
+  for (size_t count : {size_t{8}, kSingleBlockFloats * 2, kCutoffFloats * 2 + 8}) {
     g_ddaLaunches.clear();
     comm().addonStopEvent = kStopEvent;
     ASSERT_EQ(Run(count, ncclFloat16), ncclSuccess);
@@ -256,24 +297,56 @@ TEST_F(DdaAlltoallIpcMicrotest, Launch_AlignedInstanceFollowsTheBuffersThisRankT
   EXPECT_EQ(kernelFor(kSendbuff, kRecvbuff, 4), (KernelOf<true, false, true>()));
   EXPECT_EQ(kernelFor(Addr(0x1004), kRecvbuff, 4), (KernelOf<true, false, false>()));
   EXPECT_EQ(kernelFor(kSendbuff, Addr(0x2008), 4), (KernelOf<true, false, false>()));
-  EXPECT_EQ(kernelFor(Addr(0x1004), kRecvbuff, kSingleBlockFloats), (KernelOf<false, false, true>()));
-  EXPECT_EQ(kernelFor(kSendbuff, Addr(0x2002), kSingleBlockFloats), (KernelOf<false, false, false>()));
+  EXPECT_EQ(kernelFor(Addr(0x1004), kRecvbuff, kCutoffFloats + 4), (KernelOf<false, false, true>()));
+  EXPECT_EQ(kernelFor(kSendbuff, Addr(0x2002), kCutoffFloats + 4), (KernelOf<false, false, false>()));
   comm().ddaIpcBarrierState = BankedBarrierState<DdaIpcBarrierState>(8u << 20, kStagingBankPeerPtrsDev);
   EXPECT_EQ(kernelFor(kSendbuff, Addr(0x2004), 4), (KernelOf<true, true, false>()));
   EXPECT_EQ(kernelFor(kSendbuff, kRecvbuff, 4), (KernelOf<true, true, true>()));
 }
 
-// In-kernel staging is banked; the host copy keeps the unbanked scratch and its trailing barrier.
+// In place, each in-kernel copy instance has a kInPlace twin; the host copy leaves the kernel no sendbuff to read.
+TEST_F(DdaAlltoallIpcMicrotest, Launch_InPlaceInKernelCopyLaunchesTheInPlaceInstance) {
+  const auto kernelFor = [&](const void* send, void* recv, size_t count) {
+    g_ddaLaunches.clear();
+    EXPECT_EQ(ncclAllToAllDdaIpc(send, recv, count, ncclFloat32, mock_.get(), kStream), ncclSuccess);
+    EXPECT_EQ(g_ddaLaunches.size(), 1u);
+    EXPECT_EQ(g_ddaLaunches.at(0).Arg<const int8_t*>(3), send);
+    EXPECT_EQ(g_ddaLaunches.at(0).Arg<int8_t*>(1), recv);
+    return g_ddaLaunches.at(0).kernel;
+  };
+  ASSERT_NE((KernelOf<true, false, true, true>()), (KernelOf<true, false, true>()));
+  for (size_t count : {size_t{4}, kCutoffFloats}) {
+    EXPECT_EQ(kernelFor(kRecvbuff, kRecvbuff, count), (KernelOf<true, false, true, true>())) << count;
+    EXPECT_EQ(kernelFor(Addr(0x2004), Addr(0x2004), count), (KernelOf<true, false, false, true>())) << count;
+    EXPECT_EQ(kernelFor(kSendbuff, kRecvbuff, count), (KernelOf<true, false, true>())) << count;
+    EXPECT_EQ(kernelFor(Addr(0x1004), kRecvbuff, count), (KernelOf<true, false, false>())) << count;
+  }
+  EXPECT_EQ(kernelFor(kRecvbuff, kRecvbuff, kCutoffFloats + 4), (KernelOf<false, false, true>()));
+  EXPECT_EQ(kernelFor(Addr(0x2004), Addr(0x2004), kCutoffFloats + 4), (KernelOf<false, false, false>()));
+  ASSERT_EQ(copies_.size(), 2u);
+  EXPECT_EQ(copies_[0].src, kRecvbuff);
+  comm().ddaIpcBarrierState = BankedBarrierState<DdaIpcBarrierState>(8u << 20, kStagingBankPeerPtrsDev);
+  EXPECT_EQ(kernelFor(kRecvbuff, kRecvbuff, 4), (KernelOf<true, true, true, true>()));
+  EXPECT_EQ(kernelFor(Addr(0x2004), Addr(0x2004), 4), (KernelOf<true, true, false, true>()));
+  EXPECT_EQ(kernelFor(kSendbuff, kRecvbuff, 4), (KernelOf<true, true, true>()));
+  EXPECT_EQ(kernelFor(kSendbuff, Addr(0x2004), 4), (KernelOf<true, true, false>()));
+}
+
+// In-kernel staging is banked at every grid size; the host copy keeps the unbanked scratch and its trailing barrier.
 TEST_F(DdaAlltoallIpcMicrotest, Launch_BankedScratchBanksOnlyTheInKernelCopy) {
   comm().ddaIpcBarrierState = BankedBarrierState<DdaIpcBarrierState>(8u << 20, kStagingBankPeerPtrsDev);
   ASSERT_EQ(Run(kSingleBlockFloats - 4), ncclSuccess);
-  ASSERT_EQ(Run(kSingleBlockFloats), ncclSuccess);
-  ASSERT_EQ(g_ddaLaunches.size(), 2u);
-  EXPECT_EQ(g_ddaLaunches[0].kernel, KernelPtr(&dda::common::ddaAllToAllIpc<int8_t, 8, false, true, true>));
-  EXPECT_EQ(g_ddaLaunches[0].Arg<int8_t**>(0), kStagingBankPeerPtrsDev);
-  EXPECT_TRUE(SameBarrier(g_ddaLaunches[0].Arg<IpcGpuBarrier>(5), comm().ddaIpcBarrierState->barrierHost));
-  EXPECT_EQ(g_ddaLaunches[1].kernel, Kernel<false>());
-  EXPECT_EQ(g_ddaLaunches[1].Arg<int8_t**>(0), comm().ddaPeerPtrsDev);
+  ASSERT_EQ(Run(kSingleBlockFloats * 2), ncclSuccess);
+  ASSERT_EQ(Run(kCutoffFloats + 4), ncclSuccess);
+  ASSERT_EQ(g_ddaLaunches.size(), 3u);
+  for (size_t i = 0; i < 2; ++i) {
+    EXPECT_EQ(g_ddaLaunches[i].kernel, KernelPtr(&dda::common::ddaAllToAllIpc<int8_t, 8, false, true, true>)) << i;
+    EXPECT_EQ(g_ddaLaunches[i].Arg<int8_t**>(0), kStagingBankPeerPtrsDev) << i;
+    EXPECT_TRUE(SameBarrier(g_ddaLaunches[i].Arg<IpcGpuBarrier>(5), comm().ddaIpcBarrierState->barrierHost)) << i;
+  }
+  EXPECT_GT(g_ddaLaunches[1].grid.x, 1u);
+  EXPECT_EQ(g_ddaLaunches[2].kernel, Kernel<false>());
+  EXPECT_EQ(g_ddaLaunches[2].Arg<int8_t**>(0), comm().ddaPeerPtrsDev);
   ASSERT_EQ(copies_.size(), 1u);
   EXPECT_EQ(copies_[0].dst, comm().ddaScratch);
 }
@@ -325,13 +398,13 @@ TEST_F(DdaAlltoallIpcMicrotest, Launch_GeomRuleIsClamped) {
 
 // A rule moves the grid only: the in-kernel and host-staged choice and banking stay with the chunk size.
 TEST_F(DdaAlltoallIpcMicrotest, Launch_GeomRuleKeepsTheStagingChoice) {
-  const rcclArchThresholds table = IpcGeomTable(ncclFuncAlltoAll, {{256u << 10, 4, 256}});
+  const rcclArchThresholds table = IpcGeomTable(ncclFuncAlltoAll, {{8u << 20, 4, 256}});
   g_rcclDdaIpcGeomTable = [&](const ncclComm*) { return &table; };
   comm().ddaIpcBarrierState = BankedBarrierState<DdaIpcBarrierState>(8u << 20, kStagingBankPeerPtrsDev);
   EXPECT_EQ(RunGeom(mock_.get(), kSingleBlockFloats - 4), std::make_pair(4u, 256u));
   EXPECT_EQ(g_ddaLaunches.at(0).kernel, KernelPtr(&dda::common::ddaAllToAllIpc<int8_t, 8, false, true, true>));
   EXPECT_EQ(g_ddaLaunches.at(0).Arg<int8_t**>(0), kStagingBankPeerPtrsDev);
-  EXPECT_EQ(RunGeom(mock_.get(), kSingleBlockFloats), std::make_pair(4u, 256u));
+  EXPECT_EQ(RunGeom(mock_.get(), kCutoffFloats + 4), std::make_pair(4u, 256u));
   EXPECT_EQ(g_ddaLaunches.at(0).kernel, Kernel<false>());
   EXPECT_EQ(g_ddaLaunches.at(0).Arg<int8_t**>(0), comm().ddaPeerPtrsDev);
 }

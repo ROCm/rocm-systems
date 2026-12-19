@@ -319,7 +319,7 @@ public:
                             .address = address,
                             .contiguous_bytes = 4096 - address,
                             .mtype = Mtype::RW,
-                            .gfx12_pte_mtype = Gfx12PteMtype::NC,
+                            .gfx_pte_mtype = GfxPteMtype::NC,
                             .permissions = {.readable = true, .writable = true}}};
   }
 };

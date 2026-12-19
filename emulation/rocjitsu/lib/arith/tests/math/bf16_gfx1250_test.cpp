@@ -16,8 +16,7 @@
 
 namespace {
 using namespace rocjitsu::arith::test;
-using Call = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                     uint32_t *);
+using Call = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *, const uint32_t *, uint32_t *);
 
 // Compare inherited numeric results with the established FP32 API and explicit truncation.
 void check(Call call, Call reference) {
@@ -47,11 +46,9 @@ void check(Call call, Call reference) {
             wide[lane] ^= 0x80000000U;
           }
         }
-        const uint32_t *source[] = {wide.data()};
-        uint32_t *dest[] = {result.data()};
         if (reference) {
           ASSERT_EQ(reference(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, UINT32_MAX, 0,
-                              dest, source, nullptr),
+                              result.data(), wide.data(), nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
         } else {
           for (int lane = 0; lane < 32; ++lane) {
@@ -69,8 +66,7 @@ void check(Call call, Call reference) {
             }
             std::array<uint32_t, 32> output;
             output.fill(0xdeadbeefU);
-            uint32_t *d[] = {alias ? storage.data() : output.data()};
-            const uint32_t *a[] = {storage.data()};
+            uint32_t *d = alias ? storage.data() : output.data();
             const auto before = alias ? storage : output;
             uint32_t status = 0x12345678;
             constexpr uint32_t exec_mask = 0x55555555U;
@@ -78,7 +74,7 @@ void check(Call call, Call reference) {
                 call(cpu | semantics, exec_mask,
                      mode |
                          (high ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D : 0),
-                     d, a, &status),
+                     d, storage.data(), &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(status, 0x12345678U);
             for (int lane = 0; lane < 32; ++lane) {
@@ -99,14 +95,14 @@ void check(Call call, Call reference) {
                                       : before[lane];
               if ((exec_mask & (1U << lane))) {
                 const int shift = high ? 16 : 0;
-                expect_f32(((d[0][lane] >> shift) & 0xffffU) << 16,
+                expect_f32(((d[lane] >> shift) & 0xffffU) << 16,
                            std::bit_cast<float>(uint32_t(half) << 16),
                            RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
                            /*atol=*/2e-38, /*rtol=*/1e-2);
-                EXPECT_EQ(d[0][lane] & (high ? 0xffffU : 0xffff0000U),
+                EXPECT_EQ(d[lane] & (high ? 0xffffU : 0xffff0000U),
                           before[lane] & (high ? 0xffffU : 0xffff0000U));
               } else {
-                EXPECT_EQ(d[0][lane], expected) << "lane " << lane;
+                EXPECT_EQ(d[lane], expected) << "lane " << lane;
               }
             }
           }
@@ -168,10 +164,8 @@ TEST(Gfx1250Bf16Math, Tanh) { check(rj_internal_arith_v_tanh_bf16_w32_gfx1250, n
 // A literal witness prevents accidentally replacing truncation with BF16 RNE.
 TEST(Gfx1250Bf16Math, TruncatingReciprocal) {
   uint32_t input[32] = {0x4040}, output[32]{};
-  const uint32_t *a[] = {input};
-  uint32_t *d[] = {output};
   ASSERT_EQ(rj_internal_arith_v_rcp_bf16_w32_gfx1250(
-                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 1, 0, d, a, nullptr),
+                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 1, 0, output, input, nullptr),
             RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(output[0], 0x3eaaU);
 }

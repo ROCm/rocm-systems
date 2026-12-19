@@ -5,6 +5,7 @@
 #include "common/cpu.h"
 #include "common/floating_point.h"
 #include "common/matrix_formats.h"
+#include "common/registers.h"
 #include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
@@ -158,7 +159,8 @@ template <int M, int Block = 0, typename Entry> void arithmetic(Entry entry) {
             if constexpr (Block != 0) {
               const uint32_t *sa[] = {storage[Scale].data(), storage[Scale + 1].data()};
               const uint32_t *sb[] = {storage[Scale + 2].data(), storage[Scale + 3].data()};
-              status = entry(cpu | semantics, controls, d, a, b, c, sa, sb);
+              status = entry(cpu | semantics, controls, d, a, b, c, RegisterOperand{sa},
+                             RegisterOperand{sb});
             } else {
               status = entry(cpu | semantics, controls, d, a, b, c);
             }
@@ -378,7 +380,7 @@ void check_fallback_and_edges(Entry entry, uint64_t controls, bool zero_ab, bool
     int status;
     if constexpr (Block != 0) {
       status = entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, controls, d_ptrs, a_ptrs, b_ptrs,
-                     c_ptrs, sa_ptrs, sb_ptrs);
+                     c_ptrs, RegisterOperand{sa_ptrs}, RegisterOperand{sb_ptrs});
     } else {
       status =
           entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, controls, d_ptrs, a_ptrs, b_ptrs, c_ptrs);

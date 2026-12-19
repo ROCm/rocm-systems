@@ -74,7 +74,7 @@ RegisterEffects register_effects(const Instruction &inst, rocjitsu::IsaFamily ar
     if (!op) {
       continue;
     }
-    auto ref = WaitcheckTarget::register_operand(*op, arch);
+    auto ref = WaitcheckTarget::source_register(inst, i, arch);
     if (!ref) {
       continue;
     }
@@ -87,7 +87,9 @@ RegisterEffects register_effects(const Instruction &inst, rocjitsu::IsaFamily ar
     if (i == 0 && scalar_address && ref->cls == RegClass::VGPR) {
       ref->width = 1;
     }
-    effects.uses.expand(wave_sized_register(*op, *ref, wave_size));
+    const auto source = wave_sized_register(*op, *ref, wave_size);
+    effects.uses.expand(source);
+    WaitcheckTarget::add_cross_bank_use(effects.uses, source, inst, arch);
   }
   inst.implicit_uses(effects.uses);
   if (inst.flags() & WRITES_EXEC) {
@@ -292,7 +294,7 @@ private:
 
   util::Result check_dependencies(const Instruction &inst, const RegisterEffects &effects,
                                   std::span<const ClassifiedEvent> current, uint64_t offset) {
-    for (const auto &pending : state_.pending) {
+    for (const auto &pending : state_.pending.all()) {
       for (const auto &event : pending) {
         if ((event.counter == WaitCounterKind::VaVdst && (inst.flags() & VALU)) ||
             !Ops::checks_scalar_source(event.kind, inst)) {
@@ -301,13 +303,13 @@ private:
         std::optional<RegisterRef> reg;
         auto access = WaitcheckAccess::Read;
         if (event.check_uses) {
-          reg = event.regs.first_intersection(effects.uses, nullptr, cpu_flags_);
+          reg = event.regs.get().first_intersection(effects.uses, nullptr, cpu_flags_);
         }
         if (!reg && event.check_defs) {
           // Outstanding results also protect their physical destinations
           // from unordered writes, regardless of earlier register contents.
           if (!Ops::ordered_waw(event, current, arch_)) {
-            reg = event.regs.first_intersection(effects.defs, nullptr, cpu_flags_);
+            reg = event.regs.get().first_intersection(effects.defs, nullptr, cpu_flags_);
           }
           access = WaitcheckAccess::Write;
         }
@@ -327,7 +329,7 @@ private:
           return util::Result::failure();
         }
         report_.diagnostics.push_back({event.section_offset, offset, event.counter, *reg, access,
-                                       count.value(), event.instruction, inst.disassemble(),
+                                       count.value(), event.instruction.str(), inst.disassemble(),
                                        std::move(wait).value()});
       }
     }
@@ -339,24 +341,27 @@ private:
     PendingEvent event;
     event.counter = classification.counter;
     event.kind = classification.kind;
+    event.point_sample_accel = classification.point_sample_accel;
     if (event.kind == WaitEventKind::ValuMatrix) {
       event.wmma_wait_states = WaitcheckTarget::wmma_valu_wait_states(inst, arch_, target_);
     }
-    event.regs = registers_for_event(classification, effects, inst);
+    EventOperands operands;
+    operands.regs = registers_for_event(classification, effects, inst);
     if (event.counter == WaitCounterKind::VmVsrc &&
         event.kind != WaitEventKind::Gfx10ScalarSource) {
       if (state_.expert_exec_empty) {
-        event.regs = {};
+        operands.regs = {};
       }
-      event.implies_active_exec = !event.regs.none();
+      event.implies_active_exec = !operands.regs.none();
     }
     event.check_uses = classification.check_uses;
     event.check_defs = classification.check_defs;
     event.check_exec_defs = classification.check_exec_defs;
-    event.special_reg = classification.special_reg;
-    if (event.special_reg) {
-      event.regs.expand(*event.special_reg);
+    operands.special_reg = classification.special_reg;
+    if (operands.special_reg) {
+      operands.regs.expand(*operands.special_reg);
     }
+    event.regs = EventRegisters(operands);
     event.section_offset = offset;
     event.instruction = inst.disassemble();
     const auto idx = Ops::counter_index(event.counter);
@@ -382,7 +387,7 @@ private:
                     Ops::ordered_xdl(inst, event.kind, target_, options_.wave_size));
     // Counter-only operations must age older requests without accumulating a
     // dependency record of their own (notably long sequences of stores).
-    if (!event.regs.none() || event.check_exec_defs || event.special_reg) {
+    if (!event.regs.none() || event.check_exec_defs || operands.special_reg) {
       state_.pending[idx].push_back(std::move(event));
     }
     return util::Result::success();
@@ -408,7 +413,7 @@ private:
     }
     std::optional<uint32_t> count;
     for (const auto &event : state_.pending[Ops::counter_index(WaitCounterKind::X)]) {
-      if (Ops::is_xcnt_vmem_event(event) && event.regs.intersects(effects.defs)) {
+      if (Ops::is_xcnt_vmem_event(event) && event.regs.get().intersects(effects.defs)) {
         count = count ? std::min(*count, event.min_younger) : event.min_younger;
       }
     }

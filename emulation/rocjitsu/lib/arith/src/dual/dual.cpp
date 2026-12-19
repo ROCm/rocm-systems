@@ -18,9 +18,8 @@
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_fmac_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          uint32_t *trapsts) {
+                                          uint64_t instruction_flags, uint32_t *d,
+                                          const uint32_t *a, const uint32_t *b, uint32_t *trapsts) {
   if (instruction_flags) {
     const int error = rj_internal_arith_v_fmac_f32_w32_gfx10(flags, 0, 0, d, a, b, trapsts);
     return error ? error : RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -32,8 +31,8 @@ int rj_internal_arith_v_dual_fmac_f32_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_fmac_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                                uint64_t instruction_flags, uint32_t *const *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                uint64_t instruction_flags, uint32_t *d,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *excp_flag_user) {
   if (instruction_flags) {
     int error = rj_internal_arith_v_fmac_f32_w32_gfx12(flags, 0, 0, d, a, b, excp_flag_user);
@@ -46,9 +45,9 @@ int rj_internal_arith_v_dual_fmac_f32_w32_gfx12(uint64_t flags, uint32_t exec_ma
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_fmaak_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
-                                           uint32_t literal, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, const uint32_t *b, uint32_t literal,
+                                           uint32_t *trapsts) {
   if (instruction_flags) {
     const int error =
         rj_internal_arith_v_fmaak_f32_w32_gfx10(flags, 0, 0, d, a, b, literal, trapsts);
@@ -61,8 +60,8 @@ int rj_internal_arith_v_dual_fmaak_f32_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_fmaak_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
                                                  uint32_t literal, uint32_t *excp_flag_user) {
   if (instruction_flags) {
     int error =
@@ -77,9 +76,9 @@ int rj_internal_arith_v_dual_fmaak_f32_w32_gfx12(uint64_t flags, uint32_t exec_m
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_fmamk_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, uint32_t literal,
-                                           const uint32_t *const *b, uint32_t *trapsts) {
+                                           uint64_t instruction_flags, uint32_t *d,
+                                           const uint32_t *a, uint32_t literal, const uint32_t *b,
+                                           uint32_t *trapsts) {
   if (instruction_flags) {
     const int error =
         rj_internal_arith_v_fmamk_f32_w32_gfx10(flags, 0, 0, d, a, literal, b, trapsts);
@@ -92,10 +91,9 @@ int rj_internal_arith_v_dual_fmamk_f32_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_fmamk_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, uint32_t literal,
-                                                 const uint32_t *const *b,
-                                                 uint32_t *excp_flag_user) {
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, uint32_t literal,
+                                                 const uint32_t *b, uint32_t *excp_flag_user) {
   if (instruction_flags) {
     int error =
         rj_internal_arith_v_fmamk_f32_w32_gfx12(flags, 0, 0, d, a, literal, b, excp_flag_user);
@@ -109,9 +107,8 @@ int rj_internal_arith_v_dual_fmamk_f32_w32_gfx12(uint64_t flags, uint32_t exec_m
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_mul_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         uint32_t *trapsts) {
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         const uint32_t *b, uint32_t *trapsts) {
   if (instruction_flags) {
     const int error = rj_internal_arith_v_mul_f32_w32_gfx10(flags, 0, 0, d, a, b, trapsts);
     return error ? error : RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -123,8 +120,8 @@ int rj_internal_arith_v_dual_mul_f32_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_mul_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   if (instruction_flags) {
     int error = rj_internal_arith_v_mul_f32_w32_gfx12(flags, 0, 0, d, a, b, excp_flag_user);
@@ -137,9 +134,8 @@ int rj_internal_arith_v_dual_mul_f32_w32_gfx12(uint64_t flags, uint32_t exec_mas
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_add_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         uint32_t *trapsts) {
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         const uint32_t *b, uint32_t *trapsts) {
   if (instruction_flags) {
     const int error = rj_internal_arith_v_add_f32_w32_gfx10(flags, 0, 0, d, a, b, trapsts);
     return error ? error : RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -151,8 +147,8 @@ int rj_internal_arith_v_dual_add_f32_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_add_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   if (instruction_flags) {
     int error = rj_internal_arith_v_add_f32_w32_gfx12(flags, 0, 0, d, a, b, excp_flag_user);
@@ -165,9 +161,8 @@ int rj_internal_arith_v_dual_add_f32_w32_gfx12(uint64_t flags, uint32_t exec_mas
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_sub_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         uint32_t *trapsts) {
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         const uint32_t *b, uint32_t *trapsts) {
   if (instruction_flags) {
     const int error = rj_internal_arith_v_sub_f32_w32_gfx10(flags, 0, 0, d, a, b, trapsts);
     return error ? error : RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -179,8 +174,8 @@ int rj_internal_arith_v_dual_sub_f32_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_sub_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                               uint64_t instruction_flags, uint32_t *const *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               uint64_t instruction_flags, uint32_t *d,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *excp_flag_user) {
   if (instruction_flags) {
     int error = rj_internal_arith_v_sub_f32_w32_gfx12(flags, 0, 0, d, a, b, excp_flag_user);
@@ -193,8 +188,8 @@ int rj_internal_arith_v_dual_sub_f32_w32_gfx12(uint64_t flags, uint32_t exec_mas
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_subrev_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, const uint32_t *b,
                                             uint32_t *trapsts) {
   if (instruction_flags) {
     const int error = rj_internal_arith_v_subrev_f32_w32_gfx10(flags, 0, 0, d, a, b, trapsts);
@@ -207,9 +202,8 @@ int rj_internal_arith_v_dual_subrev_f32_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_subrev_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b,
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
                                                   uint32_t *excp_flag_user) {
   if (instruction_flags) {
     int error = rj_internal_arith_v_subrev_f32_w32_gfx12(flags, 0, 0, d, a, b, excp_flag_user);
@@ -222,9 +216,9 @@ int rj_internal_arith_v_dual_subrev_f32_w32_gfx12(uint64_t flags, uint32_t exec_
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_mul_dx9_zero_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  uint32_t *trapsts) {
   if (instruction_flags) {
     int error = rj_internal_arith_v_mul_dx9_zero_f32_w32(flags, 0, 0, d, a, b, trapsts);
     return error ? error : RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -235,9 +229,10 @@ int rj_internal_arith_v_dual_mul_dx9_zero_f32_w32(uint64_t flags, uint32_t exec_
 // Multiply the operands with DX9 zero-product rules for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx12(
-    uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-    const uint32_t *const *a, const uint32_t *const *b, uint32_t *excp_flag_user) {
+int rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                                        uint64_t instruction_flags, uint32_t *d,
+                                                        const uint32_t *a, const uint32_t *b,
+                                                        uint32_t *excp_flag_user) {
   if (instruction_flags) {
     int error =
         rj_internal_arith_v_mul_dx9_zero_f32_w32_gfx12(flags, 0, 0, d, a, b, excp_flag_user);
@@ -250,8 +245,8 @@ int rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx12(
 // Copy the selected source value for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_dual_mov_b32_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a) {
+                                         uint64_t instruction_flags, uint32_t *d,
+                                         const uint32_t *a) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -265,8 +260,8 @@ int rj_internal_arith_v_dual_mov_b32_w32(uint64_t flags, uint32_t exec_mask,
 // Select between A and B using the per-lane condition for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_dual_cndmask_b32_w32(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t condition) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -282,8 +277,8 @@ int rj_internal_arith_v_dual_cndmask_b32_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_max_num_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   if (instruction_flags) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -296,8 +291,8 @@ int rj_internal_arith_v_dual_max_num_f32_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_min_num_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *excp_flag_user) {
   if (instruction_flags) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -310,9 +305,8 @@ int rj_internal_arith_v_dual_min_num_f32_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_max_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         uint32_t *trapsts) {
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         const uint32_t *b, uint32_t *trapsts) {
   if (instruction_flags) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -324,9 +318,8 @@ int rj_internal_arith_v_dual_max_f32_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_min_f32_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         uint32_t *trapsts) {
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         const uint32_t *b, uint32_t *trapsts) {
   if (instruction_flags) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -337,8 +330,8 @@ int rj_internal_arith_v_dual_min_f32_w32(uint64_t flags, uint32_t exec_mask,
 // Add the operands for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_dual_add_nc_u32_w32(uint64_t flags, uint32_t exec_mask,
-                                            uint64_t instruction_flags, uint32_t *const *d,
-                                            const uint32_t *const *a, const uint32_t *const *b) {
+                                            uint64_t instruction_flags, uint32_t *d,
+                                            const uint32_t *a, const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -352,8 +345,8 @@ int rj_internal_arith_v_dual_add_nc_u32_w32(uint64_t flags, uint32_t exec_mask,
 // Shift B left by A for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_dual_lshlrev_b32_w32(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -367,8 +360,8 @@ int rj_internal_arith_v_dual_lshlrev_b32_w32(uint64_t flags, uint32_t exec_mask,
 // Compute bitwise AND for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_dual_and_b32_w32(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b) {
+                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                         const uint32_t *b) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -383,8 +376,8 @@ int rj_internal_arith_v_dual_and_b32_w32(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_dot2acc_f32_f16_w32(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a, const uint32_t *const *b,
+                                                 uint64_t instruction_flags, uint32_t *d,
+                                                 const uint32_t *a, const uint32_t *b,
                                                  uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -400,9 +393,9 @@ int rj_internal_arith_v_dual_dot2acc_f32_f16_w32(uint64_t flags, uint32_t exec_m
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_dot2acc_f32_bf16_w32(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b, uint32_t *trapsts) {
+                                                  uint64_t instruction_flags, uint32_t *d,
+                                                  const uint32_t *a, const uint32_t *b,
+                                                  uint32_t *trapsts) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -417,9 +410,8 @@ int rj_internal_arith_v_dual_dot2acc_f32_bf16_w32(uint64_t flags, uint32_t exec_
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_internal_arith_v_dual_dot2acc_f32_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
-                                                       uint64_t instruction_flags,
-                                                       uint32_t *const *d, const uint32_t *const *a,
-                                                       const uint32_t *const *b,
+                                                       uint64_t instruction_flags, uint32_t *d,
+                                                       const uint32_t *a, const uint32_t *b,
                                                        uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -435,9 +427,10 @@ int rj_internal_arith_v_dual_dot2acc_f32_f16_w32_gfx12(uint64_t flags, uint32_t 
 // Accumulate two packed products into D for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_internal_arith_v_dual_dot2acc_f32_bf16_w32_gfx12(
-    uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-    const uint32_t *const *a, const uint32_t *const *b, uint32_t *excp_flag_user) {
+int rj_internal_arith_v_dual_dot2acc_f32_bf16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                                        uint64_t instruction_flags, uint32_t *d,
+                                                        const uint32_t *a, const uint32_t *b,
+                                                        uint32_t *excp_flag_user) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
