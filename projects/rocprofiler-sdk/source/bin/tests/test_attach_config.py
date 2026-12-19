@@ -157,6 +157,16 @@ def test_config_survives_rejected_reattach(attach, cache_dir):
     assert attach(*options)["ROCPROF_ATTACH_PID"] == TARGET_PID
 
 
+def test_selected_regions_attach_after_rejected_att_markers(attach, cache_dir, capsys):
+    with pytest.raises(SystemExit) as exc:
+        attach("--att-markers", "--selected-regions")
+
+    assert exc.value.code == 1
+    assert "--att-markers cannot attach" in capsys.readouterr().err
+    assert not (cache_dir / CACHE_NAME).exists()
+    assert attach("--kernel-trace", "--selected-regions")["ROCPROF_SELECTED_REGIONS"] == "1"
+
+
 def test_collection_period_is_rejected(
     rocprofv3, rocm_root, cache_dir, captured_exec, capsys
 ):

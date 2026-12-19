@@ -84,6 +84,7 @@ struct output_config
     bool                     group_by_queue              = false;
     bool                     annotate_args               = false;
     bool                     annotate_kfd                = false;
+    bool                     sqtt_wave_tracks            = false;
     bool                     annotate_pmc                = false;
     bool                     complete_isa_decode         = false;
     uint64_t                 stats_summary_unit_value    = 1;
@@ -152,6 +153,7 @@ output_config::save(ArchiveT& ar) const
     CFG_SERIALIZE_MEMBER(annotate_args);
     CFG_SERIALIZE_MEMBER(annotate_kfd);
     CFG_SERIALIZE_MEMBER(annotate_pmc);
+    CFG_SERIALIZE_MEMBER(sqtt_wave_tracks);
 
 #undef CFG_SERIALIZE_MEMBER
 #undef CFG_SERIALIZE_NAMED_MEMBER

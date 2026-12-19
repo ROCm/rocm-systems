@@ -107,6 +107,12 @@ def add_args(parser):
         dest="annotate_kfd",
     )
 
+    pftrace_options.add_argument(
+        "--sqtt-wave-tracks",
+        help="Include per-wave-slot SQTT marker scopes, points and payloads",
+        action="store_true",
+    )
+
     def process_args(input, args):
         valid_args = [
             "perfetto_backend",
@@ -117,6 +123,7 @@ def add_args(parser):
             "annotate_args",
             "annotate_kfd",
             "annotate_pmc",
+            "sqtt_wave_tracks",
         ]
         ret = {}
         for itr in valid_args:
