@@ -54,6 +54,7 @@
 #include "rocjitsu/isa/arch/amdgpu/rdna4/addr_calc.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_dense_matrix_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_resolve.h"
@@ -2354,6 +2355,55 @@ TEST(RegisterAccessTest, ScopedVgprWriteMaskSuppressesScalarLaneCommits) {
 
   RegisterAccess(*fx.wf).write_lane(dst, 6, 0xCCCCu);
   EXPECT_EQ(fx.cu->read_vgpr(reg, 6), 0xCCCCu);
+}
+
+TEST(RegisterAccessTest, TiedWmmaPreservesMaskedLanesAndAccumulatorObservations) {
+  for (bool observed : {false, true}) {
+    Fixture fx(IsaFamily::Cdna5);
+    ASSERT_NE(fx.wf, nullptr);
+    fx.cu->set_plugin_group(observed ? fx.plugin_group : nullptr);
+    const uint32_t base = fx.vgpr_base();
+    const uint32_t dst = base + 62;
+    for (uint32_t reg = 0; reg < 16; ++reg) {
+      for (uint32_t lane = 0; lane < 32; ++lane) {
+        fx.cu->write_vgpr(base + reg, lane, 0x3f803f80u); // Two BF16 ones.
+      }
+    }
+    // Start with an unmaterialized accumulator, then reuse the written result.
+    for (uint64_t mask : {0xffffffffu, 0xffffffffu, 0x55u}) {
+      amdgpu::dpp::ScopedVgprWriteMask write_mask;
+      write_mask.bind(*fx.wf, mask);
+      fx.plugin->reads.clear();
+      fx.plugin->writes.clear();
+      arith::exec_dense_fp_matrix<8, 8, 32>(*fx.wf, rj_internal_arith_v_wmma_f32_16x16x32_bf16_w32,
+                                            fx.cu->arithmetic_flags(), 0, dst, base, base + 8, dst,
+                                            std::nullopt);
+      ASSERT_FALSE(fx.wf->instruction_execution_failed());
+      ASSERT_EQ(fx.plugin->reads.size(), observed ? 24u : 0u);
+      ASSERT_EQ(fx.plugin->writes.size(), observed ? 8u : 0u);
+      if (observed) {
+        for (uint32_t reg = 0; reg < 8; ++reg) {
+          EXPECT_EQ(fx.plugin->reads[16 + reg].physical_reg, dst + reg);
+          EXPECT_EQ(fx.plugin->reads[16 + reg].lane_mask, 0xffffffffu);
+          EXPECT_EQ(fx.plugin->writes[reg].lane_mask, mask);
+        }
+      }
+    }
+    // Unsupported arithmetic must leave the tied destination untouched.
+    fx.plugin->writes.clear();
+    arith::exec_dense_fp_matrix<8, 8, 32>(*fx.wf, rj_internal_arith_v_wmma_f32_16x16x32_bf16_w32,
+                                          fx.cu->arithmetic_flags() | (1ULL << 63), 0, dst, base,
+                                          base + 8, dst, std::nullopt);
+    EXPECT_TRUE(fx.wf->instruction_execution_failed());
+    EXPECT_TRUE(fx.plugin->writes.empty());
+    fx.wf->clear_instruction_execution_error();
+    for (uint32_t reg = 0; reg < 8; ++reg) {
+      for (uint32_t lane = 0; lane < 32; ++lane) {
+        EXPECT_EQ(std::bit_cast<float>(fx.cu->read_vgpr(dst + reg, lane)),
+                  (0x55u >> lane) & 1 ? 96.0f : 64.0f);
+      }
+    }
+  }
 }
 
 TEST(RegisterAccessTest, ScopedVgprWriteMaskSuppressesBulkCommits) {

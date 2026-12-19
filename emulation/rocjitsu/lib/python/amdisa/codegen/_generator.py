@@ -6723,21 +6723,37 @@ class CodeGenerator:
                   (!scale0_inline_zero && matrix_a_scale_fmt == 3) ||
                   (!scale1_inline_zero && matrix_b_scale_fmt == 3))
                 { wf.report_instruction_execution_error(amdgpu::InstructionExecutionError::UnsupportedOperandValue); return; }
-              // Preserve packed scale sourcing before any destination can alias it.
-              uint32_t scales_a[2][32] = {}, scales_b[2][32] = {};
-              for (uint32_t lane = 0; lane < 32; ++lane) {
-                // Only consumed lanes are reads: unused halves must not create races.
-                if (wide || lane / 16 == (matrix_a_scale & 1)) {
-                  uint64_t a = scale_word(scale_src0, lane);
-                  scales_a[0][lane] = uint32_t(a); scales_a[1][lane] = uint32_t(a >> 32);
+              // Scale selectors ignore VGPR MSBs (CDNA5 ISA section 7.12.6.2).
+              // The arithmetic entry points accept scale storage aliasing the result.
+              auto packed_scales = [&](const Operand &operand) -> const uint32_t * {
+                if (operand.encoding_value() == OpSelSrcSimple::OPR_SRC_SIMPLE_POS_INT_MIN) {
+                  static constexpr auto neutral = [] {
+                    std::array<uint32_t, 32> words{};
+                    words.fill(0x7f7f7f7fu);
+                    return words;
+                  }();
+                  return neutral.data();
                 }
-                if (lane / 16 == (matrix_b_scale & 1)) {
-                  uint64_t b = scale_word(scale_src1, lane);
-                  scales_b[0][lane] = uint32_t(b); scales_b[1][lane] = uint32_t(b >> 32);
+                if (auto reg = operand.decoded_whole_vgpr())
+                  return amdgpu::RegisterAccess(wf).try_bulk_read_vgpr(vb + *reg);
+                return nullptr;
+              };
+              uint32_t scales_a[2][32], scales_b[2][32];
+              const uint32_t *sa[] = {scale16 ? nullptr : packed_scales(scale_src0), scales_a[1]};
+              const uint32_t *sb[] = {scale16 ? nullptr : packed_scales(scale_src1), scales_b[1]};
+              if (!sa[0] || !sb[0]) {
+                // Preserve per-lane callback order and read only the selected scale halves.
+                for (uint32_t lane = 0; lane < 32; ++lane) {
+                  uint64_t a = wide || lane / 16 == (matrix_a_scale & 1) ? scale_word(scale_src0, lane) : 0;
+                  uint64_t b = lane / 16 == (matrix_b_scale & 1) ? scale_word(scale_src1, lane) : 0;
+                  scales_a[0][lane] = uint32_t(a);
+                  scales_a[1][lane] = uint32_t(a >> 32);
+                  scales_b[0][lane] = uint32_t(b);
+                  scales_b[1][lane] = uint32_t(b >> 32);
                 }
+                sa[0] = scales_a[0];
+                sb[0] = scales_b[0];
               }
-              const uint32_t *sa[] = {scales_a[0], scales_a[1]};
-              const uint32_t *sb[] = {scales_b[0], scales_b[1]};
               uint64_t controls = wide ? 0 : matrix_a_fmt | (uint64_t(matrix_b_fmt) << 3);
               if (inst_.neg & 4) controls |= RJ_INTERNAL_ARITH_WMMA_MIXED_NEG_C;
               if (inst_.neg_hi & 4) controls |= RJ_INTERNAL_ARITH_WMMA_MIXED_ABS_C;
