@@ -1671,7 +1671,9 @@ execute_translated_transfer(VectorMemState &d, uint32_t process_id,
       const auto local_line =
           local_cache != nullptr && one_line && d.translated.completed_bytes == 0 &&
                   !d.translated.transfer_token.pending() &&
-                  d.translated.access->supports_translated_local_cache()
+                  d.translated.access->supports_translated_local_cache() &&
+                  d.translated.access->cache_namespace() ==
+                      d.translated.access->translation_namespace()
               ? query_translated_local_line(
                     *d.translated.access, L1VectorCache::CacheStore::line_address(request.address),
                     L1VectorCache::LINE_SIZE, d.mtype)

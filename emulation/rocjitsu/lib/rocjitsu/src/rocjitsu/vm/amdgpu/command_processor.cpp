@@ -3096,7 +3096,9 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       return {.dispatched = 0, .outcome = VmAccessOutcome::Revoked};
     }
     std::optional<GpuVmAccess> replacement =
-        gpu_vm_ != nullptr ? gpu_vm_->snapshot_pinned(entry.address_space) : std::nullopt;
+        gpu_vm_ != nullptr
+            ? gpu_vm_->snapshot_pinned(entry.address_space, GpuVm::PinKind::AqlPacket)
+            : std::nullopt;
     if (!replacement) {
       return {.dispatched = 0, .outcome = VmAccessOutcome::Faulted};
     }
@@ -4690,17 +4692,21 @@ VmAccessOutcome CommandProcessor::advance_scratch_reclaim(ComputeQueueRecord &qu
       state.phase = QueueScratchReclaimPhase::CaptureAccess;
       continue;
 
-    case QueueScratchReclaimPhase::CaptureAccess:
-      if (queue.queue_desc_va == 0 || !entry.address_space) {
+    case QueueScratchReclaimPhase::CaptureAccess: {
+      if (queue.queue_desc_va == 0 || gpu_vm_ == nullptr) {
         return VmAccessOutcome::Faulted;
       }
-      if (std::optional<GpuVmAccess> access = snapshot_gpu_access(entry.address_space)) {
-        state.access = util::IntrusiveSharedPtr<GpuVmAccessSnapshot>::make(std::move(*access));
-      } else {
+      // ROCr may have switched roots after the dispatch. Keep all parts of
+      // the reclaim notification on the same backing until delivery.
+      std::optional<GpuVmAccess> access =
+          gpu_vm_->snapshot_pinned(entry.address_space, GpuVm::PinKind::AqlPacket);
+      if (!access) {
         return VmAccessOutcome::Faulted;
       }
+      state.access = util::IntrusiveSharedPtr<GpuVmAccessSnapshot>::make(std::move(*access));
       state.phase = QueueScratchReclaimPhase::ReadSignalHandle;
       continue;
+    }
 
     case QueueScratchReclaimPhase::ReadSignalHandle: {
       const VmAccessOutcome outcome =
@@ -4771,35 +4777,48 @@ VmAccessOutcome CommandProcessor::advance_scratch_reclaim(ComputeQueueRecord &qu
       return VmAccessOutcome::Unavailable;
 
     case QueueScratchReclaimPhase::WaitingForRuntime: {
+      // The handler may acknowledge the signal and release scratch through a
+      // replacement root. Sample one current view for each read-only poll.
+      state.access.reset();
+      const auto access = snapshot_gpu_access(queue.address_space);
+      if (!access) {
+        return VmAccessOutcome::Faulted;
+      }
+      const auto poll_outcome = [](VmAccessOutcome outcome) {
+        return outcome == VmAccessOutcome::Revoked ? VmAccessOutcome::Unavailable : outcome;
+      };
       const AtomicLoadResult signal_status =
-          read_gpu_u64(state.access->value, state.signal_address + kSignalValueOffset);
+          read_gpu_u64(*access, state.signal_address + kSignalValueOffset);
       if (signal_status.outcome != VmAccessOutcome::Complete) {
-        return signal_status.outcome;
+        return poll_outcome(signal_status.outcome);
+      }
+
+      if (signal_status.value != 0) {
+        return VmAccessOutcome::Unavailable;
       }
 
       uint32_t queue_properties = 0;
       VmAccessOutcome outcome =
-          read_gpu_block(state.access->value, queue.queue_desc_va + kQueuePropertiesOffset,
-                         &queue_properties, sizeof(queue_properties));
+          read_gpu_block(*access, queue.queue_desc_va + kQueuePropertiesOffset, &queue_properties,
+                         sizeof(queue_properties));
       if (outcome != VmAccessOutcome::Complete) {
-        return outcome;
+        return poll_outcome(outcome);
       }
 
       const AtomicLoadResult scratch_backing =
-          read_gpu_u64(state.access->value, queue.queue_desc_va + kScratchBackingOffset);
+          read_gpu_u64(*access, queue.queue_desc_va + kScratchBackingOffset);
       if (scratch_backing.outcome != VmAccessOutcome::Complete) {
-        return scratch_backing.outcome;
+        return poll_outcome(scratch_backing.outcome);
       }
 
       uint32_t compute_tmpring_size = 0;
-      outcome = read_gpu_block(state.access->value, queue.queue_desc_va + kComputeTmpringSizeOffset,
+      outcome = read_gpu_block(*access, queue.queue_desc_va + kComputeTmpringSizeOffset,
                                &compute_tmpring_size, sizeof(compute_tmpring_size));
       if (outcome != VmAccessOutcome::Complete) {
-        return outcome;
+        return poll_outcome(outcome);
       }
 
-      if (signal_status.value != 0 ||
-          (queue_properties & AMD_QUEUE_PROPERTIES_USE_SCRATCH_ONCE) != 0 ||
+      if ((queue_properties & AMD_QUEUE_PROPERTIES_USE_SCRATCH_ONCE) != 0 ||
           scratch_backing.value != 0 || compute_tmpring_size != 0) {
         return VmAccessOutcome::Unavailable;
       }
@@ -5508,6 +5527,17 @@ bool CommandProcessor::execute_aql_pm4(ComputeQueueRecord &queue, DispatchEntry 
     return true;
   }
   if (!entry.execution_begun) {
+    if (entry.execution_access) {
+      // A kernel ahead of this packet may have completed under a different
+      // root. Reject a stale admission before the IB performs its first write.
+      const auto current = snapshot_gpu_access(queue.address_space);
+      if (!current || !entry.execution_access->value.same_root_lineage(*current)) {
+        notify_dispatch_vm_fault(entry.queue_id, entry.process_id, entry.dispatch_id,
+                                 current ? VmAccessOutcome::Revoked : VmAccessOutcome::Faulted);
+        return false;
+      }
+      queue.command_access = entry.execution_access->value;
+    }
     Pm4Submission submission;
     submission.allow_dispatch = false;
     submission.buffers.push_back({entry.aql_pm4_ib_address, entry.aql_pm4_ib_dwords});
@@ -5544,7 +5574,7 @@ AqlAdmissionResult CommandProcessor::admit_aql_packet(const AqlPacketProcessRequ
       .address_space = queue->address_space,
       .execution_access = util::IntrusiveSharedPtr<GpuVmAccessSnapshot>::make(request.access),
       .execution_translation_epoch = request.access.info().translation_epoch,
-      .execution_cache_write_sequence = UINT64_MAX,
+      .execution_cache_write_sequence = request.access.cache_write_sequence(),
       .execution_effect_possible = {},
       .interrupt_sink = queue->interrupt_sink,
       .process_id = queue->process_id,
@@ -5677,12 +5707,11 @@ void CommandProcessor::fetch_from_queue(ComputeQueueRecord &queue, simdojo::Tick
 
   queue.aql_blocked_reason = AqlBlockedReason::None;
 
-  // One queue-service transaction observes one immutable address-space
-  // generation. A root replacement may affect the next retry, but it cannot
-  // splice new translations into queue-pointer, ring, dependency, admission,
-  // or consumer-pointer accesses that belong to this attempt.
+  // Queue pointers, packet admission and retirement share a pinned root.
+  // A process TLB flush can update page translations within that root.
   std::optional<GpuVmAccess> transaction_access =
-      gpu_vm_ != nullptr ? gpu_vm_->snapshot_pinned(queue.address_space) : std::nullopt;
+      gpu_vm_ != nullptr ? gpu_vm_->snapshot_pinned(queue.address_space, GpuVm::PinKind::AqlPacket)
+                         : std::nullopt;
   if (!transaction_access) {
     queue.faulted = true;
     return;

@@ -1686,17 +1686,29 @@ TEST_P(Gfx950SnoopedPeer, UsesOnlyALiveInfinityFabricRouteAndRechecksTheLeaf) {
   EXPECT_EQ(bytes, payload);
   EXPECT_EQ(endpoint->diagnostics().effects, 2u);
 
-  // A posted peer write must not outlive a TLB flush, even on an SDMA pin.
-  access = vm.snapshot_pinned(handle, GpuVm::PinKind::SdmaPacket);
-  ASSERT_TRUE(access);
-  completed = 0;
-  ASSERT_EQ(write(), VmAccessOutcome::Unavailable);
-  ASSERT_TRUE(token.pending());
-  ASSERT_TRUE(vm.invalidate(handle, GpuVm::Invalidation::ProcessTlbFlush));
-  EXPECT_TRUE(access->revoked());
-  EXPECT_EQ(finish(write), VmAccessOutcome::Revoked);
-  EXPECT_EQ(completed, 0u);
-  EXPECT_EQ(endpoint->diagnostics().effects, 2u);
+  // After a read retires the packet can rewalk. A posted write must still
+  // lose its effect gate on a flush.
+  uint64_t effects = 2;
+  for (auto kind : {GpuVm::PinKind::SdmaPacket, GpuVm::PinKind::AqlPacket}) {
+    access = vm.snapshot_pinned(handle, kind);
+    ASSERT_TRUE(access);
+    completed = 0;
+    bytes.fill(std::byte{});
+    ASSERT_EQ(read(), VmAccessOutcome::Unavailable);
+    ASSERT_EQ(finish(read), VmAccessOutcome::Complete);
+    EXPECT_EQ(bytes, payload);
+    ++effects;
+    ASSERT_TRUE(vm.invalidate(handle, GpuVm::Invalidation::ProcessTlbFlush));
+    ASSERT_TRUE(access->is_current());
+    completed = 0;
+    ASSERT_EQ(write(), VmAccessOutcome::Unavailable);
+    ASSERT_TRUE(token.pending());
+    ASSERT_TRUE(vm.invalidate(handle, GpuVm::Invalidation::ProcessTlbFlush));
+    EXPECT_TRUE(access->revoked());
+    EXPECT_EQ(finish(write), VmAccessOutcome::Revoked);
+    EXPECT_EQ(completed, 0u);
+    EXPECT_EQ(endpoint->diagnostics().effects, effects);
+  }
 }
 
 INSTANTIATE_TEST_SUITE_P(LinkClass, Gfx950SnoopedPeer,

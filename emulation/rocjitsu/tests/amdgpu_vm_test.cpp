@@ -753,8 +753,38 @@ TEST(DispatchEntryTest, InitialExecMaskHandles3DTailWithWorkgroupOffset) {
   EXPECT_EQ(amdgpu::initial_exec_mask_for_wave(entry, 103, 0, 64), 0xFULL);
 }
 
-TEST(CommandProcessorTest, KfdQueueRequestsResizesAndReclaimsDynamicScratchBeforeConsumingPacket) {
+// Keep all other queue mappings identical when replacing a translated VM root.
+class RemappedPage final : public amdgpu::AddressSpaceTranslator {
+public:
+  RemappedPage(uint64_t from, uint64_t to) : from_(from), to_(to) {}
+
+  amdgpu::VmTranslationResult translate(uint64_t address, std::size_t size,
+                                        amdgpu::VmAccessKind access) const override {
+    if (address >= from_ && address - from_ < amdgpu::IdentityAddressSpaceTranslator::kPageSize) {
+      address = to_ + (address - from_);
+    }
+    return amdgpu::IdentityAddressSpaceTranslator{}.translate(address, size, access);
+  }
+
+private:
+  uint64_t from_;
+  uint64_t to_;
+};
+
+enum class ScratchReclaimVmChange {
+  None,
+  FlushDuringAck,
+  ReplaceRootBeforeReclaim,
+  MoveSignalDuringAck,
+  MoveDescriptorDuringAck,
+};
+
+static void check_dynamic_scratch_reclaim(ScratchReclaimVmChange change) {
   using namespace rocjitsu::amdhsa;
+
+  SCOPED_TRACE(static_cast<int>(change));
+  const bool translated = change != ScratchReclaimVmChange::None;
+  const bool replace_before_reclaim = change == ScratchReclaimVmChange::ReplaceRootBeforeReclaim;
 
   constexpr uint32_t kProcessId = 7;
   constexpr uint32_t kQueueId = 19;
@@ -768,7 +798,10 @@ TEST(CommandProcessorTest, KfdQueueRequestsResizesAndReclaimsDynamicScratchBefor
   constexpr uint64_t kMailbox = 0xE0001000;
   constexpr uint64_t kScratchBacking = 0x00800000;
   constexpr uint32_t kEventId = 41;
-  constexpr uint64_t kInsufficientScratchWave32 = 0x401;
+  constexpr uint32_t kSecondCompletionEvent = 42;
+  constexpr uint64_t kSecondCompletionSignal = 0x7000;
+  constexpr uint64_t kRemappedSignal = 0xE0002000;
+  constexpr uint64_t kRemappedDescriptor = 0xF0030000;
   constexpr uint64_t kLargeScratchReclaim = 0x200;
   constexpr uint32_t kSignalValueOffset = 8;
   constexpr uint32_t kMailboxPointerOffset = 16;
@@ -776,8 +809,20 @@ TEST(CommandProcessorTest, KfdQueueRequestsResizesAndReclaimsDynamicScratchBefor
   constexpr uint32_t kWaveSizeFieldShift = 12;
 
   VmFixture fixture;
-  ASSERT_NO_FATAL_FAILURE(fixture.initialize("cdna5", /*num_cus=*/1, /*num_wf_slots=*/2));
-  util::FailureOr<uint32_t> maybe_endpgm = build_s_endpgm(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(translated ? "cdna4" : "cdna5",
+                                             /*num_cus=*/1, /*num_wf_slots=*/2));
+  const auto arch = fixture.cu()->arch();
+  const uint32_t wave_size = translated ? 64 : 32;
+  const uint64_t expected_request = wave_size == 32 ? 0x401 : 1;
+  amdgpu::AddressSpaceHandle address_space{};
+  if (translated) {
+    fixture.cp()->set_scratch_wave_divisor(1);
+    address_space = fixture.soc_ptr->gpu_vm().register_translated(
+        kProcessId, std::make_shared<amdgpu::IdentityAddressSpaceTranslator>(),
+        std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*fixture.mem()));
+    ASSERT_TRUE(address_space);
+  }
+  auto maybe_endpgm = build_s_endpgm(arch);
   ASSERT_TRUE(maybe_endpgm.succeeded());
   const uint32_t code[] = {maybe_endpgm.value()};
   const uint64_t first_kernel = fixture.write_kernel(0x1000, code, sizeof(code));
@@ -804,70 +849,106 @@ TEST(CommandProcessorTest, KfdQueueRequestsResizesAndReclaimsDynamicScratchBefor
   fixture.mem()->write64(kQueueSignal + kMailboxPointerOffset, kMailbox);
   fixture.mem()->write32(kQueueSignal + kEventIdOffset, kEventId);
 
+  uint64_t descriptor_backing = kQueueDescriptor;
+  const auto current_read_pointer = [&] {
+    return fixture.mem()->read64(descriptor_backing + offsetof(amd_queue_t, read_dispatch_id));
+  };
+  uint64_t signal_backing = kQueueSignal;
+  if (replace_before_reclaim) {
+    init_completion_signal(fixture.mem(), kSecondCompletionSignal);
+    fixture.mem()->write32(kSecondCompletionSignal + kEventIdOffset, kSecondCompletionEvent);
+  }
+  const auto move_page = [&](uint64_t &backing, uint64_t replacement) {
+    std::array<uint8_t, amdgpu::IdentityAddressSpaceTranslator::kPageSize> page{};
+    fixture.mem()->read_block(backing, page);
+    fixture.mem()->load_image(page.data(), page.size(), replacement);
+    ASSERT_TRUE(fixture.soc_ptr->gpu_vm().replace_translated(
+        address_space, std::make_shared<RemappedPage>(backing, replacement),
+        std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*fixture.mem())));
+    backing = replacement;
+  };
+
   uint32_t scratch_requests = 0;
   uint32_t scratch_reclaims = 0;
   std::vector<uint64_t> read_pointers_at_request;
   std::vector<uint64_t> read_pointers_at_reclaim;
   amdgpu::InterruptSubscription subscription([&](uint32_t process_id, uint32_t event_id) {
-    const uint64_t status = fixture.mem()->read64(kQueueSignal + kSignalValueOffset);
+    if (event_id == kSecondCompletionEvent) {
+      ASSERT_TRUE(replace_before_reclaim);
+      ASSERT_EQ(signal_backing, kQueueSignal);
+      // ATHUB installs a new root between the signal decrement and reclaim.
+      ASSERT_NO_FATAL_FAILURE(move_page(signal_backing, kRemappedSignal));
+      return;
+    }
+    const uint64_t status = fixture.mem()->read64(signal_backing + kSignalValueOffset);
     if (status == 0x10) {
-      fixture.mem()->write64(kQueueSignal + kSignalValueOffset, 0);
+      fixture.mem()->write64(signal_backing + kSignalValueOffset, 0);
       return;
     }
     if (status == kLargeScratchReclaim) {
       EXPECT_EQ(process_id, kProcessId);
       EXPECT_EQ(event_id, kEventId);
       EXPECT_EQ(fixture.mem()->read64(kMailbox), kEventId);
-      read_pointers_at_reclaim.push_back(fixture.mem()->read64(read_pointer));
+      read_pointers_at_reclaim.push_back(current_read_pointer());
       ++scratch_reclaims;
+      if (scratch_reclaims == 1 && change == ScratchReclaimVmChange::MoveSignalDuringAck) {
+        ASSERT_NO_FATAL_FAILURE(move_page(signal_backing, kRemappedSignal));
+      } else if (scratch_reclaims == 1 &&
+                 change == ScratchReclaimVmChange::MoveDescriptorDuringAck) {
+        ASSERT_NO_FATAL_FAILURE(move_page(descriptor_backing, kRemappedDescriptor));
+      } else if (translated) {
+        EXPECT_TRUE(fixture.soc_ptr->gpu_vm().invalidate(
+            address_space, amdgpu::GpuVm::Invalidation::ProcessTlbFlush));
+      }
 
       // Model ROCr's use-once handler. It releases and clears the scratch
       // metadata before dropping the property bit that resumes queue fetch.
       fixture.mem()->write64(
-          kQueueDescriptor + offsetof(amd_queue_t, scratch_backing_memory_location), 0);
-      fixture.mem()->write32(kQueueDescriptor + offsetof(amd_queue_t, compute_tmpring_size), 0);
-      fixture.mem()->write64(kQueueSignal + kSignalValueOffset, 0);
-      fixture.mem()->write32(kQueueDescriptor + offsetof(amd_queue_t, queue_properties), 0);
+          descriptor_backing + offsetof(amd_queue_t, scratch_backing_memory_location), 0);
+      fixture.mem()->write32(descriptor_backing + offsetof(amd_queue_t, compute_tmpring_size), 0);
+      fixture.mem()->write64(signal_backing + kSignalValueOffset, 0);
+      fixture.mem()->write32(descriptor_backing + offsetof(amd_queue_t, queue_properties), 0);
       return;
     }
-    if (status != kInsufficientScratchWave32) {
+    if (status != expected_request) {
       return;
     }
     EXPECT_EQ(process_id, kProcessId);
     EXPECT_EQ(event_id, kEventId);
     EXPECT_EQ(fixture.mem()->read64(kMailbox), kEventId);
-    read_pointers_at_request.push_back(fixture.mem()->read64(read_pointer));
+    read_pointers_at_request.push_back(current_read_pointer());
     ++scratch_requests;
     if (scratch_requests > 1) {
       const uint64_t previous = scratch_requests - 2;
       EXPECT_EQ(fixture.mem()->read32(kRing + previous * amdgpu::kAqlPacketBytes) & 0xffu,
                 HSA_PACKET_TYPE_INVALID)
           << "scratch resize must wait until the previous dispatch releases its packet";
-      EXPECT_EQ(fixture.mem()->read64(read_pointer), previous + 1);
+      EXPECT_EQ(current_read_pointer(), previous + 1);
     }
 
     // Model ROCr's dynamic queue handler: install scratch before clearing the
     // retry signal so the next CP pass may safely consume the same packet.
-    fixture.mem()->write64(
-        kQueueDescriptor + offsetof(amd_queue_t, scratch_backing_memory_location), kScratchBacking);
+    fixture.mem()->write64(descriptor_backing +
+                               offsetof(amd_queue_t, scratch_backing_memory_location),
+                           kScratchBacking);
     const uint32_t private_bytes = scratch_requests == 1   ? kFirstPrivateBytes
                                    : scratch_requests == 2 ? kSecondPrivateBytes
                                                            : kThirdPrivateBytes;
-    const uint64_t raw_per_wave = static_cast<uint64_t>(private_bytes) * 32;
+    const uint64_t raw_per_wave = static_cast<uint64_t>(private_bytes) * wave_size;
     const uint64_t per_wave_stride = ((raw_per_wave + 1023) / 1024) * 1024;
-    const uint32_t wavesize_granule =
-        isa_properties(rocjitsu::IsaFamily::Cdna5).compute_tmpring_wavesize_granule;
+    const uint32_t wavesize_granule = isa_properties(arch).compute_tmpring_wavesize_granule;
     const uint32_t provisioned_wavesize = static_cast<uint32_t>(per_wave_stride / wavesize_granule);
-    fixture.mem()->write32(kQueueDescriptor + offsetof(amd_queue_t, compute_tmpring_size),
+    fixture.mem()->write32(descriptor_backing + offsetof(amd_queue_t, compute_tmpring_size),
                            1u | (provisioned_wavesize << kWaveSizeFieldShift));
     if (scratch_requests >= 2) {
-      fixture.mem()->write32(kQueueDescriptor + offsetof(amd_queue_t, queue_properties),
+      fixture.mem()->write32(descriptor_backing + offsetof(amd_queue_t, queue_properties),
                              AMD_QUEUE_PROPERTIES_USE_SCRATCH_ONCE);
     }
-    fixture.mem()->write64(kQueueSignal + kSignalValueOffset, 0);
+    fixture.mem()->write64(signal_backing + kSignalValueOffset, 0);
   });
 
   amdgpu::ComputeQueueConfig queue{};
+  queue.address_space = address_space;
   queue.interrupt_sink = subscription.sink();
   queue.process_id = kProcessId;
   queue.queue_id = kQueueId;
@@ -876,32 +957,53 @@ TEST(CommandProcessorTest, KfdQueueRequestsResizesAndReclaimsDynamicScratchBefor
   queue.read_ptr_va = read_pointer;
   queue.write_ptr_va = write_pointer;
   queue.doorbell_va = kDoorbell;
-  queue.doorbell_mode = amdgpu::QueueDoorbellMode::VmPolled;
+  queue.doorbell_mode =
+      translated ? amdgpu::QueueDoorbellMode::Explicit : amdgpu::QueueDoorbellMode::VmPolled;
   queue.uses_kfd_queue_abi = true;
   queue.queue_desc_va = kQueueDescriptor;
-  ASSERT_NE(fixture.cp()->register_queue(std::move(queue)), 0u);
+  const auto registration = fixture.cp()->register_queue(std::move(queue));
+  ASSERT_NE(registration, 0u);
 
   auto *snapshots = fixture.capture_halts();
   hsa_kernel_dispatch_packet_t first_packet =
-      make_dispatch_packet(first_kernel, 0, /*grid_size_x=*/64, /*workgroup_size_x=*/32);
+      make_dispatch_packet(first_kernel, 0, 2 * wave_size, wave_size);
   first_packet.private_segment_size = kFirstPrivateBytes;
   fixture.mem()->load_image(reinterpret_cast<const uint8_t *>(&first_packet), sizeof(first_packet),
                             kRing);
-  hsa_kernel_dispatch_packet_t second_packet =
-      make_dispatch_packet(second_kernel, 0, /*grid_size_x=*/32, /*workgroup_size_x=*/32);
+  hsa_kernel_dispatch_packet_t second_packet = make_dispatch_packet(
+      second_kernel, replace_before_reclaim ? kSecondCompletionSignal : 0, wave_size, wave_size);
   second_packet.private_segment_size = kSecondPrivateBytes;
   fixture.mem()->load_image(reinterpret_cast<const uint8_t *>(&second_packet),
                             sizeof(second_packet), kRing + amdgpu::kAqlPacketBytes);
   hsa_kernel_dispatch_packet_t third_packet =
-      make_dispatch_packet(third_kernel, 0, /*grid_size_x=*/32, /*workgroup_size_x=*/32);
+      make_dispatch_packet(third_kernel, 0, wave_size, wave_size);
   third_packet.private_segment_size = kThirdPrivateBytes;
   fixture.mem()->load_image(reinterpret_cast<const uint8_t *>(&third_packet), sizeof(third_packet),
                             kRing + 2 * amdgpu::kAqlPacketBytes);
   fixture.mem()->write64(write_pointer, 3);
-  fixture.mem()->write64(kDoorbell, 3);
-  fixture.engine->schedule_event_now(fixture.cp()->doorbell_event());
+  if (translated) {
+    fixture.cp()->notify_queue_doorbell(registration, 2);
+  } else {
+    fixture.mem()->write64(kDoorbell, 3);
+    fixture.engine->schedule_event_now(fixture.cp()->doorbell_event());
+  }
   fixture.engine->run();
 
+  if (replace_before_reclaim) {
+    EXPECT_EQ(signal_backing, kRemappedSignal);
+    EXPECT_EQ(completion_signal_value(fixture.mem(), kSecondCompletionSignal), 0);
+    EXPECT_EQ(fixture.mem()->read64(kQueueSignal + kSignalValueOffset), 0u);
+  }
+  if (change == ScratchReclaimVmChange::MoveSignalDuringAck) {
+    EXPECT_EQ(signal_backing, kRemappedSignal);
+    EXPECT_EQ(fixture.mem()->read64(kQueueSignal + kSignalValueOffset), kLargeScratchReclaim);
+  }
+  if (change == ScratchReclaimVmChange::MoveDescriptorDuringAck) {
+    EXPECT_EQ(descriptor_backing, kRemappedDescriptor);
+    EXPECT_EQ(fixture.mem()->read64(kQueueDescriptor +
+                                    offsetof(amd_queue_t, scratch_backing_memory_location)),
+              kScratchBacking);
+  }
   EXPECT_EQ(scratch_requests, 3u);
   EXPECT_EQ(scratch_reclaims, 2u);
   EXPECT_EQ(read_pointers_at_request, (std::vector<uint64_t>{0, 1, 2}))
@@ -909,8 +1011,8 @@ TEST(CommandProcessorTest, KfdQueueRequestsResizesAndReclaimsDynamicScratchBefor
   EXPECT_EQ(read_pointers_at_reclaim, (std::vector<uint64_t>{2, 3}))
       << "a packet following use-once scratch was consumed before ROCr reclaimed it";
   EXPECT_EQ(fixture.cp()->accepted_entry_count_for_test(kQueueId, kProcessId), 3u);
-  EXPECT_EQ(fixture.mem()->read64(read_pointer), 3u);
-  EXPECT_EQ(fixture.mem()->read64(kQueueDescriptor +
+  EXPECT_EQ(current_read_pointer(), 3u);
+  EXPECT_EQ(fixture.mem()->read64(descriptor_backing +
                                   offsetof(amd_queue_t, scratch_backing_memory_location)),
             0u);
   EXPECT_FALSE(fixture.cp()->queue_faulted_for_test(kQueueId, kProcessId));
@@ -919,6 +1021,23 @@ TEST(CommandProcessorTest, KfdQueueRequestsResizesAndReclaimsDynamicScratchBefor
   EXPECT_TRUE(std::ranges::all_of(snapshots->snapshots(), [](const auto &wave) {
     return wave.wf_id == 0;
   })) << "the CP used a physical wave slot beyond COMPUTE_TMPRING_SIZE.WAVES";
+}
+
+TEST(CommandProcessorTest, KfdQueueRequestsResizesAndReclaimsDynamicScratchBeforeConsumingPacket) {
+  check_dynamic_scratch_reclaim(ScratchReclaimVmChange::None);
+}
+
+TEST(CommandProcessorTest, KfdQueueCompletesUseOnceScratchReclaimAcrossProcessTlbFlush) {
+  check_dynamic_scratch_reclaim(ScratchReclaimVmChange::FlushDuringAck);
+}
+
+TEST(CommandProcessorTest, KfdQueueReclaimsUseOnceScratchThroughTheRootAtCompletion) {
+  check_dynamic_scratch_reclaim(ScratchReclaimVmChange::ReplaceRootBeforeReclaim);
+}
+
+TEST(CommandProcessorTest, KfdQueueObservesUseOnceScratchAcknowledgmentAfterRootReplacement) {
+  check_dynamic_scratch_reclaim(ScratchReclaimVmChange::MoveSignalDuringAck);
+  check_dynamic_scratch_reclaim(ScratchReclaimVmChange::MoveDescriptorDuringAck);
 }
 
 TEST(CommandProcessorTest, DynamicScratchWaitsForRuntimeReleaseBeforeReadingBacking) {
@@ -2420,6 +2539,120 @@ TEST(CommandProcessorAqlTest, CuIdleExecutesPm4IbBeforeCompletionAndSuccessor) {
       EXPECT_FALSE(f.cp()->queue_faulted_for_test(1, 0));
     }
   }
+}
+
+enum class VendorPm4VmChange { FlushBeforeExecution, FlushDuringWait, ReplaceRoot, RemapCounter };
+
+static void check_vendor_pm4_vm_change(VendorPm4VmChange change) {
+  SCOPED_TRACE(static_cast<int>(change));
+  constexpr uint32_t kProcess = 7, kQueue = 1;
+  constexpr uint64_t kRing = 0xf0000000, kDescriptor = 0xf0010000;
+  constexpr uint64_t kKernelSignal = 0x7000, kPm4Signal = 0x7100, kIb = 0x9000;
+  constexpr uint32_t kCounter = 0xb000, kGate = 0xb008;
+  constexpr uint32_t kRemappedCounter = 0xc000;
+  constexpr uint32_t kCompletionEvent = 43;
+  const bool flush_during_wait = change == VendorPm4VmChange::FlushDuringWait;
+  const bool replace_root =
+      change == VendorPm4VmChange::ReplaceRoot || change == VendorPm4VmChange::RemapCounter;
+  VmFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize("cdna4", 1, 8));
+  amdgpu::GpuVm &vm = f.soc_ptr->gpu_vm();
+  const amdgpu::AddressSpaceHandle space =
+      vm.register_translated(kProcess, std::make_shared<amdgpu::IdentityAddressSpaceTranslator>(),
+                             std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*f.mem()));
+  ASSERT_TRUE(space);
+  bool root_replaced = false;
+  amdgpu::InterruptSubscription subscription([&](uint32_t process_id, uint32_t event_id) {
+    if (event_id != kCompletionEvent)
+      return;
+    ASSERT_EQ(process_id, kProcess);
+    ASSERT_TRUE(replace_root);
+    ASSERT_FALSE(root_replaced);
+    ASSERT_EQ(f.mem()->read32(kCounter), 0u);
+    const uint64_t counter =
+        change == VendorPm4VmChange::RemapCounter ? kRemappedCounter : kCounter;
+    ASSERT_TRUE(vm.replace_translated(space, std::make_shared<RemappedPage>(kCounter, counter),
+                                      std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*f.mem())));
+    root_replaced = true;
+  });
+  amdgpu::ComputeQueueConfig queue{};
+  queue.interrupt_sink = subscription.sink();
+  queue.address_space = space;
+  queue.process_id = kProcess;
+  queue.queue_id = kQueue;
+  queue.ring_base_va = kRing;
+  queue.ring_size = 4 * amdgpu::kAqlPacketBytes;
+  queue.queue_desc_va = kDescriptor;
+  queue.uses_kfd_queue_abi = true;
+  queue.doorbell_mode = amdgpu::QueueDoorbellMode::Explicit;
+  const uint64_t read_pointer = kDescriptor + offsetof(amd_queue_t, read_dispatch_id);
+  const uint64_t write_pointer = kDescriptor + offsetof(amd_queue_t, write_dispatch_id);
+  queue.read_ptr_va = read_pointer;
+  queue.write_ptr_va = write_pointer;
+  const uint64_t registration = f.cp()->register_queue(std::move(queue));
+  ASSERT_NE(registration, 0u);
+
+  const uint32_t code[] = {SOPP_S_NOP, SOPP_S_ENDPGM};
+  const uint64_t kernel = f.write_kernel(0x1000, code, sizeof(code));
+  const hsa_kernel_dispatch_packet_t dispatch = make_dispatch_packet(kernel, kKernelSignal);
+  init_completion_signal(f.mem(), kKernelSignal);
+  init_completion_signal(f.mem(), kPm4Signal);
+  if (replace_root) {
+    f.mem()->write32(kKernelSignal + 24, kCompletionEvent);
+  }
+  // ATOMIC_MEM adds one before WAIT_REG_MEM reads the gate. Replaying the
+  // IB on retry would increment the counter a second time.
+  const uint32_t commands[] = {
+      0xc0071e00, 15,         kCounter,      0,     1, 0, 0,          0,
+      0,          0xc0053c00, (1u << 4) | 3, kGate, 0, 1, UINT32_MAX, 4,
+  };
+  f.mem()->write32(kGate, flush_during_wait ? 0 : 1);
+  f.mem()->load_image(reinterpret_cast<const uint8_t *>(commands), sizeof(commands), kIb);
+  hsa_kernel_dispatch_packet_t pm4 = test::make_pm4_ib_packet(kIb, std::size(commands), kPm4Signal);
+  pm4.header |= 1 << HSA_PACKET_HEADER_BARRIER;
+  f.mem()->load_image(reinterpret_cast<const uint8_t *>(&dispatch), sizeof(dispatch), kRing);
+  f.mem()->load_image(reinterpret_cast<const uint8_t *>(&pm4), sizeof(pm4),
+                      kRing + amdgpu::kAqlPacketBytes);
+  f.mem()->write64(write_pointer, 2);
+  f.cp()->notify_queue_doorbell(registration, 1);
+  ASSERT_TRUE(f.engine->step());
+  ASSERT_EQ(f.cu()->num_wfs(), 1u);
+  ASSERT_EQ(f.cp()->accepted_entry_count_for_test(kQueue, kProcess), 2u);
+  if (flush_during_wait) {
+    for (unsigned step = 0; step < 100 && f.mem()->read32(kCounter) == 0; ++step) {
+      ASSERT_TRUE(f.engine->step());
+    }
+    ASSERT_EQ(f.mem()->read32(kCounter), 1u);
+    ASSERT_EQ(f.mem()->read64(read_pointer), 1u);
+  } else {
+    ASSERT_EQ(completion_signal_value(f.mem(), kKernelSignal), 1);
+    ASSERT_EQ(f.mem()->read32(kCounter), 0u);
+  }
+  ASSERT_EQ(completion_signal_value(f.mem(), kPm4Signal), 1);
+  if (!replace_root) {
+    ASSERT_TRUE(vm.invalidate(space, amdgpu::GpuVm::Invalidation::ProcessTlbFlush));
+  }
+  f.mem()->write32(kGate, 1);
+  for (unsigned step = 0; step < 100 && f.mem()->read64(read_pointer) != 2; ++step) {
+    (void)f.engine->step();
+  }
+  EXPECT_EQ(root_replaced, replace_root);
+  EXPECT_EQ(f.cp()->queue_faulted_for_test(kQueue, kProcess), replace_root);
+  EXPECT_EQ(f.mem()->read32(kCounter), replace_root ? 0u : 1u);
+  EXPECT_EQ(f.mem()->read32(kRemappedCounter), 0u);
+  EXPECT_EQ(completion_signal_value(f.mem(), kKernelSignal), 0);
+  EXPECT_EQ(completion_signal_value(f.mem(), kPm4Signal), replace_root ? 1 : 0);
+  EXPECT_EQ(f.mem()->read64(read_pointer), replace_root ? 1u : 2u);
+}
+
+TEST(CommandProcessorAqlTest, TranslatedVendorPm4CompletesAcrossProcessTlbFlush) {
+  check_vendor_pm4_vm_change(VendorPm4VmChange::FlushBeforeExecution);
+  check_vendor_pm4_vm_change(VendorPm4VmChange::FlushDuringWait);
+}
+
+TEST(CommandProcessorAqlTest, TranslatedVendorPm4RejectsRootReplacementBeforeFirstCommand) {
+  check_vendor_pm4_vm_change(VendorPm4VmChange::ReplaceRoot);
+  check_vendor_pm4_vm_change(VendorPm4VmChange::RemapCounter);
 }
 
 TEST(CommandProcessorAqlTest, CuIdleDoesNotExecutePm4AfterPeerGridFault) {

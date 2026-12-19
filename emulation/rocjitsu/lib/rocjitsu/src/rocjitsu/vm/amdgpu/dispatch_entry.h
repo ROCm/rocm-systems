@@ -257,7 +257,7 @@ enum class QueueScratchReclaimPhase : uint8_t {
 class QueueScratchReclaimState {
 public:
   QueueScratchReclaimPhase phase = QueueScratchReclaimPhase::Inactive;
-  util::IntrusiveSharedPtr<GpuVmAccessSnapshot> access;
+  util::IntrusiveSharedPtr<const GpuVmAccessSnapshot> access;
   uint64_t dispatch_id = 0;
   uint64_t signal_address = 0;
   uint64_t mailbox_pointer = 0;

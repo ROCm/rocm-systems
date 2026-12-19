@@ -69,7 +69,7 @@ public:
                                   uint64_t pc, uint32_t vmid, uint32_t num_vgprs, bool has_accvgprs,
                                   const Words &first) {
     const VmCacheNamespace cache_namespace =
-        vm_access ? vm_access->cache_namespace() : VmCacheNamespace{};
+        vm_access ? vm_access->translation_namespace() : VmCacheNamespace{};
     const Key key{pc, vmid, num_vgprs, has_accvgprs, cache_namespace};
     const auto fetch_words = [&](uint64_t address, Words &words) {
       if (vm_access) {
