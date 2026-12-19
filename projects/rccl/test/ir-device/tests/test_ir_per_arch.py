@@ -11,6 +11,7 @@ standalone Makefile, then reads the generated clang rules:
 
   * every arch in BITCODE_LIB_ARCHS, plus BITCODE_LIB_ARCH, gets its own
     clang rule and lib/librccl_device.<arch>.bc;
+  * a lib/librccl_device.<arch>.bc for an arch no longer listed is removed;
   * with ENABLE_ROCSHMEM_GIN (and the rocSHMEM sdma/ headers) the library
     compiles the proxy and Anvil SDMA GIN backends, never rocSHMEM GDA, and
     searches the staged sdma/ header directory; without it, proxy only.
@@ -87,6 +88,23 @@ def test_cmake_one_rule_and_file_per_arch(configure):
     assert "obj/llvm_ir/gfx942/librccl_device.bc.unoptimized" in rules
 
 
+def _stale_lib(libdir):
+    """lib/ as an earlier build with gfx942, gfx950 and gfx1100 left it."""
+    libdir.mkdir(parents=True, exist_ok=True)
+    for name in ("librccl_device.bc", "librccl_device.gfx942.bc",
+                 "librccl_device.gfx950.bc", "librccl_device.gfx1100.bc"):
+        (libdir / name).write_text("")
+
+
+def test_cmake_removes_per_arch_bitcode_no_longer_listed(configure, tmp_path):
+    lib = tmp_path / "build" / "lib"
+    _stale_lib(lib)
+    out, _ = configure("BITCODE_LIB_ARCH=gfx950", "BITCODE_LIB_ARCHS=gfx942")
+    assert "RCCL IR: removing librccl_device.gfx1100.bc" in out
+    assert sorted(p.name for p in lib.iterdir()) == [
+        "librccl_device.bc", "librccl_device.gfx942.bc", "librccl_device.gfx950.bc"]
+
+
 def test_cmake_gin_proxy_only_without_rocshmem(configure):
     out, rules = configure("BITCODE_LIB_ARCH=gfx942")
     assert _clang_rules(rules) == {
@@ -102,12 +120,12 @@ def test_cmake_gin_proxy_and_sdma_with_rocshmem(configure, tmp_path):
     assert "RCCL IR: GIN       = proxy + anvil_sdma" in out
 
 
-def _make_dry_run(paths, builddir, *args):
+def _make_dry_run(paths, builddir, *args, goal="llvm_ir"):
     if _MAKE is None:
         pytest.skip("make not found on PATH")
     os.makedirs(os.path.join(builddir, "hipify", "src", "include"), exist_ok=True)
     proc = subprocess.run([_MAKE, "-n", "-C", paths.IR_DIR, f"BUILDDIR={builddir}", *args,
-                           "llvm_ir"],
+                           goal],
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           universal_newlines=True, timeout=120)
     assert proc.returncode == 0, proc.stdout
@@ -121,6 +139,17 @@ def test_makefile_one_rule_per_arch(paths, tmp_path):
     assert f"cp -f {tmp_path}/lib/librccl_device.bc {tmp_path}/lib/librccl_device.gfx950.bc" in out
     for arch in ("gfx942", "gfx1250"):
         assert f"-o {tmp_path}/lib/librccl_device.{arch}.bc" in out, arch
+
+
+def test_makefile_removes_per_arch_bitcode_no_longer_listed(paths, tmp_path):
+    _stale_lib(tmp_path / "lib")
+    out = _make_dry_run(paths, str(tmp_path), "BITCODE_LIB_ARCH=gfx950",
+                        "BITCODE_LIB_ARCHS=gfx942")
+    assert f"rm -f {tmp_path}/lib/librccl_device.gfx1100.bc\n" in out
+    assert _make_dry_run(paths, str(tmp_path), "BITCODE_LIB_ARCH=gfx950",
+                         "BITCODE_LIB_ARCHS=gfx942 gfx1100").count("rm -f") == 0
+    assert f"{tmp_path}/lib/librccl_device.gfx*.bc" in _make_dry_run(
+        paths, str(tmp_path), goal="clean")
 
 
 def test_makefile_gin_sdma_follows_staged_headers(paths, tmp_path):

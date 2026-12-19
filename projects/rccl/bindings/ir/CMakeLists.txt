@@ -452,6 +452,18 @@ string(REPLACE ";" "," RCCL_DEVICE_BC_PUBLIC_API_CSV "${RCCL_DEVICE_BC_PUBLIC_AP
 # BITCODE_LIB_ARCH keeps the historical paths (obj/llvm_ir/librccl_device.*,
 # lib/librccl_device.bc); every arch, BITCODE_LIB_ARCH included, also gets
 # lib/librccl_device.<arch>.bc, which the FlyDSL loader prefers.
+# The loader would also prefer a per-arch file left by an earlier configure with
+# a different arch list, which nothing rebuilds, so remove those here.
+file(GLOB _rccl_ir_bc_on_disk ${LIBDIR}/librccl_device.gfx*.bc)
+foreach(_bc ${_rccl_ir_bc_on_disk})
+  get_filename_component(_bc_name ${_bc} NAME)
+  string(REGEX REPLACE "^librccl_device\\.(.*)\\.bc$" "\\1" _bc_arch "${_bc_name}")
+  list(FIND RCCL_IR_BITCODE_ARCHS "${_bc_arch}" _bc_idx)
+  if(_bc_idx EQUAL -1)
+    message(STATUS "RCCL IR: removing ${_bc_name}: ${_bc_arch} is not in BITCODE_LIB_ARCH{,S}")
+    file(REMOVE ${_bc})
+  endif()
+endforeach()
 rccl_ir_add_bitcode(${BITCODE_LIB_ARCH} ${OBJDIR} ${FINAL_BC})
 set(FINAL_BC_PER_ARCH)
 foreach(_arch ${RCCL_IR_BITCODE_ARCHS})
