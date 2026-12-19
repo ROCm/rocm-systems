@@ -15354,16 +15354,26 @@ TEST_F(LdsFlushTest, FlushNotOrderedBeforeTheCopyDoesNotCover) {
   EXPECT_EQ(reports(0), 1u);
 }
 
-// The later store overwrites the first, so only the later store is checked,
-// and the copy races with it.
-TEST_F(LdsFlushTest, CopyBeforeALaterStoreIsARace) {
+// The barrier orders the first store before the tensor store. The second
+// store races with the tensor store in either issue order.
+TEST_F(LdsFlushTest, UnorderedOverwriteIssuedFirstRacesWithTensorStore) {
   ds_write(1, 32);
   wait_dscnt(1);
   barrier();
   ds_write(1, 32);
-  tensor_store(0, {{.address = 32, .bytes = 16}});
-  EXPECT_NE(sink->str().find("RACE "), std::string::npos);
+  EXPECT_TRUE(tensor_store(0, {{.address = 32, .bytes = 16}}));
+  // The overwrite has already replaced the first store in the tracker.
   EXPECT_EQ(reports(0), 0u);
+}
+
+TEST_F(LdsFlushTest, TensorStoreIssuedFirstRacesWithUnorderedOverwrite) {
+  ds_write(1, 32);
+  wait_dscnt(1);
+  barrier();
+  EXPECT_FALSE(tensor_store(0, {{.address = 32, .bytes = 16}}));
+  // The first store is still the last writer when the tensor store issues.
+  EXPECT_EQ(reports(0), 1u);
+  EXPECT_TRUE(ds_write(1, 32));
 }
 
 // Each later store overwrites one dword of the two-lane store, so only the

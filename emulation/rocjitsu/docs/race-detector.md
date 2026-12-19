@@ -368,13 +368,19 @@ writes; a flush by another wave needs a barrier or barrier cell between the
 write and the flush. A flush is ordered before a copy by the flushing wave once
 a DS wait completes it, and before a copy by another wave once a barrier or
 barrier cell orders it. A byte that a later write of the same wave overwrites is
-checked only against the later write. A copy ordered after the earlier write and
-not after the later one races with the later write. The race checks report that
-race, except a write-after-write race with a tensor or asynchronous load, which
-they report only with `lds_waw` enabled. The check applies to the LDS of the
-workgroup that issues the copy on CDNA 5; it does not check the LDS of a peer
-workgroup that a cluster load multicasts to. Both options are off by default.
-To check both directions:
+checked only against the later write.
+
+Suppose a barrier orders a DS store before a tensor store from the same bytes,
+but a second DS store to those bytes races with the tensor store. The race is
+present in either execution order. If the emulator issues the tensor store
+first, it can also report a missing flush for the first DS store. If it issues
+the second DS store first, that store has replaced the first in the tracker.
+For a tensor load into LDS instead, both the write-after-write race and the
+missing-flush check require `lds_waw`.
+
+The check applies only to the issuing workgroup's LDS on CDNA 5, not to a
+peer workgroup's LDS targeted by a cluster multicast. Both options are off
+by default. To check both directions:
 
 ```json
 { "wait_checking": "on", "require_all_plugins": true, "plugins": { "race": { "lds_flush": true, "lds_waw": true } } }
