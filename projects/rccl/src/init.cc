@@ -5352,6 +5352,27 @@ static ncclResult_t syncHostHierChildren(ncclComm_t comm) {
   return ret;
 }
 
+// An in-flight collective runs on the user's stream, and a deviceStream sync does not wait for it: ncclLaunchFinish
+// orders deviceStream behind the launch only for several user streams, graph capture or an implicit launch order.
+// An abort that clears the flags before those kernels exit leaves them spinning on a peer that never comes, and the
+// next device-wide call (hipFree in the child init) waits for them forever. The kernels leave on the raised flag, so
+// wait for them here, before the flags are cleared.
+static ncclResult_t syncAbortedUserStreamWork(ncclComm_t comm) {
+  ncclResult_t ret = ncclSuccess;
+  if (rcclParamAddonDoneEventOrdering() == 0) {
+    // doneEvent is not recorded for these launches, so only a device-wide sync covers them (as in commDestroySync).
+    int savedDev = -1;
+    if (cudaGetDevice(&savedDev) != cudaSuccess || cudaSetDevice(comm->cudaDev) != cudaSuccess ||
+        cudaDeviceSynchronize() != cudaSuccess) {
+      ret = ncclUnhandledCudaError;
+    }
+    if (savedDev >= 0 && savedDev != comm->cudaDev) (void)cudaSetDevice(savedDev);
+  } else if (comm->doneEvent != nullptr && cudaEventSynchronize(comm->doneEvent) != cudaSuccess) {
+    ret = ncclUnhandledCudaError;
+  }
+  return ret;
+}
+
 static ncclResult_t commRevokeAsync(struct ncclAsyncJob* job_) {
   struct ncclCommRevokeAsyncJob* job = (struct ncclCommRevokeAsyncJob*)job_;
   ncclComm_t comm = job->comm;
@@ -5668,6 +5689,7 @@ ncclResult_t ncclCommShrink_impl(ncclComm_t comm, int* excludeRanksList, int exc
     NCCLCHECKGOTO(setCommAbortFlags(comm, 1), res, exit);
     NCCLCHECKGOTO(ncclStrongStreamSynchronize(&comm->sharedRes->deviceStream), res, exit);
     NCCLCHECKGOTO(syncHostHierChildren(comm), res, exit);
+    NCCLCHECKGOTO(syncAbortedUserStreamWork(comm), res, exit);
     if (__atomic_load_n(&comm->revokedFlag, __ATOMIC_ACQUIRE) && comm->localPersistentRefs != 0) {
       setChildAbortFlags(comm, 0u);
       COMPILER_ATOMIC_STORE(comm->abortFlag, 0u, std::memory_order_release);
