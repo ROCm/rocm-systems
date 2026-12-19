@@ -317,7 +317,7 @@
   // Extract TrapID from ttmp1 (which contains PC_HI).
   // Branch if not a trap (an exception instead).
   s_bfe_u32         ttmp2, ttmp1, SQ_WAVE_PC_HI_TRAP_ID_BFE // ttmp2 = TrapID
-  s_cbranch_scc0    .check_exceptions			    // If TrapID is 0, it's an exception, so branch.
+  s_cbranch_scc0    .check_stopped_wave                     // If TrapID is 0, it's an exception, so branch.
 
   // We have executed an s_trap instruction.
   //
@@ -501,6 +501,23 @@
   s_mov_b32         ttmp5, 0
   s_bitset1_b32     ttmp8, TTMP8_DEBUG_FLAG_SHIFT
 .ttmps_initialized:
+  s_branch          .exit_trap
+
+.check_stopped_wave:
+  // A halted wave still enters the trap handler for a host trap or a
+  // perf_snapshot sample. The first-level handler clears those flags, so the
+  // wave arrives here with TrapID 0, while the EXCP_FLAG_PRIV exception bits
+  // that caused the original report stay set. If the wave is halted and
+  // already stopped (ttmp6.wave_stopped, set by .halt_wave after the report
+  // or by the debugger), do not send the exception again; keep it halted.
+  // A memory violation that lands on an already-stopped wave is therefore
+  // not sent either: the sticky flags cannot distinguish it from the one
+  // already reported.
+  s_bitcmp1_b32     ttmp6, TTMP6_WAVE_STOPPED_SHIFT
+  s_cbranch_scc0    .check_exceptions
+  s_bitcmp1_b32     ttmp12, SQ_WAVE_STATE_PRIV_HALT_SHIFT  // ttmp12 = STATE_PRIV at entry
+  s_cbranch_scc0    .check_exceptions
+  s_setreg_imm32_b32 hwreg(HW_REG_STATE_PRIV, SQ_WAVE_STATE_PRIV_HALT_SHIFT, 1), 1
   s_branch          .exit_trap
 
 .profile_trap_handlers:
