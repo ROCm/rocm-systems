@@ -14951,8 +14951,27 @@ protected:
     }
   }
 
-  /// The ds_or_b32 of a flush as LLVM emits it: lanes 0 to 5 OR zero into one dword.
-  void flush_or(int wave) { ds_lanes(wave, 0x3f, kFlushAddresses); }
+  /// Decode and route the OR so the plugin sees the real opcode, operands and counter.
+  void flush_or(int wave) {
+    Wavefront &wf = *waves[wave];
+    ComputeUnitCore &cu = *fixture.cu();
+    const auto words = cdna5::build_vds(cdna5::kDsOrB32Vds, {.addr = 0, .data0 = 1});
+    DecodeResult inst = decoder->decode_window(words);
+    ASSERT_TRUE(inst.succeeded());
+    wf.pc += 16;
+    wf.set_lds_size(kFlushAddress + sizeof(uint32_t));
+    const uint64_t saved_exec = wf.exec();
+    wf.set_exec(0x3f);
+    for (uint32_t lane = 0; lane < kFlushAddresses.size(); ++lane) {
+      wf.debug_write_vgpr(0, lane, kFlushAddress);
+      wf.debug_write_vgpr(1, lane, 0);
+    }
+    fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(wf.pc, *inst.value(), wf);
+    ASSERT_TRUE(cu.execute_instruction(inst.value().get(), wf).succeeded());
+    ASSERT_EQ(test::ComputeUnitTestAccess::route_memory_inst(cu, std::move(inst.value()), wf),
+              VmAccessOutcome::Complete);
+    wf.set_exec(saved_exec);
+  }
 
   /// A flush as LLVM emits it: flush_or(), then s_wait_dscnt 0.
   void flush(int wave) {
@@ -15073,6 +15092,26 @@ TEST_F(LdsFlushTest, FlushWithoutItsWaitDoesNotCover) {
   flush_or(0);
   tensor_store(0, {{.address = 32, .bytes = 16}});
   EXPECT_EQ(reports(0), 1u);
+}
+
+// The same partial wait completes the store in both cases. Only the position
+// of the unrelated store determines whether it also completes the OR.
+TEST_F(LdsFlushTest, PartialWaitLeavesTheOrPending) {
+  ds_write(0, 32);
+  ds_write(0, 64);
+  flush_or(0);
+  wait_dscnt(0, 1);
+  EXPECT_FALSE(tensor_store(0, {{.address = 32, .bytes = 4}}));
+  EXPECT_EQ(reports(0), 1u) << sink->str();
+}
+
+TEST_F(LdsFlushTest, PartialWaitCompletesTheOr) {
+  ds_write(0, 32);
+  flush_or(0);
+  ds_write(0, 64);
+  wait_dscnt(0, 1);
+  EXPECT_FALSE(tensor_store(0, {{.address = 32, .bytes = 4}}));
+  EXPECT_EQ(reports(0), 0u) << sink->str();
 }
 
 TEST_F(LdsFlushTest, StoreAfterTheFlushIsNotCovered) {
