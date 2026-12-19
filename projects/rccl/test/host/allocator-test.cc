@@ -185,9 +185,10 @@ class AllocatorMicrotest : public ::testing::Test {
       *g = kGran;
       return result("granularity");
     };
-    g_hipGetDeviceCount = [result](int* n) {
+    g_hipGetDeviceCount = [this](int* n) {
+      calls_.push_back("count");
       *n = 4;
-      return result("count");
+      return hipSuccess;
     };
     g_hipMemCreate = [this, result](hipMemGenericAllocationHandle_t* h, size_t size, const hipMemAllocationProp*,
                                     unsigned long long) {
@@ -228,10 +229,10 @@ class AllocatorMicrotest : public ::testing::Test {
       EXPECT_EQ(h, Handle(0x77));
       return hipSuccess;
     };
-    g_hipDeviceCanAccessPeer = [this](int* can, int dev, int peer) {
-      EXPECT_EQ(peer, kDev);
-      *can = dev != 1;
-      return dev == 2 ? hipErrorInvalidValue : hipSuccess;
+    g_hipDeviceCanAccessPeer = [this](int* can, int dev, int) {
+      calls_.push_back("canaccess" + std::to_string(dev));
+      *can = 1;
+      return hipSuccess;
     };
   }
 
@@ -322,7 +323,7 @@ TEST_F(AllocatorMicrotest, MemAlloc_DeviceLookupFailures) {
   EXPECT_TRUE(mallocs_.empty());
 }
 
-TEST_F(AllocatorMicrotest, MemAlloc_MapsAlignedVmmMemoryForEveryPeerThatCanReachIt) {
+TEST_F(AllocatorMicrotest, MemAlloc_MapsAlignedVmmMemoryForTheOwnerOnly) {
   ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
   InstallVmm();
   void* p = nullptr;
@@ -337,8 +338,8 @@ TEST_F(AllocatorMicrotest, MemAlloc_MapsAlignedVmmMemoryForEveryPeerThatCanReach
   EXPECT_EQ(prop_.allocFlags.gpuDirectRDMACapable, 1);
 #endif
   EXPECT_EQ(granularityFlags_, hipMemAllocationGranularityRecommended);
-  // Device 1 has no P2P to kDev and device 2's query fails: only 0 and kDev itself get access.
-  EXPECT_EQ(calls_, (std::vector<std::string>{"create", "reserve", "map", "access0", "access3"}));
+  // Every device could reach kDev; peers still get no access here, they map the handle themselves.
+  EXPECT_EQ(calls_, (std::vector<std::string>{"create", "reserve", "map", "access3"}));
   EXPECT_TRUE(attrs_.empty());
   EXPECT_TRUE(mallocs_.empty());
   EXPECT_EQ(allocTracker[kDev].totalAlloc, 1u);
@@ -371,11 +372,10 @@ TEST_F(AllocatorMicrotest, MemAlloc_VmmFailuresUnwindWhatWasDone) {
   ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
   const std::vector<std::pair<std::string, std::vector<std::string>>> cases = {
       {"granularity", {}},
-      {"count", {}},
       {"create", {"create"}},
       {"reserve", {"create", "reserve", "release"}},
       {"map", {"create", "reserve", "map", "addrfree", "release"}},
-      {"access", {"create", "reserve", "map", "access0", "unmap", "addrfree", "release"}},
+      {"access", {"create", "reserve", "map", "access3", "unmap", "addrfree", "release"}},
   };
   for (const auto& c : cases) {
     SCOPED_TRACE(c.first);
@@ -384,7 +384,7 @@ TEST_F(AllocatorMicrotest, MemAlloc_VmmFailuresUnwindWhatWasDone) {
     void* p = reinterpret_cast<void*>(0x1);
     EXPECT_EQ(ncclMemAlloc_impl(&p, 1), ncclUnhandledCudaError);
     EXPECT_EQ(calls_, c.second);
-    if (c.first != "granularity" && c.first != "count") EXPECT_EQ(p, nullptr);
+    if (c.first != "granularity") EXPECT_EQ(p, nullptr);
   }
   EXPECT_TRUE(mallocs_.empty());
   EXPECT_EQ(allocTracker[kDev].totalAlloc, 0u);

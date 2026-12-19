@@ -4754,6 +4754,88 @@ TEST_F(P2pSetupMicrotest, RecvConnect_CrossProcessMapImportFails_Propagates)
     p2pTransport.recv.free(&comm_, &recv);
 }
 
+// p2pMap for a same-process peer on another device: only the legacy path, which hands back the peer's directPtr,
+// needs the device-wide peer grant. The cuMem import grants this device on its own mapping.
+TEST_F(P2pSetupMicrotest, RecvConnect_SameProcessPeerOnAnotherDeviceWithoutCuMem_EnablesPeerAccessAndUsesDirectPtr)
+{
+    peers_[1] = myInfo_;
+    peers_[1].rank    = 1;
+    peers_[1].cudaDev = 1;
+    InstallTopo(/*read=*/0);
+    InstallHappyProxy();
+
+    ncclConnector recv{};
+    ASSERT_EQ(p2pTransport.recv.setup(&comm_, nullptr, &myInfo_, &peer_, &connect_info_, &recv, 0, 0), ncclSuccess);
+    reinterpret_cast<p2pConnectInfo*>(connect_info_.data)->rank = 1;
+    ScopedHook enable(g_hipDeviceEnablePeerAccess, [](int peer, unsigned int flags) -> hipError_t {
+        EXPECT_EQ(peer, 1);
+        EXPECT_EQ(flags, 0u);
+        return hipSuccess;
+    });
+
+    ASSERT_EQ(p2pTransport.recv.connect(&comm_, &connect_info_, comm_.nRanks, /*rank=*/0, &recv), ncclSuccess);
+    EXPECT_EQ(enable.calls, 1);
+    EXPECT_EQ(static_cast<p2pResources*>(recv.transportResources)->sendMemIpc, nullptr);
+    EXPECT_EQ(recv.conn.head, &reinterpret_cast<ncclSendMem*>(backing_.data())->head);
+    EXPECT_EQ(p2pTransport.recv.free(&comm_, &recv), ncclSuccess);
+}
+
+#if ROCM_VERSION >= 70000
+TEST_F(P2pSetupMicrotest, RecvConnect_SameProcessPeerOnAnotherDeviceUnderCuMem_ImportsWithOwnGrantAndNoPeerAccess)
+{
+    void* const kImported = reinterpret_cast<void*>(0xE0000);
+    peers_[1] = myInfo_;
+    peers_[1].rank    = 1;
+    peers_[1].cudaDev = 1;
+    ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
+    InstallTopo(/*read=*/0);
+    InstallHappyProxy();
+
+    ncclConnector recv{};
+    ASSERT_EQ(p2pTransport.recv.setup(&comm_, nullptr, &myInfo_, &peer_, &connect_info_, &recv, 0, 0), ncclSuccess);
+    reinterpret_cast<p2pConnectInfo*>(connect_info_.data)->rank = 1;
+
+    ScopedHook enable(g_hipDeviceEnablePeerAccess, [](int, unsigned int) -> hipError_t { return hipSuccess; });
+    std::vector<int> grantedDevices;
+    ScopedHook props(g_hipMemGetAllocationPropertiesFromHandle, CommHandleTypeProps());
+    ScopedHook gran(g_hipMemGetAllocationGranularity, GranularitySucceeds());
+    ScopedHook reserve(g_hipMemAddressReserve,
+        [&](void** p, std::size_t, std::size_t, void*, unsigned long long) -> hipError_t {
+            *p = kImported;
+            return hipSuccess;
+        });
+    ScopedHook map(g_hipMemMap,
+        [](void*, std::size_t, std::size_t, hipMemGenericAllocationHandle_t,
+           unsigned long long) -> hipError_t { return hipSuccess; });
+    ScopedHook access(g_hipMemSetAccess,
+        [&](void*, std::size_t, const hipMemAccessDesc* desc, std::size_t) -> hipError_t {
+            grantedDevices.push_back(desc->location.id);
+            return hipSuccess;
+        });
+    ScopedHook release(g_hipMemRelease,
+        [](hipMemGenericAllocationHandle_t) -> hipError_t { return hipSuccess; });
+
+    ASSERT_EQ(p2pTransport.recv.connect(&comm_, &connect_info_, comm_.nRanks, /*rank=*/0, &recv), ncclSuccess);
+
+    EXPECT_EQ(enable.calls, 0);
+    EXPECT_EQ(grantedDevices, std::vector<int>{0});
+    auto* res = static_cast<p2pResources*>(recv.transportResources);
+    EXPECT_EQ(res->sendMemIpc, kImported);
+    EXPECT_EQ(recv.conn.head, &static_cast<ncclSendMem*>(kImported)->head);
+
+    const std::size_t kMapped = (backing_.size() + 4095) / 4096 * 4096;
+    ScopedHook range(g_hipMemGetAddressRange,
+        [kMapped](hipDeviceptr_t* base, std::size_t* size, hipDeviceptr_t ptr) -> hipError_t {
+            *base = ptr;
+            *size = kMapped;
+            return hipSuccess;
+        });
+    ScopedHook unmap(g_hipMemUnmap, [](void*, std::size_t) -> hipError_t { return hipSuccess; });
+    ScopedHook addressFree(g_hipMemAddressFree, [](void*, std::size_t) -> hipError_t { return hipSuccess; });
+    EXPECT_EQ(p2pTransport.recv.free(&comm_, &recv), ncclSuccess);
+}
+#endif  // ROCM_VERSION >= 70000
+
 // --- setup/connect error propagation -------------------------------------
 // Each of these drives one failure seam on the setup/connect path and asserts
 // the error is propagated (the resource allocation / proxy handshake that
