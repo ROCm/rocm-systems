@@ -66,6 +66,9 @@ RCCL_PARAM(DirectReduceScatterThreshold, "DIRECT_REDUCE_SCATTER_THRESHOLD", 8388
 RCCL_PARAM(DirectReduceScatterDisable, "DIRECT_REDUCE_SCATTER_DISABLE", 0);
 constexpr int AinicMaxDirectAGScale = 8;
 RCCL_PARAM(DirectAllGatherDisable, "DIRECT_ALLGATHER_DISABLE", -1);
+// Smallest AllGather, in total bytes, that may connect the direct AllGather's per-peer P2P mesh on a communicator.
+// Negative: the default (rcclDirectAllGatherMinBytes); 0: no floor.
+RCCL_PARAM(DirectAllGatherMinBytes, "DIRECT_ALLGATHER_MIN_BYTES", -1);
 // -1 = unset: fall back to the per-arch default (see rcclCeAllReduceEnabled).
 RCCL_PARAM(CeAllReduce, "CE_ALLREDUCE", -1);
 RCCL_PARAM(ThreadsPerBlock, "THREADS_PER_BLOCK", -1);
@@ -1953,7 +1956,26 @@ bool rcclUseAllGatherDirect(struct ncclComm* comm, size_t& msgSize) {
   int rankMultiple = comm->nRanks % 8;
 
   // return (comm->enableCustColl && (comm->nNodes > 1) && (msgSize <= threshold) && (threshold != -1))
-  return (comm->enableCustColl && (msgSize <= threshold) && (threshold != -1) && !rankMultiple);
+  if (!(comm->enableCustColl && (msgSize <= threshold) && (threshold != -1) && !rankMultiple)) return false;
+
+  // The first direct AllGather on a communicator connects every rank to every peer on each P2P channel, and those
+  // buffers stay until the communicator is destroyed. Below the floor the direct path is not worth that memory, so it
+  // is taken only once an earlier direct AllGather on this communicator has connected the mesh. Every rank sees the
+  // same AllGather sizes in the same order, so every rank makes the same choice.
+  if (msgSize < rcclDirectAllGatherMinBytes(comm) && !comm->directAllGatherConnected) {
+    INFO(NCCL_TUNING,
+         "RCCL Direct AllGather skipped: msgSize %zu below RCCL_DIRECT_ALLGATHER_MIN_BYTES %zu and the "
+         "per-peer connections are not set up yet",
+         msgSize, rcclDirectAllGatherMinBytes(comm));
+    return false;
+  }
+  return true;
+}
+
+size_t rcclDirectAllGatherMinBytes(const struct ncclComm* comm) {
+  (void)comm;
+  const int64_t user = rcclParamDirectAllGatherMinBytes();
+  return user >= 0 ? (size_t)user : kDirectAllGatherMinBytesDefault;
 }
 
 bool rcclUseCeAr2Shot(struct ncclComm* comm, size_t count, ncclDataType_t datatype, ncclRedOp_t op,

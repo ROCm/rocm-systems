@@ -2935,7 +2935,7 @@ TEST(WrapMicrotestIsolated, UseAllGatherDirect_Gfx950WithinAutoThresholdReturnsT
         ncclComm* comm = MakeCommWithArch("gfx950");
         comm->nNodes = 1; // auto threshold -> 8MiB
         comm->nRanks = 8; // rankMultiple == 0
-        size_t msgSize = 1024;
+        size_t msgSize = 4 << 20; // above the default RCCL_DIRECT_ALLGATHER_MIN_BYTES, so no connected mesh is needed
         EXPECT_TRUE(rcclUseAllGatherDirect(comm, msgSize));
         DeleteCommWithArch(comm);
       });
@@ -3042,6 +3042,79 @@ TEST(WrapMicrotestIsolated, UseAllGatherDirect_AinicDisablesDirect) {
         EXPECT_FALSE(rcclUseAllGatherDirect(comm, msgSize));
         DeleteCommWithArch(comm);
       });
+}
+
+// RCCL_DIRECT_ALLGATHER_MIN_BYTES: the first direct AllGather on a communicator connects every peer on each P2P
+// channel for the communicator's lifetime. Below the floor the direct path waits until an earlier direct AllGather has
+// connected that mesh (directAllGatherConnected, set by taskAppend), so a small AllGather opens no connections itself.
+TEST(WrapMicrotestIsolated, UseAllGatherDirect_BelowMinBytesWaitsForTheConnectedMesh) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UseAllGatherDirect_BelowMinBytesWaitsForTheConnectedMesh",
+      []() {
+        g_loadParam = ForceParam("RCCL_DIRECT_ALLGATHER_MIN_BYTES", int64_t(65536));
+        SetMicroEnvAbsent("RCCL_DIRECT_ALLGATHER_THRESHOLD");
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->nNodes = 1; // auto threshold -> 8MiB, well above the floor
+        comm->nRanks = 8; // rankMultiple == 0
+        size_t small = 64; // 8 B per rank, as torch's all_gather_object size exchange
+        EXPECT_FALSE(rcclUseAllGatherDirect(comm, small)) << "below the floor with no mesh: ring, no new connections";
+        size_t belowFloor = 65535;
+        EXPECT_FALSE(rcclUseAllGatherDirect(comm, belowFloor));
+        size_t atFloor = 65536;
+        EXPECT_TRUE(rcclUseAllGatherDirect(comm, atFloor)) << "the floor itself may connect the mesh";
+        comm->directAllGatherConnected = true; // what taskAppend records once a direct AllGather is enqueued
+        EXPECT_TRUE(rcclUseAllGatherDirect(comm, small)) << "with the mesh connected, small AllGathers reuse it";
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, UseAllGatherDirect_MinBytesZeroKeepsSmallAllGathersDirect) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UseAllGatherDirect_MinBytesZeroKeepsSmallAllGathersDirect",
+      []() {
+        g_loadParam = ForceParam("RCCL_DIRECT_ALLGATHER_MIN_BYTES", int64_t(0));
+        SetMicroEnvAbsent("RCCL_DIRECT_ALLGATHER_THRESHOLD");
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->nNodes = 1;
+        comm->nRanks = 8;
+        size_t small = 64;
+        EXPECT_TRUE(rcclUseAllGatherDirect(comm, small));
+        EXPECT_FALSE(comm->directAllGatherConnected) << "the selector only reads the flag; taskAppend sets it";
+        DeleteCommWithArch(comm);
+      });
+}
+
+// A connected mesh only lifts the floor: an AllGather above the direct threshold still takes the ring.
+TEST(WrapMicrotestIsolated, UseAllGatherDirect_ConnectedMeshDoesNotLiftTheThreshold) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UseAllGatherDirect_ConnectedMeshDoesNotLiftTheThreshold",
+      []() {
+        SetMicroEnvAbsent("RCCL_DIRECT_ALLGATHER_THRESHOLD");
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->nNodes = 1; // auto threshold -> 8MiB
+        comm->nRanks = 8;
+        comm->directAllGatherConnected = true;
+        size_t msgSize = 8388609;
+        EXPECT_FALSE(rcclUseAllGatherDirect(comm, msgSize));
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotest, DirectAllGatherMinBytes_DefaultUnlessSet) {
+  ncclComm* comm = MakeCommWithArch("gfx950");
+  {
+    ScopedHook loadParam(g_loadParam, ForceParam("RCCL_DIRECT_ALLGATHER_MIN_BYTES", int64_t(-1)));
+    EXPECT_EQ(kDirectAllGatherMinBytesDefault, rcclDirectAllGatherMinBytes(comm)) << "negative: the default";
+  }
+  {
+    ScopedHook loadParam(g_loadParam, ForceParam("RCCL_DIRECT_ALLGATHER_MIN_BYTES", int64_t(0)));
+    EXPECT_EQ(0u, rcclDirectAllGatherMinBytes(comm)) << "0: no floor";
+  }
+  {
+    ScopedHook loadParam(g_loadParam, ForceParam("RCCL_DIRECT_ALLGATHER_MIN_BYTES", int64_t(4096)));
+    EXPECT_EQ(4096u, rcclDirectAllGatherMinBytes(comm));
+  }
+  DeleteCommWithArch(comm);
 }
 
 // ===========================================================================
@@ -9514,6 +9587,8 @@ TEST(WrapMicrotestIsolated, SelectAllGather_DirectChosenWhenEligible) {
   RUN_ISOLATED_TEST(
       "Wrap_SelectAllGather_DirectChosenWhenEligible",
       []() {
+        // 8 floats sit below RCCL_DIRECT_ALLGATHER_MIN_BYTES; the floor has its own tests
+        g_loadParam = ForceParam("RCCL_DIRECT_ALLGATHER_MIN_BYTES", int64_t(0));
         SetMicroEnvAbsent("RCCL_DIRECT_ALLGATHER_THRESHOLD");
         ncclComm* comm = MakeCommWithArch("gfx950");
         comm->nNodes = 1; // auto threshold -> 8MiB
@@ -12194,6 +12269,8 @@ TEST(WrapMicrotestIsolated, HierarchicalAlgoInfo_AllGatherBothPhasesDirectEligib
   RUN_ISOLATED_TEST(
       "Wrap_HierarchicalAlgoInfo_AllGatherBothPhasesDirectEligible",
       []() {
+        // 8 floats sit below RCCL_DIRECT_ALLGATHER_MIN_BYTES; the floor has its own tests
+        g_loadParam = ForceParam("RCCL_DIRECT_ALLGATHER_MIN_BYTES", int64_t(0));
         SetMicroEnvAbsent("RCCL_DIRECT_ALLGATHER_THRESHOLD");
         ncclComm* interComm = MakeCommWithArch("gfx950");
         interComm->nRanks = 8; // this IS the function's local `nNodes` (interComm->nRanks)
@@ -12534,6 +12611,8 @@ TEST(WrapMicrotestIsolated, GetAlgoInfo_AllGatherHierarchicalDispatchesToHierarc
   RUN_ISOLATED_TEST(
       "Wrap_GetAlgoInfo_AllGatherHierarchicalDispatchesToHierarchicalAlgoInfo",
       []() {
+        // 8 floats sit below RCCL_DIRECT_ALLGATHER_MIN_BYTES; the floor has its own tests
+        g_loadParam = ForceParam("RCCL_DIRECT_ALLGATHER_MIN_BYTES", int64_t(0));
         SetMicroEnvAbsent("RCCL_DIRECT_ALLGATHER_THRESHOLD");
         ncclComm* interComm = MakeCommWithArch("gfx950");
         interComm->nRanks = 8;
@@ -12594,6 +12673,8 @@ TEST(WrapMicrotestIsolated, GetAlgoInfo_AllGatherDirectChosenWhenEligible) {
   RUN_ISOLATED_TEST(
       "Wrap_GetAlgoInfo_AllGatherDirectChosenWhenEligible",
       []() {
+        // 8 floats sit below RCCL_DIRECT_ALLGATHER_MIN_BYTES; the floor has its own tests
+        g_loadParam = ForceParam("RCCL_DIRECT_ALLGATHER_MIN_BYTES", int64_t(0));
         SetMicroEnvAbsent("RCCL_DIRECT_ALLGATHER_THRESHOLD");
         ncclComm* comm = MakeCommWithArch("gfx950");
         comm->nNodes = 1; // auto threshold -> 8MiB; also < 8, so Hierarchical never qualifies first
@@ -13471,6 +13552,8 @@ TEST(WrapMicrotestIsolated, GetCollImplInfo_AllGatherDelegatesToSelectAllGather)
   RUN_ISOLATED_TEST(
       "Wrap_GetCollImplInfo_AllGatherDelegatesToSelectAllGather",
       []() {
+        // 8 floats sit below RCCL_DIRECT_ALLGATHER_MIN_BYTES; the floor has its own tests
+        g_loadParam = ForceParam("RCCL_DIRECT_ALLGATHER_MIN_BYTES", int64_t(0));
         SetMicroEnvAbsent("RCCL_DIRECT_ALLGATHER_THRESHOLD");
         ncclComm* comm = MakeCommWithArch("gfx950");
         comm->nNodes = 1;
@@ -13742,6 +13825,8 @@ TEST(WrapMicrotestIsolated, GetCollImplInfo_DirectAllGatherCheckModeKeepsDirect)
   RUN_ISOLATED_TEST(
       "Wrap_GetCollImplInfo_DirectAllGatherCheckModeKeepsDirect",
       []() {
+        // 8 floats sit below RCCL_DIRECT_ALLGATHER_MIN_BYTES; the floor has its own tests
+        g_loadParam = ForceParam("RCCL_DIRECT_ALLGATHER_MIN_BYTES", int64_t(0));
         SetMicroEnvAbsent("RCCL_DIRECT_ALLGATHER_THRESHOLD");
         ncclComm* comm = MakeCommWithArch("gfx950");
         comm->nNodes = 1;  // auto threshold -> 8MiB
@@ -14853,6 +14938,8 @@ TEST(WrapMicrotestIsolated, SelectAllGather_HierarchicalQueryModeInterAndIntraDi
   RUN_ISOLATED_TEST(
       "Wrap_SelectAllGather_HierarchicalQueryModeInterAndIntraDirectEligible",
       []() {
+        // 8 floats sit below RCCL_DIRECT_ALLGATHER_MIN_BYTES; the floor has its own tests
+        g_loadParam = ForceParam("RCCL_DIRECT_ALLGATHER_MIN_BYTES", int64_t(0));
         SetMicroEnvAbsent("RCCL_DIRECT_ALLGATHER_THRESHOLD");
         ncclComm* interComm = MakeCommWithArch("gfx950");
         interComm->nRanks = 8; // <=16 node cap, Direct-eligible

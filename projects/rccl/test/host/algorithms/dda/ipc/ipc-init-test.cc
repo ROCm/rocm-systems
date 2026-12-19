@@ -89,6 +89,7 @@ char kGfx950[] = "gfx950";
 // Device peer table: scratch bases, then the bank 0 and bank 1 bases.
 constexpr size_t kPeerTableBytes = 3 * kNRanks * sizeof(void*);
 constexpr size_t kMiB = 1 << 20;
+constexpr size_t kDefaultScratch = DDA_IPC_BUFFER_SIZE;
 
 // Arch tables with banked scratch on and off; every other entry is unused here.
 rcclArchThresholds MakeArchTable(bool banked) {
@@ -150,9 +151,23 @@ class IpcInitMicrotest : public ::testing::Test {
       ++memsets_;
       return hipSuccess;
     };
-    // Every peer publishes this rank's word unless peerReady_ overrides one.
+    // Every peer publishes this rank's word unless peerReady_ overrides one. The first gather, of uint64_t words, is
+    // the scratch size each rank asks for (RCCL_DDA_IPC_BUFFER_SIZE); peerBytes_ overrides one peer's request.
     g_bootstrapAllGather = [this](void* state, void* allData, int size) {
       EXPECT_EQ(kBootstrap, state);
+      if (size == static_cast<int>(sizeof(uint64_t)) && requested_.empty()) {
+        auto* sizes = static_cast<uint64_t*>(allData);
+        requested_.push_back(sizes[kRank]);
+        for (int r = 0; r < kNRanks; ++r) {
+          if (r != kRank) {
+            sizes[r] = sizes[kRank];
+          }
+        }
+        if (peerBytes_ != kNoPeerBytes) {
+          sizes[kRank + 1] = peerBytes_;
+        }
+        return sizeGatherResult_;
+      }
       EXPECT_EQ(static_cast<int>(sizeof(int)), size);
       auto* slots = static_cast<int*>(allData);
       const bool readyGather = published_.empty();
@@ -215,7 +230,7 @@ class IpcInitMicrotest : public ::testing::Test {
     EXPECT_EQ(0, comm_->ddaLLEpochLen);
   }
 
-  // Every peer's scratch base, then its bank 0 and bank 1 bases at 240 and 248 MiB, banked or not.
+  // Every peer's scratch base, then its bank 0 and bank 1 bases in the top 16 MiB of the default scratch, banked or not.
   void ExpectPeerTable() const {
     ASSERT_NE(nullptr, comm_->ddaPeerPtrsDev);
     ASSERT_NE(nullptr, comm_->ddaPeerPtrsHost);
@@ -225,8 +240,8 @@ class IpcInitMicrotest : public ::testing::Test {
       char* base = static_cast<char*>(r == kRank ? comm_->ddaScratch : FakePeerBase(r));
       EXPECT_EQ(base, table[r]) << "rank " << r;
       EXPECT_EQ(base, static_cast<char*>(comm_->ddaPeerPtrsHost[r])) << "rank " << r;
-      EXPECT_EQ(base + 240 * kMiB, table[kNRanks + r]) << "bank 0, rank " << r;
-      EXPECT_EQ(base + 248 * kMiB, table[2 * kNRanks + r]) << "bank 1, rank " << r;
+      EXPECT_EQ(base + kDefaultScratch - 16 * kMiB, table[kNRanks + r]) << "bank 0, rank " << r;
+      EXPECT_EQ(base + kDefaultScratch - 8 * kMiB, table[2 * kNRanks + r]) << "bank 1, rank " << r;
     }
   }
 
@@ -238,8 +253,8 @@ class IpcInitMicrotest : public ::testing::Test {
     EXPECT_EQ(0, comm_->ddaLLEpochLen);
     const DdaIpcBarrierState* state = comm_->ddaIpcBarrierState;
     ASSERT_NE(nullptr, state);
-    EXPECT_EQ(256 * kMiB, state->scratchAllocBytes);
-    EXPECT_EQ((banked ? 240 : 256) * kMiB, comm_->ddaScratchBytes);
+    EXPECT_EQ(kDefaultScratch, state->scratchAllocBytes);
+    EXPECT_EQ(banked ? kDefaultScratch - 16 * kMiB : kDefaultScratch, comm_->ddaScratchBytes);
     EXPECT_EQ(banked ? 8 * kMiB : 0, state->stagingBankBytes);
     void* const* table = static_cast<void* const*>(comm_->ddaPeerPtrsDev);
     EXPECT_EQ(banked ? static_cast<const void*>(table + kNRanks) : nullptr, state->stagingBankPeerPtrsDev);
@@ -255,6 +270,10 @@ class IpcInitMicrotest : public ::testing::Test {
   int streamCreates_ = 0;
   int memsets_ = 0;
   int peerReady_ = -1;  // < 0: peers mirror this rank; else rank kRank + 1 publishes this ready word
+  static constexpr uint64_t kNoPeerBytes = ~uint64_t{0};
+  uint64_t peerBytes_ = kNoPeerBytes;  // else rank kRank + 1 asks for this scratch size
+  ncclResult_t sizeGatherResult_ = ncclSuccess;
+  std::vector<uint64_t> requested_;
   ncclResult_t gatherResult_ = ncclSuccess;
   ncclResult_t closeGatherResult_ = ncclSuccess;
   std::vector<int> published_;
@@ -410,11 +429,132 @@ TEST_F(IpcInitMicrotest, CommFini_Banked_UntracksTheWholeScratch) {
   const uint64_t before = allocTracker[comm_->cudaDev].totalAllocSize;
 
   ASSERT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
-  ASSERT_EQ(240 * kMiB, comm_->ddaScratchBytes);
+  ASSERT_EQ(kDefaultScratch - 16 * kMiB, comm_->ddaScratchBytes);
   EXPECT_EQ(ncclSuccess, ncclDdaIpcCommFini(comm_.get()));
 
   EXPECT_EQ(before, allocTracker[comm_->cudaDev].totalAllocSize);
   EXPECT_TRUE(live_.empty());
+}
+
+// RCCL_DDA_IPC_BUFFER_SIZE: the scratch size, agreed on by every rank before anything is allocated.
+
+TEST_F(IpcInitMicrotest, CommInit_DefaultBufferSize_AsksForTheDefault) {
+  ASSERT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<uint64_t>{DDA_IPC_BUFFER_SIZE}, requested_);
+  EXPECT_EQ(static_cast<size_t>(DDA_IPC_BUFFER_SIZE), comm_->ddaIpcBarrierState->scratchAllocBytes);
+}
+
+// A smaller scratch keeps both banks at its top and shrinks only the payload below them.
+TEST_F(IpcInitMicrotest, CommInit_BufferSizeSet_BanksStayAtTheTopOfTheSmallerScratch) {
+  comm_->archThresholds = &kBankedArch;
+  g_loadParam = ParamOverride({{"RCCL_DDA_IPC_BUFFER_SIZE", int64_t(64 * kMiB)}});
+
+  ASSERT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<uint64_t>{64 * kMiB}, requested_);
+  const DdaIpcBarrierState* state = comm_->ddaIpcBarrierState;
+  ASSERT_NE(nullptr, state);
+  EXPECT_EQ(64 * kMiB, state->scratchAllocBytes);
+  EXPECT_EQ(48 * kMiB, comm_->ddaScratchBytes);
+  EXPECT_EQ(8 * kMiB, state->stagingBankBytes);
+  char* const* table = static_cast<char* const*>(comm_->ddaPeerPtrsDev);
+  char* base = static_cast<char*>(comm_->ddaScratch);
+  EXPECT_EQ(base + 48 * kMiB, table[kNRanks + kRank]);
+  EXPECT_EQ(base + 56 * kMiB, table[2 * kNRanks + kRank]);
+}
+
+// No room for two banks and a payload: the comm runs unbanked over the whole scratch.
+TEST_F(IpcInitMicrotest, CommInit_BufferSizeTooSmallForBanks_RunsUnbanked) {
+  comm_->archThresholds = &kBankedArch;
+  g_loadParam = ParamOverride({{"RCCL_DDA_IPC_BUFFER_SIZE", int64_t(16 * kMiB)}});
+
+  ASSERT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<int>{1}, published_) << "this rank does not ask for banks";
+  EXPECT_EQ(16 * kMiB, comm_->ddaScratchBytes);
+  EXPECT_EQ(0u, comm_->ddaIpcBarrierState->stagingBankBytes);
+}
+
+// Sizes are rounded up to 4 KiB.
+TEST_F(IpcInitMicrotest, CommInit_BufferSizeRoundsUpTo4KiB) {
+  g_loadParam = ParamOverride({{"RCCL_DDA_IPC_BUFFER_SIZE", int64_t(32 * kMiB + 1)}});
+
+  ASSERT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<uint64_t>{32 * kMiB + 4096}, requested_);
+  EXPECT_EQ(32 * kMiB + 4096, comm_->ddaScratchBytes);
+}
+
+// A peer that asks for less sets the size for every rank, so they agree on which messages fit and where the banks are.
+TEST_F(IpcInitMicrotest, CommInit_PeerAsksForLess_EveryRankAllocatesTheSmallerSize) {
+  comm_->archThresholds = &kBankedArch;
+  peerBytes_ = 64 * kMiB;
+
+  ASSERT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<uint64_t>{DDA_IPC_BUFFER_SIZE}, requested_);
+  EXPECT_EQ(64 * kMiB, comm_->ddaIpcBarrierState->scratchAllocBytes);
+  EXPECT_EQ(48 * kMiB, comm_->ddaScratchBytes);
+}
+
+// 0 on any rank turns DDA IPC off on every rank, before any allocation or other collective.
+TEST_F(IpcInitMicrotest, CommInit_BufferSizeZero_SkipsDdaIpcBeforeAllocating) {
+  g_loadParam = ParamOverride({{"RCCL_DDA_IPC_BUFFER_SIZE", 0}});
+
+  ASSERT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<uint64_t>{0}, requested_);
+  EXPECT_TRUE(published_.empty());
+  EXPECT_EQ(0, g_exchanges);
+  EXPECT_EQ(0, g_ipcBarrierInits);
+  ExpectNoDda(false);
+  EXPECT_TRUE(live_.empty());
+}
+
+TEST_F(IpcInitMicrotest, CommInit_PeerAsksForZero_SkipsDdaIpc) {
+  peerBytes_ = 0;
+
+  ASSERT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_TRUE(published_.empty());
+  ExpectNoDda(false);
+  EXPECT_TRUE(live_.empty());
+}
+
+TEST_F(IpcInitMicrotest, CommInit_SizeGatherFails_ReportsTheErrorBeforeAllocating) {
+  sizeGatherResult_ = ncclRemoteError;
+
+  EXPECT_EQ(ncclRemoteError, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_TRUE(published_.empty());
+  ExpectNoDda(false);
+  EXPECT_TRUE(live_.empty());
+}
+
+TEST(DdaIpcBufferSizeMicrotest, RequestIsTheDefaultOffOrTheSizeRoundedUpTo4KiB) {
+  EXPECT_EQ(static_cast<size_t>(DDA_IPC_BUFFER_SIZE), nccl_dda_detail::ddaIpcScratchRequestBytes(-1));
+  EXPECT_EQ(static_cast<size_t>(DDA_IPC_BUFFER_SIZE), nccl_dda_detail::ddaIpcScratchRequestBytes(-2));
+  EXPECT_EQ(0u, nccl_dda_detail::ddaIpcScratchRequestBytes(0));
+  EXPECT_EQ(4096u, nccl_dda_detail::ddaIpcScratchRequestBytes(1));
+  EXPECT_EQ(4096u, nccl_dda_detail::ddaIpcScratchRequestBytes(4096));
+  EXPECT_EQ(8192u, nccl_dda_detail::ddaIpcScratchRequestBytes(4097));
+}
+
+TEST(DdaIpcBufferSizeMicrotest, AgreedSizeIsTheSmallestRequest) {
+  uint64_t requests[kNRanks];
+  std::fill(std::begin(requests), std::end(requests), uint64_t{256} * kMiB);
+  EXPECT_EQ(256 * kMiB, nccl_dda_detail::ddaIpcAgreedScratchBytes(requests, kNRanks));
+  requests[kNRanks - 1] = 64 * kMiB;
+  EXPECT_EQ(64 * kMiB, nccl_dda_detail::ddaIpcAgreedScratchBytes(requests, kNRanks));
+  requests[0] = 0;
+  EXPECT_EQ(0u, nccl_dda_detail::ddaIpcAgreedScratchBytes(requests, kNRanks));
+}
+
+TEST(DdaIpcBufferSizeMicrotest, BanksNeedRoomForBothBanksAndSomePayload) {
+  EXPECT_FALSE(nccl_dda_detail::ddaIpcScratchFitsBanks(2 * nccl_dda_detail::kDdaIpcStagingBankBytes));
+  EXPECT_TRUE(nccl_dda_detail::ddaIpcScratchFitsBanks(2 * nccl_dda_detail::kDdaIpcStagingBankBytes + 4096));
+  EXPECT_TRUE(nccl_dda_detail::ddaIpcScratchFitsBanks(DDA_IPC_BUFFER_SIZE));
 }
 
 // Pure helpers: staging bank parity and layout, call banking, ready-word agreement.

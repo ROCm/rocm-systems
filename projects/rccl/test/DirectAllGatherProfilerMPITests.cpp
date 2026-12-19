@@ -44,7 +44,9 @@ namespace {
 using RCCLTestHelpers::initializeBufferWithPattern;
 using RCCLTestHelpers::verifyBufferData;
 
-constexpr size_t kCounts[] = {7, 1024};
+// The first AllGather is at least RCCL_DIRECT_ALLGATHER_MIN_BYTES (1 MiB) on 8 ranks, so it sets up the direct path's
+// connections; the small one after it then takes the direct path too.
+constexpr size_t kCounts[] = {65536, 7};
 constexpr size_t kNumCounts = sizeof(kCounts) / sizeof(kCounts[0]);
 constexpr size_t kNumPlacements = 2;  // out of place and in place
 
