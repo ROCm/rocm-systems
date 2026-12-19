@@ -186,6 +186,12 @@ memory:
   Unit_hipMemcpy2D_multiDevice_Basic_Size_Test:
     <<: *level_default
     tags: [transfer, P1]
+  Unit_hipMemcpy2DAsync_TallPinnedAlignment:
+    <<: *level_default
+    tags: [transfer, P1]
+  Unit_hipMemcpy2DAsync_TallPinnedRows:
+    <<: *level_default
+    tags: [transfer, P1]
   Unit_hipMemcpy2DAsync_Positive_Basic:
     <<: *level_default
     tags: [transfer, P0]
