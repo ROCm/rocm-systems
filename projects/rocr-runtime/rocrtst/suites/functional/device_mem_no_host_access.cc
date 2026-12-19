@@ -236,6 +236,19 @@ void DeviceMemNoHostAccess::CpuAccessTest(void) {
                                          &signal_capable);
       ASSERT_EQ(err, HSA_STATUS_SUCCESS);
 
+      // The DXG thunk reports VRAM as a private heap, so WSL has no CPU-to-GPU link and CPU
+      // access to device pools must be NEVER_ALLOWED.
+      if (rocrtst::isWslEnvironment()) {
+        uint32_t num_link_hops = 1;
+        err = hsa_amd_agent_memory_pool_get_info(
+            cpu, pool, HSA_AMD_AGENT_MEMORY_POOL_INFO_NUM_LINK_HOPS, &num_link_hops);
+        ASSERT_EQ(err, HSA_STATUS_SUCCESS);
+        EXPECT_EQ(access, HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED)
+            << pi.kind << " pool: CPU access to device memory must be NEVER_ALLOWED on WSL";
+        EXPECT_EQ(num_link_hops, 0u)
+            << pi.kind << " pool: WSL must report no CPU-to-GPU link hops";
+      }
+
       if (no_host_access) {
         EXPECT_EQ(access, HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED)
             << pi.kind
