@@ -160,14 +160,14 @@ bool AtHubBlockModel::publish_root_locked(uint32_t vmid, uint64_t root) {
     return false;
   }
   if (handle && root == context.published_root) {
-    return vm_->invalidate(handle);
+    return vm_->invalidate(handle, amdgpu::GpuVm::Invalidation::ProcessTlbFlush);
   }
   auto physical = std::make_shared<PciPhysicalMemoryAccess>(*memory_);
   if (!handle) {
     handle = vm_->register_unrouted_gfx_address_space(
         vmid, root, std::move(physical),
-        [sink = sink_, pasid](uint64_t address, amdgpu::VmAccessKind access) {
-          sink.report_vm_fault(pasid, address, access);
+        [sink = sink_, vmid](uint64_t address, amdgpu::VmAccessKind access) {
+          sink.report_vm_fault(vmid, address, access);
         });
     if (!handle) {
       return false;
@@ -202,6 +202,23 @@ bool AtHubBlockModel::invalidate_pasid(uint16_t pasid) {
 AtHubBlockModel::Binding AtHubBlockModel::binding(uint32_t vmid) const {
   std::lock_guard lock(mutex_);
   return vmid < contexts_.size() ? contexts_[vmid].binding : Binding{};
+}
+
+AtHubBlockModel::Binding AtHubBlockModel::bind_queue(uint32_t vmid) {
+  if (!vmid || vmid >= contexts_.size()) {
+    return {};
+  }
+  const auto selected = capture_flush(1u << vmid);
+  const auto &flush = selected.front();
+  std::lock_guard lock(mutex_);
+  if (!map_locked(vmid, flush.pasid, flush.mapping_revision)) {
+    return {};
+  }
+  const auto &binding = contexts_[vmid].binding;
+  if (!binding.address_space && !publish_locked(flush)) {
+    return {};
+  }
+  return binding;
 }
 
 bool AtHubBlockModel::teardown() {

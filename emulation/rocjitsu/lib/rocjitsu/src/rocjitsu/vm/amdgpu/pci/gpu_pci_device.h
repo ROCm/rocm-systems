@@ -48,6 +48,7 @@ class SoC;
 class MesBlockModel;
 class AtHubBlockModel;
 class HqdBlockModel;
+struct HqdDoorbellBinding;
 class SdmaBlockModel;
 class SmuBlockModel;
 struct PciBlockProfile;
@@ -304,11 +305,13 @@ private:
   public:
     DoorbellNotification(std::weak_ptr<simdojo::PciTransportSession> session, uint64_t generation,
                          uint64_t reset_epoch, std::array<uint64_t, 2> sdma_generations,
-                         amdgpu::QueueHandle direct_queue, uint64_t byte_offset, uint64_t value,
-                         std::size_t width)
+                         amdgpu::QueueHandle hqd_handle,
+                         std::shared_ptr<const HqdDoorbellBinding> hqd_queue, uint64_t byte_offset,
+                         uint64_t value, std::size_t width)
         : session_(std::move(session)), generation_(generation), reset_epoch_(reset_epoch),
-          sdma_generations_(sdma_generations), direct_queue_(direct_queue),
-          byte_offset_(byte_offset), value_(value), width_(width) {}
+          sdma_generations_(sdma_generations), hqd_handle_(hqd_handle),
+          hqd_queue_(std::move(hqd_queue)), byte_offset_(byte_offset), value_(value),
+          width_(width) {}
 
   private:
     friend class GpuPciDevice;
@@ -316,7 +319,9 @@ private:
     uint64_t generation_ = 0;
     uint64_t reset_epoch_ = 0;
     std::array<uint64_t, 2> sdma_generations_{};
-    amdgpu::QueueHandle direct_queue_{};
+    amdgpu::QueueHandle hqd_handle_;
+    /// Keeps the binding open until CP records this producer.
+    std::shared_ptr<const HqdDoorbellBinding> hqd_queue_;
     uint64_t byte_offset_ = 0;
     uint64_t value_ = 0;
     std::size_t width_ = 0;
@@ -451,7 +456,8 @@ private:
   void reopen_doorbell_admission_after_reset();
   [[nodiscard]] bool enqueue_sdma_pci_effect(const std::shared_ptr<SdmaPciCallbackState> &state,
                                              const SdmaPciEffect &effect);
-  [[nodiscard]] bool enqueue_interrupt(const InterruptEntry &entry, InterruptRequestKind kind);
+  [[nodiscard]] bool enqueue_interrupt(uint32_t process_id, InterruptEntry entry,
+                                       InterruptRequestKind kind);
   void enqueue_cp_interrupt(uint32_t process_id, uint32_t event_id);
   void enqueue_vm_fault_interrupt(uint32_t process_id, uint64_t address,
                                   amdgpu::VmAccessKind access);

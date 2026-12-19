@@ -435,7 +435,7 @@ public:
       VmDeferredWriteMaintenance write_maintenance = VmDeferredWriteMaintenance::Caller);
   ~VmTransferToken() {
     if (operation_) {
-      operation_->cancel();
+      cancel();
     }
   }
   VmTransferToken(const VmTransferToken &) = delete;
@@ -448,6 +448,7 @@ public:
 
 private:
   friend class GpuVmAccess;
+  void retire() noexcept;
   std::unique_ptr<VmDeferredTransfer> operation_;
 };
 
@@ -824,9 +825,10 @@ private:
 /// Ordinary snapshots share that generation's retirement state; each pinned
 /// snapshot has independent retirement state and survives root replacement.
 /// Access methods hold a shared revocation lease, allowing an in-flight access
-/// to finish without mixing roots. Invalidation and unregistration revoke both
-/// kinds of snapshot. An admitted kernel dispatch retains a pinned snapshot;
-/// functional instruction fetch without one reuses an ordinary snapshot within
+/// to finish without mixing roots. A same-root process TLB flush can preserve a
+/// synchronous PM4 pin. Other invalidations and unregistration revoke both
+/// kinds of snapshot. An admitted kernel dispatch retains a pinned snapshot.
+/// Functional instruction fetch without one reuses an ordinary snapshot within
 /// a quantum, checking is_current() before reuse.
 /// Operations on a revoked snapshot report @ref VmAccessOutcome::Revoked,
 /// never the retryable Unavailable outcome.
@@ -838,7 +840,7 @@ public:
 
   /// @brief Whether this snapshot's access state is still valid.
   /// @details Replacement, invalidation, and unregistration retire ordinary snapshots.
-  /// Pinned snapshots remain valid across replacement until invalidation or unregistration.
+  /// Pinned snapshots remain valid across replacement until explicitly revoked.
   /// This check does not prevent concurrent retirement; access methods still validate the state.
   [[nodiscard]] bool is_current() const;
 
