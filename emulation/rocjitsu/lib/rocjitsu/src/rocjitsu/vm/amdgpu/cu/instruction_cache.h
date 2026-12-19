@@ -51,15 +51,12 @@ public:
   /// @details Chosen for host speed, not copied from an ISA profile, and
   /// deliberately not derived from one. The CDNA5 manual gives a 64 KiB
   /// instruction cache per WGP; ComputeUnitCore::Config::l1_size_kb is the
-  /// WGP *data* cache and describes nothing about this structure. What these
-  /// numbers have to be is large enough that a hot kernel loop stops paying
-  /// for GpuMemory lookups and small enough to stay in the host's own caches
-  /// alongside the rest of a CU. 4 KiB direct-mapped does that; nothing in the
-  /// emulated architecture is observable through them, because the I$ is
-  /// modelled for its coherence behaviour and not for hit rates or timing.
+  /// WGP *data* cache. Keeping both prologue and epilogue in the host cache
+  /// alongside the loop lets successive workgroups on one CU reuse code
+  /// throughout a dispatch. The I$ models only coherence.
   /// @{
   static constexpr uint32_t kLineSize = 64;
-  static constexpr uint32_t kNumLines = 64;
+  static constexpr uint32_t kNumLines = 128;
   static constexpr uint32_t kCacheBytes = kLineSize * kNumLines;
   /// @}
 
@@ -141,18 +138,12 @@ private:
         if (code_grant_ && first.admission_generation == code_grant_.generation() &&
             (head == byte_count || (resident(second, base + kLineSize) &&
                                     second.admission_generation == code_grant_.generation()))) {
-          // All requested lines have passed their checks. Adjacent slots
-          // have adjacent bytes, except at the end of the direct-mapped cache.
+          // The mirrored prefix makes an ordinary fetch contiguous
+          // even across the end of the direct-mapped array.
           const uint32_t pos = byte_offset(pc);
-          if (pos + byte_count <= kCacheBytes) {
+          if (byte_count == kFetchBytes || pos + byte_count <= kCacheBytes) {
             if (byte_count == kFetchBytes) {
-              // Join overlapping or adjacent lines without spanning the
-              // end of the direct-mapped array or any unvalidated gap.
-              if (!pc_count_ || base - first_pc_ > pc_count_ + kFetchBytes - 1 ||
-                  base / kCacheBytes != first_pc_ / kCacheBytes) {
-                first_pc_ = base;
-              }
-              pc_count_ = base - first_pc_ + bytes - kFetchBytes + 1;
+              remember_window(base, bytes);
             }
             std::memcpy(dst, bytes_ + pos, byte_count);
           } else {
@@ -185,7 +176,15 @@ private:
   // Leave the admission and fill loop out of the resident-window path.
   RJ_NOINLINE VmAccessOutcome fetch_miss(const GpuVmAccess &access, uint64_t pc, uint8_t *dst,
                                          uint32_t byte_count) {
-    const VmAccessAdmission admission = access.admit_access(pc, byte_count, VmAccessKind::Execute);
+    const auto admit = [&](uint64_t address, uint32_t bytes, bool report_fault = true) {
+      // A current uniform grant authorizes all of its subspans. Recheck
+      // the borrowed counters only with their original live VM binding.
+      if (code_grant_.identity() == access.cache_identity() && code_grant_.covers(address, bytes)) {
+        return VmAccessAdmission{.generation = code_grant_.generation()};
+      }
+      return access.admit_access(address, bytes, VmAccessKind::Execute, report_fault);
+    };
+    const VmAccessAdmission admission = admit(pc, byte_count);
     if (!admission) {
       return admission.outcome;
     }
@@ -201,22 +200,21 @@ private:
       const uint32_t line_offset = static_cast<uint32_t>(address) & (kLineSize - 1);
       const uint32_t chunk = std::min(byte_count - copied, kLineSize - line_offset);
       const VmAccessAdmission chunk_admission =
-          copied == 0 && chunk == byte_count
-              ? admission
-              : access.admit_access(address, chunk, VmAccessKind::Execute);
+          copied == 0 && chunk == byte_count ? admission : admit(address, chunk);
       if (!chunk_admission) {
         return chunk_admission.outcome;
       }
       const VmAccessAdmission line_admission =
-          access.admit_access(line_address, kLineSize, VmAccessKind::Execute,
-                              /*report_fault=*/false);
+          admit(line_address, kLineSize, /*report_fault=*/false);
       const bool cache_line = line_admission && line_admission.cacheable &&
                               line_admission.generation == chunk_admission.generation;
       const VmCacheNamespace cache_namespace = access.cache_namespace();
       Line &line = lines_[(line_address / kLineSize) & (kNumLines - 1)];
 
-      if (cache_line && line.tag == line_address && line.cache_namespace == cache_namespace &&
-          line.admission_generation == chunk_admission.generation) {
+      const bool resident = line.tag == line_address && line.cache_namespace == cache_namespace &&
+                            line.admission_generation == chunk_admission.generation;
+      if (cache_line &&
+          (resident || fill_granted_line(access, line_address, chunk_admission.generation))) {
         std::memcpy(dst + copied, bytes_ + byte_offset(address), chunk);
       } else if (!cache_line ||
                  access.query_access(line_address, kLineSize, VmAccessKind::Execute) !=
@@ -356,6 +354,42 @@ private:
     return line_data;
   }
 
+  bool fill_granted_line(const GpuVmAccess &access, uint64_t base, uint64_t generation) {
+    if (!code_grant_ || code_grant_.generation() != generation) {
+      return false;
+    }
+    const VmCacheNamespace cache_namespace = access.cache_namespace();
+    // Cold instruction streams otherwise reacquire the same page-table
+    // and mapping leases once per line. The optional fetch proves the
+    // entire in-page window and publishes no faults on an incomplete span.
+    constexpr uint32_t bytes = GpuVmAccess::kMaxContiguousBytes;
+    static_assert(bytes % kLineSize == 0 && kCacheBytes % bytes == 0 &&
+                  GpuMemory::PAGE_SIZE % bytes == 0);
+    const uint64_t block = base & ~uint64_t{bytes - 1};
+    std::byte staging[bytes];
+    if (access.try_fetch_granted(code_grant_, block, staging)) {
+      for (uint32_t offset = 0; offset < bytes; offset += kLineSize) {
+        const uint64_t address = block + offset;
+        const uint32_t pos = byte_offset(address);
+        const Line &line = lines_[pos / kLineSize];
+        // Do not refresh an already resident sibling.
+        if (line.tag == address && line.cache_namespace == cache_namespace &&
+            line.admission_generation == generation) {
+          continue;
+        }
+        std::memcpy(bytes_ + pos, staging + offset, kLineSize);
+        install_translated_line(access, cache_namespace, address, generation);
+      }
+      return true;
+    }
+    auto *dst = reinterpret_cast<std::byte *>(bytes_ + byte_offset(base));
+    if (!access.try_fetch_granted(code_grant_, base, {dst, kLineSize})) {
+      return false;
+    }
+    install_translated_line(access, cache_namespace, base, generation);
+    return true;
+  }
+
   VmAccessOutcome line_for(const GpuVmAccess &access, uint64_t addr, uint64_t admission_generation,
                            const uint8_t *&data) {
     const uint64_t line_addr = addr & ~uint64_t{kLineSize - 1};
@@ -371,27 +405,56 @@ private:
     const VmAccessOutcome outcome = access.read(
         line_addr, std::span<std::byte>(reinterpret_cast<std::byte *>(line_data), kLineSize),
         VmAccessKind::Execute);
-    pc_count_ = 0;
     if (outcome != VmAccessOutcome::Complete) {
+      pc_count_ = 0;
       line.tag = kInvalidTag;
       data = nullptr;
       return outcome;
+    }
+    install_translated_line(access, cache_namespace, line_addr, admission_generation);
+    data = line_data;
+    return VmAccessOutcome::Complete;
+  }
+
+  void install_translated_line(const GpuVmAccess &access, const VmCacheNamespace &cache_namespace,
+                               uint64_t line_addr, uint64_t admission_generation) {
+    Line &line = lines_[(line_addr / kLineSize) & (kNumLines - 1)];
+    if (byte_offset(line_addr) == 0) {
+      std::memcpy(bytes_ + kCacheBytes, bytes_, kFetchBytes - 1);
     }
     line.tag = line_addr;
     line.cache_namespace = cache_namespace;
     line.admission_generation = admission_generation;
     has_cached_lines_ = true;
-    data = line_data;
-    return VmAccessOutcome::Complete;
+    if (cache_namespace == access.cache_namespace() &&
+        code_grant_.identity() == access.cache_identity() &&
+        code_grant_.generation() == admission_generation &&
+        code_grant_.covers(line_addr, kLineSize)) {
+      remember_window(line_addr, kLineSize);
+    } else {
+      pc_count_ = 0;
+    }
   }
 
-  // Valid starting PCs for a complete kFetchBytes window. A new grant,
-  // any fill (including failure) or maintenance discards the range.
+  // Join adjacent or overlapping validated lines. The entire range
+  // must fit so the new lines cannot displace any previously joined slot.
+  void remember_window(uint64_t base, uint32_t bytes) {
+    if (!pc_count_ || base - first_pc_ > pc_count_ + kFetchBytes - 1 ||
+        base - first_pc_ > kCacheBytes - bytes) {
+      first_pc_ = base;
+    }
+    pc_count_ = base - first_pc_ + bytes - kFetchBytes + 1;
+  }
+
+  // Valid starting PCs for a complete kFetchBytes window. Only lines
+  // covered by the same live grant can extend the range after a fill.
   uint64_t first_pc_ = 0;
   uint64_t pc_count_ = 0;
   VmLocalGrantView code_grant_;
   Line lines_[kNumLines];
-  uint8_t bytes_[kCacheBytes] = {};
+  // Slot zero's translated prefix also follows the last slot. Legacy
+  // replacement drops the validated range and cannot use the prefix.
+  uint8_t bytes_[kCacheBytes + kFetchBytes - 1] = {};
   uint64_t epoch_ = 0;
   std::shared_ptr<DeviceCacheCoherence> coherence_;
   uint64_t coherence_epoch_ = 0;

@@ -150,10 +150,10 @@ atomics use the backing's indivisible operations. Translated stores also use
 a cache line. UC peer BAR traffic stays on the system/fabric path and does not
 fill this translated-local cache.
 
-The instruction cache is clean-only, so translated instruction fetch can use it
-safely: its tag includes the full address-space handle generation and
-translation epoch. Root replacement or slot reuse consequently misses without
-allowing stale code from the prior namespace to alias.
+Each CU caches up to 8 KiB of instruction bytes. An instruction fetch can
+fill adjacent lines when one live local execute grant covers them. Translated
+lines are clean and tagged with the full address-space handle generation and
+translation epoch. Root replacement or slot reuse causes a miss.
 
 Translated-local lines are clean fills. Their backing identity and epoch checks
 prevent reuse after a mapping or coherence change; they do not turn a
@@ -167,13 +167,16 @@ each engine partition thread also owns one, including the calling thread
 in a single-partition VM. Only a borrowed pointer is thread-local, so an
 embedding host can unload the library while the calling thread is alive.
 
-A worker lends its bounded cache to one quantum at a time and clears it
-before switching ISA family or concrete target. The most recent wave entry
-PC and VMID on each CU predict locality. When different kernels alternate,
-the worker keeps one warm and the other CUs use their own caches. Debugger
-quanta leave worker cache residency unchanged. Clocked issue, direct steps,
-nested quanta while the cache is borrowed and replacement decoders use the
-CU-local cache.
+A worker retains up to 32 decode windows of up to 2,048 instructions each.
+ISA family, concrete target, wave entry PC and VMID select the window. The
+first kernel gets a window immediately. A new kernel uses the CU-local cache
+until the worker sees it twice in succession. When all windows are occupied,
+the worker reassigns the least recently used one. It clears that window if
+the family or target changes because encoding legality depends on both.
+
+The worker lends one window to one quantum at a time. Debugger quanta leave
+worker cache residency unchanged. Clocked issue, direct steps, nested quanta
+while a window is borrowed and replacement decoders use the CU-local cache.
 
 Every lookup checks the complete freshly fetched word window and VMID. A decode
 can outlive the issuing CU and its decoder. It holds no wave or CU references
@@ -541,6 +544,11 @@ leaping a full quantum, while `max(1, ...)` keeps the event strictly in the
 future. The quantum allows CU events to interleave, guaranteeing forward
 progress for inter-CU synchronization patterns such as spin-locks or semaphore
 acquire/release on global memory.
+
+In the built-in synchronous CU, a worker can advance up to 16 steps under
+one wave-state lock. A pending notification, a yield or debugger activity
+ends the batch. Workgroup completions and execution failures are delivered
+after the lock is released.
 
 A wavefront that reaches `s_endpgm` halts: it frees its SGPR/VGPR
 resources immediately and notifies the CP of workgroup completion (there

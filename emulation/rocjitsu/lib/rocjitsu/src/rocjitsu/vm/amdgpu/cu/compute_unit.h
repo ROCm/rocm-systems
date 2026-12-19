@@ -676,7 +676,8 @@ public:
 
 protected:
   /// A concrete implementation can resolve step statically for the whole loop.
-  template <typename Step> FunctionalQuantumResult run_quantum_with(Step advance) {
+  template <bool BatchSynchronous = false, typename Step>
+  FunctionalQuantumResult run_quantum_with(Step advance) {
     InstructionFetchScope fetch_scope(*this);
     const bool debugging = debug_active();
     if (!debugging) {
@@ -705,15 +706,20 @@ protected:
     gws_wait_yield_requested_ = false;
     FunctionalQuantumResult result;
     const uint32_t quantum = debugging ? kDebugFunctionalQuantum : functional_quantum();
-    for (uint32_t i = 0; i < quantum; ++i) {
-      if (!has_active_wfs()) {
-        break;
-      }
+    uint32_t remaining = quantum;
+    while (remaining && has_active_wfs()) {
       result.ran = true;
-      if (!advance()) {
-        break;
+      // Only the built-in synchronous CU may bypass a virtual step override.
+      if (BatchSynchronous && !debug_active()) {
+        if (!WaveStateGuard(*this).advance(remaining)) {
+          break;
+        }
+      } else {
+        if (!advance()) {
+          break;
+        }
+        --remaining;
       }
-      ++result.iterations;
       if (std::exchange(functional_yield_requested_, false)) {
         result.yielded = true;
         if (gws_wait_yield_requested_) {
@@ -722,6 +728,7 @@ protected:
         break;
       }
     }
+    result.iterations = quantum - remaining;
     return result;
   }
 
@@ -2357,6 +2364,13 @@ protected:
                  bool has_accvgprs = false, uint64_t selected_slots = ~uint64_t{0},
                  uint64_t *issued = nullptr, IssueRecord *records = nullptr);
 
+  class WaveStateGuard;
+  /// @brief As step_impl(), under an existing wave-state guard.
+  template <bool EnableAsync, bool Record = false>
+  bool step_locked(const WaveStateGuard &, MmaAdmissionCache *admission, uint32_t async_wave_size,
+                   bool has_accvgprs, uint64_t selected_slots, uint64_t *issued,
+                   IssueRecord *records = nullptr);
+
   /// @brief Apply any I$ invalidation a debug attach or detach published.
   /// @details Runs on this CU's own thread, which is the I$'s sole accessor.
   /// See set_debug_active() for why the transition cannot invalidate directly.
@@ -2496,11 +2510,13 @@ protected:
     }
     WaveStateGuard(const WaveStateGuard &) = delete;
     WaveStateGuard &operator=(const WaveStateGuard &) = delete;
+    /// Execute ordinary synchronous steps, charging only those that return
+    /// runnable, as for successive calls to step().
+    bool advance(uint32_t &remaining);
     ~WaveStateGuard() {
       // Inspect while locked. A later producer holds its own outer guard and
       // will flush its notifications; an ordinary instruction has none to send.
-      if (--cu_.wave_state_depth_ == 0 &&
-          (cu_.has_pending_execution_notifications() || cu_.notification_flush_hook_for_testing_) &&
+      if (--cu_.wave_state_depth_ == 0 && cu_.has_pending_execution_notifications() &&
           !cu_.flushing_on_this_thread()) [[unlikely]] {
         unlock_and_flush();
       }
@@ -2558,7 +2574,8 @@ protected:
   bool has_pending_execution_notifications() const {
     return !pending_dispatch_failures_.empty() || !pending_queue_exceptions_.empty() ||
            !pending_wg_completions_.empty() || !pending_wg_withdrawals_.empty() ||
-           pending_capacity_change_ || !pending_execution_failures_.empty();
+           pending_capacity_change_ || !pending_execution_failures_.empty() ||
+           notification_flush_hook_for_testing_;
   }
 
   struct PendingQueueException {
@@ -2734,7 +2751,7 @@ protected:
   /// @details CU, VM and address-space identity prevent reuse across nested dispatches.
   struct InstructionVmSnapshot {
     ComputeUnitCore *compute_unit = nullptr;
-    WorkerDecodeCacheScope *worker_cache = nullptr;
+    WorkerDecodeCacheScope::Resident *worker_cache = nullptr;
     GpuVm *owner = nullptr;
     AddressSpaceHandle address_space{};
     uint32_t vmid = 0;

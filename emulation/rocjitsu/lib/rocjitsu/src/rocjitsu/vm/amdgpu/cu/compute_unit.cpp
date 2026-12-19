@@ -584,7 +584,7 @@ static std::unique_ptr<ComputeUnitCore> create_functional_cu(std::string name,
   struct Synchronous final : Base {
     using Base::Base;
     FunctionalQuantumResult run_quantum() override {
-      return this->run_quantum_with([this] { return ComputeUnitCore::step(); });
+      return this->template run_quantum_with<true>([this] { return ComputeUnitCore::step(); });
     }
   };
   return std::make_unique<Synchronous>(std::move(name), config, memory, l2);
@@ -3740,7 +3740,7 @@ void ComputeUnitCore::InstructionFetchScope::borrow_worker_cache() {
 
 ComputeUnitCore::InstructionFetchScope::~InstructionFetchScope() {
   if (snapshot_.worker_cache) {
-    WorkerDecodeCacheScope::current_ = snapshot_.worker_cache;
+    WorkerDecodeCacheScope::current_ = snapshot_.worker_cache->owner;
   }
 }
 
@@ -3998,7 +3998,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   const bool reuse_decoded = !debugger_active;
   auto &cache =
       snapshot && snapshot->compute_unit == this && snapshot->worker_cache && uses_registry_decoder_
-          ? snapshot->worker_cache->cache_
+          ? snapshot->worker_cache->cache
           : decoded_inst_cache_;
   DecodeResult decoded =
       cache.decode(*decoder_, active->pc, vmid, words, decode_error_.emitter(), reuse_decoded);
@@ -4931,6 +4931,15 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
   // A wave reaching s_endpgm in this loop retires its workgroup; the guard sends
   // the CP its completion after the lock is released. See WaveStateGuard.
   WaveStateGuard wave_state_lock(*this);
+  return step_locked<EnableAsync, Record>(wave_state_lock, admission, async_wave_size, has_accvgprs,
+                                          selected_slots, issued, records);
+}
+
+template <bool EnableAsync, bool Record>
+[[gnu::always_inline]] inline bool
+ComputeUnitCore::step_locked(const WaveStateGuard &, MmaAdmissionCache *admission,
+                             uint32_t async_wave_size, bool has_accvgprs, uint64_t selected_slots,
+                             uint64_t *issued, IssueRecord *records) {
   tick_pipelines();
   update_wf_states();
   statistics_.step();
@@ -5119,7 +5128,31 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
   return has_runnable_wfs();
 }
 
-bool ComputeUnitCore::step() { return step_impl<false>(); }
+bool ComputeUnitCore::WaveStateGuard::advance(uint32_t &remaining) {
+  // Bound lock ownership even for an unlimited quantum. Completion and fault
+  // notices leave the guard immediately, before the next step or yield test.
+  constexpr uint32_t kLockBatchSteps = 16;
+  const uint32_t limit = std::min(remaining, kLockBatchSteps);
+  uint32_t steps = 0;
+  while (steps < limit) {
+    if (!cu_.step_locked<false>(*this, nullptr, 0, false, ~uint64_t{0}, nullptr)) {
+      remaining -= steps;
+      return false;
+    }
+    ++steps;
+    if (steps == limit || cu_.functional_yield_requested_ ||
+        cu_.has_pending_execution_notifications() || cu_.debug_active()) {
+      break;
+    }
+  }
+  remaining -= steps;
+  return true;
+}
+
+bool ComputeUnitCore::step() {
+  uint32_t remaining = 1;
+  return WaveStateGuard(*this).advance(remaining);
+}
 
 MemoryPipeline::WaitCounterTokens ComputeUnitCore::issue_charges(uint32_t slot) const {
   MemoryPipeline::WaitCounterTokens tokens;
