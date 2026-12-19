@@ -21,14 +21,16 @@ template <bool Bf8, bool Stochastic, bool Half>
 void fp8_narrow_x86_64_v3(uint32_t exec_mask, uint32_t mode, bool saturate, uint32_t *d,
                           const uint32_t *a, const uint32_t *b, Fp8NarrowPolicy policy,
                           bool flush_out, bool flush_in) {
-  unsigned shift = Stochastic ? ((mode >> 16) & 3) * 8 : mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  unsigned shift = Stochastic                            ? ((mode >> 16) & 3) * 8
+                   : mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16
+                                                         : 0;
   auto count = _mm_cvtsi32_si128(int(shift));
   uint32_t selected_bits = (Stochastic ? 255U : 65535U) << shift;
   auto selected = _mm256_set1_epi32(int(selected_bits));
-  auto keep_a = _mm256_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1);
-  auto flip_a = _mm256_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0);
-  auto keep_b = _mm256_set1_epi32(mode & RJ_ARITH_ALU_ABS_B ? INT32_MAX : -1);
-  auto flip_b = _mm256_set1_epi32(mode & RJ_ARITH_ALU_NEG_B ? INT32_MIN : 0);
+  auto keep_a = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT32_MAX : -1);
+  auto flip_a = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0);
+  auto keep_b = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_B ? INT32_MAX : -1);
+  auto flip_b = _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_B ? INT32_MIN : 0);
   // gfx1250 gets its own loop so other policies keep their code. Under FP16_OVFL it turns
   // infinities into the largest finite input, which the shared rules saturate. FP16 sources flush
   // subnormals under flush_in and round stochastically at FP16 width (only the seed's top bits).
@@ -65,7 +67,7 @@ void fp8_narrow_x86_64_v3(uint32_t exec_mask, uint32_t mode, bool saturate, uint
         if constexpr (!Stochastic) {
           bv = widen(_mm256_srli_epi32(av, 16));
         }
-        if (Stochastic && (mode & RJ_ARITH_ALU_HIGH_A)) {
+        if (Stochastic && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A)) {
           av = _mm256_srli_epi32(av, 16);
         }
         av = widen(av);

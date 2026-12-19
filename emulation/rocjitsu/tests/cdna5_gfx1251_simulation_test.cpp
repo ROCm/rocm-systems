@@ -34,6 +34,9 @@ namespace {
 
 using namespace rocjitsu;
 
+// Both kernels use v24 for the output address and fit in two 16-VGPR blocks.
+constexpr uint32_t kGranulatedVgprCount = 32 / 16 - 1;
+
 enum class Gfx1251E2eSetup {
   PackedLshlAddU64,
   PackedAddU64,
@@ -150,7 +153,7 @@ TEST_P(Gfx1251SimulatorInstructionTest, DispatchesCodeObjectAndVerifiesExactOutp
 
   test_support::TestKernelDescriptor descriptor{};
   RJ_AMDHSA_BITS_SET(descriptor.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT,
-                     3);
+                     kGranulatedVgprCount);
   RJ_AMDHSA_BITS_SET(descriptor.compute_pgm_rsrc1,
                      COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT, 15);
   const std::vector<uint8_t> image =
@@ -340,7 +343,7 @@ TEST(Gfx1251SimulatorTest, DispatchesTargetSpecificSetregSemantics) {
 
   test_support::TestKernelDescriptor descriptor{};
   RJ_AMDHSA_BITS_SET(descriptor.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT,
-                     3);
+                     kGranulatedVgprCount);
   RJ_AMDHSA_BITS_SET(descriptor.compute_pgm_rsrc1,
                      COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT, 15);
   const std::vector<uint8_t> image =

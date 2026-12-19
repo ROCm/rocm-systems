@@ -4,7 +4,9 @@
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/code/kernel_symbol.h"
+#include "rocjitsu/isa/arch/amdgpu/cdna3/sgpr_layout.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/vm/amdgpu/cu/mem_state.h"
@@ -34,6 +36,7 @@ RJ_DIAGNOSTIC_POP
 #include <elf.h>
 #include <format>
 #include <limits>
+#include <map>
 #include <optional>
 #include <string>
 #include <sys/mman.h>
@@ -98,7 +101,7 @@ CommandProcessor::CommandProcessor(std::string name, simdojo::ExecMode exec_mode
       return;
     }
     stall_recheck_pending_ = false;
-    stall_recheck_tick_ = simdojo::TICK_MAX;
+    stall_recheck_tick_ = simdojo::kMaxTick;
     handle_doorbell(ts);
   });
   dispatch_continuation_event_.set_handler([this](simdojo::Tick ts, simdojo::Message *message) {
@@ -106,7 +109,7 @@ CommandProcessor::CommandProcessor(std::string name, simdojo::ExecMode exec_mode
       return;
     }
     dispatch_continuation_pending_ = false;
-    dispatch_continuation_tick_ = simdojo::TICK_MAX;
+    dispatch_continuation_tick_ = simdojo::kMaxTick;
     handle_doorbell_sync(ts);
   });
 }
@@ -436,7 +439,7 @@ bool plan_cluster_workgroups(const DispatchEntry &entry, uint32_t cluster_base_l
     for (size_t attempt = 0; attempt < cus.size(); ++attempt) {
       size_t cu_idx = (next_cu + rank + attempt) % cus.size();
       auto *cu = cus[cu_idx];
-      if (!entry.allows_cu(cu)) {
+      if (!ShaderProcessorInput::eligible(entry, cu)) {
         continue;
       }
 
@@ -444,24 +447,21 @@ bool plan_cluster_workgroups(const DispatchEntry &entry, uint32_t cluster_base_l
       uint64_t reserved_wfs = static_cast<uint64_t>(entry.wfs_per_workgroup) * reserved_wgs;
       uint64_t reserved_lds =
           lds_allocation_bytes(cu->arch(), entry.group_segment_fixed_size) * reserved_wgs;
-      // Peers planned on other CUs of this CU's shader engine have not taken
-      // their shader-engine scratch IDs yet, but will hold them alongside
-      // this CU's waves (takes_shader_engine_scratch_ids()).
-      uint64_t engine_pending_wfs = 0;
-      for (size_t other = 0; other < cus.size(); ++other) {
-        if (other != cu_idx && planned_per_cu[other] != 0 &&
-            cus[other]->shader_engine_id() == cu->shader_engine_id()) {
-          engine_pending_wfs +=
-              static_cast<uint64_t>(entry.wfs_per_workgroup) * planned_per_cu[other];
+      uint64_t pending_scratch = 0;
+      if (cu->uses_shader_engine_scratch_ids(entry.scratch_wave_limit_per_se)) {
+        for (const auto &peer : plan) {
+          if (peer.cu != cu && peer.cu->shader_engine_id() == cu->shader_engine_id()) {
+            pending_scratch += entry.wfs_per_workgroup;
+          }
         }
       }
-      if (reserved_wfs > kU32Max || reserved_lds > kU32Max || engine_pending_wfs > kU32Max) {
+      if (reserved_wfs > kU32Max || reserved_lds > kU32Max || pending_scratch > kU32Max) {
         continue;
       }
       if (!cu->can_accept_workgroup(static_cast<uint32_t>(reserved_wfs),
                                     static_cast<uint32_t>(reserved_lds),
                                     entry.scratch_wave_limit_per_se, entry.vgprs_per_wf,
-                                    static_cast<uint32_t>(engine_pending_wfs))) {
+                                    static_cast<uint32_t>(pending_scratch))) {
         continue;
       }
 
@@ -479,13 +479,6 @@ bool plan_cluster_workgroups(const DispatchEntry &entry, uint32_t cluster_base_l
 
   planned_next_cu = (last_cu_idx + 1) % cus.size();
   return true;
-}
-
-bool sgpr_count_is_descriptor_encoded(rocjitsu::IsaFamily arch, uint32_t sgpr_gran) {
-  if (sgpr_gran != 0) {
-    return true;
-  }
-  return isa_properties(arch).descriptor_sgpr_count_encoded;
 }
 
 bool compute_pgm_rsrc1_mode_preserves_dx10_ieee(rocjitsu::IsaFamily arch) {
@@ -603,10 +596,13 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
   if (pool_driven) {
     pooled_due_ticks_.clear();
     for (auto *cu : cus_) {
+      if (cu->externally_driven()) {
+        continue;
+      }
       const simdojo::Tick serial_due = cu->suspend_scheduled_work();
       cu->set_dispatch_driver(true, doorbell_event_);
       if (cu->has_runnable_wfs()) {
-        simdojo::Tick tick = serial_due == simdojo::TICK_MAX ? now + 1 : serial_due;
+        simdojo::Tick tick = serial_due == simdojo::kMaxTick ? now + 1 : serial_due;
         if (tick < now) {
           tick = now + 1;
         }
@@ -614,7 +610,7 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
       }
     }
     const simdojo::Tick next = next_pooled_due_tick();
-    if (next != simdojo::TICK_MAX) {
+    if (next != simdojo::kMaxTick) {
       arm_dispatch_continuation(next);
     }
     return;
@@ -622,6 +618,9 @@ void CommandProcessor::set_dispatch_threads(uint32_t threads) {
 
   cancel_dispatch_continuation();
   for (auto *cu : cus_) {
+    if (cu->externally_driven()) {
+      continue;
+    }
     cu->set_dispatch_driver(false, doorbell_event_);
     if (!cu->has_active_wfs()) {
       continue;
@@ -653,7 +652,7 @@ void CommandProcessor::arm_dispatch_continuation(simdojo::Tick tick) {
 
 void CommandProcessor::cancel_dispatch_continuation() {
   dispatch_continuation_pending_ = false;
-  dispatch_continuation_tick_ = simdojo::TICK_MAX;
+  dispatch_continuation_tick_ = simdojo::kMaxTick;
   ++dispatch_continuation_generation_;
 }
 
@@ -777,11 +776,14 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
     }
   }
 
-  uint32_t gx = pkt.grid_wgs_x > 0 ? pkt.grid_wgs_x : 1;
-  uint32_t gy = pkt.grid_wgs_y > 0 ? pkt.grid_wgs_y : 1;
-  uint32_t grid_wg_id_x = global_wg_id % gx + pkt.workgroup_origin[0];
-  uint32_t wg_id_y = (global_wg_id / gx) % gy + pkt.workgroup_origin[1];
-  uint32_t wg_id_z = global_wg_id / (gx * gy) + pkt.workgroup_origin[2];
+  // SPI already computed the local coordinates for EXEC. The register
+  // ABI includes a flat offset when a dispatch covers only part of a grid.
+  const auto &local = wf->wg_coord();
+  const auto grid = pkt.workgroup_id_offset ? pkt.local_wg_coord(global_wg_id)
+                                            : WorkgroupCoord{local[0], local[1], local[2]};
+  const uint32_t grid_wg_id_x = grid.x + pkt.workgroup_origin[0];
+  const uint32_t wg_id_y = grid.y + pkt.workgroup_origin[1];
+  const uint32_t wg_id_z = grid.z + pkt.workgroup_origin[2];
   uint32_t wg_id_x =
       (pkt.pm4_abi || pkt.enable_wg_id_y || pkt.enable_wg_id_z) ? grid_wg_id_x : global_wg_id;
 
@@ -894,183 +896,185 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
     }
   }
 
-  // Scratch (private segment) setup.
-  // Runtime queues use their provisioned XCC/SE/scoreboard slots and byte
-  // stride. Synthetic queues use dispatch-wide logical slots. Both keep each
-  // resident wave's private memory separate from every other wave.
-  if (pkt.private_segment_fixed_size > 0) {
-    uint64_t scratch_pool = pkt.scratch_backing_addr;
-    if (scratch_pool == 0) {
-      scratch_pool = 0x1'0000'0000ULL;
-    }
-    // Runtime AQL retains the selected COMPUTE_TMPRING_SIZE.WAVESIZE stride,
-    // including when a smaller dispatch reuses a larger allocation. PM4 uses
-    // its target granule; synthetic AQL reserves 1 KiB-aligned wave slices.
-    uint64_t raw_per_wave = static_cast<uint64_t>(pkt.private_segment_fixed_size) * wf->wf_size();
-    uint64_t granule = pkt.pm4_abi ? properties.compute_tmpring_wavesize_granule : 1024;
-    uint64_t per_wave_size = pkt.scratch_wave_bytes != 0
-                                 ? pkt.scratch_wave_bytes
-                                 : ((raw_per_wave + granule - 1) / granule) * granule;
-    uint32_t wg_total_size = static_cast<uint32_t>(pkt.workgroup_size_x) *
-                             std::max<uint16_t>(1, pkt.workgroup_size_y) *
-                             std::max<uint16_t>(1, pkt.workgroup_size_z);
-    uint32_t waves_per_wg = (wg_total_size + wf->wf_size() - 1) / wf->wf_size();
-    uint64_t global_wave_idx = static_cast<uint64_t>(global_wg_id) * waves_per_wg + wf_index_in_wg;
-    uint64_t scratch_slot = global_wave_idx;
-    if (pkt.pm4_abi) {
-      auto report = [](std::string_view message) { util::Logger::warn(message); };
-      util::FailureOr<std::shared_ptr<uint32_t>> maybe_lease =
-          pkt.pm4_scratch_pool->acquire(util::DiagnosticEmitter(report));
-      if (maybe_lease.failed()) {
-        return VmAccessOutcome::Malformed;
-      }
-      std::shared_ptr<uint32_t> lease = std::move(maybe_lease.value());
-      scratch_slot = *lease;
-      wf->set_scratch_lease(std::move(lease));
-      if (arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2) {
-        // GFX10 shaders program FLAT_SCRATCH or a buffer descriptor themselves.
-        // SPI supplies the wave's byte offset after the enabled system SGPRs.
-        const uint64_t offset = scratch_slot * per_wave_size;
-        if (offset > UINT32_MAX) {
-          return VmAccessOutcome::Malformed;
-        }
-        cu->write_sgpr(sbase + sys_idx, static_cast<uint32_t>(offset));
-        wf->set_scratch_lane_size(pkt.private_segment_fixed_size);
-        return VmAccessOutcome::Complete;
-      }
-    } else if (cu->arch() == rocjitsu::IsaFamily::Cdna5 || pkt.queue_ptr != 0) {
-      const uint32_t shader_engine_count =
-          std::max(scratch_wave_divisor_, scratch_shader_engine_count_);
-      const uint32_t shader_engine_id = wf->shader_engine_id();
-      const uint32_t scoreboard_id = wf->scratch_scoreboard_id();
-      assert(shader_engine_id < shader_engine_count);
-      assert(scoreboard_id < scratch_waves_per_se_);
-      if (scoreboard_id >= pkt.scratch_wave_limit_per_se) {
-        return VmAccessOutcome::Malformed;
-      }
-      const uint32_t scratch_wave_stride_per_se = pkt.scratch_wave_stride_per_se == 0
-                                                      ? scratch_waves_per_se_
-                                                      : pkt.scratch_wave_stride_per_se;
-      if (scoreboard_id >= scratch_wave_stride_per_se) {
-        return VmAccessOutcome::Malformed;
-      }
-      scratch_slot =
-          (static_cast<uint64_t>(scratch_xcc_id_) * shader_engine_count + shader_engine_id) *
-              scratch_wave_stride_per_se +
-          scoreboard_id;
-    } else {
-      // Legacy CWSR records use the dispatch-wide logical scratch slot. A wave
-      // that took a shader-engine scratch ID (takes_shader_engine_scratch_ids())
-      // still holds that ID against its engine's free IDs, so on this path the
-      // ID it reports and the ID it holds disagree.
-      wf->set_scratch_scoreboard_id(static_cast<uint32_t>(global_wave_idx));
-    }
-    if (scratch_slot > (std::numeric_limits<uint64_t>::max() - scratch_pool) / per_wave_size) {
+  if (pkt.private_segment_fixed_size == 0) {
+    return VmAccessOutcome::Complete;
+  }
+  return init_wavefront_scratch(cu, wf, pkt, global_wg_id, wf_index_in_wg, sys_idx,
+                                flat_scratch_init_sgpr);
+}
+
+VmAccessOutcome CommandProcessor::init_wavefront_scratch(ComputeUnitCore *cu, Wavefront *wf,
+                                                         const DispatchEntry &pkt,
+                                                         uint32_t global_wg_id,
+                                                         uint32_t wf_index_in_wg, uint32_t sys_idx,
+                                                         int flat_scratch_init_sgpr) {
+  const uint32_t sbase = wf->sgpr_alloc().base;
+  const IsaFamily arch = cu->arch();
+  uint64_t scratch_pool = pkt.scratch_backing_addr;
+  if (scratch_pool == 0) {
+    scratch_pool = 0x1'0000'0000ULL;
+  }
+  // Runtime AQL retains the selected COMPUTE_TMPRING_SIZE.WAVESIZE stride,
+  // including when a smaller dispatch reuses a larger allocation. PM4 uses
+  // its target granule; synthetic AQL reserves 1 KiB-aligned wave slices.
+  uint64_t raw_per_wave = static_cast<uint64_t>(pkt.private_segment_fixed_size) * wf->wf_size();
+  uint64_t granule = pkt.pm4_abi ? isa_properties(arch).compute_tmpring_wavesize_granule : 1024;
+  uint64_t per_wave_size = pkt.scratch_wave_bytes != 0
+                               ? pkt.scratch_wave_bytes
+                               : ((raw_per_wave + granule - 1) / granule) * granule;
+  uint32_t wg_total_size = static_cast<uint32_t>(pkt.workgroup_size_x) *
+                           std::max<uint16_t>(1, pkt.workgroup_size_y) *
+                           std::max<uint16_t>(1, pkt.workgroup_size_z);
+  uint32_t waves_per_wg = (wg_total_size + wf->wf_size() - 1) / wf->wf_size();
+  uint64_t global_wave_idx = static_cast<uint64_t>(global_wg_id) * waves_per_wg + wf_index_in_wg;
+  const auto device_slot_count = [&](uint32_t waves_per_se) {
+    const uint64_t engines = uint64_t{scratch_xcc_count_} * pkt.scratch_shader_engine_count;
+    return util::checked_mul(engines, uint64_t{waves_per_se});
+  };
+  uint64_t scratch_slot = global_wave_idx;
+  if (pkt.pm4_abi) {
+    auto report = [](std::string_view message) { util::Logger::warn(message); };
+    util::FailureOr<std::shared_ptr<uint32_t>> maybe_lease =
+        pkt.pm4_scratch_pool->acquire(util::DiagnosticEmitter(report));
+    if (maybe_lease.failed()) {
       return VmAccessOutcome::Malformed;
     }
-    uint64_t wave_scratch = scratch_pool + scratch_slot * per_wave_size;
-    std::optional<GpuVmAccess> fallback_scratch_access;
-    const GpuVmAccess *scratch_access =
-        pkt.execution_access ? &pkt.execution_access->value : nullptr;
-    if (scratch_access == nullptr) {
-      fallback_scratch_access = snapshot_gpu_access(pkt.address_space);
-      scratch_access = fallback_scratch_access ? &*fallback_scratch_access : nullptr;
-    }
-    auto scratch_range_outcome = [&](bool report_fault) {
-      if (!scratch_access) {
-        return VmAccessOutcome::Unavailable;
-      }
-      return report_fault
-                 ? scratch_access->probe(wave_scratch, static_cast<size_t>(per_wave_size),
-                                         VmAccessKind::Atomic)
-                 : scratch_access->query_access(wave_scratch, static_cast<size_t>(per_wave_size),
-                                                VmAccessKind::Atomic);
-    };
-    VmAccessOutcome scratch_outcome = scratch_range_outcome(false);
-
-    if (!pkt.pm4_abi && pkt.queue_ptr == 0 && scratch_allocator_) {
-      // Size against the whole grid, not this XCD's share: every XCD of a
-      // fanned-out dispatch shares the allocation. CDNA5 uses the complete
-      // physical XCC/SE/scoreboard address space instead of logical grid slots.
-      uint64_t scratch_slots = static_cast<uint64_t>(pkt.grid_total_wgs()) * waves_per_wg;
-      if (cu->arch() == rocjitsu::IsaFamily::Cdna5) {
-        const uint32_t shader_engine_count =
-            std::max(scratch_wave_divisor_, scratch_shader_engine_count_);
-        scratch_slots =
-            static_cast<uint64_t>(scratch_xcc_count_) * shader_engine_count * scratch_waves_per_se_;
-      }
-      if (scratch_slots == 0 ||
-          per_wave_size > std::numeric_limits<size_t>::max() / scratch_slots) {
-        return VmAccessOutcome::Malformed;
-      }
-      const size_t total_scratch = static_cast<size_t>(per_wave_size * scratch_slots);
-      // Provision the complete pool before this shard admits its first wave.
-      // A smaller pool left by a preceding dispatch can cover that wave while
-      // a later XCD needs more backing. Let the allocator check its allocation
-      // records instead of probing every unused slot's host pages. Provisioning
-      // is idempotent and preserves backing used by overlapping dispatches.
-      const bool first_wave = pkt.dispatched_wgs == 0 && wf_index_in_wg == 0;
-      if (first_wave || scratch_outcome != VmAccessOutcome::Complete) {
-        if (!scratch_allocator_(pkt.process_id, scratch_pool, total_scratch)) {
-          return VmAccessOutcome::Faulted;
-        }
-        if (!pkt.execution_access) {
-          fallback_scratch_access = snapshot_gpu_access(pkt.address_space);
-          scratch_access = fallback_scratch_access ? &*fallback_scratch_access : nullptr;
-        }
-        scratch_outcome =
-            scratch_access ? scratch_range_outcome(true) : VmAccessOutcome::Unavailable;
-      }
-    }
-
-    // A successful allocator result is only a provisioning claim. Require the
-    // complete per-wave slice to be readable and writable before publishing it
-    // to the wave; checking the first byte would admit a truncated final page.
-    if (scratch_outcome != VmAccessOutcome::Complete) {
-      return scratch_outcome == VmAccessOutcome::Unavailable ? VmAccessOutcome::Faulted
-                                                             : scratch_outcome;
-    }
-
-    wf->set_scratch_base(wave_scratch);
-    if (cu->arch() == rocjitsu::IsaFamily::Rdna3 || cu->arch() == rocjitsu::IsaFamily::Rdna3_5) {
-      wf->set_status_raw(wf->status_raw() | (1u << 29)); // SCRATCH_EN
-    }
-    wf->set_scratch_lane_size(pkt.private_segment_fixed_size);
-    // CDNA compiler-generated functions use s32 as the private stack pointer
-    // and s33 as its current frame value for explicit scratch SADDR operands.
-    // The pointer is an offset within the per-wave scratch slice, not the SRD
-    // base address supplied in the user SGPR block.
-    if ((cu->config().arch == rocjitsu::IsaFamily::Cdna3 ||
-         cu->config().arch == rocjitsu::IsaFamily::Cdna4) &&
-        wf->num_sgprs() >= 34) {
-      cu->write_sgpr(sbase + 32, 32);
-      cu->write_sgpr(sbase + 33, 0);
-    }
-    util::Logger::cp([&](auto &os) {
-      os << std::format("SCRATCH wf{} pool={:#x} wave_scratch={:#x} per_wave={} priv_size={} "
-                        "backing_addr={:#x} mapped={}",
-                        wf->wf_id(), scratch_pool, wave_scratch, per_wave_size,
-                        pkt.private_segment_fixed_size, pkt.scratch_backing_addr,
-                        scratch_outcome == VmAccessOutcome::Complete);
-    });
-
-    // Absolute flat-scratch targets receive the queue base and a separate
-    // per-wave byte offset. The prologue adds that offset to both FLAT_SCRATCH
-    // and the private buffer V#, so supplying zero aliases every wave's spills.
-    const bool wave_offset_sgpr =
-        pkt.enable_private_segment && arch_appends_private_segment_wave_offset_sgpr(arch);
-    if (wave_offset_sgpr) {
-      const uint64_t offset = wave_scratch - scratch_pool;
-      if (offset > std::numeric_limits<uint32_t>::max()) {
+    std::shared_ptr<uint32_t> lease = std::move(maybe_lease.value());
+    scratch_slot = *lease;
+    wf->set_scratch_lease(std::move(lease));
+    if (arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2) {
+      // GFX10 shaders program FLAT_SCRATCH or a buffer descriptor themselves.
+      // SPI supplies the wave's byte offset after the enabled system SGPRs.
+      const uint64_t offset = scratch_slot * per_wave_size;
+      if (offset > UINT32_MAX) {
         return VmAccessOutcome::Malformed;
       }
       cu->write_sgpr(sbase + sys_idx, static_cast<uint32_t>(offset));
+      wf->set_scratch_lane_size(pkt.private_segment_fixed_size);
+      return VmAccessOutcome::Complete;
     }
-    if (flat_scratch_init_sgpr >= 0) {
-      const uint64_t initial_base = wave_offset_sgpr ? scratch_pool : wave_scratch;
-      cu->write_sgpr(sbase + flat_scratch_init_sgpr, static_cast<uint32_t>(initial_base));
-      cu->write_sgpr(sbase + flat_scratch_init_sgpr + 1, static_cast<uint32_t>(initial_base >> 32));
+  } else if (cu->arch() == rocjitsu::IsaFamily::Cdna5 || pkt.queue_ptr != 0) {
+    const uint32_t shader_engine_id = wf->shader_engine_id();
+    const uint32_t scoreboard_id = wf->scratch_scoreboard_id();
+    assert(scoreboard_id < scratch_waves_per_se_);
+    if (shader_engine_id >= pkt.scratch_shader_engine_count ||
+        scoreboard_id >= pkt.scratch_wave_limit_per_se ||
+        scoreboard_id >= pkt.scratch_wave_stride_per_se ||
+        !device_slot_count(pkt.scratch_wave_stride_per_se)) {
+      return VmAccessOutcome::Malformed;
     }
+    scratch_slot = (static_cast<uint64_t>(scratch_xcc_id_) * pkt.scratch_shader_engine_count +
+                    shader_engine_id) *
+                       pkt.scratch_wave_stride_per_se +
+                   scoreboard_id;
+  } else {
+    // Legacy CWSR records report a logical slot. Any shared engine ID
+    // stays reserved independently in the CU until this wave retires.
+    wf->set_scratch_scoreboard_id(static_cast<uint32_t>(global_wave_idx));
+  }
+  if (scratch_slot > (std::numeric_limits<uint64_t>::max() - scratch_pool) / per_wave_size) {
+    return VmAccessOutcome::Malformed;
+  }
+  uint64_t wave_scratch = scratch_pool + scratch_slot * per_wave_size;
+  std::optional<GpuVmAccess> fallback_scratch_access;
+  const GpuVmAccess *scratch_access = pkt.execution_access ? &pkt.execution_access->value : nullptr;
+  if (scratch_access == nullptr) {
+    fallback_scratch_access = snapshot_gpu_access(pkt.address_space);
+    scratch_access = fallback_scratch_access ? &*fallback_scratch_access : nullptr;
+  }
+  auto scratch_range_outcome = [&](bool report_fault) {
+    if (!scratch_access) {
+      return VmAccessOutcome::Unavailable;
+    }
+    return report_fault
+               ? scratch_access->probe(wave_scratch, static_cast<size_t>(per_wave_size),
+                                       VmAccessKind::Atomic)
+               : scratch_access->query_access(wave_scratch, static_cast<size_t>(per_wave_size),
+                                              VmAccessKind::Atomic);
+  };
+  VmAccessOutcome scratch_outcome = scratch_range_outcome(false);
+
+  const bool first_wave = pkt.dispatched_wgs == 0 && wf_index_in_wg == 0;
+  if (!pkt.pm4_abi && pkt.queue_ptr == 0 && scratch_allocator_ &&
+      (first_wave || scratch_outcome != VmAccessOutcome::Complete)) {
+    // Size against the whole grid, not this XCD's share: every XCD of a
+    // fanned-out dispatch shares the allocation. CDNA5 uses the complete
+    // physical XCC/SE/scoreboard address space instead of logical grid slots.
+    uint64_t scratch_slots = static_cast<uint64_t>(pkt.grid_total_wgs()) * waves_per_wg;
+    if (cu->arch() == rocjitsu::IsaFamily::Cdna5) {
+      const auto slots = device_slot_count(
+          std::max(pkt.scratch_wave_stride_per_se, device_scratch_waves_per_se()));
+      if (!slots) {
+        return VmAccessOutcome::Malformed;
+      }
+      scratch_slots = *slots;
+    }
+    if (scratch_slots == 0 || per_wave_size > std::numeric_limits<size_t>::max() / scratch_slots) {
+      return VmAccessOutcome::Malformed;
+    }
+    const size_t total_scratch = static_cast<size_t>(per_wave_size * scratch_slots);
+    // Provision the complete pool before this shard admits its first wave.
+    // A smaller pool left by a preceding dispatch can cover that wave while
+    // a later XCD needs more backing. Let the allocator check its allocation
+    // records instead of probing every unused slot's host pages. Provisioning
+    // is idempotent and preserves backing used by overlapping dispatches.
+    if (!scratch_allocator_(pkt.process_id, scratch_pool, total_scratch)) {
+      return VmAccessOutcome::Faulted;
+    }
+    if (!pkt.execution_access) {
+      fallback_scratch_access = snapshot_gpu_access(pkt.address_space);
+      scratch_access = fallback_scratch_access ? &*fallback_scratch_access : nullptr;
+    }
+    scratch_outcome = scratch_access ? scratch_range_outcome(true) : VmAccessOutcome::Unavailable;
+  }
+
+  // A successful allocator result is only a provisioning claim. Require the
+  // complete per-wave slice to be readable and writable before publishing it
+  // to the wave; checking the first byte would admit a truncated final page.
+  if (scratch_outcome != VmAccessOutcome::Complete) {
+    return scratch_outcome == VmAccessOutcome::Unavailable ? VmAccessOutcome::Faulted
+                                                           : scratch_outcome;
+  }
+
+  wf->set_scratch_base(wave_scratch);
+  if (cu->arch() == rocjitsu::IsaFamily::Rdna3 || cu->arch() == rocjitsu::IsaFamily::Rdna3_5) {
+    wf->set_status_raw(wf->status_raw() | (1u << 29)); // SCRATCH_EN
+  }
+  wf->set_scratch_lane_size(pkt.private_segment_fixed_size);
+  // CDNA compiler-generated functions use s32 as the private stack pointer
+  // and s33 as its current frame value for explicit scratch SADDR operands.
+  // The pointer is an offset within the per-wave scratch slice, not the SRD
+  // base address supplied in the user SGPR block.
+  if ((cu->config().arch == rocjitsu::IsaFamily::Cdna3 ||
+       cu->config().arch == rocjitsu::IsaFamily::Cdna4) &&
+      wf->num_sgprs() >= 34) {
+    cu->write_sgpr(sbase + 32, 32);
+    cu->write_sgpr(sbase + 33, 0);
+  }
+  util::Logger::cp([&](auto &os) {
+    os << std::format("SCRATCH wf{} pool={:#x} wave_scratch={:#x} per_wave={} priv_size={} "
+                      "backing_addr={:#x} mapped={}",
+                      wf->wf_id(), scratch_pool, wave_scratch, per_wave_size,
+                      pkt.private_segment_fixed_size, pkt.scratch_backing_addr,
+                      scratch_outcome == VmAccessOutcome::Complete);
+  });
+
+  // Absolute flat-scratch targets receive the queue base and a separate
+  // per-wave byte offset. The prologue adds that offset to both FLAT_SCRATCH
+  // and the private buffer V#, so supplying zero aliases every wave's spills.
+  const bool wave_offset_sgpr =
+      pkt.enable_private_segment && arch_appends_private_segment_wave_offset_sgpr(arch);
+  if (wave_offset_sgpr) {
+    const uint64_t offset = wave_scratch - scratch_pool;
+    if (offset > std::numeric_limits<uint32_t>::max()) {
+      return VmAccessOutcome::Malformed;
+    }
+    cu->write_sgpr(sbase + sys_idx, static_cast<uint32_t>(offset));
+  }
+  if (flat_scratch_init_sgpr >= 0) {
+    const uint64_t initial_base = wave_offset_sgpr ? scratch_pool : wave_scratch;
+    cu->write_sgpr(sbase + flat_scratch_init_sgpr, static_cast<uint32_t>(initial_base));
+    cu->write_sgpr(sbase + flat_scratch_init_sgpr + 1, static_cast<uint32_t>(initial_base >> 32));
   }
   return VmAccessOutcome::Complete;
 }
@@ -1097,7 +1101,8 @@ void CommandProcessor::startup() {
   // doorbell_event_'s handler is bound in the constructor (see there) so it is live
   // before register_queue() can start the poll thread; nothing to (re)bind here.
   assert(gpu_vm_ != nullptr && "CommandProcessor requires a GPU VM before startup");
-  completion_ = std::make_unique<CompletionTracker>(*gpu_vm_, cus_, l2_caches_);
+  completion_ =
+      std::make_unique<CompletionTracker>(*gpu_vm_, cus_, l2_caches_, &dispatch_observers_);
   completion_->set_plugin_group(plugin_group_);
   completion_->set_dispatch_retirement_gate(
       [this](ComputeQueueRecord &queue, const DispatchEntry &entry) {
@@ -1139,7 +1144,7 @@ void CommandProcessor::shutdown() {
   }
   retry_event_pending_.store(false, std::memory_order_release);
   stall_recheck_pending_ = false;
-  stall_recheck_tick_ = simdojo::TICK_MAX;
+  stall_recheck_tick_ = simdojo::kMaxTick;
   ++stall_recheck_generation_;
   if (is_primary_ && engine()) {
     engine()->primary_release();
@@ -1165,6 +1170,9 @@ void CommandProcessor::bind_retirement(ComputeUnitCore &cu) {
 
 void CommandProcessor::add_spi(ShaderProcessorInput *spi) {
   spis_.push_back(spi);
+  if (exec_mode_ == simdojo::ExecMode::CLOCKED) {
+    cluster_cursors_.push_back(0);
+  }
   for (auto *cu : spi->compute_units()) {
     if (std::ranges::find(cus_, cu) != cus_.end()) {
       bind_retirement(*cu);
@@ -1187,6 +1195,10 @@ void CommandProcessor::set_xcd_topology(uint32_t rank, std::vector<CommandProces
   scratch_xcc_id_ = rank;
   scratch_xcc_count_ = static_cast<uint32_t>(peers.size());
   xcd_peers_ = std::move(peers);
+  device_registers_ = {};
+  for (const auto *peer : xcd_peers_) {
+    device_registers_.include(peer->registers_);
+  }
   // Carve this XCD its own dispatch-id space; see allocate_dispatch_id().
   const auto count = static_cast<uint32_t>(xcd_peers_.size());
   next_dispatch_id_ = next_dispatch_id_for_topology(rank, count);
@@ -1196,12 +1208,40 @@ void CommandProcessor::set_xcd_topology(uint32_t rank, std::vector<CommandProces
 
 void CommandProcessor::set_scratch_slots_per_cu(uint32_t slots) {
   configured_scratch_slots_per_cu_ = std::max(slots, 1u);
+  layout_scratch_ids();
+}
+
+void CommandProcessor::layout_scratch_ids() {
+  uint32_t ids = configured_scratch_slots_per_cu_;
+  if (ids == 0) {
+    for (const ComputeUnitCore *cu : cus_) {
+      ids = std::max(ids, cu->num_wf_slots());
+    }
+  }
   scratch_waves_per_se_ = 1;
   for (ComputeUnitCore *cu : cus_) {
-    cu->set_scratch_slots_per_cu(configured_scratch_slots_per_cu_);
+    if (cu->scratch_ids_per_cu() != ids) {
+      cu->set_scratch_slots_per_cu(ids);
+    }
     scratch_waves_per_se_ =
         std::max(scratch_waves_per_se_, cu->scratch_scoreboard_base() + cu->scratch_slots_per_cu());
   }
+}
+
+uint32_t CommandProcessor::device_scratch_waves_per_se() const {
+  uint32_t waves = scratch_waves_per_se_;
+  for (const CommandProcessor *peer : xcd_peers_) {
+    waves = std::max(waves, peer->scratch_waves_per_se_);
+  }
+  return waves;
+}
+
+uint32_t CommandProcessor::device_scratch_shader_engine_count() const {
+  uint32_t engines = std::max(scratch_wave_divisor_, scratch_shader_engine_count_);
+  for (const CommandProcessor *peer : xcd_peers_) {
+    engines = std::max({engines, peer->scratch_wave_divisor_, peer->scratch_shader_engine_count_});
+  }
+  return engines;
 }
 
 void CommandProcessor::set_scratch_xcc_layout_for_test(uint32_t xcc_id, uint32_t xcc_count) {
@@ -1221,6 +1261,12 @@ ComputeQueueRecord *CommandProcessor::find_compute_queue(uint32_t queue_id, uint
 }
 
 void CommandProcessor::accept_fanout_shard(DispatchEntry shard) {
+  // A caller-built shard did not pass through this device's AQL admission.
+  if (shard.private_segment_fixed_size && !shard.pm4_abi) {
+    shard.scratch_shader_engine_count = device_scratch_shader_engine_count();
+    if (!shard.scratch_wave_stride_per_se)
+      shard.scratch_wave_stride_per_se = device_scratch_waves_per_se();
+  }
   accept_fanout_shard(std::move(shard), {});
 }
 
@@ -1374,26 +1420,129 @@ void CommandProcessor::wake_all_xcds() {
   }
 }
 
+// AQL and PM4 both program COMPUTE_PGM_RSRC1. Only cap a CDNA allocation
+// when the eligible CUs preserve its scalar operands and gfx942 aliases.
+std::optional<uint32_t> CommandProcessor::kernel_wave_sgprs(IsaFamily arch, uint32_t rsrc1,
+                                                            const DispatchEntry &entry,
+                                                            bool fanout) const {
+  using namespace rocjitsu::amdhsa;
+  const uint32_t gran =
+      RJ_AMDHSA_BITS_GET(rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT);
+  // The fixed allocation on targets without an encoded count is 106 SGPRs.
+  uint32_t sgprs =
+      (gran != 0 || isa_properties(arch).descriptor_sgpr_count_encoded) ? (gran + 1) * 8 : 106;
+  if (arch_is_rdna(arch) || arch == IsaFamily::Cdna5) {
+    // A single CU must supply both register files for the wave.
+    return sgprs;
+  }
+  if (arch == rocjitsu::IsaFamily::Cdna4) {
+    sgprs = std::max(sgprs, 34u); // s32 stack pointer, s33 frame pointer
+  }
+  const auto &limits = fanout ? device_registers_ : registers_;
+  uint32_t max_sgprs = limits.max_sgprs;
+  if (sgprs > limits.min_sgprs && limits.min_sgprs != max_sgprs && entry.total_wgs != 0) {
+    // Only a CU that could place the group when idle determines its SGPR cap.
+    // Exclude transient occupancy so the cap is consistent across retries.
+    max_sgprs = 0;
+    const auto include = [&](const CommandProcessor *cp) {
+      for (const auto *cu : cp->cus_) {
+        if (entry.allows_cu(cu) && entry.vgprs_per_wf <= cu->vgpr_allocation_block_size() &&
+            cu->idle_workgroup_capacity(entry.wfs_per_workgroup, entry.group_segment_fixed_size,
+                                        entry.scratch_wave_limit_per_se, entry.vgprs_per_wf)) {
+          max_sgprs = std::max(max_sgprs, cu->sgpr_allocation_block_size());
+        }
+      }
+    };
+    if (fanout) {
+      for (const auto *peer : xcd_peers_) {
+        include(peer);
+      }
+    } else {
+      include(this);
+    }
+    if (max_sgprs == 0) {
+      return std::nullopt;
+    }
+  }
+  const uint32_t allocated = std::min(sgprs, max_sgprs);
+  // CDNA1-4 encode ordinary SGPRs below FLAT_SCRATCH. Scalar memory also
+  // checks that the complete FLAT_SCRATCH base pair fits the wave's allocation.
+  if (entry.total_wgs != 0 && allocated < sgprs) {
+    if (allocated < kFlatScratchSelectorLast + 1) {
+      return std::nullopt;
+    }
+    if (arch == IsaFamily::Cdna3 &&
+        cdna3::sgpr_alias_end(allocated) != cdna3::sgpr_alias_end(sgprs)) {
+      return std::nullopt;
+    }
+  }
+  return allocated;
+}
+
+bool CommandProcessor::has_eligible_cu(const DispatchEntry &entry) const {
+  return std::ranges::any_of(
+      cus_, [&](const auto *cu) { return ShaderProcessorInput::eligible(entry, cu); });
+}
+
+std::optional<uint64_t> CommandProcessor::max_wgp_lds_bytes(const DispatchEntry &entry) const {
+  std::optional<uint64_t> capacity;
+  for (const auto *spi : spis_) {
+    capacity = std::max(capacity, spi->max_wgp_lds_bytes(&entry));
+  }
+  return capacity;
+}
+
+bool CommandProcessor::fits_when_idle(const DispatchEntry &entry) const {
+  assert(!entry.wgp_mode && "WGP admission checks the pair's combined LDS");
+  const auto fits = [&](const std::vector<ComputeUnitCore *> &cus) {
+    uint64_t workgroups = 0;
+    std::map<uint32_t, uint32_t> shared_ids_used;
+    for (const auto *cu : cus) {
+      if (!ShaderProcessorInput::eligible(entry, cu)) {
+        continue;
+      }
+      uint32_t count =
+          cu->idle_workgroup_capacity(entry.wfs_per_workgroup, entry.group_segment_fixed_size,
+                                      entry.scratch_wave_limit_per_se, entry.vgprs_per_wf);
+      if (!count) {
+        continue;
+      }
+      if (!entry.has_workgroup_clusters()) {
+        return true;
+      }
+      if (cu->uses_shader_engine_scratch_ids(entry.scratch_wave_limit_per_se)) {
+        const uint32_t limit = std::min(entry.scratch_wave_limit_per_se, scratch_waves_per_se_);
+        auto &used = shared_ids_used[cu->shader_engine_id()];
+        count = std::min(count, (limit - used) / entry.wfs_per_workgroup);
+        used += count * entry.wfs_per_workgroup;
+      }
+      workgroups += count;
+      if (workgroups >= entry.cluster_size()) {
+        return true;
+      }
+    }
+    return false;
+  };
+  // Match the cluster planner. Only clocked placement confines a cluster
+  // to the CUs of a single shader engine.
+  if (entry.has_workgroup_clusters() && exec_mode_ == simdojo::ExecMode::CLOCKED &&
+      !spis_.empty()) {
+    return std::ranges::any_of(spis_, [&](const auto *spi) { return fits(spi->compute_units()); });
+  }
+  return fits(cus_);
+}
+
 void CommandProcessor::fan_out_dispatch(DispatchEntry &dp,
-                                        const DispatchLaunchMetadata &launch_metadata) {
+                                        const DispatchLaunchMetadata &launch_metadata,
+                                        std::span<const uint32_t> participants) {
   const auto num_xcds = static_cast<uint32_t>(xcd_peers_.size());
   if (num_xcds <= 1) {
     return;
   }
 
-  // A masked queue may have no usable CU on its owning XCD. Only eligible
-  // XCDs receive work; the owner still tracks whole-grid completion.
-  std::vector<uint32_t> participants;
-  if (dp.enabled_cus) {
-    for (uint32_t rank = 0; rank < num_xcds; ++rank) {
-      if (std::ranges::any_of(xcd_peers_[rank]->cus_,
-                              [&](const auto *cu) { return dp.allows_cu(cu); })) {
-        participants.push_back(rank);
-      }
-    }
-  }
+  // Even when admission excludes some XCDs, the owner tracks the entire grid.
   const uint32_t participant_count =
-      dp.enabled_cus ? static_cast<uint32_t>(participants.size()) : num_xcds;
+      participants.empty() ? num_xcds : static_cast<uint32_t>(participants.size());
   assert(participant_count != 0);
 
   const uint32_t grid_wgs = dp.total_wgs;
@@ -1401,7 +1550,7 @@ void CommandProcessor::fan_out_dispatch(DispatchEntry &dp,
   grid->grid_wgs = grid_wgs;
 
   const auto apply_share = [&](DispatchEntry &entry, uint32_t physical_rank) {
-    if (!entry.enabled_cus) {
+    if (participant_count == num_xcds) {
       entry.apply_shard(XcdShard(physical_rank, num_xcds));
       return;
     }
@@ -2833,6 +2982,7 @@ CommandProcessor::cluster_lds_targets(uint32_t dispatch_id, uint32_t wg_id, uint
 CommandProcessor::DispatchWorkgroupResult
 CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
   assert(!cus_.empty() && "command processor has no compute units");
+  assert(!dispatch_workers_active_ && "placement must follow the CU worker join");
 
   // An unexecuted dispatch may retry after its admission snapshot is revoked.
   // Recapture one generation for both its waves and completion; mixing the
@@ -2901,122 +3051,35 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       }
       access = &owner;
     }
-    // Reserve AND fully initialize all waves BEFORE committing WG-completion
-    // bookkeeping. begin_workgroup() installs the WG refcount and
-    // register_cluster_workgroup() installs the LDS pin; both are released only via
-    // release_wf() when the waves halt. Committing them first and then failing
-    // mid-workgroup would orphan the refcount and pin, permanently blocking
-    // maybe_reset_lds_alloc() on this CU. Two failure modes are covered by doing all
-    // fallible work up front: a short reservation (placement gating makes this
-    // unreachable, but the assert is compiled out in release), and a terminal
-    // register-initialization result (for example malformed launch metadata).
-    // On either, release the reserved-but-uncommitted waves. Use
-    // free_wavefront_resources() rather than halt(): these waves never executed, so
-    // firing halt()'s onAmdgpuWavefrontHalted hook would feed observers a spurious
-    // "completed" wave. free_wavefront_resources() frees the SGPR/VGPR blocks and
-    // resets the slot without the hook or a CP completion notify — and since
-    // begin_workgroup() has not run, there is no active_wgs_ entry / cluster pin to
-    // unwind either. Also reclaim the placement's LDS/WGP reservation symmetrically
-    // with how it was reserved:
-    //   - CU / cluster mode: the SPI (or the direct CU path) advanced the CU's
-    //     next_lds_alloc_ via allocate_lds(); maybe_reset_lds_alloc() rolls it back
-    //     iff the CU is now idle (freeing these waves left no active waves) and
-    //     unpinned. It correctly no-ops when peers of the same dispatch are resident.
-    //   - WGP mode: allocate_workgroup() reserved SPI-side state (wgp.next_lds_alloc,
-    //     wgp.active_workgroups, resident_wgp_workgroups_) that is NOT CU-local, so
-    //     maybe_reset_lds_alloc() cannot reach it; release_wgp_workgroup() is the
-    //     matching release (the same call notify_wg_complete uses on the normal path).
-    // Without the WGP release a failed WGP dispatch would permanently pin that WGP.
-    // Most workgroups need at most 32 waves. Keep their temporary reservation
-    // list local, with dynamic storage for larger internal workgroups.
-    std::array<Wavefront *, 32> local_wavefronts;
-    std::vector<Wavefront *> large_wavefronts;
-    std::span<Wavefront *> wg_wavefronts;
-    if (entry.wfs_per_workgroup <= local_wavefronts.size()) {
-      wg_wavefronts = std::span(local_wavefronts).first(entry.wfs_per_workgroup);
-    } else {
-      large_wavefronts.resize(entry.wfs_per_workgroup);
-      wg_wavefronts = large_wavefronts;
-    }
-    const size_t reserved_wavefronts = cu->dispatch_wfs(
-        wg_wavefronts, global_wg_id, entry.kernel_entry_pc, entry.sgprs_per_wf, entry.vgprs_per_wf,
-        entry.kernel_wave_size, entry.scratch_wave_limit_per_se);
-    const auto free_reserved = [&]() {
-      for (auto *claimed : wg_wavefronts.first(reserved_wavefronts)) {
-        cu->free_wavefront_resources(*claimed);
-      }
-      if (entry.wgp_mode) {
-        for (auto *spi : spis_) {
-          if (spi->release_wgp_workgroup(entry.dispatch_id, global_wg_id)) {
-            break;
+    const auto outcome = ShaderProcessorInput::launch_workgroup(
+        placement, entry, global_wg_id,
+        [&](Wavefront *wf, uint32_t index) {
+          wf->set_vm_access(*access);
+          return init_wavefront_regs(cu, wf, entry, global_wg_id, index);
+        },
+        [&](std::span<Wavefront *> wg_wavefronts) {
+          register_cluster_workgroup(entry, local_wg_id, global_wg_id, cu, lds_base);
+          if (plugin_group_->empty()) {
+            return;
           }
-        }
-      }
-      cu->maybe_reset_lds_alloc();
-    };
-    if (reserved_wavefronts != wg_wavefronts.size()) {
-      assert(false && "wave reservation failed after placement was reserved");
-      free_reserved();
-      return VmAccessOutcome::Malformed;
-    }
-    for (uint32_t w = 0; w < entry.wfs_per_workgroup; ++w) {
-      Wavefront *wf = wg_wavefronts[w];
-      wf->set_accum_vgpr_base(entry.accum_vgpr_base);
-      wf->set_shared_vgpr_count(entry.shared_vgpr_count);
-      wf->set_lds_base(lds_base);
-      wf->set_lds_size(lds_workgroup_window_bytes(cu->arch(), entry.group_segment_fixed_size));
-      wf->set_lds(placement.lds);
-      wf->set_workgroup_dispatch(entry.dispatch_id, entry.wfs_per_workgroup);
-      wf->set_queue_packet_id(entry.queue_packet_id);
-      wf->set_code_load_bias(entry.code_load_bias);
-      wf->set_wave_in_group(w);
-      wf->set_address_space(entry.address_space);
-      wf->set_vm_access(*access);
-      wf->set_execution_effect_guard(entry.execution_effect_possible);
-      wf->set_process_id(entry.process_id, entry.process_identity_kind);
-      // Live queues share the host clock used for GPU timestamp calibration.
-      wf->set_system_clock(entry.uses_kfd_queue_abi || entry.pm4_abi);
-      wf->set_drm_shader_addresses(entry.drm_shader_addresses);
-      wf->set_pm4_failure(entry.pm4_failure);
-      wf->set_mode_raw(entry.initial_mode_raw);
-      wf->set_ib_sts2_gfx11(entry.initial_ib_sts2);
-      wf->set_queue_id(entry.queue_id);
-      wf->set_exec(initial_exec_mask_for_wave(entry, global_wg_id, w, wf->wf_size()));
-      const uint32_t relative_wg_id = global_wg_id - entry.workgroup_id_offset;
-      const WorkgroupCoord coord = entry.local_wg_coord(relative_wg_id);
-      wf->set_wg_coord(coord.x, coord.y, coord.z);
-      wf->set_cluster_info(entry.cluster_rank_for_flat_wg_id(global_wg_id), entry.cluster_size());
-      const VmAccessOutcome initialization = init_wavefront_regs(cu, wf, entry, global_wg_id, w);
-      if (initialization != VmAccessOutcome::Complete) {
-        free_reserved();
-        if (initialization == VmAccessOutcome::Revoked && !entry.pm4_abi) {
-          // No wave in this workgroup has executed. Keep the revoked snapshot
-          // as the lineage witness when recapturing access on retry; scratch
-          // provisioning is idempotent. Keep a retry scheduled even when
-          // releasing these reservations left every CU idle. PM4 retains its
-          // submission-failure path.
-          if (engine()) {
-            arm_stall_recheck(engine()->context(partition_id()).current_tick());
+          plugin_group_->onAmdgpuWorkgroupDispatched(
+              entry.dispatch_id, global_wg_id, cu->vgpr_allocation_block_size(),
+              cu->sgpr_allocation_block_size(), wg_wavefronts);
+          for (auto *wf : wg_wavefronts) {
+            plugin_group_->onAmdgpuWavefrontDispatched(*wf);
           }
-          return VmAccessOutcome::Unavailable;
-        }
-        return initialization;
+        });
+    if (outcome == VmAccessOutcome::Revoked && !entry.pm4_abi) {
+      // Keep the snapshot as the lineage witness. Even if rollback left all
+      // CUs idle, AQL retries setup. PM4 retains its submission-failure path.
+      if (engine()) {
+        arm_stall_recheck(engine()->context(partition_id()).current_tick());
       }
+      return VmAccessOutcome::Unavailable;
     }
-
-    // All fallible per-wave work succeeded: commit the launch terms, WG and cluster pin.
-    ShaderProcessorInput::init_ordered_append(*cu, entry, wg_wavefronts);
-    cu->begin_workgroup(entry.dispatch_id, global_wg_id, entry.wfs_per_workgroup,
-                        entry.num_named_barriers);
-    register_cluster_workgroup(entry, local_wg_id, global_wg_id, cu, lds_base);
-
-    plugin_group_->onAmdgpuWorkgroupDispatched(entry.dispatch_id, global_wg_id,
-                                               cu->vgpr_allocation_block_size(),
-                                               cu->sgpr_allocation_block_size(), wg_wavefronts);
-    for (auto *wf : wg_wavefronts) {
-      plugin_group_->onAmdgpuWavefrontDispatched(*wf);
+    if (outcome != VmAccessOutcome::Complete) {
+      return outcome;
     }
-
     ++entry.dispatched_wgs;
     if (entry.dispatched_wgs == entry.total_wgs) {
       entry.cu_execution_access.clear();
@@ -3033,9 +3096,8 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     }
     if (entry.has_workgroup_clusters()) {
       assert(!entry.wgp_mode && "workgroup clusters are gfx1250-only and use CU mode");
-      // The SPI interface chooses one WG at a time and cannot reserve all peers
-      // in a cluster atomically. Plan clusters directly across the CP-visible CU
-      // list until SPI grows an all-or-nothing cluster placement API.
+      // Plan all peers before making reservations. A clocked cluster shares
+      // one shader engine. Preserve the existing functional placement order.
       uint32_t cluster_size = entry.cluster_size();
       assert(entry.dispatched_wgs % cluster_size == 0 &&
              "clustered dispatch advances by whole clusters");
@@ -3047,13 +3109,25 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       uint32_t local_wg_id = entry.cluster_base_local_wg_id_for_ordinal(cluster_ordinal);
       std::vector<PlannedWorkgroup> plan;
       size_t planned_next_cu = next_cu_;
-      if (!plan_cluster_workgroups(entry, local_wg_id, next_cu_, cus_, plan, planned_next_cu)) {
+      std::optional<size_t> cluster_spi;
+      if (exec_mode_ == simdojo::ExecMode::CLOCKED && !spis_.empty()) {
+        for (size_t attempt = 0; attempt < spis_.size(); ++attempt) {
+          const size_t index = (next_spi_ + attempt) % spis_.size();
+          if (plan_cluster_workgroups(entry, local_wg_id, cluster_cursors_[index],
+                                      spis_[index]->compute_units(), plan, planned_next_cu)) {
+            cluster_spi = index;
+            break;
+          }
+        }
+      } else {
+        plan_cluster_workgroups(entry, local_wg_id, next_cu_, cus_, plan, planned_next_cu);
+      }
+      if (plan.empty()) {
         if (!any_active_wavefronts(cus_)) {
           return {.dispatched = dispatched, .outcome = VmAccessOutcome::Malformed};
         }
         break;
       }
-      next_cu_ = planned_next_cu;
       // A cluster is all-or-nothing: dispatch_to_placement() commits each peer's WG
       // bookkeeping (begin_workgroup) and LDS cluster pin (register_cluster_workgroup)
       // as it succeeds. If a later peer fails, the already-committed peers would
@@ -3093,6 +3167,12 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
         }
         committed_peers.emplace_back(planned_workgroup.cu, planned_workgroup.global_wg_id);
       }
+      if (cluster_spi) {
+        cluster_cursors_[*cluster_spi] = planned_next_cu;
+        next_spi_ = (*cluster_spi + 1) % spis_.size();
+      } else {
+        next_cu_ = planned_next_cu;
+      }
       continue;
     }
 
@@ -3105,17 +3185,21 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     // SPI selects the CU or sibling-CU WGP based on descriptor mode and
     // resource availability.
     std::optional<ShaderProcessorInput::WorkgroupPlacement> placement;
+    size_t selected_spi = next_spi_;
     if (!spis_.empty()) {
-      for (auto *spi : spis_) {
-        placement = spi->allocate_workgroup(entry, global_wg_id);
+      for (size_t attempt = 0; attempt < spis_.size(); ++attempt) {
+        placement = spis_[selected_spi]->allocate_workgroup(entry, global_wg_id);
         if (placement) {
           break;
+        }
+        if (++selected_spi == spis_.size()) {
+          selected_spi = 0;
         }
       }
     } else if (!entry.wgp_mode) {
       for (size_t attempt = 0; attempt < cus_.size(); ++attempt) {
         size_t cu_idx = (next_cu_ + attempt) % cus_.size();
-        if (!entry.allows_cu(cus_[cu_idx])) {
+        if (!ShaderProcessorInput::eligible(entry, cus_[cu_idx])) {
           continue;
         }
         if (cus_[cu_idx]->can_accept_workgroup(
@@ -3141,6 +3225,9 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
         dispatch_to_placement(local_wg_id, global_wg_id, *placement);
     if (placement_outcome != VmAccessOutcome::Complete) {
       return {.dispatched = dispatched, .outcome = placement_outcome};
+    }
+    if (exec_mode_ == simdojo::ExecMode::CLOCKED && !spis_.empty()) {
+      next_spi_ = (selected_spi + 1) % spis_.size();
     }
   }
   return {.dispatched = dispatched, .outcome = VmAccessOutcome::Complete};
@@ -3424,7 +3511,7 @@ void CommandProcessor::on_cu_idle() {
 }
 
 void CommandProcessor::on_cu_pool_ready(ComputeUnitCore *cu) {
-  if (dispatch_threads_ <= 1 || !engine() || !cu->has_runnable_wfs()) {
+  if (dispatch_threads_ <= 1 || !engine() || cu->externally_driven() || !cu->has_runnable_wfs()) {
     return;
   }
 
@@ -3505,12 +3592,14 @@ void CommandProcessor::prune_pooled_due_ticks() {
   // Admission and resume notify on_cu_pool_ready(), which inserts runnable
   // CUs. Only previously scheduled CUs can need pruning after a pause or
   // cancellation; idle CUs need no wave-state lock or slot scan.
-  std::erase_if(pooled_due_ticks_, [](const auto &due) { return !due.first->has_runnable_wfs(); });
+  std::erase_if(pooled_due_ticks_, [](const auto &due) {
+    return due.first->externally_driven() || !due.first->has_runnable_wfs();
+  });
 }
 
 simdojo::Tick CommandProcessor::next_pooled_due_tick() {
   prune_pooled_due_ticks();
-  simdojo::Tick next = simdojo::TICK_MAX;
+  simdojo::Tick next = simdojo::kMaxTick;
   for (const auto &[_, tick] : pooled_due_ticks_) {
     next = std::min(next, tick);
   }
@@ -3601,7 +3690,7 @@ void CommandProcessor::service_pm4_ring(ComputeQueueRecord &queue, simdojo::Tick
       queue.fanout_replica || queue.faulted || queue.command_retry_pending) {
     return;
   }
-  auto outcome = queue.read_pointer_journal.publish();
+  auto outcome = queue.publish_pm4_read_pointer();
   if (outcome == VmAccessOutcome::Unavailable) {
     queue.command_retry_pending = true;
     arm_stall_recheck(now);
@@ -3696,6 +3785,7 @@ void CommandProcessor::service_command_streams(simdojo::Tick now) {
       const VmAccessOutcome flushed = flush_gpu_caches(queue.address_space);
       if (entry.execution_begun) {
         plugin_group_->onAmdgpuDispatchExecutionEnd(entry.dispatch_id);
+        dispatch_observers_.execution_end(entry.dispatch_id);
       }
       erase_cluster_workgroups(entry.dispatch_id);
       if (gws_device_) {
@@ -3857,7 +3947,6 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   dp.pm4_failure = queue.commands.submissions.front().failure;
   std::ranges::copy_n(regs.begin() + kPm4ComputeUserData0, dp.num_user_sgprs,
                       dp.user_sgprs.begin());
-  dp.sgprs_per_wf = cus_[0]->config().sgprs_per_wf;
   const auto granule = descriptor_vgpr_count_granule_for_wavefront(arch, dp.kernel_wave_size);
   if (!granule) {
     return emit_error.emit() << "unsupported PM4 wave size";
@@ -3877,9 +3966,6 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
     }
     dp.vgprs_per_wf += dp.shared_vgpr_count;
   }
-  if (dp.vgprs_per_wf > cus_[0]->vgpr_allocation_block_size()) {
-    return emit_error.emit() << "PM4 launch exceeds available VGPRs";
-  }
   dp.initial_mode_raw = initial_mode_from_compute_pgm_rsrc1(rsrc1, arch);
   // The raw PM4 register programs this enable; the corresponding AQL descriptor bit is reserved.
   if (arch == rocjitsu::IsaFamily::Rdna2 && (rsrc2 & COMPUTE_PGM_RSRC2_ENABLE_EXCEPTION_MEMORY)) {
@@ -3893,7 +3979,8 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   dp.enable_wg_id_z = RJ_AMDHSA_BITS_GET(rsrc2, COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z);
   dp.enable_wg_info = RJ_AMDHSA_BITS_GET(rsrc2, COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_INFO);
   dp.enable_vgpr_workitem_id = RJ_AMDHSA_BITS_GET(rsrc2, COMPUTE_PGM_RSRC2_ENABLE_VGPR_WORKITEM_ID);
-  dp.wgp_mode = RJ_AMDHSA_BITS_GET(rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE);
+  dp.wgp_mode = isa_properties(arch).supports_wgp_mode &&
+                RJ_AMDHSA_BITS_GET(rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE) != 0;
   dp.group_segment_fixed_size =
       RJ_AMDHSA_BITS_GET(rsrc2, COMPUTE_PGM_RSRC2_GRANULATED_LDS_SIZE) * 512;
   if (arch_is_rdna(arch) && dp.group_segment_fixed_size > arch_lds_bytes(arch)) {
@@ -3936,6 +4023,21 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
     total *= counts[i];
   }
   dp.total_wgs = total;
+  const auto sgprs = kernel_wave_sgprs(arch, rsrc1, dp, /*fanout=*/false);
+  if (!sgprs) {
+    return emit_error.emit() << "No eligible CU can preserve the PM4 wave's SGPR allocation";
+  }
+  dp.sgprs_per_wf = *sgprs;
+  if (dp.total_wgs != 0) {
+    if (dp.wgp_mode) {
+      const auto capacity = max_wgp_lds_bytes(dp);
+      if (!capacity || *capacity < lds_allocation_bytes(arch, dp.group_segment_fixed_size)) {
+        return emit_error.emit() << "PM4 launch exceeds available WGP resources";
+      }
+    } else if (!registers_.fits_all(dp) && !has_eligible_cu(dp)) {
+      return emit_error.emit() << "PM4 launch exceeds available registers";
+    }
+  }
   if (dp.pm4_scratch_pool && dp.total_wgs) {
     if (!dp.pm4_scratch_pool->available(dp.wfs_per_workgroup)) {
       return emit_error.emit() << "PM4 scratch cannot accommodate one workgroup";
@@ -3983,8 +4085,10 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   KernelDispatchInfo info{};
   info.dispatch_id = dp.dispatch_id;
   info.entry_pc = dp.kernel_entry_pc;
+  info.code_entry_pc = dp.kernel_entry_pc;
   info.kernel_name = "PM4 compute";
   info.code_target = cus_[0]->config().target;
+  info.isa_family = cus_[0]->arch();
   info.lds_size_bytes = dp.group_segment_fixed_size;
   info.wave_size = dp.kernel_wave_size;
   info.grid_size_x = dp.grid_size_x;
@@ -3998,6 +4102,7 @@ util::Result CommandProcessor::dispatch_pm4(const ComputeQueueRecord &queue, Pm4
   info.sgprs_per_wf = dp.sgprs_per_wf;
   info.vgprs_per_wf = dp.vgprs_per_wf;
   plugin_group_->onAmdgpuDispatchPacketProcessed(info);
+  dispatch_observers_.packet_processed(info);
   ++total_dispatched_;
   qs.push_entry(std::move(dp));
   return util::Result::success();
@@ -4116,6 +4221,7 @@ void CommandProcessor::fetch_pm4(ComputeQueueRecord &queue, Pm4DispatchState &qs
           .arch = cus_.empty() ? rocjitsu::IsaFamily::Invalid : cus_[0]->config().arch,
           .xcc_id = scratch_xcc_id_,
           .flush_caches = [this, &queue] { return flush_gpu_caches(queue.address_space); },
+          .flush_all_caches = [this] { return flush_gpu_caches(); },
           .dispatch =
               [this, &queue, &qs](const std::array<uint32_t, 4> &dimensions,
                                   util::DiagnosticEmitter emit_error) {
@@ -4606,8 +4712,6 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   const kernel_descriptor_t &kd = descriptor.descriptor;
   uint32_t vgpr_gran =
       RJ_AMDHSA_BITS_GET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT);
-  uint32_t sgpr_gran =
-      RJ_AMDHSA_BITS_GET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WAVEFRONT_SGPR_COUNT);
   rocjitsu::IsaFamily arch = cus_.empty() ? rocjitsu::IsaFamily::Cdna1 : cus_[0]->config().arch;
   const uint32_t wave_size = kernel_wavefront_size(arch, kd);
   const auto vgpr_granularity = descriptor_vgpr_count_granule_for_wavefront(arch, wave_size);
@@ -4616,32 +4720,39 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
             .diagnostic = AqlPacketDiagnostic::UnsupportedKernelWaveSize};
   }
   uint32_t vgprs = (vgpr_gran + 1) * *vgpr_granularity;
+  const bool fanout = queue.xcd_fanout && xcd_peers_.size() > 1;
+  const auto &limits = fanout ? device_registers_ : registers_;
   uint32_t shared_vgprs = 0;
   if (arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2) {
     shared_vgprs = 8 * RJ_AMDHSA_BITS_GET(kd.compute_pgm_rsrc3,
                                           COMPUTE_PGM_RSRC3_GFX10_PLUS_SHARED_VGPR_COUNT);
     if (shared_vgprs && (wave_size != 64 || vgprs + shared_vgprs > 256 ||
-                         vgprs + shared_vgprs > cus_[0]->vgpr_allocation_block_size())) {
+                         vgprs + shared_vgprs > limits.max_vgprs)) {
       return {.status = AqlAdmissionStatus::Malformed,
               .diagnostic = AqlPacketDiagnostic::InvalidSharedVgprAllocation};
     }
     vgprs += shared_vgprs;
   }
-  uint32_t sgprs = sgpr_count_is_descriptor_encoded(arch, sgpr_gran) ? (sgpr_gran + 1) * 8 : 0;
   uint32_t user_sgprs = kernel_descriptor_user_sgpr_count(arch, kd);
-  uint64_t entry_pc = pkt.kernel_object + static_cast<uint64_t>(kd.kernel_code_entry_byte_offset);
-  // CDNA2 through CDNA4 preload kernargs through the firmware compatibility window:
-  // firmware that writes the preload SGPRs, as init_wf() does, enters
-  // kKernargPreloadSkipBytes past the descriptor entry and skips the code's
-  // s_load fallback.
+  const uint64_t code_entry_pc =
+      pkt.kernel_object + static_cast<uint64_t>(kd.kernel_code_entry_byte_offset);
+  uint64_t entry_pc = code_entry_pc;
+  // On CDNA2 through CDNA4, init_wavefront_regs supplies the preload SGPRs.
+  // Skip the s_load fallback in the firmware compatibility prologue.
   if (kernarg_preload_length(kd) != 0 && uses_kernarg_preload_firmware_skip(arch)) {
+    if (entry_pc > UINT64_MAX - kKernargPreloadSkipBytes) {
+      return {.status = AqlAdmissionStatus::Malformed};
+    }
     entry_pc += kKernargPreloadSkipBytes;
   }
   uint64_t code_load_bias = 0;
 
-  uint32_t wg_size =
-      static_cast<uint32_t>(pkt.workgroup_size_x) * pkt.workgroup_size_y * pkt.workgroup_size_z;
-  uint32_t wfs_per_wg = (wg_size + wave_size - 1) / wave_size;
+  const uint64_t wg_size =
+      uint64_t{pkt.workgroup_size_x} * pkt.workgroup_size_y * pkt.workgroup_size_z;
+  if (!wg_size || wg_size > std::numeric_limits<uint32_t>::max()) {
+    return {.status = AqlAdmissionStatus::Malformed};
+  }
+  const auto wfs_per_wg = static_cast<uint32_t>((wg_size + wave_size - 1) / wave_size);
 
   uint32_t num_dims = pkt.setup & 0x3;
   uint32_t grid_wgs_x =
@@ -4662,6 +4773,10 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   bool scratch_uses_alternate = false;
   const uint32_t private_segment_fixed_size =
       std::max(kd.private_segment_fixed_size, pkt.private_segment_size);
+  const uint32_t scratch_engines =
+      private_segment_fixed_size && (uses_kfd_queue_abi || arch == IsaFamily::Cdna5)
+          ? device_scratch_shader_engine_count()
+          : 0;
   if (uses_kfd_queue_abi) {
     queue_ptr = queue.read_ptr_va - offsetof(amd_queue_t, read_dispatch_id);
     if (RJ_AMDHSA_BITS_GET(kd.kernel_code_properties,
@@ -4712,24 +4827,28 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
       const auto scratch_wave_limit = [&](uint32_t tmpring_size) -> std::optional<uint32_t> {
         const uint32_t provisioned_waves = tmpring_size & 0xFFFu;
         const uint32_t provisioned_wavesize = (tmpring_size >> 12) & wavesize_mask;
-        if (provisioned_wavesize == 0 || provisioned_wavesize < required_wavesize ||
-            (arch == rocjitsu::IsaFamily::Cdna5 && provisioned_waves == 0)) {
+        if (provisioned_waves == 0 || provisioned_wavesize < required_wavesize) {
           return std::nullopt;
         }
-        const uint32_t engines = std::max(scratch_wave_divisor_, scratch_shader_engine_count_);
-        if (provisioned_waves == 0) {
-          return std::nullopt;
-        }
+        const uint32_t advertised_engines =
+            scratch_wave_divisor_ ? scratch_wave_divisor_ : scratch_engines;
         const bool per_engine =
             arch == rocjitsu::IsaFamily::Cdna5 || arch == rocjitsu::IsaFamily::Rdna3 ||
             arch == rocjitsu::IsaFamily::Rdna3_5 || arch == rocjitsu::IsaFamily::Rdna4;
-        if (per_engine) {
-          return provisioned_waves;
-        }
-        if (provisioned_waves % engines != 0) {
+        // Older WAVES encodings count the entire XCC. ROCr requires that
+        // count to be divisible by the advertised number of shader engines.
+        if (!per_engine && provisioned_waves % advertised_engines != 0) {
           return std::nullopt;
         }
-        return provisioned_waves / engines;
+        const uint64_t waves_per_xcc =
+            per_engine ? uint64_t{provisioned_waves} * advertised_engines : provisioned_waves;
+        // Each modeled engine gets an equal share. Leave the remainder unused
+        // so every engine on every XCC stays inside the runtime allocation.
+        const uint32_t waves_per_engine = static_cast<uint32_t>(waves_per_xcc / scratch_engines);
+        if (waves_per_engine == 0) {
+          return std::nullopt;
+        }
+        return waves_per_engine;
       };
       bool main_scratch_usable = scratch_backing_addr != 0;
       bool requires_dynamic_scratch = !main_scratch_usable;
@@ -4868,7 +4987,10 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   }
 
   if (private_segment_fixed_size > 0 && arch == rocjitsu::IsaFamily::Cdna5) {
-    scratch_wave_limit_per_se = std::min(scratch_wave_limit_per_se, scratch_waves_per_se_);
+    scratch_wave_limit_per_se = std::min(scratch_wave_limit_per_se, device_scratch_waves_per_se());
+    if (!uses_kfd_queue_abi) {
+      scratch_wave_stride_per_se = scratch_wave_limit_per_se;
+    }
   }
 
   DispatchEntry dp{};
@@ -4896,17 +5018,11 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   dp.dispatched_wgs = 0;
   dp.completed_wgs = 0;
   dp.wfs_per_workgroup = wfs_per_wg;
-  uint32_t sgpr_limit = cus_.empty() ? 112 : cus_[0]->config().sgprs_per_wf;
-  uint32_t vgpr_limit = cus_.empty() ? 256 : cus_[0]->vgpr_allocation_block_size();
-  uint32_t required_sgprs = sgprs > 0 ? sgprs : sgpr_limit;
-  // gfx942 places VCC and FLAT_SCRATCH relative to the descriptor allocation.
-  // A kernel using the stack ABI must itself request s32 and s33.
-  if (arch == rocjitsu::IsaFamily::Cdna4) {
-    required_sgprs = std::max(required_sgprs, 34u); // s32 stack pointer, s33 frame pointer
-  }
-  dp.sgprs_per_wf = std::min(required_sgprs, sgpr_limit);
   dp.shared_vgpr_count = shared_vgprs;
-  dp.vgprs_per_wf = std::min(vgprs > 0 ? vgprs : vgpr_limit, vgpr_limit);
+  dp.wgp_mode = isa_properties(arch).supports_wgp_mode &&
+                RJ_AMDHSA_BITS_GET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE) != 0;
+  dp.vgprs_per_wf =
+      arch_is_rdna(arch) || arch == IsaFamily::Cdna5 ? vgprs : std::min(vgprs, limits.max_vgprs);
   if (arch == rocjitsu::IsaFamily::Cdna2 || arch == rocjitsu::IsaFamily::Cdna3 ||
       arch == rocjitsu::IsaFamily::Cdna4) {
     dp.accum_vgpr_base = gfx90a_accum_vgpr_base(kd.compute_pgm_rsrc3);
@@ -4927,13 +5043,17 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
     dp.initial_ib_sts2 = initial_ib_sts2_gfx11(kd.compute_pgm_rsrc1, arch);
   }
   dp.private_segment_fixed_size = private_segment_fixed_size;
+  dp.scratch_shader_engine_count = scratch_engines;
   dp.scratch_wave_limit_per_se = scratch_wave_limit_per_se;
   dp.scratch_wave_stride_per_se = scratch_wave_stride_per_se;
   dp.scratch_wave_bytes = scratch_wave_bytes;
   dp.group_segment_fixed_size = std::max(kd.group_segment_fixed_size, pkt.group_segment_size);
   dp.scratch_use_once = scratch_use_once;
-  dp.wgp_mode = isa_properties(arch).supports_wgp_mode &&
-                RJ_AMDHSA_BITS_GET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE) != 0;
+  const auto sgprs = kernel_wave_sgprs(arch, kd.compute_pgm_rsrc1, dp, fanout);
+  if (!sgprs) {
+    return {.status = AqlAdmissionStatus::Malformed};
+  }
+  dp.sgprs_per_wf = *sgprs;
   dp.workgroup_id_offset = workgroup_id_offset_;
   dp.grid_size_x = pkt.grid_size_x;
   dp.grid_size_y = (num_dims >= 2) ? pkt.grid_size_y : 1;
@@ -4957,21 +5077,38 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
                            ? (dp.grid_wgs_z + dp.cluster_size_z - 1) / dp.cluster_size_z
                            : cluster_shape.count_z;
 
+  std::array<uint32_t, MAX_NUM_XCC> participants;
+  uint32_t participant_count = 0;
+  const uint64_t aligned_lds = lds_allocation_bytes(arch, dp.group_segment_fixed_size);
   uint64_t lds_capacity = 0;
   if (dp.wgp_mode) {
-    for (const auto *spi : spis_) {
-      lds_capacity = std::max<uint64_t>(lds_capacity, spi->max_wgp_lds_bytes());
+    // The owner may have no usable pair. Use the same eligible pairs for
+    // admission and fan-out, even when no CU mask was requested.
+    const auto count = fanout ? xcd_peers_.size() : 1;
+    std::optional<uint64_t> largest_pair;
+    for (uint32_t rank = 0; rank < count; ++rank) {
+      const auto *peer = fanout ? xcd_peers_[rank] : this;
+      const auto capacity = peer->max_wgp_lds_bytes(dp);
+      largest_pair = std::max(largest_pair, capacity);
+      if (fanout && capacity && *capacity >= aligned_lds) {
+        participants[participant_count++] = rank;
+      }
     }
+    if (!largest_pair) {
+      return {.status = AqlAdmissionStatus::Unsupported,
+              .diagnostic = AqlPacketDiagnostic::WgpTopologyUnavailable};
+    }
+    lds_capacity = *largest_pair;
   } else {
-    for (const auto *cu : cus_) {
-      lds_capacity =
-          std::max<uint64_t>(lds_capacity, static_cast<uint64_t>(cu->config().lds_size_kb) * 1024u);
+    // The queue owner can have less LDS than another XCD in the grid.
+    const auto count = fanout ? xcd_peers_.size() : 1;
+    for (size_t rank = 0; rank < count && lds_capacity < aligned_lds; ++rank) {
+      const auto *peer = fanout ? xcd_peers_[rank] : this;
+      for (const auto *cu : peer->cus_) {
+        lds_capacity =
+            std::max(lds_capacity, static_cast<uint64_t>(cu->config().lds_size_kb) * 1024u);
+      }
     }
-  }
-  const uint64_t aligned_lds = lds_allocation_bytes(arch, dp.group_segment_fixed_size);
-  if (dp.wgp_mode && lds_capacity == 0) {
-    return {.status = AqlAdmissionStatus::Unsupported,
-            .diagnostic = AqlPacketDiagnostic::WgpTopologyUnavailable};
   }
   if (aligned_lds > lds_capacity || (arch_is_rdna(arch) && aligned_lds > arch_lds_bytes(arch))) {
     return {.status = AqlAdmissionStatus::Malformed,
@@ -4979,6 +5116,23 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   }
   if (const std::optional<AqlPacketDiagnostic> diagnostic = validate_cluster_shape(dp)) {
     return {.status = AqlAdmissionStatus::Malformed, .diagnostic = *diagnostic};
+  }
+
+  // Assign shards only after the register, scratch, LDS and cluster
+  // requirements are known. Live occupancy may delay a shard but must
+  // never determine which XCDs receive one.
+  if (!dp.wgp_mode && fanout) {
+    for (uint32_t rank = 0; rank < xcd_peers_.size(); ++rank) {
+      if (xcd_peers_[rank]->fits_when_idle(dp)) {
+        participants[participant_count++] = rank;
+      }
+    }
+    if (!participant_count) {
+      return {.status = AqlAdmissionStatus::Malformed};
+    }
+  } else if (!dp.wgp_mode &&
+             (limits.max_vgprs == 0 || (!limits.fits_all(dp) && !has_eligible_cu(dp)))) {
+    return {.status = AqlAdmissionStatus::Malformed};
   }
 
   // No guest-controlled validation may fail after this point: admitting a
@@ -5062,12 +5216,14 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   dispatch_info.dispatch_id = dp.dispatch_id;
   dispatch_info.kernel_object = pkt.kernel_object;
   dispatch_info.entry_pc = entry_pc;
+  dispatch_info.code_entry_pc = code_entry_pc;
   dispatch_info.kernel_symbol = kernel_symbol;
   dispatch_info.kernel_name = kernel_name;
   dispatch_info.lds_size_bytes = dp.group_segment_fixed_size;
   dispatch_info.wave_size = wave_size;
   dispatch_info.code_target =
       cus_.empty() ? ROCJITSU_CODE_TARGET_INVALID : cus_[0]->config().target;
+  dispatch_info.isa_family = cus_.empty() ? rocjitsu::IsaFamily::Invalid : cus_[0]->arch();
   dispatch_info.grid_size_x = pkt.grid_size_x;
   dispatch_info.grid_size_y = pkt.grid_size_y;
   dispatch_info.grid_size_z = pkt.grid_size_z;
@@ -5082,6 +5238,7 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   dispatch_info.sgprs_per_wf = dp.sgprs_per_wf;
   dispatch_info.vgprs_per_wf = dp.vgprs_per_wf;
   plugin_group_->onAmdgpuDispatchPacketProcessed(dispatch_info);
+  dispatch_observers_.packet_processed(dispatch_info);
 
   util::Logger::vm([&](auto &os) {
     os << std::format("dispatch #{} d={} \"{}\" symbol=\"{}\" grid=[{},{},{}] wg=[{},{},{}] wgs={} "
@@ -5114,8 +5271,8 @@ AqlAdmissionResult CommandProcessor::admit_kernel_dispatch(
   if (dp.scratch_use_once) {
     queue.scratch_reclaim.begin(dp.dispatch_id);
   }
-  if (queue.xcd_fanout) {
-    fan_out_dispatch(dp, launch_metadata);
+  if (fanout) {
+    fan_out_dispatch(dp, launch_metadata, std::span(participants).first(participant_count));
   }
 
   queue.push_entry(std::move(dp));
@@ -5208,7 +5365,7 @@ void CommandProcessor::arm_grid_wait_recheck() {
   // The XCD that retires the grid does call wake_all_xcds(), but that wake
   // travels the engine's cross-thread async queue, which neither contributes to
   // LBTS nor counts as outstanding work when the engine tests for termination.
-  // With one partition per XCD, every partition can publish TICK_MAX in the same
+  // With one partition per XCD, every partition can publish kMaxTick in the same
   // epoch the wake is deposited, and the run ends on that before the next epoch
   // drains it -- so the XCD holding the completion signal never re-drains and
   // never writes it. Keeping a re-check on this CP's own event queue holds its
@@ -5840,7 +5997,7 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
 
   if (dispatch_threads_ > 1) {
     const simdojo::Tick next = next_pooled_due_tick();
-    if (next != simdojo::TICK_MAX) {
+    if (next != simdojo::kMaxTick) {
       arm_dispatch_continuation(next);
     } else {
       cancel_dispatch_continuation();
@@ -5848,7 +6005,11 @@ void CommandProcessor::handle_doorbell_sync(simdojo::Tick now) {
   } else {
     for (size_t i = 0; i < cus_.size(); ++i) {
       if (!cus_[i]->is_idle()) {
-        if (dispatch_ports_[i]->link()) {
+        // On this partition the external driver already schedules the next
+        // edge. A second delivery delay can wake it one clock edge late.
+        if (cus_[i]->externally_driven() && cus_[i]->partition_id() == partition_id()) {
+          cus_[i]->schedule_work();
+        } else if (dispatch_ports_[i]->link()) {
           dispatch_ports_[i]->send(std::make_unique<simdojo::Message>(simdojo::MessageHeader{}));
         } else {
           cus_[i]->schedule_work();

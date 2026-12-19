@@ -11,6 +11,7 @@
 #include "comm.h"
 #include "checks.h"
 #include "device.h"
+#include "hier_scale_in.h"
 #include "param.h"
 #include "nccl_device/core_tmp.h"
 #include "transport.h"
@@ -479,23 +480,10 @@ bool ncclSymkHierAvailable(struct ncclComm* comm) {
 #endif
 }
 
-static bool sameCard(struct ncclPeerInfo const& a, struct ncclPeerInfo const& b) {
-  return a.hostHash == b.hostHash && (a.busId & ~0xfLL) == (b.busId & ~0xfLL);
-}
-
 // How many consecutive ranks share a physical device.
 static int computeHierScaleInSize(struct ncclComm* comm) {
-  struct ncclPeerInfo* peerInfo = comm->peerInfo;
-  if (peerInfo == nullptr || comm->nRanks < 2) return 0;
-
-  int size = 1;
-  while (size < comm->nRanks && sameCard(peerInfo[size], peerInfo[0])) size++;
-  if (size < 2 || size == comm->nRanks || comm->nRanks % size != 0) return 0;
-
-  for (int r = 1; r < comm->nRanks; r++) {
-    if (sameCard(peerInfo[r], peerInfo[r - 1]) != (r % size != 0)) return 0;
-  }
-  INFO(NCCL_INIT, "Symmetric hierarchical scale-in size = %d (nRanks %d)", size, comm->nRanks);
+  const int size = rcclHierScaleInSize(comm->peerInfo, comm->nRanks);
+  if (size > 0) INFO(NCCL_INIT, "Symmetric hierarchical scale-in size = %d (nRanks %d)", size, comm->nRanks);
   return size;
 }
 

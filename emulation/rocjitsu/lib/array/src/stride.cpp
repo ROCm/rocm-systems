@@ -5,8 +5,8 @@
 #include "dispatch.h"
 
 // Limit the scan to representable addresses. Only a possible wrap needs division.
-int rj_array_strided_prefix_u64(uint64_t cpu_flags, const uint64_t *values, int count,
-                                uint32_t stride) {
+int rj_internal_array_strided_prefix_u64(uint64_t cpu_flags, const uint64_t *values, int count,
+                                         uint32_t stride) {
   if (count <= 1) {
     return count;
   }
@@ -23,14 +23,14 @@ int rj_array_strided_prefix_u64(uint64_t cpu_flags, const uint64_t *values, int 
   if (values[0] > UINT64_MAX - extent) {
     count = 1 + static_cast<int>((UINT64_MAX - values[0]) / stride);
   }
-  const uint64_t level = cpu_flags & RJ_CPU_LEVEL_MASK;
+  const uint64_t level = cpu_flags & RJ_INTERNAL_CPU_LEVEL_MASK;
 #if defined(RJ_ARRAY_HAVE_X86_64_V4)
-  if (level >= RJ_CPU_X86_64_V4) {
+  if (level >= RJ_INTERNAL_CPU_X86_64_V4) {
     return rj_array_stride_x86_64_v4(values, count, stride);
   }
 #endif
 #if defined(RJ_ARRAY_HAVE_X86_64_V3)
-  if (level >= RJ_CPU_X86_64_V3) {
+  if (level >= RJ_INTERNAL_CPU_X86_64_V3) {
     return rj_array_stride_x86_64_v3(values, count, stride);
   }
 #endif

@@ -1892,6 +1892,14 @@ bool Device::populateOCLDeviceConstants() {
     LogError("HSA_AMD_AGENT_INFO_PM4_EMULATION query failed.");
   }
 
+  // A WDDM adapter (Windows, or WSL via librocdxg) has a LUID; KFD leaves it zero (see the
+  // node-mask logic above). Behind WDDM every doorbell is a D3DKMTSubmitCommandToHwQueue
+  // round trip, so a WSL build, although IS_LINUX, must batch like Windows does.
+  doorbell_cheap_ = IS_LINUX && (info_.luidLowPart_ == 0) && (info_.luidHighPart_ == 0);
+  ClPrint(amd::LOG_INFO, amd::LOG_INIT, "AQL doorbell is %s",
+          doorbell_cheap_ ? "an MMIO store (ring every dispatch)"
+                          : "a KMD submit (batched by DEBUG_CLR_DOORBELL_SKIP)");
+
   info_.hasExpertSchedMode_ = false;
   if (HSA_STATUS_SUCCESS !=
       Hsa::agent_get_info(bkendDevice_,
@@ -1994,7 +2002,8 @@ void Device::ResolveCpFirmwareCaps() {
       // by a runtime that does not report the AQL extension. A profiler tool hands packet
       // completion signals to ROCr, which rejects a hinted handle.
       signal_hints_.store(
-          hsa_flag_isset64(aql_extensions, HSA_AMD_AQL_PROPERTY_SIGNAL_HINTS) &&
+          DEBUG_CLR_SIGNAL_HINTS &&
+              hsa_flag_isset64(aql_extensions, HSA_AMD_AQL_PROPERTY_SIGNAL_HINTS) &&
               !amd::activity_prof::tool_attached.load(std::memory_order_relaxed),
           std::memory_order_relaxed);
     }
@@ -4714,6 +4723,12 @@ void Device::ApplyHwEventPatches(const std::vector<HwEventPatch>& patches,
       ps->binary_use_ = true;
       auto* pkt = reinterpret_cast<hsa_barrier_and_packet_t*>(raw);
       pkt->completion_signal = ps->PacketHandle(profiled);
+      // Captured with no completion signal, the metadata says event_id 0. Pooled signals
+      // differ from launch to launch.
+      if (patch.flat_metadata != nullptr) {
+        memcpy(patch.flat_metadata + kMetadataEventIdOffset, &ps->event_id_,
+               sizeof(ps->event_id_));
+      }
 
       // Prepare this signal for profiling. The dispatch path assigns this
       // launch's slot only when the actual carrier is a kernel dispatch.
@@ -4769,10 +4784,15 @@ bool Device::IsValidAllocation(const void* dev_ptr, size_t size, hsa_amd_pointer
   }
 
   if (ptr_info->type != HSA_EXT_POINTER_TYPE_UNKNOWN) {
-    if ((size != 0) &&
-        (static_cast<size_t>(reinterpret_cast<const_address>(dev_ptr) -
-                             reinterpret_cast<const_address>(ptr_info->agentBaseAddress)) > size)) {
-      return false;
+    if (size != 0) {
+      const auto addr = reinterpret_cast<uintptr_t>(dev_ptr);
+      // ROCr can report only a host base for SVM allocations.
+      const auto base = reinterpret_cast<uintptr_t>(
+          ptr_info->agentBaseAddress ? ptr_info->agentBaseAddress : ptr_info->hostBaseAddress);
+      if (base == 0 || addr < base || addr - base > ptr_info->sizeInBytes ||
+          size > ptr_info->sizeInBytes - (addr - base)) {
+        return false;
+      }
     }
     return true;
   }

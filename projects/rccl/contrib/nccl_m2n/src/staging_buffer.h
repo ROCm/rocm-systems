@@ -83,7 +83,7 @@ struct StagingBufferState {
   /* PIPE plan entries are associative. Persistent-control slots isolate
    * cursor/counter state; plans use the same rank-uniform transfer identity
    * so every endpoint selects the same GIN control-slot offset. */
-  StagingPipePlanCacheEntry pipePlanCache[STAGING_PIPE_CONTROL_SLOTS];
+  StagingPipePlanCacheEntry pipePlanCache[STAGING_PIPE_MAX_CONTROL_SLOTS];
   int pipePlanCacheNextVictim;
 };
 

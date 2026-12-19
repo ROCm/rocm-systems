@@ -44,16 +44,19 @@ template <bool Signed, bool High> __m256i saturated(__m256i a, __m256i b, __m256
 template <bool Signed, Integer16Ternary Op, bool Packed>
 void integer16_ternary_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
                                  const uint32_t *b, const uint32_t *c) {
-  const int d_shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+  const int d_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
   if constexpr (!Packed) {
-    mode = (mode & RJ_ARITH_ALU_HIGH_A ? RJ_ARITH_PK_LO_A_HIGH : 0) |
-           (mode & RJ_ARITH_ALU_HIGH_B ? RJ_ARITH_PK_LO_B_HIGH : 0) |
-           (mode & RJ_ARITH_ALU_HIGH_C ? RJ_ARITH_PK_LO_C_HIGH : 0) |
-           (mode & RJ_ARITH_ALU_CLAMP ? RJ_ARITH_PK_CLAMP : 0);
+    mode = (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? RJ_INTERNAL_ARITH_PK_LO_A_HIGH : 0) |
+           (mode & RJ_INTERNAL_ARITH_ALU_HIGH_B ? RJ_INTERNAL_ARITH_PK_LO_B_HIGH : 0) |
+           (mode & RJ_INTERNAL_ARITH_ALU_HIGH_C ? RJ_INTERNAL_ARITH_PK_LO_C_HIGH : 0) |
+           (mode & RJ_INTERNAL_ARITH_ALU_CLAMP ? RJ_INTERNAL_ARITH_PK_CLAMP : 0);
   }
-  auto sa = packed_integer_selection(mode & RJ_ARITH_PK_LO_A_HIGH, mode & RJ_ARITH_PK_HI_A_LOW);
-  auto sb = packed_integer_selection(mode & RJ_ARITH_PK_LO_B_HIGH, mode & RJ_ARITH_PK_HI_B_LOW);
-  auto sc = packed_integer_selection(mode & RJ_ARITH_PK_LO_C_HIGH, mode & RJ_ARITH_PK_HI_C_LOW);
+  auto sa = packed_integer_selection(mode & RJ_INTERNAL_ARITH_PK_LO_A_HIGH,
+                                     mode & RJ_INTERNAL_ARITH_PK_HI_A_LOW);
+  auto sb = packed_integer_selection(mode & RJ_INTERNAL_ARITH_PK_LO_B_HIGH,
+                                     mode & RJ_INTERNAL_ARITH_PK_HI_B_LOW);
+  auto sc = packed_integer_selection(mode & RJ_INTERNAL_ARITH_PK_LO_C_HIGH,
+                                     mode & RJ_INTERNAL_ARITH_PK_HI_C_LOW);
   for (int lane = 0; lane < 32; lane += 8) {
     auto x =
         _mm256_shuffle_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane)), sa);
@@ -63,7 +66,7 @@ void integer16_ternary_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d,
         _mm256_shuffle_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(c + lane)), sc);
     __m256i result;
     if constexpr (Op == Integer16Ternary::Mad) {
-      if (mode & RJ_ARITH_PK_CLAMP) {
+      if (mode & RJ_INTERNAL_ARITH_PK_CLAMP) {
         auto low = saturated<Signed, false>(x, y, z), high = saturated<Signed, true>(x, y, z);
         result = _mm256_or_si256(_mm256_and_si256(low, _mm256_set1_epi32(65535)),
                                  _mm256_slli_epi32(high, 16));
@@ -78,7 +81,7 @@ void integer16_ternary_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d,
         result = Signed ? _mm256_max_epi16(sum, z) : _mm256_max_epu16(sum, z);
       }
       if constexpr (Signed) {
-        if (mode & RJ_ARITH_PK_CLAMP) {
+        if (mode & RJ_INTERNAL_ARITH_PK_CLAMP) {
           result = _mm256_max_epi16(result, _mm256_setzero_si256());
         }
       }
@@ -96,7 +99,7 @@ void integer16_ternary_x86_64_v3(uint32_t exec_mask, uint32_t mode, uint32_t *d,
     }
     if constexpr (Packed && Signed &&
                   (Op == Integer16Ternary::Min || Op == Integer16Ternary::Max)) {
-      if (mode & RJ_ARITH_PK_CLAMP) {
+      if (mode & RJ_INTERNAL_ARITH_PK_CLAMP) {
         result = _mm256_max_epi16(result, _mm256_setzero_si256());
       }
     }

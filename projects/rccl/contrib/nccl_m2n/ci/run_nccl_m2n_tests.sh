@@ -70,6 +70,21 @@ if (( numGpus >= 8 )); then
   fi
 fi
 
+if (( numGpus >= 2 )); then
+  progressLog="$(mktemp)"
+  trap 'rm -f "${log}" "${pipeLog:-}" "${progressLog}"' EXIT
+  if ! "${binary}" -N 2 --filter local_collective_progress --gtest_filter='LocalRankProgressTest.*' \
+    >"${progressLog}" 2>&1; then
+    cat "${progressLog}"
+    exit 1
+  fi
+  cat "${progressLog}"
+  if grep -Eq '^\[  SKIPPED \]' "${progressLog}" || ! grep -Eq '^\[  PASSED  \] [1-9][0-9]* tests?\.' "${progressLog}"; then
+    echo "Two-rank collective progress tests did not all run." >&2
+    exit 1
+  fi
+fi
+
 if ! grep -Eq "^worldSize=${numGpus}, devices=[1-9][0-9]*," "${log}"; then
   echo "basic_api_test_local did not run with ${numGpus} local ranks." >&2
   exit 1
