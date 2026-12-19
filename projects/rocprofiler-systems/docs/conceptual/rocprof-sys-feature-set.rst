@@ -39,13 +39,14 @@ Parallelism API support
 
 * HIP
 * HSA
-* Pthreads
-* MPI
-* RCCL
-* UCX (Unified Communication X)
-* OpenSHMEM (SHMEM)
 * Kokkos-Tools (KokkosP)
 * OpenMP-Tools (OMPT)
+* OpenSHMEM (SHMEM)
+* MPI
+* Pthreads
+* RCCL
+* rocSHMEM
+* UCX (Unified Communication X)
 
 .. _rocprof-sys-feature-gpu-metrics:
 
@@ -61,18 +62,24 @@ GPU metrics
 * rocJPEG API tracing
 * System-level sampling (via AMD-SMI)
 
+  * JPEG activity
   * Memory usage
+  * PCIe metrics (link width, link speed, bandwidth)
   * Power usage
   * Temperature
   * Utilization
   * VCN activity
-  * JPEG activity
   * XGMI interconnect metrics (link width, link speed, read/write data)
-  * PCIe metrics (link width, link speed, bandwidth)
 
   .. note::
 
     The availability of VCN, JPEG, XGMI, and PCIe metrics depends on device support and system topology. If unsupported, values will be reported as ``N/A`` in the output of ``amd-smi metric --usage``.
+
+Additional data sources
+========================================
+
+* hipFile storage I/O telemetry: Per-GPU I/O statistics. See :doc:`../how-to/hipfile-telemetry`.
+* AI NIC network statistics (via AMD-SMI). See :doc:`../how-to/nic-profiling`.
 
 .. _rocprof-sys-feature-cpu-metrics:
 
