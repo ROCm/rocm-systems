@@ -415,6 +415,9 @@ stream:
       targets: [gfx1251]
       reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [synchronization, P1]
+  Unit_hipStreamSynchronize_ConcurrentEventRecord:
+    <<: *level_default
+    tags: [synchronization, P1]
   Unit_hipStreamWaitEvent_Negative:
     <<: *level_default
     tags: [synchronization, P1]
