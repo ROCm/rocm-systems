@@ -73,6 +73,16 @@ def test_session_size_getters(run_gtest, summarize_gtest):
 
 
 @pytest.mark.ir_device
+@pytest.mark.peer_pointer
+def test_resource_buffer_peer_pointer_shim(run_gtest, summarize_gtest):
+    """[A3] ncclGetResourceBufferPeerPointer_X passes the flattened team to the
+    peer-pointer math in {nRanks, rank, stride} order."""
+    proc, log = run_gtest("IRDeviceTest.A3_ResourceBufferPeerPointerShim",
+                          "ir_resbuf_peer_pointer.log")
+    summarize_gtest(proc, log, "ncclGetResourceBufferPeerPointer_X")
+
+
+@pytest.mark.ir_device
 @pytest.mark.coop
 def test_coop_init_and_accessors(run_gtest, summarize_gtest):
     """[B1-B5] ncclCoopAnyInit* + ncclCoopSize/ThreadRank/NumThreads."""
@@ -96,7 +106,8 @@ def test_coop_sync(run_gtest, summarize_gtest):
 @pytest.mark.lsa_barrier
 def test_lsa_barrier_session(run_gtest, summarize_gtest):
     """[B7] ncclLsaBarrierSession structural check, Init/Sync/Destroy on a
-    one-rank stand-in communicator (+ multi-rank runtime cases skipped)."""
+    one-rank stand-in communicator, the InitH_P team order (+ multi-rank
+    runtime cases skipped)."""
     proc, log = run_gtest("IRDeviceTest.B7*", "ir_lsa_barrier.log")
     summarize_gtest(proc, log, "ncclLsaBarrierSession")
 
