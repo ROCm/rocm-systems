@@ -6,7 +6,7 @@
 Configuring runtime options
 ****************************************************
 
-The ``rocprof-sys.cfg`` file maintains a list of the
+The ``rocprofiler-systems.cfg`` file maintains a list of the
 `ROCm Systems Profiler <https://github.com/ROCm/rocm-systems/tree/develop/projects/rocprofiler-systems>`_ runtime
 options. To create this configuration
 file and view the current runtime options, use the ``rocprof-sys-avail`` executable.
@@ -22,12 +22,12 @@ propagated to ``rocprof-sys-avail``. ``rocprof-sys-avail`` should be viewed as t
 in the event of any conflicts with this documentation.
 
 It is recommended that you create a default configuration file in
-``${HOME}/.rocprof-sys.cfg``. This can be done by
-running the command ``rocprof-sys-avail -G ~/.rocprof-sys.cfg``. Alternatively,
-use the ``rocprof-sys-avail -G ~/.rocprof-sys.cfg --all`` option
+``${HOME}/.rocprofiler-systems.cfg``. This can be done by
+running the command ``rocprof-sys-avail -G ~/.rocprofiler-systems.cfg``. Alternatively,
+use the ``rocprof-sys-avail -G ~/.rocprofiler-systems.cfg --all`` option
 for a verbose configuration file with descriptions, categories, and additional information.
 
-Modify ``${HOME}/.rocprof-sys.cfg`` as required. For example, enable `Perfetto <https://perfetto.dev/>`_,
+Modify ``${HOME}/.rocprofiler-systems.cfg`` as required. For example, enable `Perfetto <https://perfetto.dev/>`_,
 `Timemory <https://github.com/ROCm/timemory>`_, sampling, and process-level sampling by default
 and tweak the default sampling values.
 
@@ -57,7 +57,7 @@ Tell rocprof-systems to use the modified settings by creating the environment va
 
 .. code-block:: shell
 
-   export ROCPROFSYS_CONFIG_FILE=~/.rocprof-sys.cfg
+   export ROCPROFSYS_CONFIG_FILE=~/.rocprofiler-systems.cfg
 
 See :ref:`creating a configuration file<creating-a-configuration-file>` for more details.
 
@@ -542,7 +542,7 @@ Generating a default configuration file
 When creating a new configuration file, the following recommendations apply:
 
 * Use the ``--all`` option to view all descriptions, choices, and other information in the configuration file.
-* To create a new configuration without inheriting from an existing ``${HOME}/.rocprof-sys.cfg`` file,
+* To create a new configuration without inheriting from an existing ``${HOME}/.rocprofiler-systems.cfg`` file,
   set ``ROCPROFSYS_SUPPRESS_CONFIG=ON`` in the environment beforehand.
 * To create a new configuration that makes minor changes to an existing configuration,
   set ``ROCPROFSYS_CONFIG_FILE=/path/to/existing/file`` and define the changes as environment
