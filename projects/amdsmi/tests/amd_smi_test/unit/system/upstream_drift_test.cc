@@ -5,27 +5,35 @@
 // Nothing here uses the network: the fetch tests set the source's local-file variable, or put a
 // fake curl first on PATH, so FetchUpstream() never downloads.
 
+#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cstdlib>
-#include <filesystem>
-#include <fstream>
 #include <iterator>
+#include <optional>
 #include <sstream>
 #include <string>
 
+#include "test_fixture_utils.h"
 #include "test_upstream_drift_utils.h"
 
 namespace {
 
 using amd::smi::testing::DescribeEnumDifferences;
+using amd::smi::testing::DownloadsFaked;
 using amd::smi::testing::EnumValues;
 using amd::smi::testing::ExtractDefine;
 using amd::smi::testing::ExtractStruct;
 using amd::smi::testing::FetchResult;
 using amd::smi::testing::FetchUpstream;
+using amd::smi::testing::kNetworkTestTag;
+using amd::smi::testing::NetworkUseRefusal;
 using amd::smi::testing::ParseEnum;
+using amd::smi::testing::ScopedEnvVar;
+using amd::smi::testing::ScopedOverride;
+using amd::smi::testing::SetDownloadsFaked;
 using amd::smi::testing::UpstreamRecord;
 using amd::smi::testing::UpstreamSource;
 
@@ -48,32 +56,10 @@ UpstreamSource SourceFor(const char* url, const char* local_file_env) {
           std::size(kSampleExpectedText)};
 }
 
-// Sets an environment variable for one test.
-class ScopedEnv {
- public:
-  ScopedEnv(const char* name, const std::string& value) : name_(name) {
-    setenv(name, value.c_str(), 1);
-  }
-  ~ScopedEnv() { unsetenv(name_); }
-
- private:
-  const char* name_;
-};
-
-// A file in the temp directory that is removed with it.
-class ScopedTempFile {
- public:
-  explicit ScopedTempFile(const std::string& text)
-      : path_(std::filesystem::temp_directory_path() /
-              ("upstream_drift_test_" + std::to_string(getpid()))) {
-    std::ofstream(path_) << text;
-  }
-  ~ScopedTempFile() { std::filesystem::remove(path_); }
-  std::string path() const { return path_.string(); }
-
- private:
-  std::filesystem::path path_;
-};
+// Path of a file in `tree`.
+std::string PathIn(const FakeSysfsTree& tree, const std::string& name) {
+  return tree.root() + "/" + name;
+}
 
 // Puts a fake curl first on PATH for one test, so the fetch code's download path runs without the
 // network. The fake prints `reply` when the URL contains `match`, and `otherwise` for any other
@@ -81,74 +67,29 @@ class ScopedTempFile {
 class ScopedFakeCurl {
  public:
   ScopedFakeCurl(const std::string& match, const std::string& reply, const std::string& otherwise) {
-    if (!MakeTempDir()) {
-      skip_reason_ = "cannot create a temporary directory for a fake curl";
-      return;
-    }
-    const std::string match_file = dir_ + "/match.txt";
-    const std::string otherwise_file = dir_ + "/otherwise.txt";
-    WriteFile(match_file, reply);
-    WriteFile(otherwise_file, otherwise);
-
+    tree_.WriteFile("match.txt", reply + "\n");
+    tree_.WriteFile("otherwise.txt", otherwise + "\n");
     // $* is every argument curl was given, including the URL.
-    std::string script = "#!/bin/sh\n";
-    script += "case \"$*\" in\n";
-    script += "  *" + match + "*) cat '" + match_file + "' ;;\n";
-    script += "  *) cat '" + otherwise_file + "' ;;\n";
-    script += "esac\n";
-    const std::string curl = dir_ + "/curl";
-    WriteExecutable(curl, script);
+    tree_.WriteFile("curl", "#!/bin/sh\ncase \"$*\" in\n  *" + match + "*) cat '" +
+                                PathIn(tree_, "match.txt") + "' ;;\n  *) cat '" +
+                                PathIn(tree_, "otherwise.txt") + "' ;;\nesac\n");
+    tree_.SetPermissions("curl", S_IRWXU);
     // Without this, the fetch would find the real curl on PATH and use the network.
-    if (access(curl.c_str(), X_OK) != 0) {
-      skip_reason_ = "cannot run a program from " + dir_ +
-                     " (mounted noexec?); set TMPDIR to a directory that allows it";
+    if (access(PathIn(tree_, "curl").c_str(), X_OK) != 0) {
+      skip_reason_ = "cannot run a program from " + tree_.root() + " (mounted noexec?)";
       return;
     }
-    PrependToPath(dir_);
-  }
-
-  ~ScopedFakeCurl() {
-    if (path_changed_) {
-      setenv("PATH", old_path_.c_str(), 1);
-    }
-    if (!dir_.empty()) {
-      std::filesystem::remove_all(dir_);
-    }
+    const char* old_path = std::getenv("PATH");
+    path_.emplace("PATH", (tree_.root() + ":" + (old_path != nullptr ? old_path : "")).c_str());
   }
 
   // Empty when the fake curl is first on PATH; otherwise why the test should skip.
   const std::string& skip_reason() const { return skip_reason_; }
 
  private:
-  bool MakeTempDir() {
-    std::string dir =
-        (std::filesystem::temp_directory_path() / "upstream_drift_curl_XXXXXX").string();
-    if (mkdtemp(&dir[0]) == nullptr) {
-      return false;
-    }
-    dir_ = dir;
-    return true;
-  }
-
-  static void WriteFile(const std::string& path, const std::string& text) {
-    std::ofstream(path) << text << "\n";
-  }
-
-  static void WriteExecutable(const std::string& path, const std::string& text) {
-    WriteFile(path, text);
-    std::filesystem::permissions(path, std::filesystem::perms::owner_all);
-  }
-
-  void PrependToPath(const std::string& dir) {
-    const char* path = std::getenv("PATH");
-    old_path_ = path != nullptr ? path : "";
-    setenv("PATH", (dir + ":" + old_path_).c_str(), 1);
-    path_changed_ = true;
-  }
-
-  std::string dir_;
-  std::string old_path_;
-  bool path_changed_ = false;
+  FakeSysfsTree tree_;
+  ScopedOverride<bool> faked_{DownloadsFaked, SetDownloadsFaked, true};  // never the network
+  std::optional<ScopedEnvVar> path_;
   std::string skip_reason_;
 };
 
@@ -251,51 +192,68 @@ TEST(SystemUnit, UPSTREAM_DRIFT__ReadersStripAVeryLongComment) {
 }
 
 TEST(SystemUnit, UPSTREAM_DRIFT__FetchUsesTheLocalFileWithoutDownloading) {
-  const ScopedTempFile file("#define SAMPLE 1\n");
-  const ScopedEnv env("AMDSMI_UPSTREAM_DRIFT_TEST_FILE", file.path());
+  FakeSysfsTree tree;
+  tree.WriteFile("upstream.h", "#define SAMPLE 1\n");
+  const ScopedEnvVar env("AMDSMI_UPSTREAM_DRIFT_TEST_FILE", PathIn(tree, "upstream.h").c_str());
   const UpstreamSource source =
       SourceFor("https://example.invalid/local", "AMDSMI_UPSTREAM_DRIFT_TEST_FILE");
 
   const FetchResult& fetched = FetchUpstream(source);
   EXPECT_TRUE(fetched.unable_reason.empty()) << fetched.unable_reason;
   EXPECT_EQ(fetched.text, "#define SAMPLE 1\n");
-  EXPECT_EQ(fetched.source, "file " + file.path());
+  EXPECT_EQ(fetched.source, "file " + PathIn(tree, "upstream.h"));
   EXPECT_EQ(fetched.upstream_commit, "not looked up (local file)");
   EXPECT_EQ(&fetched, &FetchUpstream(source)) << "a second call should reuse the first result";
 }
 
+// A test whose name lacks kNetworkTestTag may not download, unless its downloads are faked.
+TEST(SystemUnit, UPSTREAM_DRIFT__DownloadsNeedTheNetworkTag) {
+  const std::string refusal = NetworkUseRefusal("https://example.invalid/refused");
+  EXPECT_NE(refusal.find(kNetworkTestTag), std::string::npos) << refusal;
+  EXPECT_NE(refusal.find("UPSTREAM_DRIFT__DownloadsNeedTheNetworkTag"), std::string::npos)
+      << refusal;
+
+  const ScopedOverride<bool> faked(DownloadsFaked, SetDownloadsFaked, true);
+  EXPECT_EQ(NetworkUseRefusal("https://example.invalid/refused"), "");
+}
+
 TEST(SystemUnit, UPSTREAM_DRIFT__FetchReportsAMissingLocalFile) {
-  const ScopedEnv env("AMDSMI_UPSTREAM_DRIFT_TEST_MISSING", "/nonexistent/upstream_drift_test");
+  const ScopedEnvVar env("AMDSMI_UPSTREAM_DRIFT_TEST_MISSING", "/nonexistent/upstream_drift_test");
   const UpstreamSource source =
       SourceFor("https://example.invalid/missing", "AMDSMI_UPSTREAM_DRIFT_TEST_MISSING");
 
-  const FetchResult& fetched = FetchUpstream(source);
-  EXPECT_TRUE(fetched.text.empty());
-  EXPECT_NE(fetched.unable_reason.find("AMDSMI_UPSTREAM_DRIFT_TEST_MISSING"), std::string::npos)
-      << fetched.unable_reason;
+  // The local copy was asked for, so a missing one fails the test instead of passing UNVERIFIED.
+  const FetchResult* fetched = nullptr;
+  EXPECT_NONFATAL_FAILURE(fetched = &FetchUpstream(source), "is missing or empty");
+  ASSERT_NE(fetched, nullptr);
+  EXPECT_TRUE(fetched->text.empty());
+  EXPECT_NE(fetched->unable_reason.find("AMDSMI_UPSTREAM_DRIFT_TEST_MISSING"), std::string::npos)
+      << fetched->unable_reason;
 }
 
 // A proxy or login page answers 200 with its own page; without the expected text it is not the
 // file.
 TEST(SystemUnit, UPSTREAM_DRIFT__FetchRejectsTextWithNoneOfTheExpectedText) {
-  const ScopedTempFile file("<html><body>Access to this site is blocked.</body></html>\n");
-  const ScopedEnv env("AMDSMI_UPSTREAM_DRIFT_TEST_PROXY", file.path());
+  FakeSysfsTree tree;
+  tree.WriteFile("upstream.h", "<html><body>Access to this site is blocked.</body></html>\n");
+  const ScopedEnvVar env("AMDSMI_UPSTREAM_DRIFT_TEST_PROXY", PathIn(tree, "upstream.h").c_str());
   const UpstreamSource source =
       SourceFor("https://example.invalid/proxy", "AMDSMI_UPSTREAM_DRIFT_TEST_PROXY");
 
-  const FetchResult& fetched = FetchUpstream(source);
-  EXPECT_TRUE(fetched.text.empty());
-  EXPECT_NE(fetched.unable_reason.find("contains none of \"#define SAMPLE\", \"SAMPLE_END\""),
+  const FetchResult* fetched = nullptr;
+  EXPECT_NONFATAL_FAILURE(fetched = &FetchUpstream(source), "is not sample.h");
+  ASSERT_NE(fetched, nullptr);
+  EXPECT_TRUE(fetched->text.empty());
+  EXPECT_NE(fetched->unable_reason.find("contains none of \"#define SAMPLE\", \"SAMPLE_END\""),
             std::string::npos)
-      << fetched.unable_reason;
-  EXPECT_NE(fetched.unable_reason.find("is not sample.h"), std::string::npos)
-      << fetched.unable_reason;
+      << fetched->unable_reason;
 }
 
 // One expected line is enough, so renaming another upstream still lets the file be compared.
 TEST(SystemUnit, UPSTREAM_DRIFT__FetchAcceptsTextWithAnyOfTheExpectedText) {
-  const ScopedTempFile file("#define SAMPLE 1\n#define SAMPLE_LAST 1\n");  // no SAMPLE_END
-  const ScopedEnv env("AMDSMI_UPSTREAM_DRIFT_TEST_RENAMED", file.path());
+  FakeSysfsTree tree;
+  tree.WriteFile("upstream.h", "#define SAMPLE 1\n#define SAMPLE_LAST 1\n");  // no SAMPLE_END
+  const ScopedEnvVar env("AMDSMI_UPSTREAM_DRIFT_TEST_RENAMED", PathIn(tree, "upstream.h").c_str());
   const UpstreamSource source =
       SourceFor("https://example.invalid/renamed", "AMDSMI_UPSTREAM_DRIFT_TEST_RENAMED");
 

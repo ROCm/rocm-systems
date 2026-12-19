@@ -214,6 +214,16 @@ registered — currently `GpuFunctionalReadOnly`, `GpuFunctionalReadWrite`, `Sys
 `NicFunctionalReadOnly`, `IfoeFunctionalReadOnly`, `GpuUnit`, `NicUnit`, and `SystemUnit`. This keeps component, type, and operation
 independently filterable via `--gtest_filter` wildcards.
 
+**Tests that use the network have `__NETWORK__` in their name**, after the feature prefix:
+`<FEATURE>__NETWORK__<Name>`, for example `KFD_EVENT_FMT__NETWORK__MatchesMainlineKernelHeader`.
+Only such tests may download, so `--gtest_filter='-*__NETWORK__*'` runs the tests offline. Two
+checks keep the name honest:
+
+- `check_test_conventions.py` (pre-commit) flags a test that calls `FetchUpstream()`, directly or
+  through a function in the same file, without the tag, unless it fakes the download (a fake curl,
+  or a local copy set with `ScopedEnvVar`). It also flags a test that has the tag but never downloads.
+- At run time, a download from a test without the tag fails that test.
+
 ### Mocked unit tests and fixtures
 
 Mocking is a *technique*, not a separate test level: a test that supplies canned input instead
@@ -300,7 +310,10 @@ somewhere, often in comments or in an interface we do not use. Only a difference
 definitions fails the test.
 
 **When upstream cannot be fetched** (offline, rate limited), the test prints `UNVERIFIED` with the
-reason and passes. The variable named by the source's `local_file_env` points it at a local copy.
+reason and passes. The tests that fetch have `__NETWORK__` in their name (see
+[Naming conventions](#naming-conventions)), so `--gtest_filter='-*__NETWORK__*'` leaves them out.
+The variable named by the source's `local_file_env` points it at a local copy; a copy that is
+missing, empty or not the file fails the test, since it was asked for.
 
 **How the original is fetched.** `FetchUpstream()` fetches each source once per test run and
 caches the result by URL, failures included, so every test that compares the same file shares one
@@ -329,11 +342,13 @@ checks this for `kfd_ioctl.h`).
    feed and is required today.
 2. Get the original with `FetchUpstream()`. If `unable_reason` is not empty, call
    `ReportUnableToVerify()` and return.
-3. Compare the definitions the code relies on with `ParseEnum`, `ExtractDefine` and
+3. Name the test `<FEATURE>__NETWORK__<Name>`, since it downloads (see
+   [Naming conventions](#naming-conventions)).
+4. Compare the definitions the code relies on with `ParseEnum`, `ExtractDefine` and
    `ExtractStruct`. On a mismatch, end the failure message with `UpstreamRefreshSteps()`.
-4. Install the committed copy next to the test binary, as `kfd_headers/` is, so the packaged tests
+5. Install the committed copy next to the test binary, as `kfd_headers/` is, so the packaged tests
    find it.
-5. Update the last verified commit and dates whenever the copy is refreshed from upstream.
+6. Update the last verified commit and dates whenever the copy is refreshed from upstream.
 
 ### Standalone NIC suites (`tests/nic/`)
 
@@ -459,14 +474,30 @@ sudo ./amdsmitst --gtest_filter="*.*Partition*"
 sudo ./amdsmitst --gtest_filter="*.*XGMI*"
 ```
 
+#### Filtering tests
+
+`--gtest_filter` matches each test's full name, `Suite.Name`:
+
+- `*` matches any text, and `?` any one character.
+- `:` separates patterns; a test runs if it matches any of them.
+- Patterns after `-` leave tests out. With nothing before the `-`, every other test runs.
+- Quote the filter, so the shell does not expand the `*`.
+
 **Combining filters:**
 
 ```shell
 # GPU functional read-only power tests
 ./amdsmitst --gtest_filter="GpuFunctionalReadOnly.*Power*"
+```
 
+**Leaving tests out:**
+
+```shell
 # All functional except partition
 sudo ./amdsmitst --gtest_filter="*Functional*:-*.*Partition*"
+
+# Remove all tests related to the network (see Naming conventions for __NETWORK__)
+sudo ./amdsmitst --gtest_filter='-*__NETWORK__*'
 ```
 
 **Apply ASIC-specific exclusions** (as done in CI):

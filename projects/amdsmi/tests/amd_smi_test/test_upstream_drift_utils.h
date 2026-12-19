@@ -11,7 +11,7 @@
 // (ReportUnableToVerify) and passes, so an outage does not fail unrelated changes. The original is
 // fetched from `url`, then `fallback_url`, with the first of curl, wget and python3 found on PATH,
 // one attempt each and no retry. The environment variable named by `local_file_env` supplies a
-// local copy instead.
+// local copy instead; a copy that cannot be used fails the test.
 
 #ifndef TESTS_AMD_SMI_TEST_TEST_UPSTREAM_DRIFT_UTILS_H_
 #define TESTS_AMD_SMI_TEST_TEST_UPSTREAM_DRIFT_UTILS_H_
@@ -45,10 +45,28 @@ struct FetchResult {
   std::string unable_reason;    // empty when text was obtained
   std::string source;           // where text came from, for verbose output
   std::string upstream_commit;  // "<sha> (<date>)" of the newest commit that changed it, when read
+  bool local_file_failed = false;  // the copy named by local_file_env could not be used
 };
 
 // Fetches the original once per process; every comparison of the same source shares the result.
+// A failed download leaves the comparison UNVERIFIED, but a local copy named by local_file_env
+// that is missing, empty or not the file fails each test that fetches it: it was asked for.
 const FetchResult& FetchUpstream(const UpstreamSource& source);
+
+// A test that can download (reach the network) has this in its name, such as
+// KFD_EVENT_FMT__NETWORK__MatchesMainlineKernelHeader, so an offline run can leave it out with
+// --gtest_filter='-*__NETWORK__*'. A download from a test without it fails that test.
+constexpr const char* kNetworkTestTag = "__NETWORK__";
+
+// Whether downloads are faked (a test's own curl first on PATH), so a test without
+// kNetworkTestTag may run them. Set it for one scope with
+// ScopedOverride<bool>(DownloadsFaked, SetDownloadsFaked, true) from test_fixture_utils.h.
+bool DownloadsFaked();
+void SetDownloadsFaked(bool faked);
+
+// Why the running test may not download `url`, or empty when it may: its name has
+// kNetworkTestTag, downloads are faked, or no test is running.
+std::string NetworkUseRefusal(const std::string& url);
 
 // Where `fetch` came from, its newest upstream commit and the commit last verified, plus a note
 // when upstream has moved on since.

@@ -4,6 +4,7 @@
 #include "test_upstream_drift_utils.h"
 
 #include <fcntl.h>
+#include <gtest/gtest.h>
 #include <poll.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -203,6 +204,11 @@ FetchResult FetchUrl(const std::string& url) {
   if (tool == nullptr) {
     return FetchFailed("no download tool on PATH (tried curl, wget, python3)");
   }
+  // Fails the test, not only the fetch: a failed fetch would pass as UNVERIFIED.
+  if (const std::string refusal = NetworkUseRefusal(url); !refusal.empty()) {
+    ADD_FAILURE() << refusal;
+    return FetchFailed(refusal);
+  }
   // stderr is unbuffered, so this shows while the download runs.
   std::cerr << "[  FETCHING  ] " << url << " with " << tool->name << " (up to "
             << kDownloadTimeoutSeconds << " s)\n";
@@ -278,13 +284,14 @@ FetchResult RequireExpectedText(FetchResult fetched, const UpstreamSource& sourc
 
 FetchResult Fetch(const UpstreamSource& source) {
   if (const char* local = std::getenv(source.local_file_env)) {
+    const std::string where = std::string("file ") + local;
     std::string text = ReadTextFile(local);
-    if (text.empty()) {
-      return FetchFailed(std::string(source.local_file_env) + "=" + local + " is missing or empty");
-    }
-    FetchResult result = RequireExpectedText(Fetched(text, std::string("file ") + local), source,
-                                             std::string("file ") + local);
-    if (result.unable_reason.empty()) {
+    FetchResult result =
+        text.empty()
+            ? FetchFailed(std::string(source.local_file_env) + "=" + local + " is missing or empty")
+            : RequireExpectedText(Fetched(text, where), source, where);
+    result.local_file_failed = !result.unable_reason.empty();
+    if (!result.local_file_failed) {
       result.upstream_commit = "not looked up (local file)";
     }
     return result;
@@ -359,13 +366,33 @@ std::string DescribeValue(long value) {
   return value == kUnreadableValue ? "not a plain integer" : std::to_string(value);
 }
 
+bool downloads_faked = false;
+
 }  // namespace
+
+bool DownloadsFaked() { return downloads_faked; }
+
+void SetDownloadsFaked(bool faked) { downloads_faked = faked; }
+
+std::string NetworkUseRefusal(const std::string& url) {
+  const ::testing::TestInfo* test = ::testing::UnitTest::GetInstance()->current_test_info();
+  if (test == nullptr || downloads_faked ||
+      std::string(test->name()).find(kNetworkTestTag) != std::string::npos) {
+    return "";
+  }
+  return std::string(test->test_suite_name()) + "." + test->name() + " downloads " + url +
+         " but its name does not have " + kNetworkTestTag +
+         "; add it, as docs/conceptual/test-design.md says, so offline runs can leave the test out";
+}
 
 const FetchResult& FetchUpstream(const UpstreamSource& source) {
   static std::map<std::string, FetchResult> fetched;
   auto it = fetched.find(source.url);
   if (it == fetched.end()) {
     it = fetched.emplace(source.url, Fetch(source)).first;
+  }
+  if (it->second.local_file_failed) {
+    ADD_FAILURE() << it->second.unable_reason;
   }
   return it->second;
 }

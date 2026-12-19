@@ -117,7 +117,7 @@ class FakeGpuWithKfdEvents {
 
 // Every kernel event the library reports, with the kernel's format for its line. The formats are
 // the committed KFD_EVENT_FMT_* macros, so one that changes upstream changes the line the tests
-// send; KFD_EVENT_FMT__MatchesMainlineKernelHeader checks the macros against upstream.
+// send; KFD_EVENT_FMT__NETWORK__MatchesMainlineKernelHeader checks the macros against upstream.
 struct EventFormat {
   amdsmi_evt_notification_type_t event;
   const char* kernel_event;  // its entry in enum kfd_smi_event
@@ -833,7 +833,7 @@ TEST(GpuUnit, KFD_EVENT_FMT__OnlyEventsInTheMaskAreReported) {
   EXPECT_EQ(StopEventNotification(gpu), AMDSMI_STATUS_SUCCESS);
 }
 
-TEST(GpuUnit, KFD_EVENT_FMT__MatchesMainlineKernelHeader) {
+TEST(GpuUnit, KFD_EVENT_FMT__NETWORK__MatchesMainlineKernelHeader) {
   const std::string what = "kfd_event_formats.h";
   const std::string committed_path = CommittedHeaderPath();
   const FetchResult* fetched = nullptr;
@@ -843,7 +843,7 @@ TEST(GpuUnit, KFD_EVENT_FMT__MatchesMainlineKernelHeader) {
   }
   const FetchResult& upstream = *fetched;
   const auto mainline = ExtractFormats(upstream.text);
-  ASSERT_FALSE(mainline.empty()) << "Fetched " << kKfdIoctlUpstream.url
+  ASSERT_FALSE(mainline.empty()) << "Read " << upstream.source
                                  << " but it defines no KFD_EVENT_FMT_* macros; the "
                                  << "layouts may have moved or been renamed upstream.";
 
@@ -885,8 +885,7 @@ TEST(GpuUnit, KFD_EVENT_FMT__MatchesMainlineKernelHeader) {
               << "\t===> " << (diff.str().empty() ? "VERIFIED" : "MISMATCH") << std::endl;
   }
 
-  EXPECT_TRUE(diff.str().empty()) << "kfd_event_formats.h differs from " << kKfdIoctlUpstream.url
-                                  << ":\n"
+  EXPECT_TRUE(diff.str().empty()) << "kfd_event_formats.h differs from " << upstream.source << ":\n"
                                   << diff.str()
                                   << KfdRefreshSteps(
                                          "Copy the changed KFD_EVENT_FMT_* macros into "
@@ -898,7 +897,7 @@ TEST(GpuUnit, KFD_EVENT_FMT__MatchesMainlineKernelHeader) {
 // How a mismatch shows: the test FAILS and lists each entry as "added upstream" (a new event or
 // trigger the library does not know), "removed upstream" or "changed" (a different number). It is
 // UNVERIFIED, and passes, only when the kernel header cannot be downloaded.
-TEST(GpuUnit, KFD_EVENT_FMT__EnumsMatchMainlineKernelHeader) {
+TEST(GpuUnit, KFD_EVENT_FMT__NETWORK__EnumsMatchMainlineKernelHeader) {
   const std::string what = "the event and trigger enums in rocm_smi's kfd_ioctl.h";
   const std::string library_path = LibraryKfdHeaderPath();
   const FetchResult* fetched = nullptr;
@@ -916,8 +915,8 @@ TEST(GpuUnit, KFD_EVENT_FMT__EnumsMatchMainlineKernelHeader) {
   for (const char* name : kKfdEnums) {
     const EnumValues kernel = ParseEnum(upstream.text, name);
     const EnumValues library = ParseEnum(library_text, name);
-    ASSERT_FALSE(kernel.empty()) << "Fetched " << kKfdIoctlUpstream.url << " but found no enum "
-                                 << name << "; it may have been renamed upstream.";
+    ASSERT_FALSE(kernel.empty()) << "Read " << upstream.source << " but found no enum " << name
+                                 << "; it may have been renamed upstream.";
     ASSERT_FALSE(library.empty()) << "Found no enum " << name << " in " << library_path;
 
     const std::string differences = DescribeEnumDifferences(library, kernel);
@@ -932,7 +931,7 @@ TEST(GpuUnit, KFD_EVENT_FMT__EnumsMatchMainlineKernelHeader) {
   }
 
   EXPECT_TRUE(all_differences.str().empty())
-      << "rocm_smi's kfd_ioctl.h differs from " << kKfdIoctlUpstream.url << ":\n"
+      << "rocm_smi's kfd_ioctl.h differs from " << upstream.source << ":\n"
       << all_differences.str()
       << KfdRefreshSteps(
              "Copy the changed enums (kfd_smi_event and the trigger enums) into "
@@ -963,7 +962,7 @@ TEST(GpuUnit, KFD_EVENT_FMT__CommittedHeaderHasEveryExpectedText) {
 // the library only needs minor version 3 or later. How a mismatch shows: the test FAILS and prints
 // the library and upstream text of each changed definition. It is UNVERIFIED, and passes, only when
 // the kernel header cannot be downloaded.
-TEST(GpuUnit, KFD_EVENT_FMT__SmiIoctlMatchesMainlineKernelHeader) {
+TEST(GpuUnit, KFD_EVENT_FMT__NETWORK__SmiIoctlMatchesMainlineKernelHeader) {
   const std::string what = "the SMI event ioctl definitions in rocm_smi's kfd_ioctl.h";
   const std::string library_path = LibraryKfdHeaderPath();
   const FetchResult* fetched = nullptr;
@@ -1010,7 +1009,7 @@ TEST(GpuUnit, KFD_EVENT_FMT__SmiIoctlMatchesMainlineKernelHeader) {
   }
 
   EXPECT_TRUE(differences.str().empty())
-      << "rocm_smi's kfd_ioctl.h differs from " << kKfdIoctlUpstream.url << ":\n"
+      << "rocm_smi's kfd_ioctl.h differs from " << upstream.source << ":\n"
       << differences.str()
       << KfdRefreshSteps(
              "Copy the changed definitions into rocm_smi/include/rocm_smi/kfd_ioctl.h, and check "
