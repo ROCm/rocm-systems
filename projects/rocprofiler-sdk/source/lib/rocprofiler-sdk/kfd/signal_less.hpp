@@ -99,9 +99,15 @@ void
 signal_less_disable_permanently();
 
 // The per-close hardware-drain budget (ROCPROFILER_KFD_DISPATCH_LOG_CLOSE_DRAIN_MS,
-// 250 ms). Doubles as the closed-window GC grace. The only close knob.
+// 250 ms); only a warning threshold for the finalization drain. Doubles as the
+// closed-window GC grace. The only close knob.
 uint64_t
 close_drain_budget_ns();
+
+// Finalization's hard ceiling on the HW drain: max(close budget, 10 s), or 0 (no wait)
+// when the close budget is 0.
+uint64_t
+finalize_drain_ceiling_ns();
 
 // Bridge to the HSA interposition layer, defined in queue_interposition.cpp.
 // Everything in this file is linked into the same object library, so these are
@@ -122,10 +128,12 @@ finalize_complete_signal_less_dispatch(signal_less_hub_t::proven&& p);
 void
 drain_signal_less_interceptor();
 
-// F1: HW-drain every live queue against one absolute deadline, race-free vs a
-// concurrent hsa_queue_destroy. Caller holds no other lock.
+// F1: HW-drain every live queue until its submitted packets retire, warning past the
+// soft absolute deadline and giving up at the hard one. Giving up calls
+// retain_kfd_reader_streams(), so the later reader stop cannot close a stream under
+// live work. Race-free vs a concurrent hsa_queue_destroy. Caller holds no other lock.
 void
-drain_signal_less_queues_hw(uint64_t deadline_ns);
+drain_signal_less_queues_hw(uint64_t soft_deadline_ns, uint64_t hard_deadline_ns);
 
 // Wait for every already-submitted completion to finish executing. Returns the batches still
 // in flight when the wait expires, so zero means drained.

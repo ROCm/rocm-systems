@@ -232,10 +232,11 @@ void
 fence_all_queue_gates();
 
 // Teardown HW drain across every live queue, race-free against a concurrent
-// hsa_queue_destroy (the drain_mu/rdid_valid interlock). One shared absolute
-// deadline. Caller holds no hub, registry, gate, or drain lock.
-void
-drain_all_queues_hw(uint64_t deadline_ns);
+// hsa_queue_destroy (the drain_mu/rdid_valid interlock). Shared absolute deadlines:
+// past the soft one it warns and keeps waiting; at the hard one it warns and gives
+// up. False iff some queue gave up. Caller holds no hub, registry, gate, or drain lock.
+bool
+drain_all_queues_hw(uint64_t soft_deadline_ns, uint64_t hard_deadline_ns);
 
 /// The hardware queue has consumed every packet we submitted. The inline path's
 /// analogue of `_active_kernels == 0`, which only the legacy path maintains.

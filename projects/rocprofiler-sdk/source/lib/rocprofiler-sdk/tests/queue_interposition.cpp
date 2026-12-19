@@ -25,6 +25,8 @@
 #include "lib/rocprofiler-sdk/context/context.hpp"
 #include "lib/rocprofiler-sdk/hsa/hsa.hpp"
 #include "lib/rocprofiler-sdk/kfd/correlation_types.hpp"
+#include "lib/rocprofiler-sdk/kfd/kfd_reader.hpp"
+#include "lib/rocprofiler-sdk/kfd/signal_less.hpp"
 
 #include <gtest/gtest.h>
 
@@ -374,6 +376,43 @@ deadline_in(std::chrono::milliseconds budget)
 {
     return kfd::steady_now_ns() + static_cast<uint64_t>(std::chrono::nanoseconds{budget}.count());
 }
+
+// A registered queue whose packet 1 stays in flight until the test retires it.
+struct live_queue
+{
+    hsa_queue_t       queue        = {};
+    queue_state_ptr_t state        = std::make_shared<QueueState>();
+    alignas(64) char ring[64 * 64] = {};
+    uint64_t real_rdid             = 0;
+
+    live_queue()
+    {
+        state->ring_buf              = ring;
+        state->ring_size             = 64;
+        state->ring_mask             = 63;
+        state->real_rdid             = &real_rdid;
+        state->next_submit_pos       = 2;
+        state->rdid_valid            = true;
+        get_pkt(ring, 0, 63)->header = k_retired_header;
+        get_pkt(ring, 1, 63)->header = k_dispatch_header;
+        get_queue_registry().wlock([this](auto& registry) { registry[&queue] = state; });
+    }
+
+    ~live_queue()
+    {
+        get_queue_registry().wlock([this](auto& registry) { registry.erase(&queue); });
+    }
+
+    live_queue(const live_queue&) = delete;
+
+    live_queue(live_queue&&) = delete;
+
+    live_queue& operator=(const live_queue&) = delete;
+
+    live_queue& operator=(live_queue&&) = delete;
+
+    uint16_t* last_hdr() { return &get_pkt(ring, 1, 63)->header; }
+};
 }  // namespace
 
 // The read index lags a finished burst (gfx1250 defers its write-back while the
@@ -503,6 +542,123 @@ TEST(queue_interposition, hw_drain_checks_the_window_across_ring_wrap)
     get_pkt(ring, 8, 3)->header = k_dispatch_header;
     EXPECT_FALSE(
         wait_queue_hw_drained_locked(state, 9, deadline_in(std::chrono::milliseconds{20})));
+}
+
+// Finalization must not stop the stream under a kernel that outlives the close
+// budget (AIPROFSDK-1317): the budget only marks where the drain starts warning.
+TEST(queue_interposition, teardown_hw_drain_waits_past_soft_deadline_for_retirement)
+{
+    auto             dummy_queue = hsa_queue_t{};
+    auto             state       = std::make_shared<QueueState>();
+    alignas(64) char ring[64 * 64];
+    memset(ring, 0, sizeof(ring));
+    uint64_t real_rdid = 0;
+
+    state->ring_buf        = ring;
+    state->ring_size       = 64;
+    state->ring_mask       = 63;
+    state->real_rdid       = &real_rdid;
+    state->next_submit_pos = 2;
+    state->rdid_valid      = true;
+
+    get_pkt(ring, 0, 63)->header = k_retired_header;
+    get_pkt(ring, 1, 63)->header = k_dispatch_header;
+    get_queue_registry().wlock([&](auto& registry) { registry[&dummy_queue] = state; });
+
+    auto  retired  = std::atomic<bool>{false};
+    auto* last_hdr = &get_pkt(ring, 1, 63)->header;
+    auto  retire   = std::async(std::launch::async, [&retired, last_hdr]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds{300});
+        retired.store(true);
+        __atomic_store_n(last_hdr, k_retired_header, __ATOMIC_RELEASE);
+    });
+    auto  cleanup  = common::scope_destructor{[&]() {
+        retire.wait();
+        get_queue_registry().wlock([&](auto& registry) { registry.erase(&dummy_queue); });
+    }};
+
+    EXPECT_TRUE(drain_all_queues_hw(deadline_in(std::chrono::milliseconds{20}),
+                                    deadline_in(std::chrono::seconds{10})));
+    EXPECT_TRUE(retired.load());
+    EXPECT_EQ(__atomic_load_n(last_hdr, __ATOMIC_ACQUIRE) & 0xFFu,
+              static_cast<unsigned>(HSA_PACKET_TYPE_INVALID));
+}
+
+// The AIPROFSDK-1317 reproducer's 1 s kernel retires inside the default finalization
+// ceiling, so its stream is torn down normally rather than retained.
+TEST(queue_interposition, teardown_hw_drain_default_ceiling_covers_one_second_kernel)
+{
+    ASSERT_GT(kfd::finalize_drain_ceiling_ns(), uint64_t{1'000'000'000});
+    auto  q        = live_queue{};
+    auto  retired  = std::atomic<bool>{false};
+    auto* last_hdr = q.last_hdr();
+    auto  retire   = std::async(std::launch::async, [&retired, last_hdr]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1000});
+        retired.store(true);
+        __atomic_store_n(last_hdr, k_retired_header, __ATOMIC_RELEASE);
+    });
+    auto  cleanup  = common::scope_destructor{[&]() { retire.wait(); }};
+
+    const uint64_t start = kfd::steady_now_ns();
+    EXPECT_TRUE(drain_all_queues_hw(start + kfd::close_drain_budget_ns(),
+                                    start + kfd::finalize_drain_ceiling_ns()));
+    EXPECT_TRUE(retired.load());
+}
+
+// A faulted or evicted queue never retires: the drain must give up at the hard
+// deadline instead of spinning, and a zero budget must not wait at all.
+TEST(queue_interposition, teardown_hw_drain_gives_up_on_non_retiring_queue)
+{
+    auto q = live_queue{};
+
+    const uint64_t hard = deadline_in(std::chrono::milliseconds{200});
+    EXPECT_FALSE(drain_all_queues_hw(deadline_in(std::chrono::milliseconds{20}), hard));
+    EXPECT_GE(kfd::steady_now_ns(), hard);
+
+    const uint64_t now = kfd::steady_now_ns();
+    EXPECT_FALSE(drain_all_queues_hw(now, now));
+    EXPECT_LT(kfd::steady_now_ns() - now, uint64_t{100'000'000});
+}
+
+// Giving up must reach the stream owner, not just return a status: the reader then
+// keeps its streams open to process exit. The latch is process-wide and permanent.
+TEST(queue_interposition, teardown_hw_drain_give_up_retains_reader_streams)
+{
+    auto q = live_queue{};
+    kfd::drain_signal_less_queues_hw(deadline_in(std::chrono::milliseconds{20}),
+                                     deadline_in(std::chrono::milliseconds{40}));
+    EXPECT_TRUE(kfd::kfd_reader_streams_retained());
+}
+
+// A destroy racing the finalization drain blocks on drain_mu only until the give-up,
+// then invalidates the queue exactly as hsa_queue_destroy does.
+TEST(queue_interposition, teardown_hw_drain_give_up_bounds_concurrent_destroy)
+{
+    auto           q       = live_queue{};
+    const uint64_t hard    = deadline_in(std::chrono::milliseconds{200});
+    auto           drain   = std::async(std::launch::async, [hard]() {
+        return drain_all_queues_hw(deadline_in(std::chrono::milliseconds{20}), hard);
+    });
+    auto           cleanup = common::scope_destructor{[&]() {
+        if(drain.valid()) drain.wait();
+    }};
+
+    // Start the destroy only once the drain holds drain_mu.
+    while(drain.wait_for(std::chrono::seconds{0}) != std::future_status::ready &&
+          q.state->drain_mu.try_lock())
+    {
+        q.state->drain_mu.unlock();
+        std::this_thread::yield();
+    }
+    uint64_t destroyed_at = 0;
+    {
+        auto lk             = std::lock_guard<std::mutex>{q.state->drain_mu};
+        destroyed_at        = kfd::steady_now_ns();
+        q.state->rdid_valid = false;
+        q.state->real_rdid  = nullptr;
+    }
+    EXPECT_FALSE(drain.get());
+    EXPECT_GE(destroyed_at, hard);
 }
 
 TEST(queue_interposition, doorbell_out_of_order_does_not_hang)

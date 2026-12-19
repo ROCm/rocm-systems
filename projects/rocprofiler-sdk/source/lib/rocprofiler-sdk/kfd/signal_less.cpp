@@ -298,7 +298,8 @@ add_live_queue(uint64_t queue_token, uint32_t gpu_id, std::optional<uint32_t> do
     poison_slot(gpu_id, *doorbell_slot);
 }
 
-// Per-close ceiling on the hardware drain and, reused, the closed-window GC grace.
+// Per-queue-destroy ceiling on the hardware drain, the finalization drain's warning
+// threshold and, reused, the closed-window GC grace.
 // The aggregate 2 s pool is deleted (TEARDOWN-LATENCY); this is the only
 // close-path knob.
 uint64_t
@@ -310,6 +311,16 @@ close_drain_budget_ns()
         return static_cast<uint64_t>(_ms) * 1'000'000ull;
     }();
     return _v;
+}
+
+// A faulted or evicted queue never retires, so finalization stops waiting here and
+// retains the streams instead. 0 keeps meaning "no wait"; the budget is <= INT_MAX ms.
+uint64_t
+finalize_drain_ceiling_ns()
+{
+    constexpr uint64_t _floor_ns = 10'000'000'000ull;  // 10 s
+    const uint64_t     _budget   = close_drain_budget_ns();
+    return _budget == 0 ? 0 : std::max(_budget, _floor_ns);
 }
 
 // N1: reader-quiesce budget per attempt. 0 == "one non-blocking check then treat
@@ -458,11 +469,13 @@ signal_less_teardown()
     //   6. join tasks-> safe only now: no producer can submit another task
     signal_less_hub().set_mode(session_mode::stopping);
     drain_signal_less_interceptor();
-    // F1: HW-drain every live queue against one shared budget BEFORE the reader
-    // quiesce, so a kernel in flight when main() returned finishes and its EOP is
-    // still copyable when the quiesce below waits for it. Residual: a kernel longer
-    // than the budget still strands, loudly, via the existing drain_for_teardown.
-    drain_signal_less_queues_hw(kfd::steady_now_ns() + close_drain_budget_ns());
+    // F1: HW-drain every live queue BEFORE the reader quiesce, so a kernel in flight
+    // when main() returned finishes and its EOP is still copyable when the quiesce
+    // below waits for it. Past the budget it warns and keeps waiting up to the
+    // ceiling; on give-up the reader's streams are retained, never closed under live work.
+    const uint64_t _drain_start = kfd::steady_now_ns();
+    drain_signal_less_queues_hw(_drain_start + close_drain_budget_ns(),
+                                _drain_start + finalize_drain_ceiling_ns());
     // Safe only here: steps 1-2 closed the set of records the reader still has to
     // drain, so this two-stage wait (drain_epoch then pipe.empty) covers a finite
     // amount of work rather than a moving target. Bounded, and a no-op when the
