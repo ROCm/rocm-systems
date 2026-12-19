@@ -129,6 +129,7 @@ ncclResult_t FakeCudaMemcpy(T* dst, T* src, size_t nelem) {
 #include "fakes/nccl_fakes.h"
 #include "fakes/rccl_mseg_fakes.h"
 #include "fakes/rma_vtable_fake.h"
+#include "fakes/rocmwrap_fakes.h"
 
 using RcclUnitTesting::CaptureLog;
 using RcclUnitTesting::LogHas;
@@ -137,8 +138,6 @@ using RcclUnitTesting::LogHas;
 gdr_t ncclGdrCopy = nullptr;
 
 #include "fakes/param_redirect.h"
-// src/misc/rocmwrap.cc's param, which fakes/rocmwrap_fakes.cc does not define yet.
-NCCL_PARAM(DmaBufEnable, "DMABUF_ENABLE", 1);
 // CreateContext's error paths destroy the partial context; Create() records its host allocations to check that
 // none survives a failure (and to release any that would, so one leak cannot cascade into later tests).
 namespace {
@@ -169,8 +168,6 @@ static void GinTestFree(void* p) {
 namespace {
 
 void* const kPluginCtx = reinterpret_cast<void*>(0x10);
-
-bool FdIsOpen(int fd) { return fcntl(fd, F_GETFD) != -1; }
 
 // What ncclGdrInit() returns on a GDRCopy-capable AMD GPU.
 gdr_t const kGdrEnabled = reinterpret_cast<gdr_t>(0x12345678L);
@@ -384,6 +381,7 @@ class GinHostProxyRegMrMicrotest : public GinHostProxyMicrotest {
   void SetUp() override {
     GinHostProxyMicrotest::SetUp();
     rma_.ptrSupport |= NCCL_PTR_DMABUF;
+    rcclGinProxyDmaBufFallbackWarned = false;
     ASSERT_EQ(ncclSuccess, ListenAndConnect(2));
     dmaBufEnable_ = 1;
   }
@@ -422,7 +420,7 @@ TEST_F(GinHostProxyRegMrMicrotest, Cuda_RegistersThroughAnExportedDmaBufAndClose
   EXPECT_EQ(NCCL_PTR_CUDA, rma_.regs[0].type);
   EXPECT_EQ(7u, rma_.regs[0].mrFlags);
   EXPECT_EQ(mhandle_, ginHandle_);
-  EXPECT_FALSE(FdIsOpen(exportedFds_[0]));
+  EXPECT_FALSE(FdOpen(exportedFds_[0]));
 }
 #else
 TEST_F(GinHostProxyRegMrMicrotest, Cuda_WithoutTheExportArmRegistersPlain) {
@@ -441,8 +439,8 @@ TEST_F(GinHostProxyRegMrMicrotest, Cuda_WithoutTheExportArmRegistersPlain) {
 }
 #endif
 
-TEST_F(GinHostProxyRegMrMicrotest, Cuda_DmaBufDisabledRegistersPlain) {
-  dmaBufEnable_ = 0;
+TEST_F(GinHostProxyRegMrMicrotest, Cuda_CuMemOffRegistersPlain) {
+  ScopedHook<int()> cuMemOff(g_cuMemEnable, [] { return 0; });
   ASSERT_EQ(ncclSuccess, Reg(NCCL_PTR_CUDA));
   EXPECT_TRUE(exportSizes_.empty());
   ASSERT_EQ(1u, rma_.regs.size());
@@ -534,13 +532,15 @@ TEST_F(GinHostProxyRegMrMicrotest, DmaBuf_DisabledByParamFallsBackToPlain) {
 }
 
 #if NCCL_CUMEM_DMABUF_EXPORT_GATE
-TEST_F(GinHostProxyRegMrMicrotest, Cuda_ExportFailureFallsBackToPlain) {
-  exportResults_ = {hipErrorNotSupported};
-  ASSERT_EQ(ncclSuccess, Reg(NCCL_PTR_CUDA));
-  EXPECT_EQ(1u, exportSizes_.size());
+TEST_F(GinHostProxyRegMrMicrotest, Cuda_ExportFailureWarnsOnceAndFallsBackToPlain) {
+  exportResults_ = {hipErrorNotSupported, hipErrorNotSupported, hipErrorNotSupported, hipErrorNotSupported};
+  std::string log = CaptureLog([&] { ASSERT_EQ(ncclSuccess, Reg(NCCL_PTR_CUDA)); });
+  EXPECT_TRUE(LogHas(log, "GIN proxy: DMA-BUF export")) << log;
   ASSERT_EQ(1u, rma_.regs.size());
   EXPECT_EQ(-1, rma_.regs[0].fd);
   EXPECT_EQ(mhandle_, ginHandle_);
+  log = CaptureLog([&] { ASSERT_EQ(ncclSuccess, Reg(NCCL_PTR_CUDA)); });
+  EXPECT_FALSE(LogHas(log, "GIN proxy: DMA-BUF export")) << log;
 }
 
 // A rejected DMA-BUF registration retries once with a second export. The retry asks for a non-DataDirect
@@ -551,8 +551,8 @@ TEST_F(GinHostProxyRegMrMicrotest, Cuda_RejectedDmaBufRetriesWithASecondExport) 
   ASSERT_EQ(2u, exportedFds_.size());
   ASSERT_EQ(1u, rma_.regs.size());
   EXPECT_EQ(exportedFds_[1], rma_.regs[0].fd);
-  EXPECT_FALSE(FdIsOpen(exportedFds_[0]));
-  EXPECT_FALSE(FdIsOpen(exportedFds_[1]));
+  EXPECT_FALSE(FdOpen(exportedFds_[0]));
+  EXPECT_FALSE(FdOpen(exportedFds_[1]));
 }
 
 TEST_F(GinHostProxyRegMrMicrotest, Cuda_RejectedDmaBufAndFailedReexportFallsBackToPlain) {
@@ -564,15 +564,28 @@ TEST_F(GinHostProxyRegMrMicrotest, Cuda_RejectedDmaBufAndFailedReexportFallsBack
   EXPECT_EQ(-1, rma_.regs[0].fd);
 }
 
-// When the retry is rejected too, NCCLCHECK returns before the second export's fd is closed.
-// Pins AICOMRCCL-2991; a fix flips this pin.
-TEST_F(GinHostProxyRegMrMicrotest, Cuda_BothDmaBufRegistrationsRejected_LeaksTheSecondFd) {
+// When the retry is rejected too, both fds are closed and the error propagates.
+TEST_F(GinHostProxyRegMrMicrotest, Cuda_BothDmaBufRegistrationsRejected_ClosesBothFdsAndFails) {
   rma_.regMrSymDmaBufResults = {ncclSystemError, ncclRemoteError};
   EXPECT_EQ(ncclRemoteError, Reg(NCCL_PTR_CUDA));
   ASSERT_EQ(2u, exportedFds_.size());
-  EXPECT_TRUE(FdIsOpen(exportedFds_[1]));
+  EXPECT_FALSE(FdOpen(exportedFds_[0]));
+  EXPECT_FALSE(FdOpen(exportedFds_[1]));
   EXPECT_TRUE(rma_.regs.empty());
-  close(exportedFds_[1]);
+}
+
+// The choice is process-wide: a later comm whose net has no DMA-BUF cannot flip an earlier comm's registrations.
+TEST_F(GinHostProxyRegMrMicrotest, Cuda_LaterCommWithoutDmaBufSupportDoesNotChangeTheChoice) {
+  comm_->dmaBufSupport = true;
+  ASSERT_EQ(ncclSuccess, ncclGinProxyInit(comm_.get()));
+  auto socketComm = std::make_unique<ncclComm>();
+  socketComm->rmaState.rmaProxyState.ncclRma = comm_->rmaState.rmaProxyState.ncclRma;
+  socketComm->rmaState.rmaProxyState.rmaVersion = comm_->rmaState.rmaProxyState.rmaVersion;
+  socketComm->dmaBufSupport = false;
+  ASSERT_EQ(ncclSuccess, ncclGinProxyInit(socketComm.get()));
+  ASSERT_EQ(ncclSuccess, Reg(NCCL_PTR_CUDA));
+  ASSERT_EQ(1u, rma_.regs.size());
+  EXPECT_TRUE(rma_.regs[0].dmaBuf);
 }
 #endif
 
@@ -587,7 +600,7 @@ TEST_F(GinHostProxyRegMrMicrotest, PlainRegistrationFailurePropagates) {
   rma_.regMrSymResult = ncclSystemError;
   ginHandle_ = kPluginCtx;
   EXPECT_EQ(ncclSystemError, Reg(NCCL_PTR_HOST));
-  dmaBufEnable_ = 0;
+  ScopedHook<int()> cuMemOff(g_cuMemEnable, [] { return 0; });
   EXPECT_EQ(ncclSystemError, Reg(NCCL_PTR_CUDA));
   EXPECT_EQ(kPluginCtx, ginHandle_);
 }

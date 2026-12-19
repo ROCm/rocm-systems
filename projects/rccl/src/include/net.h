@@ -29,6 +29,15 @@ ncclResult_t ncclCollNetSetVirtDevCount(int netPluginIndex, int nVirtDev);
 // Test whether the current GPU support GPU Direct RDMA.
 ncclResult_t ncclGpuGdrSupport(struct ncclComm* comm, int* gdrSupport);
 
+// [RCCL] Peermem or DMA-BUF for GPU memory, for the network transport and the RMA and GIN proxies. One
+// process must not mix both kinds: NIC writes into a ROCr fragment block registered both ways can be lost.
+// cuMem buffers need DMA-BUF (ibv_reg_mr on VMM fails with "Bad address" and corrupts VMM state), and
+// RCCL_FORCE_ENABLE_DMABUF asks for it; otherwise peermem wins. dmaBufSupport says the export path works.
+static inline bool rcclUseDmaBuf(int ptrSupport, bool dmaBufSupport) {
+  return rcclGdrUseDmaBuf((ptrSupport & NCCL_PTR_CUDA) != 0, (ptrSupport & NCCL_PTR_DMABUF) && dmaBufSupport,
+                          rcclParamForceEnableDMABUF() != 0, ncclCuMemEnable() != 0);
+}
+
 #if defined(NCCL_OS_LINUX)
 #define NCCL_NET_DATA_IMPORT
 #elif defined(NCCL_OS_WINDOWS)
