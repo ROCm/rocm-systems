@@ -11,6 +11,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
   - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
 
+- **Fixed per-partition GFX, VCN and JPEG busy values showing `N/A` on MI450 GPUs**.  
+  - `amdsmi_get_gpu_partition_metrics_info()` and `amd-smi metric --partition` now report the busy values of each compute partition's XCCs and media engines. They read `N/A` on every partition.
+
 ## amd_smi_lib for ROCm 10.3.0
 
 ### Added
@@ -343,9 +346,6 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 - **Fixed wrong CPU DIMM power and thermal readings in the Python library on Python 3.14 and later**.  
   - `amdsmi_get_cpu_dimm_power_consumption()` and `amdsmi_get_cpu_dimm_thermal_sensor()` returned the wrong update rate and DIMM address, and `amdsmi_get_cpu_dimm_thermal_sensor()` also returned the wrong temperature.
-
-- **Fixed per-partition GFX, VCN and JPEG busy values showing `N/A` on MI450 GPUs**.  
-  - `amdsmi_get_gpu_partition_metrics_info()` and `amd-smi metric --partition` now report the busy values of each compute partition's XCCs and media engines. They read `N/A` on every partition.
 
 ### Upcoming Changes
 
