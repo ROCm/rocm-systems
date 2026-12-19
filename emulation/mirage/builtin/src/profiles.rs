@@ -63,6 +63,7 @@ fn profile(name: &str, preset: &Preset) -> ProfileDef {
             preset.marketing_name, preset.arch, preset.stem
         )),
         emulator: EmulatorDef {
+            launch_bit_exact: false,
             extra: Default::default(),
             emulator: EmulatorKind::from(EMULATOR),
             plugins: Default::default(),

@@ -89,6 +89,10 @@ TEST_F(ArithConfigTest, LaunchOverridesSelectEveryModeAndPreserveDiagnostics) {
         loaded.soc()->xcd(0)->shader_engine(0)->compute_unit(0)->config().arithmetic.semantics,
         mode);
   }
+  EXPECT_TRUE(config::json_with_launch_overrides(
+                  arithmetic_config(R"({"semantics":"bogus"})"),
+                  {.arithmetic_semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort})
+                  .failed());
   auto typo = config::json_with_launch_overrides(
       arithmetic_config(R"({"semantics":"loose","typo":1})"),
       {.arithmetic_semantics = amdgpu::ArithmeticSemantics::BitExactStrict});

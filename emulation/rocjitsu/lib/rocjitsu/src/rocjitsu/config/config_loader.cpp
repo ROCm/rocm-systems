@@ -2001,7 +2001,7 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
     result.pci = pci_device_from_fb(fb_config->vm()->gpu()->pci());
   }
 
-  auto dbt_guest = dbt_guest_from_fb(fb_config->dbt_guest(), emit_error);
+  auto dbt_guest = dbt_guest_from_fb(fb_config->dbt_guest(), fb_config->arithmetic(), emit_error);
   if (dbt_guest.failed()) {
     return util::Result::failure();
   }

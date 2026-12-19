@@ -1920,6 +1920,7 @@ mod tests {
             name: "p".to_string(),
             description: None,
             emulator: EmulatorDef {
+                launch_bit_exact: false,
                 extra: Default::default(),
                 emulator: "rocjitsu".to_string(),
                 plugins: Default::default(),

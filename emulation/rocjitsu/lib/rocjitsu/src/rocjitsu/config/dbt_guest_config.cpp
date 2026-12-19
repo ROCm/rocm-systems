@@ -122,6 +122,7 @@ util::Result validate_dbt_simulator_device_limits(const DbtGuestConfig &guest,
 }
 
 util::FailureOr<DbtGuestConfig> dbt_guest_from_fb(const fb::DbtGuestConfig *guest,
+                                                  const fb::ArithmeticPolicyConfig *arithmetic,
                                                   util::DiagnosticEmitter emit_error) {
   DbtGuestConfig config;
   if (guest == nullptr)
@@ -165,6 +166,13 @@ util::FailureOr<DbtGuestConfig> dbt_guest_from_fb(const fb::DbtGuestConfig *gues
       !config.host.simulator_config_path.empty())
     return emit_error.emit()
            << "dbt_guest.simulator_config requires execution_backend=\"simulator\"";
+  if (config.enabled && arithmetic && arithmetic->semantics()) {
+    if (config.host.backend == DbtExecutionBackend::Hardware)
+      return emit_error.emit() << "arithmetic applies only to CPU simulation";
+    if (!config.host.simulator_config_path.empty())
+      return emit_error.emit() << "set arithmetic in the DBT host simulator config "
+                               << config.host.simulator_config_path;
+  }
   return config;
 }
 
@@ -190,7 +198,7 @@ static util::FailureOr<DbtGuestConfig> parse_dbt_guest_config(const std::string 
         has_dbt_guest = config->dbt_guest() != nullptr;
         if (config->system() && config->dbt_guest() && config->dbt_guest()->enabled())
           return emit_error.emit() << "system cannot be combined with dbt_guest mode";
-        return dbt_guest_from_fb(config->dbt_guest(), emit_error);
+        return dbt_guest_from_fb(config->dbt_guest(), config->arithmetic(), emit_error);
       });
   if (parsed.failed())
     return util::Result::failure();
@@ -206,7 +214,7 @@ static util::FailureOr<DbtGuestConfig> parse_dbt_guest_config(const std::string 
   return with_parsed_simulation_config_json(
       strict_json.value(), rocjitsu::kEmbeddedSchema, emit_error,
       [emit_error](const fb::SimulationConfig *config) -> util::FailureOr<DbtGuestConfig> {
-        auto guest = dbt_guest_from_fb(config->dbt_guest(), emit_error);
+        auto guest = dbt_guest_from_fb(config->dbt_guest(), config->arithmetic(), emit_error);
         if (guest.failed()) {
           return util::Result::failure();
         }
