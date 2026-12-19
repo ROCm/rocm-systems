@@ -27,14 +27,23 @@ _PKG = "_rccl_flydsl_ops_ut"
 
 
 @pytest.fixture
-def ops(monkeypatch, tmp_path):
+def slimmed():
+    """The symbol list of each ``_bitcode.resolve`` call."""
+    return []
+
+
+@pytest.fixture
+def ops(monkeypatch, tmp_path, slimmed):
     pkg = types.ModuleType(_PKG)
     pkg.__path__ = [str(_PKG_DIR)]
     monkeypatch.setitem(sys.modules, _PKG, pkg)
     mod = importlib.import_module(f"{_PKG}.ops")
-    monkeypatch.setattr(
-        mod._bitcode, "resolve", lambda symbols, **kw: tmp_path / "slim.bc"
-    )
+
+    def resolve(symbols, **kw):
+        slimmed.append(list(symbols))
+        return tmp_path / "slim.bc"
+
+    monkeypatch.setattr(mod._bitcode, "resolve", resolve)
     yield mod
     for name in [n for n in sys.modules if n.startswith(f"{_PKG}.")]:
         del sys.modules[name]
@@ -68,16 +77,21 @@ def linked(monkeypatch):
     return calls
 
 
-def test_bind_refuses_symbol_missing_from_bitcode(ops, monkeypatch, linked):
+def test_bind_refuses_symbol_missing_from_bitcode(ops, monkeypatch, linked, slimmed):
     _bitcode_defines(monkeypatch, ops, set(ops.SYMBOLS) - {"ncclDevComm_Rank"})
     with pytest.raises(ops._bitcode.RcclBitcodeError, match="ncclDevComm_Rank"):
         _ = ops.devcomm_rank
     assert not linked
+    # Asking the slimmer to keep an absent symbol fails every op, not just this one.
+    assert len(slimmed) == 1 and "ncclDevComm_Rank" not in slimmed[0]
 
 
-def test_bind_links_symbol_present_in_bitcode(ops, monkeypatch, linked, tmp_path):
+def test_bind_links_symbol_present_in_bitcode(
+    ops, monkeypatch, linked, slimmed, tmp_path
+):
     _bitcode_defines(monkeypatch, ops, set(ops.SYMBOLS) - {"ncclDevComm_Rank"})
     assert ops.devcomm_nranks == ("ncclDevComm_NRanks", ("uint64",), "int32")
+    assert slimmed == [[s for s in ops.SYMBOLS if s != "ncclDevComm_Rank"]]
     assert linked == [
         (("ncclDevComm_NRanks", ("uint64",), "int32"), str(tmp_path / "slim.bc"))
     ]
