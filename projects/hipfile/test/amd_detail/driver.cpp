@@ -4,6 +4,7 @@
  */
 
 #include "backend.h"
+#include "batch/batch.h"
 #include "context.h"
 #include "hipfile.h"
 #include "hipfile-test.h"
@@ -16,7 +17,9 @@
 #include "state.h"
 
 #include <cerrno>
+#include <chrono>
 #include <cstdint>
+#include <future>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
@@ -310,6 +313,81 @@ TEST_F(HipFileDriverAdmin, CloseContinuesAfterBackendTeardownError)
     ASSERT_EQ(hipFileDriverOpen(), HIPFILE_SUCCESS);
     ASSERT_EQ(hipFileDriverClose(), HIPFILE_SUCCESS);
     ASSERT_EQ(hipFileUseCount(), 0);
+}
+
+// Ensure that hipFileDriverClose() tears down the driver state without
+// holding its lock, so that while a backend's teardown runs:
+// * Other calls don't wait for it
+// * A buffer registered meanwhile goes into the new state and survives
+TEST_F(HipFileDriverAdmin, RegisterDuringTeardown)
+{
+    StrictMock<MHip>                        mhip;
+    const auto                              backend{std::make_shared<StrictMock<MBackend>>()};
+    StrictMock<DriverStateWithMockBackends> state{};
+    const ContextOverride<DriverState>      co{&state};
+    std::promise<void>                      teardown_started;
+    std::promise<void>                      teardown_released;
+    auto                                    released{teardown_released.get_future()};
+    void *const                             buf{reinterpret_cast<void *>(0x1)};
+
+    EXPECT_CALL(state, getBackends).WillOnce(Return(std::vector<std::shared_ptr<Backend>>{backend}));
+    EXPECT_CALL(*backend, driver_state_teardown).WillOnce([&] {
+        teardown_started.set_value();
+        released.wait();
+    });
+
+    ASSERT_EQ(hipFileDriverOpen(), HIPFILE_SUCCESS);
+    auto closed{std::async(std::launch::async, [] { return hipFileDriverClose(); })};
+    teardown_started.get_future().wait();
+
+    // If the teardown held the lock, the registration would wait for it
+    expect_buffer_registration(mhip, hipMemoryTypeDevice);
+    auto       registered{std::async(std::launch::async, [buf] { return hipFileBufRegister(buf, 0, 0); })};
+    const auto status{registered.wait_for(std::chrono::seconds{10})};
+    teardown_released.set_value();
+
+    ASSERT_EQ(status, std::future_status::ready);
+    ASSERT_EQ(registered.get(), HIPFILE_SUCCESS);
+    ASSERT_EQ(closed.get(), HIPFILE_SUCCESS);
+    ASSERT_EQ(hipFileUseCount(), 1);
+    ASSERT_NE(state.getRegisteredBuffer(buf), nullptr);
+}
+
+// Ensure that closing the driver while a registered buffer is in use, as by
+// in-flight I/O, doesn't log that the buffer was destroyed while in use
+TEST_F(HipFileDriverAdmin, CloseWithBufferInUseDoesNotLog)
+{
+    StrictMock<MHip>                        mhip;
+    NiceMock<MSys>                          msys{};
+    StrictMock<DriverStateWithMockBackends> state{};
+    const ContextOverride<DriverState>      co{&state};
+    void *const                             buf{reinterpret_cast<void *>(0x1)};
+
+    EXPECT_CALL(state, getBackends).WillOnce(Return(std::vector<std::shared_ptr<Backend>>{}));
+    EXPECT_CALL(msys, syslog).Times(0);
+
+    expect_buffer_registration(mhip, hipMemoryTypeDevice);
+    ASSERT_EQ(hipFileBufRegister(buf, 0, 0), HIPFILE_SUCCESS);
+    const auto in_use{state.getRegisteredBuffer(buf)};
+
+    ASSERT_EQ(hipFileDriverClose(), HIPFILE_SUCCESS);
+    ASSERT_EQ(hipFileUseCount(), 0);
+}
+
+// Ensure that closing the driver destroys its batch contexts
+TEST_F(HipFileDriverAdmin, CloseDestroysBatchContexts)
+{
+    StrictMock<DriverStateWithMockBackends> state{};
+    const ContextOverride<DriverState>      co{&state};
+
+    EXPECT_CALL(state, getBackends).WillOnce(Return(std::vector<std::shared_ptr<Backend>>{}));
+
+    ASSERT_EQ(hipFileDriverOpen(), HIPFILE_SUCCESS);
+    const auto handle{state.createBatchContext(1)};
+    ASSERT_NE(state.getBatchContext(handle), nullptr);
+
+    ASSERT_EQ(hipFileDriverClose(), HIPFILE_SUCCESS);
+    ASSERT_THROW(state.getBatchContext(handle), InvalidBatchHandle);
 }
 
 HIPFILE_WARN_NO_GLOBAL_CTOR_ON
