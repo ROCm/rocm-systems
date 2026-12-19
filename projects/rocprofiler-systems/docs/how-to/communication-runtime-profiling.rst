@@ -359,8 +359,7 @@ UCX Profiling Output
 
 When UCX profiling is enabled, rocprofiler-systems generates:
 
-* **ROCm Profiling Data (rocpd)**: When ``ROCPROFSYS_USE_ROCPD`` is enabled (the default), profiling data is output in a SQLite3 database format for advanced analysis. See :ref:`rocprof_sys_rocpd_output` for details on this output format. You can visualize MPI operations in a timeline view showing communication patterns, operation durations, and
-concurrency using `ROCm Optiq <https://rocm.docs.amd.com/projects/roc-optiq/en/latest/what-is-optiq.html>`_.
+* **ROCm Profiling Data (rocpd)**: When ``ROCPROFSYS_USE_ROCPD`` is enabled (the default), profiling data is output in a SQLite3 database format for advanced analysis. See :ref:`rocprof_sys_rocpd_output` for details on this output format. You can visualize UCX operations in a timeline view showing communication patterns, operation durations, and concurrency using `ROCm Optiq <https://rocm.docs.amd.com/projects/roc-optiq/en/latest/what-is-optiq.html>`_.
 * **Perfetto traces**: Visualize UCX operations on a timeline, showing communication patterns, operation durations, and concurrency.
 * **Timemory profiles**: Statistical summaries of UCX function call counts, total time, and performance metrics.
 * **Communication data**: Track message sizes, communication volumes, and data movement patterns.
