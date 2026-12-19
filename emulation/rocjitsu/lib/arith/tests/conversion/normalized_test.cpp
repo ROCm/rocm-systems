@@ -29,7 +29,7 @@ enum class Normalized {
 // Check normalized conversion results and destination preservation for the supplied entry point.
 // Exact is false for entry points that stay loose-only until their captures are reviewed.
 template <int Lanes, int Operands, bool Cdna = false, bool Exact = true, bool CdnaMode3 = false,
-          bool AllowMode3Clamp = true, typename Call>
+          bool AllowMode3Clamp = true, bool CdnaUnaryMode3 = false, typename Call>
 void check_normalized(Call call, Normalized operation, bool rdna = false,
                       bool packed_high_d = false) {
   int op = int(operation);
@@ -56,8 +56,10 @@ void check_normalized(Call call, Normalized operation, bool rdna = false,
   }
 
   uint64_t modifiers = RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A |
-                       RJ_INTERNAL_ARITH_ALU_CLAMP | (op >= 2 ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0) |
-                       (op >= 4 ? RJ_INTERNAL_ARITH_ALU_HIGH_D | RJ_INTERNAL_ARITH_ALU_OMOD_HALF
+                       (CdnaUnaryMode3 ? 0 : RJ_INTERNAL_ARITH_ALU_CLAMP) |
+                       (op >= 2 ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0) |
+                       (op >= 4 ? RJ_INTERNAL_ARITH_ALU_HIGH_D |
+                                      (CdnaUnaryMode3 ? 0 : RJ_INTERNAL_ARITH_ALU_OMOD_HALF)
                                 : RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_B |
                                       (op >= 2 ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0));
   if (packed_high_d) {
@@ -87,11 +89,14 @@ void check_normalized(Call call, Normalized operation, bool rdna = false,
   check_conversion<Lanes, Operands, 1, 1, true>(
       call, input, ref, conversion_bits, modifiers, Exact,
       RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
-          RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-      /*separately_tested_modifiers=*/0, /*status_free=*/rdna,
-      /*status_noop_exact=*/CdnaMode3, /*reports_status=*/rdna && Operands == 1,
+          RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+          (CdnaUnaryMode3 ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0),
+      /*separately_tested_modifiers=*/
+      CdnaUnaryMode3 ? (RJ_INTERNAL_ARITH_ALU_CLAMP | RJ_INTERNAL_ARITH_ALU_OMOD_MASK) : 0,
+      /*status_free=*/rdna,
+      /*status_noop_exact=*/CdnaMode3, /*reports_status=*/CdnaUnaryMode3 || (rdna && Operands == 1),
       /*reports_silent=*/rdna && Operands == 2, /*sample_dpp=*/true,
-      AllowMode3Clamp ? 0 : RJ_INTERNAL_ARITH_ALU_CLAMP);
+      AllowMode3Clamp ? 0 : RJ_INTERNAL_ARITH_ALU_CLAMP, /*dpp_status=*/!CdnaUnaryMode3);
   if constexpr (CdnaMode3) {
     using Mask = WaveMask<Lanes>;
     const uint64_t qualified_modifiers =
@@ -232,44 +237,155 @@ TEST(ConversionCvtNormU16F16W64, Arithmetic) {
 }
 
 TEST(ConversionCvtNormI16F16W32Gfx942, Arithmetic) {
-  check_normalized<32, 1, true, true>(rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx942,
-                                      Normalized::SignedHalf);
+  check_normalized<32, 1, true, true, false, true, true>(
+      rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx942, Normalized::SignedHalf);
 }
 
 TEST(ConversionCvtNormI16F16W64Gfx942, Arithmetic) {
-  check_normalized<64, 1, true, true>(rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx942,
-                                      Normalized::SignedHalf);
+  check_normalized<64, 1, true, true, false, true, true>(
+      rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx942, Normalized::SignedHalf);
 }
 
 TEST(ConversionCvtNormU16F16W32Gfx942, Arithmetic) {
-  check_normalized<32, 1, true, true>(rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx942,
-                                      Normalized::UnsignedHalf);
+  check_normalized<32, 1, true, true, false, true, true>(
+      rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx942, Normalized::UnsignedHalf);
 }
 
 TEST(ConversionCvtNormU16F16W64Gfx942, Arithmetic) {
-  check_normalized<64, 1, true, true>(rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx942,
-                                      Normalized::UnsignedHalf);
+  check_normalized<64, 1, true, true, false, true, true>(
+      rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx942, Normalized::UnsignedHalf);
 }
 
 // gfx950 shares the gfx942 unary model and matches MI350X captures.
 TEST(ConversionCvtNormI16F16W32Gfx950, Arithmetic) {
-  check_normalized<32, 1, true, true>(rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx950,
-                                      Normalized::SignedHalf);
+  check_normalized<32, 1, true, true, false, true, true>(
+      rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx950, Normalized::SignedHalf);
 }
 
 TEST(ConversionCvtNormI16F16W64Gfx950, Arithmetic) {
-  check_normalized<64, 1, true, true>(rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx950,
-                                      Normalized::SignedHalf);
+  check_normalized<64, 1, true, true, false, true, true>(
+      rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx950, Normalized::SignedHalf);
 }
 
 TEST(ConversionCvtNormU16F16W32Gfx950, Arithmetic) {
-  check_normalized<32, 1, true, true>(rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx950,
-                                      Normalized::UnsignedHalf);
+  check_normalized<32, 1, true, true, false, true, true>(
+      rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx950, Normalized::UnsignedHalf);
 }
 
 TEST(ConversionCvtNormU16F16W64Gfx950, Arithmetic) {
-  check_normalized<64, 1, true, true>(rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx950,
-                                      Normalized::UnsignedHalf);
+  check_normalized<64, 1, true, true, false, true, true>(
+      rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx950, Normalized::UnsignedHalf);
+}
+
+// Check all 65,536 FP16 encodings against the TRAPSTS model calibrated on MI300X (gfx942, m300_w3a)
+// and MI350X (gfx950, w4a + w5_p3) across 2,048 sampled inputs x 8 MODE presets per GPU:
+// DX10_CLAMP == 1 suppresses TRAPSTS; otherwise V_CVT_NORM_{I16,U16}_F16 raise INVALID (0x01)
+// only on signaling NaNs (never qNaN, +-Inf, or |x| > 1) and INPUT_DENORM (0x02) on unflushed
+// FP16 subnormals.
+TEST(ConversionCvtNorm16F16Cdna, TrapstsMatchesCalibratedModelAcrossAllHalfEncodings) {
+  for (uint64_t cpu : supported_cpu_levels()) {
+    const uint64_t sem = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    for (bool dx10_off : {false, true}) {
+      for (bool flush_in : {false, true}) {
+        const uint64_t flags = sem | (dx10_off ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0) |
+                               (flush_in ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
+        for (int base = 0; base < 65536; base += 64) {
+          uint32_t src[64], dst[64];
+          const uint32_t *a = src;
+          uint32_t *d = dst;
+          uint32_t want = 0x80U;
+          for (int i = 0; i < 64; ++i) {
+            const uint16_t h = uint16_t(base + i);
+            src[i] = h;
+            if (dx10_off) {
+              const uint16_t exp = (h >> 10) & 0x1fU;
+              const uint16_t mant = h & 0x3ffU;
+              if (exp == 0x1fU && mant != 0 && !(mant & 0x200U)) {
+                want |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
+              }
+              if (!flush_in && exp == 0 && mant != 0) {
+                want |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
+              }
+            }
+          }
+          for (auto fn : {rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx942,
+                          rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx942,
+                          rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx950,
+                          rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx950}) {
+            uint32_t ts = 0x80U;
+            ASSERT_EQ(fn(flags, ~0ULL, 0, d, a, &ts), RJ_INTERNAL_ARITH_SUCCESS);
+            ASSERT_EQ(ts, want) << "base=" << base;
+          }
+        }
+        // Pin individual boundary encodings with a single active lane (lane 0 and lane 63, while
+        // all inactive lanes hold sNaN 0x7c01) so OR-ing adjacent lanes cannot mask a spurious
+        // INVALID on qNaN (0x7e00), +-Inf (0x7c00/0xfc00), or out-of-range 1.5 (0x3e00).
+        const uint16_t kBoundaries[] = {
+            0x0000U, 0x8000U, 0x0001U, 0x8001U, 0x03ffU, 0x83ffU, 0x0400U, 0x8400U,
+            0x3800U, 0xb800U, 0x3c00U, 0xbc00U, 0x3e00U, 0xbe00U, 0x7bffU, 0xfbffU,
+            0x7c00U, 0xfc00U, 0x7c01U, 0xfc01U, 0x7dffU, 0xfdffU, 0x7e00U, 0xfe00U,
+        };
+        for (uint16_t h : kBoundaries) {
+          uint32_t want = 0U;
+          if (dx10_off) {
+            const uint16_t exp = (h >> 10) & 0x1fU;
+            const uint16_t mant = h & 0x3ffU;
+            if (exp == 0x1fU && mant != 0 && !(mant & 0x200U)) {
+              want |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
+            }
+            if (!flush_in && exp == 0 && mant != 0) {
+              want |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
+            }
+          }
+          for (int active_lane : {0, 63}) {
+            uint32_t src64[64], dst64[64];
+            for (int i = 0; i < 64; ++i) {
+              src64[i] = 0x7c01U; // Inactive lanes hold sNaN.
+              dst64[i] = 0xdeadbeefU;
+            }
+            src64[active_lane] = h;
+            const uint32_t *a64 = src64;
+            uint32_t *d64 = dst64;
+            const uint64_t mask = 1ULL << active_lane;
+            for (auto fn : {rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx942,
+                            rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx942,
+                            rj_internal_arith_v_cvt_norm_i16_f16_w64_gfx950,
+                            rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx950}) {
+              uint32_t ts = 0U;
+              ASSERT_EQ(fn(flags, mask, 0, d64, a64, &ts), RJ_INTERNAL_ARITH_SUCCESS);
+              ASSERT_EQ(ts, want) << "h=0x" << std::hex << h << " lane=" << active_lane;
+            }
+          }
+        }
+      }
+    }
+    uint32_t src[32]{0x7c010000U}, dst[32]{0xdeadbeefU};
+    const uint32_t *a = src;
+    uint32_t *d = dst;
+    uint32_t ts = 0;
+    ASSERT_EQ(rj_internal_arith_v_cvt_norm_u16_f16_w32_gfx942(
+                  sem | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF, 1U,
+                  RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_NEG_A |
+                      RJ_INTERNAL_ARITH_ALU_ABS_A,
+                  d, a, &ts),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(ts, uint32_t(RJ_INTERNAL_ARITH_EXCEPTION_INVALID));
+    for (uint64_t bad_mod :
+         {uint64_t(RJ_INTERNAL_ARITH_ALU_CLAMP), uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_2),
+          uint64_t(RJ_INTERNAL_ARITH_DPP8)}) {
+      dst[0] = 0xdeadbeefU;
+      ts = 0x55U;
+      EXPECT_EQ(rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx950(sem, 1U, bad_mod, d, a, &ts),
+                RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+      EXPECT_EQ(dst[0], 0xdeadbeefU);
+      EXPECT_EQ(ts, 0x55U);
+    }
+    EXPECT_EQ(rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx942(sem, 1U, 0, d, a, nullptr),
+              RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(
+        rj_internal_arith_v_cvt_norm_i16_f16_w32_gfx942(sem, 0U, 0, nullptr, nullptr, nullptr),
+        RJ_INTERNAL_ARITH_SUCCESS);
+  }
 }
 
 // gfx1201 captures: normalized results round once, saturate, and map NaNs to zero; the unary

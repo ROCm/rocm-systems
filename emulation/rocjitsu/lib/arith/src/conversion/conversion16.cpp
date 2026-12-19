@@ -622,68 +622,124 @@ int rj_internal_arith_v_cvt_f16_u16_w64_gfx942(uint64_t flags, uint64_t exec_mas
       flags, exec_mask, instruction_flags, d, a, true, false);
 }
 
-// Convert with gfx942 low-half zero-extension and high-half preservation.
+namespace {
+
+// MI300X (gfx942) and MI350X (gfx950) V_CVT_{I16,U16}_F16 suppress TRAPSTS when MODE.DX10_CLAMP ==
+// 1 and otherwise report only INVALID (0x01) and INPUT_DENORM (0x02). On V_CVT_U16_F16, an
+// unflushed negative subnormal raises INVALID and suppresses INPUT_DENORM.
+template <bool Unsigned>
+inline uint32_t cdna_f16_to_int16_causes(uint32_t raw, uint64_t flags, uint32_t mode) {
+  uint16_t h = uint16_t(raw >> ((mode & RJ_INTERNAL_ARITH_ALU_HIGH_A) ? 16 : 0));
+  if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
+    h &= 0x7fffU;
+  }
+  if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
+    h ^= 0x8000U;
+  }
+  const uint16_t exp = (h >> 10) & 0x1fU;
+  const uint16_t mant = h & 0x3ffU;
+  const bool neg = (h & 0x8000U) != 0;
+  const bool is_sub = exp == 0 && mant != 0;
+  const bool flush_in = (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) != 0;
+  uint32_t causes = 0;
+  if constexpr (!Unsigned) {
+    if (exp == 0x1fU || (!neg && h >= 0x7800U) || (neg && h > 0xf800U)) {
+      causes |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
+    }
+    if (!flush_in && is_sub) {
+      causes |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
+    }
+  } else {
+    if (exp == 0x1fU || (neg && (exp > 0 || (!flush_in && is_sub)))) {
+      causes |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
+    }
+    if (!flush_in && is_sub && !neg) {
+      causes |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
+    }
+  }
+  return causes;
+}
+
+template <rocjitsu::arith::Conversion16 Op, bool Unsigned, bool Wave64, typename Mask>
+int run_cdna_f16_to_int16(uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
+                          const uint32_t *a, uint32_t *trapsts) {
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
+  const uint64_t numeric_flags = rocjitsu::arith::without_fp_status(flags);
+  const uint64_t eff_inst =
+      rocjitsu::arith::rdna3_output_modifiers(numeric_flags, instruction_flags);
+  if (!rocjitsu::arith::reports_fp_status(flags)) {
+    return Wave64 ? convert_wave64<Op, true>(numeric_flags, exec_mask, eff_inst, d, a, true, false)
+                  : convert<Op, true>(numeric_flags, exec_mask, eff_inst, d, a, true, false);
+  }
+  if (int error = convert<Op, true>(numeric_flags, 0, eff_inst, nullptr, nullptr, true, false)) {
+    return error;
+  }
+  if ((instruction_flags >> 32) ||
+      (instruction_flags & (RJ_INTERNAL_ARITH_ALU_CLAMP | RJ_INTERNAL_ARITH_ALU_OMOD_MASK))) {
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  if (rocjitsu::arith::missing_fp_status(flags, exec_mask, trapsts)) {
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
+  }
+  if (!exec_mask) {
+    return RJ_INTERNAL_ARITH_SUCCESS;
+  }
+  uint32_t causes = 0;
+  if (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) {
+    constexpr int kLanes = Wave64 ? 64 : 32;
+    for (int lane = 0; lane < kLanes; ++lane) {
+      if ((exec_mask >> lane) & 1) {
+        causes |= cdna_f16_to_int16_causes<Unsigned>(a[lane], flags, uint32_t(instruction_flags));
+      }
+    }
+  }
+  int error = Wave64
+                  ? convert_wave64<Op, true>(numeric_flags, exec_mask, eff_inst, d, a, true, false)
+                  : convert<Op, true>(numeric_flags, exec_mask, eff_inst, d, a, true, false);
+  if (!error) {
+    *trapsts |= causes;
+  }
+  return error;
+}
+
+} // namespace
+
+// Convert with gfx942 low-half zero-extension, high-half preservation, and DX10_CLAMP-gated
+// TRAPSTS.
 int rj_internal_arith_v_cvt_i16_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *a,
-                                               [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  instruction_flags = rocjitsu::arith::rdna3_output_modifiers(flags, instruction_flags);
-  return convert<rocjitsu::arith::Conversion16::HalfToSigned, true>(
-      flags, exec_mask, instruction_flags, d, a, true, false);
+                                               const uint32_t *a, uint32_t *trapsts) {
+  return run_cdna_f16_to_int16<rocjitsu::arith::Conversion16::HalfToSigned, false, false>(
+      flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
-// Convert with gfx942 low-half zero-extension and high-half preservation.
+// Convert with gfx942 low-half zero-extension, high-half preservation, and DX10_CLAMP-gated
+// TRAPSTS.
 int rj_internal_arith_v_cvt_i16_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *a,
-                                               [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  instruction_flags = rocjitsu::arith::rdna3_output_modifiers(flags, instruction_flags);
-  return convert_wave64<rocjitsu::arith::Conversion16::HalfToSigned, true>(
-      flags, exec_mask, instruction_flags, d, a, true, false);
+                                               const uint32_t *a, uint32_t *trapsts) {
+  return run_cdna_f16_to_int16<rocjitsu::arith::Conversion16::HalfToSigned, false, true>(
+      flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
-// Convert with gfx942 low-half zero-extension and high-half preservation.
+// Convert with gfx942 low-half zero-extension, high-half preservation, and DX10_CLAMP-gated
+// TRAPSTS.
 int rj_internal_arith_v_cvt_u16_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *a,
-                                               [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  instruction_flags = rocjitsu::arith::rdna3_output_modifiers(flags, instruction_flags);
-  return convert<rocjitsu::arith::Conversion16::HalfToUnsigned, true>(
-      flags, exec_mask, instruction_flags, d, a, true, false);
+                                               const uint32_t *a, uint32_t *trapsts) {
+  return run_cdna_f16_to_int16<rocjitsu::arith::Conversion16::HalfToUnsigned, true, false>(
+      flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
-// Convert with gfx942 low-half zero-extension and high-half preservation.
+// Convert with gfx942 low-half zero-extension, high-half preservation, and DX10_CLAMP-gated
+// TRAPSTS.
 int rj_internal_arith_v_cvt_u16_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *a,
-                                               [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  instruction_flags = rocjitsu::arith::rdna3_output_modifiers(flags, instruction_flags);
-  return convert_wave64<rocjitsu::arith::Conversion16::HalfToUnsigned, true>(
-      flags, exec_mask, instruction_flags, d, a, true, false);
+                                               const uint32_t *a, uint32_t *trapsts) {
+  return run_cdna_f16_to_int16<rocjitsu::arith::Conversion16::HalfToUnsigned, true, true>(
+      flags, exec_mask, instruction_flags, d, a, trapsts);
 }
 
 // Convert with gfx942 low-half zero-extension and high-half preservation.
