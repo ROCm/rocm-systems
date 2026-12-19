@@ -4421,15 +4421,19 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   // transition rather than a per-ISA mnemonic list. See its use.
   const bool was_in_trap_handler = active->in_trap_handler();
 
-  // Keep ordinary memory scratch local to the CU. A pipeline that keeps
+  // Keep synchronous memory scratch local to the CU. A pipeline that keeps
   // the instruction also keeps its state, leaving the slot empty.
   const auto memory_storage = [&]() -> Instruction::RetiredStorage & {
     return inst->amdgpu_memory_addressing() == MemoryAddressing::Scalar ? scalar_memory_storage_
                                                                         : vector_memory_storage_;
   };
-  if (reuse_decoded && inst->is_memory_op() &&
-      inst->amdgpu_memory_addressing() != MemoryAddressing::Tensor) {
-    memory_storage().offer(*inst);
+  // Tensor DMA is a wait producer and executes before memory pipeline issue.
+  if (reuse_decoded && (inst->is_memory_op() || inst->is_memory_wait_producer())) {
+    if (inst->amdgpu_memory_addressing() == MemoryAddressing::Tensor) {
+      tensor_memory_storage_.offer(*inst);
+    } else if (inst->is_memory_op()) {
+      memory_storage().offer(*inst);
+    }
   }
   const uint32_t executing_process = active->process_id();
   const util::Result execution_result =
@@ -4540,8 +4544,12 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
       handle_memory_access_failure(*active, tensor_outcome, issue_pc);
       return IssueOutcome::Issued;
     }
+    if (reuse_decoded) {
+      inst->retire_data();
+      tensor_memory_storage_.collect(*inst);
+    }
     active->pc += inst_size;
-    return IssueOutcome::Issued;
+    return finish_issue(IssueOutcome::Issued);
   }
 
   // Wait producers outside the pipelines complete inline. Record the
