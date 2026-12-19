@@ -237,6 +237,23 @@ class BlitSdmaBase : public core::Blit {
       bool indirect_src, bool indirect_dst,
       const std::vector<core::Signal*>& body_deps) = 0;
 
+  /// @brief CheckBodies for SubmitFusedCoordinator. Counts every dependency as
+  /// still pending, so a pass cannot turn into a ring-size refusal at submission
+  /// when fewer dependencies have completed by then.
+  virtual hsa_status_t CheckFusedCoordinator(
+      const std::vector<core::Signal*>& dep_signals,
+      core::Signal& out_signal,
+      core::Signal* prologue_signal,
+      core::Signal* rendezvous_signal,
+      uint32_t rendezvous_count,
+      hsa_amd_memory_copy_op_type_t op,
+      const std::vector<void*>& dsts,
+      const std::vector<const void*>& srcs,
+      const std::vector<size_t>& sizes_a,
+      const std::vector<size_t>& sizes_b,
+      bool indirect_src, bool indirect_dst,
+      const std::vector<core::Signal*>& body_deps) = 0;
+
   /// @brief Unified body submission: one ring reservation (one doorbell) for all
   /// entries in an engine group.  Dispatches internally to copy / swap / indirect
   /// packet builders based on @p op. The first packet waits on dep_signals[0],
@@ -261,6 +278,23 @@ class BlitSdmaBase : public core::Blit {
   ///   decrementing out_signal.  Caller allocates one per engine group.
   /// @param dst_size_list  Optional per-entry dst-side swap sizes (null = symmetric).
   virtual hsa_status_t SubmitBodies(
+      hsa_amd_memory_copy_op_type_t op,
+      void* const* dst_list,
+      const void* const* src_list,
+      const size_t* size_list,
+      const std::vector<uint32_t>& indices,
+      bool indirect_src, bool indirect_dst,
+      const std::vector<core::Signal*>& dep_signals,
+      core::Signal& out_signal,
+      core::Signal* body_signal = nullptr,
+      const size_t* dst_size_list = nullptr) = 0;
+
+  /// @brief Runs every check SubmitBodies runs for the same arguments, including
+  /// whether its ring reservation can ever fit, and returns the status it would
+  /// refuse with. Reserves nothing and writes nothing. A fan-out operation runs
+  /// this for every engine before submitting to any, so no refusal can follow a
+  /// submission that is already live.
+  virtual hsa_status_t CheckBodies(
       hsa_amd_memory_copy_op_type_t op,
       void* const* dst_list,
       const void* const* src_list,
@@ -433,7 +467,33 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
       bool indirect_src, bool indirect_dst,
       const std::vector<core::Signal*>& body_deps) override;
 
+  hsa_status_t CheckFusedCoordinator(
+      const std::vector<core::Signal*>& dep_signals,
+      core::Signal& out_signal,
+      core::Signal* prologue_signal,
+      core::Signal* rendezvous_signal,
+      uint32_t rendezvous_count,
+      hsa_amd_memory_copy_op_type_t op,
+      const std::vector<void*>& dsts,
+      const std::vector<const void*>& srcs,
+      const std::vector<size_t>& sizes_a,
+      const std::vector<size_t>& sizes_b,
+      bool indirect_src, bool indirect_dst,
+      const std::vector<core::Signal*>& body_deps) override;
+
   hsa_status_t SubmitBodies(
+      hsa_amd_memory_copy_op_type_t op,
+      void* const* dst_list,
+      const void* const* src_list,
+      const size_t* size_list,
+      const std::vector<uint32_t>& indices,
+      bool indirect_src, bool indirect_dst,
+      const std::vector<core::Signal*>& dep_signals,
+      core::Signal& out_signal,
+      core::Signal* body_signal = nullptr,
+      const size_t* dst_size_list = nullptr) override;
+
+  hsa_status_t CheckBodies(
       hsa_amd_memory_copy_op_type_t op,
       void* const* dst_list,
       const void* const* src_list,
@@ -486,6 +546,42 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
   /// buffer.
 
   char* AcquireWriteAddress(uint32_t cmd_size, uint64_t& curr_index);
+
+  /// @brief True when a reservation of @p cmd_size bytes can ever be granted:
+  /// the one condition under which AcquireWriteAddress refuses instead of
+  /// waiting for room.
+  bool RingCanHold(uint32_t cmd_size) const;
+
+  // Shared bodies of Submit{FusedCoordinator,Bodies} and their Check variants:
+  // with check_only set they return at the point of reservation, so a check
+  // and a submission can never disagree about a refusal.
+  hsa_status_t FusedCoordinatorImpl(
+      const std::vector<core::Signal*>& dep_signals,
+      core::Signal& out_signal,
+      core::Signal* prologue_signal,
+      core::Signal* rendezvous_signal,
+      uint32_t rendezvous_count,
+      hsa_amd_memory_copy_op_type_t op,
+      const std::vector<void*>& dsts,
+      const std::vector<const void*>& srcs,
+      const std::vector<size_t>& sizes_a,
+      const std::vector<size_t>& sizes_b,
+      bool indirect_src, bool indirect_dst,
+      const std::vector<core::Signal*>& body_deps,
+      bool check_only);
+
+  hsa_status_t BodiesImpl(
+      hsa_amd_memory_copy_op_type_t op,
+      void* const* dst_list,
+      const void* const* src_list,
+      const size_t* size_list,
+      const std::vector<uint32_t>& indices,
+      bool indirect_src, bool indirect_dst,
+      const std::vector<core::Signal*>& dep_signals,
+      core::Signal& out_signal,
+      core::Signal* body_signal,
+      const size_t* dst_size_list,
+      bool check_only);
 
   void UpdateWriteAndDoorbellRegister(uint64_t curr_index, uint64_t new_index);
 

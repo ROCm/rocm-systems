@@ -1193,6 +1193,45 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
     const std::vector<size_t>& sizes_b,
     bool indirect_src, bool indirect_dst,
     const std::vector<core::Signal*>& body_deps) {
+  return FusedCoordinatorImpl(dep_signals, out_signal, prologue_signal, rendezvous_signal,
+                              rendezvous_count, op, dsts, srcs, sizes_a, sizes_b, indirect_src,
+                              indirect_dst, body_deps, false);
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::CheckFusedCoordinator(
+    const std::vector<core::Signal*>& dep_signals,
+    core::Signal& out_signal,
+    core::Signal* prologue_signal,
+    core::Signal* rendezvous_signal,
+    uint32_t rendezvous_count,
+    hsa_amd_memory_copy_op_type_t op,
+    const std::vector<void*>& dsts,
+    const std::vector<const void*>& srcs,
+    const std::vector<size_t>& sizes_a,
+    const std::vector<size_t>& sizes_b,
+    bool indirect_src, bool indirect_dst,
+    const std::vector<core::Signal*>& body_deps) {
+  return FusedCoordinatorImpl(dep_signals, out_signal, prologue_signal, rendezvous_signal,
+                              rendezvous_count, op, dsts, srcs, sizes_a, sizes_b, indirect_src,
+                              indirect_dst, body_deps, true);
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::FusedCoordinatorImpl(
+    const std::vector<core::Signal*>& dep_signals,
+    core::Signal& out_signal,
+    core::Signal* prologue_signal,
+    core::Signal* rendezvous_signal,
+    uint32_t rendezvous_count,
+    hsa_amd_memory_copy_op_type_t op,
+    const std::vector<void*>& dsts,
+    const std::vector<const void*>& srcs,
+    const std::vector<size_t>& sizes_a,
+    const std::vector<size_t>& sizes_b,
+    bool indirect_src, bool indirect_dst,
+    const std::vector<core::Signal*>& body_deps,
+    bool check_only) {
 
   const size_t num_entries = dsts.size();
   const bool profiling_enabled = agent_->profiling_enabled();
@@ -1245,7 +1284,8 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
     if (emit_deps) {
       for (size_t i = 0; i < dep_signals.size(); ++i) {
         dep_signals_value[i] = dep_signals[i]->LoadRelaxed();
-        if (dep_signals_value[i]) num_poll_command++;
+        // A check counts every dependency: it may still be pending at submission.
+        if (dep_signals_value[i] || check_only) num_poll_command++;
       }
     }
 
@@ -1312,6 +1352,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitFusedCoordinator(
   const uint32_t pad_size = total_command_size < min_submission_size_
       ? min_submission_size_ - total_command_size
       : is_dxg_ ? AlignUp(total_command_size, 64) - total_command_size : 0;
+
+  if (check_only)
+    return RingCanHold(total_command_size + pad_size) ? HSA_STATUS_SUCCESS
+                                                      : HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
   uint64_t curr_index;
   char* command_addr;
@@ -1490,6 +1534,39 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
     core::Signal& out_signal,
     core::Signal* body_signal,
     const size_t* dst_size_list) {
+  return BodiesImpl(op, dst_list, src_list, size_list, indices, indirect_src, indirect_dst,
+                    dep_signals, out_signal, body_signal, dst_size_list, false);
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::CheckBodies(
+    hsa_amd_memory_copy_op_type_t op,
+    void* const* dst_list,
+    const void* const* src_list,
+    const size_t* size_list,
+    const std::vector<uint32_t>& indices,
+    bool indirect_src, bool indirect_dst,
+    const std::vector<core::Signal*>& dep_signals,
+    core::Signal& out_signal,
+    core::Signal* body_signal,
+    const size_t* dst_size_list) {
+  return BodiesImpl(op, dst_list, src_list, size_list, indices, indirect_src, indirect_dst,
+                    dep_signals, out_signal, body_signal, dst_size_list, true);
+}
+
+template <bool useGCR, bool scopeFields>
+hsa_status_t BlitSdma<useGCR, scopeFields>::BodiesImpl(
+    hsa_amd_memory_copy_op_type_t op,
+    void* const* dst_list,
+    const void* const* src_list,
+    const size_t* size_list,
+    const std::vector<uint32_t>& indices,
+    bool indirect_src, bool indirect_dst,
+    const std::vector<core::Signal*>& dep_signals,
+    core::Signal& out_signal,
+    core::Signal* body_signal,
+    const size_t* dst_size_list,
+    bool check_only) {
 
   const size_t num_entries = indices.size();
   if (num_entries == 0) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
@@ -1544,6 +1621,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
     const uint32_t pad_size = total_command_size < min_submission_size_
         ? min_submission_size_ - total_command_size
         : is_dxg_ ? AlignUp(total_command_size, 64) - total_command_size : 0;
+
+    if (check_only)
+      return RingCanHold(total_command_size + pad_size) ? HSA_STATUS_SUCCESS
+                                                        : HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
     uint64_t curr_index;
     char* command_addr;
@@ -1649,6 +1730,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::SubmitBodies(
     const uint32_t pad_size = total_command_size < min_submission_size_
         ? min_submission_size_ - total_command_size
         : is_dxg_ ? AlignUp(total_command_size, 64) - total_command_size : 0;
+
+    if (check_only)
+      return RingCanHold(total_command_size + pad_size) ? HSA_STATUS_SUCCESS
+                                                        : HSA_STATUS_ERROR_OUT_OF_RESOURCES;
 
     uint64_t curr_index;
     char* command_addr;
@@ -2123,15 +2208,19 @@ template <bool useGCR, bool scopeFields> hsa_status_t BlitSdma<useGCR, scopeFiel
 }
 
 template <bool useGCR, bool scopeFields>
+bool BlitSdma<useGCR, scopeFields>::RingCanHold(uint32_t cmd_size) const {
+  // Ring is full when all but one byte is written. The epilogue bytes are added
+  // in 64 bits so a command size near the 32-bit limit cannot wrap here.
+  return static_cast<uint64_t>(cmd_size) + sdma_epilogue_bytes_ < kQueueSize;
+}
+
+template <bool useGCR, bool scopeFields>
 char* BlitSdma<useGCR, scopeFields>::AcquireWriteAddress(uint32_t cmd_size, uint64_t& curr_index) {
   // Reserve the caller's packets plus the FENCE epilogue libhsakmt appends on the doorbell
   // (0 on non-native paths), so the write index stays in step with the submitted wptr and the
   // epilogue cannot straddle the ring end.
+  if (!RingCanHold(cmd_size)) return nullptr;
   const uint32_t reserve_size = cmd_size + sdma_epilogue_bytes_;
-  // Ring is full when all but one byte is written.
-  if (reserve_size >= kQueueSize) {
-    return nullptr;
-  }
 
   curr_index = atomic::Load(&cached_reserve_index_, std::memory_order_acquire);
 

@@ -2075,6 +2075,12 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
     return err;
   };
 
+  // submit_check_note: once one engine's submission is live it cannot be
+  // withdrawn; its copies run even if a later engine then refuses and the
+  // operation reports failure, and the caller may already be freeing the
+  // buffers. So every engine's submission is checked with the same code that
+  // submits it, and all of them pass, before the first one is made. After that
+  // a submission can fail only for lack of host memory.
   hsa_status_t stat;
 
   if (fused) {
@@ -2104,6 +2110,22 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
         }
       }
     }
+
+    // Check every engine before any submits: see submit_check_note above.
+    for (const auto& grp : engine_groups) {
+      if (grp.first == coord_idx) continue;
+      stat = engines[grp.second[0]].blit->CheckBodies(
+          op, dst_list, src_list, size_list, grp.second,
+          ind_src, ind_dst, body_deps, group_signal, nullptr, dst_size_list);
+      if (stat != HSA_STATUS_SUCCESS) return stat;
+    }
+    stat = coordinator->CheckFusedCoordinator(
+        dep_signals, out_signal,
+        prologue_signal.get(), rendezvous,
+        static_cast<uint32_t>(num_remote_groups),
+        op, coord_dsts, coord_srcs, coord_sizes_a, coord_sizes_b,
+        ind_src, ind_dst, body_deps);
+    if (stat != HSA_STATUS_SUCCESS) return stat;
 
     // Submit non-coordinator engine bodies first (they start working while
     // the coordinator's epilogue poll waits for them).
@@ -2141,6 +2163,23 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
 
   } else {
     // === Classic path (gfx942 etc.): separate prologue/bodies/epilogue ===
+
+    // Check every engine before any submits: see submit_check_note above. The
+    // epilogue needs no check: its only refusals are an empty rendezvous list,
+    // which the classic path never builds, and a ring overflow, which one poll
+    // per engine group cannot reach.
+    {
+      size_t grp_idx = 0;
+      for (const auto& grp : engine_groups) {
+        core::Signal* group_sig =
+            use_body_signals ? rendezvous_signals[grp_idx] : rendezvous_signals[0];
+        stat = engines[grp.second[0]].blit->CheckBodies(
+            op, dst_list, src_list, size_list, grp.second, ind_src, ind_dst, body_deps,
+            *group_sig, use_body_signals ? group_sig : nullptr, dst_size_list);
+        if (stat != HSA_STATUS_SUCCESS) return stat;
+        ++grp_idx;
+      }
+    }
 
     // Prologue
     if (need_prologue) {
