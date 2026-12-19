@@ -21,6 +21,7 @@ symmetric-memory support), GoogleTest SKIPs and exits 0 — without this mapping
 those would misleadingly show as PASSED.
 """
 
+import importlib.util
 import os
 import re
 import subprocess
@@ -28,6 +29,9 @@ import subprocess
 import pytest
 
 _C_COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+
+# ncclGinType_t values; bit N of ncclGin_BackendMaskAll() is backend N.
+_GIN_PROXY, _GIN_ANVIL_SDMA = 2, 7
 
 
 def _disassemble(paths, bitcode):
@@ -185,6 +189,37 @@ def test_barrier_session_exports(ir_bitcode, paths):
                                     ("bindings/ir/Makefile public API", make_listed))
                 if declared - have]
     assert not problems, "barrier-session thunks: " + "; ".join(problems)
+
+
+def _flydsl_bitcode_module(paths):
+    """nccl4py's FlyDSL _bitcode.py, loaded by path, reading IR with this suite's llvm-dis."""
+    path = os.path.join(paths.RCCL_DIR, "bindings", "nccl4py", "nccl", "core", "device", "flydsl", "_bitcode.py")
+    spec = importlib.util.spec_from_file_location("_ir_device_flydsl_bitcode", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod._llvm_tool = lambda name: os.path.join(paths.LLVM_BIN, name)
+    return mod
+
+
+@pytest.mark.ir_device
+def test_flydsl_loader_reads_the_built_bitcode(ir_bitcode, paths):
+    """The FlyDSL loader's IR readers on the bitcode this suite builds.
+
+    check_target passes when bitcode_target_chip finds no target-cpu, and
+    check_gin_backend trusts bitcode_gin_backend_mask, so both must read the
+    real llvm-dis output: the chip is the one the bitcode was built for, and
+    the mask has the proxy backend, plus Anvil SDMA when the rocSHMEM sdma/
+    headers were staged, and no other.
+    """
+    bitcode = _flydsl_bitcode_module(paths)
+    arch = paths.ARCH.split(":")[0]
+    assert bitcode.bitcode_target_chip(ir_bitcode) == arch
+    assert bitcode.check_target(ir_bitcode, arch) == (arch, arch)
+
+    mask = bitcode.bitcode_gin_backend_mask(ir_bitcode)
+    assert mask & (1 << _GIN_PROXY), f"{ir_bitcode}: GIN backend mask {mask:#x} lacks PROXY"
+    assert not mask & ~((1 << _GIN_PROXY) | (1 << _GIN_ANVIL_SDMA)), (
+        f"{ir_bitcode}: GIN backend mask {mask:#x} has backends other than PROXY and ANVIL_SDMA")
 
 
 @pytest.mark.ir_device
