@@ -9,3 +9,12 @@ synchronization:
   Unit_cache_coherency_gpu_gpu:
     <<: *level_default
     tags: [coherency, multigpu]
+  Unit_hipDeviceSynchronize_SkipsWorkSubmittedDuringCall:
+    <<: *level_default
+    tags: [synchronization, P1]
+  Unit_hipStreamSynchronize_NullStream_SkipsWorkSubmittedDuringCall:
+    <<: *level_default
+    tags: [synchronization, P1]
+  Unit_hipFree_SkipsWorkSubmittedDuringCall:
+    <<: *level_default
+    tags: [synchronization, P1]

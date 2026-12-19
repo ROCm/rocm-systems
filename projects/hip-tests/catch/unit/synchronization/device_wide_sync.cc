@@ -125,7 +125,7 @@ void CheckSyncSkipsLaterWork(const std::function<hipError_t()>& sync) {
  * ------------------------
  *  - HIP_VERSION >= 7.19
  */
-TEST_CASE("Unit_hipDeviceSynchronize_SkipsWorkSubmittedDuringCall") {
+HIP_TEST_CASE(Unit_hipDeviceSynchronize_SkipsWorkSubmittedDuringCall) {
   CheckSyncSkipsLaterWork([] { return hipDeviceSynchronize(); });
 }
 
@@ -141,7 +141,7 @@ TEST_CASE("Unit_hipDeviceSynchronize_SkipsWorkSubmittedDuringCall") {
  * ------------------------
  *  - HIP_VERSION >= 7.19
  */
-TEST_CASE("Unit_hipStreamSynchronize_NullStream_SkipsWorkSubmittedDuringCall") {
+HIP_TEST_CASE(Unit_hipStreamSynchronize_NullStream_SkipsWorkSubmittedDuringCall) {
   CheckSyncSkipsLaterWork([] { return hipStreamSynchronize(nullptr); });
 }
 
@@ -157,7 +157,7 @@ TEST_CASE("Unit_hipStreamSynchronize_NullStream_SkipsWorkSubmittedDuringCall") {
  * ------------------------
  *  - HIP_VERSION >= 7.19
  */
-TEST_CASE("Unit_hipFree_SkipsWorkSubmittedDuringCall") {
+HIP_TEST_CASE(Unit_hipFree_SkipsWorkSubmittedDuringCall) {
   constexpr int kRounds = 4;  // one allocation per round of CheckSyncSkipsLaterWork
   void* ptrs[kRounds] = {};
   for (auto& p : ptrs) {
