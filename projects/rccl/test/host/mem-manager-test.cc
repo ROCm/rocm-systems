@@ -155,6 +155,10 @@ class MemManagerMicrotest : public ::testing::Test {
     g_hipMemSetAccess = [this](void*, size_t, const hipMemAccessDesc* desc, size_t count) {
       EXPECT_EQ(count, 1u);
       accessDevs_.push_back(desc->location.id);
+      /* ROCm 7.14 reads an imported fd here, so an entry's fd must still be open
+       * when its own set-access runs. Recorded rather than asserted, so a case with
+       * several imported entries can expect the earlier entries' closes. */
+      closedFdsAtAccess_.push_back(g_closedFds.size());
       return hipSuccess;
     };
     g_hipMemcpy = [this](void* dst, const void* src, size_t n, hipMemcpyKind kind) {
@@ -270,6 +274,7 @@ class MemManagerMicrotest : public ::testing::Test {
     copies_.clear();
     barriers_.clear();
     accessDevs_.clear();
+    closedFdsAtAccess_.clear();
   }
 
   struct Job {
@@ -309,6 +314,7 @@ class MemManagerMicrotest : public ::testing::Test {
   std::vector<Create> creates_;
   std::vector<hipMemcpyKind> copies_;
   std::vector<int> accessDevs_;
+  std::vector<size_t> closedFdsAtAccess_;
   std::vector<void*> hostFrees_;
   std::vector<ImportCall> imports_;
   std::map<void*, bool> unmapFail_;
@@ -915,6 +921,8 @@ TEST_F(MemManagerMicrotest, Reimport_PosixPeerBufferThroughTheOwnersProxy) {
   ASSERT_EQ(maps_.size(), 1u);
   EXPECT_EQ(maps_[0].ptr, Addr(0x3000));
   EXPECT_EQ(accessDevs_, std::vector<int>{kDev});
+  // The fd was still open when set-access ran: it is closed only afterwards.
+  EXPECT_EQ(closedFdsAtAccess_, std::vector<size_t>{0});
   EXPECT_EQ(imported->handle, Handle(0x100));
   EXPECT_EQ(imported->state, ncclDynMemStateActive);
   EXPECT_EQ(mgr_->released, 0);
@@ -945,20 +953,24 @@ TEST_F(MemManagerMicrotest, Reimport_FailuresLeaveTheEntryReleased) {
     const char* name;
     std::function<void()> arm;
     ncclResult_t expected;
+    /* Which fds the case must have closed. Only the cases that reach the import own
+     * one, and both of those must close it on their way out or the fd leaks. */
+    std::vector<int> closedFds;
   };
   const std::vector<Case> cases = {
-      {"no matching info", [this] { inbox_[1][0].size = kSize + 1; }, ncclSystemError},
-      {"owner on another node",
-       [this] {
-         comm_->peerInfoValid = true;
-         peers_[1].hostHash = 0x41;
-       },
-       ncclInvalidUsage},
-      {"fd request fails", [this] { getFdResult_ = ncclRemoteError; }, ncclRemoteError},
-      {"fd request returns no fd", [this] { fd_ = -1; }, ncclSystemError},
-      {"unknown handle type", [this] { inbox_[1][0].handleType = 3; }, ncclInvalidUsage},
-      {"import fails", [this] { importResult_ = hipErrorInvalidValue; }, ncclUnhandledCudaError},
-      {"map fails", [this] { mapResult_ = hipErrorInvalidValue; }, ncclUnhandledCudaError},
+    {"no matching info", [this] { inbox_[1][0].size = kSize + 1; }, ncclSystemError, {}},
+    {"owner on another node",
+     [this] {
+       comm_->peerInfoValid = true;
+       peers_[1].hostHash = 0x41;
+     },
+     ncclInvalidUsage,
+     {}},
+    {"fd request fails", [this] { getFdResult_ = ncclRemoteError; }, ncclRemoteError, {}},
+    {"fd request returns no fd", [this] { fd_ = -1; }, ncclSystemError, {}},
+    {"unknown handle type", [this] { inbox_[1][0].handleType = 3; }, ncclInvalidUsage, {}},
+    {"import fails", [this] { importResult_ = hipErrorInvalidValue; }, ncclUnhandledCudaError, {77}},
+    {"map fails", [this] { mapResult_ = hipErrorInvalidValue; }, ncclUnhandledCudaError, {77}},
   };
   for (const Case& c : cases) {
     SCOPED_TRACE(c.name);
@@ -971,8 +983,10 @@ TEST_F(MemManagerMicrotest, Reimport_FailuresLeaveTheEntryReleased) {
     importResult_ = hipSuccess;
     mapResult_ = hipSuccess;
     releases_.clear();
+    g_closedFds.clear();
     c.arm();
     EXPECT_EQ(ncclCommMemResume(comm_.get()), c.expected);
+    EXPECT_EQ(g_closedFds, c.closedFds);
     EXPECT_EQ(imported->state, ncclDynMemStateReleased);
     EXPECT_EQ(imported->handle, nullptr);
     EXPECT_EQ(mgr_->released, 1);

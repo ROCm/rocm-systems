@@ -1697,18 +1697,21 @@ static ncclResult_t proxyGetFd(struct ncclProxyState* proxyState, int rank, void
   uint64_t hash = (uint64_t)opId;
   INFO(NCCL_PROXY, "UDS proxyGetFd received handle 0x%" PRIxPTR " peer %d opId %lx", (uintptr_t)handle, rank, hash);
 
-  CUmemAllocationHandleType type = CU_MEM_HANDLE_TYPE_POSIX_FILE_DESCRIPTOR;
   ncclIpcFd fd = NCCL_INVALID_IPC_FD;
+  ncclResult_t exportRet = ncclSuccess;
 
-  CUCHECK(cuMemExportToShareableHandle(&fd, handle, type, 0));
-  // Send back the converted fd using UDS
+  // The requester blocks until it gets a reply. The reply socket opens first because a cached-fd dup can
+  // take the last free fd, and a failed export replies without a descriptor, which the requester reports.
   NCCLCHECKGOTO(ncclIpcSocketInit(&ipcSock, proxyState->tpRank, hash ^ 1, proxyState->abortFlag), ret, error);
+  exportRet = ncclCuMemExportPosixFd(&fd, handle);
+  if (exportRet != ncclSuccess) fd = NCCL_INVALID_IPC_FD;
+  // Send back the converted fd using UDS
   NCCLCHECKGOTO(ncclIpcSocketSendFd(&ipcSock, fd, rank, hash), ret, error);
 error:
   NCCLCHECK(ncclIpcSocketClose(&ipcSock));
   // We can now safely close the exported fd
-  SYSCHECK(ncclIpcFdClose(fd), "close");
-  return ret;
+  if (fd != NCCL_INVALID_IPC_FD) SYSCHECK(ncclIpcFdClose(fd), "close");
+  return exportRet != ncclSuccess ? exportRet : ret;
 #else
   return ncclInternalError;
 #endif
