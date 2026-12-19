@@ -55,6 +55,7 @@ them grow.
 | `RDC_FAKE_GFXCLK_HOLES=n` | the first `n` (0 to 8) `current_gfxclks` of `amdsmi_get_gpu_metrics_info` are not available (`UINT16_MAX`); the others hold the GPU's clock |
 | `RDC_FAKE_GFXCLKS=mhz,...` | `current_gfxclks` of `amdsmi_get_gpu_metrics_info` from the first, up to 8 values from 0 to 65535 (65535 is not available); the others are not available. It takes the place of `RDC_FAKE_GFXCLK_HOLES` |
 | `RDC_FAKE_EVENT_WAIT_MS=ms` | upper bound for the event-notification wait (default 100), so `rdcd` stops promptly |
+| `RDC_FAKE_EVENT_HOLD=path` | an `amdsmi_get_gpu_event_notification` call that delivers `EVENTS` creates `path`, then, as amd-smi does, still waits for more events until its timeout ends (at most `RDC_FAKE_EVENT_WAIT_MS`) before it returns those it delivers |
 | `RDC_FAKE_LOG=path` | append `api gpu` for every call (`-1` for calls without a GPU), plus ` !` when a rule failed the call, except a call rejected for its processor handle (the source handle, in calls that take two) or because the library is not initialized; `amdsmi_init`, `amdsmi_get_lib_version` and `amdsmi_shut_down` are always logged |
 
 `RDC_FAKE_SENTINEL` also sets `vram_max_bandwidth` of `amdsmi_get_gpu_vram_info` and

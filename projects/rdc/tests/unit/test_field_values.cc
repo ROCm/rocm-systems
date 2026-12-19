@@ -90,9 +90,9 @@ struct Gpu0 {
 
 constexpr int64_t kHzPerMHz = 1000000;
 
-// The knobs the fake reads, except RDC_FAKE_LOG and RDC_FAKE_ARM, which name files:
-// a test has no reason to point the fake at a file (with_armed_fake sets RDC_FAKE_ARM
-// itself). A misspelled knob fails the test instead of being ignored.
+// The knobs the fake reads, except RDC_FAKE_LOG, RDC_FAKE_ARM and RDC_FAKE_EVENT_HOLD,
+// which name files: a test has no reason to point the fake at a file (with_armed_fake
+// sets RDC_FAKE_ARM itself). A misspelled knob fails the test instead of being ignored.
 constexpr const char* kKnobs[] = {
     "RDC_FAKE_COUNTER_RESET",
     "RDC_FAKE_CPER_AFID",

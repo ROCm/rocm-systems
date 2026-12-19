@@ -293,8 +293,8 @@ like any other RDC change.
   fake's rules through a file (`RDC_FAKE_ARM`) uses `with_armed_fake`, and a
   test that reads the fake's call log (`RDC_FAKE_LOG`) passes the log to
   `with_logged_fake` or `with_armed_fake`: `with_fake` must keep refusing the
-  file knobs (`RDC_FAKE_ARM`, `RDC_FAKE_LOG`), because the agent's tests may
-  call it.
+  file knobs (`RDC_FAKE_ARM`, `RDC_FAKE_LOG`, `RDC_FAKE_EVENT_HOLD`), because
+  the agent's tests may call it.
 - **Runner offline:** the agent job waits in the queue, and later runs for
   the same target wait behind it (up to a day, then GitHub cancels it). A
   newer run can replace a pending one; the next scheduled run picks the drift
