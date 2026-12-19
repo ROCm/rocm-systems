@@ -22,6 +22,8 @@ struct ContextDeleter_t {
 };
 using Context_t = std::unique_ptr<addc_context_t, ContextDeleter_t>;
 
+constexpr size_t kInitialAfidCapacity = 16;
+
 // Strict mode rejects a record that would need repair, so a malformed record
 // never yields an AFID it did not carry. The context is read-only after
 // creation and safe to share across threads. Only a created context is kept:
@@ -164,6 +166,51 @@ auto run_contained(const char* operation, const Operation_t& run) noexcept -> am
 }
 
 }  // namespace
+
+auto cper_get_afids(const void* cper, size_t size, std::vector<int>* afids) -> amdsmi_status_t {
+  return run_contained("AFID decode", [&]() -> amdsmi_status_t {
+    afids->clear();
+    auto record_size = size_t{0};
+    const auto record_status = check_record_size(cper, size, &record_size);
+    if (record_status != AMDSMI_STATUS_SUCCESS) {
+      return record_status;
+    }
+    auto* context = g_addc_api->get_context();
+    if (context == nullptr) {
+      return AMDSMI_STATUS_OUT_OF_RESOURCES;
+    }
+
+    const auto* bytes = static_cast<const uint8_t*>(cper);
+    // Most records yield a few AFIDs; grow only when addc reports a larger count.
+    auto entries = std::vector<addc_cper_summary_entry_t>(kInitialAfidCapacity);
+    auto count = entries.size();
+    auto info = make_error_info();
+    auto status = g_addc_api->get_summary(context, bytes, record_size, nullptr, entries.data(),
+                                          &count, &info);
+    if (status == ADDC_STATUS_INSUFFICIENT_SIZE) {
+      entries.assign(count, addc_cper_summary_entry_t{});
+      info = make_error_info();
+      status = g_addc_api->get_summary(context, bytes, record_size, nullptr, entries.data(), &count,
+                                       &info);
+      // The record is the same on both calls, so a second size request means addc misreported
+      // the count.
+      if (status == ADDC_STATUS_INSUFFICIENT_SIZE) {
+        log_failure("AFID decode", status, info);
+        return AMDSMI_STATUS_INTERNAL_EXCEPTION;
+      }
+    }
+    if (status != ADDC_STATUS_SUCCESS) {
+      log_failure("AFID decode", status, info);
+      return to_amdsmi_status(status);
+    }
+    // Reserve first so an allocation failure cannot leave the list half filled.
+    afids->reserve(count);
+    for (auto i = size_t{0}; i < count; ++i) {
+      afids->push_back(entries[i].afid);
+    }
+    return AMDSMI_STATUS_SUCCESS;
+  });
+}
 
 auto cper_get_report_json(const void* cper, size_t size, char* json, uint32_t* json_size)
     -> amdsmi_status_t {

@@ -2162,7 +2162,7 @@ Refer to [amd_smi_cper_example.py](https://github.com/ROCm/rocm-systems/blob/dev
 
 ### amdsmi_get_afids_from_cper
 
-Description: Get the AFIDs from CPER buffer
+Description: Get the AFIDs from CPER buffer. AFIDs come from addc-base, one per AFID it attaches to a decoded event; 16999 is its unclassified value. A record that cannot be parsed raises `AMDSMI_STATUS_UNEXPECTED_DATA` with no partial list.
 
 Input parameters:
 
@@ -2181,7 +2181,7 @@ Exceptions that can be thrown by `amdsmi_get_afids_from_cper` function:
 
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
 - `AMDSMI_STATUS_UNEXPECTED_SIZE` - unexpected size of data was read
-- `AMDSMI_STATUS_UNEXPECTED_DATA` - The data read or provided was unexpected
+- `AMDSMI_STATUS_UNEXPECTED_DATA` - The record is not a valid CPER record, or addc-base cannot parse it
 - `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported
 
 Example 1: Using a single CPER record as bytes

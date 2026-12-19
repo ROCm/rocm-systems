@@ -62,35 +62,6 @@ set(INC_LIST
     "${NIC_INCLUDES}"
 )
 
-set(RAS_DECODE "ras-decode")
-set(RAS_DECODE_REPO "git@github.amd.com:dctools/ras-decode-instinct-staging.git")
-set(RAS_DECODE_SRC_DIR "${PROJECT_SOURCE_DIR}/src/${RAS_DECODE}")
-set(RAS_DECODE_INC_DIR "${PROJECT_SOURCE_DIR}/include/${RAS_DECODE}")
-find_package(Git QUIET)
-if(GIT_FOUND)
-    add_custom_target(
-        ${RAS_DECODE}
-        COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_CURRENT_BINARY_DIR}/${RAS_DECODE}
-        COMMAND ${GIT_EXECUTABLE} clone ${RAS_DECODE_REPO} -b main ${CMAKE_CURRENT_BINARY_DIR}/${RAS_DECODE}
-        COMMAND ${CMAKE_COMMAND} -E remove_directory ${RAS_DECODE_SRC_DIR}
-        COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_BINARY_DIR}/${RAS_DECODE}/src ${RAS_DECODE_SRC_DIR}
-        COMMAND ${CMAKE_COMMAND} -E remove_directory ${RAS_DECODE_INC_DIR}
-        COMMAND
-            ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_BINARY_DIR}/${RAS_DECODE}/include ${RAS_DECODE_INC_DIR}
-        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-        COMMENT "Cloning ${RAS_DECODE_REPO} from GitHub"
-        VERBATIM
-    )
-else()
-    message(WARNING "Git not found, cannot clone ${RAS_DECODE_REPO}.")
-endif()
-file(GLOB RAS_DECODE_INCLUDES "${RAS_DECODE_INC_DIR}/*.h")
-file(GLOB RAS_DECODE_SOURCES "${RAS_DECODE_SRC_DIR}/*.c")
-list(REMOVE_ITEM RAS_DECODE_SOURCES "main.c")
-
-set(SRC_LIST ${SRC_LIST} ${RAS_DECODE_SOURCES})
-set(INC_LIST ${INC_LIST} ${RAS_DECODE_INCLUDES})
-
 # Include UALOE library - always required
 set(UALOE_LIB "ualoe_lib")
 set(UALOE_LIB_SRC_DIR "${PROJECT_SOURCE_DIR}/src/${UALOE_LIB}")
@@ -99,7 +70,7 @@ add_subdirectory("ualoe_lib")
 set(SRC_LIST ${SRC_LIST} ${UALOE_SOURCES})
 set(INC_LIST ${INC_LIST} ${UALOE_HEADERS})
 
-# addc-base decodes CPER records into the JSON event report. The snapshot in
+# addc-base decodes CPER records into AFIDs and the JSON event report. The snapshot in
 # third_party/addc-base is always the one built (see its README.md): amd_smi_addc is one static
 # archive whose only usage requirement is the C header path, so libamd_smi stays C++17.
 add_subdirectory("${PROJECT_SOURCE_DIR}/third_party/addc-base" "${CMAKE_CURRENT_BINARY_DIR}/addc-base")
@@ -312,7 +283,6 @@ function(amdsmi_configure_common_target _TARGET)
             ${CMAKE_CURRENT_SOURCE_DIR}/../
             ${PROJECT_SOURCE_DIR}/rocm_smi/include
             ${PROJECT_SOURCE_DIR}/common/shared_mutex
-            ${RAS_DECODE_INC_DIR}
             ${DRM_INCLUDE_DIRS}
             ${DRM_AMDGPU_INCLUDE_DIRS}
             ${NIC_INCLUDE_DIRS}
