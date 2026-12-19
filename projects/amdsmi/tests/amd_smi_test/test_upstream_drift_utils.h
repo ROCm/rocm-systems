@@ -85,10 +85,10 @@ EnumValues ParseEnum(const std::string& header, const std::string& name);
 // "added upstream", `library` being this repository's copy); empty when they are the same.
 std::string DescribeEnumDifferences(const EnumValues& library, const EnumValues& upstream);
 
-// "#define NAME ..." with its continuation lines, normalised; empty when NAME is not defined.
+// "#define NAME ..." with its continuation lines, normalized; empty when NAME is not defined.
 std::string ExtractDefine(const std::string& text, const std::string& name);
 
-// "struct NAME { ... };", normalised; empty when it is not defined.
+// "struct NAME { ... };", normalized; empty when it is not defined.
 std::string ExtractStruct(const std::string& text, const std::string& name);
 
 }  // namespace amd::smi::testing

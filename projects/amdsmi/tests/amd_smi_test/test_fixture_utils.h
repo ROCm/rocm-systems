@@ -117,8 +117,8 @@ class ScopedOverride {
 };
 
 // RAII: fakes the ioctl() calls product code issues, per request code. The test binary is linked
-// with -Wl,--wrap=ioctl (tests/amd_smi_test/CMakeLists.txt), so every ioctl() in the library -- C++
-// and the vendored C sources alike -- reaches the active fake with no change to product code. While
+// with -Wl,--wrap=ioctl (tests/amd_smi_test/CMakeLists.txt), so every ioctl() in the library, C++
+// and the vendored C sources alike, reaches the active fake with no change to product code. While
 // a fake is active, a request no handler claims fails with ENOTTY and never reaches a real device;
 // with none active, ioctl() behaves as usual. Fakes nest: an inner fake answers the requests it has
 // handlers for and passes the rest to the outer one, so independent fixtures compose. Only code
