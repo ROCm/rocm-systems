@@ -11,6 +11,10 @@ target_link_libraries(
     runtime_amdf_static
     INTERFACE rocm_runtime::runtime_headers
 )
+install(
+    FILES "$<TARGET_FILE:runtime_amdf_static>"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+)
 
 if(BUILD_TESTING)
     add_executable(amdf_smoke_static tests/abi/native_c_smoke.c)
