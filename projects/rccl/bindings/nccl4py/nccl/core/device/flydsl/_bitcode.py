@@ -27,6 +27,7 @@ Three jobs, in order:
 
 from __future__ import annotations
 
+import atexit
 import os
 import re
 import shutil
@@ -251,6 +252,16 @@ def check_abi(bc: Path | str, *, strict: bool = True) -> tuple[int, int]:
 # --------------------------------------------------------------------------
 
 _SLIM_CACHE: dict[tuple[str, tuple[str, ...], str], Path] = {}
+_slim_dir: Path | None = None
+
+
+def _private_slim_dir() -> Path:
+    """This process's directory for slimmed bitcode (mode 0700), removed at exit."""
+    global _slim_dir
+    if _slim_dir is None:
+        _slim_dir = Path(tempfile.mkdtemp(prefix="rccl_device_slim_"))
+        atexit.register(shutil.rmtree, _slim_dir, True)
+    return _slim_dir
 
 
 def slim_bitcode(
@@ -317,14 +328,17 @@ def slim_bitcode(
             return cached
 
     if out is None:
-        digest = abs(hash(key)) % (2**32)
-        out = Path(tempfile.gettempdir()) / f"rccl_device_slim_{digest:08x}_{mode}.bc"
+        fd, name = tempfile.mkstemp(prefix="slim_", suffix=f"_{mode}.bc", dir=_private_slim_dir())
+        os.close(fd)
+        out = name
     out = Path(out)
 
     llvm_dis = _llvm_tool("llvm-dis")
     llvm_as = _llvm_tool("llvm-as")
     opt = _llvm_tool("opt")
 
+    # Written beside `out` and renamed into place, so a reader never sees a partial file.
+    partial = out.with_name(f".{out.name}.{os.getpid()}.partial")
     with tempfile.TemporaryDirectory() as td:
         full_ll = Path(td) / "full.ll"
         noused_bc = Path(td) / "noused.bc"
@@ -350,12 +364,16 @@ def slim_bitcode(
                 f"-internalize-public-api-list={','.join(syms)}",
                 str(noused_bc),
                 "-o",
-                str(out),
+                str(partial),
             ],
             "opt",
         )
 
-    _verify_slim(out, syms)
+    try:
+        _verify_slim(partial, syms)
+        os.replace(partial, out)
+    finally:
+        partial.unlink(missing_ok=True)
     if cache:
         _SLIM_CACHE[key] = out
     return out

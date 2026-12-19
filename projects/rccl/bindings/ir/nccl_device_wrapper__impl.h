@@ -31,34 +31,58 @@
  * native ncclGin methods. Bodies mirror bindings/ir/src/gin.h (ncclIrGin*).
  * static + no extern "C": these are NOT exported; only the _P shims are. */
 #if defined(__CUDACC__) || defined(__HIPCC__)
-struct ncclFlyGinRemote { ncclGinSignalDescriptor signal; ncclGinSignalOp_t op; uint64_t arg; };
-static __device__ __forceinline__ ncclGinSignalDescriptor ncclGin_getSignalDescriptor(ncclGin const&, ncclFlyGinRemote a) { return a.signal; }
-static __device__ __forceinline__ ncclGinSignalOp_t ncclGin_getSignalOp(ncclFlyGinRemote a) { return a.op; }
-static __device__ __forceinline__ uint64_t ncclGin_getSignalOpArg(ncclFlyGinRemote a) { return a.arg; }
-struct ncclFlyGinLocal { bool isCounter; ncclGinCounter_t counter; };
-static __device__ __forceinline__ bool ncclGin_isCounter(ncclFlyGinLocal a) { return a.isCounter; }
-static __device__ __forceinline__ ncclGinCounter_t ncclGin_getCounterId(ncclGin const&, ncclFlyGinLocal a) { return a.counter; }
+struct ncclFlyGinRemote {
+  ncclGinSignalDescriptor signal;
+  ncclGinSignalOp_t op;
+  uint64_t arg;
+};
+static __device__ __forceinline__ ncclGinSignalDescriptor ncclGin_getSignalDescriptor(ncclGin const&,
+                                                                                      ncclFlyGinRemote a) {
+  return a.signal;
+}
+static __device__ __forceinline__ ncclGinSignalOp_t ncclGin_getSignalOp(ncclFlyGinRemote a) {
+  return a.op;
+}
+static __device__ __forceinline__ uint64_t ncclGin_getSignalOpArg(ncclFlyGinRemote a) {
+  return a.arg;
+}
+struct ncclFlyGinLocal {
+  bool isCounter;
+  ncclGinCounter_t counter;
+};
+static __device__ __forceinline__ bool ncclGin_isCounter(ncclFlyGinLocal a) {
+  return a.isCounter;
+}
+static __device__ __forceinline__ ncclGinCounter_t ncclGin_getCounterId(ncclGin const&, ncclFlyGinLocal a) {
+  return a.counter;
+}
 
-static __device__ __forceinline__ ncclFlyGinRemote ncclFlyRemote(ncclGin_C const* net, bool isSignal,
-    ncclGinSignal_t signalId, ncclGinSignalOp_t op, uint64_t arg) {
+static __device__ __forceinline__ ncclFlyGinRemote ncclFlyRemote(
+  ncclGin_C const* net, bool isSignal, ncclGinSignal_t signalId, ncclGinSignalOp_t op, uint64_t arg) {
   ncclFlyGinRemote r{};
   r.signal.type = isSignal ? NCCL_GIN_SIGNAL_TYPE_INDEXED : NCCL_GIN_SIGNAL_TYPE_NONE;
-  if (isSignal) { r.signal.indexedSignal.signalId = signalId; r.signal.isStrong = net->comm.ginStrongLegacySignals; }
-  r.op = op; r.arg = arg;
+  if (isSignal) {
+    r.signal.indexedSignal.signalId = signalId;
+    r.signal.isStrong = net->comm.ginStrongLegacySignals;
+  }
+  r.op = op;
+  r.arg = arg;
   return r;
 }
 
 static __device__ inline void ncclGin_C_init(ncclGin_C* net, unsigned backendMask, ncclDevComm const& comm, int ctx) {
   ::new (net) ncclGin_C(comm, backendMask, ctx, NCCL_GIN_RESOURCE_SHARING_GPU);
 }
-static __device__ inline void ncclGin_C_initWithResourceSharingMode(ncclGin_C* net, unsigned backendMask,
-    ncclDevComm const& comm, int ctx, ncclGinResourceSharingMode rsm) {
+static __device__ inline void ncclGin_C_initWithResourceSharingMode(
+  ncclGin_C* net, unsigned backendMask, ncclDevComm const& comm, int ctx, ncclGinResourceSharingMode rsm) {
   ::new (net) ncclGin_C(comm, backendMask, ctx, rsm);
 }
-static __device__ inline uint64_t ncclGinReadSignal(ncclGin_C* net, ncclGinSignal_t s, int bits, cuda::memory_order ord) {
+static __device__ inline uint64_t ncclGinReadSignal(ncclGin_C* net, ncclGinSignal_t s, int bits,
+                                                    cuda::memory_order ord) {
   return static_cast<ncclGin const&>(*net).readSignal(s, bits, ord);
 }
-static __device__ inline uint64_t ncclGinReadCounter(ncclGin_C* net, ncclGinCounter_t c, int bits, cuda::memory_order ord) {
+static __device__ inline uint64_t ncclGinReadCounter(ncclGin_C* net, ncclGinCounter_t c, int bits,
+                                                     cuda::memory_order ord) {
   return static_cast<ncclGin const&>(*net).readCounter(c, bits, ord);
 }
 static __device__ inline void ncclGinResetSignal(ncclGin_C* net, ncclGinSignal_t s) {
@@ -82,37 +106,52 @@ static __device__ inline uint64_t* ncclGinGetSignalShadowPtr(ncclGin_C* net, ncc
   return static_cast<ncclGin const&>(*net).getSignalShadowPtr(s);
 }
 static __device__ inline void ncclGinPut(ncclGin_C* net, ncclTeam team, int peer, ncclWindow_t dstWin, size_t dstOffset,
-    ncclWindow_t srcWin, size_t srcOffset, size_t bytes, bool isSignal, ncclGinSignal_t signalId,
-    ncclGinSignalOp_t signalOp, uint64_t signalOpArg, bool isCounter, ncclGinCounter_t counterId, ncclCoopAny coop,
-    bool isDescriptor, ncclGinDescriptorSmem* descriptor, cuda::thread_scope givenRelease,
-    cuda::thread_scope requiredRelease) {
-  (void)isDescriptor; (void)descriptor;  /* callers always pass false/nullptr */
+                                         ncclWindow_t srcWin, size_t srcOffset, size_t bytes, bool isSignal,
+                                         ncclGinSignal_t signalId, ncclGinSignalOp_t signalOp, uint64_t signalOpArg,
+                                         bool isCounter, ncclGinCounter_t counterId, ncclCoopAny coop,
+                                         bool isDescriptor, ncclGinDescriptorSmem* descriptor,
+                                         cuda::thread_scope givenRelease, cuda::thread_scope requiredRelease) {
+  (void)isDescriptor;
+  (void)descriptor;  /* callers always pass false/nullptr */
   static_cast<ncclGin const&>(*net).put(team, peer, dstWin, dstOffset, srcWin, srcOffset, bytes,
-      ncclFlyRemote(net, isSignal, signalId, signalOp, signalOpArg), ncclFlyGinLocal{isCounter, counterId},
-      coop, ncclGin_None{}, givenRelease, requiredRelease);
+                                        ncclFlyRemote(net, isSignal, signalId, signalOp, signalOpArg),
+                                        ncclFlyGinLocal{isCounter, counterId}, coop, ncclGin_None{}, givenRelease,
+                                        requiredRelease);
 }
 static __device__ inline void ncclGinPutValue(ncclGin_C* net, ncclTeam team, int peer, ncclWindow_t dstWin,
-    size_t dstOffset, uint64_t value, size_t size, bool isSignal, ncclGinSignal_t signalId,
-    ncclGinSignalOp_t signalOp, uint64_t signalOpArg, ncclCoopAny coop, bool isDescriptor,
-    ncclGinDescriptorSmem* descriptor, cuda::thread_scope givenRelease, cuda::thread_scope requiredRelease) {
-  (void)isDescriptor; (void)descriptor;
+                                              size_t dstOffset, uint64_t value, size_t size, bool isSignal,
+                                              ncclGinSignal_t signalId, ncclGinSignalOp_t signalOp,
+                                              uint64_t signalOpArg, ncclCoopAny coop, bool isDescriptor,
+                                              ncclGinDescriptorSmem* descriptor, cuda::thread_scope givenRelease,
+                                              cuda::thread_scope requiredRelease) {
+  (void)isDescriptor;
+  (void)descriptor;
   auto const& g = static_cast<ncclGin const&>(*net);
   auto ra = ncclFlyRemote(net, isSignal, signalId, signalOp, signalOpArg);
   switch (size) {
-  case 1: g.putValue(team, peer, dstWin, dstOffset, (uint8_t)value,  ra, coop, ncclGin_None{}, givenRelease, requiredRelease); break;
-  case 2: g.putValue(team, peer, dstWin, dstOffset, (uint16_t)value, ra, coop, ncclGin_None{}, givenRelease, requiredRelease); break;
-  case 4: g.putValue(team, peer, dstWin, dstOffset, (uint32_t)value, ra, coop, ncclGin_None{}, givenRelease, requiredRelease); break;
-  case 8: g.putValue(team, peer, dstWin, dstOffset, (uint64_t)value, ra, coop, ncclGin_None{}, givenRelease, requiredRelease); break;
-  default: __builtin_unreachable();
+  case 1:
+    g.putValue(team, peer, dstWin, dstOffset, (uint8_t)value, ra, coop, ncclGin_None{}, givenRelease, requiredRelease);
+    break;
+  case 2:
+    g.putValue(team, peer, dstWin, dstOffset, (uint16_t)value, ra, coop, ncclGin_None{}, givenRelease, requiredRelease);
+    break;
+  case 4:
+    g.putValue(team, peer, dstWin, dstOffset, (uint32_t)value, ra, coop, ncclGin_None{}, givenRelease, requiredRelease);
+    break;
+  case 8:
+  default:
+    g.putValue(team, peer, dstWin, dstOffset, (uint64_t)value, ra, coop, ncclGin_None{}, givenRelease, requiredRelease);
+    break;
   }
 }
 static __device__ inline void ncclGinSignal(ncclGin_C* net, ncclTeam team, int peer, bool isSignal,
-    ncclGinSignal_t signalId, ncclGinSignalOp_t signalOp, uint64_t signalOpArg, ncclCoopAny coop,
-    bool isDescriptor, ncclGinDescriptorSmem* descriptor, cuda::thread_scope givenRelease,
-    cuda::thread_scope requiredRelease) {
-  (void)isDescriptor; (void)descriptor;
+                                            ncclGinSignal_t signalId, ncclGinSignalOp_t signalOp, uint64_t signalOpArg,
+                                            ncclCoopAny coop, bool isDescriptor, ncclGinDescriptorSmem* descriptor,
+                                            cuda::thread_scope givenRelease, cuda::thread_scope requiredRelease) {
+  (void)isDescriptor;
+  (void)descriptor;
   static_cast<ncclGin const&>(*net).signal(team, peer, ncclFlyRemote(net, isSignal, signalId, signalOp, signalOpArg),
-      coop, ncclGin_None{}, givenRelease, requiredRelease);
+                                           coop, ncclGin_None{}, givenRelease, requiredRelease);
 }
 #endif /* FLYDSL_GIN_COMPAT_2327 */
 
@@ -328,57 +367,40 @@ NCCL_IR_DEFINE_API_ALL_TYPES(ncclLocalReduceSumCopy)
  */
 static __device__ inline cuda::memory_order ncclIrOrder(int o) {
   switch (o) {
-    case 0:  return cuda::memory_order_relaxed;
-    case 2:  return cuda::memory_order_acquire;
-    case 3:  return cuda::memory_order_release;
-    case 4:  return cuda::memory_order_acq_rel;
-    case 5:  return cuda::memory_order_seq_cst;
-    default: return cuda::memory_order_seq_cst;
+  case 0:
+    return cuda::memory_order_relaxed;
+  case 2:
+    return cuda::memory_order_acquire;
+  case 3:
+    return cuda::memory_order_release;
+  case 4:
+    return cuda::memory_order_acq_rel;
+  case 5:
+    return cuda::memory_order_seq_cst;
+  default:
+    return cuda::memory_order_seq_cst;
   }
 }
 
-NCCL_IR_EXPORT void ncclLsaBarrierSessionInit_P(ncclLsaBarrierSession_C* session,
-                                                const ncclCoopAny* coop,
-                                                const ncclDevComm* comm,
-                                                int teamRank, int teamNRanks, int teamStride,
-                                                ncclLsaBarrierHandle handle,
-                                                uint32_t index) {
-  ncclTeam team;
-  team.rank   = teamRank;
-  team.nRanks = teamNRanks;
-  team.stride = teamStride;
-  ::new (&(session->bar)) ncclLsaBarrierSession<ncclCoopAny>(
-      *coop, *comm, team, handle, index, /*multimem=*/false, ncclMultimemHandle{});
-}
-
-NCCL_IR_EXPORT void ncclLsaBarrierSessionArrive_P(ncclLsaBarrierSession_C* session,
-                                                  const ncclCoopAny* coop, int order) {
+NCCL_IR_EXPORT void ncclLsaBarrierSessionArrive_P(ncclLsaBarrierSession_C* session, const ncclCoopAny* coop,
+                                                  int order) {
   session->bar.arrive(*coop, ncclIrOrder(order));
 }
 
-NCCL_IR_EXPORT void ncclLsaBarrierSessionWait_P(ncclLsaBarrierSession_C* session,
-                                                const ncclCoopAny* coop, int order) {
+NCCL_IR_EXPORT void ncclLsaBarrierSessionWait_P(ncclLsaBarrierSession_C* session, const ncclCoopAny* coop, int order) {
   session->bar.wait(*coop, ncclIrOrder(order));
 }
 
-NCCL_IR_EXPORT void ncclLsaBarrierSessionSync_P(ncclLsaBarrierSession_C* session,
-                                                const ncclCoopAny* coop, int order) {
+NCCL_IR_EXPORT void ncclLsaBarrierSessionSync_P(ncclLsaBarrierSession_C* session, const ncclCoopAny* coop, int order) {
   session->bar.sync(*coop, ncclIrOrder(order));
-}
-
-/* Callers allocate the session; they need its size without mirroring the
- * layout in Python. */
-NCCL_IR_EXPORT size_t ncclLsaBarrierSession_C_sizeof() {
-  return sizeof(ncclLsaBarrierSession_C);
 }
 
 /* ---- barrier handle, out-pointer form ----
  *
- * ncclDevComm_LsaBarrier() is declared but never defined, and returns the
- * handle BY VALUE. These write it through an out-pointer instead.
+ * ncclDevComm_LsaBarrier() is not exported and returns the handle by value.
+ * These write it through an out-pointer instead.
  */
-NCCL_IR_EXPORT void ncclDevComm_LsaBarrier_P(ncclDevComm const* comm,
-                                             ncclLsaBarrierHandle* out) {
+NCCL_IR_EXPORT void ncclDevComm_LsaBarrier_P(ncclDevComm const* comm, ncclLsaBarrierHandle* out) {
   *out = comm->lsaBarrier;
 }
 
@@ -388,13 +410,9 @@ NCCL_IR_EXPORT size_t ncclLsaBarrierHandle_sizeof() {
 
 /* Session init taking the handle by pointer, so Python never mirrors the
  * struct layout -- it just allocates sizeof() bytes of device scratch. */
-NCCL_IR_EXPORT void ncclLsaBarrierSessionInitH_P(
-    ncclLsaBarrierSession_C* session,
-    const ncclCoopAny* coop,
-    const ncclDevComm* comm,
-    int teamNRanks, int teamRank, int teamStride,
-    const ncclLsaBarrierHandle* handle,
-    uint32_t index) {
+NCCL_IR_EXPORT void ncclLsaBarrierSessionInitH_P(ncclLsaBarrierSession_C* session, const ncclCoopAny* coop,
+                                                 const ncclDevComm* comm, int teamNRanks, int teamRank, int teamStride,
+                                                 const ncclLsaBarrierHandle* handle, uint32_t index) {
   /* Argument order MATCHES struct ncclTeam { int nRanks, rank, stride; }
      (core.h:47) and the FlyDSL ABI table. Taking rank first silently built
      a team with rank/nRanks swapped: at 2 ranks it still released, at 3-4
@@ -403,13 +421,9 @@ NCCL_IR_EXPORT void ncclLsaBarrierSessionInitH_P(
   team.nRanks = teamNRanks;
   team.rank = teamRank;
   team.stride = teamStride;
-  ::new (&(session->bar)) ncclLsaBarrierSession<ncclCoopAny>(
-      *coop, *comm, team, *handle, index, /*multimem=*/false,
-      ncclMultimemHandle{});
+  ::new (&(session->bar))
+    ncclLsaBarrierSession<ncclCoopAny>(*coop, *comm, team, *handle, index, /*multimem=*/false, ncclMultimemHandle{});
 }
-
-#endif //  __CUDACC__
-
 
 /* ---- multimem accessors (added for the FlyDSL binding) ----------------
  * ncclMultimemHandle is { void* mcBasePtr }: a single pointer. Flattening
@@ -417,49 +431,38 @@ NCCL_IR_EXPORT void ncclLsaBarrierSessionInitH_P(
  * C-ABI FFI can express. The stock entry points take or return the struct
  * by value and are therefore unbindable.
  */
-NCCL_IR_EXPORT void ncclDevComm_LsaMultimem_P(
-    ncclDevComm const* comm, unsigned long long* outMcBasePtr) {
-  /* Read the field DIRECTLY (comm__types.h:44). ncclDevComm_LsaMultimem is
-     declared in the wrapper header but never DEFINED anywhere -- same class
-     as the ncclDevComm_* accessors in defect 1. Calling it leaves an
-     undefined symbol in the bitcode, which only shows up once something
-     else forces the module to be serialized: MLIR aborts in
-     ModuleToObject::run with no diagnostic. */
+NCCL_IR_EXPORT void ncclDevComm_LsaMultimem_P(ncclDevComm const* comm, unsigned long long* outMcBasePtr) {
+  /* Read the field directly: ncclDevComm_LsaMultimem is not exported, and a
+     call to it leaves an undefined symbol that MLIR's ModuleToObject aborts
+     on with no diagnostic. */
   *outMcBasePtr = (unsigned long long)(uintptr_t)comm->lsaMultimem.mcBasePtr;
 }
 
-NCCL_IR_EXPORT void* ncclGetMultimemPointer_P(
-    ncclWindow_t w, size_t offset, unsigned long long mcBasePtr) {
+NCCL_IR_EXPORT void* ncclGetMultimemPointer_P(ncclWindow_t w, size_t offset, unsigned long long mcBasePtr) {
   ncclMultimemHandle mm;
   mm.mcBasePtr = (void*)(uintptr_t)mcBasePtr;
   return ncclGetMultimemPointer(w, offset, mm);
 }
 
-NCCL_IR_EXPORT void* ncclGetLsaMultimemPointer_X(
-    ncclWindow_t w, size_t offset, ncclDevComm const* comm) {
+NCCL_IR_EXPORT void* ncclGetLsaMultimemPointer_X(ncclWindow_t w, size_t offset, ncclDevComm const* comm) {
   return ncclGetLsaMultimemPointer(w, offset, *comm);
 }
-
 
 /* ---- resource-buffer pointer accessors (FlyDSL binding) ---------------
  * core.h declares these NCCL_IR_EXTERN_C, but each takes ncclDevComm by
  * REFERENCE and two take an aggregate by value, so none are callable from a
  * scalar FFI. These wrappers take a pointer and flatten the aggregates.
  */
-NCCL_IR_EXPORT void* ncclGetResourceBufferLocalPointer_X(
-    ncclDevComm const* comm, unsigned int handle) {
+NCCL_IR_EXPORT void* ncclGetResourceBufferLocalPointer_X(ncclDevComm const* comm, unsigned int handle) {
   return ncclGetResourceBufferLocalPointer(*comm, (ncclDevResourceHandle)handle);
 }
 
-NCCL_IR_EXPORT void* ncclGetResourceBufferLsaPointer_X(
-    ncclDevComm const* comm, unsigned int handle, int peer) {
-  return ncclGetResourceBufferLsaPointer(*comm, (ncclDevResourceHandle)handle,
-                                         peer);
+NCCL_IR_EXPORT void* ncclGetResourceBufferLsaPointer_X(ncclDevComm const* comm, unsigned int handle, int peer) {
+  return ncclGetResourceBufferLsaPointer(*comm, (ncclDevResourceHandle)handle, peer);
 }
 
-NCCL_IR_EXPORT void* ncclGetResourceBufferPeerPointer_X(
-    ncclDevComm const* comm, unsigned int handle,
-    int teamNRanks, int teamRank, int teamStride, int peer) {
+NCCL_IR_EXPORT void* ncclGetResourceBufferPeerPointer_X(ncclDevComm const* comm, unsigned int handle, int teamNRanks,
+                                                        int teamRank, int teamStride, int peer) {
   /* struct ncclTeam { int nRanks, rank, stride; } -- core.h:47. nRanks FIRST;
      taking rank first silently builds a degenerate team that still works at
      2 ranks and hangs above that. */
@@ -467,13 +470,11 @@ NCCL_IR_EXPORT void* ncclGetResourceBufferPeerPointer_X(
   team.nRanks = teamNRanks;
   team.rank = teamRank;
   team.stride = teamStride;
-  return ncclGetResourceBufferPeerPointer(*comm, (ncclDevResourceHandle)handle,
-                                          team, peer);
+  return ncclGetResourceBufferPeerPointer(*comm, (ncclDevResourceHandle)handle, team, peer);
 }
 /* No ncclGetResourceBuffer{,Lsa}MultimemPointer shims: core.h builds those on
  * CUDA only (no AMD target has multimem, so they would return an unmapped
  * multicast address). */
-
 
 /* ---- GIN layer 1: context, signals, counters, flush (FlyDSL binding) ----
  * gin.h declares these NCCL_IR_EXTERN_C already; what makes them unbindable
@@ -489,13 +490,6 @@ NCCL_IR_EXPORT unsigned long long ncclGin_C_sizeof() {
   return (unsigned long long)sizeof(ncclGin_C);
 }
 
-/* The backend mask is a COMPILE-TIME expression over which GIN backends were
-   enabled in this build (gin_device_common.h:73). A caller cannot guess it:
-   ncclGinCallImpl switches on ctx.backend and guards every case with
-   __builtin_unreachable() when that backend bit is absent from the mask, so
-   passing 0xFFFFFFFF selects a case compiled out of existence -- undefined
-   behaviour that surfaces as HIP 700 on the first real GIN call. Export the
-   true value so bindings use it instead of inventing one. */
 /* Read back what the constructor derived. ResetSignal indexes
    ((ncclGinProxyGpuCtx_t*)handle)[contextId] with no validity check
    (gin_proxy.h:396), so these four values decide whether it faults. */
@@ -516,34 +510,28 @@ NCCL_IR_EXPORT unsigned long long ncclGin_C_signalShadows_P(ncclGin_C const* net
    (gin_device_common.h:86 -> GPU=0, CTA=1, THREAD=2). The plain
    ncclGin_C_init constructor defaults it; this exposes the explicit form so
    a caller can match the upstream sequence exactly. */
-NCCL_IR_EXPORT void ncclGin_C_initRSM_P(
-    ncclGin_C* net, unsigned int backendMask, ncclDevComm const* comm,
-    int contextIndex, int resourceSharingMode) {
-  ncclGin_C_initWithResourceSharingMode(
-      net, backendMask, *comm, contextIndex,
-      (ncclGinResourceSharingMode)resourceSharingMode);
+NCCL_IR_EXPORT void ncclGin_C_initRSM_P(ncclGin_C* net, unsigned int backendMask, ncclDevComm const* comm,
+                                        int contextIndex, int resourceSharingMode) {
+  ncclGin_C_initWithResourceSharingMode(net, backendMask, *comm, contextIndex,
+                                        (ncclGinResourceSharingMode)resourceSharingMode);
 }
 
+/* The GIN backends compiled into this bitcode; ncclGinCallImpl treats any other backend as unreachable. */
 NCCL_IR_EXPORT unsigned int ncclGin_BackendMaskAll() {
   return (unsigned int)NCCL_GIN_BACKEND_MASK_ALL;
 }
 
-NCCL_IR_EXPORT void ncclGin_C_init_P(
-    ncclGin_C* net, unsigned int backendMask, ncclDevComm const* comm,
-    int contextIndex) {
+NCCL_IR_EXPORT void ncclGin_C_init_P(ncclGin_C* net, unsigned int backendMask, ncclDevComm const* comm,
+                                     int contextIndex) {
   ncclGin_C_init(net, backendMask, *comm, contextIndex);
 }
 
-NCCL_IR_EXPORT unsigned long long ncclGinReadSignal_P(
-    ncclGin_C* net, unsigned int signal, int bits, int ord) {
-  return (unsigned long long)ncclGinReadSignal(
-      net, (ncclGinSignal_t)signal, bits, (cuda::memory_order)ord);
+NCCL_IR_EXPORT unsigned long long ncclGinReadSignal_P(ncclGin_C* net, unsigned int signal, int bits, int ord) {
+  return (unsigned long long)ncclGinReadSignal(net, (ncclGinSignal_t)signal, bits, ncclIrOrder(ord));
 }
 
-NCCL_IR_EXPORT unsigned long long ncclGinReadCounter_P(
-    ncclGin_C* net, unsigned int counter, int bits, int ord) {
-  return (unsigned long long)ncclGinReadCounter(
-      net, (ncclGinCounter_t)counter, bits, (cuda::memory_order)ord);
+NCCL_IR_EXPORT unsigned long long ncclGinReadCounter_P(ncclGin_C* net, unsigned int counter, int bits, int ord) {
+  return (unsigned long long)ncclGinReadCounter(net, (ncclGinCounter_t)counter, bits, ncclIrOrder(ord));
 }
 
 NCCL_IR_EXPORT void ncclGinResetSignal_P(ncclGin_C* net, unsigned int signal) {
@@ -554,32 +542,23 @@ NCCL_IR_EXPORT void ncclGinResetCounter_P(ncclGin_C* net, unsigned int counter) 
   ncclGinResetCounter(net, (ncclGinCounter_t)counter);
 }
 
-NCCL_IR_EXPORT void ncclGinFlush_P(
-    ncclGin_C* net, ncclCoopAny const* coop, int ord) {
-  ncclGinFlush(net, *coop, (cuda::memory_order)ord);
+NCCL_IR_EXPORT void ncclGinFlush_P(ncclGin_C* net, ncclCoopAny const* coop, int ord) {
+  ncclGinFlush(net, *coop, ncclIrOrder(ord));
 }
 
-NCCL_IR_EXPORT void ncclGinWaitSignal_P(
-    ncclGin_C* net, ncclCoopAny const* coop, unsigned int signal,
-    unsigned long long least, int bits, int ord) {
-  ncclGinWaitSignal(net, *coop, (ncclGinSignal_t)signal,
-                    (uint64_t)least, bits, (cuda::memory_order)ord);
+NCCL_IR_EXPORT void ncclGinWaitSignal_P(ncclGin_C* net, ncclCoopAny const* coop, unsigned int signal,
+                                        unsigned long long least, int bits, int ord) {
+  ncclGinWaitSignal(net, *coop, (ncclGinSignal_t)signal, (uint64_t)least, bits, ncclIrOrder(ord));
 }
 
-NCCL_IR_EXPORT void ncclGinWaitCounter_P(
-    ncclGin_C* net, ncclCoopAny const* coop, unsigned int counter,
-    unsigned long long least, int bits, int ord) {
-  ncclGinWaitCounter(net, *coop, (ncclGinCounter_t)counter,
-                     (uint64_t)least, bits, (cuda::memory_order)ord);
+NCCL_IR_EXPORT void ncclGinWaitCounter_P(ncclGin_C* net, ncclCoopAny const* coop, unsigned int counter,
+                                         unsigned long long least, int bits, int ord) {
+  ncclGinWaitCounter(net, *coop, (ncclGinCounter_t)counter, (uint64_t)least, bits, ncclIrOrder(ord));
 }
 
-NCCL_IR_EXPORT unsigned long long ncclGinGetSignalShadowPtr_P(
-    ncclGin_C* net, unsigned int signal) {
-  return (unsigned long long)(uintptr_t)ncclGinGetSignalShadowPtr(
-      net, (ncclGinSignal_t)signal);
+NCCL_IR_EXPORT unsigned long long ncclGinGetSignalShadowPtr_P(ncclGin_C* net, unsigned int signal) {
+  return (unsigned long long)(uintptr_t)ncclGinGetSignalShadowPtr(net, (ncclGinSignal_t)signal);
 }
-
-#endif // _NCCL_DEVICE_WRAPPER__IMPL_H_
 
 /* ---- GIN layer 2: data movement -------------------------------------- *
  * PutValue / Put / Signal take ncclTeam and ncclCoopAny by value and two
@@ -587,72 +566,45 @@ NCCL_IR_EXPORT unsigned long long ncclGinGetSignalShadowPtr_P(
  * ncclTeam field order is {nRanks, rank, stride} per core.h:47.
  */
 
-NCCL_IR_EXPORT void ncclGinPutValue_P(
-    ncclGin_C* net,
-    int teamNRanks, int teamRank, int teamStride,
-    int peer,
-    ncclWindow_t dstWin, unsigned long long dstOffset,
-    unsigned long long value, unsigned long long size,
-    int isSignal, unsigned int signalId, int signalOp,
-    unsigned long long signalOpArg,
-    ncclCoopAny const* coop,
-    int givenRelease, int requiredRelease) {
+NCCL_IR_EXPORT void ncclGinPutValue_P(ncclGin_C* net, int teamNRanks, int teamRank, int teamStride, int peer,
+                                      ncclWindow_t dstWin, unsigned long long dstOffset, unsigned long long value,
+                                      unsigned long long size, int isSignal, unsigned int signalId, int signalOp,
+                                      unsigned long long signalOpArg, ncclCoopAny const* coop, int givenRelease,
+                                      int requiredRelease) {
   ncclTeam team;
   team.nRanks = teamNRanks;
-  team.rank   = teamRank;
+  team.rank = teamRank;
   team.stride = teamStride;
-  ncclGinPutValue(net, team, peer, dstWin, (size_t)dstOffset,
-                  (uint64_t)value, (size_t)size,
-                  isSignal != 0, (ncclGinSignal_t)signalId,
-                  (ncclGinSignalOp_t)signalOp, (uint64_t)signalOpArg,
-                  *coop, false, nullptr,
-                  (cuda::thread_scope)givenRelease,
-                  (cuda::thread_scope)requiredRelease);
+  ncclGinPutValue(net, team, peer, dstWin, (size_t)dstOffset, (uint64_t)value, (size_t)size, isSignal != 0,
+                  (ncclGinSignal_t)signalId, (ncclGinSignalOp_t)signalOp, (uint64_t)signalOpArg, *coop, false, nullptr,
+                  (cuda::thread_scope)givenRelease, (cuda::thread_scope)requiredRelease);
 }
 
-NCCL_IR_EXPORT void ncclGinPut_P(
-    ncclGin_C* net,
-    int teamNRanks, int teamRank, int teamStride,
-    int peer,
-    ncclWindow_t dstWin, unsigned long long dstOffset,
-    ncclWindow_t srcWin, unsigned long long srcOffset,
-    unsigned long long bytes,
-    int isSignal, unsigned int signalId, int signalOp,
-    unsigned long long signalOpArg,
-    int isCounter, unsigned int counterId,
-    ncclCoopAny const* coop,
-    int givenRelease, int requiredRelease) {
+NCCL_IR_EXPORT void ncclGinPut_P(ncclGin_C* net, int teamNRanks, int teamRank, int teamStride, int peer,
+                                 ncclWindow_t dstWin, unsigned long long dstOffset, ncclWindow_t srcWin,
+                                 unsigned long long srcOffset, unsigned long long bytes, int isSignal,
+                                 unsigned int signalId, int signalOp, unsigned long long signalOpArg, int isCounter,
+                                 unsigned int counterId, ncclCoopAny const* coop, int givenRelease,
+                                 int requiredRelease) {
   ncclTeam team;
   team.nRanks = teamNRanks;
-  team.rank   = teamRank;
+  team.rank = teamRank;
   team.stride = teamStride;
-  ncclGinPut(net, team, peer, dstWin, (size_t)dstOffset,
-             srcWin, (size_t)srcOffset, (size_t)bytes,
-             isSignal != 0, (ncclGinSignal_t)signalId,
-             (ncclGinSignalOp_t)signalOp, (uint64_t)signalOpArg,
-             isCounter != 0, (ncclGinCounter_t)counterId,
-             *coop, false, nullptr,
-             (cuda::thread_scope)givenRelease,
+  ncclGinPut(net, team, peer, dstWin, (size_t)dstOffset, srcWin, (size_t)srcOffset, (size_t)bytes, isSignal != 0,
+             (ncclGinSignal_t)signalId, (ncclGinSignalOp_t)signalOp, (uint64_t)signalOpArg, isCounter != 0,
+             (ncclGinCounter_t)counterId, *coop, false, nullptr, (cuda::thread_scope)givenRelease,
              (cuda::thread_scope)requiredRelease);
 }
 
-NCCL_IR_EXPORT void ncclGinSignal_P(
-    ncclGin_C* net,
-    int teamNRanks, int teamRank, int teamStride,
-    int peer,
-    int isSignal, unsigned int signalId, int signalOp,
-    unsigned long long signalOpArg,
-    ncclCoopAny const* coop,
-    int givenRelease, int requiredRelease) {
+NCCL_IR_EXPORT void ncclGinSignal_P(ncclGin_C* net, int teamNRanks, int teamRank, int teamStride, int peer,
+                                    int isSignal, unsigned int signalId, int signalOp, unsigned long long signalOpArg,
+                                    ncclCoopAny const* coop, int givenRelease, int requiredRelease) {
   ncclTeam team;
   team.nRanks = teamNRanks;
-  team.rank   = teamRank;
+  team.rank = teamRank;
   team.stride = teamStride;
-  ncclGinSignal(net, team, peer,
-                isSignal != 0, (ncclGinSignal_t)signalId,
-                (ncclGinSignalOp_t)signalOp, (uint64_t)signalOpArg,
-                *coop, false, nullptr,
-                (cuda::thread_scope)givenRelease,
+  ncclGinSignal(net, team, peer, isSignal != 0, (ncclGinSignal_t)signalId, (ncclGinSignalOp_t)signalOp,
+                (uint64_t)signalOpArg, *coop, false, nullptr, (cuda::thread_scope)givenRelease,
                 (cuda::thread_scope)requiredRelease);
 }
 
@@ -676,91 +628,75 @@ NCCL_IR_EXPORT int ncclDevComm_WorldTeam_Stride_P(ncclDevComm const* comm) {
  * Sessions are NOT copyable (barrier.h:31): give each thread its own storage.
  */
 
-NCCL_IR_EXPORT unsigned long long ncclGinBarrierSession_C_sizeof() {
-  return (unsigned long long)sizeof(ncclGinBarrierSession_C);
-}
-NCCL_IR_EXPORT unsigned long long ncclBarrierSession_C_sizeof() {
-  return (unsigned long long)sizeof(ncclBarrierSession_C);
-}
-
-NCCL_IR_EXPORT void ncclGinBarrierSessionInit_P(
-    ncclGinBarrierSession_C* session,
-    ncclCoopAny const* coop,
-    ncclGin_C const* net,
-    int teamNRanks, int teamRank, int teamStride,
-    unsigned int handleSignal0, unsigned int handleUnused,
-    unsigned int index) {
+NCCL_IR_EXPORT void ncclGinBarrierSessionInit_P(ncclGinBarrierSession_C* session, ncclCoopAny const* coop,
+                                                ncclGin_C const* net, int teamNRanks, int teamRank, int teamStride,
+                                                unsigned int handleSignal0, unsigned int handleUnused,
+                                                unsigned int index) {
   ncclTeam team;
   team.nRanks = teamNRanks;
-  team.rank   = teamRank;
+  team.rank = teamRank;
   team.stride = teamStride;
   ncclGinBarrierHandle handle;
   handle.signal0 = (ncclGinSignal_t)handleSignal0;
-  handle.unused  = (ncclDevResourceHandle_t)handleUnused;
+  handle.unused = (ncclDevResourceHandle_t)handleUnused;
   /* Call the C++ API directly rather than the by-value wrapper: routing
      through it keeps a %"struct.ncclCoopAny::Storage"-by-value function
      alive in the bitcode, which AMDGPU codegen cannot lower. Body mirrors
-     nccl_device_wrapper__impl.h:168-177. */
-  ::new (&(session->bar)) ncclGinBarrierSession<ncclCoopAny>(
-      *coop, reinterpret_cast<ncclGin const&>(*net), team, handle, index);
+     ncclGinBarrierSessionInit above. */
+  ::new (&(session->bar))
+    ncclGinBarrierSession<ncclCoopAny>(*coop, reinterpret_cast<ncclGin const&>(*net), team, handle, index);
 }
 
-NCCL_IR_EXPORT void ncclGinBarrierSessionSync_P(
-    ncclGinBarrierSession_C* session,
-    ncclCoopAny const* coop,
-    int order,
-    unsigned int fence) {
-  session->bar.sync(*coop, (cuda::memory_order)order,
-                    (ncclGinFenceLevel)fence);
+NCCL_IR_EXPORT void ncclGinBarrierSessionSync_P(ncclGinBarrierSession_C* session, ncclCoopAny const* coop, int order,
+                                                unsigned int fence) {
+  session->bar.sync(*coop, ncclIrOrder(order), (ncclGinFenceLevel)fence);
 }
 
-NCCL_IR_EXPORT void ncclBarrierSessionInit_P(
-    ncclBarrierSession_C* session,
-    ncclCoopAny const* coop,
-    int innerNRanks, int innerRank, int innerStride,
-    int outerNRanks, int outerRank, int outerStride,
-    ncclGin_C const* net,
-    ncclLsaBarrierHandle const* innerBar,
-    unsigned int outerSignal0, unsigned int outerUnused,
-    unsigned int index) {
+NCCL_IR_EXPORT void ncclBarrierSessionInit_P(ncclBarrierSession_C* session, ncclCoopAny const* coop, int innerNRanks,
+                                             int innerRank, int innerStride, int outerNRanks, int outerRank,
+                                             int outerStride, ncclGin_C const* net,
+                                             ncclLsaBarrierHandle const* innerBar, unsigned int outerSignal0,
+                                             unsigned int outerUnused, unsigned int index) {
   ncclTeam inner, outer;
-  inner.nRanks = innerNRanks; inner.rank = innerRank; inner.stride = innerStride;
-  outer.nRanks = outerNRanks; outer.rank = outerRank; outer.stride = outerStride;
+  inner.nRanks = innerNRanks;
+  inner.rank = innerRank;
+  inner.stride = innerStride;
+  outer.nRanks = outerNRanks;
+  outer.rank = outerRank;
+  outer.stride = outerStride;
   ncclGinBarrierHandle outerBar;
   outerBar.signal0 = (ncclGinSignal_t)outerSignal0;
-  outerBar.unused  = (ncclDevResourceHandle_t)outerUnused;
-  ::new (&(session->bar)) ncclBarrierSession<ncclCoopAny>(
-      *coop, inner, outer, reinterpret_cast<ncclGin const&>(*net),
-      *innerBar, outerBar, index);
+  outerBar.unused = (ncclDevResourceHandle_t)outerUnused;
+  ::new (&(session->bar)) ncclBarrierSession<ncclCoopAny>(*coop, inner, outer, reinterpret_cast<ncclGin const&>(*net),
+                                                          *innerBar, outerBar, index);
 }
 
-NCCL_IR_EXPORT void ncclBarrierSessionSync_P(
-    ncclBarrierSession_C* session,
-    ncclCoopAny const* coop,
-    int order,
-    unsigned int fence) {
-  session->bar.sync(*coop, (cuda::memory_order)order,
-                    (ncclGinFenceLevel)fence);
+NCCL_IR_EXPORT void ncclBarrierSessionSync_P(ncclBarrierSession_C* session, ncclCoopAny const* coop, int order,
+                                             unsigned int fence) {
+  session->bar.sync(*coop, ncclIrOrder(order), (ncclGinFenceLevel)fence);
 }
 
 /* Handle accessors: these live in the devcomm and are otherwise unreachable
    (same class as the LSA barrier handle). Flattened to two out-pointers. */
-NCCL_IR_EXPORT void ncclDevComm_WorldGinBarrier_P(
-    ncclDevComm const* comm, unsigned int* outSignal0, unsigned int* outUnused) {
+NCCL_IR_EXPORT void ncclDevComm_WorldGinBarrier_P(ncclDevComm const* comm, unsigned int* outSignal0,
+                                                  unsigned int* outUnused) {
   *outSignal0 = (unsigned int)comm->worldGinBarrier.signal0;
-  *outUnused  = (unsigned int)comm->worldGinBarrier.unused;
+  *outUnused = (unsigned int)comm->worldGinBarrier.unused;
 }
-NCCL_IR_EXPORT void ncclDevComm_RailGinBarrier_P(
-    ncclDevComm const* comm, unsigned int* outSignal0, unsigned int* outUnused) {
+NCCL_IR_EXPORT void ncclDevComm_RailGinBarrier_P(ncclDevComm const* comm, unsigned int* outSignal0,
+                                                 unsigned int* outUnused) {
   *outSignal0 = (unsigned int)comm->railGinBarrier.signal0;
-  *outUnused  = (unsigned int)comm->railGinBarrier.unused;
+  *outUnused = (unsigned int)comm->railGinBarrier.unused;
 }
-NCCL_IR_EXPORT void ncclDevComm_HybridRailGinBarrier_P(
-    ncclDevComm const* comm, unsigned int* outSignal0, unsigned int* outUnused) {
+NCCL_IR_EXPORT void ncclDevComm_HybridRailGinBarrier_P(ncclDevComm const* comm, unsigned int* outSignal0,
+                                                       unsigned int* outUnused) {
   *outSignal0 = (unsigned int)comm->hybridRailGinBarrier.signal0;
-  *outUnused  = (unsigned int)comm->hybridRailGinBarrier.unused;
+  *outUnused = (unsigned int)comm->hybridRailGinBarrier.unused;
 }
-NCCL_IR_EXPORT void ncclDevComm_HybridLsaBarrier_P(
-    ncclDevComm const* comm, ncclLsaBarrierHandle* out) {
+NCCL_IR_EXPORT void ncclDevComm_HybridLsaBarrier_P(ncclDevComm const* comm, ncclLsaBarrierHandle* out) {
   *out = comm->hybridLsaBarrier;
 }
+
+#endif //  __CUDACC__
+
+#endif // _NCCL_DEVICE_WRAPPER__IMPL_H_

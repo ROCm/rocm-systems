@@ -17,9 +17,6 @@ every test here skips rather than fails against a stock build:
   FFI *and* cannot be lowered by AMDGPU (``Unknown type!`` at
   ``ValueTypes.cpp:254``), so before the shims these were unreachable from
   FlyDSL by two independent mechanisms.
-
-``ncclLocalReduceSumCopy_F32_P`` is the ReduceCopy probe because it needs
-no window, team or communicator -- correctness is checkable on one GPU.
 """
 
 from __future__ import annotations
@@ -38,21 +35,15 @@ pytestmark = pytest.mark.skipif(
 
 DEVCOMM_SYMS = ["ncclDevComm_Rank", "ncclDevComm_NRanks",
                 "ncclDevComm_LsaRank", "ncclDevComm_LsaSize"]
-SHIM_SYMS = ["ncclLocalReduceSumCopy_F32_P"]
 # A by-value thunk and its _P shim, both in every build with the shim layer.
 BARRIER_SYMS = ["ncclLsaBarrierSessionArrive", "ncclLsaBarrierSessionArrive_P"]
 
 _HAVE_DEVCOMM = _bitcode.has_symbols(DEVCOMM_SYMS)
-_HAVE_SHIMS = _bitcode.has_symbols(SHIM_SYMS)
 _HAVE_BARRIER_SHIM = _bitcode.has_symbols(BARRIER_SYMS)
 
 needs_devcomm = pytest.mark.skipif(
     not _HAVE_DEVCOMM,
     reason="ncclDevComm_* absent: RCCL built without the NCCL_IR_EXPORT fix",
-)
-needs_shims = pytest.mark.skipif(
-    not _HAVE_SHIMS,
-    reason="ncclLocalReduceSumCopy_F32_P absent: not defined in bindings/ir",
 )
 needs_barrier_shim = pytest.mark.skipif(
     not _HAVE_BARRIER_SHIM,
@@ -150,107 +141,6 @@ def test_devcomm_accessors_are_not_reading_a_fixed_offset():
 
 
 # ---------------------------------------------------------------------------
-# [D] flat shim: ncclLocalReduceSumCopy_F32_P
-# ---------------------------------------------------------------------------
-
-@flyc.kernel
-def k_local_rsc(src_lo: fx.Int32, src_hi: fx.Int32,
-                dst_lo: fx.Int32, dst_hi: fx.Int32,
-                coop_lo: fx.Int32, coop_hi: fx.Int32,
-                n_src: fx.Int32, count: fx.Int32, displ: fx.Int32):
-    src = ops.recombine(src_lo, src_hi)
-    dst = ops.recombine(dst_lo, dst_hi)
-    coop = ops.recombine(coop_lo, coop_hi)
-    ops.coop_init_cta(coop)
-    ops.local_reduce_sum_copy_f32(
-        coop, n_src, src, fx.Uint64(fx.Uint32(displ)),
-        fx.Int32(1), dst, fx.Uint64(0), fx.Uint64(fx.Uint32(count)))
-
-
-@flyc.jit
-def launch_local_rsc(a: fx.Int32, b: fx.Int32, c: fx.Int32, d: fx.Int32,
-                     e: fx.Int32, f: fx.Int32, g: fx.Int32, h: fx.Int32,
-                     i: fx.Int32, stream: fx.Stream = fx.Stream(None)):
-    k_local_rsc(a, b, c, d, e, f, g, h, i).launch(
-        grid=(1, 1, 1), block=(256, 1, 1), stream=stream)
-
-
-def _run_local_rsc(slab_values, count):
-    """Reduce len(slab_values) slabs of `count` floats into one."""
-    n_src = len(slab_values)
-    # Built host-side and copied: this torch build's device-side slice-fill
-    # kernel raises hipErrorInvalidKernelFile on these nodes (torch/ROCm
-    # image mismatch, unrelated to RCCL).
-    host = torch.zeros(n_src * count, dtype=torch.float32)
-    for i, v in enumerate(slab_values):
-        host[i * count:(i + 1) * count] = float(v)
-    src = torch.zeros(n_src * count, dtype=torch.float32, device="cuda")
-    src.copy_(host)
-    dst = torch.zeros(count, dtype=torch.float32, device="cuda")
-    coop = torch.zeros(8, dtype=torch.int32, device="cuda")
-
-    slo, shi = ops.split_pointer(src.data_ptr())
-    dlo, dhi = ops.split_pointer(dst.data_ptr())
-    clo, chi = ops.split_pointer(coop.data_ptr())
-    launch_local_rsc(fx.Int32(slo), fx.Int32(shi), fx.Int32(dlo), fx.Int32(dhi),
-                     fx.Int32(clo), fx.Int32(chi), fx.Int32(n_src),
-                     fx.Int32(count), fx.Int32(count))
-    torch.cuda.synchronize()
-    return dst.cpu()
-
-
-@needs_shims
-@pytest.mark.parametrize(
-    "slabs,count",
-    [
-        ([1.0, 2.0, 3.0], 1024),     # 6.0 -- the canonical case
-        ([5.0], 1024),               # single slab: a copy, not a reduction
-        ([1.0, -1.0], 1024),         # sums to zero WITHOUT being untouched
-        ([2.0, 4.0, 8.0, 16.0], 512),  # 30.0, four slabs
-        ([0.5, 0.25], 256),          # 0.75, non-integral
-        ([3.0, 3.0, 3.0], 64),       # 9.0, count below one wave64 block
-    ],
-)
-def test_local_reduce_sum_copy_p(slabs, count):
-    """A by-value entry point, reached through its flat shim.
-
-    Note on the ``[1.0, -1.0]`` case: it sums to 0.0, which is also what an
-    untouched destination holds, so **this case alone cannot distinguish a
-    working shim from a no-op** -- mutation testing confirms it survives a
-    nDst=0 mutant that kills every other case here. It is kept because it
-    exercises signed accumulation (a shim that took absolute values, or
-    summed magnitudes, would fail it), not as a liveness check. Liveness is
-    established by the non-zero cases and by
-    ``test_local_reduce_sum_copy_p_is_not_a_noop``.
-    """
-    got = _run_local_rsc(slabs, count)
-    expected = float(sum(slabs))
-    assert got.numel() == count
-    assert got.unique().numel() == 1, (
-        f"non-uniform output, got {sorted(set(got.tolist()))[:6]}"
-    )
-    assert abs(float(got[0]) - expected) < 1e-5, (
-        f"got {float(got[0])}, expected {expected}"
-    )
-
-
-@needs_shims
-def test_local_reduce_sum_copy_p_is_not_a_noop():
-    """Explicitly exclude the degenerate pass.
-
-    A shim that did nothing would leave dst zeroed. Reducing slabs that
-    sum to a non-zero value proves the write happened; reducing a
-    different set proves the value tracks the input rather than being
-    constant.
-    """
-    a = _run_local_rsc([1.0, 2.0, 3.0], 128)
-    b = _run_local_rsc([10.0, 20.0], 128)
-    assert float(a[0]) == pytest.approx(6.0)
-    assert float(b[0]) == pytest.approx(30.0)
-    assert float(a[0]) != float(b[0])
-
-
-# ---------------------------------------------------------------------------
 # The fixes themselves, at the bitcode level
 # ---------------------------------------------------------------------------
 
@@ -300,9 +190,11 @@ def test_no_shim_takes_a_struct_by_value():
         capture_output=True, text=True, check=True,
     ).stdout
     defines = re.findall(r"^define\s+.*$", out, re.MULTILINE)
-    shims = [d for d in defines if "_P(" in d]
-    assert shims, "no _P shims found at all"
-    offenders = [d for d in shims if "struct." in d.split(")")[0]]
+    shims = [d for d in defines if re.search(r"@\w+_[PX]\(", d)]
+    assert shims, "no _P/_X shims found at all"
+    # A struct parameter prints as %struct... / %"struct...", an array as [N x T].
+    offenders = [d for d in shims
+                 if any(p.startswith(("%", "[")) for p in _bitcode._params(d))]
     assert not offenders, (
         f"{len(offenders)} shim(s) still take a struct by value; "
         f"first: {offenders[0][:140]}"

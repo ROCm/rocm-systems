@@ -10,9 +10,7 @@
 (``bindings/ir/CMakeLists.txt`` and the standalone ``bindings/ir/Makefile``)
 and has to match the ``NCCL_IR_EXPORT`` definitions in
 ``nccl_device_wrapper{,__impl}.h``.  A name missing from a list is silently
-internalized and dead-stripped.  The two lists agreed at the 14c0221 base;
-the shim commit on this branch then extended only the CMake copy, so the
-Makefile lacked all 50 ``_P``/``_X`` shims.  This test would have caught that.
+internalized and dead-stripped.
 
 The upstream by-value barrier-session thunks stay public (develop's
 ``test_barrier_session_exports`` requires it).  FlyDSL cannot call them: its
@@ -20,9 +18,7 @@ FFI is scalar-only and AMDGPU codegen has no lowering for a struct parameter.
 The binding table therefore binds only the ``_P`` shims, and ``slim_bitcode``
 internalizes everything else before FlyDSL links the module.
 
-Also checks that every symbol the FlyDSL binding table binds is public,
-except the one known gap (D5: ``ncclLocalReduceSumCopy_F32_P`` has no
-definition in the wrapper).
+Also checks that every symbol the FlyDSL binding table binds is public.
 """
 
 from __future__ import annotations
@@ -44,9 +40,6 @@ pytestmark = pytest.mark.skipif(
     not (_IR / "CMakeLists.txt").is_file(),
     reason="bindings/ir not present next to nccl4py (installed package?)",
 )
-
-#: Bound by the FlyDSL table but not defined by the wrapper yet (D5).
-KNOWN_UNDEFINED_BINDINGS = {"ncclLocalReduceSumCopy_F32_P"}
 
 #: Upstream barrier-session thunks that take ncclCoopAny / handles by value.
 BY_VALUE_BARRIER_THUNKS = {
@@ -147,7 +140,7 @@ def test_flydsl_table_binds_no_by_value_thunk():
 
 def test_flydsl_table_symbols_are_public():
     public = set(_cmake_public_api())
-    missing = sorted(set(_ops_symbols()) - public - KNOWN_UNDEFINED_BINDINGS)
+    missing = sorted(set(_ops_symbols()) - public)
     assert not missing, missing
 
 
@@ -165,8 +158,3 @@ def test_cuda_only_multimem_resource_pointers_stay_out():
         | _exported_definitions() | set(_ops_symbols()))
     assert not present, sorted(present)
 
-
-def test_known_gap_is_still_a_gap():
-    # When D5 is fixed (shim defined and listed), drop it from
-    # KNOWN_UNDEFINED_BINDINGS so the guard covers it again.
-    assert not (KNOWN_UNDEFINED_BINDINGS & set(_cmake_public_api()))

@@ -184,31 +184,6 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "args": [], "ret": "uint64", "pure": True, "section": "A",
     },
 
-    # -- [D] flat scalar-ABI shims ----------------------------------------
-    #
-    # The by-value originals cannot be bound here at all and crash AMDGPU
-    # codegen if linked; see the "deliberately NOT bound" note below. The
-    # _P variants take ncclCoopAny by pointer and flatten ncclTeam, and
-    # exist only with the bindings/ir shim layer.
-    #
-    # ncclLocalReduceSumCopy needs no window, team or communicator, so it
-    # is the one ReduceCopy family that is correctness-testable on a
-    # single GPU.
-    "local_reduce_sum_copy_f32": {
-        "symbol": "ncclLocalReduceSumCopy_F32_P",
-        "args": ["uint64",   # ncclCoopAny const* coop
-                 "int32",    # nSrc
-                 "uint64",   # float* srcBase
-                 "uint64",   # size_t srcDispl
-                 "int32",    # nDst
-                 "uint64",   # float* dstBase
-                 "uint64",   # size_t dstDispl
-                 "uint64"],  # size_t count
-        "ret": "void",
-        "pure": False,
-        "section": "D",
-        "requires_fix": True,
-    },
     # -- [C] barrier family, via the local pointer-taking _P shims ---------
     #
     # Stock entry points take ncclCoopAny BY VALUE ([16 x i8] aggregate):
@@ -221,8 +196,8 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
     # `order` is an int, not an enum: cuda::memory_order has no fixed FFI
     # spelling. 2=acquire, 3=release, matching libcu++.
     #
-    # Session init is bound only as barrier_lsa_init_h (InitH_P, handle by
-    # pointer); see "Deliberately NOT bound" for ncclLsaBarrierSessionInit_P.
+    # Session init is bound as barrier_lsa_init_h (InitH_P, handle by
+    # pointer).
     "barrier_arrive": {
         "symbol": "ncclLsaBarrierSessionArrive_P",
         "args": ("uint64", "uint64", "int32"),
@@ -239,13 +214,11 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
         "ret": "void",
     },
     "barrier_session_sizeof": {
-        "symbol": "ncclLsaBarrierSession_C_sizeof",
+        "symbol": "ncclLsaBarrierSession_C_size",
         "args": (),
         "ret": "uint64",
     },
-    # [rebase-14c0221] Upstream ncclLsaBarrierSessionDestroy, promoted to
-    # NCCL_IR_EXPORT by jobs/matched-14c0221/patch-barrier-destroy.sh. Runs
-    # ~ncclLsaBarrierSession (lsa_barrier__funcs.h:43-54): thread_rank()==0
+    # ncclLsaBarrierSessionDestroy runs ~ncclLsaBarrierSession (lsa_barrier__funcs.h:43-54): thread_rank()==0
     # of the session's coop stores the epoch to
     # state[nBarriers + index] of the barrier resource buffer, then
     # coop.sync(). Call it from EVERY thread of the coop (it syncs), after
@@ -259,14 +232,8 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
 
     # -- [C] barrier handle, via the out-pointer accessors -----------------
     #
-    # ncclDevComm_LsaBarrier() is declared in nccl_device_wrapper.h, never
-    # defined, and returns ncclLsaBarrierHandle BY VALUE -- unreachable from
-    # a scalar FFI on both counts. patch-barrier-handle.sh adds:
-    #   define void @ncclDevComm_LsaBarrier_P(ptr comm, ptr out)
-    #   define i64  @ncclLsaBarrierHandle_sizeof()
-    #   define void @ncclLsaBarrierSessionInitH_P(ptr, ptr, ptr,
-    #                                             i32, i32, i32, ptr, i32)
-    # The caller allocates handle_sizeof() bytes of device scratch, fills it
+    # ncclDevComm_LsaBarrier() is not exported and returns ncclLsaBarrierHandle
+    # by value, which a scalar FFI cannot receive. Instead the caller allocates handle_sizeof() bytes of device scratch, fills it
     # with LsaBarrier_P, and passes the address to InitH_P. The struct layout
     # is never mirrored in Python -- only its size is used.
     "devcomm_lsa_barrier": {
@@ -542,11 +509,11 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
     # take pointers and flatten. Sessions are NOT copyable (barrier.h:31):
     # each thread needs its own storage.
     "gin_barrier_session_sizeof": {
-        "symbol": "ncclGinBarrierSession_C_sizeof",
+        "symbol": "ncclGinBarrierSession_C_size",
         "args": [], "ret": "uint64", "pure": True, "section": "F",
     },
     "barrier_session_c_sizeof": {
-        "symbol": "ncclBarrierSession_C_sizeof",
+        "symbol": "ncclBarrierSession_C_size",
         "args": [], "ret": "uint64", "pure": True, "section": "F",
     },
     "gin_barrier_init": {
@@ -579,6 +546,14 @@ RCCL_DEVICE_FUNCTIONS: dict[str, dict] = {
     "hybrid_barrier_sync": {
         "symbol": "ncclBarrierSessionSync_P",
         "args": ["uint64", "uint64", "int32", "uint32"],
+        "ret": "void", "pure": False, "section": "F",
+    },
+    # Runs ~ncclBarrierSession, whose inner LSA session writes its epoch back
+    # for the next session on this handle and index. Call it from every
+    # thread of the coop after the last sync.
+    "hybrid_barrier_destroy": {
+        "symbol": "ncclBarrierSessionDestroy",
+        "args": ["uint64"],                     # session
         "ret": "void", "pure": False, "section": "F",
     },
     "devcomm_world_gin_barrier": {
@@ -634,36 +609,9 @@ SYMBOLS: tuple[str, ...] = tuple(
 # ncclLsaCopy_*, ncclLsaReduceSumCopy_*, ncclMultimem*, ncclLocalReduceSumCopy_*
 #     All take `%"struct.ncclCoopAny::Storage"` by value -- 72 of the 99
 #     exported functions do.  A scalar FFI cannot express a struct
-#     parameter, and AMDGPU codegen cannot lower one either.  These need
-#     monomorphized extern "C" shims in bindings/ir/nccl_device_wrapper.h
-#     that take `ncclCoopAny*` instead.  Several additionally take
+#     parameter, and AMDGPU codegen cannot lower one either.  The barrier
+#     sessions are bound through the _P shims above; the others would need
+#     shims in bindings/ir that take `ncclCoopAny*` instead.  Several take
 #     `ptr addrspace(5) byref(%struct.ncclTeam) align 4`, where the
 #     alignment is load-bearing: getting it wrong corrupts rather than
 #     failing to link (cf. NCCL issue #2242 / PR #2243).
-#
-# ncclLsaBarrierSessionInit_P
-#     Takes ncclLsaBarrierHandle BY VALUE, which the bitcode passes as a
-#     `[2 x i32]` aggregate (arg 6) -- in the 2.30.7 and the 1a455a9 builds
-#     alike. The table used to declare it uint64, a 1-vs-2-register ABI
-#     mismatch. FlyDSL's FFI has no aggregate type, so it is not bound; use
-#     barrier_lsa_init_h (ncclLsaBarrierSessionInitH_P, handle by pointer).
-#
-# ncclDevComm_Rank/_NRanks/_LsaRank/_LsaSize and the handle getters
-#     Declared in the header but ABSENT from the built bitcode.  They are
-#     marked `NCCL_IR_EXTERN_C __device__` rather than `NCCL_IR_EXPORT`, so
-#     they lack `used, retain` and globaldce removes them during the
-#     optimize step.  Zero `@ncclDevComm*` among the 99 defines.  A one-line
-#     header change per symbol would fix it for every bitcode consumer.
-#     The header itself calls them deprecated and slated for removal, so the
-#     durable answer is reading ncclDevComm's public fields directly -- but
-#     that needs a layout mirror, which this package otherwise avoids.
-#
-# ncclLsaBarrierSession_C_size, ncclGinBarrierSession_C_size,
-# ncclBarrierSession_C_size
-#     Same cause: NCCL_IR_EXTERN_C, hence stripped.  Intended precisely so
-#     a Python device API could size session storage without duplicating
-#     the C++ layout, which is exactly what this package would want.
-#
-# Section [C] (GIN, multi-node)
-#     Out of scope here.  Needs a live ncclDevComm and the network
-#     transport stack.

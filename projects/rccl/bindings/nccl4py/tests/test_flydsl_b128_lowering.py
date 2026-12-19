@@ -49,7 +49,7 @@ def _load_bitcode_module():
 
 B = _load_bitcode_module()
 
-# Shapes copied from llvm-dis of librccl_device.bc at 14c0221 (RCCL 2.32.7):
+# Shapes copied from llvm-dis of librccl_device.bc (RCCL 2.32.7):
 #   call void @llvm.amdgcn.global.store.b128(ptr addrspace(1) %233,
 #                                           <4 x i32> %232, metadata !4779)
 #   !4779 = !{!""}

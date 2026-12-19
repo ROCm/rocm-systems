@@ -9,17 +9,19 @@ Lets a ``@flyc.kernel`` call RCCL device-API operations in-kernel by linking
 ``librccl_device.bc``, so FlyDSL/AITER fused kernels can use RCCL instead of
 bypassing it.
 
-Scope is sections [A] and [B] of ``bindings/ir/nccl_device_wrapper.h``:
-peer pointers and cooperative groups.  The barrier-session, ReduceCopy and
-Multimem families are **not** bound -- they take ``ncclCoopAny`` by value,
-which no scalar FFI can express; see ``_ops.py`` for the full reasoning.
+Binds peer pointers, cooperative groups, ``ncclDevComm`` accessors, resource
+buffers, the LSA, GIN and hybrid barrier sessions, and GIN put, put_value,
+signal, wait, flush and counters.  Where the C API takes ``ncclCoopAny``,
+a team or a handle by value, the binding goes through the pointer-taking
+shims in ``bindings/ir``.  The ReduceCopy family is not bound; see
+``_ops.py``.
 
 .. warning::
 
     Experimental and unstable, with no semantic-versioning guarantee.
 
     Requires ``librccl_device.bc``, which RCCL does **not** build by default
-    (``-DEMIT_LLVM_IR=ON``) and which no ROCm wheel ships.  Point
+    (``-DNCCL_EMIT_LLVM_IR=ON``) and which no ROCm wheel ships.  Point
     ``$RCCL_DEVICE_BC`` at it.
 
     The bitcode cannot be used as built -- this package slims it first, and

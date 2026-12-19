@@ -205,10 +205,8 @@ RCCL_IR_NAMED_API += ncclDevComm_WorldTeam_Stride_P
 # [C] LSA barrier session, pointer-taking shims + handle.
 # Destroy (above) writes the session epoch back to the barrier resource
 # buffer; without it the barrier stops synchronising from the second launch.
-RCCL_IR_NAMED_API += ncclLsaBarrierSession_C_sizeof
 RCCL_IR_NAMED_API += ncclLsaBarrierHandle_sizeof
 RCCL_IR_NAMED_API += ncclDevComm_LsaBarrier_P
-RCCL_IR_NAMED_API += ncclLsaBarrierSessionInit_P
 RCCL_IR_NAMED_API += ncclLsaBarrierSessionInitH_P
 RCCL_IR_NAMED_API += ncclLsaBarrierSessionArrive_P
 RCCL_IR_NAMED_API += ncclLsaBarrierSessionWait_P
@@ -244,8 +242,6 @@ RCCL_IR_NAMED_API += ncclGinWaitSignal_P
 RCCL_IR_NAMED_API += ncclGinWaitCounter_P
 RCCL_IR_NAMED_API += ncclGinGetSignalShadowPtr_P
 # [C] GIN and composite (LSA + GIN) barrier sessions, pointer-taking shims
-RCCL_IR_NAMED_API += ncclGinBarrierSession_C_sizeof
-RCCL_IR_NAMED_API += ncclBarrierSession_C_sizeof
 RCCL_IR_NAMED_API += ncclDevComm_WorldGinBarrier_P
 RCCL_IR_NAMED_API += ncclDevComm_RailGinBarrier_P
 RCCL_IR_NAMED_API += ncclDevComm_HybridRailGinBarrier_P

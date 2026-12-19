@@ -295,10 +295,8 @@ set(RCCL_DEVICE_BC_PUBLIC_API
     # [C] LSA barrier session, pointer-taking shims + handle.
     # Destroy (above) writes the session epoch back to the barrier resource
     # buffer; without it the barrier stops synchronising from the second launch.
-    ncclLsaBarrierSession_C_sizeof
     ncclLsaBarrierHandle_sizeof
     ncclDevComm_LsaBarrier_P
-    ncclLsaBarrierSessionInit_P
     ncclLsaBarrierSessionInitH_P
     ncclLsaBarrierSessionArrive_P
     ncclLsaBarrierSessionWait_P
@@ -340,8 +338,6 @@ set(RCCL_DEVICE_BC_PUBLIC_API
     ncclGinGetSignalShadowPtr_P
 
     # [C] GIN and composite (LSA + GIN) barrier sessions, pointer-taking shims
-    ncclGinBarrierSession_C_sizeof
-    ncclBarrierSession_C_sizeof
     ncclDevComm_WorldGinBarrier_P
     ncclDevComm_RailGinBarrier_P
     ncclDevComm_HybridRailGinBarrier_P
