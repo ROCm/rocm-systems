@@ -78,6 +78,38 @@ construct_hsa_signal(signal_t&          signal,
     return signal;
 }
 
+signal_t&
+try_construct_hsa_signal(signal_t&          signal,
+                         hsa_signal_value_t initial_value,
+                         uint32_t           num_consumers,
+                         const hsa_agent_t* consumers,
+                         uint64_t           attributes)
+{
+    if(signal.value != hsa_signal_t{})
+    {
+        ROCP_WARNING_IF(num_consumers != 0 || consumers != nullptr || attributes != 0)
+            << "Ignoring HSA signal creation arguments when reusing an existing signal";
+        return reset_hsa_signal(signal, initial_value);
+    }
+
+    auto status = HSA_STATUS_SUCCESS;
+    if(!get_amd_ext_table() || !get_amd_ext_table()->hsa_amd_signal_create_fn)
+        status = HSA_STATUS_ERROR;
+    else
+        status = get_amd_ext_table()->hsa_amd_signal_create_fn(
+            initial_value, num_consumers, consumers, attributes, &signal.value);
+
+    if(status != HSA_STATUS_SUCCESS)
+    {
+        signal.value = hsa_signal_t{.handle = 0};
+        ROCP_WARNING << fmt::format("hsa_amd_signal_create failed with error code {} :: {}",
+                                    static_cast<int>(status),
+                                    hsa::get_hsa_status_string(status));
+    }
+
+    return signal;
+}
+
 common::container::pool<signal_t>*
 get_signal_pool()
 {
