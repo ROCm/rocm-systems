@@ -1007,19 +1007,15 @@ auto AMDSmiGPUDevice::get_ifoe_bdf_string() const -> std::string {
   return {};
 }
 
-// Check if this GPU device has ualink sysfs directory (required for UALOE)
-// Uses the same path construction as get_fabric_info_from_ualoe()
+// Gated on the sysfs directory, not fabric_bdf_list_/has_ifoe_related_bdf(), which is populated
+// once at construction and can stay empty if the ifoe driver loads later.
 bool AMDSmiGPUDevice::device_has_ualink() const {
-  if (!has_ifoe_related_bdf()) {
-    return false;
-  }
-
-  // Use the same ualink path logic as get_fabric_info_from_ualoe()
   const auto ualink_directory = (amd::smi::test_hooks::SysfsDrmRoot() + "/" + get_gpu_path() +
                                  std::string(kUALOE_UALINK_DIRECTORY));
   const auto ualink_directory_path = std::filesystem::path(ualink_directory);
 
-  return std::filesystem::is_directory(ualink_directory_path);
+  std::error_code err_code;
+  return std::filesystem::is_directory(ualink_directory_path, err_code);
 }
 
 auto AMDSmiGPUDevice::get_fabric_info_from_ualoe(amdsmi_fabric_info_t& fabric_info,

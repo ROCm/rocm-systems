@@ -988,7 +988,8 @@ TEST_P(ConSanTargetStatic, EquivalentMetadataEnvironmentsPreserveTargetAndAbiVal
   const test::TargetMode mode = GetParam();
   const TargetProfile &target = *target_profile(mode.target);
   std::vector<uint8_t> original_text;
-  for (const std::string_view fixture : {"native-1", "native-unknown-environment"}) {
+  for (const std::string_view fixture :
+       {"native-1", "native-unknown-environment", "native-versioned-architecture"}) {
     SCOPED_TRACE(fixture);
     const std::vector<uint8_t> original =
         test::read_fixture(test::target_fixture_path(mode, fixture));
@@ -1011,7 +1012,7 @@ TEST_P(ConSanTargetStatic, EquivalentMetadataEnvironmentsPreserveTargetAndAbiVal
                                        image_error.emitter())
                     .succeeded())
         << image_error.message();
-    if (fixture == "native-1") {
+    if (fixture != "native-unknown-environment") {
       continue;
     }
 

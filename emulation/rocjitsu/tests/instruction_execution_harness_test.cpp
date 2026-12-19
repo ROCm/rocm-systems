@@ -11472,7 +11472,7 @@ TEST(HwregHelperTest, Gfx1250WgpIdRequiresRepresentableShaderArrayWidth) {
 
   cu->set_shader_engine_location(1, 13);
   EXPECT_EQ(cu->shader_engine_id(), 1u);
-  EXPECT_EQ(cu->scratch_scoreboard_base(), 13u * cu->scratch_slots_per_cu());
+  EXPECT_EQ(cu->scratch_scoreboard_base(), 13u * cu->scratch_ids_per_cu());
   EXPECT_EQ(cu->cus_per_shader_array(), 0u);
   uint32_t value = 0xFFFFFFFFu;
   EXPECT_EQ(amdgpu::read_hwreg_field(*wf, kWgpId, value), amdgpu::HwregAccessResult::Unsupported);

@@ -4779,10 +4779,15 @@ bool Device::IsValidAllocation(const void* dev_ptr, size_t size, hsa_amd_pointer
   }
 
   if (ptr_info->type != HSA_EXT_POINTER_TYPE_UNKNOWN) {
-    if ((size != 0) &&
-        (static_cast<size_t>(reinterpret_cast<const_address>(dev_ptr) -
-                             reinterpret_cast<const_address>(ptr_info->agentBaseAddress)) > size)) {
-      return false;
+    if (size != 0) {
+      const auto addr = reinterpret_cast<uintptr_t>(dev_ptr);
+      // ROCr can report only a host base for SVM allocations.
+      const auto base = reinterpret_cast<uintptr_t>(
+          ptr_info->agentBaseAddress ? ptr_info->agentBaseAddress : ptr_info->hostBaseAddress);
+      if (base == 0 || addr < base || addr - base > ptr_info->sizeInBytes ||
+          size > ptr_info->sizeInBytes - (addr - base)) {
+        return false;
+      }
     }
     return true;
   }

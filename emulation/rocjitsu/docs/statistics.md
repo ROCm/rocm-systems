@@ -160,7 +160,7 @@ exit. Explicit `rj_vm_request_exit()` calls still represent interruptions.
 
 ## Library ownership
 
-`lib/util/include/util/statistics.h` contains both owner-local accumulators and
+`lib/util/include/util/statistics.h` exposes both owner-local accumulators and
 the reusable registry API in the `stats` namespace: `stats::Session`,
 `stats::Scope`, and registered counters, current values, histograms, and summaries.
 The registry and JSONL writer are header-only too; consumers link the `util`
@@ -181,9 +181,11 @@ preserves the `rocjitsu.statistics.v1` format consumed by the offline converter.
 
 ## Adding a producer
 
-Include `util/statistics.h` for accumulators and registered metric handles. Core
-components that need common output bind handles from `SoC::statistics()` during
-setup:
+Use `util/statistics_metrics.h` in headers that only accumulate samples or
+update registered metrics. Include `util/statistics.h` where producers register
+metrics or write descriptors and samples. Core
+components that bind handles from `SoC::statistics()` also include
+`rocjitsu/stats/statistics.h` in the implementation that performs setup.
 
 ```cpp
 stats::CounterHandle events;

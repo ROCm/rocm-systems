@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdint>
 #include <future>
+#include <string>
 
 namespace rocprofsys
 {
@@ -32,6 +33,7 @@ struct pthread_create_gotcha : tim::component::base<pthread_create_gotcha, void>
         bool         enable_causal   = false;
         bool         enable_sampling = false;
         bool         offset          = false;
+        bool         internal        = false;  // created by the profiler: in the list
         std::int64_t parent_tid      = 0;
         promise_t    promise;
     };

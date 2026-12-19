@@ -59,8 +59,9 @@ bool HostQueue::terminate() {
       // destroyed.
       Command* lastCommand = getLastQueuedCommand(true);
       if (lastCommand != nullptr) {
-        // Check if CPU batch wasn't flushed for completion with the last command
-        if (GetSubmissionBatchSize() != 0) {
+        // Check if CPU batch wasn't flushed for completion with the last command. Skip it if the
+        // GPU is in error: the reset queue can't take new work.
+        if (GetSubmissionBatchSize() != 0 && !amd::Device::IsGPUInError()) {
           auto command = new Marker(*this, false);
           if (command != nullptr) {
             ClPrint(LOG_DETAIL_DEBUG, LOG_CMD, "Marker queued to ensure finish");
@@ -324,8 +325,10 @@ void HostQueue::loop(device::VirtualDevice* virtualDevice) {
     // Submit to the device queue.
     command->submit(*virtualDevice);
 
-    // if this is a user invisible marker with a waiting event, then flush
-    if (0 == command->type()) {
+    // A host wait on a batch copy must complete even when the next queued
+    // command depends on the caller. Flush before submitting that command.
+    if (0 == command->type() || (command->type() == ROCCLR_COMMAND_BATCH_COPY_BUFFER &&
+                                 command->profilingInfo().signal_required_)) {
       virtualDevice->flush(head);
       tail = head = NULL;
     }
