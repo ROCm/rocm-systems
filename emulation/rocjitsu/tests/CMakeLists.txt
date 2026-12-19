@@ -4676,13 +4676,27 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         )
         gtest_discover_tests(
             vm_embedding_api_test
-            TEST_FILTER "*"
+            TEST_FILTER "*-VmPreloadApi.*"
             PROPERTIES
                 ENVIRONMENT "LD_PRELOAD="
                 ENVIRONMENT_MODIFICATION
                     "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:rocjitsu_plugin_instruction-mix_so>"
                 TIMEOUT 30
         )
+        if(ROCJITSU_ENABLE_INTERPOSER)
+            add_dependencies(vm_embedding_api_test rocjitsu_shared)
+            rj_add_test(
+                REQUIRES_INTERPOSER
+                NAME VmPreloadApi.ConcurrentPluginLoadsRetainLibraryReferences
+                COMMAND
+                    $<TARGET_FILE:vm_embedding_api_test>
+                    --gtest_filter=VmPreloadApi.ConcurrentPluginLoadsRetainLibraryReferences
+                ENVIRONMENT
+                    "LD_PRELOAD=${RJ_SANITIZER_PRELOAD_PREFIX}$<TARGET_FILE:rocjitsu_shared>"
+                    "RJ_VM_API_LIBRARY_OVERRIDE=$<TARGET_FILE:rocjitsu_shared>"
+                TIMEOUT 30
+            )
+        endif()
         if(TARGET rocjitsu_embed)
             add_test(
                 NAME VmEmbeddingApi.RelocatedComponentLifecycle
