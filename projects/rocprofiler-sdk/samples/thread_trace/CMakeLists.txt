@@ -3,6 +3,27 @@
 #
 cmake_minimum_required(VERSION 3.24 FATAL_ERROR)
 
+project(rocprofiler-sdk-samples-thread-trace LANGUAGES CXX)
+find_package(rocprofiler-sdk REQUIRED)
+if(PROJECT_IS_TOP_LEVEL)
+    include(CTest)
+endif()
+add_subdirectory(marker)
+
+# The capture library and offline decoder can also build on a host without a HIP compiler.
+if(PROJECT_IS_TOP_LEVEL)
+    include(CheckLanguage)
+    check_language(HIP)
+    find_package(rocprofiler-sdk-roctx QUIET CONFIG)
+    if(NOT CMAKE_HIP_COMPILER OR NOT rocprofiler-sdk-roctx_FOUND)
+        message(STATUS "Skipping thread-trace-sample (requires a HIP compiler and ROCTx)")
+        return()
+    endif()
+    add_subdirectory(../common common)
+else()
+    find_package(rocprofiler-sdk-roctx REQUIRED)
+endif()
+
 if(NOT CMAKE_HIP_COMPILER)
     find_program(
         amdclangpp_EXECUTABLE
@@ -17,10 +38,8 @@ if(NOT CMAKE_HIP_COMPILER)
     endif()
 endif()
 
-project(rocprofiler-sdk-samples-thread-trace LANGUAGES CXX HIP)
+enable_language(HIP)
 
-find_package(rocprofiler-sdk REQUIRED)
-find_package(rocprofiler-sdk-roctx REQUIRED)
 find_package(
     amd_comgr
     REQUIRED
