@@ -2314,3 +2314,6 @@ graph:
   Unit_hipGraphExecChildGraphNodeSetParams_NodeFromUnrelatedGraphRejected:
     <<: *level_default
     tags: [node]
+  Unit_hipGraph_ProfilerGraphNodeReuse_18262:
+    <<: *level_default
+    tags: [exec]
