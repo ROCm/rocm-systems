@@ -20,7 +20,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cinttypes>
+#include <cstdio>
 #include <iostream>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -46,10 +49,8 @@ static void TrapErrorCallback(hsa_status_t status, hsa_queue_t* source, void* da
     return;
   }
 
-  test_data->received_status.store(status, std::memory_order_release);
-  test_data->trap_triggered.store(true, std::memory_order_release);
-
-  // Verify queue pointer if available
+  // Check the queue before publishing trap_triggered; the test thread reads
+  // queue_mismatch as soon as trap_triggered is set.
   if (test_data->queue_pointer != nullptr) {
     hsa_queue_t* expected_queue = *(test_data->queue_pointer);
     if (expected_queue != nullptr) {
@@ -63,7 +64,90 @@ static void TrapErrorCallback(hsa_status_t status, hsa_queue_t* source, void* da
       }
     }
   }
+
+  test_data->received_status.store(status, std::memory_order_release);
+  test_data->trap_triggered.store(true, std::memory_order_release);
 }
+
+// The dispatch in flight, read by ReportMemoryFault. Process-lifetime state: a
+// handler cannot be unregistered and the runtime may outlive the test.
+namespace {
+struct TrapDispatchState {
+  const char* kernel_name;
+  hsa_agent_t agent;
+  hsa_queue_t* queue;
+  uint64_t packet_index;
+  uint16_t header;
+  uint64_t kernel_object;
+  const void* kernarg;
+  const void* expected_arg0;
+  const TrapTestData* test_data;
+};
+
+std::mutex& InflightLock() {
+  static std::mutex* lock = new std::mutex;
+  return *lock;
+}
+const TrapDispatchState* inflight_dispatch = nullptr;
+
+void SetInflightDispatch(const TrapDispatchState* state) {
+  std::lock_guard<std::mutex> lock(InflightLock());
+  inflight_dispatch = state;
+}
+
+// Reports what the dispatch in flight should have seen. Never claims the event, so the
+// runtime still reports the fault and aborts; with HSA_ENABLE_VM_FAULT_MESSAGE=0 a
+// registered handler also enables the runtime core dump fallback.
+hsa_status_t ReportMemoryFault(const hsa_amd_event_t* event, void* data) {
+  (void)data;
+  if (event == nullptr || event->event_type != HSA_AMD_GPU_MEMORY_FAULT_EVENT) {
+    return HSA_STATUS_ERROR;
+  }
+  const hsa_amd_gpu_memory_fault_info_t& fault = event->memory_fault;
+
+  // stderr is unbuffered, so these lines survive the abort that follows.
+  std::lock_guard<std::mutex> lock(InflightLock());
+  const TrapDispatchState* d = inflight_dispatch;
+  if (d == nullptr) {
+    fprintf(stderr,
+            "TrapHandlerTest: GPU memory fault at 0x%" PRIx64 " (reason mask 0x%x)"
+            " on agent 0x%" PRIx64 " with no dispatch in flight\n",
+            fault.virtual_address, fault.fault_reason_mask, fault.agent.handle);
+    return HSA_STATUS_ERROR;
+  }
+
+  bool queue_vm_fault_status = false;
+  if (hsa_amd_queue_get_info(d->queue, HSA_AMD_QUEUE_INFO_VM_FAULT_STATUS,
+                             &queue_vm_fault_status) != HSA_STATUS_SUCCESS) {
+    queue_vm_fault_status = false;
+  }
+  const hsa_kernel_dispatch_packet_t* packet =
+      reinterpret_cast<const hsa_kernel_dispatch_packet_t*>(d->queue->base_address) +
+      (d->packet_index & (d->queue->size - 1));
+  const void* arg0 = *reinterpret_cast<const void* const*>(d->kernarg);
+
+  fprintf(stderr,
+          "TrapHandlerTest: GPU memory fault at 0x%" PRIx64 " (reason mask 0x%x) during %s\n"
+          "  fault agent 0x%" PRIx64 ", dispatch agent 0x%" PRIx64 " (same: %d), queue id %" PRIu64
+          "\n"
+          "  queue VM fault status: %d, trap callback fired before this event: %d (status 0x%x)\n"
+          "  read index %" PRIu64 ", dispatch packet index %" PRIu64
+          ", packet header 0x%x (set 0x%x)\n"
+          "  packet kernarg_address %p (set %p), kernel_object 0x%" PRIx64 " (set 0x%" PRIx64
+          ")\n"
+          "  kernarg[0] %p (set %p)\n",
+          fault.virtual_address, fault.fault_reason_mask, d->kernel_name, fault.agent.handle,
+          d->agent.handle, fault.agent.handle == d->agent.handle ? 1 : 0, d->queue->id,
+          queue_vm_fault_status ? 1 : 0,
+          d->test_data->trap_triggered.load(std::memory_order_acquire) ? 1 : 0,
+          static_cast<unsigned>(d->test_data->received_status.load(std::memory_order_acquire)),
+          hsa_queue_load_read_index_scacquire(d->queue), d->packet_index,
+          static_cast<unsigned>(packet->header), static_cast<unsigned>(d->header),
+          packet->kernarg_address, d->kernarg, packet->kernel_object, d->kernel_object, arg0,
+          d->expected_arg0);
+  return HSA_STATUS_ERROR;
+}
+}  // namespace
 
 TrapHandlerTest::TrapHandlerTest() : TestBase() {
   set_num_iteration(1);
@@ -87,6 +171,9 @@ void TrapHandlerTest::SetUp() {
   ASSERT_EQ(HSA_STATUS_SUCCESS, err);
 
   err = rocrtst::SetPoolsTypical(this);
+  ASSERT_EQ(HSA_STATUS_SUCCESS, err);
+
+  err = hsa_amd_register_system_event_handler(ReportMemoryFault, nullptr);
   ASSERT_EQ(HSA_STATUS_SUCCESS, err);
 }
 
@@ -308,6 +395,18 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
   aql_header |= HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_ACQUIRE_FENCE_SCOPE;
   aql_header |= HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_RELEASE_FENCE_SCOPE;
 
+  TrapDispatchState dispatch_state;
+  dispatch_state.kernel_name = kernel_name;
+  dispatch_state.agent = gpuAgent;
+  dispatch_state.queue = queue;
+  dispatch_state.packet_index = index;
+  dispatch_state.header = static_cast<uint16_t>(aql_header);
+  dispatch_state.kernel_object = aql.kernel_object;
+  dispatch_state.kernarg = kern_args;
+  dispatch_state.expected_arg0 = *reinterpret_cast<void* const*>(kern_args);
+  dispatch_state.test_data = &test_data;
+  SetInflightDispatch(&dispatch_state);
+
   __atomic_store_n(reinterpret_cast<uint32_t*>(queue_packet), aql_header | (aql.setup << 16),
                    __ATOMIC_RELEASE);
 
@@ -344,6 +443,10 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
                                            kTrapTimeoutMs * 1000000ULL, HSA_WAIT_STATE_BLOCKED);
   }
 
+  // Sample trap_triggered once. The callback publishes queue_mismatch before
+  // trap_triggered, so the mismatch check below cannot miss a seen trap.
+  const bool trap_seen = test_data.trap_triggered.load(std::memory_order_acquire);
+
   // Check for queue ID mismatch (applies to all test types)
   if (test_data.queue_mismatch.load(std::memory_order_acquire)) {
     std::cout << "FAILED (queue ID mismatch in callback)" << std::endl;
@@ -353,7 +456,7 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
   // Verify results
   if (test_passed && expected_status != HSA_STATUS_SUCCESS) {
     // We expected a trap
-    if (!test_data.trap_triggered.load(std::memory_order_acquire)) {
+    if (!trap_seen) {
       std::cout << "FAILED (trap not triggered)" << std::endl;
       test_passed = false;
     } else {
@@ -368,7 +471,7 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
     }
   } else if (test_passed) {
     // We expected normal completion
-    if (test_data.trap_triggered.load(std::memory_order_acquire)) {
+    if (trap_seen) {
       std::cout << "FAILED (unexpected trap)" << std::endl;
       test_passed = false;
     } else if (completion != 0) {
@@ -397,6 +500,7 @@ bool TrapHandlerTest::RunTrapTest(hsa_agent_t cpuAgent, hsa_agent_t gpuAgent,
   }
 
   // Cleanup - destroy queue first to ensure no pending work before freeing resources
+  SetInflightDispatch(nullptr);
   hsa_queue_destroy(queue);
   hsa_signal_destroy(signal);
   hsa_memory_free(kern_args);
