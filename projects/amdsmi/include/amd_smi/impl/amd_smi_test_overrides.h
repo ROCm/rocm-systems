@@ -29,6 +29,11 @@ AMDSMI_TEST_HOOK const std::string& KfdNodesPathRoot();
 // leaving files that a later real run on the same host would read.
 AMDSMI_TEST_HOOK const std::string& AppTmpDir();
 
+// KFD device node rsmi_event_notification_init() opens. Defaults to "/dev/kfd". A test points it at
+// an empty placeholder file such as "/tmp/amdsmi_fake_sysfs_XXXXXX/kfd" (ScopedFakeKfdEventStream
+// does this); ScopedFakeIoctl answers the ioctls on it, so no real device is needed.
+AMDSMI_TEST_HOOK const std::string& KfdDevicePath();
+
 // Root of /proc, under which product code reads a process's fdinfo, exe link and cgroup, with no
 // trailing "/". Defaults to "/proc"; a test sets it to a FakeSysfsTree root. rocm_smi reads a PID
 // namespace's /proc through a hook of its own, amd::smi::SetProcPathRootForTesting().

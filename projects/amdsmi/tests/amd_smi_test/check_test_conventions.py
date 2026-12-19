@@ -4,9 +4,9 @@
 
 """Enforce amd_smi_test C++ test conventions.
 
-Fails (exit 1) when a test source breaks the layout, file-naming, or GTest
-suite-naming rules in docs/conceptual/test-design.md. Wired in as a pre-commit
-hook so a mis-placed or mis-named test — which CI's ``--gtest_filter`` would
+Fails (exit 1) when a test source breaks the layout, file-naming, GTest
+suite-naming, or network-tag rules in docs/conceptual/test-design.md. Wired in
+as a pre-commit hook so a mis-placed or mis-named test — which CI's ``--gtest_filter`` would
 otherwise silently skip — is caught before it lands.
 
 To evolve the conventions, edit the CONFIGURATION block below; the checks read
@@ -18,7 +18,7 @@ from it. Run manually:
 import re
 import sys
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 # --------------------------------------------------------------------------- #
 # Configuration — edit these to evolve the conventions.
@@ -44,6 +44,13 @@ SUITE_RE = re.compile(
 
 # Captures the suite from TEST(Suite, Name) and TEST_F(Suite, Name).
 _TEST_MACRO_RE = re.compile(r"\bTEST(?:_F)?\(\s*([A-Za-z_]\w*)\s*,")
+
+# A test that can download has NETWORK_TAG in its name (see _check_network_tags):
+#   DOWNLOAD_FUNCTIONS -- calls that download;
+#   DOWNLOAD_FAKES     -- names in a test body that mean its downloads are faked.
+NETWORK_TAG = "__NETWORK__"
+DOWNLOAD_FUNCTIONS = ("FetchUpstream",)
+DOWNLOAD_FAKES = ("ScopedFakeCurl", "SetDownloadsFaked", "ScopedEnvVar")
 
 # Declares a functional fixture, e.g. `class TestFanRead : public TestBase`.
 _FIXTURE_DECL_RE = re.compile(r"^class\s+([A-Za-z_]\w*)\s*:\s*public\b", re.M)
@@ -75,16 +82,28 @@ def _rel(path: Path) -> str:
         return str(path)
 
 
-def _strip_comments(text: str) -> str:
-    """Drop // and /* */ comments so commented-out examples (e.g. the TEST
-    ENTRY TEMPLATE in main.cc) are not parsed as real tests."""
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    return re.sub(r"//[^\n]*", "", text)
+# Comments and literals, which _strip_comments_and_literals() removes.
+_COMMENT_OR_LITERAL_RE = re.compile(
+    r"""
+      //[^\n]*               # // comment
+    | /\*.*?\*/              # /* comment */
+    | R"(\w*)\(.*?\)\1"      # raw string: R"delim(...)delim"
+    | "(?:\\.|[^"\\\n])*"    # string
+    | '(?:\\.|[^'\\\n])'     # character
+    """,
+    re.S | re.X,
+)
+
+
+def _strip_comments_and_literals(text: str) -> str:
+    """Drop comments and literals, so commented-out examples (e.g. the TEST ENTRY TEMPLATE in
+    main.cc) are not parsed as real tests, and a brace or "//" inside a string is not code."""
+    return _COMMENT_OR_LITERAL_RE.sub("", text)
 
 
 def _suites_in(path: Path) -> List[str]:
     """GTest suite names registered via TEST()/TEST_F() in a source file."""
-    return _TEST_MACRO_RE.findall(_strip_comments(path.read_text(errors="replace")))
+    return _TEST_MACRO_RE.findall(_strip_comments_and_literals(path.read_text(errors="replace")))
 
 
 def _bad_pattern(path: Path, suite: str) -> str:
@@ -170,7 +189,7 @@ def _main_cc_tests() -> Iterator[Tuple[str, str]]:
     main_cc = TEST_ROOT / "main.cc"
     if not main_cc.is_file():
         return
-    text = _strip_comments(main_cc.read_text(errors="replace"))
+    text = _strip_comments_and_literals(main_cc.read_text(errors="replace"))
     tests = list(_TEST_MACRO_RE.finditer(text))
     for current, following in zip(tests, tests[1:] + [None]):
         body_end = following.start() if following else len(text)
@@ -250,12 +269,93 @@ def _check_stray_test_files() -> Iterator[str]:
             )
 
 
+# --------------------------------------------------------------------------- #
+# Network tags — see NETWORK_TAG in the configuration above.
+# --------------------------------------------------------------------------- #
+
+
+# The start of a definition: "Name(...) {", which includes "TEST(Suite, Name) {".
+_DEFINITION_RE = re.compile(r"\b(\w+)\s*\(([^;{}]*)\)\s*(?:const\s*)?\{")
+_NOT_DEFINITIONS = {"if", "for", "while", "switch", "catch"}
+
+
+def _functions_and_tests(path: Path) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """The bodies of the functions ({name: body}) and tests ({"Suite.Name": body}) defined in a
+    source file. Functions with the same name, such as overloads, share one entry."""
+    code = _strip_comments_and_literals(path.read_text(errors="replace"))
+    functions: Dict[str, str] = {}
+    tests: Dict[str, str] = {}
+    for match in _DEFINITION_RE.finditer(code):
+        name, args = match.groups()
+        body = _block(code, match.end() - 1)
+        if name in ("TEST", "TEST_F"):
+            suite, _, test = (part.strip() for part in args.partition(","))
+            tests[f"{suite}.{test}"] = body
+        elif name not in _NOT_DEFINITIONS:
+            functions[name] = functions.get(name, "") + body
+    return functions, tests
+
+
+def _block(code: str, open_brace: int) -> str:
+    """The text from the "{" at open_brace through its matching "}"."""
+    depth = 0
+    for i in range(open_brace, len(code)):
+        depth += {"{": 1, "}": -1}.get(code[i], 0)
+        if depth == 0:
+            return code[open_brace : i + 1]
+    return code[open_brace:]
+
+
+def _first_call(body: str, functions: Iterable[str]) -> Optional[str]:
+    """The first of `functions` that `body` calls, or None."""
+    return next((f for f in sorted(functions) if re.search(rf"\b{f}\s*\(", body)), None)
+
+
+def _downloaders(functions: Dict[str, str]) -> Set[str]:
+    """DOWNLOAD_FUNCTIONS plus every function in `functions` that calls one, directly or through
+    another function in `functions`."""
+    found = set(DOWNLOAD_FUNCTIONS)
+    while True:
+        new = {
+            name
+            for name, body in functions.items()
+            if name not in found and _first_call(body, found)
+        }
+        if not new:
+            return found
+        found |= new
+
+
+def _check_network_tags(path: Path) -> Iterator[str]:
+    """A test that can download has NETWORK_TAG in its name, and only such a test does.
+
+    A test can download when it calls a DOWNLOAD_FUNCTIONS function, directly or through a function
+    defined in the same file, and its body names none of DOWNLOAD_FAKES (a fake curl, faked
+    downloads, or a local copy set with ScopedEnvVar). A helper in another file is not followed;
+    the runtime check in test_upstream_drift_utils.cc catches that case.
+    """
+    functions, tests = _functions_and_tests(path)
+    downloaders = _downloaders(functions)
+    for test, body in tests.items():
+        calls = _first_call(body, downloaders)
+        faked = any(re.search(rf"\b{fake}\b", body) for fake in DOWNLOAD_FAKES)
+        tagged = NETWORK_TAG in test
+        if calls and not faked and not tagged:
+            yield (
+                f"{_rel(path)}: {test} can download (it calls {calls}()); add {NETWORK_TAG} "
+                f"to its name, e.g. FEATURE{NETWORK_TAG}Name"
+            )
+        elif tagged and not calls:
+            yield f"{_rel(path)}: {test} has {NETWORK_TAG} but never downloads; remove it"
+
+
 def collect_violations() -> List[str]:
     """Run every check and return all violation messages."""
     violations: List[str] = []
     for tier, component, path in _iter_tier_sources():
         violations += _check_layout_and_naming(tier, component, path)
         violations += _check_suites(tier, component, path)
+        violations += _check_network_tags(path)
     violations += _check_main_cc()
     violations += _check_main_cc_component_match()
     violations += _check_stray_test_files()

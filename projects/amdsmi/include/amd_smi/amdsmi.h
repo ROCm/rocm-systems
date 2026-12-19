@@ -1776,6 +1776,17 @@ typedef enum {
 /**
  * @brief Event notification data returned from event notification API
  *
+ * @details The message lists the event's fields as "label: value" pairs separated by two spaces:
+ * @code
+ * PID: 6699  task name: myapp
+ * @endcode
+ * - A field the kernel does not send, as on older kernels, reads "N/A".
+ * - The text fields "task name", "task" and "reset cause" come last, may contain two spaces and
+ *   are empty, not "N/A", when not sent.
+ * - To parse, a text field's value is everything after the first "<label>: ". Split the fields
+ *   before it at two spaces.
+ * - An event type the library does not know reads "Unknown event received".
+ *
  * @cond @tag{gpu_bm_linux} @endcond
  */
 typedef struct {

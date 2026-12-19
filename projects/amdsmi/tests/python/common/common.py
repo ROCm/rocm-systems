@@ -206,6 +206,33 @@ def amdsmi_interface_path(start_file: str) -> pathlib.Path:
     raise FileNotFoundError(f"amdsmi_interface.py not found; searched:\n  {searched}")
 
 
+def load_amdsmi_interface(package_name="amdsmi_interface_under_test"):
+    """Import the real ``amdsmi_interface`` without the ``amdsmi`` package or a GPU.
+
+    Loads the file ``amdsmi_interface_path()`` finds as a submodule of the package
+    *package_name*, whose path is that file's directory, so ``from . import amdsmi_wrapper``
+    finds the wrapper next to it; the wrapper loads without the compiled library. The name is
+    not ``amdsmi``, so it never replaces a test's ``amdsmi`` stub, and a second call returns the
+    same module. Call it at import time, as a module-level constant: modules added then are part
+    of the runner's ``sys.modules`` baseline, not a leak.
+
+    A test that stubs ``amdsmi.amdsmi_interface`` can take the real enums from it instead of
+    copying them, so a change to ``amdsmi.h`` reaches the test through the generated wrapper.
+    """
+    module_name = f"{package_name}.amdsmi_interface"
+    if module_name in sys.modules:
+        return sys.modules[module_name]
+    path = amdsmi_interface_path(__file__)
+    package = types.ModuleType(package_name)
+    package.__path__ = [str(path.parent)]
+    sys.modules[package_name] = package
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def generated_version_stub(version="0.0.0+source"):
     """Stub entry for the CLI's ``_version``, or empty when the real one resolves.
 

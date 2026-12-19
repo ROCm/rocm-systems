@@ -214,6 +214,16 @@ registered — currently `GpuFunctionalReadOnly`, `GpuFunctionalReadWrite`, `Sys
 `NicFunctionalReadOnly`, `IfoeFunctionalReadOnly`, `GpuUnit`, `NicUnit`, and `SystemUnit`. This keeps component, type, and operation
 independently filterable via `--gtest_filter` wildcards.
 
+**Tests that use the network have `__NETWORK__` in their name**, after the feature prefix:
+`<FEATURE>__NETWORK__<Name>`, for example `KFD_EVENT_FMT__NETWORK__MatchesMainlineKernelHeader`.
+Only such tests may download, so `--gtest_filter='-*__NETWORK__*'` runs the tests offline. Two
+checks keep the name honest:
+
+- `check_test_conventions.py` (pre-commit) flags a test that calls `FetchUpstream()`, directly or
+  through a function in the same file, without the tag, unless it fakes the download (a fake curl,
+  or a local copy set with `ScopedEnvVar`). It also flags a test that has the tag but never downloads.
+- At run time, a download from a test without the tag fails that test.
+
 ### Mocked unit tests and fixtures
 
 Mocking is a *technique*, not a separate test level: a test that supplies canned input instead
@@ -252,6 +262,93 @@ replaying committed byte blobs instead of faking the interface that produced the
 
 Fixtures should be static, sanitized blobs so the tests stay deterministic and **run on any
 machine regardless of GPU** (see `mock_cper/README.md` for provenance).
+
+### Upstream drift checks
+
+A drift check compares a file copied into this repository, such as a Linux kernel header, with its
+upstream original, so a change upstream is noticed here instead of by a user. Its purpose is to
+find the places where our code needs to handle something better, in coordination with the owner of
+the original (for a kernel header, the driver). It is a unit test (no hardware), and the one kind
+of unit test that is allowed to use the network. The shared helper is `test_upstream_drift_utils.h`;
+`unit/gpu/kfd_event_formats_test.cc` is the reference example.
+
+**Use one when** the repository keeps a copy of a definition owned elsewhere (a kernel header, a
+wire format), our code compiles against the copy or mirrors it by hand, and a change upstream
+could make the code wrong or incomplete.
+
+**What to compare.** A drift check is a targeted selection: only the definitions that matter to
+amd-smi's functionality, meaning the ones our code has to handle. Name each one with the code that
+depends on it and why a difference matters, so a failure tells the reader what to review. For
+example, for the KFD events:
+
+| Compared definitions | Code that depends on them | Why a difference matters |
+| :--- | :--- | :--- |
+| Event message formats (`KFD_EVENT_FMT_*`) | `FormatEvtNotifMessage()` | The parser mirrors each format by hand. A changed field, width, base or separator makes it read wrong values or miss fields. |
+| Event and trigger enums (`kfd_smi_event` and the trigger enums) | The events the library reports (`AMDSMI_EVT_NOTIF_*`) | A new event goes unreported ("Unknown event received"); a renumbered one is reported as the wrong event. |
+| SMI ioctl definitions (request numbers, argument structs, message size, mask macro) | `rsmi_event_notification_init()` and `check_evt_notif_support()` | A different request number or struct makes the ioctl fail or read the wrong fields, and event notification stops working. The message size and mask macro bound line length and event selection. |
+
+Do not widen the comparison to the whole file to be safe: that would flag changes we have no reason
+to act on.
+
+**Do not use one** to test our own logic: drive that against the committed copy, with no network.
+Do not compare definitions the code does not depend on, and prefer a local comparison when the
+original is already on the machine.
+
+**What a failure means.** Upstream changed something our code relies on, one of the definitions
+listed under "What to compare". The code under test did not break, and the PR that shows the
+failure did not cause it. The failure message lists the differences. To fix it:
+
+1. Open a new PR for the change instead of working around it in an unrelated one.
+2. Review how the code should handle the change, with the owners of the original where that
+   applies (for a kernel header, the driver).
+3. Refresh the committed copy from upstream and update the last verified commit and dates, as the
+   failure message describes.
+
+**The upstream commit line.** Each run prints the newest upstream commit that changed the file
+next to the last verified one. It is informational: a different commit only means the file changed
+somewhere, often in comments or in an interface we do not use. Only a difference in the compared
+definitions fails the test.
+
+**When upstream cannot be fetched** (offline, rate limited), the test prints `UNVERIFIED` with the
+reason and passes. The tests that fetch have `__NETWORK__` in their name (see
+[Naming conventions](#naming-conventions)), so `--gtest_filter='-*__NETWORK__*'` leaves them out.
+The variable named by the source's `local_file_env` points it at a local copy; a copy that is
+missing, empty or not the file fails the test, since it was asked for.
+
+**How the original is fetched.** `FetchUpstream()` fetches each source once per test run and
+caches the result by URL, failures included, so every test that compares the same file shares one
+download. It tries `url` (kernel.org) first and `fallback_url` (GitHub) if that fails; after a
+successful fetch from `url` it reads `history_feed_url` for the newest upstream commit. Downloads
+use the first of curl, wget and python3 on `PATH`, run directly without a shell and over https
+only. Before each download the test prints `[  FETCHING  ]` with the URL, the tool and its time
+limit. A download that runs past its limit is killed and the fetch fails with that reason; curl
+also has a limit on how long it waits to connect. Both limits are defined in
+`test_upstream_drift_utils.cc` (`kDownloadTimeoutSeconds` and `kConnectTimeoutSeconds`). A source
+makes at most two downloads, so on a slow or unreachable network it adds at most twice the download
+limit to a run; a working link takes well under a second.
+
+A download can succeed and still not be the file: a proxy or login page answers 200 with its own
+page. Each source lists `expected_text`, lines that identify the file such as its include guard,
+and a fetch whose text contains none of them counts as failed, with that reason: the next source is
+tried, and if none is the file the test is `UNVERIFIED`. One line is enough, so a rename upstream
+does not hide a change. List lines that identify the file, never the definitions the test
+compares, and keep them in the committed copy (`KFD_EVENT_FMT__CommittedHeaderHasEveryExpectedText`
+checks this for `kfd_ioctl.h`).
+
+**To add one:**
+
+1. Describe the file with an `UpstreamSource`: its URLs, the offline variable, the last verified
+   upstream commit and dates, and `expected_text`. `history_feed_url` is kernel.org cgit's Atom
+   feed and is required today.
+2. Get the original with `FetchUpstream()`. If `unable_reason` is not empty, call
+   `ReportUnableToVerify()` and return.
+3. Name the test `<FEATURE>__NETWORK__<Name>`, since it downloads (see
+   [Naming conventions](#naming-conventions)).
+4. Compare the definitions the code relies on with `ParseEnum`, `ExtractDefine` and
+   `ExtractStruct`. On a mismatch, end the failure message with `UpstreamRefreshSteps()`.
+5. Install the committed copy next to the test binary, as `kfd_headers/` is, so the packaged tests
+   find it.
+6. Update the last verified commit and dates whenever the copy is refreshed from upstream.
 
 ### Standalone NIC suites (`tests/nic/`)
 
@@ -377,14 +474,30 @@ sudo ./amdsmitst --gtest_filter="*.*Partition*"
 sudo ./amdsmitst --gtest_filter="*.*XGMI*"
 ```
 
+#### Filtering tests
+
+`--gtest_filter` matches each test's full name, `Suite.Name`:
+
+- `*` matches any text, and `?` any one character.
+- `:` separates patterns; a test runs if it matches any of them.
+- Patterns after `-` leave tests out. With nothing before the `-`, every other test runs.
+- Quote the filter, so the shell does not expand the `*`.
+
 **Combining filters:**
 
 ```shell
 # GPU functional read-only power tests
 ./amdsmitst --gtest_filter="GpuFunctionalReadOnly.*Power*"
+```
 
+**Leaving tests out:**
+
+```shell
 # All functional except partition
 sudo ./amdsmitst --gtest_filter="*Functional*:-*.*Partition*"
+
+# Remove all tests related to the network (see Naming conventions for __NETWORK__)
+sudo ./amdsmitst --gtest_filter='-*__NETWORK__*'
 ```
 
 **Apply ASIC-specific exclusions** (as done in CI):

@@ -8,6 +8,49 @@ import threading
 
 from amdsmi import amdsmi_exception, amdsmi_interface
 
+# Labels whose value is free text, which can hold any spaces. The library always puts it last.
+_EVENT_FREE_TEXT_LABELS = {
+    amdsmi_interface.AmdSmiEvtNotificationType.NONE: None,
+    amdsmi_interface.AmdSmiEvtNotificationType.VMFAULT: "task name",
+    amdsmi_interface.AmdSmiEvtNotificationType.THERMAL_THROTTLE: None,
+    amdsmi_interface.AmdSmiEvtNotificationType.GPU_PRE_RESET: "reset cause",
+    amdsmi_interface.AmdSmiEvtNotificationType.GPU_POST_RESET: None,
+    amdsmi_interface.AmdSmiEvtNotificationType.MIGRATE_START: None,
+    amdsmi_interface.AmdSmiEvtNotificationType.MIGRATE_END: None,
+    amdsmi_interface.AmdSmiEvtNotificationType.PAGE_FAULT_START: None,
+    amdsmi_interface.AmdSmiEvtNotificationType.PAGE_FAULT_END: None,
+    amdsmi_interface.AmdSmiEvtNotificationType.QUEUE_EVICTION: None,
+    amdsmi_interface.AmdSmiEvtNotificationType.QUEUE_RESTORE: None,
+    amdsmi_interface.AmdSmiEvtNotificationType.UNMAP_FROM_GPU: None,
+    amdsmi_interface.AmdSmiEvtNotificationType.PROCESS_START: "task",
+    amdsmi_interface.AmdSmiEvtNotificationType.PROCESS_END: "task",
+}
+# Drop None values from free text labels when parsing event messages
+_FREE_TEXT_LABELS = {v for v in _EVENT_FREE_TEXT_LABELS.values() if v is not None}
+_FIELD_SEPARATOR = "  "
+_LABEL_SEPARATOR = ": "
+
+
+def _parse_event_message(message):
+    """Split "label: value  label: value" into a dict.
+
+    Free text can hold the field separator, so a free-text field takes the rest of the message as it is.
+    """
+    if not isinstance(message, str):
+        raise TypeError(f"unexpected event message: {message!r}")
+    fields = {}
+    while message:
+        for label in _FREE_TEXT_LABELS:
+            prefix = label + _LABEL_SEPARATOR
+            if message.startswith(prefix):
+                fields[label] = message[len(prefix) :]
+                return fields
+        item, _, message = message.partition(_FIELD_SEPARATOR)
+        label, separator, value = item.partition(_LABEL_SEPARATOR)
+        if separator:
+            fields[label] = value
+    return fields
+
 
 class EventCommands:
     def event(self, args, gpu=None):
@@ -129,15 +172,7 @@ class EventCommands:
                     values_dict["timestamp"] = event["timestamp"]
                     values_dict["event"] = event["event"]
                     # parse message as it's own dictionary
-                    message_list = event["message"].split("  ")
-                    message_dict = {}
-                    for item in message_list:
-                        if item == "":
-                            continue
-                        item_list = item.split(": ", 1)
-                        if len(item_list) == 2:
-                            message_dict[item_list[0]] = item_list[1]
-                    values_dict["message"] = message_dict
+                    values_dict["message"] = _parse_event_message(event["message"])
                     commands.logger.store_event_output(event["processor_handle"], values_dict)
                     commands.logger.print_event_output()
                 except Exception as e:
