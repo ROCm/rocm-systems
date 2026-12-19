@@ -45,6 +45,7 @@
 
 namespace amd {
 class Command;
+class HostQueue;
 class CommandQueue;
 class ReadMemoryCommand;
 class WriteMemoryCommand;
@@ -1403,6 +1404,10 @@ class VirtualDevice : public amd::ReferenceCountedObject {
   virtual void submitMarker(amd::Marker& cmd) = 0;
   //! Waits for a marker with CPU wait, after Command::enqueue() released the lock (ROCm specific)
   virtual void CompleteCpuWait(amd::Command& cmd) {}
+  //! Completes, on the calling thread, the commands at the head of the submitted batch of
+  //! \p queue that finished on the device. With \p last, a command the caller found finished,
+  //! completes the whole batch if that is still the last command submitted (ROCm specific)
+  virtual void CompleteFinishedCommands(amd::HostQueue& queue, amd::Command* last) {}
   virtual void submitAccumulate(amd::AccumulateCommand& cmd) = 0;
   virtual void submitExternalSemaphoreCmd(amd::ExternalSemaphoreCmd& cmd) = 0;
   virtual void submitFillMemory(amd::FillMemoryCommand& cmd) = 0;
