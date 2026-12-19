@@ -54,6 +54,7 @@ enum class storage_kind : uint8_t
 enum class liveness_kind : uint8_t
 {
     tracked_allocation,
+    tracked_fine_grained_device,
     module_variable,
     retired,
 };
@@ -148,8 +149,9 @@ struct capture_context_t
     hsa_agent_t           cpu_agent{};
     hsa_amd_memory_pool_t gpu_pool{};
     hsa_amd_memory_pool_t pinned_pool{};
-    capture_mode          mode                  = capture_mode::automatic;
-    bool                  gpu_backend_available = true;
+    capture_mode          mode                        = capture_mode::automatic;
+    bool                  gpu_backend_available       = true;
+    bool                  include_fine_grained_device = false;
 };
 
 struct storage_budgets_t
@@ -165,8 +167,10 @@ struct snapshot_t
     std::vector<storage_segment_t> segments{};
     std::vector<snapshot_extent_t> extents{};
     capture_status                 status{capture_status::unavailable};
-    bool                           batched              = false;  // through a batch callback
-    uint64_t                       inventory_generation = 0;      // when captured
+    bool                           batched                 = false;  // through a batch callback
+    uint64_t                       inventory_generation    = 0;      // when captured
+    uint64_t                       fine_grained_generation = 0;      // when captured
+    bool                           includes_fine_grained_device = false;
 
     bool         complete() const { return status == capture_status::complete; }
     size_t       footprint_bytes() const;
@@ -225,11 +229,13 @@ bool
 restore(const snapshot_t& snapshot, const batch_copy_fn_t& batch_copy);
 
 // Whether every region the snapshot captured is still allocated: one comparison unless the
-// inventory changed since the capture. Call it under the inventory's lock.
+// inventory changed since the capture. Call it under the inventory's lock(s).
 bool
-captured_regions_live(const snapshot_t& snapshot, const memory_tracker::tracked_map_t& inventory);
+captured_regions_live(const snapshot_t&                    snapshot,
+                      const memory_tracker::tracked_map_t& inventory,
+                      const memory_tracker::tracked_map_t* fine_grained_inventory = nullptr);
 
-// Runs `use()` under the inventory read lock if every region the snapshot captured is still
+// Runs `use()` under the inventory read lock(s) if every region the snapshot captured is still
 // allocated, so it can read and write them all. Returns nothing, without running it, if one was
 // freed. A template, so the call does not allocate.
 template <typename Use>
@@ -239,6 +245,16 @@ with_captured_regions(const snapshot_t& snapshot, Use&& use)
     if(!snapshot.complete()) return std::nullopt;
     return memory_tracker::inventory().rlock(
         [&](const memory_tracker::tracked_map_t& inventory) -> std::optional<hsa_status_t> {
+            if(snapshot.includes_fine_grained_device)
+            {
+                return memory_tracker::fine_grained_device_inventory().rlock(
+                    [&](const memory_tracker::tracked_map_t& fg_inventory)
+                        -> std::optional<hsa_status_t> {
+                        if(!captured_regions_live(snapshot, inventory, &fg_inventory))
+                            return std::nullopt;
+                        return use();
+                    });
+            }
             if(!captured_regions_live(snapshot, inventory)) return std::nullopt;
             return use();
         });

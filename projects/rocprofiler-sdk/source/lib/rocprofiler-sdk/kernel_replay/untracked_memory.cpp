@@ -291,6 +291,29 @@ covered_spans(const memory_snapshot::snapshot_t& snapshot)
     return out;
 }
 
+std::vector<address_span_t>
+covered_spans(const std::vector<memory_snapshot::snapshot_t>& snapshots)
+{
+    size_t total = 0;
+    for(const auto& snap : snapshots)
+        total += snap.regions.size();
+
+    auto out = std::vector<address_span_t>{};
+    out.reserve(total);
+    for(const auto& snap : snapshots)
+    {
+        for(const auto& region : snap.regions)
+        {
+            if(region.liveness == memory_snapshot::liveness_kind::retired) continue;
+            const auto begin = reinterpret_cast<uint64_t>(region.live_address);
+            out.push_back({begin, begin + region.size});
+        }
+    }
+    std::sort(
+        out.begin(), out.end(), [](const auto& l, const auto& r) { return l.begin < r.begin; });
+    return out;
+}
+
 std::optional<kind_t>
 classify_pointer(const pointer_facts_t& facts)
 {
@@ -461,6 +484,164 @@ can_replay_dispatch(const hsa_kernel_dispatch_packet_t& packet,
     {
         LOG_FIRST_N(WARNING, 1) << "kernel replay: the untracked memory check failed; "
                                    "running this dispatch once without replay";
+        return false;
+    }
+}
+
+bool
+can_replay_collective_dispatch(const uint8_t*                                    kernarg,
+                               size_t                                            segment_size,
+                               const std::vector<code_object::kernarg_region_t>* pointer_regions,
+                               const std::vector<address_span_t>&                covered,
+                               const pointer_facts_fn_t&                         facts)
+{
+    try
+    {
+        if(segment_size == 0) return true;
+        const auto address      = reinterpret_cast<uint64_t>(kernarg);
+        const auto buffer_facts = kernarg != nullptr ? facts(address) : pointer_facts_t{};
+        if(kernarg == nullptr || !kernarg_extent_is_covered(buffer_facts, address, segment_size))
+        {
+            LOG_FIRST_N(WARNING, 1)
+                << "kernel replay (RCCL): the kernarg segment is not covered by a known HSA "
+                   "allocation; running this collective once without replay";
+            return false;
+        }
+
+        auto bytes  = std::vector<uint8_t>(segment_size);
+        auto copied = false;
+        if(buffer_facts.owner_is_gpu && buffer_facts.in_agent_allocation)
+        {
+            auto* core = hsa::get_core_table();
+            copied =
+                core != nullptr && core->hsa_memory_copy_fn != nullptr &&
+                core->hsa_memory_copy_fn(bytes.data(), kernarg, bytes.size()) == HSA_STATUS_SUCCESS;
+        }
+        else
+        {
+            const auto local  = iovec{bytes.data(), bytes.size()};
+            const auto remote = iovec{const_cast<uint8_t*>(kernarg), segment_size};
+            const auto count  = ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0);
+            copied            = count >= 0 && static_cast<size_t>(count) == bytes.size();
+        }
+        if(!copied)
+        {
+            LOG_FIRST_N(WARNING, 1)
+                << "kernel replay (RCCL): the complete kernarg segment could not be read safely; "
+                   "running this collective once without replay";
+            return false;
+        }
+
+        const auto whole = std::vector<code_object::kernarg_region_t>{code_object::kernarg_region_t{
+            0u,
+            static_cast<uint32_t>(
+                std::min<size_t>(bytes.size(), std::numeric_limits<uint32_t>::max()))}};
+        const auto& regions = pointer_regions != nullptr ? *pointer_regions : whole;
+
+        for(const auto& region : regions)
+        {
+            auto begin = size_t{};
+            auto end   = size_t{};
+            if(!region_bounds(bytes.size(), region.offset, region.size, begin, end)) continue;
+            for(size_t off = begin; off <= end - sizeof(uint64_t); off += sizeof(uint64_t))
+            {
+                auto value = uint64_t{0};
+                std::memcpy(&value, bytes.data() + off, sizeof(value));
+                if(value < min_candidate || value > max_candidate) continue;
+                if(in_spans(covered, value)) continue;
+                const auto kind = classify_pointer(facts(value));
+                if(!kind) continue;
+                // RCCL kernels read immutable work descriptors from host-pinned workFifoBuf.
+                if(*kind == kind_t::host_pinned) continue;
+                if(*kind == kind_t::virtual_mem)
+                {
+                    LOG_FIRST_N(WARNING, 1) << fmt::format(
+                        "kernel replay (RCCL): kernarg offset {} points at 0x{:x}, {}; "
+                        "set NCCL_CUMEM_ENABLE=0 to use tracked HSA memory pools for RCCL "
+                        "kernel replay; running this collective once without replay",
+                        off,
+                        value,
+                        to_string(*kind));
+                }
+                else
+                {
+                    LOG_FIRST_N(WARNING, 1) << fmt::format(
+                        "kernel replay (RCCL): kernarg offset {} points at 0x{:x}, {}; "
+                        "running this collective once without replay",
+                        off,
+                        value,
+                        to_string(*kind));
+                }
+                return false;
+            }
+        }
+        return true;
+    } catch(const std::bad_alloc&)
+    {
+        LOG_FIRST_N(WARNING, 1)
+            << "kernel replay (RCCL): could not allocate memory for the untracked memory check; "
+               "running this collective once without replay";
+        return false;
+    } catch(...)
+    {
+        LOG_FIRST_N(WARNING, 1) << "kernel replay (RCCL): the untracked memory check failed; "
+                                   "running this collective once without replay";
+        return false;
+    }
+}
+
+bool
+can_replay_collective_dispatch(const hsa_kernel_dispatch_packet_t&             packet,
+                               const std::vector<memory_snapshot::snapshot_t>& snapshots)
+{
+    try
+    {
+        const auto kernel = code_object::locate_kernel(packet.kernel_object);
+        if(!kernel)
+        {
+            LOG_FIRST_N(WARNING, 1)
+                << "kernel replay (RCCL): the dispatched kernel is not in the code object "
+                   "registry; running this collective once without replay";
+            return false;
+        }
+        const auto covered = covered_spans(snapshots);
+        return can_replay_collective_dispatch(static_cast<const uint8_t*>(packet.kernarg_address),
+                                              kernel->segment_size,
+                                              kernel->pointer_regions.get(),
+                                              covered,
+                                              make_hsa_pointer_facts());
+    } catch(...)
+    {
+        LOG_FIRST_N(WARNING, 1) << "kernel replay (RCCL): the untracked memory check failed; "
+                                   "running this collective once without replay";
+        return false;
+    }
+}
+
+bool
+can_replay_collective_dispatch(const hsa_kernel_dispatch_packet_t& packet,
+                               const memory_snapshot::snapshot_t&  snapshot)
+{
+    try
+    {
+        const auto kernel = code_object::locate_kernel(packet.kernel_object);
+        if(!kernel)
+        {
+            LOG_FIRST_N(WARNING, 1)
+                << "kernel replay (RCCL): the dispatched kernel is not in the code object "
+                   "registry; running this collective once without replay";
+            return false;
+        }
+        const auto covered = covered_spans(snapshot);
+        return can_replay_collective_dispatch(static_cast<const uint8_t*>(packet.kernarg_address),
+                                              kernel->segment_size,
+                                              kernel->pointer_regions.get(),
+                                              covered,
+                                              make_hsa_pointer_facts());
+    } catch(...)
+    {
+        LOG_FIRST_N(WARNING, 1) << "kernel replay (RCCL): the untracked memory check failed; "
+                                   "running this collective once without replay";
         return false;
     }
 }

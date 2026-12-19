@@ -145,6 +145,11 @@ is_idempotent_runtime_kernel(std::string_view kernel_name);
 std::vector<address_span_t>
 covered_spans(const memory_snapshot::snapshot_t& snapshot);
 
+// Sorted union of spans covered across multiple participating agents' snapshots (e.g., peer GPU
+// memory in a multi-GPU collective).
+std::vector<address_span_t>
+covered_spans(const std::vector<memory_snapshot::snapshot_t>& snapshots);
+
 std::optional<kind_t>
 classify_pointer(const pointer_facts_t& facts);
 
@@ -177,6 +182,25 @@ can_replay_dispatch(const uint8_t*                                    kernarg,
 bool
 can_replay_dispatch(const hsa_kernel_dispatch_packet_t& packet,
                     const memory_snapshot::snapshot_t&  snapshot);
+
+// Multi-agent collective variant for RCCL kernels. Pointers into any participating agent's
+// snapshot (local or peer GPU coarse/fine-grained VRAM) are covered. Read-only host-pinned
+// work-FIFO pointers (such as RCCL's workFifoBuf) are permitted; unmanaged, virtual-memory
+// (e.g. NCCL_CUMEM_ENABLE=1), host-pageable, or unclassified pointers still decline replay.
+bool
+can_replay_collective_dispatch(const uint8_t*                                    kernarg,
+                               size_t                                            segment_size,
+                               const std::vector<code_object::kernarg_region_t>* pointer_regions,
+                               const std::vector<address_span_t>&                covered,
+                               const pointer_facts_fn_t&                         facts);
+
+bool
+can_replay_collective_dispatch(const hsa_kernel_dispatch_packet_t&             packet,
+                               const std::vector<memory_snapshot::snapshot_t>& snapshots);
+
+bool
+can_replay_collective_dispatch(const hsa_kernel_dispatch_packet_t& packet,
+                               const memory_snapshot::snapshot_t&  snapshot);
 }  // namespace untracked_memory
 }  // namespace kernel_replay
 }  // namespace rocprofiler

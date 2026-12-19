@@ -29,12 +29,15 @@
 #include "lib/rocprofiler-sdk/context/domain.hpp"
 #include "lib/rocprofiler-sdk/hip/hip.hpp"
 #include "lib/rocprofiler-sdk/hip/utils.hpp"
+#include "lib/rocprofiler-sdk/kernel_replay/rccl_collective.hpp"
+#include "lib/rocprofiler-sdk/kernel_replay/replay_callbacks.hpp"
 #include "lib/rocprofiler-sdk/registration.hpp"
 #include "lib/rocprofiler-sdk/tracing/tracing.hpp"
 
 #include <rocprofiler-sdk/buffer.h>
 #include <rocprofiler-sdk/callback_tracing.h>
 #include <rocprofiler-sdk/fwd.h>
+#include <rocprofiler-sdk/rccl.h>
 #include <rocprofiler-sdk/rccl/table_id.h>
 
 #include <hip/driver_types.h>
@@ -44,6 +47,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -102,6 +106,182 @@ get_table_impl()
 template <size_t TableIdx>
 auto*
 get_table();
+
+template <typename... Args>
+const void*
+find_nccl_comm_arg(const Args&... args)
+{
+    const void* found = nullptr;
+    (([&](const auto& arg) {
+         if constexpr(std::is_same_v<std::decay_t<decltype(arg)>, ncclComm_t>)
+             found = static_cast<const void*>(arg);
+     }(args)),
+     ...);
+    return found;
+}
+
+template <size_t OpIdx>
+constexpr bool
+is_kernel_replay_tracked_rccl_op()
+{
+    switch(OpIdx)
+    {
+        case ROCPROFILER_RCCL_API_ID_ncclGroupStart:
+        case ROCPROFILER_RCCL_API_ID_ncclGroupEnd:
+        case ROCPROFILER_RCCL_API_ID_ncclCommInitAll:
+        case ROCPROFILER_RCCL_API_ID_ncclCommInitRank:
+        case ROCPROFILER_RCCL_API_ID_ncclCommInitRankConfig:
+        case ROCPROFILER_RCCL_API_ID_ncclCommDestroy:
+        case ROCPROFILER_RCCL_API_ID_ncclCommAbort:
+        case ROCPROFILER_RCCL_API_ID_ncclAllGather:
+        case ROCPROFILER_RCCL_API_ID_ncclAllReduce:
+        case ROCPROFILER_RCCL_API_ID_ncclAllToAll:
+        case ROCPROFILER_RCCL_API_ID_ncclAllToAllv:
+        case ROCPROFILER_RCCL_API_ID_ncclBroadcast:
+        case ROCPROFILER_RCCL_API_ID_ncclGather:
+        case ROCPROFILER_RCCL_API_ID_ncclReduce:
+        case ROCPROFILER_RCCL_API_ID_ncclReduceScatter:
+        case ROCPROFILER_RCCL_API_ID_ncclScatter:
+        case ROCPROFILER_RCCL_API_ID_ncclSend:
+        case ROCPROFILER_RCCL_API_ID_ncclRecv:
+        case ROCPROFILER_RCCL_API_ID_mscclRunAlgo:
+#if RCCL_API_TRACE_VERSION_PATCH >= 1
+        case ROCPROFILER_RCCL_API_ID_ncclAllReduceWithBias:
+#endif
+#if RCCL_API_TRACE_VERSION_PATCH >= 3
+        case ROCPROFILER_RCCL_API_ID_ncclAlltoAll:
+        case ROCPROFILER_RCCL_API_ID_ncclAlltoAllv:
+#endif
+            return true;
+        default: return false;
+    }
+}
+
+bool
+is_kernel_replay_tracked_rccl_op_id(int operation)
+{
+    switch(operation)
+    {
+        case ROCPROFILER_RCCL_API_ID_ncclGroupStart:
+        case ROCPROFILER_RCCL_API_ID_ncclGroupEnd:
+        case ROCPROFILER_RCCL_API_ID_ncclCommInitAll:
+        case ROCPROFILER_RCCL_API_ID_ncclCommInitRank:
+        case ROCPROFILER_RCCL_API_ID_ncclCommInitRankConfig:
+        case ROCPROFILER_RCCL_API_ID_ncclCommDestroy:
+        case ROCPROFILER_RCCL_API_ID_ncclCommAbort:
+        case ROCPROFILER_RCCL_API_ID_ncclAllGather:
+        case ROCPROFILER_RCCL_API_ID_ncclAllReduce:
+        case ROCPROFILER_RCCL_API_ID_ncclAllToAll:
+        case ROCPROFILER_RCCL_API_ID_ncclAllToAllv:
+        case ROCPROFILER_RCCL_API_ID_ncclBroadcast:
+        case ROCPROFILER_RCCL_API_ID_ncclGather:
+        case ROCPROFILER_RCCL_API_ID_ncclReduce:
+        case ROCPROFILER_RCCL_API_ID_ncclReduceScatter:
+        case ROCPROFILER_RCCL_API_ID_ncclScatter:
+        case ROCPROFILER_RCCL_API_ID_ncclSend:
+        case ROCPROFILER_RCCL_API_ID_ncclRecv:
+        case ROCPROFILER_RCCL_API_ID_mscclRunAlgo:
+#if RCCL_API_TRACE_VERSION_PATCH >= 1
+        case ROCPROFILER_RCCL_API_ID_ncclAllReduceWithBias:
+#endif
+#if RCCL_API_TRACE_VERSION_PATCH >= 3
+        case ROCPROFILER_RCCL_API_ID_ncclAlltoAll:
+        case ROCPROFILER_RCCL_API_ID_ncclAlltoAllv:
+#endif
+            return true;
+        default: return false;
+    }
+}
+
+template <size_t OpIdx, typename... Args>
+void
+notify_kernel_replay_rccl_enter(const Args&... args)
+{
+    if constexpr(!is_kernel_replay_tracked_rccl_op<OpIdx>())
+    {
+        (void) sizeof...(args);
+        return;
+    }
+    else
+    {
+        if(!kernel_replay::has_registered_replay_context()) return;
+        namespace rccl_kr = kernel_replay::rccl_collective;
+        if constexpr(OpIdx == ROCPROFILER_RCCL_API_ID_ncclGroupStart)
+        {
+            rccl_kr::on_group_start();
+        }
+        else if constexpr(OpIdx == ROCPROFILER_RCCL_API_ID_ncclCommDestroy ||
+                          OpIdx == ROCPROFILER_RCCL_API_ID_ncclCommAbort)
+        {
+            rccl_kr::unregister_comm(find_nccl_comm_arg(args...));
+        }
+        else if constexpr(OpIdx != ROCPROFILER_RCCL_API_ID_ncclGroupEnd &&
+                          OpIdx != ROCPROFILER_RCCL_API_ID_ncclCommInitAll &&
+                          OpIdx != ROCPROFILER_RCCL_API_ID_ncclCommInitRank &&
+                          OpIdx != ROCPROFILER_RCCL_API_ID_ncclCommInitRankConfig)
+        {
+            rccl_kr::note_group_comm(find_nccl_comm_arg(args...));
+        }
+    }
+}
+
+template <size_t OpIdx, typename RetT, typename... Args>
+void
+notify_kernel_replay_rccl_exit(const RetT& ret, const Args&... args)
+{
+    if constexpr(!is_kernel_replay_tracked_rccl_op<OpIdx>())
+    {
+        (void) ret;
+        (void) sizeof...(args);
+        return;
+    }
+    else
+    {
+        if(!kernel_replay::has_registered_replay_context()) return;
+        namespace rccl_kr = kernel_replay::rccl_collective;
+        if constexpr(OpIdx == ROCPROFILER_RCCL_API_ID_ncclGroupStart)
+        {
+            if constexpr(std::is_same_v<RetT, ncclResult_t>)
+            {
+                if(ret != ncclSuccess) rccl_kr::on_group_end();
+            }
+        }
+        else if constexpr(OpIdx == ROCPROFILER_RCCL_API_ID_ncclGroupEnd)
+        {
+            rccl_kr::on_group_end();
+        }
+        else if constexpr(OpIdx == ROCPROFILER_RCCL_API_ID_ncclCommInitAll)
+        {
+            if constexpr(std::is_same_v<RetT, ncclResult_t>)
+            {
+                if(ret == ncclSuccess)
+                {
+                    auto tup   = std::forward_as_tuple(args...);
+                    auto comms = std::get<0>(tup);
+                    auto ndev  = std::get<1>(tup);
+                    rccl_kr::register_comm_init_all(reinterpret_cast<const void* const*>(comms),
+                                                    ndev);
+                }
+            }
+        }
+        else if constexpr(OpIdx == ROCPROFILER_RCCL_API_ID_ncclCommInitRank ||
+                          OpIdx == ROCPROFILER_RCCL_API_ID_ncclCommInitRankConfig)
+        {
+            if constexpr(std::is_same_v<RetT, ncclResult_t>)
+            {
+                if(ret == ncclSuccess)
+                {
+                    auto        tup    = std::forward_as_tuple(args...);
+                    auto        comm_p = std::get<0>(tup);
+                    auto        nranks = std::get<1>(tup);
+                    const auto& commid = std::get<2>(tup);
+                    if(comm_p != nullptr)
+                        rccl_kr::register_comm_init_rank(*comm_p, nranks, &commid, sizeof(commid));
+                }
+            }
+        }
+    }
+}
 
 }  // namespace
 
@@ -179,7 +359,9 @@ rccl_api_impl<TableIdx, OpIdx>::functor(Args... args)
 
     if(callback_contexts.empty() && buffered_contexts.empty())
     {
-        [[maybe_unused]] auto _ret = exec(info_type::get_table_func(), std::forward<Args>(args)...);
+        notify_kernel_replay_rccl_enter<OpIdx>(args...);
+        [[maybe_unused]] auto _ret = exec(info_type::get_table_func(), args...);
+        notify_kernel_replay_rccl_exit<OpIdx>(_ret, args...);
         if constexpr(!std::is_void<RetT>::value)
             return _ret;
         else
@@ -228,7 +410,9 @@ rccl_api_impl<TableIdx, OpIdx>::functor(Args... args)
     // decrement the reference count before invoking
     corr_id->sub_ref_count();
 
-    auto _ret = exec(info_type::get_table_func(), std::forward<Args>(args)...);
+    notify_kernel_replay_rccl_enter<OpIdx>(args...);
+    auto _ret = exec(info_type::get_table_func(), args...);
+    notify_kernel_replay_rccl_exit<OpIdx>(_ret, args...);
 
     // record the end timestamp as close to the function call as possible
     if(!buffered_contexts.empty())
@@ -383,6 +567,14 @@ should_wrap_functor(rocprofiler_callback_tracing_kind_t _callback_domain,
            itr->buffered_tracer->domains(_buffered_domain, _operation))
             return true;
     }
+
+    // Kernel replay tracks RCCL communicator cliques and ncclGroupStart/ncclGroupEnd scopes so
+    // multi-GPU collective kernels replay synchronously across participating GPUs without
+    // deadlocking on per-agent locks.
+    if(kernel_replay::has_registered_replay_context() &&
+       is_kernel_replay_tracked_rccl_op_id(_operation))
+        return true;
+
     return false;
 }
 

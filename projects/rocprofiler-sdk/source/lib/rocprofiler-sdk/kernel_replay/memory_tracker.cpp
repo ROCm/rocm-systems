@@ -61,6 +61,17 @@ generation_counter()
             uint64_t{0});
     return *_v;
 }
+
+std::atomic<uint64_t>&
+fine_grained_generation_counter()
+{
+    struct fine_grained_generation_tag
+    {};
+    static auto*& _v =
+        rocprofiler::common::static_object<std::atomic<uint64_t>,
+                                           fine_grained_generation_tag>::construct(uint64_t{0});
+    return *_v;
+}
 }  // namespace
 
 // Tracked allocations. The map and its lock are bundled in a Synchronized wrapper so every access
@@ -87,6 +98,28 @@ void
 note_inventory_change()
 {
     generation_counter().fetch_add(1, std::memory_order_relaxed);
+}
+
+common::Synchronized<tracked_map_t>&
+fine_grained_device_inventory()
+{
+    struct fine_grained_device_tag
+    {};
+    static auto*& _v = common::static_object<common::Synchronized<tracked_map_t>,
+                                             fine_grained_device_tag>::construct();
+    return *_v;
+}
+
+uint64_t
+fine_grained_device_generation()
+{
+    return fine_grained_generation_counter().load(std::memory_order_relaxed);
+}
+
+void
+note_fine_grained_device_change()
+{
+    fine_grained_generation_counter().fetch_add(1, std::memory_order_relaxed);
 }
 
 common::Synchronized<tracked_map_t>&
@@ -135,9 +168,13 @@ record_unsupported_executable(void* ptr, size_t size)
 struct retired_alloc_t
 {
     std::optional<alloc_info_t> tracked{};
+    std::optional<alloc_info_t> fine_grained{};
     std::optional<alloc_info_t> unsupported{};
 
-    bool any() const { return tracked.has_value() || unsupported.has_value(); }
+    bool any() const
+    {
+        return tracked.has_value() || fine_grained.has_value() || unsupported.has_value();
+    }
 };
 
 retired_alloc_t
@@ -150,6 +187,13 @@ retire_recorded_alloc(void* ptr)
         const auto itr = _map.find(ptr);
         if(itr == _map.end()) return false;
         out.tracked = itr->second;
+        _map.erase(itr);
+        return true;
+    });
+    modify_fine_grained_device_inventory([&](auto& _map) {
+        const auto itr = _map.find(ptr);
+        if(itr == _map.end()) return false;
+        out.fine_grained = itr->second;
         _map.erase(itr);
         return true;
     });
@@ -171,6 +215,11 @@ reinstate_recorded_alloc(void* ptr, const retired_alloc_t& prev)
     if(prev.tracked)
         modify_inventory([&](auto& _map) {
             _map[ptr] = *prev.tracked;
+            return true;
+        });
+    if(prev.fine_grained)
+        modify_fine_grained_device_inventory([&](auto& _map) {
+            _map[ptr] = *prev.fine_grained;
             return true;
         });
     if(prev.unsupported)
@@ -262,11 +311,20 @@ record_alloc(void* ptr, size_t size)
     if(registration::get_fini_status() > 0) return;
 
     const auto q = query_alloc(ptr);
-    if(!q.trackable) return;  // skip kernarg / host / fine-grained memory
-    modify_inventory([&](auto& _map) {
-        _map[ptr] = alloc_info_t{size, q.agent};
-        return true;
-    });
+    if(q.trackable)
+    {
+        modify_inventory([&](auto& _map) {
+            _map[ptr] = alloc_info_t{size, q.agent};
+            return true;
+        });
+    }
+    else if(q.fine_grained_device)
+    {
+        modify_fine_grained_device_inventory([&](auto& _map) {
+            _map[ptr] = alloc_info_t{size, q.agent};
+            return true;
+        });
+    }
 }
 
 void
@@ -274,6 +332,7 @@ record_free(void* ptr)
 {
     if(registration::get_fini_status() > 0) return;
     modify_inventory([ptr](auto& _map) { return _map.erase(ptr) > 0; });
+    modify_fine_grained_device_inventory([ptr](auto& _map) { return _map.erase(ptr) > 0; });
     unsupported_executable_inventory().wlock([ptr](auto& _map) { _map.erase(ptr); });
 }
 
@@ -284,6 +343,19 @@ snap_inventory(hsa_agent_t agent)
 
     alloc_map_t out{};
     inventory().rlock([&](const auto& _map) {
+        for(const auto& [ptr, info] : _map)
+            if(info.agent == agent) out.emplace(ptr, info.size);
+    });
+    return out;
+}
+
+alloc_map_t
+snap_fine_grained_device_inventory(hsa_agent_t agent)
+{
+    if(registration::get_fini_status() > 0) return {};
+
+    alloc_map_t out{};
+    fine_grained_device_inventory().rlock([&](const auto& _map) {
         for(const auto& [ptr, info] : _map)
             if(info.agent == agent) out.emplace(ptr, info.size);
     });
