@@ -121,6 +121,7 @@ struct virtio_gpu_device* virtio_gpu_init(int fd, uint32_t context_id) {
 
   r = virtio_gpu_shmem_init(vgdev, SHMEM_SZ);
   if (r) {
+    free(vgdev->reqbuf);
     free(vgdev);
     return NULL;
   }
