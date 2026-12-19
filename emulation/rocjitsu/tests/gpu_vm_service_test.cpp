@@ -1993,6 +1993,36 @@ TEST(GpuVmService, FaultReporterAllowsNestedFaultsAndReleasesAfterReturn) {
   EXPECT_EQ(calls, 4u);
 }
 
+TEST(GpuVmService, ConcurrentInvalidationRevokesOlderPins) {
+  GpuVm gpu_vm;
+  const auto handle = register_byte_address_space(gpu_vm, 7, 1);
+  ASSERT_TRUE(handle);
+  constexpr unsigned kReaders = 8;
+  std::barrier start(kReaders + 1);
+  std::array<std::optional<GpuVmAccess>, kReaders> pinned;
+  std::vector<std::jthread> readers;
+  for (unsigned i = 0; i < kReaders; ++i) {
+    readers.emplace_back([&, i] {
+      start.arrive_and_wait();
+      pinned[i] = gpu_vm.snapshot_pinned(handle);
+    });
+  }
+  start.arrive_and_wait();
+  EXPECT_TRUE(gpu_vm.invalidate(handle));
+  readers.clear();
+
+  auto current = gpu_vm.snapshot(handle);
+  ASSERT_TRUE(current);
+  for (const auto &access : pinned) {
+    ASSERT_TRUE(access);
+    EXPECT_EQ(access->revoked(), access->cache_namespace() != current->cache_namespace());
+  }
+  ASSERT_TRUE(gpu_vm.invalidate(handle));
+  for (const auto &access : pinned) {
+    EXPECT_TRUE(access->revoked());
+  }
+}
+
 TEST(GpuVmService, ConcurrentSnapshotsPreserveRootEpochAndRetirement) {
   GpuVm gpu_vm;
   const auto handle = register_byte_address_space(gpu_vm, 7, 1);

@@ -6,6 +6,7 @@
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm_transfer_batch.h"
+#include "rocjitsu/vm/amdgpu/memory_transaction.h"
 #include "rocjitsu/vm/amdgpu/vm_local_grants.h"
 
 #include "util/log.h"
@@ -153,6 +154,9 @@ public:
 class GpuVmBindingState {
 public:
   std::atomic<uint32_t> references{0};
+  // Pin creators share the registry lock and serialize changes to this
+  // binding's weak pin list. Revocation holds the registry lock exclusively.
+  std::mutex pins_mutex;
 };
 
 namespace {
@@ -967,15 +971,29 @@ bool GpuVmAccess::revoked() const {
 
 size_t GpuVmAccess::try_read_rows(uint64_t address, uint64_t stride, size_t row_bytes,
                                   std::span<std::byte> dst) const {
-  // Adjacent rows can share a backing transaction in the contiguous path.
-  // Only batch disjoint rows with a gap, whose original transfers end at each row.
-  if (!row_bytes || stride <= row_bytes || row_bytes > kMaxContiguousBytes ||
-      dst.size() % row_bytes) {
+  if (!row_bytes || row_bytes > kMaxContiguousBytes) {
     return 0;
   }
-  const size_t rows = dst.size() / row_bytes;
-  if (rows < 2 || rows > kMaxReadRows || row_bytes - 1 > UINT64_MAX - address ||
-      stride > (UINT64_MAX - address - (row_bytes - 1)) / (rows - 1)) {
+  return try_read_strided({address, stride, row_bytes, row_bytes}, dst) / row_bytes;
+}
+
+size_t GpuVmAccess::try_read_strided(const VmStridedRead &read, std::span<std::byte> dst) const {
+  const auto &[address, stride, row_bytes, dst_pitch] = read;
+  if (!row_bytes || row_bytes > dst_pitch || dst.size() % dst_pitch) {
+    return 0;
+  }
+  const size_t rows = dst.size() / dst_pitch;
+  // Adjacent rows can share a transaction. Submit a contiguous region as
+  // one long row, split at the ordinary read and GPU page boundaries.
+  if (!rows || rows > kMaxReadRows || (rows == 1 && row_bytes <= kMaxContiguousBytes) ||
+      row_bytes - 1 > UINT64_MAX - address ||
+      (rows > 1 &&
+       (stride <= row_bytes || stride > (UINT64_MAX - address - (row_bytes - 1)) / (rows - 1)))) {
+    return 0;
+  }
+  // Preserve whole elements and transactions at every interior boundary.
+  if (row_bytes > kMaxContiguousBytes &&
+      (address % kMaxMemoryTransactionBytes || (rows > 1 && stride % kMaxMemoryTransactionBytes))) {
     return 0;
   }
   const uint64_t last_offset = stride * (rows - 1) + (row_bytes - 1);
@@ -994,8 +1012,27 @@ size_t GpuVmAccess::try_read_rows(uint64_t address, uint64_t stride, size_t row_
   if (!access_state_->valid || !access_state_->translator || !access_state_->physical_memory) {
     return 0;
   }
-  return access_state_->translator->try_read_rows(*access_state_->physical_memory, grant, address,
-                                                  stride, row_bytes, dst);
+  return access_state_->translator->try_read_strided(*access_state_->physical_memory, grant, read,
+                                                     dst);
+}
+
+bool GpuVmAccess::try_fetch_granted(VmLocalGrantView grant, uint64_t address,
+                                    std::span<std::byte> bytes) const {
+  if (!grant || grant.identity() != cache_identity() || bytes.size() > kMaxContiguousBytes ||
+      !grant.covers(address, bytes.size())) {
+    return false;
+  }
+  MemoryIngressAdmission pt_admitted = admit_pt_rewalk();
+  if (pt_admitted.outcome != VmAccessOutcome::Complete || grant.identity() != cache_identity()) {
+    return false;
+  }
+  std::shared_lock state_lock(access_state_->mutex);
+  if (!access_state_->translator || !access_state_->physical_memory ||
+      !grant.covers(address, bytes.size())) {
+    return false;
+  }
+  return access_state_->translator->try_fetch_mapped(*access_state_->physical_memory, grant,
+                                                     address, bytes);
 }
 
 bool GpuVmAccess::try_read_contiguous(uint64_t address, std::span<std::byte> bytes) const {
@@ -2661,18 +2698,21 @@ GpuVm::try_acquire_current_namespace(const GpuVmAccess &access) const noexcept {
 }
 
 std::optional<GpuVmAccess> GpuVm::snapshot_pinned(AddressSpaceHandle handle) {
-  std::lock_guard lock(mutex_);
+  std::shared_lock lock(mutex_);
   Binding *binding = find_locked(handle);
   if (binding == nullptr) {
     return std::nullopt;
   }
-  std::erase_if(binding->pinned_access_states,
-                [](const std::weak_ptr<GpuVmAccessState> &state) { return state.expired(); });
   auto access_state = std::make_shared<GpuVmAccessState>(
       binding->access_state->translator, binding->access_state->physical_memory,
       binding->access_state->fault_reporter, binding->access_state->cache_write_sequence,
       binding->access_state->root_lineage);
-  binding->pinned_access_states.emplace_back(access_state);
+  {
+    std::lock_guard pins_lock(binding->binding_state->pins_mutex);
+    std::erase_if(binding->pinned_access_states,
+                  [](const std::weak_ptr<GpuVmAccessState> &state) { return state.expired(); });
+    binding->pinned_access_states.emplace_back(access_state);
+  }
   return GpuVmAccess(handle,
                      {.vmid = binding->vmid,
                       .translation_epoch = binding->translation_epoch,

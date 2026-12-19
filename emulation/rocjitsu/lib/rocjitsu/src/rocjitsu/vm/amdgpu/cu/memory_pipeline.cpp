@@ -7,6 +7,8 @@
 
 #include "rj_array/rj_array.h"
 #include "rocjitsu/base/host_cpu.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/ds2_addressing.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/ds_transpose.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/fp_mode.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
@@ -23,6 +25,7 @@
 #include "rocjitsu/vm/amdgpu/cu/lds_stack.h"
 #include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/cu/ordered_count.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/cu/texel_byte_range.h"
 #include "rocjitsu/vm/amdgpu/cu/vgpr_writeback.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
@@ -47,6 +50,10 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+#if defined(__SSE__)
+#include <xmmintrin.h>
+#endif
 
 namespace rocjitsu {
 namespace amdgpu {
@@ -2936,6 +2943,177 @@ bool native_ds_atomic_misaligned(const VectorMemState &d, rocjitsu::IsaFamily ar
     }
   }
   return false;
+}
+
+bool ComputeUnitCore::try_issue_dense_lds_load(Wavefront &wf, uint8_t src_reg, uint8_t dst_reg,
+                                               uint8_t opcode, uint16_t encoded_offset) {
+  const auto size = wf.wf_size();
+  assert(wf.exec() == wf.lane_mask() && wf.state() == WfState::RUNNING);
+  uint8_t words;
+  bool paired = false;
+  switch (opcode) {
+  case cdna5::kDsLoadB128Vds:
+    words = 4;
+    break;
+  case cdna5::kDsLoad2addrB64Vds:
+  case cdna5::kDsLoad2addrStride64B64Vds:
+    paired = true;
+    [[fallthrough]];
+  case cdna5::kDsLoadB64Vds:
+    words = 2;
+    break;
+  case cdna5::kDsLoad2addrB32Vds:
+  case cdna5::kDsLoad2addrStride64B32Vds:
+    paired = true;
+    [[fallthrough]];
+  case cdna5::kDsLoadB32Vds:
+    words = 1;
+    break;
+  default:
+    return false;
+  }
+  if (paired && config_.arch != IsaFamily::Cdna5) {
+    return false;
+  }
+  const auto count = static_cast<uint8_t>(paired ? 2 * words : words);
+  if (local_mem_pipeline_.tracks_lifecycle())
+    return false;
+  // Each load reserves one DS wait position. The total outstanding count
+  // bounds every ordering class. Leave allocation and capacity pressure to
+  // the regular issue path so it can retire older results before hazard checks.
+  const bool gfx9 = arch_is_cdna_4_or_lower(config_.arch);
+  constexpr auto capacity_for = [](WaitcntModel model) {
+    return WaitCounterPolicy::maximum_dependency_wait(model, WaitCounterKind::Ds) + 1;
+  };
+  static_assert(capacity_for(WaitcntModel::SplitGfx12) == capacity_for(WaitcntModel::LegacyVscnt));
+  const auto capacity = capacity_for(gfx9 ? WaitcntModel::LegacyNoVscnt : WaitcntModel::SplitGfx12);
+  const bool checking = config_.memory_wait_checks_enabled();
+  auto *wait = checking ? wf.memory_wait_scoreboard() : nullptr;
+  if (checking && (!wait || wait->outstanding(WaitCounterKind::Ds) >= capacity))
+    return false;
+
+  const auto allocation = wf.vgpr_alloc();
+  uint32_t address = src_reg;
+  uint32_t index = dst_reg;
+  if (config_.arch == IsaFamily::Cdna5) {
+    address |= wf.vgpr_msb_for_role(VgprMsbRole::Src0) << 8;
+    index |= wf.vgpr_msb_for_role(VgprMsbRole::Dst) << 8;
+  }
+  assert(count == 1 || count == 2 || count == 4);
+  // The wave allocation and the physical block share a base. Both relative
+  // indices are at most ten bits, so the dword count cannot overflow.
+  uint32_t limit = std::min(allocation.count, vgpr_allocation_block_size());
+  if (gfx9)
+    limit = std::min(limit, wf.vgpr_bank(false).count);
+  const auto src = allocation.base + address;
+  const auto dst = allocation.base + index;
+  if (address >= limit || index + count > limit || wf.overlaps_shared_vgprs(dst, count) ||
+      wf.overlaps_shared_vgprs(src, 1) || observes_register_access())
+    return false;
+  assert(owns_vgpr_range(wf, src, 1) && owns_vgpr_range(wf, dst, count));
+  // A clear shadow proves every byte and lane is independent. Otherwise
+  // the ordinary checker distinguishes hazards from ordered overwrites.
+  if (wait) {
+    const auto &shadow = wf.memory_wait_shadow();
+    // Both halves of EXEC share a single shadow byte.
+    const auto exec = MemoryWaitShadow::index({RegClass::EXEC, 0, 1});
+    if (address >= REGISTER_SET_MAX_VGPRS || index + count > REGISTER_SET_MAX_VGPRS ||
+        shadow.test(exec, true) || shadow.pending_vgpr(address, 1) ||
+        shadow.pending_vgpr(index, count))
+      return false;
+  }
+  const auto *source = reinterpret_cast<const uint32_t *>(std::as_const(*this).raw_vgpr_data(src));
+  uint32_t offset = encoded_offset;
+  uint32_t first = 0, second = 0;
+  if (paired) {
+    const Ds2Addressing addressing{.element_bytes = 4u * words,
+                                   .stride64 = opcode == cdna5::kDsLoad2addrStride64B32Vds ||
+                                               opcode == cdna5::kDsLoad2addrStride64B64Vds};
+    first = addressing.byte_offset(static_cast<uint8_t>(encoded_offset));
+    second = addressing.byte_offset(static_cast<uint8_t>(encoded_offset >> 8));
+    offset = std::min(first, second);
+    first -= offset;
+    second -= offset;
+  }
+  // Capture the 32-bit DS offsets before materializing or writing registers
+  // that may overlap the address. Relocate only after the wrapping addition.
+  std::array<uint32_t, 64> offsets;
+  uint32_t last = 0;
+  for (size_t lane = 0; lane < size; ++lane) {
+    offsets[lane] = source[lane] + offset;
+    last = std::max(last, offsets[lane]);
+  }
+  const auto range = LdsAllocationRange::from_size(wf.lds_base(), wf.lds_size());
+  const auto backing = wf.lds().materialized_prefix();
+  // If the larger indexed offset wraps independently, delegate both addresses.
+  const uint64_t end =
+      uint64_t{range.begin} + last + std::max(first, second) + words * sizeof(uint32_t);
+  if (range.end > UINT32_MAX || end > range.end || end > backing.size())
+    return false;
+
+  // The whole transfer is now admitted. Preserve the descriptor's single
+  // DS position and the same ordered register result as track_memory_wait().
+  wf.begin_instruction_execution();
+  wf.take_plugin_after_execute();
+  ++wf.trace_inst_count_;
+  wf.note_potential_execution_effect();
+  if (wait) {
+    wait->bind(wf.pc, &wf, &ComputeUnitCore::report_memory_wait);
+    wait->issue_independent_lds_load(wf.exec(), static_cast<uint16_t>(index), count);
+  }
+
+  // Preserve saturating issue and release even for a synchronous response.
+  const auto type = gfx9 ? WaitCounterType::LGKMCNT : WaitCounterType::DSCNT;
+  wf.wait_counters().increment(type);
+  const auto *base = backing.data() + range.begin;
+  // Transpose small groups of complete lane payloads directly into the
+  // destination VGPRs. Each register may have separate storage.
+  const auto load = [&]<size_t Words>(uint32_t target, const uint8_t *origin) {
+    uint32_t *regs[Words];
+    for (uint32_t r = 0; r < Words; ++r)
+      regs[r] = reinterpret_cast<uint32_t *>(raw_vgpr_data(target + r));
+    for (size_t lane = 0; lane < size; lane += 4) {
+#if defined(__SSE__)
+      if constexpr (Words == 4) {
+        // Name all four rows so the shuffles operate on registers directly.
+        __m128 a, b, c, d;
+        std::memcpy(&a, origin + offsets[lane], sizeof(a));
+        std::memcpy(&b, origin + offsets[lane + 1], sizeof(b));
+        std::memcpy(&c, origin + offsets[lane + 2], sizeof(c));
+        std::memcpy(&d, origin + offsets[lane + 3], sizeof(d));
+        // These shuffles only move bits, including arbitrary non-FP payloads.
+        _MM_TRANSPOSE4_PS(a, b, c, d);
+        std::memcpy(regs[0] + lane, &a, sizeof(a));
+        std::memcpy(regs[1] + lane, &b, sizeof(b));
+        std::memcpy(regs[2] + lane, &c, sizeof(c));
+        std::memcpy(regs[3] + lane, &d, sizeof(d));
+        continue;
+      }
+#endif
+      uint32_t rows[4][Words];
+      for (size_t i = 0; i < 4; ++i)
+        std::memcpy(rows[i], origin + offsets[lane + i], sizeof(rows[i]));
+      for (size_t r = 0; r < Words; ++r) {
+        for (size_t i = 0; i < 4; ++i)
+          regs[r][lane + i] = rows[i][r];
+      }
+    }
+  };
+  if (words == 4) {
+    load.template operator()<4>(dst, base);
+  } else if (words == 2) {
+    load.template operator()<2>(dst, base + first);
+    if (paired) {
+      load.template operator()<2>(dst + 2, base + second);
+    }
+  } else {
+    load.template operator()<1>(dst, base + first);
+    if (paired) {
+      load.template operator()<1>(dst + 1, base + second);
+    }
+  }
+  wf.release_wait_counter(type);
+  return true;
 }
 
 VmAccessOutcome LocalMemPipeline::initiate_access(Instruction &inst, Wavefront &wf) {

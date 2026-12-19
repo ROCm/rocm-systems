@@ -27,8 +27,10 @@ template <typename Operand> inline Operand matrix_factor(const uint32_t *const *
 
 /// @brief Borrow full-byte register spans, retaining the region through arithmetic execution.
 /// Failed access leaves the instruction error on the wavefront and stops collection.
-[[nodiscard]] inline bool read_matrix_pointers(const RegisterAccess::VgprReadRegion &region,
+[[nodiscard]] inline bool read_matrix_pointers(const RegisterAccess::VgprReadRegion &input,
                                                const uint32_t **pointers) {
+  // Keep view metadata local so stores through pointers cannot force reloads.
+  const auto region = input;
   for (uint32_t reg = 0; reg < region.reg_count(); ++reg) {
     auto lanes = region.lanes(reg);
     if (lanes.failed()) {
