@@ -90,7 +90,8 @@ def test_partition_clocks_skip_unavailable_readings(tools, tmp_path):  # noqa: F
 # the XCCs and decoders their own partition metrics report. The fake's gpu_metrics hold every XCC
 # and decoder of the GPU in xcp_stats[0], as amd-smi reports gpu_metrics 1.9 and later: read from
 # there, partition 0 showed the whole GPU's mean and the others N/A. Without partition metrics, as
-# with a driver that has none, a partition reads its row of gpu_metrics 1.8, as before.
+# with a driver that has none, a partition reads its row of gpu_metrics 1.8, as before, and has no
+# value with the rows of 1.9 and later.
 @pytest.mark.parametrize(
     "parts,knobs,util,dec",
     [
@@ -126,8 +127,25 @@ def test_partition_clocks_skip_unavailable_readings(tools, tmp_path):  # noqa: F
             [100, 0],
             [30, 0],
         ),
+        # DPX without partition metrics, with the rows of gpu_metrics 1.9: no value.
+        (
+            2,
+            {
+                "RDC_FAKE_XCC_BUSY": "100,100,100,100,0,0,0,0",
+                "RDC_FAKE_VCN_BUSY": "30,30,0,0",
+                "RDC_FAKE_FAIL": "amdsmi_get_gpu_partition_metrics_info=AMDSMI_STATUS_NOT_SUPPORTED",
+            },
+            ["N/A", "N/A"],
+            ["N/A", "N/A"],
+        ),
     ],
-    ids=["dpx-load-on-0", "dpx-load-on-1", "cpx", "dpx-without-partition-metrics"],
+    ids=[
+        "dpx-load-on-0",
+        "dpx-load-on-1",
+        "cpx",
+        "dpx-without-partition-metrics",
+        "dpx-gpu-rows-without-partition-metrics",
+    ],
 )
 def test_partition_instances_report_their_own_activity(  # noqa: F811 (fixture)
     tools, tmp_path, parts, knobs, util, dec

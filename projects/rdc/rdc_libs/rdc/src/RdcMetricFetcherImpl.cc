@@ -1605,8 +1605,9 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_partition_field_(uint32_t gpu_index
   // in gpu_metrics 1.8: from 1.9 on, AMD SMI puts every XCC and decoder of the GPU in xcp_stats[0]
   // and nothing in the other rows, so that partition 0 read the whole GPU's activity and the others
   // none. A partition without metrics of its own (not supported, as with a driver that has none)
-  // still reads its row of the whole GPU's, below. One whose own read fails or has no reading has
-  // no value, never another scope's.
+  // reads its row of the whole GPU's below only where that row is its own: in gpu_metrics 1.8 and
+  // older, or on a GPU with one partition. One whose own read fails or has no reading has no
+  // value, never another scope's.
   if (field_id == RDC_FI_GPU_UTIL || field_id == RDC_FI_GPU_MM_DEC_UTIL) {
     amdsmi_processor_handle part_handle = {};
     amdsmi_status_t own = get_processor_handle_from_id(gpu_index, &part_handle);
@@ -1641,6 +1642,16 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_partition_field_(uint32_t gpu_index
   if (ret != AMDSMI_STATUS_SUCCESS) {
     RDC_LOG(RDC_ERROR, "Failed to get GPU metrics info for partition " << info.instance_index);
     return fail(ret);
+  }
+
+  // The activity fields' fallback (above): row P is partition P's own only in the fixed layout of
+  // gpu_metrics 1.8 and older, whose version AMD SMI copies from the driver's table header, or on a
+  // GPU with one partition. Not supported otherwise: AMD SMI reports that for a partition metrics
+  // file that is missing or unreadable, whatever the layout.
+  if ((field_id == RDC_FI_GPU_UTIL || field_id == RDC_FI_GPU_MM_DEC_UTIL) && num_partitions > 1 &&
+      !(gpu_metrics.common_header.format_revision == 1 &&
+        gpu_metrics.common_header.content_revision <= 8)) {
+    return fail(AMDSMI_STATUS_NOT_SUPPORTED);
   }
 
   switch (field_id) {

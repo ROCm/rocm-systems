@@ -767,10 +767,10 @@ TEST(FieldValues, APartitionInstancesActivityCountsOnlyBusyValuesUpTo100) {
 }
 
 // A partition instance of a GPU without partition metrics, as with a driver that has none, reads
-// its row of the whole GPU's xcp_stats, as before: the mean of the busy values with a reading in
-// row P, rounded down. In gpu_metrics 1.8 that row is the partition's own
-// (RDC_FAKE_XCP_STATS=partition). A GPU that cannot be partitioned has one partition, the whole
-// GPU, in row 0.
+// its row of the whole GPU's xcp_stats, as before, where that row is its own: the mean of the busy
+// values with a reading in row P, rounded down. In gpu_metrics 1.8 a split GPU has a row per
+// partition (RDC_FAKE_XCP_STATS=partition). A GPU with one partition, in SPX or that cannot be
+// partitioned, has it in row 0, which holds the whole GPU from gpu_metrics 1.9 on too.
 TEST(FieldValues, APartitionInstanceWithoutPartitionMetricsReadsItsRowOfTheGpus) {
   const std::string xcc = "40,41,40,41,33,34,34,37";
   const std::string vcn = "40,41,33,36";
@@ -789,6 +789,15 @@ TEST(FieldValues, APartitionInstanceWithoutPartitionMetricsReadsItsRowOfTheGpus)
         {"RDC_FAKE_FAIL", "amdsmi_get_gpu_partition_metrics_info=AMDSMI_STATUS_NOT_SUPPORTED"}},
        {40, 34},  // 40.5 and 34.5
        {40, 34}},
+      {"SPX, gpu_metrics 1.9",
+       {{"RDC_FAKE_GPUS", "1"},
+        {"RDC_FAKE_PARTITIONS", "1"},
+        {"RDC_FAKE_XCP_STATS", "gpu"},
+        {"RDC_FAKE_XCC_BUSY", xcc},
+        {"RDC_FAKE_VCN_BUSY", vcn},
+        {"RDC_FAKE_FAIL", "amdsmi_get_gpu_partition_metrics_info=AMDSMI_STATUS_NOT_SUPPORTED"}},
+       {37},  // 37.5
+       {37}},
       {"not partitionable",
        {{"RDC_FAKE_GPUS", "1"},
         {"RDC_FAKE_XCP_STATS", "gpu"},
@@ -815,6 +824,37 @@ TEST(FieldValues, APartitionInstanceWithoutPartitionMetricsReadsItsRowOfTheGpus)
       }
     });
   }
+}
+
+// A partition instance of a split GPU without partition metrics has no row of its own in the whole
+// GPU's gpu_metrics 1.9 and later, which hold every XCC and decoder in row 0: no GPU_UTIL or
+// GPU_MM_DEC_UTIL (not supported), never the whole GPU's in partition 0 and none in the others.
+// The load is on partition 0, as in the hardware check.
+TEST(FieldStatus, APartitionWithoutItsOwnMetricsOrRowHasNoActivity) {
+  with_fake(
+      {{"RDC_FAKE_GPUS", "1"},
+       {"RDC_FAKE_PARTITIONS", "2"},
+       {"RDC_FAKE_XCP_STATS", "gpu"},
+       {"RDC_FAKE_XCC_BUSY", "100,100,100,100,0,0,0,0"},
+       {"RDC_FAKE_VCN_BUSY", "30,30,0,0"},
+       {"RDC_FAKE_FAIL", "amdsmi_get_gpu_partition_metrics_info=AMDSMI_STATUS_NOT_SUPPORTED"}},
+      [](RdcMetricFetcherImpl& fetcher) {
+        amdsmi_gpu_metrics_t metrics = {};
+        ASSERT_EQ(amdsmi_get_gpu_partition_metrics_info(handle_of(partition(0, 1)), &metrics),
+                  AMDSMI_STATUS_NOT_SUPPORTED);
+        ASSERT_EQ(amdsmi_get_gpu_metrics_info(handle_of(0), &metrics), AMDSMI_STATUS_SUCCESS);
+        ASSERT_EQ(metrics.common_header.format_revision, 1u);
+        ASSERT_EQ(metrics.common_header.content_revision, 9u);
+        ASSERT_EQ(metrics.xcp_stats[0].gfx_busy_inst[0], 100u);
+        ASSERT_EQ(metrics.xcp_stats[0].vcn_busy[0], 30u);
+        for (uint32_t p = 0; p < 2; ++p) {
+          SCOPED_TRACE("g0." + std::to_string(p));
+          EXPECT_EQ(read_field(fetcher, partition(0, p), RDC_FI_GPU_UTIL),
+                    none(RDC_ST_NOT_SUPPORTED));
+          EXPECT_EQ(read_field(fetcher, partition(0, p), RDC_FI_GPU_MM_DEC_UTIL),
+                    none(RDC_ST_NOT_SUPPORTED));
+        }
+      });
 }
 
 // The GPUs rdc_device_get_all() lists read as before, whatever the whole GPU's xcp_stats hold: a

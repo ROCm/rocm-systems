@@ -303,7 +303,7 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
   - In a partition mode other than SPX, the first partition reported the whole GPU's utilization and the other partitions reported none. On MI450 GPUs this needs an AMD SMI that reports per-partition busy values; with an older one, these GPUs report no `GPU_UTIL`.
 
 - **`GPU_UTIL` and `GPU_MM_DEC_UTIL` of a partition `gS.P`, as in `rdci dmon -i g0.1` or in a group, are that partition's own utilization.**
-  - With recent GPU drivers in a partition mode other than SPX, partition 0 reported the whole GPU's utilization and the other partitions reported none. On MI450 GPUs this needs an AMD SMI that reports per-partition busy values; with an older one, these partitions report no utilization.
+  - With recent GPU drivers in a partition mode other than SPX, partition 0 reported the whole GPU's utilization and the other partitions reported none. A partition whose own utilization cannot be read now reports none, as on MI450 GPUs with an AMD SMI that does not report per-partition busy values.
 
 ## RDC 1.5.0 for ROCm 10.3.0
 

@@ -1095,6 +1095,10 @@ amdsmi_status_t amdsmi_get_gpu_metrics_info(amdsmi_processor_handle processor_ha
   }
   m.vcn_activity[0] = V(kVCN_ACTIVITY_PCT, p->gpu);  // one decoder, the others not available
   m.num_partition = static_cast<uint16_t>(g_cfg.parts);
+  // The table's version, which amd-smi copies from the driver's header: 1.9 holds every XCC and
+  // decoder of the GPU in xcp_stats[0] (RDC_FAKE_XCP_STATS=gpu), 1.8 a row per partition.
+  m.common_header.format_revision = 1;
+  m.common_header.content_revision = g_cfg.xcp_stats == XcpStats::kGpu ? 9 : 8;
   // RDC_FAKE_XCP_STATS: the busy values of the GPU's XCCs and decoders.
   if (g_cfg.xcp_stats == XcpStats::kGpu) {
     fill_busy(p->gpu, 0, 1, &m.xcp_stats[0]);
