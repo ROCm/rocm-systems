@@ -3598,7 +3598,7 @@ def test_cdna2_half_mad_has_no_retired_evaluator():
     assert 'cdna2_mad_f16' not in (generated / 'shared/operand_adapters.h').read_text()
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna2', 'cdna3', 'cdna4'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'cdna3', 'cdna4'])
 def test_host_model_float_dot_bindings(arch):
     from amdisa.codegen.execute.rj_arith_float import gen_float_dot32
 
@@ -3640,7 +3640,7 @@ def test_host_model_float_dot_bindings(arch):
                     )
                 assert 'const unsigned replicate_sources = 0;' in body
                 if accumulate:
-                    if arch == 'rdna2':
+                    if arch in ('rdna1', 'rdna2'):
                         assert (
                             'pk16_src_needs_narrowing(inst_.src0, a.size_bits())'
                             in body
@@ -3648,7 +3648,7 @@ def test_host_model_float_dot_bindings(arch):
                         assert 'pk16_src_needs_narrowing(inst_.src1' not in body
                     else:
                         assert 'const unsigned narrow_sources = 0;' in body
-                    if arch == 'rdna2' and encoding == 'ENC_VOP2':
+                    if arch in ('rdna1', 'rdna2') and encoding == 'ENC_VOP2':
                         assert 'inst_.src0 == amdgpu::SRC_DPP' in body
                         for index, source in enumerate('AB'):
                             assert f'dpp_modifiers_.negate & {1 << index}' in body
@@ -3662,7 +3662,7 @@ def test_host_model_float_dot_bindings(arch):
                     assert 'pk16_src_needs_narrowing' in body
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna2'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
 def test_older_float_dot_generated_routes(arch):
     root = (
         Path(__file__).resolve().parents[3]
@@ -3693,7 +3693,7 @@ def test_older_float_dot_generated_routes(arch):
             assert 'amdgpu::execute_v_dot' not in body, match[1]
             assert 'shared/rj_arith_float_exec.h' in text, source
             checked += 1
-    assert checked == (3 if arch == 'rdna2' else 4)
+    assert checked == (3 if arch in ('rdna1', 'rdna2') else 4)
 
 
 def test_gfx1150_bf16_inline_uses_upper_float_half():

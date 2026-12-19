@@ -6679,6 +6679,61 @@ TEST(InterposerDrmTest, DeviceInfoReportsActiveCuCount) {
   EXPECT_EQ(close(kfd), 0);
 }
 
+void expect_gfx10_cu_bitmap(const drm_amdgpu_info_device &device) {
+  uint32_t active = 0;
+  for (const auto &row : device.cu_bitmap) {
+    for (uint32_t mask : row) {
+      EXPECT_EQ(mask >> device.num_cu_per_sh, 0u);
+      // GFX10 enables whole WGPs, so both CUs of each pair must agree.
+      EXPECT_EQ(mask & 0x55555555u, (mask >> 1) & 0x55555555u);
+      active += std::popcount(mask);
+    }
+  }
+  EXPECT_EQ(active, device.cu_active_number);
+}
+
+TEST(InterposerDrmTest, Rdna1MinorComputeDiscovery) {
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+
+  uint32_t count = 0;
+  drm_amdgpu_info query{};
+  query.query_hw_ip.type = AMDGPU_HW_IP_COMPUTE;
+  query.query = AMDGPU_INFO_HW_IP_COUNT;
+  query.return_pointer = reinterpret_cast<uint64_t>(&count);
+  query.return_size = sizeof(count);
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_AMDGPU_INFO, &query), 0);
+  EXPECT_EQ(count, 1u);
+
+  drm_amdgpu_info_hw_ip ip{};
+  query.query = AMDGPU_INFO_HW_IP_INFO;
+  query.return_pointer = reinterpret_cast<uint64_t>(&ip);
+  query.return_size = sizeof(ip);
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_AMDGPU_INFO, &query), 0);
+  EXPECT_NE(ip.available_rings, 0u);
+
+  drm_amdgpu_info_device device{};
+  ASSERT_TRUE(query_drm_device_info(drm, &device));
+  ASSERT_TRUE(device.device_id == 0x7362u || device.device_id == 0x7340u);
+  const bool v520 = device.device_id == 0x7362u;
+  EXPECT_EQ(ip.ip_discovery_version, v520 ? 0x0a0102u : 0x0a0101u);
+  EXPECT_EQ(device.pci_rev, v520 ? 0xc3u : 0xc5u);
+  EXPECT_EQ(device.chip_rev, v520 ? 0u : 1u);
+  EXPECT_EQ(device.external_rev, v520 ? 0xau : 0x15u);
+  EXPECT_EQ(device.num_shader_engines, v520 ? 2u : 1u);
+  EXPECT_EQ(device.num_shader_arrays_per_engine, 2u);
+  ASSERT_EQ(device.num_cu_per_sh, v520 ? 10u : 12u);
+  EXPECT_EQ(device.cu_active_number, v520 ? 36u : 22u);
+  EXPECT_EQ(device.num_rb_pipes, v520 ? 16u : 8u);
+  EXPECT_EQ(device.num_tcc_blocks, v520 ? 16u : 8u);
+  EXPECT_EQ(device.gl2c_cache_size, v520 ? 4096u : 2048u);
+  expect_gfx10_cu_bitmap(device);
+  EXPECT_EQ(close(drm), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
 TEST(InterposerDrmTest, Gfx10CuBitmapMatchesActiveCount) {
   const int kfd = open_kfd();
   ASSERT_GE(kfd, 0);
@@ -6692,14 +6747,7 @@ TEST(InterposerDrmTest, Gfx10CuBitmapMatchesActiveCount) {
   ASSERT_EQ(device.num_shader_engines, device.device_id == 0x731fu ? 2u : 4u);
   ASSERT_EQ(device.num_shader_arrays_per_engine, 2u);
   ASSERT_EQ(device.num_cu_per_sh, 10u);
-  uint32_t total = 0;
-  for (const auto &row : device.cu_bitmap) {
-    for (uint32_t mask : row) {
-      EXPECT_EQ(mask >> device.num_cu_per_sh, 0u);
-      total += std::popcount(mask);
-    }
-  }
-  EXPECT_EQ(total, expected_cus);
+  expect_gfx10_cu_bitmap(device);
   EXPECT_EQ(close(drm), 0);
   EXPECT_EQ(close(kfd), 0);
 }

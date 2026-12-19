@@ -1,0 +1,2223 @@
+<IsaAdditions Id="rdna1-dot-product" BaseArchitecture="AMD RDNA 1" BaseSchemaVersion="1.1.1">
+  <EncodingIdentifierAdditions>
+    <EncodingIdentifierAddition>
+      <EncodingName>ENC_VOP2</EncodingName>
+      <Opcode>2</Opcode>
+      <EncodingIdentifier Radix="2">00000100000000000000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>VOP2_INST_LITERAL</EncodingName>
+      <Opcode>2</Opcode>
+      <EncodingIdentifier Radix="2">0000000000000000000000000000000000000100000000000000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>VOP2_VOP_DPP8</EncodingName>
+      <Opcode>2</Opcode>
+      <EncodingIdentifier Radix="2">0000000000000000000000000000000000000100000000000000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>VOP2_VOP_DPP16</EncodingName>
+      <Opcode>2</Opcode>
+      <EncodingIdentifier Radix="2">0000000000000000000000000000000000000100000000000000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>ENC_VOP2</EncodingName>
+      <Opcode>13</Opcode>
+      <EncodingIdentifier Radix="2">00011010000000000000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>VOP2_INST_LITERAL</EncodingName>
+      <Opcode>13</Opcode>
+      <EncodingIdentifier Radix="2">0000000000000000000000000000000000011010000000000000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>VOP2_VOP_DPP8</EncodingName>
+      <Opcode>13</Opcode>
+      <EncodingIdentifier Radix="2">0000000000000000000000000000000000011010000000000000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>VOP2_VOP_DPP16</EncodingName>
+      <Opcode>13</Opcode>
+      <EncodingIdentifier Radix="2">0000000000000000000000000000000000011010000000000000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>ENC_VOP3P</EncodingName>
+      <Opcode>19</Opcode>
+      <EncodingIdentifier Radix="2">0000000000000000000000000000000011001100000100110000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+      <Opcode>19</Opcode>
+      <EncodingIdentifier Radix="2">000000000000000000000000000000000000000000000000000000000000000011001100000100110000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>ENC_VOP3P</EncodingName>
+      <Opcode>20</Opcode>
+      <EncodingIdentifier Radix="2">0000000000000000000000000000000011001100000101000000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+      <Opcode>20</Opcode>
+      <EncodingIdentifier Radix="2">000000000000000000000000000000000000000000000000000000000000000011001100000101000000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>ENC_VOP3P</EncodingName>
+      <Opcode>21</Opcode>
+      <EncodingIdentifier Radix="2">0000000000000000000000000000000011001100000101010000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+      <Opcode>21</Opcode>
+      <EncodingIdentifier Radix="2">000000000000000000000000000000000000000000000000000000000000000011001100000101010000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>ENC_VOP3P</EncodingName>
+      <Opcode>22</Opcode>
+      <EncodingIdentifier Radix="2">0000000000000000000000000000000011001100000101100000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+      <Opcode>22</Opcode>
+      <EncodingIdentifier Radix="2">000000000000000000000000000000000000000000000000000000000000000011001100000101100000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>ENC_VOP3P</EncodingName>
+      <Opcode>23</Opcode>
+      <EncodingIdentifier Radix="2">0000000000000000000000000000000011001100000101110000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+      <Opcode>23</Opcode>
+      <EncodingIdentifier Radix="2">000000000000000000000000000000000000000000000000000000000000000011001100000101110000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>ENC_VOP3P</EncodingName>
+      <Opcode>24</Opcode>
+      <EncodingIdentifier Radix="2">0000000000000000000000000000000011001100000110000000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+      <Opcode>24</Opcode>
+      <EncodingIdentifier Radix="2">000000000000000000000000000000000000000000000000000000000000000011001100000110000000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>ENC_VOP3P</EncodingName>
+      <Opcode>25</Opcode>
+      <EncodingIdentifier Radix="2">0000000000000000000000000000000011001100000110010000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+    <EncodingIdentifierAddition>
+      <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+      <Opcode>25</Opcode>
+      <EncodingIdentifier Radix="2">000000000000000000000000000000000000000000000000000000000000000011001100000110010000000000000000</EncodingIdentifier>
+    </EncodingIdentifierAddition>
+  </EncodingIdentifierAdditions>
+  <InstructionAdditions>
+    <Instruction>
+      <InstructionFlags>
+        <IsBranch>FALSE</IsBranch>
+        <IsConditionalBranch>FALSE</IsConditionalBranch>
+        <IsIndirectBranch>FALSE</IsIndirectBranch>
+        <IsProgramTerminator>FALSE</IsProgramTerminator>
+        <IsImmediatelyExecuted>FALSE</IsImmediatelyExecuted>
+      </InstructionFlags>
+      <InstructionName>V_DOT2C_F32_F16</InstructionName>
+      <Description>Compute the dot product of two packed 2-D half-precision float inputs in the single-precision float domain and accumulate the resulting single-precision float value into the destination vector register.</Description>
+      <InstructionEncodings>
+        <InstructionEncoding>
+          <EncodingName>ENC_VOP2</EncodingName>
+          <EncodingCondition>default</EncodingCondition>
+          <Opcode Radix="10">2</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>VSRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP2_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit</EncodingCondition>
+          <Opcode Radix="10">2</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>VSRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP2_VOP_DPP8</EncodingName>
+          <EncodingCondition>has_dpp8</EncodingCondition>
+          <Opcode Radix="10">2</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>VSRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>VSRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP2_VOP_DPP16</EncodingName>
+          <EncodingCondition>has_dpp16</EncodingCondition>
+          <Opcode Radix="10">2</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>VSRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>VSRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+      </InstructionEncodings>
+      <FunctionalGroup>
+        <Name>VALU</Name>
+        <FunctionalSubgroups>
+          <Subgroup>NOT_ASSIGNED</Subgroup>
+        </FunctionalSubgroups>
+      </FunctionalGroup>
+    </Instruction>
+    <Instruction>
+      <InstructionFlags>
+        <IsBranch>FALSE</IsBranch>
+        <IsConditionalBranch>FALSE</IsConditionalBranch>
+        <IsIndirectBranch>FALSE</IsIndirectBranch>
+        <IsProgramTerminator>FALSE</IsProgramTerminator>
+        <IsImmediatelyExecuted>FALSE</IsImmediatelyExecuted>
+      </InstructionFlags>
+      <InstructionName>V_DOT4C_I32_I8</InstructionName>
+      <Description>Compute the dot product of two packed 4-D signed 8-bit integer inputs in the signed 32-bit integer domain and accumulate the resulting signed 32-bit integer value into the destination vector register.</Description>
+      <InstructionEncodings>
+        <InstructionEncoding>
+          <EncodingName>ENC_VOP2</EncodingName>
+          <EncodingCondition>default</EncodingCondition>
+          <Opcode Radix="10">13</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>VSRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP2_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit</EncodingCondition>
+          <Opcode Radix="10">13</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>VSRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP2_VOP_DPP8</EncodingName>
+          <EncodingCondition>has_dpp8</EncodingCondition>
+          <Opcode Radix="10">13</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>VSRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>VSRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP2_VOP_DPP16</EncodingName>
+          <EncodingCondition>has_dpp16</EncodingCondition>
+          <Opcode Radix="10">13</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>VSRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>VSRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+      </InstructionEncodings>
+      <FunctionalGroup>
+        <Name>VALU</Name>
+        <FunctionalSubgroups>
+          <Subgroup>NOT_ASSIGNED</Subgroup>
+        </FunctionalSubgroups>
+      </FunctionalGroup>
+    </Instruction>
+    <Instruction>
+      <InstructionFlags>
+        <IsBranch>FALSE</IsBranch>
+        <IsConditionalBranch>FALSE</IsConditionalBranch>
+        <IsIndirectBranch>FALSE</IsIndirectBranch>
+        <IsProgramTerminator>FALSE</IsProgramTerminator>
+        <IsImmediatelyExecuted>FALSE</IsImmediatelyExecuted>
+      </InstructionFlags>
+      <InstructionName>V_DOT2_F32_F16</InstructionName>
+      <Description>Compute the dot product of two packed 2-D half-precision float inputs in the single-precision float domain, add a single-precision float value from the third input and store the result into a vector register.</Description>
+      <InstructionEncodings>
+        <InstructionEncoding>
+          <EncodingName>ENC_VOP3P</EncodingName>
+          <EncodingCondition>default</EncodingCondition>
+          <Opcode Radix="10">19</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0</EncodingCondition>
+          <Opcode Radix="10">19</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_1</EncodingCondition>
+          <Opcode Radix="10">19</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_1</EncodingCondition>
+          <Opcode Radix="10">19</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_2</EncodingCondition>
+          <Opcode Radix="10">19</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">19</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_1_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">19</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_1_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">19</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_F16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_F32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+      </InstructionEncodings>
+      <FunctionalGroup>
+        <Name>VALU</Name>
+        <FunctionalSubgroups>
+          <Subgroup>NOT_ASSIGNED</Subgroup>
+        </FunctionalSubgroups>
+      </FunctionalGroup>
+    </Instruction>
+    <Instruction>
+      <InstructionFlags>
+        <IsBranch>FALSE</IsBranch>
+        <IsConditionalBranch>FALSE</IsConditionalBranch>
+        <IsIndirectBranch>FALSE</IsIndirectBranch>
+        <IsProgramTerminator>FALSE</IsProgramTerminator>
+        <IsImmediatelyExecuted>FALSE</IsImmediatelyExecuted>
+      </InstructionFlags>
+      <InstructionName>V_DOT2_I32_I16</InstructionName>
+      <Description>Compute the dot product of two packed 2-D signed 16-bit integer inputs in the signed 32-bit integer domain, add a signed 32-bit integer value from the third input and store the result into a vector register.</Description>
+      <InstructionEncodings>
+        <InstructionEncoding>
+          <EncodingName>ENC_VOP3P</EncodingName>
+          <EncodingCondition>default</EncodingCondition>
+          <Opcode Radix="10">20</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK2_I16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK2_I16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0</EncodingCondition>
+          <Opcode Radix="10">20</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_I16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK2_I16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_1</EncodingCondition>
+          <Opcode Radix="10">20</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK2_I16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_I16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_1</EncodingCondition>
+          <Opcode Radix="10">20</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_I16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_I16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_2</EncodingCondition>
+          <Opcode Radix="10">20</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK2_I16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK2_I16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">20</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_I16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK2_I16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_1_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">20</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK2_I16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_I16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_1_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">20</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_I16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_I16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+      </InstructionEncodings>
+      <FunctionalGroup>
+        <Name>VALU</Name>
+        <FunctionalSubgroups>
+          <Subgroup>NOT_ASSIGNED</Subgroup>
+        </FunctionalSubgroups>
+      </FunctionalGroup>
+    </Instruction>
+    <Instruction>
+      <InstructionFlags>
+        <IsBranch>FALSE</IsBranch>
+        <IsConditionalBranch>FALSE</IsConditionalBranch>
+        <IsIndirectBranch>FALSE</IsIndirectBranch>
+        <IsProgramTerminator>FALSE</IsProgramTerminator>
+        <IsImmediatelyExecuted>FALSE</IsImmediatelyExecuted>
+      </InstructionFlags>
+      <InstructionName>V_DOT2_U32_U16</InstructionName>
+      <Description>Compute the dot product of two packed 2-D unsigned 16-bit integer inputs in the unsigned 32-bit integer domain, add an unsigned 32-bit integer value from the third input and store the result into a vector register.</Description>
+      <InstructionEncodings>
+        <InstructionEncoding>
+          <EncodingName>ENC_VOP3P</EncodingName>
+          <EncodingCondition>default</EncodingCondition>
+          <Opcode Radix="10">21</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK2_U16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK2_U16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0</EncodingCondition>
+          <Opcode Radix="10">21</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_U16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK2_U16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_1</EncodingCondition>
+          <Opcode Radix="10">21</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK2_U16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_U16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_1</EncodingCondition>
+          <Opcode Radix="10">21</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_U16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_U16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_2</EncodingCondition>
+          <Opcode Radix="10">21</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK2_U16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK2_U16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">21</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_U16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK2_U16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_1_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">21</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK2_U16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_U16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_1_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">21</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_U16</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK2_U16</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+      </InstructionEncodings>
+      <FunctionalGroup>
+        <Name>VALU</Name>
+        <FunctionalSubgroups>
+          <Subgroup>NOT_ASSIGNED</Subgroup>
+        </FunctionalSubgroups>
+      </FunctionalGroup>
+    </Instruction>
+    <Instruction>
+      <InstructionFlags>
+        <IsBranch>FALSE</IsBranch>
+        <IsConditionalBranch>FALSE</IsConditionalBranch>
+        <IsIndirectBranch>FALSE</IsIndirectBranch>
+        <IsProgramTerminator>FALSE</IsProgramTerminator>
+        <IsImmediatelyExecuted>FALSE</IsImmediatelyExecuted>
+      </InstructionFlags>
+      <InstructionName>V_DOT4_I32_I8</InstructionName>
+      <Description>Compute the dot product of two packed 4-D signed 8-bit integer inputs in the signed 32-bit integer domain, add a signed 32-bit integer value from the third input and store the result into a vector register.</Description>
+      <InstructionEncodings>
+        <InstructionEncoding>
+          <EncodingName>ENC_VOP3P</EncodingName>
+          <EncodingCondition>default</EncodingCondition>
+          <Opcode Radix="10">22</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0</EncodingCondition>
+          <Opcode Radix="10">22</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_1</EncodingCondition>
+          <Opcode Radix="10">22</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_1</EncodingCondition>
+          <Opcode Radix="10">22</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_2</EncodingCondition>
+          <Opcode Radix="10">22</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">22</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_1_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">22</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_1_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">22</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK4_I8</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+      </InstructionEncodings>
+      <FunctionalGroup>
+        <Name>VALU</Name>
+        <FunctionalSubgroups>
+          <Subgroup>NOT_ASSIGNED</Subgroup>
+        </FunctionalSubgroups>
+      </FunctionalGroup>
+    </Instruction>
+    <Instruction>
+      <InstructionFlags>
+        <IsBranch>FALSE</IsBranch>
+        <IsConditionalBranch>FALSE</IsConditionalBranch>
+        <IsIndirectBranch>FALSE</IsIndirectBranch>
+        <IsProgramTerminator>FALSE</IsProgramTerminator>
+        <IsImmediatelyExecuted>FALSE</IsImmediatelyExecuted>
+      </InstructionFlags>
+      <InstructionName>V_DOT4_U32_U8</InstructionName>
+      <Description>Compute the dot product of two packed 4-D unsigned 8-bit integer inputs in the unsigned 32-bit integer domain, add an unsigned 32-bit integer value from the third input and store the result into a vector register.</Description>
+      <InstructionEncodings>
+        <InstructionEncoding>
+          <EncodingName>ENC_VOP3P</EncodingName>
+          <EncodingCondition>default</EncodingCondition>
+          <Opcode Radix="10">23</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK4_U8</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK4_U8</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0</EncodingCondition>
+          <Opcode Radix="10">23</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK4_U8</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK4_U8</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_1</EncodingCondition>
+          <Opcode Radix="10">23</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK4_U8</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK4_U8</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_1</EncodingCondition>
+          <Opcode Radix="10">23</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK4_U8</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK4_U8</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_2</EncodingCondition>
+          <Opcode Radix="10">23</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK4_U8</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK4_U8</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">23</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK4_U8</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK4_U8</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_1_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">23</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK4_U8</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK4_U8</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_1_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">23</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK4_U8</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK4_U8</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+      </InstructionEncodings>
+      <FunctionalGroup>
+        <Name>VALU</Name>
+        <FunctionalSubgroups>
+          <Subgroup>NOT_ASSIGNED</Subgroup>
+        </FunctionalSubgroups>
+      </FunctionalGroup>
+    </Instruction>
+    <Instruction>
+      <InstructionFlags>
+        <IsBranch>FALSE</IsBranch>
+        <IsConditionalBranch>FALSE</IsConditionalBranch>
+        <IsIndirectBranch>FALSE</IsIndirectBranch>
+        <IsProgramTerminator>FALSE</IsProgramTerminator>
+        <IsImmediatelyExecuted>FALSE</IsImmediatelyExecuted>
+      </InstructionFlags>
+      <InstructionName>V_DOT8_I32_I4</InstructionName>
+      <Description>Compute the dot product of two packed 8-D signed 4-bit integer inputs in the signed 32-bit integer domain, add a signed 32-bit integer value from the third input and store the result into a vector register.</Description>
+      <InstructionEncodings>
+        <InstructionEncoding>
+          <EncodingName>ENC_VOP3P</EncodingName>
+          <EncodingCondition>default</EncodingCondition>
+          <Opcode Radix="10">24</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK8_I4</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK8_I4</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0</EncodingCondition>
+          <Opcode Radix="10">24</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK8_I4</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK8_I4</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_1</EncodingCondition>
+          <Opcode Radix="10">24</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK8_I4</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK8_I4</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_1</EncodingCondition>
+          <Opcode Radix="10">24</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK8_I4</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK8_I4</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_2</EncodingCondition>
+          <Opcode Radix="10">24</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK8_I4</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK8_I4</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">24</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK8_I4</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK8_I4</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_1_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">24</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK8_I4</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK8_I4</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_1_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">24</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK8_I4</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK8_I4</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_I32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+      </InstructionEncodings>
+      <FunctionalGroup>
+        <Name>VALU</Name>
+        <FunctionalSubgroups>
+          <Subgroup>NOT_ASSIGNED</Subgroup>
+        </FunctionalSubgroups>
+      </FunctionalGroup>
+    </Instruction>
+    <Instruction>
+      <InstructionFlags>
+        <IsBranch>FALSE</IsBranch>
+        <IsConditionalBranch>FALSE</IsConditionalBranch>
+        <IsIndirectBranch>FALSE</IsIndirectBranch>
+        <IsProgramTerminator>FALSE</IsProgramTerminator>
+        <IsImmediatelyExecuted>FALSE</IsImmediatelyExecuted>
+      </InstructionFlags>
+      <InstructionName>V_DOT8_U32_U4</InstructionName>
+      <Description>Compute the dot product of two packed 8-D unsigned 4-bit integer inputs in the unsigned 32-bit integer domain, add an unsigned 32-bit integer value from the third input and store the result into a vector register.</Description>
+      <InstructionEncodings>
+        <InstructionEncoding>
+          <EncodingName>ENC_VOP3P</EncodingName>
+          <EncodingCondition>default</EncodingCondition>
+          <Opcode Radix="10">25</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK8_U4</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK8_U4</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0</EncodingCondition>
+          <Opcode Radix="10">25</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK8_U4</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK8_U4</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_1</EncodingCondition>
+          <Opcode Radix="10">25</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK8_U4</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK8_U4</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_1</EncodingCondition>
+          <Opcode Radix="10">25</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK8_U4</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK8_U4</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>SRC2</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_2</EncodingCondition>
+          <Opcode Radix="10">25</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK8_U4</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK8_U4</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">25</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK8_U4</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>SRC1</FieldName>
+              <DataFormatName>FMT_NUM_PK8_U4</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_1_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">25</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>SRC0</FieldName>
+              <DataFormatName>FMT_NUM_PK8_U4</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK8_U4</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+        <InstructionEncoding>
+          <EncodingName>VOP3P_INST_LITERAL</EncodingName>
+          <EncodingCondition>has_lit_0_has_lit_1_has_lit_2</EncodingCondition>
+          <Opcode Radix="10">25</Opcode>
+          <Operands>
+            <Operand Input="false" Output="true" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="1">
+              <FieldName>VDST</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_VGPR</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="2">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK8_U4</DataFormatName>
+              <OperandType>OPR_SRC</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="3">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_PK8_U4</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+            <Operand Input="true" Output="false" IsImplicit="false" IsBinaryMicrocodeRequired="true" Order="4">
+              <FieldName>LITERAL</FieldName>
+              <DataFormatName>FMT_NUM_U32</DataFormatName>
+              <OperandType>OPR_SRC_NOLDS</OperandType>
+              <OperandSize>32</OperandSize>
+            </Operand>
+          </Operands>
+        </InstructionEncoding>
+      </InstructionEncodings>
+      <FunctionalGroup>
+        <Name>VALU</Name>
+        <FunctionalSubgroups>
+          <Subgroup>NOT_ASSIGNED</Subgroup>
+        </FunctionalSubgroups>
+      </FunctionalGroup>
+    </Instruction>
+  </InstructionAdditions>
+</IsaAdditions>

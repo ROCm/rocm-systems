@@ -2518,13 +2518,18 @@ TEST(ConfigLoaderTest, LoadGfx10RadeonConfigs) {
     uint32_t device_id;
     uint64_t unique_id;
     uint32_t shader_engines;
+    uint32_t cus_per_array;
     uint32_t active_cus_per_engine;
   };
   for (const auto &gpu : {
            RadeonConfig{"gfx1010_rx5700xt.json", "AMD Radeon RX 5700 XT",
-                        rocjitsu::IsaFamily::Rdna1, 0x731f, 0, 2, 20},
+                        rocjitsu::IsaFamily::Rdna1, 0x731f, 0, 2, 10, 20},
+           RadeonConfig{"gfx1011_v520.json", "AMD Radeon Pro V520", rocjitsu::IsaFamily::Rdna1,
+                        0x7362, 0, 2, 10, 18},
+           RadeonConfig{"gfx1012_rx5500xt.json", "AMD Radeon RX 5500 XT",
+                        rocjitsu::IsaFamily::Rdna1, 0x7340, 0, 1, 12, 22},
            RadeonConfig{"gfx1030_rx6800xt.json", "AMD Radeon RX 6800 XT",
-                        rocjitsu::IsaFamily::Rdna2, 0x73bf, 9855699088316979383ULL, 4, 18},
+                        rocjitsu::IsaFamily::Rdna2, 0x73bf, 9855699088316979383ULL, 4, 10, 18},
        }) {
     SCOPED_TRACE(gpu.file);
     config::LoadedConfig loaded;
@@ -2535,7 +2540,7 @@ TEST(ConfigLoaderTest, LoadGfx10RadeonConfigs) {
     EXPECT_EQ(device.marketing_name, gpu.name);
     EXPECT_EQ(device.num_shader_engines, gpu.shader_engines);
     EXPECT_EQ(device.num_shader_arrays_per_engine, 2u);
-    EXPECT_EQ(device.num_cu_per_sh, 10u);
+    EXPECT_EQ(device.num_cu_per_sh, gpu.cus_per_array);
     EXPECT_EQ(device.simd_per_cu, 2u);
     EXPECT_EQ(device.simd_count, 2u * gpu.shader_engines * gpu.active_cus_per_engine);
 
@@ -2547,9 +2552,10 @@ TEST(ConfigLoaderTest, LoadGfx10RadeonConfigs) {
     for (uint32_t se = 0; se < gpu.shader_engines; ++se) {
       const auto *engine = xcd->shader_engine(se);
       ASSERT_EQ(engine->num_compute_units(), gpu.active_cus_per_engine);
-      // The RX 6800 XT capture does not identify the fused CU positions.
+      // A partially enabled engine does not identify the fused CU positions.
+      const bool fully_enabled = gpu.active_cus_per_engine == 2 * gpu.cus_per_array;
       for (const auto *cu : engine->compute_units()) {
-        EXPECT_EQ(cu->cus_per_shader_array(), gpu.active_cus_per_engine == 20u ? 10u : 0u);
+        EXPECT_EQ(cu->cus_per_shader_array(), fully_enabled ? gpu.cus_per_array : 0u);
       }
     }
   }
@@ -5279,6 +5285,51 @@ TEST(ConfigLoaderTest, RejectsTargetVersionMismatch) {
   ASSERT_TRUE(replace_exactly_once(gfx1100_mismatch, "110000", "120001"));
   expect_config_target_failure(gfx1100_mismatch,
                                "vm target does not match device.gfx_target_version");
+}
+
+TEST(ConfigLoaderTest, ResolvesRdna1MinorTargets) {
+  const struct {
+    const char *file;
+    rj_code_target_id_t target;
+    uint32_t version;
+    uint32_t gc_revision;
+    uint32_t vram_type;
+    uint32_t mem_width;
+  } cases[] = {
+      {"gfx1011_v520.json", ROCJITSU_CODE_TARGET_GFX1011, 100101, 2, kmd::kAmdgpuVramTypeHbm, 2048},
+      {"gfx1012_rx5500xt.json", ROCJITSU_CODE_TARGET_GFX1012, 100102, 1, kmd::kAmdgpuVramTypeGddr6,
+       128},
+  };
+  for (const auto &test_case : cases) {
+    SCOPED_TRACE(test_case.file);
+    std::ifstream input(test::config_path(test_case.file));
+    ASSERT_TRUE(input.is_open());
+    std::string json{std::istreambuf_iterator<char>(input), {}};
+    util::StringDiagnostic diagnostic;
+    auto loaded =
+        config::load_config_from_string(json, rocjitsu::kEmbeddedSchema, diagnostic.emitter());
+    ASSERT_TRUE(loaded.succeeded()) << diagnostic.message();
+    EXPECT_EQ(loaded.value().target, test_case.target);
+    const auto &device = loaded.value().device;
+    EXPECT_EQ(device.gfx_target_version, test_case.version);
+    EXPECT_EQ(device.wave_front_size, 32u);
+    EXPECT_EQ(device.max_waves_per_simd, 20u);
+    EXPECT_EQ(device.local_mem_size, 8ULL << 30);
+    EXPECT_EQ(device.vram_type, test_case.vram_type);
+    EXPECT_EQ(device.mem_width, test_case.mem_width);
+    EXPECT_EQ(device.num_cp_queues, 24u);
+    EXPECT_EQ(device.num_sdma_engines, 2u);
+    EXPECT_EQ(device.num_sdma_queues_per_engine, 8u);
+    // The GC IP revisions run in the opposite order to the compiler targets.
+    EXPECT_EQ(kmd::gc_ip_version_for_gfx_target_version(test_case.version),
+              kmd::make_gc_ip_version(10, 1, test_case.gc_revision));
+
+    ASSERT_TRUE(replace_exactly_once(json, std::to_string(test_case.version), "100100"));
+    expect_config_target_failure(json, "vm target does not match device.gfx_target_version");
+  }
+
+  expect_config_target_failure(R"({"config_version":1,"vm":{"arch":"rdna1","target":"gfx1013"}})",
+                               "selected GPU target does not implement simulator execution");
 }
 
 TEST(ConfigLoaderTest, DispatchDistributesAcrossCUs) {

@@ -10,9 +10,11 @@
 namespace rocjitsu::rdna1 {
 
 std::unique_ptr<rocjitsu::Decoder> create_model_target_decoder();
+std::unique_ptr<rocjitsu::Decoder> create_model_target_decoder(const IsaTargetBinding &target);
 
-inline constexpr IsaTargetDescriptor kModelTargetDescriptor =
-    make_target_descriptor(false, &create_model_target_decoder);
+inline constexpr IsaTargetDescriptor kModelTargetDescriptor = make_target_descriptor(
+    false, static_cast<IsaTargetDescriptor::DecoderFactory>(&create_model_target_decoder),
+    static_cast<IsaTargetDescriptor::VariantDecoderFactory>(&create_model_target_decoder));
 
 } // namespace rocjitsu::rdna1
 
