@@ -119,13 +119,20 @@ def find_bitcode(chip: str | None = None) -> Path:
     """
     if chip is None:
         chip = flydsl_target_chip()
+    explicit = os.environ.get("RCCL_DEVICE_BC")
     tried: list[str] = []
     for label, path in _candidates(chip):
+        # An explicit $RCCL_DEVICE_BC that resolves to nothing is an error, not
+        # a reason to pick up some other build from $RCCL_HOME or $ROCM_PATH.
+        if explicit and not label.startswith("$RCCL_DEVICE_BC"):
+            break
         tried.append(f"  {label} -> {path}")
         if path.is_file():
             return path
 
     searched = "\n".join(tried) if tried else "  (no relevant env vars set)"
+    if explicit:
+        searched += "\n  ($RCCL_DEVICE_BC is set, so $RCCL_HOME and $ROCM_PATH were not searched)"
     arch = chip or "<arch>"
     raise RcclBitcodeError(
         f"could not locate {_BC_NAME}"
