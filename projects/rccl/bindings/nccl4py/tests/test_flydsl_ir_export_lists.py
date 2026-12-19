@@ -73,15 +73,16 @@ def _cmake_public_api() -> list[str]:
 
 def _make_public_api() -> list[str]:
     make = shutil.which("make")
-    if make:
-        res = subprocess.run(
-            [make, "-s", "-C", str(_IR), "-f", "Makefile", "NCCL_EMIT_LLVM_IR=1",
-             "--eval", "__print_api: ; @echo $(RCCL_DEVICE_BC_PUBLIC_API)", "__print_api"],
-            capture_output=True, text=True,
-        )
-        if res.returncode == 0 and res.stdout.strip():
-            return res.stdout.strip().split(",")
-    pytest.skip("make unavailable or could not evaluate the Makefile")
+    if not make:
+        pytest.skip("make unavailable")
+    res = subprocess.run(
+        [make, "-s", "-C", str(_IR), "-f", "Makefile", "NCCL_EMIT_LLVM_IR=1",
+         "--eval", "__print_api: ; @echo $(RCCL_DEVICE_BC_PUBLIC_API)", "__print_api"],
+        capture_output=True, text=True,
+    )
+    assert res.returncode == 0 and res.stdout.strip(), (
+        f"could not evaluate RCCL_DEVICE_BC_PUBLIC_API in bindings/ir/Makefile: {res.stderr[-2000:]}")
+    return res.stdout.strip().split(",")
 
 
 def _exported_definitions() -> set[str]:

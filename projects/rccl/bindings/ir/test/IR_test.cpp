@@ -11,6 +11,8 @@
  *   [A]  ncclGetPeerPointerTeam
  *   [A2] ncclLsaBarrierSession_C_size and its GIN/composite peers match the
  *          session struct sizes
+ *   [A3] ncclGetResourceBufferPeerPointer_X — the flattened team reaches the
+ *          peer-pointer math in {nRanks, rank, stride} order
  *   [B1] ncclCoopAnyInitThread   + ncclCoopSize/ThreadRank/NumThreads
  *   [B2] ncclCoopAnyInitWarp     + ncclCoopSize/ThreadRank/NumThreads
  *   [B3] ncclCoopAnyInitLanes    + ncclCoopSize/ThreadRank/NumThreads
@@ -25,6 +27,9 @@
  *          — Init/Sync/Destroy on a one-rank stand-in ncclDevComm: Destroy
  *            persists the epoch the next session starts from, and with a
  *            warp or CTA coop every thread sees it when Destroy returns
+ *          — ncclLsaBarrierSessionInitH_P keeps a four-rank team's
+ *            {nRanks, rank, stride} order and reads the epoch through the
+ *            handle pointer
  *          — other runtime invocations: SKIP (require a live ncclDevComm)
  *   [C0] bucket-C export/link coverage — takes the device address of all seven
  *          ncclGin/composite barrier thunks and checks each resolves from the
@@ -272,6 +277,61 @@ TEST_F(IRDeviceTest, A2_SessionSizeGetters) {
   EXPECT_EQ(got[0], sizeof(ncclLsaBarrierSession_C)) << "ncclLsaBarrierSession_C_size";
   EXPECT_EQ(got[1], sizeof(ncclGinBarrierSession_C)) << "ncclGinBarrierSession_C_size";
   EXPECT_EQ(got[2], sizeof(ncclBarrierSession_C)) << "ncclBarrierSession_C_size";
+}
+
+/* [A3] ncclGetResourceBufferPeerPointer_X builds ncclTeam from {nRanks, rank, stride}. In each case the three
+ * fields differ and a swap of any two still lands on another LSA peer, so a wrong order returns a different
+ * pointer instead of reading the lsaPeerDelta4G table of the stand-in devcomm. */
+struct ResBufCase {
+  int lsaRank, lsaSize;
+  uint32_t stride4G;
+  unsigned int handle;
+  int tm_nRanks, tm_rank, tm_stride, peer;
+};
+
+static const ResBufCase kResBufCases[] = {
+  /* {lsaRank, lsaSize, stride4G, handle, tm_nRanks, tm_rank, tm_stride, peer} */
+  {1, 4, 1, 0, 4, 1, 1, 3},
+  {4, 8, 2, 3, 3, 1, 2, 2},
+};
+
+constexpr uintptr_t kResBufBase = 0x100000000ull;
+
+__global__ void k_resbuf_peer_ptr(const ResBufCase* cases, int N, void** out) {
+  int t = blockIdx.x * blockDim.x + threadIdx.x;
+  if (t >= N) return;
+  const ResBufCase c = cases[t];
+  ncclDevComm comm{};
+  comm.rank = comm.lsaRank = c.lsaRank;
+  comm.nRanks = comm.lsaSize = c.lsaSize;
+  comm.resourceWindow_inlined.lsaFlatBase = reinterpret_cast<char*>(kResBufBase);
+  comm.resourceWindow_inlined.stride4G = c.stride4G;
+  out[t] = ncclGetResourceBufferPeerPointer_X(&comm, c.handle, c.tm_nRanks, c.tm_rank, c.tm_stride, c.peer);
+}
+
+TEST_F(IRDeviceTest, A3_ResourceBufferPeerPointerShim) {
+  constexpr int N = (int)(sizeof kResBufCases / sizeof kResBufCases[0]);
+  ResBufCase* d_cases = nullptr;
+  void** d_out = nullptr;
+  HIP_ASSERT(hipMalloc(&d_cases, sizeof kResBufCases));
+  HIP_ASSERT(hipMalloc(&d_out, sizeof(void*) * N));
+  HIP_ASSERT(hipMemcpy(d_cases, kResBufCases, sizeof kResBufCases, hipMemcpyHostToDevice));
+  k_resbuf_peer_ptr<<<1, N>>>(d_cases, N, d_out);
+  HIP_ASSERT(hipGetLastError());
+  HIP_ASSERT(hipDeviceSynchronize());
+  std::vector<void*> got(N);
+  HIP_ASSERT(hipMemcpy(got.data(), d_out, sizeof(void*) * N, hipMemcpyDeviceToHost));
+  HIP_ASSERT(hipFree(d_cases));
+  HIP_ASSERT(hipFree(d_out));
+
+  for (int i = 0; i < N; ++i) {
+    const ResBufCase& c = kResBufCases[i];
+    SCOPED_TRACE("resource-buffer case " + std::to_string(i));
+    int lsaPeer = c.lsaRank + (c.peer - c.tm_rank) * c.tm_stride;
+    ASSERT_TRUE(lsaPeer >= 0 && lsaPeer < c.lsaSize);
+    uintptr_t want = kResBufBase + ((uintptr_t)(uint32_t)(lsaPeer * (int)c.stride4G) << 32) + 128u * c.handle;
+    EXPECT_EQ((uintptr_t)got[i], want);
+  }
 }
 
 /* =====================================================================
@@ -719,6 +779,54 @@ TEST_F(IRDeviceTest, B7d_LsaBarrierSessionDestroyMultiThreadCoop) {
   HIP_ASSERT(hipFree(d));
   HIP_ASSERT(hipFree(dSeen));
   EXPECT_EQ(fallbackCalls, 0u) << "the weak fallback ran: see B7c";
+}
+
+/* [B7e] ncclLsaBarrierSessionInitH_P takes the team as {nRanks, rank, stride} and the handle by pointer. The
+ * team's three fields differ, so a swap shows in the session's team, and the epoch it read shows the handle and
+ * index arrived. Init reads only this rank's state word, so a four-rank team needs no peers. */
+__global__ void k_lsa_barrier_session_inith(uint32_t* state, int* out) {
+  ncclDevComm comm{};
+  comm.nRanks = comm.lsaSize = 4;
+  comm.rank = comm.lsaRank = 1;
+  comm.resourceWindow_inlined.lsaFlatBase = reinterpret_cast<char*>(state);
+  ncclLsaBarrierHandle handle{};
+  handle.nBarriers = kLsaBarriers;
+  ncclCoopAny coop;
+  ncclCoopAnyInitThread(&coop);
+  alignas(ncclLsaBarrierSession_C) unsigned char storage[sizeof(ncclLsaBarrierSession_C)];
+  ncclLsaBarrierSession_C* session = reinterpret_cast<ncclLsaBarrierSession_C*>(storage);
+  ncclLsaBarrierSessionInitH_P(session, &coop, &comm, 4, 1, 2, &handle, kLsaIndex);
+  out[0] = session->bar.team.nRanks;
+  out[1] = session->bar.team.rank;
+  out[2] = session->bar.team.stride;
+  out[3] = (int)session->bar.index;
+  out[4] = (int)session->bar.epoch;
+}
+
+TEST_F(IRDeviceTest, B7e_LsaBarrierSessionInitHTeamOrder) {
+  constexpr uint32_t kEpoch0 = 1000, kFill = 0xA5A5A5A5u;
+  constexpr int N = 5;
+  std::vector<uint32_t> state(kLsaStateWords, kFill);
+  state[kLsaEpochWord] = kEpoch0;
+  uint32_t* d = nullptr;
+  int* dOut = nullptr;
+  HIP_ASSERT(hipMalloc(&d, sizeof(uint32_t) * kLsaStateWords));
+  HIP_ASSERT(hipMalloc(&dOut, sizeof(int) * N));
+  HIP_ASSERT(hipMemcpy(d, state.data(), sizeof(uint32_t) * kLsaStateWords, hipMemcpyHostToDevice));
+  HIP_ASSERT(hipMemset(dOut, 0xFF, sizeof(int) * N));
+  k_lsa_barrier_session_inith<<<1, 1>>>(d, dOut);
+  HIP_ASSERT(hipGetLastError());
+  HIP_ASSERT(hipDeviceSynchronize());
+  int got[N] = {};
+  HIP_ASSERT(hipMemcpy(got, dOut, sizeof got, hipMemcpyDeviceToHost));
+  HIP_ASSERT(hipFree(d));
+  HIP_ASSERT(hipFree(dOut));
+
+  EXPECT_EQ(got[0], 4) << "team.nRanks";
+  EXPECT_EQ(got[1], 1) << "team.rank";
+  EXPECT_EQ(got[2], 2) << "team.stride";
+  EXPECT_EQ(got[3], (int)kLsaIndex) << "index";
+  EXPECT_EQ(got[4], (int)kEpoch0) << "epoch read from state[nBarriers + index]";
 }
 
 /* =====================================================================
