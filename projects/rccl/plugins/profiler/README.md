@@ -510,6 +510,70 @@ call of the last `ncclProfileProxyOp` event to mark the completion of the associ
 can be achieved by reference counting the collective event and letting calls to `startEvent` and `stopEvent`
 increment and decrement the reference counter, respectively.
 
+### `nChannels`: how many `ncclProfileKernelCh` events to expect
+
+`coll.nChannels` and `p2p.nChannels` are the number of `ncclProfileKernelCh` events the operation
+will deliver, not just a statistic. A plugin that releases its per-operation record when the
+operation stops and its children have all stopped must take `nChannels` as the child count to wait
+for. `stopEvent` for a collective only means it was enqueued, and the `ncclProfileKernelCh` events
+are delivered afterwards, from the profiler thread, so releasing the record earlier means those
+events arrive for a record the plugin has already let go. What that costs depends on how the
+plugin holds its records: it is a use-after-free in a plugin that frees them, and a
+mis-attribution, where the events are charged to whichever operation holds the record now, in a
+plugin that reuses them from a pool.
+
+This is a child count only for a plugin whose activation mask sets `ncclProfileKernelCh`. The field
+is filled whenever the collective or point-to-point event itself is enabled, while the channel
+events are delivered only to a plugin that asked for them, so a plugin that leaves that bit clear
+receives none and must not wait for any; waiting on the count there retains every record for the
+life of the process.
+
+Both fields are `uint8_t` in every descriptor version, while RCCL raises `MAXCHANNELS` to 256 (512
+in an `ENABLE_WARP_SPEED` build). A collective count that does not fit is reported as **0, meaning
+"unknown: wait for your own maximum channel count"**, and RCCL logs a notice once per process,
+visible from `NCCL_DEBUG=ATTN` upwards. Every value the field can hold, 255 included, is an exact
+count. A plugin that keys its record lifetime on the count must promote a 0 to its own maximum, as
+both in-tree plugins that key on it do (the ACCL plugin and the Inspector); such a record is
+released late at worst, which is the safe direction. Taking a 0 literally releases the record at
+`stopEvent` while every one of its children is still being delivered.
+
+That maximum has to be at least the count the core can run, or the promotion does not help: a
+plugin that tracks 128 channels and promotes a 0 to 128 releases a 256-channel record after 128
+children, which is the failure it was avoiding. `MAXCHANNELS` is a build-time property of RCCL and
+is not carried in the descriptor, so a plugin that cannot bound it should hold such a record until
+its own end-of-run drain rather than complete it. Note that the channel events
+of one operation are not all started before the first of them stops, so the number of children seen
+so far is not a safe completion test either.
+
+**This rule is for collectives only.** `p2p.nChannels` is always an exact count: with
+`ncclProfileKernelCh` enabled it comes from the operation's channel mask, a single 64-bit word, so
+it never exceeds 64, and with those events disabled no channel events are delivered at all. A
+point-to-point descriptor also carries no `nWarps`, so a 0 there could not be told apart from the
+sentinel below in any case.
+
+RCCL Addon collectives (DDA, GIN-SDMA) deliver no `ncclProfileKernelCh` events at all and report
+`nChannels == 0` together with `nWarps == 0`. **Only the pair separates the two readings of 0**: a
+collective that launches warps has channels, and one that reports none of either has no children to
+wait for. A plugin must promote `nChannels == 0` with `nWarps != 0`, and must not promote the pair,
+or it waits forever for an Addon collective's children and holds its record for the life of the
+process.
+
+A collective that will deliver no channel events at all reports the Addon pair, no channels and
+no warps, even when its real channel count does not fit the field. Otherwise a plugin would be
+told to wait for its own maximum and would hold the record for children that cannot arrive. A
+plan replayed from a graph capture is the case that matters: it delivers its collective events
+again on every replay while posting no channel events. Note that a count the field *can* hold is
+still reported as itself on such a plan, so a plugin waiting on it waits for channels that will
+not arrive; that is the plugin's own reading of an exact count, and nothing in the descriptor
+distinguishes it.
+
+Reporting 0 rather than a truncated count is what makes an older plugin binary safe. 0 is the value
+such a binary already receives for these operations, because the count used to wrap, and a binary
+that promotes it stays correct without being rebuilt. Truncation would be worse than the wrap it
+replaces: a 257-channel collective would report 1, an exact-looking count that releases the record
+after its first child. A plugin that takes 0 literally is no worse off than before, and should
+adopt the pair rule above.
+
 ## PXN
 
 PXN causes some proxy operations to be processed in a remote proxy thread that differs from the one that
@@ -535,6 +599,43 @@ thread. Thus, the proxy progress thread infrastructure is shared between the net
 the proxy is serving network requests the kernel profiling probing can be delayed, causing loss of
 accuracy. Similarly, if the CPU is under heavy load and the scheduling of the proxy progress thread is
 delayed, a similar loss of accuracy can be encountered.
+
+The `uint8_t` `coll.nChannels` descriptor field cannot express a channel count above 255, which
+RCCL's `MAXCHANNELS` of 256 (512 in an `ENABLE_WARP_SPEED` build) allows. Such a count is reported
+as the unknown value 0, so a plugin promoting it to its own maximum has no exact child count for
+an operation above that maximum. Up to 256 channels the record lifetime is safe, because the
+plugin waits for at least as many children as arrive; above it, see the next paragraph.
+
+The point-to-point count has its own ceiling, which no mapping lifts. With `ncclProfileKernelCh`
+enabled the count is taken from the operation's channel mask, a single 64-bit word, so it is exact
+and never exceeds 64. With those events disabled it is taken from the task's own channel count,
+which is itself an 8-bit field, so a point-to-point task on 256 channels or more arrives at the
+descriptor already wrapped, whatever the descriptor field can hold.
+
+**The guarantee stops at 256 channels.** `kernelCh.channelId` is `uint8_t` as well, so in a
+512-channel build the ids of channels 256 and above alias onto 0-255. Neither the count nor the id
+then distinguishes those channels, so a plugin keyed on the count expects at most its own maximum,
+sees events for every channel with the upper half aliased onto the lower half, completes once that
+maximum has reported, and takes the remaining events into a record it has already released — the
+very failure the unknown value removes at 256 channels and below. For the two in-tree plugins the
+cost of that is a mis-attribution and not a use-after-free, because their records come from a pool
+that lives as long as the communicator: a late event is charged to whichever operation holds the
+record then, which can complete that operation an event early and gives it a channel reading that
+belongs to another one. A plugin that frees its records instead would be reading freed memory. An
+id range check does not help, since a `uint8_t` cannot hold a value of 256 or more in the first
+place. Closing this needs wider count and id fields, which means a new descriptor version.
+Reaching it needs both a
+512-channel build and `NCCL_MAX_NCHANNELS` above 256; note that `ENABLE_WARP_SPEED` defaults off in
+CMake but `install.sh` enables it for the architectures that support it, so such a build is not
+necessarily a deliberate choice.
+
+A plugin that reuses its per-operation records should also expect a channel event for an operation
+it has already completed, whatever the cause. Such an event is only harmless if the plugin can tell
+that it is late. A plugin keyed on a per-channel slot inside the record cannot, once that record
+has been reissued and the new operation has started the same channel id: the two events then share
+one slot, and nothing in it distinguishes them, so a per-record generation counter does not help
+either. Keeping the per-event state outside the reusable record, as this profiler's own
+`ncclProfileProxyStep` events do, is what makes a late event detectable.
 
 To mitigate this effect, with version 4 of the profiler NCCL uses a per-channel ring buffer of 64 elements.
 Every counter is complemented by two timestamps (ptimers) supplied by the NCCL kernel (one for start and one

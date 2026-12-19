@@ -1097,6 +1097,12 @@ static ncclResult_t scheduleCollTasksToPlan(struct ncclComm* comm, struct ncclKe
       // task->nChannels is uint16_t — clamp to UINT16_MAX so ENABLE_WARP_SPEED
       // (MAXCHANNELS=512) doesn't wrap.
       task->nChannels = (nChannels <= UINT16_MAX) ? (uint16_t)nChannels : UINT16_MAX;
+      // The task's own range, not just the device's: the profiler posts one KernelCh event per
+      // channel in [channelLo, channelHi] and tells the plugin to expect nChannels of them, so
+      // the two have to agree. The task pool is not zero-initialized, so leaving these behind
+      // here hands the profiler whatever the previous tenant left.
+      task->channelLo = 0;
+      task->channelHi = (uint16_t)(task->nChannels - 1);
       devWork->collnet.count = task->count;
       devWork->collnet.chunkCount = chunkSize / ncclTypeSize(task->datatype);
       devWork->direct = directFlags;

@@ -324,9 +324,10 @@ static void inspectorPluginCollInfoInit(struct inspectorCollInfo **collInfo,
   collInfoPtr->algo = eDescr->coll.algo;
   collInfoPtr->proto = eDescr->coll.proto;
   collInfoPtr->sn = eDescr->coll.seqNumber;
-  // RCCL: clamp nChannels to MAX_CHANNELS; RCCL MAXCHANNELS (128/512) can exceed kernelCh[].
-  collInfoPtr->nChannels = (eDescr->coll.nChannels < MAX_CHANNELS)
-                            ? eDescr->coll.nChannels : MAX_CHANNELS;
+  // RCCL: read the count and the warp count as a pair, and bound it by kernelCh[]; RCCL
+  // MAXCHANNELS (128/512) can exceed both that array and the descriptor's own field.
+  collInfoPtr->nChannels =
+    inspectorCollChannelsToExpect(eDescr->coll.nChannels, eDescr->coll.nWarps);
   if (collInfoPtr->nChannels > 0) {
     inspectorPluginCollInfoRef(collInfoPtr); //extra ref for kernel completion
   }

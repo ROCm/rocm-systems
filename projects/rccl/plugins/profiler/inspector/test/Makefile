@@ -4,8 +4,10 @@
 
 CXX := g++
 CXXFLAGS := -Wall -Wextra -g -std=c++17 -pthread
-TARGET := test_coll_info_lifecycle
-SOURCES := test_coll_info_lifecycle.cpp
+TARGETS := test_coll_info_lifecycle test_nchannels_contract
+# test_nchannels_contract.cpp calls the plugin's own inspectorCollChannelsToExpect(), so it tests
+# the production rule rather than a copy of it.
+PLUGIN_CXXFLAGS := -I.. -I../nccl
 ASAN ?= 0
 
 GTEST_VERSION ?= 1.12.0
@@ -54,13 +56,16 @@ endif
 
 .PHONY: all test clean distclean
 
-all: $(TARGET)
+all: $(TARGETS)
 
-$(TARGET): $(SOURCES) $(GTEST_DEPS)
-	$(CXX) $(CXXFLAGS) -o $(TARGET) $(SOURCES) $(LDFLAGS)
+test_coll_info_lifecycle: test_coll_info_lifecycle.cpp $(GTEST_DEPS)
+	$(CXX) $(CXXFLAGS) -o $@ $< $(LDFLAGS)
 
-test: $(TARGET)
-	./$(TARGET)
+test_nchannels_contract: test_nchannels_contract.cpp ../inspector.h $(GTEST_DEPS)
+	$(CXX) $(CXXFLAGS) $(PLUGIN_CXXFLAGS) -o $@ test_nchannels_contract.cpp $(LDFLAGS)
+
+test: $(TARGETS)
+	@for t in $(TARGETS); do echo "==> ./$$t"; ./$$t || exit 1; done
 
 $(GTEST_LIB):
 	@mkdir -p $(CURDIR)/.deps
@@ -86,7 +91,7 @@ $(GTEST_LIB):
 	fi
 
 clean:
-	rm -f $(TARGET)
+	rm -f $(TARGETS)
 
 distclean: clean
 	rm -rf $(CURDIR)/.deps

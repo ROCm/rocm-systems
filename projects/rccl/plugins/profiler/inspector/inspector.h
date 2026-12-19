@@ -21,6 +21,18 @@
 
 #define MAX_CHANNELS                     256 // RCCL MAXCHANNELS
 
+// How many ncclProfileKernelCh events a collective will deliver, from the pair the descriptor
+// carries. A count that does not fit the uint8_t field reports 0, so 0 means "unknown, wait for
+// your own maximum" (plugins/profiler/README.md); taking it literally releases the record while
+// its channels are still delivering into it. The exception is an Addon collective, which reports
+// no channels and no warps because it delivers no channel events at all, so only the pair
+// separates the two. Erring high only delays the release. Every count the field can hold, 255
+// included, is exact.
+static inline uint32_t inspectorCollChannelsToExpect(uint32_t reported, uint32_t nWarps) {
+  if (reported == 0) return nWarps == 0 ? 0 : MAX_CHANNELS;
+  return reported < MAX_CHANNELS ? reported : MAX_CHANNELS;
+}
+
 // Bump when ncclProfiler_t alias changes to a new interface version.
 #define NCCL_PROFILER_INTERFACE_VERSION 8
 

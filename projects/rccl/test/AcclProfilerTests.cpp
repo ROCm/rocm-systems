@@ -213,6 +213,14 @@ static const char* const kSummaryCounters[] = {
 static void ExpectSummaryCounters(
     const std::string& summary,
     const std::map<std::string, double>& expected) {
+    for (const auto& kv : expected) {
+        bool known = false;
+        for (const char* key : kSummaryCounters) known = known || kv.first == key;
+        // Otherwise the expectation is silently never checked, and the test passes whatever the
+        // plugin writes for that counter.
+        ASSERT_TRUE(known) << "no summary counter named " << kv.first
+                           << "; add it to kSummaryCounters";
+    }
     for (const char* key : kSummaryCounters) {
         auto it = expected.find(key);
         const double want = (it == expected.end()) ? 0.0 : it->second;
@@ -1760,6 +1768,314 @@ TEST(AcclProfilerNChannels, Wrapped256DoesNotFinalizeEarly) {
             // no other loss channel may have fired instead.
             ExpectSummaryCounters(ReadSummaryLine(dir.c_str(), "0x2602"),
                                   {{"leaked_collectives", 1}});
+        },
+        {{"ACCL_PROFILER_OUTPUT_DIR", dir.path()}}
+    );
+}
+
+// RCCL reports 0 for any count the uint8_t field cannot hold, so a 256-channel collective arrives
+// with no count at all. 0 paired with a non-zero warp count means "unknown", and the plugin waits
+// for its own maximum; taking it literally would free the slot at coll-stop with every KernelCh
+// stop still to come. The channels here start together and stop afterwards.
+TEST(AcclProfilerNChannels, UnknownCountWaitsForEveryChannel) {
+    ScopedProfilerDir dir("nch_unk");
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AcclProfilerNChannels.UnknownCountWaitsForEveryChannel",
+        [&dir]() {
+            void* ctx = nullptr;
+            int mask = 0;
+            ASSERT_EQ(acclPluginInit(&ctx, 0x2603, &mask, "nch_unk_test",
+                                     1, 2, 0, nullptr), 0);
+
+            ncclProfilerEventDescr_v5_t d;
+            MakeCollDescr(&d, /*nChannels=*/0, /*seqNumber=*/72, /*count=*/1024);
+            void* coll = nullptr;
+            ASSERT_EQ(acclPluginStartEvent(ctx, &coll, &d), 0);
+            ASSERT_NE(coll, nullptr);
+
+            void* kch[256];
+            for (int c = 0; c < 256; c++) {
+                ncclProfilerEventDescr_v5_t kd;
+                MakeKernelChDescr(&kd, coll, c, /*pTimer=*/1000000);
+                ASSERT_EQ(acclPluginStartEvent(ctx, &kch[c], &kd), 0);
+                ASSERT_NE(kch[c], nullptr) << "channel " << c;
+            }
+            ASSERT_EQ(acclPluginStopEvent(coll), 0);
+
+            ncclProfilerEventStateArgs_v5_t sa;
+            memset(&sa, 0, sizeof(sa));
+            sa.kernelCh.pTimer = 1010000;
+            for (int c = 0; c < 255; c++) {
+                ASSERT_EQ(acclPluginRecordEventState(
+                    kch[c], ncclProfilerKernelChStop, &sa), 0);
+                ASSERT_EQ(acclPluginStopEvent(kch[c]), 0);
+            }
+            EXPECT_TRUE(ReadProfilerOutput(dir.c_str(), "0x2603").empty())
+                << "255 channels have stopped but channel 255 has not: finalizing here frees the "
+                   "slot it still writes into";
+
+            ASSERT_EQ(acclPluginRecordEventState(
+                kch[255], ncclProfilerKernelChStop, &sa), 0);
+            ASSERT_EQ(acclPluginStopEvent(kch[255]), 0);
+            ASSERT_EQ(acclPluginFinalize(ctx), 0);
+
+            std::string out = ReadProfilerOutput(dir.c_str(), "0x2603");
+            ASSERT_FALSE(out.empty()) << "No profiler output produced";
+            EXPECT_NE(out.find("\"coll_sn\":72"), std::string::npos)
+                << "The collective must be recorded once its last channel reports";
+            EXPECT_NE(out.find("\"coll_n_channels_reported\":0"), std::string::npos)
+                << "The raw ABI value must stay visible next to the count waited for";
+            ExpectSummaryCounters(ReadSummaryLine(dir.c_str(), "0x2603"),
+                                  {{"leaked_collectives", 0}});
+        },
+        {{"ACCL_PROFILER_OUTPUT_DIR", dir.path()}}
+    );
+}
+
+// The same 256 channels, but each one starts and stops before the next starts, which is what the
+// RCCL profiler thread does when the device has published both counters of a channel by the time
+// it reaches that channel. The channels seen so far therefore reach 255 while channel 255 has not
+// started, so they are no completion test; only the promoted count is.
+TEST(AcclProfilerNChannels, UnknownCountInterleavedChannelsDoesNotFinalizeEarly) {
+    ScopedProfilerDir dir("nch_inter");
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AcclProfilerNChannels.UnknownCountInterleavedChannelsDoesNotFinalizeEarly",
+        [&dir]() {
+            void* ctx = nullptr;
+            int mask = 0;
+            ASSERT_EQ(acclPluginInit(&ctx, 0x2604, &mask, "nch_inter_test",
+                                     1, 2, 0, nullptr), 0);
+
+            ncclProfilerEventDescr_v5_t d;
+            MakeCollDescr(&d, /*nChannels=*/0, /*seqNumber=*/73, /*count=*/1024);
+            void* coll = nullptr;
+            ASSERT_EQ(acclPluginStartEvent(ctx, &coll, &d), 0);
+            ASSERT_NE(coll, nullptr);
+            ASSERT_EQ(acclPluginStopEvent(coll), 0);
+
+            ncclProfilerEventStateArgs_v5_t sa;
+            memset(&sa, 0, sizeof(sa));
+            sa.kernelCh.pTimer = 1010000;
+            for (int c = 0; c < 256; c++) {
+                ncclProfilerEventDescr_v5_t kd;
+                MakeKernelChDescr(&kd, coll, c, /*pTimer=*/1000000);
+                void* kch = nullptr;
+                ASSERT_EQ(acclPluginStartEvent(ctx, &kch, &kd), 0);
+                ASSERT_NE(kch, nullptr) << "channel " << c;
+                ASSERT_EQ(acclPluginRecordEventState(
+                    kch, ncclProfilerKernelChStop, &sa), 0);
+                ASSERT_EQ(acclPluginStopEvent(kch), 0);
+                if (c < 255) {
+                    EXPECT_TRUE(ReadProfilerOutput(dir.c_str(), "0x2604").empty())
+                        << "finalized after channel " << c << ", before the last one";
+                }
+            }
+            ASSERT_EQ(acclPluginFinalize(ctx), 0);
+
+            std::string out = ReadProfilerOutput(dir.c_str(), "0x2604");
+            EXPECT_NE(out.find("\"coll_sn\":73"), std::string::npos);
+            ExpectSummaryCounters(ReadSummaryLine(dir.c_str(), "0x2604"),
+                                  {{"leaked_collectives", 0}});
+        },
+        {{"ACCL_PROFILER_OUTPUT_DIR", dir.path()}}
+    );
+}
+
+// 255 fits the field, so it is an exact count: the collective completes on its 255th channel and
+// its slot goes back to the pool. Reading it as a floor instead would wait for a 256th channel
+// that never arrives, and the record would never be written.
+TEST(AcclProfilerNChannels, TopOfFieldCountCompletesOnItsLastChannel) {
+    ScopedProfilerDir dir("nch_exact");
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AcclProfilerNChannels.TopOfFieldCountCompletesOnItsLastChannel",
+        [&dir]() {
+            void* ctx = nullptr;
+            int mask = 0;
+            ASSERT_EQ(acclPluginInit(&ctx, 0x2605, &mask, "nch_exact_test",
+                                     1, 2, 0, nullptr), 0);
+
+            ncclProfilerEventDescr_v5_t d;
+            MakeCollDescr(&d, /*nChannels=*/255, /*seqNumber=*/74, /*count=*/1024);
+            void* coll = nullptr;
+            ASSERT_EQ(acclPluginStartEvent(ctx, &coll, &d), 0);
+            ASSERT_NE(coll, nullptr);
+            ASSERT_EQ(acclPluginStopEvent(coll), 0);
+
+            ncclProfilerEventStateArgs_v5_t sa;
+            memset(&sa, 0, sizeof(sa));
+            sa.kernelCh.pTimer = 1010000;
+            for (int c = 0; c < 255; c++) {
+                ncclProfilerEventDescr_v5_t kd;
+                MakeKernelChDescr(&kd, coll, c, /*pTimer=*/1000000);
+                void* kch = nullptr;
+                ASSERT_EQ(acclPluginStartEvent(ctx, &kch, &kd), 0);
+                ASSERT_EQ(acclPluginRecordEventState(
+                    kch, ncclProfilerKernelChStop, &sa), 0);
+                ASSERT_EQ(acclPluginStopEvent(kch), 0);
+            }
+
+            std::string out = ReadProfilerOutput(dir.c_str(), "0x2605");
+            EXPECT_NE(out.find("\"coll_sn\":74"), std::string::npos)
+                << "a 255-channel collective must be recorded on its 255th channel";
+
+            ASSERT_EQ(acclPluginFinalize(ctx), 0);
+            ExpectSummaryCounters(ReadSummaryLine(dir.c_str(), "0x2605"),
+                                  {{"leaked_collectives", 0}});
+        },
+        {{"ACCL_PROFILER_OUTPUT_DIR", dir.path()}}
+    );
+}
+
+// A record that is never completed never returns its slot, and the pool has ACCL_COLL_POOL_SIZE
+// of them, so holding the records of 255-channel collectives costs every later collective on the
+// communicator its profiling, not just those. More collectives than the pool holds, each on 255
+// channels, must all be recorded and drop nothing.
+TEST(AcclProfilerNChannels, TopOfFieldCountRepeatedDoesNotExhaustThePool) {
+    ScopedProfilerDir dir("nch_pool");
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AcclProfilerNChannels.TopOfFieldCountRepeatedDoesNotExhaustThePool",
+        [&dir]() {
+            void* ctx = nullptr;
+            int mask = 0;
+            ASSERT_EQ(acclPluginInit(&ctx, 0x2607, &mask, "nch_pool_test",
+                                     1, 2, 0, nullptr), 0);
+
+            const int kCollectives = ACCL_COLL_POOL_SIZE + 16;
+            ncclProfilerEventStateArgs_v5_t sa;
+            memset(&sa, 0, sizeof(sa));
+            sa.kernelCh.pTimer = 1010000;
+            for (int i = 0; i < kCollectives; i++) {
+                ncclProfilerEventDescr_v5_t d;
+                MakeCollDescr(&d, /*nChannels=*/255, /*seqNumber=*/(uint64_t)(200 + i),
+                              /*count=*/1024);
+                void* coll = nullptr;
+                ASSERT_EQ(acclPluginStartEvent(ctx, &coll, &d), 0);
+                ASSERT_NE(coll, nullptr) << "collective " << i << " got no slot";
+                ASSERT_EQ(acclPluginStopEvent(coll), 0);
+                for (int c = 0; c < 255; c++) {
+                    ncclProfilerEventDescr_v5_t kd;
+                    MakeKernelChDescr(&kd, coll, c, /*pTimer=*/1000000);
+                    void* kch = nullptr;
+                    ASSERT_EQ(acclPluginStartEvent(ctx, &kch, &kd), 0);
+                    ASSERT_EQ(acclPluginRecordEventState(
+                        kch, ncclProfilerKernelChStop, &sa), 0);
+                    ASSERT_EQ(acclPluginStopEvent(kch), 0);
+                }
+            }
+            ASSERT_EQ(acclPluginFinalize(ctx), 0);
+
+            std::string out = ReadProfilerOutput(dir.c_str(), "0x2607");
+            EXPECT_NE(out.find("\"coll_sn\":200"), std::string::npos) << "first collective lost";
+            EXPECT_NE(out.find("\"coll_sn\":" + std::to_string(200 + kCollectives - 1)),
+                      std::string::npos)
+                << "a collective after the pool would have been full was dropped";
+            ExpectSummaryCounters(ReadSummaryLine(dir.c_str(), "0x2607"),
+                                  {{"dropped_collectives", 0}, {"leaked_collectives", 0}});
+        },
+        {{"ACCL_PROFILER_OUTPUT_DIR", dir.path()}}
+    );
+}
+
+// The other reading of a reported 0. An Addon collective (DDA, GIN-SDMA) delivers no KernelCh
+// events at all and says so by reporting no channels and no warps, so its 0 is exact and the
+// record completes at coll-stop. Promoting this one would wait for channels that never come.
+TEST(AcclProfilerNChannels, AddonSentinelExpectsNoChannels) {
+    ScopedProfilerDir dir("nch_addon");
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AcclProfilerNChannels.AddonSentinelExpectsNoChannels",
+        [&dir]() {
+            void* ctx = nullptr;
+            int mask = 0;
+            ASSERT_EQ(acclPluginInit(&ctx, 0x2606, &mask, "nch_addon_test",
+                                     1, 2, 0, nullptr), 0);
+
+            ncclProfilerEventDescr_v5_t d;
+            MakeCollDescr(&d, /*nChannels=*/0, /*seqNumber=*/75, /*count=*/1024);
+            d.coll.nWarps = 0;  // with no channels, the Addon sentinel
+            void* coll = nullptr;
+            ASSERT_EQ(acclPluginStartEvent(ctx, &coll, &d), 0);
+            ASSERT_NE(coll, nullptr);
+            ASSERT_EQ(acclPluginStopEvent(coll), 0);
+
+            EXPECT_NE(ReadProfilerOutput(dir.c_str(), "0x2606").find("\"coll_sn\":75"),
+                      std::string::npos)
+                << "an Addon collective has no channel events to wait for and completes at stop";
+
+            ASSERT_EQ(acclPluginFinalize(ctx), 0);
+            ExpectSummaryCounters(ReadSummaryLine(dir.c_str(), "0x2606"),
+                                  {{"leaked_collectives", 0}});
+        },
+        {{"ACCL_PROFILER_OUTPUT_DIR", dir.path()}}
+    );
+}
+
+// A KernelCh handle points into its parent's slot, so a stop that arrives after that slot has
+// been reissued must not complete a channel of the collective now holding it. Reissuing clears
+// the slot, so the late stop finds no parent and is dropped. plugins/profiler/README.md records
+// the window this does not cover: a new tenant that has already started the same channel id owns
+// the same handle, and nothing in it distinguishes the two events.
+TEST(AcclProfilerNChannels, StaleKernelChAfterSlotReuseIsNotChargedToTheNewTenant) {
+    ScopedProfilerDir dir("nch_stale");
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AcclProfilerNChannels.StaleKernelChAfterSlotReuseIsNotChargedToTheNewTenant",
+        [&dir]() {
+            void* ctx = nullptr;
+            int mask = 0;
+            ASSERT_EQ(acclPluginInit(&ctx, 0x2608, &mask, "nch_stale_test",
+                                     1, 2, 0, nullptr), 0);
+
+            ncclProfilerEventStateArgs_v5_t sa;
+            memset(&sa, 0, sizeof(sa));
+            sa.kernelCh.pTimer = 1010000;
+
+            // First tenant: one channel, completed, so its slot goes back to the pool.
+            ncclProfilerEventDescr_v5_t d1;
+            MakeCollDescr(&d1, /*nChannels=*/1, /*seqNumber=*/90, /*count=*/256);
+            void* coll1 = nullptr;
+            ASSERT_EQ(acclPluginStartEvent(ctx, &coll1, &d1), 0);
+            ncclProfilerEventDescr_v5_t kd1;
+            MakeKernelChDescr(&kd1, coll1, 0, /*pTimer=*/1000000);
+            void* staleKch = nullptr;
+            ASSERT_EQ(acclPluginStartEvent(ctx, &staleKch, &kd1), 0);
+            ASSERT_NE(staleKch, nullptr);
+            ASSERT_EQ(acclPluginStopEvent(coll1), 0);
+            ASSERT_EQ(acclPluginStopEvent(staleKch), 0);
+            ASSERT_NE(ReadProfilerOutput(dir.c_str(), "0x2608").find("\"coll_sn\":90"),
+                      std::string::npos)
+                << "the first collective should have completed and released its slot";
+
+            // Second tenant takes the same slot and expects two channels.
+            ncclProfilerEventDescr_v5_t d2;
+            MakeCollDescr(&d2, /*nChannels=*/2, /*seqNumber=*/91, /*count=*/256);
+            void* coll2 = nullptr;
+            ASSERT_EQ(acclPluginStartEvent(ctx, &coll2, &d2), 0);
+            ASSERT_EQ(coll2, coll1) << "test needs the slot to be reissued";
+            ASSERT_EQ(acclPluginStopEvent(coll2), 0);
+
+            // The first tenant's channel stops again, late. It must not count towards the second.
+            ASSERT_EQ(acclPluginRecordEventState(
+                staleKch, ncclProfilerKernelChStop, &sa), 0);
+            ASSERT_EQ(acclPluginStopEvent(staleKch), 0);
+            EXPECT_EQ(ReadProfilerOutput(dir.c_str(), "0x2608").find("\"coll_sn\":91"),
+                      std::string::npos)
+                << "a stale channel stop finalized the collective now holding the slot";
+
+            for (int c = 0; c < 2; c++) {
+                ncclProfilerEventDescr_v5_t kd;
+                MakeKernelChDescr(&kd, coll2, c, /*pTimer=*/1000000);
+                void* kch = nullptr;
+                ASSERT_EQ(acclPluginStartEvent(ctx, &kch, &kd), 0);
+                ASSERT_EQ(acclPluginRecordEventState(
+                    kch, ncclProfilerKernelChStop, &sa), 0);
+                ASSERT_EQ(acclPluginStopEvent(kch), 0);
+            }
+            ASSERT_EQ(acclPluginFinalize(ctx), 0);
+
+            EXPECT_NE(ReadProfilerOutput(dir.c_str(), "0x2608").find("\"coll_sn\":91"),
+                      std::string::npos)
+                << "the second collective must complete on its own two channels";
+            ExpectSummaryCounters(ReadSummaryLine(dir.c_str(), "0x2608"),
+                                  {{"leaked_collectives", 0}});
         },
         {{"ACCL_PROFILER_OUTPUT_DIR", dir.path()}}
     );
