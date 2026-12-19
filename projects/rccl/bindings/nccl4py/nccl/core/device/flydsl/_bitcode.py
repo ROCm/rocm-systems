@@ -7,19 +7,19 @@
 
 Three jobs, in order:
 
-1. **Find** the bitcode. ``$RCCL_DEVICE_BC`` wins; then ``$RCCL_HOME/lib``,
-   then ``$ROCM_PATH/lib``. There is no wheel fallback -- unlike NVIDIA's
-   ``nvidia-nccl-cu12``, no ROCm wheel ships ``librccl_device.bc``, because
-   ``EMIT_LLVM_IR`` is OFF by default and the artifact must be built from
-   source.
+1. **Find** the bitcode. ``$RCCL_DEVICE_BC`` wins, and must name a file;
+   otherwise ``$RCCL_HOME/lib``, then ``$ROCM_PATH/lib``. There is no wheel
+   fallback -- unlike NVIDIA's ``nvidia-nccl-cu12``, no ROCm wheel ships
+   ``librccl_device.bc``, because ``EMIT_LLVM_IR`` is OFF by default and the
+   artifact must be built from source.
 
 2. **Check the code object version** of both sides before anything links.  A
    cov mismatch does not fail at link time -- it fails later, at HIP module
    load, with an error that points nowhere near the cause.  RCCL emits cov=6
    (``amdhsa_code_object_version 600``) and FlyDSL lowers with ``abi=600``
    (``rocdl-attach-target`` before FlyDSL 0.5.5, the ``#rocdl.target``
-   attribute from 0.5.5); this module asserts they agree and raises at
-   import rather than letting a doomed kernel compile.
+   attribute from 0.5.5); ``check_abi``, called from ``resolve``, asserts
+   they agree and raises rather than letting a doomed kernel compile.
 
 3. **Slim** it.  This is not an optimization -- it is load-bearing, and
    without it nothing in this package works.  See ``slim_bitcode`` below.
@@ -45,6 +45,8 @@ __all__ = [
     "slim_bitcode",
     "b128_store_mode",
     "resolve",
+    "exported_symbols",
+    "has_symbols",
 ]
 
 #: Code object version RCCL's bitcode is built with, and which FlyDSL must
@@ -65,9 +67,6 @@ _BC_NAME = "librccl_device.bc"
 
 
 def _candidates() -> Iterable[tuple[str, Path]]:
-    explicit = os.environ.get("RCCL_DEVICE_BC")
-    if explicit:
-        yield "$RCCL_DEVICE_BC", Path(explicit)
     for var in ("RCCL_HOME", "ROCM_PATH"):
         root = os.environ.get(var)
         if root:
@@ -81,6 +80,15 @@ def find_bitcode() -> Path:
     default-OFF switch means "missing" is the expected state, not an
     exceptional one, so the error has to teach.
     """
+    explicit = os.environ.get("RCCL_DEVICE_BC")
+    if explicit:
+        if Path(explicit).is_file():
+            return Path(explicit)
+        raise RcclBitcodeError(
+            f"$RCCL_DEVICE_BC is {explicit}, which is not a file. Point it at "
+            f"{_BC_NAME}, or unset it to search $RCCL_HOME/lib and $ROCM_PATH/lib."
+        )
+
     tried: list[str] = []
     for label, path in _candidates():
         tried.append(f"  {label} -> {path}")
@@ -129,20 +137,23 @@ def _llvm_tool(name: str) -> str:
     )
 
 
+def _disassemble(bc: Path | str) -> str:
+    """Textual IR of ``bc``."""
+    res = subprocess.run(
+        [_llvm_tool("llvm-dis"), str(bc), "-o", "-"],
+        capture_output=True, text=True, check=False,
+    )
+    if res.returncode != 0:
+        raise RcclBitcodeError(f"llvm-dis failed on {bc}:\n{res.stderr.strip()}")
+    return res.stdout
+
+
 _COV_RE = re.compile(r'"amdhsa_code_object_version",\s*i32\s*(\d+)')
 
 
 def bitcode_code_object_version(bc: Path | str) -> int:
     """Read the cov the bitcode was built with, from its module flags."""
-    out = subprocess.run(
-        [_llvm_tool("llvm-dis"), str(bc), "-o", "-"],
-        capture_output=True, text=True, check=False,
-    )
-    if out.returncode != 0:
-        raise RcclBitcodeError(
-            f"llvm-dis failed on {bc}:\n{out.stderr.strip()}"
-        )
-    m = _COV_RE.search(out.stdout)
+    m = _COV_RE.search(_disassemble(bc))
     if not m:
         raise RcclBitcodeError(
             f"{bc} carries no amdhsa_code_object_version module flag; "
@@ -251,7 +262,7 @@ def check_abi(bc: Path | str, *, strict: bool = True) -> tuple[int, int]:
 # 3. Slimming -- required, not optional
 # --------------------------------------------------------------------------
 
-_SLIM_CACHE: dict[tuple[str, tuple[str, ...], str], Path] = {}
+_SLIM_CACHE: dict[tuple[str, tuple[str, ...], str, str | None], Path] = {}
 _slim_dir: Path | None = None
 
 
@@ -305,15 +316,13 @@ def slim_bitcode(
     **Dead-stripping is not enough on its own.**  Every GIN data-path entry
     (put, put_value, signal, flush, GIN and hybrid barrier sync) is reachable,
     and reaches ``postGfd`` -> ``storeGfdChunk`` (``gin_proxy.h``), which
-    emits ``llvm.amdgcn.global.store.b128(..., metadata !{!""})`` -- the
-    empty (system) syncscope.  FlyDSL's LLVM has no EVT for that metadata
-    operand and aborts with the same ``Unknown type!`` (D8).  ``_lower_b128``
-    rewrites those calls before codegen; see its docstring for which lowering
-    is used and why the default is atomic, not nontemporal.
+    emits a 128-bit system-scope store intrinsic with a syncscope ``metadata``
+    operand.  ``_lower_b128`` rewrites those calls before codegen; see its
+    docstring for which lowering is used and why the default is atomic.
 
     ``store_mode`` selects that lowering (default: ``$NCCL4PY_FLYDSL_B128_STORE``,
-    else ``"atomic"``).  It is part of the cache key and the output file name,
-    so slims built with different lowerings never alias each other.
+    else ``"atomic"``).  It and ``out`` are part of the cache key, so slims
+    built with different lowerings or for different outputs never alias.
     """
     bc = Path(bc)
     syms = tuple(sorted(set(symbols)))
@@ -321,7 +330,7 @@ def slim_bitcode(
         raise RcclBitcodeError("slim_bitcode requires at least one symbol")
 
     mode = b128_store_mode(store_mode)
-    key = (str(bc.resolve()), syms, mode)
+    key = (str(bc.resolve()), syms, mode, str(Path(out).resolve()) if out is not None else None)
     if cache and key in _SLIM_CACHE:
         cached = _SLIM_CACHE[key]
         if cached.is_file():
@@ -338,38 +347,32 @@ def slim_bitcode(
     opt = _llvm_tool("opt")
 
     # Written beside `out` and renamed into place, so a reader never sees a partial file.
-    partial = out.with_name(f".{out.name}.{os.getpid()}.partial")
-    with tempfile.TemporaryDirectory() as td:
-        full_ll = Path(td) / "full.ll"
-        noused_bc = Path(td) / "noused.bc"
-
-        _run([llvm_dis, str(bc), "-o", str(full_ll)], "llvm-dis")
-
-        # Drop the retain pins. Without this, internalize is a no-op.
-        text = full_ll.read_text()
-        text = "\n".join(
-            line for line in text.splitlines()
-            if not line.startswith("@llvm.used = ")
-            and not line.startswith("@llvm.compiler.used = ")
-        )
-        text = text.replace(' "retain"', "")
-        text = _lower_b128(text, mode)
-        full_ll.write_text(text)
-
-        _run([llvm_as, str(full_ll), "-o", str(noused_bc)], "llvm-as")
-        _run(
-            [
-                opt,
-                "-passes=internalize,globaldce",
-                f"-internalize-public-api-list={','.join(syms)}",
-                str(noused_bc),
-                "-o",
-                str(partial),
-            ],
-            "opt",
-        )
-
+    # mkstemp, not a predictable name: `out` may be in a shared directory.
+    fd, partial_name = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".partial", dir=out.parent)
+    os.close(fd)
+    partial = Path(partial_name)
     try:
+        with tempfile.TemporaryDirectory() as td:
+            full_ll = Path(td) / "full.ll"
+            noused_bc = Path(td) / "noused.bc"
+
+            _run([llvm_dis, str(bc), "-o", str(full_ll)], "llvm-dis")
+            text = _lower_b128(_strip_retain_pins(full_ll.read_text()), mode)
+            full_ll.write_text(text)
+
+            _run([llvm_as, str(full_ll), "-o", str(noused_bc)], "llvm-as")
+            _run(
+                [
+                    opt,
+                    "-passes=internalize,globaldce",
+                    f"-internalize-public-api-list={','.join(syms)}",
+                    str(noused_bc),
+                    "-o",
+                    str(partial),
+                ],
+                "opt",
+            )
+
         _verify_slim(partial, syms)
         os.replace(partial, out)
     finally:
@@ -379,18 +382,34 @@ def slim_bitcode(
     return out
 
 
+def _strip_retain_pins(text: str) -> str:
+    """Drop ``@llvm.used`` / ``@llvm.compiler.used`` and ``"retain"``.
+
+    Without this, ``internalize`` is a no-op; see ``slim_bitcode``.
+    """
+    text = "\n".join(
+        line for line in text.splitlines()
+        if not line.startswith(("@llvm.used = ", "@llvm.compiler.used = "))
+    )
+    return text.replace(' "retain"', "")
+
+
+# The AMD-only llvm.amdgcn.global.{load,store}.b128 and the upstream
+# llvm.amdgcn.av.{load,store}.b128.p1 (rccl_ptr.h prefers it when the compiler
+# has it) take the same operands, ending in a syncscope metadata string.
+_B128_FN = r"@llvm\.amdgcn\.(?:global|av)\.{op}\.b128(?:\.p1)?\("
+_B128_CALL_RE = re.compile(r"call [^\n]*" + _B128_FN.format(op="(?:load|store)"))
 _B128_STORE_RE = re.compile(
-    r"(?:tail |musttail |notail )?call void @llvm\.amdgcn\.global\.store\.b128\("
-    r"ptr addrspace\(1\) (?:noundef )?(%[\w.]+), <4 x i32> (?:noundef )?(%[\w.]+), "
-    r"metadata ![\w.]+\)"
+    r"(?:tail |musttail |notail )?call void " + _B128_FN.format(op="store")
+    + r"ptr addrspace\(1\) (?:noundef )?(%[\w.]+), <4 x i32> (?:noundef )?(%[\w.]+), "
+    r"metadata ![\w.]+\)(?: #\d+)?"
 )
 _B128_LOAD_RE = re.compile(
-    r"(%[\w.]+) = (?:tail |musttail |notail )?call <4 x i32> "
-    r"@llvm\.amdgcn\.global\.load\.b128\("
-    r"ptr addrspace\(1\) (?:noundef )?(%[\w.]+), metadata ![\w.]+\)"
+    r"(%[\w.]+) = (?:tail |musttail |notail )?call <4 x i32> " + _B128_FN.format(op="load")
+    + r"ptr addrspace\(1\) (?:noundef )?(%[\w.]+), metadata ![\w.]+\)(?: #\d+)?"
 )
 _B128_DECL_RE = re.compile(
-    r"^declare [^\n]*@llvm\.amdgcn\.global\.(?:load|store)\.b128\([^\n]*\n?",
+    r"^declare [^\n]*" + _B128_FN.format(op="(?:load|store)") + r"[^\n]*\n?",
     re.MULTILINE,
 )
 
@@ -417,13 +436,16 @@ def b128_store_mode(mode: str | None = None) -> str:
     return mode
 
 
-def _atomic_store_repl() -> Callable[["re.Match[str]"], str]:
+def _atomic_repls() -> tuple[Callable[["re.Match[str]"], str], Callable[["re.Match[str]"], str]]:
+    """Replacements for ``_B128_STORE_RE`` / ``_B128_LOAD_RE`` sharing one temp counter."""
     n = [0]
 
-    def repl(m: "re.Match[str]") -> str:
-        ptr, val = m.group(1), m.group(2)
-        t = f"%__rccl_b128_{n[0]}"
+    def tmp() -> str:
         n[0] += 1
+        return f"%__rccl_b128_{n[0] - 1}"
+
+    def store(m: "re.Match[str]") -> str:
+        ptr, val, t = m.group(1), m.group(2), tmp()
         return (
             f"{t}_v = bitcast <4 x i32> {val} to <2 x i64>\n"
             f"  {t}_lo = extractelement <2 x i64> {t}_v, i64 0\n"
@@ -432,70 +454,71 @@ def _atomic_store_repl() -> Callable[["re.Match[str]"], str]:
             f"  store atomic i64 {t}_lo, ptr addrspace(1) {ptr} monotonic, align 8\n"
             f"  store atomic i64 {t}_hi, ptr addrspace(1) {t}_p monotonic, align 8"
         )
-    return repl
+
+    def load(m: "re.Match[str]") -> str:
+        dst, ptr, t = m.group(1), m.group(2), tmp()
+        return (
+            f"{t}_p = getelementptr inbounds i8, ptr addrspace(1) {ptr}, i64 8\n"
+            f"  {t}_lo = load atomic i64, ptr addrspace(1) {ptr} monotonic, align 8\n"
+            f"  {t}_hi = load atomic i64, ptr addrspace(1) {t}_p monotonic, align 8\n"
+            f"  {t}_v0 = insertelement <2 x i64> poison, i64 {t}_lo, i64 0\n"
+            f"  {t}_v = insertelement <2 x i64> {t}_v0, i64 {t}_hi, i64 1\n"
+            f"  {dst} = bitcast <2 x i64> {t}_v to <4 x i32>"
+        )
+
+    return store, load
 
 
 def _lower_b128(text: str, mode: str | None = None) -> str:
-    """Rewrite syncscope-carrying b128 intrinsics into ops FlyDSL can lower.
+    """Rewrite the 128-bit scoped intrinsics into ops FlyDSL can lower.
 
-    Their ``metadata`` operand (an empty, i.e. system, syncscope string) has
-    no EVT in the LLVM FlyDSL lowers with, so any reachable call aborts
-    codegen with ``Unknown type!`` (D8).
+    Both ``llvm.amdgcn.global.{load,store}.b128`` and
+    ``llvm.amdgcn.av.{load,store}.b128`` carry a syncscope ``metadata``
+    operand.  FlyDSL's LLVM aborts codegen on the ``global`` form with
+    ``Unknown type!``, and may predate the ``av`` form.  Both are rewritten
+    the same way, at system scope whatever scope the call names, so the
+    result is never weaker than the original.
 
-    **Stores** -- every one in the bitcode is ``storeGfdChunk`` in
-    ``gin_proxy.h``: one 16-byte chunk of a GIN request descriptor (GFD)
-    written into the host-mapped proxy queue.  The CPU proxy thread polls
-    that queue, so the store must become visible *system-wide while the
-    kernel is still running*.
+    **Stores** (``storeGfdChunk`` in ``gin_proxy.h``: one 16-byte chunk of a
+    GIN request descriptor written into the host-mapped proxy queue):
 
-    * ``"atomic"`` (default): two ``store atomic i64 ... monotonic`` (no
-      syncscope = system).  This is exactly RCCL's own non-dwordx4 fallback
-      in ``storeGfdChunk`` (two ``__scoped_atomic_store_n(...,
-      __ATOMIC_RELAXED, __MEMORY_SCOPE_SYSTEM)``).  Each qword carries its
-      own flag bit and ``proxyGinPollGfd`` validates them individually, so
-      the two halves need visibility, not ordering.  On gfx942/gfx950 this
-      is ``global_store_dwordx2 ... sc0 sc1``.
+    * ``"atomic"`` (default): two system-scope ``store atomic i64 ...
+      monotonic``, as in ``storeGfdChunk``'s own 64-bit fallback
+      (``global_store_dwordx2 ... sc0 sc1`` on gfx942/gfx950).  It is the
+      default because the CPU proxy polls the queue while the kernel runs,
+      so the store must be visible system-wide before the kernel exits.
+      Each qword carries its own flag bit, so the halves need no ordering.
     * ``"nontemporal"``: one ``store <4 x i32> ... !nontemporal``
-      (``global_store_dwordx4 ... nt``).  This was the original lowering and
-      is **unsafe for GIN**: upstream's comment on that fallback says
-      ``__builtin_nontemporal_store`` "is only a cache hint: the line can
-      stay in L2 until kernel exit, so a same-kernel flush() (or put +
-      wait-for-reply) hangs".  Measured: GIN world/rail/hybrid barriers and
-      same-kernel put + wait-for-signal hang 6/6 with it and pass with
-      ``atomic`` (D10).  Kernels that only post requests and exit pass with
-      either, which is why the hang went unnoticed.  Kept only as an opt-in
-      (``$NCCL4PY_FLYDSL_B128_STORE=nontemporal``) for A/B measurement;
-      there is no call site in the current bitcode where it is required.
+      (``global_store_dwordx4 ... nt``).  Only a cache hint: the line can
+      stay in L2 until the kernel exits, so a kernel that posts a request
+      and then waits for its completion hangs.  Opt-in, for comparison.
 
-    **Loads** (none are reachable in the 2.32.7 bitcode today) are lowered
-    to a nontemporal 16-byte load in both modes, matching the device
-    library's own non-dwordx4 fallback for LL lines.
+    **Loads** become two system-scope ``load atomic i64 ... monotonic`` in
+    both modes, as in ``ncclFlowLLLoad``'s 64-bit fallback: each half of an
+    LL line carries its own flag, and unlike a plain or nontemporal load an
+    atomic one is not hoisted out of a polling loop.
 
-    Leftover call forms the patterns do not recognise (e.g. a constant
-    vector operand) are caught by ``_verify_slim`` rather than reaching the
-    backend.
+    Call forms the patterns do not recognise (e.g. a constant vector
+    operand) are left for ``_verify_slim`` to reject.
     """
     mode = b128_store_mode(mode)
-    if "@llvm.amdgcn.global." not in text or ".b128(" not in text:
+    if ".b128" not in text:
         return text
-    ids = [int(m) for m in re.findall(r"^!(\d+) = ", text, re.MULTILINE)]
-    nt = f"!{max(ids, default=0) + 1}"
+    store_repl, load_repl = _atomic_repls()
     if mode == "atomic":
-        text, n_st = _B128_STORE_RE.subn(_atomic_store_repl(), text)
+        text, n_st = _B128_STORE_RE.subn(store_repl, text)
     else:
+        ids = [int(m) for m in re.findall(r"^!(\d+) = ", text, re.MULTILINE)]
+        nt = f"!{max(ids, default=0) + 1}"
         text, n_st = _B128_STORE_RE.subn(
             rf"store <4 x i32> \2, ptr addrspace(1) \1, align 16, !nontemporal {nt}",
             text,
         )
-    text, n_ld = _B128_LOAD_RE.subn(
-        rf"\1 = load <4 x i32>, ptr addrspace(1) \2, align 16, !nontemporal {nt}",
-        text,
-    )
-    if (n_st and mode == "nontemporal") or n_ld:
-        text = text.rstrip("\n") + f"\n{nt} = !{{i32 1}}\n"
-    if n_st or n_ld:
-        if not re.search(r"call [^\n]*@llvm\.amdgcn\.global\.(?:load|store)\.b128\(", text):
-            text = _B128_DECL_RE.sub("", text)
+        if n_st:
+            text = text.rstrip("\n") + f"\n{nt} = !{{i32 1}}\n"
+    text, n_ld = _B128_LOAD_RE.subn(load_repl, text)
+    if (n_st or n_ld) and not _B128_CALL_RE.search(text):
+        text = _B128_DECL_RE.sub("", text)
     return text
 
 
@@ -519,16 +542,14 @@ def _verify_slim(out: Path, wanted: Sequence[str]) -> None:
     still carries one would crash exactly like the full one, so an unchecked
     "it ran" is not evidence of anything.
     """
-    res = subprocess.run(
-        [_llvm_tool("llvm-dis"), str(out), "-o", "-"],
-        capture_output=True, text=True, check=False,
-    )
-    if res.returncode != 0:
-        raise RcclBitcodeError(f"llvm-dis failed on slimmed {out}")
+    _check_slim_ir(_disassemble(out), wanted)
 
-    defines = _DEFINE_RE.findall(res.stdout)
 
-    missing = [s for s in wanted if f"@{s}(" not in res.stdout]
+def _check_slim_ir(ir: str, wanted: Sequence[str]) -> None:
+    """The textual checks behind ``_verify_slim``."""
+    defines = _DEFINE_RE.findall(ir)
+
+    missing = [s for s in wanted if f"@{s}(" not in ir]
     if missing:
         raise RcclBitcodeError(
             f"slimming dropped requested symbols: {', '.join(missing)}. "
@@ -550,13 +571,12 @@ def _verify_slim(out: Path, wanted: Sequence[str]) -> None:
             "First: " + byval[0][:120]
         )
 
-    b128 = re.findall(r"call [^\n]*@llvm\.amdgcn\.global\.(?:load|store)\.b128\(",
-                      res.stdout)
+    b128 = _B128_CALL_RE.findall(ir)
     if b128:
         raise RcclBitcodeError(
             f"{len(b128)} syncscope-carrying b128 intrinsic call(s) survived "
             "slimming; their metadata operand crashes codegen with "
-            "'Unknown type!' (D8). _lower_b128 did not recognise this form."
+            "'Unknown type!'. _lower_b128 did not recognise this form."
         )
 
 
@@ -605,14 +625,8 @@ def exported_symbols(bc: Path | str | None = None) -> frozenset[str]:
     a consumer can link.
     """
     bc = Path(bc) if bc is not None else find_bitcode()
-    res = subprocess.run(
-        [_llvm_tool("llvm-dis"), str(bc), "-o", "-"],
-        capture_output=True, text=True, check=False,
-    )
-    if res.returncode != 0:
-        raise RcclBitcodeError(f"llvm-dis failed on {bc}")
     return frozenset(
-        re.findall(r"^define[^@]*@([A-Za-z0-9_]+)\(", res.stdout, re.MULTILINE)
+        re.findall(r"^define[^@]*@([A-Za-z0-9_]+)\(", _disassemble(bc), re.MULTILINE)
     )
 
 

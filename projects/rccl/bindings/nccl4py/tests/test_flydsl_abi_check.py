@@ -126,9 +126,25 @@ def test_flydsl_code_object_version_raises_when_absent(monkeypatch):
         B.flydsl_code_object_version()
 
 
+# Module-flag shape from llvm-dis of librccl_device.bc.
+_COV600_IR = ('!llvm.module.flags = !{!0}\n'
+              '!0 = !{i32 1, !"amdhsa_code_object_version", i32 600}\n')
+
+
+def test_bitcode_code_object_version_reads_module_flag(monkeypatch):
+    monkeypatch.setattr(B, "_disassemble", lambda bc: _COV600_IR)
+    assert B.bitcode_code_object_version("x.bc") == 600
+
+
+def test_bitcode_without_cov_flag_raises(monkeypatch):
+    monkeypatch.setattr(B, "_disassemble", lambda bc: "!llvm.module.flags = !{}\n")
+    with pytest.raises(B.RcclBitcodeError, match="no amdhsa_code_object_version"):
+        B.bitcode_code_object_version("x.bc")
+
+
 def test_check_abi_mismatch_still_raises(monkeypatch):
     _install_fake_flydsl(monkeypatch, BackendOther())
-    monkeypatch.setattr(B, "bitcode_code_object_version", lambda bc: 600)
+    monkeypatch.setattr(B, "_disassemble", lambda bc: _COV600_IR)
     with pytest.raises(B.RcclBitcodeError, match="mismatch"):
         B.check_abi("x.bc")
     assert B.check_abi("x.bc", strict=False) == (600, 500)
