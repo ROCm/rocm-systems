@@ -183,13 +183,12 @@ TEST(Alloc, ncclCudaHostCalloc)
                 << "ncclCudaHostCalloc should allocate host (CPU) memory";
 
 #if defined(HIP_HOST_UNCACHED_MEMORY)
-            // Verify the uncached flag was actually honored, not just requested.
+            // Verify the uncached policy was actually honored, not just requested: gfx1250 allocates
+            // cacheable host memory, every other arch uncached.
             unsigned int flags = 0;
             ASSERT_EQ(hipHostGetFlags(&flags, ptr), hipSuccess);
-            EXPECT_TRUE(flags & hipHostMallocUncached)
-                << "HIP_HOST_UNCACHED_MEMORY is enabled but ncclCudaHostCalloc did not "
-                   "request uncached host memory (flags = "
-                << flags << ")";
+            EXPECT_EQ((flags & hipHostMallocUncached) != 0, rcclUseUncachedMemory())
+                << "ncclCudaHostCalloc did not follow rcclUseUncachedMemory() (flags = " << flags << ")";
 #endif
 
             // The memory must be directly readable/writable from the CPU.
