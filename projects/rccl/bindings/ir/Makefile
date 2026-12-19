@@ -84,6 +84,9 @@ BITCODE_CXX_STD  ?= gnu++17
 # set to. The intermediates live under OBJDIR, which clean removes wholesale.
 FINAL_BC       := $(LIBDIR)/librccl_device.bc
 FINAL_BC_PER_ARCH := $(foreach a,$(RCCL_IR_BITCODE_ARCHS),$(LIBDIR)/librccl_device.$(a).bc)
+# Per-arch files from an earlier build with another arch list: nothing rebuilds
+# them and the FlyDSL loader would prefer them, so llvm_ir removes them.
+STALE_BC_PER_ARCH := $(filter-out $(FINAL_BC_PER_ARCH),$(wildcard $(LIBDIR)/librccl_device.gfx*.bc))
 FINAL_LTO_IR   := $(LIBDIR)/librccl_device.ltoir
 
 WRAPPER_HEADER := $(INCDIR)/nccl_device_wrapper.h
@@ -310,6 +313,10 @@ $(LIBDIR)/librccl_device.$(BITCODE_LIB_ARCH).bc: $(FINAL_BC)
 	cp -f $< $@
 
 llvm_ir: $(FINAL_BC) $(OPTIMIZED_BC) $(FINAL_BC_PER_ARCH) $(WRAPPER_HEADER)
+ifneq ($(STALE_BC_PER_ARCH),)
+	@echo "Removing bitcode for archs no longer built: $(notdir $(STALE_BC_PER_ARCH))"
+	rm -f $(STALE_BC_PER_ARCH)
+endif
 	@echo "RCCL LLVM IR and bitcode generated successfully:"
 	@echo "  C++ Standard:      $(BITCODE_CXX_STD)"
 	@echo "  GPU Architecture:  $(BITCODE_LIB_ARCH)"
@@ -396,7 +403,7 @@ endif
 build: llvm_ir ltoir
 
 clean:
-	rm -rf $(OBJDIR) $(FINAL_BC) $(FINAL_BC_PER_ARCH) $(FINAL_LTO_IR) $(WRAPPER_HEADER)
+	rm -rf $(OBJDIR) $(FINAL_BC) $(LIBDIR)/librccl_device.gfx*.bc $(FINAL_LTO_IR) $(WRAPPER_HEADER)
 
 .PHONY: llvm_ir ltoir build clean
 
