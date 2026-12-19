@@ -1431,12 +1431,17 @@ hsa_status_t GpuAgent::DmaCopy(void* dst, core::Agent& dst_agent,
   // For non-gang H2D/D2H copies, bypass the gang lock entirely.
   // H2D uses BlitHostToDev, D2H uses BlitDevToHost. Since they use separate engines
   // and separate blit objects, no serialization needed.
-  if (gang_factor <= 1) {
+  // Same-GPU and peer copies keep the GetBlitObject(dst_agent, src_agent, size) route
+  // below, which picks the blit kernel for large local copies, honours
+  // HSA_ENABLE_PEER_SDMA and selects the xGMI engine for same-hive peers.
+  if (gang_factor <= 1 && host_copy) {
     const bool is_h2d = (src_agent.device_type() == core::Agent::kAmdCpuDevice);
     lazy_ptr<core::Blit>& blit = GetBlitObject(is_h2d ? BlitHostToDev : BlitDevToHost);
     std::vector<core::Signal*> no_gang;
     return blit->SubmitLinearCopyCommand(dst, src, size, dep_signals, out_signal, no_gang);
   }
+  // A zero gang factor would submit nothing below; run such a copy as a single item.
+  if (gang_factor == 0) gang_factor = 1;
 
   // Gang copy path
   std::lock_guard<std::mutex> lock(sdma_gang_lock_);
@@ -1454,6 +1459,8 @@ hsa_status_t GpuAgent::DmaCopy(void* dst, core::Agent& dst_agent,
     // Fall back to non-gang copy
     if (!gang_signal->IsValid()) {
       for (int j = 0; j < gang_signals.size(); j++) gang_signals[j]->DestroySignal();
+      // The single copy below must not see the destroyed signals as its gang.
+      gang_signals.clear();
       gang_factor = 1;
       break;
     }
