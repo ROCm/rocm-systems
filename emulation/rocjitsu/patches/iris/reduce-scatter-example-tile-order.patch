@@ -1,0 +1,38 @@
+diff --git a/examples/27_ccl_reduce_scatter/example.py b/examples/27_ccl_reduce_scatter/example.py
+--- a/examples/27_ccl_reduce_scatter/example.py
++++ b/examples/27_ccl_reduce_scatter/example.py
+@@ -58,4 +58,6 @@
+-    # Each rank fills its input with (rank + 1)
++    # Small integers keep the two- and eight-rank reference sums exact in FP16.
+     input_tensor = ctx.zeros((M, N), dtype=dtype)
+-    input_tensor.fill_(float(rank + 1))
++    rows = torch.arange(M, device=input_tensor.device) % 7
++    cols = torch.arange(N, device=input_tensor.device) % 31
++    input_tensor.copy_(rows[:, None] + cols[None, :] + rank + 1)
+     output_tensor = ctx.zeros((M, N), dtype=dtype)
+@@ -84,5 +86,5 @@
+         ref_list = [torch.empty(M, N, dtype=dtype, device=input_tensor.device) for _ in range(world_size)]
+         dist.all_gather(ref_list, input_tensor)
+-        full_reduced = sum(ref_list).float()
++        full_reduced = sum(tensor.float() for tensor in ref_list).to(dtype)
+
+         block_size_m = args["block_size_m"]
+@@ -97,11 +99,13 @@
+         pid_m = torch.arange(M, device=output_tensor.device) // block_size_m
+         pid_n = torch.arange(N, device=output_tensor.device) // block_size_n
+-        tile_id = pid_m[:, None] * num_pid_n + pid_n[None, :]
++        # Within each group of tile rows, IDs run down a column before advancing to the next.
++        row_in_group = pid_m % config.swizzle_size
++        group_start = pid_m - row_in_group
++        group_height = (num_pid_m - group_start).clamp(max=config.swizzle_size)
++        tile_id = group_start[:, None] * num_pid_n + pid_n[None, :] * group_height[:, None] + row_in_group[:, None]
+         mask = (tile_id >= start_tile) & (tile_id < start_tile + tiles_per_rank)
+
+-        out_float = output_tensor.float()
+-        expected_where = full_reduced[mask]
+-        actual_where = out_float[mask]
+-        assert torch.allclose(actual_where, expected_where, atol=0.6), f"Rank {rank}: output mismatch on assigned tiles"
++        expected = torch.where(mask, full_reduced, 0.0)
++        torch.testing.assert_close(output_tensor, expected, atol=0, rtol=0)
+         if rank == 0:
+             ctx.info("Validation passed: output matches reference")
