@@ -5,16 +5,16 @@
 #include "core/trace_cache/archive.hpp"
 #include "core/trace_cache/record_header.hpp"
 #include "core/trace_cache/sample_type.hpp"
-#include "library/pmc/collectors/cpu/sample.hpp"
-#include "library/pmc/collectors/cpu/types.hpp"
-#include "library/pmc/collectors/gpu/sample.hpp"
-#include "library/pmc/collectors/gpu/types.hpp"
-#include "library/pmc/collectors/gpu_perf_counter/sample.hpp"
-#include "library/pmc/collectors/gpu_perf_counter/types.hpp"
-#include "library/pmc/collectors/hipfile/sample.hpp"
-#include "library/pmc/collectors/hipfile/types.hpp"
-#include "library/pmc/collectors/nic/sample.hpp"
-#include "library/pmc/collectors/nic/types.hpp"
+#include "library/pmc/readers/cpu/sample.hpp"
+#include "library/pmc/readers/cpu/types.hpp"
+#include "library/pmc/readers/gpu/sample.hpp"
+#include "library/pmc/readers/gpu/types.hpp"
+#include "library/pmc/readers/gpu_perf_counter/sample.hpp"
+#include "library/pmc/readers/gpu_perf_counter/types.hpp"
+#include "library/pmc/readers/hipfile/sample.hpp"
+#include "library/pmc/readers/hipfile/types.hpp"
+#include "library/pmc/readers/nic/sample.hpp"
+#include "library/pmc/readers/nic/types.hpp"
 
 #include <array>
 #include <bit>
@@ -415,7 +415,7 @@ TEST(record_format, kfd_sample_empty_optional)
 
 TEST(record_format, cpu_pmc_sample)
 {
-    const std::vector<rocprofsys::pmc::collectors::cpu::per_cpu_metrics> cores{
+    const std::vector<rocprofsys::pmc::readers::cpu::per_cpu_metrics> cores{
         { .cpu_id    = 0x1A1A1A1A1A1A1A1AUL,
           .frequency = std::bit_cast<float>(0x3C3C3C3CU),
           .load      = std::bit_cast<double>(0x5D5D5D5D5D5D5D5DUL) },
@@ -423,10 +423,10 @@ TEST(record_format, cpu_pmc_sample)
           .frequency = std::bit_cast<float>(0x4D4D4D4DU),
           .load      = std::bit_cast<double>(0x6E6E6E6E6E6E6E6EUL) },
     };
-    const auto freqs = rocprofsys::pmc::collectors::cpu::serialize_frequencies(cores);
-    const auto loads = rocprofsys::pmc::collectors::cpu::serialize_loads(cores);
+    const auto freqs = rocprofsys::pmc::readers::cpu::serialize_frequencies(cores);
+    const auto loads = rocprofsys::pmc::readers::cpu::serialize_loads(cores);
 
-    auto process_data             = rocprofsys::pmc::collectors::cpu::process_metrics{};
+    auto process_data             = rocprofsys::pmc::readers::cpu::process_metrics{};
     process_data.page_rss         = 0x3333333333333333UL;
     process_data.virt_mem         = 0x4444444444444444UL;
     process_data.peak_rss         = 0x5555555555555555UL;
@@ -435,9 +435,9 @@ TEST(record_format, cpu_pmc_sample)
     process_data.user_mode_time   = static_cast<std::int64_t>(0x0888888888888888UL);
     process_data.kernel_mode_time = static_cast<std::int64_t>(0x0999999999999999UL);
 
-    auto enabled  = rocprofsys::pmc::collectors::cpu::enabled_metrics{};
+    auto enabled  = rocprofsys::pmc::readers::cpu::enabled_metrics{};
     enabled.value = 0x0000A5A5U;
-    const rocprofsys::pmc::collectors::cpu::sample record{
+    const rocprofsys::pmc::readers::cpu::sample record{
         enabled, 0x11111111U, 0x2222222222222222UL, process_data, freqs, loads
     };
 
@@ -461,7 +461,7 @@ TEST(record_format, cpu_pmc_sample)
 
 TEST(record_format, ainic_pmc_sample)
 {
-    auto metrics                    = rocprofsys::pmc::collectors::nic::metrics{};
+    auto metrics                    = rocprofsys::pmc::readers::nic::metrics{};
     metrics.rx_rdma_ucast_bytes     = 0x3333333333333333UL;
     metrics.tx_rdma_ucast_bytes     = 0x4444444444444444UL;
     metrics.rx_rdma_ucast_pkts      = 0x5555555555555555UL;
@@ -473,11 +473,11 @@ TEST(record_format, ainic_pmc_sample)
     metrics.req_rx_pkt_seq_err      = 0xBBBBBBBBBBBBBBBBUL;
     metrics.req_rx_impl_nak_seq_err = 0xCCCCCCCCCCCCCCCCUL;
 
-    auto enabled  = rocprofsys::pmc::collectors::nic::enabled_metrics{};
+    auto enabled  = rocprofsys::pmc::readers::nic::enabled_metrics{};
     enabled.value = 0x00005A5AU;
-    const rocprofsys::pmc::collectors::nic::sample record{
-        enabled, 0x11111111U, std::string("nic_dev_a"), 0x2222222222222222UL, metrics
-    };
+    const rocprofsys::pmc::readers::nic::sample record{ enabled, 0x11111111U,
+                                                        std::string("nic_dev_a"),
+                                                        0x2222222222222222UL, metrics };
 
     constexpr std::array<std::uint8_t, 114> k_expected{
         0x5a, 0x5a, 0x00, 0x00, 0x11, 0x11, 0x11, 0x11, 0x09, 0x00, 0x00, 0x00, 0x00,
@@ -496,7 +496,7 @@ TEST(record_format, ainic_pmc_sample)
 
 TEST(record_format, hipfile_pmc_sample)
 {
-    auto metrics             = rocprofsys::pmc::collectors::hipfile::metrics{};
+    auto metrics             = rocprofsys::pmc::readers::hipfile::metrics{};
     metrics.read_bytes       = 0x3333333333333333UL;
     metrics.write_bytes      = 0x4444444444444444UL;
     metrics.read_ops         = 0x5555555555555555UL;
@@ -513,11 +513,11 @@ TEST(record_format, hipfile_pmc_sample)
     metrics.write_bandwidth  = 2.5;
     metrics.query_failed     = false;
 
-    auto enabled  = rocprofsys::pmc::collectors::hipfile::enabled_metrics{};
+    auto enabled  = rocprofsys::pmc::readers::hipfile::enabled_metrics{};
     enabled.value = 0x0000C3C3U;
-    const rocprofsys::pmc::collectors::hipfile::sample record{ enabled, 0x11111111U,
-                                                               0x2222222222222222UL,
-                                                               metrics };
+    const rocprofsys::pmc::readers::hipfile::sample record{ enabled, 0x11111111U,
+                                                            0x2222222222222222UL,
+                                                            metrics };
 
     constexpr std::array<std::uint8_t, 128> k_expected{
         0xc3, 0xc3, 0x00, 0x00, 0x11, 0x11, 0x11, 0x11, 0x22, 0x22, 0x22, 0x22, 0x22,
@@ -572,11 +572,10 @@ TEST(record_format, gpu_pmc_sample)
     metrics.gfx_clock_mhz             = 0x9C9C9C9CU;
     metrics.mem_clock_mhz             = 0xADADADADU;
 
-    auto enabled  = rocprofsys::pmc::collectors::gpu::enabled_metrics{};
+    auto enabled  = rocprofsys::pmc::readers::gpu::enabled_metrics{};
     enabled.value = 0x00001111U;
-    const rocprofsys::pmc::collectors::gpu::sample record{ enabled, 0x0C0C0C0CU,
-                                                           0x1D1D1D1D1D1D1D1DUL,
-                                                           metrics };
+    const rocprofsys::pmc::readers::gpu::sample record{ enabled, 0x0C0C0C0CU,
+                                                        0x1D1D1D1D1D1D1D1DUL, metrics };
 
     constexpr std::array<std::uint8_t, 1000> k_expected{
         0x11, 0x11, 0x00, 0x00, 0x0c, 0x0c, 0x0c, 0x0c, 0x1d, 0x1d, 0x1d, 0x1d, 0x1d,
@@ -664,21 +663,21 @@ TEST(record_format, gpu_pmc_sample)
 TEST(record_format, gpu_perf_counter_sample)
 {
     auto entries =
-        std::vector<rocprofsys::pmc::collectors::gpu_perf_counter::counter_value>{};
-    entries.push_back(rocprofsys::pmc::collectors::gpu_perf_counter::counter_value{
+        std::vector<rocprofsys::pmc::readers::gpu_perf_counter::counter_value>{};
+    entries.push_back(rocprofsys::pmc::readers::gpu_perf_counter::counter_value{
         .counter_id =
-            static_cast<rocprofsys::pmc::collectors::gpu_perf_counter::counter_id_t>(
+            static_cast<rocprofsys::pmc::readers::gpu_perf_counter::counter_id_t>(
                 0x11111111U),
         .value = 1.5 });
-    entries.push_back(rocprofsys::pmc::collectors::gpu_perf_counter::counter_value{
+    entries.push_back(rocprofsys::pmc::readers::gpu_perf_counter::counter_value{
         .counter_id =
-            static_cast<rocprofsys::pmc::collectors::gpu_perf_counter::counter_id_t>(
+            static_cast<rocprofsys::pmc::readers::gpu_perf_counter::counter_id_t>(
                 0x33333333U),
         .value = 2.5 });
 
-    const rocprofsys::pmc::collectors::gpu_perf_counter::sample record{
-        0x0C0C0C0CU, 0x5555555555555555UL, std::move(entries)
-    };
+    const rocprofsys::pmc::readers::gpu_perf_counter::sample record{ 0x0C0C0C0CU,
+                                                                     0x5555555555555555UL,
+                                                                     std::move(entries) };
 
     constexpr std::array<std::uint8_t, 52> k_expected{
         0x0c, 0x0c, 0x0c, 0x0c, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x20,
