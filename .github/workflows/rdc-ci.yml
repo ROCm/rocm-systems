@@ -881,7 +881,8 @@ jobs:
           third_party/zlib
         # Static and position-independent, as TheRock links it into RDC, with
         # the hidden visibility presets of TheRock's gRPC build
-        # (third-party/grpc/pre_hook_therock-grpc.cmake).
+        # (third-party/grpc/pre_hook_therock-grpc.cmake). The bundled zlib's
+        # examples link its shared library, whose symbols the presets hide.
         cmake -S /tmp/grpc -B /tmp/grpc/build \
           -DgRPC_INSTALL=ON \
           -DgRPC_BUILD_TESTS=OFF \
@@ -890,6 +891,7 @@ jobs:
           -DCMAKE_C_VISIBILITY_PRESET=hidden \
           -DCMAKE_CXX_VISIBILITY_PRESET=hidden \
           -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON \
+          -DZLIB_BUILD_EXAMPLES=OFF \
           -DABSL_PROPAGATE_CXX_STD=ON \
           -DCMAKE_INSTALL_PREFIX="${GRPC_ROOT}" \
           -DCMAKE_INSTALL_LIBDIR=lib \
@@ -973,10 +975,10 @@ jobs:
         # librdc_client.so keeps its copy of gRPC to itself: it exports the
         # entry point librdc_bootstrap looks up, and otherwise only the
         # __start_/__stop_ bounds the linker makes for its sections.
-        nm="$(dirname "${CXX}")/llvm-nm"
-        test -x "${nm}" || { echo "no ${nm}"; exit 1; }
-        exported="$("${nm}" -D --defined-only --format=just-symbols \
-          "${CLANG_PREFIX}/lib/librdc_client.so")"
+        # (ROCm's llvm directory has llvm-readelf but no llvm-nm.)
+        exported="$("${readelf}" --dyn-syms --wide \
+          "${CLANG_PREFIX}/lib/librdc_client.so" \
+          | awk '$1 ~ /^[0-9]+:$/ && $7 != "UND" { sub(/@.*/, "", $8); print $8 }')"
         grep -qx make_handler <<< "${exported}" \
           || { echo "librdc_client.so does not export make_handler"; exit 1; }
         if grep -vxE 'make_handler|__(start|stop)_[A-Za-z0-9_]+' <<< "${exported}"; then
