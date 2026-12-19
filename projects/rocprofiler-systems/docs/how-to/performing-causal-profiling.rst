@@ -419,7 +419,7 @@ Examples
    #   - 2 runs with speedup of 50
    #   - 3 runs with speedup of 75
    #   - 3 runs with speedup of 90
-   SPEEDUPS_E2E=$(echo "${SPEEDUPS}" | sed \'s/,/ /g\')
+   SPEEDUPS_E2E=$(echo "${SPEEDUPS}" | sed 's/,/ /g')
 
 
    # 20 iterations in function mode with 1 speedup group
