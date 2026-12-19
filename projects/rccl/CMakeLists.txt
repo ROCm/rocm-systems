@@ -901,6 +901,11 @@ if(NCCL_EMIT_LLVM_IR)
   # nccl_device_header_symlinks provides the un-suffixed core.h/comm.h/gin.h
   # aliases (hipify renames them to *_tmp.h) that the verbatim IR wrapper needs.
   add_dependencies(llvm_ir copy_nccl_device_headers nccl_device_header_symlinks)
+  # With ENABLE_ROCSHMEM_GIN the bitcode compiles the Anvil SDMA GIN backend,
+  # whose sdma/*.h headers are copied from rocSHMEM by this target.
+  if(TARGET copy_sdma_device_headers)
+    add_dependencies(llvm_ir copy_sdma_device_headers)
+  endif()
   # Convenience aggregate target: builds librccl.so together with the bitcode.
   add_custom_target(rccl_with_ir ALL DEPENDS rccl llvm_ir)
 endif()
@@ -908,6 +913,9 @@ if(NCCL_EMIT_LTO_IR)
   # Same staged-header dependency as llvm_ir: the LTO IR is compiled from the
   # identical translation unit, so it needs the hipify pass to have run too.
   add_dependencies(ltoir copy_nccl_device_headers nccl_device_header_symlinks)
+  if(TARGET copy_sdma_device_headers)
+    add_dependencies(ltoir copy_sdma_device_headers)
+  endif()
   # Convenience aggregate target: builds librccl.so together with the LTO IR.
   add_custom_target(rccl_with_ltoir ALL DEPENDS rccl ltoir)
 endif()
@@ -966,6 +974,7 @@ if(NCCL_EMIT_LLVM_IR OR NCCL_EMIT_LTO_IR)
 endif()
 if(NCCL_EMIT_LLVM_IR)
   rocm_install(FILES       ${PROJECT_BINARY_DIR}/lib/librccl_device.bc
+                           ${FINAL_BC_PER_ARCH}
                DESTINATION ${CMAKE_INSTALL_LIBDIR}/rccl)
 endif()
 if(NCCL_EMIT_LTO_IR)

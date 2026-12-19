@@ -22,11 +22,20 @@ shims in ``bindings/ir``.  The ReduceCopy family is not bound; see
 
     Requires ``librccl_device.bc``, which RCCL does **not** build by default
     (``-DNCCL_EMIT_LLVM_IR=ON``) and which no ROCm wheel ships.  Point
-    ``$RCCL_DEVICE_BC`` at it.
+    ``$RCCL_DEVICE_BC`` at it, or at the directory holding the per-arch
+    ``librccl_device.<chip>.bc`` files (``-DBITCODE_LIB_ARCHS=...``); the one
+    for FlyDSL's target chip is picked.
 
     The bitcode cannot be used as built -- this package slims it first, and
     that step is mandatory rather than an optimization.  See
     ``_bitcode.slim_bitcode``.
+
+GIN backends are chosen per communicator at run time, but the device code
+only dispatches over those compiled into the bitcode: proxy always, Anvil
+SDMA when RCCL is built with ``-DENABLE_ROCSHMEM_GIN=ON``.  Call
+:func:`check_gin_backend` with the communicator before launching a GIN
+kernel; a backend missing from the bitcode is undefined behavior on the
+device, not an error.
 """
 
 try:
@@ -41,7 +50,15 @@ except ImportError as e:
     ) from e
 
 from . import _bitcode, _ops, ops
-from ._bitcode import RcclBitcodeError, check_abi, find_bitcode, slim_bitcode
+from ._bitcode import (
+    RcclBitcodeError,
+    bitcode_gin_backend_mask,
+    check_abi,
+    check_gin_backend,
+    check_target,
+    find_bitcode,
+    slim_bitcode,
+)
 from ._ops import COOP_ANY_BYTES, RCCL_DEVICE_FUNCTIONS, SYMBOLS
 from .ops import as_global_ptr, bitcode_path, recombine, split_pointer
 
@@ -50,6 +67,9 @@ __all__ = [
     "RcclBitcodeError",
     "find_bitcode",
     "check_abi",
+    "check_target",
+    "check_gin_backend",
+    "bitcode_gin_backend_mask",
     "slim_bitcode",
     "bitcode_path",
     "RCCL_DEVICE_FUNCTIONS",
