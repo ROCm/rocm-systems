@@ -48,15 +48,12 @@ TEST(FpBinaryF32Gfx1250, Arithmetic) {
           const int error =
               wave64 ? calls64[c.op](cpu | semantics, 1, c.modifiers, d, x, y, status_output)
                      : calls32[c.op](cpu | semantics, 1, c.modifiers, d, x, y, status_output);
-          const bool strict =
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-          EXPECT_EQ(error,
-                    strict
-                        ? (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                               ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                               : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS)
-                        : RJ_INTERNAL_ARITH_SUCCESS);
+          const bool strict = semantics == rocjitsu::arith::test::kStrictNan ||
+                              semantics == rocjitsu::arith::test::kStrictFpStatus;
+          EXPECT_EQ(error, strict ? (semantics == rocjitsu::arith::test::kStrictFpStatus
+                                         ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                                         : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS)
+                                  : RJ_INTERNAL_ARITH_SUCCESS);
 
           if (!strict && (c.result & 0x7fffffffU) > 0x7f800000U) {
             EXPECT_GT(a[0] & 0x7fffffffU, 0x7f800000U);

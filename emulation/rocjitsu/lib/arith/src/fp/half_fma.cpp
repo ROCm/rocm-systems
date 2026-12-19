@@ -52,7 +52,11 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
     instruction_flags = rocjitsu::arith::rdna3_output_modifiers(flags, instruction_flags);
   }
   if (report && rocjitsu::arith::half_fma_reporting_unsupported(flags, Rdna3)) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    if (int error =
+            rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
+      return error;
+    }
+    report = false;
   }
   if (exec_mask == 0) {
     return RJ_INTERNAL_ARITH_SUCCESS;

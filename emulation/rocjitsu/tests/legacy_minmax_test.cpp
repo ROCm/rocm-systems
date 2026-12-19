@@ -4,6 +4,7 @@
 /// @file legacy_minmax_test.cpp
 /// @brief Decoded legacy selection, MODE and architecture-specific NaN/zero rules.
 
+#include "arith_policy_test_util.h"
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/builders.h"
@@ -132,7 +133,7 @@ TEST_P(LegacyMinMaxInstruction, MinimumMaximumPropagateNanPayload) {
 class StrictFpStatusLegacyMinMaxInstruction : public LegacyMinMaxInstruction {
 protected:
   amdgpu::ArithmeticPolicy arithmetic_policy() const override {
-    return {amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus};
+    return {amdgpu::ArithmeticSemantics::BitExactNanFpStatus, true};
   }
 };
 
@@ -610,8 +611,8 @@ INSTANTIATE_TEST_SUITE_P(Legacy, LegacySelectionPolicy,
 TEST(OlderFloatingSelection, OrdinaryRdnaQualificationAndCdnaRejectionBeforeWrites) {
   for (auto arch : {IsaFamily::Cdna1, IsaFamily::Cdna2, IsaFamily::Rdna1, IsaFamily::Rdna2,
                     IsaFamily::Rdna3_5}) {
-    for (auto semantics : {amdgpu::ArithmeticSemantics::BitExactStrict,
-                           amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    for (auto semantics : {amdgpu::ArithmeticSemantics::BitExactNan,
+                           amdgpu::ArithmeticSemantics::BitExactNanFpStatus}) {
       amdgpu::GpuMemory memory("selection_qualification");
       amdgpu::L2Cache cache("selection_qualification");
       amdgpu::ComputeUnitCore::Config config{};
@@ -620,7 +621,7 @@ TEST(OlderFloatingSelection, OrdinaryRdnaQualificationAndCdnaRejectionBeforeWrit
       config.sgprs_per_wf = 104;
       config.vgprs_per_wf = 16;
       config.lds_size_kb = 64;
-      config.arithmetic.semantics = semantics;
+      config.arithmetic = capture_test_policy(semantics);
       std::unique_ptr<amdgpu::ComputeUnitCore> cu;
       ASSERT_NO_FATAL_FAILURE(
           test::initialize_compute_unit(cu, "selection_qualification", config, &memory, &cache));

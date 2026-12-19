@@ -18,7 +18,7 @@ template <int Lanes, bool Multiply, typename Function> void check(Function funct
     // Loose and fallback-permitted modes retain selectors/signs while allowing
     // native rounding. Use exactly representable values to isolate that contract.
     for (uint64_t semantics :
-         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT}) {
       uint32_t a_words[2][Lanes] = {}, b_words[2][Lanes] = {}, output[2][Lanes] = {};
       a_words[0][0] = 0x40000000U;
       a_words[1][0] = 0x40400000U;
@@ -46,7 +46,7 @@ template <int Lanes, bool Multiply, typename Function> void check(Function funct
         const uint32_t *b[] = {values[2], values[3]};
         uint32_t *d[] = {values[0], values[1]};
         const uint64_t exec_mask = 1ULL | (1ULL << (Lanes - 1));
-        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+        const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT |
                                (uint64_t(rounding) << 24) |
                                (flush ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
         uint32_t status = 123;
@@ -68,11 +68,11 @@ template <int Lanes, bool Multiply, typename Function> void check(Function funct
       }
     }
   }
-  EXPECT_EQ(function(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, 0, nullptr, nullptr,
-                     nullptr, nullptr),
-            RJ_INTERNAL_ARITH_SUCCESS);
-  EXPECT_EQ(function(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0,
-                     RJ_INTERNAL_ARITH_PK_NEG_LO_C, nullptr, nullptr, nullptr, nullptr),
+  EXPECT_EQ(
+      function(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, 0, 0, nullptr, nullptr, nullptr, nullptr),
+      RJ_INTERNAL_ARITH_SUCCESS);
+  EXPECT_EQ(function(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, 0, RJ_INTERNAL_ARITH_PK_NEG_LO_C,
+                     nullptr, nullptr, nullptr, nullptr),
             RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
 }
 } // namespace

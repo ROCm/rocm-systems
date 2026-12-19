@@ -107,9 +107,6 @@ int mad_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d, c
 int rj_internal_arith_v_mad_u32_u16_w32(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                         const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mad<16, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -118,9 +115,6 @@ int rj_internal_arith_v_mad_u32_u16_w32(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_mad_i32_i16_w32(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                         const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mad<16, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -129,9 +123,6 @@ int rj_internal_arith_v_mad_i32_i16_w32(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_mad_u32_u24_w32(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                         const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mad<24, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -140,9 +131,6 @@ int rj_internal_arith_v_mad_u32_u24_w32(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_mad_i32_i24_w32(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                         const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mad<24, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -151,9 +139,6 @@ int rj_internal_arith_v_mad_i32_i24_w32(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_mad_u32_u16_w64(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                         const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mad_wave64<16, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -162,9 +147,6 @@ int rj_internal_arith_v_mad_u32_u16_w64(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_mad_i32_i16_w64(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                         const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mad_wave64<16, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -173,9 +155,6 @@ int rj_internal_arith_v_mad_i32_i16_w64(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_mad_u32_u24_w64(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                         const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mad_wave64<24, false>(flags, exec_mask, instruction_flags, d, a, b, c);
 }
 
@@ -184,8 +163,5 @@ int rj_internal_arith_v_mad_u32_u24_w64(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_mad_i32_i24_w64(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                         const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return mad_wave64<24, true>(flags, exec_mask, instruction_flags, d, a, b, c);
 }

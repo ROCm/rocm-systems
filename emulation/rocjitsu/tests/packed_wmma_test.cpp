@@ -45,8 +45,8 @@ public:
     amdgpu::ComputeUnitCore::Config cfg{};
     // gfx1151 reproduces the gfx1100 fixtures at both wave sizes and preserves TRAPSTS.
     cfg.arithmetic.semantics = arch == IsaFamily::Rdna3_5
-                                   ? amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus
-                                   : amdgpu::ArithmeticSemantics::BitExactBestEffort;
+                                   ? amdgpu::ArithmeticSemantics::BitExactNanFpStatus
+                                   : amdgpu::ArithmeticSemantics::BitExact;
     cfg.arch = arch;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = 106;

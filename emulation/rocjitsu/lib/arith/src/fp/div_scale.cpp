@@ -120,7 +120,8 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *cons
 }
 
 // CDNA keeps ordinary underflow and the quiet-NaN model, ignoring encoded OMOD and CLAMP.
-// bit_exact_strict and bit_exact_strict_with_fp_status are not established for these architectures.
+// strict bit_exact_nan and strict bit_exact_nan_fp_status are not established for these
+// architectures.
 template <int Width, int Lanes, typename Mask>
 int run_cdna(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, Mask *condition,
              const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
@@ -136,8 +137,8 @@ int run_cdna(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, 
   if (int error = validate(flags, mode & ~controls, fp)) {
     return error;
   }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+    return error;
   }
   mode &= ~(RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP);
   flags &= ~RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
@@ -155,9 +156,6 @@ int rj_internal_arith_v_div_scale_f32_w32_gfx12(uint64_t flags, uint32_t exec_ma
                                                 uint64_t instruction_flags, uint32_t *d,
                                                 uint32_t *condition, const uint32_t *a,
                                                 const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -171,9 +169,6 @@ int rj_internal_arith_v_div_scale_f64_w32_gfx12(uint64_t flags, uint32_t exec_ma
                                                 uint32_t *condition, const uint32_t *const *a,
                                                 const uint32_t *const *b,
                                                 const uint32_t *const *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -186,9 +181,6 @@ int rj_internal_arith_v_div_scale_f32_w64_gfx12(uint64_t flags, uint64_t exec_ma
                                                 uint64_t instruction_flags, uint32_t *d,
                                                 uint64_t *condition, const uint32_t *a,
                                                 const uint32_t *b, const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -202,9 +194,6 @@ int rj_internal_arith_v_div_scale_f64_w64_gfx12(uint64_t flags, uint64_t exec_ma
                                                 uint64_t *condition, const uint32_t *const *a,
                                                 const uint32_t *const *b,
                                                 const uint32_t *const *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -217,9 +206,6 @@ int rj_internal_arith_v_div_scale_f64_w32(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *const *d,
                                           uint32_t *condition, const uint32_t *const *a,
                                           const uint32_t *const *b, const uint32_t *const *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -232,9 +218,6 @@ int rj_internal_arith_v_div_scale_f64_w64(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *const *d,
                                           uint64_t *condition, const uint32_t *const *a,
                                           const uint32_t *const *b, const uint32_t *const *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -247,9 +230,6 @@ int rj_internal_arith_v_div_scale_f32_w32(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           uint32_t *condition, const uint32_t *a, const uint32_t *b,
                                           const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -262,9 +242,6 @@ int rj_internal_arith_v_div_scale_f32_w64(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *d,
                                           uint64_t *condition, const uint32_t *a, const uint32_t *b,
                                           const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -316,9 +293,6 @@ template <int Width, int Lanes, typename Mask>
 int run_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, Mask *condition,
                const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  if (int error = validate_semantics(flags)) {
-    return error;
-  }
   if (mode >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }

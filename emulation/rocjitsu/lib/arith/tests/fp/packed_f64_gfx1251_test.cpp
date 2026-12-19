@@ -131,12 +131,11 @@ template <int Op> void arithmetic() {
             uint32_t status = 0xbadc0deU;
             int error = invoke<Op>(cpu | semantics, exec_mask, mode, d, x, y, z, &status);
             ASSERT_EQ(status, 0xbadc0deU);
-            if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-              ASSERT_EQ(error,
-                        semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                            ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                            : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+            if (semantics == rocjitsu::arith::test::kStrictNan ||
+                semantics == rocjitsu::arith::test::kStrictFpStatus) {
+              ASSERT_EQ(error, semantics == rocjitsu::arith::test::kStrictFpStatus
+                                   ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                                   : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               storage.expect_preserved(input, 0, 0);
               continue;
             }
@@ -174,7 +173,7 @@ TEST(PackedF64Gfx1251, Multiply) { arithmetic<1>(); }
 TEST(PackedF64Gfx1251, Fma) { arithmetic<2>(); }
 TEST(PackedF64Gfx1251, MinimumNumber) { arithmetic<3>(); }
 TEST(PackedF64Gfx1251, MaximumNumber) { arithmetic<4>(); }
-// Check every unsupported modifier and reserved semantics before pointer access.
+// Check every unsupported modifier and unknown global flags before pointer access.
 template <int Op> void contract() {
   constexpr uint64_t supported =
       RJ_INTERNAL_ARITH_PK_NEG_LO_A | RJ_INTERNAL_ARITH_PK_NEG_LO_B |

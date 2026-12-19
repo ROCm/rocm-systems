@@ -56,7 +56,7 @@ template <typename Float> struct DivisionOperands {
 
 // Translate the legacy guest MODE representation without changing host controls.
 uint64_t division_flags(uint32_t rounding, uint32_t denorm) {
-  return RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(rounding) << 24) |
+  return RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | (uint64_t(rounding) << 24) |
          ((denorm & 1) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) |
          ((denorm & 2) ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
 }

@@ -6,6 +6,7 @@
 
 #include "common/cpu.h"
 #include "common/registers.h"
+#include "common/semantics.h"
 #include "common/wave.h"
 #include "rj_arith/detail/rj_arith_common.h"
 
@@ -76,7 +77,7 @@ int call_sources(Fn fn, uint64_t flags, Mask exec, uint64_t modifiers, uint32_t 
 template <int Lanes, int Width, bool Gfx12 = false, typename Fn>
 void check_captured_gfx11(Fn fn, std::span<const CapturedGfx11> lanes,
                           std::initializer_list<uint64_t> semantics = {
-                              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+                              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT}) {
   for (const CapturedGfx11 &c : lanes) {
     SCOPED_TRACE(c.name);
     for (uint64_t cpu : supported_cpu_levels()) {
@@ -110,13 +111,12 @@ void check_captured_gfx11(Fn fn, std::span<const CapturedGfx11> lanes,
 // A faster loose path cannot then change default-mode results.
 template <int Lanes, int Width, typename Fn>
 void check_captured_gfx11_exact(Fn fn, std::span<const CapturedGfx11> lanes) {
-  check_captured_gfx11<Lanes, Width>(fn, lanes, {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT});
+  check_captured_gfx11<Lanes, Width>(fn, lanes, {rocjitsu::arith::test::kStrictNan});
 }
 
 // The gfx1201 form of check_captured_gfx11_exact.
 template <int Lanes, int Width, typename Fn>
 void check_captured_gfx12_exact(Fn fn, std::span<const CapturedGfx11> lanes) {
-  check_captured_gfx11<Lanes, Width, true>(fn, lanes,
-                                           {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT});
+  check_captured_gfx11<Lanes, Width, true>(fn, lanes, {rocjitsu::arith::test::kStrictNan});
 }
 } // namespace rocjitsu::arith::test

@@ -5,6 +5,7 @@
 
 #include "common/cpu.h"
 #include "common/registers.h"
+#include "common/semantics.h"
 #include "fp/reference.h"
 #include "fp/selection_test.h"
 #include "rj_arith/detail/rj_arith_fp.h"
@@ -167,11 +168,10 @@ TEST(FpLegacyMedian, NanSourcePriority) {
       for (int reg = 0; reg < 3; ++reg) {
         r.v[reg][0] = sample[reg];
       }
-      ASSERT_EQ(
-          rj_internal_arith_v_med3_f32_w32(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
-                                               RJ_INTERNAL_ARITH_FP_IEEE_MODE,
-                                           1, 0, r.v[3], r.v[0], r.v[1], r.v[2], nullptr),
-          RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(rj_internal_arith_v_med3_f32_w32(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT |
+                                                     RJ_INTERNAL_ARITH_FP_IEEE_MODE,
+                                                 1, 0, r.v[3], r.v[0], r.v[1], r.v[2], nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], sample[3]);
     }
   }
@@ -185,7 +185,7 @@ TEST(SelectionRdnaStatus, CapturedFp32Intermediate) {
   uint32_t *d = result.data();
   y[63] = 1;
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    const uint64_t semantics = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    const uint64_t semantics = rocjitsu::arith::test::kStrictFpStatus;
     for (auto sample : std::array<std::array<uint32_t, 3>, 3>{
              {{0x7fc00001, 1, 2}, {0x7f800001, 0, 3}, {0x7f800001, 1, 1}}}) {
       x[63] = sample[0];
@@ -224,7 +224,7 @@ TEST(FpRdnaTernaryStatus, CapturedStagePriorityAndScaling) {
        0x7c00, 3},
   };
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    const uint64_t policy = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    const uint64_t policy = rocjitsu::arith::test::kStrictFpStatus;
     for (const auto &row : cases) {
       uint32_t x[32]{}, y[32]{}, z[32]{}, result[32]{};
       x[17] = row.x;
@@ -248,7 +248,7 @@ TEST(FpRdnaTernaryStatus, Wave64DppUsesRoutedFirstSourceInActiveRows) {
                              (uint64_t{0x111} << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
                              RJ_INTERNAL_ARITH_DPP_BANK_MASK;
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    const uint64_t semantics = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    const uint64_t semantics = rocjitsu::arith::test::kStrictFpStatus;
     for (unsigned rows : {1u, 4u}) {
       uint32_t x[64]{}, y[64]{}, z[64]{};
       x[32] = 0x7f800001;

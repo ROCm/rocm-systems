@@ -215,9 +215,6 @@ int rj_internal_arith_v_interp_p10_f16_f32_w32(uint64_t flags, uint32_t exec_mas
                                                uint64_t instruction_flags, uint32_t *d,
                                                const uint32_t *a, const uint32_t *b,
                                                const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -230,9 +227,6 @@ int rj_internal_arith_v_interp_p2_f16_f32_w32(uint64_t flags, uint32_t exec_mask
                                               uint64_t instruction_flags, uint32_t *d,
                                               const uint32_t *a, const uint32_t *b,
                                               const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -245,9 +239,6 @@ int rj_internal_arith_v_interp_p10_rtz_f16_f32_w32(uint64_t flags, uint32_t exec
                                                    uint64_t instruction_flags, uint32_t *d,
                                                    const uint32_t *a, const uint32_t *b,
                                                    const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -260,9 +251,6 @@ int rj_internal_arith_v_interp_p2_rtz_f16_f32_w32(uint64_t flags, uint32_t exec_
                                                   uint64_t instruction_flags, uint32_t *d,
                                                   const uint32_t *a, const uint32_t *b,
                                                   const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -275,9 +263,6 @@ int rj_internal_arith_v_interp_p10_f16_f32_w64(uint64_t flags, uint64_t exec_mas
                                                uint64_t instruction_flags, uint32_t *d,
                                                const uint32_t *a, const uint32_t *b,
                                                const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -290,9 +275,6 @@ int rj_internal_arith_v_interp_p2_f16_f32_w64(uint64_t flags, uint64_t exec_mask
                                               uint64_t instruction_flags, uint32_t *d,
                                               const uint32_t *a, const uint32_t *b,
                                               const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -305,9 +287,6 @@ int rj_internal_arith_v_interp_p10_rtz_f16_f32_w64(uint64_t flags, uint64_t exec
                                                    uint64_t instruction_flags, uint32_t *d,
                                                    const uint32_t *a, const uint32_t *b,
                                                    const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -320,9 +299,6 @@ int rj_internal_arith_v_interp_p2_rtz_f16_f32_w64(uint64_t flags, uint64_t exec_
                                                   uint64_t instruction_flags, uint32_t *d,
                                                   const uint32_t *a, const uint32_t *b,
                                                   const uint32_t *c) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }

@@ -81,9 +81,6 @@ int move_words(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, u
 // Return errors before changing outputs.
 int rj_internal_arith_v_mov_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *d, const uint32_t *a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return rocjitsu::arith::execute_dpp(
         flags, exec_mask, instruction_flags, a, [&](uint32_t exec_mask, const uint32_t *source) {
@@ -98,9 +95,6 @@ int rj_internal_arith_v_mov_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 // Return errors before changing outputs.
 int rj_internal_arith_v_mov_b16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *d, const uint32_t *a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return rocjitsu::arith::execute_dpp(
         flags, exec_mask, instruction_flags, a, [&](uint32_t exec_mask, const uint32_t *source) {
@@ -187,9 +181,6 @@ int rj_internal_arith_v_mov_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t
   if (!(instruction_flags >> 32)) {
     return move_words<64>(flags, exec_mask, instruction_flags, d, a);
   }
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return move_wave64<false>(flags, exec_mask, instruction_flags, d, a);
 }
 
@@ -197,8 +188,5 @@ int rj_internal_arith_v_mov_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 // Return errors before changing outputs.
 int rj_internal_arith_v_mov_b16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *d, const uint32_t *a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return move_wave64<true>(flags, exec_mask, instruction_flags, d, a);
 }

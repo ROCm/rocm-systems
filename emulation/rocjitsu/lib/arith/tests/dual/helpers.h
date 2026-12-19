@@ -28,7 +28,7 @@ template <bool Legacy, typename Ordinary> auto selection_reference(Ordinary ordi
   return [ordinary](uint64_t flags, uint32_t exec, uint64_t modifiers, uint32_t *d,
                     const uint32_t *a, const uint32_t *b, uint32_t *status) {
     if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) !=
-        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN_FP_STATUS) {
       return ordinary(flags, exec, modifiers, d, a, b, status);
     }
     uint32_t causes = 0;
@@ -47,9 +47,9 @@ template <bool Legacy, typename Ordinary> auto selection_reference(Ordinary ordi
         }
       }
     }
-    const int error = ordinary((flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) |
-                                   RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                               exec, modifiers, d, a, b, nullptr);
+    const int error =
+        ordinary((flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | rocjitsu::arith::test::kStrictNan,
+                 exec, modifiers, d, a, b, nullptr);
     if (!error) {
       *status |= causes;
     }

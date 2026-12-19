@@ -9,7 +9,7 @@ assumes the [default host floating-point environment](style.md#host-floating-poi
 and never explicitly changes it.
 
 Each instruction takes a `flags` parameter. The caller supplies the
-[numerical semantics](#one-semantics-control), guest FP controls and
+[numerical semantics and strictness](#numerical-guarantees-and-strictness), guest FP controls and
 [available CPU features](cpu-design.md#from-the-host-to-a-call) in that word.
 The entry point uses those features to select a compiled implementation. It
 performs no hardware detection, including CPU feature detection.
@@ -55,34 +55,35 @@ The separate `instruction_flags` parameter encodes decoded
 modifiers such as negation, clamping and source-lane selection. A call returns
 `RJ_INTERNAL_ARITH_SUCCESS` or an error distinguishing invalid controls, unsupported
 numerical semantics and unavailable FP status reporting. Errors leave
-**all outputs unchanged**.
-Reserved semantics are rejected even for an empty EXEC mask. Supplying valid
+**all outputs unchanged**, including for an empty EXEC mask. Supplying valid
 operand storage is a caller precondition.
 
 ## Numerical semantics and FP state
 
-### One semantics control
+### Numerical guarantees and strictness
 
-The semantics field chooses both the numerical guarantee and whether to report
-guest FP status. The [common header](../lib/arith/include/rj_arith/detail/rj_arith_common.h)
-defines the shifted constants. The [configuration guide](configuration.md#cpu-arithmetic-policy)
-gives their JSON spellings and the simulator default.
+Bits 16–17 of `flags` select an ordered numerical guarantee. Bit 18,
+`RJ_INTERNAL_ARITH_STRICT`, independently controls fallback. The
+[common header](../lib/arith/include/rj_arith/detail/rj_arith_common.h)
+defines these flags. The [configuration guide](configuration.md#cpu-arithmetic-policy)
+describes the corresponding JSON settings and launcher shortcut.
 
-| Mode | `RJ_INTERNAL_ARITH_SEMANTICS_` suffix | Numerical result | Guest FP status |
-|---:|---|---|---|
-| 0 | `LOOSE` | Approximations allowed | Unused |
-| 1 | `BIT_EXACT_BEST_EFFORT` | Bit-exact where supported, otherwise Loose | Unused |
-| 2 | `BIT_EXACT_STRICT` | Bit-exact or error | Unused |
-| 3 | `BIT_EXACT_STRICT_WITH_FP_STATUS` | Bit-exact or error | Required where applicable, or error |
-| 4–7 | Reserved | Rejected | |
+| Level | `RJ_INTERNAL_ARITH_SEMANTICS_` suffix | Guarantee |
+|---:|---|---|
+| 0 | `LOOSE` | Floating-point approximations are allowed, including differences in intermediate rounding and accumulation order. |
+| 1 | `BIT_EXACT` | Match all non-NaN result bits, including signed zeros and subnormals. Match whether a result is NaN and, where the format distinguishes them, whether it is quiet or signaling. |
+| 2 | `BIT_EXACT_NAN` | Also match the sign and every payload bit of a NaN result. |
+| 3 | `BIT_EXACT_NAN_FP_STATUS` | Also report the GPU instruction's applicable FP exception causes. |
 
-Modes 0–3 are ordered by guarantee. Loose can use native CPU arithmetic with
-different intermediate rounding, overflow or accumulation order. It still
-computes the specified operation on the selected operands and preserves exact
-integer results, masks and side effects where specified. Bit-exact means
-matching the target GPU, including its approximations, for **all** input bit
-patterns under the supported guest controls. Signed zeros, subnormals,
-infinities and NaN payloads are part of that contract.
+The reference for exactness is the target GPU, including its approximations.
+Every level preserves specified integer results, masks, raw register copies
+and instruction side effects. Several levels can use the same kernel.
+
+With strictness set, an entry point returns an error before writing any output
+if it cannot provide the requested guarantee. With strictness clear, it falls
+back to the strongest supported level up to the request. Support can depend on
+the architecture, decoded modifiers and guest FP controls. If a reporting
+request falls back to a numerical result alone, the status word stays untouched.
 
 ### Guest and host FP state
 
@@ -92,12 +93,11 @@ flushing. A kernel can emulate guest rounding with integer arithmetic or an
 instruction-local rounding control. Ordinary host arithmetic may raise sticky
 flags.
 
-Where an instruction reports guest FP exceptions, the entry point ORs causes
-from participating lanes into the supplied status register. Modes 0–2 never
-access that pointer. A reporting mode requires valid storage without a null
-check. An instruction with no applicable FP status needs no extra pointer in
-mode 3. Comparison masks, SCC, EXEC and explicit register writes remain
-ordinary instruction results in every mode.
+When a call resolves to level 3 and FP exceptions apply, the entry point ORs
+causes from participating lanes into the supplied status register. The caller
+must supply valid storage in that case. An instruction with no applicable FP
+status can satisfy level 3 without a status pointer. Comparison masks, SCC,
+EXEC and explicit register writes remain ordinary results at every level.
 
 RDNA special functions (F16/F32 RCP, RSQ, EXP, LOG, SIN and COS, F16 SQRT,
 FP64 RCP, RSQ and SQRT) and gfx1030 FP32 interpolation report causes in mode 3.
@@ -116,6 +116,21 @@ Compute guest FP status only when required. Apply EXEC at the stores where the
 instruction permits it. If some lanes need scalar handling, retain SIMD work on
 the remaining lanes when practical. Arithmetic kernels and [array kernels](array-design.md)
 follow the same [compilation and linkage rules](cpu-design.md#keeping-compiled-cpu-paths-separate).
+
+### Preserving NaN bits
+
+In AMD binary formats that distinguish quiet and signaling NaNs, the high
+fraction bit encodes that distinction. When two operands are NaNs,
+IEEE 754-2019 §6.2.3 leaves the choice of payload open. A GPU can give one
+operand priority, making the result bits of even addition or multiplication
+depend on operand order. A compiler may exchange the machine operands of an
+ordinary floating-point expression. Integer operations on the encodings make
+payload selection explicit and are immune to that reordering.
+
+Discuss substantial new uses of inline assembly before introducing them.
+Prefer a non-volatile, single-instruction helper whose only effect is writing
+its destination register. For example, an ordered `addss` can suffice when
+its NaN priority matches the GPU and only operand order needs enforcing.
 
 ### When a speedup justifies more code
 

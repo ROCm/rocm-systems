@@ -459,9 +459,9 @@ FailureOr<std::string> json_with_launch_overrides(std::string_view json,
       return emit_error.emit() << "cannot apply wait_checking to the simulation config";
     }
   }
-  if (overrides.arithmetic_semantics) {
-    const auto mode = static_cast<uint8_t>(*overrides.arithmetic_semantics);
-    if (mode > static_cast<uint8_t>(amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus)) {
+  if (overrides.arithmetic) {
+    const auto mode = static_cast<uint8_t>(overrides.arithmetic->semantics);
+    if (mode > static_cast<uint8_t>(amdgpu::ArithmeticSemantics::BitExactNanFpStatus)) {
       return emit_error.emit() << "invalid arithmetic semantics override";
     }
     auto source = with_parsed_simulation_config_json(
@@ -470,15 +470,20 @@ FailureOr<std::string> json_with_launch_overrides(std::string_view json,
         });
     if (source.failed())
       return Result::failure();
+    const auto name =
+        json_string(amdgpu::arithmetic_semantics_name(overrides.arithmetic->semantics));
+    const std::string_view strict = overrides.arithmetic->strict ? "true" : "false";
     auto original = json_top_level_field(rewritten, "arithmetic", emit_error);
     if (original.failed()) {
       return Result::failure();
     }
     // Preserve unknown fields so the normal loader still diagnoses misspellings.
-    auto arithmetic = set_top_level_field(
-        original.value().empty() ? "{}" : original.value(), "semantics",
-        json_string(amdgpu::arithmetic_semantics_name(*overrides.arithmetic_semantics)),
-        emit_error);
+    auto arithmetic = set_top_level_field(original.value().empty() ? "{}" : original.value(),
+                                          "semantics", name, emit_error);
+    if (arithmetic.failed()) {
+      return Result::failure();
+    }
+    arithmetic = set_top_level_field(arithmetic.value(), "strict", strict, emit_error);
     if (arithmetic.failed()) {
       return Result::failure();
     }

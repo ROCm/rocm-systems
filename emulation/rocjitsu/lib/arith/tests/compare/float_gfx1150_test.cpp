@@ -1001,7 +1001,7 @@ TEST(CompareGfx1150UpperNaN, Arithmetic) {
       for (uint64_t mode : {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_ALU_CLAMP)}) {
         uint64_t result = 0;
         uint32_t status = 0x100;
-        ASSERT_EQ(format.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+        ASSERT_EQ(format.call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT |
                                   RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
                               ~0ULL, mode, &result, input.v, input.v + 2, &status),
                   RJ_INTERNAL_ARITH_SUCCESS);

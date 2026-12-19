@@ -56,8 +56,8 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d, const uint32
       RJ_INTERNAL_ARITH_FP_INPUT_DENORMALS_F16_MASK) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+    return error;
   }
   if (!exec_mask) {
     return RJ_INTERNAL_ARITH_SUCCESS;
@@ -156,9 +156,6 @@ int run_cdna_exact(MadCall mad_call, FmaCall fma_call, uint64_t flags, Mask exec
   const uint64_t semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
   if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
     return mad_call(flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
-  }
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
   }
   // MI300X (gfx942) and MI350X (gfx950) V_MAD_MIX_{F32,MIXLO_F16,MIXHI_F16} never raise TRAPSTS
   // across all guest MODE states.

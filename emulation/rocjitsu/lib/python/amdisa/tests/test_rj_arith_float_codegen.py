@@ -1118,6 +1118,7 @@ def test_fp8_narrow_modes_and_partial_destination(stochastic):
             )
             assert 'fp_denorm_mode_f32' not in body
             assert 'UnsupportedOperandValue' not in body
+            assert 'qualify_arithmetic_flags' not in body
         assert (
             gen_fp8_narrow(context('rdna4', name, ['dst'], ['a', 'b'], is_vop3=False))
             is None
@@ -1212,14 +1213,11 @@ def test_conversion32_modifiers_and_state_policy(arch):
             assert ('RJ_INTERNAL_ARITH_ALU_NEG_A' in body) == (vop3 and not to_float)
             guarded_e32_mode3 = fixed_round and arch in ('cdna3', 'cdna4') and not vop3
             assert (
-                'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body
+                'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN' in body
             ) == guarded_e32_mode3
             assert bool(getattr(body, 'dpp_prefix', '')) == guarded_e32_mode3
             if guarded_e32_mode3:
-                assert (
-                    'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
-                    in body.dpp_prefix
-                )
+                assert 'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN' in body.dpp_prefix
         assert gen_conversion32(context(arch, name, ['dst'], [], is_vop3=True)) is None
 
 
@@ -2130,11 +2128,8 @@ def test_float16_conversion_architectures_and_layouts(arch):
             if refuses_signs:
                 guard = body[: body.index('uint64_t flags')]
                 assert f'(inst_.abs | inst_.neg) & {1 if widen else 3})' in guard
-                assert (
-                    'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
-                    in guard
-                )
-                assert 'UnsupportedOperandValue' in guard
+                assert 'qualify_arithmetic_flags(' in guard
+                assert 'qualify_arithmetic_flags' in guard
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4', 'cdna5'])
@@ -2284,14 +2279,10 @@ def test_cdna_fp32_arithmetic_routes_guest_modes_and_state(arch):
                         is_vop3=encoding == 'ENC_VOP3',
                     )
                 )
-                guard = routed.index(
-                    'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
-                )
+                guard = routed.index('qualify_arithmetic_flags(')
                 assert (
                     (
-                        re.search(
-                            r'\bRJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', routed
-                        )
+                        re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_LOOSE\b', routed)
                         is not None
                     )
                 ) == (arch != 'cdna4' or encoding == 'ENC_VOP2')
@@ -2317,8 +2308,7 @@ def test_cdna_fp32_arithmetic_routes_guest_modes_and_state(arch):
             )
             assert func + ',' in body
         assert (
-            re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body)
-            is not None
+            re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_LOOSE\b', body) is not None
         ) == (arch != 'cdna4' or name == 'V_FMAC_F32')
         source = (root / 'vop2_exec.cpp').read_text()
         method = (
@@ -2533,10 +2523,13 @@ def test_cdna_legacy_selection_routes_first_nan_entries(arch):
 
 def assert_fp_status_only_guard(body, guarded):
     # The unsuffixed entries do not reject mode 3 on their own once they report RDNA status.
-    guard = 'if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {'
+    guard = 'qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)'
     assert (guard in body) == guarded
-    assert 'semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||' not in body
-    assert ('UnsupportedOperandValue' in body) == guarded
+    assert (
+        'qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)'
+        not in body
+    )
+    assert ('qualify_arithmetic_flags' in body) == guarded
 
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4', 'rdna1', 'rdna2'])
@@ -2586,9 +2579,9 @@ def test_cdna_ternary_selection_mapping(arch):
                 assert_not_routes_symbol(generated, inherited)
         if name.endswith('_F16'):
             assert ', true, true);' not in body
-        assert (
-            'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body
-        ) == (arch == 'cdna3')
+        assert ('RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN' in body) == (
+            arch == 'cdna3'
+        )
         assert 'RJ_INTERNAL_ARITH_ALU_NEG_C' in body
 
 
@@ -2784,28 +2777,25 @@ def test_cdna_legacy_half_fma_reuses_architectural_model(arch, name):
     body = gen_float_fma16(context(arch, name, ['d'], inputs, is_vop3=True))
     if arch == 'cdna4' and name == 'V_MAC_F16':
         assert_routes_to(body, 'rj_internal_arith_v_mad_f16', '_gfx950')
-        assert 'const uint64_t semantics' not in body
         assert 'UnsupportedOperandValue' not in body
+        assert 'qualify_arithmetic_flags' not in body
         assert not getattr(body, 'dpp_prefix', '')
     else:
         assert_routes_to(body, 'rj_internal_arith_v_fma_f16')
-        assert body.index('if (!wf.exec())') < body.index('const uint64_t semantics')
+        assert body.index('if (!wf.exec())') < body.index('qualify_arithmetic_flags(')
     assert ('d, a, b, d' if name == 'V_MAC_F16' else 'd, a, b, c') in body
     assert 'true, true' in body
     if name == 'V_MAC_F16':
         body = gen_float_fma16(context(arch, name, ['d'], inputs, enc_name='ENC_VOP2'))
         assert 'd, a, b, d, true, true' in body
         if arch == 'cdna4':
-            assert 'const uint64_t semantics' not in body
+            assert 'qualify_arithmetic_flags(' not in body
             assert bool(getattr(body, 'dpp_prefix', ''))
-            assert (
-                'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
-                in body.dpp_prefix
-            )
+            assert 'qualify_arithmetic_flags(' in body.dpp_prefix
             assert 'amdgpu::dpp::ROW_SHARE_BASE' in body.dpp_prefix
         else:
             assert body.index('if (!wf.exec())') < body.index(
-                'const uint64_t semantics'
+                'qualify_arithmetic_flags('
             )
 
 
@@ -2822,7 +2812,7 @@ def test_cdna_half_mad_preserves_its_distinct_intermediate(arch, name):
         'RJ_INTERNAL_ARITH_ALU_HIGH_D' in body and 'RJ_INTERNAL_ARITH_ALU_ABS_C' in body
     )
     assert 'RJ_INTERNAL_ARITH_ALU_OMOD_2' in body
-    assert 'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' not in body
+    assert 'qualify_arithmetic_flags(' not in body
     assert (
         'd, a, b, c, true);' if name == 'V_MAD_F16' else 'd, a, b, c, true, true);'
     ) in body
@@ -2871,8 +2861,8 @@ def test_cdna_literal_half_mad_reuses_mad_arithmetic(arch, name):
     body = gen_float_fma16(context(arch, name, ['d'], sources))
     suffix = '_gfx90a' if arch == 'cdna2' else ('_gfx950' if arch == 'cdna4' else '')
     assert f'rj_internal_arith_v_mad_f16_w64{suffix},' in body
-    assert 'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' not in body
-    assert re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is None
+    assert 'qualify_arithmetic_flags(' not in body
+    assert re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_LOOSE\b', body) is None
     assert 'arithmetic_flags(), 0,' in body
     assert 'd, ' + ', '.join(sources) + ', true, true' in body
     assert gen_float_fma16(context(arch, name, ['d'], sources, is_vop3=True)) is None
@@ -2970,14 +2960,9 @@ def test_cdna_half_fma_qualification_precedes_execution(arch):
         )
         if name == 'V_PK_ADD_F16' and arch != 'cdna5':
             continue  # Its CDNA3/CDNA4 API enforces its own qualification boundary.
-        guard = body.index(
-            'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
-        )
+        guard = body.index('qualify_arithmetic_flags(')
         assert (
-            (
-                re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body)
-                is not None
-            )
+            (re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_LOOSE\b', body) is not None)
         ) == (arch != 'cdna4')
         assert guard < body.index('amdgpu::arith::execute_')
 
@@ -2995,14 +2980,11 @@ def test_cdna_half_exponent_qualification(arch, vop3):
         cases.append(('V_LDEXP_F16', gen_float_binary16, ['a', 'b']))
     for name, emit, sources in cases:
         body = emit(context(arch, name, ['d'], sources, is_vop3=vop3))
-        assert body.index(
-            'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
-        ) < body.index('amdgpu::arith::execute_')
+        assert body.index('qualify_arithmetic_flags(') < body.index(
+            'amdgpu::arith::execute_'
+        )
         assert (
-            (
-                re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body)
-                is not None
-            )
+            (re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_LOOSE\b', body) is not None)
         ) == (arch != 'cdna4' or not vop3)
 
 
@@ -3346,7 +3328,7 @@ def test_older_packed_fma_uses_inherited_policy(arch, accumulate):
         if qualified:
             suffix = '_gfx11'
         assert_routes_to(body, f'rj_internal_arith_{name.lower()}', suffix)
-        assert ('UnsupportedOperandValue' in body) == (not qualified)
+        assert ('qualify_arithmetic_flags' in body) == (not qualified)
         if qualified and accumulate:
             assert 'execute_dpp_packed_fmac<false>' in body.native_dpp
             assert_routes_to(
@@ -3382,6 +3364,7 @@ def test_older_radeon_mixed_uses_guest_denormal_modes(arch, name):
     )
     assert_routes_to(body, f'rj_internal_arith_{name.lower()}')
     assert 'UnsupportedOperandValue' not in body
+    assert 'qualify_arithmetic_flags' not in body
     # The RDNA bridge consults the FP32 and FP16 denormal fields separately.
     destination_bytes = {
         'V_FMA_MIX_F32': '0xF',
@@ -3416,6 +3399,7 @@ def test_gfx12_mixed_follows_guest_half_denormals(arch, name):
     assert_routes_to(body, f'rj_internal_arith_{name.lower()}', suffix)
     assert body.endswith(', false, false);')
     assert 'UnsupportedOperandValue' not in body
+    assert 'qualify_arithmetic_flags' not in body
 
 
 @pytest.mark.parametrize(
@@ -3489,14 +3473,12 @@ def test_older_native_half_fma_routes_and_qualification(arch):
         if not arch.startswith('cdna') and name in ('V_FMA_F16', 'V_FMAC_F16'):
             assert_routes_to(body, 'rj_internal_arith_v_fma_f16', '_gfx11')
             assert 'UnsupportedOperandValue' not in body
+            assert 'qualify_arithmetic_flags' not in body
             continue
         assert_routes_to(body, 'rj_internal_arith_v_fma_f16')
-        assert body.index('if (!wf.exec())') < body.index('const uint64_t semantics')
-        assert (
-            re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body)
-            is not None
-        )
-        assert 'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)' in body
+        assert body.index('if (!wf.exec())') < body.index('qualify_arithmetic_flags(')
+        assert re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_LOOSE\b', body) is not None
+        assert 'qualify_arithmetic_flags(' in body
         assert ('const uint32_t opsel = 0;' in body) == (
             arch in ('rdna1', 'rdna2') and name == 'V_FMAC_F16'
         )
@@ -3743,6 +3725,7 @@ def test_gfx1150_float_dot_accepts_strict_replay(name, half, accumulate):
     )
     assert 'execute_dot2_' in body
     assert 'UnsupportedOperandValue' not in body
+    assert 'qualify_arithmetic_flags' not in body
     assert 'if (!wf.exec())' not in body
 
 
@@ -3770,6 +3753,7 @@ def test_gfx1150_half_fma_and_mixed_match_rdna3_qualification():
             in body
         )
         assert 'UnsupportedOperandValue' not in body
+        assert 'qualify_arithmetic_flags' not in body
         assert 'true, false);' in body
     for name, inputs, enc in (
         ('V_PK_FMA_F16', ['a', 'b', 'c'], 'ENC_VOP3P'),
@@ -3788,11 +3772,13 @@ def test_gfx1150_half_fma_and_mixed_match_rdna3_qualification():
         )
         assert_routes_to(body, f'rj_internal_arith_{name.lower()}', '_gfx11')
         assert 'UnsupportedOperandValue' not in body
+        assert 'qualify_arithmetic_flags' not in body
         assert 'if (!wf.exec())' not in body
     for name, inputs in (('V_FMA_F16', ['a', 'b', 'c']), ('V_FMAC_F16', ['a', 'b'])):
         body = gen_float_fma16(context('rdna3_5', name, ['d'], inputs, is_vop3=True))
         assert_routes_to(body, 'rj_internal_arith_v_fma_f16', '_gfx11')
         assert 'UnsupportedOperandValue' not in body
+        assert 'qualify_arithmetic_flags' not in body
         assert 'if (!wf.exec())' not in body
 
 
@@ -3803,6 +3789,7 @@ def test_gfx1150_fp64_binary_uses_qualified_rdna3_model(name):
     body = gen_float_binary64(context('rdna3_5', name, ['d'], ['a', 'b'], is_vop3=True))
     assert_routes_to(body, 'rj_internal_arith_' + name.lower(), '')
     assert 'UnsupportedOperandValue' not in body
+    assert 'qualify_arithmetic_flags' not in body
 
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
@@ -3817,7 +3804,7 @@ def test_older_half_rounding_keeps_policy_and_layout(arch, op):
     )
     assert ('RJ_INTERNAL_ARITH_ALU_HIGH_D' in body) == (arch not in ('rdna1', 'rdna2'))
     assert body.index('if (!wf.exec())') < body.index('arithmetic_flags()')
-    assert ('RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT' in body) == (not rdna)
+    assert ('qualify_arithmetic_flags(' in body) == (not rdna)
     assert 'execute_float_unary16' in body
 
 
@@ -3854,9 +3841,7 @@ def test_gfx1250_half_exponent_preserves_its_qualification_and_halves(op, vop3):
     )
     assert_routes_symbol(body, f'rj_internal_arith_v_{op.lower()}_f16_w32_gfx1250')
     assert body.index('if (!wf.exec())') < body.index('arithmetic_flags()')
-    assert (
-        re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
-    )
+    assert re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_LOOSE\b', body) is not None
     assert 'zero_extend_low=*/false' in body
     assert ('word_source' in body) == (not vop3)
     assert ('e32_packed_vgpr_operand' in body) == (not vop3)
@@ -3889,7 +3874,7 @@ def test_older_half_fract_uses_rounded_result_adapter(arch):
         if rdna and not vop3:
             assert_routes_to(body, 'rj_internal_arith_v_fract_f16', '_gfx10')
             assert 'RJ_INTERNAL_ARITH_ALU_SDWA' in body
-        assert ('UnsupportedOperandValue' in body) == (not rdna)
+        assert ('qualify_arithmetic_flags' in body) == (not rdna)
         assert ('execute_half_unary_sdwa' in body) == (not vop3)
 
 
@@ -4071,10 +4056,7 @@ def test_cdna_legacy_math_keeps_sdwa_policy(arch, name, vop3):
     assert ('amdgpu::dpp::ROW_SHARE_BASE' in body) == (arch == 'cdna4' and not vop3)
     assert bool(getattr(body, 'dpp_prefix', '')) == (not vop3)
     if not vop3:
-        assert (
-            'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
-            in body.dpp_prefix
-        )
+        assert 'qualify_arithmetic_flags(' in body.dpp_prefix
         assert ('dpp_selects_inactive_source' in body.dpp_prefix) == (
             not profile.dpp_bound_ctrl_applies_to_inactive_sources
         )
@@ -4186,9 +4168,9 @@ def test_older_packed_half_routes_inherited_model(arch, name):
     suffix = '_gfx942' if not qualified else '_gfx11' if arithmetic else '_gfx10'
     assert_routes_to(body, f'rj_internal_arith_{name.lower()}', suffix)
     assert 'd, a, b, true, narrow_sources' in body
-    assert ('UnsupportedOperandValue' in body) == (not qualified)
+    assert ('qualify_arithmetic_flags' in body) == (not qualified)
     if not qualified:
-        assert body.index('if (!wf.exec())') < body.index('UnsupportedOperandValue')
+        assert body.index('if (!wf.exec())') < body.index('qualify_arithmetic_flags')
     assert 'RJ_INTERNAL_ARITH_PK_HI_A_LOW' in body
     assert 'pk16_src_needs_narrowing(inst_.src1, b.size_bits())' in body
 
@@ -4234,6 +4216,7 @@ def test_gfx1150_half_arithmetic_shares_rdna3_exact_entries():
             assert 'execute_float_binary16_sdwa' not in body
             assert ('RJ_INTERNAL_ARITH_ALU_HIGH_D' in body) == vop3
             assert 'UnsupportedOperandValue' not in body
+            assert 'qualify_arithmetic_flags' not in body
     root = (
         Path(__file__).resolve().parents[3]
         / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated/rdna3_5'
@@ -4413,12 +4396,9 @@ def test_older_half_selection_model_and_production_routes(arch):
             )
             assert_routes_symbol(body, func)
             assert (
-                (
-                    re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body)
-                    is not None
-                )
+                (re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_LOOSE\b', body) is not None)
             ) == arch.startswith('cdna')
-            assert ('UnsupportedOperandValue' in body) == arch.startswith('cdna')
+            assert ('qualify_arithmetic_flags' in body) == arch.startswith('cdna')
             source = (root / f'{encoding}_exec.cpp').read_text()
             class_name = 'V' + name.title() + 'F16' + encoding.title()
             production = source.split(f'void {class_name}::execute_impl', 1)[1].split(
@@ -4450,18 +4430,17 @@ def test_older_selection_rejects_unqualified_strict_requests(arch):
             body = emitter(context(arch, name, ['d'], sources, is_vop3=vop3))
             if arch.startswith('rdna') and name == 'V_MIN3_F32':
                 assert 'UnsupportedOperandValue' not in body
+                assert 'qualify_arithmetic_flags' not in body
                 assert_routes_to(body, 'rj_internal_arith_' + name.lower(), '_gfx10')
                 continue
             if arch.startswith('rdna'):
                 assert 'UnsupportedOperandValue' not in body
+                assert 'qualify_arithmetic_flags' not in body
                 assert_routes_to(body, 'rj_internal_arith_' + name.lower(), '')
                 continue
-            assert body.index('!wf.exec()') < body.index('UnsupportedOperandValue')
-            assert (
-                re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body)
-                is not None
-            )
-            assert body.index('UnsupportedOperandValue') < body.index(
+            assert body.index('!wf.exec()') < body.index('qualify_arithmetic_flags')
+            assert re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_LOOSE\b', body) is not None
+            assert body.index('qualify_arithmetic_flags') < body.index(
                 'amdgpu::arith::execute_'
             )
 
@@ -4651,6 +4630,7 @@ def test_older_radeon_fp64_routes_and_policy(arch):
             )
         if match[1] in ('VAddF64', 'VMulF64', 'VFmaF64'):
             assert 'UnsupportedOperandValue' not in body
+            assert 'qualify_arithmetic_flags' not in body
         assert 'arithmetic_flags()' in body
         assert 'amdgpu::execute_v_' not in body
     assert found == expected.keys()
@@ -4718,16 +4698,11 @@ def test_inherited_exponents_preserve_integer_output_and_qualification(arch):
             assert_routes_symbol(
                 body, f'rj_internal_arith_v_frexp_exp_i32_f{bits}_w32{suffix}'
             )
+            assert ('qualify_arithmetic_flags(' in body) == (not qualified)
             assert (
-                'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body
-            ) == (not qualified)
-            assert (
-                (
-                    re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body)
-                    is not None
-                )
+                (re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_LOOSE\b', body) is not None)
             ) == (not qualified and (arch != 'cdna4' or (bits == 32 and not vop3)))
-            assert ('UnsupportedOperandValue' in body) == (not qualified)
+            assert ('qualify_arithmetic_flags' in body) == (not qualified)
             assert ('inst_.omod' in body) == (qualified and vop3)
             assert ('inst_.clamp' in body) == (qualified and vop3)
             assert ('execute_exponent_sdwa' in body) == (bits == 32 and not vop3)
@@ -4792,7 +4767,7 @@ def test_inherited_mantissas_use_legacy_nan_and_guest_output_policy(arch):
             assert ('execute_float_unary_sdwa' in body) == (bits == 32 and not vop3)
             if arch == 'cdna5':
                 assert (
-                    re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body)
+                    re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_LOOSE\b', body)
                     is not None
                 )
             if vop3:
@@ -4847,7 +4822,7 @@ def test_inherited_fract_preserves_guest_rounding_and_legacy_output_policy(arch)
                 assert '/*guest_rounding=*/true' in body
             if arch == 'cdna5':
                 assert (
-                    re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body)
+                    re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_LOOSE\b', body)
                     is not None
                 )
             if vop3:
@@ -5071,6 +5046,7 @@ def test_gfx1150_generated_migrated_arithmetic_uses_unsuffixed_rdna3():
         suffix = '_gfx10' if instruction in ('V_ADD_F32', 'V_MUL_F32') else ''
         assert_routes_to(body, 'rj_internal_arith_' + instruction.lower(), suffix)
         assert 'UnsupportedOperandValue' not in body
+        assert 'qualify_arithmetic_flags' not in body
     # Spot-check V_MUL_DX9_ZERO_F32 routes off legacy multiply onto the reporting DX9 entry.
     for vop3 in (False, True):
         body = gen_float_binary32(
@@ -5156,7 +5132,7 @@ def test_older_native_fma_bindings(arch):
                     if 'execute_modifier_impl' in match[0]:
                         assert 'execute_dpp_float_operands<false, true, true>' in body
                     else:
-                        assert 'UnsupportedOperandValue' in body
+                        assert 'qualify_arithmetic_flags' in body
             assert 'arith::execute_' in body
             assert 'amdgpu::execute_v_' not in body
             assert 'ScopedEnvironment' not in body
@@ -5207,13 +5183,10 @@ def test_older_fp32_fma_and_mad_reject_active_unqualified_strict_modes(arch):
                 is_vop3=True,
             )
         )
-        assert body.index('if (!wf.exec())') < body.index('const uint64_t semantics')
-        assert (
-            re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body)
-            is not None
-        )
-        assert 'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)' in body
-        assert 'UnsupportedOperandValue' in body
+        assert body.index('if (!wf.exec())') < body.index('qualify_arithmetic_flags(')
+        assert re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_LOOSE\b', body) is not None
+        assert 'qualify_arithmetic_flags(' in body
+        assert 'qualify_arithmetic_flags' in body
 
 
 @pytest.mark.parametrize(
@@ -5248,6 +5221,7 @@ def test_rdna1_fp32_mac_mad_routes_to_gfx1010_without_unqualified_guard(
     assert not re.search(rf'\b{expected_stem}_w32\b', body)
     assert not re.search(rf'\b{expected_stem}_w64\b', body)
     assert 'UnsupportedOperandValue' not in body
+    assert 'qualify_arithmetic_flags' not in body
 
     for cdna in ('cdna1', 'cdna2'):
         cdna_body = gen_float_mad32(context(cdna, name, ['vdst'], src, is_vop3=vop3))
@@ -5255,7 +5229,7 @@ def test_rdna1_fp32_mac_mad_routes_to_gfx1010_without_unqualified_guard(
         assert re.search(rf'\b{expected_stem}_w32\b', cdna_body)
         assert re.search(rf'\b{expected_stem}_w64\b', cdna_body)
         assert '_gfx1010' not in cdna_body
-        assert 'UnsupportedOperandValue' in cdna_body
+        assert 'qualify_arithmetic_flags' in cdna_body
 
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
@@ -5319,7 +5293,7 @@ def test_older_native_f64_reuses_raw_host_model(arch):
                 assert_routes_symbol(body, native + '_gfx908')
                 if arch.startswith('rdna'):
                     assert f'legacy_numeric ? {native}_gfx908 : {native}' in body
-                    assert 'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT' in body
+                    assert 'policy == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE' in body
             assert 'execute_float_unary64' in body
             if vop3:
                 assert 'inst_.omod' in body and 'inst_.clamp' in body
@@ -5377,10 +5351,7 @@ def test_older_half_roots_use_fixed_rounding_and_staged_sdwa(arch, op):
         assert_routes_symbol(body, f'rj_internal_arith_v_{op.lower()}_f16_w32{suffix}')
         assert '/*guest_rounding=*/false' in body
         assert ('execute_half_unary_sdwa' in body) == (not vop3)
-        assert (
-            bool(re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body))
-            != rdna
-        )
+        assert bool(re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_LOOSE\b', body)) != rdna
 
 
 @pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
@@ -5397,10 +5368,7 @@ def test_older_half_trig_inherits_policy_and_staged_sdwa(arch, op):
         assert_routes_symbol(body, f'rj_internal_arith_v_{op.lower()}_f16_w32{suffix}')
         assert '/*guest_rounding=*/false' in body
         assert ('execute_half_unary_sdwa' in body) == (not vop3)
-        assert (
-            bool(re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body))
-            != rdna
-        )
+        assert bool(re.search(r'\bRJ_INTERNAL_ARITH_SEMANTICS_LOOSE\b', body)) != rdna
 
 
 @pytest.mark.parametrize('vop3', [False, True])
@@ -5431,9 +5399,10 @@ def test_gfx1250_half_trig_keeps_qualification_and_true16_layout(vop3, op):
 def test_rdna35_root_mode3_reaches_arithmetic(arch, name, vop3):
     body = gen_float_unary32(context(arch, name, ['dst'], ['src'], is_vop3=vop3))
     assert_routes_to(body, 'rj_internal_arith_' + name.lower(), '')
-    assert 'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT' not in body
+    assert 'qualify_arithmetic_flags(' not in body
     # Mode 3 reaches the gfx1100 status model; neither body refuses it.
     assert 'UnsupportedOperandValue' not in body
+    assert 'qualify_arithmetic_flags' not in body
     encoding = 'vop3' if vop3 else 'vop1'
     root = (
         Path(__file__).resolve().parents[3]
@@ -5443,6 +5412,7 @@ def test_rdna35_root_mode3_reaches_arithmetic(arch, name, vop3):
     cls = ''.join(word.title() for word in (name + '_' + encoding).split('_'))
     execute = source.split(f'void {cls}::execute_impl', 1)[1].split('\n}', 1)[0]
     assert 'UnsupportedOperandValue' not in execute
+    assert 'qualify_arithmetic_flags' not in execute
 
 
 @pytest.mark.parametrize('arch', ['rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4'])

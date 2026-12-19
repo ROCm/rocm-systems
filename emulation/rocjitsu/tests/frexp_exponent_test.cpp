@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Decoded F32/F64 exponent extraction: integer results, guest modes and routed operands.
+#include "arith_policy_test_util.h"
 #include "decode_test_util.h"
 #include "fp_reference.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
@@ -157,14 +158,14 @@ TEST(FrexpExponent, Arithmetic) {
         continue;
       }
       for (auto semantics :
-           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactNanFpStatus}) {
         // CDNA entries are numeric-only and reject explicit FP status reporting.
-        if (cdna && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+        if (cdna && semantics == ArithmeticSemantics::BitExactNanFpStatus) {
           continue;
         }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         if (cdna5_family) {
           config.target = ROCJITSU_CODE_TARGET_GFX1251;
@@ -269,7 +270,7 @@ TEST(FrexpExponent, Arithmetic) {
                   const bool flush =
                       !((wide ? wave->fp_denorm_mode_f16_f64() : wave->fp_denorm_mode_f32()) & 1);
                   if (reports && !wave->dx10_clamp() && !output_modified &&
-                      semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+                      semantics == ArithmeticSemantics::BitExactNanFpStatus) {
                     expected_status |=
                         rocjitsu::test::decomposition_input_causes(bits, wide, flush, true);
                   }

@@ -5,6 +5,7 @@
 // The reference is the inherited expression, not a new hardware-exact model.
 
 #include "common/floating_point.h"
+#include "common/semantics.h"
 #include "dot/helpers.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_dot.h"
@@ -31,12 +32,12 @@ template <int Lanes, bool Bf16, bool Accumulate, typename Call> void check(Call 
                {Mask(0), Mask(0x80000001ULL | (Lanes == 64 ? 1ULL << 63 : 0)), ~Mask(0)}) {
             auto regs = input;
             uint32_t status = 0x123U;
-            const int expected_error =
-                (mode & ~(Accumulate ? 0ULL : 0x7ffULL)) ? RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS
-                : semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                        semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                    ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                    : RJ_INTERNAL_ARITH_SUCCESS;
+            const int expected_error = (mode & ~(Accumulate ? 0ULL : 0x7ffULL))
+                                           ? RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS
+                                       : semantics == rocjitsu::arith::test::kStrictNan ||
+                                               semantics == rocjitsu::arith::test::kStrictFpStatus
+                                           ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                                           : RJ_INTERNAL_ARITH_SUCCESS;
             const uint64_t flags = cpu | semantics | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                    RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                                    RJ_INTERNAL_ARITH_FP_ROUND_MASK | RJ_INTERNAL_ARITH_FP16_OVFL;

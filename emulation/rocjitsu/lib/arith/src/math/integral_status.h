@@ -17,9 +17,6 @@ int rdna_integral(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *statu
   const bool dpp = modifiers >> 32;
   const bool sdwa = modifiers & RJ_INTERNAL_ARITH_ALU_SDWA;
   const bool qualified = (Routed || !dpp) && (!sdwa || (Routed && Legacy && !dpp));
-  if (int error = validate_semantics(flags)) {
-    return error;
-  }
   // For GFX10 SDWA the register layer stages the selected source bytes.
   // Arithmetic still sees the raw OMOD and CLAMP before applying the value policy.
   if (sdwa && qualified && is_exact(flags)) {
@@ -33,7 +30,10 @@ int rdna_integral(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *statu
     if (int error = numeric(value_flags, Mask{0}, modifiers, nullptr)) {
       return error;
     }
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    if (flags & RJ_INTERNAL_ARITH_STRICT) {
+      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
+    return numeric(value_flags, exec, modifiers, nullptr);
   }
   if (exec && !status) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;

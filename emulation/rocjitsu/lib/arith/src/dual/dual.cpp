@@ -247,9 +247,6 @@ int rj_internal_arith_v_dual_mul_dx9_zero_f32_w32_gfx12(uint64_t flags, uint32_t
 int rj_internal_arith_v_dual_mov_b32_w32(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *d,
                                          const uint32_t *a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_internal_arith_v_mov_b32_w32(flags, 0, 0, d, a);
     return error ? error : RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -263,9 +260,6 @@ int rj_internal_arith_v_dual_cndmask_b32_w32(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, const uint32_t *b,
                                              uint32_t condition) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_internal_arith_v_cndmask_b32_w32(flags, 0, 0, d, a, b, condition);
     return error ? error : RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -332,9 +326,6 @@ int rj_internal_arith_v_dual_min_f32_w32(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_dual_add_nc_u32_w32(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_internal_arith_v_add_nc_u32_w32(flags, 0, 0, d, a, b);
     return error ? error : RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -347,9 +338,6 @@ int rj_internal_arith_v_dual_add_nc_u32_w32(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_dual_lshlrev_b32_w32(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_internal_arith_v_lshlrev_b32_w32(flags, 0, 0, d, a, b);
     return error ? error : RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -362,9 +350,6 @@ int rj_internal_arith_v_dual_lshlrev_b32_w32(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_dual_and_b32_w32(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                          const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_internal_arith_v_and_b32_w32(flags, 0, 0, d, a, b);
     return error ? error : RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -379,9 +364,6 @@ int rj_internal_arith_v_dual_dot2acc_f32_f16_w32(uint64_t flags, uint32_t exec_m
                                                  uint64_t instruction_flags, uint32_t *d,
                                                  const uint32_t *a, const uint32_t *b,
                                                  uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_internal_arith_v_dot2_f32_f16_w32(flags, 0, 0, d, a, b, d, trapsts);
     return error ? error : RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -396,9 +378,6 @@ int rj_internal_arith_v_dual_dot2acc_f32_bf16_w32(uint64_t flags, uint32_t exec_
                                                   uint64_t instruction_flags, uint32_t *d,
                                                   const uint32_t *a, const uint32_t *b,
                                                   uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_internal_arith_v_dot2_f32_bf16_w32(flags, 0, 0, d, a, b, d, trapsts);
     return error ? error : RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -413,9 +392,6 @@ int rj_internal_arith_v_dual_dot2acc_f32_f16_w32_gfx12(uint64_t flags, uint32_t 
                                                        uint64_t instruction_flags, uint32_t *d,
                                                        const uint32_t *a, const uint32_t *b,
                                                        uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_internal_arith_v_dot2_f32_f16_w32_gfx12(flags, 0, 0, d, a, b, d, excp_flag_user);
     return error ? error : RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
@@ -431,9 +407,6 @@ int rj_internal_arith_v_dual_dot2acc_f32_bf16_w32_gfx12(uint64_t flags, uint32_t
                                                         uint64_t instruction_flags, uint32_t *d,
                                                         const uint32_t *a, const uint32_t *b,
                                                         uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error =
         rj_internal_arith_v_dot2_f32_bf16_w32_gfx12(flags, 0, 0, d, a, b, d, excp_flag_user);

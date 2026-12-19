@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "arith_policy_test_util.h"
 #include "compute_unit_test_util.h"
 #include "loose_fp_result.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
@@ -4952,7 +4953,7 @@ std::vector<ArithmeticCase> mullit_signaling_nan_cases() {
 
 void expect_arithmetic_case(const ArithmeticCase &test,
                             amdgpu::ArithmeticPolicy policy = {
-                                .semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort}) {
+                                .semantics = amdgpu::ArithmeticSemantics::BitExact}) {
   amdgpu::GpuMemory memory("mode_memory");
   amdgpu::L2Cache cache("mode_cache");
   cache.set_backing_memory(&memory);
@@ -5052,9 +5053,9 @@ TEST(ValuFpModeHelpers, Gfx1150InterpolationEvaluatesAllSixStages) {
                               {{0, half_output ? 0xdead4900u : 0x41200000u}},
                               0x2f0u};
     {
-      SCOPED_TRACE(static_cast<int>(amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus));
+      SCOPED_TRACE(static_cast<int>(amdgpu::ArithmeticSemantics::BitExactNanFpStatus));
       expect_arithmetic_case(
-          test, {.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+          test, {.semantics = amdgpu::ArithmeticSemantics::BitExactNanFpStatus, .strict = true});
     }
   }
 }
@@ -5068,8 +5069,8 @@ TEST(ValuFpModeHelpers, Gfx10FixupF16QuietsSignalingNaNOnlyInLoose) {
     }
     SCOPED_TRACE(test.name);
     ASSERT_EQ(test.expected.size(), 1u);
-    expect_arithmetic_case(test,
-                           {.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+    expect_arithmetic_case(
+        test, {.semantics = amdgpu::ArithmeticSemantics::BitExactNanFpStatus, .strict = true});
     test.expected[0].second = (test.expected[0].second & 0xffff0000u) | 0xfe2au;
     expect_arithmetic_case(test, {.semantics = amdgpu::ArithmeticSemantics::Loose});
     ++checked;
@@ -5100,11 +5101,10 @@ TEST(ValuFpModeHelpers, Gfx1150MultiplyStatusPolicy) {
   auto inst = decoder->decode_window(mul);
   ASSERT_TRUE(inst.succeeded());
   using amdgpu::ArithmeticSemantics;
-  for (auto semantics :
-       {ArithmeticSemantics::BitExactBestEffort, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+  for (auto semantics : {ArithmeticSemantics::BitExact, ArithmeticSemantics::BitExactNanFpStatus}) {
     amdgpu::ComputeUnitCore::Config config{};
     config.arch = IsaFamily::Rdna3_5;
-    config.arithmetic.semantics = semantics;
+    config.arithmetic = capture_test_policy(semantics);
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
     config.vgprs_per_wf = 8;
@@ -5121,8 +5121,7 @@ TEST(ValuFpModeHelpers, Gfx1150MultiplyStatusPolicy) {
     cu->write_vgpr(base, 1, 0xdeadbeef);
     cu->write_vgpr(base + 1, 0, 0x7f7fffff);
     cu->write_vgpr(base + 2, 0, 0x40000000);
-    const uint32_t causes =
-        semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ? 0x28u : 0u;
+    const uint32_t causes = semantics == ArithmeticSemantics::BitExactNanFpStatus ? 0x28u : 0u;
     EXPECT_TRUE(cu->execute_instruction(inst.value().get(), *wave).succeeded());
     EXPECT_EQ(cu->read_vgpr(base, 0), 0x7f800000u);
     EXPECT_EQ(cu->read_vgpr(base, 1), 0xdeadbeefu);

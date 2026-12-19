@@ -10976,7 +10976,7 @@ def test_generated_rdna1_fp32_mac_mad_uses_gfx1010_and_leaves_cdna_guarded(
     assert re.search(rf'\b{expected_stem}_w64_gfx1010\b', rdna1_body)
     assert not re.search(rf'\b{expected_stem}_w32\b', rdna1_body)
     assert not re.search(rf'\b{expected_stem}_w64\b', rdna1_body)
-    assert 'UnsupportedOperandValue' not in rdna1_body
+    assert 'qualify_arithmetic_flags' not in rdna1_body
 
     if 'VMacLegacyF32' not in signature:
         for cdna in ('cdna1', 'cdna2'):
@@ -10986,7 +10986,10 @@ def test_generated_rdna1_fp32_mac_mad_uses_gfx1010_and_leaves_cdna_guarded(
             assert re.search(rf'\b{expected_stem}_w32\b', cdna_body)
             assert re.search(rf'\b{expected_stem}_w64\b', cdna_body)
             assert '_gfx1010' not in cdna_body
-            assert 'UnsupportedOperandValue' in cdna_body
+            assert (
+                'qualify_arithmetic_flags(qualified_flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)'
+                in cdna_body
+            )
 
 
 def test_older_rdna_native_dpp_routes_apply_bound_ctrl_to_inactive_sources():

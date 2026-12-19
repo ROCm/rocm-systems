@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // Decoded F32/F64 mantissa extraction: guest controls, special values and routed operands.
+#include "arith_policy_test_util.h"
 #include "decode_test_util.h"
 #include "fp_reference.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
@@ -158,15 +159,15 @@ TEST(FrexpMantissa, Arithmetic) {
       if ((cdna && !cdna5_family && lanes == 32) || (cdna5_family && lanes == 64)) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
-                             ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+      for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExact,
+                             ArithmeticSemantics::BitExactNanFpStatus}) {
         // CDNA entries are numeric-only and reject explicit FP status reporting.
-        if (cdna && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+        if (cdna && semantics == ArithmeticSemantics::BitExactNanFpStatus) {
           continue;
         }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         if (cdna5_family) {
           config.target = ROCJITSU_CODE_TARGET_GFX1251;
@@ -277,7 +278,7 @@ TEST(FrexpMantissa, Arithmetic) {
                   const bool flush =
                       !((wide ? wave->fp_denorm_mode_f16_f64() : wave->fp_denorm_mode_f32()) & 1);
                   if (gfx10 && !wave->dx10_clamp() && !sample.modifiers &&
-                      semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+                      semantics == ArithmeticSemantics::BitExactNanFpStatus) {
                     expected_status |=
                         rocjitsu::test::decomposition_input_causes(bits, wide, flush, true);
                   }
@@ -332,7 +333,7 @@ TEST(RdnaSelectionAndFrexp, CapturedFp32Status) {
   for (auto arch : {IsaFamily::Rdna2, IsaFamily::Rdna4}) {
     ComputeUnitCore::Config config{};
     config.arch = arch;
-    config.arithmetic = {ArithmeticSemantics::BitExactStrictWithFpStatus};
+    config.arithmetic = {ArithmeticSemantics::BitExactNanFpStatus};
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 104;
     config.vgprs_per_wf = 8;

@@ -992,6 +992,10 @@ public:
   /// Whether the CU may issue this wave once any wait it is in clears.
   bool runnable() const { return !is_halted() && state_ != WfState::PRE_LAUNCH && !debug_paused(); }
 
+  /// Limit the arithmetic request when the decoded encoding has a narrower guarantee.
+  /// A strict mismatch records an instruction error before any architectural write.
+  bool qualify_arithmetic_flags(uint64_t &flags, uint64_t maximum);
+
   /// @brief Warn about qualified ISA undefined behavior on the issuing thread.
   void report_undefined_behavior(std::string_view reason) const;
 

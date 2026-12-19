@@ -57,7 +57,7 @@ struct BinaryArithmeticOptions {
 
 // Test ADD/SUB/SUBREV/MUL, using the independent scalar reference at the call site. FP32, packed
 // FP16 and FP64 have exact numeric support on these inputs; scalar FP16 supports Loose but rejects
-// bit_exact_strict and bit_exact_strict_with_fp_status. Reporting is supported only by FP32 MUL,
+// bit_exact_nan and bit_exact_nan_fp_status. Reporting is supported only by FP32 MUL,
 // whose named tests also exercise its literal exception cases separately.
 // A shared signature avoids specializing the driver for each scalar expression.
 template <int Width, int Lanes, bool Packed = false, typename Call>
@@ -94,8 +94,8 @@ void check_binary_arithmetic(Call call, double (*reference)(double, double), boo
     } else {
       for (uint64_t high : {RJ_INTERNAL_ARITH_ALU_HIGH_A, RJ_INTERNAL_ARITH_ALU_HIGH_B,
                             RJ_INTERNAL_ARITH_ALU_HIGH_D}) {
-        EXPECT_EQ(call(RJ_INTERNAL_CPU_BASELINE | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                       ~Mask(0), high, nullptr, nullptr, nullptr, nullptr),
+        EXPECT_EQ(call(RJ_INTERNAL_CPU_BASELINE | rocjitsu::arith::test::kStrictNan, ~Mask(0), high,
+                       nullptr, nullptr, nullptr, nullptr),
                   RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
       }
     }
@@ -131,7 +131,7 @@ void check_binary_arithmetic(Call call, double (*reference)(double, double), boo
                              result.template operand < Width == 64 ? 2 : 1 > (aliasing_offset),
                              result.template operand < Width == 64 ? 2 : 1 > (0),
                              result.template operand < Width == 64 ? 2 : 1 > (2), &fp_status);
-            if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+            if (semantics == rocjitsu::arith::test::kStrictFpStatus &&
                 (!fp_status_supported ||
                  (Width != 64 && !options.full_status_domain &&
                   (instruction_flags &
@@ -142,7 +142,7 @@ void check_binary_arithmetic(Call call, double (*reference)(double, double), boo
               continue;
             }
             if (Width == 16 && !Packed && !options.half_exact &&
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+                semantics == rocjitsu::arith::test::kStrictNan) {
               EXPECT_EQ(error, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               result.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
@@ -150,8 +150,7 @@ void check_binary_arithmetic(Call call, double (*reference)(double, double), boo
             }
             ASSERT_EQ(error, RJ_INTERNAL_ARITH_SUCCESS);
             bool reporting =
-                (fp_status_supported &&
-                 semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+                (fp_status_supported && semantics == rocjitsu::arith::test::kStrictFpStatus);
             if (!reporting || !exec_mask) {
               EXPECT_EQ(fp_status, 0x80000000U);
             } else {

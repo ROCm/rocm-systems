@@ -42,7 +42,7 @@ struct Fixture {
       : gpu_mem("cdna3_predicate_mask_mem"), l2("cdna3_predicate_mask_l2") {
     amdgpu::ComputeUnitCore::Config cfg{};
     // Keep bitwise and FP-status checks independent of the application default.
-    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExact;
     cfg.arch = rocjitsu::IsaFamily::Cdna3;
     cfg.num_wf_slots = wave_slots;
     cfg.sgprs_per_wf = SGPRS_PER_WF;

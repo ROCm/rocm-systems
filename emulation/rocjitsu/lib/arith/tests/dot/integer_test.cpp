@@ -4,6 +4,7 @@
 // Tests for packed integer dot products with signedness and saturation.
 
 #include "common/integer.h"
+#include "common/semantics.h"
 #include "common/word_test.h"
 #include "rj_arith/detail/rj_arith_dot.h"
 
@@ -62,15 +63,14 @@ void check_integer_dot(Call call) {
                         const uint32_t *a, const uint32_t *b, const uint32_t *c) {
     if constexpr (IgnoreClamp) {
       if ((instruction_flags & RJ_INTERNAL_ARITH_DOT_CLAMP) &&
-          (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >=
-              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+          (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN) {
         const int error = call(flags, exec_mask, instruction_flags, d, a, b, c);
         EXPECT_NE(error, RJ_INTERNAL_ARITH_SUCCESS);
         if (error != RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS) {
           return error;
         }
-        flags = (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) |
-                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+        flags = (flags & ~(RJ_INTERNAL_ARITH_SEMANTICS_MASK | RJ_INTERNAL_ARITH_STRICT)) |
+                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT;
       }
     }
     return call(flags, exec_mask, instruction_flags, d, a, b, c);
@@ -276,7 +276,7 @@ template <int Lanes, typename Call> void check_gfx1250_dot4_u8_clamp(Call call) 
         for (bool clamp : {false, true}) {
           SCOPED_TRACE(::testing::Message()
                        << cpu << '/' << semantics << '/' << clamp << '/' << std::hex << row[2]);
-          const bool refused = clamp && semantics >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+          const bool refused = clamp && semantics >= rocjitsu::arith::test::kStrictNan;
           Registers<4, Lanes> r;
           for (int lane = 0; lane < Lanes; ++lane) {
             r.v[0][lane] = row[0];

@@ -94,7 +94,7 @@ void check_float_compare(Call call, bool gfx12, bool (*predicate)(double, double
         uint64_t flags = cpu | semantics | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                          RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                          (flush ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
-        bool reporting = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        bool reporting = semantics == rocjitsu::arith::test::kStrictFpStatus;
         int error = reporting && !gfx12 ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                                         : RJ_INTERNAL_ARITH_SUCCESS;
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << scenario);
@@ -156,7 +156,7 @@ void check_float_compare(Call call, bool gfx12, bool (*predicate)(double, double
                               Width == 16);
         write_compare_operand(r.v + 2, lane, Width, compare_class_value<Width>(test.b_class),
                               Width == 16);
-        uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+        uint64_t flags = cpu | rocjitsu::arith::test::kStrictFpStatus |
                          (flush ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
         const uint32_t causes[] = {test.preserved, test.flushed, test.signaling_preserved,
                                    test.signaling_flushed};
@@ -196,8 +196,8 @@ void check_float_compare(Call call, bool gfx12, bool (*predicate)(double, double
                 mode, exec_mask, [&](int source, int) { return source == Lanes - 1; });
             uint32_t status = 0x80000040U;
             Mask d = 0;
-            ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                           exec_mask, mode, &d, r.template operand < Width == 64 ? 2 : 1 > (0),
+            ASSERT_EQ(call(cpu | rocjitsu::arith::test::kStrictFpStatus, exec_mask, mode, &d,
+                           r.template operand < Width == 64 ? 2 : 1 > (0),
                            r.template operand < Width == 64 ? 2 : 1 > (2), &status),
                       RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(status,

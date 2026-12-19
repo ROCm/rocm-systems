@@ -160,9 +160,6 @@ int rj_internal_arith_v_cndmask_b32_inplace_ones_w32(uint64_t flags, uint32_t la
 int rj_internal_arith_v_cndmask_b32_w32(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                         const uint32_t *b, uint32_t condition) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run<false>(flags, exec_mask, instruction_flags, d, a, b, condition);
 }
 
@@ -171,9 +168,6 @@ int rj_internal_arith_v_cndmask_b32_w32(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_cndmask_b16_w32(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                         const uint32_t *b, uint32_t condition) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run<true>(flags, exec_mask, instruction_flags, d, a, b, condition);
 }
 
@@ -182,9 +176,6 @@ int rj_internal_arith_v_cndmask_b16_w32(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_cndmask_b32_w64(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                         const uint32_t *b, uint64_t condition) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run_wave64<false>(flags, exec_mask, instruction_flags, d, a, b, condition);
 }
 
@@ -193,8 +184,5 @@ int rj_internal_arith_v_cndmask_b32_w64(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_cndmask_b16_w64(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                         const uint32_t *b, uint64_t condition) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run_wave64<true>(flags, exec_mask, instruction_flags, d, a, b, condition);
 }

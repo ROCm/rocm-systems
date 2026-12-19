@@ -24,16 +24,15 @@ int compare_with_signaling_clamp(uint64_t flags, Mask exec_mask, uint64_t mode, 
   const bool reporting = rocjitsu::arith::reports_fp_status(flags);
   const bool signal = ((Constant && reporting)) && (mode & RJ_INTERNAL_ARITH_ALU_CLAMP);
 
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (reporting) {
     if constexpr (!Constant) {
-      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+      if (int error =
+              rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
+        return error;
+      }
     }
     // Constant masks need no arithmetic qualification; CLAMP still classifies NaNs.
-    flags =
-        (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    flags = (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN;
   }
   // No classification or scratch result is needed on the ordinary numeric path.
   if (!signal) {

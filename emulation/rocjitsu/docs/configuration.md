@@ -539,17 +539,16 @@ and VOP3 floating-point comparisons.
 }
 ```
 
-| `semantics` | rj-arith mode | Loose fallback | FP status reporting |
-|---|---:|---|---|
-| `loose` (default) | 0 | Loose arithmetic | No |
-| `bit_exact_best_effort` | 1 | Allowed | No |
-| `bit_exact_strict` | 2 | Forbidden | No |
-| `bit_exact_strict_with_fp_status` | 3 | Forbidden | Required |
+| `arithmetic.semantics` | Requested guarantee |
+|---|---|
+| `loose` (default) | Instruction-specific approximation |
+| `bit_exact` | Exact non-NaN bits and exact quiet/signaling NaN kind |
+| `bit_exact_nan` | Also exact NaN sign and payload |
+| `bit_exact_nan_fp_status` | Also the instruction's applicable guest FP exception causes |
 
-These names map directly to the corresponding `RJ_INTERNAL_ARITH_SEMANTICS_*` constants.
-Modes 4–7 are reserved and unavailable. For instructions handled by rj-arith, strict requests fail through the
-instruction-execution error mechanism when exact arithmetic or required FP
-status is unavailable for that instruction or guest mode.
+`arithmetic.strict` defaults to `false`. Rocjitsu uses the strongest available
+guarantee up to the requested level for the instruction and its guest controls.
+Set `strict` to `true` to fail the instruction if that guarantee is unavailable.
 
 For one invocation, both launchers provide the shorthand `--bit-exact`:
 
@@ -558,7 +557,7 @@ rocjitsu --config gpu.json --bit-exact -- ./program
 mirage run --profile mi350x --bit-exact -- python3 program.py
 ```
 
-This boolean flag selects `bit_exact_best_effort`, overriding the JSON/profile
+This flag sets `arithmetic.semantics` to `bit_exact` and `arithmetic.strict` to `false`, overriding the JSON/profile
 policy on every CU and GPU without changing the source file. It prefers exact
 arithmetic where supported by rj-arith, with approximate fallback otherwise; it
 neither guarantees exactness nor requests FP status. Omission (or
@@ -566,15 +565,14 @@ neither guarantees exactness nor requests FP status. Omission (or
 for the complete expert choice, including strict modes.
 
 The flag composes with `--cpu-thread-budget` and `--wait-checking`. Mirage also
-accepts a persistent `emulator.options.arithmetic_semantics` in the profile.
-Specify arithmetic in the profile or the simulator config, never both. The
-`--bit-exact` flag overrides that single policy. Generic `-o arithmetic_…`
-launch options are rejected.
+accepts the persistent profile options `arithmetic_semantics` and `arithmetic_strict`.
+Use one JSON source for arithmetic. Generic `-o arithmetic_…` launch options are rejected.
 The native launcher rejects it with `--attach`: select the policy when starting
 the daemon. Both launchers reject an explicit CPU policy override with hardware
 DBT execution, which does not execute CPU arithmetic, or an enabled DBT guest
 using an external `dbt_guest.simulator_config`, which requires configuring
-`arithmetic.semantics` in the host simulator's file instead. When DBT uses the CPU simulator, strict
+the corresponding fields in the host file instead (for example, transfer
+`arithmetic_strict=true` as `arithmetic.strict: true`). When DBT uses the CPU simulator, strict
 mode checks the translated instructions that execute on the simulated host.
 For example, one gfx950 BF16 16×16×32 MFMA can lower to two gfx942 16×16×16
 MFMAs. Strict support for those two instructions does not establish exactness
@@ -597,7 +595,7 @@ normal launches; use `RJ_LOG=info` to see it. Neither launcher prints its own
 arithmetic-semantics message.
 
 Set the policy once in the top-level `arithmetic` object. It applies to every
-CU on every GPU. An omitted policy defaults to Loose. Placing arithmetic on a
+CU on every GPU. Omitted fields default to Loose arithmetic with fallback allowed. Placing arithmetic on a
 device, CU template or topology component is an error. Other per-CU options,
 including wait diagnostics, keep their existing scope.
 
@@ -605,24 +603,24 @@ Checkpoints store one global policy. Saving a SoC whose CUs disagree fails.
 Older checkpoints can restore a uniform supported policy; conflicting CU
 policies are rejected.
 
-**Upgrading older checkpoints.** When `compatibility` was the default, saving
-a VM with no explicit arithmetic setting recorded `compatibility` in the CU
-template and state. Restoring that checkpoint now returns
-`ROCJITSU_STATUS_INVALID_FILE`, even for an idle VM. Resume it with a build
-that supports its saved policy. Checkpoints saved with explicit `loose`
-remain supported.
+**Upgrading older checkpoints.** The saved CU policy contains the semantics
+name. Checkpoints carrying a retired name (including `compatibility`,
+`bit_exact_best_effort` from the earlier `--bit-exact` flag, or either old
+strict name) return `ROCJITSU_STATUS_INVALID_FILE` on restore. Resume them
+with a build that recognizes the saved name. Saved `loose` remains supported.
 
 CPU capabilities are detected during initialization and cached in each CU,
 without synchronized initialization during instruction execution.
 
-Modes 0–3 are totally ordered: larger values impose stricter requirements.
-For migrated instructions with architectural FP status, mode 3 requires faithful reporting.
-Modes 0–2 leave FP status untouched; ordinary results such as comparison masks,
-SCC, EXEC and explicit register writes remain required in every mode. Matrix
+Only `bit_exact_nan_fp_status` requests architectural FP exceptions. With
+`strict: true`, an instruction that can raise exceptions must report them
+faithfully or reject the request. Lower levels leave FP status untouched.
+Comparison masks, SCC, EXEC and explicit register writes are ordinary results
+at every level. Matrix
 instructions and DIV_SCALE have no FP status output. DIV_SCALE still writes its
 ordinary per-lane condition mask in every semantics mode. On observed gfx1201,
 FP8/BF8 DOT4 and FP32-output DOT2 likewise leave FP status unchanged, including
-invalid and inexact cases; mode 3 accepts those instructions.
+invalid and inexact cases. They can satisfy the FP-status guarantee while leaving it unchanged.
 
 Decoding, register
 addressing, memory operations, scheduling, HWREG access and trap delivery remain

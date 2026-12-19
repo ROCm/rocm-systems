@@ -3,13 +3,14 @@
 
 // Tests for reciprocal, reciprocal-square-root, and square-root entry points.
 
+#include "common/semantics.h"
 #include "math/older_half_unary_test.h"
 #include "math/unary_test.h"
 #include "rj_arith/detail/rj_arith_math.h"
 #include <array>
 
 TEST(RdnaSqrtF32, ExplicitStatusRequiresStorageForNonemptyExec) {
-  constexpr uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+  constexpr uint64_t flags = rocjitsu::arith::test::kStrictFpStatus;
   constexpr uint64_t no_rows =
       RJ_INTERNAL_ARITH_DPP16 | (uint64_t{0xe4} << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT);
   auto check = [&](auto sqrt) {
@@ -40,8 +41,8 @@ template <int Lanes, typename Call> void check_sqrt_null_status(Call sqrt, uint6
       r.v[0][lane] = 0x41100000U;
       r.v[1][lane] = 0xdeadbeefU;
     }
-    ASSERT_EQ(sqrt(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | guest, exec,
-                   0, r.v[1], r.v[0], nullptr),
+    ASSERT_EQ(sqrt(cpu | rocjitsu::arith::test::kStrictFpStatus | guest, exec, 0, r.v[1], r.v[0],
+                   nullptr),
               RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     for (int lane = 0; lane < Lanes; ++lane) {
       EXPECT_EQ(r.v[1][lane], 0xdeadbeefU) << lane;
@@ -84,14 +85,13 @@ template <typename Call> void check_every_index(Call call, uint32_t indices) {
     }
     const uint32_t *a = input;
     uint32_t *d = expected;
-    ASSERT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, UINT32_MAX, 0, d, a, nullptr),
+    ASSERT_EQ(call(rocjitsu::arith::test::kStrictNan, UINT32_MAX, 0, d, a, nullptr),
               RJ_INTERNAL_ARITH_SUCCESS);
     for (uint64_t cpu : cpus) {
       uint32_t actual[32];
       uint32_t *out = actual;
-      ASSERT_EQ(
-          call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | cpu, UINT32_MAX, 0, out, a, nullptr),
-          RJ_INTERNAL_ARITH_SUCCESS);
+      ASSERT_EQ(call(rocjitsu::arith::test::kStrictNan | cpu, UINT32_MAX, 0, out, a, nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 32; ++lane) {
         ASSERT_EQ(actual[lane], expected[lane]) << std::hex << input[lane] << '/' << cpu;
       }
@@ -252,7 +252,7 @@ TEST(MathSqrtF16W64, CapturedSelectedHalfValueAndStatus) {
                     rj_internal_arith_v_sqrt_f16_w64_gfx12}) {
     const bool g12 = call == rj_internal_arith_v_sqrt_f16_w64_gfx12;
     for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-      uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+      uint64_t flags = cpu | rocjitsu::arith::test::kStrictFpStatus |
                        (g12 ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
       for (const auto &[input, value, causes] : {std::array<uint32_t, 3>{0x4880, 0x4200, 0x20},
                                                  {0x4400, 0x4000, 0},
@@ -293,7 +293,7 @@ TEST(MathSfuW64, CapturedValuesAndLocalCauses) {
   };
   for (const auto &c : cases) {
     for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-      const uint64_t policy = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const uint64_t policy = rocjitsu::arith::test::kStrictFpStatus;
       uint32_t storage[64]{};
       storage[63] = c.input;
       const uint32_t *src = storage;
@@ -310,16 +310,15 @@ TEST(MathSfuW64, CapturedValuesAndLocalCauses) {
 
 TEST(MathSfuW32, MissingStatusCheckedBeforeDppMasksEveryDestination) {
   const auto mode = rocjitsu::arith::test::dpp16_mode(0x111, true, false, 0, 15);
-  const auto report = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+  const auto report = rocjitsu::arith::test::kStrictFpStatus;
   for (auto call : {rj_internal_arith_v_sin_f16_w32_gfx10, rj_internal_arith_v_cos_f16_w32_gfx10,
                     rj_internal_arith_v_sin_f16_w32, rj_internal_arith_v_cos_f16_w32,
                     rj_internal_arith_v_sin_f16_w32_gfx12, rj_internal_arith_v_cos_f16_w32_gfx12}) {
     EXPECT_EQ(call(report, 1, mode, nullptr, nullptr, nullptr),
               RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
     EXPECT_EQ(call(report, 0, mode, nullptr, nullptr, nullptr), RJ_INTERNAL_ARITH_SUCCESS);
-    EXPECT_EQ(
-        call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1, mode, nullptr, nullptr, nullptr),
-        RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(call(rocjitsu::arith::test::kStrictNan, 1, mode, nullptr, nullptr, nullptr),
+              RJ_INTERNAL_ARITH_SUCCESS);
   }
 }
 
@@ -341,7 +340,7 @@ TEST(MathSfuW64, HalfDppInactiveNeighborSuppliesSelectedHalf) {
   };
   for (auto [call, result] : cases) {
     for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-      const uint64_t policy = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const uint64_t policy = rocjitsu::arith::test::kStrictFpStatus;
       const auto mode = rocjitsu::arith::test::dpp16_mode(0x111, true, false, 15, 15) |
                         RJ_INTERNAL_ARITH_ALU_HIGH_A;
       std::array<uint32_t, 64> words;
@@ -379,7 +378,7 @@ TEST(MathSqrtF32Gfx12, StatusRules) {
       {0x7fc00000U, 0, 0},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
-    const uint64_t semantics = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    const uint64_t semantics = rocjitsu::arith::test::kStrictFpStatus;
     for (const auto &sample : cases) {
       Registers<2, 32> r;
       r.v[0][0] = sample.input;
@@ -400,7 +399,7 @@ TEST(MathSqrtF32, EncodedControlsAndCdnaIsolation) {
     for (auto call : {rj_internal_arith_v_sqrt_f32_w32_gfx10, rj_internal_arith_v_sqrt_f32_w32,
                       rj_internal_arith_v_sqrt_f32_w32_gfx12}) {
       const bool gfx12 = call == rj_internal_arith_v_sqrt_f32_w32_gfx12;
-      const uint64_t semantics = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const uint64_t semantics = rocjitsu::arith::test::kStrictFpStatus;
       for (bool dx10_off : {false, true}) {
         if (gfx12 && dx10_off) {
           continue;
@@ -432,8 +431,7 @@ TEST(MathSqrtF32, EncodedControlsAndCdnaIsolation) {
       r.v[0][0] = 0x80000001U;
       r.v[0][1] = 0x40000000U;
       uint32_t status = 0x80U;
-      EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 3, 0,
-                     r.v[1], r.v[0], &status),
+      EXPECT_EQ(call(cpu | rocjitsu::arith::test::kStrictFpStatus, 3, 0, r.v[1], r.v[0], &status),
                 call == rj_internal_arith_v_sqrt_f32_w32_gfx950
                     ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                     : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
@@ -455,9 +453,9 @@ template <int Lanes, typename Call> void check_sqrt_dpp(Call call, bool gfx12) {
   constexpr uint32_t sentinel = 0x40400000;
   const unsigned last_row = 1u << (base / 16);
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                               RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
-      const bool report = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    for (uint64_t semantics :
+         {rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
+      const bool report = semantics == rocjitsu::arith::test::kStrictFpStatus;
       const uint64_t flags = cpu | semantics | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                              (gfx12 ? 0 : RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
       SCOPED_TRACE(::testing::Message() << Lanes << '/' << gfx12 << '/' << cpu << '/' << semantics);

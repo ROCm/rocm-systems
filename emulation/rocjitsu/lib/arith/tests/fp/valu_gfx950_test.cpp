@@ -27,7 +27,7 @@ TEST(ValuFpGfx950, HalfBinaryAndPackedContracts) {
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (bool wave64 : {false, true}) {
       for (auto semantics : rocjitsu::arith::test::semantics_modes()) {
-        const bool mode3 = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        const bool mode3 = semantics == rocjitsu::arith::test::kStrictFpStatus;
         for (int op = 0; op < 4; ++op) {
           uint32_t a[64]{}, b[64]{}, d[64]{};
           a[0] = op == 3 ? 0x0000U : 0x7c00U;
@@ -61,7 +61,7 @@ TEST(ValuFpGfx950, HalfBinaryAndPackedContracts) {
         uint32_t a[64]{0x3c00U}, b[64]{0x4000U}, d[64]{0xdeadbeefU};
         const uint32_t *pa = a, *pb = b;
         uint32_t *pd = d;
-        const uint64_t m2 = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+        const uint64_t m2 = cpu | rocjitsu::arith::test::kStrictNan;
         EXPECT_EQ(wave64 ? rj_internal_arith_v_mul_f16_w64_gfx950(
                                m2, 1ULL, RJ_INTERNAL_ARITH_ALU_SDWA, pd, pa, pb, nullptr)
                          : rj_internal_arith_v_mul_f16_w32_gfx950(
@@ -153,8 +153,8 @@ TEST(ValuFpGfx950, MadF16AndPackedF32AndMulLegacyContracts) {
         uint32_t a[64]{0x3be0U}, b[64]{0x3be0U}, c[64]{0xb800U}, d[64]{0xdead0000U};
         const uint32_t *pa = a, *pb = b, *pc = c;
         uint32_t *pd = d;
-        for (auto mad_sem : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+        for (auto mad_sem :
+             {rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
           const uint64_t flags = cpu | mad_sem | RJ_INTERNAL_ARITH_FP_IEEE_MODE;
           uint32_t trapsts = 0x55aa1234U;
           d[0] = 0xdead0000U;
@@ -188,21 +188,20 @@ TEST(ValuFpGfx950, MadF16AndPackedF32AndMulLegacyContracts) {
         uint32_t ml_d[64]{0xdeadbeefU, 0xdeadbeefU};
         const uint32_t *pma = ml_a, *pmb = ml_b;
         uint32_t *pmd = ml_d;
-        EXPECT_EQ(wave64 ? rj_internal_arith_v_mul_legacy_f32_w64_gfx950(
-                               cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 3ULL, 0, pmd,
-                               pma, pmb, nullptr)
-                         : rj_internal_arith_v_mul_legacy_f32_w32_gfx950(
-                               cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 3U, 0, pmd, pma,
-                               pmb, nullptr),
-                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(
+            wave64 ? rj_internal_arith_v_mul_legacy_f32_w64_gfx950(
+                         cpu | rocjitsu::arith::test::kStrictNan, 3ULL, 0, pmd, pma, pmb, nullptr)
+                   : rj_internal_arith_v_mul_legacy_f32_w32_gfx950(
+                         cpu | rocjitsu::arith::test::kStrictNan, 3U, 0, pmd, pma, pmb, nullptr),
+            RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(ml_d[0], 0x00000000U);
         EXPECT_EQ(ml_d[1], 0x7f800123U);
         EXPECT_EQ(wave64 ? rj_internal_arith_v_mul_legacy_f32_w64_gfx950(
-                               cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1ULL,
-                               kDppQuadPerm, pmd, pma, pmb, nullptr)
+                               cpu | rocjitsu::arith::test::kStrictNan, 1ULL, kDppQuadPerm, pmd,
+                               pma, pmb, nullptr)
                          : rj_internal_arith_v_mul_legacy_f32_w32_gfx950(
-                               cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1U, kDppQuadPerm,
-                               pmd, pma, pmb, nullptr),
+                               cpu | rocjitsu::arith::test::kStrictNan, 1U, kDppQuadPerm, pmd, pma,
+                               pmb, nullptr),
                   RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
 
         // V_PK_{FMA,ADD,MUL}_F32: preserves sNaN at IEEE=0 and emits -qNaN (0xffc00000) on invalid.
@@ -213,22 +212,23 @@ TEST(ValuFpGfx950, MadF16AndPackedF32AndMulLegacyContracts) {
         const uint32_t *pa64[2] = {pf_a0, pf_a1}, *pb64[2] = {pf_b0, pf_b1},
                        *pc64[2] = {pf_c0, pf_c1};
         uint32_t *pd64[2] = {pf_d0, pf_d1};
-        EXPECT_EQ(wave64 ? rj_internal_arith_v_pk_fma_f32_w64_gfx950(
-                               cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1ULL, 0, pd64,
-                               pa64, pb64, pc64, nullptr)
-                         : rj_internal_arith_v_pk_fma_f32_w32_gfx950(
-                               cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1U, 0, pd64,
-                               pa64, pb64, pc64, nullptr),
-                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(
+            wave64
+                ? rj_internal_arith_v_pk_fma_f32_w64_gfx950(cpu | rocjitsu::arith::test::kStrictNan,
+                                                            1ULL, 0, pd64, pa64, pb64, pc64,
+                                                            nullptr)
+                : rj_internal_arith_v_pk_fma_f32_w32_gfx950(cpu | rocjitsu::arith::test::kStrictNan,
+                                                            1U, 0, pd64, pa64, pb64, pc64, nullptr),
+            RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(pf_d0[0], 0xffc00000U);
         EXPECT_EQ(pf_d1[0], 0x7f800123U);
-        EXPECT_EQ(wave64 ? rj_internal_arith_v_pk_mul_f32_w64_gfx950(
-                               cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1ULL, 0, pd64,
-                               pa64, pb64, nullptr)
-                         : rj_internal_arith_v_pk_mul_f32_w32_gfx950(
-                               cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1U, 0, pd64,
-                               pa64, pb64, nullptr),
-                  RJ_INTERNAL_ARITH_SUCCESS);
+        EXPECT_EQ(
+            wave64
+                ? rj_internal_arith_v_pk_mul_f32_w64_gfx950(cpu | rocjitsu::arith::test::kStrictNan,
+                                                            1ULL, 0, pd64, pa64, pb64, nullptr)
+                : rj_internal_arith_v_pk_mul_f32_w32_gfx950(cpu | rocjitsu::arith::test::kStrictNan,
+                                                            1U, 0, pd64, pa64, pb64, nullptr),
+            RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(pf_d0[0], 0xffc00000U);
         EXPECT_EQ(pf_d1[0], 0x7f800123U);
       }
@@ -278,8 +278,8 @@ TEST(ValuFpGfx950, PackedMulF32FlushesTinyAfterRounding) {
   const uint32_t *a[] = {a_lo, a_hi}, *b[] = {b_lo, b_hi};
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (bool wave64 : {false, true}) {
-      for (auto semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                             RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+      for (auto semantics :
+           {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, rocjitsu::arith::test::kStrictNan}) {
         for (const Row &row : rows) {
           const uint64_t flags =
               cpu | semantics | (uint64_t(row.mode & 3) << 24) |
@@ -349,8 +349,8 @@ TEST(ValuFpGfx950, MadF16OmodIgnoresGuestHalfDenormMode) {
 TEST(ValuFpGfx950, LdexpTrigPreopAndUnaryMathContracts) {
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (bool wave64 : {false, true}) {
-      const uint64_t m2 = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
-      const uint64_t m3 = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const uint64_t m2 = cpu | rocjitsu::arith::test::kStrictNan;
+      const uint64_t m3 = cpu | rocjitsu::arith::test::kStrictFpStatus;
       uint32_t trap = 0;
 
       // LDEXP F16/F32/F64 preserve sNaN when MODE.IEEE=0 and quiet when MODE.IEEE=1.
@@ -441,8 +441,8 @@ TEST(ValuFpGfx950, LdexpTrigPreopAndUnaryMathContracts) {
       // x2 preserves signaling NaN (0x7f800123) across baseline, AVX2, AVX-512, and Zen 4 in both
       // mode 2 across Wave32 and Wave64.
       {
-        const uint64_t f_omod = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                                RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+        const uint64_t f_omod =
+            cpu | rocjitsu::arith::test::kStrictNan | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
         d32[0] = 0xdeadbeefU;
         EXPECT_EQ(wave64 ? rj_internal_arith_v_frexp_mant_f32_w64_gfx950(
                                f_omod, 1ULL, RJ_INTERNAL_ARITH_ALU_OMOD_2, pd32, pa32, &trap)
@@ -564,8 +564,8 @@ constexpr uint64_t kF64MaxSubnormal = 0x000fffffffffffffULL;
 TEST(ValuFpGfx950, F64SignalingNanFollowsIeeeMode) {
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (bool wave64 : {false, true}) {
-      for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+      for (uint64_t semantics :
+           {rocjitsu::arith::test::kStrictNan, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT}) {
         for (uint64_t ieee : {uint64_t(0), RJ_INTERNAL_ARITH_FP_IEEE_MODE}) {
           for (uint64_t snan : {0x7ff0000000000001ULL, 0xfff0000000000005ULL}) {
             const uint64_t flags = cpu | semantics | ieee;
@@ -595,7 +595,7 @@ TEST(ValuFpGfx950, F64SignalingNanFollowsIeeeMode) {
             }
             // MI300A keeps it in V_{RCP,RSQ,SQRT}_F64 too (VOP1 and VOP3, MODE 0x000/0x0c0/0x1f0).
             // These gfx942 forms refuse strict semantics, so check them under best effort.
-            if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
+            if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT) {
               const F64Unary32 gfx942_trans32[] = {rj_internal_arith_v_rcp_f64_w32_gfx942,
                                                    rj_internal_arith_v_rsq_f64_w32_gfx942,
                                                    rj_internal_arith_v_sqrt_f64_w32_gfx942};
@@ -625,8 +625,8 @@ TEST(ValuFpGfx950, F64TinyProductFlushesWithOutputDenormals) {
                                     RJ_INTERNAL_ARITH_FP_ROUND_ZERO};
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (bool wave64 : {false, true}) {
-      for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+      for (uint64_t semantics :
+           {rocjitsu::arith::test::kStrictNan, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT}) {
         for (uint64_t ieee : {uint64_t(0), RJ_INTERNAL_ARITH_FP_IEEE_MODE}) {
           for (uint64_t denorm : {uint64_t(0), RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                                   RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
@@ -658,8 +658,8 @@ TEST(ValuFpGfx950, F64TinyProductFlushesWithOutputDenormals) {
     // 2^-1022 + 2^-1075, above the smallest normal before rounding, so it is not tiny and RNE
     // returns the smallest normal even when FP64 outputs flush.
     for (bool wave64 : {false, true}) {
-      for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+      for (uint64_t semantics :
+           {rocjitsu::arith::test::kStrictNan, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT}) {
         for (uint64_t ieee : {uint64_t(0), RJ_INTERNAL_ARITH_FP_IEEE_MODE}) {
           for (uint64_t denorm : {uint64_t(0), RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS}) {
             const uint64_t flags = cpu | semantics | ieee | denorm;
@@ -677,8 +677,8 @@ TEST(ValuFpGfx950, F64TinyProductFlushesWithOutputDenormals) {
       }
     }
     // gfx1250 rounds before flushing, so RNE rescues the smallest normal under output flushing.
-    const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
-                           RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+    const uint64_t flags =
+        cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
     for (bool wave64 : {false, true}) {
       EXPECT_EQ(run_binary(rj_internal_arith_v_mul_f64_w32_gfx1250,
                            rj_internal_arith_v_mul_f64_w64_gfx1250, wave64, flags, kF64BelowOne,
@@ -725,8 +725,8 @@ TEST(ValuFpGfx950, F64FmaDiv2FlushKeepsSign) {
   };
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (bool wave64 : {false, true}) {
-      for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+      for (uint64_t semantics :
+           {rocjitsu::arith::test::kStrictNan, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT}) {
         for (uint64_t rounding : kRounding) {
           for (const Case &t : cases) {
             const uint64_t flags =

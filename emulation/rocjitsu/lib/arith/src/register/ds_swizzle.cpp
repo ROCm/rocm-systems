@@ -80,9 +80,6 @@ int swizzle(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint
 int rj_internal_arith_ds_swizzle_b32_w32(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                          uint16_t offset) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return swizzle<32>(flags, exec_mask, instruction_flags, d, a, offset);
 }
 
@@ -91,8 +88,5 @@ int rj_internal_arith_ds_swizzle_b32_w32(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_ds_swizzle_b32_w64(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
                                          uint16_t offset) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return swizzle<64>(flags, exec_mask, instruction_flags, d, a, offset);
 }

@@ -3,6 +3,7 @@
 
 // Gfx1150 floating comparisons retain DX10_CLAMP-gated INVALID, including
 // constant predicates, selected FP16 halves, sparse EXEC and CMPX's EXEC result.
+#include "arith_policy_test_util.h"
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
@@ -42,13 +43,13 @@ TEST(Gfx1150ComparisonTest, MasksAndSignaling) {
   };
   for (int lanes : {32, 64}) {
     for (auto semantics :
-         {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExactStrict,
-          amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+         {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExactNan,
+          amdgpu::ArithmeticSemantics::BitExactNanFpStatus}) {
       amdgpu::GpuMemory memory("gfx1150_compare");
       amdgpu::L2Cache l2("gfx1150_compare");
       amdgpu::ComputeUnitCore::Config config{};
       config.arch = rocjitsu::IsaFamily::Rdna3_5;
-      config.arithmetic.semantics = semantics;
+      config.arithmetic = capture_test_policy(semantics);
       config.num_wf_slots = 1;
       config.sgprs_per_wf = 104;
       config.vgprs_per_wf = 8;
@@ -101,7 +102,7 @@ TEST(Gfx1150ComparisonTest, MasksAndSignaling) {
                 EXPECT_EQ(wave->vcc(), full_exec_mask);
                 EXPECT_TRUE(wave->read_scc());
                 const bool invalid =
-                    semantics == amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus && !dx10 &&
+                    semantics == amdgpu::ArithmeticSemantics::BitExactNanFpStatus && !dx10 &&
                     ((exec_mask & 1) || (clamp && (exec_mask & 2)));
                 EXPECT_EQ(wave->trapsts(), invalid ? 0x101U : 0x100U);
               }
@@ -117,12 +118,12 @@ TEST(Gfx1150ComparisonTest, MasksAndSignaling) {
 // The predicate is constant, but an active VGPR can independently raise INV or DEN.
 TEST(RdnaComparisonTest, Gfx10ConstantCmpxUsesIncomingExec) {
   for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2}) {
-    const auto semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+    const auto semantics = amdgpu::ArithmeticSemantics::BitExactNanFpStatus;
     amdgpu::GpuMemory memory("gfx10_compare");
     amdgpu::L2Cache l2("gfx10_compare");
     amdgpu::ComputeUnitCore::Config config{};
     config.arch = arch;
-    config.arithmetic.semantics = semantics;
+    config.arithmetic = capture_test_policy(semantics);
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 104;
     config.vgprs_per_wf = 8;

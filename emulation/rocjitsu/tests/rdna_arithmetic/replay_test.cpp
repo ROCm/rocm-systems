@@ -3,6 +3,7 @@
 
 // Replay the RDNA arithmetic captures through the decoder and compute unit.
 
+#include "arith_policy_test_util.h"
 #include "compute_unit_test_util.h"
 #include "gfx1201_cases.h"
 #include "rocjitsu/isa/decoder.h"
@@ -119,7 +120,7 @@ void replay(const Capture &target, unsigned width, ArithmeticSemantics semantics
     memory.write32(kResourceBase + i * 4, data[i]);
   amdgpu::ComputeUnitCore::Config cfg{};
   cfg.arch = target.arch;
-  cfg.arithmetic.semantics = semantics;
+  cfg.arithmetic = capture_test_policy(semantics);
   cfg.num_wf_slots = 1;
   cfg.sgprs_per_wf = 104;
   cfg.vgprs_per_wf = kInputVgprs;
@@ -174,7 +175,7 @@ void replay(const Capture &target, unsigned width, ArithmeticSemantics semantics
           ASSERT_TRUE(cu->execute_instruction(decoded.value().get(), *wave).succeeded()) << sample;
         }
         read(*cu, *wave, width, state);
-        if (semantics != ArithmeticSemantics::BitExactStrictWithFpStatus) {
+        if (semantics != ArithmeticSemantics::BitExactNanFpStatus) {
           ASSERT_EQ(state[13], input[13]) << sample;
         }
         if (gfx12) {
@@ -188,7 +189,7 @@ void replay(const Capture &target, unsigned width, ArithmeticSemantics semantics
     }
     const auto &expected = ins.expected[width == 64];
     EXPECT_EQ(actual.registers, expected.registers);
-    if (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+    if (semantics == ArithmeticSemantics::BitExactNanFpStatus) {
       EXPECT_EQ(actual.trapsts, expected.trapsts);
     }
   };
@@ -212,22 +213,14 @@ INSTANTIATE_TEST_SUITE_P(Hardware, RdnaArithmetic,
                            return info.param.name;
                          });
 
-TEST_P(RdnaArithmetic, Wave32BestEffort) {
-  replay(GetParam(), 32, ArithmeticSemantics::BitExactBestEffort);
-}
-TEST_P(RdnaArithmetic, Wave64BestEffort) {
-  replay(GetParam(), 64, ArithmeticSemantics::BitExactBestEffort);
-}
-TEST_P(RdnaArithmetic, Wave32Strict) {
-  replay(GetParam(), 32, ArithmeticSemantics::BitExactStrict);
-}
-TEST_P(RdnaArithmetic, Wave64Strict) {
-  replay(GetParam(), 64, ArithmeticSemantics::BitExactStrict);
-}
+TEST_P(RdnaArithmetic, Wave32BestEffort) { replay(GetParam(), 32, ArithmeticSemantics::BitExact); }
+TEST_P(RdnaArithmetic, Wave64BestEffort) { replay(GetParam(), 64, ArithmeticSemantics::BitExact); }
+TEST_P(RdnaArithmetic, Wave32Strict) { replay(GetParam(), 32, ArithmeticSemantics::BitExactNan); }
+TEST_P(RdnaArithmetic, Wave64Strict) { replay(GetParam(), 64, ArithmeticSemantics::BitExactNan); }
 TEST_P(RdnaArithmetic, Wave32StrictWithStatus) {
-  replay(GetParam(), 32, ArithmeticSemantics::BitExactStrictWithFpStatus);
+  replay(GetParam(), 32, ArithmeticSemantics::BitExactNanFpStatus);
 }
 TEST_P(RdnaArithmetic, Wave64StrictWithStatus) {
-  replay(GetParam(), 64, ArithmeticSemantics::BitExactStrictWithFpStatus);
+  replay(GetParam(), 64, ArithmeticSemantics::BitExactNanFpStatus);
 }
 } // namespace

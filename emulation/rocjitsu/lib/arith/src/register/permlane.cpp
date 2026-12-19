@@ -189,9 +189,6 @@ int index_generation(uint64_t flags, uint64_t exec_mask, uint64_t controls, uint
 int rj_internal_arith_v_permlane16_b32_w32(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *d,
                                            const uint32_t *a, uint32_t lo, uint32_t hi) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -203,9 +200,6 @@ int rj_internal_arith_v_permlane16_b32_w32(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_permlanex16_b32_w32(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, uint32_t lo, uint32_t hi) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -217,9 +211,6 @@ int rj_internal_arith_v_permlanex16_b32_w32(uint64_t flags, uint32_t exec_mask,
 int rj_internal_arith_v_permlane16_var_b32_w32(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
                                                const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -231,9 +222,6 @@ int rj_internal_arith_v_permlane16_var_b32_w32(uint64_t flags, uint32_t exec_mas
 int rj_internal_arith_v_permlanex16_var_b32_w32(uint64_t flags, uint32_t exec_mask,
                                                 uint64_t instruction_flags, uint32_t *d,
                                                 const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -245,9 +233,6 @@ int rj_internal_arith_v_permlanex16_var_b32_w32(uint64_t flags, uint32_t exec_ma
 int rj_internal_arith_v_permlane16_b32_w64(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *d,
                                            const uint32_t *a, uint32_t lo, uint32_t hi) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run_wave64<false, false>(flags, exec_mask, instruction_flags, d, a, nullptr, lo, hi);
 }
 
@@ -256,9 +241,6 @@ int rj_internal_arith_v_permlane16_b32_w64(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_permlane16_var_b32_w64(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
                                                const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run_wave64<false, true>(flags, exec_mask, instruction_flags, d, a, b, 0, 0);
 }
 
@@ -267,9 +249,6 @@ int rj_internal_arith_v_permlane16_var_b32_w64(uint64_t flags, uint64_t exec_mas
 int rj_internal_arith_v_permlanex16_b32_w64(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, uint32_t lo, uint32_t hi) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run_wave64<true, false>(flags, exec_mask, instruction_flags, d, a, nullptr, lo, hi);
 }
 
@@ -278,9 +257,6 @@ int rj_internal_arith_v_permlanex16_b32_w64(uint64_t flags, uint64_t exec_mask,
 int rj_internal_arith_v_permlanex16_var_b32_w64(uint64_t flags, uint64_t exec_mask,
                                                 uint64_t instruction_flags, uint32_t *d,
                                                 const uint32_t *a, const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return run_wave64<true, true>(flags, exec_mask, instruction_flags, d, a, b, 0, 0);
 }
 
@@ -288,9 +264,6 @@ int rj_internal_arith_v_permlanex16_var_b32_w64(uint64_t flags, uint64_t exec_ma
 // Return errors before changing outputs.
 int rj_internal_arith_v_permlane64_b32_w32(uint64_t flags, uint64_t instruction_flags, uint32_t *,
                                            const uint32_t *) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -302,9 +275,6 @@ int rj_internal_arith_v_permlane64_b32_w32(uint64_t flags, uint64_t instruction_
 int rj_internal_arith_v_permlane64_b32_w64(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *d,
                                            const uint32_t *a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -338,9 +308,6 @@ int rj_internal_arith_v_permlane_bcast_b32_w32(uint64_t flags, uint32_t exec_mas
                                                uint64_t instruction_flags, uint32_t *d,
                                                const uint32_t *a, uint32_t selector,
                                                uint32_t group_width) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return group_permutation<32>(rocjitsu::arith::GroupPermutation::Bcast, flags, exec_mask,
                                instruction_flags, d, a, selector, group_width);
 }
@@ -350,9 +317,6 @@ int rj_internal_arith_v_permlane_bcast_b32_w64(uint64_t flags, uint64_t exec_mas
                                                uint64_t instruction_flags, uint32_t *d,
                                                const uint32_t *a, uint32_t selector,
                                                uint32_t group_width) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return group_permutation<64>(rocjitsu::arith::GroupPermutation::Bcast, flags, exec_mask,
                                instruction_flags, d, a, selector, group_width);
 }
@@ -362,9 +326,6 @@ int rj_internal_arith_v_permlane_up_b32_w32(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, uint32_t selector,
                                             uint32_t group_width) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return group_permutation<32>(rocjitsu::arith::GroupPermutation::Up, flags, exec_mask,
                                instruction_flags, d, a, selector, group_width);
 }
@@ -374,9 +335,6 @@ int rj_internal_arith_v_permlane_up_b32_w64(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *d,
                                             const uint32_t *a, uint32_t selector,
                                             uint32_t group_width) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return group_permutation<64>(rocjitsu::arith::GroupPermutation::Up, flags, exec_mask,
                                instruction_flags, d, a, selector, group_width);
 }
@@ -386,9 +344,6 @@ int rj_internal_arith_v_permlane_down_b32_w32(uint64_t flags, uint32_t exec_mask
                                               uint64_t instruction_flags, uint32_t *d,
                                               const uint32_t *a, uint32_t selector,
                                               uint32_t group_width) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return group_permutation<32>(rocjitsu::arith::GroupPermutation::Down, flags, exec_mask,
                                instruction_flags, d, a, selector, group_width);
 }
@@ -398,9 +353,6 @@ int rj_internal_arith_v_permlane_down_b32_w64(uint64_t flags, uint64_t exec_mask
                                               uint64_t instruction_flags, uint32_t *d,
                                               const uint32_t *a, uint32_t selector,
                                               uint32_t group_width) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return group_permutation<64>(rocjitsu::arith::GroupPermutation::Down, flags, exec_mask,
                                instruction_flags, d, a, selector, group_width);
 }
@@ -410,9 +362,6 @@ int rj_internal_arith_v_permlane_xor_b32_w32(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t selector,
                                              uint32_t group_width) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return group_permutation<32>(rocjitsu::arith::GroupPermutation::Xor, flags, exec_mask,
                                instruction_flags, d, a, selector, group_width);
 }
@@ -422,9 +371,6 @@ int rj_internal_arith_v_permlane_xor_b32_w64(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
                                              const uint32_t *a, uint32_t selector,
                                              uint32_t group_width) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return group_permutation<64>(rocjitsu::arith::GroupPermutation::Xor, flags, exec_mask,
                                instruction_flags, d, a, selector, group_width);
 }

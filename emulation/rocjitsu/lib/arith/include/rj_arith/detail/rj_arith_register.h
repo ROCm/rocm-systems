@@ -429,7 +429,7 @@ int rj_internal_arith_v_perm_pk16_b8_u4_w64(uint64_t flags, uint64_t exec_mask,
 
 // gfx942/gfx950 Wave64 screen-partition coverage: one VGPR source and destination. Low eight source
 // bits select a rectangle; high bits are ignored. Controls must be zero. Loose,
-// bit_exact_best_effort use the inherited CDNA2 table; strict modes are unsupported. EXEC masks
+// bit_exact use the inherited CDNA2 table; strict modes are unsupported. EXEC masks
 // writes, and source/destination storage may overlap.
 int rj_internal_arith_v_screen_partition_4se_b32_w64(uint64_t flags, uint64_t exec_mask,
                                                      uint64_t instruction_flags, uint32_t *d,

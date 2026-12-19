@@ -8,6 +8,7 @@
 #include "common/cpu.h"
 #include "common/floating_point.h"
 #include "common/registers.h"
+#include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
 #include "rj_cpu/rj_cpu.h"
@@ -132,8 +133,8 @@ void expect_wmma_exact_simd(Call call) {
         instruction_flags |= RJ_INTERNAL_ARITH_WMMA_HIGH_C_D;
       }
     }
-    uint64_t flags = sample % 2 ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                                : RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    uint64_t flags =
+        sample % 2 ? rocjitsu::arith::test::kStrictFpStatus : rocjitsu::arith::test::kStrictNan;
     if ((sample / 64) % 2) {
       flags |= RJ_INTERNAL_ARITH_FP16_OVFL;
     }

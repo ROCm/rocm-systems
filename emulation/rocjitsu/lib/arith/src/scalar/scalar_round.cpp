@@ -59,8 +59,8 @@ int run_gfx1250(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t
                                                 RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
     return error;
   }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+    return error;
   }
 
   return run<Op, Half>(flags, 0, d, a, status);
@@ -100,9 +100,6 @@ int run_gfx1150(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t
 // require it.
 int rj_internal_arith_s_ceil_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                  uint32_t a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -114,9 +111,6 @@ int rj_internal_arith_s_ceil_f32(uint64_t flags, uint64_t instruction_flags, uin
 // require it.
 int rj_internal_arith_s_ceil_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                  uint32_t a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -128,9 +122,6 @@ int rj_internal_arith_s_ceil_f16(uint64_t flags, uint64_t instruction_flags, uin
 // require it.
 int rj_internal_arith_s_floor_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                   uint32_t a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -142,9 +133,6 @@ int rj_internal_arith_s_floor_f32(uint64_t flags, uint64_t instruction_flags, ui
 // require it.
 int rj_internal_arith_s_floor_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                   uint32_t a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -156,9 +144,6 @@ int rj_internal_arith_s_floor_f16(uint64_t flags, uint64_t instruction_flags, ui
 // require it.
 int rj_internal_arith_s_trunc_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                   uint32_t a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -170,9 +155,6 @@ int rj_internal_arith_s_trunc_f32(uint64_t flags, uint64_t instruction_flags, ui
 // require it.
 int rj_internal_arith_s_trunc_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                   uint32_t a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -184,9 +166,6 @@ int rj_internal_arith_s_trunc_f16(uint64_t flags, uint64_t instruction_flags, ui
 // require it.
 int rj_internal_arith_s_rndne_f32(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                   uint32_t a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -198,65 +177,62 @@ int rj_internal_arith_s_rndne_f32(uint64_t flags, uint64_t instruction_flags, ui
 // require it.
 int rj_internal_arith_s_rndne_f16(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                   uint32_t a, uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags >> 32) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   return run<IntegralRound::Nearest, true>(flags, instruction_flags, d, a, excp_flag_user);
 }
 
-// Round the gfx1250 scalar input; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Round the gfx1250 scalar input; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_ceil_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                          uint32_t a, uint32_t *excp_flag_user) {
   return run_gfx1250<IntegralRound::Ceil, true>(flags, instruction_flags, d, a, excp_flag_user);
 }
 
-// Round the gfx1250 scalar input; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Round the gfx1250 scalar input; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_ceil_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                          uint32_t a, uint32_t *excp_flag_user) {
   return run_gfx1250<IntegralRound::Ceil, false>(flags, instruction_flags, d, a, excp_flag_user);
 }
 
-// Round the gfx1250 scalar input; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Round the gfx1250 scalar input; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_floor_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                           uint32_t a, uint32_t *excp_flag_user) {
   return run_gfx1250<IntegralRound::Floor, true>(flags, instruction_flags, d, a, excp_flag_user);
 }
 
-// Round the gfx1250 scalar input; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Round the gfx1250 scalar input; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_floor_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                           uint32_t a, uint32_t *excp_flag_user) {
   return run_gfx1250<IntegralRound::Floor, false>(flags, instruction_flags, d, a, excp_flag_user);
 }
 
-// Round the gfx1250 scalar input; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Round the gfx1250 scalar input; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_trunc_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                           uint32_t a, uint32_t *excp_flag_user) {
   return run_gfx1250<IntegralRound::Trunc, true>(flags, instruction_flags, d, a, excp_flag_user);
 }
 
-// Round the gfx1250 scalar input; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Round the gfx1250 scalar input; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_trunc_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                           uint32_t a, uint32_t *excp_flag_user) {
   return run_gfx1250<IntegralRound::Trunc, false>(flags, instruction_flags, d, a, excp_flag_user);
 }
 
-// Round the gfx1250 scalar input; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Round the gfx1250 scalar input; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_rndne_f16_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                           uint32_t a, uint32_t *excp_flag_user) {
   return run_gfx1250<IntegralRound::Nearest, true>(flags, instruction_flags, d, a, excp_flag_user);
 }
 
-// Round the gfx1250 scalar input; bit_exact_strict and bit_exact_strict_with_fp_status are
+// Round the gfx1250 scalar input; strict bit_exact_nan and strict bit_exact_nan_fp_status are
 // unsupported.
 int rj_internal_arith_s_rndne_f32_gfx1250(uint64_t flags, uint64_t instruction_flags, uint32_t *d,
                                           uint32_t a, uint32_t *excp_flag_user) {

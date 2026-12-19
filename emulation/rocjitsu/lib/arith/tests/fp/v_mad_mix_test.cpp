@@ -3,6 +3,7 @@
 
 // Mixed MAD's FP32 intermediate, selected-half rounding, masks and aliases.
 #include "common/cpu.h"
+#include "common/semantics.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 #include <gtest/gtest.h>
@@ -20,7 +21,7 @@ template <int Lanes, int Half, typename Call> void check(Call call) {
   uint32_t a[Lanes], b[Lanes], c[Lanes], expected[Lanes], actual[Lanes];
   const uint32_t *ap = a, *bp = b, *cp = c;
   const uint64_t semantics[] = {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
-                                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT};
+                                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT};
   for (int batch = 0; batch < 8; ++batch) {
     for (int lane = 0; lane < Lanes; ++lane) {
       a[lane] = uint32_t(random()) << 1;
@@ -58,8 +59,8 @@ template <int Lanes, int Half, typename Call> void check(Call call) {
             expected[lane] = c[lane];
           }
           uint32_t *out = expected;
-          ASSERT_EQ(call(flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, Mask(-1), mode,
-                         out, ap, bp, cp, nullptr),
+          ASSERT_EQ(call(flags | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, Mask(-1), mode, out, ap, bp,
+                         cp, nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           if (!fp && !mode) {
             if constexpr (Half < 0) {
@@ -104,8 +105,7 @@ template <int Lanes, int Half, typename Call> void check(Call call) {
     uint32_t *out = actual;
     const uint32_t mode =
         RJ_INTERNAL_ARITH_MIX_F16_A | RJ_INTERNAL_ARITH_MIX_F16_B | RJ_INTERNAL_ARITH_MIX_F16_C;
-    ASSERT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, Mask(1), mode, out, ap, bp,
-                   cp, nullptr),
+    ASSERT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, Mask(1), mode, out, ap, bp, cp, nullptr),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ((actual[0] >> (Half * 16)) & 0xffffU, 0xe5a2U);
   }
@@ -140,9 +140,8 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     const uint32_t mode =
         RJ_INTERNAL_ARITH_MIX_F16_A | RJ_INTERNAL_ARITH_MIX_F16_B | RJ_INTERNAL_ARITH_MIX_F16_C;
     for (uint64_t cpu : cpus) {
-      for (uint64_t sem : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                           RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                           RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      for (uint64_t sem : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, rocjitsu::arith::test::kStrictNan,
+                           rocjitsu::arith::test::kStrictFpStatus}) {
         a[0] = 0x4782U;
         b[0] = 0xda00U;
         c[0] = 0x03e1U;
@@ -202,22 +201,21 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
                      Mask(1), mode, dp, ap, bp, cp, nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ((d[0] >> (Half * 16)) & 0xffffU, 0xe5a2U);
-      // DPP flags, reserved semantics, and invalid F16 input-denorm encoding return INVALID_FLAGS
+      // DPP flags, unknown global flags, and invalid F16 input-denorm encoding return INVALID_FLAGS
       // without modifying outputs.
       d[0] = 0xdeadbeefU;
-      EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, Mask(1),
-                     mode | (1ULL << 32), dp, ap, bp, cp, nullptr),
+      EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, Mask(1), mode | (1ULL << 32), dp,
+                     ap, bp, cp, nullptr),
                 RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
       EXPECT_EQ(d[0], 0xdeadbeefU);
-      EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(1),
-                     mode | (1ULL << 32), dp, ap, bp, cp, nullptr),
+      EXPECT_EQ(call(cpu | rocjitsu::arith::test::kStrictFpStatus, Mask(1), mode | (1ULL << 32), dp,
+                     ap, bp, cp, nullptr),
                 RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
       EXPECT_EQ(d[0], 0xdeadbeefU);
-      EXPECT_EQ(call(cpu | (4ULL << 16), Mask(1), mode, dp, ap, bp, cp, nullptr),
+      EXPECT_EQ(call(cpu | (1ULL << 63), Mask(1), mode, dp, ap, bp, cp, nullptr),
                 RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
       EXPECT_EQ(d[0], 0xdeadbeefU);
-      EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                         RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+      EXPECT_EQ(call(cpu | rocjitsu::arith::test::kStrictNan | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                          RJ_INTERNAL_ARITH_FP_INPUT_DENORMALS_F16_MASK,
                      Mask(1), mode, dp, ap, bp, cp, nullptr),
                 RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
@@ -234,7 +232,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
   check_half.template operator()<64, 1>(rj_internal_arith_v_mad_mixhi_f16_w64_gfx950);
 
   // FP32 mixed FMA honors guest rounding, symmetric and asymmetric denormal flushing,
-  // bit_exact_strict_with_fp_status zero-TRAPSTS execution, and IEEE=1 sNaN quieting vs IEEE=0
+  // bit_exact_nan_fp_status zero-TRAPSTS execution, and IEEE=1 sNaN quieting vs IEEE=0
   // sNaN preservation (MI350X wave2_3f and wave3c captures).
   for (uint64_t cpu : cpus) {
     uint32_t a[64]{}, b[64]{}, c[64]{}, d[64]{};
@@ -243,10 +241,10 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     a[0] = 0x3f800000U;
     b[0] = 0x3f800000U;
     c[0] = 0x33800000U; // 2^-24 tie: RNE -> 1.0, RTP -> nextafter(1.0, +inf)
-    ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx950(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                      RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_ROUND_UP,
-                  1ULL, 0, dp, ap, bp, cp, nullptr),
+    ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx950(cpu | rocjitsu::arith::test::kStrictNan |
+                                                             RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+                                                             RJ_INTERNAL_ARITH_FP_ROUND_UP,
+                                                         1ULL, 0, dp, ap, bp, cp, nullptr),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x3f800001U);
 
@@ -254,29 +252,27 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     a[0] = 0x80000000U;
     b[0] = 0xa526e039U;
     c[0] = 0x0052cc02U;
-    ASSERT_EQ(
-        rj_internal_arith_v_mad_mix_f32_w64_gfx950(
-            cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_INTERNAL_ARITH_FP_IEEE_MODE,
-            1ULL, 0, dp, ap, bp, cp, nullptr),
-        RJ_INTERNAL_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx950(cpu | rocjitsu::arith::test::kStrictNan |
+                                                             RJ_INTERNAL_ARITH_FP_IEEE_MODE,
+                                                         1ULL, 0, dp, ap, bp, cp, nullptr),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x0052cc02U);
     ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx950(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                      RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                  cpu | rocjitsu::arith::test::kStrictNan | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+                      RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                   1ULL, 0, dp, ap, bp, cp, nullptr),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x00000000U);
 
     // Asymmetric output-only (FP_DENORM_32=1) vs input-only (FP_DENORM_32=2) flushing on
-    // 0x00800000 * 0.5 + 0 = 0x00400000 across bit_exact_best_effort, bit_exact_strict, and
-    // bit_exact_strict_with_fp_status (MI350X wave3c).
+    // 0x00800000 * 0.5 + 0 = 0x00400000 across bit_exact, bit_exact_nan, and
+    // bit_exact_nan_fp_status (MI350X wave3c).
     a[0] = 0x00800000U;
     b[0] = 0x3f000000U;
     c[0] = 0U;
-    for (uint64_t sem : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-                         RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                         RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    for (uint64_t sem : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, rocjitsu::arith::test::kStrictNan,
+                         rocjitsu::arith::test::kStrictFpStatus}) {
       uint32_t status = 0xa5a55a5aU;
       ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx950(
                     cpu | sem | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
@@ -302,23 +298,20 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     c[0] = 0xbf2a33e3U;
     uint32_t status = 0x77777777U;
     ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx950(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                      RJ_INTERNAL_ARITH_FP_IEEE_MODE,
+                  cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_IEEE_MODE,
                   1ULL, 0, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x7fc00005U);
     EXPECT_EQ(status, 0x77777777U);
 
     ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx950(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, dp,
-                  ap, bp, cp, &status),
+                  cpu | rocjitsu::arith::test::kStrictFpStatus, 1ULL, 0, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x7f800005U);
     EXPECT_EQ(status, 0x77777777U);
 
     ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w32_gfx950(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1U, 0, dp, ap,
-                  bp, cp, &status),
+                  cpu | rocjitsu::arith::test::kStrictFpStatus, 1U, 0, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x7f800005U);
     EXPECT_EQ(status, 0x77777777U);
@@ -326,23 +319,20 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     // MI300X (gfx942) matches MI350X across exact modes 1-3, asymmetric denormals, IEEE=0/1 sNaN,
     // and zero TRAPSTS.
     ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                      RJ_INTERNAL_ARITH_FP_IEEE_MODE,
+                  cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_IEEE_MODE,
                   1ULL, 0, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x7fc00005U);
     EXPECT_EQ(status, 0x77777777U);
 
     ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, dp,
-                  ap, bp, cp, &status),
+                  cpu | rocjitsu::arith::test::kStrictFpStatus, 1ULL, 0, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x7f800005U);
     EXPECT_EQ(status, 0x77777777U);
 
     ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w32_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1U, 0, dp, ap,
-                  bp, cp, &status),
+                  cpu | rocjitsu::arith::test::kStrictFpStatus, 1U, 0, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x7f800005U);
     EXPECT_EQ(status, 0x77777777U);
@@ -351,8 +341,8 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     b[0] = 0x3f000000U;
     c[0] = 0U;
     ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                      RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS,
+                  cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+                      RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS,
                   1ULL, 0, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x00400000U);
@@ -372,8 +362,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     c[0] = 0U;
     status = 0U;
     ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                      RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+                  cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
                   1ULL, kAllF16, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
@@ -381,8 +370,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     EXPECT_EQ(status, 0U);
 
     ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                      RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+                  cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                       RJ_INTERNAL_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16,
                   1ULL, kAllF16, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
@@ -390,7 +378,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     EXPECT_EQ(status, 0U);
 
     ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                  cpu | rocjitsu::arith::test::kStrictFpStatus |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
@@ -400,7 +388,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     EXPECT_EQ(status, 0U);
 
     ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                  cpu | rocjitsu::arith::test::kStrictFpStatus |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
                   1ULL, kAllF16, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
@@ -409,7 +397,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
 
     // Inferred single-bit IEEE=0 MODE=0x070 expectation (FP16 input denorms preserved, IEEE=0).
     ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                  cpu | rocjitsu::arith::test::kStrictFpStatus |
                       RJ_INTERNAL_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16,
                   1ULL, kAllF16, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
@@ -425,8 +413,8 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     c[0] = 0U;
     d[0] = 0xabcd0000U;
     ASSERT_EQ(rj_internal_arith_v_mad_mixlo_f16_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                      RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                  cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+                      RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
                   1ULL, kAllF16, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
@@ -434,8 +422,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     EXPECT_EQ(status, 0U);
 
     ASSERT_EQ(rj_internal_arith_v_mad_mixlo_f16_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                      RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+                  cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
                   1ULL, kAllF16, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
@@ -443,7 +430,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     EXPECT_EQ(status, 0U);
 
     ASSERT_EQ(rj_internal_arith_v_mad_mixlo_f16_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                  cpu | rocjitsu::arith::test::kStrictFpStatus |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
                       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
@@ -453,7 +440,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     EXPECT_EQ(status, 0U);
 
     ASSERT_EQ(rj_internal_arith_v_mad_mixlo_f16_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                  cpu | rocjitsu::arith::test::kStrictFpStatus |
                       RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
                   1ULL, kAllF16, dp, ap, bp, cp, &status),
@@ -464,7 +451,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     // Inferred single-bit IEEE=0 MODE=0x0b0 expectation (FP16 output denorms preserved while FP16
     // input denorms are flushed, IEEE=0).
     ASSERT_EQ(rj_internal_arith_v_mad_mixlo_f16_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                  cpu | rocjitsu::arith::test::kStrictFpStatus |
                       RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
                   1ULL, kAllF16, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
@@ -477,8 +464,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     b[0] = 0x7f800005U;
     c[0] = 0U;
     ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, dp,
-                  ap, bp, cp, &status),
+                  cpu | rocjitsu::arith::test::kStrictFpStatus, 1ULL, 0, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x7f800005U);
     EXPECT_EQ(status, 0U);
@@ -486,8 +472,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     a[0] = 0x7f800005U;
     b[0] = 0U;
     ASSERT_EQ(rj_internal_arith_v_mad_mix_f32_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, dp,
-                  ap, bp, cp, &status),
+                  cpu | rocjitsu::arith::test::kStrictFpStatus, 1ULL, 0, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(d[0], 0x7f800005U);
     EXPECT_EQ(status, 0U);
@@ -499,8 +484,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     c[0] = 0x3c00U;
     d[0] = 0x12340000U;
     ASSERT_EQ(rj_internal_arith_v_mad_mixlo_f16_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                      RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+                  cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                       RJ_INTERNAL_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16,
                   1ULL, kAllF16, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
@@ -508,8 +492,8 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     EXPECT_EQ(status, 0U);
 
     ASSERT_EQ(rj_internal_arith_v_mad_mixlo_f16_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                      RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_ROUND_UP |
+                  cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+                      RJ_INTERNAL_ARITH_FP_ROUND_UP |
                       RJ_INTERNAL_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16,
                   1ULL, kAllF16, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
@@ -523,8 +507,7 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     c[0] = 0U;
     d[0] = 0x56780000U;
     ASSERT_EQ(rj_internal_arith_v_mad_mixlo_f16_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                      RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+                  cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                       RJ_INTERNAL_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16,
                   1ULL, kAllF16, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);
@@ -532,8 +515,8 @@ TEST(MixedMad, Gfx950ExactAndContracts) {
     EXPECT_EQ(status, 0U);
 
     ASSERT_EQ(rj_internal_arith_v_mad_mixlo_f16_w64_gfx942(
-                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                      RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP16_OVFL |
+                  cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+                      RJ_INTERNAL_ARITH_FP16_OVFL |
                       RJ_INTERNAL_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16,
                   1ULL, kAllF16, dp, ap, bp, cp, &status),
               RJ_INTERNAL_ARITH_SUCCESS);

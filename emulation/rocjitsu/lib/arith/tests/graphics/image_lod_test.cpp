@@ -68,8 +68,8 @@ TEST(ImageGetLod, Arithmetic) {
             const int status =
                 lanes == 32 ? w32(cpu | semantics, uint32_t(exec_mask), 0, d, inputs, &control)
                             : w64(cpu | semantics, exec_mask, 0, d, inputs, &control);
-            const bool supported =
-                !gfx10 || semantics < RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+            const bool supported = !gfx10 || !(semantics & RJ_INTERNAL_ARITH_STRICT) ||
+                                   !(semantics & RJ_INTERNAL_ARITH_SEMANTICS_MASK);
             ASSERT_EQ(status, supported ? RJ_INTERNAL_ARITH_SUCCESS
                                         : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             for (int i = 0; i < 2; ++i) {

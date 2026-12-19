@@ -6,6 +6,7 @@
 
 #include "common/cpu.h"
 #include "common/registers.h"
+#include "common/semantics.h"
 #include "fp/reference.h"
 #include "fp/selection_test.h"
 #include "rj_arith/detail/rj_arith_common.h"
@@ -51,8 +52,8 @@ void check(Call call, int operation) {
         write_fp(r.v + source * 2, 1, Width, infinity | quiet | (source + 1));
         write_fp(r.v + source * 2, 2, Width, infinity | (source + 1));
       }
-      uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
-                       (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
+      uint64_t flags =
+          cpu | rocjitsu::arith::test::kStrictNan | (ieee ? RJ_INTERNAL_ARITH_FP_IEEE_MODE : 0);
       ASSERT_EQ(call(flags, 7, 0, r.v[6], r.v[0], r.v[2], r.v[4], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(read_fp(r.v + 6, 0, Width),
@@ -131,9 +132,8 @@ template <int Lanes, class Call> void check_propagating(Call call, bool maximum)
   // INVALID on lane 3 when DX10_CLAMP and CLAMP are inactive, regardless of encoded OMOD.
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
-          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+         {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT,
+          rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
       for (bool ieee : {false, true}) {
         for (bool flush : {false, true}) {
           for (bool preserve_nan : {false, true}) {
@@ -155,8 +155,7 @@ template <int Lanes, class Call> void check_propagating(Call call, bool maximum)
                   r.v[source][lane] = sources[source][lane];
                 }
               }
-              const bool report =
-                  semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+              const bool report = semantics == rocjitsu::arith::test::kStrictFpStatus;
               uint32_t status = 0x80U;
               ASSERT_EQ(
                   call(flags, 15, omod, r.v[3], r.v[0], r.v[1], r.v[2], report ? &status : nullptr),
@@ -185,13 +184,13 @@ template <int Lanes, class Call> void check_propagating(Call call, bool maximum)
   }
   Registers<4, Lanes> r;
   uint32_t status = 0x80U;
-  EXPECT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1,
-                 RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[3], r.v[0], r.v[1], r.v[2], nullptr),
+  EXPECT_EQ(call(rocjitsu::arith::test::kStrictFpStatus, 1, RJ_INTERNAL_ARITH_ALU_OMOD_2, r.v[3],
+                 r.v[0], r.v[1], r.v[2], nullptr),
             RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
   constexpr uint64_t dpp8 =
       RJ_INTERNAL_ARITH_DPP8 | (0x53977ULL << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT);
-  EXPECT_EQ(call(RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1, dpp8, r.v[3],
-                 r.v[0], r.v[1], r.v[2], &status),
+  EXPECT_EQ(call(rocjitsu::arith::test::kStrictFpStatus, 1, dpp8, r.v[3], r.v[0], r.v[1], r.v[2],
+                 &status),
             RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
   EXPECT_EQ(status, 0x80U);
 }
@@ -212,8 +211,8 @@ TEST(FpCdnaTernarySelection, PropagatingF32Wave64) {
 TEST(FpCdnaTernarySelection, Gfx950TrapstsUngatedPropagatingAndLegacy) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
-    const uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                           RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
+    const uint64_t flags =
+        cpu | rocjitsu::arith::test::kStrictFpStatus | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF;
     Registers<4, 64> r;
     // (-0.5, -max_subnorm, -sNaN) -> quieted C, INVALID | INPUT_DENORM (0x03), even under mul:2.
     r.v[0][0] = 0xbf000000U;

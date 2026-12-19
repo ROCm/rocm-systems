@@ -34,10 +34,11 @@ inline constexpr uint64_t kLdexpStartLaneMask = 63ULL << 56;
 // Public flags occupy the low 26 bits, so the packed fields cannot collide
 // with a control a caller supplied. A new public flag up here breaks this.
 inline constexpr uint64_t kLdexpPublicFlags =
-    RJ_INTERNAL_CPU_LEVEL_MASK | RJ_INTERNAL_CPU_FEATURES_MASK | RJ_INTERNAL_ARITH_SEMANTICS_MASK |
-    RJ_INTERNAL_ARITH_FP16_OVFL | RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
-    RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
-    RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF | RJ_INTERNAL_ARITH_FP_ROUND_MASK;
+    RJ_INTERNAL_CPU_LEVEL_MASK | RJ_INTERNAL_CPU_FEATURES_MASK | RJ_INTERNAL_ARITH_STRICT |
+    RJ_INTERNAL_ARITH_SEMANTICS_MASK | RJ_INTERNAL_ARITH_FP16_OVFL |
+    RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+    RJ_INTERNAL_ARITH_FP_IEEE_MODE | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
+    RJ_INTERNAL_ARITH_FP_ROUND_MASK;
 static_assert(((kLdexpQuietSnanFlag | kLdexpStartLaneMask) & kLdexpPublicFlags) == 0,
               "packed LDEXP fields must not overlap any public flag");
 

@@ -164,7 +164,7 @@ using FloatCompare64Function = int (*)(uint64_t, uint64_t, uint64_t, uint64_t *,
 // with DX10_CLAMP == 0.
 inline bool gfx950_constant_compare_reads_inputs(uint64_t flags, bool dx10_clamp) {
   const uint64_t semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  return !dx10_clamp && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+  return !dx10_clamp && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN_FP_STATUS;
 }
 
 // Report fresh causes separately from sticky state so repeated exceptions still

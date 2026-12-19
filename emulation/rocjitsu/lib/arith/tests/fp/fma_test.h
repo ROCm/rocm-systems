@@ -139,7 +139,7 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true, bool rdna3_statu
             std::array<uint32_t, 3>{0x80ffffffU, RJ_INTERNAL_ARITH_ALU_OMOD_HALF, 0x80000000U},
             std::array<uint32_t, 3>{0x3fc00000U, RJ_INTERNAL_ARITH_ALU_OMOD_4, 0x40c00000U}}) {
         for (uint64_t semantics :
-             {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+             {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, rocjitsu::arith::test::kStrictNan}) {
           Registers r{};
           r.v[0][0] = sample[0];
           r.v[2][0] = 0x3f800000U;
@@ -172,8 +172,7 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true, bool rdna3_statu
                               r.template operand<Width / 32>(aliasing_offset),
                               r.template operand<Width / 32>(0), r.template operand<Width / 32>(2),
                               r.template operand<Width / 32>(4), &fp_status);
-            if (Width != 64 &&
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+            if (Width != 64 && semantics == rocjitsu::arith::test::kStrictFpStatus &&
                 !reports_status) {
               EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
@@ -183,16 +182,14 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true, bool rdna3_statu
             // FP32 and FP64 support exact numeric results on this domain on both
             // architectures; loose-only entry points reject them. FP64 has separate captured status
             // goldens.
-            if (!exact && semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+            if (!exact && semantics == rocjitsu::arith::test::kStrictNan) {
               EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
               continue;
             }
             ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
-            const bool reporting =
-                exec_mask &&
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+            const bool reporting = exec_mask && semantics == rocjitsu::arith::test::kStrictFpStatus;
             if (reporting && Width == 64 && gfx12 &&
                 !(instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP)) {
               EXPECT_EQ(fp_status & ~0x3bu, 0x80000000U);

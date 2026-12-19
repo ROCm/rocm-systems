@@ -19,7 +19,7 @@ inline int resolve_frexp_flags(uint64_t &flags, uint64_t exec, uint64_t modifier
                   !(flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)))) {
     flags = without_fp_status(flags);
   }
-  return validate_semantics(flags);
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

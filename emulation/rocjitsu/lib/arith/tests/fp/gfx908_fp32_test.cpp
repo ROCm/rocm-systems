@@ -70,7 +70,7 @@ template <bool Multiply, int Lanes, typename Call> void check_causes(Call call) 
               uint32_t status = 0x80000000;
               const int error = call(flags, exec_mask, sample.modifiers, result.v[aliasing_offset],
                                      result.v[0], result.v[1], &status);
-              if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+              if (semantics == rocjitsu::arith::test::kStrictFpStatus) {
                 EXPECT_EQ(error, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
                 result.expect_preserved(input, 0, 0);
                 EXPECT_EQ(status, 0x80000000U);
@@ -82,8 +82,8 @@ template <bool Multiply, int Lanes, typename Call> void check_causes(Call call) 
               for (int lane = 1; lane < Lanes - 1; ++lane) {
                 EXPECT_EQ(result.v[aliasing_offset][lane], input.v[aliasing_offset][lane]);
               }
-              EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, Mask(0), 0,
-                             nullptr, nullptr, nullptr, nullptr),
+              EXPECT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, Mask(0), 0, nullptr,
+                             nullptr, nullptr, nullptr),
                         RJ_INTERNAL_ARITH_SUCCESS);
               EXPECT_EQ(call(flags, exec_mask, sample.modifiers, result.v[2], input.v[0],
                              input.v[1], nullptr),
@@ -106,8 +106,8 @@ template <bool Multiply, int Lanes, typename Call> void check_causes(Call call) 
           RJ_INTERNAL_ARITH_DPP16 | (0xe4ULL << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT) |
           RJ_INTERNAL_ARITH_DPP_BANK_MASK |
           (enabled_row ? 1ULL << (RJ_INTERNAL_ARITH_DPP_ROW_SHIFT + Lanes / 16 - 1) : 0);
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, ~Mask(0), dpp,
-                     result.v[2], input.v[0], input.v[1], &status),
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT, ~Mask(0), dpp, result.v[2],
+                     input.v[0], input.v[1], &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(status, 0x80000000U);
       for (int lane = 0; lane < Lanes - 16; ++lane) {

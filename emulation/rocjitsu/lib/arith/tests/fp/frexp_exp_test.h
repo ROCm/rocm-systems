@@ -118,7 +118,7 @@ void check_frexp_exp(Call call) {
   if constexpr (Width == 16) {
     for (uint64_t cpu : cpu_levels) {
       for (uint64_t semantics :
-           {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+           {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, rocjitsu::arith::test::kStrictNan}) {
         for (bool flush : {false, true}) {
           Registers r;
           r.v[0][0] = 0x0001U;
@@ -147,8 +147,7 @@ void check_frexp_exp(Call call) {
 
             int result = call(flags, exec_mask, instruction_flags, r.v[aliasing_offset],
                               r.template operand < Width == 64 ? 2 : 1 > (0), &fp_status);
-            if (!Reports &&
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (!Reports && semantics == rocjitsu::arith::test::kStrictFpStatus) {
               EXPECT_EQ(result, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
@@ -157,7 +156,7 @@ void check_frexp_exp(Call call) {
             ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
             uint32_t expected_status = 0x80000000U;
             if (Reports && !(instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) &&
-                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+                semantics == rocjitsu::arith::test::kStrictFpStatus) {
               for (int lane = 0; lane < Lanes; ++lane) {
                 if (!(exec_mask >> lane & 1)) {
                   continue;

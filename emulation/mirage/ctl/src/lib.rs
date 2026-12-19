@@ -870,7 +870,7 @@ pub struct RunArgs {
     #[arg(long, value_name = "MODE", value_parser = ["on", "off", "all"])]
     wait_checking: Option<String>,
     /// Prefer bit-exact CPU arithmetic for instructions handled by rj-arith,
-    /// allowing approximate fallback where unsupported (bit_exact_best_effort).
+    /// allowing approximate fallback where unsupported (bit_exact, strict=false).
     /// Overrides the profile/JSON policy when enabled; use JSON for strict modes.
     #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", default_value = "false", action = clap::ArgAction::Set)]
     bit_exact: bool,
@@ -2148,9 +2148,10 @@ const CONFIG_SECTIONS: [&str; 2] = ["vm", "topology"];
 const CPU_THREAD_BUDGET_OPTION: &str = "cpu_thread_budget";
 const WAIT_CHECKING_OPTION: &str = "wait_checking";
 const ARITHMETIC_SEMANTICS_OPTION: &str = "arithmetic_semantics";
+const ARITHMETIC_STRICT_OPTION: &str = "arithmetic_strict";
 
 fn is_profile_arithmetic_option(key: &str) -> bool {
-    matches!(key, "arithmetic_semantics" | "arithmetic_strict")
+    matches!(key, ARITHMETIC_SEMANTICS_OPTION | ARITHMETIC_STRICT_OPTION)
 }
 
 /// Resolve `--config <path>` to an absolute path, having checked that it
@@ -2240,17 +2241,13 @@ fn apply_profile_overrides(
     );
     // A saved arithmetic policy applies even when there are no CLI overrides.
     // Validate it against the backend selected for this run before returning a reference.
-    if profile
-        .emulator
-        .options
-        .contains_key(ARITHMETIC_SEMANTICS_OPTION)
-        && let Some(spec) = find_emulator(backend)
-    {
-        check_option_keys(
-            &spec.name,
-            &option_names(&spec),
-            &[ARITHMETIC_SEMANTICS_OPTION.to_owned()],
-        )?;
+    if let Some(spec) = find_emulator(backend) {
+        let saved = [ARITHMETIC_SEMANTICS_OPTION, ARITHMETIC_STRICT_OPTION]
+            .into_iter()
+            .filter(|key| profile.emulator.options.contains_key(*key))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        check_option_keys(&spec.name, &option_names(&spec), &saved)?;
     }
 
     if a.image.is_none()
@@ -4087,7 +4084,7 @@ mod tests {
     fn bit_exact_is_a_session_flag_and_generic_arithmetic_options_are_rejected() {
         for (flag, enabled) in [("--bit-exact", true), ("--bit-exact=false", false)] {
             let mut profile = sample_profile();
-            let saved = SimpleValue::String("bit_exact_strict".into());
+            let saved = SimpleValue::String("bit_exact_nan".into());
             profile
                 .emulator
                 .options

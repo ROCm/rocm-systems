@@ -44,8 +44,8 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
                                    scale_a, scale_b);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+    return error;
   }
   const bool clamp_overflow = Scaled && (flags & RJ_INTERNAL_ARITH_FP16_OVFL);
 #if defined(RJ_ARITH_HAVE_AVX512VNNI)

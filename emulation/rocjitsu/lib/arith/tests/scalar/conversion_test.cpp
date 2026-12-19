@@ -3,6 +3,7 @@
 
 // Tests for scalar integer/FP conversions and packed FP16 results.
 
+#include "common/semantics.h"
 #include "scalar/fp_helpers.h"
 #include <algorithm>
 #include <limits>
@@ -196,8 +197,8 @@ TEST(ScalarConversionGfx1250, ArithmeticAndPolicy) {
       uint64_t flags = semantics | RJ_INTERNAL_ARITH_FP16_OVFL;
 
       uint32_t d = test.input, status = 0x80000040U;
-      bool strict = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                    semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      bool strict = semantics == rocjitsu::arith::test::kStrictNan ||
+                    semantics == rocjitsu::arith::test::kStrictFpStatus;
       ASSERT_EQ(test.call(flags, 0, &d, d, &status),
                 strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(d, strict ? test.input : test.expected);
@@ -224,8 +225,8 @@ TEST(ScalarConversionGfx1250, ArithmeticAndPolicy) {
       uint64_t flags = semantics;
 
       uint32_t d = test.a, status = 0x80000040U;
-      bool strict = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                    semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      bool strict = semantics == rocjitsu::arith::test::kStrictNan ||
+                    semantics == rocjitsu::arith::test::kStrictFpStatus;
       ASSERT_EQ(rj_internal_arith_s_cvt_pk_rtz_f16_f32_gfx1250(flags, 0, &d, d, test.b, &status),
                 strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(d, strict ? test.a : test.expected);

@@ -85,9 +85,10 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, cons
     return error;
   }
   // No MI455X capture sets CLAMP on FP8/BF8 narrowing; looser modes keep the inherited model.
-  if ((mode & RJ_INTERNAL_ARITH_ALU_CLAMP) &&
-      (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  if ((mode & RJ_INTERNAL_ARITH_ALU_CLAMP)) {
+    if (int error = rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+      return error;
+    }
   }
   mode &= ~uint64_t(RJ_INTERNAL_ARITH_ALU_CLAMP);
   if (!exec_mask) {
@@ -254,9 +255,6 @@ Fp8NarrowPolicy gfx1250_half_fp8_policy(uint64_t mode) {
 int rj_internal_arith_v_cvt_pk_fp8_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                            uint32_t *d, const uint32_t *a, const uint32_t *b,
                                            uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return convert<false, false, false, true, true>(flags, exec_mask, mode, d, a, b,
                                                   Fp8NarrowPolicy::Gfx12, excp_flag_user);
 }
@@ -267,9 +265,6 @@ int rj_internal_arith_v_cvt_pk_fp8_f32_w32(uint64_t flags, uint32_t exec_mask, u
 int rj_internal_arith_v_cvt_pk_bf8_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                            uint32_t *d, const uint32_t *a, const uint32_t *b,
                                            uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return convert<true, false, false, false, true>(flags, exec_mask, mode, d, a, b,
                                                   Fp8NarrowPolicy::Gfx12, excp_flag_user);
 }
@@ -280,9 +275,6 @@ int rj_internal_arith_v_cvt_pk_bf8_f32_w32(uint64_t flags, uint32_t exec_mask, u
 int rj_internal_arith_v_cvt_sr_fp8_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                            uint32_t *d, const uint32_t *a, const uint32_t *b,
                                            uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return convert<false, true, false, false, true>(flags, exec_mask, mode, d, a, b,
                                                   Fp8NarrowPolicy::Gfx12, excp_flag_user);
 }
@@ -293,9 +285,6 @@ int rj_internal_arith_v_cvt_sr_fp8_f32_w32(uint64_t flags, uint32_t exec_mask, u
 int rj_internal_arith_v_cvt_sr_bf8_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                            uint32_t *d, const uint32_t *a, const uint32_t *b,
                                            uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return convert<true, true, false, false, true>(flags, exec_mask, mode, d, a, b,
                                                  Fp8NarrowPolicy::Gfx12, excp_flag_user);
 }
@@ -306,9 +295,6 @@ int rj_internal_arith_v_cvt_sr_bf8_f32_w32(uint64_t flags, uint32_t exec_mask, u
 int rj_internal_arith_v_cvt_pk_fp8_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                            uint32_t *d, const uint32_t *a, const uint32_t *b,
                                            uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return convert_wave64<false, false, false, true, true>(flags, exec_mask, mode, d, a, b,
                                                          Fp8NarrowPolicy::Gfx12, excp_flag_user);
 }
@@ -319,9 +305,6 @@ int rj_internal_arith_v_cvt_pk_fp8_f32_w64(uint64_t flags, uint64_t exec_mask, u
 int rj_internal_arith_v_cvt_pk_bf8_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                            uint32_t *d, const uint32_t *a, const uint32_t *b,
                                            uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return convert_wave64<true, false, false, false, true>(flags, exec_mask, mode, d, a, b,
                                                          Fp8NarrowPolicy::Gfx12, excp_flag_user);
 }
@@ -332,9 +315,6 @@ int rj_internal_arith_v_cvt_pk_bf8_f32_w64(uint64_t flags, uint64_t exec_mask, u
 int rj_internal_arith_v_cvt_sr_fp8_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                            uint32_t *d, const uint32_t *a, const uint32_t *b,
                                            uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return convert_wave64<false, true, false, false, true>(flags, exec_mask, mode, d, a, b,
                                                          Fp8NarrowPolicy::Gfx12, excp_flag_user);
 }
@@ -345,9 +325,6 @@ int rj_internal_arith_v_cvt_sr_fp8_f32_w64(uint64_t flags, uint64_t exec_mask, u
 int rj_internal_arith_v_cvt_sr_bf8_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                            uint32_t *d, const uint32_t *a, const uint32_t *b,
                                            uint32_t *excp_flag_user) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return convert_wave64<true, true, false, false, true>(flags, exec_mask, mode, d, a, b,
                                                         Fp8NarrowPolicy::Gfx12, excp_flag_user);
 }
@@ -357,9 +334,6 @@ int rj_internal_arith_v_cvt_sr_bf8_f32_w64(uint64_t flags, uint64_t exec_mask, u
 int rj_internal_arith_v_cvt_pk_fp8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                                   uint32_t *d, const uint32_t *a,
                                                   const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Fnuz;
   return convert<false, false>(flags, exec_mask, cdna_narrow_mode<false>(mode, policy), d, a, b,
                                policy);
@@ -370,9 +344,6 @@ int rj_internal_arith_v_cvt_pk_fp8_f32_w32_gfx942(uint64_t flags, uint32_t exec_
 int rj_internal_arith_v_cvt_pk_fp8_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                                   uint32_t *d, const uint32_t *a,
                                                   const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Fnuz;
   return convert_wave64<false, false>(flags, exec_mask, cdna_narrow_mode<false>(mode, policy), d, a,
                                       b, policy);
@@ -383,9 +354,6 @@ int rj_internal_arith_v_cvt_pk_fp8_f32_w64_gfx942(uint64_t flags, uint64_t exec_
 int rj_internal_arith_v_cvt_sr_fp8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                                   uint32_t *d, const uint32_t *a,
                                                   const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Fnuz;
   return convert<false, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy), d, a, b,
                               policy);
@@ -396,9 +364,6 @@ int rj_internal_arith_v_cvt_sr_fp8_f32_w32_gfx942(uint64_t flags, uint32_t exec_
 int rj_internal_arith_v_cvt_sr_fp8_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                                   uint32_t *d, const uint32_t *a,
                                                   const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Fnuz;
   return convert_wave64<false, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy), d, a,
                                      b, policy);
@@ -409,9 +374,6 @@ int rj_internal_arith_v_cvt_sr_fp8_f32_w64_gfx942(uint64_t flags, uint64_t exec_
 int rj_internal_arith_v_cvt_pk_bf8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                                   uint32_t *d, const uint32_t *a,
                                                   const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Fnuz;
   return convert<true, false>(flags, exec_mask, cdna_narrow_mode<false>(mode, policy), d, a, b,
                               policy);
@@ -422,9 +384,6 @@ int rj_internal_arith_v_cvt_pk_bf8_f32_w32_gfx942(uint64_t flags, uint32_t exec_
 int rj_internal_arith_v_cvt_pk_bf8_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                                   uint32_t *d, const uint32_t *a,
                                                   const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Fnuz;
   return convert_wave64<true, false>(flags, exec_mask, cdna_narrow_mode<false>(mode, policy), d, a,
                                      b, policy);
@@ -435,9 +394,6 @@ int rj_internal_arith_v_cvt_pk_bf8_f32_w64_gfx942(uint64_t flags, uint64_t exec_
 int rj_internal_arith_v_cvt_sr_bf8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                                   uint32_t *d, const uint32_t *a,
                                                   const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Fnuz;
   return convert<true, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy), d, a, b,
                              policy);
@@ -448,9 +404,6 @@ int rj_internal_arith_v_cvt_sr_bf8_f32_w32_gfx942(uint64_t flags, uint32_t exec_
 int rj_internal_arith_v_cvt_sr_bf8_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                                   uint32_t *d, const uint32_t *a,
                                                   const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Fnuz;
   return convert_wave64<true, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy), d, a, b,
                                     policy);
@@ -461,9 +414,6 @@ int rj_internal_arith_v_cvt_sr_bf8_f32_w64_gfx942(uint64_t flags, uint64_t exec_
 int rj_internal_arith_v_cvt_pk_fp8_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                                   uint32_t *d, const uint32_t *a,
                                                   const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Gfx950;
   return convert<false, false>(flags, exec_mask, cdna_narrow_mode<false>(mode, policy), d, a, b,
                                policy);
@@ -474,9 +424,6 @@ int rj_internal_arith_v_cvt_pk_fp8_f32_w32_gfx950(uint64_t flags, uint32_t exec_
 int rj_internal_arith_v_cvt_pk_fp8_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                                   uint32_t *d, const uint32_t *a,
                                                   const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Gfx950;
   return convert_wave64<false, false>(flags, exec_mask, cdna_narrow_mode<false>(mode, policy), d, a,
                                       b, policy);
@@ -487,9 +434,6 @@ int rj_internal_arith_v_cvt_pk_fp8_f32_w64_gfx950(uint64_t flags, uint64_t exec_
 int rj_internal_arith_v_cvt_sr_fp8_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                                   uint32_t *d, const uint32_t *a,
                                                   const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Gfx950;
   return convert<false, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy), d, a, b,
                               policy);
@@ -500,9 +444,6 @@ int rj_internal_arith_v_cvt_sr_fp8_f32_w32_gfx950(uint64_t flags, uint32_t exec_
 int rj_internal_arith_v_cvt_sr_fp8_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                                   uint32_t *d, const uint32_t *a,
                                                   const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Gfx950;
   return convert_wave64<false, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy), d, a,
                                      b, policy);
@@ -513,9 +454,6 @@ int rj_internal_arith_v_cvt_sr_fp8_f32_w64_gfx950(uint64_t flags, uint64_t exec_
 int rj_internal_arith_v_cvt_pk_bf8_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                                   uint32_t *d, const uint32_t *a,
                                                   const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Gfx950;
   return convert<true, false>(flags, exec_mask, cdna_narrow_mode<false>(mode, policy), d, a, b,
                               policy);
@@ -526,9 +464,6 @@ int rj_internal_arith_v_cvt_pk_bf8_f32_w32_gfx950(uint64_t flags, uint32_t exec_
 int rj_internal_arith_v_cvt_pk_bf8_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                                   uint32_t *d, const uint32_t *a,
                                                   const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Gfx950;
   return convert_wave64<true, false>(flags, exec_mask, cdna_narrow_mode<false>(mode, policy), d, a,
                                      b, policy);
@@ -539,9 +474,6 @@ int rj_internal_arith_v_cvt_pk_bf8_f32_w64_gfx950(uint64_t flags, uint64_t exec_
 int rj_internal_arith_v_cvt_sr_bf8_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                                   uint32_t *d, const uint32_t *a,
                                                   const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Gfx950;
   return convert<true, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy), d, a, b,
                              policy);
@@ -552,9 +484,6 @@ int rj_internal_arith_v_cvt_sr_bf8_f32_w32_gfx950(uint64_t flags, uint32_t exec_
 int rj_internal_arith_v_cvt_sr_bf8_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                                   uint32_t *d, const uint32_t *a,
                                                   const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Gfx950;
   return convert_wave64<true, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy), d, a, b,
                                     policy);
@@ -564,9 +493,6 @@ int rj_internal_arith_v_cvt_sr_bf8_f32_w64_gfx950(uint64_t flags, uint64_t exec_
 int rj_internal_arith_v_cvt_pk_fp8_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a,
                                                    const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy =
       mode & RJ_INTERNAL_ARITH_ALU_CLAMP ? Fp8NarrowPolicy::E5M3 : Fp8NarrowPolicy::Gfx1250;
   if (policy == Fp8NarrowPolicy::Gfx1250) {
@@ -581,9 +507,6 @@ int rj_internal_arith_v_cvt_pk_fp8_f32_w32_gfx1250(uint64_t flags, uint32_t exec
 int rj_internal_arith_v_cvt_pk_fp8_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a,
                                                    const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy =
       mode & RJ_INTERNAL_ARITH_ALU_CLAMP ? Fp8NarrowPolicy::E5M3 : Fp8NarrowPolicy::Gfx1250;
   if (policy == Fp8NarrowPolicy::Gfx1250) {
@@ -598,9 +521,6 @@ int rj_internal_arith_v_cvt_pk_fp8_f32_w64_gfx1250(uint64_t flags, uint64_t exec
 int rj_internal_arith_v_cvt_sr_fp8_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a,
                                                    const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy =
       mode & RJ_INTERNAL_ARITH_ALU_CLAMP ? Fp8NarrowPolicy::E5M3 : Fp8NarrowPolicy::Gfx1250;
   return convert<false, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy), d, a, b,
@@ -611,9 +531,6 @@ int rj_internal_arith_v_cvt_sr_fp8_f32_w32_gfx1250(uint64_t flags, uint32_t exec
 int rj_internal_arith_v_cvt_sr_fp8_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a,
                                                    const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy =
       mode & RJ_INTERNAL_ARITH_ALU_CLAMP ? Fp8NarrowPolicy::E5M3 : Fp8NarrowPolicy::Gfx1250;
   return convert_wave64<false, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy), d, a,
@@ -624,9 +541,6 @@ int rj_internal_arith_v_cvt_sr_fp8_f32_w64_gfx1250(uint64_t flags, uint64_t exec
 int rj_internal_arith_v_cvt_pk_bf8_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a,
                                                    const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return convert<true, false>(flags, exec_mask,
                               cdna_narrow_mode<false>(mode, Fp8NarrowPolicy::Gfx1250), d, a, b,
                               Fp8NarrowPolicy::Gfx1250);
@@ -636,9 +550,6 @@ int rj_internal_arith_v_cvt_pk_bf8_f32_w32_gfx1250(uint64_t flags, uint32_t exec
 int rj_internal_arith_v_cvt_pk_bf8_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a,
                                                    const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return convert_wave64<true, false>(flags, exec_mask,
                                      cdna_narrow_mode<false>(mode, Fp8NarrowPolicy::Gfx1250), d, a,
                                      b, Fp8NarrowPolicy::Gfx1250);
@@ -648,9 +559,6 @@ int rj_internal_arith_v_cvt_pk_bf8_f32_w64_gfx1250(uint64_t flags, uint64_t exec
 int rj_internal_arith_v_cvt_sr_bf8_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a,
                                                    const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return convert<true, true>(flags, exec_mask,
                              cdna_narrow_mode<true>(mode, Fp8NarrowPolicy::Gfx1250), d, a, b,
                              Fp8NarrowPolicy::Gfx1250);
@@ -660,9 +568,6 @@ int rj_internal_arith_v_cvt_sr_bf8_f32_w32_gfx1250(uint64_t flags, uint32_t exec
 int rj_internal_arith_v_cvt_sr_bf8_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a,
                                                    const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   return convert_wave64<true, true>(flags, exec_mask,
                                     cdna_narrow_mode<true>(mode, Fp8NarrowPolicy::Gfx1250), d, a, b,
                                     Fp8NarrowPolicy::Gfx1250);
@@ -712,9 +617,6 @@ int rj_internal_arith_v_cvt_sr_bf8_f16_w64(uint64_t flags, uint64_t exec_mask, u
 // Narrow both FP16 halves of A with gfx1250 rules; preserve unselected bits and lanes.
 int rj_internal_arith_v_cvt_pk_fp8_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = gfx1250_half_fp8_policy(mode);
   return convert<false, false, true>(flags, exec_mask, cdna_narrow_mode<false>(mode, policy), d, a,
                                      nullptr, policy);
@@ -723,9 +625,6 @@ int rj_internal_arith_v_cvt_pk_fp8_f16_w32_gfx1250(uint64_t flags, uint32_t exec
 // Narrow both FP16 halves of A with gfx1250 rules; preserve unselected bits and lanes.
 int rj_internal_arith_v_cvt_pk_fp8_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = gfx1250_half_fp8_policy(mode);
   return convert_wave64<false, false, true>(flags, exec_mask, cdna_narrow_mode<false>(mode, policy),
                                             d, a, nullptr, policy);
@@ -736,9 +635,6 @@ int rj_internal_arith_v_cvt_pk_fp8_f16_w64_gfx1250(uint64_t flags, uint64_t exec
 int rj_internal_arith_v_cvt_sr_fp8_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a,
                                                    const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = gfx1250_half_fp8_policy(mode);
   return convert<false, true, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy), d, a, b,
                                     policy);
@@ -749,9 +645,6 @@ int rj_internal_arith_v_cvt_sr_fp8_f16_w32_gfx1250(uint64_t flags, uint32_t exec
 int rj_internal_arith_v_cvt_sr_fp8_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a,
                                                    const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = gfx1250_half_fp8_policy(mode);
   return convert_wave64<false, true, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy),
                                            d, a, b, policy);
@@ -760,9 +653,6 @@ int rj_internal_arith_v_cvt_sr_fp8_f16_w64_gfx1250(uint64_t flags, uint64_t exec
 // Narrow both FP16 halves of A with gfx1250 rules; preserve unselected bits and lanes.
 int rj_internal_arith_v_cvt_pk_bf8_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Gfx1250;
   return convert<true, false, true>(flags, exec_mask, cdna_narrow_mode<false>(mode, policy), d, a,
                                     nullptr, policy);
@@ -771,9 +661,6 @@ int rj_internal_arith_v_cvt_pk_bf8_f16_w32_gfx1250(uint64_t flags, uint32_t exec
 // Narrow both FP16 halves of A with gfx1250 rules; preserve unselected bits and lanes.
 int rj_internal_arith_v_cvt_pk_bf8_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Gfx1250;
   return convert_wave64<true, false, true>(flags, exec_mask, cdna_narrow_mode<false>(mode, policy),
                                            d, a, nullptr, policy);
@@ -784,9 +671,6 @@ int rj_internal_arith_v_cvt_pk_bf8_f16_w64_gfx1250(uint64_t flags, uint64_t exec
 int rj_internal_arith_v_cvt_sr_bf8_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a,
                                                    const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Gfx1250;
   return convert<true, true, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy), d, a, b,
                                    policy);
@@ -797,9 +681,6 @@ int rj_internal_arith_v_cvt_sr_bf8_f16_w32_gfx1250(uint64_t flags, uint32_t exec
 int rj_internal_arith_v_cvt_sr_bf8_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                                    uint64_t mode, uint32_t *d, const uint32_t *a,
                                                    const uint32_t *b) {
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   auto policy = Fp8NarrowPolicy::Gfx1250;
   return convert_wave64<true, true, true>(flags, exec_mask, cdna_narrow_mode<true>(mode, policy), d,
                                           a, b, policy);

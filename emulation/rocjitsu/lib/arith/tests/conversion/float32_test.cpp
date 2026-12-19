@@ -3,6 +3,7 @@
 
 // Tests for conversions between FP32 and 32-bit integers.
 
+#include "common/semantics.h"
 #include "conversion/conversion32_reference.h"
 #include "conversion/helpers.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
@@ -16,7 +17,7 @@ using namespace rocjitsu::arith::test;
 // Explicit reporting requires storage even with DX10 suppression or no DPP result lanes.
 TEST(RdnaConversionStatus, RequiredStoragePrecedesOperandAccess) {
   auto check = [](auto convert) {
-    constexpr uint64_t report = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    constexpr uint64_t report = rocjitsu::arith::test::kStrictFpStatus;
     constexpr uint64_t suppressed =
         RJ_INTERNAL_ARITH_DPP16 | (uint64_t{0xe4} << RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT);
     for (uint64_t modifiers : {uint64_t{0}, suppressed}) {
@@ -70,9 +71,8 @@ void check_float32(Call call, Conversion32 operation, bool preserves_status = fa
     input.v[0][Lanes - 1] = 0x01000001;
     for (uint64_t cpu : supported_cpu_levels()) {
       for (uint64_t rounding : {uint64_t{0}, RJ_INTERNAL_ARITH_FP_ROUND_UP}) {
-        ASSERT_EQ(invoke_conversion(
-                      call, cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | rounding,
-                      exec_mask, 0, d, nullptr, a),
+        ASSERT_EQ(invoke_conversion(call, cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT | rounding,
+                                    exec_mask, 0, d, nullptr, a),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(input.v[6][Lanes - 1], rounding ? 0x4b800001U : 0x4b800000U);
       }
@@ -116,8 +116,8 @@ TEST(ConversionCvtF32U32, RdnaIntegerRoundingAndStickyStatus) {
     const uint32_t *a = lanes;
     uint32_t *d = lanes;
     for (auto cpu : supported_cpu_levels()) {
-      for (uint64_t semantics : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                 RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      for (uint64_t semantics :
+           {rocjitsu::arith::test::kStrictNan, rocjitsu::arith::test::kStrictFpStatus}) {
         uint32_t status = 0x55;
         lanes[31] = 0x01000001;
         ASSERT_EQ(call(cpu | semantics | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
@@ -125,8 +125,7 @@ TEST(ConversionCvtF32U32, RdnaIntegerRoundingAndStickyStatus) {
                        1u << 31, 0, d, a, &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(lanes[31], 0x4b800001u);
-        EXPECT_EQ(status,
-                  semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ? 0x55u : 0x75u);
+        EXPECT_EQ(status, semantics == rocjitsu::arith::test::kStrictNan ? 0x55u : 0x75u);
       }
     }
   }
@@ -151,7 +150,7 @@ TEST(ConversionCvtU32F32, ClassifiesOriginalAliasedHighWave64Lane) {
     };
     for (auto cpu : supported_cpu_levels()) {
       {
-        const uint64_t semantics = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        const uint64_t semantics = rocjitsu::arith::test::kStrictFpStatus;
         for (const auto &sample : samples) {
           uint32_t lanes[64] = {0x7f800001};
           const uint32_t *source = lanes;
@@ -391,7 +390,7 @@ TEST(ConversionCvtNearestI32F32W64Gfx1250, Arithmetic) {
 TEST(ConversionCvtF32IntegerCdna, InvalidModifiersPrecedeUnsupportedStatus) {
   auto check = [](auto convert) {
     for (uint64_t exec : {uint64_t(0), UINT64_MAX}) {
-      const uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      const uint64_t flags = rocjitsu::arith::test::kStrictFpStatus;
       EXPECT_EQ(convert(flags, exec, RJ_INTERNAL_ARITH_ALU_ABS_A, nullptr, nullptr),
                 RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
       EXPECT_EQ(convert(flags, exec, 0, nullptr, nullptr),
@@ -677,7 +676,7 @@ TEST(ConversionCvtF32IntGfx12, StatusRules) {
       {true, 0xffffffffU, RJ_INTERNAL_ARITH_ALU_CLAMP, 0},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
-    const uint64_t semantics = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    const uint64_t semantics = rocjitsu::arith::test::kStrictFpStatus;
     for (const auto &sample : cases) {
       Registers<2, 32> r;
       r.v[0][0] = sample.input;
@@ -695,7 +694,7 @@ TEST(ConversionCvtF32IntGfx12, StatusRules) {
 TEST(ConversionCvtF32I32W64Gfx12, Lane63Status) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
-    const uint64_t semantics = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    const uint64_t semantics = rocjitsu::arith::test::kStrictFpStatus;
     Registers<2, 64> r;
     r.v[0][63] = 0x01000001U;
     uint32_t status = 0x80U;

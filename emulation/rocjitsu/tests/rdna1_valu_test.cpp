@@ -25,7 +25,7 @@ protected:
   void SetUp() override {
     amdgpu::ComputeUnitCore::Config cfg{};
     // Keep bitwise and FP-status checks independent of the application default.
-    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExact;
     cfg.arch = rocjitsu::IsaFamily::Rdna1;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = 106;

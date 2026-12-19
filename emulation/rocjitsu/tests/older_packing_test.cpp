@@ -4,6 +4,7 @@
 // Decoded older-profile byte/halfword packing: inherited arithmetic, guest
 // controls, zero-extension/halfword preservation, aliases and masked stores.
 
+#include "arith_policy_test_util.h"
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rj_arith/detail/rj_arith_common.h"
@@ -205,13 +206,13 @@ TEST(OlderPacking, Arithmetic) {
         continue;
       }
       for (auto semantics :
-           {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Loose}) {
+           {ArithmeticSemantics::BitExactNanFpStatus, ArithmeticSemantics::Loose}) {
         if (cdna && semantics != ArithmeticSemantics::Loose) {
           continue;
         }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 144;
@@ -322,7 +323,7 @@ TEST(OlderPacking, Arithmetic) {
               ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
               const uint32_t causes = wave->pending_alu_causes();
               EXPECT_EQ(wave->trapsts(), 0x100U | causes);
-              if (cdna || semantics != ArithmeticSemantics::BitExactStrictWithFpStatus ||
+              if (cdna || semantics != ArithmeticSemantics::BitExactNanFpStatus ||
                   operation != Packing::Halves) {
                 EXPECT_EQ(causes, 0u);
               } else if (sample.clamp) {
@@ -375,14 +376,14 @@ TEST(OlderPacking, Arithmetic) {
 TEST(OlderPackingTest, Cdna3AndCdna4PackB32F16Dx10ClampTrapstsAndMode3) {
   for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     for (auto semantics :
-         {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
-          ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+         {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExact,
+          ArithmeticSemantics::BitExactNan, ArithmeticSemantics::BitExactNanFpStatus}) {
       for (uint32_t mode_raw : {0x0f0U, 0x2f0U, 0x200U, 0x3f0U}) {
         GpuMemory memory("cdna_pack");
         L2Cache l2("cdna_pack");
         ComputeUnitCore::Config config{};
         config.arch = arch;
-        config.arithmetic.semantics = semantics;
+        config.arithmetic = capture_test_policy(semantics);
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 8;
@@ -433,14 +434,14 @@ TEST(OlderPackingTest, Cdna3AndCdna4PackB32F16Dx10ClampTrapstsAndMode3) {
         EXPECT_EQ(cu->read_vgpr(base + 2, 3), 0xdeadbeefU);
 
         const uint32_t want_causes =
-            (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus && !dx10)
+            (semantics == ArithmeticSemantics::BitExactNanFpStatus && !dx10)
                 ? (0x01U | (keep_in ? 0x02U : 0U))
                 : 0U;
         EXPECT_EQ(wave->trapsts(), 0x40U | want_causes);
 
         // Instruction-level VOP3 clamp is uncaptured on CDNA3/CDNA4 and must fail in mode 3
         // without touching vdst or TRAPSTS on active waves (while empty EXEC stays a no-op).
-        if (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+        if (semantics == ArithmeticSemantics::BitExactNanFpStatus) {
           cu->write_vgpr(base, 0, 0x0000b800U);
           cu->write_vgpr(base + 1, 0, 0x00000001U);
           cu->write_vgpr(base + 2, 0, 0xdeadbeefU);

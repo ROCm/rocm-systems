@@ -399,11 +399,11 @@ from LLVM, while MI300X (`gfx942`) and MI350X (`gfx950`) captures establish
 that both targets retired the polynomial: finite and `+-Inf` inputs return
 signed zero (cleared to `+0.0` by `CLAMP` or `!IEEE` `OMOD`), `NaN`s quiet when
 `IEEE` is set (or clamp to `+0.0` under `CLAMP` with `DX10_CLAMP`), and `sNaN`
-raises `INVALID` in `bit_exact_strict_with_fp_status` when `DX10_CLAMP`,
-`CLAMP`, and active `OMOD` are clear (DPP16 is qualified in `bit_exact_strict`
+raises `INVALID` in strict `bit_exact_nan_fp_status` when `DX10_CLAMP`,
+`CLAMP`, and active `OMOD` are clear (DPP16 is qualified in strict `bit_exact_nan`
 except uncaptured CDNA4 `row_newbcast` and decoded CDNA3 waves selecting a
 source lane outside `EXEC` while CDNA3 DPP16 retains inactive-lane reads, and
-rejected in `bit_exact_strict_with_fp_status`).
+rejected in strict `bit_exact_nan_fp_status`).
 
 The manual commands below are useful for focused generator development and are
 run from the rocjitsu project root. Set `MRISA` to the shared MR ISA directory:

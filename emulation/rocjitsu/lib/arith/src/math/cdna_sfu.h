@@ -12,8 +12,9 @@ namespace rocjitsu::arith {
 template <auto Numeric>
 constexpr auto cdna_numeric_sfu =
     [](uint64_t flags, auto mask, uint64_t mode, auto d, auto a, uint32_t *) {
-      if (reports_fp_status(flags)) {
-        return int(RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+      if (int error =
+              rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
+        return error;
       }
       return Numeric(flags, mask, mode, d, a, nullptr);
     };

@@ -3,9 +3,10 @@
 
 // Calibrated gfx950 (MI350X) floating comparisons: DX10_CLAMP-gated TRAPSTS
 // (INVALID + INPUT_DENORM, nonfinite denormal suppression, constant F/TRU,
-// VOPC/VOP3 CLAMP/SDWA, CMPX VCC+EXEC commits, and BitExactStrictWithFpStatus mode 3),
+// VOPC/VOP3 CLAMP/SDWA, CMPX VCC+EXEC commits, and BitExactNanFpStatus mode 3),
 // plus packed FP32 bridge TRAPSTS cause publication.
 
+#include "arith_policy_test_util.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
@@ -31,7 +32,7 @@
 #include <stdint.h>
 
 namespace rocjitsu {
-TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactStrictWithFpStatus) {
+TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactNanFpStatus) {
   struct Format {
     int bits;
     uint16_t equal, less, never, always, cmpx_eq, vopc_lt;
@@ -63,14 +64,14 @@ TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactStrictWithFpStatus) {
   for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     const auto &formats = arch == rocjitsu::IsaFamily::Cdna3 ? cdna3_formats : cdna4_formats;
     for (auto semantics :
-         {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExactBestEffort,
-          amdgpu::ArithmeticSemantics::BitExactStrict,
-          amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+         {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExact,
+          amdgpu::ArithmeticSemantics::BitExactNan,
+          amdgpu::ArithmeticSemantics::BitExactNanFpStatus}) {
       amdgpu::GpuMemory memory("cdna_compare");
       amdgpu::L2Cache l2("cdna_compare");
       amdgpu::ComputeUnitCore::Config config{};
       config.arch = arch;
-      config.arithmetic.semantics = semantics;
+      config.arithmetic = capture_test_policy(semantics);
       config.num_wf_slots = 1;
       config.sgprs_per_wf = 104;
       config.vgprs_per_wf = 8;
@@ -101,8 +102,7 @@ TEST(Gfx950ComparisonTest, MasksDx10ClampTrapstsAndBitExactStrictWithFpStatus) {
           cu->write_vgpr(base + 3, lane, uint32_t(bv >> 32));
         }
 
-        const bool reports_mode =
-            semantics == amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+        const bool reports_mode = semantics == amdgpu::ArithmeticSemantics::BitExactNanFpStatus;
 
         // Modes covering IEEE (0x200), DX10_CLAMP (0x100), and denormal preserve/flush:
         // 0x2f0 (IEEE=1, DX10=0, preserve), 0x200 (IEEE=1, DX10=0, flush),
@@ -261,7 +261,7 @@ TEST(Gfx950ComparisonTest, PackedF32BridgeCommitsCausesAndRejectsCleanly) {
   amdgpu::L2Cache l2("packed_f32_trapsts");
   amdgpu::ComputeUnitCore::Config config{};
   config.arch = rocjitsu::IsaFamily::Cdna4;
-  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+  config.arithmetic = {amdgpu::ArithmeticSemantics::BitExactNanFpStatus, true};
   config.num_wf_slots = 1;
   config.sgprs_per_wf = 104;
   config.vgprs_per_wf = 8;
@@ -307,7 +307,7 @@ TEST(Gfx950ComparisonTest, PackedF32BridgeCommitsCausesAndRejectsCleanly) {
   EXPECT_EQ(wave->trapsts(), 0x40U | expected_causes);
   EXPECT_EQ(wave->pending_alu_causes(), expected_causes);
 
-  // Decoded V_PK_ADD_F32 in BitExactStrictWithFpStatus rejects cleanly without altering TRAPSTS.
+  // Decoded V_PK_ADD_F32 in BitExactNanFpStatus rejects cleanly without altering TRAPSTS.
   wave->set_trapsts(0x40U);
   wave->clear_pending_alu_causes();
   EXPECT_TRUE(cu->execute_instruction(&inst, *wave).failed());

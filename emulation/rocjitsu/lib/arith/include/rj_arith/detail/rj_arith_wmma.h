@@ -39,8 +39,8 @@ int rj_internal_arith_v_wmma_f32_16x16x4_f32_w32(uint64_t flags, uint64_t contro
                                                  const uint32_t *const *b,
                                                  const uint32_t *const *c);
 
-// gfx1250 Wave32 16x16x32 half-input WMMA with FP32 C/D: eight VGPRs per operand. Bit_exact_strict
-// and bit_exact_strict_with_fp_status are unsupported. Native BF16 pair-dot rounding/flushing is
+// gfx1250 Wave32 16x16x32 half-input WMMA with FP32 C/D: eight VGPRs per operand. bit_exact_nan
+// and bit_exact_nan_fp_status are unsupported. Native BF16 pair-dot rounding/flushing is
 // allowed in Loose. BF16 adds C after reducing the dot; FP16 starts the reduction at C. ABS_C then
 // NEG_C modify C; A/B NEG bits are accepted but ignored, as in the legacy executor. Guest FP
 // controls are ignored. EXEC is irrelevant: all 32 lanes participate. Inputs are read before
@@ -269,7 +269,7 @@ constexpr uint32_t RJ_INTERNAL_ARITH_WMMA_ABS_C = 1U << 5;
 // lane col+16*(row/8). All inputs precede stores. NEG_LO_A/B, ABS_C then NEG_C are supported; other
 // instruction flags are rejected. Common guest rounding, denormal, IEEE, DX10 and FP16_OVFL flags
 // are ignored. Four ordered nearest-even FMA steps preserve subnormals under the default host
-// environment. Bit_exact_strict and bit_exact_strict_with_fp_status are unsupported. There is no
+// environment. bit_exact_nan and bit_exact_nan_fp_status are unsupported. There is no
 // EXEC argument: this computes the whole tile; decoded execution requires Wave32 with full EXEC.
 // Overlap is supported; errors leave D unchanged.
 int rj_internal_arith_v_wmma_f64_16x16x4_f64_w32(uint64_t flags, uint64_t instruction_flags,
@@ -371,8 +371,8 @@ int rj_internal_arith_v_wmma_i32_16x16x16_iu4_w64(uint64_t flags, uint64_t instr
 // modifiers above are accepted; other instruction bits are rejected. Mixed-format FP16
 // input-denormal overrides are rejected. Guest rounding, common denormal and IEEE controls are
 // accepted but ignored by the fixed matrix model. DX10_CLAMP_OFF is rejected on gfx12. FP16_OVFL
-// has no effect on FP32 results. There is no FP-status output: bit_exact_strict_with_fp_status has
-// the same numeric contract as bit_exact_strict.
+// has no effect on FP32 results. There is no FP-status output: bit_exact_nan_fp_status has
+// the same numeric contract as bit_exact_nan.
 int rj_internal_arith_v_wmma_f32_16x16x16_f16_w32_gfx12(uint64_t flags, uint64_t instruction_flags,
                                                         uint32_t *const *d,
                                                         const uint32_t *const *a,
@@ -520,10 +520,10 @@ int rj_internal_arith_v_wmma_i32_16x16x32_iu4_w64_gfx12(uint64_t flags, uint64_t
                                                         const uint32_t *const *c);
 
 // gfx1250 OCP FP8/BF8 Wave32 WMMA: A/B each consume K/8 VGPRs. FP32 C/D consume eight VGPRs; packed
-// FP16 C/D consume four. No EXEC or FP-status output. Bit_exact_strict and
-// bit_exact_strict_with_fp_status are unsupported. Native BF16 pair-dot rounding/flushing and NaN
+// FP16 C/D consume four. No EXEC or FP-status output. bit_exact_nan and
+// bit_exact_nan_fp_status are unsupported. Native BF16 pair-dot rounding/flushing and NaN
 // selection are permitted in Loose. FP32 C accepts ABS then NEG. Packed C in
-// Loose/bit_exact_best_effort also applies ABS then NEG; INLINE_C uses the low-half F16 bits of
+// Loose/bit_exact also applies ABS then NEG; INLINE_C uses the low-half F16 bits of
 // c[0][0]. FP16_OVFL saturates finite overflow and infinite results. Guest rounding, denormal, IEEE
 // and DX10 controls are ignored. Operand VGPRs may alias.
 int rj_internal_arith_v_wmma_f32_16x16x64_fp8_fp8_w32(uint64_t flags, uint64_t instruction_flags,
@@ -613,7 +613,7 @@ constexpr uint64_t RJ_INTERNAL_ARITH_WMMA_MIXED_ABS_C = 1ULL << 7;
 // Compute D=A*B+C across Wave32, ignoring EXEC. Each pointer addresses 32 words. 16-row A/B consume
 // 16/12/8 VGPRs for 8/6/4-bit formats; C/D consume 8. The 32-row FP4 form consumes A=16, B=8,
 // C/D=16 VGPRs and accepts only C modifiers. ABS_C precedes NEG_C. All inputs precede stores;
-// aliases are supported. Bit_exact_strict and bit_exact_strict_with_fp_status are unsupported. FP
+// aliases are supported. bit_exact_nan and bit_exact_nan_fp_status are unsupported. FP
 // modes are ignored; errors leave D unchanged.
 int rj_internal_arith_v_wmma_f32_16x16x128_f8f6f4_w32(uint64_t flags, uint64_t controls,
                                                       uint32_t *const *d, const uint32_t *const *a,
@@ -659,7 +659,7 @@ int rj_internal_arith_v_wmma_scale16_f32_32x16x128_f4_w32(
 // eight D pointers, reads all eight as FP32 and writes only the first four as BF16. The only
 // control is RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_1, described above. Loose uses native NaN selection
 // without payload repair. Packed outputs round once to nearest-even and honor FP16_OVFL, including
-// infinite inputs. Other FP modes are ignored; bit_exact_strict and bit_exact_strict_with_fp_status
+// infinite inputs. Other FP modes are ignored; bit_exact_nan and bit_exact_nan_fp_status
 // are unsupported. Aliases are supported.
 int rj_internal_arith_v_swmmac_f32_16x16x64_f16_w32(uint64_t flags, uint64_t controls,
                                                     uint32_t *const *d, const uint32_t *const *a,

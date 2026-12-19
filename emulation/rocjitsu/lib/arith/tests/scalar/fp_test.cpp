@@ -3,6 +3,7 @@
 
 // Tests for scalar floating-point arithmetic and selection.
 
+#include "common/semantics.h"
 #include "compare/floating_point.h"
 #include "rj_arith/detail/rj_arith_scalar.h"
 #include "scalar/fp_helpers.h"
@@ -440,9 +441,8 @@ TEST(ScalarBinaryGfx1250, ArithmeticAndPolicy) {
           }
           uint32_t output = raw_a, status = 0x80000040U;
           const int error = calls[half][op](flags, 0, &output, output, raw_b, &status);
-          const bool strict =
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+          const bool strict = semantics == rocjitsu::arith::test::kStrictNan ||
+                              semantics == rocjitsu::arith::test::kStrictFpStatus;
           ASSERT_EQ(error, strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                                   : RJ_INTERNAL_ARITH_SUCCESS);
           if (!strict && op < 3 && (expected & (sign - 1)) > inf) {
@@ -489,9 +489,8 @@ TEST(ScalarFmaGfx1250, ArithmeticAndPolicy) {
       for (int rounding = 0; rounding < 4; ++rounding) {
         for (const auto &test : cases) {
           uint32_t d = test.c, status = 0x80000040U;
-          const bool strict =
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+          const bool strict = semantics == rocjitsu::arith::test::kStrictNan ||
+                              semantics == rocjitsu::arith::test::kStrictFpStatus;
           ASSERT_EQ(
               call(semantics | (uint64_t(rounding) << 24), 0, &d, test.a, test.b, test.c, &status),
               strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_INTERNAL_ARITH_SUCCESS);
@@ -514,7 +513,7 @@ TEST(ScalarFmaGfx1250, ArithmeticAndPolicy) {
     }
     for (int denorm = 0; denorm < 4; ++denorm) {
       uint32_t d = 0, status = 0;
-      uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
+      uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT |
                        (denorm & 1 ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) |
                        (denorm & 2 ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
       ASSERT_EQ(call(flags, 0, &d, 1, 0x3f800000, 0, &status), RJ_INTERNAL_ARITH_SUCCESS);
@@ -561,8 +560,8 @@ TEST(ScalarFmaGfx1250, ArithmeticAndPolicy) {
       }
       uint64_t flags = semantics;
 
-      bool strict = semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                    semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      bool strict = semantics == rocjitsu::arith::test::kStrictNan ||
+                    semantics == rocjitsu::arith::test::kStrictFpStatus;
       ASSERT_EQ(rj_internal_arith_s_fmac_f16_gfx1250(flags, 0, &d, a, b, &status),
                 strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_INTERNAL_ARITH_SUCCESS);
       if (!strict && (expected & 0x7fff) > 0x7c00) {

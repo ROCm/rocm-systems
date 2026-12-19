@@ -19,13 +19,8 @@ namespace {
 template <typename Call, typename Mask>
 int inherited_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_flags,
                    uint32_t *d, const uint32_t *a, uint32_t *state) {
-  const uint64_t semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+  if (int error = rocjitsu::arith::inherited_numeric(flags)) {
     return error;
-  }
-  if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-      semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   return call(flags, exec_mask, instruction_flags, d, a, state);
 }
@@ -50,7 +45,6 @@ template <bool RegisterOmod4Captured, bool SdwaPreservedSubnormOmodCaptured, boo
           bool RejectExplicitStatus, typename Call, typename Mask>
 int gfx950_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_flags, uint32_t *d,
                 const uint32_t *a, uint32_t *trapsts) {
-  const uint64_t semantics = flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK;
   const uint64_t omod = instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_MASK;
   const bool sdwa = (instruction_flags & RJ_INTERNAL_ARITH_ALU_SDWA) != 0;
   const bool omod_captured =
@@ -65,30 +59,20 @@ int gfx950_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_
       (!DenormGatesOmod || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS));
   const uint64_t core_flags = sdwa ? (flags & ~RJ_INTERNAL_ARITH_FP_ROUND_MASK) : flags;
   auto invoke_core = [&](uint64_t core_mode) {
+    uint64_t call_flags = core_flags;
     if constexpr (RejectExplicitStatus) {
-      if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-        const uint64_t check_flags = (core_flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) |
-                                     RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
-        if (int error = call(check_flags, 0, core_mode, nullptr, nullptr, nullptr)) {
-          return error;
-        }
-        return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+      if (int error = rocjitsu::arith::limit_semantics(call_flags,
+                                                       RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
+        return error;
       }
     }
     if (!omod_captured && active_omod) {
-      if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-        if (int error = call(core_flags, 0, core_mode, nullptr, nullptr, nullptr)) {
-          return error;
-        }
-        return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-      }
-      if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
-        return call((core_flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) |
-                        RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
-                    exec_mask, core_mode, d, a, trapsts);
+      if (int error =
+              rocjitsu::arith::limit_value_only(call_flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+        return error;
       }
     }
-    return call(core_flags, exec_mask, core_mode, d, a, trapsts);
+    return call(call_flags, exec_mask, core_mode, d, a, trapsts);
   };
   if constexpr (DenormGatesOmod) {
     if (sdwa) {
@@ -317,9 +301,6 @@ int cdna_legacy_sfu_f32(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t 
                         const uint32_t *a, uint32_t *trapsts) {
   using namespace rocjitsu::arith;
   const bool dx10_clamp_off = (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) != 0;
-  if (int error = validate_semantics(flags)) {
-    return error;
-  }
   const uint32_t known = RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A |
                          RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_CLAMP |
                          RJ_INTERNAL_ARITH_ALU_SDWA;
@@ -340,15 +321,18 @@ int cdna_legacy_sfu_f32(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t 
       return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
     }
     if (report) {
-      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+      if (int error =
+              rocjitsu::arith::limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_NAN)) {
+        return error;
+      }
     }
     if constexpr (RejectRowShareStrict) {
       const unsigned ctrl =
           unsigned((mode & RJ_INTERNAL_ARITH_DPP_CTRL_MASK) >> RJ_INTERNAL_ARITH_DPP_CTRL_SHIFT);
-      if ((mode & RJ_INTERNAL_ARITH_DPP16) && ctrl >= 0x150U && ctrl <= 0x15fU &&
-          (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==
-              RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-        return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+      if ((mode & RJ_INTERNAL_ARITH_DPP16) && ctrl >= 0x150U && ctrl <= 0x15fU) {
+        if (int error = limit_semantics(flags, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE)) {
+          return error;
+        }
       }
     }
     if (!exec_mask) {

@@ -70,7 +70,7 @@ struct WaveDebugFixture {
       : gpu_mem("wave_debug_mem"), l2("wave_debug_l2") {
     amdgpu::ComputeUnitCore::Config cfg{};
     // Keep bitwise and FP-status checks independent of the application default.
-    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExact;
     cfg.arch = arch;
     cfg.functional_quantum = quantum;
     if (async_helpers) {
@@ -99,7 +99,7 @@ struct WaveDebugFixture {
 TEST(WaveDebugTest, Gfx12ScalarStrictWithFpStatusDeliversInvalidAfterCommit) {
   WaveDebugFixture f(rocjitsu::IsaFamily::Rdna4);
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
-  f.cu->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+  f.cu->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactNanFpStatus, true});
   const auto words = rdna4::build_sop2(rdna4::kSMulF32Sop2, {.ssrc0 = 0, .ssrc1 = 1, .sdst = 2});
   f.gpu_mem.write32(kKernelAddr, words[0]);
   f.gpu_mem.write32(kKernelAddr + 4, words[0]);
@@ -266,7 +266,7 @@ TEST(WaveDebugTest, Gfx10AluTrapCommitsOnceAndResumesAtNextInstruction) {
     WaveDebugFixture f(arch, 1, 1);
     ASSERT_NE(f.cu, nullptr);
     // Mode 3 reports the gfx10 CLAMP-signaling INVALID of a NaN compare operand.
-    f.cu->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+    f.cu->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactNanFpStatus, true});
     constexpr uint32_t invalid = 1u << 0;
     constexpr uint32_t cmp[] = {0xd4008004u, 0x00020501u}; // v_cmp_f_f32_e64 s[4:5], v1, v2 clamp
     for (unsigned i = 0; i < 6; ++i) {
@@ -3241,7 +3241,7 @@ TEST(WaveDebugTest, CwsrLayoutIsModelledForGfx94AndGfx1250) {
 // cause raised before a debugger attached, since the handler declines then.
 TEST(WaveDebugTest, EnabledExceptionIsDeliveredAfterAnEarlierDisabledOccurrence) {
   WaveDebugFixture fx(rocjitsu::IsaFamily::Rdna4);
-  fx.cu->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+  fx.cu->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactNanFpStatus, true});
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
   constexpr uint32_t kInvalidCause = 1u << 0;
   constexpr uint32_t kOverflowCause = 1u << 3;
@@ -3321,7 +3321,7 @@ TEST(WaveDebugTest, Gfx10HalfAddSuppressesEncodedOmodCauses) {
   for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
     WaveDebugFixture fx(arch);
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
-    fx.cu->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+    fx.cu->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactNanFpStatus, true});
     uint32_t pc = kKernelAddr;
     for (const auto &c : cases) {
       fx.gpu_mem.write32(pc, c.first);
