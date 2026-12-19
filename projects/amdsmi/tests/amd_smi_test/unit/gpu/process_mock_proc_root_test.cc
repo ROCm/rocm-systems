@@ -1228,6 +1228,11 @@ TEST(GpuUnit, ProcessListingFailsWhenKfdsProcessDirectoryCannotBeRead) {
 
 namespace {
 
+// The errno a failed directory read is reported as, as DirReadErrno() maps it:
+// ENOTSUP where a seccomp profile refuses the read (EPERM or ENOSYS), and the
+// read's own error otherwise.
+int ExpectedReadErr(int err) { return (err == EPERM || err == ENOSYS) ? ENOTSUP : err; }
+
 // Puts process `pid` on the GPU of KFD id `gpu_id` and PCI address `pdev`
 // through a KFD queue.
 void AddProcessOnGpu(MockProcessRoots* roots, uint32_t pid, uint64_t gpu_id, const char* pdev) {
@@ -1430,4 +1435,52 @@ TEST(GpuUnit, ProcessListingScopeSharesOnlyWithinItsThread) {
   EXPECT_EQ(g_listings.load(), 2);
   done.set_value();
   with_scope.join();
+}
+
+// A failed read of a directory in the KFD process root, as #18182: the three
+// places that read a process's KFD directory report it, rather than return the
+// GPUs read before the failure as success. The lookups run against the mock
+// KFD root through the initial PID namespace, whose mock /proc keeps them on
+// that path, and each fails with the read's own error (EIO), or ENOTSUP where
+// a seccomp profile refuses the read (EPERM or ENOSYS), as DirReadErrno() maps
+// it.
+TEST(GpuUnit, KfdProcessDirectoryReadFailureIsReported) {
+  ScopedAmdsmiInit smi_init;
+  MockProcessRoots roots;
+  // A process on this GPU, with a secondary context that has its own queue and
+  // its vram file: the reads of the process's directory and of its context's
+  // queue directory are the ones that must fail below.
+  constexpr uint32_t kPid = 4295;
+  const std::string dir = std::to_string(kPid);
+  roots.kfd().WriteFile(dir + "/queues/0/gpuid", std::to_string(kKfdGpuId) + "\n");
+  roots.kfd().WriteFile(dir + "/context_0/queues/0/gpuid", std::to_string(kOtherKfdGpuId) + "\n");
+  AddKfdFilesForEveryGpu(&roots.kfd(), dir);
+  roots.kfd().WriteFile(dir + "/context_0/vram_" + std::to_string(kOtherKfdGpuId), "1\n");
+  AddProcess(&roots.proc(), kPid, kBdfText);
+  TestGpu gpu;
+  ScopedKfdNode kfd_node(kKfdGpuId, gpu.index());
+  // Each call fails at a directory read of the process's directory: the GPU
+  // lookup, the per-GPU list and the per-process list each read a directory
+  // there. The first one to read the process's directory fails; the later ones
+  // either reuse the failed read or read the directory again and fail too.
+  for (const int err : {EIO, EPERM, ENOSYS}) {
+    const int expected = ExpectedReadErr(err);
+    const amdsmi_status_t status = amd::smi::testing::RunWithCallsRefused(
+        [err] { return amd::smi::testing::RefuseDirectoryReads(err); },
+        [kPid, expected, err] {
+          std::unordered_set<uint64_t> held;
+          EXPECT_EQ(amd::smi::GetKfdGpuIdsForPid(kPid, &held), expected)
+              << std::strerror(err);
+          EXPECT_EQ(amd::smi::GetProcessGPUs(kPid, &held), expected) << std::strerror(err);
+          rsmi_process_info_t info{};
+          std::unordered_set<uint64_t> gpu_set{kKfdGpuId, kOtherKfdGpuId};
+          EXPECT_EQ(amd::smi::GetProcessInfoForPID(kPid, &info, &gpu_set), expected)
+              << std::strerror(err);
+          return AMDSMI_STATUS_SUCCESS;
+        });
+    if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
+      GTEST_SKIP() << "A seccomp filter cannot be set";
+    }
+    EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS) << std::strerror(err);
+  }
 }
