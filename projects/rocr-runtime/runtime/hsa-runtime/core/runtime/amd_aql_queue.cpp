@@ -75,6 +75,7 @@
 #include <cinttypes>
 
 #include "core/util/logging.h"
+#include "core/inc/ailirocr620_stall_probe.h"
 
 namespace rocr {
 namespace AMD {
@@ -1762,8 +1763,27 @@ void AqlQueue::ExecutePM4(uint32_t* cmd_data, size_t cmd_size_b, hsa_fence_scope
   // Obtain a queue slot for a single AQL packet.
   uint64_t write_idx = queue->AddWriteIndexAcqRel(1);
 
-  while ((write_idx - queue->LoadReadIndexRelaxed()) >= queue->amd_queue_.hsa_queue.size) {
-    os::YieldThread();
+  {
+    // AILIROCR-620 HANG PROBE - DO NOT MERGE. Silent unless the queue-full spin stalls.
+    ailirocr620::StallWatch watch("AqlQueue::ExecutePM4 queue-full slot spin");
+    uint32_t probe_iter = 0;
+    while ((write_idx - queue->LoadReadIndexRelaxed()) >= queue->amd_queue_.hsa_queue.size) {
+      if ((++probe_iter & 0xFFFu) == 0 && watch.Expired()) {
+        ailirocr620::Report(
+            "STALL site=\"%s\" ctx=\"%s\" elapsed=%llu ms node=%u kfd_queue_id=%llu "
+            "aql_queue=%p container_queue=%p hsa_queue_id=%llu size=%u packet_write_idx=%llu "
+            "read_idx=%llu write_idx=%llu active=%d suspended=%d priority=%d",
+            watch.site(), watch.ctx(), (unsigned long long)watch.ElapsedMs(), agent_->node_id(),
+            (unsigned long long)queue_id_, (void*)this, (void*)queue,
+            (unsigned long long)queue->amd_queue_.hsa_queue.id,
+            queue->amd_queue_.hsa_queue.size, (unsigned long long)write_idx,
+            (unsigned long long)queue->LoadReadIndexRelaxed(),
+            (unsigned long long)queue->LoadWriteIndexRelaxed(), (int)active_.load(),
+            (int)suspended_, (int)priority_);
+        ailirocr620::DumpProcessOnce("ExecutePM4 queue-full slot spin stalled");
+      }
+      os::YieldThread();
+    }
   }
 
   uint32_t slot_idx = uint32_t(write_idx % queue->amd_queue_.hsa_queue.size);
@@ -1834,10 +1854,33 @@ void AqlQueue::ExecutePM4(uint32_t* cmd_data, size_t cmd_size_b, hsa_fence_scope
   if (!in_signal) {
     // hsa_signal_wait_scacquire may return spuriously, so loop until the value
     // actually satisfies the wait condition: LT with compare value 1.
+    // AILIROCR-620 HANG PROBE - DO NOT MERGE. The wait is cut into one second slices so a
+    // stall can be reported from this thread with live queue state; it still never gives up.
+    ailirocr620::StallWatch watch("AqlQueue::ExecutePM4 completion wait");
     do {
       hsa_signal_value_t ret = hsa_signal_wait_scacquire(
-          local_signal, HSA_SIGNAL_CONDITION_LT, 1, (uint64_t)-1, HSA_WAIT_STATE_ACTIVE);
+          local_signal, HSA_SIGNAL_CONDITION_LT, 1, ailirocr620::WaitSliceTicks(),
+          HSA_WAIT_STATE_ACTIVE);
       if (ret < 1) break;
+      if (watch.Expired()) {
+        ailirocr620::Report(
+            "STALL site=\"%s\" ctx=\"%s\" elapsed=%llu ms node=%u kfd_queue_id=%llu "
+            "aql_queue=%p container_queue=%p hsa_queue_id=%llu size=%u packet_write_idx=%llu "
+            "read_idx=%llu write_idx=%llu signal_value=%lld active=%d suspended=%d priority=%d "
+            "aql_read_dispatch_id=%llu aql_write_dispatch_id=%llu",
+            watch.site(), watch.ctx(), (unsigned long long)watch.ElapsedMs(), agent_->node_id(),
+            (unsigned long long)queue_id_, (void*)this, (void*)queue,
+            (unsigned long long)queue->amd_queue_.hsa_queue.id,
+            queue->amd_queue_.hsa_queue.size, (unsigned long long)write_idx,
+            (unsigned long long)queue->LoadReadIndexRelaxed(),
+            (unsigned long long)queue->LoadWriteIndexRelaxed(),
+            (long long)hsa_signal_load_relaxed(local_signal), (int)active_.load(),
+            (int)suspended_, (int)priority_,
+            (unsigned long long)atomic::Load(&amd_queue_.read_dispatch_id, std::memory_order_relaxed),
+            (unsigned long long)atomic::Load(&amd_queue_.write_dispatch_id,
+                                             std::memory_order_relaxed));
+        ailirocr620::DumpProcessOnce("ExecutePM4 completion wait stalled");
+      }
     } while (true);
     err = hsa_signal_destroy(local_signal);
     if (err != HSA_STATUS_SUCCESS) {
