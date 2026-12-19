@@ -60,6 +60,13 @@ THE SOFTWARE.
  * the components, and checks that each set decodes to the same YUV planar and
  * RGB pixels as 1, 2, 3.
  *
+ * TestDecodeAfterFailedParse checks that after rocJpegStreamParse fails on a
+ * stream handle, including when it rejects a NULL data pointer or a length
+ * above UINT32_MAX, or on one that was never parsed, rocJpegGetImageInfo and
+ * every decode function return the status of that parse (INVALID_PARAMETER for
+ * the never-parsed handle) without writing any output, and that the handles
+ * decode again once a valid stream is parsed.
+ *
  * The class also hosts a two-GPU regression test (TestCrossDeviceDecode). It
  * checks that a decode is finished on the handle's device whatever the calling
  * thread's current device is, and that the thread's current device is left
@@ -97,6 +104,7 @@ class RocJpegApiNegativeTests {
         int TestInvalidDecode();
         int TestInvalidDecodeBatched();
         int TestUnsupportedSamplingDecode();
+        int TestDecodeAfterFailedParse();
         int TestComponentIdentifiers();
         int TestInvalidGetErrorName();
         int TestPlanarChromaPitches();

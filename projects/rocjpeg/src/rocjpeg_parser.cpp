@@ -49,7 +49,8 @@ RocJpegStreamParser::~RocJpegStreamParser() {
 bool RocJpegStreamParser::ParseJpegStream(const uint8_t *jpeg_stream, uint32_t jpeg_stream_size) {
     FunctionEntryLogWithArgs(g_rocjpeg_logger, RocJpegFmtPtr(jpeg_stream) + ", " + ROCJPEG_TOSTR(jpeg_stream_size));
     std::lock_guard<std::mutex> lock(mutex_);
-    stream_not_supported_ = false;
+    // Every return below except the last one is a failure, so mark the stream invalid until it is fully parsed.
+    parse_result_ = ParseResult::kInvalid;
     multi_scan_frame_ = false;
     coded_components_ = 0;
     if (jpeg_stream == nullptr) {
@@ -269,11 +270,12 @@ bool RocJpegStreamParser::ParseJpegStream(const uint8_t *jpeg_stream, uint32_t j
         ErrorLog(g_rocjpeg_logger, "Unsupported JPEG: the first scan codes only some of the " +
             ROCJPEG_TOSTR(static_cast<int>(jpeg_stream_parameters_.picture_parameter_buffer.num_components)) +
             " frame components, so the image is coded in more than one scan, which is not supported!");
-        stream_not_supported_ = true;
+        parse_result_ = ParseResult::kNotSupported;
         FunctionExitLog(g_rocjpeg_logger);
         return false;
     }
 
+    parse_result_ = ParseResult::kParsed;
     FunctionExitLog(g_rocjpeg_logger);
     return true;
 }

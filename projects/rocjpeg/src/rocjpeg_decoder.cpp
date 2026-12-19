@@ -243,6 +243,34 @@ RocJpegStatus RocJpegDecoder::GetDecoderCaps(RocJpegDecodeCaps *decode_caps) con
 }
 
 /**
+ * @brief Checks that the last rocJpegStreamParse call on a stream handle succeeded, so its stream parameters can be used.
+ *
+ * The parser fills in the stream parameters marker by marker and stops at the first error, so a failed parse can leave
+ * a plausible image size and sampling behind. Decoding those would copy whatever the reused decoder surface holds
+ * (typically the previous image) to the output, or submit an incomplete picture to the hardware decoder.
+ *
+ * @param stream The stream parser of the stream handle.
+ * @return ROCJPEG_STATUS_SUCCESS if the stream was parsed; ROCJPEG_STATUS_BAD_JPEG or ROCJPEG_STATUS_JPEG_NOT_SUPPORTED,
+ *         as rocJpegStreamParse returned, if the last parse failed; ROCJPEG_STATUS_INVALID_PARAMETER if the stream
+ *         handle was never parsed or its last rocJpegStreamParse call was rejected with that status.
+ */
+RocJpegStatus RocJpegDecoder::CheckStreamParsed(const RocJpegStreamParser &stream) {
+    switch (stream.GetParseResult()) {
+        case RocJpegStreamParser::ParseResult::kParsed:
+            return ROCJPEG_STATUS_SUCCESS;
+        case RocJpegStreamParser::ParseResult::kInvalid:
+            ErrorLog(g_rocjpeg_logger, "The last rocJpegStreamParse call on the stream handle failed: the JPEG stream is invalid");
+            return ROCJPEG_STATUS_BAD_JPEG;
+        case RocJpegStreamParser::ParseResult::kNotSupported:
+            ErrorLog(g_rocjpeg_logger, "The last rocJpegStreamParse call on the stream handle failed: the JPEG stream is not supported");
+            return ROCJPEG_STATUS_JPEG_NOT_SUPPORTED;
+        default:
+            ErrorLog(g_rocjpeg_logger, "The stream handle holds no parsed stream");
+            return ROCJPEG_STATUS_INVALID_PARAMETER;
+    }
+}
+
+/**
  * @brief Checks that the crop rectangle of the decode parameters lies within the image.
  *
  * Without this check, a rectangle extending past the image is accepted, and the part of the output
@@ -320,6 +348,11 @@ RocJpegStatus RocJpegDecoder::Decode(RocJpegStreamHandle jpeg_stream_handle, con
         return ROCJPEG_STATUS_EXECUTION_FAILED;
     }
     auto rocjpeg_stream_handle = static_cast<RocJpegStreamParserHandle*>(jpeg_stream_handle);
+    RocJpegStatus parse_status = CheckStreamParsed(*rocjpeg_stream_handle->rocjpeg_stream);
+    if (parse_status != ROCJPEG_STATUS_SUCCESS) {
+        FunctionExitLog(g_rocjpeg_logger);
+        return parse_status;
+    }
     // SubmitDecode writes the crop rectangle into the parameters it is given, so decode a copy
     // rather than the stream handle's own parameters, as DecodeAsync and DecodeBatched do.
     JpegStreamParameters jpeg_stream_params = *rocjpeg_stream_handle->rocjpeg_stream->GetJpegStreamParameters();
@@ -366,6 +399,11 @@ RocJpegStatus RocJpegDecoder::DecodeAsync(RocJpegStreamHandle jpeg_stream_handle
     }
 
     auto rocjpeg_stream_handle = static_cast<RocJpegStreamParserHandle*>(jpeg_stream_handle);
+    RocJpegStatus parse_status = CheckStreamParsed(*rocjpeg_stream_handle->rocjpeg_stream);
+    if (parse_status != ROCJPEG_STATUS_SUCCESS) {
+        FunctionExitLog(g_rocjpeg_logger);
+        return parse_status;
+    }
     const JpegStreamParameters *jpeg_stream_params = rocjpeg_stream_handle->rocjpeg_stream->GetJpegStreamParameters();
     if (ValidateDecodeParams(*decode_params, *jpeg_stream_params) != ROCJPEG_STATUS_SUCCESS) {
         FunctionExitLog(g_rocjpeg_logger);
@@ -605,6 +643,12 @@ RocJpegStatus RocJpegDecoder::DecodeBatched(RocJpegStreamHandle *jpeg_streams, i
             return ROCJPEG_STATUS_INVALID_PARAMETER;
         }
         auto rocjpeg_stream_handle = static_cast<RocJpegStreamParserHandle*>(jpeg_streams[i]);
+        RocJpegStatus parse_status = CheckStreamParsed(*rocjpeg_stream_handle->rocjpeg_stream);
+        if (parse_status != ROCJPEG_STATUS_SUCCESS) {
+            ErrorLog(g_rocjpeg_logger, "No parsed JPEG stream for the image at index " + ROCJPEG_TOSTR(i));
+            FunctionExitLog(g_rocjpeg_logger);
+            return parse_status;
+        }
         if (ValidateDecodeParams(decode_params[i], *rocjpeg_stream_handle->rocjpeg_stream->GetJpegStreamParameters()) != ROCJPEG_STATUS_SUCCESS) {
             ErrorLog(g_rocjpeg_logger, "Invalid decode parameters for the image at index " + ROCJPEG_TOSTR(i));
             FunctionExitLog(g_rocjpeg_logger);
@@ -686,6 +730,12 @@ RocJpegStatus RocJpegDecoder::DecodeBatchedAsync(RocJpegStreamHandle *jpeg_strea
             return ROCJPEG_STATUS_INVALID_PARAMETER;
         }
         auto rocjpeg_stream_handle = static_cast<RocJpegStreamParserHandle*>(jpeg_streams[i]);
+        RocJpegStatus parse_status = CheckStreamParsed(*rocjpeg_stream_handle->rocjpeg_stream);
+        if (parse_status != ROCJPEG_STATUS_SUCCESS) {
+            ErrorLog(g_rocjpeg_logger, "No parsed JPEG stream for the image at index " + ROCJPEG_TOSTR(i));
+            FunctionExitLog(g_rocjpeg_logger);
+            return parse_status;
+        }
         const JpegStreamParameters *jpeg_stream_params = rocjpeg_stream_handle->rocjpeg_stream->GetJpegStreamParameters();
         if (ValidateDecodeParams(decode_params[i], *jpeg_stream_params) != ROCJPEG_STATUS_SUCCESS) {
             ErrorLog(g_rocjpeg_logger, "Invalid decode parameters for the image at index " + ROCJPEG_TOSTR(i));
@@ -813,6 +863,11 @@ RocJpegStatus RocJpegDecoder::GetImageInfo(RocJpegStreamHandle jpeg_stream_handl
         return ROCJPEG_STATUS_INVALID_PARAMETER;
     }
     auto rocjpeg_stream_handle = static_cast<RocJpegStreamParserHandle*>(jpeg_stream_handle);
+    RocJpegStatus parse_status = CheckStreamParsed(*rocjpeg_stream_handle->rocjpeg_stream);
+    if (parse_status != ROCJPEG_STATUS_SUCCESS) {
+        FunctionExitLog(g_rocjpeg_logger);
+        return parse_status;
+    }
     const JpegStreamParameters *jpeg_stream_params = rocjpeg_stream_handle->rocjpeg_stream->GetJpegStreamParameters();
 
     *num_components = jpeg_stream_params->picture_parameter_buffer.num_components;

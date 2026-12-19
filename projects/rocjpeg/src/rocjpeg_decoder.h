@@ -211,6 +211,18 @@ private:
    RocJpegStatus InitHIP(int device_id);
 
    /**
+    * @brief Checks that the last rocJpegStreamParse call on a stream handle succeeded, so its stream parameters can be used.
+    *
+    * A failed parse can leave some of the stream parameters filled in, for example the image size from the frame
+    * header of a stream cut after its scan header.
+    * @param stream The stream parser of the stream handle.
+    * @return ROCJPEG_STATUS_SUCCESS if the stream was parsed; ROCJPEG_STATUS_BAD_JPEG or ROCJPEG_STATUS_JPEG_NOT_SUPPORTED,
+    *         as rocJpegStreamParse returned, if the last parse failed; ROCJPEG_STATUS_INVALID_PARAMETER if the stream
+    *         handle was never parsed or its last rocJpegStreamParse call was rejected with that status.
+    */
+   static RocJpegStatus CheckStreamParsed(const RocJpegStreamParser &stream);
+
+   /**
     * @brief Checks that the crop rectangle of the decode parameters lies within the image.
     *
     * A rectangle with all four coordinates set to 0 requests no cropping. Any other rectangle must satisfy
