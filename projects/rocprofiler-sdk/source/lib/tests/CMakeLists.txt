@@ -4,4 +4,7 @@
 add_subdirectory(buffering)
 add_subdirectory(common)
 add_subdirectory(codeobj)
+if(ROCPROFILER_BUILD_CODEOBJ_MEMFD)
+    add_subdirectory(codeobj-memfd)
+endif()
 add_subdirectory(tool)
