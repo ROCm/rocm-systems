@@ -2707,8 +2707,9 @@ std::optional<GpuVmAccess> GpuVm::snapshot_pinned(AddressSpaceHandle handle, Pin
       binding->access_state->translator, binding->access_state->physical_memory,
       binding->access_state->fault_reporter, binding->access_state->cache_write_sequence,
       binding->access_state->root_lineage);
-  if (kind == PinKind::Pm4Packet && !binding->legacy_cache_compatible && !binding->device_gart &&
-      !access_state->local_grants) {
+  if (kind == PinKind::SdmaPacket ||
+      (kind == PinKind::Pm4Packet && !binding->legacy_cache_compatible && !binding->device_gart &&
+       !access_state->local_grants)) {
     access_state->can_rewalk_packet.store(true, std::memory_order_relaxed);
   }
   binding->pinned_access_states.emplace_back(access_state);
