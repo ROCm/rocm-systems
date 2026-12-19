@@ -194,6 +194,12 @@ struct manageable_aperture {
 	uint32_t guard_pages;
 	vm_area_t *vm_ranges;
 	rbtree_t tree;
+	/* Userptr objects keyed (userptr, userptr_size). Objects at one userptr
+	 * form a group: their BOs overlap and sit adjacent in the tree. An unmap
+	 * or deregister by that userptr cannot tell them apart, so the group is
+	 * refcounted as one - the sum of member counts - and torn down together
+	 * at zero, as svm_api_range does on the SVM path.
+	 */
 	rbtree_t user_tree;
 	/* Largest page-rounded userptr extent. Bounds the leftward scan in
 	 * fmm_retire_stale_userptrs. Grows on insert and resets when user_tree
@@ -697,8 +703,9 @@ static vm_object_t *vm_find_object_by_address_userptr(manageable_aperture_t *app
 		key = rbtree_key((unsigned long)address, (unsigned long)-1);
 		rbtree_node_t *rn = rbtree_lookup_nearest(tree, &key, LKP_ALL, LEFT);
 
+		/* A userptr group is one unit; stand for it with the largest. */
 		if (rn != n)
-			return NULL;
+			return is_userptr ? vm_object_entry(rn, is_userptr) : NULL;
 	}
 
 	return cur; /* NULL if not found */
@@ -1145,6 +1152,104 @@ static int fmm_retire_stale_userptrs(HsaKFDContext *ctx,
 	}
 
 	return 0;
+}
+
+/* Next userptr registered at the same address. Caller holds app->fmm_mutex. */
+static vm_object_t *userptr_group_next(manageable_aperture_t *app, vm_object_t *obj)
+{
+	rbtree_node_t *n = hsakmt_rbtree_next(&app->user_tree, &obj->user_node);
+	vm_object_t *next;
+
+	if (!n)
+		return NULL;
+	next = vm_object_entry(n, 1);
+	return next->userptr == obj->userptr ? next : NULL;
+}
+
+/*
+ * Drop one mapping (@is_registration false) or registration (@is_registration
+ * true) reference from @obj's userptr group (see user_tree). Returns the
+ * group's first member when the last reference is dropped and the caller must
+ * tear the group down, or NULL if references remain. Caller holds
+ * app->fmm_mutex.
+ */
+static vm_object_t *userptr_group_put(manageable_aperture_t *app,
+				      vm_object_t *obj, bool is_registration)
+{
+	vm_object_t *first = obj, *cur;
+	rbtree_node_t *p;
+	uint64_t total = 0;
+
+	while ((p = hsakmt_rbtree_prev(&app->user_tree, &first->user_node)) &&
+	       vm_object_entry(p, 1)->userptr == obj->userptr)
+		first = vm_object_entry(p, 1);
+
+	for (cur = first; cur; cur = userptr_group_next(app, cur))
+		total += is_registration ? cur->registration_count : cur->mapping_count;
+
+	if (total > 1) {
+		for (cur = first; cur; cur = userptr_group_next(app, cur)) {
+			uint32_t *cnt = is_registration ? &cur->registration_count
+							: &cur->mapping_count;
+
+			if (*cnt) {
+				--*cnt;
+				return NULL;
+			}
+		}
+	}
+
+	return first;
+}
+
+static int userptr_group_unmap(HsaKFDContext *ctx, manageable_aperture_t *app,
+			       vm_object_t *obj)
+{
+	vm_object_t *cur = userptr_group_put(app, obj, false);
+	int ret = 0;
+
+	for (; cur; cur = userptr_group_next(app, cur)) {
+		if (cur->mapped_device_id_array_size) {
+			int r;
+
+			cur->mapping_count = 1;
+			r = _fmm_unmap_from_gpu(ctx, app, cur->start, NULL, 0, cur);
+			if (r)
+				ret = r;
+		}
+	}
+
+	return ret;
+}
+
+static int userptr_group_release(HsaKFDContext *ctx, manageable_aperture_t *app,
+				 vm_object_t *obj)
+{
+	vm_object_t *cur = userptr_group_put(app, obj, true);
+	vm_object_t *next;
+	int ret = 0;
+
+	/* Fetch next before __fmm_release_locked unlinks cur. */
+	for (; cur; cur = next) {
+		int r;
+
+		next = userptr_group_next(app, cur);
+		if (cur->mapped_device_id_array_size) {
+			cur->mapping_count = 1;
+			r = _fmm_unmap_from_gpu(ctx, app, cur->start, NULL, 0, cur);
+			if (r) {
+				/* Still mapped, KFD would refuse the free. */
+				ret = r;
+				continue;
+			}
+		}
+		cur->registration_count = 1;
+		r = __fmm_release_locked(ctx, cur, app);
+		if (r)
+			ret = r;
+	}
+
+	return ret;
 }
 
 /* Reserve VA for a new object. Caller holds app->fmm_mutex. */
@@ -4633,8 +4738,10 @@ static HSAKMT_STATUS _fmm_map_to_gpu(HsaKFDContext *ctx,
 	/* For a memory region that is registered by user pointer, changing
 	 * mapping nodes is not allowed, so we don't need to check the mapping
 	 * nodes or map if it's already mapped. Just increase the reference.
+	 * A userptr group member can be mapped at a zero count (see user_tree).
 	 */
-	if (object->userptr && object->mapping_count) {
+	if (object->userptr &&
+	    (object->mapping_count || object->mapped_device_id_array_size)) {
 		++object->mapping_count;
 		goto exit_ok;
 	}
@@ -5070,6 +5177,8 @@ int hsakmt_fmm_unmap_from_gpu(HsaKFDContext *ctx, void *address)
 					    fmm_ctx->all_gpu_id_array,
 					    fmm_ctx->all_gpu_id_array_size / sizeof(uint32_t))
 			== HSAKMT_STATUS_SUCCESS ? 0 : -EINVAL;
+	else if (object->userptr)
+		ret = userptr_group_unmap(ctx, aperture, object);
 	else
 		ret = _fmm_unmap_from_gpu(ctx, aperture, address, NULL, 0, object);
 
@@ -5756,6 +5865,12 @@ HSAKMT_STATUS hsakmt_fmm_deregister_memory(HsaKFDContext *ctx, void *address)
 		 * buffer. Deregistering imported graphics buffers or
 		 * userptrs means releasing the BO.
 		 */
+		if (object->userptr) {
+			int ret = userptr_group_release(ctx, aperture, object);
+
+			pthread_mutex_unlock(&aperture->fmm_mutex);
+			return ret ? HSAKMT_STATUS_ERROR : HSAKMT_STATUS_SUCCESS;
+		}
 		pthread_mutex_unlock(&aperture->fmm_mutex);
 		__fmm_release(ctx, object, aperture);
 		return HSAKMT_STATUS_SUCCESS;

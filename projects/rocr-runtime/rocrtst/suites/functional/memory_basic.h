@@ -81,6 +81,10 @@ class MemoryTest : public TestBase {
   // hsa_amd_pointer_info.
   void PointerInfoUserDataTest(void);
 
+  // @Brief: Lock the same host pointer twice with different sizes, unlock it
+  // twice, and check that nothing stays locked.
+  void LockOverlapUnlockTest(void);
+
   hsa_status_t TestAllocate(hsa_amd_memory_pool_t pool, size_t sz);
 
  private:
