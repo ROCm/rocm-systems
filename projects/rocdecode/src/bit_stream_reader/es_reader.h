@@ -28,7 +28,10 @@ THE SOFTWARE.
 #include "rocdecode/rocdecode.h"
 #include "roc_video_parser.h"
 
-#define BS_RING_SIZE (16 * 1024 * 1024)
+// Bitstream ring buffer. An IVF frame must fit in it whole, so it bounds the largest frame the reader can deliver.
+// 64 MiB is about one uncompressed 8K 10-bit 4:2:0 frame and covers the largest AV1 conformance frames seen,
+// about 34 MiB (16384x2176). Level 31 ("maximum parameters") streams have no frame size limit.
+#define BS_RING_SIZE (64 * 1024 * 1024)
 #define INIT_PIC_DATA_SIZE (2 * 1024 * 1024)
 
 enum StreamFileType {
