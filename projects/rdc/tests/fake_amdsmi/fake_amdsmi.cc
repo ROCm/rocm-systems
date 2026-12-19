@@ -784,15 +784,16 @@ amdsmi_status_t amdsmi_get_gpu_kfd_info(amdsmi_processor_handle processor_handle
   if (auto st = enter(__func__, processor_handle, &p, info)) return done(st);
   if (info == nullptr) return AMDSMI_STATUS_INVAL;
   memset(info, 0, sizeof(*info));
-  info->kfd_id = 0x1000 + p->flat;
-  info->node_id = p->flat + 1;
-  info->current_partition_id = p->part;
   // What amd-smi reports for the IDs it cannot read.
   if (sentinel(__func__, p)) {
     info->kfd_id = UINT64_MAX;
     info->node_id = UINT32_MAX;
     info->current_partition_id = UINT32_MAX;
+    return AMDSMI_STATUS_SUCCESS;
   }
+  info->kfd_id = 0x1000 + p->flat;
+  info->node_id = p->flat + 1;
+  info->current_partition_id = p->part;
   return AMDSMI_STATUS_SUCCESS;
 }
 
