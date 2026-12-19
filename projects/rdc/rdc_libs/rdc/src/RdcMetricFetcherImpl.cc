@@ -504,8 +504,9 @@ static bool is_partition_of_split_gpu(uint32_t gpu_index) {
 }
 
 // The GFX activity of a partition: the rounded mean busy percentage of the XCCs its own partition
-// metrics report. AMD SMI puts a partition's own XCCs in xcp_stats[0], and UINT32_MAX for an XCC
-// without a reading. AMDSMI_STATUS_NO_DATA when no XCC has one.
+// metrics report. AMD SMI puts a partition's own XCCs in xcp_stats[0]. Only a value from 0 to 100
+// is a reading: AMD SMI reports UINT32_MAX for an XCC without one, and its Python API shows any
+// value above 100 as N/A. AMDSMI_STATUS_NO_DATA when no XCC has a reading.
 static amdsmi_status_t read_partition_gfx_activity(amdsmi_processor_handle processor_handle,
                                                    int64_t* activity) {
   amdsmi_gpu_metrics_t metrics = {};
@@ -513,10 +514,11 @@ static amdsmi_status_t read_partition_gfx_activity(amdsmi_processor_handle proce
   if (status != AMDSMI_STATUS_SUCCESS) {
     return status;
   }
+  constexpr uint32_t kMaxBusyPercent = 100;
   uint64_t sum = 0;
   uint64_t count = 0;
   for (const uint32_t busy : metrics.xcp_stats[0].gfx_busy_inst) {
-    if (!smi_not_available(busy)) {
+    if (busy <= kMaxBusyPercent) {
       sum += busy;
       count++;
     }

@@ -559,6 +559,23 @@ TEST(FieldValues, AListedPartitionsUtilizationIsTheRoundedMeanOfItsXccReadings) 
             });
 }
 
+// A busy value above 100 is not a reading either, whatever it is: AMD SMI's Python API shows it
+// as N/A. A partition whose XCCs report only such values has no utilization.
+TEST(FieldValues, AListedPartitionsUtilizationCountsOnlyBusyValuesUpTo100) {
+  with_fake({{"RDC_FAKE_GPUS", "1"},
+             {"RDC_FAKE_PARTITIONS", "2"},
+             {"RDC_FAKE_XCC_BUSY", "100,0,101,4294967294,101,200,65535,4294967294"}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              rdc_field_value value = dirty_value();
+              ASSERT_EQ(fetcher.fetch_smi_field(0, RDC_FI_GPU_UTIL, &value), RDC_ST_OK);
+              EXPECT_EQ(value.value.l_int, 50);  // 100 and 0
+              value = dirty_value();
+              EXPECT_NE(fetcher.fetch_smi_field(1, RDC_FI_GPU_UTIL, &value), RDC_ST_OK);
+              EXPECT_EQ(value.status, RDC_ST_NO_DATA);
+              EXPECT_EQ(value.value.l_int, 0);
+            });
+}
+
 // A GPU that is not split, in SPX or not partitionable at all, reports
 // amdsmi_get_gpu_activity()'s GFX activity, as before, whatever its partition metrics say, also
 // when AMD SMI cannot read its KFD partition ID.
