@@ -87,6 +87,7 @@ nav:
       - Statistics: statistics.md
       - Benchmark runner setup: benchmark-runner-setup.md
       - QEMU VFIO-user compute: qemu-vfio.md
+      - gfx950 VFIO guests: gfx950-vfio.md
       - Vulkan compute: vulkan-compute.md
       - Memory wait diagnostics: memory-wait-diagnostics.md
       - Static wait checking: waitcheck/README.md

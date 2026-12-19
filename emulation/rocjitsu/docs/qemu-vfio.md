@@ -5,6 +5,9 @@ The single-GPU guest qualification recipe uses `configs/gfx1250_mi455x.json`.
 The launcher can also expose multiple local gfx1250 GPUs from a matching
 configuration, including `configs/gfx1250_mi455x_kmd_4gpu.json`. QEMU owns the
 guest, while rocjitsu supplies the emulated PCI devices and GPU models.
+For a compute-only MI350X guest, follow the
+[gfx950 peer atomics recipe](gfx950-vfio.md). It covers the stock driver,
+direct queues, emulation fixtures and a HIP payload for two or eight GPUs.
 
 A VFIO-enabled installation provides the `rocjitsu` server and the
 `run-vfio-guest.py` launcher in its binary directory. In a source checkout,
@@ -98,8 +101,9 @@ it. For each aligned atomic, the server checks the live route, the target
 width and the mapping permissions. Compare-and-swap requires both read and
 write access. The server pins all grants overlapping the backing line and
 performs a synchronous operation on the same word used by the owner.
-These operations have no modeled link latency. The selected stock driver
-uses uncached peer PTEs. Cacheable peer coherence remains unqualified.
+These operations have no modeled link latency. The gfx1250 guest uses UC
+peer PTEs. The gfx950 guest can also map ordinary HIP allocations with
+snooped NC system PTEs. Cacheable peer fills remain unqualified.
 
 ### Iris SDMA queues in a guest
 
@@ -179,13 +183,13 @@ The guest uses the selected AMDGPU and AMDKFD driver with the ordinary GFXHUB,
 MMHUB, NBIF/HDP, and KFD VM register and packet paths. BAR4 contains only the
 MSI-X table and pending bits (8 KiB). The GFXHUB VMID-0 invalidation request
 publishes the configured GART translator before its ACK bit is exposed. Both
-hub models answer their versioned invalidation registers, and the NBIF 7.11
-remap accepts the driver's HDP flush write. A PCI page-table walk retains a
-lease on the transport session it captured, so reset or detach cannot redirect
-that walk to a later session.
+hub models answer their versioned invalidation registers, and the NBIF 7.9
+and 7.11 remaps accept the driver's HDP flush write. A PCI page-table walk
+retains a lease on the transport session it captured, so reset or detach
+cannot redirect that walk to a later session.
 
-Nonzero-VMID GFX12 translations rewalk their page tables on each query. The
-current functional model therefore has no retained UTC/TLB entries for a hub
+Nonzero-VMID gfx950 and gfx1250 translations rewalk their page tables on
+each query. The functional model has no retained UTC/TLB entries for a hub
 invalidation to discard before its ACK. Any future translation cache must be
 a separate Simdojo hardware component reached by the versioned hub request;
 its selected VMID state must retire before the hub exposes completion.
@@ -200,9 +204,13 @@ cacheable visibility or retirement.
 
 Those behaviors support functional GPU memory translation. They do not prove
 that CPU-written PTEs have a cacheable publication order or that a peer PTE
-has a cacheable memory type. The observed stock-driver peer PTE was UC, so
-peer cache fills remain disabled. A nonzero-VMID peer PTE with any other memory
-type is rejected before its PCI backing effect. Translated vector reads whose
+has a cacheable memory type. Peer cache fills remain disabled. For deferred peer reads
+and writes by nonzero VMIDs, both profiles accept UC mappings. The gfx950
+profile also accepts snooped NC system mappings when a live functional Infinity
+Fabric route provides owner cache maintenance and line epochs. Other
+peer memory types fail before the backing access. Synchronous atomics
+check the PTE permissions, live route, operand width and target grant
+separately. Translated vector reads whose
 full line maps to local VRAM can use the existing Simdojo V$ and L2 cache
 components. Their tags retain the exact address-space handle, selected
 physical line, raw PTE memory type, permissions, and local visibility epoch.
@@ -651,8 +659,8 @@ it exposes a ROCm device. For any of these switch layouts, pass
 atomics. The launcher checks that patched QEMU exposes the root and switch
 properties, then enables both root completion widths and routing on that
 switch path. Without this option, the capabilities stay off and the current
-guest reaches `hipGetDeviceCount` with no ROCm-capable device. This option
-does not qualify peer BAR atomics, cacheable peer access, or coherent fabric.
+guest reaches `hipGetDeviceCount` with no ROCm-capable device. Peer BAR
+atomics additionally require [endpoint completion and a live grant](#standard-peer-bar-transport).
 
 Guest P2V qualification requires a requester kernel to read and write owner
 VRAM and the owner to read back the expected value. For the prepared g7 HIP
