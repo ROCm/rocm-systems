@@ -34,6 +34,7 @@ struct discovery_table_entry_t
     int                   major{0};
     int                   minor{0};
     int                   revision{0};
+    int                   id{0};        // Instance directory number
     int                   instance{0};  // Value from the num_instance file
     std::string           ipname{};
 };
