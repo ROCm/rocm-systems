@@ -352,7 +352,67 @@ FailureOr<FieldRange> find_top_level_field(std::string_view json, std::string_vi
   return FieldRange{fields_begin, fields_begin, has_fields};
 }
 
+// Check the original fields: the FlatBuffers loader may discard unknown fields.
+// Plugin configuration is opaque to the simulator.
+Result check_arithmetic_scope(std::string_view json, size_t &at, unsigned depth,
+                              bool config_entries, const util::DiagnosticEmitter &emit_error) {
+  skip_filler(json, at);
+  if (at >= json.size() || (json[at] != '{' && json[at] != '['))
+    return skip_value(json, at, emit_error);
+  const bool object = json[at++] == '{';
+  skip_filler(json, at);
+  while (at < json.size() && json[at] != (object ? '}' : ']')) {
+    std::string field;
+    if (object) {
+      auto name = parse_field_name(json, at, emit_error);
+      if (name.failed())
+        return Result::failure();
+      field = std::move(name.value());
+      skip_filler(json, at);
+      if (at >= json.size() || json[at++] != ':')
+        return emit_error.emit() << "expected a config field value";
+      skip_filler(json, at);
+      if ((depth && field == "arithmetic") || field == "arithmetic_semantics" ||
+          field == "arithmetic_strict")
+        return emit_error.emit() << field << " belongs in the top-level arithmetic policy";
+    }
+    if (config_entries && field == "key" && at < json.size() &&
+        (json[at] == '"' || json[at] == '\'')) {
+      auto key = parse_quoted_string(json, at, emit_error);
+      if (key.failed())
+        return Result::failure();
+      if (key.value() == "arithmetic" || key.value().starts_with("arithmetic_"))
+        return emit_error.emit() << key.value() << " belongs in the top-level arithmetic policy";
+    } else if (depth == 0 && field_selected(field, kPluginOwnedTopLevelFields)) {
+      if (skip_value(json, at, emit_error).failed())
+        return Result::failure();
+    } else if (check_arithmetic_scope(json, at, depth + 1,
+                                      object ? (field == "config" || field == "overrides")
+                                             : config_entries,
+                                      emit_error)
+                   .failed()) {
+      return Result::failure();
+    }
+    skip_filler(json, at);
+    if (at < json.size() && json[at] == ',') {
+      ++at;
+      skip_filler(json, at);
+    }
+  }
+  if (at >= json.size())
+    return emit_error.emit() << "unterminated config object or array";
+  ++at;
+  return Result::success();
+}
+
 } // namespace
+
+Result validate_arithmetic_scope(std::string_view json, const util::DiagnosticEmitter &emit_error) {
+  if (json.find("arithmetic") == json.npos && json.find('\\') == json.npos)
+    return Result::success();
+  size_t at = json.starts_with("\xef\xbb\xbf") ? 3 : 0;
+  return check_arithmetic_scope(json, at, 0, false, emit_error);
+}
 
 /// @brief Replace one top-level value, preserving all unrelated configuration text.
 FailureOr<std::string> set_top_level_field(std::string_view json, std::string_view field,
