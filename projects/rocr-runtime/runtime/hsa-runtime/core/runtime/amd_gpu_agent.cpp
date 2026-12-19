@@ -2573,37 +2573,36 @@ hsa_status_t GpuAgent::DmaCopyBatchFallback(
 
   switch (op.type) {
   case HSA_AMD_MEMORY_COPY_OP_LINEAR: {
-    // BlitDevToDev linear copy shader. Covers both the multi-entry batch
-    // (hipMemcpyBatchAsync H2D/D2H) and the single scalar op. Under SDMA=0
-    // this is the same shader the single-entry LINEAR path lands on, since
-    // DmaCopyOnEngine forces engine_offset = BlitDevToDev when SDMA is disabled
-    // (covering local H2D/D2H as well as peer entries the copy agent can map).
-    lazy_ptr<core::Blit>& blit_dev = GetBlitObject(BlitDevToDev);
-
+    // BlitDevToDev linear copy shader. Under SDMA=0 this is the same shader the
+    // single-entry LINEAR path lands on (DmaCopyOnEngine forces engine_offset =
+    // BlitDevToDev when SDMA is disabled), covering the multi-entry batch
+    // (hipMemcpyBatchAsync H2D/D2H) and the single scalar op.
+    //
+    // Submit asynchronously behind dep_signals rather than blocking the CPU on them
+    // and copying synchronously: the call returns before the copies complete -
+    // honouring the async-batch contract - and out_signal is decremented once, on
+    // the GPU, with the release edge a consumer waiting with scacquire needs to see
+    // the bytes. A multi-entry op completes its entries into a private counter and
+    // decrements out_signal from one trailing barrier (SubmitLinearCopyListCommand),
+    // so no host read-modify-write touches out_signal: earlier ops of the batch share
+    // it and may still be decrementing it on the GPU. Only the first entry carries
+    // dep_signals - the in-order queue's barrier-AND gates the rest - except under
+    // DTIF fast copy (see SubmitLinearCopyListCommand). PlanDmaCopyBatchFallback
+    // plans these same submissions for a gated call.
+    lazy_ptr<core::Blit>& blit = GetBlitObject(BlitDevToDev);
+    // Record the copy agent for async profiling, as the other async copy paths do
+    // (DmaCopyOnEngine / DmaCopyFanOutOp); a multi-entry op clears it again, since
+    // only a dispatch completing out_signal directly reports timestamps.
+    if (profiling_enabled())
+      out_signal.async_copy_agent(core::Agent::Convert(this->public_handle()));
     if (op.num_entries > 0) {
-      // One synchronous dispatch per entry; abort on the first failure
-      // before touching the completion signal.
-      for (core::Signal* sig : dep_signals)
-        sig->WaitRelaxed(HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX,
-                         HSA_WAIT_STATE_BLOCKED);
-      for (uint16_t d = 0; d < op.num_entries; ++d) {
-        hsa_status_t status =
-            DmaCopy(op.dst_list[d], op.src_list[d], op.size_list[d]);
-        if (status != HSA_STATUS_SUCCESS) return status;
-      }
-      // GPU barrier, not host SubRelease: out_signal may be device-pool/HDP
-      // backed and shared with a concurrent GPU decrement from the same batch.
-      return blit_dev->SubmitCompletionBarrier(out_signal);
+      return blit->SubmitLinearCopyListCommand(
+          op.num_entries, op.dst_list, const_cast<const void* const*>(op.src_list),
+          op.size_list, dep_signals, out_signal);
     }
-
-    // Scalar form: same shape as the list form above, including the GPU
-    // barrier decrement; the decrement may still be pending on return.
-    for (core::Signal* sig : dep_signals)
-      sig->WaitRelaxed(HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX,
-                       HSA_WAIT_STATE_BLOCKED);
-    hsa_status_t status = DmaCopy(op.dst, op.src, op.size);
-    if (status != HSA_STATUS_SUCCESS) return status;
-    return blit_dev->SubmitCompletionBarrier(out_signal);
+    std::vector<core::Signal*> no_gang;
+    return blit->SubmitLinearCopyCommand(op.dst, op.src, op.size, dep_signals, out_signal,
+                                         no_gang);
   }
   case HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP: {
     // Swap shader fallback: bidirectional exchange via BlitKernel. No
@@ -2740,18 +2739,13 @@ hsa_status_t GpuAgent::PlanDmaCopyBatchFallback(const hsa_amd_memory_copy_op_t& 
                                                 std::vector<core::Signal*>& dep_signals) {
   lazy_ptr<core::Blit>& blit_dev = GetBlitObject(BlitDevToDev);
   switch (op.type) {
-  case HSA_AMD_MEMORY_COPY_OP_LINEAR: {
-    // The fallback host-waits its dependencies; that wait must come before any reservation, so
-    // an unwritten reserved range is never held across it.
-    BlitQueueBudget* budget = BlitQueueBudget::Current();
-    if (budget != nullptr) {
-      budget->WaitBeforeReserve(&dep_signals);
-    } else {
-      for (core::Signal* sig : dep_signals)
-        sig->WaitRelaxed(HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX, HSA_WAIT_STATE_BLOCKED);
-    }
-    return blit_dev->PlanCompletionBarrier();
-  }
+  case HSA_AMD_MEMORY_COPY_OP_LINEAR:
+    // Mirrors DmaCopyBatchFallback's LINEAR case, which submits asynchronously behind the
+    // dependencies rather than host-waiting them: plan exactly those submissions so each takes
+    // its reserved slots (an unplanned submission fails at Take).
+    if (op.num_entries > 0)
+      return blit_dev->PlanLinearCopyListCommand(op.num_entries, op.size_list, dep_signals.size());
+    return blit_dev->PlanLinearCopyCommand(dep_signals.size(), op.size);
   case HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP:
     return PlanSwapShaderBlit(op, dep_signals.size());
   case HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST: {

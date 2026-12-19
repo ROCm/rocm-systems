@@ -866,6 +866,11 @@ hsa_status_t BlitKernel::SubmitLinearCopyCommand(
     std::vector<core::Signal*>& dep_signals, core::Signal& out_signal,
     std::vector<core::Signal*>& gang_signals) {
 
+  // DTIF/FFM fast path: an empty dep list becomes an immediate host memcpy with
+  // no barrier packet. Callers that rely on dependency ordering must therefore
+  // pass the dep_signals on every entry under enable_dtif_fast_copy() - see
+  // SubmitLinearCopyListCommand, whose first-entry-only dependency optimization
+  // keeps the deps on later entries specifically when this is on.
   if (core::Runtime::runtime_singleton_->flag().enable_dtif_fast_copy() && dep_signals.empty()) {
     LogPrint(HSA_AMD_LOG_FLAG_BLIT_KERNEL_PKTS, "[ROCDTIF blit kernel] src = %p, dst = %p, size = 0x%lx", src, dst, size);
     memcpy(dst, src, size);
@@ -1672,6 +1677,87 @@ hsa_status_t BlitKernel::SubmitCompletionBarrier(core::Signal& out_signal) {
   ReleaseWriteIndex(write_index, 1);
 
   return HSA_STATUS_SUCCESS;
+}
+
+hsa_status_t BlitKernel::SubmitLinearCopyListCommand(uint32_t num_entries, void* const* dst_list,
+                                                     const void* const* src_list,
+                                                     const size_t* size_list,
+                                                     std::vector<core::Signal*>& dep_signals,
+                                                     core::Signal& out_signal) {
+  if (num_entries == 0 || dst_list == nullptr || src_list == nullptr || size_list == nullptr)
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+  std::vector<core::Signal*> no_gang;
+  if (num_entries == 1)
+    return SubmitLinearCopyCommand(dst_list[0], src_list[0], size_list[0], dep_signals,
+                                   out_signal, no_gang);
+
+  // Entries complete into a private counter and one trailing barrier decrements out_signal, so
+  // out_signal sees exactly one GPU decrement for the op. See the declaration.
+  if (!ReservationFits(1)) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  ReclaimRetiredInternalCounters();
+  core::unique_signal_ptr counter(MakeInternalDispatchCounter(num_entries));
+  if (counter == nullptr) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  std::vector<core::Signal*> counter_dep;
+  try {
+    counter_dep.push_back(counter.get());
+  } catch (const std::bad_alloc&) {
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
+  core::Signal* const counter_signal = counter.get();
+  if (!RegisterInternalDispatchCounter(counter)) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+
+  // Only a dispatch completing out_signal directly reports its timestamps; clear any stale agent.
+  out_signal.async_copy_agent(nullptr);
+
+  // Keep in step with PlanLinearCopyListCommand.
+  const bool dtif = core::Runtime::runtime_singleton_->flag().enable_dtif_fast_copy();
+  std::vector<core::Signal*> no_deps;
+  for (uint32_t d = 0; d < num_entries; ++d) {
+    hsa_status_t status =
+        SubmitLinearCopyCommand(dst_list[d], src_list[d], size_list[d],
+                                (d == 0 || dtif) ? dep_signals : no_deps, *counter_signal, no_gang);
+    if (status != HSA_STATUS_SUCCESS) {
+      // Entries d.. were never submitted: retire their share of the counter (private and in
+      // system memory, so this host update is atomic). No trailing barrier is queued, so
+      // out_signal is left as the caller handed it in; the counter stays registered and is
+      // leaked, like an unretired swap/broadcast counter.
+      counter_signal->SubRelaxed(hsa_signal_value_t(num_entries - d));
+      return status;
+    }
+  }
+
+  uint64_t write_index;
+  uint32_t kernarg_first;
+  const BlitQueueBudget::TakeResult taken =
+      BlitQueueBudget::TakeFrom(this, 1, 0, &write_index, &kernarg_first);
+  if (taken == BlitQueueBudget::TakeResult::kMismatch) return HSA_STATUS_ERROR;
+  if (taken == BlitQueueBudget::TakeResult::kUnreserved) {
+    std::unique_lock<std::mutex> lock(reservation_lock_, std::defer_lock);
+    write_index = AcquireWriteIndexUnreserved(1, &lock);
+    RecordBlitHistory(0, write_index);
+  }
+  SubmitDependentSignalBarriers(write_index, counter_dep, core::Signal::Convert(&out_signal));
+  SetInternalCounterBarrier(counter_signal, write_index);
+  ReleaseWriteIndex(write_index, 1);
+  return HSA_STATUS_SUCCESS;
+}
+
+hsa_status_t BlitKernel::PlanLinearCopyListCommand(uint32_t num_entries, const size_t* size_list,
+                                                   size_t num_dep_signals) {
+  if (num_entries == 0 || size_list == nullptr) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  // Mirrors SubmitLinearCopyListCommand: one linear copy per entry, then the trailing barrier.
+  const bool dtif = core::Runtime::runtime_singleton_->flag().enable_dtif_fast_copy();
+  for (uint32_t d = 0; d < num_entries; ++d) {
+    hsa_status_t status =
+        PlanLinearCopyCommand((d == 0 || dtif) ? num_dep_signals : 0, size_list[d]);
+    if (status != HSA_STATUS_SUCCESS) return status;
+  }
+  if (num_entries == 1) return HSA_STATUS_SUCCESS;
+  if (!ReservationFits(1)) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  BlitQueueBudget* budget = BlitQueueBudget::Current();
+  if (budget == nullptr) return HSA_STATUS_SUCCESS;
+  return budget->Plan(this, 1, 0, 0, true);
 }
 
 uint32_t BlitKernel::MaxDispatchesPerReservation(uint32_t num_barrier_packet) const {
