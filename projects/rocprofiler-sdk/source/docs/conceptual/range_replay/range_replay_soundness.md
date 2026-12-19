@@ -38,16 +38,16 @@ GPU dependencies so the table below can be unit tested directly.
 
 | Condition | Status | Detected at |
 |---|---|---|
-| Tool asked for replay, application did not arm the jump | `HOST_JMP_NOT_SET` | `begin` |
-| Queue interposition is enabled | `UNSUPPORTED_QUEUE_PATH` | `begin` |
+| Direct `rocprofiler_range_replay_begin` called without arming `ROCPROFILER_RANGE_REPLAY_HOST_BEGIN` (removable macro path; replayable `roctxRangePushA` arms automatically, and `-DROCTX_DISABLE_RANGE_REPLAY` / old-header callers bypass range replay entirely) | `HOST_JMP_NOT_SET` | `begin` |
+| Queue interposition is enabled | `UNSUPPORTED_QUEUE_PATH` | `begin` / `push` |
 | Another thread dispatches to any GPU while a host range is open | `CONCURRENT_DISPATCH` | cross-thread, folded in |
-| A fence still has GPU work running when the fence timeout runs out | `FENCE_TIMEOUT` | `begin`, end of each pass |
+| A fence still has GPU work running when `ROCPROFILER_RANGE_REPLAY_HOST_FENCE_TIMEOUT_MS` runs out | `FENCE_TIMEOUT` | `begin` / `push`, end of each pass |
 | Another thread copies into device memory while a host range is open | `MEMORY_COPY_IN_RANGE` | cross-thread, folded in |
 | Any code object is unloaded while a host range is open | `CODE_OBJECT_CHANGED_IN_RANGE` | cross-thread, folded in |
 | Device allocation created or freed across a pass, including a free followed by an allocation at the same address | `ALLOCATION_CHANGED_IN_RANGE` | end of each pass |
-| The entry snapshot could not be captured | `SNAPSHOT_FAILED` | `begin` |
-| Nothing was dispatched in the application's own run | `NO_DISPATCH` | `end` |
-| Tool asked for one pass or none | `NO_PASS_COUNT` | `end` |
+| The entry snapshot (or verification snapshot) could not be captured | `SNAPSHOT_FAILED` | `begin` / `push`, verification |
+| Nothing was dispatched in the application's own run | `NO_DISPATCH` | `end` / `pop` |
+| Tool asked for one pass or none (opt-out) | `NO_PASS_COUNT` | `CONFIG` (ROCTx) or `end` (direct SDK) |
 
 **First reason wins.** A declined range stops counting dispatches, and a later observation cannot
 mask the original cause.
@@ -82,8 +82,8 @@ copy path.
 
 ## The replay window
 
-`rocprofiler_range_replay_end()` runs the following on the calling thread, which blocks for the
-duration of each pass boundary:
+`roctxRangePop()` (and the removable `rocprofiler_range_replay_end()`) runs the following on the
+calling thread, which blocks for the duration of each pass boundary:
 
 ```text
 PASS PHASE_EXIT (for a re-executed pass), then ask the tool whether to continue
@@ -95,7 +95,7 @@ take the per-agent WRITER locks, in agent order
 release the per-agent WRITER locks
 PASS PHASE_ENTER
 siglongjmp into the application, which runs the range's code again
-... end() is reached again ...
+... pop() / end() is reached again ...
 ```
 
 When the tool says stop, or the pass count is reached, the optional digest comparison runs and

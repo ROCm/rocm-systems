@@ -1,14 +1,18 @@
 (range-replay-callback-api)=
 # Range Replay — Callback API and Tool Configuration
 
-Range replay is exposed as a **callback tracing service** plus two API calls that mark the range.
+Range replay is exposed as a **callback tracing service** driven by application-side range markers.
 A tool subscribes to the `ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY` domain through the ordinary
-`rocprofiler_configure_callback_tracing_service()` call, then brackets the phase it wants replayed
-with `rocprofiler_range_replay_begin()` and `rocprofiler_range_replay_end()`.
+`rocprofiler_configure_callback_tracing_service()` call. In the primary workflow, the application
+marks the phase with `roctxRangePushA()` / `roctxRangePop()` (and `roctxTrackHostMemory()`) from
+`<rocprofiler-sdk-roctx/roctx.h>`. A temporary, removable SDK macro front-end
+(`ROCPROFILER_RANGE_REPLAY_HOST_BEGIN` / `rocprofiler_range_replay_end()`, guarded by
+`#if !defined(ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO)`) is also available in
+`<rocprofiler-sdk/experimental/range_replay.h>`.
 
-The API is experimental. Its public header is
-`source/include/rocprofiler-sdk/experimental/range_replay.h`. The domain, the payload, and the two
-entry points are expected to change before a stable release.
+The API is experimental. Its tool-side public header is
+`source/include/rocprofiler-sdk/experimental/range_replay.h`. The domain, payload, and entry points
+are expected to change before a stable release.
 
 ## API surface
 
@@ -28,10 +32,11 @@ typedef enum rocprofiler_range_replay_operation_t
 ```
 
 All three operations deliver `PHASE_ENTER` and `PHASE_EXIT`. The phases mean something slightly
-different for `CONFIG` than they do in kernel replay: both run synchronously inside
-`rocprofiler_range_replay_begin()`, because they are a configuration exchange rather than a bracket
-around a loop that has not started yet. `PASS` fires once per *re-executed* pass. `CLOSE` fires once
-per opened range, including for a range that was declined before any pass ran.
+different for `CONFIG` than they do in kernel replay: both run synchronously when the range opens
+(inside `roctxRangePushA()` or `rocprofiler_range_replay_begin()`), because they are a configuration
+exchange rather than a bracket around a loop that has not started yet. `PASS` fires once per
+*re-executed* pass. `CLOSE` fires once per opened range, including for a range that was declined
+before any pass ran.
 
 `CLOSE` is the operation that has no kernel replay counterpart, and it exists because a range can be
 declined long after it was configured — the tool asks for four passes at `CONFIG`, and only at
@@ -39,24 +44,50 @@ declined long after it was configured — the tool asks for four passes at `CONF
 
 ### Marking a range
 
+**Primary (ROCTx function-call API, `<rocprofiler-sdk-roctx/roctx.h>`):**
+
 ```c
-rocprofiler_status_t rocprofiler_range_replay_begin(uint64_t range_id);
-rocprofiler_status_t rocprofiler_range_replay_end(void);
+int  roctxRangePushA(const char* message);  // binds to roctxRangePushAReplayable (returns_twice)
+int  roctxRangePop(void);
+void roctxTrackHostMemory(void* ptr, size_t size);
 ```
 
-`range_id` is tool-defined and is echoed back in every callback for that range. Ranges are
-**thread-scoped** and do not nest: `begin` on a thread that already has one open returns
-`ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT`, and `end` closes the range belonging to the calling
-thread. Only the dispatches submitted by the marking thread are counted. Extra passes need the range
-to be opened with `ROCPROFILER_RANGE_REPLAY_HOST_BEGIN`; see [Host range replay](range_replay_host.md).
+When opened through `roctxRangePushA(message)`, the SDK sets `data->range_name = message` and
+`data->range_id = hash_range_name(message)` (FNV-1a 64-bit hash). Inner `roctxRangePushA` /
+`roctxRangePop` calls inside an active replayed range execute as normal markers on every pass. If
+the tool opts an outer ROCTx range out during `CONFIG`, it closes immediately (`NO_PASS_COUNT`)
+without consuming pending `roctxTrackHostMemory` registrations and without blocking inner ROCTx
+ranges from being replayed. Binaries built against an older `roctx.h` or compiled with
+`-DROCTX_DISABLE_RANGE_REPLAY` call the plain `roctxRangePushA` symbol and never trigger range
+replay.
+
+**Side / removable option (`<rocprofiler-sdk/experimental/range_replay.h>`):**
+
+```c
+// Guarded by #if !defined(ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO)
+ROCPROFILER_RANGE_REPLAY_HOST_BEGIN(range_id, status_out);
+void* rocprofiler_range_replay_host_jmpbuf(void);
+
+rocprofiler_status_t rocprofiler_range_replay_begin(uint64_t range_id);
+rocprofiler_status_t rocprofiler_range_replay_end(void);
+rocprofiler_status_t rocprofiler_range_replay_host_track_memory(void* ptr, uint64_t size);
+rocprofiler_status_t rocprofiler_range_replay_get_host_pass(uint64_t* pass);
+```
+
+On the direct-SDK path, `range_id` is caller-defined and echoed back in every callback, while
+`data->range_name` is `NULL`. Ranges are **thread-scoped** and do not nest: `begin` on a thread that
+already has one open returns `ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT`, and `end` closes the range
+belonging to the calling thread. Only the dispatches submitted by the marking thread are counted.
+Extra passes on the direct-SDK path require opening the range with
+`ROCPROFILER_RANGE_REPLAY_HOST_BEGIN`; see [Host range replay](range_replay_host.md).
 
 `begin` also fails if no context configured a range replay service
 (`ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND`) or if no such context is currently active
 (`ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_STARTED`). `end` returns
 `ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT` when no range is open, and otherwise returns success
 whether the range was replayed or declined — the outcome is reported through the `CLOSE` callback's
-`status`, not through the return value. `end` blocks the calling thread for the duration of the
-replay.
+`status`, not through the return value. `end` (and `roctxRangePop`) blocks the calling thread for
+the duration of the replay.
 
 ### Payload
 
@@ -83,12 +114,14 @@ typedef struct rocprofiler_callback_tracing_range_replay_data_t
     uint64_t                          dispatch_count;
     rocprofiler_range_replay_status_t status;
     uint64_t                          divergence_count;
+    const char*                       range_name;
 } rocprofiler_callback_tracing_range_replay_data_t;
 ```
 
 | Member | Populated on | Meaning |
 |---|---|---|
-| `range_id` | all | the id the tool passed to `begin` |
+| `range_id` | all | the FNV-1a hash of `range_name` (ROCTx path) or the id passed to `begin` |
+| `range_name` | all | null-terminated ROCTx message from `roctxRangePushA`, or `NULL` when opened via `rocprofiler_range_replay_begin` (valid for the callback's duration) |
 | `pass_count_cb` | `CONFIG` | **tool writes.** Total passes for this range, counting the application's own execution as pass 0 |
 | `replay_continue_cb` | `CONFIG` | **tool writes, optional.** Continue-decision after each re-executed pass |
 | `current_pass` | `PASS` | 1-based index of the re-executed pass |
@@ -97,7 +130,7 @@ typedef struct rocprofiler_callback_tracing_range_replay_data_t
 | `agent_id` | `PASS`, `CLOSE` | agent of the range's first dispatch; zero handle if none was seen |
 | `dispatch_count` | `PASS`, `CLOSE` | dispatches the application's own execution of the range submitted |
 | `status` | `CLOSE` | `REPLAYED`, or why the range was declined |
-| `divergence_count` | `CLOSE` | snapshot regions that differed between pass 0 and the final pass |
+| `divergence_count` | `CLOSE` | snapshot regions that differed between pass 0 and the final pass (`ROCPROFILER_RANGE_REPLAY_VERIFY=1`) |
 
 `dispatch_count` at `CLOSE` reports the dispatches *observed* up to a decline. A declined range stops
 counting, but "how many dispatches were in the phase" is still the number the tool wants to see.
@@ -137,7 +170,7 @@ for the full contract.
 The one behavioral difference follows from pass 0 being the application's: a toggle cannot affect it.
 By the time the tool's first `PASS` callback runs, the application's execution of the range is
 already complete. A tool that wants a specific counter group on the live run must have it active
-before `begin`.
+before the range opens.
 
 ## Configuring the service
 
@@ -156,12 +189,14 @@ rocprofiler_configure_callback_tracing_service(
 ```
 
 Configuring the domain switches on the same allocation inventory kernel replay uses — the snapshot
-cannot be taken without it — and enables HSA queue interception, since range replay counts the
-range's dispatches and detects dispatches from other threads in `WriteInterceptor`.
+cannot be taken without it — enables HSA queue interception (since range replay counts the range's
+dispatches and detects dispatches from other threads in `WriteInterceptor`), and hooks
+`roctxRangeReplayApiTable_t` so replayable `roctxRangePushA` / `roctxRangePop` /
+`roctxTrackHostMemory` calls drive the range replay engine.
 
 Queue interposition (the write-pointer virtualization path) has its own submission handling that this
-beta does not cover. When it is enabled, `begin` warns once and the range is declined with
-`ROCPROFILER_RANGE_REPLAY_STATUS_UNSUPPORTED_QUEUE_PATH`, rather than replayed through a path whose
+beta does not cover. When it is enabled, opening a range warns once and declines it with
+`ROCPROFILER_RANGE_REPLAY_STATUS_UNSUPPORTED_QUEUE_PATH`, rather than replaying through a path whose
 dispatches it cannot see.
 
 ## Source reference
@@ -170,8 +205,13 @@ All paths are relative to `projects/rocprofiler-sdk/`.
 
 | Component | File | Symbol |
 |---|---|---|
-| Public header | `source/include/rocprofiler-sdk/experimental/range_replay.h` | — |
-| `begin` / `end` | `source/lib/rocprofiler-sdk/range_replay/api.cpp` | `rocprofiler_range_replay_begin`, `..._end` |
+| ROCTx public header | `source/include/rocprofiler-sdk-roctx/roctx.h` | `roctxRangePushA`, `roctxRangePop`, `roctxTrackHostMemory` |
+| ROCTx replay API table | `source/include/rocprofiler-sdk-roctx/api_trace.h` | `roctxRangeReplayApiTable_t` |
+| ROCTx x86-64 trampoline | `source/lib/rocprofiler-sdk-roctx/roctx_stub.S` | `roctxRangePushAReplayable` |
+| ROCTx library dispatch | `source/lib/rocprofiler-sdk-roctx/roctx.cpp` | `roctxRangePushA`, `roctxRangePop`, `roctxTrackHostMemory` |
+| SDK ROCTx bridge | `source/lib/rocprofiler-sdk/range_replay/roctx_replay.cpp` | `update_roctx_table`, `hash_range_name` |
+| SDK public header | `source/include/rocprofiler-sdk/experimental/range_replay.h` | payload, status enum, removable `HOST_BEGIN` macro |
+| Direct-SDK entry points | `source/lib/rocprofiler-sdk/range_replay/api.cpp` | `rocprofiler_range_replay_begin`, `..._end`, `..._host_track_memory`, `..._get_host_pass` |
 | Subscription and single-subscriber check | `source/lib/rocprofiler-sdk/callback_tracing.cpp` | `rocprofiler_configure_callback_tracing_service` |
 | Pass plan and callback delivery | `source/lib/rocprofiler-sdk/range_replay/replay_callbacks.cpp` | `execute_config_callback`, `execute_pass_phase_enter`, `execute_close_callback` |
 | Pass-count / continue decisions | `source/lib/rocprofiler-sdk/range_replay/replay_callbacks.cpp` | `should_continue_replay()` |
