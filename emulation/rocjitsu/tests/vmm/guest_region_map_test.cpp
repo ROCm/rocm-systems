@@ -25,6 +25,18 @@ simdojo::DmaRegion window(uint64_t base, uint64_t length,
 // reads or writes it: a lookup only does arithmetic on its address.
 using HostPages = std::array<std::byte, 2 * kPageSize>;
 
+TEST(GuestRegionMap, RejectsEvenPartialOverlapWithAMemoryWindowForMmio) {
+  rocjitsu::GuestRegionMap regions;
+  ASSERT_TRUE(regions.insert(window(0x10000, kPageSize)));
+  EXPECT_FALSE(regions.overlaps(0x10000, 0));
+  EXPECT_FALSE(regions.overlaps(0xfff8, 8));
+  EXPECT_TRUE(regions.overlaps(0xfff9, 8));
+  EXPECT_TRUE(regions.overlaps(0x10000, 8));
+  EXPECT_TRUE(regions.overlaps(0x10000 + kPageSize - 1, 8));
+  EXPECT_FALSE(regions.overlaps(0x10000 + kPageSize, 8));
+  EXPECT_FALSE(regions.overlaps(UINT64_MAX - 3, 8));
+}
+
 TEST(GuestRegionMap, ReportsTheDistanceToTheEndOfAWindow) {
   rocjitsu::GuestRegionMap regions;
   ASSERT_TRUE(regions.insert(window(0x10000, kPageSize)));

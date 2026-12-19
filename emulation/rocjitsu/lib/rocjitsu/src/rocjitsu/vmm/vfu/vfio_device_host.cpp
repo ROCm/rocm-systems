@@ -71,6 +71,39 @@ constexpr uint64_t kMsixPendingWordBytes = 8;
 /// library is asked how many it actually needs.
 constexpr std::size_t kInitialSgEntries = 8;
 
+// Read the current decode under the libvfio-user lock. Never retain a
+// configuration pointer across a client request or a transport reset.
+std::optional<uint64_t> memory_bar_base(vfu_ctx_t *ctx, const simdojo::BarSpec &bar) {
+  const auto *config = reinterpret_cast<const std::byte *>(vfu_pci_get_config_space(ctx));
+  const auto read16 = [config](std::size_t offset) {
+    uint16_t raw = 0;
+    std::memcpy(&raw, config + offset, sizeof(raw));
+    return le16toh(raw);
+  };
+  const auto read32 = [config](std::size_t offset) {
+    uint32_t raw = 0;
+    std::memcpy(&raw, config + offset, sizeof(raw));
+    return le32toh(raw);
+  };
+  if (!bar.mem || !bar.size || (read16(PCI_COMMAND) & PCI_COMMAND_MEMORY) == 0) {
+    return std::nullopt;
+  }
+  const std::size_t offset = PCI_BASE_ADDRESS_0 + bar.index * sizeof(uint32_t);
+  const uint32_t low = read32(offset);
+  const bool wide = (low & PCI_BASE_ADDRESS_MEM_TYPE_MASK) == PCI_BASE_ADDRESS_MEM_TYPE_64;
+  if ((low & PCI_BASE_ADDRESS_SPACE_IO) != 0 || wide != bar.is_64bit) {
+    return std::nullopt;
+  }
+  uint64_t base = low & PCI_BASE_ADDRESS_MEM_MASK;
+  if (wide) {
+    base |= static_cast<uint64_t>(read32(offset + sizeof(uint32_t))) << 32;
+  }
+  if (!base || base > std::numeric_limits<uint64_t>::max() - bar.size) {
+    return std::nullopt;
+  }
+  return base;
+}
+
 class TerminalPeerTransfer final : public amdgpu::VmDeferredTransfer {
 public:
   explicit TerminalPeerTransfer(amdgpu::VmAccessOutcome outcome) : outcome_(outcome) {}
@@ -600,11 +633,19 @@ std::shared_ptr<simdojo::PciTransportSession> VfioDeviceHost::target_session_sna
 }
 
 bool VfioDeviceHost::register_standard_peer_map(const simdojo::DmaRegion &region) {
+  {
+    const std::lock_guard lock(state_mutex_);
+    (void)descriptorless_regions_.insert(region);
+  }
   return target_grants_ != nullptr &&
          target_grants_->register_standard_map(target_ordinal_, region).has_value();
 }
 
 void VfioDeviceHost::unregister_standard_peer_map(const simdojo::DmaRegion &region) {
+  {
+    const std::lock_guard lock(state_mutex_);
+    descriptorless_regions_.erase(region);
+  }
   if (target_grants_ == nullptr) {
     return;
   }
@@ -628,38 +669,17 @@ void VfioDeviceHost::refresh_peer_bar_window() {
     return;
   }
   if (session != nullptr && session->state() == simdojo::PciTransportSession::State::Open) {
-    const auto *config = reinterpret_cast<const std::byte *>(vfu_pci_get_config_space(ctx_));
-    const auto read16 = [config](std::size_t offset) {
-      uint16_t raw = 0;
-      std::memcpy(&raw, config + offset, sizeof(raw));
-      return le16toh(raw);
-    };
-    const auto read32 = [config](std::size_t offset) {
-      uint32_t raw = 0;
-      std::memcpy(&raw, config + offset, sizeof(raw));
-      return le32toh(raw);
-    };
-    constexpr std::size_t kVramBarConfigOffset =
-        PCI_BASE_ADDRESS_0 + GpuPciDevice::kVramBar * sizeof(uint32_t);
-    const uint32_t low = read32(kVramBarConfigOffset);
-    const bool memory_enabled = (read16(PCI_COMMAND) & PCI_COMMAND_MEMORY) != 0;
     for (const simdojo::BarSpec &bar : device_.bars()) {
-      if (bar.index != GpuPciDevice::kVramBar || !bar.mem || bar.backing_fd < 0 ||
-          bar.mmap_areas.empty() || !memory_enabled || (low & PCI_BASE_ADDRESS_SPACE_IO) != 0) {
+      if (bar.index != GpuPciDevice::kVramBar || bar.backing_fd < 0 || bar.mmap_areas.empty()) {
         continue;
       }
-      const bool configured_64bit =
-          (low & PCI_BASE_ADDRESS_MEM_TYPE_MASK) == PCI_BASE_ADDRESS_MEM_TYPE_64;
-      if (configured_64bit != bar.is_64bit) {
+      const auto base = memory_bar_base(ctx_, bar);
+      if (!base) {
         continue;
-      }
-      uint64_t base = low & PCI_BASE_ADDRESS_MEM_MASK;
-      if (configured_64bit) {
-        base |= static_cast<uint64_t>(read32(kVramBarConfigOffset + sizeof(uint32_t))) << 32;
       }
       window = simdojo::PciBarAddressDecoder::Window{.function = target_ordinal_,
                                                      .bar = GpuPciDevice::kVramBar,
-                                                     .base = base,
+                                                     .base = *base,
                                                      .size = bar.size,
                                                      .rights = simdojo::DmaAccess::Read |
                                                                simdojo::DmaAccess::Write,
@@ -676,7 +696,29 @@ void VfioDeviceHost::refresh_peer_bar_window() {
 
 int64_t VfioDeviceHost::access_bar(int bar, std::span<std::byte> bytes, uint64_t offset,
                                    bool write) {
-  return device_.begin_bar_access(bar, bytes, offset, write, bar_completion_);
+  std::function<void()> completion;
+  const int64_t result = device_.begin_bar_access(bar, bytes, offset, write, completion);
+  if (completion) {
+    bar_completion_.emplace(target_session_snapshot(), std::move(completion));
+  }
+  return result;
+}
+
+void VfioDeviceHost::finish_bar_access(std::unique_lock<std::recursive_mutex> &host_lock) {
+  if (!bar_completion_) {
+    return;
+  }
+  // Keep the slot occupied until the effect has retired. Another GPU command
+  // must not clear an ACK that this command is about to publish.
+  auto command = std::move(*bar_completion_);
+  host_lock.unlock();
+  if (command.session) {
+    if (auto lease = command.session->acquire()) {
+      command.finish();
+    }
+  }
+  host_lock.lock();
+  bar_completion_.reset();
 }
 
 void VfioDeviceHost::request_reset(simdojo::ResetKind kind) {
@@ -947,14 +989,10 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
       (void)::read(quiesce_wake_->fd(), &completed, sizeof(completed));
     }
     if (ready <= 0 && !quiesce_pending_) {
-      continue;
-    }
-
-    // A pending command has no new socket traffic to read. The fabric owner
-    // keeps running while this thread waits for its final grant permit; the
-    // eventfd wakes us as soon as that permit leaves its effect body.
-    if (quiesce_pending_ && !target_quiesce_drained()) {
-      continue;
+      const std::lock_guard lock(vfu_mutex_);
+      if (!bar_completion_) {
+        continue;
+      }
     }
 
     if (needs_attach) {
@@ -1005,23 +1043,29 @@ VfioDeviceHost::ServeResult VfioDeviceHost::run(std::stop_token stop_token) {
     std::optional<simdojo::ResetKind> reset;
     std::shared_ptr<simdojo::PciTransportSession> closing_session;
     {
-      const std::lock_guard lock(vfu_mutex_);
+      std::unique_lock lock(vfu_mutex_);
+      // A GPU can post a command while the client socket is idle. Retire it
+      // before accepting a later client request, including a status read.
+      finish_bar_access(lock);
       if (quiesce_pending_) {
+        if (!target_quiesce_drained()) {
+          continue;
+        }
         run_result = vfu_device_quiesced(ctx_, 0);
+        run_error = errno;
         end_target_quiesce();
       } else {
+        if (waits[0].revents == 0) {
+          continue;
+        }
         run_result = vfu_run_ctx(ctx_);
+        run_error = errno;
         if (quiescing_ && !quiesce_pending_) {
           end_target_quiesce();
         }
       }
-      run_error = errno;
       refresh_peer_bar_window();
-    }
-    // BAR-triggered device reset can wait for an engine that needs vfu_mutex_
-    // for its last DMA or interrupt. Finish it outside the library callback.
-    if (auto completion = std::exchange(bar_completion_, {})) {
-      completion();
+      finish_bar_access(lock);
     }
     if (run_result < 0 && run_error == EBUSY && quiesce_pending_) {
       continue;
@@ -1152,6 +1196,7 @@ void VfioDeviceHost::forget_guest_region(const simdojo::DmaRegion &region) {
 void VfioDeviceHost::clear_guest_regions_locked() {
   const auto gate = exclude_mapped_copies();
   guest_regions_.clear();
+  descriptorless_regions_.clear();
 }
 
 std::optional<util::ObservableSharedMutex::ExclusiveGuard> VfioDeviceHost::exclude_mapped_copies() {
@@ -1228,10 +1273,50 @@ simdojo::DmaAccessOutcome VfioDeviceHost::write_outcome(uint64_t guest_phys,
   return simdojo::DmaAccessOutcome::Complete;
 }
 
+// A SYSTEM address can name this function's BAR when QEMU omits its DMA map.
+// Explicit DMA regions and peer grants take precedence over local BAR decode.
 template <typename Effect>
+std::optional<simdojo::DmaAccessOutcome>
+VfioDeviceHost::with_local_bar(uint64_t address, std::size_t length,
+                               std::unique_lock<std::mutex> &state_lock, Effect effect) {
+  if (guest_regions_.overlaps(address, length) ||
+      descriptorless_regions_.overlaps(address, length)) {
+    return std::nullopt;
+  }
+  auto *gpu = dynamic_cast<GpuPciDevice *>(&device_);
+  if (!gpu) {
+    return std::nullopt;
+  }
+  int index = -1;
+  uint64_t offset = 0;
+  for (const auto &bar : gpu->bars()) {
+    const auto base = memory_bar_base(ctx_, bar);
+    if (!base || *base % bar.size != 0 || address >= *base + bar.size ||
+        address + length <= *base) {
+      continue;
+    }
+    if (index >= 0 || address < *base || address + length > *base + bar.size) {
+      return simdojo::DmaAccessOutcome::Faulted;
+    }
+    index = bar.index;
+    offset = address - *base;
+  }
+  if (index < 0) {
+    return std::nullopt;
+  }
+  const auto session = client_session_;
+  auto lease = session ? session->acquire() : simdojo::PciTransportSession::OperationLease{};
+  if (!lease) {
+    return simdojo::DmaAccessOutcome::Unavailable;
+  }
+  state_lock.unlock();
+  return effect(*gpu, index, offset, session);
+}
+
+template <typename Effect, typename VramEffect>
 simdojo::DmaAccessOutcome VfioDeviceHost::with_atomic_word(uint64_t guest_phys, uint32_t width,
-                                                           simdojo::DmaAccess access,
-                                                           Effect effect) {
+                                                           simdojo::DmaAccess access, Effect effect,
+                                                           VramEffect vram_effect) {
   using simdojo::DmaAccess;
   using simdojo::DmaAccessOutcome;
   const bool read_half = access == DmaAccess::Read && width == sizeof(uint16_t);
@@ -1241,7 +1326,7 @@ simdojo::DmaAccessOutcome VfioDeviceHost::with_atomic_word(uint64_t guest_phys, 
   }
 
   const std::lock_guard lock(vfu_mutex_);
-  const std::lock_guard state_lock(state_mutex_);
+  std::unique_lock state_lock(state_mutex_);
   if (ctx_ == nullptr || !attached_ || quiescing_) {
     return DmaAccessOutcome::Unavailable;
   }
@@ -1274,6 +1359,28 @@ simdojo::DmaAccessOutcome VfioDeviceHost::with_atomic_word(uint64_t guest_phys, 
   if (guest_regions_.reaches_uncovered(guest_phys, width)) {
     return DmaAccessOutcome::Faulted;
   }
+  const auto local =
+      with_local_bar(guest_phys, width, state_lock,
+                     [&](GpuPciDevice &gpu, int index, uint64_t offset, const auto &) {
+                       if (index != GpuPciDevice::kVramBar) {
+                         return DmaAccessOutcome::Faulted;
+                       }
+                       switch (vram_effect(gpu, offset)) {
+                       case amdgpu::VmAccessOutcome::Complete:
+                         return DmaAccessOutcome::Complete;
+                       case amdgpu::VmAccessOutcome::Unavailable:
+                       case amdgpu::VmAccessOutcome::Revoked:
+                         return DmaAccessOutcome::Unavailable;
+                       case amdgpu::VmAccessOutcome::Faulted:
+                         return DmaAccessOutcome::Faulted;
+                       case amdgpu::VmAccessOutcome::Malformed:
+                         return DmaAccessOutcome::Malformed;
+                       }
+                       return DmaAccessOutcome::Malformed;
+                     });
+  if (local) {
+    return *local;
+  }
   const int protection = (simdojo::contains(access, DmaAccess::Read) ? PROT_READ : 0) |
                          (simdojo::contains(access, DmaAccess::Write) ? PROT_WRITE : 0);
   std::vector<std::byte> sgl_storage(dma_sg_size());
@@ -1300,21 +1407,32 @@ simdojo::DmaAccessOutcome VfioDeviceHost::with_atomic_word(uint64_t guest_phys, 
 
 simdojo::DmaAtomicLoadResult VfioDeviceHost::atomic_load(uint64_t guest_phys, uint32_t width) {
   simdojo::DmaAtomicLoadResult result{};
-  result.outcome = with_atomic_word(guest_phys, width, simdojo::DmaAccess::Read,
-                                    [&](const std::byte *word, bool peer) {
-                                      result.peer = peer;
-                                      result.value = util::shared_load_word(word, width);
-                                      return false;
-                                    });
+  result.outcome = with_atomic_word(
+      guest_phys, width, simdojo::DmaAccess::Read,
+      [&](const std::byte *word, bool peer) {
+        result.peer = peer;
+        result.value = util::shared_load_word(word, width);
+        return false;
+      },
+      [&](GpuPciDevice &gpu, uint64_t offset) {
+        const auto loaded = gpu.atomic_load_vram(offset, width);
+        result.value = loaded.value;
+        return loaded.outcome;
+      });
   return result;
 }
 
 simdojo::DmaAccessOutcome VfioDeviceHost::atomic_store(uint64_t guest_phys, uint32_t width,
                                                        uint64_t value) {
-  return with_atomic_word(guest_phys, width, simdojo::DmaAccess::Write, [=](std::byte *word, bool) {
-    util::shared_store_word(word, width, value);
-    return true;
-  });
+  return with_atomic_word(
+      guest_phys, width, simdojo::DmaAccess::Write,
+      [=](std::byte *word, bool) {
+        util::shared_store_word(word, width, value);
+        return true;
+      },
+      [=](GpuPciDevice &gpu, uint64_t offset) {
+        return gpu.atomic_store_vram(offset, width, value);
+      });
 }
 
 simdojo::DmaAtomicCompareExchangeResult VfioDeviceHost::compare_exchange(uint64_t guest_phys,
@@ -1322,14 +1440,20 @@ simdojo::DmaAtomicCompareExchangeResult VfioDeviceHost::compare_exchange(uint64_
                                                                          uint64_t expected,
                                                                          uint64_t desired) {
   simdojo::DmaAtomicCompareExchangeResult result{};
-  result.outcome =
-      with_atomic_word(guest_phys, width, simdojo::DmaAccess::Read | simdojo::DmaAccess::Write,
-                       [&](std::byte *word, bool) {
-                         result.observed = expected;
-                         result.exchanged = util::shared_compare_exchange_word(
-                             word, width, result.observed, desired);
-                         return result.exchanged;
-                       });
+  result.outcome = with_atomic_word(
+      guest_phys, width, simdojo::DmaAccess::Read | simdojo::DmaAccess::Write,
+      [&](std::byte *word, bool) {
+        result.observed = expected;
+        result.exchanged =
+            util::shared_compare_exchange_word(word, width, result.observed, desired);
+        return result.exchanged;
+      },
+      [&](GpuPciDevice &gpu, uint64_t offset) {
+        const auto cas = gpu.compare_exchange_vram(offset, width, expected, desired);
+        result.observed = cas.observed;
+        result.exchanged = cas.exchanged;
+        return cas.outcome;
+      });
   return result;
 }
 
@@ -1351,7 +1475,7 @@ simdojo::DmaAccessOutcome VfioDeviceHost::copy_guest_memory(uint64_t guest_phys,
   }
 
   const std::lock_guard lock(vfu_mutex_);
-  const std::lock_guard state_lock(state_mutex_);
+  std::unique_lock state_lock(state_mutex_);
   if (ctx_ == nullptr || !attached_ || quiescing_) {
     return simdojo::DmaAccessOutcome::Unavailable;
   }
@@ -1368,6 +1492,39 @@ simdojo::DmaAccessOutcome VfioDeviceHost::copy_guest_memory(uint64_t guest_phys,
                                       length, to_guest);
     if (targets.outcome != simdojo::DmaAccessOutcome::Complete) {
       return targets.outcome;
+    }
+  }
+
+  if (targets.segments.empty()) {
+    const auto local = with_local_bar(
+        guest_phys, length, state_lock,
+        [&](GpuPciDevice &gpu, int index, uint64_t offset, const auto &session) {
+          if (index == GpuPciDevice::kRegisterBar && to_guest && bar_completion_) {
+            return simdojo::DmaAccessOutcome::Unavailable;
+          }
+          // The VMM intercepts the live MSI-X table and pending bits.
+          if (index == GpuPciDevice::kMsixBar) {
+            const auto interrupts = gpu.interrupts();
+            const auto overlaps = [&](uint64_t start, uint64_t size) {
+              return offset < start + size && start < offset + length;
+            };
+            if (overlaps(interrupts.table_offset, interrupts.vectors * kMsixEntryBytes) ||
+                overlaps(interrupts.pending_offset,
+                         ((interrupts.vectors + 63) / 64) * kMsixPendingWordBytes)) {
+              return simdojo::DmaAccessOutcome::Faulted;
+            }
+          }
+          std::function<void()> completion;
+          const auto outcome = gpu.begin_gpu_bar_access(
+              index, {static_cast<std::byte *>(data), length}, offset, to_guest, completion);
+          if (completion) {
+            bar_completion_.emplace(session, std::move(completion));
+            quiesce_wake_->notify();
+          }
+          return outcome;
+        });
+    if (local) {
+      return *local;
     }
   }
 

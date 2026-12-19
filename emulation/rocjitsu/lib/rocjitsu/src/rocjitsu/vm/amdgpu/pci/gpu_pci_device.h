@@ -211,6 +211,19 @@ public:
                                    bool write) override;
   [[nodiscard]] int64_t begin_bar_access(int bar, std::span<std::byte> buf, uint64_t offset,
                                          bool write, std::function<void()> &completion) override;
+  /// @brief Service a GPU SYSTEM access decoded to this function's memory BAR.
+  /// @details A register effect that can drain the issuing queue is returned to
+  /// the transport for completion on the serving thread.
+  [[nodiscard]] simdojo::DmaAccessOutcome begin_gpu_bar_access(int bar, std::span<std::byte> bytes,
+                                                               uint64_t offset, bool write,
+                                                               std::function<void()> &completion);
+  /// Atomic operations on the decoded local VRAM aperture.
+  [[nodiscard]] amdgpu::AtomicLoadResult atomic_load_vram(uint64_t offset, uint32_t width) override;
+  [[nodiscard]] amdgpu::VmAccessOutcome atomic_store_vram(uint64_t offset, uint32_t width,
+                                                          uint64_t value) override;
+  [[nodiscard]] amdgpu::AtomicCompareExchangeResult
+  compare_exchange_vram(uint64_t offset, uint32_t width, uint64_t expected,
+                        uint64_t desired) override;
   void dma_map(const simdojo::DmaRegion &region) override;
   void dma_unmap(const simdojo::DmaRegion &region) override;
   util::Result reset(simdojo::ResetKind kind, util::DiagnosticEmitter diag = {}) override;
@@ -285,18 +298,15 @@ private:
   }
   [[nodiscard]] bool read_vram(uint64_t offset, std::span<std::byte> bytes) override;
   [[nodiscard]] bool write_vram(uint64_t offset, std::span<const std::byte> bytes) override;
-  [[nodiscard]] amdgpu::AtomicLoadResult atomic_load_vram(uint64_t offset, uint32_t width) override;
-  [[nodiscard]] amdgpu::VmAccessOutcome atomic_store_vram(uint64_t offset, uint32_t width,
-                                                          uint64_t value) override;
-  [[nodiscard]] amdgpu::AtomicCompareExchangeResult
-  compare_exchange_vram(uint64_t offset, uint32_t width, uint64_t expected,
-                        uint64_t desired) override;
   [[nodiscard]] bool read_register(uint64_t byte_offset, uint32_t &value) override;
   [[nodiscard]] bool write_register(uint64_t byte_offset, uint32_t value) override;
   [[nodiscard]] bool program_shader_apertures(uint32_t vmid, uint64_t shared_base,
                                               uint64_t shared_limit, uint64_t private_base,
                                               uint64_t private_limit) override;
 
+  [[nodiscard]] int64_t stage_bar_access(int bar, std::span<std::byte> buf, uint64_t offset,
+                                         bool write, std::function<void()> &completion,
+                                         bool gpu_issuer);
   [[nodiscard]] int64_t access_registers(std::span<std::byte> buf, uint64_t offset, bool write,
                                          std::function<void()> &completion);
   [[nodiscard]] int64_t access_memory(std::span<std::byte> buf, uint64_t offset, bool write,
@@ -442,7 +452,9 @@ private:
     InterruptRequestKind kind;
   };
 
-  void enqueue_doorbell_notification(uint64_t byte_offset, uint64_t value, std::size_t width);
+  void enqueue_doorbell_notification(uint64_t byte_offset, uint64_t value, std::size_t width,
+                                     std::shared_ptr<const HqdDoorbellBinding> hqd_queue,
+                                     amdgpu::QueueHandle sdma_user_queue);
   void drain_doorbell_inbox(simdojo::Tick now);
   void drain_doorbell_retry_inbox(simdojo::Tick now, bool ignore_ready = false);
   void enqueue_doorbell_retry(const DoorbellNotification &notification, IpBlockModel *model,

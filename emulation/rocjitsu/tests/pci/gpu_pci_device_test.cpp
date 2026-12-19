@@ -3275,6 +3275,41 @@ TEST_F(GpuDeviceGfx950, Sdma4UserRegisterBanksMustFitTheRegisterBar) {
   EXPECT_FALSE(device.usable());
 }
 
+TEST_F(GpuDeviceGfx950, LocalGpuDoorbellRetriesBeforeTheRlcBindingIsReady) {
+  using rocjitsu::GpuPciDevice;
+  using simdojo::DmaAccessOutcome;
+  constexpr uint32_t doorbell = 0x620;
+  constexpr uint32_t control = (3u << 24) | (1u << 12) | (10u << 1);
+  program_process();
+  ASSERT_NO_FATAL_FAILURE(program_rlc(0, doorbell, 3, false));
+  const std::array<uint32_t, 5> write{2, 0x12000, 0, 0, 17};
+  transport_.store_value(kRingPhysical, write);
+  std::function<void()> bind;
+  auto rb_enable = std::bit_cast<std::array<std::byte, 4>>(control | 1);
+  ASSERT_EQ(device_.begin_bar_access(GpuPciDevice::kRegisterBar, rb_enable, rlc(0, 0), true, bind),
+            4);
+  ASSERT_TRUE(bind);
+  auto producer = std::bit_cast<std::array<std::byte, 8>>(uint64_t{sizeof(write)});
+  std::function<void()> completion;
+  ASSERT_EQ(device_.begin_gpu_bar_access(GpuPciDevice::kDoorbellBar, producer, doorbell, true,
+                                         completion),
+            DmaAccessOutcome::Unavailable);
+  std::array<std::byte, 8> shadow{};
+  ASSERT_EQ(device_.bar_access(GpuPciDevice::kDoorbellBar, shadow, doorbell, false), 8);
+  EXPECT_EQ(std::bit_cast<uint64_t>(shadow), 0u);
+  EXPECT_FALSE(completion);
+  bind();
+  ASSERT_TRUE(soc_.sdma_queue_scheduler().synchronize_queue_for_test(3, 0xfffd0000u));
+  EXPECT_EQ(transport_.dword_at(kReadPointerPhysical), 0u);
+  ASSERT_EQ(device_.begin_gpu_bar_access(GpuPciDevice::kDoorbellBar, producer, doorbell, true,
+                                         completion),
+            DmaAccessOutcome::Complete);
+  device_.drain_doorbell_inbox_for_test();
+  ASSERT_TRUE(soc_.sdma_queue_scheduler().synchronize_queue_for_test(3, 0xfffd0000u));
+  EXPECT_EQ(transport_.dword_at(kReadPointerPhysical), sizeof(write));
+  EXPECT_EQ(transport_.dword_at(kRingFencePhysical), 17u);
+}
+
 TEST_F(GpuDeviceGfx950, Sdma4DoorbellDoesNotCrossUnbindOrReset) {
   program_process();
   ASSERT_NO_FATAL_FAILURE(program_rlc(0, 0x620, 0));

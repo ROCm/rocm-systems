@@ -36,8 +36,9 @@ public:
 
   [[nodiscard]] std::function<void()> begin_register_write(uint64_t byte_offset, uint32_t value,
                                                            PciMemoryAccess &) override;
-  [[nodiscard]] amdgpu::QueueHandle capture_doorbell(uint64_t offset, uint64_t value,
-                                                     std::size_t width);
+  /// An empty optional requests a GPU retry before the BAR store commits.
+  [[nodiscard]] std::optional<amdgpu::QueueHandle>
+  capture_doorbell(uint64_t offset, uint64_t value, std::size_t width, bool gpu_issuer);
   [[nodiscard]] DoorbellDisposition submit_doorbell(amdgpu::QueueHandle handle, uint64_t offset,
                                                     uint64_t value, std::size_t width);
   [[nodiscard]] std::optional<uint64_t> binding_generation(uint32_t queue_id) const;

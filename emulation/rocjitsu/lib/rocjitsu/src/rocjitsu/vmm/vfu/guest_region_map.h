@@ -64,6 +64,9 @@ public:
   /// @brief Forget every window, as when a client disconnects.
   void clear();
 
+  /// Whether any recorded guest window overlaps the requested span.
+  [[nodiscard]] bool overlaps(uint64_t guest_phys, uint64_t length) const;
+
   /// @brief Return how far @p guest_phys is from the end of its window.
   /// @param[in] guest_phys Guest-physical address to locate.
   /// @returns Bytes from @p guest_phys to the end of the window containing it,
