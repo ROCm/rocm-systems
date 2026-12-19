@@ -125,6 +125,31 @@ struct formatter<hsa_amd_signal_batch_t>
 {};
 #    endif
 
+#    if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x18
+template <>
+struct formatter<hsa_amd_memory_copy_op_v2_t>
+{
+    template <typename ParseContext>
+    constexpr auto parse(ParseContext& ctx)
+    {
+        return ctx.begin();
+    }
+
+    template <typename Ctx>
+    auto format(const hsa_amd_memory_copy_op_v2_t& v, Ctx& ctx) const
+    {
+        return fmt::format_to(ctx.out(),
+                              "{{version={}, type={}, traffic_class={}, num_entries={}, "
+                              "completion_signal={}}}",
+                              v.version,
+                              v.type,
+                              v.traffic_class,
+                              v.num_entries,
+                              v.completion_signal.handle);
+    }
+};
+#    endif
+
 template <>
 struct formatter<hsa_access_permission_t>
 {
