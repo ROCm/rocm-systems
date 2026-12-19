@@ -122,18 +122,21 @@ def main():
         if statuses == {"unavailable"} and not args.require:
             print(f"SKIP: {res[0][1]}")
             continue
+        failed = False
         for rank in sorted(res):
             status, result = res[rank]
             if status != "ok":
-                rc = 1
+                failed = True
                 print(f"[rank {rank}] {status.upper()}\n{result}")
                 continue
             if rank == 0:
                 print(f"probe: {result['probe']}  clock: {result['tick_hz'] / 1e6:.2f} MHz")
             for f in result["failures"]:
-                rc = 1
+                failed = True
                 print(f"[rank {rank}] FAIL {f}")
-        if rc == 0:
+        if failed:
+            rc = 1
+        else:
             print(f"PASS: GIN {backend}")
     return rc
 
