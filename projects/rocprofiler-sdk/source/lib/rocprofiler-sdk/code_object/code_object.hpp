@@ -109,6 +109,9 @@ arch_vgpr_count(std::string_view name, kernel_descriptor_t kernel_code);
 uint32_t
 accum_vgpr_count(std::string_view name, kernel_descriptor_t kernel_code);
 
+// Iterates all currently loaded code objects, including externally notified
+// (non-HSA) objects whose hsa_executable.handle and hsa_agent.handle are 0.
+// Callers that require HSA handles must skip objects with hsa_executable.handle == 0.
 void
 iterate_loaded_code_objects(code_object_iterator_t&& func);
 
