@@ -8237,7 +8237,7 @@ amdsmi_status_t amdsmi_set_gpu_event_notification_mask(amdsmi_processor_handle p
                                                        uint64_t mask);
 
 /**
- *  @brief Collect event notifications, waiting a specified amount of time
+ *  @brief Collect event notifications, waiting up to a specified amount of time
  *
  *  @ingroup tagEventNotification
  *
@@ -8246,13 +8246,16 @@ amdsmi_status_t amdsmi_set_gpu_event_notification_mask(amdsmi_processor_handle p
  *  @details Given a time period @p timeout_ms in milliseconds and a caller-
  *  provided buffer of ::amdsmi_evt_notification_data_t's @p data with a length
  *  (in ::amdsmi_evt_notification_data_t's, also specified by the caller) in the
- *  memory location pointed to by @p num_elem, this function will collect
- *  ::amdsmi_evt_notification_type_t events for up to @p timeout_ms milliseconds,
- *  and write up to *@p num_elem event items to @p data. Upon return @p num_elem
- *  is updated with the number of events that were actually written. If events
- *  are already present when this function is called, it will write the events
- *  to the buffer then poll for new events if there is still caller-provided
- *  buffer available to write any new events that would be found.
+ *  memory location pointed to by @p num_elem, this function will write up to
+ *  *@p num_elem ::amdsmi_evt_notification_type_t event items to @p data. If
+ *  events are already waiting when this function is called, it writes them and
+ *  returns at once. Otherwise it waits up to @p timeout_ms milliseconds for new
+ *  events and returns as soon as some arrive, or ::AMDSMI_STATUS_NO_DATA if
+ *  none do. Events that do not fit stay queued for the next call. Upon return
+ *  @p num_elem is updated with the number of events that were actually
+ *  written. If no GPU has event notification initialized, it returns
+ *  ::AMDSMI_STATUS_NO_DATA at once. If no event was read but reading an event
+ *  stream failed, that error is returned instead of waiting.
  *
  *  This function requires prior calls to ::amdsmi_init_gpu_event_notification() and
  *  :: amdsmi_set_gpu_event_notification_mask(). This function polls for the

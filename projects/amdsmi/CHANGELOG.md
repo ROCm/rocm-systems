@@ -11,6 +11,12 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
   - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
 
+- **Fixed `amdsmi_get_gpu_event_notification()` delaying events that were already waiting**.  
+  - Waiting events are now returned at once, instead of when another event arrived or the timeout ran out.
+
+- **Fixed `amdsmi_get_gpu_event_notification()` returning an unrelated status when no GPU had event notification initialized**.  
+  - The call could return success with no events, return an error left over from earlier calls, or wait out its timeout; it now returns `AMDSMI_STATUS_NO_DATA` at once.
+
 ## amd_smi_lib for ROCm 10.3.0
 
 ### Added
