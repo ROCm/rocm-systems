@@ -30,6 +30,7 @@ set(rocprofiler_lib_sources
     buffer.cpp
     code_object_vgpr_count.cpp
     contexts.cpp
+    device_signal_pool.cpp
     enum_string.cpp
     hsa.cpp
     internal_threading.cpp

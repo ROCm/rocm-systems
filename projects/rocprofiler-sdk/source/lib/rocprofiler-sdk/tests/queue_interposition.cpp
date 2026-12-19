@@ -24,6 +24,7 @@
 #include "lib/common/scope_destructor.hpp"
 #include "lib/rocprofiler-sdk/context/context.hpp"
 #include "lib/rocprofiler-sdk/hsa/hsa.hpp"
+#include "lib/rocprofiler-sdk/hsa/rocprofiler_packet.hpp"
 #include "lib/rocprofiler-sdk/kfd/correlation_types.hpp"
 
 #include <gtest/gtest.h>
@@ -49,6 +50,34 @@ namespace queue_interposition
 {
 namespace
 {
+TEST(queue_interposition, device_timing_requires_a_private_ordered_dispatch_tail)
+{
+    hsa_kernel_dispatch_packet_t kernel{};
+    kernel.header = HSA_PACKET_TYPE_KERNEL_DISPATCH | (1u << HSA_PACKET_HEADER_BARRIER);
+    rocprofiler_packet batch[] = {kernel, kernel};
+    EXPECT_FALSE(has_private_ordered_tail(nullptr, 0));
+    EXPECT_FALSE(has_private_ordered_tail(batch, 1));
+    EXPECT_TRUE(has_private_ordered_tail(batch, 2));
+    batch[1].kernel_dispatch.header = HSA_PACKET_TYPE_KERNEL_DISPATCH;
+    EXPECT_FALSE(has_private_ordered_tail(batch, 2));
+    batch[1]                                          = kernel;
+    batch[1].kernel_dispatch.completion_signal.handle = 123;
+    EXPECT_FALSE(has_private_ordered_tail(batch, 2));
+    batch[1].kernel_dispatch.header =
+        HSA_PACKET_TYPE_BARRIER_AND | (1u << HSA_PACKET_HEADER_BARRIER);
+    batch[1].kernel_dispatch.completion_signal.handle = 0;
+    EXPECT_FALSE(has_private_ordered_tail(batch, 2));
+#if HSA_AMD_EXT_API_TABLE_STEP_VERSION >= 0x0D
+    hsa_amd_ext_kernel_dispatch_packet_t ext{};
+    ext.header     = HSA_PACKET_TYPE_VENDOR_SPECIFIC | (1u << HSA_PACKET_HEADER_BARRIER);
+    ext.amd_format = HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH;
+    batch[1]       = ext;
+    EXPECT_TRUE(has_private_ordered_tail(batch, 2));
+    batch[1].ext_kernel_dispatch.completion_signal.handle = 123;
+    EXPECT_FALSE(has_private_ordered_tail(batch, 2));
+#endif
+}
+
 TEST(queue_interposition, queue_state_default_init)
 {
     QueueState state;
