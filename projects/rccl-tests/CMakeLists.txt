@@ -25,6 +25,10 @@ option(ENABLE_ROCSHMEM_GIN         "Build with rocshmem GIN backend support."   
 option(BUILD_LOCAL_GPU_TARGET_ONLY "Build only for GPUs detected on this machine" OFF)
 option(BUILD_RCCL_TESTS_HOST_UNIT_TESTS
        "Build CPU-only host unit tests under test/ (standalone builds only)"   ON)
+# gfx1250 does not support gfx1251's packed 64-bit VALU ops, so OFF lets gfx1251 builds run on gfx1250 for testing.
+# projects/rccl and src/Makefile declare this option too; all take its flags from RCCL's cmake/Gfx1251PackedOps.cmake.
+option(ENABLE_GFX1251_PACKED_64BIT_OPS
+       "Let the compiler emit gfx1251 packed 64-bit VALU ops (v_pk_*_f64, v_pk_*_u64)" OFF)
 
 if (NOT CMAKE_BUILD_TYPE)
   message(WARNING "CMAKE_BUILD_TYPE is not defined. Setting to Release")
@@ -80,6 +84,24 @@ endif()
 
 set(GPU_TARGETS "${SUPPORTED_GPUS}")
 message(STATUS "Compiling for ${GPU_TARGETS}")
+
+# In the monorepo, projects/rccl sits beside projects/rccl-tests. Other checkouts can set RCCL_SOURCE_DIR.
+get_filename_component(_mono_root "${CMAKE_SOURCE_DIR}/../.." REALPATH)
+get_filename_component(_rccl_tests_dir "${CMAKE_SOURCE_DIR}" REALPATH)
+if (NOT RCCL_SOURCE_DIR AND _rccl_tests_dir STREQUAL "${_mono_root}/projects/rccl-tests"
+    AND EXISTS "${_mono_root}/projects/rccl/CMakeLists.txt")
+    set(RCCL_SOURCE_DIR "${_mono_root}/projects/rccl")
+endif()
+
+# Sets RCCL_GFX1251_COMPILE_OPTIONS for src/ and verifiable/, the directories that build device code.
+set(RCCL_GFX1251_COMPILE_OPTIONS "")
+if (RCCL_SOURCE_DIR AND EXISTS "${RCCL_SOURCE_DIR}/cmake/Gfx1251PackedOps.cmake")
+    include("${RCCL_SOURCE_DIR}/cmake/Gfx1251PackedOps.cmake")
+elseif (NOT ENABLE_GFX1251_PACKED_64BIT_OPS AND GPU_TARGETS MATCHES "gfx1251")
+    message(WARNING "ENABLE_GFX1251_PACKED_64BIT_OPS=OFF takes its flags from RCCL's cmake/Gfx1251PackedOps.cmake, "
+                    "which was not found; set RCCL_SOURCE_DIR. Until then gfx1251 code may use packed 64-bit ops "
+                    "that gfx1250 cannot run.")
+endif()
 
 ## NOTE: Reload rocm-cmake in order to update GPU_TARGETS
 include(cmake/Dependencies.cmake) # Reloading to use desired GPU_TARGETS instead of defaults
@@ -237,10 +259,6 @@ endif()
 if (ENABLE_ROCSHMEM_GIN)
     message(STATUS "rocshmem GIN backend support enabled")
     # Factory test reaches gin_rocshmem_gda_factory.h (not yet installed) via RCCL_SOURCE_DIR.
-    get_filename_component(_mono_root "${CMAKE_SOURCE_DIR}/../.." ABSOLUTE)
-    if (NOT RCCL_SOURCE_DIR AND EXISTS "${_mono_root}/projects/rccl/CMakeLists.txt")
-        set(RCCL_SOURCE_DIR "${_mono_root}/projects/rccl")
-    endif()
 endif()
 
 set(ROCM_USE_DEV_COMPONENT OFF)  # This repo doesn't have a dev component

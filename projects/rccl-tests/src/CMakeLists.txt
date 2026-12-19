@@ -2,6 +2,9 @@
 # Copyright 2022-2026 Advanced Micro Devices, Inc.
 # ########################################################################
 
+# Device code here must run on gfx1250 under the gfx1251 override too (ENABLE_GFX1251_PACKED_64BIT_OPS).
+add_compile_options(${RCCL_GFX1251_COMPILE_OPTIONS})
+
 function(add_rccl_test TEST)
     set(TEST_SOURCE "${TEST}.cu")
     set_property(SOURCE ${TEST_SOURCE} PROPERTY LANGUAGE CXX)
@@ -85,6 +88,7 @@ set(COMMON_FILES
   nccl1_compat.h
   rccl_compat.h
   rccl_float8.h
+  rccl_tests_arch.h
   rccl_vector_types.h
   multimem_ops.h
   timer.h

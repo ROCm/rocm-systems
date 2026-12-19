@@ -85,7 +85,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # rocm-systems is a large monorepo; only fetch what the host tests need.
-          sparse-checkout: projects/rccl
+          # The gfx125x guard check also scans rccl-tests.
+          sparse-checkout: |
+            projects/rccl
+            projects/rccl-tests
 
       - name: Configure ccache paths
         run: |
