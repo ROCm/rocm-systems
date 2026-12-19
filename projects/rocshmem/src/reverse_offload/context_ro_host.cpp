@@ -23,6 +23,7 @@
  *****************************************************************************/
 
 #include "context_ro_host.hpp"
+#include "context_ro_device.hpp"
 
 #include "log.hpp"
 #include "rocshmem/rocshmem_config.h"  // NOLINT(build/include_subdir)
@@ -32,6 +33,21 @@
 #include "backend_ro.hpp"
 
 namespace rocshmem {
+
+__host__ ROContext::ROContext(Backend* b, size_t block_id, bool default_ctx)
+    : Context(b), is_default_ctx{default_ctx} {
+  ROBackend* backend{static_cast<ROBackend*>(b)};
+  if (is_default_ctx) {
+    block_handle = backend->default_block_handle_proxy_.get();
+  } else {
+    auto block_base{backend->block_handle_proxy_.get()};
+    block_handle = &block_base[block_id];
+  }
+  ro_net_win_id = block_id % backend->ro_window_proxy_->get_num_MPI_windows();
+
+  ipcImpl_.initFrom(b->ipcImpl);
+  ipcImpl_.assignSdmaChannel(block_id);
+}
 
 __host__ ROHostContext::ROHostContext(Backend* backend, [[maybe_unused]] long options)
     : Context(backend) {

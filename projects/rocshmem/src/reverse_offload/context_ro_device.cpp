@@ -44,19 +44,21 @@
 
 namespace rocshmem {
 
-__host__ ROContext::ROContext(Backend* b, size_t block_id, bool default_ctx)
-    : Context(b), is_default_ctx{default_ctx} {
-  ROBackend* backend{static_cast<ROBackend*>(b)};
-  if (is_default_ctx) {
-    block_handle = backend->default_block_handle_proxy_.get();
-  } else {
-    auto block_base{backend->block_handle_proxy_.get()};
-    block_handle = &block_base[block_id];
-  }
-  ro_net_win_id = block_id % backend->ro_window_proxy_->get_num_MPI_windows();
+__device__ bool ROBackend::create_ctx([[maybe_unused]] int64_t options, rocshmem_ctx_t* ctx) {
+  ROContext* ctx_;
 
-  ipcImpl_.initFrom(b->ipcImpl);
-  ipcImpl_.assignSdmaChannel(block_id);
+  auto pop_result = ctx_free_list.get()->pop_front();
+  if (!pop_result.success) {
+    return false;
+  }
+  ctx_ = pop_result.value;
+
+  ctx->ctx_opaque = ctx_;
+  return true;
+}
+
+__device__ void ROBackend::destroy_ctx(rocshmem_ctx_t* ctx) {
+  ctx_free_list.get()->push_back(static_cast<ROContext*>(ctx->ctx_opaque));
 }
 
 __device__ void ROContext::putmem(void* dest, const void* source, size_t nelems, int pe) {

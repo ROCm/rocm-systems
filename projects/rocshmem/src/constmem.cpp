@@ -167,7 +167,7 @@ void init_constant_memory(void) {
   }
 #endif
 
-  CHECK_HIP(hipMemcpyToSymbol(HIP_SYMBOL(constmem), &constmem_values, sizeof(constmem_t)));
+  upload_constmem(&constmem_values);
 }
 
 }  // namespace rocshmem

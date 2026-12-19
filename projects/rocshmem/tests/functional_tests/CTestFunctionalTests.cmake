@@ -287,6 +287,9 @@ function(write_install_test_definition TEST_NAME TEST_COMMAND TEST_LABELS TEST_T
             # Executable is at: <install>/bin/rocshmem_functional_tests
             # Relative from working dir bin/rocshmem/tests/functional: ../../../rocshmem_functional_tests
             list(APPEND INSTALL_CMD_PARTS "../../../rocshmem_functional_tests")
+        elseif("${part}" STREQUAL "$<TARGET_FILE:rocshmem_bitcode_tests>")
+            # Executable is at: <install>/bin/rocshmem_bitcode_tests
+            list(APPEND INSTALL_CMD_PARTS "../../../rocshmem_bitcode_tests")
         elseif("${part}" STREQUAL "${CMAKE_COMMAND}")
             # Replace build-host cmake path with portable system env
             # This prevents build-host absolute paths from leaking into install files
@@ -520,9 +523,14 @@ endfunction()
 function(add_rocshmem_functional_test)
     set(options NO_VERIFY UUID_ONLY)
     set(oneValueArgs NAME RANKS WORKGROUPS THREADS MAX_MSG_SIZE VOLUME_SIZE
-                     LOCALBUFTYPE TIMEOUT TIER NUM_WF)  # TIER kept for backward compatibility but ignored
+                     LOCALBUFTYPE TIMEOUT TIER NUM_WF EXECUTABLE)  # TIER kept for backward compatibility but ignored
     set(multiValueArgs ENV_VARS EXTRA_LABELS BACKENDS GPUS TEST_VARIANTS)
     cmake_parse_arguments(TEST "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
+
+    # Default executable is the main functional test binary
+    if(NOT DEFINED TEST_EXECUTABLE)
+        set(TEST_EXECUTABLE rocshmem_functional_tests)
+    endif()
 
     # Use group defaults if not specified
     if(NOT DEFINED TEST_BACKENDS AND DEFINED CURRENT_GROUP_BACKENDS)
@@ -734,7 +742,7 @@ function(_add_single_rocshmem_test)
         list(APPEND TEST_COMMAND
             ${CMAKE_CURRENT_SOURCE_DIR}/test_wrapper.sh
             ${FULL_TEST_NAME}
-            $<TARGET_FILE:rocshmem_functional_tests>
+            $<TARGET_FILE:${TEST_EXECUTABLE}>
         )
     else()
         # MPI mode: Build test command using standard CMake MPI variables
@@ -778,7 +786,7 @@ function(_add_single_rocshmem_test)
         endif()
 
         # Add the actual test executable
-        list(APPEND TEST_COMMAND $<TARGET_FILE:rocshmem_functional_tests>)
+        list(APPEND TEST_COMMAND $<TARGET_FILE:${TEST_EXECUTABLE}>)
     endif()
 
     # Add test arguments (common to both MPI and SLR)
@@ -1223,11 +1231,12 @@ endfunction()
 # Other Tests
 function(add_other_tests)
     # Device bitcode tests - quick tier for early validation
+    # Uses rocshmem_bitcode_tests (links only rocshmem_host, not the device lib)
     begin_test_group(CATEGORY "OTHER" TIER quick BACKENDS "all" GPUS "all")
-        add_rocshmem_functional_test(NAME device_bitcode RANKS 2 WORKGROUPS 1 THREADS 1)
-        add_rocshmem_functional_test(NAME device_bitcode RANKS 2 WORKGROUPS 32 THREADS 1024)
-        add_rocshmem_functional_test(NAME device_bitcode RANKS 4 WORKGROUPS 16 THREADS 256)
-        add_rocshmem_functional_test(NAME device_bitcode RANKS 8 WORKGROUPS 16 THREADS 128)
+        add_rocshmem_functional_test(NAME device_bitcode RANKS 2 WORKGROUPS 1 THREADS 1 EXECUTABLE rocshmem_bitcode_tests)
+        add_rocshmem_functional_test(NAME device_bitcode RANKS 2 WORKGROUPS 32 THREADS 1024 EXECUTABLE rocshmem_bitcode_tests)
+        add_rocshmem_functional_test(NAME device_bitcode RANKS 4 WORKGROUPS 16 THREADS 256 EXECUTABLE rocshmem_bitcode_tests)
+        add_rocshmem_functional_test(NAME device_bitcode RANKS 8 WORKGROUPS 16 THREADS 128 EXECUTABLE rocshmem_bitcode_tests)
     end_test_group()
 
     # Other miscellaneous tests - full tier

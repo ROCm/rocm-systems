@@ -1,7 +1,6 @@
 
 import rocshmem4py
 from rocshmem4py import (
-    rocshmem_get_device_ctx,
     rocshmem_query_thread,
     rocshmem_sync_all,
     rocshmem_sync_all_on_stream,
@@ -25,4 +24,3 @@ def test_sync_all_on_stream():
 
 def test_context_introspection_bindings():
     assert isinstance(rocshmem_query_thread(), int)
-    assert isinstance(rocshmem_get_device_ctx(), int)

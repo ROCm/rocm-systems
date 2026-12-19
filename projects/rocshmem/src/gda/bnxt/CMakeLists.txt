@@ -24,7 +24,7 @@
 
 if(GDA_BNXT)
 target_sources(
-  ${PROJECT_NAME}
+  rocshmem_host
   PRIVATE
     backend_gda_bnxt.cpp
 )

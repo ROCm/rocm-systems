@@ -26,7 +26,7 @@
 # ADD ROCSHMEM TARGET FOR SDMA FILES
 ###############################################################################
 target_sources(
-  ${PROJECT_NAME}
+  rocshmem_host
   PRIVATE
     anvil.cpp
 )

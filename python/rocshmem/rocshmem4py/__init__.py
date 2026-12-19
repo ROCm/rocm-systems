@@ -81,7 +81,6 @@ try:
         rocshmem_global_exit,
         rocshmem_dump_stats,
         rocshmem_reset_stats,
-        rocshmem_get_device_ctx,
         # Constants
         ROCSHMEM_SUCCESS,
         ROCSHMEM_SIGNAL_SET,

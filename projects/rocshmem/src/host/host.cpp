@@ -28,6 +28,7 @@
 #include "rocshmem/rocshmem_SIG_OP.hpp"
 #include "envvar.hpp"
 #include "host_helpers.hpp"
+#include "kernel_launchers.hpp"
 #include "memory/window_info.hpp"
 #include "util.hpp"
 #include "log.hpp"
@@ -563,167 +564,79 @@ __host__ void HostInterface::barrier(rocshmem_team_t team, WindowInfo* window_in
 }
 
 __host__ void HostInterface::barrier_all_on_stream(hipStream_t stream) {
-  // Launch kernel to do barrier with given stream
-  rocshmem_barrier_all_kernel<<<1, 1, 0, stream>>>();
+  rocshmem_get_kernel_ptrs().barrier_all(stream);
 }
 
 __host__ void HostInterface::barrier_on_stream(rocshmem_team_t team, hipStream_t stream) {
-  // Non-members hold ROCSHMEM_TEAM_INVALID; matching the blocking
-  // rocshmem_barrier(team), this is a no-op: nothing is enqueued.
   if (team == ROCSHMEM_TEAM_INVALID) {
     return;
   }
-  // Launch kernel to do the team-scoped barrier on the given stream.
-  rocshmem_barrier_kernel<<<1, 1, 0, stream>>>(team);
+  rocshmem_get_kernel_ptrs().barrier(team, stream);
 }
 
 __host__ void HostInterface::quiet_on_stream(hipStream_t stream) {
-  // Launch kernel to do quiet with given stream
-  rocshmem_quiet_kernel<<<1, 1, 0, stream>>>();
+  rocshmem_get_kernel_ptrs().quiet(stream);
 }
 
 __host__ void HostInterface::sync_all_on_stream(hipStream_t stream) {
-  // Launch kernel to do sync_all with given stream
-  rocshmem_sync_all_kernel<<<1, 1, 0, stream>>>();
+  rocshmem_get_kernel_ptrs().sync_all(stream);
 }
 
 __host__ void HostInterface::sync_on_stream(rocshmem_team_t team, hipStream_t stream) {
-  // Non-members hold ROCSHMEM_TEAM_INVALID; matching the blocking
-  // rocshmem_team_sync(team), this is a no-op: nothing is enqueued.
   if (team == ROCSHMEM_TEAM_INVALID) {
     return;
   }
-  // Launch kernel to do the team-scoped sync on the given stream.
-  rocshmem_team_sync_kernel<<<1, 1, 0, stream>>>(team);
+  rocshmem_get_kernel_ptrs().team_sync(team, stream);
 }
 
 __host__ void HostInterface::alltoallmem_on_stream(rocshmem_team_t team, void* dest,
                                                    const void* source, size_t nelems,
                                                    hipStream_t stream) {
-  // Use dynamic block size determination:
-  // - Query optimal block size using occupancy API
-  // - Limit block size to nelems (number of bytes) to avoid over-subscription
-  // - Always use 1 block (single workgroup collective)
   const size_t lds_stage_bytes = rocshmem_query_lds_stage_bytes();
-  int optimal_block_size       = 0;
-  int grid_size                = 0;
-  CHECK_HIP(hipOccupancyMaxPotentialBlockSize(&grid_size, &optimal_block_size,
-                                              rocshmem_alltoallmem_kernel, lds_stage_bytes, 0));
-
-  // Limit block size to nelems (bytes) to avoid over-subscription
-  int num_threads_per_block = (optimal_block_size > static_cast<int>(nelems))
-                                  ? static_cast<int>(nelems)
-                                  : optimal_block_size;
-
-  // Launch kernel to do alltoall with given stream
-  dim3 gridSize(1);
-  dim3 blockSize(num_threads_per_block);
-  rocshmem_alltoallmem_kernel<<<gridSize, blockSize, lds_stage_bytes, stream>>>(team, dest, source,
-                                                                                nelems);
+  rocshmem_get_kernel_ptrs().alltoallmem(team, dest, source, nelems, lds_stage_bytes, stream);
 }
 
 __host__ void HostInterface::broadcastmem_on_stream(rocshmem_team_t team, void* dest,
                                                     const void* source, size_t nelems, int pe_root,
                                                     hipStream_t stream) {
-  // Use dynamic block size determination:
-  // - Query optimal block size using occupancy API
-  // - Limit block size to nelems (number of bytes) to avoid over-subscription
-  // - Always use 1 block (single workgroup collective)
   const size_t lds_stage_bytes = rocshmem_query_lds_stage_bytes();
-  int optimal_block_size       = 0;
-  int grid_size                = 0;
-  CHECK_HIP(hipOccupancyMaxPotentialBlockSize(&grid_size, &optimal_block_size,
-                                              rocshmem_broadcastmem_kernel, lds_stage_bytes, 0));
-
-  // Limit block size to nelems (bytes) to avoid over-subscription
-  int num_threads_per_block = (optimal_block_size > static_cast<int>(nelems))
-                                  ? static_cast<int>(nelems)
-                                  : optimal_block_size;
-
-  // Launch kernel to do broadcast with given stream
-  dim3 gridSize(1);
-  dim3 blockSize(num_threads_per_block);
-  rocshmem_broadcastmem_kernel<<<gridSize, blockSize, lds_stage_bytes, stream>>>(team, dest, source,
-                                                                                 nelems, pe_root);
+  rocshmem_get_kernel_ptrs().broadcastmem(team, dest, source, nelems, pe_root, lds_stage_bytes,
+                                          stream);
 }
 
 __host__ void HostInterface::getmem_on_stream(void* dest, const void* source, size_t nelems, int pe,
                                               hipStream_t stream) {
   const size_t lds_stage_bytes = rocshmem_query_lds_stage_bytes();
-  int optimal_block_size       = 0;
-  int grid_size                = 0;
-  CHECK_HIP(hipOccupancyMaxPotentialBlockSize(&grid_size, &optimal_block_size,
-                                              rocshmem_getmem_kernel, lds_stage_bytes, 0));
-
-  // Limit block size to nelems to avoid over-subscription
-  int num_threads_per_block = (optimal_block_size > static_cast<int>(nelems))
-                                  ? static_cast<int>(nelems)
-                                  : optimal_block_size;
-
-  // Launch kernel to do getmem with given stream
-  dim3 gridSize(1);
-  dim3 blockSize(num_threads_per_block);
-  rocshmem_getmem_kernel<<<gridSize, blockSize, lds_stage_bytes, stream>>>(dest, source, nelems,
-                                                                           pe);
+  rocshmem_get_kernel_ptrs().getmem(dest, source, nelems, pe, lds_stage_bytes, stream);
 }
 
 __host__ void HostInterface::putmem_on_stream(void* dest, const void* source, size_t nelems, int pe,
                                               hipStream_t stream) {
   const size_t lds_stage_bytes = rocshmem_query_lds_stage_bytes();
-  int optimal_block_size       = 0;
-  int grid_size                = 0;
-  CHECK_HIP(hipOccupancyMaxPotentialBlockSize(&grid_size, &optimal_block_size,
-                                              rocshmem_putmem_kernel, lds_stage_bytes, 0));
-
-  // Limit block size to nelems to avoid over-subscription
-  int num_threads_per_block = (optimal_block_size > static_cast<int>(nelems))
-                                  ? static_cast<int>(nelems)
-                                  : optimal_block_size;
-
-  // Launch kernel to do putmem with given stream
-  dim3 gridSize(1);
-  dim3 blockSize(num_threads_per_block);
-  rocshmem_putmem_kernel<<<gridSize, blockSize, lds_stage_bytes, stream>>>(dest, source, nelems,
-                                                                           pe);
+  rocshmem_get_kernel_ptrs().putmem(dest, source, nelems, pe, lds_stage_bytes, stream);
 }
 
 __host__ void HostInterface::putmem_signal_on_stream(void* dest, const void* source, size_t nelems,
                                                      uint64_t* sig_addr, uint64_t signal,
                                                      int sig_op, int pe, hipStream_t stream) {
   const size_t lds_stage_bytes = rocshmem_query_lds_stage_bytes();
-  int optimal_block_size       = 0;
-  int grid_size                = 0;
-  CHECK_HIP(hipOccupancyMaxPotentialBlockSize(&grid_size, &optimal_block_size,
-                                              rocshmem_putmem_signal_kernel, lds_stage_bytes, 0));
-
-  // Limit block size to nelems to avoid over-subscription
-  int num_threads_per_block = (optimal_block_size > static_cast<int>(nelems))
-                                  ? static_cast<int>(nelems)
-                                  : optimal_block_size;
-
-  // Launch kernel to do putmem_signal with given stream
-  dim3 gridSize(1);
-  dim3 blockSize(num_threads_per_block);
-  rocshmem_putmem_signal_kernel<<<gridSize, blockSize, lds_stage_bytes, stream>>>(
-      dest, source, nelems, sig_addr, signal, sig_op, pe);
+  rocshmem_get_kernel_ptrs().putmem_signal(dest, source, nelems, sig_addr, signal, sig_op, pe,
+                                           lds_stage_bytes, stream);
 }
 
 __host__ void HostInterface::signal_add_on_stream(uint64_t* sig_addr, uint64_t signal, int pe,
                                                   hipStream_t stream) {
-  rocshmem_signal_add_kernel<<<1, 1, 0, stream>>>(sig_addr, signal, pe);
+  rocshmem_get_kernel_ptrs().signal_add(sig_addr, signal, pe, stream);
 }
 
 __host__ void HostInterface::signal_set_on_stream(uint64_t* sig_addr, uint64_t signal, int pe,
                                                   hipStream_t stream) {
-  rocshmem_signal_set_kernel<<<1, 1, 0, stream>>>(sig_addr, signal, pe);
+  rocshmem_get_kernel_ptrs().signal_set(sig_addr, signal, pe, stream);
 }
 
 __host__ void HostInterface::signal_wait_until_on_stream(uint64_t* sig_addr, int cmp,
                                                          uint64_t cmp_value, hipStream_t stream) {
-  // Use a single thread to wait on the signal
-  dim3 gridSize(1);
-  dim3 blockSize(1);
-  rocshmem_signal_wait_until_kernel<<<gridSize, blockSize, 0, stream>>>(sig_addr, cmp, cmp_value);
+  rocshmem_get_kernel_ptrs().signal_wait_until(sig_addr, cmp, cmp_value, stream);
 }
 
 __host__ void HostInterface::barrier_for_sync() {

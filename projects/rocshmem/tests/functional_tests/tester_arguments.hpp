@@ -85,6 +85,7 @@ class TesterArguments {
   unsigned num_wgs                = 1;
   unsigned num_threads            = 1;
   unsigned algorithm              = 0;
+  bool algorithm_set              = false;
   size_t min_msg_size             = 1;
   size_t max_msg_size             = 1 << 20;
   bool max_msg_size_set           = false;

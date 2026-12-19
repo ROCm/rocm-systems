@@ -26,7 +26,7 @@
 # ADD ROCSHMEM TARGET FOR FILES IN CURRENT DIRECTORY
 ###############################################################################
 target_sources(
-  ${PROJECT_NAME}
+  rocshmem_device
   PRIVATE
     abql_block_mutex.cpp
 )
