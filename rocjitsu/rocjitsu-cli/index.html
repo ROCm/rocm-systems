@@ -202,7 +202,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 600 · build snapshot" aria-label="Stars: 600">600</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 547 · build snapshot" aria-label="Forks: 547">547</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 548 · build snapshot" aria-label="Forks: 548">548</li>
       </ul>
     </div>
   </a>
@@ -254,7 +254,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 600 · build snapshot" aria-label="Stars: 600">600</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 547 · build snapshot" aria-label="Forks: 547">547</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 548 · build snapshot" aria-label="Forks: 548">548</li>
       </ul>
     </div>
   </a>
@@ -2654,7 +2654,107 @@ the others requires a separate queue/process recovery mechanism.</p>
 initialize its own rocjitsu context. This supports Python forkserver workers.
 The child handler replaces unused interposer bookkeeping and the host mapping
 lock, while preserving the invocation metadata used to find the configuration
-and daemon. It does not acquire or destroy inherited locks.</p>
+and daemon. It does not acquire or destroy inherited locks. Before a fork,
+rocjitsu allows up to 100 ms in total to acquire the private descriptor
+lock and let mappings, socket redirects and procfs reads release their
+temporary pins. A concurrent operation can likewise wait up to
+100 ms for the fork before proceeding. An ordinary process maps
+reader can proceed after the deadline if the descriptor registry
+is free. If a concurrent open still holds that lock, the reader
+returns <code>EAGAIN</code> instead of waiting for an operation that may need
+the child. This also applies to prepare callbacks on the forking
+thread after the deadline. Readers that need a rewritten snapshot or an isolated
+file table can also return <code>EAGAIN</code> until fork completes. A reader
+that already owns a descriptor may still wait to retire it, and a
+blocking file such as a FIFO still needs a peer. If the requesting thread
+exits, it waits for any outstanding isolated read before releasing the
+storage used by the request. During a fork, a reader can stop its worker
+and let it detach itself. The slot stays reserved until Linux confirms the
+thread has exited. If no slot is available, an isolated read can return
+<code>EAGAIN</code>. The parent callback never waits for a worker. No lock is held
+across fork handlers. If lock acquisition times out, private descriptor ownership
+changes during fork, or private files (including placeholders for pending
+redirects) are still live, the child must <code>exec</code> before GPU
+use. It leaves inherited files alone because earlier child handlers
+may have reused their numbers or acquired record locks.</p>
+<p>rocjitsu defers signal delivery while a fixed redirect installs a file and
+publishes the result. Retirement of private files can delay
+delivery through the native close, including a socket linger wait.
+KFD and DRM retirement restores the caller's signal mask when waiting
+for a detached daemon connection. When the daemon remains live, a
+worker started with the connection can finish unmapping leaked GEM
+ranges even if the caller exits. If either daemon worker cannot
+start, the first remote KFD open reports the startup error.
+Ordinary native redirects, file mappings, resizes and unmaps preserve
+the caller’s <code>SIGSYS</code> mask during the syscall so an application can handle
+a seccomp trap. This applies to forwarded application calls. A handler
+that re-enters rocjitsu from a trap on an internal syscall can deadlock.
+While a private redirect or native mapping holds interposer locks,
+a handler sees native file metadata, including the backing of a
+simulated render node. Recursive opens, closes, duplicates, ioctls,
+message receipts and mapping changes fail with EBUSY before taking
+the locks again. This includes a maps snapshot and closing the last
+daemon file, even on an unrelated descriptor. Retry outside the handler.
+If a thread exits before reporting a private redirect, cleanup checks
+the inode, event identity and access mode for evidence of installation.
+Keep the source stable through the redirect when there is no private copy.
+Same-inode replacements with indistinguishable properties can leave
+the application descriptor assigned to a private owner. Internal file
+identity and event probes must be permitted by the syscall policy.
+With a full descriptor table and a handled seccomp trap, a fixed native
+mapping reserves the original file against interposed closes and
+redirects so the caller can run the syscall. A close from the handler
+on the reserved file fails with <code>EBUSY</code>. During an unlocked public redirect a handler
+can open a new file in the vacant target. Operations that need the interrupted
+redirect to finish first, such as duplicating its target, return
+<code>EBUSY</code> on the calling thread. The application must
+exclude unobserved changes to that descriptor, such as a raw close.
+File mappings defer signals during driver lookup and while draining
+active GPU accesses. Live driver updates defer other signals
+until driver locks and references have been released. A full-table
+fallback can also defer delivery until its worker has finished. These
+operations can wait for other threads to release files or locks. On
+thread exit, rollback is limited to kernel-selected bare file views
+whose address was returned with no intervening host mapping change.
+An asynchronous <code>SIGSYS</code> handler that exits the thread on return from
+<code>mmap</code> can leave the new view mapped before rocjitsu learns its address.
+On an unreported local fixed map, GPU translations can be restored
+if every affected client view remains caller-owned and maps the same
+readable and writable shared file bytes. If a page cannot be verified,
+the operation retires the affected translations. Other views can
+remain mapped to avoid removing a replacement installed
+by another thread. If the thread exits before reporting a mapping change,
+the daemon client retains the original preview and its growth checks.
+Before moving a retained alias it checks the backing file and offset.
+If an interrupted resize could have added pages or moved an alias, new
+views and growth for that allocation fail with <code>EAGAIN</code> until it is
+freed. Growth of another mapping also fails if its backing cannot be
+distinguished from the affected allocation.</p>
+<p>A deferred GPU writeback error belongs to the operation that detached
+the file. If a stream close and an independent reopen overlap a fixed
+redirect, distinguishing their order can require F_DUPFD_QUERY on a
+stable source and target. Without that evidence a stream may miss
+the delayed error. Keep both slots stable until the close and
+redirect return. Serialize these operations if the comparison is
+unavailable.</p>
+<p>Only read-only maps and smaps on procfs are eligible for path
+rewriting. A regular file or FIFO reached through a link such as
+/proc/self/root keeps its original contents and native open semantics.
+Requests to create or truncate a file bypass rewriting. If a path
+changes filesystems between the initial check and the private open,
+rocjitsu refuses to read the new file with EAGAIN.
+Exit while returning a native open can leave a descriptor open.
+Cleanup avoids closing a possibly reused slot if a close or redirect
+was observed. It cannot track descriptor changes that bypass the
+interposer.
+When publishing a snapshot, rocjitsu defers signals until it detaches
+the descriptor and releases the registry and lifecycle locks.</p>
+<p>Rewritten procfs snapshots share 128 MiB of virtual address space reserved
+in the loaded library. Only the pages used by readers need physical memory.
+Reservations use aligned power-of-two groups of 2 MiB blocks. A snapshot
+larger than 64 MiB needs the entire pool. A reader returns <code>ENOMEM</code>
+if it cannot reserve a group of the required size, even if smaller
+groups elsewhere are free. Ordinary seekable maps reads without GPU markers do not use this pool.</p>
 <p><strong>After the parent starts a backend, forked children must <code>exec</code> before using
 rocjitsu.</strong> The child may inherit locks held by threads that no longer exist, so
 GPU endpoint opens fail with <code>ENODEV</code> until <code>exec</code> initializes a fresh context.
@@ -3391,7 +3491,9 @@ read procfs, validate and install a fixed mapping or send a keeper
 request through a separate file table. This fallback requires
 <code>close_range(CLOSE_RANGE_UNSHARE)</code>. Linux can flush copies of unrelated
 files when it drops them. Check the files the kernel may copy and
-return <code>EMFILE</code> on FUSE, network or unrecognized filesystems.
+return <code>EMFILE</code> on FUSE, overlay, network or unrecognized filesystems.
+An overlay can forward a flush to a remote file. On recognized mounts
+reject block devices and unknown character devices by device number.
 This check uses <code>statmount</code> by descriptor where available. Otherwise
 it accepts vacant slots, kernel-generated names for anonymous files,
 the usual null and zero devices, and private <code>/proc/self/fdinfo</code>
@@ -3406,7 +3508,10 @@ syscalls and libc internals outside these hooks can bypass the check.
 Keep a spare descriptor or serialize those changes if a flush could
 block. Parsing and heap allocation for procfs reads stay on the caller.
 A rewritten maps file can be prepared privately and delivered read-only
-even if only a standard slot is free.</p>
+even if only a standard slot is free. If substituting the caller's
+task ID would exceed Linux's pathname limit and the isolated reader
+has only one slot, the reader uses a private working directory.
+Denying <code>unshare(CLONE_FS)</code> or <code>fchdir</code> can cause <code>EMFILE</code> for these paths.</p>
 <p>When a read-only PRIME export outlives the GEM handle and the table
 cannot hold both the pin and the upgrade, retain the file in the
 worker's table and reopen it in the caller's vacated slot. Preserve
@@ -3426,7 +3531,10 @@ through the end of that page. Failure leaves permission unknown.</p>
 <p>The loaded image reserves 32 MiB of virtual address space for
 16 worker stacks so that concurrent
 mappings cannot replace a stack in a hole in a GPU reservation. The
-caller releases the resident stack pages after joining the worker.
+caller releases the resident stack pages after kernel thread exit.
+Isolated readers run detached. Reclamation requires a signal-0 probe
+of the worker TID to return ESRCH. A denied probe or a reused TID
+can delay reclamation and subsequent operations can return EAGAIN.
 One slot is reserved for VM permission and identity queries. They
 serialize when they need this slot. Other operations return <code>EAGAIN</code>
 if all 15 general slots are busy.</p>
