@@ -59,6 +59,7 @@ using namespace RCCLTestHelpers;
 RCCL_PARAM_DECLARE(DdaA2APush);
 RCCL_PARAM_DECLARE(DdaA2APushPeer);
 RCCL_PARAM_DECLARE(DdaA2ATdm);
+RCCL_PARAM_DECLARE(DdaA2ATdmPeersInFlight);
 
 namespace
 {
@@ -164,6 +165,16 @@ protected:
             logCtx_->readNcclDebugLog() + logCtx_->readPerRankStderrLog();
         EXPECT_NE(merged.find(needle), std::string::npos)
             << "Rank " << rank_ << " did not log expected DDA fabric marker: " << needle;
+    }
+
+    // An explicit RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT=K (no size floor) runs the peer-phased push when K < nRanks - 1.
+    void expectPeersInFlightFromKnob()
+    {
+        const int64_t k = rcclParamDdaA2ATdmPeersInFlight();
+        if(k == 0 || (k > 0 && k < nRanks_ - 1))
+        {
+            expectLog(("peersInFlight=" + std::to_string(k)).c_str());
+        }
     }
 
     size_t allToAllCount(size_t desired) const
@@ -578,6 +589,7 @@ TEST_F(DdaFabricSimple, AllToAllPeerTdmPushAlternatingWithLL)
     if(llAllToAllCount() == 0)
         GTEST_SKIP() << "the AllToAll DDA LL tier is off";
     runAllToAllAlternatingWithLL(kAllToAllAlternatingRounds, kAllToAllPeerTdmPushNeedle);
+    expectPeersInFlightFromKnob();
 }
 
 TEST_F(DdaFabricSimple, AllToAllTdmPushUnalignedChunks)
@@ -588,6 +600,10 @@ TEST_F(DdaFabricSimple, AllToAllTdmPushUnalignedChunks)
     runAllToAll(kRepeatedIterations,
                 simpleAllToAllCount() - 4,
                 rcclParamDdaA2APushPeer() ? kAllToAllPeerTdmPushNeedle : kAllToAllTdmPushNeedle);
+    if(rcclParamDdaA2APushPeer())
+    {
+        expectPeersInFlightFromKnob();
+    }
 }
 
 TEST_F(DdaFabricSimple, AllToAllPeerVectorPush)
