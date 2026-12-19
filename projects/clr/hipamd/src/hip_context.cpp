@@ -87,6 +87,17 @@ void init(bool* status) {
     return;
   }
 
+  amd::RuntimeTearDown::RegisterTearDownCallback("HIP deferred releases", []() {
+    for (auto* hipDevice : g_devices) {
+      for (auto* device : hipDevice->devices()) {
+        device->WaitForHsaAsyncHandlersIdle();
+      }
+    }
+    for (auto* hipDevice : g_devices) {
+      hipDevice->StopDeferredReleases();
+    }
+  });
+
   // HRR in-tree capture — snapshot dispatch table, install shims, open writer when
   // HIP_HRR_CAPTURE_OUTPUT is set (all deferred to hip_capture_init, not DSO ctor).
   hip_capture_init();

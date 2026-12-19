@@ -134,6 +134,14 @@ void Device::AddSafeStream(Stream* event_stream, Stream* wait_stream) {
 void Device::Reset() {
   // Free any deferred IPC-event signals before tearing the device down.
   DrainDeferredIpcSignals();
+  // Wait for pending launch-completion callbacks on this device before draining deferred
+  // releases (which on any device can still own streams on this device).
+  for (auto* device : devices()) {
+    device->WaitForHsaAsyncHandlersIdle();
+  }
+  for (auto* dev : g_devices) {
+    dev->DrainDeferredReleases();
+  }
   {
     std::scoped_lock lock(lock_);
     auto pools_to_delete = std::exchange(mem_pools_, {});
@@ -391,6 +399,78 @@ void Device::DrainDeferredIpcSignals() {
 }
 
 // ================================================================================================
+void Device::EnqueueDeferredRelease(amd::ReferenceCountedObject* obj) {
+  if (!IS_LINUX) {
+    obj->release();
+    return;
+  }
+  bool release_inline = false;
+  {
+    std::scoped_lock lock(deferredReleaseLock_);
+    if (deferredReleaseStop_) {
+      release_inline = true;
+    } else {
+      if (!deferredReleaseThread_.joinable()) {
+        deferredReleaseThread_ = std::thread(&Device::DeferredReleaseLoop, this);
+        deferredReleaseThreadId_ = deferredReleaseThread_.get_id();
+      }
+      deferredReleases_.push_back(obj);
+      deferredReleaseCv_.notify_all();
+    }
+  }
+  if (release_inline) {
+    obj->release();
+  }
+}
+
+// ================================================================================================
+void Device::DrainDeferredReleases() {
+  std::unique_lock lock(deferredReleaseLock_);
+  if (std::this_thread::get_id() == deferredReleaseThreadId_) {
+    return;
+  }
+  deferredReleaseCv_.wait(lock,
+                          [this]() { return deferredReleases_.empty() && !deferredReleaseBusy_; });
+}
+
+// ================================================================================================
+void Device::StopDeferredReleases() {
+  std::thread worker;
+  {
+    std::scoped_lock lock(deferredReleaseLock_);
+    deferredReleaseStop_ = true;
+    worker = std::move(deferredReleaseThread_);
+    deferredReleaseCv_.notify_all();
+  }
+  if (worker.joinable()) {
+    worker.join();
+  }
+}
+
+// ================================================================================================
+void Device::DeferredReleaseLoop() {
+  std::unique_lock lock(deferredReleaseLock_);
+  for (;;) {
+    deferredReleaseCv_.wait(
+        lock, [this]() { return !deferredReleases_.empty() || deferredReleaseStop_; });
+    if (deferredReleases_.empty()) {
+      break;
+    }
+    std::vector<amd::ReferenceCountedObject*> pending;
+    pending.swap(deferredReleases_);
+    deferredReleaseBusy_ = true;
+    lock.unlock();
+    for (auto* obj : pending) {
+      obj->release();
+    }
+    lock.lock();
+    deferredReleaseBusy_ = false;
+    deferredReleaseCv_.notify_all();
+  }
+  deferredReleaseThreadId_ = std::thread::id{};
+}
+
+// ================================================================================================
 bool Device::StreamCaptureBlocking() {
   std::shared_lock lock(streamSetLock_);
   for (auto* stream : streamSet_) {
@@ -451,6 +531,7 @@ const ResourceMeta* Device::lookupResource(uint32_t resId) {
 }
 
 Device::~Device() {
+  StopDeferredReleases();
   // Free any IPC signals still queued for deferred cleanup (e.g. events destroyed without a
   // subsequent device sync) so they don't leak when the device goes away.
   DrainDeferredIpcSignals();
