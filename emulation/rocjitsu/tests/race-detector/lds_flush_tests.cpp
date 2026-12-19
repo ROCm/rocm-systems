@@ -203,6 +203,24 @@ TEST_F(LdsFlushTrackerTest, CancelledWriteRestoresTheBytesItOverwrote) {
   EXPECT_EQ(findings[0].bytes.start, 36);
 }
 
+TEST_F(LdsFlushTrackerTest, ReportOnlyTheFirstContiguousOverlap) {
+  IntervalSet stores;
+  stores.append(32, 96);
+  stores.append(128, 192);
+  stores.finalize();
+  tracker.recordWrite(WaveId{0}, EventId{0}, stores, snapshot(0x100));
+
+  const auto across_gap = copy(0, 48, 160);
+  ASSERT_EQ(across_gap.size(), 1u);
+  EXPECT_EQ(across_gap[0].bytes.start, 48);
+  EXPECT_EQ(across_gap[0].bytes.end, 96);
+
+  const auto from_gap = copy(0, 96, 160);
+  ASSERT_EQ(from_gap.size(), 1u);
+  EXPECT_EQ(from_gap[0].bytes.start, 128);
+  EXPECT_EQ(from_gap[0].bytes.end, 160);
+}
+
 // Each iteration stores to two dwords of 256 and flushes, with no barrier, so
 // no flush is ordered before wave 1. Each byte keeps at most one write.
 TEST_F(LdsFlushTrackerTest, LoopOverManyAddressesKeepsTheQueriesLinear) {

@@ -404,12 +404,8 @@ private:
 
   static std::optional<Interval> firstOverlap(const IntervalSet &a, const IntervalSet &b) {
     for (const auto &iv : b) {
-      if (const auto at = a.firstOverlap(iv.start, iv.end)) {
-        int end = *at + 1;
-        while (end < iv.end && a.contains(end)) {
-          ++end;
-        }
-        return Interval{*at, end};
+      if (const auto overlap = a.firstOverlapRange(iv.start, iv.end)) {
+        return overlap;
       }
     }
     return std::nullopt;
