@@ -172,3 +172,48 @@ TEST(GpuUnit, GpuActivityOfAPartitionWithoutXccReadingsIsTheWholeGpus) {
   EXPECT_EQ(usage.gfx_activity, 50u);
   EXPECT_EQ(amdsmi_get_gpu_activity(second.handle(), &usage), AMDSMI_STATUS_NOT_SUPPORTED);
 }
+
+// Only a busy value of 0-100 is an XCC reading: a value above 100 is N/A, as the all-ones of an
+// XCC the partition does not have is, and stays out of the mean.
+TEST(GpuUnit, GpuActivityOfAPartitionIgnoresBusyValuesAbove100) {
+  ScopedAmdsmiInit smi_init;
+
+  TestProcessor first("card_dpx_over_100_0");
+  first.WriteMode("DPX");
+  first.WriteGpuMetrics(50, 7, 9);
+  first.WritePartitionMetrics({0, 200});
+
+  TestProcessor second("card_dpx_over_100_1");
+  second.SetPartitionId(1);
+  second.WritePartitionMetrics({101, 30, 40});
+
+  amdsmi_engine_usage_t usage{};
+  ASSERT_EQ(amdsmi_get_gpu_activity(first.handle(), &usage), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(usage.gfx_activity, 0u);  // not 100, the mean of 0 and 200
+
+  usage = {};
+  ASSERT_EQ(amdsmi_get_gpu_activity(second.handle(), &usage), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(usage.gfx_activity, 35u);  // not 57, the mean of 101, 30 and 40
+}
+
+// A partition whose busy values are all above 100 has no XCC reading, so it reads as one
+// without a table: the first partition reports the whole GPU's activity, the others none.
+TEST(GpuUnit, GpuActivityOfAPartitionWithOnlyBusyValuesAbove100IsTheWholeGpus) {
+  ScopedAmdsmiInit smi_init;
+
+  TestProcessor first("card_dpx_all_over_100_0");
+  first.WriteMode("DPX");
+  first.WriteGpuMetrics(50, 7, 9);
+  first.WritePartitionMetrics({200, 101});
+
+  TestProcessor second("card_dpx_all_over_100_1");
+  second.SetPartitionId(1);
+  second.WritePartitionMetrics({150, 255});
+
+  amdsmi_engine_usage_t usage{};
+  ASSERT_EQ(amdsmi_get_gpu_activity(first.handle(), &usage), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(usage.gfx_activity, 50u);
+  EXPECT_EQ(usage.umc_activity, 7u);
+  EXPECT_EQ(usage.mm_activity, 9u);
+  EXPECT_EQ(amdsmi_get_gpu_activity(second.handle(), &usage), AMDSMI_STATUS_NOT_SUPPORTED);
+}

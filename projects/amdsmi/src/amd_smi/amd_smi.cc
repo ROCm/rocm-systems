@@ -5951,7 +5951,7 @@ amdsmi_status_t amdsmi_get_gpu_vbios_info(amdsmi_processor_handle processor_hand
 // The GFX activity of one compute partition of a GPU in a mode other than SPX: the rounded
 // mean busy percentage of the partition's own XCCs. gpu_metrics' average_gfx_activity is the
 // whole GPU's, and a partition other than the first has no gpu_metrics. False when the GPU
-// is not split, or its partition metrics report no XCC.
+// is not split, or its partition metrics hold no XCC reading.
 static bool get_partition_gfx_activity(amdsmi_processor_handle processor_handle,
                                        uint32_t* gfx_activity) {
   // Only the first partition has a mode to read; the others have a nonzero partition ID.
@@ -5973,10 +5973,13 @@ static bool get_partition_gfx_activity(amdsmi_processor_handle processor_handle,
       AMDSMI_STATUS_SUCCESS) {
     return false;
   }
+  // Only 0-100 is a reading. Anything above it, such as the all-ones of an XCC the partition
+  // does not have, is N/A, as the Python partition metrics report it.
+  constexpr uint32_t kMaxBusyPercent = 100;
   uint64_t sum = 0;
   uint32_t count = 0;
   for (const uint32_t busy : partition_metrics.xcp_stats[0].gfx_busy_inst) {
-    if (busy != std::numeric_limits<uint32_t>::max()) {
+    if (busy <= kMaxBusyPercent) {
       sum += busy;
       count++;
     }
