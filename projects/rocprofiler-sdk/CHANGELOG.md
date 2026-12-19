@@ -71,6 +71,8 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 - Fixed a hang when a library that contains HIP code is loaded with `dlopen` while a HIP call on another thread loads a code object, with a tool that uses code object tracing active (such as PyTorch's Kineto integration). The code object load callback took glibc's `dl_load_lock` while HIP held its code object lock, the reverse of the order `dlopen` takes them.
 - Fixed `rocpd` summary never producing the marker summary (marker_summary), including with --region-categories MARKER.
 - Fixed a child process `fork`ed from a profiled application sometimes never returning from `fork()` and outliving the application with `/dev/kfd` open, most often when it was `fork`ed while `rocprofv3` was writing output after a termination signal. GPU use in a `fork`ed child that does not `exec` remains unsupported.
+- Resolved code objects loaded prior to tool initialization. During `rocprofiler_force_configure`, callbacks for the live and frozen code objects (and their kernel symbols) will be deliever to any client/tools which has not already received them.
+  - Due to HSA permitting the original ELF buffer to be deleted after a call to `hsa_executable_freeze`, HIP-derived `rocprofiler_callback_tracing_code_object_host_kernel_symbol_register_data_t` data is not reported.
 
 ### Known issues
 
