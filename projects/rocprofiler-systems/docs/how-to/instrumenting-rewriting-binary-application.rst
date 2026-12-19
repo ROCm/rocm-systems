@@ -599,7 +599,7 @@ An example of instrumented module and function info output
 
 .. code-block:: shell
 
-   rocprof-sys-instrument -o par2.inst --dump-info --simulate -I fib run main -- ./parallel-overhead
+   rocprof-sys-instrument -o par2.inst --dump-info --simulate -I fib -- ./parallel-overhead
 
 After the heuristics are applied based on the pattern in :ref:`available-module-function-output`,
 the selected module and functions are:
