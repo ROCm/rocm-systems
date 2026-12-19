@@ -1424,9 +1424,9 @@ if (ENABLE_ROCSHMEM_GIN)
       COMMAND sed -i
         "s|void\\* addr, size_t size) {|struct ibv_pd* pd, void* addr, size_t size) {|;s|mlx5_umem_reg(mlx5dv, qp.ctx, umem_buffer|mlx5_umem_reg(mlx5dv, qp.ctx, qp.pd, umem_buffer|;s|ibv\\.is_dmabuf_supported()|ibv.is_dmabuf_supported(pd)|"
         "${_GIN_MLX5_DIR}/provider_gda_mlx5.cpp"
-      COMMAND grep -q "struct ibv_pd\\* pd, void\\* addr, size_t size) {" "${_GIN_MLX5_DIR}/provider_gda_mlx5.cpp"
-      COMMAND grep -q "mlx5_umem_reg(mlx5dv, qp.ctx, qp.pd, umem_buffer" "${_GIN_MLX5_DIR}/provider_gda_mlx5.cpp"
-      COMMAND grep -q "ibv.is_dmabuf_supported(pd)" "${_GIN_MLX5_DIR}/provider_gda_mlx5.cpp"
+      COMMAND grep -qF "struct ibv_pd* pd, void* addr, size_t size) {" "${_GIN_MLX5_DIR}/provider_gda_mlx5.cpp"
+      COMMAND grep -qF "mlx5_umem_reg(mlx5dv, qp.ctx, qp.pd, umem_buffer" "${_GIN_MLX5_DIR}/provider_gda_mlx5.cpp"
+      COMMAND grep -qF "ibv.is_dmabuf_supported(pd)" "${_GIN_MLX5_DIR}/provider_gda_mlx5.cpp"
       # Route every remaining ibv.<method>( call to the matching gin_ibv_<method>(
       # shim entry point (create_ah, destroy_ah, flow_label_to_udp_sport,
       # is_dmabuf_supported). \bibv\. is unambiguous here — the only matches are
