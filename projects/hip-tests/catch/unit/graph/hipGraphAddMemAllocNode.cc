@@ -1424,6 +1424,123 @@ HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_Negative_With_Cloneed_Graph) {
   HIP_CHECK(hipGraphExecDestroy(graphExec_2));
   HIP_CHECK(hipStreamDestroy(stream));
 }
+__global__ void peerIncrement(int* const vec, size_t N) {
+  size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
+
+  if (idx < N) {
+    vec[idx] += 1;
+  }
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *    - Allocates memory with a mem-alloc node on device 0 and accesses it from device 1,
+ * both when the application enables peer access itself and when it leaves that to the
+ * runtime. Neither case may fault.
+ * Test source
+ * ------------------------
+ *    - unit/graph/hipGraphAddMemAllocNode.cc
+ * Test requirements
+ * ------------------------
+ *    - Two devices with peer access between them
+ *    - HIP_VERSION >= 6.0
+ */
+HIP_TEST_CASE(Unit_hipGraphAddMemAllocNode_PeerDeviceAccess) {
+  int num_dev = 0;
+  HIP_CHECK(hipGetDeviceCount(&num_dev));
+  if (num_dev < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+    return;
+  }
+
+  int can_access_peer = 0;
+  HIP_CHECK(hipDeviceCanAccessPeer(&can_access_peer, 1, 0));
+  if (!can_access_peer) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kPeerAccessUnavailable);
+    return;
+  }
+
+  constexpr size_t N = 1024;
+  constexpr size_t Nbytes = N * sizeof(int);
+
+  HIP_CHECK(hipSetDevice(0));
+
+  hipGraph_t graph;
+  HIP_CHECK(hipGraphCreate(&graph, 0));
+
+  hipMemAllocNodeParams alloc_param;
+  memset(&alloc_param, 0, sizeof(alloc_param));
+  alloc_param.bytesize = Nbytes;
+  alloc_param.poolProps.allocType = hipMemAllocationTypePinned;
+  alloc_param.poolProps.location.id = 0;
+  alloc_param.poolProps.location.type = hipMemLocationTypeDevice;
+
+  hipGraphNode_t alloc_node;
+  HIP_CHECK(hipGraphAddMemAllocNode(&alloc_node, graph, nullptr, 0, &alloc_param));
+  int* const dptr = reinterpret_cast<int*>(alloc_param.dptr);
+  REQUIRE(dptr != nullptr);
+
+  hipMemsetParams memset_param;
+  memset(&memset_param, 0, sizeof(memset_param));
+  memset_param.dst = dptr;
+  memset_param.elementSize = sizeof(int);
+  memset_param.width = N;
+  memset_param.height = 1;
+  memset_param.value = 0;
+
+  hipGraphNode_t memset_node;
+  HIP_CHECK(hipGraphAddMemsetNode(&memset_node, graph, &alloc_node, 1, &memset_param));
+
+  hipGraphExec_t graph_exec;
+  HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+
+  hipStream_t stream;
+  HIP_CHECK(hipStreamCreate(&stream));
+  HIP_CHECK(hipGraphLaunch(graph_exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  HIP_CHECK(hipSetDevice(1));
+
+  SECTION("Peer access left to the runtime") {
+    // Returns hipErrorPeerAccessNotEnabled when it was never enabled, clear it either way.
+    static_cast<void>(hipDeviceDisablePeerAccess(0));
+    static_cast<void>(hipGetLastError());
+  }
+
+  SECTION("Peer access enabled by the application") {
+    const hipError_t error = hipDeviceEnablePeerAccess(0, 0);
+    if (error != hipErrorPeerAccessAlreadyEnabled) {
+      HIP_CHECK(error);
+    }
+  }
+
+  hipStream_t peer_stream;
+  HIP_CHECK(hipStreamCreate(&peer_stream));
+  peerIncrement<<<(N + 255) / 256, 256, 0, peer_stream>>>(dptr, N);
+  HIP_CHECK(hipGetLastError());
+  HIP_CHECK(hipStreamSynchronize(peer_stream));
+
+  std::vector<int> result(N, 0);
+  HIP_CHECK(hipMemcpy(result.data(), dptr, Nbytes, hipMemcpyDeviceToHost));
+
+  size_t mismatches = 0;
+  for (size_t i = 0; i < N; ++i) {
+    if (result[i] != 1) {
+      ++mismatches;
+    }
+  }
+  REQUIRE(mismatches == 0);
+
+  HIP_CHECK(hipStreamDestroy(peer_stream));
+  HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipFreeAsync(dptr, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+  HIP_CHECK(hipStreamDestroy(stream));
+  HIP_CHECK(hipGraphExecDestroy(graph_exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+}
+
 /**
  * End doxygen group GraphTest.
  * @}
