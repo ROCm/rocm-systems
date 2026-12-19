@@ -165,7 +165,7 @@ void HostQueue::finish(bool cpu_wait) {
   }
 }
 
-Command* HostQueue::SubmitFinish(bool& cpu_wait, bool marker_cpu_wait) {
+Command* HostQueue::SubmitFinish(bool& cpu_wait, bool defer_cpu_wait) {
   Command* command = nullptr;
   size_t minBatchSize = 0;
 
@@ -215,9 +215,12 @@ Command* HostQueue::SubmitFinish(bool& cpu_wait, bool marker_cpu_wait) {
     } else {
       markerCpuWait = vdev()->QueuedAsyncHandlers().load() == 0;
     }
-    command = new Marker(*this, false, nullWaitList, nullptr, markerCpuWait && marker_cpu_wait);
+    command = new Marker(*this, false, nullWaitList, nullptr, markerCpuWait);
     if (command == NULL) {
       return nullptr;
+    }
+    if (markerCpuWait && defer_cpu_wait && AMD_DIRECT_DISPATCH) {
+      command->DeferCpuWait();
     }
     command->enqueue();
   }
@@ -225,8 +228,15 @@ Command* HostQueue::SubmitFinish(bool& cpu_wait, bool marker_cpu_wait) {
 }
 
 void HostQueue::WaitFinish(Command* command, bool cpu_wait) {
+  // A deferred CPU-wait marker: the caller that claims it waits for the GPU and completes the
+  // batch here, as enqueue() does for the others. Another caller waits below for the GPU (HW
+  // event), or for the command's completion with cpu_wait
+  if (command->ClaimDeferredCpuWait()) {
+    vdev()->CompleteCpuWait(*command);
+  }
   // Check HW status of the ROCclr event. Note: not all ROCclr modes support HW status. A marker
-  // with CPU wait has already completed its batch, itself included, when enqueue returns.
+  // with CPU wait has already completed its batch, itself included, in enqueue() or just above,
+  // unless another caller claimed its deferred wait.
   static constexpr bool kWaitCompletion = true;
   if (cpu_wait || ((command->status() != CL_COMPLETE) &&
                    !device().IsHwEventReady(command->event(), kWaitCompletion, GetSyncPolicy()))) {

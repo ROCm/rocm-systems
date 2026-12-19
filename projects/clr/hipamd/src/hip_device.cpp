@@ -321,10 +321,11 @@ void Device::SyncAllStreams(bool cpu_wait, bool wait_blocking_streams_only) {
       stream->release();
     }
   }
-  // 2. Take every busy stream's tail, then wait for each. Only the last tail's marker keeps
-  // finish()'s CPU wait: with direct dispatch that marker waits in enqueue() and completes its
-  // batch on this thread, so it must come after the other tails. With one busy stream this is
-  // finish()
+  // 2. Take every busy stream's tail, then wait for each. With direct dispatch, a tail marker with
+  // CPU wait would wait for the GPU in enqueue() and delay the next streams' tails, so it is only
+  // submitted here; the first WaitFinish() on it (normally this thread's) waits and completes its
+  // batch. This keeps the CPU wait for every tail: a marker without it is completed by the async
+  // handler after a GPU interrupt, which is later. With one busy stream this behaves as finish()
   struct Tail {
     amd::Command* command;
     bool cpu_wait;
@@ -333,8 +334,7 @@ void Device::SyncAllStreams(bool cpu_wait, bool wait_blocking_streams_only) {
   tails.reserve(busy.size());
   for (size_t i = 0; i < busy.size(); ++i) {
     bool stream_cpu_wait = cpu_wait;
-    const bool last_tail = (i + 1 == busy.size());
-    amd::Command* command = busy[i]->SubmitFinish(stream_cpu_wait, /*marker_cpu_wait=*/last_tail);
+    amd::Command* command = busy[i]->SubmitFinish(stream_cpu_wait, /*defer_cpu_wait=*/true);
     tails.push_back({command, stream_cpu_wait});
   }
   for (size_t i = 0; i < busy.size(); ++i) {

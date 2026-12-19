@@ -449,8 +449,10 @@ void Command::enqueue() {
       }
     }
     // A marker with CPU wait only submits the fence under the lock. The wait and the batch
-    // update occur here, without the lock, so the other threads can use the queue meanwhile
-    if (((type() == CL_COMMAND_MARKER) || (type() == 0)) && CpuWaitRequested()) {
+    // update occur here, without the lock, so the other threads can use the queue meanwhile.
+    // A deferred one is completed by HostQueue::WaitFinish() instead
+    if (((type() == CL_COMMAND_MARKER) || (type() == 0)) && CpuWaitRequested() &&
+        !defer_cpu_wait_) {
       queue_->vdev()->CompleteCpuWait(*this);
     }
   } else {
