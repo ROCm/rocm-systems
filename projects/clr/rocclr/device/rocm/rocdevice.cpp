@@ -3692,9 +3692,11 @@ void Device::getHwEventTime(const amd::Event& event, uint64_t* start, uint64_t* 
     return;
   }
   // The caller waited for the event. Cached, the timing is not read across the bus again when
-  // the signal's Timestamp is processed.
+  // the signal's Timestamp is processed. refresh: the use is translated again on every call (one
+  // ROCr read of the signal), so Event::elapsedTime, which reads the stop end first, can translate
+  // both ends with one ROCr clock pair.
   auto* signal = reinterpret_cast<ProfilingSignal*>(hw_event);
-  signal->CacheTimingData(getBackendDevice(), /*completed=*/true);
+  signal->CacheTimingData(getBackendDevice(), /*completed=*/true, /*refresh=*/true);
   signal->GetCachedTiming(*start, *end);
 }
 

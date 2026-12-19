@@ -121,7 +121,8 @@ class ProfilingSignal : public amd::ReferenceCountedObject {
 
   Flags flags_;
 
-  //! Cached timing data - populated when signal completes, avoids repeated HSA calls
+  //! Cached timing data - populated when the signal's use completes and reused by its Timestamp;
+  //! an event query (CacheTimingData with refresh) translates it again
   struct CachedTiming {
     uint64_t start_ = 0;   //!< Cached start timestamp from HSA
     uint64_t end_ = 0;     //!< Cached end timestamp from HSA
@@ -140,9 +141,10 @@ class ProfilingSignal : public amd::ReferenceCountedObject {
   virtual ~ProfilingSignal();
   std::recursive_mutex& LockSignalOps() { return lock_; }
 
-  //! Cache timing data from HSA for this signal (called once when signal completes).
+  //! Cache timing data from HSA for this signal. A later call returns the cache; with refresh it
+  //! translates the timing again with ROCr's current clock pair (roc::Device::getHwEventTime).
   //! completed skips the value check when the caller already knows the signal completed.
-  void CacheTimingData(hsa_agent_t gpu_device, bool completed = false);
+  void CacheTimingData(hsa_agent_t gpu_device, bool completed = false, bool refresh = false);
 
   //! Caches the timing of a completed compute use from the raw start and end ticks the caller
   //! read from the signal, as CacheTimingData would
