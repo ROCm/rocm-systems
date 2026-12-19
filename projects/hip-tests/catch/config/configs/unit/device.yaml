@@ -275,7 +275,7 @@ device:
     tags: [multigpu, P0]
   Unit_hipExtGetLinkTypeAndHopCount_Positive_Basic:
     <<: *level_default
-    tags: [query, P0]
+    tags: [query, P0, multigpu]
   Unit_hipExtGetLinkTypeAndHopCount_Negative_Parameters:
     <<: *level_default
     tags: [query, P0]
