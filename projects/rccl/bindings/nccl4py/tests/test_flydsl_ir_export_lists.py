@@ -18,10 +18,13 @@ The upstream by-value barrier-session thunks stay public (develop's
 FFI is scalar-only and AMDGPU codegen has no lowering for a struct parameter.
 The binding table therefore binds only the ``_P`` shims, and ``slim_bitcode``
 internalizes everything else before FlyDSL links the module.
+
+Also checks that every symbol the FlyDSL binding table binds is public.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import re
 import shutil
 import subprocess
@@ -32,6 +35,7 @@ import pytest
 _HERE = Path(__file__).resolve()
 _N4P = _HERE.parents[1]
 _IR = _N4P.parent / "ir"
+_OPS_PY = _N4P / "nccl" / "core" / "device" / "flydsl" / "_ops.py"
 
 pytestmark = pytest.mark.skipif(
     not (_IR / "CMakeLists.txt").is_file(),
@@ -120,6 +124,14 @@ def _exported_definitions() -> set[str]:
     return {n for n in _export_declarations() if defined(n)}
 
 
+def _ops_symbols() -> tuple[str, ...]:
+    spec = importlib.util.spec_from_file_location("_rccl_ops_ut", _OPS_PY)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.SYMBOLS
+
+
 def test_cmake_list_has_no_duplicates():
     names = _cmake_public_api()
     dup = sorted({n for n in names if names.count(n) > 1})
@@ -154,6 +166,17 @@ def test_by_value_barrier_thunks_stay_public():
     assert not missing, missing
 
 
+def test_flydsl_table_binds_no_by_value_thunk():
+    bound = sorted(BY_VALUE_BARRIER_THUNKS & set(_ops_symbols()))
+    assert not bound, bound
+
+
+def test_flydsl_table_symbols_are_public():
+    public = set(_cmake_public_api())
+    missing = sorted(set(_ops_symbols()) - public)
+    assert not missing, missing
+
+
 MULTIMEM_POINTER_SHIMS = {
     "ncclGetMultimemPointer_P",
     "ncclGetLsaMultimemPointer_X",
@@ -167,7 +190,7 @@ def test_multimem_pointer_shims_stay_out():
     # address, and core.h builds the resource-buffer ones on CUDA only.
     present = MULTIMEM_POINTER_SHIMS & (
         set(_cmake_public_api()) | set(_make_public_api())
-        | _export_declarations())
+        | _export_declarations() | set(_ops_symbols()))
     assert not present, sorted(present)
 
 
