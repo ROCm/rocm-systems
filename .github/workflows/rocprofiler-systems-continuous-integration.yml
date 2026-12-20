@@ -167,6 +167,7 @@ jobs:
         --device /dev/dri
         --cap-add CAP_SYS_ADMIN
         --cap-add PERFMON
+        --cap-add SYS_PTRACE
         --security-opt seccomp=unconfined
         --env-file /etc/podinfo/gha-gpu-isolation-settings
 
