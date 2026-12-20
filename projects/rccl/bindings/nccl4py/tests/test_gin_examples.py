@@ -106,15 +106,24 @@ def test_two_level_two_launchers(tmp_path):
     id goes through --uid-file, only node 0 writes --out, and node 0 removes the uid file."""
     _require_proxy_and_sdma()
     uid = tmp_path / "uid"
-    procs = [subprocess.Popen(
-        [sys.executable, TWO_LEVEL, "--nranks", "8", "--nodes", "2", "--node-rank", str(n),
-         "--fake-hosts", "2", "--uid-file", str(uid), "--sizes", "4096,1048576",
-         "--soak-rounds", "10", "--require", "--timeout", str(EXAMPLE_TIMEOUT_S),
-         "--out", str(tmp_path / f"node{n}.json")],
-        cwd=EXAMPLES_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        for n in range(2)]
-    outs = [p.communicate(timeout=EXAMPLE_TIMEOUT_S + 300)[0] for p in procs]
-    log = "\n".join(f"== node {n}\n{o[-6000:]}" for n, o in enumerate(outs))
+    # Files, not pipes: a pipe drained after the other launcher's can fill and stall that node.
+    logs = [tmp_path / f"node{n}.log" for n in range(2)]
+    procs = []
+    for n in range(2):
+        with open(logs[n], "w") as f:
+            procs.append(subprocess.Popen(
+                [sys.executable, TWO_LEVEL, "--nranks", "8", "--nodes", "2", "--node-rank", str(n),
+                 "--fake-hosts", "2", "--uid-file", str(uid), "--sizes", "4096,1048576",
+                 "--soak-rounds", "10", "--require", "--timeout", str(EXAMPLE_TIMEOUT_S),
+                 "--out", str(tmp_path / f"node{n}.json")],
+                cwd=EXAMPLES_DIR, stdout=f, stderr=subprocess.STDOUT))
+    try:
+        for p in procs:
+            p.wait(timeout=EXAMPLE_TIMEOUT_S + 300)
+    finally:
+        for p in procs:
+            p.kill()
+    log = "\n".join(f"== node {n}\n{logs[n].read_text()[-6000:]}" for n in range(2))
     assert [p.returncode for p in procs] == [0, 0], log
     info = json.loads((tmp_path / "node0.json").read_text())["info"]
     assert (info["host"], info["local_rank"]) == (0, 0), log
