@@ -231,6 +231,8 @@ typedef struct {
 	int drm_render_minor;
 	uint32_t drm_vm_timeline_syncobj;   /* per GPU global timeline syncobj */
 	uint64_t drm_vm_timeline_seqnum;    /* per GPU global sequence number */
+	void *vm_sync_page;                 /* used to wait for VM updates without a timeline */
+	pthread_mutex_t vm_sync_mutex;
 	bool stall_on_retry_fault;          /* node runs in recoverable-fault mode */
 } gpu_mem_t;
 
@@ -501,6 +503,9 @@ static inline HsaSharedMemoryHandle *to_hsa_shared_memory_handle(
 static int __fmm_release(HsaKFDContext *ctx, vm_object_t *object, manageable_aperture_t *aperture);
 static int __fmm_release_locked(HsaKFDContext *ctx, vm_object_t *object,
 				manageable_aperture_t *aperture);
+static HSAKMT_STATUS _fmm_map_to_gpu(HsaKFDContext *ctx, manageable_aperture_t *aperture,
+				     void *address, uint64_t size, vm_object_t *obj,
+				     uint32_t *nodes_to_map, uint32_t nodes_array_size);
 static int _fmm_unmap_from_gpu(HsaKFDContext *ctx, manageable_aperture_t *aperture,
 			       void *address, uint32_t *device_ids_array,
 			       uint32_t device_ids_array_size, vm_object_t *obj);
@@ -3846,6 +3851,17 @@ static void release_mmio(HsaKFDContext *ctx)
 	}
 }
 
+static void release_vm_sync_pages(HsaKFDContext *ctx)
+{
+	uint32_t gpu_mem_id;
+	struct hsa_kfd_fmm_context *fmm_ctx = ctx->fmm_context;
+
+	for (gpu_mem_id = 0; gpu_mem_id < fmm_ctx->gpu_mem_count; gpu_mem_id++) {
+		if (fmm_ctx->gpu_mem[gpu_mem_id].vm_sync_page)
+			hsakmt_fmm_release(ctx, fmm_ctx->gpu_mem[gpu_mem_id].vm_sync_page);
+	}
+}
+
 HSAKMT_STATUS hsakmt_fmm_get_amdgpu_device_handle(HsaKFDContext *ctx,
 						uint32_t node_id,
 						HsaAMDGPUDeviceHandle *DeviceHandle)
@@ -4137,6 +4153,8 @@ HSAKMT_STATUS hsakmt_fmm_init_process_apertures(HsaKFDContext *ctx,
 			/* VM timeline output was added in amdgpu DRM 3.64. */
 			gpu_mem[gpu_mem_count].drm_vm_timeline_syncobj = 0;
 			gpu_mem[gpu_mem_count].drm_vm_timeline_seqnum = 0;
+			gpu_mem[gpu_mem_count].vm_sync_page = NULL;
+			pthread_mutex_init(&gpu_mem[gpu_mem_count].vm_sync_mutex, NULL);
 			drmVersionPtr version = drmGetVersion(fd);
 			if (!version) {
 				pr_warn("Failed to get DRM version for GPU 0x%x\n",
@@ -4387,6 +4405,7 @@ void hsakmt_fmm_destroy_process_apertures(HsaKFDContext *ctx)
 	rbtree_node_t *n;
 
 	release_mmio(ctx);
+	release_vm_sync_pages(ctx);
 
 	/* Let the deferred revokes drain before the tracking they came from
 	 * goes away.
@@ -4455,6 +4474,53 @@ HSAKMT_STATUS hsakmt_fmm_advance_vm_timeline(HsaKFDContext *ctx,
 				__ATOMIC_SEQ_CST) : 0;
 
 	return HSAKMT_STATUS_SUCCESS;
+}
+
+/* Without a VM timeline, GEM_VA returns before the page tables are written.
+ * KFD waits for its own update when it maps memory, and that update is queued
+ * behind the GEM_VA one, so map and unmap a page to wait for both.
+ */
+HSAKMT_STATUS hsakmt_fmm_wait_vm_update(HsaKFDContext *ctx, HSAuint32 node_id)
+{
+	struct hsa_kfd_fmm_context *fmm_ctx = ctx->fmm_context;
+	int32_t index = gpu_mem_find_by_node_id(fmm_ctx, node_id);
+	HSAKMT_STATUS ret = HSAKMT_STATUS_NO_MEMORY;
+	manageable_aperture_t *aperture;
+	HsaMemFlags mflags;
+	gpu_mem_t *gpu_mem;
+
+	if (index < 0)
+		return HSAKMT_STATUS_INVALID_PARAMETER;
+
+	gpu_mem = &fmm_ctx->gpu_mem[index];
+	aperture = hsakmt_topology_is_svm_needed(gpu_mem->EngineId) ?
+			fmm_ctx->svm.dgpu_aperture : &gpu_mem->gpuvm_aperture;
+
+	/* Mapping a page that is already mapped does not wait, so the whole
+	 * sequence has to be serialized.
+	 */
+	pthread_mutex_lock(&gpu_mem->vm_sync_mutex);
+
+	if (!gpu_mem->vm_sync_page) {
+		mflags.Value = 0;
+		mflags.ui32.NonPaged = 1;
+		mflags.ui32.CoarseGrain = 1;
+		gpu_mem->vm_sync_page = hsakmt_fmm_allocate_device(ctx, gpu_mem->gpu_id,
+						node_id, NULL, PAGE_SIZE, 0, mflags);
+		if (!gpu_mem->vm_sync_page)
+			goto out;
+	}
+
+	ret = _fmm_map_to_gpu(ctx, aperture, gpu_mem->vm_sync_page, PAGE_SIZE, NULL,
+			      &gpu_mem->gpu_id, sizeof(uint32_t));
+	if (ret == HSAKMT_STATUS_SUCCESS &&
+	    _fmm_unmap_from_gpu(ctx, aperture, gpu_mem->vm_sync_page,
+				&gpu_mem->gpu_id, sizeof(uint32_t), NULL))
+		ret = HSAKMT_STATUS_ERROR;
+
+out:
+	pthread_mutex_unlock(&gpu_mem->vm_sync_mutex);
+	return ret;
 }
 
 int hsakmt_fmm_get_drm_render_fd(HsaKFDContext *ctx, HSAuint32 node_id)
