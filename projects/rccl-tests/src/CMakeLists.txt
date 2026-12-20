@@ -162,17 +162,3 @@ add_rccl_test(reduce)
 add_rccl_test(scatter)
 add_rccl_test(sendrecv)
 add_rccl_test(all_reduce_bias)
-
-if (ENABLE_ROCSHMEM_GIN AND RCCL_SOURCE_DIR)
-    add_executable(gin_rocshmem_gda_factory_test ${CMAKE_CURRENT_SOURCE_DIR}/gin_rocshmem_gda_factory_test.cu)
-    set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/gin_rocshmem_gda_factory_test.cu PROPERTIES LANGUAGE CXX)
-    target_include_directories(gin_rocshmem_gda_factory_test PRIVATE
-        ${ROCM_PATH}/include
-        ${RCCL_SOURCE_DIR}/src/include
-    )
-    target_compile_options(gin_rocshmem_gda_factory_test PRIVATE -xhip)
-    target_link_libraries(gin_rocshmem_gda_factory_test PRIVATE
-        roc::rccl
-        $<TARGET_NAME_IF_EXISTS:MPI::MPI_CXX>)
-    set_target_properties(gin_rocshmem_gda_factory_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
-endif()
