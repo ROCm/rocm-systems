@@ -162,7 +162,9 @@ COMMON_CLANG_FLAGS := \
 	$(NCCL_DEVICE_DEFINES) \
 	-D__HIP_PLATFORM_AMD__=1
 
-CLANG_FLAGS := -c -emit-llvm -O1 $(COMMON_CLANG_FLAGS)
+# -funroll-loops: without it -O1 stamps every loop llvm.loop.unroll.disable, which binds the
+# consumer's (FlyDSL's) link, so constant-trip loops such as the SDMA packet writes stay rolled.
+CLANG_FLAGS := -c -emit-llvm -O1 -funroll-loops $(COMMON_CLANG_FLAGS)
 
 ##### opt passes #####
 # Internalize everything outside the public surface, then inline and drop

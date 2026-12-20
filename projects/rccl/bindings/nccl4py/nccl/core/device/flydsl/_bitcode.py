@@ -732,10 +732,13 @@ def _strip_retain_pins(text: str) -> str:
 # has it) take the same operands, ending in a syncscope metadata string.
 _B128_FN = r"@llvm\.amdgcn\.(?:global|av)\.{op}\.b128(?:\.p1)?\("
 _B128_CALL_RE = re.compile(r"call [^\n]*" + _B128_FN.format(op="(?:load|store)"))
+# The stored value is an SSA value or, once the library's loops unroll and fold
+# a request descriptor, a constant vector in any of llvm-dis's three spellings.
+_B128_CONST_VEC = r"<i32 -?\d+(?:, i32 -?\d+){3}>|splat \(i32 -?\d+\)|zeroinitializer"
 _B128_STORE_RE = re.compile(
     r"(?:tail |musttail |notail )?call void " + _B128_FN.format(op="store")
-    + r"ptr addrspace\(1\) (?:noundef )?(%[\w.]+), <4 x i32> (?:noundef )?(%[\w.]+), "
-    r"metadata ![\w.]+\)(?: #\d+)?"
+    + r"ptr addrspace\(1\) (?:noundef )?(%[\w.]+), <4 x i32> (?:noundef )?(%[\w.]+|"
+    + _B128_CONST_VEC + r"), metadata ![\w.]+\)(?: #\d+)?"
 )
 _B128_LOAD_RE = re.compile(
     r"(%[\w.]+) = (?:tail |musttail |notail )?call <4 x i32> " + _B128_FN.format(op="load")
@@ -769,6 +772,25 @@ def b128_store_mode(mode: str | None = None) -> str:
     return mode
 
 
+def _b128_const_lanes(val: str) -> list[int] | None:
+    """The four i32 lanes of a constant ``<4 x i32>`` operand, or None for an SSA value."""
+    if val == "zeroinitializer":
+        return [0] * 4
+    if m := re.fullmatch(r"splat \(i32 (-?\d+)\)", val):
+        return [int(m.group(1))] * 4
+    if val.startswith("<"):
+        return [int(x) for x in re.findall(r"i32 (-?\d+)", val)]
+    return None
+
+
+def _b128_const_qwords(lanes: list[int]) -> tuple[int, int]:
+    """The two i64 halves of ``bitcast <4 x i32> to <2 x i64>`` (little endian), as signed literals."""
+    def qword(lo: int, hi: int) -> int:
+        v = (lo & 0xFFFFFFFF) | ((hi & 0xFFFFFFFF) << 32)
+        return v - (1 << 64) if v >= 1 << 63 else v
+    return qword(lanes[0], lanes[1]), qword(lanes[2], lanes[3])
+
+
 def _atomic_repls() -> tuple[Callable[["re.Match[str]"], str], Callable[["re.Match[str]"], str]]:
     """Replacements for ``_B128_STORE_RE`` / ``_B128_LOAD_RE`` sharing one temp counter."""
     n = [0]
@@ -779,6 +801,14 @@ def _atomic_repls() -> tuple[Callable[["re.Match[str]"], str], Callable[["re.Mat
 
     def store(m: "re.Match[str]") -> str:
         ptr, val, t = m.group(1), m.group(2), tmp()
+        lanes = _b128_const_lanes(val)
+        if lanes is not None:
+            lo, hi = _b128_const_qwords(lanes)
+            return (
+                f"{t}_p = getelementptr inbounds i8, ptr addrspace(1) {ptr}, i64 8\n"
+                f"  store atomic i64 {lo}, ptr addrspace(1) {ptr} monotonic, align 8\n"
+                f"  store atomic i64 {hi}, ptr addrspace(1) {t}_p monotonic, align 8"
+            )
         return (
             f"{t}_v = bitcast <4 x i32> {val} to <2 x i64>\n"
             f"  {t}_lo = extractelement <2 x i64> {t}_v, i64 0\n"
@@ -831,8 +861,12 @@ def _lower_b128(text: str, mode: str | None = None) -> str:
     LL line carries its own flag, and unlike a plain or nontemporal load an
     atomic one is not hoisted out of a polling loop.
 
-    Call forms the patterns do not recognise (e.g. a constant vector
-    operand) are left for ``_verify_slim`` to reject.
+    A stored value may be an SSA value or a constant vector (an unrolled
+    loop folds a descriptor chunk into ``<i32 ...>``, ``splat (i32 N)`` or
+    ``zeroinitializer``); constants are stored as two i64 constants, or as
+    an explicit vector in ``nontemporal`` mode.  Call forms the patterns do
+    not recognise (e.g. a constant-expression pointer operand) are left for
+    ``_verify_slim`` to reject.
     """
     mode = b128_store_mode(mode)
     if ".b128" not in text:
@@ -843,10 +877,15 @@ def _lower_b128(text: str, mode: str | None = None) -> str:
     else:
         ids = [int(m) for m in re.findall(r"^!(\d+) = ", text, re.MULTILINE)]
         nt = f"!{max(ids, default=0) + 1}"
-        text, n_st = _B128_STORE_RE.subn(
-            rf"store <4 x i32> \2, ptr addrspace(1) \1, align 16, !nontemporal {nt}",
-            text,
-        )
+
+        def nt_store(m: "re.Match[str]") -> str:
+            ptr, val = m.group(1), m.group(2)
+            lanes = _b128_const_lanes(val)
+            if lanes is not None:
+                val = "<" + ", ".join(f"i32 {x}" for x in lanes) + ">"
+            return f"store <4 x i32> {val}, ptr addrspace(1) {ptr}, align 16, !nontemporal {nt}"
+
+        text, n_st = _B128_STORE_RE.subn(nt_store, text)
         if n_st:
             text = text.rstrip("\n") + f"\n{nt} = !{{i32 1}}\n"
     text, n_ld = _B128_LOAD_RE.subn(load_repl, text)

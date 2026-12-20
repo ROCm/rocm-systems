@@ -225,15 +225,74 @@ def test_no_b128_is_identity():
 
 @pytest.mark.parametrize("kind", sorted(_INTRINSICS))
 def test_unrecognised_form_is_left_for_verify_slim(kind):
-    # A constant vector operand does not match the pattern; it must survive
-    # untouched so _verify_slim rejects it, rather than being half-rewritten.
-    text = ("define void @f(ptr addrspace(1) %p) {\n"
-            f"  call void @{_INTRINSICS[kind][0]}(ptr addrspace(1) %p, "
-            "<4 x i32> zeroinitializer, metadata !0)\n  ret void\n}\n!0 = !{!\"\"}\n")
+    # A global as the pointer operand does not match the pattern; the call must
+    # survive untouched so _verify_slim rejects it, rather than being half-rewritten.
+    text = ("@g = addrspace(1) global <4 x i32> zeroinitializer\n"
+            "define void @f(<4 x i32> %v) {\n"
+            f"  call void @{_INTRINSICS[kind][0]}(ptr addrspace(1) @g, "
+            "<4 x i32> %v, metadata !0)\n  ret void\n}\n!0 = !{!\"\"}\n")
     out = B._lower_b128(text)
     assert B._B128_CALL_RE.search(out)
     with pytest.raises(B.RcclBitcodeError, match="did not recognise"):
         B._check_slim_ir(out, ["f"])
+
+
+# Once the library's loops unroll, a GFD chunk whose fields are all known folds
+# to a constant vector (seen in ncclBarrierSessionSync and ncclGinFlush), in
+# each of llvm-dis's three spellings.
+_CONST_TEMPLATE = """\
+target triple = "amdgcn-amd-amdhsa"
+
+declare void @STORE_B128(ptr addrspace(1) writeonly, <4 x i32>, metadata) #0
+
+define void @gfd_consts(ptr addrspace(1) %q) {
+  %q1 = getelementptr inbounds i8, ptr addrspace(1) %q, i64 16
+  %q2 = getelementptr inbounds i8, ptr addrspace(1) %q, i64 32
+  call void @STORE_B128(ptr addrspace(1) %q, <4 x i32> <i32 103, i32 0, i32 -1, i32 -1>, metadata !0)
+  tail call void @STORE_B128(ptr addrspace(1) %q1, <4 x i32> splat (i32 -1), metadata !0)
+  call void @STORE_B128(ptr addrspace(1) noundef %q2, <4 x i32> noundef zeroinitializer, metadata !1)
+  ret void
+}
+
+attributes #0 = { nounwind }
+
+!0 = !{!""}
+!1 = !{!"agent"}
+"""
+
+
+def _const_module(kind):
+    return _CONST_TEMPLATE.replace("@STORE_B128", "@" + _INTRINSICS[kind][0])
+
+
+@pytest.fixture(params=sorted(_INTRINSICS))
+def const_module(request):
+    return _const_module(request.param)
+
+
+def test_constant_vectors_lower_to_u64_constant_stores(const_module):
+    out = B._lower_b128(const_module)
+    assert not B._B128_CALL_RE.search(out), out
+    defs = _defs(out)
+    got = {}
+    for val, ptr, order in re.findall(
+            r"^\s*store atomic i64 (-?\d+), ptr addrspace\(1\) (%[\w.]+) (\S+), align 8$", out, re.M):
+        assert order == "monotonic", order
+        got[_addr(defs, ptr)] = int(val)
+    # bitcast <4 x i32> to <2 x i64> is little endian: qword 0 = lane0 | lane1 << 32.
+    assert got == {("%q", 0): 103, ("%q", 8): -1,
+                   ("%q", 16): -1, ("%q", 24): -1,
+                   ("%q", 32): 0, ("%q", 40): 0}, out
+    assert "syncscope(" not in out and "bitcast" not in out and "splat" not in out
+
+
+def test_constant_vectors_nontemporal_are_explicit_vectors(const_module):
+    out = B._lower_b128(const_module, "nontemporal")
+    assert not B._B128_CALL_RE.search(out), out
+    stores = re.findall(r"store <4 x i32> (<[^>]*>), ptr addrspace\(1\) (%[\w.]+), align 16, !nontemporal", out)
+    assert stores == [("<i32 103, i32 0, i32 -1, i32 -1>", "%q"),
+                      ("<i32 -1, i32 -1, i32 -1, i32 -1>", "%q1"),
+                      ("<i32 0, i32 0, i32 0, i32 0>", "%q2")], out
 
 
 # ---------------------------------------------------------------------------
@@ -266,10 +325,12 @@ def _tool(name):
 
 
 @pytest.mark.parametrize("mode", B.B128_STORE_MODES)
-def test_lowered_ir_assembles(tmp_path, module, mode):
+@pytest.mark.parametrize("consts", [False, True], ids=["ssa", "const"])
+@pytest.mark.parametrize("kind", sorted(_INTRINSICS))
+def test_lowered_ir_assembles(tmp_path, kind, mode, consts):
     llvm_as = _tool("llvm-as")
     ll = tmp_path / "m.ll"
-    ll.write_text(B._lower_b128(module, mode))
+    ll.write_text(B._lower_b128(_const_module(kind) if consts else _module(kind), mode))
     res = subprocess.run([llvm_as, str(ll), "-o", str(tmp_path / "m.bc")],
                          capture_output=True, text=True)
     assert res.returncode == 0, res.stderr

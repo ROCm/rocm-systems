@@ -247,8 +247,10 @@ set(COMMON_CLANG_FLAGS
   -D__HIP_PLATFORM_AMD__=1
 )
 
+# -funroll-loops: without it -O1 stamps every loop llvm.loop.unroll.disable, which binds the
+# consumer's (FlyDSL's) link, so constant-trip loops such as the SDMA packet writes stay rolled.
 set(CLANG_FLAGS
-  -c -emit-llvm -O1
+  -c -emit-llvm -O1 -funroll-loops
   ${COMMON_CLANG_FLAGS}
 )
 
