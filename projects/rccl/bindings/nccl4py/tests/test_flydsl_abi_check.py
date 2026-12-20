@@ -153,7 +153,7 @@ def test_check_abi_mismatch_still_raises(monkeypatch):
 def test_resolve_checks_abi_before_slimming(monkeypatch, tmp_path):
     # resolve() is the binding's entry point and the only place it checks the cov.
     slimmed = []
-    monkeypatch.setattr(B, "find_bitcode", lambda: tmp_path / "librccl_device.bc")
+    monkeypatch.setattr(B, "find_bitcode", lambda chip=None: tmp_path / "librccl_device.bc")
     monkeypatch.setattr(B, "_disassemble", lambda bc: _COV600_IR)
     monkeypatch.setattr(
         B, "slim_bitcode", lambda bc, syms, **kw: slimmed.append(syms) or tmp_path / "slim.bc")
