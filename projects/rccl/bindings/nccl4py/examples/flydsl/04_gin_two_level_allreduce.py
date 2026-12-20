@@ -62,6 +62,7 @@ from flydsl._mlir.dialects import llvm as _llvm
 
 import nccl.core as nccl
 from nccl.bindings import nccl as _nccl_bindings
+from nccl.core.device import flydsl as rccl_fly
 
 from gin_harness import (BACKENDS, COOP_BYTES, MAX_BLOCKS, MO_ACQUIRE, MO_RELAXED, NET_BYTES,
                          GinRank, GinUnavailable, _clock, _halves, _launch_probe, _load_u64,
@@ -88,12 +89,10 @@ PROXY = nccl.NcclGinType(BACKENDS["proxy"])
 SDMA = nccl.NcclGinType(BACKENDS["sdma"])
 SHARES = ("sdma", "lsa")
 
-# Device-resident state, int64 each: per CTA, how many iterations have used
-# it for stage 2, for stage 3 over SDMA, for stage 3 over LSA and for the
-# entry barrier. Every source raises its signal or flag once per iteration,
-# so that count is what each of them has to reach. The kernel advances it,
-# so launches need no host round trip. Then the in-kernel check's count of
-# wrong elements.
+# Device-resident state, int64, advanced by the kernel (no host round trip).
+# Per CTA, iterations so far, which is the count each source's signal or flag
+# has to reach: XBASE stage 2, SBASE stage 3 over SDMA, EPOCH stage 3 over
+# LSA, ENTRY the entry barrier. WRONG: elements the in-kernel check got wrong.
 XBASE, SBASE, EPOCH, ENTRY, WRONG = (i * MAX_BLOCKS for i in range(5))
 STATE_LEN = WRONG + 1
 # Per-CTA accumulated ticks: entry barrier, stage 1, stage 2, stage 3, whole
@@ -183,10 +182,8 @@ def _make_kernel(L, H, share):
         while (c - s0) < skew:
             c = _clock()
 
-        # Iterations back to back, as a training step would issue them. The
-        # partials alternate between two buffers: rank l of another host can
-        # be at most one iteration ahead, since it needs this rank's partial
-        # for every iteration.
+        # Partials alternate between two buffers: rank l of another host is at
+        # most one iteration ahead, since it needs this rank's partial for each.
         for it in fx.range(fx.Int32(0), iters):
             ta = _clock()
             step = it0 + it
@@ -349,9 +346,7 @@ def blocks_for(chunk_bytes):
 
 def reference(nranks, n, device):
     """Sum over ranks of ``inputs(r)``, exact in fp32 (as is every scale of it the kernel uses)."""
-    i = torch.arange(n, dtype=torch.int64, device=device)
-    total = sum(((i * 7 + r * 13) % 17) - 8 for r in range(nranks))
-    return total.to(torch.float32)
+    return sum(inputs(r, n, device) for r in range(nranks))
 
 
 def scale(step):
@@ -372,6 +367,9 @@ class TwoLevelRank:
     def __init__(self, rank, nranks, local, uid, max_bytes, say=lambda msg: None):
         if nranks % local or not 2 <= local <= MAX_LOCAL or nranks // local > MAX_HOSTS:
             raise ValueError(f"{nranks} ranks in hosts of {local}")
+        # Before any communicator, so every rank stops here and none waits on a peer.
+        for gin_type in (PROXY, SDMA):
+            rccl_fly.check_gin_backend(gin_type)
         self.rank, self.nranks, self.local = rank, nranks, local
         self.hosts = nranks // local
         self.h, self.l = divmod(rank, local)
@@ -608,9 +606,7 @@ def rank_main(rank, nranks, uid, backend, barrier, local, sizes, shares, soak_ro
         check(f"soak round {i} {share} {nbytes} B x{iters}", run(nbytes, share, iters=iters))
     soak_s = time.monotonic() - t0
 
-    # Iterations back to back inside one launch: a launch costs far more on
-    # the host than an iteration on the GPU, and ranks that launch at
-    # different times would otherwise time each other's launch latency.
+    # All iterations in one launch, so ranks do not time each other's launch skew.
     bench = {}
     if bench_iters:
         say("bench")
@@ -658,7 +654,8 @@ def main():
     ap.add_argument("--sizes", default=",".join(str(s) for s in SIZES), help="bytes")
     ap.add_argument("--soak-rounds", type=int, default=200)
     ap.add_argument("--bench", type=int, default=0, metavar="ITERS",
-                    help="time each stage over ITERS back-to-back launches per size and mode")
+                    help="time each stage over ITERS back-to-back iterations in one launch "
+                         "per size and mode")
     ap.add_argument("--out", default=None,
                     help="write rank 0's results here as JSON (node 0 only)")
     ap.add_argument("--require", action="store_true",
@@ -683,9 +680,8 @@ def main():
             return {}
         return {"NCCL_HOSTID": f"two-level-host-{r // local}"}
 
-    # Each communicator gets every backend that reaches all of its ranks:
-    # proxy on the world, SDMA and proxy on each host. The devcomms then
-    # require the one they use.
+    # Communicators get every listed backend that reaches all their ranks (the
+    # world: proxy; each host: SDMA and proxy); each devcomm pins the one it uses.
     env = {"RCCL_GIN_TYPE_LIST": "{},{}".format(BACKENDS["proxy"], BACKENDS["sdma"])}
     print(f"===== two-level allreduce: {args.nranks} ranks, {args.nranks // local} hosts of "
           f"{local}, stage 3 over {', '.join(shares)} =====", flush=True)
