@@ -286,7 +286,9 @@ def test_atomic_codegen_is_system_scope_dwordx2(tmp_path, module):
     ll.write_text(B._lower_b128(module))
     res = subprocess.run([llc, "-mtriple=amdgcn-amd-amdhsa", "-mcpu=gfx942",
                           str(ll), "-o", "-"], capture_output=True, text=True)
-    if res.returncode != 0 and "gfx942" in res.stderr:
+    # An llc without gfx942 may only warn that it "is not a recognized processor" and exit 0.
+    unknown_cpu = "is not a recognized processor" in res.stderr
+    if unknown_cpu or (res.returncode != 0 and "gfx942" in res.stderr):
         pytest.skip("llc has no gfx942 target")
     assert res.returncode == 0, res.stderr
     stores = re.findall(r"global_store_\w+[^\n]*", _asm_body(res.stdout, "storeGfdChunk_like"))
