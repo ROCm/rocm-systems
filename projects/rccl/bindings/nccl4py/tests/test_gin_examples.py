@@ -8,6 +8,7 @@ backend environment is read at init."""
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -49,9 +50,10 @@ def test_gin_example(backend, example):
     assert r.returncode == 0, f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
 
 
-@pytest.mark.skipif(torch.cuda.device_count() < 4, reason="requires 4 GPUs")
-def test_two_level_allreduce():
-    """Example 04 on one node split into two emulated hosts: proxy across them, SDMA inside each."""
+TWO_LEVEL = os.path.join(EXAMPLES_DIR, "04_gin_two_level_allreduce.py")
+
+
+def _require_proxy_and_sdma():
     try:
         mask = rccl_fly.bitcode_gin_backend_mask()
     except rccl_fly.RcclBitcodeError as exc:
@@ -59,9 +61,57 @@ def test_two_level_allreduce():
     for backend, gin_type in GIN_TYPES.items():
         if not mask & (1 << int(gin_type)):
             pytest.skip(f"bitcode has no {backend} GIN backend")
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 4, reason="requires 4 GPUs")
+def test_two_level_allreduce():
+    """Example 04 on one node split into two emulated hosts: proxy across them, SDMA inside each."""
+    _require_proxy_and_sdma()
     nranks = 8 if torch.cuda.device_count() >= 8 else 4
-    cmd = [sys.executable, os.path.join(EXAMPLES_DIR, "04_gin_two_level_allreduce.py"),
+    cmd = [sys.executable, TWO_LEVEL,
            "--nranks", str(nranks), "--fake-hosts", "2", "--soak-rounds", "50",
            "--require", "--timeout", str(EXAMPLE_TIMEOUT_S)]
     r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=EXAMPLE_TIMEOUT_S + 300)
     assert r.returncode == 0, f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
+def test_two_level_rejects_too_many_hosts():
+    """Nine hosts of two would alias the per-CTA signal ids; the example refuses before init."""
+    cmd = [sys.executable, TWO_LEVEL, "--nranks", "18", "--local", "2", "--timeout", "120"]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
+    assert r.returncode == 1 and "needs 2 to 8 hosts" in r.stdout, f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 8, reason="requires 8 GPUs")
+def test_two_level_two_launchers(tmp_path):
+    """Two launchers on one node stand in for two nodes (4 emulated hosts of 2 ranks): the unique
+    id goes through --uid-file, only node 0 writes --out, and node 0 removes the uid file."""
+    _require_proxy_and_sdma()
+    uid = tmp_path / "uid"
+    procs = [subprocess.Popen(
+        [sys.executable, TWO_LEVEL, "--nranks", "8", "--nodes", "2", "--node-rank", str(n),
+         "--fake-hosts", "2", "--uid-file", str(uid), "--sizes", "4096,1048576",
+         "--soak-rounds", "10", "--require", "--timeout", str(EXAMPLE_TIMEOUT_S),
+         "--out", str(tmp_path / f"node{n}.json")],
+        cwd=EXAMPLES_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        for n in range(2)]
+    outs = [p.communicate(timeout=EXAMPLE_TIMEOUT_S + 300)[0] for p in procs]
+    log = "\n".join(f"== node {n}\n{o[-6000:]}" for n, o in enumerate(outs))
+    assert [p.returncode for p in procs] == [0, 0], log
+    info = json.loads((tmp_path / "node0.json").read_text())["info"]
+    assert (info["host"], info["local_rank"]) == (0, 0), log
+    assert not (tmp_path / "node1.json").exists(), "node 1 wrote --out"
+    assert not uid.exists(), "node 0 left the uid file behind"
+
+
+def test_two_level_refuses_existing_uid_file(tmp_path):
+    """A uid file left by an earlier run must not be reused: node 0 stops instead of overwriting
+    it, since another node may already have read the stale id."""
+    uid = tmp_path / "uid"
+    uid.write_bytes(b"stale")
+    cmd = [sys.executable, TWO_LEVEL, "--nranks", "8", "--nodes", "2", "--node-rank", "0",
+           "--fake-hosts", "2", "--uid-file", str(uid), "--timeout", "60"]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
+    assert r.returncode != 0 and "exists, perhaps from an earlier run" in r.stderr, \
+        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+    assert uid.read_bytes() == b"stale"
