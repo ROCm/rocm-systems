@@ -577,7 +577,7 @@ class Runner:
 
     def _asm_path(self, tc, arch, src):
         """The .s path for `src`: its basename and a hash of its path, as TUs may share a basename."""
-        tag = hashlib.sha1(src.encode()).hexdigest()[:8]
+        tag = hashlib.sha1(src.encode(), usedforsecurity=False).hexdigest()[:8]
         name = f"{os.path.basename(src)}.{tag}.s"
         return os.path.join(self.workdir, tc.name, arch, name)
 
