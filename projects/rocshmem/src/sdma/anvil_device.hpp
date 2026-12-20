@@ -225,15 +225,21 @@ struct SdmaQueueDeviceHandle {
   template <typename PacketType>
   __device__ __forceinline__ void placePacket(PacketType& packet, uint64_t& pendingWptr,
                                               uint64_t offset) {
+    placePacket(queueBuf, packet, pendingWptr, offset);
+  }
+
+  // `ring` is queueBuf, loaded by the caller before its first ring store. The ring stores could
+  // alias this->queueBuf, so reading it here would reload it after the previous packet's stores,
+  // and on gfx9 that load's wait also drains those stores (one memory round trip per packet).
+  template <typename PacketType>
+  __device__ __forceinline__ void placePacket(uint32_t* const ring, PacketType& packet,
+                                              uint64_t& pendingWptr, uint64_t offset) {
     // Ensure that one warp can write the whole packet
     static_assert(sizeof(PacketType) / sizeof(uint32_t) <= 64);
 
     const uint32_t numOffsetDwords = offset / sizeof(uint32_t);
-    const uint32_t numDwords       = sizeof(PacketType) / sizeof(uint32_t);
+    constexpr uint32_t numDwords   = sizeof(PacketType) / sizeof(uint32_t);
     uint32_t* packetPtr            = reinterpret_cast<uint32_t*>(&packet);
-    // Local copy: the atomic stores below could alias this->queueBuf, so the compiler would reload it before every
-    // dword store (a dependent global load each, ~0.3 us apiece on gfx942).
-    uint32_t* const ring = queueBuf;
 
     uint64_t base_index_in_dwords = WrapIntoRing(pendingWptr) / sizeof(uint32_t);
 
@@ -246,6 +252,10 @@ struct SdmaQueueDeviceHandle {
     pendingWptr += offset;
     base_index_in_dwords = WrapIntoRing(pendingWptr) / sizeof(uint32_t);
 
+    // Unrolled even where the build disables unrolling (below -O2 clang marks loops
+    // llvm.loop.unroll.disable). Rolled, the packet lives in scratch, and on gfx9 each reload's wait
+    // also drains the previous ring store, so every dword costs a memory round trip.
+#pragma unroll
     for (uint32_t i = 0; i < numDwords; i++) {
       __scoped_atomic_store_n(ring + base_index_in_dwords + i, packetPtr[i], __ATOMIC_RELAXED,
                               __MEMORY_SCOPE_DEVICE);
@@ -461,12 +471,13 @@ __device__ __forceinline__ void put_signal_counter_impl(QueueHandle& handle, voi
     uint64_t offset      = 0;
     auto base            = handle.ReserveQueueSpace(space_required, offset);
     uint64_t pendingWptr = base;
+    uint32_t* const ring = handle.queueBuf;
 
     // Route signal into the fused slot; fall back to counter slot if no signal
     uint64_t* fused_addr = SIGNAL_EN ? signal : counter;
     auto ws_pkt =
         CreateCopyWaitSignalPacketMI4(src, dst, size, fused_addr, 1, false, nullptr, 0, 0);
-    handle.placePacket(ws_pkt, pendingWptr, offset);
+    handle.placePacket(ring, ws_pkt, pendingWptr, offset);
     if (put_index != nullptr) {
       *put_index = pendingWptr;
     }
@@ -474,7 +485,7 @@ __device__ __forceinline__ void put_signal_counter_impl(QueueHandle& handle, voi
 
     if constexpr (both) {
       auto counter_pkt = CreateAtomicIncPacket(counter);
-      handle.placePacket(counter_pkt, pendingWptr, offset);
+      handle.placePacket(ring, counter_pkt, pendingWptr, offset);
       offset = 0;
     }
     handle.submitPacket(base, pendingWptr);
@@ -488,10 +499,11 @@ __device__ __forceinline__ void put_signal_counter_impl(QueueHandle& handle, voi
   uint64_t offset                 = 0;
   auto base                       = handle.ReserveQueueSpace(space_required, offset);
   uint64_t pendingWptr            = base;
+  uint32_t* const ring            = handle.queueBuf;
 
   if constexpr (PUT_EN) {
     auto copy_packet = CreateCopyPacket(src, dst, size);
-    handle.placePacket(copy_packet, pendingWptr, offset);
+    handle.placePacket(ring, copy_packet, pendingWptr, offset);
     if (put_index != nullptr) {
       *put_index = pendingWptr;
     }
@@ -499,12 +511,12 @@ __device__ __forceinline__ void put_signal_counter_impl(QueueHandle& handle, voi
   }
   if constexpr (SIGNAL_EN) {
     auto signal_packet = CreateAtomicIncPacket(signal);
-    handle.placePacket(signal_packet, pendingWptr, offset);
+    handle.placePacket(ring, signal_packet, pendingWptr, offset);
     offset = 0;
   }
   if constexpr (COUNTER_EN) {
     auto counter_packet = CreateAtomicIncPacket(counter);
-    handle.placePacket(counter_packet, pendingWptr, offset);
+    handle.placePacket(ring, counter_packet, pendingWptr, offset);
     offset = 0;
   }
   handle.submitPacket(base, pendingWptr);
