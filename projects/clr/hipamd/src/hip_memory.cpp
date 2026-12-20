@@ -1139,6 +1139,12 @@ amd::Image* ihipImageCreate(const cl_channel_order channelOrder, const cl_channe
   amd::Context& context = *hip::getCurrentDevice()->asContext();
   const bool internalSRGBImage = amd::Image::Format::isAmdInternalSRGB(channelOrder) &&
                                  (imageType != CL_MEM_OBJECT_IMAGE1D_BUFFER);
+
+  // An sRGB order can only be read by the hardware
+  const bool readOnlyOrder = (channelOrder == CL_sRGB) || (channelOrder == CL_sRGBx) ||
+                             (channelOrder == CL_sRGBA) || (channelOrder == CL_sBGRA) ||
+                             (channelOrder == CL_sR) || (channelOrder == CL_sRG);
+  const cl_mem_flags imageFlags = readOnlyOrder ? CL_MEM_READ_ONLY : CL_MEM_READ_WRITE;
   if (!internalSRGBImage && !imageFormat.isSupported(context, imageType)) {
     LogPrintfError("Image type: %u not supported", imageType);
     status = hipErrorInvalidValue;
@@ -1186,7 +1192,7 @@ amd::Image* ihipImageCreate(const cl_channel_order channelOrder, const cl_channe
       case CL_MEM_OBJECT_IMAGE2D:
       case CL_MEM_OBJECT_IMAGE3D:
         image = new (buffer->getContext())
-            amd::Image(*buffer->asBuffer(), imageType, CL_MEM_READ_WRITE, imageFormat, imageWidth,
+            amd::Image(*buffer->asBuffer(), imageType, imageFlags, imageFormat, imageWidth,
                        (imageHeight == 0) ? 1 : imageHeight, (imageDepth == 0) ? 1 : imageDepth,
                        imageRowPitch, imageSlicePitch, numMipLevels, offset);
         break;
@@ -1198,7 +1204,7 @@ amd::Image* ihipImageCreate(const cl_channel_order channelOrder, const cl_channe
       case CL_MEM_OBJECT_IMAGE1D_BUFFER:
       case CL_MEM_OBJECT_IMAGE2D:
         image = new (buffer->getContext())
-            amd::Image(*buffer->asBuffer(), imageType, CL_MEM_READ_WRITE, imageFormat,
+            amd::Image(*buffer->asBuffer(), imageType, imageFlags, imageFormat,
                        (imageWidth == 0) ? 1 : imageWidth, (imageHeight == 0) ? 1 : imageHeight,
                        (imageDepth == 0) ? 1 : imageDepth, imageRowPitch, imageSlicePitch,
                        numMipLevels, offset);
@@ -1212,7 +1218,7 @@ amd::Image* ihipImageCreate(const cl_channel_order channelOrder, const cl_channe
       case CL_MEM_OBJECT_IMAGE2D:
       case CL_MEM_OBJECT_IMAGE3D:
         image = new (context)
-            amd::Image(context, imageType, CL_MEM_READ_WRITE, imageFormat, imageWidth,
+            amd::Image(context, imageType, imageFlags, imageFormat, imageWidth,
                        (imageHeight == 0) ? 1 : imageHeight, (imageDepth == 0) ? 1 : imageDepth,
                        imageWidth * imageFormat.getElementSize(),               /* row pitch */
                        imageWidth * imageHeight * imageFormat.getElementSize(), /* slice pitch */
@@ -1220,14 +1226,14 @@ amd::Image* ihipImageCreate(const cl_channel_order channelOrder, const cl_channe
         break;
       case CL_MEM_OBJECT_IMAGE1D_ARRAY:
         image = new (context)
-            amd::Image(context, imageType, CL_MEM_READ_WRITE, imageFormat, imageWidth,
-                       imageArraySize, 1, /* image depth */
+            amd::Image(context, imageType, imageFlags, imageFormat, imageWidth, imageArraySize,
+                       1, /* image depth */
                        imageWidth * imageFormat.getElementSize(),
                        imageWidth * imageHeight * imageFormat.getElementSize(), numMipLevels);
         break;
       case CL_MEM_OBJECT_IMAGE2D_ARRAY:
         image = new (context)
-            amd::Image(context, imageType, CL_MEM_READ_WRITE, imageFormat, imageWidth, imageHeight,
+            amd::Image(context, imageType, imageFlags, imageFormat, imageWidth, imageHeight,
                        imageArraySize, imageWidth * imageFormat.getElementSize(),
                        imageWidth * imageHeight * imageFormat.getElementSize(), numMipLevels);
         break;
