@@ -376,10 +376,12 @@ def _compile_probe(paths, tmp_path, arch):
     """Textual IR of the b128 probe built for `arch` at -O3 against the hipified headers."""
     src = tmp_path / "b128_probe.hip"
     src.write_text(_B128_PROBE_SRC)
+    # The build tree's include/ goes first, as for llvm_ir: a GIN build copies the rocSHMEM GDA and Anvil SDMA
+    # headers that the device headers include there, and not into the hipify tree.
     probe = subprocess.run(
         [paths.AMDCLANGPP, "-x", "hip", "--cuda-device-only", f"--offload-arch={arch}", "-O3",
          "-D__HIP_PLATFORM_AMD__=1", "-DNCCL_DEVICE_PERMIT_EXPERIMENTAL_CODE=1",
-         f"-I{paths.HIPIFY_INC}", f"-I{os.path.join(paths.HIPIFY_INC, 'nccl_device')}", f"-I{paths.GENERATED_INC}",
+         f"-I{paths.GENERATED_INC}", f"-I{paths.HIPIFY_INC}", f"-I{os.path.join(paths.HIPIFY_INC, 'nccl_device')}",
          "-emit-llvm", "-S", "-o", "-", str(src)],
         capture_output=True, text=True,
     )
