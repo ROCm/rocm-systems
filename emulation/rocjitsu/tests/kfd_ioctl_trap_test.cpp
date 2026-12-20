@@ -41,6 +41,7 @@ RJ_DIAGNOSTIC_POP
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <future>
@@ -2664,7 +2665,26 @@ TEST_F(KfdIoctlTest, DbgTrapSingleStepReportsWhilePeerWaveRuns) {
   stepping->set_debug_single_step(true);
 
   for (uint32_t step = 0; step < kStepCount; ++step) {
-    cu->step();
+    if (step == 0) {
+      // A stream still owns a pending target. The notifier can be
+      // pinned above it, but the writer cannot reserve a pidfd.
+      const int slot = dup(notifier);
+      ASSERT_GE(slot, 0);
+      rocjitsu::PrivateKfdFd::Replacement pending;
+      ASSERT_TRUE(pending.reserve(notifier, slot));
+      EXPECT_EQ(rocjitsu::PrivateKfdFd::close_stream(slot,
+                                                     [&] {
+                                                       cu->step();
+                                                       return 0;
+                                                     }),
+                0);
+      pending.returned();
+      EXPECT_FALSE(pending.complete());
+      EXPECT_TRUE(pending.finish());
+      EXPECT_EQ(close(slot), 0);
+    } else {
+      cu->step();
+    }
 
     EXPECT_TRUE(stepping->debug_halted());
     EXPECT_EQ(stepping->pc, kSteppingAddress + (step + 2) * sizeof(uint32_t));

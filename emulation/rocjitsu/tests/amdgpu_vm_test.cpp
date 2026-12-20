@@ -101,6 +101,109 @@ TEST(VmFixtureSetupTest, ReportsMalformedConfigAndLeavesFixtureEmpty) {
       "Failed to parse JSON config");
 }
 
+TEST(CommandProcessorTest, LocalDispatchObserverAndClockSurvivePluginGroupReplacement) {
+  class DispatchLog final : public ExecutionPlugin {
+  public:
+    DispatchLog() : ExecutionPlugin("dispatch_log") {}
+    void onAmdgpuDispatchPacketProcessed(const KernelDispatchInfo &info) override {
+      starts.push_back(info.dispatch_id);
+    }
+    void onAmdgpuDispatchExecutionEnd(uint32_t id) override { ends.push_back(id); }
+    std::vector<uint32_t> starts;
+    std::vector<uint32_t> ends;
+  };
+  VmFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize());
+  auto local = std::make_shared<DispatchLog>();
+  f.cp()->add_local_plugin(local);
+  f.cp()->set_profiling_clock([tick = uint64_t{800}]() mutable { return tick += 100; });
+  EXPECT_EQ(f.cp()->profiling_timestamp(), 900u);
+  auto plugins = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto observer = std::make_unique<DispatchLog>();
+  auto *group_log = observer.get();
+  ASSERT_TRUE(plugins->add(std::move(observer)));
+  f.soc_ptr->set_plugin_group(plugins);
+
+  const auto kernel = f.write_kernel(0x1000, &SOPP_S_ENDPGM, sizeof(SOPP_S_ENDPGM));
+  constexpr uint64_t signal = 0x3000;
+  init_completion_signal(f.mem(), signal);
+  test::AqlQueue queue(f.mem(), f.cp());
+  queue.submit(make_dispatch_packet(kernel, signal));
+  for (unsigned i = 0; i < 100 && completion_signal_value(f.mem(), signal) != 0; ++i) {
+    (void)f.engine->step();
+  }
+  ASSERT_EQ(completion_signal_value(f.mem(), signal), 0);
+  ASSERT_EQ(local->starts.size(), 1u);
+  EXPECT_EQ(local->ends, local->starts);
+  EXPECT_EQ(group_log->starts, local->starts);
+  EXPECT_EQ(group_log->ends, local->ends);
+  EXPECT_EQ(f.mem()->read64(signal + 32), 1000u);
+  EXPECT_EQ(f.mem()->read64(signal + 40), 1100u);
+}
+
+TEST(CommandProcessorTest, ClockedPlacementRotatesShaderEnginesAtWholeClusterBoundaries) {
+  for (uint32_t cluster_size : {1u, 2u}) {
+    SCOPED_TRACE(cluster_size);
+    VmFixture f;
+    ASSERT_NO_FATAL_FAILURE(f.initialize("cdna5", 1, 4, 64, 104, 256, 2, 10000, true, "clocked"));
+    amdgpu::DispatchEntry entry;
+    entry.kind = amdgpu::DispatchPacketKind::Kernel;
+    entry.dispatch_id = 1;
+    entry.kernel_entry_pc = 0x1000;
+    entry.grid_yz_valid = true;
+    entry.cluster_size_x = cluster_size;
+    entry.cluster_count_x = 4 / cluster_size;
+    entry.cluster_count_y = entry.cluster_count_z = 1;
+    entry.total_wgs = entry.grid_wgs_x = 4;
+    entry.workgroup_size_x = entry.kernel_wave_size = 32;
+    entry.vgprs_per_wf = 24;
+    entry.grid_size_x = 128;
+    ASSERT_EQ(amdgpu::CommandProcessorPlacementTestAccess::place(*f.cp(), entry),
+              (std::pair{4u, amdgpu::VmAccessOutcome::Complete}));
+    for (uint32_t se = 0; se < 2; ++se) {
+      auto *cu = f.se(se)->compute_unit(0);
+      ASSERT_EQ(cu->num_wfs(), 2u);
+      for (uint32_t slot = 0; slot < 2; ++slot) {
+        EXPECT_EQ((cu->wf(slot)->wg_id() / cluster_size) % 2, se);
+      }
+    }
+  }
+}
+
+TEST(CommandProcessorTest, FanoutAndShaderEngineRotationSkipNarrowRegisterBlocks) {
+  const std::string narrow = R"({"name":"se0","type":"shader_engine","children":[
+    {"name":"cu","type":"compute_unit","config":[{"key":"sgprs_per_wf","value":"64"}]}]})";
+  const std::string wide = R"({"name":"se1","type":"shader_engine","children":[
+    {"name":"cu","type":"compute_unit","config":[{"key":"sgprs_per_wf","value":"104"}]}]})";
+  const std::string json =
+      R"({"config_version":1,"exec_mode":"clocked","num_threads":1,"vm":{"arch":"cdna3"},
+    "topology":{"root":{"type":"soc","children":[{"name":"vram","type":"gpu_memory"},
+    {"name":"xcd0","type":"xcd","children":[{"name":"cp","type":"command_processor"},
+    {"name":"l2","type":"l2_cache"},)" +
+      narrow + R"(]},
+    {"name":"xcd1","type":"xcd","children":[{"name":"cp","type":"command_processor"},
+    {"name":"l2","type":"l2_cache"},)" +
+      narrow + "," + wide + R"(]}]}}})";
+  VmFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize_topology(json));
+  const auto kernel = f.write_kernel(0x1000, &SOPP_S_ENDPGM, sizeof(SOPP_S_ENDPGM), 104);
+  constexpr uint64_t signal = 0x3000;
+  init_completion_signal(f.mem(), signal);
+  using test::AqlQueue;
+  AqlQueue queue(f.mem(), f.cp(), AqlQueue::DEFAULT_RING_ADDR, AqlQueue::DEFAULT_RING_SIZE,
+                 AqlQueue::DEFAULT_READ_PTR_ADDR, AqlQueue::DEFAULT_WRITE_PTR_ADDR,
+                 AqlQueue::DEFAULT_DOORBELL_ADDR, /*xcd_fanout=*/true);
+  queue.submit(make_dispatch_packet(kernel, signal, 4 * 64, 64));
+  for (unsigned i = 0; i < 100 && completion_signal_value(f.mem(), signal) != 0; ++i) {
+    (void)f.engine->step();
+  }
+  EXPECT_EQ(completion_signal_value(f.mem(), signal), 0);
+  EXPECT_EQ(f.cp(0)->dispatched_workgroups(), 0u);
+  EXPECT_EQ(f.cp(1)->dispatched_workgroups(), 4u);
+  EXPECT_EQ(f.xcd(1)->shader_engine(0)->compute_unit(0)->cycle_count(), 0u);
+  EXPECT_GT(f.xcd(1)->shader_engine(1)->compute_unit(0)->cycle_count(), 0u);
+}
+
 TEST(CommandProcessorTest, ScratchExhaustionReturnsFailureAndReclaimsPartialWaveSetup) {
   VmFixture fixture;
   ASSERT_NO_FATAL_FAILURE(fixture.initialize("rdna3", 1, 4));

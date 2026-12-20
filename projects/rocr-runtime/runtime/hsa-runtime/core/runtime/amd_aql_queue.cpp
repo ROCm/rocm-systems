@@ -1588,6 +1588,12 @@ bool AqlQueue::ExceptionHandler(hsa_signal_value_t error_code, void* arg) {
     queue->MarkVMFaulted();
     core::Runtime::runtime_singleton_->SignalVMFault();
     log_warning_n(1,"Queue error - HSA_STATUS_ERROR_MEMORY_FAULT\n");
+    if (core::Runtime::runtime_singleton_->thunkLoader()->IsDXG()) {
+      // DXG delivers no HSA_EVENTTYPE_MEMORY, so VMFaultHandler never runs.
+      if (queue->errors_callback_ != nullptr) {
+        queue->errors_callback_(errorCode, queue->public_handle(), queue->errors_data_);
+      }
+    }
     return exceptionHandlerDone();
   }
 

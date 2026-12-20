@@ -115,6 +115,8 @@ template <typename Coop>
 template <typename T>
 NCCL_DEVICE_INLINE void ncclLLA2ASession<Coop>::bcast(int elt, T data) {
   using nccl::utility::divUp;
+#if !defined(__HIP_PLATFORM_AMD__)
+  // RCCL: no multicast on AMD, so bcast always stores to each peer (the same slots a multicast store would fill).
   if (this->multimem) {
     union {
       T tmp;
@@ -125,10 +127,7 @@ NCCL_DEVICE_INLINE void ncclLLA2ASession<Coop>::bcast(int elt, T data) {
     bufmc += this->slotsOffset + elt;
     NVCC_PRAGMA_UNROLL_AUTO
     for (int u = 0; u < divUp(sizeof(T), 8); u++) {
-#if defined(__HIP_PLATFORM_AMD__)
-      uint32_t* dst = reinterpret_cast<uint32_t*>(bufmc + this->pitch * u);
-      amdLLA2aStoreLine(dst, u32[u][0], (uint32_t)this->epoch, u32[u][1], (uint32_t)this->epoch);
-#elif __CUDA_ARCH__ >= 700
+#if __CUDA_ARCH__ >= 700
       asm volatile("st.relaxed.sys.v4.u32 [%0],{%1,%3,%2,%3};" ::"l"(bufmc + this->pitch * u), "r"(u32[u][0]),
                    "r"(u32[u][1]), "r"(this->epoch)
                    : "memory");
@@ -138,7 +137,9 @@ NCCL_DEVICE_INLINE void ncclLLA2ASession<Coop>::bcast(int elt, T data) {
                    : "memory");
 #endif
     }
-  } else {
+  } else
+#endif
+  {
     union {
       T tmp;
       uint32_t u32[divUp(sizeof(T), 8)][2];

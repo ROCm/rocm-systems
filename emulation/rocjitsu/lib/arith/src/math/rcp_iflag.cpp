@@ -29,7 +29,8 @@ using rocjitsu::arith::FpArch;
 template <FpArch Arch, bool Cdna = false, bool Gfx950 = false>
 int rcp_iflag(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
               uint32_t *excp_flag_user) {
-  if (!Cdna && exec_mask && !excp_flag_user && rocjitsu::arith::reports_fp_status(flags)) {
+  if ((!Cdna || Gfx950) && exec_mask && !excp_flag_user &&
+      rocjitsu::arith::reports_fp_status(flags)) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if ((mode >> 32) && (!(mode & (RJ_INTERNAL_ARITH_DPP8 | RJ_INTERNAL_ARITH_DPP16)) ||
@@ -61,11 +62,12 @@ int rcp_iflag(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, co
   const uint32_t prior_exceptions = report ? *excp_flag_user : 0;
   uint32_t generated = 0;
   const bool status_enabled =
-      Cdna || (!(mode & RJ_INTERNAL_ARITH_ALU_CLAMP) &&
-               (Arch == FpArch::Gfx12 || ((flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) &&
-                                          !(mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK))));
+      (Cdna && !Gfx950) ||
+      (!(mode & RJ_INTERNAL_ARITH_ALU_CLAMP) &&
+       (Arch == FpArch::Gfx12 || ((flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) &&
+                                  !(mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK))));
   if (report && status_enabled) {
-    const uint32_t input_mask = Cdna ? 0x7fffffffU : 0x7f800000U;
+    const uint32_t input_mask = (Cdna && !Gfx950) ? 0x7fffffffU : 0x7f800000U;
     for (uint32_t active = exec_mask; active; active &= active - 1) {
       if (!(source[__builtin_ctz(active)] & input_mask)) {
         generated = RJ_INTERNAL_ARITH_EXCEPTION_INT_DIV0;
@@ -74,9 +76,10 @@ int rcp_iflag(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, co
     }
   }
   if constexpr (Arch == FpArch::PreGfx12) {
-    // The legacy CDNA numeric rule also depends on the output-denormal mode.
+    // Legacy CDNA also gates OMOD on output-denormal flushing; MI350X VOP3 V_RCP_IFLAG_F32
+    // matches RDNA3 and V_RCP_F32, gating OMOD only on IEEE=0.
     if ((flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE) ||
-        (Cdna && !(flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS))) {
+        ((Cdna && !Gfx950) && !(flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS))) {
       mode &= ~uint64_t(RJ_INTERNAL_ARITH_ALU_OMOD_MASK);
     }
   }
@@ -183,7 +186,8 @@ int rcp_iflag(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, co
 template <FpArch Arch, bool Cdna = false, bool Gfx950 = false>
 int rcp_iflag_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
                      const uint32_t *a, uint32_t *excp_flag_user) {
-  if (!Cdna && exec_mask && !excp_flag_user && rocjitsu::arith::reports_fp_status(flags)) {
+  if ((!Cdna || Gfx950) && exec_mask && !excp_flag_user &&
+      rocjitsu::arith::reports_fp_status(flags)) {
     return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
@@ -255,9 +259,12 @@ int gfx950_rcp_iflag(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d,
   if (int error = rocjitsu::arith::validate_semantics(resolved)) {
     return error;
   }
-  const bool active_omod = (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) &&
-                           (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
-                           !(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
+  const bool sdwa = (mode & RJ_INTERNAL_ARITH_ALU_SDWA) != 0;
+  const uint64_t omod = mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK;
+  const bool omod_captured =
+      !sdwa && (omod == RJ_INTERNAL_ARITH_ALU_OMOD_2 || omod == RJ_INTERNAL_ARITH_ALU_OMOD_HALF);
+  const bool active_omod = omod && !(flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE) &&
+                           (!sdwa || (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS));
   return rocjitsu::arith::with_sdwa_output<rocjitsu::arith::SdwaOutput::F32Mode>(
       flags, exec_mask, mode, d, [&](uint64_t core_mode) {
         const uint64_t check_flags = (core_flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) |
@@ -270,7 +277,7 @@ int gfx950_rcp_iflag(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *d,
           return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
         }
         uint64_t call_flags = resolved;
-        if (active_omod) {
+        if (!omod_captured && active_omod) {
           if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
             if (int error = rcp_iflag<FpArch::PreGfx12, true, true>(check_flags, 0, core_mode,
                                                                     nullptr, nullptr, nullptr)) {
