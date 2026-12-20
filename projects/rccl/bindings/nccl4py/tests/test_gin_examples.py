@@ -3,7 +3,8 @@
 #
 # See LICENSE.txt for more license information
 
-"""GIN examples 01 and 03 per backend, each in a subprocess since NCCL_GIN_TYPE is read at init."""
+"""GIN examples 01 and 03 per backend, and 04 across both, each in a subprocess since the GIN
+backend environment is read at init."""
 
 from __future__ import annotations
 
@@ -44,5 +45,23 @@ def test_gin_example(backend, example):
     # --require: a backend compiled into the bitcode has to come up.
     cmd = [sys.executable, os.path.join(EXAMPLES_DIR, example), "--backends", backend,
            "--nranks", str(nranks), "--require", "--timeout", str(EXAMPLE_TIMEOUT_S), *EXAMPLES[example]]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=EXAMPLE_TIMEOUT_S + 300)
+    assert r.returncode == 0, f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 4, reason="requires 4 GPUs")
+def test_two_level_allreduce():
+    """Example 04 on one node split into two emulated hosts: proxy across them, SDMA inside each."""
+    try:
+        mask = rccl_fly.bitcode_gin_backend_mask()
+    except rccl_fly.RcclBitcodeError as exc:
+        pytest.skip(str(exc))
+    for backend, gin_type in GIN_TYPES.items():
+        if not mask & (1 << int(gin_type)):
+            pytest.skip(f"bitcode has no {backend} GIN backend")
+    nranks = 8 if torch.cuda.device_count() >= 8 else 4
+    cmd = [sys.executable, os.path.join(EXAMPLES_DIR, "04_gin_two_level_allreduce.py"),
+           "--nranks", str(nranks), "--fake-hosts", "2", "--soak-rounds", "50",
+           "--require", "--timeout", str(EXAMPLE_TIMEOUT_S)]
     r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=EXAMPLE_TIMEOUT_S + 300)
     assert r.returncode == 0, f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
