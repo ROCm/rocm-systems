@@ -753,7 +753,10 @@ def _share_unique_id(nodes, node_rank, uid_file, timeout):
     if node_rank == 0:
         uid = nccl.get_unique_id()
         tmp = f"{uid_file}.{os.getpid()}.tmp"
-        with open(tmp, "wb") as f:
+        # O_EXCL does not follow a symlink planted at tmp; 0600 keeps the id
+        # (bootstrap magic and root address) from other users.
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
             f.write(bytes(uid))
         # link, unlike replace, fails on an existing file: one left by an
         # earlier run would hand the other nodes a stale id.

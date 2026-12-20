@@ -8,6 +8,7 @@ backend environment is read at init."""
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -71,7 +72,8 @@ def test_two_level_allreduce():
     cmd = [sys.executable, TWO_LEVEL,
            "--nranks", str(nranks), "--fake-hosts", "2", "--soak-rounds", "50",
            "--require", "--timeout", str(EXAMPLE_TIMEOUT_S)]
-    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=EXAMPLE_TIMEOUT_S + 300)
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True,
+                       timeout=EXAMPLE_TIMEOUT_S + 300)
     assert r.returncode == 0, f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
 
 
@@ -79,7 +81,23 @@ def test_two_level_rejects_too_many_hosts():
     """Nine hosts of two would alias the per-CTA signal ids; the example refuses before init."""
     cmd = [sys.executable, TWO_LEVEL, "--nranks", "18", "--local", "2", "--timeout", "120"]
     r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
-    assert r.returncode == 1 and "needs 2 to 8 hosts" in r.stdout, f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+    assert r.returncode == 1 and "needs 2 to 8 hosts" in r.stdout, \
+        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
+@pytest.mark.parametrize("missing", sorted(GIN_TYPES))
+def test_two_level_checks_bitcode_first(missing, monkeypatch):
+    """A bitcode without proxy or SDMA stops TwoLevelRank before it creates a communicator."""
+    from nccl.core.device.flydsl import _bitcode
+    mask = sum(1 << int(t) for b, t in GIN_TYPES.items() if b != missing)
+    monkeypatch.setattr(_bitcode, "find_bitcode", lambda: "fake.bc")
+    monkeypatch.setattr(_bitcode, "bitcode_gin_backend_mask", lambda bc=None: mask)
+    monkeypatch.syspath_prepend(EXAMPLES_DIR)
+    spec = importlib.util.spec_from_file_location("two_level", TWO_LEVEL)
+    two_level = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(two_level)
+    with pytest.raises(rccl_fly.RcclBitcodeError, match="is not compiled"):
+        two_level.TwoLevelRank(0, 4, 2, None, 4096)
 
 
 @pytest.mark.skipif(torch.cuda.device_count() < 8, reason="requires 8 GPUs")
@@ -102,6 +120,23 @@ def test_two_level_two_launchers(tmp_path):
     assert (info["host"], info["local_rank"]) == (0, 0), log
     assert not (tmp_path / "node1.json").exists(), "node 1 wrote --out"
     assert not uid.exists(), "node 0 left the uid file behind"
+
+
+def test_share_unique_id_file(tmp_path, monkeypatch):
+    """Node 0 never writes the id through a symlink planted at its temporary path, the file is
+    mode 0600, and another node reads the same id back."""
+    monkeypatch.syspath_prepend(EXAMPLES_DIR)
+    import gin_harness
+    uid, victim = tmp_path / "uid", tmp_path / "victim"
+    planted = tmp_path / f"uid.{os.getpid()}.tmp"
+    planted.symlink_to(victim)
+    with pytest.raises(FileExistsError):
+        gin_harness._share_unique_id(2, 0, str(uid), 1)
+    assert not victim.exists() and not uid.exists()
+    planted.unlink()
+    published = gin_harness._share_unique_id(2, 0, str(uid), 1)
+    assert uid.stat().st_mode & 0o777 == 0o600
+    assert bytes(gin_harness._share_unique_id(2, 1, str(uid), 1)) == bytes(published)
 
 
 def test_two_level_refuses_existing_uid_file(tmp_path):
