@@ -331,15 +331,22 @@ def test_b5_coop_init_cta(block):
 
 def _make_sync_kernel(init_name):
     init = getattr(ops, init_name)
+    if init_name == "coop_init_lanes":
+        def init_coop(coop, mask):
+            init(coop, mask)
+    else:
+        def init_coop(coop, mask):
+            init(coop)
 
     @flyc.kernel
     def k(out_lo: fx.Int32, out_hi: fx.Int32,
-          scr_lo: fx.Int32, scr_hi: fx.Int32):
+          scr_lo: fx.Int32, scr_hi: fx.Int32,
+          mask_lo: fx.Int32, mask_hi: fx.Int32):
         out = ops.recombine(out_lo, out_hi)
         scr = ops.recombine(scr_lo, scr_hi)
         t = _tid()
         coop = fx.Uint64(scr) + fx.Uint64(fx.Uint32(t)) * COOP_ANY_BYTES
-        init(coop)
+        init_coop(coop, ops.recombine(mask_lo, mask_hi))
         ops.coop_sync(coop)
         _store_i32(out, t, fx.Int32(1))
     return k
@@ -348,26 +355,31 @@ def _make_sync_kernel(init_name):
 @pytest.mark.parametrize(
     "init_name,n",
     [("coop_init_thread", WARP), ("coop_init_warp", WARP),
-     ("coop_init_cta", 2 * WARP)],
+     ("coop_init_lanes", WARP), ("coop_init_cta", 2 * WARP)],
 )
 def test_b6_coop_sync(init_name, n):
     """Completion check: a hung sync shows up as a slot still zero.
 
-    The CTA case spans two waves, as B6 in IR_test.cpp does with 128
-    threads, so its sync has to wait on the other wave.
+    Lanes runs with the full mask, as B6 in IR_test.cpp does; it is the
+    one sync that hands the caller's mask to ``__syncwarp``. The CTA case
+    spans two waves, as B6 does with 128 threads, so its sync has to wait
+    on the other wave.
     """
     k = _make_sync_kernel(init_name)
     scr = _coop_scratch(n)
     out = torch.zeros(n, dtype=torch.int32, device="cuda")
     olo, ohi = ops.split_pointer(out.data_ptr())
     slo, shi = ops.split_pointer(scr.data_ptr())
+    mlo, mhi = ops.split_pointer(MASKS["full"])
 
     @flyc.jit
     def launch(a: fx.Int32, b: fx.Int32, c: fx.Int32, d: fx.Int32,
-               stream: fx.Stream = fx.Stream(None)):
-        k(a, b, c, d).launch(grid=(1, 1, 1), block=(n, 1, 1), stream=stream)
+               e: fx.Int32, f: fx.Int32, stream: fx.Stream = fx.Stream(None)):
+        k(a, b, c, d, e, f).launch(grid=(1, 1, 1), block=(n, 1, 1),
+                                   stream=stream)
 
-    launch(fx.Int32(olo), fx.Int32(ohi), fx.Int32(slo), fx.Int32(shi))
+    launch(fx.Int32(olo), fx.Int32(ohi), fx.Int32(slo), fx.Int32(shi),
+           fx.Int32(mlo), fx.Int32(mhi))
     torch.cuda.synchronize()
     assert out.cpu().tolist() == [1] * n
 

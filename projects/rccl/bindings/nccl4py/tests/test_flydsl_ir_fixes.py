@@ -139,13 +139,14 @@ def test_devcomm_accessors_are_not_reading_a_fixed_offset():
 # ---------------------------------------------------------------------------
 
 @needs_devcomm
+@needs_barrier_shim
 def test_all_devcomm_accessors_present():
     """All ten, not just the four this module binds.
 
     The fix is per-symbol, so a partial application is possible and would
     otherwise go unnoticed until a consumer needed the eleventh. The six
     handle getters return a struct by value, so the bitcode exports their
-    out-pointer ``_P`` forms instead.
+    out-pointer ``_P`` forms instead, which belong to the [D] shim layer.
     """
     available = _bitcode.exported_symbols()
     expected = [
