@@ -11,8 +11,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -77,11 +79,24 @@ def test_two_level_allreduce():
     assert r.returncode == 0, f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
 
 
+@pytest.mark.skipif(torch.cuda.device_count() < 4, reason="requires 4 GPUs")
+def test_two_level_host_ops():
+    """Example 04 with GIN_HOST_OPS=1, the mode for GPUs torch has no kernels for: tensors are
+    built and checked on the CPU and only copied to and from the GPU."""
+    _require_proxy_and_sdma()
+    cmd = [sys.executable, TWO_LEVEL, "--nranks", "4", "--fake-hosts", "2",
+           "--sizes", "4096,1048576", "--soak-rounds", "10", "--bench", "5", "--require",
+           "--timeout", str(EXAMPLE_TIMEOUT_S)]
+    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True,
+                       timeout=EXAMPLE_TIMEOUT_S + 300, env=dict(os.environ, GIN_HOST_OPS="1"))
+    assert r.returncode == 0, f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
+
+
 def test_two_level_rejects_too_many_hosts():
-    """Nine hosts of two would alias the per-CTA signal ids; the example refuses before init."""
-    cmd = [sys.executable, TWO_LEVEL, "--nranks", "18", "--local", "2", "--timeout", "120"]
+    """Nineteen hosts of two would alias the per-CTA signal ids; the example refuses before init."""
+    cmd = [sys.executable, TWO_LEVEL, "--nranks", "38", "--local", "2", "--timeout", "120"]
     r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
-    assert r.returncode == 1 and "needs 2 to 8 hosts" in r.stdout, \
+    assert r.returncode == 1 and "needs 2 to 18 hosts" in r.stdout, \
         f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
 
 
@@ -97,15 +112,21 @@ def test_two_level_checks_bitcode_first(missing, monkeypatch):
     two_level = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(two_level)
     with pytest.raises(rccl_fly.RcclBitcodeError, match="is not compiled"):
-        two_level.TwoLevelRank(0, 4, 2, None, 4096)
+        two_level.TwoLevelRank(0, 4, 2, None, 4096, barrier=None)
+
+
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
 @pytest.mark.skipif(torch.cuda.device_count() < 8, reason="requires 8 GPUs")
 def test_two_level_two_launchers(tmp_path):
-    """Two launchers on one node stand in for two nodes (4 emulated hosts of 2 ranks): the unique
-    id goes through --uid-file, only node 0 writes --out, and node 0 removes the uid file."""
+    """Two launchers on one node stand in for two nodes (4 emulated hosts of 2 ranks): they meet
+    at node 0's --rendezvous, and only node 0 writes --out."""
     _require_proxy_and_sdma()
-    uid = tmp_path / "uid"
+    rendezvous = f"127.0.0.1:{_free_port()}"
     # Files, not pipes: a pipe drained after the other launcher's can fill and stall that node.
     logs = [tmp_path / f"node{n}.log" for n in range(2)]
     procs = []
@@ -113,7 +134,7 @@ def test_two_level_two_launchers(tmp_path):
         with open(logs[n], "w") as f:
             procs.append(subprocess.Popen(
                 [sys.executable, TWO_LEVEL, "--nranks", "8", "--nodes", "2", "--node-rank", str(n),
-                 "--fake-hosts", "2", "--uid-file", str(uid), "--sizes", "4096,1048576",
+                 "--fake-hosts", "2", "--rendezvous", rendezvous, "--sizes", "4096,1048576",
                  "--soak-rounds", "10", "--require", "--timeout", str(EXAMPLE_TIMEOUT_S),
                  "--out", str(tmp_path / f"node{n}.json")],
                 cwd=EXAMPLES_DIR, stdout=f, stderr=subprocess.STDOUT))
@@ -128,34 +149,47 @@ def test_two_level_two_launchers(tmp_path):
     info = json.loads((tmp_path / "node0.json").read_text())["info"]
     assert (info["host"], info["local_rank"]) == (0, 0), log
     assert not (tmp_path / "node1.json").exists(), "node 1 wrote --out"
-    assert not uid.exists(), "node 0 left the uid file behind"
 
 
-def test_share_unique_id_file(tmp_path, monkeypatch):
-    """Node 0 never writes the id through a symlink planted at its temporary path, the file is
-    mode 0600, and another node reads the same id back."""
-    monkeypatch.syspath_prepend(EXAMPLES_DIR)
-    import gin_harness
-    uid, victim = tmp_path / "uid", tmp_path / "victim"
-    planted = tmp_path / f"uid.{os.getpid()}.tmp"
-    planted.symlink_to(victim)
-    with pytest.raises(FileExistsError):
-        gin_harness._share_unique_id(2, 0, str(uid), 1)
-    assert not victim.exists() and not uid.exists()
-    planted.unlink()
-    published = gin_harness._share_unique_id(2, 0, str(uid), 1)
-    assert uid.stat().st_mode & 0o777 == 0o600
-    assert bytes(gin_harness._share_unique_id(2, 1, str(uid), 1)) == bytes(published)
+def _harness():
+    sys.path.insert(0, EXAMPLES_DIR)
+    try:
+        import gin_harness
+    finally:
+        sys.path.pop(0)
+    return gin_harness
 
 
-def test_two_level_refuses_existing_uid_file(tmp_path):
-    """A uid file left by an earlier run must not be reused: node 0 stops instead of overwriting
-    it, since another node may already have read the stale id."""
-    uid = tmp_path / "uid"
-    uid.write_bytes(b"stale")
-    cmd = [sys.executable, TWO_LEVEL, "--nranks", "8", "--nodes", "2", "--node-rank", "0",
-           "--fake-hosts", "2", "--uid-file", str(uid), "--timeout", "60"]
-    r = subprocess.run(cmd, cwd=EXAMPLES_DIR, capture_output=True, text=True, timeout=600)
-    assert r.returncode != 0 and "exists, perhaps from an earlier run" in r.stderr, \
-        f"{r.stdout[-6000:]}\n{r.stderr[-6000:]}"
-    assert uid.read_bytes() == b"stale"
+def test_rendezvous_unique_ids_and_barrier():
+    """Node 0's rendezvous: a unique id asked for before it is published arrives once it is, each
+    run keeps its own id, a barrier round releases only when every node has asked, and a
+    malformed request does not stop the service."""
+    h = _harness()
+    port = _free_port()
+    addr = f"127.0.0.1:{port}"
+    server = h._Rendezvous(port, nodes=3)
+    server.start()
+
+    early = {}
+    t = threading.Thread(target=lambda: early.update(uid=h._request(addr, "UID 1", 30)))
+    t.start()
+    server.publish(0, b"run-0")
+    with socket.create_connection(("127.0.0.1", port)) as junk:
+        junk.sendall(b"HELLO there\n")
+    server.publish(1, b"run-1")
+    t.join(30)
+    assert early.get("uid") == b"run-1"
+    assert h._request(addr, "UID 0", 30) == b"run-0"
+
+    got = []
+    waiters = [threading.Thread(target=lambda: got.append(h._request(addr, "BAR 0 0", 30)))
+               for _ in range(2)]
+    for w in waiters:
+        w.start()
+    for w in waiters:
+        w.join(1)
+    assert got == [], "a barrier round released before every node arrived"
+    assert h._request(addr, "BAR 0 0", 30) == b"GO"
+    for w in waiters:
+        w.join(30)
+    assert got == [b"GO", b"GO"]

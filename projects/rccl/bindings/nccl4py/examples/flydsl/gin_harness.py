@@ -25,6 +25,8 @@ from __future__ import annotations
 import ctypes
 import multiprocessing as mp
 import os
+import socket
+import threading
 import time
 import traceback
 
@@ -516,9 +518,36 @@ class GinUnavailable(RuntimeError):
     """The communicator came up without the requested GIN backend."""
 
 
+# Early silicon can lack torch kernels for its target (MI450 A0 as gfx1250-strict).
+# With GIN_HOST_OPS=1, tensors are built, zeroed and compared on the host and only
+# copied to and from the GPU, so the GPU runs FlyDSL and RCCL kernels only.
+HOST_OPS = os.environ.get("GIN_HOST_OPS", "0") == "1"
+
+
+def work_device(device):
+    """Where to build and compare tensors: ``device``, or the host under GIN_HOST_OPS."""
+    return torch.device("cpu") if HOST_OPS else device
+
+
+def on_host(t: torch.Tensor) -> torch.Tensor:
+    """``t`` where comparisons run: a host copy under GIN_HOST_OPS."""
+    return t.cpu() if HOST_OPS else t
+
+
+def zeros(n, dtype, device) -> torch.Tensor:
+    return torch.zeros(n, dtype=dtype, device=work_device(device)).to(device)
+
+
+def zero_(t: torch.Tensor) -> None:
+    if HOST_OPS:
+        t.copy_(torch.zeros(t.shape, dtype=t.dtype))
+    else:
+        t.zero_()
+
+
 def pattern(rank: int, nbytes: int, device) -> torch.Tensor:
     """Per-rank byte pattern from a hash of the offset, so a misplaced copy shows up."""
-    i = torch.arange(nbytes, dtype=torch.int64, device=device)
+    i = torch.arange(nbytes, dtype=torch.int64, device=work_device(device))
     x = (i * 0x9E3779B1) & 0xFFFFFFFF
     x = x ^ (x >> 16)
     x = (x * 0x7FEB352D) & 0xFFFFFFFF
@@ -547,7 +576,7 @@ class GinRank:
 
         self.buf = nccl.torch.empty(2 * slot_bytes + FLAG_BYTES, dtype=torch.uint8,
                                     device=self.device)
-        self.buf[2 * slot_bytes:].zero_()
+        zero_(self.buf[2 * slot_bytes:])
         self.window = self.comm.register_window(self.buf)
         if self.gin:
             reqs = nccl.NCCLDevCommRequirements(
@@ -564,17 +593,17 @@ class GinRank:
         nbytes = _nccl_bindings.dev_comm_dtype.itemsize
         host = bytearray(ctypes.string_at(self.dev_comm.ptr, nbytes))
         self.dc = torch.frombuffer(host, dtype=torch.uint8).to(self.device)
-        self.net = torch.zeros(MAX_BLOCKS * NET_BYTES, dtype=torch.uint8, device=self.device)
-        self.coop = torch.zeros(MAX_BLOCKS * COOP_BYTES, dtype=torch.uint8, device=self.device)
-        self.out = torch.zeros(64, dtype=torch.int64, device=self.device)
-        self.bases = torch.zeros(MAX_BLOCKS, dtype=torch.int64, device=self.device)
+        self.net = zeros(MAX_BLOCKS * NET_BYTES, torch.uint8, self.device)
+        self.coop = zeros(MAX_BLOCKS * COOP_BYTES, torch.uint8, self.device)
+        self.out = zeros(64, torch.int64, self.device)
+        self.bases = zeros(MAX_BLOCKS, torch.int64, self.device)
         self.received = [0] * NUM_SIGNALS
         # Per rank: how many times each of its LSA flags was raised, data
         # flags then ack flags. Both sides of a pair keep both ranks' counts.
         self.lsa_raised = {r: [0] * (2 * LSA_MAX_BLOCKS) for r in range(nranks)}
-        self.lsa_bases = torch.zeros(4 * LSA_MAX_BLOCKS, dtype=torch.int64, device=self.device)
+        self.lsa_bases = zeros(4 * LSA_MAX_BLOCKS, torch.int64, self.device)
         # Per-CTA start ticks, then per-CTA end ticks.
-        self.lsa_times = torch.zeros(2 * LSA_MAX_BLOCKS, dtype=torch.int64, device=self.device)
+        self.lsa_times = zeros(2 * LSA_MAX_BLOCKS, torch.int64, self.device)
         torch.cuda.synchronize()
         self.probe = self._probe(nbytes)
         self.tick_hz = None
@@ -638,7 +667,7 @@ class GinRank:
 
     def fill(self, nbytes):
         self.src[:nbytes].copy_(pattern(self.rank, nbytes, self.device))
-        self.dst.zero_()
+        zero_(self.dst)
         torch.cuda.synchronize()
 
     # -- launches ----------------------------------------------------------
@@ -744,49 +773,178 @@ def _worker(fn, rank, nranks, uid, backend, barrier, queue, kwargs, env):
         barrier.abort()
 
 
-def _share_unique_id(nodes, node_rank, uid_file, timeout):
-    """Node 0 makes the unique id and publishes it in ``uid_file``; the others read it."""
+class _Rendezvous(threading.Thread):
+    """Node 0's TCP service for a run over several nodes.
+
+    A client sends one line and gets one reply:
+
+    * ``UID <run>``: the unique id node 0 made for run ``<run>``, sent once it exists;
+    * ``BAR <run> <round>``: ``GO`` once all ``nodes`` leaders asked for that round.
+
+    Runs are numbered by the order in which the launcher starts them, which is
+    the same on every node. The thread lives as long as the process.
+    """
+
+    def __init__(self, port, nodes):
+        super().__init__(daemon=True)
+        self.nodes = nodes
+        self.sock = socket.create_server(("", port), backlog=1024)
+        self.lock = threading.Lock()
+        self.uids = {}
+        self.uid_waiters = {}
+        self.rounds = {}
+
+    def publish(self, run, uid):
+        with self.lock:
+            self.uids[run] = bytes(uid)
+            waiters = self.uid_waiters.pop(run, [])
+        for conn in waiters:
+            self._reply(conn, self.uids[run])
+
+    @staticmethod
+    def _reply(conn, payload):
+        try:
+            conn.sendall(len(payload).to_bytes(4, "little") + payload)
+        except OSError:
+            pass  # the client gave up; it reports its own timeout
+        finally:
+            conn.close()
+
+    def run(self):
+        while True:
+            conn, _ = self.sock.accept()
+            conn.settimeout(10)
+            try:
+                kind, *args = _recv_line(conn).split()
+                args = [int(a) for a in args]
+                if (kind, len(args)) not in (("UID", 1), ("BAR", 2)):
+                    raise ValueError(kind)
+            except (OSError, ValueError):
+                conn.close()    # not one of ours; the service must outlive it
+                continue
+            conn.settimeout(None)
+            release = []
+            with self.lock:
+                if kind == "UID":
+                    if args[0] in self.uids:
+                        release = [(conn, self.uids[args[0]])]
+                    else:
+                        self.uid_waiters.setdefault(args[0], []).append(conn)
+                else:
+                    waiting = self.rounds.setdefault(tuple(args), [])
+                    waiting.append(conn)
+                    if len(waiting) == self.nodes:
+                        release = [(c, b"GO") for c in self.rounds.pop(tuple(args))]
+            for c, payload in release:
+                self._reply(c, payload)
+
+
+def _recv_line(conn):
+    data = b""
+    while not data.endswith(b"\n"):
+        chunk = conn.recv(256)
+        if not chunk:
+            raise OSError("rendezvous connection closed mid-request")
+        data += chunk
+    return data.decode()
+
+
+def _request(addr, line, timeout):
+    """Send ``line`` to node 0's rendezvous and return the reply, retrying until it is up."""
+    host, port = addr.rsplit(":", 1)
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            conn = socket.create_connection((host, int(port)), timeout=10)
+            break
+        except OSError:
+            if time.monotonic() > deadline:
+                raise TimeoutError(
+                    f"rendezvous {addr} not reachable within {timeout:.0f} s") from None
+            time.sleep(0.5)
+    # Connected: the request is sent once. Resending a BAR would count this node twice.
+    with conn:
+        conn.settimeout(max(1.0, deadline - time.monotonic()))
+        conn.sendall(f"{line}\n".encode())
+        size = int.from_bytes(_recv_exact(conn, 4), "little")
+        return _recv_exact(conn, size)
+
+
+def _recv_exact(conn, n):
+    data = b""
+    while len(data) < n:
+        chunk = conn.recv(n - len(data))
+        if not chunk:
+            raise OSError("rendezvous connection closed early")
+        data += chunk
+    return data
+
+
+_server = None
+_runs = 0
+
+
+class NodesBarrier:
+    """This node's ``multiprocessing`` barrier, extended over every node.
+
+    Each rank holds a copy; this node's first rank asks node 0's rendezvous
+    for each round between two local waits, so no rank on any node passes
+    until every rank on every node has arrived.
+    """
+
+    def __init__(self, local, addr, run, leader, timeout):
+        self.local, self.addr, self.run = local, addr, run
+        self.leader, self.timeout, self.round = leader, timeout, 0
+
+    def wait(self):
+        self.local.wait()
+        if self.leader:
+            _request(self.addr, f"BAR {self.run} {self.round}", self.timeout)
+        self.round += 1
+        self.local.wait()
+
+    def abort(self):
+        self.local.abort()
+
+
+def _share_unique_id(nodes, node_rank, rendezvous, run, timeout):
+    """Node 0 makes the unique id and serves it to the other nodes."""
+    global _server
     if nodes == 1:
         return nccl.get_unique_id()
-    if not uid_file:
-        raise ValueError("a run over several nodes needs uid_file on a shared filesystem")
+    if not rendezvous:
+        raise ValueError("a run over several nodes needs rendezvous=HOST:PORT (node 0's address)")
     if node_rank == 0:
+        if _server is None:
+            _server = _Rendezvous(int(rendezvous.rsplit(":", 1)[1]), nodes)
+            _server.start()
         uid = nccl.get_unique_id()
-        tmp = f"{uid_file}.{os.getpid()}.tmp"
-        # O_EXCL does not follow a symlink planted at tmp; 0600 keeps the id
-        # (bootstrap magic and root address) from other users.
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(bytes(uid))
-        # link, unlike replace, fails on an existing file: one left by an
-        # earlier run would hand the other nodes a stale id.
-        try:
-            os.link(tmp, uid_file)
-        except FileExistsError:
-            raise FileExistsError(f"{uid_file} exists, perhaps from an earlier run; remove it "
-                                  "or pass a new path") from None
-        finally:
-            os.unlink(tmp)
+        _server.publish(run, uid)
         return uid
-    deadline = time.monotonic() + timeout
-    while not os.path.exists(uid_file):
-        if time.monotonic() > deadline:
-            raise TimeoutError(f"no unique id in {uid_file} after {timeout:.0f} s")
-        time.sleep(0.2)
-    with open(uid_file, "rb") as f:
-        return nccl.UniqueId.from_bytes(f.read())
+    return nccl.UniqueId.from_bytes(_request(rendezvous, f"UID {run}", timeout))
+
+
+def add_node_args(ap):
+    """Command-line options for a run over several nodes (one launcher per node)."""
+    ap.add_argument("--nodes", type=int, default=1)
+    ap.add_argument("--node-rank", type=int, default=0)
+    ap.add_argument("--rendezvous", default=None, metavar="HOST:PORT",
+                    help="node 0's address and a free TCP port, when --nodes > 1")
+
+
+def node_kwargs(args):
+    return dict(nodes=args.nodes, node_rank=args.node_rank, rendezvous=args.rendezvous)
 
 
 def run_ranks(fn, nranks: int, backend: str | None, timeout: float = 600.0, env=None,
-              nodes: int = 1, node_rank: int = 0, uid_file: str | None = None,
+              nodes: int = 1, node_rank: int = 0, rendezvous: str | None = None,
               rank_env=None, **kwargs):
     """Run ``fn(rank, nranks, uid, backend, barrier, **kwargs)`` on this node's GPUs.
 
     ``nranks`` is the world size; this node runs ``nranks // nodes`` of them,
-    starting at ``node_rank * nranks // nodes``. With several nodes, node 0
-    writes the unique id to ``uid_file`` (on a shared filesystem; it must not
-    exist yet) and removes it at the end; the other nodes wait for it.
-    ``barrier`` spans this node's ranks only.
+    starting at ``node_rank * nranks // nodes``. With several nodes, every node
+    runs the same sequence of ``run_ranks`` calls; node 0 serves each call's
+    unique id at ``rendezvous`` (HOST:PORT) and ``barrier`` spans every node.
 
     ``backend`` None leaves NCCL_GIN_TYPE unset, so each communicator gets
     every backend that reaches all of its ranks. ``rank_env(rank)`` returns
@@ -808,14 +966,22 @@ def run_ranks(fn, nranks: int, backend: str | None, timeout: float = 600.0, env=
     os.environ.setdefault("NCCL_CUMEM_ENABLE", "1")
     for k, v in (env or {}).items():
         os.environ[k] = str(v)
-    uid = _share_unique_id(nodes, node_rank, uid_file, timeout)
+    global _runs
+    run, _runs = _runs, _runs + 1
+    uid = _share_unique_id(nodes, node_rank, rendezvous, run, timeout)
     local = nranks // nodes
     ranks = range(node_rank * local, (node_rank + 1) * local)
     ctx = mp.get_context("spawn")
     barrier = ctx.Barrier(local)
     queue = ctx.Queue()
+
+    def rank_barrier(r):
+        if nodes == 1:
+            return barrier
+        return NodesBarrier(barrier, rendezvous, run, r == ranks[0], timeout)
+
     procs = [ctx.Process(target=_worker,
-                         args=(fn, r, nranks, uid, backend, barrier, queue, kwargs,
+                         args=(fn, r, nranks, uid, backend, rank_barrier(r), queue, kwargs,
                                {k: str(v) for k, v in (rank_env(r) if rank_env else {}).items()}))
              for r in ranks]
     for p in procs:
@@ -833,6 +999,4 @@ def run_ranks(fn, nranks: int, backend: str | None, timeout: float = 600.0, env=
         p.join(timeout=10)
         if p.is_alive():
             p.kill()
-    if nodes > 1 and node_rank == 0:
-        os.unlink(uid_file)
     return results
