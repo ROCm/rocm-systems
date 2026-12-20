@@ -127,14 +127,18 @@ _PINNED = """\
 
 @llvm.used = appending global [2 x ptr] [ptr @keep, ptr @drop], section "llvm.metadata"
 
-define void @keep(ptr addrspace(1) %p) {
-  store i32 0, ptr addrspace(1) %p
+declare void @llvm.amdgcn.global.store.b128(ptr addrspace(1) writeonly, <4 x i32>, metadata)
+
+define void @keep(ptr addrspace(1) %p, <4 x i32> %v) {
+  call void @llvm.amdgcn.global.store.b128(ptr addrspace(1) %p, <4 x i32> %v, metadata !0)
   ret void
 }
 
 define void @drop(%struct.S %s) {
   ret void
 }
+
+!0 = !{!""}
 """
 
 
@@ -162,9 +166,18 @@ def pinned_bc(tmp_path):
     return bc
 
 
-def test_slim_strips_pins_then_dead_strips(pinned_bc):
-    ir = B._disassemble(B.slim_bitcode(pinned_bc, ["keep"], cache=False))
-    assert "@keep(" in ir and "@drop" not in ir
+def test_slim_strips_pins_then_dead_strips(pinned_bc, monkeypatch):
+    monkeypatch.setenv("RCCL_DEVICE_BC", str(pinned_bc))
+    monkeypatch.delenv(B.B128_STORE_ENV, raising=False)
+    atomic_bc = B.resolve(["keep"], check=False)
+    atomic_ir = B._disassemble(atomic_bc)
+    assert "@keep(" in atomic_ir and "@drop" not in atomic_ir
+    assert "store atomic" in atomic_ir and "!nontemporal" not in atomic_ir
+
+    nt_bc = B.resolve(["keep"], check=False, store_mode="nontemporal")
+    assert nt_bc != atomic_bc
+    nt_ir = B._disassemble(nt_bc)
+    assert "!nontemporal" in nt_ir and "store atomic" not in nt_ir
 
 
 def test_slim_writes_each_requested_out(pinned_bc, tmp_path):
