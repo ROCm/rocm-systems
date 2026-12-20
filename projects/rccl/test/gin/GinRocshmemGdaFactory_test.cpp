@@ -48,8 +48,9 @@ extern "C" ncclResult_t ncclIbOpsFaultInstall(struct ibv_context*) { return nccl
 extern "C" ncclResult_t ncclIbOpsFaultRemove(struct ibv_context*) { return ncclSuccess; }
 #endif
 
-// Real definition lives in rocmwrap.cc; null means "no dmabuf export", which
-// the factory handles by registering plain MRs.
+// Real definition lives in rocmwrap.cc, which arms it once ROCr advertises
+// dmabuf. The factory registers GPU-memory CQ/QP buffers through it (bnxt
+// rejects a VA registration), so gdaHardwareAvailable() arms it below.
 #include "rocmwrap.h"
 PFN_hsa_amd_portable_export_dmabuf pfn_hsa_amd_portable_export_dmabuf = nullptr;
 
@@ -68,6 +69,8 @@ bool gdaHardwareAvailable() {
   int ndev = 0;
   if (hipGetDeviceCount(&ndev) != hipSuccess || ndev < 1) return false;
   if (hipSetDevice(0) != hipSuccess) return false;
+  // HIP init has brought up ROCr; the weak HSA entry point is null if unsupported.
+  pfn_hsa_amd_portable_export_dmabuf = hsa_amd_portable_export_dmabuf;
   return rocshmem_gin_probe_devices() > 0;
 }
 
