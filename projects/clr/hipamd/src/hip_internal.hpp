@@ -9,6 +9,7 @@
 
 #include "vdi_common.hpp"
 #include "hip_prof_api.h"
+#include "hip_error_internal.hpp"
 #include "trace_helper.h"
 #include "rocclr/utils/debug.hpp"
 #include "hip_graph_capture.hpp"
@@ -99,8 +100,6 @@ typedef struct ihipIpcEventHandle_st {
 
 static_assert(sizeof(ihipIpcEventHandle_t) <= sizeof(hipIpcEventHandle_t),
               "ihipIpcEventHandle_t exceeds hipIpcEventHandle_t storage");
-
-const char* ihipGetErrorName(hipError_t hip_error);
 
 } // namespace hip
 
@@ -208,8 +207,8 @@ HIP_PUBLIC_API void __hipOnError(const void *err_info);
     } err_info = {                                                                                 \
       1,                                                                                           \
       hip::tls.last_command_error_,                                                                \
-      hipGetErrorName(hip::tls.last_command_error_),                                               \
-      hipGetErrorString(hip::tls.last_command_error_)                                              \
+      hip::ihipGetErrorName(hip::tls.last_command_error_),                                         \
+      hip::ihipGetErrorString(hip::tls.last_command_error_)                                        \
     };                                                                                             \
     /* The debugger may place a breakpoint at __hipOnError to catch failed API calls. */           \
     __hipOnError((void *) &err_info);                                                              \
@@ -411,6 +410,8 @@ namespace hip {
 
     /// Creates the hip stream object, including AMD host queue
     bool Create();
+    /// Acquire mapped storage for an immediate batch copy without waiting for the stream.
+    std::shared_ptr<amd::Buffer> AcquireBatchStorage(amd::Context& context, size_t bytes);
     /// Get device ID associated with the current stream
     int DeviceId() const;
     /// Get HIP device associated with the stream
@@ -550,6 +551,8 @@ namespace hip {
   private:
     ~Stream();
 
+    std::shared_ptr<amd::Buffer> smallBatchStorage_;  //!< Protected by lock_.
+
     //! Null-stream signal this stream waits on; retained so HwQueueTracker won't re-arm it.
     std::atomic<void*> blocked_on_signal_{nullptr};
 
@@ -591,6 +594,7 @@ namespace hip {
                                                           //!< excluding the origin. Origin only.
     std::unordered_set<hipEvent_t> captureEvents_;        //!< Events tied to this capture
     uint64_t captureID_ = 0;                              //!< Unique ID for this capture sequence
+    uint64_t captureSeq_ = 0;                             //!< Nodes captured on this stream so far
 
     // ----- Execution context (green context) state -----
     std::atomic<bool> detached_{false};  //!< True once the owning ExecutionCtx has been destroyed
@@ -887,7 +891,8 @@ namespace hip {
                                          std::vector<amd::Memory*>& src_memories,
                                          std::vector<amd::Memory*>& dst_memories,
                                          std::vector<size_t>& src_offsets,
-                                         std::vector<size_t>& dst_offsets);
+                                         std::vector<size_t>& dst_offsets,
+                                         size_t* object_count = nullptr);
   extern void getMemoryObjectPairs(hip::Device* device, const void* src, const void* dst,
                                     amd::Memory*& src_memory, amd::Memory*& dst_memory,
                                     size_t& src_offset, size_t& dst_offset);

@@ -13,10 +13,10 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/vop3p.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 
 #include <gtest/gtest.h>
 
@@ -65,7 +65,7 @@ protected:
     const auto exec = wave->exec(), vcc = wave->vcc();
     const auto scc = wave->read_scc();
     ASSERT_NE(instruction.execute, nullptr);
-    EXPECT_NO_THROW({ EXPECT_TRUE(cu->execute_instruction(&instruction, *wave).failed()); });
+    { EXPECT_TRUE(cu->execute_instruction(&instruction, *wave).failed()); }
     EXPECT_EQ(wave->instruction_execution_error(),
               amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     EXPECT_EQ(read_vgprs(), before);

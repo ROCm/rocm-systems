@@ -8,10 +8,11 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/sop1.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/branch_stack.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include "util/log.h"
@@ -31,8 +32,8 @@ void SMovB32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_mov_b32(wf.cu().arithmetic_flags(), 0, &result, input);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_mov_b32(wf.cu().arithmetic_flags(), 0, &result, input);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -47,8 +48,8 @@ void SMovB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_mov_b64(wf.cu().arithmetic_flags(), 0, &result, input);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_mov_b64(wf.cu().arithmetic_flags(), 0, &result, input);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -67,8 +68,9 @@ void SCmovB32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmov_b32(wf.cu().arithmetic_flags(), 0, &result, input, input_scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_cmov_b32(wf.cu().arithmetic_flags(), 0, &result, input, input_scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -87,8 +89,9 @@ void SCmovB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_cmov_b64(wf.cu().arithmetic_flags(), 0, &result, input, input_scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_cmov_b64(wf.cu().arithmetic_flags(), 0, &result, input, input_scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -104,8 +107,9 @@ void SNotB32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_not_b32(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_not_b32(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -122,8 +126,9 @@ void SNotB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_not_b64(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_not_b64(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -140,8 +145,9 @@ void SWqmB32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_wqm_b32(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_wqm_b32(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -158,8 +164,9 @@ void SWqmB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_wqm_b64(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_wqm_b64(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -175,8 +182,8 @@ void SBrevB32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_brev_b32(wf.cu().arithmetic_flags(), 0, &result, input0);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_brev_b32(wf.cu().arithmetic_flags(), 0, &result, input0);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -191,8 +198,8 @@ void SBrevB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_brev_b64(wf.cu().arithmetic_flags(), 0, &result, input0);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_brev_b64(wf.cu().arithmetic_flags(), 0, &result, input0);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -208,8 +215,9 @@ void SBcnt0I32B32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_bcnt0_i32_b32(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_bcnt0_i32_b32(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -226,8 +234,9 @@ void SBcnt0I32B64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_bcnt0_i32_b64(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_bcnt0_i32_b64(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -244,8 +253,9 @@ void SBcnt1I32B32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_bcnt1_i32_b32(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_bcnt1_i32_b32(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -262,8 +272,9 @@ void SBcnt1I32B64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_bcnt1_i32_b64(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_bcnt1_i32_b64(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -279,8 +290,9 @@ void SFf0I32B32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_ff0_i32_b32(wf.cu().arithmetic_flags(), 0, &result, input0);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_ff0_i32_b32(wf.cu().arithmetic_flags(), 0, &result, input0);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -295,8 +307,9 @@ void SFf0I32B64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_ff0_i32_b64(wf.cu().arithmetic_flags(), 0, &result, input0);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_ff0_i32_b64(wf.cu().arithmetic_flags(), 0, &result, input0);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -311,8 +324,9 @@ void SFf1I32B32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_ff1_i32_b32(wf.cu().arithmetic_flags(), 0, &result, input0);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_ff1_i32_b32(wf.cu().arithmetic_flags(), 0, &result, input0);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -327,8 +341,9 @@ void SFf1I32B64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_ff1_i32_b64(wf.cu().arithmetic_flags(), 0, &result, input0);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_ff1_i32_b64(wf.cu().arithmetic_flags(), 0, &result, input0);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -343,8 +358,9 @@ void SFlbitI32B32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_flbit_i32_b32(wf.cu().arithmetic_flags(), 0, &result, input0);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_flbit_i32_b32(wf.cu().arithmetic_flags(), 0, &result, input0);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -359,8 +375,9 @@ void SFlbitI32B64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_flbit_i32_b64(wf.cu().arithmetic_flags(), 0, &result, input0);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_flbit_i32_b64(wf.cu().arithmetic_flags(), 0, &result, input0);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -375,8 +392,8 @@ void SFlbitI32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_flbit_i32(wf.cu().arithmetic_flags(), 0, &result, input0);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_flbit_i32(wf.cu().arithmetic_flags(), 0, &result, input0);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -391,8 +408,9 @@ void SFlbitI32I64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_flbit_i32_i64(wf.cu().arithmetic_flags(), 0, &result, input0);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_flbit_i32_i64(wf.cu().arithmetic_flags(), 0, &result, input0);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -407,8 +425,9 @@ void SSextI32I8Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_sext_i32_i8(wf.cu().arithmetic_flags(), 0, &result, input0);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_sext_i32_i8(wf.cu().arithmetic_flags(), 0, &result, input0);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -423,8 +442,9 @@ void SSextI32I16Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_sext_i32_i16(wf.cu().arithmetic_flags(), 0, &result, input0);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_sext_i32_i16(wf.cu().arithmetic_flags(), 0, &result, input0);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -439,8 +459,8 @@ void SBitset0B32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_bitset0_b32(wf.cu().arithmetic_flags(), 0, &result, bit);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_bitset0_b32(wf.cu().arithmetic_flags(), 0, &result, bit);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -455,8 +475,8 @@ void SBitset0B64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_bitset0_b64(wf.cu().arithmetic_flags(), 0, &result, bit);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_bitset0_b64(wf.cu().arithmetic_flags(), 0, &result, bit);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -471,8 +491,8 @@ void SBitset1B32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_bitset1_b32(wf.cu().arithmetic_flags(), 0, &result, bit);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_bitset1_b32(wf.cu().arithmetic_flags(), 0, &result, bit);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -487,8 +507,8 @@ void SBitset1B64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_bitset1_b64(wf.cu().arithmetic_flags(), 0, &result, bit);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_bitset1_b64(wf.cu().arithmetic_flags(), 0, &result, bit);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -501,8 +521,8 @@ void SGetpcB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_getpc_b64(wf.cu().arithmetic_flags(), 0, &result, wf.pc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_getpc_b64(wf.cu().arithmetic_flags(), 0, &result, wf.pc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -546,9 +566,9 @@ void SAndSaveexecB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_and_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result, input,
-                                                 exec_mask, &new_exec, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_and_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result,
+                                                          input, exec_mask, &new_exec, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -567,9 +587,9 @@ void SOrSaveexecB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_or_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result, input,
-                                                exec_mask, &new_exec, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_or_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result,
+                                                         input, exec_mask, &new_exec, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -588,9 +608,9 @@ void SXorSaveexecB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_xor_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result, input,
-                                                 exec_mask, &new_exec, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_xor_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result,
+                                                          input, exec_mask, &new_exec, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -609,9 +629,9 @@ void SAndn2SaveexecB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_andn2_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result, input,
-                                                   exec_mask, &new_exec, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_andn2_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result,
+                                                            input, exec_mask, &new_exec, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -630,9 +650,9 @@ void SOrn2SaveexecB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_orn2_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result, input,
-                                                  exec_mask, &new_exec, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_orn2_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result,
+                                                           input, exec_mask, &new_exec, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -651,9 +671,9 @@ void SNandSaveexecB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_nand_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result, input,
-                                                  exec_mask, &new_exec, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_nand_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result,
+                                                           input, exec_mask, &new_exec, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -672,9 +692,9 @@ void SNorSaveexecB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_nor_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result, input,
-                                                 exec_mask, &new_exec, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_nor_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result,
+                                                          input, exec_mask, &new_exec, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -693,9 +713,9 @@ void SXnorSaveexecB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_xnor_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result, input,
-                                                  exec_mask, &new_exec, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_xnor_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result,
+                                                           input, exec_mask, &new_exec, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -713,8 +733,9 @@ void SQuadmaskB32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_quadmask_b32(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_quadmask_b32(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -731,8 +752,9 @@ void SQuadmaskB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_quadmask_b64(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_quadmask_b64(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -751,8 +773,8 @@ void SMovrelsB32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_mov_b32(wf.cu().arithmetic_flags(), 0, &result, input);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_mov_b32(wf.cu().arithmetic_flags(), 0, &result, input);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -770,8 +792,8 @@ void SMovrelsB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_mov_b64(wf.cu().arithmetic_flags(), 0, &result, input);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_mov_b64(wf.cu().arithmetic_flags(), 0, &result, input);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -792,8 +814,8 @@ void SMovreldB32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_mov_b32(wf.cu().arithmetic_flags(), 0, &result, input);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_mov_b32(wf.cu().arithmetic_flags(), 0, &result, input);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -814,8 +836,8 @@ void SMovreldB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_mov_b64(wf.cu().arithmetic_flags(), 0, &result, input);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_mov_b64(wf.cu().arithmetic_flags(), 0, &result, input);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -836,8 +858,9 @@ void SAbsI32Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_abs_i32(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status =
+      rj_internal_arith_s_abs_i32(wf.cu().arithmetic_flags(), 0, &result, input0, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -859,9 +882,9 @@ void SAndn1SaveexecB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_andn1_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result, input,
-                                                   exec_mask, &new_exec, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_andn1_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result,
+                                                            input, exec_mask, &new_exec, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -880,9 +903,9 @@ void SOrn1SaveexecB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_orn1_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result, input,
-                                                  exec_mask, &new_exec, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_orn1_saveexec_b64(wf.cu().arithmetic_flags(), 0, &result,
+                                                           input, exec_mask, &new_exec, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -901,9 +924,9 @@ void SAndn1WrexecB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_andn1_wrexec_b64(wf.cu().arithmetic_flags(), 0, &result, input,
-                                                 exec_mask, &new_exec, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_andn1_wrexec_b64(wf.cu().arithmetic_flags(), 0, &result,
+                                                          input, exec_mask, &new_exec, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -922,9 +945,9 @@ void SAndn2WrexecB64Sop1::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_andn2_wrexec_b64(wf.cu().arithmetic_flags(), 0, &result, input,
-                                                 exec_mask, &new_exec, &scc);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_andn2_wrexec_b64(wf.cu().arithmetic_flags(), 0, &result,
+                                                          input, exec_mask, &new_exec, &scc);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -942,8 +965,8 @@ void SBitreplicateB64B32Sop1::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   const int status =
-      rj_arith_s_bitreplicate_b64_b32(wf.cu().arithmetic_flags(), 0, &result, input0);
-  if (status != RJ_ARITH_SUCCESS) {
+      rj_internal_arith_s_bitreplicate_b64_b32(wf.cu().arithmetic_flags(), 0, &result, input0);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;

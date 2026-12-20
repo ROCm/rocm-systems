@@ -46,6 +46,14 @@ ncclResult_t ncclRunRasDiagnostics(struct ncclComm* comm) {
   return ncclSuccess;
 }
 
+void ncclRasCommExpectDiagnostics(struct ncclComm* comm) {
+  (void)comm;
+}
+
+void ncclRasCommWaitDiagnostics(const struct ncclComm* comm) {
+  (void)comm;
+}
+
 ncclResult_t ncclRasCommFini(const struct ncclComm* comm) {
   (void)comm;
   return ncclSuccess;
@@ -170,6 +178,14 @@ ncclResult_t ncclGinRegister(struct ncclComm* comm, void* address, size_t size,
   return ncclSuccess;
 }
 
+ncclResult_t rcclGinRegisterMultiSeg(
+  struct ncclComm* comm, void* address, size_t size,
+  void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+  ncclGinWindow_t ginDevWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+  uint32_t ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS], int winFlags, int memType) {
+  return ncclGinRegister(comm, address, size, ginHostWins, ginDevWins, ginWinGenerations, winFlags, true, memType);
+}
+
 ncclResult_t ncclGinDeregister(struct ncclComm* comm,
                                void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
                                uint32_t const ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS]) {
@@ -291,6 +307,13 @@ ncclResult_t ncclProfilerStartCollApiEvent(struct ncclInfo* info, bool isGraphCa
 }
 
 ncclResult_t ncclProfilerStopCollApiEvent(void) {
+  return ncclSuccess;
+}
+
+ncclResult_t ncclProfilerStartP2pCollApiEvent(struct ncclInfo* info, bool isGraphCaptured, bool* started) {
+  (void)info;
+  (void)isGraphCaptured;
+  *started = false;
   return ncclSuccess;
 }
 
@@ -430,6 +453,24 @@ ncclResult_t ncclProfilerPostPlanWork(struct ncclComm* comm, struct ncclKernelPl
 void ncclProfilerReserveSymCounters(struct ncclComm* comm, struct ncclKernelPlan* plan) {
   (void)comm;
   (void)plan;
+}
+
+/* Addon Collective profiler stubs */
+ncclResult_t ncclProfilerStartAddonEvent(struct ncclInfo* info, bool isGraphCaptured,
+                                         struct ncclProfilerEventRef* groupEventHandle,
+                                         struct ncclProfilerEventRef* collEventHandle) {
+  (void)info;
+  (void)isGraphCaptured;
+  if (groupEventHandle) memset(groupEventHandle, 0, sizeof(*groupEventHandle));
+  if (collEventHandle) memset(collEventHandle, 0, sizeof(*collEventHandle));
+  return ncclSuccess;
+}
+
+ncclResult_t ncclProfilerStopAddonEvent(struct ncclProfilerEventRef* groupEventHandle,
+                                        struct ncclProfilerEventRef* collEventHandle) {
+  (void)groupEventHandle;
+  (void)collEventHandle;
+  return ncclSuccess;
 }
 
 /* CE profiler stubs (ncclCeCollArgs / ncclCeBatchOpsParams forward-declared in profiler.h) */

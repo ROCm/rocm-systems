@@ -40,7 +40,8 @@ target_link_libraries(rdc_race_tests PRIVATE GTest::gtest Threads::Threads)
 add_test(NAME rdc_race_tests COMMAND rdc_race_tests)
 
 # Each race test adds its test file and the RDC sources it drives below, in a
-# target_sources() block of its own.
+# target_sources() block of its own. The first block adds the other include
+# directories RDC's sources need, so a later block need not add them again.
 
 # RdcPolicyImpl calls policy callbacks without its policy lock (rdcd's policy
 # streams rely on it). Compiles RdcPolicyImpl.cc with fakes for what it calls.
@@ -51,3 +52,46 @@ target_sources(
         ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcPolicyImpl.cc
 )
 target_include_directories(rdc_race_tests PRIVATE ${PROJECT_SOURCE_DIR} ${AMD_SMI_INCLUDE_DIR})
+
+# RdcModuleMgrImpl makes its telemetry and diagnostic modules on first use, and
+# rdcd's clients can ask for them from several threads at once. Compiles the
+# module manager, the two modules it makes, the library loader and the logger,
+# with stand-ins for the AMD SMI, ROCr and ROCp modules in the test file; CMake
+# compiles a source that another block lists too only once.
+target_sources(
+    rdc_race_tests
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_module_mgr_race.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcModuleMgrImpl.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcTelemetryModule.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcDiagnosticModule.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/bootstrap/src/RdcLibraryLoader.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/bootstrap/src/RdcLogger.cc
+)
+target_link_libraries(rdc_race_tests PRIVATE ${CMAKE_DL_LIBS})
+
+# RdcWatchTableImpl checks for a job and enters it as one step, and the cache
+# removes stopped jobs to make room while other threads read job stats.
+# Compiles the watch table, the cache manager and the logger with fakes for
+# what they call.
+target_sources(
+    rdc_race_tests
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_job_limits.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcWatchTableImpl.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcCacheManagerImpl.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/bootstrap/src/RdcLogger.cc
+)
+
+# RdcConfigSettingsImpl starts its monitoring thread with the first setting and
+# joins it only when it is destroyed, while sets and clears of several groups
+# come from several threads. Compiles the config settings and the logger with
+# fakes for what they call; CMake compiles a source that another block lists
+# too only once.
+target_sources(
+    rdc_race_tests
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/test_config_race.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcConfigSettingsImpl.cc
+        ${PROJECT_SOURCE_DIR}/rdc_libs/bootstrap/src/RdcLogger.cc
+)

@@ -48,7 +48,8 @@ inline double fp64_flush_denorm(double value) {
 }
 
 // FP64 ADD/MUL/FMA return the first NaN source in operand order, quieted unless quiet_snan is
-// clear. An invalid FMA product (0 * infinity) gives the default NaN even when the addend is a NaN.
+// clear. Invalid operations (+Inf + -Inf, 0 * +-Inf) return the architectural default NaN
+// (0xfff8000000000000) even when the FMA addend is a NaN or host arithmetic produces +qNaN.
 // Host arithmetic may commute its operands, so its NaN choice is replaced; other results are kept.
 template <bool Fma>
 inline double fp64_nan_priority(double value, double x, double y, double z = 0,
@@ -70,6 +71,9 @@ inline double fp64_nan_priority(double value, double x, double y, double z = 0,
     if ((zb & 0x7fffffffffffffffULL) > infinity) {
       return as_double(zb | quiet);
     }
+  }
+  if ((double_bits(value) & 0x7fffffffffffffffULL) > infinity) {
+    return as_double(0xfff8000000000000ULL);
   }
   return value;
 }
@@ -100,10 +104,10 @@ inline double fp64_rndne(double value) {
 // Each FP64 lane is split into low/high words in two independent VGPR buffers.
 inline double fp64_input(const uint32_t *const *v, int lane, uint32_t mode) {
   uint64_t bits = v[0][lane] | (uint64_t(v[1][lane]) << 32);
-  if (mode & RJ_ARITH_ALU_ABS_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_ABS_A) {
     bits &= 0x7fffffffffffffffULL;
   }
-  if (mode & RJ_ARITH_ALU_NEG_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
     bits ^= 0x8000000000000000ULL;
   }
   return as_double(bits);
@@ -120,7 +124,7 @@ inline double fp64_native_math_output(double value, uint32_t mode) {
       value = 0;
     }
   }
-  if (mode & RJ_ARITH_ALU_CLAMP) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     value = !(value > 0) ? 0 : value > 1 ? 1 : value;
   }
   return value;
@@ -158,7 +162,7 @@ inline double fp64_output(double value, uint32_t instruction_flags, unsigned rou
     raw = 0;
   }
   value = as_double(raw);
-  if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+  if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
     value = !(value > 0) ? 0 : value > 1 ? 1 : value;
   }
   return value;

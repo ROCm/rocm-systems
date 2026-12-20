@@ -26,9 +26,6 @@ void fp8_conversion_x86_64_v4(uint32_t exec_mask, unsigned shift, uint32_t *cons
     if (policy == Fp8WidenPolicy::Gfx942) {
       return widen_fp8<Bf8, false, true>(value);
     }
-    if (policy == Fp8WidenPolicy::Gfx950) {
-      return widen_fp8<Bf8, false>(value);
-    }
     return widen_fp8<Bf8, true>(value);
   };
   for (int lane = 0; lane < 32; lane += 16) {
@@ -41,12 +38,16 @@ void fp8_conversion_x86_64_v4(uint32_t exec_mask, unsigned shift, uint32_t *cons
       auto half = [flags](__m512i value) {
         auto result = _mm512_cvtepu16_epi32(_mm512_cvt_roundps_ph(
             _mm512_castsi512_ps(value), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC));
-        if (flags & RJ_ARITH_FP16_OVFL) {
+        if (flags & RJ_INTERNAL_ARITH_FP16_OVFL) {
           auto magnitude = _mm512_and_si512(value, _mm512_set1_epi32(0x7fffffff));
           auto finite = _mm512_cmpgt_epi32_mask(_mm512_set1_epi32(0x7f800000), magnitude);
           auto overflow = _mm512_cmpeq_epi32_mask(
               _mm512_and_si512(result, _mm512_set1_epi32(0x7fff)), _mm512_set1_epi32(0x7c00));
           result = _mm512_mask_sub_epi32(result, finite & overflow, result, _mm512_set1_epi32(1));
+        }
+        if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+          auto subnormal = _mm512_testn_epi32_mask(result, _mm512_set1_epi32(0x7c00));
+          result = _mm512_mask_and_epi32(result, subnormal, result, _mm512_set1_epi32(0x8000));
         }
         return result;
       };
@@ -57,7 +58,7 @@ void fp8_conversion_x86_64_v4(uint32_t exec_mask, unsigned shift, uint32_t *cons
         low = _mm512_or_si512(low, _mm512_slli_epi32(high, 16));
       } else {
         auto old = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(d[0] + lane));
-        bool high = mode & RJ_ARITH_ALU_HIGH_D;
+        bool high = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D;
         auto keep = _mm512_set1_epi32(high ? 0xffff : int(0xffff0000U));
         low = _mm512_or_si512(_mm512_and_si512(old, keep), high ? _mm512_slli_epi32(low, 16) : low);
       }

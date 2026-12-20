@@ -8,7 +8,7 @@
 #include "rocjitsu/kmd/linux/memory_backing.h"
 #include "rocjitsu/kmd/linux/rpc.h"
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
-#include "rocjitsu/vm/fabric_endpoint.h"
+#include "rocjitsu/vm/peer_memory_fabric.h"
 #include "rocjitsu/vm/rj_vm.h"
 #include "rocjitsu/vm/rj_vm_impl.h"
 #include "rocjitsu/vm/soc.h"
@@ -37,7 +37,6 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
-#include <system_error>
 #include <thread>
 #include <unistd.h>
 #include <utility>
@@ -162,7 +161,7 @@ bool validate_ioctl_payload(uint32_t command, const void *buffer, size_t buffer_
   return inline_size <= buffer_size - argument_size && argument_size + inline_size == buffer_size;
 }
 
-bool send_with_fd_exact(int socket, const void *data, size_t size, util::UniqueHandle fd) {
+bool send_with_fd_exact(int socket, const void *data, size_t size, const util::UniqueHandle &fd) {
   const int raw_fd = fd.get();
   ssize_t sent = 0;
   do {
@@ -181,7 +180,8 @@ bool send_with_fd_exact(int socket, const void *data, size_t size, util::UniqueH
 /// @details DBG_TRAP ENABLE sends three: the debugger's notifier, and the
 /// authorization the daemon needs to reach the debuggee's address space --
 /// /proc/<pid>/mem, plus the /proc/<pid> directory that pins the identity that
-/// fd belongs to. GEM_VA MAP sends its backing in the first slot instead.
+/// fd belongs to. GEM_VA MAP and DMA-BUF requests send their backing in the
+/// first slot instead.
 /// Ownership is RAII, so descriptors the VM declines to adopt are released
 /// with the request rather than leaked for the life of the connection.
 struct ReceivedFds {
@@ -192,9 +192,10 @@ struct ReceivedFds {
 
 bool receive_header_with_fds(int socket, RpcHeader *header, ReceivedFds *fds) {
   int received_fds[3] = {-1, -1, -1};
-  size_t received_fd_count = std::size(received_fds);
+  size_t received_fd_count;
   ssize_t header_bytes = 0;
   do {
+    received_fd_count = std::size(received_fds);
     header_bytes = rpc_recv_msg(socket, header, sizeof(*header), received_fds, &received_fd_count);
   } while (header_bytes < 0 && errno == EINTR);
   if (received_fd_count > 0) {
@@ -268,31 +269,23 @@ public:
   ClientSession(int client_fd, rj_daemon_t *daemon)
       : client_fd_(client_fd), daemon_(daemon), client_pid_(peer_pid_for_socket(client_fd)) {}
 
-  ~ClientSession() {
-    try {
-      close_device();
-    } catch (...) {
-    }
-  }
+  ~ClientSession() { close_device(); }
 
   ClientSession(const ClientSession &) = delete;
   ClientSession &operator=(const ClientSession &) = delete;
 
   void run(std::stop_token stop) {
-    try {
-      while (!stop.stop_requested() && !daemon_->stop_requested.load(std::memory_order_acquire)) {
-        RpcHeader header{};
-        ReceivedFds input_fds;
-        if (!receive_header_with_fds(client_fd_, &header, &input_fds)) {
-          break;
-        }
-
-        if (header.reserved != 0 ||
-            handle_request(header, input_fds) == RequestDisposition::Disconnect) {
-          break;
-        }
+    while (!stop.stop_requested() && !daemon_->stop_requested.load(std::memory_order_acquire)) {
+      RpcHeader header{};
+      ReceivedFds input_fds;
+      if (!receive_header_with_fds(client_fd_, &header, &input_fds)) {
+        break;
       }
-    } catch (...) {
+
+      if (header.reserved != 0 ||
+          handle_request(header, input_fds) == RequestDisposition::Disconnect) {
+        break;
+      }
     }
     close_device();
   }
@@ -306,6 +299,35 @@ private:
   };
 
   RequestDisposition handle_request(const RpcHeader &header, ReceivedFds &input_fds) {
+    if (delivery_) {
+      const bool abort = header.opcode == RPC_ABORT_ALLOCATION;
+      if ((!abort && header.opcode != RPC_ACCEPT_ALLOCATION) ||
+          delivery_->id != header.request_id || header.payload_bytes != 0 || header.result != 0 ||
+          input_fds.notifier || input_fds.target_mem || input_fds.target_proc)
+        return RequestDisposition::Disconnect;
+      auto *driver = daemon_->vm->vm->driver();
+      RpcHeader reply = header;
+      uint32_t flags = 0;
+      if (delivery_->render_pages) {
+        if (driver->finish_render_view(process_id_, delivery_->handle, delivery_->render_pages,
+                                       abort) != 0)
+          return RequestDisposition::Disconnect;
+      } else if (delivery_->exported) {
+        if (!abort) {
+          reply.result = driver->accept_dmabuf_export(process_id_, delivery_->handle,
+                                                      delivery_->exported.get(), flags);
+          if (reply.result == 0)
+            reply.payload_bytes = sizeof(flags);
+        }
+      } else if (driver->finish_allocation_delivery(process_id_, delivery_->handle, abort,
+                                                    allocation_session_) != 0) {
+        return RequestDisposition::Disconnect;
+      }
+      delivery_.reset();
+      const bool sent = rpc_send_exact(client_fd_, &reply, sizeof(reply)) &&
+                        (!reply.payload_bytes || rpc_send_exact(client_fd_, &flags, sizeof(flags)));
+      return sent ? RequestDisposition::Continue : RequestDisposition::Disconnect;
+    }
     switch (header.opcode) {
     case RPC_HANDSHAKE:
       return handle_handshake(header, input_fds);
@@ -322,7 +344,8 @@ private:
     case RPC_GEM_VA:
       return handle_gem_va(header, input_fds);
     case RPC_QUERY_MTYPE:
-      return handle_query_mtype(header, input_fds);
+    case RPC_CHECK_ALLOCATION:
+      return handle_query(header, input_fds);
     default:
       return RequestDisposition::Disconnect;
     }
@@ -429,19 +452,35 @@ private:
     response.result = reinterpret_cast<void *>(map.mapped_addr) == MAP_FAILED ? -map.map_errno : 0;
     response.payload_bytes = sizeof(RpcMmapResponse);
     RpcMmapResponse map_response{.mapped_addr = map.mapped_addr};
-    uint8_t response_buffer[sizeof(response) + sizeof(map_response)];
-    std::memcpy(response_buffer, &response, sizeof(response));
-    std::memcpy(response_buffer + sizeof(response), &map_response, sizeof(map_response));
-
     rj_handle_t backing_fd = -1;
-    if (rj_vm_dup_shared_mem_as(daemon_->vm, process_id_, request.offset, &backing_fd) !=
-        ROCJITSU_STATUS_SUCCESS) {
+    if (response.result == 0 && rj_vm_dup_shared_mem_as(daemon_->vm, process_id_, request.offset,
+                                                        &backing_fd) != ROCJITSU_STATUS_SUCCESS) {
       return RequestDisposition::Disconnect;
     }
     util::UniqueHandle backing_memory(backing_fd);
+    const auto offset = static_cast<uint64_t>(request.offset);
+    if (response.result == 0 && (offset >> 62) == 0) {
+      const uint64_t handle = offset >> 12;
+      const uint64_t pages = request.length ? (request.length - 1) / ::getpagesize() + 1 : 0;
+      const int initial = daemon_->vm->vm->driver()->begin_render_view(
+          process_id_, handle, pages, (request.flags & MAP_FIXED) ? request.addr : 0,
+          map_response.first_new_page, allocation_session_);
+      if (initial < 0) {
+        response.result = initial;
+        backing_memory = {};
+      } else if (initial > 0) {
+        if (initial == static_cast<int>(RenderOffer::Check))
+          map_response.first_new_page |= RpcMmapResponse::kCheckOnly;
+        delivery_.emplace(header.request_id, handle);
+        delivery_->render_pages = pages;
+      }
+    }
+    uint8_t response_buffer[sizeof(response) + sizeof(map_response)];
+    std::memcpy(response_buffer, &response, sizeof(response));
+    std::memcpy(response_buffer + sizeof(response), &map_response, sizeof(map_response));
     const bool sent = backing_memory
                           ? send_with_fd_exact(client_fd_, response_buffer, sizeof(response_buffer),
-                                               std::move(backing_memory))
+                                               backing_memory)
                           : rpc_send_exact(client_fd_, response_buffer, sizeof(response_buffer));
     return sent ? RequestDisposition::Continue : RequestDisposition::Disconnect;
   }
@@ -540,6 +579,8 @@ private:
             });
         if (forbidden_overlap) {
           response.result = -EINVAL;
+        } else if (const int error = authorize_gem_token(input_fds.notifier.get())) {
+          response.result = -error;
         } else {
           // Build the post-replacement intervals before touching PTEs. A
           // failed backing mmap or page-table admission leaves both old
@@ -561,9 +602,9 @@ private:
             }
           }
           auto mapping_lock = host_mapping_lock().lock_exclusive();
-          void *host = map_memory_backing(nullptr, request.map_size, PROT_READ | PROT_WRITE,
-                                          MAP_SHARED, input_fds.notifier.get(),
-                                          static_cast<off_t>(request.offset_in_bo));
+          void *host =
+              map_gem_backing(nullptr, request.map_size, PROT_READ | PROT_WRITE, MAP_SHARED,
+                              input_fds.notifier.get(), static_cast<off_t>(request.offset_in_bo));
           mapping_lock.unlock();
           if (host == MAP_FAILED) {
             response.result = -errno;
@@ -634,21 +675,37 @@ private:
                                                                    : RequestDisposition::Disconnect;
   }
 
-  RequestDisposition handle_query_mtype(const RpcHeader &header, const ReceivedFds &input_fds) {
+  uint64_t allocation_size(uint64_t handle, bool pending) const {
+    auto proc = daemon_->vm->vm->driver()->find_process(process_id_);
+    if (!proc)
+      return 0;
+    std::lock_guard lock(proc->alloc_mutex_);
+    const auto it = proc->allocations_.find(handle);
+    if (it == proc->allocations_.end() || it->second.pending_delivery != pending)
+      return 0;
+    return it->second.size;
+  }
+
+  RequestDisposition handle_query(const RpcHeader &header, const ReceivedFds &input_fds) {
     if (process_id_ == 0 || header.payload_bytes != sizeof(RpcQueryMtypeRequest) ||
         input_fds.notifier || input_fds.target_mem || input_fds.target_proc) {
       return RequestDisposition::Disconnect;
     }
-    RpcQueryMtypeRequest request{};
-    if (!rpc_recv_exact(client_fd_, &request, sizeof(request))) {
+    uint64_t key = 0;
+    static_assert(sizeof(key) == sizeof(RpcQueryMtypeRequest));
+    if (!rpc_recv_exact(client_fd_, &key, sizeof(key))) {
       return RequestDisposition::Disconnect;
     }
     RpcHeader response{};
     response.opcode = header.opcode;
     response.request_id = header.request_id;
-    const auto access = daemon_->vm->soc->gpu_vm().snapshot_vmid(process_id_);
-    const auto mtype = access ? access->query_mtype(request.va_address) : std::nullopt;
-    response.result = mtype ? static_cast<int>(*mtype) : -ENOENT;
+    if (header.opcode == RPC_CHECK_ALLOCATION) {
+      response.result = allocation_size(key, false) != 0;
+    } else {
+      const auto access = daemon_->vm->soc->gpu_vm().snapshot_vmid(process_id_);
+      const auto mtype = access ? access->query_mtype(key) : std::nullopt;
+      response.result = mtype ? static_cast<int>(*mtype) : -ENOENT;
+    }
     return rpc_send_exact(client_fd_, &response, sizeof(response)) ? RequestDisposition::Continue
                                                                    : RequestDisposition::Disconnect;
   }
@@ -670,6 +727,17 @@ private:
       return RequestDisposition::Disconnect;
     }
 
+    // Only the transferred descriptor identifies the backing in this process.
+    // IMPORT_DMABUF keeps its own duplicate. Reply with the original input fd.
+    auto *dmabuf_fd = ioctl_dmabuf_input_fd(request->ioctl_cmd, arguments);
+    uint32_t client_fd = 0;
+    if (dmabuf_fd) {
+      if (!input_fds.notifier || input_fds.target_mem || input_fds.target_proc) {
+        return RequestDisposition::Disconnect;
+      }
+      client_fd = std::exchange(*dmabuf_fd, static_cast<uint32_t>(input_fds.notifier.get()));
+    }
+
     rj_vm_cmd_t command{};
     command.cmd = request->ioctl_cmd;
     command.buf = arguments;
@@ -683,6 +751,9 @@ private:
     if (rj_vm_execute_as(daemon_->vm, process_id_, &command) != ROCJITSU_STATUS_SUCCESS) {
       return RequestDisposition::Disconnect;
     }
+    if (dmabuf_fd) {
+      *dmabuf_fd = client_fd;
+    }
     // The VM clears each handle it took ownership of; drop ours to match, so
     // RAII does not close a descriptor the debug session now owns.
     if (command.in_handle < 0) {
@@ -691,16 +762,28 @@ private:
     if (command.in_mem_handle < 0) {
       static_cast<void>(input_fds.target_mem.release());
     }
-    // EXPORT_DMABUF returns a new descriptor in the daemon's fd table. Own it
-    // immediately, including on an invalid reply or a failed socket send.
-    util::UniqueHandle exported_dmabuf;
-    uint32_t export_mapping_flags = 0;
+    if (command.result == 0) {
+      switch (canonical_ioctl_request(command.cmd)) {
+      case AMDKFD_IOC_ALLOC_MEMORY_OF_GPU:
+        delivery_.emplace(header.request_id,
+                          static_cast<kfd_ioctl_alloc_memory_of_gpu_args *>(command.buf)->handle);
+        break;
+      case AMDKFD_IOC_IPC_IMPORT_HANDLE:
+        delivery_.emplace(header.request_id,
+                          static_cast<kfd_ioctl_ipc_import_handle_args *>(command.buf)->handle);
+        break;
+      default:
+        break;
+      }
+      if (delivery_ && command.shared_handle < 0)
+        return RequestDisposition::Disconnect;
+    }
     if (canonical_ioctl_request(command.cmd) == AMDKFD_IOC_EXPORT_DMABUF && command.result == 0) {
-      const auto *export_args = static_cast<kfd_ioctl_export_dmabuf_args *>(command.buf);
-      export_mapping_flags =
-          daemon_->vm->vm->driver()->mapping_flags_for_handle(process_id_, export_args->handle);
-      exported_dmabuf = util::UniqueHandle(export_args->dmabuf_fd);
-      if (!exported_dmabuf) {
+      const auto *args = static_cast<kfd_ioctl_export_dmabuf_args *>(command.buf);
+      // Hold the same open file description through acknowledgement.
+      delivery_.emplace(header.request_id, args->handle, util::UniqueHandle(args->dmabuf_fd));
+      if (!delivery_->exported) {
+        delivery_.reset();
         return RequestDisposition::Disconnect;
       }
     }
@@ -712,47 +795,37 @@ private:
     response.opcode = RPC_IOCTL;
     response.request_id = header.request_id;
     response.result = command.result;
-    response.payload_bytes =
-        static_cast<uint32_t>(command.buf_size + (exported_dmabuf ? sizeof(uint32_t) : 0));
+    response.payload_bytes = static_cast<uint32_t>(command.buf_size);
 
     bool sent = false;
-    if (exported_dmabuf) {
+    if (delivery_) {
+      response.opcode = RPC_ACCEPT_ALLOCATION;
+      util::UniqueHandle owned_shared;
+      if (!delivery_->exported) {
+        // The offset may be shared by several doorbell allocations.
+        const int shared_fd =
+            daemon_->vm->vm->driver()->dup_pending_backing(process_id_, delivery_->handle);
+        if (shared_fd < 0)
+          return RequestDisposition::Disconnect;
+        owned_shared = util::UniqueHandle(shared_fd);
+      }
+      uint64_t ipc_size = 0;
+      if (command.cmd == AMDKFD_IOC_IPC_IMPORT_HANDLE) {
+        ipc_size = allocation_size(delivery_->handle, true);
+        if (!ipc_size)
+          return RequestDisposition::Disconnect;
+        response.payload_bytes += sizeof(ipc_size);
+      }
       std::vector<uint8_t> response_buffer(sizeof(response) + response.payload_bytes);
-      std::memcpy(response_buffer.data(), &response, sizeof(response));
-      std::memcpy(response_buffer.data() + sizeof(response), command.buf, command.buf_size);
-      std::memcpy(response_buffer.data() + sizeof(response) + command.buf_size,
-                  &export_mapping_flags, sizeof(export_mapping_flags));
-      sent = send_with_fd_exact(client_fd_, response_buffer.data(), response_buffer.size(),
-                                std::move(exported_dmabuf));
-    } else if (command.shared_handle >= 0) {
-      // shared_handle is borrowed by the VM. Resolve the allocation by its
-      // mmap offset and duplicate under the KFD allocation lock, so FREE or
-      // CLOSE cannot recycle its fd before SCM_RIGHTS takes a reference.
-      int64_t shared_offset = 0;
-      switch (canonical_ioctl_request(command.cmd)) {
-      case AMDKFD_IOC_ALLOC_MEMORY_OF_GPU:
-        shared_offset = static_cast<kfd_ioctl_alloc_memory_of_gpu_args *>(command.buf)->mmap_offset;
-        break;
-      case AMDKFD_IOC_IPC_IMPORT_HANDLE:
-        shared_offset = static_cast<kfd_ioctl_ipc_import_handle_args *>(command.buf)->mmap_offset;
-        break;
-      default:
-        return RequestDisposition::Disconnect;
-      }
-      rj_handle_t shared_fd = -1;
-      if (rj_vm_dup_shared_mem_as(daemon_->vm, process_id_, shared_offset, &shared_fd) !=
-              ROCJITSU_STATUS_SUCCESS ||
-          shared_fd < 0) {
-        return RequestDisposition::Disconnect;
-      }
-      util::UniqueHandle owned_shared(shared_fd);
-      std::vector<uint8_t> response_buffer(sizeof(response) + command.buf_size);
+      if (ipc_size)
+        std::memcpy(response_buffer.data() + sizeof(response) + command.buf_size, &ipc_size,
+                    sizeof(ipc_size));
       std::memcpy(response_buffer.data(), &response, sizeof(response));
       if (command.buf_size > 0) {
         std::memcpy(response_buffer.data() + sizeof(response), command.buf, command.buf_size);
       }
       sent = send_with_fd_exact(client_fd_, response_buffer.data(), response_buffer.size(),
-                                std::move(owned_shared));
+                                delivery_->exported ? delivery_->exported : owned_shared);
     } else {
       sent = rpc_send_exact(client_fd_, &response, sizeof(response)) &&
              (command.buf_size == 0 || rpc_send_exact(client_fd_, command.buf, command.buf_size));
@@ -761,35 +834,43 @@ private:
   }
 
   int close_device() {
+    if (delivery_) {
+      // Another session may still own the process after this one disconnects.
+      // Only an explicit accept advances the prefix. Session expiry
+      // prevents siblings from reinitializing an incomplete view.
+      if (delivery_->render_pages)
+        (void)daemon_->vm->vm->driver()->finish_render_view(process_id_, delivery_->handle,
+                                                            delivery_->render_pages, true);
+      else if (!delivery_->exported)
+        (void)daemon_->vm->vm->driver()->finish_allocation_delivery(process_id_, delivery_->handle,
+                                                                    true);
+      delivery_.reset();
+    }
     if (process_id_ == 0) {
       return 0;
     }
-    try {
-      if (auto *driver = daemon_->vm->vm->driver()) {
-        if (auto transaction = driver->begin_gem_va_transaction(process_id_)) {
-          for (size_t index = 0; index < gem_va_mappings_.size();) {
-            const auto mapping = gem_va_mappings_[index];
-            if (!transaction->unmap(mapping.va_address, mapping.map_size, mapping.drm_file_id)) {
-              ++index;
-              continue;
-            }
-            gem_va_mappings_.erase(gem_va_mappings_.begin() + index);
-            if (std::ranges::none_of(gem_va_mappings_, [&](const GemVaMapping &entry) {
-                  return entry.backing.get() == mapping.backing.get();
-                })) {
-              transaction->release_backing(mapping.backing.get());
-            }
+    if (auto *driver = daemon_->vm->vm->driver()) {
+      if (auto transaction = driver->begin_gem_va_transaction(process_id_)) {
+        for (size_t index = 0; index < gem_va_mappings_.size();) {
+          const auto mapping = gem_va_mappings_[index];
+          if (!transaction->unmap(mapping.va_address, mapping.map_size, mapping.drm_file_id)) {
+            ++index;
+            continue;
+          }
+          gem_va_mappings_.erase(gem_va_mappings_.begin() + index);
+          if (std::ranges::none_of(gem_va_mappings_, [&](const GemVaMapping &entry) {
+                return entry.backing.get() == mapping.backing.get();
+              })) {
+            transaction->release_backing(mapping.backing.get());
           }
         }
       }
-    } catch (...) {
-      // A partial page-table mutation can throw. The process owns its backing
-      // until final close, which must still be attempted after that failure.
     }
     if (rj_vm_device_close(daemon_->vm, process_id_) != ROCJITSU_STATUS_SUCCESS) {
       return -(errno != 0 ? errno : EIO);
     }
     process_id_ = 0;
+    allocation_session_.reset();
     // The process retains any view whose explicit unmap failed until its last
     // close has removed the remaining PTEs, including across a close retry.
     gem_va_mappings_.clear();
@@ -800,6 +881,14 @@ private:
   rj_daemon_t *const daemon_;
   const rj_client_pid_t client_pid_;
   uint32_t process_id_ = 0;
+  struct Delivery {
+    uint32_t id;
+    uint64_t handle;
+    util::UniqueHandle exported{};
+    uint64_t render_pages = 0;
+  };
+  std::optional<Delivery> delivery_;
+  std::shared_ptr<AllocationSession> allocation_session_ = std::make_shared<AllocationSession>();
   std::vector<GemVaMapping> gem_va_mappings_;
 };
 
@@ -819,55 +908,57 @@ void accept_clients(rj_daemon_t *daemon, std::stop_token stop) {
   }
 
   struct ClientThread {
-    std::jthread thread;
+    pthread_t thread;
+    std::shared_ptr<std::atomic<bool>> complete;
+  };
+  struct ClientStart {
+    rj_daemon_t *daemon;
+    int fd;
     std::shared_ptr<std::atomic<bool>> complete;
   };
   std::vector<ClientThread> client_threads;
-  try {
-    while (!stop.stop_requested() && !daemon->stop_requested.load(std::memory_order_acquire)) {
-      std::erase_if(client_threads, [](const ClientThread &client) {
-        return client.complete->load(std::memory_order_acquire);
-      });
-
-      const int client_fd = accept4(daemon->listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
-      if (client_fd < 0) {
-        if (errno == EINTR) {
-          continue;
-        }
-        break;
+  while (!stop.stop_requested() && !daemon->stop_requested.load(std::memory_order_acquire)) {
+    std::erase_if(client_threads, [](const ClientThread &client) {
+      if (!client.complete->load(std::memory_order_acquire)) {
+        return false;
       }
-
-      {
-        std::lock_guard lock(daemon->clients_mutex);
-        daemon->client_fds.push_back(client_fd);
+      pthread_join(client.thread, nullptr);
+      return true;
+    });
+    const int client_fd = accept4(daemon->listen_fd, nullptr, nullptr, SOCK_CLOEXEC);
+    if (client_fd < 0) {
+      if (errno == EINTR) {
+        continue;
       }
-      try {
-        client_threads.reserve(client_threads.size() + 1);
-        auto complete = std::make_shared<std::atomic<bool>>(false);
-        std::jthread thread([daemon, client_fd, complete](std::stop_token client_stop) {
-          try {
-            handle_client(client_fd, daemon, client_stop);
-          } catch (...) {
-          }
-          close_client(daemon, client_fd);
-          complete->store(true, std::memory_order_release);
-        });
-        client_threads.push_back({std::move(thread), std::move(complete)});
-      } catch (...) {
-        close_client(daemon, client_fd);
-        throw;
-      }
+      break;
     }
-  } catch (...) {
-    mark_error(daemon);
+    {
+      std::lock_guard lock(daemon->clients_mutex);
+      daemon->client_fds.push_back(client_fd);
+    }
+    client_threads.reserve(client_threads.size() + 1);
+    auto complete = std::make_shared<std::atomic<bool>>(false);
+    auto start = std::make_unique<ClientStart>(ClientStart{daemon, client_fd, complete});
+    pthread_t thread;
+    const int started = pthread_create(
+        &thread, nullptr,
+        +[](void *argument) -> void * {
+          std::unique_ptr<ClientStart> state(static_cast<ClientStart *>(argument));
+          handle_client(state->fd, state->daemon, {});
+          close_client(state->daemon, state->fd);
+          state->complete->store(true, std::memory_order_release);
+          return nullptr;
+        },
+        start.get());
+    if (started != 0) {
+      close_client(daemon, client_fd);
+      break;
+    }
+    start.release();
+    client_threads.push_back({thread, std::move(complete)});
   }
-
   if (!daemon->stop_requested.load(std::memory_order_acquire)) {
     mark_error(daemon);
-  }
-
-  for (auto &client : client_threads) {
-    client.thread.request_stop();
   }
   {
     std::lock_guard lock(daemon->clients_mutex);
@@ -875,7 +966,9 @@ void accept_clients(rj_daemon_t *daemon, std::stop_token stop) {
       ::shutdown(fd, SHUT_RDWR);
     }
   }
-  client_threads.clear();
+  for (const ClientThread &client : client_threads) {
+    pthread_join(client.thread, nullptr);
+  }
 }
 
 void remove_owned_socket(const rj_daemon_t *daemon) {
@@ -891,7 +984,8 @@ rj_status_t teardown(rj_daemon_t *daemon) {
     daemon->status.store(RJ_DAEMON_STATUS_STOPPED, std::memory_order_release);
     return ROCJITSU_STATUS_SUCCESS;
   }
-  daemon->status.store(RJ_DAEMON_STATUS_STOPPING, std::memory_order_release);
+  const auto previous =
+      daemon->status.exchange(RJ_DAEMON_STATUS_STOPPING, std::memory_order_acq_rel);
   daemon->status.notify_all();
   interrupt_transport(daemon);
   // Wake clients blocked inside an infinite-timeout device operation before
@@ -908,13 +1002,15 @@ rj_status_t teardown(rj_daemon_t *daemon) {
   }
   remove_owned_socket(daemon);
 
-  rj_vm_request_exit(daemon->vm, "daemon shutdown");
+  // mark_error() already requested an interrupt. Producers may have stopped.
+  if (previous != RJ_DAEMON_STATUS_ERROR)
+    rocjitsu::request_vm_shutdown(daemon->vm, "daemon shutdown");
   daemon->engine_thread.request_stop();
   if (daemon->engine_thread.joinable()) {
     daemon->engine_thread.join();
   }
   if (daemon->trace_fabric_effects) {
-    auto *fabric = daemon->vm->vm ? daemon->vm->vm->fabric_endpoint() : nullptr;
+    auto *fabric = daemon->vm->vm ? daemon->vm->vm->peer_memory_fabric() : nullptr;
     if (!fabric) {
       util::Logger::warn("kfd: fabric effect trace unavailable during teardown");
     } else {
@@ -1033,6 +1129,19 @@ rj_status_t bind_socket(rj_daemon_t *daemon) {
   return ROCJITSU_STATUS_SUCCESS;
 }
 
+// Fail before unwinding startup can join an engine that has not been stopped.
+void start_daemon_threads(rj_daemon_t *state) noexcept {
+  state->engine_thread = std::jthread([state] {
+    const rj_status_t run_status = rj_vm_run(state->vm, nullptr);
+    if (run_status != ROCJITSU_STATUS_SUCCESS ||
+        !state->stop_requested.load(std::memory_order_acquire)) {
+      mark_error(state);
+    }
+  });
+  state->accept_thread =
+      std::jthread([state](std::stop_token stop) { accept_clients(state, stop); });
+}
+
 } // namespace
 
 rj_status_t rj_daemon_start_with_options(const char *json, const char *socket_path,
@@ -1055,21 +1164,27 @@ rj_status_t rj_daemon_start_with_options(const char *json, const char *socket_pa
     return ROCJITSU_STATUS_INVALID_ARGUMENT;
   }
 
-  std::unique_ptr<rj_daemon_t> created;
-  try {
-    created = std::make_unique<rj_daemon_t>();
-    created->socket_path = socket_path;
-  } catch (const std::bad_alloc &) {
-    return ROCJITSU_STATUS_OUT_OF_RESOURCES;
-  }
+  auto created = std::make_unique<rj_daemon_t>();
+  created->socket_path = socket_path;
 
   rj_status_t status = rj_vm_create_from_string(json, RJ_VM_MODE_DAEMON, &created->vm);
   if (status != ROCJITSU_STATUS_SUCCESS) {
     return status;
   }
 
+  // A socket client must never fall through to host GPU discovery
+  // while sending KFD commands to this VM.
+  const auto &topology = created->vm->vm->driver()->topology();
+  if (topology.path().empty() || topology.drm_path().empty()) {
+    rj_vm_destroy(created->vm);
+    created->vm = nullptr;
+    return ROCJITSU_STATUS_ERROR;
+  }
+
+  created->vm->vm->driver()->stage_daemon_allocations();
+
   if (options && (options->flags & RJ_DAEMON_OPTION_TRACE_FABRIC_EFFECTS) != 0) {
-    auto *fabric = created->vm->vm ? created->vm->vm->fabric_endpoint() : nullptr;
+    auto *fabric = created->vm->vm ? created->vm->vm->peer_memory_fabric() : nullptr;
     const size_t capacity = options->fabric_trace_capacity == 0
                                 ? static_cast<size_t>(RJ_DAEMON_FABRIC_TRACE_MAX_CAPACITY)
                                 : options->fabric_trace_capacity;
@@ -1092,13 +1207,7 @@ rj_status_t rj_daemon_start_with_options(const char *json, const char *socket_pa
     return status;
   }
 
-  try {
-    status = bind_socket(created.get());
-  } catch (const std::bad_alloc &) {
-    status = ROCJITSU_STATUS_OUT_OF_RESOURCES;
-  } catch (...) {
-    status = ROCJITSU_STATUS_ERROR;
-  }
+  status = bind_socket(created.get());
   if (status != ROCJITSU_STATUS_SUCCESS) {
     rj_vm_destroy(created->vm);
     created->vm = nullptr;
@@ -1106,23 +1215,7 @@ rj_status_t rj_daemon_start_with_options(const char *json, const char *socket_pa
     return status;
   }
 
-  try {
-    created->engine_thread = std::jthread([state = created.get()] {
-      const rj_status_t run_status = rj_vm_run(state->vm, nullptr);
-      if (run_status != ROCJITSU_STATUS_SUCCESS ||
-          !state->stop_requested.load(std::memory_order_acquire)) {
-        mark_error(state);
-      }
-    });
-    created->accept_thread = std::jthread(
-        [state = created.get()](std::stop_token stop) { accept_clients(state, stop); });
-  } catch (const std::system_error &) {
-    teardown(created.get());
-    return ROCJITSU_STATUS_OUT_OF_RESOURCES;
-  } catch (const std::bad_alloc &) {
-    teardown(created.get());
-    return ROCJITSU_STATUS_OUT_OF_RESOURCES;
-  }
+  start_daemon_threads(created.get());
 
   rj_daemon_status_t expected = RJ_DAEMON_STATUS_STARTING;
   if (!created->status.compare_exchange_strong(expected, RJ_DAEMON_STATUS_RUNNING,

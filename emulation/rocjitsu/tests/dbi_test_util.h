@@ -125,7 +125,8 @@ inline constexpr uint32_t kProbeMarkerMovS6 = 0xbe860080u; // s_mov_b32 s6, 0
 
 inline uint32_t add_elf_name(std::vector<uint8_t> &names, std::string_view name) {
   const uint32_t offset = static_cast<uint32_t>(names.size());
-  names.insert(names.end(), name.begin(), name.end());
+  for (char byte : name)
+    names.push_back(static_cast<uint8_t>(byte));
   names.push_back('\0');
   return offset;
 }
@@ -195,7 +196,9 @@ inline std::vector<uint8_t> make_amdgpu_kernel_elf(
   Elf64_Ehdr ehdr{};
   std::memcpy(ehdr.e_ident, EI_MAGIC, EI_MAGIC_SIZE);
   ehdr.e_ident[EI_CLASS] = ELFCLASS64;
+  ehdr.e_ident[EI_DATA] = ELFDATA2LSB;
   ehdr.e_ident[EI_OSABI] = ELFOSABI_AMDGPU_HSA;
+  ehdr.e_ident[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
   ehdr.e_type = ET_DYN;
   ehdr.e_machine = EM_AMDGPU;
   ehdr.e_version = 1;
@@ -481,7 +484,9 @@ inline std::vector<uint8_t> make_amdgpu_two_kernel_elf(const std::vector<uint32_
   Elf64_Ehdr ehdr{};
   std::memcpy(ehdr.e_ident, EI_MAGIC, EI_MAGIC_SIZE);
   ehdr.e_ident[EI_CLASS] = ELFCLASS64;
+  ehdr.e_ident[EI_DATA] = ELFDATA2LSB;
   ehdr.e_ident[EI_OSABI] = ELFOSABI_AMDGPU_HSA;
+  ehdr.e_ident[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
   ehdr.e_type = ET_DYN;
   ehdr.e_machine = EM_AMDGPU;
   ehdr.e_version = 1;
@@ -639,7 +644,9 @@ inline std::vector<uint8_t> make_amdgpu_probe_elf(std::string_view symbol,
   Elf64_Ehdr ehdr{};
   std::memcpy(ehdr.e_ident, EI_MAGIC, EI_MAGIC_SIZE);
   ehdr.e_ident[EI_CLASS] = ELFCLASS64;
+  ehdr.e_ident[EI_DATA] = ELFDATA2LSB;
   ehdr.e_ident[EI_OSABI] = ELFOSABI_AMDGPU_HSA;
+  ehdr.e_ident[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
   ehdr.e_type = ET_REL;
   ehdr.e_machine = EM_AMDGPU;
   ehdr.e_version = 1;
@@ -761,6 +768,26 @@ inline std::optional<uint64_t> patched_entry_text_offset(const AmdGpuCodeObject 
     return std::nullopt;
   }
   return kernels.front().entry_text_offset;
+}
+
+/// @brief Byte offset in a patched `.text` where the Instrumentor's code-end
+///        padding starts: the trailing run of `s_nop 0` on CDNA2-4, or of
+///        `s_code_end` on GFX10 and later. CDNA1 has no padding.
+inline uint64_t code_end_offset(const std::vector<uint32_t> &text, rocjitsu::IsaFamily arch) {
+  constexpr uint32_t kSNop0 = 0xbf800000u;
+  constexpr uint32_t kSCodeEnd = 0xbf9f0000u;
+  if (arch == rocjitsu::IsaFamily::Cdna1) {
+    return text.size() * sizeof(uint32_t);
+  }
+  const uint32_t pad = arch == rocjitsu::IsaFamily::Cdna2 || arch == rocjitsu::IsaFamily::Cdna3 ||
+                               arch == rocjitsu::IsaFamily::Cdna4
+                           ? kSNop0
+                           : kSCodeEnd;
+  size_t end = text.size();
+  while (end > 0 && text[end - 1] == pad) {
+    --end;
+  }
+  return end * sizeof(uint32_t);
 }
 
 } // namespace rocjitsu::test

@@ -31,7 +31,7 @@ struct ParsedCodeSymbol {
     /// Whether the variable is immutable.
     is_const: bool,
     /// Kernel-argument segment size in bytes.
-    kernarg_size: u32,
+    kernarg_segment_size: u32,
     /// Kernel-argument segment alignment in bytes.
     kernarg_alignment: u32,
     /// Static group-memory requirement in bytes.
@@ -112,7 +112,7 @@ impl From<rocloader::Symbol> for ParsedCodeSymbol {
             segment: hsa_variable_segment(symbol.segment),
             alignment: symbol.alignment,
             is_const: symbol.is_const,
-            kernarg_size: symbol.kernarg_size,
+            kernarg_segment_size: symbol.kernarg_segment_size,
             kernarg_alignment: symbol.kernarg_alignment,
             group_size: symbol.group_size,
             private_size: symbol.private_size,
@@ -318,7 +318,7 @@ pub(crate) fn ensure_code_object_symbols(
                 alignment: symbol.alignment,
                 size: symbol.size,
                 is_const: symbol.is_const,
-                kernarg_size: symbol.kernarg_size,
+                kernarg_segment_size: symbol.kernarg_segment_size,
                 kernarg_alignment: symbol.kernarg_alignment,
                 group_size: symbol.group_size,
                 private_size: symbol.private_size,

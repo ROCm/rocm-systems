@@ -6,7 +6,7 @@
 ///        words for DBI observation and instruction replacement.
 ///
 /// This is the byte emitter; it owns SOPP branch math and basic plan
-/// well-formedness checks (original_size 4/8/12 when splicing, 4/8 when replaying
+/// well-formedness checks (original_size 4/8/12 when splicing or replaying
 /// the original, original_words count matches, requested branch ranges fit). It does not
 /// touch the ELF, own layout assignment, or enforce milestone-scoped restrictions
 /// (e.g. "only emit s_nop placeholder bodies" — that lives in the orchestrator
@@ -26,6 +26,8 @@
 #include <vector>
 
 namespace rocjitsu {
+
+enum class TrampolineBuildErrorCode { None, InvalidPlan, UnsupportedControlTransferRange };
 
 /// @brief Concrete instruction words placed before or after the optional
 ///        original in the trampoline. Declared clobbers are intentionally
@@ -88,7 +90,7 @@ struct TrampolinePlan {
   rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Invalid;
 
   uint64_t anchor_offset = 0;
-  uint32_t original_size = 0; // 4/8/12 for a splice; replaying the original requires 4/8.
+  uint32_t original_size = 0; // 4, 8 or 12 bytes for replay or splice.
   uint64_t trampoline_offset = 0;
   uint64_t return_target = 0; // Typically anchor_offset + original_size.
 
@@ -166,6 +168,9 @@ struct TrampolinePlan {
   /// restore being what it drops. The re-widen stays either way, since the probe
   /// may have narrowed EXEC while it ran.
   bool force_full_exec = false;
+  /// Emit eight full-mask V_NOPs before the first envelope VGPR access. The
+  /// orchestrator must first bound guest producers to the supported hazard table.
+  bool cdna5_valu_spacing = false;
 
   bool is_probe_call = false;    ///< True once plan_probe_call() populated these.
   uint16_t link_pair_base = 30;  ///< Return-link pair, derived from the probe cc.
@@ -234,16 +239,19 @@ public:
   /// @p error_out (if non-null) on:
   ///   - arch left at rocjitsu::IsaFamily::Invalid (caller forgot to set it)
   ///   - original_size zero or not dword aligned
-  ///   - original_size other than 4/8/12 when splicing the anchor
-  ///   - original_size other than 4/8 when relocating the original
+  ///   - original_size other than 4/8/12 when splicing or replaying the anchor
   ///   - original_words size mismatch with original_size
   ///   - A requested forward or return branch outside s_branch simm16 range
   ///
+  /// The optional error code distinguishes a representable branch that exceeds
+  /// hardware reach from malformed plans; callers must still treat other errors
+  /// as hard failures rather than infer recoverability from diagnostic text.
   /// The builder does not enforce milestone-scoped restrictions on body
   /// shape; the orchestrator decides what kind of plan to emit and calls
   /// validate_inline_nop_plan (in instrumentor.h) when appropriate.
-  [[nodiscard]] static std::optional<TrampolineBytes> build(const TrampolinePlan &plan,
-                                                            std::string *error_out = nullptr);
+  [[nodiscard]] static std::optional<TrampolineBytes>
+  build(const TrampolinePlan &plan, std::string *error_out = nullptr,
+        TrampolineBuildErrorCode *error_code = nullptr);
 
   /// @brief Select the probe-call envelope resources and record them on @p plan.
   ///
@@ -312,7 +320,8 @@ public:
   /// builder rejects the architecture or register class, build() reports a
   /// branch-range failure, or a delegated vector builder rejects an argument operand.
   [[nodiscard]] static std::optional<TrampolineBytes>
-  emit_probe_call(const TrampolinePlan &plan, std::string *error_out = nullptr);
+  emit_probe_call(const TrampolinePlan &plan, std::string *error_out = nullptr,
+                  TrampolineBuildErrorCode *error_code = nullptr);
 };
 
 } // namespace rocjitsu

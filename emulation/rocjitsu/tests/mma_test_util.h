@@ -2,16 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 /// @file mma_test_util.h
-/// @brief Shared generators and skip guard for the MFMA/WMMA SIMD test
+/// @brief Shared generators for the decoded MFMA/WMMA test
 /// suites and benchmarks.
 
 #pragma once
 
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "util/simd.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <gtest/gtest.h>
 
@@ -38,7 +37,7 @@ constexpr uint32_t MFMA_WF_SIZE = 64; // CDNA MFMA is wave64.
 constexpr uint32_t WMMA_WF_SIZE = 32; // gfx1250 / RDNA WMMA is wave32.
 
 // Register-file dimensions and iteration count shared verbatim by the MFMA and
-// WMMA SIMD benchmarks.
+// WMMA benchmarks.
 constexpr uint32_t SGPRS_PER_WF = 106;
 constexpr uint32_t VGPRS_PER_WF = 256;
 constexpr int BENCH_ITERATIONS = 4000;
@@ -83,10 +82,3 @@ struct SmallI8Gen {
 };
 
 } // namespace mma_test
-
-#define SKIP_IF_NO_SIMD()                                                                          \
-  if constexpr (!util::has_stdx_simd) {                                                            \
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";                    \
-  } else if (util::native<float>::size() <= 1) {                                                   \
-    GTEST_SKIP() << "host native_simd width is 1 — no SIMD fast path";                             \
-  }

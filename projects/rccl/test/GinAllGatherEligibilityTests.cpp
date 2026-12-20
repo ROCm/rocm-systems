@@ -7,10 +7,12 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 
 #include "algorithms/gin/gin_all_gather.h"
 #include "comm.h"
 #include "dev_runtime_internal.h"
+#include "graph/topo.h"
 #include "group.h"
 #include "gtest/gtest.h"
 
@@ -126,6 +128,18 @@ TEST_F(GinAllGatherEligibilityTest, RejectsMissingBootstrapAndMultiNode) {
   mock_.comm.bootstrap = &mock_.bootstrapPlaceholder;
   mock_.comm.nNodes = 2;
   EXPECT_FALSE(eligible());
+}
+
+// MNNVL folds a fabric pod to one node, so the host count has to reject it.
+TEST_F(GinAllGatherEligibilityTest, RejectsPodAcrossHosts) {
+  installSingleSegment();
+  auto topo = std::make_unique<ncclTopoSystem>();
+  mock_.comm.topo = topo.get();
+  topo->nHosts = 1;
+  EXPECT_TRUE(eligible());
+  topo->nHosts = 2;
+  EXPECT_FALSE(eligible());
+  mock_.comm.topo = nullptr;
 }
 
 TEST_F(GinAllGatherEligibilityTest, RejectsUnsupportedTopologyAndBackend) {

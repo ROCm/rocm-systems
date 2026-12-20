@@ -500,7 +500,7 @@ collected in the following table.
       - | Total bytes
         | Default: ``8388608`` (8 MiB). This is also a hard upper limit, so
           larger values are clamped to it and only lower values change
-          behavior.
+          behavior. A negative value disables the direct algorithm.
         | Leave unset or set to ``8388608`` to use the default.
 
     * - | ``RCCL_HIERARCHICAL_ALLGATHER_MIN_BYTES_PER_RANK``
@@ -519,6 +519,120 @@ collected in the following table.
       - | Bytes per rank
         | Default: ``16``
         | ``0``: No lower bound.
+
+    * - | ``RCCL_HOST_HIER_ALLREDUCE``
+        | Runs ``ncclAllReduce`` as a ReduceScatter within each physical host,
+          an AllReduce across hosts, and an AllGather within each host. Hosts
+          are told apart by host hash, so this also works where a scale-up
+          fabric reports the whole job as one node. Each stage picks its own
+          algorithm. Needs the same number of ranks, at least two, on every
+          host, a count divisible by that number, and a built-in reduction
+          operation (``ncclAvg`` only on floating-point types). It is not used
+          inside a group or a graph capture, while ``NCCL_ALGO`` is set, or
+          while a backend is forced. The first eligible call splits the
+          communicator, so all ranks must use the same value.
+      - | ``-1``: Auto (default). On gfx1250 when every rank is in one MNNVL
+          clique and the communicator set up DDA fabric (communicators made
+          by ``ncclCommSplit`` do not), used for ``ncclSum`` on
+          ``ncclFloat32``, ``ncclFloat16``, ``ncclBfloat16``,
+          ``ncclFloat8e4m3`` and ``ncclFloat8e5m2`` on buffers outside
+          registered windows, with eight ranks per host on the DPX tuning
+          table and these message sizes: above 1 MiB to 16 MiB
+          and 64 to 128 MiB on two hosts, 2 to 256 MiB on four hosts, and 2 to 512 MiB on
+          eight hosts. Not used with other host counts.
+        | ``0``: Disabled.
+        | ``1``: Enabled for every eligible AllReduce.
+
+    * - | ``RCCL_DIRECT_A2A_ENABLE``
+        | Runs ``ncclAllReduce`` on gfx1151 as a direct exchange between every
+          pair of ranks followed by a local reduction, instead of the multi-step
+          Ring or Tree. Meant for 2 to 4 nodes with one GPU each, cabled as a
+          full mesh (for example over USB4). Small messages take one-shot (each
+          rank sends its whole buffer to every peer), larger ones two-shot (a
+          ReduceScatter and an AllGather over the same links).
+        | Eligible: gfx1151, 2 to 4 ranks with one rank per node, a blocking
+          communicator, ``ncclSum`` on ``ncclFloat16``, ``ncclBfloat16`` or
+          ``ncclFloat32``, a message no larger than
+          ``RCCL_DIRECT_A2A_MAX_BYTES``, and not inside a group, on a
+          communicator with ``launchOrderImplicit`` set, or a call that selects
+          the symmetric kernel. Under graph capture it also needs
+          ``RCCL_DIRECT_A2A_GRAPH``. Anything else takes the standard path. All
+          ranks must use the same value: a rank that does not enable it makes
+          the whole communicator use the standard path. The ranks also agree on
+          ``RCCL_DIRECT_A2A_ONESHOT_THRESHOLD``, ``RCCL_DIRECT_A2A_MAX_BYTES``
+          and ``RCCL_DIRECT_A2A_GRAPH`` at initialization, and warn if they
+          were set differently.
+      - | ``0``: Disabled (default).
+        | ``1``: Enabled. Each communicator allocates its scratch buffer at
+          initialization and frees it at destroy.
+
+    * - | ``RCCL_DIRECT_A2A_ONESHOT_THRESHOLD``
+        | Largest message, in bytes, that ``RCCL_DIRECT_A2A_ENABLE`` sends
+          one-shot; larger eligible messages take two-shot. With two ranks the
+          path is always one-shot, since two-shot moves the same bytes in an
+          extra step. Every rank uses the smallest value set on any rank.
+      - | Integer byte count, capped at the maximum message size.
+        | Default: ``65536`` (64 KiB).
+        | ``0`` or negative: always two-shot (three or four ranks).
+
+    * - | ``RCCL_DIRECT_A2A_MAX_BYTES``
+        | Largest message, in bytes, that takes the ``RCCL_DIRECT_A2A_ENABLE``
+          path. The defaults are where it stops beating the standard path over
+          USB4. Every rank uses the smallest value set on any rank.
+      - | Integer byte count, capped at 32 MiB.
+        | Default: ``-1``: 64 KiB with two ranks, 128 KiB with three and
+          16 MiB with four.
+        | ``0``: The path is never used.
+
+    * - | ``RCCL_FP8_RS_WIDEN_MIN_RANKS``
+        | Sums fp8 (``ncclFloat8e4m3``, ``ncclFloat8e5m2``) ``ncclReduceScatter``
+          with ``ncclSum`` or ``ncclAvg`` in float on communicators of at least
+          this many ranks, and rounds each result to fp8 once. Off by default.
+          The default fp8 ring rounds every partial sum to fp8: at 16 ranks
+          about half of the results differ from the correctly rounded sum, at 32
+          nearly all, and ``ncclAvg`` of small values can return 0 at any rank
+          count, because each input is scaled by 1/nRanks in fp8 first.
+        | Summing in float gives the correctly rounded result whenever the float
+          sums are exact, which they always are for e4m3 up to 64 ranks. For
+          e5m2, whose values span more than float's precision, a sum that mixes
+          very large and very small values can still land one fp8 step off.
+        | Cost: when every node has the same number of ranks, the ranks of a node
+          exchange fp8 and only one float partial per node crosses the network,
+          2x (two nodes) to 4x (many nodes) the network bytes of the fp8 ring.
+          On 2 and 4 MI300X nodes a 1 GiB call reaches about 80-100 GB/s of bus
+          bandwidth, against about 340 GB/s for the fp8 ring. Each rank sends
+          to every other node, so connections grow with the node count, and
+          the first call on a communicator makes them, so every rank must reach
+          it, as with any collective.
+          Otherwise the call runs as a float ReduceScatter, 4x the bytes.
+        | Applies only to calls outside ``ncclGroupStart``/``ncclGroupEnd``, on
+          communicators whose ranks are all blocking, where the fp8 ring would
+          otherwise run. Grouped calls, ``ncclReduceScatterConfig``, and calls
+          that another backend takes (symmetric kernel, DDA, Copy Engine,
+          Direct, hierarchical) keep their own fp8 behaviour. ``NCCL_ALGO`` only
+          picks the algorithm of the float ReduceScatter in the second case.
+        | Set the same value on every rank. The value is agreed at init: if any
+          rank leaves it at ``0`` the path is off, otherwise the highest value
+          wins; ranks that differ get a warning. With ``NCCL_DEBUG=INFO`` and
+          ``NCCL_DEBUG_SUBSYS=COLL``, each call that takes the path logs
+          ``fp8 widened to float`` and which of the two ways it ran.
+      - | ``0``: Disabled (default).
+        | ``N``: Sum in float on communicators of ``N`` or more ranks, for
+          example ``16``, or ``1`` for every eligible call.
+
+    * - | ``RCCL_FP8_RS_WIDEN_SCRATCH_MB``
+        | Size, in MiB, of the float scratch of
+          ``RCCL_FP8_RS_WIDEN_MIN_RANKS``. Every communicator that turns it on
+          allocates the scratch on each GPU at init and frees it when it is
+          destroyed, whether or not it ever runs an fp8 ReduceScatter. That
+          includes communicators split from it and the ones RCCL creates
+          internally (for example for hierarchical collectives) that have at
+          least ``RCCL_FP8_RS_WIDEN_MIN_RANKS`` ranks. If any rank cannot
+          allocate it, the path is off on every rank, with a warning. Larger
+          calls run in chunks that fit. The value is agreed at init: the
+          smallest value wins.
+      - | ``64``: 64 MiB (default).
+        | ``N``: ``N`` MiB (1 to 1048576).
 
     * - | ``NCCL_TREE_COMPACT``
         | Builds the inter-node trees with a half-interleave node remapping.
@@ -597,7 +711,13 @@ Network and topology
 ====================
 
 The network and topology environment variables for RCCL are collected
-in the following table.
+in the following table. The ``IB-MSEG`` network plugin, a copy of the ``IB``
+transport, reads the same ``NCCL_IB_*`` and ``RCCL_IB_*`` variables as ``IB``.
+``NCCL_MULTI_SEGMENT_REGISTER=1`` puts ``IB-MSEG`` only in the internal ``IB``
+slot. IB-CAST (``NCCL_NET=IB-CAST``, ``NCCL_NET=ROCM-IB`` or AINIC
+autodetection) keeps the internal slot unless ``NCCL_NET_PLUGIN`` names an
+external plugin, and an external plugin that loads is tried before the
+internal slot.
 
 .. list-table::
     :header-rows: 1
@@ -620,12 +740,13 @@ in the following table.
     * - | ``NCCL_IB_QUERY_PORT_SPEED``
         | Controls whether RCCL queries the port speed with
           ``ibv_query_port_speed`` (``IBVERBS_1.16``) when it initializes
-          devices. Applies to both the ``IB`` and ``IB-CAST`` transports. If
-          the installed ``libibverbs`` does not export this function, or the
-          query fails, RCCL falls back to the port's ``active_speed_ex``
-          (for ``XDR`` or newer rates) or ``active_speed``, combined with
-          ``active_width``. Disabling it also turns off runtime speed-change
-          detection, which only the ``IB`` transport supports.
+          devices. Applies to the ``IB``, ``IB-MSEG`` and ``IB-CAST``
+          transports. If the installed ``libibverbs`` does not export this
+          function, or the query fails, RCCL falls back to the port's
+          ``active_speed_ex`` (for ``XDR`` or newer rates) or ``active_speed``,
+          combined with ``active_width``. Disabling it also turns off runtime
+          speed-change detection, which only the ``IB`` and ``IB-MSEG``
+          transports support.
       - | ``1``: Query the port speed (default).
         | ``0``: Use ``active_speed_ex``/``active_speed`` and
           ``active_width`` only.
@@ -698,6 +819,16 @@ in the following table.
         | ``1``: Allow GIN on partitions on any number of nodes.
         | ``0``: Disable GIN whenever any rank runs on a partition.
         | A communicator with no partitioned rank is unaffected by any value.
+
+    * - | ``RCCL_ALLOW_CROSS_DOMAIN_NIC``
+        | On gfx1250, a NIC can only access the memory of the GPU in its own
+          PCI domain, and using a NIC from another domain can hang the host.
+          GIN and RMA pick the NIC in the GPU's domain. If the only NIC left is
+          in another domain (for example because of ``NCCL_IB_HCA``), RCCL
+          fails with ``ncclInvalidUsage`` and a warning that names the NIC and
+          the GPU. Other architectures are not checked.
+      - | ``0``: Refuse a GIN or RMA NIC outside the GPU's PCI domain (default).
+        | ``1``: Skip the check.
 
     * - | ``NCCL_SOCKET_IFNAME``
         | Specifies which IP interfaces to use for communication.
@@ -803,11 +934,11 @@ in the following table.
           write-with-immediate.
       - | Integer bytes. Default: ``-1`` (unset).
         | A positive value explicitly sets the cap, overriding the automatic
-          gfx1250 and port limits. The result is raised to at least 1 MiB and
+          gfx1250 and port limits. The result is raised to at least 128 MiB and
           rounded down to a multiple of 128 bytes.
         | When unset, gfx1250 is limited to 256 MiB and every architecture is
           limited by the smallest non-zero port ``max_msg_sz`` across devices.
-          A port that reports 0 does not participate. The same 1 MiB floor and
+          A port that reports 0 does not participate. The same 128 MiB floor and
           128-byte rounding apply. ``0`` is treated as unset.
 
     * - | ``RCCL_NET_SHARED_HOST_HUGEPAGES``
@@ -839,6 +970,8 @@ in the following table.
           vNIC chosen by ``NCCL_IB_SUBNET_AWARE_ROUTING``), a request spans
           more than 8 QPs, or the flag memory cannot be registered. LL and
           LL128 receives never use the flag.
+        | The same applies to the ``IB-MSEG`` network plugin when
+          ``NCCL_MULTI_SEGMENT_REGISTER=1`` or ``NCCL_NET=IB-MSEG`` selects it.
         | On gfx950 with 2 to 8 nodes of 8 GPUs, a communicator using it also
           adjusts the ``ncclAllReduce`` algorithm and protocol choice from
           16 MB per node upward, and switches ``ncclReduceScatter`` from LL128
@@ -875,6 +1008,11 @@ in the following table.
           of an AINIC. Applies only to AINIC with the ``IB-CAST`` transport.
           With QP sharing enabled, the sharing groups choose the pipeline in
           place of the per-channel assignment of ``0`` and ``1``.
+        | With every value except ``2``, RMA comms, which carry GIN proxy
+          traffic over one QP each, pick their pipelines apart from all other
+          QPs: each connection of a GIN context moves to the next pipeline,
+          separately for send and receive QPs, so the peers of one context use
+          every pipeline.
       - | ``0``: Pin each channel's send QPs, and separately its receive QPs,
           to one pipeline per device, alternating pipelines as each is first
           used (default).
@@ -883,9 +1021,8 @@ in the following table.
         | ``2``: Leave the pipeline choice to the driver.
         | ``3``: Split each connection across both pipelines. The default
           ``NCCL_IB_QPS_PER_CONNECTION`` of 2 is enough. Splitting is lost with
-          ``NCCL_IB_QPS_PER_CONNECTION=1`` or ``RCCL_IB_QPS_PER_P2P=1``, and on
-          RMA comms, which use one QP; every QP of a channel then uses the same
-          pipeline.
+          ``NCCL_IB_QPS_PER_CONNECTION=1`` or ``RCCL_IB_QPS_PER_P2P=1``; every
+          QP of a channel then uses the same pipeline.
         | Other values log a warning and fall back to ``0``.
 
     * - | ``NCCL_NCHANNELS_PER_NET_PEER``
@@ -934,6 +1071,18 @@ in the following table.
         | Values ``<= 0`` other than ``NCCL_CONFIG_UNDEF_INT`` set through
         | ``ncclConfig_t`` are rejected with ``ncclInvalidArgument`` at
         | communicator initialization.
+
+    * - | ``RCCL_P2P_SHIFT_SIZE``
+        | Controls how transfer parts are assigned to P2P channels for
+          communicators with more than two nodes. It does not affect channel
+          mapping on one or two nodes.
+      - | Integer shift (default: ``-1``, which selects bit reversal).
+        | A nonnegative shift must be less than ``log2(P2P channel count)``
+          and leave at least one distinct channel per part:
+          ``(P2P channel count >> shift) >= parts per peer``.
+        | Negative or invalid values fall back to ``-1``. For more than two
+          nodes, an in-range shift that leaves too few channels also logs
+          an informational message.
 
     * - | ``RCCL_BCM_LINKS_PATH``
         | Fallback directory for Broadcom PEX inter-switch link topology.
@@ -1055,6 +1204,35 @@ in the following table.
           GIN fails on that communicator for every backend in the list.
         | Default: unset (every backend except rocSHMEM GDA may be active)
 
+    * - | ``RCCL_IB_WRITE_ONLY``
+        | Selects the write-only protocol for the ``IB-CAST`` RMA backend. The
+          protocol emulates RDMA READ and FETCH_ADD with RDMA WRITE and
+          WRITE_WITH_IMM, so GIN works on NICs that cannot complete those
+          verbs. Put stays an RDMA WRITE; Signal and Get are emulated. The
+          setting applies to both users of that backend, the GIN proxy and the
+          host RMA proxy (one-sided put and signal), because they share one
+          context type. RCCL-specific. Has no effect on other transports or GIN
+          backends.
+      - | ``-1``: Auto. Use write-only if a loopback probe on this rank reports
+          that READ or FETCH_ADD is missing. Otherwise use native verbs
+          (default). A probe that could not run is not a failure. Every rank
+          must end up in the same mode, or context creation fails with
+          ``ncclInvalidUsage``; set ``1`` on all ranks if the NICs differ.
+        | ``0``: Force native RDMA READ and FETCH_ADD.
+        | ``1``: Force write-only, even on NICs that support native verbs.
+        | Every rank must use the same mode. A communicator with mixed modes
+          fails with ``ncclInvalidUsage``.
+        | When write-only is enabled, RCCL logs
+          ``NET/IB/GIN: write-only protocol enabled`` at ``INFO``.
+        | ``iflush`` of a GPU window keeps the RDMA READ fence when the NIC
+          passed the READ probe (only FETCH_ADD failed). Without a working
+          READ RCCL has no fence of its own for GPU memory. On AINIC with the
+          default ``NCCL_GDR_FLUSH_DISABLE=1`` it then completes at once and
+          relies on the driver's GDR flush, as the ``IB-CAST`` P2P path does.
+          On other NICs, or with ``NCCL_GDR_FLUSH_DISABLE=0``, it fails with
+          ``ncclInvalidUsage``. Host windows are unaffected.
+        | Default: ``-1``
+
     * - | ``NCCL_GIN_ALLGATHER_ENABLE``
         | GIN-SDMA AllGather on a single node. Compiled only in the
           ``--rocshmem-gin`` build.
@@ -1094,6 +1272,42 @@ in the following table.
       - | Integer value (default: ``32``)
         | Values below ``1`` are treated as ``1``, which issues one operation
           per iteration and never sends the RMA aggregation hint
+
+    * - | ``RCCL_GIN_ANVIL_FABRIC_MEM``
+        | Opts into fabric memory registration on the Anvil SDMA GIN backend
+          (``NCCL_GIN_TYPE=7``): symmetric windows are registered through
+          exported fabric VMM handles instead of the LSA window. Applies to
+          gfx1250 + MNNVL communicators with one clique covering every rank
+          and cuMem enabled, and only when the GIN team spans every rank.
+          Every rank must opt in; otherwise every rank keeps LSA
+          registration and the ranks that opted in log a warning.
+      - | Unset or ``0``: off (default). Windows are registered through LSA.
+        | ``1``: on.
+
+    * - | ``RCCL_GIN_ANVIL_FABRIC_POD``
+        | Lets the Anvil SDMA GIN backend serve a gfx1250 communicator that
+          spans hosts inside one fabric pod (MNNVL, one clique covering every
+          rank, cuMem enabled, at most 72 ranks). Peers on other hosts are
+          written through their fabric-mapped memory, so this also needs
+          ``RCCL_GIN_ANVIL_FABRIC_MEM=1``. Every rank must set both;
+          otherwise RCCL removes Anvil SDMA from the communicator on every
+          rank and PROXY or rocSHMEM GDA serves it. GIN must also connect
+          every rank to every other, so ``NCCL_CROSS_NIC=0`` keeps it off.
+          Ignored on MI300X and MI350, which have no scale-up fabric between
+          hosts.
+      - | Unset or ``0``: off (default). Anvil SDMA serves single-host
+          communicators only.
+        | ``1``: on.
+
+    * - | ``NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES``
+        | Smallest Anvil SDMA GIN put, in bytes, that is split across SDMA
+          queues. Puts are split only when peers share queues, as in a
+          fabric pod with more remote GPUs than SDMA engines (for example 4
+          hosts with 4 GPUs each). A split put spreads over up to 4 queues,
+          so an all-to-all puts the same bytes on every queue. Layouts with a
+          queue per peer, and puts with a fused signal, are never split.
+      - | ``4194304`` (4 MiB, default)
+        | ``0``: never split
 
     * - | ``NCCL_RMA_PLUGIN``
         | Selects external one-sided RMA plugins, which are also the backend
@@ -1215,6 +1429,17 @@ These variables only take effect when the IB-CAST net plugin is loaded
           (``NCCL_IB_RESILIENCY_PORT_FAILOVER``/``_PORT_RECOVERY``) or QP
           sharing (``RCCL_IB_QP_SHARING_ENABLE``) is active — load-balancer
           integration with those features is still pending.
+
+    * - | ``RCCL_IB_QP_SCHED_WRR_ENABLE``
+        | Controls weighted round-robin (WRR) selection when the bytes per QP
+          fall below ``RCCL_IB_QP_SCHED_SPLIT_DATA_MIN`` and split-data mode is enabled
+          by ``NCCL_IB_SPLIT_DATA_ON_QPS=1``.
+      - | ``1``: Enabled (default).
+        | ``0``: Disabled; small sends rotate across QPs by request ID
+          without consuming WRR tokens. Larger sends still split across QPs.
+        | Has no effect when the scheduler is disabled. Without split-data
+          mode, the scheduler continues to use WRR regardless of this value.
+        | Before WRR has RTT samples for every QP, sends rotate by request ID.
 
     * - | ``RCCL_IB_QP_SCHED_RESET_INTERVAL``
         | Interval at which accumulated RTT statistics are reset, to prevent
@@ -1345,6 +1570,26 @@ communicator is configured for it, which is not the default.
       - | ``0``: Disabled (default).
         | ``1``: Requested; has no effect on AMD GPUs.
 
+    * - | ``RCCL_GRAPH_PROXY_BATCH``
+        | In a captured graph, adds one host node per communicator that posts
+          the network proxy operations of all of that communicator's
+          collectives in the graph, in capture order, at the start of each
+          replay. Without it each collective gets its own host node, which the
+          GPU waits on for tens of microseconds per collective. Communicators
+          split with ``splitShare`` share one host node. Affects only
+          collectives that use the network proxy.
+      - | ``0``: Disabled (default). One host node per collective.
+        | ``1``: Enabled.
+
+    * - | ``RCCL_DIRECT_A2A_GRAPH``
+        | Lets the ``RCCL_DIRECT_A2A_ENABLE`` AllReduce path be selected while
+          a graph is being captured. Its copy, peer exchange and reduction are
+          all ordered on the captured stream, so they replay as captured. Used
+          only if every rank sets it.
+      - | ``0``: Disabled (default). Captured AllReduce takes the standard
+          path.
+        | ``1``: Enabled. Needs ``RCCL_DIRECT_A2A_ENABLE=1``.
+
 Multi-communicator ordering
 ===========================
 
@@ -1367,6 +1612,26 @@ application adds explicit synchronization between streams.
         | output feeds into the next.
       - | ``0``: Disabled (default).
         | ``1``: Enabled. Operations execute in host launch order.
+
+    * - | ``RCCL_ADDON_DONE_EVENT_ORDERING``
+        | Controls done event ordering for addon collectives that launch on the
+          user's stream through ``rcclAddonLaunch``, outside the native kernel
+          path: DDA, hierarchical, GIN SDMA, and Copy Engine 2-shot AllReduce
+          and ReduceScatter. When enabled, a collective issued on a different
+          stream than the communicator's previous one waits for the previous
+          collective to finish, and each such addon collective records the
+          communicator's done event. When disabled, both are skipped and the
+          application must order collectives across streams itself, including
+          a native collective that follows an addon one on another stream.
+          Collectives on the native enqueue path, including Copy Engine
+          collectives launched by ``ncclLaunchCeColl``, are unaffected and
+          still wait on and record the done event. With ``0``, destroy and
+          abort no longer rely on the done event to cover in-flight addon work
+          on the user's stream; they perform a device-wide sync instead. Graph
+          capture ordering
+          (``NCCL_GRAPH_STREAM_ORDERING``) is unaffected.
+      - | ``1``: Enabled (default).
+        | ``0``: Disabled.
 
 Inspector profiling
 ===================
@@ -1627,6 +1892,45 @@ threshold table introduced for gfx1250.
       - | ``1``: DDA allowed, subject to the per-collective thresholds (default).
         | ``0``: Disable DDA for all collectives.
 
+    * - | ``RCCL_DDA_FABRIC_SIMPLE_BUFFER_SIZE``
+        | Size in bytes of the Simple region of the gfx1250 DDA fabric scratch.
+          The DDA VMM (Simple) tier and the Copy Engine scratch path (CE-scratch)
+          stage through it, so a message must fit in it whole to take either path;
+          a larger one falls back to the next tier. The default covers every VMM
+          limit in the gfx1250 arch tables. With ``NCCL_CTA_POLICY=2``,
+          unregistered ``ncclAllGather`` and ``ncclAlltoAll`` larger than this
+          region run a kernel instead of CE-scratch; register the buffers or raise
+          this size to keep them on the Copy Engine. Rounded up to 4 KiB. Must
+          match on every rank: when the region sizes differ, every rank skips the
+          fabric DDA path. Together with the LL and LL128 sizes below, this
+          replaces ``RCCL_DDA_FABRIC_BUFFER_SIZE``, which is no longer read; to
+          turn the fabric DDA path off, set ``RCCL_DDA_ENABLE=0`` or all three
+          sizes to ``0``.
+      - | ``536870912`` (512 MiB, default)
+        | ``0``: No Simple region; the DDA VMM tier and CE-scratch are not used.
+
+    * - | ``RCCL_DDA_FABRIC_LL_BUFFER_SIZE``
+        | Size in bytes of the LL region of the gfx1250 DDA fabric scratch, which
+          every DDA LL tier stages through. The region is split into two banks and
+          each tier divides a bank into per-rank slots, so the largest message an
+          LL tier takes shrinks as the rank count grows; a message that does not
+          fit falls back to the next tier. The default covers every LL limit in
+          the gfx1250 arch tables up to 32 ranks. Rounded up to 4 KiB. Must match
+          on every rank.
+      - | ``268435456`` (256 MiB, default)
+        | ``0``: No LL region; every DDA LL tier is skipped.
+
+    * - | ``RCCL_DDA_FABRIC_LL128_BUFFER_SIZE``
+        | Size in bytes of the LL128 region of the gfx1250 DDA fabric scratch,
+          which every DDA LL128 tier stages through. Like the LL region, it is
+          split into two banks of per-rank slots, and a message that does not fit
+          falls back to the next tier. The default covers every LL128 limit in the
+          gfx1250 arch tables except SPX ``ncclReduceScatter`` from 32 ranks,
+          where messages above about 270 MiB take the non-DDA path. Rounded up to
+          4 KiB. Must match on every rank.
+      - | ``603979776`` (576 MiB, default)
+        | ``0``: No LL128 region; every DDA LL128 tier is skipped.
+
     * - | ``RCCL_DDA_THRESHOLD``
         | Upper bound in bytes for the DDA VMM/Simple tier per collective.
           Messages above this size exit DDA and fall through to Ring, CE, or the
@@ -1690,6 +1994,18 @@ threshold table introduced for gfx1250.
         | ``N``: Use ``N`` threads per block, overriding the table. ``N`` must be a
           multiple of 32 from 32 to 1024. Pre-table default: ``512``.
 
+    * - | ``RCCL_DDA_LL128_AG_ASYNC_WIRE_MIN_BYTES``
+        | Payload bytes per block from which the DDA LL128 ``ncclAllGather`` stages
+          its wire slices in LDS and sends them with gfx1250 async LDS stores. A
+          block's payload is the per-rank bytes times ``nRanks - 1``, divided by the
+          blocks in the launch grid. Only gfx1250 communicators with one LL128 warp
+          per wavefront (wave32) and 512-thread blocks stage; they take two 2 KiB
+          windows per warp of dynamic LDS. This is a byte threshold, not the on/off
+          switch ``RCCL_DDA_LL128_ASYNC_WIRE``, which applies to ``ncclAllReduce`` only.
+      - | ``81920``: Stage from 80 KiB of payload per block (default).
+        | ``0`` or negative: Never stage.
+        | ``N`` (bytes): Stage from ``N`` bytes of payload per block.
+
     * - | ``RCCL_DDA_LL128_ASYNC_WIRE``
         | Opts in to the LDS-staged writer for the DDA LL128 two-shot ``ncclAllReduce``
           on gfx1250 communicators with one LL128 warp per wavefront (wave32). When
@@ -1724,23 +2040,42 @@ threshold table introduced for gfx1250.
       - | ``1``: Use the TDM (default).
         | ``0``: Use vector loads and stores.
 
+    * - | ``RCCL_DDA_IPC_BANKED_SCRATCH``
+        | Banked scratch for single-node DDA IPC flat ``ncclAllReduce``,
+          ``ncclAllGather``, ``ncclReduceScatter``, ``ncclAllToAll`` and
+          ``ncclBroadcast`` calls whose kernel copies the input (for ``ncclBroadcast``,
+          the root's) into the DDA scratch and the footprint fits a bank.
+          AllReduce tree kernels remain unbanked, including those that copy their input
+          in the kernel. A banked call uses one of two
+          8 MiB banks at the top of the scratch, alternating per
+          call, and skips the barrier at its end. The other DDA IPC calls, and the
+          copy-engine paths that use the DDA scratch, use the scratch below the
+          banks. If any rank has it off, no rank uses it. ``RCCL_DDA_ENABLE=0``
+          prevents bank reservation while preserving the shared IPC scratch
+          used by copy-engine paths.
+      - | ``-1``: Follow ``ddaIpcBankedScratch`` in the per-arch table: on for
+          gfx950 and gfx942, off elsewhere (default).
+        | ``0``: Off.
+        | Any other non-zero value: On.
+
     * - | ``RCCL_DDA_BC``
-        | Controls DDA ``ncclBroadcast`` on the gfx1250 fabric path. When ``-1``
-          (default), Broadcast follows the per-architecture table. On gfx1250 the
-          table sets the DDA LL ceiling to 16 KiB and the DDA LL128 ceiling to
-          128 KiB on both SPX and DPX, so DDA Broadcast is on by default there;
-          the other tables have no
-          Broadcast DDA tier, so Broadcast keeps its previous path. The DDA LL and LL128
-          tier ceilings always apply, and ``RCCL_DDA_LL_THRESHOLD`` and
-          ``RCCL_DDA_LL128_THRESHOLD`` apply to every collective: when set they
-          replace the table ceilings, so setting them for another collective also
-          changes the Broadcast ceilings. Where the table has no Broadcast tier,
-          enabling DDA Broadcast also needs one of those thresholds. Ignored when
-          ``NCCL_ALGO`` is set or ``RCCL_DDA_ENABLE=0``.
-      - | ``-1``: Follow the per-arch table; on for gfx1250, off elsewhere (default).
+        | Controls DDA ``ncclBroadcast`` on the gfx1250 fabric path, which runs the
+          LL and LL128 one-shots, and on the single-node 8-rank IPC path on gfx950
+          and gfx942, which runs the DDA Simple one-shot up to 256 KiB on messages of
+          whole 16-byte lines. The tier ceilings always apply. On the fabric path
+          ``RCCL_DDA_LL_THRESHOLD`` and ``RCCL_DDA_LL128_THRESHOLD`` set the
+          ceilings; on the IPC path ``RCCL_DDA_THRESHOLD`` sets it, and the LL and
+          LL128 thresholds do not apply. These variables apply to every collective:
+          when set they replace the table ceilings, so setting one for another
+          collective also changes the Broadcast ceiling. Ignored when ``NCCL_ALGO``
+          is set or ``RCCL_DDA_ENABLE=0``. ``NCCL_PROTO`` does not apply to the DDA
+          tiers.
+      - | ``-1``: Follow the per-arch table: on where it has a Broadcast DDA tier
+          (gfx1250, gfx950 and gfx942), off elsewhere (default).
         | ``0``: Disable DDA Broadcast.
         | ``1`` (or any positive value): Enable DDA Broadcast, subject to the tier
           ceilings and eligibility checks.
+
     * - | ``RCCL_DDA_LL128_A2A_THREADS``
         | Threads per block for the gfx1250 DDA fabric LL128 ``ncclAlltoAll`` kernel.
           When ``0`` (default), resolved from ``ddaA2aLL128Threads`` in the arch
@@ -1753,8 +2088,8 @@ threshold table introduced for gfx1250.
     * - | ``RCCL_DDA_LL128_RS_THREADS``
         | Threads per block for the batched gfx1250 DDA fabric LL128
           ``ncclReduceScatter`` kernel. When ``0`` (default), resolved from
-          ``ddaRsLL128Threads`` in the arch table: the gfx1250 table uses 256
-          threads on every partition but DPX, and every other case uses 512.
+          ``ddaRsLL128Threads`` in the arch table: the gfx1250 tables use 256
+          threads, and every other case uses 512.
           Values that are not a multiple of 32 from 32 to 512 are ignored. The
           peer-parallel kernel sizes its own block, a warp per rank, up to 512
           threads.
@@ -1770,11 +2105,21 @@ threshold table introduced for gfx1250.
         | ``0``: Use the batched kernel at every size.
         | ``N`` (bytes): Use the peer-parallel kernel up to ``N``, overriding the table.
 
+    * - | ``RCCL_DDA_AR_TREE_KERNEL_COPY_MAX_BYTES``
+        | Largest single-node DDA IPC ``ncclAllReduce`` message in bytes on the tree
+          path (above 256 KiB) whose kernel copies the send buffer into the DDA
+          scratch itself. Larger tree messages copy it before the kernel launch.
+      - | ``-1``: Resolved from the per-arch table at runtime (default; 4 MiB on gfx942 and gfx950).
+        | ``0``: Copy before the launch at every tree size.
+        | ``N`` (bytes): Copy in the kernel up to ``N``, overriding the table.
+
     * - | ``RCCL_DDA_BC_MAX_BLOCKS``
-        | Lowers the per-rank block budget of the DDA Broadcast kernels. The
-          budget is otherwise the DDA fabric block cap (``RCCL_DDA_FABRIC_MAXBLOCKS``)
-          or the CU count; this variable cannot raise it. The root still launches
-          at least one block per peer.
+        | Lowers the per-rank block budget of the DDA fabric Broadcast kernels on
+          gfx1250. The budget is otherwise the DDA fabric block cap
+          (``RCCL_DDA_FABRIC_MAXBLOCKS``) or the CU count; this variable cannot raise
+          it. The root still launches at least one block per peer. The DDA Simple
+          Broadcast over IPC on gfx950 and gfx942 takes its grid from the
+          per-arch table and ignores it.
       - | ``0``: Keep the CU-derived budget (default).
         | ``N``: Use at most ``N`` blocks per rank when ``N`` is below the budget.
 
@@ -1785,19 +2130,48 @@ threshold table introduced for gfx1250.
       - | ``256``: Default.
         | ``N``: A multiple of the wave size, at most ``512``.
 
-    * - | ``RCCL_DDA_BC_ALLOW_IPC``
-        | Development only; not intended for production use. Lets the Broadcast
-          selector also consider the DDA LL tier on the non-fabric (IPC) path.
-          Requires ``RCCL_DDA_BC`` to be enabled.
-      - | ``0``: Fabric path only (default).
-        | ``1``: Also consider DDA LL on the IPC path.
-
     * - | ``RCCL_DDA_LL128_BC_THREADS``
         | Block size (threads per block) of the DDA LL128 one-shot Broadcast
           kernel. A value that is not a multiple of the LL128 warp (32 on gfx1250),
           or is larger than 512, is ignored and the default is used.
       - | ``512``: Default.
         | ``N``: A multiple of the LL128 warp, at most ``512``.
+
+    * - | ``RCCL_DDA_AG_HIER``
+        | Controls the hierarchical DDA ``ncclAllGather`` on the gfx1250 fabric
+          path in DPX mode. It handles unregistered buffers on communicators whose
+          ranks form two or more devices of consecutive ranks, and does not need
+          symmetric memory window registration. It is off by default. When enabled,
+          it runs ahead of the DDA LL128 tier inside the size window of the
+          per-architecture table: from 32 MiB
+          of total receive on communicators of up to 16 ranks and from 16 MiB
+          above that, up to 1 GiB on communicators of fewer than 4 nodes and up
+          to 512 MiB on 4 or more nodes. Messages outside the window use the other
+          tiers. Setting ``RCCL_DDA_THRESHOLD``, ``RCCL_DDA_LL_THRESHOLD`` or
+          ``RCCL_DDA_LL128_THRESHOLD`` also turns it off, so those thresholds keep
+          their meaning. Has no effect when ``RCCL_DDA_ENABLE=0``. Disabled, it
+          also leaves the scratch it needs out of the fabric scratch request.
+      - | ``0``: Disabled; ``ncclAllGather`` uses the other DDA tiers or its
+          non-DDA path (default).
+        | ``1``: Enabled inside the arch table window.
+
+    * - | ``RCCL_DDA_AG_HIER_BLOCKS``
+        | Number of blocks (workgroups) the hierarchical DDA ``ncclAllGather``
+          launches. A value above the communicator's fabric block limit
+          (``RCCL_DDA_FABRIC_MAXBLOCKS``) is lowered to it, and small messages
+          launch fewer blocks. Must be the same on every rank. Has no effect when
+          ``RCCL_DDA_AG_HIER=0``.
+      - | ``0``: 72 blocks when the total message size (per-rank bytes times
+          ranks) is up to 32 MiB, and 96 blocks above that (default).
+        | ``N``: Use up to ``N`` blocks, overriding the default.
+
+    * - | ``RCCL_DDA_AG_HIER_CHUNK_BYTES``
+        | Largest chunk in bytes that a block of the hierarchical DDA
+          ``ncclAllGather`` moves between synchronization flags. Values are
+          rounded down to a multiple of 16 bytes, with a minimum of 16. Must be the
+          same on every rank. Has no effect when ``RCCL_DDA_AG_HIER=0``.
+      - | ``0``: 32768 bytes (32 KiB) (default).
+        | ``N`` (bytes): Use chunks of up to ``N`` bytes, overriding the default.
 
     * - | ``RCCL_CE_ALLREDUCE``
         | Enables the Copy Engine (CE) registered-window AllReduce path. When ``-1`` (auto),
@@ -1819,11 +2193,21 @@ threshold table introduced for gfx1250.
         | ``1``: Force-enabled (``CTA_POLICY_ZERO`` requirement bypassed for non-registered path).
 
     * - | ``RCCL_CE_REDUCESCATTER``
-        | Opt-in Copy Engine ReduceScatter. Off by default. When enabled, it shares
-          the CE AllReduce staging buffer (``ceARTmpBuf``); user buffers do not need
-          symmetric registration. Requires ``NCCL_CTA_POLICY=2`` (``CTA_POLICY_ZERO``).
-          Single-node symmetric communicators only. There is no message-size cap;
-          large messages are pipelined through the staging slots.
+        | Opt-in Copy Engine ReduceScatter, including grouped BF16 average. Off by
+          default. When enabled, it shares the CE AllReduce staging buffer
+          (``ceARTmpBuf``); user buffers do not need symmetric registration. Requires ``NCCL_CTA_POLICY=2`` (``CTA_POLICY_ZERO``).
+          Single-node symmetric communicators only. There is no upper message-size
+          cap; large messages are pipelined through the staging slots. Messages
+          below ``RCCL_CE_COLL_MIN_BYTES`` skip CE. That variable is shared with
+          CE AllGather, AlltoAll and the other non-AllReduce CE collectives, so
+          tuning it for one of them also moves the CE ReduceScatter floor. The
+          arch tables set no ReduceScatter floor, so without the variable there
+          is no minimum size. Inside ``ncclGroupStart``/``End``, only BF16
+          ``ncclAvg`` is eligible (eager calls outside a group still allow
+          Sum/Prod/Min/Max). On single-node communicators with CE ReduceScatter
+          enabled, ``RCCL_CE_REDUCE_PER_CHUNK`` and
+          ``RCCL_CE_REDUCE_PER_CHUNK_SLOTS`` must resolve to the same values on
+          all ranks (checked at init).
       - | ``0``: Disabled (default).
         | ``1``: Enabled, subject to the other eligibility checks.
     * - | ``RCCL_FORCE_CE_COLL``
@@ -1844,6 +2228,40 @@ threshold table introduced for gfx1250.
           eligible the selector falls back normally. Off by default.
       - | ``0``: Disabled (default).
         | ``1``: Prefer symmetric kernel for AllReduce.
+    * - | ``RCCL_CE_REDUCE_PER_CHUNK``
+        | Selects a finite reducer for each staged ReduceScatter chunk instead of
+          keeping a persistent reduction grid resident across the pipeline. The
+          reduction stream waits on GPU doorbells before each launch, so reducer
+          blocks do not occupy compute units while SDMA is still staging data.
+          This mode reserves ``RCCL_CE_REDUCE_PER_CHUNK_SLOTS`` staging slots
+          (default 2, same as the persistent path unless raised). All ranks in a
+          communicator must use the same value (checked at init).
+      - | ``0``: Use the persistent pipelined reducer (default).
+        | ``1``: Launch one finite reducer per chunk.
+
+    * - | ``RCCL_CE_REDUCE_PER_CHUNK_SLOTS``
+        | Number of CE staging slots reserved when
+          ``RCCL_CE_REDUCE_PER_CHUNK=1``. Larger values let more ReduceScatter
+          chunks land on fresh slots before reuse, at the cost of more GPU memory
+          (``slots × RCCL_CE_AR_STAGING_BYTES`` per rank). Values below the
+          double-buffered pool size (2) are raised to 2, values above 8 are
+          lowered to 8, and non-positive values keep the compile-time default.
+          The staging buffer is shared with CE AllReduce, which only uses 2
+          slots, so a larger pool also grows the memory reserved on comms that
+          run CE AllReduce. The buffer is allocated at the first CE AllReduce or
+          ReduceScatter, not at init. All ranks in a communicator must resolve to
+          the same slot count (checked at init).
+      - | ``2``: Default per-chunk staging-slot count.
+        | ``N``: Reserve ``N`` slots (2 to 8).
+
+    * - | ``RCCL_CE_REDUCE_MAX_BLOCKS``
+        | Caps the local CE reduction grid. The default comes from the
+          compile-time macro ``NCCL_CE_REDUCE_DEFAULT_BLOCKS`` (46). The runtime
+          value is clamped to the compiled range of 1 through 92 blocks. Smaller
+          values leave more compute units available to concurrent model kernels;
+          larger values reduce each staged chunk faster.
+      - | ``46``: Default reduction-grid cap.
+        | ``N``: Use ``N`` blocks after clamping to ``[1, 92]``.
 
     * - | ``RCCL_FORCE_DDA``
         | Biases the ``ncclAllReduce`` backend selector to prefer DDA (Direct Data
@@ -1866,15 +2284,18 @@ threshold table introduced for gfx1250.
         | ``N`` (bytes): Use ``N`` as the 2-shot AllReduce size cap.
 
     * - | ``RCCL_CE_AR_STAGING_BYTES``
-        | Overrides the total allocation size of the CE AllReduce staging buffer
-          (``ceARTmpBuf``). When ``-1`` (default), the buffer is allocated at the
-          compile-time constant ``NCCL_CE_AR_STAGING_BYTES`` (16 MiB). Increasing
-          this reduces pipelining overhead for large messages but raises per-rank
-          GPU memory usage. This variable sizes the buffer only; the selector cap
-          is controlled separately by ``RCCL_CE_AR_MAX_MSG_BYTES``.
-      - | ``-1``: Use the compile-time default of 16 MiB (default).
-        | ``N`` (bytes): Set the per-slot payload capacity to ``N``; ``ceARTmpBuf`` is ``NCCL_CE_NUM_SLOTS`` (2) times that.
-
+        | Overrides the per-slot payload capacity of the CE AllReduce and CE
+          ReduceScatter staging buffer (``ceARTmpBuf``). Both collectives share
+          this allocation. When ``-1`` (default), each slot uses the compile-time
+          constant ``NCCL_CE_AR_STAGING_BYTES`` (256 MiB). Increasing this reduces
+          pipelining overhead for large messages but raises per-rank GPU memory
+          usage. The default path reserves 2 slots (512 MiB at the default);
+          ``RCCL_CE_REDUCE_PER_CHUNK=1`` reserves ``RCCL_CE_REDUCE_PER_CHUNK_SLOTS``
+          slots (512 MiB at the defaults of 2 × 256 MiB).
+          This variable sizes the buffer only; the non-forced 2-shot selector cap
+          is controlled separately by ``RCCL_CE_AR_2SHOT_MAX_BYTES``.
+      - | ``-1``: Use the compile-time default of 256 MiB (default).
+        | ``N`` (bytes): Set the per-slot payload capacity to ``N``.
     * - | ``RCCL_TDM_LL128_ENABLE``
         | Routes the LL128 user destination buffer through the gfx1250 tensor data
           mover: each warp's slice is staged in LDS and pushed out as one bulk
@@ -1957,26 +2378,46 @@ threshold table introduced for gfx1250.
           regardless of predicted time or message size. Intended for A/B
           measurement, not production.
 
-    * - | ``NCCL_SYM_AG_HIER_CTAS``
-        | Block count for the hierarchical LSA AllGather
-          (``AllGather_HierLsaST``). ``0`` follows the size schedule: 64 blocks
-          when the gathered size (``nRanks`` times the bytes per rank) is below
-          1 GiB, and 72 from 1 GiB up, raised to ``NCCL_MIN_CTAS`` when that is
-          higher. A positive value uses that count for every size, clamped to
-          ``MAXCHANNELS``. ``NCCL_SYM_CTAS``, when set, is used instead, capped
-          at this limit. The launch can still drop blocks that do not fill a
-          package group. Set the same value on every rank; on a partitioned
-          communicator, initialization fails when ranks differ.
-      - | ``0``: Size schedule, 64 or 72 blocks (default).
+    * - | ``NCCL_SYM_HIER_CTAS``
+        | Block count for the hierarchical LSA kernels: AllGather
+          (``AllGather_HierLsaST`` and ``AllGather_HierLsaTmaST``),
+          ReduceScatter (``ReduceScatter_HierLsaLDST``) and AllReduce
+          (``AllReduce_HierLsaLDST``). ``0`` follows each kernel's size
+          schedule, within ``NCCL_MIN_CTAS`` and ``NCCL_MAX_CTAS``. AllGather
+          uses 64 blocks when the gathered size (``nRanks`` times the bytes per
+          rank) is below 1 GiB and 72 from 1 GiB up. ReduceScatter uses 64, 80
+          or 96 blocks for a total size below 16 MiB, below 64 MiB, or above.
+          AllReduce uses 64 blocks up to 64 MiB and 88 above. A positive value
+          uses that count for every size, clamped to ``MAXCHANNELS``; the TDM
+          AllGather never exceeds 48. ``NCCL_SYM_CTAS``, when set, is used
+          instead, capped at this limit. The communicator sizes the kernels'
+          per-block flags and ReduceScatter/AllReduce slots for this many blocks
+          when it is created. The AllGather launch can still drop blocks that do
+          not fill a package group. Set the same value on every rank; on a
+          partitioned communicator, initialization fails when ranks differ.
+      - | ``0``: Each kernel's size schedule (default).
         | ``N``: Use ``N`` blocks for every size.
 
-    * - | ``NCCL_SYM_AG_HIER_CHUNK_BYTES``
-        | Largest chunk one block of ``AllGather_HierLsaST`` or
-          ``AllGather_HierLsaTmaST`` pushes before the
-          next chunk can overlap it. ``0`` uses 256 KiB. A positive value
-          replaces that, clamped to 1 GiB. Read once when the communicator is
-          created, so it applies to every later collective on that communicator.
-          Set the same value on every rank; on a partitioned communicator,
-          initialization fails when ranks differ.
-      - | ``0``: 256 KiB (default).
-        | ``N`` (bytes): Cap each pushed chunk at ``N`` bytes.
+    * - | ``NCCL_SYM_HIER_CHUNK_BYTES``
+        | Chunk size of the hierarchical LSA kernels. For AllGather
+          (``AllGather_HierLsaST`` and ``AllGather_HierLsaTmaST``) it is the
+          largest chunk one block pushes before the next chunk can overlap it;
+          ``0`` uses 256 KiB, and a positive value is clamped to 1 GiB. For
+          ReduceScatter (``ReduceScatter_HierLsaLDST``) and AllReduce
+          (``AllReduce_HierLsaLDST``) it is the bytes of partial sums one block
+          sends each other package per round; ``0`` follows the size schedule,
+          and a positive value is aligned down to 4 KiB and capped at what the
+          communicator's slots hold, at most 128 KiB. Set the same value on
+          every rank; on a partitioned communicator, initialization fails when
+          ranks differ.
+      - | ``0``: Each kernel's default (default).
+        | ``N`` (bytes): Use ``N``-byte chunks, within each kernel's limit.
+
+    * - | ``NCCL_SYM_HIER_PIPELINE``
+        | Whether the hierarchical AllReduce (``AllReduce_HierLsaLDST``) splits
+          its warps into concurrent roles or runs every role on all warps in
+          turn. Set the same value on every rank; on a
+          partitioned communicator, initialization fails when ranks differ.
+      - | ``-1``: Size schedule, split above 64 MiB (default).
+        | ``0``: Every role on all warps in turn.
+        | ``1``: Concurrent roles.

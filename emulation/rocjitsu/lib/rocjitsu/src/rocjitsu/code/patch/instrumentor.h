@@ -70,6 +70,8 @@
 
 namespace rocjitsu {
 
+enum class TrampolineBuildErrorCode;
+
 class AmdGpuCodeObject;
 class BasicBlock;
 class Decoder;
@@ -228,6 +230,15 @@ enum class DbiKernargBinding { None, CallerSuppliedWrapper };
 /// @brief Whether growth preserves live values or every originally declared GPR.
 enum class GuestStatePreservation { LiveRegisters, DeclaredRegisters };
 
+/// @brief Opt-in spacing before callable envelopes on CDNA5.
+/// ConservativeKnownProducers admits dense F16 WMMA and decoded TRANS producers,
+/// with eight independent V_NOPs before any envelope VGPR access. Unknown matrix
+/// families and packed-permute adjacency remain excluded.
+enum class Cdna5CallableSpacing { Default, ConservativeKnownProducers };
+
+/// @brief A recognized guest capability unsupported by callable preservation.
+enum class CallableCapabilityError { UnsupportedProducer, UnsupportedSpacing };
+
 /// @brief Original SGPR/VGPR metadata counts needed to request register growth.
 struct OriginalRegisterCounts {
   uint32_t sgprs = 0;
@@ -237,6 +248,8 @@ struct OriginalRegisterCounts {
 struct InstrumentationResources {
   uint32_t sgprs = 0;
   uint32_t vgprs = 0;
+  // Explicit prepared wrapper size, or the unwrapped descriptor's size;
+  // zero in the latter case can mean an unspecified extent.
   uint32_t kernarg_bytes = 0;
 };
 
@@ -257,6 +270,11 @@ struct InstrumentedCodeObject {
   /// Present for source-facts or checked-edit failures; errors retains the diagnostic.
   /// Request-shape and option errors use errors only.
   std::optional<TextEditError> edit_error;
+  /// Present only when every accumulated failure is the same typed branch-capacity limit.
+  std::optional<TrampolineBuildErrorCode> trampoline_error;
+  /// Present only when every accumulated error is a known guest capability rejection.
+  /// Identifies the first kind; callback, ABI and preservation errors remain untyped.
+  std::optional<CallableCapabilityError> callable_capability_error;
   std::vector<std::string> warnings;
   std::vector<InstrumentedSite> sites;
   /// Legacy-path resources; zero for explicit entry requests, even one selection.
@@ -272,6 +290,7 @@ struct EntryInstrumentationOptions {
   DbiKernargBinding kernarg_binding = DbiKernargBinding::None;
   GuestStatePreservation preservation = GuestStatePreservation::LiveRegisters;
   std::optional<OriginalRegisterCounts> register_growth;
+  Cdna5CallableSpacing cdna5_spacing = Cdna5CallableSpacing::Default;
 };
 
 struct InstrumentationOptions {
@@ -285,6 +304,7 @@ struct InstrumentationOptions {
   /// ReplaceWithInst is unsupported: ownership is proved on the original CFG.
   /// Every queued point must belong to exactly one requested entry scope.
   std::vector<EntryInstrumentationOptions> entries = {};
+  Cdna5CallableSpacing cdna5_spacing = Cdna5CallableSpacing::Default;
 };
 
 /// @brief Result of Instrumentor::patch_with_debug_summaries().
@@ -305,7 +325,7 @@ struct InstrumentedCodeObjectDebug : InstrumentedCodeObject {
 ///
 /// Rules enforced (last two will eventually be relaxed):
 ///   - @p anchor_offset is dword aligned.
-///   - anchor.size() is 4 or 8 and fits inside @p text_bytes.
+///   - anchor.size() is 4, 8 or 12 and fits inside @p text_bytes.
 ///   - anchor.raw_encoding() is non-null.
 ///   - anchor is not a branch/cond branch/indirect branch/indirect call/
 ///     program terminator, and branch_offset_bytes() is nullopt.
@@ -547,6 +567,7 @@ public:
     /// Present for source-facts or structural replacement-batch failures.
     /// Request-shape and option errors use errors only, as in the patch result.
     std::optional<TextEditError> edit_error;
+    std::optional<CallableCapabilityError> callable_capability_error;
   };
 
   /// @brief Look up each queued point's anchor and validate it.
@@ -665,6 +686,7 @@ private:
   // framework's entry storage, and it is what defines that storage.
   struct EntryProloguePatch {
     uint64_t padding_bytes = 0;           ///< s_nop fill ahead of the stub, for entry alignment.
+    uint32_t original_kernarg_size = 0;   ///< Effective extent used by the wrapper.
     uint64_t stub_offset = 0;             ///< .text offset the descriptor enters at.
     std::optional<uint16_t> storage_base; ///< Persistent pair, when context is requested.
     std::vector<EntryRegisterCapture> captured_registers;
@@ -678,7 +700,7 @@ private:
       const std::vector<KernelDescriptorInfo> &kernels, std::optional<uint32_t> kernel_sgpr_count,
       const std::vector<BasicBlock *> &scope, const std::vector<ProbeCallable> &probes,
       const std::vector<ProbeClobberSummary> &summaries, uint64_t cave_offset,
-      std::string *error_out);
+      std::string *error_out, TrampolineBuildErrorCode *error_code = nullptr);
 
   // Everything one resolution pass produces.
   struct ResolvedPoints;

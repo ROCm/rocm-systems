@@ -8,7 +8,9 @@
 /// @brief Serializes host mapping changes against accesses that hold a pointer.
 
 #include "util/observable_shared_mutex.h"
+#include <cstddef>
 #include <new>
+#include <type_traits>
 
 namespace rocjitsu {
 
@@ -22,6 +24,13 @@ public:
       owner.invalidate_backing_keys();
     }
 
+    UpdateGuard(HostMappingLock &owner, std::chrono::milliseconds timeout)
+        : guard_(owner.mutex_, timeout) {
+      if (guard_.owns_lock())
+        owner.invalidate_backing_keys();
+    }
+
+    bool owns_lock() const { return guard_.owns_lock(); }
     void unlock() { guard_.unlock(); }
 
   private:
@@ -84,8 +93,18 @@ private:
 /// the interposer and so are not covered. Nothing in the emulated stack does
 /// that, and an application that does is mutating memory its own GPU is using.
 inline HostMappingLock &host_mapping_lock() {
-  static HostMappingLock lock;
-  return lock;
+  // Queue workers can still poll during static destruction. Keep constant
+  // initialization when possible and never register a destructor for the lock.
+  if constexpr (std::is_trivially_destructible_v<HostMappingLock>) {
+    static HostMappingLock lock;
+    return lock;
+  } else {
+    // TSan gives the mutex a destructor. Use static storage so mapping hooks
+    // never need to call the allocator to initialize the lock.
+    alignas(HostMappingLock) static std::byte storage[sizeof(HostMappingLock)];
+    static HostMappingLock &lock = *new (storage) HostMappingLock;
+    return lock;
+  }
 }
 
 /// @brief Reset the mapping lock in a fork child that inherited no GPU backend.

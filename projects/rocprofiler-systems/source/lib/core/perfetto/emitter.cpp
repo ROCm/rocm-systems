@@ -4,7 +4,6 @@
 #include "core/perfetto/emitter.hpp"
 
 #include "core/node_info.hpp"
-#include "core/track_registry.hpp"
 
 #include <cstdint>
 #include <string>
@@ -16,20 +15,6 @@ namespace rocprofsys::core::perfetto
 {
 namespace
 {
-track_registry&
-process_default_registry()
-{
-    static auto value = track_registry{};
-    return value;
-}
-
-track_registry&
-active_or_default_registry()
-{
-    auto* registry = get_active_track_registry();
-    return registry ? *registry : process_default_registry();
-}
-
 ::perfetto::Track
 make_synthetic_process_track(int pid)
 {
@@ -38,18 +23,6 @@ make_synthetic_process_track(int pid)
     return ::perfetto::Track{ uuid };
 }
 }  // namespace
-
-std::unordered_map<hash_value_t, std::string>&
-get_perfetto_track_uuids()
-{
-    return active_or_default_registry().map();
-}
-
-std::mutex&
-get_perfetto_track_uuids_mutex()
-{
-    return active_or_default_registry().mutex();
-}
 
 ::perfetto::Track
 get_active_process_track()

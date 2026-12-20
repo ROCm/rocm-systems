@@ -486,7 +486,9 @@ TEST(CheckedTextEdits, ThreeNonadjacentCompleteExtentsPreserveOtherTextAndDescri
               0);
     cave_offset += requests[index].replacement.size() + sizeof(uint32_t);
   }
-  EXPECT_EQ(candidate.text_sections().front()->size(), cave_offset);
+  EXPECT_EQ(
+      test::code_end_offset(test::section_words(candidate, ".text"), source_architecture(object)),
+      cave_offset);
   for (const uint64_t control_offset : {4u, 16u, 32u}) {
     EXPECT_EQ(std::memcmp(emitted_text.data() + control_offset, text.data() + control_offset,
                           sizeof(uint32_t)),
@@ -582,8 +584,9 @@ TEST(CheckedTextEdits, TerminalReplacementHasNoReturnBranchOrOriginalReplay) {
     EXPECT_TRUE(matches_checked_output(source, std::span(&edit, 1), result.elf_bytes));
     const AmdGpuCodeObject candidate(result.elf_bytes.data(), result.elf_bytes.size());
     ASSERT_TRUE(candidate.is_valid());
-    EXPECT_EQ(candidate.text_sections().front()->size(),
-              source.text_sections().front()->size() + edit.replacement.size());
+    EXPECT_EQ(
+        test::code_end_offset(test::section_words(candidate, ".text"), source_architecture(source)),
+        source.text_sections().front()->size() + edit.replacement.size());
     EXPECT_EQ(result.sites.front().guest_size, edit.replacement.size());
   }
   EXPECT_TRUE(test::source_image_matches(source, image));
@@ -1066,12 +1069,15 @@ TEST(CheckedTextEdits, RejectsUnspecifiedCallerArchitectureAndEmptyBatch) {
   EXPECT_TRUE(test::source_image_matches(unsupported, unknown));
 }
 
-TEST(CheckedTextEdits, ClauseAndTwelveByteTrampolinePoliciesStaySeparate) {
+TEST(CheckedTextEdits, TwelveByteStoreCanBeObservedOutsideAClause) {
   const std::vector<uint8_t> image = make_mixed_width_kernel_elf();
   const AmdGpuCodeObject object(image.data(), image.size());
   Instrumentor instrumentor(object, kArch);
   instrumentor.add_point_by_offset(20, InstrumentationKind::BeforeInst);
-  EXPECT_TRUE(instrumentor.patch().elf_bytes.empty());
+  const InstrumentedCodeObject observed = instrumentor.patch();
+  ASSERT_TRUE(observed.errors.empty()) << observed.errors.front();
+  ASSERT_EQ(observed.sites.size(), 1u);
+  EXPECT_EQ(observed.sites.front().guest_size, 12u);
 
   // s_clause 0 followed by a complete global store. The transaction cannot
   // silently change the clause's instruction count or memory operation kinds.

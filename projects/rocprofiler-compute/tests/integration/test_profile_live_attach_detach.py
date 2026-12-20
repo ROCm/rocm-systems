@@ -71,8 +71,9 @@ def test_live_attach_detach_set(
 
 def test_live_attach_detach_pc_sampling(
     binary_handler_profile_rocprof_compute,
+    soc,
 ):
-    integration_common.skip_unsupported_pc_sampling_soc(is_stochastic=True)
+    integration_common.skip_unsupported_pc_sampling_soc(soc, is_stochastic=True)
 
     options = ["--experimental", "--pc-sampling"]
     workload_dir = common.get_output_dir()

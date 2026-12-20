@@ -165,9 +165,11 @@ The network bandwidth check runs before the P2P check, and only when the
 communicator spans at least two hosts and uses a network transport between
 them. It runs ``ib_write_bw`` from the ``perftest`` package between the nodes,
 so the tool must be installed on every node and host names must be resolvable
-between the nodes. Rank 0 prints the minimum, median, and maximum bandwidth on
-a ``net bw:`` line and lists the ranks that are more than 30 percent off the
-median. Its result never makes initialization fail. On a single
+between the nodes. It opens as many queue pairs per connection as the network
+transport does: ``NCCL_IB_QPS_PER_CONNECTION``, which defaults to 1 with the IB
+transport and to 2 with IB-CAST. Rank 0 prints the minimum, median, and maximum
+bandwidth on a ``net bw:`` line and lists the ranks that are more than 30
+percent off the median. Its result never makes initialization fail. On a single
 host, or without a network transport, the check does not run and rank 0 prints:
 
 .. code:: none

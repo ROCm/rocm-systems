@@ -7,6 +7,7 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <system_error>
 #include <utility>
 
@@ -241,7 +242,7 @@ Result skip_value(std::string_view json, size_t &at, const util::DiagnosticEmitt
       }
       ++at;
     }
-    return Result::success();
+    return emit_error.emit() << "unterminated JSON object or array";
   }
 
   while (at < json.size() && json[at] != ',' && json[at] != '}' && json[at] != ']' &&
@@ -255,12 +256,54 @@ Result skip_value(std::string_view json, size_t &at, const util::DiagnosticEmitt
 }
 
 struct FieldRange {
+  /// Byte offset into the original document. For an existing field this points
+  /// at the first byte of the value; for an absent field it is the insertion
+  /// point immediately after the opening object brace and any BOM.
   size_t begin;
+  /// Exclusive byte offset into the original document. Equal to begin when the
+  /// field is absent.
   size_t end;
+  /// Whether an inserted field needs a comma after its value because the object
+  /// already contains at least one field.
   bool insertion_needs_comma;
 };
 
+FailureOr<std::string> parse_field_name(std::string_view json, size_t &at,
+                                        const util::DiagnosticEmitter &emit_error) {
+  if (json[at] == '"' || json[at] == '\'') {
+    FailureOr<std::string> parsed_name = parse_quoted_string(json, at, emit_error);
+    if (parsed_name.failed()) {
+      return Result::failure();
+    }
+    return std::move(parsed_name.value());
+  }
+
+  const size_t name_begin = at;
+  if (at >= json.size() || !is_identifier_start(json[at])) {
+    return emit_error.emit() << "simulation config has an unreadable field name";
+  }
+  while (at < json.size() && is_identifier_char(json[at])) {
+    ++at;
+  }
+  return std::string(json.substr(name_begin, at - name_begin));
+}
+
+bool field_selected(std::string_view name, std::span<const std::string_view> fields) {
+  for (std::string_view field : fields) {
+    if (name == field) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /// @brief Locate a top-level value, or the insertion point for an absent field.
+/// @details The returned offsets always refer to @p json. For present fields,
+/// the half-open range spans only the original value text and @c end is
+/// exclusive; callers can replace that slice without touching the field name,
+/// separator, comments, or neighboring fields. For absent fields, @c begin ==
+/// @c end and the range marks where a new field can be inserted inside the root
+/// object.
 FailureOr<FieldRange> find_top_level_field(std::string_view json, std::string_view field,
                                            const util::DiagnosticEmitter &emit_error) {
   size_t at = json.starts_with("\xef\xbb\xbf") ? 3 : 0;
@@ -279,27 +322,14 @@ FailureOr<FieldRange> find_top_level_field(std::string_view json, std::string_vi
       break;
     }
 
-    std::string name;
-    if (json[at] == '"' || json[at] == '\'') {
-      FailureOr<std::string> parsed_name = parse_quoted_string(json, at, emit_error);
-      if (parsed_name.failed()) {
-        return Result::failure();
-      }
-      name = std::move(parsed_name.value());
-    } else {
-      const size_t name_begin = at;
-      if (at >= json.size() || !is_identifier_start(json[at])) {
-        return emit_error.emit() << "simulation config has an unreadable field name";
-      }
-      while (at < json.size() && is_identifier_char(json[at])) {
-        ++at;
-      }
-      name.assign(json.substr(name_begin, at - name_begin));
+    FailureOr<std::string> name = parse_field_name(json, at, emit_error);
+    if (name.failed()) {
+      return Result::failure();
     }
 
     skip_filler(json, at);
     if (at >= json.size() || json[at] != ':') {
-      return emit_error.emit() << "simulation config field '" << name << "' has no value";
+      return emit_error.emit() << "simulation config field '" << name.value() << "' has no value";
     }
     ++at;
 
@@ -309,7 +339,7 @@ FailureOr<FieldRange> find_top_level_field(std::string_view json, std::string_vi
     if (skipped_value.failed()) {
       return Result::failure();
     }
-    if (name == field) {
+    if (name.value() == field) {
       return FieldRange{value_begin, at, false};
     }
 
@@ -353,6 +383,80 @@ FailureOr<std::string> json_top_level_field(std::string_view json, std::string_v
   }
   const auto range = found.value();
   return std::string(json.substr(range.begin, range.end - range.begin));
+}
+
+FailureOr<std::string> json_without_top_level_fields(std::string_view json,
+                                                     std::span<const std::string_view> fields,
+                                                     const util::DiagnosticEmitter &emit_error) {
+  size_t at = json.starts_with("\xef\xbb\xbf") ? 3 : 0;
+  skip_filler(json, at);
+  if (at >= json.size() || json[at] != '{') {
+    return emit_error.emit() << "simulation config must be a JSON object";
+  }
+  ++at;
+
+  std::string rewritten = "{";
+  bool first_field = true;
+  while (at < json.size()) {
+    skip_filler(json, at);
+    if (at >= json.size()) {
+      return emit_error.emit() << "simulation config object is unterminated";
+    }
+    if (json[at] == '}') {
+      ++at;
+      skip_filler(json, at);
+      if (at != json.size()) {
+        return emit_error.emit() << "simulation config has trailing text";
+      }
+      rewritten += "}";
+      return rewritten;
+    }
+
+    const size_t field_begin = at;
+    FailureOr<std::string> name = parse_field_name(json, at, emit_error);
+    if (name.failed()) {
+      return Result::failure();
+    }
+    skip_filler(json, at);
+    if (at >= json.size() || json[at] != ':') {
+      return emit_error.emit() << "simulation config field '" << name.value() << "' has no value";
+    }
+    ++at;
+    skip_filler(json, at);
+    Result skipped_value = skip_value(json, at, emit_error);
+    if (skipped_value.failed()) {
+      return Result::failure();
+    }
+    const size_t field_end = at;
+
+    if (!field_selected(name.value(), fields)) {
+      if (!first_field) {
+        rewritten += ",";
+      }
+      rewritten.append(json.substr(field_begin, field_end - field_begin));
+      first_field = false;
+    }
+
+    skip_filler(json, at);
+    if (at >= json.size()) {
+      return emit_error.emit() << "simulation config object is unterminated";
+    }
+    if (json[at] == ',') {
+      ++at;
+    } else if (json[at] == '}') {
+      ++at;
+      skip_filler(json, at);
+      if (at != json.size()) {
+        return emit_error.emit() << "simulation config has trailing text";
+      }
+      rewritten += "}";
+      return rewritten;
+    } else {
+      return emit_error.emit() << "simulation config fields must be separated by commas";
+    }
+  }
+
+  return emit_error.emit() << "simulation config object is unterminated";
 }
 
 } // namespace rocjitsu::config

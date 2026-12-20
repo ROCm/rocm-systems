@@ -27,7 +27,7 @@ RDC API includes the following libraries:
 
 * ``librdc.so``: RDC API. This depends on ``libamd_smi.so``.
 
-* ``libamd_smi.so``: Stateless low overhead access to GPU data.
+``libamd_smi.so`` isn't an RDC library. It's the separate `AMD SMI <https://rocm.docs.amd.com/projects/amdsmi/en/latest/>`_ library, which provides RDC with stateless low overhead access to GPU and CPU data.
 
 .. figure:: ../data/api_libs.png
 

@@ -128,6 +128,7 @@ protected:
 
     HevcNalUnitHeader   slice_nal_unit_header_;
     HevcPicInfo         curr_pic_info_;
+    uint32_t pic_data_start_offset_; // offset of the current picture's first slice in the packet
 
     int first_pic_after_eos_nal_unit_; // to flag the first picture after EOS
     int no_rasl_output_flag_; // NoRaslOutputFlag
@@ -177,6 +178,22 @@ protected:
      * \return <tt>ParserResult</tt>
      */
     ParserResult ParseSps(uint8_t *nalu, size_t size);
+
+    /*! \brief Coding tree block geometry of a Sequence Parameter Set
+     */
+    typedef struct {
+        uint32_t max_tb_log2_size_y;  // MaxTbLog2SizeY
+        int ctb_log2_size_y;  // CtbLog2SizeY
+        int pic_width_in_ctbs_y;  // PicWidthInCtbsY
+        int pic_height_in_ctbs_y;  // PicHeightInCtbsY
+        int pic_size_in_ctbs_y;  // PicSizeInCtbsY
+    } HevcCtbGeometry;
+
+    /*! \brief Function to derive the coding tree block geometry of a Sequence Parameter Set
+     * \param [in] sps_ptr A pointer of <tt>HevcSeqParamSet</tt> to derive from
+     * \return <tt>HevcCtbGeometry</tt>
+     */
+    static HevcCtbGeometry DeriveCtbGeometry(const HevcSeqParamSet *sps_ptr);
 
     /*! \brief Function to parse Picture Parameter Set 
      * \param [in] nalu A pointer of <tt>uint8_t</tt> for the input stream to be parsed
@@ -294,6 +311,11 @@ protected:
      */
     void EmptyDpb();
 
+    /*! \brief Function to remove the current picture, which has not been decoded, from the DPB, the output
+     *         list and the decode buffer pool, leaving the other pictures in place.
+     */
+    void DropCurrentPicture();
+
     /*! \brief Function to send out the remaining pictures that need for output in DPB buffer.
      * \return Code in ParserResult form.
      */
@@ -355,6 +377,11 @@ protected:
      * \return <tt>ParserResult</tt>
      */
     ParserResult ParsePictureData(const uint8_t* p_stream, uint32_t pic_data_size);
+
+    /*! \brief Function to decode and output the coded picture accumulated so far.
+     * \return <tt>ParserResult</tt>
+     */
+    ParserResult DecodeCurrentPicture();
 
     void PrintVps(HevcVideoParamSet *vps_ptr);
     void PrintSps(HevcSeqParamSet *sps_ptr);

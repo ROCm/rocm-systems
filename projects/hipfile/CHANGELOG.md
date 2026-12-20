@@ -1,12 +1,67 @@
 # Changelog for hipFile
 
-## (Unreleased) hipFile 0.7.0 
+Recent changes may not be listed here. Each change adds its entry as a file in [`changelog.d`](changelog.d/README.md), and a bot later moves the entries into this file, so check that directory for entries that haven't been moved.
+
+## (Unreleased) hipFile 0.8.0
+
+### Added
+
+* Added the `HIPFILE_WERROR` CMake option, which makes the build treat compiler warnings in hipFile's own targets (the library, tests, examples, and tools) as errors, but not warnings in third-party code. It defaults to `OFF`. It sets CMake's `COMPILE_WARNING_AS_ERROR` target property, so `cmake --compile-no-warning-as-error` overrides it.
+
+### Changed
+
+* Building hipFile now requires a C++ standard library that provides `<format>`, such as libstdc++ 13 (GCC 13) or later. On distributions whose default GCC is older, such as RHEL 8 and 9 and SUSE Linux Enterprise 15, install a newer GCC toolset (for example, `gcc-toolset-13` or `gcc13-c++`) and build with it, or point Clang at it with `--gcc-install-dir`.
+* Other hipFile calls, including I/O, no longer wait while `hipFileStreamRegister()` queries the HIP Runtime about the stream being registered.
+* Renamed the CMake target for building API documentation with Doxygen from doc to `hipfile-doc` to avoid naming conflicts when hipFile is integrated into larger CMake projects. When `HIPFILE_BUILD_DOCS` is enabled, build the documentation using `cmake --build <build-dir> --target hipfile-doc`.
+* Updated the `hipfile-doc` target to use the same Doxygen configuration as the published API documentation for consistent output. The target generates HTML, XML, and LaTeX files in the build directory's `docs` folder. It also generates a PDF (`docs/latex/refman.pdf`) if `pdflatex`, `makeindex`, and `make` are available. Doxygen warnings now cause the build to fail, and the profiler-specific `hipfile-api-trace.h` header is excluded.
+* The API reference now documents the `HIPFILE_API` and `HIPFILE_NODISCARD` macros.
+* The installed `batch-roundtrip` example now builds as C++17, like the other installed examples. Previously, its `CMakeLists.txt` required C++20.
+* The installed examples now always build as C++17. Their `CMakeLists.txt` files set the `CXX_STANDARD`, `CXX_STANDARD_REQUIRED`, and `CXX_EXTENSIONS` target properties instead of asking for the `cxx_std_17` compile feature. That feature is only a minimum, so a compiler that defaults to a newer standard, such as GCC 16, which defaults to C++20, built them with its default.
+* hipFile now writes a message to the system log when `hipFileGetStatsL3()` can't get a GPU's UUID, which it still reports as zeros, and when cleaning up after the last `hipFileDriverClose()` fails. Previously, it ignored both errors without reporting them.
+* The `HIPFILE_USE_SANITIZERS` and `HIPFILE_USE_THREAD_SANITIZER` CMake options now work with GCC as well as Clang. Previously, configuring with either option and a C++ compiler other than Clang failed. GCC has no equivalent of some of Clang's checks, so with GCC, `HIPFILE_USE_SANITIZERS` turns on AddressSanitizer (which includes LeakSanitizer) and UndefinedBehaviorSanitizer, including its `float-divide-by-zero` and `float-cast-overflow` checks, but not Clang's `integer`, `local-bounds`, or `nullability` checks. With GCC, targets that contain HIP sources are linked by the C++ compiler, so that they use GCC's sanitizer runtime.
+* hipFile now always hardens the C++ standard library, with every compiler, by defining `_GLIBCXX_ASSERTIONS` (libstdc++) and `_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST` (libc++) for its C++ sources, so that standard library containers and views check their bounds at run time. Builds with Clang also always use the `-Wunsafe-buffer-usage` and `-fsafe-buffer-usage-suggestions` flags, so with `HIPFILE_WERROR`, unsafe buffer operations are errors. Previously, both needed the `HIPFILE_WARN_UNSAFE_BUFFER_OPS` CMake option, which was off by default and worked only with Clang. The example programs are still built without either.
+* Building with `HIPFILE_USE_IWYU` now uses the same compiler flags as any other build, including the warning flags, the hardening flags (such as `-fstack-protector-strong` and `_FORTIFY_SOURCE`), and, with Clang, `-Wunsafe-buffer-usage`. Previously, it left them all out, so it built unhardened objects, and include-what-you-use analyzed a different preprocessor configuration than a normal build. include-what-you-use is now run with `-Wno-unknown-warning-option`, so it doesn't warn about warning flags that its own clang doesn't know.
+* The CMake cache variable that holds the clang-tidy executable when building with `HIPFILE_USE_CLANG_TIDY` is now `HIPFILE_CLANG_TIDY_EXE` instead of `CLANG_TIDY_EXE`, so it no longer shares a name with a variable in a project that includes hipFile. If you set `CLANG_TIDY_EXE`, set `HIPFILE_CLANG_TIDY_EXE` instead, or set `HIPFILE_CLANG_TIDY_EXECUTABLE`, which chooses the name or path to search for.
+
+### Fixed
+
+* `hipFileReadAsync()`, `hipFileWriteAsync()`, `hipFileStreamRegister()`, and `hipFileStreamDeregister()` no longer crash when given `hipStreamLegacy`. hipFile now treats it as the default stream, like a null stream handle and `hipStreamPerThread`: asynchronous I/O on it runs synchronously, and registering or deregistering it does nothing and returns success.
+* `ais-check` no longer hangs when `dkms`, `dmsetup`, or `amd-smi` doesn't finish. It now gives up on each after 30 seconds and treats it as unavailable, as it already did for a command that isn't installed.
+* `hipFileBatchIOSubmit()` now returns `hipFileBatchFull` without reading any request when `nr` is greater than the `max_nr` passed to `hipFileBatchIOSetUp()`. Previously, it allocated space for all `nr` requests and checked each of them first, so a very large `nr` could fail to allocate memory and return `hipFileInternalError`, and an invalid request could make it return `hipFileInvalidValue` instead.
+* Configuring hipFile with `HIPFILE_USE_CODE_COVERAGE=ON` and a C++ compiler other than Clang (such as GCC) now fails with an error. Previously, the build succeeded without coverage instrumentation, and the missing coverage data only showed up when generating the report.
+* Building hipFile with `HIPFILE_USE_SANITIZERS` against libstdc++ 16 or later (GCC 16) no longer fails. Previously, UndefinedBehaviorSanitizer reported a deliberate conversion in libstdc++'s `std::shared_ptr` reference counting, which stopped every test program, including the runs that list the tests during the build. The sanitizer build now ignores implicit integer conversions in the C++ standard library headers; they're still checked in hipFile's own code.
+* When hipFile fails to close a file descriptor it opened, such as the second descriptor it opens when a file handle is registered, it now logs the error to syslog and continues. Previously, the process was terminated.
+* The `IS_HIP_DRV_ERR()` and `HIP_DRV_ERR()` macros now parenthesize their argument, so they work with an expression such as `*p`. Previously, `HIP_DRV_ERR(*p)` expanded to `(*p.hip_drv_err)` and didn't compile.
+* Configuring hipFile with `ROCM_PATH=/opt/rocm` on the ROCm 7.11+ layout, which ROCm's Docker images and many shells set, now reads the ROCm version from `/opt/rocm/core/.info/version`. Previously, configuring looked only for `/opt/rocm/.info/version`, which that layout doesn't have, and failed later with an error about an empty `ROCM_VERSION`. When neither file exists, configuring now fails with an error that names both files and says to set `ROCM_VERSION`.
+* An empty `ROCM_VERSION`, set in the environment or on the CMake command line, is now treated as unset, so hipFile reads the version from the ROCm installation. Previously, configuring failed with an error about the empty `ROCM_VERSION`.
+* `ROCM_VERSION` must now be exactly `MAJOR.MINOR` or `MAJOR.MINOR.PATCH`, as the error message for a bad value already said. Previously, values with anything after the version, such as `7.11-rc1`, were accepted and ended up in the default `ROCM_PATH` and the package version.
+* Configuring hipFile with a multi-configuration generator, such as Ninja Multi-Config, no longer fails when `CMAKE_CONFIGURATION_TYPES` is set, and no longer caches a `CMAKE_BUILD_TYPE` that the generator ignores. An empty `CMAKE_BUILD_TYPE` now defaults to `RelWithDebInfo`, and the `CMAKE_BUILD_TYPE` environment variable is now honored.
+* The `aiscp` example now exits with a failure status when it can't truncate the destination to the source's size. Previously, it reported the error but exited successfully, leaving the destination padded past the end of the copied data. Overriding `AISCP_CHUNK_SIZE` at compile time with a plain integer, such as `-DAISCP_CHUNK_SIZE=1048576`, now compiles; previously, the value needed a `UL` suffix.
+* `hipFileHandleRegister()` now returns `hipFileInvalidFileOpenFlag` for a file that's open with `O_APPEND`, whatever its access mode, as cuFile does. Previously, it registered the file, and because Linux writes to an `O_APPEND` file at its end, `hipFileWrite()` and the asynchronous and batch writes could silently write their data at the end of the file instead of at the offset requested. Open the file without `O_APPEND`, and to append, write at an offset equal to the file's size. Setting `O_APPEND` on the file descriptor after registering the file, such as with `fcntl(F_SETFL)`, is an error that hipFile doesn't detect; deregister the file first.
+* `ais-stats -p` now rejects a PID that isn't a positive decimal integer, with an error that names it. Previously, it ignored trailing characters, so `-p 1234junk` attached to process 1234, and it read text that wasn't a number as 0, which failed with "Failed to create context for target process.".
+* When two threads call `hipFileDriverClose()` at the same time to close the driver's last reference, one of them now returns `hipFileDriverNotInitialized`. Previously, both could return `hipFileSuccess`, and if another thread opened the driver in the meantime, the second close dropped that thread's reference and deregistered its files and buffers.
+* `hipFileGetOpErrorString()` no longer has undefined behavior when given a status that isn't one of the `hipFileOpError_t` values. It returns "Unknown hipFile error" for any such status.
+* `hipFileRead()`, `hipFileWrite()`, `hipFileReadAsync()`, and `hipFileWriteAsync()` now check that an I/O fits in its buffer before choosing a backend for it, and return `hipFileInvalidValue` (negated, for `hipFileRead()` and `hipFileWrite()`) for one that doesn't. Previously, if no backend accepted such an I/O, for example because the fastpath rejected it and the compatibility path was disabled with `HIPFILE_ALLOW_COMPAT_MODE=false`, they returned `hipFileInternalError`, and `ais-stats` could count it under "Fastpath Rejections". As before, `hipFileRead()` and `hipFileWrite()` return -1 and set `errno` to `EINVAL` for a negative file or buffer offset.
+* A CMake project that links the `hip::hipfile` target from `find_package(hipfile)` now gets HIP's include directory and the `__HIP_PLATFORM_AMD__` definition that `hipfile.h` needs, and `find_package(hipfile)` now finds the `hip` package itself. Previously, the project had to call `find_package(hip)` and link `hip::host` itself, or `hipfile.h` didn't compile.
+
+### Removed
+
+* Removed the `HIPFILE_WARN_UNSAFE_BUFFER_OPS` CMake option and its deprecated `AIS_WARN_UNSAFE_BUFFER_OPS` alias, since what they turned on is now always on. Setting either prints a deprecation warning and has no other effect.
+
+### Known issues
+
+* Asynchronous transfers on an unregistered stream, or on any stream on a device that doesn't support stream wait values, run one at a time, because the ROCm runtime runs stream host functions on a single thread, and a running transfer also delays host functions queued on other streams. Register a stream on a wait-value-capable device to avoid this.
+* A hipFile call that uses the fallback path can hang if the application has blocked one of its own greatest-priority HIP streams until that call returns. Don't block a greatest-priority stream on hipFile I/O.
+
+## hipFile 0.7.0 for ROCm 10.3.0
 
 ### Added
 
 * Added a Host backend that enables file I/O using host memory. `hipFileBufRegister` now accepts host memory. Only `hipFileRead()` and `hipFileWrite()` accept a host buffer; `hipFileReadAsync()` and `hipFileWriteAsync()` return `hipFileAsyncNotSupported` for one.
-* MD and LVM software RAID arrays running pass-through personalities whose member devices are all local NVMe are now fastpath capable, and `ais-check` reports them as such.
+* The fastpath now accepts NFS mounts using `proto=rdma` or `proto=rdma6` by default. On these mounts, `ais-check` reports `yes*` when its direct I/O probe succeeds.
+* MD and LVM software RAID arrays are now Fastpath capable when they run a pass-through personality, and all member devices are NVMe. `ais-check` reports them as such.
 * Added the `HIPFILE_DEVICE_STREAM_POOL_SIZE` environment variable, which sets the number of streams in the per-GPU pool that fallback I/O uses for its device copies. The default is 4; setting it to 0 selects the default.
+* Added NIXL to the [Frameworks and applications using hipFile](https://rocm.docs.amd.com/projects/hipFile/en/latest/reference/hipFile-integrations.html#frameworks-and-applications-using-hipfile) documentation. NIXL AIS storage backend moves data directly between GPU memory and files on ROCm using `hipFileRead()` and `hipFileWrite()`.
 
 ### Changed
 
@@ -27,6 +82,7 @@
 ### Fixed
 
 * `hipFileRead()`, `hipFileWrite()`, and the asynchronous and batch I/O APIs now fall back to the compatibility path when the amdgpu kernel driver doesn't support AIS (for example, the inbox Linux driver). Previously, they failed with `ENOTTY` ("Inappropriate ioctl for device") or an unrelated error code.
+* A fastpath I/O that the kernel fails with a system error no longer leaves the HIP Runtime's last error set.
 * `hipFileRead()` and `hipFileWrite()` now return `-hipFileHipDriverError` when a HIP Runtime call fails. Use `hipGetLastError()` or `hipPeekAtLastError()` to retrieve the `hipError_t`. Previously, they returned the negated `hipError_t` (for example, `-999` for `hipErrorUnknown`), which isn't a documented return value.
 * `ais-check` no longer reports an LVM parity RAID logical volume (`raid4`, `raid5`, `raid6`) as fastpath capable.
 * Per-GPU I/O statistics are now attributed to the GPU that owns the I/O buffer instead of the caller's active HIP device. Previously, `hipFileGetStatsL3()` and `ais-stats` could report counters against the wrong GPU when the active device differed from the buffer's device.
@@ -37,7 +93,9 @@
 * `hipFileReadAsync()` and `hipFileWriteAsync()` on the null stream now finish the transfer before returning, as documented. Previously, they queued the transfer and returned before it finished.
 * The bandwidth reported by `ais-stats` and the Stats API (`hipFileGetStatsL1()`/`hipFileGetStatsL3()`, `read_bw_bytes_per_sec`/`write_bw_bytes_per_sec`) is now derived from the elapsed wall-clock time during which I/O was in flight, rather than the sum of the per-operation latencies. When several threads issue I/O concurrently, their operations overlap in time, as such, the old sum-of-latencies denominator understated the reported bandwidth by roughly the number of concurrent threads. Latency is unchanged. The per-size-bucket bandwidth histogram in the `ais-stats` report remains derived from per-operation latency and reflects per-I/O throughput, not aggregate concurrency. See [issue #11919](https://github.com/ROCm/rocm-systems/issues/11919).
 * The exported `hip::hipfile` CMake target no longer requires C++20 of the targets that link it. Previously, it carried hipFile's own C++ standard as a usage requirement, so CMake compiled every C++ target that linked it as at least C++20 (or the standard set by `HIPFILE_CXX_STANDARD`), even if that target asked for an older one. Consumers that relied on getting C++20 this way must now request it themselves, for example with `target_compile_features(<target> PRIVATE cxx_std_20)`.
+* Files on an ext4 file system mounted with `data=ordered` now use the fastpath when other mount options follow `data=` in the mount table (for example, `data=ordered,stripe=32`). Previously, hipFile couldn't recognize the journaling mode in that case, and all I/O to the file system silently used the fallback path. `ais-check` already reported these file systems correctly.
 * `hipfile.h` no longer triggers `-Wundef` when compiled as C++11 or C++14. Previously, it tested `__STDC_VERSION__`, which C++ doesn't define, so those builds failed with `-Wundef -Werror`.
+* `hipFileHandleRegister()` now returns `hipFileInvalidFileType` for a file descriptor that isn't a regular file or a block device, and does so before reopening it. Previously, it reopened any file descriptor, so registering a named pipe (FIFO) that had no writer hung forever, registering a character device ran the device's open handler, and registering a socket returned `hipFileInternalError`. Some character devices, such as `/dev/null`, could be registered before and now can't.
 
 ### Removed
 
@@ -143,7 +201,7 @@
 ### Removed
 
 * The rocFile library has been completely removed and the code is now a part of hipFile.
-* The hipify patch was removed. hipify with hipFile support can be obtained from the main HIPIFY repo at https://github.com/ROCm/HIPIFY. The `amd-develop` branch has hipFile support, but this has not been officially released yet.
+* The hipify patch was removed. hipify with hipFile support can be obtained from the main [HIPIFY repo](https://github.com/ROCm/HIPIFY). The `amd-develop` branch includes the hipFile support, and will be officially available in the upcoming ROCm release.
 * The `AIS_USE_INTEGER_SANITIZER` CMake option has been removed. Use the `AIS_USE_SANITIZERS` option instead.
 * Support for GNU sanitizers has been dropped in this release.
 

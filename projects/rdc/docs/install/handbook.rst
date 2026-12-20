@@ -162,6 +162,33 @@ Build unit tests for RDC tool
     $ cd build/rdctst_tests
     $ ./rdctst
 
+To see how long RDC takes to read telemetry on your system, run the poll latency
+test alone. It reads 9 common fields (GPU clock, temperatures, power,
+utilization, memory usage and ECC error counts) from every GPU 20 times, 100 ms
+apart, and prints the median, 95th percentile and maximum time per poll. In
+embedded mode it times the collection from the GPUs and the reads of the latest
+values; in standalone mode, the reads from ``rdcd``. The numbers are also
+recorded as test properties, for example in the file that
+``--gtest_output=json`` writes (with ``-b``, the file keeps only the standalone
+run). The test fails only when no value can be read.
+
+.. code-block:: shell
+
+    $ ./rdctst --gtest_filter=rdctstReadOnly.TestRdcPollLatency
+
+``rdctst`` asks whether to run in embedded (0) or standalone (1) mode; ``-b``
+runs both without asking. In standalone mode, ``rdctst`` starts
+``/usr/sbin/rdcd``, or the ``rdcd`` that ``--start_rdcd=<path>`` names, on
+localhost port 50051, and exits if it cannot, for example when another server
+already uses that port.
+
+To measure an ``rdcd`` that is already running, start it with ``-u``: the test
+connects without authentication. For the ``rdcd`` on localhost port 50051, pass
+``--start_rdcd=`` with no path (the ``=`` is required) and answer 1 at the
+prompt or use ``-b``. For any other, answer 1 at the prompt and pass ``-s``
+(with ``-p`` for a port other than 50051); ``-b`` cannot be combined with ``-s``
+or ``-p``.
+
 Test
 ----
 

@@ -7,6 +7,7 @@
 #include "rocjitsu/vm/amdgpu/aql/aql_packet_types.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
+#include "simdojo/sim/simulation.h"
 
 #ifndef HSA_LARGE_MODEL
 #define HSA_LARGE_MODEL 1

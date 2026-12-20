@@ -54,21 +54,19 @@ ncclResult_t ncclRegister(struct ncclComm* comm, void* data, size_t size, bool i
     } else {
       // Check for a Sysmem segment is only valid with cuMem based allocators, so a IS_LEGACY_CUDA_IPC check is required to ensure
       // that we're calling ncclCuMemGetAddressRange only when necessary.
-#if HIP_VERSION >= 71260540
+#if NCCL_CUMEM_VERSION_SUPPORTED(HIP_VERSION)
       int numSegments;
       int legacyIpcCap = 0;
+      // Host VMM can report base 0; query at data then. Host VMM also reports device memory type, so walk segments.
       CUCHECK(cuPointerGetAttribute((void*)&legacyIpcCap, CU_POINTER_ATTRIBUTE_IS_LEGACY_CUDA_IPC_CAPABLE,
-                                    (CUdeviceptr)base));
+                                    base != 0 ? base : (CUdeviceptr)data));
       if (!legacyIpcCap) {
         NCCLCHECK(ncclCuMemGetAddressRange((CUdeviceptr)data, size, (CUdeviceptr*)&base, &baseSize, &numSegments,
                                            &hasSysmemSegment));
       }
 #else
-      // HIP 7.0.x rejects HIP_POINTER_ATTRIBUTE_IS_LEGACY_HIP_IPC_CAPABLE with
-      // hipErrorNotSupported (same HIP_VERSION gate as ipcRegisterBuffer in p2p.cc).
-      // Do not call ncclCuMemGetAddressRange: that path retains a cuMem handle
-      // and illegal-memory-accesses hipMalloc buffers on HIP 7.0. Skip
-      // registration for managed/unified allocations (cannot walk segments).
+      // Older HIP 7.0.x rejects HIP_POINTER_ATTRIBUTE_IS_LEGACY_HIP_IPC_CAPABLE and retaining a
+      // hipMalloc buffer faults, so segments cannot be walked; skip managed/unified allocations.
       if (memType != CU_MEMORYTYPE_DEVICE) {
         hasSysmemSegment = true;
       }

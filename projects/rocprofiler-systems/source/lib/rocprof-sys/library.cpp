@@ -12,6 +12,7 @@
 //  above should always be included first
 //
 #include "api.hpp"
+#include "backends/posix/backend.hpp"
 #include "backends/rocprofiler_sdk/backend.hpp"
 #include "backends/rocprofiler_sdk/wrapper.hpp"
 #include "common/clocks.hpp"
@@ -69,6 +70,8 @@
 #include "library/thread_data.hpp"
 #include "library/thread_info.hpp"
 #include "library/tracing.hpp"
+#include "services/threads/thread_registry.hpp"
+#include "services/threads/types.hpp"
 
 #include <timemory/hash/types.hpp>
 #include <timemory/log/logger.hpp>
@@ -106,6 +109,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 #include <unistd.h>
 #include <utility>
 
@@ -132,6 +136,24 @@ get_control_session()
 {
     static auto s_instance = std::make_shared<control::session>();
     return s_instance;
+}
+
+// The main thread is not created through pthread_create, so the gotcha never registers
+// it. It stays registered until the process ends.
+void
+register_main_thread()
+{
+    auto const tid = backends::posix::backend::current_tid();
+    if(tid != getpid())
+    {
+        LOG_WARNING("Thread {} runs initialization but is not the main thread of process "
+                    "{}; it is not registered",
+                    tid, getpid());
+        return;
+    }
+    services::threads::get_thread_registry().add_thread(
+        tid, services::threads::thread_kind::application);
+    LOG_DEBUG("Thread {} registered as application (main thread)", tid);
 }
 
 void
@@ -667,6 +689,15 @@ rocprofsys_init_library_hidden()
     // configure the settings
     configure_settings();
 
+    // Sampling offloads to a temporary file; fail now instead of aborting later from
+    // a sampling thread once the application is already running.
+    if(!get_use_causal() && get_use_sampling() && get_use_tmp_files() &&
+       !config::get_tmp_file("sampling")->touch())
+    {
+        LOG_CRITICAL("Cannot create the sampling temporary file. Aborting.");
+        std::exit(EXIT_FAILURE);
+    }
+
     // Disable Timemory console output for specified ranks
     if(!config::output_filtering::is_log_output_enabled_for_current_mpi_rank())
     {
@@ -889,6 +920,16 @@ rocprofsys_init_tooling_hidden(void)
             rocprofiler_sdk::create_roctx_trigger();
         }
 
+        // For a host-only workload the OpenMP runtime discovers tools after this
+        // returns, so the SDK must come up now. Re-entry here is expected and stops
+        // at the rocprofsys_init_tooling_done guard above.
+        if(get_use_ompt())
+        {
+            rocprofiler_sdk::setup();
+        }
+
+        register_main_thread();
+
         state::process::set(
             state::process::Active);  // set to active as very last operation
 
@@ -992,9 +1033,8 @@ rocprofsys_init_hidden(const char* _mode, bool _is_binary_rewrite, const char* _
             "rocprofsys_init(...) called multiple times with different arguments for "
             "mode and/or is_binary_rewrite:"
             "\n    Invocation #1: rocprofsys_init(mode={}, is_binary_rewrite={}, ...)"
-            "\n    Invocation #%i: rocprofsys_init(mode={}, is_binary_rewrite={}, ...)",
-            _args.first.data(), std::to_string(_args.second).c_str(), _count + 1, _mode,
-            std::to_string(_is_binary_rewrite)));
+            "\n    Invocation #{}: rocprofsys_init(mode={}, is_binary_rewrite={}, ...)",
+            _args.first, _args.second, _count + 1, _mode, _is_binary_rewrite));
     }
 
     // always the first
@@ -1025,6 +1065,16 @@ rocprofsys_init_hidden(const char* _mode, bool _is_binary_rewrite, const char* _
         }
         if(state::process::get() == state::process::Active)
         {
+            // Runtime instrumentation passes an empty name, so no region has this name
+            // and there is nothing to pop. A non-empty name only comes from the
+            // rocprof-sys-dl main wrapper (binary rewrite and rocprof-sys-run), which
+            // pops and finalizes right after main() returns, so that path never reaches
+            // this finalizer from a thread-local destructor.
+            if(_argv0_c && *_argv0_c == '\0')
+            {
+                LOG_DEBUG("Skipping rocprofsys_pop_trace: no program name was provided");
+                return;
+            }
             auto _name = _argv0_c ? std::string{ _argv0_c } : config::get_exe_name();
             // if main hasn't been popped yet, pop it
             LOG_DEBUG("Running rocprofsys_pop_trace({})...", _name);
@@ -1241,6 +1291,9 @@ finalize_session(rocprofiler_sdk::client_registration registration)
         LOG_DEBUG("Shutting down VA-API tracing...");
         component::vaapi_gotcha::shutdown();
     }
+
+    LOG_DEBUG("Thread registry at finalization: {}",
+              services::threads::get_thread_registry().dump());
 
     if(get_use_process_sampling())
     {

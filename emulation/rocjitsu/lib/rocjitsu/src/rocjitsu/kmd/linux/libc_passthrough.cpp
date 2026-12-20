@@ -11,7 +11,6 @@
 
 #include <cassert>
 #include <cerrno>
-#include <cstring>
 #include <dlfcn.h>
 #include <sys/mman.h>
 
@@ -52,6 +51,8 @@ void LibcPassthrough::resolve_once() {
   dup3 = util::lookup_symbol<decltype(dup3)>(handle, "dup3");
   fcntl = util::lookup_symbol<decltype(fcntl)>(handle, "fcntl");
   fopen = util::lookup_symbol<decltype(fopen)>(handle, "fopen");
+  fclose = util::lookup_symbol<decltype(fclose)>(handle, "fclose");
+  pclose = util::lookup_symbol<decltype(pclose)>(handle, "pclose");
   freopen = util::lookup_symbol<decltype(freopen)>(handle, "freopen");
   opendir = util::lookup_symbol<decltype(opendir)>(handle, "opendir");
   readdir = util::lookup_symbol<decltype(readdir)>(handle, "readdir");
@@ -122,6 +123,7 @@ void LibcPassthrough::resolve_once() {
   getsockname = util::lookup_symbol<decltype(getsockname)>(handle, "getsockname");
   sendmsg = util::lookup_symbol<decltype(sendmsg)>(handle, "sendmsg");
   recvmsg = util::lookup_symbol<decltype(recvmsg)>(handle, "recvmsg");
+  recvmmsg = util::lookup_symbol<decltype(recvmmsg)>(handle, "recvmmsg");
   shmget = util::lookup_symbol<decltype(shmget)>(handle, "shmget");
   shmat = util::lookup_symbol<decltype(shmat)>(handle, "shmat");
   shmdt = util::lookup_symbol<decltype(shmdt)>(handle, "shmdt");
@@ -174,7 +176,9 @@ LibcPassthrough &libc_passthrough() {
   return real;
 }
 
-int create_scratch_fd(const char *name) {
+int create_scratch_fd(const char *name, bool *discarded) {
+  if (discarded)
+    *discarded = false;
   const auto &host = libc_passthrough();
   const int fd = host_call(host.memfd_create, ::memfd_create, name, MFD_CLOEXEC);
   if (fd >= 0 || errno != ENOSYS) {
@@ -188,51 +192,13 @@ int create_scratch_fd(const char *name) {
   // even if the application masks it during creation.
   if (scratch >= 0 && fchmod(scratch, 0600) < 0) {
     const int error = errno;
+    if (discarded)
+      *discarded = true;
     host_close_fd(scratch);
     errno = error;
     return -1;
   }
   return scratch;
-}
-
-int proc_stat_is_exited(int stat_fd) {
-  char buffer[4096];
-  ssize_t bytes;
-  do {
-    bytes = pread(stat_fd, buffer, sizeof(buffer) - 1, 0);
-  } while (bytes < 0 && errno == EINTR);
-  if (bytes < 0) {
-    return errno == ESRCH ? 1 : -errno;
-  }
-  buffer[bytes] = '\0';
-  // comm may itself contain spaces and parentheses. The state follows the final ')'.
-  const char *name_end = std::strrchr(buffer, ')');
-  if (name_end == nullptr || name_end[1] != ' ' || name_end[2] == '\0') {
-    return -EIO;
-  }
-  if (name_end[2] != 'Z' && name_end[2] != 'X') {
-    return 0;
-  }
-  // A thread-group leader can exit before its workers. Field 20 counts all
-  // threads, including the leader until it can be reaped.
-  const char *field = name_end + 2;
-  for (int number = 3; number < 20; ++number) {
-    field = std::strchr(field, ' ');
-    if (!field) {
-      return -EIO;
-    }
-    ++field;
-  }
-  return field[0] == '1' && field[1] == ' ';
-}
-
-int host_pidfd_open(pid_t pid, unsigned int flags) {
-  const auto &host = libc_passthrough();
-  if (host.pidfd_open) {
-    return host.pidfd_open(pid, flags);
-  }
-  auto call = host.syscall ? host.syscall : ::syscall;
-  return call(SYS_pidfd_open, static_cast<long>(pid), static_cast<unsigned long>(flags));
 }
 
 int host_close_range(unsigned int first, unsigned int last, int flags) {
