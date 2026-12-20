@@ -1314,9 +1314,16 @@ protected:
 };
 
 // bf16 AllReduce from 1 KiB to 256 KiB (flat one-shot) and at 5 MiB (host-copied tree): fp32 accumulation, one
-// round, bit-identical on every rank.
+// round, bit-identical on every rank. The kernel-copy tree rounds after every add, so the 5 MiB case pins the copy
+// cap below it, and is left out when the env var overrides the table.
 TEST_F(DdaIpcMPI_Numerics, AllReduceBf16) {
-  for (size_t count : {size_t{512}, size_t{2048}, size_t{16384}, size_t{131072}, size_t{2621440}}) {
+  ncclComm* comm = getActiveCommunicator();
+  std::vector<size_t> counts = {512, 2048, 16384, 131072};
+  if (comm->archThresholds != nullptr && std::getenv("RCCL_DDA_AR_TREE_KERNEL_COPY_MAX_BYTES") == nullptr) {
+    counts.push_back(2621440);
+  }
+  ScopedArchTableEdit capGuard(comm, [](rcclArchThresholds& t) { t.ddaArTreeKernelCopyMaxBytes = kArStagingCapBytes; });
+  for (size_t count : counts) {
     for (bool inPlace : {false, true}) {
       checkReduce(ncclFuncAllReduce, ncclBfloat16, count, inPlace);
       if (HasFailure() || IsSkipped()) {
