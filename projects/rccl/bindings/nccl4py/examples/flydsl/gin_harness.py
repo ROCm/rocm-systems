@@ -25,6 +25,7 @@ from __future__ import annotations
 import ctypes
 import multiprocessing as mp
 import os
+import time
 import traceback
 
 import torch
@@ -759,9 +760,10 @@ def run_ranks(fn, nranks: int, backend: str, timeout: float = 600.0, env=None, *
     for p in procs:
         p.start()
     results = {}
+    deadline = time.monotonic() + timeout
     try:
         for _ in range(nranks):
-            rank, status, result = queue.get(timeout=timeout)
+            rank, status, result = queue.get(timeout=max(0, deadline - time.monotonic()))
             results[rank] = (status, result)
     except Exception:  # noqa: BLE001 -- queue.Empty: a rank hung
         for r in range(nranks):
