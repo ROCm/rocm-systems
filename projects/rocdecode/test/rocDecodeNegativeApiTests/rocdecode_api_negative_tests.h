@@ -48,6 +48,7 @@ class RocDecodeApiNegativeTests {
         int TestInvalidGetDecoderCaps();
         int TestInvalidDecodeFrame();
         int TestDecodeFrameKeepsPicParams();
+        int TestDecodeFrameMissingData();
         int TestInvalidGetDecodeStatus();
         int TestInvalidReconfigureDecoder();
         int TestFailedReconfigureDecoder();

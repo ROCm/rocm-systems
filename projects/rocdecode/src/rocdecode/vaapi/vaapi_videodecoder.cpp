@@ -427,6 +427,19 @@ rocDecStatus VaapiVideoDecoder::SubmitDecode(const RocdecPicParams *pPicParams) 
         }
     }
 
+    // A picture needs its slice data and at least one slice parameter buffer; vaCreateBuffer would otherwise read from a
+    // null pointer or queue a picture with no data. Checked before the previous frame's buffers are destroyed.
+    if (pPicParams->bitstream_data == nullptr || pPicParams->bitstream_data_len == 0) {
+        ErrorLog(g_rocdec_logger, "The picture has no bitstream data.");
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_INVALID_PARAMETER;
+    }
+    if (pPicParams->num_slices == 0 || slice_params_ptr == nullptr) {
+        ErrorLog(g_rocdec_logger, "The picture has no slice parameters.");
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_INVALID_PARAMETER;
+    }
+
     // Destroy the data buffers of the previous frame
     rocDecStatus rocdec_status = DestroyDataBuffers();
     if (rocdec_status != ROCDEC_SUCCESS) {
