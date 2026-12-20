@@ -148,3 +148,19 @@ def test_check_abi_mismatch_still_raises(monkeypatch):
     with pytest.raises(B.RcclBitcodeError, match="mismatch"):
         B.check_abi("x.bc")
     assert B.check_abi("x.bc", strict=False) == (600, 500)
+
+
+def test_resolve_checks_abi_before_slimming(monkeypatch, tmp_path):
+    # resolve() is the binding's entry point and the only place it checks the cov.
+    slimmed = []
+    monkeypatch.setattr(B, "find_bitcode", lambda: tmp_path / "librccl_device.bc")
+    monkeypatch.setattr(B, "_disassemble", lambda bc: _COV600_IR)
+    monkeypatch.setattr(
+        B, "slim_bitcode", lambda bc, syms, **kw: slimmed.append(syms) or tmp_path / "slim.bc")
+    _install_fake_flydsl(monkeypatch, BackendOther())
+    with pytest.raises(B.RcclBitcodeError, match="mismatch"):
+        B.resolve(["ncclCoopSize"])
+    assert not slimmed
+    _install_fake_flydsl(monkeypatch, Backend055())
+    assert B.resolve(["ncclCoopSize"]) == tmp_path / "slim.bc"
+    assert slimmed == [["ncclCoopSize"]]
