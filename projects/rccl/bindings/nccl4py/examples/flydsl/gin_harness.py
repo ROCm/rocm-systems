@@ -752,10 +752,18 @@ def _share_unique_id(nodes, node_rank, uid_file, timeout):
         raise ValueError("a run over several nodes needs uid_file on a shared filesystem")
     if node_rank == 0:
         uid = nccl.get_unique_id()
-        tmp = f"{uid_file}.tmp"
+        tmp = f"{uid_file}.{os.getpid()}.tmp"
         with open(tmp, "wb") as f:
             f.write(bytes(uid))
-        os.replace(tmp, uid_file)
+        # link, unlike replace, fails on an existing file: one left by an
+        # earlier run would hand the other nodes a stale id.
+        try:
+            os.link(tmp, uid_file)
+        except FileExistsError:
+            raise FileExistsError(f"{uid_file} exists, perhaps from an earlier run; remove it "
+                                  "or pass a new path") from None
+        finally:
+            os.unlink(tmp)
         return uid
     deadline = time.monotonic() + timeout
     while not os.path.exists(uid_file):
@@ -773,8 +781,9 @@ def run_ranks(fn, nranks: int, backend: str | None, timeout: float = 600.0, env=
 
     ``nranks`` is the world size; this node runs ``nranks // nodes`` of them,
     starting at ``node_rank * nranks // nodes``. With several nodes, node 0
-    writes the unique id to ``uid_file`` (on a shared filesystem) and the other
-    nodes wait for it. ``barrier`` spans this node's ranks only.
+    writes the unique id to ``uid_file`` (on a shared filesystem; it must not
+    exist yet) and removes it at the end; the other nodes wait for it.
+    ``barrier`` spans this node's ranks only.
 
     ``backend`` None leaves NCCL_GIN_TYPE unset, so each communicator gets
     every backend that reaches all of its ranks. ``rank_env(rank)`` returns
@@ -821,4 +830,6 @@ def run_ranks(fn, nranks: int, backend: str | None, timeout: float = 600.0, env=
         p.join(timeout=10)
         if p.is_alive():
             p.kill()
+    if nodes > 1 and node_rank == 0:
+        os.unlink(uid_file)
     return results
