@@ -271,25 +271,45 @@ struct thread_data<std::optional<Tp>, Tag, MaxThreads>
     decltype(auto) operator[](size_t _idx) { return m_data[_idx]; }
     decltype(auto) operator[](size_t _idx) const { return m_data[_idx]; }
 
-    decltype(auto) reserve(size_t _n) { return m_data.reserve(_n); }
+    void reserve(size_t count)
+    {
+        m_data.reserve(count);
+        m_constructed.reserve(count);
+    }
     decltype(auto) capacity() const { return m_data.capacity(); }
     decltype(auto) empty() const { return m_data.empty(); }
 
-    void resize(size_t _n) { container::resize(m_data, _n, m_init()); }
+    void resize(size_t count)
+    {
+        container::resize(m_data, count, m_init());
+        container::resize(m_constructed, count, false);
+    }
 
     template <typename Up>
         requires std::is_assignable_v<value_type, Up>
     void resize(size_t _n, Up&& _v)
     {
         container::resize(m_data, _n, std::forward<Up>(_v));
+        container::resize(m_constructed, _n, false);
     }
 
 private:
     friend struct base_thread_data<this_type>;
     static decltype(auto) private_instance() { return instance(); }
 
-    array_type   m_data = {};
-    functor_type m_init = []() { return value_type{}; };
+    // The owning unique_ptr is destroyed at exit, the container is not.
+    static this_type& constructed_instance()
+    {
+        static auto* const k_instance = instance(construct_on_init{}).get();
+        return *k_instance;
+    }
+
+    using constructed_type =
+        container::stable_vector<bool, MaxThreads, container::k_cacheline_align>;
+
+    array_type       m_data        = {};
+    functor_type     m_init        = []() { return value_type{}; };
+    constructed_type m_constructed = {};
 };
 
 template <typename Tp, typename Tag, size_t MaxThreads>
@@ -350,34 +370,14 @@ std::optional<Tp>&
 thread_data<std::optional<Tp>, Tag, MaxThreads>::construct(construct_on_thread&& _t,
                                                            Args&&... _args)
 {
-    // construct outside of lambda to prevent data-race
-    static auto& _instance = instance(construct_on_init{});
-    static auto  _constructed =
-        container::stable_vector<bool, MaxThreads, container::k_cacheline_align>{};
-    static auto _grow = []() {
-        container::resize(_constructed, MaxThreads, false);
-        register_grow_functor([](std::int64_t required) -> std::int64_t {
-            if(static_cast<size_t>(required) >= _constructed.size())
-            {
-                _constructed.reserve(_constructed.capacity() + 1);
-                container::resize(_constructed, _constructed.capacity(), false);
-            }
-            return _constructed.size();
-        });
-        return true;
-    }();
-
-    if(!_constructed.at(_t.index))
+    auto& data = constructed_instance();
+    if(!data.m_constructed.at(_t.index))
     {
-        _constructed.at(_t.index) =
-            (_instance->at(_t.index) =
-                 utility::generate<value_type>{}(std::forward<Args>(_args)...),
-             true);
+        data.at(_t.index) = utility::generate<value_type>{}(std::forward<Args>(_args)...);
+        data.m_constructed.at(_t.index) = true;
     }
 
-    return _instance->at(_t.index);
-
-    (void) _grow;
+    return data.at(_t.index);
 }
 
 template <typename Tp, typename Tag, size_t MaxThreads>
@@ -386,8 +386,7 @@ std::optional<Tp>&
 thread_data<std::optional<Tp>, Tag, MaxThreads>::instance(construct_on_thread&& _t,
                                                           Args&&... _args)
 {
-    construct(construct_on_thread{ _t }, std::forward<Args>(_args)...);
-    return instance()->at(_t.index);
+    return construct(construct_on_thread{ _t }, std::forward<Args>(_args)...);
 }
 
 //--------------------------------------------------------------------------------------//
@@ -450,12 +449,24 @@ struct thread_data<identity<Tp>, Tag, MaxThreads>
     decltype(auto) operator[](size_t _idx) { return m_data[_idx]; }
     decltype(auto) operator[](size_t _idx) const { return m_data[_idx]; }
 
-    decltype(auto) reserve(size_t _n) { return m_data.reserve(_n); }
+    void reserve(size_t count)
+    {
+        m_data.reserve(count);
+        m_constructed.reserve(count);
+    }
     decltype(auto) capacity() const { return m_data.capacity(); }
     decltype(auto) empty() const { return m_data.empty(); }
 
-    void resize(size_t _n) { container::resize(m_data, _n, m_init()); }
-    void resize(size_t _n, value_type&& _v) { container::resize(m_data, _n, _v); }
+    void resize(size_t count)
+    {
+        container::resize(m_data, count, m_init());
+        container::resize(m_constructed, count, false);
+    }
+    void resize(size_t count, value_type&& value)
+    {
+        container::resize(m_data, count, value);
+        container::resize(m_constructed, count, false);
+    }
 
     void fill(value_type _v)
     {
@@ -469,8 +480,19 @@ private:
     friend struct base_thread_data<this_type>;
     static decltype(auto) private_instance() { return instance(); }
 
-    array_type   m_data = {};
-    functor_type m_init = []() { return value_type{}; };
+    // The owning unique_ptr is destroyed at exit, the container is not.
+    static this_type& constructed_instance()
+    {
+        static auto* const k_instance = instance(construct_on_init{}).get();
+        return *k_instance;
+    }
+
+    using constructed_type =
+        container::stable_vector<bool, MaxThreads, container::k_cacheline_align>;
+
+    array_type       m_data        = {};
+    functor_type     m_init        = []() { return value_type{}; };
+    constructed_type m_constructed = {};
 };
 
 template <typename Tp, typename Tag, size_t MaxThreads>
@@ -529,33 +551,14 @@ Tp&
 thread_data<identity<Tp>, Tag, MaxThreads>::construct(construct_on_thread&& _t,
                                                       Args&&... _args)
 {
-    // construct outside of lambda to prevent data-race
-    static auto& _instance = instance(construct_on_init{});
-    static auto  _constructed =
-        container::stable_vector<bool, MaxThreads, container::k_cacheline_align>{};
-    static auto const _grow = []() {
-        container::resize(_constructed, MaxThreads, false);
-        register_grow_functor([](std::int64_t required) -> std::int64_t {
-            if(static_cast<size_t>(required) >= _constructed.size())
-            {
-                _constructed.reserve(_constructed.capacity() + 1);
-                container::resize(_constructed, _constructed.capacity(), false);
-            }
-            return _constructed.size();
-        });
-        return true;
-    }();
-
-    if(!_constructed.at(_t.index))
+    auto& data = constructed_instance();
+    if(!data.m_constructed.at(_t.index))
     {
-        _constructed.at(_t.index) =
-            (_instance->at(_t.index) =
-                 utility::generate<value_type>{}(std::forward<Args>(_args)...),
-             true);
+        data.at(_t.index) = utility::generate<value_type>{}(std::forward<Args>(_args)...);
+        data.m_constructed.at(_t.index) = true;
     }
 
-    return _instance->at(_t.index);
-    (void) _grow;
+    return data.at(_t.index);
 }
 
 template <typename Tp, typename Tag, size_t MaxThreads>
@@ -564,8 +567,7 @@ Tp&
 thread_data<identity<Tp>, Tag, MaxThreads>::instance(construct_on_thread&& _t,
                                                      Args&&... _args)
 {
-    construct(construct_on_thread{ _t }, std::forward<Args>(_args)...);
-    return instance()->at(_t.index);
+    return construct(construct_on_thread{ _t }, std::forward<Args>(_args)...);
 }
 
 //--------------------------------------------------------------------------------------//
