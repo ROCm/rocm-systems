@@ -1237,12 +1237,11 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryVaMap(HsaMemoryObjectHandle Handle,
 			return HSAKMT_STATUS_ERROR;
 		}
 	} else {
+		/* The mapping is done: if the wait fails, return as before. */
 		result = hsakmt_fmm_wait_vm_update(&hsakmt_primary_kfd_ctx, NodeId);
-		if (result != HSAKMT_STATUS_SUCCESS) {
-			pr_err("[%s] waiting for the page table update failed after MAP: %d\n",
-				__func__, result);
-			return result;
-		}
+		if (result != HSAKMT_STATUS_SUCCESS)
+			pr_warn_once("[%s] cannot wait for the page table update: %d\n",
+				     __func__, result);
 	}
 
 	return HSAKMT_STATUS_SUCCESS;

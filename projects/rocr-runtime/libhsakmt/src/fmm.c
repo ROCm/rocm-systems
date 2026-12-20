@@ -232,6 +232,7 @@ typedef struct {
 	uint32_t drm_vm_timeline_syncobj;   /* per GPU global timeline syncobj */
 	uint64_t drm_vm_timeline_seqnum;    /* per GPU global sequence number */
 	void *vm_sync_page;                 /* used to wait for VM updates without a timeline */
+	manageable_aperture_t *vm_sync_aperture;
 	pthread_mutex_t vm_sync_mutex;
 	bool stall_on_retry_fault;          /* node runs in recoverable-fault mode */
 } gpu_mem_t;
@@ -4493,8 +4494,6 @@ HSAKMT_STATUS hsakmt_fmm_wait_vm_update(HsaKFDContext *ctx, HSAuint32 node_id)
 		return HSAKMT_STATUS_INVALID_PARAMETER;
 
 	gpu_mem = &fmm_ctx->gpu_mem[index];
-	aperture = hsakmt_topology_is_svm_needed(gpu_mem->EngineId) ?
-			fmm_ctx->svm.dgpu_aperture : &gpu_mem->gpuvm_aperture;
 
 	/* Mapping a page that is already mapped does not wait, so the whole
 	 * sequence has to be serialized.
@@ -4505,11 +4504,25 @@ HSAKMT_STATUS hsakmt_fmm_wait_vm_update(HsaKFDContext *ctx, HSAuint32 node_id)
 		mflags.Value = 0;
 		mflags.ui32.NonPaged = 1;
 		mflags.ui32.CoarseGrain = 1;
-		gpu_mem->vm_sync_page = hsakmt_fmm_allocate_device(ctx, gpu_mem->gpu_id,
-						node_id, NULL, PAGE_SIZE, 0, mflags);
+		if (gpu_mem->local_mem_size) {
+			gpu_mem->vm_sync_page = hsakmt_fmm_allocate_device(ctx,
+						gpu_mem->gpu_id, node_id, NULL,
+						PAGE_SIZE, 0, mflags);
+			gpu_mem->vm_sync_aperture =
+				hsakmt_topology_is_svm_needed(gpu_mem->EngineId) ?
+				fmm_ctx->svm.dgpu_aperture : &gpu_mem->gpuvm_aperture;
+		}
+		/* No VRAM (APU) or none left: use system memory */
+		if (!gpu_mem->vm_sync_page) {
+			gpu_mem->vm_sync_page = hsakmt_fmm_allocate_host(ctx,
+						gpu_mem->gpu_id, node_id, NULL,
+						PAGE_SIZE, 0, mflags);
+			gpu_mem->vm_sync_aperture = fmm_ctx->svm.dgpu_aperture;
+		}
 		if (!gpu_mem->vm_sync_page)
 			goto out;
 	}
+	aperture = gpu_mem->vm_sync_aperture;
 
 	ret = _fmm_map_to_gpu(ctx, aperture, gpu_mem->vm_sync_page, PAGE_SIZE, NULL,
 			      &gpu_mem->gpu_id, sizeof(uint32_t));
