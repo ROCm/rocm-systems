@@ -98,6 +98,18 @@ MemoryPipeline::~MemoryPipeline() {
   }
 }
 
+MemoryPipeline::WaitCounterTokens
+MemoryPipeline::WaitCounterTokens::from_issue(const MemoryIssueInfo &issue) {
+  WaitCounterTokens counters;
+  for (const auto obligation : issue.counter_obligations()) {
+    for (uint8_t token = 0; token < obligation.counter_increment(); ++token) {
+      assert(counters.size < counters.types.size());
+      counters.types[counters.size++] = obligation.wait_counter_type();
+    }
+  }
+  return counters;
+}
+
 MemoryPipeline::WaitCounterTokens MemoryPipeline::issue_counters(const Instruction &inst) const {
   WaitCounterTokens counters;
   const DynamicInstState *state = inst.data();
@@ -108,14 +120,8 @@ MemoryPipeline::WaitCounterTokens MemoryPipeline::issue_counters(const Instructi
       issue = &*routed;
     }
   }
-  if (issue) {
-    for (const auto obligation : issue->counter_obligations()) {
-      for (uint8_t token = 0; token < obligation.counter_increment(); ++token) {
-        counters.types[counters.size++] = obligation.wait_counter_type();
-      }
-    }
-    return counters;
-  }
+  if (issue)
+    return WaitCounterTokens::from_issue(*issue);
 
   WaitCounterType counter = counter_type_;
   if (state != nullptr) {
@@ -156,6 +162,7 @@ void MemoryPipeline::record_issue_charges(Wavefront &wf, const WaitCounterTokens
   }
 }
 
+template <typename Backend>
 VmAccessOutcome MemoryPipeline::complete_entry(const PipelineEntry &entry,
                                                std::unique_ptr<Instruction> &inst) {
   assert(inst.get() == entry.inst);
@@ -178,7 +185,9 @@ VmAccessOutcome MemoryPipeline::complete_entry(const PipelineEntry &entry,
     writeback_owner.release();
     return callback;
   };
-  const auto completion = complete_access(*entry.inst, *entry.wf, std::cref(take_completion));
+  auto &backend = static_cast<Backend &>(*this);
+  const auto completion = backend.complete_access(*entry.inst, *entry.wf,
+                                                  MemoryAccessCompletionFactory{take_completion});
   if (completion == MemoryAccessCompletion::Deferred) {
     // The callback can run inline and destroy the instruction before return.
     assert(!writeback_owner);
@@ -207,65 +216,67 @@ VmAccessOutcome MemoryPipeline::complete_entry(const PipelineEntry &entry,
   return VmAccessOutcome::Complete;
 }
 
+template <typename Backend, bool Record>
 VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, Wavefront &wf,
-                                           bool retain_unavailable, bool routing_observed) {
+                                           bool retain_unavailable, bool routing_observed,
+                                           WaitCounterTokens *charged) {
   begin_statistics(inst.get(), wf);
   const WaitCounterTokens counters = issue_counters(*inst);
   acquire_wait_counters(wf, counters);
-  const VmAccessOutcome access = initiate_access(*inst, wf);
-  if (access == VmAccessOutcome::Unavailable)
-    statistics_.unavailable();
-  if (access == VmAccessOutcome::Unavailable && retain_unavailable) {
-    // The retry keeps its counters until it completes or is cancelled.
-    record_issue_charges(wf, counters);
-    issued_.push({.inst = inst.release(),
-                  .wf = &wf,
-                  .counters = counters,
-                  .wave_generation = wf.dispatch_generation(),
-                  .issue_pc = wf.pc,
-                  .routing_observed = routing_observed});
-    statistics_.retry_depth(issued_.size());
-    wf.set_state(WfState::VM_RETRY);
-    wf.cu().request_functional_yield();
-    return VmAccessOutcome::Complete;
+  const VmAccessOutcome access = static_cast<Backend &>(*this).initiate_access(*inst, wf);
+  const PipelineEntry entry{.inst = inst.get(),
+                            .wf = &wf,
+                            .counters = counters,
+                            .wave_generation = wf.dispatch_generation(),
+                            .issue_pc = wf.pc,
+                            .routing_observed = routing_observed};
+  VmAccessOutcome outcome;
+  if (access != VmAccessOutcome::Complete) [[unlikely]] {
+    outcome = handle_incomplete_issue(entry, inst, access, retain_unavailable);
+  } else {
+    outcome = complete_entry<Backend>(entry, inst);
   }
-  if (access != VmAccessOutcome::Complete) {
-    finish_statistics(inst.get(),
-                      access == VmAccessOutcome::Unavailable && !wf.instruction_execution_failed()
-                          ? MemoryPipelineStatistics::Terminal::Cancelled
-                          : MemoryPipelineStatistics::Terminal::Failed);
-    if (access != VmAccessOutcome::Unavailable || wf.instruction_execution_failed()) {
-      // An immediate fault can be retained by the same exception owner as a
-      // retry fault. Discard its diagnostic producer before losing the instruction.
-      [[maybe_unused]] const bool cancelled =
-          cancel_wait_check_issue({.inst = inst.get(),
-                                   .wf = &wf,
-                                   .counters = counters,
-                                   .wave_generation = wf.dispatch_generation(),
-                                   .issue_pc = wf.pc,
-                                   .routing_observed = routing_observed});
-      assert(cancelled && "Faulted memory issue has no matching wait-check producer");
-    }
-    release_wait_counters(wf, counters);
-    if (wf.instruction_execution_failed()) {
-      wf.preserve_instruction_execution_error_mnemonic(inst->mnemonic());
-    }
-    inst.reset();
-    return access;
-  }
-  const VmAccessOutcome outcome = complete_entry({.inst = inst.get(),
-                                                  .wf = &wf,
-                                                  .counters = counters,
-                                                  .wave_generation = wf.dispatch_generation(),
-                                                  .issue_pc = wf.pc,
-                                                  .routing_observed = routing_observed},
-                                                 inst);
-  // A faulted access released its counters above, and a rejected writeback
-  // releases them in complete_entry(). Only an accepted access charges them.
-  if (outcome == VmAccessOutcome::Complete) {
-    record_issue_charges(wf, counters);
+  // Accepted accesses include queued retries. Faults and rejected writebacks
+  // release their counters without charging the instruction.
+  if constexpr (Record) {
+    *charged = outcome == VmAccessOutcome::Complete ? counters : WaitCounterTokens{};
+  } else if constexpr (std::is_same_v<Backend, MemoryPipeline>) {
+    if (outcome == VmAccessOutcome::Complete)
+      record_issue_charges(wf, counters);
   }
   return outcome;
+}
+
+// All backends use the same retry queue and terminal fault protocol.
+VmAccessOutcome MemoryPipeline::handle_incomplete_issue(const PipelineEntry &entry,
+                                                        std::unique_ptr<Instruction> &inst,
+                                                        VmAccessOutcome access,
+                                                        bool retain_unavailable) {
+  Wavefront &wf = *entry.wf;
+  if (access == VmAccessOutcome::Unavailable) {
+    statistics_.unavailable();
+    if (retain_unavailable) {
+      issued_.push(entry);
+      inst.release();
+      statistics_.retry_depth(issued_.size());
+      wf.set_state(WfState::VM_RETRY);
+      wf.cu().request_functional_yield();
+      return VmAccessOutcome::Complete;
+    }
+  }
+  const bool faulted = access != VmAccessOutcome::Unavailable || wf.instruction_execution_failed();
+  finish_statistics(inst.get(), faulted ? MemoryPipelineStatistics::Terminal::Failed
+                                        : MemoryPipelineStatistics::Terminal::Cancelled);
+  if (faulted) {
+    // Discard the diagnostic producer before losing the instruction.
+    [[maybe_unused]] const bool cancelled = cancel_wait_check_issue(entry);
+    assert(cancelled && "Faulted memory issue has no matching wait-check producer");
+  }
+  release_wait_counters(wf, entry.counters);
+  if (wf.instruction_execution_failed())
+    wf.preserve_instruction_execution_error_mnemonic(inst->mnemonic());
+  inst.reset();
+  return access;
 }
 
 VmAccessOutcome MemoryPipeline::issue(Instruction *inst, Wavefront &wf) {
@@ -283,6 +294,23 @@ VmAccessOutcome MemoryPipeline::issue_deferred(std::unique_ptr<Instruction> &ins
                                                bool routing_observed) {
   return issue_impl(inst, wf, true, routing_observed);
 }
+
+template <typename Backend>
+VmAccessOutcome CuMemoryPipeline<Backend>::issue_routed(std::unique_ptr<Instruction> &inst,
+                                                        Wavefront &wf, bool observed) {
+  return this->template issue_impl<CuMemoryPipeline>(inst, wf, true, observed);
+}
+
+template <typename Backend>
+VmAccessOutcome
+CuMemoryPipeline<Backend>::issue_routed(std::unique_ptr<Instruction> &inst, Wavefront &wf,
+                                        bool observed, MemoryPipeline::WaitCounterTokens &charged) {
+  return this->template issue_impl<CuMemoryPipeline, true>(inst, wf, true, observed, &charged);
+}
+
+template class CuMemoryPipeline<GlobalMemPipeline>;
+template class CuMemoryPipeline<ScalarMemPipeline>;
+template class CuMemoryPipeline<LocalMemPipeline>;
 
 void MemoryPipeline::defer_unavailable(Instruction *inst, Wavefront &wf) {
   begin_statistics(inst, wf);
@@ -1495,6 +1523,15 @@ void append_translated_requests(uint64_t cpu_flags, VectorMemState &d, uint64_t 
     }
   };
 
+  if (d.bvh && d.bvh->pair) {
+    for (unsigned i = 0; i < 2; ++i) {
+      bvh_node_fetch(d, i, lane_mask).visit_ranges([&](unsigned lane, MemoryByteRange range) {
+        append(range.address, (i * d.wf_size + lane) * 128, range.bytes);
+      });
+    }
+    return;
+  }
+
   if (d.graphics_sample) {
     // Preflight and transfer the contributing texels in their tap-major response layout.
     const auto &sample = *d.graphics_sample;
@@ -2565,8 +2602,9 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
   // reveals a route or a denial. Retain the route decision with this instruction
   // once a deferred request has been prepared.
   const auto try_local_range = [&]() -> std::optional<MemoryIngressAdmission> {
-    if (!local_range_handler_ || !request_lanes || swizzled_lanes ||
-        d.atomic_op != AtomicOp::NONE || !d.translated.access ||
+    // Paired nodes and graphics taps have independent addresses outside per_lane_addr.
+    if (!local_range_handler_ || !request_lanes || swizzled_lanes || (d.bvh && d.bvh->pair) ||
+        d.graphics_sample || d.atomic_op != AtomicOp::NONE || !d.translated.access ||
         !d.translated.access->info().legacy_cache_compatible || d.translated.peer_data_route ||
         !d.translated.requests.empty()) {
       return std::nullopt;
@@ -2716,6 +2754,25 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
     }
     return execute_translated_transfer(d, wf.process_id(), peer_cache_read_handler_, l1_,
                                        ingress_handler_);
+  }
+
+  if (d.bvh && d.bvh->pair) {
+    const unsigned slot_bytes = d.wf_size * 128;
+    d.response_data.assign(2 * slot_bytes, 0);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto fetch = bvh_node_fetch(d, i, request_lanes);
+      if (!fetch.masks[0]) {
+        continue;
+      }
+      const auto outcome =
+          l1_->load(fetch.addresses.data(), fetch.masks[0], 64, 2,
+                    d.response_data.data() + i * slot_bytes, d.mtype, d.non_temporal,
+                    d.request_force_l1_bypass, d.wf_size, wf.process_id(), 0, 0, fetch.masks);
+      if (outcome != VmAccessOutcome::Complete) {
+        return outcome;
+      }
+    }
+    return VmAccessOutcome::Complete;
   }
 
   if (d.graphics_sample) {

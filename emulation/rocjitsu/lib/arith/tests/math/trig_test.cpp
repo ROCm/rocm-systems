@@ -360,25 +360,36 @@ TEST(MathTrigWave64, SubnormalWidthAndModifierCauses) {
   }
 }
 
-// RX 5700 XT and gfx1036, SDWA DWORD, MODE 0xc0, keep the signaling payload
-// with encoded mul:2. Raising IEEE changes the result to a quiet NaN.
+// On gfx1010 and gfx1030, SDWA output scaling preserves a signaling
+// payload when MODE.IEEE is clear. Test both halves of a wave64 and masked lanes.
 TEST(MathTrigGfx10, SdwaSinPreservesSignalingPayloadUnderOmod) {
   for (auto cpu : supported_cpu_levels()) {
-    const uint64_t policy = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-    uint32_t a[32]{0x7f801234u}, d[32]{}, state = 0x55;
-    const uint32_t *src = a;
-    uint32_t *dst = d;
-    const uint64_t flags = cpu | policy | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
-                           RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
-                           RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
-                           RJ_INTERNAL_ARITH_FP_ROUND_DOWN;
-    for (uint64_t ieee : {UINT64_C(0), uint64_t(RJ_INTERNAL_ARITH_FP_IEEE_MODE)}) {
-      ASSERT_EQ(rj_internal_arith_v_sin_f32_w32_gfx10(
-                    flags | ieee, 1, RJ_INTERNAL_ARITH_ALU_SDWA | RJ_INTERNAL_ARITH_ALU_OMOD_2, dst,
-                    src, &state),
-                RJ_INTERNAL_ARITH_SUCCESS);
-      EXPECT_EQ(d[0], ieee ? 0x7fc01234u : 0x7f801234u);
-      EXPECT_EQ(state, 0x55u);
+    for (auto policy : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                        RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      const uint64_t flags = cpu | policy | RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF |
+                             RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                             RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+                             RJ_INTERNAL_ARITH_FP_ROUND_DOWN;
+      for (uint64_t ieee : {UINT64_C(0), uint64_t(RJ_INTERNAL_ARITH_FP_IEEE_MODE)}) {
+        for (auto scale : {RJ_INTERNAL_ARITH_ALU_OMOD_2, RJ_INTERNAL_ARITH_ALU_OMOD_4,
+                           RJ_INTERNAL_ARITH_ALU_OMOD_HALF}) {
+          uint32_t a[64]{0x7f801234u}, d[64]{}, state = 0x55;
+          a[63] = 0xff812345u;
+          d[1] = 0x12345678u;
+          const uint32_t mode = RJ_INTERNAL_ARITH_ALU_SDWA | scale;
+          ASSERT_EQ(rj_internal_arith_v_sin_f32_w32_gfx10(flags | ieee, 1, mode, d, a, &state),
+                    RJ_INTERNAL_ARITH_SUCCESS);
+          EXPECT_EQ(d[0], ieee ? 0x7fc01234u : 0x7f801234u);
+          ASSERT_EQ(rj_internal_arith_v_sin_f32_w64_gfx10(flags | ieee, 0x8000000000000001ull, mode,
+                                                          d, a, &state),
+                    RJ_INTERNAL_ARITH_SUCCESS);
+          EXPECT_EQ(d[0], ieee ? 0x7fc01234u : 0x7f801234u);
+          EXPECT_EQ(d[1], 0x12345678u);
+          EXPECT_EQ(d[63], ieee ? 0xffc12345u : 0xff812345u);
+          EXPECT_EQ(state, 0x55u);
+        }
+      }
     }
   }
 }
