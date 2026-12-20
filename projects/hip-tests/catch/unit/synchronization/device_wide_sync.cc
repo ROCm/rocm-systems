@@ -52,6 +52,10 @@ class Gates {
     int* p = flags_.ptr();
     Gate<<<1, 64, 0, streams_[i]>>>(p + i, p + kStreams + i, p + 2 * kStreams + i);
   }
+  // A runtime may hold launched work until something flushes it: in Windows (PAL) CI, gate a did
+  // not start within kTimeout without this. hipStreamQuery makes the runtime submit the stream's
+  // work; it returns hipErrorNotReady while the gate runs, which doesn't set the last error
+  void Submit(int i) { static_cast<void>(hipStreamQuery(streams_[i])); }
   void Release(int i) { flag(i) = 1; }
   void ReleaseAll() {
     for (int i = 0; i < kStreams; ++i) {
@@ -98,6 +102,7 @@ void CheckSyncSkipsLaterWork(const SyncFn& sync) {
     gates.Reset();
     gates.Launch(a);
     HIP_CHECK(hipGetLastError());
+    gates.Submit(a);
     REQUIRE(WaitFor([&] { return gates.Started(a); }));
 
     std::atomic<bool> f_done{false};
