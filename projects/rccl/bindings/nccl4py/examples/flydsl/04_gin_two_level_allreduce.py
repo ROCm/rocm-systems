@@ -370,7 +370,7 @@ class TwoLevelRank:
     calibrate_clock = GinRank.calibrate_clock
 
     def __init__(self, rank, nranks, local, uid, max_bytes, say=lambda msg: None):
-        if nranks % local or not 2 <= local <= MAX_LOCAL:
+        if nranks % local or not 2 <= local <= MAX_LOCAL or nranks // local > MAX_HOSTS:
             raise ValueError(f"{nranks} ranks in hosts of {local}")
         self.rank, self.nranks, self.local = rank, nranks, local
         self.hosts = nranks // local
@@ -652,13 +652,15 @@ def main():
     ap.add_argument("--nodes", type=int, default=1)
     ap.add_argument("--node-rank", type=int, default=0)
     ap.add_argument("--uid-file", default=None,
-                    help="shared-filesystem path for the unique id when --nodes > 1")
+                    help="shared-filesystem path for the unique id when --nodes > 1; it must "
+                         "not exist yet, and node 0 removes it at the end")
     ap.add_argument("--share", default=",".join(SHARES), help="stage 3 modes: sdma,lsa")
     ap.add_argument("--sizes", default=",".join(str(s) for s in SIZES), help="bytes")
     ap.add_argument("--soak-rounds", type=int, default=200)
     ap.add_argument("--bench", type=int, default=0, metavar="ITERS",
                     help="time each stage over ITERS back-to-back launches per size and mode")
-    ap.add_argument("--out", default=None, help="write rank 0's results here as JSON")
+    ap.add_argument("--out", default=None,
+                    help="write rank 0's results here as JSON (node 0 only)")
     ap.add_argument("--require", action="store_true",
                     help="fail, rather than skip, when a backend does not come up")
     ap.add_argument("--timeout", type=float, default=1800.0)
@@ -667,8 +669,10 @@ def main():
 
     per_node = args.nranks // args.nodes
     local = args.local or per_node // args.fake_hosts
-    if local < 2 or per_node % local or args.nranks // local < 2:
-        print(f"needs at least 2 hosts of at least 2 ranks; got {args.nranks} ranks, "
+    # Signal ids are laid out per CTA for MAX_HOSTS hosts and MAX_LOCAL ranks.
+    if (not 2 <= local <= MAX_LOCAL or per_node % local
+            or not 2 <= args.nranks // local <= MAX_HOSTS):
+        print(f"needs 2 to {MAX_HOSTS} hosts of 2 to {MAX_LOCAL} ranks; got {args.nranks} ranks, "
               f"{local} per host")
         return 1
     shares = tuple(args.share.split(","))
@@ -712,7 +716,7 @@ def main():
                           f"{r['reduce_scatter_us']:>8.1f} {r['cross_host_us']:>10.1f} "
                           f"{r['share_us']:>9.1f} {r['iteration_us']:>9.1f} "
                           f"{r['algbw_gbps']:>11.2f}")
-            if args.out:
+            if args.out and rank == 0:
                 with open(args.out, "w") as f:
                     json.dump(result, f, indent=1)
         for f in result["failures"]:
