@@ -14,6 +14,9 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <process.h>
+#elif defined(__FreeBSD__)
+#include <pthread_np.h>
+#include <unistd.h>
 #else
 #include <unistd.h>
 #include <sys/syscall.h>
@@ -39,6 +42,8 @@ static uint32_t GetPid() {
 static uint32_t GetTid() {
 #ifdef _WIN32
   return static_cast<uint32_t>(GetCurrentThreadId());
+#elif defined(__FreeBSD__)
+  return static_cast<uint32_t>(pthread_getthreadid_np());
 #else
   return static_cast<uint32_t>(syscall(SYS_gettid));
 #endif

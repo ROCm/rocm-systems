@@ -17,6 +17,7 @@
 
 #include <bit>
 #include <cmath>
+#include <functional>
 #include <gtest/gtest.h>
 #include <random>
 #include <stdint.h>
@@ -192,16 +193,22 @@ void expect_captured_conversion_gfx11(Call call, uint32_t mode, uint64_t modifie
                                                          expected);
 }
 
+// The references and comparators depend on family policy, but their call
+// signatures are common to every conversion. Share the scenario loop across them.
+using ConversionReference =
+    std::function<uint64_t(uint64_t, uint32_t, uint32_t, uint32_t, uint64_t, uint32_t)>;
+using ConversionCompare = std::function<void(uint64_t, uint64_t, uint64_t, uint32_t)>;
+
 // A narrow conversion shares this memory/semantics contract with widening and
 // packing. References return one or two words; comparators own numeric rules.
 // Exact entry points without a status parameter accept mode 3 only when status_free;
 // status_noop_exact qualifies non-DPP mode-3 calls whose hardware leaves TRAPSTS unchanged.
 // reports_status marks entry points that accumulate FP status in mode 3;
 // reports_silent qualifies status-parameter entry points that accept mode 3 without reporting.
-template <int Lanes, int Operands, int InputWords, int OutputWords, bool Dpp, typename Call,
-          typename Reference, typename Compare>
-void check_conversion(Call call, const Registers<8, Lanes> &input, Reference reference,
-                      Compare compare, uint64_t modifiers, bool exact, uint64_t guest_flags = 0,
+template <int Lanes, int Operands, int InputWords, int OutputWords, bool Dpp, typename Call>
+void check_conversion(Call call, const Registers<8, Lanes> &input,
+                      const ConversionReference &reference, const ConversionCompare &compare,
+                      uint64_t modifiers, bool exact, uint64_t guest_flags = 0,
                       uint64_t separately_tested_modifiers = 0, bool status_free = true,
                       bool status_noop_exact = false, bool reports_status = false,
                       bool reports_silent = false, bool sample_dpp = Dpp,
