@@ -697,27 +697,46 @@ TEST_F(TensorDmaRaceTest, ZeroFillOverAZeroStoreIsNotReported) {
       << report;
 }
 
-// A tensor load's copied bytes are known once it writes them to LDS. Wave 0's
-// load lands 7 in one dword and 8 in another, over wave 1's stores of 7, so
-// only the read of the second dword is reported.
-TEST_F(TensorDmaRaceTest, TensorLoadBytesAreKnownOnceTheyLand) {
+class TensorLoadWawTest : public TensorDmaRaceTest, public ::testing::WithParamInterface<bool> {};
+
+// Wave 0 loads 7 and 8, and wave 1 stores 7 to both dwords. In either wave
+// order only the second dword can have different values after the barrier.
+TEST_P(TensorLoadWawTest, TensorLoadBytesAreKnownOnceTheyLand) {
   const std::array<uint32_t, 3> words{0xd0710001u, 0x7c000000u, 0x7c7c0c00u};
   auto load = decoder->decode_window(words);
   ASSERT_TRUE(load.succeeded());
-  EXPECT_FALSE(ds_store(1, 0, 7));
-  EXPECT_FALSE(ds_store(1, 64, 7));
-  const std::array ranges{TensorDmaLdsRange{.address = 0, .bytes = 4},
-                          TensorDmaLdsRange{.address = 64, .bytes = 4}};
-  EXPECT_FALSE(transfer(0, true, ranges, load.value().get()));
-  waves[0]->lds().write32(0, 7);
-  waves[0]->lds().write32(64, 8);
-  fixture.plugin_group_->onAmdgpuLdsDestinationWritten(*load.value(), *waves[0]);
-  wait_dscnt(1);
-  wait_tensorcnt(0, 0);
+  const auto store = [&] {
+    EXPECT_FALSE(ds_store(1, 0, 7));
+    EXPECT_FALSE(ds_store(1, 64, 7));
+    wait_dscnt(1);
+  };
+  const auto tensor_load = [&] {
+    const std::array ranges{TensorDmaLdsRange{.address = 0, .bytes = 4},
+                            TensorDmaLdsRange{.address = 64, .bytes = 4}};
+    EXPECT_FALSE(transfer(0, true, ranges, load.value().get()));
+    waves[0]->lds().write32(0, 7);
+    waves[0]->lds().write32(64, 8);
+    fixture.plugin_group_->onAmdgpuLdsDestinationWritten(*load.value(), *waves[0]);
+    wait_tensorcnt(0, 0);
+  };
+  if (GetParam()) {
+    tensor_load();
+    store();
+  } else {
+    store();
+    tensor_load();
+  }
   barrier();
   EXPECT_FALSE(ds_read(0, 0));
+  const size_t previous = sink->str().size();
   EXPECT_TRUE(ds_read(0, 64));
+  const std::string report = sink->str().substr(previous);
+  EXPECT_NE(report.find("write-after-write (WAW)"), std::string::npos) << report;
+  EXPECT_NE(report.find("wave 0, storing 08 00 00 00 at bytes 64-67"), std::string::npos) << report;
+  EXPECT_NE(report.find("wave 1, storing 07 00 00 00 at bytes 64-67"), std::string::npos) << report;
 }
+
+INSTANTIATE_TEST_SUITE_P(WaveOrder, TensorLoadWawTest, ::testing::Bool());
 
 // A cancelled routed write leaves no possible writer behind; its retry leaves
 // one, as an uncancelled write does.
