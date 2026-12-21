@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <functional>
 #include <thread>
 #include <vector>
@@ -185,29 +186,60 @@ void CheckSyncWaitsForAllBusyStreams(const SyncFn& sync) {
   }
 }
 
-// Device buffers for the hipFree tests: Free(i) frees buffer i, the destructor frees the ones a
-// failed check left
+// Buffers for the tests of the APIs that free or unregister memory. Release(i) calls the API under
+// test on buffer i; the destructor releases the buffers a failed check left
 class Buffers {
  public:
-  explicit Buffers(int count) : ptrs_(count, nullptr) {
+  enum class Kind {
+    kDevice,      // hipMalloc, released by hipFree
+    kHost,        // hipHostMalloc, released by hipHostFree
+    kRegistered,  // malloc + hipHostRegister, released by hipHostUnregister (then free)
+  };
+  static constexpr size_t kSize = 1 << 20;
+
+  Buffers(Kind kind, int count) : kind_(kind), ptrs_(count, nullptr) {
     for (auto& p : ptrs_) {
-      HIP_CHECK(hipMalloc(&p, 1 << 20));
-    }
-  }
-  ~Buffers() {
-    for (auto* p : ptrs_) {
-      if (p != nullptr) {
-        static_cast<void>(hipFree(p));
+      switch (kind_) {
+        case Kind::kDevice:
+          HIP_CHECK(hipMalloc(&p, kSize));
+          break;
+        case Kind::kHost:
+          HIP_CHECK(hipHostMalloc(&p, kSize));
+          break;
+        case Kind::kRegistered:
+          p = std::malloc(kSize);
+          REQUIRE(p != nullptr);
+          HIP_CHECK(hipHostRegister(p, kSize, hipHostRegisterDefault));
+          break;
       }
     }
   }
-  hipError_t Free(int i) {
+  ~Buffers() {
+    for (int i = 0; i < static_cast<int>(ptrs_.size()); ++i) {
+      if (ptrs_[i] != nullptr) {
+        static_cast<void>(Release(i));
+      }
+    }
+  }
+  hipError_t Release(int i) {
     void* p = ptrs_.at(i);
     ptrs_.at(i) = nullptr;
-    return hipFree(p);
+    switch (kind_) {
+      case Kind::kDevice:
+        return hipFree(p);
+      case Kind::kHost:
+        return hipHostFree(p);
+      case Kind::kRegistered: {
+        const hipError_t status = hipHostUnregister(p);
+        std::free(p);
+        return status;
+      }
+    }
+    return hipErrorInvalidValue;
   }
 
  private:
+  Kind kind_;
   std::vector<void*> ptrs_;
 };
 
@@ -317,8 +349,9 @@ HIP_TEST_CASE(Unit_hipStreamSynchronize_NullStream_WaitsForAllBusyStreams) {
  *  - HIP_VERSION >= 7.19
  */
 HIP_TEST_CASE(Unit_hipFree_SkipsWorkSubmittedDuringCall) {
-  Buffers buffers(kStreams);  // CheckSyncSkipsLaterWork makes one call per stream
-  CheckSyncSkipsLaterWork([&](int call) { return buffers.Free(call); });
+  // One buffer per call: the check makes one call per stream
+  Buffers buffers(Buffers::Kind::kDevice, kStreams);
+  CheckSyncSkipsLaterWork([&](int call) { return buffers.Release(call); });
 }
 
 /**
@@ -334,11 +367,106 @@ HIP_TEST_CASE(Unit_hipFree_SkipsWorkSubmittedDuringCall) {
  *  - HIP_VERSION >= 7.19
  */
 HIP_TEST_CASE(Unit_hipFree_WaitsForAllBusyStreams) {
-  Buffers buffers(kStreams);  // CheckSyncWaitsForAllBusyStreams makes one call per stream
-  CheckSyncWaitsForAllBusyStreams([&](int call) { return buffers.Free(call); });
+  // One buffer per call: the check makes one call per stream
+  Buffers buffers(Buffers::Kind::kDevice, kStreams);
+  CheckSyncWaitsForAllBusyStreams([&](int call) { return buffers.Release(call); });
 }
 
 /**
  * End doxygen group hipFree.
+ * @}
+ */
+
+/**
+ * @addtogroup hipHostFree hipHostFree
+ * @{
+ * @ingroup MemoryTest
+ */
+
+/**
+ * Test Description
+ * ------------------------
+ *  - hipHostFree, which synchronizes the device, waits for the work submitted before it, not for
+ *    work another thread submits while it waits.
+ * Test source
+ * ------------------------
+ *  - unit/synchronization/device_wide_sync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipHostFree_SkipsWorkSubmittedDuringCall) {
+  // One buffer per call: the check makes one call per stream
+  Buffers buffers(Buffers::Kind::kHost, kStreams);
+  CheckSyncSkipsLaterWork([&](int call) { return buffers.Release(call); });
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - hipHostFree, which synchronizes the device, waits for every stream that has work when it is
+ *    called.
+ * Test source
+ * ------------------------
+ *  - unit/synchronization/device_wide_sync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipHostFree_WaitsForAllBusyStreams) {
+  // One buffer per call: the check makes one call per stream
+  Buffers buffers(Buffers::Kind::kHost, kStreams);
+  CheckSyncWaitsForAllBusyStreams([&](int call) { return buffers.Release(call); });
+}
+
+/**
+ * End doxygen group hipHostFree.
+ * @}
+ */
+
+/**
+ * @addtogroup hipHostUnregister hipHostUnregister
+ * @{
+ * @ingroup MemoryTest
+ */
+
+/**
+ * Test Description
+ * ------------------------
+ *  - hipHostUnregister, which synchronizes the device, waits for the work submitted before it,
+ *    not for work another thread submits while it waits.
+ * Test source
+ * ------------------------
+ *  - unit/synchronization/device_wide_sync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipHostUnregister_SkipsWorkSubmittedDuringCall) {
+  // One buffer per call: the check makes one call per stream
+  Buffers buffers(Buffers::Kind::kRegistered, kStreams);
+  CheckSyncSkipsLaterWork([&](int call) { return buffers.Release(call); });
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - hipHostUnregister, which synchronizes the device, waits for every stream that has work when
+ *    it is called.
+ * Test source
+ * ------------------------
+ *  - unit/synchronization/device_wide_sync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipHostUnregister_WaitsForAllBusyStreams) {
+  // One buffer per call: the check makes one call per stream
+  Buffers buffers(Buffers::Kind::kRegistered, kStreams);
+  CheckSyncWaitsForAllBusyStreams([&](int call) { return buffers.Release(call); });
+}
+
+/**
+ * End doxygen group hipHostUnregister.
  * @}
  */
