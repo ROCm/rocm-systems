@@ -23,7 +23,7 @@
 #ifndef VHSAKMT_VIRTIO_PROTO_H
 #define VHSAKMT_VIRTIO_PROTO_H
 
-#include "kfd_ioctl.h"
+#include "hsakmt/linux/kfd_ioctl.h"
 
 // Forward declaration for HsaKFDContext to avoid dependency issues
 typedef struct _HsaKFDContext HsaKFDContext;
@@ -32,6 +32,7 @@ typedef struct _HsaKFDContext HsaKFDContext;
 
 #include <drm/amdgpu_drm.h>
 #include <libdrm/amdgpu.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "virtio_gpu.h"
@@ -398,6 +399,7 @@ typedef struct _memory_req_map_to_GPU_nodes_args {
   uint64_t MemorySizeInBytes;
   uint64_t AlternateVAGPU;
   uint32_t pad;
+  uint32_t pad2;
   uint64_t NumberOfNodes;
   uint32_t* NodeArray;
 } memory_req_map_to_GPU_nodes_args;
