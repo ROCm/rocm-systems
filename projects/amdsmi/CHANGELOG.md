@@ -8,6 +8,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Corrected the Python API reference unit for `amdsmi_get_power_info()`'s `power_limit` field from watts to microwatts**.
+  - Documentation only; returned values and CLI output are unchanged.
+
 - **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
   - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
 
