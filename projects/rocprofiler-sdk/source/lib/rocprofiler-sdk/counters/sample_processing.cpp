@@ -87,10 +87,10 @@ process_completed_cb(completed_cb_params_t&& params)
             // callback branch below and CHECK on a record_callback this context never configured,
             // and aborting here would turn a late completion into a crash in the tool's own
             // shutdown path.
-            ROCP_WARNING << "counter collection: buffer " << info->buffer->handle
-                         << " was destroyed before dispatch "
-                         << packet.callback_record.dispatch_info.dispatch_id
-                         << " completed; dropping its counter record";
+            ROCP_CI_LOG(WARNING) << "counter collection: buffer " << info->buffer->handle
+                                 << " was destroyed before dispatch "
+                                 << packet.callback_record.dispatch_info.dispatch_id
+                                 << " completed; dropping its counter record";
             return;
         }
     }
@@ -247,6 +247,21 @@ callback_thread_stop()
     // consumer thread for the rest of the process.
     if(callback_thread_refcount > 0 && --callback_thread_refcount == 0)
         callback_thread_get().exit();
+}
+
+uint64_t
+callback_thread_drain(const uint64_t timeout_ns)
+{
+    // Deliberately not holding callback_thread_mut: the consumer synchronizes the drain
+    // internally, and the wait is open-ended, so taking it would stall a concurrent context
+    // stop for the whole wait.
+    return callback_thread_get().drain(timeout_ns);
+}
+
+uint64_t
+callback_thread_peek()
+{
+    return callback_thread_get().peek_pending_records();
 }
 
 /**

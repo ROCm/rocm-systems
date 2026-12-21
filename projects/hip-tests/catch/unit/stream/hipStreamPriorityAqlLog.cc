@@ -8,35 +8,30 @@
  * @addtogroup hipStreamPriorityAqlLog hipStreamPriorityAqlLog
  * @{
  * @ingroup StreamTest
- * Validates that the AQL packet trace emitted by the runtime reports the stream
- * priority next to the HWq, for each distinct HW queue priority bucket
- * (Low/Normal/High). The priority is only observable in the AQL debug log
- * (AMD_LOG_LEVEL=5, AMD_LOG_MASK=LOG_AQL), so the test re-executes itself in a
- * child process with that logging enabled, captures the log, and verifies the
- * tokens. AMD + Linux only.
+ * Validates two properties that are only observable in the AQL packet trace:
+ * that the trace reports the stream priority next to the HWq for each priority
+ * bucket (Low/Normal/High), and that the AQL barrier bit on a dispatch follows
+ * stream ordering. Each workload runs in a fresh child because tracing is
+ * configured during runtime initialization. AMD + Linux only.
  */
 
 #include <hip_test_common.hh>
 
 #if HT_AMD && HT_LINUX
 
-#include <fcntl.h>
-#include <sys/wait.h>
-#include <unistd.h>
-#include <cstdio>
+#include <hip_test_aqllog.hh>
+#include <hip/hip_ext.h>
+
+#include <cstdint>
 #include <cstdlib>
-#include <fstream>
-#include <sstream>
 #include <string>
 #include <vector>
 
 namespace {
 
-// Env marker that tells a re-executed instance to run the kernel workload that
-// produces AQL packets, instead of driving a child.
-constexpr char kChildEnv[] = "HIP_TEST_AQL_PRIORITY_CHILD";
-constexpr char kBarrierChildEnv[] = "HIP_TEST_AQL_BARRIER_CHILD";
-constexpr char kBarrierScenarioEnv[] = "HIP_TEST_AQL_BARRIER_SCENARIO";
+namespace aqllog = hip::aqllog;
+
+constexpr char kScenarioEnv[] = "HIP_TEST_AQL_SCENARIO";
 
 __global__ void noopKernel() {}
 
@@ -60,14 +55,7 @@ void launchOnPriority(int priority) {
   HIP_CHECK(hipStreamDestroy(stream));
 }
 
-std::string selfExePath() {
-  char buf[4096];
-  ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
-  if (n <= 0) return std::string{};
-  buf[n] = '\0';
-  return std::string(buf);
-}
-
+// The workgroup size identifies this dispatch in the trace.
 void launchBarrierTestKernel(hipStream_t stream, uint32_t workgroup_size) {
   hipLaunchKernelGGL(noopKernel, dim3(1), dim3(workgroup_size), 0, stream);
   HIP_CHECK(hipGetLastError());
@@ -79,7 +67,47 @@ void runBarrierScenario(const std::string& scenario) {
   hipStream_t stream_c = nullptr;
   HIP_CHECK(hipStreamCreate(&stream_a));
 
-  if (scenario == "same_stream") {
+  if (scenario == "graph_any_order") {
+    // Captured ordered, any-order (hipExtAnyOrderLaunch), ordered kernels.
+    hipGraph_t graph = nullptr;
+    hipGraphExec_t graph_exec = nullptr;
+    HIP_CHECK(hipStreamBeginCapture(stream_a, hipStreamCaptureModeGlobal));
+    launchBarrierTestKernel(stream_a, 21);
+    hipExtLaunchKernelGGL(noopKernel, dim3(1), dim3(22), 0, stream_a, nullptr, nullptr,
+                          hipExtAnyOrderLaunch);
+    HIP_CHECK(hipGetLastError());
+    launchBarrierTestKernel(stream_a, 23);
+    HIP_CHECK(hipStreamEndCapture(stream_a, &graph));
+    HIP_CHECK(hipGraphInstantiate(&graph_exec, graph, nullptr, nullptr, 0));
+    HIP_CHECK(hipGraphLaunch(graph_exec, stream_a));
+    HIP_CHECK(hipStreamSynchronize(stream_a));
+    HIP_CHECK(hipGraphExecDestroy(graph_exec));
+    HIP_CHECK(hipGraphDestroy(graph));
+  } else if (scenario == "graph_any_order_update") {
+    // An exec captured with an any-order kernel, updated from an ordered capture before launch.
+    auto capture = [stream_a](uint32_t flags) {
+      hipGraph_t graph = nullptr;
+      HIP_CHECK(hipStreamBeginCapture(stream_a, hipStreamCaptureModeGlobal));
+      launchBarrierTestKernel(stream_a, 21);
+      hipExtLaunchKernelGGL(noopKernel, dim3(1), dim3(22), 0, stream_a, nullptr, nullptr, flags);
+      HIP_CHECK(hipGetLastError());
+      HIP_CHECK(hipStreamEndCapture(stream_a, &graph));
+      return graph;
+    };
+    hipGraph_t any_order_graph = capture(hipExtAnyOrderLaunch);
+    hipGraph_t ordered_graph = capture(0);
+    hipGraphExec_t graph_exec = nullptr;
+    HIP_CHECK(hipGraphInstantiate(&graph_exec, any_order_graph, nullptr, nullptr, 0));
+    hipGraphNode_t error_node = nullptr;
+    hipGraphExecUpdateResult update_result = hipGraphExecUpdateError;
+    HIP_CHECK(hipGraphExecUpdate(graph_exec, ordered_graph, &error_node, &update_result));
+    REQUIRE(update_result == hipGraphExecUpdateSuccess);
+    HIP_CHECK(hipGraphLaunch(graph_exec, stream_a));
+    HIP_CHECK(hipStreamSynchronize(stream_a));
+    HIP_CHECK(hipGraphExecDestroy(graph_exec));
+    HIP_CHECK(hipGraphDestroy(ordered_graph));
+    HIP_CHECK(hipGraphDestroy(any_order_graph));
+  } else if (scenario == "same_stream") {
     launchBarrierTestKernel(stream_a, 17);
     launchBarrierTestKernel(stream_a, 18);
     launchBarrierTestKernel(stream_a, 19);
@@ -126,65 +154,9 @@ void runBarrierScenario(const std::string& scenario) {
 }
 
 std::string runBarrierScenarioChild(const std::string& scenario) {
-  const std::string self = selfExePath();
-  REQUIRE_FALSE(self.empty());
-  const std::string log_file =
-      "hip_aql_barrier_" + scenario + "_" + std::to_string(getpid()) + ".log";
-
-  const pid_t child_pid = fork();
-  REQUIRE(child_pid >= 0);
-  if (child_pid == 0) {
-    setenv(kBarrierChildEnv, "1", 1);
-    setenv(kBarrierScenarioEnv, scenario.c_str(), 1);
-    setenv("GPU_MAX_HW_QUEUES", "1", 1);
-    setenv("DEBUG_CLR_AQL_BARRIER_OPT", "1", 1);
-    setenv("AMD_LOG_LEVEL", "5", 1);
-    setenv("AMD_LOG_MASK", "8", 1);
-
-    const int log_fd = open(log_file.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (log_fd < 0) _exit(127);
-    dup2(log_fd, STDERR_FILENO);
-    const int dev_null = open("/dev/null", O_WRONLY);
-    if (dev_null >= 0) dup2(dev_null, STDOUT_FILENO);
-
-    const char* child_argv[] = {
-        self.c_str(), "Unit_hipStreamAqlBarrierBit_ChildWorkload", nullptr};
-    execv(self.c_str(), const_cast<char* const*>(child_argv));
-    _exit(127);
-  }
-
-  int child_status = 0;
-  REQUIRE(waitpid(child_pid, &child_status, 0) == child_pid);
-  REQUIRE(WIFEXITED(child_status));
-  REQUIRE(WEXITSTATUS(child_status) == 0);
-
-  std::ifstream log_stream(log_file);
-  REQUIRE(log_stream.good());
-  std::stringstream log_contents;
-  log_contents << log_stream.rdbuf();
-  log_stream.close();
-  std::remove(log_file.c_str());
-  return log_contents.str();
-}
-
-int dispatchBarrierBitForWorkgroup(const std::string& log, uint32_t workgroup_size) {
-  const std::string workgroup_token =
-      "workgroup=[" + std::to_string(workgroup_size) + ", 1, 1]";
-  std::istringstream log_lines(log);
-  std::string log_line;
-  while (std::getline(log_lines, log_line)) {
-    if (log_line.find("Dispatch Header") == std::string::npos ||
-        log_line.find(workgroup_token) == std::string::npos) {
-      continue;
-    }
-    if (log_line.find("barrier=0") != std::string::npos) {
-      return 0;
-    }
-    if (log_line.find("barrier=1") != std::string::npos) {
-      return 1;
-    }
-  }
-  return -1;
+  return aqllog::RunChildTest(
+      "Unit_hipStreamAqlBarrierBit_ChildWorkload",
+      {{kScenarioEnv, scenario}, {"GPU_MAX_HW_QUEUES", "1"}, {"DEBUG_CLR_AQL_BARRIER_OPT", "1"}});
 }
 
 }  // namespace
@@ -192,7 +164,7 @@ int dispatchBarrierBitForWorkgroup(const std::string& log, uint32_t workgroup_si
 /**
  * Test Description
  * ------------------------
- *  - Internal child workload (only runs when HIP_TEST_AQL_PRIORITY_CHILD is set).
+ *  - Internal child workload (only runs when driven by a parent case).
  *    Creates streams at High/Normal/Low priority and launches a kernel on each
  *    so the AQL packet logger emits priority-tagged trace lines.
  * Test source
@@ -200,8 +172,7 @@ int dispatchBarrierBitForWorkgroup(const std::string& log, uint32_t workgroup_si
  *  - catch\unit\stream\hipStreamPriorityAqlLog.cc
  */
 HIP_TEST_CASE(Unit_hipStreamPriorityAqlLog_ChildWorkload) {
-  if (std::getenv(kChildEnv) == nullptr) {
-    // Not the child invocation; nothing to do when run directly.
+  if (!aqllog::RunningAsChild()) {
     SUCCEED("Skipping child workload outside of parent-driven run");
     return;
   }
@@ -212,19 +183,18 @@ HIP_TEST_CASE(Unit_hipStreamPriorityAqlLog_ChildWorkload) {
   // priorityHigh/priorityLow are the extremes of the supported range; the
   // mid-range value maps to Normal (consistent with other stream-priority tests
   // that treat (low + high) / 2 as normal priority).
-  launchOnPriority(priorityHigh);                       // -> priority=3 (High)
+  launchOnPriority(priorityHigh);                      // -> priority=3 (High)
   launchOnPriority((priorityLow + priorityHigh) / 2);  // -> priority=1 (Normal)
-  launchOnPriority(priorityLow);                        // -> priority=0 (Low)
+  launchOnPriority(priorityLow);                       // -> priority=0 (Low)
 }
 
 /**
  * Test Description
  * ------------------------
- *  - Re-executes this test binary as a child with AQL logging enabled
- *    (AMD_LOG_LEVEL=5, AMD_LOG_MASK=LOG_AQL), running the child workload that
- *    launches kernels on High/Normal/Low priority streams. Captures the child's
- *    stderr log and verifies that every priority bucket is reported next to the
- *    HWq in the AQL trace.
+ *  - Re-executes this test binary as a child with AQL tracing enabled, running
+ *    the child workload that launches kernels on High/Normal/Low priority
+ *    streams. Captures the child's trace and verifies that every priority
+ *    bucket is reported next to the HWq.
  * Test source
  * ------------------------
  *  - catch\unit\stream\hipStreamPriorityAqlLog.cc
@@ -233,8 +203,7 @@ HIP_TEST_CASE(Unit_hipStreamPriorityAqlLog_ChildWorkload) {
  *  - Linux, AMD backend
  */
 HIP_TEST_CASE(Unit_hipStreamPriorityAqlLog_TraceReportsPriority) {
-  // Guard against accidental recursion if invoked as a child.
-  if (std::getenv(kChildEnv) != nullptr) {
+  if (aqllog::RunningAsChild()) {
     SUCCEED("Skipping parent driver inside child invocation");
     return;
   }
@@ -246,46 +215,7 @@ HIP_TEST_CASE(Unit_hipStreamPriorityAqlLog_TraceReportsPriority) {
     return;
   }
 
-  const std::string self = selfExePath();
-  REQUIRE_FALSE(self.empty());
-
-  const std::string logFile = "hip_aql_priority_" + std::to_string(getpid()) + ".log";
-
-  // Launch the child via fork()+execv() (no shell) so the executable path needs
-  // no quoting and the child starts a fresh process. AMD_LOG_LEVEL must be set
-  // before the child's runtime initializes, which an in-process change could not
-  // achieve. AMD_LOG_LEVEL=5 (LOG_DETAIL_DEBUG) + AMD_LOG_MASK=8 (LOG_AQL) emit
-  // the AQL packet trace, which now carries "priority=<bucket>" next to "HWq=".
-  const pid_t pid = fork();
-  REQUIRE(pid >= 0);
-  if (pid == 0) {
-    // Child: enable AQL logging, redirect stdout to /dev/null and stderr (where
-    // the log is written) to the capture file, then re-exec the child workload.
-    setenv(kChildEnv, "1", 1);
-    setenv("AMD_LOG_LEVEL", "5", 1);
-    setenv("AMD_LOG_MASK", "8", 1);
-    const int logFd = open(logFile.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (logFd < 0) _exit(127);
-    dup2(logFd, STDERR_FILENO);
-    const int devNull = open("/dev/null", O_WRONLY);
-    if (devNull >= 0) dup2(devNull, STDOUT_FILENO);
-    const char* argv[] = {self.c_str(), "Unit_hipStreamPriorityAqlLog_ChildWorkload", nullptr};
-    execv(self.c_str(), const_cast<char* const*>(argv));
-    _exit(127);  // execv only returns on failure
-  }
-
-  int status = 0;
-  REQUIRE(waitpid(pid, &status, 0) == pid);
-  REQUIRE(WIFEXITED(status));
-  REQUIRE(WEXITSTATUS(status) == 0);
-
-  std::ifstream in(logFile);
-  REQUIRE(in.good());
-  std::stringstream ss;
-  ss << in.rdbuf();
-  const std::string log = ss.str();
-  in.close();
-  std::remove(logFile.c_str());
+  const std::string log = aqllog::RunChildTest("Unit_hipStreamPriorityAqlLog_ChildWorkload");
 
   // Require the priority to be reported on an actual AQL packet line, i.e. on
   // the same line as an "HWq=" record. Matching the tokens anywhere in the log
@@ -294,10 +224,9 @@ HIP_TEST_CASE(Unit_hipStreamPriorityAqlLog_TraceReportsPriority) {
   // Low=0, Normal=1, High=3.
   auto hwqLineHasPriority = [&log](int priorityValue) {
     const std::string token = "priority=" + std::to_string(priorityValue);
-    std::istringstream stream(log);
-    std::string line;
-    while (std::getline(stream, line)) {
-      if (line.find("HWq=") != std::string::npos && line.find(token) != std::string::npos) {
+    for (const aqllog::Packet& packet : aqllog::ParsePackets(log)) {
+      if (packet.line.find("HWq=") != std::string::npos &&
+          packet.line.find(token) != std::string::npos) {
         return true;
       }
     }
@@ -311,91 +240,91 @@ HIP_TEST_CASE(Unit_hipStreamPriorityAqlLog_TraceReportsPriority) {
 }
 
 HIP_TEST_CASE(Unit_hipStreamAqlBarrierBit_ChildWorkload) {
-  if (std::getenv(kBarrierChildEnv) == nullptr) {
+  if (!aqllog::RunningAsChild()) {
     SUCCEED("Skipping child workload outside of parent-driven run");
     return;
   }
 
-  const char* scenario = std::getenv(kBarrierScenarioEnv);
+  const char* scenario = std::getenv(kScenarioEnv);
   REQUIRE(scenario != nullptr);
   runBarrierScenario(scenario);
 }
 
 HIP_TEST_CASE(Unit_hipStreamAqlBarrierBit_Scenarios) {
-  if (std::getenv(kBarrierChildEnv) != nullptr) {
+  if (aqllog::RunningAsChild()) {
     SUCCEED("Skipping parent driver inside child invocation");
     return;
   }
 
   SECTION("Same stream") {
     const std::string log = runBarrierScenarioChild("same_stream");
-    REQUIRE(dispatchBarrierBitForWorkgroup(log, 17) == 0);
-    REQUIRE(dispatchBarrierBitForWorkgroup(log, 18) == 1);
-    REQUIRE(dispatchBarrierBitForWorkgroup(log, 19) == 1);
+    REQUIRE(aqllog::DispatchBarrierBitForWorkgroup(log, 17) == 0);
+    REQUIRE(aqllog::DispatchBarrierBitForWorkgroup(log, 18) == 1);
+    REQUIRE(aqllog::DispatchBarrierBitForWorkgroup(log, 19) == 1);
   }
 
   SECTION("Interleaved streams A B A") {
     const std::string log = runBarrierScenarioChild("interleaved_aba");
-    REQUIRE(dispatchBarrierBitForWorkgroup(log, 17) == 0);
-    REQUIRE(dispatchBarrierBitForWorkgroup(log, 18) == 0);
-    REQUIRE(dispatchBarrierBitForWorkgroup(log, 19) == 1);
+    REQUIRE(aqllog::DispatchBarrierBitForWorkgroup(log, 17) == 0);
+    REQUIRE(aqllog::DispatchBarrierBitForWorkgroup(log, 18) == 0);
+    REQUIRE(aqllog::DispatchBarrierBitForWorkgroup(log, 19) == 1);
   }
 
   SECTION("Interleaved streams A B B") {
     const std::string log = runBarrierScenarioChild("interleaved_abb");
-    REQUIRE(dispatchBarrierBitForWorkgroup(log, 17) == 0);
-    REQUIRE(dispatchBarrierBitForWorkgroup(log, 18) == 0);
-    REQUIRE(dispatchBarrierBitForWorkgroup(log, 19) == 1);
+    REQUIRE(aqllog::DispatchBarrierBitForWorkgroup(log, 17) == 0);
+    REQUIRE(aqllog::DispatchBarrierBitForWorkgroup(log, 18) == 0);
+    REQUIRE(aqllog::DispatchBarrierBitForWorkgroup(log, 19) == 1);
   }
 
   SECTION("Three streams A B C A") {
     const std::string log = runBarrierScenarioChild("three_streams");
-    REQUIRE(dispatchBarrierBitForWorkgroup(log, 17) == 0);
-    REQUIRE(dispatchBarrierBitForWorkgroup(log, 18) == 0);
-    REQUIRE(dispatchBarrierBitForWorkgroup(log, 19) == 0);
-    REQUIRE(dispatchBarrierBitForWorkgroup(log, 20) == 1);
+    REQUIRE(aqllog::DispatchBarrierBitForWorkgroup(log, 17) == 0);
+    REQUIRE(aqllog::DispatchBarrierBitForWorkgroup(log, 18) == 0);
+    REQUIRE(aqllog::DispatchBarrierBitForWorkgroup(log, 19) == 0);
+    REQUIRE(aqllog::DispatchBarrierBitForWorkgroup(log, 20) == 1);
+  }
+
+  SECTION("Captured hipExtAnyOrderLaunch kernel keeps its barrier bit clear") {
+    const std::string log = runBarrierScenarioChild("graph_any_order");
+    REQUIRE(aqllog::DispatchBarrierBitForWorkgroup(log, 22) == 0);
+    REQUIRE(aqllog::DispatchBarrierBitForWorkgroup(log, 23) == 1);
+  }
+
+  SECTION("Graph exec update takes the launch flags of the new kernel node") {
+    const std::string log = runBarrierScenarioChild("graph_any_order_update");
+    REQUIRE(aqllog::DispatchBarrierBitForWorkgroup(log, 22) == 1);
   }
 
   SECTION("Event record and wait preserve stream ordering") {
     const std::string log = runBarrierScenarioChild("event_wait");
-    REQUIRE(dispatchBarrierBitForWorkgroup(log, 17) == 0);
-    REQUIRE(dispatchBarrierBitForWorkgroup(log, 18) == 0);
-    REQUIRE(dispatchBarrierBitForWorkgroup(log, 19) == 1);
+    REQUIRE(aqllog::DispatchBarrierBitForWorkgroup(log, 17) == 0);
+    REQUIRE(aqllog::DispatchBarrierBitForWorkgroup(log, 18) == 0);
 
-    // Runtime init also emits barrier packets before the scenario kernels run.
-    // Scope collection to the event record/wait pair between wg18 and wg19.
-    const std::string wg18_token = "workgroup=[18, 1, 1]";
-    const std::string wg19_token = "workgroup=[19, 1, 1]";
-    std::vector<int> barrier_bits;
-    std::istringstream log_lines(log);
-    std::string log_line;
-    bool after_wg18_dispatch = false;
-    while (std::getline(log_lines, log_line)) {
-      if (!after_wg18_dispatch) {
-        if (log_line.find("Dispatch Header") != std::string::npos &&
-            log_line.find(wg18_token) != std::string::npos) {
-          after_wg18_dispatch = true;
-        }
-        continue;
-      }
-      if (log_line.find("Dispatch Header") != std::string::npos &&
-          log_line.find(wg19_token) != std::string::npos) {
-        break;
-      }
-      if (log_line.find("Barrier-AND Header") == std::string::npos &&
-          log_line.find("BarrierValue Header") == std::string::npos) {
-        continue;
-      }
-      if (log_line.find("barrier=0") != std::string::npos) {
-        barrier_bits.push_back(0);
-      } else {
-        REQUIRE(log_line.find("barrier=1") != std::string::npos);
-        barrier_bits.push_back(1);
-      }
+    // Runtime init also emits barrier packets before the scenario kernels run,
+    // so scope collection to the event record/wait packets between wg18 and wg19.
+    const std::vector<aqllog::Packet> barriers = aqllog::BarriersBetweenDispatches(
+        log, aqllog::WorkgroupToken(18), aqllog::WorkgroupToken(19));
+    // The record is a barrier packet with the barrier bit: it completes after wg17 and wg18.
+    REQUIRE(!barriers.empty());
+    REQUIRE(barriers[0].barrier == 1);
+    const std::optional<std::string> record_signal =
+        aqllog::FieldToken(barriers[0].line, "completion_signal=");
+    REQUIRE(record_signal.has_value());
+
+    // wg19 must start after the record completed. The runtime may order it by its own barrier
+    // bit, by a later barrier packet that waits on the record's signal, or by a dependency on
+    // that signal in the dispatch itself (AMD extended dispatch packet, no extra packet).
+    const std::optional<aqllog::Packet> wg19 = aqllog::DispatchForWorkgroup(log, 19);
+    REQUIRE(wg19.has_value());
+    bool waits_for_record =
+        wg19->barrier == 1 || aqllog::WaitsOnSignal(wg19->line, *record_signal);
+    for (size_t i = 1; i < barriers.size(); ++i) {
+      // The wait already waits on the record's signal, so it needs no barrier bit.
+      REQUIRE(barriers[i].barrier == 0);
+      waits_for_record = waits_for_record || aqllog::WaitsOnSignal(barriers[i].line, *record_signal);
     }
-    REQUIRE(barrier_bits.size() == 2);
-    REQUIRE(barrier_bits[0] == 1);
-    REQUIRE(barrier_bits[1] == 0);
+    REQUIRE(waits_for_record);
   }
 }
 

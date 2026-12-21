@@ -1,5 +1,5 @@
 outs:
-- md5: 803c0b9cefe27d72e379f311e5defa28
-  size: 105882
+- md5: 26482f1c734231849762a05d32e437ce
+  size: 104766
   hash: md5
   path: ddSocket.lib

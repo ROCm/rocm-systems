@@ -6,6 +6,9 @@ pthread tests
 """
 
 from __future__ import annotations
+
+import re
+
 import pytest
 from conftest import RocprofsysTest
 
@@ -47,34 +50,27 @@ def pthread_timemory_env(lock_env) -> dict[str, str]:
 
 
 class TestPthreads(RocprofsysTest):
-    OVERHEAD_LOCKS_PASS_REGEX = [
-        r"wall_clock .*"
-        r"\|_pthread_create .* 4 .*"
-        r"\|_pthread_mutex_lock .* 1000 .*"
-        r"\|_pthread_mutex_unlock .* 1000 .*"
-        r"\|_pthread_mutex_lock .* 1000 .*"
-        r"\|_pthread_mutex_unlock .* 1000 .*"
-        r"\|_pthread_mutex_lock .* 1000 .*"
-        r"\|_pthread_mutex_unlock .* 1000 .*"
-        r"\|_pthread_mutex_lock .* 1000 .*"
-        r"\|_pthread_mutex_unlock .* 1000"
-    ]
-    OVERHEAD_LOCKS_TIMEMORY_PASS_REGEX = [
-        r"start_thread (.*) 4 (.*) "
-        r"pthread_mutex_lock (.*) 4000 (.*) "
-        r"pthread_mutex_unlock (.*) 4000"
-    ]
-
-    TIMEMORY_BINARY_REWRITE_ARGS = [
-        "-e",
-        "-v",
-        "2",
-        "--min-instructions=32",
-        "--dyninst-options",
-        "InstrStackFrames",
-        "SaveFPR",
-        "TrampRecursive",
-    ]
+    OVERHEAD_LOCKS_PASS_REGEX = (
+        (
+            r"wall_clock .*"
+            r"\|_pthread_create .* 4 .*"
+            r"\|_pthread_mutex_lock .* 1000 .*"
+            r"\|_pthread_mutex_unlock .* 1000 .*"
+            r"\|_pthread_mutex_lock .* 1000 .*"
+            r"\|_pthread_mutex_unlock .* 1000 .*"
+            r"\|_pthread_mutex_lock .* 1000 .*"
+            r"\|_pthread_mutex_unlock .* 1000 .*"
+            r"\|_pthread_mutex_lock .* 1000 .*"
+            r"\|_pthread_mutex_unlock .* 1000"
+        ),
+    )
+    OVERHEAD_LOCKS_TIMEMORY_PASS_REGEX = (
+        (
+            r"start_thread (.*) 4 (.*) "
+            r"pthread_mutex_lock (.*) 4000 (.*) "
+            r"pthread_mutex_unlock (.*) 4000"
+        ),
+    )
 
     @pytest.mark.parametrize(
         "mode",
@@ -100,11 +96,21 @@ class TestPthreads(RocprofsysTest):
         "mode", ["baseline", "sampling", "binary_rewrite", "sys_run"]
     )
     def test_parallel_overhead_locks_timemory(self, mode, pthread_timemory_env):
+        timemory_binary_rewrite_args = [
+            "-e",
+            "-v",
+            "2",
+            "--min-instructions=32",
+            "--dyninst-options",
+            "InstrStackFrames",
+            "SaveFPR",
+            "TrampRecursive",
+        ]
         result = self.run_test(
             mode,
             "parallel-overhead-locks",
             env=pthread_timemory_env,
-            binary_rewrite_args=self.TIMEMORY_BINARY_REWRITE_ARGS,
+            binary_rewrite_args=timemory_binary_rewrite_args,
             run_args=["10", "4", "1000"],
         )
         self.assert_regex(
@@ -112,3 +118,64 @@ class TestPthreads(RocprofsysTest):
             mode,
             binary_rewrite_pass_regex=self.OVERHEAD_LOCKS_TIMEMORY_PASS_REGEX,
         )
+
+
+# =============================================================================
+# thread registry tests
+# =============================================================================
+
+# Workload for the registration log test: the 4 workers each run fib(30) once.
+REGISTRY_WORKERS = 4
+REGISTRY_FIB = "30"
+
+# Failures the registry raises when a thread is added twice or removed unknown.
+REGISTRY_FAIL_REGEX = [r"logic_error", r"already registered", r"not registered"]
+
+_APPLICATION_RE = re.compile(r"Thread (\d+) registered as application")
+_UNREGISTERED_RE = re.compile(r"Thread (\d+) unregistered")
+_INTERNAL_RE = re.compile(r"Thread (\d+) (?:internal|excluded): ")
+_ELIGIBLE_RE = re.compile(r"Thread (\d+) eligible for sampling")
+
+
+@pytest.fixture
+def thread_registry_env() -> dict[str, str]:
+    """Environment variables for thread registry tests."""
+    return {
+        "ROCPROFSYS_USE_SAMPLING": "ON",
+        "ROCPROFSYS_USE_PROCESS_SAMPLING": "OFF",
+        "ROCPROFSYS_LOG_LEVEL": "debug",
+    }
+
+
+def _tids(pattern: re.Pattern[str], output: str) -> list[str]:
+    return pattern.findall(output)
+
+
+class TestThreadRegistry(RocprofsysTest):
+    @pytest.mark.parametrize("mode", ["sampling", "sys_run"])
+    def test_thread_origin(self, mode, thread_registry_env):
+        result = self.run_test(
+            mode,
+            "parallel-overhead-locks",
+            env=thread_registry_env,
+            run_args=[REGISTRY_FIB, str(REGISTRY_WORKERS), "1"],
+        )
+        self.assert_regex(
+            result,
+            mode,
+            pass_regex=[r"Thread registry at finalization: application: \[\d+\]"],
+            fail_regex=REGISTRY_FAIL_REGEX,
+        )
+
+        output = result.test_output
+        workers = set(_tids(_ELIGIBLE_RE, output))
+        assert len(workers) == REGISTRY_WORKERS, f"workers: {sorted(workers)}"
+
+        registered = set(_tids(_APPLICATION_RE, output))
+        unregistered = set(_tids(_UNREGISTERED_RE, output))
+        assert workers <= registered, "worker not registered as application"
+        assert workers <= unregistered, "worker not unregistered"
+
+        internal = set(_tids(_INTERNAL_RE, output))
+        assert internal, "no internal thread logged"
+        assert not internal & registered, "internal thread registered as application"

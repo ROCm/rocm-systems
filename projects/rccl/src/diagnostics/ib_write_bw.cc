@@ -31,7 +31,10 @@
 #include <string.h>
 #include <unistd.h>
 
-extern int64_t ncclParamIbQpsPerConn();
+USE_NCCL_PARAM(ncclParamIbQpsPerConn, int32_t);
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+extern int64_t ncclParamIbCastQpsPerConn();
+#endif
 
 NCCL_PARAM(DiagIbBwTimeout, "DIAGNOSTICS_IB_BW_TIMEOUT", 5);
 
@@ -50,6 +53,16 @@ NCCL_PARAM(DiagIbBwTimeout, "DIAGNOSTICS_IB_BW_TIMEOUT", 5);
 #define IB_BW_DMA_SUFFIX "_dma"
 // Per-rank outlier lines printed per mode before the remainder is reported as one count.
 #define IB_BW_OUTLIER_REPORT_MAX 8
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+// [RCCL] ROCm perftest spells it --use_rocm; a CUDA build needs libcuda.so, so that build runs from host memory.
+#define IB_BW_GPU_FLAG "--use_rocm"
+#define IB_BW_GPU_DMABUF_FLAG "--use_rocm_dmabuf"
+#define IB_BW_GPU_MEMORY "rocm"
+#else
+#define IB_BW_GPU_FLAG "--use_cuda"
+#define IB_BW_GPU_DMABUF_FLAG "--use_cuda_dmabuf"
+#define IB_BW_GPU_MEMORY "cuda"
+#endif
 
 namespace {
 
@@ -62,6 +75,13 @@ struct LocalInfo {
   char hostname[IB_BW_HOSTNAME_SIZE];
   char device[IB_BW_NAME_SIZE];
 };
+
+// Hostnames and device names must be terminated and safe as a single, non-option shell argument.
+static bool isSafeShellArgument(const char* name, size_t size) {
+  size_t length = strnlen(name, size);
+  if (length == 0 || length == size || name[0] == '-') return false;
+  return strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == length;
+}
 
 struct RankBandwidth {
   double direct;
@@ -160,15 +180,38 @@ static const char* toolFailure(int exitCode) {
   return "tool run failed";
 }
 
-// Matches a known plugin name exactly or followed by a delimiter, rejecting prefix-sharing names.
+// True when name is plugin, exactly or followed by a delimiter, so that prefix-sharing names do not match.
+static bool pluginNameIs(const char* name, const char* plugin) {
+  const size_t len = strlen(plugin);
+  return name != nullptr && strncmp(name, plugin, len) == 0 &&
+         (name[len] == '\0' || name[len] == '_' || name[len] == ' ');
+}
+
+// Matches the plugins whose devices ib_write_bw can use.
 static bool pluginSupportsIb(const char* name) {
-  static const char* const kIbPluginNames[] = {"IB", "IBext", "SPCX", "NCCL RDMA Plugin"};
-  if (name == nullptr) return false;
+  static const char* const kIbPluginNames[] = {
+    "IB",
+    "IBext",
+    "SPCX",
+    "NCCL RDMA Plugin",
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+    // [RCCL] RCCL's verbs transport (net_ib_cast), the AMD AINIC default; it names devices and ports like IB.
+    "IB-CAST",
+#endif
+  };
   for (const char* plugin : kIbPluginNames) {
-    const size_t len = strlen(plugin);
-    if (strncmp(name, plugin, len) == 0 && (name[len] == '\0' || name[len] == '_' || name[len] == ' ')) return true;
+    if (pluginNameIs(name, plugin)) return true;
   }
   return false;
+}
+
+// QPs per connection of the selected transport, so the measurement uses as many QPs as that transport does.
+static int64_t qpsPerConnection(const ncclComm* comm) {
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  // [RCCL] IB-CAST reads NCCL_IB_QPS_PER_CONNECTION through its own parameter, which defaults to 2, not 1.
+  if (comm->ncclNet != nullptr && pluginNameIs(comm->ncclNet->name, "IB-CAST")) return ncclParamIbCastQpsPerConn();
+#endif
+  return ncclParamIbQpsPerConn();
 }
 
 static bool ibDeviceExists(const char* name) {
@@ -201,8 +244,8 @@ static int segmentCount(const char* name) {
 static int probeCapabilities(LocalInfo* local) {
   char output[IB_BW_TOOL_OUTPUT_BYTES];
   int exitCode = ncclDiagChildRun("ib_write_bw --help", IB_BW_TIMEOUT_SEC, output, IB_BW_TOOL_OUTPUT_BYTES);
-  local->cuda = strstr(output, "--use_cuda") != nullptr;
-  local->dmabuf = local->cuda && strstr(output, "--use_cuda_dmabuf") != nullptr;
+  local->cuda = strstr(output, IB_BW_GPU_FLAG) != nullptr;
+  local->dmabuf = local->cuda && strstr(output, IB_BW_GPU_DMABUF_FLAG) != nullptr;
   return exitCode;
 }
 
@@ -291,12 +334,15 @@ static void discoverLocal(ncclComm* comm, LocalInfo* local) {
 }
 
 // Builds the ib_write_bw command line; the client form appends the server hostname (the connect
-// target). Returns false on truncation.
+// target). Returns false on unsafe names or truncation.
 static bool buildCommand(char* out, int outSize, bool server, const LocalInfo& local, const LocalInfo& serverInfo,
                          bool cudaEnabled, bool dmabufEnabled, int cudaDev, int port, int qps) {
+  if (!isSafeShellArgument(local.device, sizeof(local.device)) ||
+      (!server && !isSafeShellArgument(serverInfo.hostname, sizeof(serverInfo.hostname))))
+    return false;
   char cuda[80] = "";
   if (cudaEnabled) {
-    snprintf(cuda, sizeof(cuda), " --use_cuda=%d%s", cudaDev, dmabufEnabled ? " --use_cuda_dmabuf" : "");
+    snprintf(cuda, sizeof(cuda), " " IB_BW_GPU_FLAG "=%d%s", cudaDev, dmabufEnabled ? " " IB_BW_GPU_DMABUF_FLAG : "");
   }
   int n = snprintf(out, outSize, "ib_write_bw -d %s -i %d -s %d --report_gbits -q %d -p %d -n %d%s", local.device,
                    local.port, IB_BW_PAYLOAD_BYTES, qps, port, IB_BW_ITERS, cuda);
@@ -418,8 +464,9 @@ static double runPair(ncclComm* comm, const LocalInfo* rankInfo, int serverRank,
 
   const LocalInfo& local = rankInfo[comm->rank];
   int port = benchmarkPort(comm, comm->peerInfo[serverRank].nvmlDev);
-  if (ncclParamIbQpsPerConn() < 1) {
-    DIAG_PRINT("NCCL DIAG [INFO] net bw: invalid qps parameter=%ld in comm 0x%lx", ncclParamIbQpsPerConn(),
+  const int64_t qps = qpsPerConnection(comm);
+  if (qps < 1 || qps > INT_MAX) {
+    DIAG_PRINT("NCCL DIAG [INFO] net bw: invalid qps parameter=%ld in comm 0x%lx", (long)qps,
                (unsigned long)comm->commHash);
     return -1;
   }
@@ -427,7 +474,7 @@ static double runPair(ncclComm* comm, const LocalInfo* rankInfo, int serverRank,
   const char* detail = nullptr;
   double sample = -1;
   if (!buildCommand(command, sizeof(command), isServer, local, serverInfo, cudaEnabled, dmabufEnabled, comm->cudaDev,
-                    port, (int)ncclParamIbQpsPerConn())) {
+                    port, (int)qps)) {
     detail = "cannot build command";
   }
 
@@ -470,7 +517,7 @@ static double runPair(ncclComm* comm, const LocalInfo* rankInfo, int serverRank,
                  "memory=%s %s in comm 0x%lx",
                  cross ? "cross" : "same", serverRank, serverInfo.hostname, serverInfo.device, clientRank,
                  clientInfo.hostname, clientInfo.device,
-                 cudaEnabled ? (dmabufEnabled ? "cuda+dmabuf" : "cuda") : "host", detail,
+                 cudaEnabled ? (dmabufEnabled ? IB_BW_GPU_MEMORY "+dmabuf" : IB_BW_GPU_MEMORY) : "host", detail,
                  (unsigned long)comm->commHash);
     }
   }
@@ -561,10 +608,20 @@ void ncclDiagRunIbWriteBw(ncclComm* comm) {
   }
   // Gathered data is identical everywhere, so all ranks take this exit together.
   for (int rank = 0; rank < comm->nRanks; rank++) {
-    if (!rankInfo[rank].setupFailed) continue;
-    if (comm->rank == 0)
-      DIAG_PRINT("NCCL DIAG [INFO] net bw: setup failed on rank %d in comm 0x%lx", rank, (unsigned long)comm->commHash);
-    goto cleanup;
+    if (rankInfo[rank].setupFailed) {
+      if (comm->rank == 0)
+        DIAG_PRINT("NCCL DIAG [INFO] net bw: setup failed on rank %d in comm 0x%lx", rank,
+                   (unsigned long)comm->commHash);
+      goto cleanup;
+    }
+    // Validate received strings before comparisons, logging, or command construction.
+    if (!isSafeShellArgument(rankInfo[rank].hostname, sizeof(rankInfo[rank].hostname)) ||
+        !isSafeShellArgument(rankInfo[rank].device, sizeof(rankInfo[rank].device))) {
+      if (comm->rank == 0)
+        DIAG_PRINT("NCCL DIAG [INFO] net bw: invalid hostname or device on rank %d in comm 0x%lx", rank,
+                   (unsigned long)comm->commHash);
+      goto cleanup;
+    }
   }
 
   if (comm->rank == 0) {

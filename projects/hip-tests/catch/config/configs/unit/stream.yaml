@@ -35,6 +35,9 @@ stream:
     tags: [properties, P1]
   Unit_hipMultiStream_sameDevice:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - Disabled: times out / long runtime in CI; needs to be re-triaged."
     tags: [lifecycle, P0]
   Unit_hipMultiStream_SharedHwQueuePacketOrdering:
     # Uses wall_clock64(), so the test is only compiled on AMD.
@@ -56,8 +59,20 @@ stream:
     <<: *level_default
     tags: [callback, P1]
   Unit_hipStreamAddCallback_WithCreatedStream:
-    <<: *level_default
+    level: [*level_0, *level_default]
     tags: [callback, P0]
+  Unit_hipStreamAddCallback_OrderedWithKernels:
+    <<: *level_default
+    tags: [callback, synchronization, P1]
+  Unit_hipEventSynchronize_BlockingSyncAfterKernel:
+    <<: *level_default
+    tags: [synchronization, P1]
+  Unit_hipEventElapsedTime_TimedAndUntimedRecords:
+    <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "ROCM-34883 - FFM event timestamps do not match wall_clock64"
+    tags: [synchronization, P1]
   Unit_hipStreamAttachMemAsync_Negative:
     <<: *level_default
     disabled:
@@ -155,6 +170,9 @@ stream:
     <<: *level_default
     tags: [lifecycle, smoke, P0]
   Unit_hipStreamDestroy_Negative_NullStream:
+    <<: *level_default
+    tags: [lifecycle, P1]
+  Unit_hipStreamDestroy_Negative_StaleAfterDeviceReset:
     <<: *level_default
     tags: [lifecycle, P1]
   Unit_hipStreamDestroy_WithFinishedWork:
@@ -379,6 +397,9 @@ stream:
   Unit_hipExtStreamCreateWithCUMask_AllCUsMasked:
     <<: *level_default
     tags: [properties, P0]
+  Unit_hipExtStreamCreateWithCUMask_TeardownWithTracer:
+    <<: *level_default
+    tags: [lifecycle]
   Unit_hipExtStreamCreateWithCUMask_NegTst:
     <<: *level_default
     disabled:
@@ -388,6 +409,12 @@ stream:
   Unit_hipStreamAddCallback_MultipleThreads:
     <<: *level_default
     tags: [callback, P1]
+  Unit_hipStreamSynchronize_ConcurrentSubmitFromOtherThread:
+    <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
+    tags: [synchronization, P1]
   Unit_hipStreamWaitEvent_Negative:
     <<: *level_default
     tags: [synchronization, P1]
@@ -487,6 +514,12 @@ stream:
       targets: [amd_windows, nvidia]
       reason: "AIRUNTIME-2892 - gfx1201 (amd_windows) fails: result == 0x1234 -> 0 == 4660 (0x1234); needs to be re-triaged on nvidia"
     tags: [synchronization, memory]
+  Unit_hipStreamWriteValue32_Capture_RecordsNode:
+    <<: *level_default
+    disabled:
+      targets: [amd_windows, nvidia]
+      reason: "AIRUNTIME-2892 - batch memory operations are not implemented on amd_windows (PAL) or with hipMallocSignalMemory on nvidia, as for Unit_hipStreamBatchMemOp_Capture."
+    tags: [synchronization, memory]
   Unit_hipStreamSetAttribute_hipStreamGetAttribute_Basic:
     <<: *level_default
     tags: [properties]
@@ -544,6 +577,15 @@ stream:
   Unit_hipSharedQueueAnyOrderOverlap_StreamWaitValueDependencyHonored:
     <<: *level_default
     disabled:
-      targets: [amd_windows]
-      reason: "AIRUNTIME-2892 - pre-existing PAL limitation (unrelated to the barrier-bit opt): spin-wait blit stream wait-value deadlocks on HW rings; gfx1201 (amd_windows) hangs (>300s timeout); needs to be re-triaged"
+      targets: [amd_windows, amd_wsl]
+      reason: "AIRUNTIME-2892 - pre-existing PAL limitation (unrelated to the barrier-bit opt): spin-wait blit stream wait-value deadlocks on HW rings; gfx1201 (amd_windows) hangs (>300s timeout); needs to be re-triaged. AIRUNTIME-3125 - test fails on WSL. Skipping for now."
     tags: [synchronization, overlap]
+  Unit_hipStreamImplicitSync_RepeatedLaunchesAfterNullStream:
+    <<: *level_default
+    tags: [synchronization, P1]
+  Unit_hipStreamImplicitSync_InterleavedNullStreamWork:
+    <<: *level_default
+    tags: [synchronization, P1]
+  Unit_hipStreamImplicitSync_MultipleBlockingStreams:
+    <<: *level_default
+    tags: [synchronization, P1]

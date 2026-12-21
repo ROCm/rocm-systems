@@ -9,12 +9,7 @@
 Panel Config:
   id: 200
   title: System Speed-of-Light
-  description: >-
-    Top-level performance summary across compute, memory, and cache subsystems
-    for gfx1250 GPUs.
-
   data source:
-
   - metric_table:
       id: 201
       title: System Speed-of-Light
@@ -121,14 +116,13 @@ Panel Config:
           unit: WGPs per Cycle
           peak: $cu_per_gpu
           pct_of_peak: true
-          coll_level: SQG_LEVEL_WGP_ACTIVE
         IPC:
           value: SUM(SQ_INSTS_ALL_sum - SQ_INSTS_INTERNAL_sum) / SUM(SQ_BUSY_CYCLES_sum)
           unit: Instructions per Cycle
           peak: 5
           pct_of_peak: true
         Wavefront Occupancy:
-          value: SUM(SQG_WAVE_CYCLES_sum) / SUM($GRBM_GUI_ACTIVE_PER_XCD * $cu_per_gpu)
+          value: SUM(SQG_WAVE_CYCLES_sum) / SUM($GRBM_GUI_ACTIVE_PER_XCD)
           unit: Wavefronts
           peak: $max_waves_per_cu * $cu_per_gpu
           pct_of_peak: true
@@ -221,7 +215,6 @@ Panel Config:
           unit: Cycles
           peak: None
           pct_of_peak: false
-          coll_level: SQ_IFETCH_LEVEL
 
   metrics_description:
     VALU FLOPs (FP16): >-

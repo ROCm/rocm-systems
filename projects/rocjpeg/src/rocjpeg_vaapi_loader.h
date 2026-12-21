@@ -22,8 +22,6 @@ THE SOFTWARE.
 
 #pragma once
 
-#ifdef ROCJPEG_USE_DLOPEN_VA
-
 #include <dlfcn.h>
 #include <filesystem>
 #include <memory>
@@ -110,5 +108,3 @@ private:
     template <typename T>
     void LoadSym(const char *name, T *&fn_ptr);
 };
-
-#endif // ROCJPEG_USE_DLOPEN_VA

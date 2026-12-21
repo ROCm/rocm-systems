@@ -211,12 +211,7 @@ enum class DepthClampMode : uint32
 {
     Viewport    = 0x0,  ///< Clamps to the viewport min/max depth bounds
     _None       = 0x1,  ///< Disables depth clamping
-#if PAL_CLIENT_INTERFACE_MAJOR_VERSION < 950
-    ZeroToOne   = 0x2,  ///< Clamps between 0.0 and 1.0.
-    UserDefined = 0x3,  ///< Clamps based on ViewportParams::userDepthClamp.
-#else
     UserDefined = 0x2,  ///< Clamps based on ViewportParams::userDepthClamp.
-#endif
 
     /// @note Do not add entries 0x4 or higher. DynamicGraphicsState::depthClampMode is a 2-bit field.
 
@@ -248,7 +243,8 @@ union PipelineCreateFlags
         uint32 condDebugUser         :  1; ///< If set, waves launched from this pipeline have debugging
                                            ///  unconditionally enabled: the DebugBreak() shader intrinsic always
                                            ///  triggers and code guarded by IsDebuggingEnabled() runs, regardless of
-                                           ///  whether a debugger is attached.
+                                           ///  whether a debugger is attached. A graphics pipeline built from shader
+                                           ///  libraries uses each library's own setting instead.
         uint32 reserved              : 28; ///< Reserved for future use.
     };
     uint32 u32All;                         ///< Flags packed as 32-bit uint.
@@ -350,6 +346,24 @@ inline DispatchDims operator*(DispatchDims l, DispatchDims r) { return {l.x * r.
 ///
 /// @returns A reference to 'l' after it is updated to the product of 'l' and 'r'.
 inline DispatchDims& operator*=(DispatchDims& l, DispatchDims r) { return l = (l * r); }
+
+/// Component-wise equality check of one DispatchDims with another.
+///
+/// @param [in] l  The left-hand argument.
+/// @param [in] r  The right-hand argument.
+///
+/// @returns A bool with the value of the check.
+inline bool operator==(const DispatchDims& l, const DispatchDims& r)
+    { return (l.x == r.x) && (l.y == r.y) && (l.z == r.z); }
+
+/// Component-wise inequality check of one DispatchDims with another.
+///
+/// @param [in] l  The left-hand argument.
+/// @param [in] r  The right-hand argument.
+///
+/// @returns A bool with the value of the check.
+inline bool operator!=(const DispatchDims& l, const DispatchDims& r)
+    { return (l == r) == false; }
 
 /// Specifies properties for creation of a compute @ref IPipeline object.  Input structure to
 /// IDevice::CreateComputePipeline().

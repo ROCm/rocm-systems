@@ -4,11 +4,11 @@
 add_library(
     bin-common-tests
     OBJECT
+    test_common_utils.cpp
     test_preset_registry.cpp
     test_json_config.cpp
     test_help_system.cpp
     test_print_output.cpp
-    test_cli_dispatcher.cpp
 )
 
 target_include_directories(bin-common-tests PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../..)

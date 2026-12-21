@@ -3,14 +3,16 @@
 
 #pragma once
 
+#include "common/clocks.hpp"
 #include "common/defines.h"
+#include "common/static_object.hpp"
 #include "core/common_types.hpp"
 #include "core/config.hpp"
-#include "core/control/clocks/timeline.hpp"
 #include "core/demangler.hpp"
 #include "core/state.hpp"
 #include "core/timemory.hpp"
 #include "core/trace_cache/cache_manager.hpp"
+#include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/sample_type.hpp"
 #include "library/causal/data.hpp"
 #include "library/runtime.hpp"
@@ -18,10 +20,15 @@
 #include "library/tracing.hpp"
 #include <cstdint>
 
+#include <algorithm>
 #include <charconv>
 #include <concepts>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
+#include <stdexcept>
+#include <sys/syscall.h>
 #include <system_error>
 #include <thread>
 #include <timemory/components/gotcha/backends.hpp>
@@ -30,6 +37,7 @@
 #include <timemory/mpl/types.hpp>
 #include <timemory/utility/types.hpp>
 #include <tuple>
+#include <unistd.h>
 #include <vector>
 
 #include "logger/debug.hpp"
@@ -84,9 +92,9 @@ inline constexpr std::size_t delims_to_last_record = fields_per_record + 1;
 // Each renumbered idx field can grow by a few digits
 inline constexpr std::size_t renumber_growth_slack = 16;
 
-struct wall_clock_source
+struct timeline_clock_source
 {
-    [[nodiscard]] timestamp_t now() const { return control::clocks::timeline_ns(); }
+    [[nodiscard]] timestamp_t now() const { return clocks::timeline::now_ns(); }
 };
 
 struct trace_cache_region_sink
@@ -109,29 +117,50 @@ struct thread_metadata_source
     // Reads the current thread's system_value and registers its metadata
     std::uint64_t resolve_current_thread() const
     {
-        std::uint64_t thread_id = 0;
-
         const auto& extended_info =
             rocprofsys::thread_info::get(std::this_thread::get_id());
         if(extended_info.has_value() && extended_info->index_data.has_value())
         {
-            constexpr size_t UNKNOWN_TIME = 0;
-            thread_id                     = extended_info->index_data->system_value;
-            rocprofsys::trace_cache::get_metadata_registry().add_thread_info(
-                { .parent_process_id = getppid(),
-                  .process_id        = getpid(),
-                  .thread_id         = thread_id,
-                  .start             = UNKNOWN_TIME,
-                  .end               = UNKNOWN_TIME,
-                  .extdata           = "{}" });
+            const auto thread_id =
+                static_cast<std::uint64_t>(extended_info->index_data->system_value);
+            register_thread(thread_id);
+            return thread_id;
         }
+
+        // Threads past the thread limit have no thread_info. Tid 0 would make Perfetto
+        // report a track conflicting with the process track, so use the OS thread id
+        const auto thread_id = current_system_tid();
+        register_thread(thread_id);
         return thread_id;
+    }
+
+    // The calling thread's OS thread id. Needs no thread_info, so it is safe to call
+    // from a thread-local destructor
+    [[nodiscard]] std::uint64_t current_system_tid() const
+    {
+        return static_cast<std::uint64_t>(syscall(SYS_gettid));
+    }
+
+    // Registers the metadata of the thread with the given OS thread id
+    void register_thread(std::uint64_t thread_id) const
+    {
+        constexpr size_t k_unknown_time = 0;
+        rocprofsys::trace_cache::get_metadata_registry().ensure_thread(
+            thread_id, [thread_id] {
+                return rocprofsys::trace_cache::info::thread{ .parent_process_id =
+                                                                  getppid(),
+                                                              .process_id = getpid(),
+                                                              .thread_id  = thread_id,
+                                                              .start   = k_unknown_time,
+                                                              .end     = k_unknown_time,
+                                                              .extdata = "{}" };
+            });
     }
 };
 
 struct real_region_policy
 {
-    using clock_type           = wall_clock_source;
+    using clock_type           = timeline_clock_source;
     using region_sink_type     = trace_cache_region_sink;
     using thread_metadata_type = thread_metadata_source;
 };
@@ -140,9 +169,76 @@ struct real_region_policy
 template <typename Policy = real_region_policy>
 struct category_region
 {
+    // Frames a thread still had open when it exited. They are handed to the registry so
+    // the finalization flush can still emit them. The owner's OS thread id and the
+    // hand-off time are recorded while the owner is alive, because a std::thread::id can
+    // be reused by a later thread
+    struct orphaned_entries
+    {
+        std::uint64_t                                         system_tid = 0;
+        timestamp_t                                           handoff_ts = 0;
+        std::map<entry_key, std::vector<pending_cache_entry>> entries;
+    };
+
+    // Global directory of every thread's category_region instance, so finalization can
+    // drain threads other than the caller. Never destroyed so the thread-local handles
+    // that deregister at process exit can never touch a freed registry
+    struct registry_t
+    {
+        std::vector<category_region*> instances = {};
+        std::vector<orphaned_entries> orphaned  = {};
+        std::mutex                    mutex;
+
+        static registry_t& instance()
+        {
+            // registry_t is used as the context type so that every translation unit
+            // including this header shares a single registry
+            static auto*& registry =
+                common::static_object<registry_t, registry_t>::construct(
+                    common::do_not_destroy{});
+            return *registry;
+        }
+    };
+
+    // Registers the owning thread's instance on first use and removes it on thread exit
+    struct registry_handle_t
+    {
+        explicit registry_handle_t(category_region* owner)
+        : self{ owner }
+        {
+            auto&                       registry = registry_t::instance();
+            std::lock_guard<std::mutex> lock{ registry.mutex };
+            registry.instances.push_back(self);
+        }
+
+        ~registry_handle_t()
+        {
+            auto&                       registry = registry_t::instance();
+            std::lock_guard<std::mutex> lock{ registry.mutex };
+            // A thread's thread-local destructors can run before the process-wide
+            // finalization, for example when main() ends with a tail call and is
+            // finalized from a thread-local destructor. Once this thread leaves the
+            // registry the flush can no longer see its open frames, such as the
+            // program-entry frame of main(), so hand them over first
+            if(auto orphan = self->take_pending_entries(); !orphan.entries.empty())
+            {
+                registry.orphaned.push_back(std::move(orphan));
+            }
+            std::erase(registry.instances, self);
+        }
+
+        registry_handle_t(const registry_handle_t&)            = delete;
+        registry_handle_t& operator=(const registry_handle_t&) = delete;
+
+        category_region* self = nullptr;
+    };
+
     static category_region& instance()
     {
         thread_local category_region inst;
+        // Registers this thread's instance so a cross-thread finalization flush can reach
+        // it, and removes it again when the thread exits
+        thread_local registry_handle_t handle{ &inst };
         return inst;
     }
 
@@ -362,7 +458,11 @@ struct category_region
     void cache_start(const char* name, std::string_view category,
                      std::string args_str = {})
     {
-        const auto start_ts = clock_.now();
+        const auto                  start_ts = clock_.now();
+        std::lock_guard<std::mutex> lock{ mutex_ };
+        // Record the owner's OS thread id at push time in case no end is received.
+        // Threads past the thread limit have no thread_info to resolve it from later
+        owner_system_tid_ = thread_meta_.current_system_tid();
         map_name_to_args[entry_key{ .name = name, .category = std::string{ category } }]
             .push_back(pending_cache_entry{ start_ts, std::move(args_str) });
     }
@@ -375,6 +475,7 @@ struct category_region
             return;
         }
 
+        std::lock_guard<std::mutex> lock{ mutex_ };
         auto const key = entry_key{ .name = name, .category = std::string{ category } };
         auto const itr = map_name_to_args.find(key);
         if(itr != map_name_to_args.end() && !itr->second.empty())
@@ -401,6 +502,7 @@ struct category_region
 
     void cache_stop(const char* name, std::string_view category)
     {
+        std::lock_guard<std::mutex> lock{ mutex_ };
         const entry_key key{ .name = name, .category = std::string{ category } };
         auto const      x = map_name_to_args.find(key);
         if(x != map_name_to_args.end() && !x->second.empty())
@@ -427,8 +529,9 @@ struct category_region
     /// never popped still produce one region per outstanding push.
     void flush_pending_cached_entries()
     {
-        const auto          end_ts    = clock_.now();
-        const std::uint64_t thread_id = thread_meta_.resolve_current_thread();
+        std::lock_guard<std::mutex> lock{ mutex_ };
+        const auto                  end_ts    = clock_.now();
+        const std::uint64_t         thread_id = thread_meta_.resolve_current_thread();
 
         for(const auto& [key, entry_stack] : map_name_to_args)
         {
@@ -441,19 +544,113 @@ struct category_region
         map_name_to_args.clear();
     }
 
+    /// Drains every registered thread's outstanding frames during finalization. Each
+    /// orphaned push is emitted with a synthetic end timestamp and tagged "[incomplete]"
+    /// (excluding the main thread's program-entry frame, which is open by design).
+    static void flush_all_pending_cached_entries()
+    {
+        const auto end_ts = typename Policy::clock_type{}.now();
+
+        auto&                       registry = registry_t::instance();
+        std::lock_guard<std::mutex> lock{ registry.mutex };
+        for(auto* instance : registry.instances)
+        {
+            if(instance != nullptr)
+            {
+                instance->flush_pending_incomplete(end_ts);
+            }
+        }
+
+        // Frames of threads that already exited, which end at their hand-off
+        const typename Policy::region_sink_type     sink{};
+        const typename Policy::thread_metadata_type thread_meta{};
+        for(const auto& orphan : registry.orphaned)
+        {
+            thread_meta.register_thread(orphan.system_tid);
+            emit_incomplete(sink, orphan.system_tid, orphan.entries, orphan.handoff_ts);
+        }
+        registry.orphaned.clear();
+    }
+
 private:
     void cache_region(std::uint64_t thread_id, const std::string& name,
                       std::uint64_t start_ts, std::uint64_t end_ts,
                       const std::string& category, const std::string& args_str = {})
     {
+        if(thread_id == 0)
+        {
+            throw std::logic_error(fmt::format(
+                "category_region: region '{}' of category '{}' has thread id 0", name,
+                category));
+        }
         sink_.store_region(thread_id, name.c_str(), start_ts, end_ts, category.c_str(),
                            args_str.c_str());
+    }
+
+    // Moves this thread's outstanding frames out, leaving the map empty. Used when the
+    // owning thread exits, so guards the map with mutex_
+    orphaned_entries take_pending_entries()
+    {
+        std::lock_guard<std::mutex> lock{ mutex_ };
+        if(map_name_to_args.empty())
+        {
+            return {};
+        }
+        auto orphan = orphaned_entries{ thread_meta_.current_system_tid(), clock_.now(),
+                                        std::move(map_name_to_args) };
+        map_name_to_args.clear();
+        return orphan;
+    }
+
+    // Emits outstanding frames with the "[incomplete]" suffix, except the program-entry
+    // frame (named after the executable), which is open by design
+    static void emit_incomplete(
+        const Policy::region_sink_type& sink, std::uint64_t thread_id,
+        const std::map<entry_key, std::vector<pending_cache_entry>>& entries,
+        timestamp_t                                                  end_ts)
+    {
+        if(thread_id == 0)
+        {
+            throw std::logic_error("category_region: incomplete frames have thread id 0");
+        }
+
+        static constexpr std::string_view incomplete_suffix{ "incomplete" };
+        const auto&                       exe_name = rocprofsys::config::get_exe_name();
+
+        for(const auto& [key, entry_stack] : entries)
+        {
+            const auto name = (key.name == exe_name)
+                                  ? key.name
+                                  : fmt::format("{} [{}]", key.name, incomplete_suffix);
+            for(const auto& entry : entry_stack)
+            {
+                sink.store_region(thread_id, name.c_str(), entry.start_ts, end_ts,
+                                  key.category.c_str(), entry.args.c_str());
+            }
+        }
+    }
+
+    // Emits this thread's outstanding frames. May run from a different (finalizing)
+    // thread, so it guards the map with mutex_
+    void flush_pending_incomplete(timestamp_t end_ts)
+    {
+        std::lock_guard<std::mutex> lock{ mutex_ };
+        // An instance that never opened a region has no owner thread
+        if(map_name_to_args.empty())
+        {
+            return;
+        }
+        thread_meta_.register_thread(owner_system_tid_);
+        emit_incomplete(sink_, owner_system_tid_, map_name_to_args, end_ts);
+        map_name_to_args.clear();
     }
 
     Policy::clock_type                                    clock_{};
     Policy::region_sink_type                              sink_{};
     Policy::thread_metadata_type                          thread_meta_{};
     std::map<entry_key, std::vector<pending_cache_entry>> map_name_to_args;
+    std::mutex                                            mutex_;
+    std::uint64_t                                         owner_system_tid_{};
 };
 
 }  // namespace rocprofsys::utility

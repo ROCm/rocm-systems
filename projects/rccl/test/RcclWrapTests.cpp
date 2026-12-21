@@ -12,6 +12,7 @@
 #include <memory>
 #include <string>
 
+#include "algorithms/dda/dda_init_detail.h"
 #include "archinfo.h"
 #include "ce_coll.h"
 #include "comm.h"
@@ -28,6 +29,7 @@
 #include "plugin/nccl_tuner.h"
 #include "rccl_common.h"
 #include "rocmwrap.h"
+#include "warp_speed_plan.h"
 
 #include <algorithm>
 #include <chrono>
@@ -201,7 +203,7 @@ TEST(Rcclwrap, RcclUpdateCollectiveProtocol_UsesLL128WhenInRange)
 
     size_t nBytes = 1024;
 
-    rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+    rcclUpdateCollectiveProtocol(comm, nBytes, &info, nullptr);
     EXPECT_TRUE(info.protocol == NCCL_PROTO_LL128 || info.protocol == NCCL_PROTO_LL);
 
     CleanupMockComm(comm);
@@ -229,7 +231,7 @@ TEST(Rcclwrap, RcclUpdateCollectiveProtocol_WarnsOnGfx942Arch)
     info.protocol = NCCL_PROTO_UNDEF;
     size_t nBytes = 1024; // 1024 per rank for 4 ranks
 
-    rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+    rcclUpdateCollectiveProtocol(comm, nBytes, &info, nullptr);
     EXPECT_EQ(info.protocol, NCCL_PROTO_UNDEF);
 
     CleanupMockComm(comm);
@@ -252,7 +254,7 @@ TEST(Rcclwrap, RcclUpdateCollectiveProtocol_HonorsUserProtocolEnv)
     info.protocol = NCCL_PROTO_UNDEF;
     size_t nBytes = 1024; // 1024 per rank for 4 ranks
 
-    rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+    rcclUpdateCollectiveProtocol(comm, nBytes, &info, nullptr);
     EXPECT_EQ(info.protocol, NCCL_PROTO_UNDEF);
 
     CleanupMockComm(comm);
@@ -277,7 +279,7 @@ TEST(Rcclwrap, RcclUpdateCollectiveProtocol_SimpleFallbackWhenNoRanges)
     info.protocol     = NCCL_PROTO_UNDEF;
     size_t nBytes     = 2048; // 1024 per rank for 4 ranks
 
-    rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+    rcclUpdateCollectiveProtocol(comm, nBytes, &info, nullptr);
     EXPECT_EQ(info.protocol, NCCL_PROTO_SIMPLE);
 
     CleanupMockComm(comm);
@@ -2064,6 +2066,123 @@ TEST(Rcclwrap, WarpSpeedSupported_RejectsIneligibleTask)
     EXPECT_FALSE(rcclWarpSpeedSupported(&comm, &plan, &first, /*nCollTasks=*/2));
 }
 
+TEST(Rcclwrap, WarpSpeedPlanCap_LeadingPrefixPreservesWarpSpeed)
+{
+    auto comm = std::make_unique<ncclComm>();
+    auto topo = std::make_unique<ncclTopoSystem>();
+    auto plan = std::make_unique<ncclKernelPlan>();
+    comm->topo = topo.get();
+    comm->nNodes = 2;
+    topo->warpSpeedEnabled = true;
+    ncclIntruQueueConstruct(&plan->p2pTaskQueue);
+    ncclIntruQueueConstruct(&plan->bcastTaskQueue);
+
+    struct
+    {
+        int nTasks;
+        int ordinaryTask;
+        int treeTask;
+        bool expectPlanEligible;
+        bool expectCap;
+    } const cases[] = {
+        {4, -1, -1, true, true},
+        {4, 0, -1, false, false},
+        {4, 3, -1, false, true},
+        {4, -1, 1, false, false},
+        {5, -1, -1, true, true},
+        {5, 4, -1, false, true},
+        {4, 2, -1, false, false},
+        {3, 2, -1, false, false},
+    };
+
+    for(const auto& c : cases)
+    {
+        ncclTaskColl tasks[5]{};
+        for(int i = 0; i < c.nTasks; ++i)
+        {
+            tasks[i].algorithm = i == c.treeTask ? NCCL_ALGO_TREE : NCCL_ALGO_RING;
+            tasks[i].useWarpSpeed = i != c.ordinaryTask;
+            tasks[i].next = i + 1 < c.nTasks ? &tasks[i + 1] : nullptr;
+        }
+
+        EXPECT_EQ(c.expectPlanEligible, rcclWarpSpeedSupported(comm.get(), plan.get(), &tasks[0], c.nTasks));
+        EXPECT_EQ(c.expectCap, rcclShouldCapGroupedPlan(comm.get(), plan.get(), &tasks[0], c.nTasks));
+        EXPECT_FALSE(rcclShouldCapGroupedPlan(comm.get(), plan.get(), &tasks[0], /*nPlanColls=*/3));
+    }
+}
+
+TEST(Rcclwrap, WarpSpeedPlanCap_Ordinary58LayerGraphDoesNotSplitAtThree)
+{
+    auto comm = std::make_unique<ncclComm>();
+    auto topo = std::make_unique<ncclTopoSystem>();
+    auto plan = std::make_unique<ncclKernelPlan>();
+    comm->topo = topo.get();
+    comm->nNodes = 2;
+    topo->warpSpeedEnabled = true;
+    ncclIntruQueueConstruct(&plan->p2pTaskQueue);
+    ncclIntruQueueConstruct(&plan->bcastTaskQueue);
+
+    ncclTaskColl tasks[58]{};
+    for(int i = 0; i < 58; ++i)
+    {
+        tasks[i].algorithm = NCCL_ALGO_RING;
+        tasks[i].useWarpSpeed = false;
+        tasks[i].next = i + 1 < 58 ? &tasks[i + 1] : nullptr;
+    }
+
+    for(int nPlanColls = 0; nPlanColls <= 58; ++nPlanColls)
+    {
+        EXPECT_FALSE(rcclShouldCapGroupedPlan(comm.get(), plan.get(), &tasks[0], nPlanColls))
+            << "nPlanColls=" << nPlanColls;
+    }
+}
+
+TEST(Rcclwrap, GroupedPlanCap_SingleNodeGfx950CapsEveryPrefix)
+{
+    auto comm = std::make_unique<ncclComm>();
+    auto topo = std::make_unique<ncclTopoSystem>();
+    auto plan = std::make_unique<ncclKernelPlan>();
+    char arch[] = "gfx950";
+    char archWithSuffix[] = "gfx950:sramecc+:xnack-";
+    char otherArch[] = "gfx942";
+    comm->topo = topo.get();
+    comm->archName = arch;
+    comm->nNodes = 1;
+    topo->warpSpeedEnabled = false;
+    ncclIntruQueueConstruct(&plan->p2pTaskQueue);
+    ncclIntruQueueConstruct(&plan->bcastTaskQueue);
+
+    ncclTaskColl tasks[5]{};
+    for(int i = 0; i < 5; ++i)
+    {
+        tasks[i].func = i == 0 ? ncclFuncReduce : ncclFuncAllReduce;
+        tasks[i].datatype = i == 1 ? ncclFloat16 : ncclFloat;
+        tasks[i].count = 1048575 + i;
+        tasks[i].opHost = i == 2 ? ncclMax : ncclSum;
+        tasks[i].algorithm = i == 3 ? NCCL_ALGO_TREE : NCCL_ALGO_RING;
+        tasks[i].useWarpSpeed = false;
+        tasks[i].next = i + 1 < 5 ? &tasks[i + 1] : nullptr;
+    }
+
+    for(int ranks : {2, 8})
+    {
+        comm->nRanks = ranks;
+        for(char* gfx950Arch : {arch, archWithSuffix})
+        {
+            comm->archName = gfx950Arch;
+            EXPECT_FALSE(rcclShouldCapGroupedPlan(comm.get(), plan.get(), &tasks[0], /*nPlanColls=*/3));
+            EXPECT_TRUE(rcclShouldCapGroupedPlan(comm.get(), plan.get(), &tasks[0], /*nPlanColls=*/4));
+            EXPECT_TRUE(rcclShouldCapGroupedPlan(comm.get(), plan.get(), &tasks[0], /*nPlanColls=*/5));
+        }
+    }
+
+    comm->archName = otherArch;
+    EXPECT_FALSE(rcclShouldCapGroupedPlan(comm.get(), plan.get(), &tasks[0], /*nPlanColls=*/4));
+    comm->archName = archWithSuffix;
+    comm->nNodes = 2;
+    EXPECT_FALSE(rcclShouldCapGroupedPlan(comm.get(), plan.get(), &tasks[0], /*nPlanColls=*/4));
+}
+
 TEST(Rcclwrap, WarpSpeedSupported_OnlyChecksBudgetedPrefix)
 {
     ncclComm comm{};
@@ -2369,8 +2488,9 @@ TEST(Rcclwrap, AdjustChannels_Enabled_DividesByMultiplier)
 // -> divided then doubled (the "reduced CU usage" special case).
 TEST(Rcclwrap, AdjustChannels_Gfx950SingleNode8Ranks_NonMainColl_Doubles)
 {
-    // Relies on default RCCL_MAX_NCHANNELS (-2, i.e. < 0). Isolate so the cached
-    // ncclParamMaxNchannels() value is deterministic regardless of test ordering.
+    // Relies on NCCL_MAX_NCHANNELS, NCCL_MAX_NRINGS and NCCL_WORK_ARGS_BYTES at their
+    // defaults, so ncclMaxNchannels() == MAXCHANNELS. Isolate so the cached params are
+    // deterministic regardless of test ordering.
     RUN_ISOLATED_TEST_WITH_ENV(
         "AdjustChannels_Gfx950SingleNode8Ranks_NonMainColl_Doubles",
         []()
@@ -2421,6 +2541,59 @@ TEST(Rcclwrap, AdjustChannels_Gfx950SingleNode8Ranks_MainColl_NoDouble)
     );
 }
 
+// NCCL_MAX_NRINGS skips the gfx950 halving, so the doubling is skipped too: 64/4 = 16.
+TEST(Rcclwrap, AdjustChannels_Gfx950SingleNode8Ranks_MaxNringsSkipsDoubling)
+{
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AdjustChannels_Gfx950SingleNode8Ranks_MaxNringsSkipsDoubling",
+        []()
+        {
+            ncclComm_t            comm = nullptr;
+            auto                  topo = std::make_unique<ncclTopoSystem>();
+            struct ncclTopoNode   gpu;
+            CreateMockComm(comm, *topo, gpu, "gfx950", /*nRanks=*/8);
+            comm->nNodes                     = 1;
+            comm->topo->warpSpeedEnabled     = true;
+            comm->warpSpeedChannelMultiplier = 4;
+
+            ncclTaskColl info = {};
+            info.func         = ncclFuncBroadcast;
+
+            EXPECT_EQ(rcclWarpSpeedAdjustChannels(comm, &info, /*nc=*/64), 16);
+
+            CleanupMockComm(comm);
+        },
+        {{"NCCL_MAX_NRINGS", "16"}}
+    );
+}
+
+// NCCL_MAX_NCHANNELS=MAXCHANNELS leaves ncclMaxNchannels() at its default, so the
+// halving ran and the doubling must restore it: 32/4 = 8, *2 = 16.
+TEST(Rcclwrap, AdjustChannels_Gfx950SingleNode8Ranks_MaxNchannelsAtDefaultKeepsDoubling)
+{
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AdjustChannels_Gfx950SingleNode8Ranks_MaxNchannelsAtDefaultKeepsDoubling",
+        []()
+        {
+            ncclComm_t            comm = nullptr;
+            auto                  topo = std::make_unique<ncclTopoSystem>();
+            struct ncclTopoNode   gpu;
+            CreateMockComm(comm, *topo, gpu, "gfx950", /*nRanks=*/8);
+            comm->nNodes                     = 1;
+            comm->topo->warpSpeedEnabled     = true;
+            comm->warpSpeedChannelMultiplier = 4;
+
+            ncclTaskColl info = {};
+            info.func         = ncclFuncBroadcast;
+
+            EXPECT_EQ(rcclWarpSpeedAdjustChannels(comm, &info, /*nc=*/32), 16);
+
+            CleanupMockComm(comm);
+        },
+        {{"NCCL_MAX_NCHANNELS", std::to_string(MAXCHANNELS)}}
+    );
+}
+
 #endif // ENABLE_WARP_SPEED
 
 // Builds a mock comm that satisfies every CE AllReduce eligibility rule except
@@ -2436,6 +2609,9 @@ static void CreateCeAllReduceEligibleComm(
     mockComm->nNodes             = 1;
     mockComm->symmetricSupport   = 1;
     mockComm->config.CTAPolicy   = NCCL_CTA_POLICY_ZERO;
+    // Preset LSA state so ncclDevrIsOneLsaTeam does not walk the absent rankToNode.
+    mockComm->devrState.bigSize  = 1;
+    mockComm->devrState.lsaTeamSize  = nRanks;
 }
 
 // A count of float32 divisible by the 8 mock ranks; well within RCCL_CE_AR_2SHOT_MAX_BYTES.
@@ -2446,6 +2622,15 @@ static constexpr size_t kCeAllReduceCount = 4096;
 // still be refused; taking CE there silently drops the bias from the result.
 TEST(Rcclwrap, RcclUseCeAllReduce_BiasBuffer)
 {
+    // Without CE support rcclUseCeAr2Shot refuses every call, so the bias case
+    // would pass without the bias check. Skip here, not in the children: a child
+    // skip is not reported as a skip of this test.
+    if(!ncclCeImplemented(ncclFuncAllReduce, ncclDevSum, ncclFloat32))
+    {
+        GTEST_SKIP() << "CE not supported on this runtime driver "
+                        "(need ROCm >= 7.12 or 7.0.2.x backport [70051831, 70060000))";
+    }
+
     RUN_ISOLATED_TESTS(
         ProcessIsolatedTestRunner::TestConfig(
             "RcclUseCeAllReduce_BiasBufferRejected",
@@ -2494,21 +2679,11 @@ TEST(Rcclwrap, RcclUseCeAllReduce_BiasBuffer)
 }
 
 // ---------------------------------------------------------------------------
-// rcclAllReduceShouldTakeDdaPath: the AllReduce DDA-vs-CE dispatch decision.
+// rcclAllReduceShouldTakeDdaPath: the AllReduce DDA entry gate.
 //
-// The helper returns true when ncclAllReduce_impl should take the DDA path, and
-// false when it should yield (to CE AllReduce, the symmetric kernel, or the
-// generic ring/tree fallback). DDA is taken when the buffers are not
-// symmetric-kernel eligible, CE AllReduce will not service the call, and DDA is
-// enabled for this arch and size.
-//
-// `ceAllReduceAllowed` is passed in directly rather than derived inside the
-// test: the call site computes it once from rcclUseCeAr2Shot() plus whatever
-// additional gating CE AllReduce requires (graph latch, ncclGroupDepth,
-// force/symReg, op/dtype/size/divisibility support, etc). Driving it directly
-// keeps these cases independent of RCCL_CE_ALLREDUCE's default and of CE
-// AllReduce's own eligibility rules -- each case just asserts what the DDA
-// guard does for a given (symEligible, ceAllReduceAllowed) combination.
+// Returns true when DDA should handle the call: symk not eligible and DDA is
+// enabled for this arch and message size. CE vs DDA arbitration at dispatch is
+// handled by rcclCandSearch (preferred-backend mask), not by this function.
 //
 // These tests drive the real decision (no GPU): RCCL_DDA_ENABLE defaults to 1
 // and ncclGroupDepth to 0, so rcclDdaEnabled() runs its real arch/threshold logic.
@@ -2542,7 +2717,7 @@ TEST(Rcclwrap, Gfx950_SymOff_LargeMsg_TakesDda)
     InitDdaDecisionComm(*comm, "gfx950", 8, 1, /*symmetricSupport=*/false);
     size_t   count = CountForBytes(8ull * 1024 * 1024, ncclFloat32);
     EXPECT_TRUE(rcclAllReduceShouldTakeDdaPath(comm.get(), count, ncclFloat32,
-                                               /*symEligible=*/false, /*ceAllReduceAllowed=*/false, /*query=*/false));
+                                               /*symEligible=*/false, /*query=*/false));
 }
 
 // gfx950, small message with CE unavailable: squarely in DDA's range, takes DDA.
@@ -2552,51 +2727,7 @@ TEST(Rcclwrap, Gfx950_SymOff_SmallMsg_TakesDda)
     InitDdaDecisionComm(*comm, "gfx950", 8, 1, /*symmetricSupport=*/false);
     size_t   count = CountForBytes(2ull * 1024 * 1024, ncclFloat32);
     EXPECT_TRUE(rcclAllReduceShouldTakeDdaPath(comm.get(), count, ncclFloat32,
-                                               /*symEligible=*/false, /*ceAllReduceAllowed=*/false, /*query=*/false));
-}
-
-// gfx950 with symmetricSupport on and every CE prerequisite met: CE will service
-// the call, so the DDA guard must yield (returns false).
-TEST(Rcclwrap, Gfx950_SymOn_CeEligible_YieldsToCe)
-{
-    auto comm = std::make_unique<ncclComm>();
-    InitDdaDecisionComm(*comm, "gfx950", 8, 1, /*symmetricSupport=*/true);
-    size_t   count = CountForBytes(8ull * 1024 * 1024, ncclFloat32); // divisible by 8 ranks
-    EXPECT_FALSE(rcclAllReduceShouldTakeDdaPath(comm.get(), count, ncclFloat32,
-                                                /*symEligible=*/false, /*ceAllReduceAllowed=*/true, /*query=*/false));
-}
-
-// CE eligible by size/op/dtype but disabled by the graph latch (folded into the
-// caller's ceAllReduceAllowed=false): CE will not run, so DDA must reclaim the call.
-TEST(Rcclwrap, Gfx950_SymOn_GraphLatched_TakesDda)
-{
-    auto comm = std::make_unique<ncclComm>();
-    InitDdaDecisionComm(*comm, "gfx950", 8, 1, /*symmetricSupport=*/true);
-    size_t   count = CountForBytes(8ull * 1024 * 1024, ncclFloat32);
-    EXPECT_TRUE(rcclAllReduceShouldTakeDdaPath(comm.get(), count, ncclFloat32,
-                                               /*symEligible=*/false, /*ceAllReduceAllowed=*/false, /*query=*/false));
-}
-
-// CE declines on an unsupported op (folded into ceAllReduceAllowed=false) even
-// with symmetricSupport on, so DDA reclaims the call.
-TEST(Rcclwrap, Gfx950_SymOn_UnsupportedOp_TakesDda)
-{
-    auto comm = std::make_unique<ncclComm>();
-    InitDdaDecisionComm(*comm, "gfx950", 8, 1, /*symmetricSupport=*/true);
-    size_t   count = CountForBytes(8ull * 1024 * 1024, ncclFloat32);
-    EXPECT_TRUE(rcclAllReduceShouldTakeDdaPath(comm.get(), count, ncclFloat32,
-                                               /*symEligible=*/false, /*ceAllReduceAllowed=*/false, /*query=*/false));
-}
-
-// gfx942 with symmetricSupport off: a 6 MiB call is within the 8 MiB gfx942 DDA
-// cap and, with CE unavailable, takes DDA.
-TEST(Rcclwrap, Gfx942_SymOff_MidMsg_TakesDda)
-{
-    auto comm = std::make_unique<ncclComm>();
-    InitDdaDecisionComm(*comm, "gfx942", 8, 1, /*symmetricSupport=*/false);
-    size_t   count = CountForBytes(6ull * 1024 * 1024, ncclFloat32);
-    EXPECT_TRUE(rcclAllReduceShouldTakeDdaPath(comm.get(), count, ncclFloat32,
-                                               /*symEligible=*/false, /*ceAllReduceAllowed=*/false, /*query=*/false));
+                                               /*symEligible=*/false, /*query=*/false));
 }
 
 // gfx942 above its 8 MiB DDA cap: rcclDdaEnabled returns false, so no DDA.
@@ -2606,44 +2737,29 @@ TEST(Rcclwrap, Gfx942_SymOff_AboveCap_NoDda)
     InitDdaDecisionComm(*comm, "gfx942", 8, 1, /*symmetricSupport=*/false);
     size_t   count = CountForBytes(9ull * 1024 * 1024, ncclFloat32);
     EXPECT_FALSE(rcclAllReduceShouldTakeDdaPath(comm.get(), count, ncclFloat32,
-                                                /*symEligible=*/false, /*ceAllReduceAllowed=*/false, /*query=*/false));
+                                                /*symEligible=*/false, /*query=*/false));
 }
 
-// gfx942 with symmetricSupport on and every CE prerequisite met: CE claims the call
-// and the DDA guard yields, even though 6 MiB is within the 8 MiB gfx942 DDA cap.
-// Mirror of Gfx942_SymOff_MidMsg_TakesDda: ceAllReduceAllowed flips the decision.
-TEST(Rcclwrap, Gfx942_SymOn_CeEligible_YieldsToCe)
-{
-    auto comm = std::make_unique<ncclComm>();
-    InitDdaDecisionComm(*comm, "gfx942", 8, 1, /*symmetricSupport=*/true);
-    size_t   count = CountForBytes(6ull * 1024 * 1024, ncclFloat32); // divisible by 8 ranks
-    EXPECT_FALSE(rcclAllReduceShouldTakeDdaPath(comm.get(), count, ncclFloat32,
-                                                /*symEligible=*/false, /*ceAllReduceAllowed=*/true, /*query=*/false));
-}
 
-// gfx942 with symmetricSupport on but CE declines on an unsupported op (folded
-// into ceAllReduceAllowed=false): DDA reclaims the call since 6 MiB is within
-// the 8 MiB gfx942 cap.
-TEST(Rcclwrap, Gfx942_SymOn_UnsupportedOp_TakesDda)
+// gfx942 within its 8 MiB DDA cap: DDA takes the call.
+TEST(Rcclwrap, Gfx942_InRange_TakesDda)
 {
     auto comm = std::make_unique<ncclComm>();
-    InitDdaDecisionComm(*comm, "gfx942", 8, 1, /*symmetricSupport=*/true);
+    InitDdaDecisionComm(*comm, "gfx942", 8, 1, /*symmetricSupport=*/false);
     size_t   count = CountForBytes(6ull * 1024 * 1024, ncclFloat32);
     EXPECT_TRUE(rcclAllReduceShouldTakeDdaPath(comm.get(), count, ncclFloat32,
-                                               /*symEligible=*/false, /*ceAllReduceAllowed=*/false, /*query=*/false));
+                                               /*symEligible=*/false, /*query=*/false));
 }
 
-// gfx1250 forces the DDA fabric path regardless of CE eligibility: the
-// ddaFabricArch1250 short-circuit means CE never claims the call on this arch.
-// ceAllReduceAllowed=true (the call is otherwise fully CE-eligible: 64 MiB, sum,
-// divisible), so the short-circuit is the only reason DDA is chosen here.
+// gfx1250 has DDA enabled at 16 MiB (within the entry threshold); DDA is chosen
+// over CE. CE/DDA arbitration at dispatch is handled by rcclCandSearch, not here.
 TEST(Rcclwrap, Gfx1250_CeEligible_StillTakesDda)
 {
     auto comm = std::make_unique<ncclComm>();
     InitDdaDecisionComm(*comm, "gfx1250", 8, 1, /*symmetricSupport=*/true);
     size_t   count = CountForBytes(16ull * 1024 * 1024, ncclFloat32); // CE-eligible (4-256 MiB window) and within the DDA entry cap, divisible by 8
     EXPECT_TRUE(rcclAllReduceShouldTakeDdaPath(comm.get(), count, ncclFloat32,
-                                               /*symEligible=*/false, /*ceAllReduceAllowed=*/true, /*query=*/false));
+                                               /*symEligible=*/false, /*query=*/false));
 }
 
 // gfx1250 still requires !symEligible: mixed-registration hangs are handled
@@ -2656,7 +2772,7 @@ TEST(Rcclwrap, Gfx1250_SymEligible_RejectsDda)
     InitDdaDecisionComm(comm, "gfx1250", 2, 1, /*symmetricSupport=*/true);
     size_t   count = CountForBytes(256ull * 1024, ncclFloat32);
     EXPECT_FALSE(rcclAllReduceShouldTakeDdaPath(&comm, count, ncclFloat32,
-                                                /*symEligible=*/true, /*ceAllReduceAllowed=*/false, /*query=*/false));
+                                                /*symEligible=*/true, /*query=*/false));
 }
 
 // An arch DDA never runs on: rcclDdaEnabled returns false, so no DDA on any size.
@@ -2666,7 +2782,7 @@ TEST(Rcclwrap, UnsupportedArch_NoDda)
     InitDdaDecisionComm(*comm, "gfx90a", 8, 1, /*symmetricSupport=*/false);
     size_t   count = CountForBytes(2ull * 1024 * 1024, ncclFloat32);
     EXPECT_FALSE(rcclAllReduceShouldTakeDdaPath(comm.get(), count, ncclFloat32,
-                                                /*symEligible=*/false, /*ceAllReduceAllowed=*/false, /*query=*/false));
+                                                /*symEligible=*/false, /*query=*/false));
 }
 
 // ---------------------------------------------------------------------------
@@ -2725,7 +2841,7 @@ TEST(Rcclwrap, Gfx950_TooFewRanks_NoDda)
     InitDdaDecisionComm(*comm, "gfx950", 4, 1, /*symmetricSupport=*/false);
     size_t   count = CountForBytes(2ull * 1024 * 1024, ncclFloat32);
     EXPECT_FALSE(rcclAllReduceShouldTakeDdaPath(comm.get(), count, ncclFloat32,
-                                                /*symEligible=*/false, /*ceAllReduceAllowed=*/false, /*query=*/false));
+                                                /*symEligible=*/false, /*query=*/false));
 }
 
 // Symmetric-kernel eligible buffers win outright: the DDA guard yields (returns false)
@@ -2736,13 +2852,13 @@ TEST(Rcclwrap, SymEligible_YieldsToSymmetricKernel)
     InitDdaDecisionComm(*comm, "gfx950", 8, 1, /*symmetricSupport=*/false);
     size_t   count = CountForBytes(2ull * 1024 * 1024, ncclFloat32);
     EXPECT_FALSE(rcclAllReduceShouldTakeDdaPath(comm.get(), count, ncclFloat32,
-                                                /*symEligible=*/true, /*ceAllReduceAllowed=*/true, /*query=*/false));
+                                                /*symEligible=*/true, /*query=*/false));
 }
 
 // ---------------------------------------------------------------------------
 // rcclCollectiveMustUseEnqueuePath: DDA/CE/GIN early-returns skip ncclEnqueueCheck.
-// NCCL_CHECK_MODE and a suspended communicator must divert to enqueue so pointer
-// checks and the suspend guard still run. Named Rcclwrap so fixtures-debug CI
+// NCCL_CHECK_MODE, a suspended communicator and a revoked one must divert to
+// enqueue so pointer checks, the suspend guard and the revoked rejection still run. Named Rcclwrap so fixtures-debug CI
 // selects them (Rcclwrap.* is the listed prefix for this file).
 // ---------------------------------------------------------------------------
 
@@ -2774,6 +2890,14 @@ TEST(Rcclwrap, EnqueueGuards_SuspendedForcesEnqueue)
     ncclMemManager mgr{};
     comm.memManager = &mgr;
     __atomic_store_n(&mgr.released, 1, __ATOMIC_RELAXED);
+    EXPECT_TRUE(rcclCollectiveMustUseEnqueuePath(&comm));
+}
+
+TEST(Rcclwrap, EnqueueGuards_RevokedForcesEnqueue)
+{
+    ncclComm comm{};
+    comm.checkMode = ncclCheckModeDefault;
+    __atomic_store_n(&comm.revokedFlag, 1u, __ATOMIC_RELAXED);
     EXPECT_TRUE(rcclCollectiveMustUseEnqueuePath(&comm));
 }
 
@@ -3008,13 +3132,13 @@ TEST(RcclDdaTierThresholds, Gfx1250_NoEnv_UsesArchTable)
             InitDdaDecisionComm(*comm, "gfx1250", 8, 1, /*symmetricSupport=*/false);
             comm->archThresholds = rcclGetArchThresholds("gfx1250");
             ASSERT_NE(comm->archThresholds, nullptr);
-            // On an 8-rank gfx1250 comm the AR LL ceiling is rank-scaled to 8 MiB
-            // (1 MiB per rank) and the LL128 ceiling is 256 MiB; VMM ceiling is
-            // 16 MiB (above this, Ring/CE takes over).
+            // On an 8-rank gfx1250 comm the AR LL ceiling is 1 MiB (LL128 above it) and
+            // the LL128 ceiling is 128 MiB; VMM ceiling is 16 MiB (above this, Ring/CE
+            // takes over).
             EXPECT_EQ(rcclDdaLLThreshold(comm.get(), ncclFuncAllReduce),
-                      8ULL * 1024 * 1024);
+                      1ULL * 1024 * 1024);
             EXPECT_EQ(rcclDdaLL128Threshold(comm.get(), ncclFuncAllReduce),
-                      256ULL * 1024 * 1024);
+                      128ULL * 1024 * 1024);
             EXPECT_EQ(rcclDdaVmmThreshold(comm.get(), ncclFuncAllReduce),
                       16ULL * 1024 * 1024);
         },
@@ -3023,7 +3147,9 @@ TEST(RcclDdaTierThresholds, Gfx1250_NoEnv_UsesArchTable)
 
 // The rank-scaled caps from the 8-64 rank H13 sweep (AICOMRCCL-1756): below 8 ranks
 // the totals stay in force, from 8 ranks each tier grows with the comm and is
-// clipped at 256 MiB.
+// clipped at 256 MiB. ReduceScatter LL keeps its 1 MiB total below 32 ranks, and from 32 ranks
+// ReduceScatter LL runs to 2 MiB and LL128 to 512 MiB. 32 ranks take the ddaLargeComm* AllReduce
+// caps: LL to 2 MiB and LL128 to 64 MiB.
 TEST(RcclDdaTierThresholds, Gfx1250_RankScaledCaps)
 {
     RUN_ISOLATED_TEST_WITH_ENV(
@@ -3036,26 +3162,31 @@ TEST(RcclDdaTierThresholds, Gfx1250_RankScaledCaps)
             comm->archThresholds = rcclGetArchThresholds("gfx1250");
             ASSERT_NE(comm->archThresholds, nullptr);
             // 4 ranks: totals.
-            EXPECT_EQ(rcclDdaLLThreshold(comm.get(), ncclFuncAllReduce), 32 * MiB);
-            EXPECT_EQ(rcclDdaLLThreshold(comm.get(), ncclFuncAllGather), 128 * KiB);
+            EXPECT_EQ(rcclDdaLLThreshold(comm.get(), ncclFuncAllReduce), 1 * MiB);
+            EXPECT_EQ(rcclDdaLLThreshold(comm.get(), ncclFuncAllGather), 64 * KiB);
             EXPECT_EQ(rcclDdaLLThreshold(comm.get(), ncclFuncReduceScatter), 1 * MiB);
             EXPECT_EQ(rcclDdaLL128Threshold(comm.get(), ncclFuncAllGather), 128 * MiB);
-            EXPECT_EQ(rcclDdaLL128Threshold(comm.get(), ncclFuncReduceScatter), 64 * MiB);
+            EXPECT_EQ(rcclDdaLL128Threshold(comm.get(), ncclFuncReduceScatter), 224 * MiB);
             EXPECT_EQ(rcclDdaVmmThreshold(comm.get(), ncclFuncReduceScatter), 0ul);
             for (int nRanks : {8, 16, 32, 64}) {
                 comm->nRanks = nRanks;
                 const size_t n = static_cast<size_t>(nRanks);
-                EXPECT_EQ(rcclDdaLLThreshold(comm.get(), ncclFuncAllReduce), n * MiB) << nRanks;
+                EXPECT_EQ(rcclDdaLLThreshold(comm.get(), ncclFuncAllReduce), nRanks == 32 ? 2 * MiB : 1 * MiB)
+                    << nRanks; // not scaled, apart from the 32-rank cap
                 EXPECT_EQ(rcclDdaLLThreshold(comm.get(), ncclFuncAllGather), n * 16 * KiB) << nRanks;
-                EXPECT_EQ(rcclDdaLLThreshold(comm.get(), ncclFuncReduceScatter), n * 256 * KiB) << nRanks;
+                EXPECT_EQ(rcclDdaLLThreshold(comm.get(), ncclFuncReduceScatter), nRanks >= 32 ? 2 * MiB : 1 * MiB)
+                    << nRanks;
                 EXPECT_EQ(rcclDdaLL128Threshold(comm.get(), ncclFuncAllGather), std::min(n * 16 * MiB, 256 * MiB))
                     << nRanks;
-                EXPECT_EQ(rcclDdaLL128Threshold(comm.get(), ncclFuncReduceScatter), n * 2 * MiB) << nRanks;
+                EXPECT_EQ(rcclDdaLL128Threshold(comm.get(), ncclFuncReduceScatter),
+                          nRanks >= 32 ? 512 * MiB : std::min(n * 32 * MiB, 256 * MiB))
+                    << nRanks;
                 EXPECT_EQ(rcclDdaVmmThreshold(comm.get(), ncclFuncReduceScatter), n * 2 * MiB) << nRanks;
-                // Unscaled tiers keep their totals.
-                EXPECT_EQ(rcclDdaLL128Threshold(comm.get(), ncclFuncAllReduce), 256 * MiB) << nRanks;
+                // Unscaled tiers keep their totals, apart from the 32-rank AllReduce LL128 cap.
+                EXPECT_EQ(rcclDdaLL128Threshold(comm.get(), ncclFuncAllReduce), nRanks == 32 ? 64 * MiB : 128 * MiB)
+                    << nRanks;
                 EXPECT_EQ(rcclDdaVmmThreshold(comm.get(), ncclFuncAllReduce), 16 * MiB) << nRanks;
-                EXPECT_EQ(rcclDdaLLThreshold(comm.get(), ncclFuncAlltoAll), 64 * KiB) << nRanks;
+                EXPECT_EQ(rcclDdaLLThreshold(comm.get(), ncclFuncAlltoAll), 128 * KiB) << nRanks;
             }
         },
         {});
@@ -3063,7 +3194,8 @@ TEST(RcclDdaTierThresholds, Gfx1250_RankScaledCaps)
 
 // Only gfx1250 scales its caps with the comm: on gfx942/gfx950 a 64-rank comm resolves
 // the same caps as an 8-rank one, and the two-shot ceilings keep the env defaults.
-// On gfx1250 both two-shot ceilings follow their tier caps.
+// On gfx1250 the LL128 two-shot ceiling follows its tier cap. The SPX AllReduce LL tier
+// is not rank-scaled, so the LL two-shot ceiling keeps the env default there too.
 TEST(RcclDdaTierThresholds, RankScalingOnlyOnGfx1250)
 {
     RUN_ISOLATED_TEST_WITH_ENV(
@@ -3086,8 +3218,8 @@ TEST(RcclDdaTierThresholds, RankScalingOnlyOnGfx1250)
             }
             InitDdaDecisionComm(*comm, "gfx1250", 16, 1, /*symmetricSupport=*/false);
             comm->archThresholds = rcclGetArchThresholds("gfx1250");
-            EXPECT_EQ(rcclDdaLLTwoShotThreshold(comm.get()), 16 * MiB);
-            EXPECT_EQ(rcclDdaLL128TwoShotThreshold(comm.get()), 256 * MiB);
+            EXPECT_EQ(rcclDdaLLTwoShotThreshold(comm.get()), 2 * MiB);
+            EXPECT_EQ(rcclDdaLL128TwoShotThreshold(comm.get()), 128 * MiB);
         },
         {});
 }
@@ -3099,6 +3231,75 @@ TEST(RcclDdaTierThresholds, ForceCeScratchPerArch)
     EXPECT_FALSE(rcclGetArchThresholds("gfx1250")->forceCeScratch);
     EXPECT_TRUE(rcclGetArchThresholds("gfx950")->forceCeScratch);
     EXPECT_TRUE(rcclGetArchThresholds("gfx942")->forceCeScratch);
+}
+
+// Banked DDA IPC scratch is on by default on gfx950 and gfx942; gfx1250 has no DDA IPC path.
+TEST(RcclDdaTierThresholds, IpcBankedScratchPerArch)
+{
+    EXPECT_FALSE(rcclGetArchThresholds("gfx1250")->ddaIpcBankedScratch);
+    EXPECT_TRUE(rcclGetArchThresholds("gfx950")->ddaIpcBankedScratch);
+    EXPECT_TRUE(rcclGetArchThresholds("gfx942")->ddaIpcBankedScratch);
+}
+
+// The banked archs' DDA IPC caps fit the banked layout: host copies stage below the banks, an AllGather shard in a bank.
+TEST(RcclDdaTierThresholds, IpcBankedScratchFitsTheArchCaps)
+{
+    const size_t payload = nccl_dda_detail::ddaIpcPayloadBytes(DDA_IPC_BUFFER_SIZE, /*banked=*/true);
+    for (const char* arch : {"gfx950", "gfx942"})
+    {
+        const rcclArchThresholds* t = rcclGetArchThresholds(arch);
+        ASSERT_NE(t, nullptr);
+        EXPECT_TRUE(t->ddaIpcBankedScratch);
+        auto cap = [t](int f) { return std::max(t->ddaVmmMax[f], t->ddaVmmMaxGraph[f]); };
+        for (int f : {ncclFuncAllReduce, ncclFuncReduceScatter, ncclFuncAlltoAll})
+        {
+            EXPECT_LE(cap(f), payload) << arch << " func " << f;
+        }
+        EXPECT_LE(cap(ncclFuncAllGather) / nccl_dda_detail::kDdaNranks, nccl_dda_detail::kDdaIpcStagingBankBytes) << arch;
+    }
+}
+
+// The DDA IPC AllReduce tree kernel copies its own input up to 4 MiB on gfx942 and gfx950; gfx1250 keeps the host copy.
+TEST(RcclDdaTierThresholds, DdaArTreeKernelCopyMaxPerArch)
+{
+    constexpr size_t MiB = 1024 * 1024;
+    EXPECT_EQ(rcclGetArchThresholds("gfx1250")->ddaArTreeKernelCopyMaxBytes, 0u);
+    EXPECT_EQ(rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX)->ddaArTreeKernelCopyMaxBytes, 0u);
+    auto comm = std::make_unique<ncclComm>();
+    for (const char* arch : {"gfx942", "gfx950"})
+    {
+        EXPECT_EQ(rcclGetArchThresholds(arch)->ddaArTreeKernelCopyMaxBytes, 4 * MiB) << arch;
+        InitDdaDecisionComm(*comm, arch, 8, 1, /*symmetricSupport=*/false);
+        comm->archThresholds = rcclGetArchThresholds(arch);
+        EXPECT_EQ(rcclDdaIpcArTreeKernelCopyMaxBytes(comm.get()), 4 * MiB) << arch;
+    }
+    EXPECT_EQ(rcclDdaIpcArTreeKernelCopyMaxBytes(nullptr), 0u);
+}
+
+// Only the gfx1250 SPX table opens the AllGather TDM window.
+TEST(RcclDdaTierThresholds, SymTdmWindowPerArch)
+{
+    constexpr size_t MiB = 1024 * 1024;
+    const rcclArchThresholds* spx = rcclGetArchThresholds("gfx1250");
+    ASSERT_NE(spx, nullptr);
+    EXPECT_EQ(spx->symTdmMinR2[ncclFuncAllGather], 64 * MiB);
+    EXPECT_EQ(spx->symTdmMaxR2[ncclFuncAllGather], 128 * MiB);
+    EXPECT_EQ(spx->symTdmMaxR2Graph[ncclFuncAllGather], 4096 * MiB);
+    EXPECT_EQ(spx->symTdmCrossTrayMaxR2[ncclFuncAllGather], 1024 * MiB);
+    const rcclArchThresholds* tables[] = {spx, rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX),
+                                          rcclGetArchThresholds("gfx950"), rcclGetArchThresholds("gfx942")};
+    for (const rcclArchThresholds* t : tables)
+    {
+        ASSERT_NE(t, nullptr);
+        for (int f = 0; f < RCCL_DDA_FUNC_COUNT; ++f)
+        {
+            if (t == spx && f == ncclFuncAllGather) continue;
+            EXPECT_EQ(t->symTdmMinR2[f], 0u) << f;
+            EXPECT_EQ(t->symTdmMaxR2[f], 0u) << f;
+            EXPECT_EQ(t->symTdmMaxR2Graph[f], 0u) << f;
+            EXPECT_EQ(t->symTdmCrossTrayMaxR2[f], 0u) << f;
+        }
+    }
 }
 
 // RCCL_TUNING_PARTITION_MODE: gfx1250 has its own DPX table, tuned on DPX nodes apart from
@@ -3115,8 +3316,20 @@ TEST(RcclDdaTierThresholds, TuningPartitionTablePerArch)
     // A few of the DPX-only entries, so a DPX value copied back over SPX shows up here.
     EXPECT_EQ(dpx->agRingLL128MaxPerRank, (size_t)16 * 1024 * 1024);
     EXPECT_EQ(dpx->arTreeLLMaxPerRank, (size_t)256 * 1024);
-    EXPECT_EQ(dpx->ddaLLMax[ncclFuncAlltoAll], (size_t)2 * 1024 * 1024);
+    EXPECT_EQ(dpx->ddaLLMax[ncclFuncAlltoAll], (size_t)128 * 1024);
+    EXPECT_EQ(dpx->ddaLLMax[ncclFuncBroadcast], (size_t)16 * 1024);
+    // The LL128 Broadcast ceilings cover the two-shot kernel: 8 MiB on DPX, 32 MiB on SPX.
+    EXPECT_EQ(dpx->ddaLL128Max[ncclFuncBroadcast], (size_t)8 * 1024 * 1024);
+    EXPECT_EQ(dpx->ddaLL128Max[ncclFuncAllReduce], (size_t)128 * 1024 * 1024);
+    EXPECT_EQ(spx->ddaLL128Max[ncclFuncAllReduce], (size_t)128 * 1024 * 1024);
+    EXPECT_EQ(spx->ddaLLMax[ncclFuncBroadcast], (size_t)16 * 1024);
+    EXPECT_EQ(spx->ddaLL128Max[ncclFuncBroadcast], (size_t)32 * 1024 * 1024);
     EXPECT_NE(spx->agRingLL128MaxPerRank, dpx->agRingLL128MaxPerRank);
+    // DPX sets total-byte broadcast ceilings. SPX leaves them 0.
+    EXPECT_EQ(dpx->bcRingLLMaxBytes, (size_t)16 * 1024);
+    EXPECT_EQ(dpx->bcRingLL128MaxBytes, (size_t)512 * 1024 * 1024);
+    EXPECT_EQ(spx->bcRingLLMaxBytes, (size_t)0);
+    EXPECT_EQ(spx->bcRingLL128MaxBytes, (size_t)0);
     for (const char* arch : {"gfx950", "gfx942"})
     {
         EXPECT_EQ(rcclGetArchThresholds(arch), rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_DPX)) << arch;
@@ -3233,14 +3446,14 @@ TEST(RcclDdaTierThresholds, Gfx1250_EnvZeroDisablesLlTier)
 // that the DDA eligibility predicates require.
 namespace
 {
-void InitA2ADecisionComm(ncclComm& comm, const char* arch, int nRanks)
+void InitA2ADecisionComm(ncclComm& comm, ncclTopoSystem& topo, const char* arch, int nRanks)
 {
     InitDdaDecisionComm(comm, arch, nRanks, /*nNodes=*/1, /*symmetricSupport=*/false);
     comm.archThresholds        = rcclGetArchThresholds(arch);
     // rcclSelectAlltoAll dereferences comm->topo->pivotA2AEnabled as its first
     // predicate (before any arch or DDA logic). Zero-initialised: pivotA2AEnabled=false,
     // so the pivot branch is skipped and falls through to the DDA logic under test.
-    comm.topo                  = new ncclTopoSystem();
+    comm.topo                  = &topo;
     // Sentinel pointers satisfy the non-null checks in the fabric eligibility
     // predicates (the values are never dereferenced by query=true calls).
     comm.bootstrap             = reinterpret_cast<void*>(0x1);
@@ -3248,29 +3461,42 @@ void InitA2ADecisionComm(ncclComm& comm, const char* arch, int nRanks)
     comm.ddaScratch            = reinterpret_cast<void*>(0x3);
     comm.ddaPeerPtrsDev        = reinterpret_cast<void*>(0x4);
     comm.ddaScratchBytes       = std::numeric_limits<size_t>::max();
+    comm.ddaRegionLL           = {reinterpret_cast<void*>(0xc), std::numeric_limits<size_t>::max(),
+                                  reinterpret_cast<void*>(0xd), reinterpret_cast<void**>(0xe)};
+    comm.ddaRegionLL128        = {reinterpret_cast<void*>(0xf), std::numeric_limits<size_t>::max(),
+                                  reinterpret_cast<void*>(0x10), reinterpret_cast<void**>(0x11)};
     comm.ddaFabricMaxBlocks    = DDA_FABRIC_MAXBLOCKS;
     comm.ddaFabricBarrierState =
         reinterpret_cast<nccl_dda_detail::DdaFabricBarrierState*>(0x5);
     comm.ddaLLEpochDev         = reinterpret_cast<uint32_t*>(0x6);
     comm.ddaLLEpochLen         = DDA_FABRIC_MAXBLOCKS;
+    // Non-fabric archs take the DDA IPC branch, whose eligibility check wants the IPC handles.
+    comm.ddaIpcMemHandler      = reinterpret_cast<ncclIpcMemHandler*>(0x7);
+    comm.ddaIpcBarrierState    = reinterpret_cast<nccl_dda_detail::DdaIpcBarrierState*>(0x8);
 }
 
-ncclResult_t SelectA2A(ncclComm& comm, size_t totalBytes, rcclCollDecision& out)
+// Distinct, 256-byte aligned send and receive buffers; selection reads only their addresses.
+alignas(256) char a2aSendStorage[256];
+alignas(256) char a2aRecvStorage[256];
+
+// count is per-peer bytes / type size; totalBytes = count * type size * nRanks
+ncclResult_t SelectA2A(ncclComm& comm, size_t totalBytes, rcclCollDecision& out, size_t sendOffset = 0,
+                       size_t recvOffset = 0, ncclDataType_t datatype = ncclFloat32)
 {
-    // count is per-peer bytes / sizeof(float); totalBytes = count * sizeof(float) * nRanks
-    size_t count = totalBytes / sizeof(float) / comm.nRanks;
-    return rcclSelectAlltoAll(&comm, /*sendbuff=*/nullptr, /*recvbuff=*/nullptr,
-                              count, ncclFloat32, /*stream=*/nullptr,
+    size_t count = totalBytes / ncclTypeSize(datatype) / comm.nRanks;
+    return rcclSelectAlltoAll(&comm, a2aSendStorage + sendOffset, a2aRecvStorage + recvOffset,
+                              count, datatype, /*stream=*/nullptr,
                               /*query=*/true, /*graphCapturingHint=*/false, &out);
 }
 } // namespace
 
-// gfx1250, message at the DDA-LL ceiling (ddaLLMax[A2A] = 64 KiB total):
+// gfx1250, message at the DDA-LL ceiling (ddaLLMax[A2A] = 128 KiB total):
 // rcclSelectAlltoAll must choose RCCL_DDA_FABRIC_LL.
 TEST(RcclAlltoAllDecision, Gfx1250_DdaLL_Band)
 {
     auto comm = std::make_unique<ncclComm>();
-    InitA2ADecisionComm(*comm, "gfx1250", 4);
+    auto topo = std::make_unique<ncclTopoSystem>();
+    InitA2ADecisionComm(*comm, *topo, "gfx1250", 4);
     const rcclArchThresholds* tbl = rcclGetArchThresholds("gfx1250");
     ASSERT_NE(tbl, nullptr);
     const size_t llMax = tbl->ddaLLMax[ncclFuncAlltoAll];
@@ -3283,14 +3509,13 @@ TEST(RcclAlltoAllDecision, Gfx1250_DdaLL_Band)
 }
 
 // gfx1250, message just above the LL ceiling and within the LL128 band
-// (ddaLL128Max[A2A] = 1 MiB total):
+// (ddaLL128Max[A2A] = 64 MiB total on SPX):
 // rcclSelectAlltoAll must choose RCCL_DDA_FABRIC_LL128.
-// gfx1250, LL128 tier disabled (ddaLL128Max[A2A] = 0 after commit 363b197e):
-// a message just above the LL ceiling must fall to Direct p2p, not LL128.
 TEST(RcclAlltoAllDecision, Gfx1250_DdaLL128_Band)
 {
     auto comm = std::make_unique<ncclComm>();
-    InitA2ADecisionComm(*comm, "gfx1250", 4);
+    auto topo = std::make_unique<ncclTopoSystem>();
+    InitA2ADecisionComm(*comm, *topo, "gfx1250", 4);
     const rcclArchThresholds* tbl = rcclGetArchThresholds("gfx1250");
     ASSERT_NE(tbl, nullptr);
     const size_t llMax    = tbl->ddaLLMax[ncclFuncAlltoAll];
@@ -3307,26 +3532,112 @@ TEST(RcclAlltoAllDecision, Gfx1250_DdaLL128_Band)
     EXPECT_EQ(dec.algo, RCCL_DDA_FABRIC_LL128);
 }
 
-// gfx1250, message above all DDA caps (ddaVmmMax[A2A] = 0, ddaLL128Max[A2A] = 1 MiB):
-// anything above the LL128 ceiling falls to Direct p2p.
+// gfx1250: above the 64 MiB LL128 cap AlltoAll takes DDA VMM up to its 256 MiB cap, then Direct p2p.
 TEST(RcclAlltoAllDecision, Gfx1250_AboveDdaCap_DirectFallback)
 {
     auto comm = std::make_unique<ncclComm>();
-    InitA2ADecisionComm(*comm, "gfx1250", 4);
+    auto topo = std::make_unique<ncclTopoSystem>();
+    InitA2ADecisionComm(*comm, *topo, "gfx1250", 4);
     const rcclArchThresholds* tbl = rcclGetArchThresholds("gfx1250");
     ASSERT_NE(tbl, nullptr);
-    ASSERT_EQ(tbl->ddaVmmMax[ncclFuncAlltoAll], 0ul)
-        << "gfx1250 VMM must be disabled for AlltoAll";
     const size_t ll128Max = tbl->ddaLL128Max[ncclFuncAlltoAll];
+    const size_t vmmMax   = tbl->ddaVmmMax[ncclFuncAlltoAll];
     ASSERT_GT(ll128Max, 0ul) << "gfx1250 must have a non-zero LL128 cap for AlltoAll";
+    ASSERT_GT(vmmMax, ll128Max) << "gfx1250 VMM must cover AlltoAll above the LL128 cap";
 
-    // One alignment step above the LL128 ceiling; VMM disabled, so this falls to Direct.
-    const size_t align      = 16u * (size_t)comm->nRanks;
-    const size_t totalBytes = ((ll128Max + align) / align) * align;
+    // One alignment step above each cap, and the VMM cap itself.
+    const size_t align = 16u * (size_t)comm->nRanks;
+    const std::pair<size_t, int> cases[] = {{((ll128Max + align) / align) * align, RCCL_DDA_FABRIC_VMM},
+                                            {vmmMax, RCCL_DDA_FABRIC_VMM},
+                                            {((vmmMax + align) / align) * align, RCCL_DIRECT_ALLTOALL}};
+    for (const auto& c : cases)
+    {
+        rcclCollDecision dec{};
+        ASSERT_EQ(SelectA2A(*comm, c.first, dec), ncclSuccess) << c.first;
+        EXPECT_EQ(dec.algo, c.second) << c.first;
+    }
+}
 
-    rcclCollDecision dec{};
-    ASSERT_EQ(SelectA2A(*comm, totalBytes, dec), ncclSuccess);
-    EXPECT_EQ(dec.algo, RCCL_DIRECT_ALLTOALL);
+// Builds a gfx1250 comm on one tuning-table partition and checks the AlltoAll path taken at each total size.
+static void ExpectGfx1250A2aBands(rcclTuningPartition partition, int nRanks,
+                                  const std::vector<std::pair<size_t, int>>& cases)
+{
+    auto comm = std::make_unique<ncclComm>();
+    auto topo = std::make_unique<ncclTopoSystem>();
+    InitA2ADecisionComm(*comm, *topo, "gfx1250", nRanks);
+    comm->archThresholds = rcclGetArchThresholds("gfx1250", partition);
+    ASSERT_NE(comm->archThresholds, nullptr);
+    for (const auto& c : cases)
+    {
+        rcclCollDecision dec{};
+        ASSERT_EQ(SelectA2A(*comm, c.first, dec), ncclSuccess) << nRanks << " " << c.first;
+        EXPECT_EQ(dec.algo, c.second) << nRanks << " " << c.first;
+    }
+}
+
+// gfx1250 SPX table: DDA LL to 128 KiB total, DDA LL128 above it to 64 MiB, DDA VMM past that, from 2 to 64 ranks.
+TEST(RcclAlltoAllDecision, Gfx1250Spx_A2aBands)
+{
+    for (int nRanks : {2, 4, 8, 16, 32, 64})
+    {
+        const size_t align = 16u * (size_t)nRanks;
+        ExpectGfx1250A2aBands(RCCL_TUNING_PARTITION_SPX, nRanks,
+                              {{128ul << 10, RCCL_DDA_FABRIC_LL},
+                               {(128ul << 10) + align, RCCL_DDA_FABRIC_LL128},
+                               {32ul << 20, RCCL_DDA_FABRIC_LL128},
+                               {64ul << 20, RCCL_DDA_FABRIC_LL128},
+                               {(64ul << 20) + align, RCCL_DDA_FABRIC_VMM},
+                               {128ul << 20, RCCL_DDA_FABRIC_VMM}});
+    }
+}
+
+// gfx1250 DPX table, 8 ranks: DDA LL to 128 KiB total, DDA LL128 above it to 16 MiB, DDA VMM past that.
+TEST(RcclAlltoAllDecision, Gfx1250Dpx_A2aBands)
+{
+    const int nRanks   = 8;
+    const size_t align = 16u * (size_t)nRanks;
+    ExpectGfx1250A2aBands(RCCL_TUNING_PARTITION_DPX, nRanks,
+                          {{128ul << 10, RCCL_DDA_FABRIC_LL},
+                           {(128ul << 10) + align, RCCL_DDA_FABRIC_LL128},
+                           {16ul << 20, RCCL_DDA_FABRIC_LL128},
+                           {(16ul << 20) + align, RCCL_DDA_FABRIC_VMM},
+                           {32ul << 20, RCCL_DDA_FABRIC_VMM}});
+}
+
+// gfx1250 DPX table, 8 ranks, bf16: out of place, buffer offsets of 1 and 2 bytes take the band a 256-byte aligned
+// call takes, so ranks whose buffers differ in alignment pick the same kernel. In place, every band, VMM included,
+// takes Direct p2p.
+TEST(RcclAlltoAllDecision, Gfx1250Dpx_A2aBandsIgnoreBufferAlignment)
+{
+    auto comm = std::make_unique<ncclComm>();
+    auto topo = std::make_unique<ncclTopoSystem>();
+    InitA2ADecisionComm(*comm, *topo, "gfx1250", 8);
+    comm->archThresholds = rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX);
+    ASSERT_NE(comm->archThresholds, nullptr);
+    const size_t align = 16u * (size_t)comm->nRanks;
+    const std::pair<size_t, int> cases[] = {{128ul << 10, RCCL_DDA_FABRIC_LL},
+                                            {(128ul << 10) + align, RCCL_DDA_FABRIC_LL128},
+                                            {16ul << 20, RCCL_DDA_FABRIC_LL128},
+                                            {(16ul << 20) + align, RCCL_DDA_FABRIC_VMM}};
+    const std::pair<size_t, size_t> offsets[] = {{0, 0}, {2, 0}, {0, 2}, {1, 1}};
+    for (const auto& c : cases)
+    {
+        for (const auto& o : offsets)
+        {
+            rcclCollDecision dec{};
+            ASSERT_EQ(SelectA2A(*comm, c.first, dec, o.first, o.second, ncclBfloat16), ncclSuccess) << c.first;
+            EXPECT_EQ(dec.algo, c.second) << c.first << " send+" << o.first << " recv+" << o.second;
+        }
+        const size_t count = c.first / ncclTypeSize(ncclBfloat16) / comm->nRanks;
+        for (size_t off : {size_t(0), size_t(2)})
+        {
+            rcclCollDecision dec{};
+            ASSERT_EQ(rcclSelectAlltoAll(comm.get(), a2aRecvStorage + off, a2aRecvStorage + off, count, ncclBfloat16,
+                                         /*stream=*/nullptr, /*query=*/true, /*graphCapturingHint=*/false, &dec),
+                      ncclSuccess);
+            EXPECT_EQ(dec.algo, RCCL_DIRECT_ALLTOALL) << c.first << " in place +" << off;
+        }
+    }
 }
 
 // gfx950, message at its DDA-IPC ceiling (ddaVmmMax[A2A] = 4 MiB):
@@ -3334,7 +3645,8 @@ TEST(RcclAlltoAllDecision, Gfx1250_AboveDdaCap_DirectFallback)
 TEST(RcclAlltoAllDecision, Gfx950_DdaIpc_Band)
 {
     auto comm = std::make_unique<ncclComm>();
-    InitA2ADecisionComm(*comm, "gfx950", 8);
+    auto topo = std::make_unique<ncclTopoSystem>();
+    InitA2ADecisionComm(*comm, *topo, "gfx950", 8);
     const rcclArchThresholds* tbl = rcclGetArchThresholds("gfx950");
     ASSERT_NE(tbl, nullptr);
     const size_t ddaMax = tbl->ddaVmmMax[ncclFuncAlltoAll];
@@ -3349,7 +3661,8 @@ TEST(RcclAlltoAllDecision, Gfx950_DdaIpc_Band)
 TEST(RcclAlltoAllDecision, Gfx950_AboveDdaCap_DirectFallback)
 {
     auto comm = std::make_unique<ncclComm>();
-    InitA2ADecisionComm(*comm, "gfx950", 8);
+    auto topo = std::make_unique<ncclTopoSystem>();
+    InitA2ADecisionComm(*comm, *topo, "gfx950", 8);
     const rcclArchThresholds* tbl = rcclGetArchThresholds("gfx950");
     ASSERT_NE(tbl, nullptr);
     const size_t ddaMax = tbl->ddaVmmMax[ncclFuncAlltoAll];
@@ -3367,11 +3680,12 @@ TEST(RcclAlltoAllDecision, Gfx950_AboveDdaCap_DirectFallback)
 TEST(RcclAlltoAllDecision, UnsupportedArch_DirectFallback)
 {
     auto comm = std::make_unique<ncclComm>();
+    auto topo = std::make_unique<ncclTopoSystem>();
     // rcclSelectAlltoAll dereferences comm->topo->pivotA2AEnabled as its first
     // predicate, so a topo is required. InitA2ADecisionComm attaches a zero-
     // initialised ncclTopoSystem (pivotA2AEnabled=false) and the DDA sentinels;
     // gfx90a exits rcclDdaEnabled early, so the sentinels are never dereferenced.
-    InitA2ADecisionComm(*comm, "gfx90a", 8);
+    InitA2ADecisionComm(*comm, *topo, "gfx90a", 8);
 
     rcclCollDecision dec{};
     ASSERT_EQ(rcclSelectAlltoAll(comm.get(), nullptr, nullptr, /*count=*/1024,
@@ -3388,7 +3702,7 @@ TEST(RcclAlltoAllDecision, UnsupportedArch_DirectFallback)
 // The function is a pure CE-capability gate: recv registered AND totalBytes
 // within ceRegMax[AG].  symMaxR2 arbitration is a selector-level concern
 // (symEligible) and is intentionally absent here, matching AllReduce and
-// AlltoAll.  gfx1250 table: ceRegMax[AG] = 8 GiB.
+// AlltoAll.  gfx1250 tables: ceRegMax[AG] = 32 MiB (SPX), 0 (DPX).
 // ---------------------------------------------------------------------------
 namespace
 {

@@ -38,7 +38,6 @@ class BlitManager {
       uint disableFillBuffer_ : 1;
       uint disableFillImage_ : 1;
       uint disableCopyBufferToImageOpt_ : 1;
-      uint disableHwlCopyBuffer_ : 1;
     };
     uint32_t value_;
     Setup() : value_(0) {}
@@ -166,7 +165,7 @@ class BlitManager {
   ) const = 0;
 
   //! Copies an image object to a buffer object
-  virtual bool copyImageToBuffer(
+  [[nodiscard]] virtual bool copyImageToBuffer(
       Memory& srcMemory,                                    //!< Source memory object
       Memory& dstMemory,                                    //!< Destination memory object
       const amd::Coord3D& srcOrigin,                        //!< Source origin
@@ -179,7 +178,7 @@ class BlitManager {
   ) const = 0;
 
   //! Copies a buffer object to an image object
-  virtual bool copyBufferToImage(
+  [[nodiscard]] virtual bool copyBufferToImage(
       Memory& srcMemory,                                    //!< Source memory object
       Memory& dstMemory,                                    //!< Destination memory object
       const amd::Coord3D& srcOrigin,                        //!< Source origin

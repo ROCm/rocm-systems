@@ -67,41 +67,11 @@ extern "C" {
 /// Version number identifying a compatible public API layout and contract.
 typedef uint32_t amdf_abi_version_t;
 
-/// The original libamdf ABI version.
-#define AMDF_ABI_VERSION_1 ((amdf_abi_version_t)1)
+/// Constructs an ABI version number for API negotiation.
+#define AMDF_ABI_VERSION(N) ((amdf_abi_version_t)(N))
 
-/// Memory visibility qualification and explicit registered-page cacheability.
-#define AMDF_ABI_VERSION_2 ((amdf_abi_version_t)2)
-
-/// Exact prospective CREATE payload geometry in construction capabilities.
-#define AMDF_ABI_VERSION_3 ((amdf_abi_version_t)3)
-
-/// Final queue destruction consumes handles on native cleanup failure.
-#define AMDF_ABI_VERSION_4 ((amdf_abi_version_t)4)
-
-/// Activated kernel queue information includes native notification types.
-#define AMDF_ABI_VERSION_5 ((amdf_abi_version_t)5)
-
-/// Stable reservations, ordinary backing sources and queue-ordered mappings.
-#define AMDF_ABI_VERSION_6 ((amdf_abi_version_t)6)
-
-/// Checked mapping removal independent of reservation destruction.
-#define AMDF_ABI_VERSION_7 ((amdf_abi_version_t)7)
-
-/// Stable host reservations and explicitly remappable CPU backing.
-#define AMDF_ABI_VERSION_8 ((amdf_abi_version_t)8)
-
-/// Live reservation capabilities include whole-backing source requirements.
-#define AMDF_ABI_VERSION_9 ((amdf_abi_version_t)9)
-
-/// Explicit placement of host-owned backing with qualified device accesses.
-#define AMDF_ABI_VERSION_10 ((amdf_abi_version_t)10)
-
-/// Native file-buffer views, optional memory routes, and I/O visibility sites.
-#define AMDF_ABI_VERSION_11 ((amdf_abi_version_t)11)
-
-/// The most recent ABI version described by this header.
-#define AMDF_ABI_VERSION_LATEST AMDF_ABI_VERSION_11
+/// Latest ABI version implemented by these headers.
+#define AMDF_ABI_VERSION_LATEST AMDF_ABI_VERSION(20)
 
 /// The unmangled symbol used to acquire the immutable API table.
 #define AMDF_QUERY_API_SYMBOL "amdf_query_api"
@@ -244,6 +214,18 @@ enum amdf_structure_type_e {
   AMDF_STRUCTURE_TYPE_MEMORY_RESERVATION_ACCESS_INFO = 24,
   /// Host CPU locality captured while opening an endpoint.
   AMDF_STRUCTURE_TYPE_ENDPOINT_HOST_LOCALITY = 25,
+  /// An `amdf_memory_scope_observation_t` output structure.
+  AMDF_STRUCTURE_TYPE_MEMORY_SCOPE_OBSERVATION = 26,
+  /// PCI attachment address captured while opening an endpoint.
+  AMDF_STRUCTURE_TYPE_ENDPOINT_PCI_ADDRESS = 27,
+  /// Shader atomic capabilities of one prospective or established access.
+  AMDF_STRUCTURE_TYPE_MEMORY_PROGRAM_ATOMICS = 28,
+  /// Exact operation sets sharing atomicity between two memory sites.
+  AMDF_STRUCTURE_TYPE_MEMORY_PAIR_ATOMICS = 29,
+  /// Live queue-family placement and host-publication requirements.
+  AMDF_STRUCTURE_TYPE_QUEUE_FAMILY_PLACEMENT_INFO = 30,
+  /// An optional CPU observation of native kernel-queue progress.
+  AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_PROGRESS_OBSERVATION = 31,
 };
 
 /// Identifier of an optional API table compiled into the providing library.
@@ -304,6 +286,52 @@ typedef struct amdf_user_queue_mapping_t amdf_user_queue_mapping_t;
 /// Kernel-mediated publication and retirement of native commands.
 typedef struct amdf_kernel_queue_t amdf_kernel_queue_t;
 
+/// Allocates one uninitialized host-memory range.
+///
+/// `byte_length` is nonzero. `minimum_alignment` is a power of two and at
+/// least the platform's natural maximum alignment. Returns a suitably aligned
+/// allocation or `NULL` when storage is unavailable. The callback must be
+/// thread-safe and must not throw or unwind across the C ABI.
+typedef void*(AMDF_CALL* amdf_allocator_allocate_fn_t)(
+    void* user_data, uint64_t byte_length, uint64_t minimum_alignment);
+
+/// Resizes one host-memory allocation without changing it on failure.
+///
+/// `allocation` was returned by the same allocator. Success preserves the
+/// lesser of `old_byte_length` and `new_byte_length` bytes and returns a
+/// suitably aligned allocation. Returning `NULL` leaves `allocation` live and
+/// unchanged. The callback must be thread-safe and must not throw or unwind
+/// across the C ABI.
+typedef void*(AMDF_CALL* amdf_allocator_resize_fn_t)(
+    void* user_data, void* allocation, uint64_t old_byte_length,
+    uint64_t new_byte_length, uint64_t minimum_alignment);
+
+/// Frees one host-memory allocation returned by the same allocator.
+///
+/// `allocation` may be `NULL`. The callback is infallible, must be thread-safe,
+/// and must not throw or unwind across the C ABI.
+typedef void(AMDF_CALL* amdf_allocator_free_fn_t)(void* user_data,
+                                                  void* allocation);
+
+/// Instance-scoped host-memory allocator used by libamdf-owned metadata.
+///
+/// An all-zero value selects the built-in system allocator. Otherwise
+/// `allocate` and `free` are required. `resize` may be `NULL`, in which case
+/// libamdf implements resize with allocate-copy-free. The value is copied when
+/// the instance is created; `user_data` and callback code must remain valid
+/// until instance destruction succeeds. Native device backing and operating
+/// system allocations do not use this allocator.
+typedef struct amdf_allocator_t {
+  /// Opaque value passed to every callback.
+  void* user_data;
+  /// Required uninitialized allocation callback.
+  amdf_allocator_allocate_fn_t allocate;
+  /// Optional allocation-resize callback.
+  amdf_allocator_resize_fn_t resize;
+  /// Required infallible release callback.
+  amdf_allocator_free_fn_t free;
+} amdf_allocator_t;
+
 /// Maximum lifetime permitted for native state acquired by an instance.
 ///
 /// Resources may be released earlier. This policy neither changes public
@@ -336,6 +364,8 @@ typedef struct amdf_instance_create_info_t {
   amdf_native_lifetime_t native_lifetime;
   /// Reserved for compatible growth and must be zero.
   uint32_t reserved;
+  /// Host allocator copied and used by this instance and all of its children.
+  amdf_allocator_t host_allocator;
 } amdf_instance_create_info_t;
 
 /// Opaque provider identity used to reopen one enumerated endpoint.
@@ -516,7 +546,8 @@ typedef struct amdf_endpoint_info_t {
   amdf_structure_type_t type;
   /// Must be at least `sizeof(amdf_endpoint_info_t)`.
   uint32_t structure_size;
-  /// Optional `amdf_endpoint_host_locality_t` output extension.
+  /// Optional `amdf_endpoint_host_locality_t` or
+  /// `amdf_endpoint_pci_address_t` output extension.
   void* next;
   /// Opaque identity used to open this endpoint.
   amdf_endpoint_id_t id;
@@ -545,7 +576,7 @@ typedef struct amdf_endpoint_host_locality_t {
   amdf_structure_type_t type;
   /// Must be at least `sizeof(amdf_endpoint_host_locality_t)`.
   uint32_t structure_size;
-  /// Must be NULL; no further endpoint output extensions are defined.
+  /// Must be NULL; additional endpoint outputs require another query.
   void* next;
   /// OS NUMA node with online host CPUs at the endpoint's attachment, or
   /// UINT32_MAX when unavailable or when that node has no online CPUs.
@@ -553,6 +584,31 @@ typedef struct amdf_endpoint_host_locality_t {
   /// processor group, and does not imply permission to run on those CPUs.
   uint32_t numa_node;
 } amdf_endpoint_host_locality_t;
+
+/// PCI attachment address cached by `endpoint_open` without device activation.
+///
+/// Append to `amdf_endpoint_info_t::next`. This identifies the endpoint's
+/// physical PCI function, independently of its logical/native adapter index.
+/// It conveys no native handle, access guarantee, or ownership.
+typedef struct amdf_endpoint_pci_address_t {
+  /// Must be `AMDF_STRUCTURE_TYPE_ENDPOINT_PCI_ADDRESS`.
+  amdf_structure_type_t type;
+  /// Must be at least `sizeof(amdf_endpoint_pci_address_t)`.
+  uint32_t structure_size;
+  /// Must be NULL; additional endpoint output extensions require another query.
+  void* next;
+  /// One when all address components are known; zero clears every component.
+  /// Zero is a valid domain, bus, device, or function when available is one.
+  uint32_t available;
+  /// PCI domain or segment number, in the range 0..65535.
+  uint32_t domain;
+  /// PCI bus number, in the range 0..255.
+  uint32_t bus;
+  /// PCI device number on the bus, in the range 0..31.
+  uint32_t device;
+  /// PCI function number, in the range 0..7.
+  uint32_t function;
+} amdf_endpoint_pci_address_t;
 
 #ifdef __cplusplus
 }  // extern "C"

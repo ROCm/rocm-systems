@@ -834,6 +834,17 @@ amdsmi_status_t get_physical_acc_id_from_ualoe(amd::smi::AMDSmiGPUDevice* device
   return get_gpu_identity_via_ualoe(device, *phys_id, unused_tray_info);
 }
 
+void apply_physical_acc_id_oam_fallback(bool has_ualink, uint32_t oam_id,
+                                        uint32_t* physical_acc_id) {
+  if (physical_acc_id == nullptr) {
+    return;
+  }
+  if (!has_ualink && *physical_acc_id == std::numeric_limits<uint32_t>::max() &&
+      oam_id != std::numeric_limits<uint32_t>::max()) {
+    *physical_acc_id = oam_id;
+  }
+}
+
 // Isolates the per-device mutex guard so a busy device only drops out of the
 // amdsmi_get_tray_info() scan below, instead of the embedded `return
 // AMDSMI_STATUS_BUSY;` in SMIGPUDEVICE_MUTEX aborting the whole multi-GPU scan.
@@ -1099,58 +1110,4 @@ amdsmi_status_t amdsmi_get_fabric_cper_entries(amdsmi_processor_handle processor
   }
 
   return AMDSMI_STATUS_SUCCESS;
-}
-
-amdsmi_status_t amdsmi_set_gpu_fabric_ppod_config(amdsmi_processor_handle processor_handle,
-                                                  const amdsmi_fabric_ppod_config_t* config) {
-  AMDSMI_CHECK_INIT();
-
-  if (!processor_handle || !config) {
-    return AMDSMI_STATUS_INVAL;
-  }
-
-  amd::smi::AMDSmiGPUDevice* device = nullptr;
-  const auto handle_status = get_gpu_device_from_handle(processor_handle, &device);
-  if (handle_status != AMDSMI_STATUS_SUCCESS) {
-    return handle_status;
-  }
-
-  SMIGPUDEVICE_MUTEX(device->get_mutex());
-  return device->apply_fabric_ppod_config(*config);
-}
-
-amdsmi_status_t amdsmi_set_gpu_fabric_vpod_config(amdsmi_processor_handle processor_handle,
-                                                  const amdsmi_fabric_vpod_config_t* config) {
-  AMDSMI_CHECK_INIT();
-
-  if (!processor_handle || !config) {
-    return AMDSMI_STATUS_INVAL;
-  }
-
-  amd::smi::AMDSmiGPUDevice* device = nullptr;
-  const auto handle_status = get_gpu_device_from_handle(processor_handle, &device);
-  if (handle_status != AMDSMI_STATUS_SUCCESS) {
-    return handle_status;
-  }
-
-  SMIGPUDEVICE_MUTEX(device->get_mutex());
-  return device->apply_fabric_vpod_config(*config);
-}
-
-amdsmi_status_t amdsmi_set_gpu_fabric_station_config(amdsmi_processor_handle processor_handle,
-                                                     const amdsmi_fabric_station_config_t* config) {
-  AMDSMI_CHECK_INIT();
-
-  if (!processor_handle || !config) {
-    return AMDSMI_STATUS_INVAL;
-  }
-
-  amd::smi::AMDSmiGPUDevice* device = nullptr;
-  const auto handle_status = get_gpu_device_from_handle(processor_handle, &device);
-  if (handle_status != AMDSMI_STATUS_SUCCESS) {
-    return handle_status;
-  }
-
-  SMIGPUDEVICE_MUTEX(device->get_mutex());
-  return device->apply_fabric_station_config(*config);
 }

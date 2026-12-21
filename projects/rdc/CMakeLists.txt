@@ -96,7 +96,7 @@ include(utils)
 set(PKG_VERSION_GIT_TAG_PREFIX "rdc_pkg_ver")
 # Provide git to utilities
 find_program(GIT NAMES git)
-get_version_from_tag("1.4.0" ${PKG_VERSION_GIT_TAG_PREFIX} GIT)
+get_version_from_tag("1.6.0" ${PKG_VERSION_GIT_TAG_PREFIX} GIT)
 # VERSION_* variables should be set by get_version_from_tag
 message("Package version: ${VERSION_STRING}")
 
@@ -121,6 +121,11 @@ option(BUILD_TESTS "Build test suite" OFF)
 
 # When cmake -DBUILD_EXAMPLES=off, it will not build RDC examples
 option(BUILD_EXAMPLES "Build examples" OFF)
+
+# ThreadSanitizer race tests (tests/race); need BUILD_TESTS and a compiler with
+# -fsanitize=thread. CI builds them with AMD clang. On kernels with 32 bits of
+# mmap entropy, GCC's ThreadSanitizer needs `setarch -R` to run them.
+option(RDC_BUILD_RACE_TESTS "Build the ThreadSanitizer race tests" OFF)
 
 # Enable shared libraries for gtest
 option(BUILD_SHARED_LIBS "Build shared library (.so) or not." ON)
@@ -161,6 +166,12 @@ set(CMAKE_INSTALL_MESSAGE LAZY)
 
 # this must go after some CMAKE_* variables
 project(${RDC} VERSION "${VERSION_STRING}" HOMEPAGE_URL "https://github.com/RadeonOpenCompute/rdc")
+# rdci -v and rdcd -v print this version.
+set(RDC_VERSION_DEFINITIONS
+    RDC_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+    RDC_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+    RDC_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+)
 
 # Include CMAKE_INSTALL_* variables
 # this must go after project()
@@ -272,12 +283,6 @@ if(${ADDRESS_SANITIZER})
         message(STATUS "ADDRESS_SANITIZE: CMAKE_EXE_LINKER_FLAGS=: ${CMAKE_EXE_LINKER_FLAGS}")
     endif()
 endif()
-
-# Create a configure file to get version info from within library
-configure_file(
-    "${PROJECT_SOURCE_DIR}/src/${RDC}64Config.in"
-    "${PROJECT_SOURCE_DIR}/include/rdc/${RDC}64Config.h"
-)
 
 if(BUILD_STANDALONE)
     # Compile .proto files
@@ -394,6 +399,18 @@ if(BUILD_TESTS)
     # build root, not just from tests/unit.
     enable_testing()
     add_subdirectory("tests/unit")
+    add_subdirectory("tests/fake_amdsmi")
+    if(RDC_BUILD_RACE_TESTS)
+        if(ADDRESS_SANITIZER OR CMAKE_CXX_FLAGS MATCHES "fsanitize=[a-z,]*(address|memory)")
+            message(
+                FATAL_ERROR
+                "RDC_BUILD_RACE_TESTS cannot be combined with AddressSanitizer or MemorySanitizer"
+            )
+        endif()
+        add_subdirectory("tests/race")
+    endif()
+elseif(RDC_BUILD_RACE_TESTS)
+    message(FATAL_ERROR "RDC_BUILD_RACE_TESTS needs BUILD_TESTS=ON")
 endif()
 
 if(BUILD_EXAMPLES)

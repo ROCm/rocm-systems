@@ -74,10 +74,12 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <type_traits>
 #include <unistd.h>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace rocprofsys
@@ -389,12 +391,10 @@ validate_config_file_values(const std::string& config_file, const std::string& t
         auto key       = std::string{};
         auto raw_value = std::string{};
 
-        if(auto const equal_pos = trimmed_line.find('='); equal_pos != std::string::npos)
+        if(auto const parsed = utility::string::split_key_value(trimmed_line))
         {
-            key = utility::string::trim(
-                std::string_view{ trimmed_line }.substr(0, equal_pos));
-            raw_value = utility::string::trim(
-                std::string_view{ trimmed_line }.substr(equal_pos + 1));
+            key       = utility::string::trim(parsed->key);
+            raw_value = utility::string::trim(parsed->value);
         }
         else
         {
@@ -947,14 +947,14 @@ configure_settings(bool _init)
     ROCPROFSYS_CONFIG_SETTING(
         std::string, env_vars::TRACE_PERIOD_CLOCK_ID,
         "Clock used to measure delay and duration for ROCPROFSYS_TRACE_DELAY, "
-        "ROCPROFSYS_TRACE_DURATION, and ROCPROFSYS_TRACE_PERIODS.\n"
-        "  realtime (default) : wall-clock time. A 10-second delay waits for\n"
-        "    10 real seconds regardless of how many CPU cores are active.\n"
-        "  cputime : process CPU time (CLOCK_PROCESS_CPUTIME_ID). A 10-second\n"
-        "    delay waits until the process has consumed 10 CPU-seconds in total\n"
-        "    across all threads. Useful when you want to skip a fixed amount of\n"
-        "    computation rather than a fixed elapsed time. Note: rocprof-sys\n"
-        "    instrumentation itself contributes to the CPU-time counter.",
+        "ROCPROFSYS_TRACE_DURATION, and ROCPROFSYS_TRACE_PERIODS."
+        "  realtime (default) : wall-clock time. A 10-second delay waits for"
+        " 10 real seconds regardless of how many CPU cores are active."
+        "  cputime : process CPU time (CLOCK_PROCESS_CPUTIME_ID). A 10-second"
+        " delay waits until the process has consumed 10 CPU-seconds in total"
+        " across all threads. Useful when you want to skip a fixed amount of"
+        " computation rather than a fixed elapsed time. Note: rocprof-sys"
+        " instrumentation itself contributes to the CPU-time counter.",
         "realtime", "trace", "profile", "perfetto", "timemory")
         ->set_choices({ "realtime", "cputime" });
 
@@ -1267,7 +1267,7 @@ configure_settings(bool _init)
     ROCPROFSYS_CONFIG_SETTING(
         std::string, env_vars::TIMEMORY_COMPONENTS,
         "List of components to collect via timemory (see `rocprof-sys-avail -C`)",
-        "wall_clock", "timemory", "component");
+        std::string{}, "timemory", "component");
 
     ROCPROFSYS_CONFIG_SETTING(std::string, env_vars::OUTPUT_FILE,
                               "[DEPRECATED] See ROCPROFSYS_PERFETTO_FILE", std::string{},
@@ -1283,11 +1283,6 @@ configure_settings(bool _init)
         "of rocprof-sys, e.g. call-stack samples will be periodically "
         "written to a file and re-loaded during finalization",
         true, "io", "data", "advanced");
-
-    ROCPROFSYS_CONFIG_SETTING(bool, env_vars::MERGE_PERFETTO_FILES,
-                              "Merge Perfetto traces. If not explicitly set, it will "
-                              "default to the value of ROCPROFSYS_COLLAPSE_PROCESSES",
-                              false, "perfetto", "data", "advanced");
 
     ROCPROFSYS_CONFIG_SETTING(
         std::string, env_vars::TMPDIR, "Base directory for temporary files",
@@ -1516,14 +1511,10 @@ configure_settings(bool _init)
     _add_advanced_category(env_vars::JSON_OUTPUT);
     _add_advanced_category(env_vars::TREE_OUTPUT);
     _add_advanced_category(env_vars::TEXT_OUTPUT);
-    _add_advanced_category(env_vars::DIFF_OUTPUT);
     _add_advanced_category(env_vars::DEBUG_MODE);
     _add_advanced_category(env_vars::LOG_LEVEL);
     _add_advanced_category(env_vars::ENABLE_SIGNAL_HANDLER);
     _add_advanced_category(env_vars::FLAT_PROFILE);
-    _add_advanced_category(env_vars::INPUT_EXTENSIONS);
-    _add_advanced_category(env_vars::INPUT_PATH);
-    _add_advanced_category(env_vars::INPUT_PREFIX);
     _add_advanced_category(env_vars::MAX_DEPTH);
     _add_advanced_category(env_vars::MAX_WIDTH);
     _add_advanced_category(env_vars::MEMORY_PRECISION);
@@ -1739,6 +1730,14 @@ configure_settings(bool _init)
 
     settings::suppress_config() = true;
 
+    // The logger reads ROCPROFSYS_LOG_LEVEL from the environment only.
+    auto const log_level_setting = _config->find(std::string{ env_vars::LOG_LEVEL });
+    if(log_level_setting->second->get_config_updated())
+    {
+        setenv(env_vars::LOG_LEVEL, log_level_setting->second->as_string().c_str(), 0);
+        logger_t::instance().set_level(logger_settings_t{}.get_log_level());
+    }
+
     if(auto opt = get_setting_value<int>(std::string{ env_vars::VERBOSE }); opt)
     {
         verbose_value() = *opt;
@@ -1774,15 +1773,6 @@ configure_settings(bool _init)
        _combine_perfetto_traces->second->get_config_updated())
     {
         _combine_perfetto_traces->second->set(_config->get<bool>("collapse_processes"));
-    }
-
-    auto const _merge_perfetto_files =
-        _config->find(std::string{ env_vars::MERGE_PERFETTO_FILES });
-    if(!_merge_perfetto_files->second->get_environ_updated() &&
-       !_merge_perfetto_files->second->get_config_updated())
-    {
-        _merge_perfetto_files->second->set(
-            static_cast<tim::tsettings<bool>&>(*_combine_perfetto_traces->second).get());
     }
 
     handle_deprecated_setting(std::string{ env_vars::AMD_SMI_DEVICES },
@@ -1916,17 +1906,18 @@ configure_mode_settings(const std::shared_ptr<settings>& _config)
 #if defined(ROCPROFSYS_BUILD_HIPFILE) && ROCPROFSYS_BUILD_HIPFILE == 1
     if(_config->get<bool>(std::string{ env_vars::USE_HIPFILE }))
     {
-        // hipFile already defaults HIPFILE_STATS_LEVEL to 1, so injecting "1" here is a
-        // no-op. Do not override an explicit 0 either: that is the user's choice to turn
-        // hipFile's stats server off. Warn, because the combination produces empty
-        // telemetry despite ROCPROFSYS_USE_HIPFILE=ON.
+        // hipFile already defaults HIPFILE_STATS_LEVEL to 1. An explicit 0 is the
+        // user's choice to turn the statistics server off; do not override it.
+        // hipFileGetStatsL3 still returns success and a zero-filled snapshot in that
+        // mode, so the collector has to be turned off or those zeros are stored.
         if(rocprofsys::get_env<int>(env_vars::HIPFILE_STATS_LEVEL, 1) == 0)
         {
             LOG_WARNING("ROCPROFSYS_USE_HIPFILE=ON but HIPFILE_STATS_LEVEL=0; hipFile's "
                         "statistics server is disabled, so no hipFile telemetry will be "
                         "recorded. Unset HIPFILE_STATS_LEVEL or set it to 1 or higher");
+            _set(env_vars::USE_HIPFILE, false);
         }
-        if(!_config->get<bool>(std::string{ env_vars::USE_PROCESS_SAMPLING }))
+        else if(!_config->get<bool>(std::string{ env_vars::USE_PROCESS_SAMPLING }))
         {
             LOG_WARNING(
                 "ROCPROFSYS_USE_HIPFILE=ON but ROCPROFSYS_USE_PROCESS_SAMPLING=OFF; "
@@ -2219,7 +2210,8 @@ configure_disabled_settings(const std::shared_ptr<settings>& _config)
         "FREQ|STACK_CLEARING|TARGET_PID|THROTTLE_(COUNT|VALUE)|(AUTO|FLAMEGRAPH)_"
         "OUTPUT|"
         "(ENABLE|DISABLE)_ALL_SIGNALS|ALLOW_SIGNAL_HANDLER|CTEST_NOTES|INSTRUCTION_"
-        "ROOFLINE|ADD_SECONDARY|MAX_THREAD_BOOKMARKS)$";
+        "ROOFLINE|ADD_SECONDARY|MAX_THREAD_BOOKMARKS|DIFF_OUTPUT|"
+        "INPUT_(PATH|PREFIX|EXTENSIONS))$";
 
     //  leading matches, e.g. ROCPROFSYS_MPI_[A-Z_]+
     const std::string _hidden_begin_re =
@@ -2338,12 +2330,13 @@ print_banner(std::ostream& _os)
             return _property_info;
         };
 
-    auto _properties =
-        _generate_properties({ { "rev", ROCPROFSYS_GIT_REVISION },
-                               { "tag", ROCPROFSYS_GIT_DESCRIBE },
-                               { "", ROCPROFSYS_LIBRARY_ARCH },
-                               { "compiler", ROCPROFSYS_COMPILER_STRING },
-                               { "rocm", "v" ROCPROFSYS_ROCM_VERSION_STRING } });
+    auto _properties = _generate_properties(
+        { { "rev", ROCPROFSYS_GIT_REVISION },
+          { "tag", ROCPROFSYS_GIT_DESCRIBE },
+          { "", ROCPROFSYS_LIBRARY_ARCH },
+          { "compiler", ROCPROFSYS_COMPILER_STRING },
+          { "rocm", "v" ROCPROFSYS_ROCM_VERSION_STRING },
+          { "profiler-hub", "v" ROCPROFSYS_PROFILER_HUB_VERSION_STRING } });
 
     // <NAME> <VERSION> (<PROPERTIES>)
     if(!_properties.empty())
@@ -2581,13 +2574,6 @@ get_exe_realpath()
     return _v;
 }
 
-std::string
-get_config_file()
-{
-    static auto const _v = get_config()->find(std::string{ env_vars::CONFIG_FILE });
-    return static_cast<tim::tsettings<std::string>&>(*_v->second).get();
-}
-
 state::process::Mode
 get_mode()
 {
@@ -2747,34 +2733,6 @@ get_use_process_sampling()
 }
 
 bool&
-get_cpu_freq_enabled()
-{
-    static auto const _v = get_config()->find(std::string{ env_vars::CPU_FREQ_ENABLED });
-    return static_cast<tim::tsettings<bool>&>(*_v->second).get();
-}
-
-std::string
-get_sampling_ainics()
-{
-#if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
-    static auto const _v = get_config()->find(std::string{ env_vars::SAMPLING_AINICS });
-    return static_cast<tim::tsettings<std::string>&>(*_v->second).get();
-#else
-    return std::string{};
-#endif
-}
-
-bool
-get_ainic_supported()
-{
-#if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
-    return true;
-#else
-    return false;
-#endif
-}
-
-bool&
 get_use_pid()
 {
     static auto const _v = get_config()->find(std::string{ env_vars::USE_PID });
@@ -2799,13 +2757,6 @@ bool&
 get_use_shmem()
 {
     static auto const _v = get_config()->find(std::string{ env_vars::USE_OPENSHMEM });
-    return static_cast<tim::tsettings<bool>&>(*_v->second).get();
-}
-
-bool
-get_use_kokkosp()
-{
-    static auto const _v = get_config()->find(std::string{ env_vars::USE_KOKKOSP });
     return static_cast<tim::tsettings<bool>&>(*_v->second).get();
 }
 
@@ -3037,14 +2988,6 @@ get_perfetto_annotations()
     return static_cast<tim::tsettings<bool>&>(*_v->second).get();
 }
 
-std::uint64_t
-get_thread_pool_size()
-{
-    static const std::uint64_t _v =
-        get_config()->get<std::uint64_t>(std::string{ env_vars::THREAD_POOL_SIZE });
-    return _v;
-}
-
 std::string&
 get_perfetto_backend()
 {
@@ -3213,14 +3156,6 @@ get_cpu_metrics()
 }
 
 std::set<std::int64_t>
-get_sampling_tids()
-{
-    auto const _v = get_config()->find(std::string{ env_vars::SAMPLING_TIDS });
-    return parse_numeric_range<>(
-        static_cast<tim::tsettings<std::string>&>(*_v->second).get(), "thread IDs", 1L);
-}
-
-std::set<std::int64_t>
 get_sampling_cputime_tids()
 {
     auto const _v = get_config()->find(std::string{ env_vars::SAMPLING_CPUTIME_TIDS });
@@ -3353,28 +3288,6 @@ get_trace_region()
 }
 
 bool
-get_debug_tid()
-{
-    static auto const _vlist =
-        parse_numeric_range<std::int64_t, std::unordered_set<std::int64_t>>(
-            rocprofsys::get_env<std::string>(env_vars::DEBUG_TIDS, ""), "debug tids", 1L);
-    static thread_local const bool _v =
-        _vlist.empty() || _vlist.contains(tim::threading::get_id());
-    return _v;
-}
-
-bool
-get_debug_pid()
-{
-    static auto const _vlist =
-        parse_numeric_range<std::int64_t, std::unordered_set<std::int64_t>>(
-            rocprofsys::get_env<std::string>(env_vars::DEBUG_PIDS, ""), "debug pids", 1L);
-    static const bool _v = _vlist.empty() || _vlist.contains(tim::process::get_id()) ||
-                           _vlist.contains(dmp::rank());
-    return _v;
-}
-
-bool
 get_use_tmp_files()
 {
     static auto const _v =
@@ -3434,6 +3347,19 @@ reset_database_path_memo()
 {
     const std::unique_lock<std::mutex> lk{ s_db_path_mutex };
     s_db_path_memo.clear();
+}
+
+void
+refresh_output_format_settings()
+{
+    for(const auto* name : { env_vars::TRACE, env_vars::USE_ROCPD })
+    {
+        const auto value = rocprofsys::get_env<std::string>(name, "");
+        if(!value.empty())
+        {
+            set_setting_value(std::string{ name }, utility::string::to_bool(value));
+        }
+    }
 }
 
 std::string
@@ -3643,13 +3569,11 @@ get_use_unified_memory_profiling()
     return static_cast<tim::tsettings<bool>&>(*_v).get();
 }
 
-bool&
+bool
 get_use_perfetto()
 {
     static auto const _trace_setting = get_config()->at(env_vars::TRACE);
-    auto const&       _trace = static_cast<tim::tsettings<bool>&>(*_trace_setting).get();
-    static bool       _v     = _trace;
-    return _v;
+    return static_cast<tim::tsettings<bool>&>(*_trace_setting).get();
 }
 
 int
@@ -3718,25 +3642,41 @@ get_first_mpi_env_uint(const std::vector<std::string>& env_var_options,
     return std::nullopt;
 }
 
-[[nodiscard]] std::optional<std::uint64_t>
+#endif
+}  // namespace
+
+std::optional<std::uint64_t>
 get_mpi_rank_from_env()
 {
+#if ROCPROFSYS_MPI_OR_MPI_HEADERS_ENABLED
     // global rank env-vars: user-provided, then runtime-specific
-    return get_first_mpi_env_uint({ get_rank_filter_id(), "MPI_RANKID", "PMI_RANK",
-                                    "MV2_COMM_WORLD_RANK", "OMPI_COMM_WORLD_RANK",
-                                    "SLURM_PROCID" },
-                                  "MPI rank");
+    auto env_var_options = std::vector<std::string>{ get_rank_filter_id() };
+    env_var_options.insert(env_var_options.end(), k_mpi_rank_env_names.begin(),
+                           k_mpi_rank_env_names.end());
+    return get_first_mpi_env_uint(env_var_options, "MPI rank");
+#else
+    return std::nullopt;
+#endif
 }
 
-[[nodiscard]] std::optional<std::uint64_t>
+std::optional<std::uint64_t>
 get_mpi_world_size_from_env()
 {
+#if ROCPROFSYS_MPI_OR_MPI_HEADERS_ENABLED
     return get_first_mpi_env_uint({ "OMPI_COMM_WORLD_SIZE", "MV2_COMM_WORLD_SIZE",
                                     "PMI_SIZE", "SLURM_NTASKS", "SLURM_NPROCS" },
                                   "MPI world size");
-}
+#else
+    return std::nullopt;
 #endif
-}  // namespace
+}
+
+std::string
+get_output_process_suffix()
+{
+    return std::visit([](const auto& value) { return fmt::format("{}", value); },
+                      settings::default_process_suffix());
+}
 
 namespace output_filtering
 {
@@ -3884,18 +3824,40 @@ tmp_file::~tmp_file()
     remove();
 }
 
-void
+bool
 tmp_file::touch() const
 {
-    if(!path::is_regular_file(filename))
+    if(path::is_regular_file(filename))
     {
-        // if the filepath does not exist, open in out mode to create it
-        auto _ofs = std::ofstream{};
-        if(!path::create_parent_dirs_and_open_ofstream(_ofs, filename))
-        {
-            LOG_ERROR("Failed to create temporary file '{}'", filename);
-        }
+        return true;
     }
+
+    auto error = std::error_code{};
+    if(!path::ensure_parent_directory(filename, error))
+    {
+        LOG_ERROR("Failed to create directory for temporary file '{}': {}", filename,
+                  error.message());
+        if(error == std::errc::permission_denied)
+        {
+            LOG_ERROR("Permission denied: the current user cannot write to the temporary "
+                      "directory. Check that the parent directory of '{}' exists and is "
+                      "writable by this user (ls -ld), and that the disk is not "
+                      "read-only. To use a different location, set {} to a writable "
+                      "directory.",
+                      filename, env_vars::TMPDIR);
+        }
+        return false;
+    }
+
+    // if the filepath does not exist, open in out mode to create it
+    auto ofs = std::ofstream{ filename };
+    if(!ofs.is_open())
+    {
+        LOG_ERROR("Failed to create temporary file '{}': {}", filename,
+                  std::generic_category().message(errno));
+        return false;
+    }
+    return true;
 }
 
 bool

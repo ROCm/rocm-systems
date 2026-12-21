@@ -8,7 +8,7 @@
 # find libhipfile.so at runtime without LD_LIBRARY_PATH even from a non-standard
 # install location.
 
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.25.2)
 
 project(basics_examples LANGUAGES CXX)
 
@@ -32,8 +32,11 @@ set(BASICS_EXAMPLES
 
 foreach(example ${BASICS_EXAMPLES})
     add_executable(${example} "${example}.cpp")
-    target_compile_features(${example} PRIVATE cxx_std_17)
-    set_target_properties(${example} PROPERTIES CXX_EXTENSIONS OFF)
+    set_target_properties(${example} PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+    )
     target_compile_options(${example} PRIVATE -Wall -Wextra)
     target_link_libraries(${example} PRIVATE examples_common)
 endforeach()

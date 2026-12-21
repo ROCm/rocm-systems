@@ -5,509 +5,123 @@
 
 use super::*;
 
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_ipc_memory_create")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-pub unsafe extern "C" fn hsa_amd_ipc_memory_create(
-    pointer: *mut c_void,
-    size: usize,
-    handle: *mut HsaAmdIpcMemory,
-) -> Status {
-    boundary(|| {
-        if pointer.is_null() || size == 0 || handle.is_null() {
-            return INVALID_ARGUMENT;
-        }
-        let guard = match lock() {
-            Ok(guard) => guard,
-            Err(status) => return status,
+impl MemoryState {
+    /// Reserves bookkeeping before acquiring a native registration.
+    fn reserve_host_lock(&mut self, host: usize) -> Result<usize, Status> {
+        let count = match self.host_locks.get(&host) {
+            Some(HostLockState::Locked(count)) => count.checked_add(1).ok_or(OUT_OF_RESOURCES)?,
+            Some(HostLockState::Retiring) => return Err(OUT_OF_RESOURCES),
+            None => 1,
         };
-        let Some(runtime) = guard.as_ref() else {
-            return NOT_INITIALIZED;
-        };
-        let Some(memory) = runtime.memory_state.allocations.values().find(|memory| {
-            memory.description.agent_base == pointer as usize
-                && memory.description.size == size
-                && memory.description.owner.handle != CPU_AGENT
-        }) else {
-            return INVALID_ARGUMENT;
-        };
-        let exported = match linux_interop::export_kfd_ipc_memory(&memory.allocation) {
-            Ok(handle) => handle.words(),
-            Err(error) => return map_error(error),
-        };
-        // SAFETY: The caller supplied writable output storage and publication
-        // occurs only after the native export completed successfully.
-        unsafe { handle.write(HsaAmdIpcMemory { handle: exported }) };
-        SUCCESS
-    })
-}
+        self.locked_allocations
+            .try_reserve(1)
+            .map_err(|_| OUT_OF_RESOURCES)?;
+        self.host_locks
+            .try_reserve(1)
+            .map_err(|_| OUT_OF_RESOURCES)?;
+        Ok(count)
+    }
 
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_ipc_memory_attach")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-pub unsafe extern "C" fn hsa_amd_ipc_memory_attach(
-    handle: *const HsaAmdIpcMemory,
-    size: usize,
-    num_agents: u32,
-    mapping_agents: *const HsaAgent,
-    mapped_pointer: *mut *mut c_void,
-) -> Status {
-    boundary(|| {
-        if handle.is_null()
-            || size == 0
-            || mapped_pointer.is_null()
-            || (num_agents != 0 && mapping_agents.is_null())
+    /// Publishes a registration after its native acquisition succeeds.
+    fn add_host_lock(&mut self, memory: LockedMemory, host: usize, count: usize) {
+        self.locked_allocations.push(memory);
+        self.host_locks.insert(host, HostLockState::Locked(count));
+    }
+
+    /// Releases a host-address lock, preserving every alias until the last unlock.
+    pub(crate) fn unlock_host(&mut self, host: usize) -> Status {
+        self.unlock_host_with(host, |memory| memory.free().map_err(map_error))
+    }
+
+    /// Keeps native cleanup injectable so failure and retirement need no GPU in tests.
+    fn unlock_host_with(
+        &mut self,
+        host: usize,
+        mut free: impl FnMut(&mut LockedMemory) -> Result<(), Status>,
+    ) -> Status {
+        match self.host_locks.get_mut(&host) {
+            Some(HostLockState::Locked(count)) if *count > 1 => {
+                *count -= 1;
+                return SUCCESS;
+            }
+            Some(HostLockState::Locked(_)) => {
+                if self.locked_allocations.iter().any(|memory| {
+                    memory.description.host_base == Some(host)
+                        && self.copy_borrowed(memory.description.agent_base)
+                }) {
+                    return OUT_OF_RESOURCES;
+                }
+                self.host_locks.insert(host, HostLockState::Retiring);
+            }
+            Some(HostLockState::Retiring) => {}
+            None => return INVALID_ARGUMENT,
+        }
+
+        for memory in self
+            .locked_allocations
+            .iter_mut()
+            .filter(|memory| memory.description.host_base == Some(host) && !memory.retired)
         {
-            return INVALID_ARGUMENT;
+            if let Err(status) = free(memory) {
+                // Keep every alias as a rejecting tombstone, including earlier
+                // successful frees. A retry only visits unfinished owners.
+                return status;
+            }
+            memory.retired = true;
         }
-        // Read inputs before publishing output; the C ABI does not forbid
-        // mapped_pointer from overlapping the handle or agent array.
-        // SAFETY: The caller supplied a readable IPC handle.
-        let words = unsafe { handle.read() }.handle;
-        let mut guard = match lock() {
-            Ok(guard) => guard,
-            Err(status) => return status,
-        };
-        let runtime = match initialized_mut(&mut guard) {
-            Ok(runtime) => runtime,
-            Err(status) => return status,
-        };
-        let requested = if num_agents == 0 {
-            None
-        } else {
-            // SAFETY: The caller supplied num_agents readable entries.
-            Some(unsafe { std::slice::from_raw_parts(mapping_agents, num_agents as usize) })
-        };
-        if requested.is_some_and(|agents| agents.iter().any(|agent| !runtime.is_agent(*agent))) {
-            return INVALID_AGENT;
-        }
-
-        let mut accessible = Vec::new();
-        let mut mapping_indices = Vec::new();
-        if let Some(agents) = requested {
-            if accessible.try_reserve(agents.len()).is_err()
-                || mapping_indices.try_reserve(agents.len()).is_err()
-            {
-                return OUT_OF_RESOURCES;
-            }
-            for agent in agents {
-                if !accessible.contains(agent) {
-                    accessible.push(*agent);
-                }
-                if let Some(index) = runtime.gpu_index(*agent) {
-                    if !mapping_indices.contains(&index) {
-                        mapping_indices.push(index);
-                    }
-                }
-            }
-        } else {
-            if accessible.try_reserve(runtime.gpus.len()).is_err()
-                || mapping_indices.try_reserve(runtime.gpus.len()).is_err()
-            {
-                return OUT_OF_RESOURCES;
-            }
-            for index in 0..runtime.gpus.len() {
-                accessible.push(HsaAgent {
-                    handle: GPU_AGENT_BASE + index as u64,
-                });
-                mapping_indices.push(index);
-            }
-        }
-
-        let allocation = {
-            let devices = runtime
-                .gpus
-                .iter()
-                .map(|gpu| &gpu.device)
-                .collect::<Vec<_>>();
-            let mapping_devices = mapping_indices
-                .iter()
-                .map(|index| &runtime.gpus[*index].device)
-                .collect::<Vec<_>>();
-            match linux_interop::import_kfd_ipc_memory(
-                &runtime.session,
-                &devices,
-                &mapping_devices,
-                IpcMemoryHandle::from_words(words),
-                size as u64,
-            ) {
-                Ok(allocation) => allocation,
-                Err(error) => {
-                    return match error.kind() {
-                        rocddi::ErrorKind::InvalidArgument | rocddi::ErrorKind::Unsupported => {
-                            INVALID_ARGUMENT
-                        }
-                        rocddi::ErrorKind::ResourceExhausted => OUT_OF_RESOURCES,
-                        _ => ERROR,
-                    };
-                }
-            }
-        };
-        let info = allocation.info();
-        let imported_pointer = info.device_address as usize;
-        let owner = runtime
-            .gpus
-            .iter()
-            .enumerate()
-            .find(|(_, gpu)| allocation.originates_from(&gpu.device))
-            .map_or(HsaAgent { handle: 0 }, |(index, _)| HsaAgent {
-                handle: GPU_AGENT_BASE + index as u64,
-            });
-        if runtime.memory_state.ipc_allocations.try_reserve(1).is_err()
-            || runtime
-                .memory_state
-                .ipc_allocations
-                .contains_key(&imported_pointer)
-        {
-            return OUT_OF_RESOURCES;
-        }
-        runtime.memory_state.ipc_allocations.insert(
-            imported_pointer,
-            Memory::new_ipc(allocation, size, owner, accessible),
-        );
-        // SAFETY: The caller supplied writable output storage.
-        unsafe { mapped_pointer.write(imported_pointer as *mut c_void) };
+        self.locked_allocations
+            .retain(|memory| memory.description.host_base != Some(host));
+        self.host_locks.remove(&host);
         SUCCESS
-    })
-}
-
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_ipc_memory_detach")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-pub extern "C" fn hsa_amd_ipc_memory_detach(mapped_pointer: *mut c_void) -> Status {
-    boundary(|| {
-        if mapped_pointer.is_null() {
-            return INVALID_ARGUMENT;
-        }
-        let mut guard = match lock() {
-            Ok(guard) => guard,
-            Err(status) => return status,
-        };
-        let runtime = match initialized_mut(&mut guard) {
-            Ok(runtime) => runtime,
-            Err(status) => return status,
-        };
-        let key = mapped_pointer as usize;
-        let base = runtime
-            .memory_state
-            .ipc_allocations
-            .get(&key)
-            .map_or(key, |memory| memory.description.agent_base);
-        if copy_borrowed(runtime, base) {
-            return OUT_OF_RESOURCES;
-        }
-        let Some(mut memory) = runtime.memory_state.ipc_allocations.remove(&key) else {
-            return INVALID_ARGUMENT;
-        };
-        if memory.free().is_ok() {
-            SUCCESS
-        } else {
-            runtime.memory_state.ipc_allocations.insert(key, memory);
-            INVALID_ARGUMENT
-        }
-    })
-}
-
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_external_semaphore_handle_open")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-pub unsafe extern "C" fn hsa_amd_external_semaphore_handle_open(
-    agent: HsaAgent,
-    descriptor: *const HsaAmdExternalSemaphoreHandleDescriptor,
-    semaphore: *mut HsaAmdExternalSemaphore,
-) -> Status {
-    boundary(|| {
-        let guard = match lock() {
-            Ok(guard) => guard,
-            Err(status) => return status,
-        };
-        let Some(runtime) = guard.as_ref() else {
-            return NOT_INITIALIZED;
-        };
-        if descriptor.is_null() || semaphore.is_null() {
-            return INVALID_ARGUMENT;
-        }
-        if runtime.gpu_index(agent).is_none() {
-            return INVALID_AGENT;
-        }
-        NOT_SUPPORTED
-    })
-}
-
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_external_semaphore_handle_close")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-pub extern "C" fn hsa_amd_external_semaphore_handle_close(
-    _semaphore: HsaAmdExternalSemaphore,
-) -> Status {
-    boundary(|| {
-        let guard = match lock() {
-            Ok(guard) => guard,
-            Err(status) => return status,
-        };
-        if guard.as_ref().is_none() {
-            return NOT_INITIALIZED;
-        }
-        ERROR
-    })
-}
-
-unsafe fn publish_ais_result(
-    result: linux_interop::AisFileResult,
-    size_copied: *mut u64,
-    operation_status: *mut i32,
-) -> Status {
-    // SAFETY: Both outputs are optional in the public ABI and, when non-null,
-    // point to caller-owned writable storage for the duration of this call.
-    unsafe {
-        if !size_copied.is_null() {
-            size_copied.write(result.size_copied);
-        }
-        if !operation_status.is_null() {
-            operation_status.write(result.status);
-        }
     }
-    if result.status == 0 { SUCCESS } else { ERROR }
 }
 
-pub(super) unsafe fn ais_transfer(
-    descriptor: i32,
-    host: usize,
-    size: usize,
-    file_offset: i64,
-    size_copied: *mut u64,
-    operation_status: *mut i32,
-    operation: AisOperation,
-) -> Status {
-    if size > 0 && (host == 0 || host.checked_add(size).is_none() || size > isize::MAX as usize) {
-        return ERROR;
-    }
-    // SAFETY: ais_file_io validates the full host mapping and holds the
-    // runtime lock until this synchronous positioned I/O call returns.
-    let buffer = match operation {
-        AisOperation::Read => linux_interop::AisHostBuffer::Read(if size == 0 {
-            &mut []
-        } else {
-            unsafe { std::slice::from_raw_parts_mut(host as *mut u8, size) }
-        }),
-        AisOperation::Write => linux_interop::AisHostBuffer::Write(if size == 0 {
-            &[]
-        } else {
-            unsafe { std::slice::from_raw_parts(host as *const u8, size) }
-        }),
-    };
-    let result = linux_interop::ais_host_transfer(descriptor, buffer, file_offset);
-    // SAFETY: The caller owns the optional output storage for this call.
-    unsafe { publish_ais_result(result, size_copied, operation_status) }
-}
-
-unsafe fn ais_file_io(
-    handle: HsaAmdAisFileHandle,
-    device_pointer: *mut c_void,
-    size: u64,
-    file_offset: i64,
-    size_copied: *mut u64,
-    operation_status: *mut i32,
-    operation: AisOperation,
-) -> Status {
-    // SAFETY: Linux defines the public union's active member as fd.
-    let descriptor = unsafe { handle.fd };
-    let guard = match lock() {
-        Ok(guard) => guard,
-        Err(status) => return status,
-    };
-    let Some(runtime) = guard.as_ref() else {
-        return NOT_INITIALIZED;
-    };
-    if device_pointer.is_null() || descriptor < 0 {
-        return INVALID_ARGUMENT;
-    }
-    let transfer_size = match usize::try_from(size.min(linux_interop::AIS_MAX_TRANSFER_BYTES)) {
-        Ok(size) => size,
-        Err(_) => return ERROR,
-    };
-    let Some(description) = pointer_description(runtime, device_pointer as usize) else {
-        return ERROR;
-    };
-    if description.owner.handle == CPU_AGENT {
-        return ERROR;
-    }
-    let address = device_pointer as usize;
-    let Some(offset) = description.offset_range(address, transfer_size) else {
-        return ERROR;
-    };
-    // Hold the runtime lock through either synchronous transfer, preventing
-    // another HSA call from freeing the allocation during the borrow.
-    let status = if let Some(host) = description.host_address(address) {
-        // SAFETY: The mapped host range stays owned by the locked runtime.
-        // The public call keeps its descriptor live until this call returns.
-        unsafe {
-            ais_transfer(
-                descriptor,
-                host,
-                transfer_size,
-                file_offset,
-                size_copied,
-                operation_status,
-                operation,
-            )
-        }
-    } else {
-        let Some(memory) = owned_memory(runtime, address).filter(|memory| {
-            memory.description.agent_base == description.agent_base
-                && memory.description.host_base == description.host_base
-                && memory.description.offset_range(address, transfer_size) == Some(offset)
-        }) else {
-            return ERROR;
-        };
-        let offset = match u64::try_from(offset) {
-            Ok(offset) => offset,
-            Err(_) => return ERROR,
-        };
-        let size = match u64::try_from(transfer_size) {
-            Ok(size) => size,
-            Err(_) => return ERROR,
-        };
-        match linux_interop::ais_transfer(
-            &memory.allocation,
-            descriptor,
-            offset,
-            size,
-            file_offset,
-            operation,
-        ) {
-            Ok(result) => {
-                // SAFETY: Optional outputs belong to the caller for this call.
-                unsafe { publish_ais_result(result, size_copied, operation_status) }
-            }
-            Err(error) => {
-                // The ioctl input overlaps its output. On error KFD's copied
-                // count cannot be trusted, so leave size_copied untouched.
-                let errno = error
-                    .native_error_code()
-                    .filter(|errno| *errno > 0)
-                    .unwrap_or(EIO);
-                if !operation_status.is_null() {
-                    // SAFETY: The non-null optional output is caller-owned.
-                    unsafe { operation_status.write(-errno) };
-                }
-                ERROR
-            }
-        }
-    };
-    drop(guard);
-    status
-}
-
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_ais_file_write")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-pub unsafe extern "C" fn hsa_amd_ais_file_write(
-    handle: HsaAmdAisFileHandle,
-    device_pointer: *mut c_void,
-    size: u64,
-    file_offset: i64,
-    size_copied: *mut u64,
-    operation_status: *mut i32,
-) -> Status {
-    boundary(|| {
-        // SAFETY: ais_file_io validates the public arguments and allocation.
-        unsafe {
-            ais_file_io(
-                handle,
-                device_pointer,
-                size,
-                file_offset,
-                size_copied,
-                operation_status,
-                AisOperation::Write,
-            )
-        }
-    })
-}
-
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_ais_file_read")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-pub unsafe extern "C" fn hsa_amd_ais_file_read(
-    handle: HsaAmdAisFileHandle,
-    device_pointer: *mut c_void,
-    size: u64,
-    file_offset: i64,
-    size_copied: *mut u64,
-    operation_status: *mut i32,
-) -> Status {
-    boundary(|| {
-        // SAFETY: ais_file_io validates the public arguments and allocation.
-        unsafe {
-            ais_file_io(
-                handle,
-                device_pointer,
-                size,
-                file_offset,
-                size_copied,
-                operation_status,
-                AisOperation::Read,
-            )
-        }
-    })
-}
-
-unsafe fn portable_export_dmabuf(
+/// Exports an allocation as a portable DMA-BUF descriptor.
+pub(crate) unsafe fn portable_export_dmabuf(
     pointer: *const c_void,
     size: usize,
     descriptor: *mut i32,
     offset: *mut u64,
     flags: u64,
 ) -> Status {
-    let guard = match lock() {
+    let mut guard = match lock() {
         Ok(guard) => guard,
         Err(status) => return status,
     };
-    let Some(runtime) = guard.as_ref() else {
+    let Some(runtime) = guard.as_mut() else {
         return NOT_INITIALIZED;
     };
     if pointer.is_null() || descriptor.is_null() || offset.is_null() || size == 0 {
         return INVALID_ARGUMENT;
     }
-    let Some((memory, pointer_offset)) =
+    let Some((key, owner, pointer_offset)) =
         runtime
             .memory_state
             .allocations
-            .values()
-            .find_map(|memory| {
+            .iter()
+            .find_map(|(key, memory)| {
                 memory
                     .description
                     .offset_range(pointer as usize, size)
-                    .map(|pointer_offset| (memory, pointer_offset))
+                    .map(|pointer_offset| (*key, memory.description.owner, pointer_offset))
             })
     else {
         return INVALID_ALLOCATION;
     };
-    if memory.description.owner.handle == CPU_AGENT {
+    if runtime.agents.is_cpu_agent(owner) {
         return INVALID_AGENT;
     }
-    let Some(index) = runtime.gpu_index(memory.description.owner) else {
+    let Some(index) = runtime.agents.gpu_index(owner) else {
         return INVALID_AGENT;
     };
     if flags & DMABUF_MAPPING_PCIE != 0 && !gpu_pcie_dmabuf_supported(runtime, index) {
         return NOT_SUPPORTED;
     }
-    let dma_buf = match linux_interop::export_dma_buf(&memory.allocation) {
+    let Some(memory) = runtime.memory_state.allocations.get_mut(&key) else {
+        return INVALID_ALLOCATION;
+    };
+    memory.reuse = None;
+    let dma_buf = match native_memory::export_dma_buf(&memory.allocation) {
         Ok(dma_buf) => dma_buf,
         Err(error) => return map_error(error),
     };
@@ -519,7 +133,7 @@ unsafe fn portable_export_dmabuf(
         Some(exported_offset) => exported_offset,
         None => return INVALID_ALLOCATION,
     };
-    let exported_descriptor = dma_buf.into_fd().into_raw_fd();
+    let exported_descriptor = dma_buf.into_descriptor();
     // SAFETY: Both output pointers were validated above and are written only
     // after the export has completed successfully.
     unsafe {
@@ -529,83 +143,18 @@ unsafe fn portable_export_dmabuf(
     SUCCESS
 }
 
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_portable_export_dmabuf")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-pub unsafe extern "C" fn hsa_amd_portable_export_dmabuf(
-    pointer: *const c_void,
-    size: usize,
-    descriptor: *mut i32,
-    offset: *mut u64,
-) -> Status {
-    boundary(|| {
-        // SAFETY: This forwards the validated public ABI arguments.
-        unsafe { portable_export_dmabuf(pointer, size, descriptor, offset, DMABUF_MAPPING_NONE) }
-    })
-}
-
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_portable_export_dmabuf_v2")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-pub unsafe extern "C" fn hsa_amd_portable_export_dmabuf_v2(
-    pointer: *const c_void,
-    size: usize,
-    descriptor: *mut i32,
-    offset: *mut u64,
-    flags: u64,
-) -> Status {
-    boundary(|| {
-        // SAFETY: This forwards the validated public ABI arguments.
-        unsafe { portable_export_dmabuf(pointer, size, descriptor, offset, flags) }
-    })
-}
-
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_portable_close_dmabuf")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-pub extern "C" fn hsa_amd_portable_close_dmabuf(descriptor: i32) -> Status {
-    boundary(|| {
-        // SAFETY: The ABI transfers responsibility for closing this descriptor.
-        if unsafe { linux_interop::close_owned_descriptor(descriptor) }.is_ok() {
-            SUCCESS
-        } else {
-            RESOURCE_FREE
-        }
-    })
-}
-
-pub(super) fn registered_range(
-    host: usize,
-    size: usize,
-    page: usize,
-) -> Option<(usize, usize, usize)> {
-    host.checked_add(size)?;
-    let page_offset = host & (page - 1);
-    let extent = page_offset
-        .checked_add(size)?
-        .checked_add(page - 1)
-        .map(|extent| extent & !(page - 1))?;
-    Some((host - page_offset, extent, page_offset))
-}
-
 /// # Safety
 /// `host_ptr` must cover `size` live host bytes through successful unlock,
 /// `agents` must contain `num_agents` readable handles when non-null, and
 /// `agent_ptr` must point to writable output storage. After an ambiguous
 /// native registration failure, the caller must retain the host page cover
 /// through process teardown.
-unsafe fn memory_lock_to_pool(
+pub(crate) unsafe fn memory_lock_to_pool(
     host_ptr: *mut c_void,
     size: usize,
     agents: *const HsaAgent,
     num_agents: i32,
-    pool: HsaMemoryPool,
+    pool: Option<HsaMemoryPool>,
     flags: u32,
     agent_ptr: *mut *mut c_void,
 ) -> Status {
@@ -617,6 +166,17 @@ unsafe fn memory_lock_to_pool(
         Ok(runtime) => runtime,
         Err(status) => return status,
     };
+    let pool = pool.unwrap_or_else(|| {
+        runtime
+            .agents
+            .cpus
+            .iter()
+            .position(|cpu| !cpu.apu)
+            .map_or_else(
+                || crate::agent::Agents::cpu_pool(0, CpuPoolKind::Fine),
+                |index| crate::agent::Agents::cpu_pool(index, CpuPoolKind::Coarse),
+            )
+    });
     if host_ptr.is_null() || size == 0 || agent_ptr.is_null() {
         return INVALID_ARGUMENT;
     }
@@ -626,14 +186,19 @@ unsafe fn memory_lock_to_pool(
     {
         return INVALID_ARGUMENT;
     }
-    if !cpu_pool(pool) {
+    if runtime.agents.decode_cpu_pool(pool).is_none() {
         return INVALID_MEMORY_POOL;
     }
     let global_flags = match pool_global_flags(runtime, pool) {
         Some(flags) => flags,
         None => return INVALID_MEMORY_POOL,
     };
-    if runtime.full_profile {
+    let owner = pool_owner(runtime, pool).ok_or(INVALID_MEMORY_POOL);
+    let owner = match owner {
+        Ok(owner) => owner,
+        Err(status) => return status,
+    };
+    if runtime.agents.full_profile {
         // SAFETY: The caller supplied writable pointer storage.
         unsafe { agent_ptr.write(host_ptr) };
         return SUCCESS;
@@ -643,7 +208,7 @@ unsafe fn memory_lock_to_pool(
     // two may share storage under the public C ABI.
     let mut gpu_indexes = Vec::new();
     if agents.is_null() {
-        gpu_indexes.extend(0..runtime.gpus.len());
+        gpu_indexes.extend(0..runtime.agents.gpus.len());
     } else {
         let count = match usize::try_from(num_agents) {
             Ok(count) => count,
@@ -652,10 +217,10 @@ unsafe fn memory_lock_to_pool(
         // SAFETY: The ABI requires num_agents readable handles when agents is non-null.
         let requested = unsafe { std::slice::from_raw_parts(agents, count) };
         for agent in requested {
-            if agent.handle == CPU_AGENT {
+            if runtime.agents.is_cpu_agent(*agent) {
                 continue;
             }
-            let Some(index) = runtime.gpu_index(*agent) else {
+            let Some(index) = runtime.agents.gpu_index(*agent) else {
                 return INVALID_AGENT;
             };
             if !gpu_indexes.contains(&index) {
@@ -664,38 +229,29 @@ unsafe fn memory_lock_to_pool(
         }
     }
 
-    if runtime
-        .memory_state
-        .locked_allocations
-        .try_reserve(1)
-        .is_err()
-    {
-        return OUT_OF_RESOURCES;
-    }
     let host_base = host_ptr as usize;
+    let lock_count = match runtime.memory_state.reserve_host_lock(host_base) {
+        Ok(count) => count,
+        Err(status) => return status,
+    };
     let (allocation, device_base) =
         if let Some((&first_index, peer_indexes)) = gpu_indexes.split_first() {
-            let Some((registered_base, native_size, page_offset)) =
-                registered_range(host_base, size, runtime.host_page_size)
-            else {
-                return INVALID_ARGUMENT;
-            };
-            let allocation = {
-                let first = &runtime.gpus[first_index].device;
+            let (allocation, page_offset) = {
+                let first = &runtime.agents.gpus[first_index].device;
                 let peers: Vec<_> = peer_indexes
                     .iter()
-                    .map(|&index| &runtime.gpus[index].device)
+                    .map(|&index| &runtime.agents.gpus[index].device)
                     .collect();
                 // SAFETY: The HSA lock caller retains the complete host page
                 // cover until unlock succeeds; ambiguous native failures keep
                 // the registration backing caller-owned through teardown.
                 match unsafe {
-                    first.register_host_with_peers(
+                    first.register_host_range_with_peers(
                         &peers,
-                        registered_base,
+                        host_base,
                         cpu_pool_mapping_policy(pool, flags & ALLOC_UNCACHED),
-                        native_size as u64,
-                        runtime.host_page_size as u64,
+                        size as u64,
+                        runtime.agents.host_page_size as u64,
                         DeviceAccess::READ | DeviceAccess::WRITE,
                     )
                 } {
@@ -704,7 +260,7 @@ unsafe fn memory_lock_to_pool(
                 }
             };
             let Some(device_base) =
-                (allocation.info().device_address as usize).checked_add(page_offset)
+                (allocation.info().device_address as usize).checked_add(page_offset as usize)
             else {
                 return OUT_OF_RESOURCES;
             };
@@ -718,127 +274,27 @@ unsafe fn memory_lock_to_pool(
             handle: GPU_AGENT_BASE + index as u64,
         })
         .collect();
-    runtime
-        .memory_state
-        .locked_allocations
-        .push(LockedMemory::new(
+    runtime.memory_state.add_host_lock(
+        LockedMemory::new(
             allocation,
             host_base,
             device_base,
             size,
+            owner,
             effective_global_flags(global_flags, flags & ALLOC_UNCACHED != 0, false),
             accessible,
-        ));
+        ),
+        host_base,
+        lock_count,
+    );
     // SAFETY: The caller supplied writable pointer storage.
     unsafe { agent_ptr.write(device_base as *mut c_void) };
     SUCCESS
 }
 
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_memory_lock")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-pub unsafe extern "C" fn hsa_amd_memory_lock(
-    host_ptr: *mut c_void,
-    size: usize,
-    agents: *const HsaAgent,
-    num_agents: i32,
-    agent_ptr: *mut *mut c_void,
-) -> Status {
-    boundary(|| {
-        // SAFETY: The HSA C caller provides live input and output storage and
-        // retains the host page cover through unlock or uncertain teardown.
-        unsafe {
-            memory_lock_to_pool(
-                host_ptr,
-                size,
-                agents,
-                num_agents,
-                HsaMemoryPool {
-                    handle: CPU_POOL_COARSE,
-                },
-                0,
-                agent_ptr,
-            )
-        }
-    })
-}
-
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_memory_lock_to_pool")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-pub unsafe extern "C" fn hsa_amd_memory_lock_to_pool(
-    host_ptr: *mut c_void,
-    size: usize,
-    agents: *const HsaAgent,
-    num_agents: i32,
-    pool: HsaMemoryPool,
-    flags: u32,
-    agent_ptr: *mut *mut c_void,
-) -> Status {
-    boundary(|| {
-        // SAFETY: The HSA C caller provides live input and output storage and
-        // retains the host page cover through unlock or uncertain teardown.
-        unsafe { memory_lock_to_pool(host_ptr, size, agents, num_agents, pool, flags, agent_ptr) }
-    })
-}
-
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_memory_unlock")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-pub unsafe extern "C" fn hsa_amd_memory_unlock(host_ptr: *mut c_void) -> Status {
-    boundary(|| {
-        let mut guard = match lock() {
-            Ok(guard) => guard,
-            Err(status) => return status,
-        };
-        let runtime = match initialized_mut(&mut guard) {
-            Ok(runtime) => runtime,
-            Err(status) => return status,
-        };
-        if runtime.full_profile {
-            return SUCCESS;
-        }
-        if host_ptr.is_null() {
-            return INVALID_ARGUMENT;
-        }
-        let Some(index) = runtime
-            .memory_state
-            .locked_allocations
-            .iter()
-            .rposition(|memory| memory.description.host_base == Some(host_ptr as usize))
-        else {
-            return INVALID_ARGUMENT;
-        };
-        if copy_borrowed(
-            runtime,
-            runtime.memory_state.locked_allocations[index]
-                .description
-                .agent_base,
-        ) {
-            return OUT_OF_RESOURCES;
-        }
-        let mut memory = runtime.memory_state.locked_allocations.remove(index);
-        match memory.free() {
-            Ok(()) => SUCCESS,
-            Err(error) => {
-                runtime
-                    .memory_state
-                    .locked_allocations
-                    .insert(index, memory);
-                map_error(error)
-            }
-        }
-    })
-}
-
 #[allow(clippy::too_many_arguments)]
-unsafe fn interop_map_buffer(
+/// Maps an external graphics buffer into HSA-visible memory.
+pub(crate) unsafe fn interop_map_buffer(
     num_agents: u32,
     agents: *mut HsaAgent,
     interop_handle: HsaHandle,
@@ -851,7 +307,7 @@ unsafe fn interop_map_buffer(
 ) -> Status {
     if num_agents == 0
         || agents.is_null()
-        || interop_handle < 0
+        || !native_memory::valid_graphics_handle(interop_handle)
         || flags != 0
         || size.is_null()
         || pointer.is_null()
@@ -874,28 +330,30 @@ unsafe fn interop_map_buffer(
         return OUT_OF_RESOURCES;
     }
     for agent in agents {
-        let Some(index) = runtime.gpu_index(*agent) else {
+        let Some(index) = runtime.agents.gpu_index(*agent) else {
             return INVALID_AGENT;
         };
-        devices.push(&runtime.gpus[index].device);
+        devices.push(&runtime.agents.gpus[index].device);
         accessible.push(*agent);
     }
-    let descriptor = match linux_interop::duplicate_descriptor(interop_handle) {
+    let descriptor = match native_memory::duplicate_graphics_handle(interop_handle) {
         Ok(descriptor) => descriptor,
         Err(error) => return map_error(error),
     };
-    let allocation = match linux_interop::import_graphics_dma_buf(
-        &runtime.session,
+    let Some(session) = runtime.native_session() else {
+        return ERROR;
+    };
+    let allocation = match native_memory::import_graphics_dma_buf(
+        session,
         &devices,
-        descriptor.as_fd(),
+        &descriptor,
         size_hint as u64,
     ) {
         Ok(allocation) => allocation,
         Err(error) => {
             return match error.kind() {
-                rocddi::ErrorKind::InvalidArgument | rocddi::ErrorKind::Unsupported => {
-                    INVALID_ARGUMENT
-                }
+                rocddi::ErrorKind::InvalidArgument => INVALID_ARGUMENT,
+                rocddi::ErrorKind::Unsupported => NOT_SUPPORTED,
                 rocddi::ErrorKind::ResourceExhausted => OUT_OF_RESOURCES,
                 _ => ERROR,
             };
@@ -908,6 +366,7 @@ unsafe fn interop_map_buffer(
     };
     let imported_pointer = info.device_address as usize;
     let owner = runtime
+        .agents
         .gpus
         .iter()
         .enumerate()
@@ -956,106 +415,255 @@ unsafe fn interop_map_buffer(
     SUCCESS
 }
 
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_interop_map_buffer")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-pub unsafe extern "C" fn hsa_amd_interop_map_buffer(
-    num_agents: u32,
-    agents: *mut HsaAgent,
-    interop_handle: HsaHandle,
-    flags: u32,
-    size: *mut usize,
-    pointer: *mut *mut c_void,
-    metadata_size: *mut usize,
-    metadata: *mut *const c_void,
-) -> Status {
-    boundary(|| {
-        // SAFETY: This forwards the public ABI arguments with a zero size hint.
-        unsafe {
-            interop_map_buffer(
-                num_agents,
-                agents,
-                interop_handle,
-                flags,
-                0,
-                size,
-                pointer,
-                metadata_size,
-                metadata,
-            )
-        }
-    })
-}
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod host_lock_tests {
+    use super::*;
 
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_interop_map_buffer_with_size")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-pub unsafe extern "C" fn hsa_amd_interop_map_buffer_with_size(
-    num_agents: u32,
-    agents: *mut HsaAgent,
-    interop_handle: HsaHandle,
-    flags: u32,
-    size_hint: usize,
-    size: *mut usize,
-    pointer: *mut *mut c_void,
-    metadata_size: *mut usize,
-    metadata: *mut *const c_void,
-) -> Status {
-    boundary(|| {
-        // SAFETY: This forwards the public ABI arguments unchanged.
-        unsafe {
-            interop_map_buffer(
-                num_agents,
-                agents,
-                interop_handle,
-                flags,
-                size_hint,
-                size,
-                pointer,
-                metadata_size,
-                metadata,
-            )
-        }
-    })
-}
+    /// Uses metadata-only registrations to exercise lifetime without native devices.
+    fn state() -> MemoryState {
+        MemoryState::new(Arc::new(crate::session::SessionHealth::new()))
+    }
 
-#[cfg_attr(
-    all(target_arch = "x86_64", not(test)),
-    unsafe(export_name = "__hsa_impl_hsa_amd_interop_unmap_buffer")
-)]
-#[cfg_attr(any(not(target_arch = "x86_64"), test), unsafe(no_mangle))]
-pub extern "C" fn hsa_amd_interop_unmap_buffer(pointer: *mut c_void) -> Status {
-    boundary(|| {
-        let mut guard = match lock() {
-            Ok(guard) => guard,
-            Err(status) => return status,
-        };
-        let runtime = match initialized_mut(&mut guard) {
-            Ok(runtime) => runtime,
-            Err(status) => return status,
-        };
-        if pointer.is_null() {
-            return SUCCESS;
+    /// Publishes the same metadata that a successful host lock records.
+    fn register(state: &mut MemoryState, host: usize, alias: usize, size: usize, gpu: u64) {
+        let count = state.reserve_host_lock(host).unwrap();
+        state.add_host_lock(
+            LockedMemory::new(
+                None,
+                host,
+                alias,
+                size,
+                HsaAgent { handle: CPU_AGENT },
+                POOL_FLAG_COARSE,
+                vec![HsaAgent { handle: gpu }],
+            ),
+            host,
+            count,
+        );
+    }
+
+    #[test]
+    fn earlier_unlock_preserves_new_alias_and_its_copy_borrow() {
+        let mut state = state();
+        let host = 0x10_0000;
+        let older = 0x20_0000;
+        let newer = 0x30_0000;
+        register(&mut state, host, older, 0x41000, GPU_AGENT_BASE);
+        register(&mut state, host, newer, 0x41000, GPU_AGENT_BASE);
+        state.retain_copy_borrow(newer).unwrap();
+        let mut freed = Vec::new();
+        assert_eq!(
+            state.unlock_host_with(host, |memory| {
+                freed.push(memory.description.agent_base);
+                Ok(())
+            }),
+            SUCCESS
+        );
+        assert!(freed.is_empty());
+        for alias in [older, newer] {
+            let description = state
+                .locked_pointer_description(alias + 0x290, 0x40000)
+                .unwrap();
+            assert_eq!(description.pointer_type, POINTER_TYPE_LOCKED);
+            assert_eq!(description.agent_base, alias);
+            assert_eq!(
+                description.host_range(alias + 0x290, 0x40000),
+                Some(host + 0x290)
+            );
+            assert_eq!(description.accessible.len(), 1);
+            assert_eq!(description.accessible[0].handle, GPU_AGENT_BASE);
         }
-        let key = pointer as usize;
-        let base = runtime
-            .memory_state
-            .interop_allocations
-            .get(&key)
-            .map_or(key, |memory| memory.description.agent_base);
-        if copy_borrowed(runtime, base) {
-            return OUT_OF_RESOURCES;
+        assert_eq!(state.unlock_host(host), OUT_OF_RESOURCES);
+        state.release_copy_borrow(newer);
+        assert_eq!(
+            state.unlock_host_with(host, |memory| {
+                freed.push(memory.description.agent_base);
+                Ok(())
+            }),
+            SUCCESS
+        );
+        assert_eq!(freed, [older, newer]);
+        assert!(state.locked_pointer_description(newer, 1).is_none());
+        assert_eq!(state.unlock_host(host), INVALID_ARGUMENT);
+    }
+
+    #[test]
+    fn same_alias_keeps_larger_registration_bounds_and_access() {
+        let mut state = state();
+        let host = 0x10_0000;
+        let alias = 0x20_0000;
+        register(&mut state, host, alias, 0x41000, GPU_AGENT_BASE);
+        register(&mut state, host, alias, 0x1000, GPU_AGENT_BASE + 1);
+        for pointer in [host, alias] {
+            let description = state
+                .locked_pointer_description(pointer + 0x290, 0x40000)
+                .unwrap();
+            assert_eq!(description.size, 0x41000);
+            assert_eq!(description.accessible.len(), 1);
+            assert_eq!(description.accessible[0].handle, GPU_AGENT_BASE);
+            assert_eq!(
+                description.host_range(pointer + 0x290, 0x40000),
+                Some(host + 0x290)
+            );
         }
-        if let Some(mut memory) = runtime.memory_state.interop_allocations.remove(&key) {
-            if let Err(error) = memory.free() {
-                runtime.memory_state.interop_allocations.insert(key, memory);
-                return map_error(error);
+        assert_eq!(state.unlock_host(host), SUCCESS);
+        assert_eq!(
+            state
+                .locked_pointer_description(alias, 0x41000)
+                .unwrap()
+                .size,
+            0x41000
+        );
+        assert_eq!(state.unlock_host(host), SUCCESS);
+        assert!(state.locked_allocations.is_empty());
+    }
+
+    #[test]
+    fn same_alias_keeps_each_live_gpu_grant() {
+        let mut state = state();
+        let host = 0x10_0000;
+        let alias = 0x20_0000;
+        register(&mut state, host, alias, 0x41000, GPU_AGENT_BASE);
+        register(&mut state, host, alias, 0x1000, GPU_AGENT_BASE + 1);
+        for pointer in [host, alias] {
+            for (gpu, size) in [(GPU_AGENT_BASE, 0x41000), (GPU_AGENT_BASE + 1, 0x1000)] {
+                let description = state
+                    .locked_gpu_description(pointer + 0x80, 0x100, HsaAgent { handle: gpu })
+                    .unwrap();
+                assert_eq!(description.size, size);
+                assert_eq!(description.accessible.len(), 1);
+                assert_eq!(description.accessible[0].handle, gpu);
             }
+            assert!(
+                state
+                    .locked_gpu_description(
+                        pointer,
+                        0x41000,
+                        HsaAgent {
+                            handle: GPU_AGENT_BASE + 1
+                        },
+                    )
+                    .is_none()
+            );
         }
-        SUCCESS
-    })
+        assert_eq!(state.unlock_host(host), SUCCESS);
+        assert!(
+            state
+                .locked_gpu_description(
+                    alias,
+                    0x100,
+                    HsaAgent {
+                        handle: GPU_AGENT_BASE
+                    },
+                )
+                .is_some()
+        );
+        assert_eq!(state.unlock_host(host), SUCCESS);
+    }
+
+    #[test]
+    fn failed_final_unlock_retries_owners_and_keeps_rejecting_tombstones() {
+        let mut state = state();
+        let host = 0x10_0000;
+        let aliases = [0x20_0000, 0x30_0000, 0x40_0000];
+        for alias in aliases {
+            register(&mut state, host, alias, 0x1000, GPU_AGENT_BASE);
+        }
+        assert_eq!(state.unlock_host(host), SUCCESS);
+        assert_eq!(state.unlock_host(host), SUCCESS);
+        let mut attempted = Vec::new();
+        assert_eq!(
+            state.unlock_host_with(host, |memory| {
+                let alias = memory.description.agent_base;
+                attempted.push(alias);
+                if alias == aliases[1] {
+                    Err(ERROR)
+                } else {
+                    Ok(())
+                }
+            }),
+            ERROR
+        );
+        assert_eq!(attempted, aliases[..2]);
+        assert_eq!(state.reserve_host_lock(host).err(), Some(OUT_OF_RESOURCES));
+        for pointer in [host, aliases[0], aliases[1], aliases[2]] {
+            let description = state.locked_pointer_description(pointer, 1).unwrap();
+            assert_eq!(description.pointer_type, POINTER_TYPE_RESERVED_ADDR);
+            assert!(description.accessible.is_empty());
+        }
+
+        // A successfully freed VA can be reused by an unrelated registration.
+        let replacement_host = 0x50_0000;
+        register(
+            &mut state,
+            replacement_host,
+            aliases[0],
+            0x1000,
+            GPU_AGENT_BASE,
+        );
+        let replacement = state
+            .locked_pointer_description(aliases[0], 0x1000)
+            .unwrap();
+        assert_eq!(replacement.pointer_type, POINTER_TYPE_LOCKED);
+        assert_eq!(replacement.host_base, Some(replacement_host));
+
+        attempted.clear();
+        assert_eq!(
+            state.unlock_host_with(host, |memory| {
+                attempted.push(memory.description.agent_base);
+                Ok(())
+            }),
+            SUCCESS
+        );
+        assert_eq!(attempted, aliases[1..]);
+        assert!(state.locked_pointer_description(aliases[1], 1).is_none());
+        assert_eq!(state.unlock_host(replacement_host), SUCCESS);
+    }
+
+    #[test]
+    fn overlapping_host_ranges_with_distinct_starts_unlock_independently() {
+        let mut state = state();
+        register(&mut state, 0x10_0000, 0x30_0000, 0x41000, GPU_AGENT_BASE);
+        register(&mut state, 0x14_0000, 0x40_0000, 0x41000, GPU_AGENT_BASE);
+        assert_eq!(state.unlock_host(0x10_0000), SUCCESS);
+        assert!(state.locked_pointer_description(0x30_0000, 1).is_none());
+        assert_eq!(
+            state
+                .locked_pointer_description(0x40_0000, 0x41000)
+                .unwrap()
+                .host_base,
+            Some(0x14_0000)
+        );
+        assert_eq!(state.unlock_host(0x14_0000), SUCCESS);
+    }
+
+    #[test]
+    fn failed_unlock_does_not_hide_an_older_live_host_cover() {
+        let mut state = state();
+        register(&mut state, 0x10_0000, 0x30_0000, 0x41000, GPU_AGENT_BASE);
+        register(&mut state, 0x10_1000, 0x40_0000, 0x1000, GPU_AGENT_BASE);
+        assert_eq!(state.unlock_host_with(0x10_1000, |_| Err(ERROR)), ERROR);
+        let live = state.locked_pointer_description(0x10_1080, 0x100).unwrap();
+        assert_eq!(live.pointer_type, POINTER_TYPE_LOCKED);
+        assert_eq!(live.agent_base, 0x30_0000);
+        assert_eq!(live.host_range(0x10_1080, 0x100), Some(0x10_1080));
+        let retired = state.locked_pointer_description(0x40_0080, 0x100).unwrap();
+        assert_eq!(retired.pointer_type, POINTER_TYPE_RESERVED_ADDR);
+        assert_eq!(state.unlock_host(0x10_1000), SUCCESS);
+        assert_eq!(state.unlock_host(0x10_0000), SUCCESS);
+    }
+
+    #[test]
+    fn lock_count_overflow_is_rejected_before_registration() {
+        let mut state = state();
+        state
+            .host_locks
+            .insert(0x10_0000, HostLockState::Locked(usize::MAX));
+        assert_eq!(
+            state.reserve_host_lock(0x10_0000).err(),
+            Some(OUT_OF_RESOURCES)
+        );
+        assert!(state.locked_allocations.is_empty());
+    }
 }

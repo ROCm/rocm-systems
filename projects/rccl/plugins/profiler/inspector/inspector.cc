@@ -68,6 +68,7 @@ static bool ncclInspectorInit = false;
 bool enableNcclInspectorP2p = true;
 // Global flag: require kernel-based timing; discard events without it
 bool requireKernelTiming = true;
+bool useNcclSourcedTimings = false;
 bool inspectorIsDumpVerboseEnabled() {
   return enableNcclInspectorDumpVerbose;
 }
@@ -462,7 +463,9 @@ static bool ensureDir(char* workdir) {
     }
   } else {
     // Directory doesn't exist, try to create it
-    const mode_t mode = 0777;
+    // Never wider than 0755 (the umask can only narrow it), matching the 0644
+    // output files.
+    const mode_t mode = 0755;
     if (mkdir(workdir, mode) == 0) {
       return true; // Directory created successfully
     } else {
@@ -620,24 +623,44 @@ FILE* inspectorDumpThread::getOrCreateFileHandle(const char* deviceUuidStr,
     needsFlush = true;
   }
 
-  // Close existing handle if we need to flush (recreate file)
+  // Flush (clear) the file by truncating the handle we already hold. Reopening
+  // would re-run the ownership check on a file this process created, which
+  // fails on root_squash/all_squash exports where it is owned by nobody.
+  // If the path no longer names the inode we hold (unlinked or replaced), drop
+  // the handle and recreate the file below instead of writing to an orphan.
   if (needsFlush && deviceFlushEntries[flushIndex].fileHandle) {
-    fclose(deviceFlushEntries[flushIndex].fileHandle);
-    deviceFlushEntries[flushIndex].fileHandle = NULL;
+    FILE* fp = deviceFlushEntries[flushIndex].fileHandle;
+    struct stat heldSt, pathSt;
+    if (fstat(fileno(fp), &heldSt) != 0 || stat(filename, &pathSt) != 0 ||
+        heldSt.st_dev != pathSt.st_dev || heldSt.st_ino != pathSt.st_ino) {
+      fclose(fp);
+      deviceFlushEntries[flushIndex].fileHandle = NULL;
+    }
+  }
+  if (needsFlush && deviceFlushEntries[flushIndex].fileHandle) {
+    FILE* fp = deviceFlushEntries[flushIndex].fileHandle;
+    if (fflush(fp) != 0 || ftruncate(fileno(fp), 0) != 0) {
+      WARN_INSPECTOR("NCCL Inspector: Failed to truncate Prometheus file %s: %s",
+                     filename, strerror(errno));
+      fclose(fp);
+      deviceFlushEntries[flushIndex].fileHandle = NULL;
+      return NULL;
+    }
+    rewind(fp);
+    deviceFlushEntries[flushIndex].lastFlushTime = currentTime;
+    TRACE_INSPECTOR("NCCL Inspector: Flushed Prometheus file %s", filename);
   }
 
   // Open/create file if needed
   if (!deviceFlushEntries[flushIndex].fileHandle) {
     // Create file if flushing, otherwise append
-    const char* mode = needsFlush ? "w" : "a";
-    FILE* file = fopen(filename, mode);
+    FILE* file = jsonOpenOutputFile(filename, /*append=*/!needsFlush);
 
     if (!file) {
-      INFO_INSPECTOR("NCCL Inspector: Failed to open Prometheus file %s", filename);
+      WARN_INSPECTOR("NCCL Inspector: Failed to open Prometheus file %s: %s", filename,
+                     strerror(errno));
       return NULL;
     }
-
-    chmod(filename, 0777);
 
     deviceFlushEntries[flushIndex].fileHandle = file;
 
@@ -728,10 +751,10 @@ inspectorResult_t inspectorDumpThread::inspectorStateDumpJSON(const char* output
     snprintf(tmp, sizeof(tmp), "%s/%s-pid%d.log", output_root, hostname, getpid());
     jsonResult_t result = jsonInitFileOutput(&jfo, tmp);
     if (jsonSuccess != result) {
-      INFO_INSPECTOR("Cannot open %s for writing: %s", tmp, jsonErrorString(result));
+      INFO_INSPECTOR("Cannot open %s for writing: %s (%s)", tmp,
+                     jsonErrorString(result), strerror(errno));
       return inspectorFileOpenError;
     }
-    chmod(tmp, 0666);
   }
 
   if (jfo != nullptr) {
@@ -955,6 +978,7 @@ static void showInspectorEnvVars() {
   } envVars[] = {
     {"NCCL_INSPECTOR_ENABLE", getenv("NCCL_INSPECTOR_ENABLE"), "0", "Enable/disable inspector plugin"},
     {"NCCL_INSPECTOR_ENABLE_P2P", getenv("NCCL_INSPECTOR_ENABLE_P2P"), "1", "Enable/disable P2P tracking"},
+    {"NCCL_INSPECTOR_NCCL_SOURCED_TIMINGS", getenv("NCCL_INSPECTOR_NCCL_SOURCED_TIMINGS"), "1", "Use NCCL-stamped event timestamps (v8 profiler interface) instead of plugin host clocks; set 0 to fall back to plugin host clocks"},
     {"NCCL_INSPECTOR_DUMP_THREAD_ENABLE", getenv("NCCL_INSPECTOR_DUMP_THREAD_ENABLE"), "1", "Enable/disable dump thread"},
     {"NCCL_INSPECTOR_DUMP_THREAD_INTERVAL_MICROSECONDS", getenv("NCCL_INSPECTOR_DUMP_THREAD_INTERVAL_MICROSECONDS"), "-1", "Dump interval in microseconds (-1 = disabled/dump only at teardown, 0 = continuous, >0 = periodic)"},
     {"NCCL_INSPECTOR_DUMP_DIR", getenv("NCCL_INSPECTOR_DUMP_DIR"), "(auto-generated)", "Output directory for inspector logs"},
@@ -1080,6 +1104,23 @@ static void initKernelTimingFromEnv() {
   const char* str = getenv("NCCL_INSPECTOR_REQUIRE_KERNEL_TIMING");
   int val = str ? atoi(str) : 1;
   requireKernelTiming = val != 0;
+}
+
+/*
+ * Description:
+ *
+ *   Initializes the NCCL-sourced timings opt-in from the environment.
+ *   When enabled, the plugin asks NCCL (through the v8 profiler config)
+ *   to stamp event timestamps, and uses them in place of its own host
+ *   clock reads. Off by default because it makes NCCL run a periodic
+ *   GPU clock calibration on the profiler thread.
+ *
+ * Return:
+ *   None.
+ */
+static void initNcclSourcedTimingsFromEnv() {
+  const char* str = getenv("NCCL_INSPECTOR_NCCL_SOURCED_TIMINGS");
+  useNcclSourcedTimings = str ? (atoi(str) != 0) : true;
 }
 
 /*
@@ -1217,6 +1258,7 @@ inspectorResult_t inspectorGlobalInit(int rank) {
   INS_CHK(inspectorGlobalStateInit());
   initP2pTrackingFromEnv();
   initKernelTimingFromEnv();
+  initNcclSourcedTimingsFromEnv();
   INS_CHK(inspectorEventPoolInitFromEnv());
   INS_CHK(initDumpThreadFromEnv());
   return inspectorSuccess;
@@ -1777,6 +1819,7 @@ void inspectorUpdateCollPerf(struct inspectorCompletedOpInfo *completedOp,
     calculateMaxKernelExecTimeUsecs(collInfo, &completedOp->timingSource);
   completedOp->algo = collInfo->algo;
   completedOp->proto = collInfo->proto;
+  completedOp->userTag = collInfo->userTag;
   completedOp->evtTrk = collInfo->collEvtTrk;
 }
 
@@ -1863,6 +1906,7 @@ void inspectorUpdateP2pPerf(struct inspectorCompletedOpInfo *completedOp,
       ? p2pInfo->tsCompletedUsec : inspectorGetTime();
   completedOp->msgSizeBytes = p2pInfo->msgSizeBytes;
   completedOp->peer = p2pInfo->peer;
+  completedOp->userTag = p2pInfo->userTag;
   completedOp->execTimeUsecs =
     calculateMaxKernelExecTimeUsecsP2p(p2pInfo, &completedOp->timingSource);
   completedOp->evtTrk = p2pInfo->p2pEvtTrk;

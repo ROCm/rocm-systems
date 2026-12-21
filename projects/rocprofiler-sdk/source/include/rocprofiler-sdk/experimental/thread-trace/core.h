@@ -42,7 +42,7 @@ ROCPROFILER_EXTERN_C_INIT
  */
 typedef enum rocprofiler_thread_trace_parameter_type_t
 {
-    ROCPROFILER_THREAD_TRACE_PARAMETER_TARGET_CU = 0,       ///< Select the Target CU or WGP
+    ROCPROFILER_THREAD_TRACE_PARAMETER_TARGET_CU = 0,       ///< Target CU or WGP. Negative: auto
     ROCPROFILER_THREAD_TRACE_PARAMETER_SHADER_ENGINE_MASK,  ///< Bitmask of shader engines.
     ROCPROFILER_THREAD_TRACE_PARAMETER_BUFFER_SIZE,         ///< Size of combined GPU buffer for ATT
     ROCPROFILER_THREAD_TRACE_PARAMETER_SIMD_SELECT,        ///< Bitmask (GFX9) or ID (Navi) of SIMDs
@@ -59,9 +59,11 @@ typedef enum rocprofiler_thread_trace_parameter_type_t
                                                      ///< producer/consumer pipeline. 0 (default)
                                                      ///< and 1 = single buffer mode (synchronous,
                                                      ///< no async copy). 2 is not allowed. Values
-                                                     ///< >= 3 enable the async copy pipeline and
-                                                     ///< require a single shader engine.
+                                                     ///< >= 3 enable the async copy pipeline.
     ROCPROFILER_THREAD_TRACE_PARAMETER_RESOURCE_MODE,
+    ROCPROFILER_THREAD_TRACE_PARAMETER_EXEC_MASK_TRACE,  ///< Enable exec mask population count
+                                                         ///< tracking on gfx12+. Zero (default)
+                                                         ///< disables; nonzero enables.
     ROCPROFILER_THREAD_TRACE_PARAMETER_LAST
 
     /// @var ROCPROFILER_THREAD_TRACE_PARAMETER_RESOURCE_MODE

@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 /// @file event_queue.h
-/// @brief Event descriptors, priority queues, and cross-partition queues for the simulation engine.
+/// @brief Priority queues and cross-partition queues for the simulation engine.
 
 #pragma once
 
+#include "simdojo/sim/event.h"
 #include "simdojo/sim/message.h"
 #include "simdojo/sim/sim_types.h"
 
@@ -17,72 +18,10 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 namespace simdojo {
-
-/// @brief Type of simulation event.
-///
-/// @details Numeric order determines priority at the same tick: smaller value = higher
-/// priority. SIM_EXIT is last so that all real events at max_ticks fire first.
-enum class EventType : uint8_t {
-  TIMER_CALLBACK,  ///< A scheduled timer/tick callback.
-  MESSAGE_ARRIVAL, ///< A message arrived at a port.
-  SIM_EXIT,        ///< Simulation exit sentinel (lowest priority).
-};
-
-class Component;
-
-/// @brief Callback type for event handling.
-using EventHandler = std::function<void(Tick, Message *)>;
-
-/// @brief A reusable simulation event descriptor.
-///
-/// @details Events are long-lived objects owned by Ports, Components,
-/// or the SimulationEngine. They hold a target component, event type, and
-/// handler callback. Per-firing state (timestamp, message payload) is stored
-/// in EventQueueEntry, not in the Event itself. The same Event object can
-/// appear in the event queue multiple times at different timestamps.
-class Event {
-public:
-  /// @brief Construct an event.
-  /// @param target Component that will process this event.
-  /// @param type Category of event (determines processing priority).
-  /// @param handler Optional callback invoked when the event executes.
-  Event(Component *target, EventType type, EventHandler handler = nullptr)
-      : target_(target), type_(type), handler_(std::move(handler)) {}
-  virtual ~Event() = default;
-
-  /// @brief Execute the event's handler with the given firing context.
-  /// @param timestamp The simulation tick at which this firing occurs.
-  /// @param message Optional message payload for this firing.
-  virtual void execute(Tick timestamp, Message *message) {
-    assert(handler_ && "execute() called on event with no handler");
-    handler_(timestamp, message);
-  }
-
-  /// @brief Set the event handler callback.
-  /// @param h New handler to assign.
-  void set_handler(EventHandler h) { handler_ = std::move(h); }
-
-  /// @brief Check whether a handler is registered.
-  /// @retval true A handler is assigned.
-  /// @retval false No handler is assigned.
-  bool has_handler() const { return handler_ != nullptr; }
-
-  /// @brief Return the target component.
-  /// @returns Pointer to the component that processes this event.
-  Component *target() const { return target_; }
-
-  /// @brief Return the event type.
-  /// @returns The EventType category.
-  EventType type() const { return type_; }
-
-private:
-  Component *const target_; ///< Component that processes this event.
-  EventType type_;          ///< Event category / priority class.
-  EventHandler handler_;    ///< Callback invoked on execute().
-};
 
 /// @brief A single entry in the event priority queue.
 ///
@@ -99,10 +38,12 @@ public:
   /// @brief Greater-than for min-heap ordering: smallest timestamp first,
   /// then event type priority, then sequence number.
   bool operator>(const EventQueueEntry &other) const {
-    if (timestamp != other.timestamp)
+    if (timestamp != other.timestamp) {
       return timestamp > other.timestamp;
-    if (event->type() != other.event->type())
+    }
+    if (event->type() != other.event->type()) {
       return event->type() > other.event->type();
+    }
     return sequence > other.sequence;
   }
 };
@@ -133,6 +74,22 @@ public:
     std::ranges::push_heap(entries, std::greater<>{});
   }
 
+  /// @brief Bring forward a timer with exactly one local firing. It takes
+  /// the same tie priority as a new request at the earlier time.
+  /// @details Only preemption searches the heap. Keeping the original
+  /// entry would advance engine time even if the old callback did no work.
+  void bring_forward(Event *timer, Tick timestamp) {
+    const auto it = std::ranges::find(local_entries_, timer, &EventQueueEntry::event);
+    assert(it != local_entries_.end() && timer->type() == EventType::TIMER_CALLBACK);
+    assert(timestamp <= it->timestamp);
+    if (timestamp == it->timestamp)
+      return;
+    it->timestamp = timestamp;
+    it->sequence = next_sequence_++;
+    // Only the path toward the root can violate heap order after a decrease.
+    std::push_heap(local_entries_.begin(), it + 1, std::greater<>{});
+  }
+
   /// @brief Dequeue and return the earliest entry.
   /// @returns The EventQueueEntry with the smallest timestamp.
   EventQueueEntry pop() {
@@ -151,8 +108,9 @@ public:
     const EventQueueEntry &asynchronous = asynchronous_entries_.front();
     if (!has_same_priority(local, asynchronous)) {
       consecutive_async_events_ = 0;
-      if (asynchronous > local)
+      if (asynchronous > local) {
         return pop_from(local_entries_);
+      }
       return pop_from(asynchronous_entries_);
     }
 
@@ -166,11 +124,11 @@ public:
   }
 
   /// @brief Peek at the earliest entry's timestamp without removing it.
-  /// @returns Timestamp of the next entry, or TICK_MAX if empty.
+  /// @returns Timestamp of the next entry, or kMaxTick if empty.
   Tick next_event_time() const {
-    Tick local_time = local_entries_.empty() ? TICK_MAX : local_entries_.front().timestamp;
+    Tick local_time = local_entries_.empty() ? kMaxTick : local_entries_.front().timestamp;
     Tick asynchronous_time =
-        asynchronous_entries_.empty() ? TICK_MAX : asynchronous_entries_.front().timestamp;
+        asynchronous_entries_.empty() ? kMaxTick : asynchronous_entries_.front().timestamp;
     return std::min(local_time, asynchronous_time);
   }
 
@@ -182,6 +140,20 @@ public:
   /// @brief Return the number of enqueued entries.
   /// @returns Current queue size.
   size_t size() const { return local_entries_.size() + asynchronous_entries_.size(); }
+
+  /// @brief Check whether a specific event is the queue's only entry.
+  /// @param event Event identity to match.
+  /// @retval true The queue contains exactly one entry for @p event.
+  /// @retval false The queue is empty or contains any other entry.
+  bool contains_only(const Event *event) const {
+    if (size() != 1) {
+      return false;
+    }
+    if (!local_entries_.empty()) {
+      return local_entries_.front().event == event;
+    }
+    return asynchronous_entries_.front().event == event;
+  }
 
   /// @brief Return the last processed tick (set by the engine).
   /// @returns The current tick value.
@@ -240,8 +212,9 @@ public:
       std::lock_guard<util::Spinlock> guard(lock_);
       drain_buf_.swap(entries_);
     }
-    for (auto &e : drain_buf_)
+    for (auto &e : drain_buf_) {
       local_queue.push(std::move(e));
+    }
     size_t count = drain_buf_.size();
     drain_buf_.clear(); // Clear but keep capacity for reuse.
     return count;

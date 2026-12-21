@@ -35,7 +35,6 @@ namespace rdc {
 RdciPolicySubSystem::RdciPolicySubSystem() : policy_ops_(POLICY_UNKNOWN), is_group_id_set(false) {}
 
 void RdciPolicySubSystem::parse_cmd_opts(int argc, char** argv) {
-  const int HOST_OPTIONS = 1000;
   const int POLICY_OPTION_GET = 1001;
   const int POLICY_OPTION_CLEAR = 1002;
   const int POLICY_OPTION_REG = 1003;
@@ -56,57 +55,28 @@ void RdciPolicySubSystem::parse_cmd_opts(int argc, char** argv) {
 
   while ((opt = getopt_long(argc, argv, "hucr:M:T:P:A:g:", long_options, &option_index)) != -1) {
     switch (opt) {
-      case HOST_OPTIONS:
-        ip_port_ = optarg;
-        break;
       case 'h':
         policy_ops_ = POLICY_HELP;
         break;
-      case 'u':
-        use_auth_ = false;
-        break;
       case 'M':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The field max page needs to be a number");
-        }
-
-        options_.insert({POLICY_OPT_MAX_PAGE, std::stoi(optarg)});
+        options_.insert(
+            {POLICY_OPT_MAX_PAGE, number_arg("The field max page needs to be a number")});
         policy_ops_ = POLICY_SET;
         break;
       case 'T':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The field temp needs to be a number");
-        }
-
-        options_.insert({POLICY_OPT_TEMP, std::stoi(optarg)});
+        options_.insert({POLICY_OPT_TEMP, number_arg("The field temp needs to be a number")});
         policy_ops_ = POLICY_SET;
         break;
       case 'P':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The field power needs to be a number");
-        }
-
-        options_.insert({POLICY_OPT_POWER, std::stoi(optarg)});
+        options_.insert({POLICY_OPT_POWER, number_arg("The field power needs to be a number")});
         policy_ops_ = POLICY_SET;
         break;
       case 'A':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The field action needs to be a number");
-        }
-
-        options_.insert({POLICY_OPT_ACTION, std::stoi(optarg)});
+        options_.insert({POLICY_OPT_ACTION, number_arg("The field action needs to be a number")});
         policy_ops_ = POLICY_SET;
         break;
       case 'g':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The field group id needs to be a number");
-        }
-        group_id_ = std::stoi(optarg);
+        group_id_ = number_arg("The field group id needs to be a number");
         is_group_id_set = true;
         break;
       case POLICY_OPTION_GET:
@@ -119,8 +89,7 @@ void RdciPolicySubSystem::parse_cmd_opts(int argc, char** argv) {
         policy_ops_ = POLICY_REGISTER;
         break;
       default:
-        show_help();
-        throw RdcException(RDC_ST_BAD_PARAMETER, "Unknown command line options");
+        parse_common_opt(opt);
     }
   }
   if (policy_ops_ == POLICY_HELP) {
@@ -130,6 +99,20 @@ void RdciPolicySubSystem::parse_cmd_opts(int argc, char** argv) {
   if (is_group_id_set == false) {
     show_help();
     throw RdcException(RDC_ST_BAD_PARAMETER, "Need to specify the group id to notify");
+  }
+
+  // A set takes one condition: rdc_policy_t holds one
+  if (policy_ops_ == POLICY_SET) {
+    const size_t conditions = options_.size() - options_.count(POLICY_OPT_ACTION);
+    if (conditions == 0) {
+      show_help();
+      throw RdcException(RDC_ST_BAD_PARAMETER, "Need a condition to set: --max, --temp or --power");
+    }
+    if (conditions > 1) {
+      show_help();
+      throw RdcException(RDC_ST_BAD_PARAMETER,
+                         "Set one condition per command: --max, --temp or --power");
+    }
   }
 
   // Set default action to 0
@@ -218,10 +201,12 @@ void RdciPolicySubSystem::set_terminating(int sig) {
 
 void RdciPolicySubSystem::process() {
   rdc_status_t result = RDC_ST_OK;
-  rdc_policy_t policy;
+  rdc_policy_t policy = {};
   rdc_policy_t policies[RDC_MAX_POLICY_SETTINGS];
 
   switch (policy_ops_) {
+    case POLICY_HELP:
+      return;  // parse_cmd_opts() printed it
     case POLICY_SET: {
       if (!is_group_id_set) {
         show_help();
@@ -255,6 +240,9 @@ void RdciPolicySubSystem::process() {
       if (result == RDC_ST_NOT_SUPPORTED) {
         std::cout << "GPU NO SUPPORT SET " << condition_type_to_str(policy.condition.type) << "\n";
       }
+      if (result != RDC_ST_OK) {
+        throw RdcException(result, rdc_status_string(result));
+      }
       break;
     }
 
@@ -265,6 +253,16 @@ void RdciPolicySubSystem::process() {
       }
       uint32_t count = 0;
       result = rdc_policy_get(rdc_handle_, group_id_, &count, policies);
+      // A group whose policies were all deleted keeps an empty list: it has none either.
+      if (result == RDC_ST_OK && count == 0) {
+        result = RDC_ST_NOT_FOUND;
+      }
+      if (result == RDC_ST_NOT_FOUND) {
+        // No failure, as for --clear
+        std::cout << "No policy is set on GPU group " << group_id_ << std::endl;
+        result = RDC_ST_OK;
+        break;
+      }
       if (result == RDC_ST_OK) {
         std::cout << "Policy information \n";
         std::cout << "+------------------------+"
@@ -330,16 +328,34 @@ void RdciPolicySubSystem::process() {
       break;
     }
     case POLICY_CLEAR: {
+      // RDC_ST_NOT_FOUND: the group has no policy of that condition type
+      bool cleared = false;
       for (uint32_t cond = RDC_POLICY_COND_FIRST; cond <= RDC_POLICY_COND_LAST; cond++) {
         rdc_policy_condition_type_t condition_type = static_cast<rdc_policy_condition_type_t>(cond);
         result = rdc_policy_delete(rdc_handle_, group_id_, condition_type);
+        if (result == RDC_ST_OK) {
+          cleared = true;
+        } else if (result != RDC_ST_NOT_FOUND) {
+          break;
+        }
       }
-      std::cout << "Policy is cleared on GPU group " << group_id_ << std::endl;
+      if (result != RDC_ST_OK && result != RDC_ST_NOT_FOUND) {
+        break;
+      }
+      if (cleared) {
+        std::cout << "Policy is cleared on GPU group " << group_id_ << std::endl;
+      } else {
+        std::cout << "No policy is set on GPU group " << group_id_ << std::endl;
+      }
+      result = RDC_ST_OK;
       break;
     }
     default:
       throw RdcException(RDC_ST_BAD_PARAMETER, "Unknown command");
       break;
+  }
+  if (result != RDC_ST_OK) {
+    throw RdcException(result, rdc_status_string(result));
   }
 }
 }  // namespace rdc

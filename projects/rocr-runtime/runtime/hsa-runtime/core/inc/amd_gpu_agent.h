@@ -45,11 +45,13 @@
 #ifndef HSA_RUNTIME_CORE_INC_AMD_GPU_AGENT_H_
 #define HSA_RUNTIME_CORE_INC_AMD_GPU_AGENT_H_
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
 #include <vector>
+#include <deque>
 #include <list>
 #include <map>
 
@@ -72,6 +74,7 @@
 namespace rocr {
 namespace AMD {
 class MemoryRegion;
+class BlitSdmaBase;
 
 typedef ScratchCache::ScratchInfo ScratchInfo;
 
@@ -241,8 +244,6 @@ class GpuAgent : public GpuAgentInt {
 
   uint16_t GetMicrocodeVersion() const;
 
-  uint16_t GetSdmaMicrocodeVersion() const;
-
   // @brief Assembles SP3 shader source into ISA or AQL code object.
   //
   // @param [in] src_sp3 SP3 shader source text representation.
@@ -254,6 +255,10 @@ class GpuAgent : public GpuAgentInt {
 
   void AssembleShader(const char* func_name, AssembleTarget assemble_target, void*& code_buf,
                       size_t& code_buf_size) const;
+
+  // @brief Whether a precompiled shader named func_name exists for this agent's ISA.
+  // @param [in] func_name Name of the shader, as passed to AssembleShader.
+  bool IsShaderAvailable(const char* func_name) const;
 
   // @brief Frees code object created by AssembleShader.
   //
@@ -304,6 +309,10 @@ class GpuAgent : public GpuAgentInt {
   hsa_status_t DmaPreferredEngine(core::Agent& dst_agent, core::Agent& src_agent,
                                   uint32_t* recommended_ids_mask) override;
 
+  // @brief Override from core::Agent.
+  hsa_status_t QueryPreferredEngine(core::Agent& dst_agent, core::Agent& src_agent,
+                                    uint32_t* recommended_ids_mask) override;
+
   // @brief Pick the k-th engine (wrapping) from a preferred-engine mask.
   // Returns a blit object index (1-indexed, suitable for GetBlitObject), or 0
   // if mask is empty. Rotation is driven by the caller-supplied index (e.g. the
@@ -319,16 +328,32 @@ class GpuAgent : public GpuAgentInt {
     return rocr::os::Ffs(m);
   }
 
+  // @brief First idle engine in a preferred-engine mask, else 0.
+  inline uint32_t FirstFreeSdmaEngine(uint32_t engine_mask) {
+    for (uint32_t m = engine_mask; m; m &= m - 1) {
+      const uint32_t idx = rocr::os::Ffs(m);
+      if (DmaEngineIsFree(idx)) return idx;
+    }
+    return 0;
+  }
+
   // @brief Override from core::Agent.
   hsa_status_t DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
                             uint32_t num_ops,
                             std::vector<core::Signal*>& dep_signals) override;
 
   // @brief Override from core::Agent.
+  hsa_status_t PlanDmaCopyBatch(const hsa_amd_memory_copy_op_t* ops, uint32_t num_ops,
+                                std::vector<core::Signal*>& dep_signals) override;
+
+  // @brief Override from core::Agent.
+  // @p peer_agent, if not null, is the GPU every rect is copied to; a copy with a peer in the
+  // same hive runs on the SDMA engine recommended for that peer, as DmaCopy does.
   hsa_status_t DmaCopyRect(const hsa_amd_memory_copy_rect_ptr_t* srcs,
                            const hsa_amd_memory_copy_rect_ptr_t* dsts, const hsa_dim3_t* ranges,
                            uint16_t num_rects, hsa_amd_copy_direction_t dir,
-                           std::vector<core::Signal*>& dep_signals, core::Signal& out_signal);
+                           std::vector<core::Signal*>& dep_signals, core::Signal& out_signal,
+                           core::Agent* peer_agent = nullptr);
 
   // @brief Override from core::Agent.
   hsa_status_t DmaFill(void* ptr, uint32_t value, size_t count) override;
@@ -472,6 +497,9 @@ class GpuAgent : public GpuAgentInt {
   __forceinline bool HostAtomicsSupported() const { return xgmi_cpu_gpu_; }
   /// @brief The CP firmware consumes completion signal handle hints.
   bool SignalHintsSupported() const;
+  /// @brief The agent executes hsa_amd_ext_kernel_dispatch_packet_t: natively (gfx12.5), or
+  /// with CP firmware that reports AMD_QUEUE_CAPS_CP_EXT_KERNEL_DISPATCH.
+  bool ExtendedAqlDispatchSupported() const;
   /// @brief Is large BAR support enabled for this GPU.
   __forceinline bool LargeBarEnabled() const { return large_bar_enabled_; }
 
@@ -523,9 +551,11 @@ class GpuAgent : public GpuAgentInt {
       case 9:
         switch (supported_isas()[0]->GetMinorVersion()) {
           case 4:
-            return (properties_.EngineId.ui32.uCode >= GFX94X_MIN_CP_FW_VERSION_REQUIRED);
+            return (properties_.uCodeEngineVersions.uCodeCompute >=
+                    GFX94X_MIN_CP_FW_VERSION_REQUIRED);
           case 5:
-            return (properties_.EngineId.ui32.uCode >= GFX95X_MIN_CP_FW_VERSION_REQUIRED);
+            return (properties_.uCodeEngineVersions.uCodeCompute >=
+                    GFX95X_MIN_CP_FW_VERSION_REQUIRED);
           default:
             break;
         }
@@ -589,6 +619,10 @@ class GpuAgent : public GpuAgentInt {
   /// @brief Remove a destroyed AQL queue from agent-owned tracking.
   void UnregisterAqlQueue(core::Queue* queue);
 
+  /// @brief Warn once per agent that no second-level trap handler is bound.
+  /// Called from queue creation, not from agent init.
+  void WarnIfNoSecondLevelTrapHandler();
+
   /// @brief Check if the accelerator is ready to be used.
   /// @return HSA_STATUS_SUCCESS if the accelerator is ready, HSA_STATUS_ERROR_RESOURCE_NOT_READY otherwise.
   hsa_status_t CheckAcceleratorReadiness();
@@ -633,6 +667,43 @@ class GpuAgent : public GpuAgentInt {
 
   // @brief Update ::t1_ tick count.
   void SyncClocks();
+
+  // @brief True if a packet's raw start/end ticks are set and do not predate t0_,
+  // after removing any packet-clock epoch offset.
+  bool RawTsValid(uint64_t start, uint64_t end);
+
+  // @brief Return the packet-clock epoch offset, asking the driver to establish it
+  // from @p raw_tick if not yet latched.  Acquires t1_lock_.
+  int64_t ClockEpochOffset(uint64_t raw_tick);
+
+  // @brief Body of ClockEpochOffset; the caller must already hold t1_lock_.  Also
+  // called from the scalar TranslateTime path (which holds the lock) so scalar
+  // conversions establish the offset too.
+  int64_t ClockEpochOffsetLocked(uint64_t raw_tick);
+
+  // @brief Packet-clock epoch offset to subtract from @p tick before
+  // interpolation, resolving it from the platform's detection path.  Assumes
+  // ::t1_lock_ is held.
+  int64_t EpochOffsetForTickLocked(uint64_t tick);
+
+  // @brief Re-synchronize the correlated clock pair if @p tick lies beyond the
+  // bound within which extrapolation from that pair stays accurate.  At most
+  // one re-synchronization is performed: if the tick is still out of bounds
+  // afterwards the GPU tick itself disagrees with the CPU clock, and further
+  // syncing cannot bring it into range.  Assumes ::t1_lock_ is held.
+  void SyncClocksForTick(uint64_t tick);
+
+  // @brief Translate a GPU tick to a system tick using the current correlated
+  // clock pair, without re-synchronizing it.  Assumes ::t1_lock_ is held and
+  // that any packet-clock epoch offset has already been removed from @p tick.
+  // Keeping the pair fixed is what lets two ticks translated back to back share
+  // one calibration, so an interval measured across them cannot invert.
+  uint64_t TranslateTimeLocked(uint64_t tick);
+
+  // @brief Translate a start/end GPU tick pair against a single correlated
+  // clock pair, under one hold of ::t1_lock_.
+  void TranslateTimePair(uint64_t start_tick, uint64_t end_tick, uint64_t& start_out,
+                         uint64_t& end_out);
 
   // @brief Binds the second-level trap handler to this node.
   void BindTrapHandler();
@@ -712,9 +783,11 @@ class GpuAgent : public GpuAgentInt {
 
   lazy_ptr<core::Queue> queues_[QueueCount];
 
-  // @brief Hint support is read from the utility queue's caps once, on first query.
-  mutable std::once_flag signal_hints_once_;
-  mutable bool signal_hints_supported_ = false;
+  // @brief The CP firmware's capabilities, read from the utility queue's caps once, on first
+  // query.
+  uint32_t CpFirmwareCaps() const;
+  mutable std::once_flag cp_caps_once_;
+  mutable uint32_t cp_caps_ = 0;
 
   // @brief Mutex to protect the update to coherency type.
   std::mutex coherency_lock_;
@@ -725,23 +798,29 @@ class GpuAgent : public GpuAgentInt {
   // @brief Mutex to protect access to ::t1_.
   std::mutex t1_lock_;
 
-  // @brief Mutex to protect access to blit objects.
-  std::mutex blit_lock_;
-
   // @brief Mutex to protect sdma gang submissions.
   std::mutex sdma_gang_lock_;
 
-  // @brief GPU tick on initialization.
+  // @brief Internal batch wait/signal chain signals, last one is the SDMA retire fence.
+  std::mutex ws_retire_lock_;
+  std::deque<std::array<core::Signal*, 3>> ws_retire_;
+
+  // @brief GPU tick on initialization.  Set once at construction and never
+  // modified afterwards, so lock-free reads (e.g. in RawTsValid) are safe.
   HsaClockCounters t0_;
 
   HsaClockCounters t1_;
 
   double historical_clock_ratio_;
 
-  // @brief Offset (in GPU ticks) between AQL dispatch timestamp clock and
-  // D3DKMTQueryClockCalibration GPU clock.  Non-zero on Windows where the two
-  // GPU clock domains share frequency but differ in epoch.  Computed on first
-  // TranslateTime call; zero on Linux (clocks match).
+  // @brief Offset (in GPU ticks) between the packet timestamp clock and the
+  // GPUClockCounter from GetClockCounters.  Non-zero on Windows and WSL (DXG),
+  // where the two GPU clock domains share frequency but differ in epoch (AQL
+  // ahead of the calibration on Windows, behind it on WSL).  Detected from the
+  // first translated timestamp that proves a mismatch (on Linux builds, by
+  // Driver::GetTimestampEpochOffset); zero on native Linux / KFD (clocks match).
+  // Sign follows the mismatch direction: positive on Windows (AQL leads the
+  // calibration), negative on WSL/DXG (AQL lags it).
   int64_t gpu_clock_offset_;
 
   // @brief s_memrealtime nominal clock frequency
@@ -768,6 +847,13 @@ class GpuAgent : public GpuAgentInt {
   void* trap_code_buf_;
 
   size_t trap_code_buf_size_;
+
+  // @brief Set by BindTrapHandler when no trap handler could be bound because the
+  // driver does not report support for exception debugging.
+  bool trap_handler_unavailable_ = false;
+
+  // @brief Limits WarnIfNoSecondLevelTrapHandler to one message per agent.
+  std::atomic<bool> queue_exception_warned_{false};
 
   // @brief Mappings from doorbell index to queue, for trap handler.
   // Correlates with output of s_sendmsg(MSG_GET_DOORBELL) for queue identification.
@@ -831,6 +917,14 @@ class GpuAgent : public GpuAgentInt {
   // caller must hold scratch_lock_.
   void ReleaseScratch(void* base, size_t size, bool large);
 
+  // Whether blit creation would place this agent's copies on an SDMA engine.
+  // Extracted from the blit-creation lambda so a capability query can answer
+  // the same question without instantiating a blit.
+  bool PrefersSdmaBlit() const;
+
+  // Destination ceiling reported by HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS.
+  uint32_t MaxBroadcastDestinations() const;
+
   // Broadcast copy: copies op.src to each destination in op.dst_list.
   // Uses HW broadcast for transfers < 1 MB when supported; otherwise falls
   // back to prologue/body/epilogue fan-out across available SDMA engines.
@@ -845,17 +939,46 @@ class GpuAgent : public GpuAgentInt {
       const hsa_amd_memory_copy_op_t& op,
       std::vector<core::Signal*>& dep_signals);
 
-  // SDMA-disabled shader-blit fallback for a single DmaCopyBatch op.  Selects
-  // the blit shader based on op type: plain LINEAR uses the BlitDevToDev linear
-  // copy shader (one entry at a time).  Broadcast/swap/indirect have no shader
-  // equivalent yet and are rejected until those shaders are added.
+  // Frees batch wait/signal chains whose retire fence has fired, or all of them.
+  void RetireWaitSignalChains(bool all);
+
+  // Validates engine_offset for this copy and redirects same-GPU copies to the shader blit.
+  hsa_status_t ResolveDmaEngine(core::Agent& dst_agent, core::Agent& src_agent,
+                                bool force_copy_on_sdma, int* engine_offset);
+
+  // True when DmaCopyBatch serves @p op through DmaCopyBatchFallback.
+  bool BatchOpUsesShaderFallback(const hsa_amd_memory_copy_op_t& op);
+
+  // True when a swap op with SDMA enabled is still served by the swap shader blit.
+  bool SwapUsesShaderBlit();
+
+  // Plans the swap shader blit of @p op behind @p num_deps dependency signals.
+  hsa_status_t PlanSwapShaderBlit(const hsa_amd_memory_copy_op_t& op, size_t num_deps);
+
+  // Derives the direction and single-peer agent a RECT op would use, the same way
+  // DmaCopyBatch does for the RECT case.
+  void RectOpRoute(const hsa_amd_memory_copy_op_t& op, hsa_amd_copy_direction_t* dir,
+                   core::Agent** peer);
+
+  // Picks the engine DmaCopyRect would use for @p dir / @p peer_agent, creating it if needed.
+  // Called during planning so a blit that falls back to a kernel blit is built before any
+  // op of the batch is reserved.
+  lazy_ptr<core::Blit>& RectBlit(hsa_amd_copy_direction_t dir, core::Agent* peer_agent);
+
+  // Plans DmaCopyBatchFallback for @p op on the engaged blit queue budget. Waits for
+  // @p dep_signals on the host for a LINEAR op, as the fallback does.
+  hsa_status_t PlanDmaCopyBatchFallback(const hsa_amd_memory_copy_op_t& op,
+                                        std::vector<core::Signal*>& dep_signals);
+
+  // SDMA-disabled shader-blit fallback for a single DmaCopyBatch op.  LINEAR,
+  // swap and broadcast use their own blit shaders; indirect/rect have no shader
+  // equivalent and are rejected.
   hsa_status_t DmaCopyBatchFallback(
       const hsa_amd_memory_copy_op_t& op,
       std::vector<core::Signal*>& dep_signals);
 
-  // Linear swap: exchanges the contents of src and dst buffers.
-  // Only supported on gfx94X / gfx95X.  Uses DmaCopyFanOutOp with
-  // HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP.
+  // Linear swap: exchanges the contents of src and dst buffers.  Uses the SDMA
+  // swap sub-op where the engine has one, else the swap shader blit.
   hsa_status_t DmaCopySwap(
       const hsa_amd_memory_copy_op_t& op,
       std::vector<core::Signal*>& dep_signals);
@@ -888,7 +1011,37 @@ class GpuAgent : public GpuAgentInt {
       const hsa_agent_t* dst_agent_list,
       const size_t* size_list,
       uint32_t coord_engine = 0,
-      uint32_t max_engines = 0);
+      uint32_t max_engines = 0,
+      // Optional per-entry dst-side swap sizes (null = symmetric).
+      const size_t* dst_size_list = nullptr);
+
+  // Engine one DmaCopyFanOutOp entry, or its coordinator, submits to.
+  struct FanOutEngine {
+    BlitSdmaBase* blit;
+    uint32_t idx;
+  };
+
+  // Picks, creating them if needed, the coordinator and per-entry engines DmaCopyFanOutOp uses
+  // for these arguments. INVALID_ARGUMENT when the coordinator is not an SDMA blit.
+  hsa_status_t ResolveFanOutEngines(uint16_t num_entries, const hsa_agent_t* dst_agent_list,
+                                    const size_t* size_list, uint32_t coord_engine,
+                                    uint32_t max_engines, FanOutEngine* coord,
+                                    std::vector<FanOutEngine>* engines);
+
+  // Broadcast and multi-entry linear routing thresholds, shared by submission and planning.
+  static constexpr size_t kBcastMulticastMaxSize = 256 * 1024;
+  static constexpr size_t kLinearB2BMinSize = 16 * 1024;
+  static constexpr size_t kLinearB2BMaxSize = 64 * 1024;
+
+  // True when every entry of a multi-entry LINEAR op runs linearB2B on BlitHostToDev alone.
+  static bool LinearEntriesUseB2B(const hsa_amd_memory_copy_op_t& op);
+
+  // True when DmaCopyBroadcast can send @p op to per-entry fan-out.
+  bool BroadcastMayFanOut(const hsa_amd_memory_copy_op_t& op);
+
+  // Creates every engine an SDMA-served batch op can submit to that planning has not already
+  // created. @p index is the op's position in its agent's batch.
+  void PrepareBatchOpEngines(const hsa_amd_memory_copy_op_t& op, uint32_t index);
 
   // Bind index of peer device that is connected via xGMI links
   lazy_ptr<core::Blit>& GetXgmiBlit(const core::Agent& peer_agent);
@@ -909,6 +1062,9 @@ class GpuAgent : public GpuAgentInt {
 
   void GetInfoMemoryProperties(uint8_t value[8]) const;
 
+  // @brief Fill HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES.
+  void GetInfoMemoryCopyProperties(uint8_t value[8]) const;
+
   void GetAqlInfoProperties(uint8_t value[8]) const;
 
   // @brief Alternative aperture base address. Only on KV.
@@ -926,12 +1082,6 @@ class GpuAgent : public GpuAgentInt {
 
   // @brief Protects aql_queues_ from concurrent modification/iteration.
   mutable std::mutex aql_queues_lock_;
-
-  // Sets and Tracks pending SDMA status check or request counts
-  void SetCopyRequestRefCount(bool set);
-  void SetCopyStatusCheckRefCount(bool set);
-  std::atomic<int> pending_copy_req_ref_;
-  std::atomic<int> pending_copy_stat_check_ref_;
 
   // Tracks what SDMA blits have been used since initialization.
   std::atomic<uint32_t> sdma_blit_used_mask_;
@@ -1126,6 +1276,8 @@ class GpuAgent : public GpuAgentInt {
   /// @brief Is PCIe large BAR enabled.
   bool large_bar_enabled_;
 
+  // Native support (gfx12.5), set at construction and never written later. CP firmware support
+  // comes from CpFirmwareCaps(); ExtendedAqlDispatchSupported() combines the two.
   bool extended_aql_dispatch_supported_;
 
   /* Workgroup Cluster Parameters */

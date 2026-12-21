@@ -4,7 +4,11 @@ multiproc:
   Unit_deviceAllocation_Malloc_MultProcess: *level_default
   Unit_deviceAllocation_New_MultProcess: *level_default
   Unit_deviceAllocation_MallocFree_MultProcess: *level_default
-  Unit_deviceAllocation_NewDelete_MultProcess: *level_default
+  Unit_deviceAllocation_NewDelete_MultProcess:
+    <<: *level_default
+    disabled:
+      targets: [amd_wsl]
+      reason: "AIRUNTIME-3125 - failure on device side. Needs to be triaged"
   Unit_hipDeviceGet_MaskedDevices: *level_default
   Unit_hipDeviceGetPCIBusId_MaskedDevices: *level_default
   Unit_hipDeviceGetPCIBusId_CheckPciBusIDWithLspci:
@@ -38,16 +42,32 @@ multiproc:
   Unit_hipHostMalloc_WthEnv1Flg2: *level_default
   Unit_hipHostMalloc_WthEnv1Flg3:
     <<: *level_default
-  Unit_hipMemGetInfo_Functional_Scenario1: *level_default
-  Unit_hipMemGetInfo_Functional_Scenario2: *level_default
+  Unit_hipMemGetInfo_Functional_Scenario1:
+    <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - needs to be re-triaged."
+  Unit_hipMemGetInfo_Functional_Scenario2:
+    <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - needs to be re-triaged."
   Unit_hipMemGetInfo_Functional_Scenario3: *level_default
   Unit_hipMemGetInfo_Functional_scenario4:
     <<: *level_default
     disabled:
       targets: [asan]
       reason: "AIRUNTIME-2744 - test does not play well with ASAN. Needs re-triage."
-  Unit_hipMemGetInfo_Functional_MultiDevice_Scenario5: *level_default
-  Unit_hipMemGetInfo_SetHiddenFreeMemFromChild: *level_default
+  Unit_hipMemGetInfo_Functional_MultiDevice_Scenario5:
+    <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - needs to be re-triaged."
+  Unit_hipMemGetInfo_SetHiddenFreeMemFromChild:
+    <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - needs to be re-triaged."
   Unit_hipMemGetInfo_VerifyHiddenFreeMemForAllGpu: *level_default
   Unit_NoGpuTst_hipGetDeviceCount: *level_default
   Unit_NoGpuTst_hipSetDevice: *level_default

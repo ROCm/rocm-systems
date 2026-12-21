@@ -49,11 +49,14 @@ class RdcTelemetryModule : public RdcTelemetry {
   explicit RdcTelemetryModule(std::list<RdcTelemetryPtr> telemetry_modules);
 
  private:
+  // Gives each library its fields through op and returns the first failure.
+  rdc_status_t for_each_library(rdc_gpu_field_t* fields, uint32_t fields_count,
+                                rdc_status_t (RdcTelemetry::*op)(rdc_gpu_field_t*, uint32_t));
   //< Helper function to dispatch fields to module
   void get_fields_for_module(
       rdc_gpu_field_t* fields, uint32_t fields_count,
       std::map<RdcTelemetryPtr, std::vector<rdc_gpu_field_t>>& fields_in_module,
-      std::vector<rdc_gpu_field_value_t>& unsupport_fields);  // NOLINT
+      std::vector<rdc_gpu_field_value_t>& unsupport_fields) const;  // NOLINT
   std::list<RdcTelemetryPtr> telemetry_modules_;
   std::map<uint32_t, RdcTelemetryPtr> fields_id_module_;
 };

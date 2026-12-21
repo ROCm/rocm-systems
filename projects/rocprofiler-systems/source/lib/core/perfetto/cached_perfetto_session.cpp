@@ -12,7 +12,6 @@
 #include "core/perfetto/sinks/single_file_sink.hpp"
 #include "core/perfetto/sinks/trace_sink.hpp"
 #include "core/trace_cache/post_processor.hpp"
-#include "core/track_registry.hpp"
 #include "logger/debug.hpp"
 
 #include <cstdint>
@@ -30,12 +29,16 @@ namespace
 std::uint32_t
 rank_from_env() noexcept
 {
-    for(const char* env_name :
-        { "ROCPROFSYS_PROCESS_FILTER_ID", "MPI_RANKID", "PMI_RANK", "MV2_COMM_WORLD_RANK",
-          "OMPI_COMM_WORLD_RANK", "SLURM_PROCID" })
+    const auto read_rank = [](std::string_view env_name) {
+        return get_env<std::int64_t>(std::string{ env_name }.c_str(), -1);
+    };
+    if(const auto value = read_rank("ROCPROFSYS_PROCESS_FILTER_ID"); value >= 0)
     {
-        const auto value = get_env<std::int64_t>(env_name, -1);
-        if(value >= 0)
+        return static_cast<std::uint32_t>(value);
+    }
+    for(const auto env_name : k_mpi_rank_env_names)
+    {
+        if(const auto value = read_rank(env_name); value >= 0)
         {
             return static_cast<std::uint32_t>(value);
         }
@@ -85,12 +88,11 @@ cached_perfetto_session::cached_perfetto_session(pid_t root_pid, bool combine_tr
 : m_sink{ make_sink(root_pid, combine_traces, source_pids.size()) }
 , m_engine{ std::make_unique<cached_perfetto_engine>(
       build_engine_config_from_settings()) }
-, m_tracks{ std::make_unique<track_registry>() }
 {
     m_engine->init_sdk();
     m_engine->start(m_sink);
     m_engine->preregister_pids(source_pids);
-    processor.set_cached_perfetto_context(*m_engine, *m_tracks);
+    processor.enable_cached_perfetto();
     m_started = true;
 }
 
@@ -114,6 +116,5 @@ cached_perfetto_session::~cached_perfetto_session() noexcept
     // order so future member reordering cannot silently invert that lifetime.
     m_engine.reset();
     m_sink.reset();
-    m_tracks.reset();
 }
 }  // namespace rocprofsys::core

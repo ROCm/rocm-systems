@@ -164,16 +164,26 @@ __device__ static inline unsigned int __lastbit_u32_u64(__hip_uint64_t input) {
 
 __device__ static inline unsigned int __bitextract_u32(unsigned int src0, unsigned int src1,
                                                        unsigned int src2) {
+#if __has_builtin(__builtin_amdgcn_is_invocable) && __has_builtin(__builtin_amdgcn_ubfe)
+  // v_bfe_u32 already masks the offset and width to five bits and yields 0 for a width of 0,
+  // so it replaces the masking, shifts and select outright.
+  if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_ubfe))
+    return __builtin_amdgcn_ubfe(src0, src1, src2);
+#endif
+  // Non-branching fallback with the same semantics as v_bfe_u32.
   __hip_uint32_t offset = src1 & 31;
   __hip_uint32_t width = src2 & 31;
-  return width == 0 ? 0 : (src0 << (32 - offset - width)) >> (32 - width);
+  __hip_uint32_t mask = ((~(__hip_uint32_t)0) >> (31 - width)) >> 1;
+  return (src0 >> offset) & mask;
 }
 
 __device__ static inline __hip_uint64_t __bitextract_u64(__hip_uint64_t src0, unsigned int src1,
                                                          unsigned int src2) {
-  __hip_uint64_t offset = src1 & 63;
-  __hip_uint64_t width = src2 & 63;
-  return width == 0 ? 0 : (src0 << (64 - offset - width)) >> (64 - width);
+  // No 64-bit BFE is usable here, instead we use a non-branching implementation
+  __hip_uint32_t offset = src1 & 63;
+  __hip_uint32_t width = src2 & 63;
+  __hip_uint64_t mask = ((~(__hip_uint64_t)0) >> (63 - width)) >> 1;
+  return (src0 >> offset) & mask;
 }
 
 __device__ static inline unsigned int __bitinsert_u32(unsigned int src0, unsigned int src1,
@@ -255,22 +265,45 @@ struct uchar2Holder {
 } __attribute__((aligned(8)));
 
 __device__ static inline unsigned int __byte_perm(unsigned int x, unsigned int y, unsigned int s) {
-  struct uchar2Holder cHoldVal;
-  struct ucharHolder cHoldKey;
-  cHoldKey.ui = s;
-  cHoldVal.ui[0] = x;
-  cHoldVal.ui[1] = y;
-  unsigned int result;
-  result = cHoldVal.c[cHoldKey.c[0] & 0x07];
-  result += (cHoldVal.c[(cHoldKey.c[0] & 0x70) >> 4] << 8);
-  result += (cHoldVal.c[cHoldKey.c[1] & 0x07] << 16);
-  result += (cHoldVal.c[(cHoldKey.c[1] & 0x70) >> 4] << 24);
-  return result;
+#if __has_builtin(__builtin_amdgcn_is_invocable) && __has_builtin(__builtin_amdgcn_perm)
+  if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_perm)) {
+    // v_perm_b32 takes one selector byte (8 bits) per output byte and indexes {src0, src1} as
+    // in[7:4] = src0, in[3:0] = src1.
+    // However, __byte_perm takes one selector nibble (4 bits) per output byte and indexes {src0, src1}
+    // as in[0:3] = src0, in[4:7] = src1
+    // Therefore, we spread the four nibbles of s into four bytes and pass x as the second operand.
+    //
+    //
+    // The first perm produces {0, s[15:8], 0, s[7:0]}
+    // The shift-or then moves each odd nibble into its own byte, and the & mask drops bit 3 of
+    // every nibble, which __byte_perm ignores, as it exceeds the indexing of (0-7).
+    unsigned int sel = __builtin_amdgcn_perm(0u, s, 0x04010400u);
+    sel = (sel | (sel << 4)) & 0x07070707u;
+    return __builtin_amdgcn_perm(y, x, sel);
+  }
+#endif
+  // Fallback for targets without v_perm_b32 (pre-gfx8)
+  {
+    struct uchar2Holder cHoldVal;
+    struct ucharHolder cHoldKey;
+    cHoldKey.ui = s;
+    cHoldVal.ui[0] = x;
+    cHoldVal.ui[1] = y;
+    unsigned int result;
+    result = cHoldVal.c[cHoldKey.c[0] & 0x07];
+    result += (cHoldVal.c[(cHoldKey.c[0] & 0x70) >> 4] << 8);
+    result += (cHoldVal.c[cHoldKey.c[1] & 0x07] << 16);
+    result += (cHoldVal.c[(cHoldKey.c[1] & 0x70) >> 4] << 24);
+    return result;
+  }
 }
 
 __device__ static inline int __hadd(int x, int y) { return ((long long)x + (long long)y) >> 1; }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 __device__ static inline int __mul24(int x, int y) { return __ockl_mul24_i32(x, y); }
+#pragma clang diagnostic pop
 
 __device__ static inline long long __mul64hi(long long int x, long long int y) {
   unsigned long long x0 = (unsigned long long)x & 0xffffffffUL;
@@ -299,9 +332,12 @@ __device__ static inline unsigned int __uhadd(unsigned int x, unsigned int y) {
   return ((unsigned long long)x + (unsigned long long)y) >> 1;
 }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 __device__ static inline int __umul24(unsigned int x, unsigned int y) {
   return __ockl_mul24_u32(x, y);
 }
+#pragma clang diagnostic pop
 
 __device__ static inline unsigned long long __umul64hi(unsigned long long int x,
                                                        unsigned long long int y) {
@@ -325,9 +361,12 @@ __device__ static inline unsigned int __urhadd(unsigned int x, unsigned int y) {
   return ((unsigned long long)x + (unsigned long long)y + 1) >> 1;
 }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 __device__ static inline unsigned int __usad(unsigned int x, unsigned int y, unsigned int z) {
   return __ockl_sadd_u32(x, y, z);
 }
+#pragma clang diagnostic pop
 
 __device__ static inline unsigned int __mbcnt_lo(unsigned int x, unsigned int y) {
   if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_mbcnt_lo))
@@ -386,10 +425,13 @@ __device__ static inline char4 __hip_hc_mul8pk(char4 in1, char4 in2) {
   return out;
 }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 __device__ static inline float __double2float_rd(double x) { return __ocml_cvtrtn_f32_f64(x); }
 __device__ static inline float __double2float_rn(double x) { return x; }
 __device__ static inline float __double2float_ru(double x) { return __ocml_cvtrtp_f32_f64(x); }
 __device__ static inline float __double2float_rz(double x) { return __ocml_cvtrtz_f32_f64(x); }
+#pragma clang diagnostic pop
 
 __device__ static inline int __double2hiint(double x) {
   static_assert(sizeof(double) == 2 * sizeof(int), "");
@@ -547,10 +589,13 @@ __device__ static inline double __hiloint2double(int hi, int lo) {
 
 __device__ static inline double __int2double_rn(int x) { return (double)x; }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 __device__ static inline float __int2float_rd(int x) { return __ocml_cvtrtn_f32_s32(x); }
 __device__ static inline float __int2float_rn(int x) { return (float)x; }
 __device__ static inline float __int2float_ru(int x) { return __ocml_cvtrtp_f32_s32(x); }
 __device__ static inline float __int2float_rz(int x) { return __ocml_cvtrtz_f32_s32(x); }
+#pragma clang diagnostic pop
 
 __device__ static inline float __int_as_float(int x) {
   static_assert(sizeof(float) == sizeof(int), "");
@@ -561,6 +606,8 @@ __device__ static inline float __int_as_float(int x) {
   return tmp;
 }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 __device__ static inline double __ll2double_rd(long long int x) { return __ocml_cvtrtn_f64_s64(x); }
 __device__ static inline double __ll2double_rn(long long int x) { return (double)x; }
 __device__ static inline double __ll2double_ru(long long int x) { return __ocml_cvtrtp_f64_s64(x); }
@@ -570,6 +617,7 @@ __device__ static inline float __ll2float_rd(long long int x) { return __ocml_cv
 __device__ static inline float __ll2float_rn(long long int x) { return (float)x; }
 __device__ static inline float __ll2float_ru(long long int x) { return __ocml_cvtrtp_f32_s64(x); }
 __device__ static inline float __ll2float_rz(long long int x) { return __ocml_cvtrtz_f32_s64(x); }
+#pragma clang diagnostic pop
 
 __device__ static inline double __longlong_as_double(long long int x) {
   static_assert(sizeof(double) == sizeof(long long), "");
@@ -582,10 +630,13 @@ __device__ static inline double __longlong_as_double(long long int x) {
 
 __device__ static inline double __uint2double_rn(unsigned int x) { return (double)x; }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 __device__ static inline float __uint2float_rd(unsigned int x) { return __ocml_cvtrtn_f32_u32(x); }
 __device__ static inline float __uint2float_rn(unsigned int x) { return (float)x; }
 __device__ static inline float __uint2float_ru(unsigned int x) { return __ocml_cvtrtp_f32_u32(x); }
 __device__ static inline float __uint2float_rz(unsigned int x) { return __ocml_cvtrtz_f32_u32(x); }
+#pragma clang diagnostic pop
 
 __device__ static inline float __uint_as_float(unsigned int x) {
   static_assert(sizeof(float) == sizeof(unsigned int), "");
@@ -596,6 +647,8 @@ __device__ static inline float __uint_as_float(unsigned int x) {
   return tmp;
 }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 __device__ static inline double __ull2double_rd(unsigned long long int x) {
   return __ocml_cvtrtn_f64_u64(x);
 }
@@ -617,6 +670,7 @@ __device__ static inline float __ull2float_ru(unsigned long long int x) {
 __device__ static inline float __ull2float_rz(unsigned long long int x) {
   return __ocml_cvtrtz_f32_u64(x);
 }
+#pragma clang diagnostic pop
 
 #if defined(__clang__) && defined(__HIP__)
 
@@ -721,6 +775,8 @@ __device__ inline __attribute__((convergent)) void __syncthreads() {
   __barrier(__CLK_GLOBAL_MEM_FENCE | __CLK_LOCAL_MEM_FENCE);
 }
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 __device__ inline __attribute__((convergent)) int __syncthreads_count(int predicate) {
   return __ockl_wgred_add_i32(!!predicate);
 }
@@ -732,6 +788,7 @@ __device__ inline __attribute__((convergent)) int __syncthreads_and(int predicat
 __device__ inline __attribute__((convergent)) int __syncthreads_or(int predicate) {
   return __ockl_wgred_or_i32(!!predicate);
 }
+#pragma clang diagnostic pop
 
 // hip.amdgcn.bc - device routine
 /*
@@ -802,6 +859,11 @@ __device__ inline __attribute__((convergent)) int __syncthreads_or(int predicate
 #define XCC_ID_XCC_ID_OFFSET 0
 #endif
 
+#if defined(__gfx1250__) || defined(__gfx1251__)
+  #define __gfx125plus_clr__
+  #define SE_HW_ID_XCC_ID_SIZE     4
+  #define SE_HW_ID_XCC_ID_OFFSET   16
+#endif
 #if !defined(__HIP_NO_IMAGE_SUPPORT) && defined(__gfx94plus_clr__)
   #define __HIP_NO_IMAGE_SUPPORT   1
 #endif
@@ -846,6 +908,9 @@ unsigned __smid(void)
                        ? __builtin_amdgcn_s_sendmsg_rtn(RTN_GET_SE_HW_ID)
                        : 0u;
     se       = (msg >> SE_HW_ID_SE_ID_OFFSET) & ((1 << SE_HW_ID_SE_ID_SIZE) - 1);
+    #if defined(__gfx125plus_clr__)
+    xcc      = (msg >> SE_HW_ID_XCC_ID_OFFSET) & ((1 << SE_HW_ID_XCC_ID_SIZE) - 1);
+    #endif
     se_bits  = SE_HW_ID_SE_ID_SIZE;
 
     unsigned hw = __builtin_amdgcn_is_invocable(__builtin_amdgcn_s_getreg)

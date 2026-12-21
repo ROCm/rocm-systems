@@ -7,31 +7,34 @@ extern "C" {
 #include "ualoe_lib/ualoe_lib.h"
 }
 
-#include <dirent.h>
 #include <sys/types.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <cerrno>
-#include <cstddef>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
-#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "amd_smi/impl/amd_smi_common.h"
-#include "amd_smi/impl/amd_smi_fabric_ualink.h"
+#include "amd_smi/impl/amd_smi_fdinfo.h"
+#include "amd_smi/impl/amd_smi_kfd_process_list.h"
+#include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "amd_smi/impl/amd_smi_utils.h"
 #include "amd_smi/impl/fdinfo.h"
 #include "rocm_smi/rocm_smi_kfd.h"
@@ -39,9 +42,6 @@ extern "C" {
 #include "rocm_smi/rocm_smi_utils.h"
 
 namespace amd::smi {
-
-// Constant for KFD context directory prefix
-static constexpr const char* kContextPrefix = "context_";
 
 AMDSmiGPUDevice::AMDSmiGPUDevice(uint32_t gpu_id, std::string path, amdsmi_bdf_t bdf,
                                  AMDSmiDrm& drm)
@@ -166,16 +166,17 @@ amdsmi_status_t AMDSmiGPUDevice::amdgpu_query_cpu_affinity(std::string& cpu_affi
 }
 
 namespace {
-// cache the compute process list for the device
+// This GPU's finished process list, reused for ComputeProcessCacheDuration().
 struct ComputeProcessCache {
-  std::unique_ptr<rsmi_process_info_t[]> list_all_processes_ptr = nullptr;
-  std::atomic<std::chrono::steady_clock::time_point> last_compute_process_list_update_time{
-      std::chrono::steady_clock::time_point{}};
   std::mutex mtx;
-  uint32_t num_running_processes = 0;
+  // All guarded by mtx.
+  bool is_valid = false;
+  std::chrono::steady_clock::time_point updated;
+  uint32_t num_kfd_processes = 0;  // Sizes the next listing of KFD processes.
+  GPUComputeProcessList_t list;
+  bool was_vram_in_gtt_error_logged = false;  // So that it is logged once.
 };
 
-std::unordered_map<uint32_t, amdsmi_proc_info_t> process_info_cache_map;
 // Never destroyed: a thread can still be inside get_compute_process_list_impl()
 // while the library's static destructors run at exit.
 auto& compute_process_cache_map =
@@ -184,10 +185,34 @@ std::mutex compute_process_list_mutex;
 static const std::chrono::milliseconds kComputeProcessCacheDuration =
     std::chrono::milliseconds(read_env_ms("AMDSMI_PROCESS_INFO_CACHE_MS", 1));
 
+// Set only by smi_amdgpu_set_process_list_cache_ms_for_testing(); negative when unset.
+std::atomic<int64_t> g_process_list_cache_ms_override{-1};
+
+std::chrono::milliseconds ComputeProcessCacheDuration() {
+  const int64_t ms = g_process_list_cache_ms_override.load();
+  return ms >= 0 ? std::chrono::milliseconds(ms) : kComputeProcessCacheDuration;
+}
+
+// The innermost SmiKfdListingScope of this thread, or nullptr.
+thread_local SmiKfdListingScope* t_listing_scope = nullptr;
+
+// Set only by smi_amdgpu_set_kfd_process_lister_for_testing().
+std::atomic<SmiKfdProcessListerFn> g_kfd_process_lister_override{nullptr};
+
+SmiKfdProcessListerFn KfdProcessLister() {
+  const SmiKfdProcessListerFn lister = g_kfd_process_lister_override.load();
+  return lister != nullptr ? lister : GetProcessInfo;
+}
+
 }  // namespace
 
-int32_t AMDSmiGPUDevice::get_compute_process_list_impl(
+amdsmi_status_t AMDSmiGPUDevice::get_compute_process_list_impl(
     GPUComputeProcessList_t& compute_process_list, ComputeProcessListType_t list_type) {
+  compute_process_list.clear();
+  if (list_type != ComputeProcessListType_t::kAllProcesses &&
+      list_type != ComputeProcessListType_t::kAllProcessesOnDevice) {
+    return AMDSMI_STATUS_SUCCESS;
+  }
   ComputeProcessCache* cache_ptr = nullptr;
   {
     std::lock_guard<std::mutex> lock(compute_process_list_mutex);
@@ -196,62 +221,44 @@ int32_t AMDSmiGPUDevice::get_compute_process_list_impl(
     }
     cache_ptr = compute_process_cache_map[gpu_id_].get();
   }
+  // Held through the refresh, so a call that waits here while another call
+  // refreshes this GPU's list may get that list, if the refresh succeeds and
+  // keeps it and it is still within the cache period, instead of reading it again.
+  std::lock_guard<std::mutex> lock(cache_ptr->mtx);
+  if (cache_ptr->is_valid &&
+      std::chrono::steady_clock::now() - cache_ptr->updated <= ComputeProcessCacheDuration()) {
+    compute_process_list = cache_ptr->list;
+    return AMDSMI_STATUS_SUCCESS;
+  }
 
-  /**
-   *  The first call to rsmi_compute_process_info_get() to find the number of
-   *  rsmi_process_info_t currently running on the system.
-   */
-  auto status_code(rsmi_status_t::RSMI_STATUS_SUCCESS);
-  auto now = std::chrono::steady_clock::now();
-  auto last_read_delta = std::chrono::duration_cast<std::chrono::milliseconds>(
-      now - cache_ptr->last_compute_process_list_update_time.load());
-  // only get new data if cache duration has expired
-  if (last_read_delta > kComputeProcessCacheDuration) {
-    // double-check locking pattern here
-    std::lock_guard<std::mutex> lock(cache_ptr->mtx);
-    if (std::chrono::steady_clock::now() -
-            cache_ptr->last_compute_process_list_update_time.load() <=
-        kComputeProcessCacheDuration) {
-      // another thread already updated the data while we were waiting for the lock
-      // so just return the existing data
-      return rsmi_status_t::RSMI_STATUS_SUCCESS;
+  // List the KFD processes by PID only; each one's stats are read below, for
+  // this GPU. A call over several GPUs shares one listing (SmiKfdListingScope).
+  SmiKfdListingScope* const scope = SmiKfdListingScope::Current();
+  // False where the list is built from the listing that another GPU of the
+  // call made: as old as that read, it is not kept for the cache period.
+  const bool is_listed_here = scope == nullptr || !scope->listing.has_value();
+  std::vector<rsmi_process_info_t> listed;
+  if (is_listed_here) {
+    const amdsmi_status_t list_status =
+        smi_amdgpu_list_kfd_processes(KfdProcessLister(), cache_ptr->num_kfd_processes, &listed);
+    if (list_status != AMDSMI_STATUS_SUCCESS) {
+      return list_status;
     }
-
-    // Clear the process info cache when refreshing
-    process_info_cache_map.clear();
-
-    status_code = rsmi_compute_process_info_get(nullptr, &cache_ptr->num_running_processes);
-    if (status_code != rsmi_status_t::RSMI_STATUS_SUCCESS) {
-      return static_cast<int32_t>(status_code);
+    if (scope != nullptr) {
+      scope->listing = std::move(listed);
     }
-    if (cache_ptr->num_running_processes <= 0) {
-      compute_process_list.clear();
-      cache_ptr->last_compute_process_list_update_time = std::chrono::steady_clock::now();
-      return static_cast<int32_t>(status_code);
+  }
+  const std::vector<rsmi_process_info_t>& procs = (scope != nullptr) ? *scope->listing : listed;
+  cache_ptr->num_kfd_processes = static_cast<uint32_t>(procs.size());
+  // Without a KFD process there is nothing to place on this GPU, so an idle
+  // poll reads no more than the listing.
+  if (procs.empty()) {
+    if (is_listed_here) {
+      cache_ptr->list.clear();
+      cache_ptr->updated = std::chrono::steady_clock::now();
+      cache_ptr->is_valid = true;
     }
-
-    /**
-     *  Make a type safe pointer, then
-     *
-     * second call to rsmi_compute_process_info_get() to get the actual data into
-     *  the allocated rsmi_process_info_t array.
-     */
-    cache_ptr->list_all_processes_ptr =
-        std::make_unique<rsmi_process_info_t[]>(cache_ptr->num_running_processes);
-
-    status_code = rsmi_compute_process_info_get(cache_ptr->list_all_processes_ptr.get(),
-                                                &cache_ptr->num_running_processes);
-    if (status_code != rsmi_status_t::RSMI_STATUS_SUCCESS) {
-      return static_cast<int32_t>(status_code);
-    }
-
-    if (cache_ptr->num_running_processes <= 0) {
-      compute_process_list.clear();
-      cache_ptr->last_compute_process_list_update_time = std::chrono::steady_clock::now();
-      return rsmi_status_t::RSMI_STATUS_SUCCESS;  // No processes running
-    }
-
-    cache_ptr->last_compute_process_list_update_time = std::chrono::steady_clock::now();
+    return AMDSMI_STATUS_SUCCESS;
   }
 
   /**
@@ -259,9 +266,9 @@ int32_t AMDSmiGPUDevice::get_compute_process_list_impl(
    */
   auto num_running_devices = uint32_t(0);
   auto list_device_allocation_size = uint32_t(0);
-  status_code = rsmi_num_monitor_devices(&num_running_devices);
+  const rsmi_status_t status_code = rsmi_num_monitor_devices(&num_running_devices);
   if ((status_code != rsmi_status_t::RSMI_STATUS_SUCCESS) || (num_running_devices <= 0)) {
-    return static_cast<int32_t>(status_code);
+    return rsmi_to_amdsmi_status(status_code);
   }
 
   /**
@@ -285,6 +292,17 @@ int32_t AMDSmiGPUDevice::get_compute_process_list_impl(
           "fall back to full KFD topology discovery.";
     LOG_WARN(ss);
   }
+  bool is_kfd_vram_in_gtt = false;
+  if (const int err = KfdVramIsInGtt(gpu_id_, &is_kfd_vram_in_gtt);
+      err != 0 && !cache_ptr->was_vram_in_gtt_error_logged) {
+    // Logged once per GPU, as lists are refreshed as often as callers ask.
+    cache_ptr->was_vram_in_gtt_error_logged = true;
+    std::ostringstream ss;
+    ss << __PRETTY_FUNCTION__ << " | GPU " << gpu_id_
+       << ": cannot tell whether KFD's VRAM is in GTT, so it counts as VRAM: "
+       << std::strerror(err);
+    LOG_ERROR(ss);
+  }
 
   auto get_process_info = [&](const rsmi_process_info_t& rsmi_proc_info,
                               amdsmi_proc_info_t& amdsmi_proc_info) {
@@ -295,7 +313,16 @@ int32_t AMDSmiGPUDevice::get_compute_process_list_impl(
     // If we cannot get the info from sysfs, save the minimum info
     if (status_code != amdsmi_status_t::AMDSMI_STATUS_SUCCESS) {
       amdsmi_proc_info.pid = rsmi_proc_info.process_id;
-      amdsmi_proc_info.memory_usage.vram_mem = rsmi_proc_info.vram_usage;
+    }
+    // KFD counts the VRAM a process allocated, mapped or not; fdinfo the buffers
+    // its DRM clients map (graphics too), by where they are now. Each can miss
+    // some, so the size is the larger of the two: GTT's where amdgpu places
+    // KFD's VRAM in GTT, VRAM's elsewhere. An unknown KFD size (all-ones) is
+    // skipped.
+    if (rsmi_proc_info.vram_usage != UINT64_MAX) {
+      uint64_t& size = is_kfd_vram_in_gtt ? amdsmi_proc_info.memory_usage.gtt_mem
+                                          : amdsmi_proc_info.memory_usage.vram_mem;
+      size = std::max(size, rsmi_proc_info.vram_usage);
     }
 
     // Copy the kfd stats from rsmi_process_info_t to amdsmi_proc_info_t
@@ -303,95 +330,64 @@ int32_t AMDSmiGPUDevice::get_compute_process_list_impl(
     amdsmi_proc_info.evicted_time = rsmi_proc_info.evicted_time;
     amdsmi_proc_info.sdma_usage = rsmi_proc_info.sdma_usage;
 
-    // Safely handle KFD processes to get total memory_usage of the process
-    std::string kfd_proc_path =
-        "/sys/class/kfd/kfd/proc/" + std::to_string(rsmi_proc_info.process_id);
-    std::string kfd_vram_file = "/vram_" + std::to_string(kfd_gpu_id);
-
-    // Helper for safe addition without overflow
-    auto safe_add = [](uint64_t a, uint64_t b) -> uint64_t {
-      return (a > UINT64_MAX - b) ? UINT64_MAX : a + b;
-    };
-    // Helper lambda to read VRAM from a path.
-    // Returns 0 if file doesn't exist or can't be read (intentional for optional paths).
-    // Logs parse errors via LOG_INFO but doesn't propagate them - this is a best-effort
-    // aggregation where partial data is better than failing the entire operation.
-    auto read_vram_from_path = [&kfd_vram_file](const std::string& base_path) -> uint64_t {
-      uint64_t vram_bytes = 0;
-      std::string vram_path = base_path + kfd_vram_file;
-
-      // File may not exist for secondary contexts - this is expected, not an error
-      if (access(vram_path.c_str(), R_OK) != 0) {
-        return 0;  // File doesn't exist or not readable - expected for optional paths
-      }
-
-      std::ifstream kfd_file(vram_path);
-      if (!kfd_file.is_open()) {
-        return 0;  // Couldn't open file - treat as no data available
-      }
-
-      std::string line;
-      if (std::getline(kfd_file, line)) {
-        try {
-          vram_bytes = std::stoull(line);
-        } catch (const std::exception& e) {
-          // Parse error is unexpected - log it for debugging
-          std::ostringstream ss;
-          ss << __PRETTY_FUNCTION__ << " | Failed to parse VRAM value from KFD: " << e.what();
-          LOG_INFO(ss);
-          // Return 0 rather than failing - best effort aggregation
-        }
-      }
-      kfd_file.close();
-      return vram_bytes;
-    };
-
-    // Helper lambda to read VRAM from all contexts in a directory
-    auto read_vram_from_all_contexts = [&read_vram_from_path,
-                                        &safe_add](const std::string& base_path) -> uint64_t {
-      uint64_t total = read_vram_from_path(base_path);
-
-      // Check for secondary contexts (context_xxxx directories)
-      DIR* dir = opendir(base_path.c_str());
-      if (dir != nullptr) {
-        struct dirent* entry;
-        while ((entry = readdir(dir)) != nullptr) {
-          if (strncmp(entry->d_name, kContextPrefix, strlen(kContextPrefix)) == 0) {
-            std::string context_path = base_path + "/" + entry->d_name;
-            total = safe_add(total, read_vram_from_path(context_path));
-          }
-        }
-        closedir(dir);
-      }
-      return total;
-    };
-
-    // Read VRAM from primary process
-    uint64_t total_vram = read_vram_from_all_contexts(kfd_proc_path);
-
-    // Also check for "pid:PID-id:X" format directories at the parent level
-    // This is another format used for multi-context processes
-    std::string kfd_root = "/sys/class/kfd/kfd/proc/";
-    std::string pid_prefix = "pid:" + std::to_string(rsmi_proc_info.process_id) + "-id:";
-    DIR* proc_root = opendir(kfd_root.c_str());
-    if (proc_root != nullptr) {
-      struct dirent* root_entry;
-      while ((root_entry = readdir(proc_root)) != nullptr) {
-        if (root_entry->d_name[0] == '.') continue;
-        std::string entry_name = root_entry->d_name;
-        if (entry_name.find(pid_prefix) == 0) {
-          std::string alternate_path = kfd_root + entry_name;
-          total_vram = safe_add(total_vram, read_vram_from_all_contexts(alternate_path));
-        }
-      }
-      closedir(proc_root);
+    // mem is the sum of memory_usage on every path, so its meaning does not
+    // change with the sources the sizes came from. A sum that does not fit stops
+    // one below all-ones, as rocm_smi caps KFD's sizes, rather than wrap.
+    constexpr uint64_t kLargestSize = std::numeric_limits<uint64_t>::max() - 1;
+    const auto& usage = amdsmi_proc_info.memory_usage;
+    uint64_t mem = 0;
+    for (const uint64_t size : {usage.vram_mem, usage.gtt_mem, usage.cpu_mem}) {
+      mem = size > kLargestSize - mem ? kLargestSize : mem + size;
     }
+    amdsmi_proc_info.mem = mem;
 
-    if (total_vram > 0) {
-      amdsmi_proc_info.mem = total_vram;
+    return status_code;
+  };
+
+  // A process's fdinfo that cannot be read, other than because it exited or the
+  // caller may not read it, would leave sizes and engine usage silently low, so it
+  // fails the list.
+  auto fdinfo_read_failed = [](amdsmi_status_t status) {
+    return status != AMDSMI_STATUS_SUCCESS && status != AMDSMI_STATUS_NOT_FOUND &&
+           status != AMDSMI_STATUS_NO_PERM;
+  };
+
+  // For a process whose GPUs KFD could not report: KFD makes its files for every
+  // GPU, so only its DRM fdinfo places it. If that cannot be read either, the list
+  // fails rather than drop a running process, unless the caller may not read its
+  // GPUs, as a PID namespace's listing leaves such processes out.
+  const std::string fdinfo_bdf = bdf_to_string();
+  auto place_by_fdinfo = [&](uint32_t pid, rsmi_status_t gpus_status) {
+    // Only a missing KFD directory means that it exited.
+    if (!KfdProcessExists(pid)) {
+      return AMDSMI_STATUS_SUCCESS;
     }
-
-    return static_cast<int32_t>(status_code);
+    const amdsmi_status_t shown = smi_amdgpu_fdinfo_shows_gpu(pid, fdinfo_bdf);
+    if (shown == AMDSMI_STATUS_SUCCESS) {
+      amdsmi_proc_info_t amdsmi_proc_info{};
+      const amdsmi_status_t info_status =
+          get_process_info(MakeUnavailableProcessInfo(pid), amdsmi_proc_info);
+      if (fdinfo_read_failed(info_status)) {
+        return info_status;
+      }
+      if (info_status == AMDSMI_STATUS_SUCCESS || KfdProcessExists(pid)) {
+        compute_process_list.emplace(pid, amdsmi_proc_info);
+      }
+    }
+    if (shown == AMDSMI_STATUS_SUCCESS || shown == AMDSMI_STATUS_NOT_FOUND) {
+      return AMDSMI_STATUS_SUCCESS;
+    }
+    std::ostringstream ss;
+    ss << __PRETTY_FUNCTION__ << " | pid " << pid << ": its GPUs could not be read from KFD ("
+       << getRSMIStatusString(gpus_status, false) << ") nor its DRM fdinfo ("
+       << smi_amdgpu_get_status_string(shown, false) << ")";
+    if (gpus_status == rsmi_status_t::RSMI_STATUS_PERMISSION) {
+      ss << "; left out";
+      LOG_INFO(ss);
+      return AMDSMI_STATUS_SUCCESS;
+    }
+    LOG_ERROR(ss);
+    return rsmi_to_amdsmi_status(gpus_status);
   };
 
   /**
@@ -399,64 +395,63 @@ int32_t AMDSmiGPUDevice::get_compute_process_list_impl(
    */
   auto update_list_by_running_device = [&](rsmi_process_info_t rsmi_proc_info) {
     // Get all devices running this process into list_device_ptr
-    auto status_result(true);
     std::unique_ptr<uint32_t[]> list_device_ptr = std::make_unique<uint32_t[]>(num_running_devices);
     list_device_allocation_size = num_running_devices;
-    auto status_code = rsmi_compute_process_gpus_get(
+    const auto gpus_status = rsmi_compute_process_gpus_get(
         rsmi_proc_info.process_id, list_device_ptr.get(), &list_device_allocation_size);
-    if (status_code != rsmi_status_t::RSMI_STATUS_SUCCESS) {
-      status_result = false;
-      return status_result;
+    if (gpus_status != rsmi_status_t::RSMI_STATUS_SUCCESS) {
+      return place_by_fdinfo(rsmi_proc_info.process_id, gpus_status);
     }
 
     for (auto device_idx = uint32_t(0); device_idx < list_device_allocation_size; ++device_idx) {
       // Is this device running this process?
       if (list_device_ptr[device_idx] == get_gpu_id()) {
-        amdsmi_proc_info_t tmp_amdsmi_proc_info{};
-
-        auto cached_amdsmi_proc = process_info_cache_map.find(rsmi_proc_info.process_id);
-        if (cached_amdsmi_proc != process_info_cache_map.end()) {
-          // Use cached info
-          tmp_amdsmi_proc_info = cached_amdsmi_proc->second;
-        } else {
-          // Need to get new info from system
-          std::unordered_set<uint64_t> gpu_set;
-          gpu_set.insert(get_kfd_gpu_id());
-          GetProcessInfoForPID(rsmi_proc_info.process_id, &rsmi_proc_info, &gpu_set);
-          get_process_info(rsmi_proc_info, tmp_amdsmi_proc_info);
-          process_info_cache_map[rsmi_proc_info.process_id] = tmp_amdsmi_proc_info;
+        // Read the process's KFD stats for this GPU only.
+        std::unordered_set<uint64_t> gpu_set{kfd_gpu_id};
+        const auto pid = rsmi_proc_info.process_id;
+        const int err = GetProcessInfoForPID(pid, &rsmi_proc_info, &gpu_set);
+        if (err != 0) {
+          if (KfdProcessExitedDuringRead(pid, err)) {
+            break;
+          }
+          // Still running but unreadable: list it with each KFD stat unknown.
+          rsmi_proc_info = MakeUnavailableProcessInfo(pid);
         }
-        compute_process_list.emplace(rsmi_proc_info.process_id, tmp_amdsmi_proc_info);
+        amdsmi_proc_info_t amdsmi_proc_info{};
+        const amdsmi_status_t info_status = get_process_info(rsmi_proc_info, amdsmi_proc_info);
+        if (fdinfo_read_failed(info_status)) {
+          return info_status;
+        }
+        compute_process_list.emplace(rsmi_proc_info.process_id, amdsmi_proc_info);
       }
     }
-
-    return status_result;
+    return AMDSMI_STATUS_SUCCESS;
   };
 
   /**
    *  Transfer/Save the ones linked to this device.
    */
-  compute_process_list.clear();
-  std::lock_guard<std::mutex> lock(cache_ptr->mtx);
-  for (auto process_idx = uint32_t(0); process_idx < cache_ptr->num_running_processes;
-       ++process_idx) {
-    if (list_type == ComputeProcessListType_t::kAllProcesses ||
-        list_type == ComputeProcessListType_t::kAllProcessesOnDevice) {
-      update_list_by_running_device(cache_ptr->list_all_processes_ptr[process_idx]);
+  for (const auto& rsmi_proc_info : procs) {
+    const amdsmi_status_t status = update_list_by_running_device(rsmi_proc_info);
+    if (status != AMDSMI_STATUS_SUCCESS) {
+      return status;
     }
   }
-
-  return static_cast<int32_t>(status_code);
+  if (is_listed_here) {
+    cache_ptr->list = compute_process_list;
+    cache_ptr->updated = std::chrono::steady_clock::now();
+    cache_ptr->is_valid = true;
+  }
+  return AMDSMI_STATUS_SUCCESS;
 }
 
-const GPUComputeProcessList_t& AMDSmiGPUDevice::amdgpu_get_compute_process_list(
-    ComputeProcessListType_t list_type) {
-  auto error_code = get_compute_process_list_impl(compute_process_list_, list_type);
-  if (error_code) {
-    compute_process_list_.clear();
+amdsmi_status_t AMDSmiGPUDevice::amdgpu_get_compute_process_list(
+    GPUComputeProcessList_t& compute_process_list, ComputeProcessListType_t list_type) {
+  const amdsmi_status_t status = get_compute_process_list_impl(compute_process_list, list_type);
+  if (status != AMDSMI_STATUS_SUCCESS) {
+    compute_process_list.clear();
   }
-
-  return compute_process_list_;
+  return status;
 }
 
 // Convert `amdsmi_bdf_t` to a PCI BDF string
@@ -526,7 +521,8 @@ std::vector<uint64_t> AMDSmiGPUDevice::get_bitmask_from_local_cpulist(uint32_t d
     return bitmask;
   }
 
-  std::string path = "/sys/class/drm/card" + std::to_string(drm_card) + "/device/local_cpulist";
+  std::string path = amd::smi::test_hooks::SysfsDrmRoot() + "/card" + std::to_string(drm_card) +
+                     "/device/local_cpulist";
   std::ifstream file(path);
 
   if (file.is_open()) {
@@ -545,6 +541,12 @@ inline const auto UALoeLinkTypeMap =
     UALoeLinkTypeMap_t{{"ualoe", amdsmi_fabric_type_t::AMDSMI_FABRIC_TYPE_UALOE},
                        {"ualink", amdsmi_fabric_type_t::AMDSMI_FABRIC_TYPE_UALINK}};
 
+using UALoeAddressModeTypeMap_t = std::map<std::string_view, amdsmi_fabric_npa_address_mode_t>;
+inline const auto UALoeAddressModeTypeMap = UALoeAddressModeTypeMap_t{
+    {"aliasing", amdsmi_fabric_npa_address_mode_t::AMDSMI_FABRIC_NPA_ADDRESS_MODE_SOURCE_ALIASING},
+    {"identification",
+     amdsmi_fabric_npa_address_mode_t::AMDSMI_FABRIC_NPA_ADDRESS_MODE_SOURCE_IDENTIFICATION}};
+
 using UALoeAcceleratorStateTypeMap_t =
     std::map<std::string_view, amdsmi_fabric_accelerator_vpod_state_t>;
 inline const auto UALoeAcceleratorStateTypeMap = UALoeAcceleratorStateTypeMap_t{
@@ -556,6 +558,11 @@ inline const auto UALoeAcceleratorStateTypeMap = UALoeAcceleratorStateTypeMap_t{
     {"active", amdsmi_fabric_accelerator_vpod_state_t::AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_ACTIVE},
     {"error", amdsmi_fabric_accelerator_vpod_state_t::AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_ERROR}};
 
+// Default populated values for all link info types, with max values for each field
+using EnumDefaultType_t = std::int32_t;
+using AcceleratorArrayType_t = std::uint32_t;
+using PPodIDType_t = std::uint8_t;
+
 auto log_ualoe_file_info(std::ostringstream&& log_stream_info) -> void {
   std::ostringstream outstream;
   outstream << __PRETTY_FUNCTION__ << " Log stream: |";
@@ -564,51 +571,308 @@ auto log_ualoe_file_info(std::ostringstream&& log_stream_info) -> void {
 }
 
 // Set values based on link info type
-auto get_fabric_type(const std::string& link_value, amdsmi_fabric_info_v2_t& local_fabric_info)
+auto get_fabric_type(const std::string& link_value, amdsmi_fabric_info_t& local_fabric_info)
     -> void {
   // Convert the string to lowercase
   auto fabric_type_str = link_value;
   std::transform(fabric_type_str.begin(), fabric_type_str.end(), fabric_type_str.begin(),
                  [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
 
-  const auto fabric_type_sv = std::string_view{fabric_type_str};
+  const std::string_view fabric_type_sv{fabric_type_str};
   if (auto fabric_type_itr = UALoeLinkTypeMap.find(fabric_type_sv);
       fabric_type_itr != UALoeLinkTypeMap.end()) {
-    local_fabric_info.fabric_type = fabric_type_itr->second;
+    local_fabric_info.fabric_info.v1.fabric_type = fabric_type_itr->second;
   } else {
-    local_fabric_info.fabric_type = amdsmi_fabric_type_t::AMDSMI_FABRIC_TYPE_UNKNOWN;
+    local_fabric_info.fabric_info.v1.fabric_type = amdsmi_fabric_type_t::AMDSMI_FABRIC_TYPE_UNKNOWN;
   }
 
   std::ostringstream outstream;
   outstream << __PRETTY_FUNCTION__ << " | Link value: " << link_value << " -> " << fabric_type_str
-            << " | fabric_type: " << local_fabric_info.fabric_type << " |";
+            << " | fabric_type: " << local_fabric_info.fabric_info.v1.fabric_type << " |";
   log_ualoe_file_info(std::move(outstream));
 }
 
-auto parse_accel_state_from_sysfs_line(const std::string& link_value)
-    -> amdsmi_fabric_accelerator_vpod_state_t {
-  auto accel_state =
-      amdsmi_fabric_accelerator_vpod_state_t::AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_UNKNOWN;
+auto get_accelerator_id(const std::string& link_value, amdsmi_fabric_info_t& local_fabric_info)
+    -> void {
+  auto result = parse_number_from_string<decltype(local_fabric_info.fabric_info.v1.accelerator_id)>(
+      link_value);
+  if (result.has_value()) {
+    local_fabric_info.fabric_info.v1.accelerator_id =
+        static_cast<decltype(local_fabric_info.fabric_info.v1.accelerator_id)>(result.value());
+  }
+
+  std::ostringstream outstream;
+  outstream << __PRETTY_FUNCTION__ << " | Link value: " << link_value
+            << " | accelerator_id: " << local_fabric_info.fabric_info.v1.accelerator_id << " |";
+  log_ualoe_file_info(std::move(outstream));
+}
+
+auto get_bandwidth(const std::string& link_value, amdsmi_fabric_info_t& local_fabric_info) -> void {
+  auto result =
+      parse_number_from_string<decltype(local_fabric_info.fabric_info.v1.bandwidth)>(link_value);
+  if (result.has_value()) {
+    local_fabric_info.fabric_info.v1.bandwidth =
+        static_cast<decltype(local_fabric_info.fabric_info.v1.bandwidth)>(result.value());
+  }
+
+  std::ostringstream outstream;
+  outstream << __PRETTY_FUNCTION__ << " | Link value: " << link_value
+            << " | bandwidth: " << local_fabric_info.fabric_info.v1.bandwidth << " |";
+  log_ualoe_file_info(std::move(outstream));
+}
+
+auto get_latency(const std::string& link_value, amdsmi_fabric_info_t& local_fabric_info) -> void {
+  auto result =
+      parse_number_from_string<decltype(local_fabric_info.fabric_info.v1.latency)>(link_value);
+  if (result.has_value()) {
+    local_fabric_info.fabric_info.v1.latency =
+        static_cast<decltype(local_fabric_info.fabric_info.v1.latency)>(result.value());
+  }
+
+  std::ostringstream outstream;
+  outstream << __PRETTY_FUNCTION__ << " | Link value: " << link_value
+            << " | latency: " << local_fabric_info.fabric_info.v1.latency << " |";
+  log_ualoe_file_info(std::move(outstream));
+}
+
+template <std::size_t MaxElems>
+auto get_ppod_id(const std::string& link_value, std::array<PPodIDType_t, MaxElems>& local_ppod_id)
+    -> void {
+  std::fill(std::begin(local_ppod_id), std::end(local_ppod_id), 0);
+  if (link_value.empty()) {
+    return;
+  }
+
+  /*
+   *  -  2 hex characters per byte (0x1234567890abcdef)
+   *  - 16 bytes per 128-bit UUID (MaxElems)
+   */
+  constexpr auto kHEX_CHARS_PER_BYTE = std::size_t(2);
+  auto value_view = std::string_view(link_value);
+  if ((value_view.size() >= kHEX_CHARS_PER_BYTE) && (value_view[0] == '0') &&
+      ((value_view[1] == 'x') || (value_view[1] == 'X'))) {
+    value_view.remove_prefix(kHEX_CHARS_PER_BYTE);
+  }
+
+  auto byte_idx = std::size_t(0);
+  auto char_idx = std::size_t(0);
+  while ((byte_idx < MaxElems) && ((char_idx + kHEX_CHARS_PER_BYTE) <= value_view.size())) {
+    /*
+     *  Convert two hex characters to a single byte
+     */
+    auto higher_nibble = std::uint8_t(0);
+    auto lower_nibble = std::uint8_t(0);
+    if (std::isxdigit(static_cast<unsigned char>(value_view[char_idx])) &&
+        std::isxdigit(static_cast<unsigned char>(value_view[char_idx + 1]))) {
+      auto hex_digit = [](char ch) -> std::uint8_t {
+        /*
+         *  Convert a hex character to its numeric value
+         *  - '0' to '9' -> 0 to 9
+         *  - 'a' to 'f' -> 10 to 15
+         *  - 'A' to 'F' -> 10 to 15
+         */
+        if ((ch >= '0') && (ch <= '9')) {
+          return static_cast<std::uint8_t>(ch - '0');
+        }
+        if ((ch >= 'a') && (ch <= 'f')) {
+          return static_cast<std::uint8_t>(10 + (ch - 'a'));
+        }
+
+        return static_cast<std::uint8_t>(10 + (ch - 'A'));
+      };
+
+      higher_nibble = hex_digit(value_view[char_idx]);
+      lower_nibble = hex_digit(value_view[char_idx + 1]);
+      local_ppod_id[byte_idx++] = static_cast<PPodIDType_t>((higher_nibble << 4) | lower_nibble);
+    }
+
+    char_idx += kHEX_CHARS_PER_BYTE;
+
+    /*
+     *  Skip single separators (e.g. '-' in UUID) between its bytes
+     */
+    while ((char_idx < value_view.size()) &&
+           ((value_view[char_idx] == '-') ||
+            (std::isspace(static_cast<unsigned char>(value_view[char_idx]))))) {
+      ++char_idx;
+    }
+  }
+
+  std::ostringstream outstream;
+  outstream << __PRETTY_FUNCTION__ << " | Link value: " << link_value << " | local_ppod_id (hex): ";
+  for (auto idx = std::size_t(0); idx < byte_idx; ++idx) {
+    outstream << std::hex << std::setfill('0') << std::setw(2)
+              << static_cast<unsigned int>(local_ppod_id[idx]);
+  }
+  outstream << std::dec;
+  outstream << " |";
+  log_ualoe_file_info(std::move(outstream));
+}
+
+auto get_ppod_size(const std::string& link_value, amdsmi_fabric_info_t& local_fabric_info) -> void {
+  auto result =
+      parse_number_from_string<decltype(local_fabric_info.fabric_info.v1.ppod_size)>(link_value);
+  if (result.has_value()) {
+    local_fabric_info.fabric_info.v1.ppod_size =
+        static_cast<decltype(local_fabric_info.fabric_info.v1.ppod_size)>(result.value());
+  }
+
+  std::ostringstream outstream;
+  outstream << __PRETTY_FUNCTION__ << " | Link value: " << link_value
+            << " | ppod_size: " << local_fabric_info.fabric_info.v1.ppod_size << " |";
+  log_ualoe_file_info(std::move(outstream));
+}
+
+auto get_vpod_id(const std::string& link_value, amdsmi_fabric_info_t& local_fabric_info) -> void {
+  auto result =
+      parse_number_from_string<decltype(local_fabric_info.fabric_info.v1.vpod_id)>(link_value);
+  if (result.has_value()) {
+    local_fabric_info.fabric_info.v1.vpod_id =
+        static_cast<decltype(local_fabric_info.fabric_info.v1.vpod_id)>(result.value());
+  }
+
+  std::ostringstream outstream;
+  outstream << __PRETTY_FUNCTION__ << " | Link value: " << link_value
+            << " | vpod_id: " << local_fabric_info.fabric_info.v1.vpod_id << " |";
+  log_ualoe_file_info(std::move(outstream));
+}
+
+auto get_vpod_size(const std::string& link_value, amdsmi_fabric_info_t& local_fabric_info) -> void {
+  auto result =
+      parse_number_from_string<decltype(local_fabric_info.fabric_info.v1.vpod_size)>(link_value);
+  if (result.has_value()) {
+    local_fabric_info.fabric_info.v1.vpod_size =
+        static_cast<decltype(local_fabric_info.fabric_info.v1.vpod_size)>(result.value());
+  }
+
+  std::ostringstream outstream;
+  outstream << __PRETTY_FUNCTION__ << " | Link value: " << link_value
+            << " | vpod_size: " << local_fabric_info.fabric_info.v1.vpod_size << " |";
+  log_ualoe_file_info(std::move(outstream));
+}
+
+/*
+ *  Note:   For get_vpod_active_accelerators(), and get_local_accelerators(),
+ *          we handle all lines from the file at once, and then fill the array.
+ */
+template <std::size_t MaxElems>
+auto get_vpod_active_accelerators(
+    const UALoeLinkInfoLines_t& file_lines,
+    std::array<AcceleratorArrayType_t, MaxElems>& local_active_accelerators) -> void {
+  std::fill(std::begin(local_active_accelerators), std::end(local_active_accelerators),
+            std::numeric_limits<AcceleratorArrayType_t>::max());
+
+  auto idx = std::size_t(0);
+  auto accel_count = std::size_t(0);
+  for (const auto& line : file_lines) {
+    if (idx >= MaxElems) {
+      break;
+    }
+
+    // We are supposed to only have 1 line per file, and separated by spaces
+    auto accel_vector = split_string(line, ' ');
+
+    if (!accel_vector.empty()) {
+      accel_count = accel_vector.size();
+      for (const auto& accel_value_str : accel_vector) {
+        if (idx < MaxElems) {
+          auto result = parse_number_from_string<AcceleratorArrayType_t>(accel_value_str);
+          if (result.has_value()) {
+            local_active_accelerators[idx++] = static_cast<AcceleratorArrayType_t>(result.value());
+          }
+        }
+      }
+    }
+  }
+
+  std::ostringstream outstream;
+  outstream << __PRETTY_FUNCTION__ << " | File lines: " << file_lines.size()
+            << " | local_active_accelerators_count: " << accel_count
+            << "local_active_accelerators: ";
+  std::copy(std::begin(local_active_accelerators), std::end(local_active_accelerators),
+            amd::smi::make_ostream_joiner(&outstream, ", "));
+  outstream << " |";
+  log_ualoe_file_info(std::move(outstream));
+}
+
+template <std::size_t MaxElems>
+auto get_local_accelerators(const UALoeLinkInfoLines_t& file_lines,
+                            std::array<AcceleratorArrayType_t, MaxElems>& local_accelerators)
+    -> void {
+  std::fill(std::begin(local_accelerators), std::end(local_accelerators),
+            std::numeric_limits<AcceleratorArrayType_t>::max());
+
+  auto idx = std::size_t(0);
+  auto accel_count = std::size_t(0);
+  for (const auto& line : file_lines) {
+    if (idx >= MaxElems) {
+      break;
+    }
+
+    // We are supposed to only have 1 line per file, and separated by spaces
+    auto accel_vector = split_string(line, ' ');
+    if (!accel_vector.empty()) {
+      accel_count = accel_vector.size();
+      for (const auto& accel_value_str : accel_vector) {
+        if (idx < MaxElems) {
+          auto result = parse_number_from_string<AcceleratorArrayType_t>(accel_value_str);
+          if (result.has_value()) {
+            local_accelerators[idx++] = static_cast<AcceleratorArrayType_t>(result.value());
+          }
+        }
+      }
+    }
+  }
+
+  std::ostringstream outstream;
+  outstream << __PRETTY_FUNCTION__ << " | File lines: " << file_lines.size()
+            << " | local_accelerators_count: " << accel_count << " | local_accelerators: ";
+  std::copy(std::begin(local_accelerators), std::end(local_accelerators),
+            amd::smi::make_ostream_joiner(&outstream, ", "));
+  outstream << " |";
+  log_ualoe_file_info(std::move(outstream));
+}
+
+auto get_addr_mode(const std::string& link_value, amdsmi_fabric_info_t& local_fabric_info) -> void {
+  // Convert the string to lowercase
+  auto addr_mode_str = link_value;
+  std::transform(addr_mode_str.begin(), addr_mode_str.end(), addr_mode_str.begin(),
+                 [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+
+  const std::string_view addr_mode_sv{addr_mode_str};
+  if (auto addr_mode_itr = UALoeAddressModeTypeMap.find(addr_mode_sv);
+      addr_mode_itr != UALoeAddressModeTypeMap.end()) {
+    local_fabric_info.fabric_info.v1.addr_mode = addr_mode_itr->second;
+  } else {
+    local_fabric_info.fabric_info.v1.addr_mode =
+        amdsmi_fabric_npa_address_mode_t::AMDSMI_FABRIC_NPA_ADDRESS_MODE_UNKNOWN;
+  }
+
+  std::ostringstream outstream;
+  outstream << __PRETTY_FUNCTION__ << " | Link value: " << link_value << " -> " << addr_mode_str
+            << " | addr_mode: " << local_fabric_info.fabric_info.v1.addr_mode << " |";
+  log_ualoe_file_info(std::move(outstream));
+}
+
+auto get_accel_state(const std::string& link_value, amdsmi_fabric_info_t& local_fabric_info)
+    -> void {
+  // Convert the string to lowercase
   auto accel_state_str = link_value;
   std::transform(accel_state_str.begin(), accel_state_str.end(), accel_state_str.begin(),
                  [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
 
-  const auto accel_state_sv = std::string_view{accel_state_str};
+  const std::string_view accel_state_sv{accel_state_str};
   if (auto accel_state_itr = UALoeAcceleratorStateTypeMap.find(accel_state_sv);
       accel_state_itr != UALoeAcceleratorStateTypeMap.end()) {
-    return accel_state_itr->second;
+    local_fabric_info.fabric_info.v1.accel_state = accel_state_itr->second;
+  } else {
+    local_fabric_info.fabric_info.v1.accel_state =
+        amdsmi_fabric_accelerator_vpod_state_t::AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_UNKNOWN;
   }
 
-  return accel_state;
-}
-
-auto get_accel_state(const std::string& link_value, amdsmi_fabric_info_v2_t& local_fabric_info)
-    -> void {
-  local_fabric_info.accel_state = parse_accel_state_from_sysfs_line(link_value);
-
   std::ostringstream outstream;
-  outstream << __PRETTY_FUNCTION__ << " | Link value: " << link_value
-            << " | accel_state: " << local_fabric_info.accel_state << " |";
+  outstream << __PRETTY_FUNCTION__ << " | Link value: " << link_value << " -> " << accel_state_str
+            << " | accel_state: " << local_fabric_info.fabric_info.v1.accel_state << " |";
   log_ualoe_file_info(std::move(outstream));
 }
 
@@ -657,7 +921,7 @@ auto read_fabric_info_file(const std::string& sysfs_file_path,
 /*
  *  Scan "/sys/bus/pci/drivers/ifoe/" for PCI device symlink names (BDF form)
  *  For entries where the domain, bus, and device match gpu_bdf (same physical PCIe device / slot;
- *  any function), are inserted into fabric_bdf_list with the full BDF including function from sysfs
+ * any function), are inserted into fabric_bdf_list with the full BDF including function from sysfs
  */
 auto populate_ifoe_fabric_bdf_list(const amdsmi_bdf_t& gpu_bdf, FabricBDFList_t& fabric_bdf_list)
     -> amdsmi_status_t {
@@ -695,66 +959,6 @@ auto populate_ifoe_fabric_bdf_list(const amdsmi_bdf_t& gpu_bdf, FabricBDFList_t&
   }
 
   return status_code;
-}
-
-/*
- *  Additive fields come out of amdsmi_fabric_info_v2_t::reserved, never off the end, so this size
- *  must not move again. Asserted here rather than in the public header so consumers pay nothing
- *  for it, and unconditionally rather than in the tests, which are an opt-in build
- */
-constexpr auto kFabricInfoV2Size = std::size_t{480};
-static_assert(sizeof(amdsmi_fabric_info_v2_t) == kFabricInfoV2Size,
-              "amdsmi_fabric_info_v2_t size is frozen; grow it by carving from reserved");
-
-/*
- *  Project the version 2 payload onto the frozen version 1 layout. The station data and
- *  local_accelerator_count have no version 1 equivalent and are dropped
- */
-auto flatten_v2_to_v1(const amdsmi_fabric_info_v2_t& source, amdsmi_fabric_info_v1_t& destination)
-    -> void {
-  destination.accelerator_id = source.ppod.accelerator_id;
-  destination.fabric_type = source.fabric_type;
-  destination.bandwidth = source.ppod.bandwidth;
-  destination.latency = source.ppod.latency;
-  std::copy(std::begin(source.ppod.ppod_id), std::end(source.ppod.ppod_id),
-            std::begin(destination.ppod_id));
-  destination.ppod_size = source.ppod.ppod_size;
-  destination.vpod_id = source.vpod.vpod_id;
-  destination.vpod_size = source.vpod.vpod_size;
-  std::copy(std::begin(source.vpod.vpod_active_accelerators),
-            std::end(source.vpod.vpod_active_accelerators),
-            std::begin(destination.vpod_active_accelerators));
-  std::copy(std::begin(source.ppod.local_accelerators), std::end(source.ppod.local_accelerators),
-            std::begin(destination.local_accelerators));
-  destination.addr_mode = source.vpod.addr_mode;
-  destination.accel_state = source.accel_state;
-}
-
-/*
- *  Bounded write into caller memory: a caller that did not request version 2 only allocated
- *  through the version 1 union member, so no byte past it may be touched. Any unrecognized
- *  requested_version takes the narrow path rather than erroring, so a caller predating the
- *  selector keeps working
- *
- *  Match the version exactly; never rank the values and take the highest supported one at or
- *  below the request. The version 1 path stamps AMDSMI_FABRIC_INFO_VERSION_1 below (per the
- *  public header doc: "On output, info->fabric_version reports the member filled"), so a
- *  caller that checks the output against AMDSMI_FABRIC_INFO_VERSION_1 sees a match rather
- *  than a sentinel that never equals either documented constant
- */
-auto publish_fabric_info(const amdsmi_bdf_t& fabric_bdf, const amdsmi_fabric_info_v2_t& source,
-                         std::uint32_t requested_version, amdsmi_fabric_info_t& destination)
-    -> void {
-  destination.bdf = fabric_bdf;
-
-  if (requested_version == static_cast<std::uint32_t>(AMDSMI_FABRIC_INFO_VERSION_2)) {
-    destination.fabric_version = static_cast<std::uint32_t>(AMDSMI_FABRIC_INFO_VERSION_2);
-    destination.fabric_info.v2 = source;
-    return;
-  }
-
-  destination.fabric_version = static_cast<std::uint32_t>(AMDSMI_FABRIC_INFO_VERSION_1);
-  flatten_v2_to_v1(source, destination.fabric_info.v1);
 }
 
 }  // namespace gpu_device::details
@@ -803,19 +1007,15 @@ auto AMDSmiGPUDevice::get_ifoe_bdf_string() const -> std::string {
   return {};
 }
 
-auto AMDSmiGPUDevice::get_ualink_directory_path() const -> std::string {
-  return std::string(kUALOE_BASE_PATH) + get_gpu_path() + std::string(kUALOE_UALINK_DIRECTORY);
-}
-
-// Check if this GPU device has ualink sysfs directory (required for UALOE)
+// Gated on the sysfs directory, not fabric_bdf_list_/has_ifoe_related_bdf(), which is populated
+// once at construction and can stay empty if the ifoe driver loads later.
 bool AMDSmiGPUDevice::device_has_ualink() const {
-  if (!has_ifoe_related_bdf()) {
-    return false;
-  }
+  const auto ualink_directory = (amd::smi::test_hooks::SysfsDrmRoot() + "/" + get_gpu_path() +
+                                 std::string(kUALOE_UALINK_DIRECTORY));
+  const auto ualink_directory_path = std::filesystem::path(ualink_directory);
 
   std::error_code err_code;
-  return std::filesystem::is_directory(std::filesystem::path(get_ualink_directory_path()),
-                                       err_code);
+  return std::filesystem::is_directory(ualink_directory_path, err_code);
 }
 
 auto AMDSmiGPUDevice::get_fabric_info_from_ualoe(amdsmi_fabric_info_t& fabric_info,
@@ -825,56 +1025,73 @@ auto AMDSmiGPUDevice::get_fabric_info_from_ualoe(amdsmi_fabric_info_t& fabric_in
   outstream << __PRETTY_FUNCTION__ << " | ======= start =======";
   LOG_TRACE(outstream);
 
-  /**
-   *    The layout the caller asked for, captured before anything is written back. Reading it
-   *    after the first store would see our own output
-   */
-  const auto requested_version = fabric_info.fabric_version;
+  auto local_fabric_info = amdsmi_fabric_info_t{};
+  auto local_ppod_id = std::array<std::uint8_t, AMDSMI_FABRIC_PPOD_ID_SIZE>{};
+  auto local_active_accelerators = std::array<gpu_device::details::AcceleratorArrayType_t,
+                                              AMDSMI_FABRIC_ACTIVE_ACCELERATORS_BITMAP_SIZE>{};
+  auto local_accelerators =
+      std::array<gpu_device::details::AcceleratorArrayType_t, AMDSMI_FABRIC_MAX_LOCAL_GPUS>{};
 
-  const auto fabric_bdf = (has_ifoe_related_bdf() ? *fabric_bdf_list_.begin() : bdf_);
+  if (has_ifoe_related_bdf()) {
+    local_fabric_info.bdf = *fabric_bdf_list_.begin();
+  } else {
+    local_fabric_info.bdf = bdf_;
+  }
 
-  /**
-   *    Always gather into the widest layout; publish_fabric_info() narrows it to whatever the
-   *    caller allocated
-   */
-  auto v2 = amdsmi_fabric_info_v2_t{};
-
-  /**
-   *    Flat surface: owned by this reader (fabric_type + accel_state).
-   *    Both start at their sentinel and are overwritten only when the corresponding flat file
-   *    yields usable content
-   */
-  v2.fabric_type = amdsmi_fabric_type_t::AMDSMI_FABRIC_TYPE_UNKNOWN;
-  v2.accel_state =
-      amdsmi_fabric_accelerator_vpod_state_t::AMDSMI_FABRIC_ACCELERATOR_VPOD_STATE_UNKNOWN;
-
-  /**
-   *    Ppod/Vpod/Station payloads: sentinel-init here so a subtree that is absent (its
-   *    'query_fabric_*_config()' returns NOT_SUPPORTED) leaves documented sentinels
+  /*
+   *  TODO: We need to define a which offset (kUALOE_BDF_OFFSET) will be used for the function
+   * number (in BDF).
    *
-   *    When a subtree is present the reader re-applies these same sentinels for fields it cannot
-   *    read, so the copy below is authoritative.
+   *  - PCIe BDF format:
+   *      - Bits 31-24: Bus number (8 bits)
+   *      - Bits 23-16: Device number (5 bits, but stored in 8 bits)
+   *      - Bits  15-8: Function number (3 bits, but stored in 8 bits)
+   *      - Bits   7-0: Other info
+   *
+   *  - 0x07 is the mask for the function number (extracts only the lower 3 bits)
+   *      - 00000111 (last 3 bits are 1, all others 0)
    */
-  v2.ppod.accelerator_id = std::numeric_limits<decltype(v2.ppod.accelerator_id)>::max();
-  std::fill(std::begin(v2.ppod.ppod_id), std::end(v2.ppod.ppod_id),
-            static_cast<std::uint8_t>(0x99));
-  v2.ppod.ppod_size = std::numeric_limits<decltype(v2.ppod.ppod_size)>::max();
-  std::fill(std::begin(v2.ppod.local_accelerators), std::end(v2.ppod.local_accelerators),
-            std::numeric_limits<std::uint32_t>::max());
-  v2.ppod.local_accelerator_count = 0;
-  v2.ppod.bandwidth = std::numeric_limits<decltype(v2.ppod.bandwidth)>::max();
-  v2.ppod.latency = std::numeric_limits<decltype(v2.ppod.latency)>::max();
+  // local_fabric_info.bdf.function_number = ((bdf_.function_number + kUALOE_BDF_OFFSET) & 0x07);
+  local_fabric_info.fabric_version =
+      std::numeric_limits<decltype(local_fabric_info.fabric_version)>::max();
 
-  v2.vpod.vpod_id = std::numeric_limits<decltype(v2.vpod.vpod_id)>::max();
-  v2.vpod.vpod_size = std::numeric_limits<decltype(v2.vpod.vpod_size)>::max();
-  std::fill(std::begin(v2.vpod.vpod_active_accelerators),
-            std::end(v2.vpod.vpod_active_accelerators), std::numeric_limits<std::uint32_t>::max());
-  v2.vpod.addr_mode = amdsmi_fabric_npa_address_mode_t::AMDSMI_FABRIC_NPA_ADDRESS_MODE_UNKNOWN;
+  local_fabric_info.fabric_info.v1.fabric_type = static_cast<amdsmi_fabric_type_t>(
+      std::numeric_limits<decltype(local_fabric_info.fabric_info.v1.fabric_type)>::max());
 
-  v2.station.station_flags = std::numeric_limits<decltype(v2.station.station_flags)>::max();
-  v2.station.num_stations = std::numeric_limits<decltype(v2.station.num_stations)>::max();
-  std::fill(std::begin(v2.station.lane_en_bitmap), std::end(v2.station.lane_en_bitmap),
-            static_cast<std::uint8_t>(0));
+  local_fabric_info.fabric_info.v1.accelerator_id =
+      std::numeric_limits<decltype(local_fabric_info.fabric_info.v1.accelerator_id)>::max();
+
+  local_fabric_info.fabric_info.v1.bandwidth =
+      std::numeric_limits<decltype(local_fabric_info.fabric_info.v1.bandwidth)>::max();
+
+  local_fabric_info.fabric_info.v1.latency =
+      std::numeric_limits<decltype(local_fabric_info.fabric_info.v1.latency)>::max();
+
+  // Sentinel when sysfs provides no ppod_id: UUID 99999999-9999-9999-9999-999999999999 (16 × 0x99)
+  std::fill(std::begin(local_fabric_info.fabric_info.v1.ppod_id),
+            std::end(local_fabric_info.fabric_info.v1.ppod_id), static_cast<std::uint8_t>(0x99));
+
+  local_fabric_info.fabric_info.v1.ppod_size =
+      std::numeric_limits<decltype(local_fabric_info.fabric_info.v1.ppod_size)>::max();
+
+  local_fabric_info.fabric_info.v1.vpod_id =
+      std::numeric_limits<decltype(local_fabric_info.fabric_info.v1.vpod_id)>::max();
+
+  local_fabric_info.fabric_info.v1.vpod_size =
+      std::numeric_limits<decltype(local_fabric_info.fabric_info.v1.vpod_size)>::max();
+
+  local_fabric_info.fabric_info.v1.addr_mode = static_cast<amdsmi_fabric_npa_address_mode_t>(
+      std::numeric_limits<decltype(local_fabric_info.fabric_info.v1.addr_mode)>::max());
+
+  local_fabric_info.fabric_info.v1.accel_state =
+      static_cast<amdsmi_fabric_accelerator_vpod_state_t>(
+          std::numeric_limits<decltype(local_fabric_info.fabric_info.v1.accel_state)>::max());
+
+  std::fill(std::begin(local_active_accelerators), std::end(local_active_accelerators),
+            std::numeric_limits<gpu_device::details::AcceleratorArrayType_t>::max());
+  std::fill(std::begin(local_accelerators), std::end(local_accelerators),
+            std::numeric_limits<gpu_device::details::AcceleratorArrayType_t>::max());
+  std::fill(std::begin(local_ppod_id), std::end(local_ppod_id), static_cast<std::uint8_t>(0));
 
   /**
    * Check if the 'ualink' directory exists in the sysfs path, if not, return
@@ -883,7 +1100,8 @@ auto AMDSmiGPUDevice::get_fabric_info_from_ualoe(amdsmi_fabric_info_t& fabric_in
    * is the AMDSMI processor index and is not guaranteed to equal the DRM card index when devices
    * are gapped or filtered.
    */
-  const auto ualink_directory = get_ualink_directory_path();
+  const auto ualink_directory = (amd::smi::test_hooks::SysfsDrmRoot() + "/" + get_gpu_path() +
+                                 std::string(kUALOE_UALINK_DIRECTORY));
   const auto ualink_directory_path = std::filesystem::path(ualink_directory);
 
   outstream << __PRETTY_FUNCTION__ << " | gpu_path: " << get_gpu_path()
@@ -891,28 +1109,29 @@ auto AMDSmiGPUDevice::get_fabric_info_from_ualoe(amdsmi_fabric_info_t& fabric_in
             << " | ualink_directory: " << ualink_directory << " |";
   LOG_DEBUG(outstream);
 
-  std::error_code err_code;
-  if (!std::filesystem::is_directory(ualink_directory_path, err_code)) {
+  if (!std::filesystem::is_directory(ualink_directory_path)) {
     outstream << __PRETTY_FUNCTION__
               << " | UALOE sysfs not present: " << ualink_directory_path.string()
               << " | returning AMDSMI_STATUS_NOT_SUPPORTED";
     LOG_DEBUG(outstream);
-    gpu_device::details::publish_fabric_info(fabric_bdf, v2, requested_version, fabric_info);
+    fabric_info = local_fabric_info;
     return amdsmi_status_t::AMDSMI_STATUS_NOT_SUPPORTED;
   }
 
-  /**
-   *    Flat surface: (fabric_type + accel_state only). UALoeLinkInfoMap is trimmed to these two
-   *    The Ppod/Vpod/Station payloads come from the subtree readers below, not from here
-   */
-  auto flat_files_with_usable_content = std::size_t(0);
+  auto link_info_files_in_scope = std::size_t(0);
+  auto link_info_files_with_usable_content = std::size_t(0);
   for (const auto& [link_info_type_key, link_info_file_value] : UALoeLinkInfoMap) {
+    // If not all, apply filter based on the link info type
     if ((link_info_type != UALoeLinkInfo_t::ALL_LINK_INFO) &&
         (link_info_type_key != link_info_type)) {
       continue;
     }
 
+    ++link_info_files_in_scope;
     const auto sysfs_file_path = (ualink_directory + "/" + std::string(link_info_file_value));
+    outstream << __PRETTY_FUNCTION__ << " | sysfs_file_path: " << sysfs_file_path << " |";
+    LOG_DEBUG(outstream);
+
     auto ualoe_file_lines = UALoeLinkInfoLines_t{};
     const auto read_status =
         gpu_device::details::read_fabric_info_file(sysfs_file_path, ualoe_file_lines);
@@ -924,15 +1143,75 @@ auto AMDSmiGPUDevice::get_fabric_info_from_ualoe(amdsmi_fabric_info_t& fabric_in
       continue;
     }
 
-    ++flat_files_with_usable_content;
+    ++link_info_files_with_usable_content;
+    outstream << __PRETTY_FUNCTION__ << " | UALOE File: " << sysfs_file_path
+              << " | Lines: " << ualoe_file_lines.size()
+              << " | Link Info Type: " << static_cast<UALoeLinkInfoType_t>(link_info_type_key)
+              << " |";
+    LOG_DEBUG(outstream);
+
+    /*
+     *  List-based fields: one value per line; pass all lines at once
+     *      - VPOD_ACTIVE_ACCELS
+     *      - LOCAL_ACCELS
+     */
+    if (link_info_type_key == UALoeLinkInfo_t::VPOD_ACTIVE_ACCELS) {
+      gpu_device::details::get_vpod_active_accelerators(ualoe_file_lines,
+                                                        local_active_accelerators);
+      std::copy(local_active_accelerators.data(),
+                (local_active_accelerators.data() + local_active_accelerators.size()),
+                local_fabric_info.fabric_info.v1.vpod_active_accelerators);
+      continue;
+    }
+    if (link_info_type_key == UALoeLinkInfo_t::LOCAL_ACCELS) {
+      gpu_device::details::get_local_accelerators(ualoe_file_lines, local_accelerators);
+      std::copy(local_accelerators.data(), (local_accelerators.data() + local_accelerators.size()),
+                local_fabric_info.fabric_info.v1.local_accelerators);
+      continue;
+    }
+
     for (const auto& link_value : ualoe_file_lines) {
       switch (link_info_type_key) {
         case UALoeLinkInfo_t::LINK_TYPE:
-          gpu_device::details::get_fabric_type(link_value, v2);
+          gpu_device::details::get_fabric_type(link_value, local_fabric_info);
+          break;
+
+        case UALoeLinkInfo_t::ACCEL_ID:
+          gpu_device::details::get_accelerator_id(link_value, local_fabric_info);
+          break;
+
+        case UALoeLinkInfo_t::BANDWIDTH:
+          gpu_device::details::get_bandwidth(link_value, local_fabric_info);
+          break;
+
+        case UALoeLinkInfo_t::LATENCY:
+          gpu_device::details::get_latency(link_value, local_fabric_info);
+          break;
+
+        case UALoeLinkInfo_t::PPOD_ID:
+          gpu_device::details::get_ppod_id(link_value, local_ppod_id);
+          std::copy(local_ppod_id.data(), (local_ppod_id.data() + local_ppod_id.size()),
+                    local_fabric_info.fabric_info.v1.ppod_id);
+          break;
+
+        case UALoeLinkInfo_t::PPOD_SIZE:
+          gpu_device::details::get_ppod_size(link_value, local_fabric_info);
+          break;
+
+        case UALoeLinkInfo_t::VPOD_ID:
+          gpu_device::details::get_vpod_id(link_value, local_fabric_info);
+          break;
+
+        case UALoeLinkInfo_t::VPOD_SIZE:
+          gpu_device::details::get_vpod_size(link_value, local_fabric_info);
+          break;
+
+        case UALoeLinkInfo_t::ADDR_MODE:
+          gpu_device::details::get_addr_mode(link_value, local_fabric_info);
           break;
 
         case UALoeLinkInfo_t::ACCEL_STATE:
-          gpu_device::details::get_accel_state(link_value, v2);
+          gpu_device::details::get_accel_state(link_value, local_fabric_info);
           break;
 
         default:
@@ -942,74 +1221,42 @@ auto AMDSmiGPUDevice::get_fabric_info_from_ualoe(amdsmi_fabric_info_t& fabric_in
   }
 
   /**
-   *    Ppod/Vpod/Station: read from the flat surface, which is what the driver syncs to after a
-   *    successful commit. The setup/config/stations subtrees stage pending setter writes, so
-   *    reporting them here would return values that are not yet in effect.
-   *
-   *    Each read returns AMDSMI_STATUS_SUCCESS, AMDSMI_STATUS_NO_DATA or
-   *    AMDSMI_STATUS_NOT_SUPPORTED. On anything but AMDSMI_STATUS_NOT_SUPPORTED its data payload
-   *    (sentinels plus populated fields) and the mask of fields actually read are copied into the
-   *    info struct.
-   *
-   *    device_supports_ualink is passed as true because the ualink directory check above already
-   *    established it; going through device_has_ualink() would additionally demand an IFoE BDF and
-   *    lock out devices this function otherwise serves.
-   *
-   *    These device-level queries assume the per-GPU mutex is already held by the API entry point
+   * For cases where the 'ualink' directory exists in the sysfs path, but we cannot read any usable
+   * content, return AMDSMI_STATUS_NO_DATA.
    */
-  auto is_any_plane_success = false;
-  auto ppod_cfg = amdsmi_fabric_ppod_config_t{};
-  ppod_cfg.version = AMDSMI_FABRIC_PPOD_CONFIG_V1;
-  ppod_cfg.mask = (AMDSMI_FABRIC_PPOD_FIELD_ACCEL_ID | AMDSMI_FABRIC_PPOD_FIELD_PPOD_ID |
-                   AMDSMI_FABRIC_PPOD_FIELD_PPOD_SIZE | AMDSMI_FABRIC_PPOD_FIELD_LOCAL_ACCELS |
-                   AMDSMI_FABRIC_PPOD_FIELD_BANDWIDTH | AMDSMI_FABRIC_PPOD_FIELD_LATENCY);
-  const auto ppod_status = fabric_ualink::query_ppod_config_at(ualink_directory, true, ppod_cfg,
-                                                               kUALOE_UALINK_FLAT_SUBDIR);
-  if (ppod_status != amdsmi_status_t::AMDSMI_STATUS_NOT_SUPPORTED) {
-    v2.ppod = ppod_cfg.data;
-    v2.ppod_mask = ppod_cfg.mask;
+  fabric_info = local_fabric_info;
+  if (link_info_files_in_scope == 0) {
+    return amdsmi_status_t::AMDSMI_STATUS_NO_DATA;
   }
-  is_any_plane_success =
-      (is_any_plane_success || (ppod_status == amdsmi_status_t::AMDSMI_STATUS_SUCCESS));
-
-  auto vpod_cfg = amdsmi_fabric_vpod_config_t{};
-  vpod_cfg.version = AMDSMI_FABRIC_VPOD_CONFIG_V1;
-  vpod_cfg.mask =
-      (AMDSMI_FABRIC_VPOD_FIELD_VPOD_ID | AMDSMI_FABRIC_VPOD_FIELD_VPOD_SIZE |
-       AMDSMI_FABRIC_VPOD_FIELD_VPOD_ACTIVE_ACCELS | AMDSMI_FABRIC_VPOD_FIELD_ADDR_MODE);
-  const auto vpod_status = fabric_ualink::query_vpod_config_at(ualink_directory, true, vpod_cfg,
-                                                               kUALOE_UALINK_FLAT_SUBDIR);
-  if (vpod_status != amdsmi_status_t::AMDSMI_STATUS_NOT_SUPPORTED) {
-    v2.vpod = vpod_cfg.data;
-    v2.vpod_mask = vpod_cfg.mask;
-  }
-  is_any_plane_success =
-      (is_any_plane_success || (vpod_status == amdsmi_status_t::AMDSMI_STATUS_SUCCESS));
-
-  auto station_cfg = amdsmi_fabric_station_config_t{};
-  station_cfg.version = AMDSMI_FABRIC_STATION_CONFIG_V1;
-  station_cfg.mask = (AMDSMI_FABRIC_DF_FIELD_STATION_FLAGS | AMDSMI_FABRIC_DF_FIELD_LANE_EN_BITMAP |
-                      AMDSMI_FABRIC_DF_FIELD_NUM_STATIONS);
-  const auto station_status = fabric_ualink::query_station_config_at(
-      ualink_directory, true, station_cfg, kUALOE_UALINK_FLAT_SUBDIR);
-  if (station_status != amdsmi_status_t::AMDSMI_STATUS_NOT_SUPPORTED) {
-    v2.station = station_cfg.data;
-    v2.station_mask = station_cfg.mask;
-  }
-  is_any_plane_success =
-      (is_any_plane_success || (station_status == amdsmi_status_t::AMDSMI_STATUS_SUCCESS));
-
-  gpu_device::details::publish_fabric_info(fabric_bdf, v2, requested_version, fabric_info);
 
   /**
-   *    Driver contract: a present sysfs file means the feature is supported; a
-   *    present-but-empty IFoE file means supported-but-unconfigured.
-   *    File presence alone can't tell the two apart, so an unconfigured device still reads as
-   *    SUCCESS and accel_state in fabric_info is what reports it.
+   * Return SUCCESS if at least one sysfs file yielded usable content, matching the API spec.
+   * If we reach here, link_info_files_in_scope > 0 (NO_DATA case already handled above).
    */
-  return (((flat_files_with_usable_content > 0) || is_any_plane_success)
-              ? amdsmi_status_t::AMDSMI_STATUS_SUCCESS
-              : amdsmi_status_t::AMDSMI_STATUS_NO_DATA);
+  return (link_info_files_with_usable_content > 0) ? amdsmi_status_t::AMDSMI_STATUS_SUCCESS
+                                                   : amdsmi_status_t::AMDSMI_STATUS_NO_DATA;
 }
 
 }  // namespace amd::smi
+
+SmiKfdListingScope::SmiKfdListingScope() : outer_(amd::smi::t_listing_scope) {
+  amd::smi::t_listing_scope = this;
+}
+
+SmiKfdListingScope::~SmiKfdListingScope() { amd::smi::t_listing_scope = outer_; }
+
+SmiKfdListingScope* SmiKfdListingScope::Current() { return amd::smi::t_listing_scope; }
+
+void smi_amdgpu_set_kfd_process_lister_for_testing(SmiKfdProcessListerFn lister) {
+  amd::smi::g_kfd_process_lister_override.store(lister);
+}
+
+void smi_amdgpu_set_process_list_cache_ms_for_testing(int64_t ms) {
+  // The period first, so that no list refreshed meanwhile is kept for the old one.
+  amd::smi::g_process_list_cache_ms_override.store(ms);
+  std::lock_guard<std::mutex> lock(amd::smi::compute_process_list_mutex);
+  for (auto& entry : amd::smi::compute_process_cache_map) {
+    std::lock_guard<std::mutex> cache_lock(entry.second->mtx);
+    entry.second->is_valid = false;
+  }
+}

@@ -3,6 +3,7 @@
 
 #include "buffer_storage.hpp"
 
+#include "core/state.hpp"
 #include "core/trace_cache/cacheable.hpp"
 #include "logger/debug.hpp"
 
@@ -53,7 +54,11 @@ flush_worker_t::start(const pid_t& current_pid)
     m_worker_synchronization->origin_pid    = current_pid;
     m_worker_synchronization->exit_finished = false;
 
-    m_flushing_thread = std::jthread{ [this](std::stop_token stoken) {
+    // The child thread registers as internal only if its creator is Internal.
+    const auto thread_state_guard = state::thread::scoped(state::thread::Internal);
+    m_flushing_thread             = std::jthread{ [this](std::stop_token stoken) {
+        const auto worker_state_guard = state::thread::scoped(state::thread::Internal);
+
         LOG_TRACE("Flush worker thread started for pid={}",
                   m_worker_synchronization->origin_pid);
 
@@ -73,7 +78,7 @@ flush_worker_t::start(const pid_t& current_pid)
             // heap-backed condition-variable state. Polling at the existing
             // 10 ms flush interval bounds shutdown latency without that
             // callback lifetime race.
-            wait_condition.wait_for(wait_lock, CACHE_FILE_FLUSH_TIMEOUT,
+            wait_condition.wait_for(wait_lock, k_cache_file_flush_timeout,
                                     [&]() { return stoken.stop_requested(); });
         }
 

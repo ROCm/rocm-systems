@@ -21,6 +21,7 @@
 // SOFTWARE.
 
 #pragma once
+#include "record_filter.hpp"
 #include "trace_parser.hpp"
 
 #include <array>
@@ -33,11 +34,9 @@
 #include <shared_mutex>
 #include <unordered_map>
 
-#ifndef ROCPROF_TRACE_DECODER_COMGR_DISABLED
-#    include "rocprof_trace_decoder/cxx/code_printing.hpp"
+#include "rocprof_trace_decoder/cxx/code_printing.hpp"
 
 using AddressTable = rocprof_trace_decoder::codeobj::CodeobjAddressTranslate;
-#endif
 
 class Pipestate
 {
@@ -83,10 +82,12 @@ public:
         return value.get();
     }
 
-    std::shared_lock<std::shared_mutex> lk;
-
 private:
+    // Declared before lk so the lock is released before the last reference can free the mutex.
     std::shared_ptr<const T> value;
+
+public:
+    std::shared_lock<std::shared_mutex> lk;
 };
 
 template <typename T> class WriteLock
@@ -101,10 +102,12 @@ public:
         return value.get();
     }
 
-    std::unique_lock<std::shared_mutex> lk;
-
 private:
+    // Declared before lk so the lock is released before the last reference can free the mutex.
     std::shared_ptr<T> value;
+
+public:
+    std::unique_lock<std::shared_mutex> lk;
 };
 
 class HandleData
@@ -115,17 +118,17 @@ public:
 
     rocprof_trace_decoder_se_data_callback_t se_data_cb{nullptr};
     void* se_data_userdata{nullptr};
+    RecordFilter record_filter{};
 
     mutable std::condition_variable_any cv;
     mutable std::atomic<int> gfxip = 0;
     uint64_t trace_header = 0;
     Pipestate pipestate{};
 
-#ifndef ROCPROF_TRACE_DECODER_COMGR_DISABLED
     HandleData() : instance(std::make_shared<AddressTable>()) {}
 
     WriteLock<AddressTable> decoder() const { return {instance, decoder_mut}; }
-#endif
+    ReadLock<AddressTable> decoder_read() const { return {instance, decoder_mut}; }
 
     static std::mutex& get_map_mutex()
     {
@@ -141,33 +144,35 @@ public:
         return *map;
     }
 
-    static ReadLock<HandleData> get_read_handle(rocprof_trace_decoder_handle_t handle)
+    // The map mutex only guards the lookup. The handle lock is taken after releasing it, so a
+    // long parse on one handle does not block calls on other handles.
+    static std::shared_ptr<HandleData> find(rocprof_trace_decoder_handle_t handle)
     {
-        static std::shared_mutex dummy_mut{};
-
         std::lock_guard<std::mutex> lock(get_map_mutex());
         auto& map = get_map();
         auto it = map.find(handle.handle);
-        if (it != map.end()) return ReadLock<HandleData>{it->second, it->second->mtx};
+        return it != map.end() ? it->second : nullptr;
+    }
+
+    static ReadLock<HandleData> get_read_handle(rocprof_trace_decoder_handle_t handle)
+    {
+        static std::shared_mutex dummy_mut{};
+        auto hd = find(handle);
+        if (hd) return ReadLock<HandleData>{hd, hd->mtx};
         return {nullptr, dummy_mut};
     }
 
     static WriteLock<HandleData> get_write_handle(rocprof_trace_decoder_handle_t handle)
     {
         static std::shared_mutex dummy_mut{};
-
-        std::lock_guard<std::mutex> lock(get_map_mutex());
-        auto& map = get_map();
-        auto it = map.find(handle.handle);
-        if (it != map.end()) return WriteLock<HandleData>{it->second, it->second->mtx};
+        auto hd = find(handle);
+        if (hd) return WriteLock<HandleData>{hd, hd->mtx};
         return {nullptr, dummy_mut};
     }
 
 private:
     std::shared_mutex mtx;
 
-#ifndef ROCPROF_TRACE_DECODER_COMGR_DISABLED
     mutable std::shared_mutex decoder_mut{};
     std::shared_ptr<AddressTable> instance;
-#endif
 };

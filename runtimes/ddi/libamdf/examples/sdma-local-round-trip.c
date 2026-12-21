@@ -7,6 +7,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <amdf/amdf.h>
 #include <amdf/gpu.h>
+#include "host-publication.h"
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -189,7 +190,7 @@ static int create_system_buffer(struct workload *w, struct buffer *buffer,
   create.required_flags = AMDF_MEMORY_FLAG_HOST_VISIBLE;
   create.access_count = 1;
   create.accesses = &access;
-  CALL(w->api->memory_create(w->system_scope, &create, &buffer->memory));
+  CALL(w->api->memory_create(w->system_scope, &create, &buffer->memory, NULL));
 
   amdf_memory_map_info_t map;
   INIT(map, AMDF_STRUCTURE_TYPE_MEMORY_MAP_INFO);
@@ -198,7 +199,8 @@ static int create_system_buffer(struct workload *w, struct buffer *buffer,
   CALL(w->api->memory_map(buffer->memory, &map, &buffer->mapping));
   INIT(buffer->host, AMDF_STRUCTURE_TYPE_HOST_MAPPING_INFO);
   CALL(w->api->host_mapping_query_info(buffer->mapping, &buffer->host));
-  REQUIRE(buffer->host.cacheability == AMDF_HOST_CACHEABILITY_WRITE_BACK);
+  REQUIRE(buffer->host.properties == (AMDF_HOST_MEMORY_PROPERTY_READ_CACHED |
+                                      AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK));
   CALL(w->api->memory_query_address(
       buffer->memory, 0, AMDF_MEMORY_ADDRESS_GPU, &buffer->address));
   return 0;
@@ -262,8 +264,10 @@ static int create_local_buffer(struct workload *w) {
                                                  &query, &pair));
       REQUIRE((pair.flags & AMDF_MEMORY_PAIR_FLAG_SHARED_BACKING_REACHABLE)
               != 0);
-      REQUIRE(pair.release.kind == AMDF_CACHE_TRANSITION_KIND_GLOBAL);
-      REQUIRE(pair.acquire.kind == AMDF_CACHE_TRANSITION_KIND_GLOBAL);
+      REQUIRE((device_produces ? pair.release : pair.acquire).kind ==
+              AMDF_CACHE_TRANSITION_KIND_GLOBAL);
+      REQUIRE((device_produces ? pair.acquire : pair.release).kind ==
+              AMDF_CACHE_TRANSITION_KIND_RANGE);
     }
   }
 
@@ -275,7 +279,7 @@ static int create_local_buffer(struct workload *w) {
       (w->public_local ? AMDF_MEMORY_FLAG_HOST_VISIBLE : 0);
   create.access_count = 1;
   create.accesses = &access;
-  CALL(w->api->memory_create(w->local_scope, &create, &w->local.memory));
+  CALL(w->api->memory_create(w->local_scope, &create, &w->local.memory, NULL));
 
   amdf_memory_info_t info;
   INIT(info, AMDF_STRUCTURE_TYPE_MEMORY_INFO);
@@ -304,11 +308,9 @@ static int create_local_buffer(struct workload *w) {
     CALL(w->api->host_mapping_query_info(w->local.mapping, &w->local.host));
     REQUIRE(w->local.host.pointer != NULL);
     REQUIRE(w->local.host.byte_length == BUFFER_BYTES);
-    REQUIRE(w->local.host.cacheability ==
-            AMDF_HOST_CACHEABILITY_WRITE_COMBINED);
-    REQUIRE(w->local.host.flush.kind == AMDF_CACHE_TRANSITION_KIND_GLOBAL);
-    REQUIRE(w->local.host.invalidate.kind ==
-            AMDF_CACHE_TRANSITION_KIND_GLOBAL);
+    REQUIRE(w->local.host.properties == AMDF_HOST_MEMORY_PROPERTY_NONE);
+    REQUIRE(w->local.host.flush.kind == AMDF_CACHE_TRANSITION_KIND_RANGE);
+    REQUIRE(w->local.host.invalidate.kind == AMDF_CACHE_TRANSITION_KIND_RANGE);
   } else {
     amdf_host_mapping_t *sentinel = (amdf_host_mapping_t *)&map;
     amdf_host_mapping_t *mapping = sentinel;
@@ -326,7 +328,7 @@ static int check_system_pair(struct workload *w, struct buffer *buffer,
   INIT(host, AMDF_STRUCTURE_TYPE_MEMORY_SITE);
   INIT(device, AMDF_STRUCTURE_TYPE_MEMORY_SITE);
   host.kind = AMDF_MEMORY_SITE_KIND_HOST;
-  host.value.host_mapping = buffer->mapping;
+  host.value.host.mapping = buffer->mapping;
   device.kind = AMDF_MEMORY_SITE_KIND_DEVICE;
   device.value.device.memory = buffer->memory;
   device.value.device.queue_family_ordinal = w->family;
@@ -353,7 +355,7 @@ static int check_public_local_pair(struct workload *w,
   INIT(host, AMDF_STRUCTURE_TYPE_MEMORY_SITE);
   INIT(device, AMDF_STRUCTURE_TYPE_MEMORY_SITE);
   host.kind = AMDF_MEMORY_SITE_KIND_HOST;
-  host.value.host_mapping = w->local.mapping;
+  host.value.host.mapping = w->local.mapping;
   device.kind = AMDF_MEMORY_SITE_KIND_DEVICE;
   device.value.device.memory = w->local.memory;
   device.value.device.queue_family_ordinal = w->family;
@@ -367,12 +369,20 @@ static int check_public_local_pair(struct workload *w,
       device_produces ? &pair.acquire : &pair.release;
   const amdf_cache_transition_t *gpu_transition =
       device_produces ? &pair.release : &pair.acquire;
-  REQUIRE(host_transition->kind == AMDF_CACHE_TRANSITION_KIND_GLOBAL);
-  REQUIRE(host_transition->executor == AMDF_CACHE_TRANSITION_EXECUTOR_HOST_DIRECT);
+  REQUIRE(host_transition->kind == AMDF_CACHE_TRANSITION_KIND_RANGE);
+  REQUIRE(host_transition->executor ==
+          (device_produces ? AMDF_CACHE_TRANSITION_EXECUTOR_HOST_DIRECT
+                           : AMDF_CACHE_TRANSITION_EXECUTOR_HOST_API));
   REQUIRE(host_transition->host_operation ==
           (device_produces ? AMDF_HOST_CACHE_OPERATION_INVALIDATE
                            : AMDF_HOST_CACHE_OPERATION_FLUSH));
-  REQUIRE(host_transition->host_fence_after == AMDF_HOST_CACHE_FENCE_X86_MFENCE);
+  REQUIRE(host_transition->range_granularity != 0);
+  if (device_produces) {
+    REQUIRE(host_transition->host_instruction ==
+            AMDF_HOST_CACHE_INSTRUCTION_X86_CLFLUSH);
+    REQUIRE(host_transition->host_fence_after ==
+            AMDF_HOST_CACHE_FENCE_X86_MFENCE);
+  }
   REQUIRE(gpu_transition->kind == AMDF_CACHE_TRANSITION_KIND_GLOBAL);
   REQUIRE(gpu_transition->executor == AMDF_CACHE_TRANSITION_EXECUTOR_QUEUE);
   REQUIRE(gpu_transition->operation ==
@@ -397,6 +407,7 @@ static int create_queue(struct workload *w) {
   CALL(w->api->user_queue_map(w->queue, NULL, &w->mapping));
   INIT(w->transport, AMDF_STRUCTURE_TYPE_USER_QUEUE_MAPPING_INFO);
   CALL(w->api->user_queue_mapping_query_info(w->mapping, &w->transport));
+  REQUIRE(w->transport.host_publish_executor == AMDF_CACHE_TRANSITION_EXECUTOR_NONE);
   REQUIRE(w->transport.command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA);
   REQUIRE(w->transport.format_version == AMDF_GPU_SDMA_QUEUE_FORMAT_VERSION_1);
   REQUIRE(w->transport.format_features == w->format_features);
@@ -491,8 +502,7 @@ static int run(struct workload *w) {
     memcpy(slot, commands, sizeof(commands));
     producer += sizeof(commands);
     w->in_flight = 1;
-    __atomic_store_n(write_index, producer, __ATOMIC_RELEASE);
-    __atomic_store_n(doorbell, producer, __ATOMIC_RELEASE);
+    publish_host_index(write_index, doorbell, producer);
 
     unsigned polls = 0;
     while (__atomic_load_n(completion, __ATOMIC_ACQUIRE) != iteration + 1 ||
@@ -534,8 +544,7 @@ static int run(struct workload *w) {
       memcpy(slot, commands, sizeof(commands));
       producer += sizeof(commands);
       w->in_flight = 1;
-      __atomic_store_n(write_index, producer, __ATOMIC_RELEASE);
-      __atomic_store_n(doorbell, producer, __ATOMIC_RELEASE);
+      publish_host_index(write_index, doorbell, producer);
       const uint64_t second_begin = now_ns();
       polls = 0;
       while (__atomic_load_n(completion, __ATOMIC_ACQUIRE) != token ||
@@ -584,7 +593,7 @@ static int release_buffer(struct workload *w, struct buffer *buffer) {
     buffer->mapping = NULL;
   }
   if (buffer->memory != NULL) {
-    CALL(w->api->memory_destroy(buffer->memory));
+    CALL(w->api->memory_destroy(buffer->memory, NULL));
     buffer->memory = NULL;
   }
   return 0;

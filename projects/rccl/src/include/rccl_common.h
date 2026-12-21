@@ -27,6 +27,12 @@ THE SOFTWARE.
 #include "core.h"
 #include "rccl_decision.h"
 #include "sym_kernels.h"
+#include "archinfo.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <utility>
+#include <vector>
 
 typedef enum RcclTunableColls {
   RCCL_UNSUPPORTED_TUNABLE = -1,
@@ -51,6 +57,10 @@ typedef enum RcclTunableColls {
 #define RCCL_SINGLE_NODE_MAX_NTHREADS 256
 #define RCCL_GFX950_MAX_NTHREADS 256  // for Simple and LL64/LL128 gfx950
 #define RCCL_DEFAULT_MAX_NTHREADS 256 // for Simple and LL64/LL128 other archs
+// gfx1250 DPX launch default. SPX stays at 256 until it is measured. A lower
+// NCCL_NTHREADS / NCCL_LL128_NTHREADS is not raised. The 256-thread cap stays
+// RCCL_DEFAULT_MAX_NTHREADS so RCCL_THREADS_PER_BLOCK can still select 256.
+#define RCCL_GFX1250_DEFAULT_NTHREADS 192
 #define RCCL_LL_MAX_NTHREADS 256
 #define RCCL_P2P_MAX_NTHREADS 256
 #define RCCL_MI3XX_MAX_MULTI_NODE_CHANNELS 64
@@ -65,7 +75,7 @@ typedef enum {
 // space. Values extend the native NCCL_ALGO_* range so a single integer (and a
 // single rcclGetAlgoName() lookup) can name any backend RCCL might run. These
 // are not just "algorithms" in the ring/tree sense — they include full backends
-// (Symmetric, CE, DDA, GIN-SDMA). See struct rcclCollDecision.
+// (Symmetric, CE, DDA, GIN-SDMA, DIRECT_A2A). See struct rcclCollDecision.
 typedef enum {
   RCCL_DIRECT_ALLGATHER = NCCL_NUM_ALGORITHMS, // Direct AllGather
   RCCL_HIERARCHICAL_ALLGATHER, // Hierarchical AllGather
@@ -81,7 +91,7 @@ typedef enum {
   RCCL_DDA_FABRIC_LL,   // DDA fabric, LL protocol (small-message fast lane)
   RCCL_DDA_FABRIC_LL128,// DDA fabric, LL128 protocol (mid-message fast lane)
   RCCL_DDA_FABRIC_VMM,  // DDA fabric, VMM/Simple path
-  RCCL_DDA_IPC,         // DDA IPC (single-node, fixed nRanks)
+  RCCL_DDA_IPC,         // DDA IPC Simple (single-node, fixed nRanks)
   RCCL_GIN_SDMA,        // GIN-SDMA AllReduce (scaleup LSA/GIN)
   RCCL_A2A_PIVOT,       // AlltoAll pivot algorithm (large, aligned messages)
   RCCL_A2A_GDA,         // AlltoAll via GDA/RocSHMEM
@@ -89,8 +99,18 @@ typedef enum {
   // Appended rather than grouped with the other Direct entries so existing
   // values stay stable.
   RCCL_DIRECT_ALLTOALL, // AlltoAll as per-peer Send/Recv (no collective kernel)
+  // Reporting only (rcclGetCollImplInfo / rcclSymKGetInfo): a symmetric dispatch that
+  // resolves to a Tensor Data Mover kernel. Live dispatch always tags RCCL_SYMMETRIC.
+  RCCL_SYMMETRIC_TDM,
+  RCCL_AG_GIN_SDMA,     // AllGather via GIN LSA/SDMA
+  RCCL_HOST_HIER_ALLREDUCE, // AllReduce as intra-host RS, inter-host AR, intra-host AG on split comms
+  RCCL_DIRECT_A2A,      // gfx1151 full-mesh grouped-P2P AllReduce
+  RCCL_FP8_WIDEN_REDUCESCATTER, // fp8 ReduceScatter summed in float and rounded once (rcclFp8WidenedReduceScatter)
+  // Appended so the values of the entries above stay stable.
+  RCCL_DDA_FABRIC_HIER, // DDA fabric, hierarchical AllGather (rail alltoall + sibling broadcast)
   RCCL_ALGO_COUNT
 } rcclAddonAlgos_t;
+
 
 // Tag written by rcclSelect* into ncclTaskColl::symkExtract so the extractor
 // (ncclMakeSymmetricTaskList) knows whether the selector already vetoed symk.
@@ -98,6 +118,7 @@ enum rcclSymkExtract : int8_t {
   RCCL_SYMK_EXTRACT_DENY  = -1,  // selector chose non-symk backend; do not extract
   RCCL_SYMK_EXTRACT_NONE  =  0,  // no opinion; extractor uses windows + ncclSymkAvailable
   RCCL_SYMK_EXTRACT_ALLOW =  1,  // rcclSelect* chose RCCL_SYMMETRIC; may extract
+  RCCL_SYMK_EXTRACT_ALLOW_TDM_ONLY = 2,  // admitted by the AllGather TDM window; offer only TDM kernels
 };
 
 #ifdef RCCL_EXPOSE_STATIC
@@ -145,22 +166,31 @@ ncclResult_t rcclOverrideProtocol(const char* ncclProtoStr[], float table[][NCCL
                                   struct ncclTaskColl* info);
 ncclResult_t rcclOverrideAlgorithm(const char* ncclAlgoStr[], float table[][NCCL_NUM_PROTOCOLS],
                                    struct ncclTaskColl* info);
-void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes, struct ncclTaskColl* info);
-// Arch-table AllReduce Tree-over-Ring switch (rcclArchThresholds::arTreeMaxPerRank;
-// single-node comms of rankScaledMinRanks+ ranks, NCCL_ALGO / NCCL_PROTO unset, cost
-// table offering Tree LL and LL128). Call before rcclUpdateCollectiveProtocol, which
-// then picks the Tree protocol.
+// `table` is the cost table the choice came from; the single-node Broadcast Ring LL ceiling needs Ring LL in it.
+// Null leaves that ceiling disabled.
+void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes, struct ncclTaskColl* info,
+                                  float (*table)[NCCL_NUM_PROTOCOLS]);
+// Arch-table AllReduce Tree-over-Ring switch (rcclArchThresholds::arTreeMaxPerRank on
+// single-node comms of rankScaledMinRanks+ ranks, arTreeMaxPerRankMultiNode on more nodes at
+// 8 ranks per node; NCCL_ALGO / NCCL_PROTO unset, cost table offering Tree LL, LL128 and Simple). Call before
+// rcclUpdateCollectiveProtocol, which then picks the Tree protocol.
 void rcclUpdateCollectiveAlgorithm(struct ncclComm* comm, size_t nBytes, struct ncclTaskColl* info,
                                    float table[][NCCL_NUM_PROTOCOLS]);
 // Arch-table channel cap for Ring Simple ReduceScatter
 // (rcclArchThresholds::rsRingSimpleCapped*). NCCL_MIN/MAX_NCHANNELS turn it off.
 void rcclUpdateCollectiveChannels(struct ncclComm* comm, size_t nBytes, const struct ncclTaskColl* info, int& nc);
+// gfx950 multi-node all_reduce/reduce_scatter choices measured with RCCL_IB_GDR_FLUSH_FLAG=1; a no-op
+// unless every rank of the comm uses the flag (comm->ibGdrFlushFlag). Call after
+// rcclUpdateCollectiveProtocol, whose choice it overrides.
+int rcclUpdateRemoteFlushAlgoProto(struct ncclComm* comm, size_t nBytes, struct ncclTaskColl* info,
+                                   float (*table)[NCCL_NUM_PROTOCOLS]);
 void rcclUpdateThreadThreshold(struct ncclComm* comm, size_t const& nBytes, struct ncclTaskColl* info,
                                int& threadThreshold);
 void rcclSetPipelining(struct ncclComm* comm, size_t const& nBytes, struct ncclTaskColl* info);
 void rcclGetMaxNthreads(struct ncclComm* comm, int maxNthreads[]);
 void rcclOptThreadBlockSize(struct ncclComm* comm, struct ncclTaskColl* info, size_t nBytes, int& nThreads);
 void rcclSetDefaultBuffSizes(struct ncclComm* comm, int defaultBuffSizes[]);
+void rcclScaleCollLl128BuffSize(struct ncclComm* comm);
 NCCL_API(ncclResult_t, rcclGetAlgoInfo, struct ncclComm* comm, ncclFunc_t coll, uint64_t count, ncclDataType_t dataType,
          int collNetSupport, int nvlsSupport, int numPipeOps, int* algo, int* protocol, int* maxChannels);
 // Buffer/op-aware implementation query. Unlike rcclGetAlgoInfo(), this reports
@@ -179,8 +209,8 @@ NCCL_API(ncclResult_t, rcclGetCollImplInfo, struct ncclComm* comm, ncclFunc_t co
          ncclDataType_t dataType, ncclRedOp_t op, const void* sendbuff, void* recvbuff, int graphCapturing, int* algo,
          int* protocol, int* maxChannels);
 // Single source of truth for AllReduce implementation selection. Runs the exact
-// priority chain (GIN-SDMA -> symmetric -> CE 2-shot -> DDA LL/LL128/VMM/IPC -> CE registered
-// -> kernel) and returns the decision. Under CTAPolicy=ZERO an available CE registered path beats symmetric.
+// priority chain (GIN-SDMA -> symmetric -> CE 2-shot -> DIRECT_A2A -> DDA LL/LL128/VMM/IPC
+// -> CE registered -> kernel) and returns the decision. Under CTAPolicy=ZERO an available CE registered path beats symmetric.
 //   query=false : live dispatch path (ncclAllReduce_impl). ceCapturing is probed
 //                 from `stream`; the CE graph latch is ticked; graphCapturingHint
 //                 is ignored.
@@ -200,13 +230,16 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
 ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, void* recvbuff, size_t sendcount,
                                  ncclDataType_t datatype, cudaStream_t stream, bool query, bool graphCapturingHint,
                                  struct rcclCollDecision* decision);
-// Single source of truth for ReduceScatter selection: symmetric -> DDA fabric
-// (LL/LL128/VMM) / DDA IPC -> hierarchical -> Direct -> native ring/pat kernel.
-// RS has no CE. Live enqueue carries the decision so taskAppend honors
-// RCCL_SYMMETRIC vs ring (symkExtract) instead of re-deriving it.
+// Single source of truth for ReduceScatter selection: symmetric -> CE (eager /
+// enqueue-init) -> DDA fabric (LL/LL128/VMM) / DDA IPC -> hierarchical -> Direct
+// -> CE registered -> symmetric -> native ring/pat kernel.
+// Live enqueue carries the decision so taskAppend honors RCCL_SYMMETRIC / CE
+// vs ring (symkExtract) instead of re-deriving it.
+// graphCapturingHint is used only when query=true (rcclGetCollImplInfo). The live
+// path ticks the shared CE graph latch in ncclReduceScatter_impl before calling.
 ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff, void* recvbuff, size_t recvcount,
                                      ncclDataType_t datatype, ncclRedOp_t op, bool query,
-                                     struct rcclCollDecision* decision);
+                                     struct rcclCollDecision* decision, bool graphCapturingHint = false);
 // Single source of truth for AlltoAll selection: Pivot -> GDA -> DDA (LL/LL128/VMM/IPC) ->
 // CE registered -> HierCE -> CE scratch -> Direct (per-peer Send/Recv).
 // Live enqueue carries the decision so taskAppend honors CE vs Direct instead of
@@ -215,6 +248,11 @@ ncclResult_t rcclSelectReduceScatter(struct ncclComm* comm, const void* sendbuff
 ncclResult_t rcclSelectAlltoAll(struct ncclComm* comm, const void* sendbuff, void* recvbuff, size_t count,
                                 ncclDataType_t datatype, cudaStream_t stream, bool query, bool graphCapturingHint,
                                 struct rcclCollDecision* decision);
+// Broadcast selection: DDA LL -> LL128 on fabric, the DDA Simple one-shot on single-node IPC,
+// else a native-algo placeholder (enqueue unchanged).
+// root is checked only when query=false.
+ncclResult_t rcclSelectBroadcast(struct ncclComm* comm, size_t count, ncclDataType_t datatype, int root, bool query,
+                                 struct rcclCollDecision* decision);
 // Selection helpers shared between collectives.cc and the wrapped decision logic.
 // (rcclDdaEnabled is declared below, next to the DDA param decls.)
 bool isSymmetricKernelRequested(struct ncclComm* comm, ncclFunc_t coll, int symkOp, ncclDataType_t datatype,
@@ -237,6 +275,14 @@ size_t rcclHierarchicalTempBufferSize(int nNodes, bool allGather, bool reduceSca
 ncclResult_t rcclEnsureHierarchicalComms(struct ncclComm* comm);
 // Allocates the hierarchical temp buffer unless it exists. Local to the calling rank.
 ncclResult_t rcclReserveHierarchicalTempBuffer(struct ncclComm* comm);
+// The fp8 widened ReduceScatter's persistent float scratch (comm->fp8RsWidenScratch). An opted-in communicator
+// allocates it once, at init, before the exchange in which every rank learns whether every rank got it
+// (initTransportsRank), so a call never allocates and no rank can fail alone inside a call while its peers wait.
+// Alloc: allocates `bytes` for this rank. Scratch: the buffer for a call that needs `bytes`; asking for more than the
+// agreed comm->fp8RsWidenScratchMax, the same on every rank, is an error on every rank. Release: frees it.
+ncclResult_t rcclFp8RsWidenAllocScratch(struct ncclComm* comm, size_t bytes);
+ncclResult_t rcclFp8RsWidenScratch(struct ncclComm* comm, size_t bytes, float** scratch);
+ncclResult_t rcclFp8RsWidenReleaseScratch(struct ncclComm* comm);
 // Fills in algo/protocol/channels for a hierarchical AllGather or ReduceScatter.
 ncclResult_t rcclHierarchicalAlgoInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_t count, ncclDataType_t dataType,
                                       int* algo, int* protocol, int* maxChannels);
@@ -245,8 +291,16 @@ bool rcclUseAlltoAllGda(struct ncclComm* comm);
 // Pass the bias buffer as acc (nullptr when the caller is plain AllReduce).
 // Does NOT check ceARTmpBuf initialization; the caller is responsible.
 bool rcclUseCeAr2Shot(struct ncclComm* comm, size_t count, ncclDataType_t datatype, ncclRedOp_t op, const void* acc);
-size_t rcclCeAr2ShotMax(const struct ncclComm* comm);
+size_t rcclCeNonRegMax(const struct ncclComm* comm, ncclFunc_t func);
 size_t rcclCeAr2ShotMin(const struct ncclComm* comm);
+// Opt-in CE ReduceScatter gate (RCCL_CE_REDUCESCATTER=1). Staging path (scatter
+// into ceARTmpBuf, then local reduce). No message-size cap: large messages are
+// pipelined through staging slots. Pipeline chunks are rounded to 16 bytes in
+// ncclCeAllReduceChooseChunkBytes, and the reduce kernel scalar-reduces the
+// tail, so a shard that is not a multiple of 16 still runs.
+bool rcclUseCeReduceScatter(struct ncclComm* comm, size_t recvcount, ncclDataType_t datatype, ncclRedOp_t op);
+// AR CE non-reg cap with ZERO-policy override: safe to call before ncclCeInit.
+size_t rcclCeArNonRegCap(const struct ncclComm* comm);
 // Updates the CE AllReduce graph latch from this call's capture state.
 // Invoke once per collective (any type) at each CE AR decision point.
 void rcclCeAllReduceGraphLatchTick(struct ncclComm* comm, bool ceCapturing);
@@ -257,6 +311,9 @@ bool rcclCeArGraphSafe(struct ncclComm* comm);
 // params so an unset env var does not read as "disabled".
 RCCL_PARAM_DECLARE(CeAllReduce);
 RCCL_PARAM_DECLARE(ForceCeAllReduce);
+RCCL_PARAM_DECLARE(CeReduceScatter);
+RCCL_PARAM_DECLARE(CeReducePerChunk);
+RCCL_PARAM_DECLARE(CeReducePerChunkSlots);
 // Is CE AllReduce enabled for this comm? RCCL_CE_ALLREDUCE wins when set;
 // otherwise CE AllReduce is on only for the arch it is tuned for (gfx1250) and
 // off elsewhere, independent of that arch table's ceNonRegMax/ceRegMax entries.
@@ -268,6 +325,8 @@ bool rcclForceCeAllReduceEnabled(const struct ncclComm* comm);
 // RCCL_FORCE_CE=0 turns it off; otherwise NCCL_CTA_POLICY_ZERO forces it and
 // the arch table's forceCeScratch decides.
 bool rcclForceCeScratchEnabled(const struct ncclComm* comm);
+// Sets ceAllReduceFastPath on each queued CE task from its receive window; no bootstrap.
+void rcclSetCeAllReduceFastPath(struct ncclComm* comm);
 RCCL_PARAM_DECLARE(CeArMaxMsgBytes);     // -1 = use ceNonRegMax[AR] (2-shot) from arch table
 RCCL_PARAM_DECLARE(CeArRegMaxMsgBytes);  // -1 = use ceRegMax[AR] (registered) from arch table
 RCCL_PARAM_DECLARE(CeArStagingBytes);    // -1 = use NCCL_CE_AR_STAGING_BYTES; sizes ceARTmpBuf, not the cap
@@ -276,7 +335,6 @@ RCCL_PARAM_DECLARE(SymKMaxBytes);       // -1 = use arch table; overrides symMax
 RCCL_PARAM_DECLARE(CeArMinMsgBytes);     // -1 = use arch table; AR CE non-reg lower bound
 RCCL_PARAM_DECLARE(CeCollMinBytes);      // -1 = use arch table; non-AR CE non-reg lower bound
 RCCL_PARAM_DECLARE(SymKMinBytes);        // -1 = use arch table; overrides symMinR2 for all collectives
-
 // True when NCCL_ALGO is set by the user. Used to skip CE/DDA/Symmetric in
 // both the selector (rccl_wrap.cc) and taskAppend (enqueue.cc).
 bool rcclNcclAlgoEnvIsSet();
@@ -287,7 +345,7 @@ bool rcclNcclAlgoEnvIsSet();
 // gfx1250 may still take fabric DDA when CE is eligible. DDA must also be enabled for this
 // arch/size. Host-side and GPU-free so the dispatch decision can be unit tested.
 bool rcclAllReduceShouldTakeDdaPath(const struct ncclComm* comm, size_t count, ncclDataType_t datatype,
-                                    bool symEligible, bool ceAllReduceAllowed, bool query);
+                                    bool symEligible, bool query);
 // Decides whether ncclAlltoAll_impl takes the DDA early-return. AlltoAll has no
 // symmetric kernel, so unlike AllGather it cannot gate DDA on !symEligible.
 // `ceAlltoAllAllowed` is single-node CE (ncclCeAvailable); hier CE does not yield DDA.
@@ -295,12 +353,49 @@ bool rcclAlltoAllShouldTakeDdaPath(const struct ncclComm* comm, size_t totalByte
 // True when DDA / CE 2-shot / GIN-SDMA early-returns must yield to ncclEnqueueCheck
 // so NCCL_CHECK_MODE pointer checks and the suspend guard still run.
 bool rcclCollectiveMustUseEnqueuePath(struct ncclComm* comm);
+// True when the divert reaches planning rather than rejecting a suspended or revoked communicator.
+bool rcclCollectiveEnqueueWillPlan(struct ncclComm* comm);
+// Direct AllGather sets useDirect, and AlltoAll pivot/GDA enqueue a different
+// ncclInfo, before calling ncclEnqueueCheck. Diverting those drops the algorithm,
+// so they skip the divert. Every other selected path either already enqueues that
+// same info or skips enqueue entirely (DDA, hier, GIN, CE 2-shot). fp8 widened
+// ReduceScatter enqueues float copies of its info; diverted, it runs the fp8 ring
+// instead. Shared by the divert in collectives.cc and rcclGetCollImplInfo's report of it.
+inline bool rcclEnqueueSetupNeedsSwitch(int algo) {
+  switch (algo) {
+  case RCCL_DIRECT_ALLGATHER:
+  case RCCL_A2A_PIVOT:
+#ifdef ENABLE_ROCSHMEM
+  case RCCL_A2A_GDA:
+#endif
+    return true;
+  default:
+    return false;
+  }
+}
+// CE scratch is consumed by taskAppend only for AllGather and AlltoAll.
+inline bool rcclEnqueueUsesCe(ncclFunc_t coll, int algo) {
+  return algo == RCCL_CE_REGISTERED ||
+         (algo == RCCL_CE_SCRATCH && (coll == ncclFuncAllGather || coll == ncclFuncAlltoAll));
+}
+
+// Decisions preserved when a collective is diverted to ncclEnqueueCheck.
+inline bool rcclEnqueueRunsDecision(ncclFunc_t coll, int algo) {
+  return algo < NCCL_NUM_ALGORITHMS || rcclEnqueueSetupNeedsSwitch(algo) ||
+         algo == RCCL_SYMMETRIC || algo == RCCL_SYMMETRIC_TDM || rcclEnqueueUsesCe(coll, algo);
+}
 // Suspend is in effect, or still queued, and no resume is pending. Shared by
 // the enqueue reject and the collective divert. mem_manager.cc's double-Suspend
 // check is separate: a queued suspend has not set released yet.
 bool ncclCommIsSuspended(struct ncclComm* comm);
 void rcclSetPxn(struct ncclComm* comm, int& rcclPxnDisable);
 void rcclSetP2pNetChunkSize(struct ncclComm* comm, int& rcclP2pNetChunkSize);
+// Segments behind the whole NET registration, not the collective's slice (cached).
+ncclResult_t rcclNetRegSegmentCount(struct ncclComm* comm, struct ncclReg* regRecord, int* numSegments);
+// Graph variant: no-op for a NULL record; drops the graph reference on failure or when =0 skips a multi-segment record.
+ncclResult_t rcclNetGraphRegSegmentCount(struct ncclComm* comm, struct ncclReg* regRecord, int* numSegments);
+// Records an all-peers NET registration.
+void rcclNetRegCommit(struct ncclComm* comm, struct ncclReg* regRecord, int numSegments);
 ncclResult_t rcclFuncMaxSendRecvCount(ncclFunc_t func, int nRanks, size_t count, size_t& maxCount);
 ncclResult_t commSetUnrollFactor(struct ncclComm* comm);
 ncclResult_t rcclCommSetP2pShiftSize(struct ncclComm* comm);
@@ -325,7 +420,11 @@ RCCL_PARAM_DECLARE(DdaLL);
 RCCL_PARAM_DECLARE(DdaLLThreshold);
 RCCL_PARAM_DECLARE(DdaLL128);
 RCCL_PARAM_DECLARE(DdaLL128Threshold);
+RCCL_PARAM_DECLARE(DdaAgHier);
 RCCL_PARAM_DECLARE(DdaEnable);
+// Defined in enqueue.cc. When 0, addon launches through rcclAddonLaunch skip doneEvent
+// wait/record; destroy/abort must device-sync before tearing down peer mappings.
+RCCL_PARAM_DECLARE(AddonDoneEventOrdering);
 extern int64_t ncclParamP2pDisable();
 
 // Value of RCCL_DDA_THRESHOLD / RCCL_DDA_LL_THRESHOLD / RCCL_DDA_LL128_THRESHOLD
@@ -349,12 +448,52 @@ size_t rcclDdaVmmThreshold(const ncclComm* comm, ncclFunc_t func);
 // when set, else the AllReduce LL128 tier cap where the arch table has that tier,
 // else the env var's default.
 size_t rcclDdaLL128TwoShotThreshold(const ncclComm* comm);
+// Ceiling for the DDA LL128 one-shot AllReduce: RCCL_DDA_LL128_ONESHOT_THRESHOLD
+// when set; with the peer-parallel kernels and an arch table that sets
+// ddaArLL128OneShotRankBytes, min(the env var's default, that / nRanks); else the
+// env var's default.
+size_t rcclDdaLL128OneShotThreshold(const ncclComm* comm);
 // Ceiling for the DDA LL two-shot AllReduce: RCCL_DDA_LL_TWOSHOT_THRESHOLD when
 // set; on rank-scaled comms the AllReduce LL tier cap; else the env var's default.
 size_t rcclDdaLLTwoShotThreshold(const ncclComm* comm);
+// Ceiling for the DDA LL one-shot AllReduce tier: RCCL_DDA_LL_ONESHOT_THRESHOLD when
+// set, else the arch table's ddaLargeCommArLLOneShotMax where it applies, else the
+// env var's default.
+size_t rcclDdaLLOneShotThreshold(const ncclComm* comm);
+// Largest registered gfx1250 AllReduce that graph capture keeps on fabric DDA instead of Ring; 0 = no re-route.
+size_t rcclDdaArRegCaptureMaxBytes(const ncclComm* comm);
+// Whether an eager registered AllReduce of `bytes` has a shard the DDA LL128 two-shot takes over from CE-registered.
+bool rcclDdaArRegEagerShardFits(const ncclComm* comm, size_t bytes);
+// Largest registered AllReduce the symmetric kernel takes, per rcclArchThresholds::arSymMaxR2PerRankElems.
+size_t rcclArSymMaxR2Cap(const ncclComm* comm, bool graphMode, ncclDataType_t datatype);
+// Largest registered AllReduce CE-registered takes: ceRegMax[AllReduce], or RCCL_CE_AR_REG_MAX_MSG_BYTES when set.
+size_t rcclCeArRegMaxBytes(const ncclComm* comm);
 // Blocks the DDA VMM AllReduce / ReduceScatter kernels launch: the init cap,
 // lowered on large comms per rcclArchThresholds::ddaVmmBlockBudget.
 int rcclDdaFabricVmmBlocks(const ncclComm* comm);
+// DDA LL128 AllGather block size for this total from the arch table, or 0 when it sets none.
+int rcclDdaFabricAgLL128Threads(const ncclComm* comm, size_t totalBytes);
+// Narrow DDA LL one-shot block width for this comm from the arch table (ddaNarrowThreads), or 0 when it sets none.
+int rcclDdaFabricNarrowThreads(const ncclComm* comm);
+// Blocks the DDA LL128 AllGather may launch for this total: the init cap, lowered by the arch table.
+int rcclDdaFabricAgLL128Blocks(const ncclComm* comm, size_t totalBytes);
+// DDA LL128 AllToAll block size for this total from the arch table, or 0 when it sets none.
+int rcclDdaFabricA2aLL128Threads(const ncclComm* comm, size_t totalBytes);
+// Blocks the DDA LL128 AllToAll may launch for this total: the init cap, lowered by the arch table.
+int rcclDdaFabricA2aLL128Blocks(const ncclComm* comm, size_t totalBytes);
+// DDA LL128 Broadcast thread count from the arch table, or 0 when it sets none.
+int rcclDdaFabricBcLL128Threads(const ncclComm* comm);
+// DDA LL128 ReduceScatter batched kernel block size from the arch table, or 0 when it sets none.
+int rcclDdaFabricRsLL128Threads(const ncclComm* comm);
+// Largest message the DDA LL128 ReduceScatter sends through its peer-parallel kernel, from the arch table, or 0.
+size_t rcclDdaFabricRsLL128PeerMaxBytes(const ncclComm* comm);
+// Arch table whose launch-shape entries apply to this DDA LL128 ReduceScatter (rankScaledMinRanks ranks and up), or
+// null below that, without a table, or under RCCL_IGNORE_ARCH_TABLE.
+const struct rcclArchThresholds* rcclDdaFabricRsLL128ShapeTable(const ncclComm* comm);
+// Largest DDA IPC AllReduce tree message whose kernel copies sendbuff into scratch, from the arch table, or 0.
+size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm);
+// Arch table whose ddaIpcGeom rules set the DDA IPC Simple launch geometry, or null for the default grid.
+const struct rcclArchThresholds* rcclDdaIpcGeomTable(const ncclComm* comm);
 
 // Cap for the DDA entry gate: the max of the LL, LL128 and VMM caps above,
 // skipping tiers turned off by RCCL_DDA_LL / RCCL_DDA_LL128. Pass this to
@@ -368,19 +507,6 @@ size_t rcclDdaEntryThreshold(const ncclComm* comm, ncclFunc_t func);
 // selector (reporting) and taskAppend (dispatch) so the two cannot disagree.
 bool rcclAllGatherCeRegisteredWindow(const ncclComm* comm, size_t totalBytes, ncclSymRegType_t winRegType,
                                      bool graphMode);
-
-// Payload cap used to size comm->ddaScratch: max of every DDA protocol table
-// entry (LL / LL128 / VMM, including R2 and graph VMM variants) plus
-// ceNonRegMax for collectives that stage through ddaScratch (not AllReduce
-// 2-shot, which uses ceARTmpBuf). Env DDA_*_THRESHOLD, when set, is also
-// folded in. With no table, the same pre-table DDA defaults the selectors
-// use are folded in so scratch is not smaller than the VMM/LL/LL128 window.
-// All table values are total message bytes; no per-rank scaling is applied.
-//
-// Graph VMM (ddaVmmMaxGraph) is part of that max even for comms that never
-// capture: scratch is allocated once at init so a later capture can still
-// fit. On gfx1250 that is AllReduce 256 MiB whenever it is the largest entry.
-size_t rcclDdaScratchPayloadCap(const ncclComm* comm);
 
 // Returns true when the DDA fast path should be attempted for this arch/size.
 // `threshold` is the per-collective cap from rcclDdaEntryThreshold(). 0 disables
@@ -399,6 +525,9 @@ bool rcclIsArchSupportedForFunc(struct ncclTaskColl* info, char const* archName)
 // Decide the host-side value of comm->cheapPostSendFenceOff.
 // Returns 1 if the cheap post-send fence must be OFF (kernel uses the full
 // __threadfence_system()), or 0 if the cheap post-send fence can be ON.
+// Simple honors the result on every arch. LL128 honors it only where FIFO
+// stores are system scope (RCCL_LL_FIFO_SYS_SCOPE, gfx1250) and otherwise
+// always uses the full fence.
 //   cudaArch             : numeric device arch (comm->cudaArch = 100*major +
 //                          10*minor, i.e. gfx942 = 940, gfx950 = 950,
 //                          gfx1250 = 1250).
@@ -469,11 +598,29 @@ inline int rcclAllocP2pNetLLBuffers(int cudaArch, int nNodes, int nRanks, int64_
   if (cudaArch == 1250 && enable > 0) return 1;
   return 0;
 }
+// Classifies a non-symmetric window and rejects host VMM across the LSA team (rccl_dev_runtime.cc).
+ncclResult_t rcclDevrProbeNonSymWindow(struct ncclComm* comm, void* userPtr, size_t userSize, int winFlags);
+// GIN MR pointer type for a symmetric segment; host VMM needs DMA-BUF (rccl_dev_runtime.cc).
+ncclResult_t rcclDevrGinSegmentRegType(bool globalHasSysmemSegment, int maxGlobalNumSegments, int* ptrType,
+                                       bool* needDmabuf);
+// Comm-level multi-segment flag for a plugin that registers per segment: also needs the switch and DMA-BUF.
+bool rcclMultiSegOn(bool pluginRegistersPerSegment);
+// True when comm->rcclMultiSegRma is set and all ranks share one segment count within its cap (rccl_dev_runtime.cc).
+bool rcclDevrRmaRegistersMultiSegment(struct ncclComm* comm, int minGlobalNumSegments, int maxGlobalNumSegments);
+// Same for GIN: every active GIN backend must be the proxy over that RMA backend (rccl_dev_runtime.cc).
+bool rcclDevrGinRegistersMultiSegment(struct ncclComm* comm, int minGlobalNumSegments, int maxGlobalNumSegments);
+// Per-peer in-flight request cap for the RMA and GIN proxies: a multi-segment chain must fit the SQ.
+uint32_t rcclRmaProxyMaxInflightRequests(bool multiSeg, uint32_t maxRequests);
+// owner fds for host segments, keyed by local VA: the creating rank's own, or the one host owner's for an import.
+void rcclHostSegmentFdRegister(void* base, size_t size, int fd);
+void rcclHostSegmentFdDeregister(int fd);
+// Returns a dup the caller closes, -1 when no owner fd covers the range, or RCCL_HOST_SEGMENT_FD_DUP_FAILED.
+#define RCCL_HOST_SEGMENT_FD_DUP_FAILED (-2)
+int rcclHostSegmentFdLookup(uintptr_t addr, size_t len, uint64_t* offset);
 #ifdef ENABLE_WARP_SPEED
 RCCL_PARAM_DECLARE(WarpSpeedARThreshold);
 RCCL_PARAM_DECLARE(WarpSpeedAutoMode);
 void rcclSetWarpSpeedCUs(struct ncclComm* comm, int algo, int threadsPerBlock, int& rcclWarpSpeedChannels);
-bool rcclWarpSpeedSupported(struct ncclComm* comm, struct ncclKernelPlan* plan);
 bool rcclWarpSpeedSupported(struct ncclComm* comm, struct ncclKernelPlan* plan,
                             struct ncclTaskColl* collHead, int nCollTasks);
 ncclResult_t rcclSetWarpSpeedAuto(struct ncclComm* comm, struct ncclTaskColl* info, size_t nBytes);
@@ -483,4 +630,58 @@ int rcclWarpSpeedComputeNChannels(struct ncclComm* comm, int nc, int channelMult
                                   int adjustedMaxNchannels, bool userUpdatedMaxChannels);
 int rcclWarpSpeedAdjustChannels(struct ncclComm* comm, struct ncclTaskColl* info, int nc);
 #endif
+
+// fp8 widened ReduceScatter (rcclFp8WidenedReduceScatter in collectives.cc). Every rank must make the same widen
+// and chunking decisions, so the two env values are agreed at init from all ranks' values (rankMinRanks(r),
+// rankScratchMb(r)): widening is off if any rank turns it off (0), otherwise the highest rank threshold and the
+// smallest scratch win. Returns false if the ranks disagreed, so the caller can warn.
+RCCL_PARAM_DECLARE(Fp8RsWidenMinRanks);
+RCCL_PARAM_DECLARE(Fp8RsWidenScratchMb);
+template <typename MinRanksAt, typename ScratchMbAt>
+inline bool rcclAgreeFp8RsWiden(int nRanks, MinRanksAt rankMinRanks, ScratchMbAt rankScratchMb, int64_t* minRanks,
+                                size_t* scratchMax) {
+  bool agree = true;
+  int64_t mr = rankMinRanks(0);
+  int64_t mb = rankScratchMb(0);
+  for (int r = 1; r < nRanks; r++) {
+    const int64_t rmr = rankMinRanks(r);
+    const int64_t rmb = rankScratchMb(r);
+    agree = agree && rmr == mr && rmb == mb;
+    mr = (mr <= 0 || rmr <= 0) ? 0 : std::max(mr, rmr);
+    mb = std::min(mb, rmb);
+  }
+  *minRanks = mr <= 0 ? 0 : mr;
+  // At least 1 MiB, and at most 1 TiB so the shift cannot overflow.
+  *scratchMax = (size_t)std::min<int64_t>(std::max<int64_t>(mb, 1), int64_t(1) << 20) << 20;
+  return agree;
+}
+
+// Whether the fp8 ReduceScatter summed in float may use its two-level path (rcclFp8TwoLevelReduceScatter in
+// collectives.cc): every node has the same number of ranks, and no process holds more than one rank. The two-level
+// path is send/recv, whose connections are made on first use; a process that drives several ranks from one thread
+// with ungrouped calls would block in the first rank's connection setup, waiting for ranks it has not called yet.
+// The flat path only uses the collective connections made at init. hostHashAt(r)/pidHashAt(r) identify rank r's
+// process; every rank sees the same values, so every rank decides alike.
+template <typename HostHashAt, typename PidHashAt>
+inline bool rcclFp8RsWidenTwoLevelAllowed(int nRanks, int minLocalRanks, int maxLocalRanks, HostHashAt hostHashAt,
+                                          PidHashAt pidHashAt) {
+  if (minLocalRanks != maxLocalRanks) return false;
+  std::vector<std::pair<uint64_t, uint64_t>> procs(nRanks);
+  for (int r = 0; r < nRanks; r++) procs[r] = {hostHashAt(r), pidHashAt(r)};
+  std::sort(procs.begin(), procs.end());
+  return std::adjacent_find(procs.begin(), procs.end()) == procs.end();
+}
+
+// Ranks at or below this are not penalized. An FP8 ring above it gets 1024 unless exempted.
+constexpr int kFp8RingPenaltyRanks = 8;
+
+// 1024 for an FP8 ring above kFp8RingPenaltyRanks, except a single-node gfx1250 AllReduce
+// with DDA LL128 on (ddaLl128Ceiling, from rcclDdaLL128Threshold(), is nonzero).
+inline float rcclFp8RingCostFactor(ncclDataType_t dtype, ncclFunc_t func, int nRanks, int nNodes,
+                                   size_t ddaLl128Ceiling, const char* arch) {
+  if ((dtype != ncclFloat8e4m3 && dtype != ncclFloat8e5m2) || nRanks <= kFp8RingPenaltyRanks) return 1.0f;
+  const bool exempt = func == ncclFuncAllReduce && nNodes == 1 && ddaLl128Ceiling != 0 &&
+                      IsArchMatch(arch, "gfx1250");
+  return exempt ? 1.0f : 1024.0f;
+}
 #endif

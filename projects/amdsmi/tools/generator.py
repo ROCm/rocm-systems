@@ -1,6 +1,7 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
+import ctypes
 import os
 import re
 import argparse
@@ -117,6 +118,66 @@ def insert_layout_ms(full_path_file_name):
     shutil.move(abs_path, full_path_file_name)
 
 
+def unify_bitfield_padding(full_path_file_name):
+    # clang2py types a PADDING bit-field by its own width, and Python 3.14+ starts a new storage
+    # unit for each bit-field of a different size under 'ms', so give padding its unit's type.
+    bitfield = re.compile(r"^(\s*)\('(\w+)', ctypes\.(c_\w+), (\d+)\),\s*$")
+    owner = re.compile(r"^(?:class (\w+)\(|(\w+)\._fields_ = )")
+    lines = []
+    with open(full_path_file_name, "r", encoding="UTF-8") as old_file:
+        struct_name, unit_type, unit_width, used = None, None, 0, 0
+        for line in old_file:
+            m = owner.match(line)
+            if m:
+                struct_name = m.group(1) or m.group(2)
+            m = bitfield.match(line)
+            storage = m and getattr(ctypes, m.group(3), None)
+            if not storage:
+                unit_type, unit_width, used = None, 0, 0
+                lines.append(line)
+                continue
+            indent, name, ctype, bit_text = m.group(1, 2, 3, 4)
+            width = ctypes.sizeof(storage) * 8
+            bits = int(bit_text)
+            if name.startswith("PADDING_") and unit_type and width != unit_width:
+                part = 0
+                while bits:
+                    if used == unit_width:
+                        used = 0
+                    chunk = min(bits, unit_width - used)
+                    suffix = f"_{part}" if part else ""
+                    lines.append(f"{indent}('{name}{suffix}', ctypes.{unit_type}, {chunk}),\n")
+                    used += chunk
+                    bits -= chunk
+                    part += 1
+                # MSVC rules give a partly filled unit its full size, so the
+                # fields after it would not match the C layout.
+                if used != unit_width:
+                    raise RuntimeError(
+                        f"{struct_name}.{name}: padding leaves a {unit_type} unit partly filled"
+                    )
+                continue
+            if width != unit_width or used + bits > width:
+                unit_type, unit_width, used = ctype, width, 0
+            used += bits
+            lines.append(line)
+
+    fh, abs_path = tempfile.mkstemp()
+    with os.fdopen(fh, "w", encoding="UTF-8") as new_file:
+        new_file.writelines(lines)
+
+    shutil.copymode(full_path_file_name, abs_path)
+    os.remove(full_path_file_name)
+    shutil.move(abs_path, full_path_file_name)
+
+
+def finish_wrapper(full_path_file_name):
+    # Both steps edit the written wrapper in place. The 'ms' layout keeps the C
+    # layout only for structs whose padding unify_bitfield_padding() fixed.
+    unify_bitfield_padding(full_path_file_name)
+    insert_layout_ms(full_path_file_name)
+
+
 def find_replacement(search_str1, search_str2, line):
     pos1 = line.find(search_str1)
     if pos1 < 0:
@@ -209,7 +270,7 @@ def main():
 # ---------------------------------------------------------------------------
 # Dynamic library loading
 # ---------------------------------------------------------------------------
-# This wrapper supports three self-contained install paths:
+# This wrapper supports four self-contained install paths:
 #
 #   1. pip wheel
 #      The wheel ships ``libamd_smi_python.so`` next to this file.
@@ -223,6 +284,10 @@ def main():
 #   3. relocatable ROCm tree (TheRock rocm-sdk wheels, portable tarball)
 #      Wrapper at ``<root>/share/amd_smi/amdsmi/``, library at
 #      ``<root>/lib/<SONAME>`` -- resolved by fixed relative path.
+#
+#   4. the copy TheRock ships in its rocm-sdk-core wheel, also once copied
+#      into site-packages: library at ``<_rocm_sdk_core>/lib/<SONAME>``.
+#      TheRock marks that copy by setting ``_AMDSMI_ROCM_SDK_CORE``.
 #
 # A user installs ONE of these packages. We never combine paths
 # from them -- no ROCM_HOME / ROCM_PATH ladders, no walking up to a
@@ -246,6 +311,117 @@ _AMDSMI_LIB_SONAME = "libamd_smi.so.{soname_major}"
 # system library (which would risk symbol conflicts inside PyTorch / JAX).
 _AMDSMI_ALLOW_SYSTEM_FALLBACK = True
 
+# TheRock flips this to True in the copy it ships in the rocm-sdk-core wheel
+# (build_tools/build_python_packages.py). That copy then loads only
+# rocm-sdk-core's library, never a system libamd_smi.so found by SONAME, so a
+# module from one ROCm release is not paired with another release's library.
+_AMDSMI_ROCM_SDK_CORE = False
+
+
+def _module_version():
+    \"\"\"(major, minor) of the build this module came from, read from the
+    _version.py that is configured beside it, or None when it is absent.\"\"\"
+    import re
+
+    try:
+        text = (Path(__file__).resolve().parent / "_version.py").read_text()
+    except OSError:
+        return None
+    m = re.search(r'__version__\\s*=\\s*["\\'](\\d+)\\.(\\d+)', text)
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def _check_library_version(lib, path):
+    \"\"\"Reject a library newer than this module: SONAME 27 has grown structs
+    between minor releases, and an older module's buffers are too small for
+    them. An older library only lacks newer functions, so it is a warning.\"\"\"
+    expected = _module_version()
+    if expected is None:
+        return
+    try:
+        get_lib_version = lib.amdsmi_get_lib_version
+    except AttributeError:
+        return
+    # amdsmi_version_t starts with uint32 major, minor; the buffer is larger
+    # than the struct so no future layout can overflow it.
+    version = (ctypes.c_uint32 * 64)()
+    if get_lib_version(version) != 0:
+        return
+    found = (version[0], version[1])
+    if found[0] != expected[0] or found[1] > expected[1]:
+        raise OSError(
+            "loading %s returned AMD SMI library %d.%d, which this %d.%d Python module cannot "
+            "use; set AMDSMI_LIB_OVERRIDE to a library path to load it anyway"
+            % ((path,) + found + expected)
+        )
+    if found[1] < expected[1]:
+        import warnings
+
+        warnings.warn(
+            "loading %s returned AMD SMI library %d.%d, older than this %d.%d Python module; "
+            "newer functions are unavailable" % ((path,) + found + expected),
+            stacklevel=3,
+        )
+
+
+def _unload(lib):
+    \"\"\"Drop the reference ctypes.CDLL took on a library the version check
+    rejected, so a later load by SONAME, or one PyTorch's hook redirects,
+    cannot return it.\"\"\"
+    import _ctypes
+
+    handle = getattr(lib, "_handle", None)
+    if handle is not None and hasattr(_ctypes, "dlclose"):
+        _ctypes.dlclose(handle)
+
+
+def _rocm_sdk_core_dir():
+    \"\"\"The _rocm_sdk_core package directory, found the way an import would
+    find it but without importing it, so import guards that reject third-party
+    packages cannot break the load.\"\"\"
+    import sys
+
+    module = sys.modules.get("_rocm_sdk_core")
+    if getattr(module, "__file__", None):
+        return Path(module.__file__).parent
+    for entry in sys.path:
+        if not isinstance(entry, str):
+            continue
+        candidate = Path(os.path.abspath(entry)) / "_rocm_sdk_core"
+        try:
+            if (candidate / "__init__.py").is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _open_library(path, mode, errors, pinned=True):
+    \"\"\"Open path, reusing it when it is already loaded. PyTorch's import hook
+    can redirect a plain load to another libamd_smi; with RTLD_NOLOAD the
+    redirect can only return a copy the process has already loaded. A pinned
+    path is then opened through ctypes.cdll, which the hook does not wrap, so
+    the file asked for is the file loaded.\"\"\"
+    noload = getattr(os, "RTLD_NOLOAD", 0)
+    for attempt in ([mode | noload] if noload else []) + [mode]:
+        try:
+            if attempt == mode and pinned:
+                lib = ctypes.cdll.LoadLibrary(str(path))
+            else:
+                lib = ctypes.CDLL(str(path), mode=attempt)
+        except OSError as err:
+            if attempt == mode:
+                errors.append(str(err))
+            continue
+        try:
+            _check_library_version(lib, path)
+        except OSError as err:
+            errors.append(str(err))
+            _unload(lib)
+            return None
+        return lib
+    return None
+
 
 def _load_library():
     \"\"\"Load the AMD SMI shared library.
@@ -254,8 +430,10 @@ def _load_library():
       1. ``AMDSMI_LIB_OVERRIDE`` env var (ABI-test escape hatch).
       2. ``libamd_smi_python.so`` next to this file (pip wheel).
       3. ``<root>/lib/<SONAME>`` relative to this file (relocatable ROCm tree).
-      4. SONAME via the dynamic linker (system rpm / deb); skipped when
-         _AMDSMI_ALLOW_SYSTEM_FALLBACK is False (pip wheel).
+      4. In rocm-sdk-core's copy: ``_rocm_sdk_core/lib/<SONAME>``, then stop.
+      5. SONAME via the dynamic linker (system rpm / deb).
+      6. ``_rocm_sdk_core/lib/<SONAME>``, for a copy without TheRock's flag.
+    3-6 skip a library newer than this module.
     \"\"\"
     mode = getattr(ctypes, "RTLD_LOCAL", 0)
 
@@ -278,16 +456,43 @@ def _load_library():
     # amdsmi_interface.py resolves librocm-core.so the same way. A
     # present-but-unloadable file (missing deps) must not shadow the system
     # linker lookup, so fall through on OSError.
+    candidates = []
     here = Path(__file__).resolve()
     if len(here.parents) > 3:
-        relocatable = here.parents[3] / "lib" / _AMDSMI_LIB_SONAME
-        if relocatable.exists():
-            try:
-                return ctypes.CDLL(str(relocatable), mode=mode), str(relocatable)
-            except OSError:
-                pass
+        candidates.append(here.parents[3] / "lib" / _AMDSMI_LIB_SONAME)
+    if _AMDSMI_ROCM_SDK_CORE:
+        sdk_core = _rocm_sdk_core_dir()
+        if sdk_core is not None:
+            candidates.append(sdk_core / "lib" / _AMDSMI_LIB_SONAME)
 
-    return ctypes.CDLL(_AMDSMI_LIB_SONAME, mode=mode), _AMDSMI_LIB_SONAME
+    errors = []
+    for path in candidates:
+        if path.exists():
+            lib = _open_library(path, mode, errors)
+            if lib is not None:
+                return lib, str(path)
+
+    if _AMDSMI_ROCM_SDK_CORE:
+        if sdk_core is None:
+            errors.append("_rocm_sdk_core not found on sys.path")
+        raise OSError(
+            "no usable %s from rocm-sdk-core: %s"
+            % (_AMDSMI_LIB_SONAME, "; ".join(errors) or "no file at " + ", ".join(map(str, candidates)))
+        )
+    lib = _open_library(_AMDSMI_LIB_SONAME, mode, errors, pinned=False)
+    if lib is not None:
+        return lib, _AMDSMI_LIB_SONAME
+
+    # No system library: a module copied beside TheRock's rocm-sdk-core wheel
+    # by hand, without TheRock's flag, still finds that wheel's library.
+    sdk_core = _rocm_sdk_core_dir()
+    if sdk_core is not None:
+        path = sdk_core / "lib" / _AMDSMI_LIB_SONAME
+        if path.exists():
+            lib = _open_library(path, mode, errors)
+            if lib is not None:
+                return lib, str(path)
+    raise OSError("; ".join(errors))
 
 
 class _MissingLibrary:
@@ -341,6 +546,15 @@ amdsmi_free_name_value_pairs.argtypes = [ctypes.POINTER(None)]"""
     clangToPy(arguments)
 
     replace_line(output_file, line_to_replace, new_line)
+    if os_platform == "Linux":
+        # clang2py binds a declared function the -l library does not export
+        # to a stub whose call raises TypeError. Look it up in the real
+        # library instead, so a missing symbol stays unbound.
+        replace_line(
+            output_file,
+            "_libraries['FIXME_STUB'] = FunctionFactoryStub() #  ctypes.CDLL('FIXME_STUB')",
+            "_libraries['FIXME_STUB'] = _libraries['libamd_smi.so']",
+        )
     write_header(output_file)
 
     # Custom handling for <anonymous|unnamed> struct in Linux
@@ -495,7 +709,7 @@ amdsmi_free_name_value_pairs.argtypes = [ctypes.POINTER(None)]"""
 
         write_file(output_file, output_file_array)
 
-    insert_layout_ms(output_file)
+    finish_wrapper(output_file)
 
 
 if __name__ == "__main__":

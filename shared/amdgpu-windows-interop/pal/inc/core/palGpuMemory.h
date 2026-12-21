@@ -195,14 +195,13 @@ union GpuMemoryCreateFlags
         uint64 placeholder2                 :  1;
         uint64 startVaHintFlag              :  1; ///< startVaHintFlag is set to 1 for passing startVaHint address
                                                   ///  to set baseVirtAddr as startVaHint for memory allocation.
-#if PAL_AMDGPU_BUILD
         uint64 initializeToZero             :  1; ///< If set, PAL will request that the host OS zero-initializes
-                                                  ///  the allocation upon creation, currently, only GpuHeapLocal and
-                                                  ///  GpuHeapInvisible are supported.
+                                                  ///  the allocation upon creation.
+#if PAL_AMDGPU_BUILD
         uint64 discardable                  :  1; ///< If set, this gpu memory object can be discarded under memory
                                                   ///  pressure without keeping the content.
 #else
-        uint64 placeholder3                 :  2;
+        uint64 placeholder3                 :  1;
 #endif
         uint64 directCaptureSource          :  1; ///< Memory will be mapped to DirectCapture resource's KMD-managed
                                                   ///  private VA.
@@ -215,7 +214,10 @@ union GpuMemoryCreateFlags
                                                   ///  needs post-residency MC address notification.
         uint64 noUnmappedSmemAccess         :  1; ///< Memory won't be accessed by scalar loads. Ignored if not virtual.
         uint64 haltOnAccess                 :  1; ///< Allocation will have read/write access tracked per page.
-        uint64 reserved                     : 24; ///< Reserved for future use.
+        uint64 topDownCaptureReplayAllocator : 1; ///< Use top-down allocator to allocate memory from VA partitions.
+                                                  ///  Ignored if not virtual or if startVaHintFlag is set.
+                                                  ///  Memory will be used for capture / replay.
+        uint64 reserved                     : 23; ///< Reserved for future use.
     };
     uint64     u64All;                            ///< Flags packed as 64-bit uint.
 };
@@ -337,6 +339,7 @@ struct GpuMemoryCreateInfo
     /// GPU access to specific groups of HW functionality (e.g. HwdrmPlus forbids shader access).
     TmzMode tmzMode;
 #endif
+
 };
 
 /// Specifies properties for @ref IGpuMemory creation.  Input structure to IDevice::CreatePinnedGpuMemory().
@@ -663,9 +666,29 @@ public:
     ///          + ErrorNotMappable if the memory object cannot be mapped due to some of its heaps not having the CPU
     ///            visible flag set.
     ///          + ErrorUnavailable if the memory object is not a real allocation.
-    virtual Result Map(
-        Util::ByteSpan* pSpan) = 0;
+    virtual Result Map(Util::ByteSpan* pSpan) = 0;
 
+    /// Makes the GPU memory available for CPU access and gives the client a ConstByteSpan to reference it.
+    ///
+    /// This function behaves identically to the more general ByteSpan version defined above. It's just a convenient
+    /// wrapper which allows clients to pass a ConstByteSpan directly into Map for read-only use-cases.
+    ///
+    /// @param [out] pSpan  A Span which contains this memory's CPU base address and size.
+    ///
+    /// @returns Success if the map succeeded. Otherwise one of the errors listed in ByteSpan version is returned.
+    Result Map(Util::ConstByteSpan* pSpan)
+    {
+        Result result = Result::ErrorInvalidPointer;
+        if (pSpan != nullptr)
+        {
+            Util::ByteSpan span;
+            result = Map(&span);
+            *pSpan = span;
+        }
+        return result;
+    }
+
+#if PAL_CLIENT_INTERFACE_MAJOR_VERSION < 1012
     /// @deprecated This function is deprecated, use the ByteSpan variant of Map instead!
     Result Map(Util::Span<void>* pSpan)
     {
@@ -678,6 +701,7 @@ public:
         }
         return result;
     }
+#endif
 
     /// @deprecated This function is deprecated, use the ByteSpan variant of Map instead!
     Result Map(void** ppData)

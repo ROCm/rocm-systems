@@ -1,12 +1,12 @@
 .. meta::
-   :description: ROCm Compute Profiler performance model: Command processor (CP)
+   :description: ROCm Compute Profiler performance model: Command Processor (CP)
    :keywords: Omniperf, ROCm Compute Profiler, ROCm, profiler, tool, Instinct, accelerator, command, processor, fetcher, packet processor, CPF, CPC
 
 **********************
-Command processor (CP)
+Command Processor (CP)
 **********************
 
-The command processor (CP) is responsible for interacting with the AMD GPU kernel
+The Command Processor (CP) is responsible for interacting with the AMD GPU kernel
 driver and the Linux kernel on the CPU and for interacting with user-space
 HSA clients when they submit commands to HSA queues. Basic tasks of the CP
 include reading commands (such as, corresponding to a kernel launch) out of
@@ -42,7 +42,7 @@ processor's metrics are focused on reporting, for example:
 
 .. _cpf-metrics:
 
-Command processor fetcher (CPF)
+Command Processor Fetcher (CPF)
 ===============================
 
 .. tab-set::
@@ -70,7 +70,7 @@ Command processor fetcher (CPF)
 
 .. _cpc-metrics:
 
-Command processor packet processor (CPC)
+Command Processor Packet Processor (CPC)
 ========================================
 
 .. tab-set::

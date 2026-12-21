@@ -2,35 +2,141 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/kmd/linux/sysfs.h"
+#include "rocjitsu/isa/isa_family.h"
 
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/kmd/linux/amdgpu_properties.h"
+#include "rocjitsu/kmd/linux/cwsr.h"
 #include "rocjitsu/kmd/linux/kfd_topology.h"
+#include "rocjitsu/kmd/linux/memory_backing.h"
+#include "rocjitsu/kmd/linux/private_kfd_fd.h"
 #include "rocjitsu/kmd/linux/rpc.h"
+#include "rocjitsu/vm/amdgpu/hsa_clock.h"
+#include "util/log.h"
 RJ_DIAGNOSTIC_PUSH
 RJ_DIAGNOSTIC_IGNORE_PEDANTIC
 #include "uapi/linux/kfd_sysfs.h"
 RJ_DIAGNOSTIC_POP
 
+#include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <charconv>
 #include <csignal>
 #include <cstdlib>
+#include <cstring>
+#include <dirent.h>
 #include <filesystem>
-#include <fstream>
 #include <iomanip>
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <sys/resource.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
 
 namespace rocjitsu {
 
+namespace {
+
+// Keep traversal relative to live directories. Track the stream until
+// closedir has released its slot, without locking across the walk.
+template <typename Visit> bool visit_directory(int parent, const char *name, Visit visit) {
+  auto &real = libc_passthrough();
+  DeferCancellation guard;
+  PrivateKfdFd owner(PrivateKfdFd::Mode::Busy);
+  const int fd = owner.ensure([&] {
+    return host_call(real.openat, ::openat, parent, name,
+                     O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  });
+  if (fd < 0)
+    return false;
+  DIR *stream = fdopendir(fd);
+  if (!stream)
+    return false;
+  while (const dirent *entry = host_call(real.readdir, ::readdir, stream)) {
+    if (std::strcmp(entry->d_name, ".") && std::strcmp(entry->d_name, ".."))
+      visit(fd, entry->d_name);
+  }
+  owner.close_with([&] { return host_call(real.closedir, ::closedir, stream); });
+  return true;
+}
+
+bool remove_generated_directory(int parent, const char *name) {
+  if (visit_directory(parent, name, [](int fd, const char *child) {
+        if (unlinkat(fd, child, 0) < 0 && (errno == EISDIR || errno == EPERM))
+          remove_generated_directory(fd, child);
+      }))
+    return unlinkat(parent, name, AT_REMOVEDIR) == 0 || errno == ENOENT;
+  return errno == ENOENT;
+}
+
+// Final close can run while a pending redirect prevents all private
+// opens. Retire the path without waiting for the other thread's flush.
+// Transfer a whole batch before walking so no lock spans filesystem I/O.
+struct RetiredTree {
+  std::string path;
+  pid_t process;
+  RetiredTree *next = nullptr;
+};
+constinit std::atomic<RetiredTree *> retired_trees{nullptr};
+
+void retire(RetiredTree *tree) {
+  tree->next = retired_trees.load();
+  while (!retired_trees.compare_exchange_weak(tree->next, tree)) {
+  }
+}
+
+} // namespace
+
+void retry_generated_tree_cleanup() {
+  if (!retired_trees.load())
+    return;
+  DeferCancellation guard;
+  for (auto *tree = retired_trees.exchange(nullptr); tree;) {
+    auto *next = tree->next;
+    if (tree->process == getpid() && !remove_generated_directory(AT_FDCWD, tree->path.c_str()))
+      retire(tree);
+    else
+      delete tree;
+    tree = next;
+  }
+}
+
+void remove_generated_tree(const std::string &path) {
+  DeferCancellation guard;
+  if (!remove_generated_directory(AT_FDCWD, path.c_str())) {
+    retire(new RetiredTree{path, getpid()});
+    // Also cover a redirect that finished just before retirement.
+    retry_generated_tree_cleanup();
+  }
+}
+
+uint32_t Sysfs::GpuInfo::clock_frequency_mhz() const {
+  switch (gfx_target_version) {
+  case 90008:
+    return amdgpu::gpu_clock_mhz(rocjitsu::IsaFamily::Cdna1);
+  case 90010:
+    return amdgpu::gpu_clock_mhz(rocjitsu::IsaFamily::Cdna2);
+  case 90400:
+  case 90401:
+  case 90402:
+    return amdgpu::gpu_clock_mhz(rocjitsu::IsaFamily::Cdna3);
+  case 90500:
+    return amdgpu::gpu_clock_mhz(rocjitsu::IsaFamily::Cdna4);
+  default:
+    return amdgpu::gpu_clock_mhz(rocjitsu::IsaFamily::Invalid);
+  }
+}
+
 namespace fs = std::filesystem;
 
 namespace {
+
+// HSA_HEAPTYPE_FRAME_BUFFER_{PUBLIC,PRIVATE} in libhsakmt's public types.
+constexpr uint32_t kFramebufferPublicHeap = 1;
+constexpr uint32_t kFramebufferPrivateHeap = 2;
 
 /// @brief Create a process-tagged scratch directory under the XDG runtime root.
 /// @details Replaces raw mkdtemp("/tmp/...") so synthetic sysfs trees live under
@@ -48,8 +154,9 @@ std::string make_tagged_dir(const char *kind) {
   // Fail closed on an empty root: an empty base would make tmpl "/rocjitsu_..._XXXXXX"
   // and try to mkdtemp scratch dirs in the filesystem root. rpc_default_runtime_dir()
   // already treats a set-but-empty $ROCJITSU_RUNTIME_DIR as unset; guard defensively.
-  if (root.empty())
+  if (root.empty()) {
     return {};
+  }
   // Errors from create_directories are intentionally not checked here: if the root
   // could not be created, mkdtemp below fails and returns empty, which both callers
   // already treat as "no synthetic tree" via an empty-string early return.
@@ -67,53 +174,33 @@ std::string make_tagged_dir(const char *kind) {
 /// root once per process, deleting any tagged dir whose embedded PID is no
 /// longer alive (kill(pid, 0) == ESRCH). The live process's own dirs are kept.
 void reap_stale_sysfs_dirs() {
-  // Advance the iterator with an error_code (not the throwing operator++): another
-  // rocjitsu process sharing this runtime root may remove_all an entry concurrently,
-  // and a throw here would escape std::call_once and abort topology generation on a
-  // best-effort cleanup path. Best-effort — any filesystem error just ends the scan.
-  std::error_code ec;
-  std::string root = rpc_default_runtime_dir();
-  // Never scan an empty root: directory_iterator("") walks the CWD, and this loop
-  // remove_all's matching entries. rpc_default_runtime_dir() already maps a set-but-
-  // empty $ROCJITSU_RUNTIME_DIR to a real path; guard here too since we delete.
+  const std::string root = rpc_default_runtime_dir();
   if (root.empty())
     return;
-  fs::directory_iterator it(root, ec);
-  const fs::directory_iterator end;
-  for (; !ec && it != end; it.increment(ec)) {
-    const auto &entry = *it;
-    // Only reap a real directory, never chase a symlink out of the runtime root:
-    // symlink_status() does NOT follow the link, whereas is_directory() would let a
-    // symlink-to-directory pass and have remove_all() delete its target. Matches the
-    // hardened launcher reaper (main.cpp reap_stale_runtime_dirs).
-    std::error_code st_ec;
-    auto st = fs::symlink_status(entry.path(), st_ec);
-    if (st_ec || st.type() != fs::file_type::directory)
-      continue;
-    std::string name = entry.path().filename().string();
-    if (name.rfind("rocjitsu_drm_", 0) != 0 && name.rfind("rocjitsu_topology_", 0) != 0)
-      continue;
+  visit_directory(AT_FDCWD, root.c_str(), [](int fd, const char *child) {
+    const std::string name(child);
+    if (name.rfind("rocjitsu_drm_", 0) != 0 && name.rfind("rocjitsu_topology_", 0) != 0 &&
+        name.rfind("rocjitsu_guest_topology_", 0) != 0) {
+      return;
+    }
     // Extract the PID between the last two underscores: <prefix>_<pid>_<suffix>.
     auto suffix_us = name.rfind('_');
-    if (suffix_us == std::string::npos || suffix_us == 0)
-      continue;
+    if (suffix_us == std::string::npos || suffix_us == 0) {
+      return;
+    }
     auto pid_us = name.rfind('_', suffix_us - 1);
-    if (pid_us == std::string::npos)
-      continue;
+    if (pid_us == std::string::npos) {
+      return;
+    }
     std::string pid_str = name.substr(pid_us + 1, suffix_us - pid_us - 1);
     pid_t pid = 0;
     auto [ptr, perr] = std::from_chars(pid_str.data(), pid_str.data() + pid_str.size(), pid);
-    if (perr != std::errc{} || ptr != pid_str.data() + pid_str.size() || pid <= 0)
-      continue;
-    if (kill(pid, 0) == -1 && errno == ESRCH) {
-      // Use a dedicated error_code for the removal: reusing the loop-control `ec`
-      // would let one un-removable orphan (e.g. EACCES on another user's tree)
-      // set `ec` and terminate the whole sweep, skipping every remaining stale
-      // dir for the life of the process (this runs under std::call_once).
-      std::error_code rm_ec;
-      fs::remove_all(entry.path(), rm_ec);
+    if (perr != std::errc{} || ptr != pid_str.data() + pid_str.size() || pid <= 0) {
+      return;
     }
-  }
+    if (kill(pid, 0) == -1 && errno == ESRCH)
+      remove_generated_directory(fd, child);
+  });
 }
 
 // The debug-topology derivation (trap-debug capability/capability2/debug_prop
@@ -123,14 +210,17 @@ using kmd::DebugTopology;
 
 } // namespace
 
+std::string make_guest_topology_dir() { return make_tagged_dir("guest_topology"); }
+
 Sysfs::~Sysfs() { cleanup(); }
 
 Sysfs::Sysfs(Sysfs &&other) noexcept
-    : topology_dir_(std::move(other.topology_dir_)), drm_dir_(std::move(other.drm_dir_)) {
-  // Clear both owned-tree paths in the moved-from object so its cleanup() cannot
-  // remove_all a tree this object now owns.
+    : topology_dir_(std::move(other.topology_dir_)), drm_dir_(std::move(other.drm_dir_)),
+      pending_files_(std::move(other.pending_files_)) {
+  // Leave the moved-from object with no tree to remove in cleanup().
   other.topology_dir_.clear();
   other.drm_dir_.clear();
+  other.pending_files_.clear();
 }
 
 Sysfs &Sysfs::operator=(Sysfs &&other) noexcept {
@@ -138,35 +228,43 @@ Sysfs &Sysfs::operator=(Sysfs &&other) noexcept {
     cleanup();
     topology_dir_ = std::move(other.topology_dir_);
     drm_dir_ = std::move(other.drm_dir_);
+    pending_files_ = std::move(other.pending_files_);
     other.topology_dir_.clear();
     other.drm_dir_.clear();
+    other.pending_files_.clear();
   }
   return *this;
 }
 
-void Sysfs::write_file(const std::string &path, const std::string &content) {
-  std::ofstream f(path);
-  f << content;
+void Sysfs::queue_file(const std::string &path, const std::string &content) {
+  pending_files_.push_back({path, content});
 }
 
-void Sysfs::make_dir(const std::string &path) { fs::create_directories(path); }
+void Sysfs::make_dir(const std::string &path) {
+  std::error_code error;
+  fs::create_directories(path, error);
+  if (error) {
+    util::Logger::warn("Cannot generate topology directory '", path, "': ", error.message());
+    generation_failed_ = true;
+  }
+}
 
 void Sysfs::cleanup() {
+  retry_generated_tree_cleanup();
+  pending_files_.clear();
   if (!topology_dir_.empty()) {
-    std::error_code ec;
-    fs::remove_all(topology_dir_, ec);
+    remove_generated_tree(topology_dir_);
     topology_dir_.clear();
   }
   if (!drm_dir_.empty()) {
-    std::error_code ec;
-    fs::remove_all(drm_dir_, ec);
+    remove_generated_tree(drm_dir_);
     drm_dir_.clear();
   }
 }
 
 void Sysfs::setup_environment() {}
 
-void Sysfs::write_generation_id() { write_file(topology_dir_ + "/generation_id", "1\n"); }
+void Sysfs::write_generation_id() { queue_file(topology_dir_ + "/generation_id", "1\n"); }
 
 void Sysfs::write_system_properties(uint32_t num_devices) {
   std::ostringstream ss;
@@ -174,7 +272,7 @@ void Sysfs::write_system_properties(uint32_t num_devices) {
         "platform_id 0\n"
         "platform_rev 0\n"
      << "num_devices " << num_devices << "\n";
-  write_file(topology_dir_ + "/system_properties", ss.str());
+  queue_file(topology_dir_ + "/system_properties", ss.str());
 }
 
 void Sysfs::write_cpu_node(const std::string &nodes_dir, uint32_t num_gpu_links) {
@@ -182,16 +280,18 @@ void Sysfs::write_cpu_node(const std::string &nodes_dir, uint32_t num_gpu_links)
   make_dir(node_dir);
   make_dir(node_dir + "/mem_banks/0");
 
-  for (uint32_t i = 0; i < num_gpu_links; ++i)
+  for (uint32_t i = 0; i < num_gpu_links; ++i) {
     make_dir(node_dir + "/io_links/" + std::to_string(i));
+  }
 
-  write_file(node_dir + "/gpu_id", "0\n");
+  queue_file(node_dir + "/gpu_id", "0\n");
   // KFD publishes a name file for every topology node.
-  write_file(node_dir + "/name", "\n");
+  queue_file(node_dir + "/name", "\n");
 
   long nproc = sysconf(_SC_NPROCESSORS_ONLN);
-  if (nproc < 1)
+  if (nproc < 1) {
     nproc = 1;
+  }
 
   long pages = sysconf(_SC_PHYS_PAGES);
   long page_size = sysconf(_SC_PAGE_SIZE);
@@ -234,7 +334,7 @@ void Sysfs::write_cpu_node(const std::string &nodes_dir, uint32_t num_gpu_links)
         << "sdma_fw_version 0\n"
         << "vram_public 0\n"
         << "vram_size 0\n";
-  write_file(node_dir + "/properties", props.str());
+  queue_file(node_dir + "/properties", props.str());
 
   std::ostringstream mem;
   mem << "heap_type 0\n"
@@ -242,7 +342,7 @@ void Sysfs::write_cpu_node(const std::string &nodes_dir, uint32_t num_gpu_links)
       << "flags 0\n"
       << "width 0\n"
       << "mem_clk_max 0\n";
-  write_file(node_dir + "/mem_banks/0/properties", mem.str());
+  queue_file(node_dir + "/mem_banks/0/properties", mem.str());
 
   for (uint32_t i = 0; i < num_gpu_links; ++i) {
     std::ostringstream link;
@@ -259,32 +359,37 @@ void Sysfs::write_cpu_node(const std::string &nodes_dir, uint32_t num_gpu_links)
          << "recommended_transfer_size 0\n"
          << "num_hops 1\n"
          << "flags 1\n";
-    write_file(node_dir + "/io_links/" + std::to_string(i) + "/properties", link.str());
+    queue_file(node_dir + "/io_links/" + std::to_string(i) + "/properties", link.str());
   }
 }
 
 void Sysfs::write_gpu_node(const std::string &nodes_dir, uint32_t node_idx, const GpuInfo &gpu,
-                           uint32_t total_gpus) {
+                           uint32_t total_gpus, PeerLinks peers) {
   std::string node_dir = nodes_dir + "/" + std::to_string(node_idx);
   make_dir(node_dir);
   make_dir(node_dir + "/mem_banks/0");
+  const uint64_t visible_vram = std::min(gpu.visible_vram_size, gpu.local_mem_size);
+  const bool fully_visible = visible_vram == gpu.local_mem_size && visible_vram != 0;
   make_dir(node_dir + "/caches/0");
   make_dir(node_dir + "/caches/1");
 
-  // IO links: link 0 = to CPU, links 1..N-1 = XGMI to peer GPUs
-  uint32_t num_io_links = 1 + (total_gpus > 1 ? total_gpus - 1 : 0);
-  for (uint32_t i = 0; i < num_io_links; ++i)
+  // IO link 0 reaches the CPU. Peer links require an executable route.
+  const bool xgmi = peers == PeerLinks::LegacyXgmi;
+  const uint32_t num_io_links = xgmi ? total_gpus : 1;
+  for (uint32_t i = 0; i < num_io_links; ++i) {
     make_dir(node_dir + "/io_links/" + std::to_string(i));
+  }
 
   std::ostringstream gpu_id;
   gpu_id << gpu.gpu_id << "\n";
-  write_file(node_dir + "/gpu_id", gpu_id.str());
-  write_file(node_dir + "/name", gpu.marketing_name + "\n");
+  queue_file(node_dir + "/gpu_id", gpu_id.str());
+  queue_file(node_dir + "/name", gpu.marketing_name + "\n");
 
-  const DebugTopology topology = kmd::effective_topology_for(
-      gpu.gfx_target_version, gpu.capability, gpu.capability2, gpu.debug_prop, gpu.revision_id);
+  const DebugTopology topology =
+      kmd::effective_topology_for(gpu.gfx_target_version, gpu.capability, gpu.capability2,
+                                  gpu.debug_prop, gpu.revision_id, gpu.backend_debugging);
 
-  uint32_t p2p_links = total_gpus > 1 ? total_gpus - 1 : 0;
+  const uint32_t p2p_links = peers == PeerLinks::None ? 0 : total_gpus - 1;
 
   // array_count is the one geometry property KFD reports per node rather than
   // per XCC: node_show() emits node_props.array_count * NUM_XCC, while
@@ -326,6 +431,8 @@ void Sysfs::write_gpu_node(const std::string &nodes_dir, uint32_t node_idx, cons
         << "num_sdma_xgmi_engines " << gpu.num_sdma_xgmi_engines << "\n"
         << "num_sdma_queues_per_engine " << gpu.num_sdma_queues_per_engine << "\n"
         << "num_cp_queues " << gpu.num_cp_queues << "\n"
+        << "cwsr_size " << gpu.context_save_size << "\n"
+        << "ctl_stack_size " << gpu.control_stack_size << "\n"
         << "max_engine_clk_fcompute " << gpu.max_engine_clk_fcompute << "\n"
         << "max_engine_clk_ccompute 0\n"
         << "local_mem_size " << gpu.local_mem_size << "\n"
@@ -336,22 +443,30 @@ void Sysfs::write_gpu_node(const std::string &nodes_dir, uint32_t node_idx, cons
         << "sdma_fw_version " << gpu.sdma_fw_version << "\n"
         << "unique_id " << gpu.unique_id << "\n"
         << "num_xcc " << num_xcc << "\n"
-        << "vram_public 1\n"
+        << "vram_public " << fully_visible << "\n"
         << "vram_size " << gpu.local_mem_size << "\n";
 
-  if (gpu.family_id > 0)
+  if (gpu.family_id > 0) {
     props << "family_id " << gpu.family_id << "\n";
+  }
 
-  write_file(node_dir + "/properties", props.str());
+  queue_file(node_dir + "/properties", props.str());
 
-  std::ostringstream mem;
-  mem << "heap_type 1\n"
-      << "size_in_bytes " << gpu.local_mem_size << "\n"
-      << "flags 0\n"
-      << "width " << gpu.mem_width << "\n"
-      << "mem_clk_max " << gpu.mem_clk_max << "\n";
-  write_file(node_dir + "/mem_banks/0/properties", mem.str());
-  write_file(node_dir + "/mem_banks/0/used_memory", "0\n");
+  const auto write_bank = [&](uint32_t index, uint32_t heap_type, uint64_t size) {
+    const std::string bank_dir = node_dir + "/mem_banks/" + std::to_string(index);
+    std::ostringstream mem;
+    mem << "heap_type " << heap_type << "\n"
+        << "size_in_bytes " << size << "\n"
+        << "flags 0\n"
+        << "width " << gpu.mem_width << "\n"
+        << "mem_clk_max " << gpu.mem_clk_max << "\n";
+    queue_file(bank_dir + "/properties", mem.str());
+    queue_file(bank_dir + "/used_memory", "0\n");
+  };
+  // KFD publishes one framebuffer bank for the entire allocation pool.
+  // The separate DRM attribute reports the CPU-visible byte count.
+  write_bank(0, fully_visible ? kFramebufferPublicHeap : kFramebufferPrivateHeap,
+             gpu.local_mem_size);
 
   std::ostringstream l1;
   l1 << "processor_id_low 0\n"
@@ -363,7 +478,7 @@ void Sysfs::write_gpu_node(const std::string &nodes_dir, uint32_t node_idx, cons
      << "latency 0\n"
      << "type 9\n"
      << "sibling_map 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0\n";
-  write_file(node_dir + "/caches/0/properties", l1.str());
+  queue_file(node_dir + "/caches/0/properties", l1.str());
 
   std::ostringstream l2;
   l2 << "processor_id_low 0\n"
@@ -375,7 +490,7 @@ void Sysfs::write_gpu_node(const std::string &nodes_dir, uint32_t node_idx, cons
      << "latency 0\n"
      << "type 9\n"
      << "sibling_map 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0\n";
-  write_file(node_dir + "/caches/1/properties", l2.str());
+  queue_file(node_dir + "/caches/1/properties", l2.str());
 
   // IO link 0: GPU → CPU (PCIe, type 2)
   {
@@ -393,61 +508,51 @@ void Sysfs::write_gpu_node(const std::string &nodes_dir, uint32_t node_idx, cons
          << "recommended_transfer_size 0\n"
          << "num_hops 1\n"
          << "flags 1\n";
-    write_file(node_dir + "/io_links/0/properties", link.str());
+    queue_file(node_dir + "/io_links/0/properties", link.str());
   }
 
-  // IO links 1..N-1: XGMI to peer GPUs (type 11)
-  if (total_gpus > 1) {
-    uint32_t link_idx = 1;
-    for (uint32_t peer = 1; peer <= total_gpus; ++peer) {
-      if (peer == node_idx)
-        continue;
-      std::ostringstream link;
-      link << "type 11\n"
-           << "version_major 0\n"
-           << "version_minor 0\n"
-           << "node_from " << node_idx << "\n"
-           << "node_to " << peer << "\n"
-           << "weight 15\n"
-           << "min_latency 0\n"
-           << "max_latency 0\n"
-           << "min_bandwidth 50000\n"
-           << "max_bandwidth 50000\n"
-           << "recommended_transfer_size 0\n"
-           << "num_hops 1\n"
-           << "flags 1\n";
-      write_file(node_dir + "/io_links/" + std::to_string(link_idx++) + "/properties", link.str());
+  // libhsakmt appends p2p_links to the CPU IO link. Only legacy XGMI
+  // discovery also lists GPU peers under io_links.
+  for (uint32_t index = 0; index < p2p_links; ++index) {
+    const uint32_t peer = index + 1 < node_idx ? index + 1 : index + 2;
+    // libhsakmt exposes the recommendation to explicit queue users. ROCr
+    // must skip this link when deciding whether arbitrary BOs support P2P.
+    constexpr uint32_t pcie_flags = HSA_IOLINK_FLAGS_ENABLED | HSA_IOLINK_FLAGS_NON_COHERENT |
+                                    HSA_IOLINK_FLAGS_NO_PEER_TO_PEER_DMA |
+                                    HSA_IOLINK_FLAGS_NO_ATOMICS_32_BIT |
+                                    HSA_IOLINK_FLAGS_NO_ATOMICS_64_BIT;
+    std::ostringstream link;
+    link << "type " << (xgmi ? HSA_IOLINK_TYPE_XGMI : HSA_IOLINK_TYPE_PCIEXPRESS) << "\n"
+         << "version_major 0\n"
+         << "version_minor 0\n"
+         << "node_from " << node_idx << "\n"
+         << "node_to " << peer << "\n"
+         << "weight " << (xgmi ? 15 : 20) << "\n"
+         << "min_latency 0\n"
+         << "max_latency 0\n"
+         << "min_bandwidth " << (xgmi ? 50000 : 0) << "\n"
+         << "max_bandwidth " << (xgmi ? 50000 : 0) << "\n"
+         << "recommended_transfer_size 0\n"
+         << "num_hops 1\n"
+         << "flags " << (xgmi ? HSA_IOLINK_FLAGS_ENABLED : pcie_flags) << "\n";
+    if (xgmi) {
+      queue_file(node_dir + "/io_links/" + std::to_string(index + 1) + "/properties", link.str());
+    } else {
+      // Prefer engine 1 for peers so that self-copies on engine 0 stay independent.
+      link << "recommended_sdma_engine_id_mask " << (gpu.num_sdma_engines > 1 ? 2 : 1) << "\n";
     }
-
-    uint32_t p2p_idx = 0;
-    for (uint32_t peer = 1; peer <= total_gpus; ++peer) {
-      if (peer == node_idx)
-        continue;
-      make_dir(node_dir + "/p2p_links/" + std::to_string(p2p_idx));
-      std::ostringstream plink;
-      plink << "type 11\n"
-            << "version_major 0\n"
-            << "version_minor 0\n"
-            << "node_from " << node_idx << "\n"
-            << "node_to " << peer << "\n"
-            << "weight 15\n"
-            << "min_latency 0\n"
-            << "max_latency 0\n"
-            << "min_bandwidth 50000\n"
-            << "max_bandwidth 50000\n"
-            << "recommended_transfer_size 0\n"
-            << "num_hops 1\n"
-            << "flags 1\n";
-      write_file(node_dir + "/p2p_links/" + std::to_string(p2p_idx) + "/properties", plink.str());
-      ++p2p_idx;
-    }
+    const std::string path = node_dir + "/p2p_links/" + std::to_string(index);
+    make_dir(path);
+    queue_file(path + "/properties", link.str());
   }
 }
 
 void Sysfs::write_drm_tree(const std::vector<GpuInfo> &gpus) {
   drm_dir_ = make_tagged_dir("drm");
-  if (drm_dir_.empty())
+  if (drm_dir_.empty()) {
+    generation_failed_ = true;
     return;
+  }
 
   for (size_t i = 0; i < gpus.size(); ++i) {
     auto &gpu = gpus[i];
@@ -472,54 +577,77 @@ void Sysfs::write_drm_tree(const std::vector<GpuInfo> &gpus) {
            << gpu.domain << ":" << std::setw(2) << std::setfill('0') << bus << ":" << std::setw(2)
            << std::setfill('0') << dev << "." << func << "\n";
 
-    for (const std::string &entry_name : {card_name, render_name}) {
-      std::string device_dir = drm_dir_ + "/" + entry_name + "/device";
-      make_dir(device_dir + "/drm/" + card_name);
-      make_dir(device_dir + "/drm/" + render_name);
-      write_file(device_dir + "/vendor", vendor_hex.str());
-      write_file(device_dir + "/device", device_hex.str());
-      write_file(device_dir + "/uevent", uevent.str());
-      // drmParseSubsystemType does readlink("subsystem") then strncmp for "/pci"
-      std::filesystem::create_symlink("../../../bus/pci", device_dir + "/subsystem");
-      // drmParsePciDeviceInfo reads all five files; missing any causes -ENODEV
-      write_file(device_dir + "/revision", revision_hex.str());
-      write_file(device_dir + "/subsystem_vendor", vendor_hex.str());
-      write_file(device_dir + "/subsystem_device", device_hex.str());
-      for (const auto &block : gpu.ip_versions) {
-        std::string instance_dir =
-            device_dir + "/ip_discovery/die/0/" + std::to_string(block.hardware_id) + "/0";
-        make_dir(instance_dir);
-        write_file(instance_dir + "/major", std::to_string(block.major) + "\n");
-        write_file(instance_dir + "/minor", std::to_string(block.minor) + "\n");
-        write_file(instance_dir + "/revision", std::to_string(block.revision) + "\n");
-      }
+    // Both DRM nodes belong to the same PCI device. Share its attributes while
+    // keeping the card and render node directories and dev_dri files distinct.
+    const std::string device_dir = drm_dir_ + "/" + render_name + "/device";
+    make_dir(device_dir + "/drm/" + card_name);
+    make_dir(device_dir + "/drm/" + render_name);
+    queue_file(device_dir + "/vendor", vendor_hex.str());
+    queue_file(device_dir + "/device", device_hex.str());
+    queue_file(device_dir + "/uevent", uevent.str());
+    // drmParseSubsystemType does readlink("subsystem") then strncmp for "/pci"
+    std::error_code error;
+    fs::create_symlink("../../../bus/pci", device_dir + "/subsystem", error);
+    if (error) {
+      util::Logger::warn("Cannot generate topology symlink: ", error.message());
+      generation_failed_ = true;
+    }
+    // drmParsePciDeviceInfo reads all five files; missing any causes -ENODEV
+    queue_file(device_dir + "/revision", revision_hex.str());
+    queue_file(device_dir + "/subsystem_vendor", vendor_hex.str());
+    queue_file(device_dir + "/subsystem_device", device_hex.str());
+    // Match DRM's memory-size attributes so runtime topology readers can
+    // discover local and CPU-visible VRAM through the sysfs overlay.
+    queue_file(device_dir + "/mem_info_vram_total", std::to_string(gpu.local_mem_size) + "\n");
+    queue_file(device_dir + "/mem_info_vis_vram_total",
+               std::to_string(gpu.visible_vram_size) + "\n");
+    for (const auto &block : gpu.ip_versions) {
+      std::string instance_dir =
+          device_dir + "/ip_discovery/die/0/" + std::to_string(block.hardware_id) + "/0";
+      make_dir(instance_dir);
+      queue_file(instance_dir + "/major", std::to_string(block.major) + "\n");
+      queue_file(instance_dir + "/minor", std::to_string(block.minor) + "\n");
+      queue_file(instance_dir + "/revision", std::to_string(block.revision) + "\n");
+    }
+
+    const std::string card_dir = drm_dir_ + "/" + card_name;
+    make_dir(card_dir);
+    fs::create_directory_symlink("../" + render_name + "/device", card_dir + "/device", error);
+    if (error) {
+      util::Logger::warn("Cannot generate card device link: ", error.message());
+      generation_failed_ = true;
     }
   }
+
+  // Queue version before the empty dev_dri nodes so all nonempty files share one keeper connection.
+  queue_file(drm_dir_ + "/version", "drm 1.1.0\n");
 
   make_dir(drm_dir_ + "/dev_dri");
   for (size_t i = 0; i < gpus.size(); ++i) {
     auto &gpu = gpus[i];
-    write_file(drm_dir_ + "/dev_dri/card" + std::to_string(i), "");
-    write_file(drm_dir_ + "/dev_dri/renderD" + std::to_string(gpu.drm_render_minor), "");
+    queue_file(drm_dir_ + "/dev_dri/card" + std::to_string(i), "");
+    queue_file(drm_dir_ + "/dev_dri/renderD" + std::to_string(gpu.drm_render_minor), "");
   }
-
-  write_file(drm_dir_ + "/version", "drm 1.1.0\n");
 }
 
 std::string Sysfs::generate(const GpuInfo &gpu) { return generate(std::vector<GpuInfo>{gpu}); }
 
-std::string Sysfs::generate(const std::vector<GpuInfo> &gpus) {
+std::string Sysfs::generate(const std::vector<GpuInfo> &gpus, PeerLinks peers) {
   cleanup();
+  generation_failed_ = false;
+  metadata_limited_ = false;
 
   static std::once_flag reap_once;
   std::call_once(reap_once, reap_stale_sysfs_dirs);
 
   topology_dir_ = make_tagged_dir("topology");
-  if (topology_dir_.empty())
+  if (topology_dir_.empty()) {
     return {};
+  }
 
-  if (!gpus.empty())
+  if (!gpus.empty()) {
     gpu_info_ = gpus[0];
+  }
 
   auto num_gpus = static_cast<uint32_t>(gpus.size());
 
@@ -530,15 +658,41 @@ std::string Sysfs::generate(const std::vector<GpuInfo> &gpus) {
   make_dir(nodes_dir);
 
   write_cpu_node(nodes_dir, num_gpus);
-  for (uint32_t i = 0; i < num_gpus; ++i)
-    write_gpu_node(nodes_dir, i + 1, gpus[i], num_gpus);
+  for (uint32_t i = 0; i < num_gpus; ++i) {
+    write_gpu_node(nodes_dir, i + 1, gpus[i], num_gpus, peers);
+  }
 
   write_drm_tree(gpus);
+  if (generation_failed_) {
+    cleanup();
+    return {};
+  }
 
+  // Publish only after all files have been populated. Reuse a temporary helper
+  // connection for the tree without retaining application file descriptors.
+  create_backing_files(pending_files_);
+  generation_failed_ = std::ranges::any_of(pending_files_, &BackingFile::error);
+  if (generation_failed_) {
+    rlimit limit{};
+    metadata_limited_ = getrlimit(RLIMIT_FSIZE, &limit) == 0 && limit.rlim_max != RLIM_INFINITY &&
+                        std::ranges::all_of(pending_files_, [](const BackingFile &file) {
+                          return !file.error || file.error == EFBIG;
+                        });
+    // Even writing the diagnostic to a redirected stderr can raise
+    // SIGXFSZ. Let consumers that require discovery report the failure.
+    if (!metadata_limited_)
+      for (const BackingFile &file : pending_files_)
+        if (file.error)
+          util::Logger::warn("Cannot generate topology file '", file.path,
+                             "': ", std::strerror(file.error));
+    cleanup();
+  }
+  pending_files_.clear();
   return topology_dir_;
 }
 
-Sysfs::GpuInfo gpu_info_from_config(const config::KfdDeviceConfig &dev, uint32_t num_xcc) {
+Sysfs::GpuInfo gpu_info_from_config(const config::KfdDeviceConfig &dev, uint32_t num_xcc,
+                                    const config::PciDeviceConfig &pci, bool publish_peer_links) {
   Sysfs::GpuInfo gpu{};
   gpu.gpu_id = dev.gpu_id;
   gpu.gfx_target_version = dev.gfx_target_version;
@@ -566,6 +720,13 @@ Sysfs::GpuInfo gpu_info_from_config(const config::KfdDeviceConfig &dev, uint32_t
   gpu.wave_front_size = dev.wave_front_size;
   gpu.max_slots_scratch_cu = dev.max_slots_scratch_cu;
   gpu.local_mem_size = dev.local_mem_size;
+  // The KFD, DRM, RPC, and C API views share one clamped visible extent.
+  // The PCI front end still resolves its own default BAR independently.
+  gpu.visible_vram_size = std::min(
+      pci.vram_aperture_bytes ? pci.vram_aperture_bytes : dev.local_mem_size, dev.local_mem_size);
+  const auto context = kmd::cwsr_capacity_for_device(dev, num_xcc);
+  gpu.control_stack_size = context.control_stack_size;
+  gpu.context_save_size = context.context_save_size;
   gpu.vram_type = dev.vram_type;
   gpu.lds_size_kb = dev.lds_size_kb;
   gpu.mem_width = dev.mem_width;
@@ -582,6 +743,13 @@ Sysfs::GpuInfo gpu_info_from_config(const config::KfdDeviceConfig &dev, uint32_t
   gpu.num_cp_queues = dev.num_cp_queues;
   gpu.max_engine_clk_fcompute = dev.max_engine_clk_fcompute;
   gpu.num_xcc = num_xcc;
+  if (!publish_peer_links) {
+    // Executable manifest routes model local effects, but they do not
+    // establish native XGMI discovery through the stock driver. Keep the
+    // KFD metadata that ROCr uses to infer that path conservative.
+    gpu.hive_id = 0;
+    gpu.num_sdma_xgmi_engines = 0;
+  }
   return gpu;
 }
 

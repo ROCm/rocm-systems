@@ -104,7 +104,13 @@ Parsing a stream
 
 ``rocJpegStreamParse()`` is used to parse a JPEG stream.
 
-The stream data buffer is passed through the ``data`` input parameter. The length of the buffer is passed through the ``length`` input parameter. The parsed stream is returned through the ``jpeg_stream_handle`` provided. ``jpeg_stream_handle`` must have already been created with ``rocJpegStreamCreate()``.
+The stream data buffer is passed through the ``data`` input parameter. The length of the buffer in bytes is passed through the ``length`` input parameter. ``length`` must be at most ``UINT32_MAX``; ``rocJpegStreamParse()`` returns ``ROCJPEG_STATUS_INVALID_PARAMETER`` for a larger length. The parsed stream is returned through the ``jpeg_stream_handle`` provided. ``jpeg_stream_handle`` must have already been created with ``rocJpegStreamCreate()``.
+
+``rocJpegStreamParse()`` returns ``ROCJPEG_STATUS_JPEG_NOT_SUPPORTED`` for a valid baseline JPEG stream whose image is coded in more than one scan, for example one scan per component (non-interleaved). It returns ``ROCJPEG_STATUS_BAD_JPEG`` for an invalid stream, and for a stream that is not supported for any other reason.
+
+Keep ``data`` valid and unchanged, and don't parse or destroy ``jpeg_stream_handle`` again until every decode call that uses the handle has returned. 
+
+``rocJpegDecode()`` and ``rocJpegDecodeBatched()`` use the handle until they return. ``rocJpegDecodeAsync()`` and ``rocJpegDecodeBatchedAsync()`` use the handle only until they return, not until the matching sync call. To parse the next images while a decode is running, use a different set of stream handles.
 
 .. code:: cpp
 
@@ -159,6 +165,10 @@ The ``decode_params`` input parameter is used to specify the decoding parameters
       RocJpegStreamHandle jpeg_stream_handle,
       const RocJpegDecodeParams *decode_params,
       RocJpegImage *destination);
+
+``rocJpegDecodeAsync()`` and ``rocJpegDecodeBatchedAsync()`` don't use ``decode_params``, or the ``jpeg_stream_handles`` array passed to ``rocJpegDecodeBatchedAsync()``, after they return. The matching ``rocJpegDecodeSync()`` or ``rocJpegDecodeBatchedSync()`` call identifies the pending decodes by the destination passed to it and copies the decoded images there. Pass the sync call the same ``destination`` pointer, or the same ``destinations`` array and ``batch_size``, not a copy, and keep the ``RocJpegImage`` structs unchanged and their channel memory allocated until the sync call returns.
+
+``rocJpegDecode()``, ``rocJpegDecodeBatched()``, ``rocJpegDecodeAsync()``, and ``rocJpegDecodeBatchedAsync()`` must not be called from more than one thread at the same time on the same ``RocJpegHandle``. To decode from several threads, create one handle per thread. ``rocJpegDecodeSync()`` and ``rocJpegDecodeBatchedSync()`` can be called from another thread while an asynchronous submit runs on the same handle.
 
 For more information on decoding streams, see `Decoding a JPEG stream with rocJPEG <./rocjpeg-decoding-a-jpeg-stream.html>`_.
 

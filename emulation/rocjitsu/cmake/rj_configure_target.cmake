@@ -15,12 +15,14 @@
 #     SCHEMAS           - add dependency on flatbuffers_schemas target
 #     WARNINGS          - add warning flags (-Wall/-Wextra/-Werror on GCC/Clang, /W4/WX on MSVC)
 #     HIDDEN            - add -fvisibility=hidden (GCC/Clang only; MSVC hides by default)
-#     CONFIG_DIRS       - add SCHEMA_DIR and CONFIG_DIR definitions
+#     CONFIG_DIRS       - add a cache-independent CONFIG_DIR runtime path
 #
 # Shorthand presets:
 #     LIB     = PRIVATE_INCLUDES GENERATED WARNINGS HIDDEN SCHEMAS
 #     TEST    = PRIVATE_INCLUDES GENERATED WARNINGS SCHEMAS CONFIG_DIRS DEVICE_KERNELS
 #     TOOL    = PRIVATE_INCLUDES GENERATED WARNINGS SCHEMAS
+include(rj_add_test_path)
+
 function(rj_configure_target target)
     set(options
         PRIVATE_INCLUDES
@@ -67,7 +69,10 @@ function(rj_configure_target target)
                 ${PROJECT_SOURCE_DIR}/lib/rocjitsu/include
                 ${PROJECT_SOURCE_DIR}/lib/rocjitsu/src
         )
-        target_link_libraries(${target} PRIVATE rocm_runtime::runtime_headers)
+        target_link_libraries(
+            ${target}
+            PRIVATE rocm_runtime::runtime_headers rocjitsu_host_arrays
+        )
     endif()
     if(ARG_GENERATED)
         target_include_directories(${target} PRIVATE ${GENERATED_DIR})
@@ -91,6 +96,18 @@ function(rj_configure_target target)
                     PRIVATE -Wno-error=maybe-uninitialized
                 )
             endif()
+            # GCC 14/15 on ppc64le can report spurious array bounds in
+            # inlined libstdc++ initialization. Keep the warning visible.
+            if(
+                CMAKE_CXX_COMPILER_ID MATCHES "GNU"
+                AND CMAKE_SYSTEM_PROCESSOR MATCHES "ppc64"
+                AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 14
+            )
+                target_compile_options(
+                    ${target}
+                    PRIVATE -Wno-error=array-bounds
+                )
+            endif()
         endif()
     endif()
     if(ARG_HIDDEN)
@@ -100,14 +117,9 @@ function(rj_configure_target target)
         # MSVC hides all symbols by default; no flag needed.
     endif()
 
-    # Definitions.
+    # Configuration fixture path.
     if(ARG_CONFIG_DIRS)
-        target_compile_definitions(
-            ${target}
-            PRIVATE
-                SCHEMA_DIR="${CMAKE_SOURCE_DIR}/schemas"
-                CONFIG_DIR="${CMAKE_SOURCE_DIR}/configs"
-        )
+        rj_add_test_path(${target} CONFIG_DIR "${PROJECT_SOURCE_DIR}/configs")
     endif()
 
     # Schema dependency.
@@ -117,10 +129,8 @@ function(rj_configure_target target)
 
     # Device kernel support.
     if(ARG_DEVICE_KERNELS AND HAS_DEVICE_KERNELS)
-        target_compile_definitions(
-            ${target}
-            PRIVATE HAS_DEVICE_KERNELS=1 KERNEL_DIR="${KERNEL_OUTPUT_DIR}"
-        )
+        target_compile_definitions(${target} PRIVATE HAS_DEVICE_KERNELS=1)
+        rj_add_test_path(${target} KERNEL_DIR "${KERNEL_OUTPUT_DIR}")
         add_dependencies(${target} device_kernels)
     endif()
 endfunction()

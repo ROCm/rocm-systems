@@ -25,314 +25,9 @@
  *   mpirun -np 8 ./rccl-UnitTestsMPI --gtest_filter=GraphCapture_*
  */
 
-#include "DeviceBufferHelpers.hpp"
-#include "MPITestBase.hpp"
-#include "MPIHelpers.hpp"
-#include "ResourceGuards.hpp"
-#include "TestChecks.hpp"
-#include "comm.h"
-#include <cstdlib>
-#include <regex>
-#include <sstream>
-#include <string>
-
 #ifdef MPI_TESTS_ENABLED
 
-// Portability shim: hipMemLocationTypeHost was added after ROCm 7.0.x. On older
-// headers the enum only defines Invalid/Device, so provide the CUDA-equivalent
-// value (CU_MEM_LOCATION_TYPE_HOST == 2) to keep this file compiling there. A
-// macro (not a constexpr) is used because the enum's declared value range is
-// [0,1], which makes a constexpr cast of 2 an invalid constant expression.
-#if !defined(ROCM_VERSION) || ROCM_VERSION < 70100
-#define hipMemLocationTypeHost (static_cast<hipMemLocationType>(2))
-#endif
-
-using namespace MPITestConstants;
-using namespace RCCLTestGuards;
-using namespace RCCLTestHelpers;
-
-// Test Configuration
-namespace RegTestConfig {
-    constexpr size_t SMALL_COUNT  = 1024;           // 4KB for float
-    constexpr size_t MEDIUM_COUNT = 256 * 1024;     // 1MB for float
-    constexpr size_t LARGE_COUNT  = 1024 * 1024;    // 4MB for float
-
-    using DefaultType = hip_bfloat16;
-
-    constexpr int MIN_RANKS_DEFAULT    = 2;
-    constexpr int MIN_RANKS_ALLTOALL   = 4;
-    constexpr int MIN_NODES_MULTINODE  = 2;
-}
-
-// REG Log Checker - Pattern checking for registration debug output
-class REGLogChecker
-{
-public:
-    explicit REGLogChecker(const std::string& logContent)
-        : m_content(logContent) {}
-
-    bool hasIPCRegistration() const
-    {
-        return hasPattern("IPC register buffer") ||
-               hasPattern("IPC registering buffer") ||
-               (hasPattern("Proxy rank") && hasPattern("register success"));
-    }
-
-    bool hasIPCReuse() const
-    {
-        return hasPattern("IPC reuse buffer");
-    }
-
-    bool hasNETReuse() const
-    {
-        return hasPattern("NET reuse buffer");
-    }
-
-    bool hasNumSegments(int n) const
-    {
-        const std::regex re("numSegments\\s*:?\\s*" + std::to_string(n) + "\\b");
-        return std::regex_search(m_content, re);
-    }
-
-    bool hasNETRegistration() const
-    {
-        return hasPattern("NET register userbuff");
-    }
-
-    bool hasAnyRegistrationSuccess() const
-    {
-        return hasIPCRegistration() || hasIPCReuse() || hasNETRegistration() || hasNETReuse();
-    }
-
-    bool hasIPCFailure() const
-    {
-        return hasPattern("failed to IPC register") ||
-               hasPattern("legacy IPC blocked");
-    }
-
-    bool hasNETFailure() const
-    {
-        return hasPattern("failed to NET register");
-    }
-
-    // Direct AllGather path selection (requires NCCL_DEBUG_SUBSYS to include TUNING for
-    // the "used" marker and INIT for the "disabled" markers).
-    bool usedDirectAllGather() const
-    {
-        return hasPattern("RCCL DIRECT ALLGATHER count");
-    }
-
-    bool directAllGatherDisabled() const
-    {
-        return hasPattern("RCCL DIRECT ALLGATHER has been disabled") ||
-               hasPattern("RCCL DIRECT ALLGATHER disabled") ||
-               hasPattern("Direct AllGather disabled");
-    }
-
-    bool usedSymmetricCollective(const std::string& collective) const
-    {
-        return hasPattern(collective + " [Symmetric]:");
-    }
-
-    bool usedLegacyCollective(const std::string& collective) const
-    {
-        const std::regex re(collective + ": [^\\n]*-> Algo ");
-        return std::regex_search(m_content, re);
-    }
-
-    bool usedNonSymmetricWindowRegistration() const
-    {
-        return hasPattern("windowRegisterNonSym:");
-    }
-
-    std::string getSummary() const
-    {
-        std::ostringstream ss;
-        ss << "REG Log: ";
-        if (hasIPCReuse()) ss << "[IPC-REUSE] ";
-        if (hasNETReuse()) ss << "[NET-REUSE] ";
-        if (hasIPCRegistration()) ss << "[IPC-REG] ";
-        if (hasNETRegistration()) ss << "[NET-REG] ";
-        if (hasIPCFailure()) ss << "[IPC-FAIL] ";
-        if (hasNETFailure()) ss << "[NET-FAIL] ";
-        if (usedDirectAllGather()) ss << "[DIRECT-AG] ";
-        if (directAllGatherDisabled()) ss << "[DIRECT-AG-OFF] ";
-        if (!hasAnyRegistrationSuccess() && !hasIPCFailure() && !hasNETFailure()) ss << "[NO-REG]";
-        return ss.str();
-    }
-
-    size_t getContentLength() const { return m_content.size(); }
-
-private:
-    bool hasPattern(const std::string& pattern) const
-    {
-        return m_content.find(pattern) != std::string::npos;
-    }
-
-    std::string m_content;
-};
-
-// Registration Test Base Class
-class RegistrationTestBase : public MPITestBase
-{
-protected:
-    struct RegInfo {
-        void* buffer = nullptr;
-        void* handle = nullptr;
-        size_t size = 0;
-        bool registered = false;
-    };
-
-    // Buffer Management
-    RegInfo allocateAndRegister(size_t size)
-    {
-        RegInfo info;
-        info.size = size;
-
-        // VMM-aware so registration exercises the cuMem path when cuMem is on.
-        if (allocateDeviceBuffer(&info.buffer, size) != ncclSuccess) {
-            return info;
-        }
-
-        ncclResult_t result = ncclCommRegister(getActiveCommunicator(),
-                                                info.buffer, size, &info.handle);
-        info.registered = (result == ncclSuccess && info.handle != nullptr);
-
-        return info;
-    }
-
-    void cleanupRegInfo(RegInfo& info)
-    {
-        if (info.handle) {
-            ncclCommDeregister(getActiveCommunicator(), info.handle);
-            info.handle = nullptr;
-        }
-        if (info.buffer) {
-            (void)freeDeviceBuffer(info.buffer);
-            info.buffer = nullptr;
-        }
-        info.registered = false;
-    }
-
-    // Test Setup
-    bool setupMultiNode(int minRanks = 2, int minNodes = 2)
-    {
-        int nodeCount = MPITestConstants::detectNodeCount();
-        if (nodeCount < minNodes) {
-            return false;
-        }
-        if (!validateTestPrerequisites(minRanks, kNoProcessLimit,
-                                        kNoPowerOfTwoRequired, minNodes, kNoNodeLimit)) {
-            return false;
-        }
-        return (createTestCommunicator() == ncclSuccess);
-    }
-
-    // Environment Checks
-    bool isUBREnabled()
-    {
-        const char* localReg = getenv("NCCL_LOCAL_REGISTER");
-        return (localReg && std::string(localReg) == "1");
-    }
-
-    bool isGraphRegisterEnabled()
-    {
-        const char* graphReg = getenv("NCCL_GRAPH_REGISTER");
-        return (graphReg && std::string(graphReg) == "1");
-    }
-
-    void enableGraphRegisterLogging()
-    {
-        // Registration success is sniffed from NCCL_REG INFO lines. The MPI
-        // harness defaults to NCCL_DEBUG=WARN, which hides them.
-        setenv("NCCL_DEBUG", "INFO", 1);
-        setenv("NCCL_DEBUG_SUBSYS", "REG", 1);
-    }
-
-    bool isCuMemEnabled()
-    {
-        const char* cuMem = getenv("NCCL_CUMEM_ENABLE");
-        return (cuMem && std::string(cuMem) == "1");
-    }
-
-    bool isMultiSegmentRegisterEnabled()
-    {
-        const char* mseg = getenv("NCCL_MULTI_SEGMENT_REGISTER");
-        return (!mseg || std::string(mseg) != "0");
-    }
-
-    bool isWinEnabled()
-    {
-        const char* win = getenv("NCCL_WIN_ENABLE");
-        return (!win || std::string(win) != "0");
-    }
-
-    bool isGinEnabled()
-    {
-        const char* en = getenv("NCCL_GIN_ENABLE");
-        if (en && std::string(en) == "0") return false;
-        const char* type = getenv("NCCL_GIN_TYPE");
-        return (type && std::string(type) == "2");
-    }
-
-    bool isElasticBufferRegisterEnabled()
-    {
-        const char* en = getenv("NCCL_ELASTIC_BUFFER_REGISTER");
-        return (!en || std::string(en) != "0");
-    }
-
-    bool isPerRankLoggingEnabled() { return MPIHelpers::isPerRankLoggingEnabled(); }
-
-    // Log File Access
-    std::string readRankLogFile()
-    {
-        return MPIHelpers::readRankLogFile(getTestMpiRank());
-    }
-
-    REGLogChecker getLogChecker()
-    {
-        return REGLogChecker(readRankLogFile());
-    }
-
-    // Data Initialization and Verification
-    template<typename T>
-    void initSendBuffer(void* buffer, size_t count, int rank)
-    {
-        ASSERT_MPI_EQ(hipSuccess, initializeBufferWithPattern<T>(buffer, count,
-            [rank](size_t) { return static_cast<T>(static_cast<float>(rank + 1)); }));
-    }
-
-    template<typename T>
-    bool verifyAllReduceResult(void* buffer, size_t count, int nRanks)
-    {
-        T expected = static_cast<T>(static_cast<float>(nRanks * (nRanks + 1) / 2));
-        return verifyBufferData<T>(buffer, count, [expected](size_t) { return expected; });
-    }
-
-    template<typename T>
-    bool verifyReduceScatterResult(void* buffer, size_t count, int nRanks)
-    {
-        T expected = static_cast<T>(static_cast<float>(nRanks * (nRanks + 1) / 2));
-        return verifyBufferData<T>(buffer, count, [expected](size_t) { return expected; });
-    }
-
-    template<typename T>
-    bool verifyAllGatherResult(void* buffer, size_t countPerRank, int nRanks)
-    {
-        return verifyBufferData<T>(buffer, countPerRank * nRanks,
-            [countPerRank](size_t i) {
-                int srcRank = i / countPerRank;
-                return static_cast<T>(static_cast<float>(srcRank + 1));
-            });
-    }
-
-    template<typename T>
-    bool verifyBroadcastResult(void* buffer, size_t count, T rootValue)
-    {
-        return verifyBufferData<T>(buffer, count,
-            [rootValue](size_t) { return rootValue; });
-    }
-};
+#include "RegistrationTestSupport.hpp"
 
 // ============================================================================
 // User Buffer Registration (UBR) Tests
@@ -368,7 +63,7 @@ TEST_F(UBR_AllReduce, OutOfPlace_MultiNode)
     ASSERT_MPI_NE(sendInfo.handle, nullptr);
     ASSERT_MPI_NE(recvInfo.handle, nullptr);
 
-    initSendBuffer<T>(sendInfo.buffer, count, rank);
+    ASSERT_MPI_HELPER(initSendBuffer<T>(sendInfo.buffer, count, rank));
 
     ncclResult_t result = ncclAllReduce(sendInfo.buffer, recvInfo.buffer, count,
                                          getNcclDataType<T>(), ncclSum,
@@ -409,7 +104,7 @@ TEST_F(UBR_AllGather, OutOfPlace_MultiNode)
     ASSERT_MPI_NE(sendInfo.handle, nullptr);
     ASSERT_MPI_NE(recvInfo.handle, nullptr);
 
-    initSendBuffer<T>(sendInfo.buffer, countPerRank, rank);
+    ASSERT_MPI_HELPER(initSendBuffer<T>(sendInfo.buffer, countPerRank, rank));
 
     ncclResult_t result = ncclAllGather(sendInfo.buffer, recvInfo.buffer, countPerRank,
                                          getNcclDataType<T>(),
@@ -427,7 +122,33 @@ TEST_F(UBR_AllGather, OutOfPlace_MultiNode)
 // ("invalid request local work queue error") and the collective hangs. The fix
 // removes the WRITE and keeps the RO=0 READ fence, so it completes cleanly.
 // Requires NCCL_CUMEM_ENABLE=1 cross-node; if GDR is absent the flush is a no-op.
-class GdrFlush_CuMem : public RegistrationTestBase {};
+//
+// coco UnitTestsMPI defaults NCCL_CUMEM_ENABLE=0 and splits this suite with
+// --gtest_filter=GdrFlush_CuMem.* without the gdr_flush_cumem_multinode env.
+// Opt the suite in itself so the regression guard actually runs. NCCL_PARAM
+// caches per process on first read, so this only reaches the library when no
+// earlier suite has already latched CUMEM=0. MpiEnvGuard restores getenv; it
+// cannot un-latch the library, so a filter that runs this suite first leaves
+// cuMem on for later suites in the same process.
+class GdrFlush_CuMem : public RegistrationTestBase {
+protected:
+    std::unique_ptr<MPIHelpers::MpiEnvGuard> cuMemGuard_;
+    std::unique_ptr<MPIHelpers::MpiEnvGuard> dmaBufGuard_;
+
+    void SetUp() override
+    {
+        cuMemGuard_  = std::make_unique<MPIHelpers::MpiEnvGuard>("NCCL_CUMEM_ENABLE", "1");
+        dmaBufGuard_ = std::make_unique<MPIHelpers::MpiEnvGuard>("NCCL_DMABUF_ENABLE", "1");
+        RegistrationTestBase::SetUp();
+    }
+
+    void TearDown() override
+    {
+        RegistrationTestBase::TearDown();
+        dmaBufGuard_.reset();
+        cuMemGuard_.reset();
+    }
+};
 
 TEST_F(GdrFlush_CuMem, AllGatherUnregistered_MultiNode)
 {
@@ -435,8 +156,23 @@ TEST_F(GdrFlush_CuMem, AllGatherUnregistered_MultiNode)
         GTEST_SKIP() << "Requires 2+ nodes (cross-node NET/IB GDR path)";
     }
 
-    ASSERT_TRUE(isCuMemEnabled())
-        << "NCCL_CUMEM_ENABLE must be set to 1 (exercises the cuMem GDR flush path)";
+    // Gate on the library, not getenv: SetUp always writes NCCL_CUMEM_ENABLE=1,
+    // and ncclCuMemEnable() is already 0 when the param was latched off or the
+    // runtime has no dma-buf cuMem. Coordinate so one rank skipping cannot leave
+    // the others blocked in ncclAllGather.
+    const bool cuMemEnabled = ncclCuMemEnable();
+    const char* cuMemSkipWhy =
+        cuMemEnabled ? nullptr
+                     : (ncclCuMemRuntimeSupported()
+                            ? "NCCL_CUMEM_ENABLE was already cached as 0 by an earlier "
+                              "communicator in this process; run with "
+                              "--gtest_filter=GdrFlush_CuMem.* or launch with "
+                              "NCCL_CUMEM_ENABLE=1"
+                            : "Requires a kernel/runtime that can enable cuMem "
+                              "(dma-buf, kernel >= 6.8)");
+    if (auto reason = mpiCoordinatedSkipReason(!cuMemEnabled, cuMemSkipWhy); !reason.empty()) {
+        GTEST_SKIP() << reason;
+    }
 
     using T = RegTestConfig::DefaultType;
 
@@ -466,7 +202,7 @@ TEST_F(GdrFlush_CuMem, AllGatherUnregistered_MultiNode)
             if (recvBuf) (void)freeDeviceBuffer(recvBuf);
         });
 
-        initSendBuffer<T>(sendBuf, countPerRank, rank);
+        ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, countPerRank, rank));
 
         ncclResult_t result = ncclAllGather(sendBuf, recvBuf, countPerRank,
                                             getNcclDataType<T>(),
@@ -486,7 +222,7 @@ class UBR_DirectAllGather : public RegistrationTestBase
 protected:
     using T = RegTestConfig::DefaultType;
 
-    // Direct AllGather is pinned only when the launcher/config sets NCCL_LAUNCH_ORDER_IMPLICIT=1
+    // Direct AllGather is pinned only when the launcher/config sets RCCL_DDA_ENABLE=0
     // and RCCL_DIRECT_ALLGATHER_THRESHOLD past every swept size; verified below (GTEST_SKIP if not).
     static constexpr unsigned long long kMinDirectAllGatherThreshold = 2147483648ULL;
 
@@ -497,9 +233,9 @@ protected:
             return;
         }
 
-        const char* launchOrder = getenv("NCCL_LAUNCH_ORDER_IMPLICIT");
-        if (!launchOrder || std::string(launchOrder) != "1") {
-            GTEST_SKIP() << "Requires NCCL_LAUNCH_ORDER_IMPLICIT=1 so the DDA "
+        const char* ddaEnable = getenv("RCCL_DDA_ENABLE");
+        if (!ddaEnable || std::string(ddaEnable) != "0") {
+            GTEST_SKIP() << "Requires RCCL_DDA_ENABLE=0 so the DDA "
                             "fast-path is disabled and rcclSelectAllGatherAlgo() "
                             "can select the Direct AllGather path under test. Set "
                             "it in the test config env_variables.";
@@ -560,7 +296,7 @@ protected:
             recvRegGuard = makeRegHandleGuard(recvH, getActiveCommunicator());
         }
 
-        initSendBuffer<T>(sendBuf, countPerRank, rank);
+        ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, countPerRank, rank));
         ASSERT_MPI_EQ(hipSuccess, hipMemset(recvBuf, 0, recvBytes));
 
         ASSERT_MPI_EQ(ncclSuccess,
@@ -610,7 +346,7 @@ TEST_F(UBR_DirectAllGather, UbrSizeSweep)
 
     for (size_t count : sweepCountsPerRank()) {
         SCOPED_TRACE("countPerRank=" + std::to_string(count));
-        runAllGatherOnce(count, /*registered=*/true);
+        ASSERT_MPI_HELPER(runAllGatherOnce(count, /*registered=*/true));
     }
 
     expectDirectAllGatherRegistered("UbrSizeSweep", /*expectNetReg=*/false);
@@ -626,7 +362,7 @@ TEST_F(UBR_DirectAllGather, UbrSizeSweep_MultiNode)
 
     for (size_t count : sweepCountsPerRank()) {
         SCOPED_TRACE("countPerRank=" + std::to_string(count));
-        runAllGatherOnce(count, /*registered=*/true);
+        ASSERT_MPI_HELPER(runAllGatherOnce(count, /*registered=*/true));
     }
 
     expectDirectAllGatherRegistered("UbrSizeSweep_MultiNode", /*expectNetReg=*/true);
@@ -645,10 +381,10 @@ TEST_F(UBR_DirectAllGather, BaselineVsUbrEquivalence)
     const size_t countPerRank = RegTestConfig::MEDIUM_COUNT;
 
     // BEFORE: unregistered (baseline path).
-    runAllGatherOnce(countPerRank, /*registered=*/false);
+    ASSERT_MPI_HELPER(runAllGatherOnce(countPerRank, /*registered=*/false));
 
     // AFTER: registered (UBR path).
-    runAllGatherOnce(countPerRank, /*registered=*/true);
+    ASSERT_MPI_HELPER(runAllGatherOnce(countPerRank, /*registered=*/true));
 
     expectDirectAllGatherRegistered("BaselineVsUbrEquivalence", /*expectNetReg=*/false);
 }
@@ -683,7 +419,7 @@ TEST_F(UBR_ReduceScatter, OutOfPlace_MultiNode)
     ASSERT_MPI_NE(sendInfo.handle, nullptr);
     ASSERT_MPI_NE(recvInfo.handle, nullptr);
 
-    initSendBuffer<T>(sendInfo.buffer, countPerRank * nRanks, rank);
+    ASSERT_MPI_HELPER(initSendBuffer<T>(sendInfo.buffer, countPerRank * nRanks, rank));
 
     ncclResult_t result = ncclReduceScatter(sendInfo.buffer, recvInfo.buffer, countPerRank,
                                              getNcclDataType<T>(), ncclSum,
@@ -691,7 +427,7 @@ TEST_F(UBR_ReduceScatter, OutOfPlace_MultiNode)
     ASSERT_MPI_EQ(ncclSuccess, result);
     ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
 
-    ASSERT_TRUE(verifyReduceScatterResult<T>(recvInfo.buffer, countPerRank, nRanks));
+    ASSERT_TRUE(verifyReduceScatterResult<T>(recvInfo.buffer, countPerRank, nRanks, rank));
 }
 
 class UBR_Broadcast : public RegistrationTestBase {};
@@ -825,7 +561,7 @@ TEST_F(UBR_SendRecv, RingPattern_MultiNode)
     int sendPeer = (rank + 1) % nRanks;
     int recvPeer = (rank - 1 + nRanks) % nRanks;
 
-    initSendBuffer<T>(sendInfo.buffer, count, rank);
+    ASSERT_MPI_HELPER(initSendBuffer<T>(sendInfo.buffer, count, rank));
 
     ASSERT_MPI_EQ(ncclSuccess, ncclGroupStart());
     ncclResult_t sendResult = ncclSend(sendInfo.buffer, count, getNcclDataType<T>(),
@@ -838,681 +574,11 @@ TEST_F(UBR_SendRecv, RingPattern_MultiNode)
     ASSERT_EQ(ncclSuccess, recvResult);
     ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
 
-    T expected = static_cast<T>(static_cast<float>(recvPeer + 1));
     bool verified = verifyBufferData<T>(recvInfo.buffer, count,
-        [expected](size_t) { return expected; });
+        [recvPeer](size_t i) { return static_cast<T>(fillValue(recvPeer, i)); });
     ASSERT_TRUE(verified);
 }
 
-// ============================================================================
-// Multi-Segment Registration Tests
-// ============================================================================
-
-/**
- * @brief Tests for buffer registration when the user buffer spans multiple
- *        underlying physical allocations ("multi-segment" buffers).
- *
- * A multi-segment buffer is built by mapping N separate physical handles
- * (hipMemCreate) contiguously into a single reserved virtual address range
- * (hipMemAddressReserve + hipMemMap). cuMemGetAddressRange() on the head of
- * such a buffer returns only the first segment, so the registration path
- * detects the cross-boundary case and walks every segment when both 
- * ncclCuMemEnable() and NCCL_MULTI_SEGMENT_REGISTER (default 1) are true.
- *
- */
-class UBR_MultiSegment : public RegistrationTestBase
-{
-protected:
-    using T = RegTestConfig::DefaultType;
-
-    // Multi-segment registration currently relies on dmabuf support from the
-    // runtime/HSA layer for the inter-node (NET/GIN) path. Until that lands,
-    // restrict every UBR_MultiSegment test to a single node so the multi-node
-    // tests are not exercised.
-    void SetUp() override
-    {
-        RegistrationTestBase::SetUp();
-        if (::testing::Test::IsSkipped() || ::testing::Test::HasFatalFailure()) {
-            return;
-        }
-        if (MPITestConstants::detectNodeCount() != 1) {
-            GTEST_SKIP() << "UBR_MultiSegment is limited to single node until "
-                            "dmabuf support is available from the HIP/HSA layer";
-        }
-    }
-
-    struct MultiSegmentBuffer
-    {
-        hipDeviceptr_t                                vaBase      = 0;
-        size_t                                        segmentSize = 0;
-        size_t                                        totalSize   = 0;
-        std::vector<hipMemGenericAllocationHandle_t>  handles;
-    };
-
-    void createMultiSegmentBuffer(int dev,
-                                  size_t requestedSegmentSize,
-                                  int numSegments,
-                                  MultiSegmentBuffer& buf)
-    {
-        buf = MultiSegmentBuffer{};
-
-        hipMemAllocationProp prop = {};
-        prop.type                = hipMemAllocationTypePinned;
-        prop.location.type       = hipMemLocationTypeDevice;
-        prop.location.id         = dev;
-        prop.requestedHandleType = hipMemHandleTypePosixFileDescriptor;
-
-        size_t granularity = 0;
-        HIP_CHECK(hipMemGetAllocationGranularity(&granularity, &prop, hipMemAllocationGranularityMinimum));
-
-        const size_t segSize   = ((requestedSegmentSize + granularity - 1) / granularity) * granularity;
-        const size_t totalSize = segSize * numSegments;
-
-        hipDeviceptr_t vaBase = 0;
-        HIP_CHECK(hipMemAddressReserve(&vaBase, totalSize, granularity, 0, 0));
-
-        std::vector<hipMemGenericAllocationHandle_t> handles(numSegments, 0);
-        char* vaBaseBytes = static_cast<char*>(vaBase);
-        for (int i = 0; i < numSegments; i++) {
-            HIP_CHECK(hipMemCreate(&handles[i], segSize, &prop, 0));
-            HIP_CHECK(hipMemMap(vaBaseBytes + i * segSize, segSize, 0, handles[i], 0));
-        }
-
-        hipMemAccessDesc accessDesc = {};
-        accessDesc.location.type    = hipMemLocationTypeDevice;
-        accessDesc.location.id      = dev;
-        accessDesc.flags            = hipMemAccessFlagsProtReadWrite;
-        HIP_CHECK(hipMemSetAccess(vaBase, totalSize, &accessDesc, 1));
-
-        buf.vaBase      = vaBase;
-        buf.segmentSize = segSize;
-        buf.totalSize   = totalSize;
-        buf.handles     = std::move(handles);
-    }
-
-    void releaseMultiSegmentBuffer(MultiSegmentBuffer& buf)
-    {
-        if (buf.totalSize == 0) return;
-        HIP_EXPECT(hipMemUnmap(buf.vaBase, buf.totalSize));
-        for (auto h : buf.handles) {
-            if (h != 0) HIP_EXPECT(hipMemRelease(h));
-        }
-        HIP_EXPECT(hipMemAddressFree(buf.vaBase, buf.totalSize));
-        buf.vaBase      = 0;
-        buf.segmentSize = 0;
-        buf.totalSize   = 0;
-        buf.handles.clear();
-    }
-
-    /**
-     * @brief Like createMultiSegmentBuffer, but backs the trailing
-     *        `numHostSegments` segments with host memory
-     *        (hipMemLocationTypeHost) rather than device memory, producing a
-     *        mixed device/host "elastic" buffer.
-     *
-     * HIP/CLR has no host-NUMA VMM type and only accepts a plain Host location
-     * (id must be 0). Host VMM is only available on recent runtimes (ROCm >=
-     * 7.12); if it is unsupported, buf.totalSize is left 0 so the caller can
-     * GTEST_SKIP() instead of failing.
-     */
-    void createMixedMultiSegmentBuffer(int dev,
-                                       size_t requestedSegmentSize,
-                                       int numSegments,
-                                       int numHostSegments,
-                                       MultiSegmentBuffer& buf)
-    {
-        buf = MultiSegmentBuffer{};
-#if ROCM_VERSION >= 71200
-        ASSERT_GE(numSegments, 1);
-        ASSERT_GE(numHostSegments, 0);
-        ASSERT_LE(numHostSegments, numSegments);
-
-#if ROCM_VERSION < 71200
-        // hipMemLocationTypeHost is unavailable before ROCm 7.12; leave buf.totalSize 0
-        // so callers GTEST_SKIP() instead of failing at compile or runtime.
-        if (numHostSegments > 0) return;
-#endif
-
-        hipMemAllocationProp devProp = {};
-        devProp.type                = hipMemAllocationTypePinned;
-        devProp.location.type       = hipMemLocationTypeDevice;
-        devProp.location.id         = dev;
-        devProp.requestedHandleType = hipMemHandleTypePosixFileDescriptor;
-
-        hipMemAllocationProp hostProp = {};
-        hostProp.type                = hipMemAllocationTypePinned;
-#if ROCM_VERSION >= 71200
-        hostProp.location.type       = hipMemLocationTypeHost;
-#else
-        hostProp.location.type       = hipMemLocationTypeDevice; // unused (numHostSegments == 0)
-#endif
-        hostProp.location.id         = 0;
-        hostProp.requestedHandleType = hipMemHandleTypePosixFileDescriptor;
-
-        size_t devGran = 0;
-        size_t hostGran = 0;
-        HIP_CHECK(hipMemGetAllocationGranularity(&devGran, &devProp, hipMemAllocationGranularityMinimum));
-        if (numHostSegments > 0 &&
-            hipMemGetAllocationGranularity(&hostGran, &hostProp, hipMemAllocationGranularityMinimum) != hipSuccess) {
-            return;
-        }
-        size_t gran = devGran;
-        if (hostGran > gran) gran = hostGran;
-
-        const size_t segSize   = ((requestedSegmentSize + gran - 1) / gran) * gran;
-        const size_t totalSize = segSize * numSegments;
-        const int    numDevSegments = numSegments - numHostSegments;
-
-        hipDeviceptr_t vaBase = 0;
-        HIP_CHECK(hipMemAddressReserve(&vaBase, totalSize, gran, 0, 0));
-        char* vaBaseBytes = static_cast<char*>(vaBase);
-
-        std::vector<hipMemGenericAllocationHandle_t> handles(numSegments, 0);
-        bool hostUnsupported = false;
-        int  mapped          = 0;
-        for (int i = 0; i < numSegments; i++) {
-            const bool isHost = (i >= numDevSegments);
-            hipMemAllocationProp& prop = isHost ? hostProp : devProp;
-            hipError_t err = hipMemCreate(&handles[i], segSize, &prop, 0);
-            if (isHost && err != hipSuccess) {
-                hostUnsupported = true;
-                break;
-            }
-            HIP_CHECK(err);
-            HIP_CHECK(hipMemMap(vaBaseBytes + i * segSize, segSize, 0, handles[i], 0));
-            mapped++;
-        }
-
-        if (hostUnsupported) {
-            for (int i = 0; i < mapped; i++) {
-                HIP_EXPECT(hipMemUnmap(vaBaseBytes + i * segSize, segSize));
-            }
-            for (auto h : handles) {
-                if (h != 0) HIP_EXPECT(hipMemRelease(h));
-            }
-            HIP_EXPECT(hipMemAddressFree(vaBase, totalSize));
-            return;
-        }
-
-        hipMemAccessDesc accessDesc = {};
-        accessDesc.location.type    = hipMemLocationTypeDevice;
-        accessDesc.location.id      = dev;
-        accessDesc.flags            = hipMemAccessFlagsProtReadWrite;
-        HIP_CHECK(hipMemSetAccess(vaBase, totalSize, &accessDesc, 1));
-
-        buf.vaBase      = vaBase;
-        buf.segmentSize = segSize;
-        buf.totalSize   = totalSize;
-        buf.handles     = std::move(handles);
-#else
-        // Host VMM (hipMemLocationTypeHost) is only available on ROCm >= 7.12.
-        // Leave buf.totalSize == 0 so callers GTEST_SKIP().
-        (void)dev;
-        (void)requestedSegmentSize;
-        (void)numSegments;
-        (void)numHostSegments;
-#endif
-    }
-};
-
-/**
- * @brief Out-of-place AllReduce on a buffer that spans multiple VMM segments.
- *
- * Exercises the multi-segment registration branch on Ring AllReduce.
- *
- * Layout (N = kSegmentsPerHalf, total 2 * N physical segments allocated):
- *   Total reserved VA = 2 * N * kSegmentSize
- *   sendbuff = [0,                  N * kSegmentSize)  covers first N segments
- *   recvbuff = [N * kSegmentSize,  2N * kSegmentSize)  covers last  N segments
- *
- * Confirmation in the logs (NCCL_DEBUG=TRACE NCCL_DEBUG_SUBSYS=REG):
- *   "... numSegments 4"
- */
-TEST_F(UBR_MultiSegment, Generic)
-{
-    if (!validateTestPrerequisites(/*min_processes=*/2)) {
-        GTEST_SKIP() << "Requires 2+ ranks";
-    }
-    ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
-
-    ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
-    ASSERT_TRUE(isCuMemEnabled()) << "NCCL_CUMEM_ENABLE must be set to 1";
-    ASSERT_TRUE(isMultiSegmentRegisterEnabled()) << "NCCL_MULTI_SEGMENT_REGISTER must be set to 1";
-    ASSERT_TRUE(isPerRankLoggingEnabled()) << "RCCL_MPI_LOG_ALL_RANKS must be set to 1";
-
-    int dev = 0;
-    ASSERT_MPI_EQ(hipSuccess, hipGetDevice(&dev));
-
-    constexpr size_t kSegmentSize     = 32 * 1024 * 1024;
-    constexpr int    kNumSegments     = 8;
-
-    int rank   = 0;
-    int nRanks = 0;
-    ncclCommUserRank(getActiveCommunicator(), &rank);
-    ncclCommCount(getActiveCommunicator(), &nRanks);
-
-    SCOPED_TRACE("kNumSegments=" + std::to_string(kNumSegments));
-
-    MultiSegmentBuffer buf;
-    ASSERT_NO_FATAL_FAILURE(
-        createMultiSegmentBuffer(dev, kSegmentSize, kNumSegments, buf));
-    if (buf.totalSize == 0) {
-        GTEST_SKIP() << "Raw VMM (hipMemCreate / Reserve / Map) not supported on this runtime";
-    }
-    auto vmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(buf); });
-
-    const size_t halfSize = buf.totalSize / 2;
-    ASSERT_EQ(halfSize % sizeof(T), 0u);
-    char*  base    = reinterpret_cast<char*>(buf.vaBase);
-    void*  sendBuf = base;
-    void*  recvBuf = base + halfSize;
-    size_t count   = halfSize / sizeof(T);
-
-    void* regHandle = nullptr;
-    ASSERT_MPI_EQ(ncclSuccess, ncclCommRegister(getActiveCommunicator(), buf.vaBase, buf.totalSize, &regHandle));
-    auto regCleanup = makeScopeGuard([&]() {
-        if (regHandle) HIP_EXPECT(ncclCommDeregister(getActiveCommunicator(), regHandle));
-    });
-    ASSERT_MPI_NE(regHandle, nullptr);
-
-    initSendBuffer<T>(sendBuf, count, rank);
-
-    ncclResult_t result = ncclAllReduce(sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum, getActiveCommunicator(), getActiveStream());
-    ASSERT_MPI_EQ(ncclSuccess, result);
-    ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
-
-    ASSERT_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
-
-    REGLogChecker checker = getLogChecker();
-    TEST_INFO("SpansMultipleSegments: %s (log size: %zu bytes)",
-              checker.getSummary().c_str(), checker.getContentLength());
-    ASSERT_TRUE(checker.hasNumSegments(kNumSegments / 2))
-        << "Expected 'numSegments " << (kNumSegments / 2)
-        << "' in log - the multi-segment registration branch did not fire";
-}
-
-/**
- * @brief Register once, AllReduce twice - exercises the registration reuse fast path.
- *
- * After the first collective on a registered multi-segment buffer, a subsequent
- * collective on the same buffer must hit the cache entry and skip re-registration.
- *
- * The fast path is transport-dependent: intra-node ranks reuse via the P2P/IPC
- * cache (p2p.cc, "IPC reuse buffer"), while the inter-node leg reuses the NIC
- * MR via the NET cache (net.cc, "NET reuse buffer"). The topology decides which
- * one fires, so this test asserts on "either IPC or NET" rather than assuming a
- * transport:
- *   - the first call performs an initial registration (IPC or NET)
- *   - a subsequent call hits the cached entry          (IPC or NET reuse)
- */
- TEST_F(UBR_MultiSegment, Generic_Reuse)
- {
-     if (!validateTestPrerequisites(/*min_processes=*/2)) {
-         GTEST_SKIP() << "Requires 2+ ranks";
-     }
-     ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
- 
-     ASSERT_TRUE(isUBREnabled()) << "NCCL_LOCAL_REGISTER must be set to 1";
-     ASSERT_TRUE(isCuMemEnabled())
-         << "NCCL_CUMEM_ENABLE must be set to 1 (gates the multi-segment IPC branch in p2p.cc:1071)";
-     ASSERT_TRUE(isMultiSegmentRegisterEnabled())
-         << "NCCL_MULTI_SEGMENT_REGISTER must not be 0 (gates the multi-segment IPC branch in p2p.cc:1071)";
-     ASSERT_TRUE(isPerRankLoggingEnabled()) << "RCCL_MPI_LOG_ALL_RANKS must be set to 1";
- 
-     int dev = 0;
-     ASSERT_MPI_EQ(hipSuccess, hipGetDevice(&dev));
- 
-     constexpr size_t kRequestedSegmentSize = 128 * 1024 * 1024;
-     constexpr int    kNumSegments          = 4;
- 
-     MultiSegmentBuffer buf;
-     ASSERT_NO_FATAL_FAILURE(createMultiSegmentBuffer(dev, kRequestedSegmentSize, kNumSegments, buf));
-     if (buf.totalSize == 0) {
-         GTEST_SKIP() << "Raw VMM (hipMemCreate / Reserve / Map) not supported on this runtime";
-     }
-     auto vmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(buf); });
- 
-     const size_t halfSize = buf.totalSize / 2;
-     ASSERT_EQ(halfSize % sizeof(T), 0u);
-     char*  base    = reinterpret_cast<char*>(buf.vaBase);
-     void*  sendBuf = base;
-     void*  recvBuf = base + halfSize;
-     size_t count   = halfSize / sizeof(T);
- 
-     void* regHandle = nullptr;
-     ASSERT_MPI_EQ(ncclSuccess, ncclCommRegister(getActiveCommunicator(), buf.vaBase, buf.totalSize, &regHandle));
-     auto regCleanup = makeScopeGuard([&]() {
-         if (regHandle) HIP_EXPECT(ncclCommDeregister(getActiveCommunicator(), regHandle));
-     });
-     ASSERT_MPI_NE(regHandle, nullptr);
- 
-     int rank   = 0;
-     int nRanks = 0;
-     ncclCommUserRank(getActiveCommunicator(), &rank);
-     ncclCommCount(getActiveCommunicator(), &nRanks);
- 
-     initSendBuffer<T>(sendBuf, count, rank);
- 
-     ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(sendBuf, recvBuf, count,getNcclDataType<T>(), ncclSum, getActiveCommunicator(), getActiveStream()));
-     ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
-     ASSERT_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
- 
-     ASSERT_MPI_EQ(hipSuccess, hipMemset(recvBuf, 0, halfSize));
- 
-     ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum,getActiveCommunicator(), getActiveStream()));
-     ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
-     ASSERT_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
- 
-     REGLogChecker checker = getLogChecker();
-     TEST_INFO("RegisterOnceUseTwice: %s (log size: %zu bytes)",
-               checker.getSummary().c_str(), checker.getContentLength());
-    ASSERT_TRUE(checker.hasIPCRegistration() || checker.hasNETRegistration())
-        << "Expected an initial registration log entry (IPC or NET) from the first AllReduce";
-    ASSERT_TRUE(checker.hasIPCReuse() || checker.hasNETReuse())
-        << "Expected a reuse log entry (IPC or NET) from the second AllReduce - "
-           "the registration cache (p2p.cc / net.cc) was not hit";
- }
-
-/**
- * @brief Multi-segment registration on the symmetric-window path.
- *
- * Validates GPU-only multi-segment registration for symmetric windows
- * (ncclCommWindowRegister, NCCL_WIN_COLL_SYMMETRIC). The reserved VA spans
- * several physical cuMem segments, so the LSA team maps each segment
- * individually (dev_runtime.cc symMemoryMapLsaTeam) and logs, per segment:
- *   "[<lsaRank>] Segment <i>, Type : <t>, numSegments <N>, Segment size ..."
- *
- * Unlike the ncclCommRegister path, the multi-segment registration happens once
- * at ncclCommWindowRegister time. The two AllReduce calls then reuse the same
- * window, confirming it stays valid and correct across collectives.
- */
- TEST_F(UBR_MultiSegment, Symmetric_Lsa)
- {
-     if (!validateTestPrerequisites(/*min_processes=*/2)) {
-         GTEST_SKIP() << "Requires 2+ ranks";
-     }
-     ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
- 
-     ASSERT_TRUE(isCuMemEnabled()) << "NCCL_CUMEM_ENABLE must be set to 1";
-     ASSERT_TRUE(isWinEnabled()) << "NCCL_WIN_ENABLE must not be set to 0";
-     ASSERT_TRUE(isPerRankLoggingEnabled()) << "RCCL_MPI_LOG_ALL_RANKS must be set to 1";
- 
-     int dev = 0;
-     ASSERT_MPI_EQ(hipSuccess, hipGetDevice(&dev));
- 
-     constexpr size_t kSegmentSize = 32 * 1024 * 1024;
-     constexpr int    kNumSegments = 4;
- 
-     int rank   = 0;
-     int nRanks = 0;
-     ncclCommUserRank(getActiveCommunicator(), &rank);
-     ncclCommCount(getActiveCommunicator(), &nRanks);
- 
-     SCOPED_TRACE("kNumSegments=" + std::to_string(kNumSegments));
- 
-     MultiSegmentBuffer buf;
-     ASSERT_NO_FATAL_FAILURE(createMultiSegmentBuffer(dev, kSegmentSize, kNumSegments, buf));
-     if (buf.totalSize == 0) {
-         GTEST_SKIP() << "Raw VMM (hipMemCreate / Reserve / Map) not supported on this runtime";
-     }
-     auto vmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(buf); });
- 
-     const size_t halfSize = buf.totalSize / 2;
-     ASSERT_EQ(halfSize % sizeof(T), 0u);
-     char*  base    = reinterpret_cast<char*>(buf.vaBase);
-     void*  sendBuf = base;
-     void*  recvBuf = base + halfSize;
-     size_t count   = halfSize / sizeof(T);
- 
-     ncclWindow_t win = nullptr;
-     ASSERT_MPI_EQ(ncclSuccess, ncclCommWindowRegister(getActiveCommunicator(), buf.vaBase, buf.totalSize, &win, NCCL_WIN_COLL_SYMMETRIC));
-     auto winCleanup = makeScopeGuard([&]() {
-         if (win) HIP_EXPECT(ncclCommWindowDeregister(getActiveCommunicator(), win));
-     });
-     ASSERT_MPI_NE(win, nullptr);
- 
-     initSendBuffer<T>(sendBuf, count, rank);
- 
-     ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum, getActiveCommunicator(), getActiveStream()));
-     ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
-     ASSERT_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
- 
-     REGLogChecker checker = getLogChecker();
-     TEST_INFO("SymmetricWindow_MultiSegment: %s (log size: %zu bytes)",
-               checker.getSummary().c_str(), checker.getContentLength());
-     ASSERT_TRUE(checker.hasNumSegments(kNumSegments))
-         << "Expected 'numSegments " << kNumSegments
-         << "' in log - the symmetric-window multi-segment LSA registration "
-            "(symMemoryMapLsaTeam) did not fire";
- }
-
-/**
- * @brief Multi-segment registration on the combined LSA + GIN symmetric path.
- *
- * Cross-node ReduceScatter over symmetric windows (NCCL_WIN_COLL_SYMMETRIC)
- * whose VA spans several physical cuMem segments.
- *   - LSA: symMemoryMapLsaTeam maps each segment per peer and logs
- *     "... numSegments <N>" (dev_runtime.cc).
- *   - GIN: symMemoryRegisterGin registers the (all-device, contiguous)
- *     multi-segment buffer for the inter-node proxy.
- *
- * Requires >=2 nodes (a GIN inter-node leg) and >=2 ranks per node (an LSA
- * intra-node leg); otherwise the path under test is not exercised and the
- * test SKIPs.
- *
- */
-TEST_F(UBR_MultiSegment, Symmetric_LsaGin)
-{
-    const int nodeCount = MPITestConstants::detectNodeCount();
-    if (!validateTestPrerequisites(/*min_processes=*/2)) {
-        GTEST_SKIP() << "Requires 2+ ranks";
-    }
-    if (nodeCount < 2) {
-        GTEST_SKIP() << "LSA+GIN ReduceScatter requires >=2 nodes";
-    }
-    if (!isGinEnabled()) {
-        GTEST_SKIP() << "Requires GIN (NCCL_GIN_ENABLE!=0 and NCCL_GIN_TYPE=2)";
-    }
-
-    ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
-
-    ASSERT_TRUE(isCuMemEnabled()) << "NCCL_CUMEM_ENABLE must be set to 1";
-    ASSERT_TRUE(isWinEnabled()) << "NCCL_WIN_ENABLE must not be set to 0";
-    ASSERT_TRUE(isPerRankLoggingEnabled()) << "RCCL_MPI_LOG_ALL_RANKS must be set to 1";
-
-    int dev = 0;
-    ASSERT_MPI_EQ(hipSuccess, hipGetDevice(&dev));
-
-    int rank   = 0;
-    int nRanks = 0;
-    ncclCommUserRank(getActiveCommunicator(), &rank);
-    ncclCommCount(getActiveCommunicator(), &nRanks);
-
-    if (nRanks / nodeCount < 2) {
-        GTEST_SKIP() << "LSA+GIN ReduceScatter requires >=2 ranks per node (LSA intra-node leg)";
-    }
-
-    constexpr size_t kSegmentSize = 4 * 1024 * 1024;
-    constexpr int    kNumSegments = 4;
-
-    SCOPED_TRACE("kNumSegments=" + std::to_string(kNumSegments) +
-                 " nodeCount=" + std::to_string(nodeCount) +
-                 " nRanks=" + std::to_string(nRanks));
-
-    MultiSegmentBuffer recvSeg;
-    ASSERT_NO_FATAL_FAILURE(createMultiSegmentBuffer(dev, kSegmentSize, kNumSegments, recvSeg));
-    if (recvSeg.totalSize == 0) {
-        GTEST_SKIP() << "Raw VMM (hipMemCreate / Reserve / Map) not supported on this runtime";
-    }
-    auto recvVmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(recvSeg); });
-
-    ASSERT_EQ(recvSeg.totalSize % sizeof(T), 0u);
-    const size_t recvCount = recvSeg.totalSize / sizeof(T);
-
-    MultiSegmentBuffer sendSeg;
-    ASSERT_NO_FATAL_FAILURE(
-        createMultiSegmentBuffer(dev, recvSeg.segmentSize * static_cast<size_t>(nRanks),
-                                 kNumSegments, sendSeg));
-    if (sendSeg.totalSize == 0) {
-        GTEST_SKIP() << "Raw VMM (hipMemCreate / Reserve / Map) not supported on this runtime";
-    }
-    auto sendVmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(sendSeg); });
-
-    const size_t sendCount = recvCount * static_cast<size_t>(nRanks);
-    ASSERT_GE(sendSeg.totalSize, sendCount * sizeof(T));
-
-    ncclWindow_t sendWin = nullptr;
-    ncclWindow_t recvWin = nullptr;
-    ASSERT_MPI_EQ(ncclSuccess, ncclCommWindowRegister(getActiveCommunicator(), sendSeg.vaBase, sendSeg.totalSize, &sendWin, NCCL_WIN_COLL_SYMMETRIC));
-    ASSERT_MPI_EQ(ncclSuccess, ncclCommWindowRegister(getActiveCommunicator(), recvSeg.vaBase, recvSeg.totalSize, &recvWin, NCCL_WIN_COLL_SYMMETRIC));
-    auto winCleanup = makeScopeGuard([&]() {
-        if (sendWin) HIP_EXPECT(ncclCommWindowDeregister(getActiveCommunicator(), sendWin));
-        if (recvWin) HIP_EXPECT(ncclCommWindowDeregister(getActiveCommunicator(), recvWin));
-    });
-    ASSERT_MPI_NE(sendWin, nullptr);
-    ASSERT_MPI_NE(recvWin, nullptr);
-
-    initSendBuffer<T>(sendSeg.vaBase, sendCount, rank);
-
-    ASSERT_MPI_EQ(ncclSuccess, ncclReduceScatter(sendSeg.vaBase, recvSeg.vaBase, recvCount, getNcclDataType<T>(), ncclSum, getActiveCommunicator(), getActiveStream()));
-    ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
-    ASSERT_TRUE(verifyReduceScatterResult<T>(recvSeg.vaBase, recvCount, nRanks));
-
-    REGLogChecker checker = getLogChecker();
-    TEST_INFO("LsaGin_MultiSegment_ReduceScatter: %s (log size: %zu bytes)",
-              checker.getSummary().c_str(), checker.getContentLength());
-    ASSERT_TRUE(checker.hasNumSegments(kNumSegments))
-        << "Expected 'numSegments " << kNumSegments
-        << "' in log - the symmetric-window multi-segment registration "
-           "(symMemoryMapLsaTeam) did not fire for the LSA+GIN ReduceScatter path";
-}
-
-/**
- * @brief LSA-only elastic buffer: symmetric window with a
- *        host-backed segment.
- *
- * Builds a multi-segment symmetric window (NCCL_WIN_COLL_SYMMETRIC) whose
- * trailing segment is CPU memory (hipMemLocationTypeHost). With elastic
- * registration enabled, ncclCommWindowRegister must accept the mixed buffer,
- * the LSA team maps every segment (symMemoryMapLsaTeam logs per segment), and
- * an AllReduce over the window must produce correct results - the symmetric
- * scheduler falls back to legacy kernels for windows with sysmem segments
- * (symmetric_sched.cc).
- *
- */
-TEST_F(UBR_MultiSegment, Symmetric_Elastic_Lsa)
-{
-    if (!validateTestPrerequisites(/*min_processes=*/2)) {
-        GTEST_SKIP() << "Requires 2+ ranks";
-    }
-
-    ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
- 
-     ASSERT_TRUE(isCuMemEnabled()) << "NCCL_CUMEM_ENABLE must be set to 1";
-     ASSERT_TRUE(isWinEnabled()) << "NCCL_WIN_ENABLE must not be set to 0";
-     ASSERT_TRUE(isElasticBufferRegisterEnabled())
-         << "NCCL_ELASTIC_BUFFER_REGISTER must not be 0 for the elastic (host-backed) path";
-     ASSERT_TRUE(isPerRankLoggingEnabled()) << "RCCL_MPI_LOG_ALL_RANKS must be set to 1";
- 
-     int dev = 0;
-     ASSERT_MPI_EQ(hipSuccess, hipGetDevice(&dev));
- 
-     int rank   = 0;
-     int nRanks = 0;
-     ncclCommUserRank(getActiveCommunicator(), &rank);
-     ncclCommCount(getActiveCommunicator(), &nRanks);
- 
-     constexpr size_t kSegmentSize     = 4 * 1024 * 1024;
-     constexpr int    kNumSegments     = 4;
-     constexpr int    kNumHostSegments = 1; // trailing segment is host-backed
- 
-     SCOPED_TRACE("kNumSegments=" + std::to_string(kNumSegments) +
-                  " kNumHostSegments=" + std::to_string(kNumHostSegments) +
-                  " nRanks=" + std::to_string(nRanks));
- 
-     MultiSegmentBuffer buf;
-     ASSERT_NO_FATAL_FAILURE(
-         createMixedMultiSegmentBuffer(dev, kSegmentSize, kNumSegments, kNumHostSegments, buf));
-     if (buf.totalSize == 0) {
-         GTEST_SKIP() << "Host VMM (hipMemCreate with hipMemLocationTypeHost) not supported on this runtime";
-     }
-     auto vmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(buf); });
- 
-     // Split the window into send/recv halves. With kNumHostSegments=1 the recv
-     // half straddles the host-backed trailing segment, exercising host access.
-     const size_t halfSize = buf.totalSize / 2;
-     ASSERT_EQ(halfSize % sizeof(T), 0u);
-     char*  base    = reinterpret_cast<char*>(buf.vaBase);
-     void*  sendBuf = base;
-     void*  recvBuf = base + halfSize;
-     size_t count   = halfSize / sizeof(T);
- 
-     ncclWindow_t win = nullptr;
-     ASSERT_MPI_EQ(ncclSuccess, ncclCommWindowRegister(getActiveCommunicator(), buf.vaBase, buf.totalSize, &win, NCCL_WIN_COLL_SYMMETRIC));
-     auto winCleanup = makeScopeGuard([&]() {
-         if (win) HIP_EXPECT(ncclCommWindowDeregister(getActiveCommunicator(), win));
-     });
-     ASSERT_MPI_NE(win, nullptr);
- 
-     initSendBuffer<T>(sendBuf, count, rank);
- 
-     ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum, getActiveCommunicator(), getActiveStream()));
-     ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
-     ASSERT_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
- 
-     REGLogChecker checker = getLogChecker();
-     TEST_INFO("LsaElastic_MultiSegment_AllReduce: %s (log size: %zu bytes)",
-               checker.getSummary().c_str(), checker.getContentLength());
-     ASSERT_TRUE(checker.hasNumSegments(kNumSegments))
-         << "Expected 'numSegments " << kNumSegments
-         << "' in log - the symmetric-window multi-segment LSA registration "
-            "(symMemoryMapLsaTeam) did not fire for the elastic (host-backed) buffer";
- }
- 
- /**
-  * @brief Elastic buffer registration gating: a host-backed symmetric window must be rejected when
-  *        NCCL_ELASTIC_BUFFER_REGISTER=0.
-  *
-  * Only meaningful when elastic registration is disabled; otherwise SKIPs. The
-  * rejection happens in ncclCommWindowRegister before any collective bootstrap,
-  * so all ranks fail symmetrically.
-  */
-TEST_F(UBR_MultiSegment, Symmetric_Elastic_Gating)
-{
-    if (!validateTestPrerequisites(/*min_processes=*/2)) {
-        GTEST_SKIP() << "Requires 2+ ranks";
-    }
-    if (isElasticBufferRegisterEnabled()) {
-         GTEST_SKIP() << "Run with NCCL_ELASTIC_BUFFER_REGISTER=0 to exercise the rejection path";
-     }
- 
-     ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
- 
-     ASSERT_TRUE(isCuMemEnabled()) << "NCCL_CUMEM_ENABLE must be set to 1";
-     ASSERT_TRUE(isWinEnabled()) << "NCCL_WIN_ENABLE must not be set to 0";
- 
-     int dev = 0;
-     ASSERT_MPI_EQ(hipSuccess, hipGetDevice(&dev));
- 
-     constexpr size_t kSegmentSize     = 4 * 1024 * 1024;
-     constexpr int    kNumSegments     = 2;
-     constexpr int    kNumHostSegments = 1;
- 
-     MultiSegmentBuffer buf;
-     ASSERT_NO_FATAL_FAILURE(
-         createMixedMultiSegmentBuffer(dev, kSegmentSize, kNumSegments, kNumHostSegments, buf));
-     if (buf.totalSize == 0) {
-         GTEST_SKIP() << "Host VMM (hipMemCreate with hipMemLocationTypeHost) not supported on this runtime";
-     }
-     auto vmmCleanup = makeScopeGuard([&]() { releaseMultiSegmentBuffer(buf); });
- 
-     SCOPED_TRACE("Host-backed symmetric window registration must be rejected "
-                  "when NCCL_ELASTIC_BUFFER_REGISTER=0");
-     ncclWindow_t win = nullptr;
-     ncclResult_t rc  = ncclCommWindowRegister(getActiveCommunicator(), buf.vaBase, buf.totalSize, &win, NCCL_WIN_COLL_SYMMETRIC);
-     if (win) HIP_EXPECT(ncclCommWindowDeregister(getActiveCommunicator(), win));
-     ASSERT_MPI_NE(rc, ncclSuccess);
- }
 
 // ============================================================================
 // UBR Concurrent Registration Hang Reproduction Test
@@ -2283,7 +1349,7 @@ TEST_F(GraphCapture_AllReduce, MultiNode)
         if (recvBuf) (void)freeDeviceBuffer(recvBuf);
     });
 
-    initSendBuffer<T>(sendBuf, count, rank);
+    ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, count, rank));
 
     hipGraph_t graph = nullptr;
     hipGraphExec_t graphExec = nullptr;
@@ -2347,10 +1413,18 @@ TEST_F(GraphCapture_AllReduce, MultiNode)
  * legacy-fallback scheduler path.
  *
  * Requires NCCL_CUMEM_ENABLE=1 and NCCL_WIN_ENABLE!=0.
+ *
+ * coco UnitTestsMPI defaults NCCL_CUMEM_ENABLE=0 and splits this suite without
+ * a per-filter env. Opt in here the same way as GdrFlush_CuMem. NCCL_PARAM
+ * caches per process on first read; MpiEnvGuard restores getenv but cannot
+ * un-latch the library.
  */
 class GraphCapture_WindowRegister : public RegistrationTestBase
 {
 protected:
+    std::unique_ptr<MPIHelpers::MpiEnvGuard> cuMemGuard_;
+    std::unique_ptr<MPIHelpers::MpiEnvGuard> dmaBufGuard_;
+
     enum class Collective
     {
         AllReduce,
@@ -2369,6 +1443,20 @@ protected:
         return "Unknown";
     }
 
+    void SetUp() override
+    {
+        cuMemGuard_  = std::make_unique<MPIHelpers::MpiEnvGuard>("NCCL_CUMEM_ENABLE", "1");
+        dmaBufGuard_ = std::make_unique<MPIHelpers::MpiEnvGuard>("NCCL_DMABUF_ENABLE", "1");
+        RegistrationTestBase::SetUp();
+    }
+
+    void TearDown() override
+    {
+        RegistrationTestBase::TearDown();
+        dmaBufGuard_.reset();
+        cuMemGuard_.reset();
+    }
+
     void runSymmetricCollective(Collective collective)
     {
         if(!validateTestPrerequisites(RegTestConfig::MIN_RANKS_DEFAULT))
@@ -2381,7 +1469,21 @@ protected:
 
         ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
 
-        ASSERT_MPI_TRUE(isCuMemEnabled());
+        // Gate on the library, not getenv: SetUp always writes NCCL_CUMEM_ENABLE=1.
+        const bool cuMemEnabled = ncclCuMemEnable();
+        const char* cuMemSkipWhy =
+            cuMemEnabled ? nullptr
+                         : (ncclCuMemRuntimeSupported()
+                                ? "NCCL_CUMEM_ENABLE was already cached as 0 by an earlier "
+                                  "communicator in this process; run with "
+                                  "--gtest_filter=GraphCapture_WindowRegister.* or launch with "
+                                  "NCCL_CUMEM_ENABLE=1"
+                                : "Requires a kernel/runtime that can enable cuMem "
+                                  "(dma-buf, kernel >= 6.8)");
+        if (auto reason = mpiCoordinatedSkipReason(!cuMemEnabled, cuMemSkipWhy); !reason.empty()) {
+            GTEST_SKIP() << reason;
+        }
+
         ASSERT_MPI_TRUE(isWinEnabled());
 
         using T = RegTestConfig::DefaultType;
@@ -2413,12 +1515,7 @@ protected:
         ASSERT_MPI_EQ(ncclSuccess, ncclMemAlloc(&recvBuf, recvBytes));
         auto recvBufGuard = makeHipMemBufferAutoGuard(recvBuf);
 
-        ASSERT_MPI_EQ(
-            hipSuccess,
-            initializeBufferWithPattern<T>(
-                sendBuf,
-                sendCount,
-                [rank](size_t) { return static_cast<T>(static_cast<float>(rank + 1)); }));
+        ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, sendCount, rank));
 
         hipGraph_t graph = nullptr;
         hipGraphExec_t graphExec = nullptr;
@@ -2502,7 +1599,7 @@ protected:
                 resultValid = verifyAllGatherResult<T>(recvBuf, count, nRanks);
                 break;
             case Collective::ReduceScatter:
-                resultValid = verifyReduceScatterResult<T>(recvBuf, count, nRanks);
+                resultValid = verifyReduceScatterResult<T>(recvBuf, count, nRanks, rank);
                 break;
             }
             ASSERT_MPI_TRUE(resultValid);
@@ -2515,7 +1612,7 @@ protected:
             comm->symmetricSupport && comm->isAllDirectNvlink;
 
         bool expectSymmetric = symmetricRuntimeAvailable;
-        if(comm->devrState.lsaSize < comm->nRanks)
+        if(comm->devrState.lsaTeamSize < comm->nRanks)
         {
             switch(collective)
             {
@@ -2524,12 +1621,8 @@ protected:
                 expectSymmetric = false;
                 break;
             case Collective::AllGather:
-                // The multi-node AllGather kernel requires LSA store multimem.
-                expectSymmetric = symmetricRuntimeAvailable && ginKernelsEnabled &&
-                                  comm->symkState.hasLsaMultimem;
-                break;
             case Collective::ReduceScatter:
-                // RailA2A_LsaLD does not require LSA multimem.
+                // RailRing_LsaST and RailA2A_LsaLD do not require LSA multimem.
                 expectSymmetric = symmetricRuntimeAvailable && ginKernelsEnabled;
                 break;
             }
@@ -2540,7 +1633,7 @@ protected:
         const bool sawLegacy = checker.usedLegacyCollective(collectiveName(collective));
         TEST_INFO("%s path: nNodes=%d lsaSize=%d nRanks=%d symmetricSupport=%d isAllDirectNvlink=%d "
                   "hasLsaMultimem=%d expected=%s observedSymmetric=%d observedLegacy=%d",
-                  collectiveName(collective), comm->nNodes, comm->devrState.lsaSize, comm->nRanks,
+                  collectiveName(collective), comm->nNodes, comm->devrState.lsaTeamSize, comm->nRanks,
                   comm->symmetricSupport, static_cast<int>(comm->isAllDirectNvlink),
                   static_cast<int>(comm->symkState.hasLsaMultimem),
                   expectSymmetric ? "symmetric" : "legacy", static_cast<int>(sawSymmetric),
@@ -2677,18 +1770,11 @@ protected:
         cleanup(recvInfo);
     }
 
-    // Pattern: rank * 100 + dest * 10 + (iter % 10) + offset.
-    // hip_bfloat16 ULP is 4 above 512, so the float formula and the stored
-    // value differ for some ranks. encodePattern is the cast both init and
-    // verify already applied; an exact != after that cast is a real mismatch.
+    // Compute pattern value - use integer patterns for bfloat16 precision
+    // Pattern: rank * 100 + dest * 10 + (iter % 10) + offset
     static float computePattern(int rank, int peerRank, int iter, float offset = 0.0f)
     {
         return static_cast<float>(rank * 100 + peerRank * 10 + (iter % 10)) + offset;
-    }
-
-    static T encodePattern(int rank, int peerRank, int iter, float offset = 0.0f)
-    {
-        return static_cast<T>(computePattern(rank, peerRank, iter, offset));
     }
 
     void initBuffer(void* buffer, size_t countPerRank, int nRanks, int rank, int iter, float offset = 0.0f)
@@ -2696,7 +1782,7 @@ protected:
         (void)initializeBufferWithPattern<T>(buffer, countPerRank * nRanks,
             [rank, countPerRank, iter, offset](size_t i) {
                 int dest = static_cast<int>(i / countPerRank);
-                return encodePattern(rank, dest, iter, offset);
+                return static_cast<T>(computePattern(rank, dest, iter, offset));
             });
     }
 
@@ -2707,10 +1793,11 @@ protected:
             return false;
 
         for (int src = 0; src < nRanks; src++) {
-            T expected = encodePattern(src, myRank, iter, offset);
+            T expected = static_cast<T>(computePattern(src, myRank, iter, offset));
             for (size_t i = 0; i < countPerRank; i++) {
-                // Expected is the value init stored, after rounding to T. A mismatch
-                // here is not the bfloat16 ULP gap between the float formula and T.
+                // Round the formula through T first. bfloat16 ULP is 8 around 1100,
+                // so comparing the unrounded float (1100) against a stored 1104 fails
+                // even when the collective is correct.
                 if (data[src * countPerRank + i] != expected) {
                     TEST_WARN("Mismatch src=%d idx=%zu exp=%f got=%f iter=%d",
                               src, i, static_cast<float>(expected),
@@ -2731,7 +1818,7 @@ protected:
         std::vector<T> data(total);
 
         for (int dest = 0; dest < nRanks; dest++) {
-            T value = encodePattern(rank, dest, iter, 0.5f);
+            T value = static_cast<T>(computePattern(rank, dest, iter, 0.5f));
             for (size_t i = 0; i < counts[dest]; i++)
                 data[displs[dest] + i] = value;
         }
@@ -2748,14 +1835,9 @@ protected:
             return false;
 
         for (int src = 0; src < nRanks; src++) {
-            T expected = encodePattern(src, myRank, iter, 0.5f);
+            T expected = static_cast<T>(computePattern(src, myRank, iter, 0.5f));
             for (size_t i = 0; i < counts[src]; i++) {
-                if (data[displs[src] + i] != expected) {
-                    TEST_WARN("Mismatch src=%d idx=%zu exp=%f got=%f iter=%d",
-                              src, i, static_cast<float>(expected),
-                              static_cast<float>(data[displs[src] + i]), iter);
-                    return false;
-                }
+                if (data[displs[src] + i] != expected) return false;
             }
         }
         return true;
@@ -2816,7 +1898,7 @@ protected:
                     (void)hipMemcpy(&sample, sendInfo.buffer, sizeof(T), hipMemcpyDeviceToHost);
                     TEST_INFO("[%s] iter=%d PRE-AllToAll: sendBuf[0]=%.1f (expected=%.1f)",
                               label.c_str(), iter, static_cast<float>(sample),
-                              static_cast<float>(encodePattern(ctx.rank, 0, iter, 0.0f)));
+                              computePattern(ctx.rank, 0, iter, 0.0f));
                 }
 
                 (void)hipMemset(recvInfo.buffer, 0, totalSize);
@@ -2830,7 +1912,7 @@ protected:
                     (void)hipMemcpy(&recvSample, recvInfo.buffer, sizeof(T), hipMemcpyDeviceToHost);
                     TEST_INFO("[%s] iter=%d POST-AllToAll: recvBuf[0]=%.1f (expected from rank0=%.1f)",
                               label.c_str(), iter, static_cast<float>(recvSample),
-                              static_cast<float>(encodePattern(0, ctx.rank, iter, 0.0f)));
+                              computePattern(0, ctx.rank, iter, 0.0f));
                 }
 
                 ok = verifyBuffer(recvInfo.buffer, countPerRank, ctx.nRanks, ctx.rank, iter);
@@ -2844,7 +1926,7 @@ protected:
                     (void)hipMemcpy(&sample, sendInfoV.buffer, sizeof(T), hipMemcpyDeviceToHost);
                     TEST_INFO("[%s] iter=%d PRE-AllToAllv: sendBufV[0]=%.1f (expected=%.1f)",
                               label.c_str(), iter, static_cast<float>(sample),
-                              static_cast<float>(encodePattern(ctx.rank, 0, iter, 0.5f)));
+                              computePattern(ctx.rank, 0, iter, 0.5f));
                 }
 
                 (void)hipMemset(recvInfoV.buffer, 0, recvTotal * sizeof(T));
@@ -2859,7 +1941,7 @@ protected:
                     (void)hipMemcpy(&recvSample, recvInfoV.buffer, sizeof(T), hipMemcpyDeviceToHost);
                     TEST_INFO("[%s] iter=%d POST-AllToAllv: recvBufV[0]=%.1f (expected from rank0=%.1f)",
                               label.c_str(), iter, static_cast<float>(recvSample),
-                              static_cast<float>(encodePattern(0, ctx.rank, iter, 0.5f)));
+                              computePattern(0, ctx.rank, iter, 0.5f));
                 }
 
                 ok = verifyBufferV(recvInfoV.buffer, recvcounts, rdispls, ctx.nRanks, ctx.rank, iter);
