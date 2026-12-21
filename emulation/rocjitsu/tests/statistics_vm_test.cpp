@@ -7,6 +7,7 @@
 #include "rocjitsu/stats/statistics.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
+#include "rocjitsu/vm/amdgpu/xcd_shard.h"
 #include "rocjitsu/vm/api.h"
 #include "rocjitsu/vm/rj_vm_impl.h"
 #include "rocjitsu/vm/topology_assembly.h"
@@ -24,6 +25,7 @@
 #include <limits>
 #include <memory>
 #include <sstream>
+#include <string>
 #include <sys/mman.h>
 #include <thread>
 #include <utility>
@@ -32,7 +34,7 @@
 namespace {
 
 std::string statistics_vm_config(const std::string &directory, bool enabled = true,
-                                 uint32_t num_gpus = 2) {
+                                 uint32_t num_gpus = 2, uint32_t num_xcds = 1) {
   return std::format(R"({{
     "config_version": 1,
     "num_threads":1,"cpu_dispatch_threads":1,
@@ -43,13 +45,13 @@ std::string statistics_vm_config(const std::string &directory, bool enabled = tr
       "num_cu_per_sh":1,"num_sdma_engines":0,"local_mem_size":1048576}}}}}},
     "topology":{{"root":{{"name":"soc","type":"soc","children":[
       {{"name":"vram","type":"gpu_memory"}},
-      {{"name":"xcd0","type":"xcd","children":[
+      {{"name":"xcd[0:{}]","type":"xcd","children":[
         {{"name":"l2","type":"l2_cache"}},
         {{"name":"cp","type":"command_processor"}},
         {{"name":"se0","type":"shader_engine","children":[
           {{"name":"cu0","type":"compute_unit"}}]}}]}}]}}}}
   }})",
-                     enabled, directory, num_gpus);
+                     enabled, directory, num_gpus, num_xcds);
 }
 
 TEST(StatisticsVmTest, PassiveConfigDoesNotOpenOutputAndAllGpusShareSession) {
@@ -530,43 +532,48 @@ TEST(StatisticsVmTest, DisablingSessionUnbindsEveryGpuCacheAndComputeUnit) {
   EXPECT_EQ(snapshot(), before_disable);
 }
 
-TEST(StatisticsVmTest, PeerFanoutEntriesRequireUnpublishedLocalWorkToMarkIncomplete) {
+TEST(StatisticsVmTest, PeerFanoutEntriesOnlyMarkIncompleteForUnpublishedWorkOrFaults) {
   using namespace rocjitsu::amdgpu;
-  enum class PeerCase {
-    EmptyAndBarrier,
-    PublishedShare,
-    UnpublishedShare,
-    FaultedEmptyShare,
+  struct PeerCase {
+    const char *name;
+    DispatchPacketKind kind = DispatchPacketKind::Kernel;
+    uint32_t grid_wgs = 1;
+    bool published = false;
+    bool faulted = false;
+    bool expect_complete = true;
   };
-  constexpr std::array cases{
-      std::pair{PeerCase::EmptyAndBarrier, true},
-      std::pair{PeerCase::PublishedShare, true},
-      std::pair{PeerCase::UnpublishedShare, false},
-      std::pair{PeerCase::FaultedEmptyShare, false},
+  constexpr PeerCase cases[] = {
+      {.name = "empty kernel share"},
+      {.name = "barrier replica", .kind = DispatchPacketKind::NonKernel, .grid_wgs = 0},
+      {.name = "published kernel share", .grid_wgs = 2, .published = true},
+      {.name = "unpublished kernel share", .grid_wgs = 2, .expect_complete = false},
+      {.name = "unpublished PM4 indirect-buffer replica",
+       .kind = DispatchPacketKind::NonKernel,
+       .grid_wgs = 2,
+       .expect_complete = false},
+      {.name = "faulted empty kernel share", .faulted = true, .expect_complete = false},
   };
-  for (const bool drain_inbox : {false, true}) {
-    for (const auto &[peer_case, expect_complete] : cases) {
-      if (peer_case == PeerCase::PublishedShare && !drain_inbox)
+  for (const PeerCase &test_case : cases) {
+    SCOPED_TRACE(test_case.name);
+    for (const bool drain_inbox : {false, true}) {
+      if (test_case.published && !drain_inbox) {
         continue;
-      SCOPED_TRACE(
-          std::format("drain_inbox={}, case={}", drain_inbox, static_cast<int>(peer_case)));
+      }
+      SCOPED_TRACE(drain_inbox ? "drained queue" : "fanout inbox");
       rocjitsu::test::ScopedTempDirectory temporary;
       ASSERT_TRUE(temporary.initialize("rocjitsu-stats-peer-fanout-"));
-      std::string json = statistics_vm_config(temporary.path(), true, 1);
-      const size_t xcd_pos = json.find("\"xcd0\"");
-      ASSERT_NE(xcd_pos, std::string::npos);
-      json.replace(xcd_pos, std::string_view("\"xcd0\"").size(), "\"xcd[0:2]\"");
+      const std::string json = statistics_vm_config(temporary.path(), true, 1, 2);
+      alignas(4096) std::array<uint8_t, 4096> ring{};
+      struct alignas(64) AqlPointers {
+        uint64_t read = 0;
+        uint64_t write = 0;
+      } pointers;
       rj_vm_t *raw = nullptr;
       ASSERT_EQ(rj_vm_create_from_string(json.c_str(), RJ_VM_MODE_LOCAL, &raw),
                 ROCJITSU_STATUS_SUCCESS);
       std::unique_ptr<rj_vm_t, decltype(&rj_vm_destroy)> vm(raw, rj_vm_destroy);
       ASSERT_EQ(vm->soc->num_xcds(), 2u);
       rocjitsu::SimulatedKfd *driver = vm->vm->driver();
-      alignas(4096) std::array<uint8_t, 4096> ring{};
-      struct alignas(64) AqlPointers {
-        uint64_t read = 0;
-        uint64_t write = 0;
-      } pointers;
       kfd_ioctl_create_queue_args queue{};
       queue.gpu_id = 9420;
       queue.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
@@ -581,74 +588,44 @@ TEST(StatisticsVmTest, PeerFanoutEntriesRequireUnpublishedLocalWorkToMarkIncompl
       ASSERT_NE(peer, nullptr);
       ASSERT_FALSE(vm->soc->has_pending_statistics_work(pid, queue.queue_id));
 
-      if (peer_case == PeerCase::EmptyAndBarrier) {
-        DispatchEntry empty_kernel{};
-        empty_kernel.dispatch_id = 1;
-        empty_kernel.queue_id = queue.queue_id;
-        empty_kernel.process_id = pid;
-        empty_kernel.kind = DispatchPacketKind::Kernel;
-        empty_kernel.fanout_peer = true;
-        empty_kernel.total_wgs = 1;
-        empty_kernel.apply_shard(XcdShard(1, 2));
-        ASSERT_EQ(empty_kernel.total_wgs, 0u);
-        peer->accept_fanout_shard(std::move(empty_kernel));
-
-        DispatchEntry barrier{};
-        barrier.dispatch_id = 2;
-        barrier.queue_id = queue.queue_id;
-        barrier.process_id = pid;
-        barrier.kind = DispatchPacketKind::NonKernel;
-        barrier.fanout_peer = true;
-        peer->accept_fanout_shard(std::move(barrier));
-      } else if (peer_case == PeerCase::PublishedShare) {
-        auto grid = std::make_shared<GridCompletion>();
-        grid->grid_wgs = 2;
-        DispatchEntry published{};
-        published.dispatch_id = 3;
-        published.queue_id = queue.queue_id;
-        published.process_id = pid;
-        published.kind = DispatchPacketKind::Kernel;
-        published.fanout_peer = true;
-        published.total_wgs = 2;
-        published.apply_shard(XcdShard(1, 2));
-        ASSERT_EQ(published.total_wgs, 1u);
-        published.dispatched_wgs = 1;
-        published.completed_wgs = 1;
-        published.grid_share_published = true;
-        published.grid_completion = grid;
-        peer->accept_fanout_shard(std::move(published));
-      } else if (peer_case == PeerCase::UnpublishedShare) {
-        DispatchEntry pending{};
-        pending.dispatch_id = 4;
-        pending.queue_id = queue.queue_id;
-        pending.process_id = pid;
-        pending.kind = DispatchPacketKind::Kernel;
-        pending.fanout_peer = true;
-        pending.total_wgs = 2;
-        pending.apply_shard(XcdShard(1, 2));
-        ASSERT_EQ(pending.total_wgs, 1u);
-        peer->accept_fanout_shard(std::move(pending));
-      } else {
-        auto grid = std::make_shared<GridCompletion>();
-        grid->grid_wgs = 1;
-        grid->mark_faulted();
-        DispatchEntry faulted{};
-        faulted.dispatch_id = 5;
-        faulted.queue_id = queue.queue_id;
-        faulted.process_id = pid;
-        faulted.kind = DispatchPacketKind::Kernel;
-        faulted.fanout_peer = true;
-        faulted.total_wgs = 1;
-        faulted.apply_shard(XcdShard(1, 2));
-        ASSERT_EQ(faulted.total_wgs, 0u);
-        faulted.grid_completion = grid;
-        peer->accept_fanout_shard(std::move(faulted));
+      DispatchEntry entry{};
+      entry.dispatch_id = 1;
+      entry.queue_id = queue.queue_id;
+      entry.process_id = pid;
+      entry.kind = test_case.kind;
+      entry.fanout_peer = true;
+      if (test_case.grid_wgs != 0) {
+        entry.grid_completion = std::make_shared<GridCompletion>();
+        entry.grid_completion->grid_wgs = test_case.grid_wgs;
+        if (entry.is_non_kernel()) {
+          entry.aql_pm4_ib_address = 0x1000;
+          entry.aql_pm4_ib_dwords = 1;
+          entry.total_wgs = entry.dispatched_wgs = 1;
+        } else {
+          entry.total_wgs = test_case.grid_wgs;
+          entry.apply_shard(XcdShard(1, 2));
+        }
+        if (test_case.faulted) {
+          entry.grid_completion->mark_faulted();
+        }
+        if (test_case.published) {
+          entry.dispatched_wgs = entry.completed_wgs = entry.total_wgs;
+          entry.grid_share_published = true;
+          EXPECT_FALSE(entry.grid_completion->publish_share(entry.total_wgs));
+        }
+        if (test_case.expect_complete) {
+          const uint32_t owner_wgs = test_case.grid_wgs - entry.total_wgs;
+          ASSERT_TRUE(entry.grid_completion->publish_share(owner_wgs));
+        }
       }
+      peer->accept_fanout_shard(std::move(entry));
 
-      if (drain_inbox)
+      if (drain_inbox) {
         peer->drain_fanout_inbox_for_test();
-      EXPECT_EQ(peer->has_pending_statistics_work(pid, queue.queue_id), !expect_complete);
-      EXPECT_EQ(vm->soc->has_pending_statistics_work(pid, queue.queue_id), !expect_complete);
+      }
+      EXPECT_EQ(peer->has_pending_statistics_work(pid, queue.queue_id), !test_case.expect_complete);
+      EXPECT_EQ(vm->soc->has_pending_statistics_work(pid, queue.queue_id),
+                !test_case.expect_complete);
 
       vm->vm->statistics()->value.mark_run_complete();
       const std::string output_path = vm->vm->statistics()->value.output_path();
@@ -659,9 +636,9 @@ TEST(StatisticsVmTest, PeerFanoutEntriesRequireUnpublishedLocalWorkToMarkIncompl
       (void)vm.release();
       std::ifstream input(output_path);
       const std::string output{std::istreambuf_iterator<char>(input), {}};
-      EXPECT_NE(
-          output.find(std::format("\"record\":\"session_end\",\"complete\":{}", expect_complete)),
-          std::string::npos);
+      EXPECT_NE(output.find(std::format("\"record\":\"session_end\",\"complete\":{}",
+                                        test_case.expect_complete)),
+                std::string::npos);
     }
   }
 }

@@ -264,15 +264,11 @@ bool CommandProcessor::has_pending_aql_dispatch_work() const {
 
 bool CommandProcessor::has_pending_statistics_work(std::optional<uint32_t> process_id,
                                                    std::optional<uint32_t> queue_id) const {
-  // Peer XCDs receive empty kernel shares and replicated barriers for queue
-  // ordering, and retain completed shares until the whole grid retires. Only an
-  // unpublished non-empty peer share or a faulted entry represents unfinished
-  // local work; the owning XCD tracks whole-packet retirement and publication.
+  // The owning XCD tracks packet retirement and signal publication. A peer can
+  // still hold empty or already-published shares after the owner retires the
+  // packet. PM4 indirect buffers use total_wgs to count local completion tokens.
   const auto entry_pending = [](const DispatchEntry &entry) {
-    if (!entry.fanout_peer) {
-      return true;
-    }
-    return (!entry.is_non_kernel() && entry.total_wgs != 0 && !entry.grid_share_published) ||
+    return !entry.fanout_peer || (entry.total_wgs != 0 && !entry.grid_share_published) ||
            entry.grid_faulted();
   };
   {
@@ -301,11 +297,7 @@ bool CommandProcessor::has_pending_statistics_work(std::optional<uint32_t> proce
         (queue_id && queue.queue_id != *queue_id)) {
       return false;
     }
-    const bool pending_commands =
-        std::ranges::any_of(queue.entries, entry_pending) || !queue.dispatches.entries.empty() ||
-        !queue.commands.submissions.empty() || queue.command_access.has_value() ||
-        queue.read_pointer_journal.publication_pending();
-    if (pending_commands || queue.faulted || queue.command_fault_pending ||
+    if (queue.has_pending_commands(entry_pending) || queue.faulted || queue.command_fault_pending ||
         queue.publication_faulted || queue.publication_retry_pending ||
         queue.idle_publication.active() || queue.scratch_request.active() ||
         queue.scratch_reclaim.active()) {
