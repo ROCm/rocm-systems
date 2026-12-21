@@ -266,7 +266,7 @@ inline ssize_t rpc_recv_msg(int sock, void *data, size_t data_len, int *fds = nu
 /// @param buffer Buffer to read into.
 /// @param total_bytes Number of bytes to read.
 /// @retval true All bytes were read successfully.
-/// @retval false Connection closed or recvmsg(2) returned an error (errno is set).
+/// @retval false Incomplete frame (EPROTO) or a recvmsg(2) error (errno is preserved).
 /// @note Deliberately reports no byte count, unlike rpc_send_exact(). A sender
 /// needs the zero-versus-partial distinction because a frame that never started
 /// leaves the stream aligned; a receiver does not, because by the time a reply
@@ -284,8 +284,11 @@ inline bool rpc_recv_exact(int sock, void *buffer, size_t total_bytes) {
     ssize_t bytes_read = recvmsg(sock, &msg, 0);
     if (bytes_read < 0 && errno == EINTR)
       continue;
-    if (bytes_read <= 0)
+    if (bytes_read <= 0) {
+      if (bytes_read == 0)
+        errno = EPROTO;
       return false;
+    }
     cursor += bytes_read;
     remaining -= static_cast<size_t>(bytes_read);
   }
