@@ -22,7 +22,8 @@ gfx1250), which run in WGP mode unless GPU_ENABLE_WGP_MODE=0, a multiprocessor i
 the LDS of a block, and that two blocks each using the per block maximum fit on it.
 Unit_hipOccupancy_Positive_LdsAbovePerBlockLimitIsZero - Validate that a block whose static plus
 dynamic LDS exceeds sharedMemPerBlock gets an occupancy of 0 and no suggested block size, also on
-targets where the per multiprocessor pool (a WGP) is larger than the per block limit.
+targets where the per multiprocessor pool (a WGP) is larger than the per block limit, and when the
+dynamic size is so large that static plus dynamic wraps around (SIZE_MAX with static LDS).
 
 Note: the LDS allocation granularity is not exposed through hipDeviceProp_t, so these tests avoid
 depending on it. They verify that the occupancy API and the device properties stay consistent with
@@ -204,8 +205,12 @@ HIP_TEST_CASE(Unit_hipOccupancy_Positive_LdsAbovePerBlockLimitIsZero) {
 
   // Anything above it cannot be launched, so it cannot be resident either, even if it would fit
   // the per multiprocessor pool (sharedMemPerMultiprocessor, 2x sharedMemPerBlock on a WGP).
-  for (const size_t dynLds : {maxDynLds + 1, maxDynLds + 8, devProp.sharedMemPerBlock,
-                              devProp.sharedMemPerMultiprocessor - staticLds}) {
+  // The last two wrap around when the static LDS is added: SIZE_MAX to staticLds - 1, and
+  // SIZE_MAX - staticLds + 1 to 0. Neither may be read as a small request.
+  constexpr size_t kSizeMax = std::numeric_limits<size_t>::max();
+  for (const size_t dynLds :
+       {maxDynLds + 1, maxDynLds + 8, devProp.sharedMemPerBlock,
+        devProp.sharedMemPerMultiprocessor - staticLds, kSizeMax, kSizeMax - staticLds + 1}) {
     if (dynLds <= maxDynLds) {
       continue;
     }

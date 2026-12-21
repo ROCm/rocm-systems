@@ -114,7 +114,10 @@ hipError_t ihipOccupancyMaxActiveBlocksPerMultiprocessor(
   // One workgroup can't allocate more than the per-workgroup LDS limit, even when the WGP pool
   // above is larger. Such a block can't be launched, so none is resident. localMemSizePerCU_ is
   // the per-workgroup limit: hipDeviceProp_t::sharedMemPerBlock reports it (hip_device.cpp).
-  if (requested_lds > device.info().localMemSizePerCU_) {
+  // The dynamic size is checked on its own first: a value near SIZE_MAX would make requested_lds
+  // wrap to a small number. With both terms within the limit, the sum can't wrap.
+  if (dynamicSMemSize > device.info().localMemSizePerCU_ ||
+      requested_lds > device.info().localMemSizePerCU_) {
     *maxBlocksPerCU = 0;
     *numBlocksPerGrid = 0;
     *bestBlockSize = 0;
