@@ -5,11 +5,17 @@
  */
 
 #include <hip_test_common.hh>
+#include <hip_test_process.hh>
 #include <resource_guards.hh>
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <csignal>
+#include <cstdlib>
 #include <iterator>
+#include <string>
+#include <thread>
 #include <vector>
 #include <mutex>
 #include <condition_variable>
@@ -168,6 +174,52 @@ struct RestoreDeviceFlags {
   ~RestoreDeviceFlags() { static_cast<void>(hipSetDeviceFlags(flags)); }
 };
 
+// Lost completion signals make these tests hang instead of failing, so each runs in a child process
+// of its own that is killed after this long. A passing run takes about a second.
+constexpr int kPolicyChangeChildDeadlineSeconds = 60;
+
+// In the parent, runs test_name in a child process, fails the test if the child does not finish
+// in time or fails, and returns true so the caller returns. In the child it returns false and the
+// caller runs the test.
+bool RunInChildWithDeadline(const std::string& test_name) {
+  constexpr const char* kChildMarker = "HIP_TEST_DEVICE_FLAGS_POLICY_CHANGE_CHILD";
+  if (std::getenv(kChildMarker) != nullptr) {
+    return false;
+  }
+  hip::SpawnProc child(getSelfExePath());
+  child.setEnv(kChildMarker, "1");
+  REQUIRE(child.spawn(test_name) == 0);
+  std::mutex mutex;
+  std::condition_variable condition;
+  bool finished = false;
+  bool timed_out = false;
+  std::thread watchdog([&] {
+    std::unique_lock<std::mutex> lock(mutex);
+    if (!condition.wait_for(lock, std::chrono::seconds(kPolicyChangeChildDeadlineSeconds),
+                            [&] { return finished; })) {
+      timed_out = true;
+#if HT_WIN
+      TerminateProcess(child.getProcess().hProcess, 1);
+#else
+      kill(child.getProcess(), SIGKILL);
+#endif
+    }
+  });
+  const int exit_code = child.wait();
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    finished = true;
+  }
+  condition.notify_all();
+  watchdog.join();
+  INFO("The child did not finish within " << kPolicyChangeChildDeadlineSeconds
+                                          << " s and was killed: " << timed_out);
+  INFO("Exit code " << exit_code);
+  REQUIRE(!timed_out);
+  REQUIRE(exit_code == 0);
+  return true;
+}
+
 __global__ void SpinKernel(float* data, int n, int iterations) {
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= n) return;
@@ -191,6 +243,9 @@ __global__ void SpinKernel(float* data, int n, int iterations) {
  *  - HIP_VERSION >= 7.19
  */
 HIP_TEST_CASE(Unit_hipGetSetDeviceFlags_CompletionAfterPolicyChange) {
+  if (RunInChildWithDeadline("Unit_hipGetSetDeviceFlags_CompletionAfterPolicyChange")) {
+    return;
+  }
   RestoreDeviceFlags restore;
 
   const auto initial = GENERATE(hipDeviceScheduleSpin, hipDeviceScheduleBlockingSync);
@@ -258,6 +313,9 @@ HIP_TEST_CASE(Unit_hipGetSetDeviceFlags_CompletionAfterPolicyChange) {
  *  - HIP_VERSION >= 7.19
  */
 HIP_TEST_CASE(Unit_hipSetDeviceFlags_BlockingSyncAfterStreamUse_NullStreamWait) {
+  if (RunInChildWithDeadline("Unit_hipSetDeviceFlags_BlockingSyncAfterStreamUse_NullStreamWait")) {
+    return;
+  }
   RestoreDeviceFlags restore;
   HIP_CHECK(hipSetDeviceFlags(hipDeviceScheduleSpin));
 
