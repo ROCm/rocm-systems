@@ -1428,7 +1428,11 @@ class SearchRecvPxnMicrotest : public SearchNetDevMicrotest {
   // ncclPxnDisable answers: 1 leaves sends on their own NIC, 0 lets the topology relay them.
   void Scene(const std::string& text, int nGpus, int pxnDisable = 1) {
     Setup(text, 2 * nGpus);
-    for (int r = 0; r < 2 * nGpus; r++) peers_[r].hostHash = r < nGpus ? kThisHost : kOtherHost;
+    for (int r = 0; r < 2 * nGpus; r++) {
+      peers_[r].hostHash = r < nGpus ? kThisHost : kOtherHost;
+      // Every process can export a P2P buffer, so two processes of a host reach each other's GPU directly.
+      peers_[r].hasIpcExport = true;
+    }
     comm_->pxnDisable = pxnDisable;
     comm_->p2pnChannels = kChannels;
     // The ranks of this host, one process each.
@@ -1614,6 +1618,25 @@ TEST_F(SearchRecvPxnMicrotest, RecvPxnRank_NeedsXgmiBetweenTheRankAndTheRelay) {
 
   EXPECT_EQ(0, Relay(0, NetIdOfDev(1)));  // GPU 1 is next to NIC 1, but only reachable over PCIe
   EXPECT_EQ(1, Relay(1, NetIdOfDev(0)));
+}
+
+// Two GPUs of a host in different processes are linked only when both processes can export a P2P buffer
+// (ncclTopoCheckP2p). A rank whose process cannot has no link to the relay GPU of another process and receives
+// itself, with either value; next to the relay in one process it is relayed again.
+TEST_F(SearchRecvPxnMicrotest, RecvPxnRank_NoRelayInAnotherProcessWithoutP2pBufferExport) {
+  Scene(HalfNicSystem(4), 4);
+  ASSERT_EQ(0, Relay(1, NetIdOfDev(0)));
+  ASSERT_EQ(2, Relay(3, NetIdOfDev(1)));
+
+  peers_[1].hasIpcExport = false;
+  ASSERT_EQ(ncclSuccess, ncclTopoComputePaths(system_.get(), comm_.get()));
+  EXPECT_EQ(1, Relay(1, NetIdOfDev(0)));
+  EXPECT_EQ(0, MayRelay(1));
+  EXPECT_EQ(2, Relay(3, NetIdOfDev(1)));  // the other pair is not affected
+
+  peers_[1].pidHash = peers_[0].pidHash;
+  ASSERT_EQ(ncclSuccess, ncclTopoComputePaths(system_.get(), comm_.get()));
+  EXPECT_EQ(0, Relay(1, NetIdOfDev(0)));
 }
 
 TEST_F(SearchRecvPxnMicrotest, RecvPxnRank_NeedsGpuDirectRdmaOnTheRelay) {
