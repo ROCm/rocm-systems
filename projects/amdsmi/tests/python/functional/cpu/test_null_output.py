@@ -9,6 +9,7 @@ import unittest
 import common.common as common
 from common.common import amdsmi
 
+_DISCOVERY_APIS = ("amdsmi_get_cpu_handles", "amdsmi_get_cpucore_handles")
 _CORE_APIS = ("amdsmi_get_cpu_core_boostlimit", "amdsmi_get_cpu_core_current_freq_limit")
 _SOCKET_APIS = ("amdsmi_get_cpu_ddr_bw", "amdsmi_get_cpu_model_name")
 _SOCKET_ARG_APIS = (
@@ -22,6 +23,8 @@ _SOCKET_ARG_APIS = (
 class TestCpuNullOutput(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if not all(hasattr(amdsmi.amdsmi_wrapper, n) for n in _DISCOVERY_APIS):
+            raise unittest.SkipTest("CPU support not built (ENABLE_ESMI_LIB=OFF)")
         cls.common = common.Common(common.verbose)
 
     @classmethod
@@ -39,9 +42,7 @@ class TestCpuNullOutput(unittest.TestCase):
 
     def _assert_inval(self, name, handle, *args):
         func = getattr(amdsmi.amdsmi_wrapper, name)
-        self.assertEqual(
-            func(handle, *args, None), amdsmi.amdsmi_wrapper.AMDSMI_STATUS_INVAL, name
-        )
+        self.assertEqual(func(handle, *args, None), amdsmi.amdsmi_wrapper.AMDSMI_STATUS_INVAL, name)
 
     def test_null_output_core_getters(self):
         self.common.print_func_name("")
@@ -63,7 +64,3 @@ class TestCpuNullOutput(unittest.TestCase):
         for name in _SOCKET_ARG_APIS:
             with self.subTest(api=name):
                 self._assert_inval(name, sockets[0], 0)
-
-
-if __name__ == "__main__":
-    unittest.main()
