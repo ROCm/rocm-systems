@@ -219,6 +219,9 @@ Command* HostQueue::SubmitFinish(bool& cpu_wait, bool defer_cpu_wait) {
     if (command == NULL) {
       return nullptr;
     }
+    // Only with direct dispatch does enqueue() wait for a CPU-wait marker. Without it the queue's
+    // worker thread completes the marker's batch (VirtualGPU::flush()), so WaitFinish() must not
+    // complete it again: nothing to defer
     if (markerCpuWait && defer_cpu_wait && AMD_DIRECT_DISPATCH) {
       command->DeferCpuWait();
     }
@@ -228,15 +231,17 @@ Command* HostQueue::SubmitFinish(bool& cpu_wait, bool defer_cpu_wait) {
 }
 
 void HostQueue::WaitFinish(Command* command, bool cpu_wait) {
-  // A deferred CPU-wait marker: the caller that claims it waits for the GPU and completes the
-  // batch here, as enqueue() does for the others. Another caller waits below for the GPU (HW
-  // event), or for the command's completion with cpu_wait
+  // 1. A deferred CPU-wait marker (see SubmitFinish()) was only submitted by enqueue(). The caller
+  //    that claims it waits for the GPU and completes the marker's batch here, as enqueue() does
+  //    for a marker that isn't deferred. Another thread syncing this queue can get the same marker
+  //    as its last command, so the claim lets only one of them do it.
   if (command->ClaimDeferredCpuWait()) {
     vdev()->CompleteCpuWait(*command);
   }
-  // Check HW status of the ROCclr event. Note: not all ROCclr modes support HW status. A marker
-  // with CPU wait has already completed its batch, itself included, in enqueue() or just above,
-  // unless another caller claimed its deferred wait.
+  // 2. Unless the command is already complete, wait for it: on its HW event if it has one (not
+  //    all ROCclr modes support HW events), otherwise for its completion status. cpu_wait always
+  //    waits for the status. A caller that didn't claim a deferred marker can leave here on the
+  //    HW event while the claimer is still completing the batch.
   static constexpr bool kWaitCompletion = true;
   if (cpu_wait || ((command->status() != CL_COMPLETE) &&
                    !device().IsHwEventReady(command->event(), kWaitCompletion, GetSyncPolicy()))) {

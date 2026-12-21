@@ -323,9 +323,11 @@ void Device::SyncAllStreams(bool cpu_wait, bool wait_blocking_streams_only) {
   }
   // 2. Take every busy stream's tail, then wait for each. With direct dispatch, a tail marker with
   // CPU wait would wait for the GPU in enqueue() and delay the next streams' tails, so it is only
-  // submitted here; the first WaitFinish() on it (normally this thread's) waits and completes its
-  // batch. This keeps the CPU wait for every tail: a marker without it is completed by the async
-  // handler after a GPU interrupt, which is later. With one busy stream this behaves as finish()
+  // submitted here (defer_cpu_wait); the first WaitFinish() on it (normally this thread's) waits
+  // and completes its batch. This keeps the CPU wait for every tail: a marker without it is
+  // completed by the async handler after a GPU interrupt, which is later. Without direct dispatch
+  // enqueue() doesn't wait (the queue's worker thread runs the marker), and SubmitFinish() ignores
+  // defer_cpu_wait. With one busy stream this behaves as finish()
   struct Tail {
     amd::Command* command;
     bool cpu_wait;
