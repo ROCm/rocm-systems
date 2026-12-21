@@ -1237,7 +1237,8 @@ typedef union {
  * @cond @tag{gpu_bm_linux} @tag{host} @endcond
  */
 typedef enum {
-  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE = 0,  //!< No pending partition mode change
+  AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE =
+      0,  //!< No pending change, or the driver doesn't report pending state yet
   AMDSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD =
       1,  //!< Pending change requires a driver reload
   AMDSMI_MEMORY_PARTITION_PENDING_ACTION_SYSTEM_REBOOT =
