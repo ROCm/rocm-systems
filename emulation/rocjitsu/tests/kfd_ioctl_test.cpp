@@ -861,6 +861,42 @@ TEST(GpuAliasIngressGateTest, LocalPermitsJoinExactCloseAndCrossThreadRelease) {
   EXPECT_EQ(gate->tracked_generation_count(), 0u);
 }
 
+TEST(GpuAliasIngressGateTest, ConcurrentLocalReleaseAndCloseDrainExactlyOnce) {
+  using Gate = rocjitsu::GpuAliasIngressGate;
+  auto gate = std::make_shared<Gate>();
+  Gate::LocalCache cache;
+  for (uint64_t generation = 1; generation <= 16; ++generation) {
+    const Gate::Key key{1, 101, 0x1000, 7, generation};
+    auto permit = gate->try_acquire_local(key, cache);
+    ASSERT_TRUE(permit);
+    std::barrier start(2);
+    std::jthread releaser([&] {
+      start.arrive_and_wait();
+      permit.reset();
+    });
+    std::atomic<unsigned> posts{0};
+    std::function<int()> posted;
+    start.arrive_and_wait();
+    const bool closed = gate->close(
+        key,
+        [&](auto done) {
+          if (posts.fetch_add(1) == 0) {
+            posted = std::move(done);
+          }
+          return true;
+        },
+        [] { return 0; });
+    releaser.join();
+    ASSERT_TRUE(closed);
+    ASSERT_EQ(posts.load(), 1u);
+    EXPECT_FALSE(gate->try_acquire_local(key, cache));
+    ASSERT_TRUE(posted);
+    ASSERT_EQ(posted(), 0);
+    ASSERT_TRUE(gate->reopen(key));
+    EXPECT_EQ(gate->tracked_generation_count(), 0u);
+  }
+}
+
 TEST(GpuAliasIngressGateTest, LocalPermitsRetainGatesAfterCacheReplacementAndScopeExit) {
   using Gate = rocjitsu::GpuAliasIngressGate;
   std::array<std::weak_ptr<Gate>, 2> gates;

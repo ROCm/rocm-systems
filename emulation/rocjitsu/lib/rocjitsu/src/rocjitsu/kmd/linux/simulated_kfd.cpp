@@ -2267,9 +2267,19 @@ SimulatedKfd::try_local_gpu_alias_ingress(uint32_t process_id, uint32_t gpu_id,
   // publication counter. Cache only pointers owned by that exact binding.
   auto &cache = thread_ingress_cache();
   auto &binding = cache.binding;
-  if (binding.identity != expected.cache_identity() || binding.process_id != process_id ||
-      binding.gpu_id != gpu_id || binding.driver.owner_before(cu_ingress_access_) ||
-      cu_ingress_access_.owner_before(binding.driver)) {
+  const bool same_device = binding.process_id == process_id && binding.gpu_id == gpu_id &&
+                           !binding.driver.owner_before(cu_ingress_access_) &&
+                           !cu_ingress_access_.owner_before(binding.driver);
+  if (same_device && binding.identity != expected.cache_identity() && binding.gpu &&
+      binding.gpu->gpu_id == gpu_id && binding.handle == expected.cache_namespace().address_space &&
+      binding.gpu->soc->gpu_vm().current_legacy_pin_generation(expected) == binding.live_identity &&
+      binding.process->open_ref_count() != 0 &&
+      expected.uses_local_grants(binding.process->gpu_grant_publication())) {
+    // The ordinary generation still retains the process and grants validated
+    // at the first lookup. Alias entries remain private to each pin.
+    binding.identity = expected.cache_identity();
+  }
+  if (!same_device || binding.identity != expected.cache_identity()) {
     std::lock_guard lock(process_mutex_);
     const auto it = processes_.find(process_id);
     const auto *gpu = find_gpu(gpu_id);
@@ -2337,40 +2347,46 @@ SimulatedKfd::try_local_gpu_alias_ingress(uint32_t process_id, uint32_t gpu_id,
     *it = {expected.cache_identity(), epoch, bounds.first, bounds.second, key};
   }
 
-  amdgpu::MemoryIngressPermit permit;
-  if (it->key) {
-    auto admitted = alias_ingress_gate_->try_acquire_local(*it->key, cache.gate);
-    if (!admitted) {
-      return amdgpu::MemoryIngressAdmission{.outcome = VmAccessOutcome::Unavailable, .permit = {}};
-    }
-    permit = std::move(*admitted);
-    if (!expected.local_ingress_mapped(spans, begin, end)) {
-      return std::nullopt;
-    }
+  // Keep the admitted permit in place until every check has succeeded.
+  const bool aliased = it->key.has_value();
+  auto permit = aliased ? alias_ingress_gate_->try_acquire_local(*it->key, cache.gate)
+                        : std::make_optional<amdgpu::MemoryIngressPermit>();
+  if (!permit) {
+    return amdgpu::MemoryIngressAdmission{.outcome = VmAccessOutcome::Unavailable, .permit = {}};
+  }
+  if (aliased && !expected.local_ingress_mapped(spans, begin, end)) {
+    return std::nullopt;
   }
   const auto &vm = binding.gpu->soc->gpu_vm();
-  std::optional<amdgpu::GpuVmAccess> standalone;
-  const amdgpu::GpuVmAccess *live;
-  if (amdgpu::GpuVmAccessBatchGuard::active()) {
-    live = vm.borrow_snapshot(binding.handle);
-  } else {
-    standalone = vm.snapshot(binding.handle);
-    live = standalone ? &*standalone : nullptr;
+  uint64_t live_identity = vm.current_legacy_pin_generation(expected);
+  if (!live_identity) {
+    std::optional<amdgpu::GpuVmAccess> standalone;
+    const amdgpu::GpuVmAccess *live;
+    if (amdgpu::GpuVmAccessBatchGuard::active()) {
+      live = vm.borrow_snapshot(binding.handle);
+    } else {
+      standalone = vm.snapshot(binding.handle);
+      live = standalone ? &*standalone : nullptr;
+    }
+    if (!live || live->revoked() || expected.revoked() ||
+        live->cache_namespace() != expected.cache_namespace() ||
+        live->info().vmid != expected.info().vmid) {
+      return amdgpu::MemoryIngressAdmission{.outcome = VmAccessOutcome::Revoked, .permit = {}};
+    }
+    live_identity = live->cache_identity();
   }
-  if (!live || live->revoked() || expected.revoked() || process->open_ref_count() == 0 ||
-      live->cache_namespace() != expected.cache_namespace() ||
-      live->info().vmid != expected.info().vmid) {
+  if (process->open_ref_count() == 0) {
     return amdgpu::MemoryIngressAdmission{.outcome = VmAccessOutcome::Revoked, .permit = {}};
   }
-  if (binding.live_identity != live->cache_identity()) {
+  if (binding.live_identity != live_identity) {
     binding = {};
     return std::nullopt;
   }
   if (process->gpu_grant_publication().load(std::memory_order_acquire) != epoch) {
     return std::nullopt;
   }
-  return amdgpu::MemoryIngressAdmission{.outcome = VmAccessOutcome::Complete,
-                                        .permit = std::move(permit)};
+  return std::make_optional<amdgpu::MemoryIngressAdmission>(VmAccessOutcome::Complete,
+                                                            std::move(*permit));
 }
 
 amdgpu::MemoryIngressAdmission SimulatedKfd::admit_gpu_alias_ingress(

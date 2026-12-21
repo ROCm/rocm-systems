@@ -2077,6 +2077,7 @@ public:
     assert(decoder != nullptr);
     assert(!has_active_wfs());
     decoded_inst_cache_.clear();
+    tensor_memory_storage_ = {};
     scalar_memory_storage_ = {};
     vector_memory_storage_ = {};
     direct_alu_hints_ = false;
@@ -2711,6 +2712,8 @@ protected:
   CuMemoryPipeline<GlobalMemPipeline> global_mem_pipeline_;
   CuMemoryPipeline<LocalMemPipeline> local_mem_pipeline_;
   TensorDmaPipeline tensor_dma_pipeline_;
+  /// One synchronous tensor payload shared across static decodes.
+  Instruction::RetiredStorage tensor_memory_storage_;
   std::function<void()> on_idle_;       ///< Callback invoked when CU becomes idle.
   std::function<void()> on_pool_ready_; ///< Callback that wakes the CP-owned pool driver.
   /// Callback told of the waves each barrier releases; see set_on_barrier_resolved().

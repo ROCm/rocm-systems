@@ -4464,7 +4464,7 @@ TEST(GpuVmPipeline, TranslatedTensorLoadRetriesBeforeCommittingLdsOrBarrier) {
   EXPECT_EQ(context.external->read_history[2].address, kGlobalAddress + sizeof(uint32_t));
 }
 
-TEST(GpuVmPipeline, PaddedTensorLoadResumesWithinTheLastUnmaskedElement) {
+void check_padded_tensor_load_retry(uint32_t tile_width, bool gather) {
   using namespace amdgpu::tensor_dma_detail;
   TranslatedPipelineContext context;
   ASSERT_NO_FATAL_FAILURE(context.initialize());
@@ -4477,25 +4477,32 @@ TEST(GpuVmPipeline, PaddedTensorLoadResumesWithinTheLastUnmaskedElement) {
   desc.count = 1;
   desc.tensor_rank = 2;
   desc.elem_size = 8;
-  desc.tile_dims = {1, 3};
+  desc.tile_dims = {tile_width, 3};
   desc.tensor_dims = {1, 2};
   desc.global_base = 0x2fec;
   desc.global_strides[0] = 2;
+  if (gather) {
+    desc.gather = true;
+    desc.valid_indices = 3;
+    desc.tile_dims[1] = 0;
+    desc.gather_indices = {0, 2, 1};
+  }
   desc.pad = true;
   desc.pad_interval = 2;
   desc.pad_amount = 2;
   desc.atomic_barrier = true;
-  desc.atomic_barrier_addr = 64;
+  desc.atomic_barrier_addr = 128;
 
   constexpr uint64_t kFirst = 0x123456789abcdef0ull;
   constexpr uint64_t kSecond = 0x23456789abcdef01ull;
   context.external->store(0x2fec, kFirst);
   context.external->store(0x2ffc, kSecond);
-  // The second row crosses a page. Only its second half needs to retry.
+  // The second global row crosses a page. Only its second half needs to retry.
   context.external->translation_granule = 4096;
   context.external->unavailable_read_call = 3;
   const uint32_t base = wf.lds_base();
-  for (uint32_t offset = 0; offset <= 32; offset += 8) {
+  const uint32_t elements = 3 * tile_width;
+  for (uint32_t offset = 0; offset < 16 * elements; offset += 8) {
     wf.lds().write64(base + offset, UINT64_MAX);
   }
   const uint32_t barrier = base + desc.atomic_barrier_addr;
@@ -4506,9 +4513,10 @@ TEST(GpuVmPipeline, PaddedTensorLoadResumesWithinTheLastUnmaskedElement) {
   ASSERT_TRUE(prepare_tensor(state, wf).succeeded());
   ASSERT_TRUE(state.dense_lds_base);
   ASSERT_EQ(resume_tensor_dma_state(state, wf), amdgpu::VmAccessOutcome::Unavailable);
-  EXPECT_EQ(state.next_element, 1u);
+  const uint32_t last_valid = gather ? 2 * tile_width : tile_width;
+  EXPECT_EQ(state.next_element, last_valid);
   EXPECT_EQ(state.completed_bytes, 4u);
-  for (uint32_t offset = 0; offset <= 32; offset += 8) {
+  for (uint32_t offset = 0; offset < 16 * elements; offset += 8) {
     EXPECT_EQ(wf.lds().read64(base + offset), UINT64_MAX);
   }
   EXPECT_EQ(wf.lds().read64(barrier), initial);
@@ -4516,12 +4524,16 @@ TEST(GpuVmPipeline, PaddedTensorLoadResumesWithinTheLastUnmaskedElement) {
   context.external->store(0x2fec, uint64_t{0});
   context.external->store(0x2ffc, uint32_t{0});
   ASSERT_EQ(resume_tensor_dma_state(state, wf), amdgpu::VmAccessOutcome::Complete);
-  EXPECT_EQ(state.next_element, 3u);
-  EXPECT_EQ(wf.lds().read64(base), kFirst);
-  EXPECT_EQ(wf.lds().read64(base + 8), UINT64_MAX);
-  EXPECT_EQ(wf.lds().read64(base + 16), kSecond);
-  EXPECT_EQ(wf.lds().read64(base + 24), UINT64_MAX);
-  EXPECT_EQ(wf.lds().read64(base + 32), 0u);
+  EXPECT_EQ(state.next_element, elements);
+  for (uint32_t i = 0; i < elements; ++i) {
+    const uint64_t expected = i == 0 ? kFirst : i == last_valid ? kSecond : 0;
+    EXPECT_EQ(wf.lds().read64(base + 16 * i), expected);
+    EXPECT_EQ(wf.lds().read64(base + 16 * i + 8), UINT64_MAX);
+  }
+  std::array<uint64_t, 2> addresses{};
+  ASSERT_EQ(state.dense_in_bounds_count(), addresses.size());
+  ASSERT_TRUE(materialize_observed_addresses(&state.desc, addresses));
+  EXPECT_EQ(addresses, (std::array<uint64_t, 2>{0x2fec, 0x2ffc}));
   wf.lds().write64(base, 42u);
   ASSERT_EQ(resume_tensor_dma_state(state, wf), amdgpu::VmAccessOutcome::Complete);
   EXPECT_EQ(wf.lds().read64(base), 42u);
@@ -4529,6 +4541,21 @@ TEST(GpuVmPipeline, PaddedTensorLoadResumesWithinTheLastUnmaskedElement) {
   ASSERT_EQ(context.external->read_history.size(), 4u);
   EXPECT_EQ(context.external->read_history.back().address, 0x3000u);
   EXPECT_EQ(context.external->read_history.back().size, 4u);
+}
+
+TEST(GpuVmPipeline, PaddedTensorLoadResumesWithinTheLastUnmaskedElement) {
+  // With a wider tile the second row follows a masked column in the retry cursor.
+  for (uint32_t width : {1u, 2u}) {
+    SCOPED_TRACE(width);
+    ASSERT_NO_FATAL_FAILURE(check_padded_tensor_load_retry(width, /*gather=*/false));
+  }
+}
+
+TEST(GpuVmPipeline, PaddedTensorGatherResumesWithinAnElementAfterAMaskedRow) {
+  for (uint32_t width : {1u, 2u}) {
+    SCOPED_TRACE(width);
+    ASSERT_NO_FATAL_FAILURE(check_padded_tensor_load_retry(width, /*gather=*/true));
+  }
 }
 
 // A tensor load deferred for memory arrives at its barrier cell when it
