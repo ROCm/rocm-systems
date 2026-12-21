@@ -45,8 +45,8 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
     0,                   // [1] Reduce          -- not used
     128ULL*1024*1024,    // [2] AllGather       -- beats Ring at 128M on 8-64 ranks (AICOMRCCL-2876)
     224ULL*1024*1024,    // [3] ReduceScatter   -- LL128 through 224M total below 8 ranks
-    256ULL*1024*1024,    // [4] AllReduce       -- two-shot beats Ring to 256M (AICOMRCCL-2875); its scratch
-                         //                        slot reaches 256M from 32 ranks, ~128M at 2-8, 240M at 16
+    128ULL*1024*1024,    // [4] AllReduce       -- Ring from 256M on 2-16 ranks, as when the old shared
+                         //                        scratch capped two-shot at ~128M (240M at 16 ranks)
     0,                   // [5] SendRecv        -- not used
     0,                   // [6] Send            -- not used
     0,                   // [7] Recv            -- not used
@@ -194,6 +194,9 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
   .symTdmMaxR2 = {0, 0, 128ULL*1024*1024, 0, 0, 0, 0, 0, 0},
   .symTdmMaxR2Graph = {0, 0, 4096ULL*1024*1024, 0, 0, 0, 0, 0, 0},
   .symTdmCrossTrayMaxR2 = {0, 0, 1024ULL*1024*1024, 0, 0, 0, 0, 0, 0},
+  // In-tray (2-4 rank) symk 128K-2M loses to DDA by 2-4x for fp32/fp16/fp8. Cross-tray symk is already off.
+  // Must exceed symMaxR2 to cover the window.
+  .agSymMinR2WhenDda = 4ULL*1024*1024,
   // symk beats Ring from symMinR2 to 256K elements per rank from 16 ranks: fp32 to 16M on 16 and 32M on 32,
   // bf16 to 8M on 16 and 16M on 32. On 8 ranks Ring beats it 1.1x at 8M (SPX). Capped at 32M, the largest size
   // measured, on 64+ ranks.
@@ -348,8 +351,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
     64ULL*1024*1024,     // [2] AllGather       -- Ring beats it 1.1-1.4x at 128M-256M on 8/16/32 (DPX)
     4ULL*1024*1024,      // [3] ReduceScatter   -- below 8 ranks: LL128 through 1 MiB/rank at 4 GPUs.
                          //                        VMM still covers 8-16 MiB total (DPX)
-    256ULL*1024*1024,    // [4] AllReduce       -- two-shot beats Ring to 256M (AICOMRCCL-2875); its scratch
-                         //                        slot reaches 256M from 32 ranks, ~128M at 2-8, 240M at 16
+    128ULL*1024*1024,    // [4] AllReduce       -- Ring beats two-shot 1.6x at 256M on 8/16 ranks (DPX)
     0,                   // [5] SendRecv        -- not used
     0,                   // [6] Send            -- not used
     0,                   // [7] Recv            -- not used

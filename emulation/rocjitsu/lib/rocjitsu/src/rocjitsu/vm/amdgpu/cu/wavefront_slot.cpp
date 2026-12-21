@@ -52,9 +52,7 @@ void WavefrontSlot::squash(bool flush) {
   }
 }
 
-bool WavefrontSlot::has_hazard(const InstructionTiming &inst, uint64_t cycle) {
-  std::erase_if(pending_writes_,
-                [&](const PendingWrite &write) { return write.ready_cycle <= cycle; });
+bool WavefrontSlot::has_hazard(const InstructionTiming &inst) const {
   for (const auto &write : pending_writes_) {
     if (write.registers.intersects(inst.hazards)) {
       return true;
@@ -89,10 +87,13 @@ void WavefrontSlot::issued(uint64_t seq) {
   }
 }
 
-void WavefrontSlot::written_back(uint64_t seq, uint64_t cycle) {
+void WavefrontSlot::written_back(uint64_t seq) {
+  // At most one reservation per instruction. Hazard checks need no ordering.
   for (auto &write : pending_writes_) {
     if (write.seq == seq) {
-      write.ready_cycle = cycle;
+      if (&write != &pending_writes_.back())
+        write = pending_writes_.back();
+      pending_writes_.pop_back();
       return;
     }
   }
@@ -108,14 +109,14 @@ void WavefrontSlot::issued_memory(const InstructionTiming &inst,
   memory_tokens -= inst.counters.size - charged.size;
 }
 
-void WavefrontSlot::memory_returned(uint64_t seq, const MemoryPipeline::WaitCounterTokens &counters,
-                                    uint64_t cycle) {
+void WavefrontSlot::memory_returned(uint64_t seq,
+                                    const MemoryPipeline::WaitCounterTokens &counters) {
   assert(memory_tokens >= counters.size && "returned more counters than were issued");
   for (uint8_t i = 0; i < counters.size; ++i) {
     outstanding.decrement(counters.types[i]);
   }
   memory_tokens -= counters.size;
-  written_back(seq, cycle);
+  written_back(seq);
 }
 
 bool WavefrontSlot::waiting_on_counters() {

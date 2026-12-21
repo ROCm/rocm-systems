@@ -30,6 +30,7 @@ Av1VideoParser::Av1VideoParser() {
     memset(&curr_pic_, 0, sizeof(Av1Picture));
     memset(&dpb_buffer_, 0, sizeof(DecodedPictureBuffer));
     memset(&seq_header_, 0, sizeof(Av1SequenceHeader));
+    memset(&accepted_color_config_, 0, sizeof(Av1ColorConfig));
     memset(&frame_header_, 0, sizeof(Av1FrameHeader));
     memset(&tile_group_data_, 0, sizeof(Av1TileGroupDataInfo));
     InitDpb();
@@ -189,15 +190,33 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                 break;
         }
 
-        // Init Roc decoder for the first time or reconfigure the existing decoder
-        if (new_seq_activated_) {
+        bool frame_complete = tile_group_data_.num_tiles_parsed && tile_group_data_.num_tiles_parsed == tile_group_data_.num_tiles;
+
+        // Init Roc decoder for the first time or reconfigure the existing decoder. Wait until a
+        // frame is ready: if the callback rejects the sequence, the OBUs that follow in the same
+        // temporal unit (possibly a new sequence header) still have to be parsed on the next call.
+        if (new_seq_activated_ && (frame_header_.show_existing_frame || frame_complete)) {
             // Display the pending frames first: a reconfigure replaces the decode surfaces
             // that hold them.
             if ((ret = FlushDpb()) != PARSER_OK) {
                 FunctionExitLog(g_rocdec_logger);
                 return ret;
             }
-            if ((ret = NotifyNewSequence(&seq_header_, &frame_header_)) != PARSER_OK) {
+            // Drop the frame when the callback rejects the sequence, so that it is not submitted
+            // again after the next OBU. The callback can also reject it by throwing, as
+            // RocVideoDecoder does; rocDecParseVideoData returns ROCDEC_RUNTIME_ERROR for that.
+            auto drop_frame = [this]() {
+                memset(&frame_header_, 0, sizeof(Av1FrameHeader));
+                memset(&tile_group_data_, 0, sizeof(Av1TileGroupDataInfo));
+            };
+            try {
+                ret = NotifyNewSequence(&seq_header_, &frame_header_);
+            } catch (...) {
+                drop_frame();
+                throw;
+            }
+            if (ret != PARSER_OK) {
+                drop_frame();
                 FunctionExitLog(g_rocdec_logger);
                 return ret;
             }
@@ -235,7 +254,7 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                 return ret;
             }
             CheckAndUpdateDecStatus();
-        } else if (tile_group_data_.num_tiles_parsed && tile_group_data_.num_tiles_parsed == tile_group_data_.num_tiles) {
+        } else if (frame_complete) {
             if ((ret = FindFreeInDecBufPool()) != PARSER_OK) {
                 FunctionExitLog(g_rocdec_logger);
                 return ret;
@@ -316,6 +335,7 @@ ParserResult Av1VideoParser::NotifyNewSequence(Av1SequenceHeader *p_seq_header, 
         FunctionExitLog(g_rocdec_logger);
         return PARSER_FAIL;
     } else {
+        accepted_color_config_ = p_seq_header->color_config;
         FunctionExitLog(g_rocdec_logger);
         return PARSER_OK;
     }
@@ -1423,6 +1443,18 @@ ParserResult Av1VideoParser::ParseUncompressedHeader(uint8_t *p_stream, size_t s
 
     *p_bytes_parsed = (offset + 7) >> 3;
     p_frame_header->is_received = 1;
+
+    // A new sequence header can also change the bit depth or the chroma format, for example where adaptive
+    // streaming switches between 8 bit and 10 bit renditions of the same size. A decoder is created for one
+    // bit depth and chroma format, so this starts a new sequence too. The format is compared with that of the
+    // last sequence that the sequence callback accepted, so a format that it rejected is announced again with
+    // the next frame. It is checked only once the whole header has been read without error, as the sequence
+    // callback takes the display area from this frame header.
+    const Av1ColorConfig &color_config = p_seq_header->color_config;
+    if (color_config.bit_depth != accepted_color_config_.bit_depth || color_config.mono_chrome != accepted_color_config_.mono_chrome ||
+        color_config.subsampling_x != accepted_color_config_.subsampling_x || color_config.subsampling_y != accepted_color_config_.subsampling_y) {
+        new_seq_activated_ = true;
+    }
     FunctionExitLog(g_rocdec_logger);
     return PARSER_OK;
 }

@@ -63,7 +63,6 @@ void RdciDmonSubSystem::set_terminating(int sig) {
 }
 
 void RdciDmonSubSystem::parse_cmd_opts(int argc, char** argv) {
-  const int HOST_OPTIONS = 1000;
   const int LIST_ALL_FIELDS_OPT = 1001;
   const struct option long_options[] = {
       {"host", required_argument, nullptr, HOST_OPTIONS},
@@ -87,15 +86,9 @@ void RdciDmonSubSystem::parse_cmd_opts(int argc, char** argv) {
 
   while ((opt = getopt_long(argc, argv, "hltuf:g:c:d:e:i:", long_options, &option_index)) != -1) {
     switch (opt) {
-      case HOST_OPTIONS:
-        ip_port_ = optarg;
-        break;
       case 'h':
         dmon_ops_ = DMON_HELP;
         return;
-      case 'u':
-        use_auth_ = false;
-        break;
       case 't':
         show_timpstamps_ = true;
         break;
@@ -103,11 +96,8 @@ void RdciDmonSubSystem::parse_cmd_opts(int argc, char** argv) {
         dmon_ops_ = DMON_LIST_FIELDS;
         break;
       case 'f':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The field group id needs to be a number");
-        }
-        options_.insert({OPTIONS_FIELD_GROUP_ID, std::stoi(optarg)});
+        options_.insert(
+            {OPTIONS_FIELD_GROUP_ID, number_arg("The field group id needs to be a number")});
         break;
       case 'e':
         field_ids = optarg;
@@ -116,32 +106,19 @@ void RdciDmonSubSystem::parse_cmd_opts(int argc, char** argv) {
         gpu_indexes = optarg;
         break;
       case 'g':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The group id needs to be a number");
-        }
-        options_.insert({OPTIONS_GROUP_ID, std::stoi(optarg)});
+        options_.insert({OPTIONS_GROUP_ID, number_arg("The group id needs to be a number")});
         break;
       case 'c':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The count needs to be a number");
-        }
-        options_.insert({OPTIONS_COUNT, std::stoi(optarg)});
+        options_.insert({OPTIONS_COUNT, number_arg("The count needs to be a number")});
         break;
       case 'd':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The delay needs to be a number");
-        }
-        options_.insert({OPTIONS_DELAY, std::stoi(optarg)});
+        options_.insert({OPTIONS_DELAY, number_arg("The delay needs to be a number")});
         break;
       case LIST_ALL_FIELDS_OPT:
         dmon_ops_ = DMON_LIST_ALL_FIELDS;
         break;
       default:
-        show_help();
-        throw RdcException(RDC_ST_BAD_PARAMETER, "Unknown command line options");
+        parse_common_opt(opt);
     }
   }
 

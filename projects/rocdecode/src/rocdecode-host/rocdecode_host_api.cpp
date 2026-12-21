@@ -115,6 +115,12 @@ rocDecDecodeFrameHost(rocDecDecoderHandle decoder_handle, _RocdecPicParamsHost *
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
     }
+    // Null data with a zero length is the end of stream packet; with a non-zero length it faults in SubmitDecode().
+    if (pic_params->bitstream_data == nullptr && pic_params->bitstream_data_len > 0) {
+        CriticalLog(g_rocdec_logger, "Null bitstream data with a non-zero bitstream data length");
+        FunctionExitLog(g_rocdec_logger);
+        return ROCDEC_INVALID_PARAMETER;
+    }
     auto handle = static_cast<DecHandleHost *>(decoder_handle);
     rocDecStatus ret;
     try {

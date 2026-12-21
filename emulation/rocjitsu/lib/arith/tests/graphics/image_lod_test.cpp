@@ -17,7 +17,7 @@ TEST(ImageGetLod, Arithmetic) {
     float raw;
   };
   // Existing gfx1100/gfx1201 footprint captures distinguish log-segment rounding
-  // and the volume's nested norms. Zero gradients distinguish gfx10 raw-LOD policy.
+  // and the volume's nested norms.
   const Case cases[] = {
       {{{0x1.955d52p-5, 0x1.f7ce2ap-5, 0}, {0x1.f82884p-5, -0x1.312724p-4, 0}, {}, 0},
        {37, 19, 1},
@@ -68,19 +68,11 @@ TEST(ImageGetLod, Arithmetic) {
             const int status =
                 lanes == 32 ? w32(cpu | semantics, uint32_t(exec_mask), 0, d, inputs, &control)
                             : w64(cpu | semantics, exec_mask, 0, d, inputs, &control);
-            const bool supported =
-                semantics != RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
-                semantics != RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
-            ASSERT_EQ(status, supported ? RJ_INTERNAL_ARITH_SUCCESS
-                                        : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+            ASSERT_EQ(status, RJ_INTERNAL_ARITH_SUCCESS);
             for (int i = 0; i < 2; ++i) {
               for (int lane = 0; lane < lanes; ++lane) {
-                float expected = test.raw;
-                if (i == 1 && gfx10 && test.raw == 0) {
-                  expected = -32;
-                }
-                EXPECT_EQ(output[i][lane], supported && ((exec_mask >> lane) & 1)
-                                               ? std::bit_cast<uint32_t>(expected)
+                EXPECT_EQ(output[i][lane], ((exec_mask >> lane) & 1)
+                                               ? std::bit_cast<uint32_t>(test.raw)
                                                : 0xdeadbeef);
               }
             }
@@ -137,17 +129,13 @@ TEST(ImageGetLod, DistinctQuads) {
         std::fill_n(row, 32, 0xdeadbeef);
       }
       uint32_t *d[] = {output[0], output[1]};
-      const bool supported =
-          semantics != RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
-          semantics != RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
       ASSERT_EQ(
           rj_internal_arith_image_get_lod_w32(cpu | semantics, exec_mask, 0, d, inputs, &control),
-          supported ? RJ_INTERNAL_ARITH_SUCCESS : RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+          RJ_INTERNAL_ARITH_SUCCESS);
       for (const auto &row : output) {
         for (int lane = 0; lane < 32; ++lane) {
-          EXPECT_EQ(row[lane], supported && ((exec_mask >> lane) & 1)
-                                   ? std::bit_cast<uint32_t>(float(lane / 4))
-                                   : 0xdeadbeef);
+          EXPECT_EQ(row[lane], ((exec_mask >> lane) & 1) ? std::bit_cast<uint32_t>(float(lane / 4))
+                                                         : 0xdeadbeef);
         }
       }
     }

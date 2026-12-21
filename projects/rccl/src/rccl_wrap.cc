@@ -37,6 +37,7 @@ THE SOFTWARE.
 #include "info.h"
 #include "ce_coll.h"
 #include "algorithms/dda/all_reduce/dda_all_reduce.h"
+#include "algorithms/direct_a2a/all_reduce/direct_a2a_all_reduce.h"
 #include "algorithms/dda/all_gather/dda_all_gather.h"
 #include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
 #if defined(ENABLE_ROCSHMEM_GIN)
@@ -1152,6 +1153,9 @@ ncclResult_t rcclGetAlgoName(int algo, const char** algoName) {
     case rcclAddonAlgos_t::RCCL_HOST_HIER_ALLREDUCE:
       *algoName = "HierAR";
       break;
+    case rcclAddonAlgos_t::RCCL_DIRECT_A2A:
+      *algoName = "DIRECT_A2A";
+      break;
     case rcclAddonAlgos_t::RCCL_FP8_WIDEN_REDUCESCATTER:
       *algoName = "Fp8Wide";
       break;
@@ -1748,50 +1752,6 @@ size_t rcclDdaEntryThreshold(const ncclComm* comm, ncclFunc_t func) {
   return rcclDdaEntryThresholdTab(extAlgoArchTable(comm), func, comm != nullptr ? comm->nRanks : 0);
 }
 
-size_t rcclDdaScratchPayloadCap(const ncclComm* comm) {
-  size_t cap = 0;
-  auto bump = [&](size_t v) {
-    if (v > cap) cap = v;
-  };
-  size_t env = 0;
-  if (ddaThresholdFromEnv(rcclParamDdaThreshold(), &env)) bump(env);
-  if (ddaThresholdFromEnv(rcclParamDdaLLThreshold(), &env)) bump(env);
-  if (ddaThresholdFromEnv(rcclParamDdaLL128Threshold(), &env)) bump(env);
-
-  const rcclArchThresholds* table = extAlgoArchTable(comm);
-  if (table == nullptr) {
-    // Same pre-table defaults rcclDda{LL,LL128,Vmm}Threshold return when the
-    // table is ignored, so fabric scratch covers any DDA path the selector
-    // can still pick. Env, when set (including 0 to disable a tier), already
-    // won above and is not replaced.
-    size_t unused;
-    if (!ddaThresholdFromEnv(rcclParamDdaLLThreshold(), &unused)) bump(kDdaLLBaseDefault);
-    if (!ddaThresholdFromEnv(rcclParamDdaLL128Threshold(), &unused)) bump(kDdaLL128BaseDefault);
-    if (!ddaThresholdFromEnv(rcclParamDdaThreshold(), &unused)) bump(kDdaVmmBaseDefault);
-    return cap;
-  }
-
-  // All table entries are total message bytes; the selector compares totalBytes
-  // directly (rccl_wrap.cc rcclSelectReduceScatter). Rank-scaled caps are clipped to
-// rankScaledMaxBytes, which the table keeps within these totals.
-  for (int i = 0; i < RCCL_DDA_FUNC_COUNT; ++i) {
-    bump(table->ddaLLMax[i]);
-    bump(table->ddaLL128Max[i]);
-    bump(table->ddaVmmMax[i]);
-    bump(table->ddaVmmMaxR2[i]);
-    // Graph VMM is included even for eager-only processes: one buffer must
-    // fit a later capture (gfx1250 AR graph cap is 256 MiB).
-    bump(table->ddaVmmMaxGraph[i]);
-    // AG CE-Scratch (and any other non-AR CE-scratch) copies the receive into
-    // ddaScratch, so that window must fit. AR 2-shot uses ceARTmpBuf.
-    if (i != (int)ncclFuncAllReduce) bump(table->ceNonRegMax[i]);
-  }
-  // The hierarchical AllGather stages every chunk in scratch, in rounds once a receive outgrows it. Only when
-  // RCCL_DDA_AG_HIER enables it: the switch that turns the algorithm off also stops it asking for scratch.
-  if (rcclParamDdaAgHier() && rcclDdaAgHierTableOn(table)) bump(table->ddaAgHierScratchBytes);
-  return cap;
-}
-
 // Context-aware VMM threshold resolver.  Callers pass the full winRegType so
 // the function can apply the correct override without the caller having to
 // interpret registration semantics.  Policy: only recv registration shifts the
@@ -2308,6 +2268,15 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
     if (!query && symkRequested && symSuppressedByMax)
       INFO(NCCL_TUNING, "AR symk disqualified: msgBytes=%zu > symMaxR2=%zu", msgBytes, symMaxR2);
 
+    // gfx1151 one-GPU-per-node NET path. Its topology gate is disjoint from CE (nNodes == 1) and DDA, so it
+    // returns directly instead of joining the candidate search below. The implicit launch order, which this path
+    // cannot take, is rank-local and so decided in CommInit: a rank under it leaves the whole comm without scratch.
+    if (!symEligible && (!ceCapturing || comm->directA2aGraph) && ncclGroupDepth == 0 &&
+        rcclDirectA2aAllReduceEligible(comm, count, datatype, op)) {
+      decision->algo = RCCL_DIRECT_A2A;
+      return rcclSelectDone("AR", query, decision);
+    }
+
 
   // develop's single "will CE AllReduce service this call" gate (collectives.cc
   // ncclAllReduce_impl). force = RCCL_FORCE_CE_ALLREDUCE; symReg probes whether the
@@ -2581,6 +2550,22 @@ ncclResult_t rcclSelectAllReduce(struct ncclComm* comm, const void* sendbuff, vo
   return rcclRingFallback(comm, sendbuff, recvbuff, ncclFuncAllReduce, count, datatype, query, decision);
 }
 
+enum class AgDdaFabricTier { None, LL, LL128 };
+
+// The fabric LL/LL128 tier AllGather DDA dispatch runs at msgSize; shared with the symk withdrawal gate.
+static AgDdaFabricTier rcclAgDdaFabricTier(struct ncclComm* comm, const rcclArchThresholds* archTable,
+                                           const void* sendbuff, void* recvbuff, size_t sendcount,
+                                           ncclDataType_t datatype, size_t msgSize) {
+  const size_t llMax    = rcclDdaLLThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
+  const size_t ll128Max = rcclDdaLL128ThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
+  if (llMax > 0 && msgSize <= llMax && ncclAllGatherDdaFabricLLEligible(comm, sendbuff, recvbuff, sendcount, datatype))
+    return AgDdaFabricTier::LL;
+  if (ll128Max > 0 && msgSize <= ll128Max &&
+      ncclAllGatherDdaFabricLL128Eligible(comm, sendbuff, recvbuff, sendcount, datatype))
+    return AgDdaFabricTier::LL128;
+  return AgDdaFabricTier::None;
+}
+
 // See the header comment on rcclSelectAllGather(). Faithful consolidation of
 // ncclAllGather_impl() (DDA) and rcclSelectAllGatherAlgo() (hierarchical / direct
 // / ring); the outcome for any given operands is identical.
@@ -2659,10 +2644,27 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
       agSymkRequested && !agTdmWindowAdmitsSymk && agSymMinR2 > 0 && totalBytes < agSymMinR2;
     const bool agSymSuppressedBySize = agSymkRequested && !agTdmWindowAdmitsSymk && totalBytes > agSymMaxR2;
     const bool agSymSuppressedAcrossTrays = agSymkRequested && !agTdmWindowAdmitsSymk && comm->spansTrays;
-    const bool symEligible =
-      agSymkRequested && !agSymSuppressedByMin && !agSymSuppressedBySize && !agSymSuppressedAcrossTrays;
+    // Withdraw symk below agSymMinR2WhenDda only where a DDA tier runs, so types DDA can't take keep symk.
+    // Explicit RCCL_SYM_K_* params win.
+    const size_t agSymMinR2WhenDda = archTable != nullptr ? archTable->agSymMinR2WhenDda : 0;
+    bool agDdaTierRuns = false;
+    if (agSymkRequested && !agTdmWindowAdmitsSymk && !agSymSuppressedByMin && !agSymSuppressedBySize &&
+        agSymMinR2WhenDda > 0 && totalBytes < agSymMinR2WhenDda && rcclParamSymKMinBytes() < 0 &&
+        rcclParamSymKMaxBytes() < 0 && IsArchMatch(comm->archName, "gfx1250") &&
+        rcclDdaEnabled(comm, totalBytes, rcclDdaEntryThresholdTab(archTable, ncclFuncAllGather, comm->nRanks),
+                       /*query=*/true, /*prefix=*/nullptr)) {
+      agDdaTierRuns = rcclAgDdaFabricTier(comm, archTable, sendbuff, recvbuff, sendcount, datatype, msgSize) !=
+                      AgDdaFabricTier::None;
+    }
+    const bool agSymSuppressedByDda = agDdaTierRuns;
+    const bool symEligible = agSymkRequested && !agSymSuppressedByMin && !agSymSuppressedBySize &&
+                             !agSymSuppressedAcrossTrays && !agSymSuppressedByDda;
     if (!query && agTdmWindowAdmitsSymk) {
       INFO(NCCL_TUNING, "AG symk admitted by the TDM window: totalBytes=%zu", totalBytes);
+    }
+    if (!query && agSymSuppressedByDda) {
+      INFO(NCCL_TUNING, "AG symk disqualified: a DDA tier runs below agSymMinR2WhenDda=%zu, totalBytes=%zu",
+           agSymMinR2WhenDda, totalBytes);
     }
     if (!query && agSymSuppressedByMin) {
       INFO(NCCL_TUNING, "AG symk disqualified: totalBytes=%zu < agSymMinR2=%zu", totalBytes, agSymMinR2);
@@ -2683,8 +2685,6 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
     if (!symEligible && rcclDdaEnabled(comm, totalBytes, agDdaEntryMax, query, "AG")) {
       const bool agFabricArch   = IsArchMatch(comm->archName, "gfx1250");
       if (agFabricArch) {
-        const size_t agDdaLLMax    = rcclDdaLLThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
-        const size_t agDdaLL128Max = rcclDdaLL128ThresholdTab(archTable, ncclFuncAllGather, comm->nRanks);
         // Hierarchical tier (only the DPX table opens its window). Unregistered buffers only: every chunk goes
         // through the peers' scratch.
         if (winRegType == ncclSymSendNonregRecvNonreg && rcclDdaFabricAgHierInWindow(comm, totalBytes) &&
@@ -2694,15 +2694,15 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
           decision->nMaxChannels = ncclAllGatherDdaFabricHierBlocks(comm, sendcount, datatype);
           return rcclSelectDone("AG", query, decision);
         }
-        if (agDdaLLMax > 0 && msgSize <= agDdaLLMax &&
-            ncclAllGatherDdaFabricLLEligible(comm, sendbuff, recvbuff, sendcount, datatype)) {
+        const AgDdaFabricTier agDdaTier =
+          rcclAgDdaFabricTier(comm, archTable, sendbuff, recvbuff, sendcount, datatype, msgSize);
+        if (agDdaTier == AgDdaFabricTier::LL) {
           decision->algo = RCCL_DDA_FABRIC_LL;
           decision->protocol = NCCL_PROTO_LL;
           decision->nMaxChannels = ncclAllGatherDdaFabricLLBlocks(comm, sendcount, datatype);
           return rcclSelectDone("AG", query, decision);
         }
-        if (agDdaLL128Max > 0 && msgSize <= agDdaLL128Max &&
-            ncclAllGatherDdaFabricLL128Eligible(comm, sendbuff, recvbuff, sendcount, datatype)) {
+        if (agDdaTier == AgDdaFabricTier::LL128) {
           decision->algo = RCCL_DDA_FABRIC_LL128;
           decision->protocol = NCCL_PROTO_LL128;
           decision->nMaxChannels = ncclAllGatherDdaFabricLL128Blocks(comm, sendcount, datatype);
