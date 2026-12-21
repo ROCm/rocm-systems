@@ -33,9 +33,9 @@
 
 namespace rocshmem {
 
-__host__ ROHostContext::ROHostContext(Backend *backend, [[maybe_unused]] long options)
+__host__ ROHostContext::ROHostContext(Backend* backend, [[maybe_unused]] long options)
     : Context(backend), backend_(backend) {
-  ROBackend *b{static_cast<ROBackend *>(backend)};
+  ROBackend* b{static_cast<ROBackend*>(backend)};
 
   host_interface = b->host_interface;
 
@@ -102,7 +102,7 @@ __host__ void ROHostContext::quiet() {
   host_interface->quiet(context_window_info);
 }
 
-__host__ void *ROHostContext::shmem_ptr(const void *dest, int pe) {
+__host__ void* ROHostContext::shmem_ptr(const void* dest, int pe) {
   int local_pe{-1};
   if (!ipcImpl_.isIpcAvailable(my_pe, pe, &local_pe)) {
     return nullptr;

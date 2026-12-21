@@ -455,13 +455,13 @@ class Backend {
    * backend calls ipcPeerPtr().
    */
   struct IpcSymmRecord {
-    int slot{-1};                       // index into ipcImpl.symm_table
-    size_t length{0};                   // registered length in bytes
-    int num_peers{0};                   // size of the peer arrays
-    int self_index{-1};                 // this PE's own peer index
-    char** dev_peer_bases{nullptr};     // device array[num_peers] (published)
-    std::vector<char*> peer_bases{};    // host copy[num_peers] (for CloseIpcHandle)
-    std::vector<char> local_handle{};   // exported IPC handle (for cleanup)
+    int slot{-1};                      // index into ipcImpl.symm_table
+    size_t length{0};                  // registered length in bytes
+    int num_peers{0};                  // size of the peer arrays
+    int self_index{-1};                // this PE's own peer index
+    char** dev_peer_bases{nullptr};    // device array[num_peers] (published)
+    std::vector<char*> peer_bases{};   // host copy[num_peers] (for CloseIpcHandle)
+    std::vector<char> local_handle{};  // exported IPC handle (for cleanup)
   };
 
   /**
@@ -488,11 +488,9 @@ class Backend {
    * @return The peer address, or nullptr if @p addr is neither in the
    *         symmetric heap nor in a buffer registered over IPC.
    */
-  __host__ void *host_peer_ptr(const void *addr, int peer_index,
-                               char *const *peer_heap_bases);
+  __host__ void* host_peer_ptr(const void* addr, int peer_index, char* const* peer_heap_bases);
 
  protected:
-
   /**
    * @brief Allocate the device-visible IPC symmetric-registration table
    * (ipcImpl.symm_table), sized to ROCSHMEM_MAX_SYMM_REGIONS. Shared by the

@@ -660,10 +660,10 @@ __host__ int rocshmem_buffer_unregister_symmetric(void* addr) {
   backend->heap.free(ptr);
 }
 
-__host__ void * rocshmem_ptr(const void * dest, int pe){
+__host__ void* rocshmem_ptr(const void* dest, int pe) {
   VERIFY_BACKEND();
 
-  Context *ctx = reinterpret_cast<Context *>(ROCSHMEM_HOST_CTX_DEFAULT.ctx_opaque);
+  Context* ctx = reinterpret_cast<Context*>(ROCSHMEM_HOST_CTX_DEFAULT.ctx_opaque);
 
   return ctx->shmem_ptr(dest, pe);
 }

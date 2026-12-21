@@ -181,7 +181,7 @@ class GDAHostContext : public Context {
   /* Shared pointer to the backend's host interface */
   std::shared_ptr<HostInterface> host_interface{nullptr};
 
-  Backend *backend_{nullptr};
+  Backend* backend_{nullptr};
 
   /* An MPI Window implements a context */
   WindowInfo* context_window_info{nullptr};

@@ -578,8 +578,8 @@ void Backend::free_ipc_symm_table() {
 #endif
 }
 
-__host__ void *Backend::host_peer_ptr(const void *addr, int peer_index,
-                                      char *const *peer_heap_bases) {
+__host__ void* Backend::host_peer_ptr(const void* addr, int peer_index,
+                                      char* const* peer_heap_bases) {
   uintptr_t a = reinterpret_cast<uintptr_t>(addr);
 
   /*
@@ -599,9 +599,8 @@ __host__ void *Backend::host_peer_ptr(const void *addr, int peer_index,
   auto it = ipc_symm_records_.upper_bound(a);
   if (it != ipc_symm_records_.begin()) {
     --it;
-    const IpcSymmRecord &rec = it->second;
-    if (a - it->first < rec.length && peer_index >= 0 &&
-        peer_index < rec.num_peers) {
+    const IpcSymmRecord& rec = it->second;
+    if (a - it->first < rec.length && peer_index >= 0 && peer_index < rec.num_peers) {
       return rec.peer_bases[peer_index] + (a - it->first);
     }
   }
@@ -610,8 +609,8 @@ __host__ void *Backend::host_peer_ptr(const void *addr, int peer_index,
   return nullptr;
 }
 
-int Backend::register_ipc_symm_region([[maybe_unused]] void *symm_addr,
-                                      [[maybe_unused]] void *export_addr,
+int Backend::register_ipc_symm_region([[maybe_unused]] void* symm_addr,
+                                      [[maybe_unused]] void* export_addr,
                                       [[maybe_unused]] size_t length,
                                       [[maybe_unused]] const std::vector<int>& peer_global,
                                       [[maybe_unused]] int self_index) {
@@ -723,13 +722,13 @@ int Backend::register_ipc_symm_region([[maybe_unused]] void *symm_addr,
   CHECK_HIP(hipMemcpy(table, &host_table, sizeof(IpcSymmTable), hipMemcpyHostToDevice));
 
   IpcSymmRecord rec;
-  rec.slot = slot;
-  rec.length = length;
-  rec.num_peers = num_peers;
-  rec.self_index = self_index;
-  rec.dev_peer_bases = peer_bases;
-  rec.peer_bases = std::move(host_peer_bases);
-  rec.local_handle = std::move(local_handle);
+  rec.slot                                                  = slot;
+  rec.length                                                = length;
+  rec.num_peers                                             = num_peers;
+  rec.self_index                                            = self_index;
+  rec.dev_peer_bases                                        = peer_bases;
+  rec.peer_bases                                            = std::move(host_peer_bases);
+  rec.local_handle                                          = std::move(local_handle);
   ipc_symm_records_[reinterpret_cast<uintptr_t>(symm_addr)] = std::move(rec);
   return ROCSHMEM_SUCCESS;
 #else

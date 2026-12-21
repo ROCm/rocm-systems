@@ -78,7 +78,7 @@ class ROHostContext : public Context {
   /* Pointer to the backend's host interface */
   HostInterface* host_interface = nullptr;
 
-  Backend *backend_ = nullptr;
+  Backend* backend_ = nullptr;
 
   /* An MPI Window implements a context */
   WindowInfoMPI* context_window_info = nullptr;

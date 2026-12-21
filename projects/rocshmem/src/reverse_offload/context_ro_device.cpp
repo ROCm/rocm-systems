@@ -177,7 +177,7 @@ __device__ void ROContext::pe_quiet([[maybe_unused]] size_t pe) {
   quiet();
 }
 
-__device__ void *ROContext::shmem_ptr(const void *dest, int pe) {
+__device__ void* ROContext::shmem_ptr(const void* dest, int pe) {
   int local_pe{-1};
   if (!ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
     return nullptr;
