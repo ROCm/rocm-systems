@@ -976,6 +976,46 @@ TEST_F(InitMicrotest, CommGetSplitInfo_EqualKeys_TieBreaksByParentRank) {
   EXPECT_EQ(3, myRank);
 }
 
+// Every rank sees the same gathered table, so a single invalid color fails all of them together: the rank that
+// passed it, its would-be peers, and ranks that passed NCCL_SPLIT_NOCOLOR.
+TEST_F(InitMicrotest, CommGetSplitInfo_OwnInvalidColor_ReturnsInvalidArgument) {
+  auto parent = MakeParentComm(/*nRanks=*/4, /*rank=*/2);
+  InstallSplitInfoTable(/*selfRank=*/2, {{0, 0}, {0, 1}, {-2, 2}, {-2, 3}});
+  int parentRanks[4] = {-1, -1, -1, -1};
+  int nRanks = -1, myRank = -1;
+  ncclResult_t res = ncclSuccess;
+  const std::string log = RcclUnitTesting::CaptureLog([&] {
+    res = commGetSplitInfo(nullptr, parent.get(), /*color=*/-2, /*key=*/2, &nRanks, &myRank, parentRanks);
+  });
+  EXPECT_EQ(ncclInvalidArgument, res) << "NCCL_SPLIT_NOCOLOR is the only negative color";
+  EXPECT_EQ(-1, nRanks) << "outputs untouched on the failure path";
+  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "color is invalid: rank 2 passed -2")) << log;
+}
+
+TEST_F(InitMicrotest, CommGetSplitInfo_PeerInvalidColor_FailsValidColorRankToo) {
+  auto parent = MakeParentComm(/*nRanks=*/4, /*rank=*/0);
+  InstallSplitInfoTable(/*selfRank=*/0, {{0, 0}, {0, 1}, {-2, 2}, {-2, 3}});
+  int parentRanks[4] = {-1, -1, -1, -1};
+  int nRanks = -1, myRank = -1;
+  ncclResult_t res = ncclSuccess;
+  const std::string log = RcclUnitTesting::CaptureLog([&] {
+    res = commGetSplitInfo(nullptr, parent.get(), /*color=*/0, /*key=*/0, &nRanks, &myRank, parentRanks);
+  });
+  EXPECT_EQ(ncclInvalidArgument, res) << "a valid-color rank must not go on to bootstrapSplit without its peers";
+  EXPECT_EQ(-1, nRanks);
+  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "color is invalid: rank 2 passed -2")) << log;
+}
+
+TEST_F(InitMicrotest, CommGetSplitInfo_PeerInvalidColor_FailsNoColorRankToo) {
+  auto parent = MakeParentComm(/*nRanks=*/3, /*rank=*/1);
+  InstallSplitInfoTable(/*selfRank=*/1, {{0, 0}, {NCCL_SPLIT_NOCOLOR, 1}, {-7, 2}});
+  int parentRanks[3] = {-1, -1, -1};
+  int nRanks = -1, myRank = -1;
+  EXPECT_EQ(ncclInvalidArgument, commGetSplitInfo(nullptr, parent.get(), NCCL_SPLIT_NOCOLOR, /*key=*/1,
+                                                  &nRanks, &myRank, parentRanks))
+      << "the colors are checked before the NCCL_SPLIT_NOCOLOR early return";
+}
+
 TEST_F(InitMicrotest, CommGetSplitInfo_CallocFails_ReturnsSystemError) {
   auto parent = MakeParentComm(/*nRanks=*/4, /*rank=*/1);
   InstallSplitInfoTable(/*selfRank=*/1, {{7, 0}, {7, 1}, {7, 2}, {7, 3}});
@@ -10865,20 +10905,24 @@ TEST_F(InitMicrotest, CommSplit_NotReadyComm_ReturnsInvalidArgumentWithoutLaunch
   EXPECT_EQ(0, rec.calls);
 }
 
-TEST_F(InitMicrotest, CommSplit_NegativeColor_ReturnsInvalidArgumentWithoutLaunching) {
+// ncclCommSplit is collective: a rank that rejected its own color up front would leave the other ranks blocked in
+// the split allgather. The color is checked in commGetSplitInfo after the allgather, so the job must still launch.
+TEST_F(InitMicrotest, CommSplit_NegativeColor_StillJoinsTheSplitCollective) {
+  InstallDevCommSetupSuccess();
   ReadyComm rc;
   Teardown_LaunchRecord rec;
   ScopedHook launch(g_ncclAsyncLaunch, Teardown_CaptureLaunch(&rec));
-  ncclComm_t out = reinterpret_cast<ncclComm_t>(0x1);
-  ncclResult_t res = ncclSuccess;
+  ncclComm_t out = nullptr;
 
-  const std::string log = RcclUnitTesting::CaptureLog(
-      [&] { res = ncclCommSplit_impl(rc.get(), /*color=*/-5, /*key=*/0, &out, /*config=*/nullptr); });
-
-  EXPECT_EQ(ncclInvalidArgument, res) << "NCCL_SPLIT_NOCOLOR is the only negative color";
-  EXPECT_EQ(nullptr, out) << "a rejected color must clear *newcomm";
-  EXPECT_EQ(0, rec.calls);
-  EXPECT_TRUE(RcclUnitTesting::LogHas(log, "color is invalid: -5")) << log;
+  EXPECT_EQ(ncclSuccess, ncclCommSplit_impl(rc.get(), /*color=*/-5, /*key=*/0, &out, /*config=*/nullptr));
+  ASSERT_EQ(1, rec.calls) << "rejecting before the launch would hang the ranks that passed a valid color";
+  EXPECT_EQ(Teardown_JobFn(ncclCommInitRankFunc), rec.func);
+  ncclCommInitRankAsyncJob* job = Rank_LaunchedJob(rec);
+  EXPECT_EQ(-5, job->color);
+  EXPECT_NE(nullptr, job->comm) << "the child comm carries the error for non-blocking callers";
+  ncclComm* const child = job->comm;
+  rec.Release();
+  Rank_ReleaseComm(child);
 }
 
 TEST_F(InitMicrotest, CommShrink_AbortRequestedAndStreamSyncFails_LeavesTheAbortFlagsRaised) {

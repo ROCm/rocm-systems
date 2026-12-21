@@ -3534,6 +3534,16 @@ static ncclResult_t commGetSplitInfo(struct ncclComm* comm, struct ncclComm* par
   info[parent->rank].key = key;
   NCCLCHECKGOTO(bootstrapAllGather(parent->bootstrap, info, sizeof(commSplitInfo)), ret, fail);
 
+  // Validate the gathered colors, not just our own, so that every rank (including NCCL_SPLIT_NOCOLOR ones)
+  // fails together. NCCL_SPLIT_NOCOLOR is the only negative color.
+  for (int i = 0; i < parent->nRanks; i++) {
+    if (info[i].color < 0 && info[i].color != NCCL_SPLIT_NOCOLOR) {
+      WARN("color is invalid: rank %d passed %d, must be non-negative or NCCL_SPLIT_NOCOLOR", i, info[i].color);
+      ret = ncclInvalidArgument;
+      goto fail;
+    }
+  }
+
   // Negative color does not create a new comm. Return now.
   if (color == NCCL_SPLIT_NOCOLOR) goto exit;
 
@@ -5531,11 +5541,9 @@ static ncclResult_t ncclCommInitChildComm(ncclComm_t comm, ncclComm_t* newcomm, 
         goto exit;
       }
     }
-  } else if (color < 0 && color != NCCL_SPLIT_NOCOLOR) {
-    WARN("color is invalid: %d must be non-negative or NCCL_SPLIT_NOCOLOR", color);
-    res = ncclInvalidArgument;
-    goto exit;
   }
+  // An invalid color is not rejected here: ncclCommSplit is collective, and a rank that returned early
+  // would leave its peers blocked in the split allgather. commGetSplitInfo rejects it on every rank.
   CUDACHECKGOTO(cudaSetDevice(comm->cudaDev), res, exit);
 
   if (!isShrink && color == NCCL_SPLIT_NOCOLOR) {
