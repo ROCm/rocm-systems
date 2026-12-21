@@ -79,17 +79,21 @@ in the following table.
           multi-node GIN or RMA selects full-mesh connections. RCCL runs the
           check on multi-node communicators when ``NCCL_CROSS_NIC`` is unset or
           ``2`` (auto), cuMem is enabled, and GIN or RMA is available. If the
-          check fails, RCCL uses rail-connected GIN/RMA, and later communicators
-          in the same process skip the check and use rail-connected mode. Set
-          ``NCCL_CROSS_NIC=0`` to select rail-connected mode without the check.
+          check fails or times out, RCCL uses rail-connected GIN/RMA. After a
+          transfer error, later communicators in the same process skip the check
+          and use rail-connected mode; after a timeout they check again. After a
+          successful check, later communicators on the same set of hosts skip it.
+          Set ``NCCL_CROSS_NIC=0`` to select rail-connected mode without the check.
       - | ``0``: Disable the check. RCCL keeps full-mesh GIN/RMA; on rail-only
           fabrics set ``NCCL_CROSS_NIC=0`` instead.
         | ``1``: Enable the check (default).
 
     * - | ``NCCL_CROSS_NIC_PROBE_TIMEOUT_MS``
         | Maximum time in milliseconds for the cross-rail RDMA check. A timeout
-          selects rail-connected GIN/RMA. Used only when
-          ``NCCL_CROSS_NIC_PROBE`` is enabled.
+          selects rail-connected GIN/RMA for that communicator. If
+          ``NCCL_RMA_RANK_STRIDE`` does not fit rail-connected mode, host RMA is
+          disabled with a warning. Used only when ``NCCL_CROSS_NIC_PROBE`` is
+          enabled.
       - | Integer milliseconds.
         | Default: ``5000``.
 

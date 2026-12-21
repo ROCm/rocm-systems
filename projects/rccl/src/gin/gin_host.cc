@@ -657,10 +657,7 @@ ncclResult_t ncclGinDevCommSetup(struct ncclComm* comm, struct ncclDevCommRequir
   }
 
   WARN("GIN: DevComm setup failed on all available backends");
-  // [RCCL] With NCCL_CROSS_NIC at its default, GIN connects every NIC to every remote NIC
-  // (NCCL_GIN_CONNECTION_FULL). On rail-only fabrics, where NIC k only reaches NIC k on other
-  // nodes, the first cross-rail transfer fails (e.g. IBV_WC_REM_ACCESS_ERR, "local access
-  // violation"). Point at the likely cause instead of leaving only a transport error.
+  // [RCCL] Full-mesh GIN on a rail-only fabric fails here; name the likely cause (AICOMRCCL-4084).
   if (ginState->ginConnectionType == NCCL_GIN_CONNECTION_FULL && ncclTopoCrossNicIsAuto() && comm->nNodes > 1 &&
       comm->contiguousRanksPerHost != INT_MAX) {
     WARN("GIN: full-mesh GIN setup failed with NCCL_CROSS_NIC unset (auto). If this fabric is rail-only "
