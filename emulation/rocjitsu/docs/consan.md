@@ -1837,8 +1837,10 @@ python -B emulation/rocjitsu/tests/patch/consan/consan_tensile_e2e.py \
 This command runs both baseline and instrumented launches through rocjitsu.
 For physical execution, omit `--launcher`, `--config`, and `--require-agent`.
 Before importing Torch, the physical case probes for a matching HSA-visible
-gfx1250 agent and returns 77 if initialization or that agent is unavailable.
-It binds the selected GPU UUID before Torch device discovery, so unrelated
+gfx1250 agent and returns 77 if HSA cannot initialize or a successful search
+finds no eligible CPU/GPU pair. If enumeration or a device or ISA query
+fails, the probe returns 3 even after finding a matching GPU.
+The harness binds the selected GPU UUID before Torch device discovery, so unrelated
 GPUs or ordinal masks cannot select another architecture. After a successful
 probe, dependency, numerical, capture and replay failures remain failures.
 

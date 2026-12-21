@@ -85,6 +85,7 @@ class RequiredCoverage(unittest.TestCase):
     def test_tensile_harness_and_original_gemm_cannot_be_omitted_or_skipped(self):
         required = required_names()
         for name in (
+            'ConSanTensileHarness.AgentProbe',
             'ConSanTensileHarness.Guards',
             'ConSanSimTensileE2E.gfx1250.wave32.fp32',
         ):

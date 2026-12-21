@@ -576,6 +576,30 @@ if(
         PRIVATE ${ROCM_PATH}/lib/libhsa-runtime64.so ${CMAKE_DL_LIBS}
     )
     rj_configure_target(consan_hsa_runner WARNINGS)
+
+    add_library(consan_probe_runtime SHARED probe_runtime.cpp)
+    target_link_libraries(
+        consan_probe_runtime
+        PRIVATE rocm_runtime::runtime_headers
+    )
+    set_target_properties(
+        consan_probe_runtime
+        PROPERTIES CXX_VISIBILITY_PRESET default
+    )
+    rj_configure_target(consan_probe_runtime WARNINGS)
+    add_test(
+        NAME ConSanTensileHarness.AgentProbe
+        COMMAND
+            ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/test_hsa_probe.py
+            $<TARGET_FILE:consan_hsa_runner> ${RJ_ASAN_SHARED_LIBRARY}
+            ${RJ_TSAN_SHARED_LIBRARY} $<TARGET_FILE:consan_probe_runtime>
+    )
+    set_tests_properties(
+        ConSanTensileHarness.AgentProbe
+        PROPERTIES TIMEOUT 30 LABELS "consan;required-consan"
+    )
+
     add_executable(consan_multi_entry_runner consan_multi_entry_runner.cpp)
     target_include_directories(
         consan_multi_entry_runner
