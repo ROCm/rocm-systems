@@ -29,12 +29,17 @@ THE SOFTWARE.
 // those for static variables in inline functions and templates, so a client
 // library with GCC-compiled code in it usually passes this test with or
 // without the fix. A clang-only build, as TheRock ships, needs the fix.
+//
+// rdc_connect() also succeeds while another thread calls rdc_shutdown().
 
 #include <dlfcn.h>
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <thread>
+#include <vector>
 
 #include "rdc/rdc.h"
 
@@ -75,5 +80,49 @@ TEST(RdcClientShutdown, KeepsClientLibraryLoaded) {
     }
   }
 
+  std::this_thread::sleep_for(kThreadWakeupWait);
+}
+
+// rdc_connect() while another thread calls rdc_shutdown(): the shutdown could drop the
+// loader's handle between the dlopen() and the dlsym() of rdc_connect(), which then failed
+// with RDC_ST_FAIL_LOAD_MODULE.
+TEST(RdcClientShutdown, ConnectsWhileAnotherThreadShutsDown) {
+  ASSERT_EQ(rdc_init(0), RDC_ST_OK);
+  std::atomic<bool> stop{false};
+  std::atomic<int64_t> connects{0}, failures{0}, shutdowns{0};
+  std::atomic<int> last_failure{RDC_ST_OK};
+  std::thread shutdown([&] {
+    while (!stop) {
+      rdc_shutdown();
+      ++shutdowns;
+    }
+  });
+  std::vector<std::thread> clients;
+  for (int i = 0; i < 2; ++i) {
+    clients.emplace_back([&] {
+      while (!stop) {
+        rdc_handle_t handle = nullptr;
+        const rdc_status_t status = rdc_connect(kNoServer, &handle, nullptr, nullptr, nullptr);
+        ++connects;
+        if (status != RDC_ST_OK) {
+          ++failures;
+          last_failure = status;
+        }
+        if (handle != nullptr) {
+          rdc_disconnect(handle);
+        }
+      }
+    });
+  }
+  std::this_thread::sleep_for(std::chrono::seconds(2));
+  stop = true;
+  shutdown.join();
+  for (auto& t : clients) {
+    t.join();
+  }
+  EXPECT_GT(connects.load(), 100);
+  EXPECT_GT(shutdowns.load(), 100);
+  EXPECT_EQ(failures.load(), 0) << "of " << connects.load() << " rdc_connect() calls, last status "
+                                << last_failure.load();
   std::this_thread::sleep_for(kThreadWakeupWait);
 }
