@@ -77,8 +77,8 @@ void LibraryInfoTester::verifyResults([[maybe_unused]] size_t size) {
   int status = rocshmem_init_status();
   if (status != ROCSHMEM_STATUS_IS_INITIALIZED) {
     std::cerr << "FAIL: rocshmem_init_status returned " << status
-              << ", expected ROCSHMEM_STATUS_IS_INITIALIZED ("
-              << ROCSHMEM_STATUS_IS_INITIALIZED << ")\n";
+              << ", expected ROCSHMEM_STATUS_IS_INITIALIZED (" << ROCSHMEM_STATUS_IS_INITIALIZED
+              << ")\n";
     abort();
   }
 
