@@ -166,6 +166,13 @@ typedef enum { INTEGER = 0, DOUBLE, STRING, BLOB } rdc_field_type_t;
 #define RDC_MAX_CONFIG_SETTINGS 32
 
 /**
+ * @brief The largest configuration, in bytes, that rdc_test_case_run() takes. A diagnostic
+ * module can take less: the RVS module takes at most 1023 bytes, and gives a failed result
+ * for a larger one.
+ */
+#define RDC_MAX_DIAG_CONFIG_SIZE (1024 * 1024)
+
+/**
  * These enums are used to specify a particular field to be retrieved.
  */
 typedef enum {
@@ -1750,7 +1757,8 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *  UTF-8.
  *
  *  @param[in] config_size  Length of the configuration: RDC reads at most
- *  config_size bytes of config.
+ *  config_size bytes of config. At most ::RDC_MAX_DIAG_CONFIG_SIZE, also when
+ *  config is NULL.
  *
  *  @param[inout] result  The results of the test.
  *
@@ -1766,9 +1774,9 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *  be reached, the connection failed during the run, rdcd ended the run
  *  without its result, or the configuration is not valid UTF-8. If the
  *  connection failed after rdcd sent the result, result holds it.
- *  @retval ::RDC_ST_BAD_PARAMETER result is NULL, or, on a handle from
- *  rdc_connect(), the run reported more GPU results than rdc_diag_test_result_t
- *  holds.
+ *  @retval ::RDC_ST_BAD_PARAMETER result is NULL, config_size is above
+ *  ::RDC_MAX_DIAG_CONFIG_SIZE, or, on a handle from rdc_connect(), the run
+ *  reported more GPU results than rdc_diag_test_result_t holds.
  */
 rdc_status_t rdc_test_case_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                                rdc_diag_test_cases_t test_case, const char* config,
