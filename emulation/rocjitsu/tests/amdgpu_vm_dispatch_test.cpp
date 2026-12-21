@@ -1698,6 +1698,63 @@ TEST(AqlDispatchTest, InvalidationRefetchesInstructionsAlreadyInCache) {
   EXPECT_FALSE(fixture.cp()->queue_faulted_for_test(1, kProcessId));
 }
 
+TEST(AqlDispatchTest, ProcessTlbFlushDuringKernelPreservesFollowingBarrier) {
+  class FlushAfterInstruction final : public ExecutionPlugin {
+  public:
+    explicit FlushAfterInstruction(amdgpu::GpuVm &vm) : ExecutionPlugin("process_flush"), vm_(vm) {}
+
+    void onAmdgpuAfterExecuteInstruction(uint64_t, const Instruction &,
+                                         amdgpu::Wavefront &wave) override {
+      if (!flushed) {
+        flushed =
+            vm_.invalidate(wave.address_space(), amdgpu::GpuVm::Invalidation::ProcessTlbFlush);
+      }
+    }
+    bool flushed = false;
+
+  private:
+    amdgpu::GpuVm &vm_;
+  };
+
+  VmFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize("cdna4", 1, 1));
+  constexpr uint32_t vmid = 3;
+  auto &vm = fixture.soc_ptr->gpu_vm();
+  const auto space =
+      vm.register_translated(vmid, std::make_shared<amdgpu::IdentityAddressSpaceTranslator>(),
+                             std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*fixture.mem()));
+  ASSERT_TRUE(space);
+  auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto plugin = std::make_unique<FlushAfterInstruction>(vm);
+  const auto *observed = plugin.get();
+  ASSERT_TRUE(group->add(std::move(plugin)));
+  fixture.soc_ptr->set_plugin_group(group);
+
+  // Like an asynchronous HIP copy, the kernel has no signal of its own.
+  const uint32_t code[] = {0x7e000280, SOPP_S_ENDPGM}; // v_mov_b32 v0, 0
+  const auto kernel = fixture.write_kernel(0x1000, code, sizeof(code));
+  test::AqlQueue queue(fixture.mem(), fixture.cp(), test::AqlQueue::DEFAULT_RING_ADDR,
+                       test::AqlQueue::DEFAULT_RING_SIZE, test::AqlQueue::DEFAULT_READ_PTR_ADDR,
+                       test::AqlQueue::DEFAULT_WRITE_PTR_ADDR,
+                       test::AqlQueue::DEFAULT_DOORBELL_ADDR, false, 1, space, vmid);
+  constexpr uint64_t signal = 0x3000;
+  init_completion_signal(fixture.mem(), signal);
+  queue.dispatch_with_barrier(kernel, 64);
+  hsa_kernel_dispatch_packet_t barrier{};
+  barrier.header = HSA_PACKET_TYPE_BARRIER_AND | (1u << HSA_PACKET_HEADER_BARRIER) |
+                   (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
+                   (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
+  barrier.completion_signal.handle = signal;
+  queue.submit(barrier);
+  for (uint32_t step = 0; step < 100 && fixture.engine->step(); ++step) {
+  }
+
+  ASSERT_TRUE(observed->flushed);
+  EXPECT_FALSE(fixture.cp()->queue_faulted_for_test(1, vmid));
+  EXPECT_EQ(fixture.mem()->read64(test::AqlQueue::DEFAULT_READ_PTR_ADDR), 2u);
+  EXPECT_EQ(completion_signal_value(fixture.mem(), signal), 0);
+}
+
 TEST(AqlDispatchTest, RevokedWaveSetupRecoversOnlyOnTheSameRoot) {
   using namespace rocjitsu::amdhsa;
   enum class RootChange : uint8_t { None, Invalidate, Replace };

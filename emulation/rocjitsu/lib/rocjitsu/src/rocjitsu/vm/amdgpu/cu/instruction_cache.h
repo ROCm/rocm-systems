@@ -173,7 +173,7 @@ private:
       }
       const uint64_t line_address = pc & ~uint64_t{kLineSize - 1};
       const Line &line = lines_[(line_address / kLineSize) & (kNumLines - 1)];
-      if (line.tag == line_address && line.cache_namespace == access.cache_namespace() &&
+      if (line.tag == line_address && line.cache_namespace == access.translation_namespace() &&
           line.admission_generation == 0) {
         std::memcpy(dst, bytes_ + byte_offset(pc), byte_count);
         return VmAccessOutcome::Complete;
@@ -185,6 +185,9 @@ private:
   // Leave the admission and fill loop out of the resident-window path.
   RJ_NOINLINE VmAccessOutcome fetch_miss(const GpuVmAccess &access, uint64_t pc, uint8_t *dst,
                                          uint32_t byte_count) {
+    // Sample before reading any bytes. A concurrent process flush must
+    // never label old code with the new epoch or splice two epochs at a line boundary.
+    const VmCacheNamespace cache_namespace = access.translation_namespace();
     const VmAccessAdmission admission = access.admit_access(pc, byte_count, VmAccessKind::Execute);
     if (!admission) {
       return admission.outcome;
@@ -212,7 +215,6 @@ private:
                               /*report_fault=*/false);
       const bool cache_line = line_admission && line_admission.cacheable &&
                               line_admission.generation == chunk_admission.generation;
-      const VmCacheNamespace cache_namespace = access.cache_namespace();
       Line &line = lines_[(line_address / kLineSize) & (kNumLines - 1)];
 
       if (cache_line && line.tag == line_address && line.cache_namespace == cache_namespace &&
@@ -230,7 +232,7 @@ private:
       } else {
         const uint8_t *line_data = nullptr;
         const VmAccessOutcome outcome =
-            line_for(access, address, chunk_admission.generation, line_data);
+            line_for(access, cache_namespace, address, chunk_admission.generation, line_data);
         if (outcome != VmAccessOutcome::Complete) {
           return outcome;
         }
@@ -238,7 +240,8 @@ private:
       }
       copied += chunk;
     }
-    return VmAccessOutcome::Complete;
+    return cache_namespace == access.translation_namespace() ? VmAccessOutcome::Complete
+                                                             : VmAccessOutcome::Unavailable;
   }
 
 public:
@@ -310,7 +313,7 @@ public:
   bool peek_word(const GpuVmAccess &access, uint64_t pc, uint32_t &word) const {
     const uint64_t addr = pc & ~uint64_t{kLineSize - 1};
     const auto &line = lines_[(addr / kLineSize) & (kNumLines - 1)];
-    if ((pc & 3) || line.tag != addr || line.cache_namespace != access.cache_namespace()) {
+    if ((pc & 3) || line.tag != addr || line.cache_namespace != access.translation_namespace()) {
       return false;
     }
     std::memcpy(&word, bytes_ + byte_offset(pc), sizeof(word));
@@ -356,10 +359,9 @@ private:
     return line_data;
   }
 
-  VmAccessOutcome line_for(const GpuVmAccess &access, uint64_t addr, uint64_t admission_generation,
-                           const uint8_t *&data) {
+  VmAccessOutcome line_for(const GpuVmAccess &access, VmCacheNamespace cache_namespace,
+                           uint64_t addr, uint64_t admission_generation, const uint8_t *&data) {
     const uint64_t line_addr = addr & ~uint64_t{kLineSize - 1};
-    const VmCacheNamespace cache_namespace = access.cache_namespace();
     Line &line = lines_[(line_addr / kLineSize) & (kNumLines - 1)];
     uint8_t *line_data = bytes_ + byte_offset(line_addr);
     if (line.tag == line_addr && line.cache_namespace == cache_namespace &&

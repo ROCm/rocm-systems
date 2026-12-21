@@ -828,8 +828,9 @@ private:
 /// snapshot has independent retirement state and survives root replacement.
 /// Access methods hold a shared revocation lease, allowing an in-flight access
 /// to finish without mixing roots. A same-root process TLB flush can preserve a
-/// synchronous PM4 or SDMA pin. Other invalidations and unregistration revoke both
-/// kinds of snapshot. An admitted kernel dispatch retains a pinned snapshot.
+/// SDMA or translated AQL/PM4 pin once all deferred replies have retired. Pending or
+/// abandoned submissions prevent preservation. Other invalidations and unregistration
+/// revoke both kinds of snapshot. An admitted kernel dispatch retains a pinned snapshot.
 /// Functional instruction fetch without one reuses an ordinary snapshot within
 /// a quantum, checking is_current() before reuse.
 /// Operations on a revoked snapshot report @ref VmAccessOutcome::Revoked,
@@ -888,6 +889,10 @@ public:
   [[nodiscard]] VmCacheNamespace cache_namespace() const {
     return {.address_space = address_space_, .translation_epoch = info_.translation_epoch};
   }
+  /// @brief Page-table generation visible to instruction fetch and synchronous rewalks.
+  /// @details A packet can cross a same-root TLB flush. Its admission epoch and
+  /// data-cache namespace remain fixed so old cache leases cannot cover new mappings.
+  [[nodiscard]] VmCacheNamespace translation_namespace() const;
   /// @brief Retain the exact generation gate for an already prepared effect.
   /// @details A caller must establish its own backing and frontend authority
   /// before taking cache locks. Gate entry then excludes VM retirement during

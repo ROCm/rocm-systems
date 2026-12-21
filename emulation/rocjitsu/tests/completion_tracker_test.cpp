@@ -179,7 +179,8 @@ public:
   static constexpr uint32_t kStartOffset = 32;
   static constexpr uint32_t kEndOffset = 40;
 
-  explicit CompletionFixture(const DispatchObservers *observers = nullptr)
+  explicit CompletionFixture(const DispatchObservers *observers = nullptr,
+                             GpuVm::PinKind kind = GpuVm::PinKind::Transaction)
       : tracker(vm, cus, l2_caches, observers) {
     address_space = vm.register_translated(kProcessId, memory, memory);
     memory->store(kSignal + kValueOffset, uint64_t{1});
@@ -209,7 +210,7 @@ public:
     entry.dispatch_id = 7;
     entry.queue_id = kQueueId;
     entry.address_space = address_space;
-    const std::optional<GpuVmAccess> access = vm.snapshot_pinned(address_space);
+    const std::optional<GpuVmAccess> access = vm.snapshot_pinned(address_space, kind);
     EXPECT_TRUE(access);
     if (access) {
       entry.execution_access = util::IntrusiveSharedPtr<GpuVmAccessSnapshot>::make(*access);
@@ -488,6 +489,65 @@ TEST(CompletionTrackerTest, RootReplacementBeforeFlushCannotPublishOldDispatch) 
   EXPECT_EQ(
       fixture.memory->load<uint64_t>(CompletionFixture::kSignal + CompletionFixture::kValueOffset),
       1u);
+  EXPECT_EQ(fixture.retired, 0u);
+}
+
+TEST(CompletionTrackerTest, RepeatedProcessTlbFlushPublishesAqlCompletionOnce) {
+  constexpr uint64_t kOutput = 0x800;
+  CompletionFixture fixture(nullptr, GpuVm::PinKind::AqlPacket);
+  auto &entry = fixture.queues.front().entries.front();
+  entry.execution_effect_possible = std::make_shared<std::atomic_bool>(true);
+  const std::array output{std::byte{0x6b}};
+  ASSERT_EQ(entry.execution_access->value.write(kOutput, output), VmAccessOutcome::Complete);
+
+  // The first flush retires the ordinary view between maintenance retries.
+  const auto prior = fixture.vm.snapshot(fixture.address_space);
+  ASSERT_TRUE(prior);
+  entry.completion_publication.flush_access =
+      util::IntrusiveSharedPtr<GpuVmAccessSnapshot>::make(*prior);
+  ASSERT_TRUE(fixture.vm.invalidate(fixture.address_space, GpuVm::Invalidation::ProcessTlbFlush));
+  fixture.memory->fail_next(CompletionRetryMemory::Operation::AtomicStore,
+                            CompletionFixture::kMailbox);
+  const auto first = fixture.tracker.drain_completions(fixture.queues);
+  ASSERT_FALSE(first.terminal_fault);
+  ASSERT_TRUE(first.retry_pending);
+  ASSERT_EQ(fixture.memory->successful_compare_exchanges(), 1u);
+  EXPECT_EQ(fixture.retired, 0u);
+
+  // Signal subtraction already committed. Only the mailbox and retirement remain.
+  ASSERT_TRUE(fixture.vm.invalidate(fixture.address_space, GpuVm::Invalidation::ProcessTlbFlush));
+  const auto second = fixture.tracker.drain_completions(fixture.queues);
+  EXPECT_FALSE(second.terminal_fault);
+  EXPECT_FALSE(second.retry_pending);
+  EXPECT_TRUE(fixture.queues.front().entries.empty());
+  EXPECT_EQ(fixture.memory->load<std::byte>(kOutput), output[0]);
+  EXPECT_EQ(fixture.memory->successful_compare_exchanges(), 1u);
+  EXPECT_EQ(fixture.memory->successful_stores(CompletionFixture::kMailbox), 1u);
+  EXPECT_EQ(fixture.interrupts, 1u);
+  EXPECT_EQ(fixture.retired, 1u);
+}
+
+TEST(CompletionTrackerTest, ProcessTlbFlushCannotRetireAqlWithAnOldDirtyLine) {
+  constexpr uint64_t kLine = 0x800;
+  CompletionFixture fixture(nullptr, GpuVm::PinKind::AqlPacket);
+  auto &entry = fixture.queues.front().entries.front();
+  entry.execution_effect_possible = std::make_shared<std::atomic_bool>(true);
+  GpuMemory backing("completion_backing");
+  L2Cache l2("l2");
+  l2.set_backing_memory(&backing);
+  l2.set_gpu_vm(&fixture.vm);
+  fixture.l2_caches.push_back(&l2);
+  std::array<uint8_t, L2Cache::LINE_SIZE> data{};
+  data.fill(0x6b);
+  ASSERT_EQ(l2.writeback_line(kLine, data.data(), 0, 4, Mtype::RW, CompletionFixture::kProcessId),
+            VmAccessOutcome::Complete);
+  ASSERT_TRUE(fixture.vm.invalidate(fixture.address_space, GpuVm::Invalidation::ProcessTlbFlush));
+  ASSERT_TRUE(entry.execution_access->value.is_current());
+  const auto result = fixture.tracker.drain_completions(fixture.queues);
+  ASSERT_TRUE(result.terminal_fault);
+  EXPECT_EQ(result.terminal_fault->outcome, VmAccessOutcome::Revoked);
+  EXPECT_EQ(fixture.memory->load<uint32_t>(kLine), 0u);
+  EXPECT_EQ(fixture.memory->successful_compare_exchanges(), 0u);
   EXPECT_EQ(fixture.retired, 0u);
 }
 
