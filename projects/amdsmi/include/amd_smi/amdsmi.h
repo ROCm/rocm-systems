@@ -1262,9 +1262,12 @@ typedef struct {
   } numa_range[AMDSMI_MAX_NUM_NUMA_NODES];
   uint32_t pending_mp_mode; /**< amdsmi_memory_partition_type_t value of a pending mode
                                  change, or AMDSMI_MEMORY_PARTITION_UNKNOWN if none is
-                                 pending. */
+                                 pending -- including when the installed amdgpu driver
+                                 doesn't report pending state yet. */
   uint32_t pending_action;  /**< amdsmi_memory_partition_pending_action_t value for the
-                                 action required to apply pending_mp_mode. */
+                                 action required to apply pending_mp_mode. Also
+                                 AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE when the
+                                 driver doesn't report pending state yet. */
   uint64_t reserved[10];
 } amdsmi_memory_partition_config_t;
 
@@ -8045,12 +8048,13 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition(amdsmi_processor_handle processo
  *  device's memory partition setting. This function does not allow any concurrent operations.
  *  Device must be idle and have no workloads when performing set partition operations.
  *
- *  On @platform{gpu_bm_linux} AMDGPU driver restart is REQUIRED to complete updating to
- *  the new memory partition setting.
+ *  On @platform{gpu_bm_linux}, applying the new memory partition setting requires either
+ *  an AMDGPU driver restart or, on some platforms, a full system reboot; use
+ *  ::amdsmi_get_gpu_memory_partition_config()'s @p pending_action to determine which.
  *
  *  Requesting the current mode cancels a different mode requested since the driver was
- *  loaded. Older amdgpu drivers ignore that request because of a driver bug, so the next
- *  driver reload still applies the other mode.
+ *  loaded, on amdgpu drivers that support it. Older drivers ignore that request because
+ *  of a driver bug, so the next reload or reboot still applies the other mode.
  *
  *  @param[in] processor_handle Device which to query
  *
@@ -8076,6 +8080,12 @@ amdsmi_status_t amdsmi_set_gpu_memory_partition(amdsmi_processor_handle processo
  *
  *  @platform{gpu_bm_linux} @platform{host} @platform{guest_1vf} @platform{guest_mvf}
  *
+ *  @details On @platform{gpu_bm_linux}, @p config also reports a pending memory partition
+ *  mode change (@p pending_mp_mode) and the action required to apply it (@p pending_action:
+ *  none, driver reload, or system reboot), once the installed amdgpu driver reports one. A
+ *  genuine failure reading that pending state (distinct from the driver simply not
+ *  supporting it) now surfaces as a non-success return instead of being silently absorbed.
+ *
  *  @param[in] processor_handle a processor handle
  *
  *  @param[out] config reference to the memory partition config.
@@ -8100,15 +8110,13 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition_config(amdsmi_processor_handle p
  *  device's memory partition setting. This function does not allow any concurrent operations.
  *  Device must be idle and have no workloads when performing set partition operations.
  *
- *  @details On @platform{gpu_bm_linux} AMDGPU driver restart is REQUIRED to complete updating
- *  to the new memory partition setting.
- *
- *  On @platform{gpu_bm_linux} AMDGPU driver restart is REQUIRED to complete updating to
- *  the new memory partition setting.
+ *  @details On @platform{gpu_bm_linux}, applying the new memory partition setting requires
+ *  either an AMDGPU driver restart or, on some platforms, a full system reboot; use
+ *  ::amdsmi_get_gpu_memory_partition_config()'s @p pending_action to determine which.
  *
  *  Requesting the current mode cancels a different mode requested since the driver was
- *  loaded. Older amdgpu drivers ignore that request because of a driver bug, so the next
- *  driver reload still applies the other mode.
+ *  loaded, on amdgpu drivers that support it. Older drivers ignore that request because
+ *  of a driver bug, so the next reload or reboot still applies the other mode.
  *
  *  @param[in] processor_handle A processor handle
  *

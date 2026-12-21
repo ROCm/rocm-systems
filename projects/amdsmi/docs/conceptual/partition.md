@@ -359,8 +359,9 @@ Changing partition settings has strict requirements:
   while this change is still pending.
 
 ```{warning}
-The memory partition set call alone does not apply the change. Until the driver reloads, the system
-keeps using the old configuration.
+The memory partition set call alone does not apply the change. Until the driver reloads or the
+system reboots (platform-dependent -- see `PENDING_ACTION`), the system keeps using the old
+configuration.
 
 Setting the current memory partition again cancels a pending change. Older amdgpu drivers ignore
 that request because of a driver bug, so the next reload still applies the change; update to an
@@ -528,9 +529,11 @@ struct with:
 - **`numa_range[]`** — per-range entries with `memory_type`, `start`, and `end` addresses,
   describing the physical HBM layout as seen from the current partition context.
 - **`pending_mp_mode`** — the NPS mode a pending (not yet applied) change will switch to, or
-  `AMDSMI_MEMORY_PARTITION_UNKNOWN` if none is pending.
+  `AMDSMI_MEMORY_PARTITION_UNKNOWN` if none is pending -- including when the installed amdgpu
+  driver doesn't report pending state yet (see the warning above).
 - **`pending_action`** — the action required to apply `pending_mp_mode`:
   `AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE`, `..._DRIVER_RELOAD`, or `..._SYSTEM_REBOOT`.
+  Also `..._NONE` when the driver doesn't report pending state yet.
 
 #### Setting partitions by profile index
 

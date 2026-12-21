@@ -2258,7 +2258,10 @@ class AMDSMIHelpers:
             GPUs in the hive to the requested partition mode.
 
             A requested mode stays pending until applied.
-            Requesting the current mode cancels a pending mode.
+            Requesting the current mode cancels a pending mode on amdgpu
+            drivers that support it; older drivers keep the earlier
+            request pending instead -- this command's own output reports
+            which happened.
 
             ******REMINDER******
             Before reloading the driver or rebooting, users MUST quit all GPU
