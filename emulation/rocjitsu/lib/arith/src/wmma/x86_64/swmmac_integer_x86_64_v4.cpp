@@ -8,7 +8,7 @@
 namespace rocjitsu::arith {
 template <int Bits, int K, int Wave>
 void swmmac_integer_x86_64_v4(uint32_t mode, uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, const uint32_t *const *index) {
+                              const uint32_t *const *b, const uint32_t *index) {
   sparse_x86::compute_integer<Bits, K, Wave>(mode, d, a, b, index);
 }
 

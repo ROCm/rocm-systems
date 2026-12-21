@@ -59,7 +59,7 @@ fn prepare<D>(device: &Device, dependencies: D) -> Result<Dispatch<D>, CopyRoute
             handle: GPU_AGENT_BASE + index as u64,
         }
     };
-    Dispatch::new(agent, Arc::from(bytes), dependencies).map_err(CopyRouteFailure::retired)
+    Dispatch::new_copy(agent, bytes, dependencies).map_err(CopyRouteFailure::retired)
 }
 
 /// Translates private queue retirement while preserving operand uncertainty.
@@ -82,7 +82,13 @@ fn work_items(size: u64) -> u32 {
 /// Encodes explicit copy arguments without exposing Rust padding to the GPU.
 fn copy_arguments(destination: u64, source: u64, size: u64) -> ([u8; 28], u32) {
     let mut args = [0; 28];
-    let work_items = work_items(size);
+    // The aligned kernel copies one uint4 per lane. Even the smallest
+    // workgroup has enough lanes to cover the remaining 0..15 bytes.
+    let work_items = work_items(if (destination | source).trailing_zeros() >= 4 {
+        size.div_ceil(16)
+    } else {
+        size
+    });
     args[..8].copy_from_slice(&destination.to_ne_bytes());
     args[8..16].copy_from_slice(&source.to_ne_bytes());
     args[16..24].copy_from_slice(&size.to_ne_bytes());
@@ -129,7 +135,7 @@ pub(crate) fn fill(
     finish(&dispatch.finish(status))
 }
 
-/// Owns reusable staging until the private kernel queue is retired.
+/// Owns staging until every chunk completes or the private queue is retired.
 fn staging(device: &Device, size: usize) -> Result<Dispatch<Allocation>, CopyRouteFailure> {
     let page = rocddi::memory::host::host_page_size()
         .map_err(|error| CopyRouteFailure::retired(map_error(error)))?;

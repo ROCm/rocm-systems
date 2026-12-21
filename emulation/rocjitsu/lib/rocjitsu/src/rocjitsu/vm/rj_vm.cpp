@@ -5,11 +5,14 @@
 
 #include "embedded_schema.h"
 #include "rocjitsu/config/checkpoint.h"
+#include "rocjitsu/config/topology_provider.h"
 #include "rocjitsu/kmd/linux/host_mapping_lock.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
+#include "rocjitsu/kmd/linux/private_kfd_fd.h"
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
 #include "rocjitsu/stats/statistics.h"
+#include "rocjitsu/vm/amdgpu/cu/decoded_instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/legacy_address_space.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/gpu_info.h"
@@ -30,16 +33,19 @@ RJ_DIAGNOSTIC_POP
 #include <cerrno>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 using namespace rocjitsu;
 
 namespace {
 
-void record_statistics_exit(rj_vm_t *vm, const simdojo::ExitStatus &exit) {
+void record_vm_exit(rj_vm_t *vm, const simdojo::ExitStatus &exit) {
+  vm->stop_requested.store(true, std::memory_order_release);
   if (!vm->vm || !vm->vm->statistics())
     return;
   const auto &statistics = vm->vm->statistics();
@@ -61,6 +67,31 @@ void shutdown_plugin_group(rj_vm_t *vm) {
   if (vm && vm->soc && vm->plugin_group_active.exchange(false, std::memory_order_acq_rel)) {
     vm->soc->plugin_group().onShutdown();
   }
+}
+
+Sysfs::PeerLinks peer_discovery(const config::LoadedConfig &loaded, const VirtualMachine &vm,
+                                bool daemon) {
+  if (!loaded.system_graph.explicit_manifest) {
+    return Sysfs::PeerLinks::LegacyXgmi;
+  }
+  const uint64_t n = vm.num_socs();
+  // libhsakmt includes even NoPeerToPeerDMA links in the default VRAM
+  // map. Keep local allocations owner-only unless the manifest opts in.
+  if (!loaded.system_graph.advertise_sdma_peer_links || !daemon ||
+      loaded.exec_mode != simdojo::ExecMode::FUNCTIONAL || n < 2 ||
+      std::ranges::any_of(loaded.devices, [](const auto &dev) { return !dev.num_sdma_engines; })) {
+    return Sysfs::PeerLinks::None;
+  }
+  // Sysfs advertises every peer. The installed projection contains at most
+  // one route per unordered pair, excluding ambiguous and remote paths.
+  const auto routes = vm.peer_routes().routes();
+  if (routes.size() != n * (n - 1) / 2 || !std::ranges::all_of(routes, [](const auto &route) {
+        return route.hop_classes.size() == 1 &&
+               route.hop_classes.front() == config::SystemLinkClass::InfinityFabric;
+      })) {
+    return Sysfs::PeerLinks::None;
+  }
+  return Sysfs::PeerLinks::Pcie;
 }
 
 rj_status_t create_from_loaded(config::LoadedConfig &loaded, rj_vm_mode_t mode, rj_vm_t **handle,
@@ -133,23 +164,29 @@ rj_status_t create_from_loaded(config::LoadedConfig &loaded, rj_vm_mode_t mode, 
 
   if (serve) {
     s->engine->register_as_primary();
-    // Legacy replicated-GPU configs keep their XGMI discovery metadata for
-    // compatibility. Manifest routes can execute local effects through the
-    // VM-owned fabric, but they do not establish native XGMI discovery through
-    // the stock driver. Keep KFD links, hive IDs, and XGMI SDMA counts quiet.
     const bool topology_ready =
         !loaded.devices.empty()
             ? s->vm->driver()->setup_topology(loaded.devices, num_xcds,
-                                              !loaded.system_graph.explicit_manifest,
+                                              peer_discovery(loaded, *s->vm, daemon),
                                               loaded.system_graph.explicit_manifest, loaded.pci)
             : s->vm->driver()->setup_topology(loaded.device, num_xcds, loaded.pci);
-    if (!topology_ready) {
+    // An embedded host needs only the in-memory device table. An
+    // inherited hard file-size limit can prevent writing the topology,
+    // while keeper-backed shared memory still works.
+    if (!topology_ready && (rocjitsu::PrivateKfdFd::observes_replacements() ||
+                            !s->vm->driver()->topology().metadata_limited())) {
       emit_error.emit() << "failed to generate simulated KFD topology";
       return ROCJITSU_STATUS_ERROR;
     }
-    s->vm->driver()->open();
+    // Embedded hosts address processes by ID. They need no synthetic fd,
+    // and their native dup2/dup3 calls bypass our ownership tracking.
+    if (!s->vm->driver()->open_local_process()) {
+      emit_error.emit() << "failed to open simulated KFD process";
+      return ROCJITSU_STATUS_ERROR;
+    }
   }
 
+  s->vm->log_arithmetic_policy();
   s->loaded = std::move(loaded);
   *handle = s.release();
   return ROCJITSU_STATUS_SUCCESS;
@@ -413,7 +450,7 @@ rj_status_t rj_vm_step(rj_vm_t *vm, int *active) {
   const amdgpu::GpuVmAccessBatchGuard::ScopedCache execution_cache;
   bool any_active = vm->engine->step();
   if (!any_active) {
-    record_statistics_exit(vm, vm->engine->last_exit());
+    record_vm_exit(vm, vm->engine->last_exit());
   }
   if (vm->engine->exit_code() != 0) {
     return ROCJITSU_STATUS_ERROR;
@@ -435,8 +472,8 @@ rj_status_t rj_vm_run(rj_vm_t *vm, uint64_t *ticks_executed) {
   const amdgpu::LegacyAddressSpace::ScopedPteCache translation_cache;
   const SimulatedKfd::ScopedIngressCache ingress_cache;
   const amdgpu::GpuVmAccessBatchGuard::ScopedCache execution_cache;
-  auto exit = vm->engine->run();
-  record_statistics_exit(vm, exit);
+  auto exit = vm->engine->run_with_worker_scope<amdgpu::WorkerDecodeCacheScope>();
+  record_vm_exit(vm, exit);
 
   if (ticks_executed) {
     *ticks_executed = exit.tick;
@@ -451,6 +488,12 @@ rj_status_t rj_vm_run(rj_vm_t *vm, uint64_t *ticks_executed) {
 void rocjitsu::request_vm_shutdown(rj_vm_t *vm, const char *reason) {
   if (!vm || !vm->engine)
     return;
+  // A component can stop the engine directly before run() reports its exit.
+  if (vm->stop_requested.exchange(true, std::memory_order_acq_rel) || vm->engine->is_stopping())
+    return;
+  config::drain_topology(std::as_const(*vm->engine).topology());
+  if (vm->engine->is_stopping())
+    return;
   vm->statistics_orderly_stop.store(true, std::memory_order_release);
   vm->engine->request_exit(reason ? reason : "orderly shutdown");
 }
@@ -459,6 +502,7 @@ void rj_vm_request_exit(rj_vm_t *vm, const char *reason) {
   if (!vm || !vm->engine) {
     return;
   }
+  vm->stop_requested.store(true, std::memory_order_release);
   if (vm->vm && vm->vm->statistics())
     vm->vm->statistics()->value.mark_incomplete();
   vm->engine->request_exit(reason ? reason : "shutdown");

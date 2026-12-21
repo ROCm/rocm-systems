@@ -1,5 +1,7 @@
 ---
 stress:
+  Stress_hipMemMixedAllocation_Recovery: *level_stress
+  Stress_hipMemMixedAllocation_InjectedFailure: *level_stress
   Stress_deviceAllocation_malloc_Even: *level_stress
   Stress_deviceAllocation_malloc_Odd: *level_stress
   Stress_deviceAllocation_new_Even: *level_stress
@@ -29,7 +31,9 @@ stress:
   Stress_HMM_OverSubscriptionTst: *level_default
   Stress_hipModuleLoadUnload: *level_default
   Stress_printf_ComplexKernelMultStream: *level_default
-  Stress_printf_ComplexKernelMultStreamMultGpu: *level_default
+  Stress_printf_ComplexKernelMultStreamMultGpu:
+    <<: *level_default
+    tags: [multigpu]
   Stress_printf_ConstStr: *level_default
   Stress_printf_IfElseConditionalStr: *level_default
   Stress_printf_IfConditionalStr: *level_default
@@ -44,7 +48,9 @@ stress:
   Stress_hipStreamCreatePriority_SyncTest: *level_default
   Stress_hipStreamCreateWithFlags_SyncTest: *level_default
   Stress_StreamEnqueue_DifferentThreads: *level_default
-  Stress_StreamEnqueue_DifferentThreads_MultiGPU: *level_default
+  Stress_StreamEnqueue_DifferentThreads_MultiGPU:
+    <<: *level_default
+    tags: [multigpu]
   Stress_hipMalloc_LoopRegressionAllocFreeCycles: *level_default
   Stress_hipMalloc_AllocateAndPoolBuffers: *level_default
   Stress_hipMalloc_Multithreaded_MultiGPU:

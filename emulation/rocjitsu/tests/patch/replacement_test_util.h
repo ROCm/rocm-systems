@@ -7,6 +7,7 @@
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/code/patch/code_object_patcher.h"
 #include "rocjitsu/code/patch/instrumentor.h"
+#include "rocjitsu/code/patch/kernel_text_layout.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/target_registry.h"
@@ -248,6 +249,10 @@ expected_replacement_image(const AmdGpuCodeObject &source,
       const auto *bytes = reinterpret_cast<const uint8_t *>(&*continuation);
       expected_text.insert(expected_text.end(), bytes, bytes + sizeof(*continuation));
     }
+  }
+  // The Instrumentor ends every cave with the compiler's code-end padding.
+  if (append_code_end_padding(expected_text, arch).failed()) {
+    return std::nullopt;
   }
   CodeObjectPatcher expected_patcher(source);
   if (!expected_patcher.replace_text(expected_text)) {

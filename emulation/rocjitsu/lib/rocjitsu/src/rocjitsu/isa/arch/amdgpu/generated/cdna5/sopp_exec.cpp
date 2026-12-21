@@ -8,9 +8,9 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/sopp.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include <algorithm>
@@ -61,9 +61,9 @@ void SRoundModeSopp::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_round_mode(wf.cu().arithmetic_flags(), 0,
-                                           uint16_t(simm16.encoding_value()), &mode);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_round_mode(wf.cu().arithmetic_flags(), 0,
+                                                    uint16_t(simm16.encoding_value()), &mode);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -76,9 +76,9 @@ void SDenormModeSopp::execute_impl(amdgpu::Wavefront &wf) {
   if (wf.instruction_execution_failed()) {
     return;
   }
-  const int status = rj_arith_s_denorm_mode(wf.cu().arithmetic_flags(), 0,
-                                            uint16_t(simm16.encoding_value()), &mode);
-  if (status != RJ_ARITH_SUCCESS) {
+  const int status = rj_internal_arith_s_denorm_mode(wf.cu().arithmetic_flags(), 0,
+                                                     uint16_t(simm16.encoding_value()), &mode);
+  if (status != RJ_INTERNAL_ARITH_SUCCESS) {
     wf.report_instruction_execution_error(
         amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     return;

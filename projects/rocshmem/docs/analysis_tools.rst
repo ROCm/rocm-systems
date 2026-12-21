@@ -80,6 +80,52 @@ change increased register pressure or dropped occupancy for a given kernel.
 
 Results are written to
 ``<parent-of-project>/resource-usage/<gpu>-<config>-<sha1>-vs-<sha2>/``.
+Add ``--call-tree`` to also record, per probe kernel, which device function
+sets its resource usage (see the next section).
+
+Per-function resource usage
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A kernel's register count is the maximum over every function it can reach,
+and its scratch size is its own frame plus the deepest call chain, so the
+per-kernel numbers above do not say *which* device function is responsible.
+``scripts/analysis/resource_call_tree.py`` answers that from the per-function
+resource symbols the AMDGPU backend writes into the assembly. It needs no GPU.
+
+.. code-block:: bash
+
+  T=scripts/analysis/resource_call_tree.py
+
+  # Link one probe kernel per device API (scripts/analysis/probes/) against a
+  # build's librocshmem_device_<arch>.bc with LTO; keeps the assembly, the
+  # code object and (with --save-ir) the post-LTO IR.
+  python3 $T link --build-dir build --arch gfx950 \
+    --probe scripts/analysis/probes/device_api_probe.hip --save-ir --out /tmp/ct
+
+  # Own/total VGPR, AGPR, SGPR and scratch per non-inlined function, and the
+  # chain of calls that sets each kernel's peak.
+  python3 $T tree /tmp/ct/probe.s --kernel putmem
+
+  # Why is uses_dynamic_stack set? Which calls set the recursion flag, and why
+  # LLVM could not prove the callee norecurse (inline asm, llvm.trap, weak or
+  # exported definitions, ...).
+  python3 $T dynstack /tmp/ct/probe.s --ir /tmp/ct/postlto.bc
+
+  # Cost of each layer fully inlined: one generated wrapper kernel per
+  # matching bitcode function (no source changes).
+  python3 $T link --build-dir build --arch gfx950 --export kernels \
+    --layers 'rocshmem::(IPC|GDA|RO)Context::putmem\(' --out /tmp/layers
+
+  # Which source lines and inlined functions use the highest VGPRs of one
+  # function (build with -DROCSHMEM_BITCODE_EXTRA_FLAGS=-gline-tables-only).
+  python3 $T hotspots /tmp/ct/probe.hsaco --function k_putmem
+
+  # Per-kernel before/after, including the function that sets the peak.
+  python3 $T diff /tmp/before/probe.s /tmp/after/probe.s --changed-only
+
+``link --export kernels`` hides every non-kernel symbol, which shows what a
+consumer gets when the library's internals can be internalized by LTO;
+``--export all`` (the default) keeps the bitcode's own symbol visibility.
 
 LTO inlining decisions
 ^^^^^^^^^^^^^^^^^^^^^^

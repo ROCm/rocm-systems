@@ -29,7 +29,9 @@ void ResetArgcheckFakes() {
   g_cudaPtrCheck = DefaultCudaPtrCheck;
 }
 
-ncclResult_t PtrCheck(const void*, const char*, const char*) { return ncclSuccess; }
+ncclResult_t PtrCheck(const void* ptr, const char*, const char*) {
+  return ptr == nullptr ? ncclInvalidArgument : ncclSuccess;
+}
 ncclResult_t CommCheck(struct ncclComm* ptr, const char* opname, const char* ptrname) {
   return g_commCheck(ptr, opname, ptrname);
 }

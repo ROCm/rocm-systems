@@ -32,10 +32,11 @@ class RdciTopologyLinkSubSystem : public RdciSubSystem {
   void process() override;
 
  private:
-  void show_help() const;
+  void show_help() const override;
   enum OPERATIONS {
     TOPOLOGY_UNKNOWN = 0,
     TOPOLOGY_INDEX,
+    TOPOLOGY_HELP,
   } topology_ops_;
   uint32_t group_index_;
   bool is_group_index_set;

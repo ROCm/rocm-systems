@@ -220,10 +220,12 @@ void Device::setupCpuAgent() {
 void Device::checkAtomicSupport() {
   std::vector<amd::Device::LinkAttrType> link_attrs;
   link_attrs.push_back(std::make_pair(LinkAttribute::kLinkAtomicSupport, 0));
+  link_attrs.push_back(std::make_pair(LinkAttribute::kLinkAtomic64Support, 0));
   if (findLinkInfo(cpu_agent_info_->fine_grain_pool, &link_attrs)) {
     if (link_attrs[0].second == 1) {
       info_.pcie_atomics_ = true;
     }
+    info_.pcie_atomics64_ = link_attrs[1].second == 1;
   }
 }
 
@@ -1368,6 +1370,15 @@ bool Device::populateOCLDeviceConstants() {
   }
   assert(maxSdmaWriteMask_ > 0 && "No SDMA engines available for Write");
 
+  // Find SDMA D2D mask (same-device copies, e.g. imported VMM buffers).
+  // Non-fatal: falls back to maxSdmaWriteMask_ via GetSdmaD2DMask() == 0.
+  if (HSA_STATUS_SUCCESS !=
+      Hsa::memory_copy_engine_status(getBackendDevice(), getBackendDevice(), &maxSdmaD2DMask_)) {
+    maxSdmaD2DMask_ = 0;
+    ClPrint(amd::LOG_INFO, amd::LOG_INIT,
+            "D2D SDMA engine query failed; blit-kernel heuristic will use write mask");
+  }
+
   info_.localMemSizePerCU_ = group_segment_size;
   info_.localMemSize_ = group_segment_size;
 
@@ -1881,6 +1892,14 @@ bool Device::populateOCLDeviceConstants() {
     LogError("HSA_AMD_AGENT_INFO_PM4_EMULATION query failed.");
   }
 
+  // A WDDM adapter (Windows, or WSL via librocdxg) has a LUID; KFD leaves it zero (see the
+  // node-mask logic above). Behind WDDM every doorbell is a D3DKMTSubmitCommandToHwQueue
+  // round trip, so a WSL build, although IS_LINUX, must batch like Windows does.
+  doorbell_cheap_ = IS_LINUX && (info_.luidLowPart_ == 0) && (info_.luidHighPart_ == 0);
+  ClPrint(amd::LOG_INFO, amd::LOG_INIT, "AQL doorbell is %s",
+          doorbell_cheap_ ? "an MMIO store (ring every dispatch)"
+                          : "a KMD submit (batched by DEBUG_CLR_DOORBELL_SKIP)");
+
   info_.hasExpertSchedMode_ = false;
   if (HSA_STATUS_SUCCESS !=
       Hsa::agent_get_info(bkendDevice_,
@@ -1983,7 +2002,8 @@ void Device::ResolveCpFirmwareCaps() {
       // by a runtime that does not report the AQL extension. A profiler tool hands packet
       // completion signals to ROCr, which rejects a hinted handle.
       signal_hints_.store(
-          hsa_flag_isset64(aql_extensions, HSA_AMD_AQL_PROPERTY_SIGNAL_HINTS) &&
+          DEBUG_CLR_SIGNAL_HINTS &&
+              hsa_flag_isset64(aql_extensions, HSA_AMD_AQL_PROPERTY_SIGNAL_HINTS) &&
               !amd::activity_prof::tool_attached.load(std::memory_order_relaxed),
           std::memory_order_relaxed);
     }
@@ -4141,6 +4161,38 @@ bool Device::findLinkInfo(const amd::Device& other_device, std::vector<LinkAttrT
   return findLinkInfo((static_cast<const roc::Device*>(&other_device))->gpuvm_segment_, link_attrs);
 }
 
+bool Device::HasAtomics64Link(amd::Memory& memory) {
+  // The allocating device's view caches the agent that owns the pages, a peer for IPC imports
+  const auto* dev_mem = static_cast<const roc::Memory*>(
+      memory.getDeviceMemory(*memory.getContext().devices()[0], false));
+  if (dev_mem == nullptr) {
+    return true;
+  }
+  const hsa_agent_t owner = dev_mem->getOwningAgent();
+  hsa_device_type_t owner_type = HSA_DEVICE_TYPE_CPU;
+  if (owner.handle == bkendDevice_.handle || owner.handle == 0 ||
+      Hsa::agent_get_info(owner, HSA_AGENT_INFO_DEVICE, &owner_type) != HSA_STATUS_SUCCESS ||
+      owner_type != HSA_DEVICE_TYPE_GPU) {
+    return true;
+  }
+  // The owner may be a GPU this process doesn't expose as a device, so go by its memory pool
+  hsa_amd_memory_pool_t pool = {};
+  Hsa::agent_iterate_memory_pools(
+      owner,
+      [](hsa_amd_memory_pool_t candidate, void* data) {
+        hsa_region_segment_t segment = HSA_REGION_SEGMENT_READONLY;
+        Hsa::memory_pool_get_info(candidate, HSA_AMD_MEMORY_POOL_INFO_SEGMENT, &segment);
+        if (segment != HSA_REGION_SEGMENT_GLOBAL) {
+          return HSA_STATUS_SUCCESS;
+        }
+        *static_cast<hsa_amd_memory_pool_t*>(data) = candidate;
+        return HSA_STATUS_INFO_BREAK;
+      },
+      &pool);
+  std::vector<LinkAttrType> attrs{{kLinkAtomic64Support, 0}};
+  return findLinkInfo(pool, &attrs) && attrs[0].second == 1;
+}
+
 bool Device::findLinkInfo(const hsa_amd_memory_pool_t& pool,
                           std::vector<LinkAttrType>* link_attrs) {
   if ((!pool.handle) || (link_attrs == nullptr)) {
@@ -4182,7 +4234,8 @@ bool Device::findLinkInfo(const hsa_amd_memory_pool_t& pool,
           link_attr.second = 0;
           break;
         }
-        case kLinkAtomicSupport: {
+        case kLinkAtomicSupport:
+        case kLinkAtomic64Support: {
           // atomic support if its on the same agent
           link_attr.second = 1;
           break;
@@ -4238,6 +4291,10 @@ bool Device::findLinkInfo(const hsa_amd_memory_pool_t& pool,
         // if either of the atomic is supported
         link_attr.second = static_cast<int32_t>(link_info[0].atomic_support_64bit ||
                                                 link_info[0].atomic_support_32bit);
+        break;
+      }
+      case kLinkAtomic64Support: {
+        link_attr.second = static_cast<int32_t>(link_info[0].atomic_support_64bit);
         break;
       }
       default: {
@@ -4661,6 +4718,12 @@ void Device::ApplyHwEventPatches(const std::vector<HwEventPatch>& patches,
       ps->binary_use_ = true;
       auto* pkt = reinterpret_cast<hsa_barrier_and_packet_t*>(raw);
       pkt->completion_signal = ps->PacketHandle(profiled);
+      // Captured with no completion signal, the metadata says event_id 0. Pooled signals
+      // differ from launch to launch.
+      if (patch.flat_metadata != nullptr) {
+        memcpy(patch.flat_metadata + kMetadataEventIdOffset, &ps->event_id_,
+               sizeof(ps->event_id_));
+      }
 
       // Prepare this signal for profiling. The dispatch path assigns this
       // launch's slot only when the actual carrier is a kernel dispatch.
@@ -4716,10 +4779,15 @@ bool Device::IsValidAllocation(const void* dev_ptr, size_t size, hsa_amd_pointer
   }
 
   if (ptr_info->type != HSA_EXT_POINTER_TYPE_UNKNOWN) {
-    if ((size != 0) &&
-        (static_cast<size_t>(reinterpret_cast<const_address>(dev_ptr) -
-                             reinterpret_cast<const_address>(ptr_info->agentBaseAddress)) > size)) {
-      return false;
+    if (size != 0) {
+      const auto addr = reinterpret_cast<uintptr_t>(dev_ptr);
+      // ROCr can report only a host base for SVM allocations.
+      const auto base = reinterpret_cast<uintptr_t>(
+          ptr_info->agentBaseAddress ? ptr_info->agentBaseAddress : ptr_info->hostBaseAddress);
+      if (base == 0 || addr < base || addr - base > ptr_info->sizeInBytes ||
+          size > ptr_info->sizeInBytes - (addr - base)) {
+        return false;
+      }
     }
     return true;
   }
@@ -4763,10 +4831,8 @@ uint32_t Device::SdmaEngineAllocator::AllocateEngine(VirtualGPU* vgpu, HwQueueEn
                                                       hsa_agent_t peerAgent, hsa_agent_t copyAgent) {
   std::scoped_lock lock(lock_);
 
-  // Get valid engine mask based on operation type (read vs write)
-  uint32_t validEngineMask = (engine_type == HwQueueEngine::SdmaD2H)
-                              ? device_.maxSdmaReadMask_
-                              : device_.maxSdmaWriteMask_;
+  // Get valid engine mask based on operation type (read, write, or D2D)
+  uint32_t validEngineMask = device_.GetSdmaValidMask(engine_type);
 
   // Query HSA for engine status and preferences
   uint32_t freeEngineMask = 0;

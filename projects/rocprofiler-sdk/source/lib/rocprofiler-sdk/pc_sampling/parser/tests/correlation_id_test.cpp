@@ -475,3 +475,40 @@ TEST(pcs_parser, multi_buffer)
     pcs_parser_multi_buffer<rocprofiler_pc_sampling_record_host_trap_v0_t>();
     pcs_parser_multi_buffer<rocprofiler_pc_sampling_record_stochastic_v0_t>();
 }
+
+TEST(pcs_parser, correlation_cache_after_failed_lookup)
+{
+    auto map = Parser::CorrelationMap{};
+
+    auto pkt                    = dispatch_pkt_id_t{};
+    pkt.device                  = device_handle{.handle = 1};
+    pkt.doorbell_id             = 8;
+    pkt.queue_size              = 64;
+    pkt.write_index             = 3;
+    pkt.dispatch_id             = 100;
+    pkt.correlation_id.internal = 1;
+    map.newDispatch(pkt);
+
+    auto trap = Parser::CorrelationMap::trap_correlation_id(
+        pkt.doorbell_id, pkt.write_index, pkt.queue_size);
+    EXPECT_EQ(map.get(pkt.device, trap).correlation_id.internal, 1u);
+
+    // the queue wraps: a new dispatch reuses the same trap id
+    auto wrapped                    = pkt;
+    wrapped.write_index             = pkt.write_index + pkt.queue_size;
+    wrapped.dispatch_id             = 200;
+    wrapped.correlation_id.internal = 2;
+    map.newDispatch(wrapped);
+
+    // a failed lookup on the same thread must not leave a stale cache entry
+    auto unmapped = Parser::CorrelationMap::trap_correlation_id(
+        pkt.doorbell_id, pkt.write_index + 1, pkt.queue_size);
+    EXPECT_THROW(map.get(pkt.device, unmapped), std::out_of_range);
+    EXPECT_EQ(map.get(pkt.device, trap).correlation_id.internal, 2u);
+    EXPECT_EQ(map.get(pkt.device, trap).dispatch_id, 200u);
+
+    // after forget() the id is unknown again, even right after a failed lookup
+    map.forget(wrapped);
+    EXPECT_THROW(map.get(pkt.device, unmapped), std::out_of_range);
+    EXPECT_THROW(map.get(pkt.device, trap), std::out_of_range);
+}

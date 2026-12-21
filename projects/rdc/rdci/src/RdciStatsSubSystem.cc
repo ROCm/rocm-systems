@@ -44,8 +44,6 @@ RdciStatsSubSystem::RdciStatsSubSystem() {}
 RdciStatsSubSystem::~RdciStatsSubSystem() {}
 
 void RdciStatsSubSystem::parse_cmd_opts(int argc, char** argv) {
-  const int HOST_OPTIONS = 1000;
-  const int JSON_OPTIONS = 1001;
   const struct option long_options[] = {{"host", required_argument, nullptr, HOST_OPTIONS},
                                         {"help", optional_argument, nullptr, 'h'},
                                         {"unauth", optional_argument, nullptr, 'u'},
@@ -65,28 +63,15 @@ void RdciStatsSubSystem::parse_cmd_opts(int argc, char** argv) {
 
   while ((opt = getopt_long(argc, argv, "huvas:x:j:r:g:", long_options, &option_index)) != -1) {
     switch (opt) {
-      case HOST_OPTIONS:
-        ip_port_ = optarg;
-        break;
-      case JSON_OPTIONS:
-        set_json_output(true);
-        break;
       case 'h':
         stats_ops_ = STATS_HELP;
         return;
-      case 'u':
-        use_auth_ = false;
-        break;
       case 's':
         stats_ops_ = STATS_START_RECORDING;
         job_id_ = optarg;
         break;
       case 'g':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The group id needs to be a number");
-        }
-        group_id_ = std::stoi(optarg);
+        group_id_ = number_arg("The group id needs to be a number");
         is_group_id_set = true;
         break;
       case 'x':
@@ -108,8 +93,7 @@ void RdciStatsSubSystem::parse_cmd_opts(int argc, char** argv) {
         stats_ops_ = STATS_REMOVE_ALL;
         break;
       default:
-        show_help();
-        throw RdcException(RDC_ST_BAD_PARAMETER, "Unknown command line options");
+        parse_common_opt(opt);
     }
   }
 
@@ -317,8 +301,8 @@ void RdciStatsSubSystem::process() {
         std::ostringstream oss;
         oss << "PID: " << pr.pid << ", Start: " << pr.start_time / 1000
             << ", End: " << pr.stop_time / 1000;
-        std::cout << "| " << std::setw(33) << std::left << pr.process_name << "| " << oss.str()
-                  << "\n";
+        std::cout << "| " << std::setw(33) << std::left << rdc_escape_text(pr.process_name, false)
+                  << "| " << oss.str() << "\n";
       }
       std::cout << "+----------------------------------+------------------------------------\n";
     } else {
@@ -328,7 +312,7 @@ void RdciStatsSubSystem::process() {
         auto& pr = job_info.processes[p];
         std::cout << (p ? "," : "") << "{"
                   << "\"pid\":" << pr.pid << ","
-                  << "\"process_name\":\"" << pr.process_name << "\","
+                  << "\"process_name\":\"" << rdc_escape_text(pr.process_name, true) << "\","
                   << "\"start_time\":" << pr.start_time / 1000 << ","
                   << "\"stop_time\":" << pr.stop_time / 1000 << "}";
       }

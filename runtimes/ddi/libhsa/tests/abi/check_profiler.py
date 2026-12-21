@@ -78,12 +78,17 @@ def exercise_timeout(
     assert tool.test_count(4) == 2 and tool.test_count(2) == 2
     assert tool.test_count(7) == 2 and tool.test_count(8) == 2
     assert tool.test_count(9) == 0, "legacy unload lost cleanup admission after reinit"
+    assert tool.test_retained_tables(), "retained table changed after legacy unload"
     print(f"profiler {stage} drain timeout: retry and reinitialization passed")
     return 0
 
 
 def exercise(
-    library: Path, fixture: Path, failure: bool, timeout_stage: str | None
+    library: Path,
+    fixture: Path,
+    failure: bool,
+    timeout_stage: str | None,
+    rejection: str | None,
 ) -> int:
     tool = ctypes.CDLL(str(fixture))
     hsa = ctypes.CDLL(str(library))
@@ -95,6 +100,10 @@ def exercise(
     tool.test_update.restype = ctypes.c_uint32
     tool.test_count.argtypes = [ctypes.c_uint32]
     tool.test_count.restype = ctypes.c_uint32
+    if rejection:
+        tool.test_reject_legacy.argtypes = [ctypes.c_bool]
+        tool.test_reject_legacy.restype = None
+        tool.test_reject_legacy(rejection == "invalid")
     initialized = hsa.hsa_init()
     if initialized:
         print(f"SKIP: native CPU-only HSA initialization returned {initialized:#x}")
@@ -106,6 +115,18 @@ def exercise(
         return status, value.value
 
     assert query() == (0, 111), query()
+    assert tool.test_update(3) == 6, "failed updater unexpectedly succeeded"
+    assert query() == (0, 111), "failed updater changed live dispatch"
+    if rejection:
+        assert tool.test_count(7) == 1, "duplicate tool loaded more than once"
+        assert tool.test_count(10), "missing tool name was not reported intact"
+        assert hsa.hsa_shut_down() == 0
+        # Only a successful OnLoad earns OnUnload, even when slot validation
+        # prevents publication. Both staging tables remain readable.
+        assert tool.test_count(8) == int(rejection == "invalid")
+        assert tool.test_retained_tables()
+        print(f"legacy {rejection} edit rolled back with expected unload count")
+        return 0
     if timeout_stage is not None:
         return exercise_timeout(hsa, tool, query, timeout_stage)
     if failure:
@@ -169,6 +190,7 @@ def exercise(
         assert tool.test_count(0) == 1
         assert tool.test_count(1) == generation
         assert tool.test_count(2) == generation + 1
+    assert tool.test_retained_tables(), "retained table changed across generations"
     print("profiler publication: concurrent reads, staged update, shutdown fence, 24 generations passed")
     return 0
 
@@ -180,10 +202,15 @@ def main() -> int:
     parser.add_argument("--fixture", type=Path)
     parser.add_argument("--failure", action="store_true")
     parser.add_argument("--timeout", choices=("ordinary", "cleanup"))
+    parser.add_argument("--reject", choices=("decline", "invalid"))
     args = parser.parse_args()
     if args.fixture:
         return exercise(
-            args.library.resolve(), args.fixture.resolve(), args.failure, args.timeout
+            args.library.resolve(),
+            args.fixture.resolve(),
+            args.failure,
+            args.timeout,
+            args.reject,
         )
     source = Path(__file__).resolve().parent
     headers = source.parents[3] / "api-headers" / "include"
@@ -202,11 +229,16 @@ def main() -> int:
             ["--failure"],
             ["--timeout", "ordinary"],
             ["--timeout", "cleanup"],
+            ["--reject", "decline"],
+            ["--reject", "invalid"],
         )
         for suffix in scenarios:
             child_env = env.copy()
-            if "--timeout" in suffix:
-                child_env["HSA_TOOLS_LIB"] = str(fixture)
+            if "--timeout" in suffix or "--reject" in suffix:
+                names = f'"{fixture}"'
+                if "--reject" in suffix:
+                    names = f'"/dev/null/missing tool.so" {names} {names}'
+                child_env["HSA_TOOLS_LIB"] = names
                 child_env["HSA_TOOLS_ROCPROFILER_V1_TOOLS"] = "1"
             result = subprocess.run(
                 command + suffix, env=child_env, timeout=30, check=False

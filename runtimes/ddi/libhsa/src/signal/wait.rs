@@ -133,7 +133,7 @@ pub(crate) unsafe fn signal_wait(
             // generation teardown while the slot is read.
             (
                 generation,
-                unsafe { with_public_signal(signal, |slot| slot.value.load(order)) }.unwrap_or(0),
+                unsafe { with_signal(signal, |slot| slot.value.load(order)) }.unwrap_or(0),
             )
         };
         if condition_met(condition, observed, compare_value) {

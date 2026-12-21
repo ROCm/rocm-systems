@@ -16,7 +16,7 @@
 
 namespace {
 using rocjitsu::arith::test::Registers;
-using Call = decltype(&rj_arith_v_fma_mix_f32_bf16_w32);
+using Call = decltype(&rj_internal_arith_v_fma_mix_f32_bf16_w32);
 
 // Compare a Loose result at destination precision and retain the unselected BF16 half.
 void expect_loose(uint32_t actual, uint32_t expected, uint32_t original, int kind) {
@@ -24,7 +24,8 @@ void expect_loose(uint32_t actual, uint32_t expected, uint32_t original, int kin
   const uint32_t actual_bits = kind ? ((actual >> shift) & 0xffffU) << 16 : actual;
   const uint32_t expected_bits = kind ? ((expected >> shift) & 0xffffU) << 16 : expected;
   rocjitsu::arith::test::expect_f32(actual_bits, std::bit_cast<float>(expected_bits),
-                                    RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-40, /*rtol=*/1e-2);
+                                    RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-40,
+                                    /*rtol=*/1e-2);
   if (kind) {
     const uint32_t keep = kind == 1 ? 0xffff0000U : 0xffffU;
     EXPECT_EQ(actual & keep, original & keep);
@@ -60,17 +61,19 @@ void check(Call call, int kind) {
         }
         auto output = input;
         uint32_t status = 0x80000000;
-        const int result = call(cpu | semantics | (uint64_t(rounding) << 24), ~0U, 0, output.v + 3,
-                                input.v, input.v + 1, input.v + 2, &status);
-        const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                            semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
-        EXPECT_EQ(result, strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
+        const int result = call(cpu | semantics | (uint64_t(rounding) << 24), ~0U, 0, output.v[3],
+                                input.v[0], input.v[1], input.v[2], &status);
+        const bool strict =
+            semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+            semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+        EXPECT_EQ(result, strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                                 : RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(status, 0x80000000U);
         for (int lane = 0; lane < 32; ++lane) {
           const auto &g = goldens[lane % 6];
           uint32_t expected = std::bit_cast<uint32_t>(std::fma(
               std::bit_cast<float>(g.a), std::bit_cast<float>(g.b), std::bit_cast<float>(g.c)));
-          const bool loose = !strict && semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY;
+          const bool loose = !strict;
           if (kind) {
             const auto bits = g.result[loose ? 0 : rounding];
             expected = kind == 1 ? 0x12340000U | bits : (uint32_t(bits) << 16) | 0x5678U;
@@ -98,29 +101,29 @@ void check(Call call, int kind) {
     }
     const uint32_t mode =
         (uint32_t(random()) >> 15) &
-        (RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C | RJ_ARITH_ALU_ABS_A |
-         RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C | RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_HIGH_A |
-         RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_C | RJ_ARITH_MIX_BF16_A | RJ_ARITH_MIX_BF16_B |
-         RJ_ARITH_MIX_BF16_C);
+        (RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B | RJ_INTERNAL_ARITH_ALU_NEG_C |
+         RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_ABS_C |
+         RJ_INTERNAL_ARITH_ALU_CLAMP | RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_B |
+         RJ_INTERNAL_ARITH_ALU_HIGH_C | RJ_INTERNAL_ARITH_MIX_BF16_A |
+         RJ_INTERNAL_ARITH_MIX_BF16_B | RJ_INTERNAL_ARITH_MIX_BF16_C);
     const int aliasing_offset = sample % 4;
     const uint32_t exec_mask = sample & 1 ? 0xa5a55a5aU : ~0U;
-    const uint64_t semantics =
-        sample & 4 ? RJ_ARITH_SEMANTICS_COMPATIBILITY : RJ_ARITH_SEMANTICS_LOOSE;
+    const uint64_t semantics = sample & 4 ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
+                                          : RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
     const uint64_t flags = semantics | (uint64_t((sample / 8) % 4) << 24);
     auto expected = input;
-    ASSERT_EQ(call(flags, exec_mask, mode, expected.v + aliasing_offset, expected.v, expected.v + 1,
-                   expected.v + 2, nullptr),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(call(flags, exec_mask, mode, expected.v[aliasing_offset], expected.v[0],
+                   expected.v[1], expected.v[2], nullptr),
+              RJ_INTERNAL_ARITH_SUCCESS);
     for (auto cpu : cpus) {
       SCOPED_TRACE(::testing::Message() << sample << '/' << cpu);
       auto output = input;
-      ASSERT_EQ(call(flags | cpu, exec_mask, mode, output.v + aliasing_offset, output.v,
-                     output.v + 1, output.v + 2, nullptr),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(call(flags | cpu, exec_mask, mode, output.v[aliasing_offset], output.v[0],
+                     output.v[1], output.v[2], nullptr),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (int reg = 0; reg < 4; ++reg) {
         for (int lane = 0; lane < 32; ++lane) {
-          if (semantics == RJ_ARITH_SEMANTICS_LOOSE && reg == aliasing_offset &&
-              ((exec_mask >> lane) & 1)) {
+          if (reg == aliasing_offset && ((exec_mask >> lane) & 1)) {
             expect_loose(output.v[reg][lane], expected.v[reg][lane], input.v[reg][lane], kind);
           } else {
             EXPECT_EQ(output.v[reg][lane], expected.v[reg][lane]);
@@ -136,13 +139,15 @@ void check(Call call, int kind) {
       [&](uint64_t flags, uint64_t mode) {
         return call(flags, 0, mode, nullptr, nullptr, nullptr, nullptr, nullptr);
       },
-      RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C | RJ_ARITH_ALU_ABS_A |
-          RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_ABS_C | RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_HIGH_A |
-          RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_C | RJ_ARITH_MIX_BF16_A | RJ_ARITH_MIX_BF16_B |
-          RJ_ARITH_MIX_BF16_C);
+      RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_NEG_B | RJ_INTERNAL_ARITH_ALU_NEG_C |
+          RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_ABS_C |
+          RJ_INTERNAL_ARITH_ALU_CLAMP | RJ_INTERNAL_ARITH_ALU_HIGH_A |
+          RJ_INTERNAL_ARITH_ALU_HIGH_B | RJ_INTERNAL_ARITH_ALU_HIGH_C |
+          RJ_INTERNAL_ARITH_MIX_BF16_A | RJ_INTERNAL_ARITH_MIX_BF16_B |
+          RJ_INTERNAL_ARITH_MIX_BF16_C);
 }
 } // namespace
 
-TEST(FmaMixBf16, Float) { check(rj_arith_v_fma_mix_f32_bf16_w32, 0); }
-TEST(FmaMixBf16, Low) { check(rj_arith_v_fma_mixlo_bf16_w32, 1); }
-TEST(FmaMixBf16, High) { check(rj_arith_v_fma_mixhi_bf16_w32, 2); }
+TEST(FmaMixBf16, Float) { check(rj_internal_arith_v_fma_mix_f32_bf16_w32, 0); }
+TEST(FmaMixBf16, Low) { check(rj_internal_arith_v_fma_mixlo_bf16_w32, 1); }
+TEST(FmaMixBf16, High) { check(rj_internal_arith_v_fma_mixhi_bf16_w32, 2); }
