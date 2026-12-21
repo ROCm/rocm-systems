@@ -78,42 +78,54 @@ struct Agents {
   std::string_view target;
 };
 
-Agents agents(std::string_view target) {
-  Agents found{{}, {}, target};
-  hsa_iterate_agents(
-      [](hsa_agent_t agent, void *data) {
-        auto &result = *static_cast<Agents *>(data);
-        hsa_device_type_t type{};
-        if (hsa_agent_get_info(agent, HSA_AGENT_INFO_DEVICE, &type) != HSA_STATUS_SUCCESS) {
-          return HSA_STATUS_SUCCESS;
-        }
-        if (type == HSA_DEVICE_TYPE_CPU) {
-          result.cpu = agent;
-        }
-        if (type == HSA_DEVICE_TYPE_GPU) {
-          hsa_isa_t isa{};
-          uint32_t bytes = 0;
-          if (hsa_agent_get_info(agent, HSA_AGENT_INFO_ISA, &isa) == HSA_STATUS_SUCCESS &&
-              hsa_isa_get_info_alt(isa, HSA_ISA_INFO_NAME_LENGTH, &bytes) == HSA_STATUS_SUCCESS &&
-              bytes > 0 && bytes <= 256) {
-            std::array<char, 256> name{};
-            if (hsa_isa_get_info_alt(isa, HSA_ISA_INFO_NAME, name.data()) == HSA_STATUS_SUCCESS) {
-              std::string_view identity(name.data());
-              constexpr std::string_view prefix = "amdgcn-amd-amdhsa--";
-              if (identity.starts_with(prefix)) {
-                identity.remove_prefix(prefix.size());
-                identity = identity.substr(0, identity.find(':'));
-                if (identity == result.target) {
-                  result.gpu = agent;
-                }
-              }
-            }
-          }
-        }
-        return HSA_STATUS_SUCCESS;
-      },
-      &found);
-  return found;
+hsa_status_t inspect_agent(hsa_agent_t agent, void *data) {
+  Agents &found = *static_cast<Agents *>(data);
+  hsa_device_type_t type = {};
+  hsa_status_t status = hsa_agent_get_info(agent, HSA_AGENT_INFO_DEVICE, &type);
+  if (status != HSA_STATUS_SUCCESS)
+    return status;
+  if (type == HSA_DEVICE_TYPE_CPU)
+    found.cpu = agent;
+  if (type != HSA_DEVICE_TYPE_GPU)
+    return HSA_STATUS_SUCCESS;
+
+  hsa_isa_t isa = {};
+  status = hsa_agent_get_info(agent, HSA_AGENT_INFO_ISA, &isa);
+  if (status != HSA_STATUS_SUCCESS)
+    return status;
+  uint32_t bytes = 0;
+  status = hsa_isa_get_info_alt(isa, HSA_ISA_INFO_NAME_LENGTH, &bytes);
+  if (status != HSA_STATUS_SUCCESS)
+    return status;
+  std::array<char, 256> name = {};
+  if (bytes == 0 || bytes > name.size())
+    return HSA_STATUS_ERROR;
+  status = hsa_isa_get_info_alt(isa, HSA_ISA_INFO_NAME, name.data());
+  if (status != HSA_STATUS_SUCCESS)
+    return status;
+
+  std::string_view identity(name.data(), bytes);
+  if (identity.back() == '\0')
+    identity.remove_suffix(1);
+  constexpr std::string_view prefix = "amdgcn-amd-amdhsa--";
+  if (!identity.starts_with(prefix) || identity.find('\0') != std::string_view::npos)
+    return HSA_STATUS_ERROR;
+  identity.remove_prefix(prefix.size());
+  identity = identity.substr(0, identity.find(':'));
+  if (identity.empty())
+    return HSA_STATUS_ERROR;
+  if (identity == found.target)
+    found.gpu = agent;
+  return HSA_STATUS_SUCCESS;
+}
+
+int find_agents(Agents &found) {
+  const hsa_status_t status = hsa_iterate_agents(inspect_agent, &found);
+  if (status != HSA_STATUS_SUCCESS) {
+    std::cerr << "HSA agent discovery failed with status " << status << '\n';
+    return 3;
+  }
+  return found.cpu.handle && found.gpu.handle ? 0 : 77;
 }
 
 hsa_amd_memory_pool_t fine_pool(hsa_agent_t cpu) {
@@ -166,9 +178,48 @@ constexpr uint32_t async_expected_word(uint32_t word, bool from_lds) {
 }
 
 int run(int argc, char **argv) {
+  if (argc > 1 && std::string_view(argv[1]) == "--probe-target") {
+    const bool uuid_requested = argc == 4 && std::string_view(argv[3]) == "--uuid";
+    if (argc != 3 && !uuid_requested) {
+      return 3;
+    }
+    const rocjitsu::consan::TargetProfile *profile =
+        rocjitsu::consan::target_profile(std::string_view(argv[2]));
+    if (profile == nullptr) {
+      return 3;
+    }
+    if (hsa_init() != HSA_STATUS_SUCCESS) {
+      return 77;
+    }
+    Agents hardware = {.target = profile->name};
+    const int discovery = find_agents(hardware);
+    if (discovery != 0) {
+      (void)hsa_shut_down();
+      return discovery;
+    }
+    if (!uuid_requested) {
+      (void)hsa_shut_down();
+      return 0;
+    }
+    std::array<char, 21> uuid = {};
+    const hsa_status_t queried = hsa_agent_get_info(
+        hardware.gpu, static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_UUID), uuid.data());
+    (void)hsa_shut_down();
+    const std::string_view identity(uuid.data(), uuid.size() - 1);
+    if (queried != HSA_STATUS_SUCCESS || uuid.back() != '\0' || !identity.starts_with("GPU-") ||
+        !std::ranges::all_of(identity.substr(4), [](char digit) {
+          return (digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f') ||
+                 (digit >= 'A' && digit <= 'F');
+        })) {
+      return 3;
+    }
+    std::cout << identity << '\n';
+    return 0;
+  }
   if (argc < 5) {
     std::cerr
-        << "Usage: consan_hsa_runner ORIGINAL ENTRY LAUNCHES MODE "
+        << "Usage: consan_hsa_runner --probe-target TARGET [--uuid]\n"
+           "       consan_hsa_runner ORIGINAL ENTRY LAUNCHES MODE "
            "[--baseline] [--application-dispatch] "
            "[--bad-geometry] [--profiling] [--reuse-signal] [--target GPU] [--wave-size N] "
            "[--threads N] [--test-statistics] [--batch-barrier-and|--batch-barrier-or] "
@@ -356,7 +407,8 @@ int run(int argc, char **argv) {
   if (hsa_init() != HSA_STATUS_SUCCESS) {
     return 77;
   }
-  const Agents hardware = agents(target);
+  Agents hardware = {.target = target};
+  const int discovery = find_agents(hardware);
   void *plugin = nullptr;
   rj_consan_finish_fn finish = nullptr;
   rj_consan_drain_fn drain = nullptr;
@@ -383,7 +435,7 @@ int run(int argc, char **argv) {
       return 3;
     }
   }
-  if (!hardware.cpu.handle || !hardware.gpu.handle) {
+  if (discovery != 0) {
     if (finish) {
       (void)finish();
     }
@@ -391,7 +443,7 @@ int run(int argc, char **argv) {
     if (plugin) {
       ::dlclose(plugin);
     }
-    return 77;
+    return discovery;
   }
 
   hsa_executable_t executable{};
