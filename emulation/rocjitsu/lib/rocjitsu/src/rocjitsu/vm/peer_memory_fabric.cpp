@@ -535,6 +535,11 @@ bool PeerMemoryFabric::allows_functional_atomic(uint32_t requester_gpu_id,
   return state_->accepting;
 }
 
+bool PeerMemoryFabric::allows_snooped_peer_access(uint32_t requester_gpu_id,
+                                                  uint32_t owner_gpu_id) const {
+  return !coherence_domains_.empty() && allows_functional_atomic(requester_gpu_id, owner_gpu_id);
+}
+
 void PeerMemoryFabric::publish_peer_atomic_write(uint64_t owner_offset, size_t size) const {
   // Like ordinary VFIO peer effects, cover every retained domain. GPU
   // IDs do not index this vector. Publishing a line epoch takes no cache

@@ -898,6 +898,7 @@ VmAccessOutcome GpuVmAccess::validate_deferred_system_span(uint64_t gpu_va, uint
                  translated.translation.contiguous_bytes == selected.contiguous_bytes &&
                  translated.translation.mtype == selected.mtype &&
                  translated.translation.gfx_pte_mtype == selected.gfx_pte_mtype &&
+                 translated.translation.snooped_peer_access == selected.snooped_peer_access &&
                  translated.translation.permissions == selected.permissions
              ? VmAccessOutcome::Complete
              : VmAccessOutcome::Revoked;
@@ -2132,6 +2133,9 @@ VmTranslationResult GfxPageTableTranslator::translate(uint64_t address, std::siz
                   .contiguous_bytes = page_bytes - page_offset,
                   .mtype = gfx_mtype(type),
                   .gfx_pte_mtype = type,
+                  .snooped_peer_access = config_.allows_snooped_peer &&
+                                         entry_domain == VmMemoryDomain::System &&
+                                         (entry & kGfxPteSnooped) != 0,
                   .permissions = permissions,
               },
       };
