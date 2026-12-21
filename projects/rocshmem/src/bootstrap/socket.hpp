@@ -70,7 +70,7 @@ enum SocketState {
   SocketStateNum = 11
 };
 
-enum SocketType {
+enum SocketType : int32_t {
   SocketTypeUnknown = 0,
   SocketTypeBootstrap = 1,
   SocketTypeProxy = 2,

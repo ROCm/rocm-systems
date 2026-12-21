@@ -71,6 +71,8 @@ target_sources(
     bootstrap_scale_gtest.cpp
 )
 
+target_include_directories(${PROJECT_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../src)
+
 if (USE_IPC)
   target_sources(
     ${PROJECT_NAME}
@@ -140,11 +142,31 @@ target_link_libraries(
     roc::rocshmem
 )
 
-# bootstrap_tls_gtest's independent reference TLS peer links OpenSSL directly
-# (the library itself only dlopen's it).
-if(ROCSHMEM_TLS_BACKEND STREQUAL "OPENSSL3")
+set(_rocshmem_tests_tls OFF)
+if(BUILD_TESTS_ONLY)
+  get_target_property(_rocshmem_inc_dirs roc::rocshmem INTERFACE_INCLUDE_DIRECTORIES)
+  set(_rocshmem_config_h "")
+  foreach(_dir IN LISTS _rocshmem_inc_dirs)
+    if(EXISTS "${_dir}/rocshmem/rocshmem_config.h")
+      set(_rocshmem_config_h "${_dir}/rocshmem/rocshmem_config.h")
+      break()
+    endif()
+  endforeach()
+  if(NOT _rocshmem_config_h)
+    message(FATAL_ERROR "rocshmem/rocshmem_config.h not found in the installed rocSHMEM include "
+                        "directories (${_rocshmem_inc_dirs})")
+  endif()
+  file(STRINGS "${_rocshmem_config_h}" _rocshmem_tls_define REGEX "^#define ROCSHMEM_TLS_BACKEND_OPENSSL3")
+  if(_rocshmem_tls_define)
+    set(_rocshmem_tests_tls ON)
+  endif()
+elseif(ROCSHMEM_TLS_BACKEND STREQUAL "OPENSSL3")
+  set(_rocshmem_tests_tls ON)
+endif()
+if(_rocshmem_tests_tls)
   find_package(OpenSSL 3.0 REQUIRED)
   target_link_libraries(${PROJECT_NAME} PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+  message(STATUS "Unit tests: rocSHMEM built with bootstrap TLS; linking OpenSSL ${OPENSSL_VERSION}")
 endif()
 
 ###############################################################################
