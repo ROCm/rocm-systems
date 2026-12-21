@@ -390,7 +390,7 @@ class PCSampleState(Base):
         nullable=True,
     )
     kernel_uuid = Column(
-        Integer, ForeignKey(f"{PREFIX}kernel.kernel_uuid"), nullable=True
+        Integer, ForeignKey(f"{PREFIX}kernel.kernel_uuid"), nullable=True, unique=True
     )
     # The execution pipeline reported by the hardware for an instruction line.
     # Null on source lines and kernels, and when no sample of the instruction
