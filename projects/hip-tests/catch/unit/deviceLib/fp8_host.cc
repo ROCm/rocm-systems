@@ -1195,3 +1195,25 @@ HIP_TEST_CASE(Unit_fp8_fnuz_vector_basic_conversions) {
     REQUIRE(f2 == h2_1);
   }
 }
+
+template <typename Quad, typename Pair>
+static void CheckFp8PairOrder() {
+  const float2 low{1.0f, -2.0f};
+  const float2 high{3.0f, -4.0f};
+  const unsigned int expected =
+      Pair(low).__x | (static_cast<unsigned int>(Pair(high).__x) << 16);
+  const Quad from_half(__float22half2_rn(low), __float22half2_rn(high));
+  const Quad from_bfloat(__float22bfloat162_rn(low), __float22bfloat162_rn(high));
+  for (const auto& value : {from_half, from_bfloat}) {
+    CHECK(value.__x == expected);
+    const float4 lanes = value;
+    CHECK(lanes == float4{low.x, low.y, high.x, high.y});
+  }
+}
+
+HIP_TEST_CASE(Unit_fp8x4_pair_order_host) {
+  CheckFp8PairOrder<__hip_fp8x4_e4m3, __hip_fp8x2_e4m3>();
+  CheckFp8PairOrder<__hip_fp8x4_e5m2, __hip_fp8x2_e5m2>();
+  CheckFp8PairOrder<__hip_fp8x4_e4m3_fnuz, __hip_fp8x2_e4m3_fnuz>();
+  CheckFp8PairOrder<__hip_fp8x4_e5m2_fnuz, __hip_fp8x2_e5m2_fnuz>();
+}
