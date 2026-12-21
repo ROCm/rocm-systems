@@ -193,6 +193,54 @@ class RuntimeIntegration(unittest.TestCase):
             self.assertIn('--- stdout ---\n\\xe2\n--- stderr ---', message)
             self.assertEqual((driver.directory / 'prepare.stdout').read_text(), r'\xe2')
 
+    def test_hang_report_includes_both_threads(self):
+        command = [
+            sys.executable,
+            '-c',
+            'import os, threading, time\n'
+            'worker = threading.Thread(target=time.sleep, args=(30,))\n'
+            'worker.start()\n'
+            'print(os.getpid(), worker.native_id, flush=True)\n'
+            'time.sleep(30)\n',
+        ]
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(
+            consan_runtime_e2e, 'RUN_TIMEOUT_SECONDS', 1
+        ):
+            driver = Driver(argparse.Namespace(root=Path(directory), case='disjoint'))
+            with self.assertRaisesRegex(AssertionError, 'no exit after'):
+                driver.run('prepare', command)
+            report = (driver.directory / 'prepare.hang').read_text()
+            main_tid, worker_tid = (
+                (driver.directory / 'prepare.stdout').read_text().split()
+            )
+            self.assertNotEqual(main_tid, worker_tid)
+            for tid in (main_tid, worker_tid):
+                self.assertRegex(report, rf'(?m)^  thread {tid} ')
+
+    def test_unreadable_proc_files_keep_clean_thread_fields(self):
+        self.assertEqual(consan_runtime_e2e.stat_fields('<Permission denied>'), [])
+        with mock.patch.object(
+            Path, 'read_text', side_effect=PermissionError(13, 'Permission denied')
+        ), mock.patch.object(
+            Path, 'iterdir', return_value=[Path('/proc/1234/task/1234')]
+        ):
+            lines = consan_runtime_e2e.describe_hung_process(1234)
+        self.assertEqual(
+            lines,
+            [
+                'process 1234: <Permission denied>',
+                '  thread 1234 <Permission denied>: state ?, '
+                'wchan <Permission denied>, syscall <Permission denied>',
+            ],
+        )
+        with mock.patch.object(
+            consan_runtime_e2e, 'process_group_members', return_value=[]
+        ):
+            self.assertEqual(
+                consan_runtime_e2e.describe_hung_group(1234),
+                'no live processes found in process group\n',
+            )
+
     def test_interrupted_commands_are_killed(self):
         # The command runs in its own session, so a terminal interrupt reaches
         # only the driver.
