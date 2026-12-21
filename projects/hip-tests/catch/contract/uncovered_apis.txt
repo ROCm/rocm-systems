@@ -31,14 +31,6 @@ hipGraphExternalSemaphoresWaitNodeSetParams    # ext-sem: requires a wait node t
 hipGraphExecExternalSemaphoresSignalNodeSetParams  # ext-sem: requires an instantiated signal node (see above)
 hipGraphExecExternalSemaphoresWaitNodeSetParams    # ext-sem: requires an instantiated wait node (see above)
 
-# --- Texture-reference border color (2) ---
-# The AMD runtime implements both with an unconditional assert(false) after the
-# image-support check (clr/hipamd/src/hip_texture.cpp), so calling them aborts the
-# test binary in assert-enabled builds. There is no defined contract to assert until
-# the runtime stores border-color state on the reference.
-hipTexRefSetBorderColor  # runtime assert(false) aborts the binary; no stored state to round-trip
-hipTexRefGetBorderColor  # runtime assert(false) aborts the binary; no stored state to round-trip
-
 # --- Windows-only positive path (1) ---
 # The AMD Linux runtime rejects a device-side bind with hipErrorInvalidTexture; the
 # positive path is Windows-only (the in-tree unit test guards behind #if defined(_WIN32)).
