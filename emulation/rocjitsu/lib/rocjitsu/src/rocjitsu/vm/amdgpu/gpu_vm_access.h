@@ -828,7 +828,7 @@ private:
 /// snapshot has independent retirement state and survives root replacement.
 /// Access methods hold a shared revocation lease, allowing an in-flight access
 /// to finish without mixing roots. A same-root process TLB flush can preserve a
-/// synchronous PM4 pin. Other invalidations and unregistration revoke both
+/// synchronous PM4 or SDMA pin. Other invalidations and unregistration revoke both
 /// kinds of snapshot. An admitted kernel dispatch retains a pinned snapshot.
 /// Functional instruction fetch without one reuses an ordinary snapshot within
 /// a quantum, checking is_current() before reuse.

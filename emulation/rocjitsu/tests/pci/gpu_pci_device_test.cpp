@@ -21,6 +21,7 @@
 #include "rocjitsu/vm/amdgpu/pci/mmio_registers.h"
 #include "rocjitsu/vm/amdgpu/pci/physical_memory_access.h"
 #include "rocjitsu/vm/amdgpu/pci/register_symbols.h"
+#include "rocjitsu/vm/amdgpu/sdma_ring_consumer.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/soc.h"
 #include "rocjitsu/vm/topology_assembly.h"
@@ -3341,6 +3342,97 @@ TEST_F(GpuDeviceGfx950, LocalGpuDoorbellRetriesBeforeTheRlcBindingIsReady) {
   ASSERT_TRUE(soc_.sdma_queue_scheduler().synchronize_queue_for_test(3, 0xfffd0000u));
   EXPECT_EQ(transport_.dword_at(kReadPointerPhysical), sizeof(write));
   EXPECT_EQ(transport_.dword_at(kRingFencePhysical), 17u);
+}
+
+TEST_F(GpuDeviceGfx950, Sdma4CopyRewalksAfterAProcessTlbFlushWithoutReplayingThePrefix) {
+  using rocjitsu::amdgpu::SdmaRingStatus;
+  program_process();
+  program_compute_queue(true);
+  const auto handle = command_processor_.queue_address_space_for_test(0xfffe0000, 3);
+  ASSERT_TRUE(handle);
+  auto &vm = soc_.gpu_vm();
+  // Copy two dwords, one to each of two pages.
+  constexpr std::array<uint32_t, 7> copy{1, 7, 0, 0x10100, 0, 0x12ffc, 0};
+  for (std::size_t index = 0; index < copy.size(); ++index) {
+    store_dword(kRingPhysical + index * sizeof(uint32_t), copy[index]);
+  }
+  store_dword(kRingPhysical + 0x100, 10);
+  store_dword(kRingPhysical + 0x104, 20);
+  constexpr uint64_t second_pte = kDefaultProcessPtb + 0x13 * 8;
+  constexpr uint64_t original = kApiStatusPhysical;
+  constexpr uint64_t replacement = original + 0x1000;
+  for (bool writable : {true, false}) {
+    SCOPED_TRACE(writable);
+    store_vram_qword(second_pte, original | 0x63);
+    store_dword(replacement, 0);
+    store_qword(kReadPointerPhysical, 0);
+    const auto ordinary = vm.snapshot(handle);
+    const auto dispatch = vm.snapshot_pinned(handle);
+    ASSERT_TRUE(ordinary && dispatch);
+    rocjitsu::amdgpu::SdmaRingConsumer ring(
+        vm,
+        {.address_space = handle,
+         .ring_base = 0x10000,
+         .ring_bytes = 4096,
+         .read_pointer_address = 0x11000,
+         .initial_cursor = 0},
+        rocjitsu::amdgpu::SdmaPacketDialect::LegacyExtendedCount);
+    transport_.fail_next_write(original, simdojo::DmaAccessOutcome::Unavailable);
+    ASSERT_EQ(ring.service(sizeof(copy)), SdmaRingStatus::Blocked);
+    ASSERT_EQ(transport_.dword_at(kRingFencePhysical + 0xffc), 10u);
+    EXPECT_EQ(transport_.dword_at(kReadPointerPhysical), 0u);
+    store_dword(kRingFencePhysical + 0xffc, 11);
+    store_vram_qword(second_pte, replacement | (writable ? 0x63 : 0x23));
+    write_register_at(gc(0x894), 0x7c0008);
+    ASSERT_EQ(read_register_at(gc(0x8a6)), 8u);
+    EXPECT_TRUE(ordinary->revoked());
+    EXPECT_TRUE(dispatch->revoked());
+    EXPECT_EQ(ring.service(sizeof(copy)),
+              writable ? SdmaRingStatus::Idle : SdmaRingStatus::Faulted);
+    EXPECT_EQ(transport_.dword_at(kRingFencePhysical + 0xffc), 11u);
+    EXPECT_EQ(transport_.dword_at(original), 0u);
+    EXPECT_EQ(transport_.dword_at(replacement), writable ? 20u : 0u);
+    EXPECT_EQ(transport_.dword_at(kReadPointerPhysical), sizeof(copy));
+  }
+}
+
+TEST_F(GpuDeviceGfx1250Mes, MesInvalidateTlbsResumesPartiallyWrittenSdmaCopy) {
+  using namespace rocjitsu::amdgpu;
+  constexpr uint32_t kPasid = 3;
+  constexpr uint32_t kPage = 0x20000;
+  constexpr uint64_t kPhysical = 0x2b0000;
+  map_sdma_queue_page(kPage, kPhysical);
+  store_vram_qword(kDefaultProcessPtb + ((kPage >> 12) + 1) * sizeof(uint64_t),
+                   (kPhysical + 0x1000) | kGfx12SystemLeafPteFlags);
+  const auto handle = submit_sdma_queue(kPasid, 0x4808, kPage, kPage + 0x80, kPage + 0x88,
+                                        kDefaultProcessPageTable);
+  ASSERT_TRUE(handle);
+  const std::array<uint32_t, 7> copy{1, 7, 0, kPage + 0x100, 0, kPage + 0xffc, 0};
+  transport_.store_value(kPhysical, copy);
+  store_dword(kPhysical + 0x100, 17);
+  store_dword(kPhysical + 0x104, 23);
+  SdmaRingConsumer ring(soc_.gpu_vm(),
+                        {.address_space = *handle,
+                         .ring_base = kPage,
+                         .ring_bytes = 4096,
+                         .read_pointer_address = kPage + 0x80,
+                         .initial_cursor = 0},
+                        SdmaPacketDialect::Gfx1250);
+  transport_.fail_next_write(kPhysical + 0x1000, simdojo::DmaAccessOutcome::Unavailable);
+  ASSERT_EQ(ring.service(sizeof(copy)), SdmaRingStatus::Blocked);
+  ASSERT_EQ(transport_.dword_at(kPhysical + 0xffc), 17u);
+  store_dword(kPhysical + 0xffc, 42);
+  constexpr uint64_t frame = kRingPhysical + 64 * sizeof(uint32_t);
+  store_dword(frame, 0x00040141); // MES INVALIDATE_TLBS
+  store_qword(frame + 2 * sizeof(uint32_t), kApiStatusGpu);
+  store_qword(frame + 4 * sizeof(uint32_t), 2);
+  store_dword(frame + 6 * sizeof(uint32_t), kPasid << 16);
+  ring_doorbell(0x60, 128);
+  ASSERT_EQ(transport_.dword_at(kApiStatusPhysical), 2u);
+  ASSERT_EQ(ring.service(sizeof(copy)), SdmaRingStatus::Idle);
+  EXPECT_EQ(transport_.dword_at(kPhysical + 0xffc), 42u);
+  EXPECT_EQ(transport_.dword_at(kPhysical + 0x1000), 23u);
+  EXPECT_EQ(transport_.dword_at(kPhysical + 0x80), sizeof(copy));
 }
 
 TEST_F(GpuDeviceGfx950, Sdma4DoorbellDoesNotCrossUnbindOrReset) {

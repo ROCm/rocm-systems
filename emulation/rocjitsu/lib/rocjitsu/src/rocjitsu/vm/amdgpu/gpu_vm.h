@@ -462,7 +462,7 @@ public:
   [[nodiscard]] AddressSpaceHandle gart_address_space() const;
   enum class Invalidation { Revoke, ProcessTlbFlush };
   /// @brief Advance the translation version after a page-table invalidation.
-  /// @details A same-root process TLB flush can preserve synchronous PM4
+  /// @details A same-root process TLB flush can preserve synchronous PM4 and SDMA
   /// transactions. All other invalidations revoke every snapshot.
   [[nodiscard]] bool invalidate(AddressSpaceHandle handle,
                                 Invalidation kind = Invalidation::Revoke);
@@ -477,7 +477,7 @@ public:
 
   /// @brief Capture current metadata and one coherent translator/backing/epoch tuple.
   [[nodiscard]] std::optional<GpuVmAccess> snapshot(AddressSpaceHandle handle) const;
-  enum class PinKind { Transaction, Pm4Packet };
+  enum class PinKind { Transaction, Pm4Packet, SdmaPacket };
   /// @brief Capture a transaction snapshot that survives root replacement.
   /// @details Packet execution and guest-visible publication may retry after
   /// their semantic effects have committed. A pinned snapshot keeps those
