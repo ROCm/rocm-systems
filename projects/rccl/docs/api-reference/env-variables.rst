@@ -850,9 +850,11 @@ internal slot.
           that GPU reaches the NIC only through PXN and is in another PCI
           domain than the NIC, the guard does the receive without GPUDirect
           RDMA and stages it through host memory, because the NIC cannot
-          address that GPU (see ``RCCL_ALLOW_CROSS_DOMAIN_NIC``). The
-          connection is reported as ``receive without GPU Direct RDMA`` through
-          ``NCCL_DEBUG=INFO``.
+          address that GPU. The guard follows the rule of
+          ``RCCL_ALLOW_CROSS_DOMAIN_NIC``: it judges gfx1250 only, other
+          architectures are not checked, and ``RCCL_ALLOW_CROSS_DOMAIN_NIC=1``
+          skips it. The connection is reported as ``receive without GPU Direct
+          RDMA`` through ``NCCL_DEBUG=INFO``.
       - | Unset: Enabled when ``RCCL_PXN_RECV`` is non-zero, disabled otherwise
           (default).
         | ``0``: Disabled. The receive uses GPUDirect RDMA whenever the

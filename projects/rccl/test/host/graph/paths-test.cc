@@ -1047,11 +1047,12 @@ TEST_F(PathsRecvGdrGuardMicrotest, RecvGdrUsable_PartitionsFollowThePciDomainOfT
 }
 
 TEST_F(PathsRecvGdrGuardMicrotest, RecvGdrUsable_PxnPathWithinOnePciDomainIsUsable) {
-  Scene(HalfNicSystem(4), /*pxnDisable=*/0);
-
-  ASSERT_EQ(PATH_PXN, PathToNic(1, 0));
-  EXPECT_EQ(1, Usable(1, NetIdOfDev(0)));
-  EXPECT_EQ(1, Usable(3, NetIdOfDev(1)));
+  // The whole host in one PCI domain, on the architecture that is judged: a path marked PXN stays usable.
+  Scene(HalfNicSystem(4, "gfx1250"), /*pxnDisable=*/0);
+  for (int rank : {1, 3}) {
+    Path(system_.get(), GPU, GpuIndexOfRank(system_.get(), rank), NET, NetIndexOfDev(rank / 2)).type = PATH_PXN;
+    EXPECT_EQ(1, Usable(rank, NetIdOfDev(rank / 2))) << "rank " << rank;
+  }
 
   // A partition whose own entry is marked PXN: the bus id comes from the GPU the partition belongs to.
   Scene(DomainPerGpuSystem(2, 2), /*pxnDisable=*/0);
@@ -1095,6 +1096,29 @@ TEST_F(PathsRecvGdrGuardMicrotest, RecvGdrUsable_UnknownBusIdIsNotJudged) {
   EXPECT_EQ(1, Usable(1, NetIdOfDev(1)));
   device->id = deviceId;
   EXPECT_EQ(0, Usable(1, NetIdOfDev(1)));
+}
+
+// The rule is the one of rcclTopoCheckNicDomain: a NIC of another architecture writes into a GPU of another
+// PCI domain, so a PXN path across domains is not judged there.
+TEST_F(PathsRecvGdrGuardMicrotest, RecvGdrUsable_OtherArchitecturesAreNotJudged) {
+  for (const char* gcn : {"gfx942", "gfx950", "gfx1250"}) {
+    SCOPED_TRACE(gcn);
+    Scene(DomainPerGpuSystem(4, 1, gcn), /*pxnDisable=*/0);
+    // Whatever the paths of this architecture are: GPU 0 reaches NIC 1 through PXN.
+    Path(system_.get(), GPU, GpuIndexOfRank(system_.get(), 0), NET, NetIndexOfDev(1)).type = PATH_PXN;
+    EXPECT_EQ(std::string(gcn) == "gfx1250" ? 0 : 1, Usable(0, NetIdOfDev(1)));
+  }
+}
+
+// RCCL_ALLOW_CROSS_DOMAIN_NIC=1 says that NICs may be used across PCI domains: nothing is judged.
+TEST_F(PathsRecvGdrGuardMicrotest, RecvGdrUsable_CrossDomainNicsAllowed_NothingIsJudged) {
+  Scene(DomainPerGpuSystem(4, 1), /*pxnDisable=*/0);
+  ASSERT_EQ(0, Usable(0, NetIdOfDev(1)));
+
+  g_params["RCCL_ALLOW_CROSS_DOMAIN_NIC"] = 1;
+  EXPECT_EQ(1, Usable(0, NetIdOfDev(1)));
+  g_params["RCCL_ALLOW_CROSS_DOMAIN_NIC"] = 0;
+  EXPECT_EQ(0, Usable(0, NetIdOfDev(1)));
 }
 
 TEST_F(PathsRecvGdrGuardMicrotest, RecvGdrUsable_UnknownNicOrRankFails) {

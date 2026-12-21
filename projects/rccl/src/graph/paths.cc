@@ -695,14 +695,17 @@ ncclResult_t ncclTopoCheckGdr(struct ncclTopoSystem* system, int rank, int64_t n
 // into that GPU. When the GPU reaches the NIC through PXN, ncclTopoCheckGdr answers for the relay GPU,
 // which holds for a buffer on the relay only (send-side PXN, RCCL_PXN_RECV). *usable = 0 when the GPU
 // of `rank` reaches NIC `netId` through PXN and sits in another PCI domain than the NIC: the NIC cannot
-// address that GPU (see RCCL_ALLOW_CROSS_DOMAIN_NIC in topo.cc). recvSetup asks when
+// address that GPU. This is the rule of rcclTopoCheckNicDomain (topo.cc) and has its limits: only the
+// architecture named there is judged, and RCCL_ALLOW_CROSS_DOMAIN_NIC=1 skips it. recvSetup asks when
 // RCCL_PXN_RECV_GDR_GUARD says so.
+int64_t rcclParamAllowCrossDomainNic(); // graph/topo.cc
 ncclResult_t rcclTopoRecvGdrUsable(struct ncclTopoSystem* system, int rank, int64_t netId, int* usable) {
   *usable = 1;
   int n, g;
   NCCLCHECK(ncclTopoIdToIndex(system, NET, netId, &n));
   NCCLCHECK(ncclTopoRankToIndex(system, rank, &g, /*showWarn=*/true));
   struct ncclTopoNode* gpu = system->nodes[GPU].nodes + g;
+  if (rcclParamAllowCrossDomainNic() || !IsArchMatch(gpu->gpu.gcn, "gfx1250")) return ncclSuccess;
   if (ncclTopoGdrDistance(gpu, n) != PATH_PXN) return ncclSuccess;
   // MLOPart splitting overlays the partition index on the id; strip it to recover the bus id.
   int64_t gpuBusId = NCCL_TOPO_ID_LOCAL_ID(gpu->gpu.parent ? gpu->gpu.parent->id : gpu->id) & ~NCCL_TOPO_MLOPART_MASK;
