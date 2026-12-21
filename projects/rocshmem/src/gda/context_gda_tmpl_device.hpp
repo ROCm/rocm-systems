@@ -2187,8 +2187,9 @@ __device__ inline int GDAContext::tile_allgather_wave(
                        src_pe_in_team * tile_extent_dim0 * dst_strides[0] * element_size;
 
     // Use tile_get_wave to fetch this PE's tile
-    int result = tile_get_wave(dst_offset, src_data, dst_strides, src_strides, start_coord,
-                               boundary, ndim, element_size, src_pe_world, flags);
+    int result =
+        wave_uniform(tile_get_wave(dst_offset, src_data, dst_strides, src_strides, start_coord,
+                                   boundary, ndim, element_size, src_pe_world, flags));
     if (result != ROCSHMEM_SUCCESS) {
       return result;
     }
@@ -2227,8 +2228,9 @@ __device__ inline int GDAContext::tile_allgather_wg(rocshmem_team_t team, void* 
                        src_pe_in_team * tile_extent_dim0 * dst_strides[0] * element_size;
 
     // Use tile_get_wg to fetch this PE's tile
-    int result = tile_get_wg(dst_offset, src_data, dst_strides, src_strides, start_coord, boundary,
-                             ndim, element_size, src_pe_world, flags);
+    int result =
+        wave_uniform(tile_get_wg(dst_offset, src_data, dst_strides, src_strides, start_coord,
+                                 boundary, ndim, element_size, src_pe_world, flags));
     if (result != ROCSHMEM_SUCCESS) {
       return result;
     }
@@ -2289,8 +2291,9 @@ __device__ inline int GDAContext::tile_broadcast_wave(
 
   if (my_pe_in_team != pe_root) {
     // Non-root PEs fetch the tile from the root using a wave-collective GET.
-    int result = tile_get_wave(dst_data, src_data, dst_strides, src_strides, start_coord, boundary,
-                               ndim, element_size, root_pe_world, flags);
+    int result =
+        wave_uniform(tile_get_wave(dst_data, src_data, dst_strides, src_strides, start_coord,
+                                   boundary, ndim, element_size, root_pe_world, flags));
     if (result != ROCSHMEM_SUCCESS) {
       return result;
     }
@@ -2321,8 +2324,8 @@ __device__ inline int GDAContext::tile_broadcast_wg(
 
   if (my_pe_in_team != pe_root) {
     // Non-root PEs fetch the tile from the root using a workgroup-collective GET.
-    int result = tile_get_wg(dst_data, src_data, dst_strides, src_strides, start_coord, boundary,
-                             ndim, element_size, root_pe_world, flags);
+    int result = wave_uniform(tile_get_wg(dst_data, src_data, dst_strides, src_strides, start_coord,
+                                          boundary, ndim, element_size, root_pe_world, flags));
     if (result != ROCSHMEM_SUCCESS) {
       return result;
     }
