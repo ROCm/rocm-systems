@@ -8,6 +8,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed incremental builds leaving the staged Python package out of date**.  
+  - Rebuilding after editing a Python source file now refreshes the staged `amdsmi` package instead of keeping the old copy.
+
 - **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
   - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
 

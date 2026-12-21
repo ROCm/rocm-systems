@@ -73,6 +73,7 @@ _STANDALONE_ALLOWED = frozenset(
         "test_cpack_path_guard.py",
         "run_amdsmi_python_versions_test.py",
         "test_packaging_scriptlets.py",
+        "test_python_staging_guard.py",
         "test_upgrade_downgrade_guard.py",
     }
 )
