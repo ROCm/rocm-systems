@@ -12,7 +12,7 @@ namespace cpu_snap::sampling
 
 /**
  * @brief Clock of every timestamp the library produces (samples, module
- *        records, lost/checkpoint/eof records, log records).
+ *        records, log records).
  */
 enum class clock_kind : std::uint8_t
 {

@@ -30,11 +30,12 @@ struct pthread_create_gotcha : tim::component::base<pthread_create_gotcha, void>
 
     struct wrapper_config
     {
-        bool         enable_causal   = false;
-        bool         enable_sampling = false;
-        bool         offset          = false;
-        bool         internal        = false;  // created by the profiler: in the list
-        std::int64_t parent_tid      = 0;
+        bool enable_causal            = false;
+        bool enable_timemory_sampling = false;
+        bool offset                   = false;
+        // created by the profiler: in the list
+        bool         internal   = false;
+        std::int64_t parent_tid = 0;
         promise_t    promise;
     };
 

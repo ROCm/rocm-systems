@@ -10,17 +10,21 @@ project(cpu_snap
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-# Symlink compile_commands.json into the source root so editor / clangd
-# at the project root sees the compile DB without manual setup.
-if(CMAKE_EXPORT_COMPILE_COMMANDS AND NOT CMAKE_BINARY_DIR STREQUAL CMAKE_SOURCE_DIR)
-    file(CREATE_LINK
-        "${CMAKE_BINARY_DIR}/compile_commands.json"
-        "${CMAKE_SOURCE_DIR}/compile_commands.json"
-        SYMBOLIC)
-endif()
+# Standalone-only settings: a parent project that adds cpu-snap with
+# add_subdirectory() owns its source root and build type.
+if(PROJECT_IS_TOP_LEVEL)
+    # Symlink compile_commands.json into the source root so editor / clangd
+    # at the project root sees the compile DB without manual setup.
+    if(CMAKE_EXPORT_COMPILE_COMMANDS AND NOT CMAKE_BINARY_DIR STREQUAL CMAKE_SOURCE_DIR)
+        file(CREATE_LINK
+            "${CMAKE_BINARY_DIR}/compile_commands.json"
+            "${CMAKE_SOURCE_DIR}/compile_commands.json"
+            SYMBOLIC)
+    endif()
 
-if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
-    set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+    if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+        set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -84,20 +88,7 @@ endif()
 option(CPU_SNAP_BUILD_CORE    "Shared core: wire records, chunk framer, reader, sample reconstructor" ON)
 option(CPU_SNAP_BUILD_SAMPLING   "Sampling component"                             ON)
 option(CPU_SNAP_BUILD_PROCESSING "Processing: symbol resolution + timeline shaping" ON)
-option(CPU_SNAP_BUILD_EXAMPLES  "Build examples"                                 ON)
-option(CPU_SNAP_BUILD_TESTS     "Build unit tests"                               ON)
-option(CPU_SNAP_BUILD_BENCH     "Build benchmarks"                               ON)
 option(CPU_SNAP_INSTALL         "Install rules + package config"                 ON)
-
-# ---------------------------------------------------------------------------
-# HIP example: opt-in, OFF by default. A HIP/ROCm toolchain (hipcc + the
-# HIP/HSA runtime libraries) is not present on most build machines, so
-# CPU_SNAP_BUILD_EXAMPLES=ON must not silently require it. Turning this ON
-# without a usable toolchain only emits a warning and skips the one target;
-# it never fails the main configure.
-# ---------------------------------------------------------------------------
-option(CPU_SNAP_BUILD_HIP_EXAMPLES
-    "Build examples/hip_matmul_demo (requires a HIP/ROCm toolchain)" OFF)
 
 if(CPU_SNAP_BUILD_SAMPLING)
     set(CPU_SNAP_BUILD_CORE ON CACHE BOOL "" FORCE)
@@ -109,8 +100,9 @@ endif()
 find_package(Threads REQUIRED)
 
 # libdw (elfutils) for DWARF stack unwinding. Required only by
-# cpu_snap::sampling; cpu_snap core builds without it.
-if(CPU_SNAP_BUILD_SAMPLING)
+# cpu_snap::sampling; cpu_snap core builds without it. A parent project can
+# provide its own libdw as LibDw::LibDw; then this lookup is skipped.
+if(CPU_SNAP_BUILD_SAMPLING AND NOT TARGET LibDw::LibDw)
     find_path(LIBDW_INCLUDE_DIR elfutils/libdwfl.h
         PATHS /usr/include /usr/include/x86_64-linux-gnu)
     find_library(LIBDW_LIBRARY NAMES dw)
@@ -124,10 +116,6 @@ endif()
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
-
-if(CPU_SNAP_BUILD_TESTS)
-    enable_testing()
-endif()
 
 # ---------------------------------------------------------------------------
 # Component subdirectories
@@ -159,21 +147,6 @@ if(CPU_SNAP_BUILD_PROCESSING)
 endif()
 
 # ---------------------------------------------------------------------------
-# Examples, benchmarks, tests
-#   Examples + bench gate per-target on the components they actually use.
-# ---------------------------------------------------------------------------
-if(CPU_SNAP_BUILD_EXAMPLES)
-    add_subdirectory(examples)
-    add_subdirectory(tools)
-endif()
-if(CPU_SNAP_BUILD_BENCH)
-    add_subdirectory(bench)
-endif()
-if(CPU_SNAP_BUILD_TESTS)
-    add_subdirectory(tests)
-endif()
-
-# ---------------------------------------------------------------------------
 # Install + package config for find_package(cpu_snap COMPONENTS ...)
 # ---------------------------------------------------------------------------
 if(CPU_SNAP_INSTALL)
@@ -198,6 +171,13 @@ if(CPU_SNAP_INSTALL)
         ${CMAKE_CURRENT_BINARY_DIR}/cpu_snapConfig.cmake
         ${CMAKE_CURRENT_BINARY_DIR}/cpu_snapConfigVersion.cmake
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/cpu_snap)
+endif()
+
+# Everything below is for developing cpu-snap on its own. Skip it when a parent
+# project adds cpu-snap with add_subdirectory(): target names such as 'format'
+# would clash with the parent's.
+if(NOT PROJECT_IS_TOP_LEVEL)
+    return()
 endif()
 
 # ---------------------------------------------------------------------------

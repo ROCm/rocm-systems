@@ -383,7 +383,7 @@ TEST_F(rocpd_processor_test_interface, constructor_rejects_null_writer)
                      std::make_shared<rocprofsys::agent_manager>(),
                      rocprofsys::trace_cache::rocpd_output{
                          .path = k_db_path, .pid = static_cast<pid_t>(k_pid) },
-                     std::unique_ptr<fake_writer>{} }),
+                     std::unique_ptr<fake_writer>{}, std::vector<std::string>{} }),
                  std::invalid_argument);
 }
 

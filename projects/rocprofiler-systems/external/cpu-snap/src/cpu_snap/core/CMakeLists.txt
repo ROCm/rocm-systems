@@ -1,7 +1,5 @@
 add_library(core STATIC
-    module_map.cpp
-    reader.cpp
-    sample_reconstructor.cpp)
+    module_map.cpp)
 add_library(cpu_snap::core ALIAS core)
 
 target_include_directories(core PUBLIC
@@ -18,8 +16,6 @@ if(CPU_SNAP_INSTALL)
         EXPORT  cpu_snapTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         INCLUDES DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-    install(FILES ${PROJECT_SOURCE_DIR}/src/cpu_snap/error.hpp
-        DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/cpu_snap)
     install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/cpu_snap
         FILES_MATCHING PATTERN "*.hpp")

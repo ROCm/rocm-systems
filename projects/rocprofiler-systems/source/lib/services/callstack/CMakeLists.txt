@@ -1,0 +1,35 @@
+# Copyright (c) Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+add_library(rocprofiler-systems-callstack-service STATIC)
+add_library(
+    rocprofiler-systems::rocprofiler-systems-callstack-service
+    ALIAS rocprofiler-systems-callstack-service
+)
+
+target_sources(
+    rocprofiler-systems-callstack-service
+    PRIVATE ${CMAKE_CURRENT_LIST_DIR}/reader.cpp ${CMAKE_CURRENT_LIST_DIR}/sampler.cpp
+    PUBLIC
+        ${CMAKE_CURRENT_LIST_DIR}/display_name.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/reader.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/sampler.hpp
+)
+
+target_include_directories(
+    rocprofiler-systems-callstack-service
+    PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/source/lib>
+)
+
+target_link_libraries(
+    rocprofiler-systems-callstack-service
+    PUBLIC
+        cpu_snap::core
+        cpu_snap::sampling
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-common-library>
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-threads-service>
+    PRIVATE
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-logger>
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-compile-options>
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-sanitizer>
+)

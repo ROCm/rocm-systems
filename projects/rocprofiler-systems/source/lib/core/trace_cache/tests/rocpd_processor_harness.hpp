@@ -114,7 +114,7 @@ public:
         m_processor = std::make_unique<rocpd_processor_t<mock_profiler_hub::policy>>(
             std::move(metadata), std::move(manager),
             rocpd_output{ .path = std::move(db_path), .pid = static_cast<pid_t>(k_pid) },
-            std::move(writer));
+            std::move(writer), std::vector<std::string>{});
     }
 
     /// build() followed by prepare_for_processing().

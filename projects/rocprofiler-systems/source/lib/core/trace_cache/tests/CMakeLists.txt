@@ -22,6 +22,7 @@ set(trace_cache_tests_sources
     test_rocpd_counter_sample.cpp
     test_rocpd_processor.cpp
     test_sample_type.cpp
+    test_sampling_resumes.cpp
     test_storage_parser.cpp
     test_type_registry.cpp
     test_unified_memory_processor.cpp

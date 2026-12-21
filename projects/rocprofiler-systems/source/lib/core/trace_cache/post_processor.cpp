@@ -11,6 +11,7 @@
 #include "core/perfetto/engine.hpp"
 #include "core/state.hpp"
 #include "core/trace_cache/cacheable.hpp"
+#include "core/trace_cache/cpu_snap_decoder.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/perfetto_processor.hpp"
 #include "core/trace_cache/profiler_hub_policy.hpp"
@@ -121,6 +122,7 @@ configure_processors(const std::shared_ptr<sample_processor_t>&       _coordinat
                      bool _cached_perfetto_active)
 {
     data::processor_storage_t storage;
+    auto const cpu_snap_skipped_module_prefixes = get_cpu_snap_skipped_module_prefixes();
     if(_formats.is_rocpd_enabled())
     {
         auto db_output_path = generate_rocpd_output_path(_config->_pid);
@@ -129,13 +131,14 @@ configure_processors(const std::shared_ptr<sample_processor_t>&       _coordinat
             std::make_shared<rocpd_processor_t<profiler_hub_policy>>(
                 _config->_metadata_registry, _config->_agent_manager,
                 rocpd_output{ .path = std::move(db_output_path), .pid = _config->_pid },
-                std::move(writer));
+                std::move(writer), cpu_snap_skipped_module_prefixes);
         _coordinator->add_handler(storage.rocpd_processor);
     }
     if(_formats.is_perfetto_enabled() && _cached_perfetto_active)
     {
         storage.perfetto_processor = std::make_shared<perfetto_processor_t>(
-            _config->_metadata_registry, _config->_agent_manager, _config->_pid);
+            _config->_metadata_registry, _config->_agent_manager, _config->_pid,
+            cpu_snap_skipped_module_prefixes);
         _coordinator->add_handler(storage.perfetto_processor);
     }
 

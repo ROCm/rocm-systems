@@ -16,18 +16,14 @@
 #include <variant>
 
 #include "cpu_snap/sampling/unwind/dwarf_unwinder.hpp"
-#include "cpu_snap/sampling/unwind/fp_copy_unwinder.hpp"
-#include "cpu_snap/sampling/unwind/kernel_callchain_unwinder.hpp"
 #include "cpu_snap/sampling/unwind/machine_snapshot.hpp"
 
 namespace cpu_snap::sampling::unwind
 {
 
 /** @brief Closed set; std::visit once per drain batch, never per sample. */
-using unwinder = std::variant<kernel_callchain_unwinder, fp_copy_unwinder, dwarf_unwinder>;
+using unwinder = std::variant<dwarf_unwinder>;
 
-static_assert(Unwinder<kernel_callchain_unwinder>);
-static_assert(Unwinder<fp_copy_unwinder>);
 static_assert(Unwinder<dwarf_unwinder>);
 
 }  // namespace cpu_snap::sampling::unwind

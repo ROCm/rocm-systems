@@ -152,22 +152,6 @@ public:
      */
     [[nodiscard]] std::size_t tracked_tids() const noexcept { return m_per_tid.size(); }
 
-    /**
-     * @brief Trie leaf last observed for @p tid.
-     * @param tid Linux thread id to query.
-     * @return The trie leaf id last observed for @p tid, or k_root if
-     *         the tid has not been seen.
-     */
-    [[nodiscard]] node_id current_leaf_for_tid(pid_t tid) const noexcept
-    {
-        const auto* state = m_per_tid.find(tid);
-        if(state == nullptr || state->path_nodes.empty())
-        {
-            return frame_trie::k_root;
-        }
-        return state->path_nodes.back();
-    }
-
 private:
     struct per_tid_state
     {

@@ -74,7 +74,7 @@ public:
     /**
      * @brief Open per-tid capture state and arm sampling for @p tid.
      * @param tid Linux thread id to attach.
-     * @throws cpu_snap::environment_error / cpu_snap::resource_error on
+     * @throws std::runtime_error (std::system_error for a failed system call) on
      *         resource-acquisition failure (backend-specific).
      */
     virtual void attach_tid(pid_t tid) = 0;
@@ -93,6 +93,13 @@ public:
     [[nodiscard]] virtual int wait(int timeout_ms) noexcept = 0;
 
     /**
+     * @brief End a wait() in progress, or the next one, at once.
+     *
+     * Callable from any thread. The waiter then sees data as likely ready.
+     */
+    virtual void wake() noexcept = 0;
+
+    /**
      * @brief Drain one batch, dispatching decoded samples into @p pipeline.
      *
      * Implementations std::visit @p unw exactly once per call (never inside
@@ -103,9 +110,10 @@ public:
      * @param pipeline  Concrete per-sample sink owned by the driver.
      * @param unw       Sampler-owned unwinder; every trigger shares the same
      *                  instance.
+     * @throws Whatever @p pipeline throws (a sink error).
      */
     virtual void drain_into(internal::streaming_pipeline& pipeline,
-                            unwind::unwinder&           unw) noexcept = 0;
+                            unwind::unwinder&           unw) = 0;
 
     /** @brief Disable sample firing on every attached tid (best-effort). */
     virtual void disable_all() noexcept = 0;

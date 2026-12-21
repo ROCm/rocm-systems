@@ -45,8 +45,6 @@ public:
         std::uint64_t size = 0;
         /** ELF file offset at base_va. */
         std::uint64_t file_offset = 0;
-        /** GNU build-id of the backing ELF, raw bytes. */
-        std::vector<std::uint8_t> build_id;
         /** Absolute filesystem path of the backing ELF. */
         std::string path;
     };
