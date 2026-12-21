@@ -110,20 +110,34 @@ peer. The guest's AMDGPU driver owns the KFD topology. The simulator's
 On a PCIe pair, inspect both directions in
 `/sys/class/kfd/kfd/topology/nodes/*/p2p_links/*/properties`. A peer can
 have `recommended_sdma_engine_id_mask 0` even though its source has PCIe
-SDMA engines. Without an xGMI physical ID the XIO version used by Iris
-passes engine ID `-1` to KFD on that direction. KFD rejects the queue.
+SDMA engines. Without a recommendation or an OAM mapping, unpatched XIO
+`3d46d7e` passes engine ID `-1` to KFD, which rejects the queue. Unpatched
+`97fa166` reports `No valid SDMA engine found for GPU pair` before calling
+KFD, so there is no queue status for that direction.
 
-For [ROCm XIO at 3d46d7e](https://github.com/ROCm/rocm-xio/tree/3d46d7e2456167eb0c8953a8028f1f766812c58e),
-apply the guest library patch before building the wheel. Start in the
-rocjitsu directory and set `XIO` to a clean checkout of that revision.
-The example builds for gfx950. Install the wheel in the guest Python
-environment that runs Iris.
+On gfx950 with direct scheduling (`amdgpu.sched_policy=2`), the stock
+driver's `create_queue_nocpsch` path also allocates a compute MQD for
+`SDMA_BY_ENG_ID`. Queue creation succeeds but the command processor then
+tries to decode SDMA packets as PM4. Use a standard PCIe SDMA queue in
+this mode so KFD allocates a free SDMA slot.
+
+For ROCm XIO at `97fa1663a57a5c401f66a9e3ef677fa226ec1163`, pinned by
+Iris at `975b04eb6553200e3a4ce38164aba383237329e1`, apply both library
+patches before building the wheel. The earlier XIO revision
+`3d46d7e2456167eb0c8953a8028f1f766812c58e` uses the same fixes. Start
+in the rocjitsu directory and set `XIO` to a clean checkout of the pinned
+revision.
+Build the wheel for the guest's Python version and install it in the
+environment running Iris.
 
 ```sh
-fix="$PWD/patches/rocm-xio/pcie-sdma-fallback.patch"
-git -C "$XIO" apply --check "$fix"
-git -C "$XIO" apply "$fix"
-CMAKE_ARGS="-DOFFLOAD_ARCH=gfx950" python3 -m pip wheel --no-deps "$XIO"
+for patch in pcie-sdma-fallback kfd-direct-sdma; do
+  fix="$PWD/patches/rocm-xio/$patch.patch"
+  git -C "$XIO" apply --ignore-space-change --check "$fix" || exit 1
+  git -C "$XIO" apply --ignore-space-change "$fix" || exit 1
+done
+CMAKE_ARGS="-DOFFLOAD_ARCH=gfx950 -DXIO_SDMA_OSS7=OFF" \
+  python3 -m pip wheel --no-deps "$XIO"
 ```
 
 After installing `iris[sdma]` in the guest, set `WHEEL` to the path of that
@@ -134,15 +148,25 @@ report version 0.1.0.
 python3 -m pip install --force-reinstall --no-deps "$WHEEL"
 ```
 
-The fallback uses local engine 0 only for a matching PCIe peer with no
-recommendation or OAM mapping, at least one local engine and no prohibition
-on peer DMA. Existing recommendations still win. Set
-`ROCM_XIO_SDMA_DEBUG=1` in the guest. Exercise at least one PCIe direction
-with `recSdmaEngIdMask=0x0` and `fallbackEngineId=-1`, and verify XIO
-requests `engineId=0` for that direction. Check `create_queue_status=0`
-in both directions. Verify the copied bytes and
-remote completion counter as well. Drop the patch once the XIO version in
-the guest handles PCIe links without a recommendation.
+The first patch selects engine 0 only for a matching PCIe peer with
+no recommendation or OAM mapping, at least one local engine and no
+prohibition on peer DMA. Existing recommendations still win. The second
+patch checks `/sys/module/amdgpu/parameters/sched_policy` and changes the
+request only for policy 2. With that policy the local PCIe engine must
+exist, and KFD chooses the actual engine. XIO's `engineId` reports the
+request. Hardware scheduling retains explicit engine selection.
+
+The earlier XIO revision defaults to OSS7 for gfx950. This guest exposes
+SDMA 4.4.5. Disabling OSS7 selects the separate linear copy and atomic
+packets for that engine. A fused packet can otherwise produce a fault at
+address zero on the first device-issued transfer.
+
+Set `ROCM_XIO_SDMA_DEBUG=1`. On at least one PCIe direction, verify
+`recSdmaEngIdMask=0x0`, `fallbackEngineId=-1` and selection of
+`engineId=0`. Check `create_queue_status=0` in both directions. Check the destination data and remote completion counter
+from both CPU and GPU submissions. A successful queue creation alone
+does not exercise the GPU's local doorbell mapping. Recheck each patch
+when updating XIO or the guest driver.
 
 On gfx950 the guest reads the posted ATOM image from VRAM page zero.
 AMDGPU can reuse that page after initialization. Reset the PCI function
