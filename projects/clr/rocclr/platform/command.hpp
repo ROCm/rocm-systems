@@ -375,11 +375,12 @@ class Command : public Event {
   GraphPacketCaptureContext* graphCapture_ = nullptr;  //!< Capture context, owned by the graph node
  protected:
   bool cpu_wait_ = false;  //!< If true, then the command was issued for CPU/GPU sync
-  //! The CPU wait runs in HostQueue::WaitFinish(), not enqueue(). Set before enqueue() and not
-  //! changed, so enqueue() can read it after the marker is visible to the other threads, which
-  //! may already have claimed cpu_wait_pending_
-  bool defer_cpu_wait_ = false;
-  std::atomic<bool> cpu_wait_pending_{false};  //!< A deferred CPU wait nobody has claimed yet
+  //! Whether this CPU-wait marker's wait runs in HostQueue::WaitFinish() instead of enqueue().
+  //! kNone: not deferred. kPending: deferred, no caller has claimed it yet. kClaimed: deferred,
+  //! one caller has taken it. enqueue() checks "not kNone", so it still sees the marker as
+  //! deferred when another thread claims it right after the marker becomes visible
+  enum class DeferState : uint8_t { kNone, kPending, kClaimed };
+  std::atomic<DeferState> defer_state_{DeferState::kNone};
 
   //! The Events that need to complete before this command is submitted.
   EventWaitList eventWaitList_;
@@ -592,12 +593,20 @@ class Command : public Event {
   //! first HostQueue::WaitFinish() on it completes it (direct dispatch only)
   void DeferCpuWait() {
     assert(cpu_wait_ && "Only a CPU-wait marker can defer its wait");
-    defer_cpu_wait_ = true;
-    cpu_wait_pending_.store(true, std::memory_order_relaxed);
+    defer_state_.store(DeferState::kPending, std::memory_order_relaxed);
+  }
+  //! True if DeferCpuWait() was called, whether or not the wait has been claimed
+  bool CpuWaitDeferred() const {
+    return defer_state_.load(std::memory_order_relaxed) != DeferState::kNone;
   }
   //! True for exactly one caller, which must then complete the deferred CPU wait: another thread
-  //! syncing the same queue can get this marker as the queue's last command and wait for it too
-  bool ClaimDeferredCpuWait() { return defer_cpu_wait_ && cpu_wait_pending_.exchange(false); }
+  //! syncing the same queue can get this marker as the queue's last command and wait for it too.
+  //! The load first skips the compare-exchange for the commands that were never deferred
+  bool ClaimDeferredCpuWait() {
+    DeferState expected = DeferState::kPending;
+    return (defer_state_.load(std::memory_order_relaxed) == DeferState::kPending) &&
+           defer_state_.compare_exchange_strong(expected, DeferState::kClaimed);
+  }
 };
 
 class UserEvent : public Command {

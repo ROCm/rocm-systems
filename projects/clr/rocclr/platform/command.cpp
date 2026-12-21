@@ -452,7 +452,7 @@ void Command::enqueue() {
     // update occur here, without the lock, so the other threads can use the queue meanwhile.
     // A deferred one is completed by HostQueue::WaitFinish() instead
     if (((type() == CL_COMMAND_MARKER) || (type() == 0)) && CpuWaitRequested() &&
-        !defer_cpu_wait_) {
+        !CpuWaitDeferred()) {
       queue_->vdev()->CompleteCpuWait(*this);
     }
   } else {
