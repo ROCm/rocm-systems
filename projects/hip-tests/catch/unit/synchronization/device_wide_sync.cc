@@ -34,9 +34,8 @@ __global__ void Gate(volatile int* release, volatile int* started, volatile int*
   }
 }
 
-// kStreams streams and, per stream, the host memory flags of its gate kernel. The destructor
-// releases every gate first, so a failed check does not leave a kernel spinning when the streams
-// are destroyed
+// kStreams streams, each with the release/started/done flags of its gate kernel. The destructor
+// releases every gate, so a failed check does not leave a kernel spinning
 class Gates {
  public:
   Gates() : flags_(LinearAllocs::hipHostMalloc, 3 * kStreams * sizeof(int)), streams_(kStreams) {
@@ -53,9 +52,8 @@ class Gates {
     int* p = flags_.ptr();
     Gate<<<1, 64, 0, streams_[i]>>>(p + i, p + kStreams + i, p + 2 * kStreams + i);
   }
-  // A runtime may hold launched work until something flushes it: in Windows (PAL) CI, gate a did
-  // not start within kTimeout without this. hipStreamQuery makes the runtime submit the stream's
-  // work; it returns hipErrorNotReady while the gate runs, which doesn't set the last error
+  // Makes the runtime submit the stream's work; without it Windows (PAL) may hold the gate back.
+  // Returns hipErrorNotReady, which doesn't set the last error
   void Submit(int i) { static_cast<void>(hipStreamQuery(streams_[i])); }
   void Release(int i) { flag(i) = 1; }
   void ReleaseAll() {
@@ -90,20 +88,17 @@ bool WaitFor(const std::function<bool()>& pred) {
   return pred();
 }
 
-// The sync call under test. call numbers the calls one check makes (0, 1, ...), so the hipFree
-// tests can free a different buffer each time
+// The call under test, which synchronizes the streams of the device. call counts the calls one
+// check makes (0, 1, ...), so the free and unregister tests release a different buffer each time
 using SyncFn = std::function<hipError_t(int call)>;
 
-// Checks that a call which synchronizes all streams of the device waits for the work submitted
-// before it, and not for work other threads submit while it waits. One round per stream a:
-// 1. a gate kernel holds stream a; thread F calls sync
-// 2. 100 ms later thread L launches a gate kernel on each other stream: work submitted during
-//    the call
-// 3. 100 ms later F must still be waiting for gate a; gate a is released
-// F must return while the other gates are still closed. Waiting stream by stream instead also
-// waits for a later gate once it reaches that stream after L's launch; which stream comes first
-// is up to the runtime, so every stream takes a turn as a. 100 ms leaves F time to enter the
-// call; a launch that waits until F returns (as cudaFree does) still lets F return first.
+// Checks that the call waits only for the work submitted before it. Per round:
+// 1. a gate kernel holds stream a; thread F makes the call
+// 2. 100 ms later (F is inside the call) thread L launches gates on the other streams
+// 3. 100 ms later F must still be waiting; gate a is released
+// F must then return while L's gates are still closed. A runtime that waits stream by stream
+// fails this: it reaches a stream after L's launch and waits for L's gate too. The runtime picks
+// the stream order, so each stream takes a turn as a.
 void CheckSyncSkipsLaterWork(const SyncFn& sync) {
   Gates gates;
   for (int a = 0; a < kStreams; ++a) {
@@ -147,14 +142,11 @@ void CheckSyncSkipsLaterWork(const SyncFn& sync) {
   }
 }
 
-// Checks that a call which synchronizes all streams of the device waits for every stream that
-// has work when it starts. One round per stream r: a gate kernel holds each stream, thread F
-// calls sync, then the gates are released one by one, 20 ms apart, gate r last. F must still be
-// waiting before each release, and F reads every gate's done flag right after the call returns:
-// all must be set. The
-// order in which the runtime waits for the streams is up to it, so every stream takes a turn as
-// the last one. The gates need not run at the same time (two streams may share a hardware
-// queue): a gate released before it starts ends as soon as it starts.
+// Checks that the call waits for every stream that has work when it starts. Per round, a gate
+// kernel holds each stream while thread F makes the call; the gates are released one by one,
+// 20 ms apart, gate r last. F must still be waiting before each release, and every gate must be
+// done when F returns. The runtime picks the stream order, so each stream takes a turn as r. A
+// gate released before it starts (two streams may share a hardware queue) ends once it starts.
 void CheckSyncWaitsForAllBusyStreams(const SyncFn& sync) {
   Gates gates;
   for (int r = 0; r < kStreams; ++r) {
@@ -193,14 +185,12 @@ void CheckSyncWaitsForAllBusyStreams(const SyncFn& sync) {
   }
 }
 
-// Checks that other threads can synchronize the same streams while a call which synchronizes all
-// streams of the device waits for them. One round per stream: a gate kernel holds each stream and
-// thread F calls sync. 100 ms later F has taken every stream's tail (with direct dispatch, a
-// marker whose CPU wait is left to the first thread that waits for it). Thread G then calls
-// hipDeviceSynchronize and one thread per stream calls hipStreamSynchronize on it, so several
-// threads wait for the same tails. 100 ms later none of them may have returned, since every gate
-// is still closed; then all gates are released. Every call must succeed, and F must see every
-// gate's done flag set when its call returns.
+// Checks that other threads can synchronize the same streams while the call waits for them. Per
+// round, a gate kernel holds each stream while thread F makes the call. 100 ms later, when F has
+// taken every stream's last command, thread G calls hipDeviceSynchronize and one thread per stream
+// calls hipStreamSynchronize, so several threads wait for the same commands. With direct dispatch
+// the runtime must let only one of them complete each command (otherwise it crashes). None of the
+// calls may return before the gates are released, and then every call must succeed.
 void CheckConcurrentSyncsOfSameStreams(const SyncFn& sync) {
   Gates gates;
   for (int round = 0; round < kStreams; ++round) {
@@ -254,8 +244,8 @@ void CheckConcurrentSyncsOfSameStreams(const SyncFn& sync) {
   }
 }
 
-// Buffers for the tests of the APIs that free or unregister memory. Release(i) calls the API under
-// test on buffer i; the destructor releases the buffers a failed check left
+// Buffers for the tests of the APIs that free or unregister memory, one per sync call. Release(i)
+// calls the API under test on buffer i; the destructor releases the buffers a failed check left
 class Buffers {
  public:
   enum class Kind {
@@ -314,16 +304,9 @@ class Buffers {
 }  // namespace
 
 /**
- * @addtogroup hipDeviceSynchronize hipDeviceSynchronize
- * @{
- * @ingroup DeviceTest
- */
-
-/**
  * Test Description
  * ------------------------
- *  - hipDeviceSynchronize waits for the work submitted before it, not for work another thread
- *    submits to another stream while it waits.
+ *  - hipDeviceSynchronize waits only for the work submitted before the call.
  * Test source
  * ------------------------
  *  - unit/synchronization/device_wide_sync.cc
@@ -353,8 +336,7 @@ HIP_TEST_CASE(Unit_hipDeviceSynchronize_WaitsForAllBusyStreams) {
 /**
  * Test Description
  * ------------------------
- *  - Other threads can synchronize the device and each stream while hipDeviceSynchronize waits for
- *    the same streams; every call succeeds and returns after the work submitted before it.
+ *  - Other threads can synchronize the same streams while hipDeviceSynchronize waits for them.
  * Test source
  * ------------------------
  *  - unit/synchronization/device_wide_sync.cc
@@ -367,21 +349,9 @@ HIP_TEST_CASE(Unit_hipDeviceSynchronize_ConcurrentSyncsOfSameStreams) {
 }
 
 /**
- * End doxygen group hipDeviceSynchronize.
- * @}
- */
-
-/**
- * @addtogroup hipStreamSynchronize hipStreamSynchronize
- * @{
- * @ingroup StreamTest
- */
-
-/**
  * Test Description
  * ------------------------
- *  - hipStreamSynchronize on the null stream waits for the blocking streams' work submitted
- *    before it, not for work another thread submits while it waits.
+ *  - hipStreamSynchronize(nullptr) waits only for blocking-stream work submitted before the call.
  * Test source
  * ------------------------
  *  - unit/synchronization/device_wide_sync.cc
@@ -396,8 +366,7 @@ HIP_TEST_CASE(Unit_hipStreamSynchronize_NullStream_SkipsWorkSubmittedDuringCall)
 /**
  * Test Description
  * ------------------------
- *  - hipStreamSynchronize on the null stream waits for every blocking stream that has work when
- *    it is called.
+ *  - hipStreamSynchronize(nullptr) waits for every blocking stream that has work when it is called.
  * Test source
  * ------------------------
  *  - unit/synchronization/device_wide_sync.cc
@@ -410,21 +379,9 @@ HIP_TEST_CASE(Unit_hipStreamSynchronize_NullStream_WaitsForAllBusyStreams) {
 }
 
 /**
- * End doxygen group hipStreamSynchronize.
- * @}
- */
-
-/**
- * @addtogroup hipFree hipFree
- * @{
- * @ingroup MemoryTest
- */
-
-/**
  * Test Description
  * ------------------------
- *  - hipFree, which synchronizes the device, waits for the work submitted before it, not for
- *    work another thread submits while it waits.
+ *  - hipFree waits only for the work submitted before the call.
  * Test source
  * ------------------------
  *  - unit/synchronization/device_wide_sync.cc
@@ -433,7 +390,6 @@ HIP_TEST_CASE(Unit_hipStreamSynchronize_NullStream_WaitsForAllBusyStreams) {
  *  - HIP_VERSION >= 7.19
  */
 HIP_TEST_CASE(Unit_hipFree_SkipsWorkSubmittedDuringCall) {
-  // One buffer per call: the check makes one call per stream
   Buffers buffers(Buffers::Kind::kDevice, kStreams);
   CheckSyncSkipsLaterWork([&](int call) { return buffers.Release(call); });
 }
@@ -441,8 +397,7 @@ HIP_TEST_CASE(Unit_hipFree_SkipsWorkSubmittedDuringCall) {
 /**
  * Test Description
  * ------------------------
- *  - hipFree, which synchronizes the device, waits for every stream that has work when it is
- *    called.
+ *  - hipFree waits for every stream that has work when it is called.
  * Test source
  * ------------------------
  *  - unit/synchronization/device_wide_sync.cc
@@ -451,7 +406,6 @@ HIP_TEST_CASE(Unit_hipFree_SkipsWorkSubmittedDuringCall) {
  *  - HIP_VERSION >= 7.19
  */
 HIP_TEST_CASE(Unit_hipFree_WaitsForAllBusyStreams) {
-  // One buffer per call: the check makes one call per stream
   Buffers buffers(Buffers::Kind::kDevice, kStreams);
   CheckSyncWaitsForAllBusyStreams([&](int call) { return buffers.Release(call); });
 }
@@ -459,8 +413,7 @@ HIP_TEST_CASE(Unit_hipFree_WaitsForAllBusyStreams) {
 /**
  * Test Description
  * ------------------------
- *  - Other threads can synchronize the device and each stream while hipFree waits for
- *    the same streams; every call succeeds and returns after the work submitted before it.
+ *  - Other threads can synchronize the same streams while hipFree waits for them.
  * Test source
  * ------------------------
  *  - unit/synchronization/device_wide_sync.cc
@@ -469,27 +422,14 @@ HIP_TEST_CASE(Unit_hipFree_WaitsForAllBusyStreams) {
  *  - HIP_VERSION >= 7.19
  */
 HIP_TEST_CASE(Unit_hipFree_ConcurrentSyncsOfSameStreams) {
-  // One buffer per call: the check makes one call per stream
   Buffers buffers(Buffers::Kind::kDevice, kStreams);
   CheckConcurrentSyncsOfSameStreams([&](int call) { return buffers.Release(call); });
 }
 
 /**
- * End doxygen group hipFree.
- * @}
- */
-
-/**
- * @addtogroup hipHostFree hipHostFree
- * @{
- * @ingroup MemoryTest
- */
-
-/**
  * Test Description
  * ------------------------
- *  - hipHostFree, which synchronizes the device, waits for the work submitted before it, not for
- *    work another thread submits while it waits.
+ *  - hipHostFree waits only for the work submitted before the call.
  * Test source
  * ------------------------
  *  - unit/synchronization/device_wide_sync.cc
@@ -498,7 +438,6 @@ HIP_TEST_CASE(Unit_hipFree_ConcurrentSyncsOfSameStreams) {
  *  - HIP_VERSION >= 7.19
  */
 HIP_TEST_CASE(Unit_hipHostFree_SkipsWorkSubmittedDuringCall) {
-  // One buffer per call: the check makes one call per stream
   Buffers buffers(Buffers::Kind::kHost, kStreams);
   CheckSyncSkipsLaterWork([&](int call) { return buffers.Release(call); });
 }
@@ -506,8 +445,7 @@ HIP_TEST_CASE(Unit_hipHostFree_SkipsWorkSubmittedDuringCall) {
 /**
  * Test Description
  * ------------------------
- *  - hipHostFree, which synchronizes the device, waits for every stream that has work when it is
- *    called.
+ *  - hipHostFree waits for every stream that has work when it is called.
  * Test source
  * ------------------------
  *  - unit/synchronization/device_wide_sync.cc
@@ -516,27 +454,14 @@ HIP_TEST_CASE(Unit_hipHostFree_SkipsWorkSubmittedDuringCall) {
  *  - HIP_VERSION >= 7.19
  */
 HIP_TEST_CASE(Unit_hipHostFree_WaitsForAllBusyStreams) {
-  // One buffer per call: the check makes one call per stream
   Buffers buffers(Buffers::Kind::kHost, kStreams);
   CheckSyncWaitsForAllBusyStreams([&](int call) { return buffers.Release(call); });
 }
 
 /**
- * End doxygen group hipHostFree.
- * @}
- */
-
-/**
- * @addtogroup hipHostUnregister hipHostUnregister
- * @{
- * @ingroup MemoryTest
- */
-
-/**
  * Test Description
  * ------------------------
- *  - hipHostUnregister, which synchronizes the device, waits for the work submitted before it,
- *    not for work another thread submits while it waits.
+ *  - hipHostUnregister waits only for the work submitted before the call.
  * Test source
  * ------------------------
  *  - unit/synchronization/device_wide_sync.cc
@@ -545,7 +470,6 @@ HIP_TEST_CASE(Unit_hipHostFree_WaitsForAllBusyStreams) {
  *  - HIP_VERSION >= 7.19
  */
 HIP_TEST_CASE(Unit_hipHostUnregister_SkipsWorkSubmittedDuringCall) {
-  // One buffer per call: the check makes one call per stream
   Buffers buffers(Buffers::Kind::kRegistered, kStreams);
   CheckSyncSkipsLaterWork([&](int call) { return buffers.Release(call); });
 }
@@ -553,8 +477,7 @@ HIP_TEST_CASE(Unit_hipHostUnregister_SkipsWorkSubmittedDuringCall) {
 /**
  * Test Description
  * ------------------------
- *  - hipHostUnregister, which synchronizes the device, waits for every stream that has work when
- *    it is called.
+ *  - hipHostUnregister waits for every stream that has work when it is called.
  * Test source
  * ------------------------
  *  - unit/synchronization/device_wide_sync.cc
@@ -563,12 +486,6 @@ HIP_TEST_CASE(Unit_hipHostUnregister_SkipsWorkSubmittedDuringCall) {
  *  - HIP_VERSION >= 7.19
  */
 HIP_TEST_CASE(Unit_hipHostUnregister_WaitsForAllBusyStreams) {
-  // One buffer per call: the check makes one call per stream
   Buffers buffers(Buffers::Kind::kRegistered, kStreams);
   CheckSyncWaitsForAllBusyStreams([&](int call) { return buffers.Release(call); });
 }
-
-/**
- * End doxygen group hipHostUnregister.
- * @}
- */
