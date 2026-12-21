@@ -827,6 +827,9 @@ internal slot.
           register user buffers and always use the staging buffers. When no
           rank can, for example with one NIC per GPU, they register user
           buffers as with ``0``. Set the same value on every rank.
+        | A relayed receive keeps the RDMA read flush of the proxy, also with
+          ``RCCL_IB_GDR_FLUSH_FLAG=1``; receives that are not relayed use the
+          flag as without this variable.
         | A relayed connection is reported as ``/PXNRECV`` (``1``) or
           ``/PXNRECV/proxy`` (``2``) in the channel lines of
           ``NCCL_DEBUG=INFO`` with ``NCCL_DEBUG_SUBSYS=INIT``.

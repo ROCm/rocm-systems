@@ -789,8 +789,10 @@ static ncclResult_t recvSetup(struct ncclComm* comm, struct ncclTopoGraph* graph
   req.tpRemoteRank = comm->topParentRanks[peerInfo->rank];
   req.sameDevice = (comm->peerInfo[proxyRank].cudaDev == comm->cudaDev);
   req.isP2p = graph == NULL ? 1 : 0;
-  // The GPU-side flush flag wait needs the flag sequence in the receiving process.
-  req.gdrFlushFlag = comm->ibGdrFlushFlag && recv->proxyConn.sameProcess;
+  // The GPU-side flush flag wait needs the flag sequence in the receiving process. A relayed receive does
+  // not use the flag: it would live on the staging GPU and be polled from the GPU of this rank, which
+  // nothing grants access to under cuMem. The proxy flushes such a receive with an RDMA read instead.
+  req.gdrFlushFlag = comm->ibGdrFlushFlag && recv->proxyConn.sameProcess && req.pxnDev < 0 && !req.pxnRemote;
   NCCLCHECK(ncclProxyCallBlocking(comm, &recv->proxyConn, ncclProxyMsgSetup, &req, sizeof(req), connectInfo,
                                   sizeof(ncclNetHandle_t)));
   memcpy((uint8_t*)connectInfo + sizeof(ncclNetHandle_t), &req.useGdr, sizeof(int));

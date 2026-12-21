@@ -6391,6 +6391,59 @@ TEST_F(NetRecvPxnSetupMicrotest, RankNextToItsNic_ReceivesItself) {
   }
 }
 
+// --- RCCL_IB_GDR_FLUSH_FLAG: only a receive that is not relayed waits on the flag
+
+// The flag page sits on the GPU the NIC writes into. A relayed receive would poll it from another GPU,
+// also when the proxy that serves it runs in this process, so it keeps the RDMA read flush of the proxy.
+TEST_F(NetRecvPxnSetupMicrotest, GdrFlushFlag_RelayedReceiveDoesNotWaitOnTheFlag) {
+  comm_.ibGdrFlushFlag = true;
+  AttachRelayProxy();
+  for (int value : {1, 2}) {
+    for (bool p2p : {true, false}) {
+      for (int sameProcess : {1, 0}) {  // value 2: the relay rank runs in this process or in another one
+        if (value == 1 && !sameProcess) continue;  // value 1 is always served by the own proxy
+        SCOPED_TRACE(testing::Message() << "RCCL_PXN_RECV=" << value << " p2p " << p2p << " same process "
+                                        << sameProcess);
+        ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", value}}));
+        proxyRank_ = p2p ? kMyRank : kRelayRank;  // a ring receive is relayed where the topology names a relay
+        connectSameProcess_ = sameProcess;
+
+        ASSERT_EQ(Recv(p2p, p2p ? 1 : 0), ncclSuccess);
+
+        EXPECT_EQ(req_.pxnDev, value == 1 ? 0 : -1);
+        EXPECT_EQ(req_.pxnRemote, value == 2 ? 1 : 0);
+        EXPECT_EQ(req_.gdrFlushFlag, 0);
+      }
+    }
+  }
+}
+
+TEST_F(NetRecvPxnSetupMicrotest, GdrFlushFlag_ReceiveThatIsNotRelayedKeepsTheFlag) {
+  comm_.ibGdrFlushFlag = true;
+  for (int value : {0, 1, 2}) {
+    SCOPED_TRACE(value);
+    ScopedHook param(g_loadParam, ParamOverride({{"RCCL_PXN_RECV", value}}));
+
+    relayRank_ = kMyRank;  // this rank is next to its NIC
+    ASSERT_EQ(Recv(), ncclSuccess);
+    ExpectNotRelayed();
+    EXPECT_EQ(req_.gdrFlushFlag, 1);
+
+    relayRank_ = kRelayRank;  // value 2 names a relay whose proxy was not attached: the own proxy receives
+    if (value == 2) {
+      ASSERT_EQ(Recv(), ncclSuccess);
+      EXPECT_EQ(req_.pxnRemote, 0);
+      EXPECT_EQ(req_.pxnDev, -1);
+      EXPECT_EQ(req_.gdrFlushFlag, 1);
+    }
+  }
+
+  comm_.ibGdrFlushFlag = false;  // the communicator does not use the flag
+  relayRank_ = kMyRank;
+  ASSERT_EQ(Recv(), ncclSuccess);
+  EXPECT_EQ(req_.gdrFlushFlag, 0);
+}
+
 // --- RCCL_PXN_RECV=1: the own proxy stages on the GPU next to the NIC
 
 TEST_F(NetRecvPxnSetupMicrotest, Local_P2pReceiveStagesOnTheGpuNextToTheNic) {
@@ -6413,7 +6466,7 @@ TEST_F(NetRecvPxnSetupMicrotest, Local_P2pReceiveStagesOnTheGpuNextToTheNic) {
   EXPECT_EQ(req_.sameDevice, 0);
   EXPECT_EQ(req_.shared, 1);
   EXPECT_EQ(req_.isP2p, 1);
-  EXPECT_EQ(req_.gdrFlushFlag, 1);  // the flag is waited on in this process
+  EXPECT_EQ(req_.gdrFlushFlag, 0);  // the flag would live on the staging GPU: the proxy flushes instead
   EXPECT_EQ(req_.tpLocalRank, topParentLocalRanks_[comm_.localRank]);
   EXPECT_EQ(usableCalls_, 0);  // the relay GPU takes the write
   EXPECT_TRUE(Logged("3[0] -> 1[0] [receive] via NET/FakeNet/1(0)/PXNRECV/GDRDMA(PCI)/Shared"));
