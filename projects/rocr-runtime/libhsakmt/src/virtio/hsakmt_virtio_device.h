@@ -87,6 +87,11 @@ extern vhsakmt_device_handle dev_list;
 #define CHECK_VIRTIO_KFD_OPEN()                                                                    \
   do {                                                                                             \
     if (dev_list == NULL) return HSAKMT_STATUS_KERNEL_IO_CHANNEL_NOT_OPENED;                       \
+    if (dev_list->owner_pid != getpid()) {                                                         \
+      vhsa_err("%s: inherited virtio context cannot be used after fork; fork before initialization or exec\n", \
+               __FUNCTION__);                                                                    \
+      return HSAKMT_STATUS_KERNEL_IO_CHANNEL_NOT_OPENED;                                           \
+    }                                                                                            \
   } while (0)
 
 struct vhsakmt_node {
@@ -103,6 +108,7 @@ struct vhsakmt_node {
 
 struct vhsakmt_device {
   struct virtio_gpu_device* vgdev;
+  pid_t owner_pid;
   _Atomic int refcount;
   pthread_mutex_t bo_handles_mutex;
   rbtree_t bo_rbt;
@@ -121,15 +127,19 @@ struct vhsakmt_device {
   HsaSystemProperties* sys_props;
 
   bool use_svm;
+  bool userptr_enabled;
+  bool wire_features_valid;
+  uint64_t wire_features;
 };
 
 struct vhsakmt_bo {
   rbtree_node_t rbtn;
   interval_tree_node_t itn;
+  bool in_itree;
   struct vhsakmt_device* dev;
 
-  int refcount;
-  unsigned size;
+  _Atomic int refcount;
+  uint64_t size;   /* was unsigned (32-bit): truncated >=4GB allocs -> mmap(0)=EINVAL */
   void* cpu_addr;
   void* host_addr;
   HsaMemFlags flags;
@@ -198,12 +208,16 @@ bool vhsakmt_is_userptr(vhsakmt_device_handle dev, void* addr);
 struct vhsakmt_node* vhsakmt_get_node_by_id(vhsakmt_device_handle dev, uint32_t node_id);
 
 /*hsakmt_virtio_device.c*/
+int vhsakmt_require_wire_features(vhsakmt_device_handle dev, uint64_t features);
+int vhsakmt_require_wire_pointers(vhsakmt_device_handle dev);
 int vhsakmt_execbuf_cpu(vhsakmt_device_handle dev, struct vhsakmt_ccmd_req* req, const char* from);
+int vhsakmt_execbuf_rsp(vhsakmt_device_handle dev, struct vhsakmt_ccmd_req* req,
+                       const struct vhsakmt_ccmd_rsp* rsp, uint32_t size, const char* from);
 void* vhsakmt_alloc_rsp(vhsakmt_device_handle dev, struct vhsakmt_ccmd_req* req, uint32_t sz);
 int vhsakmt_handle_to_resid(vhsakmt_device_handle dev, uint32_t handle, uint32_t* res_id, uint32_t* bo_handle);
 
 /*hsakmt_virtio_event.c*/
-void* vhsakmt_event_host_handle(HsaEvent* h);
+uint32_t vhsakmt_event_res_id(HsaEvent* event);
 
 #ifdef __cplusplus
 }
