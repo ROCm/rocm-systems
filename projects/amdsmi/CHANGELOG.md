@@ -11,6 +11,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
   - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
 
+- **A rejected Power Stabilization write now names disabled host control as the likely cause**.  
+  - `amd-smi set --power-stabilization-configure`'s `NOT_SUPPORTED` message drops the generic "not supported on this device or platform" wording and adds "host control is currently disabled" when a follow-up read confirms that's why the write was rejected.
+
 ## amd_smi_lib for ROCm 10.3.0
 
 ### Added

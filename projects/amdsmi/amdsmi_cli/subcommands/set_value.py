@@ -1104,19 +1104,28 @@ class SetValueCommands:
                     # NOT_SUPPORTED covers both "unsupported on this
                     # device/platform" and a driver-enforced parameter
                     # dependency; host_control_enabled is common enough to
-                    # call out by name when it's the culprit.
-                    host_control_hint = ""
+                    # call out by name when it's the culprit -- and the
+                    # follow-up read succeeding proves Power Stabilization
+                    # IS supported here, so that clause no longer applies.
+                    reason = (
+                        "not supported on this device or platform, a dependent setting may be unmet"
+                    )
                     try:
                         if not amdsmi_interface.amdsmi_get_power_stabilization_info(args.gpu)[
                             "host_control_enabled"
                         ]:
-                            host_control_hint = "; host control is currently disabled"
-                    except amdsmi_exception.AmdSmiException:
-                        pass
+                            reason = (
+                                "a dependent setting may be unmet; host control is "
+                                "currently disabled"
+                            )
+                    except amdsmi_exception.AmdSmiException as info_error:
+                        logging.debug(
+                            f"Failed to read back power_stabilization_info after a "
+                            f"NOT_SUPPORTED set failure: {info_error}"
+                        )
                     out = (
                         f"[AMDSMI_STATUS_NOT_SUPPORTED] Unable to set {field_name} to "
-                        f"{value}: not supported on this device or platform, a "
-                        f"dependent setting may be unmet{host_control_hint}"
+                        f"{value}: {reason}"
                     )
                 elif error_code == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_INVAL:
                     out = (
