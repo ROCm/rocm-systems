@@ -75,7 +75,7 @@ permissions:
 
 jobs:
   ci:
-    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@2ed001aabe87ef513d93a8ac078be23eb5bc6a77 # 2026-12-18
+    uses: ROCm/TheRock/.github/workflows/multi_arch_ci_asan.yml@fc68693a10796fb8709664bff12932b028955c48 # 2026-12-18
     with:
       build_variant: ${{ inputs.build_variant || 'host-asan' }}
       # A string, not a boolean: the called workflow only reads the literals
