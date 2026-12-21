@@ -38,6 +38,7 @@ function(hipfile_add_executable)
     else()
         hipfile_set_compiler_flags(${arg_NAME})
     endif()
+    hipfile_set_linker_flags(${arg_NAME})
 
     # Set C++ standard
     target_compile_features(${arg_NAME} PRIVATE cxx_std_${HIPFILE_CXX_STANDARD})

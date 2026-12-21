@@ -984,7 +984,8 @@ rj_status_t teardown(rj_daemon_t *daemon) {
     daemon->status.store(RJ_DAEMON_STATUS_STOPPED, std::memory_order_release);
     return ROCJITSU_STATUS_SUCCESS;
   }
-  daemon->status.store(RJ_DAEMON_STATUS_STOPPING, std::memory_order_release);
+  const auto previous =
+      daemon->status.exchange(RJ_DAEMON_STATUS_STOPPING, std::memory_order_acq_rel);
   daemon->status.notify_all();
   interrupt_transport(daemon);
   // Wake clients blocked inside an infinite-timeout device operation before
@@ -1001,7 +1002,9 @@ rj_status_t teardown(rj_daemon_t *daemon) {
   }
   remove_owned_socket(daemon);
 
-  rocjitsu::request_vm_shutdown(daemon->vm, "daemon shutdown");
+  // mark_error() already requested an interrupt. Producers may have stopped.
+  if (previous != RJ_DAEMON_STATUS_ERROR)
+    rocjitsu::request_vm_shutdown(daemon->vm, "daemon shutdown");
   daemon->engine_thread.request_stop();
   if (daemon->engine_thread.joinable()) {
     daemon->engine_thread.join();

@@ -6,6 +6,8 @@
 
 #include "rocjitsu/kmd/linux/memory_backing.h"
 
+#include "rocjitsu/base/procmap_query.h"
+#include "rocjitsu/kmd/linux/host_mapping_lock.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/memory_keeper.h"
 #include "rocjitsu/kmd/linux/private_kfd_fd.h"
@@ -1094,6 +1096,20 @@ int populate_mapping(int fd, const void *data, size_t size) {
   return 0;
 }
 
+// A temporary output view can land in a sparse reservation. Exclude
+// fixed replacements from map through unmap, but never hold this lock
+// across file allocation, keeper requests or descriptor publication.
+int populate_snapshot_mapping(int fd, const void *data, size_t size) {
+  int result;
+  // A shared guard would make mappers wait on reader counters
+  // under the writer mutex. That wait cannot unwind on thread exit.
+  with_deferred_signals([&] {
+    auto lock = host_mapping_lock().lock_exclusive();
+    result = populate_mapping(fd, data, size);
+  });
+  return result;
+}
+
 int open_backing_file(const BackingFile &file, int flags = O_TRUNC) {
   return host_call(libc_passthrough().openat, ::openat, AT_FDCWD, file.path.c_str(),
                    O_RDWR | O_CREAT | O_CLOEXEC | flags, 0666);
@@ -1214,6 +1230,62 @@ int send_backing_files(int socket, bool &disconnected, std::span<BackingFile> fi
 
 } // namespace
 
+// Inspect one VMA under the host mapping lock.
+bool query_mapping(ProcReader maps, uintptr_t address, procmap_query &vma) {
+  vma = {};
+  vma.size = sizeof(vma);
+  vma.query_addr = address;
+  if (maps.invoke(SYS_ioctl, PROCMAP_QUERY, &vma) == 0)
+    return vma.vma_start <= address && address < vma.vma_end;
+  if (errno != ENOTTY && errno != EINVAL)
+    return false;
+  // Only the numeric prefix matters on kernels without PROCMAP_QUERY.
+  char bytes[4096], line[160];
+  size_t used = 0;
+  off_t position = 0;
+  for (;;) {
+    const long n = maps.invoke(SYS_pread64, bytes, sizeof(bytes), position);
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n <= 0)
+      return false;
+    position += n;
+    for (long i = 0; i < n; ++i) {
+      if (bytes[i] != '\n') {
+        if (used + 1 < sizeof(line))
+          line[used++] = bytes[i];
+        continue;
+      }
+      line[used] = 0;
+      used = 0;
+      unsigned long long begin, end, offset, inode;
+      unsigned major, minor;
+      char perms[5]{};
+      if (std::sscanf(line, "%llx-%llx %4s %llx %x:%x %llu", &begin, &end, perms, &offset, &major,
+                      &minor, &inode) != 7)
+        return false;
+      if (begin <= address && address < end) {
+        vma.vma_start = begin;
+        vma.vma_end = end;
+        vma.vma_offset = offset;
+        vma.dev_major = major;
+        vma.dev_minor = minor;
+        vma.inode = inode;
+        vma.vma_flags = 0;
+        if (perms[0] == 'r')
+          vma.vma_flags |= PROCMAP_QUERY_VMA_READABLE;
+        if (perms[1] == 'w')
+          vma.vma_flags |= PROCMAP_QUERY_VMA_WRITABLE;
+        if (perms[2] == 'x')
+          vma.vma_flags |= PROCMAP_QUERY_VMA_EXECUTABLE;
+        if (perms[3] == 's')
+          vma.vma_flags |= PROCMAP_QUERY_VMA_SHARED;
+        return true;
+      }
+    }
+  }
+}
+
 int prepare_memory_keeper() {
   // Bootstrap creates several transient channels but returns no descriptor.
   int result = -1;
@@ -1252,32 +1324,36 @@ int populate_backing_file(int fd, const void *data, size_t size, bool reserve_sp
   if (allocate_backing(size, fd, operation) < 0) {
     return -1;
   }
-  return populate_mapping(fd, data, size);
+  return reserve_space ? populate_snapshot_mapping(fd, data, size)
+                       : populate_mapping(fd, data, size);
 }
 
-int publish_private_snapshot(PrivateKfdFd &output, const void *data, size_t size) {
+int publish_private_snapshot(PrivateKfdFd &output, std::optional<FileIdentity> &identity,
+                             const void *data, size_t size) {
   IsolatedFileTable table;
   char path[64]{};
-  int error = table.start(-1);
-  if (!error)
-    error = table.call([&] {
-      const int fd = create_scratch_fd("rocjitsu_proc_maps");
-      if (fd < 0)
-        return errno;
-      if (const int status = reserve_isolated_file(fd, size))
-        return status;
-      if (populate_mapping(fd, data, size) != 0)
-        return errno;
-      std::snprintf(path, sizeof(path), "/proc/self/task/%ld/fd/%d", syscall(SYS_gettid), fd);
-      return 0;
-    });
-  if (error) {
-    errno = error;
-    return -1;
-  }
-  // The writer lives only in the worker until the read-only open finishes.
-  return output.receive_public([&] {
-    return static_cast<int>(syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC, 0));
+  return table.run([&] {
+    int error = table.start(-1);
+    if (!error)
+      error = table.call([&] {
+        const int fd = create_scratch_fd("rocjitsu_proc_maps");
+        if (fd < 0)
+          return errno;
+        if (const int status = reserve_isolated_file(fd, size))
+          return status;
+        if (populate_snapshot_mapping(fd, data, size) != 0)
+          return errno;
+        identity = PrivateKfdFd::snapshot_identity(fd);
+        if (!identity)
+          return errno;
+        std::snprintf(path, sizeof(path), "/proc/self/task/%ld/fd/%d", syscall(SYS_gettid), fd);
+        return 0;
+      });
+    if (error) {
+      errno = error;
+      return -1;
+    }
+    return table.deliver_snapshot(output, path);
   });
 }
 
@@ -1750,34 +1826,36 @@ static int wrap_memory_backing(int &fd, kmd::KeeperOperation operation, uint32_t
 
 static int upgrade_pinned_file(int &captured, bool wrapped, uint32_t flags, uint32_t gpu_id) {
   IsolatedFileTable table;
-  int error = table.start(captured);
-  char path[96];
-  if (!error)
-    error = table.call([&] {
-      const int file = wrapped ? resolve_isolated_file_token(captured) : captured;
-      if (file < 0)
-        return errno;
-      std::snprintf(path, sizeof(path), "/proc/self/task/%ld/fd/%d", syscall(SYS_gettid), file);
-      return 0;
+  return table.run([&] {
+    int error = table.start(captured);
+    char path[96];
+    if (!error)
+      error = table.call([&] {
+        const int file = wrapped ? resolve_isolated_file_token(captured) : captured;
+        if (file < 0)
+          return errno;
+        std::snprintf(path, sizeof(path), "/proc/self/task/%ld/fd/%d", syscall(SYS_gettid), file);
+        return 0;
+      });
+    if (error) {
+      errno = error;
+      return -1;
+    }
+    host_close_fd(captured);
+    captured = -1;
+    int writable = PrivateKfdFd::allocate([&] {
+      return host_call(libc_passthrough().openat, ::openat, AT_FDCWD, path, O_RDWR | O_CLOEXEC, 0);
     });
-  if (error) {
-    errno = error;
-    return -1;
-  }
-  host_close_fd(captured);
-  captured = -1;
-  int writable = PrivateKfdFd::allocate([&] {
-    return host_call(libc_passthrough().openat, ::openat, AT_FDCWD, path, O_RDWR | O_CLOEXEC, 0);
+    if (writable >= 0 && wrapped && set_memory_backing_alloc_flags(writable, flags, gpu_id) != 0 &&
+        (errno != EOPNOTSUPP ||
+         wrap_memory_backing(writable, kmd::KeeperOperation::WrapFile, flags, gpu_id, true) != 0)) {
+      error = errno;
+      host_close_fd(writable);
+      errno = error;
+      return -1;
+    }
+    return writable;
   });
-  if (writable >= 0 && wrapped && set_memory_backing_alloc_flags(writable, flags, gpu_id) != 0 &&
-      (errno != EOPNOTSUPP ||
-       wrap_memory_backing(writable, kmd::KeeperOperation::WrapFile, flags, gpu_id, true) != 0)) {
-    error = errno;
-    host_close_fd(writable);
-    errno = error;
-    return -1;
-  }
-  return writable;
 }
 
 int retain_memory_backing_export_policy(int &fd, uint32_t flags, uint32_t gpu_id) {

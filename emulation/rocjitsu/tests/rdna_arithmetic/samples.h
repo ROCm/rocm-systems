@@ -25,7 +25,10 @@ public:
   constexpr Form(uint32_t a) : words{a}, length(1) {}
   constexpr Form(uint32_t a, uint32_t b) : words{a, b}, length(2) {}
   constexpr Form(uint32_t a, uint32_t b, uint32_t c) : words{a, b, c}, length(3) {}
-  uint32_t words[3];
+  constexpr Form(uint32_t a, uint32_t b, uint32_t c, uint32_t d) : words{a, b, c, d}, length(4) {}
+  constexpr Form(uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e)
+      : words{a, b, c, d, e}, length(5) {}
+  uint32_t words[5];
   unsigned length;
   std::span<const uint32_t> encoding() const { return {words, length}; }
 };
@@ -154,9 +157,14 @@ inline std::array<uint32_t, 64> nodes() {
   return data;
 }
 
+enum class GraphicsIsa { Gfx10, Gfx11, Gfx12 };
+
 inline void graphics(uint32_t *p, unsigned w, unsigned sample, std::string_view name,
-                     bool scattered, bool gfx12) {
+                     GraphicsIsa isa, unsigned length) {
+  const bool gfx10 = isa == GraphicsIsa::Gfx10;
+  const bool gfx12 = isa == GraphicsIsa::Gfx12;
   auto reg = [&](unsigned r, unsigned l) -> uint32_t & { return p[kScalarWords + r * w + l]; };
+  const bool scattered = length > 2;
   p[0] = kResourceBase >> 8;
   p[1] = 0;
   if (name == "IMAGE_GET_LOD") {
@@ -166,11 +174,12 @@ inline void graphics(uint32_t *p, unsigned w, unsigned sample, std::string_view 
       p[1] = (6u << 12) | (22u << 17) | ((sample & 2) << 25) | (3u << 30);
       p[3] = 0x90030fac;
     } else {
-      p[1] = (6u << 16) | (22u << 20) | (3u << 30);
+      p[1] = (gfx10 ? 0u : 6u << 16) | (22u << 20) | (3u << 30);
       p[3] = 0x90060fac | ((sample & 2) << 12);
     }
     p[2] = 15 | (63 << 14);
-    p[4] = p[5] = p[6] = p[7] = 0;
+    p[4] = p[6] = p[7] = 0;
+    p[5] = gfx10 ? 6u << 4 : 0u;
     const unsigned ratio = sample % 5;
     const unsigned filter = ratio ? 3 : 1;
     reg(31, 0) = 2 | (2 << 3) | (2 << 6) | (ratio << 9);
@@ -188,7 +197,7 @@ inline void graphics(uint32_t *p, unsigned w, unsigned sample, std::string_view 
     return;
   }
   const bool wide = name == "IMAGE_BVH64_INTERSECT_RAY";
-  const bool pointer_flags = (sample & 2) != 0;
+  const bool pointer_flags = !gfx10 && (sample & 2) != 0;
   p[1] |= ((sample % 4) << 23) | ((sample & 4) << 29); // GROW and sorting
   p[2] = 3;
   p[3] = 0x80000000 | ((sample & 1) << 24) | (uint32_t(pointer_flags) << 23);
@@ -204,9 +213,14 @@ inline void graphics(uint32_t *p, unsigned w, unsigned sample, std::string_view 
     reg(origin, l) = std::bit_cast<uint32_t>(float(l % 13) * 0.125f);
     reg(origin + 1, l) = std::bit_cast<uint32_t>(float(l % 5) * 0.25f);
     reg(origin + 2, l) = 0;
-    // The GFX11 NSA forms use A16. An inverse direction occupies the high half
-    // of each direction register instead of three additional registers.
-    if (scattered && !gfx12) {
+    // GFX10.3 lists each operand separately. NSA2 uses packed xyz
+    // followed by inverse xyz, and NSA3 uses six FP32 words.
+    if (gfx10 && length == 4) {
+      reg(dir, l) = 0;
+      reg(dir + 1, l) = 0x7c003c00;
+      reg(dir + 2, l) = 0x3c007c00;
+    } else if (scattered && isa == GraphicsIsa::Gfx11) {
+      // GFX11 pairs each direction with its inverse.
       reg(dir, l) = reg(dir + 1, l) = 0x7c000000;
       reg(dir + 2, l) = 0x3c003c00;
     } else {
@@ -231,11 +245,11 @@ public:
       registers(inputs.data() + i * in, w, i, scalar, matrix, gfx12);
   }
 
-  void setup_image(unsigned w, bool gfx12, const Instruction &inst, const Form &form) {
+  void setup_image(unsigned w, GraphicsIsa isa, const Instruction &inst, const Form &form) {
     for (unsigned i = 0; i < count; i++) {
       uint32_t *p = inputs.data() + i * in;
-      registers(p, w, i, false, false, gfx12);
-      graphics(p, w, i, inst.name, form.length == 3, gfx12);
+      registers(p, w, i, false, false, isa == GraphicsIsa::Gfx12);
+      graphics(p, w, i, inst.name, isa, form.length);
     }
   }
 };

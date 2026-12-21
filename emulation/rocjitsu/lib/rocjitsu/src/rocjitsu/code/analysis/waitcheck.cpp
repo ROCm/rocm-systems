@@ -5624,6 +5624,14 @@ void Analyzer::update_va_vdst_hazards(VaVdstHazardState &state, const Instructio
 // multi-source search computes the union of their reachability in one walk.
 Analyzer::SharedReachability Analyzer::reachable_blocks(const std::vector<size_t> &roots,
                                                         bool forward) {
+  // Every block in a strongly connected component has the same forward
+  // and reverse reachable sets. Share one cached set for single-block roots.
+  if (roots.size() == 1 && roots.front() < cfg_component_.size()) {
+    const size_t component = cfg_component_[roots.front()];
+    if (component < cfg_views_.size() && component != roots.front()) {
+      return reachable_blocks({component}, forward);
+    }
+  }
   auto &cache = forward ? forward_reachability_cache_ : reverse_reachability_cache_;
   if (auto cached = cache.find(roots); cached != cache.end()) {
     return cached->second;

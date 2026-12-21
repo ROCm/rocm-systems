@@ -266,8 +266,11 @@ extern "C" __device__ __attribute__((noinline, used, visibility("default"))) voi
 rj_consan_tensor(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 site,
                  u32 descriptor, u32 base, u32 control, u32 bounds_low, u32 bounds_middle,
                  u32 bounds_tile, u32 tile, u32 flags, u32 cell_mask, u32 cell_offset) {
+  // Geometry is uniform, but keep the descriptor word in its incoming VGPR.
+  // With every word scalar, the compiler can move the whole layout computation
+  // to SGPRs and leave too few free for saving the guest's live SGPRs.
   const rocjitsu::consan::TensorFields fields = {
-      .descriptor = uniform(descriptor),
+      .descriptor = descriptor,
       .base = uniform(base),
       .control = uniform(control),
       .bounds_low = uniform(bounds_low),
@@ -288,10 +291,11 @@ rj_consan_tensor_extended(u32 low, u32 high, u32 first_workitem, u32 stride, u32
                           u32 bounds_middle, u32 bounds_tile, u32 tile, u32 flags, u32 cell_mask,
                           u32 cell_offset, u32 d2_0, u32 d2_1, u32 d2_2, u32 d2_3, u32 d3_0,
                           u32 d3_1, u32 d3_2, u32 d3_3) {
-  // Geometry is uniform. Keep the gather-only index words in their incoming
-  // VGPRs so the recorder and the saved guest SGPRs fit in one wave.
+  // Geometry is uniform. Keep the descriptor and gather-only index words in
+  // their incoming VGPRs so the recorder and the saved guest SGPRs fit in one
+  // wave.
   const rocjitsu::consan::TensorFields fields = {
-      .descriptor = uniform(descriptor),
+      .descriptor = descriptor,
       .base = uniform(base),
       .control = uniform(control),
       .bounds_low = uniform(bounds_low),

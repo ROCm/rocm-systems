@@ -42,6 +42,17 @@ public:
       owner.blocked_writers_.fetch_sub(1, std::memory_order_release);
     }
 
+    /// An unsuccessful writer admission holds no lock and leaves
+    /// no blocked writer counted.
+    ExclusiveGuard(ObservableSharedMutex &owner, std::chrono::milliseconds timeout) {
+      owner.blocked_writers_.fetch_add(1, std::memory_order_release);
+      if (owner.mutex_.lock_writer_for(timeout))
+        lock_ = std::unique_lock(owner.mutex_, std::adopt_lock);
+      owner.blocked_writers_.fetch_sub(1, std::memory_order_release);
+    }
+
+    bool owns_lock() const { return lock_.owns_lock(); }
+
     ExclusiveGuard(const ExclusiveGuard &) = delete;
     ExclusiveGuard &operator=(const ExclusiveGuard &) = delete;
 

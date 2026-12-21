@@ -8,6 +8,7 @@ import codecs
 import os
 from pathlib import Path
 import pickle
+import select
 import socket
 import struct
 import subprocess
@@ -126,10 +127,13 @@ class Session:
             raise ValueError("log_limit must be a positive integer")
         self._owner = os.getpid()
         self._lock = threading.Lock()
+        self._close_lock = threading.Lock()
         self._stop_lock = threading.Lock()
         self._worker_exited = threading.Event()
         self._exit_watch = None
         self._returncode = None
+        self._owns_daemon = mode == "daemon"
+        self._daemon_fd = None
         self._control = None
         self._process = None
         self._channel = None
@@ -213,8 +217,24 @@ class Session:
                 else []
             )
             send(self._channel, dumps(paths), deadline)
-            if receive(self._channel, deadline) != ("initialized", self.pid):
+            initialized = receive(self._channel, deadline)
+            if (
+                not isinstance(initialized, tuple)
+                or len(initialized) != 3
+                or initialized[:2] != ("initialized", self.pid)
+            ):
                 raise self._error("Worker initialization handshake failed")
+            if self._owns_daemon:
+                daemon_pid = initialized[2]
+                if not isinstance(daemon_pid, int) or daemon_pid <= 0:
+                    raise self._error("Worker did not report its daemon")
+                # Pin the launcher's child before any user code can reap it.
+                # Only observe exit. The supervisor still owns group cleanup.
+                try:
+                    self._daemon_fd = os.pidfd_open(daemon_pid)
+                except (AttributeError, OSError):
+                    # Without pidfd support, allow the full remaining grace period.
+                    pass
         except BaseException as error:
             if child is not None:
                 child.close()
@@ -337,6 +357,9 @@ class Session:
             if self._closed:
                 return
             self._closed = True
+            if self._daemon_fd is not None:
+                os.close(self._daemon_fd)
+                self._daemon_fd = None
             if self._control is not None:
                 # Ask the live group leader to reap its worker, report status,
                 # and kill its own group. Keep the read half open for the status;
@@ -371,28 +394,47 @@ class Session:
             self._config.close()
             atexit.unregister(self.close)
 
+    def _wait_for_daemon(self, deadline):
+        # Worker exit triggers SIGTERM in its daemon. Keep the supervisor
+        # alive until the daemon finishes draining or the idle deadline expires.
+        with self._stop_lock:
+            if self._closed:
+                return
+            remaining = max(0, deadline - time.monotonic())
+            if self._daemon_fd is None:
+                time.sleep(remaining)
+                return
+            poller = select.poll()
+            poller.register(self._daemon_fd, select.POLLIN)
+            poller.poll(remaining * 1000)
+
     def close(self):
         """Close the session, cancelling an active call and its subprocess group.
 
-        Idle workers get up to one second to perform ordinary Python teardown.
+        An idle worker and its owned daemon share one second for shutdown.
         Repeated calls are harmless; a forked child never terminates its parent.
         """
         if os.getpid() != self._owner:
             return
-        if self._lock.acquire(blocking=False):
+        with self._close_lock:
+            if not self._lock.acquire(blocking=False):
+                self._stop()
+                return
             try:
-                if not self._closed:
-                    try:
-                        send(self._channel, dumps(None), time.monotonic() + 1)
-                        self._worker_exited.wait(timeout=1)
-                    except (OSError, EOFError):
-                        pass
-                    finally:
-                        self._stop()
+                if self._closed:
+                    return
+                deadline = time.monotonic() + 1
+                try:
+                    send(self._channel, dumps(None), deadline)
+                    self._worker_exited.wait(max(0, deadline - time.monotonic()))
+                    if self._owns_daemon and self.returncode == 0:
+                        self._wait_for_daemon(deadline)
+                except (OSError, EOFError):
+                    pass
+                finally:
+                    self._stop()
             finally:
                 self._lock.release()
-        else:
-            self._stop()
 
     def __enter__(self):
         self._check_owner()
