@@ -168,6 +168,8 @@ DANGEROUS_BASE_FUNCTIONS = {
         "Counters_ACounterThatFailsToStopIsReleased_Test::TestBody",
         "Counters_AnUnwatchReportsTheStopBeforeTheDestroy_Test::TestBody",
         "FieldStatus_TheBulkFetchReadsAGpusPcieCountsFromOneMetricsRead_Test::TestBody",
+        "FieldStatus_AGpuAloneOnItsSocketAsksWhetherItIsSplitOncePerGpuTable_Test::TestBody",
+        "FieldStatus_AFailedReadOfWhetherAGpuIsSplitIsMadeAgain_Test::TestBody",
     },
     "fetcher": set(),
 }
