@@ -61,6 +61,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Resolved Issues
 
+- **Updates read the throttle data of each GPU once for all its throttle health fields**.
+  - Each throttle health field read it on its own, about 100 ms per read. With the 12 throttle health fields watched on 4 MI300A GPUs, an update took about 4.9 s, so the other watched fields missed their update frequency; it now takes about 0.4 s.
+
 - **`rdci diag` runs its Compute Queue and System memory checks on gfx11 and gfx12 GPUs**, such as the Radeon RX 7000 and 9000 series and the Radeon AI PRO R9700.
   - RDC shipped no GPU kernels for these GPUs, so both checks were skipped and `rdc_diagnostic_run()` and `rdc_test_case_run()` still returned `RDC_ST_OK`.
 

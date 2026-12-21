@@ -1775,6 +1775,129 @@ TEST(FieldStatus, EachGpuKeepsItsOwnAnswerToWhetherItIsSplit) {
             });
 }
 
+// A GPU's violation status takes AMD SMI about 100 ms to read. One read of the watched fields
+// reads it once per GPU for all of its throttle fields; before, it was read once per field.
+// Reads three throttle health fields and the temperature of GPUs 0 and 1 in one pass, as an
+// update does.
+std::vector<rdc_gpu_field_value_t> read_throttle_fields(RdcMetricFetcherImpl& fetcher) {
+  amd::rdc::RdcMetricFetcherPtr mf(&fetcher, [](amd::rdc::RdcMetricFetcher*) {});
+  amd::rdc::RdcSmiLib lib(mf);
+  std::vector<rdc_gpu_field_t> fields;
+  for (uint32_t gpu : {0u, 1u}) {
+    for (rdc_field_t field : {RDC_HEALTH_POWER_THROTTLE_TIME, RDC_HEALTH_THERMAL_THROTTLE_TIME,
+                              RDC_FI_GPU_TEMP, RDC_HEALTH_VIOLATION_COUNTER}) {
+      fields.push_back({gpu, field});
+    }
+  }
+  std::vector<rdc_gpu_field_value_t> got;
+  const rdc_field_value_f collect = [](rdc_gpu_field_value_t* values, uint32_t count, void* out) {
+    auto* all = static_cast<std::vector<rdc_gpu_field_value_t>*>(out);
+    all->insert(all->end(), values, values + count);
+    return RDC_ST_OK;
+  };
+  EXPECT_EQ(lib.rdc_telemetry_fields_value_get(fields.data(), static_cast<uint32_t>(fields.size()),
+                                               collect, &got),
+            RDC_ST_OK);
+  EXPECT_EQ(got.size(), fields.size());
+  return got;
+}
+
+TEST(FieldStatus, AReadOfTheWatchedFieldsReadsTheViolationStatusOfAGpuOnce) {
+  const std::string log = log_path("violation_pass");
+  unlink(log.c_str());
+  with_logged_fake(log, {{"RDC_FAKE_GPUS", "2"}}, [&log](RdcMetricFetcherImpl& fetcher) {
+    for (const auto& v : read_throttle_fields(fetcher)) {
+      EXPECT_EQ(v.field_value.status, RDC_ST_OK)
+          << "GPU " << v.gpu_index << " field " << v.field_value.field_id;
+      if (v.field_value.field_id == RDC_HEALTH_VIOLATION_COUNTER) {
+        EXPECT_GT(v.field_value.value.l_int, 0) << "GPU " << v.gpu_index;
+      }
+    }
+    EXPECT_EQ(calls(log, "amdsmi_get_violation_status"), 2);  // one per GPU
+
+    // The next read reads it again, and so does a field read on its own.
+    read_throttle_fields(fetcher);
+    EXPECT_EQ(calls(log, "amdsmi_get_violation_status"), 4);
+    rdc_field_value value = {};
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_VIOLATION_COUNTER, &value), RDC_ST_OK);
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_POWER_THROTTLE_TIME, &value), RDC_ST_OK);
+    EXPECT_EQ(calls(log, "amdsmi_get_violation_status"), 6);
+
+    // A pass begun inside another replaces it.
+    fetcher.begin_pass();
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_VIOLATION_COUNTER, &value), RDC_ST_OK);
+    fetcher.begin_pass();
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_VIOLATION_COUNTER, &value), RDC_ST_OK);
+    fetcher.end_pass();
+    EXPECT_EQ(calls(log, "amdsmi_get_violation_status"), 8);
+  });
+  unlink(log.c_str());
+}
+
+// A GPU whose violation status fails is also read once per pass: its throttle fields fail, and
+// those of the other GPU do not.
+TEST(FieldStatus, AFailedViolationStatusIsReadOncePerPass) {
+  const std::string log = log_path("violation_fail");
+  unlink(log.c_str());
+  with_logged_fake(log,
+                   {{"RDC_FAKE_GPUS", "2"},
+                    {"RDC_FAKE_FAIL", "amdsmi_get_violation_status@0=AMDSMI_STATUS_NOT_SUPPORTED"}},
+                   [&log](RdcMetricFetcherImpl& fetcher) {
+                     for (const auto& v : read_throttle_fields(fetcher)) {
+                       const bool fails =
+                           v.gpu_index == 0 && v.field_value.field_id != RDC_FI_GPU_TEMP;
+                       EXPECT_EQ(v.field_value.status != RDC_ST_OK, fails)
+                           << "GPU " << v.gpu_index << " field " << v.field_value.field_id;
+                     }
+                     EXPECT_EQ(calls(log, "amdsmi_get_violation_status"), 2);
+                   });
+  unlink(log.c_str());
+}
+
+// A pass belongs to the fetcher that began it: another fetcher on the same thread reads the
+// violation status itself.
+TEST(FieldStatus, APassBelongsToTheFetcherThatBeganIt) {
+  const std::string log = log_path("violation_fetcher");
+  unlink(log.c_str());
+  with_logged_fake(log, {{"RDC_FAKE_GPUS", "2"}}, [&log](RdcMetricFetcherImpl& fetcher) {
+    RdcMetricFetcherImpl other;
+    fetcher.begin_pass();
+    rdc_field_value value = {};
+    EXPECT_EQ(other.fetch_smi_field(0, RDC_HEALTH_POWER_THROTTLE_TIME, &value), RDC_ST_OK);
+    EXPECT_EQ(other.fetch_smi_field(0, RDC_HEALTH_THERMAL_THROTTLE_TIME, &value), RDC_ST_OK);
+    other.end_pass();
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_POWER_THROTTLE_TIME, &value), RDC_ST_OK);
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_THERMAL_THROTTLE_TIME, &value), RDC_ST_OK);
+    fetcher.end_pass();
+    // Two reads of the other fetcher, then one for the pass, which its end_pass() did not end.
+    EXPECT_EQ(calls(log, "amdsmi_get_violation_status"), 3);
+  });
+  unlink(log.c_str());
+}
+
+// A pass belongs to the thread that began it: another thread, such as a health check's, reads
+// the violation status itself.
+TEST(FieldStatus, APassIsNotSharedWithOtherThreads) {
+  const std::string log = log_path("violation_thread");
+  unlink(log.c_str());
+  with_logged_fake(log, {{"RDC_FAKE_GPUS", "2"}}, [&log](RdcMetricFetcherImpl& fetcher) {
+    fetcher.begin_pass();
+    rdc_field_value value = {};
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_POWER_THROTTLE_TIME, &value), RDC_ST_OK);
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_THERMAL_THROTTLE_TIME, &value), RDC_ST_OK);
+    EXPECT_EQ(calls(log, "amdsmi_get_violation_status"), 1);
+    std::thread other([&fetcher] {
+      rdc_field_value other_value = {};
+      EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_POWER_THROTTLE_TIME, &other_value),
+                RDC_ST_OK);
+    });
+    other.join();
+    fetcher.end_pass();
+    EXPECT_EQ(calls(log, "amdsmi_get_violation_status"), 2);
+  });
+  unlink(log.c_str());
+}
+
 // A counter that fails to start is destroyed: the watch keeps no handle of it.
 TEST(Counters, ACounterThatFailsToStartIsReleased) {
   if (!can_start_counters()) {

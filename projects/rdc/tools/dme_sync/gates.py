@@ -170,6 +170,10 @@ DANGEROUS_BASE_FUNCTIONS = {
         "FieldStatus_TheBulkFetchReadsAGpusPcieCountsFromOneMetricsRead_Test::TestBody",
         "FieldStatus_AGpuAloneOnItsSocketAsksWhetherItIsSplitOncePerGpuTable_Test::TestBody",
         "FieldStatus_AFailedReadOfWhetherAGpuIsSplitIsMadeAgain_Test::TestBody",
+        "FieldStatus_AReadOfTheWatchedFieldsReadsTheViolationStatusOfAGpuOnce_Test::TestBody",
+        "FieldStatus_AFailedViolationStatusIsReadOncePerPass_Test::TestBody",
+        "FieldStatus_APassIsNotSharedWithOtherThreads_Test::TestBody",
+        "FieldStatus_APassBelongsToTheFetcherThatBeganIt_Test::TestBody",
     },
     "fetcher": set(),
 }
