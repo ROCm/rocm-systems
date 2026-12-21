@@ -25,9 +25,9 @@
 
 int vhsakmt_debug_level;
 
-void* vhsakmt_event_host_handle(HsaEvent* h) { return (void*)((vHsaEvent*)h)->event_handle; }
-
-static inline int32_t vhsakmt_event_res_id(HsaEvent* h) { return ((vHsaEvent*)h)->res_id; }
+uint32_t vhsakmt_event_res_id(HsaEvent* event) {
+  return event ? ((vHsaEvent*)event)->res_id : 0;
+}
 
 static inline vhsakmt_bo_handle vhsakmt_event_bo_handle(HsaEvent* h) {
   return (vhsakmt_bo_handle)((vHsaEvent*)h)->bo_handle;
@@ -38,7 +38,7 @@ static int vhsakmt_create_event_blob_bo(vhsakmt_device_handle dev, size_t size, 
   int r;
 
   r = vhsakmt_init_host_blob(dev, size, VIRTGPU_BLOB_MEM_HOST3D, 0, blob_id, VHSA_BO_EVENT,
-                             (void*)vevent_handle->event_handle, bo_handle);
+                             NULL, bo_handle);
   if (r) return r;
 
   (*bo_handle)->event = vevent_handle;
@@ -52,15 +52,19 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtCreateEvent(HsaEventDescriptor* EventDesc, _Bool 
                                            _Bool IsSignaled, HsaEvent** Event) {
   CHECK_VIRTIO_KFD_OPEN();
 
+  if (!EventDesc || !Event) return HSAKMT_STATUS_INVALID_PARAMETER;
+  *Event = NULL;
   vhsakmt_device_handle dev = vhsakmt_dev();
   struct vhsakmt_ccmd_event_rsp* rsp;
   vhsakmt_bo_handle event_bo;
   vHsaEvent* e;
-  int r;
+  int r = vhsakmt_require_wire_pointers(dev);
+  if (r) return r;
   struct vhsakmt_ccmd_event_req req = {
       .hdr = VHSAKMT_CCMD(EVENT, sizeof(struct vhsakmt_ccmd_event_req)),
-      .type = VHSAKMT_CCMD_EVENT_CREATE,
-      .create_args.EventDesc = *EventDesc,
+      .type = VHSAKMT_CCMD_EVENT_CREATE_V2,
+      .create_args.EventDesc.EventType = EventDesc->EventType,
+      .create_args.EventDesc.NodeId = EventDesc->NodeId,
       .create_args.ManualReset = ManualReset,
       .create_args.IsSignaled = IsSignaled,
       .blob_id = vhsakmt_atomic_inc_return(&dev->next_blob_id),
@@ -69,13 +73,18 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtCreateEvent(HsaEventDescriptor* EventDesc, _Bool 
   rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_event_rsp));
   if (!rsp) return -ENOMEM;
 
-  vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
-  if (rsp->ret) return rsp->ret;
+  r = vhsakmt_execbuf_rsp(dev, &req.hdr, &rsp->hdr, sizeof(*rsp), __FUNCTION__);
+  if (r) return r;
 
   e = calloc(1, sizeof(vHsaEvent));
   if (!e) return -ENOMEM;
 
-  memcpy(e, &rsp->vevent, sizeof(vHsaEvent));
+  e->event.EventId = rsp->vevent.event.EventId;
+  e->event.EventData.EventType = rsp->vevent.event.EventData.EventType;
+  e->event.EventData.HWData1 = rsp->vevent.event.EventData.HWData1;
+  e->event.EventData.HWData2 = rsp->vevent.event.EventData.HWData2;
+  e->event.EventData.HWData3 = rsp->vevent.event.EventData.HWData3;
+  e->event.EventData.EventData.SyncVar = EventDesc->SyncVar;
 
   r = vhsakmt_create_event_blob_bo(dev, sizeof(vHsaEvent), req.blob_id, e, &event_bo);
   if (r) {
@@ -91,7 +100,7 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtCreateEvent(HsaEventDescriptor* EventDesc, _Bool 
       e->event.EventData.HWData3, e->event.EventData.EventType, e->event.EventId, e->event_handle,
       event_bo->real.res_id);
 
-  return rsp->ret;
+  return HSAKMT_STATUS_SUCCESS;
 }
 
 HSAKMT_STATUS HSAKMTAPI vhsaKmtDestroyEvent(HsaEvent* Event) {
@@ -110,62 +119,56 @@ HSAKMT_STATUS HSAKMTAPI vhsaKmtDestroyEvent(HsaEvent* Event) {
 
 HSAKMT_STATUS HSAKMTAPI vhsaKmtSetEvent(HsaEvent* Event) {
   CHECK_VIRTIO_KFD_OPEN();
+  if (!Event) return HSAKMT_STATUS_INVALID_PARAMETER;
 
   vhsakmt_device_handle dev = vhsakmt_dev();
   struct vhsakmt_ccmd_event_rsp* rsp;
   struct vhsakmt_ccmd_event_req req = {
       .hdr = VHSAKMT_CCMD(EVENT, sizeof(struct vhsakmt_ccmd_event_req)),
       .type = VHSAKMT_CCMD_EVENT_SET,
-      .event_hanele = vhsakmt_event_host_handle(Event),
       .res_id = vhsakmt_event_res_id(Event),
   };
 
   rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_event_rsp));
   if (!rsp) return -ENOMEM;
 
-  vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
-
-  return rsp->ret;
+  return vhsakmt_execbuf_rsp(dev, &req.hdr, &rsp->hdr, sizeof(*rsp), __FUNCTION__);
 }
 
 HSAKMT_STATUS HSAKMTAPI vhsaKmtResetEvent(HsaEvent* Event) {
   CHECK_VIRTIO_KFD_OPEN();
+  if (!Event) return HSAKMT_STATUS_INVALID_PARAMETER;
 
   vhsakmt_device_handle dev = vhsakmt_dev();
   struct vhsakmt_ccmd_event_rsp* rsp;
   struct vhsakmt_ccmd_event_req req = {
       .hdr = VHSAKMT_CCMD(EVENT, sizeof(struct vhsakmt_ccmd_event_req)),
       .type = VHSAKMT_CCMD_EVENT_RESET,
-      .event_hanele = vhsakmt_event_host_handle(Event),
       .res_id = vhsakmt_event_res_id(Event),
   };
 
   rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_event_rsp));
   if (!rsp) return -ENOMEM;
 
-  vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
-
-  return rsp->ret;
+  return vhsakmt_execbuf_rsp(dev, &req.hdr, &rsp->hdr, sizeof(*rsp), __FUNCTION__);
 }
 
 HSAKMT_STATUS HSAKMTAPI vhsaKmtQueryEventState(HsaEvent* Event) {
   CHECK_VIRTIO_KFD_OPEN();
+  if (!Event) return HSAKMT_STATUS_INVALID_PARAMETER;
 
   vhsakmt_device_handle dev = vhsakmt_dev();
   struct vhsakmt_ccmd_event_rsp* rsp;
   struct vhsakmt_ccmd_event_req req = {
       .hdr = VHSAKMT_CCMD(EVENT, sizeof(struct vhsakmt_ccmd_event_req)),
       .type = VHSAKMT_CCMD_EVENT_QUERY_STATE,
-      .event_hanele = vhsakmt_event_host_handle(Event),
       .res_id = vhsakmt_event_res_id(Event),
   };
 
   rsp = vhsakmt_alloc_rsp(dev, &req.hdr, sizeof(struct vhsakmt_ccmd_event_rsp));
   if (!rsp) return -ENOMEM;
 
-  vhsakmt_execbuf_cpu(dev, &req.hdr, __FUNCTION__);
-
-  return rsp->ret;
+  return vhsakmt_execbuf_rsp(dev, &req.hdr, &rsp->hdr, sizeof(*rsp), __FUNCTION__);
 }
 
 HSAKMT_STATUS HSAKMTAPI vhsaKmtWaitOnMultipleEvents(HsaEvent* Events[], HSAuint32 NumEvents,

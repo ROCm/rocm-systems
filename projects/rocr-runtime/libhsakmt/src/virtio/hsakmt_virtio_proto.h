@@ -208,6 +208,7 @@ VHSAKMT_STATIC_ASSERT_SIZE(_query_spm_set_dst_buffer_args)
 typedef struct _query_open_kfd_rsp {
   uint64_t vm_start;
   uint64_t vm_size;
+  uint64_t features;
 } query_open_kfd_rsp;
 VHSAKMT_STATIC_ASSERT_SIZE(_query_open_kfd_rsp)
 
@@ -244,6 +245,7 @@ struct vhsakmt_ccmd_query_info_req {
   uint32_t pad;
   union {
     uint64_t pointer;
+    query_pointer_info_args pointer_info_args;
     uint32_t NodeID; /* some query API just need node ID */
     query_req_run_time_enable_args run_time_enable_args;
     query_req_node_mem_prop_args node_mem_prop_args;
@@ -304,6 +306,7 @@ enum vhsakmt_ccmd_event_type {
   VHSAKMT_CCMD_EVENT_WAIT_ON_MULTI_EVENTS,
 
   VHSAKMT_CCMD_EVENT_SET_TRAP,
+  VHSAKMT_CCMD_EVENT_CREATE_V2,
 
 };
 typedef struct _event_req_create_args {
@@ -609,6 +612,8 @@ enum vhsakmt_ccmd_queue_type {
   VHSAKMT_CCMD_QUEUE_GET_INFO,
   VHSAKMT_CCMD_QUEUE_SET_CU_MASK,
   VHSAKMT_CCMD_QUEUE_ALLOC_GWS,
+  VHSAKMT_CCMD_QUEUE_ALLOC_GWS_V2,
+  VHSAKMT_CCMD_QUEUE_CREATE_V2,
 };
 
 #define VHSAKMT_CCMD_QUEUE_MAX_CU_MASK_SIZE 128
@@ -635,7 +640,7 @@ typedef struct _queue_req_create {
   uint32_t SdmaEngineId;
   uint64_t QueueAddress;
   uint64_t QueueSizeInBytes;
-  HsaEvent* Event;
+  uint64_t event_res_id;
   HsaQueueResource* QueueResource;
   uint64_t* Queue_write_ptr_aql;
   uint64_t* Queue_read_ptr_aql;
