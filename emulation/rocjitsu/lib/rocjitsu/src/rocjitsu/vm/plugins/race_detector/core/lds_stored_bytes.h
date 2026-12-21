@@ -12,9 +12,8 @@
 
 namespace rocjitsu::plugins::race_detector {
 
-/// The bytes one LDS write stores, at the addresses where they are known when
-/// it issues: a store's payload, or the zeros a tensor load writes outside the
-/// tensor. Other bytes of the write are unknown.
+/// Known bytes of one LDS write, indexed by address. Values can become known
+/// at issue or when the instruction writes LDS.
 class LdsStoredBytes {
 public:
   /// Add `bytes` stored at `address`. Bytes added later replace bytes added

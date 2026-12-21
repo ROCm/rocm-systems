@@ -148,6 +148,23 @@ sys.exit(1 if os.getenv("CORPUS_TEST_FAIL") and target == "gfx950" and "--last-f
         self.assertNotIn('All race (gfx1250) tests passed.', result.stdout)
         self.assertIn('All race (gfx1151) tests passed.', result.stdout)
 
+    def test_gfx908_race_suite_runs_when_the_corpus_has_its_config(self):
+        manifest = self.root / 'corpus/race/integration/configs/gfx908.json'
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text('{}')
+        result, calls = self.run_script('--race-tests', '--require-race-cases')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        gfx908 = [call for call in calls if self.option(call, '--target') == 'gfx908']
+        self.assertEqual(len(gfx908), 1)
+        self.assertEqual(self.option(gfx908[0], '--suite'), 'race')
+        self.assertEqual(
+            Path(gfx908[0]['config']),
+            SOURCE_DIR / 'tests/race-detector/race_test_gfx908_config.json',
+        )
+        self.assertTrue(
+            (self.root / '.pytest-artifacts/junit/race-gfx908.xml').is_file()
+        )
+
     def test_required_race_cases_fail_an_empty_race_suite(self):
         self.env['CORPUS_TEST_EMPTY_RACE_TARGET'] = 'gfx1250'
         result, calls = self.run_script('--race-tests', '--require-race-cases')

@@ -3498,7 +3498,7 @@ TEST_F(DecodedTensorDmaRaceTest, NullTensorLoadTakesATensorcntSlot) {
                                          {.lds_offset = kEmptyOffset, .count = 0}));
   const auto *state =
       static_cast<const RaceWavefrontState *>(waves[0]->plugin_state(plugin->slot_index()));
-  EXPECT_TRUE(state->lds_loads_in_flight.empty());
+  EXPECT_TRUE(state->lds_writes_in_flight.empty());
 }
 
 TEST_F(DecodedTensorDmaRaceTest, NopTileLoadTakesATensorcntSlot) {

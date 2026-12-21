@@ -3053,6 +3053,9 @@ VmAccessOutcome LocalMemPipeline::initiate_access(Instruction &inst, Wavefront &
     wf.raw_cu().gws_device().access_gds(wf.cu().arch(), wf.process_id(), access);
   } else {
     access(wf.lds());
+    if (d.is_ds_write_src2()) {
+      wf.raw_cu().plugin_group().onAmdgpuLdsDestinationWritten(inst, wf);
+    }
   }
   if (d.atomic_op != AtomicOp::NONE) {
     return VmAccessOutcome::Complete;

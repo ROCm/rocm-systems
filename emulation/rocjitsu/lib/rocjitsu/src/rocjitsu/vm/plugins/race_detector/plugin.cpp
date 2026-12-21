@@ -1118,7 +1118,7 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessCancelled(const Instruction &inst,
       state->mixed_lds->flush_after = EventId{};
       state->mixed_lds->flush_after_instruction = nullptr;
     }
-    state->lds_loads_in_flight.erase(&inst);
+    state->lds_writes_in_flight.erase(&inst);
     state->race_state->cancelRoutedIssue(inst);
   }
 }
@@ -1129,18 +1129,17 @@ void RaceDetectorPlugin::onAmdgpuLdsDestinationWritten(const Instruction &inst,
     return;
   }
   auto *s = get_state(wf);
-  const auto load = s->lds_loads_in_flight.find(&inst);
-  if (load == s->lds_loads_in_flight.end()) {
+  const auto write = s->lds_writes_in_flight.find(&inst);
+  if (write == s->lds_writes_in_flight.end()) {
     return;
   }
-  // The load has just written exactly its registered LDS bytes, and nothing
-  // else on the CU has run since, so LDS now holds the bytes it stored,
-  // replacing any it was already known to store, such as a tensor load's zeros.
+  // LDS still holds the bytes this instruction wrote. These replace any bytes
+  // already known at issue, such as a tensor load's zero fill.
   const EventRegistry &events = s->race_state->getDetector()->events();
-  if (events.contains(load->second.event)) {
-    LdsStoredBytes &stored = *load->second.stored_bytes;
+  if (events.contains(write->second.event)) {
+    LdsStoredBytes &stored = *write->second.stored_bytes;
     std::vector<uint8_t> bytes;
-    for (const Interval &interval : events.ldsIntervals(load->second.event)) {
+    for (const Interval &interval : events.ldsIntervals(write->second.event)) {
       bytes.resize(static_cast<size_t>(interval.end - interval.start));
       std::as_const(wf.lds()).read(static_cast<uint32_t>(interval.start), bytes.data(),
                                    static_cast<uint32_t>(bytes.size()));
@@ -1148,7 +1147,7 @@ void RaceDetectorPlugin::onAmdgpuLdsDestinationWritten(const Instruction &inst,
     }
     stored.finalize();
   }
-  s->lds_loads_in_flight.erase(load);
+  s->lds_writes_in_flight.erase(write);
 }
 
 void RaceDetectorPlugin::onAmdgpuMixedFlatLdsAccess(const Instruction &, amdgpu::Wavefront &wf) {
@@ -1469,8 +1468,8 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
     }
     // A store's payload was captured when it executed, before routing. Lanes
     // are added in the order the LDS pipeline writes them, so where they
-    // overlap, the later lane's bytes are kept. An atomic's or SRC2 write's
-    // bytes depend on LDS and stay unknown.
+    // overlap, the later lane's bytes are kept. DS_WRITE_SRC2 gets its bytes
+    // from LDS after this hook.
     std::shared_ptr<LdsStoredBytes> storedBytes;
     if (lds_waw_ && !d.is_load && !ldsAccess.read_modify_write && !d.ds_src2 &&
         !d.lds_stack_inputs) {
@@ -1575,6 +1574,11 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
     if (event.isValid() && d.ds_src2) {
       src2Reads.finalize();
       detector->attachSrc2Source(event, std::move(src2Reads));
+      if (lds_waw_ && src2Write && !detector->events().ldsIntervals(event).empty()) {
+        auto bytes = std::make_shared<LdsStoredBytes>();
+        s->lds_writes_in_flight[&inst] = {event, bytes};
+        storedBytes = std::move(bytes);
+      }
     }
     if (event.isValid() && !defer_lds) {
       rs->recordLdsWrite(event, ldsOrder, std::move(storedBytes));
@@ -1680,7 +1684,7 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
       std::shared_ptr<LdsStoredBytes> storedBytes;
       if (lds_waw_ && event.isValid() && !(d.cluster_multicast && wf.cluster_size() > 1)) {
         storedBytes = std::make_shared<LdsStoredBytes>();
-        s->lds_loads_in_flight[&inst] = {event, storedBytes};
+        s->lds_writes_in_flight[&inst] = {event, storedBytes};
       }
       rs->recordLdsWrite(event, ldsWriteOrder, std::move(storedBytes));
     } else if (d.lds_src) {
@@ -1895,7 +1899,7 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
       // The copied bytes become known when the load writes its tile to LDS,
       // which onAmdgpuLdsDestinationWritten() reports for this instruction.
       if (issue.instruction && s->tensor_transfer.isValid()) {
-        s->lds_loads_in_flight[issue.instruction] = {s->tensor_transfer, storedBytes};
+        s->lds_writes_in_flight[issue.instruction] = {s->tensor_transfer, storedBytes};
       }
     }
     rs->recordLdsWrite(s->tensor_transfer, ldsAccessOrder, std::move(storedBytes));
