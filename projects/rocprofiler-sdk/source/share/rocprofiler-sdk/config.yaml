@@ -4607,6 +4607,12 @@ rocprofiler-sdk:
             - gfx1171
           block: SQ
           event: 284
+        - architectures:
+            - gfx12
+            - gfx1200
+            - gfx1201
+          block: SQ
+          event: 316
     - name: SQC_TC_DATA_WRITE_REQ
       description: Number of data write requests to the TC (No-Masking, nondeterministic)
       properties: []
@@ -4644,6 +4650,12 @@ rocprofiler-sdk:
             - gfx1171
           block: SQ
           event: 283
+        - architectures:
+            - gfx12
+            - gfx1200
+            - gfx1201
+          block: SQ
+          event: 315
     - name: SQC_TC_REQ
       description: Total number of TC requests that were issued by instruction and constant caches. 
         (No-Masking, nondeterministic)
@@ -17455,6 +17467,9 @@ rocprofiler-sdk:
             - gfx1153
             - gfx1170
             - gfx1171
+            - gfx12
+            - gfx1200
+            - gfx1201
           expression: reduce(SQC_TC_DATA_READ_REQ,sum)
     - name: SQC_TC_INST_REQ_sum
       description: >-
@@ -17468,6 +17483,9 @@ rocprofiler-sdk:
             - gfx1153
             - gfx1170
             - gfx1171
+            - gfx12
+            - gfx1200
+            - gfx1201
           expression: reduce(SQC_TC_INST_REQ,sum)
     - name: SQ_BUSY_CYCLES_avr
       description: SQ_BUSY_CYCLES averaged over SQ (shader engine) instances. The Shader Processor 
@@ -18081,6 +18099,22 @@ rocprofiler-sdk:
             - gfx1171
           block: SQ
           event: 42
+        - architectures:
+            - gfx12
+            - gfx1200
+            - gfx1201
+          block: SQ
+          event: 33
+    - name: SQ_WAIT_BARRIER_sum
+      description: >-
+        Sum across all SQ instances: Number of clock cycles spent waiting for a barrier. In units of cycles.
+      properties: []
+      definitions:
+        - architectures:
+            - gfx12
+            - gfx1200
+            - gfx1201
+          expression: reduce(SQ_WAIT_BARRIER,sum)
     - name: SQ_WAIT_CNT_ANY
       description: Number of clock cycles spent waiting for any counter. In units of cycles.
       properties: []
@@ -18094,6 +18128,23 @@ rocprofiler-sdk:
             - gfx1171
           block: SQ
           event: 36
+        - architectures:
+            - gfx12
+            - gfx1200
+            - gfx1201
+          block: SQ
+          event: 28
+    - name: SQ_WAIT_CNT_ANY_sum
+      description: >-
+        Sum across all SQ instances: Number of clock cycles spent waiting for any counter.
+        In units of cycles.
+      properties: []
+      definitions:
+        - architectures:
+            - gfx12
+            - gfx1200
+            - gfx1201
+          expression: reduce(SQ_WAIT_CNT_ANY,sum)
     - name: SQ_WAIT_IFETCH
       description: Number of clock cycles spent waiting for instructions to arrive.
       properties: []
@@ -18107,6 +18158,22 @@ rocprofiler-sdk:
             - gfx1171
           block: SQ
           event: 41
+        - architectures:
+            - gfx12
+            - gfx1200
+            - gfx1201
+          block: SQ
+          event: 32
+    - name: SQ_WAIT_IFETCH_sum
+      description: >-
+        Sum across all SQ instances: Number of clock cycles spent waiting for instructions to arrive.
+      properties: []
+      definitions:
+        - architectures:
+            - gfx12
+            - gfx1200
+            - gfx1201
+          expression: reduce(SQ_WAIT_IFETCH,sum)
     - name: SQ_WAIT_INST_LDS_sum
       description: >-
         Sum across all SQ instances: Number of clock cycles spent waiting for LDS (indexed) instruction
