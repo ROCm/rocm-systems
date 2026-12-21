@@ -35,6 +35,7 @@ set(UNIT_TEST_OBJECTS
     $<TARGET_OBJECTS:lib-components-tests>
     $<TARGET_OBJECTS:library-collector-slot-tests>
     $<TARGET_OBJECTS:library-source-factory-tests>
+    $<TARGET_OBJECTS:lib-coverage-tests>
     $<TARGET_OBJECTS:rocprofiler-sdk-components-unit-tests>
     $<TARGET_OBJECTS:buffered-domains-unit-tests>
     $<TARGET_OBJECTS:callback-domains-unit-tests>
