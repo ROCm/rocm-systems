@@ -1438,7 +1438,7 @@ __device__ inline int GDAContext::tile_qp_index_for_worker(int pe, int worker_id
       qp_index = static_cast<int>(get_qp_index(pe, lead));
     }
     if (worker_count > 1) {
-      qp_index = __shfl(qp_index, 0);
+      qp_index = wave_uniform(qp_index);
     }
     return qp_index;
   }

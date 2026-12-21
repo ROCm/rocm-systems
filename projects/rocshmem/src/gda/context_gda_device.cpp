@@ -458,7 +458,7 @@ __device__ uint64_t GDAContext::signal_fetch_wave(const uint64_t* sig_addr) {
                                              wf_info);
   }
   __threadfence_block();
-  value = __shfl(value, 0);
+  value = wave_uniform(value);
   return value;
 }
 

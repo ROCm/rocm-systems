@@ -499,7 +499,7 @@ __device__ uint64_t ROContext::signal_fetch_wave(const uint64_t* sig_addr) {
     value         = amo_fetch_add<uint64_t>(static_cast<void*>(dst), 0, constmem.my_pe);
   }
   __threadfence_block();
-  value = __shfl(value, 0);
+  value = wave_uniform(value);
   return value;
 }
 
