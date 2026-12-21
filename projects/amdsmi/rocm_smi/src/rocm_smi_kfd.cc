@@ -979,35 +979,47 @@ static int ReadKfdProcessFile(const std::string& path, std::string* value) {
   return err;
 }
 
-// Helper function to get secondary context directories under a KFD process
-// Returns a vector of full paths to context_xxxx directories
-// For example: /sys/class/kfd/kfd/proc/1685/context_0
-static std::vector<std::string> GetSecondaryContextPaths(const std::string& proc_path) noexcept {
-  std::vector<std::string> context_paths;
-
-  DIR* dir = opendir(proc_path.c_str());
+// Collect the "context_<id>" secondary-context directories under proc_path as
+// full paths (e.g. /sys/class/kfd/kfd/proc/1685/context_0).
+//
+// Returns 0 where the whole listing was read, ENOENT or ENODEV where proc_path
+// is gone (a process can exit during a sweep, as a context can be destroyed
+// mid-scan), and DirReadErrno() of the failed read's errno where reading the
+// directory's entries fails partway, which would otherwise read as the end of
+// the directory and silently drop the contexts after it. The paths read before
+// a failed read are still filled in; the caller decides what a non-zero return
+// means.
+static int GetSecondaryContextPaths(const std::string& proc_path, std::vector<std::string>* context_paths) {
+  context_paths->clear();
+  const UniqueDir dir(opendir(proc_path.c_str()));
   if (!dir) {
-    return context_paths;
+    return errno;
   }
-
-  struct dirent* entry;
-  while ((entry = readdir(dir)) != nullptr) {
+  for (;;) {
+    errno = 0;
+    const dirent* entry = readdir(dir.get());
+    if (entry == nullptr) {
+      const int read_err = errno;
+      if (read_err != 0) {
+        return DirReadErrno(read_err);
+      }
+      break;
+    }
     // Skip . and ..
-    if (entry->d_name[0] == '.') continue;
-
+    if (entry->d_name[0] == '.') {
+      continue;
+    }
     // Check if the entry starts with "context_"
     if (strncmp(entry->d_name, kKFDContextPrefix, strlen(kKFDContextPrefix)) == 0) {
-      std::string context_path = proc_path + "/" + entry->d_name;
+      const std::string context_path = proc_path + "/" + entry->d_name;
       // Verify it's a directory
       struct stat st;
       if (stat(context_path.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
-        context_paths.push_back(context_path);
+        context_paths->push_back(context_path);
       }
     }
   }
-
-  closedir(dir);
-  return context_paths;
+  return 0;
 }
 
 static std::string KFDDevicePath(uint32_t dev_id) {
@@ -1420,13 +1432,28 @@ int GetKfdGpuIdsForPid(long pid, std::unordered_set<uint64_t>* out) {
 
   std::string pdir = std::string(KFDProcPathRoot()) + "/" + std::to_string(pid);
 
-  // Helper lambda to extract GPU IDs from files in a directory
-  auto extract_gpu_ids_from_dir = [&out](const std::string& dir_path) {
-    DIR* d = opendir(dir_path.c_str());
-    if (!d) return;
+  // Extract GPU IDs from the per-GPU files in a directory. Returns 0, ENOENT or
+  // ENODEV where the directory is gone (a process can exit mid-sweep), and
+  // DirReadErrno() of the failed read's errno where reading its entries fails
+  // partway, which would otherwise read as the end of the directory and
+  // silently drop the GPUs after it. The IDs read before a failed read are
+  // still kept; the caller decides what a non-zero return means.
+  auto extract_gpu_ids_from_dir = [&out](const std::string& dir_path) -> int {
+    const UniqueDir d(opendir(dir_path.c_str()));
+    if (!d) {
+      return errno;
+    }
 
-    struct dirent* e;
-    while ((e = readdir(d))) {
+    for (;;) {
+      errno = 0;
+      const dirent* e = readdir(d.get());
+      if (e == nullptr) {
+        const int read_err = errno;
+        if (read_err != 0) {
+          return DirReadErrno(read_err);
+        }
+        break;
+      }
       if (e->d_name[0] == '.') continue;  // skip "."/".." and hidden entries
 
       // Grab KFD GPU id from one of these fields
@@ -1440,25 +1467,33 @@ int GetKfdGpuIdsForPid(long pid, std::unordered_set<uint64_t>* out) {
         out->insert(strtoull(e->d_name + strlen(kKFDSdmaPrefix), nullptr, 10));
       }
     }
-    closedir(d);
+    return 0;
   };
 
-  DIR* d = opendir(pdir.c_str());
-
+  const UniqueDir d(opendir(pdir.c_str()));
   if (!d) {
-    perror(("Unable to open KFD process directory for process " + std::to_string(pid)).c_str());
-    return errno ? errno : ESRCH;
+    // A process can exit between the check for its directory and this open.
+    return SysfsEntryGone(errno) ? ESRCH : errno;
   }
-  closedir(d);
 
   // Use the lambda for the primary process directory (instead of duplicating code)
-  extract_gpu_ids_from_dir(pdir);
+  int extract_err = extract_gpu_ids_from_dir(pdir);
+  if (extract_err != 0 && !SysfsEntryGone(extract_err)) {
+    return extract_err;
+  }
 
   // Also check secondary contexts (context_xxxx directories)
   // These are created by the KFD multiple contexts feature
-  std::vector<std::string> context_paths = GetSecondaryContextPaths(pdir);
+  std::vector<std::string> context_paths;
+  int ctx_err = GetSecondaryContextPaths(pdir, &context_paths);
+  if (ctx_err != 0 && !SysfsEntryGone(ctx_err)) {
+    return ctx_err;
+  }
   for (const auto& context_path : context_paths) {
-    extract_gpu_ids_from_dir(context_path);
+    extract_err = extract_gpu_ids_from_dir(context_path);
+    if (extract_err != 0 && !SysfsEntryGone(extract_err)) {
+      return extract_err;
+    }
   }
 
   // Also check for "pid:PID-id:X" format directories at the parent level
@@ -1466,12 +1501,22 @@ int GetKfdGpuIdsForPid(long pid, std::unordered_set<uint64_t>* out) {
   // single scan of the KFD proc root so a sweep over many PIDs does not re-scan
   // the whole root once per PID.
   for (const auto& alternate_path : KfdAltContextRootDirsForPid(pid)) {
-    extract_gpu_ids_from_dir(alternate_path);
+    extract_err = extract_gpu_ids_from_dir(alternate_path);
+    if (extract_err != 0 && !SysfsEntryGone(extract_err)) {
+      return extract_err;
+    }
 
     // Also check for context_xxxx in this alternate path
-    std::vector<std::string> alt_context_paths = GetSecondaryContextPaths(alternate_path);
+    std::vector<std::string> alt_context_paths;
+    ctx_err = GetSecondaryContextPaths(alternate_path, &alt_context_paths);
+    if (ctx_err != 0 && !SysfsEntryGone(ctx_err)) {
+      return ctx_err;
+    }
     for (const auto& alt_context_path : alt_context_paths) {
-      extract_gpu_ids_from_dir(alt_context_path);
+      extract_err = extract_gpu_ids_from_dir(alt_context_path);
+      if (extract_err != 0 && !SysfsEntryGone(extract_err)) {
+        return extract_err;
+      }
     }
   }
 
@@ -1512,17 +1557,26 @@ int GetProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpu_set) {
       return SysfsEntryGone(open_err) ? 0 : open_err;
     }
 
-    auto q_dentry = readdir(queues_dir_hd.get());
     std::string tmp;
 
-    while (q_dentry != nullptr) {
+    // A read that fails partway would otherwise read as the end of the
+    // directory, returning the GPUs read so far with success.
+    for (;;) {
+      errno = 0;
+      const dirent* q_dentry = readdir(queues_dir_hd.get());
+      if (q_dentry == nullptr) {
+        const int read_err = errno;
+        if (read_err != 0) {
+          return DirReadErrno(read_err);
+        }
+        break;
+      }
+
       if (q_dentry->d_name[0] == '.') {
-        q_dentry = readdir(queues_dir_hd.get());
         continue;
       }
 
       if (!is_number(q_dentry->d_name)) {
-        q_dentry = readdir(queues_dir_hd.get());
         continue;
       }
 
@@ -1531,7 +1585,6 @@ int GetProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpu_set) {
       // A queue destroyed during the scan is missing, or fails with ENODEV.
       int read_err = ReadKfdProcessFile(q_gpu_id_str, &tmp);
       if (SysfsEntryGone(read_err)) {
-        q_dentry = readdir(queues_dir_hd.get());
         continue;
       }
       if (read_err != 0) {
@@ -1544,8 +1597,6 @@ int GetProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpu_set) {
         return ENXIO;  // Return "no such device" if we read an invalid gpu id
       }
       gpu_set->insert(val);
-
-      q_dentry = readdir(queues_dir_hd.get());
     }
 
     return 0;
@@ -1558,7 +1609,11 @@ int GetProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpu_set) {
   }
 
   // Read from secondary context queues
-  std::vector<std::string> context_paths = GetSecondaryContextPaths(proc_path);
+  std::vector<std::string> context_paths;
+  int ctx_err = GetSecondaryContextPaths(proc_path, &context_paths);
+  if (ctx_err != 0 && !SysfsEntryGone(ctx_err)) {
+    return ctx_err;
+  }
   for (const auto& context_path : context_paths) {
     err = read_gpus_from_queues(context_path);
     if (err != 0 && err != ESRCH) {
@@ -1577,7 +1632,11 @@ int GetProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpu_set) {
     }
 
     // Also check for context_xxxx in this alternate path
-    std::vector<std::string> alt_context_paths = GetSecondaryContextPaths(alternate_path);
+    std::vector<std::string> alt_context_paths;
+    ctx_err = GetSecondaryContextPaths(alternate_path, &alt_context_paths);
+    if (ctx_err != 0 && !SysfsEntryGone(ctx_err)) {
+      return ctx_err;
+    }
     for (const auto& alt_context_path : alt_context_paths) {
       err = read_gpus_from_queues(alt_context_path);
       if (err != 0 && err != ESRCH) {
@@ -1599,8 +1658,18 @@ int GetProcessGPUs(uint32_t pid, std::unordered_set<uint64_t>* gpu_set) {
       return errno;
     }
     if (pd) {
-      struct dirent* de;
-      while ((de = readdir(pd.get()))) {
+      // A read that fails partway would otherwise read as the end of the
+      // directory, missing the GPUs whose vram files come after it.
+      for (;;) {
+        errno = 0;
+        const dirent* de = readdir(pd.get());
+        if (de == nullptr) {
+          const int read_err = errno;
+          if (read_err != 0) {
+            return DirReadErrno(read_err);
+          }
+          break;
+        }
         if (strncmp(de->d_name, kKFDVramPrefix, strlen(kKFDVramPrefix)) != 0) continue;
         std::string gpu_id_str = de->d_name + strlen(kKFDVramPrefix);
         if (gpu_id_str.empty() || !is_number(gpu_id_str)) continue;
@@ -1786,7 +1855,11 @@ int GetProcessInfoForPID(uint32_t pid, rsmi_process_info_t* proc,
 
   // Add secondary context paths (context_xxxx directories)
   // These are created by the KFD multiple contexts feature
-  std::vector<std::string> context_paths = GetSecondaryContextPaths(proc_str_path);
+  std::vector<std::string> context_paths;
+  int ctx_err = GetSecondaryContextPaths(proc_str_path, &context_paths);
+  if (ctx_err != 0 && !SysfsEntryGone(ctx_err)) {
+    return ctx_err;
+  }
   for (const auto& context_path : context_paths) {
     metric_paths.push_back(context_path);
   }
@@ -1799,7 +1872,11 @@ int GetProcessInfoForPID(uint32_t pid, rsmi_process_info_t* proc,
     metric_paths.push_back(alternate_path);
 
     // Also check for context_xxxx in this alternate path
-    std::vector<std::string> alt_context_paths = GetSecondaryContextPaths(alternate_path);
+    std::vector<std::string> alt_context_paths;
+    ctx_err = GetSecondaryContextPaths(alternate_path, &alt_context_paths);
+    if (ctx_err != 0 && !SysfsEntryGone(ctx_err)) {
+      return ctx_err;
+    }
     for (const auto& alt_context_path : alt_context_paths) {
       metric_paths.push_back(alt_context_path);
     }
