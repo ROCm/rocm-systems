@@ -308,30 +308,35 @@ The plugin tracks signals successfully created through the hooked
 `hsa_signal_create` or, when provided by the runtime, `hsa_amd_signal_create`
 after plugin installation. Signals created before installation, imported from
 another process, or obtained through other APIs or by bypassing the hooks are
-untracked and receive no failure notification.
+untracked. They cannot be used as nonzero dispatch completions and receive no
+failure notification.
 
 In controlled mode, every dispatch completion must be a fresh, dedicated tracked
 signal initialized to `1`. In application mode, the original dispatch completion
-must be null. The [multi-entry runner](../tests/patch/consan/consan_multi_entry_runner.cpp)
-leaves that field null, puts its own tracked signal on a following barrier on
-the same queue, and waits for the barrier signal.
+may be null. On a qualified ROCr runtime with tracked completions explicitly
+enabled, a tracked signal may have one pending dispatch owner. The adapter
+observes a private completion and publishes the corresponding update to the
+tracked signal. The [multi-entry runner](../tests/patch/consan/consan_multi_entry_runner.cpp)
+uses null dispatch completions and waits for its tracked following-barrier signal;
+that remains a supported application pattern.
 
 When the plugin rejects a dispatch before submission, it records failure and
 stores `-1` to its tracked application completion signal, unless pending work
 already owns that signal. Rejected batches also notify tracked AND/OR barrier
 completions with `-1`, preserving signals owned by pending dispatches. Once the
 runtime has failed, it discards later AND/OR barriers with the same notification
-rules. Healthy individual barriers and barrier-only batches pass through. Other
-packet types are discarded without completion notification, even if their
-signals are tracked. Clients must use bounded waits: a discarded barrier with an
+rules. Healthy barriers retain their original packets and may follow a
+completion gate in the application profile. Unrecognized packet types are discarded without completion notification, even if
+their signals are tracked. Clients must use bounded waits: a discarded barrier with an
 untracked signal can retain its initial value, and a dependency requiring `0`
 is not satisfied by the failure value `-1`.
 
-The failure notification releases a waiter for a value less than `1`, but does
-not mean that the kernel ran. Accept only exactly `0` as normal completion, and
-check it before reading kernel output. A timeout or any other completion value
-is an execution failure.
-The [example runner](../tests/patch/consan/consan_hsa_runner.cpp) enforces these checks.
+A successful individual dispatch can leave a counter positive, for example
+after a decrement from `2` to `1`. A positive count means the final wait is
+still pending. At the final wait for a value less than `1`, require exactly
+`0` before reading kernel output. The rejection notification `-1` can release
+that wait, and both `-1` and a timeout indicate failure. The
+[example runner](../tests/patch/consan/consan_hsa_runner.cpp) enforces this check.
 
 Keep resources alive until their ownership handoffs have drained. The controlled
 runner uses a successful `rj_consan_drain()` before releasing each completed
@@ -359,6 +364,15 @@ cannot substitute for a selected artifact's capture.
 
 This adapter imposes no additional limit on the number of live system-memory
 compute queues; queue creation remains subject to ROCR and system resources.
+For HIP, set `DEBUG_CLR_AQL_DEV_QUEUE=0` and `DEBUG_CLR_DEV_SIGNALS=0` before
+HIP initializes. These select system-memory AQL rings and individually created
+host signals for HIP streams. On systems with a device signal pool and no
+attached profiler, CLR can otherwise allocate stream signals through
+`hsa_amd_signal_batch_create` even with a system-memory ring. Pooled segmented
+HIP graphs can still allocate host signals through that batch API with both
+flags set. Batch signals bypass the individual create hooks. A graph segment
+that uses such a signal as a kernel dispatch completion is rejected as untracked.
+Device pools without host atomics also cannot support the observer's host update.
 Queues created through `hsa_amd_queue_create` before image loading are supported.
 Queue priority and CU mask are retained. Freeze resolves every entry before
 publishing bindings, and kernel objects must be distinct across the admitted
@@ -367,23 +381,51 @@ nonzero private segments, and descriptor register allocations larger than their
 metadata requirement.
 Selected-entry qualification retains its stricter register and ISA requirements.
 
-The native packet profile accepts standard dispatches and AMD extended format 3
-dispatches with original completion signal zero. ROCR callback batches are split
-in their original order, up to the shared 1024-execution budget. Hardware workgroup
-limits and required workgroup shapes are checked; the metadata flat bound is
-retained as inventory rather than imposing the selected detector's launch bound
-on native packets. Only the null completion field changes, to a fresh runtime-owned
-signal. Header fences, dependency signal, arguments, resources, cluster geometry
-and performance hints are preserved. No barrier or dependency edge is added.
-The private completion publication has a cost; exact timing equivalence is not
-claimed. Nonzero native dispatch completions and extended format 4 are unsupported.
+The application packet profile accepts standard dispatches and AMD extended
+format 3 dispatches. Dispatches use null completion by default. Set
+`RJ_CONSAN_APPLICATION_TRACKED_COMPLETIONS=1` only with a ROCr runtime validated
+to drain expanded intercept callbacks at full wrapped-ring capacity without a
+new application doorbell. ROCr exposes no capability for this retry guarantee.
+With the opt-in, the completion handle must be tracked through the installed
+core/AMD signal-create hooks. An idle tracked signal on a rejected dispatch
+receives the failure value `-1`.
 
-Multiple launches may remain pending. The observer retires each private signal
-only after observing exactly zero, without reading, resetting or forwarding an
-application signal. Original barriers pass through while admission is healthy;
-queue profiling calls use the original API. Queue and executable destruction wait
-for their own launches. Drain waits for the submitted prefix even if a later
-launch completes first.
+The adapter prepares each ROCr callback in packet order, up to the shared
+1024-execution budget. By default it writes each accepted packet separately so a
+full callback can drain on runtimes with limited overflow retry. With tracked
+completions enabled it writes the admitted prefix in one call to keep later
+packets from overtaking a buffered gate. Hardware workgroup limits and required
+workgroup shapes are checked; the metadata flat bound is
+retained as inventory rather than imposing the selected detector's launch bound
+on native packets. The completion field changes to a fresh runtime-owned
+signal. Native packet header fences, dependency signal, arguments, resources,
+cluster geometry and performance hints are preserved. Extended format 4 remains
+unsupported.
+
+Multiple launches may remain pending. Each tracked nonzero completion signal
+may belong to one pending dispatch. After observing exactly zero on the private
+signal, the observer copies the proxy's dispatch timestamps to the original
+host signal, updates its value with release ordering, and releases its lease.
+The update subtracts one for a counter and stores zero with
+`AMD_SIGNAL_HINT_VALUE_BINARY`. The adapter uses the plain handle for host
+operations and preserves supported packet timestamp hints on the proxy.
+`AMD_SIGNAL_HINT_INTR_NONE` and `AMD_SIGNAL_HINT_INTR_ON_ZERO` require an
+eventless signal, since ROCr host operations can notify the event on every
+update. HIP can use `DEBUG_CLR_SIGNAL_HINTS=0` to select default completion
+modes. A signal can be reset and reused after forwarding. Destroying a pending
+signal or sharing it across pending dispatches rejects. Selected arguments and report storage remain owned through the
+independent snapshot.
+
+A packet with the barrier bit set must follow the forwarded completions of
+earlier work on its queue. If any such completion is outstanding at
+submission, the adapter puts a barrier-AND packet ahead of the original
+packet. The observer releases its private dependency after it forwards that
+queue's earlier counters. This preserves the completion order even if the
+observer runs late and leaves independent queues free to progress. Private
+gates remain allocated through queue destruction. Proxy publication and gates
+can affect timing. Queue and executable destruction wait for their own
+launches. Drain waits for the submitted prefix even if a later launch completes
+first.
 Coalesced batches apply the execution budget to dispatches individually, so a
 trailing barrier does not consume an execution slot. If a dispatch exceeds that
 budget, following tracked barrier completions receive failure notification while
@@ -415,7 +457,8 @@ trace artifacts. The analysis scope describes the GPU observations; the
 execution mode separately records how the runtime completes and captures them.
 Application LDS captures therefore record system-visible completion without
 claiming application-signal forwarding, a single queue, nonoverlap, or disabled
-profiling. The original dispatch completion must still be null.
+profiling. Optional tracked completion forwarding is handled by the adapter;
+the capture retains application-mode completion/visibility evidence.
 
 LDS qualification and launch limits remain in force. Each selected dispatch
 requires complete one-dimensional workgroups, at most sixteen workgroups,
@@ -511,12 +554,12 @@ completion never requires rereading application-owned kernargs.
 
 Selected packets retain their representation, dependency signal, cluster
 geometry, performance hints and barrier bit. They replace kernargs/completion and
-strengthen acquire/release fences to SYSTEM for report visibility. ConSan adds
-no barrier packet, dependency edge or per-dispatch host wait. This visibility
-requirement and instrumentation overhead mean timing equivalence is not claimed.
-The initial application profile requires null dispatch completions; no nonexistent
-application signal is forwarded. Saved completion evidence certifies visibility,
-without claiming signal forwarding or single-queue/nonoverlap restrictions.
+strengthen acquire/release fences to SYSTEM for report visibility. The application
+adapter accepts a null completion or, when enabled on a qualified runtime,
+forwards the completion to a tracked signal. Packets with the barrier bit set
+follow earlier forwarded completions on the same queue, as in the native
+application path. Saved completion evidence certifies private completion and
+visibility. It carries no single-queue or nonoverlap guarantee.
 
 The observer copies each completed report into independent owning host bytes
 before permitting storage reuse. A serial-keyed queue lets observation and copy
@@ -550,7 +593,9 @@ selected analysis scope. Controlled execution records the enforced single-queue,
 nonoverlap, profiling-disabled and system fine-grained conditions. It also records
 completion, visibility and successful forwarding to the original application
 signal. Application execution records system fine-grained transport and private
-completion visibility; its original null signal is not forwarded. Both modes
+completion visibility. When tracked completions are enabled, the adapter
+publishes the release update to the tracked signal. The capture evidence records private
+completion visibility for either application completion form. Both modes
 require an independent owning snapshot before report storage can be reused.
 
 Readers accept only these two complete execution-condition combinations. Every

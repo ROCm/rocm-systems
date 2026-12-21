@@ -1241,6 +1241,7 @@ if(TARGET consan_multi_entry_runner AND TARGET rj_consan_analyze)
             BarrierAB
             LoopAB
             NativeApplication
+            FullDefaultCallback
             ApplicationLds
             ApplicationLdsBarrier
     )
@@ -1257,6 +1258,8 @@ if(TARGET consan_multi_entry_runner AND TARGET rj_consan_analyze)
             set(_multi_variant loop)
         elseif(_profile STREQUAL "NativeApplication")
             set(_profile_options --native-application)
+        elseif(_profile STREQUAL "FullDefaultCallback")
+            set(_profile_options --full-default-callback)
         elseif(_profile STREQUAL "ApplicationLds")
             set(_profile_options --application)
         elseif(_profile STREQUAL "ApplicationLdsBarrier")

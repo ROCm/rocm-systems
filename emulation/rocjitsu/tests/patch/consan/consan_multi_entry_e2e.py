@@ -25,6 +25,7 @@ def run(args):
         'RJ_CONSAN_CAPTURE_PATH',
         'RJ_CONSAN_SELECTION_PROFILE',
         'RJ_CONSAN_APPLICATION_PROFILE',
+        'RJ_CONSAN_APPLICATION_TRACKED_COMPLETIONS',
         'RJ_CONSAN_NATIVE_IMAGES',
     ):
         environment.pop(name, None)
@@ -75,6 +76,53 @@ def run(args):
     original = directory / 'original.hsaco'
     shutil.copyfile(args.fixture, original)
     app = [args.launcher, '--config', args.config, '--', args.runner, original]
+    if args.full_default_callback:
+        baseline = execute('full-ring-baseline', [*app, 'baseline', '--full-queue'])
+        baseline_rows = [
+            json.loads(line) for line in baseline.splitlines() if line.startswith('{')
+        ]
+        assert len(baseline_rows) == 2, baseline_rows
+        expected = {
+            'queue_slots': 128,
+            'published_packets': 128,
+            'doorbells': 1,
+            'barrier_completion': 0,
+            'output': [7, 8, 0xDEADBEEF, 0xDEADBEEF],
+        }
+        assert baseline_rows[0] == expected, baseline_rows
+        assert baseline_rows[1]['completed'] == 127, baseline_rows
+        assert baseline_rows[1]['max_application_callback_packets'] == 0, baseline_rows
+        active = environment | {
+            'HSA_TOOLS_LIB': str(args.plugin),
+            'RJ_CONSAN_PLUGIN_PATH': str(args.plugin),
+            'RJ_CONSAN_APPLICATION_PROFILE': '1',
+            'RJ_CONSAN_NATIVE_IMAGES': str(original),
+        }
+        # A retry handler and the hardware read index can race. Repeat the
+        # full callback in fresh processes without ever ringing for a retry.
+        for attempt in range(1, 5):
+            application = execute(
+                f'full-ring-application-{attempt}',
+                [*app, 'instrumented', '--full-queue'],
+                env=active,
+            )
+            rows = [
+                json.loads(line)
+                for line in application.splitlines()
+                if line.startswith('{')
+            ]
+            assert len(rows) == 2 and rows[0] == expected, rows
+            summary = rows[1]
+            assert summary['app_status'] == summary['finish_status'] == 0, summary
+            assert summary['completed'] == 127, summary
+            assert (
+                summary['native_submitted'] == summary['native_completed'] == 127
+            ), summary
+            assert summary['max_application_callback_packets'] == 128, summary
+            for counter in ('submitted', 'forwarded', 'copied', 'written', 'reused'):
+                assert summary[counter] == 0, (counter, summary)
+        print(directory)
+        return
     launch_options = ['--application-workgroups=1'] if args.application else []
     baseline_text = execute('original-baseline', [*app, 'baseline', *launch_options])
     baseline = [
@@ -263,6 +311,7 @@ def main():
     profile.add_argument('--wrong-profile', action='store_true')
     profile.add_argument('--native-application', action='store_true')
     profile.add_argument('--application', action='store_true')
+    profile.add_argument('--full-default-callback', action='store_true')
     parser.add_argument(
         '--variant', choices=('no-sync', 'barrier', 'loop'), default='no-sync'
     )
