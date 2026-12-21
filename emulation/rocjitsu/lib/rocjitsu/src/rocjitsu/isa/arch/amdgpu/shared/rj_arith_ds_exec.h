@@ -7,9 +7,9 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
 #include "rocjitsu/isa/operand.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <cstdint>
 
@@ -48,10 +48,10 @@ inline void execute_ds_permute(Wavefront &wave, Wave32 wave32, Wave64 wave64, ui
   const uint64_t write_mask = exec_mask & wave.vgpr_write_mask();
   write_vector32_result(
       wave, registers, destination, write_mask,
-      [&](uint32_t *const *d, uint64_t) {
+      [&](uint32_t *d, uint64_t) {
         return wave.wf_size() == 32
-                   ? wave32(flags, uint32_t(exec_mask), 0, d, &a.data, &b.data, offset)
-                   : wave64(flags, exec_mask, 0, d, &a.data, &b.data, offset);
+                   ? wave32(flags, uint32_t(exec_mask), 0, d, a.data, b.data, offset)
+                   : wave64(flags, exec_mask, 0, d, a.data, b.data, offset);
       },
       /*allow_direct=*/write_mask == exec_mask);
 }
@@ -82,10 +82,11 @@ inline void execute_ds_swizzle(Wavefront &wave, uint64_t flags, const Operand &d
   const uint64_t write_mask = exec_mask & wave.vgpr_write_mask();
   write_vector32_result(
       wave, registers, destination, write_mask,
-      [&](uint32_t *const *d, uint64_t) {
+      [&](uint32_t *d, uint64_t) {
         return wave.wf_size() == 32
-                   ? rj_arith_ds_swizzle_b32_w32(flags, uint32_t(exec_mask), 0, d, &a.data, offset)
-                   : rj_arith_ds_swizzle_b32_w64(flags, exec_mask, 0, d, &a.data, offset);
+                   ? rj_internal_arith_ds_swizzle_b32_w32(flags, uint32_t(exec_mask), 0, d, a.data,
+                                                          offset)
+                   : rj_internal_arith_ds_swizzle_b32_w64(flags, exec_mask, 0, d, a.data, offset);
       },
       /*allow_direct=*/write_mask == exec_mask);
 }

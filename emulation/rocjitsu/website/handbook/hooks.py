@@ -93,6 +93,13 @@ class SourceLinksProcessor(Treeprocessor):
                     and source.path.endswith('/badge.svg')
                 ):
                     root.remove(paragraph)
+
+            # The README sits above docs/ in the repository but becomes index.md
+            # inside docs/ when MkDocs resolves image URLs.
+            for image in root.iter('img'):
+                src = image.get('src', '')
+                if src.startswith('docs/'):
+                    image.set('src', src.removeprefix('docs/'))
         for link in root.iter('a'):
             url = urlsplit(link.get('href', ''))
             if url.scheme or url.netloc or not url.path or url.path.startswith('/'):

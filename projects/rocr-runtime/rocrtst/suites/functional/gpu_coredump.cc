@@ -29,6 +29,7 @@
 #include "common/common.h"
 #include "common/helper_funcs.h"
 #include "common/platform_filter.h"
+#include "suites/test_common/test_common.h"
 #include "gtest/gtest.h"
 #include "hsa/hsa.h"
 
@@ -682,7 +683,7 @@ void GpuCoreDumpTest::TestDefaultPattern(void) {
   // Unset HSA_COREDUMP_PATTERN to use default
   unsetenv("HSA_COREDUMP_PATTERN");
   unsetenv("HSA_DISABLE_COREDUMP_ON_EXCEPTION");
-  setenv("HSA_COREDUMP_SHOW_PROGRESS", "1", 1);
+  RestoreEnvironmentVariable show_progress_guard("HSA_COREDUMP_SHOW_PROGRESS", "1");
 
   // Always direct coredump output to /tmp so the test works regardless
   // of kernel core_pattern configuration. The runtime warns and skips
@@ -735,7 +736,7 @@ void GpuCoreDumpTest::TestCustomPattern(void) {
 
   std::string pattern = test_dir_ + "/custom_gpu_core.%p";
   setenv("HSA_COREDUMP_PATTERN", pattern.c_str(), 1);
-  setenv("HSA_COREDUMP_SHOW_PROGRESS", "1", 1);
+  RestoreEnvironmentVariable show_progress_guard("HSA_COREDUMP_SHOW_PROGRESS", "1");
   unsetenv("HSA_DISABLE_COREDUMP_ON_EXCEPTION");
 
   pid_t child_pid = RunFaultingKernelInChild();
@@ -998,7 +999,7 @@ void GpuCoreDumpTest::TestCoreDumpContentIntegrity(void) {
 
   std::string pattern = test_dir_ + "/integrity_test.%p";
   setenv("HSA_COREDUMP_PATTERN", pattern.c_str(), 1);
-  setenv("HSA_COREDUMP_SHOW_PROGRESS", "1", 1);
+  RestoreEnvironmentVariable show_progress_guard("HSA_COREDUMP_SHOW_PROGRESS", "1");
   unsetenv("HSA_DISABLE_COREDUMP_ON_EXCEPTION");
 
   pid_t child_pid = RunFaultingKernelInChild();
@@ -1267,7 +1268,7 @@ void GpuCoreDumpTest::TestPipePattern(void) {
   std::string pattern = "|sh -c \"cat > " + output_file + "\"";
 
   setenv("HSA_COREDUMP_PATTERN", pattern.c_str(), 1);
-  setenv("HSA_COREDUMP_SHOW_PROGRESS", "1", 1);
+  RestoreEnvironmentVariable show_progress_guard("HSA_COREDUMP_SHOW_PROGRESS", "1");
   unsetenv("HSA_DISABLE_COREDUMP_ON_EXCEPTION");
 
   pid_t child_pid = RunFaultingKernelInChild();

@@ -283,6 +283,72 @@ class AmdSmiTemperatureType(IntEnum):
     GPUBOARD_NODE_OAM_X_04_HBM_D_VR = (
         amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_OAM_X_04_HBM_D_VR
     )  # OAM X 0.4V HBM D voltage regulator temperature
+    GPUBOARD_NODE_IBC_1 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_IBC_1
+    )  # IBC 1 temperature
+    GPUBOARD_NODE_IBC_2 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_IBC_2
+    )  # IBC 2 temperature
+    GPUBOARD_NODE_IBC_3 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_IBC_3
+    )  # IBC 3 temperature
+    GPUBOARD_NODE_VDD_18_POL = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_POL
+    )  # VDD 1.8V voltage regulator temperature
+    GPUBOARD_NODE_VDD_18_HBM_B_POL = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_HBM_B_POL
+    )  # VDD 1.8V HBM B voltage regulator temperature
+    GPUBOARD_NODE_VDD_18_HBM_D_POL = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_HBM_D_POL
+    )  # VDD 1.8V HBM D voltage regulator temperature
+    GPUBOARD_NODE_54V_FUSE = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_54V_FUSE
+    )  # 54V Fuse temperature
+    GPUBOARD_NODE_PCB_TEMP_SENSOR_0 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_0
+    )  # PCB Temp Sensor 0 temperature
+    GPUBOARD_NODE_PCB_TEMP_SENSOR_1 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_1
+    )  # PCB Temp Sensor 1 temperature
+    GPUBOARD_NODE_PCB_TEMP_SENSOR_2 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_2
+    )  # PCB Temp Sensor 2 temperature
+    GPUBOARD_NODE_PCB_TEMP_SENSOR_3 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_3
+    )  # PCB Temp Sensor 3 temperature
+    GPUBOARD_NODE_PCB_TEMP_SENSOR_4 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_4
+    )  # PCB Temp Sensor 4 temperature
+    GPUBOARD_NODE_PCB_TEMP_SENSOR_5 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_5
+    )  # PCB Temp Sensor 5 temperature
+    GPUBOARD_NODE_PCB_TEMP_SENSOR_6 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_6
+    )  # PCB Temp Sensor 6 temperature
+    GPUBOARD_NODE_PCB_TEMP_SENSOR_7 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_7
+    )  # PCB Temp Sensor 7 temperature
+    GPUBOARD_NODE_PCB_TEMP_SENSOR_8 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_8
+    )  # PCB Temp Sensor 8 temperature
+    GPUBOARD_NODE_PCB_TEMP_SENSOR_9 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_9
+    )  # PCB Temp Sensor 9 temperature
+    GPUBOARD_NODE_GPU_THERMAL_SENSOR_0 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_0
+    )  # GPU Thermal Sensor 0 temperature
+    GPUBOARD_NODE_GPU_THERMAL_SENSOR_1 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_1
+    )  # GPU Thermal Sensor 1 temperature
+    GPUBOARD_NODE_GPU_THERMAL_SENSOR_2 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_2
+    )  # GPU Thermal Sensor 2 temperature
+    GPUBOARD_NODE_GPU_THERMAL_SENSOR_3 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_GPU_THERMAL_SENSOR_3
+    )  # GPU Thermal Sensor 3 temperature
+    GPUBOARD_NODE_FPGA = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_FPGA
+    )  # FPGA temperature
     GPUBOARD_NODE_LAST = amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_LAST
 
     # GPU Board VR (Voltage Regulator) temperature
@@ -358,6 +424,24 @@ class AmdSmiTemperatureType(IntEnum):
     GPUBOARD_VDDAN_075 = (
         amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDAN_075
     )  # VDDAN 0.75V voltage regulator temperature
+    GPUBOARD_VDDCR_X0 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_X0
+    )  # VDDCR X0 voltage regulator temperature
+    GPUBOARD_VDDCR_X1 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_X1
+    )  # VDDCR X1 voltage regulator temperature
+    GPUBOARD_VDDIO_HBM_B = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDIO_HBM_B
+    )  # VDDIO HBM B voltage regulator temperature
+    GPUBOARD_VDDIO_HBM_D = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDIO_HBM_D
+    )  # VDDIO HBM D voltage regulator temperature
+    GPUBOARD_VDDCR_HBM_B = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_HBM_B
+    )  # VDDCR HBM B voltage regulator temperature
+    GPUBOARD_VDDCR_HBM_D = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDDCR_HBM_D
+    )  # VDDCR HBM D voltage regulator temperature
     GPUBOARD_VDD_USR = (
         amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_VDD_USR
     )  # VDD USR voltage regulator temperature
@@ -434,6 +518,21 @@ class AmdSmiTemperatureType(IntEnum):
         amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_BASEBOARD_IBC_HSC
     )  # IBC HSC temperature
     BASEBOARD_IBC = amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_BASEBOARD_IBC  # IBC temperature
+    BASEBOARD_AMC_THERMAL_FPGA_DX = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_FPGA_DX
+    )  # AMC Thermal FPGA DX temperature
+    BASEBOARD_AMC_THERMAL_SENSOR_1 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_1
+    )  # AMC Thermal Sensor 1 temperature
+    BASEBOARD_AMC_THERMAL_SENSOR_2 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_2
+    )  # AMC Thermal Sensor 2 temperature
+    BASEBOARD_AMC_THERMAL_SENSOR_3 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_3
+    )  # AMC Thermal Sensor 3 temperature
+    BASEBOARD_AMC_THERMAL_SENSOR_4 = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_4
+    )  # AMC Thermal Sensor 4 temperature
     BASEBOARD_LAST = amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_BASEBOARD_LAST
     BASEBOARD__MAX = amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE__MAX  # Maximum per GPU temperature type
 
@@ -2715,8 +2814,12 @@ def amdsmi_get_ainic_info_detail(ainic_info_struct):
         },
         "BUS": {
             "bdf": _format_bdf(ainic_info_struct.bus.bdf),
-            "MAX_PCIE_WIDTH": int(ainic_info_struct.bus.max_pcie_width),
-            "MAX_PCIE_SPEED": ainic_info_struct.bus.max_pcie_speed,
+            "MAX_PCIE_WIDTH": _validate_if_max_uint(
+                ainic_info_struct.bus.max_pcie_width, MaxUIntegerTypes.UINT8_T
+            ),
+            "MAX_PCIE_SPEED": _validate_if_max_uint(
+                ainic_info_struct.bus.max_pcie_speed, MaxUIntegerTypes.UINT32_T
+            ),
             "PCIE_INTERFACE_VERSION": ainic_info_struct.bus.pcie_interface_version.decode(
                 "utf-8", errors="replace"
             ),
@@ -2727,7 +2830,7 @@ def amdsmi_get_ainic_info_detail(ainic_info_struct):
             "VERSION": ainic_info_struct.driver.version.decode("utf-8", errors="replace"),
         },
         "NUMA": {
-            "NODE": ainic_info_struct.numa.node,
+            "NODE": _validate_if_max_uint(ainic_info_struct.numa.node, MaxUIntegerTypes.UINT8_T),
             "AFFINITY": ainic_info_struct.numa.affinity.decode("utf-8", errors="replace"),
         },
         "PORTS": {},
@@ -4584,13 +4687,10 @@ def amdsmi_get_power_info(processor_handle: processor_handle_t) -> Dict[str, cty
         "ubb_power": power_info.ubb_power,
     }
 
+    # Unavailable members hold UINT32_MAX or UINT64_MAX; the WSL backend also
+    # leaves UINT32_MAX in uint64_t members. A smaller maximum such as 255 is real.
     for key, value in power_info_dict.items():
-        if value in (
-            MaxUIntegerTypes.UINT8_T,
-            MaxUIntegerTypes.UINT16_T,
-            MaxUIntegerTypes.UINT32_T,
-            MaxUIntegerTypes.UINT64_T,
-        ):
+        if value in (MaxUIntegerTypes.UINT32_T, MaxUIntegerTypes.UINT64_T):
             power_info_dict[key] = "N/A"
 
     return power_info_dict
@@ -7188,7 +7288,8 @@ def amdsmi_get_gpu_od_volt_curve_regions(
 
     result = []
 
-    for index in range(region_count.value):
+    # Read no more records than the buffer holds.
+    for index in range(min(region_count.value, num_regions)):
         result.extend(
             [
                 {
@@ -7287,13 +7388,23 @@ def amdsmi_status_code_to_string(status: amdsmi_wrapper.amdsmi_status_t) -> Unio
 
 
 def amdsmi_get_gpu_compute_process_info() -> List[Dict[str, int]]:
-    num_items = ctypes.c_uint32(0)
     nullptr = POINTER(amdsmi_wrapper.amdsmi_process_info_t)()
-    _check_res(amdsmi_wrapper.amdsmi_get_gpu_compute_process_info(nullptr, ctypes.byref(num_items)))
+    # A process that starts between the count and the read makes the read
+    # return INSUFFICIENT_SIZE; count again. Processes that keep starting make
+    # the call fail after count_attempts instead of looping.
+    count_attempts = 3
+    for _ in range(count_attempts):
+        num_items = ctypes.c_uint32(0)
+        _check_res(
+            amdsmi_wrapper.amdsmi_get_gpu_compute_process_info(nullptr, ctypes.byref(num_items))
+        )
+        procs = (amdsmi_wrapper.amdsmi_process_info_t * num_items.value)()
+        ret = amdsmi_wrapper.amdsmi_get_gpu_compute_process_info(procs, ctypes.byref(num_items))
+        if ret != amdsmi_wrapper.AMDSMI_STATUS_INSUFFICIENT_SIZE:
+            break
+    _check_res(ret)
 
-    procs = (amdsmi_wrapper.amdsmi_process_info_t * num_items.value)()
-    _check_res(amdsmi_wrapper.amdsmi_get_gpu_compute_process_info(procs, ctypes.byref(num_items)))
-
+    # The read lowers num_items when processes exited after the count.
     return [
         {
             "process_id": proc.process_id,
@@ -7302,7 +7413,7 @@ def amdsmi_get_gpu_compute_process_info() -> List[Dict[str, int]]:
             "cu_occupancy": proc.cu_occupancy,
             "evicted_time": proc.evicted_time,
         }
-        for proc in procs
+        for proc in procs[: num_items.value]
     ]
 
 
@@ -7330,20 +7441,28 @@ def amdsmi_get_gpu_compute_process_gpus(pid: int) -> List[int]:
     if not isinstance(pid, int):
         raise AmdSmiParameterException(pid, int)
 
-    num_devices = ctypes.c_uint32(0)
     nullptr = POINTER(ctypes.c_uint32)()
-    _check_res(
-        amdsmi_wrapper.amdsmi_get_gpu_compute_process_gpus(pid, nullptr, ctypes.byref(num_devices))
-    )
-
-    dv_indices = (ctypes.c_uint32 * num_devices.value)()
-    _check_res(
-        amdsmi_wrapper.amdsmi_get_gpu_compute_process_gpus(
+    # As in amdsmi_get_gpu_compute_process_info(), count again when the process
+    # starts using another GPU between the count and the read.
+    count_attempts = 3
+    for _ in range(count_attempts):
+        num_devices = ctypes.c_uint32(0)
+        _check_res(
+            amdsmi_wrapper.amdsmi_get_gpu_compute_process_gpus(
+                pid, nullptr, ctypes.byref(num_devices)
+            )
+        )
+        dv_indices = (ctypes.c_uint32 * num_devices.value)()
+        ret = amdsmi_wrapper.amdsmi_get_gpu_compute_process_gpus(
             pid, dv_indices, ctypes.byref(num_devices)
         )
-    )
+        if ret != amdsmi_wrapper.AMDSMI_STATUS_INSUFFICIENT_SIZE:
+            break
+    _check_res(ret)
 
-    return [dv_index.value for dv_index in dv_indices]
+    # The read lowers num_devices when the process stopped using a GPU after the
+    # count.
+    return list(dv_indices[: num_devices.value])
 
 
 def amdsmi_gpu_xgmi_error_status(processor_handle: processor_handle_t) -> AmdSmiXgmiStatus:
@@ -7960,9 +8079,11 @@ def amdsmi_set_gpu_uma_carveout(processor_handle: processor_handle_t, option_ind
 # AMPP (amdsmi power profile) functions
 # Note: This is a kernel UAPI sysfs feature (app_modes/), not libdrm, and is
 # unrelated to the legacy amdsmi_get_gpu_power_profile_presets/
-# amdsmi_set_gpu_power_profile preset-mask API. Profile names, field names,
-# and units are all opaque strings enumerated at runtime -- never mapped to
-# an AMDSMI-defined enum here.
+# amdsmi_set_gpu_power_profile preset-mask API. Field names and units are
+# opaque strings enumerated at runtime -- never mapped to an AMDSMI-defined
+# enum here. Profile names are the driver's readable name when published and
+# unique, falling back to the profile_N directory name otherwise; either form
+# is accepted as a profile_name argument.
 
 
 def _ampp_profile_to_dict(profile) -> Dict[str, Any]:
@@ -8004,8 +8125,11 @@ def amdsmi_get_ampp_profiles(
         Tuple[str, List[dict]]: (version, profiles).
         version is the app_modes/profile_abi string (e.g. "1.0"); this is a
         single tree-wide value, not a per-profile one.
-        profiles is one dict per published profile_N, each with 'name',
-        'index', 'is_active', 'is_writable', 'is_configured'.
+        profiles is one dict per published profile, each with 'name' (the
+        driver's name if it is 1-255 bytes of [A-Za-z0-9_-], does not parse as
+        a profile_N directory name, and is unique. Otherwise the profile_N
+        directory name. Lookups by name are case-sensitive), 'index', 'is_active',
+        'is_writable', 'is_configured'.
 
     Raises:
         AmdSmiParameterException: If processor_handle is invalid
@@ -8268,9 +8392,9 @@ def amdsmi_set_power_stabilization_param(
         processor_handle: GPU processor handle
         param_id: Parameter to set
         value: New value, written as a signed 64-bit integer -- every
-        param_id, including the two ramp rates despite being a %PL/sec
-        rate, is an int64_t (this parameter's sysfs node cannot accept
-        floating-point values).
+        param_id, including the two ramp rates despite being a
+        tenths-of-%PL/sec rate, is an int64_t (this parameter's sysfs
+        node cannot accept floating-point values).
 
     Raises:
         AmdSmiParameterException: If processor_handle, param_id, or value is

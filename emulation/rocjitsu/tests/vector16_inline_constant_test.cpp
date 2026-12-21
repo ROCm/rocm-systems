@@ -15,11 +15,11 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 
 #include <gtest/gtest.h>
 
@@ -32,7 +32,6 @@
 #include <utility>
 
 namespace {
-
 using namespace rocjitsu;
 
 template <typename Fields, auto Build>
@@ -96,6 +95,8 @@ class Vector16InlineConstantTest : public ::testing::TestWithParam<Vector16Targe
 protected:
   void SetUp() override {
     amdgpu::ComputeUnitCore::Config config{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = GetParam().arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 102;
@@ -634,5 +635,4 @@ INSTANTIATE_TEST_SUITE_P(LegacyRdna, PackedSatDestinationTest,
 INSTANTIATE_TEST_SUITE_P(Bf16Targets, Bf16InlineConstantTest,
                          ::testing::Values(kTargets[3], kTargets[6], kTargets[8], kTargets[9]),
                          [](const auto &info) { return std::string(info.param.name); });
-
 } // namespace

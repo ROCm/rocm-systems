@@ -1,0 +1,1 @@
+* Fixed `RCCL_IB_QP_SCHED_WRR_ENABLE=0` being ignored by the `IB-CAST` scheduler in split-data mode. With WRR disabled or not yet initialized, single-QP sends rotate by request ID instead of staying on one QP. When WRR is enabled but not yet initialized, this lets every QP acquire the timing samples needed to initialize WRR. Disabled-scheduler QP accounting is unchanged.

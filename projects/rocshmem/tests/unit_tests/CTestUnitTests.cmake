@@ -105,7 +105,7 @@ endfunction()
 function(add_rocshmem_unit_test)
     set(options "")
     set(oneValueArgs NAME RANKS GTEST_FILTER TIMEOUT)
-    set(multiValueArgs LABELS)
+    set(multiValueArgs LABELS ENV)
     cmake_parse_arguments(TEST "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
 
     # Validate required arguments
@@ -121,6 +121,12 @@ function(add_rocshmem_unit_test)
         set(TEST_TIMEOUT 1200)  # 20 minutes
     endif()
 
+    # Forward per-test environment variables to the ranks (-x VAR=value)
+    set(TEST_ENV_ARGS "")
+    foreach(env_var IN LISTS TEST_ENV)
+        list(APPEND TEST_ENV_ARGS -x ${env_var})
+    endforeach()
+
     # Build test command with wrapper (handles GPU count checking and skip logic)
     # Use standard CMake MPI variables
     set(TEST_COMMAND
@@ -133,6 +139,7 @@ function(add_rocshmem_unit_test)
         -mca pml ${OMPI_MCA_PML}
         -mca osc ${OMPI_MCA_OSC}
         --timeout ${TEST_TIMEOUT}
+        ${TEST_ENV_ARGS}
         $<TARGET_FILE:rocshmem_unit_tests>
         --gtest_filter=${TEST_GTEST_FILTER}
     )
@@ -181,6 +188,11 @@ function(register_all_unit_tests)
     set(TEST_WITH_TWO_PES "IPCImplSimpleCoarseTestFixture/*:IPCImplSimpleFineTestFixture/*:IPCImplTiledFineTestFixture/*:DegenerateTiledFine.*")
     set(TEST_WITH_TWO_PES "${TEST_WITH_TWO_PES}:SdmaSimpleCoarse/*:SdmaSimpleFine/*:SdmaTiledFine/*")
 
+    # constmem init tests call rocshmem_init(), need >= 2 ranks (to tell my_pe
+    # from zero-init) and ROCSHMEM_DEBUG_LEVEL=trace (full logd flag set).
+    set(CONSTMEM_TEST_FILTER "ConstmemInit.*")
+    set(TEST_WITH_TWO_PES "${TEST_WITH_TWO_PES}:${CONSTMEM_TEST_FILTER}")
+
     # LDS-staged copy tests drive PE 0/PE 1 roles directly and require exactly
     # 2 ranks. They exercise the real library path (memcpy_wg_lds_stage), so
     # they cover both the TDM and the async (non-TDM) backend.
@@ -197,6 +209,14 @@ function(register_all_unit_tests)
         RANKS 4
         GTEST_FILTER "-${TEST_WITH_TWO_PES}"
         LABELS "ALL;IPC;SDMA"
+    )
+
+    add_rocshmem_unit_test(
+        NAME constmem_tests
+        RANKS 2
+        GTEST_FILTER "${CONSTMEM_TEST_FILTER}"
+        LABELS "TWO_PE;CONSTMEM"
+        ENV "ROCSHMEM_DEBUG_LEVEL=trace"
     )
 
     if(USE_IPC AND (USE_TDM OR USE_LDS_STAGE))

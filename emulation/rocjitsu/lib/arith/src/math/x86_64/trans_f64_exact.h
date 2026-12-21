@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// x86 SIMD backend declarations for the empirical exact FP64 reciprocal,
+// x86 SIMD backend declarations for the bit-exact FP64 reciprocal,
 // reciprocal-square-root and square-root model.
 // Shared vector helpers; entry-point policy and dispatch remain in the family callers.
 

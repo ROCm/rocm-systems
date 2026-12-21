@@ -406,6 +406,35 @@ TEST(thread_trace, resource_mode_deferred_start)
     tracer.iterate_data();
 }
 
+TEST(thread_trace, device_teardown_drains_active_trace)
+{
+    ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
+    test_init();
+    const auto& agents = hsa::get_queue_controller()->get_supported_agents();
+    ASSERT_FALSE(agents.empty());
+    const auto agent_id = agents.begin()->second.get_rocp_agent()->id;
+
+    size_t callbacks             = 0;
+    auto   params                = thread_trace::thread_trace_parameter_pack{};
+    params.resource_mode         = ROCPROFILER_THREAD_TRACE_PARAMETER_RESOURCE_MODE_HSA;
+    params.buffer_size           = 0x1000000;
+    params.callback_userdata.ptr = &callbacks;
+    params.shader_cb_fn = [](rocprofiler_thread_trace_shader_data_t, rocprofiler_user_data_t data) {
+        ++*static_cast<size_t*>(data.ptr);
+    };
+
+    thread_trace::DeviceThreadTracer tracer{};
+    tracer.add_agent(agent_id, params);
+    tracer.resource_init();
+    auto flag  = std::make_shared<std::atomic<int>>(thread_trace::WORKER_FLAG_RUNNING);
+    auto start = tracer.get_agents().at(agent_id)->start_thread_trace(flag);
+    ASSERT_NE(start, nullptr);
+    thread_trace::signal_wait(*start);
+    EXPECT_EQ(callbacks, 0);
+    tracer.resource_deinit();
+    EXPECT_GT(callbacks, 0);
+}
+
 TEST(thread_trace, resource_mode_cancel_deferred_start)
 {
     ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);

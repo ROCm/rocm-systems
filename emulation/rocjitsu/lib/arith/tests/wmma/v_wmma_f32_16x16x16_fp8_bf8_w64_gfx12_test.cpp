@@ -28,7 +28,7 @@ using Registers = rocjitsu::arith::test::Registers<64, 64>;
 // and semantics.
 TEST(WmmaF32FP8BF8W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::expect_wmma_fp8_subnormals<false, true, 64>(
-      rj_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12);
+      rj_internal_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12);
   std::minstd_rand random;
   uint32_t a[16][16], b[16][16], c[16][16];
   for (int row = 0; row < 16; ++row) {
@@ -99,15 +99,15 @@ TEST(WmmaF32FP8BF8W64Gfx12, Arithmetic) {
   // clang-format on
 
   rocjitsu::arith::test::expect_matrix_guest_controls<true, false>(
-      rj_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12, input, 7, 0, 1, 2);
+      rj_internal_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12, input, 7, 0, 1, 2);
 
-  rocjitsu::arith::test::expect_matrix_invalid_flags(rj_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12,
-                                                     input, 7, 0, 1, 2,
-                                                     RJ_ARITH_WMMA_NEG_C | RJ_ARITH_WMMA_ABS_C);
+  rocjitsu::arith::test::expect_matrix_invalid_flags(
+      rj_internal_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12, input, 7, 0, 1, 2,
+      RJ_INTERNAL_ARITH_WMMA_NEG_C | RJ_INTERNAL_ARITH_WMMA_ABS_C);
 
   // A occupies 1 registers, B 1, C/D 4. Reuse the same arithmetic
   // data for overlapping and disjoint destination ranges.
-  const uint64_t modes[] = {0, RJ_ARITH_WMMA_NEG_C | RJ_ARITH_WMMA_ABS_C};
+  const uint64_t modes[] = {0, RJ_INTERNAL_ARITH_WMMA_NEG_C | RJ_INTERNAL_ARITH_WMMA_ABS_C};
   const auto cpu_levels = rocjitsu::arith::test::supported_cpu_levels();
   for (uint64_t cpu : cpu_levels) {
     for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
@@ -116,14 +116,14 @@ TEST(WmmaF32FP8BF8W64Gfx12, Arithmetic) {
           SCOPED_TRACE(::testing::Message()
                        << cpu << '/' << semantics << '/' << mode << '/' << aliasing_offset);
           Registers r = input;
-          ASSERT_EQ(rj_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12(
-                        cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 1, r.v + 2),
-                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(rj_internal_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12(
+                        cpu | semantics, mode, r.v + aliasing_offset, r.v[0], r.v[1], r.v + 2),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             for (int col = 0; col < 16; ++col) {
               uint32_t actual =
                   r.v[aliasing_offset + (row % 4)][col + 16 * (row / 8) + 32 * ((row / 4) % 2)];
-              if (semantics != RJ_ARITH_SEMANTICS_LOOSE) {
+              if (semantics != RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
                 EXPECT_EQ(actual, std::bit_cast<uint32_t>(golden[row][col]));
               } else {
                 rocjitsu::arith::test::expect_f32(actual, golden[row][col], semantics,
@@ -155,10 +155,10 @@ TEST(WmmaF32FP8BF8W64Gfx12, ExactDot8StageBoundary) {
     set_wmma_gfx12_small<8, 64>(regs.v + 1, 15, 7, 0x3c);
     set_wmma_gfx12_small<8, 64>(regs.v + 1, 15, 8, 0x3c);
     wmma_gfx12_acc<64>(regs.v + 2, 15, 15) = 0x4b800000;
-    ASSERT_EQ(rj_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12(
-                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, 0, regs.v + 2, regs.v, regs.v + 1,
-                  regs.v + 2),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12(
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, regs.v + 2,
+                  regs.v[0], regs.v[1], regs.v + 2),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(wmma_gfx12_acc<64>(regs.v + 2, 15, 15), 0x4b7fffffU);
   }
 }

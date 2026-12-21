@@ -36,52 +36,15 @@ TestRdciDmon::TestRdciDmon() : TestBase() {
   set_description("\tThe Dmon tests verifies that the GPUs metrics are being monitored. ");
 }
 
-TestRdciDmon::~TestRdciDmon(void) {}
-
-void TestRdciDmon::SetUp(void) {
-  TestBase::SetUp();
-  rdc_status_t result = AllocateRDCChannel();
-  ASSERT_EQ(result, RDC_ST_OK);
-  return;
-}
-
-void TestRdciDmon::DisplayTestInfo(void) { TestBase::DisplayTestInfo(); }
-
-void TestRdciDmon::DisplayResults(void) const {
-  TestBase::DisplayResults();
-  return;
-}
-
 void TestRdciDmon::Close() {
   TestBase::Close();
-  rdc_status_t result;
-  if (standalone_) {
-    IF_VERB(STANDARD) { std::cout << "\t**Disconnecting from host....\n" << std::endl; }
-    result = rdc_disconnect(rdc_handle);
-    ASSERT_EQ(result, RDC_ST_OK);
-  } else {
-    IF_VERB(STANDARD) { std::cout << "\t**Stopping Embedded RDC Engine....\n" << std::endl; }
-    result = rdc_stop_embedded(rdc_handle);
-    ASSERT_EQ(result, RDC_ST_OK);
-  }
-
-  result = rdc_shutdown();
-  ASSERT_EQ(result, RDC_ST_OK);
+  Disconnect();
 }
 
 void TestRdciDmon::Run(void) {
   TestBase::Run();
+  ASSERT_NO_FATAL_FAILURE(Connect());
   rdc_status_t result;
-  if (standalone_) {
-    IF_VERB(STANDARD) { std::cout << "\t**Connecting to host....\n" << std::endl; }
-    char hostIpAddress[] = {"localhost:50051"};
-    result = rdc_connect(hostIpAddress, &rdc_handle, nullptr, nullptr, nullptr);
-    ASSERT_EQ(result, RDC_ST_OK);
-  } else {
-    IF_VERB(STANDARD) { std::cout << "\t**Starting embedded RDC engine....\n" << std::endl; }
-    result = rdc_start_embedded(RDC_OPERATION_MODE_AUTO, &rdc_handle);
-    ASSERT_EQ(result, RDC_ST_OK);
-  }
 
   rdc_group_info_t group_info;
   rdc_gpu_group_t group_id;
@@ -93,10 +56,10 @@ void TestRdciDmon::Run(void) {
   ASSERT_EQ(result, RDC_ST_OK);
 
   result = rdc_group_gpu_get_info(rdc_handle, group_id, NULL);
-  ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
+  ASSERT_EQ(result, RDC_ST_BAD_PARAMETER);
 
   result = rdc_group_gpu_get_info(rdc_handle, -1, NULL);
-  ASSERT_EQ(result, RDC_ST_INVALID_HANDLER);
+  ASSERT_EQ(result, RDC_ST_BAD_PARAMETER);
 
   result = rdc_group_gpu_get_info(rdc_handle, group_id, &group_info);
   ASSERT_EQ(result, RDC_ST_OK);

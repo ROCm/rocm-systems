@@ -33,6 +33,14 @@ rocJPEG is built and installed as part of [TheRock](https://github.com/ROCm/TheR
 * Libdrm (amdgpu)
 * CMake and pkg-config
 
+### FFmpeg (optional)
+
+The FFmpeg development libraries and pkg-config are needed only for the `-md5` and `-md5_check` options of the `jpegDecode`, `jpegDecodeBatched`, `jpegDecodeAsync`, and `jpegDecodeBatchedAsync` samples and for the CTests that compare the MD5 digests of the decoded images to their reference digests. The options also use `share/rocjpeg/test/utils/md5.h`, which is installed with the rocJPEG tests. Without FFmpeg, the samples still build but exit with an error if `-md5` or `-md5_check` is used, and the MD5 CTests are not added.
+
+```shell
+sudo apt install pkg-config libavcodec-dev libavformat-dev libavutil-dev
+```
+
 ## Build and install
 
 rocJPEG is built as part of [TheRock](https://github.com/ROCm/TheRock). To build standalone from source:

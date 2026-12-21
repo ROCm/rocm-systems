@@ -18,7 +18,7 @@ use crate::memory::{AllocationInfo, DeviceAccess, HostRegistration, MemoryKind};
 use crate::session::{DriverContextLifetime, Session};
 use crate::topology::{Endpoint, EndpointKind};
 use crate::{Error, ErrorKind};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 /// Test-only event stream shared by activated endpoints of one driver.
@@ -163,7 +163,7 @@ impl ConfigurableDriver for TestDriver {
     }
 }
 
-/// Test driver instance with common routing and a numeric-only GPU queue.
+/// Test driver instance with common routing and optional host SDMA storage.
 pub(crate) struct TestDriver {
     pub(super) admission: crate::session::SessionAdmission,
     instance: super::DriverInstanceId,
@@ -172,6 +172,8 @@ pub(crate) struct TestDriver {
     lifetime: DriverContextLifetime,
     host_registration: bool,
     owned_allocation: bool,
+    // A configured fixture can supply exactly one exclusive producer ring.
+    pub(crate) sdma_ring: Option<Arc<TestSdmaRing>>,
     pub(crate) advice_enabled: bool,
     pub(crate) advice_prefetch_gate: Option<Arc<(std::sync::Barrier, std::sync::Barrier)>>,
     pub(crate) advice_calls: AtomicUsize,
@@ -189,8 +191,7 @@ pub(crate) struct TestDriver {
     events: Arc<TestEvents>,
 }
 
-/// Activated test endpoint. GPU queue transport is numeric-only and cannot be
-/// dereferenced or rung by a test producer.
+/// Activated test endpoint.
 #[derive(Clone)]
 pub(crate) struct TestDevice {
     id: [u8; 16],
@@ -229,8 +230,20 @@ pub(crate) struct TestAllocation {
     backing: Option<HostBackingLease>,
 }
 
-/// Numeric-only transport used to test public queue routing and retirement.
+/// Optional host backing for the production SDMA producer. Only the producer
+/// touches the ring and doorbell until it returns. A test observer can publish
+/// completion via the indices and the separately owned command fence.
+pub(crate) struct TestSdmaRing {
+    pub(crate) claimed: AtomicBool,
+    pub(crate) words: [AtomicU32; 1024],
+    pub(crate) read: AtomicU64,
+    pub(crate) write: AtomicU64,
+    pub(crate) doorbell: AtomicU64,
+}
+
+/// Queue transport used to test public routing, publication and retirement.
 pub(crate) struct TestQueue {
+    ring: Option<Arc<TestSdmaRing>>,
     id: [u8; 16],
     info: QueueTransport,
     fail_destroy: Arc<AtomicBool>,
@@ -263,7 +276,12 @@ impl UserQueueResource for TestQueue {
 
     fn progress(&self) -> Result<(u64, u64), Error> {
         self.check()?;
-        Ok((0, 0))
+        Ok(self.ring.as_ref().map_or((0, 0), |ring| {
+            (
+                ring.read.load(Ordering::Acquire),
+                ring.write.load(Ordering::Acquire),
+            )
+        }))
     }
 
     fn inactivate(&mut self) -> Result<(), Error> {
@@ -354,6 +372,7 @@ impl TestDriver {
             lifetime,
             host_registration: false,
             owned_allocation: false,
+            sdma_ring: None,
             advice_enabled: false,
             advice_prefetch_gate: None,
             advice_calls: AtomicUsize::new(0),
@@ -425,7 +444,7 @@ impl TestDriver {
         self
     }
 
-    /// Creates a fake SDMA transport without publishing any accessible pages.
+    /// Creates a numeric transport unless a test supplied real host storage.
     pub(crate) fn create_user_queue(
         &self,
         device: &TestDevice,
@@ -446,27 +465,47 @@ impl TestDriver {
                 detail: "test GPU only supports power-of-two SDMA queues",
             });
         }
+        let mut info = QueueTransport {
+            ring_host_address: 0x1000,
+            ring_device_address: 0x2000,
+            ring_size_bytes: request.ring_size_bytes,
+            aql_control: None,
+            sdma_engine_id: None,
+            read_index_host_address: 0x3000,
+            read_index_device_address: 0x4000,
+            write_index_host_address: 0x5000,
+            write_index_device_address: 0x6000,
+            read_index_width: QueueAccessWidth::Bits64,
+            write_index_width: QueueAccessWidth::Bits64,
+            index_unit_bytes: 1,
+            read_index_wraps: false,
+            doorbell_host_address: 0x7000,
+            doorbell_device_address: request.device_producer.then_some(0x8000),
+            doorbell_width: QueueAccessWidth::Bits64,
+            host_publication: crate::device::gpu::queue::HostQueuePublication::Ordered64BitMmio,
+        };
+        if let Some(ring) = &self.sdma_ring {
+            if request.ring_size_bytes != 4096 || request.device_producer {
+                return Err(Error::Operation {
+                    kind: ErrorKind::Unsupported,
+                    detail: "test SDMA storage requires a 4096-byte host-produced ring",
+                });
+            }
+            if ring.claimed.swap(true, Ordering::AcqRel) {
+                return Err(Error::Operation {
+                    kind: ErrorKind::Busy,
+                    detail: "the test SDMA ring is already in use",
+                });
+            }
+            info.ring_host_address = ring.words.as_ptr() as usize;
+            info.read_index_host_address = ring.read.as_ptr() as usize;
+            info.write_index_host_address = ring.write.as_ptr() as usize;
+            info.doorbell_host_address = ring.doorbell.as_ptr() as usize;
+        }
         Ok(Owned::new(TestQueue {
             id: self.id,
-            info: QueueTransport {
-                ring_host_address: 0x1000,
-                ring_device_address: 0x2000,
-                ring_size_bytes: request.ring_size_bytes,
-                aql_control: None,
-                sdma_engine_id: None,
-                read_index_host_address: 0x3000,
-                read_index_device_address: 0x4000,
-                write_index_host_address: 0x5000,
-                write_index_device_address: 0x6000,
-                read_index_width: QueueAccessWidth::Bits64,
-                write_index_width: QueueAccessWidth::Bits64,
-                index_unit_bytes: 1,
-                read_index_wraps: false,
-                doorbell_host_address: 0x7000,
-                doorbell_device_address: request.device_producer.then_some(0x8000),
-                doorbell_width: QueueAccessWidth::Bits64,
-                host_publication: crate::device::gpu::queue::HostQueuePublication::Ordered64BitMmio,
-            },
+            info,
+            ring: self.sdma_ring.clone(),
             fail_destroy: self.fail_queue_destroy.clone(),
             destroys: self.queue_destroys.clone(),
             released: false,
@@ -616,7 +655,13 @@ impl AllocationOperations for TestDriver {
             logical_alignment: if registered { 1 } else { page },
             logical_size_granularity: 1,
             required_access: DeviceAccess::READ,
-            supported_access: DeviceAccess::READ | DeviceAccess::WRITE,
+            // A modeled GPU accepts executable command storage. The host
+            // backing remains data only and is never made executable.
+            supported_access: if self.sdma_ring.is_some() && !registered {
+                DeviceAccess::READ | DeviceAccess::WRITE | DeviceAccess::EXECUTE
+            } else {
+                DeviceAccess::READ | DeviceAccess::WRITE
+            },
             host_visible: true,
             host_cacheability: Some(crate::memory::HostCacheability::WriteBack),
             host_writable: true,

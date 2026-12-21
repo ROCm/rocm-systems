@@ -19,13 +19,13 @@ template <int Bits, int K, int WaveSize> struct SwmmacIndex {
   static constexpr int bank_bits = WaveSize == 64 && Bits != 4 ? 8
                                    : WaveSize == 32 && K == 64 ? 32
                                                                : 16;
-  static constexpr uint32_t mask = (bank_bits < 32 ? RJ_ARITH_SWMMAC_INDEX_KEY_1 : 0) |
-                                   (bank_bits == 8 ? RJ_ARITH_SWMMAC_INDEX_KEY_2 : 0);
+  static constexpr uint32_t mask = (bank_bits < 32 ? RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_1 : 0) |
+                                   (bank_bits == 8 ? RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_2 : 0);
 
   // Return the bit offset of the bank selected by already-validated controls.
   static constexpr int shift(uint32_t instruction_flags) {
-    int selector = (instruction_flags & RJ_ARITH_SWMMAC_INDEX_KEY_1 ? 1 : 0) |
-                   (instruction_flags & RJ_ARITH_SWMMAC_INDEX_KEY_2 ? 2 : 0);
+    int selector = (instruction_flags & RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_1 ? 1 : 0) |
+                   (instruction_flags & RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_2 ? 2 : 0);
     return selector * bank_bits;
   }
 };
@@ -58,10 +58,10 @@ template <int Bits, int WaveSize> constexpr int swmmac_index_slot(int ck) {
 // Decode the dense B coordinate selected by A's compressed slot and metadata key.
 // Metadata pair ordering is a caller precondition, not validated here.
 template <int Bits, int WaveSize>
-inline int swmmac_selected_k(const uint32_t *const *index, int row, int ck, int key) {
+inline int swmmac_selected_k(const uint32_t *index, int row, int ck, int key) {
   auto field = swmmac_a_field<Bits, WaveSize>(row, ck);
   int slot = swmmac_index_slot<Bits, WaveSize>(ck);
-  return 4 * (ck / 2) + ((index[0][field.lane] >> (key + 2 * slot)) & 3);
+  return 4 * (ck / 2) + ((index[field.lane] >> (key + 2 * slot)) & 3);
 }
 
 // Locate one packed dense B field at k in [0,32), before source modifiers.

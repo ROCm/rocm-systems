@@ -19,7 +19,8 @@ using namespace rocjitsu::arith::test;
 
 // Compare finite TANH to host float libm, with explicit NaN/Inf and modifier expectations.
 template <bool Half> void check() {
-  auto call = Half ? rj_arith_v_tanh_f16_w32_gfx1250 : rj_arith_v_tanh_f32_w32_gfx1250;
+  auto call =
+      Half ? rj_internal_arith_v_tanh_f16_w32_gfx1250 : rj_internal_arith_v_tanh_f32_w32_gfx1250;
   std::array<uint32_t, 32> input;
   std::minstd_rand random;
   for (auto &bits : input) {
@@ -43,18 +44,19 @@ template <bool Half> void check() {
               }
             }
             const auto before = actual;
-            const uint32_t *a[] = {actual.data()};
-            uint32_t *d[] = {actual.data()};
             constexpr uint32_t exec_mask = 0xaaaaaabfU;
-            const uint64_t mode = uint64_t(omod) * RJ_ARITH_ALU_OMOD_2 |
-                                  (clamp ? RJ_ARITH_ALU_CLAMP : 0) |
-                                  (shift ? RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D : 0) |
-                                  (omod & 1 ? RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A : 0);
+            const uint64_t mode =
+                uint64_t(omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2 |
+                (clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0) |
+                (shift ? RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D : 0) |
+                (omod & 1 ? RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A : 0);
             uint32_t status = 0x55;
-            const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL ||
-                                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
-            ASSERT_EQ(call(cpu | semantics, exec_mask, mode, d, a, &status),
-                      strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
+            const bool strict =
+                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+            ASSERT_EQ(call(cpu | semantics, exec_mask, mode, actual.data(), actual.data(), &status),
+                      strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                             : RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(status, 0x55U);
             for (int lane = 0; lane < 32; ++lane) {
               if (strict || !(exec_mask & (1U << lane))) {
@@ -97,7 +99,7 @@ template <bool Half> void check() {
                 const uint32_t keep = shift ? 0xffffU : 0xffff0000U;
                 EXPECT_EQ(actual[lane] & keep, before[lane] & keep);
               }
-              if (semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY && lane != 1) {
+              if (lane != 1) {
                 const double got = Half ? half_value(uint16_t(actual[lane] >> shift))
                                         : std::bit_cast<float>(actual[lane]);
                 const double want =
@@ -115,8 +117,9 @@ template <bool Half> void check() {
       }
     }
   }
-  EXPECT_EQ(call(0, 0, 0, nullptr, nullptr, nullptr), RJ_ARITH_SUCCESS);
-  EXPECT_EQ(call(0, 0, 1ULL << 63, nullptr, nullptr, nullptr), RJ_ARITH_ERROR_INVALID_FLAGS);
+  EXPECT_EQ(call(0, 0, 0, nullptr, nullptr, nullptr), RJ_INTERNAL_ARITH_SUCCESS);
+  EXPECT_EQ(call(0, 0, 1ULL << 63, nullptr, nullptr, nullptr),
+            RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
 }
 } // namespace
 
@@ -134,10 +137,9 @@ TEST(Gfx1250Tanh, LooseAccuracy) {
       for (int lane = 0; lane < 32; ++lane) {
         input[lane] = std::bit_cast<uint32_t>(float(first + lane - 32768) / 2048.0f);
       }
-      const uint32_t *a[] = {input};
-      uint32_t *d[] = {output};
-      ASSERT_EQ(rj_arith_v_tanh_f32_w32_gfx1250(cpu, UINT32_MAX, 0, d, a, nullptr),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(
+          rj_internal_arith_v_tanh_f32_w32_gfx1250(cpu, UINT32_MAX, 0, output, input, nullptr),
+          RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < 32; ++lane) {
         const float reference = std::tanh(std::bit_cast<float>(input[lane]));
         max_error =

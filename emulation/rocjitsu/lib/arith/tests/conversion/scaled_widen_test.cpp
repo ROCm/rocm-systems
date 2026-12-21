@@ -65,155 +65,196 @@ template <int Lanes, int Src, int Dst, bool Packed, typename Call> void check(Ca
       input.v[0][lane] = codes[lane % 4];
     }
   }
-  constexpr uint64_t modifiers = (Packed && Src != 0 ? RJ_ARITH_ALU_HIGH_A : RJ_ARITH_CVT_BYTE_3) |
-                                 (!Packed && Dst == 1 ? RJ_ARITH_ALU_HIGH_D : 0);
+  constexpr uint64_t modifiers =
+      (Packed && Src != 0 ? RJ_INTERNAL_ARITH_ALU_HIGH_A : RJ_INTERNAL_ARITH_CVT_BYTE_3) |
+      (!Packed && Dst == 1 ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0);
   check_conversion<Lanes, 2, 1, Packed && Dst == 0 ? 2 : 1, false>(
       call, input,
       [](uint64_t a, uint32_t b, uint32_t, uint32_t old, uint64_t flags, uint32_t mode) {
-        int shift =
-            Packed && Src != 0 ? (mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0) : 8 * int((mode >> 16) & 3);
+        int shift = Packed && Src != 0 ? (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0)
+                                       : 8 * int((mode >> 16) & 3);
         uint32_t raw = uint32_t(a >> shift);
-        bool flush_output = (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
+        bool flush_output = (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
         uint64_t result = reference(Src, Dst, raw, b, flush_output);
         if constexpr (Packed) {
           result |= uint64_t(reference(Src, Dst, raw >> (Src == 0 ? 4 : 8), b, flush_output))
                     << (Dst == 0 ? 32 : 16);
         } else if constexpr (Dst == 1) {
-          int destination_shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
+          int destination_shift = mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0;
           result = (old & ~(0xffffU << destination_shift)) | (result << destination_shift);
         }
         return result;
       },
-      conversion_bits, modifiers, true, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
+      conversion_bits, modifiers, true, RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 0, Dst == 2);
 }
 } // namespace
 
 // Check scaled FP8 to F32 pairs.
 TEST(ScaledWidenF32FP8PackedW32, Arithmetic) {
-  check<32, 1, 0, true>(rj_arith_v_cvt_scalef32_pk_f32_fp8_w32_gfx950);
+  check<32, 1, 0, true>(rj_internal_arith_v_cvt_scalef32_pk_f32_fp8_w32_gfx950);
 }
 
 // Check scaled FP8 to F32 pairs.
 TEST(ScaledWidenF32FP8PackedW64, Arithmetic) {
-  check<64, 1, 0, true>(rj_arith_v_cvt_scalef32_pk_f32_fp8_w64_gfx950);
+  check<64, 1, 0, true>(rj_internal_arith_v_cvt_scalef32_pk_f32_fp8_w64_gfx950);
 }
 
 // Check scaled FP8 to F32 values.
 TEST(ScaledWidenF32FP8SingleW32, Arithmetic) {
-  check<32, 1, 0, false>(rj_arith_v_cvt_scalef32_f32_fp8_w32_gfx950);
+  check<32, 1, 0, false>(rj_internal_arith_v_cvt_scalef32_f32_fp8_w32_gfx950);
 }
 
 // Check scaled FP8 to F32 values.
 TEST(ScaledWidenF32FP8SingleW64, Arithmetic) {
-  check<64, 1, 0, false>(rj_arith_v_cvt_scalef32_f32_fp8_w64_gfx950);
+  check<64, 1, 0, false>(rj_internal_arith_v_cvt_scalef32_f32_fp8_w64_gfx950);
 }
 
 // Check scaled BF8 to F32 pairs.
 TEST(ScaledWidenF32BF8PackedW32, Arithmetic) {
-  check<32, 2, 0, true>(rj_arith_v_cvt_scalef32_pk_f32_bf8_w32_gfx950);
+  check<32, 2, 0, true>(rj_internal_arith_v_cvt_scalef32_pk_f32_bf8_w32_gfx950);
 }
 
 // Check scaled BF8 to F32 pairs.
 TEST(ScaledWidenF32BF8PackedW64, Arithmetic) {
-  check<64, 2, 0, true>(rj_arith_v_cvt_scalef32_pk_f32_bf8_w64_gfx950);
+  check<64, 2, 0, true>(rj_internal_arith_v_cvt_scalef32_pk_f32_bf8_w64_gfx950);
 }
 
 // Check scaled BF8 to F32 values.
 TEST(ScaledWidenF32BF8SingleW32, Arithmetic) {
-  check<32, 2, 0, false>(rj_arith_v_cvt_scalef32_f32_bf8_w32_gfx950);
+  check<32, 2, 0, false>(rj_internal_arith_v_cvt_scalef32_f32_bf8_w32_gfx950);
 }
 
 // Check scaled BF8 to F32 values.
 TEST(ScaledWidenF32BF8SingleW64, Arithmetic) {
-  check<64, 2, 0, false>(rj_arith_v_cvt_scalef32_f32_bf8_w64_gfx950);
+  check<64, 2, 0, false>(rj_internal_arith_v_cvt_scalef32_f32_bf8_w64_gfx950);
 }
 
 // Check scaled FP4 to F32 pairs.
 TEST(ScaledWidenF32FP4PackedW32, Arithmetic) {
-  check<32, 0, 0, true>(rj_arith_v_cvt_scalef32_pk_f32_fp4_w32_gfx950);
+  check<32, 0, 0, true>(rj_internal_arith_v_cvt_scalef32_pk_f32_fp4_w32_gfx950);
 }
 
 // Check scaled FP4 to F32 pairs.
 TEST(ScaledWidenF32FP4PackedW64, Arithmetic) {
-  check<64, 0, 0, true>(rj_arith_v_cvt_scalef32_pk_f32_fp4_w64_gfx950);
+  check<64, 0, 0, true>(rj_internal_arith_v_cvt_scalef32_pk_f32_fp4_w64_gfx950);
 }
 
 // Check scaled FP8 to F16 pairs.
 TEST(ScaledWidenF16FP8PackedW32, Arithmetic) {
-  check<32, 1, 1, true>(rj_arith_v_cvt_scalef32_pk_f16_fp8_w32_gfx950);
+  check<32, 1, 1, true>(rj_internal_arith_v_cvt_scalef32_pk_f16_fp8_w32_gfx950);
 }
 
 // Check scaled FP8 to F16 pairs.
 TEST(ScaledWidenF16FP8PackedW64, Arithmetic) {
-  check<64, 1, 1, true>(rj_arith_v_cvt_scalef32_pk_f16_fp8_w64_gfx950);
+  check<64, 1, 1, true>(rj_internal_arith_v_cvt_scalef32_pk_f16_fp8_w64_gfx950);
 }
 
 // Check scaled FP8 to F16 values.
 TEST(ScaledWidenF16FP8SingleW32, Arithmetic) {
-  check<32, 1, 1, false>(rj_arith_v_cvt_scalef32_f16_fp8_w32_gfx950);
+  check<32, 1, 1, false>(rj_internal_arith_v_cvt_scalef32_f16_fp8_w32_gfx950);
 }
 
 // Check scaled FP8 to F16 values.
 TEST(ScaledWidenF16FP8SingleW64, Arithmetic) {
-  check<64, 1, 1, false>(rj_arith_v_cvt_scalef32_f16_fp8_w64_gfx950);
+  check<64, 1, 1, false>(rj_internal_arith_v_cvt_scalef32_f16_fp8_w64_gfx950);
 }
 
 // Check scaled BF8 to F16 pairs.
 TEST(ScaledWidenF16BF8PackedW32, Arithmetic) {
-  check<32, 2, 1, true>(rj_arith_v_cvt_scalef32_pk_f16_bf8_w32_gfx950);
+  check<32, 2, 1, true>(rj_internal_arith_v_cvt_scalef32_pk_f16_bf8_w32_gfx950);
 }
 
 // Check scaled BF8 to F16 pairs.
 TEST(ScaledWidenF16BF8PackedW64, Arithmetic) {
-  check<64, 2, 1, true>(rj_arith_v_cvt_scalef32_pk_f16_bf8_w64_gfx950);
+  check<64, 2, 1, true>(rj_internal_arith_v_cvt_scalef32_pk_f16_bf8_w64_gfx950);
 }
 
 // Check scaled BF8 to F16 values.
 TEST(ScaledWidenF16BF8SingleW32, Arithmetic) {
-  check<32, 2, 1, false>(rj_arith_v_cvt_scalef32_f16_bf8_w32_gfx950);
+  check<32, 2, 1, false>(rj_internal_arith_v_cvt_scalef32_f16_bf8_w32_gfx950);
 }
 
 // Check scaled BF8 to F16 values.
 TEST(ScaledWidenF16BF8SingleW64, Arithmetic) {
-  check<64, 2, 1, false>(rj_arith_v_cvt_scalef32_f16_bf8_w64_gfx950);
+  check<64, 2, 1, false>(rj_internal_arith_v_cvt_scalef32_f16_bf8_w64_gfx950);
 }
 
 // Check scaled FP4 to F16 pairs.
 TEST(ScaledWidenF16FP4PackedW32, Arithmetic) {
-  check<32, 0, 1, true>(rj_arith_v_cvt_scalef32_pk_f16_fp4_w32_gfx950);
+  check<32, 0, 1, true>(rj_internal_arith_v_cvt_scalef32_pk_f16_fp4_w32_gfx950);
 }
 
 // Check scaled FP4 to F16 pairs.
 TEST(ScaledWidenF16FP4PackedW64, Arithmetic) {
-  check<64, 0, 1, true>(rj_arith_v_cvt_scalef32_pk_f16_fp4_w64_gfx950);
+  check<64, 0, 1, true>(rj_internal_arith_v_cvt_scalef32_pk_f16_fp4_w64_gfx950);
 }
 
 // Check scaled FP8 to BF16 pairs.
 TEST(ScaledWidenBF16FP8PackedW32, Arithmetic) {
-  check<32, 1, 2, true>(rj_arith_v_cvt_scalef32_pk_bf16_fp8_w32_gfx950);
+  check<32, 1, 2, true>(rj_internal_arith_v_cvt_scalef32_pk_bf16_fp8_w32_gfx950);
 }
 
 // Check scaled FP8 to BF16 pairs.
 TEST(ScaledWidenBF16FP8PackedW64, Arithmetic) {
-  check<64, 1, 2, true>(rj_arith_v_cvt_scalef32_pk_bf16_fp8_w64_gfx950);
+  check<64, 1, 2, true>(rj_internal_arith_v_cvt_scalef32_pk_bf16_fp8_w64_gfx950);
 }
 
 // Check scaled BF8 to BF16 pairs.
 TEST(ScaledWidenBF16BF8PackedW32, Arithmetic) {
-  check<32, 2, 2, true>(rj_arith_v_cvt_scalef32_pk_bf16_bf8_w32_gfx950);
+  check<32, 2, 2, true>(rj_internal_arith_v_cvt_scalef32_pk_bf16_bf8_w32_gfx950);
 }
 
 // Check scaled BF8 to BF16 pairs.
 TEST(ScaledWidenBF16BF8PackedW64, Arithmetic) {
-  check<64, 2, 2, true>(rj_arith_v_cvt_scalef32_pk_bf16_bf8_w64_gfx950);
+  check<64, 2, 2, true>(rj_internal_arith_v_cvt_scalef32_pk_bf16_bf8_w64_gfx950);
 }
 
 // Check scaled FP4 to BF16 pairs.
 TEST(ScaledWidenBF16FP4PackedW32, Arithmetic) {
-  check<32, 0, 2, true>(rj_arith_v_cvt_scalef32_pk_bf16_fp4_w32_gfx950);
+  check<32, 0, 2, true>(rj_internal_arith_v_cvt_scalef32_pk_bf16_fp4_w32_gfx950);
 }
 
 // Check scaled FP4 to BF16 pairs.
 TEST(ScaledWidenBF16FP4PackedW64, Arithmetic) {
-  check<64, 0, 2, true>(rj_arith_v_cvt_scalef32_pk_bf16_fp4_w64_gfx950);
+  check<64, 0, 2, true>(rj_internal_arith_v_cvt_scalef32_pk_bf16_fp4_w64_gfx950);
+}
+
+// MI350X Wave 4A (w4a_scalef32_cvt_trapsts.bin): F32/F16 scaled widening latches
+// OVERFLOW/UNDERFLOW/INEXACT in TRAPSTS (e.g. v_cvt_scalef32_f32_fp8_b0 idx=423:
+// A=0xffc00456, scale=0x7f7fffff -> D=0x7f800000, TRAPSTS=0x28 even at MODE 0x3f0;
+// idx=129 at MODE 0x200: A=0x7e01b881, scale=0x00800000 -> D=0x80000000, TRAPSTS=0x30),
+// whereas BF16 scaled widening leaves TRAPSTS == 0 across all 8 guest MODE presets.
+TEST(ScaledWidenCapturedCorners, Mi350xMode3RejectionVsBf16ZeroTrapsts) {
+  for (uint64_t cpu : supported_cpu_levels()) {
+    uint32_t d[64]{}, a[64]{}, s[64]{};
+    d[0] = 0xdeadbeefU;
+    a[0] = 0xffc00456U;
+    s[0] = 0x7f7fffffU;
+    uint32_t *dp = d;
+    const uint32_t *ap = a, *sp = s;
+    EXPECT_EQ(
+        rj_internal_arith_v_cvt_scalef32_f32_fp8_w64_gfx950(
+            cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, dp, ap, sp),
+        RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+    EXPECT_EQ(d[0], 0xdeadbeefU);
+    ASSERT_EQ(rj_internal_arith_v_cvt_scalef32_f32_fp8_w64_gfx950(
+                  cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1ULL, 0, dp, ap, sp),
+              RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x7f800000U);
+
+    d[0] = 0xdeadbeefU;
+    EXPECT_EQ(
+        rj_internal_arith_v_cvt_scalef32_f16_fp8_w64_gfx950(
+            cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, dp, ap, sp),
+        RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+    EXPECT_EQ(d[0], 0xdeadbeefU);
+
+    d[0] = 0xdeadbeefU;
+    a[0] = 0x5656U;
+    ASSERT_EQ(
+        rj_internal_arith_v_cvt_scalef32_pk_bf16_fp8_w64_gfx950(
+            cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1ULL, 0, dp, ap, sp),
+        RJ_INTERNAL_ARITH_SUCCESS);
+    EXPECT_EQ(d[0], 0x7f807f80U);
+  }
 }

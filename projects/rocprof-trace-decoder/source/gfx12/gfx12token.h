@@ -60,7 +60,8 @@ union inst_type
         uint64_t header : 3;
         uint64_t tm     : 3;
         uint64_t w64h   : 1;
-        uint64_t wid    : 5;
+        uint64_t wid    : 4;
+        uint64_t _rsvd  : 1;
         uint64_t inst   : 8;
     };
     uint64_t raw;

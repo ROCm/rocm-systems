@@ -1,0 +1,22 @@
+{
+    "required_tables": [
+        {
+            "name": "regions",
+            "required_columns": [
+                "category",
+                "name",
+                "start",
+                "end"
+            ],
+            "validation_queries": [
+                {
+                    "comparison": "equals",
+                    "description": "The completed process region encloses the completed workload region",
+                    "error_message": "Expected one positive-duration run_workload region enclosed by the minimal executable's host region.",
+                    "expected_result": 1,
+                    "query": "SELECT COUNT(*) FROM regions AS process_region INNER JOIN regions AS workload_region ON process_region.start <= workload_region.start AND process_region.end >= workload_region.end WHERE process_region.category = 'host' AND process_region.name LIKE 'minimal-%' AND process_region.start < process_region.end AND workload_region.category = 'host' AND workload_region.name = 'run_workload' AND workload_region.start < workload_region.end"
+                }
+            ]
+        }
+    ]
+}
