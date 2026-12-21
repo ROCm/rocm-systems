@@ -237,6 +237,20 @@ def validate_trace(analysis, original, profile):
     )
 
 
+def tensile_environment(inherited):
+    environment = clean_environment(inherited)
+    environment.pop('HSA_OVERRIDE_GFX_VERSION', None)
+    # CLR's small staging blits attach dispatch completions. Use SDMA for
+    # these copies and keep both launches on the default ConSan signal policy.
+    environment.update(
+        HIP_TARGET='gfx1250',
+        GPU_FORCE_BLIT_COPY_SIZE='0',
+        DEBUG_CLR_AQL_DEV_QUEUE='0',
+        DEBUG_CLR_DEV_SIGNALS='0',
+    )
+    return environment
+
+
 def run(args):
     cache = (args.build / 'CMakeCache.txt').read_text()
     require(
@@ -266,8 +280,7 @@ def run(args):
     inputs = directory / 'original'
     images = inputs / 'images'
     images.mkdir(parents=True)
-    environment = clean_environment(os.environ)
-    environment.pop('HSA_OVERRIDE_GFX_VERSION', None)
+    environment = tensile_environment(os.environ)
     if args.launcher:
         for name in (
             'ROCR_VISIBLE_DEVICES',
@@ -286,7 +299,6 @@ def run(args):
             ),
             ROCBLAS_TENSILE_LIBPATH=str(args.rocm_root / 'lib/rocblas/library'),
         )
-    environment['HIP_TARGET'] = 'gfx1250'
     mode = 'simulator' if args.launcher else 'physical'
     commands = Commands(directory, args.source, environment, args.timeout)
     if not probe_agent(commands, args, tools['agent_probe']):
@@ -329,6 +341,9 @@ def run(args):
                         'LD_LIBRARY_PATH',
                         'HIPBLASLT_TENSILE_LIBPATH',
                         'ROCBLAS_TENSILE_LIBPATH',
+                        'GPU_FORCE_BLIT_COPY_SIZE',
+                        'DEBUG_CLR_AQL_DEV_QUEUE',
+                        'DEBUG_CLR_DEV_SIGNALS',
                     )
                 },
             },

@@ -241,6 +241,20 @@ class TensileEvidence(unittest.TestCase):
 
 
 class TensileExecution(unittest.TestCase):
+    def test_staging_copies_do_not_require_tracked_dispatch_completions(self):
+        inherited = {
+            'GPU_FORCE_BLIT_COPY_SIZE': '16',
+            'DEBUG_CLR_AQL_DEV_QUEUE': '1',
+            'DEBUG_CLR_DEV_SIGNALS': '1',
+            'RJ_CONSAN_APPLICATION_TRACKED_COMPLETIONS': '1',
+        }
+        environment = tensile.tensile_environment(inherited)
+        self.assertEqual(environment['GPU_FORCE_BLIT_COPY_SIZE'], '0')
+        self.assertEqual(environment['DEBUG_CLR_AQL_DEV_QUEUE'], '0')
+        self.assertEqual(environment['DEBUG_CLR_DEV_SIGNALS'], '0')
+        self.assertNotIn('RJ_CONSAN_APPLICATION_TRACKED_COMPLETIONS', environment)
+        self.assertEqual(inherited['GPU_FORCE_BLIT_COPY_SIZE'], '16')
+
     def test_physical_command_has_no_simulator_fallback(self):
         command = [Path('/venv/bin/python'), Path('/source/driver.py')]
         args = SimpleNamespace(launcher=None, config=None, cpu_thread_budget=4)

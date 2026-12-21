@@ -1805,6 +1805,12 @@ analyzer validates the published closed capture and must produce byte-identical
 output while the test's original images and prepared artifact are unavailable.
 Its trace result does not perform LDS analysis.
 
+Both Torch launches set `GPU_FORCE_BLIT_COPY_SIZE=0` so CLR uses SDMA for
+the small host transfers. The default staging kernels attach nonzero dispatch
+completions, which require separate ROCr qualification. The harness keeps
+tracked completions disabled and sets `DEBUG_CLR_AQL_DEV_QUEUE=0` and
+`DEBUG_CLR_DEV_SIGNALS=0` for system-memory queues and host signals.
+
 The instrumented Torch launch explicitly sets `HSA_TOOLS_DISABLE_REGISTER=1`,
 matching its qualified tool-loading environment. This ROCr control disables
 automatic tool registration while retaining the explicit `HSA_TOOLS_LIB`
