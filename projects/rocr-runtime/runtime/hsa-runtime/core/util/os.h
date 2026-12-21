@@ -307,6 +307,13 @@ size_t PageSize();
 /// @param: None
 uint64_t TimeNanos();
 
+/// @brief Time the system has spent suspended since boot, in nanoseconds.  Never
+/// decreases, so a growth between two reads means the system suspended in between.
+/// Zero on platforms that do not report it; callers must treat that as "no suspend
+/// observed" rather than "no suspend happened".
+/// @param: None
+uint64_t SuspendedTimeNanos();
+
 using address = char*;
 enum MemProt { MEM_PROT_NONE = 0, MEM_PROT_READ, MEM_PROT_RW, MEM_PROT_RWX };
 

@@ -860,6 +860,20 @@ uint64_t TimeNanos() {
   return (uint64_t)tp.tv_sec * (1000ULL * 1000ULL * 1000ULL) + (uint64_t)tp.tv_nsec;
 }
 
+uint64_t SuspendedTimeNanos() {
+  // CLOCK_BOOTTIME counts time spent suspended, CLOCK_MONOTONIC does not, so their
+  // difference is the total suspended time.  The two reads are not atomic, but they
+  // are adjacent vDSO calls: the error is nanoseconds against a suspend of seconds.
+  struct timespec boot, mono;
+  ::clock_gettime(CLOCK_BOOTTIME, &boot);
+  ::clock_gettime(CLOCK_MONOTONIC, &mono);
+  const uint64_t boot_ns =
+      (uint64_t)boot.tv_sec * (1000ULL * 1000ULL * 1000ULL) + (uint64_t)boot.tv_nsec;
+  const uint64_t mono_ns =
+      (uint64_t)mono.tv_sec * (1000ULL * 1000ULL * 1000ULL) + (uint64_t)mono.tv_nsec;
+  return boot_ns > mono_ns ? boot_ns - mono_ns : 0;
+}
+
 static inline int MemProtToOsProt(MemProt prot) {
   switch (prot) {
     case MEM_PROT_NONE:
