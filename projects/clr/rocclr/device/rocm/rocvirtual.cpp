@@ -3969,6 +3969,9 @@ VirtualGPU::ManagedBuffer::~ManagedBuffer() {
   }
   if (pool_base_ != nullptr) {
     gpu_.dev().hostFree(pool_base_, pool_size_);
+    if (in_device_memory_ && !gpu_.dev().info().largeBar_) {
+      gpu_.dev().ReleaseHostAccessKernargBytes(pool_size_);
+    }
   }
 }
 
@@ -3981,13 +3984,19 @@ bool VirtualGPU::ManagedBuffer::Create(Device::MemorySegment mem_segment) {
       (gpu_.dev().settings().kernel_arg_impl_ != KernelArgImpl::HostKernelArgs);
 
   const bool large_bar = gpu_.dev().info().largeBar_;
-  const bool host_access = dev_kernarg && !large_bar && gpu_.dev().info().hostAccessAllocSupported_;
+  const bool host_access = dev_kernarg && !large_bar &&
+                           gpu_.dev().info().hostAccessAllocSupported_ &&
+                           gpu_.dev().ReserveHostAccessKernargBytes(pool_size_);
 
   if (dev_kernarg == true && (large_bar == true || host_access == true)) {
     amd::Device::AllocationFlags flags = {};
     flags.executable_ = true;
     flags.host_access_ = host_access;
     pool_base_ = reinterpret_cast<address>(gpu_.dev().deviceLocalAlloc(pool_size_, flags, false));
+
+    if (host_access && pool_base_ == nullptr) {
+      gpu_.dev().ReleaseHostAccessKernargBytes(pool_size_);
+    }
 
     if (pool_base_ != nullptr) {
       in_device_memory_ = true;

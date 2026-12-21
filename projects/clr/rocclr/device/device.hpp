@@ -2066,6 +2066,23 @@ class Device : public RuntimeObject {
     return NULL;
   }
 
+  //! Without large BAR, kernel argument pools in host-access VRAM stay pinned in the small
+  //! CPU-visible window, so they share a per-device budget (DEBUG_CLR_HOST_ACCESS_KERNARG_BUDGET).
+  //! A pool that doesn't fit goes to system memory.
+  bool ReserveHostAccessKernargBytes(size_t bytes) const {
+    if (host_access_kernarg_bytes_.fetch_add(bytes) + bytes <=
+        DEBUG_CLR_HOST_ACCESS_KERNARG_BUDGET) {
+      return true;
+    }
+    host_access_kernarg_bytes_.fetch_sub(bytes);
+    ClPrint(amd::LOG_INFO, amd::LOG_MEM,
+            "Host-access kernarg budget exhausted, %zu-byte pool goes to system memory", bytes);
+    return false;
+  }
+  void ReleaseHostAccessKernargBytes(size_t bytes) const {
+    host_access_kernarg_bytes_.fetch_sub(bytes);
+  }
+
   virtual bool isXgmi() const {
     ShouldNotCallThis();
     return false;
@@ -2668,6 +2685,7 @@ class Device : public RuntimeObject {
   amd::Monitor activeQueuesLock_{};                     //!< Guards access to the activeQueues set
   std::unordered_map<amd::CommandQueue*, bool> activeQueues;  //!< The set of active queues
   std::atomic<int8_t> group_mem_carveout_hint_{-1};  //!< LDS carveout %, -1 = no preference
+  mutable std::atomic<size_t> host_access_kernarg_bytes_{0};  //!< Host-access kernarg bytes
  private:
   const Isa* isa_;  //!< Device isa
   bool IsTypeMatching(cl_device_type type, bool offlineDevices);

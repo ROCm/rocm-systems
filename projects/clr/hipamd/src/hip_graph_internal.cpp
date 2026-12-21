@@ -4159,7 +4159,8 @@ bool GraphKernelArgManager::AllocGraphKernargPool(size_t pool_size, amd::Device*
   const bool large_bar = device->info().largeBar_;
   const bool host_access = large_bar == false &&
                            device->info().hostAccessAllocSupported_ == true &&
-                           device->settings().kernel_arg_impl_ != KernelArgImpl::HostKernelArgs;
+                           device->settings().kernel_arg_impl_ != KernelArgImpl::HostKernelArgs &&
+                           device->ReserveHostAccessKernargBytes(pool_size);
 
   address graph_kernarg_base = nullptr;
   bool in_device_memory = false;
@@ -4173,6 +4174,8 @@ bool GraphKernelArgManager::AllocGraphKernargPool(size_t pool_size, amd::Device*
     if (graph_kernarg_base != nullptr) {
       in_device_memory = true;
       device_kernarg_pool_ = true;
+    } else if (host_access) {
+      device->ReleaseHostAccessKernargBytes(pool_size);
     }
   }
 
