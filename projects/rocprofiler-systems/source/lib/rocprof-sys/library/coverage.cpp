@@ -73,6 +73,13 @@ get_coverage_count(std::int64_t _tid = tim::threading::get_id())
 {
     return coverage_thread_data::instance(construct_on_thread{ _tid });
 }
+//
+auto&
+get_registration_mutex()
+{
+    static auto* _v = new std::mutex{};
+    return *_v;
+}
 }  // namespace
 
 //--------------------------------------------------------------------------------------//
@@ -81,6 +88,8 @@ void
 post_process()
 {
     using data_tuple_t = coverage_data::data_tuple_t;
+
+    auto _lk = std::lock_guard<std::mutex>{ get_registration_mutex() };
 
     if(get_post_processed())
     {
@@ -299,6 +308,13 @@ rocprofsys_register_source_hidden(const char* file, const char* func, size_t lin
 
     LOG_DEBUG("[0x{:X}] :: {:20s} :: {:20s}:{} :: {}", (unsigned int) address, func, file,
               line, source);
+
+    auto _lk = std::lock_guard<std::mutex>{ coverage::get_registration_mutex() };
+
+    if(coverage::get_post_processed())
+    {
+        return;
+    }
 
     coverage::get_coverage_data().emplace_back(
         coverage_data{ .count    = size_t{ 0 },
