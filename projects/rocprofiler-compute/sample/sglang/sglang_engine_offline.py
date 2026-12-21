@@ -83,6 +83,13 @@ def stop_schedulers(engine):
     wait_for_schedulers_to_exit()
 
 
+def shutdown_engine(engine):
+    try:
+        stop_schedulers(engine)
+    finally:
+        engine.shutdown()
+
+
 def main():
     args = parse_args()
     model = resolve_model(args.model, args.model_weights.strip())
@@ -104,8 +111,7 @@ def main():
             print(f"\nQ: {prompt}", flush=True)
             print(result["text"], flush=True)
     finally:
-        stop_schedulers(engine)
-        engine.shutdown()
+        shutdown_engine(engine)
 
 
 if __name__ == "__main__":
