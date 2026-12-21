@@ -26,21 +26,20 @@ void check(int op) {
       const uint32_t *a = values;
       uint32_t status = 123;
       const uint64_t flags = cpu | semantics;
-      int error = op == 0 ? rj_internal_arith_v_pk_add_bf16_w32(flags, 1, 0, &d, &a, &a, &status)
-                  : op == 1
-                      ? rj_internal_arith_v_pk_mul_bf16_w32(flags, 1, 0, &d, &a, &a, &status)
-                      : rj_internal_arith_v_pk_fma_bf16_w32(flags, 1, 0, &d, &a, &a, &a, &status);
+      int error = op == 0   ? rj_internal_arith_v_pk_add_bf16_w32(flags, 1, 0, d, a, a, &status)
+                  : op == 1 ? rj_internal_arith_v_pk_mul_bf16_w32(flags, 1, 0, d, a, a, &status)
+                            : rj_internal_arith_v_pk_fma_bf16_w32(flags, 1, 0, d, a, a, a, &status);
       ASSERT_EQ(error, RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(values[0], op == 0 ? 0x40804000U : op == 1 ? 0x40803f80U : 0x40c04000U);
       EXPECT_EQ(values[1], 0x40003f80U);
       EXPECT_EQ(status, 123U);
       values[0] = 0x7f7f7f7fU;
       error = op == 0 ? rj_internal_arith_v_pk_add_bf16_w32(flags | RJ_INTERNAL_ARITH_FP16_OVFL, 1,
-                                                            0, &d, &a, &a, nullptr)
+                                                            0, d, a, a, nullptr)
               : op == 1 ? rj_internal_arith_v_pk_mul_bf16_w32(flags | RJ_INTERNAL_ARITH_FP16_OVFL,
-                                                              1, 0, &d, &a, &a, nullptr)
+                                                              1, 0, d, a, a, nullptr)
                         : rj_internal_arith_v_pk_fma_bf16_w32(flags | RJ_INTERNAL_ARITH_FP16_OVFL,
-                                                              1, 0, &d, &a, &a, &a, nullptr);
+                                                              1, 0, d, a, a, a, nullptr);
       ASSERT_EQ(error, RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(values[0], 0x7f7f7f7fU);
     }
@@ -69,7 +68,7 @@ TEST(PackedBf16, NumericSelection) {
           uint32_t a[32] = {test.a, 123}, b[32] = {test.b};
           uint32_t *d = a;
           const uint32_t *pa = a, *pb = b;
-          ASSERT_EQ(function(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 1, 0, &d, &pa, &pb, nullptr),
+          ASSERT_EQ(function(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 1, 0, d, pa, pb, nullptr),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(a[0], function == rj_internal_arith_v_pk_min_num_bf16_w32 ? test.minimum
                                                                               : test.maximum);
@@ -103,12 +102,12 @@ TEST(PackedBf16, LooseModifiersAndAliasing) {
     uint32_t status = 123;
     constexpr uint32_t exec_mask = 0xa5a55a5aU;
     const int result =
-        op == 0   ? rj_internal_arith_v_pk_add_bf16_w32(flags, exec_mask, mode, v.v + dest, v.v,
-                                                        v.v + 1, &status)
-        : op == 1 ? rj_internal_arith_v_pk_mul_bf16_w32(flags, exec_mask, mode, v.v + dest, v.v,
-                                                        v.v + 1, &status)
-                  : rj_internal_arith_v_pk_fma_bf16_w32(flags, exec_mask, mode, v.v + dest, v.v,
-                                                        v.v + 1, v.v + 2, &status);
+        op == 0   ? rj_internal_arith_v_pk_add_bf16_w32(flags, exec_mask, mode, v.v[dest], v.v[0],
+                                                        v.v[1], &status)
+        : op == 1 ? rj_internal_arith_v_pk_mul_bf16_w32(flags, exec_mask, mode, v.v[dest], v.v[0],
+                                                        v.v[1], &status)
+                  : rj_internal_arith_v_pk_fma_bf16_w32(flags, exec_mask, mode, v.v[dest], v.v[0],
+                                                        v.v[1], v.v[2], &status);
     EXPECT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(status, 123U);
   };

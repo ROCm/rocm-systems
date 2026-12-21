@@ -96,7 +96,7 @@ void add_wmma(std::vector<Benchmark> &cases) {
   });
   add(cases, "wmma", "v_wmma_scale_f32_16x16x128_f8f6f4_w32", [](Operands &r, uint64_t flags) {
     return rj_internal_arith_v_wmma_scale_f32_16x16x128_f8f6f4_w32(flags, 0, r.d, r.a, r.b, r.c,
-                                                                   r.scale, r.scale);
+                                                                   r.scale[0], r.scale[0]);
   });
   add(cases, "wmma", "v_wmma_scale16_f32_16x16x128_f8f6f4_w32", [](Operands &r, uint64_t flags) {
     return rj_internal_arith_v_wmma_scale16_f32_16x16x128_f8f6f4_w32(flags, 0, r.d, r.a, r.b, r.c,
@@ -104,26 +104,27 @@ void add_wmma(std::vector<Benchmark> &cases) {
   });
   add(cases, "wmma", "v_wmma_scale_f32_32x16x128_f4_w32", [](Operands &r, uint64_t flags) {
     return rj_internal_arith_v_wmma_scale_f32_32x16x128_f4_w32(flags, 0, r.d, r.a, r.b, r.c,
-                                                               r.scale, r.scale);
+                                                               r.scale[0], r.scale[0]);
   });
   add(cases, "wmma", "v_wmma_scale16_f32_32x16x128_f4_w32", [](Operands &r, uint64_t flags) {
     return rj_internal_arith_v_wmma_scale16_f32_32x16x128_f4_w32(flags, 0, r.d, r.a, r.b, r.c,
                                                                  r.scale, r.scale);
   });
   add(cases, "wmma", "v_swmmac_f32_16x16x64_f16_w32", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_f32_16x16x64_f16_w32(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_f32_16x16x64_f16_w32(flags, 0, r.d, r.a, r.b, r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_f32_16x16x64_bf16_w32", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_f32_16x16x64_bf16_w32(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_f32_16x16x64_bf16_w32(flags, 0, r.d, r.a, r.b, r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_f16_16x16x64_f16_w32", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_f16_16x16x64_f16_w32(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_f16_16x16x64_f16_w32(flags, 0, r.d, r.a, r.b, r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_bf16_16x16x64_bf16_w32", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_bf16_16x16x64_bf16_w32(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_bf16_16x16x64_bf16_w32(flags, 0, r.d, r.a, r.b, r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_bf16f32_16x16x64_bf16_w32", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_bf16f32_16x16x64_bf16_w32(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_bf16f32_16x16x64_bf16_w32(flags, 0, r.d, r.a, r.b,
+                                                                r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_f32_16x16x128_fp8_fp8_w32", [](Operands &r, uint64_t flags) {
     return rj_internal_arith_v_swmmac_f32_16x16x128_fp8_fp8_w32(flags, 0, r.d, r.a, r.b, r.index);
@@ -154,15 +155,15 @@ void add_wmma(std::vector<Benchmark> &cases) {
       cases, "wmma", "v_swmmac_i32_16x16x32_iu8_w32",
       [](Operands &r, uint64_t flags, uint64_t modifiers) {
         return rj_internal_arith_v_swmmac_i32_16x16x32_iu8_w32(flags, modifiers, r.d, r.a, r.b,
-                                                               r.index);
+                                                               r.index[0]);
       },
       RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B, "signed A/B",
       OperandLayout::SignedIntegerInputs);
   add_flag_variant(
       cases, "wmma", "v_swmmac_i32_16x16x32_iu4_w32",
       [](Operands &r, uint64_t flags, uint64_t modifiers) {
-        return rj_internal_arith_v_swmmac_i32_16x16x32_iu4_w32(flags, modifiers, r.d, r.a, r.b,
-                                                               r.index);
+        return rj_internal_arith_v_swmmac_i32_16x16x32_iu4_w32(flags, modifiers, r.d, r.a[0], r.b,
+                                                               r.index[0]);
       },
       RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B, "signed A/B",
       OperandLayout::SignedIntegerInputs);
@@ -170,81 +171,85 @@ void add_wmma(std::vector<Benchmark> &cases) {
       cases, "wmma", "v_swmmac_i32_16x16x64_iu4_w32",
       [](Operands &r, uint64_t flags, uint64_t modifiers) {
         return rj_internal_arith_v_swmmac_i32_16x16x64_iu4_w32(flags, modifiers, r.d, r.a, r.b,
-                                                               r.index);
+                                                               r.index[0]);
       },
       RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B, "signed A/B",
       OperandLayout::SignedIntegerInputs);
   add_flag_variant(
       cases, "wmma", "v_swmmac_i32_16x16x32_iu8_w64",
       [](Operands &r, uint64_t flags, uint64_t modifiers) {
-        return rj_internal_arith_v_swmmac_i32_16x16x32_iu8_w64(flags, modifiers, r.d, r.a, r.b,
-                                                               r.index);
+        return rj_internal_arith_v_swmmac_i32_16x16x32_iu8_w64(flags, modifiers, r.d, r.a[0], r.b,
+                                                               r.index[0]);
       },
       RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B, "signed A/B",
       OperandLayout::SignedIntegerInputs);
   add_flag_variant(
       cases, "wmma", "v_swmmac_i32_16x16x32_iu4_w64",
       [](Operands &r, uint64_t flags, uint64_t modifiers) {
-        return rj_internal_arith_v_swmmac_i32_16x16x32_iu4_w64(flags, modifiers, r.d, r.a, r.b,
-                                                               r.index);
+        return rj_internal_arith_v_swmmac_i32_16x16x32_iu4_w64(flags, modifiers, r.d, r.a[0],
+                                                               r.b[0], r.index[0]);
       },
       RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B, "signed A/B",
       OperandLayout::SignedIntegerInputs);
   add_flag_variant(
       cases, "wmma", "v_swmmac_i32_16x16x64_iu4_w64",
       [](Operands &r, uint64_t flags, uint64_t modifiers) {
-        return rj_internal_arith_v_swmmac_i32_16x16x64_iu4_w64(flags, modifiers, r.d, r.a, r.b,
-                                                               r.index);
+        return rj_internal_arith_v_swmmac_i32_16x16x64_iu4_w64(flags, modifiers, r.d, r.a[0], r.b,
+                                                               r.index[0]);
       },
       RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B, "signed A/B",
       OperandLayout::SignedIntegerInputs);
   add(cases, "wmma", "v_swmmac_f32_16x16x32_fp8_fp8_w32", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_f32_16x16x32_fp8_fp8_w32(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_f32_16x16x32_fp8_fp8_w32(flags, 0, r.d, r.a, r.b, r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_f32_16x16x32_fp8_bf8_w32", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_f32_16x16x32_fp8_bf8_w32(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_f32_16x16x32_fp8_bf8_w32(flags, 0, r.d, r.a, r.b, r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_f32_16x16x32_bf8_fp8_w32", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_f32_16x16x32_bf8_fp8_w32(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_f32_16x16x32_bf8_fp8_w32(flags, 0, r.d, r.a, r.b, r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_f32_16x16x32_bf8_bf8_w32", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_f32_16x16x32_bf8_bf8_w32(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_f32_16x16x32_bf8_bf8_w32(flags, 0, r.d, r.a, r.b, r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_f32_16x16x32_fp8_fp8_w64", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_f32_16x16x32_fp8_fp8_w64(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_f32_16x16x32_fp8_fp8_w64(flags, 0, r.d, r.a[0], r.b,
+                                                               r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_f32_16x16x32_fp8_bf8_w64", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_f32_16x16x32_fp8_bf8_w64(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_f32_16x16x32_fp8_bf8_w64(flags, 0, r.d, r.a[0], r.b,
+                                                               r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_f32_16x16x32_bf8_fp8_w64", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_f32_16x16x32_bf8_fp8_w64(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_f32_16x16x32_bf8_fp8_w64(flags, 0, r.d, r.a[0], r.b,
+                                                               r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_f32_16x16x32_bf8_bf8_w64", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_f32_16x16x32_bf8_bf8_w64(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_f32_16x16x32_bf8_bf8_w64(flags, 0, r.d, r.a[0], r.b,
+                                                               r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_f32_16x16x32_f16_w32", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_f32_16x16x32_f16_w32(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_f32_16x16x32_f16_w32(flags, 0, r.d, r.a, r.b, r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_f32_16x16x32_bf16_w32", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_f32_16x16x32_bf16_w32(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_f32_16x16x32_bf16_w32(flags, 0, r.d, r.a, r.b, r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_f16_16x16x32_f16_w32", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_f16_16x16x32_f16_w32(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_f16_16x16x32_f16_w32(flags, 0, r.d, r.a, r.b, r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_bf16_16x16x32_bf16_w32", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_bf16_16x16x32_bf16_w32(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_bf16_16x16x32_bf16_w32(flags, 0, r.d, r.a, r.b, r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_f32_16x16x32_f16_w64", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_f32_16x16x32_f16_w64(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_f32_16x16x32_f16_w64(flags, 0, r.d, r.a, r.b, r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_f32_16x16x32_bf16_w64", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_f32_16x16x32_bf16_w64(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_f32_16x16x32_bf16_w64(flags, 0, r.d, r.a, r.b, r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_f16_16x16x32_f16_w64", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_f16_16x16x32_f16_w64(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_f16_16x16x32_f16_w64(flags, 0, r.d, r.a, r.b, r.index[0]);
   });
   add(cases, "wmma", "v_swmmac_bf16_16x16x32_bf16_w64", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_swmmac_bf16_16x16x32_bf16_w64(flags, 0, r.d, r.a, r.b, r.index);
+    return rj_internal_arith_v_swmmac_bf16_16x16x32_bf16_w64(flags, 0, r.d, r.a, r.b, r.index[0]);
   });
   add(cases, "wmma", "v_wmma_f32_16x16x16_f16_w32", [](Operands &r, uint64_t flags) {
     return rj_internal_arith_v_wmma_f32_16x16x16_f16_w32(flags, 0, r.d, r.a, r.b, r.c);
@@ -335,16 +340,20 @@ void add_wmma(std::vector<Benchmark> &cases) {
     return rj_internal_arith_v_wmma_f32_16x16x16_bf8_bf8_w32_gfx12(flags, 0, r.d, r.a, r.b, r.c);
   });
   add(cases, "wmma", "v_wmma_f32_16x16x16_fp8_fp8_w64_gfx12", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_wmma_f32_16x16x16_fp8_fp8_w64_gfx12(flags, 0, r.d, r.a, r.b, r.c);
+    return rj_internal_arith_v_wmma_f32_16x16x16_fp8_fp8_w64_gfx12(flags, 0, r.d, r.a[0], r.b[0],
+                                                                   r.c);
   });
   add(cases, "wmma", "v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12(flags, 0, r.d, r.a, r.b, r.c);
+    return rj_internal_arith_v_wmma_f32_16x16x16_fp8_bf8_w64_gfx12(flags, 0, r.d, r.a[0], r.b[0],
+                                                                   r.c);
   });
   add(cases, "wmma", "v_wmma_f32_16x16x16_bf8_fp8_w64_gfx12", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_wmma_f32_16x16x16_bf8_fp8_w64_gfx12(flags, 0, r.d, r.a, r.b, r.c);
+    return rj_internal_arith_v_wmma_f32_16x16x16_bf8_fp8_w64_gfx12(flags, 0, r.d, r.a[0], r.b[0],
+                                                                   r.c);
   });
   add(cases, "wmma", "v_wmma_f32_16x16x16_bf8_bf8_w64_gfx12", [](Operands &r, uint64_t flags) {
-    return rj_internal_arith_v_wmma_f32_16x16x16_bf8_bf8_w64_gfx12(flags, 0, r.d, r.a, r.b, r.c);
+    return rj_internal_arith_v_wmma_f32_16x16x16_bf8_bf8_w64_gfx12(flags, 0, r.d, r.a[0], r.b[0],
+                                                                   r.c);
   });
   add_flag_variant(
       cases, "wmma", "v_wmma_i32_16x16x16_iu8_w32_gfx12",
@@ -357,8 +366,8 @@ void add_wmma(std::vector<Benchmark> &cases) {
   add_flag_variant(
       cases, "wmma", "v_wmma_i32_16x16x16_iu4_w32_gfx12",
       [](Operands &r, uint64_t flags, uint64_t modifiers) {
-        return rj_internal_arith_v_wmma_i32_16x16x16_iu4_w32_gfx12(flags, modifiers, r.d, r.a, r.b,
-                                                                   r.c);
+        return rj_internal_arith_v_wmma_i32_16x16x16_iu4_w32_gfx12(flags, modifiers, r.d, r.a[0],
+                                                                   r.b[0], r.c);
       },
       RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B, "signed A/B",
       OperandLayout::SignedIntegerInputs);
@@ -373,24 +382,24 @@ void add_wmma(std::vector<Benchmark> &cases) {
   add_flag_variant(
       cases, "wmma", "v_wmma_i32_16x16x16_iu8_w64_gfx12",
       [](Operands &r, uint64_t flags, uint64_t modifiers) {
-        return rj_internal_arith_v_wmma_i32_16x16x16_iu8_w64_gfx12(flags, modifiers, r.d, r.a, r.b,
-                                                                   r.c);
+        return rj_internal_arith_v_wmma_i32_16x16x16_iu8_w64_gfx12(flags, modifiers, r.d, r.a[0],
+                                                                   r.b[0], r.c);
       },
       RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B, "signed A/B",
       OperandLayout::SignedIntegerInputs);
   add_flag_variant(
       cases, "wmma", "v_wmma_i32_16x16x16_iu4_w64_gfx12",
       [](Operands &r, uint64_t flags, uint64_t modifiers) {
-        return rj_internal_arith_v_wmma_i32_16x16x16_iu4_w64_gfx12(flags, modifiers, r.d, r.a, r.b,
-                                                                   r.c);
+        return rj_internal_arith_v_wmma_i32_16x16x16_iu4_w64_gfx12(flags, modifiers, r.d, r.a[0],
+                                                                   r.b[0], r.c);
       },
       RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B, "signed A/B",
       OperandLayout::SignedIntegerInputs);
   add_flag_variant(
       cases, "wmma", "v_wmma_i32_16x16x32_iu4_w64_gfx12",
       [](Operands &r, uint64_t flags, uint64_t modifiers) {
-        return rj_internal_arith_v_wmma_i32_16x16x32_iu4_w64_gfx12(flags, modifiers, r.d, r.a, r.b,
-                                                                   r.c);
+        return rj_internal_arith_v_wmma_i32_16x16x32_iu4_w64_gfx12(flags, modifiers, r.d, r.a[0],
+                                                                   r.b[0], r.c);
       },
       RJ_INTERNAL_ARITH_WMMA_SIGNED_A | RJ_INTERNAL_ARITH_WMMA_SIGNED_B, "signed A/B",
       OperandLayout::SignedIntegerInputs);

@@ -14,6 +14,7 @@
 #include "rj_arith/detail/rj_arith_common.h"
 
 #include <algorithm>
+#include <functional>
 #include <gtest/gtest.h>
 #include <stdint.h>
 #include <type_traits>
@@ -42,9 +43,14 @@ template <int Width, int Operands, typename Call> void check_selection_omod(Call
                              RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | rounding | saturation;
             int result;
             if constexpr (Operands == 3) {
-              result = call(flags, 1, mode, r.v + 6, r.v, r.v + 2, r.v + 4, nullptr);
+              result = call(flags, 1, mode, r.template operand < Width == 64 ? 2 : 1 > (6),
+                            r.template operand < Width == 64 ? 2 : 1 > (0),
+                            r.template operand < Width == 64 ? 2 : 1 > (2),
+                            r.template operand < Width == 64 ? 2 : 1 > (4), nullptr);
             } else {
-              result = call(flags, 1, mode, r.v + 6, r.v, r.v + 2, nullptr);
+              result = call(flags, 1, mode, r.template operand < Width == 64 ? 2 : 1 > (6),
+                            r.template operand < Width == 64 ? 2 : 1 > (0),
+                            r.template operand < Width == 64 ? 2 : 1 > (2), nullptr);
             }
             ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
             bool to_infinity =
@@ -82,9 +88,14 @@ template <int Width, int Operands, typename Call> void check_selection_omod_nan(
                          RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS | rounding;
         int result;
         if constexpr (Operands == 3) {
-          result = call(flags, 1, instruction_flags, r.v + 6, r.v, r.v + 2, r.v + 4, nullptr);
+          result = call(flags, 1, instruction_flags, r.template operand < Width == 64 ? 2 : 1 > (6),
+                        r.template operand < Width == 64 ? 2 : 1 > (0),
+                        r.template operand < Width == 64 ? 2 : 1 > (2),
+                        r.template operand < Width == 64 ? 2 : 1 > (4), nullptr);
         } else {
-          result = call(flags, 1, instruction_flags, r.v + 6, r.v, r.v + 2, nullptr);
+          result = call(flags, 1, instruction_flags, r.template operand < Width == 64 ? 2 : 1 > (6),
+                        r.template operand < Width == 64 ? 2 : 1 > (0),
+                        r.template operand < Width == 64 ? 2 : 1 > (2), nullptr);
         }
         ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(read_fp(r.v + 6, 0, Width), nan)
@@ -94,12 +105,17 @@ template <int Width, int Operands, typename Call> void check_selection_omod_nan(
   }
 }
 
+// Share each driver across scalar policies, including references that capture the policy.
+template <int Operands>
+using SelectionReference = std::conditional_t<Operands == 2, std::function<double(double, double)>,
+                                              std::function<double(double, double, double)>>;
+
 // Test min/max/median selection, with the operation's independent
 // scalar expression supplied by its named test. Packed instructions write both
 // halves; ordinary FP16 instructions preserve the unselected half.
 template <int Width, int Lanes, int Operands, bool Packed = false, bool ReportsOrdinary = false,
-          typename Call, typename Reference>
-void check_selection(Call call, Reference reference) {
+          typename Call>
+void check_selection(Call call, const SelectionReference<Operands> &reference) {
   static_assert(Width == 16 || Width == 32 || Width == 64);
   static_assert(Lanes == 32 || Lanes == 64);
   static_assert(Operands == 2 || Operands == 3);
@@ -124,13 +140,14 @@ void check_selection(Call call, Reference reference) {
   // A null bank exercises early validation with all operand pointers null.
   auto invoke = [&](uint64_t flags, Mask exec_mask, uint64_t mode, Bank *bank, int aliasing_offset,
                     uint32_t *fp_status) {
-    auto d = bank ? bank->v + aliasing_offset : nullptr;
-    auto a = bank ? bank->v : nullptr;
-    auto b = bank ? bank->v + 2 : nullptr;
+    auto d = bank ? bank->template operand < Width == 64 ? 2 : 1 > (aliasing_offset) : nullptr;
+    auto a = bank ? bank->template operand < Width == 64 ? 2 : 1 > (0) : nullptr;
+    auto b = bank ? bank->template operand < Width == 64 ? 2 : 1 > (2) : nullptr;
     if constexpr (Operands == 2) {
       return call(flags, exec_mask, mode, d, a, b, fp_status);
     } else {
-      return call(flags, exec_mask, mode, d, a, b, bank ? bank->v + 4 : nullptr, fp_status);
+      return call(flags, exec_mask, mode, d, a, b,
+                  bank ? bank->template operand < Width == 64 ? 2 : 1 > (4) : nullptr, fp_status);
     }
   };
   expect_invalid_fp_requests([&](uint64_t flags, uint64_t mode) {

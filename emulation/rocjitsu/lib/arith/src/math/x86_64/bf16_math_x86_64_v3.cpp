@@ -77,11 +77,9 @@ int bf16_math_x86_64_v3(Bf16MathCore core, uint64_t flags, uint32_t exec_mask, u
     _mm256_storeu_si256(reinterpret_cast<__m256i *>(input + lane),
                         _mm256_castps_si256(load_input(a + lane, mode)));
   }
-  const uint32_t *sources[] = {input};
-  uint32_t *destinations[] = {output};
   const auto semantics = RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;
-  if (int error = core((flags & RJ_INTERNAL_CPU_LEVEL_MASK) | semantics, exec_mask, 0, destinations,
-                       sources, nullptr)) {
+  if (int error = core((flags & RJ_INTERNAL_CPU_LEVEL_MASK) | semantics, exec_mask, 0, output,
+                       input, nullptr)) {
     return error;
   }
   for (int lane = 0; lane < 32; lane += 8) {

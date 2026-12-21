@@ -55,6 +55,11 @@ THE SOFTWARE.
  * the same region of the full decode. It is skipped when the decoder crops
  * while decoding (hw_roi_decode in RocJpegDecodeCaps).
  *
+ * TestComponentIdentifiers relabels the components of 64x64 4:2:0 and 4:2:2
+ * images with identifier sets other than 1, 2, 3, which in JPEG only label
+ * the components, and checks that each set decodes to the same YUV planar and
+ * RGB pixels as 1, 2, 3.
+ *
  * The class also hosts a two-GPU regression test (TestCrossDeviceDecode). It
  * checks that a decode is finished on the handle's device whatever the calling
  * thread's current device is, and that the thread's current device is left
@@ -92,6 +97,7 @@ class RocJpegApiNegativeTests {
         int TestInvalidDecode();
         int TestInvalidDecodeBatched();
         int TestUnsupportedSamplingDecode();
+        int TestComponentIdentifiers();
         int TestInvalidGetErrorName();
         int TestPlanarChromaPitches();
         int TestInvalidGetDecoderCaps();

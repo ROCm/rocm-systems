@@ -95,8 +95,12 @@ def gen_swmmac(ctx: ExecuteContext) -> str | None:
     d_words = 128 if packed else 256
     a_lanes = '32' if bits == 4 and depth == 32 else 'lanes'
     lines += [
-        f'  amdgpu::arith::exec_swmmac(wf, lanes == 32 ? {wave_api(func, 32)} : {wave_api(func, 64)},',
+        '  auto execute = [&](auto entry) {',
+        '    amdgpu::arith::exec_swmmac(wf, entry,',
         '      flags, modifiers, dst, src0_base, src1_base, index_base,',
         f'      ({a_words} + lanes - 1) / lanes, {b_words} / lanes, {d_words} / lanes, {a_lanes});',
+        '  };',
+        f'  if (lanes == 32) execute({wave_api(func, 32)});',
+        f'  else execute({wave_api(func, 64)});',
     ]
     return '\n'.join(lines)

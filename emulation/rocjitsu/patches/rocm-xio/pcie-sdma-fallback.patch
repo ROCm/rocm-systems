@@ -1,0 +1,13 @@
+diff --git a/src/endpoints/sdma-ep/anvil.hip b/src/endpoints/sdma-ep/anvil.hip
+--- a/src/endpoints/sdma-ep/anvil.hip
++++ b/src/endpoints/sdma-ep/anvil.hip
+@@ -629,2 +629,9 @@
+     if (mask == 0) {
++      // KFD can publish a PCI peer without an engine recommendation.
++      // Without an OAM mapping, use the first local PCIe SDMA engine.
++      if (fallbackEngineId < 0 && link.IoLinkType == HSA_IOLINKTYPE_PCIEXPRESS &&
++          !(link.Flags.ui32.Override && link.Flags.ui32.NoPeerToPeerDMA) &&
++          nodeProps.NumSdmaEngines > 0) {
++        return 0;
++      }
+       return fallbackEngineId;
