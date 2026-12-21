@@ -396,6 +396,20 @@ nonzero private segments, and descriptor register allocations larger than their
 metadata requirement.
 Selected-entry qualification retains its stricter register and ISA requirements.
 
+For a standalone native image, the adapter checks the ELF mappings and
+validates the AMDHSA note one kernel at a time, including arguments of kernels
+that never launch. It retains the dispatch ABI and original bytes. The
+65,536-node budget applies separately to the retained root and each kernel.
+The MessagePack depth and container limits still apply. At freeze,
+`hsa_executable_iterate_agent_symbols` supplies the kernel handles for the
+agent. Every kernel must match one unique descriptor and its ABI. A missing,
+duplicate or unexpected kernel prevents publication of the entire module.
+
+Preparation and artifact verification still use the complete metadata
+document with limits of 1,024 entries and 65,536 nodes per image. A native
+sibling of a selected entry follows the same artifact checks and symbol
+lookup as the selected entry.
+
 The application packet profile accepts standard dispatches and AMD extended
 format 3 dispatches. Dispatches use null completion by default. Set
 `RJ_CONSAN_APPLICATION_TRACKED_COMPLETIONS=1` only with a ROCr runtime validated

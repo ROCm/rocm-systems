@@ -17,6 +17,7 @@ struct rj_consan_statistics {
   uint64_t native_submitted;
   uint64_t native_completed;
   uint64_t max_application_callback_packets;
+  uint64_t max_native_enumerated_kernels;
 };
 using rj_consan_statistics_fn = rj_consan_statistics (*)();
 
