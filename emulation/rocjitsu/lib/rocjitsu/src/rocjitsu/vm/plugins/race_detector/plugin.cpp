@@ -1036,7 +1036,8 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
   }
 
   for (uint32_t w = 0; w < num_waves; ++w) {
-    auto state = std::make_unique<RaceWavefrontState>();
+    // Default-initialize the state without zeroing unused trace slots.
+    auto state = std::make_unique_for_overwrite<RaceWavefrontState>();
     state->race_state =
         std::shared_ptr<WaveRaceState>(detector, &detector->getWaveRaceState(static_cast<int>(w)));
     wavefronts[w]->set_plugin_state(slot_index(), std::move(state));
@@ -2018,6 +2019,12 @@ void RaceDetectorPlugin::onAmdgpuLdsBarrierArrived(
   }
 }
 
+void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(
+    uint64_t pc, const Instruction &inst, amdgpu::Wavefront &wf,
+    std::span<const uint32_t> /*fetch_window*/) {
+  onAmdgpuBeforeExecuteInstruction(pc, inst, wf);
+}
+
 void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruction &inst,
                                                           amdgpu::Wavefront &wf) {
   util::FailureOr<InstructionSnapshot> instruction = capture_instruction(pc, inst, wf);
@@ -2049,6 +2056,17 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
                                inst.disassemble()));
     }
   }
+  if (!s->lds_operand_reads.empty()) {
+    s->lds_operand_reads.clear();
+  }
+  if (s->image_query_counter) {
+    s->image_query_counter.reset();
+  }
+  const uint64_t flags = inst.flags();
+  if ((flags & (MEMORY_OP | MEMORY_WAIT_PRODUCER | EMBEDDED_MEMORY_WAIT | SALU)) == 0 &&
+      inst.amdgpu_operation() != amdgpu::Operation::Unknown) {
+    return;
+  }
   if (inst.has_embedded_memory_wait() && !inst.is_waitcnt()) {
     const auto fields =
         waitcheck_detail::WaitcheckTarget::embedded_wait_fields(inst, wf.cu().arch());
@@ -2056,10 +2074,6 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
       apply_wait_fields(*s->race_state, *fields.value(), wf.cu().arch());
     }
   }
-  // Failed instructions skip the after-execute callback. A retried query
-  // starts a fresh capture and can publish only its own result.
-  s->lds_operand_reads.clear();
-  s->image_query_counter.reset();
   const auto arch = wf.cu().arch();
   const auto operation = inst.amdgpu_operation();
   // Inline queries reserve their issue slot before accessing mip/coordinate
