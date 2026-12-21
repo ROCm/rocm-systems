@@ -2002,9 +2002,10 @@ static ncclResult_t windowRegisterNonSym(struct ncclComm* comm, void* userPtr, s
       bool sameProc = (peers[r].hostHash == peers[teamSelf].hostHash) && (peers[r].pidHash == peers[teamSelf].pidHash);
       if (sameProc) {
         // Same address space: use the peer's pointer once this device has peer access; nothing to close.
-        // A cuMem buffer or a failed peer-access enable leaves it unmapped; ncclDevrGetLsaRankPtr rejects it.
+        // A cuMem buffer on another device or a failed peer-access enable leaves it unmapped;
+        // ncclDevrGetLsaRankPtr rejects it. A cuMem buffer on this device is already accessible here.
         int peerDev = comm->peerInfo[teamRankList[r]].cudaDev;
-        if (peers[r].isCuMem) {
+        if (peers[r].isCuMem && peerDev != comm->cudaDev) {
           INFO(NCCL_INIT, "windowRegisterNonSym: same-process LSA rank %d (device %d) has a cuMem buffer, not mapped",
                r, peerDev);
           continue;

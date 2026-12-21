@@ -5822,10 +5822,10 @@ TEST_F(WindowRegisterNonSymIpcTest, SameProcessPeer_NoPeerAccess_UnmappedAndReje
   EXPECT_EQ(ncclDevrGetLsaRankPtr(comm, win, 0, /*lsaRank=*/2, &dst), ncclSuccess);
 }
 
-// A same-process peer whose buffer is a cuMem allocation (cuMem on, but not on
-// the symmetric path) stays unmapped. Peer access does not grant access to cuMem
-// memory, so its pointer could fault on this device. A one-sided op to it fails
-// with ncclInvalidUsage instead.
+// A same-process peer on another GPU whose buffer is a cuMem allocation (cuMem
+// on, but not on the symmetric path) stays unmapped. Peer access does not grant
+// access to cuMem memory, so its pointer could fault on this device. A one-sided
+// op to it fails with ncclInvalidUsage instead.
 TEST_F(WindowRegisterNonSymIpcTest, SameProcessCuMemPeer_LeftUnmapped) {
   ScopedHook gather(g_devrBootstrapIntraNodeAllGather,
                     GatherPeersWith([](ExchangeEntry& e, int r, int) { e.isCuMem = (r == 1) ? 1 : 0; },
@@ -5845,6 +5845,35 @@ TEST_F(WindowRegisterNonSymIpcTest, SameProcessCuMemPeer_LeftUnmapped) {
   EXPECT_EQ(win->ipcPeerPtrs[1], nullptr);
   void* dst = nullptr;
   EXPECT_EQ(ncclDevrGetLsaRankPtr(comm, win, 0, /*lsaRank=*/1, &dst), ncclInvalidUsage);
+}
+
+// A same-process cuMem peer on this same GPU (several ranks per GPU, as with
+// NCCL_MULTI_RANK_GPU_ENABLE=1) is mapped: this device owns that memory, so it
+// is already accessible here, and no peer access is needed.
+TEST_F(WindowRegisterNonSymIpcTest, SameProcessCuMemPeerOnSameDevice_IsMapped) {
+  peers[1].cudaDev = comm->cudaDev;
+  ScopedHook gather(g_devrBootstrapIntraNodeAllGather,
+                    GatherPeersWith([](ExchangeEntry& e, int r, int) { e.isCuMem = (r == 1) ? 1 : 0; },
+                                    /*sameProcRank=*/1));
+  ScopedHook open(g_hipIpcOpenMemHandle, [](void** ptr, hipIpcMemHandle_t, unsigned int) {
+    *ptr = reinterpret_cast<void*>(0x900000);
+    return hipSuccess;
+  });
+  ScopedHook enable(g_hipDeviceEnablePeerAccess, [](int, unsigned int) {
+    ADD_FAILURE() << "a device needs no peer access to itself";
+    return hipErrorInvalidDevice;
+  });
+
+  ncclWindow_t out = nullptr;
+  ASSERT_EQ(Register(&out), ncclSuccess);
+  EXPECT_EQ(enable.calls, 0);
+
+  ncclDevrWindow* win = comm->devrState.winSorted[0].win;
+  EXPECT_EQ(win->ipcPeerPtrs[1], PeerUserAddr(1));
+  EXPECT_EQ(win->ipcPeerPtrsAllocBase[1], nullptr);  // not ours to close
+  void* dst = nullptr;
+  ASSERT_EQ(ncclDevrGetLsaRankPtr(comm, win, 0x40, /*lsaRank=*/1, &dst), ncclSuccess);
+  EXPECT_EQ(dst, static_cast<char*>(PeerUserAddr(1)) + 0x40);
 }
 
 // Two ranks of one process on the same GPU need no peer access: the memory is
