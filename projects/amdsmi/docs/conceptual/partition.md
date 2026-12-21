@@ -345,14 +345,15 @@ Changing partition settings has strict requirements:
 - **Primary partition only** -- set calls on a secondary partition return
   `AMDSMI_STATUS_NOT_SUPPORTED`.
 - **Idle GPU** -- no workloads may run on any partition of the physical GPU.
-- **Driver reload for memory partition changes** -- after the set call succeeds, stop all GPU
-  processes and run:
+- **Applying memory partition changes** -- after the set call succeeds, stop all GPU processes,
+  then check `amd-smi partition --memory`'s or `amd-smi static --partition`'s `PENDING_ACTION`
+  column (see below) for whether the platform needs a driver reload:
 
   ```shell
   sudo modprobe -r amdgpu && sudo modprobe amdgpu
   ```
 
-  The reload reconfigures **all GPUs in the hive** at once.
+  or a full system reboot. A driver reload reconfigures **all GPUs in the hive** at once.
 
 ```{warning}
 The memory partition set call alone does not apply the change. Until the driver reloads, the system

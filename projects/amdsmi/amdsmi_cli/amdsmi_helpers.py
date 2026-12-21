@@ -2234,27 +2234,32 @@ class AMDSMIHelpers:
 
         print("""
             ******WARNING******\n
-            After changing memory (NPS) partition modes, users MUST restart
-            (reload) the AMD GPU driver. Use modprobe to reload the driver:
+            After changing memory (NPS) partition modes, users MUST apply the
+            change before it takes effect. Depending on the platform, this
+            requires either a driver reload:
 
                 sudo modprobe -r amdgpu
                 sudo modprobe amdgpu
 
+            or a full system reboot. Check `amd-smi partition --memory` or
+            `amd-smi static --partition`'s PENDING_ACTION after this command
+            completes (DRIVER_RELOAD or SYSTEM_REBOOT) to see which one your
+            platform actually requires.
+
             This change is intended to allow users the ability to control when is
-            the best time to restart the AMD GPU driver, as it may not be desired
-            to restart the AMD GPU driver immediately after changing the
-            memory (NPS) partition mode.
+            the best time to apply it, as it may not be desired to do so
+            immediately after changing the memory (NPS) partition mode.
 
-            Please reload the AMD GPU driver AFTER successfully
-            changing the memory (NPS) partition mode. A successful driver reload
-            is REQUIRED in order to complete updating ALL GPUs in the hive to
-            the requested partition mode.
+            Please apply the change (reload the driver or reboot, as indicated
+            by PENDING_ACTION) AFTER successfully changing the memory (NPS)
+            partition mode. This is REQUIRED in order to complete updating ALL
+            GPUs in the hive to the requested partition mode.
 
-            A requested mode stays pending until the next driver reload.
+            A requested mode stays pending until applied.
             Requesting the current mode cancels a pending mode.
 
             ******REMINDER******
-            In order to reload the AMD GPU driver, users MUST quit all GPU
+            Before reloading the driver or rebooting, users MUST quit all GPU
             workloads across all devices.
             """)
 
