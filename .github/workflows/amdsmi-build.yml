@@ -79,6 +79,8 @@ jobs:
       - self-hosted
       - lstt-${{ matrix.gfx }}
       - ${{ matrix.single_gpu_host == true && vars.RUNNER_TYPE || 'lstt-ci-runner' }}
+    # Advisory targets also ignore a failing test step, so their checks do not show red; the
+    # "Report advisory failures" step below keeps the failure visible as a warning.
     continue-on-error: ${{ matrix.advisory == true && vars.AMDSMI_GFX_GATING != 'true' }}
     strategy:
       max-parallel: 10
@@ -221,7 +223,9 @@ jobs:
       # The command and test steps run whenever the install succeeded, so a failure
       # in one does not hide the results of the other.
       - name: AMDSMI Command Tests
+        id: command-tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: ${{ matrix.advisory == true && vars.AMDSMI_GFX_GATING != 'true' }}
         timeout-minutes: 30
         run: |
           set -euo pipefail
@@ -275,7 +279,9 @@ jobs:
           path: /tmp/test-results-${{ matrix.os }}
 
       - name: Run AMDSMI, Python, and Example Tests
+        id: tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        continue-on-error: ${{ matrix.advisory == true && vars.AMDSMI_GFX_GATING != 'true' }}
         timeout-minutes: 35
         run: |
           set -euo pipefail
@@ -375,10 +381,20 @@ jobs:
         run: cat /tmp/test-results-${{ matrix.os }}/amd_smi_nodrm_ex.log || echo "No NoDRM example results"
 
       - name: AMDSMI CI Summary
+        id: summary
         if: always()
+        continue-on-error: ${{ matrix.advisory == true && vars.AMDSMI_GFX_GATING != 'true' }}
         run: |
           set -euo pipefail
           python3 "${{ env.PROJECT_DIR }}/tests/amdsmi_build/run_amdsmi_build.py" summarize \
             --results-dir "/tmp/test-results-${{ matrix.os }}" \
             --os-label "${{ matrix.os }}" \
             --summary-file "$GITHUB_STEP_SUMMARY"
+
+      # An advisory target's failing tests do not fail the job, so say so where a reader looks.
+      - name: Report advisory failures
+        if: ${{ always() && matrix.advisory == true && vars.AMDSMI_GFX_GATING != 'true' && (steps.command-tests.outcome == 'failure' || steps.tests.outcome == 'failure' || steps.summary.outcome == 'failure') }}
+        run: |
+          msg="${{ matrix.gfx }} (${{ matrix.os }}) is advisory: its test failures do not fail the run. Set AMDSMI_GFX_GATING=true to make them gating."
+          echo "::warning title=Advisory target failed::$msg"
+          echo "> **Advisory:** $msg" >> "$GITHUB_STEP_SUMMARY"
