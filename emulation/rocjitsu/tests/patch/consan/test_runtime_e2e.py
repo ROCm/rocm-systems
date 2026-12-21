@@ -28,7 +28,9 @@ def probe_gdb_attach(gdb):
         '-c',
         'import ctypes, os, time\n'
         'PR_SET_PTRACER = 0x59616D61\n'
-        'ctypes.CDLL(None).prctl(PR_SET_PTRACER, ctypes.c_ulong(os.getppid()), 0, 0, 0)\n'
+        'zero = ctypes.c_ulong(0)\n'
+        'ctypes.CDLL(None).prctl('
+        'PR_SET_PTRACER, ctypes.c_ulong(os.getppid()), zero, zero, zero)\n'
         'print("ready", flush=True)\n'
         'time.sleep(30)\n',
     ]
@@ -81,9 +83,10 @@ class RuntimeIntegration(unittest.TestCase):
             'consan_runtime_e2e.ctypes.CDLL'
         ) as libc:
             consan_runtime_e2e.allow_driver_tracer()
-        request, tracer, *_ = libc.return_value.prctl.call_args.args
+        request, tracer, *zeros = libc.return_value.prctl.call_args.args
         self.assertEqual(request, consan_runtime_e2e.PR_SET_PTRACER)
         self.assertEqual(tracer.value, 1234)
+        self.assertEqual([arg.value for arg in zeros], [0, 0, 0])
 
     def test_atomic_flat_and_publication_geometry_uses_two_full_waves(self):
         for wave in (32, 64):
@@ -242,7 +245,33 @@ class RuntimeIntegration(unittest.TestCase):
             message = str(raised.exception)
             self.assertIn(f'command: {command!r}', message)
             self.assertIn('process list unavailable: Permission denied', message)
+            self.assertIn('--- stdout ---\n\\xe2\n--- stderr ---', message)
             self.assertEqual((driver.directory / 'prepare.stdout').read_text(), r'\xe2')
+
+    def test_unreadable_proc_files_keep_clean_thread_fields(self):
+        self.assertEqual(consan_runtime_e2e.stat_fields('<Permission denied>'), [])
+        with mock.patch.object(
+            Path, 'read_text', side_effect=PermissionError(13, 'Permission denied')
+        ), mock.patch.object(
+            Path, 'iterdir', return_value=[Path('/proc/1234/task/1234')]
+        ):
+            lines = consan_runtime_e2e.describe_hung_process(1234, None, 0)
+        self.assertEqual(
+            lines,
+            [
+                'process 1234: <Permission denied>',
+                '  thread 1234 <Permission denied>: state ?, '
+                'wchan <Permission denied>, syscall <Permission denied>',
+                '  gdb not found; no user-space backtraces',
+            ],
+        )
+        with mock.patch.object(
+            consan_runtime_e2e, 'process_group_members', return_value=[]
+        ):
+            self.assertEqual(
+                consan_runtime_e2e.describe_hung_group(1234),
+                'no live processes found in process group\n',
+            )
 
     def test_hang_report_includes_both_threads(self):
         command = [

@@ -329,19 +329,21 @@ def uniform_store_masks(wave_size):
 
 def allow_driver_tracer():
     driver_pid = ctypes.c_ulong(os.getppid())
-    ctypes.CDLL(None).prctl(PR_SET_PTRACER, driver_pid, 0, 0, 0)
+    zero = ctypes.c_ulong(0)
+    ctypes.CDLL(None).prctl(PR_SET_PTRACER, driver_pid, zero, zero, zero)
 
 
 def read_proc(path):
     try:
         return path.read_text(errors='replace').strip()
     except OSError as error:
-        return f'<{error.strerror}>'
+        return f'<{error.strerror or error}>'
 
 
 def stat_fields(text):
     # Fields after the parenthesized command name, starting with the state.
-    return text[text.rfind(')') + 2 :].split()
+    end = text.rfind(')')
+    return [] if end < 0 else text[end + 2 :].split()
 
 
 def process_group_members(group):
@@ -357,16 +359,21 @@ def process_group_members(group):
 
 def describe_hung_process(pid, gdb, deadline):
     process = Path('/proc') / str(pid)
-    command = read_proc(process / 'cmdline').replace('\0', ' ')
+    command = read_proc(process / 'cmdline').replace('\0', ' ').strip()
     lines = [f'process {pid}: {command}']
     try:
         tasks = sorted((process / 'task').iterdir(), key=lambda task: int(task.name))
     except OSError as error:
         tasks = []
-        lines.append(f'  threads unavailable: {error.strerror}')
+        lines.append(f'  threads unavailable: {error.strerror or error}')
     for task in tasks:
         state = (stat_fields(read_proc(task / 'stat')) or ['?'])[0]
-        syscall = (read_proc(task / 'syscall').split() or ['?'])[0]
+        syscall_text = read_proc(task / 'syscall')
+        syscall = (
+            syscall_text
+            if syscall_text.startswith('<')
+            else (syscall_text.split() or ['?'])[0]
+        )
         lines.append(
             f'  thread {task.name} {read_proc(task / "comm")}: state {state}, '
             f'wchan {read_proc(task / "wchan")}, syscall {syscall}'
@@ -404,7 +411,7 @@ def describe_hung_process(pid, gdb, deadline):
     except subprocess.TimeoutExpired:
         lines.append(f'  gdb did not finish within {timeout:g} seconds')
     except OSError as error:
-        lines.append(f'  gdb could not start: {error.strerror}')
+        lines.append(f'  gdb could not start: {error.strerror or error}')
     return lines
 
 
@@ -414,7 +421,9 @@ def describe_hung_group(group):
     try:
         members = process_group_members(group)
     except OSError as error:
-        return f'process list unavailable: {error.strerror}\n'
+        return f'process list unavailable: {error.strerror or error}\n'
+    if not members:
+        return 'no live processes found in process group\n'
     lines = []
     for pid in members:
         lines += describe_hung_process(pid, gdb, deadline)
@@ -510,17 +519,18 @@ class Driver:
             {
                 'label': label,
                 'argv': argv,
-                'exit_status': None if hang else process.returncode,
+                'exit_status': None if hang is not None else process.returncode,
                 'timed_out': hang is not None,
                 'elapsed_seconds': time.perf_counter() - started,
             }
         )
         if hang is not None:
             (self.directory / f'{label}.hang').write_text(hang)
+            stdout_tail = '' if not stdout or stdout.endswith('\n') else '\n'
             raise AssertionError(
                 f'{label}: no exit after {RUN_TIMEOUT_SECONDS} seconds\n'
                 f'command: {argv!r}\n{hang}'
-                f'--- stdout ---\n{stdout}--- stderr ---\n{stderr}'
+                f'--- stdout ---\n{stdout}{stdout_tail}--- stderr ---\n{stderr}'
             )
         if process.returncode == 77:
             if self.args.require_agent:
