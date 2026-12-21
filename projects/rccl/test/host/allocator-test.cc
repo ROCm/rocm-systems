@@ -185,6 +185,8 @@ class AllocatorMicrotest : public ::testing::Test {
       *g = kGran;
       return result("granularity");
     };
+    // ncclMemAlloc must not query peers: this fake and g_hipDeviceCanAccessPeer below record into calls_, which
+    // breaks the exact sequence checks.
     g_hipGetDeviceCount = [this](int* n) {
       calls_.push_back("count");
       *n = 4;

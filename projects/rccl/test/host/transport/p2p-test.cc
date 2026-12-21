@@ -4758,26 +4758,48 @@ TEST_F(P2pSetupMicrotest, RecvConnect_CrossProcessMapImportFails_Propagates)
 // needs the device-wide peer grant. The cuMem import grants this device on its own mapping.
 TEST_F(P2pSetupMicrotest, RecvConnect_SameProcessPeerOnAnotherDeviceWithoutCuMem_EnablesPeerAccessAndUsesDirectPtr)
 {
+    // An already-enabled peer is not an error, but the last error it leaves must be cleared; any other error fails.
+    struct Case {
+        const char* name;
+        hipError_t enableResult;
+        ncclResult_t connectResult;
+    };
+    const std::vector<Case> cases = {
+        {"enabled", hipSuccess, ncclSuccess},
+        {"already enabled", hipErrorPeerAccessAlreadyEnabled, ncclSuccess},
+        {"invalid device", hipErrorInvalidDevice, ncclInternalError},
+    };
     peers_[1] = myInfo_;
     peers_[1].rank    = 1;
-    peers_[1].cudaDev = 1;
+    peers_[1].cudaDev = 2;
+    ScopedHook cuMem(g_cuMemEnable, [] { return 0; });
     InstallTopo(/*read=*/0);
     InstallHappyProxy();
 
-    ncclConnector recv{};
-    ASSERT_EQ(p2pTransport.recv.setup(&comm_, nullptr, &myInfo_, &peer_, &connect_info_, &recv, 0, 0), ncclSuccess);
-    reinterpret_cast<p2pConnectInfo*>(connect_info_.data)->rank = 1;
-    ScopedHook enable(g_hipDeviceEnablePeerAccess, [](int peer, unsigned int flags) -> hipError_t {
-        EXPECT_EQ(peer, 1);
-        EXPECT_EQ(flags, 0u);
-        return hipSuccess;
-    });
+    for (const auto& c : cases) {
+        SCOPED_TRACE(c.name);
+        ncclConnector recv{};
+        ASSERT_EQ(p2pTransport.recv.setup(&comm_, nullptr, &myInfo_, &peer_, &connect_info_, &recv, 0, 0),
+                  ncclSuccess);
+        reinterpret_cast<p2pConnectInfo*>(connect_info_.data)->rank = 1;
+        const hipError_t enableResult = c.enableResult;
+        ScopedHook enable(g_hipDeviceEnablePeerAccess, [enableResult](int peer, unsigned int flags) -> hipError_t {
+            EXPECT_EQ(peer, 2);
+            EXPECT_EQ(flags, 0u);
+            return enableResult;
+        });
+        ScopedHook lastError(g_hipGetLastError, [] { return hipSuccess; });
 
-    ASSERT_EQ(p2pTransport.recv.connect(&comm_, &connect_info_, comm_.nRanks, /*rank=*/0, &recv), ncclSuccess);
-    EXPECT_EQ(enable.calls, 1);
-    EXPECT_EQ(static_cast<p2pResources*>(recv.transportResources)->sendMemIpc, nullptr);
-    EXPECT_EQ(recv.conn.head, &reinterpret_cast<ncclSendMem*>(backing_.data())->head);
-    EXPECT_EQ(p2pTransport.recv.free(&comm_, &recv), ncclSuccess);
+        EXPECT_EQ(p2pTransport.recv.connect(&comm_, &connect_info_, comm_.nRanks, /*rank=*/0, &recv),
+                  c.connectResult);
+        EXPECT_EQ(enable.calls, 1);
+        EXPECT_EQ(lastError.calls, c.enableResult == hipErrorPeerAccessAlreadyEnabled ? 1 : 0);
+        if (c.connectResult == ncclSuccess) {
+            EXPECT_EQ(static_cast<p2pResources*>(recv.transportResources)->sendMemIpc, nullptr);
+            EXPECT_EQ(recv.conn.head, &reinterpret_cast<ncclSendMem*>(backing_.data())->head);
+        }
+        EXPECT_EQ(p2pTransport.recv.free(&comm_, &recv), ncclSuccess);
+    }
 }
 
 #if ROCM_VERSION >= 70000
@@ -4786,7 +4808,7 @@ TEST_F(P2pSetupMicrotest, RecvConnect_SameProcessPeerOnAnotherDeviceUnderCuMem_I
     void* const kImported = reinterpret_cast<void*>(0xE0000);
     peers_[1] = myInfo_;
     peers_[1].rank    = 1;
-    peers_[1].cudaDev = 1;
+    peers_[1].cudaDev = 2;
     ScopedHook cuMem(g_cuMemEnable, [] { return 1; });
     InstallTopo(/*read=*/0);
     InstallHappyProxy();

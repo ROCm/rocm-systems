@@ -592,8 +592,10 @@ static ncclResult_t p2pMap(struct ncclComm* comm, struct ncclProxyConnector* pro
                                              ncclMemOffload, peerInfo->rank, peerInfo->cudaDev, p2pBuff->directPtr));
       }
 #else
+      // Only legacy IPC, where this device uses the peer's directPtr, needs device-wide peer access. Under cuMem, ROCm
+      // would also map every allocation the peer already owns, undoing ncclMemAlloc's owner-only access.
       if (!ncclCuMemEnable() || p2pBuff->forceLegacyIpc) {
-        // Legacy CUDA IPC: the peer uses directPtr, which needs the device-wide peer grant.
+        // Legacy CUDA IPC
         cudaError_t err = cudaDeviceEnablePeerAccess(peerInfo->cudaDev, 0);
         if (err == cudaErrorPeerAccessAlreadyEnabled) {
           (void)cudaGetLastError();
@@ -606,8 +608,6 @@ static ncclResult_t p2pMap(struct ncclComm* comm, struct ncclProxyConnector* pro
         *ipcPtr = NULL;
       } else {
 #if ROCM_VERSION >= 70000
-        // No device-wide grant here: on ROCm it would also map every allocation the peer already owns, undoing
-        // ncclMemAlloc's owner-only access.
         // CUMEM -- cuMemSetAccess will be invoked by ncclCuMemAllocAddr
         // for intra-process ranks, we should map memHandle of the peers to increase refcount.
         // Otherwise, if peers abort and free the buffer, the rank can suffer invalid access.
