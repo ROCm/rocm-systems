@@ -94,6 +94,9 @@ set(HIP_PATH_OPT "--hip-path=${HIP_PATH}")
 if(HIP_PLATFORM STREQUAL "amd" AND CMAKE_HIP_COMPILER AND NOT WIN32)
   add_definitions(-DHIP_TEST_HIP_COMPILER="${CMAKE_HIP_COMPILER}"
                   -DHIP_TEST_HIP_PATH="${HIP_PATH}")
+elseif(NOT HIP_PLATFORM STREQUAL "amd" AND HIP_HIPCC_EXECUTABLE)
+  # NVIDIA still compiles the runtime code object with hipcc
+  add_definitions(-DHIP_HIPCC_EXECUTABLE="${HIP_HIPCC_EXECUTABLE}")
 endif()
 
 if(TEST_CLOCK_CYCLE)

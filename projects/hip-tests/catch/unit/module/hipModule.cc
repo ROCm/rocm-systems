@@ -159,8 +159,13 @@ bool testMultiTargArchCodeObj() {
   const std::string command = getDeviceCompilerCommand() + " -x hip --offload-device-only -O3 " +
                               offload_arch + " " + input_codeobj + " -o " + CODE_OBJ_MULTIARCH;
 #else
+#ifdef HIP_HIPCC_EXECUTABLE
+  const std::string hipcc = std::string("\"") + HIP_HIPCC_EXECUTABLE + "\"";
+#else
+  const std::string hipcc = "hipcc";
+#endif
   const std::string command =
-      "hipcc " + offload_arch + " " + input_codeobj + " -o " + CODE_OBJ_MULTIARCH + " --genco";
+      hipcc + " " + offload_arch + " " + input_codeobj + " -o " + CODE_OBJ_MULTIARCH + " --genco";
 #endif
   INFO("Compiling code object: " << command);
   system(command.c_str());
