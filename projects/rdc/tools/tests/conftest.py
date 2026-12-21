@@ -137,7 +137,9 @@ ANCHOR_HINT = (
 def edit(root: Path, rel: str, old: str, new: str, count: int = 1) -> None:
     """Replaces old with new in root/rel. If old is not there as written, the one text that
     differs from it only in the widths of its runs of spaces and tabs (as when clang-format
-    realigns comments) stands in for it."""
+    realigns comments) stands in for it, and also for the old that starts or ends new (text
+    added after or before the anchor); any other copy of old in new stays as written. Then a
+    new that holds old only inside it is refused."""
     p = root / rel
     text = p.read_text()
     if old not in text:
@@ -146,7 +148,13 @@ def edit(root: Path, rel: str, old: str, new: str, count: int = 1) -> None:
         assert forms, f"{rel}: anchor not found: {old[:80]!r}. {ANCHOR_HINT}"
         assert len(forms) == 1, f"{rel}: anchor matches {len(forms)} texts: {old[:80]!r}"
         (form,) = forms
-        new, old = new.replace(old, form), form
+        if new.startswith(old):
+            new = form + new[len(old) :]
+        elif new.endswith(old):
+            new = new[: len(new) - len(old)] + form
+        else:
+            assert old not in new, f"{rel}: the anchor is inside the new text: {old[:80]!r}"
+        old = form
     p.write_text(text.replace(old, new, count))
 
 
