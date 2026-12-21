@@ -6961,7 +6961,7 @@ rsmi_status_t rsmi_dev_memory_partition_pending_get(
 
   // Safe defaults so these @param[inout] outputs are never left
   // uninitialized on an early-return failure path below.
-  pending_partition[0] = '\0';
+  memset(pending_partition, 0, len);
   *pending_action = RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE;
 
   DEVICE_MUTEX
