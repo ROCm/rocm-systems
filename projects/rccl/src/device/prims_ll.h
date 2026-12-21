@@ -426,9 +426,11 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL, P2p, isNetOffload, Metadata, Pi
       } else {
 #pragma unroll
         for (int i = 0; i < EltPerLine; i++) {
+          // Store every element unconditionally: a conditional store leaves u8 as a 64-bit PHI
+          // that the compiler does not split, which serializes the two input loads on AMDGPU.
           // Yes, for some template arguments this code will be unreachable.  That's fine.
           // coverity[dead_error_line]
-          if (i == 0 || i < eltN) elt[i] = load(src + i);
+          elt[i] = (i == 0 || i < eltN) ? load(src + i) : T();
         }
       }
     }
