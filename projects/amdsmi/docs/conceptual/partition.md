@@ -363,10 +363,11 @@ that request because of a driver bug, so the next reload still applies the chang
 amdgpu driver that has the fix.
 
 `amdsmi_get_gpu_memory_partition_config()`'s `pending_mp_mode` and `pending_action` fields (and
-`amd-smi partition --memory`'s `PENDING_PARTITION`/`PENDING_ACTION` columns) report a pending
-change and whether it needs a driver reload or a system reboot, once the installed amdgpu driver
-reports one. On a driver that doesn't report it yet, a requested mode different from the active
-one is still assumed to need a driver reload, matching this section's reload requirement.
+`amd-smi partition --memory`'s and `amd-smi static --partition`'s `PENDING_PARTITION`/
+`PENDING_ACTION` columns) report a pending change and whether it needs a driver reload or a
+system reboot, once the installed amdgpu driver reports one. On a driver that doesn't report it
+yet, a requested mode different from the active one is still assumed to need a driver reload,
+matching this section's reload requirement.
 
 Before [ROCm 7.0](https://github.com/ROCm/rocm-systems/blob/develop/projects/amdsmi/CHANGELOG.md#amd_smi_lib-for-rocm-700),
 the set API reloaded the driver itself. Since
