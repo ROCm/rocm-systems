@@ -2137,8 +2137,9 @@ void ComputeUnitCore::qualify_gfx11_memory(Instruction &inst, const Wavefront &w
       const uint32_t size = wf.m0() & 0xffff;
       const uint32_t bytes = d.elem_size * d.num_elems;
       auto address = [&](uint64_t captured) -> uint64_t {
-        // DS address preparation includes LDS_BASE and append/consume includes M0.
-        const uint64_t offset = captured - wf.lds_base() - (broadcast ? wf.m0() : 0);
+        // GFX11 DS addresses include LDS_BASE. For GDS, M0 supplies the
+        // window base and size, including for APPEND and CONSUME.
+        const uint64_t offset = captured - wf.lds_base();
         const uint64_t absolute = base + offset;
         if (d.atomic_op != AtomicOp::NONE && (absolute % d.elem_size) != 0) {
           d.ds_memviol = true;
@@ -2296,10 +2297,8 @@ uint8_t ComputeUnitCore::resolve_memory_route(
   uint64_t flat_dds_lane_mask = 0;
   std::array<uint64_t, 64> pre_routing_address_storage;
   std::span<const uint64_t> pre_routing_addresses;
-  const uint64_t shared_base =
-      wf.use_wave_apertures() ? wf.shared_aperture_base() : shared_aperture_base_;
-  const uint64_t shared_limit =
-      wf.use_wave_apertures() ? wf.shared_aperture_limit() : shared_aperture_limit_;
+  const uint64_t shared_base = shared_aperture_base(wf);
+  const uint64_t shared_limit = shared_aperture_limit(wf);
   if (inst.data()->tag() == GLOBAL_MEM &&
       inst.amdgpu_memory_addressing() == MemoryAddressing::Flat && shared_base != 0) {
     auto &d = *inst.data_as<VectorMemState>();
@@ -2310,7 +2309,7 @@ uint8_t ComputeUnitCore::resolve_memory_route(
     const uint64_t scratch_lanes = d.scratch_swizzle ? d.scratch_lane_mask : 0;
     for (uint32_t lane = 0; lane < wf_size; ++lane) {
       const uint64_t lane_bit = uint64_t{1} << lane;
-      if ((d.lane_mask & ~scratch_lanes & lane_bit) != 0) {
+      if ((d.lane_mask & ~(scratch_lanes | d.flat_global_lane_mask) & lane_bit) != 0) {
         const uint64_t address = d.per_lane_addr[lane];
         const uint64_t aperture_pointer =
             address - (flat_selects_segment_before_offset(arch()) ? d.flat_aperture_offset : 0);
@@ -2842,12 +2841,9 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
   const bool plan_routes =
       flat && (!issue_both || track_xcnt || classified.front().kind != WaitEventKind::FlatStore);
   const auto planned_flat =
-      plan_routes
-          ? MemoryWaitScoreboard::flat_lanes(
-                inst, wf,
-                wf.use_wave_apertures() ? wf.shared_aperture_base() : shared_aperture_base_,
-                wf.use_wave_apertures() ? wf.shared_aperture_limit() : shared_aperture_limit_)
-          : MemoryWaitScoreboard::FlatLanes{};
+      plan_routes ? MemoryWaitScoreboard::flat_lanes(inst, wf, shared_aperture_base(wf),
+                                                     shared_aperture_limit(wf))
+                  : MemoryWaitScoreboard::FlatLanes{};
   const uint64_t flat_shared_lanes = planned_flat.shared;
   const uint64_t flat_requests = planned_flat.requests;
   const auto flat_counter_lanes = [&](WaitCounterKind counter) {
@@ -2920,7 +2916,13 @@ void ComputeUnitCore::track_memory_wait(Instruction &inst, Wavefront &wf,
   const auto defs =
       std::ranges::find(classified, TrackedRegisterSource::Defs, &ClassifiedEvent::registers);
   if (defs != classified.end()) {
-    if (scalar_result) {
+    if (texel && texel->bvh && texel->bvh->pair) {
+      texel->bvh->pair->visit_destinations(
+          texel->dst_reg_base - wf.vgpr_alloc().base, texel->exec_mask,
+          [&](uint16_t reg, uint8_t width, uint64_t lanes) {
+            append({RegClass::VGPR, reg, width}, lanes, MemoryWaitScoreboard::kFullDwordByteMask);
+          });
+    } else if (scalar_result) {
       append(*scalar_result, ~uint64_t{0}, MemoryWaitScoreboard::kFullDwordByteMask);
     } else {
       std::array<RegisterRef, kBlockDwordCount> registers{};
@@ -3276,6 +3278,7 @@ void ComputeUnitCore::report_routed_traffic(
     uint8_t decoded_route_tag, std::span<const uint64_t> pre_routing_addresses,
     ExecutionPluginGroup::MemoryRoutingSubscriptions subscriptions) {
   std::vector<ImageSampleFootprint> image_footprints;
+  std::vector<std::array<uint64_t, 64>> box_upper_addresses;
   std::array<uint64_t, 16> scalar_element_masks;
   MemoryAccessObservation access;
   access.mnemonic = inst.mnemonic();
@@ -3401,9 +3404,30 @@ void ComputeUnitCore::report_routed_traffic(
     access.non_temporal = state.non_temporal;
     access.force_l1_bypass = state.request_force_l1_bypass;
     access.lds_destination = state.lds_dst;
-    if (visit_image_sample_taps(state, [&](const auto &tap) {
-          image_footprints.push_back({std::span(tap.addresses).first(wf_size), tap.lane_mask});
-        })) {
+    if (state.bvh && state.bvh->pair && access.request_lane_mask) {
+      // Footprints share a byte count. Split 128-byte boxes into two
+      // 64-byte reads and keep the upper addresses alive through the callbacks.
+      access.elements_per_lane = 1;
+      for (unsigned slot = 0; slot < 2; ++slot) {
+        const auto fetch = bvh_node_fetch(state, slot, access.request_lane_mask);
+        if (fetch.masks[0]) {
+          image_footprints.push_back({fetch.addresses, fetch.masks[0]});
+        }
+        if (fetch.masks[1]) {
+          box_upper_addresses.resize(2);
+          auto &upper = box_upper_addresses[slot];
+          for (uint64_t lanes = fetch.masks[1]; lanes; lanes &= lanes - 1) {
+            const unsigned lane = std::countr_zero(lanes);
+            upper[lane] = fetch.addresses[lane] + 64;
+          }
+          image_footprints.push_back({std::span(upper).first(wf_size), fetch.masks[1]});
+        }
+      }
+      access.image_sample_footprints = image_footprints;
+    } else if (visit_image_sample_taps(state, [&](const auto &tap) {
+                 image_footprints.push_back(
+                     {std::span(tap.addresses).first(wf_size), tap.lane_mask});
+               })) {
       access.image_sample_footprints = image_footprints;
     } else {
       access.addresses = std::span<const uint64_t>(state.per_lane_addr.data(), wf_size);
@@ -4183,8 +4207,13 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   }
   const bool deferred_texel_feedback =
       wait_checks_enabled && (inst->flags() & CONDITIONAL_LAST_VGPR_DEF);
+  // A GFX12 instance updates the ray groups instead of six VDATA
+  // words. Only the captured nodes and rays determine which lanes do so.
+  const bool deferred_ray =
+      wait_checks_enabled && (operation == Operation::IMAGE_BVH_DUAL_INTERSECT_RAY ||
+                              operation == Operation::IMAGE_BVH8_INTERSECT_RAY);
   const bool check_prepared_memory =
-      deferred_texel_feedback ||
+      deferred_texel_feedback || deferred_ray ||
       (inst->is_memory_wait_producer() && !(inst->flags() & SIMPLE_MEMORY_RESULT) && wait_state &&
        !wait_state->empty() &&
        MemoryWaitScoreboard::needs_prepared_payload_lanes(*inst, config_.arch));
@@ -4580,10 +4609,8 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   bool dbg_is_write = false;
   bool dbg_is_atomic = false;
   if (debug_probe) [[unlikely]] {
-    const uint64_t shared_base =
-        active->use_wave_apertures() ? active->shared_aperture_base() : shared_aperture_base_;
-    const uint64_t shared_limit =
-        active->use_wave_apertures() ? active->shared_aperture_limit() : shared_aperture_limit_;
+    const uint64_t shared_base = shared_aperture_base(*active);
+    const uint64_t shared_limit = shared_aperture_limit(*active);
     const auto add_range = [&](MemoryByteRange range,
                                std::optional<bool> flat_shared = std::nullopt) {
       debug_ranges.push_back({range, flat_shared.value_or(flat_in_shared_aperture(
@@ -4657,8 +4684,9 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
             const uint64_t pointer =
                 d.per_lane_addr[lane] -
                 (flat_selects_segment_before_offset(arch()) ? d.flat_aperture_offset : 0);
-            flat_shared = !(d.scratch_lane_mask & (uint64_t{1} << lane)) &&
-                          flat_in_shared_aperture(pointer, shared_base, shared_limit);
+            flat_shared =
+                !((d.scratch_lane_mask | d.flat_global_lane_mask) & (uint64_t{1} << lane)) &&
+                flat_in_shared_aperture(pointer, shared_base, shared_limit);
             if (*flat_shared) {
               const uint64_t offset = d.per_lane_addr[lane] - shared_base;
               if (flat_offset_is_dds(arch(), offset) ||
@@ -4681,14 +4709,20 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
       };
       const uint64_t lanes =
           transpose_request_lane_mask(d, active->wf_size()) & active->lane_mask();
-      if (!visit_image_sample_taps(d, [&](auto &tap) {
-            const uint64_t resident = tap.lane_mask & lanes & ~image_tap_misses(tap);
-            if constexpr (requires { tap.translated; }) {
-              record(resident, tap.addresses, &tap.translated);
-            } else {
-              record(resident, tap.addresses, nullptr);
-            }
-          })) {
+      if (d.bvh && d.bvh->pair) {
+        for (unsigned slot = 0; slot < 2; ++slot) {
+          bvh_node_fetch(d, slot, lanes).visit_ranges([&](unsigned, MemoryByteRange range) {
+            add_range(range, false);
+          });
+        }
+      } else if (!visit_image_sample_taps(d, [&](auto &tap) {
+                   const uint64_t resident = tap.lane_mask & lanes & ~image_tap_misses(tap);
+                   if constexpr (requires { tap.translated; }) {
+                     record(resident, tap.addresses, &tap.translated);
+                   } else {
+                     record(resident, tap.addresses, nullptr);
+                   }
+                 })) {
         record(d.image_status ? lanes & ~d.image_status->misses : lanes, d.per_lane_addr,
                &d.translated);
       }

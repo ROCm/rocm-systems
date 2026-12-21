@@ -340,10 +340,8 @@ void HostQueue::loop(device::VirtualDevice* virtualDevice) {
     // Submit to the device queue.
     command->submit(*virtualDevice);
 
-    // A host wait on a batch copy must complete even when the next queued
-    // command depends on the caller. Flush before submitting that command.
-    if (0 == command->type() || (command->type() == ROCCLR_COMMAND_BATCH_COPY_BUFFER &&
-                                 command->profilingInfo().signal_required_)) {
+    // if this is a user invisible marker with a waiting event, then flush
+    if (0 == command->type()) {
       virtualDevice->flush(head);
       tail = head = NULL;
     }
