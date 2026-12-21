@@ -2289,11 +2289,16 @@ typedef struct {
  *  @param[out] profile  The details how the resource is allocated. Its resource_type
  *  is resource_type.
  *
- *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_OK is returned upon successful call, also with every count 0 for a GPU
+ *  whose partition profiles AMD SMI does not support.
  *  @retval ::RDC_ST_NOT_FOUND for a GPU that AMD SMI cannot identify, or an instance of one,
  *  for a partition that AMD SMI does not list, and for an entity_index that names no GPU
  *  or GPU partition of this machine.
  *  @retval ::RDC_ST_PERM_ERROR if AMD SMI lets only root read the partition profiles.
+ *  @retval ::RDC_ST_NOT_SUPPORTED if the GPU's partition profile has no resource of
+ *  resource_type, for example no video encoder.
+ *  @retval ::RDC_ST_BAD_PARAMETER if resource_type is not a value of
+ *  rdc_instance_resource_type_t below ::RDC_ACCELERATOR_RESOURCE_MAX, or profile is NULL.
  *  Other AMD SMI failures return the RDC status that matches them.
  */
 rdc_status_t rdc_instance_profile_get(rdc_handle_t p_rdc_handle, uint32_t entity_index,

@@ -61,6 +61,8 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Resolved Issues
 
+- **`rdc_instance_profile_get()` reports a partition's DMA and JPEG engines**. It returned `RDC_ST_NOT_SUPPORTED` for `RDC_ACCELERATOR_DMA` and `RDC_ACCELERATOR_JPEG`. A value that is not a resource type now returns `RDC_ST_BAD_PARAMETER` (it returned `RDC_ST_NOT_SUPPORTED`), and a type that the GPU's profile does not list returns `RDC_ST_NOT_SUPPORTED` (a missing decoder row returned `RDC_ST_UNKNOWN_ERROR`).
+
 - **`rdci diag` runs its Compute Queue and System memory checks on gfx11 and gfx12 GPUs**, such as the Radeon RX 7000 and 9000 series and the Radeon AI PRO R9700.
   - RDC shipped no GPU kernels for these GPUs, so both checks were skipped and `rdc_diagnostic_run()` and `rdc_test_case_run()` still returned `RDC_ST_OK`.
 

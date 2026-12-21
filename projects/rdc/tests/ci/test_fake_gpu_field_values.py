@@ -29,6 +29,8 @@ from test_fake_gpu import (  # noqa: F401 (tools is a fixture)
 
 RDC_FI_GPU_CLOCK = 100
 RDC_HEALTH_EEPROM_CONFIG_VALID = 3005
+RDC_ST_NOT_SUPPORTED = 1  # rdc_status_t in include/rdc/rdc.h
+RDC_ST_BAD_PARAMETER = 5
 
 
 def test_installed_gtest():
@@ -139,11 +141,16 @@ def call(name, *args):
 call("rdc_init", ctypes.c_uint64(0))
 handle = ctypes.c_void_p()
 call("rdc_connect", sys.argv[2].encode(), ctypes.byref(handle), None, None, None)
-for resource in (0, 2):  # RDC_ACCELERATOR_XCC, RDC_ACCELERATOR_DECODER
+for resource in (0, 2, 3, 4):  # RDC_ACCELERATOR_XCC, _DECODER, _DMA, _JPEG
     profile = Profile(0x5A5A5A5A, 0, 0)
     call("rdc_instance_profile_get", handle, ctypes.c_uint32(0), ctypes.c_int(resource),
          ctypes.byref(profile))
     print(resource, profile.resource_type, profile.partition_resource)
+for resource in (1, 5, 1000):  # RDC_ACCELERATOR_ENCODER (none on the fake GPU), not types
+    profile = Profile(0x5A5A5A5A, 0, 0)
+    status = lib.rdc_instance_profile_get(handle, ctypes.c_uint32(0), ctypes.c_int(resource),
+                                          ctypes.byref(profile))
+    print("status", resource, status)
 call("rdc_disconnect", handle)
 call("rdc_shutdown")
 """
@@ -166,6 +173,15 @@ def test_instance_profile_names_its_resource(tools, tmp_path):  # noqa: F811 (fi
         code = d.stop()
     assert r.returncode == 0, f"client exited {r.returncode}\n{r.stdout}{r.stderr[-3000:]}"
     assert code == 0, f"rdcd exited with {code}\n{d.output()}"
-    rows = [list(map(int, line.split())) for line in r.stdout.splitlines()]
-    assert [(asked, named) for asked, named, _ in rows] == [(0, 0), (2, 2)], r.stdout
+    lines = r.stdout.splitlines()
+    rows = [list(map(int, line.split())) for line in lines if not line.startswith("status")]
+    assert [(asked, named) for asked, named, _ in rows] == [(0, 0), (2, 2), (3, 3), (4, 4)], (
+        r.stdout
+    )
     assert all(resources > 0 for _, _, resources in rows), r.stdout
+    statuses = [list(map(int, line.split()[1:])) for line in lines if line.startswith("status")]
+    assert statuses == [
+        [1, RDC_ST_NOT_SUPPORTED],
+        [5, RDC_ST_BAD_PARAMETER],
+        [1000, RDC_ST_BAD_PARAMETER],
+    ], r.stdout

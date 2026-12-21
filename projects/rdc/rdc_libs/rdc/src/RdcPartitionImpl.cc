@@ -35,10 +35,30 @@ THE SOFTWARE.
 namespace amd {
 namespace rdc {
 
+// rdc_instance_resource_type_t names AMD SMI's resource types in AMD SMI's order.
+static_assert(static_cast<int>(RDC_ACCELERATOR_XCC) == AMDSMI_ACCELERATOR_XCC &&
+                  static_cast<int>(RDC_ACCELERATOR_ENCODER) == AMDSMI_ACCELERATOR_ENCODER &&
+                  static_cast<int>(RDC_ACCELERATOR_DECODER) == AMDSMI_ACCELERATOR_DECODER &&
+                  static_cast<int>(RDC_ACCELERATOR_DMA) == AMDSMI_ACCELERATOR_DMA &&
+                  static_cast<int>(RDC_ACCELERATOR_JPEG) == AMDSMI_ACCELERATOR_JPEG,
+              "RDC and AMD SMI accelerator resource types differ");
+// AMD SMI marks a profile row it could not read with AMDSMI_ACCELERATOR_MAX: no RDC type may
+// have that value.
+static_assert(static_cast<int>(RDC_ACCELERATOR_RESOURCE_MAX) <= AMDSMI_ACCELERATOR_MAX,
+              "an RDC accelerator resource type that AMD SMI does not have");
+
 rdc_status_t RdcPartitionImpl::rdc_instance_profile_get_impl(
     uint32_t entity_index, rdc_instance_resource_type_t resource_type,
     rdc_resource_profile_t* profile) {
   if (profile == nullptr) {
+    return RDC_ST_BAD_PARAMETER;
+  }
+  // For callers of the library that skip the C API's check. Compare the type as an integer:
+  // loading a value outside rdc_instance_resource_type_t through the enum is undefined.
+  int32_t type = 0;
+  static_assert(sizeof(type) == sizeof(resource_type), "a 32-bit enum");
+  memcpy(&type, &resource_type, sizeof(type));
+  if (type < RDC_ACCELERATOR_XCC || type >= RDC_ACCELERATOR_RESOURCE_MAX) {
     return RDC_ST_BAD_PARAMETER;
   }
   profile->resource_type = resource_type;
@@ -73,22 +93,11 @@ rdc_status_t RdcPartitionImpl::rdc_instance_profile_get_impl(
     return Smi2RdcError(ret);
   }
 
-  // If physical device, use profile 0 to get all XCC's/Decoders
+  // If physical device, use profile 0 to get all of its resources
   uint32_t lookup_id =
       (info.entity_role == RDC_DEVICE_ROLE_PARTITION_INSTANCE) ? active_profile.profile_index : 0;
 
-  // Map rdc resource type to smi
-  amdsmi_accelerator_partition_resource_type_t smi_resource;
-  switch (resource_type) {
-    case RDC_ACCELERATOR_XCC:
-      smi_resource = AMDSMI_ACCELERATOR_XCC;
-      break;
-    case RDC_ACCELERATOR_DECODER:
-      smi_resource = AMDSMI_ACCELERATOR_DECODER;
-      break;
-    default:
-      return RDC_ST_NOT_SUPPORTED;
-  }
+  const auto smi_resource = static_cast<amdsmi_accelerator_partition_resource_type_t>(type);
 
   bool found = false;
   uint32_t total_resource = 0;
@@ -103,7 +112,7 @@ rdc_status_t RdcPartitionImpl::rdc_instance_profile_get_impl(
     }
   }
   if (!found) {
-    return RDC_ST_UNKNOWN_ERROR;
+    return RDC_ST_NOT_SUPPORTED;  // the GPU's partition profile has no such resource
   }
   profile->partition_resource = total_resource;
   profile->num_partitions_share_resource = resource_share;
