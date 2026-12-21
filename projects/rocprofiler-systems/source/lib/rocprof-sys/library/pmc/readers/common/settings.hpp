@@ -33,7 +33,7 @@
 namespace rocprofsys::pmc::readers
 {
 
-// Import GPU types into collectors namespace
+// Import GPU types into readers namespace
 namespace gpu
 {
 using ::rocprofsys::pmc::device_filter;
@@ -41,7 +41,7 @@ using ::rocprofsys::pmc::device_selection_mode;
 using ::rocprofsys::pmc::readers::gpu::enabled_metrics;
 }  // namespace gpu
 
-// Import NIC types into collectors namespace
+// Import NIC types into readers namespace
 namespace nic
 {
 using ::rocprofsys::pmc::device_selection_mode;
@@ -49,7 +49,7 @@ using ::rocprofsys::pmc::nic_device_filter;
 using ::rocprofsys::pmc::readers::nic::enabled_metrics;
 }  // namespace nic
 
-// Import CPU types into collectors namespace
+// Import CPU types into readers namespace
 namespace cpu
 {
 using ::rocprofsys::pmc::device_filter;
@@ -101,6 +101,14 @@ struct settings_policy
     static device_filter get_gpu_device_filter()
     {
         return get_device_filter(rocprofsys::get_sampling_gpus());
+    }
+
+    /**
+     * @brief Get the CPU socket filter from ROCPROFSYS_SAMPLING_CPUS.
+     */
+    static device_filter get_cpu_device_filter()
+    {
+        return get_device_filter(rocprofsys::get_sampling_cpus());
     }
 
     /**
