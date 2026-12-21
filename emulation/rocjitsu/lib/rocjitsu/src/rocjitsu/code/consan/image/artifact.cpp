@@ -18,9 +18,15 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <map>
 
 namespace rocjitsu::consan {
 namespace {
+struct ImageLayout {
+  Elf64_Shdr text = {};
+  std::vector<KernelDescriptorInfo> kernels;
+};
+
 struct InspectedImage {
   Elf64_Shdr text = {};
   std::vector<KernelDescriptorInfo> kernels;
@@ -103,6 +109,12 @@ Result verify_descriptor_symbols(const ImageFacts &facts, std::span<const uint8_
                                  util::DiagnosticEmitter diagnostic) {
   // Descriptor discovery deduplicates .symtab/.dynsym by file offset. Check the
   // symbols too so another .kd name cannot silently alias an admitted binding.
+  std::map<std::string_view, uint64_t> expected;
+  for (const ImageEntryFacts &entry : facts.entries) {
+    const uint64_t offset = prepared ? entry.binding.prepared_descriptor_offset : entry.key;
+    if (!expected.emplace(entry.binding.name, offset).second)
+      return diagnostic.emit() << "duplicate descriptor name";
+  }
   for (const Elf64_Shdr &section : sections) {
     if (section.sh_type != SHT_SYMTAB && section.sh_type != SHT_DYNSYM) {
       continue;
@@ -147,12 +159,9 @@ Result verify_descriptor_symbols(const ImageFacts &facts, std::span<const uint8_
         return diagnostic.emit() << "descriptor symbol is outside its section";
       }
       const uint64_t offset = owner.sh_offset + symbol.st_value - owner.sh_addr;
-      const std::vector<ImageEntryFacts>::const_iterator binding =
-          std::ranges::find_if(facts.entries, [&](const ImageEntryFacts &entry) {
-            return name == entry.binding.name + ".kd";
-          });
-      if (binding == facts.entries.end() ||
-          offset != (prepared ? binding->binding.prepared_descriptor_offset : binding->key)) {
+      const std::map<std::string_view, uint64_t>::const_iterator binding =
+          expected.find(name.substr(0, name.size() - 3));
+      if (binding == expected.end() || offset != binding->second) {
         return diagnostic.emit() << "unknown descriptor symbol or alias";
       }
     }
@@ -160,19 +169,12 @@ Result verify_descriptor_symbols(const ImageFacts &facts, std::span<const uint8_
   return Result::success();
 }
 
-FailureOr<InspectedImage> inspect_image(const ImageFacts &facts, std::span<const uint8_t> image,
-                                        bool prepared, util::DiagnosticEmitter diagnostic,
-                                        ImageInspectionMode mode = ImageInspectionMode::Artifact,
-                                        std::optional<ImageMetadata> metadata = std::nullopt) {
-  const bool native_original = mode == ImageInspectionMode::NativeOriginal;
-  const size_t entry_limit = native_original ? kNativeImageEntryLimit : kImageEntryLimit;
-  if (facts.entries.empty() || facts.entries.size() > entry_limit ||
-      (native_original &&
-       (prepared || std::ranges::any_of(facts.entries, [](const ImageEntryFacts &entry) {
-          return entry.disposition != EntryDisposition::Native || entry.selected.has_value();
-        })))) {
-    return diagnostic.emit() << "image inventory is outside the inspection profile";
-  }
+// Original inventory already scanned the sole executable section. Reuse
+// those descriptors when checking its ELF mapping, without building a second
+// inventory or requiring an artifact metadata document.
+FailureOr<ImageLayout> inspect_layout(const ImageFacts &facts, std::span<const uint8_t> image,
+                                      bool prepared, util::DiagnosticEmitter diagnostic,
+                                      std::vector<KernelDescriptorInfo> kernels = {}) {
   const TargetProfile *target = target_profile(facts.target);
   if (target == nullptr) {
     return diagnostic.emit() << "unsupported artifact target";
@@ -249,43 +251,20 @@ FailureOr<InspectedImage> inspect_image(const ImageFacts &facts, std::span<const
     return diagnostic.emit()
            << "artifact executable .text is not fully file-backed at its declared address";
   }
-  std::vector<KernelDescriptorInfo> kernels =
-      scan_kernel_descriptors(image, text->sh_offset, text->sh_size, text_index);
-  if (kernels.size() != facts.entries.size()) {
+  if (kernels.empty())
+    kernels = scan_kernel_descriptors(image, text->sh_offset, text->sh_size, text_index);
+  if (kernels.size() != facts.entries.size())
     return diagnostic.emit() << "artifact entry inventory does not match facts";
-  }
-  const size_t node_limit =
-      native_original ? kNativeMetadataNodeLimit : amdhsa::kDefaultMetadataNodeLimit;
-  if (!metadata) {
-    FailureOr<amdhsa::MetadataDocument> document =
-        amdhsa::MetadataDocument::parse(image, nullptr, node_limit);
-    if (document.failed()) {
-      return diagnostic.emit() << "artifact metadata cannot be parsed";
-    }
-    FailureOr<ImageMetadata> indexed =
-        ImageMetadata::index(std::move(document.value()), entry_limit);
-    if (indexed.failed()) {
-      return diagnostic.emit() << "artifact metadata inventory differs from facts";
-    }
-    metadata = std::move(indexed.value());
-  }
-  if (!metadata->document().matches_image(image) ||
-      metadata->document().node_count() > node_limit) {
-    return diagnostic.emit() << "artifact metadata belongs to another image or exceeds its budget";
-  }
-  if (metadata->kernel_count() != facts.entries.size()) {
-    return diagnostic.emit() << "artifact metadata inventory differs from facts";
-  }
-  InspectedImage inspection = {
-      .text = *text, .kernels = std::move(kernels), .metadata = std::move(*metadata)};
+  std::ranges::sort(kernels, {}, &KernelDescriptorInfo::descriptor_file_offset);
   for (const ImageEntryFacts &row : facts.entries) {
     const EntryFacts &entry = row.binding;
     const uint64_t descriptor_offset = prepared ? entry.prepared_descriptor_offset : row.key;
     const uint64_t entry_offset =
         prepared ? entry.prepared_entry_offset : entry.original_entry_offset;
-    const std::vector<KernelDescriptorInfo>::const_iterator found = std::ranges::find(
-        inspection.kernels, descriptor_offset, &KernelDescriptorInfo::descriptor_file_offset);
-    if (found == inspection.kernels.end() || found->kernel_name != entry.name) {
+    const std::vector<KernelDescriptorInfo>::const_iterator found = std::ranges::lower_bound(
+        kernels, descriptor_offset, {}, &KernelDescriptorInfo::descriptor_file_offset);
+    if (found == kernels.end() || found->descriptor_file_offset != descriptor_offset ||
+        found->kernel_name != entry.name) {
       return diagnostic.emit() << "artifact entry/symbol does not match facts";
     }
     const KernelDescriptorInfo &kernel = *found;
@@ -343,12 +322,42 @@ FailureOr<InspectedImage> inspect_image(const ImageFacts &facts, std::span<const
     if (!loaded_descriptor) {
       return diagnostic.emit() << "artifact entry/descriptor is not loaded";
     }
+  }
+  return ImageLayout{.text = *text, .kernels = std::move(kernels)};
+}
+
+FailureOr<InspectedImage> inspect_image(const ImageFacts &facts, std::span<const uint8_t> image,
+                                        bool prepared, util::DiagnosticEmitter diagnostic) {
+  if (facts.entries.empty() || facts.entries.size() > kImageEntryLimit)
+    return diagnostic.emit() << "image inventory is outside the inspection profile";
+  FailureOr<ImageLayout> layout = inspect_layout(facts, image, prepared, diagnostic);
+  if (layout.failed())
+    return Result::failure();
+  FailureOr<amdhsa::MetadataDocument> document = amdhsa::MetadataDocument::parse(image);
+  if (document.failed())
+    return diagnostic.emit() << "artifact metadata cannot be parsed";
+  FailureOr<ImageMetadata> indexed =
+      ImageMetadata::index(std::move(document.value()), kImageEntryLimit);
+  if (indexed.failed() || indexed.value().kernel_count() != facts.entries.size())
+    return diagnostic.emit() << "artifact metadata inventory differs from facts";
+  InspectedImage inspection = {.text = layout.value().text,
+                               .kernels = std::move(layout.value().kernels),
+                               .metadata = std::move(indexed.value())};
+  const TargetProfile *target = target_profile(facts.target);
+  for (const ImageEntryFacts &row : facts.entries) {
+    const EntryFacts &entry = row.binding;
+    const uint64_t offset = prepared ? entry.prepared_descriptor_offset : row.key;
+    // inspect_layout verified the name and offset of every row.
+    const KernelDescriptorInfo &kernel = *std::ranges::lower_bound(
+        inspection.kernels, offset, {}, &KernelDescriptorInfo::descriptor_file_offset);
+    const uint32_t kernarg = prepared && row.disposition == EntryDisposition::Selected
+                                 ? kernel.descriptor.kernarg_size
+                                 : entry.original_kernarg_bytes;
     std::string metadata_error;
     const FailureOr<MetadataResources> metadata =
         inspect_metadata(image, kernel, inspection.metadata, &metadata_error,
-                         native_original ? MetadataPolicy::NativeOriginal
-                         : row.disposition == EntryDisposition::Native ? MetadataPolicy::Native
-                                                                       : MetadataPolicy::Selected);
+                         row.disposition == EntryDisposition::Native ? MetadataPolicy::Native
+                                                                     : MetadataPolicy::Selected);
     if (metadata.failed()) {
       return diagnostic.emit() << metadata_error;
     }
@@ -485,22 +494,34 @@ FailureOr<NativeImageInventory> inspect_original_image(std::span<const uint8_t> 
   if (!text) {
     return diagnostic.emit() << "native image has no executable text";
   }
-  const std::vector<KernelDescriptorInfo> kernels =
+  std::vector<KernelDescriptorInfo> kernels =
       scan_kernel_descriptors(original, text->sh_offset, text->sh_size, text_index);
-  const size_t entry_limit = native_original ? kNativeImageEntryLimit : kImageEntryLimit;
-  if (kernels.empty() || kernels.size() > entry_limit) {
+  if (kernels.empty() || (!native_original && kernels.size() > kImageEntryLimit))
     return diagnostic.emit() << usage << " entry inventory is empty or oversized";
-  }
-  const size_t node_limit =
-      native_original ? kNativeMetadataNodeLimit : amdhsa::kDefaultMetadataNodeLimit;
-  FailureOr<amdhsa::MetadataDocument> document =
-      amdhsa::MetadataDocument::parse(original, nullptr, node_limit);
-  if (document.failed()) {
-    return diagnostic.emit() << usage << " metadata cannot be parsed";
-  }
-  FailureOr<ImageMetadata> indexed = ImageMetadata::index(std::move(document.value()), entry_limit);
-  if (indexed.failed()) {
-    return diagnostic.emit() << usage << " metadata kernel inventory is invalid";
+  std::vector<MetadataResources> resources;
+  std::string message;
+  if (native_original) {
+    FailureOr<std::vector<MetadataResources>> native =
+        inspect_native_metadata(original, kernels, message);
+    if (native.failed())
+      return diagnostic.emit() << message;
+    resources = std::move(native.value());
+  } else {
+    FailureOr<amdhsa::MetadataDocument> document = amdhsa::MetadataDocument::parse(original);
+    if (document.failed())
+      return diagnostic.emit() << "preparation metadata cannot be parsed";
+    const FailureOr<ImageMetadata> indexed =
+        ImageMetadata::index(std::move(document.value()), kImageEntryLimit);
+    if (indexed.failed() || indexed.value().kernel_count() != kernels.size())
+      return diagnostic.emit() << "preparation metadata kernel inventory is invalid";
+    resources.reserve(kernels.size());
+    for (const KernelDescriptorInfo &kernel : kernels) {
+      const FailureOr<MetadataResources> metadata =
+          inspect_metadata(original, kernel, indexed.value(), &message, MetadataPolicy::Native);
+      if (metadata.failed())
+        return diagnostic.emit() << message;
+      resources.push_back(metadata.value());
+    }
   }
   ImageFacts bindings;
   bindings.original = {.sha256 = digest(original), .bytes = original.size()};
@@ -510,34 +531,29 @@ FailureOr<NativeImageInventory> inspect_original_image(std::span<const uint8_t> 
   bindings.code_object_abi = *abi;
   bindings.original_text_bytes = text->sh_size;
   bindings.prepared_text_bytes = text->sh_size;
-  const MetadataPolicy policy =
-      native_original ? MetadataPolicy::NativeOriginal : MetadataPolicy::Native;
-  for (const KernelDescriptorInfo &kernel : kernels) {
-    std::string message;
-    const FailureOr<MetadataResources> metadata =
-        inspect_metadata(original, kernel, indexed.value(), &message, policy);
-    if (metadata.failed()) {
-      return diagnostic.emit() << message;
-    }
+  bindings.entries.reserve(kernels.size());
+  for (size_t index = 0; index < kernels.size(); ++index) {
+    const KernelDescriptorInfo &kernel = kernels[index];
+    const MetadataResources &metadata = resources[index];
     ImageEntryFacts entry;
     entry.key = kernel.descriptor_file_offset;
-    entry.original_sgprs = metadata.value().sgprs;
-    entry.original_vgprs = metadata.value().vgprs;
+    entry.original_sgprs = metadata.sgprs;
+    entry.original_vgprs = metadata.vgprs;
     entry.binding = {
         .name = kernel.kernel_name,
         .original_descriptor_offset = entry.key,
         .prepared_descriptor_offset = entry.key,
         .original_entry_offset = kernel.entry_text_offset,
         .prepared_entry_offset = kernel.entry_text_offset,
-        .original_kernarg_bytes = metadata.value().kernarg_bytes,
-        .kernarg_alignment = metadata.value().kernarg_alignment,
+        .original_kernarg_bytes = metadata.kernarg_bytes,
+        .kernarg_alignment = metadata.kernarg_alignment,
         .original_group_bytes = kernel.descriptor.group_segment_fixed_size,
         .prepared_group_bytes = kernel.descriptor.group_segment_fixed_size,
         .original_private_bytes = kernel.descriptor.private_segment_fixed_size,
         .prepared_private_bytes = kernel.descriptor.private_segment_fixed_size,
-        .prepared_sgprs = metadata.value().sgprs,
-        .prepared_vgprs = metadata.value().vgprs,
-        .maximum_workgroup_size = metadata.value().maximum_workgroup_size,
+        .prepared_sgprs = metadata.sgprs,
+        .prepared_vgprs = metadata.vgprs,
+        .maximum_workgroup_size = metadata.maximum_workgroup_size,
         .workgroup_id_scalar =
             RJ_AMDHSA_BITS_GET(kernel.descriptor.compute_pgm_rsrc2,
                                amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X)
@@ -545,12 +561,12 @@ FailureOr<NativeImageInventory> inspect_original_image(std::span<const uint8_t> 
                        ? kWorkgroupIdTtmp9Selector
                        : kernel_descriptor_user_sgpr_count(target->arch, kernel.descriptor))
                 : UINT32_MAX,
-        .required_workgroup_size = metadata.value().required_workgroup_size};
+        .required_workgroup_size = metadata.required_workgroup_size};
     bindings.entries.push_back(std::move(entry));
   }
   std::ranges::sort(bindings.entries, {}, &ImageEntryFacts::key);
-  const FailureOr<InspectedImage> checked =
-      inspect_image(bindings, original, false, diagnostic, mode, std::move(indexed.value()));
+  const FailureOr<ImageLayout> checked =
+      inspect_layout(bindings, original, false, diagnostic, std::move(kernels));
   if (checked.failed()) {
     return Result::failure();
   }

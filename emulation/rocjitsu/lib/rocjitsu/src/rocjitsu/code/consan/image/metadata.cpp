@@ -64,15 +64,8 @@ uint32_t hidden_argument_width(std::string_view kind, uint32_t code_object_abi) 
 }
 
 bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
-           const ImageMetadata &metadata, MetadataResources &resources, MetadataPolicy policy) {
-  const bool native_original = policy == MetadataPolicy::NativeOriginal;
-  const amdhsa::MetadataDocument &document = metadata.document();
-  if (!document.matches_image(image) ||
-      document.node_count() >
-          (native_original ? kNativeMetadataNodeLimit : amdhsa::kDefaultMetadataNodeLimit) ||
-      metadata.kernel_count() > (native_original ? kNativeImageEntryLimit : kImageEntryLimit)) {
-    return false;
-  }
+           const amdhsa::MetadataValue &root, const amdhsa::MetadataValue &entry,
+           MetadataResources &resources, MetadataPolicy policy) {
   Elf64_Ehdr header{};
   if (image.size() < sizeof(header)) {
     return false;
@@ -90,7 +83,6 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
   }
   const uint32_t wave_size = kernel_wavefront_size(target->arch, kernel.descriptor);
   const uint32_t granule = descriptor_vgpr_granularity_for_wavefront(target->arch, wave_size);
-  const amdhsa::MetadataValue &root = document.root();
   const FailureOr<amdhsa::CodeObjectVersion> version =
       amdhsa::inspect_code_object_version(image, root);
   if (version.failed() || !supports_code_object_version(version.value().number)) {
@@ -103,11 +95,6 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
                                              : !matches_target(root, target->name)) {
     return false;
   }
-  const amdhsa::MetadataValue *selected = metadata.find_kernel(kernel.kernel_name);
-  if (selected == nullptr) {
-    return false;
-  }
-  const amdhsa::MetadataValue &entry = *selected;
   if (const amdhsa::MetadataValue *cluster = entry.field(".cluster_dims")) {
     if (cluster->kind != amdhsa::MetadataValue::Kind::Array || cluster->array.size() != 3) {
       return false;
@@ -245,6 +232,38 @@ bool parse(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
 
 } // namespace
 
+FailureOr<std::vector<MetadataResources>>
+inspect_native_metadata(std::span<const uint8_t> image,
+                        std::span<const KernelDescriptorInfo> kernels, std::string &error) {
+  std::map<std::string_view, size_t> pending;
+  for (size_t index = 0; index < kernels.size(); ++index) {
+    if (!pending.emplace(kernels[index].kernel_name, index).second) {
+      error = "duplicate native descriptor name";
+      return Result::failure();
+    }
+  }
+  std::vector<MetadataResources> resources(kernels.size());
+  const auto visit = [&](const amdhsa::MetadataValue &root, const amdhsa::MetadataValue &entry) {
+    const std::map<std::string_view, size_t>::iterator found =
+        pending.find(entry.field(".name")->string);
+    if (found == pending.end()) {
+      error = "native metadata kernel inventory is invalid";
+      return Result::failure();
+    }
+    const size_t index = found->second;
+    if (!parse(image, kernels[index], root, entry, resources[index], MetadataPolicy::Native)) {
+      error = "unsupported or inconsistent AMDHSA metadata/argument ABI for " +
+              kernels[index].kernel_name;
+      return Result::failure();
+    }
+    pending.erase(found);
+    return Result::success();
+  };
+  if (amdhsa::visit_kernel_metadata(image, kernels.size(), visit, &error).failed())
+    return Result::failure();
+  return resources;
+}
+
 FailureOr<ImageMetadata> ImageMetadata::index(amdhsa::MetadataDocument document,
                                               size_t entry_limit) {
   const amdhsa::MetadataValue *kernels = document.root().field("amdhsa.kernels");
@@ -275,14 +294,10 @@ const amdhsa::MetadataValue *ImageMetadata::find_kernel(std::string_view name) c
 FailureOr<MetadataResources> inspect_metadata(std::span<const uint8_t> image,
                                               const KernelDescriptorInfo &kernel,
                                               std::string *error, MetadataPolicy policy) {
-  const bool native_original = policy == MetadataPolicy::NativeOriginal;
-  const size_t node_limit =
-      native_original ? kNativeMetadataNodeLimit : amdhsa::kDefaultMetadataNodeLimit;
-  FailureOr<amdhsa::MetadataDocument> document =
-      amdhsa::MetadataDocument::parse(image, nullptr, node_limit);
+  FailureOr<amdhsa::MetadataDocument> document = amdhsa::MetadataDocument::parse(image);
   if (document.succeeded()) {
-    const FailureOr<ImageMetadata> metadata = ImageMetadata::index(
-        std::move(document.value()), native_original ? kNativeImageEntryLimit : kImageEntryLimit);
+    const FailureOr<ImageMetadata> metadata =
+        ImageMetadata::index(std::move(document.value()), kImageEntryLimit);
     if (metadata.succeeded()) {
       return inspect_metadata(image, kernel, metadata.value(), error, policy);
     }
@@ -298,7 +313,15 @@ FailureOr<MetadataResources> inspect_metadata(std::span<const uint8_t> image,
                                               const ImageMetadata &metadata, std::string *error,
                                               MetadataPolicy policy) {
   MetadataResources resources;
-  if (!parse(image, kernel, metadata, resources, policy)) {
+  const amdhsa::MetadataDocument &document = metadata.document();
+  if (!document.matches_image(image) || document.node_count() > amdhsa::kDefaultMetadataNodeLimit ||
+      metadata.kernel_count() > kImageEntryLimit) {
+    if (error != nullptr)
+      *error = "metadata belongs to another image or exceeds the artifact budget";
+    return Result::failure();
+  }
+  const amdhsa::MetadataValue *entry = metadata.find_kernel(kernel.kernel_name);
+  if (entry == nullptr || !parse(image, kernel, document.root(), *entry, resources, policy)) {
     if (error != nullptr) {
       *error = "unsupported or inconsistent AMDHSA metadata/argument ABI for " + kernel.kernel_name;
     }

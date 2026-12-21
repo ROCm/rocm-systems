@@ -17,9 +17,8 @@ struct LoadedArtifact {
 /// @brief Original bindings for one admitted native image.
 /// @details This inventory has no selected manifests or detector coverage and
 /// cannot be published as a prepared artifact or selected-execution capture.
-/// Native loading admits up to 4096 entries and 262144 metadata nodes using
-/// the same supported versions and concrete targets as prepared images.
-/// Prepared artifact limits remain independent.
+/// Native loading validates metadata one kernel at a time. Preparation and
+/// verification retain the whole document and enforce the artifact limits.
 struct NativeImageInventory {
   ImageIdentity identity;
   uint32_t target = 0;

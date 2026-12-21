@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <span>
@@ -52,6 +53,19 @@ public:
 [[nodiscard]] FailureOr<CodeObjectVersion>
 inspect_code_object_version(std::span<const uint8_t> image, const MetadataValue &root,
                             std::string *error = nullptr);
+
+using KernelMetadataVisitor =
+    std::function<Result(const MetadataValue &root, const MetadataValue &entry)>;
+
+/// @brief Visit a nonempty AMDHSA kernel array in order, one named map at a time.
+/// @details Only amdhsa.version and amdhsa.target are retained in the root.
+/// The retained root and each kernel independently use the default node
+/// budget. References expire after the callback. Strings borrow the immutable
+/// image. The caller checks name uniqueness and must discard
+/// partial results if parsing or a callback fails.
+[[nodiscard]] Result visit_kernel_metadata(std::span<const uint8_t> image, size_t expected_kernels,
+                                           const KernelMetadataVisitor &visitor,
+                                           std::string *error = nullptr);
 
 /// @brief Parsed AMDHSA note whose container nodes own their storage.
 /// @details Payload and string views borrow the image, which must remain alive

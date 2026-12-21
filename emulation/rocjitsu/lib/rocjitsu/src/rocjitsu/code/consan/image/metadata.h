@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace rocjitsu::consan {
 
@@ -27,10 +28,14 @@ struct MetadataResources {
   bool uses_dynamic_stack = false;
 };
 
-inline constexpr uint32_t kNativeImageEntryLimit = 4096;
-inline constexpr size_t kNativeMetadataNodeLimit = 262144;
+enum class MetadataPolicy { Selected, Native };
 
-enum class MetadataPolicy { Selected, Native, NativeOriginal };
+/// @brief Validate an original image one record at a time in descriptor order.
+/// @details Kernel names join the independent descriptor and metadata orders.
+/// Only the resulting ABI resources survive the visit.
+[[nodiscard]] FailureOr<std::vector<MetadataResources>>
+inspect_native_metadata(std::span<const uint8_t> image,
+                        std::span<const KernelDescriptorInfo> kernels, std::string &error);
 
 /// @brief A parsed AMDHSA note with a validated index of its kernel names.
 /// @details Name views borrow the immutable image. Array indices stay valid
@@ -55,8 +60,8 @@ inspect_metadata(std::span<const uint8_t> image, const KernelDescriptorInfo &ker
                  std::string *error = nullptr, MetadataPolicy policy = MetadataPolicy::Selected);
 
 /// @brief Reuse indexed metadata parsed from exactly this immutable image span.
-/// @details The image must remain alive and at the same address. NativeOriginal
-/// applies the native-loading budgets. Native siblings use the artifact budgets.
+/// @details The image must remain alive and at the same address. All indexed
+/// metadata, including native siblings, uses the artifact budgets.
 [[nodiscard]] FailureOr<MetadataResources>
 inspect_metadata(std::span<const uint8_t> image, const KernelDescriptorInfo &kernel,
                  const ImageMetadata &metadata, std::string *error = nullptr,
