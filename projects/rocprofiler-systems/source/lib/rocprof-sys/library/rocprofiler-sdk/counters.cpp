@@ -119,7 +119,7 @@ counter_event::operator()(const std::string& track_name, timing_interval _timing
         const std::string call_stack      = "{}";
         const std::string line_info       = "{}";
         const size_t      agent_handle    = record.record_counter.agent_id.handle;
-        const size_t      value           = record.record_counter.counter_value;
+        const double      value           = record.record_counter.counter_value;
 
         auto const agent = get_agent_manager_instance().get_agent_by_handle(agent_handle);
 
@@ -129,8 +129,7 @@ counter_event::operator()(const std::string& track_name, timing_interval _timing
             track_name, _timing.start, event_metadata, stack_id, parent_stack_id,
             correlation_id, call_stack, line_info,
             static_cast<std::uint32_t>(agent.device_type_index),
-            static_cast<std::uint8_t>(agent.type), track_name, static_cast<double>(value),
-            std::nullopt });
+            static_cast<std::uint8_t>(agent.type), track_name, value, std::nullopt });
 
         trace_cache::get_buffer_storage().store(trace_cache::pmc_event_with_sample{
             static_cast<size_t>(
