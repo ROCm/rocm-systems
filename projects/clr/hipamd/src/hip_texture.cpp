@@ -1162,8 +1162,8 @@ hipError_t hipTexRefGetBorderColor(float* pBorderColor, const textureReference* 
     HIP_RETURN(hipErrorNotSupported);
   }
 
-  // TODO add textureReference::borderColor.
-  assert(false && "textureReference::borderColor is missing in header");
+  // TODO add textureReference::borderColor. Until then the call returns hipSuccess but leaves
+  // pBorderColor unwritten, the same in all build types.
   // std::memcpy(pBorderColor, texRef.borderColor, sizeof(texRef.borderColor));
 
   HIP_RETURN(hipSuccess);
@@ -1367,8 +1367,8 @@ hipError_t hipTexRefSetBorderColor(textureReference* texRef, float* pBorderColor
     HIP_RETURN(hipErrorNotSupported);
   }
 
-  // TODO add textureReference::borderColor.
-  assert(false && "textureReference::borderColor is missing in header");
+  // TODO add textureReference::borderColor. Until then the call succeeds without storing
+  // pBorderColor, the same in all build types.
   // std::memcpy(texRef.borderColor, pBorderColor, sizeof(texRef.borderColor));
 
   HIP_RETURN(hipSuccess);

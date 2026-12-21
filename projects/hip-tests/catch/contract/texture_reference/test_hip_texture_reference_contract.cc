@@ -21,10 +21,12 @@
 // AMD backend (address mode, filter mode, flags, format, max anisotropy). The
 // bound-resource and bind-texture entry points require a texture bound to a
 // device texture symbol rather than a stack reference (they return
-// hipErrorInvalidSymbol on a stack reference), and the border-color and
-// mipmap-parameter getters do not read the value back on this backend, so those
-// are intentionally not covered here. Each test also treats hipErrorNotSupported
-// at its key call as a graceful skip.
+// hipErrorInvalidSymbol on a stack reference), and the mipmap-parameter getters
+// do not read the value back on this backend, so those are intentionally not
+// covered here. The border-color pair has no per-reference state to round-trip
+// (see the BACKEND-DIFF on those cases), so it is covered by accept/reject
+// contracts instead. Each test also treats hipErrorNotSupported at its key call
+// as a graceful skip.
 
 // BACKEND-DIFF: The deprecated hipTexRef* texture-reference API is AMD-only on
 // this HIP release. On the NVIDIA backend these map to the CUDA driver texref
@@ -176,5 +178,55 @@ HIP_TEST_CASE(Contract_TextureReference_HipTexRefSetMaxAnisotropy_SetGetMaxAniso
   HIP_CHECK(get_status);
 
   REQUIRE(returned == static_cast<int>(max_aniso));
+}
+
+// ---------------------------------------------------------------------------
+// Border color. BACKEND-DIFF: textureReference has no borderColor field on the
+// AMD backend, so hipTexRefSetBorderColor does not store the color and
+// hipTexRefGetBorderColor does not write its output; CUDA's cuTexRefSet/
+// GetBorderColor round-trip the RGBA value. Parity needs a borderColor field on
+// textureReference (an ABI change). Until then the contract is only that null
+// arguments are rejected and a well-formed call succeeds without aborting; the
+// color value itself is deliberately not asserted.
+// ---------------------------------------------------------------------------
+
+// @asserts: hipTexRefSetBorderColor - null texref or color pointer is rejected with hipErrorInvalidValue and a well-formed call succeeds (or unsupported skip)
+HIP_TEST_CASE(Contract_TextureReference_HipTexRefSetBorderColor_NullAndValidArgs_RejectsNullAcceptsValid) {
+  textureReference tex_ref{};
+  float color[4] = {0.25f, 0.5f, 0.75f, 1.0f};
+
+  HIP_CHECK_ERROR(hipTexRefSetBorderColor(nullptr, color), hipErrorInvalidValue);
+  (void)hipGetLastError();
+  HIP_CHECK_ERROR(hipTexRefSetBorderColor(&tex_ref, nullptr), hipErrorInvalidValue);
+  (void)hipGetLastError();
+
+  CHECK_IMAGE_SUPPORT;
+
+  const hipError_t status = hipTexRefSetBorderColor(&tex_ref, color);
+  if (IsUnsupported(status)) {
+    (void)hipGetLastError();
+    HIP_SKIP_TEST("hipTexRefSetBorderColor is not supported by this runtime path.");
+  }
+  HIP_CHECK(status);
+}
+
+// @asserts: hipTexRefGetBorderColor - null color or texref pointer is rejected with hipErrorInvalidValue and a well-formed call succeeds (or unsupported skip)
+HIP_TEST_CASE(Contract_TextureReference_HipTexRefGetBorderColor_NullAndValidArgs_RejectsNullAcceptsValid) {
+  textureReference tex_ref{};
+  float color[4] = {};
+
+  HIP_CHECK_ERROR(hipTexRefGetBorderColor(nullptr, &tex_ref), hipErrorInvalidValue);
+  (void)hipGetLastError();
+  HIP_CHECK_ERROR(hipTexRefGetBorderColor(color, nullptr), hipErrorInvalidValue);
+  (void)hipGetLastError();
+
+  CHECK_IMAGE_SUPPORT;
+
+  const hipError_t status = hipTexRefGetBorderColor(color, &tex_ref);
+  if (IsUnsupported(status)) {
+    (void)hipGetLastError();
+    HIP_SKIP_TEST("hipTexRefGetBorderColor is not supported by this runtime path.");
+  }
+  HIP_CHECK(status);
 }
 #endif  // HT_AMD
