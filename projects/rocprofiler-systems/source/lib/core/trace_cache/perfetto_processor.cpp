@@ -408,7 +408,7 @@ emit_xgmi_metrics(std::uint32_t device_id, size_t ts,
     emit_gpu_scalar<amd_smi_xgmi_link_width_track>(device_id, ts, true, "XGMI Link Width",
                                                    "lanes", m.xgmi.link.width);
     emit_gpu_scalar<amd_smi_xgmi_link_speed_track>(device_id, ts, true, "XGMI Link Speed",
-                                                   "Mbps", m.xgmi.link.speed);
+                                                   "Gbps", m.xgmi.link.speed);
 
     for(size_t link = 0; link < m.xgmi.data_acc.read.size(); ++link)
     {
@@ -453,7 +453,7 @@ emit_pcie_metrics(std::uint32_t device_id, size_t ts,
     emit_gpu_scalar<amd_smi_pcie_link_width_track>(device_id, ts, true, "PCIe Link Width",
                                                    "lanes", m.pcie.link.width);
     emit_gpu_scalar<amd_smi_pcie_link_speed_track>(device_id, ts, true, "PCIe Link Speed",
-                                                   "MT/s", m.pcie.link.speed);
+                                                   "0.1 GT/s", m.pcie.link.speed);
     emit_gpu_scalar<amd_smi_pcie_bandwidth_acc_track>(
         device_id, ts, true, "PCIe Bandwidth Acc", "bytes", m.pcie.bandwidth.acc);
     emit_gpu_scalar<amd_smi_pcie_bandwidth_inst_track>(
