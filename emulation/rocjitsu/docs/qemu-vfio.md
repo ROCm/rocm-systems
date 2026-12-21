@@ -177,6 +177,43 @@ AMDGPU can reuse that page after initialization. Reset the PCI function
 before rebinding the driver. A function reset or VFIO disconnect restores
 the image and the posted bit.
 
+### Load an offline Iris environment
+
+Keep large userspace packages outside the initramfs. The guest launcher can
+attach one regular file as a read-only raw virtio disk. For example, build a
+SquashFS image of a Linux root with ROCm, PyTorch, Triton, TritonBLAS, Iris
+and the patched XIO wheel installed. Include the compiler and its internal
+executables, such as GCC's `cc1`, for Triton's first launch.
+
+```bash
+mksquashfs "$iris_root" "$work/iris.sq" -noappend
+```
+
+Add `--read-only-disk "$work/iris.sq" --tcg-cpu max` to the
+[gfx950 guest command](gfx950-vfio.md#run-the-stock-driver-guest). The `max`
+CPU model exposes additional instructions used by PyTorch. The default TCG
+model remains `qemu64`. KVM uses the host CPU model with either setting.
+
+The kernel needs virtio block and SquashFS support. After loading the driver
+in the guest's `/init`, mount the disk and use writable space for the JIT
+cache. The example assumes the root contains the mount points below and a
+workload entry point at `/work/run`.
+
+```sh
+ip link set lo up
+mkdir -p /runtime
+mount -t squashfs -o ro /dev/vda /runtime
+for dir in /proc /sys /dev /dev/shm; do
+  mount -o bind "$dir" "/runtime$dir"
+done
+mount -t tmpfs tmpfs /runtime/tmp
+HOME=/tmp TRITON_CACHE_DIR=/tmp/triton chroot /runtime /bin/sh /work/run
+```
+
+Size guest RAM, the per-GPU VRAM aperture and `amdgpu.vramlimit` for the
+workload. The peer probe uses much less memory than a Python worker per GPU.
+Set `--expect-log` to a marker emitted after all ranks verify their results.
+
 ## GPU VM hardware path
 
 The guest uses the selected AMDGPU and AMDKFD driver with the ordinary GFXHUB,
