@@ -35,6 +35,23 @@
 
 class UBR_AllReduce : public RegistrationTestBase {};
 
+TEST_F(UBR_AllReduce, StreamFailureOnOneRankCleansUpAllRanks)
+{
+    SKIP_UNLESS_MPI_PREREQS(2);
+
+    // Only rank 1 passes invalid flags. Its peers must release their successful streams too.
+    if(MPIEnvironment::world_rank == 1)
+    {
+        test_stream_flags_ = ~0u;
+    }
+    const ncclResult_t result = createTestCommunicator();
+    if(MPIEnvironment::world_rank == 1) (void)hipGetLastError();
+
+    ASSERT_MPI_EQ(ncclUnhandledCudaError, result);
+    ASSERT_MPI_EQ(nullptr, getActiveCommunicator());
+    ASSERT_MPI_EQ(nullptr, getActiveStream());
+}
+
 TEST_F(UBR_AllReduce, OutOfPlace_MultiNode)
 {
     ASSERT_MPI_HELPER(setupMultiNode(RegTestConfig::MIN_RANKS_DEFAULT));
