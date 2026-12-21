@@ -2833,12 +2833,15 @@ bool Instrumentor::ensure_liveness_built(uint8_t wave_size,
       }
     }
   }
+  // Bank admission must see the same reachable calls as the bank analysis.
+  liveness_scope_has_call_ = false;
   for (const BasicBlock *block : scope) {
     if (!block->call_edges().empty() || block->has_implicit_terminator() ||
         block->successor_issue() != BasicBlock::SuccessorIssue::None) {
       can_analyze_exec = false;
     }
     for (const Instruction &inst : block->instructions()) {
+      liveness_scope_has_call_ |= (inst.flags() & INDIRECT_CALL) != 0;
       if (is_control_flow_transfer(inst) && !is_program_path_terminator(inst) &&
           !inst.branch_offset_bytes()) {
         can_analyze_exec = false;
@@ -3340,12 +3343,6 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
           : nullptr;
   if (has_probe_requests && arch_ == rocjitsu::IsaFamily::Cdna5 && out.wave_size) {
     if (out.kernels.size() == 1) {
-      bool has_call = false;
-      for (const std::unique_ptr<BasicBlock> &block : blocks_) {
-        for (const Instruction &instruction : block->instructions()) {
-          has_call |= (instruction.flags() & INDIRECT_CALL) != 0;
-        }
-      }
       // A validated single local return is already represented by liveness's scoped
       // call and return edges. The callee must also preserve the bank state.
       const bool preserves_banks =
@@ -3365,7 +3362,7 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
       // A proven scope may contain local leaf calls. Query the actual scoped
       // bank transfer at every anchor; this proves zero rather than assuming
       // that callees preserve it or start/return with zero banks.
-      if (!has_call || preserves_banks || qualified_boundary_calls) {
+      if (!liveness_scope_has_call_ || preserves_banks || qualified_boundary_calls) {
         bool bank_analysis_failed = false;
         const bool zero = std::ranges::all_of(requests, [&](const InstrumentationPoint &point) {
           if (!point.probe_obj) {

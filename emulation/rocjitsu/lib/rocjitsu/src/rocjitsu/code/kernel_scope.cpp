@@ -1050,6 +1050,7 @@ std::optional<uint16_t> pc_flow_return_pair(const Instruction *inst) {
 struct PcFlowLeaf {
   std::unordered_set<const BasicBlock *> blocks;
   std::vector<const BasicBlock *> returns;
+  RegisterSet may_defs;
 };
 
 } // namespace
@@ -1251,6 +1252,7 @@ Result qualify_closed_kernel_pc_flow(std::span<BasicBlock *const> scope, const B
           bool closed = !part->has_implicit_terminator() && part->call_edges().empty();
           for (const Instruction &inst : part->instructions()) {
             const InstDefUse effects(inst, 32);
+            leaf.may_defs |= effects.defs;
             if (effects.defs.intersects({RegClass::SGPR, call.return_sreg, 2}) ||
                 (inst.flags() & (INDIRECT_CALL | RELATIVE_SGPR_SOURCE | RELATIVE_SGPR_DESTINATION)))
               closed = false;
@@ -1298,19 +1300,38 @@ Result qualify_closed_kernel_pc_flow(std::span<BasicBlock *const> scope, const B
   if (consumed_builders.size() != builders.size())
     return reject("get-PC materialization has no qualified control consumer", entry.start_offset());
 
-  // A callee cannot also be reached as ordinary main-kernel code: that path
-  // would enter its return instruction without the call's hardware link seed.
-  std::unordered_set<const BasicBlock *> ordinary_reachable;
+  // Discovery follows the caller's continuation without executing the leaf.
+  // A recovered target must survive every intervening call on every path.
+  // Apply each leaf's possible writes at its own call site so a shared return
+  // cannot transfer one caller's register state to another continuation.
+  std::unordered_map<const BasicBlock *, RegisterSet> available_on_entry;
+  available_on_entry.emplace(&entry, RegisterSet{});
   std::vector<const BasicBlock *> pending{&entry};
   while (!pending.empty()) {
     const BasicBlock *block = pending.back();
     pending.pop_back();
-    if (!ordinary_reachable.insert(block).second)
-      continue;
     if (leaf_blocks.contains(block))
       return reject("callee is reachable without its call link", block->start_offset());
-    for (const BasicBlock *successor : block->successors())
-      pending.push_back(successor);
+
+    // Each qualified builder finishes in its own block before the transfer.
+    RegisterSet available = available_on_entry.at(block);
+    for (const PcAddressBuilder &builder : block->static_pc_address_builders())
+      available.expand({RegClass::SGPR, builder.source_sreg, 2});
+    const Instruction *term = block->terminator();
+    if (control_reads.contains(term) && !(control_reads.at(term) - available).none())
+      return reject("computed target lacks a preserved or rebuilt PC pair", term->src_loc());
+    for (const BasicBlock::CallEdge &call : block->call_edges()) {
+      available.erase({RegClass::SGPR, call.return_sreg, 2});
+      available -= leaves.at({call.callee->start_offset(), call.return_sreg}).may_defs;
+    }
+    for (const BasicBlock *successor : block->successors()) {
+      auto [found, inserted] = available_on_entry.try_emplace(successor, available);
+      const RegisterSet merged = found->second & available;
+      if (inserted || merged != found->second) {
+        found->second = merged;
+        pending.push_back(successor);
+      }
+    }
   }
   for (const BasicBlock *block : scope) {
     const Instruction *term = block->terminator();
@@ -1332,7 +1353,7 @@ Result qualify_closed_kernel_pc_flow(std::span<BasicBlock *const> scope, const B
   // so no code-derived value can move to an untracked register or memory slot.
   std::unordered_map<const BasicBlock *, RegisterSet> incoming;
   incoming.emplace(&entry, RegisterSet{});
-  pending = {&entry};
+  pending.push_back(&entry);
   while (!pending.empty()) {
     const BasicBlock *block = pending.back();
     pending.pop_back();

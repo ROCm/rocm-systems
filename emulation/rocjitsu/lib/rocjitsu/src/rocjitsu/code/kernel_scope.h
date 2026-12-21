@@ -161,7 +161,8 @@ private:
 /// @brief Prove bounded local computed control flow without relocating original text.
 /// @details Initial support is gfx1250 get-PC literal chains and acyclic leaf swap-PC calls.
 /// Every computed target must be complete and in-scope; each callee path returns through its
-/// unchanged hardware link. A per-word SGPR proof rejects code-address and link data escapes.
+/// unchanged hardware link. A target pair that a leaf may overwrite must be rebuilt before
+/// reuse. A per-word SGPR proof rejects code-address and link data escapes.
 /// This is a whole-scope proof, not permission to move PC-relative instructions or instrument
 /// arbitrary interior sites. Callers retain hardware-owner and instrumentation-point checks.
 [[nodiscard]] Result qualify_closed_kernel_pc_flow(std::span<BasicBlock *const> scope,
