@@ -65,6 +65,14 @@ class Gates {
   }
   bool Started(int i) { return flag(kStreams + i) != 0; }
   bool Done(int i) { return flag(2 * kStreams + i) != 0; }
+  bool AllDone() {
+    bool done = true;
+    for (int i = 0; i < kStreams; ++i) {
+      done = done && Done(i);
+    }
+    return done;
+  }
+  hipStream_t stream(int i) { return streams_[i]; }
 
  private:
   volatile int& flag(int i) { return flags_.host_ptr()[i]; }
@@ -142,7 +150,8 @@ void CheckSyncSkipsLaterWork(const SyncFn& sync) {
 // Checks that a call which synchronizes all streams of the device waits for every stream that
 // has work when it starts. One round per stream r: a gate kernel holds each stream, thread F
 // calls sync, then the gates are released one by one, 20 ms apart, gate r last. F must still be
-// waiting before each release, and every gate kernel must have finished when F returns. The
+// waiting before each release, and F reads every gate's done flag right after the call returns:
+// all must be set. The
 // order in which the runtime waits for the streams is up to it, so every stream takes a turn as
 // the last one. The gates need not run at the same time (two streams may share a hardware
 // queue): a gate released before it starts ends as soon as it starts.
@@ -158,8 +167,10 @@ void CheckSyncWaitsForAllBusyStreams(const SyncFn& sync) {
 
     std::atomic<bool> f_done{false};
     hipError_t f_status = hipSuccess;
+    bool all_gates_done = false;
     std::thread f([&] {
       f_status = sync(r);
+      all_gates_done = gates.AllDone();
       f_done = true;
     });
     std::this_thread::sleep_for(100ms);  // F enters the call
@@ -172,16 +183,73 @@ void CheckSyncWaitsForAllBusyStreams(const SyncFn& sync) {
       std::this_thread::sleep_for(20ms);
     }
     const bool returned = WaitFor([&] { return f_done.load(); });
-    bool all_gates_done = true;
-    for (int i = 0; i < kStreams; ++i) {
-      all_gates_done = all_gates_done && gates.Done(i);
-    }
     gates.ReleaseAll();
     f.join();
     HIP_CHECK(f_status);
     HIP_CHECK(hipDeviceSynchronize());
     CHECK(waited_before_each_release);
     REQUIRE(returned);
+    CHECK(all_gates_done);
+  }
+}
+
+// Checks that other threads can synchronize the same streams while a call which synchronizes all
+// streams of the device waits for them. One round per stream: a gate kernel holds each stream and
+// thread F calls sync. 100 ms later F has taken every stream's tail (with direct dispatch, a
+// marker whose CPU wait is left to the first thread that waits for it). Thread G then calls
+// hipDeviceSynchronize and one thread per stream calls hipStreamSynchronize on it, so several
+// threads wait for the same tails. 100 ms later none of them may have returned, since every gate
+// is still closed; then all gates are released. Every call must succeed, and F must see every
+// gate's done flag set when its call returns.
+void CheckConcurrentSyncsOfSameStreams(const SyncFn& sync) {
+  Gates gates;
+  for (int round = 0; round < kStreams; ++round) {
+    INFO("round " << round);
+    gates.Reset();
+    for (int i = 0; i < kStreams; ++i) {
+      gates.Launch(i);
+    }
+    HIP_CHECK(hipGetLastError());
+
+    std::atomic<int> returned{0};
+    hipError_t f_status = hipSuccess;
+    bool all_gates_done = false;
+    std::thread f([&] {
+      f_status = sync(round);
+      all_gates_done = gates.AllDone();
+      ++returned;
+    });
+    std::this_thread::sleep_for(100ms);  // F takes the tails
+
+    hipError_t g_status = hipSuccess;
+    std::thread g([&] {
+      g_status = hipDeviceSynchronize();
+      ++returned;
+    });
+    std::vector<hipError_t> s_status(kStreams, hipSuccess);
+    std::vector<std::thread> s;
+    for (int i = 0; i < kStreams; ++i) {
+      s.emplace_back([&, i] {
+        s_status[i] = hipStreamSynchronize(gates.stream(i));
+        ++returned;
+      });
+    }
+    std::this_thread::sleep_for(100ms);  // G and the stream threads wait for the same tails
+    const bool none_returned_early = (returned == 0);
+    gates.ReleaseAll();
+
+    f.join();
+    g.join();
+    for (auto& t : s) {
+      t.join();
+    }
+    HIP_CHECK(f_status);
+    HIP_CHECK(g_status);
+    for (int i = 0; i < kStreams; ++i) {
+      HIP_CHECK(s_status[i]);
+    }
+    HIP_CHECK(hipDeviceSynchronize());
+    CHECK(none_returned_early);
     CHECK(all_gates_done);
   }
 }
@@ -283,6 +351,22 @@ HIP_TEST_CASE(Unit_hipDeviceSynchronize_WaitsForAllBusyStreams) {
 }
 
 /**
+ * Test Description
+ * ------------------------
+ *  - Other threads can synchronize the device and each stream while hipDeviceSynchronize waits for
+ *    the same streams; every call succeeds and returns after the work submitted before it.
+ * Test source
+ * ------------------------
+ *  - unit/synchronization/device_wide_sync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipDeviceSynchronize_ConcurrentSyncsOfSameStreams) {
+  CheckConcurrentSyncsOfSameStreams([](int) { return hipDeviceSynchronize(); });
+}
+
+/**
  * End doxygen group hipDeviceSynchronize.
  * @}
  */
@@ -370,6 +454,24 @@ HIP_TEST_CASE(Unit_hipFree_WaitsForAllBusyStreams) {
   // One buffer per call: the check makes one call per stream
   Buffers buffers(Buffers::Kind::kDevice, kStreams);
   CheckSyncWaitsForAllBusyStreams([&](int call) { return buffers.Release(call); });
+}
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Other threads can synchronize the device and each stream while hipFree waits for
+ *    the same streams; every call succeeds and returns after the work submitted before it.
+ * Test source
+ * ------------------------
+ *  - unit/synchronization/device_wide_sync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.19
+ */
+HIP_TEST_CASE(Unit_hipFree_ConcurrentSyncsOfSameStreams) {
+  // One buffer per call: the check makes one call per stream
+  Buffers buffers(Buffers::Kind::kDevice, kStreams);
+  CheckConcurrentSyncsOfSameStreams([&](int call) { return buffers.Release(call); });
 }
 
 /**

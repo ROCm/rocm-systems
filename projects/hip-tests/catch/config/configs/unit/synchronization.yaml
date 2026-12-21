@@ -39,3 +39,9 @@ synchronization:
   Unit_hipHostUnregister_WaitsForAllBusyStreams:
     <<: *level_default
     tags: [synchronization, P1]
+  Unit_hipDeviceSynchronize_ConcurrentSyncsOfSameStreams:
+    <<: *level_default
+    tags: [synchronization, P1]
+  Unit_hipFree_ConcurrentSyncsOfSameStreams:
+    <<: *level_default
+    tags: [synchronization, P1]
