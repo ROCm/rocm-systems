@@ -23,11 +23,7 @@ services:
       - ${MODELS_HOST}:/models
       - ${RESULTS_HOST}:/results
       - ${CACHE_HOST}:/root/.cache
-      - sglang-aiter-jit:/opt/aiter/aiter/jit
     tty: true
     stdin_open: true
     cap_add:
       - SYS_PTRACE
-
-volumes:
-  sglang-aiter-jit:
