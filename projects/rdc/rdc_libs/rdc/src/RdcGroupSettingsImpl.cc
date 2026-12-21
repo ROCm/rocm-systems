@@ -149,10 +149,13 @@ rdc_status_t RdcGroupSettingsImpl::rdc_group_gpu_add(rdc_gpu_group_t groupId, ui
       }
     }
   } else if (!unavailable_instance) {
+    // A GPU that is not partitioned has one partition, partition instance 0, which a group takes
+    // as it takes the instances of a GPU with several partitions.
     if ((entity_info.entity_role != RDC_DEVICE_ROLE_PHYSICAL) &&
-        (entity_info.device_type == RDC_DEVICE_TYPE_GPU)) {
-      RDC_LOG(RDC_INFO, "GPU " << entity_info.device_index << "." << entity_info.device_type
-                               << " is not partitionable, but a partition instance was provided.");
+        (entity_info.device_type == RDC_DEVICE_TYPE_GPU) && (entity_info.instance_index != 0)) {
+      RDC_LOG(RDC_INFO, "GPU " << entity_info.device_index
+                               << " has one partition, but partition instance "
+                               << entity_info.instance_index << " was provided.");
       return RDC_ST_BAD_PARAMETER;
     }
   }

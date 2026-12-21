@@ -61,6 +61,8 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Resolved Issues
 
+- **`rdc_group_gpu_add()` accepts partition instance 0 of a GPU with one partition**, such as `g0.0` of a GPU in SPX mode or of a GPU that cannot be partitioned. It returned `RDC_ST_BAD_PARAMETER`.
+
 - **`rdci diag` runs its Compute Queue and System memory checks on gfx11 and gfx12 GPUs**, such as the Radeon RX 7000 and 9000 series and the Radeon AI PRO R9700.
   - RDC shipped no GPU kernels for these GPUs, so both checks were skipped and `rdc_diagnostic_run()` and `rdc_test_case_run()` still returned `RDC_ST_OK`.
 

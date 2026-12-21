@@ -2308,7 +2308,8 @@ rdc_status_t rdc_instance_profile_get(rdc_handle_t p_rdc_handle, uint32_t entity
  * is 1. A partitioned GPU that is listed once counts its partitions. For a
  * partition instance index (::RDC_DEVICE_ROLE_PARTITION_INSTANCE), whose
  * device_index numbers the physical GPUs (sockets) rather than the listed ones,
- * the count is the number of partitions of that physical GPU.
+ * the count is the number of partitions of that physical GPU. A GPU that is not
+ * partitioned, in SPX mode or without partition support, counts 1.
  * ::RDC_FI_GPU_PARTITION_COUNT reports the partition count of the physical GPU
  * of any GPU index.
  *
