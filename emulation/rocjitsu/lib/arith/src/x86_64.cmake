@@ -75,7 +75,9 @@ set(rj_arith_x86_64_v3_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/compare/x86_64/integer_compare_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/dot/x86_64/dot2_exact_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/dot/x86_64/dot2_x86_64_v3.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/dot/x86_64/fp8_dot_exact_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/dot/x86_64/fp8_dot_x86_64_v3.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/dot/x86_64/half_dot_exact_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/dot/x86_64/half_dot_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/dot/x86_64/integer_dot_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/fp/x86_64/binary_x86_64_v3.cpp
@@ -101,6 +103,8 @@ set(rj_arith_x86_64_v3_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/fp/x86_64/mixed_fma_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/fp/x86_64/packed_fma_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/fp/x86_64/packed_bf16_x86_64_v3.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/graphics/x86_64/image_lod_x86_64_v3.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/graphics/x86_64/bvh_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/graphics/x86_64/cube_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/graphics/x86_64/interp16_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/graphics/x86_64/interp32_x86_64_v3.cpp
@@ -124,7 +128,7 @@ set(rj_arith_x86_64_v3_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/integer/x86_64/sad_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/integer/x86_64/shift_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/register/x86_64/cndmask_x86_64_v3.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/half_unary_exact_x86_64_v3.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/half_trans_exact_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/half_trig_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/half_unary_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/rcp_exact_x86_64_v3.cpp
@@ -133,6 +137,7 @@ set(rj_arith_x86_64_v3_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/trans_f64_exact_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/trig_exact_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/exp_exact_x86_64_v3.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/log_exact_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/trig_preop_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/cdna_preop_x86_64_v3.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/trig_x86_64_v3.cpp
@@ -200,7 +205,9 @@ set(rj_arith_x86_64_v4_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/compare/x86_64/integer_compare_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/dot/x86_64/dot2_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/dot/x86_64/dot2_exact_x86_64_v4.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/dot/x86_64/fp8_dot_exact_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/dot/x86_64/fp8_dot_x86_64_v4.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/dot/x86_64/half_dot_exact_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/dot/x86_64/half_dot_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/fp/x86_64/binary_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/fp/x86_64/fp64_x86_64_v4.cpp
@@ -223,8 +230,11 @@ set(rj_arith_x86_64_v4_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/fp/x86_64/ldexp_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/fp/x86_64/mixed_mad_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/fp/x86_64/mixed_fma_x86_64_v4.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/graphics/x86_64/bvh_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/graphics/x86_64/cube_x86_64_v4.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/graphics/x86_64/interp16_loose_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/graphics/x86_64/interp32_x86_64_v4.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/graphics/x86_64/interp_gfx10_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/graphics/x86_64/mullit_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/integer/x86_64/bit_count_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/integer/x86_64/bitfield_x86_64_v4.cpp
@@ -247,10 +257,12 @@ set(rj_arith_x86_64_v4_sources
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/half_unary_loose_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/half_trig_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/half_unary_exact_x86_64_v4.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/half_trans_exact_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/rcp_exact_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/unary_loose_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/root_exact_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/exp_exact_x86_64_v4.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/log_exact_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/round_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/fract_x86_64_v4.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/math/x86_64/frexp_mant_x86_64_v4.cpp

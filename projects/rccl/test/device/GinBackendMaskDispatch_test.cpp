@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 #include <vector>
 
 #include "DeviceTestBase.hpp"
@@ -180,6 +181,110 @@ __global__ void kernelOneBitMaskCall(PutRecord* records) {
                               /*required=*/cuda::thread_scope_device, /*given=*/cuda::thread_scope_device);
 }
 
+struct DispatchContractRecord {
+  int calls[kNumSlots];
+  int value;
+  int returnedValue;
+  bool referenceMatches;
+  bool constReferenceMatches;
+  bool forwardedReferencesMatch;
+};
+
+struct NoncopyableDispatchArg {
+  int value;
+  __device__ explicit NoncopyableDispatchArg(int initial) : value(initial) {}
+  NoncopyableDispatchArg(const NoncopyableDispatchArg&) = delete;
+  NoncopyableDispatchArg& operator=(const NoncopyableDispatchArg&) = delete;
+};
+
+template <ncclNetDeviceType backend>
+struct DispatchValueStub {
+  NCCL_DEVICE_INLINE static int call(ncclGinCtx ctx) {
+    auto* record = static_cast<DispatchContractRecord*>(ctx.handle);
+    record->calls[backend == NCCL_NET_DEVICE_GIN_GPI ? kGpiSlot : kEfaSlot] += 1;
+    return static_cast<int>(backend);
+  }
+};
+
+template <ncclNetDeviceType backend>
+struct DispatchReferenceStub {
+  NCCL_DEVICE_INLINE static int& call(ncclGinCtx ctx) {
+    DispatchValueStub<backend>::call(ctx);
+    return static_cast<DispatchContractRecord*>(ctx.handle)->value;
+  }
+};
+
+template <ncclNetDeviceType backend>
+struct DispatchConstReferenceStub {
+  NCCL_DEVICE_INLINE static const int& call(ncclGinCtx ctx) {
+    return DispatchReferenceStub<backend>::call(ctx);
+  }
+};
+
+template <ncclNetDeviceType backend>
+struct DispatchForwardingStub {
+  NCCL_DEVICE_INLINE static void call(ncclGinCtx ctx, NoncopyableDispatchArg& lvalue,
+                                      const NoncopyableDispatchArg& constLvalue,
+                                      NoncopyableDispatchArg&& rvalue,
+                                      const NoncopyableDispatchArg* expectedLvalue,
+                                      const NoncopyableDispatchArg* expectedConstLvalue,
+                                      const NoncopyableDispatchArg* expectedRvalue) {
+    DispatchValueStub<backend>::call(ctx);
+    auto* record = static_cast<DispatchContractRecord*>(ctx.handle);
+    record->forwardedReferencesMatch = &lvalue == expectedLvalue && &constLvalue == expectedConstLvalue &&
+                                       &rvalue == expectedRvalue && constLvalue.value == 13;
+    lvalue.value += rvalue.value;
+    record->value = lvalue.value;
+  }
+};
+
+template <typename Context>
+__global__ void kernelDispatchContract(Context ctx, DispatchContractRecord* record) {
+  ctx.handle = record;
+  static_assert(std::is_same_v<decltype(ncclGinCall<DispatchValueStub>(ctx)), int>);
+  static_assert(std::is_same_v<decltype(ncclGinCall<DispatchReferenceStub>(ctx)), int&>);
+  static_assert(std::is_same_v<decltype(ncclGinCall<DispatchConstReferenceStub>(ctx)), const int&>);
+  record->returnedValue = ncclGinCall<DispatchValueStub>(ctx);
+  int& reference = ncclGinCall<DispatchReferenceStub>(ctx);
+  record->referenceMatches = &reference == &record->value;
+  reference = 19;
+  const int& constReference = ncclGinCall<DispatchConstReferenceStub>(ctx);
+  record->constReferenceMatches = &constReference == &record->value && constReference == 19;
+  NoncopyableDispatchArg lvalue{7};
+  const NoncopyableDispatchArg constLvalue{13};
+  NoncopyableDispatchArg rvalue{11};
+  ncclGinCall<DispatchForwardingStub>(ctx, lvalue, constLvalue, static_cast<NoncopyableDispatchArg&&>(rvalue),
+                                     &lvalue, &constLvalue, &rvalue);
+}
+
+// Fixed-backend put, taken only when the signal/counter helpers accept a non-ALL mask (NCCL 2.32.6, NVIDIA/nccl#2436).
+template <typename Gin, typename RemoteAction>
+NCCL_DEVICE_INLINE auto putOnFixedBackend(Gin const& net, ncclDevComm const& comm, ncclWindow_t dstWin,
+                                          ncclWindow_t srcWin, PutArgs const& args, RemoteAction remoteAction, int)
+    -> decltype((void)::ncclGin_getSignalDescriptor(net, remoteAction),
+                (void)::ncclGin_getCounterId(net, ncclGin_CounterInc{}), bool()) {
+  net.put(ncclTeamWorld(comm), args.peer, dstWin, args.dstOff, srcWin, args.srcOff, args.bytes,
+          remoteAction, ncclGin_CounterInc{args.counterId}, ncclCoopThread{}, ncclGin_None{},
+          args.given, args.required, args.optFlags);
+  return true;
+}
+// Before the fix the helpers took ncclGin const&, so ncclGin_BackendOne<backend>::put did not compile.
+template <typename Gin, typename RemoteAction>
+NCCL_DEVICE_INLINE bool putOnFixedBackend(Gin const&, ncclDevComm const&, ncclWindow_t, ncclWindow_t, PutArgs const&,
+                                          RemoteAction, long) {
+  return false;
+}
+
+template <typename RemoteAction>
+__global__ void kernelFixedBackendPut(ncclDevComm comm, ncclWindow_t dstWin, ncclWindow_t srcWin, PutArgs args,
+                                      RemoteAction remoteAction, int* compiled) {
+  if (threadIdx.x != 0 || blockIdx.x != 0) {
+    return;
+  }
+  ncclGin_BackendOne<NCCL_NET_DEVICE_GIN_EFA_GDA> net(comm, 0);
+  *compiled = putOnFixedBackend(net, comm, dstWin, srcWin, args, remoteAction, 0) ? 1 : 0;
+}
+
 class GinBackendMaskDispatchTest : public DeviceTestBase {
 protected:
   static constexpr uintptr_t kDstToken = 0xD57000;
@@ -236,6 +341,25 @@ protected:
     args.required = cuda::thread_scope_block;
     args.optFlags = ncclGinOptFlagsAggregateRequests;
     return args;
+  }
+
+  template <typename Context>
+  void expectDispatchContract(Context ctx, ncclNetDeviceType expectedBackend) {
+    DeviceBuffer<DispatchContractRecord> record{1};
+    ASSERT_NO_FATAL_FAILURE(record.zero());
+    kernelDispatchContract<<<1, 1>>>(ctx, record.ptr);
+    syncAndCheck();
+    ASSERT_FALSE(HasFatalFailure());
+    const DispatchContractRecord observed = record.download();
+    const int expectedSlot = expectedBackend == NCCL_NET_DEVICE_GIN_GPI ? kGpiSlot : kEfaSlot;
+    for (int slot = 0; slot < kNumSlots; ++slot) {
+      EXPECT_EQ(observed.calls[slot], slot == expectedSlot ? 4 : 0);
+    }
+    EXPECT_EQ(observed.returnedValue, static_cast<int>(expectedBackend));
+    EXPECT_TRUE(observed.referenceMatches);
+    EXPECT_TRUE(observed.constReferenceMatches);
+    EXPECT_TRUE(observed.forwardedReferencesMatch);
+    EXPECT_EQ(observed.value, 18);
   }
 
   template <typename Segment, typename RemoteAction, typename LocalAction>
@@ -349,6 +473,22 @@ protected:
                  NCCL_GIN_SIGNAL_TYPE_INDEXED, signalOp, signalOpArg, strongSignals, /*lastHasCounter=*/true);
   }
 
+  // Runs one put with remoteAction and a counter on ncclGin_BackendOne<EFA_GDA>; *compiled says whether it compiled.
+  template <typename RemoteAction>
+  std::vector<PutRecord> runFixedBackendPut(const PutArgs& args, RemoteAction remoteAction, int* compiled) {
+    DeviceBuffer<int> d_compiled{1};
+    d_compiled.zero();
+    d_records_.zero();
+    kernelFixedBackendPut<<<1, 1>>>(makeComm(NCCL_NET_DEVICE_GIN_EFA_GDA), d_dstWin_.ptr, d_srcWin_.ptr, args,
+                                    remoteAction, d_compiled.ptr);
+    syncAndCheck();
+    if (HasFatalFailure()) {
+      return std::vector<PutRecord>(kNumRecords);
+    }
+    *compiled = d_compiled.copyTo()[0];
+    return d_records_.copyTo();
+  }
+
   // Runs the put through ncclGin::put and expects these chunks. (The ncclGin_C / ncclGinPut_v3 C API that used to be
   // checked alongside it left nccl_device in NCCL 2.32.6; its successor lives in bindings/ir.)
   template <typename Segment, typename RemoteAction, typename LocalAction>
@@ -365,8 +505,8 @@ protected:
   DeviceBuffer<ncclWindow_vidmem> d_dstWin_{1};
   DeviceBuffer<ncclWindow_vidmem> d_srcWin_{1};
   DeviceBuffer<uint64_t> d_signalShadows_{kSignalCount};
-  DeviceBuffer<ncclSegmentWindow> d_dstSegs_{4};
-  DeviceBuffer<ncclSegmentWindow> d_srcSegs_{4};
+  DeviceBuffer<ncclSegmentWindow> d_dstSegs_{6};
+  DeviceBuffer<ncclSegmentWindow> d_srcSegs_{6};
 };
 
 // With two backends compiled, ctx.backend (from comm.ginNetDeviceTypes) picks the ncclGinApi_Put specialization.
@@ -396,6 +536,88 @@ TEST_F(GinBackendMaskDispatchTest, OneBitMaskDispatchesToItsBackend) {
   syncAndCheck();
   ASSERT_FALSE(HasFatalFailure());
   expectOnlyCalled(d_records_.copyTo(), kEfaSlot);
+}
+
+TEST_F(GinBackendMaskDispatchTest, RuntimeMasksPreserveReturnTypesAndForwarding) {
+  for (ncclNetDeviceType backend : {NCCL_NET_DEVICE_GIN_GPI, NCCL_NET_DEVICE_GIN_EFA_GDA}) {
+    SCOPED_TRACE(static_cast<int>(backend));
+    ncclGinCtx ctx{};
+    ctx.backendMask = NCCL_GIN_BACKEND_MASK_ALL;
+    ctx.backend = backend;
+    ASSERT_NO_FATAL_FAILURE(expectDispatchContract(ctx, backend));
+    ctx.backendMask |= 1u << 31;
+    ASSERT_NO_FATAL_FAILURE(expectDispatchContract(ctx, backend));
+    ctx.backendMask = (1u << backend) | (1u << NCCL_NET_DEVICE_GIN_PROXY);
+    ASSERT_NO_FATAL_FAILURE(expectDispatchContract(ctx, backend));
+    ctx.backendMask = 1u << backend;
+    ctx.backend = backend == NCCL_NET_DEVICE_GIN_GPI ? NCCL_NET_DEVICE_GIN_EFA_GDA : NCCL_NET_DEVICE_GIN_GPI;
+    ASSERT_NO_FATAL_FAILURE(expectDispatchContract(ctx, backend));
+  }
+}
+
+TEST_F(GinBackendMaskDispatchTest, ConstantMasksPreserveReturnTypesAndForwarding) {
+  ncclGinCtx_M<(1u << NCCL_NET_DEVICE_GIN_GPI)> gpi{};
+  gpi.backend = NCCL_NET_DEVICE_GIN_EFA_GDA;
+  ASSERT_NO_FATAL_FAILURE(expectDispatchContract(gpi, NCCL_NET_DEVICE_GIN_GPI));
+  ncclGinCtx_M<(1u << NCCL_NET_DEVICE_GIN_EFA_GDA)> efa{};
+  efa.backend = NCCL_NET_DEVICE_GIN_GPI;
+  ASSERT_NO_FATAL_FAILURE(expectDispatchContract(efa, NCCL_NET_DEVICE_GIN_EFA_GDA));
+  ncclGinCtx_M<NCCL_GIN_BACKEND_MASK_ALL> both{};
+  ncclGinCtx_M<NCCL_GIN_BACKEND_MASK_ALL | (1u << 31)> extra{};
+  for (ncclNetDeviceType backend : {NCCL_NET_DEVICE_GIN_GPI, NCCL_NET_DEVICE_GIN_EFA_GDA}) {
+    SCOPED_TRACE(static_cast<int>(backend));
+    both.backend = backend;
+    ASSERT_NO_FATAL_FAILURE(expectDispatchContract(both, backend));
+    extra.backend = backend;
+    ASSERT_NO_FATAL_FAILURE(expectDispatchContract(extra, backend));
+  }
+}
+
+// ncclGin_BackendOne::put with a signal and a counter resolves both through the mask-templated helpers.
+TEST_F(GinBackendMaskDispatchTest, FixedBackendPutWithSignalAndCounter) {
+  DeviceBuffer<int> d_compiled{1};
+  ASSERT_NO_FATAL_FAILURE(d_compiled.zero());
+  const PutArgs args = defaultArgs();
+  kernelFixedBackendPut<<<1, 1>>>(makeComm(NCCL_NET_DEVICE_GIN_EFA_GDA), d_dstWin_.ptr, d_srcWin_.ptr, args,
+                                  ncclGin_SignalInc{args.signalId}, d_compiled.ptr);
+  syncAndCheck();
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_EQ(d_compiled.copyTo()[0], 1)
+      << "ncclGin_getSignalDescriptor/ncclGin_getCounterId reject ncclGin_BackendOne, so its put cannot compile";
+  expectForwarded(d_records_.copyTo(), kEfaSlot, args, ncclGinSignalInc, /*signalOpArg=*/1, args.required,
+                  /*strongSignals=*/true);
+}
+
+// The same for SignalAdd and the VA signals. A helper that lost its mask template would fall back to the generic
+// overload's NONE descriptor, so the forwarded signal type and op are checked, not only that the put compiled.
+TEST_F(GinBackendMaskDispatchTest, FixedBackendPutWithSignalAddAndVASignals) {
+  const PutArgs args = defaultArgs();
+  int compiled = 0;
+  std::vector<PutRecord> records =
+      runFixedBackendPut(args, ncclGin_SignalAdd{args.signalId, kSignalAddValue}, &compiled);
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_EQ(compiled, 1) << "ncclGin_getSignalDescriptor rejects ncclGin_BackendOne with ncclGin_SignalAdd";
+  expectForwarded(records, kEfaSlot, args, ncclGinSignalAdd, kSignalAddValue, args.required, /*strongSignals=*/true);
+
+  constexpr size_t kSignalOffset = 64;
+  auto expectVaSignal = [&](auto remoteAction, ncclGinSignalOp_t signalOp, uint64_t signalOpArg) {
+    SCOPED_TRACE(::testing::Message() << "VA signalOp=" << static_cast<int>(signalOp));
+    int compiledVa = 0;
+    const std::vector<PutRecord> recs = runFixedBackendPut(args, remoteAction, &compiledVa);
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_EQ(compiledVa, 1) << "ncclGin_getSignalDescriptor rejects ncclGin_BackendOne with a VA signal";
+    expectOnlyCalled(recs, kEfaSlot);
+    const PutRecord& rec = recs[kEfaSlot];
+    EXPECT_EQ(rec.signalType, NCCL_GIN_SIGNAL_TYPE_VA);
+    EXPECT_EQ(rec.signalOp, signalOp);
+    EXPECT_EQ(rec.signalOpArg, signalOpArg);
+    EXPECT_TRUE(rec.isStrong);
+    EXPECT_TRUE(rec.hasCounter);
+    EXPECT_EQ(rec.counterId, args.counterId);
+  };
+  expectVaSignal(ncclGin_VASignalInc{d_dstWin_.ptr, kSignalOffset}, ncclGinSignalInc, /*signalOpArg=*/1);
+  expectVaSignal(ncclGin_VASignalAdd{d_dstWin_.ptr, kSignalOffset, kSignalAddValue}, ncclGinSignalAdd,
+                 kSignalAddValue);
 }
 
 // ginConnectionStride 2 maps world rank 3 to gin rank 3 / 2 = 1 through idivFast32.
@@ -585,6 +807,37 @@ TEST_F(GinBackendMaskDispatchTest, MultiSegmentPutUsesWindowsOfItsBackendIndex) 
   expectPutChunks<ncclGin_SegmentMixed>(comm, kEfaSlot, args, ncclGin_SignalInc{args.signalId},
       ncclGin_CounterInc{args.counterId}, chunks, NCCL_GIN_SIGNAL_TYPE_INDEXED, ncclGinSignalInc, /*signalOpArg=*/1,
       /*strongSignals=*/true, /*lastHasCounter=*/true);
+}
+
+// A device-only put on backend b reads ginMultiSegmentWins[b * numSegments].ginWins[connection 0] for both windows,
+// not the default-backend token or another backend's segment. Backend 2 of 3 tells b * numSegments from numSegments.
+TEST_F(GinBackendMaskDispatchTest, DevicePutUsesWindowOfItsBackendIndex) {
+  constexpr uintptr_t kS[3][2] = {{0x5C6100, 0x5C6200}, {0x5C6300, 0x5C6400}, {0x5C6500, 0x5C6600}};
+  constexpr uintptr_t kD[3][2] = {{0xD56100, 0xD56200}, {0xD56300, 0xD56400}, {0xD56500, 0xD56600}};
+  std::vector<SegmentSpec> src, dst;
+  for (int b = 0; b < 3; ++b) {
+    for (int seg = 0; seg < 2; ++seg) {
+      src.push_back({kS[b][seg], 64, kDev});
+      dst.push_back({kD[b][seg], 100, kDev});
+    }
+  }
+  ASSERT_NO_FATAL_FAILURE(
+      uploadMultiSegmentWindow(d_srcWin_, d_srcSegs_, kSrcToken, kSrcOffset4K, src, /*numBackends=*/3));
+  ASSERT_NO_FATAL_FAILURE(
+      uploadMultiSegmentWindow(d_dstWin_, d_dstSegs_, kDstToken, kDstOffset4K, dst, /*numBackends=*/3));
+  for (int backend : {1, 2}) {
+    SCOPED_TRACE(testing::Message() << "backendIndex=" << backend);
+    ncclDevComm comm = makeComm(NCCL_NET_DEVICE_GIN_EFA_GDA);
+    comm.backendIndex = backend;
+    PutArgs args = defaultArgs();
+    const std::vector<ExpectedChunk> chunks = {
+        {kD[backend][0], ginOffset(kDstOffset4K, args.dstOff), kS[backend][0], ginOffset(kSrcOffset4K, args.srcOff),
+         args.bytes, args.required},
+    };
+    expectPutChunks<ncclGin_SegmentDevice>(comm, kEfaSlot, args, ncclGin_SignalInc{args.signalId},
+        ncclGin_CounterInc{args.counterId}, chunks, NCCL_GIN_SIGNAL_TYPE_INDEXED, ncclGinSignalInc,
+        /*signalOpArg=*/1, /*strongSignals=*/true, /*lastHasCounter=*/true);
+  }
 }
 
 }  // namespace

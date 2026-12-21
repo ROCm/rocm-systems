@@ -40,6 +40,24 @@ struct AddonComm {
   }
   ncclComm* c() { return comm.get(); }
 };
+
+ncclInfo MakeCollInfo(ncclComm* comm, hipStream_t stream) {
+  struct ncclInfo info{};
+  info.coll          = ncclFuncReduceScatter;
+  info.opName        = "ReduceScatter";
+  info.sendbuff      = nullptr;
+  info.recvbuff      = nullptr;
+  info.count         = static_cast<size_t>(comm->nRanks);
+  info.datatype      = ncclInt8;
+  info.root          = 0;
+  info.comm          = comm;
+  info.stream        = stream;
+  info.chunkSteps    = 1;
+  info.sliceSteps    = 1;
+  info.acc           = nullptr;
+  info.decisionValid = false;
+  return info;
+}
 }  // namespace
 
 TEST_F(EnqueueMicrotest, AddonLaunch_NothingTookTheEvent_EpilogueRecordsIt) {
@@ -57,7 +75,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_NothingTookTheEvent_EpilogueRecordsIt) {
     return hipSuccess;
   });
 
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [] { return ncclSuccess; }));
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [] { return ncclSuccess; }));
 
   ASSERT_EQ(1, record.calls);
   EXPECT_EQ(kAddonDoneEvent, recordedEvent);
@@ -75,7 +94,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_KernelTookTheEvent_EpilogueSkipsTheRecord) 
   ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipErrorInvalidValue; });
 
   hipEvent_t stopEvent = nullptr;
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
     stopEvent = rcclTakeAddonStopEvent(ac.c());
     return ncclSuccess;
   }));
@@ -96,8 +116,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_LaunchFailed_RecordsNothingAndLeavesTheTag)
                           });
   ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipErrorInvalidValue; });
 
-  EXPECT_EQ(ncclInternalError,
-            rcclAddonLaunch(ac.c(), kAddonStream, [] { return ncclInternalError; }));
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(info, [] { return ncclInternalError; }));
 
   EXPECT_EQ(0, record.calls);
   EXPECT_EQ(0u, ac.c()->lastStreamTag);
@@ -126,7 +146,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_DoneEventOrderingDefault_StreamSwitchWaitsA
   ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipErrorInvalidValue; });
 
   hipEvent_t stopEvent = nullptr;
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
     stopEvent = rcclTakeAddonStopEvent(ac.c());
     return ncclSuccess;
   }));
@@ -150,7 +171,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_DoneEventOrderingDisabled_NeitherWaitsNorRe
   ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipErrorInvalidValue; });
 
   hipEvent_t stopEvent = kAddonDoneEvent;  // poison
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
     stopEvent = rcclTakeAddonStopEvent(ac.c());
     return ncclSuccess;
   }));
@@ -162,6 +184,65 @@ TEST_F(EnqueueMicrotest, AddonLaunch_DoneEventOrderingDisabled_NeitherWaitsNorRe
   // Tag stays on the previous stream: doneEvent was not recorded for this launch, so a later
   // native stream-change wait must not treat this launch as the doneEvent producer.
   EXPECT_EQ(ncclStreamTag(kAddonPrevStream), ac.c()->lastStreamTag);
+}
+
+// ForceDoneEventOrdering (the fp8 widened ReduceScatter, whose scratch is shared by every call on the comm) orders
+// through doneEvent even with RCCL_ADDON_DONE_EVENT_ORDERING=0: a launch on a new stream waits on doneEvent, offers it
+// as the stop event and advances lastStreamTag, exactly as the default does.
+TEST_F(EnqueueMicrotest, AddonLaunch_ForcedDoneEventOrdering_WaitsAndOffersTheEventWhenDisabled) {
+  AddonComm ac;
+  ac.c()->lastStreamTag = ncclStreamTag(kAddonPrevStream);
+  SetParam("RCCL_ADDON_DONE_EVENT_ORDERING", 0);
+  ScopedHook notCapturing(g_cudaGetCapturingGraph,
+                          [](struct ncclCudaGraph* graph, hipStream_t, int mode) {
+                            if (graph) *graph = ncclCudaGraphNone(mode);
+                            return ncclSuccess;
+                          });
+  ScopedHook wait(g_hipStreamWaitEvent, [](hipStream_t stream, hipEvent_t event, unsigned int) {
+    EXPECT_EQ(kAddonStream, stream);
+    EXPECT_EQ(kAddonDoneEvent, event);
+    return hipSuccess;
+  });
+  ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipErrorInvalidValue; });
+
+  hipEvent_t stopEvent = nullptr;
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, (rcclAddonLaunch</*ProfilerEvents=*/false, /*ForceDoneEventOrdering=*/true>(info, [&] {
+              stopEvent = rcclTakeAddonStopEvent(ac.c());
+              return ncclSuccess;
+            })));
+
+  EXPECT_EQ(1, wait.calls);
+  EXPECT_EQ(kAddonDoneEvent, stopEvent);
+  EXPECT_EQ(0, record.calls);
+  EXPECT_EQ(ncclStreamTag(kAddonStream), ac.c()->lastStreamTag);
+}
+
+// The same launch when nothing takes the offered event: the epilogue records doneEvent on the launch stream.
+TEST_F(EnqueueMicrotest, AddonLaunch_ForcedDoneEventOrdering_RecordsDoneEventWhenDisabled) {
+  AddonComm ac;
+  ac.c()->lastStreamTag = ncclStreamTag(kAddonPrevStream);
+  SetParam("RCCL_ADDON_DONE_EVENT_ORDERING", 0);
+  ScopedHook notCapturing(g_cudaGetCapturingGraph,
+                          [](struct ncclCudaGraph* graph, hipStream_t, int mode) {
+                            if (graph) *graph = ncclCudaGraphNone(mode);
+                            return ncclSuccess;
+                          });
+  ScopedHook wait(g_hipStreamWaitEvent, [](hipStream_t, hipEvent_t, unsigned int) { return hipSuccess; });
+  ScopedHook record(g_hipEventRecord, [](hipEvent_t event, hipStream_t stream) {
+    EXPECT_EQ(kAddonDoneEvent, event);
+    EXPECT_EQ(kAddonStream, stream);
+    return hipSuccess;
+  });
+
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess,
+            (rcclAddonLaunch</*ProfilerEvents=*/false, /*ForceDoneEventOrdering=*/true>(info, [] { return ncclSuccess; })));
+
+  EXPECT_EQ(1, wait.calls);
+  EXPECT_EQ(1, record.calls);
+  EXPECT_EQ(nullptr, ac.c()->addonStopEvent);
+  EXPECT_EQ(ncclStreamTag(kAddonStream), ac.c()->lastStreamTag);
 }
 
 // Begin fails, so launch() must not run. cudaDev 5 != current 3 makes the set and the restore observable.
@@ -187,7 +268,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_SetDeviceFailed_SkipsLaunchAndRestoresTheDe
   int launches = 0;
   ncclResult_t res = ncclSuccess;
   RcclUnitTesting::CaptureLog([&] {
-    res = rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+    struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+    res = rcclAddonLaunch(info, [&] {
       ++launches;
       return ncclSuccess;
     });
@@ -223,7 +305,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_CaptureQueryFailed_SkipsLaunchAndRestoresTh
   ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipSuccess; });
 
   int launches = 0;
-  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(info, [&] {
               ++launches;
               return ncclSuccess;
             }));
@@ -252,10 +335,7 @@ TEST_F(EnqueueMicrotest, AddonLaunch_WithInfo_AdvancesOpCountOnSuccess) {
   ac.c()->localRankToRank = localRankToRank;
   ac.c()->opCount = 7;
 
-  struct ncclInfo info = {};
-  info.opName = "ReduceScatter";
-  info.comm = ac.c();
-  info.stream = kAddonStream;
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
   EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [] { return ncclSuccess; }));
   EXPECT_EQ(8u, ac.c()->opCount);
 }
@@ -272,10 +352,7 @@ TEST_F(EnqueueMicrotest, AddonLaunch_WithInfo_LaunchFailedLeavesOpCount) {
   ac.c()->localRankToRank = localRankToRank;
   ac.c()->opCount = 7;
 
-  struct ncclInfo info = {};
-  info.opName = "ReduceScatter";
-  info.comm = ac.c();
-  info.stream = kAddonStream;
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
   EXPECT_EQ(ncclInternalError, rcclAddonLaunch(info, [] { return ncclInternalError; }));
   EXPECT_EQ(7u, ac.c()->opCount);
 }
@@ -356,7 +433,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_CapturedWithStreamOrdering_JoinsTheDeviceSt
     return ncclSuccess;
   });
 
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
     EXPECT_EQ(nullptr, rcclTakeAddonStopEvent(ac.c()));
     calls.push_back("launch");
     return ncclSuccess;
@@ -395,7 +473,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_CapturedDoneEventOrderingDisabled_JoinsTheC
     return ncclSuccess;
   });
 
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
     EXPECT_EQ(nullptr, rcclTakeAddonStopEvent(ac.c()));
     calls.push_back("launch");
     return ncclSuccess;
@@ -433,7 +512,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_CapturedWithoutStreamOrdering_WaitsOnAndRec
   });
 
   for (int i = 0; i < 2; ++i) {
-    EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [] { return ncclSuccess; }));
+    struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+    EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [] { return ncclSuccess; }));
   }
 
   EXPECT_EQ(0, acquire.calls);
@@ -461,7 +541,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_NotCapturing_LeavesTheDeviceStreamAlone) {
                          [](struct ncclCudaGraph, hipEvent_t, hipStream_t) { return ncclInternalError; });
   ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipSuccess; });
 
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [] { return ncclSuccess; }));
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [] { return ncclSuccess; }));
 
   EXPECT_EQ(0, acquire.calls);
   EXPECT_EQ(0, release.calls);
@@ -482,7 +563,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_CapturedLaunchFailed_StillReleasesTheDevice
   ScopedHook release(g_strongStreamRelease,
                      [](struct ncclCudaGraph, struct ncclStrongStream*, bool) { return ncclSuccess; });
 
-  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(ac.c(), kAddonStream, [] { return ncclInternalError; }));
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(info, [] { return ncclInternalError; }));
 
   EXPECT_EQ(1, acquire.calls);
   EXPECT_EQ(1, release.calls);
@@ -570,7 +652,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_NotCapturing_JoinsTheLaunchOr
     return ncclSuccess;
   });
 
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
     calls.push_back("launch");
     return ncclSuccess;
   }));
@@ -635,7 +718,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_CapturedWithStreamOrdering_Jo
     return ncclSuccess;
   });
 
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [&] {
     calls.push_back("launch");
     return ncclSuccess;
   }));
@@ -678,7 +762,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_CapturedWithoutStreamOrdering
     return ncclSuccess;
   });
 
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [] { return ncclSuccess; }));
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [] { return ncclSuccess; }));
 
   EXPECT_EQ((std::vector<std::string>{"addon<-Serial", "addon<-origin", "origin<-Scratch"}), waits);
   EXPECT_EQ(0, acquire.calls);
@@ -706,7 +791,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_LaunchFailed_StillReleasesThe
     return ncclSuccess;
   });
 
-  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(ac.c(), kAddonStream, [] { return ncclInternalError; }));
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(info, [] { return ncclInternalError; }));
 
   EXPECT_EQ(1, acquire.calls);
   EXPECT_EQ(1, waitStream.calls);  // only the prologue's wait; a failed launch adds no order edge
@@ -735,7 +821,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_PrologueWaitFailed_SkipsLaunc
   });
 
   int launches = 0;
-  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclInternalError, rcclAddonLaunch(info, [&] {
     ++launches;
     return ncclSuccess;
   }));
@@ -777,7 +864,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrder_EpilogueWaitFailed_StillRelea
   });
 
   int launches = 0;
-  EXPECT_NE(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [&] {
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_NE(ncclSuccess, rcclAddonLaunch(info, [&] {
     ++launches;
     return ncclSuccess;
   }));
@@ -803,7 +891,8 @@ TEST_F(EnqueueMicrotest, AddonLaunch_ImplicitOrderUnset_LeavesTheLaunchOrderAlon
   ScopedHook waitStream(g_ncclStreamWaitStream, [](hipStream_t, hipStream_t, hipEvent_t) { return ncclInternalError; });
   ScopedHook record(g_hipEventRecord, [](hipEvent_t, hipStream_t) { return hipSuccess; });
 
-  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(ac.c(), kAddonStream, [] { return ncclSuccess; }));
+  struct ncclInfo info = MakeCollInfo(ac.c(), kAddonStream);
+  EXPECT_EQ(ncclSuccess, rcclAddonLaunch(info, [] { return ncclSuccess; }));
 
   EXPECT_EQ(0, acquire.calls);
   EXPECT_EQ(0, release.calls);

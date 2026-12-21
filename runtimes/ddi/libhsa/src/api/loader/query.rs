@@ -69,7 +69,7 @@ pub unsafe extern "C" fn hsa_ven_amd_loader_query_host_address(
         let Some(runtime) = guard.as_ref() else {
             return NOT_INITIALIZED;
         };
-        match loaded_query_host_range(&runtime.loader, device_address as usize) {
+        match loaded_query_host_range(runtime, device_address as usize) {
             Ok(Some(host)) => {
                 // SAFETY: The caller supplied writable output storage.
                 unsafe { host_address.write(host as *const c_void) };

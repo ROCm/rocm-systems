@@ -62,10 +62,23 @@ amdsmi_status_t get_processor_handle_from_id(uint32_t gpu_id,
 // AMDSMI_STATUS_INPUT_OUT_OF_BOUNDS for any other handle.
 amdsmi_status_t get_gpu_id_from_processor_handle(amdsmi_processor_handle processor_handle,
                                                  uint32_t* gpu_index);
-amdsmi_status_t get_processor_count(uint32_t& all_processor_count);
-amdsmi_status_t get_socket_handles(std::vector<amdsmi_socket_handle>& sockets);
-amdsmi_status_t get_processor_handles(amdsmi_socket_handle socket,
-                                      std::vector<amdsmi_processor_handle>& processors);
+// The slot an entity id holds in the flat GPU table, which is also its rocm_smi device index and
+// so the number AMD SMI reports a process's GPUs by. A physical GPU (device type GPU, role
+// physical, instance 0) is its own slot; any other GPU entity, such as a partition, is the slot
+// of the entry with its socket index and processor index (the dual index above), an available
+// entry first. A placeholder slot counts, so a GPU that AMD SMI cannot identify right now keeps
+// its slot.
+// AMDSMI_STATUS_NOT_FOUND for every other entity: another device type, a physical index beyond
+// the table, or a socket and processor with no entry. AMDSMI_STATUS_INVAL for a null slot. It
+// takes one snapshot of the table, which lists AMD SMI's processors only when the table is
+// built or retried, and makes no other AMD SMI call.
+amdsmi_status_t get_gpu_slot_from_entity(uint32_t entity_id, uint32_t* slot);
+// The KFD node of a GPU, which is the key ROCr lists its agents by, for an entity id
+// (flat or partition). AMDSMI_STATUS_NOT_FOUND when AMD SMI does not know the entity,
+// AMDSMI_STATUS_NOT_SUPPORTED when it reports no KFD node for it, AMDSMI_STATUS_INVAL
+// for a null node_id, and amd-smi's own status for any other failure of the call.
+// Nothing is cached: a node id goes stale across a partition change.
+amdsmi_status_t get_kfd_node_id(uint32_t entity_id, uint32_t* node_id);
 amdsmi_status_t get_kfd_partition_id(amdsmi_processor_handle proc, uint32_t* partition_id);
 amdsmi_status_t get_num_partition(uint32_t index, uint16_t* num_partition);
 
@@ -91,6 +104,11 @@ using GpuHandleTable = std::vector<GpuHandleEntry>;
 // another kind is no longer retried, a GPU that is no longer listed becomes unavailable, and a GPU
 // listed in another place takes that place.
 std::shared_ptr<const GpuHandleTable> get_flat_gpu_table();
+
+// Whether slot gpu_index of table has another slot on its socket. AMD SMI lists the partitions of
+// a split GPU on one socket, so each of those slots names one partition of its GPU. False for an
+// index past the table.
+bool shares_socket_with_another_slot(const GpuHandleTable& table, uint32_t gpu_index);
 
 // Drops the table; the next use builds a new one. SmiSession resets it whenever AMD SMI is
 // initialized or shut down, since handles change then. Prefer a daemon restart after a

@@ -17,12 +17,17 @@
 #include <gtest/gtest.h>
 #include <random>
 #include <stdint.h>
+#include <type_traits>
 
 namespace rocjitsu::arith::test {
+using ScalarCompareCall = int (*)(uint64_t, uint64_t, uint32_t *, uint64_t, uint64_t, uint32_t *);
+template <bool Floating>
+using ScalarPredicate =
+    std::conditional_t<Floating, bool (*)(double, double), bool (*)(uint64_t, uint64_t)>;
 
 // Check scalar predicates, SCC aliases, and FP-status expectations for the supplied entry point.
-template <int Width, bool Floating, typename Call, typename Predicate>
-void check_scalar_compare(Call call, Predicate predicate) {
+template <int Width, bool Floating>
+void check_scalar_compare(ScalarCompareCall call, ScalarPredicate<Floating> predicate) {
   for (auto cpu : supported_cpu_levels()) {
     for (auto semantics : semantics_modes()) {
       for (bool flush : {false, true}) {
@@ -40,7 +45,8 @@ void check_scalar_compare(Call call, Predicate predicate) {
             b = a;
           }
           uint32_t result = 0xdeadbeefU, status = 0x80000040U, expected_status = status;
-          uint64_t flags = cpu | semantics | (flush ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
+          uint64_t flags =
+              cpu | semantics | (flush ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
           bool expected;
           if constexpr (Floating) {
             constexpr uint64_t inf = compare_infinity<Width>(), quiet = compare_quiet_bit<Width>(),
@@ -48,13 +54,12 @@ void check_scalar_compare(Call call, Predicate predicate) {
             auto am = a & magnitude, bm = b & magnitude;
             bool snan = (am > inf && !(am & quiet)) || (bm > inf && !(bm & quiet));
             bool denorm = (am && !(am & inf)) || (bm && !(bm & inf));
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL ||
-                semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+            if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               if (snan) {
-                expected_status |= RJ_ARITH_EXCEPTION_INVALID;
+                expected_status |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
               }
               if (am < inf && bm < inf && denorm && !flush) {
-                expected_status |= RJ_ARITH_EXCEPTION_INPUT_DENORM;
+                expected_status |= RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM;
               }
             }
             expected = predicate(compare_float_value<Width>(a, 0, 0, flush),
@@ -64,14 +69,15 @@ void check_scalar_compare(Call call, Predicate predicate) {
           }
           SCOPED_TRACE(::testing::Message()
                        << cpu << '/' << semantics << '/' << flush << '/' << sample);
-          ASSERT_EQ(call(flags, 0, &result, a, b, &status), RJ_ARITH_SUCCESS);
+          ASSERT_EQ(call(flags, 0, &result, a, b, &status), RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(result, uint32_t(expected));
           EXPECT_EQ(status, expected_status);
           // Scalar inputs may be sourced from SCC's own storage.
           uint32_t alias = uint32_t(a), expected_alias = 0, alias_status = 0;
-          ASSERT_EQ(call(flags, 0, &expected_alias, alias, b, &alias_status), RJ_ARITH_SUCCESS);
+          ASSERT_EQ(call(flags, 0, &expected_alias, alias, b, &alias_status),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           alias_status = 0;
-          ASSERT_EQ(call(flags, 0, &alias, alias, b, &alias_status), RJ_ARITH_SUCCESS);
+          ASSERT_EQ(call(flags, 0, &alias, alias, b, &alias_status), RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(alias, expected_alias);
         }
       }
@@ -87,5 +93,4 @@ void check_scalar_compare(Call call, Predicate predicate) {
       },
       0);
 }
-
 } // namespace rocjitsu::arith::test

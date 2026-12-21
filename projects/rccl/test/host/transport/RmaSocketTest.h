@@ -11,8 +11,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
+#include "ScopedHook.h"
+#include "fakes/hip_fakes.h"
 #include "transport/rma_socket.h"
 
 namespace rma_socket_test {
@@ -71,6 +74,11 @@ struct Scene {
     return handle;
   }
 
+  // A device MR as the HIP build sees it: there is no GDRCopy mapping, so `gdr` stays empty.
+  static ncclRmaSocketProxyMrHandle MakeDeviceMr(void* data, size_t size, uint64_t id = 0) {
+    return MakeMr(data, size, NCCL_PTR_CUDA, id);
+  }
+
   void LinkMrs(std::vector<ncclRmaSocketProxyMrHandle>& handles) {
     for (size_t i = 0; i < handles.size(); ++i) {
       handles[i].next = i + 1 < handles.size() ? &handles[i + 1] : nullptr;
@@ -85,6 +93,40 @@ struct Scene {
   std::vector<ncclRmaSocketProxyCtx> contexts;
   std::vector<std::vector<ncclRmaSocketProxyRequest>> requestStorage;
 };
+
+#if NCCL_RMA_SOCKET_HIP_DEVICE_COPY
+// Drives ncclCudaMemcpy() (the HIP device<->host copy used by rma_socket_mem.cc) on host memory: stream creation and
+// synchronization succeed, and hipMemcpyAsync performs a real memcpy and is recorded in g_hipMemcpyAsyncArgs.
+// Set `copyResult` to make copies fail with that status (the bytes are then left untouched); the first
+// `successfulCopies` copies still succeed, so a read-modify-write can be made to fail on its write.
+class ScopedHipDeviceCopy {
+ public:
+  ScopedHipDeviceCopy()
+      : memcpyAsync_(g_hipMemcpyAsync,
+                     [this](void* dst, const void* src, size_t bytes, hipMemcpyKind, hipStream_t) {
+                       const int index = issued_++;
+                       if (copyResult != hipSuccess && index >= successfulCopies) return copyResult;
+                       std::memcpy(dst, src, bytes);
+                       return hipSuccess;
+                     }),
+        sync_(g_hipStreamSynchronize, [](hipStream_t) { return hipSuccess; }) {
+    g_hipAsyncOpsResult = hipSuccess;
+    g_hipStreamCreateResult = hipSuccess;
+    g_hipMemcpyAsyncCalls = 0;
+    g_hipMemcpyAsyncArgs.clear();
+  }
+
+  int copies() const { return memcpyAsync_.calls; }
+
+  hipError_t copyResult = hipSuccess;
+  int successfulCopies = 0;
+
+ private:
+  int issued_ = 0;
+  ScopedHook<hipError_t(void*, const void*, size_t, hipMemcpyKind, hipStream_t)> memcpyAsync_;
+  ScopedHook<hipError_t(hipStream_t)> sync_;
+};
+#endif
 
 }  // namespace rma_socket_test
 

@@ -19,7 +19,7 @@ template <bool Unsigned, bool Half>
 __m512i normalized(__m512i raw, uint32_t mode, bool flush_input) {
   if constexpr (Half) {
     raw = _mm512_and_si512(
-        _mm512_srl_epi32(raw, _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0)),
+        _mm512_srl_epi32(raw, _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0)),
         _mm512_set1_epi32(65535));
     if (flush_input) {
       auto magnitude = _mm512_and_si512(raw, _mm512_set1_epi32(0x7fff));
@@ -28,8 +28,10 @@ __m512i normalized(__m512i raw, uint32_t mode, bool flush_input) {
     }
     raw = _mm512_castps_si512(_mm512_cvtph_ps(_mm512_cvtepi32_epi16(raw)));
   }
-  raw = _mm512_and_si512(raw, _mm512_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1));
-  raw = _mm512_xor_si512(raw, _mm512_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0));
+  raw =
+      _mm512_and_si512(raw, _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT32_MAX : -1));
+  raw =
+      _mm512_xor_si512(raw, _mm512_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0));
   auto value = _mm512_castsi512_ps(raw);
   auto nan = _mm512_cmp_ps_mask(value, value, _CMP_UNORD_Q);
   value = _mm512_min_ps(_mm512_max_ps(value, _mm512_set1_ps(Unsigned ? 0 : -1)), _mm512_set1_ps(1));
@@ -60,17 +62,19 @@ void normalized_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *d, const 
                           const uint32_t *b, bool flush_input, bool preserve_half) {
   constexpr bool unary = Form == NormalizedForm::Half;
   constexpr bool half = Form != NormalizedForm::PackedFloat;
-  auto shift = _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0);
+  auto shift = _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 16 : 0);
   for (int lane = 0; lane < 32; lane += 16) {
     auto raw = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(a + lane));
     auto result = normalized<Unsigned, half>(raw, mode, flush_input);
     if constexpr (unary) {
-      if (preserve_half || (mode & RJ_ARITH_ALU_HIGH_D)) {
+      if (preserve_half || (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D)) {
         auto original = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(d + lane));
         auto selected = _mm512_sll_epi32(_mm512_set1_epi32(65535), shift);
         result = _mm512_or_si512(_mm512_andnot_si512(selected, original),
                                  _mm512_sll_epi32(result, shift));
       }
+    } else if (half && (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D)) {
+      result = _mm512_slli_epi32(result, 16);
     } else {
       auto vb = _mm512_loadu_si512(reinterpret_cast<const __m512i *>(b + lane));
       auto high = normalized<Unsigned, half>(vb, mode >> 1, flush_input);

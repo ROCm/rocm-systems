@@ -195,7 +195,7 @@ import sysconfig
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Iterable, List, Optional, Pattern
 
 DEFAULT_LOG_DIR = Path("logs") / "amdsmi"
 
@@ -625,6 +625,20 @@ def is_externally_managed() -> bool:
     return (Path(sysconfig.get_path("stdlib")) / "EXTERNALLY-MANAGED").exists()
 
 
+def setuptools_major() -> int:
+    """Major version of the setuptools python3 imports, or 0 if it has none."""
+    result = subprocess.run(
+        ["python3", "-c", "import setuptools; print(setuptools.__version__)"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    try:
+        return int(result.stdout.split(".")[0])
+    except ValueError:
+        return 0
+
+
 def upgrade_setuptools(cfg: "RunnerConfig") -> None:
     # On PEP 668 systems the pip upgrade is refused outright, and the distro
     # may preinstall neither pip nor setuptools (Debian 12/13), which the
@@ -653,6 +667,16 @@ def upgrade_setuptools(cfg: "RunnerConfig") -> None:
             log_dir=cfg.log_dir,
         )
         return
+
+    if cfg.package_manager == "zypper":
+        # SLES images can ship a python3 newer than libexpat1, which breaks
+        # pyexpat (undefined XML_GetCurrentByteIndex64) and with it every pip call.
+        run_command(
+            ["zypper", "--non-interactive", "update", "libexpat1"],
+            name="zypper-update-libexpat",
+            retries=cfg.retries,
+            log_dir=cfg.log_dir,
+        )
 
     run_command(
         ["python3", "-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel"],
@@ -756,25 +780,23 @@ def build_amdsmi(cfg: "RunnerConfig") -> None:
         if subdir.exists():
             shutil.rmtree(subdir)
 
-    wheel_cmd = [
-        "python3",
-        "-m",
-        "pip",
-        "wheel",
-        "--no-deps",
-        "--no-build-isolation",
-        "-w",
-        ".",
-        ".",
-    ]
-    run_command(
-        wheel_cmd,
-        name="python-wheel",
-        cwd=wheel_dir,
-        retries=cfg.retries,
-        env=env,
-        log_dir=cfg.log_dir,
-    )
+    # pyproject.toml needs setuptools >= 77 (none runs on Python 3.8). Build in
+    # isolation only when python3's copy is older: isolation breaks on images
+    # whose site-packages hold legacy namespace .pth files (RHEL 10).
+    if sys.version_info < (3, 9):
+        print("Skipping the Python wheel: building it needs Python 3.9 or later")
+    else:
+        wheel_cmd = ["python3", "-m", "pip", "wheel", "--no-deps", "-w", ".", "."]
+        if setuptools_major() >= 77:
+            wheel_cmd.insert(5, "--no-build-isolation")
+        run_command(
+            wheel_cmd,
+            name="python-wheel",
+            cwd=wheel_dir,
+            retries=cfg.retries,
+            env=env,
+            log_dir=cfg.log_dir,
+        )
 
     run_command(
         ["make", "package"],
@@ -1244,6 +1266,63 @@ def _fenced(text: str) -> str:
     return "```\n" + text + "\n```"
 
 
+SUMMARY_TAIL_LINES = 40
+SUMMARY_MAX_MATCHES = 60
+SUMMARY_MAX_LINE = 400
+SUMMARY_MAX_CHARS = 20000
+
+
+def _excerpt(
+    text: str, pattern: Optional[Pattern] = None, head: int = 0, before: int = 0, after: int = 0
+) -> str:
+    """Short, fenced view of a log, with context around the matching lines, nearest first.
+
+    A whole log can pass GitHub's 1024k step summary limit, which drops the summary.
+    """
+    lines = text.splitlines()
+
+    def clip(ln: str) -> str:
+        return ln if len(ln) <= SUMMARY_MAX_LINE else ln[:SUMMARY_MAX_LINE] + "..."
+
+    keep = set(range(min(head, len(lines))))
+    keep.update(range(max(0, len(lines) - SUMMARY_TAIL_LINES), len(lines)))
+    used = sum(len(clip(lines[i])) + 1 for i in keep)
+    if pattern is not None:
+        matches = [i for i, ln in enumerate(lines) if pattern.search(ln)][:SUMMARY_MAX_MATCHES]
+        for i in matches:
+            if i not in keep:
+                keep.add(i)
+                used += len(clip(lines[i])) + 1
+        # Nearest context of every match first, so a spent budget trims the far lines.
+        within_budget = True
+        for distance in range(1, max(before, after) + 1):
+            for i in matches:
+                for j, wanted in (
+                    (i - distance, distance <= before),
+                    (i + distance, distance <= after),
+                ):
+                    if not wanted or not 0 <= j < len(lines) or j in keep:
+                        continue
+                    cost = len(clip(lines[j])) + 1
+                    if used + cost > SUMMARY_MAX_CHARS:
+                        within_budget = False
+                        break
+                    keep.add(j)
+                    used += cost
+                if not within_budget:
+                    break
+            if not within_budget:
+                break
+    out: List[str] = []
+    last = -1
+    for i in sorted(keep):
+        if i > last + 1:
+            out.append(f"... ({i - last - 1} lines not shown)")
+        out.append(clip(lines[i]))
+        last = i
+    return _fenced("\n".join(out))
+
+
 def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[Path]) -> int:
     """Render a CI summary for *results_dir*.
 
@@ -1263,7 +1342,7 @@ def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[P
         if "FAILED" in content:
             stage = result_file.stem.replace("_result", "").replace("_", " ")
             failures.append(stage)
-            details.append(f"#### {stage}\n\n" + _fenced(content))
+            details.append(f"#### {stage}\n\n" + _excerpt(content, head=3))
             print(f"FAILED: {stage}")
 
     # 2. amd-smi command test logs. The workflow appends "Error code: <rc>"
@@ -1303,7 +1382,10 @@ def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[P
             count = gtest_fails if gtest_fails else f"exit {rc}"
             title = f"{gtest_fails} failure(s)" if gtest_fails else f"exit {rc}"
             failures.append(f"AMDSMI Tests ({count})")
-            details.append(f"#### AMDSMI Tests \u2014 {title}\n\n" + _fenced(text))
+            details.append(
+                f"#### AMDSMI Tests \u2014 {title}\n\n"
+                + _excerpt(text, _re.compile(r"\[  FAILED  \]"), before=6)
+            )
 
     # 4. Python test outputs
     fail_re = _re.compile(r"^(FAIL|ERROR):", _re.MULTILINE)
@@ -1324,16 +1406,20 @@ def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[P
             count = py_fails if py_fails else f"exit {rc}"
             title = f"{py_fails} failure(s)" if py_fails else f"exit {rc}"
             failures.append(f"{name} ({count})")
-            details.append(f"#### {name} \u2014 {title}\n\n" + _fenced(text))
+            details.append(f"#### {name} \u2014 {title}\n\n" + _excerpt(text, fail_re, after=12))
 
-    # 4b. standalone NIC suites run next to amdsmitst; they print no FAIL: line the gtest or
-    # unittest checks above would match, so the exit code is the only signal.
+    # 4b. standalone NIC suites run next to amdsmitst. They print one indented "  FAIL: <check>"
+    # line per failed check and only totals at the end, so the failing line is excerpted; a crash
+    # that prints none is still covered by the tail.
+    nic_fail_re = _re.compile(r"^\s*FAIL:")
     for suite_log in sorted(results_dir.glob("test_nic_*_suite.log")):
         text = suite_log.read_text(encoding="utf-8", errors="replace")
         rc = _exit_code(text)
         if rc:
             failures.append(f"{suite_log.stem} (exit {rc})")
-            details.append(f"#### {suite_log.stem}: exit {rc}\n\n" + _fenced(text))
+            details.append(
+                f"#### {suite_log.stem}: exit {rc}\n\n" + _excerpt(text, nic_fail_re, after=3)
+            )
 
     # 5. example test results (segfault detection)
     crash_re = _re.compile(r"segfault|SIGSEGV|abort", _re.IGNORECASE)
@@ -1345,7 +1431,7 @@ def summarize_results(results_dir: Path, os_label: str, summary_file: Optional[P
         if crash_re.search(text) or _exit_code(text):
             name = ex_log.replace(".log", "")
             failures.append(f"Example {name}")
-            details.append(f"#### Example {name}\n\n" + _fenced(text))
+            details.append(f"#### Example {name}\n\n" + _excerpt(text, crash_re, before=3, after=3))
 
     # Render. Every failure above drives the exit status.
     if failures:

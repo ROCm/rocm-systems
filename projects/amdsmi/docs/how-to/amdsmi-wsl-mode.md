@@ -122,4 +122,7 @@ fields and `N/A` for the rest.
   reports WSL-guest (Linux) PIDs, but the per-process VRAM query expects a
   real Windows process handle, not a bare PID — this mismatch is unverified
   against hardware, so the query is disabled rather than risk reporting
-  incorrect per-process memory usage.
+  incorrect per-process memory usage. `amd-smi` with no subcommand shows
+  `GPU <n>: [AMDSMI_STATUS_NOT_SUPPORTED] Unable to get the process list` in
+  its process table for each GPU, with no error on standard error or in its
+  exit code.

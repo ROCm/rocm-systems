@@ -264,14 +264,28 @@ start_context(const context::context* ctx)
     if(!ctx || !ctx->dispatch_spm) return ROCPROFILER_STATUS_ERROR;
 
     auto* controller = hsa::get_queue_controller();
+    auto& service    = *ctx->dispatch_spm;
+
+    bool already_enabled = false;
+    service.enabled.rlock([&](const auto& enabled) { already_enabled = enabled; });
+    if(already_enabled) return ROCPROFILER_STATUS_SUCCESS;
 
     // Scope serialization to the agents this context collects on. An empty set still means
     // every agent, so an unrestricted context serializes the whole machine as before.
-    CHECK_NOTNULL(controller)->enable_serialization(ctx->dispatch_spm->agents);
-    ctx->dispatch_spm->enabled.wlock([&](auto& enabled) {
+    CHECK_NOTNULL(controller)->enable_serialization(service.agents);
+
+    bool transitioned = false;
+    service.enabled.wlock([&](auto& enabled) {
         if(enabled) return;
-        enabled = true;
+        enabled      = true;
+        transitioned = true;
     });
+
+    if(!transitioned)
+    {
+        controller->disable_serialization(service.agents);
+        return ROCPROFILER_STATUS_SUCCESS;
+    }
 
     // Request the dispatch-mode perfmon enable (no-op on older Linux kernels that don't support
     // it); stop_context() doesn't need a release to match: there is no unprivileged "off" ioctl,
@@ -313,22 +327,26 @@ stop_context(const context::context* ctx)
         enabled     = false;
     });
 
-    if(controller && was_enabled)
+    // Only the call that makes the enabled -> disabled transition releases what start_context()
+    // acquired.
+    if(!was_enabled) return;
+
+    if(controller)
     {
-        // Drain in-flight dispatches, then disable serialization. The review of #8887 asked for
-        // this sync to be kept and for SPM to stay visible to the enter hook and to serialization
-        // through a "draining" window until both this and disable_serialization() complete.
+        // Drain in-flight dispatches before anything else is torn down. The drain is BOUNDED --
+        // Queue::sync() gives up after one slice -- so it can return without having drained, and
+        // teardown below must stay correct for a completion that arrives afterwards rather than
+        // assuming none can. It does: the context and its spm_counter_callback_info objects stay
+        // registered, the exit hook routes by packet provenance rather than by activeness, and
+        // disable_serialization() leaves a transition barrier for work that is still serialized.
+        // So a straggler is delivered late, not dropped or mishandled.
         //
-        // The visibility half comes from ordering rather than a separate flag:
         // context::stop_context calls this function while the context is still in the active list,
-        // so for the duration of the drain the enter hook still reaches pre_kernel_call, whose
-        // disabled path deliberately returns serialize=true to coordinate the
-        // serialized->unserialized transition. Only once this function returns does the active slot
-        // get cleared. Introducing a draining flag as well would duplicate that guarantee, but the
-        // ordering is load-bearing: if the slot were cleared first, the enter hook would go blind
-        // before disable_serialization() ran and a dispatch could be submitted unserialized while
-        // the serializer was still enabled.
-        //
+        // which is what keeps the service visible for the duration of the drain: the enter hook
+        // still reaches pre_kernel_call, whose disabled path deliberately returns serialize=true
+        // so the serialized->unserialized transition stays coordinated until
+        // disable_serialization() runs below.
+
         // A removal of this sync was considered on the grounds that its two original purposes --
         // avoiding dangling callback pointers once the per-queue callbacks were unregistered, and
         // letting in-flight dispatches complete -- are both addressed by the migration and by
@@ -336,7 +354,14 @@ stop_context(const context::context* ctx)
         // weaker than it looks: provenance routing ensures a completion that arrives is delivered,
         // whereas the drain bounds when completions arrive at all, which is what the rest of the
         // teardown depends on. Keeping it.
-        hsa::queue_controller_sync();
+        if(hsa::queue_controller_sync() == 0u)
+        {
+            ROCP_WARNING << fmt::format(
+                "spm: queue drain timed out while stopping context {}; in-flight "
+                "dispatches will be delivered late and serialization is released before they "
+                "finish",
+                ctx->context_idx);
+        }
         controller->disable_serialization(ctx->dispatch_spm->agents);
         // No per-queue callback to remove; spm::kernel_dispatch_phase_enter_hook no-ops once
         // dispatch_spm is disabled above.

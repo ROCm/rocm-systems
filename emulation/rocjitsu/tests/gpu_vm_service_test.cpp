@@ -3,6 +3,7 @@
 
 #include "legacy_gpu_memory_fixture.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/vm/amdgpu/gfx12/page_table.h"
 
 #include "rocjitsu/vm/amdgpu/aql/aql_packet_types.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
@@ -33,7 +34,6 @@
 #include <mutex>
 #include <optional>
 #include <span>
-#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -681,12 +681,10 @@ private:
         ++state_->destruction_calls;
         shared_->condition.notify_all();
       }
-      try {
-        std::lock_guard lock(shared_->mutex);
-        if (shared_->destruction_observer) {
-          shared_->destruction_observer();
-        }
-      } catch (...) {
+
+      std::lock_guard lock(shared_->mutex);
+      if (shared_->destruction_observer) {
+        shared_->destruction_observer();
       }
     }
 
@@ -1656,9 +1654,9 @@ TEST(GpuVmService, PolicyCacheReusesInterleavedPagesAndRevalidatesEveryEntry) {
   public:
     VmTranslationResult translate(uint64_t, std::size_t, VmAccessKind) const override { return {}; }
 
-    VmMtypeSnapshot snapshot_mtype(uint64_t address) const override {
+    void snapshot_mtype(uint64_t address, VmMtypeSnapshot &slot) const override {
       ++queries;
-      return {.mtype = mtype,
+      slot = {.mtype = mtype,
               .begin = address & ~uint64_t{4095},
               .size = 4096,
               .mutation_epoch = epoch,
@@ -1749,11 +1747,11 @@ TEST(GpuVmService, PolicyCacheReusesStridedPagesAndRevalidatesPrivateHints) {
   public:
     VmTranslationResult translate(uint64_t, std::size_t, VmAccessKind) const override { return {}; }
 
-    VmMtypeSnapshot snapshot_mtype(uint64_t address) const override {
+    void snapshot_mtype(uint64_t address, VmMtypeSnapshot &slot) const override {
       ++queries;
       const uint64_t captured_epoch = epoch->value.load();
       const bool private_uc = (address / kRowStride + captured_epoch) % 2 == 0;
-      return {.mtype = private_uc ? Mtype::UC : Mtype::RW,
+      slot = {.mtype = private_uc ? Mtype::UC : Mtype::RW,
               .may_batch_private_uc = private_uc,
               .may_batch_private_ram = private_uc,
               .begin = address & ~uint64_t{4095},
@@ -1809,9 +1807,9 @@ TEST(GpuVmService, PolicyCacheReusesContiguousAndTiledPages) {
   public:
     VmTranslationResult translate(uint64_t, std::size_t, VmAccessKind) const override { return {}; }
 
-    VmMtypeSnapshot snapshot_mtype(uint64_t address) const override {
+    void snapshot_mtype(uint64_t address, VmMtypeSnapshot &slot) const override {
       ++queries;
-      return {.mtype = Mtype::RW,
+      slot = {.mtype = Mtype::RW,
               .begin = address & ~uint64_t{4095},
               .size = 4096,
               .mutation_epoch = epoch,
@@ -1969,7 +1967,7 @@ TEST(GpuVmService, FaultReporterSerializesDistinctSnapshotsAndGenerations) {
   }
 }
 
-TEST(GpuVmService, FaultReporterAllowsNestedFaultsAndReleasesAfterException) {
+TEST(GpuVmService, FaultReporterAllowsNestedFaultsAndReleasesAfterReturn) {
   GpuVm vm;
   auto backing = std::make_shared<ByteAddressSpace>(0x11);
   AddressSpaceHandle handle;
@@ -1981,17 +1979,14 @@ TEST(GpuVmService, FaultReporterAllowsNestedFaultsAndReleasesAfterException) {
       ASSERT_TRUE(nested);
       EXPECT_EQ(nested->probe(4097, 1, VmAccessKind::Read), VmAccessOutcome::Faulted);
     }
-    if (address == 4098) {
-      throw std::runtime_error("fault reporter");
-    }
   });
   auto access = vm.snapshot(handle);
   ASSERT_TRUE(access);
   EXPECT_EQ(access->probe(4096, 1, VmAccessKind::Read), VmAccessOutcome::Faulted);
   EXPECT_EQ(calls, 2u);
-  EXPECT_THROW((void)access->probe(4098, 1, VmAccessKind::Read), std::runtime_error);
+  EXPECT_EQ(access->probe(4098, 1, VmAccessKind::Read), VmAccessOutcome::Faulted);
   EXPECT_EQ(calls, 3u);
-  // A different thread must be able to enter after the throwing callback.
+  // A different thread must be able to enter after the callback returns.
   std::jthread reader(
       [&] { EXPECT_EQ(access->probe(4097, 1, VmAccessKind::Read), VmAccessOutcome::Faulted); });
   reader.join();
@@ -2058,7 +2053,7 @@ TEST(GpuVmService, ConcurrentSnapshotsPreserveRootEpochAndRetirement) {
 
 TEST(GpuVmService, ClearingGartPreservesItsIdentityAndUnrelatedAddressSpaces) {
   GpuMemory memory("memory");
-  GpuVm gpu_vm;
+  GpuVm gpu_vm(kGc121PageTable);
   const AddressSpaceHandle gart = gpu_vm.initialize_gart_address_space();
   const AddressSpaceHandle process = register_byte_address_space(gpu_vm, 7, 0x11);
   ASSERT_TRUE(gart);
@@ -2551,6 +2546,49 @@ TEST(SoCAssembly, RejectsArchitectureReplacementWhileCopyQueueIsActive) {
   EXPECT_EQ(soc.arch(), rocjitsu::IsaFamily::Rdna4);
   EXPECT_EQ(soc.sdma_queue_scheduler().packet_dialect(), SdmaPacketDialect::Rdna4);
   EXPECT_EQ(soc.internal_address_space(), internal);
+}
+
+TEST(SoCAssembly, OnlyModeledFamiliesCanPublishHardwarePageTables) {
+  GpuMemory memory("memory");
+  auto backing = std::make_shared<GpuMemoryPhysicalAccess>(memory);
+  rocjitsu::SoC soc("soc", &memory, IsaFamily::Rdna3);
+  auto &vm = soc.gpu_vm();
+  ASSERT_TRUE(vm.lookup(soc.internal_address_space()));
+  EXPECT_FALSE(vm.register_gfx_address_space(7, 0x1000, backing));
+  ASSERT_TRUE(vm.initialize_gart_address_space());
+  EXPECT_FALSE(vm.publish_gart({0x1000, 0, 0xfff}, backing));
+
+  ASSERT_TRUE(vm.reset());
+  ASSERT_TRUE(soc.set_arch(IsaFamily::Rdna4).succeeded());
+  ASSERT_TRUE(vm.initialize_gart_address_space());
+  EXPECT_FALSE(vm.publish_gart({1ull << 48, 0, 0xfff}, backing));
+  EXPECT_TRUE(vm.publish_gart({0x1000, 0, 0xfff}, backing));
+}
+
+TEST(SoCAssembly, ArchitectureSelectsVmFormatUntilGuestAddressSpacesExist) {
+  GpuMemory memory("memory");
+  rocjitsu::SoC soc("soc", &memory, rocjitsu::IsaFamily::Cdna4);
+  const AddressSpaceHandle internal = soc.internal_address_space();
+  ASSERT_TRUE(soc.set_arch(rocjitsu::IsaFamily::Cdna5).succeeded());
+  EXPECT_EQ(soc.internal_address_space(), internal);
+
+  // Bit 48 of a physical page-table address is valid on GC 12.1 only.
+  const GartConfig config{
+      .page_table_base = 1ull << 48, .aperture_start = 0, .aperture_end = 0xfff};
+  auto backing = std::make_shared<GpuMemoryPhysicalAccess>(memory);
+  const AddressSpaceHandle gart = soc.gpu_vm().initialize_gart_address_space();
+  ASSERT_TRUE(gart);
+  EXPECT_TRUE(soc.gpu_vm().publish_gart(config, backing));
+  EXPECT_TRUE(soc.set_arch(rocjitsu::IsaFamily::Cdna4).failed());
+  EXPECT_EQ(soc.arch(), rocjitsu::IsaFamily::Cdna5);
+  EXPECT_EQ(soc.sdma_queue_scheduler().packet_dialect(), SdmaPacketDialect::Gfx1250);
+  EXPECT_EQ(soc.internal_address_space(), internal);
+  EXPECT_TRUE(soc.gpu_vm().publish_gart(config, backing));
+
+  ASSERT_TRUE(soc.gpu_vm().reset());
+  ASSERT_TRUE(soc.set_arch(rocjitsu::IsaFamily::Cdna4).succeeded());
+  ASSERT_TRUE(soc.gpu_vm().initialize_gart_address_space());
+  EXPECT_FALSE(soc.gpu_vm().publish_gart(config, backing));
 }
 
 TEST(SoCInternalAddressSpace, RefusesBackingReplacementWhileAnotherAddressSpaceExists) {

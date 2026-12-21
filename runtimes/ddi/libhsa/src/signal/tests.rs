@@ -86,13 +86,15 @@ fn admitted_single_wait_reads_nonzero_signal_after_admission_closes() {
 
 /// Creates a signal batch and returns its live members.
 fn batch_fixture(count: usize) -> (SignalState, HsaAmdSignalBatch, Vec<HsaSignal>) {
-    let slots: Box<[AmdSignal]> = (0..count)
+    let mut slots: Vec<AmdSignal> = (0..count)
         .map(|index| AmdSignal::user(SignalValue::try_from(index).unwrap()))
         .collect();
-    let signals = slots
-        .iter()
-        .map(|slot| HsaSignal {
-            handle: std::ptr::from_ref(slot) as u64,
+    // Publish the allocation directly. Moving the vector into the registry
+    // does not reborrow its elements, and the fixture never resizes it.
+    let base = slots.as_mut_ptr();
+    let signals = (0..count)
+        .map(|index| HsaSignal {
+            handle: base.wrapping_add(index) as u64,
         })
         .collect::<Vec<_>>();
     let batch = HsaAmdSignalBatch { handle: 42 };
@@ -151,6 +153,30 @@ fn batch_storage_waits_for_retired_async_member() {
     state.release_async_signal(signals[0]);
     assert!(state.batches.is_empty());
     assert!(state.batch_members.is_empty());
+}
+
+#[test]
+fn group_retention_rolls_back_and_releases_retired_members() {
+    let (mut state, batch, signals) = batch_fixture(2);
+    let second = signals[1].handle as usize;
+    state.retain_async_signal(signals[1]).unwrap();
+    state.async_signal_refs.get_mut(&second).unwrap().references = u32::MAX;
+    assert_eq!(state.insert_group(1, &signals), Err(OUT_OF_RESOURCES));
+    assert!(state.signal_groups.is_empty());
+    assert_eq!(state.async_signal_refs.len(), 1);
+    assert_eq!(state.async_signal_refs[&second].references, u32::MAX);
+
+    state.async_signal_refs.get_mut(&second).unwrap().references = 1;
+    state.release_async_signal(signals[1]);
+    state.insert_group(1, &signals).unwrap();
+    assert_eq!(state.destroy_batch(batch), SUCCESS);
+    for signal in signals {
+        assert_eq!(state.destroy_signal(signal), SUCCESS);
+    }
+    assert!(state.batches.contains_key(&batch.handle));
+    assert!(state.remove_group(1));
+    assert!(state.batches.is_empty());
+    assert!(state.async_signal_refs.is_empty());
 }
 
 #[test]
@@ -273,6 +299,53 @@ fn dispatcher_does_not_invoke_queued_callbacks_after_callback_requests_stop() {
 
     assert!(probe.stop.load(Ordering::Acquire));
     assert_eq!(probe.later_calls.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn ready_signal_runs_before_a_long_callback_backlog_drains() {
+    unsafe extern "C" fn ready(_: SignalValue, arg: *mut c_void) -> bool {
+        // SAFETY: This is the same live stop probe used by the queued functions.
+        unsafe { stop_dispatcher_from_callback(arg) };
+        false
+    }
+
+    let storage = AmdSignal::user(1);
+    let probe = StopDispatcherProbe {
+        stop: AtomicBool::new(false),
+        later_calls: AtomicU64::new(0),
+    };
+    // SAFETY: Dispatch runs synchronously while the signal and probe are live.
+    let arg = unsafe { CallbackArg::new((&raw const probe).cast_mut().cast()) };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    sender
+        .send(AsyncRequest::Signal {
+            signal: HsaSignal {
+                handle: (&raw const storage) as u64,
+            },
+            condition: SIGNAL_CONDITION_EQ,
+            compare_value: 1,
+            handler: ready,
+            arg,
+        })
+        .unwrap();
+    for _ in 0..256 {
+        sender
+            .send(AsyncRequest::Function {
+                callback: count_later_callback,
+                arg,
+            })
+            .unwrap();
+    }
+    // Even an unbounded drain will finish, so failure needs no timeout.
+    sender
+        .send(AsyncRequest::Function {
+            callback: stop_dispatcher_from_callback,
+            arg,
+        })
+        .unwrap();
+    run_async_dispatcher(&receiver, &probe.stop);
+    assert!(probe.stop.load(Ordering::Acquire));
+    assert!(probe.later_calls.load(Ordering::Relaxed) < 256);
 }
 
 /// Calls HSA shutdown from an asynchronous callback.

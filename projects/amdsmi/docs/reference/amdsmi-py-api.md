@@ -857,7 +857,7 @@ Field | Content
 `external_rev_id` | amdgpu `external_rev`; family-scoped, so interpret it alongside `device_id` (`"N/A"` if not supported)
 `asic_serial` | asic serial
 `oam_id` | oam id
-`physical_acc_id` | physical accelerator ID (UALoE-backed; `"N/A"` if not supported)
+`physical_acc_id` | physical accelerator ID (UALoE-backed; falls back to `oam_id` when there is no UALink fabric, `"N/A"` if neither is available)
 `num_of_compute_units` | number of compute units on asic
 `target_graphics_version` | hardware graphics version
 `subsystem_id` |  subsystem id
@@ -1741,7 +1741,7 @@ Output: Dictionary with 2 fields `pcie_static` and `pcie_metric`
 
 Fields | Description
 ---|---
-`pcie_static` | <table><thead><tr> <th> Subfield </th> <th> Description</th> </tr></thead><tbody><tr><td>`max_pcie_width`</td><td>Maximum number of pcie lanes available</td></tr><tr><td>`max_pcie_speed`</td><td>Maximum capable pcie speed in MT/s</td></tr><tr><td>`pcie_interface_version`</td><td>PCIe generation ie. 3,4,5...</td></tr><tr><td>`slot_type`</td><td>The type of form factor of the slot: OAM, PCIE, CEM, or Unknown</td></tr></tbody></table>
+`pcie_static` | <table><thead><tr> <th> Subfield </th> <th> Description</th> </tr></thead><tbody><tr><td>`max_pcie_width`</td><td>Maximum number of pcie lanes available</td></tr><tr><td>`max_pcie_speed`</td><td>Maximum capable pcie speed in MT/s</td></tr><tr><td>`pcie_interface_version`</td><td>PCIe generation ie. 3,4,5...</td></tr><tr><td>`slot_type`</td><td>The type of form factor of the slot: OAM, PCIE, CEM, EAM, or UNKNOWN</td></tr></tbody></table>
 `pcie_metric` | <table><thead><tr> <th> Subfield </th> <th> Description</th> </tr></thead><tbody><tr><td>`pcie_width`</td><td>Current number of pcie lanes available</td></tr><tr><td>`pcie_speed`</td><td>Current pcie speed in MT/s</td></tr><tr><td>`pcie_bandwidth`</td><td>Current instantaneous bandwidth usage in Mb/s</td></tr><tr><td>`pcie_replay_count`</td><td>Total number of PCIe replays (NAKs)</td></tr><tr><td>`pcie_l0_to_recovery_count`</td><td>PCIE L0 to recovery state transition accumulated count</td></tr><tr><td>`pcie_replay_roll_over_count`</td><td>PCIe Replay accumulated count</td></tr><tr><td>`pcie_nak_sent_count`</td><td>PCIe NAK sent accumulated count</td></tr><tr><td>`pcie_nak_received_count`</td><td>PCIe NAK received accumulated count</td></tr></tbody></table>
 
 On a GPU that KFD reports as connected to the CPU over xGMI (no PCIe host link), `max_pcie_width`, `max_pcie_speed` and `pcie_interface_version` are `"N/A"`.
@@ -1956,12 +1956,20 @@ Field | Description
 ---|---
 `name` | Name of process. If user does not have permission this will be "N/A"
 `pid` | Process ID
-`mem` | Total memory usage by GPU during process in Bytes (sum of the process memory is not expected to be the total memory usage.)
+`mem` | Memory the process uses on this GPU in Bytes: the sum of its `memory_usage` values (summing `mem` over processes need not give the GPU's total memory usage)
 `engine_usage` | <table><thead><tr> <th> Subfield </th> <th> Description</th> </tr></thead><tbody><tr><td>`gfx`</td><td>GFX engine usage in ns</td></tr><tr><td>`enc`</td><td>Encode engine usage in ns</td></tr></tbody></table>
-`memory_usage` | <table><thead><tr> <th> Subfield </th> <th> Description</th> </tr></thead><tbody><tr><td>`gtt_mem`</td><td>GTT memory usage in Bytes</td></tr><tr><td>`cpu_mem`</td><td>CPU memory usage in Bytes</td></tr><tr><td>`vram_mem`</td><td>Process VRAM memory usage in Bytes</td></tr> </tbody></table>
+`memory_usage` | <table><thead><tr> <th> Subfield </th> <th> Description</th> </tr></thead><tbody><tr><td>`gtt_mem`</td><td>GTT memory usage in Bytes: what its DRM fdinfo reports, or the VRAM KFD reports for it where that is larger and amdgpu places KFD's VRAM in GTT (an APU with less VRAM than GTT)</td></tr><tr><td>`cpu_mem`</td><td>CPU memory usage in Bytes</td></tr><tr><td>`vram_mem`</td><td>VRAM the process uses in Bytes: the larger of the VRAM KFD reports for it (its allocations, mapped or not) and the VRAM its DRM fdinfo reports (the buffers its DRM clients map, graphics ones too), or the latter alone where amdgpu places KFD's VRAM in GTT</td></tr> </tbody></table>
 `cu_occupancy` | Number of Compute Units utilized
 `evicted_time` | Time that queues are evicted on a GPU in milliseconds
 `sdma_usage`   | SDMA usage in microseconds
+
+note: In a PID namespace other than the host's, such as that of a container that does not share the host's, the list holds the processes of that namespace that have /dev/kfd open, by their PIDs there, on the GPUs `amdsmi_get_gpu_compute_process_gpus` reports for them (that function reuses a read for up to half a second). It leaves out the processes whose open files the caller may not read, such as another user's when the caller lacks CAP_SYS_PTRACE, and raises an error where it cannot read the namespace's processes at all (see `amdsmi_get_gpu_compute_process_info`). Where statx() is refused, it also leaves out a process whose /dev/kfd fd links outside /dev/. Their `name`, `memory_usage` and `engine_usage` come from their own files, and their `cu_occupancy`, `evicted_time` and `sdma_usage` are "N/A".
+
+note: On Linux, without KFD the list is empty. A process whose KFD statistics cannot be read is still listed, with `cu_occupancy`, `evicted_time` and `sdma_usage` "N/A" and memory sizes from its fdinfo only (0 if the caller may not read it). A running process whose GPUs cannot be read from KFD is listed if its DRM fdinfo shows a DRM node of this GPU's PCI device open, which the ROCm runtime does for every GPU it can see (for a GPU split into partitions, see the note on partitions below). If its fdinfo cannot be read either, the call raises the error from KFD, unless that error is `AMDSMI_STATUS_NO_PERM` (the caller may not read which GPUs the process uses): such a process is left out, as is one that exited.
+
+note: VRAM that amdgpu has moved to GTT for a while (evicted) can count in both `vram_mem` and `gtt_mem`. If the caller may not read a process's fdinfo (such as another user's, when the caller lacks CAP_SYS_PTRACE), only KFD's count is known: the other sizes and `engine_usage` are 0. A listed process's DRM fdinfo (its directory or one of its files) that cannot be read for any other reason, except that its fd was closed or the process exited, raises the error from that read.
+
+note: On a GPU split into partitions, DRM fdinfo names only the GPU's PCI device. Where amd-smi shows the partitions with their ID in the PCI function, only the first partition's list matches it and covers every partition's fdinfo sizes and `engine_usage`, while the others hold only KFD's count (nothing, in a PID namespace other than the host's); otherwise every partition's list matches it and covers them all.
 
 Exceptions that can be thrown by `amdsmi_get_gpu_process_list` function:
 
@@ -1976,6 +1984,9 @@ Exceptions that can be thrown by `amdsmi_get_gpu_process_list` function:
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
 - `AMDSMI_STATUS_TIMEOUT` - Timeout in API call
 - `AMDSMI_STATUS_NO_PERM` - Permission Denied
+- `AMDSMI_STATUS_RETRY` - Processes kept starting while the list was read; call again
+- `AMDSMI_STATUS_OUT_OF_RESOURCES` - More than 1024 processes use the GPU
+- Any other status from reading the GPU's KFD processes, such as `AMDSMI_STATUS_UNEXPECTED_DATA`, or a listed process's DRM fdinfo, such as `AMDSMI_STATUS_FILE_ERROR`
 
 Example:
 
@@ -2002,7 +2013,7 @@ finally:
 
 ### amdsmi_get_gpu_process_list_by_pid
 
-Description: Returns the list of processes running across one or more GPUs, grouped by PID. Each entry aggregates the per-GPU usage for every GPU the process is active on; the calling process is omitted. Requires root level access to display root process names; otherwise the name is reported as "N/A".
+Description: Returns the list of processes running across one or more GPUs, grouped by PID. Each entry aggregates the per-GPU usage for every GPU the process is active on; the calling process is omitted. Requires root level access to display root process names; otherwise the name is reported as "N/A". A GPU whose processes cannot be listed is left out, and the result lacks its processes (`amdsmi_get_gpu_process_list` raises the error for it); the call raises only when no GPU's processes can be listed. The GPUs' lists share the first successful listing of the KFD processes; a failed listing is not shared. The entries are sorted by PID, an entry's `name` and `container_name` come from the first GPU whose list has them, and handles that do not resolve to a GPU are skipped.
 
 Input parameters:
 
@@ -2015,12 +2026,19 @@ Field | Description
 `pid` | Process ID
 `name` | Name of process. If user does not have permission this will be "N/A"
 `container_name` | Identifier of the container the process runs in, or empty if it is not in a container. For Docker, containerd, CRI-O and Podman this is the full 64-character container ID; for LXC it is the container name
-`gpus` | <table><thead><tr><th>Subfield</th><th>Description</th></tr></thead><tbody><tr><td>`gpu_index`</td><td>GPU index the entry refers to</td></tr><tr><td>`mem`</td><td>Total memory usage on this GPU in Bytes</td></tr><tr><td>`engine_usage`</td><td>`gfx` and `enc` engine usage in ns</td></tr><tr><td>`memory_usage`</td><td>`gtt_mem`, `cpu_mem`, and `vram_mem` usage in Bytes</td></tr><tr><td>`cu_occupancy`</td><td>Number of Compute Units utilized</td></tr><tr><td>`sdma_usage`</td><td>SDMA usage in microseconds</td></tr><tr><td>`evicted_time`</td><td>Time queues are evicted on this GPU in milliseconds</td></tr></tbody></table>
+`gpus` | <table><thead><tr><th>Subfield</th><th>Description</th></tr></thead><tbody><tr><td>`gpu_index`</td><td>GPU index the entry refers to</td></tr><tr><td>`mem`</td><td>Memory the process uses on this GPU in Bytes: the sum of its `memory_usage` values</td></tr><tr><td>`engine_usage`</td><td>`gfx` and `enc` engine usage in ns</td></tr><tr><td>`memory_usage`</td><td>`gtt_mem`, `cpu_mem`, and `vram_mem` usage in Bytes, as `amdsmi_get_gpu_process_list` reports them</td></tr><tr><td>`cu_occupancy`</td><td>Number of Compute Units utilized</td></tr><tr><td>`sdma_usage`</td><td>SDMA usage in microseconds</td></tr><tr><td>`evicted_time`</td><td>Time queues are evicted on this GPU in milliseconds</td></tr></tbody></table>
 
 Exceptions that can be thrown by `amdsmi_get_gpu_process_list_by_pid` function:
 
 * `AmdSmiLibraryException`
 * `AmdSmiParameterException`
+
+#### Possible Library Exceptions
+
+- `AMDSMI_STATUS_INVAL` - Invalid parameters, such as an empty list of handles
+- `AMDSMI_STATUS_RETRY` - Processes kept starting while each GPU's list was read; call again
+- `AMDSMI_STATUS_OUT_OF_RESOURCES` - More than 1024 processes use the GPUs
+- Any other status that `amdsmi_get_gpu_process_list` raises, for the first GPU, when no GPU's list can be read
 
 Example:
 
@@ -2872,7 +2890,7 @@ Field | Content
 ---|---
 `power` |  counter for energy accumulation since last restart/gpu rest (Deprecated in ROCm 6.4)
 `energy_accumulator` |  counter for energy accumulation since last restart/gpu rest
-`counter_resolution` |  counter resolution
+`counter_resolution` |  Energy counter resolution in microjoules per count: 15.2587890625 uJ (2^-16 J)
 `timestamp` |  timestamp
 
 Exceptions that can be thrown by `amdsmi_get_energy_count` function:
@@ -3572,6 +3590,12 @@ Input parameters:
 
 Output: Temperature as integer in millidegrees Celsius
 
+Note: Setting the environment variable `RSMI_DISABLE_REVISIONED_BOARD_TEMPS=1` makes GPU
+board and baseboard sensor types on tables that use the newer sensor layout, and
+`GPUBOARD_VDDIO_HBM_B`/`D` on tables of the older layout, raise `AMDSMI_STATUS_NOT_SUPPORTED`.
+The newer layout renumbers sensor IDs, so falling back to the older map would mislabel readings;
+`VDDIO_HBM_B`/`D` are exposed only via the revisioned support.
+
 Exceptions that can be thrown by `amdsmi_get_temp_metric` function:
 
 * `AmdSmiLibraryException`
@@ -4143,7 +4167,7 @@ Output: Dictionary with fields
 `average_umc_activity` | Average umc (Universal Memory Controller) activity | %
 `average_mm_activity` | Average mm (multimedia) engine activity | %
 `average_socket_power` | Average socket power | W
-`energy_accumulator` | Energy accumulated with a 15.3 uJ resolution over 1ns | uJ
+`energy_accumulator` | Raw accumulated energy counter; each count represents 2^-16 J (15.2587890625 uJ) | counts
 `system_clock_counter` | System clock counter | ns
 `average_gfxclk_frequency` | Average gfx clock frequency | MHz
 `average_socclk_frequency` | Average soc clock frequency | MHz
@@ -5332,6 +5356,10 @@ Field | Description
 
 note: Sum of the process memory is not expected to be the total memory usage.
 
+note: A value with all bits set (18446744073709551615 or 4294967295) is not available. A process that exits during the read is listed with zero usage and `cu_occupancy` not available, and a process whose statistics cannot be read with all of them not available.
+
+note: In a PID namespace other than the host's, such as that of a container that does not share the host's, the list holds the processes of that namespace that have /dev/kfd open, by their PIDs there, with `vram_usage`, `sdma_usage`, `cu_occupancy` and `evicted_time` not available. A program that cannot read /proc/self/ns/pid counts as in another PID namespace. It leaves out the processes whose open files the caller may not read, such as another user's when the caller lacks CAP_SYS_PTRACE, and raises an error where it cannot read the namespace's processes at all: `AMDSMI_STATUS_NOT_SUPPORTED` without /proc or its devices file, or where a seccomp profile refuses it a call it needs: the read of directory entries, or statx() with either fstatat() or an O_PATH open for a process with an fd that links under /dev/; `AMDSMI_STATUS_NO_PERM` where the caller may not open /proc/devices or list /proc; otherwise another error for the read that failed. Where statx() is refused, a process whose /dev/kfd fd links outside /dev/ is not found.
+
 Exceptions that can be thrown by `amdsmi_get_gpu_compute_process_info` function:
 
 * `AmdSmiLibraryException`
@@ -5341,9 +5369,11 @@ Exceptions that can be thrown by `amdsmi_get_gpu_compute_process_info` function:
 - `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported
 - `AMDSMI_STATUS_NOT_YET_IMPLEMENTED` - Feature not yet implemented
 - `AMDSMI_STATUS_NO_HSMP_MSG_SUP` - HSMP message/feature not supported
-- `AMDSMI_STATUS_INSUFFICIENT_SIZE` - Insufficient size for operation
+- `AMDSMI_STATUS_INSUFFICIENT_SIZE` - Processes kept starting after each of three counts
+- `AMDSMI_STATUS_NO_PERM` - Permission Denied
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
 - `AMDSMI_STATUS_TIMEOUT` - Timeout in API call
+- Any other status from a read of the processes that fails (an I/O error, for example, is reported as `AMDSMI_STATUS_UNEXPECTED_SIZE`)
 
 Example:
 
@@ -5379,6 +5409,8 @@ Field | Description
 `cu_occupancy` | Compute Unit usage in percents
 `evicted_time` | Time that queues are evicted on a GPU in milliseconds
 
+note: A value with all bits set is not available. In a PID namespace other than the host's, `pid` is a process of that namespace. It is not found unless it has /dev/kfd open, its `vram_usage`, `sdma_usage`, `cu_occupancy` and `evicted_time` are not available, and the call raises `AMDSMI_STATUS_NO_PERM` if the caller may not read its open files, or an error where it cannot read the namespace's processes at all, as `amdsmi_get_gpu_compute_process_info` does. Where statx() is refused, a process whose /dev/kfd fd links outside /dev/ is not found.
+
 Exceptions that can be thrown by `amdsmi_get_gpu_compute_process_info_by_pid` function:
 
 * `AmdSmiLibraryException`
@@ -5389,9 +5421,11 @@ Exceptions that can be thrown by `amdsmi_get_gpu_compute_process_info_by_pid` fu
 - `AMDSMI_STATUS_NOT_SUPPORTED` - Feature not supported
 - `AMDSMI_STATUS_NOT_YET_IMPLEMENTED` - Feature not yet implemented
 - `AMDSMI_STATUS_NO_HSMP_MSG_SUP` - HSMP message/feature not supported
-- `AMDSMI_STATUS_NOT_FOUND` - Device Not found
+- `AMDSMI_STATUS_NOT_FOUND` - No KFD process with this `pid`, or it exited during the read
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
 - `AMDSMI_STATUS_TIMEOUT` - Timeout in API call
+- `AMDSMI_STATUS_NO_PERM` - Permission Denied
+- Any other status from a read of the process's files that fails
 
 Example:
 
@@ -5418,6 +5452,8 @@ Input parameters:
 
 Output: List of indices of devices currently being used by the process
 
+note: In a PID namespace other than the host's, `pid` is a process of that namespace, and its GPUs are those it created queues on or, if none is found, those whose render node it holds open. A read of a process with /dev/kfd open is reused for up to half a second, so a queue created or destroyed, or /dev/kfd closed, within that time is seen that much later, as is a render node opened or closed by a process with no queue; apart from that, a `pid` without /dev/kfd open uses no GPUs. Where statx() is refused, an fd that links outside /dev/ is skipped: /dev/kfd or a render node held through one is not seen. There, the call raises `AMDSMI_STATUS_NO_PERM` if the caller may not read its open files, or an error where it cannot read the namespace's processes at all, as `amdsmi_get_gpu_compute_process_info` does.
+
 Exceptions that can be thrown by `amdsmi_get_gpu_compute_process_gpus` function:
 
 * `AmdSmiLibraryException`
@@ -5431,6 +5467,9 @@ Exceptions that can be thrown by `amdsmi_get_gpu_compute_process_gpus` function:
 - `AMDSMI_STATUS_NOT_FOUND` - Device Not found
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
 - `AMDSMI_STATUS_TIMEOUT` - Timeout in API call
+- `AMDSMI_STATUS_NO_PERM` - Permission Denied
+- `AMDSMI_STATUS_INSUFFICIENT_SIZE` - The process started using another GPU after each of three counts
+- Any other status from a read of the process's files that fails
 
 Example:
 
@@ -5924,8 +5963,8 @@ Output:  Dictionary with fields:
 
 Field | Description
 ---|---
-`hops` | Number of hops. Not meaningful when either processor is a NIC; it reads `UINT64_MAX` then
-`type` | The connection type as an int. This should be translated according to the enum amdsmi_link_type_t. For a NIC pair it is `AMDSMI_LINK_TYPE_PCIE` (same PCIe switch), `AMDSMI_LINK_TYPE_NUMA` (same NUMA node, different switch), `AMDSMI_LINK_TYPE_XNUMA` (different NUMA nodes) or `AMDSMI_LINK_TYPE_UNKNOWN`. Refer to the example below for more details.
+`hops` | Number of hops. 0 when both handles are the same GPU. Not meaningful when either processor is a NIC; it reads `UINT64_MAX` then
+`type` | The connection type as an int. This should be translated according to the enum amdsmi_link_type_t. For the same GPU it is `AMDSMI_LINK_TYPE_INTERNAL`. For a NIC pair it is `AMDSMI_LINK_TYPE_PCIE` (same PCIe switch), `AMDSMI_LINK_TYPE_NUMA` (same NUMA node, different switch), `AMDSMI_LINK_TYPE_XNUMA` (different NUMA nodes) or `AMDSMI_LINK_TYPE_UNKNOWN`. Refer to the example below for more details.
 
 Exceptions that can be thrown by `amdsmi_topo_get_link_type` function:
 
@@ -6655,10 +6694,10 @@ Output: Tuple of `(version, profiles)`:
 
 Field | Description
 ---|---
-`name` | Opaque profile name (e.g. `"profile_2"`)
+`name` | Driver-provided name if it is 1-255 bytes of `[A-Za-z0-9_-]`, does not parse as a `profile_N` directory name, and no other profile reports it. Otherwise the `profile_N` directory name (e.g. `"profile_2"`). Name lookups are case-sensitive
 `index` | Slot index, as parsed from the `profile_N` dirname
 `is_active` | `True` if this is `app_modes/active_profile`
-`is_writable` | `True` if bit `index` is set in `config/writable_slot_mask`
+`is_writable` | `True` if bit `index` is set in `config/writable_profile_mask`
 `is_configured` | `False` for an empty, unconfigured custom slot
 
 Exceptions that can be thrown by `amdsmi_get_ampp_profiles` function:
@@ -6671,7 +6710,7 @@ Exceptions that can be thrown by `amdsmi_get_ampp_profiles` function:
 - `AMDSMI_STATUS_NOT_SUPPORTED` - The device has no `app_modes/` (AMPP not
   implemented on this ASIC)
 - `AMDSMI_STATUS_INVAL` - Invalid parameters
-- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_slot_mask` content is
+- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_profile_mask` content is
   malformed (missing `0x` prefix or unparsable)
 - `AMDSMI_STATUS_OUT_OF_RESOURCES` - The caller-supplied `profiles` buffer
   is smaller than the number of published profiles
@@ -6708,8 +6747,9 @@ AMDSMI-defined enum.
 Input parameters:
 
 * `processor_handle` the device handle
-* `profile_name` name of the profile to query (e.g. `"profile_2"`), as
-  returned by `amdsmi_get_ampp_profiles`
+* `profile_name` name of the profile to query -- either its `name` field or
+  its `profile_N` directory name (e.g. `"profile_2"`), as returned by
+  `amdsmi_get_ampp_profiles`
 
 Output: List of dicts, one per published field:
 
@@ -6733,8 +6773,8 @@ Exceptions that can be thrown by `amdsmi_get_ampp_fields` function:
 - `AMDSMI_STATUS_NO_DATA` - `profile_name` is a writable but unconfigured
   custom slot
 - `AMDSMI_STATUS_INVAL` - `profile_name` does not match any published
-  `profile_N` directory
-- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_slot_mask` content is
+  profile's name or `profile_N` directory name
+- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_profile_mask` content is
   malformed (missing `0x` prefix or unparsable)
 - `AMDSMI_STATUS_OUT_OF_RESOURCES` - The caller-supplied `fields` buffer is
   smaller than the number of published fields for this profile
@@ -6771,8 +6811,9 @@ Description: Activate an AMPP profile.
 Input parameters:
 
 * `processor_handle` the device handle
-* `profile_name` name of the profile to activate (e.g. `"profile_2"`), as
-  returned by `amdsmi_get_ampp_profiles`
+* `profile_name` name of the profile to activate -- either its `name` field
+  or its `profile_N` directory name (e.g. `"profile_2"`), as returned by
+  `amdsmi_get_ampp_profiles`
 
 Output: `None`
 
@@ -6786,7 +6827,7 @@ Exceptions that can be thrown by `amdsmi_activate_ampp_profile` function:
 - `AMDSMI_STATUS_NOT_SUPPORTED` - The device has no `app_modes/`
 - `AMDSMI_STATUS_NO_PERM` - The caller lacks root/`CAP_SYS_ADMIN`
 - `AMDSMI_STATUS_INVAL` - `profile_name` does not match any published
-  `profile_N`
+  profile's name or `profile_N` directory name
 
 Example:
 
@@ -6816,8 +6857,9 @@ Description: Configure a custom AMPP profile slot.
 Input parameters:
 
 * `processor_handle` the device handle
-* `profile_name` name of the profile to configure (e.g. `"profile_5"`), as
-  returned by `amdsmi_get_ampp_profiles`
+* `profile_name` name of the profile to configure -- either its `name` field
+  or its `profile_N` directory name (e.g. `"profile_5"`), as returned by
+  `amdsmi_get_ampp_profiles`
 * `fields` list of dicts with `name` and `value` to stage (partial staging
   is allowed), but at least one field is required -- the driver's
   `config/commit` rejects with `-EINVAL` if `config/profile` was never set
@@ -6834,12 +6876,12 @@ Exceptions that can be thrown by `amdsmi_configure_ampp_profile` function:
 #### Possible Library Exceptions
 
 - `AMDSMI_STATUS_NOT_SUPPORTED` - The device has no `app_modes/`, or the
-  profile is not listed in `config/writable_slot_mask`
+  profile is not listed in `config/writable_profile_mask`
 - `AMDSMI_STATUS_NO_PERM` - The caller lacks root/`CAP_SYS_ADMIN`
 - `AMDSMI_STATUS_INVAL` - `profile_name` does not match any published
-  `profile_N`, `fields` contains a field name not recognized for this
-  profile, or `fields` is `None`/empty
-- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_slot_mask` content is
+  profile's name or `profile_N` directory name, `fields` contains a field
+  name not recognized for this profile, or `fields` is `None`/empty
+- `AMDSMI_STATUS_UNEXPECTED_DATA` - `config/writable_profile_mask` content is
   malformed (missing `0x` prefix or unparsable)
 
 Example:
@@ -7007,8 +7049,8 @@ Field | Description
 `delay` | Insertion delay, milliseconds
 `insertion_priority` | HAWK insertion priority (`AmdSmiHawkInsertionPriority`)
 `ramp_enabled` | Ramp Management enabled
-`ramp_max_ramp_up_rate` | Max ramp-up rate, %PL/sec (100 disables ramp-up management)
-`ramp_max_ramp_down_rate` | Max ramp-down rate, %PL/sec (100 disables ramp-down management)
+`ramp_max_ramp_up_rate` | Max ramp-up rate, tenths of %PL/sec (1000 disables ramp-up management)
+`ramp_max_ramp_down_rate` | Max ramp-down rate, tenths of %PL/sec (1000 disables ramp-down management)
 `ramp_min_time_at_power_floor` | Minimum time at Power Floor, seconds
 `ramp_stop_delay` | Ramp stop delay, seconds
 
@@ -7058,7 +7100,7 @@ Input parameters:
 
 * `processor_handle` the device handle
 * `param_id` parameter to set (`AmdSmiPowerStabilizationParamId`)
-* `value` new value, written as a signed 64-bit integer: every `param_id`, including `RAMP_MAX_RAMP_UP_RATE` and `RAMP_MAX_RAMP_DOWN_RATE` despite being a %PL/sec rate, accepts an `int` only (`bool` is rejected since it is an `int` subclass; this parameter's sysfs node cannot accept floating-point values)
+* `value` new value, written as a signed 64-bit integer: every `param_id`, including `RAMP_MAX_RAMP_UP_RATE` and `RAMP_MAX_RAMP_DOWN_RATE` despite being a tenths-of-%PL/sec rate, accepts an `int` only (`bool` is rejected since it is an `int` subclass; this parameter's sysfs node cannot accept floating-point values)
 
 Output: None
 

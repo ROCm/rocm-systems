@@ -6,8 +6,8 @@
 
 #pragma once
 
-#include "rocjitsu/vm/amdgpu/gpu_vm_access.h"
-#include "rocjitsu/vm/canonical_line_freshness.h"
+#include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/vm/amdgpu/gpu_vm_config.h"
 #include "util/distributed_shared_mutex.h"
 
 #include <cstdint>
@@ -25,49 +25,10 @@ namespace rocjitsu::amdgpu {
 
 /// @brief Complete VMID-0 aperture state published by a memory-hub invalidation.
 struct GartConfig {
-  /// Encoded GFX12 page-directory root: physical address plus its low PDE flags.
+  /// Encoded GPU page-directory root: physical address plus its low PDE flags.
   uint64_t page_table_base = 0;
   uint64_t aperture_start = 0;
   uint64_t aperture_end = 0;
-};
-
-/// @brief Physical-address width selected by a GFX12 product profile.
-enum class Gfx12PhysicalAddressWidth : uint8_t {
-  Bits48 = 48,
-  Bits52 = 52,
-};
-
-/// @brief Virtual-address width selected by a GFX12 product profile.
-enum class Gfx12VirtualAddressWidth : uint8_t {
-  Bits48 = 48,
-  Bits57 = 57,
-};
-
-/// @brief Address-encoding policy shared by GFX12 page-table translators.
-///
-/// @details GFX 12.0 products expose a 48-bit virtual address space through a
-/// four-level walk and 48 physical-address bits in PTEs. GFX 12.1 products use
-/// a 57-bit virtual address space, a five-level walk, and 52 physical-address
-/// bits. Keeping those product choices together in the VM layer prevents PCI
-/// transports and backing stores from interpreting page-table encodings.
-class Gfx12VmConfig {
-public:
-  Gfx12VirtualAddressWidth virtual_address_width = Gfx12VirtualAddressWidth::Bits57;
-  Gfx12PhysicalAddressWidth physical_address_width = Gfx12PhysicalAddressWidth::Bits52;
-
-  [[nodiscard]] constexpr uint8_t page_table_levels() const {
-    return virtual_address_width == Gfx12VirtualAddressWidth::Bits48 ? 4 : 5;
-  }
-
-  [[nodiscard]] static constexpr Gfx12VmConfig gfx12_0() {
-    return {.virtual_address_width = Gfx12VirtualAddressWidth::Bits48,
-            .physical_address_width = Gfx12PhysicalAddressWidth::Bits48};
-  }
-
-  [[nodiscard]] static constexpr Gfx12VmConfig gfx12_1() {
-    return {.virtual_address_width = Gfx12VirtualAddressWidth::Bits57,
-            .physical_address_width = Gfx12PhysicalAddressWidth::Bits52};
-  }
 };
 
 class VmLocalGrants;
@@ -101,6 +62,11 @@ public:
   virtual bool local_ingress_mapped(std::span<const MemoryIngressSpan>, uint64_t, uint64_t) const {
     return false;
   }
+  /// A nonzero generation certifies that copied read mappings with this
+  /// generation still satisfy local_ingress_mapped() and that the given
+  /// transport needs no separate page-table walk permit. Must be safe without
+  /// a state lease. Backing transfers always retain their own leases.
+  virtual uint64_t read_mapping_generation(const PhysicalMemoryAccess *) const { return 0; }
   /// @brief Read a live write grant for cache-tag freshness without authorizing
   /// a backing write. The returned direct-write flag remains advisory here.
   [[nodiscard]] virtual VmAccessAdmission query_cache_write_grant(uint64_t address,
@@ -212,8 +178,10 @@ public:
   /// @details Cacheable snapshots capture the policy and token under the same
   /// lease and invalidate that token before every policy mutation. Retain only
   /// copied policy, never a backing pointer. The default remains uncached.
-  [[nodiscard]] virtual VmMtypeSnapshot snapshot_mtype(uint64_t address) const {
-    return {.mtype = query_mtype(address)};
+  /// A refill may keep the slot's token if it still identifies the same
+  /// mutation counter. All policy fields and the captured epoch must be fresh.
+  virtual void snapshot_mtype(uint64_t address, VmMtypeSnapshot &slot) const {
+    slot = {.mtype = query_mtype(address)};
   }
 
   /// @brief Translate one span for a non-mutating address-validity probe.
@@ -231,6 +199,15 @@ public:
                                              uint64_t, uint64_t, size_t,
                                              std::span<std::byte>) const {
     return 0;
+  }
+
+  /// Optional independent UC dword reads under a shared mapping lease.
+  /// Only an ordinary local backing may handle the request. See
+  /// GpuVmAccess::try_read_local_uc_words for prefix and observer semantics.
+  [[nodiscard]] virtual VmAccessOutcome
+  try_read_local_uc_words(PhysicalMemoryAccess &, const VmLocalGrantView &, uint64_t,
+                          std::span<uint32_t>, Mtype, const std::function<void(uint64_t)> &) const {
+    return VmAccessOutcome::Complete;
   }
 };
 
@@ -260,11 +237,11 @@ public:
                                                PhysicalMemoryAccess &memory, uint64_t address,
                                                std::span<const std::byte> bytes);
 
-/// @brief Profile-specific GFX12 page-table translator used by PCI/VFIO queues.
-class Gfx12PageTableTranslator final : public AddressSpaceTranslator {
+/// @brief Profile-specific GPU page-table translator used by PCI/VFIO queues.
+class GfxPageTableTranslator final : public AddressSpaceTranslator {
 public:
-  Gfx12PageTableTranslator(std::shared_ptr<PhysicalMemoryAccess> memory, uint64_t page_table_base,
-                           Gfx12VmConfig config = Gfx12VmConfig::gfx12_1());
+  GfxPageTableTranslator(std::shared_ptr<PhysicalMemoryAccess> memory, uint64_t page_table_base,
+                         GfxVmConfig config);
   [[nodiscard]] bool execute_admission_is_fixed() const override { return true; }
 
   [[nodiscard]] VmTranslationResult translate(uint64_t address, std::size_t size,
@@ -299,22 +276,20 @@ public:
 private:
   std::shared_ptr<PhysicalMemoryAccess> memory_;
   uint64_t page_table_base_ = 0;
-  Gfx12VmConfig config_;
+  GfxVmConfig config_;
 };
 
-/// @brief GFX12 VMID-0 aperture translator used for driver-owned GART buffers.
+/// @brief GPU VMID-0 aperture translator used for driver-owned GART buffers.
 ///
 /// @details Addresses within the configured aperture use its linear PTE array.
 /// Addresses outside it are local-memory physical offsets and bypass the table.
-class Gfx12GartTranslator final : public AddressSpaceTranslator {
+class GfxGartTranslator final : public AddressSpaceTranslator {
 public:
   /// @brief Borrow a backing for a translator whose lifetime is externally bounded.
-  Gfx12GartTranslator(PhysicalMemoryAccess &memory, uint64_t page_table_base,
-                      uint64_t aperture_start, uint64_t aperture_end,
-                      Gfx12VmConfig config = Gfx12VmConfig::gfx12_1());
-  Gfx12GartTranslator(std::shared_ptr<PhysicalMemoryAccess> memory, uint64_t page_table_base,
-                      uint64_t aperture_start, uint64_t aperture_end,
-                      Gfx12VmConfig config = Gfx12VmConfig::gfx12_1());
+  GfxGartTranslator(PhysicalMemoryAccess &memory, uint64_t page_table_base, uint64_t aperture_start,
+                    uint64_t aperture_end, GfxVmConfig config);
+  GfxGartTranslator(std::shared_ptr<PhysicalMemoryAccess> memory, uint64_t page_table_base,
+                    uint64_t aperture_start, uint64_t aperture_end, GfxVmConfig config);
 
   [[nodiscard]] VmTranslationResult translate(uint64_t address, std::size_t size,
                                               VmAccessKind access) const override;
@@ -351,7 +326,7 @@ private:
   uint64_t page_table_base_ = 0;
   uint64_t aperture_start_ = 0;
   uint64_t aperture_end_ = 0;
-  Gfx12VmConfig config_;
+  GfxVmConfig config_;
 };
 
 /// @brief Owns GPU address-space identities independently of their front end.
@@ -363,7 +338,13 @@ private:
 /// execution owner may create another operation snapshot.
 class GpuVm {
 public:
-  explicit GpuVm(Gfx12VmConfig gfx12_config = Gfx12VmConfig::gfx12_1());
+  /// Identity and caller-supplied translators work without a hardware page-table layout.
+  explicit GpuVm(std::optional<GfxVmConfig> gfx_config = std::nullopt);
+
+  /// @brief Select the page-table format during serialized device assembly.
+  /// @pre No frontend is running. Only the internal identity space may remain
+  /// when changing formats, since existing translators retain their own policy.
+  void configure_page_tables(std::optional<GfxVmConfig> config) { gfx_config_ = config; }
 
   /// @brief Publish a controlled canonical backing range before its first GPU grant.
   /// @details Cache sinks consult this copy-on-write policy without a registry
@@ -380,7 +361,7 @@ public:
   [[nodiscard]] bool controlled_cache_backing_overlaps(uint32_t vmid, uint64_t address,
                                                        uint64_t size) const noexcept;
 
-  /// Short registry authority proving that a fill still targets the current
+  /// Short registry authority proving that a cache operation targets the current
   /// address-space generation. Release it on the acquiring thread before any
   /// VM callback or before destroying the GpuVm.
   class CurrentNamespaceLease {
@@ -407,6 +388,11 @@ public:
   [[nodiscard]] CurrentNamespaceLease
   try_acquire_current_namespace(AddressSpaceHandle handle,
                                 VmCacheNamespace expected) const noexcept;
+
+  /// Require the exact ordinary snapshot as well. A clean tag invalidation
+  /// may hold this lease until every selected tag is discarded.
+  [[nodiscard]] CurrentNamespaceLease
+  try_acquire_current_namespace(const GpuVmAccess &access) const noexcept;
 
   /// @brief Register one complete frontend-provided address-space binding.
   /// @details The VM retains the shared translator and backing in every access
@@ -440,21 +426,21 @@ public:
   [[nodiscard]] AddressSpaceHandle
   register_translated(uint32_t vmid, std::shared_ptr<AddressSpaceTranslator> translator,
                       std::shared_ptr<PhysicalMemoryAccess> memory);
-  /// @brief Register a GFX12 process root using this VM's product translation policy.
+  /// @brief Register a GPU process root using this VM's product translation policy.
   [[nodiscard]] AddressSpaceHandle
-  register_gfx12_address_space(uint32_t vmid, uint64_t page_table_base,
-                               std::shared_ptr<PhysicalMemoryAccess> memory);
-  /// @brief Register a handle-only GFX12 root without claiming numeric VMID routing.
-  [[nodiscard]] AddressSpaceHandle register_unrouted_gfx12_address_space(
+  register_gfx_address_space(uint32_t vmid, uint64_t page_table_base,
+                             std::shared_ptr<PhysicalMemoryAccess> memory);
+  /// @brief Register a handle-only GPU root without claiming numeric VMID routing.
+  [[nodiscard]] AddressSpaceHandle register_unrouted_gfx_address_space(
       uint32_t vmid, uint64_t page_table_base, std::shared_ptr<PhysicalMemoryAccess> memory,
       std::function<void(uint64_t, VmAccessKind)> fault_reporter = {});
   [[nodiscard]] bool replace_translated(AddressSpaceHandle handle,
                                         std::shared_ptr<AddressSpaceTranslator> translator,
                                         std::shared_ptr<PhysicalMemoryAccess> memory);
-  /// @brief Replace a GFX12 process root without changing its lifetime-safe identity.
-  [[nodiscard]] bool replace_gfx12_address_space_root(AddressSpaceHandle handle,
-                                                      uint64_t page_table_base,
-                                                      std::shared_ptr<PhysicalMemoryAccess> memory);
+  /// @brief Replace a GPU process root without changing its lifetime-safe identity.
+  [[nodiscard]] bool replace_gfx_address_space_root(AddressSpaceHandle handle,
+                                                    uint64_t page_table_base,
+                                                    std::shared_ptr<PhysicalMemoryAccess> memory);
   /// @brief Create the device-global VMID-0 identity before its first publication.
   ///
   /// @details Idempotent for the one device attached to this VM. Until a hub
@@ -470,6 +456,8 @@ public:
   /// republished by a replacement PCI frontend without disturbing unrelated
   /// legacy or translated process address spaces.
   [[nodiscard]] bool clear_gart_binding();
+  /// Withdraw translation when the guest disables VMID zero, including from live queues.
+  [[nodiscard]] bool disable_gart_translation();
   /// @brief Current device-global VMID-0 identity, or an invalid handle.
   [[nodiscard]] AddressSpaceHandle gart_address_space() const;
   /// @brief Advance the translation version after a page-table invalidation.
@@ -578,6 +566,7 @@ private:
   [[nodiscard]] Binding *find_locked(AddressSpaceHandle handle);
   [[nodiscard]] const Binding *find_locked(AddressSpaceHandle handle) const;
   void advance_access_state_locked(Binding &binding, std::shared_ptr<GpuVmAccessState> replacement);
+  void clear_gart_translation_locked(Binding &binding);
   void revoke_access_state_locked(Binding &binding);
 
   mutable util::DistributedSharedMutex mutex_;
@@ -590,7 +579,7 @@ private:
   AddressSpaceHandle gart_address_space_;
   uint64_t reset_epoch_ = 1;
   const uint64_t instance_id_;
-  Gfx12VmConfig gfx12_config_;
+  std::optional<GfxVmConfig> gfx_config_;
 };
 
 } // namespace rocjitsu::amdgpu

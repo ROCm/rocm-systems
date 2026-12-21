@@ -226,7 +226,7 @@
         { "name": "Timeout_WaitCounter",    "description": "waitCounter with a timeout: before any put, met, and more completions than issued", "test_filter": "GinMPIDeviceTests.Timeout_WaitCounter" },
         { "name": "Timeout_Flush",          "description": "flush with a timeout: a 256 MiB put in flight times out on the owning thread, then drains and lands", "test_filter": "GinMPIDeviceTests.Timeout_Flush" },
         { "name": "Timeout_FlushAsyncWait", "description": "flushAsync + wait with a timeout, every lane waiting on its own request to the same peer", "test_filter": "GinMPIDeviceTests.Timeout_FlushAsyncWait" },
-        { "name": "Timeout_CApi",           "description": "C entry points ncclGinWaitSignalTimeout[VA], ncclGinWaitCounterTimeout, ncclGinFlushTimeout and ncclGinWaitTimeout", "test_filter": "GinMPIDeviceTests.Timeout_CApi" }
+        { "name": "Timeout_AllOps",         "description": "waitSignal (indexed and VA), waitCounter, flush and flushAsync + wait in one test: each times out while unmet, then all but VA waitSignal succeed once met", "test_filter": "GinMPIDeviceTests.Timeout_AllOps" }
       ]
     },
     "gin_devmpi_gda": {
@@ -294,9 +294,9 @@
 
     "gin_micro_finalize": {
       "extends": "default",
-      "description": "Host-only GinFinalizeTest microtests from the --rocshmem-gin build (ENABLE_ROCSHMEM_GIN), including SDMA then GDA then PROXY default order.",
+      "description": "Host-only GinFinalizeTest microtests from the --rocshmem-gin build (ENABLE_ROCSHMEM_GIN), including SDMA then GDA then PROXY default order. The only suite here that reaches into the host tree, and only until this build arm gets a binary of its own.",
       "is_gtest": true,
-      "binary": "host/rccl-UnitTestsMicro",
+      "binary": "host/micro/rccl-UnitTestsMicroPluginGinPluginInit",
       "num_ranks": 1,
       "num_nodes": 1,
       "num_gpus": 1,
@@ -412,7 +412,7 @@
     },
     {
       "name": "GIN host microtests - GinFinalize (rocSHMEM GIN build)",
-      "description": "GinFinalizeTest.* on host/rccl-UnitTestsMicro built with ENABLE_ROCSHMEM_GIN, covering SDMA>GDA>PROXY default order",
+      "description": "GinFinalizeTest.* on host/micro/rccl-UnitTestsMicroPluginGinPluginInit built with ENABLE_ROCSHMEM_GIN, covering SDMA>GDA>PROXY default order",
       "config": "gin_micro_finalize",
       "enabled": true
     },

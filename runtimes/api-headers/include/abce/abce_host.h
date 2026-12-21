@@ -1085,6 +1085,8 @@ typedef struct abce_copy_orchestrator_t {
 
   abce_engine_policy_fn_t policy;
   void* policy_user_data;
+  // True while |policy| is the auto-selected built-in policy.
+  bool builtin_policy_active;
 } abce_copy_orchestrator_t;
 
 static inline void abce_copy_orchestrator_initialize_with_caps(
@@ -1100,6 +1102,7 @@ static inline void abce_copy_orchestrator_initialize_with_caps(
   if (out_orchestrator->has_policy) {
     out_orchestrator->policy = abce_sdma_policy_trampoline;
     out_orchestrator->policy_user_data = &out_orchestrator->owned_policy;
+    out_orchestrator->builtin_policy_active = true;
   }
 }
 
@@ -1126,6 +1129,7 @@ static inline void abce_copy_orchestrator_set_engine_policy(
     abce_copy_orchestrator_t* orchestrator, abce_engine_policy_fn_t policy, void* user_data) {
   orchestrator->policy = policy;
   orchestrator->policy_user_data = policy ? user_data : NULL;
+  orchestrator->builtin_policy_active = false;
 }
 
 // Establishes device-wide selection state that does not depend on which
@@ -1310,6 +1314,7 @@ static inline uint32_t abce_copy_orchestrator_rank_legal_engines(
     const abce_copy_orchestrator_t* orchestrator, const abce_copy_op_t* copy, uint32_t* out_engines,
     uint32_t capacity);
 
+// A null |out_ranked_engines| skips ranking the alternatives.
 static inline uint32_t abce_copy_orchestrator_select_engine(
     const abce_copy_orchestrator_t* orchestrator, const abce_copy_op_t* op, uint64_t candidates,
     bool can_fanout, uint32_t max_participants, uint32_t* round_robin, uint64_t* selected_mask,
@@ -1318,19 +1323,28 @@ static inline uint32_t abce_copy_orchestrator_select_engine(
   const bool participant_cap_reached =
       abce_popcount_engines(*selected_mask) >= max_participants;
   const uint64_t unselected_candidates = candidates & ~*selected_mask;
-  const bool add_participant =
+  bool add_participant =
       can_fanout && !participant_cap_reached && unselected_candidates != 0;
   const uint64_t allowed =
       add_participant ? unselected_candidates
                       : ((*selected_mask != 0 && (!can_fanout || participant_cap_reached))
                              ? *selected_mask
                              : candidates);
-  *out_num_ranked_engines = abce_copy_orchestrator_rank_engine_choices(
-      orchestrator, op, candidates, out_ranked_engines, out_has_engine_preference);
+  if (out_ranked_engines)
+    *out_num_ranked_engines = abce_copy_orchestrator_rank_engine_choices(
+        orchestrator, op, candidates, out_ranked_engines, out_has_engine_preference);
   uint32_t allowed_ranked_engines[ABCE_MAX_ENGINE_CHOICES] = {0};
   bool allowed_has_engine_preference = false;
-  const uint8_t num_allowed_ranked_engines = abce_copy_orchestrator_rank_engine_choices(
+  uint8_t num_allowed_ranked_engines = abce_copy_orchestrator_rank_engine_choices(
       orchestrator, op, allowed, allowed_ranked_engines, &allowed_has_engine_preference);
+  // An unused engine may be illegal for this direction. Before rejecting
+  // the copy, try eligible engines already participating in the batch.
+  if (num_allowed_ranked_engines == 0 && add_participant && (candidates & *selected_mask)) {
+    add_participant = false;
+    num_allowed_ranked_engines = abce_copy_orchestrator_rank_engine_choices(
+        orchestrator, op, candidates & *selected_mask, allowed_ranked_engines,
+        &allowed_has_engine_preference);
+  }
   if (num_allowed_ranked_engines == 0) return ABCE_MAX_ENGINES;
   const uint32_t engine =
       (add_participant || !can_fanout)
@@ -1582,8 +1596,9 @@ static inline void abce_set_engine_choices(abce_engine_op_t* op, const uint32_t*
 
 static inline void abce_copy_orchestrator_set_fixed_engine(
     const abce_copy_orchestrator_t* orchestrator, abce_engine_op_t* op,
-    const abce_copy_op_t* copy, uint64_t candidates, uint32_t engine) {
+    const abce_copy_op_t* copy, uint64_t candidates, uint32_t engine, bool rank_choices) {
   op->engine = engine;
+  if (!rank_choices) return;
   bool has_engine_preference = false;
   op->num_ranked_engines = abce_copy_orchestrator_rank_engine_choices(
       orchestrator, copy, candidates, op->ranked_engines, &has_engine_preference);
@@ -1607,6 +1622,7 @@ static inline bool abce_copy_orchestrator_decompose_multi_dst(
       metadata->multicast_mode == ABCE_MULTICAST_MODE_FORCE_MULTICAST ||
       (metadata->multicast_mode == ABCE_MULTICAST_MODE_AUTOMATIC &&
        op->size <= ABCE_MULTICAST_MAX_SIZE);
+  const bool rank_choices = metadata->rank_engine_choices;
   if (orchestrator->is_gfx125plus && use_multicast) {
     uint32_t ranked_engines[ABCE_MAX_ENGINE_CHOICES] = {0};
     uint8_t num_ranked_engines = 0;
@@ -1616,9 +1632,10 @@ static inline bool abce_copy_orchestrator_decompose_multi_dst(
             ? fixed_engine
             : abce_copy_orchestrator_select_engine(
                   orchestrator, op, candidates, can_fanout, max_participants, round_robin,
-                  selected_mask, ranked_engines, &num_ranked_engines, &has_engine_preference);
+                  selected_mask, rank_choices ? ranked_engines : NULL, &num_ranked_engines,
+                  &has_engine_preference);
     if (multicast_engine == ABCE_MAX_ENGINES) return false;
-    if (force_back_to_back) {
+    if (force_back_to_back && rank_choices) {
       num_ranked_engines = abce_copy_orchestrator_rank_engine_choices(
           orchestrator, op, candidates, ranked_engines, &has_engine_preference);
       if (num_ranked_engines == 0) {
@@ -1654,9 +1671,10 @@ static inline bool abce_copy_orchestrator_decompose_multi_dst(
             ? fixed_engine
             : abce_copy_orchestrator_select_engine(
                   orchestrator, op, candidates, can_fanout, max_participants, round_robin,
-                  selected_mask, ranked_engines, &num_ranked_engines, &has_engine_preference);
+                  selected_mask, rank_choices ? ranked_engines : NULL, &num_ranked_engines,
+                  &has_engine_preference);
     if (bcast_engine == ABCE_MAX_ENGINES) return false;
-    if (force_back_to_back) {
+    if (force_back_to_back && rank_choices) {
       num_ranked_engines = abce_copy_orchestrator_rank_engine_choices(
           orchestrator, op, candidates, ranked_engines, &has_engine_preference);
       if (num_ranked_engines == 0) {
@@ -1703,16 +1721,18 @@ static inline bool abce_copy_orchestrator_decompose_multi_dst(
     engine_op.size = op->size;
     if (force_back_to_back) {
       abce_copy_orchestrator_set_fixed_engine(orchestrator, &engine_op, op, candidates,
-                                              fixed_engine);
+                                              fixed_engine, rank_choices);
     } else if (use_large_copy_grouping) {
       const uint32_t engine_slot = (dst_idx / ABCE_MAX_COPIES_PER_ENGINE) % num_group_engines;
       abce_copy_orchestrator_set_fixed_engine(orchestrator, &engine_op, op, candidates,
-                                              abce_engine_at(candidates, engine_slot));
+                                              abce_engine_at(candidates, engine_slot),
+                                              rank_choices);
     } else {
       bool has_engine_preference = false;
       engine_op.engine = abce_copy_orchestrator_select_engine(
           orchestrator, op, candidates, can_fanout, max_participants, round_robin, selected_mask,
-          engine_op.ranked_engines, &engine_op.num_ranked_engines, &has_engine_preference);
+          rank_choices ? engine_op.ranked_engines : NULL, &engine_op.num_ranked_engines,
+          &has_engine_preference);
       engine_op.has_engine_preference = has_engine_preference;
     }
     if (engine_op.engine == ABCE_MAX_ENGINES) return false;
@@ -1748,6 +1768,16 @@ static inline bool abce_copy_orchestrator_decompose(
   // Per-ring copy count that drives the fan-out balancer (see
   // abce_pick_balanced_engine).
   uint32_t engine_load[ABCE_MAX_ENGINES] = {0};
+  // The built-in policy ranks only on the endpoints and the candidates, so a
+  // fan-out copy with the endpoints of |cached_copy| reuses its legal ranking.
+  const bool reuse_cached_copy = !orchestrator->policy || orchestrator->builtin_policy_active;
+  const abce_copy_op_t* cached_copy = NULL;
+  uint64_t legal_mask = 0;
+  uint32_t recommended = ABCE_MAX_ENGINES;
+  uint32_t legal_ranked_engines[ABCE_MAX_ENGINE_CHOICES] = {0};
+  uint8_t num_legal_ranked_engines = 0;
+  bool legal_has_engine_preference = false;
+  const bool rank_choices = metadata->rank_engine_choices;
 
   for (uint32_t op_idx = 0; op_idx < num_copies; ++op_idx) {
     const abce_copy_op_t* copy = &copies[op_idx];
@@ -1780,21 +1810,28 @@ static inline bool abce_copy_orchestrator_decompose(
     engine_op.rect = copy->rect;
     if (force_back_to_back) {
       abce_copy_orchestrator_set_fixed_engine(orchestrator, &engine_op, copy, candidates,
-                                              fixed_engine);
+                                              fixed_engine, rank_choices);
     } else if (use_large_copy_grouping) {
       const uint32_t engine_slot = (op_idx / ABCE_MAX_COPIES_PER_ENGINE) % num_group_engines;
       abce_copy_orchestrator_set_fixed_engine(orchestrator, &engine_op, copy, candidates,
-                                              abce_engine_at(candidates, engine_slot));
+                                              abce_engine_at(candidates, engine_slot),
+                                              rank_choices);
     } else if (can_fanout) {
       // Parallel-first placement: least-loaded legal ring, biased to the
       // recommended (affinity map) ring so a copy stays on it until the ring is
       // as busy as its alternatives.
-      bool has_engine_preference = false;
-      uint32_t recommended = ABCE_MAX_ENGINES;
-      const uint64_t legal_mask = abce_copy_orchestrator_legal_engine_set(
-          orchestrator, copy, candidates, &recommended, engine_op.ranked_engines,
-          &engine_op.num_ranked_engines, &has_engine_preference);
-      engine_op.has_engine_preference = has_engine_preference;
+      if (!cached_copy || cached_copy->src_end.kind != copy->src_end.kind ||
+          cached_copy->src_end.device_id != copy->src_end.device_id ||
+          cached_copy->dst_end.kind != copy->dst_end.kind ||
+          cached_copy->dst_end.device_id != copy->dst_end.device_id) {
+        legal_mask = abce_copy_orchestrator_legal_engine_set(
+            orchestrator, copy, candidates, &recommended, legal_ranked_engines,
+            &num_legal_ranked_engines, &legal_has_engine_preference);
+        cached_copy = reuse_cached_copy ? copy : NULL;
+      }
+      if (rank_choices)
+        abce_set_engine_choices(&engine_op, legal_ranked_engines, num_legal_ranked_engines,
+                                legal_has_engine_preference);
       const bool can_add_participant =
           abce_popcount_engines(selected_mask) < max_participants;
       const uint64_t unselected_legal = legal_mask & ~selected_mask;
@@ -1810,8 +1847,8 @@ static inline bool abce_copy_orchestrator_decompose(
       bool has_engine_preference = false;
       engine_op.engine = abce_copy_orchestrator_select_engine(
           orchestrator, copy, candidates, can_fanout, max_participants, &round_robin,
-          &selected_mask, engine_op.ranked_engines, &engine_op.num_ranked_engines,
-          &has_engine_preference);
+          &selected_mask, rank_choices ? engine_op.ranked_engines : NULL,
+          &engine_op.num_ranked_engines, &has_engine_preference);
       engine_op.has_engine_preference = has_engine_preference;
     }
     if (engine_op.engine == ABCE_MAX_ENGINES) {
@@ -1861,8 +1898,11 @@ static inline void abce_intersect_frame_choices(abce_plan_frame_t* frame,
     frame->ranked_engines[choice_idx] = common[choice_idx];
 }
 
-static inline void abce_build_frames(const abce_engine_op_t* ops, uint32_t num_ops,
-                                     abce_plan_t* plan) {
+// Returns the ops grouped by frame, each frame in batch order
+static inline const abce_engine_op_t* abce_build_frames(const abce_engine_op_t* ops,
+                                                        uint32_t num_ops,
+                                                        abce_engine_op_t* grouped_ops,
+                                                        bool* out_all_fused, abce_plan_t* plan) {
   uint64_t seen = 0;
   uint8_t engine_to_frame[ABCE_MAX_ENGINES] = {0};
   plan->num_frames = 0;
@@ -1875,30 +1915,42 @@ static inline void abce_build_frames(const abce_engine_op_t* ops, uint32_t num_o
       frame->engine = engine;
       abce_initialize_frame_choices(frame, &ops[op_idx]);
       frame->coordinator = (plan->num_frames == 0);
+      out_all_fused[plan->num_frames] = true;
       engine_to_frame[engine] = (uint8_t)plan->num_frames;
       plan->num_frames++;
     } else {
       abce_intersect_frame_choices(&plan->frames[engine_to_frame[engine]], &ops[op_idx]);
     }
-    plan->frames[engine_to_frame[engine]].num_ops++;
+    const uint32_t frame_idx = engine_to_frame[engine];
+    plan->frames[frame_idx].num_ops++;
+    out_all_fused[frame_idx] = out_all_fused[frame_idx] && ops[op_idx].fused;
   }
+
+  if (plan->num_frames == 1) return ops;
+
+  uint32_t next_op[ABCE_MAX_ENGINES];
+  uint32_t first_op = 0;
+  for (uint32_t frame_idx = 0; frame_idx < plan->num_frames; ++frame_idx) {
+    next_op[frame_idx] = first_op;
+    first_op += plan->frames[frame_idx].num_ops;
+  }
+  for (uint32_t op_idx = 0; op_idx < num_ops; ++op_idx)
+    grouped_ops[next_op[engine_to_frame[ops[op_idx].engine]]++] = ops[op_idx];
+  return grouped_ops;
 }
 
 // Bundles the current mapping state for one frame into the descriptor the frame
 // composer sizes / emits from.
-static inline abce_frame_job_t abce_make_frame_job(const abce_engine_op_t* ops, uint32_t num_ops,
+static inline abce_frame_job_t abce_make_frame_job(const abce_engine_op_t* frame_ops,
+                                                   bool frame_all_fused,
                                                    const abce_copy_metadata_t* metadata,
                                                    const abce_plan_t* plan,
                                                    const abce_plan_frame_t* frame) {
   abce_frame_job_t job;
-  job.ops = ops;
-  job.num_ops = num_ops;
+  job.ops = frame_ops;
+  job.num_ops = frame->num_ops;
   job.metadata = metadata;
-  job.engine = frame->engine;
-  job.frame_num_ops = frame->num_ops;
-  job.frame_all_fused = true;
-  for (uint32_t op_idx = 0; op_idx < num_ops; ++op_idx)
-    if (ops[op_idx].engine == frame->engine && !ops[op_idx].fused) job.frame_all_fused = false;
+  job.frame_all_fused = frame_all_fused;
   job.coordinator = frame->coordinator;
   job.multi = plan->multi;
   job.start_gate_required = plan->start_gate_required;
@@ -1943,14 +1995,13 @@ static inline abce_status_t abce_copy_orchestrator_map_copy(
   }
 
   // A typical batch is one op per peer; keep those off the heap, which costs a
-  // calloc/free pair on every copy otherwise.
-  abce_engine_op_t inline_ops[ABCE_MAP_INLINE_OPS];
+  // malloc/free pair on every copy otherwise. The second |capacity| ops hold the
+  // ops grouped by frame.
+  abce_engine_op_t inline_ops[2 * ABCE_MAP_INLINE_OPS];
   abce_engine_op_t* heap_ops = NULL;
   abce_engine_op_t* local_ops = inline_ops;
-  if (capacity <= ABCE_MAP_INLINE_OPS) {
-    memset(inline_ops, 0, capacity * sizeof(abce_engine_op_t));
-  } else {
-    heap_ops = (abce_engine_op_t*)calloc(capacity, sizeof(abce_engine_op_t));
+  if (capacity > ABCE_MAP_INLINE_OPS) {
+    heap_ops = (abce_engine_op_t*)malloc(2 * (size_t)capacity * sizeof(abce_engine_op_t));
     if (!heap_ops) return ABCE_STATUS_RESOURCE_EXHAUSTED;
     local_ops = heap_ops;
   }
@@ -1979,25 +2030,26 @@ static inline abce_status_t abce_copy_orchestrator_map_copy(
     return ABCE_STATUS_INVALID_ARGUMENT;
   }
 
-  abce_build_frames(local_ops, num_ops, out_plan);
-  out_plan->multi = (out_plan->num_frames > 1);
-
   // Mark ops that use the fused wait/signal packet. gfx125+ can fuse direct
   // completion into a single-frame batch as well as fan-out synchronization into
   // a multi-frame batch.
-  const bool use_fused_packets = metadata->prefer_fused && orchestrator->is_gfx125plus;
-  bool all_bodies_fused = true;
-  for (uint32_t op_idx = 0; op_idx < num_ops; ++op_idx) {
+  bool all_bodies_fused = orchestrator->is_gfx125plus;
+  for (uint32_t op_idx = 0; orchestrator->is_gfx125plus && op_idx < num_ops; ++op_idx) {
     const abce_op_kind_t kind = local_ops[op_idx].kind;
     if (kind == ABCE_OP_KIND_INDIRECT) {
       local_ops[op_idx].fused = true;
-    } else if (use_fused_packets &&
+    } else if (metadata->prefer_fused &&
                (kind == ABCE_OP_KIND_LINEAR || kind == ABCE_OP_KIND_MULTICAST ||
                 kind == ABCE_OP_KIND_SWAP)) {
       local_ops[op_idx].fused = true;
     }
     all_bodies_fused = all_bodies_fused && local_ops[op_idx].fused;
   }
+
+  bool frame_all_fused[ABCE_MAX_ENGINES];
+  const abce_engine_op_t* frame_ops =
+      abce_build_frames(local_ops, num_ops, local_ops + capacity, frame_all_fused, out_plan);
+  out_plan->multi = (out_plan->num_frames > 1);
 
   // Match ROCr's gfx125+ dependency-free fan-out path: when every body is a
   // fused wait/signal packet and the coordinator has no ordering work, all
@@ -2020,10 +2072,13 @@ static inline abce_status_t abce_copy_orchestrator_map_copy(
                                 abce_timestamp_surface_enabled(&metadata->timestamps) ||
                                 effective_gcr || metadata->out.event_mailbox != NULL;
   out_plan->fan_in_count = 0;
+  const abce_engine_op_t* next_frame_ops = frame_ops;
   for (uint32_t frame_idx = 0; frame_idx < out_plan->num_frames; ++frame_idx) {
-    const abce_frame_job_t job = abce_make_frame_job(local_ops, num_ops, metadata, out_plan,
+    const abce_frame_job_t job = abce_make_frame_job(next_frame_ops, frame_all_fused[frame_idx],
+                                                     metadata, out_plan,
                                                      &out_plan->frames[frame_idx]);
     out_plan->fan_in_count += abce_frame_composer_signal_count(&orchestrator->composer, &job);
+    next_frame_ops += out_plan->frames[frame_idx].num_ops;
   }
 
   // Where the gate and fan-in counter live. When the coordinator drains fan-in
@@ -2065,8 +2120,10 @@ static inline abce_status_t abce_copy_orchestrator_map_copy(
   }
 
   // Size each frame.
+  next_frame_ops = frame_ops;
   for (uint32_t frame_idx = 0; frame_idx < out_plan->num_frames; ++frame_idx) {
-    const abce_frame_job_t job = abce_make_frame_job(local_ops, num_ops, metadata, out_plan,
+    const abce_frame_job_t job = abce_make_frame_job(next_frame_ops, frame_all_fused[frame_idx],
+                                                     metadata, out_plan,
                                                      &out_plan->frames[frame_idx]);
     const size_t frame_bytes = abce_frame_composer_frame_bytes(&orchestrator->composer, &job);
     if (frame_bytes > UINT32_MAX) {
@@ -2074,6 +2131,7 @@ static inline abce_status_t abce_copy_orchestrator_map_copy(
       return ABCE_STATUS_TOO_MANY_OPERATIONS;
     }
     out_plan->frames[frame_idx].bytes = (uint32_t)frame_bytes;
+    next_frame_ops += out_plan->frames[frame_idx].num_ops;
   }
 
   // Build packets into the per-thread scratch buffer. Frames are laid out
@@ -2089,18 +2147,20 @@ static inline abce_status_t abce_copy_orchestrator_map_copy(
     return ABCE_STATUS_RESOURCE_EXHAUSTED;
   }
   size_t scratch_offset = 0;
+  next_frame_ops = frame_ops;
   for (uint32_t frame_idx = 0; frame_idx < out_plan->num_frames; ++frame_idx) {
     abce_plan_frame_t* frame = &out_plan->frames[frame_idx];
     char* frame_buffer = scratch + scratch_offset;
     memset(frame_buffer, 0, frame->bytes);
-    const abce_frame_job_t job =
-        abce_make_frame_job(local_ops, num_ops, metadata, out_plan, frame);
+    const abce_frame_job_t job = abce_make_frame_job(next_frame_ops, frame_all_fused[frame_idx],
+                                                     metadata, out_plan, frame);
     const size_t emitted =
         abce_frame_composer_emit_frame(&orchestrator->composer, frame_buffer, &job);
     (void)emitted;
     assert(emitted == frame->bytes && "ABCE emit/size divergence");
     frame->packets = frame_buffer;
     scratch_offset += frame->bytes;
+    next_frame_ops += frame->num_ops;
   }
 
   free(heap_ops);

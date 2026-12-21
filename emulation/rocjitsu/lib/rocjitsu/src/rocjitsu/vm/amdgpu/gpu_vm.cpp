@@ -3,6 +3,7 @@
 
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 
+#include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm_transfer_batch.h"
 #include "rocjitsu/vm/amdgpu/vm_local_grants.h"
@@ -112,7 +113,7 @@ public:
       : translator(std::move(translator)), physical_memory(std::move(physical_memory)),
         fixed_execute_admission(this->translator && this->translator->execute_admission_is_fixed()),
         local_grants(this->translator ? this->translator->local_grants() : nullptr),
-        fault_reporter(std::move(fault_reporter)), cache_identity(allocate_vm_access_state_id()),
+        cache_identity(allocate_vm_access_state_id()), fault_reporter(std::move(fault_reporter)),
         cache_write_sequence(cache_write_sequence ? std::move(cache_write_sequence)
                                                   : std::make_shared<CacheWriteSequence>()),
         root_lineage(root_lineage ? std::move(root_lineage)
@@ -123,7 +124,11 @@ public:
   const std::shared_ptr<AddressSpaceTranslator> translator;
   const std::shared_ptr<PhysicalMemoryAccess> physical_memory;
   const bool fixed_execute_admission;
+  // Keep the retirement flag alongside the identity and grants checked on
+  // policy hits. Writers hold mutex, but readers of copied policy take no lease.
+  std::atomic<bool> valid{true};
   const VmLocalGrants *const local_grants;
+  const uint64_t cache_identity;
 
   std::optional<uint64_t> local_generation(uint64_t address, size_t size) const {
     if (!local_grants) {
@@ -136,7 +141,6 @@ public:
   // Generations share the callable too: pinning must not copy its target while
   // a fault callback is running under another generation's shared lease.
   const std::shared_ptr<const FaultReporter> fault_reporter;
-  const uint64_t cache_identity;
   const std::shared_ptr<CacheWriteSequence> cache_write_sequence;
   // Invalidation retains this identity; an explicit backing/root replacement
   // rotates it even if the caller reuses the same translator objects.
@@ -144,8 +148,6 @@ public:
   const std::shared_ptr<VmTransferEffectGate> effect_gate =
       std::make_shared<VmTransferEffectGate>();
   mutable util::DistributedSharedMutex mutex;
-  // Written under mutex; atomic so copied policy hits can check retirement without a lease.
-  std::atomic<bool> valid{true};
 };
 
 class GpuVmBindingState {
@@ -158,75 +160,70 @@ std::atomic<uint64_t> next_vm_instance_id{1};
 
 thread_local uint32_t vm_access_batch_depth = 0;
 
-constexpr uint64_t kGfx12PteValid = uint64_t{1} << 0;
-constexpr uint64_t kGfx12PteSystem = uint64_t{1} << 1;
-constexpr uint64_t kGfx12PteSnooped = uint64_t{1} << 2;
-constexpr uint64_t kGfx12PteExecutable = uint64_t{1} << 4;
-constexpr uint64_t kGfx12PteReadable = uint64_t{1} << 5;
-constexpr uint64_t kGfx12PteWriteable = uint64_t{1} << 6;
-constexpr uint64_t kGfx12PdePte = uint64_t{1} << 63;
-constexpr uint64_t kGfx12PageBytes = 4096;
-constexpr std::array<uint32_t, 5> kGfx12PageTableShifts = {48, 39, 30, 21, 12};
+constexpr uint64_t kGfxPteValid = uint64_t{1} << 0;
+constexpr uint64_t kGfxPteSystem = uint64_t{1} << 1;
+constexpr uint64_t kGfxPteSnooped = uint64_t{1} << 2;
+constexpr uint64_t kGfxPteExecutable = uint64_t{1} << 4;
+constexpr uint64_t kGfxPteReadable = uint64_t{1} << 5;
+constexpr uint64_t kGfxPteWriteable = uint64_t{1} << 6;
+constexpr uint64_t kGfxPageBytes = 4096;
+constexpr std::array<uint32_t, 5> kGfxPageTableShifts = {48, 39, 30, 21, 12};
 
-constexpr uint64_t gfx12_virtual_address_mask(Gfx12VmConfig config) {
+constexpr uint64_t gfx_virtual_address_mask(GfxVmConfig config) {
   const auto bits = static_cast<uint8_t>(config.virtual_address_width);
   return (uint64_t{1} << bits) - 1;
 }
 
-constexpr uint64_t gfx12_physical_address_mask(Gfx12VmConfig config) {
+constexpr uint64_t gfx_physical_address_mask(GfxVmConfig config) {
   const auto bits = static_cast<uint8_t>(config.physical_address_width);
   return (uint64_t{1} << bits) - 1;
 }
 
-constexpr uint64_t gfx12_pte_address_mask(Gfx12VmConfig config) {
+constexpr uint64_t gfx_pte_address_mask(GfxVmConfig config) {
   constexpr uint64_t kPageOffsetMask = (uint64_t{1} << 12) - 1;
-  return gfx12_physical_address_mask(config) & ~kPageOffsetMask;
+  return gfx_physical_address_mask(config) & ~kPageOffsetMask;
 }
 
-constexpr uint64_t gfx12_pde_address_mask(Gfx12VmConfig config) {
+constexpr uint64_t gfx_pde_address_mask(GfxVmConfig config) {
   constexpr uint64_t kPdeFlagMask = (uint64_t{1} << 6) - 1;
-  return gfx12_physical_address_mask(config) & ~kPdeFlagMask;
+  return gfx_physical_address_mask(config) & ~kPdeFlagMask;
 }
 
-bool valid_gart_config(const GartConfig &config, Gfx12VmConfig vm_config) {
-  const uint64_t physical_mask = gfx12_physical_address_mask(vm_config);
-  const uint64_t page_table_address_mask = gfx12_pte_address_mask(vm_config);
-  constexpr uint64_t kPageTableRootFlags = kGfx12PteValid | kGfx12PteSystem | kGfx12PteSnooped;
+bool valid_gart_config(const GartConfig &config, GfxVmConfig vm_config) {
+  const uint64_t physical_mask = gfx_physical_address_mask(vm_config);
+  const uint64_t page_table_address_mask = gfx_pte_address_mask(vm_config);
+  constexpr uint64_t kPageTableRootFlags = kGfxPteValid | kGfxPteSystem | kGfxPteSnooped;
   const uint64_t page_table_address = config.page_table_base & page_table_address_mask;
   const bool page_table_present =
-      page_table_address != 0 || (config.page_table_base & kGfx12PteValid) != 0;
-  const uint64_t virtual_mask = gfx12_virtual_address_mask(vm_config);
+      page_table_address != 0 || (config.page_table_base & kGfxPteValid) != 0;
+  const uint64_t virtual_mask = gfx_virtual_address_mask(vm_config);
   if (!page_table_present ||
       (config.page_table_base & ~(page_table_address_mask | kPageTableRootFlags)) != 0) {
     return false;
   }
   if (config.aperture_start > config.aperture_end ||
-      (config.aperture_start & (kGfx12PageBytes - 1)) != 0 ||
-      (config.aperture_end & (kGfx12PageBytes - 1)) != kGfx12PageBytes - 1 ||
+      (config.aperture_start & (kGfxPageBytes - 1)) != 0 ||
+      (config.aperture_end & (kGfxPageBytes - 1)) != kGfxPageBytes - 1 ||
       config.aperture_end > virtual_mask) {
     return false;
   }
 
-  const uint64_t page_count = (config.aperture_end - config.aperture_start) / kGfx12PageBytes + 1;
+  const uint64_t page_count = (config.aperture_end - config.aperture_start) / kGfxPageBytes + 1;
   const uint64_t last_pte_offset = (page_count - 1) * sizeof(uint64_t);
   return last_pte_offset <= physical_mask - page_table_address;
 }
 
-Mtype gfx12_mtype(uint64_t entry) {
-  switch ((entry >> 54) & 0x3) {
-  case 1:
+Mtype gfx_mtype(GfxPteMtype type) {
+  switch (type) {
+  case GfxPteMtype::CC:
     return Mtype::CC;
-  case 3:
+  case GfxPteMtype::UC:
     return Mtype::UC;
-  case 0:
-  case 2:
-  default:
+  case GfxPteMtype::NC:
+  case GfxPteMtype::RW:
     return Mtype::RW;
   }
-}
-
-Gfx12PteMtype gfx12_pte_mtype(uint64_t entry) {
-  return static_cast<Gfx12PteMtype>((entry >> 54) & 0x3);
+  return Mtype::RW;
 }
 
 template <typename Span>
@@ -362,12 +359,11 @@ void VmTransferEffectGate::revoke() {
 }
 
 VmTransferToken::VmTransferToken(std::unique_ptr<VmDeferredTransfer> operation, std::size_t bytes,
-                                 VmDeferredWriteMaintenance write_maintenance, bool peer_origin)
+                                 VmDeferredWriteMaintenance write_maintenance)
     : operation_(std::move(operation)) {
   if (operation_) {
     operation_->read_result_.resize(bytes);
     operation_->write_maintenance_ = write_maintenance;
-    operation_->peer_origin_ = peer_origin;
   }
 }
 
@@ -375,7 +371,6 @@ VmTransferToken &VmTransferToken::operator=(VmTransferToken &&other) noexcept {
   if (this != &other) {
     cancel();
     operation_ = std::move(other.operation_);
-    completed_read_ = std::move(other.completed_read_);
   }
   return *this;
 }
@@ -385,7 +380,6 @@ void VmTransferToken::cancel() noexcept {
     operation_->cancel();
   }
   operation_.reset();
-  completed_read_.reset();
 }
 
 VmTransferStep AddressSpaceTranslator::read_step(PhysicalMemoryAccess &memory, uint64_t address,
@@ -412,16 +406,30 @@ public:
     GpuVmAccess access;
     // Whether this snapshot was captured through the VM's VMID routing.
     bool routed = false;
+
+    bool matches_vmid(const GpuVm *owner, uint32_t vmid) const {
+      return vm == owner && vm_instance == owner->instance_id_ && routed &&
+             access.info().vmid == vmid && access.is_current();
+    }
   };
 
   // Stable storage for snapshots borrowed within the outer execution batch.
   std::deque<Snapshot> snapshots;
+
+  // Consecutive requests usually share a VMID. This hint borrows a stable
+  // deque entry until the current batch ends or the host-call scope changes.
+  inline static thread_local const Snapshot *last_routed = nullptr;
 };
 
 GpuVmAccessBatchGuard::ScopedCache::ScopedCache()
-    : previous_(std::exchange(scoped_cache_, &cache_)) {}
+    : previous_(std::exchange(scoped_cache_, &cache_)) {
+  Cache::last_routed = nullptr;
+}
 
-GpuVmAccessBatchGuard::ScopedCache::~ScopedCache() { scoped_cache_ = previous_; }
+GpuVmAccessBatchGuard::ScopedCache::~ScopedCache() {
+  Cache::last_routed = nullptr;
+  scoped_cache_ = previous_;
+}
 
 GpuVmAccessBatchGuard::Cache &GpuVmAccessBatchGuard::thread_cache() {
   if (scoped_cache_) {
@@ -449,6 +457,7 @@ GpuVmAccessBatchGuard::~GpuVmAccessBatchGuard() {
   if (--vm_access_batch_depth != 0) {
     return;
   }
+  Cache::last_routed = nullptr;
   thread_cache().snapshots.clear();
 }
 
@@ -472,11 +481,20 @@ const GpuVmAccess *GpuVmAccessBatchGuard::find_snapshot_vmid(const GpuVm *vm, ui
     return nullptr;
   }
   auto &snapshots = thread_cache().snapshots;
-  const auto entry = std::ranges::find_if(snapshots, [&](const auto &candidate) {
-    return candidate.vm == vm && candidate.vm_instance == vm->instance_id_ && candidate.routed &&
-           candidate.access.info().vmid == vmid && candidate.access.is_current();
-  });
-  return entry != snapshots.end() ? &entry->access : nullptr;
+  const auto entry = std::ranges::find_if(
+      snapshots, [&](const auto &candidate) { return candidate.matches_vmid(vm, vmid); });
+  if (entry != snapshots.end()) {
+    Cache::last_routed = &*entry;
+  } else {
+    const auto access = vm->snapshot_vmid(vmid);
+    if (!access) {
+      return nullptr;
+    }
+    retain_snapshot(vm, access->cache_namespace().address_space, *access, true);
+    // A concurrent revocation makes this access retryable, not an absent binding.
+    Cache::last_routed = &snapshots.back();
+  }
+  return &Cache::last_routed->access;
 }
 
 void GpuVmAccessBatchGuard::retain_snapshot(const GpuVm *vm, AddressSpaceHandle handle,
@@ -519,9 +537,9 @@ void GpuVmBindingLease::release() noexcept {
   info_ = {};
 }
 
-GpuVm::GpuVm(Gfx12VmConfig gfx12_config)
+GpuVm::GpuVm(std::optional<GfxVmConfig> gfx_config)
     : instance_id_(next_vm_instance_id.fetch_add(1, std::memory_order_relaxed)),
-      gfx12_config_(gfx12_config) {}
+      gfx_config_(gfx_config) {}
 
 bool GpuVm::protect_controlled_cache_backing(AddressSpaceHandle handle, uint64_t address,
                                              uint64_t size) {
@@ -639,13 +657,26 @@ VmTranslationResult IdentityAddressSpaceTranslator::translate(uint64_t address, 
                           .permissions = {.readable = true, .writable = true, .executable = true}}};
 }
 
+GpuVmAccess GpuVmAccess::share_for_worker() const {
+  // Keep the original owner alive for the VM's weak list of pinned states.
+  // The alias points directly to the same state, including its revocation
+  // gate and cache identity. Align owners to separate reference-count traffic.
+  struct alignas(64) Owner {
+    std::shared_ptr<GpuVmAccessState> state;
+  };
+  auto owner = std::make_shared<Owner>(access_state_);
+  return GpuVmAccess(address_space_, info_, {std::move(owner), access_state_.get()});
+}
+
 bool GpuVmAccess::is_current() const {
   return access_state_ != nullptr && access_state_->valid.load(std::memory_order_acquire);
 }
 
-uint64_t GpuVmAccess::cache_identity() const {
-  return access_state_ != nullptr ? access_state_->cache_identity : 0;
-}
+GpuVmAccess::GpuVmAccess(AddressSpaceHandle address_space, AddressSpaceInfo info,
+                         std::shared_ptr<GpuVmAccessState> access_state)
+    : address_space_(address_space), info_(info),
+      cache_identity_(access_state ? access_state->cache_identity : 0),
+      access_state_(std::move(access_state)) {}
 
 bool GpuVmAccess::execute_admission_is_fixed() const {
   return access_state_ != nullptr && access_state_->fixed_execute_admission;
@@ -850,7 +881,7 @@ VmAccessOutcome GpuVmAccess::validate_deferred_system_span(uint64_t gpu_va, uint
                  translated.translation.address == iova &&
                  translated.translation.contiguous_bytes == selected.contiguous_bytes &&
                  translated.translation.mtype == selected.mtype &&
-                 translated.translation.gfx12_pte_mtype == selected.gfx12_pte_mtype &&
+                 translated.translation.gfx_pte_mtype == selected.gfx_pte_mtype &&
                  translated.translation.permissions == selected.permissions
              ? VmAccessOutcome::Complete
              : VmAccessOutcome::Revoked;
@@ -908,6 +939,26 @@ bool GpuVmAccess::try_read_uncached_ram(uint64_t address, std::span<std::byte> b
   return access_state_->valid && access_state_->translator && access_state_->physical_memory &&
          access_state_->translator->try_read_uncached_ram(*access_state_->physical_memory, address,
                                                           bytes);
+}
+
+VmAccessOutcome
+GpuVmAccess::try_read_local_uc_words(const VmLocalGrantView &grant, uint64_t address,
+                                     std::span<uint32_t> dst, Mtype instruction_mtype,
+                                     const std::function<void(uint64_t)> &count_word) const {
+  if (!access_state_ || grant.identity() != cache_identity() ||
+      !grant.covers(address, dst.size_bytes())) {
+    return VmAccessOutcome::Complete;
+  }
+  MemoryIngressAdmission pt_admitted = admit_pt_rewalk();
+  if (pt_admitted.outcome != VmAccessOutcome::Complete) {
+    return VmAccessOutcome::Complete;
+  }
+  std::shared_lock state_lock(access_state_->mutex);
+  if (!access_state_->valid || !access_state_->translator || !access_state_->physical_memory) {
+    return VmAccessOutcome::Complete;
+  }
+  return access_state_->translator->try_read_local_uc_words(
+      *access_state_->physical_memory, grant, address, dst, instruction_mtype, count_word);
 }
 
 bool GpuVmAccess::revoked() const {
@@ -1002,42 +1053,66 @@ std::optional<Mtype> GpuVmAccess::query_mtype(uint64_t address) const {
   return access_state_->translator->query_mtype(address);
 }
 
-std::optional<Mtype> GpuVmAccess::query_mtype(uint64_t address, VmMtypeCache &cache) const {
-  if (access_state_ == nullptr) {
-    return std::nullopt;
-  }
-  // A hit uses copied policy only. Retirement invalidates the snapshot's state
-  // before releasing any frontend storage; misses remain under its lease.
-  const bool same_generation =
-      cache.snapshots_ && cache.cache_identity_ == access_state_->cache_identity;
-  const std::size_t index = VmMtypeCache::snapshot_index(address);
-  if (same_generation && access_state_->valid.load(std::memory_order_acquire)) {
-    const auto &snapshot = (*cache.snapshots_)[index];
-    if (snapshot.unchanged(address)) {
-      return snapshot.mtype;
-    }
-  }
-  MemoryIngressAdmission pt_admitted = admit_pt_rewalk();
+namespace {
+
+// Keep the leases and snapshot construction off the stack of policy hits.
+template <typename Snapshots>
+RJ_NOINLINE std::optional<Mtype>
+refill_mtype(const GpuVmAccess &access, uint64_t address, GpuVmAccessState &state,
+             std::size_t index, uint64_t &cache_identity, std::unique_ptr<Snapshots> &snapshots) {
+  MemoryIngressAdmission pt_admitted = access.admit_pt_rewalk();
   if (pt_admitted.outcome != VmAccessOutcome::Complete) {
     return std::nullopt;
   }
-  std::shared_lock state_lock(access_state_->mutex);
-  if (!access_state_->valid || access_state_->translator == nullptr) {
+  std::shared_lock state_lock(state.mutex);
+  if (!state.valid || state.translator == nullptr) {
     return std::nullopt;
   }
-  if (!same_generation) {
-    // Complete first-use allocation before publishing the generation. Reuse the
-    // existing table on generation changes, dropping every old mutation token.
-    if (!cache.snapshots_) {
-      cache.snapshots_ = std::make_unique<VmMtypeCache::Snapshots>();
-    } else {
-      *cache.snapshots_ = {};
+  if (!snapshots) {
+    snapshots = std::make_unique<Snapshots>();
+  } else if (cache_identity != state.cache_identity) {
+    // Release the old tokens without materializing another table on the stack.
+    for (auto &snapshot : *snapshots) {
+      snapshot = {};
     }
-    cache.cache_identity_ = access_state_->cache_identity;
   }
-  auto &snapshot = (*cache.snapshots_)[index];
-  snapshot = access_state_->translator->snapshot_mtype(address);
+  cache_identity = state.cache_identity;
+  auto &snapshot = (*snapshots)[index];
+  state.translator->snapshot_mtype(address, snapshot);
   return snapshot.mtype;
+}
+
+} // namespace
+
+const VmMtypeSnapshot *GpuVmAccess::cached_snapshot(uint64_t address,
+                                                    const VmMtypeCache &cache) const {
+  // A hit uses copied policy only. Retirement invalidates the snapshot's state
+  // before releasing any frontend storage; misses remain under its lease.
+  if (access_state_ && cache.snapshots_ && cache.cache_identity_ == access_state_->cache_identity &&
+      access_state_->valid.load(std::memory_order_acquire)) {
+    const auto &snapshot = (*cache.snapshots_)[VmMtypeCache::snapshot_index(address)];
+    if (snapshot.unchanged(address)) {
+      return &snapshot;
+    }
+  }
+  return nullptr;
+}
+
+std::optional<Mtype> GpuVmAccess::cached_mtype(uint64_t address, const VmMtypeCache &cache) const {
+  const auto *snapshot = cached_snapshot(address, cache);
+  return snapshot ? snapshot->mtype : std::nullopt;
+}
+
+std::optional<Mtype> GpuVmAccess::query_mtype(uint64_t address, VmMtypeCache &cache) const {
+  if (!access_state_) {
+    return std::nullopt;
+  }
+  if (const auto *snapshot = cached_snapshot(address, cache)) {
+    return snapshot->mtype;
+  }
+  const std::size_t index = VmMtypeCache::snapshot_index(address);
+  return refill_mtype(*this, address, *access_state_, index, cache.cache_identity_,
+                      cache.snapshots_);
 }
 
 bool GpuVmAccess::cached_private_uc_hint(uint64_t address, const VmMtypeCache &cache) const {
@@ -1062,6 +1137,22 @@ std::optional<Mtype> GpuVmAccess::cached_private_ram_mtype(uint64_t address,
     return snapshot.mtype;
   }
   return std::nullopt;
+}
+
+bool GpuVmAccess::has_cached_read_coverage(uint64_t address, size_t size, const VmMtypeCache &cache,
+                                           const VmLocalGrantView &grant) const {
+  if (!access_state_ || !cache.snapshots_ || cache.cache_identity_ != cache_identity_ ||
+      grant.identity() != cache_identity_) {
+    return false;
+  }
+  const auto &policy = (*cache.snapshots_)[VmMtypeCache::snapshot_index(address)];
+  // Read mapping and grant publications are independent. Check the live
+  // grant and its issuing state after checking the captured page.
+  return policy.read_mapping_generation && policy.unchanged(address) &&
+         size <= policy.size - (address - policy.begin) &&
+         policy.read_mapping_generation == access_state_->translator->read_mapping_generation(
+                                               access_state_->physical_memory.get()) &&
+         grant.covers(address, size);
 }
 
 VmAccessOutcome GpuVmAccess::query_access(uint64_t address, std::size_t size,
@@ -1222,7 +1313,7 @@ VmAccessOutcome GpuVmAccess::transfer_tokenized(
     uint64_t address, Span bytes, std::size_t &completed_bytes, VmTransferToken &token,
     VmAccessKind access, bool allow_deferred, const VmTransferMaintenance &maintenance,
     const VmTransferIngress &ingress, const VmPrivateUcGttCopySource &copy_source,
-    GpuVmTransferBatch *batch) const {
+    GpuVmTransferBatch *batch, std::shared_ptr<const PendingCacheFill> *fill) const {
   const auto release_batch = [&] {
     if (batch) {
       batch->release();
@@ -1274,7 +1365,8 @@ VmAccessOutcome GpuVmAccess::transfer_tokenized(
       // polling holds the VM revocation lease or caller-owned data pointers.
       if (valid && !operation.submitted_) {
         operation.submitted_ = true;
-        operation.submit();
+        operation.submit(fill ? VmDeferredTransfer::CacheAllocation::RequestFill
+                              : VmDeferredTransfer::CacheAllocation::Bypass);
       }
       const VmAccessOutcome outcome = valid
                                           ? operation.poll(operation.read_result_)
@@ -1289,14 +1381,11 @@ VmAccessOutcome GpuVmAccess::transfer_tokenized(
       }
       if constexpr (!std::is_const_v<typename Span::element_type>) {
         std::ranges::copy(operation.read_result_, bytes.begin() + completed_bytes);
-      }
-      if constexpr (!std::is_const_v<typename Span::element_type>) {
-        if (std::optional<CanonicalLineFreshness::ReadStamp> stamp =
-                operation.completed_read_stamp()) {
-          token.completed_read_ =
-              VmCompletedRead{.stamp = std::move(*stamp), .peer_origin = operation.peer_origin_};
-        } else {
-          token.completed_read_.reset();
+        if (fill) {
+          auto sampled = operation.pending_cache_fill();
+          if (sampled && sampled->size == operation.read_result_.size()) {
+            *fill = std::move(sampled);
+          }
         }
       }
       completed_bytes += operation.read_result_.size();
@@ -1523,6 +1612,14 @@ VmAccessOutcome GpuVmAccess::read(uint64_t address, std::span<std::byte> bytes,
                             maintenance, ingress, copy_source);
 }
 
+VmAccessOutcome GpuVmAccess::read_for_cache(uint64_t address, std::span<std::byte> bytes,
+                                            std::size_t &completed_bytes, VmTransferToken &token,
+                                            std::shared_ptr<const PendingCacheFill> &fill) const {
+  fill.reset();
+  return transfer_tokenized(address, bytes, completed_bytes, token, VmAccessKind::Read, true, {},
+                            {}, {}, nullptr, &fill);
+}
+
 VmAccessOutcome GpuVmAccess::write(uint64_t address, std::span<const std::byte> bytes,
                                    std::size_t &completed_bytes, VmTransferToken &token,
                                    bool allow_deferred) const {
@@ -1537,10 +1634,24 @@ VmAccessOutcome GpuVmAccess::write(uint64_t address, std::span<const std::byte> 
                             allow_deferred, maintenance, ingress, {});
 }
 
-AtomicLoadResult GpuVmAccess::atomic_load(uint64_t address, uint32_t width) const {
+bool GpuVmAccess::check_atomic_load_operand(uint64_t address, std::size_t width) const {
   if ((width != sizeof(uint16_t) && width != sizeof(uint32_t) && width != sizeof(uint64_t)) ||
       (address & (width - 1)) != 0) {
     report_terminal_fault(address, VmAccessKind::Atomic, VmAccessOutcome::Malformed);
+    return false;
+  }
+  return true;
+}
+
+VmAccessOutcome GpuVmAccess::probe_atomic_load(uint64_t address, std::size_t width) const {
+  if (!check_atomic_load_operand(address, width)) {
+    return VmAccessOutcome::Malformed;
+  }
+  return probe(address, width, VmAccessKind::Atomic);
+}
+
+AtomicLoadResult GpuVmAccess::atomic_load(uint64_t address, uint32_t width) const {
+  if (!check_atomic_load_operand(address, width)) {
     return {.outcome = VmAccessOutcome::Malformed, .value = 0};
   }
   if (access_state_ == nullptr) {
@@ -1815,17 +1926,17 @@ std::pair<uint64_t, uint64_t> GpuVmAccess::host_range(uint64_t address) const {
                                                     translated.translation.address);
 }
 
-Gfx12PageTableTranslator::Gfx12PageTableTranslator(std::shared_ptr<PhysicalMemoryAccess> memory,
-                                                   uint64_t page_table_base, Gfx12VmConfig config)
+GfxPageTableTranslator::GfxPageTableTranslator(std::shared_ptr<PhysicalMemoryAccess> memory,
+                                               uint64_t page_table_base, GfxVmConfig config)
     : memory_(std::move(memory)), page_table_base_(page_table_base), config_(config) {}
 
 namespace {
-std::optional<VmTransferToken> prepare_gfx12_read(const AddressSpaceTranslator &translator,
-                                                  PhysicalMemoryAccess &memory, uint64_t address,
-                                                  std::size_t size, VmAccessKind access,
-                                                  const std::shared_ptr<VmTransferEffectGate> &gate,
-                                                  const GpuVmAccess *executing_access,
-                                                  const std::optional<MemoryPtEpoch> &pt_epoch) {
+std::optional<VmTransferToken> prepare_gfx_read(const AddressSpaceTranslator &translator,
+                                                PhysicalMemoryAccess &memory, uint64_t address,
+                                                std::size_t size, VmAccessKind access,
+                                                const std::shared_ptr<VmTransferEffectGate> &gate,
+                                                const GpuVmAccess *executing_access,
+                                                const std::optional<MemoryPtEpoch> &pt_epoch) {
   if (size == 0 || access == VmAccessKind::Execute) {
     return std::nullopt;
   }
@@ -1844,10 +1955,12 @@ std::optional<VmTransferToken> prepare_gfx12_read(const AddressSpaceTranslator &
                                                    gate);
 }
 
-std::optional<VmTransferToken> prepare_gfx12_write(
-    const AddressSpaceTranslator &translator, PhysicalMemoryAccess &memory, uint64_t address,
-    std::span<const std::byte> bytes, const std::shared_ptr<VmTransferEffectGate> &gate,
-    const GpuVmAccess *executing_access, const std::optional<MemoryPtEpoch> &pt_epoch) {
+std::optional<VmTransferToken> prepare_gfx_write(const AddressSpaceTranslator &translator,
+                                                 PhysicalMemoryAccess &memory, uint64_t address,
+                                                 std::span<const std::byte> bytes,
+                                                 const std::shared_ptr<VmTransferEffectGate> &gate,
+                                                 const GpuVmAccess *executing_access,
+                                                 const std::optional<MemoryPtEpoch> &pt_epoch) {
   if (bytes.empty()) {
     return std::nullopt;
   }
@@ -1869,47 +1982,46 @@ std::optional<VmTransferToken> prepare_gfx12_write(
 
 } // namespace
 
-std::optional<VmTransferToken> Gfx12PageTableTranslator::prepare_deferred_read(
+std::optional<VmTransferToken> GfxPageTableTranslator::prepare_deferred_read(
     PhysicalMemoryAccess &memory, uint64_t address, std::size_t size, VmAccessKind access,
     const std::shared_ptr<VmTransferEffectGate> &gate) const {
-  return prepare_gfx12_read(*this, memory, address, size, access, gate, nullptr, {});
+  return prepare_gfx_read(*this, memory, address, size, access, gate, nullptr, {});
 }
 
-std::optional<VmTransferToken> Gfx12PageTableTranslator::prepare_deferred_write(
+std::optional<VmTransferToken> GfxPageTableTranslator::prepare_deferred_write(
     PhysicalMemoryAccess &memory, uint64_t address, std::span<const std::byte> bytes,
     const std::shared_ptr<VmTransferEffectGate> &gate) const {
-  return prepare_gfx12_write(*this, memory, address, bytes, gate, nullptr, {});
+  return prepare_gfx_write(*this, memory, address, bytes, gate, nullptr, {});
 }
 
-std::optional<VmTransferToken> Gfx12PageTableTranslator::prepare_deferred_read(
+std::optional<VmTransferToken> GfxPageTableTranslator::prepare_deferred_read(
     PhysicalMemoryAccess &memory, uint64_t address, std::size_t size, VmAccessKind access,
     const std::shared_ptr<VmTransferEffectGate> &gate, const GpuVmAccess &executing_access) const {
-  return prepare_gfx12_read(*this, memory, address, size, access, gate, &executing_access, {});
+  return prepare_gfx_read(*this, memory, address, size, access, gate, &executing_access, {});
 }
 
-std::optional<VmTransferToken> Gfx12PageTableTranslator::prepare_deferred_read(
+std::optional<VmTransferToken> GfxPageTableTranslator::prepare_deferred_read(
     PhysicalMemoryAccess &memory, uint64_t address, std::size_t size, VmAccessKind access,
     const std::shared_ptr<VmTransferEffectGate> &gate, const GpuVmAccess &executing_access,
     const std::optional<MemoryPtEpoch> &pt_epoch) const {
-  return prepare_gfx12_read(*this, memory, address, size, access, gate, &executing_access,
-                            pt_epoch);
+  return prepare_gfx_read(*this, memory, address, size, access, gate, &executing_access, pt_epoch);
 }
 
-std::optional<VmTransferToken> Gfx12PageTableTranslator::prepare_deferred_write(
+std::optional<VmTransferToken> GfxPageTableTranslator::prepare_deferred_write(
     PhysicalMemoryAccess &memory, uint64_t address, std::span<const std::byte> bytes,
     const std::shared_ptr<VmTransferEffectGate> &gate, const GpuVmAccess &executing_access) const {
-  return prepare_gfx12_write(*this, memory, address, bytes, gate, &executing_access, {});
+  return prepare_gfx_write(*this, memory, address, bytes, gate, &executing_access, {});
 }
 
-std::optional<VmTransferToken> Gfx12PageTableTranslator::prepare_deferred_write(
+std::optional<VmTransferToken> GfxPageTableTranslator::prepare_deferred_write(
     PhysicalMemoryAccess &memory, uint64_t address, std::span<const std::byte> bytes,
     const std::shared_ptr<VmTransferEffectGate> &gate, const GpuVmAccess &executing_access,
     const std::optional<MemoryPtEpoch> &pt_epoch) const {
-  return prepare_gfx12_write(*this, memory, address, bytes, gate, &executing_access, pt_epoch);
+  return prepare_gfx_write(*this, memory, address, bytes, gate, &executing_access, pt_epoch);
 }
 
-VmTranslationResult Gfx12PageTableTranslator::translate(uint64_t address, std::size_t size,
-                                                        VmAccessKind access) const {
+VmTranslationResult GfxPageTableTranslator::translate(uint64_t address, std::size_t size,
+                                                      VmAccessKind access) const {
   if (memory_ == nullptr) {
     return {.outcome = VmAccessOutcome::Unavailable, .translation = {}};
   }
@@ -1917,16 +2029,16 @@ VmTranslationResult Gfx12PageTableTranslator::translate(uint64_t address, std::s
     return {.outcome = VmAccessOutcome::Malformed, .translation = {}};
   }
 
-  const uint64_t virtual_address_mask = gfx12_virtual_address_mask(config_);
+  const uint64_t virtual_address_mask = gfx_virtual_address_mask(config_);
   if (address > virtual_address_mask || size - 1 > virtual_address_mask - address) {
     return {.outcome = VmAccessOutcome::Malformed, .translation = {}};
   }
 
-  const uint64_t pte_address_mask = gfx12_pte_address_mask(config_);
-  const uint64_t pde_address_mask = gfx12_pde_address_mask(config_);
+  const uint64_t pte_address_mask = gfx_pte_address_mask(config_);
+  const uint64_t pde_address_mask = gfx_pde_address_mask(config_);
   uint64_t table = page_table_base_ & pte_address_mask;
   util::Logger::vm([&](auto &os) {
-    os << std::format("gfx12 walk begin va={:#x} size={} access={} root_raw={:#x} root={:#x} "
+    os << std::format("GPUVM walk begin va={:#x} size={} access={} root_raw={:#x} root={:#x} "
                       "va_bits={} levels={} pa_bits={}",
                       address, size, static_cast<unsigned>(access), page_table_base_, table,
                       static_cast<unsigned>(config_.virtual_address_width),
@@ -1937,17 +2049,17 @@ VmTranslationResult Gfx12PageTableTranslator::translate(uint64_t address, std::s
     return {.outcome = VmAccessOutcome::Faulted, .translation = {}};
   }
   VmMemoryDomain table_domain =
-      (page_table_base_ & kGfx12PteSystem) != 0 ? VmMemoryDomain::System : VmMemoryDomain::Local;
+      (page_table_base_ & kGfxPteSystem) != 0 ? VmMemoryDomain::System : VmMemoryDomain::Local;
 
-  const std::size_t first_level = kGfx12PageTableShifts.size() - config_.page_table_levels();
-  for (const uint32_t shift : std::span(kGfx12PageTableShifts).subspan(first_level)) {
+  const std::size_t first_level = kGfxPageTableShifts.size() - config_.page_table_levels();
+  for (const uint32_t shift : std::span(kGfxPageTableShifts).subspan(first_level)) {
     const uint64_t index = (address >> shift) & 0x1ff;
     const uint64_t entry_address = table + index * sizeof(uint64_t);
     std::array<std::byte, sizeof(uint64_t)> raw_entry{};
     const VmAccessOutcome read = memory_->read(table_domain, entry_address, raw_entry);
     if (read != VmAccessOutcome::Complete) {
       util::Logger::vm([&](auto &os) {
-        os << std::format("gfx12 walk va={:#x} shift={} index={:#x} table_domain={} "
+        os << std::format("GPUVM walk va={:#x} shift={} index={:#x} table_domain={} "
                           "entry_address={:#x} read_outcome={}",
                           address, shift, index, static_cast<unsigned>(table_domain), entry_address,
                           static_cast<unsigned>(read));
@@ -1956,36 +2068,37 @@ VmTranslationResult Gfx12PageTableTranslator::translate(uint64_t address, std::s
     }
 
     const uint64_t entry = std::bit_cast<uint64_t>(raw_entry);
+    const bool leaf = config_.is_leaf(shift, entry);
     util::Logger::vm([&](auto &os) {
-      os << std::format("gfx12 walk va={:#x} shift={} index={:#x} table_domain={} "
+      os << std::format("GPUVM walk va={:#x} shift={} index={:#x} table_domain={} "
                         "entry_address={:#x} entry={:#018x} valid={} system={} p={}",
                         address, shift, index, static_cast<unsigned>(table_domain), entry_address,
-                        entry, (entry & kGfx12PteValid) != 0, (entry & kGfx12PteSystem) != 0,
-                        (entry & kGfx12PdePte) != 0);
+                        entry, (entry & kGfxPteValid) != 0, (entry & kGfxPteSystem) != 0, leaf);
     });
-    if ((entry & kGfx12PteValid) == 0) {
+    if ((entry & kGfxPteValid) == 0) {
       return {.outcome = VmAccessOutcome::Faulted, .translation = {}};
     }
 
     const VmMemoryDomain entry_domain =
-        (entry & kGfx12PteSystem) != 0 ? VmMemoryDomain::System : VmMemoryDomain::Local;
-    if (shift == 12 && (entry & kGfx12PdePte) == 0) {
+        (entry & kGfxPteSystem) != 0 ? VmMemoryDomain::System : VmMemoryDomain::Local;
+    if (shift == 12 && !leaf) {
       return {.outcome = VmAccessOutcome::Faulted, .translation = {}};
     }
-    if ((entry & kGfx12PdePte) != 0) {
+    if (leaf) {
+      const GfxPteMtype type = config_.memory_type(entry);
       const uint64_t page_bytes = uint64_t{1} << shift;
       const uint64_t page_offset = address & (page_bytes - 1);
       const VmPermissions permissions{
-          .readable = (entry & kGfx12PteReadable) != 0,
-          .writable = (entry & kGfx12PteWriteable) != 0,
-          .executable = (entry & kGfx12PteExecutable) != 0,
+          .readable = (entry & kGfxPteReadable) != 0,
+          .writable = (entry & kGfxPteWriteable) != 0,
+          .executable = (entry & kGfxPteExecutable) != 0,
       };
       if (!permissions.allows(access)) {
         return {.outcome = VmAccessOutcome::Faulted, .translation = {}};
       }
       const uint64_t physical_address = (entry & pte_address_mask) + page_offset;
       util::Logger::vm([&](auto &os) {
-        os << std::format("gfx12 walk complete va={:#x} shift={} domain={} backing={:#x} span={}",
+        os << std::format("GPUVM walk complete va={:#x} shift={} domain={} backing={:#x} span={}",
                           address, shift, static_cast<unsigned>(entry_domain), physical_address,
                           page_bytes - page_offset);
       });
@@ -1996,8 +2109,8 @@ VmTranslationResult Gfx12PageTableTranslator::translate(uint64_t address, std::s
                   .domain = entry_domain,
                   .address = physical_address,
                   .contiguous_bytes = page_bytes - page_offset,
-                  .mtype = gfx12_mtype(entry),
-                  .gfx12_pte_mtype = gfx12_pte_mtype(entry),
+                  .mtype = gfx_mtype(type),
+                  .gfx_pte_mtype = type,
                   .permissions = permissions,
               },
       };
@@ -2012,60 +2125,61 @@ VmTranslationResult Gfx12PageTableTranslator::translate(uint64_t address, std::s
   return {.outcome = VmAccessOutcome::Malformed, .translation = {}};
 }
 
-Gfx12GartTranslator::Gfx12GartTranslator(PhysicalMemoryAccess &memory, uint64_t page_table_base,
-                                         uint64_t aperture_start, uint64_t aperture_end,
-                                         Gfx12VmConfig config)
+GfxGartTranslator::GfxGartTranslator(PhysicalMemoryAccess &memory, uint64_t page_table_base,
+                                     uint64_t aperture_start, uint64_t aperture_end,
+                                     GfxVmConfig config)
     : memory_(&memory), page_table_base_(page_table_base), aperture_start_(aperture_start),
       aperture_end_(aperture_end), config_(config) {}
 
-Gfx12GartTranslator::Gfx12GartTranslator(std::shared_ptr<PhysicalMemoryAccess> memory,
-                                         uint64_t page_table_base, uint64_t aperture_start,
-                                         uint64_t aperture_end, Gfx12VmConfig config)
+GfxGartTranslator::GfxGartTranslator(std::shared_ptr<PhysicalMemoryAccess> memory,
+                                     uint64_t page_table_base, uint64_t aperture_start,
+                                     uint64_t aperture_end, GfxVmConfig config)
     : retained_memory_(std::move(memory)), memory_(retained_memory_.get()),
       page_table_base_(page_table_base), aperture_start_(aperture_start),
       aperture_end_(aperture_end), config_(config) {}
 
-std::optional<VmTransferToken> Gfx12GartTranslator::prepare_deferred_read(
-    PhysicalMemoryAccess &memory, uint64_t address, std::size_t size, VmAccessKind access,
-    const std::shared_ptr<VmTransferEffectGate> &gate) const {
-  return prepare_gfx12_read(*this, memory, address, size, access, gate, nullptr, {});
+std::optional<VmTransferToken>
+GfxGartTranslator::prepare_deferred_read(PhysicalMemoryAccess &memory, uint64_t address,
+                                         std::size_t size, VmAccessKind access,
+                                         const std::shared_ptr<VmTransferEffectGate> &gate) const {
+  return prepare_gfx_read(*this, memory, address, size, access, gate, nullptr, {});
 }
 
-std::optional<VmTransferToken> Gfx12GartTranslator::prepare_deferred_write(
-    PhysicalMemoryAccess &memory, uint64_t address, std::span<const std::byte> bytes,
-    const std::shared_ptr<VmTransferEffectGate> &gate) const {
-  return prepare_gfx12_write(*this, memory, address, bytes, gate, nullptr, {});
+std::optional<VmTransferToken>
+GfxGartTranslator::prepare_deferred_write(PhysicalMemoryAccess &memory, uint64_t address,
+                                          std::span<const std::byte> bytes,
+                                          const std::shared_ptr<VmTransferEffectGate> &gate) const {
+  return prepare_gfx_write(*this, memory, address, bytes, gate, nullptr, {});
 }
 
-std::optional<VmTransferToken> Gfx12GartTranslator::prepare_deferred_read(
+std::optional<VmTransferToken> GfxGartTranslator::prepare_deferred_read(
     PhysicalMemoryAccess &memory, uint64_t address, std::size_t size, VmAccessKind access,
     const std::shared_ptr<VmTransferEffectGate> &gate, const GpuVmAccess &executing_access) const {
-  return prepare_gfx12_read(*this, memory, address, size, access, gate, &executing_access, {});
+  return prepare_gfx_read(*this, memory, address, size, access, gate, &executing_access, {});
 }
 
-std::optional<VmTransferToken> Gfx12GartTranslator::prepare_deferred_read(
+std::optional<VmTransferToken> GfxGartTranslator::prepare_deferred_read(
     PhysicalMemoryAccess &memory, uint64_t address, std::size_t size, VmAccessKind access,
     const std::shared_ptr<VmTransferEffectGate> &gate, const GpuVmAccess &executing_access,
     const std::optional<MemoryPtEpoch> &pt_epoch) const {
-  return prepare_gfx12_read(*this, memory, address, size, access, gate, &executing_access,
-                            pt_epoch);
+  return prepare_gfx_read(*this, memory, address, size, access, gate, &executing_access, pt_epoch);
 }
 
-std::optional<VmTransferToken> Gfx12GartTranslator::prepare_deferred_write(
+std::optional<VmTransferToken> GfxGartTranslator::prepare_deferred_write(
     PhysicalMemoryAccess &memory, uint64_t address, std::span<const std::byte> bytes,
     const std::shared_ptr<VmTransferEffectGate> &gate, const GpuVmAccess &executing_access) const {
-  return prepare_gfx12_write(*this, memory, address, bytes, gate, &executing_access, {});
+  return prepare_gfx_write(*this, memory, address, bytes, gate, &executing_access, {});
 }
 
-std::optional<VmTransferToken> Gfx12GartTranslator::prepare_deferred_write(
+std::optional<VmTransferToken> GfxGartTranslator::prepare_deferred_write(
     PhysicalMemoryAccess &memory, uint64_t address, std::span<const std::byte> bytes,
     const std::shared_ptr<VmTransferEffectGate> &gate, const GpuVmAccess &executing_access,
     const std::optional<MemoryPtEpoch> &pt_epoch) const {
-  return prepare_gfx12_write(*this, memory, address, bytes, gate, &executing_access, pt_epoch);
+  return prepare_gfx_write(*this, memory, address, bytes, gate, &executing_access, pt_epoch);
 }
 
-VmTranslationResult Gfx12GartTranslator::translate(uint64_t address, std::size_t size,
-                                                   VmAccessKind access) const {
+VmTranslationResult GfxGartTranslator::translate(uint64_t address, std::size_t size,
+                                                 VmAccessKind access) const {
   if (memory_ == nullptr) {
     return {.outcome = VmAccessOutcome::Unavailable, .translation = {}};
   }
@@ -2091,49 +2205,53 @@ VmTranslationResult Gfx12GartTranslator::translate(uint64_t address, std::size_t
     };
   }
 
-  const uint64_t pte_address_mask = gfx12_pte_address_mask(config_);
+  const uint64_t pte_address_mask = gfx_pte_address_mask(config_);
   const uint64_t table = page_table_base_ & pte_address_mask;
-  if (table == 0 && (page_table_base_ & kGfx12PteValid) == 0) {
+  if (table == 0 && (page_table_base_ & kGfxPteValid) == 0) {
     return {.outcome = VmAccessOutcome::Faulted, .translation = {}};
   }
-  const uint64_t page = (address - aperture_start_) / kGfx12PageBytes;
+  const uint64_t page = (address - aperture_start_) / kGfxPageBytes;
   if (page > (std::numeric_limits<uint64_t>::max() - table) / sizeof(uint64_t)) {
     return {.outcome = VmAccessOutcome::Malformed, .translation = {}};
   }
 
   std::array<std::byte, sizeof(uint64_t)> raw_entry{};
   const VmMemoryDomain table_domain =
-      (page_table_base_ & kGfx12PteSystem) != 0 ? VmMemoryDomain::System : VmMemoryDomain::Local;
+      (page_table_base_ & kGfxPteSystem) != 0 ? VmMemoryDomain::System : VmMemoryDomain::Local;
   const VmAccessOutcome read =
       memory_->read(table_domain, table + page * sizeof(uint64_t), raw_entry);
   if (read != VmAccessOutcome::Complete) {
     return {.outcome = read, .translation = {}};
   }
   const uint64_t entry = std::bit_cast<uint64_t>(raw_entry);
-  constexpr uint64_t kRequiredFlags = kGfx12PteValid | kGfx12PteSystem | kGfx12PdePte;
-  if ((entry & kRequiredFlags) != kRequiredFlags) {
+  // The GC 9.5 GART also permits local VRAM entries. GC 12 requires
+  // explicit system leaves inside the aperture.
+  const bool require_system = config_.gart_requires_system;
+  if (!(entry & kGfxPteValid) || !config_.is_leaf(12, entry) ||
+      (require_system && !(entry & kGfxPteSystem))) {
     return {.outcome = VmAccessOutcome::Faulted, .translation = {}};
   }
 
   const VmPermissions permissions{
-      .readable = (entry & kGfx12PteReadable) != 0,
-      .writable = (entry & kGfx12PteWriteable) != 0,
-      .executable = (entry & kGfx12PteExecutable) != 0,
+      .readable = (entry & kGfxPteReadable) != 0,
+      .writable = (entry & kGfxPteWriteable) != 0,
+      .executable = (entry & kGfxPteExecutable) != 0,
   };
   if (!permissions.allows(access)) {
     return {.outcome = VmAccessOutcome::Faulted, .translation = {}};
   }
-  const uint64_t page_offset = (address - aperture_start_) & (kGfx12PageBytes - 1);
+  const uint64_t page_offset = (address - aperture_start_) & (kGfxPageBytes - 1);
   const uint64_t aperture_bytes = aperture_end_ - address + 1;
+  const GfxPteMtype type = config_.memory_type(entry);
   return {
       .outcome = VmAccessOutcome::Complete,
       .translation =
           {
-              .domain = VmMemoryDomain::System,
+              .domain = (entry & kGfxPteSystem) ? VmMemoryDomain::System : VmMemoryDomain::Local,
               .address = (entry & pte_address_mask) + page_offset,
-              .contiguous_bytes = std::min(kGfx12PageBytes - page_offset, aperture_bytes),
-              .mtype = gfx12_mtype(entry),
-              .gfx12_pte_mtype = gfx12_pte_mtype(entry),
+              .contiguous_bytes = std::min(kGfxPageBytes - page_offset, aperture_bytes),
+              .mtype = gfx_mtype(type),
+              .gfx_pte_mtype = type,
               .permissions = permissions,
           },
   };
@@ -2261,25 +2379,22 @@ AddressSpaceHandle GpuVm::register_translated(uint32_t vmid,
   return register_address_space(vmid, std::move(translator), std::move(memory));
 }
 
-AddressSpaceHandle
-GpuVm::register_gfx12_address_space(uint32_t vmid, uint64_t page_table_base,
-                                    std::shared_ptr<PhysicalMemoryAccess> memory) {
-  if (page_table_base == 0 || memory == nullptr) {
+AddressSpaceHandle GpuVm::register_gfx_address_space(uint32_t vmid, uint64_t page_table_base,
+                                                     std::shared_ptr<PhysicalMemoryAccess> memory) {
+  if (!gfx_config_ || page_table_base == 0 || memory == nullptr) {
     return {};
   }
-  auto translator =
-      std::make_shared<Gfx12PageTableTranslator>(memory, page_table_base, gfx12_config_);
+  auto translator = std::make_shared<GfxPageTableTranslator>(memory, page_table_base, *gfx_config_);
   return register_translated(vmid, std::move(translator), std::move(memory));
 }
 
-AddressSpaceHandle GpuVm::register_unrouted_gfx12_address_space(
+AddressSpaceHandle GpuVm::register_unrouted_gfx_address_space(
     uint32_t vmid, uint64_t page_table_base, std::shared_ptr<PhysicalMemoryAccess> memory,
     std::function<void(uint64_t, VmAccessKind)> fault_reporter) {
-  if (page_table_base == 0 || memory == nullptr) {
+  if (!gfx_config_ || page_table_base == 0 || memory == nullptr) {
     return {};
   }
-  auto translator =
-      std::make_shared<Gfx12PageTableTranslator>(memory, page_table_base, gfx12_config_);
+  auto translator = std::make_shared<GfxPageTableTranslator>(memory, page_table_base, *gfx_config_);
   return register_unrouted_address_space(vmid, std::move(translator), std::move(memory),
                                          std::move(fault_reporter));
 }
@@ -2306,13 +2421,12 @@ bool GpuVm::replace_translated(AddressSpaceHandle handle,
   return true;
 }
 
-bool GpuVm::replace_gfx12_address_space_root(AddressSpaceHandle handle, uint64_t page_table_base,
-                                             std::shared_ptr<PhysicalMemoryAccess> memory) {
-  if (page_table_base == 0 || memory == nullptr) {
+bool GpuVm::replace_gfx_address_space_root(AddressSpaceHandle handle, uint64_t page_table_base,
+                                           std::shared_ptr<PhysicalMemoryAccess> memory) {
+  if (!gfx_config_ || page_table_base == 0 || memory == nullptr) {
     return false;
   }
-  auto translator =
-      std::make_shared<Gfx12PageTableTranslator>(memory, page_table_base, gfx12_config_);
+  auto translator = std::make_shared<GfxPageTableTranslator>(memory, page_table_base, *gfx_config_);
   return replace_translated(handle, std::move(translator), std::move(memory));
 }
 
@@ -2334,11 +2448,11 @@ AddressSpaceHandle GpuVm::initialize_gart_address_space() {
 }
 
 bool GpuVm::publish_gart(const GartConfig &config, std::shared_ptr<PhysicalMemoryAccess> memory) {
-  if (memory == nullptr || !valid_gart_config(config, gfx12_config_)) {
+  if (!gfx_config_ || memory == nullptr || !valid_gart_config(config, *gfx_config_)) {
     return false;
   }
-  auto translator = std::make_shared<Gfx12GartTranslator>(
-      memory, config.page_table_base, config.aperture_start, config.aperture_end, gfx12_config_);
+  auto translator = std::make_shared<GfxGartTranslator>(
+      memory, config.page_table_base, config.aperture_start, config.aperture_end, *gfx_config_);
 
   std::lock_guard lock(mutex_);
   Binding *binding = find_locked(gart_address_space_);
@@ -2362,13 +2476,27 @@ bool GpuVm::clear_gart_binding() {
       binding->binding_state->references.load(std::memory_order_acquire) != 0) {
     return false;
   }
-  revoke_access_state_locked(*binding);
-  binding->access_state = std::make_shared<GpuVmAccessState>();
-  ++binding->translation_epoch;
-  if (binding->translation_epoch == 0) {
-    ++binding->translation_epoch;
-  }
+  clear_gart_translation_locked(*binding);
   return true;
+}
+
+bool GpuVm::disable_gart_translation() {
+  std::lock_guard lock(mutex_);
+  Binding *binding = find_locked(gart_address_space_);
+  if (binding == nullptr || !binding->device_gart) {
+    return false;
+  }
+  clear_gart_translation_locked(*binding);
+  return true;
+}
+
+void GpuVm::clear_gart_translation_locked(Binding &binding) {
+  revoke_access_state_locked(binding);
+  binding.access_state = std::make_shared<GpuVmAccessState>();
+  ++binding.translation_epoch;
+  if (binding.translation_epoch == 0) {
+    ++binding.translation_epoch;
+  }
 }
 
 AddressSpaceHandle GpuVm::gart_address_space() const {
@@ -2522,6 +2650,16 @@ GpuVm::try_acquire_current_namespace(AddressSpaceHandle handle,
   return CurrentNamespaceLease(std::move(lock));
 }
 
+GpuVm::CurrentNamespaceLease
+GpuVm::try_acquire_current_namespace(const GpuVmAccess &access) const noexcept {
+  const auto expected = access.cache_namespace();
+  auto lease = try_acquire_current_namespace(expected.address_space, expected);
+  if (!lease || find_locked(expected.address_space)->access_state != access.access_state_) {
+    return {};
+  }
+  return lease;
+}
+
 std::optional<GpuVmAccess> GpuVm::snapshot_pinned(AddressSpaceHandle handle) {
   std::lock_guard lock(mutex_);
   Binding *binding = find_locked(handle);
@@ -2581,16 +2719,11 @@ const GpuVmAccess *GpuVm::borrow_snapshot(AddressSpaceHandle handle) const {
 
 const GpuVmAccess *GpuVm::borrow_snapshot_vmid(uint32_t vmid) const {
   assert(GpuVmAccessBatchGuard::active());
-  if (const GpuVmAccess *cached = GpuVmAccessBatchGuard::find_snapshot_vmid(this, vmid)) {
-    return cached;
+  if (const auto *last = GpuVmAccessBatchGuard::Cache::last_routed;
+      last && last->matches_vmid(this, vmid)) {
+    return &last->access;
   }
-  if (const std::optional<GpuVmAccess> access = snapshot_vmid(vmid)) {
-    GpuVmAccessBatchGuard::retain_snapshot(this, access->cache_namespace().address_space, *access,
-                                           true);
-    // A concurrent revocation makes this access retryable, not an absent binding.
-    return &GpuVmAccessBatchGuard::thread_cache().snapshots.back().access;
-  }
-  return nullptr;
+  return GpuVmAccessBatchGuard::find_snapshot_vmid(this, vmid);
 }
 
 VmTranslationResult GpuVm::translate(AddressSpaceHandle handle, uint64_t address, std::size_t size,
