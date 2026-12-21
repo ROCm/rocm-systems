@@ -286,6 +286,16 @@ roctxRangePushA(const char* message)
                                                                                         nullptr);
 }
 
+#if !(defined(__linux__) && defined(__x86_64__))
+// x86-64 Linux provides roctxRangePushAReplayable in roctx_stub.S. Elsewhere export a plain
+// fallback that never arms a jump buffer so the public declaration always links.
+int
+roctxRangePushAReplayable(const char* message)
+{
+    return roctxRangePushA(message);
+}
+#endif
+
 int
 roctxRangePop()
 {
