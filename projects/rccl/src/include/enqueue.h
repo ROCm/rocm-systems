@@ -164,10 +164,6 @@ inline ncclResult_t rcclAddonLaunch(struct ncclInfo& info, LaunchFn&& launch) {
   assert(info.coll != ncclFuncPutSignal && info.coll != ncclFuncSignal && info.coll != ncclFuncWaitSignal);
 
   if constexpr (ProfilerEvents) {
-    // Ensure profilerGroupDepth updates correctly for implicit internal group.
-    if (ncclProfilerApiState.profilerGroupDepth > 0) {
-      ncclProfilerApiState.profilerGroupDepth++;
-    }
     NCCLCHECK(ncclGroupStartInternal());
   }
 
