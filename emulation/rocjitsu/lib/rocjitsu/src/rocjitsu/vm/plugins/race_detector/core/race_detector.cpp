@@ -392,6 +392,16 @@ bool RaceDetector::ordered(WaveId accessor, EventId eventId) const {
   return releaseEpoch != 0 && acquired(accessor, events_.waveId(eventId)) >= releaseEpoch;
 }
 
+bool RaceDetector::ldsAccessOrderedBefore(WaveId accessor, EventId eventId) const {
+  if (!events_.contains(eventId) || events_.status(eventId) == EventStatus::RETIRED) {
+    return true;
+  }
+  if (events_.waveId(eventId) == accessor) {
+    return events_.ldsAccessComplete(eventId);
+  }
+  return ordered(accessor, eventId) || handedOffTo(accessor, eventId);
+}
+
 bool RaceDetector::handedOffTo(WaveId accessor, EventId eventId) const {
   const WaveId owner = events_.waveId(eventId);
   const std::optional<BarrierCellArrival> kind = events_.handoffKind(eventId);

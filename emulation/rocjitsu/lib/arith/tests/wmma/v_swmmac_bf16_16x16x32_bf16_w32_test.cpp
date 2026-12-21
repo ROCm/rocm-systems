@@ -130,7 +130,7 @@ TEST(SwmmacBF16BF16K32W32, Arithmetic) {
                        << cpu << '/' << semantics << '/' << mode << '/' << aliasing_offset);
           Registers r = selected_input;
           ASSERT_EQ(rj_internal_arith_v_swmmac_bf16_16x16x32_bf16_w32(
-                        cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 4, r.v + 16),
+                        cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 4, r.v[16]),
                     RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             for (int col = 0; col < 16; ++col) {

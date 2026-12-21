@@ -21,8 +21,8 @@ uncovered_allowlisted: 13
 coverage_pct: 97.5
 -->
 
-- Snapshot date: 2026-12-02
-- Snapshot commit: `2188f9b4404`
+- Snapshot date: 2026-12-18
+- Snapshot commit: `016379bec4b`
 - Contract tests: 665
 - Contract domains: 120
 - Declared HIP runtime APIs parsed from `hip_runtime_api.h`: 516
@@ -169,7 +169,7 @@ binaries instead of exposing portable state to assert.
 | `mem_advise` | 6 |
 | `mem_advise_v2` | 4 |
 | `mem_batch_copy` | 4 |
-| `mem_batch_copy_3d` | 6 |
+| `mem_batch_copy_3d` | 4 |
 | `mem_batch_discard` | 7 |
 | `mem_location_pool` | 4 |
 | `mem_map_array` | 3 |

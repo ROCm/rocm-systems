@@ -67,8 +67,11 @@ template <int Width, int Lanes, typename Call> static void check_rdna3_nan(Call 
             write_fp(r.v + 2 * i, Lanes - 1, Width, i == 0 || i == operand ? snan : one);
           }
           Mask condition = ~Mask(0);
-          ASSERT_EQ(call(cpu | semantics | ieee, Mask(1) << (Lanes - 1), 0, r.v + 6, &condition,
-                         r.v, r.v + 2, r.v + 4),
+          ASSERT_EQ(call(cpu | semantics | ieee, Mask(1) << (Lanes - 1), 0,
+                         r.template operand < Width == 64 ? 2 : 1 > (6), &condition,
+                         r.template operand < Width == 64 ? 2 : 1 > (0),
+                         r.template operand < Width == 64 ? 2 : 1 > (2),
+                         r.template operand < Width == 64 ? 2 : 1 > (4)),
                     RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(condition & ~(Mask(1) << (Lanes - 1)), Mask(0));
           EXPECT_EQ(read_fp(r.v + 6, Lanes - 1, Width), snan);
@@ -349,8 +352,11 @@ void check_scale_down(Call call, const DivScaleCapture (&captures)[N]) {
           write_fp(r.v + 4, lane, Width, test.c);
         }
         Mask condition = 0;
-        ASSERT_EQ(call(flags, ~Mask(0), test.instruction_flags, r.v + 6, &condition, r.v, r.v + 2,
-                       r.v + 4),
+        ASSERT_EQ(call(flags, ~Mask(0), test.instruction_flags,
+                       r.template operand < Width == 64 ? 2 : 1 > (6), &condition,
+                       r.template operand < Width == 64 ? 2 : 1 > (0),
+                       r.template operand < Width == 64 ? 2 : 1 > (2),
+                       r.template operand < Width == 64 ? 2 : 1 > (4)),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(condition, test.condition ? ~Mask(0) : Mask(0));
         for (int lane = 0; lane < Lanes; ++lane) {
@@ -384,8 +390,11 @@ template <int Width, int Lanes, typename Call> void check_repaired_lane(Call cal
         write_fp(r.v + 4, lane, Width, b);
       }
       Mask condition = 0;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~Mask(0), 0, r.v + 6,
-                     &condition, r.v, r.v + 2, r.v + 4),
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~Mask(0), 0,
+                     r.template operand < Width == 64 ? 2 : 1 > (6), &condition,
+                     r.template operand < Width == 64 ? 2 : 1 > (0),
+                     r.template operand < Width == 64 ? 2 : 1 > (2),
+                     r.template operand < Width == 64 ? 2 : 1 > (4)),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         EXPECT_EQ(read_fp(r.v + 6, lane, Width), lane % 32 == 19 ? tiny_d : normal_d)
@@ -451,15 +460,21 @@ static void check_cdna_scale(Call call, Call inherited) {
       auto expected = input;
       Mask expected_condition = 0;
       ASSERT_EQ(inherited(fp | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, exec_mask, signs,
-                          expected.v + destination, &expected_condition, expected.v, expected.v + 2,
-                          expected.v + 4),
+                          expected.template operand < Width == 64 ? 2 : 1 > (destination),
+                          &expected_condition,
+                          expected.template operand < Width == 64 ? 2 : 1 > (0),
+                          expected.template operand < Width == 64 ? 2 : 1 > (2),
+                          expected.template operand < Width == 64 ? 2 : 1 > (4)),
                 0);
       for (uint64_t semantics :
            {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
         auto actual = input;
         Mask condition = ~Mask(0);
-        ASSERT_EQ(call(cpu | fp | semantics, exec_mask, signs | ignored, actual.v + destination,
-                       &condition, actual.v, actual.v + 2, actual.v + 4),
+        ASSERT_EQ(call(cpu | fp | semantics, exec_mask, signs | ignored,
+                       actual.template operand < Width == 64 ? 2 : 1 > (destination), &condition,
+                       actual.template operand < Width == 64 ? 2 : 1 > (0),
+                       actual.template operand < Width == 64 ? 2 : 1 > (2),
+                       actual.template operand < Width == 64 ? 2 : 1 > (4)),
                   0);
         EXPECT_EQ(condition, expected_condition);
         actual.expect_preserved(input, destination, Width / 32);
@@ -484,8 +499,11 @@ static void check_cdna_scale(Call call, Call inherited) {
         write_fp(actual.v + 6, lane, Width, 0xdeadbeefULL);
       }
       Mask condition = ~Mask(0);
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, ~Mask(0), 0, actual.v + 6, &condition,
-                     actual.v, actual.v + 2, actual.v + 4),
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, ~Mask(0), 0,
+                     actual.template operand < Width == 64 ? 2 : 1 > (6), &condition,
+                     actual.template operand < Width == 64 ? 2 : 1 > (0),
+                     actual.template operand < Width == 64 ? 2 : 1 > (2),
+                     actual.template operand < Width == 64 ? 2 : 1 > (4)),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(condition, Mask(0));
       for (int lane = 0; lane < Lanes; ++lane) {

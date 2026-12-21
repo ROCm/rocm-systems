@@ -166,11 +166,11 @@ inline uint16_t half_fma_value(uint16_t a, uint16_t b, uint16_t c, uint32_t inst
       // with INEXACT alone (for example -(65504 + 16) under upward rounding).
       *exceptions |= rounding_causes<true>(bits, result, rounding);
     } else {
-      const uint16_t rounded = rounding ? half_fma_narrow(bits, false) : result;
-      const uint16_t magnitude = rounded & 0x7fff;
-      if (magnitude == 0x7c00 || ((omod == 1 || omod == 2) && (magnitude >> 10) + omod >= 31)) {
-        *exceptions |= RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW;
-      }
+      // GFX12 tests overflow in the guest rounding direction before and after
+      // scaling. Only the larger magnitude can cross the overflow threshold.
+      const uint64_t scaled = omod == 3 ? bits : bits + (uint64_t(omod) << 52);
+      *exceptions |=
+          rounding_causes<true>(scaled, 0, rounding) & RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW;
     }
   }
   if (saturate && (result & 0x7fff) == 0x7c00) {

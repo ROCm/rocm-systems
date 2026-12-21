@@ -13,9 +13,11 @@
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4_packet_processor.h"
+#include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/plugins/plugin_config_resolver.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
+#include "util/statistics.h"
 
 #include <gtest/gtest.h>
 
@@ -27,6 +29,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -2947,6 +2950,11 @@ TEST(GpuVmPipeline, GraphicsSampleRoutesOnlyContributingTapsBeforeLoading) {
     TestMemoryInstruction instruction(std::move(sample));
     Pipeline pipeline(&context.cu->l1_vector(), context.cu->l2());
     bool open = false;
+    pipeline.set_local_range_handler(
+        [](uint32_t, const amdgpu::GpuVmAccess &, amdgpu::MemoryIngressSpan) {
+          ADD_FAILURE() << "A single contiguous grant cannot describe the contributing taps";
+          return amdgpu::MemoryIngressAdmission{};
+        });
     std::vector<uint64_t> routed, admitted;
     context.external->data_route = [&](uint64_t address, size_t bytes, amdgpu::VmAccessKind kind) {
       EXPECT_EQ(bytes, sizeof(uint32_t));
@@ -2990,6 +2998,51 @@ TEST(GpuVmPipeline, GraphicsSampleRoutesOnlyContributingTapsBeforeLoading) {
     EXPECT_EQ(tap(1), 0u);
     EXPECT_EQ(tap(2), second_value);
   }
+}
+
+TEST(GpuVmPipeline, PairedBvhRequiresAdmissionForBothNodes) {
+  class Pipeline : public amdgpu::GlobalMemPipeline {
+  public:
+    using GlobalMemPipeline::GlobalMemPipeline;
+    using GlobalMemPipeline::initiate_access;
+  };
+  TranslatedPipelineContext context;
+  ASSERT_NO_FATAL_FAILURE(context.initialize(/*legacy_cache_compatible=*/true));
+  Pipeline pipeline(&context.cu->l1_vector(), context.cu->l2());
+  auto load = std::make_unique<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  load->is_load = true;
+  load->elem_size = 64;
+  load->num_elems = 4;
+  load->wf_size = context.wf->wf_size();
+  load->exec_mask = load->lane_mask = 1;
+  load->per_lane_addr[0] = 0x300;
+  load->bvh = std::make_unique<amdgpu::BvhIntersectionAccess>();
+  load->bvh->pair = std::make_unique<amdgpu::BvhPairAccess>();
+  auto &pair = *load->bvh->pair;
+  pair.inputs.fetch[0] = pair.inputs.fetch[1] = 1;
+  pair.second_address[0] = 0x900;
+  TestMemoryInstruction inst(std::move(load));
+  // The first node's local grant cannot cover the second node.
+  pipeline.set_local_range_handler(
+      [](uint32_t, const amdgpu::GpuVmAccess &,
+         amdgpu::MemoryIngressSpan span) -> std::optional<amdgpu::MemoryIngressAdmission> {
+        if (span.address + span.size <= 0x800) {
+          return amdgpu::MemoryIngressAdmission{};
+        }
+        return std::nullopt;
+      });
+  std::vector<uint64_t> admitted;
+  pipeline.set_ingress_handler(
+      [&](uint32_t, const amdgpu::GpuVmAccess &, std::span<const amdgpu::MemoryIngressSpan> spans) {
+        for (const auto &span : spans) {
+          EXPECT_EQ(span.size, 64u);
+          admitted.push_back(span.address);
+        }
+        return amdgpu::MemoryIngressAdmission{.outcome = amdgpu::VmAccessOutcome::Unavailable,
+                                              .permit = {}};
+      });
+  EXPECT_EQ(pipeline.initiate_access(inst, *context.wf), amdgpu::VmAccessOutcome::Unavailable);
+  EXPECT_EQ(admitted, (std::vector<uint64_t>{0x300, 0x900}));
 }
 
 TEST(GpuVmPipeline, LocalRangePermitReleasedAfterStoreOrBeforeExactIngress) {
@@ -4693,14 +4746,17 @@ int64_t read_tensor_statistic(const stats::Scope &scope, std::string_view name) 
 // terminal outcome. An unavailable transfer issues once before any data moves;
 // its eventual completion reports the original instruction PC.
 TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
-  class TensorDmaStepObserver final : public ExecutionPlugin {
+  class TensorDmaStepObserver final : public ExecutionPlugin,
+                                      public AmdgpuLdsDestinationWriteObserver {
   public:
     TensorDmaStepObserver() : ExecutionPlugin("tensor-dma-step") {}
+    bool observes_memory_routing() const override { return true; }
     bool observes_tensor_dma_issue() const override { return true; }
     bool observes_tensor_dma_memory_access() const override { return true; }
     void onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObservation &issue,
                                  const amdgpu::Wavefront &) override {
       ++issues;
+      issued = issue.instruction;
       lds_ranges.assign(issue.lds_ranges.begin(), issue.lds_ranges.end());
       if (on_issue) {
         on_issue();
@@ -4710,7 +4766,13 @@ TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
     onAmdgpuTensorDmaMemoryAccess(const amdgpu::TensorDmaMemoryAccessObservation &access) override {
       completion_pcs.push_back(access.pc);
     }
+    void onAmdgpuLdsDestinationWritten(const Instruction &inst, amdgpu::Wavefront &wf) override {
+      EXPECT_EQ(&inst, issued);
+      lds_writes.push_back(wf.lds().read32(wf.lds_base()));
+    }
     int issues = 0;
+    const Instruction *issued = nullptr;
+    std::vector<uint32_t> lds_writes;
     std::vector<amdgpu::TensorDmaLdsRange> lds_ranges;
     std::vector<uint64_t> completion_pcs;
     std::function<void()> on_issue;
@@ -4788,6 +4850,7 @@ TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
         EXPECT_EQ(context.wf->state(), amdgpu::WfState::VM_RETRY);
         EXPECT_EQ(destination_value(), kSentinel);
         EXPECT_TRUE(observer->completion_pcs.empty());
+        EXPECT_TRUE(observer->lds_writes.empty());
         EXPECT_EQ(metric("completed"), 0);
         EXPECT_EQ(metric("pending"), 1);
         EXPECT_EQ(metric("retry_depth"), 1);
@@ -4796,6 +4859,8 @@ TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
       const bool failed = outcome == amdgpu::VmAccessOutcome::Faulted;
       EXPECT_EQ(observer->issues, 1);
       EXPECT_EQ(destination_value(), failed ? kSentinel : kValue);
+      EXPECT_EQ(observer->lds_writes,
+                failed || store ? std::vector<uint32_t>{} : std::vector<uint32_t>{kValue});
       EXPECT_EQ(observer->completion_pcs,
                 failed ? std::vector<uint64_t>{} : std::vector<uint64_t>{kCodeAddress});
       EXPECT_EQ(context.wf->is_halted(), failed);

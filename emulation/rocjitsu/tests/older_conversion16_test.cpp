@@ -5,7 +5,6 @@
 // versus preserved-half destinations, source selection, aliases and EXEC.
 
 #include "compute_unit_test_util.h"
-#include "conversion_binding.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
@@ -25,6 +24,7 @@
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
+#include "unary_binding.h"
 
 #include <algorithm>
 #include <array>
@@ -64,7 +64,7 @@ uint32_t reference(int operation, uint32_t raw, const Wavefront &wave, unsigned 
                           : operation == 1 ? rj_internal_arith_v_cvt_f16_u16_w32_gfx942
                           : operation == 4 ? rj_internal_arith_v_cvt_f16_f32_w32_gfx942
                                            : rj_internal_arith_v_cvt_f32_f16_w32;
-    return uint32_t(rocjitsu::test::conversion_binding(function, flags, modifiers, raw));
+    return uint32_t(rocjitsu::test::evaluate_unary32(function, flags, modifiers, raw));
   }
   raw = (absolute ? raw & 0x7fffU : raw) ^ (negate ? 0x8000U : 0);
   const unsigned magnitude = raw & 0x7fffU;

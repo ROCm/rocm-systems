@@ -38,7 +38,7 @@ class RdciHealthSubSystem : public RdciSubSystem {
   void process() override;
 
  private:
-  void show_help() const;
+  void show_help() const override;
 
   void get_watches() const;
   void set_watches() const;

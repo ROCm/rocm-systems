@@ -224,6 +224,13 @@ RocJpegStatus ROCJPEGAPI rocJpegStreamCreate(RocJpegStreamHandle *jpeg_stream_ha
  *               ROCJPEG_STATUS_INVALID_PARAMETER.
  * @param jpeg_stream_handle The handle to the JPEG stream.
  * @return The status of the JPEG stream parsing operation.
+ *         - ROCJPEG_STATUS_SUCCESS: The stream was parsed.
+ *         - ROCJPEG_STATUS_INVALID_PARAMETER: `data` or `jpeg_stream_handle` is NULL, or `length` is greater than
+ *           UINT32_MAX.
+ *         - ROCJPEG_STATUS_BAD_JPEG: The JPEG stream is invalid, or it is not supported for a reason other than the
+ *           one listed for ROCJPEG_STATUS_JPEG_NOT_SUPPORTED.
+ *         - ROCJPEG_STATUS_JPEG_NOT_SUPPORTED: The JPEG stream is a valid baseline JPEG, but its image is coded in
+ *           more than one scan, for example one scan per component (non-interleaved), which is not supported.
  */
 RocJpegStatus ROCJPEGAPI rocJpegStreamParse(const unsigned char *data, size_t length, RocJpegStreamHandle jpeg_stream_handle);
 

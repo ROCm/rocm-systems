@@ -45,9 +45,10 @@ void check_fp8_narrow(Call call) {
                        (Stochastic ? RJ_INTERNAL_ARITH_CVT_BYTE_3
                                    : RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_B |
                                          RJ_INTERNAL_ARITH_ALU_HIGH_D);
+  modifiers |= RJ_INTERNAL_ARITH_ALU_CLAMP;
   if constexpr (Arch != 12) {
-    modifiers |= RJ_INTERNAL_ARITH_ALU_CLAMP | RJ_INTERNAL_ARITH_ALU_OMOD_MASK |
-                 RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_B;
+    modifiers |=
+        RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_B;
   }
   // gfx1250 strict modes refuse CLAMP; ClampRefusedInStrictModes covers it.
   constexpr uint64_t clamp_tested_separately = Arch == 1250 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0;
@@ -190,8 +191,8 @@ TEST(ConversionCvtFp8NarrowGfx942, TinyResultWitnesses) {
       {0x3a000000U, 0x80000000U, {0x0000U, 0x0014U, 0x00U, 0x14U}, {0x0000U, 0x0014U, 0x01U, 0x14U}},
   };
   // clang-format on
-  using Entry = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
-                        const uint32_t *const *);
+  using Entry =
+      int (*)(uint64_t, uint32_t, uint64_t, uint32_t *, const uint32_t *, const uint32_t *);
   const Entry entries[] = {
       rj_internal_arith_v_cvt_pk_fp8_f32_w32_gfx942, rj_internal_arith_v_cvt_pk_bf8_f32_w32_gfx942,
       rj_internal_arith_v_cvt_sr_fp8_f32_w32_gfx942, rj_internal_arith_v_cvt_sr_bf8_f32_w32_gfx942};
@@ -207,7 +208,7 @@ TEST(ConversionCvtFp8NarrowGfx942, TinyResultWitnesses) {
         }
         uint64_t flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                          (flush ? RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
-        ASSERT_EQ(entries[op](flags, (1U << count) - 1, 0, r.v + 2, r.v, r.v + 1),
+        ASSERT_EQ(entries[op](flags, (1U << count) - 1, 0, r.v[2], r.v[0], r.v[1]),
                   RJ_INTERNAL_ARITH_SUCCESS);
         for (int lane = 0; lane < count; ++lane) {
           EXPECT_EQ(r.v[2][lane], flush ? rows[lane].flushed[op] : rows[lane].kept[op])
@@ -363,15 +364,13 @@ TEST(ConversionCvtFp8NarrowGfx1250, HardwareWitnesses) {
                      << cpu << '/' << semantics << std::hex << " a=" << a_bits << " b=" << b_bits);
         const uint64_t flags = cpu | semantics | guest;
         uint32_t a[64], b[64], d[64];
-        const uint32_t *source_a = a, *source_b = b;
-        uint32_t *dest = d;
         auto call = [&](auto entry, auto exec_mask) {
           if constexpr (std::is_invocable_v<decltype(entry), uint64_t, decltype(exec_mask),
-                                            uint64_t, uint32_t *const *, const uint32_t *const *,
-                                            const uint32_t *const *>) {
-            return entry(flags, exec_mask, 0, &dest, &source_a, &source_b);
+                                            uint64_t, uint32_t *, const uint32_t *,
+                                            const uint32_t *>) {
+            return entry(flags, exec_mask, 0, d, a, b);
           } else {
-            return entry(flags, exec_mask, 0, &dest, &source_a);
+            return entry(flags, exec_mask, 0, d, a);
           }
         };
         for (int lanes : {32, 64}) {
@@ -487,15 +486,12 @@ TEST(ConversionCvtFp8NarrowGfx1250, HardwareWitnesses) {
 // for FP16 sources, FP16_OVFL and the input flush; BF8 ignores CLAMP.
 TEST(ConversionCvtFp8NarrowGfx1250, ClampRefusedInStrictModes) {
   uint32_t a[64], b[64], d[64];
-  const uint32_t *source_a = a, *source_b = b;
-  uint32_t *dest = d;
   auto run = [&](auto entry, auto exec_mask, uint64_t flags, uint64_t mode) {
     if constexpr (std::is_invocable_v<decltype(entry), uint64_t, decltype(exec_mask), uint64_t,
-                                      uint32_t *const *, const uint32_t *const *,
-                                      const uint32_t *const *>) {
-      return entry(flags, exec_mask, mode, &dest, &source_a, &source_b);
+                                      uint32_t *, const uint32_t *, const uint32_t *>) {
+      return entry(flags, exec_mask, mode, d, a, b);
     } else {
-      return entry(flags, exec_mask, mode, &dest, &source_a);
+      return entry(flags, exec_mask, mode, d, a);
     }
   };
   // op follows fp8_narrow_result: bit 0 selects BF8, bit 1 SR.
@@ -602,7 +598,7 @@ TEST(ConversionCvtFp8NarrowGfx12, StatusRules) {
     // v_cvt_pk_fp8_f32 checks both a and b.
     r.v[0][0] = 0x00000001U;
     r.v[1][0] = 0x7f800001U;
-    ASSERT_EQ(rj_internal_arith_v_cvt_pk_fp8_f32_w32(cpu | semantics, 1U, 0, r.v + 2, r.v, r.v + 1,
+    ASSERT_EQ(rj_internal_arith_v_cvt_pk_fp8_f32_w32(cpu | semantics, 1U, 0, r.v[2], r.v[0], r.v[1],
                                                      &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(status, 0x80U | RJ_INTERNAL_ARITH_EXCEPTION_INVALID);
@@ -610,8 +606,8 @@ TEST(ConversionCvtFp8NarrowGfx12, StatusRules) {
     for (uint32_t other : {0x7fc00001U, 0x7f800000U}) {
       status = 0x80U;
       r.v[1][0] = other;
-      ASSERT_EQ(rj_internal_arith_v_cvt_pk_fp8_f32_w32(cpu | semantics, 1U, 0, r.v + 2, r.v,
-                                                       r.v + 1, &status),
+      ASSERT_EQ(rj_internal_arith_v_cvt_pk_fp8_f32_w32(cpu | semantics, 1U, 0, r.v[2], r.v[0],
+                                                       r.v[1], &status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(status, 0x80U | RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM);
     }
@@ -621,7 +617,7 @@ TEST(ConversionCvtFp8NarrowGfx12, StatusRules) {
     status = 0x80U;
     ASSERT_EQ(rj_internal_arith_v_cvt_pk_bf8_f32_w32(cpu | semantics |
                                                          RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS,
-                                                     1U, 0, r.v + 2, r.v, r.v + 1, &status),
+                                                     1U, 0, r.v[2], r.v[0], r.v[1], &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(status, 0x80U | RJ_INTERNAL_ARITH_EXCEPTION_INVALID);
 
@@ -629,7 +625,7 @@ TEST(ConversionCvtFp8NarrowGfx12, StatusRules) {
     status = 0x80U;
     r.v[0][0] = 0x3f800000U;
     r.v[1][0] = 0x7f800001U;
-    ASSERT_EQ(rj_internal_arith_v_cvt_sr_fp8_f32_w32(cpu | semantics, 1U, 0, r.v + 2, r.v, r.v + 1,
+    ASSERT_EQ(rj_internal_arith_v_cvt_sr_fp8_f32_w32(cpu | semantics, 1U, 0, r.v[2], r.v[0], r.v[1],
                                                      &status),
               RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(status, 0x80U);
@@ -657,10 +653,36 @@ TEST(ConversionCvtFp8NarrowGfx12, PackedStatusReadsEachHalf) {
         r.v[1][5] = sample.b;
         uint32_t status = 0x80U;
         ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1U << 5,
-                       0, r.v + 2, r.v, r.v + 1, &status),
+                       0, r.v[2], r.v[0], r.v[1], &status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(status, 0x80U | sample.causes);
       }
+    }
+  }
+}
+
+TEST(ConversionCvtFp8NarrowGfx12, ClampSuppressesCausesAndPreservesBytes) {
+  using namespace rocjitsu::arith::test;
+  for (auto call :
+       {rj_internal_arith_v_cvt_pk_fp8_f32_w32, rj_internal_arith_v_cvt_pk_bf8_f32_w32,
+        rj_internal_arith_v_cvt_sr_fp8_f32_w32, rj_internal_arith_v_cvt_sr_bf8_f32_w32}) {
+    for (uint64_t cpu : supported_cpu_levels()) {
+      Registers<4, 32> r;
+      r.v[0][0] = 0x7f800001;
+      r.v[0][1] = 1;
+      r.v[1][0] = 1;
+      r.v[1][1] = 0;
+      r.v[2][0] = r.v[3][0] = r.v[2][1] = r.v[3][1] = 0x12345678;
+      const auto flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      uint32_t status = 0;
+      ASSERT_EQ(call(flags, 3, 0, r.v[2], r.v[0], r.v[1], &status), RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 3u);
+      status = 0x80;
+      ASSERT_EQ(call(flags, 3, RJ_INTERNAL_ARITH_ALU_CLAMP, r.v[3], r.v[0], r.v[1], &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x80u);
+      EXPECT_EQ(r.v[2][0], r.v[3][0]);
+      EXPECT_EQ(r.v[2][1], r.v[3][1]);
     }
   }
 }

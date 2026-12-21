@@ -6,6 +6,7 @@
 #pragma once
 
 #include "hipfile.h"
+#include "hipfile-span.h"
 #include "magic-word.h"
 
 #include <bit>
@@ -15,6 +16,7 @@
 #include <format>
 #include <iostream>
 #include <random>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <sys/stat.h>
@@ -54,8 +56,8 @@ rfill(void *buffer, uint64_t len, uint32_t seed = 97)
     std::mt19937                            gen(seed);
     std::uniform_int_distribution<uint16_t> dist(0, 255);
 
-    for (uint64_t i = 0; i < len; i++) {
-        static_cast<uint8_t *>(buffer)[i] = static_cast<uint8_t>(dist(gen));
+    for (uint8_t &byte : hipFile::spanFromPointer(static_cast<uint8_t *>(buffer), len)) {
+        byte = static_cast<uint8_t>(dist(gen));
     }
 }
 

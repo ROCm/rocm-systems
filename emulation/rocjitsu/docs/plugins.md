@@ -12,6 +12,7 @@ wavefront dispatches, memory instructions, register reads, barriers, etc.
 | `KernelLoggingPlugin` | `logging/` | Logs kernel dispatches and detects MMA instruction usage. |
 | `ThroughputPlugin` | `throughput/` | Reports per-dispatch and aggregate wave-instruction MIPS with an exclusive instruction-family breakdown. |
 | `InstructionMixPlugin` | `instruction_mix/` | Records which ISA mnemonics a run executed and how often, per dispatch and in aggregate, for instruction-mix and instruction-coverage reporting. |
+| `LdsBanksPlugin` | `lds_banks/` | Reports the LDS bank-conflict cycles of each DS instruction on gfx950 and gfx1250, by kernel and PC. See [LDS Banks Plugin](#lds-banks-plugin). |
 | `PerfsimPlugin` | `perfsim/` | Adapts gfx1250 execution observations to an external Perfsim backend implementing FFM observer APIs v8 through v13. Built only when explicitly enabled. See the [Perfsim adapter README](../lib/rocjitsu/src/rocjitsu/vm/plugins/perfsim/README.md). |
 
 The race plugin requires ordinary wait checking on every compute unit, with XCNT replay
@@ -180,6 +181,250 @@ freed memory;
 behaviour. See [Retaining instruction information](#retaining-instruction-information)
 for the other borrowed parts of an `Instruction`.
 
+### LDS Banks Plugin
+
+The plugin supports gfx950 and gfx1250 only; use a configuration such as
+`configs/gfx950_mi350x.json` or `configs/gfx1250_mi455x.json`. On any other
+target, such as gfx942 or gfx1251, it writes no records; it logs one warning,
+at the first such dispatch. Tensor DMA instructions, which write most of the
+LDS data in many gfx1250 GEMM kernels, have no bank model: the plugin counts
+them per PC and marks them `unmodelled`.
+
+The LDS banks plugin applies the bank model of a dispatch's code target to
+every DS instruction that addresses LDS in dispatches of gfx950 and gfx1250
+code objects, and reports the cycles each instruction spends at the LDS beyond
+a conflict-free access. Dispatches of other code objects, gfx1251 included, are
+not observed; neither are FLAT instructions that access LDS. Each lane is
+costed on the bytes transferred for it within the workgroup's LDS allocation. On gfx950, and for atomics on gfx1250, a lane's whole request is
+transferred or nothing; on gfx1250 a load transfers whole elements of up to 4
+bytes and a store whole bytes. A lane that transfers nothing is not costed, and
+its instruction still counts as an issue.
+
+A dispatch's code target comes from the `target` entry of the configuration's
+`vm` section, or, without that entry, from the ISA family's default target.
+CDNA 5 defaults to gfx1250; CDNA 4 has no default, so a configuration without
+the entry, such as `gfx950_mi350x.json`, leaves the code target of a dispatch
+of a gfx950 code object invalid. The plugin treats a dispatch with an invalid
+code target and a `KernelDispatchInfo::isa_family` (the ISA family of the
+compute units that run it) of CDNA 4 as gfx950, the only CDNA 4 target. It does
+not observe a dispatch with an invalid code target and an `isa_family` of
+CDNA 5.
+
+Both targets have 64 banks of 4 bytes. An opcode's conflict period P, in
+dwords, determines its banks: dword d falls in bank d mod P. An instruction issues its lanes in phases. A
+phase accesses at most one dword per bank per cycle. It therefore takes as many
+cycles as the largest number of distinct dwords that fall in one bank. Lanes
+that access the same dword receive it by broadcast, without conflict. A
+dual-address instruction (`ds_read2*` and `ds_write2*` on gfx950,
+`ds_load_2addr*` and `ds_store_2addr*` on gfx1250) issues each address set as a
+separate pass, so lanes that collide only across the two sets do not conflict.
+
+On gfx950 a phase function of the lane index assigns each lane of the wave64 to
+a phase. `bitN` is bit N of the lane index; two lanes share a phase when their
+tuples are equal.
+
+| Opcode | Conflict period (dwords) | Phases | Lanes per phase | Phase function |
+|---|---:|---:|---:|---|
+| `ds_read_b32` | 32 | 2 | 32 | `bit5` |
+| `ds_read_b64` | 64 | 2 | 32 | `bit5` |
+| `ds_read_b64_tr_b16` | 64 | 2 | 32 | `bit5` |
+| `ds_read_b96` | 32 | 8 | 8 | `(bit5, bit4 ^ bit2, bit3)` |
+| `ds_read_b128` | 64 | 4 | 16 | `(bit5, bit4 ^ bit3 ^ bit2)` |
+| `ds_write_b32` | 32 | 2 | 32 | `bit5` |
+| `ds_write_b64` | 32 | 4 | 16 | `(bit5, bit4)` |
+| `ds_write_b96` | 32 | 8 | 8 | `(bit5, bit4, bit3)` |
+| `ds_write_b128` | 32 | 8 | 8 | `(bit5, bit4, bit3)` |
+| `ds_read_u8` | 32 | 2 | 32 | `bit5` |
+| `ds_read_i8` | 32 | 2 | 32 | `bit5` |
+| `ds_read_u16` | 32 | 2 | 32 | `bit5` |
+| `ds_read_i16` | 32 | 2 | 32 | `bit5` |
+| `ds_write_b8` | 32 | 2 | 32 | `bit5` |
+| `ds_write_b16` | 32 | 2 | 32 | `bit5` |
+| `ds_read2_b32` | 32 | 2 | 32 | `bit5` |
+| `ds_read2_b64` | 32 | 4 | 16 | `(bit5, bit4)` |
+| `ds_read2st64_b32` | 32 | 2 | 32 | `bit5` |
+| `ds_read2st64_b64` | 32 | 4 | 16 | `(bit5, bit4)` |
+| `ds_write2_b32` | 32 | 2 | 32 | `bit5` |
+| `ds_write2_b64` | 32 | 4 | 16 | `(bit5, bit4)` |
+| `ds_write2st64_b32` | 32 | 2 | 32 | `bit5` |
+| `ds_write2st64_b64` | 32 | 4 | 16 | `(bit5, bit4)` |
+
+On gfx1250 each phase is a run of consecutive lanes of the wave32, and the
+conflict period is 64 dwords. For loads and stores (`ds_load_b*`, `ds_load_u*`,
+`ds_load_i*`, `ds_store_b*`), the number of lanes per phase depends on the
+request size and on the largest power of two, up to 16, that divides the
+address of every active lane:
+
+| Request (bits) | Access | Alignment (bytes) | Lanes per phase |
+|---:|---|---:|---:|
+| 128 | load | 16 | 16 |
+| | store | 16 | 16 |
+| | load | 8 | 16 |
+| | load | 4 | 8 |
+| | store | 4 | 8 |
+| | load | 2 | 2 |
+| | load | 1 | 2 |
+| 96 | load | 16 | 16 |
+| | store | 16 | 16 |
+| | load | 8 | 32 |
+| | store | 8 | 8 |
+| | load | 4 | 32 |
+| | store | 4 | 8 |
+| | load | 1 | 2 |
+| 64 | load | 8 | 32 |
+| | store | 8 | 32 |
+| | load | 4 | 16 |
+| | store | 4 | 16 |
+| | load | 2 | 4 |
+| | load | 1 | 4 |
+| 32 | load | 4 | 32 |
+| | store | 4 | 32 |
+| | load | 2 | 8 |
+| | load | 1 | 8 |
+| 16 | load | 2 | 32 |
+| | store | 2 | 32 |
+| | load | 1 | 8 |
+| 8 | load | 1 | 32 |
+| | store | 1 | 32 |
+
+A 96-bit load at 4- or 8-byte alignment accesses one dword of every lane per
+cycle, in three phases of 32 lanes.
+
+The transposing loads, the dual-address opcodes and the atomics have these
+phases:
+
+| Opcode | Alignment (bytes) | Lanes per phase |
+|---|---:|---:|
+| `ds_load_tr16_b128` | 16 | 16 |
+| | 8 | 16 |
+| | 4 | 8 |
+| `ds_load_tr8_b64` | 8 | 32 |
+| | 4 | 16 |
+| `ds_load_2addr_b32` | 4 | 32 per address set |
+| `ds_load_2addr_b64` | 8 | 32 per address set |
+| `ds_load_2addr_stride64_b32` | 4 | 32 per address set |
+| `ds_load_2addr_stride64_b64` | 8 | 32 per address set |
+| `ds_store_2addr_b32` | 4 | 32 per address set |
+| `ds_store_2addr_b64` | 8 | 32 per address set |
+| `ds_store_2addr_stride64_b32` | 4 | 32 per address set |
+| `ds_store_2addr_stride64_b64` | 8 | 32 per address set |
+| `ds_add_u32` | 4 | 32 |
+| `ds_add_rtn_u32` | 4 | 32 |
+| `ds_max_u32` | 4 | 32 |
+| `ds_add_f32` | 4 | 16 |
+| `ds_cmpstore_b32` | 4 | 16 |
+| `ds_add_u64` | 8 | 16 |
+| `ds_add_rtn_u64` | 8 | 16 |
+
+The packed 16-bit atomics `ds_pk_add_f16` and `ds_pk_add_bf16` have no phases.
+They process one lane at an even dword and one at an odd dword per cycle,
+whichever banks the dwords fall in. With M the larger of the number of active
+lanes at even dwords and the number at odd dwords, an instruction takes M
+cycles for M of 10 or more, and max(6, M + 1) cycles below that.
+
+#### Measurements
+
+Every row of the three tables was measured. Both targets were measured with
+the same lane-pair layout: two lanes on distinct dwords of one bank, and every
+other lane on one shared address in other banks, for every pair of lanes at 32
+and at 64 dwords apart. On gfx950 the phases and periods come from the
+`SQ_LDS_BANK_CONFLICT` counter, read with `rocprofv3` for one wave64 workgroup
+per dispatch. The counter is nonzero exactly for the pairs that share a phase,
+and also at 32 dwords apart when the period is 32.
+[HipKittens](https://arxiv.org/abs/2511.08083) (Appendix D.2, Table 5) found the
+phases of `ds_read_b64`, `ds_read_b96`, `ds_read_b128` and `ds_write_b64` on
+MI355X with a lane-pair search; its phases and bank counts agree with the table.
+
+On gfx1250 the per-instruction cost was timed with `s_get_shader_cycles_u64`
+around 256 copies of one DS instruction in each of 16 wave32s. In the lane-pair
+layout, a pair that shares a phase adds one cycle per instruction. The atomics
+and the 8- and 16-bit stores issue at 6 cycles per instruction, which hides one
+extra cycle, so their phases were measured with a second layout: lanes 0 to
+H - 1 access distinct dwords of one bank, and the other lanes access
+conflict-free banks. The cost is then H plus one cycle for each phase that
+holds none of lanes 0 to H - 1, which gives the phase size. Opcodes with phases
+of 32, 16 and 8 lanes in the lane-pair layout calibrate this layout.
+
+The packed 16-bit atomics take 16 cycles per instruction when every lane
+accesses its own bank. Their cost was timed over 96 layouts that vary the
+number of lanes at even and odd dwords, the banks within each parity, the
+active lanes and the bank count. In every layout whose lanes access distinct
+dwords, the rule for packed 16-bit atomics gives the measured cycles to within
+0.5 cycle. Lanes of `ds_add_u32` or `ds_add_f32` that access one dword
+serialize: m such lanes take 6m cycles. The model omits this cost and marks
+every atomic with several lanes on one dword `unmodelled`.
+
+A request that no row covers takes the phases of a measured request and is
+marked `inferred`:
+
+- on gfx950, an opcode missing from the table takes the row of the opcode with
+  the same direction and request size;
+- on gfx1250, a store at an alignment that the table lists for loads only takes
+  the load's phases;
+- on gfx1250, a dual-address opcode below its natural alignment takes the
+  phases of a load or store of its size at that alignment;
+- on gfx1250, a transposing load below 4-byte alignment takes the phases of a
+  load of its size at that alignment;
+- on gfx1250, an atomic missing from the table takes 32 lanes per phase if its
+  decoded operation is a 32-bit integer operation other than compare-swap, and
+  16 otherwise; a packed 16-bit atomic other than `ds_pk_add_f16` and
+  `ds_pk_add_bf16` follows their rule;
+- on gfx1250, a load or store of which the LDS transfers only part is costed
+  on the bytes it transfers.
+
+#### Output
+
+Global and buffer loads that write LDS, stores that read LDS, and tensor DMA
+instructions (`tensor_load_to_lds`, `tensor_store_from_lds`) have no bank
+model; the plugin counts their issues per PC and marks them `unmodelled`.
+`ds_append` and `ds_consume`, which perform one read-modify-write of a counter
+for the whole wave, count as DS issues without a cost and are marked
+`unmodelled` as well. The plugin emits one JSON object per line using the
+`rocjitsu.lds_banks.v1` schema: one `"record":"dispatch"` object per dispatch,
+followed by one `"record":"pc"` object per instruction of the dispatched kernel
+that accesses LDS, sorted by extra cycles. Only the dispatch record carries
+`kernel_name` and `kernel_symbol`.
+
+A `"record":"dispatch"` object carries `complete`, which is false for a
+dispatch that had not finished at shutdown: a running dispatch (its totals omit
+the waves still running), a dispatch waiting to start, or a dispatch whose queue
+was cancelled.
+It also carries the dispatch's DS `issues`, `cycles`
+(the modelled cost), `ideal_cycles` (the cost of the same dwords without
+conflicts), `extra_cycles` (their difference) and `conflicted_issues`. A
+`"record":"pc"` object carries the instruction's `pc`, its `offset` from the
+kernel symbol, its `mnemonic`, the same totals, the `inferred`, `misaligned` and
+`unmodelled` flags, `ds`, which is true for a DS instruction, whose issues
+count in the dispatch's `issues`, and `worst`: the phase with the most extra cycles over all
+issues, the bank in that phase with the most distinct dwords (`residue`), and up
+to 8 of that bank's lanes with their offsets into the workgroup's LDS
+allocation. The phases of the second address set of a two-address instruction, such as
+`ds_read2_b32` or `ds_load_2addr_b32`, are numbered after those of the first. On gfx1250, `ds_pk_add_f16` and `ds_pk_add_bf16` have no phases:
+`phase` is 0, `residue` is the parity of the dwords with more active lanes (0
+even, 1 odd), and the lanes are up to 8 lanes at dwords of that parity; the
+extra cycles come from the imbalance between even and odd dwords, whatever
+their banks. `offset` is negative, such as `-0x40`, for an instruction placed
+before the kernel symbol, such as one in a device function. Adding `offset` to
+the kernel symbol's address in `llvm-objdump -d` output of the code object
+locates the instruction, including in a kernel that preloads kernel arguments,
+whose waves start 256 bytes past the symbol.
+`misaligned` (gfx950 only) marks an instruction in which a lane's address is
+not a multiple of its request size, or of 4 for a 96-bit request.
+
+To enable the plugin, add these entries to a complete configuration, such as
+`configs/gfx1250_mi455x.json`:
+
+```json
+{
+  "plugins": { "lds-banks": {} },
+  "sinks": { "types": ["file"], "dir": "/tmp/rocjitsu-lds-banks" }
+}
+```
+
+The report is then written to `/tmp/rocjitsu-lds-banks/lds-banks.log`. Create
+the directory before the run; if it does not exist, the report goes to standard
+error.
+
 ### Kernel Logging Plugin
 
 The logging plugin records kernel dispatch metadata and detects MMA
@@ -283,7 +528,7 @@ required exports.
 ### Config schema
 
 The `config_schema` string describes the accepted config keys. Each key
-maps to an object with a `type` (`string`, `number`, or `boolean`), an
+maps to an object with a `type` (`string`, `number`, `boolean`, or `object`), an
 optional `description`, an optional `default`, and an optional boolean
 `optional`. A missing key with a `default` receives that value, including when
 `optional` is also `true`. A missing key with `optional: true` and no default
@@ -300,6 +545,8 @@ remains absent. All other keys are required. Example:
 The loader validates supplied values first, applies defaults to missing keys,
 omits missing optional keys, checks for required keys, and passes the resolved
 JSON object to `rocjitsu_plugin_create`.
+For `object` values the loader checks the outer type, and the plugin validates
+the contents.
 
 ## Plugin output
 
@@ -392,7 +639,9 @@ If no group configures a sink, the default is stderr.
 
 `KernelDispatchInfo` reports the effective LDS allocation in
 `lds_size_bytes`, the descriptor-selected `wave_size`, the configured
-execution `code_target`, and the workgroup-cluster dimensions. The code target
+execution `code_target`, the ISA family (`isa_family`) of the compute units,
+the workgroup-cluster dimensions, and both the kernel's `code_entry_pc`, where
+its symbol is, and the `entry_pc` its waves start at. The code target
 describes the simulator ISA selected for execution; it is not source-code-object
 or translation provenance.
 
