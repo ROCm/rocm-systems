@@ -471,36 +471,56 @@ void RdcMetricFetcherImpl::get_pcie_throughput(const RdcFieldKey& key) {
 
 // Whether GPU index gpu_index, as rdc_device_get_all() lists it, is one partition of a GPU split
 // into several. AMD SMI lists the partitions of a split GPU on one socket, so that socket has more
-// than one slot in the GPU table (RdcPartitionImpl counts such a GPU as one partition by the same
-// rule). When only one partition of a split GPU is visible, as in a container that opens one, its
-// socket has one slot: then a nonzero KFD partition ID marks a partition other than the first,
-// which cannot read its GPU's partition count, and a count above one marks the first. The slot
-// count needs no AMD SMI call and comes first; the count, for which AMD SMI also reads the GPU's
-// gpu_metrics, comes last. Any other entity index, such as a partition instance's, is past the
-// table.
-static bool is_partition_of_split_gpu(uint32_t gpu_index) {
+// than one slot in the GPU table (shares_socket_with_another_slot(), by which RdcPartitionImpl
+// also counts such a GPU as one partition). When only one partition of a split GPU is visible, as
+// in a container that opens one, its socket has one slot: then a nonzero KFD partition ID marks a
+// partition other than the first, which cannot read its GPU's partition count, and a count above
+// one marks the first (get_num_partition(), which counts one partition for a GPU AMD SMI cannot
+// partition). The answer changes only with the GPU's partition mode, and RDC lists the GPUs of a
+// new mode only when it restarts (a complete GPU table is never listed again), so the answer is
+// kept with the GPU table it was read for: a GPU alone on its socket asks AMD SMI once per table,
+// not at every read of its activity. Without an answer (no nonzero ID, and a count AMD SMI cannot
+// read), it counts as not split for that read only. Any other entity index, such as a partition
+// instance's, is past the table.
+bool RdcMetricFetcherImpl::is_partition_of_split_gpu_(uint32_t gpu_index) {
   const std::shared_ptr<const GpuHandleTable> table = get_flat_gpu_table();
   if (gpu_index >= table->size()) {
     return false;
   }
-  const GpuHandleEntry& gpu = (*table)[gpu_index];
-  const uint32_t socket = gpu.socket_index;
-  if (std::count_if(table->begin(), table->end(), [socket](const GpuHandleEntry& entry) {
-        return entry.socket_index == socket;
-      }) > 1) {
+  if (shares_socket_with_another_slot(*table, gpu_index)) {
     return true;
   }
+  const GpuHandleEntry& gpu = (*table)[gpu_index];
   if (!gpu.available) {
     return false;  // reads nothing either way
   }
+  {
+    std::lock_guard<std::mutex> lock(split_gpu_mutex_);
+    if (split_gpu_table_ != table) {
+      split_gpu_table_ = table;
+      split_gpu_answers_.clear();
+    }
+    const auto answer = split_gpu_answers_.find(gpu_index);
+    if (answer != split_gpu_answers_.end()) {
+      return answer->second;
+    }
+  }
+  bool split = false;
   uint32_t partition_id = 0;
+  uint16_t num_partitions = 0;
   if (get_kfd_partition_id(gpu.handle, &partition_id) == AMDSMI_STATUS_SUCCESS &&
       !smi_not_available(partition_id) && partition_id != 0) {
-    return true;
+    split = true;
+  } else if (get_num_partition(gpu_index, &num_partitions) == AMDSMI_STATUS_SUCCESS) {
+    split = num_partitions > 1;
+  } else {
+    return false;
   }
-  uint16_t num_partitions = 0;
-  return get_num_partition(gpu_index, &num_partitions) == AMDSMI_STATUS_SUCCESS &&
-         num_partitions > 1;
+  std::lock_guard<std::mutex> lock(split_gpu_mutex_);
+  if (split_gpu_table_ == table) {
+    split_gpu_answers_[gpu_index] = split;
+  }
+  return split;
 }
 
 // The rounded mean of the busy percentages of a row of XCCs or decoders. Only a value from 0 to
@@ -578,7 +598,7 @@ rdc_status_t RdcMetricFetcherImpl::bulk_fetch_smi_fields(
                                   RDC_DEVICE_ROLE_PARTITION_INSTANCE) {
       continue;
     }
-    if (field_id == RDC_FI_GPU_UTIL && is_partition_of_split_gpu(fields[i].gpu_index)) {
+    if (field_id == RDC_FI_GPU_UTIL && is_partition_of_split_gpu_(fields[i].gpu_index)) {
       continue;
     }
     if (rdc_bulk_fields.find(field_id) != rdc_bulk_fields.end()) {
@@ -1108,7 +1128,7 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       // amdsmi_get_gpu_activity() reads has the whole GPU's activity on the first partition
       // and none on the others. A partition whose own read fails has no value, not the
       // whole GPU's, so that its value never changes scope.
-      if (is_partition_of_split_gpu(gpu_index)) {
+      if (is_partition_of_split_gpu_(gpu_index)) {
         value->type = INTEGER;
         value->status = read_partition_gfx_activity(processor_handle, &value->value.l_int);
         break;

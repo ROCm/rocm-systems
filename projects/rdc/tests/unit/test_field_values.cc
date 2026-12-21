@@ -1554,6 +1554,153 @@ TEST(FieldStatus, TheBulkFetchReadsAGpusPcieCountsFromOneMetricsRead) {
   unlink(log.c_str());
 }
 
+// Whether a GPU alone on its socket is one partition of a split GPU takes AMD SMI reads (its KFD
+// partition ID, then its partition count) that give the same answer until its partition mode
+// changes. Its first read of GPU_UTIL makes them; the next reads keep the answer until the GPU
+// table is listed again. A GPU whose socket has another slot is a partition without them. A split
+// GPU's partition reads its own metrics for GPU_UTIL, and another GPU does not.
+TEST(FieldStatus, AGpuAloneOnItsSocketAsksWhetherItIsSplitOncePerGpuTable) {
+  const std::string busy = "100,100,100,100,0,0,0,0";
+  const struct {
+    const char* what;
+    Knobs knobs;
+    bool alone;    // GPU 0 is alone on its socket
+    bool split;    // and reads its own partition metrics
+    int64_t util;  // its GPU_UTIL
+  } cases[] = {
+      {"not partitionable",
+       {{"RDC_FAKE_GPUS", "1"}, {"RDC_FAKE_XCC_BUSY", busy}},
+       true,
+       false,
+       Gpu0::GFX_ACTIVITY_PCT},
+      {"SPX",
+       {{"RDC_FAKE_GPUS", "1"}, {"RDC_FAKE_PARTITIONS", "1"}, {"RDC_FAKE_XCC_BUSY", busy}},
+       true,
+       false,
+       Gpu0::GFX_ACTIVITY_PCT},
+      {"the only visible partition, partition 0",
+       {{"RDC_FAKE_GPUS", "1"},
+        {"RDC_FAKE_PARTITIONS", "2"},
+        {"RDC_FAKE_LISTED", "1"},
+        {"RDC_FAKE_LISTED_FROM", "0"},
+        {"RDC_FAKE_XCC_BUSY", busy}},
+       true,
+       true,
+       100},
+      {"the only visible partition, partition 1",
+       {{"RDC_FAKE_GPUS", "1"},
+        {"RDC_FAKE_PARTITIONS", "2"},
+        {"RDC_FAKE_LISTED", "1"},
+        {"RDC_FAKE_LISTED_FROM", "1"},
+        {"RDC_FAKE_XCC_BUSY", busy}},
+       true,
+       true,
+       0},
+      {"both partitions listed",
+       {{"RDC_FAKE_GPUS", "1"}, {"RDC_FAKE_PARTITIONS", "2"}, {"RDC_FAKE_XCC_BUSY", busy}},
+       false,
+       true,
+       100},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.what);
+    const std::string log = log_path("split_once");
+    unlink(log.c_str());
+    with_logged_fake(log, c.knobs, [&log, &c](RdcMetricFetcherImpl& fetcher) {
+      ASSERT_EQ(amd::rdc::get_flat_gpu_table()->size(), c.alone ? 1u : 2u);
+      const auto asks = [&log] {
+        return calls(log, "amdsmi_get_gpu_kfd_info") +
+               calls(log, "amdsmi_get_gpu_accelerator_partition_profile");
+      };
+      const auto read = [&log, &c, &fetcher] {
+        const int own_reads = calls(log, "amdsmi_get_gpu_partition_metrics_info");
+        rdc_field_value value = dirty_value();
+        ASSERT_EQ(fetcher.fetch_smi_field(0, RDC_FI_GPU_UTIL, &value), RDC_ST_OK);
+        EXPECT_EQ(value.value.l_int, c.util);
+        EXPECT_EQ(calls(log, "amdsmi_get_gpu_partition_metrics_info"),
+                  own_reads + (c.split ? 1 : 0));
+      };
+      const int before = asks();
+      read();
+      const int first = asks();
+      EXPECT_EQ(first > before, c.alone);
+      read();
+      read();
+      EXPECT_EQ(asks(), first);
+      amd::rdc::reset_flat_gpu_table();
+      read();
+      EXPECT_EQ(asks() > first, c.alone);
+    });
+    unlink(log.c_str());
+  }
+}
+
+// A read of whether a GPU is split that fails gives no answer: the GPU reads GPU_UTIL as one that
+// is not split, the whole GPU's activity here, and its next read asks again. A failed read of the
+// KFD partition ID leaves the partition count to tell. The fake lists only partition 0 of a split
+// GPU.
+TEST(FieldStatus, AFailedReadOfWhetherAGpuIsSplitIsMadeAgain) {
+  const char* kfd = "amdsmi_get_gpu_kfd_info";
+  const char* profile = "amdsmi_get_gpu_accelerator_partition_profile";
+  const Knobs partition0 = {{"RDC_FAKE_GPUS", "1"},
+                            {"RDC_FAKE_PARTITIONS", "2"},
+                            {"RDC_FAKE_LISTED", "1"},
+                            {"RDC_FAKE_LISTED_FROM", "0"},
+                            {"RDC_FAKE_XCC_BUSY", "100,100,100,100,0,0,0,0"}};
+  const std::string log = log_path("split_failed");
+  const auto read = [](RdcMetricFetcherImpl& fetcher) {
+    rdc_field_value value = dirty_value();
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_FI_GPU_UTIL, &value), RDC_ST_OK);
+    return value.value.l_int;
+  };
+  Knobs count_fails = partition0;
+  count_fails.emplace_back("RDC_FAKE_FAIL_ONCE", profile);
+  unlink(log.c_str());
+  with_logged_fake(log, count_fails, [&](RdcMetricFetcherImpl& fetcher) {
+    EXPECT_EQ(read(fetcher), Gpu0::GFX_ACTIVITY_PCT);
+    ASSERT_EQ(calls(log, profile), 1);
+    EXPECT_EQ(read(fetcher), 100);
+    EXPECT_EQ(read(fetcher), 100);
+    EXPECT_EQ(calls(log, profile), 2);
+  });
+  Knobs id_fails = partition0;
+  id_fails.emplace_back("RDC_FAKE_FAIL_ONCE", kfd);
+  unlink(log.c_str());
+  with_logged_fake(log, id_fails, [&](RdcMetricFetcherImpl& fetcher) {
+    EXPECT_EQ(read(fetcher), 100);
+    EXPECT_EQ(read(fetcher), 100);
+    EXPECT_EQ(calls(log, kfd), 1);
+    EXPECT_EQ(calls(log, profile), 1);
+  });
+  unlink(log.c_str());
+}
+
+// Each GPU keeps its own answer. GPU 0 is the only visible partition of a split GPU; GPU 1, the
+// only visible partition of the other GPU, reads as a GPU AMD SMI cannot partition.
+TEST(FieldStatus, EachGpuKeepsItsOwnAnswerToWhetherItIsSplit) {
+  with_fake({{"RDC_FAKE_GPUS", "2"},
+             {"RDC_FAKE_PARTITIONS", "2"},
+             {"RDC_FAKE_LISTED", "1"},
+             {"RDC_FAKE_XCC_BUSY", "100,100,100,100,0,0,0,0"},
+             {"RDC_FAKE_FAIL",
+              "amdsmi_get_gpu_accelerator_partition_profile@2=AMDSMI_STATUS_NOT_SUPPORTED"}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              ASSERT_EQ(amd::rdc::get_flat_gpu_table()->size(), 2u);
+              amdsmi_engine_usage_t usage = {};
+              ASSERT_EQ(amdsmi_get_gpu_activity(handle_of(1), &usage), AMDSMI_STATUS_SUCCESS);
+              ASSERT_NE(usage.gfx_activity, 100u);
+              for (int round = 0; round < 2; ++round) {
+                for (uint32_t gpu : {0u, 1u}) {
+                  SCOPED_TRACE("GPU " + std::to_string(gpu) + ", read " + std::to_string(round));
+                  rdc_field_value value = dirty_value();
+                  ASSERT_EQ(fetcher.fetch_smi_field(gpu, RDC_FI_GPU_UTIL, &value), RDC_ST_OK);
+                  EXPECT_EQ(value.value.l_int,
+                            gpu == 0 ? 100 : static_cast<int64_t>(usage.gfx_activity));
+                }
+              }
+            });
+}
+
 // A counter that fails to start is destroyed: the watch keeps no handle of it.
 TEST(Counters, ACounterThatFailsToStartIsReleased) {
   if (!can_start_counters()) {
