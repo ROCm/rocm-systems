@@ -717,6 +717,14 @@ def gen_pseudo_scalar(ctx: ExecuteContext) -> str | None:
             '  const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |',
             '      ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u) |',
             '      (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |',
+            *(
+                [
+                    '      ((inst_.opsel & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u) |',
+                    '      ((inst_.opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u) |',
+                ]
+                if arch == 'rdna4' and half
+                else []
+            ),
             '      (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);',
             f'  amdgpu::arith::execute_pseudo_scalar(wf, rj_internal_arith_{mnemonic.lower()}'
             f'{"_gfx1250" if arch == "cdna5" else ""},',
@@ -1274,11 +1282,10 @@ def gen_float_unary64_existing(ctx: ExecuteContext) -> str | None:
     wave32 = wave_api(func, 32)
     lines = []
     if legacy and arch.startswith('rdna') and mnemonic in CDNA_MATH_F64:
-        # Loose and best-effort retain the legacy host model. Strict modes
-        # use the hardware-qualified GFX10 TRANS values.
+        # Use the qualified GFX10 TRANS values for every bit-exact policy.
         lines += [
             '  const uint64_t policy = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;',
-            '  const bool legacy_numeric = policy <= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;',
+            '  const bool legacy_numeric = policy == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;',
         ]
         native = 'rj_internal_arith_' + mnemonic.lower()
         wave32 = f'legacy_numeric ? {wave32} : {wave_api(native, 32)}'
@@ -1656,8 +1663,12 @@ def gen_normalized(ctx: ExecuteContext) -> str | None:
         ]
     source_setup = len(lines)
     terms = []
+    # GFX10 supports OP_SEL on packed-half normalization only. Its unary
+    # VOP1-in-VOP3 form always reads and writes the low half.
+    gfx10 = arch in ('rdna1', 'rdna2')
+    select_half = half and (packed or not gfx10)
     if is_vop3:
-        if half:
+        if select_half:
             lines += ['  const uint32_t opsel = amdgpu::vop3_opsel(inst_);']
         if packed or arch.startswith('rdna'):
             terms += ['(inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u)']
@@ -1669,11 +1680,11 @@ def gen_normalized(ctx: ExecuteContext) -> str | None:
                 f'((inst_.abs & {1 << i}) ? RJ_INTERNAL_ARITH_ALU_ABS_{operand} : 0u)',
                 f'((inst_.neg & {1 << i}) ? RJ_INTERNAL_ARITH_ALU_NEG_{operand} : 0u)',
             ]
-            if half:
+            if select_half:
                 terms += [
                     f'((opsel & {1 << i}) ? RJ_INTERNAL_ARITH_ALU_HIGH_{operand} : 0u)'
                 ]
-        if not packed or (half and arch in ('rdna3', 'rdna4')):
+        if select_half and (not packed or arch.startswith('rdna')):
             terms += [
                 '((opsel & 8) ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0u)',
             ]
@@ -1968,8 +1979,21 @@ def gen_conversion32(ctx: ExecuteContext) -> str | None:
         # gfx1010 captures: SDWA CLAMP adds truncation INEXACT exactly as in VOP3.
         if reports and not to_float and arch in ('rdna1', 'rdna2'):
             result_format += ', true'
+        sdwa_guard = (
+            [
+                '    if (wf.exec() && (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==',
+                '            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {',
+                '      wf.report_instruction_execution_error(',
+                '          amdgpu::InstructionExecutionError::UnsupportedOperandValue);',
+                '      return;',
+                '    }',
+            ]
+            if fixed_round and arch in ('cdna3', 'cdna4')
+            else []
+        )
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
+            *sdwa_guard,
             f'    amdgpu::arith::execute_conversion32_sdwa<amdgpu::sdwa::ResultFormat::{result_format}>(*this, wf,',
             f'        {wave_api(func, 32)}, {wave_api(func, 64)}, flags, {dst[0]}, {src[0]});',
             '    return;',
@@ -1997,6 +2021,16 @@ def gen_conversion32(ctx: ExecuteContext) -> str | None:
                 ]
             )
             + '\n'
+        )
+    elif fixed_round and arch in ('cdna3', 'cdna4') and not is_vop3:
+        body.dpp_prefix = (
+            '  if (inst_.src0 == amdgpu::SRC_DPP && wf.exec() &&\n'
+            '      (wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK) ==\n'
+            '          RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {\n'
+            '    wf.report_instruction_execution_error(\n'
+            '        amdgpu::InstructionExecutionError::UnsupportedOperandValue);\n'
+            '    return;\n'
+            '  }\n'
         )
     return body
 
@@ -2490,8 +2524,9 @@ def gen_fp8_narrow(ctx: ExecuteContext) -> str | None:
             lines += [
                 f'  modifiers |= ({selector} & 1) ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0u;'
             ]
-    if arch == 'cdna5':
-        # FP8 CLAMP selects E5M3 and BF8 ignores it; bit-exact modes refuse both (no MI455X capture).
+    if arch in ('rdna4', 'cdna5'):
+        # On RDNA4 CLAMP suppresses input exceptions. On gfx1250 it selects
+        # E5M3 for FP8 and remains unqualified for both formats in strict modes.
         lines += ['  modifiers |= inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u;']
     if stochastic:
         lines += [
@@ -3002,10 +3037,10 @@ def gen_float64_word(ctx: ExecuteContext) -> str | None:
     )
     if legacy_preop and arch in ('rdna1', 'rdna2'):
         # The inherited model scales a different table tail under guest ROUND.
-        # Keep its permissive ABI and use the validated RDNA table for strict policies.
+        # Only loose arithmetic uses that table.
         guard += [
             '  const uint64_t policy = wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK;',
-            '  const bool legacy_numeric = policy <= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;',
+            '  const bool legacy_numeric = policy == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE;',
         ]
         native = 'rj_internal_arith_v_trig_preop_f64'
         wave32 = f'legacy_numeric ? {wave32} : {wave_api(native, 32)}'
@@ -3329,8 +3364,7 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
     ):
         return None
     pre_gfx12 = arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5') and (
-        mnemonic in ('V_FMA_F32', 'V_FMAAK_F32', 'V_FMAMK_F32')
-        or (mnemonic == 'V_FMAC_F32' and (not is_vop3 or arch in ('rdna3', 'rdna3_5')))
+        mnemonic in ('V_FMA_F32', 'V_FMAC_F32', 'V_FMAAK_F32', 'V_FMAMK_F32')
     )
     accumulate = mnemonic in ('V_FMAC_F32', 'V_FMAC_DX9_ZERO_F32', 'V_FMAC_LEGACY_F32')
     if len(dst) != 1 or len(src) != (2 if accumulate else 3):
@@ -3379,7 +3413,9 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
     wave64 = wave_api(func, 64)
     if pre_gfx12:
         gfx10_w32, gfx10_w64 = (wave_api(func + '_gfx10', width) for width in (32, 64))
-        if mnemonic == 'V_FMAC_F32' or (is_vop3 and arch in ('rdna3', 'rdna3_5')):
+        if (not is_vop3 and mnemonic == 'V_FMAC_F32') or (
+            is_vop3 and arch in ('rdna3', 'rdna3_5')
+        ):
             # DPP and SDWA retain their separate decoded routes and policy gates.
             lines += [
                 '  const bool routed = inst_.src0 == amdgpu::SRC_DPP ||',
@@ -4767,7 +4803,7 @@ def gen_float_ternary_selection(ctx: ExecuteContext) -> str | None:
     lines = (
         inherited_half_qualification_guard(arch)
         if (older_selection or arch in OLDER_SELECTION_ARCHS) and not reports
-        else []
+        else (cdna4_qualification_guard() if arch == 'cdna3' else [])
     )
     wave32, wave64 = wave_api(func, 32), wave_api(func, 64)
     if half:

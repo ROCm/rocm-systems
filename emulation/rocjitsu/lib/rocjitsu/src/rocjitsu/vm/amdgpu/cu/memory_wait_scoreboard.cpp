@@ -723,7 +723,8 @@ struct ImageSourceBytes {
 /// Return the byte masks for the active and helper lanes of each sampler input.
 template <typename Read>
 std::array<ImageSourceBytes, 12> image_sample_source_bytes(const RegisterModifiers &modifiers,
-                                                           const Wavefront &wf, Read read) {
+                                                           const Wavefront &wf, bool filter_taps,
+                                                           Read read) {
   std::array<ImageSourceBytes, 12> result{};
   const auto &sample = *modifiers.image_sample_sources;
   const auto backed = [&](uint32_t reg, uint32_t words) {
@@ -759,25 +760,31 @@ std::array<ImageSourceBytes, 12> image_sample_source_bytes(const RegisterModifie
       compute_filtered_image_feedback(arch, sample.dim, word3, word1, filter, sample.mode,
                                       sample.offset, sample.compare);
   const bool linear =
-      !native_filter &&
-      (compute_feedback || (volume && !sample.query) ||
-       ((!gfx11 && arch != rocjitsu::IsaFamily::Rdna4) ||
-        (sample.linear_candidate &&
-         use_linear_image_path(arch, resource, sample.sampler, sample.dim, true, read, backed))));
+      filter_taps ||
+      (!native_filter &&
+       (compute_feedback || (volume && !sample.query) ||
+        ((!gfx11 && arch != rocjitsu::IsaFamily::Rdna4) ||
+         (sample.linear_candidate &&
+          use_linear_image_path(arch, resource, sample.sampler, sample.dim, true, read, backed)))));
   const bool gradients =
       sample.mode == ImageSampleMode::Derivatives || sample.mode == ImageSampleMode::Derivatives16;
   const auto mip = rdna_image_mip_range(arch, word1, word3);
+  const bool rdna = arch_is_rdna(arch);
+  const bool anisotropic =
+      rdna && rdna_image_anisotropic_taps(sample.dim, filter, mip.first, mip.last, sample.gather);
   const bool needs_gradients =
-      linear
-          ? gradients || linear_image_needs_implicit_lod(filter, mip.first, mip.last, sample.gather)
-          : graphics_image_needs_gradients(
-                sample.query,
-                graphics_sample_has_fixed_lod(sample.query, sample.lod_warning, filter,
-                                              native_texture)
-                    ? 0u
-                : arch == rocjitsu::IsaFamily::Rdna4 ? (word1 >> 12) & 31u
-                                                     : (word1 >> 16) & 15u,
-                sample.dim, sample.gather, filter);
+      linear ? gradients || anisotropic ||
+                   linear_image_needs_implicit_lod(filter, mip.first, mip.last, sample.gather,
+                                                   rdna && sample.lod_warning)
+             : (sample.lod_warning && ((filter >> 26) & 3u)) ||
+                   graphics_image_needs_gradients(
+                       sample.query,
+                       graphics_sample_has_fixed_lod(sample.query, sample.lod_warning, filter,
+                                                     native_texture)
+                           ? 0u
+                       : arch == rocjitsu::IsaFamily::Rdna4 ? (word1 >> 12) & 31u
+                                                            : (word1 >> 16) & 15u,
+                       sample.dim, sample.gather, filter);
   const bool quad = needs_gradients && (sample.mode == ImageSampleMode::Implicit ||
                                         sample.mode == ImageSampleMode::Bias);
   const bool a16 = modifiers.image_a16;
@@ -808,9 +815,8 @@ std::array<ImageSourceBytes, 12> image_sample_source_bytes(const RegisterModifie
     }
     result[word].active = bytes;
   }
-  // Cube unfolding and GFX10's same-face check read the derivative lanes' face selectors.
-  const bool gfx10 = arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
-  const unsigned spatial = sample.dim == kImageDimCube && (!linear || gfx10)
+  // Cube unfolding reads the derivative lanes' face selectors.
+  const unsigned spatial = sample.dim == kImageDimCube && (!linear || rdna)
                                ? 3u
                                : image_derivative_component_count(sample.dim);
   const bool array = sample.dim == kImageDim1dArray || sample.dim == kImageDim2dArray;
@@ -923,11 +929,12 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
                      wf.cu().arch() == rocjitsu::IsaFamily::Rdna3_5;
   const bool gfx12_image_atomic =
       wf.cu().arch() == rocjitsu::IsaFamily::Rdna4 && modifiers.image_atomic_data;
-  const bool gfx11_or_gfx12_sample =
-      (gfx11 || wf.cu().arch() == rocjitsu::IsaFamily::Rdna4) && modifiers.image_sample_sources;
-  const bool check_image_result =
-      modifiers.gfx10_lod_query_quad || (gfx11 && modifiers.image_address) || gfx12_image_atomic ||
-      gfx11_or_gfx12_sample || modifiers.image_resource_info || modifiers.bvh_resource;
+  const bool gfx11_or_gfx12 = has_gfx11_plus_image_operands(wf.cu().arch());
+  const bool gfx11_or_gfx12_sample = gfx11_or_gfx12 && modifiers.image_sample_sources;
+  const bool check_image_result = modifiers.gfx10_lod_query_quad ||
+                                  (gfx11_or_gfx12 && modifiers.image_address) ||
+                                  gfx12_image_atomic || gfx11_or_gfx12_sample ||
+                                  modifiers.image_resource_info || modifiers.bvh_resource;
   if (check_image_result) {
     for (int i = 0; i < inst.num_dst_operands(); ++i) {
       const auto &dst = *inst.dst_operand(i);
@@ -944,6 +951,7 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
   }
   // Dropped and unbound texture operations do not acquire coordinate or payload VGPRs.
   bool read_image_inputs = modifiers.image_reads_address;
+  bool filter_taps = false;
   if (const auto *resource = modifiers.image_resource; resource && read_image_inputs) {
     const auto shape = registers.scalar_control_value(resource->encoding_value() + 3);
     const auto format = registers.scalar_control_value(resource->encoding_value() + 1);
@@ -973,6 +981,14 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
             !image.uav3d &&
             !(sample && image.has_unqualified_sample_controls(arch, resident_mip)) &&
             !(resident_mip && image.min_lod > image.last_level * 256);
+        // Match the sampler path at issue. Resident mips, compact and
+        // compressed descriptors do not use the compute filter's quad lanes.
+        filter_taps = read_image_inputs && words == 8 && !resident_mip && !image.compressed &&
+                      sample && scalar_selector_range_is_backed(wf, sample->sampler, 4) &&
+                      uses_rdna_filter_taps(
+                          read_image_sampler_controls(arch, sample->sampler, [&](uint32_t reg) {
+                            return registers.scalar_control_value(reg).value_or(0);
+                          }));
         if (words == 8 && image.uses_linear_transfer_pitch() &&
             !native_block_filter(image.data_format)) {
           const auto bytes =
@@ -989,9 +1005,10 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
     check_image_atomic_payload(inst, *modifiers.image_atomic_data, wf, lanes);
   }
   if (modifiers.image_sample_sources && read_image_inputs) {
-    const auto inputs = image_sample_source_bytes(modifiers, wf, [&](uint32_t selector) {
-      return registers.scalar_control_value(selector).value_or(0);
-    });
+    const auto inputs =
+        image_sample_source_bytes(modifiers, wf, filter_taps, [&](uint32_t selector) {
+          return registers.scalar_control_value(selector).value_or(0);
+        });
     const uint64_t helpers = ImageDerivativeQuad::source_lanes(lanes) & ~lanes;
     for (unsigned index = 0; index < inputs.size(); ++index) {
       const auto bytes = inputs[index];
@@ -1014,7 +1031,7 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
     }
   } else if (modifiers.image_address && read_image_inputs) {
     auto check_coordinate = [&](uint16_t reg, uint8_t bytes, uint64_t readers) {
-      if (has_gfx11_plus_image_operands(wf.cu().arch())) {
+      if (gfx11_or_gfx12 || modifiers.bvh_resource || modifiers.gfx10_lod_query_quad) {
         reg = gfx115_source_vgpr(reg, wf.num_vgprs());
       }
       if (reg < wf.num_vgprs()) {
@@ -1065,7 +1082,8 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
       if (!last_node) {
         ray_lanes = 0;
       } else {
-        const bool pointer_flags = gfx11_bvh_pointer_flags_enabled(*word3);
+        const bool pointer_flags =
+            wf.cu().arch() != IsaFamily::Rdna2 && gfx11_bvh_pointer_flags_enabled(*word3);
         for (uint64_t pending = coordinate_lanes; pending; pending &= pending - 1) {
           const uint32_t lane = std::countr_zero(pending);
           const auto pointer_word = [&](unsigned i) {
@@ -1076,7 +1094,17 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
           if (modifiers.bvh_pointer_words == 2) {
             pointer |= uint64_t{pointer_word(1)} << 32;
           }
-          if (!bvh_node_can_load(pointer, *last_node, pointer_flags)) {
+          const bool fetch = [&] {
+            if (modifiers.bvh_offset_words) {
+              const bool eight = modifiers.bvh_offset_words == 1;
+              const auto nodes =
+                  gfx12_bvh_pair_nodes(pointer, pointer_word(10), eight ? 7 : pointer_word(11),
+                                       *last_node, *word3, eight);
+              return nodes[0].fetch || nodes[1].fetch;
+            }
+            return bvh_node_can_load(pointer, *last_node, pointer_flags);
+          }();
+          if (!fetch) {
             ray_lanes &= ~(uint64_t{1} << lane);
           }
         }
@@ -1084,12 +1112,12 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
     }
     for (uint32_t component = 0; component < components; ++component) {
       const uint32_t word = prefix + (modifiers.image_a16 ? component / 2 : component);
-      uint16_t reg = modifiers.image_coordinates[word];
-      if (modifiers.gfx10_lod_query_quad && reg >= wf.num_vgprs()) {
-        reg = 0;
-      }
-      check_coordinate(reg, modifiers.image_a16 ? (component % 2 ? 0xc : 0x3) : 0xf,
-                       component < modifiers.bvh_pointer_words ? coordinate_lanes : ray_lanes);
+      check_coordinate(modifiers.image_coordinates[word],
+                       modifiers.image_a16 ? (component % 2 ? 0xc : 0x3) : 0xf,
+                       component < modifiers.bvh_pointer_words ||
+                               (modifiers.bvh_offset_words && component >= 10)
+                           ? coordinate_lanes
+                           : ray_lanes);
     }
   }
   if (modifiers.exec_all_if_nonzero) {
@@ -1973,7 +2001,9 @@ void MemoryWaitScoreboard::check_memory_result(const Instruction &inst, Wavefron
       pending |= pending_.pending(*reg, true);
     }
   }
-  if (!pending) {
+  const auto *pair_state =
+      modifiers.bvh_offset_words && inst.data() ? inst.data_as<VectorMemState>() : nullptr;
+  if (!pending && !pair_state) {
     return;
   }
   auto &classified = classification_scratch_;
@@ -1991,6 +2021,14 @@ void MemoryWaitScoreboard::check_memory_result(const Instruction &inst, Wavefron
   const auto order = has_defs && has_ordered_writeback(*defs, wf.cu().arch())
                          ? ordered_write_order(*defs, wf.cu().arch())
                          : kUnordered;
+  if (has_defs && pair_state && pair_state->bvh && pair_state->bvh->pair) {
+    pair_state->bvh->pair->visit_destinations(
+        pair_state->dst_reg_base - wf.vgpr_alloc().base, pair_state->exec_mask,
+        [&](uint16_t reg, uint8_t width, uint64_t lanes) {
+          access({RegClass::VGPR, reg, width}, lanes, 0xf, true, order);
+        });
+    return;
+  }
   const bool vector_replay =
       replay && xevent->kind != WaitEventKind::Smem && (wf.mode_raw() & (1u << 25));
   for (unsigned i = 0; i < count; ++i) {

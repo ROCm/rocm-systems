@@ -8,7 +8,11 @@
 #include "legacy_gpu_memory_fixture.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
 #include "rocjitsu/code/kernel_descriptor_abi.h"
+#include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/config/config_loader.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/kmd/linux/amdgpu_properties.h"
 #include "rocjitsu/kmd/linux/cwsr.h"
@@ -26,6 +30,7 @@
 #include "rocjitsu/vm/amdgpu/memory_side_cache.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/virtual_machine.h"
+#include "scoped_temp.h"
 #include "simdojo/sim/simulation.h"
 #include "util/diagnostic.h"
 #include "util/unique_handle.h"
@@ -53,8 +58,11 @@ RJ_DIAGNOSTIC_POP
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
+#include <format>
+#include <fstream>
 #include <functional>
 #include <future>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -66,6 +74,7 @@ RJ_DIAGNOSTIC_POP
 #include <string>
 #include <string_view>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -1673,6 +1682,15 @@ struct CuMaskPlacementCase {
   uint32_t xcd;
   uint32_t se;
   uint32_t cu;
+  int wgp = -1;          // First CU of a WGP declared in each shader engine.
+  int rejected_bit = -1; // A mask pair that leaves WGP-mode workgroups no CU pair.
+  // Declare CUs wgp and wgp + 1 as two WGPs of one CU each instead.
+  bool single_cu_wgps = false;
+  // Split the device into two XCDs of two shader engines each.
+  bool two_xcds = false;
+  // A mask pair also enabled whose compute units have no WGP-mode pair, so
+  // their XCD must receive no WGP-mode work.
+  int unpaired_bit = -1;
 };
 
 void PrintTo(const CuMaskPlacementCase &test, std::ostream *out) {
@@ -1682,12 +1700,70 @@ void PrintTo(const CuMaskPlacementCase &test, std::ostream *out) {
   } else {
     *out << "Bit" << test.bit;
   }
+  if (test.wgp >= 0) {
+    *out << (test.single_cu_wgps ? "_SingleCuWgps" : "_Wgp") << test.wgp;
+  }
+  if (test.two_xcds) {
+    *out << "_TwoXcds";
+  }
+  if (test.unpaired_bit >= 0) {
+    *out << "_Unpaired" << test.unpaired_bit;
+  }
 }
 
 class KfdCuMaskPlacementTest : public KfdIoctlTest,
                                public ::testing::WithParamInterface<CuMaskPlacementCase> {
 protected:
-  void SetUp() override { SetUpWithConfig(std::string(CONFIG_DIR) + "/" + GetParam().config); }
+  void SetUp() override {
+    const std::string path = std::string(CONFIG_DIR) + "/" + GetParam().config;
+    if (GetParam().wgp < 0) {
+      SetUpWithConfig(path);
+      return;
+    }
+    // Declare CUs wgp and wgp + 1 of each shader engine as one WGP, or as two.
+    std::ifstream input(path);
+    std::string json{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    if (GetParam().two_xcds) {
+      const auto replace = [&](std::string_view from, std::string_view to) {
+        const size_t at = json.find(from);
+        ASSERT_NE(at, std::string::npos) << from;
+        json.replace(at, from.size(), to);
+      };
+      replace(R"("num_shader_engines": 4)", R"("num_shader_engines": 2)");
+      replace(R"("xcd[0:1]")", R"("xcd[0:2]")");
+      replace(R"("se[0:4]")", R"("se[0:2]")");
+      ASSERT_FALSE(HasFatalFailure());
+    }
+    const size_t name = json.find(R"("cu[0:16]")");
+    ASSERT_NE(name, std::string::npos);
+    const size_t begin = json.rfind('{', name);
+    const size_t end = json.find('}', json.find(']', json.find(R"("config")", name))) + 1;
+    const std::string cus = json.substr(begin, end - begin);
+    const auto range = [&](int first, int last) {
+      std::string declared = cus;
+      declared.replace(name - begin, 10,
+                       "\"cu[" + std::to_string(first) + ":" + std::to_string(last) + "]\"");
+      return declared;
+    };
+    const auto declare = [&](const char *wgp_name, int first, int last) {
+      return std::string(R"({"name": ")") + wgp_name + R"(", "type": "wgp", "children": [)" +
+             range(first, last) + "]}";
+    };
+    const int wgp = GetParam().wgp;
+    const std::string wgps = GetParam().single_cu_wgps ? declare("wgp0", wgp, wgp + 1) + ", " +
+                                                             declare("wgp1", wgp + 1, wgp + 2)
+                                                       : declare("wgp0", wgp, wgp + 2);
+    json.replace(begin, end - begin, range(0, wgp) + ", " + wgps + ", " + range(wgp + 2, 16));
+    // The shipped links name compute units outside the WGP. Dispatch needs no link.
+    const size_t links = json.find(R"("links")");
+    ASSERT_NE(links, std::string::npos);
+    json.replace(links, json.rfind(']') + 1 - links, R"("links": [])");
+    ASSERT_TRUE(config_.initialize("rocjitsu-wgp-config-"));
+    ASSERT_TRUE(config_.write(json));
+    SetUpWithConfig(config_.path());
+  }
+
+  rocjitsu::test::ScopedTempFile config_;
 };
 
 TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
@@ -1741,6 +1817,9 @@ TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
   } else {
     mask[test.bit / 32] = (rdna ? 3u : 1u) << (test.bit % 32);
   }
+  if (test.unpaired_bit >= 0) {
+    mask[test.unpaired_bit / 32] |= 3u << (test.unpaired_bit % 32);
+  }
   kfd_ioctl_set_cu_mask_args args{};
   args.queue_id = queue.queue_id;
   args.num_cu_mask = mask.size() * 32;
@@ -1759,6 +1838,13 @@ TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
         EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_SET_CU_MASK, &args), -EINVAL);
       }
     }
+  }
+  if (test.rejected_bit >= 0) {
+    // Whole mask pairs that split a WGP-mode pair, or select only compute
+    // units without one, are rejected too.
+    mask.fill(0);
+    mask[test.rejected_bit / 32] = 3u << (test.rejected_bit % 32);
+    EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_SET_CU_MASK, &args), -EINVAL);
   }
 
   auto &packet = ring[0];
@@ -1811,12 +1897,853 @@ TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
   process->unmap_pages(reinterpret_cast<uint64_t>(&descriptor), sizeof(descriptor));
 }
 
-INSTANTIATE_TEST_SUITE_P(KfdMasks, KfdCuMaskPlacementTest,
-                         ::testing::Values(CuMaskPlacementCase{"gfx950_mi350x.json", 0, 0, 0, 0},
-                                           CuMaskPlacementCase{"gfx950_mi350x.json", 1, 1, 0, 0},
-                                           CuMaskPlacementCase{"gfx950_mi350x.json", -1, 0, 0, 0},
-                                           CuMaskPlacementCase{"gfx1201_r9700.json", 8, 0, 0, 8},
-                                           CuMaskPlacementCase{"gfx1201_r9700.json", 18, 0, 1, 2}));
+INSTANTIATE_TEST_SUITE_P(
+    KfdMasks, KfdCuMaskPlacementTest,
+    ::testing::Values(CuMaskPlacementCase{"gfx950_mi350x.json", 0, 0, 0, 0},
+                      CuMaskPlacementCase{"gfx950_mi350x.json", 1, 1, 0, 0},
+                      CuMaskPlacementCase{"gfx950_mi350x.json", -1, 0, 0, 0},
+                      CuMaskPlacementCase{"gfx1201_r9700.json", 8, 0, 0, 8},
+                      CuMaskPlacementCase{"gfx1201_r9700.json", 18, 0, 1, 2},
+                      CuMaskPlacementCase{"gfx1201_r9700.json", 8, 0, 0, 8, 8},
+                      CuMaskPlacementCase{"gfx1201_r9700.json", 0, 0, 0, 0, 9, 8},
+                      CuMaskPlacementCase{"gfx1201_r9700.json", 0, 0, 0, 0, 8, 8, true},
+                      // Bits 10 and 11 enable CUs 8 and 9 of XCD 1's first
+                      // shader engine, which are single-CU WGPs.
+                      CuMaskPlacementCase{"gfx1201_r9700.json", 0, 0, 0, 0, 8, -1, true, true,
+                                          10}));
+
+/// A gfx12 device with two XCDs, each with one shader engine.
+class KfdTwoXcdGfx12Test : public KfdIoctlTest {
+protected:
+  /// A compute unit, or a range of them, each with @p wave_slots wave slots,
+  /// register blocks @p vgprs and @p sgprs wide.
+  static std::string cu(const std::string &name, uint32_t wave_slots = 32, uint32_t vgprs = 256,
+                        uint32_t sgprs = 128) {
+    return R"({"name": ")" + name + R"(", "type": "compute_unit", "config": [
+        {"key": "num_wf_slots", "value": ")" +
+           std::to_string(wave_slots) + R"("},
+        {"key": "sgprs_per_wf", "value": ")" +
+           std::to_string(sgprs) + R"("},
+        {"key": "vgprs_per_wf", "value": ")" +
+           std::to_string(vgprs) + R"("},
+        {"key": "lds_size_kb", "value": "64"}]})";
+  }
+
+  static std::string wgp(const std::string &name, const std::string &cus) {
+    return R"({"name": ")" + name + R"(", "type": "wgp", "children": [)" + cus + "]}";
+  }
+
+  /// Loads the SoC whose XCDs hold @p xcd0 and @p xcd1 in their shader engine.
+  void SetUpXcds(const std::string &xcd0, const std::string &xcd1, uint32_t cus_per_xcd,
+                 uint32_t arrays_per_engine = 1, bool gfx1250 = false) {
+    std::ifstream input(std::string(CONFIG_DIR) +
+                        (gfx1250 ? "/gfx1250_mi455x.json" : "/gfx1201_r9700.json"));
+    std::string json{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    const auto xcd = [&](const std::string &name, const std::string &children) {
+      return R"({"name": ")" + name + R"(", "type": "xcd", "children": [
+          {"name": "l2", "type": "l2_cache"}, {"name": "cp", "type": "command_processor"},
+          {"name": "se0", "type": "shader_engine", "children": [)" +
+             children + "]}]}";
+    };
+    const size_t topology = json.find(R"("topology")");
+    ASSERT_NE(topology, std::string::npos);
+    json = json.substr(0, topology) + R"("topology": {"root": {"name": "soc", "type": "soc",
+        "children": [{"name": "vram", "type": "gpu_memory"}, )" +
+           xcd("xcd0", xcd0) + ", " + xcd("xcd1", xcd1) + R"(]}, "links": []}})";
+    const auto replace = [&](std::string_view from, const std::string &to) {
+      const size_t at = json.find(from);
+      ASSERT_NE(at, std::string::npos) << from;
+      json.replace(at, from.size(), to);
+    };
+    replace(gfx1250 ? R"("num_shader_engines": 2)" : R"("num_shader_engines": 4)",
+            R"("num_shader_engines": 1)");
+    replace(R"("num_shader_arrays_per_engine": 2)",
+            std::format(R"("num_shader_arrays_per_engine": {})", arrays_per_engine));
+    replace(R"("num_cu_per_sh": 8)",
+            std::format(R"("num_cu_per_sh": {})", cus_per_xcd / arrays_per_engine));
+    const unsigned simds_per_cu = gfx1250 ? 4 : 2;
+    replace(gfx1250 ? R"("simd_count": 1024)" : R"("simd_count": 128)",
+            std::format(R"("simd_count": {})", 2 * cus_per_xcd * simds_per_cu));
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_TRUE(config_.initialize("rocjitsu-two-xcd-gfx12-config-"));
+    ASSERT_TRUE(config_.write(json));
+    SetUpWithConfig(config_.path());
+  }
+
+  /// A wave32 dispatch of a kernel that only ends, of
+  /// register_overlap_kernel() or of scratch_round_trip_kernel().
+  struct Wave32Dispatch {
+    uint32_t workgroups = 2;
+    uint32_t workgroup_size = 32;
+    uint32_t lds_bytes = 0;
+    /// Private segment bytes per lane, provisioned in the queue's scratch.
+    uint32_t private_bytes = 0;
+    /// The queue's COMPUTE_TMPRING_SIZE.WAVES when the kernel uses scratch.
+    uint32_t tmpring_waves = 0;
+    bool wgp_mode = true;
+    /// CU mask updates and expected ioctl results, in submission order.
+    std::vector<std::pair<uint32_t, int>> cu_masks = {};
+    /// Mask to resume the queue after verifying the published grid remains paused.
+    std::optional<uint32_t> resume_mask = {};
+    /// VGPRs each wave requests, rounded to whole blocks, or 0 for the fewest.
+    uint32_t vgprs = 0;
+    /// Run register_overlap_kernel(), which uses v180 and s80.
+    bool overlap_kernel = false;
+    /// Run scratch_round_trip_kernel(), which needs 4 private bytes per lane.
+    bool scratch_kernel = false;
+  };
+
+  struct OwnerResult {
+    uint64_t read_id = 0;
+    bool faulted = false;
+    /// The workgroups each XCD dispatched.
+    std::vector<uint64_t> workgroups_per_xcd;
+    /// The completion signal's value, which starts at 1.
+    uint64_t signal = 1;
+    /// What register_overlap_kernel() or scratch_round_trip_kernel() stored
+    /// for each work-item.
+    std::vector<uint32_t> output;
+  };
+
+  /// A kernel that stores, for each work-item of the grid, its flat ID plus 1
+  /// at that index of the array that its first kernel argument points to.
+  /// @details Each lane writes the value to v180 and v52, waits at a
+  /// workgroup barrier, and stores the value plus v180 minus v52. A wave whose
+  /// VGPR block is 128 wide addresses the next wave's v52 as its own v180, so
+  /// the result is wrong if a CU with narrower blocks runs the workgroup.
+  /// s80 holds the increment across the barrier. Both gfx1201 and gfx1250 use
+  /// these instruction encodings and deliver the workgroup X ID in TTMP9.
+  /// Workgroups have 128 lanes.
+  static std::vector<uint32_t> register_overlap_kernel() {
+    namespace rdna4 = rocjitsu::rdna4;
+    constexpr uint16_t kVgpr = 256;        // Source operand selector of v0.
+    constexpr uint8_t kTtmp9 = 117;        // Workgroup ID X on RDNA4.
+    constexpr uint16_t kInlineInt = 128;   // Source operand selector of the integer 0.
+    constexpr uint8_t kInlineMinus1 = 193; // Source operand selector of the integer -1.
+    std::vector<uint32_t> code;
+    const auto append = [&](const auto &words) {
+      code.insert(code.end(), words.begin(), words.end());
+    };
+    // s[4:5] = output address.
+    append(rdna4::build_smem(
+        rdna4::kSLoadB64Smem,
+        {.sbase = 0, .sdata = 4, .soffset = rocjitsu::amdgpu::kModernNullSelector}));
+    append(rdna4::build_sopp(rdna4::kSWaitKmcntSopp, {.simm16 = 0}));
+    // v1 = flat ID = workgroup ID * 128 + v0. v2 = v1 + 1.
+    append(rdna4::build_sop2(rdna4::kSLshlB32Sop2,
+                             {.ssrc0 = kTtmp9, .ssrc1 = kInlineInt + 7, .sdst = 6}));
+    append(rdna4::build_vop2(rdna4::kVAddNcU32Vop2, {.src0 = 6, .vsrc1 = 0, .vdst = 1}));
+    append(
+        rdna4::build_vop2(rdna4::kVAddNcU32Vop2, {.src0 = kInlineInt + 1, .vsrc1 = 1, .vdst = 2}));
+    append(rdna4::build_vop1(rdna4::kVMovB32Vop1, {.src0 = kVgpr + 2, .vdst = 180}));
+    append(rdna4::build_vop1(rdna4::kVMovB32Vop1, {.src0 = kVgpr + 2, .vdst = 52}));
+    append(rdna4::build_sop1(rdna4::kSMovB32Sop1, {.ssrc0 = kInlineInt + 1, .sdst = 80}));
+    // Every wave of the workgroup has written both registers past this point.
+    append(rdna4::build_sop1(rdna4::kSBarrierSignalSop1, {.ssrc0 = kInlineMinus1}));
+    append(rdna4::build_sopp(rdna4::kSBarrierWaitSopp, {.simm16 = 0xffff}));
+    // v3 = v180 - v52 + v1 + s80. v4 = v1 * 4.
+    append(rdna4::build_vop2(rdna4::kVSubNcU32Vop2, {.src0 = kVgpr + 180, .vsrc1 = 52, .vdst = 3}));
+    append(rdna4::build_vop2(rdna4::kVAddNcU32Vop2, {.src0 = kVgpr + 3, .vsrc1 = 1, .vdst = 3}));
+    append(rdna4::build_vop2(rdna4::kVAddNcU32Vop2, {.src0 = 80, .vsrc1 = 3, .vdst = 3}));
+    append(rdna4::build_vop2(rdna4::kVLshlrevB32Vop2,
+                             {.src0 = kInlineInt + 2, .vsrc1 = 1, .vdst = 4}));
+    append(
+        rdna4::build_vglobal(rdna4::kGlobalStoreB32Vglobal, {.saddr = 4, .vsrc = 3, .vaddr = 4}));
+    append(rdna4::build_sopp(rdna4::kSEndpgmSopp));
+    return code;
+  }
+
+  /// A kernel that keeps each work-item's flat ID plus 1 in its private
+  /// memory while every lane of the grid stores its own, then stores what it
+  /// reloads at that index of the array that its first kernel argument
+  /// points to.
+  /// @details Each lane stores the value to scratch, writes it back to the
+  /// device and adds 1 to the counter at kernel argument byte 16. It waits
+  /// until the counter reaches the second kernel argument, the grid's lane
+  /// count, then invalidates its caches and reloads the value. Two waves that
+  /// share a scratch slot overwrite each other's values before either
+  /// reloads. Workgroups have 128 lanes; waves use VGPRs 0 to 7.
+  static std::vector<uint32_t> scratch_round_trip_kernel() {
+    namespace rdna4 = rocjitsu::rdna4;
+    constexpr uint8_t kTtmp9 = 117;      // Workgroup ID X on RDNA4.
+    constexpr uint16_t kInlineInt = 128; // Source operand selector of the integer 0.
+    constexpr uint8_t kNull = rocjitsu::amdgpu::kModernNullSelector;
+    constexpr uint8_t kScopeDevice = 2;
+    constexpr uint32_t kCounterOffset = 16;
+    std::vector<uint32_t> code;
+    const auto append = [&](const auto &words) {
+      code.insert(code.end(), words.begin(), words.end());
+    };
+    // s[4:5] = output address. s6 = lanes in the grid.
+    append(rdna4::build_smem(rdna4::kSLoadB128Smem, {.sbase = 0, .sdata = 4, .soffset = kNull}));
+    append(rdna4::build_sopp(rdna4::kSWaitKmcntSopp, {.simm16 = 0}));
+    // v1 = flat ID = workgroup ID * 128 + v0. v2 = v1 + 1. v6 = 0. v7 = 1.
+    append(rdna4::build_sop2(rdna4::kSLshlB32Sop2,
+                             {.ssrc0 = kTtmp9, .ssrc1 = kInlineInt + 7, .sdst = 8}));
+    append(rdna4::build_vop2(rdna4::kVAddNcU32Vop2, {.src0 = 8, .vsrc1 = 0, .vdst = 1}));
+    append(
+        rdna4::build_vop2(rdna4::kVAddNcU32Vop2, {.src0 = kInlineInt + 1, .vsrc1 = 1, .vdst = 2}));
+    append(rdna4::build_vop1(rdna4::kVMovB32Vop1, {.src0 = kInlineInt, .vdst = 6}));
+    append(rdna4::build_vop1(rdna4::kVMovB32Vop1, {.src0 = kInlineInt + 1, .vdst = 7}));
+    // Store v2 to private memory and write it back to the device.
+    append(rdna4::build_vscratch(rdna4::kScratchStoreB32Vscratch, {.saddr = kNull, .vsrc = 2}));
+    append(rdna4::build_sopp(rdna4::kSWaitStorecntSopp, {.simm16 = 0}));
+    append(rdna4::build_vglobal(rdna4::kGlobalWbVglobal, {.scope = kScopeDevice}));
+    append(rdna4::build_sopp(rdna4::kSWaitStorecntSopp, {.simm16 = 0}));
+    // Count this lane, then poll the counter until it reaches s6.
+    append(rdna4::build_vglobal(
+        rdna4::kGlobalAtomicAddU32Vglobal,
+        {.saddr = 0, .scope = kScopeDevice, .vsrc = 7, .vaddr = 6, .ioffset = kCounterOffset}));
+    append(rdna4::build_sopp(rdna4::kSWaitStorecntSopp, {.simm16 = 0}));
+    const size_t poll = code.size();
+    append(rdna4::build_vglobal(rdna4::kGlobalAtomicAddU32Vglobal, {.saddr = 0,
+                                                                    .vdst = 5,
+                                                                    .scope = kScopeDevice,
+                                                                    .th = 1,
+                                                                    .vsrc = 6,
+                                                                    .vaddr = 6,
+                                                                    .ioffset = kCounterOffset}));
+    append(rdna4::build_sopp(rdna4::kSWaitLoadcntSopp, {.simm16 = 0}));
+    // VCC = lanes that read a count below s6.
+    append(rdna4::build_vopc(rdna4::kVCmpGtU32Vopc, {.src0 = 6, .vsrc1 = 5}));
+    const auto back =
+        static_cast<int16_t>(static_cast<int64_t>(poll) - static_cast<int64_t>(code.size() + 1));
+    append(rdna4::build_sopp(rdna4::kSCbranchVccnzSopp, {.simm16 = static_cast<uint16_t>(back)}));
+    // Drop cached copies of private memory, then reload v2 into v3.
+    append(rdna4::build_vglobal(rdna4::kGlobalInvVglobal, {.scope = kScopeDevice}));
+    append(rdna4::build_sopp(rdna4::kSWaitLoadcntSopp, {.simm16 = 0}));
+    append(rdna4::build_vscratch(rdna4::kScratchLoadB32Vscratch, {.saddr = kNull, .vdst = 3}));
+    append(rdna4::build_sopp(rdna4::kSWaitLoadcntSopp, {.simm16 = 0}));
+    // v4 = v1 * 4.
+    append(rdna4::build_vop2(rdna4::kVLshlrevB32Vop2,
+                             {.src0 = kInlineInt + 2, .vsrc1 = 1, .vdst = 4}));
+    append(
+        rdna4::build_vglobal(rdna4::kGlobalStoreB32Vglobal, {.saddr = 4, .vsrc = 3, .vaddr = 4}));
+    append(rdna4::build_sopp(rdna4::kSEndpgmSopp));
+    return code;
+  }
+
+  /// Runs @p dispatch once on a queue owned by each XCD in turn.
+  void RunOnEachOwner(const Wave32Dispatch &dispatch, std::vector<OwnerResult> &results) {
+    using namespace rocjitsu::amdhsa;
+    constexpr uint32_t kWaveSize = 32;
+    constexpr uint64_t kKernelAddress = 0x10000;
+    // Each wave's private bytes take one 256-byte COMPUTE_TMPRING_SIZE.WAVESIZE unit.
+    constexpr uint32_t kWaveScratchBytes = 256;
+    alignas(4096) std::array<uint8_t, 4096> code{};
+    alignas(4096) std::array<uint8_t, 16 * 4096> scratch{};
+    kernel_descriptor_t kd{};
+    kd.kernel_code_entry_byte_offset = sizeof(kd);
+    kd.group_segment_fixed_size = dispatch.lds_bytes;
+    kd.private_segment_fixed_size = dispatch.private_bytes;
+    RJ_AMDHSA_BITS_SET(kd.kernel_code_properties, KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32, 1);
+    RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE, dispatch.wgp_mode);
+    if (dispatch.vgprs != 0) {
+      const auto granule =
+          rocjitsu::descriptor_vgpr_granularity_for_wavefront(soc_->arch(), kWaveSize);
+      ASSERT_NE(granule, 0u);
+      ASSERT_EQ(dispatch.vgprs % granule, 0u);
+      RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc1, COMPUTE_PGM_RSRC1_GRANULATED_WORKITEM_VGPR_COUNT,
+                         dispatch.vgprs / granule - 1);
+    }
+    std::vector<uint32_t> instructions;
+    if (dispatch.overlap_kernel) {
+      ASSERT_EQ(dispatch.workgroup_size, 128u);
+      ASSERT_GE(dispatch.vgprs, 184u);
+      RJ_AMDHSA_BITS_SET(kd.kernel_code_properties,
+                         KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR, 1);
+      RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_USER_SGPR_COUNT, 2);
+      RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X, 1);
+      instructions = register_overlap_kernel();
+    } else if (dispatch.scratch_kernel) {
+      ASSERT_EQ(dispatch.workgroup_size, 128u);
+      ASSERT_EQ(dispatch.private_bytes, 4u);
+      RJ_AMDHSA_BITS_SET(kd.kernel_code_properties,
+                         KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR, 1);
+      RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_ENABLE_PRIVATE_SEGMENT, 1);
+      RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_USER_SGPR_COUNT, 2);
+      RJ_AMDHSA_BITS_SET(kd.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X, 1);
+      instructions = scratch_round_trip_kernel();
+    } else {
+      util::FailureOr<uint32_t> maybe_s_endpgm = rocjitsu::build_s_endpgm(soc_->arch());
+      ASSERT_TRUE(maybe_s_endpgm.succeeded());
+      instructions.push_back(maybe_s_endpgm.value());
+    }
+    ASSERT_LE(sizeof(kd) + instructions.size() * sizeof(uint32_t), code.size());
+    std::memcpy(code.data(), &kd, sizeof(kd));
+    std::memcpy(code.data() + sizeof(kd), instructions.data(),
+                instructions.size() * sizeof(uint32_t));
+    auto *process = driver_->find_process(driver_->local_process_id()).get();
+    ASSERT_NE(process, nullptr);
+    process->map_pages(kKernelAddress, code.data(), code.size());
+    // The kernel arguments, then the completion signal, which a dispatch
+    // decrements from 1 to 0 once its whole grid has completed.
+    alignas(4096) std::array<uint64_t, 512> arguments{};
+    alignas(4096) std::array<uint32_t, 1024> output{};
+    const auto arguments_address = reinterpret_cast<uint64_t>(arguments.data());
+    const auto output_address = reinterpret_cast<uint64_t>(output.data());
+    const uint64_t signal_address = arguments_address + 64;
+    const uint32_t lanes = dispatch.workgroups * dispatch.workgroup_size;
+    const bool stores_output = dispatch.overlap_kernel || dispatch.scratch_kernel;
+    if (stores_output) {
+      ASSERT_LE(lanes, output.size());
+    }
+    process->map_pages(arguments_address, arguments.data(), sizeof(arguments));
+    process->map_pages(output_address, output.data(), sizeof(output));
+    ASSERT_EQ(soc_->num_xcds(), 2u);
+    const auto scratch_address = reinterpret_cast<uint64_t>(scratch.data());
+    if (dispatch.private_bytes != 0) {
+      // Each XCD's engine has its own tmpring_waves scratch IDs.
+      ASSERT_LE(dispatch.private_bytes * kWaveSize, kWaveScratchBytes);
+      ASSERT_LE(soc_->num_xcds() * dispatch.tmpring_waves * kWaveScratchBytes, scratch.size());
+      process->map_pages(scratch_address, scratch.data(), scratch.size());
+    }
+
+    // Successive queues of a process alternate their owning XCD.
+    for (uint32_t owner = 0; owner < soc_->num_xcds(); ++owner) {
+      SCOPED_TRACE(owner);
+      alignas(4096) std::array<hsa_kernel_dispatch_packet_t, 64> ring{};
+      alignas(4096) amd_queue_v2_t descriptor{};
+      if (dispatch.private_bytes != 0) {
+        descriptor.scratch_backing_memory_location = scratch_address;
+        descriptor.compute_tmpring_size =
+            dispatch.tmpring_waves | ((kWaveScratchBytes / 256) << 12);
+      }
+      process->map_pages(reinterpret_cast<uint64_t>(&descriptor), &descriptor, sizeof(descriptor));
+      auto &read_id = const_cast<uint64_t &>(descriptor.read_dispatch_id);
+      auto &write_id = const_cast<uint64_t &>(descriptor.write_dispatch_id);
+      kfd_ioctl_create_queue_args queue{};
+      queue.gpu_id = loaded_.device.gpu_id;
+      queue.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+      queue.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+      queue.ring_size = sizeof(ring);
+      queue.read_pointer_address = reinterpret_cast<uint64_t>(&read_id);
+      queue.write_pointer_address = reinterpret_cast<uint64_t>(&write_id);
+      queue.queue_percentage = 100;
+      ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &queue), 0);
+      void *doorbell = driver_->mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
+                                     static_cast<off_t>(queue.doorbell_offset));
+      ASSERT_NE(doorbell, MAP_FAILED);
+      const auto set_mask = [&](uint32_t word) {
+        std::array<uint32_t, 8> mask{word};
+        kfd_ioctl_set_cu_mask_args args{};
+        args.queue_id = queue.queue_id;
+        args.num_cu_mask = mask.size() * 32;
+        args.cu_mask_ptr = reinterpret_cast<uint64_t>(mask.data());
+        return driver_->ioctl(AMDKFD_IOC_SET_CU_MASK, &args);
+      };
+      for (const auto &[word, expected] : dispatch.cu_masks) {
+        EXPECT_EQ(set_mask(word), expected) << word;
+      }
+      const std::vector<uint64_t> before = soc_->dispatched_workgroups_per_xcd();
+
+      output.fill(0);
+      arguments.fill(0);
+      arguments[0] = output_address;
+      // The lane count scratch_round_trip_kernel() waits for.
+      arguments[1] = lanes;
+      arguments[(signal_address - arguments_address) / 8 + 1] = 1; // amd_signal_t::value
+      auto &packet = ring[0];
+      packet.setup = 1;
+      packet.workgroup_size_x = static_cast<uint16_t>(dispatch.workgroup_size);
+      packet.workgroup_size_y = packet.workgroup_size_z = 1;
+      packet.grid_size_x = dispatch.workgroups * dispatch.workgroup_size;
+      packet.grid_size_y = packet.grid_size_z = 1;
+      packet.private_segment_size = dispatch.private_bytes;
+      packet.kernel_object = kKernelAddress;
+      packet.kernarg_address = reinterpret_cast<void *>(arguments_address);
+      packet.completion_signal.handle = signal_address;
+      std::atomic_ref<uint16_t>(packet.header)
+          .store(static_cast<uint16_t>(
+                     HSA_PACKET_TYPE_KERNEL_DISPATCH |
+                     (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
+                     (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE)),
+                 std::memory_order_release);
+      std::atomic_ref<uint64_t>(write_id).store(1, std::memory_order_release);
+      std::atomic_ref<uint64_t>(*static_cast<uint64_t *>(doorbell))
+          .store(0, std::memory_order_release);
+      const auto faulted = [&] {
+        bool found = false;
+        soc_->for_each_cp([&](rocjitsu::amdgpu::CommandProcessor *cp) {
+          found |= cp->queue_faulted_for_test(queue.queue_id, driver_->local_process_id());
+        });
+        return found;
+      };
+      const uint32_t vmid = driver_->local_process_id();
+      const auto signal = [&] { return vm_read64(signal_address + 8, vmid); };
+      if (dispatch.resume_mask) {
+        // Deliver this producer value before checking the paused grid so that
+        // the assertion does not depend on when the KFD monitor polls it.
+        const auto handle = process->queue_doorbell_map_.at(queue.queue_id).queue_handle;
+        ASSERT_EQ(soc_->queue_registry().submit_producer(handle, 0).status,
+                  rocjitsu::amdgpu::QueueSubmissionStatus::Accepted);
+        soc_->for_each_cp([&](auto *cp) { engine_->schedule_event_now(cp->doorbell_event()); });
+        for (unsigned step = 0; step < 32; ++step) {
+          (void)engine_->step();
+        }
+        EXPECT_EQ(std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire), 0u);
+        EXPECT_EQ(signal(), 1u);
+        EXPECT_FALSE(faulted());
+        EXPECT_EQ(soc_->dispatched_workgroups_per_xcd(), before);
+        ASSERT_EQ(set_mask(*dispatch.resume_mask), 0);
+      }
+      for (unsigned i = 0;
+           i < 2000 &&
+           (std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire) != 1 ||
+            signal() != 0) &&
+           !faulted();
+           ++i) {
+        (void)engine_->step();
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+      }
+
+      OwnerResult &result = results.emplace_back();
+      result.read_id = std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire);
+      result.faulted = faulted();
+      result.signal = signal();
+      if (stores_output) {
+        for (uint32_t lane = 0; lane < lanes; ++lane) {
+          result.output.push_back(vm_read32(output_address + lane * sizeof(uint32_t), vmid));
+        }
+      }
+      const std::vector<uint64_t> after = soc_->dispatched_workgroups_per_xcd();
+      for (size_t xcd = 0; xcd < after.size(); ++xcd) {
+        result.workgroups_per_xcd.push_back(after[xcd] - before[xcd]);
+      }
+      kfd_ioctl_destroy_queue_args destroy{};
+      destroy.queue_id = queue.queue_id;
+      EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
+      process->unmap_pages(reinterpret_cast<uint64_t>(&descriptor), sizeof(descriptor));
+    }
+    if (dispatch.private_bytes != 0) {
+      process->unmap_pages(scratch_address, scratch.size());
+    }
+    process->unmap_pages(output_address, sizeof(output));
+    process->unmap_pages(arguments_address, sizeof(arguments));
+    process->unmap_pages(kKernelAddress, code.size());
+  }
+
+  rocjitsu::test::ScopedTempFile config_;
+};
+
+class KfdWgpTrailingCuTest : public KfdTwoXcdGfx12Test {
+protected:
+  void SetUp() override {
+    const auto pair = wgp("pair", cu("cu[0:2]", 8)) + ", ";
+    SetUpXcds(pair + cu("cu2"), pair + wgp("single", cu("cu2")), 3);
+  }
+};
+
+TEST_F(KfdWgpTrailingCuTest, UnmappedActiveBitsDoNotPauseTheQueue) {
+  // Each XCD contributes a pair, then a trailing CU that the pairwise
+  // traversal skips. Bits 4 and 5 are still inside the six advertised CUs.
+  for (uint32_t valid : {0x0fu, 0x03u}) {
+    SCOPED_TRACE(valid);
+    std::vector<OwnerResult> results;
+    ASSERT_NO_FATAL_FAILURE(
+        RunOnEachOwner({.cu_masks = {{0u, 0}, {0xc0u, 0}, {valid, 0}, {0x30u, -EINVAL}}}, results));
+    ASSERT_EQ(results.size(), 2u);
+    const std::vector<uint64_t> expected =
+        valid == 0x0f ? std::vector<uint64_t>{1, 1} : std::vector<uint64_t>{2, 0};
+    for (const auto &result : results) {
+      EXPECT_EQ(result.read_id, 1u);
+      EXPECT_FALSE(result.faulted);
+      EXPECT_EQ(result.workgroups_per_xcd, expected);
+    }
+  }
+}
+
+TEST_F(KfdWgpTrailingCuTest, ZeroMaskPausesAPublishedGridUntilAValidMaskReplacesIt) {
+  std::vector<OwnerResult> results;
+  ASSERT_NO_FATAL_FAILURE(
+      RunOnEachOwner({.cu_masks = {{0x0fu, 0}, {0u, 0}}, .resume_mask = 0x0fu}, results));
+  ASSERT_EQ(results.size(), 2u);
+  for (const auto &result : results) {
+    EXPECT_EQ(result.read_id, 1u);
+    EXPECT_EQ(result.signal, 0u);
+    EXPECT_FALSE(result.faulted);
+    EXPECT_EQ(result.workgroups_per_xcd, (std::vector<uint64_t>{1, 1}));
+  }
+}
+
+TEST_F(KfdWgpTrailingCuTest, MaskSelectingPairsCannotDropTrailingCus) {
+  // A CU-mode workgroup needs 16 wave slots. Only the trailing CUs
+  // have room, so rejecting 0x3f must leave the unmasked queue intact.
+  std::vector<OwnerResult> results;
+  ASSERT_NO_FATAL_FAILURE(RunOnEachOwner(
+      {.workgroup_size = 512, .wgp_mode = false, .cu_masks = {{0x3fu, -EINVAL}}}, results));
+  ASSERT_EQ(results.size(), 2u);
+  for (const auto &result : results) {
+    EXPECT_EQ(result.read_id, 1u);
+    EXPECT_FALSE(result.faulted);
+    EXPECT_EQ(result.workgroups_per_xcd, (std::vector<uint64_t>{1, 1}));
+  }
+}
+
+class KfdUnmappedCuMaskTest : public KfdTwoXcdGfx12Test {
+protected:
+  void SetUp() override {} // Each test supplies its shader arrays.
+
+  void CheckBothOwners(const Wave32Dispatch &dispatch) {
+    std::vector<OwnerResult> results;
+    ASSERT_NO_FATAL_FAILURE(RunOnEachOwner(dispatch, results));
+    ASSERT_EQ(results.size(), 2u);
+    for (const auto &result : results) {
+      EXPECT_EQ(result.read_id, 1u);
+      EXPECT_FALSE(result.faulted);
+      EXPECT_EQ(result.workgroups_per_xcd, (std::vector<uint64_t>{1, 1}));
+    }
+  }
+};
+
+TEST_F(KfdUnmappedCuMaskTest, SingleCuPerXcdCannotBeSelectedByPairedMask) {
+  const auto single = wgp("single", cu("cu0"));
+  ASSERT_NO_FATAL_FAILURE(SetUpXcds(single, single, 1));
+  CheckBothOwners({.wgp_mode = false, .cu_masks = {{0x03u, -EINVAL}}});
+}
+
+TEST_F(KfdUnmappedCuMaskTest, MappedSinglesDoNotHideUnmappedTrailingCus) {
+  const auto children = wgp("first", cu("cu0")) + "," + wgp("second", cu("cu1")) + "," + cu("cu2");
+  ASSERT_NO_FATAL_FAILURE(SetUpXcds(children, children, 3));
+  CheckBothOwners(
+      {.wgp_mode = false, .cu_masks = {{0x0fu, 0}, {0x30u, -EINVAL}, {0x3fu, -EINVAL}}});
+}
+
+TEST_F(KfdUnmappedCuMaskTest, MaskPairsCannotCrossShaderArrayBoundaries) {
+  // Only the last CU in each XCD has the 16 wave slots this workgroup needs.
+  const auto children = wgp("pair0", cu("cu[0:2]", 8)) + "," + cu("cu2", 8) + "," +
+                        wgp("pair1", cu("cu[3:5]", 8)) + "," + cu("cu5");
+  ASSERT_NO_FATAL_FAILURE(SetUpXcds(children, children, 6, /*arrays_per_engine=*/2));
+  CheckBothOwners({.workgroup_size = 512, .wgp_mode = false, .cu_masks = {{0xfffu, -EINVAL}}});
+}
+
+/// Two XCDs whose shader engines each test supplies as two shader arrays of
+/// three compute units. The SPI pairs the compute units placed directly in an
+/// engine within each array, as the KFD CU mask walks them.
+class KfdWgpShaderArrayPairTest : public KfdTwoXcdGfx12Test {
+protected:
+  void SetUp() override {}
+
+  /// Each array of @p xcd0 and @p xcd1 holds three compute units.
+  void SetUpArrays(const std::string &xcd0, const std::string &xcd1) {
+    SetUpXcds(xcd0, xcd1, 6, /*arrays_per_engine=*/2);
+  }
+
+  /// Expects @p dispatch to complete on a queue owned by each XCD in turn, with
+  /// @p shares workgroups on each XCD.
+  void ExpectCompletes(const Wave32Dispatch &dispatch, const std::vector<uint64_t> &shares) {
+    std::vector<OwnerResult> results;
+    ASSERT_NO_FATAL_FAILURE(RunOnEachOwner(dispatch, results));
+    ASSERT_EQ(results.size(), 2u);
+    for (uint32_t owner = 0; owner < results.size(); ++owner) {
+      SCOPED_TRACE(owner);
+      EXPECT_EQ(results[owner].read_id, 1u);
+      EXPECT_FALSE(results[owner].faulted);
+      EXPECT_EQ(results[owner].signal, 0u);
+      EXPECT_EQ(results[owner].workgroups_per_xcd, shares);
+    }
+  }
+
+  /// A declared pair, then a compute unit with 8 wave slots, all in the first
+  /// array, then compute units 3 and 4 directly in the engine with 32 wave
+  /// slots each and compute unit 5 with @p last_slots.
+  static std::string direct_pair_in_second_array(uint32_t last_slots = 32) {
+    return wgp("pair", cu("cu[0:2]", 8)) + ", " + cu("cu2", 8) + ", " + cu("cu[3:5]") + ", " +
+           cu("cu5", last_slots);
+  }
+};
+
+TEST_F(KfdWgpShaderArrayPairTest, UnmaskedWgpModeWorkRunsOnThePairInTheSecondArray) {
+  // Compute units 2, 3 and 4 sit directly in the engine. Only compute unit 4
+  // has the 16 wave slots each workgroup needs, and it pairs with 3 because a
+  // pair cannot take 2 from the first array.
+  const std::string children = wgp("pair", cu("cu[0:2]", 8)) + ", " + cu("cu[2:4]", 8) + ", " +
+                               cu("cu4") + ", " + wgp("single", cu("cu5", 8));
+  ASSERT_NO_FATAL_FAILURE(SetUpArrays(children, children));
+  ExpectCompletes({.workgroups = 2, .workgroup_size = 512}, {1, 1});
+}
+
+TEST_F(KfdWgpShaderArrayPairTest, MaskSelectsADirectPairInTheSecondArray) {
+  // Bits 4 and 5 select compute units 3 and 4 of XCD 0, the first pair of its
+  // second array.
+  ASSERT_NO_FATAL_FAILURE(
+      SetUpArrays(direct_pair_in_second_array(), direct_pair_in_second_array()));
+  for (const bool wgp_mode : {false, true}) {
+    SCOPED_TRACE(wgp_mode);
+    ExpectCompletes(
+        {.workgroups = 2, .workgroup_size = 512, .wgp_mode = wgp_mode, .cu_masks = {{0x30u, 0}}},
+        {2, 0});
+  }
+}
+
+TEST_F(KfdWgpShaderArrayPairTest, ConflictingWgpOnOneXcdKeepsTheArraysOfTheOther) {
+  // XCD 1 declares compute units 0 and 1, a hardware WGP, as two single-CU
+  // WGPs. That leaves the hardware geometry of every compute unit unknown, but
+  // the advertised arrays still bound XCD 0's pairs, so its mask bits 4 and 5
+  // still select a pair.
+  ASSERT_NO_FATAL_FAILURE(SetUpArrays(direct_pair_in_second_array(),
+                                      wgp("single0", cu("cu0", 8)) + ", " +
+                                          wgp("single1", cu("cu1", 8)) + ", " + cu("cu[2:6]", 8)));
+  soc_->for_each_cp([](rocjitsu::amdgpu::CommandProcessor *cp) {
+    for (const auto *compute_unit : cp->compute_units()) {
+      EXPECT_EQ(compute_unit->cus_per_shader_array(), 0u) << compute_unit->name();
+    }
+  });
+  ExpectCompletes({.workgroups = 2, .workgroup_size = 512, .cu_masks = {{0x30u, 0}}}, {2, 0});
+}
+
+/// Each XCD holds a declared pair and a compute unit in its first array, then
+/// compute units 3 and 4, directly in the engine or declared as a pair when
+/// the parameter is true, and compute unit 5. Only compute unit 2 of XCD 0,
+/// and compute units 3 and 4 of XCD 1, have 32 wave slots; the rest have 8.
+class KfdWgpArrayEdgeTest : public KfdWgpShaderArrayPairTest,
+                            public ::testing::WithParamInterface<bool> {
+protected:
+  void SetUp() override {
+    const auto second_array = [](uint32_t slots) {
+      return GetParam() ? wgp("pair34", cu("cu[3:5]", slots)) : cu("cu[3:5]", slots);
+    };
+    const std::string pair = wgp("pair", cu("cu[0:2]", 8)) + ", ";
+    SetUpArrays(pair + cu("cu2") + ", " + second_array(8) + ", " + cu("cu5", 8),
+                pair + cu("cu2", 8) + ", " + second_array(32) + ", " + cu("cu5", 8));
+  }
+};
+
+TEST_P(KfdWgpArrayEdgeTest, WgpModeWorkCannotPairTheLastCuOfAnArrayWithTheNext) {
+  // XCD 0's compute unit 2 holds a 16-wave workgroup, but its neighbor is in
+  // the next array, so only XCD 1's pair can run the grid.
+  ExpectCompletes({.workgroups = 2, .workgroup_size = 512}, {0, 2});
+}
+
+INSTANTIATE_TEST_SUITE_P(KfdMasks, KfdWgpArrayEdgeTest, ::testing::Bool(),
+                         [](const ::testing::TestParamInfo<bool> &info) {
+                           return info.param ? "DeclaredPair" : "DirectPair";
+                         });
+
+struct WgpFanOutCase {
+  bool xcd1_paired; // Otherwise XCD 1 holds two single-CU WGPs.
+  bool masked;      // Enable every compute unit through the queue's CU mask.
+  // Without LDS and with more workgroups, the grid resembles a vector add.
+  uint32_t workgroups = 2;
+  uint32_t lds_kb = 64;
+};
+
+void PrintTo(const WgpFanOutCase &test, std::ostream *out) {
+  *out << (test.xcd1_paired ? "PairOnEachXcd" : "SingleCuWgpsOnXcd1")
+       << (test.masked ? "_Masked" : "_Unmasked");
+  if (test.workgroups != 2 || test.lds_kb != 64) {
+    *out << "_" << test.workgroups << "Workgroups_" << test.lds_kb << "KiBLds";
+  }
+}
+
+/// Two XCDs with two compute units each.
+class KfdWgpFanOutTest : public KfdTwoXcdGfx12Test,
+                         public ::testing::WithParamInterface<WgpFanOutCase> {
+protected:
+  void SetUp() override {
+    SetUpXcds(cu("cu[0:2]"),
+              GetParam().xcd1_paired ? cu("cu[0:2]")
+                                     : wgp("wgp0", cu("cu0")) + ", " + wgp("wgp1", cu("cu1")),
+              2);
+  }
+};
+
+TEST_P(KfdWgpFanOutTest, WgpModeWorkRunsOnlyOnXcdsWithAPair) {
+  const uint32_t workgroups = GetParam().workgroups;
+  std::vector<OwnerResult> results;
+  // Mask pairs 0-1 and 2-3 hold each XCD's two compute units.
+  Wave32Dispatch dispatch{.workgroups = workgroups, .lds_bytes = GetParam().lds_kb * 1024};
+  if (GetParam().masked) {
+    dispatch.cu_masks.emplace_back(0x0fu, 0);
+  }
+  ASSERT_NO_FATAL_FAILURE(RunOnEachOwner(dispatch, results));
+  ASSERT_EQ(results.size(), 2u);
+  for (uint32_t owner = 0; owner < results.size(); ++owner) {
+    SCOPED_TRACE(owner);
+    EXPECT_EQ(results[owner].read_id, 1u);
+    EXPECT_FALSE(results[owner].faulted);
+    // An XCD without a pair takes no share of the grid, whichever XCD owns it.
+    const std::vector<uint64_t> &shares = results[owner].workgroups_per_xcd;
+    ASSERT_EQ(shares.size(), 2u);
+    EXPECT_EQ(shares[0], GetParam().xcd1_paired ? workgroups / 2 : workgroups);
+    EXPECT_EQ(shares[1], GetParam().xcd1_paired ? workgroups / 2 : 0u);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(KfdMasks, KfdWgpFanOutTest,
+                         ::testing::Values(WgpFanOutCase{true, false}, WgpFanOutCase{true, true},
+                                           WgpFanOutCase{false, false}, WgpFanOutCase{false, true},
+                                           WgpFanOutCase{false, false, 16, 0}));
+
+struct WgpSamePairCase {
+  enum class Limit : uint8_t {
+    WaveSlots,  ///< XCD 1's paired compute units have 8 wave slots each.
+    ScratchIds, ///< XCD 1's paired compute units have no scratch ID below the limit.
+  };
+  Limit limit;
+  bool masked;           // Enable every compute unit through the queue's CU mask.
+  bool xcd0_fits = true; // Otherwise XCD 0's compute units have 8 wave slots too.
+};
+
+void PrintTo(const WgpSamePairCase &test, std::ostream *out) {
+  *out << (test.limit == WgpSamePairCase::Limit::WaveSlots ? "WaveSlots" : "ScratchIds")
+       << (test.masked ? "_Masked" : "_Unmasked") << (test.xcd0_fits ? "" : "_NoXcdFits");
+}
+
+/// XCD 0 holds four compute units in two pairs. XCD 1 holds two single-CU WGPs
+/// with 32 wave slots each, then a pair.
+class KfdWgpSamePairTest : public KfdTwoXcdGfx12Test,
+                           public ::testing::WithParamInterface<WgpSamePairCase> {
+protected:
+  void SetUp() override {
+    const bool slot_limited = GetParam().limit == WgpSamePairCase::Limit::WaveSlots;
+    SetUpXcds(cu("cu[0:4]", GetParam().xcd0_fits ? 32 : 8),
+              wgp("wgp0", cu("cu0")) + ", " + wgp("wgp1", cu("cu1")) + ", " +
+                  wgp("wgp2", cu("cu[2:4]", slot_limited ? 8 : 32)),
+              4);
+  }
+};
+
+TEST_P(KfdWgpSamePairTest, WgpModeWorkRunsOnlyOnXcdsWhosePairHoldsItsWaves) {
+  // Each 512-lane workgroup has 16 waves, which run on one compute unit.
+  Wave32Dispatch dispatch{.workgroups = 2, .workgroup_size = 512};
+  if (GetParam().masked) {
+    dispatch.cu_masks.emplace_back(0xffu, 0);
+  }
+  if (GetParam().limit == WgpSamePairCase::Limit::ScratchIds) {
+    // An XCD numbers its scratch IDs by compute unit, 32 to each, so the pair's
+    // start at 64 and only XCD 0's first compute unit has IDs below 32.
+    dispatch.private_bytes = 4;
+    dispatch.tmpring_waves = 32;
+  }
+  std::vector<OwnerResult> results;
+  ASSERT_NO_FATAL_FAILURE(RunOnEachOwner(dispatch, results));
+  ASSERT_EQ(results.size(), 2u);
+  for (uint32_t owner = 0; owner < results.size(); ++owner) {
+    SCOPED_TRACE(owner);
+    const std::vector<uint64_t> &shares = results[owner].workgroups_per_xcd;
+    ASSERT_EQ(shares.size(), 2u);
+    if (GetParam().xcd0_fits) {
+      // Neither the single-CU WGPs nor XCD 1's pair can hold a workgroup, so
+      // XCD 0 runs the grid, whichever XCD owns the queue.
+      EXPECT_EQ(results[owner].read_id, 1u);
+      EXPECT_FALSE(results[owner].faulted);
+      EXPECT_EQ(shares[0], 2u);
+      EXPECT_EQ(shares[1], 0u);
+    } else {
+      // Admission rejects a dispatch that no XCD can place and faults the queue.
+      EXPECT_EQ(results[owner].read_id, 0u);
+      EXPECT_TRUE(results[owner].faulted);
+      EXPECT_EQ(shares[0], 0u);
+      EXPECT_EQ(shares[1], 0u);
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    KfdMasks, KfdWgpSamePairTest,
+    ::testing::Values(WgpSamePairCase{WgpSamePairCase::Limit::WaveSlots, false},
+                      WgpSamePairCase{WgpSamePairCase::Limit::WaveSlots, true},
+                      WgpSamePairCase{WgpSamePairCase::Limit::ScratchIds, false},
+                      WgpSamePairCase{WgpSamePairCase::Limit::ScratchIds, true},
+                      WgpSamePairCase{WgpSamePairCase::Limit::WaveSlots, false, false}));
+
+struct WgpRegisterCase {
+  uint32_t sgprs;
+  uint32_t vgprs;
+  bool masked;
+  bool wgp_mode = true;
+  bool gfx1250 = false;
+};
+
+class KfdWgpRegisterTest : public KfdTwoXcdGfx12Test,
+                           public ::testing::WithParamInterface<WgpRegisterCase> {
+protected:
+  void SetUp() override {
+    const auto &width = GetParam();
+    const auto cus = cu("cu[0:2]", 32, width.vgprs, width.sgprs);
+    const auto members = width.gfx1250 ? cus : wgp("wgp0", cus);
+    SetUpXcds(members, members, 2, /*arrays_per_engine=*/1, width.gfx1250);
+  }
+};
+
+TEST_P(KfdWgpRegisterTest, WorkRequiresTheFullRegisterBlocks) {
+  // The kernel uses v180 and s80 in each wave and requires the implicit 106 SGPRs.
+  Wave32Dispatch dispatch{
+      .workgroup_size = 128, .wgp_mode = GetParam().wgp_mode, .vgprs = 192, .overlap_kernel = true};
+  if (GetParam().masked) {
+    dispatch.cu_masks.emplace_back(0x0fu, 0);
+  }
+  std::vector<OwnerResult> results;
+  ASSERT_NO_FATAL_FAILURE(RunOnEachOwner(dispatch, results));
+  ASSERT_EQ(results.size(), 2u);
+  const bool fits = GetParam().sgprs >= 106 && GetParam().vgprs >= 192;
+  for (const auto &result : results) {
+    EXPECT_EQ(result.read_id, fits ? 1u : 0u);
+    EXPECT_EQ(result.faulted, !fits);
+    EXPECT_EQ(result.signal, fits ? 0u : 1u);
+    const uint64_t share = fits ? 1u : 0u;
+    EXPECT_EQ(result.workgroups_per_xcd, (std::vector<uint64_t>{share, share}));
+    if (fits) {
+      ASSERT_EQ(result.output.size(), 256u);
+      for (uint32_t lane = 0; lane < result.output.size(); ++lane) {
+        ASSERT_EQ(result.output[lane], lane + 1) << lane;
+      }
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    KfdMasks, KfdWgpRegisterTest,
+    ::testing::Values(
+        WgpRegisterCase{128, 128, false}, WgpRegisterCase{128, 128, true},
+        WgpRegisterCase{64, 256, false}, WgpRegisterCase{64, 256, true},
+        WgpRegisterCase{128, 256, false}, WgpRegisterCase{128, 256, true},
+        WgpRegisterCase{128, 128, false, false}, WgpRegisterCase{128, 128, true, false},
+        WgpRegisterCase{128, 256, false, false}, WgpRegisterCase{128, 256, true, false},
+        WgpRegisterCase{64, 256, false, false}, WgpRegisterCase{64, 256, true, false},
+        WgpRegisterCase{128, 128, false, false, true}, WgpRegisterCase{128, 128, true, false, true},
+        WgpRegisterCase{64, 256, false, false, true}, WgpRegisterCase{64, 256, true, false, true},
+        WgpRegisterCase{128, 256, false, false, true},
+        WgpRegisterCase{128, 256, true, false, true}));
+
+class KfdWgpMixedScratchPairTest : public KfdTwoXcdGfx12Test {
+protected:
+  void SetUp() override {
+    const auto first_pair = wgp("wgp0", cu("cu[0:2]"));
+    SetUpXcds(first_pair + ", " + wgp("wgp1", cu("cu2", 24) + ", " + cu("cu3", 16)),
+              first_pair + ", " + wgp("wgp1", cu("cu[2:4]")), 4);
+  }
+};
+
+TEST_F(KfdWgpMixedScratchPairTest, PairHalvesWithDifferentSlotCountsKeepTheirOwnScratch) {
+  auto *se = soc_->xcd(0)->shader_engine(0);
+  EXPECT_EQ(se->compute_unit(2)->scratch_slots_per_cu(), 24u);
+  EXPECT_EQ(se->compute_unit(3)->scratch_slots_per_cu(), 16u);
+  EXPECT_EQ(se->compute_unit(2)->scratch_scoreboard_base(), 64u);
+  EXPECT_EQ(se->compute_unit(3)->scratch_scoreboard_base(), 96u);
+  // Mask 0x30 selects the second pair of XCD 0. Both groups store all lanes'
+  // private values before either can reload, exposing any overlapping range.
+  std::vector<OwnerResult> results;
+  ASSERT_NO_FATAL_FAILURE(RunOnEachOwner({.workgroup_size = 128,
+                                          .private_bytes = 4,
+                                          .tmpring_waves = 128,
+                                          .cu_masks = {{0x30u, 0}},
+                                          .vgprs = 8,
+                                          .scratch_kernel = true},
+                                         results));
+  ASSERT_EQ(results.size(), 2u);
+  for (const auto &result : results) {
+    EXPECT_EQ(result.read_id, 1u);
+    EXPECT_FALSE(result.faulted);
+    EXPECT_EQ(result.signal, 0u);
+    EXPECT_EQ(result.workgroups_per_xcd, (std::vector<uint64_t>{2, 0}));
+    ASSERT_EQ(result.output.size(), 256u);
+    for (uint32_t lane = 0; lane < result.output.size(); ++lane) {
+      ASSERT_EQ(result.output[lane], lane + 1) << lane;
+    }
+  }
+}
 
 TEST_F(KfdIoctlTest, CreateQueueDoesNotReplicateSdmaQueue) {
   const uint32_t num_xcds = soc_->num_xcds();
@@ -3417,6 +4344,30 @@ TEST_F(KfdIoctlTest, IpcPromotionRetriesBeforeAndAfterLocalWriteback) {
   kfd_ioctl_ipc_export_handle_args exported{};
   exported.handle = allocation.handle;
   exported.gpu_id = kGpuId;
+  // Prevent a safe pin above the busy target while leaving low capacity
+  // for the guarded fallback. Failure must precede any GPU writeback.
+  const int slot = fcntl(backing_fd, F_DUPFD_CLOEXEC, 63);
+  ASSERT_GE(slot, 0);
+  rlimit saved{};
+  ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &saved), 0);
+  rocjitsu::PrivateKfdFd::Replacement pending;
+  const int source = dup(backing_fd);
+  ASSERT_GE(source, 0);
+  ASSERT_TRUE(pending.reserve(source, slot));
+  const rlimit limited{static_cast<rlim_t>(slot + 1), saved.rlim_max};
+  EXPECT_EQ(setrlimit(RLIMIT_NOFILE, &limited), 0);
+  EXPECT_EQ(rocjitsu::PrivateKfdFd::close_stream(
+                slot, [&] { return driver_->ioctl(AMDKFD_IOC_IPC_EXPORT_HANDLE, &exported); }),
+            -EBUSY);
+  EXPECT_EQ(setrlimit(RLIMIT_NOFILE, &saved), 0);
+  pending.returned();
+  pending.complete();
+  EXPECT_TRUE(pending.finish());
+  EXPECT_EQ(close(slot), 0);
+  EXPECT_EQ(close(source), 0);
+  expect_local_publication();
+  EXPECT_EQ(l2->backing_write_transactions(), writes);
+
   driver_->fail_next_alias_export_writeback_for_testing();
   EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_IPC_EXPORT_HANDLE, &exported), -ENOMEM);
   EXPECT_EQ(read_backing(), (std::array<uint8_t, 2>{0x12, 0x34}));

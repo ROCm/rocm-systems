@@ -847,6 +847,11 @@ class Device : public NullDevice {
   //! Returns true if PM4 emulation is enabled
   bool IsPm4Emulation() const { return pm4_emulation_; }
 
+  //! Returns true if ringing an AQL doorbell is a plain store to a mapped page (native
+  //! Linux/KFD). False on Windows and on WSL, where it is a D3DKMTSubmitCommandToHwQueue
+  //! round trip and worth batching.
+  bool IsDoorbellCheap() const { return doorbell_cheap_; }
+
   //! Waits until all VirtualGPU QueuedAsyncHandlers are zero (30s timeout).
   void WaitForHsaAsyncHandlersIdle() override;
 
@@ -1005,6 +1010,7 @@ class Device : public NullDevice {
   bool isXgmi_;  //!< Flag to indicate if there is XGMI between CPU<->GPU
   bool isAPU_ = false;  //!< Flag to indicate the agent shares physical memory with the CPU
   bool pm4_emulation_ = false;  //!< Flag to indicate if PM4 emulation is enabled
+  bool doorbell_cheap_ = IS_LINUX;  //!< Doorbell is an MMIO store, see IsDoorbellCheap()
   uint32_t numHwPipes_;  //!< Number of hardware pipes
 
   //! SDMA engine allocator for per-stream affinity
