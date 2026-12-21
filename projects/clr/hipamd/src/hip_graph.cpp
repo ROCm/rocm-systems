@@ -668,6 +668,11 @@ static hipError_t ihipCaptureMemcpy3DBatch(hipStream_t stream, size_t numOps,
   if (!hip::isValid(stream)) {
     return hipErrorContextIsDestroyed;
   }
+  // hipMemcpy3DBatchAsync rejects an empty batch before capture; this keeps nodes.front() below
+  // safe for any other caller.
+  if (numOps == 0 || opList == nullptr) {
+    return hipErrorInvalidValue;
+  }
   hip::Stream* s = reinterpret_cast<hip::Stream*>(stream);
   std::vector<hipMemcpy3DParms> params(numOps);
   for (size_t i = 0; i < numOps; ++i) {
@@ -710,7 +715,12 @@ static hipError_t ihipCaptureMemcpy3DBatch(hipStream_t stream, size_t numOps,
     nodes.push_back(pGraphNode);
   }
   s->SetLastCapturedNode(nodes.front());
-  return s->AddCrossCapturedNode(nodes);
+  const hipError_t status = s->AddCrossCapturedNode(nodes);
+  if (status != hipSuccess) {
+    // The nodes are already in the capture graph, so the capture cannot end with a usable graph.
+    s->InvalidateCapture();
+  }
+  return status;
 }
 
 hipError_t capturehipMemcpy3DBatchAsync(hipStream_t& stream, size_t& numOps,
