@@ -7126,6 +7126,8 @@ TEST(RaceDetectorPluginTest, Cdna1Src2TracksValidSourceReadsAndAtomicDestination
   };
   auto run = [&](Access first, Access second, bool barrier, bool race, uint32_t conflictByte,
                  bool sameWave = false) {
+    SCOPED_TRACE(testing::Message() << "opcodes " << first.opcode << ", " << second.opcode
+                                    << "; LDS byte " << conflictByte);
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(2, "cdna1"));
     PluginSinkConfig sink_config;
@@ -7204,6 +7206,23 @@ TEST(RaceDetectorPluginTest, Cdna1Src2TracksValidSourceReadsAndAtomicDestination
   }
   // The same native LDS stream orders the store before the SRC2 source read.
   run({cdna1::kDsWriteB32, 8}, update, false, false, 8, /*sameWave=*/true);
+  // DS_WRITE_SRC2 only reads its source. The two writes to the destination
+  // must not produce RAW or WAR, and this fixture leaves lds_waw off.
+  const Access src2Write32{cdna1::kDsWriteSrc2B32, 4, 1};
+  const Access plainWrite32{cdna1::kDsWriteB32, 4};
+  run(src2Write32, plainWrite32, false, false, 4);
+  run(plainWrite32, src2Write32, false, false, 4);
+  const Access src2Write64{cdna1::kDsWriteSrc2B64, 0, 2};
+  const Access plainWrite64{cdna1::kDsWriteB64, 0};
+  run(src2Write64, plainWrite64, false, false, 0);
+  run(plainWrite64, src2Write64, false, false, 0);
+  // A read at the destination and a write at the source still conflict.
+  const Access dstRead{cdna1::kDsReadB32, 4};
+  const Access srcWrite{cdna1::kDsWriteB32, 8};
+  run(src2Write32, dstRead, false, true, 4);
+  run(dstRead, src2Write32, false, true, 4);
+  run(src2Write32, srcWrite, false, true, 8);
+  run(srcWrite, src2Write32, false, true, 8);
   const Access dualStore{cdna1::kDsWrite2B32, 252, 0, 1};
   for (auto address : {252u, 256u}) {
     const Access load{cdna1::kDsReadB32, address};
