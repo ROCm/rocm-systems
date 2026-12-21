@@ -79,9 +79,7 @@ struct UserptrReuse {
 static std::multimap<const void *, UserptrReuse>* userptr_reuse_map_ =
     new std::multimap<const void *, UserptrReuse>();
 
-// One host address can own several mappings when a later pin is too large for the existing one.
-// Unmap carries no size, so keep the entries a newer pin displaced and release them newest-first,
-// one per unmap.
+// Mappings displaced by a larger pin at the same address; released newest-first, one per unmap.
 static std::map<const void *, std::vector<Allocation>>* shadowed_userptr_map_ =
     new std::map<const void *, std::vector<Allocation>>();
 static rocr::SimpleHeap<BlockAllocator>* fragment_allocator_ = new rocr::SimpleHeap<BlockAllocator>();
@@ -964,7 +962,9 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMapMemoryToGPUNodes(
         mapped->IncMappingCount();
         // The allocation's own address is a key in allocation_map_; any other address is not,
         // so remember the owner for the matching unmap.
-        if (MemoryAddress != allocation->user_data) {
+        // A shadowed key's own unmap pops shadowed_userptr_map_; a reuse reference must not.
+        if (MemoryAddress != allocation->user_data ||
+            shadowed_userptr_map_->count(MemoryAddress) != 0) {
           userptr_reuse_map_->emplace(MemoryAddress,
                                       UserptrReuse{allocation->handle, allocation->user_data});
         }
@@ -1088,8 +1088,7 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtUnmapMemoryToGPU(void *MemoryAddress) {
     }
 
     if (it->second.userptr) {
-      // Ends the newest pin here. Put back the entry it displaced, if any; the key then already
-      // holds that older mapping and must not be erased.
+      // Releases this key's own reference; restore the entry it displaced instead of erasing.
       const void* gpu_key = (void*)it->second.gpu_addr;
       bool restored = false;
       auto shadowed = shadowed_userptr_map_->find(MemoryAddress);
