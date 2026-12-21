@@ -10,6 +10,8 @@ stub the C library so they run without GPU hardware, and check that the CLI tell
 the user to reload only when the requested mode differs from the current one.
 """
 
+import contextlib
+import io
 import os
 import types
 import unittest
@@ -199,45 +201,73 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
         cmd.helpers = _StubHelpers()
         cmd.group_check_printed = True
         cmd.device_handles = ["gpu0"]
-        cmd.set_gpu(_Args(gpu="gpu0", memory_partition=requested))
-        return set_calls, logger.last_output("values")
+        captured_stdout = io.StringIO()
+        with contextlib.redirect_stdout(captured_stdout):
+            cmd.set_gpu(_Args(gpu="gpu0", memory_partition=requested))
+        return set_calls, logger.last_output("values"), captured_stdout.getvalue()
 
     def test_current_mode_reports_cancel_without_reload_advice(self):
         # The request cancels a pending change, so there is nothing to reload.
-        set_calls, values = self._set("NPS1", "NPS1")
+        set_calls, values, stdout = self._set("NPS1", "NPS1")
         self.assertEqual(set_calls, [_MODES["NPS1"]])
         self.assertEqual(values["memory_partition"], "NPS1")
         self.assertEqual(values["pending_action"], "NONE")
+        self.assertEqual(stdout, "")
 
     def test_different_mode_defaults_to_reload_advice(self):
         # The driver doesn't report real pending state (true today) -- amdsmi
         # falls back to the historically correct assumption that a reload
         # is needed.
-        set_calls, values = self._set("NPS4", "NPS1")
+        set_calls, values, stdout = self._set("NPS4", "NPS1")
         self.assertEqual(set_calls, [_MODES["NPS4"]])
         self.assertEqual(values["memory_partition"], "NPS4 (pending)")
         self.assertEqual(values["pending_action"], "DRIVER_RELOAD")
+        self.assertIn("modprobe -r amdgpu && sudo modprobe amdgpu", stdout)
+        self.assertNotIn("Reboot the system", stdout)
 
     def test_different_mode_uses_real_pending_action_when_driver_reports_one(self):
-        set_calls, values = self._set("NPS4", "NPS1", post_set_pending_action="SYSTEM_REBOOT")
+        set_calls, values, stdout = self._set(
+            "NPS4", "NPS1", post_set_pending_action="SYSTEM_REBOOT"
+        )
         self.assertEqual(set_calls, [_MODES["NPS4"]])
         self.assertEqual(values["memory_partition"], "NPS4 (pending)")
         self.assertEqual(values["pending_action"], "SYSTEM_REBOOT")
+        self.assertIn("Reboot the system to apply this change.", stdout)
+        self.assertNotIn("modprobe", stdout)
 
     def test_unreadable_current_mode_keeps_reload_advice(self):
-        set_calls, values = self._set("NPS1")
+        set_calls, values, stdout = self._set("NPS1")
         self.assertEqual(set_calls, [_MODES["NPS1"]])
         self.assertEqual(values["memory_partition"], "NPS1 (pending)")
         self.assertEqual(values["pending_action"], "DRIVER_RELOAD")
+        self.assertIn("modprobe -r amdgpu && sudo modprobe amdgpu", stdout)
 
     def test_json_format_mode_string_has_no_pending_suffix(self):
         # The "(pending)" annotation is a human-readable-table convenience;
         # json/csv must report a plain, machine-parseable mode string.
-        _, values = self._set("NPS4", "NPS1", logger_format="json")
+        _, values, stdout = self._set("NPS4", "NPS1", logger_format="json")
         self.assertEqual(values["memory_partition"], "NPS4")
         self.assertEqual(values["pending_action"], "DRIVER_RELOAD")
+        self.assertEqual(stdout, "")
 
     def test_csv_format_mode_string_has_no_pending_suffix(self):
-        _, values = self._set("NPS4", "NPS1", logger_format="csv")
+        _, values, stdout = self._set("NPS4", "NPS1", logger_format="csv")
         self.assertEqual(values["memory_partition"], "NPS4")
         self.assertEqual(values["pending_action"], "DRIVER_RELOAD")
+        self.assertEqual(stdout, "")
+
+    def test_json_format_system_reboot_has_no_extra_stdout(self):
+        # The apply-instructions print is a human-readable convenience; a script
+        # parsing --json must not see it mixed into stdout alongside the JSON.
+        _, values, stdout = self._set(
+            "NPS4", "NPS1", post_set_pending_action="SYSTEM_REBOOT", logger_format="json"
+        )
+        self.assertEqual(values["pending_action"], "SYSTEM_REBOOT")
+        self.assertEqual(stdout, "")
+
+    def test_csv_format_system_reboot_has_no_extra_stdout(self):
+        _, values, stdout = self._set(
+            "NPS4", "NPS1", post_set_pending_action="SYSTEM_REBOOT", logger_format="csv"
+        )
+        self.assertEqual(values["pending_action"], "SYSTEM_REBOOT")
+        self.assertEqual(stdout, "")

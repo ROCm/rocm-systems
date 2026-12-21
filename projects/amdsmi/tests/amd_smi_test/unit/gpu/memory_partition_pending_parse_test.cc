@@ -90,6 +90,53 @@ TEST(GpuUnit, MemoryPartitionPendingParseMalformedSecondLineIsUnexpectedData) {
   EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
 }
 
+// Each of the following changes exactly one token of an otherwise well-formed second line, so
+// each fails only its own specific check -- unlike "some unrelated line" above, which fails
+// several checks at once and would still pass if any one of them were deleted.
+TEST(GpuUnit, MemoryPartitionPendingParseTrailingTokenIsUnexpectedData) {
+  rsmi_memory_partition_type_t pending_mode = RSMI_MEMORY_PARTITION_NPS2;
+  rsmi_memory_partition_pending_action_t pending_action =
+      RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD;
+  std::vector<std::string> lines{"NPS1", "P: NPS2 A: D extra"};
+  EXPECT_EQ(parse_memory_partition_pending(lines, &pending_mode, &pending_action),
+            RSMI_STATUS_UNEXPECTED_DATA);
+  EXPECT_EQ(pending_mode, RSMI_MEMORY_PARTITION_UNKNOWN);
+  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
+}
+
+TEST(GpuUnit, MemoryPartitionPendingParseWrongPendingTagIsUnexpectedData) {
+  rsmi_memory_partition_type_t pending_mode = RSMI_MEMORY_PARTITION_NPS2;
+  rsmi_memory_partition_pending_action_t pending_action =
+      RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD;
+  std::vector<std::string> lines{"NPS1", "X: NPS2 A: D"};
+  EXPECT_EQ(parse_memory_partition_pending(lines, &pending_mode, &pending_action),
+            RSMI_STATUS_UNEXPECTED_DATA);
+  EXPECT_EQ(pending_mode, RSMI_MEMORY_PARTITION_UNKNOWN);
+  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
+}
+
+TEST(GpuUnit, MemoryPartitionPendingParseWrongActionTagIsUnexpectedData) {
+  rsmi_memory_partition_type_t pending_mode = RSMI_MEMORY_PARTITION_NPS2;
+  rsmi_memory_partition_pending_action_t pending_action =
+      RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD;
+  std::vector<std::string> lines{"NPS1", "P: NPS2 X: D"};
+  EXPECT_EQ(parse_memory_partition_pending(lines, &pending_mode, &pending_action),
+            RSMI_STATUS_UNEXPECTED_DATA);
+  EXPECT_EQ(pending_mode, RSMI_MEMORY_PARTITION_UNKNOWN);
+  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
+}
+
+TEST(GpuUnit, MemoryPartitionPendingParseUnknownModeNameIsUnexpectedData) {
+  rsmi_memory_partition_type_t pending_mode = RSMI_MEMORY_PARTITION_NPS2;
+  rsmi_memory_partition_pending_action_t pending_action =
+      RSMI_MEMORY_PARTITION_PENDING_ACTION_DRIVER_RELOAD;
+  std::vector<std::string> lines{"NPS1", "P: NPS3 A: D"};
+  EXPECT_EQ(parse_memory_partition_pending(lines, &pending_mode, &pending_action),
+            RSMI_STATUS_UNEXPECTED_DATA);
+  EXPECT_EQ(pending_mode, RSMI_MEMORY_PARTITION_UNKNOWN);
+  EXPECT_EQ(pending_action, RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
+}
+
 TEST(GpuUnit, MemoryPartitionPendingParseUnrecognizedActionCodeIsUnexpectedData) {
   rsmi_memory_partition_type_t pending_mode = RSMI_MEMORY_PARTITION_UNKNOWN;
   rsmi_memory_partition_pending_action_t pending_action = RSMI_MEMORY_PARTITION_PENDING_ACTION_NONE;
