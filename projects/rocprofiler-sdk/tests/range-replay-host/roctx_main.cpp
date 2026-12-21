@@ -23,8 +23,7 @@
 // Integration correctness test for the function-based ROCTx host range-replay front-end.
 //
 // Verifies on a real GPU workload:
-//  1. Function-based roctxRangePushAReplayable("roctx_solver") / roctxRangePop() replays a
-//  non-idempotent
+//  1. Function-based roctxRangePushA("roctx_solver") / roctxRangePop() replays a non-idempotent
 //     multi-dispatch GPU kernel chain + host-computed feedback + tracked host memory
 //     (roctxTrackHostMemory) identically on every pass.
 //  2. Opted-out "roctx_setup" range before the target does not drop pending host-memory tracking.
@@ -208,7 +207,7 @@ main()
     ++setup_runs;
     roctxRangePop();
 
-    roctxRangePushAReplayable(kRoctxTargetRangeName);
+    roctxRangePushA(kRoctxTargetRangeName);
     {
         if(run_solver_body(d_buf, h_buf, roctx_host_acc, true, roctx_res) != EXIT_SUCCESS)
             return EXIT_FAILURE;

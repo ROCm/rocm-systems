@@ -178,11 +178,9 @@ typedef struct rocprofiler_callback_tracing_range_replay_data_t
     /// measurements describe different inputs.
     ///
     /// @var range_name
-    /// @brief [CONFIG, PASS, CLOSE] Null-terminated ROCTx message passed to
-    /// @c roctxRangePushAReplayable (or to @c roctxRangePushA when a TU opted into
-    /// @c ROCTX_RANGE_REPLAY_ALIAS) when the range was opened through the ROCTx function-call
-    /// front-end, or NULL when opened via @ref rocprofiler_range_replay_begin. Valid for the
-    /// duration of the callback.
+    /// @brief [CONFIG, PASS, CLOSE] Null-terminated ROCTx message passed to @c roctxRangePushA
+    /// when the range was opened through the ROCTx function-call front-end, or NULL when opened
+    /// via @ref rocprofiler_range_replay_begin. Valid for the duration of the callback.
 } rocprofiler_callback_tracing_range_replay_data_t;
 
 /**
@@ -205,10 +203,8 @@ rocprofiler_status_t
 rocprofiler_range_replay_begin(uint64_t range_id) ROCPROFILER_API;
 
 #if !defined(ROCPROFILER_RANGE_REPLAY_NO_HOST_BEGIN_MACRO)
-// Temporary: the macro front-end is planned for removal in favor of the ROCTx function-call
-// front-end (`roctxRangePushAReplayable` / `roctxRangePop` / `roctxTrackHostMemory` in
-// <rocprofiler-sdk-roctx/roctx.h>). Remove this block, the accessor, and the macro's samples and
-// tests together.
+// Temporary: the macro front-end is planned for removal in favor of the roctx function-call
+// front-end. Remove this block, the accessor, and the macro's samples and tests together.
 
 /**
  * @brief Jump buffer used by @ref ROCPROFILER_RANGE_REPLAY_HOST_BEGIN.

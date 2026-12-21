@@ -104,14 +104,14 @@ int
 run_notool_benchmark()
 {
     // Warm up lazy roctx table initialization before timing.
-    roctxRangePushAReplayable("warmup");
+    roctxRangePushA("warmup");
     roctxRangePop();
     rr_roctx_disabled_run_range("warmup", nullptr, nullptr);
 
     const auto t0 = clock_t_steady::now();
     for(int i = 0; i < kPerfFastIters; ++i)
     {
-        roctxRangePushAReplayable("fast_path");
+        roctxRangePushA("fast_path");
         roctxRangePop();
     }
     const auto t1 = clock_t_steady::now();
@@ -225,7 +225,7 @@ run_replay_benchmark()
 
         const auto      rt0 = clock_t_steady::now();
         volatile double p0  = 0.0;
-        roctxRangePushAReplayable(kPerfRoctxName);
+        roctxRangePushA(kPerfRoctxName);
         {
             const auto pt0 = clock_t_steady::now();
             for(int s = 0; s < kPerfDispatches; ++s)

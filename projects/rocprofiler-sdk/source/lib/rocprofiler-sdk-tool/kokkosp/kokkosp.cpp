@@ -23,8 +23,6 @@
 #include "lib/common/environment.hpp"
 
 // Kokkos profiling hooks push and pop in separate C++ callbacks, so siglongjmp replay is invalid.
-// Plain roctxRangePushA is the default (never replayed). Keep this define so a build that also
-// sets ROCTX_RANGE_REPLAY_ALIAS cannot accidentally rebind Push in this connector.
 #define ROCTX_DISABLE_RANGE_REPLAY
 #include <rocprofiler-sdk-roctx/roctx.h>
 

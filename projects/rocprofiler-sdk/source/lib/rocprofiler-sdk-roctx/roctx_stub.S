@@ -29,8 +29,7 @@
 #    define _CET_ENDBR
 #endif
 
-// int roctxRangePushAReplayable(const char* message): explicit host-replay entry (and optional
-// ROCTX_RANGE_REPLAY_ALIAS target for the C name roctxRangePushA)
+// int roctxRangePushAReplayable(const char* message): entry point that roctxRangePushA binds to
 // when built against the replay-aware roctx.h (declared returns_twice). x86-64 SysV ABI.
 //
 // Reads the hidden roctx_range_replay_table_ptr and calls its roctxRangePushAReplayable_fn (at
