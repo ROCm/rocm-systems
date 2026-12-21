@@ -21,8 +21,8 @@ uncovered_allowlisted: 13
 coverage_pct: 97.5
 -->
 
-- Snapshot date: 2026-12-18
-- Snapshot commit: `016379bec4b`
+- Snapshot date: 2026-12-21
+- Snapshot commit: `4aefacdc198`
 - Contract tests: 668
 - Contract domains: 120
 - Declared HIP runtime APIs parsed from `hip_runtime_api.h`: 516
