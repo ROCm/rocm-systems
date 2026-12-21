@@ -8,11 +8,11 @@
 #include "hipfile-warnings.h"
 #include "stats.h"
 
-#include <stdexcept>
 #ifdef AIS_TESTING
-#include <mutex>
+#include <atomic>
 #endif
 #include <concepts>
+#include <stdexcept>
 
 #define HIPFILE_CONTEXT_DEFAULT_IMPL(T, Impl)                                                                \
     template <> struct ContextDefaultImpl<T> : ContextDefaultImplChecked<T, Impl> {}
@@ -40,16 +40,17 @@ template <typename T> struct Context {
     Context &operator=(Context &&)      = delete;
     ~Context()                          = delete;
 #ifdef AIS_TESTING
-    inline static T         *replacement = nullptr;
-    inline static std::mutex m;
+    // The override a test has installed, or null. An atomic, not a mutex, so
+    // that get() stays lock-free on the IO path.
+    inline static std::atomic<T *> replacement{nullptr};
 
     /// @brief Get the context
     /// @return A pointer to the context
     static T *get()
     {
-        std::lock_guard<std::mutex> lock{m};
-        if (replacement)
-            return replacement;
+        if (T * current{replacement.load(std::memory_order_acquire)}) {
+            return current;
+        }
         HIPFILE_WARN_NO_EXIT_DTOR_OFF
         static DefaultImpl standard{};
         HIPFILE_WARN_NO_EXIT_DTOR_ON
@@ -61,20 +62,17 @@ private:
     /// @param _replacement A pointer to the replacement context
     static void override(T *_replacement)
     {
-        std::lock_guard<std::mutex> lock{m};
-        if (replacement) {
+        T *expected{nullptr};
+        if (!replacement.compare_exchange_strong(expected, _replacement)) {
             throw std::runtime_error("A replacement is already set.");
         }
-        replacement = _replacement;
     }
     /// @brief Restore the default context
     static void restore()
     {
-        std::lock_guard<std::mutex> lock{m};
-        if (!replacement) {
+        if (replacement.exchange(nullptr) == nullptr) {
             throw std::runtime_error("No context is available to restore.");
         }
-        replacement = nullptr;
     }
 
     friend struct ContextOverride<T>;

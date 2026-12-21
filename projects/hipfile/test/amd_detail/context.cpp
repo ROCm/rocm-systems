@@ -7,8 +7,12 @@
 #include "hip.h"
 #include "hipfile-warnings.h"
 
+#include <atomic>
 #include <gtest/gtest.h>
 #include <memory>
+#include <stdexcept>
+#include <thread>
+#include <vector>
 
 using namespace hipFile;
 
@@ -54,6 +58,40 @@ TEST(HipFileContext, context_throws_on_second_override)
     ContextOverride<Hip> ho(&hip);
     Hip                  hip2;
     ASSERT_THROW(ContextOverride<Hip> ho2(&hip2), std::runtime_error);
+}
+
+// get() takes no lock, so threads reading the context while a test installs
+// and removes an override must only ever see the default or the override.
+// Runs under the sanitizers.
+TEST(HipFileContext, get_is_safe_during_override_and_restore)
+{
+    Hip *const        default_context{Context<Hip>::get()};
+    Hip               hip;
+    std::atomic<bool> stop{false};
+    std::atomic<bool> only_expected{true};
+
+    std::vector<std::thread> readers{};
+    for (int t{}; t < 4; ++t) {
+        readers.emplace_back([&] {
+            while (!stop.load(std::memory_order_relaxed)) {
+                const Hip *const seen{Context<Hip>::get()};
+                if (seen != default_context && seen != &hip) {
+                    only_expected.store(false, std::memory_order_relaxed);
+                }
+            }
+        });
+    }
+    for (int i{}; i < 1000; ++i) {
+        ContextOverride<Hip> ho(&hip);
+        ASSERT_EQ(&hip, Context<Hip>::get());
+    }
+    stop.store(true, std::memory_order_relaxed);
+    for (auto &reader : readers) {
+        reader.join();
+    }
+
+    EXPECT_TRUE(only_expected.load());
+    EXPECT_EQ(default_context, Context<Hip>::get());
 }
 
 HIPFILE_WARN_NO_GLOBAL_CTOR_ON
