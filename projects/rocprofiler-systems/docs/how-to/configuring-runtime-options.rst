@@ -188,36 +188,8 @@ PAPI components from different namespaces:
    installed with the prefix ``rocprof-sys-`` with
    underscores replaced with hyphens, for example ``papi_avail`` becomes ``rocprof-sys-papi-avail``.
 
-There are two distinct approaches for collecting PAPI-based hardware counters, each with different characteristics and use cases:
-
-1. **Instrumentation-based collection:** Uses function instrumentation system to collect PAPI counters at function entry and exit points. This works with profiling mode via ``ROCPROFSYS_TIMEMORY_COMPONENTS``:
-
-**Example 1: Using ``papi_array`` for a fixed list of events**
-
-.. code-block:: shell
-
-   # Enable profiling mode (required)
-   export ROCPROFSYS_PROFILE=ON
-
-   # Specify papi_array in the timemory component list
-   export ROCPROFSYS_TIMEMORY_COMPONENTS="wall_clock,papi_array"
-
-   # Specify which PAPI events to collect
-   export ROCPROFSYS_PAPI_EVENTS="PAPI_TOT_CYC,PAPI_TOT_INS"
-
-
-**Example 2: Using ``papi_vector`` for dynamically allocated array of events**
-
-.. code-block:: shell
-
-   # Include papi_vector for dynamic event lists
-   export ROCPROFSYS_TIMEMORY_COMPONENTS="wall_clock,papi_vector"
-
-   # Alternative: Use perf event names
-   export ROCPROFSYS_PAPI_EVENTS="perf::INSTRUCTIONS,perf::CACHE-REFERENCES,perf::CACHE-MISSES"
-
-
-2. **Sampling-based collection:** Periodically interrupts program execution to capture hardware counters along with call stack information. This works with the sampling mode.
+``ROCPROFSYS_PAPI_EVENTS`` applies to the PAPI hardware counter service, which
+periodically captures the configured counters while sampling is enabled.
 
 .. code-block:: shell
 
@@ -565,11 +537,7 @@ Generating a default configuration file
    ROCPROFSYS_MEMORY_WIDTH                             = -1
    ROCPROFSYS_NETWORK_INTERFACE                        =
    ROCPROFSYS_NODE_COUNT                               = 0
-   ROCPROFSYS_PAPI_FAIL_ON_ERROR                       = false
    ROCPROFSYS_PAPI_MULTIPLEXING                        = false
-   ROCPROFSYS_PAPI_OVERFLOW                            = 0
-   ROCPROFSYS_PAPI_QUIET                               = false
-   ROCPROFSYS_PAPI_THREADING                           = true
    ROCPROFSYS_PRECISION                                = -1
    ROCPROFSYS_SCIENTIFIC                               = false
    ROCPROFSYS_STRICT_CONFIG                            = true
@@ -637,11 +605,7 @@ Viewing the setting descriptions
    | ROCPROFSYS_OUTPUT_PATH                   | Explicitly specify the output folder... |
    | ROCPROFSYS_OUTPUT_PREFIX                 | Explicitly specify a prefix for all ... |
    | ROCPROFSYS_PAPI_EVENTS                   | PAPI presets and events to collect (... |
-   | ROCPROFSYS_PAPI_FAIL_ON_ERROR            | Configure PAPI errors to trigger a r... |
    | ROCPROFSYS_PAPI_MULTIPLEXING             | Enable multiplexing when using PAPI     |
-   | ROCPROFSYS_PAPI_OVERFLOW                 | Value at which PAPI hw counters trig... |
-   | ROCPROFSYS_PAPI_QUIET                    | Configure suppression of reporting P... |
-   | ROCPROFSYS_PAPI_THREADING                | Enable multithreading support when u... |
    | ROCPROFSYS_PERFETTO_BACKEND              | Specify the perfetto backend to acti... |
    | ROCPROFSYS_PERFETTO_BUFFER_SIZE_KB       | Size of perfetto buffer (in KB)         |
    | ROCPROFSYS_PERFETTO_COMBINE_TRACES       | Combine Perfetto traces. If not expl... |
@@ -718,8 +682,6 @@ Viewing components
    | num_major_page_faults             | Number of page faults serviced that requi... |
    | num_minor_page_faults             | Number of page faults serviced without an... |
    | page_rss                          | Amount of memory allocated in pages of me... |
-   | papi_array<8ul>                   | Fixed-size array of PAPI HW counters.        |
-   | papi_vector                       | Dynamically allocated array of PAPI HW co... |
    | peak_rss                          | Measures changes in the high-water mark f... |
    | perfetto_trace                    | Provides Perfetto Tracing SDK: system pro... |
    | priority_context_switch           | Number of context switch due to higher pr... |

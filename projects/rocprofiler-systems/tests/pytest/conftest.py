@@ -942,12 +942,7 @@ def gpu_unavailable_reason() -> str | None:
 
 
 def annotate_unavailable_reason(rocprof_config: RocprofsysConfig) -> str | None:
-    msg = overflow_unavailable_reason(rocprof_config)
-    if msg is not None:
-        return msg
-    if not rocprof_config.capabilities.papi_availability:
-        return "PAPI not available"
-    return None
+    return overflow_unavailable_reason(rocprof_config)
 
 
 def attach_unavailable_reason(rocprof_config: RocprofsysConfig) -> str | None:
@@ -1917,7 +1912,6 @@ def _build_rocprofsys_config_header() -> list[str]:
         _row("Ptrace scope:", ptrace_scope_str),
         _row("Attach usable:", attach_unavailable_reason(rocprof_config) is None),
         _row("Is inside docker:", rocprof_config.capabilities.is_inside_docker),
-        _row("PAPI available:", cap.papi_availability),
         _row("AI NIC devices:", cap.ai_nic_devices),
         _row("Default NIC:", cap.default_nic),
         *papi_nic_rows,

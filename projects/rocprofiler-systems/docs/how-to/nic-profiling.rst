@@ -68,7 +68,7 @@ Sample configuration parameter settings look like:
 
   ROCPROFSYS_SAMPLING_FREQ=10
   ROCPROFSYS_USE_SAMPLING=ON
-  ROCPROFSYS_TIMEMORY_COMPONENTS=wall_clock papi_array network_stats
+  ROCPROFSYS_TIMEMORY_COMPONENTS=wall_clock network_stats
   ROCPROFSYS_NETWORK_INTERFACE=enp7s0
   ROCPROFSYS_PAPI_EVENTS=net:::enp7s0:tx:byte net:::enp7s0:rx:byte net:::enp7s0:rx:packet net:::enp7s0:tx:packet
   PAPI_NET_REFRESH_LATENCY=100000
@@ -76,7 +76,7 @@ Sample configuration parameter settings look like:
 Details of the configuration parameter settings configured in the example are:
 
 * **Sampling Frequency**: 10 samples per second
-* **TIMEMORY**:  Outputs the summaries for the ``wall_clock``, ``papi_array``, and ``network_stats`` components.
+* **TIMEMORY**:  Outputs the summaries for the ``wall_clock`` and ``network_stats`` components.
 * **Network Interface**: ``enp7s0`` is the predictable network interface device name.
 * **Events for the network device to be sampled**: Bytes transmitted, bytes received, packets transmitted, and packets received.
 * **PAPI_NET_REFRESH_LATENCY**: The shortest latency (in microseconds) with which PAPI updates network statistics. The default value is 1000000 (1s).
@@ -97,7 +97,7 @@ You can save the configuration parameter settings in a configuration file. For e
   ROCPROFSYS_USE_PROCESS_SAMPLING=OFF
   ROCPROFSYS_TIME_OUTPUT=OFF
   ROCPROFSYS_FILE_OUTPUT=ON
-  ROCPROFSYS_TIMEMORY_COMPONENTS=wall_clock papi_array network_stats
+  ROCPROFSYS_TIMEMORY_COMPONENTS=wall_clock network_stats
   ROCPROFSYS_USE_PID=OFF
   ROCPROFSYS_OUTPUT_PREFIX=foo/
   ROCPROFSYS_NETWORK_INTERFACE=enp7s0
