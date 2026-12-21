@@ -128,6 +128,70 @@ struct Module {
   bool closing = false;
 };
 
+// The frozen executable owns the handles. Match its kernel symbols against
+// the original ABI records without assuming enumeration order or invoking
+// another executable lookup from inside the loader's callback.
+struct NativeSymbols {
+  const CoreApiTable &core;
+  hsa_executable_t executable;
+  hsa_agent_t agent;
+  std::vector<EntryBinding> &bindings;
+  std::map<std::string_view, const EntryFacts *> pending;
+  size_t longest_name = 0;
+
+  static hsa_status_t visit(hsa_executable_t executable, hsa_agent_t agent,
+                            hsa_executable_symbol_t symbol, void *data) {
+    NativeSymbols &state = *static_cast<NativeSymbols *>(data);
+    if (executable.handle != state.executable.handle || agent.handle != state.agent.handle ||
+        symbol.handle == 0)
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    const decltype(CoreApiTable::hsa_executable_symbol_get_info_fn) info =
+        state.core.hsa_executable_symbol_get_info_fn;
+    hsa_symbol_kind_t kind = {};
+    hsa_status_t status = info(symbol, HSA_EXECUTABLE_SYMBOL_INFO_TYPE, &kind);
+    if (status != HSA_STATUS_SUCCESS || kind != HSA_SYMBOL_KIND_KERNEL)
+      return status;
+    uint32_t length = 0;
+    status = info(symbol, HSA_EXECUTABLE_SYMBOL_INFO_NAME_LENGTH, &length);
+    if (status != HSA_STATUS_SUCCESS)
+      return status;
+    constexpr std::string_view suffix = ".kd";
+    if (length <= suffix.size() || length > state.longest_name + suffix.size())
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    std::string name(length, '\0');
+    status = info(symbol, HSA_EXECUTABLE_SYMBOL_INFO_NAME, name.data());
+    if (status != HSA_STATUS_SUCCESS)
+      return status;
+    if (!name.ends_with(suffix))
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    name.resize(length - suffix.size());
+    const std::map<std::string_view, const EntryFacts *>::iterator found = state.pending.find(name);
+    if (found == state.pending.end())
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    const EntryFacts &abi = *found->second;
+    state.bindings.push_back({.key = abi.original_descriptor_offset,
+                              .disposition = EntryDisposition::Native,
+                              .binding = abi,
+                              .symbol = symbol,
+                              .facts = {}});
+    state.pending.erase(found);
+    return HSA_STATUS_SUCCESS;
+  }
+
+  bool collect(const std::vector<EntryFacts> &inventory) {
+    if (core.hsa_executable_iterate_agent_symbols_fn == nullptr)
+      return false;
+    for (const EntryFacts &entry : inventory) {
+      longest_name = std::max(longest_name, entry.name.size());
+      if (!pending.emplace(entry.name, &entry).second)
+        return false;
+    }
+    return core.hsa_executable_iterate_agent_symbols_fn(executable, agent, visit, this) ==
+               HSA_STATUS_SUCCESS &&
+           pending.empty();
+  }
+};
+
 // Persistent backing capacity, not a launch's effective report length. A lease
 // prevents reuse/growth until an independent snapshot succeeds (or submit rolls back).
 struct ReportSlot {
@@ -408,7 +472,7 @@ public:
     }
     bool known_identity = false;
     for (const std::shared_ptr<const LoadedNativeImage> &native : native_images_) {
-      if (native->inventory.identity.sha256 == original_digest) {
+      if (native->identity.sha256 == original_digest) {
         known_identity = true;
         if (native->original == *original) {
           module->native_image = native;
@@ -418,7 +482,7 @@ public:
     }
     if (module->native_image) {
       const TargetProfile *profile = target_profile(target);
-      if (profile == nullptr || profile->id != module->native_image->inventory.target) {
+      if (profile == nullptr || profile->id != module->native_image->target) {
         std::lock_guard lock(mutex_);
         return reject_locked("known native image does not match the actual GPU agent");
       }
@@ -450,8 +514,8 @@ public:
           std::lock_guard lock(mutex_);
           return reject_locked(artifact_diagnostic.message());
         }
-        module->native_image = std::make_shared<const LoadedNativeImage>(
-            LoadedNativeImage{.inventory = std::move(inventory.value()), .original = *original});
+        module->native_image =
+            std::make_shared<const LoadedNativeImage>(std::move(inventory.value()), *original);
         native_images_.push_back(module->native_image);
         util::Logger::warn("ConSan image is outside provided_application_images: executing "
                            "the exact original natively without analysis coverage");
@@ -538,34 +602,53 @@ public:
     std::set<uint64_t> symbols;
     bool valid = true;
     std::string mismatch = "loaded HSA symbols/resources do not match complete image facts";
-    const std::vector<ImageEntryFacts> &inventory =
-        module->facts ? module->facts->entries : module->native_image->inventory.entries;
     const std::vector<uint8_t> &original =
         module->capture ? module->capture->original : module->native_image->original;
-    for (const ImageEntryFacts &entry : inventory) {
-      EntryBinding binding = {.key = entry.key,
-                              .disposition = entry.disposition,
-                              .binding = entry.binding,
-                              .symbol = {},
-                              .kernel_object = 0,
-                              .kernarg_alignment = 0,
-                              .dynamic_callstack = false,
-                              .original_kernarg_hint = 0,
-                              .facts = {}};
+    const size_t expected = module->native_image ? module->native_image->bindings.size()
+                                                 : module->facts->entries.size();
+    bindings.reserve(expected);
+    if (module->native_image) {
+      NativeSymbols native = {.core = core_,
+                              .executable = executable,
+                              .agent = module->agent,
+                              .bindings = bindings,
+                              .pending = {}};
+      if (!native.collect(module->native_image->bindings)) {
+        std::lock_guard lock(mutex_);
+        return reject_locked(
+            "frozen native kernel symbols do not match the original ABI inventory");
+      }
+    } else {
+      // An artifact owns the selection and all native siblings. Preserve its
+      // exact entry keys and manifests even when a sibling runs unmodified.
+      for (const ImageEntryFacts &entry : module->facts->entries) {
+        EntryBinding binding = {.key = entry.key,
+                                .disposition = entry.disposition,
+                                .binding = entry.binding,
+                                .facts = {}};
+        if (entry.selected)
+          binding.facts = std::shared_ptr<const Manifest>(module->facts, &*entry.selected);
+        bindings.push_back(std::move(binding));
+      }
+    }
+    for (EntryBinding &binding : bindings) {
+      const EntryFacts &abi = binding.binding;
       // The verified descriptor's zero hint is observable through ROCR even
       // when metadata gives a nonzero effective argument extent. Retain both:
       // the hint is the HSA query contract, the extent bounds argument access.
       constexpr size_t kHintOffset = offsetof(rocjitsu::amdhsa::kernel_descriptor_t, kernarg_size);
-      if (entry.key > original.size() ||
-          original.size() - entry.key < kHintOffset + sizeof(uint32_t)) {
+      if (binding.key > original.size() ||
+          original.size() - binding.key < kHintOffset + sizeof(uint32_t)) {
         valid = false;
         break;
       }
       binding.original_kernarg_hint =
-          *wire::read_u32(original, static_cast<size_t>(entry.key) + kHintOffset);
-      const std::string symbol = entry.binding.name + ".kd";
-      status = core_.hsa_executable_get_symbol_by_name_fn(executable, symbol.c_str(),
-                                                          &module->agent, &binding.symbol);
+          *wire::read_u32(original, static_cast<size_t>(binding.key) + kHintOffset);
+      if (!module->native_image) {
+        const std::string symbol = abi.name + ".kd";
+        status = core_.hsa_executable_get_symbol_by_name_fn(executable, symbol.c_str(),
+                                                            &module->agent, &binding.symbol);
+      }
       uint32_t kernarg = 0, group = 0, private_bytes = 0;
       if (status == HSA_STATUS_SUCCESS) {
         status = core_.hsa_executable_symbol_get_info_fn(
@@ -588,16 +671,15 @@ public:
         status = core_.hsa_executable_symbol_get_info_fn(
             binding.symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_PRIVATE_SEGMENT_SIZE, &private_bytes);
       }
-      if (status == HSA_STATUS_SUCCESS && entry.disposition == EntryDisposition::Native) {
+      if (status == HSA_STATUS_SUCCESS && binding.disposition == EntryDisposition::Native) {
         status = core_.hsa_executable_symbol_get_info_fn(
             binding.symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_DYNAMIC_CALLSTACK,
             &binding.dynamic_callstack);
       }
       uint32_t expected_kernarg = binding.original_kernarg_hint;
-      if (entry.selected) {
-        binding.facts = std::shared_ptr<const Manifest>(module->facts, &*entry.selected);
+      if (binding.facts) {
         const std::optional<rocjitsu::KernargExtensionLayout> wrapper =
-            rocjitsu::make_kernarg_extension_layout(entry.binding.original_kernarg_bytes,
+            rocjitsu::make_kernarg_extension_layout(abi.original_kernarg_bytes,
                                                     kContextPointerPayloads);
         if (!wrapper) {
           valid = false;
@@ -609,29 +691,24 @@ public:
           binding.kernel_object == 0 || !objects.insert(binding.kernel_object).second ||
           !symbols.insert(binding.symbol.handle).second || kernarg != expected_kernarg ||
           !std::has_single_bit(binding.kernarg_alignment) || binding.kernarg_alignment < 8 ||
-          group != entry.binding.prepared_group_bytes ||
-          private_bytes != entry.binding.prepared_private_bytes) {
-        mismatch += " for " + entry.binding.name +
-                    " (status=" + std::to_string(static_cast<uint32_t>(status)) +
-                    ", kernarg=" + std::to_string(kernarg) + "/" +
-                    std::to_string(expected_kernarg) +
-                    ", alignment=" + std::to_string(binding.kernarg_alignment) +
-                    ", group=" + std::to_string(group) + "/" +
-                    std::to_string(entry.binding.prepared_group_bytes) +
-                    ", private=" + std::to_string(private_bytes) + "/" +
-                    std::to_string(entry.binding.prepared_private_bytes) + ")";
+          group != abi.prepared_group_bytes || private_bytes != abi.prepared_private_bytes) {
+        mismatch +=
+            " for " + abi.name + " (status=" + std::to_string(static_cast<uint32_t>(status)) +
+            ", kernarg=" + std::to_string(kernarg) + "/" + std::to_string(expected_kernarg) +
+            ", alignment=" + std::to_string(binding.kernarg_alignment) +
+            ", group=" + std::to_string(group) + "/" + std::to_string(abi.prepared_group_bytes) +
+            ", private=" + std::to_string(private_bytes) + "/" +
+            std::to_string(abi.prepared_private_bytes) + ")";
         valid = false;
         break;
       }
-      binding.kernarg_alignment =
-          std::max(binding.kernarg_alignment, entry.binding.kernarg_alignment);
-      bindings.push_back(std::move(binding));
+      binding.kernarg_alignment = std::max(binding.kernarg_alignment, abi.kernarg_alignment);
     }
     std::lock_guard lock(mutex_);
     // Queries call external HSA functions, so lifetime admission is rechecked.
     if (closed_ || status_ != RuntimeStatus::Success || find_module_locked(executable) != module)
       return reject_locked("freeze admission ended during HSA symbol queries");
-    if (!valid || bindings.size() != inventory.size())
+    if (!valid || bindings.size() != expected)
       return reject_locked(mismatch);
     const auto collides = [&](const std::shared_ptr<Module> &other) {
       return other != module && std::ranges::any_of(other->entries, [&](const EntryBinding &entry) {
@@ -645,6 +722,9 @@ public:
     if (module->capture && !module->capture->started && !start_locked(*module->capture)) {
       return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
     }
+    if (module->native_image)
+      statistics_.max_native_enumerated_kernels =
+          std::max<uint64_t>(statistics_.max_native_enumerated_kernels, bindings.size());
     module->entries = std::move(bindings);
     return HSA_STATUS_SUCCESS;
   }
@@ -2404,8 +2484,8 @@ bool install(HsaApiTable *table, const char *catalog_path) {
         diagnostic(catalog_diagnostic.message());
         return false;
       }
-      if (original.value().inventory.identity != specification.original ||
-          original.value().inventory.target != specification.target) {
+      if (original.value().identity != specification.original ||
+          original.value().target != specification.target) {
         diagnostic("application catalog original identity or target differs");
         return false;
       }
@@ -2468,10 +2548,10 @@ bool install(HsaApiTable *table, const char *catalog_path) {
       }
       const uint64_t bytes = loaded.value().original.size();
       if (bytes > ContractLimits{}.image_bytes - total_bytes ||
-          std::ranges::any_of(
-              native_images, [&](const std::shared_ptr<const LoadedNativeImage> &image) {
-                return image->inventory.identity == loaded.value().inventory.identity;
-              })) {
+          std::ranges::any_of(native_images,
+                              [&](const std::shared_ptr<const LoadedNativeImage> &image) {
+                                return image->identity == loaded.value().identity;
+                              })) {
         diagnostic("native images are duplicate or exceed their aggregate byte budget");
         return false;
       }

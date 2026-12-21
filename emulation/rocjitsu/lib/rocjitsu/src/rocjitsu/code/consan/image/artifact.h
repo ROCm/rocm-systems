@@ -26,8 +26,15 @@ struct NativeImageInventory {
   std::vector<ImageEntryFacts> entries;
 };
 
+/// @brief Keep original bytes and the dispatch ABI across executable loads.
+/// @details A native-only module has no per-kernel manifest, code ranges or
+/// detector evidence. These belong to the preparation and artifact paths.
 struct LoadedNativeImage {
-  NativeImageInventory inventory;
+  LoadedNativeImage(NativeImageInventory inventory, std::vector<uint8_t> bytes);
+
+  ImageIdentity identity;
+  uint32_t target;
+  std::vector<EntryFacts> bindings;
   std::vector<uint8_t> original;
 };
 

@@ -408,6 +408,13 @@ FailureOr<std::vector<uint8_t>> read(const std::filesystem::path &path, uint64_t
 }
 } // namespace
 
+LoadedNativeImage::LoadedNativeImage(NativeImageInventory inventory, std::vector<uint8_t> bytes)
+    : identity(inventory.identity), target(inventory.target), original(std::move(bytes)) {
+  bindings.reserve(inventory.entries.size());
+  for (ImageEntryFacts &entry : inventory.entries)
+    bindings.push_back(std::move(entry.binding));
+}
+
 FailureOr<LoadedNativeImage> load_native_image(const std::filesystem::path &path,
                                                util::DiagnosticEmitter diagnostic) {
   FailureOr<std::vector<uint8_t>> original = read(path, ContractLimits{}.image_bytes, diagnostic);
@@ -425,8 +432,7 @@ FailureOr<LoadedNativeImage> load_native_image(const std::filesystem::path &path
   if (inventory.failed()) {
     return Result::failure();
   }
-  return LoadedNativeImage{.inventory = std::move(inventory.value()),
-                           .original = std::move(original.value())};
+  return LoadedNativeImage(std::move(inventory.value()), std::move(original.value()));
 }
 
 namespace {
