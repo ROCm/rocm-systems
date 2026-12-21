@@ -36,6 +36,7 @@
 #include <signal.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -109,9 +110,20 @@ get_background_thread()
     static auto*& _v = rocprofiler::common::static_object<BackgroundThread>::construct();
     return _v;
 }
+
+auto&
+get_hsa_interception_active()
+{
+    static auto value = std::atomic<bool>{false};
+    return value;
+}
 }  // namespace
 
 ROCPROFILER_EXTERN_C_INIT
+
+int
+rocprofiler_attach_initialize(rocprofiler_register_library_api_table_func_t register_functor)
+    ROCPROFILER_PUBLIC_API;
 
 int
 rocprofiler_attach_set_api_table(const char* name,
@@ -123,6 +135,49 @@ rocprofiler_attach_set_api_table(const char* name,
     ROCPROFILER_PUBLIC_API;
 
 int
+rocprofiler_attach_initialize(rocprofiler_register_library_api_table_func_t register_functor)
+{
+    rocprofiler::common::init_logging("ROCPROFILER_ATTACH");
+
+    static auto init_once   = std::once_flag{};
+    static auto init_status = int{0};
+    std::call_once(init_once, [register_functor]() {
+        rocprofiler::attach::dispatch_table_init();
+
+        if(register_functor)
+        {
+            auto library_id    = rocprofiler_register_library_indentifier_t{};
+            auto attach_tables = std::array<void*, 1>{rocprofiler::attach::get_dispatch_table()};
+            init_status        = register_functor("rocattach",
+                                           nullptr,
+                                           ROCPROFILER_ATTACH_VERSION,
+                                           attach_tables.data(),
+                                           attach_tables.size(),
+                                           &library_id);
+        }
+
+        if(init_status == 0) get_background_thread()->start();
+    });
+
+    return init_status;
+}
+
+int
+rocprofiler_attach_initialize_hsa_interception(HsaApiTable* hsa_api_table)
+{
+    if(hsa_api_table == nullptr) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+
+    static auto hsa_init_once = std::once_flag{};
+    std::call_once(hsa_init_once, [hsa_api_table]() {
+        rocprofiler::attach::queue_registration_init(hsa_api_table);
+        rocprofiler::attach::code_object_registration_init(hsa_api_table);
+        get_hsa_interception_active().store(true, std::memory_order_release);
+    });
+
+    return ROCPROFILER_STATUS_SUCCESS;
+}
+
+int
 rocprofiler_attach_set_api_table(const char* name,
                                  uint64_t /*lib_version*/,
                                  uint64_t /*lib_instance*/,
@@ -130,9 +185,8 @@ rocprofiler_attach_set_api_table(const char* name,
                                  uint64_t                                      num_tables,
                                  rocprofiler_register_library_api_table_func_t register_functor)
 {
-    rocprofiler::common::init_logging("ROCPROFILER_ATTACH");
-
-    get_background_thread()->start();
+    auto status = rocprofiler_attach_initialize(register_functor);
+    if(status != 0) return status;
 
     ROCP_TRACE << "rocprofiler_attach_set_api_table called for api " << name;
 
@@ -142,36 +196,26 @@ rocprofiler_attach_set_api_table(const char* name,
         return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
     }
 
-    ROCP_ERROR_IF(num_tables > 1) << "rocprofiler expected HSA library to pass 1 API table, not "
-                                  << num_tables;
-
-    auto* hsa_api_table = static_cast<HsaApiTable*>(tables[0]);
-
-    rocprofiler::attach::dispatch_table_init();
-
-    if(register_functor)
+    if(tables == nullptr || num_tables != 1 || tables[0] == nullptr)
     {
-        auto library_id    = rocprofiler_register_library_indentifier_t{};
-        auto attach_tables = std::array<void*, 1>{rocprofiler::attach::get_dispatch_table()};
-        register_functor("rocattach",
-                         nullptr,
-                         ROCPROFILER_ATTACH_VERSION,
-                         attach_tables.data(),
-                         attach_tables.size(),
-                         &library_id);
+        ROCP_ERROR << "rocprofiler expected HSA library to pass exactly 1 API table, not "
+                   << num_tables;
+        return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
     }
 
-    // Initialize all registration services in attach
-    rocprofiler::attach::queue_registration_init(hsa_api_table);
-    rocprofiler::attach::code_object_registration_init(hsa_api_table);
-
-    return ROCPROFILER_STATUS_SUCCESS;
+    return rocprofiler_attach_initialize_hsa_interception(static_cast<HsaApiTable*>(tables[0]));
 }
 
 int
 rocprofiler_attach_get_version()
 {
     return ROCPROFILER_VERSION;
+}
+
+int
+rocprofiler_attach_is_hsa_interception_active()
+{
+    return get_hsa_interception_active().load(std::memory_order_acquire) ? 1 : 0;
 }
 
 ROCPROFILER_EXTERN_C_FINI

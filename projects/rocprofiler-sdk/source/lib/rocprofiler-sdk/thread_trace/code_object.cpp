@@ -187,7 +187,7 @@ initialize(HsaApiTable* table)
 {
     auto& core_table = *table->core_;
 
-    if(*(get_attach_table()))
+    if(rocprofiler_attach_table_owns_hsa_interception(*(get_attach_table())))
     {
         // If attach table is available, use it to iterate existing code objects
         // and register for new ones instead of hooking freeze/destroy
@@ -210,9 +210,8 @@ initialize(HsaApiTable* table)
 void
 initialize(RocAttachDispatchTable* attach_table)
 {
-    ROCP_ERROR_IF(get_freeze_function())
-        << "Thread trace code object module was initialized before attach table was provided. "
-           "Future HSA code objects may not be instrumented correctly.";
+    ROCP_INFO_IF(get_freeze_function())
+        << "Adding attachment support to initialized thread trace code object tracking";
     *(get_attach_table()) = attach_table;
 }
 

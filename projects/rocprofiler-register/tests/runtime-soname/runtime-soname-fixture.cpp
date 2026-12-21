@@ -47,6 +47,26 @@ rocprofiler_set_api_table(const char*, uint64_t, uint64_t, void**, uint64_t)
 using register_api_table_func_t = decltype(&rocprofiler_register_library_api_table);
 
 extern "C" {
+int rocprofiler_attach_initialize(register_api_table_func_t)
+    ROCPROFILER_REGISTER_TEST_PUBLIC_API;
+
+int
+rocprofiler_attach_initialize(register_api_table_func_t register_functor)
+{
+    if(register_functor == nullptr) return 1;
+
+    static auto initialized = false;
+    if(initialized) return 0;
+
+    auto        library_id      = rocprofiler_register_library_indentifier_t{};
+    static auto attach_table    = uint64_t{};
+    void*       attach_tables[] = { &attach_table };
+    auto        status =
+        register_functor("rocattach", nullptr, 1, attach_tables, 1, &library_id);
+    initialized = (status == ROCP_REG_SUCCESS);
+    return status;
+}
+
 int
 rocprofiler_attach_set_api_table(const char*,
                                  uint64_t,
