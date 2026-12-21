@@ -4342,12 +4342,15 @@ amdsmi_status_t amdsmi_get_gpu_memory_partition_config(amdsmi_processor_handle p
     // rsmi_memory_partition_pending_action_t and amdsmi_memory_partition_pending_action_t
     // share the same numeric values (NONE=0, DRIVER_RELOAD=1, SYSTEM_REBOOT=2).
     config->pending_action = static_cast<uint32_t>(pending_action);
-  } else if (status_pending != AMDSMI_STATUS_NOT_SUPPORTED && status == AMDSMI_STATUS_SUCCESS) {
+  } else if (status_pending != AMDSMI_STATUS_NOT_SUPPORTED) {
     // NOT_SUPPORTED just means this device/driver has no pending-state capability -
     // defaults already cover that. Anything else (e.g. a genuine sysfs read
-    // failure) must surface to the caller instead of silently collapsing into
-    // the same UNKNOWN/NONE defaults.
-    status = status_pending;
+    // failure) is logged but left best-effort, matching how a malformed pending
+    // line is handled one layer down: failing the whole call here would also
+    // lose the current mode and caps already read above.
+    ss << __PRETTY_FUNCTION__ << " | WARNING: rsmi_dev_memory_partition_pending_get() failed: "
+       << smi_amdgpu_get_status_string(status_pending, false) << "; treating as no pending change";
+    LOG_WARN(ss);
   }
 
   // Add memory partition capabilities here
