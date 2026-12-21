@@ -1353,3 +1353,201 @@ HIP_TEMPLATE_TEST_CASE(Unit_fp8_underflow_to_zero_host, float, double) {
     REQUIRE(cvt(above, __HIP_SATFINITE, f.interp) == 0x01);
   }
 }
+
+/*
+ * The two fixes above on the device. cast_to_f8 is a host and device function: the double
+ * conversion uses it on every GPU, the float conversion only where the GPU has no hardware FP8
+ * conversion (HIP_FP8_CVT_FAST_PATH is 0). The inputs of Unit_fp8_nosat_round_to_max_host and
+ * Unit_fp8_underflow_to_zero_host are converted on the device and every result must equal the
+ * host result, which those tests check. A format the device does not support, or a float
+ * conversion done in hardware, is not checked.
+ */
+namespace {
+constexpr int kFp8NotChecked = -1;
+
+template <typename T> __device__ bool fp8_cast_to_f8_on_device(__hip_fp8_interpretation_t interp) {
+  (void)interp;
+#if HIP_FP8_CVT_FAST_PATH
+  if constexpr (std::is_same<T, float>::value) {
+    return false;  // hardware conversion
+  }
+#endif
+#if !HIP_FP8_TYPE_OCP
+  if (interp == __HIP_E4M3 || interp == __HIP_E5M2) {
+    return false;
+  }
+#endif
+#if !HIP_FP8_TYPE_FNUZ
+  if (interp == __HIP_E4M3_FNUZ || interp == __HIP_E5M2_FNUZ) {
+    return false;
+  }
+#endif
+  return true;
+}
+
+template <typename T> __global__ void fp8_cvt_on_device(const T* in, size_t n,
+                                                        __hip_fp8_interpretation_t interp,
+                                                        int* nosat, int* satfinite) {
+  const size_t i = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x;
+  if (i >= n) {
+    return;
+  }
+  if (!fp8_cast_to_f8_on_device<T>(interp)) {
+    nosat[i] = satfinite[i] = kFp8NotChecked;
+    return;
+  }
+  if constexpr (std::is_same<T, float>::value) {
+    nosat[i] = __hip_cvt_float_to_fp8(in[i], __HIP_NOSAT, interp);
+    satfinite[i] = __hip_cvt_float_to_fp8(in[i], __HIP_SATFINITE, interp);
+  } else {
+    nosat[i] = __hip_cvt_double_to_fp8(in[i], __HIP_NOSAT, interp);
+    satfinite[i] = __hip_cvt_double_to_fp8(in[i], __HIP_SATFINITE, interp);
+  }
+}
+}  // namespace
+
+HIP_TEMPLATE_TEST_CASE(Unit_fp8_nosat_and_underflow_device, float, double) {
+  struct Format {
+    const char* name;
+    __hip_fp8_interpretation_t interp;
+    TestType max;       // largest finite value
+    TestType half_ulp;  // half the spacing below max
+    int min_subnormal_exp;
+  };
+  const Format formats[] = {
+      {"e4m3", __HIP_E4M3, 448, 16, -9},
+      {"e5m2", __HIP_E5M2, 57344, 4096, -16},
+      {"e4m3_fnuz", __HIP_E4M3_FNUZ, 240, 8, -10},
+      {"e5m2_fnuz", __HIP_E5M2_FNUZ, 57344, 4096, -17},
+  };
+
+  auto cvt = [](TestType v, __hip_saturation_t sat, __hip_fp8_interpretation_t interp) -> int {
+    if constexpr (std::is_same<TestType, float>::value) {
+      return __hip_cvt_float_to_fp8(v, sat, interp);
+    } else {
+      return __hip_cvt_double_to_fp8(v, sat, interp);
+    }
+  };
+
+  size_t checked = 0;
+  for (const auto& f : formats) {
+    // The values from the issues
+    std::vector<TestType> vals = {449, 460, 470, 60000, 241};
+    for (unsigned int bits : {0x17000001u, 0x17800000u, 0x18000000u, 0x18800000u}) {
+      float x;
+      std::memcpy(&x, &bits, sizeof(x));
+      vals.push_back(x);
+    }
+
+    // (max, max + half_ulp]: every float, a dense sample of doubles; and a few values above it
+    const TestType boundary = f.max + f.half_ulp;
+    const TestType end = f.max + 2 * f.half_ulp;
+    if constexpr (std::is_same<TestType, float>::value) {
+      for (float v = std::nextafter(f.max, end); v <= boundary; v = std::nextafter(v, end)) {
+        vals.push_back(v);
+      }
+    } else {
+      const double step = f.half_ulp / 65536;
+      for (double v = f.max + step; v <= boundary; v += step) {
+        vals.push_back(v);
+      }
+      vals.push_back(boundary);
+    }
+    for (TestType v : {f.max, boundary}) {
+      vals.push_back(std::nextafter(v, TestType(0)));
+      vals.push_back(std::nextafter(v, 2 * end));
+    }
+    vals.push_back(boundary + f.half_ulp / 2);
+    vals.push_back(end);
+
+    // below half the smallest subnormal: every binade, the subnormals of TestType, and the tie
+    const TestType eps = std::numeric_limits<TestType>::epsilon();
+    const TestType denorm_min = std::numeric_limits<TestType>::denorm_min();
+    const TestType norm_min = std::numeric_limits<TestType>::min();
+    for (TestType v : {denorm_min, 3 * denorm_min, norm_min - denorm_min, norm_min / 2}) {
+      vals.push_back(v);
+    }
+    for (int e = std::numeric_limits<TestType>::min_exponent - 1; e < f.min_subnormal_exp - 1;
+         ++e) {
+      for (TestType m : {TestType(1), 1 + eps, TestType(1.5), 2 - eps}) {
+        vals.push_back(std::ldexp(m, e));
+      }
+    }
+    const TestType half_min_subnormal = std::ldexp(TestType(1), f.min_subnormal_exp - 1);
+    vals.push_back(half_min_subnormal);
+    vals.push_back(std::nextafter(half_min_subnormal, TestType(1)));
+
+    const size_t positive = vals.size();
+    for (size_t i = 0; i < positive; ++i) {
+      vals.push_back(-vals[i]);
+    }
+
+    const size_t n = vals.size();
+    TestType* in_d;
+    int* nosat_d;
+    int* satfinite_d;
+    HIP_CHECK(hipMalloc(&in_d, sizeof(TestType) * n));
+    HIP_CHECK(hipMalloc(&nosat_d, sizeof(int) * n));
+    HIP_CHECK(hipMalloc(&satfinite_d, sizeof(int) * n));
+    HIP_CHECK(hipMemcpy(in_d, vals.data(), sizeof(TestType) * n, hipMemcpyHostToDevice));
+    const unsigned int threads = 256;
+    const unsigned int blocks = static_cast<unsigned int>((n + threads - 1) / threads);
+    fp8_cvt_on_device<TestType><<<blocks, threads>>>(in_d, n, f.interp, nosat_d, satfinite_d);
+    HIP_CHECK(hipGetLastError());
+    std::vector<int> nosat(n), satfinite(n);
+    HIP_CHECK(hipMemcpy(nosat.data(), nosat_d, sizeof(int) * n, hipMemcpyDeviceToHost));
+    HIP_CHECK(hipMemcpy(satfinite.data(), satfinite_d, sizeof(int) * n, hipMemcpyDeviceToHost));
+    HIP_CHECK(hipFree(in_d));
+    HIP_CHECK(hipFree(nosat_d));
+    HIP_CHECK(hipFree(satfinite_d));
+
+    if (nosat[0] == kFp8NotChecked) {
+      UNSCOPED_INFO(f.name << ": not converted through cast_to_f8 on this device, not checked");
+      continue;
+    }
+    for (size_t i = 0; i < n; ++i) {
+      const int host_nosat = cvt(vals[i], __HIP_NOSAT, f.interp);
+      const int host_satfinite = cvt(vals[i], __HIP_SATFINITE, f.interp);
+      // one assertion per mismatch keeps this dense sweep fast
+      if (nosat[i] != host_nosat || satfinite[i] != host_satfinite) {
+        INFO(f.name << " input " << std::hexfloat << vals[i]);
+        REQUIRE(nosat[i] == host_nosat);
+        REQUIRE(satfinite[i] == host_satfinite);
+      }
+    }
+    // the values from the issues, with the codes the host tests expect
+    struct Expected {
+      __hip_fp8_interpretation_t interp;
+      size_t index;
+      bool nosat;
+      int code;
+    };
+    const Expected issue[] = {
+        {__HIP_E4M3, 0, true, 0x7e},
+        {__HIP_E4M3, 1, true, 0x7e},
+        {__HIP_E4M3, 2, true, 0x7f},
+        {__HIP_E5M2, 3, true, 0x7b},
+        {__HIP_E4M3_FNUZ, 4, true, 0x7f},
+        {__HIP_E5M2, 5, false, 0x00},
+        {__HIP_E5M2, 6, false, 0x00},
+        {__HIP_E5M2, 7, false, 0x00},
+        {__HIP_E5M2, 8, false, 0x00},
+        {__HIP_E5M2, positive + 5, false, 0x80},
+        {__HIP_E5M2, positive + 6, false, 0x80},
+        {__HIP_E5M2, positive + 7, false, 0x80},
+        {__HIP_E5M2, positive + 8, false, 0x80},
+    };
+    for (const auto& e : issue) {
+      if (e.interp == f.interp) {
+        INFO(f.name << " input " << std::hexfloat << vals[e.index]);
+        REQUIRE((e.nosat ? nosat[e.index] : satfinite[e.index]) == e.code);
+      }
+    }
+    checked += n;
+  }
+  if constexpr (std::is_same<TestType, double>::value) {
+    REQUIRE(checked > 0);  // the double conversion always uses cast_to_f8
+  } else if (checked == 0) {
+    HIP_SKIP_TEST("the float conversion is done in hardware on this device");
+  }
+}

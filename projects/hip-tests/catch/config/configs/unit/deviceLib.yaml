@@ -354,6 +354,9 @@ deviceLib:
   Unit_fp8_underflow_to_zero_host:
     <<: *level_default
     tags: [types, P0]
+  Unit_fp8_nosat_and_underflow_device:
+    <<: *level_default
+    tags: [types, P0]
   Unit__hip_cvt_bfloat16raw_to_e8m0:
     <<: *level_default
     tags: [types]
