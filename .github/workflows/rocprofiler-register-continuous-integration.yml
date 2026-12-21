@@ -105,7 +105,7 @@ jobs:
       credentials:
         username: ${{ secrets.ROCPROFILER_AZURE_CI_USER }}
         password: ${{ secrets.ROCPROFILER_AZURE_CI_PASS }}
-      options: --privileged --cap-add=SYS_PTRACE --security-opt seccomp=unconfined
+      options: --device /dev/kfd --device /dev/dri --cap-add SYS_PTRACE --cap-add PERFMON --security-opt seccomp=unconfined
 
     env:
       BUILD_TYPE: RelWithDebInfo

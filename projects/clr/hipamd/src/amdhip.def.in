@@ -546,6 +546,7 @@ hipExtSetLoggingParams
 hipMemSetMemPool
 hipMemGetMemPool
 hipMipmappedArrayGetMemoryRequirements
+hipArrayGetMemoryRequirements
 hipKernelGetAttribute
 hipKernelSetAttribute
 hipKernelSetAttributeForDevice
@@ -578,4 +579,5 @@ hipGraphNodeGetLocalId
 hipGraphNodeGetToolsId
 hipGraphGetId
 hipGraphExecGetId
+hipGraphNodeGetParams
 @HSA_EXPORTS@

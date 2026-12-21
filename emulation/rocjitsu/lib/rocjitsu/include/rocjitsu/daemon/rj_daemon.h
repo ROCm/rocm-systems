@@ -54,7 +54,14 @@ enum { RJ_DAEMON_FABRIC_TRACE_MAX_CAPACITY = 200000u };
 /// socket is bound and listening and the engine and accept threads have
 /// started. The caller owns the returned handle and must eventually pass it to
 /// rj_daemon_stop. An abandoned socket is recovered, while a live socket or
-/// non-socket path is never removed.
+/// non-socket path is never removed. Failure to create the daemon-owned engine
+/// or accept thread is fatal.
+///
+/// On Linux, a native host must keep descriptors 0 through 2 open from
+/// startup through rj_daemon_stop. A vacant slot on the server can cause
+/// a client allocation to return -EBUSY. To retire a readiness pipe in
+/// one of these slots, use dup2 to replace it with an open /dev/null
+/// descriptor before closing the saved pipe end.
 ///
 /// @param[in] json VM JSON configuration string.
 /// @param[in] socket_path Filesystem path for the Unix domain socket.
@@ -63,7 +70,8 @@ enum { RJ_DAEMON_FABRIC_TRACE_MAX_CAPACITY = 200000u };
 /// @retval ROCJITSU_STATUS_INVALID_ARGUMENT A required argument is NULL, the
 /// JSON configuration is invalid, or the socket path cannot be represented by
 /// sockaddr_un.
-/// @retval ROCJITSU_STATUS_OUT_OF_RESOURCES Allocation or thread creation failed.
+/// @retval ROCJITSU_STATUS_OUT_OF_RESOURCES A VM initialization or socket setup
+/// step reported resource exhaustion.
 /// @retval ROCJITSU_STATUS_ERROR Socket setup or VM initialization failed.
 RJ_API_EXPORT rj_status_t rj_daemon_start(const char *json, const char *socket_path,
                                           rj_daemon_t **daemon);
@@ -71,6 +79,8 @@ RJ_API_EXPORT rj_status_t rj_daemon_start(const char *json, const char *socket_p
 /// @brief Start a daemon with explicit optional diagnostics.
 /// @details NULL options have the same behavior as rj_daemon_start. Unknown
 /// flags and a mismatched struct_size are rejected before VM construction.
+/// As for rj_daemon_start, native Linux hosts must keep descriptors 0
+/// through 2 open from startup through rj_daemon_stop.
 RJ_API_EXPORT rj_status_t rj_daemon_start_with_options(const char *json, const char *socket_path,
                                                        const rj_daemon_options_t *options,
                                                        rj_daemon_t **daemon);

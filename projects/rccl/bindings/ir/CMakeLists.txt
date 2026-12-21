@@ -61,10 +61,17 @@ set(WRAPPER_HEADER ${INCLUDEDIR}/nccl_device_wrapper.h)
 ##### Build configuration #####
 # Default GPU architecture for the bitcode artifact. Override via:
 #     cmake -DNCCL_EMIT_LLVM_IR=ON -DBITCODE_LIB_ARCH=gfx942 ...
-# IR_ARCH (NCCL's unified IR architecture option) is accepted as an alias, as in the Makefile.
-if(DEFINED IR_ARCH AND NOT DEFINED CACHE{BITCODE_LIB_ARCH})
-  set(BITCODE_LIB_ARCH "${IR_ARCH}" CACHE STRING
-      "AMDGPU architecture for the LLVM bitcode (e.g. gfx942, gfx950)")
+# IR_ARCH (NCCL's unified IR architecture option) is accepted as an alias.
+# Unset after use so a later -DIR_ARCH applies even when BITCODE_LIB_ARCH is cached.
+if(DEFINED IR_ARCH)
+  if(NOT IR_ARCH STREQUAL "")
+    if(DEFINED CACHE{BITCODE_LIB_ARCH} AND NOT BITCODE_LIB_ARCH STREQUAL IR_ARCH)
+      message(STATUS "RCCL IR: IR_ARCH=${IR_ARCH} overrides BITCODE_LIB_ARCH=${BITCODE_LIB_ARCH}")
+    endif()
+    set(BITCODE_LIB_ARCH "${IR_ARCH}" CACHE STRING
+        "AMDGPU architecture for the LLVM bitcode (e.g. gfx942, gfx950)" FORCE)
+  endif()
+  unset(IR_ARCH CACHE)
 endif()
 set(BITCODE_LIB_ARCH "gfx950" CACHE STRING
     "AMDGPU architecture for the LLVM bitcode (e.g. gfx942, gfx950)")
@@ -229,10 +236,16 @@ add_custom_command(
 # but opt's `internalize` pass takes EXACT symbol names, not globs -- the
 # literal token "nccl*" matches no symbol, so every wrapper thunk gets
 # internalized and dropped to internal linkage. We list the public surface
-# explicitly instead; keep this set in sync with the NCCL_IR_EXTERN_C
-# entries in nccl_device_wrapper.h.
+# explicitly instead. As in the LTO IR step below, NCCL_IR_EXPORT's
+# `used, retain` already puts every thunk in @llvm.used, which internalize
+# never internalizes, so a name missing here is still exported: the list
+# records the surface, and test_barrier_session_exports checks it. Keep this
+# set in sync with the NCCL_IR_EXPORT entries in nccl_device_wrapper.h.
 set(RCCL_DEVICE_BC_PUBLIC_API
     # [A] Always-on
+    ncclLsaBarrierSession_C_size
+    ncclGinBarrierSession_C_size
+    ncclBarrierSession_C_size
     ncclGetPeerPointerTeam
     # [B] ncclCoopAny + LSA barrier session
     ncclCoopAnyInitThread
@@ -248,11 +261,15 @@ set(RCCL_DEVICE_BC_PUBLIC_API
     ncclLsaBarrierSessionArrive
     ncclLsaBarrierSessionWait
     ncclLsaBarrierSessionSync
+    ncclLsaBarrierSessionDestroy
     # [C] GIN + composite barrier session
     ncclGinBarrierSessionInit
+    ncclGinBarrierSessionInitAllContexts
     ncclGinBarrierSessionSync
+    ncclGinBarrierSessionDestroy
     ncclBarrierSessionInit
     ncclBarrierSessionSync
+    ncclBarrierSessionDestroy
 )
 # [D] ReduceCopy: one thunk per op and type, matching NCCL_IR_TYPES /
 # NCCL_IR_MULTIMEM_TYPES in src/util.h.

@@ -19,10 +19,8 @@
 #include <chrono>
 #include <cstdio>
 #include <dirent.h>
-#include <exception>
 #include <fcntl.h>
 #include <filesystem>
-#include <new>
 #include <optional>
 #include <sstream>
 #include <string_view>
@@ -46,10 +44,12 @@ constexpr std::string_view kRealTopologyPaths[] = {
 constexpr uint64_t kGuestSyntheticMmapType = 0x1ULL << KFD_MMAP_TYPE_SHIFT;
 constexpr uint64_t kGuestSyntheticMmapPayloadMask = (1ULL << KFD_MMAP_TYPE_SHIFT) - 1;
 
-std::string read_text_file(const fs::path &path) {
+std::optional<std::string> read_text_file(const fs::path &path) {
   const std::string path_str = path.string();
   auto &real = libc_passthrough();
-  int fd = real.openat(AT_FDCWD, path_str.c_str(), O_RDONLY | O_CLOEXEC);
+  PrivateKfdFd fd_owner(PrivateKfdFd::Mode::Busy);
+  const int fd = fd_owner.ensure(
+      [&] { return real.openat(AT_FDCWD, path_str.c_str(), O_RDONLY | O_CLOEXEC); });
   if (fd < 0) {
     return {};
   }
@@ -62,21 +62,22 @@ std::string read_text_file(const fs::path &path) {
       break;
     }
     if (n < 0) {
-      real.close(fd);
       return {};
     }
     out.append(buffer.data(), static_cast<size_t>(n));
   }
-  real.close(fd);
   return out;
 }
 
-void write_text_file(const fs::path &path, const std::string &text) {
+bool write_text_file(const fs::path &path, const std::string &text) {
   const std::string path_str = path.string();
   auto &real = libc_passthrough();
-  int fd = real.openat(AT_FDCWD, path_str.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  PrivateKfdFd fd_owner(PrivateKfdFd::Mode::Busy);
+  const int fd = fd_owner.ensure([&] {
+    return real.openat(AT_FDCWD, path_str.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  });
   if (fd < 0) {
-    return;
+    return false;
   }
 
   const char *cursor = text.data();
@@ -84,16 +85,16 @@ void write_text_file(const fs::path &path, const std::string &text) {
   while (remaining > 0) {
     ssize_t written = real.write(fd, cursor, remaining);
     if (written <= 0) {
-      break;
+      return false;
     }
     cursor += written;
     remaining -= static_cast<size_t>(written);
   }
-  real.close(fd);
+  return fd_owner.close_with([&] { return real.close(fd); }) == 0;
 }
 
 uint32_t read_u32_property(const fs::path &path, std::string_view key, uint32_t fallback) {
-  std::istringstream input(read_text_file(path));
+  std::istringstream input(read_text_file(path).value_or(""));
   std::string name;
   uint64_t value = 0;
   while (input >> name >> value) {
@@ -123,47 +124,8 @@ std::string set_property(std::string text, std::string_view key, uint64_t value)
   return output.str();
 }
 
-bool make_temp_dir(const char *prefix, std::string *out) {
-  std::error_code ec;
-  fs::path base = rpc_default_runtime_dir();
-  fs::create_directories(base, ec);
-  if (ec) {
-    return false;
-  }
-
-  // Keep generated overlay trees under the rocjitsu runtime directory instead
-  // of raw /tmp. That gives test/daemon callers one directory to clean and
-  // avoids process-private synthetic sysfs trees accumulating at /tmp top-level.
-  std::string tmpl = (base / (std::string(prefix) + "_XXXXXX")).string();
-  std::vector<char> tmpl_buffer(tmpl.begin(), tmpl.end());
-  tmpl_buffer.push_back('\0');
-  char *dir = mkdtemp(tmpl_buffer.data());
-  if (!dir) {
-    return false;
-  }
-  *out = dir;
-  return true;
-}
-
-uint32_t count_numeric_dirs(const fs::path &dir) {
-  uint32_t count = 0;
-  std::error_code ec;
-  for (const auto &entry : fs::directory_iterator(dir, ec)) {
-    if (!entry.is_directory(ec)) {
-      continue;
-    }
-    auto name = entry.path().filename().string();
-    uint32_t ignored = 0;
-    auto [ptr, err] = std::from_chars(name.data(), name.data() + name.size(), ignored);
-    if (err == std::errc{} && ptr == name.data() + name.size()) {
-      ++count;
-    }
-  }
-  return count;
-}
-
 std::optional<uint32_t> read_u32_file(const fs::path &path) {
-  std::istringstream in(read_text_file(path));
+  std::istringstream in(read_text_file(path).value_or(""));
   uint32_t value = 0;
   if (!(in >> value)) {
     return std::nullopt;
@@ -171,33 +133,52 @@ std::optional<uint32_t> read_u32_file(const fs::path &path) {
   return value;
 }
 
-uint32_t max_numeric_dir(const fs::path &dir) {
+struct NumericDirs {
+  uint32_t count = 0;
   uint32_t max_id = 0;
+};
+
+std::optional<NumericDirs> numeric_dirs(const fs::path &dir) {
+  NumericDirs result;
   const std::string dir_str = dir.string();
   auto &real = libc_passthrough();
   // Host validation can run with GuestKfd::mutex_ held. Going through the
   // interposed directory functions for real sysfs would re-enter
   // redirect_sysfs_path(), which takes the same mutex.
-  DIR *stream = real.opendir(dir_str.c_str());
-  if (!stream) {
-    return max_id;
-  }
+  PrivateKfdFd owner(PrivateKfdFd::Mode::Busy);
+  const int fd = owner.ensure([&] {
+    return real.openat(AT_FDCWD, dir_str.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
+  });
+  DIR *stream = fd >= 0 ? fdopendir(fd) : nullptr;
+  if (!stream)
+    return std::nullopt;
 
-  while (struct dirent *entry = real.readdir(stream)) {
-    std::string_view name(entry->d_name);
-    const std::string child = (dir / name).string();
-    struct stat st {};
-    if (real.stat(child.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
-      continue;
+  bool ok = true;
+  for (;;) {
+    errno = 0;
+    const auto *entry = real.readdir(stream);
+    if (!entry) {
+      ok = errno == 0;
+      break;
     }
+    std::string_view name(entry->d_name);
     uint32_t id = 0;
     auto [ptr, err] = std::from_chars(name.data(), name.data() + name.size(), id);
-    if (err == std::errc{} && ptr == name.data() + name.size()) {
-      max_id = std::max(max_id, id);
+    if (err != std::errc{} || ptr != name.data() + name.size())
+      continue;
+    struct stat st {};
+    if (real.stat((dir / name).c_str(), &st) != 0 || id == UINT32_MAX) {
+      ok = false;
+      break;
+    }
+    if (S_ISDIR(st.st_mode)) {
+      ++result.count;
+      result.max_id = std::max(result.max_id, id);
     }
   }
-  real.closedir(stream);
-  return max_id;
+  if (owner.close_with([&] { return real.closedir(stream); }) != 0 || !ok)
+    return std::nullopt;
+  return result;
 }
 
 bool gpu_id_matches_isa_in_topology(const fs::path &topology_root, uint32_t gpu_id,
@@ -208,7 +189,7 @@ bool gpu_id_matches_isa_in_topology(const fs::path &topology_root, uint32_t gpu_
   }
 
   fs::path nodes_dir = topology_root / "nodes";
-  const uint32_t max_node = max_numeric_dir(nodes_dir);
+  const uint32_t max_node = numeric_dirs(nodes_dir).value_or(NumericDirs{}).max_id;
   for (uint32_t node_id = 1; node_id <= max_node; ++node_id) {
     fs::path node_dir = nodes_dir / std::to_string(node_id);
     if (read_u32_file(node_dir / "gpu_id") != gpu_id) {
@@ -298,7 +279,9 @@ bool passthrough_lstat(const std::string &path, struct stat *st) {
 
 bool passthrough_copy_file(const std::string &src, const std::string &dst) {
   auto &real = libc_passthrough();
-  int in = real.openat(AT_FDCWD, src.c_str(), O_RDONLY | O_CLOEXEC);
+  PrivateKfdFd in_owner(PrivateKfdFd::Mode::Busy);
+  const int in =
+      in_owner.ensure([&] { return real.openat(AT_FDCWD, src.c_str(), O_RDONLY | O_CLOEXEC); });
   if (in < 0) {
     return false;
   }
@@ -306,13 +289,14 @@ bool passthrough_copy_file(const std::string &src, const std::string &dst) {
   std::error_code ec;
   fs::create_directories(fs::path(dst).parent_path(), ec);
   if (ec) {
-    real.close(in);
     return false;
   }
 
-  int out = real.openat(AT_FDCWD, dst.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  PrivateKfdFd out_owner(PrivateKfdFd::Mode::Busy);
+  const int out = out_owner.ensure([&] {
+    return real.openat(AT_FDCWD, dst.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  });
   if (out < 0) {
-    real.close(in);
     return false;
   }
 
@@ -323,8 +307,6 @@ bool passthrough_copy_file(const std::string &src, const std::string &dst) {
       break;
     }
     if (n < 0) {
-      real.close(out);
-      real.close(in);
       return false;
     }
     char *p = buffer.data();
@@ -332,8 +314,6 @@ bool passthrough_copy_file(const std::string &src, const std::string &dst) {
     while (remaining > 0) {
       ssize_t written = real.write(out, p, static_cast<size_t>(remaining));
       if (written <= 0) {
-        real.close(out);
-        real.close(in);
         return false;
       }
       p += written;
@@ -341,9 +321,7 @@ bool passthrough_copy_file(const std::string &src, const std::string &dst) {
     }
   }
 
-  real.close(out);
-  real.close(in);
-  return true;
+  return out_owner.close_with([&] { return real.close(out); }) == 0;
 }
 
 } // namespace
@@ -417,7 +395,10 @@ bool GuestKfd::TopologyOverlay::copy_tree(const std::string &src, const std::str
   }
 
   auto &real = libc_passthrough();
-  DIR *dir = real.opendir(src.c_str());
+  PrivateKfdFd owner(PrivateKfdFd::Mode::Busy);
+  const int fd = owner.ensure(
+      [&] { return real.openat(AT_FDCWD, src.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0); });
+  DIR *dir = fd >= 0 ? fdopendir(fd) : nullptr;
   if (!dir) {
     return false;
   }
@@ -440,7 +421,8 @@ bool GuestKfd::TopologyOverlay::copy_tree(const std::string &src, const std::str
     std::string child_dst = dst + "/" + name;
     struct stat st {};
     if (!passthrough_lstat(child_src, &st)) {
-      continue;
+      ok = false;
+      break;
     }
 
     if (S_ISDIR(st.st_mode)) {
@@ -453,18 +435,24 @@ bool GuestKfd::TopologyOverlay::copy_tree(const std::string &src, const std::str
     if (S_ISLNK(st.st_mode)) {
       std::array<char, 4096> link_target{};
       ssize_t n = real.readlink_fn(child_src.c_str(), link_target.data(), link_target.size() - 1);
-      if (n > 0) {
-        link_target[static_cast<size_t>(n)] = '\0';
-        fs::create_directories(fs::path(child_dst).parent_path(), ec);
-        fs::create_symlink(link_target.data(), child_dst, ec);
-        ec.clear();
+      if (n <= 0 || static_cast<size_t>(n) >= link_target.size() - 1) {
+        ok = false;
+        break;
+      }
+      fs::create_symlink(link_target.data(), child_dst, ec);
+      if (ec) {
+        ok = false;
+        break;
       }
       continue;
     }
 
-    (void)passthrough_copy_file(child_src, child_dst);
+    if (!passthrough_copy_file(child_src, child_dst)) {
+      ok = false;
+      break;
+    }
   }
-  if (real.closedir(dir) != 0) {
+  if (owner.close_with([&] { return real.closedir(dir); }) != 0) {
     ok = false;
   }
   return ok;
@@ -483,10 +471,10 @@ bool GuestKfd::TopologyOverlay::copy_host_topology(const std::string &host_topol
     // If the first topology root is absent or only partially copyable, reset
     // the destination before trying the alternate root. This mirrors the
     // launcher/HSA-hook discovery policy without mixing trees from two roots.
-    std::error_code ec;
-    fs::remove_all(topology_dir_, ec);
-    ec.clear();
-    fs::create_directories(topology_dir_, ec);
+    remove_generated_tree(topology_dir_);
+    topology_dir_ = make_guest_topology_dir();
+    if (topology_dir_.empty())
+      return false;
   }
   return false;
 }
@@ -498,7 +486,10 @@ bool GuestKfd::TopologyOverlay::copy_guest_node(const Sysfs::GpuInfo &guest) {
   guest_drm_dir_ = guest_sysfs_.drm_path();
 
   fs::path nodes_dir = fs::path(topology_dir_) / "nodes";
-  guest_node_id_ = max_numeric_dir(nodes_dir) + 1;
+  const auto host = numeric_dirs(nodes_dir);
+  if (!host || !host->count)
+    return false;
+  guest_node_id_ = host->max_id + 1;
   return copy_tree(fs::path(guest_sysfs_.path()) / "nodes" / "1",
                    nodes_dir / std::to_string(guest_node_id_));
 }
@@ -512,26 +503,34 @@ bool GuestKfd::TopologyOverlay::patch_topology_files() {
   fs::path guest_link =
       nodes_dir / std::to_string(guest_node_id_) / "io_links" / "0" / "properties";
 
-  uint32_t existing_links = read_u32_property(cpu_props, "io_links_count",
-                                              count_numeric_dirs(nodes_dir / "0" / "io_links"));
-  fs::path new_cpu_link = nodes_dir / "0" / "io_links" / std::to_string(existing_links);
-  fs::create_directories(new_cpu_link);
-
-  write_text_file(system_props, set_property(read_text_file(system_props), "num_devices",
-                                             count_numeric_dirs(nodes_dir)));
-  write_text_file(nodes_dir / "0" / "gpu_id", "0\n");
-  write_text_file(cpu_props,
-                  set_property(read_text_file(cpu_props), "io_links_count", existing_links + 1));
-  write_text_file(new_cpu_link / "properties", io_link_from_cpu(guest_node_id_));
-  write_text_file(guest_props, set_property(read_text_file(guest_props), "io_links_count", 1));
-  write_text_file(guest_link, io_link_to_cpu(guest_node_id_));
-  return true;
+  const auto nodes = numeric_dirs(nodes_dir);
+  std::error_code ec;
+  const auto links_dir = nodes_dir / "0" / "io_links";
+  fs::create_directories(links_dir, ec);
+  if (ec)
+    return false;
+  const auto links = numeric_dirs(links_dir);
+  const auto cpu = read_text_file(cpu_props);
+  const auto system = read_text_file(system_props);
+  const auto guest = read_text_file(guest_props);
+  if (!nodes || !links || !cpu || !system || !guest)
+    return false;
+  const auto new_cpu_link = links_dir / std::to_string(links->count);
+  if (!fs::create_directory(new_cpu_link, ec))
+    return false;
+  return write_text_file(system_props, set_property(*system, "num_devices", nodes->count)) &&
+         write_text_file(nodes_dir / "0" / "gpu_id", "0\n") &&
+         write_text_file(cpu_props, set_property(*cpu, "io_links_count", links->count + 1)) &&
+         write_text_file(new_cpu_link / "properties", io_link_from_cpu(guest_node_id_)) &&
+         write_text_file(guest_props, set_property(*guest, "io_links_count", 1)) &&
+         write_text_file(guest_link, io_link_to_cpu(guest_node_id_));
 }
 
 bool GuestKfd::TopologyOverlay::generate(const Sysfs::GpuInfo &guest,
                                          const std::string &host_topology_path) {
   cleanup();
-  if (!make_temp_dir("rocjitsu_guest_topology", &topology_dir_)) {
+  topology_dir_ = make_guest_topology_dir();
+  if (topology_dir_.empty()) {
     return false;
   }
   if (!copy_host_topology(host_topology_path)) {
@@ -547,8 +546,7 @@ bool GuestKfd::TopologyOverlay::generate(const Sysfs::GpuInfo &guest,
 
 void GuestKfd::TopologyOverlay::cleanup() {
   if (!topology_dir_.empty()) {
-    std::error_code ec;
-    fs::remove_all(topology_dir_, ec);
+    remove_generated_tree(topology_dir_);
     topology_dir_.clear();
   }
   guest_drm_dir_.clear();
@@ -559,7 +557,8 @@ void GuestKfd::TopologyOverlay::cleanup() {
 GuestKfd::GuestKfd(config::DbtGuestConfig config, LinuxKfd *execution_driver)
     : config_(std::move(config)), execution_driver_(execution_driver),
       overlay_(std::make_unique<TopologyOverlay>()),
-      owns_execution_driver_open_(execution_driver && execution_driver->fd() >= 0) {
+      owns_execution_driver_open_(execution_driver &&
+                                  execution_driver->local_open_ref_count() > 0) {
   libc_passthrough().resolve();
   // The guest overlay describes a single synthetic node with no XCD topology
   // behind it, so its XCC count is 1. (The argument is the XCC count, not a
@@ -571,49 +570,29 @@ GuestKfd::GuestKfd(config::DbtGuestConfig config, LinuxKfd *execution_driver)
 }
 
 GuestKfd::~GuestKfd() {
-  // The synthetic descriptor is this object's own; nothing else closes it once the
-  // driver is gone.
-  const int synthetic = app_fd_.exchange(-1, std::memory_order_acq_rel);
-  if (synthetic >= 0) {
-    libc_passthrough().close(synthetic);
-  }
-  int kfd_fd = real_kfd_fd_.load(std::memory_order_acquire);
   if (execution_driver_ && owns_execution_driver_open_) {
     execution_driver_->close();
-  } else if (kfd_fd >= 0 && !execution_driver_) {
-    libc_passthrough().close(kfd_fd);
   }
 }
 
 bool GuestKfd::ensure_real_kfd_locked() {
-  if (real_kfd_fd_.load(std::memory_order_acquire) >= 0) {
+  if (host_fd() >= 0) {
     return true;
   }
   if (execution_driver_) {
-    int fd = execution_driver_->fd();
+    // Replacing the private descriptor does not drop the guest's process
+    // reference. Restore just the descriptor while that reference is live.
+    const int fd = owns_execution_driver_open_ ? execution_driver_->ensure_app_backing()
+                                               : execution_driver_->open();
     if (fd < 0) {
-      const bool already_owns_open = owns_execution_driver_open_;
-      fd = execution_driver_->open();
-      if (fd >= 0) {
-        if (already_owns_open) {
-          // Re-minting an overwritten simulator primary retains the existing
-          // process once. GuestKfd already pins that process for the lifetime
-          // of its app-facing opens, so balance the temporary retain and keep
-          // the original owned reference for final teardown.
-          execution_driver_->close();
-        } else {
-          owns_execution_driver_open_ = true;
-        }
-      }
-    }
-    if (fd < 0) {
-      errno = ENODEV;
       return false;
     }
-    real_kfd_fd_.store(fd, std::memory_order_release);
+    owns_execution_driver_open_ = true;
+    execution_connected_.store(true, std::memory_order_release);
     return true;
   }
-  int fd = libc_passthrough().openat(AT_FDCWD, "/dev/kfd", O_RDWR | O_CLOEXEC, 0);
+  int fd = real_kfd_fd_.ensure(
+      [] { return libc_passthrough().openat(AT_FDCWD, "/dev/kfd", O_RDWR | O_CLOEXEC); });
   if (fd < 0) {
     return false;
   }
@@ -621,23 +600,32 @@ bool GuestKfd::ensure_real_kfd_locked() {
   // closed and recycled onto an unrelated file, so anything that holds the
   // descriptor across a window re-checks against this before using it.
   record_kfd_identity(fd);
-  real_kfd_fd_.store(fd, std::memory_order_release);
   return true;
 }
 
+bool GuestKfd::discovery_ready() const {
+  return host_fd() >= 0 && ready_.load(std::memory_order_acquire);
+}
+
 bool GuestKfd::ensure_ready() {
-  if (ready_.load(std::memory_order_acquire)) {
+  if (discovery_ready()) {
     return true;
   }
 
+  // Discovery reads and writes the overlay through native cancellation
+  // points. Release the mutex and all temporary owners before unmasking.
+  DeferCancellation guard;
   std::lock_guard lock(mutex_);
   return ensure_ready_locked();
 }
 
 bool GuestKfd::ensure_ready_locked() {
-  if (ready_.load(std::memory_order_acquire)) {
+  if (discovery_ready()) {
     return true;
   }
+  // Recovery publishes a host fd before it can validate and rebuild discovery.
+  // Keep the fast path closed until the entire overlay is usable again.
+  ready_.store(false, std::memory_order_release);
   if (!config_.enabled || !config_.guest_device.present) {
     errno = EINVAL;
     return false;
@@ -678,82 +666,41 @@ bool GuestKfd::ensure_ready_locked() {
 
 bool GuestKfd::prepare_for_discovery() { return ensure_ready(); }
 
-bool GuestKfd::ensure_app_fd_locked() {
-  if (app_fd_.load(std::memory_order_acquire) >= 0) {
-    return true;
-  }
-  const int minted = memfd_create("rocjitsu_guest_kfd", MFD_CLOEXEC);
-  if (minted < 0) {
+int GuestKfd::ensure_app_backing() {
+  return app_fd_.ensure([] { return memfd_create("rocjitsu_guest_kfd", MFD_CLOEXEC); });
+}
+
+bool GuestKfd::open_local_process() {
+  DeferCancellation guard;
+  std::lock_guard lock(mutex_);
+  if (!ensure_ready_locked()) {
     return false;
   }
-  app_fd_.store(minted, std::memory_order_release);
+  ++open_refs_;
   return true;
 }
 
 int GuestKfd::open() {
-  std::lock_guard lock(mutex_);
-  if (!ensure_ready_locked()) {
+  if (!open_local_process()) {
     return -1;
   }
-
-  bool opened_execution_driver = false;
-  if (execution_driver_ && !owns_execution_driver_open_) {
-    const int execution_fd = execution_driver_->open();
-    if (execution_fd < 0) {
-      return -1;
-    }
-    real_kfd_fd_.store(execution_fd, std::memory_order_release);
-    owns_execution_driver_open_ = true;
-    opened_execution_driver = true;
+  // Each caller gets a distinct inert descriptor. Even a child that bypasses
+  // interposition must never inherit hardware access through an application fd.
+  const int backing = ensure_app_backing();
+  const int fd = backing >= 0 ? libc_passthrough().fcntl(backing, F_DUPFD_CLOEXEC, 0) : -1;
+  if (fd < 0) {
+    const int error = errno;
+    undo_local_open();
+    errno = error;
   }
-
-  const int kfd_fd = real_kfd_fd_.load(std::memory_order_acquire);
-  if (kfd_fd < 0) {
-    if (opened_execution_driver) {
-      execution_driver_->close();
-      owns_execution_driver_open_ = false;
-    }
-    errno = ENODEV;
-    return -1;
-  }
-
-  // Applications receive a DISTINCT descriptor per open, duplicated from a
-  // synthetic memfd -- never from the real /dev/kfd. Two properties matter and both
-  // are load-bearing:
-  //
-  //   * Synthetic. A real duplicate would let a forked child -- whose calls the
-  //     interposer passes straight to libc under the fork-then-exec contract --
-  //     operate real hardware through the inherited fd, and dup2() it without
-  //     FD_CLOEXEC to carry that authority across exec. A memfd dup is inert.
-  //   * Distinct. Real KFD returns a fresh descriptor per open, and callers close
-  //     them independently; handing the same number to concurrent openers would let
-  //     one thread's close() invalidate another's live fd.
-  //
-  // The real fd stays in real_kfd_fd_, private to this object, and every forwarded
-  // operation uses it from there.
-  if (!ensure_app_fd_locked()) {
-    if (opened_execution_driver) {
-      execution_driver_->close();
-      owns_execution_driver_open_ = false;
-    }
-    return -1;
-  }
-  const int app_fd =
-      libc_passthrough().fcntl(app_fd_.load(std::memory_order_acquire), F_DUPFD_CLOEXEC, 0);
-  if (app_fd < 0) {
-    if (opened_execution_driver) {
-      execution_driver_->close();
-      owns_execution_driver_open_ = false;
-    }
-    return -1;
-  }
-  ++open_refs_;
-  return app_fd;
+  return fd;
 }
 
 bool GuestKfd::retain_local_open() {
   std::lock_guard lock(mutex_);
-  if (ready_.load(std::memory_order_acquire) && real_kfd_fd_.load(std::memory_order_acquire) >= 0) {
+  // A live application fd still pins the guest if a private fd was
+  // overwritten. The next ioctl or open lazily restores readiness.
+  if (open_refs_ != 0 || discovery_ready()) {
     ++open_refs_;
     return true;
   }
@@ -786,53 +733,14 @@ void GuestKfd::begin_local_shutdown() {
   }
 }
 
-LinuxKfd::PrimaryInvalidation GuestKfd::invalidate_primary_fd(int fd) {
-  if (fd < 0) {
-    return PrimaryInvalidation::kNotPrimary;
-  }
-  std::lock_guard lock(mutex_);
-  // The synthetic backing memfd is internal, like the real fd: app-facing dups
-  // carry the counted references, so an overwrite of this number must NOT release
-  // one. A later open() re-mints the backing.
-  int expected_app = fd;
-  if (app_fd_.compare_exchange_strong(expected_app, -1, std::memory_order_acq_rel)) {
-    return PrimaryInvalidation::kClearedKeepRefs;
-  }
-
-  // Compare-and-clear the hidden real fd number. Do NOT close it: dup2/dup3
-  // already atomically replaced whatever this number named, so closing it here
-  // would close the app's replacement. A concurrent overwrite that already
-  // cleared it is reported as kNotPrimary.
-  int expected = fd;
-  if (!real_kfd_fd_.compare_exchange_strong(expected, -1, std::memory_order_acq_rel)) {
-    return PrimaryInvalidation::kNotPrimary;
-  }
-  if (execution_driver_) {
-    // Clear the simulator's stale primary-fd classification, but do not honor
-    // kClearedDropRef here. That counted reference is the execution-backend
-    // open GuestKfd owns and must keep pinned while app-facing dups are live.
-    // ensure_real_kfd_locked() balances the extra retain if a later open has to
-    // re-mint the simulator primary.
-    (void)execution_driver_->invalidate_primary_fd(fd);
-  }
-  // Also drop out of the ready state (mirroring close()'s teardown, minus the
-  // fd close / overlay cleanup / ref decrement). This matters because GuestKfd
-  // forwards every ioctl/mmap through real_kfd_fd_: with the number now cleared,
-  // forward paths fail safe (ENODEV) instead of routing to whatever the app's
-  // dup2 installed, and the next ensure_ready() lazily reopens a fresh real
-  // /dev/kfd fd. KFD binds one process context per mm, so the reopened fd rejoins
-  // the same context and existing app-facing dup fds keep working transparently.
-  ready_.store(false, std::memory_order_release);
-  // The hidden real fd is kept alive by app-facing dup references, not by a
-  // counted "primary" reference, so the caller must NOT drop an open reference.
-  return PrimaryInvalidation::kClearedKeepRefs;
-}
-
 GuestKfd::FinalCloseWork
 GuestKfd::begin_final_close_locked(std::unique_ptr<TopologyOverlay> fresh_overlay) {
   FinalCloseWork work;
   close_deferred_ = false;
-  work.kfd_fd = real_kfd_fd_.exchange(-1, std::memory_order_acq_rel);
+  // Keep replacement tracking attached to the hardware fd even after
+  // detaching it for overlay teardown and native close outside mutex_.
+  work.kfd_fd = std::move(real_kfd_fd_);
+  execution_connected_.store(false, std::memory_order_release);
   if (execution_driver_ && owns_execution_driver_open_) {
     work.execution_driver = execution_driver_;
     owns_execution_driver_open_ = false;
@@ -842,7 +750,7 @@ GuestKfd::begin_final_close_locked(std::unique_ptr<TopologyOverlay> fresh_overla
   synthetic_mmap_offsets_.clear();
   next_synthetic_handle_ = kSyntheticHandleBase;
   // Removing copied sysfs trees can block on filesystem work. Swap the overlay object
-  // while serialized, then perform the actual remove_all after releasing mutex_ so
+  // while serialized, then perform the tree removal after releasing mutex_ so
   // concurrent ioctl/redirect callers are not stalled.
   work.overlay = std::move(overlay_);
   overlay_ = std::move(fresh_overlay);
@@ -853,12 +761,14 @@ void GuestKfd::finish_final_close(FinalCloseWork work) {
   work.overlay.reset();
   if (work.execution_driver) {
     work.execution_driver->close();
-  } else if (work.kfd_fd >= 0 && !execution_driver_) {
-    libc_passthrough().close(work.kfd_fd);
   }
 }
 
-int GuestKfd::close() {
+int GuestKfd::close() { return release_open(false); }
+
+void GuestKfd::undo_local_open() { release_open(true); }
+
+int GuestKfd::release_open(bool unpublished) {
   FinalCloseWork work;
   auto fresh_overlay = std::make_unique<TopologyOverlay>();
   {
@@ -867,7 +777,9 @@ int GuestKfd::close() {
       return 0;
     }
     --open_refs_;
-    if (open_refs_ != 0) {
+    // Discovery owns the overlay even at zero application references. A
+    // failed allocation must preserve it, but still honor a deferred close.
+    if (open_refs_ != 0 || (unpublished && !close_deferred_)) {
       return 0;
     }
 
@@ -892,9 +804,8 @@ int GuestKfd::close() {
     // real, because readiness can be republished while the close is pending.
     if (wait_leases_ > 0) {
       close_deferred_ = true;
-      // Hand the replacement overlay over NOW. The drain runs from a destructor, which
-      // is noexcept, so an allocation there would turn a bad_alloc into a terminate on
-      // the way out of an ioctl -- and it would put an allocate/free on every wait.
+      // Prepare the replacement overlay here so draining the last wait lease
+      // does not allocate a replacement on every wait.
       deferred_overlay_ = std::move(fresh_overlay);
       ready_.store(false, std::memory_order_release);
     } else {
@@ -925,7 +836,16 @@ bool GuestKfd::acquire_wait_lease() {
     }
     return false;
   }
-  if (real_kfd_fd_.load(std::memory_order_acquire) < 0) {
+  if (host_fd() < 0) {
+    errno = ENODEV;
+    return false;
+  }
+  // The original must survive the whole wait even without a spare
+  // descriptor. Between slices it can move. Never unprotect a number
+  // currently borrowed by a concurrent ioctl or mapping.
+  if (!execution_driver_ && !native_borrows_ &&
+      real_kfd_fd_.set_mode(PrivateKfdFd::Mode::Relocate) < 0) {
+    real_kfd_fd_.set_mode(PrivateKfdFd::Mode::Disarm);
     errno = ENODEV;
     return false;
   }
@@ -937,50 +857,50 @@ int GuestKfd::wait_events(unsigned long request, void *arg) {
   // The lease covers the whole caller-visible wait, for BOTH backends: a final close
   // releases the simulator's backend open exactly as it retires a host connection, and
   // the simulated wait that was already running would then return EBADF.
+  DeferCancellation guard;
   WaitLease lease(*this);
   if (!lease.held()) {
     return -(errno != 0 ? errno : ENODEV);
   }
 
-  int rc = 0;
-  std::exception_ptr failure;
-  try {
-    // Forward a null arg unchanged rather than dereferencing it for the timeout: the
-    // kernel answers it with EFAULT/EINVAL, and the interposer must reproduce that
-    // failure instead of segfaulting inside the caller's ioctl().
-    //
-    // The simulator serves the wait itself and begin_local_shutdown() can wake it, so it
-    // takes ONE ordinary blocking forward -- slicing it would add repolling that buys
-    // nothing. Only the kernel, which nothing in this process can interrupt, needs the
-    // wait broken into cancellable slices.
-    if (!arg || execution_driver_) {
-      rc = forward_ioctl(request, arg);
-    } else {
-      rc = forward_wait_events_bounded(request, arg);
-    }
-  } catch (...) {
-    failure = std::current_exception();
-  }
+  // Forward null unchanged: the kernel supplies EFAULT/EINVAL. Simulator waits
+  // can be woken directly; only hardware waits need cancellable bounded slices.
+  const int rc = guard.allow(
+      [&] {
+        return (!arg || execution_driver_) ? forward_ioctl(request, arg)
+                                           : forward_wait_events_bounded(request, arg);
+      },
+      [&] { lease.release(); });
 
-  // EVERY exit drops the lease here, never on the way out through ~WaitLease -- including
-  // the exceptional one, which is why a throw is caught and held rather than allowed to
-  // unwind through it. Dropping the last lease can run a deferred final close, and tearing
-  // a backend down allocates; a destructor is implicitly noexcept, so a bad_alloc there
-  // terminates the process rather than propagating, and under unwinding it would do so
-  // with a first exception already in flight. The result is captured by now, so nothing
-  // this does can disturb it.
+  // Drop the lease after forwarding has released its locks. The last lease can
+  // complete a deferred final close without disturbing the captured result.
   lease.release();
-  if (failure) {
-    std::rethrow_exception(failure);
-  }
   return rc;
 }
 
-void GuestKfd::release_wait_lease() {
+int GuestKfd::borrow_host_fd() {
+  std::lock_guard lock(mutex_);
+  const int fd = real_kfd_fd_.set_mode(PrivateKfdFd::Mode::Busy);
+  if (fd < 0) {
+    real_kfd_fd_.set_mode(PrivateKfdFd::Mode::Disarm);
+    return -1;
+  }
+  ++native_borrows_;
+  ++wait_leases_;
+  return fd;
+}
+
+void GuestKfd::release_wait_lease(bool borrowed) {
   FinalCloseWork work;
   {
     std::lock_guard lock(mutex_);
     assert(wait_leases_ > 0);
+    if (borrowed)
+      --native_borrows_;
+    --wait_leases_;
+    if (!execution_driver_ && !native_borrows_)
+      real_kfd_fd_.set_mode(wait_leases_ ? PrivateKfdFd::Mode::Relocate
+                                         : PrivateKfdFd::Mode::Disarm);
     // Only the LAST lease to drain executes a deferred close, and only while there is
     // still no open reference: a reopen in the meantime ADOPTS the connection this was
     // holding open (KFD binds one process context per mm, so it is the same connection
@@ -996,78 +916,77 @@ void GuestKfd::release_wait_lease() {
     // would find no host fd and fail ENODEV. The simulator backend hides this because
     // its own open() re-mints a connection; hardware has no such second path.
     //
-    // The exchange inside is what makes this safe against a dup2 that landed on the
-    // hidden number: invalidate_primary_fd() already cleared it WITHOUT closing, so this
-    // finds -1 and closes nothing rather than closing the app's file.
-    if (--wait_leases_ == 0 && close_deferred_ && open_refs_ == 0) {
+    // The detached descriptor remains registered until its native close.
+    if (wait_leases_ == 0 && close_deferred_ && open_refs_ == 0) {
       work = begin_final_close_locked(std::move(deferred_overlay_));
     }
   }
   finish_final_close(std::move(work));
 }
 
-int GuestKfd::forward_ioctl(unsigned long request, void *arg) {
-  if (execution_driver_) {
-    return execution_driver_->ioctl(request, arg);
-  }
+int GuestKfd::host_ioctl(int pinned, unsigned long request, void *arg) {
+  // A waiter may hold the last spare descriptor. In that case the
+  // notifier must still reach the kernel. Each borrower takes a lease.
+  DeferCancellation guard;
+  const int fd = pinned >= 0 ? pinned : borrow_host_fd();
+  if (fd < 0)
+    return -ENODEV;
+  auto release = [&] {
+    if (pinned < 0)
+      release_wait_lease(true);
+  };
+  const int result = guard.allow(
+      [&] {
+        if (!fd_is_expected_kfd(fd))
+          return -ENODEV;
+        const int rc = libc_passthrough().ioctl(fd, request, arg);
+        // Translate libc's -1 to the driver convention before cleanup.
+        return rc < 0 ? -(errno ? errno : EIO) : rc;
+      },
+      release);
+  release();
+  return result;
+}
 
-  int kfd_fd = host_fd();
-  if (kfd_fd < 0) {
-    errno = ENODEV;
-    return -1;
-  }
-  int ret = libc_passthrough().ioctl(kfd_fd, request, arg);
-  if (ret < 0) {
-    // A Driver returns the KERNEL convention, -errno, and the interposer's single
-    // conversion turns that into libc's -1/errno for the application. libc's ioctl gives
-    // this path the libc convention instead, so translate rather than pass it through:
-    // returning -1 would be read as -EPERM, which is how an interrupted wait reached the
-    // runtime as EPERM and defeated its EINTR retry.
-    return -(errno != 0 ? errno : EIO);
-  }
-  return ret;
+int GuestKfd::forward_ioctl(unsigned long request, void *arg) {
+  if (execution_driver_)
+    return execution_driver_->ioctl(request, arg);
+
+  // Leave room for descriptors which the kernel installs on success.
+  const auto cmd = canonical_ioctl_request(request);
+  if (cmd == AMDKFD_IOC_EXPORT_DMABUF || cmd == AMDKFD_IOC_SMI_EVENTS)
+    return host_ioctl(-1, request, arg);
+  DeferCancellation guard;
+  PrivateKfdFd pin(PrivateKfdFd::Mode::Busy);
+  const int fd = pin.pin(real_kfd_fd_);
+  return guard.allow([&] { return host_ioctl(fd, request, arg); }, [&] { pin = {}; });
 }
 
 int GuestKfd::forward_wait_events_bounded(unsigned long request, void *arg) {
-  if (host_fd() < 0) {
-    return -ENODEV;
-  }
   auto *wait_args = static_cast<kfd_ioctl_wait_events_args *>(arg);
-
-  // Each slice re-loads the hidden descriptor and re-checks its identity rather than
-  // holding a private duplicate across the wait.
-  //
-  // A duplicate looks like the obvious answer -- a native blocking ioctl holds its file
-  // description for the whole call, and slicing reopens a window between slices. It is
-  // the wrong answer here, because the duplicate would be an ordinary numeric fd that
-  // the interposer does not track. A dup2 onto its number would redirect a later slice
-  // unnoticed, and, worse, OWNING that number means the RAII close at the end of the
-  // wait would close whatever now sits there -- the application's own descriptor.
-  // Detecting the swap does not help: detection does not relinquish numeric ownership.
-  // Holding an uncoordinated descriptor across an indefinite wait trades a slice that
-  // fails ENODEV for closing a file we do not own, which is strictly worse.
-  //
-  // So: own nothing. Re-load per slice, confirm the number is still the device we
-  // opened before issuing at it, and let the wait end if it is not. That leaves the
-  // load/use split every other forwarded path here already has, and no new ownership.
-  // Closing it for real needs a descriptor-lifecycle protocol this driver does not have
-  // yet: a private fd that the interposer REGISTERS, and that the dup2/dup3 transaction
-  // relocates before it mutates the fd table, rather than one validated after the fact.
-  // That is a change to the interposer/LinuxKfd boundary and belongs in its own review.
-  //
-  // Zero-timeout requests come through here too: "non-blocking" removes the wait, not
-  // the load/use race, and wait_events_poll_loop issues them unsliced anyway.
-  return wait_events_poll_loop(*wait_args, hw_closing_, [&] {
-    const int slice_fd = host_fd();
-    if (slice_fd < 0 || !fd_is_expected_kfd(slice_fd)) {
-      return -ENODEV;
-    }
-    int ret = libc_passthrough().ioctl(slice_fd, request, arg);
-    if (ret < 0) {
-      return -(errno != 0 ? errno : EIO);
-    }
-    return ret;
-  });
+  DeferCancellation guard;
+  PrivateKfdFd pin;
+  // An indefinite wait must leave room for a concurrent SMI_EVENTS or
+  // EXPORT_DMABUF and for inherited channels. Prefer a high alias
+  // but keep concurrent waits off the same number even at a low limit.
+  // With one vacancy, borrow the original for each bounded poll.
+  {
+    PrivateKfdFd capacity(PrivateKfdFd::Mode::Busy);
+    if (capacity.pin(real_kfd_fd_, STDERR_FILENO + 1) >= 0 && pin.pin(real_kfd_fd_, 256) < 0 &&
+        (errno == EINVAL || errno == EMFILE))
+      (void)pin.pin(real_kfd_fd_, STDERR_FILENO + 1);
+  }
+  auto poll = [&] {
+    pthread_testcancel();
+    // An idle alias may be discarded by a redirect even with a full
+    // table. The whole-call lease keeps the original available.
+    const int pinned = pin.set_mode(PrivateKfdFd::Mode::Busy);
+    const int rc = host_ioctl(pinned, request, arg);
+    pin.set_mode(PrivateKfdFd::Mode::Disarm);
+    return rc;
+  };
+  return guard.allow([&] { return wait_events_poll_loop(*wait_args, hw_closing_, poll); },
+                     [&] { pin = {}; });
 }
 
 void GuestKfd::record_kfd_identity(int kfd_fd) {
@@ -1491,7 +1410,21 @@ void *GuestKfd::mmap(void *addr, size_t length, int prot, int flags, off_t offse
   if (execution_driver_) {
     return execution_driver_->mmap(addr, length, prot, flags, offset);
   }
-  return libc_passthrough().mmap(addr, length, prot, flags, kfd_fd, offset);
+  DeferCancellation guard;
+  PrivateKfdFd pin(PrivateKfdFd::Mode::Busy);
+  const int pinned = pin.pin(real_kfd_fd_);
+  const int fd = pinned >= 0 ? pinned : borrow_host_fd();
+  void *result = MAP_FAILED;
+  int error = ENODEV;
+  if (fd >= 0 && fd_is_expected_kfd(fd)) {
+    result = libc_passthrough().mmap(addr, length, prot, flags, fd, offset);
+    error = errno;
+  }
+  if (fd >= 0 && pinned < 0)
+    release_wait_lease(true);
+  if (result == MAP_FAILED)
+    errno = error;
+  return result;
 }
 
 int GuestKfd::munmap(void *addr, size_t length) {
@@ -1502,18 +1435,25 @@ bool GuestKfd::owns_fd(int fd) const {
   if (fd < 0) {
     return false;
   }
-  if (fd == app_fd_.load(std::memory_order_acquire)) {
+  if (fd == app_fd_.get()) {
     return true;
   }
-  if (fd == real_kfd_fd_.load(std::memory_order_acquire)) {
+  if (fd == host_fd()) {
     return true;
   }
-  return execution_driver_ && execution_driver_->owns_fd(fd);
+  return execution_driver_ && (fd == execution_driver_->fd() || execution_driver_->owns_fd(fd));
 }
 
-int GuestKfd::fd() const { return real_kfd_fd_.load(std::memory_order_acquire); }
+int GuestKfd::fd() const { return host_fd(); }
 
-int GuestKfd::host_fd() const { return real_kfd_fd_.load(std::memory_order_acquire); }
+int GuestKfd::host_fd() const {
+  // Borrow the simulator's current primary. Caching its number here would
+  // keep a stale alias after replacement or a concurrent recovery.
+  if (execution_driver_) {
+    return execution_connected_.load(std::memory_order_acquire) ? execution_driver_->fd() : -1;
+  }
+  return real_kfd_fd_.get();
+}
 
 std::string GuestKfd::redirect_sysfs_path(const char *path) const {
   if (!path) {
@@ -1524,7 +1464,7 @@ std::string GuestKfd::redirect_sysfs_path(const char *path) const {
   std::string guest_drm_path;
   {
     std::lock_guard lock(mutex_);
-    if (!ready_.load(std::memory_order_acquire)) {
+    if (!discovery_ready()) {
       return {};
     }
     // Snapshot mutable overlay strings while serialized with close() teardown.
@@ -1572,13 +1512,9 @@ bool GuestKfd::is_doorbell_range(const void *addr, size_t length) const {
   return execution_driver_ && execution_driver_->is_doorbell_range(addr, length);
 }
 
-void *GuestKfd::mmap_replacing_client_doorbell_views(void *addr, size_t length, int prot, int flags,
-                                                     int fd, off_t offset) {
-  if (execution_driver_) {
-    return execution_driver_->mmap_replacing_client_doorbell_views(addr, length, prot, flags, fd,
-                                                                   offset);
-  }
-  return libc_passthrough().mmap(addr, length, prot, flags, fd, offset);
+void *GuestKfd::replace_client_views(void *addr, const FixedMappingExtent &extent,
+                                     const std::function<void *()> &map) {
+  return execution_driver_ ? execution_driver_->replace_client_views(addr, extent, map) : map();
 }
 
 void GuestKfd::run_host_vma_replacement(std::span<const std::pair<uint64_t, uint64_t>> ranges,
@@ -1612,22 +1548,24 @@ int GuestKfd::munmap_observing_host_vma_change(void *addr, size_t length,
 }
 
 bool GuestKfd::handles_drm_render_minor(uint32_t minor) const {
-  if (ready_.load(std::memory_order_acquire) && minor == guest_.drm_render_minor) {
-    return true;
+  // A single-GPU simulator can accept any minor. Never delegate the
+  // guest's own node to that fallback when its backing is unavailable.
+  if (minor == guest_.drm_render_minor) {
+    return discovery_ready();
   }
   return execution_driver_ && execution_driver_->handles_drm_render_minor(minor);
 }
 
 const Sysfs::GpuInfo *GuestKfd::gpu_info_for_render_minor(uint32_t minor) const {
-  if (ready_.load(std::memory_order_acquire) && minor == guest_.drm_render_minor) {
-    return &guest_;
+  if (minor == guest_.drm_render_minor) {
+    return discovery_ready() ? &guest_ : nullptr;
   }
   return execution_driver_ ? execution_driver_->gpu_info_for_render_minor(minor) : nullptr;
 }
 
 std::string GuestKfd::topology_path() const {
   std::lock_guard lock(mutex_);
-  return ready_.load(std::memory_order_acquire) ? overlay_->topology_path() : std::string{};
+  return discovery_ready() ? overlay_->topology_path() : std::string{};
 }
 
 std::string GuestKfd::drm_path() const {

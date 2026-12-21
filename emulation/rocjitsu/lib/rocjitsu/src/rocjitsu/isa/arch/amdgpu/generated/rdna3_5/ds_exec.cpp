@@ -7,14 +7,17 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/ds.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/execute_shared.h"
 #include "rocjitsu/isa/arch/amdgpu/rdna3_5/addr_calc.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/ds_store.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx11_cache_flags.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_ds_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/lds_stack.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/lds_stack.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/data_types.h"
 #include "util/except.h"
 #include <algorithm>
@@ -509,7 +512,7 @@ void DsCmpstoreF32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FCMPSWAP;
   d->atomic_denorm_mode = wf.fp_denorm_mode_f32();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f32();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
   d->wait_counter_type = amdgpu::WaitCounterType::DSCNT;
   d->gds = inst_.gds;
   ds_calculate_addresses(inst_, wf, *d);
@@ -539,7 +542,8 @@ void DsMinF32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FMIN;
   d->atomic_denorm_mode = wf.fp_denorm_mode_f32();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f32();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
+  d->atomic_minmax_snan_wins = true;
   d->wait_counter_type = amdgpu::WaitCounterType::DSCNT;
   d->gds = inst_.gds;
   ds_calculate_addresses(inst_, wf, *d);
@@ -566,7 +570,8 @@ void DsMaxF32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FMAX;
   d->atomic_denorm_mode = wf.fp_denorm_mode_f32();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f32();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
+  d->atomic_minmax_snan_wins = true;
   d->wait_counter_type = amdgpu::WaitCounterType::DSCNT;
   d->gds = inst_.gds;
   ds_calculate_addresses(inst_, wf, *d);
@@ -595,7 +600,7 @@ void DsAddF32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FADD;
   d->atomic_denorm_mode = 2;
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f32();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
   d->wait_counter_type = amdgpu::WaitCounterType::DSCNT;
   d->gds = inst_.gds;
   ds_calculate_addresses(inst_, wf, *d);
@@ -764,13 +769,7 @@ void DsStoreB8Ds::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t exec = wf.memory_exec(*this);
   uint32_t data_base = wf.vgpr_alloc().base + 0u + inst_.data0;
   d->store_data.resize(wf.wf_size() * 1);
-  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(exec & (1ULL << lane))) {
-      continue;
-    }
-    uint32_t val0 = amdgpu::RegisterAccess(cu).read_vgpr(data_base, lane, 0x1);
-    d->store_data[lane * 1 + 0] = static_cast<uint8_t>(val0);
-  }
+  amdgpu::snapshot_ds_subword<0x1>(cu, data_base, exec, d->store_data);
   set_data(std::move(d));
 }
 
@@ -787,13 +786,7 @@ void DsStoreB16Ds::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t exec = wf.memory_exec(*this);
   uint32_t data_base = wf.vgpr_alloc().base + 0u + inst_.data0;
   d->store_data.resize(wf.wf_size() * 2);
-  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(exec & (1ULL << lane))) {
-      continue;
-    }
-    uint32_t val0 = amdgpu::RegisterAccess(cu).read_vgpr(data_base, lane, 0x3);
-    std::memcpy(&d->store_data[lane * 2 + 0], &val0, 2);
-  }
+  amdgpu::snapshot_ds_subword<0x3>(cu, data_base, exec, d->store_data);
   set_data(std::move(d));
 }
 
@@ -1262,7 +1255,7 @@ void DsCmpstoreRtnF32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FCMPSWAP;
   d->atomic_denorm_mode = wf.fp_denorm_mode_f32();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f32();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
   d->wait_counter_type = amdgpu::WaitCounterType::DSCNT;
   d->gds = inst_.gds;
   ds_calculate_addresses(inst_, wf, *d);
@@ -1293,7 +1286,8 @@ void DsMinRtnF32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FMIN;
   d->atomic_denorm_mode = wf.fp_denorm_mode_f32();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f32();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
+  d->atomic_minmax_snan_wins = true;
   d->wait_counter_type = amdgpu::WaitCounterType::DSCNT;
   d->gds = inst_.gds;
   ds_calculate_addresses(inst_, wf, *d);
@@ -1321,7 +1315,8 @@ void DsMaxRtnF32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FMAX;
   d->atomic_denorm_mode = wf.fp_denorm_mode_f32();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f32();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
+  d->atomic_minmax_snan_wins = true;
   d->wait_counter_type = amdgpu::WaitCounterType::DSCNT;
   d->gds = inst_.gds;
   ds_calculate_addresses(inst_, wf, *d);
@@ -1373,24 +1368,8 @@ void DsSwizzleB32Ds::execute_impl(amdgpu::Wavefront &wf) {
         amdgpu::InstructionExecutionError::UnimplementedInstruction);
     return;
   }
-  uint64_t exec = wf.exec();
-  uint32_t offset = inst_.offset0 | (inst_.offset1 << 8);
-  ::rocjitsu::amdgpu::RegisterAccess regs(wf);
-  uint32_t tmp[64] = {};
-  for (unsigned lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(exec & (uint64_t{1} << lane))) {
-      continue;
-    }
-    const unsigned source = amdgpu::ds_swizzle_lane(lane, offset);
-    if (exec & (uint64_t{1} << source)) {
-      tmp[lane] = regs.read_lane(addr, source);
-    }
-  }
-  for (unsigned lane = 0; lane < wf.wf_size(); ++lane) {
-    if (exec & (uint64_t{1} << lane)) {
-      regs.write_lane(vdst, lane, tmp[lane]);
-    }
-  }
+  const uint16_t offset = inst_.offset0 | (inst_.offset1 << 8);
+  amdgpu::arith::execute_ds_swizzle(wf, wf.cu().arithmetic_flags(), vdst, addr, offset);
 }
 
 void DsLoadB32Ds::execute_impl(amdgpu::Wavefront &wf) {
@@ -1558,7 +1537,7 @@ void DsConsumeDs::execute_impl(amdgpu::Wavefront &wf) {
   d->wg_id = wf.wg_id();
   d->wf_id = wf.wf_id();
   uint32_t offset = inst_.offset0 | (inst_.offset1 << 8);
-  uint64_t addr = uint64_t{wf.lds_base()} + wf.m0() + offset;
+  uint64_t addr = uint64_t{wf.lds_base()} + offset;
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
     if (exec & (1ULL << lane)) {
       d->per_lane_addr[lane] = addr;
@@ -1582,7 +1561,7 @@ void DsAppendDs::execute_impl(amdgpu::Wavefront &wf) {
   d->wg_id = wf.wg_id();
   d->wf_id = wf.wf_id();
   uint32_t offset = inst_.offset0 | (inst_.offset1 << 8);
-  uint64_t addr = uint64_t{wf.lds_base()} + wf.m0() + offset;
+  uint64_t addr = uint64_t{wf.lds_base()} + offset;
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
     if (exec & (1ULL << lane)) {
       d->per_lane_addr[lane] = addr;
@@ -2152,7 +2131,7 @@ void DsCmpstoreF64Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FCMPSWAP;
   d->atomic_denorm_mode = wf.fp_denorm_mode_f16_f64();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f16_f64();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
   d->wait_counter_type = amdgpu::WaitCounterType::DSCNT;
   d->gds = inst_.gds;
   ds_calculate_addresses(inst_, wf, *d);
@@ -2186,7 +2165,8 @@ void DsMinF64Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FMIN;
   d->atomic_denorm_mode = 3;
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f16_f64();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
+  d->atomic_minmax_snan_wins = true;
   d->wait_counter_type = amdgpu::WaitCounterType::DSCNT;
   d->gds = inst_.gds;
   ds_calculate_addresses(inst_, wf, *d);
@@ -2215,7 +2195,8 @@ void DsMaxF64Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FMAX;
   d->atomic_denorm_mode = 3;
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f16_f64();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
+  d->atomic_minmax_snan_wins = true;
   d->wait_counter_type = amdgpu::WaitCounterType::DSCNT;
   d->gds = inst_.gds;
   ds_calculate_addresses(inst_, wf, *d);
@@ -2742,7 +2723,7 @@ void DsCmpstoreRtnF64Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FCMPSWAP;
   d->atomic_denorm_mode = wf.fp_denorm_mode_f16_f64();
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f16_f64();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
   d->wait_counter_type = amdgpu::WaitCounterType::DSCNT;
   d->gds = inst_.gds;
   ds_calculate_addresses(inst_, wf, *d);
@@ -2777,7 +2758,8 @@ void DsMinRtnF64Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FMIN;
   d->atomic_denorm_mode = 3;
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f16_f64();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
+  d->atomic_minmax_snan_wins = true;
   d->wait_counter_type = amdgpu::WaitCounterType::DSCNT;
   d->gds = inst_.gds;
   ds_calculate_addresses(inst_, wf, *d);
@@ -2807,7 +2789,8 @@ void DsMaxRtnF64Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FMAX;
   d->atomic_denorm_mode = 3;
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f16_f64();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
+  d->atomic_minmax_snan_wins = true;
   d->wait_counter_type = amdgpu::WaitCounterType::DSCNT;
   d->gds = inst_.gds;
   ds_calculate_addresses(inst_, wf, *d);
@@ -2933,7 +2916,7 @@ void DsAddRtnF32Ds::execute_impl(amdgpu::Wavefront &wf) {
   d->atomic_op = amdgpu::AtomicOp::FADD;
   d->atomic_denorm_mode = 2;
   d->atomic_lds_denorm_mode = wf.fp_denorm_mode_f32();
-  d->atomic_legacy_minmax = true;
+  d->atomic_legacy_minmax = false;
   d->wait_counter_type = amdgpu::WaitCounterType::DSCNT;
   d->gds = inst_.gds;
   ds_calculate_addresses(inst_, wf, *d);
@@ -3028,14 +3011,7 @@ void DsStoreB8D16HiDs::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t exec = wf.memory_exec(*this);
   uint32_t data_base = wf.vgpr_alloc().base + 0u + inst_.data0;
   d->store_data.resize(wf.wf_size() * 1);
-  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(exec & (1ULL << lane))) {
-      continue;
-    }
-    uint32_t val0 = amdgpu::RegisterAccess(cu).read_vgpr(data_base, lane, 0x4);
-    val0 >>= 16;
-    d->store_data[lane * 1 + 0] = static_cast<uint8_t>(val0);
-  }
+  amdgpu::snapshot_ds_subword<0x4>(cu, data_base, exec, d->store_data);
   set_data(std::move(d));
 }
 
@@ -3052,14 +3028,7 @@ void DsStoreB16D16HiDs::execute_impl(amdgpu::Wavefront &wf) {
   uint64_t exec = wf.memory_exec(*this);
   uint32_t data_base = wf.vgpr_alloc().base + 0u + inst_.data0;
   d->store_data.resize(wf.wf_size() * 2);
-  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(exec & (1ULL << lane))) {
-      continue;
-    }
-    uint32_t val0 = amdgpu::RegisterAccess(cu).read_vgpr(data_base, lane, 0xc);
-    val0 >>= 16;
-    std::memcpy(&d->store_data[lane * 2 + 0], &val0, 2);
-  }
+  amdgpu::snapshot_ds_subword<0xc>(cu, data_base, exec, d->store_data);
   set_data(std::move(d));
 }
 
@@ -3253,24 +3222,10 @@ void DsPermuteB32Ds::execute_impl(amdgpu::Wavefront &wf) {
         amdgpu::InstructionExecutionError::UnimplementedInstruction);
     return;
   }
-  uint64_t exec = wf.exec();
-  uint32_t offset = inst_.offset0 | (inst_.offset1 << 8);
-  ::rocjitsu::amdgpu::RegisterAccess regs(wf);
-  const unsigned group_width = amdgpu::ds_permute_group_width(wf.cu().arch(), wf.wf_size());
-  uint32_t tmp[64] = {};
-  for (unsigned lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(exec & (uint64_t{1} << lane))) {
-      continue;
-    }
-    const unsigned destination =
-        amdgpu::ds_permute_lane(lane, regs.read_lane(addr, lane), offset, group_width);
-    tmp[destination] = regs.read_lane(data0, lane);
-  }
-  for (unsigned lane = 0; lane < wf.wf_size(); ++lane) {
-    if (exec & (uint64_t{1} << lane)) {
-      regs.write_lane(vdst, lane, tmp[lane]);
-    }
-  }
+  const uint16_t offset = inst_.offset0 | (inst_.offset1 << 8);
+  amdgpu::arith::execute_ds_permute<false, false>(
+      wf, rj_internal_arith_ds_permute_b32_w32, rj_internal_arith_ds_permute_b32_w64,
+      wf.cu().arithmetic_flags(), vdst, addr, data0, offset);
 }
 
 void DsBpermuteB32Ds::execute_impl(amdgpu::Wavefront &wf) {
@@ -3279,26 +3234,10 @@ void DsBpermuteB32Ds::execute_impl(amdgpu::Wavefront &wf) {
         amdgpu::InstructionExecutionError::UnimplementedInstruction);
     return;
   }
-  uint64_t exec = wf.exec();
-  uint32_t offset = inst_.offset0 | (inst_.offset1 << 8);
-  ::rocjitsu::amdgpu::RegisterAccess regs(wf);
-  const unsigned group_width = amdgpu::ds_permute_group_width(wf.cu().arch(), wf.wf_size());
-  uint32_t tmp[64] = {};
-  for (unsigned lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(exec & (uint64_t{1} << lane))) {
-      continue;
-    }
-    const unsigned source =
-        amdgpu::ds_permute_lane(lane, regs.read_lane(addr, lane), offset, group_width);
-    if (exec & (uint64_t{1} << source)) {
-      tmp[lane] = regs.read_lane(data0, source);
-    }
-  }
-  for (unsigned lane = 0; lane < wf.wf_size(); ++lane) {
-    if (exec & (uint64_t{1} << lane)) {
-      regs.write_lane(vdst, lane, tmp[lane]);
-    }
-  }
+  const uint16_t offset = inst_.offset0 | (inst_.offset1 << 8);
+  amdgpu::arith::execute_ds_permute<true, false>(
+      wf, rj_internal_arith_ds_bpermute_b32_w32, rj_internal_arith_ds_bpermute_b32_w64,
+      wf.cu().arithmetic_flags(), vdst, addr, data0, offset);
 }
 
 void DsStoreB96Ds::execute_impl(amdgpu::Wavefront &wf) {

@@ -59,6 +59,16 @@ TEST_F(KFDTopologyTest , BasicTest) {
                 EXPECT_GE(pNodeProperties->EngineId.ui32.Major, 7) << "Major Version is less than 7";
                 EXPECT_LT(pNodeProperties->EngineId.ui32.Minor, 10) << "Minor Version is greater than 9";
                 EXPECT_GT(pNodeProperties->uCodeEngineVersions.uCodeSDMA, 0) << "sDMA firmware version is 0";
+                // EngineId.uCode keeps the low 10 bits of the full compute version.
+                // uCodeCompute is zero when the thunk that filled in the properties predates
+                // the 16-bit field (those bits were reserved): an older libhsakmt, or the
+                // host side of a virtio connection. EngineId.uCode is already checked above,
+                // so only compare the two when the thunk reports uCodeCompute.
+                if (pNodeProperties->uCodeEngineVersions.uCodeCompute != 0) {
+                    EXPECT_EQ(pNodeProperties->EngineId.ui32.uCode,
+                              pNodeProperties->uCodeEngineVersions.uCodeCompute & 0x3ffu)
+                        << "EngineId.uCode does not match the low bits of uCodeCompute";
+                }
 
                 LOG() << "VGPR Size is " << pNodeProperties->VGPRSizePerCU <<
                          "  SGPR Size is " << pNodeProperties->SGPRSizePerCU << std::endl;

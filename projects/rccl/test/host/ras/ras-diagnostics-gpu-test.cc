@@ -156,12 +156,14 @@ struct FakeNode {
   bool amdSmiAvailable = true;
   uint32_t nGpus = 8;
   int driverVersion = kDriverVersion;
+  ncclResult_t driverResult = ncclSuccess;
   std::string gpuDriverVersion = kGpuDriverVersion;  // amdgpu; empty makes the query fail
 };
 
 // One rank of the communicator under test, registered the way ncclCommInit leaves it in ncclComms.
 struct FakeRank {
-  explicit FakeRank(int rank) : comm(std::make_unique<ncclComm>()), peer(std::make_unique<ncclPeerInfo[]>(1)) {
+  explicit FakeRank(int rank)
+      : comm(std::make_unique<ncclComm>()), peer(std::make_unique<ncclPeerInfo[]>(kRanks + 1)) {
     comm->commHash = kCommHash;
     comm->peerInfo = peer.get();
     comm->peerInfoValid = true;
@@ -172,8 +174,12 @@ struct FakeRank {
     comm->busId = BusIdOfRank(rank);
     comm->localRank = rank % kRanksPerNode;
     comm->localRanks = kRanksPerNode;
-    peer[0].hostHash = UINT64_C(0x99aabbccddeeff00);
-    peer[0].pidHash = UINT64_C(0x0123456789abcdef);
+    // Same table on every rank, as ncclCommInit fills it: peer[0] identifies the communicator, and the diagnostics
+    // read peer[comm->rank] for the rank's own host.
+    for (int r = 0; r < kRanks; r++) {
+      peer[r].hostHash = UINT64_C(0x99aabbccddeeff00) + r / kRanksPerNode;
+      peer[r].pidHash = UINT64_C(0x0123456789abcdef) + r;
+    }
   }
 
   std::unique_ptr<ncclComm> comm;
@@ -247,6 +253,7 @@ class RasDiagnosticsGpuMicrotest : public ::testing::Test {
   void InstallNodeFakes(int nodeIdx) {
     const FakeNode& node = nodes[nodeIdx];
     g_driverVersion = node.driverVersion;
+    g_driverResult = node.driverResult;
     if (!node.amdSmiAvailable) {
       ResetAmdSmiFakes();
       return;
@@ -274,7 +281,10 @@ class RasDiagnosticsGpuMicrotest : public ::testing::Test {
     };
     g_amdSmiDiagDriverVersion = [gpuOf, node](int64_t busId, char* version, size_t len) {
       FakeGpu* gpu = gpuOf(busId);
-      if (gpu == nullptr || node.gpuDriverVersion.empty()) return ncclSystemError;
+      if (gpu == nullptr || node.gpuDriverVersion.empty()) {
+        memset(version, '!', len);  // Failed queries must not leak partial output into the report.
+        return ncclSystemError;
+      }
       snprintf(version, len, "%s", node.gpuDriverVersion.c_str());
       return ncclSuccess;
     };
@@ -859,6 +869,81 @@ TEST_F(RasDiagnosticsGpuMicrotest, GpuDriverVersionMismatchAcrossNodes) {
   EXPECT_EQ(Lines{"[INFO] AMD GPU driver version: mismatch across 4 ranks in comm 0x5fa31c27a9e0d1b4, rank(s) {2,3} "
                   "differ from rank 0 (6.19.14.31400000)"},
             RunGpuDriverVersion());
+}
+
+TEST_F(RasDiagnosticsGpuMicrotest, FailedHipDriverQueryOnEitherNodeReportsMismatch) {
+  for (int node = 0; node < kNodes; ++node) {
+    SCOPED_TRACE(node);
+    nodes[node].driverResult = ncclSystemError;
+    const char* reference = node == 0 ? "unavailable" : "70253211";
+    EXPECT_EQ(Lines{fmt::format("[INFO] HIP driver version: mismatch across 4 ranks in comm 0x5fa31c27a9e0d1b4, "
+                                "rank(s) {{2,3}} differ from rank 0 ({})", reference)},
+              RunDriverVersion());
+    EXPECT_EQ(Lines{"[OK]   AMD GPU driver version: 6.19.14.31400000 consistent across 4 ranks in comm "
+                    "0x5fa31c27a9e0d1b4"},
+              RunGpuDriverVersion());
+    nodes[node].driverResult = ncclSuccess;
+  }
+}
+
+TEST_F(RasDiagnosticsGpuMicrotest, ZeroHipDriverVersionOnEitherNodeDiffersFromInstalledVersion) {
+  for (int node = 0; node < kNodes; ++node) {
+    SCOPED_TRACE(node);
+    nodes[node].driverVersion = 0;
+    const char* reference = node == 0 ? "no driver installed" : "70253211";
+    EXPECT_EQ(Lines{fmt::format("[INFO] HIP driver version: mismatch across 4 ranks in comm 0x5fa31c27a9e0d1b4, "
+                                "rank(s) {{2,3}} differ from rank 0 ({})", reference)},
+              RunDriverVersion());
+    nodes[node].driverVersion = kDriverVersion;
+  }
+}
+
+TEST_F(RasDiagnosticsGpuMicrotest, FailedAndZeroHipDriverQueriesStayDistinctAcrossNodes) {
+  for (int node = 0; node < kNodes; ++node) {
+    SCOPED_TRACE(node);
+    nodes[node].driverResult = ncclSystemError;
+    nodes[1 - node].driverVersion = 0;
+    const char* reference = node == 0 ? "unavailable" : "no driver installed";
+    EXPECT_EQ(Lines{fmt::format("[INFO] HIP driver version: mismatch across 4 ranks in comm 0x5fa31c27a9e0d1b4, "
+                                "rank(s) {{2,3}} differ from rank 0 ({})", reference)},
+              RunDriverVersion());
+    nodes[node].driverResult = ncclSuccess;
+    nodes[1 - node].driverVersion = kDriverVersion;
+  }
+}
+
+TEST_F(RasDiagnosticsGpuMicrotest, AllFailedAndAllZeroHipDriverQueriesHaveDifferentReports) {
+  for (FakeNode& node : nodes) node.driverResult = ncclSystemError;
+  EXPECT_EQ(Lines{"[INFO] HIP driver version: unavailable across 4 ranks in comm 0x5fa31c27a9e0d1b4"},
+            RunDriverVersion());
+  for (FakeNode& node : nodes) {
+    node.driverResult = ncclSuccess;
+    node.driverVersion = 0;
+  }
+  EXPECT_EQ(Lines{"[INFO] HIP driver version: no driver installed across 4 ranks in comm 0x5fa31c27a9e0d1b4"},
+            RunDriverVersion());
+}
+
+TEST_F(RasDiagnosticsGpuMicrotest, FailedAmdGpuDriverQueryOnEitherNodeReportsMismatch) {
+  for (int node = 0; node < kNodes; ++node) {
+    SCOPED_TRACE(node);
+    nodes[node].gpuDriverVersion.clear();
+    const char* reference = node == 0 ? "unavailable via AMD SMI" : "6.19.14.31400000";
+    EXPECT_EQ(Lines{fmt::format("[INFO] AMD GPU driver version: mismatch across 4 ranks in comm "
+                                "0x5fa31c27a9e0d1b4, rank(s) {{2,3}} differ from rank 0 ({})", reference)},
+              RunGpuDriverVersion());
+    EXPECT_EQ(Lines{"[OK]   HIP driver version: 70253211 consistent across 4 ranks in comm 0x5fa31c27a9e0d1b4"},
+              RunDriverVersion());
+    nodes[node].gpuDriverVersion = kGpuDriverVersion;
+  }
+}
+
+TEST_F(RasDiagnosticsGpuMicrotest, FailedAmdGpuDriverQueriesOnEveryNodeReportUnavailable) {
+  for (FakeNode& node : nodes) node.gpuDriverVersion.clear();
+  EXPECT_EQ(Lines{"[INFO] AMD GPU driver version: unavailable via AMD SMI across 4 ranks in comm 0x5fa31c27a9e0d1b4"},
+            RunGpuDriverVersion());
+  EXPECT_EQ(Lines{"[OK]   HIP driver version: 70253211 consistent across 4 ranks in comm 0x5fa31c27a9e0d1b4"},
+            RunDriverVersion());
 }
 
 TEST_F(RasDiagnosticsGpuMicrotest, EccUncorrectableErrorsOnOneRank) {

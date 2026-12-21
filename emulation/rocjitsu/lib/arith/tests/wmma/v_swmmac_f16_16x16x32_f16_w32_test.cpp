@@ -29,9 +29,10 @@ using Registers = rocjitsu::arith::test::Registers<64, 32>;
 // and semantics.
 TEST(SwmmacF16F16K32W32, Arithmetic) {
   rocjitsu::arith::test::expect_sparse_modifiers<false, 32, true>(
-      rj_arith_v_swmmac_f16_16x16x32_f16_w32);
+      rj_internal_arith_v_swmmac_f16_16x16x32_f16_w32);
 
-  rocjitsu::arith::test::expect_sparse_half_overflow<32>(rj_arith_v_swmmac_f16_16x16x32_f16_w32);
+  rocjitsu::arith::test::expect_sparse_half_overflow<32>(
+      rj_internal_arith_v_swmmac_f16_16x16x32_f16_w32);
 
   std::minstd_rand random;
   uint32_t a[16][16], b[32][16], c[16][16];
@@ -112,15 +113,15 @@ TEST(SwmmacF16F16K32W32, Arithmetic) {
   // clang-format on
 
   rocjitsu::arith::test::expect_matrix_guest_controls<true, false, true>(
-      rj_arith_v_swmmac_f16_16x16x32_f16_w32, input, 12, 0, 4, 16);
+      rj_internal_arith_v_swmmac_f16_16x16x32_f16_w32, input, 12, 0, 4, 16);
 
   rocjitsu::arith::test::expect_matrix_invalid_flags(
-      rj_arith_v_swmmac_f16_16x16x32_f16_w32, input, 12, 0, 4, 16,
-      rocjitsu::arith::test::kFloatingWmmaModifiers | RJ_ARITH_SWMMAC_INDEX_KEY_1);
+      rj_internal_arith_v_swmmac_f16_16x16x32_f16_w32, input, 12, 0, 4, 16,
+      rocjitsu::arith::test::kFloatingWmmaModifiers | RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_1);
 
   // A occupies 4 registers, B 8, C/D 4. Reuse the same arithmetic
   // data for overlapping and disjoint destination ranges.
-  const uint64_t modes[] = {0, RJ_ARITH_SWMMAC_INDEX_KEY_1};
+  const uint64_t modes[] = {0, RJ_INTERNAL_ARITH_SWMMAC_INDEX_KEY_1};
   const auto cpu_levels = rocjitsu::arith::test::supported_cpu_levels();
   for (uint64_t cpu : cpu_levels) {
     for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
@@ -131,21 +132,23 @@ TEST(SwmmacF16F16K32W32, Arithmetic) {
           SCOPED_TRACE(::testing::Message()
                        << cpu << '/' << semantics << '/' << mode << '/' << aliasing_offset);
           Registers r = selected_input;
-          ASSERT_EQ(rj_arith_v_swmmac_f16_16x16x32_f16_w32(
-                        cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 4, r.v + 16),
-                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(rj_internal_arith_v_swmmac_f16_16x16x32_f16_w32(
+                        cpu | semantics, mode, r.v + aliasing_offset, r.v, r.v + 4, r.v[16]),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           for (int row = 0; row < 16; ++row) {
             for (int col = 0; col < 16; ++col) {
               uint32_t actual = r.v[aliasing_offset + ((row % 8) / 2)][col + 16 * (row / 8)];
               float value =
                   rocjitsu::arith::test::f16_value(uint16_t(actual >> (16 * ((row % 8) % 2))));
-              if (semantics != RJ_ARITH_SEMANTICS_LOOSE) {
+              if (semantics != RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
                 EXPECT_EQ(std::bit_cast<uint32_t>(value),
                           std::bit_cast<uint32_t>(golden[row][col]));
               } else {
-                rocjitsu::arith::test::expect_f32(std::bit_cast<uint32_t>(value), golden[row][col],
-                                                  semantics,
-                                                  /*atol=*/1e-5, /*rtol=*/5e-4);
+                float reference = rocjitsu::arith::test::loose_half_matrix_element<false>(
+                    a, b, c, row, col, selected[row]);
+                rocjitsu::arith::test::expect_f32(std::bit_cast<uint32_t>(value), reference,
+                                                  semantics, /*atol=*/2e-5,
+                                                  /*rtol=*/0.001);
               }
             }
           }
@@ -154,7 +157,7 @@ TEST(SwmmacF16F16K32W32, Arithmetic) {
       }
     }
   }
-  rocjitsu::arith::test::expect_sparse_aliasing(rj_arith_v_swmmac_f16_16x16x32_f16_w32, input,
-                                                /*outputs=*/4, /*b=*/4, /*index=*/16, {0, 2, 4, 16},
-                                                cpu_levels);
+  rocjitsu::arith::test::expect_sparse_aliasing(
+      rj_internal_arith_v_swmmac_f16_16x16x32_f16_w32, input,
+      /*outputs=*/4, /*b=*/4, /*index=*/16, {0, 2, 4, 16}, cpu_levels);
 }

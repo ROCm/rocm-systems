@@ -31,6 +31,17 @@ hipError_t DynCO::loadCodeObject(const char* fname, const void* image, bool init
   std::vector<hip::Device*> devices = {g_devices[device_id_]};
   IHIP_RETURN_ONFAIL(fb_info_->ExtractFatBinaryUsingCOMGR(devices, image_storage));
 
+  device::Program* dev_program = nullptr;
+  if (amd::Program* program = fb_info_->GetProgram(device_id_); program != nullptr) {
+    dev_program = program->getDeviceProgram(*g_devices[device_id_]->devices()[0]);
+  }
+  if (dev_program != nullptr) {
+    dev_program->enableCodeObjSymbolCache();
+  }
+  MAKE_SCOPE_GUARD(symbol_cache_guard, [dev_program]() {
+    if (dev_program != nullptr) dev_program->releaseCodeObjSymbolCache();
+  });
+
   // No Lazy loading for DynCO
   IHIP_RETURN_ONFAIL(fb_info_->BuildProgram(device_id_));
 

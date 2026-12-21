@@ -36,7 +36,8 @@ set(DEFAULT_GPU_TARGETS
     "gfx1152"
     "gfx1170"
     "gfx1171"
-    "gfx1250")
+    "gfx1250"
+    "gfx1251")
 
 set(OPENMP_GPU_TARGETS
     "${DEFAULT_GPU_TARGETS}"
@@ -44,3 +45,5 @@ set(OPENMP_GPU_TARGETS
 
 add_subdirectory(target)
 add_subdirectory(host)
+add_subdirectory(init-deadlock)
+add_subdirectory(coexist)

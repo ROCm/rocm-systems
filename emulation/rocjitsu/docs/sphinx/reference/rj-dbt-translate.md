@@ -126,6 +126,8 @@ rj_dbt_translate vector_add.o \
   --output-mode diff
 ```
 
+The rocjitsu installation places `rj_dbt_translate` in its `bin` directory.
+
 ## Usage examples
 
 Print translated disassembly (default output mode):

@@ -204,7 +204,7 @@ main(int argc, char *argv[])
         goto release_buf;
 
     /* 4. hipFileRead into buffer (single call) */
-    nbytes = hipFileRead(in_handle, buf, alloc_size, /*file_offset=*/0, /*buf_offset=*/0);
+    nbytes = hipFileRead(in_handle, buf, alloc_size, /*file_offset=*/0, /*buffer_offset=*/0);
     if (nbytes < 0) {
         fprintf(stderr, "Could not read from %s (%zd) (%s)\n", in_path, nbytes,
                 IS_HIPFILE_ERR(nbytes) ? HIPFILE_ERRSTR(nbytes) : strerror(errno));
@@ -222,7 +222,7 @@ main(int argc, char *argv[])
         goto release_buf;
     }
 
-    nbytes = hipFileWrite(out_handle, buf, alloc_size, /*file_offset=*/0, /*buf_offset=*/0);
+    nbytes = hipFileWrite(out_handle, buf, alloc_size, /*file_offset=*/0, /*buffer_offset=*/0);
     if (nbytes < 0) {
         fprintf(stderr, "Could not write to %s (%zd) (%s)\n", out_path, nbytes,
                 IS_HIPFILE_ERR(nbytes) ? HIPFILE_ERRSTR(nbytes) : strerror(errno));

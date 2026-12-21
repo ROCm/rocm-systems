@@ -64,10 +64,17 @@ void
 copy_probe_result(const profiler_hub::reader_types::file_probe_result_t& result,
                   ph_file_probe_t*                                       probe)
 {
-    probe->trace_schema =
-        result.trace_schema == profiler_hub::reader_types::trace_schema_t::rocpd
-            ? PH_TRACE_SCHEMA_ROCPD
-            : PH_TRACE_SCHEMA_UNKNOWN;
+    probe->trace_schema = PH_TRACE_SCHEMA_UNKNOWN;
+    switch(result.trace_schema)
+    {
+        case profiler_hub::reader_types::trace_schema_t::rocpd:
+            probe->trace_schema = PH_TRACE_SCHEMA_ROCPD;
+            break;
+        case profiler_hub::reader_types::trace_schema_t::pytorch_kineto:
+            probe->trace_schema = PH_TRACE_SCHEMA_PYTORCH_KINETO;
+            break;
+        case profiler_hub::reader_types::trace_schema_t::unknown: break;
+    }
     probe->schema_version = { result.schema_version.major,
                               result.schema_version.minor,
                               result.schema_version.patch };
@@ -209,7 +216,14 @@ ph_ctx_create_files_cached(ph_ctx_t*          ctx,
         }
         else if(future->try_attach())
         {
-            created->load_async(future->shared_from_this());
+            try
+            {
+                created->load_async(future->shared_from_this());
+            } catch(...)
+            {
+                future->finish(PH_FUTURE_ERROR, PH_RESULT_CONTEXT_ALLOCATION_FAILED);
+                return PH_RESULT_CONTEXT_ALLOCATION_FAILED;
+            }
         }
         else
         {
@@ -976,6 +990,12 @@ ph_event_query_read(ph_event_query_t  query,
     {
         return PH_RESULT_INVALID_ARGUMENT;
     }
+    // A single row read from the start can be the row with id 0. The caller
+    // would then pass after_id 0 again and read it forever.
+    if(capacity == 1 && after_id == 0)
+    {
+        return PH_RESULT_INVALID_ARGUMENT;
+    }
 
     return guard_call(
         [query, event_type, after_id, last_id, rows, capacity, count, future]() {
@@ -984,8 +1004,13 @@ ph_event_query_read(ph_event_query_t  query,
                 return PH_RESULT_CANCELLED;
             }
             const profiler_hub::sql_cancel_scope cancel{ future };
-            *count = query->ctx->read_table_events(
-                query->query, event_type, after_id, last_id, rows, capacity);
+            bool                                 declined = false;
+            *count                                        = query->ctx->read_table_events(
+                query->query, event_type, after_id, last_id, rows, capacity, declined);
+            if(declined)
+            {
+                return PH_RESULT_UNSUPPORTED_FILE;
+            }
             if(future != nullptr && future->stop_token().stop_requested())
             {
                 return PH_RESULT_CANCELLED;
@@ -1018,12 +1043,18 @@ ph_event_query_id_span(ph_event_query_t query,
             return PH_RESULT_CANCELLED;
         }
         const profiler_hub::sql_cancel_scope cancel{ future };
-        uint64_t                             first = 0;
-        uint64_t                             last  = 0;
-        if(query->ctx->table_event_id_span(query->query, event_type, first, last))
+        uint64_t                             first    = 0;
+        uint64_t                             last     = 0;
+        bool                                 declined = false;
+        if(query->ctx->table_event_id_span(
+               query->query, event_type, first, last, declined))
         {
             *first_id = first;
             *last_id  = last;
+        }
+        if(declined)
+        {
+            return PH_RESULT_UNSUPPORTED_FILE;
         }
         return PH_RESULT_SUCCESS;
     });
@@ -1226,7 +1257,11 @@ ph_trim_trace(ph_ctx_t    ctx,
     {
         return PH_RESULT_INVALID_ARGUMENT;
     }
-    return run_operation(ctx, future, [=]() -> ph_result_t {
-        return ctx->trim_trace(start_ts, end_ts, output_path, future);
-    });
+    return run_operation(
+        ctx,
+        future,
+        [ctx, start_ts, end_ts, path = std::string{ output_path }, future]()
+            -> ph_result_t {
+            return ctx->trim_trace(start_ts, end_ts, path.c_str(), future);
+        });
 }

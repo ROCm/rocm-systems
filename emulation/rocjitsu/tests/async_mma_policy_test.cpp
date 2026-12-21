@@ -19,11 +19,11 @@
 #include "rocjitsu/isa/arch/amdgpu/rdna4/isa.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/target_provider.h"
-#include "rocjitsu/vm/amdgpu/async_scoreboard.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/async_scoreboard.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4.h"
 
 #include <gtest/gtest.h>
@@ -405,7 +405,7 @@ TEST(AsyncMmaPolicyTest, TerminalMemoryFaultDrainsPendingMmaBeforePublishingFail
         state.failure_published.try_acquire_for(std::chrono::milliseconds(200));
     state.release_worker.release();
   });
-  EXPECT_NO_THROW(cu->step());
+  cu->step();
   release.join();
   fault_drain_state = nullptr;
   EXPECT_TRUE(observed_fault);
@@ -752,7 +752,7 @@ TEST(AsyncMmaPolicyTest, SynchronousFormatFailureDrainsEarlierMatrixWork) {
   EXPECT_FALSE(window.submit_mma(failing));
   ASSERT_NE(failing, nullptr);
   EXPECT_EQ(wave->instruction_execution_error(), amdgpu::InstructionExecutionError::None);
-  EXPECT_NO_THROW({ EXPECT_TRUE(cu->execute_instruction(failing.get(), *wave).failed()); });
+  { EXPECT_TRUE(cu->execute_instruction(failing.get(), *wave).failed()); }
   EXPECT_EQ(wave->instruction_execution_error(),
             amdgpu::InstructionExecutionError::UnsupportedOperandValue);
   size_t index = 0;

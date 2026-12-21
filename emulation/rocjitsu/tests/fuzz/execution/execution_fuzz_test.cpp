@@ -4,19 +4,16 @@
 #include "execution_fuzz_core.h"
 #include "generated_kernel.h"
 #include "rj_arith/detail/rj_arith_common.h"
+#include "rj_cpu/rj_cpu.h"
 #include "rocjitsu/isa/isa_family.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_path_test_hooks.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
-#include "util/simd_control.h"
 
 #include <gtest/gtest.h>
 
@@ -35,7 +32,6 @@
 
 namespace rocjitsu::execution_fuzz {
 namespace {
-
 constexpr size_t kMinKernelInputSize = kHeaderSize + kMinGeneratedKernelBytes;
 
 util::FailureOr<std::optional<uint64_t>> find_generated_kernel_seed(FuzzTarget target,
@@ -56,8 +52,8 @@ util::FailureOr<std::optional<uint64_t>> find_generated_kernel_seed(FuzzTarget t
 
 TEST(ExecutionFuzzTargetTest, NamesCoverEveryExecutionTarget) {
   constexpr std::array<std::string_view, static_cast<size_t>(FuzzTarget::Count)> expected = {
-      "gfx908",  "gfx90a",  "gfx942",  "gfx950",  "gfx1010", "gfx1030",
-      "gfx1100", "gfx1150", "gfx1200", "gfx1201", "gfx1250", "gfx1251"};
+      "gfx908",  "gfx90a",  "gfx942",  "gfx950",  "gfx1010", "gfx1030", "gfx1100",
+      "gfx1150", "gfx1200", "gfx1201", "gfx1250", "gfx1251", "gfx1151"};
   for (uint8_t index = 0; index < static_cast<uint8_t>(FuzzTarget::Count); ++index) {
     const FuzzTarget target = *indexed_target(index);
     EXPECT_EQ(target_name(target), expected[index]);
@@ -303,13 +299,14 @@ TEST(ExecutionFuzzInputTest, GeneratedInputsRespectEverySizeAndTarget) {
 }
 
 TEST(ExecutionFuzzInputTest, ReplaySelectsArithmeticSemanticsAndCompatibleCpuTiers) {
-  constexpr std::array semantics = {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE,
-                                    RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-                                    RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                                    RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL};
-  constexpr std::array levels = {RJ_ARITH_CPU_X86_64_ZEN4, RJ_ARITH_CPU_BASELINE,
-                                 RJ_ARITH_CPU_X86_64_V3, RJ_ARITH_CPU_X86_64_V4};
-  const uint64_t detected = rj_arith_init_cpu_flags();
+  constexpr std::array semantics = {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
+                                    RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
+                                    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                                    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                    RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS};
+  constexpr std::array levels = {RJ_INTERNAL_CPU_X86_64_ZEN4, RJ_INTERNAL_CPU_BASELINE,
+                                 RJ_INTERNAL_CPU_X86_64_V3, RJ_INTERNAL_CPU_X86_64_V4};
+  const uint64_t detected = rj_internal_cpu_init_flags(nullptr);
   for (size_t mode = 0; mode < semantics.size(); ++mode) {
     for (size_t cpu = 0; cpu < levels.size(); ++cpu) {
       SCOPED_TRACE(mode);
@@ -322,38 +319,12 @@ TEST(ExecutionFuzzInputTest, ReplaySelectsArithmeticSemanticsAndCompatibleCpuTie
       ASSERT_TRUE(maybe_stats.succeeded());
       const RunStats &stats = maybe_stats.value();
       EXPECT_EQ(stats.executed, 2u);
-      EXPECT_EQ(stats.arithmetic_flags & RJ_ARITH_SEMANTICS_MASK, semantics[mode]);
-      const uint64_t expected_cpu =
-          util::force_scalar() ? 0 : rj_arith_limit_cpu_flags(detected, levels[cpu]);
-      const uint64_t actual_cpu = stats.arithmetic_flags & RJ_ARITH_CPU_MASK;
+      EXPECT_EQ(stats.arithmetic_flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK, semantics[mode]);
+      const uint64_t expected_cpu = rj_internal_arith_limit_cpu_flags(detected, levels[cpu]);
+      const uint64_t actual_cpu = stats.arithmetic_flags & RJ_INTERNAL_CPU_LEVEL_MASK;
       EXPECT_EQ(actual_cpu, expected_cpu);
-      EXPECT_LE(actual_cpu, detected & RJ_ARITH_CPU_MASK);
-      EXPECT_EQ(stats.force_scalar, util::force_scalar() || levels[cpu] == RJ_ARITH_CPU_BASELINE);
+      EXPECT_LE(actual_cpu, detected & RJ_INTERNAL_CPU_LEVEL_MASK);
     }
-  }
-}
-
-TEST(ExecutionFuzzInputTest, ScalarReplayDisablesLegacySimd) {
-  const auto words = cdna4::build_vop3(cdna4::kVDivFixupF16Vop3,
-                                       {.vdst = 24, .src0 = 276, .src1 = 277, .src2 = 278});
-  std::vector<uint8_t> input{static_cast<uint8_t>(FuzzTarget::Gfx950), kFullExecMaskBit};
-  for (const uint32_t word : words) {
-    for (unsigned byte = 0; byte < sizeof(word); ++byte) {
-      input.push_back(static_cast<uint8_t>(word >> (8 * byte)));
-    }
-  }
-  for (bool scalar : {false, true, false}) {
-    SCOPED_TRACE(scalar);
-    input[1] = kFullExecMaskBit | (scalar ? (1u << kArithmeticCpuShift) : 0);
-    amdgpu::ScopedSimdFastPathTracker paths;
-    const util::FailureOr<RunStats> maybe_stats =
-        run_input(input, std::nullopt, nullptr, AsyncMode::Disabled, 1);
-    ASSERT_TRUE(maybe_stats.succeeded());
-    const RunStats &stats = maybe_stats.value();
-    EXPECT_EQ(stats.executed, 2u);
-    EXPECT_EQ(stats.inputs_halted, 1u);
-    EXPECT_EQ(paths.tracked_path_executed(amdgpu::SimdFastPath::VOP3_TERNARY_FP16),
-              util::has_stdx_simd && !scalar && !util::force_scalar());
   }
 }
 
@@ -896,6 +867,5 @@ TEST(ExecutionFuzzInputTest, ThreadedInputsKeepMigratedWmmaOnIssuers) {
   }
   EXPECT_EQ(async_executed, 0u);
 }
-
 } // namespace
 } // namespace rocjitsu::execution_fuzz

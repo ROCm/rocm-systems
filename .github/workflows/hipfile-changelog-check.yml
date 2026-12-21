@@ -1,0 +1,116 @@
+# Check that the changelog fragments in projects/hipfile/changelog.d/ can be
+# folded into projects/hipfile/CHANGELOG.md, and test the scripts that fold
+# them and make releases. One bad fragment stops the fold of every fragment
+# (hipfile-changelog-fragments.yml), so catch it in the PR that adds it. The
+# check also fails a PR, even one without fragments, that leaves CHANGELOG.md's
+# newest release naming a different version than hipfile.h, so that the PR
+# that causes it fails, not the next one to add a fragment. Finally, it fails a
+# PR into develop, other than the ones the fold and release workflows open,
+# that adds entries to CHANGELOG.md's newest release directly instead of as
+# fragments. These checks aren't required by the develop ruleset, so they warn
+# but don't block.
+
+name: "hipFile changelog fragments check"
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - 'projects/hipfile/CHANGELOG.md'
+      - 'projects/hipfile/changelog.d/**'
+      - 'projects/hipfile/include/hipfile.h'
+      - 'projects/hipfile/util/assemble-changelog.py'
+      - 'projects/hipfile/util/hipfile-release.py'
+      - 'projects/hipfile/util/tests/**'
+      - '.github/workflows/hipfile-changelog-check.yml'
+  pull_request:
+    paths:
+      - 'projects/hipfile/CHANGELOG.md'
+      - 'projects/hipfile/changelog.d/**'
+      - 'projects/hipfile/include/hipfile.h'
+      - 'projects/hipfile/util/assemble-changelog.py'
+      - 'projects/hipfile/util/hipfile-release.py'
+      - 'projects/hipfile/util/tests/**'
+      - '.github/workflows/hipfile-changelog-check.yml'
+
+permissions:
+  contents: read
+
+# A new push to a PR cancels the PR's older run. Each push to develop gets its
+# own group, so it's never canceled: in a shared group, a new pending run
+# cancels the one already waiting, even without cancel-in-progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hipfile-changelog-check:
+    name: Check the changelog fragments
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Cone mode also checks out the files directly in projects/hipfile,
+          # which include CHANGELOG.md.
+          sparse-checkout: |
+            projects/hipfile/changelog.d
+            projects/hipfile/include
+            projects/hipfile/util
+          # On a PR, HEAD is GitHub's merge of the PR into its base, so its
+          # first parent, HEAD^, is the base the PR is compared with.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+
+      - name: Check the fragments
+        run: python3 projects/hipfile/util/assemble-changelog.py --check
+
+      # New entries have to come as fragments, except in the PRs that the fold
+      # and release workflows open, which fold them or move them between
+      # releases; their branches start with bot/hipfile-. The fold runs only
+      # on develop, so the check applies only to PRs into develop. The step
+      # runs even if the fragment check failed, so a PR sees both results.
+      - name: Check that the PR adds entries only as fragments
+        if: >-
+          !cancelled()
+          && github.event_name == 'pull_request'
+          && github.event.pull_request.base.ref == 'develop'
+          && !(github.event.pull_request.head.repo.full_name == github.repository
+               && startsWith(github.event.pull_request.head.ref, 'bot/hipfile-'))
+        run: python3 projects/hipfile/util/assemble-changelog.py --check-entries HEAD^
+
+  hipfile-changelog-tests:
+    name: Test the changelog and release scripts
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Python hipFile supports, and the latest stable release.
+        python-version: ["3.10", "3.x"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            projects/hipfile/util
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install Python packages
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pytest
+
+      - name: Run the tests
+        run: |
+          cd projects/hipfile/util/tests
+          python -m pytest

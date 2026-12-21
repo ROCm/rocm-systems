@@ -29,20 +29,21 @@ template <int Width> struct DivisionScaleResult {
 template <int Width>
 inline DivisionScaleResult<Width>
 division_scale(typename IeeeFormat<Width>::Bits a, typename IeeeFormat<Width>::Bits b,
-               typename IeeeFormat<Width>::Bits c, uint32_t mode, bool quiet_nan, uint64_t flags) {
+               typename IeeeFormat<Width>::Bits c, uint32_t mode, bool quiet_nan, uint64_t flags,
+               bool rdna_scale_down = true) {
   using F = IeeeFormat<Width>;
   using T = typename F::Bits;
   constexpr int threshold = Width == 32 ? 96 : 768, scale = Width == 32 ? 64 : 128;
-  if (mode & RJ_ARITH_ALU_NEG_A) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_NEG_A) {
     a ^= F::sign;
   }
-  if (mode & RJ_ARITH_ALU_NEG_B) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_NEG_B) {
     b ^= F::sign;
   }
-  if (mode & RJ_ARITH_ALU_NEG_C) {
+  if (mode & RJ_INTERNAL_ARITH_ALU_NEG_C) {
     c ^= F::sign;
   }
-  if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+  if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
     if ((a & F::infinity) == 0) {
       a &= F::sign;
     }
@@ -72,7 +73,7 @@ division_scale(typename IeeeFormat<Width>::Bits a, typename IeeeFormat<Width>::B
   } else if (ne <= F::fraction + 1) {
     adjustment = scale;
   }
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   T value;
   if (!bm || !cm) {
     value = F::sign | F::infinity | F::quiet;
@@ -85,7 +86,7 @@ division_scale(typename IeeeFormat<Width>::Bits a, typename IeeeFormat<Width>::B
     // the overflow value. Inside it, flushed outputs are signed zero even if rounding
     // reaches the smallest normal; FP32 truncates in every rounding mode.
     const T magnitude = a & (F::sign - 1);
-    if (adjustment < 0 && magnitude && magnitude < F::infinity) {
+    if (rdna_scale_down && adjustment < 0 && magnitude && magnitude < F::infinity) {
       int exponent = int(magnitude >> F::fraction);
       if (!exponent) {
         exponent = 1 - (F::fraction + 1 - rocjitsu::arith::bit_width(magnitude));
@@ -96,18 +97,18 @@ division_scale(typename IeeeFormat<Width>::Bits a, typename IeeeFormat<Width>::B
       } else if (exponent <= 0) {
         // OMOD turns a denormal into +0, so a rounding carry to the smallest normal must not
         // escape it: with OMOD, FP64 truncates like FP32.
-        const bool truncate = Width == 32 || (mode & RJ_ARITH_ALU_OMOD_MASK);
-        value = (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) ? a & F::sign
+        const bool truncate = Width == 32 || (mode & RJ_INTERNAL_ARITH_ALU_OMOD_MASK);
+        value = (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) ? a & F::sign
                 : truncate ? division_scale_bits<Width>(a, adjustment, 3)
                            : value;
       }
     }
   }
-  if ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && (value & F::infinity) == 0) {
+  if ((flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) && (value & F::infinity) == 0) {
     value &= F::sign;
   }
-  if ((flags & RJ_ARITH_FP_DX10_CLAMP_OFF) && (value & (F::sign - 1)) > F::infinity) {
-    mode &= ~RJ_ARITH_ALU_CLAMP;
+  if ((flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) && (value & (F::sign - 1)) > F::infinity) {
+    mode &= ~RJ_INTERNAL_ARITH_ALU_CLAMP;
   }
   return {
       float_output<Width>(value, mode, division_overflow<Width>((value & F::sign) != 0, rounding)),

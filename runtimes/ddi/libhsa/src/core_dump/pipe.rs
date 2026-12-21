@@ -618,8 +618,11 @@ mod tests {
         // This isolated test may reap its own failed bootstrap. Production
         // deliberately never falls back to numeric wait/signal without pidfd.
         let deadline = Instant::now() + Duration::from_secs(2);
-        // SAFETY: gettid takes no pointers and has no failure mode.
-        let children = format!("/proc/self/task/{}/children", unsafe { libc::gettid() });
+        // SAFETY: gettid takes no pointers and has no failure mode. The raw
+        // syscall also works on glibc versions without a gettid wrapper.
+        let children = format!("/proc/self/task/{}/children", unsafe {
+            libc::syscall(libc::SYS_gettid)
+        });
         loop {
             let mut status = 0;
             // SAFETY: Only this test's bootstrap can be a child of this process.
@@ -723,6 +726,44 @@ mod tests {
                 "original helper group still running"
             );
             std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn bootstrap_identity_is_close_on_exec_and_requires_explicit_approval() {
+        const CHILD: &str = "LIBHSA_CORE_IDENTITY_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            // The bootstrap checks group identity. Give it a private group,
+            // as spawn_pipe does, without changing the test runner's group.
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "core_dump::pipe::tests::bootstrap_identity_is_close_on_exec_and_requires_explicit_approval",
+                ])
+                .env(CHILD, "1")
+                .process_group(0)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let (parent, child) = UnixDatagram::pair().unwrap();
+        send_own_pidfd(child.as_raw_fd()).unwrap();
+        let identity = receive_pidfd(parent.as_raw_fd()).unwrap();
+        // SAFETY: F_GETFD reads flags on the live descriptor without extra arguments.
+        let flags = unsafe { libc::fcntl(identity.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0 && flags & libc::FD_CLOEXEC != 0);
+        signal_group(&identity, 0).unwrap();
+
+        for decision in [0, 2, 1] {
+            parent.send(&[decision]).unwrap();
+            let result = await_approval(child.as_raw_fd());
+            if decision == 1 {
+                result.unwrap();
+            } else {
+                assert_eq!(result.unwrap_err().raw_os_error(), Some(libc::ECANCELED));
+            }
         }
     }
 

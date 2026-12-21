@@ -224,6 +224,7 @@ constexpr uint64_t kVirtualLdsScannerTailPackets = 512;
 /// virtual-LDS state is carried by the rocjitsu ELF section and AQL rewrite.
 /// @brief Runtime configuration consumed by the HSA tools hook.
 struct HookConfig {
+  std::optional<uint64_t> host_cpu_flags;
   TargetInfo target{};
   std::optional<TargetInfo> source_override;
   std::optional<TargetInfo> guest_target;
@@ -403,6 +404,7 @@ void restore_signal_backtrace_handlers() {
   }
 
   HookConfig config;
+  config.host_cpu_flags = dbt_guest->host_cpu_flags;
   config.target = *target;
   config.source_override = *guest;
   config.guest_target = *guest;
@@ -2504,7 +2506,8 @@ struct BatchCopyAgentShape {
 ///
 /// @details `hsa_amd_memory_copy_op_t` stores scalar and list fields in unions.
 /// Current ROCR uses a scalar `src_agent` for every supported operation and uses
-/// `dst_agent_list` for multi-entry, broadcast, and rect forms. `src_agent_list` is
+/// `dst_agent_list` for multi-entry, broadcast, and rectangular forms.
+/// `src_agent_list` is
 /// documented as reserved, so probing it as a pointer misclassifies ordinary
 /// scalar source-agent handles as caller-owned arrays.
 BatchCopyAgentShape batch_copy_agent_shape(const hsa_amd_memory_copy_op_t &op) {
@@ -2520,7 +2523,11 @@ BatchCopyAgentShape batch_copy_agent_shape(const hsa_amd_memory_copy_op_t &op) {
         .dst_list = op.num_entries > 0,
     };
   case HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST:
+#if defined(HSA_AMD_INTERFACE_VERSION_MAJOR) && defined(HSA_AMD_INTERFACE_VERSION_MINOR) &&        \
+    (HSA_AMD_INTERFACE_VERSION_MAJOR > 1 ||                                                        \
+     (HSA_AMD_INTERFACE_VERSION_MAJOR == 1 && HSA_AMD_INTERFACE_VERSION_MINOR >= 37))
   case HSA_AMD_MEMORY_COPY_OP_RECT:
+#endif
     return BatchCopyAgentShape{
         .src_scalar = true,
         .dst_scalar = false,
@@ -4497,6 +4504,7 @@ hsa_status_t HSA_API rj_executable_load_agent_code_object(
   // never be dispatched in the current process. Keep the code object loadable if
   // an independent kernel fails translation; the skipped-kernel diagnostic names
   // the symbol that is redirected to a target no-op stub.
+  translator_options.host_cpu_flags = config->host_cpu_flags;
   translator_options.skip_failed_kernels = true;
   // gfx1250 A0 and B0 share a machine ID. Select the same-ISA translation
   // profile from the configured revisions.

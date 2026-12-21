@@ -35,8 +35,7 @@ macro(rccl_add_enqueue_micro_binary _name _test)
     COMMON_INCLUDES
       ${RCCL_HOST_HIPIFY_DIR}/src/device               # device/common.h (neutered)
       ${RCCL_HOST_HIPIFY_DIR}/src/include/nccl_device
-    COMMON_DEFS ${_MICRO_ENQUEUE_DEFS}
-    CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/../test_categories_micro_enqueue.yaml")
+    COMMON_DEFS ${_MICRO_ENQUEUE_DEFS})
 endmacro()
 
 set(_enq_sources
@@ -118,6 +117,7 @@ rccl_add_enqueue_micro_binary(rccl-UnitTestsMicroEnqueueMgmtTaskEnq mgmt-task-en
   SOURCES
     fakes/group_fakes.cc
     fakes/nccl_fakes.cc
+    fakes/profiler_fakes.cc
     fakes/utils_fakes.cc)
 
 # TaskPrepScene.h resets every fake it drives, so each task_prep/ and task_sched/ binary links them all.
@@ -137,6 +137,7 @@ rccl_add_enqueue_micro_binary(rccl-UnitTestsMicroEnqueueTaskPrep task_prep/task-
     fakes/nccl_fakes.cc
     fakes/nccl_stubs.cc
     fakes/os_fakes.cc
+    fakes/profiler_fakes.cc
     fakes/proxy_fakes.cc
     fakes/rccl_wrap_fakes.cc
     fakes/recorder_fakes.cc
@@ -170,6 +171,7 @@ rccl_add_enqueue_micro_binary(rccl-UnitTestsMicroEnqueueTaskPrepTaskClassify tas
     fakes/nccl_fakes.cc
     fakes/nccl_stubs.cc
     fakes/os_fakes.cc
+    fakes/profiler_fakes.cc
     fakes/proxy_fakes.cc
     fakes/rccl_wrap_fakes.cc
     fakes/recorder_fakes.cc
@@ -197,6 +199,7 @@ rccl_add_enqueue_micro_binary(rccl-UnitTestsMicroEnqueueTaskPrepTaskPretuning ta
     fakes/nccl_fakes.cc
     fakes/nccl_stubs.cc
     fakes/os_fakes.cc
+    fakes/profiler_fakes.cc
     fakes/proxy_fakes.cc
     fakes/rccl_wrap_fakes.cc
     fakes/recorder_fakes.cc
@@ -224,6 +227,7 @@ rccl_add_enqueue_micro_binary(rccl-UnitTestsMicroEnqueueTaskPrepTaskPosttuning t
     fakes/nccl_fakes.cc
     fakes/nccl_stubs.cc
     fakes/os_fakes.cc
+    fakes/profiler_fakes.cc
     fakes/proxy_fakes.cc
     fakes/rccl_wrap_fakes.cc
     fakes/recorder_fakes.cc
@@ -254,6 +258,7 @@ rccl_add_enqueue_micro_binary(rccl-UnitTestsMicroEnqueueTaskSched task_sched/tas
     fakes/nccl_fakes.cc
     fakes/nccl_stubs.cc
     fakes/os_fakes.cc
+    fakes/profiler_fakes.cc
     fakes/proxy_fakes.cc
     fakes/rccl_wrap_fakes.cc
     fakes/recorder_fakes.cc

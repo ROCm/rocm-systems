@@ -144,8 +144,6 @@ Please consult the [rocSHMEM documentation](https://rocm.docs.amd.com/projects/r
   cmake -DENABLE_ROCSHMEM=ON -DROCSHMEM_SOURCE_DIR=/path/to/rocshmem/source ..
   ```
 
-  With the device linker (the default), a pre-built rocSHMEM must have been compiled with the new offload driver, which newer compilers use by default; with ROCm 7.0, build it with `-DCMAKE_CXX_FLAGS=--offload-new-driver`. Configuration fails if it was not.
-
   If neither `ROCSHMEM_INSTALL_DIR` (with a successful `find_package(rocshmem_static)`) nor `ROCSHMEM_SOURCE_DIR` is set, configuration fails with an error directing you to set `ROCSHMEM_SOURCE_DIR` (or use `install.sh --rocshmem`).
 
 **Runtime behavior**
@@ -179,6 +177,6 @@ gives the sections and the format. A nightly workflow folds the files into `CHAN
 
 ## Copyright
 
-All source code and accompanying documentation is copyright (c) 2015-2025, NVIDIA CORPORATION. All rights reserved.
+All source code and accompanying documentation is copyright (c) 2015-2026, NVIDIA CORPORATION. All rights reserved.
 
 All modifications are copyright (c) 2019-2025 Advanced Micro Devices, Inc. All rights reserved.

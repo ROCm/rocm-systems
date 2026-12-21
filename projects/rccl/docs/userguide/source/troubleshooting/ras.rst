@@ -156,9 +156,9 @@ Similar effects can sometimes be observed during communicator initialization or 
 The above snapshot depicts a transitional situation as the initial, 32-GPU communicator is being replaced by eight 4-GPU
 communicators (one of which is still initializing, so it is listed separately (group ``#2``) from the already
 initialized seven (group ``#1``)).  The
-32-GPU communicator (``#0-0``) is being torn down, with two ranks in the middle of `ncclCommFinalize`, four ranks that
-have *not* called `ncclCommFinalize` yet, and the remaining 26 ranks "unknown" -- meaning that they didn't provide any
-information about that communicator when RAS was collecting data, simply because their call to `ncclCommFinalize` has
+32-GPU communicator (``#0-0``) is being torn down, with two ranks in the middle of :c:func:`ncclCommFinalize`, four ranks that
+have *not* called :c:func:`ncclCommFinalize` yet, and the remaining 26 ranks "unknown" -- meaning that they didn't provide any
+information about that communicator when RAS was collecting data, simply because their call to :c:func:`ncclCommFinalize` has
 already completed so they are in fact no longer that communicator's members (RCCL 2.26 and later print ``NOCOMM``
 instead).  Again, as long as the situation is
 resolved when the query is repeated, it can be ignored.
@@ -340,9 +340,9 @@ Most of the fields should be fairly self-explanatory, with the possible exceptio
 * ``nvml_dev``: normally the same as ``cuda_dev``, unless `HIP_VISIBLE_DEVICES` / `CUDA_VISIBLE_DEVICES` remaps the HIP
   index.  ``cuda_dev`` is then the visible HIP device and may not be unique among ranks on a node; ``nvml_dev`` is the
   amd-smi PCI index and stays unique.
-* ``init_state``: ``0`` (`ncclSuccess`) if a rank is fully initialized, ``7`` (`ncclInProgress`) if initialization is
+* ``init_state``: ``0`` (:c:enumerator:`ncclSuccess <ncclResult_t.ncclSuccess>`) if a rank is fully initialized, ``7`` (:c:enumerator:`ncclInProgress <ncclResult_t.ncclInProgress>`) if initialization is
   still ongoing; any other value indicates an error.
-* ``async_error``: the value that would be returned if the rank called `ncclCommGetAsyncError`.
+* ``async_error``: the value that would be returned if the rank called :c:func:`ncclCommGetAsyncError`.
 * ``unresponsive``: `true` if RAS was unable to reach the rank when collecting data -- this is the most common
   reason why a rank would be considered missing.  There are, however, corner cases during communicator initialization
   and termination when a process may be reachable but does not consider itself to be a member of a given communicator.
@@ -488,7 +488,11 @@ The Xid/SXid check first tries ``/dev/kmsg`` and falls back to ``dmesg``, then
 ``/var/log/kern.log``, ``/var/log/messages``, and ``/var/log/syslog`` when necessary. When a regular log file is used,
 only the active file is scanned; rotated log files are not inspected. Its first run reports events recorded since the
 local RAS thread started. Each later run reports events recorded since the preceding Xid/SXid scan. The scan interval
-is shared by initialization-triggered and on-demand RAS diagnostics in the process.
+is shared by initialization-triggered and on-demand RAS diagnostics in the process. With ``/dev/kmsg``, the interval
+follows kernel log sequence numbers rather than timestamps, so an event is not missed or reported twice when the kernel
+log clock differs from the system clock. If the kernel overwrote log records inside the interval before they were
+read, the check still reports the newer records and also reports that the scan was truncated. After a scan that fell
+back to ``dmesg`` or a log file, the next ``/dev/kmsg`` scan starts at the end of that interval by timestamp.
 
 .. note::
 

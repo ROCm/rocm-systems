@@ -55,6 +55,18 @@ constexpr unsigned long canonical_ioctl_request(unsigned long request) {
   return is_svm_ioctl(request) ? AMDKFD_IOC_SVM : request;
 }
 
+/// Input descriptor that must accompany a DMA-BUF ioctl sent through RPC.
+inline uint32_t *ioctl_dmabuf_input_fd(unsigned long request, void *arg) {
+  switch (request) {
+  case AMDKFD_IOC_GET_DMABUF_INFO:
+    return &static_cast<kfd_ioctl_get_dmabuf_info_args *>(arg)->dmabuf_fd;
+  case AMDKFD_IOC_IMPORT_DMABUF:
+    return &static_cast<kfd_ioctl_import_dmabuf_args *>(arg)->dmabuf_fd;
+  default:
+    return nullptr;
+  }
+}
+
 inline bool svm_ioctl_required_size(uint32_t nattr, size_t &required_size) {
   constexpr size_t base_size = sizeof(kfd_ioctl_svm_args);
   constexpr size_t attr_size = sizeof(kfd_ioctl_svm_attribute);

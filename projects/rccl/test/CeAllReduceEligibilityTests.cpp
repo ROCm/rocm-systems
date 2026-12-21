@@ -14,6 +14,7 @@
 #include "bitops.h"
 #include "gtest/gtest.h"
 #include "nccl.h"
+#include "rccl_arch_thresholds.h"
 #include "rccl_common.h"
 #include "graph.h"
 #include "rccl_decision.h"
@@ -283,18 +284,22 @@ TEST_F(CeAllReduceEligibilityTest, StagingBufBytesMatchesInitFormula)
 {
     for (size_t stagingBytes :
          {static_cast<size_t>(NCCL_CE_AR_STAGING_BYTES), static_cast<size_t>(33) * 1024 * 1024}) {
-        for (int nRanks : {2, 3, 4, 5, 6, 7, 8, 12, 16, 24}) {
-            SCOPED_TRACE("stagingBytes=" + std::to_string(stagingBytes) +
-                         " nRanks=" + std::to_string(nRanks));
-            const size_t expected = alignUp(
-                static_cast<size_t>(NCCL_CE_NUM_SLOTS) * static_cast<size_t>(nRanks) *
-                    ncclCeAllReduceMaxChunkBytes(nRanks, stagingBytes),
-                static_cast<size_t>(16));
-            EXPECT_EQ(ncclCeAllReduceStagingBufBytes(nRanks, stagingBytes), expected);
+        for (size_t numSlots : {static_cast<size_t>(NCCL_CE_NUM_SLOTS), static_cast<size_t>(8)}) {
+            for (int nRanks : {2, 3, 4, 5, 6, 7, 8, 12, 16, 24}) {
+                SCOPED_TRACE("stagingBytes=" + std::to_string(stagingBytes) +
+                             " nRanks=" + std::to_string(nRanks) +
+                             " numSlots=" + std::to_string(numSlots));
+                const size_t expected = alignUp(
+                    numSlots * static_cast<size_t>(nRanks) *
+                        ncclCeAllReduceMaxChunkBytes(nRanks, stagingBytes),
+                    static_cast<size_t>(16));
+                EXPECT_EQ(ncclCeAllReduceStagingBufBytes(nRanks, stagingBytes, numSlots), expected);
+            }
         }
     }
     EXPECT_EQ(ncclCeAllReduceStagingBufBytes(0, NCCL_CE_AR_STAGING_BYTES), 0u);
     EXPECT_EQ(ncclCeAllReduceStagingBufBytes(-1, NCCL_CE_AR_STAGING_BYTES), 0u);
+    EXPECT_EQ(ncclCeAllReduceStagingBufBytes(8, NCCL_CE_AR_STAGING_BYTES, 0), 0u);
 }
 
 TEST_F(CeAllReduceEligibilityTest, MaxStagingBytesPerRank)
@@ -387,8 +392,13 @@ TEST(RcclCeAllReduceEligibility, RcclUseCeAllReduce_Isolated)
 
                     // No eligible case survives a driver outside the CE range.
                     const bool expected = tc.expected && isCeRuntimeDriverSupported();
+                    // rcclUseCeAr2Shot is eligibility only; rcclSelectAllReduce applies the
+                    // RCCL_CE_AR_2SHOT_MIN/MAX_BYTES window separately, so check both like it does.
+                    const size_t msgBytes = tc.count * ncclTypeSize(tc.datatype);
                     const bool result =
-                        rcclUseCeAr2Shot(mock.get(), tc.count, tc.datatype, tc.op, /*acc=*/nullptr);
+                        rcclUseCeAr2Shot(mock.get(), tc.count, tc.datatype, tc.op, /*acc=*/nullptr) &&
+                        rcclWindowFits(msgBytes, rcclCeAr2ShotMin(mock.get()),
+                                       rcclCeNonRegMax(mock.get(), ncclFuncAllReduce));
                     EXPECT_EQ(result, expected) << tc.name;
                 })
                 .withEnvironment(env)
@@ -548,10 +558,8 @@ TEST(RcclCeAllReduceEligibility, SelectAllReduce_MessageTooLargeDeclinesCe_Isola
 }
 
 
-// ceZeroStagedWindow is exercised here with RCCL_FORCE_CE_ALLREDUCE absent (defaults to 1,
-// but rcclParamForceCeAllReduce() returns 0 when set to 0 below) so ceForceStagedWindow
-// stays false. ceArMaxBytes is set via RCCL_CE_AR_2SHOT_MAX_BYTES; ZERO policy makes
-// ceZeroStagedWindow true and the call takes CE.
+// With RCCL_FORCE_CE_ALLREDUCE unset, ceForceStagedWindow stays false and ZERO policy alone must
+// take CE via ceZeroStagedWindow, capped by rcclCeArNonRegCap (NCCL_CE_AR_TMPBUF_DEFAULT_BYTES here).
 TEST(RcclCeAllReduceEligibility, SelectAllReduce_ZeroPolicyNoForce_TakesCe_Isolated)
 {
     if (!isCeRuntimeDriverSupported()) GTEST_SKIP() << "CE is unsupported by this runtime";
@@ -568,25 +576,23 @@ TEST(RcclCeAllReduceEligibility, SelectAllReduce_ZeroPolicyNoForce_TakesCe_Isola
                 mock.comm.symmetricSupport = true;
                 mock.comm.config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
                 mock.comm.ceColl.ceARTmpBuf = nullptr;
-                // Set ceArMaxBytes to the default cap so a small message fits.
-                mock.comm.ceColl.ceArMaxBytes = kCeArMaxMsgBytesDefault;
 
                 const size_t count = 1024; // well within the cap
                 rcclCollDecision decision{};
                 ncclResult_t res = rcclSelectAllReduce(
                     mock.get(), reinterpret_cast<void*>(0x1000), reinterpret_cast<void*>(0x2000),
                     count, ncclFloat32, ncclSum,
-                    /*stream=*/nullptr, /*query=*/true, /*graphCapturingHint=*/false, &decision);
+                    /*stream=*/nullptr, /*query=*/false, /*graphCapturingHint=*/false, &decision);
                 EXPECT_EQ(res, ncclSuccess);
                 EXPECT_EQ(decision.algo, RCCL_CE_REGISTERED)
-                    << "ZERO policy with ceArMaxBytes set must select CE via ceZeroStagedWindow "
+                    << "ZERO policy must select CE via ceZeroStagedWindow "
                        "even when RCCL_FORCE_CE_ALLREDUCE is not set";
             })
-            // RCCL_FORCE_CE_ALLREDUCE intentionally absent: ceForceStagedWindow stays false.
-            // RCCL_CE_AR_2SHOT_MAX_BYTES sets ceArMaxBytes in ncclCeInit, but the mock sets
-            // it directly above so the env var is not required here.
             .withEnvironment({{"RCCL_CE_ALLREDUCE", "1"},
                               {"RCCL_DDA_ENABLE", "0"}})
+            // An inherited RCCL_FORCE_CE_ALLREDUCE would close ceZeroStagedWindow (0) or open
+            // ceForceStagedWindow (1).
+            .clearVariable("RCCL_FORCE_CE_ALLREDUCE")
             .withTimeout(std::chrono::seconds(30))
             .withNumGpus(0));
 
@@ -615,7 +621,6 @@ TEST(RcclCeAllReduceEligibility, SelectAllReduce_ZeroPolicyForceOff_NoCe_Isolate
                 mock.comm.symmetricSupport = true;
                 mock.comm.config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
                 mock.comm.ceColl.ceARTmpBuf = nullptr;
-                mock.comm.ceColl.ceArMaxBytes = kCeArMaxMsgBytesDefault;
 
                 const size_t count = 1024;
                 rcclCollDecision decision{};
@@ -640,19 +645,76 @@ TEST(RcclCeAllReduceEligibility, SelectAllReduce_ZeroPolicyForceOff_NoCe_Isolate
     EXPECT_TRUE(ProcessIsolatedTestRunner::executeAllTests(options));
 }
 
+// Checks the selector applies RCCL_CE_AR_2SHOT_MIN_BYTES; here ceZeroStagedWindow is the only CE arm.
+TEST(RcclCeAllReduceEligibility, SelectAllReduce_ZeroPolicyMinBound_Isolated)
+{
+    if (!isCeRuntimeDriverSupported()) GTEST_SKIP() << "CE is unsupported by this runtime";
+
+    struct ZeroPolicyMinBoundCase
+    {
+        std::string name;
+        size_t      count;
+        bool        expectCe;
+    };
+    // Both counts divide by nRanks=4. 252 floats = 1008 B < 1024 B; 256 floats = 1024 B.
+    const std::vector<ZeroPolicyMinBoundCase> cases = {
+        {"ZeroPolicyBelowMin_NoCe_Isolated", 252, false},
+        {"ZeroPolicyAtMin_TakesCe_Isolated", 256, true},
+    };
+
+    for (const auto& tc : cases)
+    {
+        ProcessIsolatedTestRunner::registerTest(
+            ProcessIsolatedTestRunner::TestConfig(
+                tc.name,
+                [tc]()
+                {
+                    CeAllReduceMockComm mock;
+                    mock.comm.nRanks = 4;
+                    mock.comm.devrState.lsaTeamSize = mock.comm.nRanks;
+                    mock.comm.nNodes = 1;
+                    mock.comm.symmetricSupport = true;
+                    mock.comm.config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+                    mock.comm.ceColl.ceARTmpBuf = nullptr;
+
+                    rcclCollDecision decision{};
+                    // query=false keeps the declined case's ring fallback off getAlgoInfo.
+                    ncclResult_t res = rcclSelectAllReduce(
+                        mock.get(), reinterpret_cast<void*>(0x1000), reinterpret_cast<void*>(0x2000),
+                        tc.count, ncclFloat32, ncclSum,
+                        /*stream=*/nullptr, /*query=*/false, /*graphCapturingHint=*/false, &decision);
+                    EXPECT_EQ(res, ncclSuccess);
+                    EXPECT_EQ(decision.algo == RCCL_CE_REGISTERED, tc.expectCe)
+                        << tc.name << ": algo=" << decision.algo;
+                    EXPECT_NE(decision.algo, RCCL_CE_2SHOT) << tc.name;
+                })
+                .withEnvironment({{"RCCL_CE_ALLREDUCE", "1"},
+                                  {"RCCL_CE_AR_2SHOT_MAX_BYTES", std::to_string(kCeArMaxMsgBytesDefault)},
+                                  {"RCCL_CE_AR_2SHOT_MIN_BYTES", "1024"},
+                                  {"RCCL_DDA_ENABLE", "0"}})
+                // If inherited: RCCL_FORCE_CE_ALLREDUCE=0 closes ceZeroStagedWindow, =1 opens ceForceStagedWindow,
+                // and RCCL_FORCE_DDA or RCCL_FORCE_SYMMETRIC move the preferred backend off CE.
+                .clearVariable("RCCL_FORCE_CE_ALLREDUCE")
+                .clearVariable("RCCL_FORCE_DDA")
+                .clearVariable("RCCL_FORCE_SYMMETRIC")
+                .withTimeout(std::chrono::seconds(30))
+                .withNumGpus(0));
+    }
+
+    ProcessIsolatedTestRunner::ExecutionOptions options;
+    options.stopOnFirstFailure = false;
+    options.verboseLogging = true;
+    EXPECT_TRUE(ProcessIsolatedTestRunner::executeAllTests(options));
+}
+
 // ---------------------------------------------------------------------------
-// rcclCeNonRegMax(comm) / ncclCeInit staging-buffer growth.
+// rcclCeNonRegMax(comm), and the chunk layout at a 512 MiB staging size.
 //
-// ncclCeInit (ce_coll.cc:111-114) grows ceArMaxBytes past
-// NCCL_CE_AR_TMPBUF_DEFAULT_BYTES when rcclCeNonRegMax returns a larger
-// value.  Two sources can produce that:
-//   (a) table->ceNonRegMax[ncclFuncAllReduce] > default, read via archThresholds
-//   (b) RCCL_CE_AR_2SHOT_MAX_BYTES env var (rcclParamCeArMaxMsgBytes() >= 0)
-//
-// The tests below verify that the chunk-layout functions
-// (ncclCeAllReduceSlotChunkBytes, ncclCeAllReduceChooseChunkBytes) remain
-// correct when ceArMaxBytes is grown, and that rcclCeNonRegMax resolves each
-// source correctly.
+// rcclCeNonRegMax is the AllReduce 2-shot selector cap: RCCL_CE_AR_2SHOT_MAX_BYTES,
+// else table->ceNonRegMax[ncclFuncAllReduce], else NCCL_CE_AR_TMPBUF_DEFAULT_BYTES
+// without a table. It does not size ceARTmpBuf: ncclCeEnsureAllReduceStaging sizes
+// that from ceArStagingBytes (RCCL_CE_AR_STAGING_BYTES), so the RcclCeArGrownBuffer
+// tests model a raised staging size.
 
 static rcclArchThresholds MakeTableWithArMax(size_t arMax)
 {
@@ -673,7 +735,7 @@ TEST(RcclCeNonRegMax, TablePathReturnsGrownValue)
     EXPECT_EQ(rcclCeNonRegMax(mock.get(), ncclFuncAllReduce), kGrownMax);
 }
 
-// Table path at the default value: no spurious growth.
+// Table path at the default value: returned unchanged.
 TEST(RcclCeNonRegMax, TablePathAtDefaultNoGrowth)
 {
     rcclArchThresholds tbl = MakeTableWithArMax(NCCL_CE_AR_TMPBUF_DEFAULT_BYTES);
@@ -693,8 +755,8 @@ TEST(RcclCeNonRegMax, NullTableFallsBackToDefault)
     EXPECT_EQ(rcclCeNonRegMax(mock.get(), ncclFuncAllReduce), NCCL_CE_AR_TMPBUF_DEFAULT_BYTES);
 }
 
-// Slot-stride invariants must hold when ceArMaxBytes is grown to 512 MiB.
-// Mirrors ChunkLayout_SlotStridesAgreeForAnyRankCount with the grown buffer.
+// Slot-stride invariants must hold at a 512 MiB staging size.
+// Mirrors ChunkLayout_SlotStridesAgreeForAnyRankCount.
 TEST(RcclCeArGrownBuffer, SlotStridesAgreeForGrownCapacity)
 {
     constexpr size_t kGrownMax = 512ull * 1024 * 1024;
@@ -719,8 +781,7 @@ TEST(RcclCeArGrownBuffer, SlotStridesAgreeForGrownCapacity)
     }
 }
 
-// Total staging footprint (nRanks * per-rank cap) must not exceed the grown
-// ceArMaxBytes -- the physical buffer ncclCeInit allocates.
+// One staging slot (nRanks * per-rank cap) must fit the 512 MiB staging size.
 TEST(RcclCeArGrownBuffer, MaxStagingBytesWithinGrownCapacity)
 {
     constexpr size_t kGrownMax = 512ull * 1024 * 1024;
@@ -736,7 +797,7 @@ TEST(RcclCeArGrownBuffer, MaxStagingBytesWithinGrownCapacity)
 // At 512 MiB a max-size message for a non-power-of-2 rank count (which stresses
 // alignment) must still produce a valid pipeline layout: chunks cover the shard
 // exactly and every chunk is 16-byte aligned.
-// Mirrors ChunkLayout_LargeMessagePipelined with ceArMaxBytes = 512 MiB.
+// Mirrors ChunkLayout_LargeMessagePipelined at a 512 MiB staging size.
 TEST(RcclCeArGrownBuffer, LargeMessagePipelinedWithGrownCapacity)
 {
     constexpr size_t kGrownMax = 512ull * 1024 * 1024;

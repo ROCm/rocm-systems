@@ -22,16 +22,35 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <string>
+#include <vector>
 
 #include "comm.h"
 #include "fakes/env_fakes.h"
 #include "fakes/nccl_fakes.h"
 #include "fakes/param_redirect.h"
 #include "sym_kernels.h"
+
+// TRACE compiles away without ENABLE_TRACE, and its arguments with it. Format the lines instead,
+// so cost_model.cc (included below) evaluates what a TRACE build would.
+namespace {
+std::vector<std::string> g_traceLines;
+void RecordTrace(const char* fmt) { g_traceLines.emplace_back(fmt); }
+template <typename... Args>
+void RecordTrace(const char* fmt, Args... args) {
+  char line[512];
+  snprintf(line, sizeof(line), fmt, args...);
+  g_traceLines.emplace_back(line);
+}
+}  // namespace
+#undef TRACE
+#define TRACE(FLAGS, ...) RecordTrace(__VA_ARGS__)
 
 // src/init.cc defines this; nothing on the micro link line does, and parseList() needs it as
 // its prefix table. RcclAssertSourceLine pins the first line, the static_assert the count.
@@ -507,6 +526,25 @@ TEST_F(CostModelMicrotest, InitDisablesLl128ByDefaultButHonoursAnExplicitRequest
   EXPECT_EQ(1, comm_->tuningContext.enabled[ll128][ncclFuncAllReduce]);
 }
 
+TEST_F(CostModelMicrotest, Ll128ReachesPxnButNotPhbAtAnyDriverVersionOnAmd) {
+  // gfx1250 (compCap 125) matches RUBIN_AND_LATER(); on AMD, LL128 reach is PXN at any minDriverVersion.
+  const int ll128 = NCCL_ALGO_RING * NCCL_NUM_PROTOCOLS + NCCL_PROTO_LL128;
+  ASSERT_NE(0, modelMap[ll128].enabled[ncclFuncAllReduce]) << "Ring/LL128 AllReduce must start enabled";
+  for (int compCap : {94, 125}) {
+    for (int driverVersion : {0, 13029, 13030}) {
+      for (int typeInter : {PATH_PXN, PATH_PHB}) {
+        comm_ = MakeComm();
+        comm_->minCompCap = comm_->maxCompCap = compCap;
+        comm_->minDriverVersion = driverVersion;
+        SetGraphPaths(comm_.get(), typeInter, PATH_NVB);
+        ASSERT_EQ(ncclSuccess, ncclTuningCostModelInit(comm_.get()));
+        EXPECT_EQ(typeInter == PATH_PXN ? 1 : 0, comm_->tuningContext.enabled[ll128][ncclFuncAllReduce])
+            << "compCap " << compCap << " driver " << driverVersion << " typeInter " << typeInter;
+      }
+    }
+  }
+}
+
 TEST_F(CostModelMicrotest, AlgoEnvNarrowsSelectionToTheNamedAlgorithm) {
   SetMicroEnv("NCCL_ALGO", "ring");
   ASSERT_EQ(ncclSuccess, ncclTuningCostModelInit(comm_.get()));
@@ -532,6 +570,37 @@ TEST_F(CostModelMicrotest, SymKernelEnvNarrowsSelectionToTheNamedKernel) {
   EXPECT_EQ(0, comm_->tuningContext.enabled[other][ncclFuncAllReduce]);
   // General kernels are excluded as well: the two enables share one forced flag.
   EXPECT_EQ(0, comm_->tuningContext.enabled[kRingSimple][ncclFuncAllReduce]);
+}
+
+TEST_F(CostModelMicrotest, EmptyEnvEntryIsRejectedNotDereferenced) {
+  // NVIDIA/nccl#2455: a separator-only entry is ncclInvalidUsage, not a NULL element list that crashed init.
+  const char* const vars[] = {"NCCL_ALGO", "NCCL_PROTO", "NCCL_SYM_KERNEL"};
+  const char* const values[] = {":", "::", ":;"};
+  for (const char* var : vars) {
+    for (const char* value : values) {
+      ResetEnvFakes();
+      SetMicroEnv(var, value);
+      comm_ = MakeComm();
+      EXPECT_EQ(ncclInvalidUsage, ncclTuningCostModelInit(comm_.get())) << var << "=\"" << value << "\"";
+    }
+  }
+}
+
+// NVIDIA/nccl#2380: with a choice forced, init traces every model it narrows, and the symmetric
+// models decode to NCCL_ALGO_UNDEF/NCCL_PROTO_UNDEF. Indexing ncclAlgoStr/ncclProtoStr with those
+// -1 sentinels read before the tables and crashed TRACE builds; they must log as "Unknown".
+TEST_F(CostModelMicrotest, ForcedSymKernelTracesUndefinedAlgoAndProtoAsUnknown) {
+  SetMicroEnv("NCCL_SYM_KERNEL", "AllReduce_AGxLL_R");
+  g_traceLines.clear();
+  ASSERT_EQ(ncclSuccess, ncclTuningCostModelInit(comm_.get()));
+
+  const std::string want = "a/p/s Unknown/Unknown/AllReduce_AGxLL_R enabled -1/-1/1";
+  std::string seen;
+  for (const std::string& line : g_traceLines) {
+    if (line.find("/AllReduce_AGxLL_R enabled ") != std::string::npos) seen += line + "\n";
+  }
+  EXPECT_NE(g_traceLines.end(), std::find(g_traceLines.begin(), g_traceLines.end(), want))
+      << "trace lines for the forced kernel:\n" << seen;
 }
 
 TEST_F(CostModelMicrotest, NoModelMapRowCarriesAFinalizeYet) {

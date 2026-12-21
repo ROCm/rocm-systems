@@ -25,6 +25,7 @@ on:
       - 'shared/cuid/**'
       - 'shared/sha256/**'
       - '.github/workflows/amdsmi-asan.yml'
+      - '.github/scripts/gpu-state-lock.sh'
   push:
     branches: [develop]
     paths:
@@ -32,6 +33,7 @@ on:
       - 'shared/cuid/**'
       - 'shared/sha256/**'
       - '.github/workflows/amdsmi-asan.yml'
+      - '.github/scripts/gpu-state-lock.sh'
   workflow_dispatch:
 
 permissions:
@@ -129,7 +131,10 @@ jobs:
     runs-on:
       - self-hosted
       - ${{ vars.RUNNER_TYPE }}
-    timeout-minutes: 45
+    # 75 minutes for the whole job: the old 45 minute limit plus 30 for waiting on the host
+    # GPU lock. Each of the three locked steps waits up to 20 minutes (inside its own
+    # 30 minute limit), and this job limit bounds the total.
+    timeout-minutes: 75
     # The UBSan leg is not gating until repo variable AMDSMI_SANITIZE_GATING is
     # 'true'. The ASAN leg always gates.
     continue-on-error: ${{ matrix.sanitizer == 'undefined' && vars.AMDSMI_SANITIZE_GATING != 'true' }}
@@ -143,7 +148,10 @@ jobs:
             name: UBSan GPU tests
     container:
       image: ${{ vars.ASAN_DOCKER_IMAGE || 'ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3' }} # noble, 2026-09-11
-      options: --rm --privileged --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined -u root
+      # -v: the host's GPU lock directory. The steps below take a flock on files in it
+      # (.github/scripts/gpu-state-lock.sh), so jobs from different runners on one host do
+      # not use the GPU at the same time. Without the directory, the helper does nothing.
+      options: --rm --privileged --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined -u root -v /var/lock/lstt-ci:/run/lstt-ci-locks
     env:
       # Skip the tests that change GPU settings: a sanitizer abort mid-test would
       # leave them changed on this shared runner. amdsmi-build.yml runs them.
@@ -169,6 +177,7 @@ jobs:
             shared/cuid
             shared/sha256
             .github/workflows
+            .github/scripts
 
       - name: Install build dependencies
         run: |
@@ -227,8 +236,14 @@ jobs:
           }
 
       - name: Run full test suite under ${{ matrix.sanitizer == 'address' && 'ASAN' || 'UBSan' }}
+        timeout-minutes: 30
         run: |
           set -euo pipefail
+          # Only reads GPU state (AMDSMI_NON_PRIVILEGED skips the tests that change it), so
+          # share the host GPU lock with other readers; several runners share one GPU. Taken
+          # before anything is preloaded, and freed when this step ends.
+          . .github/scripts/gpu-state-lock.sh
+          gpu_lock shared 1200
           mkdir -p "$RESULTS_DIR"
           export LSAN_OPTIONS="suppressions=$GITHUB_WORKSPACE/projects/amdsmi/tests/amd_smi_test/lsan.supp:print_suppressions=1"
           cd "$GITHUB_WORKSPACE/projects/amdsmi/tests/amd_smi_test"
@@ -246,8 +261,14 @@ jobs:
       # here; the "Check amd-smi CLI for leaks" step covers leaks.
       - name: Run amd-smi CLI under ASAN
         if: ${{ !cancelled() && matrix.sanitizer == 'address' && steps.install.outcome == 'success' }}
+        timeout-minutes: 30
         run: |
           set -euo pipefail
+          # Only reads GPU state (AMDSMI_NON_PRIVILEGED skips the tests that change it), so
+          # share the host GPU lock with other readers; several runners share one GPU. Taken
+          # before anything is preloaded, and freed when this step ends.
+          . .github/scripts/gpu-state-lock.sh
+          gpu_lock shared 1200
           mkdir -p "$RESULTS_DIR/cli"
           asan_rt="$(realpath "$(gcc -print-file-name=libasan.so)")"
           cxx_rt="$(realpath "$(g++ -print-file-name=libstdc++.so)")"
@@ -281,8 +302,14 @@ jobs:
       # allocations. Run the CLI that way, so such a leak fails here too.
       - name: Check amd-smi CLI for leaks
         if: ${{ !cancelled() && matrix.sanitizer == 'address' && steps.install.outcome == 'success' }}
+        timeout-minutes: 30
         run: |
           set -euo pipefail
+          # Only reads GPU state (AMDSMI_NON_PRIVILEGED skips the tests that change it), so
+          # share the host GPU lock with other readers; several runners share one GPU. Taken
+          # before anything is preloaded, and freed when this step ends.
+          . .github/scripts/gpu-state-lock.sh
+          gpu_lock shared 1200
           mkdir -p "$RESULTS_DIR/cli-leaks"
           # Don't abort when the runtime loads after the interpreter (TheRock
           # sets this too).

@@ -22,8 +22,14 @@ class AmdGpuCodeObject;
 class BasicBlock;
 class InstructionBoundaries;
 class Instrumentor;
+class KernelOwnership;
 
-enum class FaultMutationKind { DropBarrier, LdsWrongAddress };
+enum class FaultMutationKind {
+  DropBarrier,
+  LdsWrongAddress,
+  AtomicWrongAddress,
+  OrdinaryWrongAddress
+};
 enum class FaultMutationErrorCode {
   None,
   BadIdentity,
@@ -72,6 +78,11 @@ class FaultBarrierInventory;
 class DropBarrierSelection;
 class LdsInventory;
 class LdsSelection;
+namespace fault_mutation_detail {
+class AtomicSourceRecord;
+}
+class OrdinaryAcquireInventory;
+class OrdinaryAcquireSelection;
 
 /// @brief Own an immutable source snapshot and its selection lifetime.
 /// @details Copies the input once. Independently constructed contexts have distinct
@@ -79,7 +90,9 @@ class LdsSelection;
 /// changing the caller's input buffer does not change this snapshot. The context
 /// caches the fixed all-entry direct-ownership profile and retains an Instrumentor
 /// seed whose full-text facts are shared by independent replacement batches.
-/// It does not support alternate roots/ranges/options or helper/indirect-analysis profiles.
+/// Discovery can additionally borrow complete execution ownership for shared helpers
+/// and hardware roots. Replacement still uses the same default Instrumentor pipeline;
+/// successful discovery does not guarantee that a requested edit can be emitted.
 /// The caller/session should retain one context per immutable input across discovery,
 /// selection and apply, until all related operations finish. Repeated applies produce
 /// independent mutants of that original snapshot. To analyze a mutant, create a new
@@ -108,6 +121,8 @@ public:
 private:
   class State;
   Result analyze() const;
+  [[nodiscard]] FailureOr<const KernelOwnership *>
+  execution_ownership(FaultMutationError &error) const;
   void qualify_drop() const;
   // This context is the sole persistent strong source owner. The shared control block
   // lets records/selections observe expiry via weak_ptr, including after address reuse.
@@ -124,6 +139,12 @@ private:
                                                              const LdsSelection &,
                                                              std::optional<uint32_t>,
                                                              FaultMutationError &);
+  friend class fault_mutation_detail::AtomicSourceRecord;
+  friend FailureOr<OrdinaryAcquireInventory>
+  discover_ordinary_acquires(const FaultMutationContext &, std::string_view, FaultMutationError &);
+  friend FailureOr<struct OrdinaryWrongAddressResult>
+  apply_ordinary_wrong_address(const FaultMutationContext &, const OrdinaryAcquireSelection &,
+                               std::optional<uint32_t>, FaultMutationError &);
 };
 
 } // namespace rocjitsu
