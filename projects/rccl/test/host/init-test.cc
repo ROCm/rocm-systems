@@ -14381,6 +14381,7 @@ class XnicComm {
     std::lock_guard<std::mutex> lock(rcclXnicProbeCacheMutex);
     rcclXnicProbeRailOnly = false;
     rcclXnicProbeReachableHostSets.clear();
+    rcclXnicProbeUnreachableHostSets.clear();
   }
   ncclComm* comm() { return comm_.get(); }
   ncclPeerInfo& peer(int r) { return peers_[r]; }
@@ -14677,7 +14678,7 @@ TEST_F(InitMicrotest, XnicDecide_HardFail_DemotesAndLaterCommsSkipProbe) {
   EXPECT_EQ(listensBefore, g_xnic.listens) << "rail-only is remembered; no second probe";
 }
 
-TEST_F(InitMicrotest, XnicDecide_SoftFail_DemotesWithoutLatching) {
+TEST_F(InitMicrotest, XnicDecide_SoftFail_CachedPerHostSetOnly) {
   XnicComm c;
   c.timeoutMs = 10;
   g_xnic.connectNeverReady = true;
@@ -14686,11 +14687,25 @@ TEST_F(InitMicrotest, XnicDecide_SoftFail_DemotesWithoutLatching) {
   EXPECT_FALSE(crossNic);
   EXPECT_TRUE(demoted);
   EXPECT_NE(std::string::npos, c.log().find("did not complete")) << c.log();
+  {
+    std::lock_guard<std::mutex> lock(rcclXnicProbeCacheMutex);
+    EXPECT_FALSE(rcclXnicProbeRailOnly) << "a timeout does not mark the whole process rail-only";
+  }
 
   g_xnic.connectNeverReady = false;
+  int listensBefore = g_xnic.listens;
+  c.peerMode = 1;  // the other ranks remembered this host set as unreachable too
   crossNic = true;
   ASSERT_EQ(ncclSuccess, c.Decide(&crossNic, &demoted)) << c.log();
-  EXPECT_TRUE(crossNic) << "a timeout is not remembered; the next comm probes again and succeeds";
+  EXPECT_FALSE(crossNic) << "same host set: no second wait";
+  EXPECT_TRUE(demoted);
+  EXPECT_EQ(listensBefore, g_xnic.listens);
+
+  for (int r = 2; r < 4; r++) c.peer(r).hostHash = 0xC000;
+  c.peerMode = 2;
+  crossNic = true;
+  ASSERT_EQ(ncclSuccess, c.Decide(&crossNic, &demoted)) << c.log();
+  EXPECT_TRUE(crossNic) << "a different host set probes again and succeeds";
   EXPECT_FALSE(demoted);
 }
 

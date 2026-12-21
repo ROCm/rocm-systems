@@ -81,8 +81,9 @@ in the following table.
           ``2`` (auto), cuMem is enabled, and GIN or RMA is available. If the
           check fails or times out, RCCL uses rail-connected GIN/RMA. After a
           transfer error, later communicators in the same process skip the check
-          and use rail-connected mode; after a timeout they check again. After a
-          successful check, later communicators on the same set of hosts skip it.
+          and use rail-connected mode. After a timeout, or after a successful
+          check, later communicators on the same set of hosts skip it and reuse
+          the result.
           Set ``NCCL_CROSS_NIC=0`` to select rail-connected mode without the check.
       - | ``0``: Disable the check. RCCL keeps full-mesh GIN/RMA; on rail-only
           fabrics set ``NCCL_CROSS_NIC=0`` instead.

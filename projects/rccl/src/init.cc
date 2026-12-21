@@ -2125,11 +2125,14 @@ enum rcclXnicProbeStatus : int {
 };
 
 // Per-process memory of earlier probes, so later communicators skip the probe and its timeout.
-// A hard failure means the fabric is rail-only for every host set. Success is kept per host set,
-// because a split communicator can span different nodes.
+// A hard failure means the fabric is rail-only for every host set. Success and soft failure are
+// kept per host set: a split communicator can span different nodes, and a timeout on one host set
+// says nothing about another. On a rail-only fabric that drops cross-rail sends without a
+// completion error within the deadline, the soft entry keeps later comms from waiting again.
 static bool rcclXnicProbeRailOnly = false;
 static std::mutex rcclXnicProbeCacheMutex;
 static std::vector<uint64_t> rcclXnicProbeReachableHostSets;
+static std::vector<uint64_t> rcclXnicProbeUnreachableHostSets;
 
 struct rcclXnicProbeInfo {
   char handle[NCCL_NET_HANDLE_MAXSIZE];
@@ -2351,14 +2354,15 @@ static ncclResult_t rcclCrossNicDecide(struct ncclComm* comm, bool ginOrRmaWante
     return ncclSuccess;
   }
   // 0: some rank set NCCL_CROSS_NIC or turned the probe off. 1: some rank already found the fabric
-  // rail-only. 2: probe. 3: every rank already saw this host set reachable.
+  // rail-only, or this host set unreachable. 2: probe. 3: every rank already saw this host set reachable.
   const uint64_t key = rcclXnicHostSetKey(comm);
   int mode = 2;
   if (!ncclTopoCrossNicIsAuto() || ncclParamCrossNicProbe() == 0) {
     mode = 0;
   } else {
     std::lock_guard<std::mutex> lock(rcclXnicProbeCacheMutex);
-    if (rcclXnicProbeRailOnly) {
+    auto has = [key](const std::vector<uint64_t>& v) { return std::find(v.begin(), v.end(), key) != v.end(); };
+    if (rcclXnicProbeRailOnly || has(rcclXnicProbeUnreachableHostSets)) {
       mode = 1;
     } else if (std::find(rcclXnicProbeReachableHostSets.begin(), rcclXnicProbeReachableHostSets.end(), key) !=
                rcclXnicProbeReachableHostSets.end()) {
@@ -2370,8 +2374,8 @@ static ncclResult_t rcclCrossNicDecide(struct ncclComm* comm, bool ginOrRmaWante
   if (mode == 1) {
     *crossNicSupport = false;
     *demoted = true;
-    INFO(NCCL_INIT | NCCL_NET, "Cross-NIC probe: skipped, an earlier probe found the fabric rail-only; using "
-         "rail-connected GIN/RMA");
+    INFO(NCCL_INIT | NCCL_NET, "Cross-NIC probe: skipped, an earlier probe found cross-rail RDMA unreachable; "
+         "using rail-connected GIN/RMA");
     return ncclSuccess;
   }
 
@@ -2387,9 +2391,10 @@ static ncclResult_t rcclCrossNicDecide(struct ncclComm* comm, bool ginOrRmaWante
   }
   *crossNicSupport = false;
   *demoted = true;
-  if (status == rcclXnicProbeHardFail) {
+  {
     std::lock_guard<std::mutex> lock(rcclXnicProbeCacheMutex);
-    rcclXnicProbeRailOnly = true;
+    if (status == rcclXnicProbeHardFail) rcclXnicProbeRailOnly = true;
+    rcclXnicProbeUnreachableHostSets.push_back(key);
   }
   if (failedTarget >= 0) {
     INFO(NCCL_INIT | NCCL_NET, "Cross-NIC probe: rank %d could not reach rank %d on a different rail", comm->rank,
