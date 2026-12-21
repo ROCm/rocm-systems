@@ -90,13 +90,13 @@ jobs:
           # run_amdsmi_build.py installs it.
           - { os: Debian12,    gfx: gfx1151, package_format: deb, arch_suffix: _amd64.deb,
               image: "debian:12@sha256:6ebd97fa83deb272194a2cf015b3d26a4d538e9ad3a7a79d544c8af5b0a01443" } # bookworm, 2026-08-24
-          - { os: Debian13,    gfx: gfx90a, package_format: deb, arch_suffix: _amd64.deb,
+          - { os: Debian13,    gfx: gfx90a,  package_format: deb, arch_suffix: _amd64.deb,
               image: "debian:13@sha256:f324c7ff54321e8d9c588493a20244965938ce0aa50bbd1022d38010e9ffc4b1" } # trixie, 2026-08-24
           - { os: SLES,        gfx: gfx90a,  package_format: rpm, arch_suffix: .rpm }
           - { os: RHEL8,       gfx: gfx90a,  package_format: rpm, arch_suffix: .rpm }
           - { os: RHEL9,       gfx: gfx90a,  package_format: rpm, arch_suffix: .rpm }
-          - { os: RHEL10,      gfx: gfx90a, package_format: rpm, arch_suffix: .rpm }
-          - { os: AlmaLinux8,  gfx: gfx90a, package_format: rpm, arch_suffix: .rpm }
+          - { os: RHEL10,      gfx: gfx90a,  package_format: rpm, arch_suffix: .rpm }
+          - { os: AlmaLinux8,  gfx: gfx90a,  package_format: rpm, arch_suffix: .rpm }
           - { os: AzureLinux3, gfx: gfx90a,  package_format: rpm, arch_suffix: .rpm }
     container:
       image: ${{ vars[format('{0}_DOCKER_IMAGE', matrix.os)] || matrix.image }}
