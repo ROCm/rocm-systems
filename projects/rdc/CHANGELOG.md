@@ -61,6 +61,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Resolved Issues
 
+- **RDC no longer keeps the field watches of destroyed groups**.
+  - `rdcd` and processes that embed RDC grew with every field watch of a GPU group or field group destroyed while watched. `rdc_field_unwatch()` of a group that does not exist, also one never created, now returns `RDC_ST_OK` (it could return `RDC_ST_NOT_FOUND`), and `rdc_field_watch()` of a destroyed group returns `RDC_ST_GROUP_NOT_FOUND` or `RDC_ST_FLDGROUP_NOT_FOUND` (was `RDC_ST_CONFLICT`).
+
 - **`rdci diag` runs its Compute Queue and System memory checks on gfx11 and gfx12 GPUs**, such as the Radeon RX 7000 and 9000 series and the Radeon AI PRO R9700.
   - RDC shipped no GPU kernels for these GPUs, so both checks were skipped and `rdc_diagnostic_run()` and `rdc_test_case_run()` still returned `RDC_ST_OK`.
 

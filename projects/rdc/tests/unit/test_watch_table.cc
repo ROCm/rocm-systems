@@ -33,6 +33,7 @@ THE SOFTWARE.
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <string>
@@ -153,7 +154,14 @@ class RecordingEvents : public amd::rdc::RdcNotification {
     return field == RDC_EVNT_NOTIF_VMFAULT || field == RDC_EVNT_NOTIF_PROCESS_START ||
            field == RDC_EVNT_NOTIF_PROCESS_END;
   }
-  rdc_status_t add_event_listeners(const std::vector<RdcFieldKey>&) override { return RDC_ST_OK; }
+  rdc_status_t add_event_listeners(const std::vector<RdcFieldKey>&) override {
+    if (on_add) {
+      auto hook = std::move(on_add);
+      on_add = nullptr;
+      hook();
+    }
+    return RDC_ST_OK;
+  }
   rdc_status_t remove_event_listeners(const std::vector<RdcFieldKey>& fields) override {
     removed.insert(removed.end(), fields.begin(), fields.end());
     return RDC_ST_OK;
@@ -169,6 +177,7 @@ class RecordingEvents : public amd::rdc::RdcNotification {
 
   std::vector<RdcFieldKey> removed;
   std::vector<amd::rdc::rdc_evnt_notification_t> queued;
+  std::function<void()> on_add;  // runs once, in the next add_event_listeners()
 };
 
 // Every GPU index is a GPU with one partition.
@@ -291,6 +300,7 @@ TEST_F(WatchTable, UnwatchWorksWhileAnotherWatchedGroupIsGone) {
   ASSERT_EQ(groups_->rdc_group_gpu_destroy(gone), RDC_ST_OK);
 
   EXPECT_EQ(watch_table_.rdc_field_unwatch(kept, util), RDC_ST_OK);
+  EXPECT_EQ(watch_table_.watch_count(), 1u) << "the unwatch also removed the destroyed group's";
   EXPECT_EQ(watch_table_.rdc_field_unwatch(gone, util), RDC_ST_OK);
 }
 
@@ -318,6 +328,98 @@ TEST_F(WatchTable, FieldsOfADestroyedGroupAreNoLongerRead) {
   EXPECT_EQ(update_all(), std::vector<RdcFieldKey>{RdcFieldKey(0, RDC_FI_GPU_UTIL)});
   EXPECT_EQ(modules_->telemetry->unwatched,
             std::vector<RdcFieldKey>{RdcFieldKey(1, RDC_FI_GPU_UTIL)});
+}
+
+TEST_F(WatchTable, WatchesOfDestroyedGroupsLeave) {
+  const rdc_gpu_group_t kept = group("kept", {0});
+  const rdc_field_grp_t util = field_group(RDC_FI_GPU_UTIL);
+  // An unwatched watch, which would keep its data for a long time, of a group destroyed then.
+  const rdc_gpu_group_t unwatched = group("unwatched", {1});
+  ASSERT_EQ(watch_table_.rdc_field_watch(unwatched, util, 1, 1e9, 1), RDC_ST_OK);
+  ASSERT_EQ(watch_table_.rdc_field_unwatch(unwatched, util), RDC_ST_OK);
+  ASSERT_EQ(groups_->rdc_group_gpu_destroy(unwatched), RDC_ST_OK);
+  const rdc_field_grp_t power = field_group(RDC_FI_POWER_USAGE);
+  ASSERT_EQ(watch_table_.rdc_field_watch(kept, util, 1, 0, 1), RDC_ST_OK);
+  ASSERT_EQ(watch_table_.rdc_field_watch(kept, power, 1, 0, 1), RDC_ST_OK);
+  ASSERT_EQ(groups_->rdc_group_field_destroy(power), RDC_ST_OK);
+  std::vector<rdc_gpu_group_t> gone;
+  for (const char* name : {"gone-1", "gone-2", "gone-3"}) {
+    gone.push_back(group(name, {1}));
+    ASSERT_EQ(watch_table_.rdc_field_watch(gone.back(), util, 1, 0, 1), RDC_ST_OK);
+    ASSERT_EQ(groups_->rdc_group_gpu_destroy(gone.back()), RDC_ST_OK);
+  }
+  const rdc_gpu_group_t job_group = group("job", {1});
+  char job[64] = "job";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(job_group, job, 1, gauges_), RDC_ST_OK);
+  ASSERT_EQ(groups_->rdc_group_gpu_destroy(job_group), RDC_ST_OK);
+  const rdc_gpu_group_t health_group = group("health", {1});
+  ASSERT_EQ(watch_table_.rdc_health_set(health_group, RDC_HEALTH_WATCH_PCIE), RDC_ST_OK);
+  ASSERT_EQ(groups_->rdc_group_gpu_destroy(health_group), RDC_ST_OK);
+  ASSERT_EQ(watch_table_.watch_count(), 8u);
+
+  // The first clean-up removes the watches whose group or field group is gone.
+  update_all();
+  EXPECT_EQ(watch_table_.watch_count(), 1u) << "only the watch of util on the kept group stays";
+  EXPECT_EQ(update_all(), std::vector<RdcFieldKey>{RdcFieldKey(0, RDC_FI_GPU_UTIL)});
+
+  // Their unwatch, the stop of the job and the clear of the health watch still work.
+  EXPECT_EQ(watch_table_.rdc_field_unwatch(kept, power), RDC_ST_OK);
+  for (rdc_gpu_group_t g : gone) {
+    EXPECT_EQ(watch_table_.rdc_field_unwatch(g, util), RDC_ST_OK);
+  }
+  EXPECT_EQ(watch_table_.rdc_job_stop_stats(job, gauges_), RDC_ST_OK);
+  EXPECT_EQ(watch_table_.rdc_health_clear(health_group), RDC_ST_OK);
+  EXPECT_EQ(watch_table_.rdc_field_unwatch(kept, util), RDC_ST_OK);
+}
+
+// A watch of a destroyed GPU group or field group is not found at once, also while the old watch
+// is still in the table: RDC returned RDC_ST_CONFLICT until the old watch left.
+TEST_F(WatchTable, AWatchOfADestroyedGroupIsNotFound) {
+  const rdc_gpu_group_t gone = group("gone", {0});
+  const rdc_gpu_group_t kept = group("kept", {1});
+  const rdc_field_grp_t util = field_group(RDC_FI_GPU_UTIL);
+  const rdc_field_grp_t power = field_group(RDC_FI_POWER_USAGE);
+  ASSERT_EQ(watch_table_.rdc_field_watch(gone, util, 1, 0, 1), RDC_ST_OK);
+  ASSERT_EQ(watch_table_.rdc_field_watch(kept, power, 1, 0, 1), RDC_ST_OK);
+  ASSERT_EQ(groups_->rdc_group_gpu_destroy(gone), RDC_ST_OK);
+  ASSERT_EQ(groups_->rdc_group_field_destroy(power), RDC_ST_OK);
+  EXPECT_EQ(watch_table_.rdc_field_watch(gone, util, 1, 0, 1), RDC_ST_GROUP_NOT_FOUND);
+  EXPECT_EQ(watch_table_.rdc_field_watch(kept, power, 1, 0, 1), RDC_ST_FLDGROUP_NOT_FOUND);
+  // A watch of live groups still conflicts with itself.
+  ASSERT_EQ(watch_table_.rdc_field_watch(kept, util, 1, 0, 1), RDC_ST_OK);
+  EXPECT_EQ(watch_table_.rdc_field_watch(kept, util, 1, 0, 1), RDC_ST_CONFLICT);
+}
+
+// A job whose group is destroyed, and cleaned up, while the job adds its process event listeners:
+// the clean-up came before the job recorded them, so the job drops them itself.
+TEST_F(WatchTable, AJobWhoseGroupGoesWhileItStartsDropsItsListeners) {
+  const rdc_gpu_group_t gone = group("gone", {1});
+  events_->on_add = [this, gone] {
+    ASSERT_EQ(groups_->rdc_group_gpu_destroy(gone), RDC_ST_OK);
+    update_all();
+  };
+  char job[64] = "job";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(gone, job, 1, gauges_), RDC_ST_OK);
+  const std::vector<RdcFieldKey> process_events = {RdcFieldKey(1, RDC_EVNT_NOTIF_PROCESS_START),
+                                                   RdcFieldKey(1, RDC_EVNT_NOTIF_PROCESS_END)};
+  EXPECT_EQ(events_->removed, process_events);
+  // The job still stops, and its stop does not remove them again.
+  EXPECT_EQ(watch_table_.rdc_job_stop_stats(job, gauges_), RDC_ST_OK);
+  EXPECT_EQ(events_->removed, process_events);
+}
+
+// RDC cannot tell a destroyed group from one that never existed: the unwatch of either works.
+TEST_F(WatchTable, UnwatchOfAGroupThatDoesNotExistWorks) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  const rdc_field_grp_t util = field_group(RDC_FI_GPU_UTIL);
+  EXPECT_EQ(watch_table_.rdc_field_unwatch(gpus + 100, util), RDC_ST_OK);
+  EXPECT_EQ(watch_table_.rdc_field_unwatch(gpus, util + 100), RDC_ST_OK);
+}
+
+TEST_F(WatchTable, UnwatchOfAWatchThatDoesNotExistIsNotFound) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  const rdc_field_grp_t util = field_group(RDC_FI_GPU_UTIL);
+  EXPECT_EQ(watch_table_.rdc_field_unwatch(gpus, util), RDC_ST_NOT_FOUND);
 }
 
 TEST_F(WatchTable, EventListenersOfADestroyedGroupGo) {
