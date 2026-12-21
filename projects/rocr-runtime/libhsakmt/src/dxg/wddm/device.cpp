@@ -63,6 +63,7 @@
 #include "impl/wddm/queue.h"
 #include "impl/wddm/event.h"
 #include "util/os.h"
+#include "wsltrace.h"
 
 namespace wsl {
 namespace thunk {
@@ -194,10 +195,39 @@ bool WDDMDevice::QuerySegmentInfo()
                       : SegmentKind::kLocalMemory;
     }
 
+    // ROCM-33817: keep VidMm's commit limit so memory reporting and the
+    // single-allocation cap can be clamped to what VidMm can actually back.
+    // Some aperture segments report a ~2^64 placeholder — treat anything
+    // larger than 1 TiB as "no limit available".
+    constexpr uint64_t kPlausibleCommitLimitMax = 1ULL << 40;
+    if (seg.CommitLimit > 0 && seg.CommitLimit <= kPlausibleCommitLimitMax)
+      info.commit_limit = seg.CommitLimit;
+
+    pr_debug("segment %u: aperture=%u sysmem=%u CommitLimit=%llu MB\n", i,
+             (unsigned)info.is_aperture, (unsigned)info.is_system_memory,
+             (unsigned long long)(info.commit_limit >> 20));
+
     segment_infos_.push_back(info);
   }
 
   return true;
+}
+
+uint64_t WDDMDevice::LocalSegmentCommitLimit() const {
+  for (const auto& seg : segment_infos_) {
+    if (seg.kind == SegmentKind::kLocalMemory)
+      return seg.commit_limit;
+  }
+  return 0;
+}
+
+uint64_t WDDMDevice::MaxApertureCommitLimit() const {
+  uint64_t max_limit = 0;
+  for (const auto& seg : segment_infos_) {
+    if (seg.is_aperture)
+      max_limit = std::max(max_limit, seg.commit_limit);
+  }
+  return max_limit;
 }
 
 bool WDDMDevice::FindSegmentId(SegmentKind segment_kind, uint32_t* segment_id)
@@ -327,6 +357,14 @@ uint64_t WDDMDevice::VramTotal() {
     // cap GART contribution to 4/5 (addressable + runtime headroom); validated on both ROCr Windows and WSL. dGPU unaffected (no GART spill).
     const uint64_t gart = NonLocalHeapSize();
     total += (gart / 5) * 4;
+    // ROCM-33817: on UMA the local heap and GART are windows onto the same
+    // physical RAM, so the sum above over-reports (observed 102 GiB on a
+    // 64 GiB host). Never report more than VidMm's own commit limit for the
+    // local segment (= physical RAM). Falls back to the 4/5 formula when the
+    // segment query gave no usable limit.
+    const uint64_t vidmm_limit = LocalSegmentCommitLimit();
+    if (vidmm_limit)
+      total = std::min(total, vidmm_limit);
   }
   return total;
 }
@@ -618,6 +656,15 @@ bool WDDMDevice::WaitOnPagingFenceFromCpu() {
   uint64_t page_fence_value = 0;
 
   page_fence_value = page_fence_value_.load();
+  if (wsl::trace::Enabled()) {
+    // The paging/residency path is the prime UMA wedge candidate: record the
+    // wait before blocking so the last record on disk names it if the host dies.
+    wsl::trace::Record("PAGEWAIT_BEGIN fence=%llu", (unsigned long long)page_fence_value);
+    const bool ok = CpuWait(&page_syncobj_, &page_fence_value, 1, false);
+    wsl::trace::Record("PAGEWAIT_END fence=%llu ok=%d", (unsigned long long)page_fence_value,
+                       (int)ok);
+    return ok;
+  }
   if (CpuWait(&page_syncobj_, &page_fence_value, 1, false))
     return true;
 
@@ -1302,10 +1349,23 @@ bool WDDMDevice::CreateHwQueue(WDDMQueue *queue) {
     queue->hwqueue_progress_fence_va_ = createHwQueue.HwQueueProgressFenceGPUVirtualAddress;
   }
 
+  if (wsl::trace::Enabled()) {
+    wsl::trace::Record("QUEUE_CREATE queue=%p hHwQueue=0x%x kind=%d engine=%u hws=%d",
+                       (void*)queue, (unsigned)queue->queue, (int)kind, queue->queue_engine,
+                       (int)queue->use_hws);
+    wsl::trace::WatchQueue(queue, kind == Wkmi::kHwQueueSdma ? "SDMA" : "COMPUTE",
+                           queue->sync_addr);
+  }
+
   return true;
 }
 
 bool WDDMDevice::DestroyHwQueue(WDDMQueue *queue) {
+  if (wsl::trace::Enabled()) {
+    wsl::trace::Record("QUEUE_DESTROY queue=%p hHwQueue=0x%x", (void*)queue,
+                       (unsigned)queue->queue);
+    wsl::trace::UnwatchQueue(queue);
+  }
    D3DKMT_DESTROYHWQUEUE DestroyHwQueue = {
     .hHwQueue = queue->queue,
   };
@@ -1334,6 +1394,13 @@ bool WDDMDevice::SubmitToHwQueue(WDDMQueue *queue, uint64_t command_addr,
   assert(priv_data);
   memset(priv_data, 0, priv_size);
   Wkmi::FillinSubmitPrivData(priv_data, queue->queue, command_addr, command_size, true);
+
+  if (wsl::trace::Enabled()) {
+    wsl::trace::Record("PM4_SUBMIT queue=%p fence=%llu cmd_addr=0x%llx cmd_size=%llu",
+                       (void*)queue, (unsigned long long)fence_value,
+                       (unsigned long long)command_addr, (unsigned long long)command_size);
+    wsl::trace::NoteSubmit(queue, fence_value);
+  }
 
   D3DKMT_SUBMITCOMMANDTOHWQUEUE args = {0};
   args.hHwQueue = queue->queue;
@@ -1379,6 +1446,41 @@ bool WDDMDevice::SetCuMask(uint32_t doorbell, uint32_t cu_mask_count,
 // ================================================================================================
 bool WDDMDevice::SubmitToAqlQueue(WDDMQueue* queue, uint64_t command_addr, uint64_t command_size,
                                   uint64_t fence_value) {
+  if (wsl::trace::Enabled()) {
+    // The AQL ring lives in host-visible memory, so the packet can be decoded
+    // in place. Capture enough to identify the dispatch in a post-mortem.
+    const auto* pkt = reinterpret_cast<const hsa_kernel_dispatch_packet_t*>(command_addr);
+    const uint16_t header = pkt->header;
+    const unsigned type = (header >> HSA_PACKET_HEADER_TYPE) &
+                          ((1 << HSA_PACKET_HEADER_WIDTH_TYPE) - 1);
+    if (type == HSA_PACKET_TYPE_KERNEL_DISPATCH) {
+      wsl::trace::Record(
+          "AQL_SUBMIT queue=%p fence=%llu type=DISPATCH kobj=0x%llx grid=%ux%ux%u "
+          "wg=%ux%ux%u priv_seg=%u group_seg=%u csig=0x%llx",
+          (void*)queue, (unsigned long long)(fence_value + 1),
+          (unsigned long long)pkt->kernel_object, pkt->grid_size_x, pkt->grid_size_y,
+          pkt->grid_size_z, pkt->workgroup_size_x, pkt->workgroup_size_y, pkt->workgroup_size_z,
+          pkt->private_segment_size, pkt->group_segment_size,
+          (unsigned long long)pkt->completion_signal.handle);
+    } else if (type == HSA_PACKET_TYPE_BARRIER_AND || type == HSA_PACKET_TYPE_BARRIER_OR) {
+      const auto* bar = reinterpret_cast<const hsa_barrier_and_packet_t*>(command_addr);
+      wsl::trace::Record(
+          "AQL_SUBMIT queue=%p fence=%llu type=BARRIER_%s dep=[0x%llx 0x%llx 0x%llx 0x%llx "
+          "0x%llx] csig=0x%llx",
+          (void*)queue, (unsigned long long)(fence_value + 1),
+          type == HSA_PACKET_TYPE_BARRIER_AND ? "AND" : "OR",
+          (unsigned long long)bar->dep_signal[0].handle,
+          (unsigned long long)bar->dep_signal[1].handle,
+          (unsigned long long)bar->dep_signal[2].handle,
+          (unsigned long long)bar->dep_signal[3].handle,
+          (unsigned long long)bar->dep_signal[4].handle,
+          (unsigned long long)bar->completion_signal.handle);
+    } else {
+      wsl::trace::Record("AQL_SUBMIT queue=%p fence=%llu type=%u header=0x%04x", (void*)queue,
+                         (unsigned long long)(fence_value + 1), type, header);
+    }
+    wsl::trace::NoteSubmit(queue, fence_value + 1);
+  }
   int priv_size = Wkmi::GetAqlSubmitPrivDataSize();
   void* priv_data = alloca(priv_size);
   memset(priv_data, 0, priv_size);
@@ -1394,6 +1496,8 @@ bool WDDMDevice::SubmitToAqlQueue(WDDMQueue* queue, uint64_t command_addr, uint6
       .pPrivateDriverData = priv_data};
   NTSTATUS ret = DXCORE_CALL(D3DKMTSubmitCommandToHwQueue(&args));
   if (ret != STATUS_SUCCESS) {
+    wsl::trace::Record("AQL_SUBMIT_FAIL queue=%p fence=%llu ntstatus=0x%x", (void*)queue,
+                       (unsigned long long)(fence_value + 1), (unsigned)ret);
     pr_err("fail %x\n", ret);
     return false;
   }
@@ -1413,6 +1517,12 @@ bool WDDMDevice::SubmitToSdmaHwQueue(WDDMQueue* queue, uint64_t wptr_in_bytes) {
   // fence_id was already incremented by RingDoorbell before appending the FENCE packet.
   uint64_t fence_id = queue->hwqueue_fence_id_;
 
+  if (wsl::trace::Enabled()) {
+    wsl::trace::Record("SDMA_SUBMIT queue=%p fence=%llu wptr_bytes=%llu", (void*)queue,
+                       (unsigned long long)fence_id, (unsigned long long)wptr_in_bytes);
+    wsl::trace::NoteSubmit(queue, fence_id);
+  }
+
   D3DKMT_SUBMITCOMMANDTOHWQUEUE args = {
       .hHwQueue = queue->queue,
       .HwQueueProgressFenceId = fence_id,
@@ -1422,6 +1532,8 @@ bool WDDMDevice::SubmitToSdmaHwQueue(WDDMQueue* queue, uint64_t wptr_in_bytes) {
       .pPrivateDriverData = priv_data};
   NTSTATUS ret = DXCORE_CALL(D3DKMTSubmitCommandToHwQueue(&args));
   if (ret != STATUS_SUCCESS) {
+    wsl::trace::Record("SDMA_SUBMIT_FAIL queue=%p fence=%llu ntstatus=0x%lx", (void*)queue,
+                       (unsigned long long)fence_id, (unsigned long)ret);
     pr_err("fail %lx\n", (long)ret);
     return false;
   }
@@ -1430,6 +1542,11 @@ bool WDDMDevice::SubmitToSdmaHwQueue(WDDMQueue* queue, uint64_t wptr_in_bytes) {
 
 // ================================================================================================
 bool WDDMDevice::Escape(void* priv_data, uint32_t priv_size, bool hw_access) const {
+  if (wsl::trace::Enabled()) {
+    // First dword of the private data is the WKMI escape op code.
+    const uint32_t op = priv_size >= 4 ? *reinterpret_cast<const uint32_t*>(priv_data) : 0;
+    wsl::trace::Record("ESCAPE op=0x%x size=%u hw_access=%d", op, priv_size, (int)hw_access);
+  }
   D3DKMT_ESCAPE d3dkmt_escape = {.hAdapter = adapter_,
                                  .hDevice = device_,
                                  .Type = D3DKMT_ESCAPE_DRIVERPRIVATE,

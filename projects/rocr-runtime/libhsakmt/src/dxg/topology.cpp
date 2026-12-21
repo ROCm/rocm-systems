@@ -1018,6 +1018,16 @@ HSAKMT_STATUS topology_sysfs_get_mem_props(uint32_t node_id, uint32_t mem_id,
     // props.SizeInBytes is the actual physical system
     // memory size. Reserve 1/16th for WSL system usage.
     dxg_runtime->max_single_alloc_size = props.SizeInBytes - (props.SizeInBytes >> 4);
+    // ROCM-33817: an allocation larger than the biggest GPU-mappable aperture
+    // segment can never be fully resident — VidMm accepts it and the GPU
+    // faults mid-dispatch (HSA_STATUS_ERROR_MEMORY_APERTURE_VIOLATION).
+    // Clamp to VidMm's own aperture commit limit; RAM - RAM/16 remains the
+    // fallback when no device reports a usable limit.
+    for (auto device : dxg_topology->wdevices_) {
+      const uint64_t aperture_limit = device->MaxApertureCommitLimit();
+      if (aperture_limit && aperture_limit < dxg_runtime->max_single_alloc_size)
+        dxg_runtime->max_single_alloc_size = aperture_limit;
+    }
     props.Flags.MemoryProperty = 0;
     // TODO: sudo dmidecode --type memory doesn't work on wsl
     props.Width = 64;
