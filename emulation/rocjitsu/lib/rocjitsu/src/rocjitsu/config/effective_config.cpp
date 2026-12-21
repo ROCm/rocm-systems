@@ -4,6 +4,7 @@
 #include "rocjitsu/config/effective_config.h"
 
 #include "rocjitsu/config/config_common.h"
+#include "rocjitsu/config/config_loader.h"
 #include "rocjitsu/config/json_fields.h"
 #include "rocjitsu/config/system_graph.h"
 #include "rocjitsu/kmd/linux/rpc.h"
@@ -267,7 +268,73 @@ Result validate_system_gpu_count_override(std::string_view json, const LaunchOve
   return Result::success();
 }
 
+// Keep the component declarations intact. Validation and VM creation resolve
+// the ordered settings identically, even for nested and ranged components.
+FailureOr<std::string>
+json_with_component_overrides(const std::string &json,
+                              const std::vector<ComponentConfigOverride> &overrides,
+                              util::DiagnosticEmitter emit_error) {
+  std::string entries = "[";
+  auto append = [&](std::string_view type, std::string_view key, std::string_view value) {
+    if (entries.size() > 1)
+      entries += ',';
+    entries += "{\"type\":" + json_string(type) + ",\"key\":" + json_string(key) +
+               ",\"value\":" + json_string(value) + "}";
+  };
+  auto result = with_parsed_simulation_config_json(
+      json, kEmbeddedSchema, emit_error, [&](const fb::SimulationConfig *config) -> Result {
+        if (!config->topology())
+          return emit_error.emit() << "--component-config requires a topology";
+        if (const auto *previous = config->topology()->overrides()) {
+          for (const auto *entry : *previous)
+            append(entry->type()->string_view(), entry->key()->string_view(),
+                   entry->value()->string_view());
+        }
+        return Result::success();
+      });
+  if (result.failed())
+    return Result::failure();
+  for (const auto &entry : overrides)
+    append(entry.type, entry.key, entry.value);
+  entries += ']';
+
+  auto topology = json_top_level_field(json, "topology", emit_error);
+  if (topology.failed())
+    return Result::failure();
+  auto updated = set_top_level_field(topology.value(), "overrides", entries, emit_error);
+  if (updated.failed())
+    return Result::failure();
+  auto effective = set_top_level_field(json, "topology", updated.value(), emit_error);
+  if (effective.failed() ||
+      validate_config_from_string(effective.value(), kEmbeddedSchema, emit_error).failed())
+    return Result::failure();
+  return effective;
+}
+
 } // namespace
+
+FailureOr<std::vector<ComponentConfigOverride>>
+parse_component_config(std::string_view text, util::DiagnosticEmitter emit_error) {
+  constexpr auto error = "--component-config requires TYPE:KEY=VALUE[,KEY=VALUE...]";
+  const size_t colon = text.find(':');
+  if (colon == std::string_view::npos || colon == 0)
+    return emit_error.emit() << error;
+  const std::string type(text.substr(0, colon));
+  text.remove_prefix(colon + 1);
+  std::vector<ComponentConfigOverride> entries;
+  while (true) {
+    const size_t comma = text.find(',');
+    const auto pair = text.substr(0, comma);
+    const size_t equals = pair.find('=');
+    if (equals == std::string_view::npos || equals == 0)
+      return emit_error.emit() << error;
+    entries.push_back(
+        {type, std::string(pair.substr(0, equals)), std::string(pair.substr(equals + 1))});
+    if (comma == std::string_view::npos)
+      return entries;
+    text.remove_prefix(comma + 1);
+  }
+}
 
 FailureOr<std::string> json_with_cpu_thread_budget(std::string_view json, uint32_t budget,
                                                    const util::DiagnosticEmitter &emit_error) {
@@ -421,6 +488,9 @@ FailureOr<std::string> json_with_launch_overrides(std::string_view json,
       return Result::failure();
     }
     rewritten = std::move(result.value());
+  }
+  if (!overrides.component_config.empty()) {
+    return json_with_component_overrides(rewritten, overrides.component_config, emit_error);
   }
   return rewritten;
 }

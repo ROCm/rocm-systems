@@ -102,7 +102,9 @@ template <int Bits, int Lanes, typename Call> void check_gfx950_compare(Call cal
             (flush ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_INTERNAL_ARITH_FP_IEEE_MODE
                    : 0);
         Mask expected = ~Mask(0);
-        ASSERT_EQ(numeric(numeric_flags, exec_mask, mode, &expected, input.v, input.v + 2, nullptr),
+        ASSERT_EQ(numeric(numeric_flags, exec_mask, mode, &expected,
+                          input.template operand < Bits == 64 ? 2 : 1 > (0),
+                          input.template operand < Bits == 64 ? 2 : 1 > (2), nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         uint32_t expected_status = 0x100;
         const bool reports =
@@ -122,15 +124,18 @@ template <int Bits, int Lanes, typename Call> void check_gfx950_compare(Call cal
           expected_status |= causes;
         }
         for (int aliasing_register : {-1, 0, 2}) {
-          expect_comparison(input, expected, RJ_INTERNAL_ARITH_SUCCESS, aliasing_register,
-                            [&](auto &registers, Mask *result) {
-                              uint32_t status = 0x100;
-                              int error = call(flags, exec_mask, mode, result,
-                                               exec_mask ? registers.v : nullptr,
-                                               exec_mask ? registers.v + 2 : nullptr, &status);
-                              EXPECT_EQ(status, expected_status);
-                              return error;
-                            });
+          expect_comparison(
+              input, expected, RJ_INTERNAL_ARITH_SUCCESS, aliasing_register,
+              [&](auto &registers, Mask *result) {
+                uint32_t status = 0x100;
+                int error = call(
+                    flags, exec_mask, mode, result,
+                    exec_mask ? registers.template operand < Bits == 64 ? 2 : 1 > (0) : nullptr,
+                    exec_mask ? registers.template operand < Bits == 64 ? 2 : 1 > (2) : nullptr,
+                    &status);
+                EXPECT_EQ(status, expected_status);
+                return error;
+              });
         }
       }
     }

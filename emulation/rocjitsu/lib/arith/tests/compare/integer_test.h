@@ -89,11 +89,12 @@ void check_integer_compare(Call call, bool (*predicate)(uint64_t, uint64_t)) {
           return predicate(a ^ (Signed ? sign : 0), b ^ (Signed ? sign : 0));
         });
         for (int aliasing_register : {-1, 0, 2}) {
-          expect_comparison(input, expected, RJ_INTERNAL_ARITH_SUCCESS, aliasing_register,
-                            [&](auto &r, Mask *d) {
-                              return call(cpu | semantics, exec_mask, mode, d,
-                                          exec_mask ? r.v : nullptr, exec_mask ? r.v + 2 : nullptr);
-                            });
+          expect_comparison(
+              input, expected, RJ_INTERNAL_ARITH_SUCCESS, aliasing_register, [&](auto &r, Mask *d) {
+                return call(cpu | semantics, exec_mask, mode, d,
+                            exec_mask ? r.template operand < Width == 64 ? 2 : 1 > (0) : nullptr,
+                            exec_mask ? r.template operand < Width == 64 ? 2 : 1 > (2) : nullptr);
+              });
         }
       }
     }

@@ -11,7 +11,7 @@ import time
 
 import cloudpickle
 
-PROTOCOL_VERSION = (1, cloudpickle.__version__)
+PROTOCOL_VERSION = (2, cloudpickle.__version__)
 
 
 class _Pickler(cloudpickle.CloudPickler):

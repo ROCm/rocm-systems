@@ -56,6 +56,7 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cu/hwreg.h"
 #include "rocjitsu/vm/amdgpu/cu/memory_pipeline.h"
@@ -11471,7 +11472,7 @@ TEST(HwregHelperTest, Gfx1250WgpIdRequiresRepresentableShaderArrayWidth) {
 
   cu->set_shader_engine_location(1, 13);
   EXPECT_EQ(cu->shader_engine_id(), 1u);
-  EXPECT_EQ(cu->scratch_scoreboard_base(), 13u * cu->scratch_slots_per_cu());
+  EXPECT_EQ(cu->scratch_scoreboard_base(), 13u * cu->scratch_ids_per_cu());
   EXPECT_EQ(cu->cus_per_shader_array(), 0u);
   uint32_t value = 0xFFFFFFFFu;
   EXPECT_EQ(amdgpu::read_hwreg_field(*wf, kWgpId, value), amdgpu::HwregAccessResult::Unsupported);
@@ -11686,6 +11687,70 @@ TEST(HwregTest, Gfx10GetregReadsSplitIbStsCounters) {
         EXPECT_EQ(cu->read_sgpr(wf->sgpr_alloc().base + 3), (expected >> offset) & mask);
       }
     }
+    wf->halt();
+  }
+}
+
+TEST(HwregTest, IbStsWritesRequireTheTrapHandlerAndLeaveTheCountersAlone) {
+  using Result = amdgpu::HwregAccessResult;
+  // The gfx9 and RDNA1 (gfx10.1) trap handlers restore FIRST_REPLAY and RCNT
+  // (and REPLAY_W64H on RDNA1) with a full-register S_SETREG on exit. No other
+  // family's handler writes IB_STS.
+  for (const auto &[arch, trap_handler_writable] : {
+           std::pair{rocjitsu::IsaFamily::Cdna1, true},
+           std::pair{rocjitsu::IsaFamily::Cdna2, true},
+           std::pair{rocjitsu::IsaFamily::Cdna3, true},
+           std::pair{rocjitsu::IsaFamily::Cdna4, true},
+           std::pair{rocjitsu::IsaFamily::Rdna1, true},
+           std::pair{rocjitsu::IsaFamily::Rdna2, false},
+           std::pair{rocjitsu::IsaFamily::Rdna3, false},
+           std::pair{rocjitsu::IsaFamily::Cdna5, false},
+       }) {
+    SCOPED_TRACE(static_cast<int>(arch));
+    amdgpu::GpuMemory memory("ib_sts_write_memory");
+    amdgpu::L2Cache l2("ib_sts_write_l2");
+    amdgpu::ComputeUnitCore::Config cfg{};
+    cfg.arch = arch;
+    cfg.num_wf_slots = 1;
+    cfg.sgprs_per_wf = 106;
+    cfg.vgprs_per_wf = 256;
+    cfg.lds_size_kb = 64;
+    auto cu = amdgpu::ComputeUnitCore::create("ib_sts_write_cu", cfg, &memory, &l2);
+    ASSERT_NE(cu, nullptr);
+    auto *wf = cu->dispatch_wf(0, 0, cfg.sgprs_per_wf, cfg.vgprs_per_wf);
+    ASSERT_NE(wf, nullptr);
+    ASSERT_STREQ(amdgpu::hwreg_name(*wf, encode_hwreg(7)), "IB_STS");
+
+    // Seed each reported counter with a nonzero, in-range value, including the
+    // split high bits: gfx9 has a 4-bit LGKM_CNT and no store counter.
+    const bool gfx9 = arch_is_cdna_4_or_lower(arch);
+    auto &counters = wf->wait_counters();
+    counters.vmcnt = 0x3a;
+    counters.expcnt = 5;
+    counters.lgkmcnt = gfx9 ? 0xb : 0x35;
+    counters.vscnt = gfx9 ? 0 : 0x29;
+    counters.dscnt = 0x15;
+    uint32_t before = 0;
+    ASSERT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(7), before), Result::Success);
+    ASSERT_NE(before, 0u);
+
+    // User code is refused on the families whose trap handler owns IB_STS.
+    EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(7), UINT32_MAX),
+              trap_handler_writable ? Result::Privileged : Result::ReadOnly);
+
+    // The handler's write is accepted whatever the value (ROCr restores with the
+    // counter bits clear), but only the replay fields are writable, and rocjitsu
+    // has no instruction replay to restore.
+    wf->set_in_trap_handler(true);
+    for (const uint32_t value : {0u, UINT32_MAX}) {
+      SCOPED_TRACE(value);
+      EXPECT_EQ(amdgpu::write_hwreg_field(*wf, encode_hwreg(7), value),
+                trap_handler_writable ? Result::Success : Result::ReadOnly);
+      uint32_t after = 0;
+      ASSERT_EQ(amdgpu::read_hwreg_field(*wf, encode_hwreg(7), after), Result::Success);
+      EXPECT_EQ(after, before);
+    }
+    wf->set_in_trap_handler(false);
     wf->halt();
   }
 }

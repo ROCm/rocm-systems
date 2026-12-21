@@ -56,6 +56,111 @@ class DeviceCoverageCMakeTest(unittest.TestCase):
             argv = argv_file.read_text() if argv_file.exists() else ""
             return root, result, argv, completed
 
+    def test_coverage_objects_are_relative_and_exclude_only_standalone_bundle(self):
+        probe_call = (
+            'get_filename_component(root "${RESULT_FILE}" DIRECTORY)\n'
+            'set(build_dir "${root}/build tree")\n'
+            'rccl_get_device_coverage_objects("${build_dir}"\n'
+            '  "${build_dir}/device_build/common.o" objects\n'
+            '  "${build_dir}/device_build/common.o"\n'
+            '  "${build_dir}/device_build/collectives.o"\n'
+            '  "${build_dir}/device_build/nested/common.o"\n'
+            '  "${build_dir}/device_build/diagnostic helper.o")\n'
+            'string(REPLACE ";" "\\n" contents "${objects}")\n'
+            'file(WRITE "${RESULT_FILE}" "${contents}\\n")\n'
+        )
+        _root, result, _argv, _completed = self._run_cmake_probe(
+            "true\n", probe_call
+        )
+
+        self.assertEqual(
+            result,
+            "device_build/collectives.o\n"
+            "device_build/nested/common.o\n"
+            "device_build/diagnostic helper.o\n",
+        )
+
+    def test_coverage_objects_replace_previous_list(self):
+        probe_call = (
+            'get_filename_component(root "${RESULT_FILE}" DIRECTORY)\n'
+            'set(common "${root}/device_build/common.o")\n'
+            'rccl_get_device_coverage_objects("${root}" "${common}" objects\n'
+            '  "${common}" "${root}/device_build/old.o")\n'
+            'rccl_get_device_coverage_objects("${root}" "${common}" objects\n'
+            '  "${common}" "${root}/device_build/new.o")\n'
+            'file(WRITE "${RESULT_FILE}" "${objects}")\n'
+        )
+        _root, result, _argv, _completed = self._run_cmake_probe(
+            "true\n", probe_call
+        )
+
+        self.assertEqual(result, "device_build/new.o")
+
+    def test_coverage_objects_empty_without_library_objects(self):
+        probe_call = (
+            'get_filename_component(root "${RESULT_FILE}" DIRECTORY)\n'
+            'set(common "${root}/device_build/common.o")\n'
+            'set(objects stale)\n'
+            'rccl_get_device_coverage_objects("${root}" "${common}" objects\n'
+            '  "${common}")\n'
+            'file(WRITE "${RESULT_FILE}" "${objects}")\n'
+        )
+        _root, result, _argv, _completed = self._run_cmake_probe(
+            "true\n", probe_call
+        )
+
+        self.assertEqual(result, "")
+
+    def _check_manifest_reconfiguration(self, request, capability_error):
+        linker = (RCCL_ROOT / "cmake" / "DeviceLinker.cmake").read_text()
+        start = linker.rindex("\nif(ENABLE_FULL_COVERAGE)")
+        end = linker.index("\nadd_custom_target(device_linker_build", start)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source = root / "source"
+            build = root / "build tree"
+            source.mkdir()
+            (source / "CMakeLists.txt").write_text(
+                'cmake_minimum_required(VERSION 3.16)\n'
+                'project(ManifestReconfigure NONE)\n'
+                f'include("{DEVICE_COVERAGE_MODULE}")\n'
+                'rccl_resolve_full_coverage("${REQUEST}" ON TRUE 71500 "7.15.0"\n'
+                '  "${CAPABILITY_ERROR}" ENABLE_FULL_COVERAGE blocker)\n'
+                'set(DEVICE_BUILD_DIR "${PROJECT_BINARY_DIR}/device_build")\n'
+                'set(COMMON_FAT_OBJ "${DEVICE_BUILD_DIR}/common.o")\n'
+                'set(DEVICE_LINKER_OBJECTS "${COMMON_FAT_OBJ}"\n'
+                '  "${DEVICE_BUILD_DIR}/${OBJECT_NAME}")\n'
+                + linker[start:end]
+            )
+
+            def configure(coverage, error="", object_name="old.o"):
+                completed = subprocess.run(
+                    ["cmake", "-S", str(source), "-B", str(build),
+                     f"-DREQUEST={coverage}", f"-DCAPABILITY_ERROR={error}",
+                     f"-DOBJECT_NAME={object_name}"],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+            manifest = build / "device_build/coverage_objects.txt"
+            configure(request, capability_error)
+            self.assertFalse(manifest.exists())
+            configure("ON")
+            self.assertEqual(manifest.read_text(), "device_build/old.o\n")
+            retained_object = manifest.parent / "old.o"
+            retained_object.write_bytes(b"retain linked objects")
+            configure(request, capability_error)
+            self.assertFalse(manifest.exists())
+            self.assertEqual(retained_object.read_bytes(), b"retain linked objects")
+            configure("ON", object_name="new.o")
+            self.assertEqual(manifest.read_text(), "device_build/new.o\n")
+
+    def test_manifest_removed_when_coverage_disabled(self):
+        self._check_manifest_reconfiguration("OFF", "")
+
+    def test_manifest_removed_when_auto_loses_coverage_support(self):
+        self._check_manifest_reconfiguration("AUTO", "device profile runtime unavailable")
+
     def run_host_probe(self, create_runtime,
                        runtime_name="libclang_rt.profile_rocm.a",
                        fake_compiler_reply=None):

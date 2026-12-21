@@ -1730,6 +1730,14 @@ configure_settings(bool _init)
 
     settings::suppress_config() = true;
 
+    // The logger reads ROCPROFSYS_LOG_LEVEL from the environment only.
+    auto const log_level_setting = _config->find(std::string{ env_vars::LOG_LEVEL });
+    if(log_level_setting->second->get_config_updated())
+    {
+        setenv(env_vars::LOG_LEVEL, log_level_setting->second->as_string().c_str(), 0);
+        logger_t::instance().set_level(logger_settings_t{}.get_log_level());
+    }
+
     if(auto opt = get_setting_value<int>(std::string{ env_vars::VERBOSE }); opt)
     {
         verbose_value() = *opt;

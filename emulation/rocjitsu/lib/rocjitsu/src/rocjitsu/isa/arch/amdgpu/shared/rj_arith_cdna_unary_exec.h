@@ -33,9 +33,9 @@ inline void execute_cdna_integral_unary(Inst &inst, Wavefront &wave, FloatUnary3
     return;
   }
   uint32_t causes = 0;
-  const auto invoke = [&](uint32_t *const *d, uint64_t mask) {
-    return wave.wf_size() == 32 ? wave32(flags, uint32_t(mask), modifiers, d, &input.data, &causes)
-                                : wave64(flags, mask, modifiers, d, &input.data, &causes);
+  const auto invoke = [&](uint32_t *d, uint64_t mask) {
+    return wave.wf_size() == 32 ? wave32(flags, uint32_t(mask), modifiers, d, input.data, &causes)
+                                : wave64(flags, mask, modifiers, d, input.data, &causes);
   };
   if constexpr (OldCdna && requires {
                   inst.sdwa_dst_sel_;
@@ -46,8 +46,7 @@ inline void execute_cdna_integral_unary(Inst &inst, Wavefront &wave, FloatUnary3
                    uint64_t(inst.sdwa_omod_) * RJ_INTERNAL_ARITH_ALU_OMOD_2 |
                    (inst.sdwa_clamp_ ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0U);
       uint32_t result[64]{};
-      uint32_t *d = result;
-      if (invoke(&d, exec_mask) != RJ_INTERNAL_ARITH_SUCCESS) {
+      if (invoke(result, exec_mask) != RJ_INTERNAL_ARITH_SUCCESS) {
         wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
         return;
       }
@@ -85,8 +84,7 @@ inline void execute_cdna_float_unary(Inst &inst, Wavefront &wave, FloatUnary32Fu
   }
   const auto write = [&](uint64_t exec_mask, auto invoke) {
     uint32_t result[64]{};
-    uint32_t *d = result;
-    if (invoke(&d, exec_mask) != RJ_INTERNAL_ARITH_SUCCESS) {
+    if (invoke(result, exec_mask) != RJ_INTERNAL_ARITH_SUCCESS) {
       wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
       return false;
     }

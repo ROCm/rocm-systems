@@ -94,7 +94,7 @@ TEST(FpFmaMixloF16W32, FiniteOverflowSaturation) {
         }
         const auto before = r;
         ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE | RJ_INTERNAL_ARITH_FP16_OVFL, 3U,
-                       RJ_INTERNAL_ARITH_MIX_F16_A, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+                       RJ_INTERNAL_ARITH_MIX_F16_A, r.v[3], r.v[0], r.v[1], r.v[2], nullptr),
                   RJ_INTERNAL_ARITH_SUCCESS);
         const uint32_t expected = b == 0x7f800000U ? 0x7c00U : 0x7bffU;
         EXPECT_EQ(r.v[3][0], 0xdead0000U | expected) << cpu;
@@ -127,22 +127,22 @@ void check_gfx1250_mixed_fma_isolation(Call gfx1250, Call gfx12) {
       auto refused = input;
       uint32_t status = 0x5a5a5a5aU;
       EXPECT_EQ(gfx1250(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                        exec_mask, 0, refused.v + 3, refused.v, refused.v + 1, refused.v + 2,
+                        exec_mask, 0, refused.v[3], refused.v[0], refused.v[1], refused.v[2],
                         &status),
                 RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
       EXPECT_EQ(status, 0x5a5a5a5aU);
       refused.expect_preserved(input, 0, 0);
       // An invalid control outranks the status refusal: the shared entry validates first.
       EXPECT_EQ(gfx1250(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                        exec_mask, RJ_INTERNAL_ARITH_ALU_HIGH_D, refused.v + 3, refused.v,
-                        refused.v + 1, refused.v + 2, &status),
+                        exec_mask, RJ_INTERNAL_ARITH_ALU_HIGH_D, refused.v[3], refused.v[0],
+                        refused.v[1], refused.v[2], &status),
                 RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
       refused.expect_preserved(input, 0, 0);
       // RDNA4 keeps the qualification Wave 1 gave it.
       auto rdna4 = input;
       uint32_t rdna4_status = 0;
       EXPECT_EQ(gfx12(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec_mask,
-                      0, rdna4.v + 3, rdna4.v, rdna4.v + 1, rdna4.v + 2, &rdna4_status),
+                      0, rdna4.v[3], rdna4.v[0], rdna4.v[1], rdna4.v[2], &rdna4_status),
                 RJ_INTERNAL_ARITH_SUCCESS);
       for (uint64_t semantics :
            {RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
@@ -150,11 +150,11 @@ void check_gfx1250_mixed_fma_isolation(Call gfx1250, Call gfx12) {
         SCOPED_TRACE(::testing::Message() << "semantics=" << semantics);
         auto actual = input, expected = input;
         uint32_t actual_status = 0x5a5a5a5aU, expected_status = 0x5a5a5a5aU;
-        ASSERT_EQ(gfx1250(cpu | semantics, exec_mask, 0, actual.v + 3, actual.v, actual.v + 1,
-                          actual.v + 2, &actual_status),
+        ASSERT_EQ(gfx1250(cpu | semantics, exec_mask, 0, actual.v[3], actual.v[0], actual.v[1],
+                          actual.v[2], &actual_status),
                   RJ_INTERNAL_ARITH_SUCCESS);
-        ASSERT_EQ(gfx12(cpu | semantics, exec_mask, 0, expected.v + 3, expected.v, expected.v + 1,
-                        expected.v + 2, &expected_status),
+        ASSERT_EQ(gfx12(cpu | semantics, exec_mask, 0, expected.v[3], expected.v[0], expected.v[1],
+                        expected.v[2], &expected_status),
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(actual_status, expected_status);
         for (int lane = 0; lane < Lanes; ++lane) {
@@ -201,7 +201,7 @@ TEST(FpFmaMixhiF16W64Gfx11, RoundUpWithAliasedSourceInLastLane) {
             uint64_t{1} << 63,
             RJ_INTERNAL_ARITH_MIX_F16_A | RJ_INTERNAL_ARITH_ALU_HIGH_A |
                 RJ_INTERNAL_ARITH_ALU_ABS_A,
-            r.v, r.v, r.v + 1, r.v + 2, nullptr),
+            r.v[0], r.v[0], r.v[1], r.v[2], nullptr),
         RJ_INTERNAL_ARITH_SUCCESS);
     for (int lane = 0; lane < 64; ++lane) {
       EXPECT_EQ(r.v[0][lane], lane == 63 ? 0x3c013555u : 0xbc003555u) << lane;

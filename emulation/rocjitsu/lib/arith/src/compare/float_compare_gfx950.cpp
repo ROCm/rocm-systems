@@ -14,9 +14,6 @@
 #include <stdint.h>
 
 namespace {
-template <typename Mask>
-using CompareFn = int (*)(uint64_t, Mask, uint64_t, Mask *, const uint32_t *const *,
-                          const uint32_t *const *, uint32_t *);
 
 [[gnu::always_inline]] inline uint64_t resolve_gfx950_flags(uint64_t flags) {
   const bool dx10_clamp_off = (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) != 0;
@@ -25,11 +22,10 @@ using CompareFn = int (*)(uint64_t, Mask, uint64_t, Mask *, const uint32_t *cons
 }
 
 // Delegate relational predicates to the gfx12 comparator after resolving DX10_CLAMP.
-template <typename Mask>
+template <typename Mask, typename Source, typename Compare>
 [[gnu::always_inline]] inline int
-compare_relational_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, Mask *d,
-                          const uint32_t *const *a, const uint32_t *const *b, uint32_t *trapsts,
-                          CompareFn<Mask> target) {
+compare_relational_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, Mask *d, Source a,
+                          Source b, uint32_t *trapsts, Compare target) {
   return target(resolve_gfx950_flags(flags), exec_mask, mode, d, a, b, trapsts);
 }
 
@@ -48,11 +44,10 @@ uint64_t constant_compare_operand(const uint32_t *word0, [[maybe_unused]] const 
 
 // Evaluate constant F/T predicates when reporting with DX10_CLAMP disabled.
 // Stage the numeric result and all operand reads before writing aliased outputs.
-template <int Bits, int Lanes, typename Mask>
+template <int Bits, int Lanes, typename Mask, typename Source, typename Compare>
 [[gnu::noinline]] int compare_constant_gfx950_status(uint64_t flags, Mask exec_mask, uint64_t mode,
-                                                     Mask *d, const uint32_t *const *a,
-                                                     const uint32_t *const *b, uint32_t *trapsts,
-                                                     CompareFn<Mask> numeric) {
+                                                     Mask *d, Source a, Source b, uint32_t *trapsts,
+                                                     Compare numeric) {
   Mask result = 0;
   if (int error = numeric(rocjitsu::arith::without_fp_status(flags), exec_mask, mode, &result,
                           nullptr, nullptr, nullptr)) {
@@ -67,10 +62,16 @@ template <int Bits, int Lanes, typename Mask>
       if (!half_exec) {
         continue;
       }
-      const uint32_t *a0 = a[0] + base;
-      const uint32_t *b0 = b[0] + base;
-      const uint32_t *a1 = Bits == 64 ? a[1] + base : nullptr;
-      const uint32_t *b1 = Bits == 64 ? b[1] + base : nullptr;
+      const uint32_t *a0, *b0, *a1 = nullptr, *b1 = nullptr;
+      if constexpr (Bits == 64) {
+        a0 = a[0] + base;
+        b0 = b[0] + base;
+        a1 = a[1] + base;
+        b1 = b[1] + base;
+      } else {
+        a0 = a + base;
+        b0 = b + base;
+      }
       uint32_t permuted[32];
       if constexpr (Bits != 64) {
         if (mode >> 32) {
@@ -104,11 +105,10 @@ template <int Bits, int Lanes, typename Mask>
   return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
-template <int Bits, int Lanes, typename Mask>
+template <int Bits, int Lanes, typename Mask, typename Source, typename Compare>
 [[gnu::always_inline]] inline int
-compare_constant_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, Mask *d,
-                        const uint32_t *const *a, const uint32_t *const *b, uint32_t *trapsts,
-                        CompareFn<Mask> numeric) {
+compare_constant_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, Mask *d, Source a, Source b,
+                        uint32_t *trapsts, Compare numeric) {
   flags = resolve_gfx950_flags(flags);
   if (rocjitsu::arith::reports_fp_status(flags)) {
     return compare_constant_gfx950_status<Bits, Lanes>(flags, exec_mask, mode, d, a, b, trapsts,
@@ -121,7 +121,7 @@ compare_constant_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, Mask *d,
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_f_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *trapsts) {
   return compare_constant_gfx950<16, 32>(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                          rj_internal_arith_v_cmp_f_f16_w32);
@@ -130,7 +130,7 @@ int rj_internal_arith_v_cmp_f_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_f_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *trapsts) {
   return compare_constant_gfx950<16, 64>(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                          rj_internal_arith_v_cmp_f_f16_w64);
@@ -139,7 +139,7 @@ int rj_internal_arith_v_cmp_f_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_lt_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_lt_f16_w32_gfx12);
@@ -148,7 +148,7 @@ int rj_internal_arith_v_cmp_lt_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_lt_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_lt_f16_w64_gfx12);
@@ -157,7 +157,7 @@ int rj_internal_arith_v_cmp_lt_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_eq_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_eq_f16_w32_gfx12);
@@ -166,7 +166,7 @@ int rj_internal_arith_v_cmp_eq_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_eq_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_eq_f16_w64_gfx12);
@@ -175,7 +175,7 @@ int rj_internal_arith_v_cmp_eq_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_le_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_le_f16_w32_gfx12);
@@ -184,7 +184,7 @@ int rj_internal_arith_v_cmp_le_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_le_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_le_f16_w64_gfx12);
@@ -193,7 +193,7 @@ int rj_internal_arith_v_cmp_le_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_gt_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_gt_f16_w32_gfx12);
@@ -202,7 +202,7 @@ int rj_internal_arith_v_cmp_gt_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_gt_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_gt_f16_w64_gfx12);
@@ -211,7 +211,7 @@ int rj_internal_arith_v_cmp_gt_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_lg_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_lg_f16_w32_gfx12);
@@ -220,7 +220,7 @@ int rj_internal_arith_v_cmp_lg_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_lg_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_lg_f16_w64_gfx12);
@@ -229,7 +229,7 @@ int rj_internal_arith_v_cmp_lg_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_ge_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_ge_f16_w32_gfx12);
@@ -238,7 +238,7 @@ int rj_internal_arith_v_cmp_ge_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_ge_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_ge_f16_w64_gfx12);
@@ -247,7 +247,7 @@ int rj_internal_arith_v_cmp_ge_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_o_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_o_f16_w32_gfx12);
@@ -256,7 +256,7 @@ int rj_internal_arith_v_cmp_o_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_o_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_o_f16_w64_gfx12);
@@ -265,7 +265,7 @@ int rj_internal_arith_v_cmp_o_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_u_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_u_f16_w32_gfx12);
@@ -274,7 +274,7 @@ int rj_internal_arith_v_cmp_u_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_u_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_u_f16_w64_gfx12);
@@ -283,7 +283,7 @@ int rj_internal_arith_v_cmp_u_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_nge_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_nge_f16_w32_gfx12);
@@ -292,7 +292,7 @@ int rj_internal_arith_v_cmp_nge_f16_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_nge_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_nge_f16_w64_gfx12);
@@ -301,7 +301,7 @@ int rj_internal_arith_v_cmp_nge_f16_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_nlg_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_nlg_f16_w32_gfx12);
@@ -310,7 +310,7 @@ int rj_internal_arith_v_cmp_nlg_f16_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_nlg_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_nlg_f16_w64_gfx12);
@@ -319,7 +319,7 @@ int rj_internal_arith_v_cmp_nlg_f16_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_ngt_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_ngt_f16_w32_gfx12);
@@ -328,7 +328,7 @@ int rj_internal_arith_v_cmp_ngt_f16_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_ngt_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_ngt_f16_w64_gfx12);
@@ -337,7 +337,7 @@ int rj_internal_arith_v_cmp_ngt_f16_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_nle_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_nle_f16_w32_gfx12);
@@ -346,7 +346,7 @@ int rj_internal_arith_v_cmp_nle_f16_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_nle_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_nle_f16_w64_gfx12);
@@ -355,7 +355,7 @@ int rj_internal_arith_v_cmp_nle_f16_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_neq_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_neq_f16_w32_gfx12);
@@ -364,7 +364,7 @@ int rj_internal_arith_v_cmp_neq_f16_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_neq_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_neq_f16_w64_gfx12);
@@ -373,7 +373,7 @@ int rj_internal_arith_v_cmp_neq_f16_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_nlt_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_nlt_f16_w32_gfx12);
@@ -382,7 +382,7 @@ int rj_internal_arith_v_cmp_nlt_f16_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_nlt_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_nlt_f16_w64_gfx12);
@@ -391,7 +391,7 @@ int rj_internal_arith_v_cmp_nlt_f16_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_t_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *trapsts) {
   return compare_constant_gfx950<16, 32>(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                          rj_internal_arith_v_cmp_t_f16_w32);
@@ -400,7 +400,7 @@ int rj_internal_arith_v_cmp_t_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_t_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *trapsts) {
   return compare_constant_gfx950<16, 64>(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                          rj_internal_arith_v_cmp_t_f16_w64);
@@ -409,7 +409,7 @@ int rj_internal_arith_v_cmp_t_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_f_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_constant_gfx950<16, 32>(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                          rj_internal_arith_v_cmpx_f_f16_w32);
@@ -418,7 +418,7 @@ int rj_internal_arith_v_cmpx_f_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_f_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_constant_gfx950<16, 64>(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                          rj_internal_arith_v_cmpx_f_f16_w64);
@@ -427,7 +427,7 @@ int rj_internal_arith_v_cmpx_f_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_lt_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_lt_f16_w32_gfx12);
@@ -436,7 +436,7 @@ int rj_internal_arith_v_cmpx_lt_f16_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_lt_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_lt_f16_w64_gfx12);
@@ -445,7 +445,7 @@ int rj_internal_arith_v_cmpx_lt_f16_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_eq_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_eq_f16_w32_gfx12);
@@ -454,7 +454,7 @@ int rj_internal_arith_v_cmpx_eq_f16_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_eq_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_eq_f16_w64_gfx12);
@@ -463,7 +463,7 @@ int rj_internal_arith_v_cmpx_eq_f16_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_le_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_le_f16_w32_gfx12);
@@ -472,7 +472,7 @@ int rj_internal_arith_v_cmpx_le_f16_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_le_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_le_f16_w64_gfx12);
@@ -481,7 +481,7 @@ int rj_internal_arith_v_cmpx_le_f16_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_gt_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_gt_f16_w32_gfx12);
@@ -490,7 +490,7 @@ int rj_internal_arith_v_cmpx_gt_f16_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_gt_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_gt_f16_w64_gfx12);
@@ -499,7 +499,7 @@ int rj_internal_arith_v_cmpx_gt_f16_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_lg_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_lg_f16_w32_gfx12);
@@ -508,7 +508,7 @@ int rj_internal_arith_v_cmpx_lg_f16_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_lg_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_lg_f16_w64_gfx12);
@@ -517,7 +517,7 @@ int rj_internal_arith_v_cmpx_lg_f16_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_ge_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_ge_f16_w32_gfx12);
@@ -526,7 +526,7 @@ int rj_internal_arith_v_cmpx_ge_f16_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_ge_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_ge_f16_w64_gfx12);
@@ -535,7 +535,7 @@ int rj_internal_arith_v_cmpx_ge_f16_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_o_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_o_f16_w32_gfx12);
@@ -544,7 +544,7 @@ int rj_internal_arith_v_cmpx_o_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_o_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_o_f16_w64_gfx12);
@@ -553,7 +553,7 @@ int rj_internal_arith_v_cmpx_o_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_u_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_u_f16_w32_gfx12);
@@ -562,7 +562,7 @@ int rj_internal_arith_v_cmpx_u_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_u_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_u_f16_w64_gfx12);
@@ -571,7 +571,7 @@ int rj_internal_arith_v_cmpx_u_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_nge_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                 uint64_t instruction_flags, uint32_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_nge_f16_w32_gfx12);
@@ -580,7 +580,7 @@ int rj_internal_arith_v_cmpx_nge_f16_w32_gfx950(uint64_t flags, uint32_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_nge_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                 uint64_t instruction_flags, uint64_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_nge_f16_w64_gfx12);
@@ -589,7 +589,7 @@ int rj_internal_arith_v_cmpx_nge_f16_w64_gfx950(uint64_t flags, uint64_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_nlg_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                 uint64_t instruction_flags, uint32_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_nlg_f16_w32_gfx12);
@@ -598,7 +598,7 @@ int rj_internal_arith_v_cmpx_nlg_f16_w32_gfx950(uint64_t flags, uint32_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_nlg_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                 uint64_t instruction_flags, uint64_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_nlg_f16_w64_gfx12);
@@ -607,7 +607,7 @@ int rj_internal_arith_v_cmpx_nlg_f16_w64_gfx950(uint64_t flags, uint64_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_ngt_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                 uint64_t instruction_flags, uint32_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_ngt_f16_w32_gfx12);
@@ -616,7 +616,7 @@ int rj_internal_arith_v_cmpx_ngt_f16_w32_gfx950(uint64_t flags, uint32_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_ngt_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                 uint64_t instruction_flags, uint64_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_ngt_f16_w64_gfx12);
@@ -625,7 +625,7 @@ int rj_internal_arith_v_cmpx_ngt_f16_w64_gfx950(uint64_t flags, uint64_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_nle_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                 uint64_t instruction_flags, uint32_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_nle_f16_w32_gfx12);
@@ -634,7 +634,7 @@ int rj_internal_arith_v_cmpx_nle_f16_w32_gfx950(uint64_t flags, uint32_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_nle_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                 uint64_t instruction_flags, uint64_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_nle_f16_w64_gfx12);
@@ -643,7 +643,7 @@ int rj_internal_arith_v_cmpx_nle_f16_w64_gfx950(uint64_t flags, uint64_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_neq_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                 uint64_t instruction_flags, uint32_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_neq_f16_w32_gfx12);
@@ -652,7 +652,7 @@ int rj_internal_arith_v_cmpx_neq_f16_w32_gfx950(uint64_t flags, uint32_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_neq_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                 uint64_t instruction_flags, uint64_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_neq_f16_w64_gfx12);
@@ -661,7 +661,7 @@ int rj_internal_arith_v_cmpx_neq_f16_w64_gfx950(uint64_t flags, uint64_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_nlt_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                 uint64_t instruction_flags, uint32_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_nlt_f16_w32_gfx12);
@@ -670,7 +670,7 @@ int rj_internal_arith_v_cmpx_nlt_f16_w32_gfx950(uint64_t flags, uint32_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_nlt_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                 uint64_t instruction_flags, uint64_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_nlt_f16_w64_gfx12);
@@ -679,7 +679,7 @@ int rj_internal_arith_v_cmpx_nlt_f16_w64_gfx950(uint64_t flags, uint64_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_t_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_constant_gfx950<16, 32>(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                          rj_internal_arith_v_cmpx_t_f16_w32);
@@ -688,7 +688,7 @@ int rj_internal_arith_v_cmpx_t_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_t_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_constant_gfx950<16, 64>(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                          rj_internal_arith_v_cmpx_t_f16_w64);
@@ -697,7 +697,7 @@ int rj_internal_arith_v_cmpx_t_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_f_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *trapsts) {
   return compare_constant_gfx950<32, 32>(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                          rj_internal_arith_v_cmp_f_f32_w32);
@@ -706,7 +706,7 @@ int rj_internal_arith_v_cmp_f_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_f_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *trapsts) {
   return compare_constant_gfx950<32, 64>(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                          rj_internal_arith_v_cmp_f_f32_w64);
@@ -715,7 +715,7 @@ int rj_internal_arith_v_cmp_f_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_lt_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_lt_f32_w32_gfx12);
@@ -724,7 +724,7 @@ int rj_internal_arith_v_cmp_lt_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_lt_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_lt_f32_w64_gfx12);
@@ -733,7 +733,7 @@ int rj_internal_arith_v_cmp_lt_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_eq_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_eq_f32_w32_gfx12);
@@ -742,7 +742,7 @@ int rj_internal_arith_v_cmp_eq_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_eq_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_eq_f32_w64_gfx12);
@@ -751,7 +751,7 @@ int rj_internal_arith_v_cmp_eq_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_le_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_le_f32_w32_gfx12);
@@ -760,7 +760,7 @@ int rj_internal_arith_v_cmp_le_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_le_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_le_f32_w64_gfx12);
@@ -769,7 +769,7 @@ int rj_internal_arith_v_cmp_le_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_gt_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_gt_f32_w32_gfx12);
@@ -778,7 +778,7 @@ int rj_internal_arith_v_cmp_gt_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_gt_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_gt_f32_w64_gfx12);
@@ -787,7 +787,7 @@ int rj_internal_arith_v_cmp_gt_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_lg_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_lg_f32_w32_gfx12);
@@ -796,7 +796,7 @@ int rj_internal_arith_v_cmp_lg_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_lg_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_lg_f32_w64_gfx12);
@@ -805,7 +805,7 @@ int rj_internal_arith_v_cmp_lg_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_ge_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_ge_f32_w32_gfx12);
@@ -814,7 +814,7 @@ int rj_internal_arith_v_cmp_ge_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_ge_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_ge_f32_w64_gfx12);
@@ -823,7 +823,7 @@ int rj_internal_arith_v_cmp_ge_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_o_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_o_f32_w32_gfx12);
@@ -832,7 +832,7 @@ int rj_internal_arith_v_cmp_o_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_o_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_o_f32_w64_gfx12);
@@ -841,7 +841,7 @@ int rj_internal_arith_v_cmp_o_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_u_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_u_f32_w32_gfx12);
@@ -850,7 +850,7 @@ int rj_internal_arith_v_cmp_u_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_u_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_u_f32_w64_gfx12);
@@ -859,7 +859,7 @@ int rj_internal_arith_v_cmp_u_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_nge_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_nge_f32_w32_gfx12);
@@ -868,7 +868,7 @@ int rj_internal_arith_v_cmp_nge_f32_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_nge_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_nge_f32_w64_gfx12);
@@ -877,7 +877,7 @@ int rj_internal_arith_v_cmp_nge_f32_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_nlg_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_nlg_f32_w32_gfx12);
@@ -886,7 +886,7 @@ int rj_internal_arith_v_cmp_nlg_f32_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_nlg_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_nlg_f32_w64_gfx12);
@@ -895,7 +895,7 @@ int rj_internal_arith_v_cmp_nlg_f32_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_ngt_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_ngt_f32_w32_gfx12);
@@ -904,7 +904,7 @@ int rj_internal_arith_v_cmp_ngt_f32_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_ngt_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_ngt_f32_w64_gfx12);
@@ -913,7 +913,7 @@ int rj_internal_arith_v_cmp_ngt_f32_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_nle_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_nle_f32_w32_gfx12);
@@ -922,7 +922,7 @@ int rj_internal_arith_v_cmp_nle_f32_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_nle_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_nle_f32_w64_gfx12);
@@ -931,7 +931,7 @@ int rj_internal_arith_v_cmp_nle_f32_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_neq_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_neq_f32_w32_gfx12);
@@ -940,7 +940,7 @@ int rj_internal_arith_v_cmp_neq_f32_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_neq_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_neq_f32_w64_gfx12);
@@ -949,7 +949,7 @@ int rj_internal_arith_v_cmp_neq_f32_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_nlt_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_nlt_f32_w32_gfx12);
@@ -958,7 +958,7 @@ int rj_internal_arith_v_cmp_nlt_f32_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_nlt_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmp_nlt_f32_w64_gfx12);
@@ -967,7 +967,7 @@ int rj_internal_arith_v_cmp_nlt_f32_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_t_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *trapsts) {
   return compare_constant_gfx950<32, 32>(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                          rj_internal_arith_v_cmp_t_f32_w32);
@@ -976,7 +976,7 @@ int rj_internal_arith_v_cmp_t_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmp_t_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint64_t *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
+                                             const uint32_t *a, const uint32_t *b,
                                              uint32_t *trapsts) {
   return compare_constant_gfx950<32, 64>(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                          rj_internal_arith_v_cmp_t_f32_w64);
@@ -985,7 +985,7 @@ int rj_internal_arith_v_cmp_t_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_f_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_constant_gfx950<32, 32>(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                          rj_internal_arith_v_cmpx_f_f32_w32);
@@ -994,7 +994,7 @@ int rj_internal_arith_v_cmpx_f_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_f_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_constant_gfx950<32, 64>(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                          rj_internal_arith_v_cmpx_f_f32_w64);
@@ -1003,7 +1003,7 @@ int rj_internal_arith_v_cmpx_f_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_lt_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_lt_f32_w32_gfx12);
@@ -1012,7 +1012,7 @@ int rj_internal_arith_v_cmpx_lt_f32_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_lt_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_lt_f32_w64_gfx12);
@@ -1021,7 +1021,7 @@ int rj_internal_arith_v_cmpx_lt_f32_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_eq_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_eq_f32_w32_gfx12);
@@ -1030,7 +1030,7 @@ int rj_internal_arith_v_cmpx_eq_f32_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_eq_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_eq_f32_w64_gfx12);
@@ -1039,7 +1039,7 @@ int rj_internal_arith_v_cmpx_eq_f32_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_le_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_le_f32_w32_gfx12);
@@ -1048,7 +1048,7 @@ int rj_internal_arith_v_cmpx_le_f32_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_le_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_le_f32_w64_gfx12);
@@ -1057,7 +1057,7 @@ int rj_internal_arith_v_cmpx_le_f32_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_gt_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_gt_f32_w32_gfx12);
@@ -1066,7 +1066,7 @@ int rj_internal_arith_v_cmpx_gt_f32_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_gt_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_gt_f32_w64_gfx12);
@@ -1075,7 +1075,7 @@ int rj_internal_arith_v_cmpx_gt_f32_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_lg_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_lg_f32_w32_gfx12);
@@ -1084,7 +1084,7 @@ int rj_internal_arith_v_cmpx_lg_f32_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_lg_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_lg_f32_w64_gfx12);
@@ -1093,7 +1093,7 @@ int rj_internal_arith_v_cmpx_lg_f32_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_ge_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                uint64_t instruction_flags, uint32_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_ge_f32_w32_gfx12);
@@ -1102,7 +1102,7 @@ int rj_internal_arith_v_cmpx_ge_f32_w32_gfx950(uint64_t flags, uint32_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_ge_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                uint64_t instruction_flags, uint64_t *d,
-                                               const uint32_t *const *a, const uint32_t *const *b,
+                                               const uint32_t *a, const uint32_t *b,
                                                uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_ge_f32_w64_gfx12);
@@ -1111,7 +1111,7 @@ int rj_internal_arith_v_cmpx_ge_f32_w64_gfx950(uint64_t flags, uint64_t exec_mas
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_o_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_o_f32_w32_gfx12);
@@ -1120,7 +1120,7 @@ int rj_internal_arith_v_cmpx_o_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_o_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_o_f32_w64_gfx12);
@@ -1129,7 +1129,7 @@ int rj_internal_arith_v_cmpx_o_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_u_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_u_f32_w32_gfx12);
@@ -1138,7 +1138,7 @@ int rj_internal_arith_v_cmpx_u_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_u_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_u_f32_w64_gfx12);
@@ -1147,7 +1147,7 @@ int rj_internal_arith_v_cmpx_u_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_nge_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                 uint64_t instruction_flags, uint32_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_nge_f32_w32_gfx12);
@@ -1156,7 +1156,7 @@ int rj_internal_arith_v_cmpx_nge_f32_w32_gfx950(uint64_t flags, uint32_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_nge_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                 uint64_t instruction_flags, uint64_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_nge_f32_w64_gfx12);
@@ -1165,7 +1165,7 @@ int rj_internal_arith_v_cmpx_nge_f32_w64_gfx950(uint64_t flags, uint64_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_nlg_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                 uint64_t instruction_flags, uint32_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_nlg_f32_w32_gfx12);
@@ -1174,7 +1174,7 @@ int rj_internal_arith_v_cmpx_nlg_f32_w32_gfx950(uint64_t flags, uint32_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_nlg_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                 uint64_t instruction_flags, uint64_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_nlg_f32_w64_gfx12);
@@ -1183,7 +1183,7 @@ int rj_internal_arith_v_cmpx_nlg_f32_w64_gfx950(uint64_t flags, uint64_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_ngt_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                 uint64_t instruction_flags, uint32_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_ngt_f32_w32_gfx12);
@@ -1192,7 +1192,7 @@ int rj_internal_arith_v_cmpx_ngt_f32_w32_gfx950(uint64_t flags, uint32_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_ngt_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                 uint64_t instruction_flags, uint64_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_ngt_f32_w64_gfx12);
@@ -1201,7 +1201,7 @@ int rj_internal_arith_v_cmpx_ngt_f32_w64_gfx950(uint64_t flags, uint64_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_nle_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                 uint64_t instruction_flags, uint32_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_nle_f32_w32_gfx12);
@@ -1210,7 +1210,7 @@ int rj_internal_arith_v_cmpx_nle_f32_w32_gfx950(uint64_t flags, uint32_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_nle_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                 uint64_t instruction_flags, uint64_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_nle_f32_w64_gfx12);
@@ -1219,7 +1219,7 @@ int rj_internal_arith_v_cmpx_nle_f32_w64_gfx950(uint64_t flags, uint64_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_neq_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                 uint64_t instruction_flags, uint32_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_neq_f32_w32_gfx12);
@@ -1228,7 +1228,7 @@ int rj_internal_arith_v_cmpx_neq_f32_w32_gfx950(uint64_t flags, uint32_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_neq_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                 uint64_t instruction_flags, uint64_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_neq_f32_w64_gfx12);
@@ -1237,7 +1237,7 @@ int rj_internal_arith_v_cmpx_neq_f32_w64_gfx950(uint64_t flags, uint64_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_nlt_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                                 uint64_t instruction_flags, uint32_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_nlt_f32_w32_gfx12);
@@ -1246,7 +1246,7 @@ int rj_internal_arith_v_cmpx_nlt_f32_w32_gfx950(uint64_t flags, uint32_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_nlt_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                 uint64_t instruction_flags, uint64_t *d,
-                                                const uint32_t *const *a, const uint32_t *const *b,
+                                                const uint32_t *a, const uint32_t *b,
                                                 uint32_t *trapsts) {
   return compare_relational_gfx950(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                    rj_internal_arith_v_cmpx_nlt_f32_w64_gfx12);
@@ -1255,7 +1255,7 @@ int rj_internal_arith_v_cmpx_nlt_f32_w64_gfx950(uint64_t flags, uint64_t exec_ma
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_t_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                               uint64_t instruction_flags, uint32_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_constant_gfx950<32, 32>(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                          rj_internal_arith_v_cmpx_t_f32_w32);
@@ -1264,7 +1264,7 @@ int rj_internal_arith_v_cmpx_t_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask
 // Write the predicate mask and accumulate calibrated gfx950 TRAPSTS causes.
 int rj_internal_arith_v_cmpx_t_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                               uint64_t instruction_flags, uint64_t *d,
-                                              const uint32_t *const *a, const uint32_t *const *b,
+                                              const uint32_t *a, const uint32_t *b,
                                               uint32_t *trapsts) {
   return compare_constant_gfx950<32, 64>(flags, exec_mask, instruction_flags, d, a, b, trapsts,
                                          rj_internal_arith_v_cmpx_t_f32_w64);

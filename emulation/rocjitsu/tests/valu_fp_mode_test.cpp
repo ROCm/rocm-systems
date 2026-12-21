@@ -4065,9 +4065,9 @@ const std::vector<uint32_t> kSplitModes{0xf0u, 0x70u, 0xb0u, 0xd0u, 0xe0u, 0xf3u
 // captures cover 84 MODE values). MODE 0x30 and 0xc0 each clear one denormal
 // field of 0xf0; 0x70/0xb0 and 0xd0/0xe0 clear one input/output bit of the
 // F16/F64 and F32 fields; 0xf3 and 0xfc round one precision toward zero.
-// FP16_OVFL (bit 23) clamps F16 but not BF16 overflow. RDNA3.5 uses the RDNA3
-// rule without a hardware capture. tests/fixtures/float_dot/README.md lists the
-// capture batches.
+// FP16_OVFL (bit 23) clamps F16 but not BF16 overflow. On gfx1151 both wave
+// widths reproduce the gfx1100 values for these operands and modes. See
+// tests/fixtures/float_dot/README.md for the capture batches.
 std::vector<ArithmeticCase> dot2_packed16_cases() {
   struct Lane {
     const char *name;
@@ -4366,7 +4366,7 @@ struct DotModifiers {
 };
 
 // VOP3P DOT lanes captured on gfx1201 and, for the instructions RDNA3 has, on
-// gfx1100 (the RDNA3.5 rows reuse the gfx1100 values without a capture); see
+// gfx1100. Both gfx1151 wave sizes reproduce the gfx1100 values here. See
 // tests/fixtures/float_dot/README.md for the capture batches. MODE 0x30 and 0xc0
 // each clear one denormal field of 0xf0, and 0x70/0xb0 and 0xd0/0xe0 one
 // input/output bit of the F16/F64 and F32 fields; 0xf3 and 0xfc round one
@@ -5025,7 +5025,14 @@ void expect_arithmetic_case(const ArithmeticCase &test,
   wave->halt();
 }
 
-class ValuFpModeTest : public testing::TestWithParam<ArithmeticCase> {};
+// Keep each suite's name while sharing GoogleTest's parameterized fixture implementation.
+using ArithmeticCaseTest = testing::TestWithParam<ArithmeticCase>;
+
+std::string arithmetic_case_name(const testing::TestParamInfo<ArithmeticCase> &info) {
+  return info.param.name;
+}
+
+using ValuFpModeTest = ArithmeticCaseTest;
 
 TEST_P(ValuFpModeTest, HonorsModeAndPreservesInactiveLanes) { expect_arithmetic_case(GetParam()); }
 
@@ -5083,8 +5090,7 @@ TEST(ValuFpModeHelpers, Gfx1150InterpolationUsesGuestIeeeModeForSignalingNaNs) {
 }
 
 TEST(ValuFpModeHelpers, Gfx1150MultiplyStatusPolicy) {
-  // gfx1150 reports MUL causes through the gfx1100 VALU proxy. Overflow in an active
-  // lane distinguishes a numerical call from a reporting call.
+  // With EXEC=1 and MODE=0x2f0, gfx1151 reports OVERFLOW and INEXACT.
   amdgpu::GpuMemory memory("gfx1150_memory");
   amdgpu::L2Cache cache("gfx1150_cache");
   cache.set_backing_memory(&memory);
@@ -5126,82 +5132,62 @@ TEST(ValuFpModeHelpers, Gfx1150MultiplyStatusPolicy) {
   }
 }
 
-class ValuMinmaxFpModeTest : public testing::TestWithParam<ArithmeticCase> {};
+using ValuMinmaxFpModeTest = ArithmeticCaseTest;
 
 TEST_P(ValuMinmaxFpModeTest, HonorsMode) { expect_arithmetic_case(GetParam()); }
 
-class ValuIntegralRoundingModeTest : public testing::TestWithParam<ArithmeticCase> {};
+using ValuIntegralRoundingModeTest = ArithmeticCaseTest;
 
 TEST_P(ValuIntegralRoundingModeTest, Modifiers) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(OutputModifiers, ValuIntegralRoundingModeTest,
                          testing::ValuesIn(integral_rounding_modifier_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(InputFlush, ValuIntegralRoundingModeTest,
                          testing::ValuesIn(integral_rounding_input_flush_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 // Each case checks a captured hardware lane.
-class ValuCapturedLaneTest : public testing::TestWithParam<ArithmeticCase> {};
+using ValuCapturedLaneTest = ArithmeticCaseTest;
 
 TEST_P(ValuCapturedLaneTest, MatchesHardware) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Fract, ValuCapturedLaneTest, testing::ValuesIn(fract_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(LdexpF16, ValuCapturedLaneTest, testing::ValuesIn(ldexp_f16_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(Gfx1030Sdwa, ValuCapturedLaneTest, testing::ValuesIn(sdwa_f16_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(LdexpTininess, ValuCapturedLaneTest,
-                         testing::ValuesIn(ldexp_tininess_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(ldexp_tininess_cases()), arithmetic_case_name);
 
-class ValuRoundedResultModifierTest : public testing::TestWithParam<ArithmeticCase> {};
+using ValuRoundedResultModifierTest = ArithmeticCaseTest;
 
 TEST_P(ValuRoundedResultModifierTest, MatchesGfx1201) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(OutputModifiers, ValuRoundedResultModifierTest,
-                         testing::ValuesIn(rounded_result_modifier_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(rounded_result_modifier_cases()), arithmetic_case_name);
 
-class ValuDot2Packed16Test : public testing::TestWithParam<ArithmeticCase> {};
+using ValuDot2Packed16Test = ArithmeticCaseTest;
 
 TEST_P(ValuDot2Packed16Test, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Captured, ValuDot2Packed16Test, testing::ValuesIn(dot2_packed16_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
-class ValuDotFamilyTest : public testing::TestWithParam<ArithmeticCase> {};
+using ValuDotFamilyTest = ArithmeticCaseTest;
 
 TEST_P(ValuDotFamilyTest, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Captured, ValuDotFamilyTest, testing::ValuesIn(dot_family_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 // "Legacy" here denotes the pre-RDNA4 architecture/MODE gate for OMOD.
-class ValuLegacyRoundedResultModifierTest : public testing::TestWithParam<ArithmeticCase> {};
+using ValuLegacyRoundedResultModifierTest = ArithmeticCaseTest;
 
 TEST_P(ValuLegacyRoundedResultModifierTest, AppliesOutputModifiers) {
   expect_arithmetic_case(GetParam());
@@ -5209,81 +5195,60 @@ TEST_P(ValuLegacyRoundedResultModifierTest, AppliesOutputModifiers) {
 
 INSTANTIATE_TEST_SUITE_P(OutputModifiers, ValuLegacyRoundedResultModifierTest,
                          testing::ValuesIn(legacy_rounded_result_modifier_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
-class ValuF16BinaryModifierTest : public testing::TestWithParam<ArithmeticCase> {};
+using ValuF16BinaryModifierTest = ArithmeticCaseTest;
 
 TEST_P(ValuF16BinaryModifierTest, MatchesPolicy) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(F16BinaryModifiers, ValuF16BinaryModifierTest,
-                         testing::ValuesIn(f16_binary_modifier_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(f16_binary_modifier_cases()), arithmetic_case_name);
 
-class ValuSubtractionNanTest : public testing::TestWithParam<ArithmeticCase> {};
+using ValuSubtractionNanTest = ArithmeticCaseTest;
 
 TEST_P(ValuSubtractionNanTest, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Captures, ValuSubtractionNanTest,
-                         testing::ValuesIn(subtraction_nan_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(subtraction_nan_cases()), arithmetic_case_name);
 
-class ValuSubtractionHalfBoundaryTest : public testing::TestWithParam<ArithmeticCase> {};
+using ValuSubtractionHalfBoundaryTest = ArithmeticCaseTest;
 
 TEST_P(ValuSubtractionHalfBoundaryTest, MatchesBoundary) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Gfx1201, ValuSubtractionHalfBoundaryTest,
                          testing::ValuesIn(subtraction_half_boundary_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
-class ValuVopdSubtractionTest : public testing::TestWithParam<ArithmeticCase> {};
+using ValuVopdSubtractionTest = ArithmeticCaseTest;
 
 TEST_P(ValuVopdSubtractionTest, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Captures, ValuVopdSubtractionTest,
-                         testing::ValuesIn(vopd_subtraction_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(vopd_subtraction_cases()), arithmetic_case_name);
 
-class ValuVopdMulDx9Test : public testing::TestWithParam<ArithmeticCase> {};
+using ValuVopdMulDx9Test = ArithmeticCaseTest;
 
 // Preserving guest denormals retains a subnormal product in the DX9 MUL slot.
 TEST_P(ValuVopdMulDx9Test, MatchesPolicy) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(VopdMulDx9, ValuVopdMulDx9Test, testing::ValuesIn(vopd_mul_dx9_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
-class ValuSubtractionModeTest : public testing::TestWithParam<ArithmeticCase> {};
+using ValuSubtractionModeTest = ArithmeticCaseTest;
 
 TEST_P(ValuSubtractionModeTest, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Gfx1201, ValuSubtractionModeTest,
-                         testing::ValuesIn(subtraction_mode_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(subtraction_mode_cases()), arithmetic_case_name);
 
-class ValuCndmaskB16ModifierTest : public testing::TestWithParam<ArithmeticCase> {};
+using ValuCndmaskB16ModifierTest = ArithmeticCaseTest;
 
 TEST_P(ValuCndmaskB16ModifierTest, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Captures, ValuCndmaskB16ModifierTest,
-                         testing::ValuesIn(cndmask_b16_modifier_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(cndmask_b16_modifier_cases()), arithmetic_case_name);
 
-class ValuCndmaskB16HalfSelectionTest : public testing::TestWithParam<ArithmeticCase> {};
+using ValuCndmaskB16HalfSelectionTest = ArithmeticCaseTest;
 
 TEST_P(ValuCndmaskB16HalfSelectionTest, AppliesModifiersToSelectedHalves) {
   expect_arithmetic_case(GetParam());
@@ -5291,46 +5256,31 @@ TEST_P(ValuCndmaskB16HalfSelectionTest, AppliesModifiersToSelectedHalves) {
 
 INSTANTIATE_TEST_SUITE_P(OpSel, ValuCndmaskB16HalfSelectionTest,
                          testing::ValuesIn(cndmask_b16_half_selection_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
-class ValuRdna3OmodOverflowTest : public testing::TestWithParam<ArithmeticCase> {};
+using ValuRdna3OmodOverflowTest = ArithmeticCaseTest;
 
 TEST_P(ValuRdna3OmodOverflowTest, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(MinMax, ValuRdna3OmodOverflowTest,
                          testing::ValuesIn(rdna3_minmax_omod_overflow_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
-class ValuMullitModeTest : public testing::TestWithParam<ArithmeticCase> {};
+using ValuMullitModeTest = ArithmeticCaseTest;
 
 TEST_P(ValuMullitModeTest, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(Gfx1201, ValuMullitModeTest, testing::ValuesIn(mullit_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(Rdna3Omod, ValuMullitModeTest,
-                         testing::ValuesIn(mullit_rdna3_omod_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(mullit_rdna3_omod_cases()), arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(SignalingNan, ValuMullitModeTest,
-                         testing::ValuesIn(mullit_signaling_nan_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(mullit_signaling_nan_cases()), arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(Rdna3Boundary, ValuMullitModeTest,
-                         testing::ValuesIn(rdna3_mullit_boundary_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(rdna3_mullit_boundary_cases()), arithmetic_case_name);
 
 #if RJ_HOST_ARCH_X86
 void expect_f16_binary_host_environment() {
@@ -5381,166 +5331,97 @@ TEST(ValuFpModeHelpers, F16BinaryPreservesHostControls) { expect_f16_binary_host
 #endif
 
 INSTANTIATE_TEST_SUITE_P(TranscendentalPolicy, ValuFpModeTest,
-                         testing::ValuesIn(transcendental_policy_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(transcendental_policy_cases()), arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(FmaMixF32, ValuFpModeTest, testing::ValuesIn(fma_mix_f32_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(FmaMixHalf, ValuFpModeTest, testing::ValuesIn(fma_mix_half_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(AllTargets, ValuFpModeTest, testing::ValuesIn(kCases),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(Trigonometry, ValuFpModeTest, testing::ValuesIn(trig_fp_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(LogExp, ValuFpModeTest, testing::ValuesIn(log_exp_policy_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(SdwaLogExp, ValuFpModeTest, testing::ValuesIn(sdwa_log_exp_policy_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(HalfLogExp, ValuFpModeTest,
-                         testing::ValuesIn(half_log_exp_arithmetic_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(half_log_exp_arithmetic_cases()), arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(Adjacent, ValuFpModeTest, testing::ValuesIn(adjacent_fp_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(LdexpF16, ValuFpModeTest, testing::ValuesIn(ldexp_f16_mode_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(Dx9Fma, ValuFpModeTest, testing::ValuesIn(dx9_fma_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(BinaryF32, ValuFpModeTest, testing::ValuesIn(binary_f32_policy_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(OmodUnderflow, ValuFpModeTest, testing::ValuesIn(omod_underflow_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(F16FmaOmod, ValuFpModeTest, testing::ValuesIn(f16_fma_omod_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(F16FmaNan, ValuFpModeTest, testing::ValuesIn(f16_fma_nan_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(ModifierEnvironment, ValuFpModeTest,
-                         testing::ValuesIn(modifier_environment_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(modifier_environment_cases()), arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(MinimumMaximum, ValuMinmaxFpModeTest,
-                         testing::ValuesIn(minimum_maximum_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(minimum_maximum_cases()), arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(MinMaxNum, ValuMinmaxFpModeTest, testing::ValuesIn(min_max_num_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(MinmaxInputFlush, ValuMinmaxFpModeTest,
-                         testing::ValuesIn(minmax_input_flush_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(minmax_input_flush_cases()), arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(MinmaxOutputModifiers, ValuMinmaxFpModeTest,
-                         testing::ValuesIn(minmax_output_modifier_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(minmax_output_modifier_cases()), arithmetic_case_name);
 
-class ValuConversionTest : public testing::TestWithParam<ArithmeticCase> {};
+using ValuConversionTest = ArithmeticCaseTest;
 
 TEST_P(ValuConversionTest, MatchesCaptures) { expect_arithmetic_case(GetParam()); }
 
 INSTANTIATE_TEST_SUITE_P(SourceModifiers, ValuConversionTest,
                          testing::ValuesIn(conversion_source_modifier_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(FloatToIntegerNanAndFlush, ValuConversionTest,
                          testing::ValuesIn(float_to_integer_nan_and_flush_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(SaturatingPackHalf, ValuConversionTest,
-                         testing::ValuesIn(saturating_pack_half_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(saturating_pack_half_cases()), arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(IntegerToFloat, ValuConversionTest,
-                         testing::ValuesIn(integer_to_float_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(integer_to_float_cases()), arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(FloatToFloat, ValuConversionTest,
-                         testing::ValuesIn(float_to_float_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(float_to_float_cases()), arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(NormalizedAndByte, ValuConversionTest,
-                         testing::ValuesIn(normalized_and_byte_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(normalized_and_byte_cases()), arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(PackB32F16, ValuConversionTest, testing::ValuesIn(pack_b32_f16_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(ModeBoundaries, ValuConversionTest,
-                         testing::ValuesIn(conversion_mode_boundary_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         testing::ValuesIn(conversion_mode_boundary_cases()), arithmetic_case_name);
 
 INSTANTIATE_TEST_SUITE_P(Fp8, ValuConversionTest, testing::ValuesIn(fp8_cases()),
-                         [](const testing::TestParamInfo<ArithmeticCase> &info) {
-                           return info.param.name;
-                         });
+                         arithmetic_case_name);
 
 // Floating compares flush their inputs under MODE.FP_DENORM before the
 // relation. Each case runs one decoded RDNA4 compare, built with the generated
