@@ -1126,11 +1126,33 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
     case RDC_FI_GPU_UTIL: {
       // A listed partition of a split GPU reads its own XCCs: the gpu_metrics that
       // amdsmi_get_gpu_activity() reads has the whole GPU's activity on the first partition
-      // and none on the others. A partition whose own read fails has no value, not the
-      // whole GPU's, so that its value never changes scope.
+      // and none on the others. Without partition metrics of its own (not supported, as with a
+      // driver that has none), it reads its row of the whole GPU's gpu_metrics as its partition
+      // instance gS.P does (fetch_gpu_partition_field_()), where that row is its own, when its
+      // place P on its socket is its KFD partition ID, the row's index: a container can list
+      // only some of a GPU's partitions. Otherwise a partition whose own read fails has no
+      // value, not the whole GPU's, so that its value never changes scope.
       if (is_partition_of_split_gpu_(gpu_index)) {
         value->type = INTEGER;
         value->status = read_partition_gfx_activity(processor_handle, &value->value.l_int);
+        if (value->status == AMDSMI_STATUS_NOT_SUPPORTED) {
+          const std::shared_ptr<const GpuHandleTable> table = get_flat_gpu_table();
+          uint32_t partition_id = 0;
+          if (gpu_index < table->size() &&
+              get_kfd_partition_id(processor_handle, &partition_id) == AMDSMI_STATUS_SUCCESS &&
+              partition_id == (*table)[gpu_index].proc_index) {
+            rdc_entity_info_t instance = {};
+            instance.device_index = (*table)[gpu_index].socket_index;
+            instance.instance_index = partition_id;
+            instance.entity_role = RDC_DEVICE_ROLE_PARTITION_INSTANCE;
+            instance.device_type = RDC_DEVICE_TYPE_GPU;
+            rdc_field_value row = *value;
+            if (fetch_gpu_partition_field_(rdc_get_entity_index_from_info(instance), field_id,
+                                           &row) == RDC_ST_OK) {
+              *value = row;
+            }
+          }
+        }
         break;
       }
       amdsmi_engine_usage_t engine_usage = {};

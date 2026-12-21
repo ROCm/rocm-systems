@@ -857,6 +857,79 @@ TEST(FieldStatus, APartitionWithoutItsOwnMetricsOrRowHasNoActivity) {
       });
 }
 
+// A listed partition of a split GPU without partition metrics, as with a driver that has none,
+// reads its row of the whole GPU's xcp_stats as its partition instance does where that row is its
+// own (gpu_metrics 1.8), and none in gpu_metrics 1.9. Its place on its socket must be its KFD
+// partition ID, the row's index: a listed partition that is not its GPU's partition of the same
+// place (a container that lists only partition 1), or whose ID AMD SMI cannot read, reads none
+// (not supported), and so does one whose row has no reading. The fake reports the XCCs past
+// RDC_FAKE_XCC_BUSY as busy as their GPU's GFX activity, so the second GPU's rows differ.
+TEST(FieldValues, AListedPartitionWithoutPartitionMetricsReadsItsOwnRow) {
+  const std::string no_own = "amdsmi_get_gpu_partition_metrics_info=AMDSMI_STATUS_NOT_SUPPORTED";
+  const Knobs no_metrics = {{"RDC_FAKE_PARTITIONS", "2"}, {"RDC_FAKE_FAIL", no_own}};
+  const Knobs rows = {{"RDC_FAKE_XCP_STATS", "partition"}, {"RDC_FAKE_XCC_BUSY", "40,41,40,41"}};
+  const int64_t gpu1 = Gpu0::GFX_ACTIVITY_PCT + 7;  // GPU 1's GFX activity in the fake
+  const Read unsupported = none(RDC_ST_NOT_SUPPORTED);
+  const struct {
+    const char* what;
+    Knobs knobs;                  // with no_metrics
+    std::vector<Read> listed;     // GPU_UTIL of the listed GPUs 0, 1, ...
+    std::vector<Read> instances;  // and of the partition instances of their slots
+  } cases[] = {
+      {"gpu_metrics 1.8, two GPUs",
+       {{"RDC_FAKE_GPUS", "2"}},
+       {value_of(40), value_of(Gpu0::GFX_ACTIVITY_PCT), value_of(40), value_of(gpu1)},
+       {value_of(40), value_of(Gpu0::GFX_ACTIVITY_PCT), value_of(40), value_of(gpu1)}},
+      {"gpu_metrics 1.9",
+       {{"RDC_FAKE_GPUS", "1"}, {"RDC_FAKE_XCP_STATS", "gpu"}},
+       {unsupported, unsupported},
+       {unsupported, unsupported}},
+      {"only partition 0 visible",
+       {{"RDC_FAKE_GPUS", "1"}, {"RDC_FAKE_LISTED", "1"}, {"RDC_FAKE_LISTED_FROM", "0"}},
+       {value_of(40)},
+       {value_of(40)}},
+      {"only partition 1 visible",
+       {{"RDC_FAKE_GPUS", "1"}, {"RDC_FAKE_LISTED", "1"}, {"RDC_FAKE_LISTED_FROM", "1"}},
+       {unsupported},
+       {none(RDC_ST_UNKNOWN_ERROR)}},
+      {"KFD partition ID not available",
+       {{"RDC_FAKE_GPUS", "1"}, {"RDC_FAKE_SENTINEL", "amdsmi_get_gpu_kfd_info"}},
+       {unsupported, unsupported},
+       {value_of(40), value_of(Gpu0::GFX_ACTIVITY_PCT)}},
+      {"KFD partition ID read fails",
+       // The fake reads the last RDC_FAKE_FAIL set: no_metrics' rule and this one.
+       {{"RDC_FAKE_GPUS", "1"}, {"RDC_FAKE_FAIL", no_own + ",amdsmi_get_gpu_kfd_info"}},
+       {unsupported, unsupported},
+       {value_of(40), value_of(Gpu0::GFX_ACTIVITY_PCT)}},
+      {"a row without a reading",
+       {{"RDC_FAKE_GPUS", "1"},
+        {"RDC_FAKE_XCC_BUSY", "40,41,40,41,4294967295,4294967295,4294967295,4294967295"}},
+       {value_of(40), unsupported},
+       {value_of(40), none(RDC_ST_NO_DATA)}},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.what);
+    Knobs knobs = no_metrics;
+    knobs.insert(knobs.end(), rows.begin(), rows.end());
+    knobs.insert(knobs.end(), c.knobs.begin(), c.knobs.end());
+    with_fake(knobs, [&c](RdcMetricFetcherImpl& fetcher) {
+      const std::shared_ptr<const amd::rdc::GpuHandleTable> table = amd::rdc::get_flat_gpu_table();
+      ASSERT_EQ(table->size(), c.listed.size());
+      amdsmi_gpu_metrics_t metrics = {};
+      ASSERT_EQ(amdsmi_get_gpu_partition_metrics_info(handle_of(0), &metrics),
+                AMDSMI_STATUS_NOT_SUPPORTED);
+      for (uint32_t gpu = 0; gpu < c.listed.size(); ++gpu) {
+        SCOPED_TRACE("GPU " + std::to_string(gpu));
+        EXPECT_EQ(read_field(fetcher, gpu, RDC_FI_GPU_UTIL), c.listed[gpu]);
+        const amd::rdc::GpuHandleEntry& slot = (*table)[gpu];
+        EXPECT_EQ(
+            read_field(fetcher, partition(slot.socket_index, slot.proc_index), RDC_FI_GPU_UTIL),
+            c.instances[gpu]);
+      }
+    });
+  }
+}
+
 // The GPUs rdc_device_get_all() lists read as before, whatever the whole GPU's xcp_stats hold: a
 // listed partition of a split GPU its GPU_UTIL from its own partition metrics, an unsplit GPU
 // from amdsmi_get_gpu_activity(), and both their MM_DEC_UTIL from amdsmi_get_utilization_count(),
@@ -1315,8 +1388,8 @@ TEST(FieldStatus, TheBulkFetchLeavesTheOnlyVisiblePartitionsUtilizationToItsOwnR
 }
 
 // A listed partition whose own read fails, or reports no XCC, has no utilization from that read,
-// rather than the whole GPU's: its value never changes scope. The next read that succeeds reports
-// its own again.
+// rather than the whole GPU's: its value never changes scope. One without partition metrics has
+// no row of its own in gpu_metrics 1.9 either. The next read that succeeds reports its own again.
 TEST(FieldStatus, AListedPartitionWithoutItsOwnUtilizationHasNone) {
   const Knobs split = {{"RDC_FAKE_GPUS", "1"},
                        {"RDC_FAKE_PARTITIONS", "2"},
@@ -1326,6 +1399,7 @@ TEST(FieldStatus, AListedPartitionWithoutItsOwnUtilizationHasNone) {
     return fetcher.fetch_smi_field(gpu, RDC_FI_GPU_UTIL, value);
   };
   Knobs fails = split;
+  fails.emplace_back("RDC_FAKE_XCP_STATS", "gpu");
   fails.emplace_back("RDC_FAKE_FAIL",
                      "amdsmi_get_gpu_partition_metrics_info@1=AMDSMI_STATUS_NOT_SUPPORTED");
   with_fake(fails, [&read](RdcMetricFetcherImpl& fetcher) {
