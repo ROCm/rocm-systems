@@ -2115,6 +2115,31 @@ def test_active_threads_is_averaged_over_the_wave_count_of_each_sample() -> None
     assert line.wave_occupancy_percent == pytest.approx((1 + 32) / 2 / 32 * 100)
 
 
+def test_more_active_lanes_than_the_wave_size_warns_once_per_workload() -> None:
+    """A wave64 kernel on a GPU that reports a wave size of 32 shows twice its
+    true active threads, and analyze warns once."""
+    workload = WorkloadPcSamples(
+        gpu_arch="gfx942",
+        processes=[
+            make_stochastic_process(
+                make_stochastic_samples(WORKED_EXAMPLE_SAMPLES[:1]),
+                {7: "kernel"},
+                pid=pid,
+            )
+            for pid in (100, 101)
+        ],
+    )
+
+    with patch("pc_sampling.pc_sampling_analysis.console_warning") as warning:
+        first_process, _ = aggregate_pc_sampling(
+            workload, {**GFX942_SYS_INFO, "wave_size": 32}
+        )
+
+    warning.assert_called_once()
+    (line,) = first_process.code_objects[0].instruction_lines
+    assert line.active_thread_percent == 200
+
+
 def test_aggregate_instruction_line_groups_sums_percents_and_averages_active_threads():
     """Active threads of a group is averaged over the sample_waves of its lines."""
     lines = [
