@@ -558,16 +558,16 @@ ID. An older active event can delay compaction.
 
 ### Barriers
 
-On gfx1250 a barrier is split into `s_barrier_signal`, which does not block and
-waits for no memory counter, and `s_barrier_wait`, which blocks until the
-barrier completes: for a workgroup barrier, once every wave has signalled or
-ended; for a named barrier, once it has counted as many signals as its member
-count (CDNA5 ISA 5.6 and 15.3). For a direct handoff from a producer to a
-consumer, the detector recognizes ordering when:
+On gfx1250, `s_barrier_signal` neither blocks nor waits for a memory counter.
+The separate `s_barrier_wait` blocks until a round completes. A workgroup
+round needs every wave to signal or end. A named round completes when a
+signal or departure brings the signal count to at least the current member
+count (CDNA5 ISA 5.6 and 15.3). The detector recognizes a direct handoff
+when both conditions hold.
 
-- the issuing wave completed the event (by a wait or counter-capacity
-  backpressure) before its own signal, and
-- the accessing wave issued the access after its own wait.
+- The issuing wave completed the event through a wait or counter-capacity
+  backpressure before its own signal or departure.
+- The accessing wave issued the access after its own wait.
 
 The detector models each round of a barrier as a release/acquire channel. A
 signal releases what the wave has completed, and what it has acquired from
@@ -586,10 +586,35 @@ workgroup barrier; ordering between workgroups is not modeled. The simulator
 reports each counted signal, each completed round and each passed wait to
 plugins.
 
-These rules describe the detector's explicit signal/wait model. Other
-protocols, such as polling a publication flag or a necessary reduction of a
-named barrier's threshold by `s_barrier_leave`, can order LDS accesses but are
-not recognized as handoffs by this model.
+A named barrier has two counts. A signal increases the number of arrivals
+in the current round. A joined wave executing `s_barrier_leave` lowers the
+number of arrivals required. Suppose A, B and C have joined barrier 1 with a
+threshold of two. Each column is in program order.
+
+```text
+A                     B                     C
+s_barrier_signal 1    ds_store_b32 v0, v1   s_barrier_wait 1
+                      s_wait_dscnt 0        ds_load_b32 v2, v0
+                      s_barrier_leave
+```
+
+A supplies the only signal. C needs B to lower the threshold to one, so C
+acquires B's completed store whether B leaves before or after A signals.
+Moving the drain after the departure leaves the store unordered.
+
+The detector keeps the releases of departing waves with the threshold.
+Each completed round takes a copy for the waves whose waits it arms. These
+releases survive later rounds and an `s_barrier_init` that preserves the
+threshold. An INIT or SIGNAL that assigns a threshold discards them, even
+if the value is unchanged. An unread notification retains its own copy.
+At an already zero threshold a further LEAVE can complete a round on its
+own, so only that departure contributes to the new notification.
+
+If D can also signal, A and D can release C before B writes. The detector
+reports that conflict when A and D complete C's round. It can stay quiet
+when B leaves in time to release C. This is the same scheduling limitation
+as for competing signals, described below. The detector also does not infer
+ordering from an ordinary LDS publication flag.
 
 A wave can also observe signals without waiting. Bits 22:16 of the state
 returned by `s_get_barrier_state` give the number of signals the round in
@@ -625,6 +650,7 @@ wave 0 signalled before `s_wait_dscnt 0`, the same count would not order the
 store, and the load is reported.
 
 Only the reading wave acquires, and only the signals counted when it reads.
+Reading the signal count never acquires a threshold reduction by LEAVE.
 A count read before the producer's signal acquires nothing, and a signal
 from another producer counted after the read is not acquired. A read of a
 count that a completion has reset acquires nothing either. Reads of a cluster
@@ -640,9 +666,9 @@ completed it, the detector reports a race with A. Reading both tiles exposes
 an unacquired producer in either order. Member count two orders both writes
 when each producer signals once and completes its write before signalling.
 
-The detector follows the executed rounds; it does not explore other legal
-signal orders. A clean run of a protocol whose contributing signals depend
-on scheduling therefore does not establish that its other schedules are
+The detector follows the executed rounds. It does not explore other legal
+orders of signals and departures. When scheduling determines which waves
+contribute, a clean run does not establish that the other schedules are
 race-free. This limitation can arise with ordinary signal/wait instructions,
 without polling or another unmodeled synchronization mechanism.
 

@@ -2137,6 +2137,19 @@ BarrierRoundId roundId(const BarrierRound &round) {
 
 } // namespace
 
+void RaceDetectorPlugin::onAmdgpuNamedBarrierThreshold(const amdgpu::Wavefront &wf, uint32_t id,
+                                                       NamedBarrierThresholdChange change) {
+  if (auto *race = tracked_race_state(wf)) {
+    auto *detector = race->getDetector();
+    if (change == NamedBarrierThresholdChange::Replace) {
+      detector->replaceNamedThreshold(id);
+    } else {
+      detector->namedBarrierLeft(race->getWaveId(), id,
+                                 change == NamedBarrierThresholdChange::LeaveAtZero);
+    }
+  }
+}
+
 void RaceDetectorPlugin::onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf,
                                                  const BarrierRound &round) {
   // The barrier hooks are not filtered by wave subscription, so a wave this
