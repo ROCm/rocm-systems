@@ -3,6 +3,7 @@
 
 #include "compute_unit_test_util.h"
 #include "gfx11_mimg_test_common.h"
+#include "rdna_arithmetic/samples.h"
 #include "rocjitsu/code/analysis/def_use_chain.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna2/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/builders.h"
@@ -47,6 +48,7 @@
 #include <cmath>
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -623,6 +625,54 @@ TEST_F(Rdna1ShaderExportTest, CompressedColorAndNullExportCarryActiveMaskAndDone
               ? std::array<uint32_t, 4>{}
               : std::array<uint32_t, 4>{0x10u + lane, 0x1234u, 0x20u + lane, 0x4321u};
       EXPECT_EQ(captured->values[lane], expected);
+    }
+  }
+}
+
+class Gfx1030BvhTest : public ImageAccessFixture {
+protected:
+  rocjitsu::IsaFamily arch() const override { return rocjitsu::IsaFamily::Rdna2; }
+};
+
+TEST_F(Gfx1030BvhTest, MissingPointerReadsVgprZeroEvenWhenNodeIsOutOfRange) {
+  wf_->set_exec(1);
+  cu_->write_sgpr(sb_, kBase >> 8);
+  cu_->write_sgpr(sb_ + 2, 0);
+  cu_->write_sgpr(sb_ + 3, 8u << 28);
+  cu_->write_vgpr(vb_, 0, UINT32_MAX);
+  auto inst = Decoder::create(arch())->decode_window(
+      rdna2::build_mimg(rdna2::kImageBvhIntersectRayMimg,
+                        {.dmask = 15, .unorm = 1, .r128 = 1, .vaddr = 40, .vdata = 16}));
+  ASSERT_TRUE(inst.succeeded());
+  expect_source_wait(*inst.value(), 0, 0, true);
+}
+
+TEST_F(Gfx1030BvhTest, NsaMustNameEveryAddressWord) {
+  auto decoder = Decoder::create(arch());
+  wf_->set_exec(1);
+  cu_->write_sgpr(sb_, kBase >> 8);
+  cu_->write_sgpr(sb_ + 2, 0);
+  cu_->write_sgpr(sb_ + 3, 8u << 28);
+  for (unsigned nsa : {1u, 2u, 3u}) {
+    for (bool a16 : {false, true}) {
+      // IMAGE_BVH64 needs twelve address words, or nine with packed directions.
+      const uint32_t words[] = {0xf19c9f01u | (nsa << 1), 0x1000u | (uint32_t(a16) << 30),
+                                0x04030201, 0x08070605, 0x000b0a09};
+      auto decoded = decoder->decode_window(std::span(words).first(2 + nsa));
+      ASSERT_TRUE(decoded.succeeded());
+      auto inst = std::move(decoded).value();
+      const auto *info = inst->amdgpu_memory_issue_info();
+      ASSERT_TRUE(info && !info->empty());
+      EXPECT_EQ(info->counter_obligations().front().wait_counter_type(),
+                amdgpu::WaitCounterType::VMCNT);
+      wf_->clear_instruction_execution_error();
+      const bool complete = nsa >= (a16 ? 2u : 3u);
+      EXPECT_EQ(cu_->execute_instruction(inst.get(), *wf_).succeeded(), complete);
+      if (!complete) {
+        EXPECT_EQ(wf_->instruction_execution_error(),
+                  amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+        EXPECT_FALSE(inst->data());
+      }
     }
   }
 }
@@ -1549,6 +1599,9 @@ TEST_P(Gfx11BvhTest, RotatesBarycentricsAndCullsTaggedTriangles) {
 
 class Rdna4ImageMemoryTest : public ImageAccessFixture {
 protected:
+  enum class ImageOp { Compare, ReturningCompare, TfeLoad };
+  void check_source_waits(std::initializer_list<ImageOp> operations);
+
   rocjitsu::IsaFamily arch() const override { return rocjitsu::IsaFamily::Rdna4; }
 
   void bind(uint32_t format, uint32_t selectors = kIdentity) {
@@ -1599,6 +1652,185 @@ TEST_F(Rdna4ImageMemoryTest, BvhReadsRayOnlyForFetchableNodesAndAllocatedResults
       expect_source_wait(*decoded.value(), 0, 18, allocated && pointer == 0);
     }
   }
+}
+
+// RX 9070 XT: each quartet has the same distances. The wide network
+// interleaves the two sets of child IDs, with the first slot winning ties.
+TEST_F(Rdna4ImageMemoryTest, Bvh8SplitsAndMergesTwoFourChildBoxes) {
+  const auto bits = [](float f) { return std::bit_cast<uint32_t>(f); };
+  for (unsigned slot = 0; slot < 2; ++slot) {
+    const auto addr = kBase + slot * 128;
+    for (unsigned j = 0; j < 4; ++j) {
+      memory_.write32(addr + 4 * j, 16 + 32 * slot + 8 * j);
+      const uint32_t bounds[] = {bits(-1), bits(-1), j == 3 ? 0x3f800001u : bits(4 - j),
+                                 bits(1),  bits(1),  bits(5 - j)};
+      for (unsigned k = 0; k < 6; ++k) {
+        memory_.write32(addr + 4 * (4 + 6 * j + k), bounds[k]);
+      }
+    }
+    memory_.write32(addr + 112, 0x02000101);
+  }
+  cu_->write_sgpr(sb_, kBase >> 8);
+  cu_->write_sgpr(sb_ + 1, 0x80000000);
+  cu_->write_sgpr(sb_ + 2, 3);
+  cu_->write_sgpr(sb_ + 3, 0x80200000);
+  for (unsigned lane : {0, 1, 2}) {
+    for (unsigned i = 0; i < 32; ++i) {
+      cu_->write_vgpr(vb_ + i, lane, i < 10 ? 0xdeadbeefu : 0u);
+    }
+    cu_->write_vgpr(vb_ + 18, lane, bits(6));
+    cu_->write_vgpr(vb_ + 12, lane, bits(0.25f));
+    cu_->write_vgpr(vb_ + 13, lane, bits(0.25f));
+    cu_->write_vgpr(vb_ + 26, lane, bits(1));
+    // The second active lane lacks a complete first or second box.
+    cu_->write_vgpr(vb_ + 20, lane, lane == 2 ? 26u : 2u);
+  }
+  auto decoded = Decoder::create(arch())->decode_window(
+      rdna4::build_vimage(rdna4::kImageBvh8IntersectRayVimage, {.r128 = 1,
+                                                                .dmask = 15,
+                                                                .vdata = 0,
+                                                                .vaddr4 = 20,
+                                                                .vaddr0 = 16,
+                                                                .vaddr1 = 18,
+                                                                .vaddr2 = 12,
+                                                                .vaddr3 = 24}));
+  ASSERT_TRUE(decoded.succeeded());
+  auto &inst = *decoded.value();
+  const InstDefUse du(inst, wf_->wf_size());
+  EXPECT_TRUE(du.uses.contains({RegClass::VGPR, 20, 1}));
+  EXPECT_FALSE(du.uses.contains({RegClass::VGPR, 21, 1}));
+  EXPECT_TRUE(du.uses.contains({RegClass::VGPR, 9, 1}));
+  EXPECT_FALSE(du.uses.contains({RegClass::VGPR, 2, 1}));
+  EXPECT_TRUE(du.defs.contains({RegClass::VGPR, 9, 1}));
+  EXPECT_TRUE(du.defs.contains({RegClass::VGPR, 26, 1}));
+  EXPECT_FALSE(du.defs.contains({RegClass::VGPR, 20, 1}));
+  expect_source_wait(inst, 0, 26, true);
+  expect_source_wait(inst, 2, 20, true);
+  expect_source_wait(inst, 2, 26, false);
+  ASSERT_TRUE(cu_->execute_instruction(&inst, *wf_).succeeded());
+  const auto &data = *inst.data_as<amdgpu::VectorMemState>();
+  EXPECT_EQ(data.wait_counter_type, amdgpu::WaitCounterType::BVHCNT);
+  EXPECT_EQ(data.lane_mask, 1u);
+  EXPECT_EQ(data.destination_vgpr_count(), 10u);
+  amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
+  ASSERT_EQ(pipeline.issue(decoded.value().release(), *wf_), amdgpu::VmAccessOutcome::Complete);
+  constexpr uint32_t expected[] = {0x28, 0x48, 0x20, 0x40,       0x18,
+                                   0x38, 0x10, 0x30, UINT32_MAX, UINT32_MAX};
+  for (unsigned i = 0; i < 10; ++i) {
+    EXPECT_EQ(cu_->read_vgpr(vb_ + i, 0), expected[i]);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + i, 1), 0xdeadbeefu);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + i, 2), UINT32_MAX);
+  }
+
+  // With wide sorting, an out-of-bounds first box leaves room in its
+  // result group for the children of the second box.
+  wf_->set_exec(1);
+  cu_->write_vgpr(vb_ + 20, 0, 37);
+  cu_->write_vgpr(vb_ + 21, 0, 21);
+  // Only the second 128-byte box is fetched. Both the debugger and
+  // routed traffic must see its full range and no read from address zero.
+  class BoxReads final : public ExecutionPlugin {
+  public:
+    BoxReads() : ExecutionPlugin("box_reads") {}
+    bool observes_memory_routing() const override { return true; }
+    void onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &access) override {
+      EXPECT_TRUE(access.addresses.empty());
+      EXPECT_EQ(access.bytes_per_lane(), 64u);
+      for (const auto &part : access.image_sample_footprints) {
+        EXPECT_EQ(part.lane_mask, 1u);
+        addresses.push_back(part.addresses[0]);
+      }
+    }
+    std::vector<uint64_t> addresses;
+  };
+  auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  auto observer = std::make_unique<BoxReads>();
+  auto *reads = observer.get();
+  ASSERT_TRUE(group->add(std::move(observer)));
+  cu_->set_plugin_group(group);
+  std::vector<uint64_t> watched;
+  cu_->set_debug_active(true);
+  cu_->set_watchpoint_handler([&](amdgpu::Wavefront &, uint64_t addr, uint32_t bytes, bool, bool) {
+    EXPECT_EQ(bytes, 128u);
+    watched.push_back(addr);
+    return false;
+  });
+  const auto dual = rdna4::build_vimage(rdna4::kImageBvhDualIntersectRayVimage, {.r128 = 1,
+                                                                                 .dmask = 15,
+                                                                                 .vdata = 0,
+                                                                                 .vaddr4 = 20,
+                                                                                 .vaddr0 = 16,
+                                                                                 .vaddr1 = 18,
+                                                                                 .vaddr2 = 12,
+                                                                                 .vaddr3 = 24});
+  wf_->pc = 0x4000;
+  for (unsigned i = 0; i < dual.size(); ++i) {
+    memory_.write32(wf_->pc + 4 * i, dual[i]);
+  }
+  cu_->step();
+  ASSERT_FALSE(wf_->instruction_execution_failed());
+  EXPECT_EQ(watched, (std::vector<uint64_t>{kBase + 128}));
+  EXPECT_EQ(reads->addresses, (std::vector<uint64_t>{kBase + 128, kBase + 192}));
+  for (unsigned i = 0; i < 10; ++i) {
+    EXPECT_EQ(cu_->read_vgpr(vb_ + i, 0), i < 4 ? 0x48u - 8u * i : UINT32_MAX);
+  }
+}
+
+// The dual form writes the transformed ray even on an instance mask miss.
+// Origin Z overlaps VDATA[2] and is written last. Without an instance
+// the normal ten-word result is live, including VDATA[8].
+TEST_F(Rdna4ImageMemoryTest, BvhDualInstanceOverlapsOnlyItsWrittenResultLanes) {
+  const uint32_t instance[] = {0x40000000, 0,          0,    0x3f800000, 0,          0x40400000,
+                               0,          0x40000000, 0,    0,          0x40800000, 0x40400000,
+                               0x2000,     0x01800000, 0x45, 0xff654321};
+  for (unsigned i = 0; i < std::size(instance); ++i) {
+    memory_.write32(kBase + i * 4, instance[i]);
+  }
+  cu_->write_sgpr(sb_, kBase >> 8);
+  cu_->write_sgpr(sb_ + 1, 0);
+  cu_->write_sgpr(sb_ + 2, 0);
+  cu_->write_sgpr(sb_ + 3, 0x80400000);
+  for (unsigned lane : {0, 2}) {
+    for (unsigned i = 0; i < 32; ++i) {
+      cu_->write_vgpr(vb_ + i, lane, i >= 3 && i < 10 ? 0xdeadbeefu : 0u);
+    }
+    cu_->write_vgpr(vb_ + 1, lane, 0x3e800000u);
+    cu_->write_vgpr(vb_ + 18, lane, 0x40c00000u);
+    // An enabled instance outside the bounds suppresses the second
+    // slot even if it names a fetchable triangle.
+    cu_->write_vgpr(vb_ + 20, lane, lane == 0 ? 6u : 14u);
+    cu_->write_vgpr(vb_ + 21, lane, 0u);
+    cu_->write_vgpr(vb_ + 24, lane, 0x3f800000u);
+  }
+  auto decoded = Decoder::create(arch())->decode_window(
+      rdna4::build_vimage(rdna4::kImageBvhDualIntersectRayVimage, {.r128 = 1,
+                                                                   .dmask = 15,
+                                                                   .vdata = 0,
+                                                                   .vaddr4 = 20,
+                                                                   .vaddr0 = 16,
+                                                                   .vaddr1 = 18,
+                                                                   .vaddr2 = 0,
+                                                                   .vaddr3 = 24}));
+  ASSERT_TRUE(decoded.succeeded());
+  auto &inst = *decoded.value();
+  expect_source_wait(inst, 2, 21, true);
+  expect_source_wait(inst, 2, 26, false);
+  cu_->write_sgpr(sb_ + 3, 0x80000000);
+  expect_source_wait(inst, 2, 26, true);
+  cu_->write_sgpr(sb_ + 3, 0x80400000);
+  ASSERT_TRUE(cu_->execute_instruction(&inst, *wf_).succeeded());
+  expect_source_wait(inst, 0, 8, false);
+  expect_source_wait(inst, 2, 8, true);
+  amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
+  ASSERT_EQ(pipeline.issue(decoded.value().release(), *wf_), amdgpu::VmAccessOutcome::Complete);
+  constexpr uint32_t expected[] = {0x3f800000, 0x40300000, 0x40400000, 0x01800000, 0xdeadbeef,
+                                   0xdeadbeef, 0x654321,   UINT32_MAX, 0xdeadbeef, 0xdeadbeef};
+  for (unsigned i = 0; i < 10; ++i) {
+    EXPECT_EQ(cu_->read_vgpr(vb_ + i, 0), expected[i]);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + i, 2), UINT32_MAX);
+  }
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 24, 0), 0x40000000u);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 24, 2), 0x3f800000u);
 }
 
 TEST_F(Rdna4ImageMemoryTest, Gfx1201BvhHighPrecisionBoxWithPackedDirections) {
@@ -1798,6 +2030,69 @@ TEST_F(Rdna4ImageMemoryTest, WaitsReadBoundVimageAndVsampleCoordinatesWithVgprZe
   }
 }
 
+TEST_F(Rdna4ImageMemoryTest, PackedLoadPreservesRgb9E5Bits) {
+  bind(67);
+  memory_.write32(kBase, 1u);
+  issue(rdna4::kImageLoadPckVimage, 1);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 1u);
+}
+
+TEST_F(Rdna4ImageMemoryTest, ResidentBc1LoadReturnsTheSameTexelsWithFeedback) {
+  const auto resource = rdna_image_descriptor(arch(), {.format = 109, .width = 4, .height = 4});
+  for (unsigned i = 0; i < resource.size(); ++i) {
+    cu_->write_sgpr(sb_ + i, resource[i]);
+  }
+  memory_.write32(kBase, 0x07e0f800u);  // Red and green endpoints.
+  memory_.write32(kBase + 4, 1u << 10); // Only (1,1) selects green.
+  wf_->set_exec(3);
+  write_coordinates(0, {0, 0, 0});
+  write_coordinates(1, {1, 1, 0});
+  for (uint8_t tfe : {0, 1}) {
+    SCOPED_TRACE(tfe);
+    for (unsigned lane : {0, 1}) {
+      cu_->write_vgpr(vb_ + 8, lane, 0xdeadbeef);
+      cu_->write_vgpr(vb_ + 9, lane, 0x12345678);
+    }
+    auto inst = Decoder::create(arch())->decode_window(rdna4::build_vimage(
+        rdna4::kImageLoadVimage, {.dim = 1, .dmask = 1, .vdata = 8, .tfe = tfe, .vaddr1 = 1}));
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_TRUE(cu_->execute_instruction(inst.value().get(), *wf_).succeeded());
+    amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
+    ASSERT_EQ(pipeline.issue(inst.value().release(), *wf_), amdgpu::VmAccessOutcome::Complete);
+    for (unsigned lane : {0, 1}) {
+      EXPECT_EQ(cu_->read_vgpr(vb_ + 8, lane), lane ? 0u : 0x3f800000u);
+      EXPECT_EQ(cu_->read_vgpr(vb_ + 9, lane), 0x12345678u);
+    }
+  }
+}
+
+TEST_F(Rdna4ImageMemoryTest, MsaaLoadWaitsForCoordinatesOnlyWhenBound) {
+  wf_->set_exec(1);
+  auto inst = Decoder::create(arch())->decode_window(rdna4::build_vsample(
+      rdna4::kImageMsaaLoadVsample,
+      {.dim = 6, .tfe = 1, .unorm = 1, .dmask = 1, .vdata = 8, .vaddr1 = 1, .vaddr2 = 2}));
+  ASSERT_TRUE(inst.succeeded());
+  const auto resource = rdna_descriptor({.width = 8,
+                                         .height = 8,
+                                         .type = amdgpu::kImage2dMsaa,
+                                         .swizzle_mode = 3,
+                                         .mip_levels = 3,
+                                         .last_level = 2},
+                                        arch());
+  for (bool bound : {false, true}) {
+    for (unsigned i = 0; i < resource.size(); ++i) {
+      cu_->write_sgpr(sb_ + i, bound ? resource[i] : 0);
+    }
+    expect_source_wait(*inst.value(), 0, 1, bound);
+  }
+  write_coordinates(0, {0, 0, 0});
+  cu_->write_vgpr(vb_ + 12, 0, 0xdeadbeef);
+  ASSERT_TRUE(cu_->execute_instruction(inst.value().get(), *wf_).succeeded());
+  amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
+  ASSERT_EQ(pipeline.issue(inst.value().release(), *wf_), amdgpu::VmAccessOutcome::Complete);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 12, 0), 0xdeadbeefu);
+}
+
 TEST_F(Rdna4ImageMemoryTest, PackedTransfersIgnoreConversionAndSelectors) {
   // An R8_UNORM view with all-zero channel selectors. PCK selects unconverted bytes.
   bind(1, 0);
@@ -1814,9 +2109,17 @@ TEST_F(Rdna4ImageMemoryTest, PackedTransfersIgnoreConversionAndSelectors) {
 TEST_F(Rdna4ImageMemoryTest, AtomicsRejectZeroDmask) { check_zero_dmask_atomics(); }
 
 TEST_F(Rdna4ImageMemoryTest, ReturningAtomicsAcquireSourcesOnlyWhenTheirResultFits) {
+  ASSERT_NO_FATAL_FAILURE(check_source_waits({ImageOp::ReturningCompare, ImageOp::Compare}));
+}
+
+TEST_F(Rdna4ImageMemoryTest, TfeLoadsAcquireSourcesOnlyWhenTheirResultFits) {
+  ASSERT_NO_FATAL_FAILURE(check_source_waits({ImageOp::TfeLoad}));
+}
+
+void Rdna4ImageMemoryTest::check_source_waits(std::initializer_list<ImageOp> operations) {
   class SourceObserver final : public ExecutionPlugin {
   public:
-    SourceObserver() : ExecutionPlugin("atomic_sources") {}
+    SourceObserver() : ExecutionPlugin("image_sources") {}
     void onAmdgpuReadVgprLanes(const amdgpu::Wavefront *wave, uint32_t reg, uint64_t lanes,
                                uint8_t) override {
       if (lanes & 1) {
@@ -1848,7 +2151,9 @@ TEST_F(Rdna4ImageMemoryTest, ReturningAtomicsAcquireSourcesOnlyWhenTheirResultFi
   wf_->lds().write32(0, 0);
   cu_->write_vgpr(vb_ + 20, 0, 0);
   auto &scoreboard = wf_->ensure_memory_wait_scoreboard();
-  for (const bool returns : {true, false}) {
+  for (ImageOp op : operations) {
+    const bool tfe_load = op == ImageOp::TfeLoad;
+    const bool returns = op != ImageOp::Compare;
     for (const uint8_t data : {30, 31}) {
       SCOPED_TRACE(testing::Message() << "return=" << returns << " vdata=" << +data);
       bind(48); // R32G32_UINT
@@ -1862,9 +2167,16 @@ TEST_F(Rdna4ImageMemoryTest, ReturningAtomicsAcquireSourcesOnlyWhenTheirResultFi
       }
       cu_->write_vgpr(vb_ + 4, 0, 0);
       cu_->write_vgpr(vb_ + 5, 0, 0);
-      const auto words = rdna4::build_vimage(
-          rdna4::kImageAtomicCmpswapVimage,
-          {.dim = 1, .dmask = 15, .vdata = data, .th = uint8_t(returns), .vaddr0 = 4, .vaddr1 = 5});
+      const auto words =
+          tfe_load ? rdna4::build_vimage(
+                         rdna4::kImageLoadVimage,
+                         {.dim = 1, .dmask = 1, .vdata = data, .tfe = 1, .vaddr0 = 4, .vaddr1 = 5})
+                   : rdna4::build_vimage(rdna4::kImageAtomicCmpswapVimage, {.dim = 1,
+                                                                            .dmask = 15,
+                                                                            .vdata = data,
+                                                                            .th = uint8_t(returns),
+                                                                            .vaddr0 = 4,
+                                                                            .vaddr1 = 5});
       const bool suppressed = returns && data == 31;
       auto decoder = Decoder::create(arch());
       auto decoded = decoder->decode_window(words);
@@ -1878,18 +2190,18 @@ TEST_F(Rdna4ImageMemoryTest, ReturningAtomicsAcquireSourcesOnlyWhenTheirResultFi
       EXPECT_EQ(request->wait_counter_type,
                 returns ? amdgpu::WaitCounterType::LOADCNT : amdgpu::WaitCounterType::STORECNT);
       const uint64_t ds_pc = pc + sizeof(scalar_load);
-      const uint64_t atomic_pc = ds_pc + sizeof(load);
+      const uint64_t image_pc = ds_pc + sizeof(load);
       memory_.load_image(reinterpret_cast<const uint8_t *>(scalar_load.data()), sizeof(scalar_load),
                          pc);
       memory_.load_image(reinterpret_cast<const uint8_t *>(load.data()), sizeof(load), ds_pc);
-      memory_.load_image(reinterpret_cast<const uint8_t *>(words.data()), sizeof(words), atomic_pc);
+      memory_.load_image(reinterpret_cast<const uint8_t *>(words.data()), sizeof(words), image_pc);
       wf_->pc = pc;
       pc += 64;
       scoreboard.clear();
       cu_->step();
       ASSERT_EQ(wf_->pc, ds_pc);
       cu_->step();
-      ASSERT_EQ(wf_->pc, atomic_pc);
+      ASSERT_EQ(wf_->pc, image_pc);
       const auto before = cu_->memory_wait_diagnostic_count();
       inputs->descriptor_words = 0;
       inputs->regs = 0;
@@ -1897,15 +2209,18 @@ TEST_F(Rdna4ImageMemoryTest, ReturningAtomicsAcquireSourcesOnlyWhenTheirResultFi
       ASSERT_FALSE(wf_->is_halted());
       cu_->l1_vector().flush_all();
       l2_.flush_all();
-      const uint64_t expected_regs = suppressed ? 0
-                                                : (1ull << 4) | (1ull << 5) | 1ull | (1ull << 31) |
-                                                      (data == 30 ? 1ull << 30 : 0ull);
-      EXPECT_EQ(inputs->regs, expected_regs);
-      EXPECT_EQ(inputs->descriptor_words, 0xffu);
-      // Every issue reads the pending s1 descriptor word. Live vector requests also consume v4.
-      EXPECT_EQ(cu_->memory_wait_diagnostic_count() - before, 1u + unsigned(!suppressed));
+      const uint64_t coordinates = (1ull << 4) | (1ull << 5);
+      const uint64_t payload =
+          tfe_load ? 0 : 1ull | (1ull << 31) | (data == 30 ? 1ull << 30 : 0ull);
+      // A suppressed atomic still consumes s1. A suppressed TFE load
+      // consumes neither the descriptor nor the vector coordinates.
+      const bool reads_descriptor = !tfe_load || !suppressed;
+      EXPECT_EQ(inputs->regs, suppressed ? 0 : coordinates | payload);
+      EXPECT_EQ(inputs->descriptor_words, reads_descriptor ? 0xffu : 0u);
+      EXPECT_EQ(cu_->memory_wait_diagnostic_count() - before,
+                unsigned(reads_descriptor) + unsigned(!suppressed));
       const uint64_t input = data == 30 ? 99 : 0x0000002900000063ull;
-      EXPECT_EQ(memory_.read64(kBase), suppressed ? old : input);
+      EXPECT_EQ(memory_.read64(kBase), (suppressed || tfe_load) ? old : input);
     }
   }
 }
@@ -2852,6 +3167,7 @@ protected:
     uint8_t dmask = 1;
     bool d16 = false;
     bool tfe = false;
+    uint8_t vdata = 8;
   };
 
   static constexpr uint32_t kResourceBase = 8;
@@ -2865,7 +3181,7 @@ protected:
     l2_.set_backing_memory(&memory_);
     amdgpu::ComputeUnitCore::Config cfg{};
     cfg.arch = GetParam();
-    cfg.num_wf_slots = 1;
+    cfg.num_wf_slots = 2;
     cfg.sgprs_per_wf = 32;
     cfg.vgprs_per_wf = 32;
     ASSERT_NO_FATAL_FAILURE(
@@ -2907,7 +3223,7 @@ protected:
                                        .a16 = encoding.a16,
                                        .d16 = encoding.d16,
                                        .vaddr = 2,
-                                       .vdata = 8,
+                                       .vdata = encoding.vdata,
                                        .srsrc = 2,
                                        .tfe = encoding.tfe,
                                        .nsa_word = 6};
@@ -2927,7 +3243,7 @@ protected:
                                                                     .d16 = encoding.d16,
                                                                     .a16 = encoding.a16,
                                                                     .dmask = encoding.dmask,
-                                                                    .vdata = 8,
+                                                                    .vdata = encoding.vdata,
                                                                     .rsrc = kResourceBase,
                                                                     .tfe = encoding.tfe,
                                                                     .vaddr0 = 2,
@@ -3262,16 +3578,27 @@ TEST_P(RdnaDecodedImageAccessTest, PackedRgbStoresWriteConstantAlpha) {
   }
 }
 
-TEST_P(RdnaDecodedImageAccessTest, UnmodeledStoreSelectorsReportUnimplemented) {
+TEST_P(RdnaDecodedImageAccessTest, RepeatedAndConstantStoreSelectorsRouteData) {
   const uint32_t vb = wf_->vgpr_alloc().base;
   wf_->set_exec(1);
   cu_->write_vgpr(vb + 2, 0, 0);
   cu_->write_vgpr(vb + 6, 0, 0);
   constexpr uint32_t kXyzz = 4 | (5 << 3) | (6 << 6) | (6 << 9);
   constexpr uint32_t kX000 = 4;
-  for (const uint32_t selectors : {kXyzz, kX000}) {
+  for (const auto &[selectors, expected] :
+       {std::pair{kXyzz, std::array{0x11u, 0x22u, 0x33u, 0x33u}},
+        std::pair{kX000, std::array{0u, 0u, 0u, 0x44u}}}) {
     SCOPED_TRACE(selectors);
     bind_resource(kRgba32Uint, selectors);
+    for (unsigned j = 0; j < 4; ++j)
+      cu_->write_vgpr(vb + 8 + j, 0, 0x11 * (j + 1));
+    issue(false, {.dmask = 15});
+    for (unsigned j = 0; j < 4; ++j)
+      EXPECT_EQ(memory_.read32(kBase + 4 * j), expected[j]);
+  }
+  // Encodings 2 and 3 are reserved.
+  for (uint32_t sel : {2u, 3u}) {
+    bind_resource(kRgba32Uint, sel);
     auto decoded = decode(false, {.dmask = 15});
     ASSERT_TRUE(decoded.succeeded());
     EXPECT_TRUE(cu_->execute_instruction(decoded.value().get(), *wf_).failed());
@@ -3340,6 +3667,46 @@ TEST_P(RdnaDecodedImageAccessTest, D16LoadPreservesAndReadsOnlyThePartialDestina
   }
 }
 
+TEST_P(RdnaDecodedImageAccessTest, SparseTfeLoadCannotWriteTheNextWavesRegisters) {
+  class SparsePage final : public amdgpu::AddressSpaceTranslator {
+    amdgpu::IdentityAddressSpaceTranslator identity_;
+    amdgpu::VmTranslationResult translate(uint64_t addr, size_t size,
+                                          amdgpu::VmAccessKind access) const override {
+      return identity_.translate(addr, size, access);
+    }
+    std::shared_ptr<const amdgpu::PrtRanges> nonresident_prt_ranges() const override {
+      static const auto hole =
+          std::make_shared<const amdgpu::PrtRanges>(amdgpu::PrtRanges{{kBase, kBase + 4096}});
+      return hole;
+    }
+  };
+  auto *neighbor = cu_->dispatch_wf(0, 1, 32, 32);
+  ASSERT_NE(neighbor, nullptr);
+  const auto vb = wf_->vgpr_alloc().base;
+  ASSERT_EQ(vb + 32, neighbor->vgpr_alloc().base);
+  amdgpu::GpuVm vm;
+  const auto handle =
+      vm.register_address_space(1, std::make_shared<SparsePage>(),
+                                std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(memory_));
+  ASSERT_TRUE(handle);
+  cu_->set_gpu_vm(&vm);
+  wf_->set_address_space(handle);
+  wf_->set_exec(1);
+  cu_->write_vgpr(vb + 2, 0, 0);
+  cu_->write_vgpr(vb + 6, 0, 0);
+  cu_->write_vgpr(vb + 32, 0, 0xdeadbeef);
+  for (uint8_t dest : {30, 31}) {
+    cu_->write_vgpr(vb + 31, 0, 0xabcdef01);
+    ASSERT_NO_FATAL_FAILURE(issue(true, {.tfe = true, .vdata = dest}));
+    // At v30 the sparse status fits. At v31 the whole tuple is suppressed.
+    EXPECT_EQ(cu_->read_vgpr(vb + 31, 0), dest == 30 ? 1u : 0xabcdef01u);
+    EXPECT_EQ(cu_->read_vgpr(vb + 32, 0), 0xdeadbeefu);
+  }
+  wf_->set_address_space({});
+  cu_->set_gpu_vm(nullptr);
+  neighbor->halt();
+}
+
 TEST_P(RdnaDecodedImageAccessTest, TfeLoadChecksTargetSupportAndPreservesResidentStatus) {
   const uint32_t vb = wf_->vgpr_alloc().base;
   wf_->set_exec(1);
@@ -3356,20 +3723,10 @@ TEST_P(RdnaDecodedImageAccessTest, TfeLoadChecksTargetSupportAndPreservesResiden
   const InstDefUse def_use(*inst, wf_->wf_size());
   EXPECT_TRUE(def_use.defs.contains({RegClass::VGPR, 8, 2}));
 
-  if (GetParam() == rocjitsu::IsaFamily::Rdna1 || GetParam() == rocjitsu::IsaFamily::Rdna3_5 ||
-      GetParam() == rocjitsu::IsaFamily::Rdna3) {
-    ASSERT_TRUE(cu_->execute_instruction(inst.get(), *wf_).succeeded());
-    amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
-    ASSERT_EQ(pipeline.issue(inst.release(), *wf_), amdgpu::VmAccessOutcome::Complete);
-    EXPECT_EQ(cu_->read_vgpr(vb + 8, 0), 0x12345678u);
-    EXPECT_EQ(cu_->read_vgpr(vb + 9, 0), 0xdeadbeefu);
-    return;
-  }
-  EXPECT_TRUE(cu_->execute_instruction(inst.get(), *wf_).failed());
-  EXPECT_EQ(wf_->instruction_execution_error(),
-            amdgpu::InstructionExecutionError::UnimplementedInstruction);
-  EXPECT_EQ(inst->data(), nullptr);
-  EXPECT_EQ(cu_->read_vgpr(vb + 8, 0), 0xaaaaaaaau);
+  ASSERT_TRUE(cu_->execute_instruction(inst.get(), *wf_).succeeded());
+  amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
+  ASSERT_EQ(pipeline.issue(inst.release(), *wf_), amdgpu::VmAccessOutcome::Complete);
+  EXPECT_EQ(cu_->read_vgpr(vb + 8, 0), 0x12345678u);
   EXPECT_EQ(cu_->read_vgpr(vb + 9, 0), 0xdeadbeefu);
 }
 
@@ -3481,7 +3838,7 @@ TEST_P(RdnaDecodedImageAccessTest, NonNsaAddressWidthFollowsDimAndA16) {
   }
 }
 
-TEST_P(RdnaDecodedImageAccessTest, R128LoadAndStoreUseOnlyTheFourDescriptorWordsOnGfx11) {
+TEST_P(RdnaDecodedImageAccessTest, R128LoadAndStoreUseOnlyTheFourDescriptorWordsOnGfx11AndGfx12) {
   const uint32_t sb = wf_->sgpr_alloc().base;
   const uint32_t vb = wf_->vgpr_alloc().base;
   for (uint8_t dim : {amdgpu::kImageDim1d, amdgpu::kImageDim2d}) {
@@ -3505,7 +3862,8 @@ TEST_P(RdnaDecodedImageAccessTest, R128LoadAndStoreUseOnlyTheFourDescriptorWords
         std::unique_ptr<Instruction> inst = std::move(decoded).value();
         ASSERT_NE(inst, nullptr);
         if (GetParam() == rocjitsu::IsaFamily::Rdna3 ||
-            GetParam() == rocjitsu::IsaFamily::Rdna3_5) {
+            GetParam() == rocjitsu::IsaFamily::Rdna3_5 ||
+            GetParam() == rocjitsu::IsaFamily::Rdna4) {
           wf_->set_exec(1);
           inst->execute(*inst, wf_);
           ASSERT_FALSE(wf_->instruction_execution_failed());
@@ -3601,7 +3959,7 @@ std::array<uint32_t, 8> rdna_descriptor(const Image &image, rocjitsu::IsaFamily 
   set(gfx12 ? 49 : 52, 8, image.rdna_format);
   set(62, 14, image.width - 1);
   set(78, 14, image.height - 1);
-  set(96, 12, kXOne);
+  set(96, 12, image.selectors);
   set(124, 4, image.type);
   set(gfx12 ? 57 : 108, gfx12 ? 5 : 4, image.base_level);
   set(gfx12 ? 111 : 112, gfx12 ? 5 : 4, image.last_level);
@@ -3615,7 +3973,7 @@ std::array<uint32_t, 8> rdna_descriptor(const Image &image, rocjitsu::IsaFamily 
   if (image.type == amdgpu::kImage3d || image.type == amdgpu::kImage1dArray ||
       image.type == amdgpu::kImage2dArray || image.type == amdgpu::kImageCube ||
       image.type == amdgpu::kImage2dMsaaArray) {
-    set(128, arch == rocjitsu::IsaFamily::Rdna1 ? 16 : 13, image.depth - 1);
+    set(128, gfx12 && image.type == amdgpu::kImage3d ? 14 : 13, image.depth - 1);
   } else if (arch != rocjitsu::IsaFamily::Rdna1) {
     set(128, gfx12 ? 16 : 14, image.pitch - 1);
   }
@@ -4177,16 +4535,6 @@ protected:
       cu_->write_vgpr(vb_ + 8, 1, 0xfeedbeef);
       cu_->write_vgpr(vb_ + 9, 0, 0xfeedbeef);
       const auto issued = cu_->execute_instruction(inst.value().get(), *wf_);
-      if (lod_query && mask == 8 && arch() != rocjitsu::IsaFamily::Rdna3 &&
-          arch() != rocjitsu::IsaFamily::Rdna3_5) {
-        ASSERT_TRUE(issued.failed());
-        EXPECT_EQ(wf_->instruction_execution_error(),
-                  amdgpu::InstructionExecutionError::UnsupportedOperandValue);
-        EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0xfeedbeefu);
-        EXPECT_EQ(reads->scalars, 0u);
-        EXPECT_EQ(reads->coords, (std::array<uint64_t, 2>{}));
-        continue;
-      }
       ASSERT_TRUE(issued.succeeded());
       if (mask == 0) {
         EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0u);
@@ -4262,7 +4610,7 @@ protected:
 INSTANTIATE_TEST_SUITE_P(Gfx10, Gfx10PixelTransferTest,
                          testing::Values(rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2));
 
-TEST_P(Gfx10PixelTransferTest, FloatingImageAtomicsRequireSingleDwordTexels) {
+TEST_P(Gfx10PixelTransferTest, ImageAtomicsUseDmaskForWidthAndFp32ForDenormalControl) {
   wf_->set_exec(1);
   write_coordinates(0, {0, 0, 0});
   auto decoder = Decoder::create(arch());
@@ -4279,41 +4627,51 @@ TEST_P(Gfx10PixelTransferTest, FloatingImageAtomicsRequireSingleDwordTexels) {
       image.rdna_format =
           integer ? (wide ? kGfx10Rg32Uint : kR32Uint) : (wide ? kGfx10Rg32Float : kGfx10R32Float);
       bind_image(image);
-      const uint32_t old = integer ? 5u : std::bit_cast<uint32_t>(2.0f);
-      const uint32_t operand =
-          integer ? 3u
-                  : std::bit_cast<uint32_t>(opcode == rdna2::kImageAtomicFmaxMimg ? 3.0f : 1.0f);
-      memory_.write32(kBase, old);
-      memory_.write32(kBase + 4, 7);
-      cu_->l1_vector().invalidate_all();
-      l2_.invalidate_all();
-      cu_->write_vgpr(vb_ + 8, 0, operand);
-      cu_->write_vgpr(vb_ + 9, 0, compare ? old : 0u);
       const uint32_t words = (wide ? 2u : 1u) * (compare ? 2u : 1u);
       auto fields = rdna2::MimgBuilderFields{};
       fields.dim = 1;
       fields.unorm = fields.glc = 1;
       fields.dmask = (1u << words) - 1;
       fields.vdata = 8;
-      auto decoded = decoder->decode_window(rdna2::build_mimg(opcode, fields));
-      ASSERT_TRUE(decoded.succeeded());
-      auto inst = std::move(decoded).value();
-      const auto issued = cu_->execute_instruction(inst.get(), *wf_);
-      if (!integer && wide) {
-        EXPECT_TRUE(issued.failed());
-        EXPECT_EQ(wf_->instruction_execution_error(),
-                  amdgpu::InstructionExecutionError::UnsupportedOperandValue);
-        EXPECT_EQ(inst->data(), nullptr);
-        EXPECT_EQ(memory_.read32(kBase), old);
-        EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), operand);
-        continue;
+
+      // gfx1010 and gfx1030 use FP_DENORM32 even with 64-bit
+      // texels. Set FP_DENORM16_64 to the opposite input control.
+      const bool minimum = opcode == rdna2::kImageAtomicFminMimg;
+      const uint64_t sign = minimum ? (1ULL << (wide ? 63 : 31)) : 0;
+      const uint64_t old = sign | (wide ? 0x000fffffffffffffULL : 0x007fffffu);
+      const uint64_t operand = integer ? 3 : compare ? 1 : 0;
+      for (uint32_t mode : {0x10u, 0x40u}) {
+        SCOPED_TRACE(mode);
+        const bool preserve = mode == 0x10;
+        wf_->set_mode_raw(mode);
+        memory_.write32(kBase, static_cast<uint32_t>(old));
+        memory_.write32(kBase + 4, wide ? static_cast<uint32_t>(old >> 32) : 7);
+        cu_->l1_vector().invalidate_all();
+        l2_.invalidate_all();
+        cu_->write_vgpr(vb_ + 8, 0, static_cast<uint32_t>(operand));
+        for (uint32_t word = 1; word < words; ++word)
+          cu_->write_vgpr(vb_ + 8 + word, 0, 0);
+        auto decoded = decoder->decode_window(rdna2::build_mimg(opcode, fields));
+        ASSERT_TRUE(decoded.succeeded());
+        auto inst = std::move(decoded).value();
+        ASSERT_TRUE(cu_->execute_instruction(inst.get(), *wf_).succeeded());
+        wf_->set_mode_raw(mode ^ 0x50u);
+        amdgpu::GlobalMemPipeline pipe(&cu_->l1_vector(), &l2_);
+        ASSERT_EQ(pipe.issue(inst.release(), *wf_), amdgpu::VmAccessOutcome::Complete);
+        const uint64_t expected = integer    ? old + operand
+                                  : preserve ? old
+                                  : compare  ? operand
+                                             : sign;
+        EXPECT_EQ(memory_.read32(kBase), static_cast<uint32_t>(expected));
+        EXPECT_EQ(memory_.read32(kBase + 4), wide ? static_cast<uint32_t>(expected >> 32) : 7u);
+        EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), static_cast<uint32_t>(old));
+        if (wide) {
+          EXPECT_EQ(cu_->read_vgpr(vb_ + 9, 0), static_cast<uint32_t>(old >> 32));
+        }
+        if (compare) {
+          EXPECT_EQ(cu_->read_vgpr(vb_ + 8 + words / 2, 0), 0u);
+        }
       }
-      ASSERT_TRUE(issued.succeeded());
-      amdgpu::GlobalMemPipeline pipe(&cu_->l1_vector(), &l2_);
-      ASSERT_EQ(pipe.issue(inst.release(), *wf_), amdgpu::VmAccessOutcome::Complete);
-      EXPECT_EQ(memory_.read32(kBase), integer ? 8u : operand);
-      EXPECT_EQ(memory_.read32(kBase + 4), 7u);
-      EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), old);
     }
   }
 }
@@ -4577,6 +4935,96 @@ TEST_P(Gfx10PixelTransferTest, ResidentAndSparseLanesWriteIndependentTexelStatus
   cu_->set_gpu_vm(nullptr);
 }
 
+class Gfx1030MsaaTest : public Gfx10PixelTransferTest {
+protected:
+  rocjitsu::IsaFamily arch() const override { return rocjitsu::IsaFamily::Rdna2; }
+  std::optional<uint32_t> image_gb_addr_config() const override { return 0x444u; }
+};
+
+TEST_F(Gfx1030MsaaTest, SaturateAndAlignFragmentGroupsBeforeApplyingDmask) {
+  // RX 6800 XT, 64 KiB R_X at (0,0). Two fragments repeat and
+  // eight fragments select one of two groups. DST_SEL is ignored.
+  Image image;
+  image.width = image.height = 8;
+  image.type = amdgpu::kImage2dMsaa;
+  image.swizzle_mode = 27;
+  image.selectors = 0;
+  dimension_override_ = amdgpu::kImageDim2dMsaa;
+  wf_->set_exec(1);
+  constexpr std::array<unsigned, 8> offsets{0,     0x4000, 0x8000, 0xc000,
+                                            0x800, 0x4800, 0x8800, 0xc800};
+  for (unsigned i = 0; i < 8; ++i) {
+    memory_.write32(kBase + offsets[i], 0x1000u + i);
+  }
+  image.last_level = 1;
+  bind_image(image);
+  write_coordinates(0, {0, 0, 1});
+  ASSERT_TRUE(transfer(rdna2::kImageMsaaLoadMimg, 15, true));
+  for (unsigned i = 0; i < 4; ++i) {
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8 + i, 0), (i & 1) ? 0x1001u : 0x1000u);
+  }
+  image.last_level = 3;
+  bind_image(image);
+  packed_data_ = true;
+  for (unsigned start : {3u, 5u, ~0u}) {
+    write_coordinates(0, {0, 0, start});
+    ASSERT_TRUE(transfer(rdna2::kImageMsaaLoadMimg, 10, true));
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), start == 3 ? 0x10031001u : 0x10071005u);
+  }
+}
+
+TEST_F(Gfx1030MsaaTest, ArraySliceUsesNavi21TileAddresses) {
+  Image image;
+  image.width = image.height = 8;
+  image.type = amdgpu::kImage2dMsaaArray;
+  image.depth = 2;
+  image.last_level = 2;
+  image.swizzle_mode = 27;
+  bind_image(image);
+  dimension_override_ = amdgpu::kImageDim2dMsaaArray;
+  wf_->set_exec(1);
+  write_coordinates(0, {0, 1, 1});
+  cu_->write_vgpr(vb_ + 3, 0, 0);
+  // The first two 32-bit fragments at (0,1) in slice 1 on gfx1030.
+  memory_.write32(kBase + 0x10810, 0x48f541ce);
+  memory_.write32(kBase + 0x14810, 0x02d26f38);
+  ASSERT_TRUE(transfer(rdna2::kImageMsaaLoadMimg, 3));
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0x48f541ceu);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 9, 0), 0x02d26f38u);
+}
+
+TEST_F(Gfx1030MsaaTest, AllFourSlotsConvertTheSameStorageComponent) {
+  Image image;
+  image.width = image.height = 8;
+  image.type = amdgpu::kImage2dMsaa;
+  image.swizzle_mode = 27;
+  image.last_level = 2;
+  image.selectors = 0;
+  dimension_override_ = amdgpu::kImageDim2dMsaa;
+  wf_->set_exec(1);
+  write_coordinates(0, {0, 0, 0});
+  // R8 uses an 8 KiB fragment stride at the origin. The 32-bit formats use 16 KiB.
+  for (unsigned i = 0; i < 4; ++i) {
+    memory_.write32(kBase + i * 8192, 0x12345678);
+    memory_.write32(kBase + i * 16384, 0x12345678);
+  }
+  // RGBA8 returns zero. All four R8_SRGB slots use the color conversion.
+  // The paired depth/stencil formats select depth for UNORM and stencil for UINT.
+  struct Case {
+    unsigned format, expected;
+  };
+  for (auto [format, expected] : {Case{60, 0}, Case{128, 0x3e400000}, Case{141, 0x3e5159e1},
+                                  Case{142, 0x12}, Case{143, 0x3d91a2b1}, Case{144, 0x78}}) {
+    SCOPED_TRACE(format);
+    image.rdna_format = format;
+    bind_image(image);
+    ASSERT_TRUE(transfer(rdna2::kImageMsaaLoadMimg, 15, true));
+    for (unsigned i = 0; i < 4; ++i) {
+      EXPECT_EQ(cu_->read_vgpr(vb_ + 8 + i, 0), expected);
+    }
+  }
+}
+
 TEST_P(Gfx10PixelTransferTest, ShortResourceAndMsaaOperandsAddressDistinctFragments) {
   Image image;
   image.type = amdgpu::kImage2dMsaa;
@@ -4651,25 +5099,38 @@ TEST_P(Gfx10PixelTransferTest, ShortResourceAndMsaaOperandsAddressDistinctFragme
   }
 }
 
-TEST_P(Gfx10PixelTransferTest, PackedAndFormattedHorizontalLoadsRespectIndividualTexelBounds) {
+TEST_P(Gfx10PixelTransferTest, HorizontalLoadsCheckTheWholeGroupBeforeAligningX) {
   Image image;
-  image.pitch = 256; // GFX10 linear rows start on a 256-byte boundary.
-  image.width = 4;
+  image.pitch = 256;
+  image.width = 5;
   image.rdna_format = 1; // R8_UNORM
   bind_image(image);
   wf_->set_exec(1);
   write_coordinates(0, {1, 0, 0});
   memory_.write32(kBase, 0xff408002);
+  memory_.write32(kBase + 4, 0xffffffff);
   ASSERT_TRUE(transfer(rdna1::kImageLoadPckSgnMimg, 1));
   EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0xffffff80u);
+  cu_->write_vgpr(vb_ + 9, 0, 123u);
+  ASSERT_TRUE(transfer(rdna1::kImageLoadMipPck2Mimg, 1));
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0x8002u);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 9, 0), 123u);
   ASSERT_TRUE(transfer(rdna1::kImageLoadMipPck2Mimg, 3));
-  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0x80u);
-  EXPECT_EQ(cu_->read_vgpr(vb_ + 9, 0), 0x40u);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0u);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 9, 0), 0u);
   ASSERT_TRUE(transfer(rdna1::kImageLoadBy4Mimg, 15));
-  EXPECT_FLOAT_EQ(std::bit_cast<float>(cu_->read_vgpr(vb_ + 8, 0)), 128.f / 255);
-  EXPECT_FLOAT_EQ(std::bit_cast<float>(cu_->read_vgpr(vb_ + 9, 0)), 64.f / 255);
-  EXPECT_FLOAT_EQ(std::bit_cast<float>(cu_->read_vgpr(vb_ + 10, 0)), 1.f);
-  EXPECT_EQ(cu_->read_vgpr(vb_ + 11, 0), 0u);
+  EXPECT_FLOAT_EQ(std::bit_cast<float>(cu_->read_vgpr(vb_ + 8, 0)), 2.f / 255);
+  EXPECT_FLOAT_EQ(std::bit_cast<float>(cu_->read_vgpr(vb_ + 9, 0)), 128.f / 255);
+  EXPECT_FLOAT_EQ(std::bit_cast<float>(cu_->read_vgpr(vb_ + 10, 0)), 64.f / 255);
+  EXPECT_FLOAT_EQ(std::bit_cast<float>(cu_->read_vgpr(vb_ + 11, 0)), 1.f);
+
+  write_coordinates(0, {2, 0, 0});
+  ASSERT_TRUE(transfer(rdna1::kImageLoadPck4Mimg, 1));
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0u);
+  ASSERT_TRUE(transfer(rdna1::kImageLoadBy4Mimg, 15));
+  for (unsigned i = 0; i < 4; ++i) {
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8 + i, 0), 0u);
+  }
 }
 
 TEST_P(Gfx10PixelTransferTest, FormattedStoresInvertAChannelPermutation) {
@@ -4686,6 +5147,103 @@ TEST_P(Gfx10PixelTransferTest, FormattedStoresInvertAChannelPermutation) {
   }
   ASSERT_TRUE(transfer(rdna1::kImageStoreMimg, 15));
   EXPECT_EQ(memory_.read32(kBase), 0x03020104u);
+}
+
+TEST_P(Gfx10PixelTransferTest, SparseD16StoreRoutesAndSaturatesSelectedChannels) {
+  wf_->set_exec(1);
+  write_coordinates(0, {0, 0, 0});
+  Image image;
+  image.rdna_format = 60; // RGBA8_UINT
+  bind_image(image);
+  cu_->write_sgpr(sb_ + 3, (cu_->read_sgpr(sb_ + 3) & ~0xfffu) | kIdentity);
+  packed_data_ = true;
+  cu_->write_vgpr(vb_ + 8, 0, 0x01110022u);
+  ASSERT_TRUE(transfer(rdna1::kImageStoreMimg, 10)); // Y and W
+  EXPECT_EQ(memory_.read32(kBase), 0xff002200u);
+}
+
+TEST_P(Gfx10PixelTransferTest, FourthSrgbSlotInHorizontalLoadStaysLinear) {
+  wf_->set_exec(1);
+  write_coordinates(0, {0, 0, 0});
+  Image image;
+  image.rdna_format = 128; // R8_SRGB
+  image.width = 4;
+  image.pitch = 256;
+  bind_image(image);
+  memory_.write32(kBase, 0x80808080u);
+  ASSERT_TRUE(transfer(rdna1::kImageLoadBy4Mimg, 15));
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 10, 0), 0x3e5d0000u);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 11, 0), 0x3f008081u);
+}
+
+TEST_P(Gfx10PixelTransferTest, D16DepthStencilLoadRoundsUnorm24Directly) {
+  wf_->set_exec(1);
+  write_coordinates(0, {0, 0, 0});
+  Image image;
+  image.rdna_format = 141; // 8_24_UNORM
+  bind_image(image);
+  cu_->write_sgpr(sb_ + 3, (cu_->read_sgpr(sb_ + 3) & ~0xfffu) | kIdentity);
+  packed_data_ = true;
+  memory_.write32(kBase, 0xff802fffu);
+  ASSERT_TRUE(transfer(rdna1::kImageLoadMimg, 3));
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0x3c003801u);
+}
+
+TEST_P(Gfx10PixelTransferTest, FormattedHorizontalTransfersRequireFullMasksAndIgnoreSelectors) {
+  wf_->set_exec(1);
+  write_coordinates(0, {0, 0, 0});
+  Image image;
+  image.rdna_format = 5; // R8_UINT
+  image.width = 4;
+  image.pitch = 256;
+  bind_image(image);
+  cu_->write_sgpr(sb_ + 3, cu_->read_sgpr(sb_ + 3) & ~0xfffu);
+  memory_.write32(kBase, 0x44332211u);
+  ASSERT_TRUE(transfer(rdna1::kImageLoadBy2Mimg, 3));
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0x11u);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 9, 0), 0x22u);
+  ASSERT_TRUE(transfer(rdna1::kImageLoadBy2Mimg, 1));
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0u);
+  ASSERT_TRUE(transfer(rdna1::kImageStoreBy2Mimg, 1));
+  EXPECT_EQ(memory_.read32(kBase), 0x44332211u);
+}
+
+TEST_P(Gfx10PixelTransferTest, ReadOnlyImageFormatsIgnoreConvertedStores) {
+  wf_->set_exec(1);
+  write_coordinates(0, {0, 0, 0});
+  for (uint32_t format : {137u, 141u, 142u, 143u, 144u}) {
+    SCOPED_TRACE(format);
+    Image image;
+    image.pitch = 256;
+    image.rdna_format = format;
+    bind_image(image);
+    memory_.write32(kBase, 0x12345678u);
+    cu_->write_vgpr(vb_ + 8, 0, 0);
+    cu_->write_vgpr(vb_ + 9, 0, 0);
+    ASSERT_TRUE(transfer(rdna1::kImageStoreMimg, 3));
+    EXPECT_EQ(memory_.read32(kBase), 0x12345678u);
+  }
+}
+
+TEST_P(Gfx10PixelTransferTest, RejectsWideHorizontalTransfersBeforeIssue) {
+  wf_->set_exec(1);
+  write_coordinates(0, {0, 0, 0});
+  Image image;
+  image.rdna_format = kR32Uint;
+  image.width = 4;
+  bind_image(image);
+  auto decoder = Decoder::create(arch());
+  component_mask_ = 3;
+  for (uint16_t op : {rdna1::kImageLoadBy2Mimg, rdna1::kImageStoreBy2Mimg,
+                      rdna1::kImageLoadPck2Mimg, rdna1::kImageStorePck2Mimg}) {
+    wf_->clear_instruction_execution_error();
+    auto inst = decoder->decode_window(rdna1::build_mimg(op, fields<rdna1::MimgBuilderFields>(2)));
+    ASSERT_TRUE(inst.succeeded());
+    EXPECT_TRUE(cu_->execute_instruction(inst.value().get(), *wf_).failed());
+    EXPECT_EQ(inst.value()->data(), nullptr);
+    EXPECT_EQ(wf_->instruction_execution_error(),
+              amdgpu::InstructionExecutionError::UnimplementedInstruction);
+  }
 }
 
 TEST_P(Gfx10PixelTransferTest, PackedColorAndDepthStencilUseDescriptorChannelWidths) {
@@ -4750,23 +5308,83 @@ TEST_P(Gfx10PixelTransferTest, ReadsCompressedBlocksWithPerLaneTexelSelectors) {
   }
 }
 
-TEST_P(Gfx10PixelTransferTest, RawMaskedWordsAndConvertedStoresUseDifferentTexelAddresses) {
+TEST_P(Gfx10PixelTransferTest, HorizontalStoresUseXAndStopAtTheDwordBoundary) {
   Image image;
-  image.pitch = 256; // GFX10 linear rows start on a 256-byte boundary.
+  image.pitch = 256;
+  image.width = 6;
+  image.rdna_format = 1;
+  bind_image(image);
+  wf_->set_exec(1);
+  write_coordinates(0, {1, 0, 0});
+  memory_.write32(kBase, 0xa1b2c3d4);
+  memory_.write32(kBase + 4, 0x11223344);
+  cu_->write_vgpr(vb_ + 8, 0, 0x12345678);
+  ASSERT_TRUE(transfer(rdna1::kImageStorePck4Mimg, 5));
+  EXPECT_EQ(memory_.read32(kBase), 0xa1b2c3d4u);
+  ASSERT_TRUE(transfer(rdna1::kImageStorePck4Mimg, 1));
+  EXPECT_EQ(memory_.read32(kBase), 0x345678d4u);
+  EXPECT_EQ(memory_.read32(kBase + 4), 0x11223344u);
+  write_coordinates(0, {3, 0, 0});
+  ASSERT_TRUE(transfer(rdna1::kImageStorePck4Mimg, 1));
+  EXPECT_EQ(memory_.read32(kBase), 0x345678d4u);
+  cu_->write_vgpr(vb_ + 8, 0, std::bit_cast<uint32_t>(1.f));
+  cu_->write_vgpr(vb_ + 9, 0, std::bit_cast<uint32_t>(0.f));
+  ASSERT_TRUE(transfer(rdna1::kImageStoreBy2Mimg, 3));
+  EXPECT_EQ(memory_.read32(kBase), 0xff5678d4u);
+  EXPECT_EQ(memory_.read32(kBase + 4), 0x11223344u);
+}
+
+TEST_P(Gfx10PixelTransferTest, PackedBytePairSaturatesOnRdna1AndTruncatesOnRdna2) {
+  Image image;
+  image.pitch = 256;
   image.width = 4;
   image.rdna_format = 1;
   bind_image(image);
   wf_->set_exec(1);
   write_coordinates(0, {0, 0, 0});
   memory_.write32(kBase, 0xa1b2c3d4);
+  cu_->write_vgpr(vb_ + 8, 0, 0x10001);
+  ASSERT_TRUE(transfer(rdna1::kImageStoreMipPck2Mimg, 1));
+  EXPECT_EQ(memory_.read32(kBase),
+            arch() == rocjitsu::IsaFamily::Rdna1 ? 0xa1b2ffffu : 0xa1b20001u);
+}
+
+TEST_P(Gfx10PixelTransferTest, RawStoreZeroFillsMissingWordsOfOneTexel) {
+  Image image;
+  image.pitch = 16;
+  image.width = 4;
+  image.rdna_format = 75; // RGBA32_UINT
+  bind_image(image);
+  wf_->set_exec(1);
+  write_coordinates(0, {0, 0, 0});
+  for (unsigned i = 0; i < 4; ++i) {
+    memory_.write32(kBase + 4 * i, 0xffffffff);
+  }
   cu_->write_vgpr(vb_ + 8, 0, 0x12345678);
-  cu_->write_vgpr(vb_ + 9, 0, 0x23456789);
-  ASSERT_TRUE(transfer(rdna1::kImageStorePck4Mimg, 5));
-  EXPECT_EQ(memory_.read32(kBase), 0xa189c378u);
-  cu_->write_vgpr(vb_ + 8, 0, std::bit_cast<uint32_t>(1.f));
-  cu_->write_vgpr(vb_ + 9, 0, std::bit_cast<uint32_t>(0.f));
-  ASSERT_TRUE(transfer(rdna1::kImageStoreBy2Mimg, 3));
-  EXPECT_EQ(memory_.read32(kBase), 0xa18900ffu);
+  cu_->write_vgpr(vb_ + 9, 0, 0x87654321);
+  ASSERT_TRUE(transfer(rdna1::kImageStorePckMimg, 10));
+  EXPECT_EQ(memory_.read32(kBase), 0u);
+  EXPECT_EQ(memory_.read32(kBase + 4), 0x12345678u);
+  EXPECT_EQ(memory_.read32(kBase + 8), 0u);
+  EXPECT_EQ(memory_.read32(kBase + 12), 0x87654321u);
+}
+
+TEST_P(Gfx10PixelTransferTest, RawHalfwordPairUsesOneDword) {
+  Image image;
+  image.pitch = 128;
+  image.width = 4;
+  image.rdna_format = 7; // R16_UNORM
+  bind_image(image);
+  wf_->set_exec(1);
+  write_coordinates(0, {1, 0, 0});
+  memory_.write32(kBase, 0x87654321);
+  memory_.write32(kBase + 4, 0xabcdef01);
+  ASSERT_TRUE(transfer(rdna1::kImageLoadPck2Mimg, 1));
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0x87654321u);
+  wf_->ensure_memory_wait_scoreboard().wait(amdgpu::WaitCounterKind::Load, 0);
+  ASSERT_TRUE(transfer(rdna1::kImageStorePck2Mimg, 1));
+  EXPECT_EQ(memory_.read32(kBase), 0x43214321u);
+  EXPECT_EQ(memory_.read32(kBase + 4), 0xabcdef01u);
 }
 
 TEST_P(AllImageAccessTest, ImplicitSampleUsesQuadDerivativesToSelectTheMip) {
@@ -4879,8 +5497,7 @@ TEST_P(AllImageAccessTest, ImplicitSampleUsesQuadDerivativesToSelectTheMip) {
         }
         wf_->set_exec(mask);
         wf_->clear_instruction_execution_error();
-        const bool helpers =
-            arch() == rocjitsu::IsaFamily::Rdna3 || arch() == rocjitsu::IsaFamily::Rdna3_5 || gfx12;
+        const bool helpers = !arch_is_cdna_4_or_lower(arch());
         EXPECT_EQ(issue_sample(), helpers);
         EXPECT_EQ(wf_->instruction_execution_error(),
                   helpers ? amdgpu::InstructionExecutionError::None
@@ -5173,10 +5790,6 @@ TEST_P(AllImageAccessTest, LinearRowsUseNativeAndExplicitPitches) {
       for (bool warn : {false, true}) {
         cu_->write_sgpr(sb_ + 5, uint32_t(warn) << (gfx12 ? 5 : 8));
         for (bool tfe : {false, true}) {
-          // VIMAGE load/store on this branch rejects TFE before reading the descriptor.
-          if (gfx12 && tfe) {
-            continue;
-          }
           texel_fault_ = tfe;
           for (uint32_t row : {0u, 1u, 3u}) {
             if (row >= image.height) {
@@ -5472,11 +6085,8 @@ TEST_P(AllImageAccessTest, RdnaSrgbFormatsDecodeColorAndKeepLinearAlpha) {
     GTEST_SKIP() << "GFX9 encodes sRGB in NFMT, covered separately";
   }
   const bool gfx10 = arch() == rocjitsu::IsaFamily::Rdna1 || arch() == rocjitsu::IsaFamily::Rdna2;
-  // IEC sRGB transfer after F32 UNORM conversion. GFX11/12 point captures
-  // round color channels to BF16; alpha retains its linear F32 UNORM value.
-  const std::array<uint32_t, 4> expected =
-      gfx10 ? std::array<uint32_t, 4>{0x3e5d0a8b, 0x3d51ffef, 0x3f800000, 0x3f008081}
-            : std::array<uint32_t, 4>{0x3e5d0000, 0x3d520000, 0x3f800000, 0x3f008081};
+  // Measured RDNA devices round sRGB color channels to BF16 and retain linear alpha.
+  constexpr std::array<uint32_t, 4> expected{0x3e5d0000, 0x3d520000, 0x3f800000, 0x3f008081};
   for (uint32_t format = 0; format < 3; ++format) {
     SCOPED_TRACE(format);
     Image image;
@@ -7730,7 +8340,7 @@ TEST_P(AllImageAccessTest, TiledBaseXorSelectsTheTexel) {
           memory_.write32(texel_address, 0x12345678);
           cu_->write_vgpr(vb_ + 8, 0, 0xabcdef01);
           cu_->write_vgpr(vb_ + 9, 0, 0x87654321);
-          const bool supported = (gfx10 || gfx12) && !tfe;
+          const bool supported = gfx12 || (gfx10 && !tfe);
           EXPECT_EQ(decoded_issue(load, 2), supported);
           if (!supported) {
             EXPECT_EQ(wf_->instruction_execution_error(),
@@ -8282,6 +8892,72 @@ TEST_P(ImageSamplerControlTest, CapturesRawTransferAndAtomicPayloadsBeforeGenera
   EXPECT_EQ(captured, (std::array<uint32_t, 2>{99, 42}));
 }
 
+class RdnaMsaaTest : public AllImageAccessTest {
+protected:
+  std::optional<uint32_t> image_gb_addr_config() const override {
+    if (arch() == rocjitsu::IsaFamily::Rdna3_5) {
+      return 0x343u;
+    }
+    return std::nullopt;
+  }
+};
+
+INSTANTIATE_TEST_SUITE_P(Gfx11And12, RdnaMsaaTest,
+                         testing::Values(rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
+                                         rocjitsu::IsaFamily::Rdna4));
+
+TEST_P(RdnaMsaaTest, QuadLoadSelectsStorageChannelAndRoutesConstantOutsideImage) {
+  const bool gfx12 = arch() == rocjitsu::IsaFamily::Rdna4;
+  const bool gfx1100 = arch() == rocjitsu::IsaFamily::Rdna3;
+  Image image;
+  image.width = image.height = 8;
+  image.type = amdgpu::kImage2dMsaa;
+  image.swizzle_mode = gfx12 ? 3 : 27;
+  image.last_level = 2;
+  image.mip_levels = 3;
+  dimension_override_ = amdgpu::kImageDim2dMsaa;
+  wf_->set_exec(3);
+  write_coordinates(0, {0, 0, 3});
+  write_coordinates(1, {8, 0, 0});
+  auto decoder = Decoder::create(arch());
+  const auto word = [](unsigned i) { return 0x0d0c0b0au + 0x04040404u * i; };
+  for (uint32_t i = 0; i < 16; ++i) {
+    memory_.write32(kBase + 4 * i, word(i));
+  }
+  for (const bool wide : {false, true}) {
+    image.rdna_format = wide ? kRgba32Uint : kGfx11Rgba8Uint;
+    // Select W for X and constant ONE for Y. DMASK=X selects Z from
+    // the W half of a 128-bit texel on the W7900, or X on a 32-bit texel.
+    image.selectors = 7u | (1u << 3);
+    bind_image(image);
+    for (uint32_t mask : {1u, 2u}) {
+      component_mask_ = mask;
+      auto decoded =
+          gfx12
+              ? decoder->decode_window(rdna4::build_vsample(rdna4::kImageMsaaLoadVsample,
+                                                            fields<rdna4::VsampleBuilderFields>(2)))
+              : decoder->decode_window(rdna3_5::build_mimg(rdna3_5::kImageMsaaLoadMimg,
+                                                           fields<rdna3_5::MimgBuilderFields>(2)));
+      ASSERT_TRUE(decoded.succeeded());
+      const auto *info = decoded.value()->amdgpu_memory_issue_info();
+      ASSERT_TRUE(info && !info->empty());
+      EXPECT_EQ(info->counter_obligations().front().wait_counter_type(),
+                gfx12 ? amdgpu::WaitCounterType::SAMPLECNT : amdgpu::WaitCounterType::LOADCNT);
+      ASSERT_TRUE(cu_->execute_instruction(decoded.value().get(), *wf_).succeeded());
+      amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
+      ASSERT_EQ(pipeline.issue(decoded.value().release(), *wf_), amdgpu::VmAccessOutcome::Complete);
+      const uint32_t channel = gfx1100 ? (wide ? 2 : 0) : 3;
+      for (unsigned i = 0; i < 4; ++i) {
+        const unsigned index = 4 * i + channel;
+        EXPECT_EQ(cu_->read_vgpr(vb_ + 8 + i, 0), mask == 2 ? 1u
+                                                  : wide    ? word(index)
+                                                            : 10u + index);
+        EXPECT_EQ(cu_->read_vgpr(vb_ + 8 + i, 1), mask == 2 ? 1u : 0u);
+      }
+    }
+  }
+}
+
 TEST_P(ImageSamplerControlTest, MultisampleFragmentAddressesUseTheCapturedDeviceConfiguration) {
   if (arch() != rocjitsu::IsaFamily::Rdna3 && arch() != rocjitsu::IsaFamily::Rdna3_5) {
     GTEST_SKIP();
@@ -8302,7 +8978,8 @@ TEST_P(ImageSamplerControlTest, MultisampleFragmentAddressesUseTheCapturedDevice
       *wf_, state, 0, 8, amdgpu::contiguous_image_address_registers(0),
       {.dmask = 2, .dim = 6, .unorm = true}, ~0u, amdgpu::ImageSampleMode::Implicit, nullptr,
       amdgpu::ImageTransferMode::Msaa);
-  if (cu_->image_address_config().gb_addr_config != 0x545) {
+  if (cu_->image_address_config().gb_addr_config != 0x545 &&
+      cu_->image_address_config().gb_addr_config != 0x343) {
     EXPECT_TRUE(issued.failed());
     EXPECT_EQ(wf_->instruction_execution_error(),
               amdgpu::InstructionExecutionError::UnsupportedOperandValue);
@@ -8694,9 +9371,8 @@ TEST_P(ImageSamplerControlTest, Gfx10PackedPrefixesSelectTexelsAndConsumeTheirEn
   }
 }
 
-TEST_P(ImageSamplerControlTest, Gfx9AndGfx10RejectUnqualifiedShaderLodClamp) {
-  if (!arch_is_cdna_4_or_lower(arch()) && arch() != rocjitsu::IsaFamily::Rdna1 &&
-      arch() != rocjitsu::IsaFamily::Rdna2) {
+TEST_P(ImageSamplerControlTest, Gfx9RejectsUnqualifiedShaderLodClamp) {
+  if (!arch_is_cdna_4_or_lower(arch())) {
     GTEST_SKIP();
   }
   bind_sample_image(
@@ -8714,6 +9390,45 @@ TEST_P(ImageSamplerControlTest, Gfx9AndGfx10RejectUnqualifiedShaderLodClamp) {
                   .failed());
   EXPECT_EQ(wf_->instruction_execution_error(),
             amdgpu::InstructionExecutionError::UnimplementedInstruction);
+}
+
+TEST_P(ImageSamplerControlTest, Gfx10ShaderMinimumOverridesSamplerMaximum) {
+  if (arch() != rocjitsu::IsaFamily::Rdna1 && arch() != rocjitsu::IsaFamily::Rdna2) {
+    GTEST_SKIP() << "GFX10 mip selection";
+  }
+  bind_sample_image({.width = 2, .height = 2, .pitch = 1, .mip_levels = 2, .last_level = 1});
+  bind_sampler({.mip = MipFilter::Point, .max_lod_fixed8 = 0});
+  wf_->set_exec(1);
+  memory_.write32(kBase, 0x3f800000); // 1x1 mip
+  write_coordinates(0, {0, 0, 0x3f800000});
+  const auto words = sample_mimg_words<rdna1::MimgBuilderFields>(
+      rdna1::build_mimg, rdna1::kImageSampleClMimg, false, 8);
+  auto decoder = Decoder::create(arch());
+  auto inst = decoder->decode_window(words);
+  ASSERT_TRUE(inst.succeeded());
+  ASSERT_TRUE(cu_->execute_instruction(inst.value().get(), *wf_).succeeded());
+  amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
+  ASSERT_EQ(pipeline.issue(inst.value().release(), *wf_), amdgpu::VmAccessOutcome::Complete);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0x3f800000u);
+}
+
+TEST_P(ImageSamplerControlTest, RdnaLinearCoordinateTruncationDependsOnGeneration) {
+  if (!arch_is_rdna(arch())) {
+    GTEST_SKIP();
+  }
+  bind_sample_image({.width = 2});
+  bind_sampler({.linear_xy = true, .normalized = false});
+  wf_->set_exec(1);
+  memory_.write32(kBase, 0);
+  memory_.write32(kBase + 4, 0x3f800000);
+  write_coordinates(0, {std::bit_cast<uint32_t>(0.5f + 0.75f / 256), 0x3f000000, 0});
+  ASSERT_TRUE(sample(SampleTestOperation::Zero));
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), std::bit_cast<uint32_t>(1.f / 256));
+  cu_->write_sgpr(sb_ + 8, cu_->read_sgpr(sb_ + 8) | (1u << 27));
+  ASSERT_TRUE(sample(SampleTestOperation::Zero));
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), amdgpu::has_gfx11_plus_image_operands(arch())
+                                            ? std::bit_cast<uint32_t>(1.f / 256)
+                                            : 0u);
 }
 
 TEST_P(ImageSamplerControlTest, ShaderClampSelectsTheSameMipInBothPreparations) {
@@ -8747,14 +9462,14 @@ TEST_P(ImageSamplerControlTest, ShaderClampSelectsTheSameMipInBothPreparations) 
   }
 }
 
-TEST_P(ImageSamplerControlTest, Gfx10WarningReportsIntegerLodBeforePointMipRounding) {
+TEST_P(ImageSamplerControlTest, Gfx10WarningComparesFractionalLodAndReportsTheSelectedMip) {
   const bool rdna1 = arch() == rocjitsu::IsaFamily::Rdna1;
   if (!rdna1 && arch() != rocjitsu::IsaFamily::Rdna2) {
     GTEST_SKIP();
   }
   bind_image(
       {.width = 64, .height = 64, .pitch = 1, .mip_levels = 2, .last_level = 1, .rdna_format = 22});
-  cu_->write_sgpr(sb_ + 5, cu_->read_sgpr(sb_ + 5) | (512u << 8));
+  cu_->write_sgpr(sb_ + 5, cu_->read_sgpr(sb_ + 5) | (224u << 8));
   wf_->set_exec(1);
   write_coordinates(0, std::bit_cast<std::array<uint32_t, 3>>(std::array{0.f, 0.f, 0.75f}));
   for (unsigned mip = 0; mip <= 1; ++mip) {
@@ -8764,8 +9479,11 @@ TEST_P(ImageSamplerControlTest, Gfx10WarningReportsIntegerLodBeforePointMipRound
     ASSERT_TRUE(layout);
     memory_.write32(kBase + layout->byte_offset(0, 0, 0), std::bit_cast<uint32_t>(float(mip)));
   }
-  for (auto filter : {MipFilter::Point, MipFilter::None}) {
-    bind_sampler({.mip = filter});
+  // At full performance modulation the upper mip receives all the
+  // weight for LOD 0.75. The linear filter reports mip 1 as well.
+  cu_->write_sgpr(sb_ + 5, cu_->read_sgpr(sb_ + 5) | (7u << 20));
+  for (auto filter : {MipFilter::Point, MipFilter::None, MipFilter::Linear}) {
+    bind_sampler({.mip = filter, .perf_mip = 15});
     cu_->write_vgpr(vb_ + 9, 0, 0xdeadbeef);
     auto decoder = Decoder::create(arch());
     auto inst =
@@ -8779,8 +9497,8 @@ TEST_P(ImageSamplerControlTest, Gfx10WarningReportsIntegerLodBeforePointMipRound
     ASSERT_TRUE(cu_->execute_instruction(inst.value().get(), *wf_).succeeded());
     amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
     ASSERT_EQ(pipeline.issue(inst.value().release(), *wf_), amdgpu::VmAccessOutcome::Complete);
-    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), filter == MipFilter::Point ? 0x3f800000u : 0u);
-    EXPECT_EQ(cu_->read_vgpr(vb_ + 9, 0), 2u);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), filter != MipFilter::None ? 0x3f800000u : 0u);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 9, 0), filter != MipFilter::None ? 0x10002u : 0xdeadbeefu);
   }
 }
 
@@ -9071,7 +9789,7 @@ TEST_P(ImageSamplerControlTest, SamplerControlAdmissionAndSourceWaitsAgreeAcross
   const Control controls[] = {{"LOD_BIAS_SEC", 2, 1u << 14, 0, true},
                               {"SKIP_DEGAMMA", 0, 1u << 31, 0, true},
                               {"PERF_MOD + PERF_MIP", 0, 0, 8, true},
-                              {"ANISO_OVERRIDE", 2, 1u << 29, 0, false},
+                              {"ANISO_OVERRIDE", 2, 1u << 29, 0, true},
                               {"DERIVATIVE_ADJUST", 2, 1u << 31, 0, false}};
   constexpr uint32_t texel = std::bit_cast<uint32_t>(0.75f), sentinel = 0xdeadbeef;
   memory_.write32(kBase, texel);
@@ -10502,8 +11220,7 @@ TEST_P(ImageSamplerControlTest, UnqualifiedLodControlsAreRejected) {
     }
     wf_->set_exec(1);
     wf_->clear_instruction_execution_error();
-    if (resource_control &&
-        (arch() == rocjitsu::IsaFamily::Rdna1 || arch() == rocjitsu::IsaFamily::Rdna2)) {
+    if (arch() == rocjitsu::IsaFamily::Rdna1 || arch() == rocjitsu::IsaFamily::Rdna2) {
       ASSERT_TRUE(sample(SampleTestOperation::Zero));
       continue;
     }
@@ -10687,7 +11404,7 @@ TEST_P(ImageSamplerControlTest, UnqualifiedSamplerFlagsPreserveDestination) {
       {0, 31, gfx9}, // COMPAT_MODE
       {2, gfx9 ? 29u : 30u,
        !gfx12 && !amdgpu::has_gfx11_plus_image_operands(arch())}, // BLEND_ZERO_PRT
-      {2, gfx9 ? 31u : 29u, true}};                               // ANISO_OVERRIDE
+      {2, 31u, gfx9}};                                            // ANISO_OVERRIDE
   for (const auto &flag : flags) {
     if (!flag.present) {
       continue;
@@ -10885,6 +11602,7 @@ TEST_P(ImageSamplerControlTest, D16FloatFilteringMatchesGfx11AndGfx12Captures) {
 }
 
 TEST_P(ImageSamplerControlTest, CornerAndPerformanceControlsQualifyTheSample) {
+  const bool gfx10 = arch() == rocjitsu::IsaFamily::Rdna1 || arch() == rocjitsu::IsaFamily::Rdna2;
   struct Case {
     const char *name;
     Image image;
@@ -10899,7 +11617,7 @@ TEST_P(ImageSamplerControlTest, CornerAndPerformanceControlsQualifyTheSample) {
       {"PERF_MOD + PERF_MIP",
        {.perf_mod = 1},
        {.perf_mip = 8},
-       amdgpu::has_gfx11_plus_image_operands(arch())},
+       gfx10 || amdgpu::has_gfx11_plus_image_operands(arch())},
       {"Volume PERF_Z", {.depth = 2, .type = amdgpu::kImage3d}, {.perf_z = 15}, true},
       {"Volume PERF_MOD + PERF_Z",
        {.depth = 2, .type = amdgpu::kImage3d, .perf_mod = 1},
@@ -11379,7 +12097,7 @@ TEST_P(ImageSamplerControlTest, Gfx10SelectsTheXyFilterAfterLodClamping) {
                                     << "," << maximum << "]");
     bind_sampler({.mip = MipFilter::Point, .min_lod_fixed8 = minimum, .max_lod_fixed8 = maximum});
     cu_->write_sgpr(sb_ + 10, (1u << 26) | (1u << 22)); // Point MAG, linear MIN.
-    const std::array<float, 7> coordinates{gradient, 0, 0, gradient, 0.3f, 0.3f, 0};
+    const std::array<float, 7> coordinates{gradient, 0, 0, gradient, 0.3f, 0.3f, 1};
     for (unsigned i = 0; i < coordinates.size(); ++i) {
       cu_->write_vgpr(vb_ + i, 0, bits(coordinates[i]));
     }
@@ -11396,19 +12114,8 @@ TEST_P(ImageSamplerControlTest, Gfx10SelectsTheXyFilterAfterLodClamping) {
   check(sample, 0.25f, 0, 3 * 256, 237.44921875f);
   check(sample, 0.125f, 256, 3 * 256, 237.44921875f);
   check(sample, 0.25f, 0, 0, 578.0f);
-  // Neither a sample nor a gather may consume a GFX10 shader clamp until
-  // its direction is established independently of compiler lowering.
-  for (const auto opcode : {rdna1::kImageSampleDClMimg, rdna1::kImageGather4ClMimg}) {
-    auto instruction = decoder->decode_window(
-        rdna1::build_mimg(opcode, {.dim = 1, .dmask = 1, .vdata = 8, .ssamp = 2}));
-    ASSERT_TRUE(instruction.succeeded());
-    wf_->clear_instruction_execution_error();
-    cu_->write_vgpr(vb_ + 8, 0, 0xfeed1234);
-    EXPECT_TRUE(cu_->execute_instruction(instruction.value().get(), *wf_).failed());
-    EXPECT_EQ(wf_->instruction_execution_error(),
-              amdgpu::InstructionExecutionError::UnimplementedInstruction);
-    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0xfeed1234u);
-  }
+  // Shader CL sets a minimum even when the sampler's maximum is lower.
+  check(rdna1::kImageSampleDClMimg, 0.125f, 0, 0, 237.44921875f);
 }
 
 TEST_P(ImageSamplerControlTest, ExplicitLodRoundsBeforeBiasAndSaturatesInfiniteInputs) {
@@ -11573,7 +12280,7 @@ TEST_P(ImageSamplerControlTest, NullGatherClearsEveryPackedAndUnpackedDestinatio
   }
 }
 
-TEST_P(ImageSamplerControlTest, IntegerFilteringIsExplicitlyUnsupportedButPointSamplingWorks) {
+TEST_P(ImageSamplerControlTest, RdnaForcesPointSamplingForIntegerTexels) {
   Image image;
   image.width = 2;
   bind_sample_image(image, false);
@@ -11586,7 +12293,7 @@ TEST_P(ImageSamplerControlTest, IntegerFilteringIsExplicitlyUnsupportedButPointS
        {Sampler{}, Sampler{.linear_xy = true}, Sampler{.mip = MipFilter::Linear}}) {
     bind_sampler(sampler);
     wf_->clear_instruction_execution_error();
-    if (!sampler.linear_xy && sampler.mip == MipFilter::None) {
+    if (arch_is_rdna(arch()) || (!sampler.linear_xy && sampler.mip == MipFilter::None)) {
       ASSERT_TRUE(sample(SampleTestOperation::Zero));
       EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 3u);
     } else {
@@ -11648,8 +12355,7 @@ TEST_P(ImageSamplerControlTest, SignedTexelOffsetUsesItsOwnAddressRegister) {
     GTEST_SKIP() << "The public CDNA2 ISA exposes only the base sample form";
   }
   wf_->clear_instruction_execution_error();
-  if (arch() == rocjitsu::IsaFamily::Rdna1 || arch() == rocjitsu::IsaFamily::Rdna2 ||
-      (arch() == rocjitsu::IsaFamily::Rdna3 || arch() == rocjitsu::IsaFamily::Rdna3_5)) {
+  if (arch_is_rdna(arch())) {
     Image image;
     image.width = 4;
     bind_sample_image(image);
@@ -11741,18 +12447,26 @@ TEST_P(ImageSamplerControlTest, Gfx10CubeSamplerAndRawAccessSelectFacesWithinArr
   EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), std::bit_cast<uint32_t>(14.0f));
 }
 
-TEST_P(ImageSamplerControlTest, Gfx10PredefinedWhiteBorderReturnsOne) {
+TEST_P(ImageSamplerControlTest, Gfx10PredefinedBordersRespectTheStorageFormatAndSelector) {
   if (arch() != rocjitsu::IsaFamily::Rdna1 && arch() != rocjitsu::IsaFamily::Rdna2) {
     GTEST_SKIP() << "GFX10 sampler border colors";
   }
-  Image image;
-  bind_sample_image(image);
   bind_sampler({.clamp_x = Clamp::Border, .normalized = false});
-  cu_->write_sgpr(sb_ + 11, 2u << 30);
   wf_->set_exec(1);
   write_coordinates(0, {std::bit_cast<uint32_t>(-2.0f), 0, 0});
-  ASSERT_TRUE(sample(SampleTestOperation::Zero));
-  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), std::bit_cast<uint32_t>(1.0f));
+  // Opaque white expands to the largest positive scaled code. An inline
+  // ONE selector survives even a transparent black border.
+  for (const auto &[format, selector, color, bits] : {std::array<uint32_t, 4>{22, 4, 2, 0x3f800000},
+                                                      {3, 4, 2, 0x437f0000},
+                                                      {4, 4, 2, 0x42fe0000},
+                                                      {3, 1, 2, 0x3f800000},
+                                                      {9, 1, 0, 0x3f800000}}) {
+    SCOPED_TRACE(format);
+    bind_image({.pitch = 1, .selectors = selector, .rdna_format = format});
+    cu_->write_sgpr(sb_ + 11, color << 30);
+    ASSERT_TRUE(sample(SampleTestOperation::Zero));
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), bits);
+  }
 }
 
 TEST_P(ImageSamplerControlTest, Gfx10GetLodReportsSelectedMipAndAnisotropicFootprint) {
@@ -11841,7 +12555,7 @@ TEST_P(ImageSamplerControlTest, Gfx10GetLodAppliesPerfMipOnlyToTheTrilinearResul
   }
 }
 
-TEST_P(ImageSamplerControlTest, Gfx10CoarseDerivativesRequireOneLodPerLiveQuad) {
+TEST_P(ImageSamplerControlTest, Gfx10CoarseDerivativesUseTheFirstActiveLaneOfEachQuad) {
   if (arch() != rocjitsu::IsaFamily::Rdna1 && arch() != rocjitsu::IsaFamily::Rdna2) {
     GTEST_SKIP();
   }
@@ -11851,35 +12565,35 @@ TEST_P(ImageSamplerControlTest, Gfx10CoarseDerivativesRequireOneLodPerLiveQuad) 
   image.last_level = 3;
   bind_sample_image(image);
   bind_sampler({.mip = MipFilter::Point});
-  wf_->set_exec(0x33);
+  wf_->set_exec(0x63);
+  // Two partial quads. Lane 0 supplies the first footprint, lane 5 the second.
+  for (unsigned lane : {0u, 1u, 4u, 5u, 6u}) {
+    const float dx = lane == 1 || lane == 5 ? 0.25f : 0.0625f;
+    cu_->write_vgpr(vb_, lane, std::bit_cast<uint32_t>(dx));
+    for (unsigned word = 1; word < 6; ++word) {
+      cu_->write_vgpr(vb_ + word, lane, 0);
+    }
+  }
+  for (unsigned mip : {0u, 2u}) {
+    const auto layout = amdgpu::ImageAddressing::prepare(
+        cu_->image_address_config(),
+        {.width = 16, .height = 16, .element_bytes = 4, .mip_levels = 4}, mip);
+    ASSERT_TRUE(layout);
+    memory_.write32(kBase + layout->byte_offset(0, 0, 0), std::bit_cast<uint32_t>(float(mip)));
+  }
   auto decoder = Decoder::create(arch());
-  for (bool unequal : {false, true}) {
-    for (unsigned lane : {0u, 1u, 4u, 5u}) {
-      const float dx = lane >= 4 || (unequal && lane == 1) ? 0.25f : 0.0625f;
-      cu_->write_vgpr(vb_, lane, std::bit_cast<uint32_t>(dx));
-      for (unsigned word = 1; word < 6; ++word) {
-        cu_->write_vgpr(vb_ + word, lane, 0);
-      }
-    }
-    for (bool coarse : {false, true}) {
-      const auto words = sample_mimg_words<rdna1::MimgBuilderFields>(
-          rdna1::build_mimg, coarse ? rdna1::kImageSampleCdMimg : rdna1::kImageSampleDMimg, false,
-          8);
-      auto decoded = decoder->decode_window(words);
-      ASSERT_TRUE(decoded.succeeded());
-      auto inst = std::move(decoded).value();
-      if (coarse && unequal) {
-        EXPECT_TRUE(cu_->execute_instruction(inst.get(), *wf_).failed());
-        EXPECT_EQ(wf_->instruction_execution_error(),
-                  amdgpu::InstructionExecutionError::UnimplementedInstruction);
-        EXPECT_FALSE(inst->data());
-        wf_->clear_instruction_execution_error();
-      } else {
-        ASSERT_TRUE(cu_->execute_instruction(inst.get(), *wf_).succeeded());
-        amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
-        ASSERT_EQ(pipeline.issue(inst.release(), *wf_), amdgpu::VmAccessOutcome::Complete);
-      }
-    }
+  for (bool coarse : {false, true}) {
+    auto inst = decoder->decode_window(sample_mimg_words<rdna1::MimgBuilderFields>(
+        rdna1::build_mimg, coarse ? rdna1::kImageSampleCdMimg : rdna1::kImageSampleDMimg, false,
+        8));
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_TRUE(cu_->execute_instruction(inst.value().get(), *wf_).succeeded());
+    amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
+    ASSERT_EQ(pipeline.issue(inst.value().release(), *wf_), amdgpu::VmAccessOutcome::Complete);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0u);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 1), coarse ? 0u : 0x40000000u);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 5), 0x40000000u);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 6), coarse ? 0x40000000u : 0u);
   }
 }
 
@@ -12002,18 +12716,7 @@ TEST_P(ImageSamplerControlTest, Gfx10GatherUsesQuadDerivativesOnlyForMipSelectio
           EXPECT_EQ(hazard, lane == 0 || mip);
           score.clear();
         }
-        if (mip) {
-          EXPECT_TRUE(cu_->execute_instruction(inst.get(), *wf_).failed());
-          EXPECT_EQ(wf_->instruction_execution_error(),
-                    amdgpu::InstructionExecutionError::UnimplementedInstruction);
-          wf_->clear_instruction_execution_error();
-          wf_->set_exec(15);
-          ASSERT_TRUE(cu_->execute_instruction(inst.get(), *wf_).succeeded());
-        } else if (cu_->execute_instruction(inst.get(), *wf_).failed()) {
-          ADD_FAILURE() << inst->disassemble();
-          wf_->clear_instruction_execution_error();
-          continue;
-        }
+        ASSERT_TRUE(cu_->execute_instruction(inst.get(), *wf_).succeeded());
         amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
         ASSERT_EQ(pipeline.issue(inst.release(), *wf_), amdgpu::VmAccessOutcome::Complete);
         wf_->set_exec(1);
@@ -12247,18 +12950,8 @@ TEST_P(ImageSamplerControlTest, GetLodPacksSelectedChannelsAndDropsToOneZero) {
           tfe || lwe);
     }
     const auto result = cu_->execute_instruction(decoded.value().get(), *wf_);
-    if ((mask & 0xcu) && gfx10) {
-      EXPECT_TRUE(result.failed());
-      EXPECT_EQ(wf_->instruction_execution_error(),
-                amdgpu::InstructionExecutionError::UnsupportedOperandValue);
-      for (unsigned reg = 8; reg < 13; ++reg) {
-        EXPECT_EQ(cu_->read_vgpr(vb_ + reg, 0), sentinel);
-      }
-      wf_->clear_instruction_execution_error();
-      continue;
-    }
     ASSERT_TRUE(result.succeeded());
-    // W7900, Radeon 8060S and R9700 GET_LOD packed X=1, Y=2, Z=0 and W=0 for all 16 masks.
+    // GFX10 through GFX12 GET_LOD packed X=1, Y=2, Z=0 and W=0 for all 16 masks.
     const std::array<float, 4> expected{1, 2, 0, 0};
     unsigned out = 8;
     if (!mask) {
@@ -12270,6 +12963,30 @@ TEST_P(ImageSamplerControlTest, GetLodPacksSelectedChannelsAndDropsToOneZero) {
       }
     }
     EXPECT_EQ(cu_->read_vgpr(vb_ + out, 0), sentinel);
+  }
+}
+
+TEST_P(Gfx10PixelTransferTest, GetLodSubstitutesVgprZeroOnlyForMissingCoordinateWords) {
+  bind_image({.width = 64, .height = 64, .mip_levels = 4, .last_level = 3});
+  cu_->write_sgpr(sb_ + 8, 2 | (2 << 3) | (2 << 6));
+  cu_->write_sgpr(sb_ + 9, 0xfffu << 12);
+  cu_->write_sgpr(sb_ + 10, 1u << 26);
+  wf_->set_exec(1);
+  ASSERT_EQ(wf_->num_vgprs(), 32u);
+  auto inst = Decoder::create(arch())->decode_window(rdna1::build_mimg(
+      rdna1::kImageGetLodMimg, {.dim = 1, .dmask = 3, .vaddr = 31, .vdata = 30, .ssamp = 2}));
+  ASSERT_TRUE(inst.succeeded());
+  expect_source_wait(*inst.value(), 2, 0, true);
+  // Make each word determine the footprint in turn. VDATA also aliases the X source.
+  for (bool use_y : {false, true}) {
+    for (unsigned lane = 0; lane < 4; ++lane) {
+      cu_->write_vgpr(vb_ + 31, lane, std::bit_cast<uint32_t>(use_y ? 0.0f : float(lane % 2) / 16));
+      cu_->write_vgpr(vb_, lane, std::bit_cast<uint32_t>(use_y ? float(lane / 2) / 32 : 0.0f));
+    }
+    ASSERT_TRUE(cu_->execute_instruction(inst.value().get(), *wf_).succeeded());
+    const auto expected = std::bit_cast<uint32_t>(use_y ? 1.0f : 2.0f);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 30, 0), expected);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 31, 0), expected);
   }
 }
 
@@ -12305,6 +13022,34 @@ TEST_P(ImageSamplerControlTest, Gfx10GetLodReturnsClampedAndRawWithoutTextureAcc
   }
 }
 
+TEST_P(ImageSamplerControlTest, Gfx10PointMipPreclamp) {
+  const bool rdna1 = arch() == rocjitsu::IsaFamily::Rdna1;
+  if (!rdna1 && arch() != rocjitsu::IsaFamily::Rdna2) {
+    GTEST_SKIP();
+  }
+  bind_sample_image({.width = 64, .height = 64, .mip_levels = 4, .last_level = 3});
+  bind_sampler({.mip = MipFilter::Point, .max_lod_fixed8 = 448});
+  wf_->set_exec(8);
+  for (unsigned lane = 0; lane < 4; ++lane) {
+    write_coordinates(lane, {lane & 1 ? 0x3d800000u : 0u, 0, 0});
+  }
+  auto encoding = fields<rdna1::MimgBuilderFields>(2);
+  encoding.dmask = 3;
+  encoding.unorm = 0;
+  encoding.ssamp = 2;
+  auto decoder = Decoder::create(arch());
+  auto inst = decoder->decode_window(rdna1::build_mimg(rdna1::kImageGetLodMimg, encoding));
+  ASSERT_TRUE(inst.succeeded());
+  // Raw 2.0 exceeds MAX_LOD=1.75. Only gfx1010 honors bit 92 and adds
+  // the point-sampling half step before clamping to the fractional limit.
+  for (unsigned preclamp : {0u, 1u}) {
+    cu_->write_sgpr(sb_ + 10, cu_->read_sgpr(sb_ + 10) | (preclamp << 28));
+    ASSERT_TRUE(cu_->execute_instruction(inst.value().get(), *wf_).succeeded());
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 3), rdna1 && preclamp ? 0x3f800000u : 0x40000000u);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 9, 3), 0x40000000u);
+  }
+}
+
 TEST_P(ImageSamplerControlTest, Gfx10GetLodValidatesDataWidthAndSurfaceDimension) {
   if (arch() != rocjitsu::IsaFamily::Rdna1 && arch() != rocjitsu::IsaFamily::Rdna2) {
     GTEST_SKIP() << "GFX10 GET_LOD";
@@ -12335,8 +13080,7 @@ TEST_P(ImageSamplerControlTest, Gfx10GetLodValidatesDataWidthAndSurfaceDimension
       EXPECT_EQ(cu_->execute_instruction(decoded.value().get(), *wf_).succeeded(), accepted);
       if (!accepted) {
         EXPECT_EQ(wf_->instruction_execution_error(),
-                  d16 ? amdgpu::InstructionExecutionError::UnsupportedOperandValue
-                      : amdgpu::InstructionExecutionError::UnimplementedInstruction);
+                  amdgpu::InstructionExecutionError::UnsupportedOperandValue);
       }
       for (unsigned lane = 0; lane < 4; ++lane) {
         EXPECT_EQ(cu_->read_vgpr(vb_ + 8, lane), accepted ? 0x3f800000u : 0x12345678u);
@@ -12386,7 +13130,7 @@ TEST_P(ImageSamplerControlTest, Gfx10GetLodRejectsUnsupportedDescriptorTypesBefo
   }
 }
 
-TEST_P(ImageSamplerControlTest, Gfx10CubeDerivativesRequireOneFacePerSourceQuad) {
+TEST_P(ImageSamplerControlTest, Gfx10CubeLodCrossesFacesWithinASourceQuad) {
   if (arch() != rocjitsu::IsaFamily::Rdna1 && arch() != rocjitsu::IsaFamily::Rdna2) {
     GTEST_SKIP();
   }
@@ -12409,6 +13153,7 @@ TEST_P(ImageSamplerControlTest, Gfx10CubeDerivativesRequireOneFacePerSourceQuad)
   for (auto opcode : {rdna1::kImageGetLodMimg, rdna1::kImageSampleMimg}) {
     const bool query = opcode == rdna1::kImageGetLodMimg;
     encoding.dmask = query ? 3 : 1;
+    encoding.lwe = !query;
     for (bool mixed : {false, true}) {
       auto decoded = decoder->decode_window(rdna1::build_mimg(opcode, encoding));
       ASSERT_TRUE(decoded.succeeded());
@@ -12421,8 +13166,7 @@ TEST_P(ImageSamplerControlTest, Gfx10CubeDerivativesRequireOneFacePerSourceQuad)
       score.check_instruction(*inst, *wf_);
       EXPECT_TRUE(hazard) << inst->disassemble();
       score.clear();
-      // The second quad crosses from +Z to +X. The first stays on +Z and
-      // must also retain VDATA if the instruction is rejected.
+      // The second quad crosses from +Z to +X. The first stays on +Z.
       wf_->set_exec(255);
       for (unsigned lane = 0; lane < 8; ++lane) {
         const bool right = lane & 1;
@@ -12435,18 +13179,19 @@ TEST_P(ImageSamplerControlTest, Gfx10CubeDerivativesRequireOneFacePerSourceQuad)
         cu_->write_vgpr(vb_ + 8, lane, 0xdeadbeef);
         cu_->write_vgpr(vb_ + 9, lane, 0xbad0c0de);
       }
-      wf_->clear_instruction_execution_error();
-      EXPECT_EQ(cu_->execute_instruction(inst, *wf_).succeeded(), !mixed);
-      if (mixed) {
-        EXPECT_EQ(wf_->instruction_execution_error(),
-                  amdgpu::InstructionExecutionError::UnimplementedInstruction);
-        EXPECT_FALSE(inst->data());
-      }
-      for (unsigned lane = 0; lane < 8; ++lane) {
-        if (mixed || query) {
-          EXPECT_EQ(cu_->read_vgpr(vb_ + 8, lane), mixed ? 0xdeadbeefu : bits(0));
-          EXPECT_EQ(cu_->read_vgpr(vb_ + 9, lane), mixed ? 0xbad0c0deu : bits(0));
+      // The seam is one texel wide in both GET_LOD and implicit SAMPLE.
+      ASSERT_TRUE(cu_->execute_instruction(inst, *wf_).succeeded());
+      if (query) {
+        for (unsigned lane = 0; lane < 8; ++lane) {
+          EXPECT_EQ(cu_->read_vgpr(vb_ + 8, lane), bits(0));
+          EXPECT_EQ(cu_->read_vgpr(vb_ + 9, lane), bits(0));
         }
+      } else {
+        const auto *request = static_cast<const amdgpu::VectorMemState *>(inst->data());
+        ASSERT_NE(request, nullptr);
+        ASSERT_NE(request->texel_status, nullptr);
+        for (unsigned lane = 0; lane < 8; ++lane)
+          EXPECT_EQ(request->texel_status->lod[lane], 0);
       }
     }
   }
@@ -12465,9 +13210,6 @@ TEST_P(ImageSamplerControlTest, Gfx10GetLodRejectsUnsupportedSamplerControlsWith
   ASSERT_TRUE(decoded.succeeded());
   constexpr uint32_t derivative_adjust_enable = 1u << 31;
   constexpr uint32_t derivative_adjust_payload = 1u << 8;
-  constexpr uint32_t secondary_lod_bias = 0x10u << 14;
-  constexpr uint32_t mip_point_preclamp = 1u << 28;
-  constexpr uint32_t aniso_override = 1u << 29;
   constexpr uint32_t invalid_anisotropy = 5u << 9;
   constexpr uint32_t invalid_mip_filter = 3u << 26;
   struct Controls {
@@ -12475,9 +13217,6 @@ TEST_P(ImageSamplerControlTest, Gfx10GetLodRejectsUnsupportedSamplerControlsWith
   };
   for (const Controls control : {Controls{0, derivative_adjust_enable, 0},
                                  {0, derivative_adjust_enable | derivative_adjust_payload, 0},
-                                 {0, secondary_lod_bias, 0},
-                                 {0, mip_point_preclamp, 0},
-                                 {0, aniso_override, 0},
                                  {invalid_anisotropy, 0, 0},
                                  {0, invalid_mip_filter, 0},
                                  {0, 0, 1}}) {
@@ -12490,9 +13229,16 @@ TEST_P(ImageSamplerControlTest, Gfx10GetLodRejectsUnsupportedSamplerControlsWith
     cu_->write_vgpr(vb_ + 8, 0, 0x12345678);
     cu_->write_vgpr(vb_ + 9, 0, 0xdeadbeef);
     wf_->clear_instruction_execution_error();
+    wf_->set_exec(0);
+    EXPECT_TRUE(cu_->execute_instruction(decoded.value().get(), *wf_).succeeded());
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0x12345678u);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 9, 0), 0xdeadbeefu);
+    wf_->set_exec(1);
     EXPECT_TRUE(cu_->execute_instruction(decoded.value().get(), *wf_).failed());
     EXPECT_EQ(wf_->instruction_execution_error(),
-              amdgpu::InstructionExecutionError::UnimplementedInstruction);
+              (control.word2 & derivative_adjust_enable)
+                  ? amdgpu::InstructionExecutionError::UnimplementedInstruction
+                  : amdgpu::InstructionExecutionError::UnsupportedOperandValue);
     EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0x12345678u);
     EXPECT_EQ(cu_->read_vgpr(vb_ + 9, 0), 0xdeadbeefu);
   }
@@ -12542,7 +13288,7 @@ TEST_P(ImageSamplerControlTest, Gfx10RejectsWholeImageResultsThatCrossTheWaveAll
   }
 }
 
-TEST_P(ImageSamplerControlTest, Gfx10PackedHorizontalGatherConcatenatesRawTexels) {
+TEST_P(ImageSamplerControlTest, Gfx10PackedHorizontalGatherCentersTheRawTexels) {
   if (arch() != rocjitsu::IsaFamily::Rdna1 && arch() != rocjitsu::IsaFamily::Rdna2) {
     GTEST_SKIP() << "GFX10 MIMG";
   }
@@ -12553,11 +13299,12 @@ TEST_P(ImageSamplerControlTest, Gfx10PackedHorizontalGatherConcatenatesRawTexels
   bind_image(image);
   bind_sampler({.normalized = false});
   wf_->set_exec(1);
-  write_coordinates(0, {std::bit_cast<uint32_t>(0.5f), std::bit_cast<uint32_t>(0.5f), 0});
   memory_.write32(kBase, 0x44332211);
   memory_.write32(kBase + 4, 0x88776655);
   auto decoder = Decoder::create(arch());
   for (const bool eight : {false, true}) {
+    write_coordinates(
+        0, {std::bit_cast<uint32_t>(eight ? 3.5f : 1.5f), std::bit_cast<uint32_t>(0.5f), 0});
     auto encoding = fields<rdna1::MimgBuilderFields>(2);
     encoding.dmask = eight ? 3 : 1;
     encoding.ssamp = 2;
@@ -12572,6 +13319,65 @@ TEST_P(ImageSamplerControlTest, Gfx10PackedHorizontalGatherConcatenatesRawTexels
     ASSERT_EQ(pipeline.issue(inst.release(), *wf_), amdgpu::VmAccessOutcome::Complete);
     EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0x44332211u);
     EXPECT_EQ(cu_->read_vgpr(vb_ + 9, 0), eight ? 0x88776655u : 0xdeadbeefu);
+  }
+}
+
+TEST_P(ImageSamplerControlTest, Gfx10HorizontalGatherCentersShortRowsSpanningBothEdges) {
+  if (arch() != rocjitsu::IsaFamily::Rdna1 && arch() != rocjitsu::IsaFamily::Rdna2) {
+    GTEST_SKIP() << "GFX10 MIMG";
+  }
+  wf_->set_exec(1);
+  auto decoder = Decoder::create(arch());
+  auto gather = [&](auto opcode, float x, uint32_t dmask) {
+    write_coordinates(0, {std::bit_cast<uint32_t>(x), std::bit_cast<uint32_t>(0.5f), 0});
+    auto encoding = fields<rdna1::MimgBuilderFields>(2);
+    encoding.ssamp = 2;
+    encoding.dmask = dmask;
+    auto decoded = decoder->decode_window(rdna1::build_mimg(opcode, encoding));
+    ASSERT_TRUE(decoded.succeeded());
+    ASSERT_TRUE(cu_->execute_instruction(decoded.value().get(), *wf_).succeeded());
+    amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
+    ASSERT_EQ(pipeline.issue(decoded.value().release(), *wf_), amdgpu::VmAccessOutcome::Complete);
+  };
+
+  // Numbered texels captured on gfx1010 and gfx1030.
+  struct Row {
+    uint32_t width;
+    Clamp wrap;
+    float x;
+    uint32_t low, high;
+  };
+  constexpr Row rows[] = {
+      {1, Clamp::Border, -0.5f, 0x41000000, 0},
+      {2, Clamp::Border, 1.5f, 0x41000000, 0x42},
+      {2, Clamp::Edge, 1.5f, 0x41414141, 0x42424242},
+      {3, Clamp::Border, 0.75f, 0x42410000, 0x43},
+      {4, Clamp::Border, 0.75f, 0x41000000, 0x00444342},
+      {2, Clamp::Border, -2.5f, 0, 0x42410000},
+      {2, Clamp::Border, 3.5f, 0x4241, 0},
+  };
+  Image image;
+  image.rdna_format = 5; // 8_UINT
+  image.pitch = 256;
+  memory_.write32(kBase, 0x44434241);
+  for (auto row : rows) {
+    SCOPED_TRACE(testing::Message() << "width=" << row.width << " x=" << row.x);
+    image.width = row.width;
+    bind_image(image);
+    bind_sampler({.clamp_x = row.wrap, .normalized = false});
+    gather(rdna1::kImageGather8hPckMimg, row.x, 3);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), row.low);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 9, 0), row.high);
+  }
+
+  image.width = 1;
+  bind_image(image);
+  bind_sampler({.clamp_x = Clamp::Border, .normalized = false});
+  gather(rdna1::kImageGather4hPckMimg, -0.5f, 1);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0x4100u);
+  gather(rdna1::kImageGather4hMimg, -0.5f, 1);
+  for (uint32_t tap = 0; tap < 4; ++tap) {
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8 + tap, 0), tap == 1 ? 0x41u : 0u);
   }
 }
 
@@ -12605,6 +13411,424 @@ TEST_P(ImageSamplerControlTest, Gfx10G16UsesTwoPackedGradientWordsBeforeFullCoor
   EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), std::bit_cast<uint32_t>(7.0f));
 }
 
+TEST_P(ImageSamplerControlTest, RdnaAnisotropicSamplesMatchD32AndD16Captures) {
+  if (!arch_is_rdna(arch())) {
+    GTEST_SKIP();
+  }
+  // IMAGE_SAMPLE_D on gfx1010, gfx1030, gfx1100, gfx1151 and gfx1201.
+  // GFX11 changes footprint precision. GFX12 also lays out the mips differently.
+  const unsigned chip = arch() == rocjitsu::IsaFamily::Rdna4            ? 2
+                        : amdgpu::has_gfx11_plus_image_operands(arch()) ? 1
+                                                                        : 0;
+  struct Case {
+    uint32_t format;
+    MipFilter mip;
+    uint32_t dx, dy;
+    uint32_t d32[3];
+    uint16_t d16[3];
+  };
+  constexpr Case cases[]{
+      // Reversing the anisotropic filters within a level changes the last bit.
+      {22, MipFilter::None, 1, 31, {0x3d4f6cba, 0x3d4f6cba, 0x3ccca94c}, {0x2a7b, 0x2a7b, 0x2665}},
+      // The combined anisotropic, XY and mip weights need more than 32 bits.
+      {22,
+       MipFilter::Linear,
+       11,
+       25,
+       {0x3c609fd1, 0x3c609fd2, 0xbb779ebb},
+       {0x2304, 0x2304, 0x9bbc}},
+      {22,
+       MipFilter::Linear,
+       54,
+       5,
+       {0xbd976229, 0xbd976229, 0x3cb9e525},
+       {0xacbb, 0xacbb, 0x25cf}},
+      // Whole-level spacing and an exponent carry during UNORM16 accumulation.
+      {7, MipFilter::None, 9, 6, {0x3f0d2b16, 0x3f0d2b16, 0x3e9f4d03}, {0x3869, 0x3869, 0x34fa}},
+      {7, MipFilter::None, 17, 1, {0x3f0a42d3, 0x3f0a42d3, 0x3eafe60b}, {0x3852, 0x3852, 0x357f}},
+      {7, MipFilter::Linear, 55, 7, {0x3e8df0ca, 0x3e8df0ca, 0x3ec32c17}, {0x3470, 0x3470, 0x3619}},
+      {13,
+       MipFilter::Linear,
+       64,
+       8,
+       {0xc38dd2ee, 0xc38dd3ce, 0xc4947a7d},
+       {0xdc6f, 0xdc6f, 0xe4a4}},
+      {128,
+       MipFilter::Linear,
+       44,
+       7,
+       {0x3e875beb, 0x3e875618, 0x3eb639a8},
+       {0x343b, 0x343b, 0x35b2}},
+  };
+  wf_->set_exec(1);
+  for (const auto &test : cases) {
+    SCOPED_TRACE(test.format);
+    bind_image({.width = 16,
+                .height = 16,
+                .pitch = 1,
+                .mip_levels = 5,
+                .last_level = 4,
+                .rdna_format = test.format == 128 && amdgpu::has_gfx11_plus_image_operands(arch())
+                                   ? 64
+                                   : test.format});
+    bind_sampler({.linear_xy = true, .mip = test.mip, .max_lod_fixed8 = 4095});
+    cu_->write_sgpr(sb_ + 8, cu_->read_sgpr(sb_ + 8) | (4u << 9));
+    cu_->write_sgpr(sb_ + 10, cu_->read_sgpr(sb_ + 10) | (10u << 20));
+    // Initialize all five linear mip levels. R32_FLOAT inputs
+    // span 22 exponents, with both signs and varied significands.
+    for (uint32_t i = 0; i < 31 * 64; ++i) {
+      uint32_t bits = rdna_capture::mix(i);
+      if (test.format == 22)
+        bits = (bits & 0x807fffffu) | ((127 - (bits >> 23) % 22) << 23);
+      memory_.write32(kBase + 4 * i, bits);
+    }
+    cu_->l1_vector().invalidate_all();
+    l2_.invalidate_all();
+    const std::array addr{test.dx / 128.f, 0.f, 0.f, test.dy / 64.f, 1825 / 4096.f, 683 / 4096.f};
+    for (unsigned i = 0; i < addr.size(); ++i)
+      cu_->write_vgpr(vb_ + i, 0, std::bit_cast<uint32_t>(addr[i]));
+    ASSERT_TRUE(sample(SampleTestOperation::Gradients));
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), test.d32[chip]);
+    ASSERT_TRUE(sample(SampleTestOperation::Gradients, true));
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0) & 0xffffu, test.d16[chip]);
+  }
+}
+
+TEST_P(ImageSamplerControlTest, Gfx10ImplicitAnisotropyReadsHelpersEvenForOneMip) {
+  if (arch() != rocjitsu::IsaFamily::Rdna1 && arch() != rocjitsu::IsaFamily::Rdna2) {
+    GTEST_SKIP();
+  }
+  wf_->set_exec(1);
+  bind_sample_image({.width = 16, .height = 16, .pitch = 1});
+  bind_sampler({.linear_xy = true});
+  cu_->write_sgpr(sb_ + 8, cu_->read_sgpr(sb_ + 8) | (4u << 9));
+  const uint32_t filter = cu_->read_sgpr(sb_ + 10) | (10u << 20);
+  const auto words = sample_mimg_words<rdna1::MimgBuilderFields>(rdna1::build_mimg,
+                                                                 rdna1::kImageSampleMimg, false, 8);
+  auto decoder = Decoder::create(arch());
+  auto inst = decoder->decode_window(words);
+  ASSERT_TRUE(inst.succeeded());
+  auto &score = wf_->ensure_memory_wait_scoreboard();
+  bool hazard = false;
+  score.bind(0x200, &hazard, [](void *ctx, const auto &) { *static_cast<bool *>(ctx) = true; });
+  for (bool disable : {false, true}) {
+    cu_->write_sgpr(sb_ + 10, filter | (uint32_t(disable) << 29));
+    for (unsigned lane = 0; lane < 4; ++lane) {
+      SCOPED_TRACE(lane);
+      constexpr auto counter = amdgpu::WaitCounterKind::Ds;
+      hazard = false;
+      score.add(
+          {score.issue(counter), 0x100, uint64_t{1} << lane, {RegClass::VGPR, 0, 1}, counter, 0xf});
+      score.check_instruction(*inst.value(), *wf_);
+      EXPECT_EQ(hazard, lane == 0 || (!disable && lane < 3));
+      score.clear();
+    }
+  }
+}
+
+TEST_P(ImageSamplerControlTest, Gfx10AnisotropySharesTheFirstActiveDecisionForUniformGradients) {
+  if (arch() != rocjitsu::IsaFamily::Rdna1 && arch() != rocjitsu::IsaFamily::Rdna2) {
+    GTEST_SKIP();
+  }
+  bind_sample_image({.width = 16, .height = 16, .pitch = 1});
+  bind_sampler({.linear_xy = true});
+  cu_->write_sgpr(sb_ + 8, cu_->read_sgpr(sb_ + 8) | (4u << 9));
+  cu_->write_sgpr(sb_ + 10, cu_->read_sgpr(sb_ + 10) | (2u << 20)); // Anisotropic MAG only.
+  for (uint32_t x = 0; x < 16; ++x)
+    memory_.write32(kBase + 4 * x, std::bit_cast<uint32_t>((x + 1) / 2048.f));
+  for (uint32_t lane = 0; lane < 4; ++lane) {
+    const std::array addr{3 / 16.f, 0.f, 0.f, .75f / 16, .5f / 16, .5f / 16, lane * .25f};
+    for (unsigned i = 0; i < addr.size(); ++i)
+      cu_->write_vgpr(vb_ + i, lane, std::bit_cast<uint32_t>(addr[i]));
+  }
+  const auto words = sample_mimg_words<rdna1::MimgBuilderFields>(
+      rdna1::build_mimg, rdna1::kImageSampleDClMimg, false, 8);
+  auto decoder = Decoder::create(arch());
+  amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
+  const auto issue = [&](uint32_t exec) {
+    wf_->set_exec(exec);
+    auto inst = decoder->decode_window(words);
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_TRUE(cu_->execute_instruction(inst.value().get(), *wf_).succeeded());
+    ASSERT_EQ(pipeline.issue(inst.value().release(), *wf_), amdgpu::VmAccessOutcome::Complete);
+  };
+  // Lane 0 magnifies. The shader LOD limit makes the other lanes minify.
+  issue(15);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 2), 0x3a306000u);
+  issue(14);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 2), 0x3a000000u);
+  // Even a bit below the footprint precision prevents sharing. Masking
+  // the divergent gradient restores the uniform choice.
+  cu_->write_vgpr(vb_, 1, cu_->read_vgpr(vb_, 1) + 1u);
+  issue(15);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0x3a306000u);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 2), 0x3a000000u);
+  issue(13);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 2), 0x3a306000u);
+}
+
+TEST_P(ImageSamplerControlTest, RdnaSampleScalesGradientsBeforeSubtractingTheBaseMip) {
+  if (!arch_is_rdna(arch())) {
+    GTEST_SKIP();
+  }
+  bind_sample_image(
+      {.width = 11, .height = 13, .pitch = 1, .mip_levels = 4, .base_level = 1, .last_level = 3});
+  bind_sampler({.mip = MipFilter::Point});
+  wf_->set_exec(1);
+  for (uint32_t mip : {1u, 2u}) {
+    const auto layout = amdgpu::ImageAddressing::prepare(
+        cu_->image_address_config(),
+        {.width = 11, .height = 13, .element_bytes = 4, .mip_levels = 4}, mip);
+    ASSERT_TRUE(layout);
+    memory_.write32(kBase + layout->byte_offset(0, 0, 0), std::bit_cast<uint32_t>(float(mip)));
+  }
+  // 11 * 17/64 rounds to mip 2. Shrinking the width to 5 first selects mip 1.
+  cu_->write_vgpr(vb_, 0, std::bit_cast<uint32_t>(17 / 64.f));
+  for (uint32_t i = 1; i < 6; ++i)
+    cu_->write_vgpr(vb_ + i, 0, 0);
+  ASSERT_TRUE(sample(SampleTestOperation::Gradients));
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0x40000000u);
+}
+
+TEST_P(ImageSamplerControlTest, RdnaMinMaxFiltersUseContributingTexelsAndTheirNumericType) {
+  if (!arch_is_rdna(arch())) {
+    GTEST_SKIP();
+  }
+  struct Case {
+    uint32_t format, left, right, minimum, maximum;
+  };
+  constexpr Case cases[] = {
+      {22, 0, 0x80000000u, 0x80000000u, 0},
+      {22, 0x7f800001u, 0xbf800000u, 0xbf800000u, 0xbf800000u},
+      {20, 0xffffffffu, 1, 1, 0xffffffffu},
+      {21, 0xffffffffu, 1, 0xffffffffu, 1},
+  };
+  wf_->set_exec(1);
+  for (const auto &test : cases) {
+    bind_image({.width = 2, .height = 1, .pitch = 1, .rdna_format = test.format});
+    memory_.write32(kBase, test.left);
+    memory_.write32(kBase + 4, test.right);
+    cu_->l1_vector().invalidate_all();
+    l2_.invalidate_all();
+    for (uint32_t mode : {1u, 2u}) {
+      bind_sampler({.linear_xy = true});
+      cu_->write_sgpr(sb_ + 8, cu_->read_sgpr(sb_ + 8) | (mode << 29));
+      write_coordinates(0, {0x3f000000u, 0x3f000000u, 0});
+      ASSERT_TRUE(sample(SampleTestOperation::Zero));
+      EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), mode == 1 ? test.minimum : test.maximum);
+      write_coordinates(0, {0x3f400000u, 0x3f000000u, 0});
+      ASSERT_TRUE(sample(SampleTestOperation::Zero));
+      EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), test.right);
+    }
+  }
+}
+
+TEST_P(ImageSamplerControlTest, RdnaDegammaControlsRespectR8AlphaAndTheStorageFormat) {
+  if (!arch_is_rdna(arch())) {
+    GTEST_SKIP();
+  }
+  constexpr uint32_t force = 1u << 20, skip = 1u << 31;
+  constexpr uint32_t gamma = 0x3e5d0000, linear = 0x3f008081;
+  wf_->set_exec(1);
+  memory_.write32(kBase, 0x80);
+  write_coordinates(0, {0, 0, 0});
+  for (const auto &[format, alpha, control, expected] :
+       {std::array<uint32_t, 4>{1, 0, force, gamma},
+        {1, 4, force, linear},
+        {5, 0, force, gamma},
+        {5, 4, force, 128},
+        {128, 0, skip, linear},
+        {128, 0, skip | force, gamma},
+        {1, 0, skip | force, linear}}) {
+    bind_image({.pitch = 1,
+                .selectors = 4u | (alpha << 9),
+                .rdna_format =
+                    format == 128 && amdgpu::has_gfx11_plus_image_operands(arch()) ? 64 : format});
+    bind_sampler();
+    cu_->write_sgpr(sb_ + 8, cu_->read_sgpr(sb_ + 8) | control);
+    ASSERT_TRUE(sample(SampleTestOperation::Zero));
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), expected);
+  }
+}
+
+TEST_P(ImageSamplerControlTest, Gfx10FilteredTexelsMatchCapturedD32AndD16) {
+  if (arch() != rocjitsu::IsaFamily::Rdna1 && arch() != rocjitsu::IsaFamily::Rdna2) {
+    GTEST_SKIP() << "GFX10 texture filtering";
+  }
+  // gfx1010 and gfx1030. The two words per row contain two
+  // adjacent texels. Sub-dword formats pack both texels into the first word.
+  struct Case {
+    uint32_t format, x, y;
+    std::array<uint32_t, 4> texels;
+    uint32_t d32, d16;
+  };
+  constexpr Case cases[]{
+      // R16_FLOAT and R32_FLOAT discard terms below their shared-exponent
+      // alignment thresholds. Cancellation exposes the last surviving bit.
+      {13, 128, 128, {0xbc003c00, 0, 0x10, 0}, 0x34800000, 4},
+      {13, 128, 128, {0xbc003c00, 0, 0x08, 0}, 0, 0},
+      {22, 128, 128, {0x3f800000, 0xbf800000, 0x2a800000, 0}, 0x29800000, 0},
+      {22, 128, 128, {0x3f800000, 0xbf800000, 0x2a000000, 0}, 0, 0},
+      // 120 and -136 cancel exactly. A double sum loses bits of the middle term.
+      {22, 1, 120, {0x42f00000, 0x2e000000, 0xc3080000, 0}, 0x29880000, 0},
+      // R8_SNORM, R16_UNORM, R16_USCALED, RGB565 and D24_UNORM.
+      {2, 11, 163, {0x0301, 0, 0x8621, 0}, 0x3e0a67d0, 0x3053},
+      {7, 109, 29, {0xffff0002, 0, 0x872310ab, 0}, 0x3ed08476, 0x3684},
+      {9, 128, 128, {0xffe0ffff, 0, 0xffffffff, 0}, 0x477ff740, 0x7bff},
+      {133, 109, 29, {0xffff0002, 0, 0x872310ab, 0}, 0x3ee05295, 0x3703},
+      {141, 109, 29, {0xfa7f01, 0x68123e, 0x54f51b, 0x7278fd}, 0x3f31e286, 0x398f},
+      // BC4_UNORM and BC4_SNORM reuse fractional endpoint interpolation.
+      {175, 109, 29, {0x701800ff, 2, 0, 0}, 0x3f514bf4, 0x3a8a},
+      {176, 109, 29, {0x701800ff, 2, 0, 0}, 0x3d72274f, 0x2b91},
+  };
+  wf_->set_exec(1);
+  bind_sampler({.linear_xy = true, .normalized = false});
+  for (const auto &c : cases) {
+    SCOPED_TRACE(c.format);
+    bind_image({.width = 2, .height = 2, .pitch = 1, .rdna_format = c.format});
+    for (unsigned j = 0; j < c.texels.size(); ++j)
+      memory_.write32(kBase + (j / 2) * 256 + (j % 2) * 4, c.texels[j]);
+    cu_->l1_vector().invalidate_all();
+    l2_.invalidate_all();
+    write_coordinates(0, {std::bit_cast<uint32_t>(0.5f + c.x / 256.f),
+                          std::bit_cast<uint32_t>(0.5f + c.y / 256.f), 0});
+    ASSERT_TRUE(sample(SampleTestOperation::Lod));
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), c.d32);
+    ASSERT_TRUE(sample(SampleTestOperation::Lod, true));
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0) & 0xffffu, c.d16);
+  }
+}
+
+TEST_P(ImageSamplerControlTest, Gfx10DirectD16SamplesAndGathersAvoidDoubleRounding) {
+  if (arch() != rocjitsu::IsaFamily::Rdna1 && arch() != rocjitsu::IsaFamily::Rdna2) {
+    GTEST_SKIP() << "GFX10 texture filtering";
+  }
+  wf_->set_exec(1);
+  bind_sampler();
+  write_coordinates(0, {0x3f000000, 0x3f000000, 0});
+  for (const auto &[format, bits, expected] : {std::array<uint32_t, 3>{7, 0xffef, 0x3bff},
+                                               {8, 0x7ff7, 0x3bff},
+                                               {141, 0xffefff, 0x3bff},
+                                               {9, 0xffff, 0x7bff}}) {
+    SCOPED_TRACE(format);
+    bind_image({.pitch = 1, .rdna_format = format});
+    memory_.write32(kBase, bits);
+    cu_->l1_vector().invalidate_all();
+    l2_.invalidate_all();
+    ASSERT_TRUE(sample(SampleTestOperation::Zero, true));
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0) & 0xffffu, expected);
+    ASSERT_TRUE(sample(SampleTestOperation::Gather, true));
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), expected * 0x10001u);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 9, 0), expected * 0x10001u);
+  }
+}
+
+TEST_P(ImageSamplerControlTest, Bc1MipSampleReadsLastPartialBlock) {
+  if (!arch_is_rdna(arch())) {
+    GTEST_SKIP() << "RDNA BC1 format";
+  }
+  const bool gfx10 = arch() == rocjitsu::IsaFamily::Rdna1 || arch() == rocjitsu::IsaFamily::Rdna2;
+  wf_->set_exec(1);
+  const auto bind_bc1 = [&](uint32_t size) {
+    bind_image({.width = size,
+                .height = size,
+                .pitch = 1,
+                .mip_levels = 4,
+                .last_level = 3,
+                .rdna_format = gfx10 ? 169u : 109u});
+  };
+  bind_sampler({.mip = MipFilter::Point});
+  bind_bc1(12);
+  // Two smaller levels precede mip 1. Its 6x6 texels occupy 2x2 blocks.
+  const unsigned stride = arch() == rocjitsu::IsaFamily::Rdna4 ? 128 : 256;
+  const auto block = kBase + 2 * 256 + stride + 8;
+  memory_.write32(block, 0xf80007e0u);
+  memory_.write32(block + 4, 1u << 10); // Only texel (5,5) selects red.
+  const auto coord = std::bit_cast<uint32_t>(0.875f);
+  write_coordinates(0, {coord, coord, 0x3f800000u});
+  ASSERT_TRUE(sample(SampleTestOperation::Lod));
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0x3f800000u);
+
+  if (arch() == rocjitsu::IsaFamily::Rdna4) {
+    // VIMAGE loads and filtered VSAMPLE instructions use different address paths.
+    write_coordinates(0, {5, 5, 1});
+    cu_->write_vgpr(vb_ + 8, 0, 0);
+    auto inst = Decoder::create(arch())->decode_window(rdna4::build_vimage(
+        rdna4::kImageLoadMipVimage, {.dim = 1, .dmask = 1, .vdata = 8, .vaddr1 = 1, .vaddr2 = 2}));
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_TRUE(cu_->execute_instruction(inst.value().get(), *wf_).succeeded());
+    amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
+    ASSERT_EQ(pipeline.issue(inst.value().release(), *wf_), amdgpu::VmAccessOutcome::Complete);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0x3f800000u);
+  }
+
+  // Mip 1 of a 9x9 image exposes 4x4 texels but still allocates two block rows.
+  bind_bc1(9);
+  memory_.write32(kBase + 4 * 256, 0xf800u);
+  write_coordinates(0, {0, 0, 0});
+  cu_->write_vgpr(vb_ + 8, 0, 0);
+  ASSERT_TRUE(sample(SampleTestOperation::Lod));
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0x3f800000u);
+}
+
+TEST_P(ImageSamplerControlTest, Gfx10CompressedImageHasSubBlockMipLevels) {
+  if (arch() != rocjitsu::IsaFamily::Rdna1 && arch() != rocjitsu::IsaFamily::Rdna2) {
+    GTEST_SKIP() << "GFX10 block-compressed mip chain";
+  }
+  wf_->set_exec(1);
+  bind_image(
+      {.width = 4, .height = 4, .pitch = 1, .mip_levels = 3, .last_level = 2, .rdna_format = 169});
+  bind_sampler({.mip = MipFilter::Point});
+  // Both the 1x1 and 2x2 mips contain a complete BC1 block.
+  memory_.write32(kBase, 0xf800u);
+  memory_.write32(kBase + 256, 0x07e0u);
+  for (unsigned level : {1, 2}) {
+    write_coordinates(0, {0x3f000000, 0x3f000000, std::bit_cast<uint32_t>(float(level))});
+    ASSERT_TRUE(sample(SampleTestOperation::Lod));
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), level == 2 ? 0x3f800000u : 0u);
+  }
+}
+
+TEST_P(ImageSamplerControlTest, Gfx10IntegerCubeGathersDependOnStorageWidth) {
+  if (arch() != rocjitsu::IsaFamily::Rdna1 && arch() != rocjitsu::IsaFamily::Rdna2) {
+    GTEST_SKIP() << "GFX10 cube filtering";
+  }
+  dimension_override_ = amdgpu::kImageDimCube;
+  bind_sampler();
+  wf_->set_exec(1);
+  for (const auto &[format, texel, expected] :
+       {std::array<uint32_t, 3>{5, 127u, 42u}, {6, 0x81u, uint32_t(-43)}, {20, 127u, 0u}}) {
+    SCOPED_TRACE(format);
+    bind_image(
+        {.width = 4, .height = 4, .depth = 6, .type = amdgpu::kImageCube, .rdna_format = format});
+    memory_.write32(kBase, texel);
+    cu_->l1_vector().invalidate_all();
+    l2_.invalidate_all();
+    write_coordinates(0, {0x3f800000, 0x3f800000, 0u});
+    ASSERT_TRUE(sample(SampleTestOperation::Gather));
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 11, 0), expected);
+  }
+}
+
+TEST_P(ImageSamplerControlTest, Gfx10CubeCornerAssignsTheRemainderToTheCurrentFace) {
+  if (arch() != rocjitsu::IsaFamily::Rdna1 && arch() != rocjitsu::IsaFamily::Rdna2) {
+    GTEST_SKIP() << "GFX10 cube filtering";
+  }
+  dimension_override_ = amdgpu::kImageDimCube;
+  bind_sample_image({.width = 4, .height = 4, .depth = 6, .type = amdgpu::kImageCube});
+  bind_sampler({.linear_xy = true});
+  wf_->set_exec(1);
+  memory_.write32(kBase, 0x3f800000);
+  write_coordinates(0, {0x3f800000, 0x3f800000, 0});
+  ASSERT_TRUE(sample(SampleTestOperation::Zero));
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0x3eaaab00u);
+  ASSERT_TRUE(sample(SampleTestOperation::Gather));
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0u);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 9, 0), 0x3f800000u);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 10, 0), 0u);
+  EXPECT_EQ(cu_->read_vgpr(vb_ + 11, 0), 0x3eaaac00u);
+}
+
 TEST_P(ImageSamplerControlTest, Gfx10DepthComparisonFiltersPerTexel) {
   if (arch() != rocjitsu::IsaFamily::Rdna1 && arch() != rocjitsu::IsaFamily::Rdna2) {
     GTEST_SKIP() << "GFX10 MIMG";
@@ -12629,6 +13853,39 @@ TEST_P(ImageSamplerControlTest, Gfx10DepthComparisonFiltersPerTexel) {
   amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
   ASSERT_EQ(pipeline.issue(inst.release(), *wf_), amdgpu::VmAccessOutcome::Complete);
   EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), std::bit_cast<uint32_t>(0.5f));
+}
+
+TEST_P(ImageSamplerControlTest, Gfx10DepthTestQuantizesNormalizedReferences) {
+  if (arch() != rocjitsu::IsaFamily::Rdna1 && arch() != rocjitsu::IsaFamily::Rdna2) {
+    GTEST_SKIP() << "GFX10 depth comparison";
+  }
+  wf_->set_exec(1);
+  bind_sampler();
+  cu_->write_sgpr(sb_ + 8, cu_->read_sgpr(sb_ + 8) | (2u << 12)); // EQUAL
+  const auto words = sample_mimg_words<rdna1::MimgBuilderFields>(
+      rdna1::build_mimg, rdna1::kImageSampleCLzMimg, false, 8);
+  auto decoder = Decoder::create(arch());
+  amdgpu::GlobalMemPipeline pipeline(&cu_->l1_vector(), &l2_);
+  // 0.5 rounds to the even D16 or D24 storage code. NaN clamps to
+  // zero. D32 comparisons flush subnormals, and non-depth data reads zero.
+  for (const auto &[format, depth, reference, expected] :
+       {std::array<uint32_t, 4>{7, 0x8000, 0x3f000000, 0x3f800000},
+        {141, 0x800000, 0x3f000000, 0x3f800000},
+        {7, 0, 0x7fc00001, 0x3f800000},
+        {22, 1, 0, 0x3f800000},
+        {1, 0, 0, 0}}) {
+    SCOPED_TRACE(format);
+    bind_image({.pitch = 1, .rdna_format = format});
+    memory_.write32(kBase, depth);
+    cu_->l1_vector().invalidate_all();
+    l2_.invalidate_all();
+    write_coordinates(0, {reference, 0x3f000000, 0x3f000000});
+    auto decoded = decoder->decode_window(words);
+    ASSERT_TRUE(decoded.succeeded());
+    ASSERT_TRUE(cu_->execute_instruction(decoded.value().get(), *wf_).succeeded());
+    ASSERT_EQ(pipeline.issue(decoded.value().release(), *wf_), amdgpu::VmAccessOutcome::Complete);
+    EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), expected);
+  }
 }
 
 TEST_P(ImageSamplerControlTest, DerivativeMetadataUsesTwoCubeComponents) {

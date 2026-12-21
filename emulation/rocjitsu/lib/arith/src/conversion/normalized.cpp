@@ -15,6 +15,8 @@
 #include <stdint.h>
 
 namespace {
+enum class PackedHigh { Unsupported, Replicate, ZeroLow };
+
 // Convert one selected FP16/FP32 value to normalized signed/unsigned 16-bit bits, honoring
 // input flushing.
 template <bool Unsigned, bool Half>
@@ -51,7 +53,7 @@ uint16_t normalized(uint32_t raw, uint32_t mode, bool flush_input) {
 // Convert to normalized 16-bit values for the selected lanes. Reject invalid controls before
 // changing outputs.
 template <bool Unsigned, rocjitsu::arith::NormalizedForm Form, bool AcceptExact = false,
-          bool PackedHighD = false>
+          PackedHigh PackedHighD = PackedHigh::Unsupported>
 int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
             const uint32_t *b, bool preserve_half = true) {
   if (mode >> 32) {
@@ -63,12 +65,13 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, cons
   }
   constexpr bool unary = Form == rocjitsu::arith::NormalizedForm::Half;
   constexpr bool half = Form != rocjitsu::arith::NormalizedForm::PackedFloat;
-  const uint32_t known = RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A |
-                         RJ_INTERNAL_ARITH_ALU_CLAMP | (half ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0) |
-                         (unary ? RJ_INTERNAL_ARITH_ALU_HIGH_D | RJ_INTERNAL_ARITH_ALU_OMOD_MASK
-                                : RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_B |
-                                      (half ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0) |
-                                      (PackedHighD ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0));
+  const uint32_t known =
+      RJ_INTERNAL_ARITH_ALU_ABS_A | RJ_INTERNAL_ARITH_ALU_NEG_A | RJ_INTERNAL_ARITH_ALU_CLAMP |
+      (half ? RJ_INTERNAL_ARITH_ALU_HIGH_A : 0) |
+      (unary ? RJ_INTERNAL_ARITH_ALU_HIGH_D | RJ_INTERNAL_ARITH_ALU_OMOD_MASK
+             : RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_B |
+                   (half ? RJ_INTERNAL_ARITH_ALU_HIGH_B : 0) |
+                   (PackedHighD != PackedHigh::Unsupported ? RJ_INTERNAL_ARITH_ALU_HIGH_D : 0));
   if (int error = rocjitsu::arith::validate(flags, mode & ~known,
                                             RJ_INTERNAL_ARITH_FP_IEEE_MODE |
                                                 RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
@@ -89,9 +92,10 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, cons
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 
-  // Packed FP16 with OP_SEL[3] copies the converted first source to both halves.
+  // RDNA 3/4 packed FP16 with OP_SEL[3] copies the converted first source to both halves.
+  // RDNA 1/2 select the high half and clear the low half in the conversion kernel.
   // Apply this after DPP so both results see the same routed lane.
-  if constexpr (PackedHighD) {
+  if constexpr (PackedHighD == PackedHigh::Replicate) {
     static_assert(half && !unary);
     if (mode & RJ_INTERNAL_ARITH_ALU_HIGH_D) {
       constexpr uint64_t first =
@@ -123,6 +127,8 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, cons
     uint32_t low = normalized<Unsigned, half>(a[lane], mode, flush_input);
     if constexpr (unary) {
       result[lane] = preserve_half || shift ? (d[lane] & ~(65535u << shift)) | (low << shift) : low;
+    } else if (PackedHighD == PackedHigh::ZeroLow && shift) {
+      result[lane] = low << 16;
     } else {
       result[lane] =
           low | (uint32_t(normalized<Unsigned, half>(b[lane], mode >> 1, flush_input)) << 16);
@@ -139,7 +145,7 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, cons
 // Convert to normalized 16-bit values for Wave64. Reject invalid controls before changing
 // outputs.
 template <bool Unsigned, rocjitsu::arith::NormalizedForm Form, bool AcceptExact = false,
-          bool PackedHighD = false>
+          PackedHigh PackedHighD = PackedHigh::Unsupported>
 int convert_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
                    const uint32_t *a, const uint32_t *b, bool preserve_half = true) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
@@ -230,7 +236,7 @@ int rj_internal_arith_v_cvt_pk_norm_i16_f16_w32_gfx12(uint64_t flags, uint32_t e
                                                       uint64_t instruction_flags, uint32_t *d,
                                                       const uint32_t *a, const uint32_t *b,
                                                       [[maybe_unused]] uint32_t *excp_flag_user) {
-  return convert<false, rocjitsu::arith::NormalizedForm::PackedHalf, true, true>(
+  return convert<false, rocjitsu::arith::NormalizedForm::PackedHalf, true, PackedHigh::Replicate>(
       rocjitsu::arith::without_fp_status(flags), exec_mask, instruction_flags, d, a, b);
 }
 
@@ -241,7 +247,7 @@ int rj_internal_arith_v_cvt_pk_norm_u16_f16_w32_gfx12(uint64_t flags, uint32_t e
                                                       uint64_t instruction_flags, uint32_t *d,
                                                       const uint32_t *a, const uint32_t *b,
                                                       [[maybe_unused]] uint32_t *excp_flag_user) {
-  return convert<true, rocjitsu::arith::NormalizedForm::PackedHalf, true, true>(
+  return convert<true, rocjitsu::arith::NormalizedForm::PackedHalf, true, PackedHigh::Replicate>(
       rocjitsu::arith::without_fp_status(flags), exec_mask, instruction_flags, d, a, b);
 }
 
@@ -298,8 +304,9 @@ int rj_internal_arith_v_cvt_pk_norm_i16_f16_w64_gfx12(uint64_t flags, uint64_t e
                                                       uint64_t instruction_flags, uint32_t *d,
                                                       const uint32_t *a, const uint32_t *b,
                                                       [[maybe_unused]] uint32_t *excp_flag_user) {
-  return convert_wave64<false, rocjitsu::arith::NormalizedForm::PackedHalf, true, true>(
-      rocjitsu::arith::without_fp_status(flags), exec_mask, instruction_flags, d, a, b);
+  return convert_wave64<false, rocjitsu::arith::NormalizedForm::PackedHalf, true,
+                        PackedHigh::Replicate>(rocjitsu::arith::without_fp_status(flags), exec_mask,
+                                               instruction_flags, d, a, b);
 }
 
 // Convert F16 to U16 and pack results with packed elements for selected lanes.
@@ -309,8 +316,9 @@ int rj_internal_arith_v_cvt_pk_norm_u16_f16_w64_gfx12(uint64_t flags, uint64_t e
                                                       uint64_t instruction_flags, uint32_t *d,
                                                       const uint32_t *a, const uint32_t *b,
                                                       [[maybe_unused]] uint32_t *excp_flag_user) {
-  return convert_wave64<true, rocjitsu::arith::NormalizedForm::PackedHalf, true, true>(
-      rocjitsu::arith::without_fp_status(flags), exec_mask, instruction_flags, d, a, b);
+  return convert_wave64<true, rocjitsu::arith::NormalizedForm::PackedHalf, true,
+                        PackedHigh::Replicate>(rocjitsu::arith::without_fp_status(flags), exec_mask,
+                                               instruction_flags, d, a, b);
 }
 
 // Convert F16 to I16 for selected lanes.
@@ -347,7 +355,7 @@ int rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx12(uint64_t flags, uint64_t exec
 int rj_internal_arith_v_cvt_pk_norm_i16_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                                 uint32_t *d, const uint32_t *a, const uint32_t *b,
                                                 [[maybe_unused]] uint32_t *trapsts) {
-  return convert<false, rocjitsu::arith::NormalizedForm::PackedHalf, true, true>(
+  return convert<false, rocjitsu::arith::NormalizedForm::PackedHalf, true, PackedHigh::Replicate>(
       rocjitsu::arith::without_fp_status(flags), exec_mask, mode, d, a, b);
 }
 
@@ -357,8 +365,9 @@ int rj_internal_arith_v_cvt_pk_norm_i16_f16_w32(uint64_t flags, uint32_t exec_ma
 int rj_internal_arith_v_cvt_pk_norm_i16_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                                 uint32_t *d, const uint32_t *a, const uint32_t *b,
                                                 [[maybe_unused]] uint32_t *trapsts) {
-  return convert_wave64<false, rocjitsu::arith::NormalizedForm::PackedHalf, true, true>(
-      rocjitsu::arith::without_fp_status(flags), exec_mask, mode, d, a, b);
+  return convert_wave64<false, rocjitsu::arith::NormalizedForm::PackedHalf, true,
+                        PackedHigh::Replicate>(rocjitsu::arith::without_fp_status(flags), exec_mask,
+                                               mode, d, a, b);
 }
 
 // Convert F16 to U16 and pack results with packed elements for selected lanes.
@@ -367,7 +376,7 @@ int rj_internal_arith_v_cvt_pk_norm_i16_f16_w64(uint64_t flags, uint64_t exec_ma
 int rj_internal_arith_v_cvt_pk_norm_u16_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                                 uint32_t *d, const uint32_t *a, const uint32_t *b,
                                                 [[maybe_unused]] uint32_t *trapsts) {
-  return convert<true, rocjitsu::arith::NormalizedForm::PackedHalf, true, true>(
+  return convert<true, rocjitsu::arith::NormalizedForm::PackedHalf, true, PackedHigh::Replicate>(
       rocjitsu::arith::without_fp_status(flags), exec_mask, mode, d, a, b);
 }
 
@@ -377,8 +386,9 @@ int rj_internal_arith_v_cvt_pk_norm_u16_f16_w32(uint64_t flags, uint32_t exec_ma
 int rj_internal_arith_v_cvt_pk_norm_u16_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                                 uint32_t *d, const uint32_t *a, const uint32_t *b,
                                                 [[maybe_unused]] uint32_t *trapsts) {
-  return convert_wave64<true, rocjitsu::arith::NormalizedForm::PackedHalf, true, true>(
-      rocjitsu::arith::without_fp_status(flags), exec_mask, mode, d, a, b);
+  return convert_wave64<true, rocjitsu::arith::NormalizedForm::PackedHalf, true,
+                        PackedHigh::Replicate>(rocjitsu::arith::without_fp_status(flags), exec_mask,
+                                               mode, d, a, b);
 }
 
 // Convert with gfx942 low-half zero-extension and high-half preservation.
@@ -803,13 +813,13 @@ int rj_internal_arith_v_cvt_pk_norm_u16_f32_w64_gfx950(uint64_t flags, uint64_t 
                               instruction_flags, d, a, b, /*allow_mode3_clamp=*/true);
 }
 
-// RDNA1/2 (gfx1010/gfx1030) empirically match the RDNA3 packed normalized model, which is
-// status-silent.
+// GFX10 packed-half normalization with OP_SEL[3] puts the first result in the
+// high half and clears the low half. Both placements preserve FP status.
 int rj_internal_arith_v_cvt_pk_norm_i16_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                                       uint64_t instruction_flags, uint32_t *d,
                                                       const uint32_t *a, const uint32_t *b,
                                                       uint32_t *) {
-  return convert<false, rocjitsu::arith::NormalizedForm::PackedHalf, true>(
+  return convert<false, rocjitsu::arith::NormalizedForm::PackedHalf, true, PackedHigh::ZeroLow>(
       rocjitsu::arith::without_fp_status(flags), exec_mask, instruction_flags, d, a, b);
 }
 
@@ -817,15 +827,16 @@ int rj_internal_arith_v_cvt_pk_norm_i16_f16_w64_gfx10(uint64_t flags, uint64_t e
                                                       uint64_t instruction_flags, uint32_t *d,
                                                       const uint32_t *a, const uint32_t *b,
                                                       uint32_t *) {
-  return convert_wave64<false, rocjitsu::arith::NormalizedForm::PackedHalf, true>(
-      rocjitsu::arith::without_fp_status(flags), exec_mask, instruction_flags, d, a, b);
+  return convert_wave64<false, rocjitsu::arith::NormalizedForm::PackedHalf, true,
+                        PackedHigh::ZeroLow>(rocjitsu::arith::without_fp_status(flags), exec_mask,
+                                             instruction_flags, d, a, b);
 }
 
 int rj_internal_arith_v_cvt_pk_norm_u16_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                                       uint64_t instruction_flags, uint32_t *d,
                                                       const uint32_t *a, const uint32_t *b,
                                                       uint32_t *) {
-  return convert<true, rocjitsu::arith::NormalizedForm::PackedHalf, true>(
+  return convert<true, rocjitsu::arith::NormalizedForm::PackedHalf, true, PackedHigh::ZeroLow>(
       rocjitsu::arith::without_fp_status(flags), exec_mask, instruction_flags, d, a, b);
 }
 
@@ -833,8 +844,9 @@ int rj_internal_arith_v_cvt_pk_norm_u16_f16_w64_gfx10(uint64_t flags, uint64_t e
                                                       uint64_t instruction_flags, uint32_t *d,
                                                       const uint32_t *a, const uint32_t *b,
                                                       uint32_t *) {
-  return convert_wave64<true, rocjitsu::arith::NormalizedForm::PackedHalf, true>(
-      rocjitsu::arith::without_fp_status(flags), exec_mask, instruction_flags, d, a, b);
+  return convert_wave64<true, rocjitsu::arith::NormalizedForm::PackedHalf, true,
+                        PackedHigh::ZeroLow>(rocjitsu::arith::without_fp_status(flags), exec_mask,
+                                             instruction_flags, d, a, b);
 }
 
 int rj_internal_arith_v_cvt_pk_norm_i16_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,

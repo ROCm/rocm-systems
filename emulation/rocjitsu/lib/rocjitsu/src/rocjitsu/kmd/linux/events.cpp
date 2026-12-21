@@ -16,6 +16,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
+#include <format>
 #include <unistd.h>
 
 namespace rocjitsu {
