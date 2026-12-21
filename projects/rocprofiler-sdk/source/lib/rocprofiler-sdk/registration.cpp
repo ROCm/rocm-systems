@@ -81,7 +81,6 @@
 #include <rocprofiler-sdk/cxx/utility.hpp>
 
 #include <fmt/format.h>
-#include <fmt/ranges.h>
 
 #include <dlfcn.h>
 #include <link.h>
@@ -96,7 +95,6 @@
 #include <memory>
 #include <mutex>
 #include <random>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -1680,14 +1678,11 @@ rocprofiler_set_api_table(const char* name,
         // install queue interposition AFTER update_table so our wrappers
         // sit outermost in core_ and chain through the tracing functors
         {
-            using rocprofiler::hsa::queue_interposition::supports_queue_interposition;
             auto non_queue_interposition_contexts = rocprofiler::context::get_registered_contexts(
                 [](const rocprofiler::context::context* ctx) {
                     return (ctx->dispatch_counter_collection != nullptr ||
-                            ctx->dispatch_thread_trace != nullptr || ctx->dispatch_spm != nullptr ||
-                            // Use marker packets at startup. Late sampling must preserve
-                            // the inline wrappers used by existing queues.
-                            (ctx->pc_sampler != nullptr && !supports_queue_interposition()) ||
+                            ctx->dispatch_thread_trace != nullptr || ctx->pc_sampler != nullptr ||
+                            ctx->dispatch_spm != nullptr ||
                             ctx->is_tracing(ROCPROFILER_BUFFER_TRACING_HIP_GRAPH) ||
                             ctx->is_tracing(ROCPROFILER_CALLBACK_TRACING_KERNEL_REPLAY) ||
                             ctx->is_tracing(ROCPROFILER_CALLBACK_TRACING_HIP_EVENT) ||
@@ -1737,32 +1732,6 @@ rocprofiler_set_api_table(const char* name,
             // report the final decision on inline vs non-inline intercept
             ROCP_INFO << "[queue-interposition] ROCPROFILER_QUEUE_INTERPOSITION="
                       << (enable_queue_interposition ? "true" : "false");
-
-            // Late registration (e.g. rocprofiler_force_configure after HSA init): restore_table
-            // above already removed the inline wrappers and they are not reinstalled here, so
-            // dispatches are no longer intercepted on queues set up for inline intercept.
-            if(!enable_queue_interposition && !non_queue_interposition_contexts.empty() &&
-               supports_queue_interposition())
-            {
-                auto _names = std::set<std::string>{};
-                for(const auto* ctx : non_queue_interposition_contexts)
-                {
-                    auto _name = std::string{"<unknown>"};
-                    for(const auto& itr : *rocprofiler::registration::get_clients())
-                        if(itr && itr->internal_client_id.handle == ctx->client_idx)
-                            _name = itr->get_name();
-                    _names.emplace(std::move(_name));
-                }
-
-                ROCP_WARNING << fmt::format(
-                    "[queue-interposition] late tool registration switched kernel dispatch "
-                    "interception from inline to non-inline: {} context(s) from [{}] require "
-                    "non-inline intercept. Kernel dispatch records, counters, and PC samples may "
-                    "be incomplete from this point on. Register these tools before the GPU is "
-                    "first used to avoid this.",
-                    non_queue_interposition_contexts.size(),
-                    fmt::join(_names, ", "));
-            }
 
             // (eventually) we will want to always install the intercepts so that dynamic enablement
             // of inline intercept can occur when conditions allow.

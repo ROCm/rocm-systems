@@ -45,9 +45,10 @@ void check_fp8_narrow(Call call) {
                        (Stochastic ? RJ_INTERNAL_ARITH_CVT_BYTE_3
                                    : RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_B |
                                          RJ_INTERNAL_ARITH_ALU_HIGH_D);
+  modifiers |= RJ_INTERNAL_ARITH_ALU_CLAMP;
   if constexpr (Arch != 12) {
-    modifiers |= RJ_INTERNAL_ARITH_ALU_CLAMP | RJ_INTERNAL_ARITH_ALU_OMOD_MASK |
-                 RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_B;
+    modifiers |=
+        RJ_INTERNAL_ARITH_ALU_OMOD_MASK | RJ_INTERNAL_ARITH_ALU_ABS_B | RJ_INTERNAL_ARITH_ALU_NEG_B;
   }
   // gfx1250 strict modes refuse CLAMP; ClampRefusedInStrictModes covers it.
   constexpr uint64_t clamp_tested_separately = Arch == 1250 ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0;
@@ -656,6 +657,32 @@ TEST(ConversionCvtFp8NarrowGfx12, PackedStatusReadsEachHalf) {
                   RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(status, 0x80U | sample.causes);
       }
+    }
+  }
+}
+
+TEST(ConversionCvtFp8NarrowGfx12, ClampSuppressesCausesAndPreservesBytes) {
+  using namespace rocjitsu::arith::test;
+  for (auto call :
+       {rj_internal_arith_v_cvt_pk_fp8_f32_w32, rj_internal_arith_v_cvt_pk_bf8_f32_w32,
+        rj_internal_arith_v_cvt_sr_fp8_f32_w32, rj_internal_arith_v_cvt_sr_bf8_f32_w32}) {
+    for (uint64_t cpu : supported_cpu_levels()) {
+      Registers<4, 32> r;
+      r.v[0][0] = 0x7f800001;
+      r.v[0][1] = 1;
+      r.v[1][0] = 1;
+      r.v[1][1] = 0;
+      r.v[2][0] = r.v[3][0] = r.v[2][1] = r.v[3][1] = 0x12345678;
+      const auto flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      uint32_t status = 0;
+      ASSERT_EQ(call(flags, 3, 0, r.v[2], r.v[0], r.v[1], &status), RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 3u);
+      status = 0x80;
+      ASSERT_EQ(call(flags, 3, RJ_INTERNAL_ARITH_ALU_CLAMP, r.v[3], r.v[0], r.v[1], &status),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x80u);
+      EXPECT_EQ(r.v[2][0], r.v[3][0]);
+      EXPECT_EQ(r.v[2][1], r.v[3][1]);
     }
   }
 }
