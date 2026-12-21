@@ -1681,6 +1681,8 @@ install(
     PATTERN "*.hpp"
     PATTERN "*.cpp"
     PATTERN "*.py"
+    PATTERN "*.md"
+    PATTERN "*.txt"
     PATTERN "Makefile"
     PATTERN "workloads" EXCLUDE
 )
