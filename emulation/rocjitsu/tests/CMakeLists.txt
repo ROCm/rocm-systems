@@ -2056,6 +2056,7 @@ add_executable(
     race-detector/race_detector_tests.cpp
     race-detector/interval_set_tests.cpp
     race-detector/lds_flush_tests.cpp
+    race-detector/lds_footprint_cache_tests.cpp
     daemon_api_test.cpp
     matmul_test.cpp
     vector_add_test.cpp

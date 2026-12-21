@@ -444,7 +444,7 @@ private:
   void refreshStaleCoverage();
 
   struct LdsChunkCounts {
-    int bytes = 0;
+    int64_t bytes = 0;
     /// When bytes > 0, a nonnegative owner proves that every counted event
     /// is an ordinary LDS access from this wave. -1 makes no ownership claim.
     /// Removing events preserves a known owner; a mixed chunk stays
