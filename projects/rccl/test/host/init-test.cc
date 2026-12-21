@@ -14277,6 +14277,11 @@ struct XnicNet {
   ncclResult_t listenResult = ncclSuccess;
   ncclResult_t connectResult = ncclSuccess;
   bool connectNeverReady = false;                // connect keeps returning a NULL sendComm
+  ncclResult_t acceptResult = ncclSuccess;
+  ncclResult_t sendRegMrResult = ncclSuccess;    // regMr on the send comm
+  ncclResult_t recvRegMrResult = ncclSuccess;    // regMr on a recv comm
+  ncclResult_t isendResult = ncclSuccess;
+  ncclResult_t irecvResult = ncclSuccess;
   ncclResult_t sendTestResult = ncclSuccess;     // what test() returns for the send request
   ncclResult_t recvTestResult = ncclSuccess;     // what test() returns for recv requests
   int sendReq = 0, recvReq = 0;                  // addresses handed out as requests
@@ -14302,11 +14307,14 @@ ncclResult_t XnicConnect(void*, int, void*, void** sendComm, ncclNetDeviceHandle
   return ncclSuccess;
 }
 ncclResult_t XnicAccept(void*, void** recvComm, ncclNetDeviceHandle_t**) {
+  if (g_xnic.acceptResult != ncclSuccess) return g_xnic.acceptResult;
   g_xnic.recvComms++;
   *recvComm = &g_xnicRecvComm;
   return ncclSuccess;
 }
-ncclResult_t XnicRegMr(void*, void*, size_t, int, void** mhandle) {
+ncclResult_t XnicRegMr(void* comm, void*, size_t, int, void** mhandle) {
+  ncclResult_t r = comm == &g_xnicSendComm ? g_xnic.sendRegMrResult : g_xnic.recvRegMrResult;
+  if (r != ncclSuccess) return r;
   g_xnic.regs++;
   *mhandle = &g_xnic;
   return ncclSuccess;
@@ -14316,10 +14324,12 @@ ncclResult_t XnicDeregMr(void*, void*) {
   return ncclSuccess;
 }
 ncclResult_t XnicIsend(void*, void*, size_t, int, void*, void*, void** request) {
+  if (g_xnic.isendResult != ncclSuccess) return g_xnic.isendResult;
   *request = &g_xnic.sendReq;
   return ncclSuccess;
 }
 ncclResult_t XnicIrecv(void*, int, void**, size_t*, int*, void**, void**, void** request) {
+  if (g_xnic.irecvResult != ncclSuccess) return g_xnic.irecvResult;
   *request = &g_xnic.recvReq;
   return ncclSuccess;
 }
@@ -14535,12 +14545,51 @@ TEST_F(InitMicrotest, XnicProbe_ConnectError_SoftFail) {
 
 TEST_F(InitMicrotest, XnicProbe_AbortFlag_SoftFail) {
   XnicComm c;
+  c.timeoutMs = 60000;  // only the abort flag can end the connect loop in time
   c.Abort();
   g_xnic.connectNeverReady = true;
   int status = -1, failed = -2;
+  auto t0 = std::chrono::steady_clock::now();
   ASSERT_EQ(ncclSuccess, c.Probe(&status, &failed)) << c.log();
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::seconds(5));
   EXPECT_EQ(rcclXnicProbeSoftFail, status);
   ExpectXnicBalanced();
+}
+
+// Setup errors (not completion errors) are soft: they must not latch rail-only for the process.
+TEST_F(InitMicrotest, XnicProbe_SetupErrors_SoftFailAndEverythingClosed) {
+  struct Case {
+    const char* name;
+    ncclResult_t XnicNet::*knob;
+  };
+  for (Case k : {Case{"accept", &XnicNet::acceptResult}, Case{"send regMr", &XnicNet::sendRegMrResult},
+                 Case{"recv regMr", &XnicNet::recvRegMrResult}, Case{"isend", &XnicNet::isendResult},
+                 Case{"irecv", &XnicNet::irecvResult}}) {
+    XnicComm c;
+    c.timeoutMs = 60000;  // the error, not the deadline, must end the probe
+    g_xnic.*k.knob = ncclSystemError;
+    int status = -1, failed = -2;
+    auto t0 = std::chrono::steady_clock::now();
+    ASSERT_EQ(ncclSuccess, c.Probe(&status, &failed)) << k.name << "\n" << c.log();
+    EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::seconds(5)) << k.name;
+    EXPECT_EQ(rcclXnicProbeSoftFail, status) << k.name;
+    EXPECT_EQ(3, failed) << k.name;
+    EXPECT_EQ(g_xnic.listens, g_xnic.closeListens) << k.name;
+    EXPECT_EQ(g_xnic.sendComms, g_xnic.closeSends) << k.name;
+    EXPECT_EQ(g_xnic.recvComms, g_xnic.closeRecvs) << k.name;
+    EXPECT_EQ(g_xnic.regs, g_xnic.deregs) << k.name << ": every registered MR is deregistered";
+  }
+}
+
+TEST_F(InitMicrotest, XnicDecide_SetupError_DoesNotLatchRailOnly) {
+  XnicComm c;
+  g_xnic.recvRegMrResult = ncclSystemError;
+  bool crossNic = true, demoted = false;
+  ASSERT_EQ(ncclSuccess, c.Decide(&crossNic, &demoted)) << c.log();
+  EXPECT_FALSE(crossNic);
+  EXPECT_TRUE(demoted);
+  std::lock_guard<std::mutex> lock(rcclXnicProbeCacheMutex);
+  EXPECT_FALSE(rcclXnicProbeRailOnly);
 }
 
 TEST_F(InitMicrotest, XnicProbe_ListenFails_StillJoinsAgreement) {
