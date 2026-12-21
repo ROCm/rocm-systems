@@ -2460,7 +2460,9 @@ const RewritableCodeObject *Instrumentor::rewritable(TextEditError &error) {
     }
   }
   if (!rewritable_) {
-    error = {.code = TextEditErrorCode::InvalidImage,
+    error = {.code = *broken_assumption_ == ElfAssumption::ContainsCode
+                         ? TextEditErrorCode::NothingToRewrite
+                         : TextEditErrorCode::InvalidImage,
              .offset = 0,
              .message = std::string(elf_assumption_message(*broken_assumption_))};
     return nullptr;

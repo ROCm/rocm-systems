@@ -44,7 +44,9 @@ inline std::optional<ElfAssumption> broken_elf_assumption(const AmdGpuCodeObject
 inline void expect_elf_assumption_refusal(const std::optional<TextEditError> &error,
                                           ElfAssumption assumption) {
   ASSERT_TRUE(error.has_value());
-  EXPECT_EQ(error->code, TextEditErrorCode::InvalidImage);
+  EXPECT_EQ(error->code, assumption == ElfAssumption::ContainsCode
+                             ? TextEditErrorCode::NothingToRewrite
+                             : TextEditErrorCode::InvalidImage);
   EXPECT_EQ(error->message, elf_assumption_message(assumption));
 }
 

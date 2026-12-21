@@ -4,6 +4,7 @@
 #include "rocjitsu/code/patch/fault_injection/drop_barrier.h"
 
 #include "../../analysis/static_barrier_test_targets.h"
+#include "../../data_only_code_object.h"
 #include "../../dbi_test_util.h"
 #include "../../rewritable_test_util.h"
 #include "../replacement_test_util.h"
@@ -148,6 +149,21 @@ TEST_P(FaultDropBarrierFamily, SelectorUsesLogicalOrderExactPrecedenceAndImmutab
   EXPECT_EQ(emitted.value().image, repeated.value().image);
   EXPECT_TRUE(
       matches_drop_output(context, exact.value(), repeated.value().image, error).succeeded());
+}
+
+// An object with no code has nothing to mutate, which the refusal names apart from an unsupported
+// layout.
+TEST(FaultDropBarrier, RefusesAnObjectWithNoCodeAsNothingToRewrite) {
+  for (const bool empty_text : {true, false}) {
+    SCOPED_TRACE(empty_text ? "empty .text" : "no .text");
+    const std::vector<uint8_t> image =
+        test_support::make_data_only_code_object(EF_AMDGPU_MACH_AMDGCN_GFX1200, empty_text);
+    const FaultMutationContext context(image);
+    FaultMutationError error;
+    EXPECT_TRUE(context.source_facts("target", error).failed());
+    EXPECT_EQ(error.code, FaultMutationErrorCode::NothingToRewrite);
+    EXPECT_EQ(error.message, elf_assumption_message(ElfAssumption::ContainsCode));
+  }
 }
 
 TEST(FaultDropBarrier, SourceFactsDoNotRequireBarrierQualification) {

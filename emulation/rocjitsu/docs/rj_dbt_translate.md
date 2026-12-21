@@ -132,17 +132,30 @@ pipeline augmentations that are not selected through the rewrite registry, such
 as WMMA completion-wait insertion; those remain covered by their existing
 implementation-specific tests.
 
-Translation and final verification require exactly one `SHF_ALLOC |
-SHF_EXECINSTR` section, named `.text`, and every kernel entry inside it. Inputs
-with another allocated executable section, or with executable bytes only in a
-differently named section, fail closed instead of leaving an unaudited stream in
-the output object. Executable bytes outside `.text` that no kernel entry names
-are not detected, in a non-executable section or in none.
-An input with no `.text` at all is refused too; a data-only object keeps an
-empty `.text`. So is an input that is not a linked shared object
-(`ET_DYN`). Translation checks these and the other ELF layout
-assumptions in `dbi-design.md` with `RewritableCodeObject::verify()` before it
-examines any record.
+The verifier keeps its own layout rule for the final object: no section named
+`.text` and no allocated executable section, or exactly one allocated
+executable section, which is the one `.text`. A data-only input outside that
+rule is copied unchanged, but verification then rejects it: for example one
+that keeps an empty executable `.init`, or an empty non-executable `.text`
+that a linker script retained.
+
+For an input with code, translation and final verification require exactly
+one `SHF_ALLOC | SHF_EXECINSTR` section, named `.text`, and every kernel entry
+inside it. Inputs with another allocated executable section, or with executable
+bytes only in a differently named section, fail closed instead of leaving an
+unaudited stream in the output object. Executable bytes outside `.text` that no
+kernel entry names are not detected, in a non-executable section or in none.
+An input with no `.text` at all is refused too, unless it has no code. An
+object whose executable sections hold no bytes and that defines no
+`STT_OBJECT` kernel descriptor (a `.kd` of type `STT_AMDGPU_HSA_KERNEL` is not
+recognized) is data-only, with `.text` empty or, as lld `--gc-sections` leaves
+a module of device globals, absent. Same-target translation copies it
+unchanged with a `data-only` warning and checks nothing else about it: ROCr's
+loader applies its own checks, such as its relocation rules, to the unchanged
+bytes. Any other translation refuses it. An input with code that is not a
+linked shared object (`ET_DYN`) is refused. Translation checks these and the
+other ELF layout assumptions in `dbi-design.md` with
+`RewritableCodeObject::verify()` before it examines any record.
 
 Executable entries use the same preservation contract as translation and ELF
 patching: kernel descriptors, relocation-backed function tables, allocated
@@ -176,10 +189,11 @@ carry, such as one past the last LOAD, is left as it is instead of refusing the
 rewrite.
 
 An `ET_DYN` `SHT_RELA` section is malformed when its nonzero `sh_info` is out of
-range or names an `SHT_NULL` section. Translation refuses that section metadata,
-and `R_AMDGPU_NONE` in a target-less `RELA` section, before inspecting
-individual relocation records. The text-relocation compatibility checks
-therefore skip malformed sections; the earlier refusal owns the diagnostic.
+range or names an `SHT_NULL` section. For an input with code, translation
+refuses that section metadata, and `R_AMDGPU_NONE` in a target-less `RELA`
+section, before inspecting individual relocation records. The text-relocation
+compatibility checks therefore skip malformed sections; the earlier refusal owns
+the diagnostic.
 
 Relocation sections explicitly targeting non-allocated sections are likewise
 metadata and do not create executable entries. If a runtime-referenced source

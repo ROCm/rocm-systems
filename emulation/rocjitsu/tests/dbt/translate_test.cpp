@@ -11,6 +11,7 @@
 /// verify correctness on real DBT host GPUs.
 
 #include "../amdgpu_elf_test_support.h"
+#include "../data_only_code_object.h"
 #include "../elf_test_support.h"
 #include "../rewritable_test_util.h"
 #include "rocjitsu/code/amdgpu_code_object.h"
@@ -880,6 +881,43 @@ TEST(BinaryTranslatorE2E, EmptyTextSameArchIsSuccessfulNoOp) {
   EXPECT_EQ(warning->message,
             "code object has no executable sections, segments, or callable symbols; leaving "
             "unchanged");
+}
+
+// A module that holds only device globals has no code, with .text empty or, under lld
+// --gc-sections, absent. Same-target translation passes it through unchanged and says so.
+TEST(BinaryTranslatorE2E, PassesADataOnlyObjectThroughUnchanged) {
+  BinaryTranslatorOptions options;
+  options.input_revision = ProcessorRevision::Gfx1250B0;
+  options.output_revision = ProcessorRevision::Gfx1250A0;
+  options.verify_rewrite_discharge = true;
+  for (const bool empty_text : {true, false}) {
+    SCOPED_TRACE(empty_text ? "empty .text" : "no .text");
+    const std::vector<uint8_t> image =
+        test_support::make_data_only_code_object(EF_AMDGPU_MACH_AMDGCN_GFX1250, empty_text);
+    const AmdGpuCodeObject source(image.data(), image.size());
+    ASSERT_TRUE(source.is_valid());
+    EXPECT_EQ(test_support::broken_elf_assumption(source), ElfAssumption::ContainsCode);
+
+    BinaryTranslator same_target(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0,
+                                 options);
+    const auto result = same_target.translate(source);
+    EXPECT_TRUE(result.ok());
+    EXPECT_TRUE(result.dispatchable());
+    EXPECT_TRUE(result.rewrite_discharge_checked);
+    EXPECT_TRUE(result.rewrite_discharge_verified);
+    EXPECT_EQ(result.elf_bytes, image);
+    EXPECT_TRUE(std::ranges::any_of(result.diagnostics, [](const auto &diagnostic) {
+      return diagnostic.kind == DiagnosticKind::DataOnly &&
+             diagnostic.severity == DiagnosticSeverity::Warning;
+    }));
+
+    BinaryTranslator cross_target(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Rdna4);
+    const auto refused = cross_target.translate(source);
+    EXPECT_FALSE(refused.ok());
+    EXPECT_EQ(refused.elf_bytes, image);
+    EXPECT_TRUE(has_error_containing(refused, DiagnosticKind::ResourceLimit,
+                                     "does not expose a non-empty .text section"));
+  }
 }
 
 TEST(BinaryTranslatorE2E, RejectsUnsupportedCrossTargetCdna5TranslationInBothDirections) {

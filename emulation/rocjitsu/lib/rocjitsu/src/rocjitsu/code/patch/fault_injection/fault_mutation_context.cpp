@@ -225,7 +225,10 @@ Result FaultMutationContext::analyze() const {
   // allocated executable section. Check them before the first use of .text.
   ElfAssumption broken = ElfAssumption::OneExecutableText;
   if (RewritableCodeObject::verify(object, broken).failed()) {
-    return reject_fault_mutation(error, FaultMutationErrorCode::UnsupportedForm,
+    return reject_fault_mutation(error,
+                                 broken == ElfAssumption::ContainsCode
+                                     ? FaultMutationErrorCode::NothingToRewrite
+                                     : FaultMutationErrorCode::UnsupportedForm,
                                  std::string(elf_assumption_message(broken)));
   }
   const Section &text = *object.text_sections().front();

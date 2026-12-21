@@ -1417,10 +1417,52 @@ struct MovedStorage {
   });
 }
 
+// Whether @p obj has no code (ElfAssumption::ContainsCode). ROCr starts a kernel wherever a loaded
+// descriptor's entry points, whatever the section flags, so a descriptor is code. An unreadable
+// symbol table counts as code, so the checks that follow report it.
+[[nodiscard]] bool contains_no_code(const AmdGpuCodeObject &obj) {
+  if (!std::ranges::all_of(obj.allocated_executable_sections(),
+                           [](const Section *section) { return section->size() == 0; })) {
+    return false;
+  }
+  const std::span<const uint8_t> image(reinterpret_cast<const uint8_t *>(obj.image_data()),
+                                       obj.image_size());
+  if (image.size() < sizeof(Elf64_Ehdr)) {
+    return false;
+  }
+  Elf64_Ehdr header{};
+  std::memcpy(&header, image.data(), sizeof(header));
+  const std::optional<std::vector<Elf64_Shdr>> shdrs =
+      read_elf_table<Elf64_Shdr>(image, header.e_shoff, header.e_shnum, header.e_shentsize);
+  if (header.e_shentsize != sizeof(Elf64_Shdr) || !shdrs) {
+    return false;
+  }
+  for (const Elf64_Shdr &symtab : *shdrs) {
+    if (symtab.sh_type != SHT_SYMTAB && symtab.sh_type != SHT_DYNSYM) {
+      continue;
+    }
+    const std::optional<std::vector<Elf64_Sym>> symbols = read_elf_table<Elf64_Sym>(
+        image, symtab.sh_offset, symtab.sh_size / sizeof(Elf64_Sym), symtab.sh_entsize);
+    if (symtab.sh_entsize != sizeof(Elf64_Sym) || !symbols) {
+      return false;
+    }
+    const std::span<const char> strtab = symbol_string_table(image, *shdrs, symtab);
+    if (std::ranges::any_of(*symbols, [&](const Elf64_Sym &symbol) {
+          return symbol.st_shndx != SHN_UNDEF && declares_kernel_descriptor(symbol, strtab);
+        })) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // The first ElfAssumption @p obj does not satisfy.
 [[nodiscard]] std::optional<ElfAssumption> violated_elf_assumption(const AmdGpuCodeObject &obj) {
   if (!obj.is_valid()) {
     return ElfAssumption::WellFormedTables;
+  }
+  if (contains_no_code(obj)) {
+    return ElfAssumption::ContainsCode;
   }
   const std::vector<const Section *> &text = obj.text_sections();
   const std::vector<const Section *> &executable = obj.allocated_executable_sections();
@@ -1579,6 +1621,8 @@ struct MovedStorage {
 
 std::string_view elf_assumption_message(ElfAssumption assumption) {
   switch (assumption) {
+  case ElfAssumption::ContainsCode:
+    return "nothing to rewrite: the code object contains no code";
   case ElfAssumption::OneExecutableText:
     return "the code object does not have exactly one allocated executable section named .text";
   case ElfAssumption::WellFormedTables:

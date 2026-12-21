@@ -605,9 +605,12 @@ regardless of the caller's signal dispositions.
 
 Diagnostics go to stderr. Discovery, selection and mutation failures preserve
 the library's typed error as `code=NAME` before the explanatory message.
-The code names are `BadIdentity`, `UnsupportedTarget`, `UnsupportedForm`,
-`AmbiguousSelection`, `IncompleteSelection`, `InvalidParameters`,
-`ValidationFailure`, `NoCandidates` and `OrdinalOutOfRange`. Runners can classify
+The code names are `NothingToRewrite`, `BadIdentity`, `UnsupportedTarget`,
+`UnsupportedForm`, `AmbiguousSelection`, `IncompleteSelection`,
+`InvalidParameters`, `ValidationFailure`, `NoCandidates` and
+`OrdinalOutOfRange`. `NothingToRewrite` means the input holds no code: no
+allocated executable section holds bytes and no `STT_OBJECT` symbol defines a
+kernel descriptor, as in a module of device globals. Runners can classify
 these errors without matching the English message; argument/read diagnostics
 have no typed library code. Library error offsets do not encode whether a
 location is present, so those diagnostic prefixes omit the numeric field.

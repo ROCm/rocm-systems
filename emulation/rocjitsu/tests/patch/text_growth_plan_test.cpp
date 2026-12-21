@@ -1302,7 +1302,7 @@ TEST(ElfAssumptions, RefuseAnInvalidObject) {
   EXPECT_EQ(failed, ElfAssumption::WellFormedTables);
 }
 
-// .text may be empty, as in data-only objects, but must be the one executable section.
+// .text must be the one executable section; with no bytes in it the object has no code.
 TEST(ElfAssumptions, RequireOneExecutableSectionNamedText) {
   struct Case {
     std::string_view name;
@@ -1330,7 +1330,7 @@ TEST(ElfAssumptions, RequireOneExecutableSectionNamedText) {
   const std::array cases = {
       Case{"executable section below .text", below, ElfAssumption::OneExecutableText},
       Case{"executable section above .text", above, ElfAssumption::OneExecutableText},
-      Case{"empty .text", empty, std::nullopt},
+      Case{"empty .text", empty, ElfAssumption::ContainsCode},
       Case{"no .text", renamed, ElfAssumption::OneExecutableText},
   };
   for (const Case &test : cases) {
@@ -1339,6 +1339,108 @@ TEST(ElfAssumptions, RequireOneExecutableSectionNamedText) {
         broken_assumption(make_layout_elf(test.sections, storage_segments(), storage_symbols())),
         test.expected);
   }
+}
+
+// .text replaced by data at the same place, as when the linker drops an empty .text, or kept but
+// empty.
+constexpr SectionSpec kTextAsData = {.name = ".rodata",
+                                     .flags = SHF_ALLOC,
+                                     .vaddr = kTextVaddr,
+                                     .offset = kTextOffset,
+                                     .size = kTextSize,
+                                     .align = 4};
+constexpr SectionSpec kEmptyText = {.name = ".text",
+                                    .flags = SHF_ALLOC | SHF_EXECINSTR,
+                                    .vaddr = kTextVaddr,
+                                    .offset = kTextOffset,
+                                    .size = 0,
+                                    .align = 4};
+
+struct CodeFreeLayout {
+  SectionSpec text = kTextAsData;
+  uint32_t text_load_flags = kRead;
+  std::optional<SymbolSpec> symbol = std::nullopt;
+};
+
+// The default layout with no code, as in a module that holds only device globals: no bytes in an
+// executable section, no executable LOAD, and one loader relocation that stores a data address.
+std::vector<uint8_t> make_code_free_elf(const CodeFreeLayout &layout) {
+  std::vector<SectionSpec> sections = storage_sections();
+  sections[0] = layout.text;
+  const Elf64_Rela slot = relative64(kDataVaddr, kDataVaddr);
+  const std::span record(reinterpret_cast<const uint8_t *>(&slot), sizeof(slot));
+  // make_layout_elf() puts the symbol table right after the payload sections.
+  sections.push_back({.name = ".rela.dyn",
+                      .type = SHT_RELA,
+                      .flags = SHF_ALLOC,
+                      .vaddr = kRelocationsVaddr,
+                      .offset = kRelocationsVaddr,
+                      .size = record.size(),
+                      .align = 8,
+                      .link = static_cast<uint32_t>(sections.size() + 2),
+                      .entsize = sizeof(Elf64_Rela),
+                      .contents = record});
+  std::vector<SegmentSpec> segments = storage_segments();
+  segments[0].flags = layout.text_load_flags;
+  std::vector<SymbolSpec> symbols = storage_symbols();
+  if (layout.symbol) {
+    symbols.push_back(*layout.symbol);
+  }
+  return make_layout_elf(sections, segments, symbols);
+}
+
+// An object whose executable sections hold no bytes and that defines no kernel descriptor ROCr
+// loads has nothing to rewrite, whatever else it holds. ROCr starts a kernel wherever a loaded
+// descriptor's entry points, so a descriptor without executable .text is an unsupported layout.
+TEST(ElfAssumptions, ReportAnObjectWithNoCode) {
+  struct Case {
+    std::string_view name;
+    CodeFreeLayout layout;
+    ElfAssumption expected;
+  };
+  const auto descriptor = [](uint16_t section, uint8_t bind) {
+    return SymbolSpec{.section = section,
+                      .value = kDataVaddr,
+                      .name = "kernel.kd",
+                      .type = kElfSymbolTypeObject,
+                      .size = sizeof(amdhsa::kernel_descriptor_t),
+                      .bind = bind};
+  };
+  for (const SectionSpec &text : {kTextAsData, kEmptyText}) {
+    SCOPED_TRACE(text.name);
+    const std::array cases = {
+        Case{"data only", {.text = text}, ElfAssumption::ContainsCode},
+        Case{"executable LOAD",
+             {.text = text, .text_load_flags = kRead | PF_X},
+             ElfAssumption::ContainsCode},
+        Case{"function symbol",
+             {.text = text,
+              .symbol = SymbolSpec{.section = kDataIndex,
+                                   .value = kDataVaddr,
+                                   .type = kElfSymbolTypeFunc}},
+             ElfAssumption::ContainsCode},
+        Case{"local kernel descriptor symbol",
+             {.text = text, .symbol = descriptor(kDataIndex, kElfSymbolBindLocal)},
+             ElfAssumption::ContainsCode},
+        Case{"undefined kernel descriptor symbol",
+             {.text = text, .symbol = descriptor(SHN_UNDEF, kElfSymbolBindGlobal)},
+             ElfAssumption::ContainsCode},
+        // Without .text there is no executable section to hold the kernel; with an empty one the
+        // descriptor's entry is not in .text.
+        Case{"kernel descriptor",
+             {.text = text, .symbol = descriptor(kDataIndex, kElfSymbolBindGlobal)},
+             text.size == 0 ? ElfAssumption::ScannableKernelDescriptors
+                            : ElfAssumption::OneExecutableText},
+    };
+    for (const Case &test : cases) {
+      SCOPED_TRACE(test.name);
+      EXPECT_EQ(broken_assumption(make_code_free_elf(test.layout)), test.expected);
+    }
+  }
+  SectionSpec code = kText;
+  code.name = ".code";
+  EXPECT_EQ(broken_assumption(make_code_free_elf({.text = code})),
+            ElfAssumption::OneExecutableText);
 }
 
 // Every loader write lies in one allocated, non-executable section; a value it stores is neither

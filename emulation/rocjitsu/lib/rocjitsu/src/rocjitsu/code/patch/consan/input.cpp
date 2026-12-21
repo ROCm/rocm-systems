@@ -1358,7 +1358,10 @@ FailureOr<InputImage> InputImage::parse(std::span<const uint8_t> image, const Ta
   // readable relocation tables, and the rest. Check them before the object moves into the image.
   ElfAssumption broken = ElfAssumption::OneExecutableText;
   if (RewritableCodeObject::verify(object, broken).failed()) {
-    return reject(error, InputErrorCode::InvalidImage, std::string(elf_assumption_message(broken)));
+    return reject(error,
+                  broken == ElfAssumption::ContainsCode ? InputErrorCode::NothingToRewrite
+                                                        : InputErrorCode::InvalidImage,
+                  std::string(elf_assumption_message(broken)));
   }
   const Section &text = *object.text_sections().front();
   if (text.size() > limits.text_bytes) {

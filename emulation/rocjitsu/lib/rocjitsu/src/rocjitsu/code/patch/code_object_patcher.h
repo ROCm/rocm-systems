@@ -174,8 +174,14 @@ private:
 /// that grows or rearranges `.text` relies on them instead of checking each layout again. Each
 /// value names the readers that need it.
 enum class ElfAssumption {
+  /// The object contains code: an allocated executable section holds bytes, or an STT_OBJECT
+  /// symbol defines a kernel descriptor (declares_kernel_descriptor()); ROCr starts a kernel
+  /// wherever a descriptor's entry points. A `.kd` of type STT_AMDGPU_HSA_KERNEL, which ROCr also
+  /// loads, is not recognized. An object with neither has nothing to rewrite, verify() checks
+  /// nothing else, and each tool decides what to do with it.
+  ContainsCode,
   /// Exactly one section is named `.text`, exactly one allocated section is executable, and they
-  /// are the same section, which may be empty. Text growth moves every other allocated section
+  /// are the same section. Text growth moves every other allocated section
   /// above `.text` as data, so a branch into a second executable section would not follow it;
   /// DBT translates and checked edits decode `.text` only.
   OneExecutableText,

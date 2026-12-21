@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "../data_only_code_object.h"
 #include "../dbi_test_util.h"
 #include "../elf_test_support.h"
 #include "../rewritable_test_util.h"
@@ -214,6 +215,19 @@ void expect_loaded_prefix_relocation_policy(uint64_t bytes_before_text, bool ove
   }
   ASSERT_EQ(source.image_size(), pristine.size());
   EXPECT_EQ(std::memcmp(source.image_data(), pristine.data(), pristine.size()), 0);
+}
+
+// An object with no code has nothing to instrument, which the refusal names apart from a layout
+// the patcher cannot rewrite.
+TEST(BiEditSafety, RefusesAnObjectWithNoCodeAsNothingToRewrite) {
+  for (const bool empty_text : {true, false}) {
+    SCOPED_TRACE(empty_text ? "empty .text" : "no .text");
+    const std::vector<uint8_t> image =
+        test_support::make_data_only_code_object(EF_AMDGPU_MACH_AMDGCN_GFX1200, empty_text);
+    const AmdGpuCodeObject source(image.data(), image.size());
+    ASSERT_TRUE(source.is_valid());
+    ASSERT_NO_FATAL_FAILURE(expect_refused_at_admission(source, ElfAssumption::ContainsCode));
+  }
 }
 
 TEST(BiEditSafety, RejectsRelocationWriteStartingInLoadedPrefix) {

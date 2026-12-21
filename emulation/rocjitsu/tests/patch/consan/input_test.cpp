@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "../../data_only_code_object.h"
 #include "../../rewritable_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "target_fixture.h"
@@ -1379,6 +1380,24 @@ TEST(ConSanInput, Gfx1100UsesConcreteModelOnlyDecoder) {
   ASSERT_TRUE(decoded.succeeded());
   EXPECT_EQ(decoded.value()->mnemonic(), "s_nop");
   EXPECT_EQ(decoded.value()->execute, nullptr);
+}
+
+// An object with no code has nothing to instrument, which the refusal names apart from an invalid
+// image.
+TEST(ConSanInput, RefusesAnObjectWithNoCodeAsNothingToRewrite) {
+  for (const bool empty_text : {true, false}) {
+    SCOPED_TRACE(empty_text ? "empty .text" : "no .text");
+    const std::vector<uint8_t> image =
+        test_support::make_data_only_code_object(kTarget.elf_machine, empty_text);
+    InputError error;
+    EXPECT_TRUE(build_input_program(image, kTarget, "target", error).failed());
+    EXPECT_EQ(error.code, InputErrorCode::NothingToRewrite);
+    EXPECT_EQ(error.message, elf_assumption_message(ElfAssumption::ContainsCode));
+    InputError prepared;
+    EXPECT_TRUE(prepare_image_best_effort(image, kTarget, {}, prepared).failed());
+    EXPECT_EQ(prepared.code, InputErrorCode::NothingToRewrite);
+    EXPECT_EQ(prepared.message, elf_assumption_message(ElfAssumption::ContainsCode));
+  }
 }
 
 TEST(ConSanInput, Gfx1100RequiresConcreteIdentityBeforeImageValidation) {

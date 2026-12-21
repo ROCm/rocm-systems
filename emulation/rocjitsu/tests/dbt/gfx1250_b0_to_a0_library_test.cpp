@@ -4,6 +4,7 @@
 /// @file gfx1250_b0_to_a0_library_test.cpp
 /// @brief Tests the fixed-profile gfx1250 B0-to-A0 private shared-library interface.
 
+#include "../data_only_code_object.h"
 #include "../test_paths.h"
 #include "rocjitsu/code/dbt/gfx1250_b0_to_a0_diagnostics.h"
 #include "rocjitsu/code/dbt/gfx1250_b0_to_a0_library.h"
@@ -73,6 +74,61 @@ TEST(Gfx1250B0ToA0Library, InternalErrorsTakePrecedenceOverInputRejection) {
   }
   EXPECT_EQ(rocjitsu::gfx1250_b0_to_a0_translation_status({rejected}, true, false),
             ROCJITSU_STATUS_INVALID_CODE_OBJECT);
+}
+
+// The HotSwap hook loads what this returns, so a module that holds only device globals must come
+// back unchanged, with .text empty or, under lld --gc-sections, absent.
+TEST(Gfx1250B0ToA0Library, ReturnsADataOnlyObjectUnchangedWithAWarning) {
+  for (const bool empty_text : {true, false}) {
+    SCOPED_TRACE(empty_text ? "empty .text" : "no .text");
+    const std::vector<uint8_t> source = rocjitsu::test_support::make_data_only_code_object(
+        rocjitsu::EF_AMDGPU_MACH_AMDGCN_GFX1250, empty_text);
+    std::vector<uint8_t> output;
+    rocjitsu::Gfx1250B0ToA0TranslationInfo info{};
+    std::vector<CapturedDiagnostic> diagnostics;
+
+    EXPECT_EQ(rocjitsu::translate_gfx1250_b0_to_a0(source, output, info, capture_diagnostic,
+                                                   &diagnostics),
+              ROCJITSU_STATUS_SUCCESS);
+    EXPECT_EQ(output, source);
+    EXPECT_TRUE(std::ranges::any_of(diagnostics, [](const CapturedDiagnostic &item) {
+      return item.severity == "warning" && item.kind == "translator-data-only";
+    }));
+  }
+}
+
+// ROCr starts a kernel wherever its descriptor's entry points, whatever the section flags. A kernel
+// whose code sits in a non-executable section is an unsupported layout, not data to pass through.
+TEST(Gfx1250B0ToA0Library, RefusesAKernelWhoseCodeIsNotInAnExecutableSection) {
+  constexpr uint32_t kEndpgm = 0xBFB00000u;
+  const std::array<uint32_t, 1> text = {kEndpgm};
+  std::vector<uint8_t> source = rocjitsu::test_support::make_gfx1250_code_object(text);
+  // Rename .text and drop SHF_EXECINSTR, as `llvm-objcopy --rename-section .text=.payload,...,data`
+  // does; the executable LOAD and the descriptor still point at the same bytes. The descriptor is
+  // defined only in a dynamic symbol table, which ROCr reads too.
+  rocjitsu::Elf64_Ehdr header{};
+  std::memcpy(&header, source.data(), sizeof(header));
+  std::vector<rocjitsu::Elf64_Shdr> sections(header.e_shnum);
+  std::memcpy(sections.data(), source.data() + header.e_shoff,
+              sections.size() * sizeof(rocjitsu::Elf64_Shdr));
+  sections[1].sh_name = sections[2].sh_name;
+  sections[1].sh_flags = rocjitsu::SHF_ALLOC;
+  ASSERT_EQ(sections[3].sh_type, rocjitsu::SHT_SYMTAB);
+  sections[3].sh_type = rocjitsu::SHT_DYNSYM;
+  std::memcpy(source.data() + header.e_shoff, sections.data(),
+              sections.size() * sizeof(rocjitsu::Elf64_Shdr));
+  std::vector<uint8_t> output;
+  rocjitsu::Gfx1250B0ToA0TranslationInfo info{};
+  std::vector<CapturedDiagnostic> diagnostics;
+
+  EXPECT_EQ(
+      rocjitsu::translate_gfx1250_b0_to_a0(source, output, info, capture_diagnostic, &diagnostics),
+      ROCJITSU_STATUS_INVALID_CODE_OBJECT);
+  EXPECT_TRUE(output.empty());
+  EXPECT_TRUE(std::ranges::any_of(diagnostics, [](const CapturedDiagnostic &item) {
+    return item.severity == "error" &&
+           item.message.find("code object is not rewritable") != std::string::npos;
+  }));
 }
 
 TEST(Gfx1250B0ToA0Library, RejectsEmptyInputAndClearsOutputs) {
