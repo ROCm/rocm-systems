@@ -275,8 +275,10 @@ class ScopedAmdsmiInit {
 // nonzero location_id per node (a bdfid of 0 counts as unset), its render node, and an io_links
 // directory, which discovery requires even when the node has no links. As in sysfs, card<C> links
 // to the render node's directory, so a file written under either name is one file, and amd-smi
-// reads it through renderD<128 + C>. Call it before writing files under card<C>.
-void WriteGpuNode(FakeSysfsTree& tree, uint32_t node_idx, uint32_t card_idx, uint64_t gpu_id);
+// reads it through renderD<128 + C>. Call it before writing files under card<C>. A nonzero
+// hive_id puts the node in an XGMI hive.
+void WriteGpuNode(FakeSysfsTree& tree, uint32_t node_idx, uint32_t card_idx, uint64_t gpu_id,
+                  uint64_t hive_id = 0);
 
 // A CPU node: discovery reads its links like any other node's, so it needs an io_links directory.
 void WriteCpuNode(FakeSysfsTree& tree, uint32_t node_idx);

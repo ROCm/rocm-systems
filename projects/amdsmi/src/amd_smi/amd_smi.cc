@@ -5079,6 +5079,8 @@ amdsmi_status_t amdsmi_get_xgmi_info(amdsmi_processor_handle processor_handle,
   AMDSMI_CHECK_INIT();
 
   if (info == nullptr) return AMDSMI_STATUS_INVAL;
+  // Only xgmi_hive_id is populated; zero every byte so no field returns the caller's buffer.
+  std::memset(info, 0, sizeof(*info));
   return rsmi_wrapper(rsmi_dev_xgmi_hive_id_get, processor_handle, 0, &(info->xgmi_hive_id));
 }
 
