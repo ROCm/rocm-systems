@@ -22,16 +22,10 @@
 #include "utility.hpp"
 
 #include <algorithm>
-#include <timemory/backends/capability.hpp>
 #include <timemory/backends/dmp.hpp>
 #include <timemory/backends/mpi.hpp>
 #include <timemory/backends/process.hpp>
 #include <timemory/backends/threading.hpp>
-#include <timemory/components/papi/papi_common.hpp>
-#include <timemory/components/papi/papi_config.hpp>
-#include <timemory/components/papi/papi_vector.hpp>
-#include <timemory/components/papi/types.hpp>
-#include <timemory/components/roofline/types.hpp>
 #include <timemory/log/color.hpp>
 #include <timemory/log/logger.hpp>
 #include <timemory/manager.hpp>
@@ -66,7 +60,6 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
-#include <linux/capability.h>
 #include <memory>
 #include <numeric>
 #include <ostream>
@@ -1530,11 +1523,7 @@ configure_settings(bool _init)
     _add_advanced_category(env_vars::MEMORY_WIDTH);
     _add_advanced_category(env_vars::NETWORK_INTERFACE);
     _add_advanced_category(env_vars::NODE_COUNT);
-    _add_advanced_category(env_vars::PAPI_FAIL_ON_ERROR);
-    _add_advanced_category(env_vars::PAPI_OVERFLOW);
     _add_advanced_category(env_vars::PAPI_MULTIPLEXING_ENABLED);
-    _add_advanced_category(env_vars::PAPI_QUIET_MODE);
-    _add_advanced_category(env_vars::PAPI_THREADING);
     _add_advanced_category(env_vars::PRECISION);
     _add_advanced_category(env_vars::SCIENTIFIC);
     _add_advanced_category(env_vars::STRICT_CONFIG);
@@ -1559,89 +1548,7 @@ configure_settings(bool _init)
         setenv(env_vars::VERBOSE, "-1", 1);
     }
 
-#if defined(TIMEMORY_USE_PAPI)
-    int _paranoid = 2;
-    {
-        std::ifstream _fparanoid{ "/proc/sys/kernel/perf_event_paranoid" };
-        if(_fparanoid)
-        {
-            _fparanoid >> _paranoid;
-        }
-    }
-
-    // Capability numbers are stable kernel ABI, but CAP_* macros come from the host
-    // Name the PERFMON bit here to keep it visible even where those headers predate
-    // it
-    constexpr unsigned _cap_sys_admin_bit = CAP_SYS_ADMIN;
-    constexpr unsigned _cap_perfmon_bit   = 38;  // linux 5.8+
-
-    // CAP_PERFMON is the narrower grant; either one permits perf_event_open
-    const auto _cap_effective =
-        timemory::linux::capability::cap_read(process::get_id()).effective;
-    const bool _has_perf_cap = ((_cap_effective >> _cap_sys_admin_bit) & 1ULL) != 0 ||
-                               ((_cap_effective >> _cap_perfmon_bit) & 1ULL) != 0;
-
-    // The PAPI net component reads /proc/net/dev and does not use perf_event.
-    // Bypass the perf_event_paranoid gate when all PAPI events use the net:::
-    // prefix so NIC profiling works without requiring perf_event_paranoid <= 2.
-    if(_paranoid > 2 && !_has_perf_cap)
-    {
-        constexpr std::string_view k_papi_net_component_prefix = "net:::";
-        const auto papi_events = rocprofsys::delimit(_config->get_papi_events(), " ,\t;");
-        const bool all_events_network_related = std::ranges::all_of(
-            papi_events, [k_papi_net_component_prefix](const std::string& event) {
-                return event.starts_with(k_papi_net_component_prefix);
-            });
-        if(!all_events_network_related)
-        {
-            LOG_WARNING("/proc/sys/kernel/perf_event_paranoid has a value of {}. "
-                        "Disabling PAPI (requires a value <= 2, CAP_PERFMON, or "
-                        "CAP_SYS_ADMIN)",
-                        _paranoid);
-            LOG_WARNING("In order to enable PAPI support, run 'echo N | sudo tee "
-                        "/proc/sys/kernel/perf_event_paranoid' where N is <= 2, or "
-                        "grant the process CAP_PERFMON (or CAP_SYS_ADMIN)");
-            trait::runtime_enabled<comp::papi_config>::set(false);
-            trait::runtime_enabled<comp::papi_common<void>>::set(false);
-            trait::runtime_enabled<comp::papi_array_t>::set(false);
-            trait::runtime_enabled<comp::papi_vector>::set(false);
-            trait::runtime_enabled<comp::cpu_roofline_flops>::set(false);
-            trait::runtime_enabled<comp::cpu_roofline_dp_flops>::set(false);
-            trait::runtime_enabled<comp::cpu_roofline_sp_flops>::set(false);
-            _config->get_papi_events() = std::string{};
-        }
-        else if(!papi_events.empty())
-        {
-            LOG_DEBUG("perf_event_paranoid={} but all PAPI events use the net component "
-                      "(reads /proc/net/dev, no perf_event required). "
-                      "Proceeding with NIC profiling.",
-                      _paranoid);
-        }
-    }
-    else
-    {
-        auto const _papi_events = _config->find(std::string{ env_vars::PAPI_EVENTS });
-        _add_rocprofsys_category(_papi_events);
-        // Only enumerate PAPI events if the user has specified them
-        if(_papi_events->second->get_config_updated() ||
-           !_config->get_papi_events().empty())
-        {
-            std::vector<std::string> _papi_choices = {};
-            for(const auto& itr :
-                tim::papi::available_events_info({ "perf_event_uncore" }))
-            {
-                if(itr.available())
-                {
-                    _papi_choices.emplace_back(itr.symbol());
-                }
-            }
-            _papi_events->second->set_choices(_papi_choices);
-        }
-    }
-#else
-    _config->find(std::string{ env_vars::PAPI_EVENTS })->second->set_hidden(true);
-    _config->get_papi_quiet() = true;
-#endif
+    _add_rocprofsys_category(_config->find(std::string{ env_vars::PAPI_EVENTS }));
 
     install_strict_config_value_callbacks(_config);
     validate_environment_config_values(_config);
@@ -1820,14 +1727,6 @@ configure_settings(bool _init)
     {
         rocprofsys::set_env(std::string{ _dl_verbose->first }.c_str(),
                             _dl_verbose->second->as_string(), 0);
-    }
-
-    if(_config->get_papi_events().empty())
-    {
-        trait::runtime_enabled<comp::papi_config>::set(false);
-        trait::runtime_enabled<comp::papi_common<void>>::set(false);
-        trait::runtime_enabled<comp::papi_array_t>::set(false);
-        trait::runtime_enabled<comp::papi_vector>::set(false);
     }
 
     configure_mode_settings(_config);

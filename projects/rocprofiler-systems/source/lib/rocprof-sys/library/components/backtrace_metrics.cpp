@@ -18,13 +18,9 @@
 
 #include <fmt/format.h>
 #include <functional>
-#include <timemory/backends/papi.hpp>
 #include <timemory/backends/threading.hpp>
 #include <timemory/components/data_tracker/components.hpp>
 #include <timemory/components/macros.hpp>
-#include <timemory/components/papi/extern.hpp>
-#include <timemory/components/papi/papi_array.hpp>
-#include <timemory/components/papi/papi_vector.hpp>
 #include <timemory/components/rusage/components.hpp>
 #include <timemory/components/rusage/types.hpp>
 #include <timemory/components/trip_count/extern.hpp>
@@ -70,26 +66,11 @@ using namespace ::rocprofsys::tracing;
 
 namespace rocprofsys::component
 {
-using hw_counters               = backtrace_metrics::hw_counters;
 using signal_type_instances     = thread_data<std::set<int>, category::sampling>;
 using sampler_running_instances = thread_data<bool, category::sampling>;
-using papi_vector_instances     = thread_data<hw_counters, category::sampling>;
-using papi_label_instances = thread_data<std::vector<std::string>, category::sampling>;
 
 namespace
 {
-unique_ptr_t<std::vector<std::string>>&
-get_papi_labels(std::int64_t _tid)
-{
-    return papi_label_instances::instance(construct_on_thread{ _tid });
-}
-
-unique_ptr_t<hw_counters>&
-get_papi_vector(std::int64_t _tid)
-{
-    return papi_vector_instances::instance(construct_on_thread{ _tid });
-}
-
 unique_ptr_t<bool>&
 get_sampler_running(std::int64_t _tid)
 {
@@ -147,8 +128,6 @@ metadata_init_categories()
         trait::name<category::thread_context_switch>::value);
     trace_cache::get_metadata_registry().add_string(
         trait::name<category::thread_page_fault>::value);
-    trace_cache::get_metadata_registry().add_string(
-        trait::name<category::thread_hardware_counter>::value);
 
     _is_initialized = true;
 }
@@ -158,20 +137,9 @@ void
 apply_for_all_thread_names(std::int64_t                            _tid,
                            std::function<void(const std::string&)> _apply)
 {
-    if constexpr(std::is_same_v<Category, category::thread_hardware_counter>)
-    {
-        auto const _hw_cnt_labels = *get_papi_labels(_tid);
-        for(auto const& itr : _hw_cnt_labels)
-        {
-            _apply(hardware_counter_track_name(itr, _tid));
-        }
-    }
-    else
-    {
-        std::stringstream track_name_ss;
-        track_name_ss << trait::name<Category>::value << " [" << _tid << "]";
-        _apply(track_name_ss.str());
-    }
+    std::stringstream track_name_ss;
+    track_name_ss << trait::name<Category>::value << " [" << _tid << "]";
+    _apply(track_name_ss.str());
 }
 
 template <typename Category>
@@ -251,26 +219,9 @@ cache_backtrace_metrics_events(const std::uint32_t device_id, std::uint64_t time
             _track_name, _value, _system_tid });
     };
 
-    if constexpr(std::is_same_v<Category, category::thread_hardware_counter>)
-    {
-        const auto& hw_counters =
-            static_cast<backtrace_metrics::hw_counter_data_t>(value);
-
-        size_t idx = 0;
-        apply_for_all_thread_names<Category>(_tid, [&](const std::string& _track_name) {
-            if(idx < hw_counters.size())
-            {
-                insert_event_and_sample(_track_name.c_str(), hw_counters.at(idx));
-            }
-            ++idx;
-        });
-    }
-    else
-    {
-        apply_for_all_thread_names<Category>(_tid, [&](const std::string& _track_name) {
-            insert_event_and_sample(_track_name.c_str(), value);
-        });
-    }
+    apply_for_all_thread_names<Category>(_tid, [&](const std::string& _track_name) {
+        insert_event_and_sample(_track_name.c_str(), value);
+    });
 }
 }  // namespace
 
@@ -297,20 +248,6 @@ backtrace_metrics::sample(int)
     m_ctx_swch        = _cache.get_num_priority_context_switch() +
                  _cache.get_num_voluntary_context_switch();
     m_page_flt = _cache.get_num_major_page_faults() + _cache.get_num_minor_page_faults();
-
-    if constexpr(tim::trait::is_available<hw_counters>::value)
-    {
-        constexpr auto hw_counters_idx = tim::index_of<hw_counters, categories_t>::value;
-        constexpr auto hw_category_idx =
-            tim::index_of<category::thread_hardware_counter, categories_t>::value;
-
-        auto const _tid = threading::get_id();
-        if(m_valid.test(hw_category_idx) && m_valid.test(hw_counters_idx))
-        {
-            assert(get_papi_vector(_tid).get() != nullptr);
-            m_hw_counter = get_papi_vector(_tid)->record();
-        }
-    }
 }
 
 void
@@ -319,40 +256,19 @@ backtrace_metrics::configure(bool _setup, std::int64_t _tid)
     auto&      _running    = get_sampler_running(_tid);
     const bool _is_running = (!_running) ? false : *_running;
 
-    ensure_storage<comp::trip_count, sampling_wall_clock, sampling_cpu_clock, hw_counters,
+    ensure_storage<comp::trip_count, sampling_wall_clock, sampling_cpu_clock,
                    sampling_percent>{}();
 
     if(_setup && !_is_running)
     {
         (void) get_debug_sampling();  // make sure query in sampler does not allocate
         assert(_tid == threading::get_id());
-
-        if constexpr(tim::trait::is_available<hw_counters>::value)
-        {
-            LOG_DEBUG("HW COUNTER: starting...");
-            if(get_papi_vector(_tid))
-            {
-                get_papi_vector(_tid)->start();
-                *get_papi_labels(_tid) = get_papi_vector(_tid)->get_config()->labels;
-            }
-        }
     }
     else if(!_setup && _is_running)
     {
         LOG_DEBUG("Destroying sampler for thread {}...", _tid);
         *_running = false;
 
-        if constexpr(tim::trait::is_available<hw_counters>::value)
-        {
-            if(_tid == threading::get_id())
-            {
-                if(get_papi_vector(_tid))
-                {
-                    get_papi_vector(_tid)->stop();
-                }
-                LOG_DEBUG("HW COUNTER: stopped...");
-            }
-        }
         LOG_DEBUG("Sampler destroyed for thread {}...", _tid);
     }
 }
@@ -385,13 +301,6 @@ backtrace_metrics::init_cache(std::int64_t _tid, valid_array_t _valid)
         metadata_initialize_backtrace_metrics_pmc<category::thread_page_fault>(0, "",
                                                                                _tid);
     }
-    if(get_valid(type_list<hw_counters>{}, _valid) &&
-       get_valid(category::thread_hardware_counter{}, _valid))
-    {
-        metadata_init_tracks<category::thread_hardware_counter>(_tid);
-        metadata_initialize_backtrace_metrics_pmc<category::thread_hardware_counter>(
-            0, "", _tid);
-    }
 }
 
 backtrace_metrics&
@@ -417,14 +326,6 @@ backtrace_metrics::operator-=(const backtrace_metrics& _rhs)
     if(_lhs(category::thread_page_fault{}))
     {
         _lhs.m_page_flt -= _rhs.m_page_flt;
-    }
-
-    if(_lhs(type_list<hw_counters>{}) && _lhs(category::thread_hardware_counter{}))
-    {
-        for(size_t i = 0; i < _lhs.m_hw_counter.size(); ++i)
-        {
-            _lhs.m_hw_counter.at(i) -= _rhs.m_hw_counter.at(i);
-        }
     }
 
     return _lhs;
@@ -461,12 +362,6 @@ backtrace_metrics::cache_backtrace_data(std::int64_t _tid, std::uint64_t _ts) co
     {
         cache_backtrace_metrics_events<category::thread_page_fault, std::int64_t>(
             0, _ts, m_page_flt, _tid);
-    }
-    if(is_category_enabled(type_list<hw_counters>{}) &&
-       is_category_enabled(category::thread_hardware_counter{}))
-    {
-        cache_backtrace_metrics_events<category::thread_hardware_counter,
-                                       hw_counter_data_t>(0, _ts, m_hw_counter, _tid);
     }
 }
 }  // namespace rocprofsys::component
