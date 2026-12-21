@@ -1870,14 +1870,15 @@ class SetValueCommands:
                 self.logger.print_output()
                 # Exact apply instructions, now that the real pending_action is known.
                 # Human-readable only; JSON/CSV already carry pending_action for scripts.
-                if self.logger.is_human_readable_format():
-                    if pending_action == "DRIVER_RELOAD":
-                        print(
-                            "Reload the driver to apply this change:\n"
-                            "    sudo modprobe -r amdgpu && sudo modprobe amdgpu"
-                        )
-                    elif pending_action == "SYSTEM_REBOOT":
-                        print("Reboot the system to apply this change.")
+                # Only probe the output format when there's actually something to print --
+                # some lightweight test loggers only implement is_json_format()/is_csv_format().
+                if pending_action == "DRIVER_RELOAD" and self.logger.is_human_readable_format():
+                    print(
+                        "Reload the driver to apply this change:\n"
+                        "    sudo modprobe -r amdgpu && sudo modprobe amdgpu"
+                    )
+                elif pending_action == "SYSTEM_REBOOT" and self.logger.is_human_readable_format():
+                    print("Reboot the system to apply this change.")
                 self.logger.clear_multiple_devices_output()
                 return
             if isinstance(args.soc_pstate, int):
