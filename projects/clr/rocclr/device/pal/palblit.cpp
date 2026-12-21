@@ -505,15 +505,12 @@ bool DmaBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory& d
     return HostBlitManager::copyBufferRect(srcMemory, dstMemory, srcRect, dstRect, size, entire,
                                            copyMetadata);
   } else {
-    size_t srcOffset;
-    size_t dstOffset;
-
     uint bytesPerElement = 16;
     bool optimalElementSize = false;
     bool subWindowRectCopy = true;
 
-    srcOffset = srcRect.offset(0, 0, 0);
-    dstOffset = dstRect.offset(0, 0, 0);
+    const size_t srcOffset = srcRect.offset(0, 0, 0);
+    const size_t dstOffset = dstRect.offset(0, 0, 0);
 
     while (bytesPerElement >= 1) {
       if (((srcOffset % 4) == 0) && ((dstOffset % 4) == 0) && ((size[0] % bytesPerElement) == 0) &&
@@ -569,9 +566,14 @@ bool DmaBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory& d
         if (srcRect.rowPitch_ == size[0] && dstRect.rowPitch_ == size[0] &&
             srcRect.slicePitch_ == planeBytes && dstRect.slicePitch_ == planeBytes &&
             size[2] <= 0xffffffffu / planeBytes) {
-          return gpuMem(srcMemory).partialMemCopyTo(
-              gpu(), amd::Coord3D(srcOffset, 0, 0), amd::Coord3D(dstOffset, 0, 0),
-              amd::Coord3D(planeBytes * size[2], 0, 0), gpuMem(dstMemory));
+          const size_t bytes = planeBytes * size[2];
+          if (!gpuMem(srcMemory).partialMemCopyTo(
+                  gpu(), amd::Coord3D(srcOffset, 0, 0), amd::Coord3D(dstOffset, 0, 0),
+                  amd::Coord3D(bytes, 0, 0), gpuMem(dstMemory))) {
+            LogPrintfError("Deep linear copyBufferRect failed: bytes=%zu", bytes);
+            return false;
+          }
+          return true;
         }
         for (size_t z = 0; z < size[2];) {
           const size_t slices = std::min(maxSlices, size[2] - z);
@@ -589,11 +591,8 @@ bool DmaBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory& d
 
       for (size_t z = 0; z < size[2]; ++z) {
         for (size_t y = 0; y < size[1]; ++y) {
-          srcOffset = srcRect.offset(0, y, z);
-          dstOffset = dstRect.offset(0, y, z);
-
-          amd::Coord3D src(srcOffset, 0, 0);
-          amd::Coord3D dst(dstOffset, 0, 0);
+          amd::Coord3D src(srcRect.offset(0, y, z), 0, 0);
+          amd::Coord3D dst(dstRect.offset(0, y, z), 0, 0);
           amd::Coord3D copySize(size[0], 0, 0);
 
           // Copy data
