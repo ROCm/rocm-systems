@@ -3079,6 +3079,27 @@ get_sampling_cpus()
     return static_cast<tim::tsettings<std::string>&>(*_v->second).get();
 }
 
+std::vector<std::string>
+get_papi_events()
+{
+    const auto setting = get_config()->find(std::string{ env_vars::PAPI_EVENTS });
+    if(setting == get_config()->end())
+    {
+        return {};
+    }
+    return rocprofsys::delimit(
+        static_cast<tim::tsettings<std::string>&>(*setting->second).get(), ",; \t\n");
+}
+
+bool
+get_papi_multiplexing()
+{
+    const auto setting =
+        get_config()->find(std::string{ env_vars::PAPI_MULTIPLEXING_ENABLED });
+    return setting != get_config()->end() &&
+           static_cast<tim::tsettings<bool>&>(*setting->second).get();
+}
+
 std::string
 get_cpu_metrics()
 {

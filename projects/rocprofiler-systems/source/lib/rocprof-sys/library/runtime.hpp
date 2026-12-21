@@ -18,6 +18,10 @@
 #include "library/components/vaapi_gotcha.hpp"
 #include "library/thread_data.hpp"
 #include <cstdint>
+#if defined(ROCPROFSYS_USE_PAPI)
+#    include "backends/papi/wrapper.hpp"
+#    include "services/papi_counter/papi_service.hpp"
+#endif
 
 #include <timemory/backends/threading.hpp>
 
@@ -49,6 +53,16 @@ using thread_bundle_t = tim::lightweight_tuple<comp::wall_clock, comp::thread_cp
 #else
 using thread_bundle_t = tim::lightweight_tuple<comp::wall_clock, comp::thread_cpu_clock,
                                                comp::thread_cpu_util>;
+#endif
+
+#if defined(ROCPROFSYS_USE_PAPI)
+using cpu_hw_counter_service_t =
+    services::papi_counter::papi_service<backends::papi::wrapper>;
+
+// The one CPU HW counter service; null when no PAPI events are configured or PAPI failed
+// to initialize.
+std::shared_ptr<cpu_hw_counter_service_t>&
+get_cpu_hw_counter_service();
 #endif
 
 std::unique_ptr<main_bundle_t>&
