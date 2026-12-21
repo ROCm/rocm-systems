@@ -38,6 +38,7 @@ Prerequisites:
 - the HWS or MES scheduler: amdgpu.sched_policy=2 (no HWS) cannot reset
   queues, and every test FAILS on it as misconfigured;
 - amdgpu.gpu_recovery=-1 (default) or 1, amdgpu.halt_if_hws_hang=0;
+  KFDResetTest.KnobRecoveryDefault needs gpu_recovery=-1 exactly;
 - firmware with per-queue reset support for the per-queue reset tests
   (which also need GPU recovery enabled);
 - amdgpu.cwsr_enable=0 on the kernel command line for the *_NoCwsr tests
@@ -61,10 +62,37 @@ Profiles (always put an outer timeout around the run):
 
 or directly:
 
-  sudo env KFDTEST_RESET_LANE=1 timeout 30m ./kfdtest --node=<node> --gtest_filter='KFDReset*-*_HwsOnly*:*_NoCwsr*:*FullReset*'
+  sudo env KFDTEST_RESET_LANE=1 timeout 30m ./kfdtest --node=<node> --gtest_filter='KFDReset*-*_HwsOnly*:*_NoCwsr*:*FullReset*:*_Reload*'
 
-Today reset_hws selects the same tests as reset: its only extra test, the
-_HwsOnly one, is a full-reset test, and those are left out of every profile.
+reset_hws adds KFDResetTest.KnobHaltOnQueueReset_HwsOnly to the tests of
+reset; the other _HwsOnly tests do a full reset or need a module reload
+(*_Reload), and those are left out of every profile.
+
+KFDResetTest.KnobHaltOnQueueReset_HwsOnly sets amdgpu.halt_if_hws_hang=0x4 at
+runtime to check that the driver halts before resetting a hung queue, then sets
+it back to 0 and checks that the queue reset follows:
+- halt_if_hws_hang is an unsafe module parameter: writing it taints the kernel
+  ('U' in /proc/sys/kernel/tainted), which persists until the next reboot;
+- the test restores 0 when it ends, passes or fails, on exit(), after a watchdog
+  (60 s, or half of kernel.hung_task_timeout_secs if that is shorter), and on
+  SIGTERM (as sent by timeout), SIGINT, SIGHUP, SIGQUIT and the crash signals
+  (SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGFPE) delivered to kfdtest. timeout runs
+  kfdtest in its own process group, so a terminal Ctrl-C may not reach it: send
+  signals to the kfdtest process directly.
+  A restore on a signal or at exit prints "kfdtest: restored amdgpu.halt_if_hws_hang=0"
+  to stderr.
+  SIGKILL cannot be caught, so use timeout without a short -k (the default
+  SIGTERM is handled), and after a kfdtest killed with SIGKILL restore it by hand:
+    echo 0 | sudo tee /sys/module/amdgpu/parameters/halt_if_hws_hang
+  Every reset-lane test FAILS as misconfigured while it is not 0;
+- the test checks that a non-zero 0x4 halts before the per-queue reset. It fails
+  with "HIQ unmap timed out (fence timeout)" if the HIQ unmap itself times out
+  ("qcm fence wait loop timeout expired"), because the halt point under test was
+  never reached; that does not identify the driver type (a driver that treats
+  halt_if_hws_hang as on/off halts at the same point and passes). Proving that the
+  bitmask is selective needs a separate full-reset test (left as a follow-up);
+- loading amdgpu with gpu_recovery, debug_mask or reset_method set (all unsafe
+  module parameters) taints the kernel too.
 
 Full-reset tests (named *FullReset*) are not part of any profile. Run each in
 its own kfdtest invocation, on an otherwise idle box:
@@ -113,9 +141,63 @@ rebooted, which is why the outer timeout is mandatory.
 
 Naming: tests in this lane are named KFDReset*; add the suffix _HwsOnly to a
 test that needs the HWS scheduler and _NoCwsr to one that needs
-cwsr_enable=0, and include FullReset in the name of any test that does a
-full reset, so the profiles above pick them up correctly. A test that detects
+cwsr_enable=0, include FullReset in the name of any test that does a
+full reset, and end the name with _Reload if the test needs amdgpu loaded
+with module parameters that are fixed at load time (gpu_recovery and
+debug_mask are read-only, 0444; reset_method is 0644 but the test needs it set at load),
+so the profiles above pick them up correctly. *_Reload* tests are left out of
+every profile; run them by hand in a maintenance window, see "Module-parameter
+tests" below. A test that detects
 a state later tests must not run on, but that the kernel log does not show,
 calls MarkRunUntrustworthy("<reason>") from the parent (a child reports the
 condition to the parent over its ResetPeer). The GPU-free ResetLaneLogicTest.*
 tests check this logic and run in the default per-ASIC filters.
+
+Module-parameter tests (*_Reload) - maintenance window
+
+Some tests need amdgpu loaded with specific module parameters (gpu_recovery and
+debug_mask are read-only, 0444; reset_method is 0644 but must be set at load
+for these tests). Each such test checks the parameters it needs and
+FAILS with "reset lane misconfigured: requires amdgpu.<param>==<value>
+(currently <value>)" on a box that is not loaded that way, before it touches
+the device. Run them by hand, one test per kfdtest invocation, on an otherwise
+idle box whose amdgpu can be unloaded (no display or other DRM clients). Each
+run is one critical section under a lock shared with anything else that uses
+the GPU: reload amdgpu with the test's parameters, run the test, reload amdgpu
+with the defaults:
+
+  sudo flock /tmp/gpu.lock sh -c 'modprobe -r amdgpu && modprobe amdgpu <params> &&
+      env KFDTEST_RESET_LANE=1 timeout 30m ./kfdtest --node=<N> --gtest_filter=KFDResetTest.<test>;
+      rc=$?; modprobe -r amdgpu && modprobe amdgpu; exit $rc'
+
+The reload with the defaults runs whatever the test result, so the box leaves
+the window in its normal configuration, and the exit status is the test's.
+Use the same lock file for every run on that box.
+
+  Test (KFDResetTest.)                       <params>                         Also needs
+  KnobRecoveryOff_HwsOnly_Reload             gpu_recovery=0                   HWS
+  KnobRecoveryMode2FullReset_Reload          gpu_recovery=4 reset_method=-1   GFX 9.4.2 or later GFX9
+  KnobRingResetOffFullReset_HwsOnly_Reload   debug_mask=0x40                  HWS, per-queue reset
+                                                                              support
+
+KnobRecoveryOff_HwsOnly_Reload hangs a queue with GPU recovery disabled. It
+asserts only that nothing is reset (no queue or GPU reset message) and that the
+kernel log has no crash marker; the destroy result, the processes' events and
+exit, the bystander's progress and whether the device is still usable are
+logged. Its expected behaviour beyond that is to be confirmed by reviewers. The
+hung scheduler is not recovered, so the device is unusable until amdgpu is
+reloaded, which the window does.
+
+KnobRecoveryMode2FullReset_Reload forces a full reset and checks that it
+succeeds without a MODE1 reset. The MODE2 handler of these parts logs at debug
+level only, so the test cannot see MODE2 itself; it logs a "MODE2 reset" line if
+there is one. To get those messages into the log, enable amdgpu dynamic debug in
+the critical section, after loading amdgpu and before running the test (the
+test does not do it):
+
+  echo 'module amdgpu +p' > /sys/kernel/debug/dynamic_debug/control
+
+KnobRingResetOffFullReset_HwsOnly_Reload disables queue reset (debug_mask bit
+0x40) and checks that a hung queue makes the driver reset the whole GPU, with
+no per-queue reset. Like every full-reset test it must run in its own kfdtest
+invocation.
