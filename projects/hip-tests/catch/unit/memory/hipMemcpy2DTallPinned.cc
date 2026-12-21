@@ -35,7 +35,19 @@ __global__ void consumeRows(Rectangle src, unsigned* out, unsigned count) {
 
 HIP_TEST_CASE(Unit_hipMemcpy2DAsync_TallPinnedRows) {
   StreamGuard stream(Streams::withFlags, hipStreamNonBlocking);
+  const bool crossStream = GENERATE(false, true);
+  CAPTURE(crossStream);
+  StreamGuard other(Streams::withFlags, hipStreamNonBlocking);
+  const hipStream_t consumer = crossStream ? other.stream() : stream.stream();
   EventsGuard event(1);
+  // Exercise an intervening record on one stream and a real producer-to-consumer
+  // dependency across streams. The consumer must observe even the final partial tile.
+  auto handoff = [&] {
+    HIP_CHECK(hipEventRecord(event[0], stream.stream()));
+    if (crossStream) {
+      HIP_CHECK(hipStreamWaitEvent(consumer, event[0], 0));
+    }
+  };
   for (unsigned height : {16383u, 16384u, 16385u, 32767u}) {
     CAPTURE(height);
     const unsigned count = kWidth * height;
@@ -70,19 +82,19 @@ HIP_TEST_CASE(Unit_hipMemcpy2DAsync_TallPinnedRows) {
         HIP_CHECK(hipMemcpy2DAsync(rect.data, devicePitch, host.host_ptr() + kHostOffset, hostPitch,
                                    kWidth * sizeof(unsigned), height, hipMemcpyHostToDevice,
                                    stream.stream()));
-        HIP_CHECK(hipEventRecord(event[0], stream.stream()));
-        hipLaunchKernelGGL(consumeRows, blocks, 256, 0, stream.stream(), rect, output.ptr(), count);
+        handoff();
+        hipLaunchKernelGGL(consumeRows, blocks, 256, 0, consumer, rect, output.ptr(), count);
         HIP_CHECK(hipGetLastError());
       } else {
         std::fill_n(host.host_ptr(), hostSize, 0xadadadadu);
         hipLaunchKernelGGL(produceRows, blocks, 256, 0, stream.stream(), rect, count);
         HIP_CHECK(hipGetLastError());
-        HIP_CHECK(hipEventRecord(event[0], stream.stream()));
+        handoff();
         HIP_CHECK(hipMemcpy2DAsync(host.host_ptr() + kHostOffset, hostPitch, rect.data, devicePitch,
                                    kWidth * sizeof(unsigned), height, hipMemcpyDeviceToHost,
-                                   stream.stream()));
+                                   consumer));
       }
-      HIP_CHECK(hipStreamSynchronize(stream.stream()));
+      HIP_CHECK(hipStreamSynchronize(consumer));
 
       // Check both allocations including the prefix, row padding and final guard.
       CHECK(std::equal(expectedHost.begin(), expectedHost.end(), host.host_ptr()));

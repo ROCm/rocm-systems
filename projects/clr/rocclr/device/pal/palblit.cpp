@@ -561,7 +561,10 @@ bool DmaBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory& d
         const amd::Coord3D dst(dstRect.offset(0, row, 0), dstRect.rowPitch_, dstRect.rowPitch_ * rows);
         if (!gpuMem(srcMemory).partialMemCopyTo(gpu(), src, dst, amd::Coord3D(size[0], rows, 1),
                                                 gpuMem(dstMemory), true, false, tileBytes)) {
-          LogError("Tiled copyBufferRect failed!");
+          // Earlier tiles may already have been submitted.
+          LogPrintfError("Tiled copyBufferRect failed: row=%zu rows=%zu width=%zu "
+                         "srcPitch=%zu dstPitch=%zu tileBytes=%u",
+                         row, rows, size[0], srcRect.rowPitch_, dstRect.rowPitch_, tileBytes);
           return false;
         }
         row += rows;
