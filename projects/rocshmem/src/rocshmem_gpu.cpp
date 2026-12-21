@@ -1258,13 +1258,19 @@ __device__ int rocshmem_wg_ctx_create(long options, rocshmem_ctx_t* ctx) {
     }
   }
   __syncthreads();
-  return result == true ? 0 : -1;
+  // Only thread 0 created the context; *ctx is shared by the work-group (see
+  // docs/api/ctx.rst), so every thread reads the outcome back from it.
+  return *ctx != ROCSHMEM_CTX_INVALID ? 0 : -1;
 }
 
 __device__ int rocshmem_wg_team_create_ctx(rocshmem_team_t team, long options,
                                            rocshmem_ctx_t* ctx) {
   LOGD_API("device::wg_team_create_ctx (team=%zd, options=%ld)", (intptr_t)team, options);
-  if (team == ROCSHMEM_TEAM_INVALID) {
+  // Uniform by API contract (see wave_uniform): the early return is ahead of a barrier.
+  if (wave_uniform(team == ROCSHMEM_TEAM_INVALID)) {
+    if (get_flat_block_id() == 0) {
+      *ctx = ROCSHMEM_CTX_INVALID;
+    }
     return -1;
   }
 
@@ -1279,8 +1285,9 @@ __device__ int rocshmem_wg_team_create_ctx(rocshmem_team_t team, long options,
     }
   }
   __syncthreads();
-
-  return result == true ? 0 : -1;
+  // Only thread 0 created the context; *ctx is shared by the work-group (see
+  // docs/api/ctx.rst), so every thread reads the outcome back from it.
+  return *ctx != ROCSHMEM_CTX_INVALID ? 0 : -1;
 }
 
 __device__ void rocshmem_wg_ctx_destroy([[maybe_unused]] rocshmem_ctx_t* ctx) {
