@@ -419,4 +419,4 @@ module:
     disabled:
       targets: [nvidia_linux, nvidia_windows]
       reason: "AIRUNTIME-2744 - compiled-in kernel path; fixture/build support is amd-only; needs to be re-triaged."
-    tags: [load]
+    tags: [load, multigpu]
