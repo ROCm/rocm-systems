@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 662 | 662 | 0 |
-| **total** | **662** | **662** | **0** |
+| `contract` | 665 | 665 | 0 |
+| **total** | **665** | **665** | **0** |
 
 ## Tier: `contract`
 
@@ -830,10 +830,12 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_MemBatchCopy_HipMemcpyBatchAsync_TwoOps_RoundTripBytes` | hipMemcpyBatchAsync | a two-op batch delivers each source to its matching destination after synchronize (or reports unsupported) |
 | `Contract_MemBatchCopy_HipMemcpyBatchAsync_WithAttributes_RoundTripBytes` | hipMemcpyBatchAsync | a per-copy attribute (access order, location hints) does not change the copied bytes (or reports unsupported) |
 
-### `mem_batch_copy_3d` (4 cases)
+### `mem_batch_copy_3d` (6 cases)
 
 | Case | API | Asserts |
 |---|---|---|
+| `Contract_MemBatchCopy3D_HipMemcpy3DBatchAsync_CapturingStream_RecordsMemcpyNodePerOpAfterPriorWork` | hipMemcpy3DBatchAsync | on a capturing stream each operation is recorded as a memcpy node that depends on the work captured before the call |
+| `Contract_MemBatchCopy3D_HipMemcpy3DBatchAsync_DuringApiCallOnCapturingStream_ReturnsCaptureUnsupportedAndInvalidates` | hipMemcpy3DBatchAsync | a DuringApiCall operation on a capturing stream returns hipErrorStreamCaptureUnsupported and invalidates the capture |
 | `Contract_MemBatchCopy3D_HipMemcpy3DBatchAsync_HostDeviceHostRoundTrip_IsVisibleAfterSync` | hipMemcpy3DBatchAsync | a batch of ordered host->device->host pointer copies round-trips bytes after stream sync |
 | `Contract_MemBatchCopy3D_HipMemcpy3DBatchAsync_NonZeroFlags_IsRejected` | hipMemcpy3DBatchAsync | a non-zero value in the reserved flags parameter is rejected even with a valid op list |
 | `Contract_MemBatchCopy3D_HipMemcpy3DBatchAsync_NullOpList_IsRejected` | hipMemcpy3DBatchAsync | a positive op count with a null operation list is rejected with a non-success status |
