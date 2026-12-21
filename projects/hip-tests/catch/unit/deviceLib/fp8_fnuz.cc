@@ -6,6 +6,7 @@
 
 #include <hip_test_common.hh>
 #include <hip/hip_fp8.h>
+#include "fp8_pair_order.hh"
 
 #include <type_traits>
 #include <vector>
@@ -332,6 +333,7 @@ HIP_TEST_CASE(Unit_fp8x4_fnuz_split_compare) {
   cpu_result.reserve(result.size());
 
   SECTION("e4m3_fnuz") {
+    checkDevicePairOrder<__hip_fp8x4_e4m3_fnuz, __hip_fp8x2_e4m3_fnuz>();
     for (const auto& num : numbers) {
       __hip_fp8_e4m3_fnuz t_a(num.x);
       __hip_fp8_e4m3_fnuz t_b(num.y);
@@ -347,6 +349,7 @@ HIP_TEST_CASE(Unit_fp8x4_fnuz_split_compare) {
   }
 
   SECTION("e5m2_fnuz") {
+    checkDevicePairOrder<__hip_fp8x4_e5m2_fnuz, __hip_fp8x2_e5m2_fnuz>();
     for (const auto& num : numbers) {
       __hip_fp8_e5m2_fnuz t_a(num.x);
       __hip_fp8_e5m2_fnuz t_b(num.y);
