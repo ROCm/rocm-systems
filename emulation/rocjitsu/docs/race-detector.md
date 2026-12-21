@@ -333,9 +333,71 @@ Enable LDS write-after-write checking with:
 { "wait_checking": "on", "require_all_plugins": true, "plugins": { "race": { "lds_waw": true } } }
 ```
 
-LDS read-after-write and write-after-read checks and register race checks
-remain enabled regardless of this option. The detector continues tracking
-LDS writes for those checks.
+The `lds_waw` option also controls write-after-write reports in the
+[LDS flush check](#lds-flush-reporting). LDS read-after-write and
+write-after-read checks and register race checks remain enabled regardless of
+this option. The detector continues tracking LDS writes for those checks.
+
+## LDS flush reporting
+
+gfx1250 requires an LDS flush between a DS or FLAT store to LDS and a later
+tensor, asynchronous or cluster access to LDS. LLVM inserts the flush before
+each such access under the subtarget feature
+`needs-lds-flush-for-async-lds-access`
+([llvm/llvm-project#250834](https://github.com/llvm/llvm-project/pull/250834)).
+LLVM emits the flush as a `ds_or_b32` of zero from lanes 0 to 5 to one dword,
+followed by `s_wait_dscnt 0`. The plugin recognizes the OR and tracks its
+completion separately. It does not add up active lanes across instructions,
+even when all the ORs target the same dword. An OR from other lanes, an OR of
+a nonzero value or a FLAT atomic counts as a write, not a flush.
+
+With `lds_flush` enabled, the plugin reports a tensor or asynchronous store
+from LDS to global memory if it reads bytes written by a DS or FLAT instruction
+without an intervening flush. To also check loads from global memory into LDS,
+enable `lds_waw`: these loads overwrite the earlier write's bytes. Neither
+option enables the other. In both modes, only DS and FLAT writes are tracked
+as earlier writes. For example, the check does not cover a tensor load into
+LDS followed by a tensor store from the same bytes.
+
+Within a wave, the check considers writes issued before the copy. A write by
+another wave must be ordered before the copy by a barrier or an LDS barrier
+cell. Otherwise the two accesses race.
+
+A flush by the writing wave is ordered after the wave's earlier
+writes; a flush by another wave needs a barrier or barrier cell between the
+write and the flush. A flush is ordered before a copy by the flushing wave once
+a DS wait completes it, and before a copy by another wave once a barrier or
+barrier cell orders it. A byte that a later write of the same wave overwrites is
+checked only against the later write.
+
+Suppose a barrier orders a DS store before a tensor store from the same bytes,
+but a second DS store to those bytes races with the tensor store. The race is
+present in either execution order. If the emulator issues the tensor store
+first, it can also report a missing flush for the first DS store. If it issues
+the second DS store first, that store has replaced the first in the tracker.
+For a tensor load into LDS instead, both the write-after-write race and the
+missing-flush check require `lds_waw`.
+
+The check applies only to the issuing workgroup's LDS on CDNA 5, not to a
+peer workgroup's LDS targeted by a cluster multicast. Both options are off
+by default. To check both directions:
+
+```json
+{ "wait_checking": "on", "require_all_plugins": true, "plugins": { "race": { "lds_flush": true, "lds_waw": true } } }
+```
+
+Each finding is a `MISSING_FLUSH` block ending with `END_MISSING_FLUSH`. Its
+header gives the copy's `pc` and `offset` from the kernel entry, the write's
+`writer_wave`, `writer_pc` and `writer_offset`, and `bytes`, the lowest range of
+bytes shared by the copy and the write. The plugin reports each pair of copy and
+write instructions once per dispatch. Its summary counts the blocks.
+
+The race checks treat a flush's `ds_or_b32` as an atomic update of LDS, whether
+or not `lds_flush` is enabled. A copy that accesses the flush's dword and is not
+ordered after the flush is reported as a `RACE` with the flush. The race checks
+report an LDS race only if neither of its PCs has been reported in the dispatch.
+After a copy's race with a flush, a later race of the copy with an unordered
+store to other bytes is therefore not reported.
 
 ## What this plugin detects
 
@@ -949,6 +1011,7 @@ race_detector/
     ├── wave_race_state.h/.cpp  per-wave LDS events and wait-counter resolution
     ├── event_registry.h      append-only event store with prefix trimming
     ├── interval_set.h        half-open byte range tracking for LDS
+    ├── lds_flush.h           LDS writes awaiting a flush before a copy (gfx1250)
     ├── types.h               core enum types and structs
     ├── common_register.h     memory event types and ordering
     └── dim3d.h               3D coordinate helpers
@@ -968,8 +1031,11 @@ Tests are part of the rocjitsu test suite (`emulation/rocjitsu/tests/`):
 - `race_detector_counter_capacity_tests.cpp` — counter-capacity backpressure,
   for the combined counters before GFX12 and the gfx1250 split counters.
 - `interval_set_tests.cpp` — unit tests for `IntervalSet`.
+- `lds_flush_tests.cpp` — unit tests for `LdsFlushTracker`: which writes and
+  flushes it retains, and the number of calls to its `OrderedBefore` function.
 - `execution_plugin_race_test.cpp` — drives the plugin's hooks, including
-  tensor DMA transfers, async copies and LDS barrier cells on gfx1250.
+  tensor DMA transfers, async copies, LDS barrier cells and the LDS flush check
+  on gfx1250.
 - `wait_hazard_test.cpp` — wait/readiness tests shared with the core checker.
 - The `race` suite in
   [ROCm/rocjitsu-test-corpus](https://github.com/ROCm/rocjitsu-test-corpus)

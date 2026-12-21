@@ -363,62 +363,6 @@ int copy_resident_pages_to_backing(void *va, size_t length, int backing_fd) {
   return -error;
 }
 
-// Inspect one VMA under the host mapping lock.
-bool query_mapping(ProcReader maps, uintptr_t address, procmap_query &vma) {
-  vma = {};
-  vma.size = sizeof(vma);
-  vma.query_addr = address;
-  if (maps.invoke(SYS_ioctl, PROCMAP_QUERY, &vma) == 0)
-    return vma.vma_start <= address && address < vma.vma_end;
-  if (errno != ENOTTY && errno != EINVAL)
-    return false;
-  // Only the numeric prefix matters on kernels without PROCMAP_QUERY.
-  char bytes[4096], line[160];
-  size_t used = 0;
-  off_t position = 0;
-  for (;;) {
-    const long n = maps.invoke(SYS_pread64, bytes, sizeof(bytes), position);
-    if (n < 0 && errno == EINTR)
-      continue;
-    if (n <= 0)
-      return false;
-    position += n;
-    for (long i = 0; i < n; ++i) {
-      if (bytes[i] != '\n') {
-        if (used + 1 < sizeof(line))
-          line[used++] = bytes[i];
-        continue;
-      }
-      line[used] = 0;
-      used = 0;
-      unsigned long long begin, end, offset, inode;
-      unsigned major, minor;
-      char perms[5]{};
-      if (std::sscanf(line, "%llx-%llx %4s %llx %x:%x %llu", &begin, &end, perms, &offset, &major,
-                      &minor, &inode) != 7)
-        return false;
-      if (begin <= address && address < end) {
-        vma.vma_start = begin;
-        vma.vma_end = end;
-        vma.vma_offset = offset;
-        vma.dev_major = major;
-        vma.dev_minor = minor;
-        vma.inode = inode;
-        vma.vma_flags = 0;
-        if (perms[0] == 'r')
-          vma.vma_flags |= PROCMAP_QUERY_VMA_READABLE;
-        if (perms[1] == 'w')
-          vma.vma_flags |= PROCMAP_QUERY_VMA_WRITABLE;
-        if (perms[2] == 'x')
-          vma.vma_flags |= PROCMAP_QUERY_VMA_EXECUTABLE;
-        if (perms[3] == 's')
-          vma.vma_flags |= PROCMAP_QUERY_VMA_SHARED;
-        return true;
-      }
-    }
-  }
-}
-
 // One MAP_FIXED must preserve the CPU access permissions of every
 // VMA, even for untouched pages absent from the residency mask.
 int userptr_protection(uint64_t base, size_t length) {
@@ -897,6 +841,10 @@ std::optional<void *> RemoteDriver::map_anonymous_backing(
     }
     result = MAP_FAILED;
     auto &backing = handle_backings_.at(r.handle);
+    if (backing.aliases == Backing::UnknownDestination) {
+      errno = EAGAIN;
+      return MAP_FAILED;
+    }
     BorrowBacking file(backing.file);
     const auto offset = target - r.va;
     if (check_memory_backing_size(file.get(), offset + length) != 0)
@@ -973,7 +921,8 @@ void RemoteDriver::watch_disconnect() {
 }
 
 int RemoteDriver::open() {
-  if (open_connection() < 0) {
+  if (const int result = open_connection(); result < 0) {
+    errno = -result;
     return -1;
   }
   const int fd = reissue_synthetic_kfd_fd();
@@ -987,10 +936,17 @@ int RemoteDriver::open() {
 }
 
 int RemoteDriver::open_connection() {
+  DeferredSignals signals;
+  signals.block();
+  const int result = open_connection(signals);
+  signals.restore();
+  return result;
+}
+
+int RemoteDriver::open_connection(DeferredSignals &signals) {
   DeferCancellation guard;
   if (sock_.get() < 0) {
-    errno = EBADF;
-    return -1;
+    return -EBADF;
   }
   ptracer_verdict_.reset();
   closing_.store(false, std::memory_order_release);
@@ -1007,16 +963,16 @@ int RemoteDriver::open_connection() {
   // never consume data from the replacement.
   PrivateKfdFd pin(PrivateKfdFd::Mode::Busy);
   if (pin.pin(sock_) < 0)
-    return -1;
-  const int result = guard.allow([&] { return handshake_locked(pin.get()); },
-                                 [&] {
-                                   poison_stream();
-                                   pin = {};
-                                   lock.unlock();
-                                 });
+    return -errno;
+  const int result = guard.allow(
+      signals, [&] { return handshake_locked(pin.get()); },
+      [&] {
+        poison_stream();
+        pin = {};
+        lock.unlock();
+      });
   if (!sock_) {
-    errno = EBADF;
-    return -1;
+    return -EBADF;
   }
   if (result != 0)
     return result;
@@ -1071,42 +1027,56 @@ int RemoteDriver::handshake_locked(int socket) {
   // a request that stopped mid-write, or a reply we abandon part-read or leave
   // undrained, desyncs the stream for whatever the caller does next. Poison
   // before returning so a failed handshake cannot be followed by ioctls that
-  // decode their replies out of leftover handshake bytes. The failure code stays
-  // -1 because open() returns an fd, not an errno.
+  // decode their replies out of leftover handshake bytes. Return a reason
+  // even at EOF or on malformed input, where there is no native errno.
   size_t handshake_bytes = 0;
+  errno = 0;
   if (!rpc_send_exact(socket, &hdr, sizeof(hdr), &handshake_bytes)) {
+    const int error = errno;
     if (handshake_bytes > 0) {
       poison_stream();
     }
-    return -1;
+    return error ? -error : -EPIPE;
   }
 
-  RpcHeader resp = {};
-  if (!rpc_recv_exact(socket, &resp, sizeof(resp))) {
+  auto receive = [&](void *data, size_t bytes) {
+    if (rpc_recv_exact(socket, data, bytes))
+      return 0;
+    const int error = errno;
     poison_stream();
-    return -1;
+    return -error;
+  };
+  RpcHeader resp = {};
+  if (const int error = receive(&resp, sizeof(resp)))
+    return error;
+
+  if (resp.opcode != hdr.opcode || resp.request_id != hdr.request_id || resp.reserved != 0) {
+    poison_stream();
+    return -EPROTO;
   }
 
   if (resp.result != 0) {
+    if (resp.payload_bytes != 0 || resp.result > 0 || resp.result < -4095) {
+      poison_stream();
+      return -EPROTO;
+    }
     return resp.result;
   }
 
   if (resp.payload_bytes < sizeof(RpcHandshakeResponse) || resp.payload_bytes > kMaxPayloadBytes) {
     poison_stream();
-    return -1;
+    return -EPROTO;
   }
 
   RpcHandshakeResponse hs = {};
-  if (!rpc_recv_exact(socket, &hs, sizeof(hs))) {
-    poison_stream();
-    return -1;
-  }
+  if (const int error = receive(&hs, sizeof(hs)))
+    return error;
 
   // Every rejection from here on abandons path bytes the reply header already
   // declared, which is the same misalignment as a short read.
   if (hs.version != kRpcProtocolVersion || hs.strict_render_minor > 1) {
     poison_stream();
-    return -1;
+    return -EPROTO;
   }
 
   constexpr uint32_t kMaxPathLen = 4096;
@@ -1116,7 +1086,7 @@ int RemoteDriver::handshake_locked(int socket) {
       expected_bytes != resp.payload_bytes ||
       (hs.extra_gpu_infos != 0 && hs.gpu_info.present == 0)) {
     poison_stream();
-    return -1;
+    return -EPROTO;
   }
   if (hs.gpu_info.present != 0) {
     gpu_infos_.push_back(gpu_info_from_rpc(hs.gpu_info));
@@ -1124,27 +1094,24 @@ int RemoteDriver::handshake_locked(int socket) {
   strict_render_minor_ = hs.strict_render_minor != 0;
   if (hs.topology_path_len > 0) {
     topology_path_.resize(hs.topology_path_len);
-    if (!rpc_recv_exact(socket, topology_path_.data(), hs.topology_path_len)) {
-      poison_stream();
-      return -1;
-    }
+    if (const int error = receive(topology_path_.data(), hs.topology_path_len))
+      return error;
   }
 
   if (hs.drm_path_len > 0) {
     drm_path_.resize(hs.drm_path_len);
-    if (!rpc_recv_exact(socket, drm_path_.data(), hs.drm_path_len)) {
-      poison_stream();
-      return -1;
-    }
+    if (const int error = receive(drm_path_.data(), hs.drm_path_len))
+      return error;
   }
   for (uint32_t i = 0; i < hs.extra_gpu_infos; ++i) {
     RpcGpuInfo extra{};
-    if (!rpc_recv_exact(socket, &extra, sizeof(extra)) || extra.present == 0 ||
-        std::ranges::any_of(gpu_infos_, [&](const Sysfs::GpuInfo &gpu) {
+    if (const int error = receive(&extra, sizeof(extra)))
+      return error;
+    if (extra.present == 0 || std::ranges::any_of(gpu_infos_, [&](const Sysfs::GpuInfo &gpu) {
           return gpu.drm_render_minor == extra.drm_render_minor;
         })) {
       poison_stream();
-      return -1;
+      return -EPROTO;
     }
     gpu_infos_.push_back(gpu_info_from_rpc(extra));
   }
@@ -1225,20 +1192,44 @@ int RemoteDriver::reissue_synthetic_kfd_fd() {
   return fd;
 }
 
-void RemoteDriver::request_close() {
+void RemoteDriver::request_close(bool abandon) {
   std::lock_guard lock(wait_mutex_);
   closing_.store(true, std::memory_order_release);
   wait_closed_.notify_all();
+  // An orphan unmap can hold the last driver reference indefinitely.
+  // Interrupt only that RPC. An application ioctl still owns its reply.
+  if (abandon && retiring_va_)
+    sock_.shutdown_socket();
 }
 
 int RemoteDriver::close() {
+  DeferredSignals signals;
+  signals.block();
+  const int result = close(signals);
+  signals.restore();
+  return result;
+}
+
+int RemoteDriver::close(DeferredSignals &signals) {
   DeferCancellation guard;
   request_close();
-  std::unique_lock lock(rpc_mutex_);
+  // An earlier ioctl may still own the socket. Deliver signals or
+  // cancellation between attempts while this thread owns no lock.
+  std::unique_lock lock(rpc_mutex_, std::defer_lock);
+  while (!lock.try_lock()) {
+    guard.allow(
+        signals,
+        [] {
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          return 0;
+        },
+        [] {});
+  }
   stop_disconnect_monitor();
   int result = 0;
   if (sock_.set_mode(PrivateKfdFd::Mode::Busy) >= 0) {
     result = guard.allow(
+        signals,
         [&] {
           RpcHeader hdr{};
           hdr.opcode = RPC_CLOSE;
@@ -1264,6 +1255,7 @@ void RemoteDriver::disconnect_locked() {
   sock_ = {};
 
   live_views_.clear();
+  interrupted_views_ = false;
   handle_backings_.clear();
   alloc_ranges_.clear();
   // Deliberately do NOT clear the handshake metadata (topology_path_,
@@ -1334,14 +1326,19 @@ int RemoteDriver::ioctl(unsigned long request, void *arg,
       }
       // No RPC lock is held between polls. Close wakes all event waiters.
       DeferCancellation guard;
+      DeferredSignals signals;
+      signals.block();
       std::unique_lock lock(wait_mutex_);
       guard.allow(
+          signals,
           [&] {
             wait_closed_.wait_for(lock, std::chrono::milliseconds(5),
                                   [&] { return closing_.load(std::memory_order_acquire); });
             return 0;
           },
           [&] { lock.unlock(); });
+      lock.unlock();
+      signals.restore();
     }
     wait_args->wait_result = 1;
     return 0;
@@ -2356,6 +2353,10 @@ void *RemoteDriver::mmap(void *addr, size_t length, int prot, int flags, off_t o
   if (type == 0) {
     uint64_t handle = static_cast<uint64_t>(offset) >> 12;
     if (auto it = handle_backings_.find(handle); it != handle_backings_.end()) {
+      if (it->second.aliases == Backing::UnknownDestination) {
+        errno = EAGAIN;
+        return settle(MAP_FAILED);
+      }
       preserve_host_pages = first_new_page != 0 && !check_only;
       exposed_pages = it->second.exposed_pages;
       replaced_pages = it->second.replaced_pages;
@@ -2505,18 +2506,24 @@ int RemoteDriver::send_host_vma_replaced_locked(uint64_t address, uint64_t lengt
 }
 
 int RemoteDriver::gem_va_preflight(uint64_t drm_file_id, uint64_t va_address, uint64_t map_size) {
-  return send_gem_va(RPC_GEM_VA_PREFLIGHT, nullptr, drm_file_id, va_address, 0, map_size, 0);
+  DeferCancellation guard;
+  std::lock_guard lock(rpc_mutex_);
+  return send_gem_va_locked(RPC_GEM_VA_PREFLIGHT, nullptr, drm_file_id, va_address, 0, map_size, 0);
 }
 
 int RemoteDriver::gem_va_map(const WithBackingFd &with_backing_fd, uint64_t drm_file_id,
                              uint64_t va_address, uint64_t offset_in_bo, uint64_t map_size,
                              uint32_t alloc_flags, bool replace) {
-  return send_gem_va(replace ? RPC_GEM_VA_REPLACE : RPC_GEM_VA_MAP, &with_backing_fd, drm_file_id,
-                     va_address, offset_in_bo, map_size, alloc_flags);
+  DeferCancellation guard;
+  std::lock_guard lock(rpc_mutex_);
+  return send_gem_va_locked(replace ? RPC_GEM_VA_REPLACE : RPC_GEM_VA_MAP, &with_backing_fd,
+                            drm_file_id, va_address, offset_in_bo, map_size, alloc_flags);
 }
 
 int RemoteDriver::gem_va_unmap(uint64_t drm_file_id, uint64_t va_address, uint64_t map_size) {
-  return send_gem_va(RPC_GEM_VA_UNMAP, nullptr, drm_file_id, va_address, 0, map_size, 0);
+  DeferCancellation guard;
+  std::lock_guard lock(rpc_mutex_);
+  return send_gem_va_locked(RPC_GEM_VA_UNMAP, nullptr, drm_file_id, va_address, 0, map_size, 0);
 }
 
 int RemoteDriver::query_mtype_for_testing(uint64_t va_address) {
@@ -2557,11 +2564,24 @@ int RemoteDriver::query_locked(RpcOpcode opcode, uint64_t key) {
   return response.result;
 }
 
-int RemoteDriver::send_gem_va(uint32_t operation, const WithBackingFd *with_backing_fd,
-                              uint64_t drm_file_id, uint64_t va_address, uint64_t offset_in_bo,
-                              uint64_t map_size, uint32_t alloc_flags) {
+void RemoteDriver::retire_gem_va(uint64_t drm_file_id, uint64_t va_address, uint64_t map_size) {
   DeferCancellation guard;
-  std::lock_guard lock(rpc_mutex_);
+  std::lock_guard rpc(rpc_mutex_);
+  {
+    std::lock_guard state(wait_mutex_);
+    if (closing_.load(std::memory_order_acquire))
+      return;
+    retiring_va_ = true;
+  }
+  (void)send_gem_va_locked(RPC_GEM_VA_UNMAP, nullptr, drm_file_id, va_address, 0, map_size, 0);
+  std::lock_guard state(wait_mutex_);
+  retiring_va_ = false;
+}
+
+int RemoteDriver::send_gem_va_locked(uint32_t operation, const WithBackingFd *with_backing_fd,
+                                     uint64_t drm_file_id, uint64_t va_address,
+                                     uint64_t offset_in_bo, uint64_t map_size,
+                                     uint32_t alloc_flags) {
   BorrowBacking socket(sock_);
   if (protocol_failed_.load(std::memory_order_acquire)) {
     return -EPROTO;
@@ -2716,6 +2736,57 @@ void RemoteDriver::forget_allocation(uint64_t handle) {
     return;
   std::erase_if(alloc_ranges_, [handle](const AllocRange &r) { return r.handle == handle; });
   std::erase_if(live_views_, [handle](const LiveView &v) { return v.handle == handle; });
+  if (interrupted_views_)
+    interrupted_views_ = std::ranges::any_of(
+        handle_backings_, [](const auto &entry) { return entry.second.aliases != Backing::Known; });
+}
+
+// A trapped replacement may have left the original alias intact. Verify
+// the file and offset before using that alias to publish any new exposure.
+int RemoteDriver::check_interrupted_views(const HostRemap &remap) {
+  const size_t page = ::getpagesize();
+  const size_t source = remap.source / page;
+  const bool grows = remap.new_size > remap.old_size;
+  for (const auto &view : live_views_) {
+    const auto first = std::max(source, view.first);
+    const auto end = std::min(source + (grows ? 1 : remap.new_size / page), view.end);
+    if (first >= end)
+      continue;
+    auto &backing = handle_backings_.at(view.handle);
+    if (backing.aliases == Backing::UnknownDestination)
+      return -EAGAIN;
+    if (backing.aliases == Backing::VerifySource) {
+      BorrowBacking file(backing.file);
+      if (view.first < view.offset ||
+          matching_shared_pages(file.get(), (view.first - view.offset) * page,
+                                view.offset + first - view.first) < end - first)
+        return -EAGAIN;
+    }
+  }
+  // A move or clone may have created an alias at an address absent
+  // from live_views_. Permit unrelated growth only if it can be
+  // distinguished from every backing with an unknown destination.
+  if (!grows)
+    return 0;
+  procmap_query vma{};
+  for (auto &[handle, backing] : handle_backings_) {
+    if (backing.aliases != Backing::UnknownDestination)
+      continue;
+    if (!vma.vma_end && read_proc_file("/proc/self/maps", [&](ProcReader maps) {
+          return query_mapping(maps, remap.source, vma) ? 0 : EAGAIN;
+        }))
+      return -EAGAIN;
+    if (!(vma.vma_flags & PROCMAP_QUERY_VMA_SHARED))
+      return 0;
+    BorrowBacking file(backing.file);
+    struct stat identity {};
+    if (host_call(libc_passthrough().fstat_fn, ::fstat, file.get(), &identity) ||
+        !S_ISREG(identity.st_mode) ||
+        (vma.dev_major == major(identity.st_dev) && vma.dev_minor == minor(identity.st_dev) &&
+         vma.inode == identity.st_ino))
+      return -EAGAIN;
+  }
+  return 0;
 }
 
 int RemoteDriver::check_growth(const HostRemap &remap) {
@@ -2787,18 +2858,45 @@ void RemoteDriver::run_host_vma_replacement(std::span<const std::pair<uint64_t, 
   // A concurrent SVM ioctl uses this same lock, so it cannot install a new
   // denial between the host syscall and the daemon's cleanup publication.
   DeferCancellation guard;
-  std::lock_guard lock(rpc_mutex_);
+  std::unique_lock lock(rpc_mutex_);
   BorrowBacking socket(sock_);
   if (remap) {
+    if (interrupted_views_ && check_interrupted_views(*remap)) {
+      errno = EAGAIN;
+      return;
+    }
     const int rc = check_growth(*remap);
     if (rc != 0) {
       errno = -rc;
       return;
     }
   }
-  if (!bare_mapping_change()) {
+  // An exiting SIGSYS handler may have trapped the syscall before
+  // any mapping changed. Keep the source preview and its growth
+  // checks. Only a confirmed result describes which views moved.
+  auto abandon = [&] {
+    const size_t page = ::getpagesize();
+    for (const auto &view : live_views_) {
+      for (const auto &[address, length] : ranges) {
+        if (!length || address / page >= view.end ||
+            (address < view.first * page && length <= view.first * page - address))
+          continue;
+        auto &backing = handle_backings_.at(view.handle);
+        interrupted_views_ = true;
+        if (remap && address == remap->source &&
+            (remap->relocate || remap->new_size > remap->old_size))
+          backing.aliases = Backing::UnknownDestination;
+        else if (backing.aliases == Backing::Known)
+          backing.aliases = Backing::VerifySource;
+      }
+    }
+    socket.reset();
+    lock.unlock();
+  };
+  bool changed;
+  with_exit_cleanup(abandon, [&] { changed = bare_mapping_change(); });
+  if (!changed)
     return;
-  }
   update_views(ranges, remap);
   for (const auto &[address, length] : ranges) {
     if (length != 0 && may_have_host_svm_policy_locked(address, length) &&
