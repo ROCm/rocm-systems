@@ -169,6 +169,7 @@ template <unsigned Width> __global__ void fixedTileVotes(TileVotes* output) {
 }
 
 template <unsigned Width> void checkFixedTileVotes() {
+  constexpr unsigned long long full_mask = ~0ull >> (64 - Width);
   TileVotes result[64];
   TileVotes* device;
   HIP_CHECK(hipMalloc(&device, sizeof(result)));
@@ -188,9 +189,9 @@ template <unsigned Width> void checkFixedTileVotes() {
     const bool unanimous = Width == 1 || (i / Width) % 2 == 0;
     CHECK(result[i].ballot == ballot);
     CHECK(result[i].any == any);
-    CHECK(result[i].all == (unanimous ? (1ull << Width) - 1 : 0ull));
+    CHECK(result[i].all == (unanimous ? full_mask : 0ull));
     CHECK(result[i].unanimous == unanimous);
-    CHECK(result[i].full == (1ull << Width) - 1);
+    CHECK(result[i].full == full_mask);
     CHECK(result[i].full_predicate == 1);
   }
 }
@@ -203,4 +204,5 @@ HIP_TEST_CASE(Unit_Thread_Block_Tile_Fixed_Votes) {
   checkFixedTileVotes<8>();
   checkFixedTileVotes<16>();
   checkFixedTileVotes<32>();
+  if (getWarpSize() == 64) checkFixedTileVotes<64>();
 }
