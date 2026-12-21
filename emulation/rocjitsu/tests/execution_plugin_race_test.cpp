@@ -15198,7 +15198,7 @@ protected:
   }
 
   /// Decode and route the OR so the plugin sees the real opcode, operands and counter.
-  void flush_or(int wave) {
+  void flush_or(int wave, uint64_t exec = 0x3f) {
     Wavefront &wf = *waves[wave];
     ComputeUnitCore &cu = *fixture.cu();
     const auto words = cdna5::build_vds(cdna5::kDsOrB32Vds, {.addr = 0, .data0 = 1});
@@ -15207,7 +15207,7 @@ protected:
     wf.pc += 16;
     wf.set_lds_size(kFlushAddress + sizeof(uint32_t));
     const uint64_t saved_exec = wf.exec();
-    wf.set_exec(0x3f);
+    wf.set_exec(exec);
     for (uint32_t lane = 0; lane < kFlushAddresses.size(); ++lane) {
       wf.debug_write_vgpr(0, lane, kFlushAddress);
       wf.debug_write_vgpr(1, lane, 0);
@@ -15370,7 +15370,17 @@ TEST_F(LdsFlushTest, StoreAfterTheFlushIsNotCovered) {
 
 // The check recognizes only the flush LLVM emits: a ds_or_b32 of zero from
 // lanes 0 to 5 to one dword.
-TEST_F(LdsFlushTest, FiveLanesAreNotAFlush) { EXPECT_EQ(store_then_or_then_copy(0x1f), 1u); }
+TEST_F(LdsFlushTest, FiveLaneOrLeavesTheEarlierStoreUnflushed) {
+  ASSERT_FALSE(ds_write(0, kFlushAddress));
+  const uint64_t writer_pc = waves[0]->pc;
+  wait_dscnt(0);
+  flush_or(0, 0x1f);
+  wait_dscnt(0);
+  EXPECT_FALSE(tensor_store(0, {{.address = kFlushAddress, .bytes = 4}}));
+  EXPECT_EQ(reports(0), 1u) << sink->str();
+  EXPECT_NE(sink->str().find(std::format("writer_pc=0x{:x} ", writer_pc)), std::string::npos)
+      << sink->str();
+}
 
 TEST_F(LdsFlushTest, ThirtyTwoLanesAreNotAFlush) {
   EXPECT_EQ(store_then_or_then_copy(0xffffffff), 1u);
@@ -15436,37 +15446,32 @@ TEST_F(LdsFlushTest, CancelledOrIsNotAFlush) {
   EXPECT_EQ(store_then_or_then_copy(0x3f, {.cancel = true}), 1u);
 }
 
-// The race checks treat a flush's ds_or_b32 as an atomic update of LDS.
-TEST_F(LdsFlushTest, CopyOfTheDwordOfAnUnorderedFlushIsARace) {
+TEST_F(LdsFlushTest, TensorStoreCanReadTheDwordOfAnUnorderedFlush) {
   flush(1);
-  tensor_store(0, {{.address = kFlushAddress, .bytes = 4}});
-  EXPECT_EQ(occurrences(sink->str(), "RACE "), 1) << sink->str();
+  EXPECT_FALSE(tensor_store(0, {{.address = kFlushAddress, .bytes = 4}})) << sink->str();
+  EXPECT_EQ(reports(0), 0u) << sink->str();
 }
 
-TEST_F(LdsFlushTest, CopyOfTheDwordOfItsOwnFlushBeforeTheWaitIsARace) {
+TEST_F(LdsFlushTest, TensorStoreCanReadTheDwordBeforeTheFlushWait) {
   flush_or(0);
-  tensor_store(0, {{.address = kFlushAddress, .bytes = 4}});
-  EXPECT_EQ(occurrences(sink->str(), "RACE "), 1) << sink->str();
+  EXPECT_FALSE(tensor_store(0, {{.address = kFlushAddress, .bytes = 4}})) << sink->str();
+  EXPECT_EQ(reports(0), 0u) << sink->str();
 }
 
-// The flush reads its dword, so a tensor load over that dword is a
-// write-after-read race, reported without lds_waw.
-TEST_F(LdsFlushTest, TensorLoadOverTheDwordOfAnUnorderedFlushIsARace) {
+TEST_F(LdsFlushWawTest, TensorLoadCanOverwriteTheDwordOfAnUnorderedFlush) {
   flush(1);
-  tensor_load(0, {{.address = kFlushAddress, .bytes = 4}});
-  EXPECT_EQ(occurrences(sink->str(), "RACE "), 1) << sink->str();
+  EXPECT_FALSE(tensor_load(0, {{.address = kFlushAddress, .bytes = 4}})) << sink->str();
+  EXPECT_EQ(reports(0), 0u) << sink->str();
 }
 
-// The race checks report an LDS race once per PC, so after a race with a flush
-// they report no later race at the copy's PC.
-TEST_F(LdsFlushTest, RaceWithAFlushSuppressesALaterRaceAtTheCopyPc) {
+TEST_F(LdsFlushTest, CopyCanStillReportALaterRaceWithAStoreAtTheSamePc) {
   flush(1);
   const uint64_t copy_pc = waves[0]->pc;
-  tensor_store(0, {{.address = kFlushAddress, .bytes = 4}});
-  ds_write(1, 40);
+  ASSERT_FALSE(tensor_store(0, {{.address = kFlushAddress, .bytes = 4}})) << sink->str();
+  ASSERT_FALSE(ds_write(1, 40)) << sink->str();
   waves[0]->pc = copy_pc;
-  tensor_store(0, {{.address = 40, .bytes = 4}});
-  EXPECT_EQ(occurrences(sink->str(), "RACE "), 1) << sink->str();
+  EXPECT_TRUE(tensor_store(0, {{.address = 40, .bytes = 4}})) << sink->str();
+  EXPECT_EQ(reports(0), 0u) << sink->str();
 }
 
 TEST_F(LdsFlushTest, CancelledAtomicNeedsNoFlush) {
@@ -15733,10 +15738,9 @@ TEST_F(LdsFlushOffTest, NoReportWithoutTheOption) {
   EXPECT_EQ(plugin->getSummary().find("missing LDS flush"), std::string::npos);
 }
 
-TEST_F(LdsFlushOffTest, CopyOfTheDwordOfAnUnorderedFlushIsARace) {
+TEST_F(LdsFlushOffTest, TensorStoreCanReadTheDwordOfAnUnorderedFlush) {
   flush(1);
-  tensor_store(0, {{.address = kFlushAddress, .bytes = 4}});
-  EXPECT_EQ(occurrences(sink->str(), "RACE "), 1) << sink->str();
+  EXPECT_FALSE(tensor_store(0, {{.address = kFlushAddress, .bytes = 4}})) << sink->str();
 }
 
 } // namespace
