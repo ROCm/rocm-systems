@@ -9,6 +9,12 @@ word after peer access is disabled. The payload uses ordinary `hipMalloc`.
 It also checks that HIP reports 4 MiB of L2 on every GPU. Iris uses
 this value when selecting a matrix multiplication kernel.
 
+The probe times each launch with HIP events and requires a finite, positive
+duration. ROCr calibrates event timestamps using KFD clock samples. On
+gfx950, each capture latches the same 100 MHz clock that the command
+processor uses for profiling. In functional mode this clock advances with
+host time.
+
 The functional MI350X profile exposes one XCC, one AID and two PCIe SDMA
 engines. The driver programs the compute queues and user SDMA rings directly.
 Use CPU page-table updates, direct firmware loading and the compute-only
