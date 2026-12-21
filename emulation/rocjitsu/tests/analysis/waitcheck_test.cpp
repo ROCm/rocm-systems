@@ -4,6 +4,8 @@
 #include "waitcheck_test_helpers.h"
 
 #include <thread>
+#include <tuple>
+#include <utility>
 
 namespace {
 using namespace waitcheck_helpers;
@@ -8722,6 +8724,61 @@ TEST(WaitcheckTest, Gfx950ScalarWaitAfterCallRestoresRepeatedTest) {
     const auto report = analyze_waitcnts(object, arch);
     ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
     EXPECT_EQ(report.diagnostics.empty(), scalar_wait) << diagnostic_summary(report);
+  }
+}
+
+TEST(WaitcheckTest, SplitCounterTargetsRestoreRepeatedTestAfterCallWithKmcntZero) {
+  // On split-counter targets (RDNA4, CDNA5), SMEM, message, and barrier SCC
+  // results all retire on KMCNT. Native DSCNT (LDS) and XCNT (address
+  // translation) do not retire scalar results and must neither clear pending
+  // post-call scalar state nor be required alongside s_wait_kmcnt 0.
+  enum class PostCallWait { None, KmcntZero, KmcntOne, DscntZero, XcntZero };
+  for (const auto &[arch_name, arch, mach] :
+       {std::tuple{"gfx1201", rocjitsu::IsaFamily::Rdna4, EF_AMDGPU_MACH_AMDGCN_GFX1201},
+        std::tuple{"gfx1250", rocjitsu::IsaFamily::Cdna5, EF_AMDGPU_MACH_AMDGCN_GFX1250}}) {
+    for (const auto &[wait_name, wait] :
+         {std::pair{"none", PostCallWait::None}, std::pair{"kmcnt0", PostCallWait::KmcntZero},
+          std::pair{"kmcnt1", PostCallWait::KmcntOne}, std::pair{"dscnt0", PostCallWait::DscntZero},
+          std::pair{"xcnt0", PostCallWait::XcntZero}}) {
+      if (wait == PostCallWait::XcntZero && arch != rocjitsu::IsaFamily::Cdna5) {
+        continue;
+      }
+      SCOPED_TRACE(arch_name);
+      SCOPED_TRACE(wait_name);
+      std::vector<uint32_t> program{
+          build_s_call_b64(30, 0, arch).value(),
+      };
+      if (wait == PostCallWait::KmcntZero) {
+        append_inst(program, sopp(71, 0)); // s_wait_kmcnt 0
+      } else if (wait == PostCallWait::KmcntOne) {
+        append_inst(program, sopp(71, 1)); // s_wait_kmcnt 1
+      } else if (wait == PostCallWait::DscntZero) {
+        append_inst(program, sopp(70, 0)); // s_wait_dscnt 0
+      } else if (wait == PostCallWait::XcntZero) {
+        append_inst(program, sopp(69, 0)); // s_wait_xcnt 0
+      }
+      append_inst(program, s_cmp_eq_u32(6, 129)); // s_cmp_eq_u32 s6, 1
+      append_inst(program, sopp(34, 3));          // s_cbranch_scc1 +3
+      append_inst(program, global_load_b32(4));   // global_load_b32 v4, v[8:9], s[0:1]
+      append_inst(program, s_cmp_eq_u32(6, 129)); // s_cmp_eq_u32 s6, 1
+      append_inst(program, sopp(34, 1));          // s_cbranch_scc1 +1
+      append_inst(program, sopp(64, 0));          // s_wait_loadcnt 0
+      append_inst(program, v_mov_b32(2, 4));      // v_mov_b32 v2, v4
+      append_inst(program, s_endpgm());
+      program[0] = build_s_call_b64(30, static_cast<int>(program.size()) - 1, arch).value();
+      program.push_back(build_sop1_encoding(arch, 0x48, 0, 30).value()); // s_setpc_b64 s[30:31]
+      const auto image = waitcheck_test::make_gfx_code_object(program, mach, /*wave32=*/true);
+      const AmdGpuCodeObject object(image.data(), image.size());
+      const auto report = analyze_waitcnts(object, arch);
+      ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+      if (wait == PostCallWait::KmcntZero) {
+        EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
+      } else {
+        ASSERT_EQ(report.diagnostics.size(), 1u) << diagnostic_summary(report);
+        EXPECT_EQ(report.diagnostics.front().counter, WaitCounterKind::Load);
+        EXPECT_EQ(report.diagnostics.front().reg, (RegisterRef{RegClass::VGPR, 4, 1}));
+      }
+    }
   }
 }
 

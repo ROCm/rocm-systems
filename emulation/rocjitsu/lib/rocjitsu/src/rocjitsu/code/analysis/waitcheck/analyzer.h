@@ -1400,11 +1400,12 @@ private:
   std::unordered_set<uint64_t> exec_masked_results_;
   bool cfg_has_mask_branches_ = false;
   bool cfg_has_constant_scc_ = false;
-  /// @brief Counters that can carry scalar or SCC results on the analyzed target.
+  /// @brief Counter mask that can carry scalar or SCC results on the analyzed target.
   ///
   /// @details Code the path search cannot follow, such as an unresolved call,
-  /// can leave scalar results pending only on these counters. A wait that
-  /// zeroes all of them retires those results.
+  /// can leave scalar or SCC results pending only on this counter (LGKM on
+  /// legacy targets, KM on split-counter targets). A wait that zeroes it
+  /// retires those results.
   uint64_t cfg_scalar_result_counters_ = UINT64_MAX;
   bool cfg_has_exec_guards_ = false;
   bool cfg_has_salu_exec_write_ = false;
