@@ -739,11 +739,22 @@ jobs:
           rocm-sdk init
 
       - name: Run corpus VFIO guest and four-node MI455X tests
+        id: vfio_workloads
         if: ${{ !cancelled() && steps.install_vfio_device_wheels.outcome == 'success' }}
         uses: ./rocjitsu-vfio-corpus/.github/actions/test-vfio-workloads
         with:
           qemu-patch-script: ${{ env.ROCJITSU_SOURCE_DIR }}/scripts/apply-qemu-pcie-fixes.sh
           build-dir: ${{ github.workspace }}/vfio-system-cts-build
+
+      - name: Run the two-GPU gfx950 stock-driver peer atomics guest
+        if: ${{ !cancelled() && matrix.name == 'release' && steps.vfio_workloads.outcome == 'success' }}
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          guest_sdk=$("$RUNNER_TEMP/vfio-guest-sdk/bin/rocm-sdk" path --root)
+          "$ROCJITSU_SOURCE_DIR/tests/vmm/run-gfx950-peer-atomics.sh" \
+            "$GITHUB_WORKSPACE/rocjitsu-vfio-corpus" "$RUNNER_TEMP/vfio-cts" \
+            "$guest_sdk" "$GITHUB_WORKSPACE/vfio-install/bin/rocjitsu" 2
 
       - name: Install the simulator test SDK
         id: install_simulator_sdk

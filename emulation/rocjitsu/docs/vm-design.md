@@ -75,8 +75,8 @@ For unambiguous local ScaleUp or Infinity Fabric routes, the VM owns a
 endpoints. Both link classes currently use unit-latency functional transport;
 this does not model hardware-specific Infinity Fabric timing. Executing those
 routes does not grant native XGMI discovery: explicit manifests still suppress
-KFD hive and XGMI metadata while the stock driver uses UC PCIe peer BAR
-mappings.
+KFD hive and XGMI metadata. The stock driver sees PCIe peers. It can map
+peer BARs as UC or, on gfx950, with snooped NC system PTEs.
 
 ## Address spaces, translation, and backing
 
@@ -894,8 +894,10 @@ a writable, uncached peer VRAM mapping backed by one shared allocation. This
 requires a live grant and a unique route whose every hop is Infinity Fabric. The
 strict VM atomic updates the same storage as the owner synchronously. It
 does not model fabric latency or count as a fabric transfer. Ordinary peer
-reads and writes still use the fabric. Cacheable peers, clocked execution
-and VFIO peer BAR atomics are outside this support.
+reads and writes still use the fabric. Cacheable daemon peers and clocked
+execution are outside this support. The [VFIO peer BAR path](qemu-vfio.md#standard-peer-bar-transport)
+checks its own PCI completion capabilities, live DMA mappings and route
+before issuing an atomic on the owner backing.
 
 SDMA polls use atomic ingress for these peer counters and read ingress for
 local counters, including read-only waits. A peer decrement updates only the
