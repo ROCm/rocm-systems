@@ -758,6 +758,9 @@ add_torch_library_path(std::vector<std::string>& envp, std::string_view executab
 /// When building an environment for execve(), multiple entries for the same variable
 /// may accumulate. This function merges them into single entries with unique values.
 ///
+/// Variables with a single entry are copied unchanged. Only variables with several
+/// entries are merged.
+///
 /// For most variables, values are split and joined using ':' (e.g., PATH,
 /// LD_LIBRARY_PATH). Certain variables that use ':' in their value syntax use ',' as the
 /// delimiter instead.
@@ -792,6 +795,8 @@ consolidate_env_entries(std::vector<std::string>& envp)
         std::vector<std::string> parts;  ///< Unique value parts in order of appearance
         std::unordered_set<std::string> seen;  ///< Tracks seen parts for deduplication
         char                            delim = ':';  ///< Delimiter for this variable
+        std::size_t                     count = 0;    ///< Number of entries for this key
+        std::string_view                entry;        ///< First entry, kept verbatim
 
         /// Adds a part if non-empty and not already seen.
         void add_unique(std::string part)
@@ -865,10 +870,12 @@ consolidate_env_entries(std::vector<std::string>& envp)
         {
             key_order.emplace_back(key);
             it->second.delim = get_delimiter(key);
+            it->second.entry = entry;
         }
 
         // Split value by delimiter and add unique parts
-        auto&              data = it->second;
+        auto& data = it->second;
+        ++data.count;
         std::istringstream stream{ std::string{ value } };
         for(std::string part; std::getline(stream, part, data.delim);)
         {
@@ -883,6 +890,13 @@ consolidate_env_entries(std::vector<std::string>& envp)
     for(auto const key : key_order)
     {
         const auto& data = key_map[key];
+        // Only merge keys that have several entries. A single entry is not a
+        // duplicate and its value (e.g. "fe80::1", "0.5:0.5") must not be altered.
+        if(data.count == 1)
+        {
+            result.emplace_back(data.entry);
+            continue;
+        }
         result.emplace_back(join_parts(key, data.parts, data.delim));
     }
 
