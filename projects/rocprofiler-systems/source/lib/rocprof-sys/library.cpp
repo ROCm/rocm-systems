@@ -12,6 +12,7 @@
 //  above should always be included first
 //
 #include "api.hpp"
+#include "backends/papi/types.hpp"
 #include "backends/rocprofiler_sdk/backend.hpp"
 #include "backends/rocprofiler_sdk/wrapper.hpp"
 #include "common/clocks.hpp"
@@ -98,6 +99,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <exception>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -121,6 +123,20 @@ void
 setup() ROCPROFSYS_INTERNAL_API;
 }
 
+#if defined(ROCPROFSYS_USE_PAPI)
+namespace rocprofsys
+{
+// Never destroyed: the thread registry points at the service for its whole life.
+std::shared_ptr<cpu_hw_counter_service_t>&
+get_cpu_hw_counter_service()
+{
+    static auto* s_service =
+        std::make_unique<std::shared_ptr<cpu_hw_counter_service_t>>().release();
+    return *s_service;
+}
+}  // namespace rocprofsys
+#endif
+
 namespace
 {
 std::atomic<bool>  rocprofsys_init_library_done{ false };
@@ -135,6 +151,46 @@ get_control_session()
     static auto s_instance = std::make_shared<control::session>();
     return s_instance;
 }
+
+#if defined(ROCPROFSYS_USE_PAPI)
+// Creates the CPU HW counter service when the user listed PAPI events and subscribes it
+// to the thread registry. A failure is logged and leaves the app running without
+// counters.
+void
+setup_cpu_hw_counters()
+{
+    auto const events = config::get_papi_events();
+    if(events.empty())
+    {
+        return;
+    }
+
+    auto const mode = config::get_papi_multiplexing() ? backends::papi::multiplexing::on
+                                                      : backends::papi::multiplexing::off;
+    try
+    {
+        auto service = std::make_shared<cpu_hw_counter_service_t>();
+        service->configure(events, mode);
+        // Stored before subscribe(): the registry points at the service from there on,
+        // even if the call throws.
+        get_cpu_hw_counter_service() = service;
+        services::threads::get_thread_registry().subscribe(*service);
+    } catch(const std::exception& e)
+    {
+        LOG_ERROR("CPU HW counters are disabled: {}", e.what());
+    }
+}
+#else
+void
+setup_cpu_hw_counters()
+{
+    if(!config::get_papi_events().empty())
+    {
+        LOG_WARNING("{} is set but this build has no PAPI support",
+                    env_vars::PAPI_EVENTS);
+    }
+}
+#endif
 
 void
 set_metadata_process_start_timestamp(std::uint64_t timestamp)
@@ -915,6 +971,9 @@ rocprofsys_init_tooling_hidden(void)
         {
             rocprofiler_sdk::setup();
         }
+
+        // Before the main thread is registered, so the service is told about it.
+        setup_cpu_hw_counters();
 
         services::threads::get_thread_registry().register_main_thread();
 

@@ -33,6 +33,13 @@ target_link_libraries(
         rocprofiler-systems::rocprofiler-systems-threads-service
 )
 
+if(ROCPROFSYS_USE_PAPI)
+    target_link_libraries(
+        rocprofiler-systems-object-library
+        PRIVATE rocprofiler-systems::rocprofiler-systems-papi-counter-service
+    )
+endif()
+
 # Preserve frame pointers so that libunwind can reliably unwind through
 # this code when the causal profiling sampling signal fires.
 target_compile_options(
@@ -82,6 +89,13 @@ if(ROCPROFSYS_HIPFILE_SUPPORT)
     )
 endif()
 
+if(ROCPROFSYS_USE_PAPI)
+    target_link_libraries(
+        rocprofiler-systems-static-library
+        PRIVATE rocprofiler-systems::rocprofiler-systems-papi-counter-service
+    )
+endif()
+
 set_target_properties(
     rocprofiler-systems-static-library
     PROPERTIES OUTPUT_NAME ${BINARY_NAME_PREFIX}
@@ -126,6 +140,13 @@ if(ROCPROFSYS_HIPFILE_SUPPORT)
     target_link_libraries(
         rocprofiler-systems-shared-library
         PRIVATE rocprofiler-systems::rocprofiler-systems-hipfile-backend
+    )
+endif()
+
+if(ROCPROFSYS_USE_PAPI)
+    target_link_libraries(
+        rocprofiler-systems-shared-library
+        PRIVATE rocprofiler-systems::rocprofiler-systems-papi-counter-service
     )
 endif()
 
