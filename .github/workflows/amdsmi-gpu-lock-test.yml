@@ -19,6 +19,7 @@ on:
       - .github/scripts/tests/amdsmi_detect_asic_filter_test.py
       - projects/amdsmi/tests/amd_smi_test/detect_asic_filter.sh
       - projects/amdsmi/tests/amd_smi_test/amdsmitst.exclude
+      - .github/workflows/amdsmi-build.yml
       - .github/workflows/amdsmi-gpu-lock-test.yml
 
 permissions:
@@ -39,6 +40,7 @@ jobs:
           sparse-checkout: |
             .github/scripts
             projects/amdsmi/tests/amd_smi_test
+            .github/workflows/amdsmi-build.yml
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:

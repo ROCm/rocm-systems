@@ -24,7 +24,11 @@ declare -A GFX_TO_ASIC=(
     [gfx940]=90400
     [gfx941]=90401
     [gfx942]=90402
+    [gfx950]=90500
     [gfx1030]=sienna_cichlid
+    [gfx1100]=gfx1100
+    [gfx1151]=gfx1151
+    [gfx1201]=gfx1201
 )
 
 # ---------- ASIC detection ----------
