@@ -115,6 +115,9 @@ struct acclCollInfo {
   int         nProxyOps;
   int         nProxyOpsStarted;
   int         nProxyOpsCompleted;
+  // Registered ops that got no proxy-op slot. No stop arrives for them, so they
+  // count as done toward nProxyOpsExpected; otherwise the slot never frees.
+  int         nProxyOpsUnprofiled;
   int         proxyOpIndices[ACCL_MAX_PROXY_OPS];
 
   // Comm info backpointer
@@ -186,14 +189,21 @@ struct acclCompletedRecord {
   int hasGpuTiming;
 };
 
-// Pool sizes (per communicator)
+// Pool sizes (per communicator). Proxy ops are posted when a collective is
+// enqueued, not when it runs, so a burst of queued collectives holds all of
+// their ops at once: 16 per collective slot covers a ring over 8 NICs.
 #define ACCL_COLL_POOL_SIZE 256
-#define ACCL_PROXY_OP_POOL_SIZE 1024
+#define ACCL_PROXY_OP_POOL_SIZE (16 * ACCL_COLL_POOL_SIZE)
 #define ACCL_PROXY_STEP_POOL_SIZE 4096
 
 // Per-communicator context (owns all pools)
 struct acclCommContext {
   int         refCount;
+  // Live-context list, so a process that exits without finalizing its
+  // communicators still gets a summary line (see acclPluginAtExit).
+  struct acclCommContext* liveNext;
+  struct acclCommContext* livePrev;
+  int         ownerPid;  // a forked child inherits the list; only the owner writes
   uint64_t    droppedCollectives;   // never allocated a slot: pool was full
   uint64_t    leakedCollectives;    // allocated but never finalized; freed by the drain
   // Claimed by an owner mid-finalize, so its record may never have been written:

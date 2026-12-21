@@ -256,6 +256,46 @@ def test_detail_and_sizes_filter(tmp_path, capsys):
     assert "4M" in table and " 1M " not in table
 
 
+def _summary(**fields):
+    base = {"dropped_collectives": 0, "leaked_collectives": 0, "inflight_collectives": 0,
+            "dropped_proxy_ops": 0, "complete": True}
+    return json.dumps({"summary": {**base, **fields}})
+
+
+def test_clean_summaries_print_nothing(tmp_path, capsys):
+    _write(tmp_path, _chain(3) + [_summary()])
+    main([str(tmp_path), "--warmup", "0"])
+    err = capsys.readouterr().err
+    assert "summary" not in err and "incomplete" not in err
+
+
+def test_missing_summary_is_reported(tmp_path, capsys):
+    _write(tmp_path, _chain(3), rank=0)
+    _write(tmp_path, _chain(3) + [_summary()], rank=1)
+    main([str(tmp_path), "--warmup", "0"])
+    err = capsys.readouterr().err
+    assert "1 of 2 files have no summary line" in err
+
+
+def test_exit_without_finalize_is_a_note(tmp_path, capsys):
+    _write(tmp_path, _chain(3) + [_summary(exit_without_finalize=True, inflight_collectives=2,
+                                           complete=False)])
+    main([str(tmp_path), "--warmup", "0"])
+    err = capsys.readouterr().err
+    assert "NOTE:" in err and "1 of 1 files were never finalized" in err
+    assert "2 collectives still in flight at exit" in err
+    assert "no summary line" not in err and "incomplete" not in err
+
+
+def test_lost_records_are_reported(tmp_path, capsys):
+    _write(tmp_path, _chain(3) + [_summary(dropped_collectives=4, dropped_proxy_ops=7,
+                                           complete=False)], rank=0)
+    _write(tmp_path, _chain(3) + [_summary(dropped_collectives=1, complete=False)], rank=1)
+    main([str(tmp_path), "--warmup", "0"])
+    err = capsys.readouterr().err
+    assert "profiling output is incomplete (dropped_collectives=5, dropped_proxy_ops=7)" in err
+
+
 def test_no_net_counters_exits_1(tmp_path):
     (tmp_path / "accl_profiler_rank0_h_pid1_0x1.jsonl").write_text(
         json.dumps({"header": {"rank": 0}, "coll_perf": {"coll": "AllReduce"}}) + "\n")

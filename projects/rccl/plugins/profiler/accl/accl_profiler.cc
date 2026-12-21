@@ -563,7 +563,8 @@ static inline int acclShouldFinalize(struct acclCollInfo* coll) {
   if (!coll->collStopped) return 0;
   if (coll->nKernelChCompleted < coll->nChannels) return 0;
   if (coll->nProxyOpsCompleted < coll->nProxyOpsStarted) return 0;
-  if (coll->proxyRegistrationKnown && coll->nProxyOpsCompleted < coll->nProxyOpsExpected) return 0;
+  if (coll->proxyRegistrationKnown &&
+      coll->nProxyOpsCompleted + coll->nProxyOpsUnprofiled < coll->nProxyOpsExpected) return 0;
   coll->finalized = 1;
   return 1;
 }
@@ -573,6 +574,161 @@ static void acclFinalizeAndFree(struct acclCommContext* ctx,
   acclFinalizeCollective(coll);
   acclFreeCollProxyOps(ctx, coll);
   acclFreeColl(ctx, coll);
+}
+
+// Writes the summary line, the documented last line of the file, and closes the
+// file. Caller holds ctx->outputMutex and has checked ctx->outputFile. atExit is
+// set when the process is exiting without having finalized this communicator.
+static void acclWriteSummaryLocked(struct acclCommContext* ctx, const char* netSummary,
+                                   int netLost, int atExit) {
+  // Emit the summary unconditionally, including on a clean run: a consumer
+  // that finds no summary line cannot distinguish "nothing was lost" from
+  // "the process died before finalize".
+  uint64_t dOps   = __atomic_load_n(&ctx->droppedProxyOps, __ATOMIC_SEQ_CST);
+  uint64_t dSteps = __atomic_load_n(&ctx->droppedProxySteps, __ATOMIC_SEQ_CST);
+  uint64_t oOps   = __atomic_load_n(&ctx->overflowProxyOps, __ATOMIC_SEQ_CST);
+  uint64_t sSteps = __atomic_load_n(&ctx->staleProxySteps, __ATOMIC_SEQ_CST);
+  // Complete only if nothing was lost anywhere. Proxy loss understates the
+  // decomposition with no marker on the affected records, and ferror() is the
+  // one place a discarded fprintf failure (ENOSPC, EIO) is still visible, so
+  // both clear the flag. At exit, records still waiting for a net-counter read
+  // are lost, so that summary is never complete either.
+  int writeError = ferror(ctx->outputFile) != 0;
+  int complete = (ctx->droppedCollectives == 0 && ctx->leakedCollectives == 0 &&
+                  ctx->inflightCollectives == 0 &&
+                  dOps == 0 && dSteps == 0 && oOps == 0 && sSteps == 0 &&
+                  ctx->outstandingProxyOps == 0 &&
+                  ctx->outstandingProxySteps == 0 &&
+                  netLost == 0 && !writeError && !atExit);
+  fprintf(ctx->outputFile,
+    "{\"summary\":{\"dropped_collectives\":%lu,\"leaked_collectives\":%lu,"
+    "\"inflight_collectives\":%lu,"
+    "\"dropped_proxy_ops\":%lu,\"dropped_proxy_steps\":%lu,"
+    "\"overflow_proxy_ops\":%lu,\"stale_proxy_steps\":%lu,"
+    "\"outstanding_proxy_ops\":%lu,\"outstanding_proxy_steps\":%lu,"
+    "\"write_error\":%s,"
+    "\"coll_pool_size\":%d,\"proxy_op_pool_size\":%d,\"proxy_step_pool_size\":%d,"
+    "\"max_proxy_ops_per_coll\":%d%s%s,\"complete\":%s}}\n",
+    (unsigned long)ctx->droppedCollectives,
+    (unsigned long)ctx->leakedCollectives,
+    (unsigned long)ctx->inflightCollectives,
+    (unsigned long)dOps, (unsigned long)dSteps, (unsigned long)oOps,
+    (unsigned long)sSteps,
+    (unsigned long)ctx->outstandingProxyOps,
+    (unsigned long)ctx->outstandingProxySteps,
+    writeError ? "true" : "false",
+    ACCL_COLL_POOL_SIZE, ACCL_PROXY_OP_POOL_SIZE, ACCL_PROXY_STEP_POOL_SIZE,
+    ACCL_MAX_PROXY_OPS, netSummary ? netSummary : "",
+    atExit ? ",\"exit_without_finalize\":true" : "", complete ? "true" : "false");
+  fflush(ctx->outputFile);
+  if (atExit) {
+    ACCL_WARN("ACCL Profiler: rank=%d process exiting without finalizing this "
+              "communicator; wrote an incomplete summary to %s (%lu collectives "
+              "in flight, %lu dropped)", ctx->rank, ctx->outputPath,
+              (unsigned long)ctx->inflightCollectives,
+              (unsigned long)ctx->droppedCollectives);
+  } else if (!complete) {
+    ACCL_WARN("ACCL Profiler: rank=%d output INCOMPLETE: %lu collectives dropped "
+              "(coll pool exhausted), %lu slots leaked (teardown-skipped kernel "
+              "events), %lu collectives in flight at finalize (record may be "
+              "missing), %lu proxy ops dropped, %lu proxy steps dropped, %lu proxy "
+              "ops discarded (more than %d on one collective), %lu proxy steps "
+              "stale (parent slot reissued), %lu proxy ops and %lu proxy steps "
+              "still outstanding, write_error=%d",
+              ctx->rank, (unsigned long)ctx->droppedCollectives,
+              (unsigned long)ctx->leakedCollectives,
+              (unsigned long)ctx->inflightCollectives,
+              (unsigned long)dOps, (unsigned long)dSteps, (unsigned long)oOps,
+              ACCL_MAX_PROXY_OPS, (unsigned long)sSteps,
+              (unsigned long)ctx->outstandingProxyOps,
+              (unsigned long)ctx->outstandingProxySteps, writeError);
+  }
+  if (writeError) {
+    // Say it separately: when writes are failing the summary above may not
+    // reach disk at all, so the log is the only channel left.
+    ACCL_WARN("ACCL Profiler: rank=%d hit a write error on %s; the records on "
+              "disk are truncated", ctx->rank, ctx->outputPath);
+  }
+  // Close here rather than leaving it to acclCtxUnref. A context held by an
+  // outstanding proxy op or step is not freed at finalize and may never be,
+  // so deferring would hold a descriptor for the life of the process -- and
+  // descriptors, unlike the fixed-size context, are a shared process limit.
+  // Nothing legitimate is lost: the summary above is the documented last line
+  // of the file, so a record written after it would violate that contract,
+  // and acclWriteRecord already drops writes once outputFile is NULL.
+  fclose(ctx->outputFile);
+  ctx->outputFile = NULL;
+}
+
+// ============================================================================
+// Contexts not yet finalized, for the exit-time summary
+// ============================================================================
+static pthread_mutex_t gLiveMu = PTHREAD_MUTEX_INITIALIZER;
+static struct acclCommContext* gLiveHead = NULL;
+
+static void acclLiveAdd(struct acclCommContext* ctx) {
+  ctx->ownerPid = (int)getpid();
+  pthread_mutex_lock(&gLiveMu);
+  ctx->livePrev = NULL;
+  ctx->liveNext = gLiveHead;
+  if (gLiveHead) gLiveHead->livePrev = ctx;
+  gLiveHead = ctx;
+  pthread_mutex_unlock(&gLiveMu);
+}
+
+// Caller holds gLiveMu. A context that is not on the list is left alone.
+static void acclLiveRemoveLocked(struct acclCommContext* ctx) {
+  if (ctx->livePrev) {
+    ctx->livePrev->liveNext = ctx->liveNext;
+  } else if (gLiveHead == ctx) {
+    gLiveHead = ctx->liveNext;
+  } else {
+    return;
+  }
+  if (ctx->liveNext) ctx->liveNext->livePrev = ctx->livePrev;
+  ctx->liveNext = ctx->livePrev = NULL;
+}
+
+// PyTorch does not destroy its process groups at exit, so a training job never
+// reaches acclPluginFinalize and every file used to end without a summary --
+// the "process died" signature. Write one at exit for each communicator still
+// live, marked exit_without_finalize, so a reader can tell a normal exit from a
+// crash and still sees the drop counters. Slots still held count as in flight:
+// their records, and any waiting for a net-counter read, are not on disk.
+// Runs from _dl_fini, before RCCL's own destructors (RCCL loaded this plugin).
+__hidden void acclPluginAtExit(void) {
+  pthread_mutex_lock(&gLiveMu);
+  const int self = (int)getpid();
+  while (gLiveHead) {
+    struct acclCommContext* ctx = gLiveHead;
+    acclLiveRemoveLocked(ctx);
+    // A forked child shares the parent's open file; writing would append a
+    // second summary there.
+    if (ctx->ownerPid != self) continue;
+    pthread_mutex_lock(&ctx->collPoolMutex);
+    for (int i = 0; i < ACCL_COLL_POOL_SIZE; i++) {
+      if (ctx->collPoolUsed[i]) ctx->inflightCollectives++;
+    }
+    pthread_mutex_unlock(&ctx->collPoolMutex);
+    pthread_mutex_lock(&ctx->proxyOpPoolMutex);
+    for (int i = 0; i < ACCL_PROXY_OP_POOL_SIZE; i++) {
+      if (ctx->proxyOpPoolUsed[i]) ctx->outstandingProxyOps++;
+    }
+    pthread_mutex_unlock(&ctx->proxyOpPoolMutex);
+    pthread_mutex_lock(&ctx->proxyStepPoolMutex);
+    for (int i = 0; i < ACCL_PROXY_STEP_POOL_SIZE; i++) {
+      if (ctx->proxyStepPoolUsed[i]) ctx->outstandingProxySteps++;
+    }
+    pthread_mutex_unlock(&ctx->proxyStepPoolMutex);
+    pthread_mutex_lock(&ctx->outputMutex);
+    if (ctx->outputFile) acclWriteSummaryLocked(ctx, NULL, 0, 1);
+    pthread_mutex_unlock(&ctx->outputMutex);
+  }
+  pthread_mutex_unlock(&gLiveMu);
+}
+
+__attribute__((destructor)) static void acclPluginAtExitDestructor(void) {
+  acclPluginAtExit();
 }
 
 // ============================================================================
@@ -672,6 +828,8 @@ __hidden ncclResult_t acclPluginInit(void** context, uint64_t commHash,
     *eActivationMask |= ncclProfileKernelLaunch | ncclProfileNetPlugin;
   }
 
+  acclLiveAdd(ctx);
+
   ACCL_INFO("ACCL Profiler: init rank=%d nRanks=%d nNodes=%d "
             "output=%s minSize=%zu",
             rank, nRanks, nNodes, ctx->outputPath, ctx->minMsgSize);
@@ -683,6 +841,12 @@ __hidden ncclResult_t acclPluginFinalize(void* context) {
   if (!ctx) return ncclSuccess;
 
   ACCL_INFO("ACCL Profiler: finalize rank=%d output=%s", ctx->rank, ctx->outputPath);
+
+  // Off the live list first, so the exit hook can no longer reach a context
+  // that the last unref below may free.
+  pthread_mutex_lock(&gLiveMu);
+  acclLiveRemoveLocked(ctx);
+  pthread_mutex_unlock(&gLiveMu);
 
   // Drain any coll slots still in use (orphaned by teardown).
   pthread_mutex_lock(&ctx->collPoolMutex);
@@ -755,80 +919,10 @@ __hidden ncclResult_t acclPluginFinalize(void* context) {
   char* netSummary = acclNetFinalize(&ctx->net, &netLost);
 
   // Write the drop summary while the output file is still open, under the lock
-  // acclWriteRecord uses, so the summary cannot land inside a record. The file
-  // is closed by acclCtxUnref once the last reference goes away.
+  // acclWriteRecord uses, so the summary cannot land inside a record. NULL if
+  // acclPluginAtExit already wrote it.
   pthread_mutex_lock(&ctx->outputMutex);
-  if (ctx->outputFile) {
-    // Emit the summary unconditionally, including on a clean run: a consumer
-    // that finds no summary line cannot distinguish "nothing was lost" from
-    // "the process died before finalize".
-    uint64_t dOps   = __atomic_load_n(&ctx->droppedProxyOps, __ATOMIC_SEQ_CST);
-    uint64_t dSteps = __atomic_load_n(&ctx->droppedProxySteps, __ATOMIC_SEQ_CST);
-    uint64_t oOps   = __atomic_load_n(&ctx->overflowProxyOps, __ATOMIC_SEQ_CST);
-    uint64_t sSteps = __atomic_load_n(&ctx->staleProxySteps, __ATOMIC_SEQ_CST);
-    // Complete only if nothing was lost anywhere. Proxy loss understates the
-    // decomposition with no marker on the affected records, and ferror() is the
-    // one place a discarded fprintf failure (ENOSPC, EIO) is still visible, so
-    // both clear the flag.
-    int writeError = ferror(ctx->outputFile) != 0;
-    int complete = (ctx->droppedCollectives == 0 && ctx->leakedCollectives == 0 &&
-                    ctx->inflightCollectives == 0 &&
-                    dOps == 0 && dSteps == 0 && oOps == 0 && sSteps == 0 &&
-                    ctx->outstandingProxyOps == 0 &&
-                    ctx->outstandingProxySteps == 0 &&
-                    netLost == 0 && !writeError);
-    fprintf(ctx->outputFile,
-      "{\"summary\":{\"dropped_collectives\":%lu,\"leaked_collectives\":%lu,"
-      "\"inflight_collectives\":%lu,"
-      "\"dropped_proxy_ops\":%lu,\"dropped_proxy_steps\":%lu,"
-      "\"overflow_proxy_ops\":%lu,\"stale_proxy_steps\":%lu,"
-      "\"outstanding_proxy_ops\":%lu,\"outstanding_proxy_steps\":%lu,"
-      "\"write_error\":%s,"
-      "\"coll_pool_size\":%d,\"proxy_op_pool_size\":%d,\"proxy_step_pool_size\":%d,"
-      "\"max_proxy_ops_per_coll\":%d%s,\"complete\":%s}}\n",
-      (unsigned long)ctx->droppedCollectives,
-      (unsigned long)ctx->leakedCollectives,
-      (unsigned long)ctx->inflightCollectives,
-      (unsigned long)dOps, (unsigned long)dSteps, (unsigned long)oOps,
-      (unsigned long)sSteps,
-      (unsigned long)ctx->outstandingProxyOps,
-      (unsigned long)ctx->outstandingProxySteps,
-      writeError ? "true" : "false",
-      ACCL_COLL_POOL_SIZE, ACCL_PROXY_OP_POOL_SIZE, ACCL_PROXY_STEP_POOL_SIZE,
-      ACCL_MAX_PROXY_OPS, netSummary ? netSummary : "", complete ? "true" : "false");
-    fflush(ctx->outputFile);
-    if (!complete) {
-      ACCL_WARN("ACCL Profiler: rank=%d output INCOMPLETE: %lu collectives dropped "
-                "(coll pool exhausted), %lu slots leaked (teardown-skipped kernel "
-                "events), %lu collectives in flight at finalize (record may be "
-                "missing), %lu proxy ops dropped, %lu proxy steps dropped, %lu proxy "
-                "ops discarded (more than %d on one collective), %lu proxy steps "
-                "stale (parent slot reissued), %lu proxy ops and %lu proxy steps "
-                "still outstanding, write_error=%d",
-                ctx->rank, (unsigned long)ctx->droppedCollectives,
-                (unsigned long)ctx->leakedCollectives,
-                (unsigned long)ctx->inflightCollectives,
-                (unsigned long)dOps, (unsigned long)dSteps, (unsigned long)oOps,
-                ACCL_MAX_PROXY_OPS, (unsigned long)sSteps,
-                (unsigned long)ctx->outstandingProxyOps,
-                (unsigned long)ctx->outstandingProxySteps, writeError);
-    }
-    if (writeError) {
-      // Say it separately: when writes are failing the summary above may not
-      // reach disk at all, so the log is the only channel left.
-      ACCL_WARN("ACCL Profiler: rank=%d hit a write error on %s; the records on "
-                "disk are truncated", ctx->rank, ctx->outputPath);
-    }
-    // Close here rather than leaving it to acclCtxUnref. A context held by an
-    // outstanding proxy op or step is not freed at finalize and may never be,
-    // so deferring would hold a descriptor for the life of the process -- and
-    // descriptors, unlike the fixed-size context, are a shared process limit.
-    // Nothing legitimate is lost: the summary above is the documented last line
-    // of the file, so a record written after it would violate that contract,
-    // and acclWriteRecord already drops writes once outputFile is NULL.
-    fclose(ctx->outputFile);
-    ctx->outputFile = NULL;
-  }
+  if (ctx->outputFile) acclWriteSummaryLocked(ctx, netSummary, netLost, 0);
   pthread_mutex_unlock(&ctx->outputMutex);
   free(netSummary);
 
@@ -976,6 +1070,19 @@ __hidden ncclResult_t acclPluginStartEvent(void* context, void** eHandle,
       if (ctx->net.enabled) {
         if (parentColl) acclNetCollFlag(&parentColl->net);
         else acclNetUntrackedStart(NULL);
+      }
+      // A NULL handle gets no stop, so this op can never complete. If the
+      // collective registered it, count it as done; otherwise the collective
+      // never finalizes and its slot leaks until the coll pool runs dry.
+      if (parentColl) {
+        pthread_mutex_lock(&parentColl->mutex);
+        int shouldFinalize = 0;
+        if (!parentColl->finalized) {
+          parentColl->nProxyOpsUnprofiled++;
+          shouldFinalize = acclShouldFinalize(parentColl);
+        }
+        pthread_mutex_unlock(&parentColl->mutex);
+        if (shouldFinalize) acclFinalizeAndFree(ctx, parentColl);
       }
       *eHandle = NULL;
       return ncclSuccess;

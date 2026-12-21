@@ -25,6 +25,7 @@
 #include <mutex>
 #include <tuple>
 #include <fcntl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <linux/ethtool.h>
 #include <linux/netlink.h>
@@ -69,6 +70,7 @@ extern ncclResult_t acclPluginRecordEventState(void*,
                                                 ncclProfilerEventState_v5_t,
                                                 ncclProfilerEventStateArgs_v5_t*);
 extern ncclResult_t acclPluginFinalize(void*);
+extern void acclPluginAtExit(void);
 
 namespace RcclUnitTesting {
 
@@ -2172,6 +2174,170 @@ TEST(AcclProfilerSummary, ProxyOpPoolExhaustionIsCounted) {
                                        ACCL_PROXY_OP_POOL_SIZE}});
             EXPECT_NE(s.find("\"complete\":false"), std::string::npos)
                 << "a run that dropped proxy ops reported itself complete: " << s;
+        },
+        {{"ACCL_PROFILER_OUTPUT_DIR", dir.path()}}
+    );
+}
+
+// A registered proxy op that gets no slot never delivers a stop. It must still
+// count toward the collective's registered total, or the collective never
+// finalizes and its slot leaks: in a training run the leaks filled the coll
+// pool within a few iterations. The dropped op is the last event here, so the
+// collective is finalized from the allocation-failure path.
+TEST(AcclProfilerSummary, RegisteredProxyOpWithNoSlotDoesNotLeakTheCollective) {
+    ScopedProfilerDir dir("op_pool_registered");
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AcclProfilerSummary.RegisteredProxyOpWithNoSlotDoesNotLeakTheCollective",
+        [&dir]() {
+            void* ctx = nullptr;
+            int mask = 0;
+            ASSERT_EQ(acclPluginInit(&ctx, 0x7003, &mask, "op_pool_registered",
+                                     1, 1, 0, nullptr), 0);
+            ncclProfilerEventDescr_v5_t pin;
+            MakeProxyOpDescr(&pin, nullptr, 0, 0, 1, 1);
+            for (int i = 0; i < ACCL_PROXY_OP_POOL_SIZE; i++) {
+                void* h = nullptr;
+                ASSERT_EQ(acclPluginStartEvent(ctx, &h, &pin), 0);
+                ASSERT_NE(h, nullptr) << "pool exhausted early at i=" << i;
+            }
+
+            ncclProfilerEventDescr_v5_t cd;
+            MakeCollDescr(&cd, /*nChannels=*/1, /*seqNumber=*/0, /*count=*/1024);
+            void* coll = nullptr;
+            ASSERT_EQ(acclPluginStartEvent(ctx, &coll, &cd), 0);
+            ASSERT_NE(coll, nullptr);
+            ncclProfilerEventDescr_v5_t reg = {};
+            reg.type = ncclProfileNetPlugin;
+            reg.parentObj = coll;
+            void* unused = nullptr;
+            reg.netPlugin.id = RCCL_ACCL_PROXY_BEGIN;
+            ASSERT_EQ(acclPluginStartEvent(ctx, &unused, &reg), 0);
+            reg.netPlugin.id = RCCL_ACCL_PROXY_ADD;
+            ASSERT_EQ(acclPluginStartEvent(ctx, &unused, &reg), 0);
+            ASSERT_EQ(acclPluginStopEvent(coll), 0);
+            ncclProfilerEventDescr_v5_t kd;
+            MakeKernelChDescr(&kd, coll, 0, 1000000);
+            void* kch = nullptr;
+            ASSERT_EQ(acclPluginStartEvent(ctx, &kch, &kd), 0);
+            ncclProfilerEventStateArgs_v5_t sa;
+            memset(&sa, 0, sizeof(sa));
+            sa.kernelCh.pTimer = 1010000;
+            ASSERT_EQ(acclPluginRecordEventState(kch, ncclProfilerKernelChStop, &sa), 0);
+            ASSERT_EQ(acclPluginStopEvent(kch), 0);
+            EXPECT_TRUE(ReadCollRecord(dir.c_str(), "0x7003").empty())
+                << "finalized before its registered proxy op showed up";
+
+            ncclProfilerEventDescr_v5_t od;
+            MakeProxyOpDescr(&od, coll, 0, 0, 1, 1);
+            void* op = nullptr;
+            ASSERT_EQ(acclPluginStartEvent(ctx, &op, &od), 0);
+            EXPECT_EQ(op, nullptr) << "the proxy-op pool should be full";
+            EXPECT_FALSE(ReadCollRecord(dir.c_str(), "0x7003").empty())
+                << "the collective did not finalize once its last op was dropped";
+            ASSERT_EQ(acclPluginFinalize(ctx), 0);
+
+            std::string s = ReadSummaryLine(dir.c_str(), "0x7003");
+            ASSERT_FALSE(s.empty()) << "no summary line was written";
+            ExpectSummaryCounters(s, {{"dropped_proxy_ops", 1},
+                                      {"outstanding_proxy_ops",
+                                       ACCL_PROXY_OP_POOL_SIZE}});
+        },
+        {{"ACCL_PROFILER_OUTPUT_DIR", dir.path()}}
+    );
+}
+
+// PyTorch exits without destroying its communicators, so acclPluginFinalize
+// never runs. The exit hook must still write one summary, marked as such and
+// never complete, and a finalize after it must not write a second.
+TEST(AcclProfilerSummary, ExitWithoutFinalizeWritesOneSummary) {
+    ScopedProfilerDir dir("exit_summary");
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AcclProfilerSummary.ExitWithoutFinalizeWritesOneSummary",
+        [&dir]() {
+            void* ctx = nullptr;
+            int mask = 0;
+            ASSERT_EQ(acclPluginInit(&ctx, 0x7004, &mask, "exit_summary",
+                                     1, 1, 0, nullptr), 0);
+            ASSERT_NE(RunSingleChannelColl(ctx, 0, 1024), nullptr);
+            acclPluginAtExit();
+
+            std::string s = ReadSummaryLine(dir.c_str(), "0x7004");
+            ASSERT_FALSE(s.empty()) << "no summary line was written at exit";
+            ExpectSummaryCounters(s, {});
+            EXPECT_NE(s.find("\"exit_without_finalize\":true,\"complete\":false}}"),
+                      std::string::npos) << s;
+            EXPECT_FALSE(ReadCollRecord(dir.c_str(), "0x7004").empty());
+
+            ASSERT_EQ(acclPluginFinalize(ctx), 0);
+            std::istringstream lines(ReadProfilerOutput(dir.c_str(), "0x7004"));
+            std::string line;
+            int nSummaries = 0;
+            while (std::getline(lines, line)) {
+                if (line.find("\"summary\"") != std::string::npos) nSummaries++;
+            }
+            EXPECT_EQ(nSummaries, 1) << "finalize after the exit hook wrote again";
+        },
+        {{"ACCL_PROFILER_OUTPUT_DIR", dir.path()}}
+    );
+}
+
+// A child forked after init inherits the live list and the open file. Its exit
+// must not append a summary to the parent's file; the parent still writes one.
+TEST(AcclProfilerSummary, ForkedChildExitDoesNotWriteParentSummary) {
+    ScopedProfilerDir dir("exit_fork");
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AcclProfilerSummary.ForkedChildExitDoesNotWriteParentSummary",
+        [&dir]() {
+            void* ctx = nullptr;
+            int mask = 0;
+            ASSERT_EQ(acclPluginInit(&ctx, 0x7007, &mask, "exit_fork",
+                                     1, 1, 0, nullptr), 0);
+            pid_t child = fork();
+            ASSERT_GE(child, 0);
+            if (child == 0) {
+                acclPluginAtExit();
+                _exit(0);
+            }
+            int status = 0;
+            ASSERT_EQ(waitpid(child, &status, 0), child);
+            EXPECT_TRUE(ReadSummaryLine(dir.c_str(), "0x7007").empty())
+                << "the forked child wrote a summary into the parent's file";
+            acclPluginAtExit();
+            EXPECT_FALSE(ReadSummaryLine(dir.c_str(), "0x7007").empty());
+        },
+        {{"ACCL_PROFILER_OUTPUT_DIR", dir.path()}}
+    );
+}
+
+// A collective still holding its slot at exit has no record on disk; the exit
+// summary counts it as in flight. A finalized communicator is left alone.
+TEST(AcclProfilerSummary, ExitCountsCollectivesStillInFlight) {
+    ScopedProfilerDir dir("exit_inflight");
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AcclProfilerSummary.ExitCountsCollectivesStillInFlight",
+        [&dir]() {
+            void* done = nullptr;
+            void* live = nullptr;
+            int mask = 0;
+            ASSERT_EQ(acclPluginInit(&done, 0x7005, &mask, "exit_done",
+                                     1, 1, 0, nullptr), 0);
+            ASSERT_EQ(acclPluginInit(&live, 0x7006, &mask, "exit_live",
+                                     1, 1, 0, nullptr), 0);
+            ASSERT_EQ(acclPluginFinalize(done), 0);
+            ncclProfilerEventDescr_v5_t cd;
+            MakeCollDescr(&cd, /*nChannels=*/1, /*seqNumber=*/0, /*count=*/1024);
+            void* coll = nullptr;
+            ASSERT_EQ(acclPluginStartEvent(live, &coll, &cd), 0);
+            ASSERT_NE(coll, nullptr);
+            acclPluginAtExit();
+
+            std::string s = ReadSummaryLine(dir.c_str(), "0x7006");
+            ASSERT_FALSE(s.empty()) << "no summary line was written at exit";
+            ExpectSummaryCounters(s, {{"inflight_collectives", 1}});
+            EXPECT_NE(s.find("\"exit_without_finalize\":true"), std::string::npos) << s;
+            std::string d = ReadSummaryLine(dir.c_str(), "0x7005");
+            EXPECT_EQ(d.find("exit_without_finalize"), std::string::npos)
+                << "the exit hook touched a finalized communicator: " << d;
         },
         {{"ACCL_PROFILER_OUTPUT_DIR", dir.path()}}
     );

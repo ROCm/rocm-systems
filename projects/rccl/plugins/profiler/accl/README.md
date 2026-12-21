@@ -67,7 +67,8 @@ the per-send-op and per-recv-op means. A ring collective posts one send and one
 recv op per channel, so all five are per-channel costs on the same scale as
 `gpu_kernel_avg_us`. A class with no ops contributes 0, since its total is 0 too.
 
-The last line of every file is a summary, written on every clean finalize:
+The last line of every file is a summary, written on every clean finalize, or
+at process exit for a communicator that was never finalized:
 
 ```json
 {"summary": {"dropped_collectives": 0, "leaked_collectives": 0,
@@ -76,7 +77,7 @@ The last line of every file is a summary, written on every clean finalize:
              "overflow_proxy_ops": 0, "stale_proxy_steps": 0,
              "outstanding_proxy_ops": 0, "outstanding_proxy_steps": 0,
              "write_error": false, "coll_pool_size": 256,
-             "proxy_op_pool_size": 1024, "proxy_step_pool_size": 4096,
+             "proxy_op_pool_size": 4096, "proxy_step_pool_size": 4096,
              "max_proxy_ops_per_coll": 256, "complete": true}}
 ```
 
@@ -84,9 +85,13 @@ The last line of every file is a summary, written on every clean finalize:
 - `leaked_collectives` — got a slot but never completed, because RCCL's teardown
   drain skipped some of their kernel-channel events; reclaimed at finalize.
 - `inflight_collectives` — an owner was writing the record when finalize closed
-  the file, so that record may be missing from the output.
+  the file, or (at exit) the collective had not completed; either way its
+  record may be missing from the output.
 - `dropped_proxy_ops` / `dropped_proxy_steps` — no free slot in the proxy op or
-  proxy step pool; the affected records understate the proxy decomposition.
+  proxy step pool; the affected records understate the proxy decomposition. A
+  dropped op still counts toward its collective's completion, so the collective
+  is recorded. Proxy ops are posted when a collective is enqueued, so a burst of
+  queued collectives holds all of their ops at once; the pool is 16 per coll slot.
 - `overflow_proxy_ops` — the op completed, but its collective already held
   `max_proxy_ops_per_coll` ops, so its timings were discarded.
 - `stale_proxy_steps` — the step stopped after its parent op's pool slot had
@@ -102,11 +107,16 @@ The last line of every file is a summary, written on every clean finalize:
   output file is always closed at finalize, so no descriptor is held.
 - `write_error` — `ferror()` on the output file at finalize: the records on disk
   are truncated, and every counter above may still read 0.
-- `complete` — false if any of the nine counters is non-zero, or if
-  `write_error` is true. **A file with no summary line at all means the process
-  did not reach finalize**, so its data is also suspect.
-  `accl_report.py` warns on stderr in both cases; do not compare an incomplete run
-  against a full one.
+- `exit_without_finalize` — present (`true`) only when the summary was written at
+  process exit because the communicator was never finalized. PyTorch does not
+  destroy its process groups at exit, so this is the normal ending for a training
+  job. Records still waiting for a net-counter read are lost, so such a summary
+  is never complete.
+- `complete` — false if any of the nine counters is non-zero, if `write_error` is
+  true, or if `exit_without_finalize` is set. **A file with no summary line at all
+  means the process died** (crash or kill) before either path ran, so its data is
+  also suspect. `accl_report.py` and `net_tel_report.py` warn on stderr in these
+  cases; do not compare an incomplete run against a full one.
 
 ## Build
 

@@ -227,13 +227,43 @@ def expand(paths: List[str]) -> List[str]:
     return out
 
 
+# Summary fields that mean records were lost while the run was profiled.
+LOSS_FIELDS = ["dropped_collectives", "leaked_collectives", "dropped_proxy_ops",
+               "dropped_proxy_steps", "overflow_proxy_ops", "stale_proxy_steps"]
+
+
+def check_summaries(summaries: Dict[str, Optional[dict]], label: str) -> None:
+    """Say on stderr how the profiled processes ended. `summaries` maps each file
+    with records to its summary line, or None when it has none."""
+    total = len(summaries)
+    found = [s for s in summaries.values() if s is not None]
+    missing = total - len(found)
+    if missing:
+        print(f"WARNING: {label}: {missing} of {total} files have no summary line: those "
+              "processes ended before the profiler could write one (crash or kill), so their "
+              "records may stop early.", file=sys.stderr)
+    exits = [s for s in found if s.get("exit_without_finalize")]
+    if exits:
+        inflight = sum(s.get("inflight_collectives", 0) for s in exits)
+        print(f"NOTE: {label}: {len(exits)} of {total} files were never finalized (normal "
+              "when PyTorch exits without destroying its process groups); "
+              f"{inflight} collectives still in flight at exit have no record.", file=sys.stderr)
+    lost = {k: sum(s.get(k, 0) for s in found) for k in LOSS_FIELDS}
+    if any(lost.values()):
+        print(f"WARNING: {label}: profiling output is incomplete ("
+              + ", ".join(f"{k}={v}" for k, v in lost.items() if v)
+              + "); per-collective counts undercount.", file=sys.stderr)
+
+
 def load(paths: List[str], warmup: int, label: str) -> List[Run]:
     """One Run per communicator. Warmup drops the first `warmup` sequence
     numbers of each (collective, size), the same ones on every rank."""
     by_comm: Dict[str, List[Window]] = defaultdict(list)
+    summaries: Dict[str, Optional[dict]] = {}
     for path in expand(paths):
         m = FILE_RE.search(os.path.basename(path))
         host, pid, comm = (m.group(2), int(m.group(3)), m.group(4)) if m else ("?", 0, path)
+        summary, has_records = None, False
         with open(path, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
@@ -243,14 +273,22 @@ def load(paths: List[str], warmup: int, label: str) -> List[Run]:
                     obj = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                if isinstance(obj.get("summary"), dict):
+                    summary = obj["summary"]
+                    continue
                 cp, hdr, net = obj.get("coll_perf"), obj.get("header"), obj.get("net_counters")
                 if not cp or not hdr or net is None:
                     continue
+                has_records = True
                 by_comm[comm].append(Window(
                     host=host, rank=hdr.get("rank", 0), n_ranks=hdr.get("n_ranks", 1), comm=comm,
                     coll=cp.get("coll", ""), sn=cp.get("coll_sn", 0),
                     size=cp.get("coll_msg_size_bytes", 0), busbw=cp.get("coll_busbw_gbs", 0.0),
                     exec_us=cp.get("coll_exec_time_us", 0.0), net=net, pid=pid))
+        if has_records:
+            summaries[path] = summary
+    if summaries:
+        check_summaries(summaries, label)
     runs = []
     for comm, ws in sorted(by_comm.items()):
         sns: Dict[Tuple[str, int], List[int]] = defaultdict(list)
