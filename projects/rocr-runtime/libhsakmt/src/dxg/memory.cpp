@@ -55,6 +55,8 @@ struct Allocation {
         mem_flags_value(mem_flags_value_arg), dmabuf_fd(-1), rocr_userdata(nullptr) {}
 
   wsl::thunk::GpuMemoryHandle handle;
+  // Older userptr pins that shared this key and could not be reused; freed with this one.
+  std::vector<wsl::thunk::GpuMemoryHandle> displaced;
   void *cpu_addr;
   uint64_t gpu_addr;
   bool userptr;
@@ -94,6 +96,16 @@ static Allocation* FindAllocation(const void* ptr, size_t size) {
     return &alloc;
   } else {
     return nullptr;
+  }
+}
+
+// Releases userptr pins that shared a key with the allocation being freed. Caller holds
+// allocation_map_lock_.
+static void FreeDisplaced(const std::vector<wsl::thunk::GpuMemoryHandle>& displaced) {
+  for (auto handle : displaced) {
+    auto* mem = wsl::thunk::GpuMemory::Convert(handle);
+    allocation_map_->erase((void*)mem->GpuAddress());
+    delete mem;
   }
 }
 
@@ -997,9 +1009,22 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMapMemoryToGPUNodes(
 
   {
     std::lock_guard<std::mutex> guard(*allocation_map_lock_);
-    (*allocation_map_)[MemoryAddress] =
-        Allocation(handle, aligned_ptr, addr, aligned_size, true, MemoryAddress,
-                   MemorySizeInBytes);
+    Allocation entry(handle, aligned_ptr, addr, aligned_size, true, MemoryAddress,
+                     MemorySizeInBytes);
+    // A still-live pin at this base that the new request could not reuse (it does not fit) gets
+    // its own allocation under the same key. hsaKmtUnmapMemoryToGPU() only gets the address, so
+    // it cannot tell them apart: take over the old pin's references and free it with this one,
+    // once the last unmap at this base arrives. Without this the old entry is simply dropped and
+    // the first unmap frees the newer allocation while its user is still running on it.
+    auto prev = allocation_map_->find(MemoryAddress);
+    if (prev != allocation_map_->end() && prev->second.userptr &&
+        prev->second.handle != handle) {
+      auto* old_mem = wsl::thunk::GpuMemory::Convert(prev->second.handle);
+      for (uint32_t i = 0; i < old_mem->MappingCount(); ++i) gpu_mem->IncMappingCount();
+      entry.displaced = std::move(prev->second.displaced);
+      entry.displaced.push_back(prev->second.handle);
+    }
+    (*allocation_map_)[MemoryAddress] = std::move(entry);
     (*allocation_map_)[(void *)addr] =
         Allocation(handle, aligned_ptr, addr, aligned_size, true, nullptr,
                    MemorySizeInBytes);
@@ -1044,8 +1069,10 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtUnmapMemoryToGPU(void *MemoryAddress) {
         if (gpu_it != allocation_map_->end() && gpu_it->second.handle == owner.handle)
           allocation_map_->erase(gpu_it);
         auto cpu_it = allocation_map_->find(owner.cpu_key);
-        if (cpu_it != allocation_map_->end() && cpu_it->second.handle == owner.handle)
+        if (cpu_it != allocation_map_->end() && cpu_it->second.handle == owner.handle) {
+          FreeDisplaced(cpu_it->second.displaced);
           allocation_map_->erase(cpu_it);
+        }
         delete gpu_mem;
       }
       return HSAKMT_STATUS_SUCCESS;
@@ -1077,6 +1104,7 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtUnmapMemoryToGPU(void *MemoryAddress) {
 
     if (it->second.userptr) {
       if (gpu_mem->DecMappingCount() == 0) {
+        FreeDisplaced(it->second.displaced);
         allocation_map_->erase((void*)it->second.gpu_addr);
         allocation_map_->erase(it);
         delete gpu_mem;
