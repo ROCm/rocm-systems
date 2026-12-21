@@ -65,9 +65,11 @@ class FakeCard {
   uint32_t index_ = 0;
 };
 
-// Root bypasses file modes through CAP_DAC_OVERRIDE; without it a 0000 file
-// genuinely refuses root's reads the way a permission-denied sysfs attribute
-// does. Same mechanism as memory_partition_set_test.cc's write-side tests.
+// Root bypasses file modes through CAP_DAC_OVERRIDE and, independently,
+// CAP_DAC_READ_SEARCH (which alone lets root read past permission checks);
+// without dropping both, a 0000 file genuinely refuses root's reads the way
+// a permission-denied sysfs attribute does. Same mechanism as
+// memory_partition_set_test.cc's write-side tests.
 class ScopedNoDacOverride {
  public:
   ScopedNoDacOverride() {
@@ -77,12 +79,14 @@ class ScopedNoDacOverride {
     }
     __user_cap_data_struct reduced[2] = {saved_[0], saved_[1]};
     reduced[CAP_TO_INDEX(CAP_DAC_OVERRIDE)].effective &= ~CAP_TO_MASK(CAP_DAC_OVERRIDE);
+    reduced[CAP_TO_INDEX(CAP_DAC_READ_SEARCH)].effective &= ~CAP_TO_MASK(CAP_DAC_READ_SEARCH);
     dropped_ = syscall(SYS_capset, &header_, reduced) == 0;
     error_ = dropped_ ? 0 : errno;
   }
   ~ScopedNoDacOverride() {
     if (dropped_ && syscall(SYS_capset, &header_, saved_) != 0) {
-      ADD_FAILURE() << "could not restore CAP_DAC_OVERRIDE: " << std::strerror(errno);
+      ADD_FAILURE() << "could not restore CAP_DAC_OVERRIDE/CAP_DAC_READ_SEARCH: "
+                    << std::strerror(errno);
     }
   }
   int error() const { return error_; }
