@@ -76,7 +76,7 @@ __device__ void GDAContext::internal_direct_barrier(int pe, int PE_start, int st
 __device__ void GDAContext::internal_direct_barrier_wg(int pe, int PE_start, int stride, int n_pes,
                                                        int64_t* pSync) {
   // Uniform by API contract (see wave_uniform): the root/non-root split
-  // contains barriers, and n_pes/stride bound the wave-cooperative announce
+  // contains barriers, and n_pes/stride bound the cooperative announce
   // loops, which stay scalar loops only if their bounds are uniform.
   pe       = wave_uniform(pe);
   PE_start = wave_uniform(PE_start);
@@ -87,31 +87,29 @@ __device__ void GDAContext::internal_direct_barrier_wg(int pe, int PE_start, int
                 "internal_direct_barrier_wg flag value must be posted inline");
 
   if (pe == PE_start) {
-    // Same for every lane of a wave: WF_SIZE is the hardware wave size.
-    int wf_id      = wave_uniform(get_flat_block_id() / WF_SIZE);
-    int wf_count   = (int)ceil((double)get_flat_block_size() / (double)WF_SIZE);
-    bool wf_leader = is_first_active_lane();
+    int tid        = get_flat_block_id();
+    int block_size = get_flat_block_size();
 
-    // Go through all PE offsets (except current offset = 0)
-    // and wait until they all reach
-    if (wf_leader) {
-      for (int j = wf_id + 1; j < n_pes; j += wf_count) {
-        wait_until(&pSync[j], ROCSHMEM_CMP_EQ, flag_val);
-        pSync[j] = ROCSHMEM_SYNC_VALUE;
-      }
+    // Go through all PE offsets (except current offset = 0) and wait until they all reach
+    for (int j = tid + 1; j < n_pes; j += block_size) {
+      wait_until(&pSync[j], ROCSHMEM_CMP_EQ, flag_val);
+      pSync[j] = ROCSHMEM_SYNC_VALUE;
     }
 
     __syncthreads();
 
     // Announce to other PEs that all have reached
-    for (int i = wf_id + 1; i < n_pes; i += wf_count) {
+    for (int i = tid + 1; i < n_pes; i += block_size) {
       int j = PE_start + i * stride;
-      internal_putmem_nbi_wave(&pSync[0], &flag_val, sizeof(*pSync), j, j);
+      PostGroup<WFCollectivity::Fanout> post_group{j};
+      internal_putmem_nbi(&pSync[0], &flag_val, sizeof(*pSync), j, j, post_group);
     }
 
-    for (int i = wf_id + 1; i < n_pes; i += wf_count) {
+    /* Quiet QPs, when they're used. No need for IPC quiet: sizeof(flag_val) too small for SDMA
+     * and callers (only internal_sync_wg) use __threadfence_system() anyway */
+    for (int i = tid + 1; i < n_pes; i += block_size) {
       int j = PE_start + i * stride;
-      qps[j].quiet(PostGroup<WFCollectivity::Uniform>{j});
+      qps[j].quiet(PostGroup<WFCollectivity::Fanout>{j});
     }
 
     __syncthreads();
