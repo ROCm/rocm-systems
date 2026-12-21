@@ -23,11 +23,7 @@ from pc_sampling.pc_samples import (
     PcSamples,
     WorkloadPcSamples,
 )
-from pc_sampling.sample_classifier import (
-    SampleClassifier,
-    UnknownSdkInstructionTypeError,
-    sample_classifier_for,
-)
+from pc_sampling.sample_classifier import SampleClassifier, sample_classifier_for
 from utils.logger import console_warning
 
 # The samples of one instruction of one process share these columns.
@@ -45,6 +41,8 @@ def add_sample_metrics(workload: WorkloadPcSamples) -> WorkloadPcSamples:
     missing.
     """
     classifier = _usable_sample_classifier(workload)
+    if classifier is not None:
+        _warn_about_unmapped_sdk_instruction_types(workload, classifier)
     return replace(
         workload,
         processes=[
@@ -78,24 +76,29 @@ def _usable_sample_classifier(
             f"{workload.gpu_arch}, so hole_percent, valu_active_percent, "
             "matrix_active_percent and the hardware instruction type stay empty."
         )
-        return None
-    # Map the instruction types of all processes at once, so one warning lists
-    # every instruction type that the classifier does not know.
-    try:
-        classifier.execution_pipelines(
-            pd.concat([
-                samples["sdk_instruction_type"] for samples in stochastic_samples
-            ])
-        )
-    except UnknownSdkInstructionTypeError as error:
-        console_warning(
-            "PC sampling: analyze cannot map these instruction types reported by "
-            f"the SDK on {workload.gpu_arch}: {error}. So hole_percent, "
-            "valu_active_percent, matrix_active_percent and the hardware "
-            "instruction type stay empty."
-        )
-        return None
     return classifier
+
+
+def _warn_about_unmapped_sdk_instruction_types(
+    workload: WorkloadPcSamples, classifier: SampleClassifier
+) -> None:
+    """Warn once about the SDK instruction types that the classifier cannot map."""
+    # Count the instruction types of all processes at once, so one warning lists
+    # every instruction type that the classifier does not know.
+    unmapped = classifier.unmapped_sdk_instruction_types(
+        pd.concat([
+            process_samples.samples["sdk_instruction_type"]
+            for process_samples in workload.processes
+        ])
+    )
+    if unmapped.empty:
+        return
+    console_warning(
+        "PC sampling: analyze does not know these instruction types that the SDK "
+        f"reported on {workload.gpu_arch}, with their sample counts: "
+        + ", ".join(f"{name} ({count})" for name, count in unmapped.items())
+        + ". It treats them as NO_INST."
+    )
 
 
 def _add_process_sample_metrics(

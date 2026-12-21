@@ -8,11 +8,7 @@ import pytest
 
 from pc_sampling.instruction_types import SdkInstructionType
 from pc_sampling.pc_samples import ISSUE_BIT_COLUMNS, STALL_BIT_COLUMNS
-from pc_sampling.sample_classifier import (
-    Gfx9SampleClassifier,
-    UnknownSdkInstructionTypeError,
-    sample_classifier_for,
-)
+from pc_sampling.sample_classifier import Gfx9SampleClassifier, sample_classifier_for
 
 SAMPLE_CLASSES = ["is_issued", "is_latency", "is_indeterminate"]
 BIT_COLUMNS = [*ISSUE_BIT_COLUMNS.values(), *STALL_BIT_COLUMNS.values()]
@@ -101,6 +97,17 @@ def classify_one(sample):
         pytest.param(
             make_sample(
                 "VMEM_TEX",
+                "NONE",
+                "ALU_DEPENDENCY",
+                issued_pipelines=("VMEM_TEX",),
+                stalled_pipelines=("VMEM_TEX",),
+            ),
+            "is_indeterminate",
+            id="instruction-pipeline-stalled-unmapped-sdk-instruction-type",
+        ),
+        pytest.param(
+            make_sample(
+                "VMEM_TEX",
                 "TEX",
                 "ARBITER_NOT_WIN",
                 issued_pipelines=("VMEM_TEX",),
@@ -159,9 +166,16 @@ def test_execution_pipelines_map_each_sdk_instruction_type():
     assert execution_pipelines.tolist() == ["VMEM_TEX", "MISC", "MATRIX"]
 
 
-def test_execution_pipelines_map_no_inst_to_missing():
+@pytest.mark.parametrize(
+    "sdk_instruction_type",
+    [SdkInstructionType.NO_INST, SdkInstructionType.NONE],
+    ids=["no-inst", "unmapped"],
+)
+def test_execution_pipelines_map_no_inst_and_unmapped_types_to_missing(
+    sdk_instruction_type,
+):
     sdk_instruction_types = pd.Series(
-        [SdkInstructionType.NO_INST.value, SdkInstructionType.VALU.value],
+        [sdk_instruction_type.value, SdkInstructionType.VALU.value],
         dtype="string",
     )
 
@@ -173,16 +187,26 @@ def test_execution_pipelines_map_no_inst_to_missing():
     assert execution_pipelines.iloc[1] == "VALU"
 
 
-def test_execution_pipelines_reject_an_unmapped_sdk_instruction_type():
+def test_unmapped_sdk_instruction_types_counts_their_samples():
     sdk_instruction_types = pd.Series(
-        [SdkInstructionType.VALU.value, SdkInstructionType.DUAL_VALU.value],
+        [
+            SdkInstructionType.VALU.value,
+            SdkInstructionType.NONE.value,
+            SdkInstructionType.NONE.value,
+            SdkInstructionType.DUAL_VALU.value,
+            None,
+        ],
         dtype="string",
     )
 
-    with pytest.raises(UnknownSdkInstructionTypeError) as error:
-        Gfx9SampleClassifier().execution_pipelines(sdk_instruction_types)
+    unmapped = Gfx9SampleClassifier().unmapped_sdk_instruction_types(
+        sdk_instruction_types
+    )
 
-    assert error.value.sdk_instruction_types == [SdkInstructionType.DUAL_VALU.value]
+    assert unmapped.to_dict() == {
+        SdkInstructionType.NONE.value: 2,
+        SdkInstructionType.DUAL_VALU.value: 1,
+    }
 
 
 @pytest.mark.parametrize("gpu_arch", ["gfx942", "gfx950"])

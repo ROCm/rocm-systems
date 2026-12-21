@@ -161,16 +161,17 @@ def test_gpu_without_a_sample_classifier_warns_once_and_skips_classification(
     assert samples["active_waves"].tolist() == [4, 0]
 
 
-def test_unknown_sdk_instruction_type_warns_once_and_skips_classification(
+def test_unmapped_sdk_instruction_type_warns_once_and_classifies_every_sample(
     monkeypatch,
 ):
     warning = common.patch_console(monkeypatch, METRICS_MODULE, "warning")["warning"]
 
     samples = sample_metrics(
         "gfx942",
-        [make_sample(sdk_instruction_type="DUAL_VALU"), make_sample(offset=0x14)],
+        [make_sample(sdk_instruction_type="NONE"), make_sample()],
     )
 
     warning.assert_called_once()
-    assert "DUAL_VALU" in warning.call_args.args[0]
-    assert samples["hole_waves"].isna().all()
+    assert "NONE (1)" in warning.call_args.args[0]
+    assert samples["execution_pipeline"].tolist() == ["VALU", "VALU"]
+    assert samples["hole_waves"].notna().all()
