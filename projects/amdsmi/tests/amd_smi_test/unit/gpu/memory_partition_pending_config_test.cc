@@ -83,3 +83,14 @@ TEST(GpuUnit, MemoryPartitionConfigNoPendingLineReportsUnknownAndNone) {
   EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
   EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
 }
+
+// A malformed second line is UNEXPECTED_DATA at the parser layer
+// (memory_partition_pending_parse_test.cc), but the getter must still succeed overall and
+// fall back to UNKNOWN/NONE rather than failing the whole call (which would also lose the
+// caps and current mode that `partition --memory` depends on).
+TEST(GpuUnit, MemoryPartitionConfigMalformedSecondLineStillSucceedsWithUnknownAndNone) {
+  ScopedAmdsmiInit smi_init;
+  amdsmi_memory_partition_config_t config = ReadConfig("NPS1\ngarbage\n");
+  EXPECT_EQ(config.pending_mp_mode, AMDSMI_MEMORY_PARTITION_UNKNOWN);
+  EXPECT_EQ(config.pending_action, AMDSMI_MEMORY_PARTITION_PENDING_ACTION_NONE);
+}
