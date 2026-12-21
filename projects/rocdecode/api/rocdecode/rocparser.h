@@ -252,10 +252,12 @@ typedef int(ROCDECAPI *PFNVIDSEIMSGCALLBACK)(void *, RocdecSeiMessageInfo *);
  */
 typedef struct _RocdecParserParams {
     rocDecVideoCodec codec_type;                  /**< IN: rocDecVideoCodec_XXX                                                */
-    uint32_t max_num_decode_surfaces;             /**< IN: Max # of decode surfaces (parser will cycle through these)          */
+    uint32_t max_num_decode_surfaces;             /**< IN: Max # of decode surfaces (parser will cycle through these), 0 to 255.
+                                                       rocDecCreateVideoParser returns ROCDEC_INVALID_PARAMETER for a larger value */
     uint32_t clock_rate;                          /**< IN: Timestamp units in Hz (0=default=10000000Hz)                        */
     uint32_t error_threshold;                     /**< IN: % Error threshold (0-100) for calling pfn_decode_picture (100=always IN: call pfn_decode_picture even if picture bitstream is fully corrupted) */
-    uint32_t max_display_delay;                   /**< IN: Max display queue delay (improves pipelining of decode with display) 0 = no delay (recommended values: 2..4) */
+    uint32_t max_display_delay;                   /**< IN: Max display queue delay (improves pipelining of decode with display) 0 = no delay (recommended values: 2..4),
+                                                       0 to 235. rocDecCreateVideoParser returns ROCDEC_INVALID_PARAMETER for a larger value */
     uint32_t annex_b : 1;                         /**< IN: AV1 annexB stream                                                   */
     uint32_t reserved : 31;                       /**< Reserved for future use - set to zero                                   */
     uint32_t reserved_1[4];                       /**< IN: Reserved for future use - set to 0                                  */
