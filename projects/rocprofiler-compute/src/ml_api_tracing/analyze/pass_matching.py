@@ -245,7 +245,7 @@ def _collapse_multiple_marker_passes(
                 stitch_key=str(stitch_key),
                 function_ordinal=int(ordinal),
                 disagreeing_values=(
-                    f"missing passes {missing_passes}\n"
+                    f"This marker is missing from passes {missing_passes}.\n"
                     "ML API trace analysis needs the same markers on every "
                     "application replay.\n"
                     "Profile again with --iteration-multiplexing so counters "

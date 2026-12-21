@@ -102,7 +102,7 @@ def test_stitch_matching_keeps_raw_wire_identity(
         for function in (first_wire, second_wire)
     ]
 
-    with pytest.raises(PassMarkerMismatchError, match="missing passes"):
+    with pytest.raises(PassMarkerMismatchError, match="missing from passes"):
         collapse_matching_markers_across_passes(passes)
 
 
