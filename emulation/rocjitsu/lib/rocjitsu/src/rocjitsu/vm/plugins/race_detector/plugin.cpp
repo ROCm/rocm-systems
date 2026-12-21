@@ -479,7 +479,7 @@ util::FailureOr<std::string_view> event_description(const EventRegistry &events,
     return "transfer from LDS into global memory";
   case LDS_OPERAND_READ:
     return "read from LDS";
-  case LDS_SRC2_WRITE:
+  case LDS_TO_LDS:
     return "write from an LDS source";
   case GLOBAL_TO_VGPR:
   case VGPR_TO_GLOBAL:
@@ -1323,7 +1323,7 @@ void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIss
     ldsAccess.barrier_arrive =
         ldsAccess.read_modify_write && d.atomic_op == amdgpu::AtomicOp::BARRIER_ARRIVE;
     const auto ldsOrder = ldsAccess.order(memoryOrder);
-    const auto type = src2Write   ? MemoryEventType::LDS_SRC2_WRITE
+    const auto type = src2Write   ? MemoryEventType::LDS_TO_LDS
                       : d.is_load ? MemoryEventType::LDS_TO_VGPR
                                   : MemoryEventType::VGPR_TO_LDS;
     if (amdgpu::cdna1_ds_atomic_nullified(d, arch, wf.vgpr_alloc())) {
