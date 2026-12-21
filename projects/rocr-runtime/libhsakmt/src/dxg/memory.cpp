@@ -1058,6 +1058,20 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtUnmapMemoryToGPU(void *MemoryAddress) {
         auto cpu_it = allocation_map_->find(owner.cpu_key);
         if (cpu_it != allocation_map_->end() && cpu_it->second.handle == owner.handle)
           allocation_map_->erase(cpu_it);
+        // This mapping may have been displaced since; it must not stay on the stack to be
+        // restored after the free.
+        auto shadowed = shadowed_userptr_map_->find(owner.cpu_key);
+        if (shadowed != shadowed_userptr_map_->end()) {
+          auto& stack = shadowed->second;
+          for (auto entry = stack.begin(); entry != stack.end(); ) {
+            if (entry->handle == owner.handle)
+              entry = stack.erase(entry);
+            else
+              ++entry;
+          }
+          if (stack.empty())
+            shadowed_userptr_map_->erase(shadowed);
+        }
         delete gpu_mem;
       }
       return HSAKMT_STATUS_SUCCESS;
