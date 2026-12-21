@@ -1405,7 +1405,8 @@ __device__ inline auto GDAContext::tile_select_qp(int pe, int worker_id, int wor
   if (S != APIScope::Workgroup || worker_count <= WF_SIZE) {
     return select_qp<C>(pe);
   }
-  const int wave_id       = worker_id / WF_SIZE;
+  // Same for every lane of a wave (WF_SIZE is the hardware wave size), which makes qp_index scalar.
+  const int wave_id       = wave_uniform(worker_id / WF_SIZE);
   const uint32_t qp_index = (wave_id % static_cast<int>(num_qps_per_pe)) * constmem.num_pes + pe;
   return {PostGroup<C>{qp_index}, qp_index};
 }
