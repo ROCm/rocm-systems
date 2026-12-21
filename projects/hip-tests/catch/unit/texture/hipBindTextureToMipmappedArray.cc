@@ -19,8 +19,9 @@
  */
 texture<float, 2, hipReadModeElementType> texRef;
 
-// MipMap is currently supported only on windows
-#if (defined(_WIN32) && !__HIP_NO_IMAGE_SUPPORT)
+// Mipmaps are supported by both the PAL and ROCr backends (GPU_MIPMAP, default on). A
+// runtime without mipmap support returns hipErrorNotSupported, which the tests treat as a skip.
+#if !__HIP_NO_IMAGE_SUPPORT
 __global__ void tex2DKernel(float* outputData, int width, int height, float level) {
   int x = blockIdx.x * blockDim.x + threadIdx.x;
   int y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -53,9 +54,16 @@ static void runMipMapTest(unsigned int width, unsigned int height, unsigned int 
   hipChannelFormatDesc channelDesc = hipCreateChannelDesc<float>();
 
   hipMipmappedArray* mip_array_ptr;
-  HIP_CHECK(hipMallocMipmappedArray(&mip_array_ptr, &channelDesc,
-                                    make_hipExtent(orig_width, orig_height, 0), 2 * mipmap_level,
-                                    hipArrayDefault));
+  const hipError_t malloc_status =
+      hipMallocMipmappedArray(&mip_array_ptr, &channelDesc,
+                              make_hipExtent(orig_width, orig_height, 0), 2 * mipmap_level,
+                              hipArrayDefault);
+  if (malloc_status == hipErrorNotSupported) {
+    free(hData);
+    (void)hipGetLastError();
+    HIP_SKIP_TEST(HipTest::SkipReason::kMipmappedArraysUnsupported);
+  }
+  HIP_CHECK(malloc_status);
 
   hipArray_t hipArray = nullptr;
   HIP_CHECK(hipGetMipmappedArrayLevel(&hipArray, mip_array_ptr, mipmap_level));
@@ -68,8 +76,17 @@ static void runMipMapTest(unsigned int width, unsigned int height, unsigned int 
   texRef.filterMode = hipFilterModePoint;
   texRef.normalized = 1;
 
-  // Bind the array to the texture
-  HIP_CHECK(hipBindTextureToMipmappedArray(&texRef, mip_array_ptr, &channelDesc));
+  // Bind the array to the texture. hipMallocMipmappedArray already returns
+  // hipErrorNotSupported without mipmap support; the bind check below is a backstop.
+  const hipError_t bind_status =
+      hipBindTextureToMipmappedArray(&texRef, mip_array_ptr, &channelDesc);
+  if (bind_status == hipErrorNotSupported) {
+    (void)hipGetLastError();
+    HIP_CHECK(hipFreeMipmappedArray(mip_array_ptr));
+    free(hData);
+    HIP_SKIP_TEST(HipTest::SkipReason::kMipmappedArraysUnsupported);
+  }
+  HIP_CHECK(bind_status);
 
   // Allocate device memory for result
   float* dData = nullptr;
@@ -118,7 +135,7 @@ static void runMipMapTest(unsigned int width, unsigned int height, unsigned int 
  * Test requirements
  * ------------------------
  *  - Textures supported on device
- *  - Host specific (WINDOWS)
+ *  - Mipmaps supported by the runtime (skips on hipErrorNotSupported)
  *  - HIP_VERSION >= 5.2
  */
 HIP_TEST_CASE(Unit_hipTextureMipmapRef2D_Positive_Check) {
@@ -127,7 +144,7 @@ HIP_TEST_CASE(Unit_hipTextureMipmapRef2D_Positive_Check) {
   // Height Width Vector
   std::vector<unsigned int> hw_vec = {2048, 1024, 512, 256, 64};
   std::vector<unsigned int> mip_vec = {8, 4, 2, 1};
-#if (defined(_WIN32) && !__HIP_NO_IMAGE_SUPPORT)
+#if !__HIP_NO_IMAGE_SUPPORT
   for (auto& hw : hw_vec) {
     for (auto& mip : mip_vec) {
       if ((hw / static_cast<int>(pow(2, (mip * 2)))) > 0) {
@@ -156,13 +173,13 @@ HIP_TEST_CASE(Unit_hipTextureMipmapRef2D_Positive_Check) {
  * Test requirements
  * ------------------------
  *  - Textures supported on device
- *  - Host specific (WINDOWS)
+ *  - Mipmaps supported by the runtime (skips on hipErrorNotSupported)
  *  - HIP_VERSION >= 5.2
  */
 HIP_TEST_CASE(Unit_hipTextureMipmapRef2D_Negative_Parameters) {
   CHECK_IMAGE_SUPPORT
 
-#if defined(_WIN32)
+#if !__HIP_NO_IMAGE_SUPPORT
   unsigned int width = 64;
   unsigned int height = 64;
   unsigned int mipmap_level = 1;
@@ -170,8 +187,14 @@ HIP_TEST_CASE(Unit_hipTextureMipmapRef2D_Negative_Parameters) {
   hipChannelFormatDesc channelDesc = hipCreateChannelDesc<float>();
 
   hipMipmappedArray* mip_array_ptr;
-  HIP_CHECK(hipMallocMipmappedArray(&mip_array_ptr, &channelDesc, make_hipExtent(width, height, 0),
-                                    mipmap_level, hipArrayDefault));
+  const hipError_t malloc_status = hipMallocMipmappedArray(
+      &mip_array_ptr, &channelDesc, make_hipExtent(width, height, 0), mipmap_level,
+      hipArrayDefault);
+  if (malloc_status == hipErrorNotSupported) {
+    (void)hipGetLastError();
+    HIP_SKIP_TEST(HipTest::SkipReason::kMipmappedArraysUnsupported);
+  }
+  HIP_CHECK(malloc_status);
 
   texRef.addressMode[0] = hipAddressModeWrap;
   texRef.addressMode[1] = hipAddressModeWrap;
@@ -182,16 +205,19 @@ HIP_TEST_CASE(Unit_hipTextureMipmapRef2D_Negative_Parameters) {
   SECTION("textureReference is nullptr") {
     ret = hipBindTextureToMipmappedArray(nullptr, mip_array_ptr, &channelDesc);
     REQUIRE(ret != hipSuccess);
+    (void)hipGetLastError();
   }
 
   SECTION("MipmappedArray is nullptr") {
     hipError_t ret = hipBindTextureToMipmappedArray(&texRef, nullptr, &channelDesc);
     REQUIRE(ret != hipSuccess);
+    (void)hipGetLastError();
   }
 
   SECTION("Channel descriptor is nullptr") {
     ret = hipBindTextureToMipmappedArray(&texRef, mip_array_ptr, nullptr);
     REQUIRE(ret != hipSuccess);
+    (void)hipGetLastError();
   }
 
   HIP_CHECK(hipFreeMipmappedArray(mip_array_ptr));

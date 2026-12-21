@@ -99,7 +99,7 @@ hipError_t ihipCreateTextureObject(hipTextureObject_t* pTexObject, const hipReso
     const std::vector<amd::Device*>& devices = context.devices();
     for (auto& dev : devices) {
       if (!dev->settings().checkExtension(ClKhrMipMapImage)) {
-        mipMapSupport = false;  // Now PAL-backend can support mipmap, Rocm-backend cannot.
+        mipMapSupport = false;  // PAL and ROCr enable this extension when GPU_MIPMAP is set.
       }
     }
     if (mipMapSupport == false) {
