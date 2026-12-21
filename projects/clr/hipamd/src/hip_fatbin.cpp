@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <limits>
+#include <memory>
 #include <unordered_map>
 #include <mutex>
 #include "hip_code_object.hpp"
@@ -51,7 +52,7 @@ FatBinaryInfo::FatBinaryInfo(const char* fname, const void* image)
     fname_ = std::string();
   }
 
-  dev_programs_.resize(g_devices.size(), nullptr);
+  dev_programs_.resize(g_devices.size());
 }
 
 FatBinaryInfo::FatBinaryInfo(KpackParams kpack_params)
@@ -60,24 +61,19 @@ FatBinaryInfo::FatBinaryInfo(KpackParams kpack_params)
 }
 
 FatBinaryInfo::~FatBinaryInfo() {
-  // Release per device fat bin info.
-  for (size_t dev_id = 0; dev_id < dev_programs_.size(); dev_id++) {
-    if (dev_programs_[dev_id] != nullptr) {
-      dev_programs_[dev_id]->release();
-      dev_programs_[dev_id] = nullptr;
-    }
+  for (int device = 0; device < static_cast<int>(dev_programs_.size()); ++device) {
+    ReleaseProgram(device);
   }
-  // Release Code object allocations
-  for (const auto& i : code_obj_allocations_) {
+  for (const auto* allocation : code_obj_allocations_) {
     if (kpack_params_.has_value()) {
       // Kpack-allocated code objects must be freed via kpack API
 #if ROCM_KPACK_ENABLED
-      kpack_free_code_object(const_cast<void*>(i));
+      kpack_free_code_object(const_cast<void*>(allocation));
 #else
       guarantee(false, "Kpack code object but ROCM_KPACK_ENABLED=OFF");
 #endif
     } else {
-      delete[] reinterpret_cast<const char*>(i);
+      delete[] static_cast<const char*>(allocation);
     }
   }
   ReleaseImageAndFile();
@@ -93,6 +89,16 @@ void FatBinaryInfo::ReleaseImageAndFile() {
     image_mapped_ = false;
     uri_ = std::string();
   }
+}
+
+void FatBinaryInfo::ReleaseProgram(int device_id) {
+  auto& entry = dev_programs_[device_id];
+  if (entry.program != nullptr) {
+    entry.program->release();
+    entry.program = nullptr;
+  }
+  // The vector contains unique_ptr so clearing it is enough to release all allocations.
+  entry.allocations.clear();
 }
 
 void ListAllDeviceWithNoCOFromBundle(
@@ -267,7 +273,8 @@ static size_t GetUncompressedImageSize(const void* image, size_t image_bound) {
 
 static bool UncompressAndPopulateCodeObject(
     const void* image, size_t image_size, const std::set<std::string>& unique_isa_names,
-    std::map<std::string, std::pair<const void*, size_t>>& code_obj_map) {
+    std::map<std::string, std::pair<const void*, size_t>>& code_obj_map,
+    std::vector<std::unique_ptr<char[]>>& buffers) {
   auto remove_file_extension = [](const std::string& input) -> std::string {
     size_t index = input.find_last_of(".");
     std::string ret = input.substr(0, index);
@@ -351,6 +358,7 @@ static bool UncompressAndPopulateCodeObject(
       break;
     }
 
+    buffers.reserve(count);
     for (size_t i = 0; i < count; i++) {
       amd_comgr_data_t item;
       if (auto comgr_status = amd::Comgr::action_data_get_data(
@@ -385,8 +393,9 @@ static bool UncompressAndPopulateCodeObject(
       }
 
       if (item_size > 0) {
-        char* item_data = new char[item_size];
-        if (auto comgr_status = amd::Comgr::get_data(item_handle.get(), &item_size, item_data);
+        std::unique_ptr<char[]> item_data(new char[item_size]);
+        if (auto comgr_status =
+                amd::Comgr::get_data(item_handle.get(), &item_size, item_data.get());
             comgr_status != AMD_COMGR_STATUS_SUCCESS) {
           LogError("Failed to get data");
           break;
@@ -394,7 +403,8 @@ static bool UncompressAndPopulateCodeObject(
 
         std::string bundle_entry = remove_file_extension(
             std::string(item_bundle_id.c_str() + sizeof(symbols::kOffloadHipV4FatBinName_) - 1));
-        code_obj_map[bundle_entry] = std::make_pair(item_data, item_size);
+        code_obj_map[bundle_entry] = std::make_pair(item_data.get(), item_size);
+        buffers.push_back(std::move(item_data));
       }
     }
     passed = true;
@@ -471,19 +481,21 @@ hipError_t FatBinaryInfo::ExtractFatBinaryUsingCOMGR(const std::vector<hip::Devi
     return hipErrorInvalidValue;
   }
 
-  // The source-file fd, when one is opened. AddDevProgram dups it for each
-  // file-backed handoff; the original is closed on every exit from this
-  // function so the open-fd burden does not grow with the number of loaded
-  // modules.
+  // The file descriptor is only needed during the initial extraction.
+  // Subsequent extractions reuse the existing file mapping.
   amd::Os::FileDesc fdesc = amd::Os::FDescInit();
-  auto fdesc_guard = std::shared_ptr<void>(nullptr, [&fdesc](void*) {
-    if (fdesc != amd::Os::FDescInit()) amd::Os::CloseFileHandle(fdesc);
+  MAKE_SCOPE_GUARD(close_file, [&fdesc] {
+    if (fdesc != amd::Os::FDescInit() && !amd::Os::CloseFileHandle(fdesc)) {
+      LogWarning("Failed to close the fat binary file");
+    }
   });
 
   // Pointer inputs (hipModuleLoadData) carry no length, so no bound is known.
   // File loads below set the exact size.
   size_t image_bound = amd::Elf::kUnknownSize;
-  if (image_ != nullptr) {
+  if (image_size_ != 0) {
+    image_bound = image_size_;
+  } else if (image_ != nullptr) {
     if (!amd::Os::FindFileNameFromAddress(image_, &fname_, &foffset_)) {
       fname_ = std::string("");
       foffset_ = 0;
@@ -560,6 +572,7 @@ hipError_t FatBinaryInfo::ExtractFatBinaryUsingCOMGR(const std::vector<hip::Devi
   }
 
   if (save_image_data) {
+    assert(!image_mapped_);
     const auto* image = static_cast<const char*>(image_);
     image_storage->assign(image, image + image_size);
     image_ = image_storage->data();
@@ -594,19 +607,29 @@ hipError_t FatBinaryInfo::ExtractFatBinaryUsingCOMGR(const std::vector<hip::Devi
 
   std::map<std::string, std::pair<const void*, size_t>> code_obj_map;  //!< code object map
   if (is_compressed) {
-    if (!UncompressAndPopulateCodeObject(image_, image_size, unique_isa_names, code_obj_map)) {
+    std::vector<std::unique_ptr<char[]>> buffers;
+    if (!UncompressAndPopulateCodeObject(image_, image_size, unique_isa_names, code_obj_map,
+                                         buffers)) {
       return hipErrorInvalidImage;
     }
-    // For compressed code objects, we use comgr to extract and make a copy.
-    // Track these to release later
-    std::for_each(code_obj_map.begin(), code_obj_map.end(),
-                  [&](const auto& info) { code_obj_allocations_.insert(info.second.first); });
+    // A single-device load can free its buffers on failure. In a batch, multiple programs may
+    // share a buffer, so the fat binary keeps it until all programs are released.
+    if (devices.size() == 1) {
+      dev_programs_[devices.front()->deviceId()].allocations = std::move(buffers);
+    } else {
+      for (auto& buffer : buffers) {
+        code_obj_allocations_.insert(buffer.get());
+        buffer.release();
+      }
+    }
   } else {  // uncompressed code object
     if (!PopulateCodeObjectMap(image_, image_bound, unique_isa_names, code_obj_map)) {
       return hipErrorInvalidImage;
     }
   }
 
+  // Only uncompressed bundle entries are slices of the original file mapping.
+  const auto bundle_fd = is_compressed ? amd::Os::FDescInit() : fdesc;
   LogPrintfInfo("Forcing SPIRV: %s", (HIP_FORCE_SPIRV_CODEOBJECT != 0 ? "true" : "false"));
   hipError_t hip_status = hipErrorInvalidImage;
   bool compatible_image_found = false;
@@ -623,14 +646,14 @@ hipError_t FatBinaryInfo::ExtractFatBinaryUsingCOMGR(const std::vector<hip::Devi
       if (native_co != code_obj_map.end() && !HIP_FORCE_SPIRV_CODEOBJECT) {
         compatible_image_found = true;
         hip_status =
-            AddDevProgram(device, native_co->second.first, native_co->second.second, fdesc);
+            AddDevProgram(device, native_co->second.first, native_co->second.second, bundle_fd);
         if (hip_status != hipSuccess) {
           break;
         }
       } else if (generic_co != code_obj_map.end() && !HIP_FORCE_SPIRV_CODEOBJECT) {
         compatible_image_found = true;
         hip_status =
-            AddDevProgram(device, generic_co->second.first, generic_co->second.second, fdesc);
+            AddDevProgram(device, generic_co->second.first, generic_co->second.second, bundle_fd);
         if (hip_status != hipSuccess) {
           break;
         }
@@ -756,15 +779,14 @@ hipError_t FatBinaryInfo::ExtractFatBinaryUsingCOMGR(const std::vector<hip::Devi
           break;
         }
 
-        char* co = new char[co_size];
-        code_obj_allocations_.insert(co);  // track to release later
+        char* co = dev_programs_[device->deviceId()].AllocateCodeObject(co_size);
         if (auto comgr_status = amd::Comgr::get_data(exe_data.get(), &co_size, co);
             comgr_status != AMD_COMGR_STATUS_SUCCESS) {
           LogError("Failed to get exe data");
           break;
         }
 
-        hip_status = AddDevProgram(device, co, co_size, fdesc);
+        hip_status = AddDevProgram(device, co, co_size, amd::Os::FDescInit());
         if (hip_status != hipSuccess) {
           break;
         }
@@ -825,10 +847,7 @@ hipError_t FatBinaryInfo::ExtractKpackBinary(const std::vector<hip::Device*>& de
   // Device and kpack code object cleanup method for error cases
   auto rollback_kpack_state = [&]() {
     for (int device_id : registered_device_ids) {
-      if (dev_programs_[device_id] != nullptr) {
-        dev_programs_[device_id]->release();
-        dev_programs_[device_id] = nullptr;
-      }
+      ReleaseProgram(device_id);
     }
     for (void* code_object : loaded_code_objects) {
       code_obj_allocations_.erase(code_object);
@@ -926,23 +945,18 @@ hipError_t FatBinaryInfo::AddDevProgram(hip::Device* device, const void* binary_
   int devID = device->deviceId();
   amd::Context* ctx = device->asContext();
   amd::Program* program = new amd::Program(*ctx);
-  dev_programs_[devID] = program;
+  dev_programs_[devID].program = program;
   if (program == nullptr) {
     return hipErrorOutOfMemory;
   }
 
-  // The binary is file-backed (sub-region of image_) only when:
-  //   - the caller passed an open fd for the source file,
-  //   - the FatBinaryInfo did mmap that file as image_, and
-  //   - the binary is not one of the freshly allocated buffers (compressed
-  //     bundle, SPIRV->native, kpack) tracked in code_obj_allocations_.
-  // In that case we dup the fd so the downstream setKernels owns and closes
-  // its own copy.
+  // Callers pass a valid file descriptor only when binary_image is a region of the mapped file.
+  // Decompressed, SPIR-V-generated and Kpack code objects are memory-backed. Duplicate the
+  // descriptor so setKernels owns and closes its own copy.
   amd::Os::FileDesc out_fdesc = amd::Os::FDescInit();
   size_t out_foffset = 0;
-  const bool is_file_backed = fdesc != amd::Os::FDescInit() && image_mapped_ &&
-                              code_obj_allocations_.count(binary_image) == 0;
-  if (is_file_backed) {
+  if (fdesc != amd::Os::FDescInit()) {
+    assert(image_mapped_);
     out_fdesc = amd::Os::DupFileHandle(fdesc);
     out_foffset = static_cast<size_t>(reinterpret_cast<const char*>(binary_image) -
                                       reinterpret_cast<const char*>(image_));
@@ -958,23 +972,20 @@ hipError_t FatBinaryInfo::AddDevProgram(hip::Device* device, const void* binary_
 }
 
 hipError_t FatBinaryInfo::BuildProgram(const int device_id) {
-  // Check for Device Id bounds and empty program to return gracefully
-  DeviceIdCheck(device_id);
-
-  if (dev_programs_[device_id] == nullptr) {
+  auto* program = GetProgram(device_id);
+  if (program == nullptr) {
     return hipErrorInvalidKernelFile;
   }
 
   // If Program was already built skip this step and return success
-  if (dev_programs_[device_id]->IsProgramBuilt(*g_devices[device_id]->devices()[0]) == false) {
+  if (program->IsProgramBuilt(*g_devices[device_id]->devices()[0]) == false) {
     constexpr bool kOptionChangeable = true;
     constexpr bool kNewDevProg = false;
-    if (CL_SUCCESS != dev_programs_[device_id]->build(g_devices[device_id]->devices(), nullptr,
-                                                      nullptr, nullptr, kOptionChangeable,
-                                                      kNewDevProg)) {
+    if (CL_SUCCESS != program->build(g_devices[device_id]->devices(), nullptr, nullptr, nullptr,
+                                     kOptionChangeable, kNewDevProg)) {
       return hipErrorNoBinaryForGpu;
     }
-    if (!dev_programs_[device_id]->load()) {
+    if (!program->load()) {
       return hipErrorNoBinaryForGpu;
     }
   }

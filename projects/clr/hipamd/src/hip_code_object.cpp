@@ -91,116 +91,117 @@ hipError_t writeManagedVarPointer(amd::Memory& pointer_symbol, void* managed_all
 }
 }  // namespace
 
-hipError_t DynCO::loadCodeObject(int device, const char* fname, const void* image,
-                                 std::vector<char>* image_storage) {
-  std::scoped_lock lock(dclock_);
-  if (device_modules_.find(device) != device_modules_.end()) {
-    return hipSuccess;
+hipError_t DynCO::loadCodeObject(int device, std::vector<char>* image_storage) {
+  {
+    std::scoped_lock lock(dclock_);
+    if (device_modules_.find(device) != device_modules_.end()) {
+      return hipSuccess;
+    }
   }
 
-  const bool first_module = device_modules_.empty();
-  auto fat_binary = std::make_unique<FatBinaryInfo>(fname, image);
-  std::vector<hip::Device*> devices = {g_devices[device]};
-  IHIP_RETURN_ONFAIL(fat_binary->ExtractFatBinaryUsingCOMGR(devices, image_storage));
-
-  device::Program* device_program = nullptr;
-  if (amd::Program* program = fat_binary->GetProgram(device); program != nullptr) {
-    device_program = program->getDeviceProgram(*g_devices[device]->devices()[0]);
+  std::scoped_lock load_lock(fat_binary_.FatBinaryLock());
+  bool first_module;
+  {
+    std::scoped_lock lock(dclock_);
+    // Another thread may have finished loading this device while we waited.
+    if (device_modules_.find(device) != device_modules_.end()) {
+      return hipSuccess;
+    }
+    first_module = device_modules_.empty();
   }
-  if (device_program != nullptr) {
-    device_program->enableCodeObjSymbolCache();
-  }
-  MAKE_SCOPE_GUARD(symbol_cache_guard, [device_program]() {
-    if (device_program != nullptr) device_program->releaseCodeObjSymbolCache();
+  // On first-load failure the caller destroys the private DynCO, releasing its variable
+  // views before the program. Later failures must leave the other devices intact.
+  MAKE_SCOPE_GUARD(rollback, [&] {
+    if (!first_module) {
+      fat_binary_.ReleaseProgram(device);
+    }
   });
+  IHIP_RETURN_ONFAIL(fat_binary_.ExtractFatBinaryUsingCOMGR({g_devices[device]}, image_storage));
 
-  IHIP_RETURN_ONFAIL(fat_binary->BuildProgram(device));
-  std::unordered_set<std::string> function_names;
-  IHIP_RETURN_ONFAIL(getModuleFunctionNames(*fat_binary, device, function_names));
-  std::unordered_set<std::string> variable_names;
-  IHIP_RETURN_ONFAIL(getModuleVariableNames(*fat_binary, device, variable_names));
+  DeviceModule module;
+  {
+    device::Program* device_program = nullptr;
+    if (amd::Program* program = fat_binary_.GetProgram(device); program != nullptr) {
+      device_program = program->getDeviceProgram(*g_devices[device]->devices()[0]);
+    }
+    if (device_program != nullptr) {
+      device_program->enableCodeObjSymbolCache();
+    }
+    MAKE_SCOPE_GUARD(symbol_cache_guard, [device_program]() {
+      if (device_program != nullptr) {
+        device_program->releaseCodeObjSymbolCache();
+      }
+    });
+
+    IHIP_RETURN_ONFAIL(fat_binary_.BuildProgram(device));
+    IHIP_RETURN_ONFAIL(getModuleFunctionNames(fat_binary_, device, module.function_names));
+    IHIP_RETURN_ONFAIL(getModuleVariableNames(fat_binary_, device, module.variable_names));
+  }
 
   if (first_module) {
-    device_modules_.emplace(device, DeviceModule{std::move(fat_binary), std::move(function_names),
-                                                 std::move(variable_names)});
-    IHIP_RETURN_ONFAIL(populateDynGlobalVars(device));
-    return hipSuccess;
+    IHIP_RETURN_ONFAIL(populateDynGlobalVars(device, module.variable_names));
+  } else {
+    IHIP_RETURN_ONFAIL(bindManagedVarsLocked(device, module.variable_names));
   }
 
-  const hipModule_t module = fat_binary->Module(device);
-  const hipError_t status = bindManagedVarsForDevice(device, module, variable_names);
-  if (status != hipSuccess) {
-    return status;
+  std::scoped_lock lock(dclock_);
+  if (!first_module) {
+    addModuleVariablesLocked(module.variable_names);
   }
-  auto [module_it, inserted] = device_modules_.emplace(
-      device,
-      DeviceModule{std::move(fat_binary), std::move(function_names), std::move(variable_names)});
+  [[maybe_unused]] const bool inserted = device_modules_.emplace(device, std::move(module)).second;
   assert(inserted && "Module is already loaded for this device");
-  addModuleVariables(module_it->second.variable_names);
+  rollback.Dismiss();
   return hipSuccess;
 }
 
-hipError_t DynCO::bindManagedVarsForDevice(int device, hipModule_t module,
-                                           const std::unordered_set<std::string>& variable_names) {
-  // GetDeviceVar caches pointers owned by this module. Clear them if binding fails because the
-  // module will be discarded.
-  const auto releaseDeviceVars = [&] {
-    for (const auto& [_, var] : vars_) {
+hipError_t DynCO::bindManagedVarsLocked(int device,
+                                        const std::unordered_set<std::string>& variable_names) {
+  const hipModule_t module = fat_binary_.Module(device);
+  std::vector<Var*> pending_vars;
+  MAKE_SCOPE_GUARD(release_device_vars, [&] {
+    for (auto* var : pending_vars) {
       var->releaseDeviceVar(device);
     }
-  };
+  });
 
   for (const auto& symbol : variable_names) {
     if (!isManagedInitializer(symbol)) {
       continue;
     }
     const std::string name = symbol.substr(0, symbol.size() - kManagedInitializerSuffix.size());
-    const auto var = vars_.find(name);
-    if (var == vars_.end() || var->second->GetVarKind() != Var::DVK_Managed) {
+    auto* var = getVar(name);
+    if (var == nullptr || var->GetVarKind() != Var::DVK_Managed) {
       LogPrintfError("Managed var %s does not match the first module on device %d", name.c_str(),
                      device);
-      releaseDeviceVars();
       return hipErrorInvalidSymbol;
     }
-    const auto initializer_var = vars_.find(symbol);
-    assert(initializer_var != vars_.end() && "Managed variable has no initializer");
+    auto* initializer_var = getVar(symbol);
+    assert(initializer_var != nullptr && "Managed variable has no initializer");
     amd::Memory* initializer = nullptr;
-    hipError_t status = initializer_var->second->GetDeviceVar(&initializer, device, module);
-    if (status != hipSuccess) {
-      releaseDeviceVars();
-      return status;
-    }
-    if (initializer == nullptr || initializer->getSize() != var->second->GetSize()) {
+    IHIP_RETURN_ONFAIL(initializer_var->GetDeviceVar(&initializer, device, module));
+    pending_vars.push_back(initializer_var);
+    if (initializer == nullptr || initializer->getSize() != var->GetSize()) {
       LogPrintfError("Managed var %s has a different size on device %d", name.c_str(), device);
-      releaseDeviceVars();
       return hipErrorInvalidSymbol;
     }
     amd::Memory* pointer_symbol = nullptr;
-    status = var->second->GetDeviceVar(&pointer_symbol, device, module);
-    if (status != hipSuccess) {
-      releaseDeviceVars();
-      return status;
-    }
+    IHIP_RETURN_ONFAIL(var->GetDeviceVar(&pointer_symbol, device, module));
+    pending_vars.push_back(var);
     if (pointer_symbol == nullptr) {
       LogPrintfError("Managed var %s has no device symbol on device %d", name.c_str(), device);
-      releaseDeviceVars();
       return hipErrorInvalidSymbol;
     }
-
-    status = writeManagedVarPointer(*pointer_symbol, var->second->GetManagedVarPtr(), name, device);
-    if (status != hipSuccess) {
-      releaseDeviceVars();
-      return status;
-    }
+    IHIP_RETURN_ONFAIL(
+        writeManagedVarPointer(*pointer_symbol, var->GetManagedVarPtr(), name, device));
   }
+  release_device_vars.Dismiss();
   return hipSuccess;
 }
 
 hipModule_t DynCO::getModule(int device) {
   std::scoped_lock lock(dclock_);
-  auto it = device_modules_.find(device);
-  assert(it != device_modules_.end() && "Module is not loaded for this device");
-  return it->second.fat_binary->Module(device);
+  assert(device_modules_.count(device) != 0 && "Module is not loaded for this device");
+  return fat_binary_.Module(device);
 }
 
 // Dynamic Code Object
@@ -222,8 +223,7 @@ DynCO::~DynCO() {
   device_modules_.clear();
 }
 
-void DynCO::addModuleVariables(const std::unordered_set<std::string>& variable_names) {
-  std::scoped_lock lock(dclock_);
+void DynCO::addModuleVariablesLocked(const std::unordered_set<std::string>& variable_names) {
   for (const auto& name : variable_names) {
     if (vars_.find(name) != vars_.end()) {
       continue;
@@ -243,7 +243,7 @@ hipError_t DynCO::GetDeviceVar(amd::Memory** mem, const std::string& var_name, i
 
   const auto var = vars_.find(var_name);
   assert(var != vars_.end() && "Module variable is missing from the shared cache");
-  return var->second->GetDeviceVar(mem, device, module->second.fat_binary->Module(device));
+  return var->second->GetDeviceVar(mem, device, fat_binary_.Module(device));
 }
 
 hip::Var* DynCO::getVar(const std::string& var_name) {
@@ -321,7 +321,7 @@ hipError_t DynCO::GetFunctionByName(hipFunction_t* function, const std::string& 
     return hipErrorNotFound;
   }
   Function& dyn_function = getOrCreateFunction(name);
-  return dyn_function.GetDynFunc(function, module->second.fat_binary->Module(device), device);
+  return dyn_function.GetDynFunc(function, fat_binary_.Module(device), device);
 }
 
 amd::Kernel* DynCO::CreateKernelFromLoadedModule(const std::string& name) {
@@ -329,7 +329,7 @@ amd::Kernel* DynCO::CreateKernelFromLoadedModule(const std::string& name) {
   assert(!device_modules_.empty() && "No module is loaded");
   for (const auto& [device, module] : device_modules_) {
     if (module.function_names.find(name) != module.function_names.end()) {
-      auto* program = module.fat_binary->GetProgram(device);
+      auto* program = fat_binary_.GetProgram(device);
       const auto* symbol = program->findSymbol(name.c_str());
       assert(symbol != nullptr && "Cached function has no kernel symbol");
       return new amd::Kernel(*program, *symbol, name);
@@ -356,7 +356,7 @@ hipError_t DynCO::enumerateFunctions(hipFunction_t* functions, unsigned int numF
   assert(functions != nullptr);
   const auto module = device_modules_.find(device);
   assert(module != device_modules_.end() && "Module is not loaded for this device");
-  const hipModule_t module_handle = module->second.fat_binary->Module(device);
+  const hipModule_t module_handle = fat_binary_.Module(device);
 
   unsigned int count = 0;
   for (const auto& name : module->second.function_names) {
@@ -371,12 +371,18 @@ hipError_t DynCO::enumerateFunctions(hipFunction_t* functions, unsigned int numF
 }
 
 hipError_t DynCO::initDynManagedVars(const std::string& managedVar, int device) {
-  std::scoped_lock lock(dclock_);
+  auto* var = getVar(managedVar);
+  auto* initializer_var = getVar(managedVar + std::string(kManagedInitializerSuffix));
+  if (var == nullptr || initializer_var == nullptr) {
+    return hipErrorInvalidSymbol;
+  }
+
+  const hipModule_t module = fat_binary_.Module(device);
   amd::Memory* initializer = nullptr;
   void* managed_allocation = nullptr;
   hipError_t status = hipSuccess;
   // The ".managed" symbol holds the variable's initial bytes and full size.
-  status = GetDeviceVar(&initializer, managedVar + ".managed", device);
+  status = initializer_var->GetDeviceVar(&initializer, device, module);
   if (status != hipSuccess || initializer == nullptr) {
     ClPrint(amd::LOG_ERROR, amd::LOG_API, "Status %d, failed to get .managed device variable:%s",
             status, managedVar.c_str());
@@ -387,9 +393,7 @@ hipError_t DynCO::initDynManagedVars(const std::string& managedVar, int device) 
                              /*use_host_ptr=*/false, ManagedMemOwner::kModuleVariable);
   guarantee(status == hipSuccess, "Status %d, failed to allocate managed memory", status);
 
-  // update as manager variable and set managed memory pointer and size
-  auto it = vars_.find(managedVar);
-  it->second->SetManagedVarInfo(managed_allocation, initializer->getSize());
+  var->SetManagedVarInfo(managed_allocation, initializer->getSize());
 
   // copy initial value to the managed variable to the managed memory allocated
   hip::Stream* stream = hip::getNullStream();
@@ -408,7 +412,7 @@ hipError_t DynCO::initDynManagedVars(const std::string& managedVar, int device) 
 
   // The managed variable's device symbol stores the address of the managed allocation.
   amd::Memory* pointer_symbol = nullptr;
-  status = GetDeviceVar(&pointer_symbol, managedVar, device);
+  status = var->GetDeviceVar(&pointer_symbol, device, module);
   if (status != hipSuccess || pointer_symbol == nullptr) {
     ClPrint(amd::LOG_ERROR, amd::LOG_API, "Status %d, failed to get managed device variable:%s",
             status, managedVar.c_str());
@@ -417,19 +421,16 @@ hipError_t DynCO::initDynManagedVars(const std::string& managedVar, int device) 
   return writeManagedVarPointer(*pointer_symbol, managed_allocation, managedVar, device);
 }
 
-hipError_t DynCO::populateDynGlobalVars(int device) {
-  std::scoped_lock lock(dclock_);
-  const auto module = device_modules_.find(device);
-  assert(module != device_modules_.end() && "Module is not loaded for this device");
-  const auto& variable_names = module->second.variable_names;
-  addModuleVariables(variable_names);
+hipError_t DynCO::populateDynGlobalVars(int device,
+                                        const std::unordered_set<std::string>& variable_names) {
+  {
+    std::scoped_lock lock(dclock_);
+    addModuleVariablesLocked(variable_names);
+  }
 
   for (const auto& elem : variable_names) {
     if (isManagedInitializer(elem)) {
       const auto name = elem.substr(0, elem.size() - kManagedInitializerSuffix.size());
-      if (vars_.find(name) == vars_.end()) {
-        return hipErrorInvalidSymbol;
-      }
       IHIP_RETURN_ONFAIL(initDynManagedVars(name, device));
     }
   }

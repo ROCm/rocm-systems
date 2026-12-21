@@ -73,19 +73,13 @@ hipError_t LibraryContainer::GetKernel(hipKernel_t* k, const std::string& name) 
   return hipSuccess;
 }
 
-hipError_t LibraryContainer::EnsureDeviceLoaded(int device) {
-  const char* fname = filename_.empty() ? nullptr : filename_.c_str();
-  const void* image = filename_.empty() ? image_storage_.data() : nullptr;
-  return dynco_->loadCodeObject(device, fname, image);
-}
-
 hipError_t LibraryContainer::GetFunctionForKernel(hipFunction_t* function, hipKernel_t kernel,
                                                   int device) {
   const char* name = nullptr;
   if (GetKernelName(&name, kernel) != hipSuccess) {
     return hipErrorInvalidHandle;
   }
-  IHIP_RETURN_ONFAIL(EnsureDeviceLoaded(device));
+  IHIP_RETURN_ONFAIL(dynco_->loadCodeObject(device));
   return dynco_->GetFunctionByName(function, name, device);
 }
 
@@ -93,7 +87,7 @@ size_t LibraryContainer::KernelCount() { return dynco_->getFunctionNames().size(
 
 hipError_t LibraryContainer::GetGlobal(const std::string& name, void** dptr, size_t* bytes) {
   const int device = hip::ihipGetDevice();
-  IHIP_RETURN_ONFAIL(EnsureDeviceLoaded(device));
+  IHIP_RETURN_ONFAIL(dynco_->loadCodeObject(device));
   return dynco_->GetGlobal(name, device, dptr, bytes);
 }
 
@@ -103,7 +97,7 @@ hipError_t LibraryContainer::GetManaged(const std::string& name, void** dptr, si
 
 hipError_t LibraryContainer::GetModule(hipModule_t* module) {
   const int device = hip::ihipGetDevice();
-  IHIP_RETURN_ONFAIL(EnsureDeviceLoaded(device));
+  IHIP_RETURN_ONFAIL(dynco_->loadCodeObject(device));
 
   std::scoped_lock<std::mutex> lock(lib_mutex_);
   if (registered_modules_.empty()) {
@@ -154,10 +148,10 @@ hipError_t LibraryContainer::BuildIt() {
   }
 
   const int device = hip::ihipGetDevice();
-  auto dynco = std::make_unique<hip::DynCO>();
   const char* fname = filename_.empty() ? nullptr : filename_.c_str();
+  auto dynco = std::make_unique<hip::DynCO>(fname, input_image_);
   std::vector<char>* input_storage = filename_.empty() ? &image_storage_ : nullptr;
-  IHIP_RETURN_ONFAIL(dynco->loadCodeObject(device, fname, input_image_, input_storage));
+  IHIP_RETURN_ONFAIL(dynco->loadCodeObject(device, input_storage));
 
   dynco_ = std::move(dynco);
   built_.store(true, std::memory_order_release);

@@ -5,11 +5,14 @@
  */
 
 #include <hip_test_common.hh>
+#include <hip_test_temp_path.hh>
 #include <resource_guards.hh>
 
 #include <algorithm>
+#include <atomic>
 #include <fstream>
 #include <optional>
+#include <thread>
 
 namespace {
 constexpr char kLibraryCodeObject[] = "library_code_load.code";
@@ -232,9 +235,8 @@ HIP_TEST_CASE(Unit_hipKernelGetFunction_Negative_Parameters) {
   (void)hipGetLastError();
 }
 
-// ROCM-34390: Load one library, switch through every device, resolve the same hipKernel_t with
-// hipKernelGetFunction, and launch it. File-backed libraries reopen the file for later devices;
-// data-backed libraries must use the image copy retained during the first load.
+// ROCM-34390: The same hipKernel_t must resolve and launch on every device, even after the
+// caller overwrites the image passed to hipLibraryLoadData.
 HIP_TEST_CASE(Unit_hipKernelGetFunction_Positive_CrossDevice) {
   int device_count = 0;
   HIP_CHECK(hipGetDeviceCount(&device_count));
@@ -297,6 +299,115 @@ HIP_TEST_CASE(Unit_hipKernelGetFunction_Positive_CrossDevice) {
   }
 
   HIP_CHECK(hipSetDevice(0));
+  HIP_CHECK(hipLibraryUnload(library));
+}
+
+#if HT_LINUX
+/**
+ * Test Description
+ * ------------------------
+ *  - After `hipLibraryGetKernel` succeeds on GPU 0 and the file is removed,
+ *    `hipKernelGetFunction` must return a working function on GPU 1 and again on GPU 0.
+ * Test source
+ * ------------------------
+ *  - unit/library/lib_attribute.cc
+ * Test requirements
+ * ------------------------
+ *  - Two GPUs and Linux unlink semantics.
+ */
+HIP_TEST_CASE(Unit_hipLibraryLoadFromFile_Positive_CrossDeviceAfterUnlink) {
+  if (HipTest::getDeviceCount() < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+
+  HIP_CHECK(hipSetDevice(0));
+  const auto path = hip_test::TempPath("hip-library", ".code");
+  REQUIRE(fs::copy_file(kLibraryCodeObject, path));
+  hipLibrary_t library = nullptr;
+  HIP_CHECK(
+      hipLibraryLoadFromFile(&library, path.c_str(), nullptr, nullptr, 0, nullptr, nullptr, 0));
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "read_d_var"));
+  REQUIRE(fs::remove(path));
+
+  for (int device : {1, 0}) {
+    INFO("device: " << device);
+    HIP_CHECK(hipSetDevice(device));
+    hipFunction_t function = nullptr;
+    HIP_CHECK(hipKernelGetFunction(&function, kernel));
+    LinearAllocGuard<float> output(LinearAllocs::hipMalloc, sizeof(float));
+    float* out = output.ptr();
+    HIP_CHECK(hipMemset(out, 0, sizeof(float)));
+    void* args[] = {&out};
+    HIP_CHECK(hipModuleLaunchKernel(function, 1, 1, 1, 1, 1, 1, 0, nullptr, args, nullptr));
+    HIP_CHECK(hipDeviceSynchronize());
+    float observed = 0;
+    HIP_CHECK(hipMemcpy(&observed, out, sizeof(observed), hipMemcpyDeviceToHost));
+    REQUIRE(observed == 1.0f);
+  }
+  HIP_CHECK(hipLibraryUnload(library));
+}
+#endif  // HT_LINUX
+
+/**
+ * Test Description
+ * ------------------------
+ *  - Concurrent first calls to `hipKernelGetFunction` on GPU 1 must yield functions that
+ *    increment the same `d_var` to 1 and 2, while the launch on GPU 0 increments its own to 1.
+ * Test source
+ * ------------------------
+ *  - unit/library/lib_attribute.cc
+ * Test requirements
+ * ------------------------
+ *  - Two GPUs.
+ */
+HIP_TEST_CASE(Unit_hipKernelGetFunction_Positive_ConcurrentFirstUse) {
+  if (HipTest::getDeviceCount() < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+
+  HIP_CHECK(hipSetDevice(0));
+  hipLibrary_t library = nullptr;
+  LoadLibrary(&library, false);
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel, library, "read_modify_d_var"));
+  LinearAllocGuard<float> original(LinearAllocs::hipMalloc, sizeof(float));
+
+  HIP_CHECK(hipSetDevice(1));
+  LinearAllocGuard<float> first(LinearAllocs::hipMalloc, sizeof(float));
+  LinearAllocGuard<float> second(LinearAllocs::hipMalloc, sizeof(float));
+  // A shared stream orders the non-atomic increments on GPU 1 without ordering the lookups.
+  StreamGuard stream(Streams::created);
+
+  constexpr int kParticipants = 3;
+  std::atomic<int> ready{0};
+  auto launch = [&](int device, hipStream_t target, float* out, float* observed) {
+    // HIP_CHECK_THREAD can return early, so every participant must reach the gate first.
+    const auto set_device_status = hipSetDevice(device);
+    ++ready;
+    while (ready < kParticipants) {
+      std::this_thread::yield();
+    }
+    HIP_CHECK_THREAD(set_device_status);
+    hipFunction_t function = nullptr;
+    HIP_CHECK_THREAD(hipKernelGetFunction(&function, kernel));
+    HIP_CHECK_THREAD(hipMemsetAsync(out, 0, sizeof(float), target));
+    void* args[] = {&out};
+    HIP_CHECK_THREAD(hipModuleLaunchKernel(function, 1, 1, 1, 1, 1, 1, 0, target, args, nullptr));
+    HIP_CHECK_THREAD(hipStreamSynchronize(target));
+    HIP_CHECK_THREAD(hipMemcpy(observed, out, sizeof(float), hipMemcpyDeviceToHost));
+  };
+
+  float original_value = 0, first_value = 0, second_value = 0;
+  std::thread first_user(launch, 1, stream.stream(), first.ptr(), &first_value);
+  std::thread second_user(launch, 1, stream.stream(), second.ptr(), &second_value);
+  launch(0, nullptr, original.ptr(), &original_value);
+  first_user.join();
+  second_user.join();
+  HIP_CHECK_THREAD_FINALIZE();
+  REQUIRE(original_value == 1.0f);
+  REQUIRE(std::min(first_value, second_value) == 1.0f);
+  REQUIRE(std::max(first_value, second_value) == 2.0f);
   HIP_CHECK(hipLibraryUnload(library));
 }
 
@@ -761,8 +872,15 @@ HIP_TEST_CASE(Unit_hipKernelGetFunction_Positive_CrossDeviceManagedGlobal) {
 
   for (int device = 0; device < device_count; device++) {
     INFO("device: " << device);
-    HIP_CHECK(hipSetDevice(device));
 
+    // First use on the next device must not reinitialize the shared allocation.
+    std::vector<float> seeded(size);
+    for (size_t i = 0; i < size; i++) {
+      seeded[i] = static_cast<float>(device * size + i + 100);
+    }
+    HIP_CHECK(hipMemcpy(managed_ptr, seeded.data(), managed_bytes, hipMemcpyHostToDevice));
+
+    HIP_CHECK(hipSetDevice(device));
     hipFunction_t writer = nullptr;
     hipFunction_t reader = nullptr;
     HIP_CHECK(hipKernelGetFunction(&writer, writer_kernel));
@@ -770,13 +888,6 @@ HIP_TEST_CASE(Unit_hipKernelGetFunction_Positive_CrossDeviceManagedGlobal) {
 
     LinearAllocGuard<float> output(LinearAllocs::hipMalloc, sizeof(float) * size);
     HIP_CHECK(hipMemset(output.ptr(), 0, output.size_bytes()));
-
-    std::vector<float> seeded(size);
-    for (size_t i = 0; i < size; i++) {
-      seeded[i] = static_cast<float>(device * size + i + 100);
-    }
-    HIP_CHECK(hipMemcpy(managed_ptr, seeded.data(), managed_bytes, hipMemcpyHostToDevice));
-
     float* output_ptr = output.ptr();
     void* args[] = {&output_ptr};
     HIP_CHECK(hipModuleLaunchKernel(reader, 1, 1, 1, size, 1, 1, 0, nullptr, args, nullptr));

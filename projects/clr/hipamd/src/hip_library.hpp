@@ -29,7 +29,7 @@ class LibraryContainer {
   // Create from pointer
   explicit LibraryContainer(const char* code_object);  // from pointer
   // Create from file
-  explicit LibraryContainer(const std::string &file_name);  // deep copy from file
+  explicit LibraryContainer(const std::string &file_name);
   ~LibraryContainer();
 
   // Load and build the library
@@ -60,9 +60,6 @@ class LibraryContainer {
   LibraryContainer(const LibraryContainer&&) = delete;
   LibraryContainer& operator=(const LibraryContainer&) = delete;
   LibraryContainer& operator=(const LibraryContainer&&) = delete;
-
-  // Load the requested device's module on first use. The library must already be built.
-  hipError_t EnsureDeviceLoaded(int device);
 
   struct KernelDeleter {
     void operator()(amd::Kernel* kernel) const;
