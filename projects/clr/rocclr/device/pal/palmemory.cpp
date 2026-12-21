@@ -102,6 +102,8 @@ bool Memory::create(Resource::MemoryType memType, Resource::CreateParams* params
         dev().resourceCache().free();
       }
       if (size() > freeMemory[0] * Ki) {
+        ClPrint(amd::LOG_ERROR, amd::LOG_MEM, "APU over-commit refused: %zu bytes, %zu KiB free",
+                size(), freeMemory[0]);
         return false;
       }
     }

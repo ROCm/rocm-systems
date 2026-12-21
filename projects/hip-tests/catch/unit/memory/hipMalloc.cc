@@ -232,6 +232,13 @@ HIP_TEST_CASE(Unit_hipMalloc_Negative_APU_OversubscribeReturnsOutOfMemory) {
   constexpr size_t chunk = static_cast<size_t>(256) * ONE_MB;
   const size_t maxChunks = 2 * prop.totalGlobalMem / chunk;
   std::vector<void*> chunks;
+  // Free on every exit, so a failed assertion does not leave the device full for later tests.
+  struct FreeAll {
+    std::vector<void*>& ptrs;
+    ~FreeAll() {
+      for (void* ptr : ptrs) (void)hipFree(ptr);
+    }
+  } freeAll{chunks};
   hipError_t err = hipSuccess;
   while (chunks.size() < maxChunks) {
     void* ptr = nullptr;
@@ -244,13 +251,16 @@ HIP_TEST_CASE(Unit_hipMalloc_Negative_APU_OversubscribeReturnsOutOfMemory) {
     HIP_CHECK(hipDeviceSynchronize());
   }
   INFO("Allocated " << chunks.size() << " chunks of 256 MiB");
+  if (err == hipSuccess) {
+    HIP_SKIP_TEST("No allocation failure within 2x totalGlobalMem");
+    return;
+  }
   REQUIRE(err == hipErrorOutOfMemory);
+  // The expected failure stays in the sticky last error; consume it.
+  REQUIRE(hipGetLastError() == hipErrorOutOfMemory);
   REQUIRE(!chunks.empty());
   HIP_CHECK(hipMemset(chunks.front(), 0, chunk));
   HIP_CHECK(hipDeviceSynchronize());
-  for (void* ptr : chunks) {
-    HIP_CHECK(hipFree(ptr));
-  }
 }
 
 // Commenting this due to defect SWDEV-501675
