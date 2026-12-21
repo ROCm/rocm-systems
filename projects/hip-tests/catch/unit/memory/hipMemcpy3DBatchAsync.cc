@@ -1413,6 +1413,49 @@ HIP_TEST_CASE(Unit_hipMemcpy3DBatchAsync_PinnedPlanes) {
     CHECK(std::equal(source.begin(), source.end(), host.host_ptr()));
     CHECK(std::equal(expected.begin(), expected.end(), actual.begin()));
 
+    if (!snapshot) {
+      // Only the allocation changes. The last plane must reach the new destination.
+      LinearAllocGuard<uint8_t> other(LinearAllocs::hipMalloc, deviceBytes);
+      std::vector<uint8_t> alternate(deviceBytes, 0x37);
+      HIP_CHECK(hipMemcpy(other.ptr(), alternate.data(), deviceBytes, hipMemcpyHostToDevice));
+      auto changed = ops;
+      constexpr size_t last = deviceOffset + (count - 1) * deviceStride;
+      changed.back().dst.op.ptr.ptr = other.ptr() + last;
+      // Only the active bytes should change in the second allocation.
+      for (size_t y = 0; y < height; ++y) {
+        std::copy_n(expected.begin() + last + y * devicePitch, width,
+                    alternate.begin() + last + y * devicePitch);
+      }
+      HIP_CHECK(hipMemcpy3DBatchAsync(count, changed.data(), &fail, 0, stream.stream()));
+      REQUIRE(fail == SIZE_MAX);
+      HIP_CHECK(hipStreamSynchronize(stream.stream()));
+      HIP_CHECK(hipMemcpy(actual.data(), other.ptr(), deviceBytes, hipMemcpyDeviceToHost));
+      CHECK(actual == alternate);
+      HIP_CHECK(hipMemcpy(actual.data(), device.ptr(), deviceBytes, hipMemcpyDeviceToHost));
+      CHECK(actual == expected);
+
+      // Keep the layout fixed. A final invalid descriptor prevents submission
+      // even if validation misses the earlier out-of-bounds plane.
+      constexpr size_t hostSpan = (height - 1) * hostPitch + width;
+      constexpr size_t deviceSpan = (height - 1) * devicePitch + width;
+      for (bool sourceEnd : {false, true}) {
+        for (size_t excess : {0u, 4u}) {
+          CAPTURE(sourceEnd, excess);
+          auto probe = ops;
+          if (sourceEnd) {
+            probe[1].src.op.ptr.ptr = host.host_ptr() + (hostBytes - hostSpan + excess);
+          } else {
+            probe[1].dst.op.ptr.ptr = device.ptr() + (deviceBytes - deviceSpan + excess);
+          }
+          probe[2].src.op.ptr.rowLength = width - 1;
+          HIP_CHECK_ERROR(hipMemcpy3DBatchAsync(3, probe.data(), &fail, 0, stream.stream()),
+                          hipErrorInvalidValue);
+          CHECK(fail == (excess ? 1u : 2u));
+          static_cast<void>(hipGetLastError());
+        }
+      }
+    }
+
     ops[invalidPlane].src.op.ptr.rowLength = width - 1;
     HIP_CHECK_ERROR(hipMemcpy3DBatchAsync(count, ops.data(), &fail, 0, stream.stream()),
                     hipErrorInvalidValue);

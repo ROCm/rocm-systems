@@ -4564,7 +4564,9 @@ static hipError_t ihipMemcpy3DBatch(size_t numOps, struct hipMemcpy3DBatchOp* op
   }
 
 #if defined(WITH_PAL_DEVICE) && !defined(WITH_HSA_DEVICE) && defined(_WIN64)
-  // Only a complete single-device group has one-to-one descriptor indices.
+  // Compact only a complete local batch after validation. Snapshots and other
+  // per-entry copies keep their original indices and exclude this path.
+  // Submission never derives failIdx from a compacted vector position.
   auto& local_ops = copy_ops_by_device[hip_stream->DeviceId()];
   if (per_entry_copies.empty() && local_ops.size() == numOps) {
     CombineBatchPlanes(local_ops, opList, hip_stream->DeviceId());
