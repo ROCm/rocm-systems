@@ -123,7 +123,11 @@ class UncompressedBundle:
         magic: Magic string (should be "__CLANG_OFFLOAD_BUNDLE__")
         num_entries: Number of bundle entries
         entries: List of bundle entries
-        data: Full uncompressed data blob
+        data: Bytes that this bundle's entry offsets index into. `_parse_at()`
+            trims this to the bundle's own extent, so that enumerating
+            concatenated bundles never reads past one into the next and
+            `len(data)` is the extent to advance by. `parse()` keeps the
+            caller's full buffer, as it always has.
     """
 
     magic: str
@@ -159,11 +163,27 @@ class UncompressedBundle:
         Raises:
             ValueError: If magic is wrong or format is invalid
         """
-        return cls._parse_at(data, 0)
+        # Public entry point: `data` is returned whole, as callers have always
+        # received it, so that e.g. extract_all_code_objects() still sees every
+        # concatenated bundle. Enumeration goes through _parse_at() instead.
+        return cls._parse_at(data, 0, trim=False)
 
     @classmethod
-    def _parse_at(cls, data: bytes, bundle_offset: int) -> "UncompressedBundle":
-        """Parse one bundle without copying the remaining concatenated input."""
+    def _parse_at(
+        cls, data: bytes, bundle_offset: int, *, trim: bool = True
+    ) -> "UncompressedBundle":
+        """Parse one bundle without copying the remaining concatenated input.
+
+        With `trim` set, the returned bundle's `data` is cut to the bundle's
+        own extent, so that enumerating concatenated bundles never reads past
+        one into the next and `len(data)` is the amount to advance by. The
+        descriptor validation above guarantees the extent never exceeds the
+        remaining input, so the slice is always exactly that many bytes.
+
+        Clear `trim` only when `bundle_offset` is 0 and the caller owns the
+        whole buffer, since entry offsets are relative to the bundle, not to
+        `data`; a `trim=False` bundle must therefore never be used to advance.
+        """
         available_size = len(data) - bundle_offset
         if available_size < 32:
             raise ValueError(f"Bundle too short: {available_size} bytes")
@@ -224,7 +244,7 @@ class UncompressedBundle:
             magic=magic,
             num_entries=num_entries,
             entries=entries,
-            data=data[bundle_offset : bundle_offset + bundle_size],
+            data=(data[bundle_offset : bundle_offset + bundle_size] if trim else data),
         )
 
     def get_code_object(self, triple: str) -> bytes | None:
