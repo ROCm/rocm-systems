@@ -369,6 +369,14 @@ artifact still requires `RJ_CONSAN_ARTIFACT_DIR` and
 capture. Native-only execution does not require a capture path; native execution
 cannot substitute for a selected artifact's capture.
 
+When ROCclr opens a code object through the AMD loader's file-region reader,
+ConSan copies the requested bytes so ROCclr can close the descriptor before
+executable load. Even for an unchanged native image, ConSan passes those bytes
+to ROCr through a memory reader. The resulting `memory://` URI omits the
+original file path and file offset. HIP's device sanitizer relies on a
+`file://` URI to reopen the code object, so its reports may lack symbols for
+these loads.
+
 This adapter imposes no additional limit on the number of live system-memory
 compute queues; queue creation remains subject to ROCR and system resources.
 For HIP, set `DEBUG_CLR_AQL_DEV_QUEUE=0` and `DEBUG_CLR_DEV_SIGNALS=0` before
@@ -563,7 +571,9 @@ Selected packets retain their representation, dependency signal, cluster
 geometry, performance hints and barrier bit. They replace kernargs/completion and
 strengthen acquire/release fences to SYSTEM for report visibility. The application
 adapter accepts a null completion or, when enabled on a qualified runtime,
-forwards the completion to a tracked signal. Packets with the barrier bit set
+forwards the completion to a tracked signal. After private completion becomes
+visible, the observer subtracts one from a counter or stores zero to a binary
+signal, both with release ordering. Packets with the barrier bit set
 follow earlier forwarded completions on the same queue, as in the native
 application path. Saved completion evidence certifies private completion and
 visibility. It carries no single-queue or nonoverlap guarantee.
