@@ -14,8 +14,8 @@
 #include "core/agent.hpp"
 #include "core/categories.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
-#include "library/pmc/collectors/gpu/sample.hpp"
-#include "library/pmc/collectors/gpu/types.hpp"
+#include "library/pmc/readers/gpu/sample.hpp"
+#include "library/pmc/readers/gpu/types.hpp"
 
 #include "fake_profiler_hub_writer.hpp"
 #include "rocpd_processor_harness.hpp"
@@ -36,7 +36,7 @@ namespace
 {
 namespace category = ::tim::category;
 namespace info     = ::rocprofsys::trace_cache::info;
-namespace gpu      = ::rocprofsys::pmc::collectors::gpu;
+namespace gpu      = ::rocprofsys::pmc::readers::gpu;
 namespace amd_smi  = ::rocprofsys::backends::amd_smi::gpu;
 
 using rocprofsys::agent_type;

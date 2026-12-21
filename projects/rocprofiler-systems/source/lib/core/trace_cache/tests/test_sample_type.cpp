@@ -3,8 +3,8 @@
 
 #include "core/trace_cache/archive.hpp"
 #include "core/trace_cache/sample_type.hpp"
-#include "library/pmc/collectors/hipfile/sample.hpp"
-#include "library/pmc/collectors/hipfile/types.hpp"
+#include "library/pmc/readers/hipfile/sample.hpp"
+#include "library/pmc/readers/hipfile/types.hpp"
 
 #include <array>
 #include <cstdint>
@@ -519,7 +519,7 @@ constexpr std::uint64_t timestamp        = 987654321;
 
 TEST_F(sample_type_test, hipfile_pmc_sample_serialize_deserialize)
 {
-    rocprofsys::pmc::collectors::hipfile::metrics values{};
+    rocprofsys::pmc::readers::hipfile::metrics values{};
     // Every field distinct so a transposed pairing between serialize() and
     // deserialize() cannot round-trip successfully.
     values.read_bytes       = hipfile_values::read_bytes;
@@ -537,7 +537,7 @@ TEST_F(sample_type_test, hipfile_pmc_sample_serialize_deserialize)
     values.read_bandwidth   = hipfile_values::read_bandwidth;
     values.write_bandwidth  = hipfile_values::write_bandwidth;
 
-    rocprofsys::pmc::collectors::hipfile::enabled_metrics enabled;
+    rocprofsys::pmc::readers::hipfile::enabled_metrics enabled;
     enabled.value = hipfile_values::enabled_mask;
 
     const hipfile_pmc_sample original{ enabled, hipfile_values::device_id,

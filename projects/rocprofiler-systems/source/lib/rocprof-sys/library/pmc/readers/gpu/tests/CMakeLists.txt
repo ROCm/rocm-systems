@@ -1,0 +1,20 @@
+# Copyright (c) Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+add_library(
+    pmc-gpu-reader-tests
+    OBJECT
+    test_device.cpp
+    test_power_metrics.cpp
+    test_gpu_traits.cpp
+)
+
+target_link_libraries(
+    pmc-gpu-reader-tests
+    PUBLIC
+        rocprofiler-systems-googletest-library
+        rocprofiler-systems-logger
+        rocprofiler-systems::rocprofiler-systems-headers
+        rocprofiler-systems::rocprofiler-systems-rocm
+        rocprofiler-systems::rocprofiler-systems-compile-definitions
+)
