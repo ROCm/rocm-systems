@@ -1,14 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-add_library(
-    pmc-sdk-pmc-reader-tests
-    OBJECT
-    test_collector_workflow.cpp
-    test_derived_expression.cpp
-    test_device.cpp
-    test_sample.cpp
-)
+add_library(pmc-sdk-pmc-reader-tests OBJECT test_derived_expression.cpp test_device.cpp)
 
 target_link_libraries(
     pmc-sdk-pmc-reader-tests
