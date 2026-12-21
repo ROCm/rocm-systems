@@ -8912,6 +8912,36 @@ TEST(WaitcheckTest, Gfx950UnresolvedCallClearsPreCallScalarConstraints) {
   EXPECT_TRUE(has_v4_overwrite) << diagnostic_summary(report);
 }
 
+TEST(WaitcheckTest, Gfx1250NullDestCallIsNotSkippedAsNeutral) {
+  // A call with NULL as its return-PC destination defines no SGPRs, so
+  // neutral-run compression must still visit it as an opaque transfer and
+  // clear pre-call scalar constraints.
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna5;
+  std::vector<uint32_t> program;
+  append_inst(program, s_cmp_eq_u32(6, 129)); // s_cmp_eq_u32 s6, 1
+  append_inst(program, sopp(34, 3));          // s_cbranch_scc1 +3
+  append_inst(program, global_load_b32(4));   // global_load_b32 v4, v[8:9], s[0:1]
+  program.push_back(build_s_swappc_b64(amdgpu::kModernNullSelector, 8, arch).value());
+  append_inst(program, sopp(71, 0));          // s_wait_kmcnt 0
+  append_inst(program, s_cmp_eq_u32(6, 129)); // s_cmp_eq_u32 s6, 1
+  append_inst(program, sopp(34, 1));          // s_cbranch_scc1 +1
+  append_inst(program, sopp(64, 0));          // s_wait_loadcnt 0
+  append_inst(program, v_mov_b32(2, 4));      // v_mov_b32 v2, v4
+  append_inst(program, s_endpgm());
+  const auto image =
+      waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX1250, true);
+  const AmdGpuCodeObject object(image.data(), image.size());
+  const auto report = analyze_waitcnts(object, arch);
+  ASSERT_TRUE(report.supported) << report.analysis_error;
+  EXPECT_FALSE(report.complete);
+  const bool has_v4_use =
+      std::ranges::any_of(report.diagnostics, [](const WaitcheckDiagnostic &diag) {
+        return diag.counter == WaitCounterKind::Load && diag.access == WaitcheckAccessKind::Use &&
+               diag.reg == RegisterRef{RegClass::VGPR, 4, 1};
+      });
+  EXPECT_TRUE(has_v4_use) << diagnostic_summary(report);
+}
+
 TEST(WaitcheckTest, Gfx950UnrelatedScalarLoadsAfterCallKeepRepeatedTestProof) {
   // Independently guarded scalar loads into unrelated registers between the
   // repeated post-call tests must not multiply replay states or exhaust the

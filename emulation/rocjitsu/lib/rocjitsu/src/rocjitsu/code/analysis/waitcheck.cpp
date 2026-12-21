@@ -2549,17 +2549,16 @@ void Analyzer::prepare_cfg_path_filter(const std::vector<BasicBlock *> &blocks,
           (issued_counters & (uint64_t{1} << counter_index(WaitCounterKind::VaVdst))) &&
           (invalidates_vcc ||
            expert_valu_issues_without_active_lanes(inst, du.defs, arch, wavefront_size_));
-      const bool scalar_neutral = !invalidates_exec && !invalidates_vcc && !invalidates_scc &&
-                                  defs.empty() && !predicate && !inst.is_branch() &&
-                                  !is_program_end(inst.mnemonic()) &&
-                                  issued_scalar_result_counters == 0;
+      const bool scalar_neutral =
+          !invalidates_exec && !invalidates_vcc && !invalidates_scc && defs.empty() && !predicate &&
+          !inst.is_branch() && !(inst.flags() & (INDIRECT_CALL | INDIRECT_BRANCH)) &&
+          !is_program_end(inst.mnemonic()) && issued_scalar_result_counters == 0;
       const bool neutral = scalar_neutral && issued_counters == 0 && !inst.is_waitcnt() &&
                            !releases_gfx10_scalar_sources(inst, arch) && !vinterp_wait_exp(inst) &&
                            dsdir_wait_vm_vsrc(inst) != 0;
       // Scalar moves and transfers can change saved masks indirectly.
-      const bool preserves_scalar_facts = scalar_neutral &&
-                                          !(inst.flags() & (INDIRECT_CALL | INDIRECT_BRANCH)) &&
-                                          (!inst.mnemonic().starts_with("s_") || inst.is_waitcnt());
+      const bool preserves_scalar_facts =
+          scalar_neutral && (!inst.mnemonic().starts_with("s_") || inst.is_waitcnt());
       const size_t index = view.instructions.size();
       const auto scratch_relative_sgpr =
           gfx11_wave32 && index
