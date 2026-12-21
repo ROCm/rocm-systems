@@ -35,8 +35,13 @@ if(WIN32)
   # Using SDK folder
   file(TO_CMAKE_PATH "${HIP_PATH}" HIP_CLANG_ROOT)
   if (NOT EXISTS "${HIP_CLANG_ROOT}/bin/clang.exe")
-    # if using install folder
-    file(TO_CMAKE_PATH "${HIP_PATH}/../lc" HIP_CLANG_ROOT)
+    if (EXISTS "${HIP_PATH}/lib/llvm/bin/clang.exe")
+      # TheRock installs LLVM under the ROCm prefix.
+      file(TO_CMAKE_PATH "${HIP_PATH}/lib/llvm" HIP_CLANG_ROOT)
+    else()
+      # Legacy HIP installation
+      file(TO_CMAKE_PATH "${HIP_PATH}/../lc" HIP_CLANG_ROOT)
+    endif()
   endif()
 else()
   set(HIP_CLANG_ROOT "${ROCM_PATH}/llvm")
