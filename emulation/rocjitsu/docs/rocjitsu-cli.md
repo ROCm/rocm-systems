@@ -70,7 +70,111 @@ A child created with `fork()` before the parent has started a GPU backend can
 initialize its own rocjitsu context. This supports Python forkserver workers.
 The child handler replaces unused interposer bookkeeping and the host mapping
 lock, while preserving the invocation metadata used to find the configuration
-and daemon. It does not acquire or destroy inherited locks.
+and daemon. It does not acquire or destroy inherited locks. Before a fork,
+rocjitsu allows up to 100 ms in total to acquire the private descriptor
+lock and let mappings, socket redirects and procfs reads release their
+temporary pins. A concurrent operation can likewise wait up to
+100 ms for the fork before proceeding. An ordinary process maps
+reader can proceed after the deadline if the descriptor registry
+is free. If a concurrent open still holds that lock, the reader
+returns `EAGAIN` instead of waiting for an operation that may need
+the child. This also applies to prepare callbacks on the forking
+thread after the deadline. Readers that need a rewritten snapshot or an isolated
+file table can also return `EAGAIN` until fork completes. A reader
+that already owns a descriptor may still wait to retire it, and a
+blocking file such as a FIFO still needs a peer. If the requesting thread
+exits, it waits for any outstanding isolated read before releasing the
+storage used by the request. During a fork, a reader can stop its worker
+and let it detach itself. The slot stays reserved until Linux confirms the
+thread has exited. If no slot is available, an isolated read can return
+`EAGAIN`. The parent callback never waits for a worker. No lock is held
+across fork handlers. If lock acquisition times out, private descriptor ownership
+changes during fork, or private files (including placeholders for pending
+redirects) are still live, the child must `exec` before GPU
+use. It leaves inherited files alone because earlier child handlers
+may have reused their numbers or acquired record locks.
+
+rocjitsu defers signal delivery while a fixed redirect installs a file and
+publishes the result. Retirement of private files can delay
+delivery through the native close, including a socket linger wait.
+KFD and DRM retirement restores the caller's signal mask when waiting
+for a detached daemon connection. When the daemon remains live, a
+worker started with the connection can finish unmapping leaked GEM
+ranges even if the caller exits. If either daemon worker cannot
+start, the first remote KFD open reports the startup error.
+Ordinary native redirects, file mappings, resizes and unmaps preserve
+the caller’s `SIGSYS` mask during the syscall so an application can handle
+a seccomp trap. This applies to forwarded application calls. A handler
+that re-enters rocjitsu from a trap on an internal syscall can deadlock.
+While a private redirect or native mapping holds interposer locks,
+a handler sees native file metadata, including the backing of a
+simulated render node. Recursive opens, closes, duplicates, ioctls,
+message receipts and mapping changes fail with EBUSY before taking
+the locks again. This includes a maps snapshot and closing the last
+daemon file, even on an unrelated descriptor. Retry outside the handler.
+If a thread exits before reporting a private redirect, cleanup checks
+the inode, event identity and access mode for evidence of installation.
+Keep the source stable through the redirect when there is no private copy.
+Same-inode replacements with indistinguishable properties can leave
+the application descriptor assigned to a private owner. Internal file
+identity and event probes must be permitted by the syscall policy.
+With a full descriptor table and a handled seccomp trap, a fixed native
+mapping reserves the original file against interposed closes and
+redirects so the caller can run the syscall. A close from the handler
+on the reserved file fails with `EBUSY`. During an unlocked public redirect a handler
+can open a new file in the vacant target. Operations that need the interrupted
+redirect to finish first, such as duplicating its target, return
+`EBUSY` on the calling thread. The application must
+exclude unobserved changes to that descriptor, such as a raw close.
+File mappings defer signals during driver lookup and while draining
+active GPU accesses. Live driver updates defer other signals
+until driver locks and references have been released. A full-table
+fallback can also defer delivery until its worker has finished. These
+operations can wait for other threads to release files or locks. On
+thread exit, rollback is limited to kernel-selected bare file views
+whose address was returned with no intervening host mapping change.
+An asynchronous `SIGSYS` handler that exits the thread on return from
+`mmap` can leave the new view mapped before rocjitsu learns its address.
+On an unreported local fixed map, GPU translations can be restored
+if every affected client view remains caller-owned and maps the same
+readable and writable shared file bytes. If a page cannot be verified,
+the operation retires the affected translations. Other views can
+remain mapped to avoid removing a replacement installed
+by another thread. If the thread exits before reporting a mapping change,
+the daemon client retains the original preview and its growth checks.
+Before moving a retained alias it checks the backing file and offset.
+If an interrupted resize could have added pages or moved an alias, new
+views and growth for that allocation fail with `EAGAIN` until it is
+freed. Growth of another mapping also fails if its backing cannot be
+distinguished from the affected allocation.
+
+A deferred GPU writeback error belongs to the operation that detached
+the file. If a stream close and an independent reopen overlap a fixed
+redirect, distinguishing their order can require F_DUPFD_QUERY on a
+stable source and target. Without that evidence a stream may miss
+the delayed error. Keep both slots stable until the close and
+redirect return. Serialize these operations if the comparison is
+unavailable.
+
+Only read-only maps and smaps on procfs are eligible for path
+rewriting. A regular file or FIFO reached through a link such as
+/proc/self/root keeps its original contents and native open semantics.
+Requests to create or truncate a file bypass rewriting. If a path
+changes filesystems between the initial check and the private open,
+rocjitsu refuses to read the new file with EAGAIN.
+Exit while returning a native open can leave a descriptor open.
+Cleanup avoids closing a possibly reused slot if a close or redirect
+was observed. It cannot track descriptor changes that bypass the
+interposer.
+When publishing a snapshot, rocjitsu defers signals until it detaches
+the descriptor and releases the registry and lifecycle locks.
+
+Rewritten procfs snapshots share 128 MiB of virtual address space reserved
+in the loaded library. Only the pages used by readers need physical memory.
+Reservations use aligned power-of-two groups of 2 MiB blocks. A snapshot
+larger than 64 MiB needs the entire pool. A reader returns `ENOMEM`
+if it cannot reserve a group of the required size, even if smaller
+groups elsewhere are free. Ordinary seekable maps reads without GPU markers do not use this pool.
 
 **After the parent starts a backend, forked children must `exec` before using
 rocjitsu.** The child may inherit locks held by threads that no longer exist, so
@@ -109,6 +213,7 @@ Usage: rocjitsu [options] -- <app> [args...]
 | `--plugin <name>` | Require an execution plugin for this launch, using built-in defaults when the config has no entry for the plugin. Repeatable. Not available with `--attach`, `--vfio-socket`, or `dbt_guest` mode. |
 | `--cpu-thread-budget <n>`, `--cpu-thread-budget=<n>` | Replace `cpu_thread_budget` for this launch only; the source JSON is left unchanged. Zero selects automatic sizing. Not available with `--attach`. Dedicated flags win over `--option`, regardless of argument order. |
 | `--wait-checking <mode>`, `--wait-checking=<mode>` | Override wait checking for this launch only. `on` enables ordinary checks, `off` disables them, and `all` also enables gfx1250 XCNT checks. The source JSON is left unchanged. Not available with `--attach`. Dedicated flags win over `--option`, regardless of argument order. |
+| `--component-config TYPE:KEY=VALUE[,KEY=VALUE...]` | Apply settings to all topology components of the specified type. Repeatable. The last value for a key wins, then top-level CU policies apply. Unavailable with `--attach`, hardware DBT, or an external `simulator_config`. |
 | `--option KEY=VALUE`, `-o KEY=VALUE` | Override a supported top-level config value for this launch. Supported keys are `cpu_thread_budget` and `wait_checking`; `--cpu-thread-budget` and `--wait-checking` take precedence. |
 | `--env KEY=VALUE` | Add or replace an environment variable for the launched app/debugger. Attach socket lookup uses these child runtime-directory overrides before validating the socket. |
 | `--clear-env-vars` | Start the launched app/debugger from a scrubbed environment that keeps only basic process/session variables needed for executable lookup, home/terminal/locale behavior, and temporary files: `PATH`, `HOME`, `TERM`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`, and `TMPDIR`. Apply `--env` afterward to replace or remove values. |
@@ -269,12 +374,10 @@ Batch debugger launches return ROCgdb's exit status by default. Use
 `--gdb-ex 'quit $_exitcode'` after `--gdb-ex run` when a script should receive
 the debuggee's exit status instead.
 
-Environment variables that configure the simulator daemon itself must be set on
-the `rocjitsu` process, not only with `--env`, when `--gdb` or `--gdb-ex`
-implicitly starts a daemon. For example, set `RJ_FORCE_SCALAR=1 rocjitsu
---profile mi350x --gdb -- ./app` if the daemon must see that variable; `--env
-RJ_FORCE_SCALAR=1` reaches ROCgdb and the inferior, but not the daemon that was
-already forked.
+The daemon reads host execution settings from its own simulation config.
+For example, `"host_cpu_level": "scalar"` in the config passed to
+`rocjitsu --daemon --config machine.json` selects the baseline implementations
+for that daemon and its attached clients.
 
 ## Architecture
 
@@ -324,29 +427,34 @@ destroys the topology root (VirtualMachine), which destroys the driver.
 
 ### Message Format
 
-All messages use a fixed 16-byte header followed by an opcode-specific payload:
+All messages use a fixed 16-byte header followed by an opcode-specific payload.
 
-```
- 0                   1                   2                   3
- 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|    opcode     |   reserved    |          request_id           |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|                        payload_bytes                          |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-|                           result                              |
-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-```
+| Byte offset | Type | Field | Meaning |
+| --- | --- | --- | --- |
+| 0 | `uint16_t` | `opcode` | Operation number |
+| 2 | `uint16_t` | `reserved` | Must be zero |
+| 4 | `uint32_t` | `request_id` | ID echoed by the response |
+| 8 | `uint32_t` | `payload_bytes` | Number of bytes following the header |
+| 12 | `int32_t` | `result` | Zero in requests, return code in responses |
+
+Fields use native byte order. For an allocation decision, set `opcode` to 9
+(`RPC_ACCEPT_ALLOCATION`) or 10 (`RPC_ABORT_ALLOCATION`), copy the full
+`request_id` from the offer and set the other fields to zero.
 
 ### Opcodes
 
 | Opcode | Direction | Payload | Backing descriptor |
 |--------|-----------|---------|--------------------|
-| `RPC_HANDSHAKE` | C->D->C | `RpcHandshakeResponse` + topology path | No |
+| `RPC_HANDSHAKE` | C->D->C | `RpcHandshakeResponse`, KFD and DRM paths, then additional GPU records | No |
 | `RPC_CLOSE` | C->D->C | None | No |
 | `RPC_MMAP` | C->D->C | `RpcMmapRequest` / `RpcMmapResponse` | Optional |
+| `RPC_HOST_VMA_REPLACED` | C->D->C | `RpcHostVmaReplacedRequest` | No |
 | `RPC_MUNMAP` | C->D->C | `RpcMunmapRequest` | No |
 | `RPC_IOCTL` | C->D->C | `RpcIoctlRequest` + raw args + inlined arrays | Optional |
+| `RPC_ACCEPT_ALLOCATION` | D->C | Allocation, IPC import or dma-buf export arguments | Yes |
+| `RPC_ACCEPT_ALLOCATION` | C->D->C | Accept the backing, then acknowledge | No |
+| `RPC_CHECK_ALLOCATION` | C->D->C | One `uint64_t` handle | No |
+| `RPC_ABORT_ALLOCATION` | C->D->C | Reject the backing, then acknowledge | No |
 | `RPC_GEM_VA` | C->D->C | `RpcGemVaRequest` | On MAP |
 
 ### Embedded Pointer Serialization
@@ -364,59 +472,139 @@ Backing descriptors (memfds or fallback socket tokens) are passed via
 This is the standard Unix mechanism for cross-process file descriptor
 sharing (same pattern as QEMU vhost-user and CRIU).
 
-Two RPC response forms carry backing descriptors with different lifetimes:
+Backing descriptors have different lifetimes depending on the reply.
 
-- `RPC_IOCTL` (`ALLOC_MEMORY` and `IPC_IMPORT_HANDLE` responses): the client
-  stores the allocation or import descriptor until free or driver cleanup.
-- `RPC_MMAP` responses: temporary aliases of allocation, doorbell, or event-page
+- `RPC_ACCEPT_ALLOCATION` replies to `ALLOC_MEMORY`, `IPC_IMPORT_HANDLE` and
+  `EXPORT_DMABUF` carry the ioctl arguments and a provisional descriptor. Under
+  protocol 10 the next request on the connection must be `RPC_ACCEPT_ALLOCATION`
+  or `RPC_ABORT_ALLOCATION`. Send only the header with the original request ID.
+  Read the matching acknowledgement before sending another request.
+- For an allocation or import, the acknowledgement has no payload. Acceptance
+  claims the GPU range. The client keeps the descriptor until free or driver
+  cleanup. Rejection or disconnect before acceptance releases the allocation and
+  preserves the previous access policy.
+  The IPC import offer appends a `uint64_t` reservation size to the ioctl
+  arguments. An external file may since have grown. Before an anonymous
+  fixed mapping reuses a cached backing, opcode 11 (`RPC_CHECK_ALLOCATION`)
+  checks for a sibling free. Its empty reply has result 1 for a live
+  handle or 0 for an absent or provisional handle.
+- For a dma-buf export, successful acceptance commits the sharing policy. The
+  acknowledgement header is followed by one `uint32_t` of mapping flags for
+  later PRIME imports. Rejection or a negative acceptance result has no payload.
+  Discard the provisional descriptor on failure.
+- The 16-byte `RPC_MMAP` response contains the daemon address and
+  a 64-bit `first_new_page`. Zero requires no check or decision.
+  The low 63 bits of a nonzero value are a one-based page index.
+  Bit 63 means the backing already permits device or shared writes.
+  For this fixed mapping at the explicit allocation address, check
+  pages from that index which have never been mapped at the
+  reservation. On a conflict, preserve the CPU bytes and return
+  `EAGAIN`. Send the same decision as for initialization but never
+  copy to the backing. Queues with existing grants can proceed.
+  With bit 63 clear, a nonzero value reserves pages from that index
+  in an unshared, explicitly addressed, host-visible backing. Only
+  a fixed view at the allocation address can initialize it. Preserve
+  each resident page in full, even if the requested view ends partway
+  through a page. USERPTR promotion also preserves full pages and
+  requires uniform, readable CPU permissions across the range. Before
+  exposing those offsets elsewhere, including by growing or cloning
+  a shared alias, check the reservation for resident private bytes.
+  If present, abort with `EAGAIN` and map those pages at the
+  allocation address first.
+  An alias can have writes even after unmap. If a later fixed view
+  finds private CPU bytes at offsets that another view has exposed,
+  abort with `EAGAIN`. Save and release the conflicting CPU pages
+  before retrying. FMM mappings at their original offset already
+  replaced the reservation and cannot supply initial bytes again.
+  While initialization is possible, a sibling gets `EAGAIN` until
+  the allocating session accepts a full-length fixed `RPC_MMAP`
+  at the allocation address. Previews and local FMM or `mremap`
+  coverage cannot complete that step. If the allocating session
+  closes first, the sibling gets `ESTALE`. Free the
+  allocation and create a new one in the surviving session.
+  Competing render views, device grants, event adoption, sharing and
+  free return `EAGAIN` until completion. Send `RPC_ACCEPT_ALLOCATION`
+  after successful mapping or `RPC_ABORT_ALLOCATION` on failure, with
+  the mmap request ID and no payload. Wait for the matching empty
+  acknowledgement. An abort permits a retry. Only acceptance of a fixed
+  view at the reservation advances the prefix. Losing the connection with an offer
+  outstanding leaves the previous prefix in force. Optional reply
+  descriptors are temporary aliases of allocation, doorbell or event-page
   backing. `RemoteDriver::mmap` closes the received alias on every exit, including
   size-check and mapping failures. If the reply has no descriptor, it borrows
   the stored allocation or import descriptor and leaves that descriptor open.
 - `RPC_GEM_VA` MAP requests: the client sends the PRIME-imported backing to the
   daemon. The daemon retains its mapping until UNMAP or process close, after its
   GPU page-table entries have been removed.
-- Successful KFD dma-buf export replies include the allocation's mapping flags
-  after the ioctl arguments, so a later PRIME import preserves the GPU cache
-  policy even if the KFD allocation is freed first.
+- KFD `GET_DMABUF_INFO` and `IMPORT_DMABUF` requests each carry one backing
+  descriptor. The query reports the original VRAM or GTT placement and zero
+  bytes of graphics metadata. Tagged VRAM reports the original exporting GPU
+  ID even after the allocation is freed or re-exported. Older flags-only VRAM
+  reports the first configured GPU ID. Untagged files default to GTT.
+  Imports require backing sealed against shrink and an eight-byte aligned GPU
+  VA. For a nonzero GPU VA the daemon maps a shared host view as uncached GTT. For a
+  read-only rocjitsu PRIME export the daemon uses a temporary read-write
+  descriptor for that mapping. It retains the public access mode for DMA-BUF
+  and IPC re-export, and keeps the backing until free or process close.
 
 ### Thread Safety
 
-ROCR is heavily multithreaded. The `rpc_mutex_` in `RemoteDriver` serializes
-all send+recv pairs. `WAIT_EVENTS` uses client-side polling with `ppoll` on
-a shutdown `eventfd` between daemon timeout=0 polls, avoiding mutex starvation.
+The client serializes each request and reply with `rpc_mutex_`. For
+`WAIT_EVENTS`, it sends zero-timeout polls to the daemon and releases
+the mutex between polls. It waits up to 5 ms on the `wait_closed_`
+condition variable. `request_close` wakes all pollers.
 
-## Memory Sharing (Same-VA Architecture)
+## Memory Sharing
 
-Both client and daemon map shared backing at the **same virtual address** using
-`map_memory_backing` with `MAP_FIXED`. GPU VAs are in the GPUVM aperture (`0x1000000000` - `0x3FFFFFFFFFFF`),
-which doesn't collide with either process's normal address space.
-
-This means `reinterpret_cast<void*>(gpu_va)` works in both processes ---
-AQL packets, kernarg pointers, signal handles, ring buffers, and rptr/wptr
-all resolve correctly without VA translation.
+The socket client and daemon share backing storage. The daemon creates an
+internal CPU view at an address chosen by the host. The client's CPU address,
+the daemon's CPU address and the GPU virtual address can differ. The simulated
+GPU resolves addresses in AQL packets, kernel arguments and queues through
+the process's GPU page tables.
 
 ### Allocation Flow
 
-```
-Client                                     Daemon
-------                                     ------
-1. ROCR: fmm_allocate()
-   mmap(MAP_PRIVATE|MAP_NORESERVE)
+A socket allocation that returns backing uses the following sequence.
 
-2. ROCR: hsaKmtAllocMemory()
-   RemoteDriver::send_ioctl(ALLOC)  ---->  alloc_memory_ioctl()
-                                            create_memory_backing via rocjitsu-memory
-                                            MAP_FIXED backing at VA (proactive)
-                                    <----  response + backing fd (SCM_RIGHTS)
-   [store fd until free or driver cleanup]
-   [USERPTR: mincore+copy, MAP_FIXED]
-
-3. ROCR: fmm_map_to_cpu()
-   mmap(drm_fd, MAP_FIXED, offset)
-   interposer routes DRM fd     ---->     mmap() -> already mapped, return
-                                    <----  response + temporary backing fd (SCM_RIGHTS)
-   [map backing; close reply fd on every exit]
 ```
+Client                                      Daemon
+------                                      ------
+Reserve the client address range
+ALLOC_MEMORY(request_id)              --->  Create backing and an internal CPU view
+                                      <---  RPC_ACCEPT_ALLOCATION + fd (SCM_RIGHTS)
+Copy resident USERPTR pages and remap if needed
+RPC_ACCEPT_ALLOCATION(same request_id) --->  Commit allocation
+                                      <---  Acknowledge acceptance
+For a promoted USERPTR
+RPC_HOST_VMA_REPLACED                 --->  Update policy at the original CPU address
+                                      <---  Acknowledge replacement
+Publish handle and register range
+
+For an ordinary CPU mapping
+mmap(drm_fd, MAP_FIXED, offset)        --->  Look up the existing view
+                                      <---  First new page + optional temporary fd
+Try to map the backing
+If first_new_page is nonzero, send one decision with the mmap request ID
+  On success, RPC_ACCEPT_ALLOCATION      --->  Retain the initialized view
+  On failure, RPC_ABORT_ALLOCATION       --->  Allow a retry
+                                      <---  Empty acknowledgement
+On successful fixed replacement
+RPC_HOST_VMA_REPLACED                 --->  Update policy for the replaced CPU range
+                                      <---  Acknowledge replacement
+Close any temporary fd
+
+MAP_MEMORY_TO_GPU                     --->  Install GPU mappings on requested devices
+```
+
+After the acceptance acknowledgement for a promoted USERPTR, send
+`RPC_HOST_VMA_REPLACED` with the original CPU address, allocation length
+and `preserve_userptr_handle` set to the accepted handle. The GPU address
+may be different.
+
+If preparation fails, the client sends `RPC_ABORT_ALLOCATION` with the
+original request ID and waits for the acknowledgement. A disconnect before
+acceptance also discards the pending allocation. No other request may
+intervene on that connection.
 
 The private helper sizes ordinary memfds when its inherited hard file limit
 allows. Larger allocations use System V shared RAM retained by Unix socket
@@ -426,11 +614,12 @@ support `pread`/`pwrite`. The PCI `VramStore` uses separate file-backed storage.
 See [memory backing](memory-backing.md) for keeper-lifetime and credential
 constraints, the same-UID trust assumption, and shared-memory budgets.
 
-### Proactive Mapping
+### GPU Access
 
-The daemon MAP_FIXED maps all allocations at ALLOC_MEMORY time, not at
-mmap time. This prevents a race where the CP thread dereferences kernarg
-pointers before the client's fmm_map_to_cpu RPC arrives.
+The daemon reserves the address range while the client prepares the backing.
+Acceptance makes the handle available and commits the automatic address
+cursor. CPU mappings alone do not grant GPU access. Before submitting work
+that uses the allocation, the client must map it with `MAP_MEMORY_TO_GPU`.
 
 ### USERPTR Sharing
 
@@ -503,22 +692,134 @@ waiters simultaneously.
 5. `RemoteDriver::close()` sends RPC_CLOSE to daemon
 6. Daemon calls `SimulatedDriver::close()` -> `notify_closing()`
 
-## Fd Management
+### Host Signal Waits
 
-### Fd Reservation (DMTCP Pattern)
+HIP waits for kernel completion with an active HSA signal wait by default.
+For the GPU-only signals HIP creates, ROCr spins in user space without making
+a syscall. In local mode that spin occupies a host core for the whole
+simulated kernel, competing with the engine threads for the same cores.
 
-The driver reserves a contiguous fd range (4000-4255) for internal backing descriptors.
-`claim_fd(real_fd)` moves a real fd into this range via `dup2`. The
-interposer's `close()` checks `owns_reserved_fd(fd)` to protect internal
-fds from ROCR's normal fd lifecycle.
+The interposer exports `hsa_signal_wait_scacquire`, `hsa_signal_wait_relaxed`
+and the deprecated `hsa_signal_wait_acquire`. When the active driver is the
+in-process `SimulatedKfd`, these waits sleep on a process-wide notifier
+(`HostSignalWaitNotifier`), a generation counter with a condition variable.
+The simulated KFD bumps that notifier on every interrupt and on every SDMA
+signal decrement. The command processor raises an interrupt after every
+signal-decrementing AQL completion (dispatch, barrier), including GPU-only
+signals whose event id is zero. SDMA interrupts only for signals with an event
+id, so its packet processor reports each signal decrement separately. A 1 ms
+poll interval bounds the latency for values that another host thread stores,
+which never notify. Remote (daemon) and guest drivers complete signals in
+another process, so those modes always forward to ROCr. Only ROCr's own wait
+checks ROCr's signal wait watchdog, so every wait also forwards unless the
+loaded runtime is known to have the watchdog disabled. ROCr reads
+`HSA_SIGNAL_WAIT_ABORT_TIMEOUT` each time `hsa_init()` loads the runtime. The
+interposer exports `HSA_AMD_TOOL_PRIORITY`, so ROCr treats it as a loaded tool:
+it calls the interposer's `OnLoad` while loading the runtime, after reading the
+variable, and its `OnUnload` when the last reference is released, however the
+client reached `hsa_init()`, including through `dlsym()` on a handle to ROCr.
+`OnLoad` records the value and `OnUnload` forgets it; neither calls into ROCr.
+Setting the variable only around `hsa_init()` therefore keeps the watchdog,
+and a new value takes effect after `hsa_shut_down()` and a new `hsa_init()`.
+Waits forward when ROCr skips loaded tools, as it does when a rocprofiler-sdk
+tool is active. A thread cancelled during a sleeping wait releases the
+notifier's lock and registration. ROCr's internal waits, such as its async
+event handler and internal blit copies, call ROCr directly and keep ROCr's own
+wait, as do `hsa_amd_signal_wait_any` and `hsa_amd_signal_wait_all`, which are
+not overridden.
 
-### Fd Protection
+The `RJ_HOST_SIGNAL_WAIT` environment variable selects the behaviour:
 
-ROCR opens and closes many fds during init (topology files, /proc, DRM
-render nodes). Without protection, a transient file's fd number could
-collide with an allocation backing descriptor. The `owned_fds_` set in
-`SimulatedKfd` tracks internal backing descriptors, including socket tokens,
-and the interposer suppresses close() on protected fds.
+| Value | Behaviour |
+| --- | --- |
+| `sleep` (default) | Sleep until a simulated completion or the poll interval. |
+| `spin` | Forward every wait to ROCr unchanged (previous behaviour). |
+
+Any other value terminates the process with a diagnostic on its first signal
+wait. The mode changes only how host threads wait, not how the simulator
+executes work. A program whose host thread submits work synchronously
+simulates identically in both modes. When the simulated timeline depends on
+when the host submits work, such as a runtime copy overlapping a kernel, the
+wake-up latency of `sleep` shifts that timing the way any host jitter does.
+
+Use `spin` when tracing HSA calls with an API tracer that wraps ROCr's API
+table, such as ROCTracer. A sleeping wait never calls ROCr's wait and samples
+the signal through ROCr's `hsa_signal_load_scacquire` or
+`hsa_signal_load_relaxed`, so the tracer records no callbacks for the
+`hsa_signal_wait_*` call and one load callback for each sample. With `spin`
+it records each wait's entry and exit and no extra loads. An active
+rocprofiler-sdk tool makes ROCr skip loaded tools, so waits already forward.
+
+## Descriptor ownership
+
+Allocate a backing into a vacant slot and register its owner with
+`PrivateKfdFd` before publishing it. A preferred high slot may be
+unavailable. The interposer protects live private descriptors from
+application closes regardless of their number.
+
+An idle private backing can move when an application redirects its
+descriptor with `dup2` or `dup3`. Protect the number while a host call
+uses it. For a managed backing, `SimulatedKfd::replace_backing_fd` holds
+the allocation lock through relocation. Update every index and cached
+descriptor before releasing that lock, including the imported buffer
+records and the GPU's canonical doorbell descriptor. A failed redirect
+leaves the original owner and indexes intact.
+
+When the caller has exhausted its file descriptors, a Linux worker can
+read procfs, validate and install a fixed mapping or send a keeper
+request through a separate file table. This fallback requires
+`close_range(CLOSE_RANGE_UNSHARE)`. Linux can flush copies of unrelated
+files when it drops them. Check the files the kernel may copy and
+return `EMFILE` on FUSE, overlay, network or unrecognized filesystems.
+An overlay can forward a flush to a remote file. On recognized mounts
+reject block devices and unknown character devices by device number.
+This check uses `statmount` by descriptor where available. Otherwise
+it accepts vacant slots, kernel-generated names for anonymous files,
+the usual null and zero devices, and private `/proc/self/fdinfo`
+readers used to identify eventfds. Unknown mounts can prevent the
+fallback even on local storage. The check assumes the standard Linux
+mount layout. It never queries a filesystem server with `fstatfs`.
+During capture, interposed opens, receives and new redirects cannot
+install files. Check the possible sources of earlier fixed redirects
+before the targets. If a native open or receive is already in flight
+or a pending source cannot be classified, return `EBUSY`. Raw
+syscalls and libc internals outside these hooks can bypass the check.
+Keep a spare descriptor or serialize those changes if a flush could
+block. Parsing and heap allocation for procfs reads stay on the caller.
+A rewritten maps file can be prepared privately and delivered read-only
+even if only a standard slot is free. If substituting the caller's
+task ID would exceed Linux's pathname limit and the isolated reader
+has only one slot, the reader uses a private working directory.
+Denying `unshare(CLONE_FS)` or `fchdir` can cause `EMFILE` for these paths.
+
+When a read-only PRIME export outlives the GEM handle and the table
+cannot hold both the pin and the upgrade, retain the file in the
+worker's table and reopen it in the caller's vacated slot. Preserve
+the exported GPU and cache policy. For a System V segment, either
+token pins the object. Confirm the keeper grants write access to that
+same segment at import and retain the original pin if only one slot
+fits. The daemon verifies the grant independently when it receives
+the token. The kernel still checks IPC permissions on every attach.
+Direct mappings keep the public descriptor's original access.
+The keeper can relay a public export through one private socket when
+only standard slots remain for the delivered file.
+
+If both procfs readers are unavailable due to descriptor contention
+or exhaustion, Linux 5.14 and later can test write access with
+`MADV_POPULATE_WRITE`. This can fault in one host page or break
+copy-on-write. Only a successful call confirms access, and only
+through the end of that page. Failure leaves permission unknown.
+
+The loaded image reserves 32 MiB of virtual address space for
+16 worker stacks so that concurrent
+mappings cannot replace a stack in a hole in a GPU reservation. The
+caller releases the resident stack pages after kernel thread exit.
+Isolated readers run detached. Reclamation requires a signal-0 probe
+of the worker TID to return ESRCH. A denied probe or a reused TID
+can delay reclamation and subsequent operations can return EAGAIN.
+One slot is reserved for VM permission and identity queries. They
+serialize when they need this slot. Other operations return `EAGAIN`
+if all 15 general slots are busy.
 
 ## Limitations
 
@@ -539,6 +840,7 @@ kernel 6.12.59+ and 6.15+.
 | `simulated_kfd.h/.cpp` | KFD ioctl dispatch, allocation table, events |
 | `interposer.cpp` | LD_PRELOAD syscall intercepts |
 | `events.h/.cpp` | KFD event subsystem (create, set, wait, destroy) |
+| `host_signal_wait.h/.cpp` | Sleeping host HSA signal waits woken by simulated completions |
 | `tools/rocjitsu/main.cpp` | CLI entry point, RPC dispatch loop (daemon mode) |
 | `tests/daemon_test.cpp` | Gtest fixture for daemon end-to-end tests |
 | `virtual_machine.h/.cpp` | VM component owning SoC and driver |

@@ -4,6 +4,21 @@ rocjitsu behavior is configured declaratively in JSON. Simulator configs
 specify the component hierarchy, link connectivity, and simulation parameters;
 DBT guest configs select the guest and host targets and execution backend.
 
+## Config version
+
+Every simulator and DBT guest JSON config must include a top-level integer
+`config_version`. This also applies to a separate simulator file referenced by
+`dbt_guest.simulator_config`.
+
+The value must match the config version reported by the rocjitsu build you run.
+Check it with `rocjitsu --version` or read `config_version` from
+`rocjitsu backends --json`. The current config version is `1`.
+
+The version identifies the JSON format and its defaults independently of the
+rocjitsu build number. Increment it when removing a setting or changing its
+meaning or default. To update an unversioned file, review its settings and
+defaults against the current presets before adding the version.
+
 ## Simulator configs
 
 Pre-built simulator configs are in `configs/`:
@@ -30,7 +45,9 @@ Pre-built simulator configs are in `configs/`:
 
 For scripts that used the retired `gfx950_mi355x*.json` files, use the corresponding `gfx950_mi350x*.json` paths. All three configurations describe the MI350X (PCI device ID `0x75a0`).
 
-Existing HIP test builds can retain the old paths in `CMakeCache.txt`. When reconfiguring, pass `-U RJ_HIP_TEST_CONFIG` if that entry points to the retired single-GPU config, and `-U RJ_HIP_TEST_2GPU_CONFIG` if it points to the retired two-GPU config. CMake restores the corresponding MI350X default for each entry you unset. Keep any custom paths you still use.
+Existing HIP test builds can retain the retired single-GPU path in `CMakeCache.txt`.
+Reconfigure with `-U RJ_HIP_TEST_CONFIG` to restore the MI350X default if that
+entry points to a retired file.
 
 `system.coherence_domains` describes GPU membership for inventory and
 validation. Changing that grouping does not grant peer-memory access or change
@@ -58,10 +75,29 @@ configs retain their XGMI links, hive ID, and XGMI SDMA count for
 compatibility. An explicit manifest suppresses that XGMI discovery metadata
 even when its local ScaleUp or Infinity Fabric routes execute through the
 VM-owned `PeerMemoryFabric`. Those routes model local effects behind the stock
-driver's UC PCIe peer BAR mappings; they do not establish native XGMI
-discovery or cacheable peer access. Converting a legacy config to a manifest
-therefore changes what ROCr discovers. Legacy single-GPU drivers also keep the
-old render-node routing: they claim any render minor even when their config
+driver's uncached PCIe peer BAR mappings.
+
+Explicit manifests omit KFD peer links by default. libhsakmt adds every
+GPU link to the target list for `hsaKmtMapMemoryToGPU`, even when the
+link disables general peer DMA. Leaving the links out keeps an ordinary
+cacheable VRAM allocation mapped only to its owner.
+
+For clients that need an SDMA engine recommendation, such as Iris with
+XIO, set `"advertise_sdma_peer_links": true` inside `system`. This applies
+in functional daemon mode when each local GPU has ordinary SDMA engines
+and every pair has a direct, unambiguous Infinity Fabric route. KFD then
+reports noncoherent PCIe peer links recommending engine 1, or engine 0
+when it is the only engine. The link flags disable general peer DMA and
+atomics, so ROCr omits these links when reporting peer access to HIP.
+
+With discovery enabled, the first multi-GPU map of a fresh, writable,
+uncached, daemon-backed VRAM allocation can share its backing directly.
+This lets libhsakmt map a device-side queue buffer to its discovered
+peers. For local cacheable VRAM, use `hsaKmtMapMemoryToGPUNodes` with the
+owner alone. A default map can fail because a peer needs an explicitly
+shared allocation.
+
+Legacy single-GPU drivers claim any render minor even when their config
 advertises a different one. Manifest drivers select only their configured
 render minors. The daemon handshake carries this policy to remote clients, so
 an unmatched manifest render node can never be claimed as a synthetic GPU.
@@ -83,6 +119,7 @@ The remaining sections describe simulator topology configs.
 
 ```json
 {
+  "config_version": 1,
   "max_ticks": 100000,
   "cpu_dispatch_threads": 1,
   "exec_mode": "functional",
@@ -348,6 +385,100 @@ Components are defined hierarchically under `topology.root`. Range
 expansion (`xcd[0:8]`) creates multiple instances. Links connect
 component ports using pattern expressions with loop variables.
 
+Under a `shader_engine`, use `compute_unit` children directly or declare
+workgroup processors (`wgp`). Each WGP holds one or two CUs. The following
+engine has four CUs in two pairs.
+
+```json
+{
+  "name": "se0", "type": "shader_engine",
+  "children": [{
+    "name": "wgp[0:2]", "type": "wgp",
+    "children": [{"name": "cu[0:2]", "type": "compute_unit"}]
+  }]
+}
+```
+
+CU numbering, thread allocation and dispatch follow declaration order within
+each engine. Sibling CUs in an explicit pair share WGP-mode LDS. A singleton
+never pairs with a CU outside its group. Pairing of direct CUs restarts at
+each advertised shader-array boundary. RDNA queue masks must preserve each
+pair. Clearing all bits in the active CU range pauses the queue. On a device
+with pairs, a nonzero active mask must enable at least one pair. The mask
+cannot select trailing CUs skipped by the pairwise traversal, even when
+it also enables a pair.
+An invalid selection leaves the previous mask in effect.
+WGP-mode dispatch assigns work only to XCDs where an enabled pair has enough
+shared LDS and one of its CUs can hold all the waves of a workgroup.
+If a declared group contradicts the WGP identifiers implied by device geometry,
+the loader warns and leaves the shader-array width unknown for HW_ID reads.
+The SPI still uses the advertised width when pairing direct CUs.
+Checkpoints currently require flat CU declarations and built-in component
+types. Linking a provider still allows saving a topology that uses only
+built-in types.
+
+Use `topology.overrides` to change a setting for every component of one
+type, including those created by ranges. Each entry has string fields
+`type`, `key` and `value`. The last entry for a given type and key wins.
+Top-level `wait_checking` and `arithmetic` policies are applied last.
+For one launch, `--component-config compute_unit:gws_wait_limit=1000`
+appends an override to the effective configuration and leaves the original
+file untouched. An absent type, a type with no instances after range expansion,
+or an unsupported setting fails validation. Explicit CU wait and arithmetic
+policies must be valid even if another setting overrides them.
+
+An executable or shared library can supply additional component types by
+linking one implementation of `config::linked_topology_provider()` from
+`rocjitsu/config/topology_provider.h` into the image. Its immutable factory
+descriptors must have static lifetime and unique names distinct from built-in
+types. The normal build links an empty provider. A WGP factory declares its
+membership, returns an empty `WorkgroupProcessor` subclass, and can specialize
+CU construction and resource validation. The loader handles placement and
+wiring. An optional provider callback checks relationships after the tree is
+built. During validation, CUs and caches are placeholders and the callback
+must avoid execution side effects. Use `TopologyContext::is_compute_unit`
+and `TopologyContext::has_l2_cache` to check declarations during both
+validation and construction. Type selection and factory calls occur during
+setup.
+
+An optional `drain` callback runs once on the frontend before it asks
+the engine to stop on orderly shutdown. Local HIP, daemon and VFIO-user
+launches support this callback even when statistics are disabled. Use it
+to finish publishing results of completed work. Ignore unrelated topologies,
+synchronize with producers and bound any wait. An explicit exit request
+or daemon error bypasses the callback, including during later cleanup.
+
+#### Exploring provisional resource limits
+
+The [synthetic provider test](../tests/topology_provider_test.cpp) models
+an open design question about wave capacity. Its `test_group` WGP accepts
+a configurable `max_wave_slots` and uses the built-in CU implementation.
+The baseline requests four slots per CU and sets the group's limit to four.
+Changing the request alone to eight fails validation. Adding the following
+two entries to `topology.overrides` lets the same executable evaluate a
+second design with eight slots per CU.
+
+```json
+[
+  {"type":"compute_unit", "key":"num_wf_slots", "value":"8"},
+  {"type":"test_group", "key":"max_wave_slots", "value":"8"}
+]
+```
+
+The test loads both configurations in one process and verifies the selected
+limits. Run it with `ctest -R '^TopologyProvider\.'` from the build directory.
+Only the test executable includes `test_group`.
+
+For early experiments, start with a supported ISA target and put provisional
+dimensions in configuration. Record each assumption and its source alongside
+the model, and retain the effective configuration and source revision with
+measurements. Keep the model-specific constraints in the WGP subclass.
+Changing a resource limit does not add instructions or establish that the
+target implements a future ISA. When behavior changes, add a separate
+implementation for that behavior and test it against the baseline.
+
+#### Hardware identifiers
+
 gfx1250 `WAVE_HW_ID1.WGP_ID` reads require a shader-array width
 (`vm.gpu.device.num_cu_per_sh`) of 1–16. Every shader engine, including groups
 with direct CU children, must have `num_shader_arrays_per_engine * num_cu_per_sh`
@@ -415,7 +546,7 @@ and VOP3 floating-point comparisons.
 | `bit_exact_strict` | 2 | Forbidden | No |
 | `bit_exact_strict_with_fp_status` | 3 | Forbidden | Required |
 
-These names map directly to the corresponding `RJ_ARITH_SEMANTICS_*` constants.
+These names map directly to the corresponding `RJ_INTERNAL_ARITH_SEMANTICS_*` constants.
 Modes 4–7 are reserved and unavailable. For instructions handled by rj-arith, strict requests fail through the
 instruction-execution error mechanism when exact arithmetic or required FP
 status is unavailable for that instruction or guest mode.
@@ -451,10 +582,12 @@ Loose permits numerical differences, including NaN handling and intermediate
 rounding, and skips FP status reporting. For instructions handled by rj-arith,
 strict modes reject unsupported requests rather than silently weakening their
 contract; FP status is required only for instructions to which it applies.
-For example, on RDNA4, multiplying infinity by zero with `s_mul_f32` used to
-stop the debugger when the guest enabled INVALID under `compatibility`.
-Modes 0–2 write NaN without that stop. Mode 3 reports an unsupported operand
-value because FP status is unavailable for this instruction.
+For example, on RDNA4 with INVALID enabled in `TRAP_CTRL`, multiplying
+infinity by zero with `s_mul_f32` in mode 3 writes NaN, sets the INVALID flag
+and enters the ALU exception handler once. Modes 0–2 write the same NaN without
+raising the exception. Delivery also requires `STATUS.TRAP_EN`: on a queue with
+no guest trap handler or runtime trap route, mode 3 still writes NaN and sets
+INVALID, but the debugger does not stop.
 
 The shared rocjitsu library logs the effective arithmetic policies once per VM
 initialization at info level. This includes per-CU policies, checkpoint restores
@@ -502,15 +635,29 @@ FTZ/DAZ disabled, and exceptions masked. rj-arith never explicitly changes host 
 controls. In local mode, the executable must satisfy this precondition too: linking with
 `-ffast-math` can enable FTZ/DAZ before emulation starts. Arithmetic may set host sticky
 exception flags. Nondefault host controls are outside the contract in every semantics
-mode. `RJ_FORCE_SCALAR`
-selects rj-arith's baseline CPU path; the test override also applies to existing CUs.
-It does not change semantics.
+mode.
 
 Scalar F16/F32 add, subtract, multiply, FMAC and the rounding conversions follow the
 MODE rounding field of their destination format (MODE[1:0] for FP32, MODE[3:2] for FP16).
 For example, under guest rounding toward +infinity `S_CVT_F32_I32 0x01000001` produces
 `0x4b800001`, as on gfx1201, with strict numerical semantics.
 
+
+### Host CPU level
+
+Omit `host_cpu_level` to detect the host CPU and operating system capabilities.
+An explicit top-level setting selects the named CPU level for both rj-array and
+rj-arith in this simulation. Supported names are `scalar`, `x86-64-v3`,
+`x86-64-v4`, and `x86-64-zen4`. A name bypasses detection: select a level
+the host supports. Guest arithmetic semantics are independent.
+
+When `dbt_guest.simulator_config` references a separate JSON file, the guest
+configuration sets the host CPU level for translation and the referenced file
+sets it for VM execution. Set `host_cpu_level` in both files to pin both stages.
+
+Checkpoint restore detects the CPU level on the restoring host. A checkpoint
+from a `scalar` simulation can therefore use SIMD when replayed on the same
+machine. `rj_vm_restore_checkpoint()` offers no CPU-level override.
 
 ### Memory wait diagnostics
 
@@ -581,6 +728,9 @@ CDNA3/4 identity reads reuse restored resident slots and CU geometry. XCC_ID
 is assigned during SoC construction on restore, before engine initialization. Older
 checkpoints without shader-array geometry keep CU_ID unsupported.
 
+The checkpoint stores one CU configuration for the topology. Saving requires
+matching SGPR and VGPR block sizes, LDS capacities and wave slot counts across all CUs.
+
 ## Multi-GPU
 
 Multi-GPU configs define multiple SoCs with distinct GPU IDs and
@@ -598,12 +748,9 @@ describe a physical tray, switch, bandwidth, timing, or peer-memory
 coherence. KFD peer discovery stays off until the routed data and coherence
 paths qualify separately.
 
-When the selected ROCm compiler parses `gfx1250`, its HIP runtime advertises
-that target, and its RCCL library exists, the build also produces
-`tests/hip_rccl_gfx1250_test`. This is a compilation gate for the numerically
-checked CDNA5 rank workload; its runtime payload and data checks need separate
-qualification. The registered daemon RCCL CTests still use the `gfx950`
-binary and configuration.
+The corpus builds `hip_rccl_gfx1250_test` for the CDNA5 workload and
+`hip_rccl_gfx950_test` for its two-GPU daemon cases. See the
+[system CTS build and run instructions](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md).
 
 ## GWS wait budget
 

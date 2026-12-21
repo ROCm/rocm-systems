@@ -7,13 +7,13 @@ set(UNIT_TEST_OBJECTS
     $<TARGET_OBJECTS:trace-cache-tests>
     $<TARGET_OBJECTS:demangler-tests>
     $<TARGET_OBJECTS:containers-tests>
+    $<TARGET_OBJECTS:threads-service-tests>
     $<TARGET_OBJECTS:tracing-config-tests>
     $<TARGET_OBJECTS:control-session-scope-tests>
     $<TARGET_OBJECTS:control-roctx-trigger-tests>
     $<TARGET_OBJECTS:control-waitable-posix-tests>
     $<TARGET_OBJECTS:control-waitable-steady-tests>
     $<TARGET_OBJECTS:trace-period-config-tests>
-    $<TARGET_OBJECTS:track-registry-tests>
     $<TARGET_OBJECTS:packet-framing-tests>
     $<TARGET_OBJECTS:perfetto-engine-tests>
     $<TARGET_OBJECTS:perfetto-sinks-tests>
@@ -80,6 +80,7 @@ target_link_libraries(
         rocprofiler-systems-core-library
         rocprofiler-systems::rocprofiler-systems-binary
         rocprofiler-systems::rocprofiler-systems-parser
+        rocprofiler-systems::rocprofiler-systems-threads-service
         $<$<TARGET_EXISTS:rocprofiler-systems-bin-common>:rocprofiler-systems::rocprofiler-systems-bin-common>
         $<$<TARGET_EXISTS:rocprofiler-systems-rocsys-core>:rocprofiler-systems::rocprofiler-systems-rocsys-core>
         rocprofiler-systems::rocprofiler-systems-interface-library

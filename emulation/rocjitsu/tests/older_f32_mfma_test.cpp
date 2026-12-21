@@ -15,11 +15,11 @@
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/data_types.h"
 #include <array>
 #include <bit>
@@ -178,7 +178,8 @@ void broadcast_banks_and_denormals(int format) {
                       const uint32_t actual = cu->read_vgpr(base + bank * 256 + reg, lane);
                       const bool native_bf16 =
                           format == 2 && arch == rocjitsu::IsaFamily::Cdna1 &&
-                          (cu->arithmetic_flags() & RJ_CPU_LEVEL_MASK) >= RJ_CPU_X86_64_ZEN4;
+                          (cu->arithmetic_flags() & RJ_INTERNAL_CPU_LEVEL_MASK) >=
+                              RJ_INTERNAL_CPU_X86_64_ZEN4;
                       const bool written =
                           bank == 1 && reg >= destination && reg < destination + 4U;
                       // Subnormal A times a large B makes a normal legacy product;

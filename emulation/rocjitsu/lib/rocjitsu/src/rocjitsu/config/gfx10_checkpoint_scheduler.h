@@ -4,7 +4,7 @@
 #pragma once
 
 #include "checkpoint_generated.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "util/diagnostic.h"
 #include "util/result.h"
 

@@ -264,6 +264,48 @@ TEST_F(CeCollDoneEventMicrotest, LaunchFailsAfterQueuingCopies_StillRecordsDoneE
   EXPECT_EQ(ncclStreamTag(launchStream_), comm_->lastStreamTag);
 }
 
+// The DDA-scratch path syncs before its push and again after its copy-back: a peer's next call may push into this
+// rank's scratch as soon as it leaves, so no rank may leave before every rank has copied its result out.
+TEST_F(CeCollDoneEventMicrotest, DdaScratchAllGather_SyncsBeforeThePushAndAfterTheCopyBack) {
+  float scratch = 0.0f;
+  void* peerBases[1] = {&scratch};
+  args_.useDda = true;
+  args_.recvBuff = reinterpret_cast<uint8_t*>(&scratch);
+  args_.ddaPeerBases = peerBases;
+  args_.ddaUserRecvBuff = &recv_;
+  std::string log;
+
+  ASSERT_EQ(ncclSuccess, Launch(&log)) << log;
+
+  ASSERT_EQ(2, copies_) << "the push into scratch and the copy-back";
+  EXPECT_EQ(3, syncs_) << "before the push, after it, and after the copy-back";
+  const auto firstCopy = std::find_if(ops_.begin(), ops_.end(), [](const StreamOp& op) {
+    return op.kind == StreamOp::kCopy;
+  });
+  EXPECT_TRUE(std::any_of(ops_.begin(), firstCopy, [](const StreamOp& op) { return op.kind == StreamOp::kSync; }))
+      << "a sync must precede the push";
+  const auto lastCopy = std::find_if(ops_.rbegin(), ops_.rend(), [](const StreamOp& op) {
+                          return op.kind == StreamOp::kCopy;
+                        }).base();
+  EXPECT_TRUE(std::any_of(lastCopy, ops_.end(), [this](const StreamOp& op) {
+    return op.kind == StreamOp::kSync && op.stream == launchStream_;
+  })) << "a sync must follow the copy-back on the launch stream";
+  ExpectDoneEventRecordedLast();
+}
+
+// Registered windows push straight into the peer's user buffer, so that path still syncs before its first copy.
+TEST_F(CeCollDoneEventMicrotest, NonDdaAllGather_SyncsBeforeTheFirstCopy) {
+  std::string log;
+
+  ASSERT_EQ(ncclSuccess, Launch(&log)) << log;
+
+  ASSERT_GT(copies_, 0);
+  const auto firstCopy = std::find_if(ops_.begin(), ops_.end(), [](const StreamOp& op) {
+    return op.kind == StreamOp::kCopy;
+  });
+  EXPECT_TRUE(std::any_of(ops_.begin(), firstCopy, [](const StreamOp& op) { return op.kind == StreamOp::kSync; }));
+}
+
 TEST_F(CeCollDoneEventMicrotest, LaunchRejectedBeforeAnyCopy_StillRecordsDoneEvent) {
   args_.func = ncclFuncBroadcast;  // rejected by the dispatch default arm
   std::string log;
@@ -451,7 +493,6 @@ class CeInitMicrotest : public ::testing::Test {
         *hostObj = devObj;
         return ncclSuccess;
       }};
-  ScopedHook<size_t(const ncclComm*)> nonRegCap_{g_rcclCeArNonRegCap, [](const ncclComm*) { return size_t{0}; }};
   ScopedHook<hipError_t(void*, int, size_t)> memset_{g_hipMemset, [this](void* dst, int value, size_t bytes) {
     queued_.push_back({nullptr, dst, value, bytes});
     return hipSuccess;
@@ -685,6 +726,38 @@ class CeAlltoAllvSyncMicrotest : public ::testing::TestWithParam<LaunchPath> {
     current_.slotEpochs[(dstRank - activeComm_->rank + nRanks) % nRanks] = activeComm_->ceColl.ceSeqNum;
   }
 
+  // The caller's stream: the legacy null stream on that arm, a created stream otherwise.
+  hipStream_t LaunchStream() const {
+    return GetParam() == LaunchPath::kLegacyNullStream ? nullptr : reinterpret_cast<hipStream_t>(0x5717);
+  }
+
+  // One rank of an nRanks LSA team with UC sync flags, set up for this launch path.
+  std::unique_ptr<ncclComm> MakeRankComm(int rank, int nRanks, uint32_t freq, std::vector<int>& lsaRankList,
+                                         std::vector<uint32_t>& syncFlags, ncclDevrWindow* syncWin) const {
+    const LaunchPath path = GetParam();
+    auto comm = std::make_unique<ncclComm>();
+    comm->rank = rank;
+    comm->nRanks = nRanks;
+    comm->devrState.lsaTeamSize = nRanks;
+    comm->devrState.lsaTeamSelf = rank;
+    comm->devrState.lsaTeamRankList = lsaRankList.data();
+    comm->symkState.hasLsaMultimem = false;
+    comm->planner.capturingGraph.graphId = path == LaunchPath::kGraphCapture ? kCaptureGraphId : ULLONG_MAX;
+    comm->ceColl.intraBatchSyncFreq = freq;
+    comm->ceColl.intraBatchSyncMsgThreshold = CE_COLL_INTRA_BATCH_SYNC_MSG_THRESHOLD;
+    comm->ceColl.baseUCSymReadyPtr = reinterpret_cast<uint8_t*>(syncFlags.data());
+    comm->ceColl.baseUCSymComplPtr = reinterpret_cast<uint8_t*>(syncFlags.data() + nRanks);
+    comm->ceColl.ceSyncWin = syncWin;
+    if (path == LaunchPath::kMultiStream) {
+      comm->ceColl.nCopyStreams = RCCL_CE_NUM_COPY_STREAMS;
+      for (int s = 0; s < RCCL_CE_NUM_COPY_STREAMS; ++s) {
+        comm->ceColl.copyStreams[s] = reinterpret_cast<hipStream_t>(kCopyStreamBase + s);
+        comm->ceColl.copyEvents[s] = reinterpret_cast<hipEvent_t>(0x7000 + s);
+      }
+    }
+    return comm;
+  }
+
   // Runs ncclCeAlltoAllv once per simulated rank; every rank sees the same gathered size matrix, as in production.
   std::vector<RankRun> Run(const SizeMatrix& send, uint32_t freq, ncclResult_t expected = ncclSuccess) {
     const int nRanks = static_cast<int>(send.size());
@@ -702,30 +775,10 @@ class CeAlltoAllvSyncMicrotest : public ::testing::TestWithParam<LaunchPath> {
     ncclDevrWindow recvWin = {};
     recvWin.userPtr = reinterpret_cast<void*>(kRecvBase);
 
-    const LaunchPath path = GetParam();
-    hipStream_t stream = path == LaunchPath::kLegacyNullStream ? nullptr : reinterpret_cast<hipStream_t>(0x5717);
+    const hipStream_t stream = LaunchStream();
     std::vector<RankRun> runs;
     for (int rank = 0; rank < nRanks; ++rank) {
-      auto comm = std::make_unique<ncclComm>();
-      comm->rank = rank;
-      comm->nRanks = nRanks;
-      comm->devrState.lsaTeamSize = nRanks;
-      comm->devrState.lsaTeamSelf = rank;
-      comm->devrState.lsaTeamRankList = lsaRankList.data();
-      comm->symkState.hasLsaMultimem = false;
-      comm->planner.capturingGraph.graphId = path == LaunchPath::kGraphCapture ? kCaptureGraphId : ULLONG_MAX;
-      comm->ceColl.intraBatchSyncFreq = freq;
-      comm->ceColl.intraBatchSyncMsgThreshold = CE_COLL_INTRA_BATCH_SYNC_MSG_THRESHOLD;
-      comm->ceColl.baseUCSymReadyPtr = reinterpret_cast<uint8_t*>(syncFlags.data());
-      comm->ceColl.baseUCSymComplPtr = reinterpret_cast<uint8_t*>(syncFlags.data() + nRanks);
-      comm->ceColl.ceSyncWin = &syncWin;
-      if (path == LaunchPath::kMultiStream) {
-        comm->ceColl.nCopyStreams = RCCL_CE_NUM_COPY_STREAMS;
-        for (int s = 0; s < RCCL_CE_NUM_COPY_STREAMS; ++s) {
-          comm->ceColl.copyStreams[s] = reinterpret_cast<hipStream_t>(kCopyStreamBase + s);
-          comm->ceColl.copyEvents[s] = reinterpret_cast<hipEvent_t>(0x7000 + s);
-        }
-      }
+      std::unique_ptr<ncclComm> comm = MakeRankComm(rank, nRanks, freq, lsaRankList, syncFlags, &syncWin);
 
       ncclCeCollArgs args = {};
       args.func = ncclFuncAlltoAllv;
@@ -822,6 +875,46 @@ class CeAlltoAllvSyncMicrotest : public ::testing::TestWithParam<LaunchPath> {
   int failSyncCall_ = 0;     // 1-based hipStreamBatchMemOp call on each rank that fails; 0 never fails
   std::function<void(std::vector<size_t>&)> corruptGathered_;  // edits the gathered matrix before any rank runs
 };
+
+// Peers wait for equal ceSeqNum: 16 ops at freq 8 is one barrier on every stream kind, two only under capture.
+TEST_P(CeAlltoAllvSyncMicrotest, LaunchBatchOps16OpsFreq8_BarrierCountDoesNotDependOnStreamKind) {
+  constexpr int kRanks = 16;
+  constexpr int kOps = 16;
+  std::vector<int> lsaRankList(kRanks);
+  for (int r = 0; r < kRanks; ++r) {
+    lsaRankList[r] = r;
+  }
+  std::vector<uint32_t> syncFlags(2 * kRanks, 0);
+  ncclDevrWindow syncWin = {};
+  syncWin.userPtr = syncFlags.data();
+  std::unique_ptr<ncclComm> comm = MakeRankComm(/*rank=*/0, kRanks, /*freq=*/8, lsaRankList, syncFlags, &syncWin);
+
+  ncclCeBatchOpsParams params = {};
+  ASSERT_EQ(ncclSuccess, ncclCeInitBatchOpsParams(&params, kOps));
+  for (int i = 0; i < kOps; ++i) {
+    params.dsts[i] = reinterpret_cast<void*>(kPeerWindowBase + i * kPeerWindowStride);
+    params.srcs[i] = reinterpret_cast<void*>(kSendBase + i * 64 * kMiB);
+    params.sizes[i] = 64 * kMiB;
+  }
+  params.numOps = kOps;
+  params.intraBatchSync = true;
+
+  ncclCeCollArgs args = {};
+  args.func = ncclFuncAllGather;
+  current_ = RankRun{};
+  current_.slotEpochs.assign(kRanks, 0);
+  activeComm_ = comm.get();
+  EXPECT_EQ(ncclSuccess, ncclCeLaunchBatchOps(comm.get(), &params, LaunchStream(), &args));
+  activeComm_ = nullptr;
+  ncclCeFreeBatchOpsParams(&params);
+
+  EXPECT_EQ(static_cast<size_t>(kOps), current_.copies);
+  const size_t expectedBatchCopies = GetParam() == LaunchPath::kBatchAsync ? kOps : 0;
+  EXPECT_EQ(expectedBatchCopies, current_.batchCopies);
+  // Intra-batch sync keeps copies on the launch stream, even when copy streams are available.
+  EXPECT_EQ(0u, current_.copyStreamCopies);
+  EXPECT_EQ(GetParam() == LaunchPath::kGraphCapture ? 2u : 1u, comm->ceColl.ceSeqNum);
+}
 
 TEST_P(CeAlltoAllvSyncMicrotest, Sparse16Ranks_EqualTotalsAt512MiB_EveryRankIssuesSameBarrierCount) {
   const int kNRanks = 16;
@@ -1481,6 +1574,249 @@ TEST_F(HierCollLaunchMicrotest, AllGatherRing_FourMiBPerRank_SpreadsUnlessPersis
       ExpectWaitMemOps(rails[rank], persistent, /*rounds=*/kNodes - 1);
     }
   }
+}
+
+// 16 copies at intraBatchSyncFreq 2 form 8 rounds: 7 syncs between rounds, plus 1 under capture to keep the count even.
+constexpr int kSyncedOps = 16;
+constexpr uint32_t kSyncFreq = 2;
+constexpr int kSyncRounds = kSyncedOps / kSyncFreq;
+
+// Captured CE copies batch only with NCCL_CE_BATCH_CAPTURE_ENABLE and a capture-capable driver; else per-op copies.
+class CeBatchCaptureMicrotest : public CeCollDoneEventMicrotest {
+ protected:
+  static constexpr int kMaxOps = 16;
+  static constexpr int kDefaultOps = 3;
+  static_assert(kSyncedOps <= kMaxOps, "the synced launches use more copies than the fixture holds");
+
+  // Every hipMemcpyBatchAsync call in order: its copy count, then the destination and size of each copy.
+  struct BatchCopies {
+    std::vector<size_t> counts;
+    std::vector<void*> dsts;
+    std::vector<size_t> sizes;
+  };
+
+  uint8_t src_[kMaxOps] = {};
+  uint8_t dst_[kMaxOps] = {};
+  void* srcs_[kMaxOps] = {};
+  void* dsts_[kMaxOps] = {};
+  size_t sizes_[kMaxOps] = {};
+  hipStream_t stream_ = launchStream_;  // nullptr is the legacy null stream
+  int64_t captureEnable_ = -1;          // -1 leaves the param at its default
+  int64_t batchAsyncEnable_ = 1;
+  bool toggleBefore_ = false;
+  BatchCopies batches_;
+#ifdef CE_BATCH_ASYNC_SUPPORTED
+  hipMemcpyAttributes attrs_[1] = {};
+  size_t attrIdxs_[1] = {};
+  ScopedHook<hipError_t(void**, void**, size_t*, size_t, hipMemcpyAttributes*, size_t*, size_t, size_t*, hipStream_t)>
+      batchHook_{g_hipMemcpyBatchAsync, [this](void** dsts, void**, size_t* sizes, size_t count, hipMemcpyAttributes*,
+                                               size_t*, size_t, size_t*, hipStream_t) {
+        batches_.counts.push_back(count);
+        for (size_t i = 0; i < count; ++i) {
+          batches_.dsts.push_back(dsts[i]);
+          batches_.sizes.push_back(sizes[i]);
+        }
+        return hipSuccess;
+      }};
+#endif
+  ScopedHook<int64_t(const char*, int64_t)> paramHook_{g_loadParam, [this](const char* env, int64_t deft) -> int64_t {
+    if (std::strcmp(env, "RCCL_CE_BATCH_ASYNC_ENABLE") == 0) {
+      return batchAsyncEnable_;
+    }
+    if (captureEnable_ >= 0 && std::strcmp(env, "CE_BATCH_CAPTURE_ENABLE") == 0) {
+      return captureEnable_;
+    }
+    return deft;
+  }};
+
+  void SetUp() override {
+    CeCollDoneEventMicrotest::SetUp();
+    for (int i = 0; i < kMaxOps; ++i) {
+      srcs_[i] = &src_[i];
+      dsts_[i] = &dst_[i];
+      sizes_[i] = 1;
+    }
+    toggleBefore_ = comm_->ceColl.useCompletePtr;
+  }
+  void TearDown() override {
+    ncclCudaDriverVersionCache = kDefaultCudaDriverVersion;
+    CeCollDoneEventMicrotest::TearDown();
+  }
+
+  ncclResult_t LaunchOps(bool capturing, int driverVersion, int numOps = kDefaultOps, bool intraBatchSync = false) {
+    comm_->planner.capturingGraph.graphId = capturing ? kCaptureGraphId : ULLONG_MAX;
+    ncclCudaDriverVersionCache = driverVersion;
+    ncclCeBatchOpsParams params = {};
+    params.srcs = srcs_;
+    params.dsts = dsts_;
+    params.sizes = sizes_;
+    params.numOps = numOps;
+    params.intraBatchSync = intraBatchSync;
+#ifdef CE_BATCH_ASYNC_SUPPORTED
+    params.attrs = attrs_;
+    params.attrIdxs = attrIdxs_;
+#endif
+    std::string log;
+    return Run([&]() { return ncclCeLaunchBatchOps(comm_.get(), &params, stream_, &args_); }, &log);
+  }
+  ncclResult_t LaunchSyncedOps(bool capturing, int numOps = kSyncedOps) {
+    comm_->ceColl.intraBatchSyncFreq = kSyncFreq;
+    return LaunchOps(capturing, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION, numOps, /*intraBatchSync=*/true);
+  }
+
+  uint32_t Barriers() const { return comm_->ceColl.ceSeqNum; }
+  void ExpectToggleRestored() const {
+    EXPECT_EQ(toggleBefore_, comm_->ceColl.useCompletePtr) << "an odd barrier count desyncs the next graph replay";
+  }
+};
+
+// Cases that expect hipMemcpyBatchAsync calls, skipped where ce_coll.cc builds without the batch path.
+class CeBatchCaptureBatchedMicrotest : public CeBatchCaptureMicrotest {
+ protected:
+  void SetUp() override {
+    CeBatchCaptureMicrotest::SetUp();
+#ifndef CE_BATCH_ASYNC_SUPPORTED
+    GTEST_SKIP() << "hip_runtime_api.h has no hipMemcpyBatchAsync, so ce_coll.cc builds without the batch path";
+#endif
+  }
+};
+
+TEST_F(CeBatchCaptureMicrotest, Capturing_DefaultOff_FallsBackToPerOpCopies) {
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION));
+  EXPECT_TRUE(batches_.counts.empty());
+  EXPECT_EQ(kDefaultOps, copies_);
+}
+
+TEST_F(CeBatchCaptureMicrotest, Capturing_OptedInOnBatchAsyncMinimumDriver_FallsBackToPerOpCopies) {
+  captureEnable_ = 1;
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, kBatchAsyncDriverVersion));
+  EXPECT_TRUE(batches_.counts.empty());
+  EXPECT_EQ(kDefaultOps, copies_);
+}
+
+TEST_F(CeBatchCaptureMicrotest, Capturing_OptedInOneBelowTheCaptureMinimum_FallsBackToPerOpCopies) {
+  captureEnable_ = 1;
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION - 1));
+  EXPECT_TRUE(batches_.counts.empty());
+  EXPECT_EQ(kDefaultOps, copies_);
+}
+
+// No HIP driver captures batch copies yet, which CeBatchCaptureRma also expects; update both when one does.
+TEST_F(CeBatchCaptureMicrotest, Capturing_OptedInBelowIntMax_FallsBackToPerOpCopies) {
+  captureEnable_ = 1;
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, INT_MAX - 1));
+  EXPECT_TRUE(batches_.counts.empty());
+  EXPECT_EQ(kDefaultOps, copies_);
+}
+
+TEST_F(CeBatchCaptureMicrotest, NotCapturing_LegacyNullStream_FallsBackToPerOpCopies) {
+  stream_ = nullptr;
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/false, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION));
+  EXPECT_TRUE(batches_.counts.empty());
+  EXPECT_EQ(kDefaultOps, copies_);
+}
+
+TEST_F(CeBatchCaptureMicrotest, Capturing_OptedInOnLegacyNullStream_FallsBackToPerOpCopies) {
+  stream_ = nullptr;
+  captureEnable_ = 1;
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION));
+  EXPECT_TRUE(batches_.counts.empty());
+  EXPECT_EQ(kDefaultOps, copies_);
+}
+
+TEST_F(CeBatchCaptureMicrotest, Capturing_OptedInWithBatchCopiesDisabled_FallsBackToPerOpCopiesWithEvenSyncs) {
+  captureEnable_ = 1;
+  batchAsyncEnable_ = 0;
+
+  ASSERT_EQ(ncclSuccess, LaunchSyncedOps(/*capturing=*/true));
+
+  EXPECT_TRUE(batches_.counts.empty());
+  EXPECT_EQ(kSyncedOps, copies_);
+  EXPECT_EQ(static_cast<uint32_t>(kSyncRounds), Barriers());
+  ExpectToggleRestored();
+}
+
+TEST_F(CeBatchCaptureMicrotest, Capturing_IntraBatchSyncOddRounds_PerOpPathAddsNoEvenSync) {
+  const int kOps = kSyncedOps - kSyncFreq;
+  const uint32_t kRounds = kOps / kSyncFreq;  // odd, so the syncs between rounds are already even
+
+  ASSERT_EQ(ncclSuccess, LaunchSyncedOps(/*capturing=*/true, kOps));
+
+  EXPECT_TRUE(batches_.counts.empty());
+  EXPECT_EQ(kOps, copies_);
+  EXPECT_EQ(kRounds - 1, Barriers());
+  ExpectToggleRestored();
+}
+
+TEST_F(CeBatchCaptureBatchedMicrotest, NotCapturing_UsesBatchCopy) {
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/false, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION));
+  EXPECT_EQ(std::vector<size_t>{kDefaultOps}, batches_.counts);
+  EXPECT_EQ(0, copies_);
+}
+
+TEST_F(CeBatchCaptureBatchedMicrotest, Capturing_OptedInOnCapableDriver_BatchesEveryCopyOnce) {
+  captureEnable_ = 1;
+
+  ASSERT_EQ(ncclSuccess, LaunchOps(/*capturing=*/true, CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION));
+
+  EXPECT_EQ(std::vector<size_t>{kDefaultOps}, batches_.counts) << "NCCL_CE_BATCH_CAPTURE_ENABLE=1 must batch copies";
+  EXPECT_EQ(std::vector<void*>(dsts_, dsts_ + kDefaultOps), batches_.dsts);
+  EXPECT_EQ(0, copies_);
+}
+
+TEST_F(CeBatchCaptureBatchedMicrotest, Capturing_OptedInWithIntraBatchSync_IssuesThePerOpPathsEvenSyncCount) {
+  ASSERT_EQ(ncclSuccess, LaunchSyncedOps(/*capturing=*/true));
+  ASSERT_EQ(kSyncedOps, copies_);
+  EXPECT_EQ(static_cast<uint32_t>(kSyncRounds), Barriers());
+  ExpectToggleRestored();
+  copies_ = 0;
+  captureEnable_ = 1;
+
+  ASSERT_EQ(ncclSuccess, LaunchSyncedOps(/*capturing=*/true));
+
+  EXPECT_EQ(static_cast<size_t>(kSyncRounds), batches_.counts.size());
+  EXPECT_EQ(0, copies_);
+  EXPECT_EQ(static_cast<uint32_t>(2 * kSyncRounds), Barriers()) << "the batch path must match the per-op count";
+  ExpectToggleRestored();
+}
+
+TEST_F(CeBatchCaptureBatchedMicrotest, Capturing_OptedInIntraBatchSyncOddRounds_BatchPathAddsNoEvenSync) {
+  captureEnable_ = 1;
+  const int kOps = kSyncedOps - kSyncFreq;
+  const uint32_t kRounds = kOps / kSyncFreq;  // odd, so the syncs between rounds are already even
+
+  ASSERT_EQ(ncclSuccess, LaunchSyncedOps(/*capturing=*/true, kOps));
+
+  EXPECT_EQ(kRounds, batches_.counts.size());
+  EXPECT_EQ(0, copies_);
+  EXPECT_EQ(kRounds - 1, Barriers());
+  ExpectToggleRestored();
+}
+
+TEST_F(CeBatchCaptureBatchedMicrotest, Capturing_OptedInPartialLastRound_BatchesEveryCopyOnceInOrder) {
+  const int kOps = kSyncedOps - 1;  // 8 rounds, the last one a single copy
+  for (int i = 0; i < kOps; ++i) {
+    sizes_[i] = i + 1;
+  }
+  captureEnable_ = 1;
+
+  ASSERT_EQ(ncclSuccess, LaunchSyncedOps(/*capturing=*/true, kOps));
+
+  EXPECT_EQ((std::vector<size_t>{2, 2, 2, 2, 2, 2, 2, 1}), batches_.counts);
+  EXPECT_EQ(std::vector<void*>(dsts_, dsts_ + kOps), batches_.dsts);
+  EXPECT_EQ(std::vector<size_t>(sizes_, sizes_ + kOps), batches_.sizes);
+  EXPECT_EQ(static_cast<uint32_t>(kSyncRounds), Barriers());
+  ExpectToggleRestored();
+}
+
+TEST_F(CeBatchCaptureBatchedMicrotest, NotCapturing_OptedInWithIntraBatchSync_SyncsOnlyBetweenBatches) {
+  captureEnable_ = 1;
+
+  ASSERT_EQ(ncclSuccess, LaunchSyncedOps(/*capturing=*/false));
+
+  EXPECT_EQ(static_cast<size_t>(kSyncRounds), batches_.counts.size());
+  EXPECT_EQ(0, copies_);
+  EXPECT_EQ(static_cast<uint32_t>(kSyncRounds - 1), Barriers());
 }
 
 // Hierarchical CE AllGather rail algorithm selection (ncclHierCeAllGatherUseRing). Sizes are per rank; the

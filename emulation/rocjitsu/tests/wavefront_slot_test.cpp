@@ -9,12 +9,14 @@
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/hwreg.h"
+#include "rocjitsu/vm/amdgpu/cu/instruction_timing.h"
+#include "rocjitsu/vm/amdgpu/cu/shader_engine.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront_slot.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
-#include "rocjitsu/vm/amdgpu/instruction_timing.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "rocjitsu/vm/amdgpu/wavefront_slot.h"
 
 #include <gtest/gtest.h>
 
@@ -58,7 +60,8 @@ InstructionTiming classify_rdna4(Decoder &decoder, std::array<uint32_t, 4> encod
   if (!decoded.succeeded()) {
     return {};
   }
-  auto timing = InstructionTiming::classify(std::move(decoded.value()), 0x100, wave_size);
+  auto timing =
+      InstructionTiming::classify(std::move(decoded.value()), IsaFamily::Rdna4, 0x100, wave_size);
   EXPECT_TRUE(timing.has_value());
   return timing ? std::move(*timing) : InstructionTiming{};
 }
@@ -72,7 +75,8 @@ InstructionTiming classify_gfx1250(Decoder &decoder, std::array<uint32_t, 4> enc
   if (!decoded.succeeded()) {
     return {};
   }
-  auto timing = InstructionTiming::classify(std::move(decoded.value()), 0x100, 32, banks);
+  auto timing =
+      InstructionTiming::classify(std::move(decoded.value()), IsaFamily::Cdna5, 0x100, 32, banks);
   EXPECT_TRUE(timing.has_value());
   return timing ? std::move(*timing) : InstructionTiming{};
 }
@@ -255,7 +259,7 @@ TEST(InstructionTimingMetadata, CounterClassificationIgnoresDisplayNames) {
   const auto store = InstructionTiming::classify(
       std::make_unique<TimingMetadataInstruction>("display_load", VMEM, Operation::GLOBAL_STORE_B32,
                                                   MemoryKind::Store),
-      0, 32);
+      IsaFamily::Rdna4, 0, 32);
   ASSERT_TRUE(store);
   ASSERT_EQ(store->counters.size, 1u);
   EXPECT_EQ(store->counters.types[0], WaitCounterType::STORECNT);
@@ -263,7 +267,7 @@ TEST(InstructionTimingMetadata, CounterClassificationIgnoresDisplayNames) {
   const auto load = InstructionTiming::classify(
       std::make_unique<TimingMetadataInstruction>("global_store_b32", VMEM,
                                                   Operation::GLOBAL_LOAD_B32, MemoryKind::Load),
-      0, 32);
+      IsaFamily::Rdna4, 0, 32);
   ASSERT_TRUE(load);
   ASSERT_EQ(load->counters.size, 1u);
   EXPECT_EQ(load->counters.types[0], WaitCounterType::LOADCNT);
@@ -271,23 +275,200 @@ TEST(InstructionTimingMetadata, CounterClassificationIgnoresDisplayNames) {
   const auto message =
       InstructionTiming::classify(std::make_unique<TimingMetadataInstruction>(
                                       "display_message", SALU, Operation::S_SENDMSG_RTN_B32),
-                                  0, 32);
+                                  IsaFamily::Rdna4, 0, 32);
   ASSERT_TRUE(message);
   ASSERT_EQ(message->counters.size, 2u);
   EXPECT_EQ(message->counters.types[0], WaitCounterType::KMCNT);
   EXPECT_EQ(message->counters.types[1], WaitCounterType::KMCNT);
 }
 
+ComputeUnitCore::Config cu_config(IsaFamily arch, rj_code_target_id_t target) {
+  ComputeUnitCore::Config config{};
+  config.arch = arch;
+  config.target = target;
+  config.num_wf_slots = 2;
+  config.sgprs_per_wf = 104;
+  config.vgprs_per_wf = 256;
+  config.lds_size_kb = 64;
+  return config;
+}
+
+class StandaloneEngineTest : public ::testing::Test {
+protected:
+  void configure(IsaFamily arch, rj_code_target_id_t target, ArithmeticPolicy arithmetic = {},
+                 simdojo::ExecMode mode = simdojo::ExecMode::FUNCTIONAL) {
+    l2.set_backing_memory(&memory);
+    ShaderEngine::Config config{2, cu_config(arch, target), 2};
+    config.compute_unit.arithmetic = arithmetic;
+    engine = ShaderEngine::create("se", config, arch, &memory, &l2, mode);
+    ASSERT_NE(engine, nullptr);
+    entry.kernel_entry_pc = kProgram;
+    entry.grid_wgs_x = entry.grid_size_x = 2;
+    entry.workgroup_size_x = 1;
+    for (uint32_t i = 0; i < 2; ++i) {
+      ASSERT_FALSE(engine->spi().enqueue_wg(0, i, &entry).failed());
+    }
+  }
+
+  bool dispatch() {
+    return engine->spi().try_dispatch([&](ComputeUnitCore *, Wavefront *wf, const DispatchEntry &,
+                                          uint32_t wg, uint32_t) { waves[wg] = wf; });
+  }
+
+  GpuMemory memory{"memory"};
+  L2Cache l2{"l2"};
+  DispatchEntry entry{};
+  std::unique_ptr<ShaderEngine> engine;
+  std::array<Wavefront *, 2> waves{};
+};
+
+TEST_F(StandaloneEngineTest, DispatchModeRoundsFp32AddUp) {
+  entry.initial_mode_raw = 0xf1;
+  ASSERT_NO_FATAL_FAILURE(configure(IsaFamily::Rdna4, ROCJITSU_CODE_TARGET_GFX1201,
+                                    {.semantics = ArithmeticSemantics::BitExactBestEffort}));
+  memory.write32(kProgram, 0x060c0300u); // v_add_f32_e32 v6, v0, v1
+  memory.write32(kProgram + 4, kEndpgm);
+  ASSERT_TRUE(dispatch());
+  auto &wave = *waves[0];
+  EXPECT_EQ(wave.mode_raw(), entry.initial_mode_raw);
+  // 1 + 2^-24 is halfway between adjacent FP32 values.
+  wave.debug_write_vgpr(0, 0, 0x3f800000u);
+  wave.debug_write_vgpr(1, 0, 0x33800000u);
+  engine->compute_unit(0)->step();
+  EXPECT_EQ(wave.debug_read_vgpr(6, 0), 0x3f800001u);
+  engine->compute_unit(0)->step();
+  EXPECT_TRUE(wave.is_halted());
+}
+
+TEST_F(StandaloneEngineTest, CuIdsAndScratchSlotsAreDistinct) {
+  ASSERT_NO_FATAL_FAILURE(configure(IsaFamily::Cdna3, ROCJITSU_CODE_TARGET_GFX942));
+  ASSERT_TRUE(dispatch());
+  ASSERT_TRUE(dispatch());
+  for (uint32_t i = 0; i < 2; ++i) {
+    constexpr uint16_t cu_id_field = 4 | (8 << 6) | (3 << 11); // HW_ID[11:8]
+    uint32_t id = 0;
+    EXPECT_EQ(read_hwreg_field(*waves[i], cu_id_field, id), HwregAccessResult::Success);
+    EXPECT_EQ(id, i);
+    EXPECT_EQ(waves[i]->scratch_scoreboard_id(), i * 2);
+    waves[i]->halt();
+  }
+}
+
+TEST_F(StandaloneEngineTest, SecondGroupWaitsForEngineScratchSlot) {
+  entry.scratch_wave_limit_per_se = 1;
+  ASSERT_NO_FATAL_FAILURE(configure(IsaFamily::Cdna3, ROCJITSU_CODE_TARGET_GFX942));
+  ASSERT_TRUE(dispatch());
+  ASSERT_FALSE(dispatch());
+  waves[0]->halt();
+  ASSERT_TRUE(dispatch());
+  EXPECT_EQ(waves[1]->scratch_scoreboard_id(), 0u);
+  waves[1]->halt();
+}
+
+TEST_F(StandaloneEngineTest, FailedWaveSetupRewindsSharedLdsWithoutPublishingWaves) {
+  ASSERT_NO_FATAL_FAILURE(configure(IsaFamily::Rdna4, ROCJITSU_CODE_TARGET_GFX1201));
+  // Standalone pipe queues use CU mode. Exercise paired placement directly.
+  auto paired = entry;
+  paired.wgp_mode = true;
+  paired.group_segment_fixed_size = 4096;
+  paired.kernel_wave_size = 32;
+  paired.grid_size_x = 128;
+  paired.workgroup_size_x = 64;
+  paired.wfs_per_workgroup = 2;
+  paired.total_wgs = 2;
+  uint32_t reservations = 0;
+  auto &spi = engine->spi();
+  for (auto *cu : spi.compute_units()) {
+    cu->set_wave_reservation_handler([&](Wavefront &wf) {
+      EXPECT_EQ(wf.wg_id(), reservations / 2);
+      EXPECT_EQ(wf.wave_in_group(), reservations % 2);
+      ++reservations;
+    });
+  }
+  auto launch = [&](uint32_t group) {
+    auto placement = spi.allocate_workgroup(paired, group);
+    ASSERT_TRUE(placement);
+    ASSERT_EQ(ShaderProcessorInput::launch_workgroup(
+                  *placement, paired, group,
+                  [](Wavefront *, uint32_t) { return VmAccessOutcome::Complete; },
+                  [&](std::span<Wavefront *> placed) { waves[group] = placed.front(); }),
+              VmAccessOutcome::Complete);
+  };
+  ASSERT_NO_FATAL_FAILURE(launch(0));
+  EXPECT_EQ(reservations, 2u);
+
+  auto second = spi.allocate_workgroup(paired, 1);
+  ASSERT_TRUE(second);
+  EXPECT_EQ(second->lds_base, 4096u);
+  EXPECT_EQ(ShaderProcessorInput::launch_workgroup(
+                *second, paired, 1,
+                [](Wavefront *, uint32_t index) {
+                  return index == 0 ? VmAccessOutcome::Complete : VmAccessOutcome::Malformed;
+                },
+                [](std::span<Wavefront *>) { ADD_FAILURE() << "published incomplete workgroup"; }),
+            VmAccessOutcome::Malformed);
+  EXPECT_FALSE(second->cu->has_active_wfs());
+  EXPECT_EQ(reservations, 2u);
+  ASSERT_NO_FATAL_FAILURE(launch(1));
+  EXPECT_EQ(reservations, 4u);
+  EXPECT_EQ(waves[1]->lds_base(), second->lds_base);
+  EXPECT_FALSE(waves[0]->is_halted());
+}
+
+TEST_F(StandaloneEngineTest, ExternalDriverOwnsLiveAqlIssueAndRealtimeReads) {
+  ASSERT_NO_FATAL_FAILURE(
+      configure(IsaFamily::Cdna3, ROCJITSU_CODE_TARGET_GFX942, {}, simdojo::ExecMode::CLOCKED));
+  entry.uses_kfd_queue_abi = true;
+  auto *cu = engine->compute_unit(0);
+  ASSERT_TRUE(cu->bind_issue_driver([] {}).succeeded());
+  cu->restore_model_realtime(simdojo::TICKS_PER_SECOND);
+  ASSERT_TRUE(dispatch());
+  EXPECT_EQ(waves[0]->realtime_timestamp(), 1'000'000'000u);
+  EXPECT_FALSE(engine->spi().step());
+  EXPECT_EQ(cu->cycle_count(), 0u);
+
+  ASSERT_TRUE(dispatch());
+  // The sibling with no issue driver still uses the live guest's host epoch.
+  EXPECT_GT(waves[1]->realtime_timestamp(), 0u);
+}
+
+TEST_F(StandaloneEngineTest, OrderedAppendSharesCounterAcrossCus) {
+  entry.num_user_sgprs = 1;
+  entry.enable_wg_info = true;
+  entry.ordered_append = DispatchEntry::OrderedAppend::PerWorkgroup;
+  ASSERT_NO_FATAL_FAILURE(configure(IsaFamily::Rdna2, ROCJITSU_CODE_TARGET_GFX1030));
+  const uint32_t shader[] = {
+      0x93fcff02, 0x000c0006, // s_bfe_u32 m0, s2, {offset=6, width=12}
+      0x7e020281,             // v_mov_b32 v1, 1
+      0xd8fe0300, 0x02000001, // ds_ordered_count v2, v1 release, done, gds
+      0xbf8cc07f,             // s_waitcnt lgkmcnt(0)
+      0xbf810000,             // s_endpgm
+  };
+  memory.load_image(reinterpret_cast<const uint8_t *>(shader), sizeof(shader), kProgram);
+  ASSERT_TRUE(dispatch());
+  ASSERT_TRUE(dispatch());
+  ASSERT_NE(&waves[0]->cu(), &waves[1]->cu());
+  for (uint32_t i = 0; i < 2; ++i) {
+    auto &wave = *waves[i];
+    EXPECT_EQ((wave.debug_read_sgpr(2) >> 6) & 0xfff, i);
+    const auto end = kProgram + sizeof(shader) - 4;
+    for (unsigned step = 0; step < 100 && wave.pc != end && !wave.is_halted(); ++step) {
+      engine->compute_unit(i)->step();
+    }
+    ASSERT_EQ(wave.pc, end);
+    EXPECT_EQ(wave.debug_read_vgpr(2, 0), i);
+    engine->compute_unit(i)->step();
+    EXPECT_TRUE(wave.is_halted());
+  }
+  engine->compute_unit(0)->gws_device().access_gds(
+      IsaFamily::Rdna2, entry.process_id, [](const Lds &gds) { EXPECT_EQ(gds.read32(0), 2u); });
+}
+
 class WavefrontSlotsTest : public ::testing::Test {
 protected:
   void SetUp() override {
     l2.set_backing_memory(&memory);
-    ComputeUnitCore::Config config{};
-    config.arch = rocjitsu::IsaFamily::Rdna4;
-    config.num_wf_slots = 2;
-    config.sgprs_per_wf = 104;
-    config.vgprs_per_wf = 256;
-    config.lds_size_kb = 64;
+    auto config = cu_config(IsaFamily::Rdna4, ROCJITSU_CODE_TARGET_GFX1201);
     cu = ComputeUnitCore::create("wavefront_slot_cu", config, &memory, &l2);
     ASSERT_NE(cu, nullptr);
     for (size_t i = 0; i < 4; ++i) {
@@ -327,6 +508,16 @@ protected:
   std::unique_ptr<WavefrontSlots> slots;
   std::unique_ptr<Decoder> decoder = Decoder::create(rocjitsu::IsaFamily::Rdna4);
 };
+
+TEST_F(WavefrontSlotsTest, ExecutesScalarMoveAndTerminates) {
+  memory.write32(kProgram, kMovS5Seven);
+  auto *wave = dispatch();
+  ASSERT_NE(wave, nullptr);
+  cu->step();
+  EXPECT_EQ(wave->debug_read_sgpr(5), 7u);
+  cu->step();
+  EXPECT_TRUE(wave->is_halted());
+}
 
 TEST_F(WavefrontSlotsTest, LaunchFillsTheReservedSlotInArrivalOrder) {
   ASSERT_EQ(slots->size(), 2u);
@@ -406,13 +597,44 @@ TEST_F(WavefrontSlotsTest, RegisterWritesBecomeVisibleAtWriteback) {
   const InstructionTiming independent = valu(5, 4);
 
   slot.reserve(producer, 1);
-  EXPECT_TRUE(slot.has_hazard(consumer, 10));
-  EXPECT_FALSE(slot.has_hazard(independent, 10));
+  EXPECT_TRUE(slot.has_hazard(consumer));
+  EXPECT_FALSE(slot.has_hazard(independent));
 
   slot.issued(1);
-  slot.written_back(1, 12);
-  EXPECT_TRUE(slot.has_hazard(consumer, 11));
-  EXPECT_FALSE(slot.has_hazard(consumer, 12));
+  slot.reserve(independent, 2);
+  slot.issued(2);
+  slot.written_back(1);
+  EXPECT_TRUE(slot.has_hazard(valu(8, 5)));
+  EXPECT_FALSE(slot.has_hazard(consumer));
+  slot.written_back(1); // Duplicate callbacks cannot release another producer.
+  EXPECT_TRUE(slot.has_hazard(valu(8, 5)));
+  slot.written_back(2);
+  EXPECT_FALSE(slot.has_hazard(valu(8, 5)));
+}
+
+TEST_F(WavefrontSlotsTest, YoungerValuWritebackLeavesOlderLoadPending) {
+  ASSERT_NE(dispatch(), nullptr);
+  WavefrontSlot &slot = (*slots)[0];
+  const auto load = classify({kGlobalLoadV4[0], kGlobalLoadV4[1], kGlobalLoadV4[2], 0});
+  const auto read_v4 = valu(10, 4);
+  const auto read_v8 = valu(11, 8);
+
+  slot.reserve(load, 1);
+  slot.issued(1);
+  slot.issued_memory(load, load.counters);
+  slot.reserve(valu(8, 1), 2);
+  slot.issued(2);
+  EXPECT_TRUE(slot.has_hazard(read_v4));
+  EXPECT_TRUE(slot.has_hazard(read_v8));
+
+  slot.written_back(2);
+  EXPECT_FALSE(slot.has_hazard(read_v8));
+  EXPECT_TRUE(slot.has_hazard(read_v4));
+  EXPECT_EQ(slot.outstanding.vmcnt, 1u);
+
+  slot.memory_returned(1, load.counters);
+  EXPECT_FALSE(slot.has_hazard(read_v4));
+  EXPECT_EQ(slot.outstanding.vmcnt, 0u);
 }
 
 TEST_F(WavefrontSlotsTest, SquashThenCancelDiscardsABufferedReservation) {
@@ -428,14 +650,14 @@ TEST_F(WavefrontSlotsTest, SquashThenCancelDiscardsABufferedReservation) {
   EXPECT_EQ(slot.reserved, 1u);
   EXPECT_EQ(slot.next_to_reserve(), nullptr);
   EXPECT_EQ(slot.memory_tokens, 1u);
-  EXPECT_TRUE(slot.has_hazard(reader, 0));
+  EXPECT_TRUE(slot.has_hazard(reader));
 
   // The squash rewinds the buffer and frees the registers at once; the
   // instruction may still be on its way to issue, so its capacity stays.
   slot.squash(/*flush=*/false);
   EXPECT_EQ(slot.reserved, 0u);
   EXPECT_EQ(slot.next_to_reserve(), &load);
-  EXPECT_FALSE(slot.has_hazard(reader, 0));
+  EXPECT_FALSE(slot.has_hazard(reader));
   EXPECT_EQ(slot.memory_tokens, 1u);
 
   // When it reaches issue with a stale epoch, its consumer cancels it.
@@ -447,7 +669,7 @@ TEST_F(WavefrontSlotsTest, SquashThenCancelDiscardsABufferedReservation) {
   slot.reserve(load, 2);
   EXPECT_EQ(slot.next_to_reserve(), nullptr);
   EXPECT_EQ(slot.memory_tokens, 1u);
-  EXPECT_TRUE(slot.has_hazard(reader, 0));
+  EXPECT_TRUE(slot.has_hazard(reader));
 }
 
 TEST_F(WavefrontSlotsTest, SquashKeepsIssuedWrites) {
@@ -461,8 +683,8 @@ TEST_F(WavefrontSlotsTest, SquashKeepsIssuedWrites) {
   slot.squash(/*flush=*/false);
   EXPECT_EQ(slot.reserved, 0u);
   // The issued write survives the squash; the unissued one is gone.
-  EXPECT_TRUE(slot.has_hazard(consumer, 0));
-  EXPECT_FALSE(slot.has_hazard(valu(6, 3), 0));
+  EXPECT_TRUE(slot.has_hazard(consumer));
+  EXPECT_FALSE(slot.has_hazard(valu(6, 3)));
 }
 
 TEST_F(WavefrontSlotsTest, CounterWaitHoldsUntilTheMemoryResponseReturns) {
@@ -483,12 +705,12 @@ TEST_F(WavefrontSlotsTest, CounterWaitHoldsUntilTheMemoryResponseReturns) {
   slot.waiting = wait;
   EXPECT_TRUE(slot.waiting_on_counters());
 
-  slot.memory_returned(7, load.counters, 20);
+  slot.memory_returned(7, load.counters);
   EXPECT_EQ(slot.outstanding.vmcnt, 0u);
   EXPECT_EQ(slot.memory_tokens, 0u);
   EXPECT_FALSE(slot.waiting_on_counters());
   EXPECT_FALSE(slot.waiting.has_value());
-  EXPECT_FALSE(slot.has_hazard(valu(5, 4), 20));
+  EXPECT_FALSE(slot.has_hazard(valu(5, 4)));
 }
 
 /// Issue a FLAT load routed to @p global and/or @p lds, and check that only the
@@ -527,7 +749,7 @@ void expect_flat_charges_only_its_route(WavefrontSlot &slot, const InstructionTi
   EXPECT_TRUE(slot.waiting_on_counters());
 
   // The response returns exactly what was charged.
-  slot.memory_returned(1, charged, 30);
+  slot.memory_returned(1, charged);
   EXPECT_EQ(slot.memory_tokens, 0u);
   EXPECT_TRUE(slot.outstanding.empty());
   EXPECT_FALSE(slot.waiting_on_counters());
@@ -564,13 +786,13 @@ TEST_F(WavefrontSlotsTest, ScalarMessageReturnHoldsAKmcntWait) {
   // The returned value is s4's write.
   InstructionTiming reads_s4;
   reads_s4.hazards.expand({RegClass::SGPR, 4, 1});
-  EXPECT_TRUE(slot.has_hazard(reads_s4, 39));
+  EXPECT_TRUE(slot.has_hazard(reads_s4));
 
-  slot.memory_returned(1, message.counters, 40);
+  slot.memory_returned(1, message.counters);
   EXPECT_EQ(slot.outstanding.kmcnt, 0u);
   EXPECT_EQ(slot.memory_tokens, 0u);
   EXPECT_FALSE(slot.waiting_on_counters());
-  EXPECT_FALSE(slot.has_hazard(reads_s4, 40));
+  EXPECT_FALSE(slot.has_hazard(reads_s4));
 }
 
 TEST_F(WavefrontSlotsTest, ReleasesTheReservationHandler) {

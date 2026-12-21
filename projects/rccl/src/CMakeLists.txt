@@ -32,23 +32,25 @@ set(SRC_FILES
   config/algorithm_registry.cc
   config/collconfig.cc
   algorithms/dda/all_gather/dda_all_gather_fabric.cu
+  algorithms/dda/all_gather/dda_all_gather_fabric_hier.cu
   algorithms/dda/all_gather/dda_all_gather_fabric_ll.cu
   algorithms/dda/all_gather/dda_all_gather_fabric_ll128.cu
   algorithms/dda/all_gather/dda_all_gather_ipc.cu
   algorithms/dda/all_reduce/dda_all_reduce_fabric.cu
   algorithms/dda/all_reduce/dda_all_reduce_fabric_ll.cu
-  algorithms/dda/all_reduce/dda_all_reduce_fabric_ll128.cu
   algorithms/dda/all_reduce/dda_all_reduce_ipc.cu
   algorithms/dda/alltoall/dda_alltoall_fabric.cu
   algorithms/dda/alltoall/dda_alltoall_fabric_ll.cu
   algorithms/dda/alltoall/dda_alltoall_fabric_ll128.cu
   algorithms/dda/alltoall/dda_alltoall_ipc.cu
+  algorithms/dda/broadcast/dda_broadcast_ipc.cu
   algorithms/dda/broadcast/dda_broadcast_fabric_ll.cu
   algorithms/dda/broadcast/dda_broadcast_fabric_ll128.cu
   algorithms/dda/reduce_scatter/dda_reduce_scatter_fabric.cu
   algorithms/dda/reduce_scatter/dda_reduce_scatter_fabric_ll.cu
   algorithms/dda/reduce_scatter/dda_reduce_scatter_fabric_ll128.cu
   algorithms/dda/reduce_scatter/dda_reduce_scatter_ipc.cu
+  algorithms/direct_a2a/all_reduce/direct_a2a_all_reduce.cu
   debug.cc
   dev_runtime.cc
   dev_runtime_internal.h
@@ -167,11 +169,11 @@ set(SRC_FILES
   algorithms/dda/device/dda_kernel_params.h
   algorithms/dda/all_gather/all_gather_dda.h
   algorithms/dda/all_gather/all_gather_dda_fabric.h
+  algorithms/dda/all_gather/all_gather_dda_fabric_hier.h
   algorithms/dda/all_gather/all_gather_dda_fabric_ll.h
   algorithms/dda/all_gather/all_gather_dda_fabric_ll128.h
   algorithms/dda/all_reduce/all_reduce_dda.h
   algorithms/dda/all_reduce/all_reduce_dda_fabric.h
-  algorithms/dda/all_reduce/all_reduce_dda_fabric_ll128.h
   algorithms/dda/all_reduce/all_reduce_dda_ll.h
   algorithms/dda/all_reduce/all_reduce_dda_ll128.h
   algorithms/dda/all_reduce/all_reduce_dda_ll128_twoshot.h
@@ -231,8 +233,8 @@ set(SRC_FILES
   algorithms/dda/broadcast/dda_broadcast.h
   algorithms/dda/broadcast/broadcast_dda_fabric_ll128_twoshot.h
   algorithms/dda/dda_init_detail.h
-  algorithms/dda/dda_ll_region.h
   algorithms/dda/reduce_scatter/dda_reduce_scatter.h
+  algorithms/direct_a2a/all_reduce/direct_a2a_all_reduce.h
   include/debug.h
   include/dev_runtime.h
   include/device.h
@@ -267,6 +269,7 @@ set(SRC_FILES
   include/graph.h
   include/group.h
   include/hier_host.h
+  include/hier_scale_in.h
   include/hip_rocm_version_info.h
   include/ib_gid_utils.h
   include/ibvcore.h
@@ -712,7 +715,6 @@ if(ENABLE_ROCSHMEM_GIN)
     src/gin/gin_rocshmem_gda_inspect.h
     src/gin/gin_plugin_anvil_sdma.cc
     src/gin/gin_anvil_sdma_factory.cc
-    src/gin/gin_anvil_ipc_table_host.cc
     src/gin/gin_anvil_conn_check_device.cc
     src/algorithms/gin/sdma/gin_all_gather_sdma.cu
     src/algorithms/gin/sdma/gin_alltoall_sdma.cu
@@ -732,8 +734,6 @@ if(ENABLE_ROCSHMEM_GIN)
     # only under #if NCCL_GIN_{ROCSHMEM_GDA,ANVIL_SDMA}_ENABLE, which self-detect
     # the headers' presence via __has_include (gin_device_common.h).
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_ipc_copy.h
-    src/include/nccl_device/gin/anvil_sdma/gin_anvil_ipc_table.h
-    src/include/nccl_device/gin/anvil_sdma/gin_anvil_ipc_table_device.h
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma.h
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma_put_policy.h
     src/include/nccl_device/gin/anvil_sdma/gin_anvil_sdma_device_host_common.h
@@ -1073,6 +1073,7 @@ if(ENABLE_DEVICE_LINKER)
   list(FILTER HIP_SOURCES EXCLUDE REGEX "collectives\\.cc$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "diagnostics/device/p2p\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "transport/p2p_prime\\.cu\\.cpp$")
+  list(FILTER HIP_SOURCES EXCLUDE REGEX "direct_a2a_all_reduce\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_reduce_ipc\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_reduce_scatter_ipc\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_gather_ipc\\.cu\\.cpp$")
@@ -1085,9 +1086,9 @@ if(ENABLE_DEVICE_LINKER)
   list(FILTER HIP_SOURCES EXCLUDE REGEX "gin_anvil_conn_check_device\\.cc$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_reduce_fabric\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_reduce_fabric_ll\\.cu\\.cpp$")
-  list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_reduce_fabric_ll128\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_reduce_scatter_fabric\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_gather_fabric\\.cu\\.cpp$")
+  list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_gather_fabric_hier\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_gather_fabric_ll\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_all_gather_fabric_ll128\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_alltoall_fabric\\.cu\\.cpp$")
@@ -1095,6 +1096,7 @@ if(ENABLE_DEVICE_LINKER)
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_alltoall_fabric_ll128\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_reduce_scatter_fabric_ll\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_reduce_scatter_fabric_ll128\\.cu\\.cpp$")
+  list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_broadcast_ipc\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_broadcast_fabric_ll\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_broadcast_fabric_ll128\\.cu\\.cpp$")
   # ce_reduce.cc is now pure host code (a dispatcher calling into the

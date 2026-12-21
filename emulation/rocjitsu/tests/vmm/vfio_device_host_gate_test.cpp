@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/pci/scratch_pci_device.h"
+#include "rocjitsu/vm/peer_memory_fabric.h"
 #include "rocjitsu/vmm/vfu/vfio_device_host.h"
 #include "rocjitsu/vmm/vfu/vfio_target_grants.h"
 
@@ -146,8 +147,10 @@ Change change_during_a_mapped_copy(VfioDeviceHost &host, const std::function<voi
 TEST(VfioDeviceHostGate, AGroupedHostChangesItsWindowsWithoutTheGate) {
   rocjitsu::ScratchPciDevice device("scratch", kTestId, nullptr);
   rocjitsu::VfioTargetGrants grants(2);
+  auto fabric = rocjitsu::PeerMemoryFabric::create({});
+  ASSERT_NE(fabric, nullptr);
   VfioDeviceHost host("unserved.sock", device);
-  ASSERT_TRUE(host.enable_target_grants(grants, 0));
+  ASSERT_TRUE(host.enable_target_grants(grants, 0, 0, *fabric));
 
   EXPECT_EQ(
       change_during_a_mapped_copy(host, [&] { EXPECT_TRUE(host.record_guest_region(window())); }),
@@ -200,8 +203,10 @@ TEST(VfioDeviceHostGate, AGroupedHostRecordsNoAddressToCopyTo) {
 
   rocjitsu::ScratchPciDevice grouped_device("scratch", kTestId, nullptr);
   rocjitsu::VfioTargetGrants grants(2);
+  auto fabric = rocjitsu::PeerMemoryFabric::create({});
+  ASSERT_NE(fabric, nullptr);
   VfioDeviceHost grouped("unserved.sock", grouped_device);
-  ASSERT_TRUE(grouped.enable_target_grants(grants, 0));
+  ASSERT_TRUE(grouped.enable_target_grants(grants, 0, 0, *fabric));
   VfioDeviceHostTestAccess::mark_client_attached(grouped);
   ASSERT_TRUE(grouped.record_guest_region(window(), memory.data()));
   EXPECT_EQ(VfioDeviceHostTestAccess::recorded_windows(grouped), 1u);

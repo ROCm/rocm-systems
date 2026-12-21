@@ -61,7 +61,7 @@ std::string make_single_se_gfx1250_config(uint32_t num_cus) {
              std::to_string(i) + R"(","latency":1,"weight":10})";
   }
 
-  return R"({"max_ticks":10000,"num_threads":1,"vm":{"arch":"cdna5"},)"
+  return R"({"config_version":1,"max_ticks":10000,"num_threads":1,"vm":{"arch":"cdna5"},)"
          R"("topology":{"root":{"name":"soc","type":"soc","children":[)"
          R"({"name":"vram","type":"gpu_memory"},)"
          R"({"name":"xcd0","type":"xcd","children":[)"
@@ -1141,7 +1141,9 @@ TEST(Gfx1250ExecutionTest, LdsWritebackRejectsMalformedFirstLaneWithoutCompletio
     };
     TestMemoryInstruction instruction(make_state());
     uint32_t callbacks = 0;
-    EXPECT_EQ(pipeline.complete_access(instruction, *wf, [&] { return [&] { ++callbacks; }; }),
+    const auto take_completion = [&] { return [&] { ++callbacks; }; };
+    EXPECT_EQ(pipeline.complete_access(instruction, *wf,
+                                       amdgpu::MemoryAccessCompletionFactory{take_completion}),
               amdgpu::MemoryAccessCompletion::Failed);
     EXPECT_EQ(callbacks, 0u);
     EXPECT_STREQ(wf->instruction_execution_error_detail(), test.diagnostic);

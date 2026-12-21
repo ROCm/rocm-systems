@@ -51,12 +51,10 @@ enum client_id : int64_t
 {
     COUNTERS_CLIENT_ID     = -1001,
     THREAD_TRACE_CLIENT_ID = -1002,
-    PC_SAMPLING_CLIENT_ID  = -1003,
     SPM_CLIENT_ID          = -1004,
 };
 
-static_assert(COUNTERS_CLIENT_ID < 0 && THREAD_TRACE_CLIENT_ID < 0 && PC_SAMPLING_CLIENT_ID < 0 &&
-                  SPM_CLIENT_ID < 0,
+static_assert(COUNTERS_CLIENT_ID < 0 && THREAD_TRACE_CLIENT_ID < 0 && SPM_CLIENT_ID < 0,
               "queue hook tags must stay disjoint from the positive ids handed out by "
               "QueueController::add_callback");
 }  // namespace queue_hooks

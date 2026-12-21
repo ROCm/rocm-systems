@@ -249,6 +249,21 @@ TEST(HostHierAllReduce, AutoWindowEdges)
         EXPECT_FALSE(rcclHostHierAllReduceAutoWindow(nHosts, 16 * kMiB)) << nHosts << " hosts";
 }
 
+TEST(HostHierAllReduce, AutoTypes)
+{
+    const ncclDataType_t all[] = {ncclInt8,     ncclUint8,   ncclInt32,   ncclUint32,
+                                  ncclInt64,    ncclUint64,  ncclFloat16, ncclFloat32,
+                                  ncclFloat64,  ncclBfloat16, ncclFloat8e4m3, ncclFloat8e5m2};
+    for(ncclDataType_t t : all)
+    {
+        const bool fp8      = t == ncclFloat8e4m3 || t == ncclFloat8e5m2;
+        const bool floatSum = fp8 || t == ncclFloat32 || t == ncclFloat16 || t == ncclBfloat16;
+        EXPECT_EQ(floatSum, rcclHostHierAllReduceAutoType(t, ncclSum)) << t;
+        for(ncclRedOp_t op : {ncclProd, ncclMax, ncclMin, ncclAvg})
+            EXPECT_FALSE(rcclHostHierAllReduceAutoType(t, op)) << t << " op " << op;
+    }
+}
+
 // RCCL_HOST_HIER_ALLREDUCE is cached on first read, so each mode runs in its own process.
 TEST(HostHierAllReduce, EligibilityPerMode_Isolated)
 {
@@ -273,7 +288,15 @@ TEST(HostHierAllReduce, EligibilityPerMode_Isolated)
             EXPECT_FALSE(eligible(blockHosts(8, 8), floats(1024 * kMiB)));
             EXPECT_FALSE(eligible(blockHosts(1, 8), floats(16 * kMiB))) << "single host";
             EXPECT_FALSE(eligible(blockHosts(2, 4), floats(16 * kMiB))) << "four ranks per host";
-            EXPECT_FALSE(eligible(blockHosts(2, 8), kMiB, ncclBfloat16)) << "bf16";
+            EXPECT_TRUE(eligible(blockHosts(2, 8), kMiB, ncclBfloat16)) << "bf16, 2 MiB";
+            EXPECT_TRUE(eligible(blockHosts(2, 8), 64 * kMiB, ncclFloat16)) << "fp16, 128 MiB";
+            EXPECT_FALSE(eligible(blockHosts(2, 8), kMiB / 2, ncclBfloat16)) << "bf16 below the window";
+            EXPECT_TRUE(eligible(blockHosts(4, 8), 8 * kMiB, ncclBfloat16)) << "bf16 on four hosts";
+            EXPECT_TRUE(eligible(blockHosts(8, 8), 8 * kMiB, ncclFloat8e4m3)) << "fp8 sum on eight hosts";
+            EXPECT_FALSE(eligible(blockHosts(2, 8), 32 * kMiB, ncclFloat8e4m3)) << "fp8 in the 2-host gap";
+            EXPECT_FALSE(eligible(blockHosts(2, 8), kMiB, ncclInt32)) << "int32 sum";
+            EXPECT_FALSE(eligible(blockHosts(2, 8), kMiB, ncclFloat64)) << "fp64";
+            EXPECT_FALSE(eligible(blockHosts(4, 8), floats(16 * kMiB), ncclFloat32, ncclMax)) << "fp32 max";
             EXPECT_FALSE(eligible(blockHosts(2, 8), floats(2 * kMiB), ncclFloat32, ncclMax)) << "max";
             EXPECT_FALSE(eligible(blockHosts(2, 8), floats(2 * kMiB), ncclFloat32, ncclSum, "gfx950")) << "gfx950";
             EXPECT_FALSE(eligible(blockHosts(2, 8), floats(2 * kMiB), ncclFloat32, ncclSum, "gfx1250", false))

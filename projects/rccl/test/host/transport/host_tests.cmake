@@ -49,6 +49,8 @@ set(_MICRO_TRANSPORT_DEFS
   ${_MICRO_AMDSMI_DEF}         # graph/xml.cc
   # Shipping builds set it; it gates whole TUs and net_ib_cast's ncclIbNetCommBase fields.
   ENABLE_FAULT_INJECTION
+  # Shipping builds floor the net_ib_cast post cap at 128 MiB; tests keep the 1 MiB floor so they can split small buffers.
+  RCCL_TEST_IB_CAST_SMALL_MIN_CAP
   COLL_NET_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/coll_net.cc"
   GENERIC_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/generic.cc"
   NET_IB_COMMON_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib/common.cc"
@@ -663,6 +665,7 @@ rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportNetIbCastConnect net
     fakes/net_ib_cast_multiplane_fakes.cc
     fakes/net_ib_cast_p2p_fakes.cc
     fakes/net_ib_cast_p2p_resiliency_fakes.cc
+    fakes/net_ib_cast_scheduler_fakes.cc
     fakes/os_fakes.cc
     fakes/rocmwrap_fakes.cc
     fakes/socket_fakes.cc
@@ -753,7 +756,8 @@ rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportRmaSocketMem rma-soc
     fakes/env_fakes.cc
     fakes/gdrwrap_fakes.cc
     fakes/hip_fakes.cc
-    fakes/nccl_fakes.cc)
+    fakes/nccl_fakes.cc
+    fakes/utils_fakes.cc)
 
 rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportRmaSocketProgressRecver rma-socket-progress-recver-test.cc
   SOURCES
@@ -766,6 +770,7 @@ rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportRmaSocketProgressRec
     fakes/socket_fakes.cc
     fakes/transport_net_socket_common_fakes.cc
     fakes/transport_net_socket_fakes.cc
+    fakes/utils_fakes.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/rma_socket.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/rma_socket_mem.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/rma_socket_setup.cc)
@@ -779,6 +784,7 @@ rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportRmaSocketSetup rma-s
     fakes/nccl_fakes.cc
     fakes/os_fakes.cc
     fakes/socket_fakes.cc
+    fakes/utils_fakes.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/rma_socket_mem.cc)
 
 rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportRmaSocket rma-socket-test.cc
@@ -792,6 +798,7 @@ rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportRmaSocket rma-socket
     fakes/socket_fakes.cc
     fakes/transport_net_socket_common_fakes.cc
     fakes/transport_net_socket_fakes.cc
+    fakes/utils_fakes.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/rma_socket_mem.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/rma_socket_progress_recver.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/rma_socket_setup.cc)

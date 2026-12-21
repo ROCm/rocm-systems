@@ -252,6 +252,9 @@ def required_names():
         names.add(f'ConSanSimE2E.{gpu}.wave{wave_size}.assembly.high_lane')
         kind = 'assembly' if gpu == 'gfx1250' else 'hip'
         names.add(f'ConSanSimProductionE2E.{gpu}.wave{wave_size}.{kind}.disjoint')
+        names.add(
+            f'ConSanSimProductionE2E.{gpu}.wave{wave_size}.{kind}.disjoint.groups1.code-object-v6'
+        )
         for case in ('race', 'disjoint', 'read_read'):
             names.add(f'ConSanSimE2E.{gpu}.wave{wave_size}.{kind}.{case}')
         if kind == 'hip':
@@ -281,7 +284,7 @@ def validate_selected(tests):
 
 
 def validate_workgroup_count(test):
-    suffix = re.search(r'\.groups([0-9]+)$', test['name'])
+    suffix = re.search(r'\.groups([0-9]+)(?:\.code-object-v[0-9]+)?$', test['name'])
     if suffix is None:
         return
     expected = int(suffix.group(1))
