@@ -66,13 +66,8 @@ struct ImageFields {
   bool sign_extend = false;
 };
 
-/// RDNA1 through RDNA3.5 document the clamped and raw GET_LOD channels.
-/// W7900 and R9700 captures also return zero for the selected Z and W channels.
-inline bool image_lod_mask_supported(rocjitsu::IsaFamily arch, uint32_t mask) {
-  return !(mask & 0xcu) || arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna4;
-}
-
-/// GET_LOD packs selected channels into consecutive registers. A dropped query returns zero.
+/// GET_LOD packs selected channels into consecutive registers. Z and W return
+/// zero on GFX10/11/12, as does the single register of a dropped query.
 inline void write_image_lod(RegisterAccess &regs, uint32_t dst, uint32_t lane, uint32_t mask,
                             float clamped, float raw) {
   if (!mask) {
@@ -87,9 +82,9 @@ inline void write_image_lod(RegisterAccess &regs, uint32_t dst, uint32_t lane, u
   }
 }
 
-/// Resolve the consumed coordinate words, including the individual VGPR0 substitutions on GFX11.5.
+/// Resolve each coordinate word independently, including VGPR0 substitution on GFX10 LOD queries.
 inline bool resolve_image_coordinates(const Wavefront &wf, ImageAddressRegisters &addresses,
-                                      uint32_t count) {
+                                      uint32_t count, bool gfx10_query = false) {
   if (count > addresses.size()) {
     return false;
   }
@@ -97,7 +92,7 @@ inline bool resolve_image_coordinates(const Wavefront &wf, ImageAddressRegisters
     if (addresses[i] < wf.num_vgprs()) {
       continue;
     }
-    if (!has_gfx11_plus_image_operands(wf.cu().arch())) {
+    if (!gfx10_query && !has_gfx11_plus_image_operands(wf.cu().arch())) {
       return false;
     }
     addresses[i] = gfx115_source_vgpr(addresses[i], wf.num_vgprs());
@@ -111,11 +106,7 @@ public:
   ImageMipAddressCache(ImageAddressConfig config, ImageLayout layout, uint64_t base,
                        VectorMemState::BlockCompressedImage *bc = nullptr)
       : config_(config), layout_(layout), base_(base), bc_(bc) {
-    if (bc_) {
-      layout_.width = (layout_.width + 3) / 4;
-      layout_.height = (layout_.height + 3) / 4;
-      layout_.pitch = (layout_.pitch + 3) / 4;
-    }
+    layout_.block_compressed = layout_.block_compressed || bc_ != nullptr;
   }
 
   bool contains(const ImageAddressing &addressing, unsigned x, unsigned y, unsigned z) const {
@@ -157,23 +148,6 @@ private:
   std::array<std::optional<ImageAddressing>, kMaxImageMipLevels> levels_;
 };
 
-/// W7900 and R9700 repeat stored image channels for XYZW selectors;
-/// literal zero and one selectors are independent of storage channel count.
-inline uint32_t image_load_selectors(uint32_t selectors, const BufferFormat &format) {
-  const uint32_t count = format.component_count();
-  if (!count) {
-    return selectors;
-  }
-  for (uint32_t component = 0; component < 4; ++component) {
-    const uint32_t shift = 3 * component;
-    const uint32_t select = (selectors >> shift) & 7;
-    if (select >= 4) {
-      selectors = (selectors & ~(7u << shift)) | ((4 + (select - 4) % count) << shift);
-    }
-  }
-  return selectors;
-}
-
 /// R128 omits the tail of the descriptor. Multisample surfaces support texel
 /// transfers, but do not supply a mip chain for sampling or LOD queries.
 inline bool image_supports_resource_type(uint32_t type, bool r128, bool sampled) {
@@ -209,11 +183,12 @@ prepare_image_resource(Wavefront &wf, VectorMemState &state, uint32_t resource_r
   state.buffer_format_encoding = gfx9                                 ? BufferFormatEncoding::Gfx9
                                  : arch == rocjitsu::IsaFamily::Rdna1 ? BufferFormatEncoding::Rdna1
                                  : arch == rocjitsu::IsaFamily::Rdna2 ? BufferFormatEncoding::Rdna2
-                                                                      : BufferFormatEncoding::Gfx11;
+                                 : arch == IsaFamily::Cdna5 ? BufferFormatEncoding::Gfx1250
+                                                            : BufferFormatEncoding::Gfx11;
   const bool gfx10 = arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
-  const bool atomic_tfe =
-      arch == rocjitsu::IsaFamily::Rdna4 && fields.tfe && state.atomic_op != AtomicOp::NONE;
-  if (!gfx10 && (fields.r128 || (fields.tfe && !atomic_tfe) || fields.lwe)) {
+  const bool vimage = arch == IsaFamily::Rdna4 && !sampled;
+  const bool vimage_tfe = vimage && fields.tfe;
+  if (!gfx10 && ((!vimage && (fields.r128 || fields.tfe)) || fields.lwe)) {
     return fail(InstructionExecutionError::UnimplementedInstruction);
   }
   if (state.buffer_components == 0 ||
@@ -223,7 +198,10 @@ prepare_image_resource(Wavefront &wf, VectorMemState &state, uint32_t resource_r
   }
   state.check_texel_residency = gfx10 || (has_gfx11_plus_image_operands(arch) && !state.is_load &&
                                           state.atomic_op == AtomicOp::NONE);
-  if (state.is_load && (gfx10 || (sampled && arch == rocjitsu::IsaFamily::Rdna4))) {
+  // GFX12 returning atomics pass result_in_range separately. Even when
+  // vector work is suppressed they still consume the scalar descriptor.
+  const bool gfx12_load = arch == IsaFamily::Rdna4 && state.atomic_op == AtomicOp::NONE;
+  if (state.is_load && (gfx10 || gfx12_load)) {
     const bool status = fields.tfe || (sampled && fields.lwe);
     uint32_t count = fields.gather && !fields.packed_texels ? 4u : state.buffer_components;
     if (fields.d16) {
@@ -240,7 +218,8 @@ prepare_image_resource(Wavefront &wf, VectorMemState &state, uint32_t resource_r
         return ImageResource{};
       }
     }
-    if (status && state.exec_mask) {
+    // VIMAGE uses ImageFeedback below for sparse writeback.
+    if (!vimage && status && state.exec_mask) {
       state.texel_status = std::make_unique<TexelStatus>();
       state.texel_status->report_failure = fields.tfe;
     }
@@ -258,10 +237,10 @@ prepare_image_resource(Wavefront &wf, VectorMemState &state, uint32_t resource_r
   const ImageResource resource = decode_image_resource(words, arch, fields.r128);
   if (!gfx9 && !gfx10 && (state.is_load || state.atomic_op != AtomicOp::NONE) && state.exec_mask &&
       !state.image_status &&
-      (resource.min_lod_warn || image_may_have_sparse_pages(wf) || atomic_tfe)) {
+      (resource.min_lod_warn || image_may_have_sparse_pages(wf) || vimage_tfe)) {
     state.image_status = std::make_unique<ImageFeedback>();
     state.image_status->warning_threshold = resource.min_lod_warn;
-    state.image_status->tfe = atomic_tfe && state.is_load;
+    state.image_status->tfe = vimage_tfe && state.is_load;
   }
   const bool msaa = resource.type == kImage2dMsaa || resource.type == kImage2dMsaaArray;
 
@@ -269,7 +248,9 @@ prepare_image_resource(Wavefront &wf, VectorMemState &state, uint32_t resource_r
     return ImageResource{};
   }
 
-  if (!gfx10 && (msaa || (!gfx9 && fields.dim >= kImageDim2dMsaa))) {
+  const bool gfx12_msaa =
+      arch == IsaFamily::Rdna4 && msaa && resource.last_level && state.atomic_op == AtomicOp::NONE;
+  if (!gfx10 && !gfx12_msaa && (msaa || (!gfx9 && fields.dim >= kImageDim2dMsaa))) {
     return fail(InstructionExecutionError::UnimplementedInstruction);
   }
   if (!image_supports_resource_type(resource.type, fields.r128, sampled) ||
@@ -307,9 +288,7 @@ prepare_image_resource(Wavefront &wf, VectorMemState &state, uint32_t resource_r
     state.buffer_selectors = selectors;
   } else {
     state.buffer_selectors = descriptor_selectors;
-    const uint32_t mask = fields.dmask & 15u;
-    state.image_store_component_mask =
-        arch == rocjitsu::IsaFamily::Rdna1 && fields.d16 ? (1u << std::popcount(mask)) - 1 : mask;
+    state.image_store_component_mask = fields.dmask & 15u;
   }
 
   // The six-bit image DFMT must fit the buffer decoder's four-bit packed key.
@@ -327,19 +306,21 @@ prepare_image_resource(Wavefront &wf, VectorMemState &state, uint32_t resource_r
     state.image_srgb = true;
     state.buffer_format = resource.data_format; // Decode channels as UNORM first.
   } else if (!gfx9) {
-    const bool gfx10 = arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
     state.buffer_format = image_srgb_storage_format(resource.data_format, gfx10);
     state.image_srgb = state.buffer_format != resource.data_format;
+  }
+  if (gfx10 && !state.is_load && !fields.raw && !fields.pixels &&
+      state.atomic_op == AtomicOp::NONE &&
+      (state.buffer_format == 137 || (state.buffer_format >= 141 && state.buffer_format <= 144))) {
+    // Formatted stores to 4_4 and 8_24 / 24_8 leave memory untouched.
+    return ImageResource{};
   }
   if (state.image_srgb && !state.is_load && !fields.raw) {
     return fail(InstructionExecutionError::UnimplementedInstruction);
   }
-  const util::FailureOr<bool> format =
-      gfx10 ? prepare_gfx10_image_format(state) : prepare_buffer_format_state(state);
+  const util::FailureOr<bool> format = prepare_image_format(state);
   if (state.image_bc &&
-      (!state.is_load || fields.raw || msaa || state.atomic_op != AtomicOp::NONE ||
-       (resource.max_level != 0 &&
-        (!std::has_single_bit(resource.width) || !std::has_single_bit(resource.height))))) {
+      (!state.is_load || fields.raw || msaa || state.atomic_op != AtomicOp::NONE)) {
     return fail(InstructionExecutionError::UnimplementedInstruction);
   }
   // Buffer decoder failure does not imply an illegal image format: images
@@ -350,15 +331,15 @@ prepare_image_resource(Wavefront &wf, VectorMemState &state, uint32_t resource_r
   if (!format.value()) {
     return ImageResource{};
   }
-  if (state.is_load && !gfx9 && !gfx10 && !fields.raw) {
+  if (state.is_load && !gfx9 && !fields.raw) {
     state.buffer_selectors =
-        image_load_selectors(state.buffer_selectors, state.decoded_buffer_format);
+        state.decoded_buffer_format.wrap_load_selectors(state.buffer_selectors);
   }
 
-  const bool layered_view =
-      gfx10 && (resource.type == kImage1dArray || resource.type == kImage2dArray ||
-                resource.type == kImage2dMsaaArray || resource.type == kImageCube);
-  if (resource.linked_resource || (!gfx10 && resource.type == kImageCube) ||
+  const bool layered_view = (gfx10 || gfx12_msaa || (sampled && !gfx9)) &&
+                            (resource.type == kImage1dArray || resource.type == kImage2dArray ||
+                             resource.type == kImage2dMsaaArray || resource.type == kImageCube);
+  if (resource.linked_resource || (!layered_view && resource.type == kImageCube) ||
       (resource.type > kImage2dArray && !msaa) || resource.array_pitch ||
       (resource.base_array && !layered_view) ||
       (layered_view && resource.base_array >= resource.depth)) {
@@ -368,6 +349,7 @@ prepare_image_resource(Wavefront &wf, VectorMemState &state, uint32_t resource_r
   if (!gfx10 && !gfx9 && fields.raw) {
     state.image_srgb = false;
     auto &raw = state.decoded_buffer_format;
+    raw = {};
     raw.number = fields.sign_extend ? BufferNumberFormat::Sint : BufferNumberFormat::Uint;
     state.buffer_selectors = 0;
     for (unsigned channel = 0, packed = 0; channel < 4; ++channel) {
@@ -382,7 +364,8 @@ prepare_image_resource(Wavefront &wf, VectorMemState &state, uint32_t resource_r
   // CDNA2 preserves its legacy compacted-selector acceptance; only RDNA's
   // full-selector/scatter path requires a qualified inverse mapping.
   if (!gfx9 && !state.is_load && !fields.raw && state.atomic_op == AtomicOp::NONE &&
-      !image_store_selectors_supported(state.decoded_buffer_format, descriptor_selectors, gfx10)) {
+      !image_store_selectors_supported(state.decoded_buffer_format, descriptor_selectors,
+                                       arch_is_rdna(arch))) {
     return fail(InstructionExecutionError::UnimplementedInstruction);
   }
 
@@ -405,16 +388,25 @@ inline util::Result prepare_image_access(Wavefront &wf, VectorMemState &state,
   if (prepared.failed()) {
     return util::Result::failure();
   }
+  const rocjitsu::IsaFamily arch = wf.cu().arch();
+  const bool gfx9 = arch_is_cdna_4_or_lower(arch);
+  const bool gfx10 = arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
   const ImageResource &resource = prepared.value();
   if (fields.msaa_load && resource.width) {
-    if (state.decoded_buffer_format.widths[1]) {
-      return fail(InstructionExecutionError::UnsupportedOperandValue);
+    // GFX10.3 ignores DST_SEL. Depth/stencil formats deliver their 24-bit
+    // depth or 8-bit stencil according to the numeric format. Other
+    // multichannel formats return zeros.
+    const auto format = state.buffer_format;
+    if (state.decoded_buffer_format.widths[1] && !(format >= 141 && format <= 144)) {
+      state.buffer_selectors = 0;
+      return util::Result::success();
     }
     state.image_sample = std::make_unique<ImageSampleAccess>();
     state.image_sample->taps.resize(4);
     state.image_sample->transfer.emplace(fields.dmask, 1, false, false);
-    state.buffer_selectors = resource.selectors;
+    state.buffer_selectors = format == 142 || format == 143 ? 5 : 4;
   }
+  const bool horizontal_group = gfx10 && fields.pixels > 1;
   if (fields.pixels && resource.width) {
     const uint32_t slots = fields.raw ? (state.elem_size + 3) / 4
                                       : std::count_if(state.decoded_buffer_format.widths.begin(),
@@ -423,21 +415,35 @@ inline util::Result prepare_image_access(Wavefront &wf, VectorMemState &state,
     if (slots == 0 || slots * fields.pixels > 4 || (fields.raw && fields.d16)) {
       return fail(InstructionExecutionError::UnsupportedOperandValue);
     }
-    // Packed data uses raw DWORD requests so DMASK can suppress individual
-    // words of a multi-DWORD texel on stores without touching their bytes.
+    if (horizontal_group && state.elem_size * fields.pixels > 4) {
+      // Only GFX10 groups that fit in one storage DWORD are qualified.
+      return fail(InstructionExecutionError::UnimplementedInstruction);
+    }
+    // A multi-DWORD texel uses one request per word. A GFX10 raw store
+    // writes the whole texel and zero-fills words omitted by DMASK.
     state.image_sample = std::make_unique<ImageSampleAccess>();
+    state.image_sample->horizontal = true;
     state.image_sample->taps.resize(fields.pixels * (fields.raw ? slots : 1));
     state.image_sample->transfer.emplace(fields.dmask, fields.raw ? 1u : slots, fields.raw,
                                          fields.sign_extend);
     state.buffer_selectors = resource.selectors;
+    if (horizontal_group && fields.raw && fields.dmask != 1) {
+      // PCK2/PCK4 use X for the entire group. Other masks suppress the request.
+      return util::Result::success();
+    }
+    if (gfx10 && !fields.raw) {
+      // BY2/BY4 convert the full horizontal group in memory channel order.
+      // An incomplete mask returns zero on load and drops the store.
+      constexpr uint32_t identity = 4u | (5u << 3) | (6u << 6) | (7u << 9);
+      state.buffer_selectors = identity & ((1u << (3 * slots)) - 1);
+      if (fields.dmask != (1u << (slots * fields.pixels)) - 1)
+        return util::Result::success();
+    }
   }
   if (!resource.width) {
     return util::Result::success();
   }
   const uint64_t exec = state.exec_mask;
-  const rocjitsu::IsaFamily arch = wf.cu().arch();
-  const bool gfx9 = arch_is_cdna_4_or_lower(arch);
-  const bool gfx10 = arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
   const ImageCoordinateShape shape = image_coordinate_shape(resource.type, fields.da || !gfx9);
   const bool msaa = resource.type >= kImage2dMsaa;
   const bool layered = shape.layered || resource.type == kImage2dMsaaArray;
@@ -550,19 +556,21 @@ inline util::Result prepare_image_access(Wavefront &wf, VectorMemState &state,
       continue;
     }
     const uint32_t sample = msaa ? coords[coordinates - 1] : 0;
-    if (sample >= layout.samples) {
+    if (sample >= layout.samples && !fields.msaa_load) {
       continue;
     }
     if (fields.msaa_load) {
-      // GFX10.3 DMASK selects the fragments to return, unlike GFX11's
-      // gather-style channel selector. VDATA compacts the requested fragments.
-      for (uint32_t i = 0; i < 4 && sample + i < layout.samples; ++i) {
+      // DMASK selects fragments from an aligned group of four. Two-sample
+      // surfaces repeat the pair. An oversized index selects the last group.
+      const uint32_t first = std::min(sample, layout.samples - 1) & ~3u;
+      for (uint32_t i = 0; i < 4; ++i) {
         if (!(fields.dmask & (1u << i))) {
           continue;
         }
         auto &tap = state.image_sample->taps[i];
+        const uint32_t fragment = (first + i) & (layout.samples - 1);
         tap.addresses[lane] = addr_calc::buffer_virtual_address(
-            addressing->byte_address(resource.base, x, y, slice, sample + i));
+            addressing->byte_address(resource.base, x, y, slice, fragment));
         tap.lane_mask |= uint64_t{1} << lane;
         state.lane_mask |= uint64_t{1} << lane;
       }
@@ -570,15 +578,32 @@ inline util::Result prepare_image_access(Wavefront &wf, VectorMemState &state,
       const auto &transfer = *state.image_sample->transfer;
       const uint32_t local_mask = (1u << transfer.slots_per_texel) - 1;
       const uint32_t taps_per_pixel = state.image_sample->taps.size() / fields.pixels;
+      const bool issue_all_words = horizontal_group || (gfx10 && fields.raw && !state.is_load);
       const uint32_t width = std::max(1u, resource.width >> level);
-      for (unsigned pixel = 0; pixel < fields.pixels && pixel < width - x; ++pixel) {
-        if (!addresses.contains(*addressing, x + pixel, y, slice)) {
+      uint32_t first = x;
+      uint32_t count = std::min<uint32_t>(fields.pixels, width - x);
+      if (horizontal_group) {
+        // Bounds apply to the original group, even when the load aligns X
+        // down. Stores start at X and stop at the end of its storage DWORD.
+        if (count != fields.pixels) {
           continue;
         }
-        const uint64_t base = addresses.address(*addressing, x + pixel, y, slice, lane, pixel);
+        if (state.is_load) {
+          first &= ~(count - 1);
+        } else {
+          const uint32_t per_word = 4 / state.elem_size;
+          count = std::min(count, per_word - x % per_word);
+        }
+      }
+      for (unsigned pixel = 0; pixel < count; ++pixel) {
+        if (!addresses.contains(*addressing, first + pixel, y, slice)) {
+          continue;
+        }
+        const uint64_t base = addresses.address(*addressing, first + pixel, y, slice, lane, pixel);
         for (unsigned word = 0; word < taps_per_pixel; ++word) {
           const unsigned index = pixel * taps_per_pixel + word;
-          if (!(fields.dmask & (local_mask << (index * transfer.slots_per_texel)))) {
+          if (!issue_all_words &&
+              !(fields.dmask & (local_mask << (index * transfer.slots_per_texel)))) {
             continue;
           }
           auto &tap = state.image_sample->taps[index];
@@ -659,7 +684,7 @@ inline util::Result capture_image_atomic_words(Wavefront &wave, VectorMemState &
   return util::Result::success();
 }
 
-/// GFX10 raw atomics require unnormalized coordinates and preserve FP32 denorm mode.
+/// GFX10 image atomics use the FP32 denormal control for both texel widths.
 inline util::Result capture_image_atomic(Wavefront &wave, VectorMemState &state, uint32_t vdata,
                                          uint32_t dmask, bool unorm, bool d16) {
   if (!unorm || d16) {
@@ -669,8 +694,10 @@ inline util::Result capture_image_atomic(Wavefront &wave, VectorMemState &state,
   const bool floating = atomic_is_floating_point(state.atomic_op);
   if (floating) {
     state.atomic_denorm_mode = wave.fp_denorm_mode_f32();
+    state.atomic_legacy_minmax = false;
+    state.atomic_minmax_snan_wins = true;
   }
-  return capture_image_atomic_words(wave, state, wave.vgpr_alloc().base + vdata, dmask, floating,
+  return capture_image_atomic_words(wave, state, wave.vgpr_alloc().base + vdata, dmask, false,
                                     ImageAtomicRegisters::Allocated);
 }
 

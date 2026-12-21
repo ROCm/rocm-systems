@@ -217,8 +217,6 @@ release(bool, DEBUG_CLR_ENABLE_ABCE, false,                                   \
         "Use ABCE Blit Manager for copy path")                                \
 release(bool, DEBUG_CLR_ABCE_DEVICE_RING, true,                               \
         "Place ABCE SDMA rings in device memory on PCIe-attached GPUs")       \
-release(uint, ROC_P2P_SDMA_SIZE, 1024,                                        \
-        "The minimum size in KB for P2P transfer with SDMA")                  \
 release(uint, ROC_AQL_QUEUE_SIZE, 16384,                                      \
         "AQL queue size in AQL packets")                                      \
 release(uint, ROC_SIGNAL_POOL_SIZE, 64,                                       \

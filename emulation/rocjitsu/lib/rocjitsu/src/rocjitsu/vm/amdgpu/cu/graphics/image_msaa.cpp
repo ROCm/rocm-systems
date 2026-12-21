@@ -124,27 +124,87 @@ constexpr uint64_t kSelectors[2][3][5][18] = {
         },
     },
 };
+
+// The Radeon 8060S (0x343, 8 pipes and 8 packers) shares the microtile
+// equations above. The pipe and bank selectors start at byte offset bit 8.
+constexpr uint64_t kEightPipeUpper[2][3][5][10] = {
+    {{{0x900080ull, 0x200100010ull, 0x100200040ull, 0x80000ull, 0x40ull, 0x400100ull, 0x800080ull,
+       0x400020ull, 0x0ull, 0x0ull},
+      {0x900080ull, 0x200100010ull, 0x100200040ull, 0x8ull, 0x80000ull, 0x800040ull, 0x400080ull,
+       0x400020ull, 0x0ull, 0x0ull},
+      {0x900080ull, 0x200100010ull, 0x100200040ull, 0x8ull, 0x80000ull, 0x400080ull, 0x840040ull,
+       0x400020ull, 0x0ull, 0x0ull},
+      {0x900080ull, 0x400100010ull, 0x200200040ull, 0x4ull, 0x8ull, 0x80080ull, 0x440040ull,
+       0x100400020ull, 0x0ull, 0x0ull},
+      {0x900080ull, 0x200100010ull, 0x100200040ull, 0x4ull, 0x8ull, 0x80080ull, 0x440040ull,
+       0x420020ull, 0x0ull, 0x0ull}},
+     {{0x900080ull, 0x200100010ull, 0x100200040ull, 0x8ull, 0x80000ull, 0x800040ull, 0x400080ull,
+       0x400020ull, 0x0ull, 0x0ull},
+      {0x900080ull, 0x200100010ull, 0x100200040ull, 0x8ull, 0x80000ull, 0x800040ull, 0x440080ull,
+       0x400020ull, 0x0ull, 0x0ull},
+      {0x900080ull, 0x200100010ull, 0x100200040ull, 0x8ull, 0x80000ull, 0x400084ull, 0x840040ull,
+       0x400020ull, 0x0ull, 0x0ull},
+      {0x900080ull, 0x200100010ull, 0x220040ull, 0x8ull, 0x80000ull, 0x400084ull, 0x840040ull,
+       0x100400020ull, 0x0ull, 0x0ull},
+      {0x900080ull, 0x100100010ull, 0x220040ull, 0x8ull, 0x80000ull, 0x400084ull, 0x840040ull,
+       0x400022ull, 0x0ull, 0x0ull}},
+     {{0x900080ull, 0x200100010ull, 0x100200040ull, 0x8ull, 0x80000ull, 0x400080ull, 0x840040ull,
+       0x400020ull, 0x0ull, 0x0ull},
+      {0x900080ull, 0x200100010ull, 0x100200040ull, 0x8ull, 0x80000ull, 0x400084ull, 0x840040ull,
+       0x400020ull, 0x0ull, 0x0ull},
+      {0x900080ull, 0x200100010ull, 0x100200040ull, 0x8ull, 0x80000ull, 0x400084ull, 0x820040ull,
+       0x440020ull, 0x0ull, 0x0ull},
+      {0x900080ull, 0x100100010ull, 0x220040ull, 0x8ull, 0x80000ull, 0x400084ull, 0x840040ull,
+       0x400022ull, 0x0ull, 0x0ull},
+      {0x900080ull, 0x110010ull, 0x220040ull, 0x8ull, 0x80000ull, 0x400084ull, 0x840040ull,
+       0x400022ull, 0x0ull, 0x0ull}}},
+    {{{0x900080ull, 0x200100010ull, 0x100200040ull, 0x80000ull, 0x40ull, 0x400400ull, 0x800200ull,
+       0x2000080ull, 0x1000100ull, 0x400020ull},
+      {0x900080ull, 0x200100010ull, 0x100200040ull, 0x8ull, 0x80000ull, 0x2000040ull, 0x400200ull,
+       0x1000080ull, 0x800100ull, 0x400020ull},
+      {0x900080ull, 0x200100010ull, 0x100200040ull, 0x40000ull, 0x8ull, 0x80200ull, 0x400100ull,
+       0x1000040ull, 0x800080ull, 0x400020ull},
+      {0x900080ull, 0x400100010ull, 0x200200040ull, 0x4ull, 0x40000ull, 0x80100ull, 0x1000008ull,
+       0x800040ull, 0x400080ull, 0x100400020ull},
+      {0x900080ull, 0x400100010ull, 0x200200040ull, 0x20000ull, 0x40000ull, 0x80080ull,
+       0x1000004ull, 0x800008ull, 0x400040ull, 0x100400020ull}},
+     {{0x900080ull, 0x200100010ull, 0x100200040ull, 0x8ull, 0x80000ull, 0x2000040ull, 0x400200ull,
+       0x1000080ull, 0x800100ull, 0x400020ull},
+      {0x900080ull, 0x200100010ull, 0x100200040ull, 0x40000ull, 0x8ull, 0x80200ull, 0x1000040ull,
+       0x800080ull, 0x400100ull, 0x400020ull},
+      {0x900080ull, 0x200100010ull, 0x100200040ull, 0x4ull, 0x40000ull, 0x80100ull, 0x1000008ull,
+       0x800040ull, 0x400080ull, 0x400020ull},
+      {0x900080ull, 0x400100010ull, 0x200200040ull, 0x20000ull, 0x4ull, 0x40100ull, 0x800008ull,
+       0x80080ull, 0x400040ull, 0x100400020ull},
+      {0x900080ull, 0x400100010ull, 0x200200040ull, 0x2ull, 0x20000ull, 0x40080ull, 0x800004ull,
+       0x80040ull, 0x400008ull, 0x100400020ull}},
+     {{0x900080ull, 0x200100010ull, 0x100200040ull, 0x40000ull, 0x8ull, 0x80200ull, 0x400100ull,
+       0x1000040ull, 0x800080ull, 0x400020ull},
+      {0x900080ull, 0x200100010ull, 0x100200040ull, 0x4ull, 0x40000ull, 0x80100ull, 0x1000008ull,
+       0x800040ull, 0x400080ull, 0x400020ull},
+      {0x900080ull, 0x200100010ull, 0x100200040ull, 0x20000ull, 0x40000ull, 0x80080ull,
+       0x1000004ull, 0x800008ull, 0x400040ull, 0x400020ull},
+      {0x900080ull, 0x200100010ull, 0x100200040ull, 0x2ull, 0x20000ull, 0x40080ull, 0x800004ull,
+       0x80040ull, 0x400008ull, 0x400400020ull},
+      {0x900080ull, 0x200100010ull, 0x100200040ull, 0x2ull, 0x4ull, 0x40100ull, 0x80080ull,
+       0x800008ull, 0x420040ull, 0x410020ull}}}};
 } // namespace
 
-uint64_t gfx11_msaa_address(uint64_t base, uint32_t x, uint32_t y, uint32_t layer, uint32_t sample,
-                            uint32_t pitch, uint32_t height, uint32_t bytes, uint32_t sample_log2,
-                            uint32_t swizzle) {
-  const uint32_t block_log2 = swizzle >= 28 ? 18 : 16;
-  const uint32_t elem = std::countr_zero(bytes);
-  const uint32_t texel_bits = block_log2 - elem - sample_log2;
-  const uint32_t x_bits = (texel_bits + ((sample_log2 & 1) == 0)) / 2;
-  const uint32_t y_bits = texel_bits - x_bits;
-  const uint32_t columns = (pitch + (1u << x_bits) - 1) >> x_bits;
-  const uint32_t rows = (height + (1u << y_bits) - 1) >> y_bits;
-  const uint64_t block = (uint64_t{layer} * rows + (y >> y_bits)) * columns + (x >> x_bits);
+uint32_t gfx11_msaa_offset(uint32_t x, uint32_t y, uint32_t layer, uint32_t sample,
+                           uint32_t element, uint32_t sample_bits, uint32_t block_bits,
+                           uint32_t gb_addr_config) {
   const uint64_t inputs =
       x | (uint64_t{y} << 16) | (uint64_t{layer} << 32) | (uint64_t{sample} << 48);
-  const auto &masks = kSelectors[swizzle >= 28][sample_log2 - 1][elem];
+  const auto &masks = kSelectors[block_bits == 18][sample_bits - 1][element];
+  const auto *upper = gb_addr_config == 0x343
+                          ? kEightPipeUpper[block_bits == 18][sample_bits - 1][element]
+                          : masks + 8;
   uint32_t offset = 0;
-  for (uint32_t bit = 0; bit < block_log2; ++bit) {
-    offset |= (std::popcount(inputs & masks[bit]) & 1u) << bit;
+  for (uint32_t bit = 0; bit < block_bits; ++bit) {
+    const uint64_t mask = bit < 8 ? masks[bit] : upper[bit - 8];
+    offset |= (std::popcount(inputs & mask) & 1u) << bit;
   }
-  return (base + (block << block_log2)) ^ offset;
+  return offset;
 }
 
 } // namespace rocjitsu::amdgpu

@@ -149,6 +149,7 @@ util::FailureOr<SystemGraph> manifest_graph(const fb::SimulationConfig *config,
 
   SystemGraph graph;
   graph.explicit_manifest = true;
+  graph.advertise_sdma_peer_links = manifest->advertise_sdma_peer_links();
   auto base = kfd_device_from_fb(config->vm()->gpu()->device(), "vm.gpu.device", emit_error);
   if (base.failed()) {
     return util::Result::failure();

@@ -9,16 +9,6 @@
 
 #pragma once
 
-#include "rocjitsu/isa/arch/amdgpu/cdna1/isa.h"
-#include "rocjitsu/isa/arch/amdgpu/cdna2/isa.h"
-#include "rocjitsu/isa/arch/amdgpu/cdna3/isa.h"
-#include "rocjitsu/isa/arch/amdgpu/cdna4/isa.h"
-#include "rocjitsu/isa/arch/amdgpu/cdna5/isa.h"
-#include "rocjitsu/isa/arch/amdgpu/rdna1/isa.h"
-#include "rocjitsu/isa/arch/amdgpu/rdna2/isa.h"
-#include "rocjitsu/isa/arch/amdgpu/rdna3/isa.h"
-#include "rocjitsu/isa/arch/amdgpu/rdna3_5/isa.h"
-#include "rocjitsu/isa/arch/amdgpu/rdna4/isa.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
 #include "util/result.h"
@@ -27,6 +17,8 @@
 #include <string>
 #include <type_traits>
 #include <utility>
+
+#include "rocjitsu/cu_providers.inc"
 
 namespace rocjitsu::amdgpu {
 
@@ -37,27 +29,11 @@ template <typename F>
 util::Result with_compute_unit_isa(rocjitsu::IsaFamily arch, F &&fn,
                                    util::DiagnosticEmitter emit_error) {
   switch (arch) {
-    // \NPI new ISA family: add its architecture-to-ISA mapping here.
-  case rocjitsu::IsaFamily::Cdna1:
-    return fn.template operator()<cdna1::Isa>();
-  case rocjitsu::IsaFamily::Cdna2:
-    return fn.template operator()<cdna2::Isa>();
-  case rocjitsu::IsaFamily::Cdna3:
-    return fn.template operator()<cdna3::Isa>();
-  case rocjitsu::IsaFamily::Cdna4:
-    return fn.template operator()<cdna4::Isa>();
-  case rocjitsu::IsaFamily::Rdna1:
-    return fn.template operator()<rdna1::Isa>();
-  case rocjitsu::IsaFamily::Rdna2:
-    return fn.template operator()<rdna2::Isa>();
-  case rocjitsu::IsaFamily::Rdna3:
-    return fn.template operator()<rdna3::Isa>();
-  case rocjitsu::IsaFamily::Rdna3_5:
-    return fn.template operator()<rdna3_5::Isa>();
-  case rocjitsu::IsaFamily::Rdna4:
-    return fn.template operator()<rdna4::Isa>();
-  case rocjitsu::IsaFamily::Cdna5:
-    return fn.template operator()<cdna5::Isa>();
+#define ROCJITSU_GET_ISA_TARGET_DESCRIPTOR(descriptor)                                             \
+  case descriptor.family:                                                                          \
+    return fn.template operator()<typename IsaTrait<descriptor.family>::type>();
+#include "rocjitsu/cu_providers.inc"
+#undef ROCJITSU_GET_ISA_TARGET_DESCRIPTOR
   default:
     return emit_error.emit() << "Unsupported architecture for ComputeUnit";
   }

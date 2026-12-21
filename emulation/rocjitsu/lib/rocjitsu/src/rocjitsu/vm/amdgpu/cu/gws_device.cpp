@@ -9,12 +9,62 @@
 #include "rocjitsu/vm/amdgpu/cu/ordered_count.h"
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
+#include "util/log.h"
 
 #include <algorithm>
+#include <memory>
 #include <unordered_map>
+#include <utility>
 
 namespace rocjitsu {
 namespace amdgpu {
+
+bool ComputeUnitCore::set_gws_device(std::shared_ptr<GwsDevice> device) {
+  GwsDevice *replacement = device ? device.get() : &default_gws_device_;
+  if (replacement == gws_device_) {
+    gws_device_owner_ = std::move(device);
+    return true;
+  }
+  if (has_active_wfs() || !active_wgs_.empty()) {
+    util::Logger::warn("set_gws_device rejected: CU ", name(),
+                       " still hosts active waves or workgroups; drain it before re-pointing");
+    return false;
+  }
+  gws_device_owner_ = std::move(device);
+  gws_device_ = replacement;
+  return true;
+}
+
+// Global Wave Sync (GWS) is device-global and shared across the CUs that run a
+// dispatch; all state and scheduling policy live in GwsDevice (see its class doc
+// in gws_device.h for the authoritative description). These forward to the store
+// this CU participates in.
+void ComputeUnitCore::gws_init(Wavefront &wf, uint32_t rid, uint32_t count) {
+  gws_device_->init(wf, rid, count);
+}
+
+void ComputeUnitCore::gws_barrier_arrive(Wavefront &wf, uint32_t rid, uint32_t count) {
+  if (!gws_device_->barrier_arrive(*this, wf, rid, count)) {
+    wf.gws_wait_rid_ = rid;
+    fail_gws_wait(wf, "GWS barrier used before initialization");
+  }
+}
+
+void ComputeUnitCore::gws_sema_v(Wavefront &wf, uint32_t rid) {
+  gws_device_->sema_v(*this, wf, rid);
+}
+
+void ComputeUnitCore::gws_sema_p(Wavefront &wf, uint32_t rid) {
+  gws_device_->sema_p(*this, wf, rid);
+}
+
+void ComputeUnitCore::gws_sema_br(Wavefront &wf, uint32_t rid, uint32_t count) {
+  gws_device_->sema_br(*this, wf, rid, count);
+}
+
+void ComputeUnitCore::gws_sema_release_all(Wavefront &wf, uint32_t rid) {
+  gws_device_->sema_release_all(*this, wf, rid);
+}
 
 uint32_t GwsDevice::reserve_ordered_ids(uint32_t process_id, uint32_t queue_id, uint32_t count,
                                         uint32_t id_count) {
