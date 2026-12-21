@@ -1773,6 +1773,8 @@ one original FP32 hipBLASLt library kernel on gfx1250, invoked through
 `torch.addmm` with the hipBLASLt backend explicitly selected. Its inputs are
 33-by-65 and 33-by-65 matrices and a 33-by-33 bias. Binary fractions give an
 independent CPU FP64 oracle with exact equality after conversion to FP32.
+The driver checks that reusing the first row of the right matrix changes
+every output column after the first, including the tail column.
 This exercises a Tensile-generated library kernel through its real frontend;
 it is separate from the standalone TensileLite client recipe.
 

@@ -40,8 +40,9 @@ def main():
         .reshape(33, 65)
         .to(dtype)
     )
+    # A period of 37 is coprime to the row width and gives 33 distinct rows.
     right = (
-        ((torch.arange(33 * 65, dtype=torch.float64) % 13 - 6) / 8)
+        ((torch.arange(33 * 65, dtype=torch.float64) % 37 - 18) / 32)
         .reshape(33, 65)
         .to(dtype)
     )
@@ -51,6 +52,10 @@ def main():
         .to(dtype)
     )
     expected = (left.double() @ right.double().T + bias.double()).to(dtype)
+    # Reusing right[0] must change every column after the first, including the tail.
+    reused = ((left.double() @ right[0].double())[:, None] + bias.double()).to(dtype)
+    if (expected[:, 1:] == reused[:, 1:]).all(dim=0).any():
+        raise ValueError('GEMM oracle cannot distinguish reuse of right[0]')
     properties = select_target_device(torch)
     plugin = None
     if args.plugin:
