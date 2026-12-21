@@ -161,13 +161,12 @@ struct RaceWavefrontState : WavefrontState {
   };
   std::optional<MixedLdsAccess> mixed_lds;
 
-  /// Loads into LDS that have issued but not yet written LDS, with the event
-  /// each registered and the stored bytes it fills in when they land.
-  struct LdsLoadInFlight {
+  /// Issued instructions whose stored bytes become known when they write LDS.
+  struct LdsWriteInFlight {
     EventId event;
     std::shared_ptr<LdsStoredBytes> stored_bytes;
   };
-  std::unordered_map<const Instruction *, LdsLoadInFlight> lds_loads_in_flight;
+  std::unordered_map<const Instruction *, LdsWriteInFlight> lds_writes_in_flight;
 
   // An inline image query takes a counter position only after execution succeeds.
   std::optional<amdgpu::WaitCounterType> image_query_counter;

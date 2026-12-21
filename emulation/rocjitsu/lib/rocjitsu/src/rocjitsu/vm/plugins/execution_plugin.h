@@ -91,12 +91,11 @@ public:
   virtual void onAmdgpuMixedFlatLdsAccess(const Instruction &inst, amdgpu::Wavefront &wf) = 0;
 };
 
-/// @brief Observes a load into LDS (buffer or global with LDS destination, an
-/// async load, or a tensor load) right after it has written its bytes to the
-/// wave's LDS.
+/// @brief Observes writes to the wave's LDS from loads into LDS or DS_WRITE_SRC2
+/// immediately after the instruction has written its bytes.
 /// @details Requires routed issue or memory traffic observation and a matching
 /// wave hot-hook subscription. If the plugin also observes issue, both callbacks
-/// name the same instruction. Writeback is reported before the load's wait counters
+/// name the same instruction. The write is reported before its wait counters
 /// complete and before any tensor DMA barrier arrival. Cluster multicast
 /// writes through the multicast engine bypass this callback. The instruction
 /// and wavefront are borrowed for the duration of the callback.

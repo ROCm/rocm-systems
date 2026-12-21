@@ -351,11 +351,12 @@ bytes it updates, so an atomic over such bytes is reported as well.
 A read is not reported when every possible writer stores the same known value
 in the bytes it reads, since their order cannot change the result. The bytes
 of a DS or FLAT store are known from its payload, and a tensor load's
-zero-filled elements are known to be zero. A Direct-to-LDS, async or tensor
-load's bytes become known when it writes them to LDS, before a read can be
-ordered after it. The bytes of an atomic, a `ds_write_src2` and a cluster
-multicast load are unknown, so a possible writer of that kind is always taken
-to differ.
+zero-filled elements are known to be zero. Direct-to-LDS, async and tensor
+loads and `ds_write_src2` supply their bytes when they write LDS. The detector
+checks the `ds_write_src2` read at its source and uses the bytes written to its
+destination when checking later reads of that destination. Atomic updates
+and cluster multicast loads have unknown bytes, so the detector cannot use
+them to suppress a report by comparing values.
 
 For example, wave 0 and wave 1 each store to the same dword with no barrier
 between the stores, then both wait and reach a barrier. Neither store is
@@ -406,9 +407,6 @@ s_barrier                    s_barrier                         s_barrier
 ; ordered after both writers, both bytes known: write-after-write is reported
 ; only if the load did not store 7.
 ```
-
-Bytes that never become known (atomics, `ds_write_src2`, cluster multicast
-loads) count as different, which can only add reports.
 
 ## LDS flush reporting
 
