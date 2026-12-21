@@ -10167,6 +10167,9 @@ enum class ClosedPcFixtureCase {
   PartialGetpcThenObserveHigh,
   PartialLinkThenObserveHigh,
   FullPairOverwriteThenData,
+  ClobberTargetLow,
+  ClobberTargetHighOnOnePath,
+  RebuildClobberedTarget,
   ClobberLinkLow,
   ClobberLinkHigh,
   WrongLink,
@@ -10250,6 +10253,8 @@ ClosedPcFixtureWords make_closed_pc_fixture(size_t target_count, ClosedPcFixture
   if (variant == ClosedPcFixtureCase::GetpcMemoryAddress)
     store_address(12);
   for (unsigned repetition = 0; repetition < 2; ++repetition) {
+    if (repetition == 1 && variant == ClosedPcFixtureCase::RebuildClobberedTarget)
+      builder(12, 0);
     fixture.calls.push_back(words.size() * sizeof(uint32_t));
     words.push_back(closed_pc_sop1(cdna5::kSSwapPcI64Sop1, 24, 12));
   }
@@ -10281,6 +10286,9 @@ ClosedPcFixtureWords make_closed_pc_fixture(size_t target_count, ClosedPcFixture
         move(40, 24);
       if (variant == ClosedPcFixtureCase::LinkMemoryAddress)
         store_address(24);
+      if (variant == ClosedPcFixtureCase::ClobberTargetLow ||
+          variant == ClosedPcFixtureCase::RebuildClobberedTarget)
+        move(12, 128);
       if (variant == ClosedPcFixtureCase::ClobberLinkLow)
         move(24, 128);
       if (variant == ClosedPcFixtureCase::ClobberLinkHigh)
@@ -10294,12 +10302,15 @@ ClosedPcFixtureWords make_closed_pc_fixture(size_t target_count, ClosedPcFixture
         const size_t at = words.size();
         words.push_back(branch(cdna5::kSCbranchScc1Sopp, at, at));
       }
+      if (variant == ClosedPcFixtureCase::ClobberTargetHighOnOnePath)
+        words.push_back(cdna5::build_sopc(cdna5::kSCmpEqU32Sopc, {.ssrc0 = 2, .ssrc1 = 128})[0]);
       if (variant == ClosedPcFixtureCase::BranchingLeaf ||
+          variant == ClosedPcFixtureCase::ClobberTargetHighOnOnePath ||
           variant == ClosedPcFixtureCase::OneReturnAndOneWrongPath ||
           variant == ClosedPcFixtureCase::OneReturnAndOneProgramExit) {
         const size_t fork = words.size();
         words.push_back(0);
-        move(40, 129);
+        move(variant == ClosedPcFixtureCase::ClobberTargetHighOnOnePath ? 13 : 40, 129);
         words.push_back(
             variant == ClosedPcFixtureCase::OneReturnAndOneProgramExit
                 ? cdna5::build_sopp(cdna5::kSEndpgmSopp)[0]
@@ -10395,6 +10406,16 @@ TEST(ClosedKernelPcFlow, CompleteTwoAndSixWayRepeatedLeafCallsAreAccepted) {
 TEST(ClosedKernelPcFlow, BothBranchesReturnThroughTheSameUnmodifiedLink) {
   ASSERT_NO_FATAL_FAILURE(
       expect_closed_pc_fixture(2, ClosedPcFixtureCase::BranchingLeaf, true, true));
+}
+
+TEST(ClosedKernelPcFlow, RepeatedCallNeedsItsTargetPreservedOrRebuilt) {
+  // Both calls have complete fixups even when the first leaf overwrites a target word.
+  ASSERT_NO_FATAL_FAILURE(
+      expect_closed_pc_fixture(1, ClosedPcFixtureCase::ClobberTargetLow, false, true));
+  ASSERT_NO_FATAL_FAILURE(
+      expect_closed_pc_fixture(2, ClosedPcFixtureCase::ClobberTargetHighOnOnePath, false, true));
+  ASSERT_NO_FATAL_FAILURE(
+      expect_closed_pc_fixture(1, ClosedPcFixtureCase::RebuildClobberedTarget, true, true));
 }
 
 TEST(ClosedKernelPcFlow, DirectMainLoopAndDefinitePairKillsRemainAllowed) {

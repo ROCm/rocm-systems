@@ -10711,8 +10711,8 @@ std::vector<uint32_t> boundary_pc_flow_words() {
   };
 }
 
-std::vector<uint8_t> boundary_pc_flow_image(bool shared_leaf = false) {
-  std::vector<uint32_t> words = boundary_pc_flow_words();
+std::vector<uint8_t> boundary_pc_flow_image(std::vector<uint32_t> words = boundary_pc_flow_words(),
+                                            bool shared_leaf = false) {
   words.resize(64, cdna5::build_sopp(cdna5::kSNopSopp)[0]);
   words.push_back(cdna5::build_sopp(cdna5::kSEndpgmSopp)[0]);
   if (shared_leaf) {
@@ -10748,6 +10748,139 @@ std::vector<uint8_t> boundary_pc_flow_image(bool shared_leaf = false) {
                                 {{"test_kernel0", 16, 32, 32, 0}, {"test_kernel1", 16, 32, 32, 0}});
 }
 
+EntryInstrumentationOptions boundary_pc_request(const KernelDescriptorInfo &kernel) {
+  return {.descriptor_file_offset = kernel.descriptor_file_offset,
+          .kernarg_binding = DbiKernargBinding::CallerSuppliedWrapper,
+          .preservation = GuestStatePreservation::DeclaredRegisters,
+          .register_growth = OriginalRegisterCounts{.sgprs = 32, .vgprs = 32}};
+}
+
+void add_boundary_pc_points(Instrumentor &instrumentor, const AmdGpuCodeObject &probe,
+                            uint64_t entry, uint64_t exit) {
+  for (const std::pair<InstrumentationKind, uint64_t> &point :
+       {std::pair{InstrumentationKind::KernelEntry, entry},
+        {InstrumentationKind::KernelExit, exit}})
+    instrumentor.add_point({.anchor_offset = point.second,
+                            .kind = point.first,
+                            .probe_obj = &probe,
+                            .probe_symbol = "boundary_probe",
+                            .probe_args = {{.source = ProbeArgSource::LogBufferPtrLo},
+                                           {.source = ProbeArgSource::LogBufferPtrHi}}});
+}
+
+TEST(InstrumentorDisjointEntries, LeafReloadInvalidatesComputedExitUntilRebuilt) {
+  constexpr IsaFamily arch = IsaFamily::Cdna5;
+  const FailureOr<std::array<uint32_t, 2>> load = build_s_load_dwordx2(16, 0, 0, arch);
+  const FailureOr<uint32_t> wait = build_wait_scalar_loads_complete(arch);
+  const FailureOr<uint32_t> ret = build_s_setpc_b64(30, arch);
+  ASSERT_TRUE(load.succeeded() && wait.succeeded() && ret.succeeded());
+  const std::vector<uint8_t> body =
+      make_amdgpu_probe_elf("boundary_probe", {ret.value()}, EF_AMDGPU_MACH_AMDGCN_GFX1250);
+  const AmdGpuCodeObject probe(body.data(), body.size());
+  for (const bool rebuild : {false, true}) {
+    SCOPED_TRACE(rebuild);
+    std::vector<uint32_t> words = boundary_pc_flow_words();
+    if (!rebuild) {
+      // Move the exit builder ahead of both calls. The jump at +52 still targets
+      // +60 according to discovery, but the leaf now supplies its actual address.
+      std::rotate(words.begin() + 6, words.begin() + 8, words.begin() + 13);
+      words[8] = 28; // get-PC at +24 gives 28 + (28 + 4) = 60.
+    }
+    // Replace the leaf's add with a kernarg reload into s[16:17], keeping its return.
+    words[16] = load.value()[0];
+    words.insert(words.begin() + 17, {load.value()[1], wait.value()});
+    const std::vector<uint8_t> image = boundary_pc_flow_image(std::move(words));
+    const AmdGpuCodeObject source(image.data(), image.size());
+    const std::vector<KernelDescriptorInfo> kernels = entry_growth_kernels(image);
+    ASSERT_EQ(kernels.size(), 2u);
+    InstrumentationOptions options;
+    options.entries.push_back(boundary_pc_request(kernels[0]));
+    Instrumentor instrumentor(source, arch, options);
+    add_boundary_pc_points(instrumentor, probe, 0, 60);
+    const Instrumentor::ValidationResult validation = instrumentor.validate_points();
+    const InstrumentedCodeObject result = instrumentor.patch();
+    if (rebuild) {
+      ASSERT_TRUE(validation.errors.empty()) << validation.errors.front();
+      ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+      EXPECT_EQ(validation.sites.size(), 2u);
+      EXPECT_EQ(result.sites.size(), 2u);
+    } else {
+      EXPECT_EQ(validation.errors, (std::vector<std::string>{
+                                       "entry requests require complete disjoint kernel scopes"}));
+      EXPECT_EQ(result.errors, validation.errors);
+      EXPECT_TRUE(validation.sites.empty());
+      EXPECT_TRUE(result.sites.empty());
+      EXPECT_TRUE(result.elf_bytes.empty());
+    }
+  }
+}
+
+TEST(InstrumentorDisjointEntries, ClosedPcAndCallFreeEntriesValidateAndPatchIndependently) {
+  constexpr IsaFamily arch = IsaFamily::Cdna5;
+  const std::vector<uint8_t> image = boundary_pc_flow_image();
+  const AmdGpuCodeObject source(image.data(), image.size());
+  const std::vector<KernelDescriptorInfo> kernels = entry_growth_kernels(image);
+  ASSERT_EQ(kernels.size(), 2u);
+  const FailureOr<uint32_t> clobber = build_v_mov_b32_src(20, 128, arch);
+  const FailureOr<uint32_t> ret = build_s_setpc_b64(30, arch);
+  ASSERT_TRUE(clobber.succeeded() && ret.succeeded());
+  const std::vector<uint8_t> body = make_amdgpu_probe_elf(
+      "boundary_probe", {clobber.value(), ret.value()}, EF_AMDGPU_MACH_AMDGCN_GFX1250);
+  const AmdGpuCodeObject probe(body.data(), body.size());
+  // The call-free kernel consists of just s_endpgm, so both kinds share offset 256.
+  constexpr std::array<uint64_t, 2> exits = {60, 256};
+  for (const std::vector<size_t> &selected :
+       {std::vector<size_t>{0}, std::vector<size_t>{1}, std::vector<size_t>{0, 1}}) {
+    SCOPED_TRACE(::testing::PrintToString(selected));
+    InstrumentationOptions options;
+    for (const size_t index : selected)
+      options.entries.push_back(boundary_pc_request(kernels[index]));
+    Instrumentor instrumentor(source, arch, options);
+    for (const size_t index : selected)
+      add_boundary_pc_points(instrumentor, probe, kernels[index].entry_text_offset, exits[index]);
+    const Instrumentor::ValidationResult validation = instrumentor.validate_points();
+    const InstrumentedCodeObject result = instrumentor.patch();
+    ASSERT_TRUE(validation.errors.empty()) << validation.errors.front();
+    ASSERT_TRUE(result.errors.empty()) << result.errors.front();
+    ASSERT_EQ(validation.sites.size(), 2 * selected.size());
+    ASSERT_EQ(result.entries.size(), selected.size());
+    ASSERT_EQ(result.sites.size(), 2 * selected.size());
+    for (size_t position = 0; position < selected.size(); ++position) {
+      const size_t index = selected[position];
+      const InstrumentedEntry &entry = result.entries[position];
+      EXPECT_EQ(entry.original_descriptor_offset, kernels[index].descriptor_file_offset);
+      ASSERT_EQ(entry.sites.size(), 2u);
+      const uint64_t start = kernels[index].entry_text_offset;
+      EXPECT_EQ(validation.sites[2 * position].kind, InstrumentationKind::KernelEntry);
+      EXPECT_EQ(validation.sites[2 * position].anchor_offset, start);
+      EXPECT_EQ(validation.sites[2 * position + 1].kind, InstrumentationKind::KernelExit);
+      EXPECT_EQ(validation.sites[2 * position + 1].anchor_offset, exits[index]);
+      EXPECT_EQ(entry.sites[0].kind, InstrumentationKind::KernelEntry);
+      EXPECT_EQ(entry.sites[0].original_offset, start);
+      EXPECT_EQ(entry.sites[1].kind, InstrumentationKind::KernelExit);
+      EXPECT_EQ(entry.sites[1].original_offset, exits[index]);
+    }
+  }
+}
+
+class BoundaryPcTrace final : public ExecutionPlugin {
+public:
+  BoundaryPcTrace(uint64_t probe_offset, std::vector<uint64_t> &visits)
+      : ExecutionPlugin("boundary_pc_trace"), probe_offset_(probe_offset), visits_(visits) {}
+
+  bool requires_serial_hot_hooks() const override { return true; }
+  void onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruction &,
+                                        amdgpu::Wavefront &) override {
+    const uint64_t offset = pc - test::DbiSim::KERNEL_ADDR - sizeof(amdhsa::kernel_descriptor_t);
+    if (offset == probe_offset_ || offset == 0 || offset == 60)
+      visits_.push_back(offset);
+  }
+
+private:
+  uint64_t probe_offset_;
+  std::vector<uint64_t> &visits_;
+};
+
 TEST(InstrumentorDisjointEntries, ClosedPcBoundaryCallbacksKeepTargetsAndNumericalReturns) {
   constexpr IsaFamily arch = IsaFamily::Cdna5;
   const std::vector<uint8_t> image = boundary_pc_flow_image();
@@ -10772,24 +10905,16 @@ TEST(InstrumentorDisjointEntries, ClosedPcBoundaryCallbacksKeepTargetsAndNumeric
       "boundary_probe", {clobber.value(), ret.value()}, EF_AMDGPU_MACH_AMDGCN_GFX1250);
   const AmdGpuCodeObject probe(body.data(), body.size());
   InstrumentationOptions options;
-  options.entries.push_back({.descriptor_file_offset = kernels[0].descriptor_file_offset,
-                             .kernarg_binding = DbiKernargBinding::CallerSuppliedWrapper,
-                             .preservation = GuestStatePreservation::DeclaredRegisters,
-                             .register_growth = OriginalRegisterCounts{.sgprs = 32, .vgprs = 32}});
+  options.entries.push_back(boundary_pc_request(kernels[0]));
   Instrumentor instrumentor(source, arch, options);
-  for (const std::pair<InstrumentationKind, uint64_t> &point :
-       {std::pair{InstrumentationKind::KernelEntry, uint64_t{0}},
-        {InstrumentationKind::KernelExit, uint64_t{60}}})
-    instrumentor.add_point({.anchor_offset = point.second,
-                            .kind = point.first,
-                            .probe_obj = &probe,
-                            .probe_symbol = "boundary_probe",
-                            .probe_args = {{.source = ProbeArgSource::LogBufferPtrLo},
-                                           {.source = ProbeArgSource::LogBufferPtrHi}}});
-  const InstrumentedCodeObject result = instrumentor.patch();
+  add_boundary_pc_points(instrumentor, probe, 0, 60);
+  const InstrumentedCodeObjectDebug result = instrumentor.patch_with_debug_summaries();
   ASSERT_TRUE(result.errors.empty()) << result.errors.front();
   ASSERT_EQ(result.entries.size(), 1u);
   ASSERT_EQ(result.sites.size(), 2u);
+  ASSERT_EQ(result.patches.size(), 2u);
+  const uint64_t probe_offset = result.patches.front().probe_target_offset;
+  ASSERT_EQ(result.patches.back().probe_target_offset, probe_offset);
   const AmdGpuCodeObject prepared(result.elf_bytes.data(), result.elf_bytes.size());
   const Section &old_text = *source.text_sections().front();
   const Section &new_text = *prepared.text_sections().front();
@@ -10812,13 +10937,16 @@ TEST(InstrumentorDisjointEntries, ClosedPcBoundaryCallbacksKeepTargetsAndNumeric
   const KernargExtensionPayloadWrite payload = {.data = &context, .size = sizeof(context)};
   ASSERT_TRUE(write_kernarg_extension_wrapper(wrapper, *layout, arguments.data(), 0x80000,
                                               std::span{&payload, 1}));
+  std::vector<uint64_t> visits;
   test::DbiSim sim;
   ASSERT_NO_FATAL_FAILURE(sim.initialize("cdna5", 32));
+  ASSERT_TRUE(sim.add_plugin(std::make_unique<BoundaryPcTrace>(probe_offset, visits)));
   sim.set_wave32_dispatch();
   sim.set_kernarg(std::move(wrapper));
   sim.set_entry_offset(result.entries.front().prepared_entry_offset);
   const std::vector<uint32_t> values =
       sim.run_and_read_vgpr(section_words(prepared, ".text"), 0, 20);
+  EXPECT_EQ(visits, (std::vector<uint64_t>{probe_offset, 0, 60, probe_offset}));
   ASSERT_EQ(values.size(), 32u);
   for (const uint32_t value : values)
     EXPECT_EQ(value, 13u);
@@ -10850,7 +10978,7 @@ TEST(InstrumentorDisjointEntries, ClosedPcOwnersDeriveBoundaryOnlyInstrumentatio
 }
 
 TEST(InstrumentorDisjointEntries, ClosedPcLeavesCannotBeSharedWithANativeOwner) {
-  const std::vector<uint8_t> image = boundary_pc_flow_image(true);
+  const std::vector<uint8_t> image = boundary_pc_flow_image(boundary_pc_flow_words(), true);
   ASSERT_FALSE(image.empty());
   const AmdGpuCodeObject source(image.data(), image.size());
   const std::vector<KernelDescriptorInfo> kernels = entry_growth_kernels(image);
