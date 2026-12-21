@@ -33,6 +33,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <set>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -78,6 +79,8 @@ struct ComputeQueueConfig {
   void *doorbell_base = nullptr;
   uint64_t doorbell_va = 0;
   uint64_t last_doorbell = 0;
+  bool poll_producer = false;
+  bool absolute_pm4_doorbell = false;
   QueueDoorbellMode doorbell_mode = QueueDoorbellMode::Explicit;
   bool uses_kfd_queue_abi = false;
   uint64_t queue_desc_va = 0;
@@ -783,6 +786,9 @@ struct ComputeQueueRecord : ComputeQueueConfig {
                              packet_format == QueuePacketFormat::Pm4 ? sizeof(uint32_t)
                                                                      : sizeof(uint64_t)) {}
 
+  [[nodiscard]] std::optional<uint64_t> pm4_producer_cursor(uint64_t producer,
+                                                            uint64_t reference) const;
+
   VmAccessOutcome publish_pm4_read_pointer() {
     if (!read_pointer_journal.publication_pending()) {
       return VmAccessOutcome::Complete;
@@ -799,9 +805,27 @@ struct ComputeQueueRecord : ComputeQueueConfig {
   Pm4DispatchState dispatches;
   /// Exact VM snapshot used for a root PM4 ring batch and its cursor writeback.
   std::optional<GpuVmAccess> command_access;
+  /// Exclusive producer sampled on restore, in PM4 dwords or AQL packets.
+  uint64_t polled_producer = 0;
   // A transient VM access is retried only on a later CP pass.
   bool command_retry_pending = false;
+  /// The decoder rewound an unsatisfied WAIT_MEM_PREEMPTABLE on the root ring.
+  bool at_preemptable_wait = false;
   bool command_fault_pending = false;
+  /// Explicit VMID AQL notifications below the high-water mark, within one
+  /// ring of live packet indices. A single outstanding doorbell needs no entry.
+  std::set<uint64_t> earlier_aql_doorbells;
+  void record_explicit_doorbell(uint64_t value);
+  void discard_aql_doorbells_before(uint64_t cursor) {
+    while (!earlier_aql_doorbells.empty() && *earlier_aql_doorbells.begin() < cursor) {
+      earlier_aql_doorbells.erase(earlier_aql_doorbells.begin());
+    }
+  }
+  /// Last admission stall at the current fetch cursor.
+  AqlBlockedReason aql_blocked_reason = AqlBlockedReason::None;
+  [[nodiscard]] bool has_saved_pm4_wait() const {
+    return packet_callbacks.ring_checkpoint && packet_callbacks.ring_checkpoint->registers;
+  }
   [[nodiscard]] bool has_pending_commands() const {
     return !entries.empty() || !dispatches.entries.empty() || !commands.submissions.empty() ||
            command_access.has_value() || read_pointer_journal.publication_pending();
@@ -868,6 +892,7 @@ struct ComputeQueueRecord : ComputeQueueConfig {
   QueueIdlePublicationState idle_publication{};
   /// A scratch-needing head packet remains unconsumed while ROCr provisions backing.
   QueueScratchRequestState scratch_request{};
+  bool scratch_request_recovery_checked = false;
   /// A use-once scratch dispatch blocks further fetch until its EOP reclaim handshake finishes.
   QueueScratchReclaimState scratch_reclaim{};
   /// A guest-visible completion or idle publication is waiting for its backing

@@ -6,11 +6,14 @@
 #include "rocjitsu/vm/amdgpu/pci/at_hub_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/graphics_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/memory_hub_block_model.h"
+#include "rocjitsu/vm/amdgpu/pm4/pm4.h"
 #include "rocjitsu/vm/amdgpu/queue_registers.h"
 #include "rocjitsu/vm/soc.h"
 #include "util/log.h"
 
 #include <algorithm>
+#include <bit>
+#include <cstddef>
 #include <format>
 #include <utility>
 
@@ -51,7 +54,7 @@ std::span<uint32_t> HqdBlockModel::bank(uint32_t slot) {
 }
 
 std::vector<RegisterClaim> HqdBlockModel::claims() const {
-  return {{0, layout_.first, layout_.last - layout_.first + 1}};
+  return {{0, layout_.first, layout_.last - layout_.first + 1}, {0, layout_.producer_poll, 1}};
 }
 
 bool HqdBlockModel::reset() {
@@ -64,7 +67,7 @@ bool HqdBlockModel::reset() {
       return false;
     }
   }
-  return true;
+  return registers_.define(0, layout_.producer_poll, 0);
 }
 
 void HqdBlockModel::select(uint32_t selector) {
@@ -87,6 +90,20 @@ std::function<void()> HqdBlockModel::begin_register_write(uint64_t offset, uint3
   if (registers_.resolve(0, layout_.selector) == offset) {
     std::lock_guard lock(slots_mutex_);
     select(value);
+    return {};
+  }
+  if (registers_.resolve(0, layout_.producer_poll) == offset) {
+    std::lock_guard lock(slots_mutex_);
+    uint32_t mask = registers_.read(0, layout_.producer_poll);
+    // KFD arms the slots before activating their newly programmed HQDs.
+    while (mask) {
+      const unsigned index = std::countr_zero(mask);
+      if (index < slots_.size()) {
+        slots_[index].poll_producer = true;
+      }
+      mask &= mask - 1;
+    }
+    (void)registers_.write(0, layout_.producer_poll, 0);
     return {};
   }
   const auto first = registers_.resolve(0, layout_.first);
@@ -124,19 +141,23 @@ std::function<void()> HqdBlockModel::begin_register_write(uint64_t offset, uint3
   slot.enabled = !dequeue && (value & 1u) != 0;
   slot.doorbell.reset();
   const bool cancel = cancel_failed_close || (dequeue && request == layout_.reset_request);
-  slot.drain_pending = !slot.enabled && slot.handle && !cancel;
-  if (!slot.enabled && slot.handle) {
+  slot.drain_pending = !slot.enabled && slot.binding && !cancel;
+  if (!slot.enabled && slot.binding) {
     write_slot(*selected_, layout_.active, 1);
   }
   const uint64_t revision = ++slot.revision;
   const auto values = bank(*selected_).subspan(layout_.active - layout_.first);
   const auto read = [&](uint32_t field) { return values[field]; };
-  Configuration state{.ring = amdgpu::decode_compute_hqd(read),
-                      .vmid = read(amdgpu::kHqdVmid),
-                      .control = read(amdgpu::kHqdControl),
-                      .aql = (read(amdgpu::kHqdAqlControl) & 1u) != 0,
-                      .read_pointer = read(amdgpu::kHqdReadPointer),
-                      .cursor_revision = slot.cursor_revision};
+  Configuration state{
+      .ring = amdgpu::decode_compute_hqd(read),
+      // The HQD window begins at CP_MQD_BASE_ADDR_LO/HI.
+      .mqd_base = amdgpu::read_queue_pair([&](uint32_t i) { return bank(*selected_)[i]; }, 0),
+      .vmid = read(amdgpu::kHqdVmid),
+      .control = read(amdgpu::kHqdControl),
+      .aql = (read(amdgpu::kHqdAqlControl) & 1u) != 0,
+      .read_pointer = read(amdgpu::kHqdReadPointer),
+      .cursor_revision = slot.cursor_revision,
+      .poll_producer = std::exchange(slot.poll_producer, false)};
   state.ring.active = state.ring.active && slot.enabled;
   // DRAIN and SAVE wait for publication. RESET and an explicit disable
   // after a terminal failure allow the guest to recover the slot.
@@ -167,7 +188,17 @@ bool HqdBlockModel::update_binding(uint32_t index, uint64_t revision, Configurat
     if (slot.revision != revision) {
       return false;
     }
-    old = slot.handle;
+    // Revoking the doorbell under this lock stops new captures. Existing
+    // notifications retain the user binding until CP records their producer.
+    if (slot.binding && slot.binding->user_queue && mode == amdgpu::QueueCloseMode::Graceful &&
+        slot.binding.use_count() > 1) {
+      return true;
+    }
+    if (mode == amdgpu::QueueCloseMode::ForceCancel) {
+      slot.pm4_identity.reset();
+      slot.pm4_checkpoint.reset();
+    }
+    old = slot.binding ? slot.binding->handle : amdgpu::QueueHandle{};
   }
   // A concurrent CP fetch can require the transport. Register and retire
   // with no lock needed by the BAR or by the CP held here.
@@ -195,7 +226,7 @@ bool HqdBlockModel::update_binding(uint32_t index, uint64_t revision, Configurat
   const auto handle = state.ring.active ? bind(index, state) : amdgpu::QueueHandle{};
   const std::lock_guard lock(slots_mutex_);
   // A later transition will release a superseded handle under binding_mutex_.
-  slot.handle = handle;
+  slot.binding = handle ? std::make_shared<HqdDoorbellBinding>(handle, state.vmid != 0) : nullptr;
   slot.close_failed = false;
   if (slot.revision != revision) {
     return false;
@@ -218,46 +249,93 @@ amdgpu::QueueHandle HqdBlockModel::bind(uint32_t slot, const Configuration &stat
     return {};
   }
 
-  if (state.vmid != 0 || state.aql ||
-      (state.control & layout_.kernel_queue_mask) != layout_.kernel_queue_mask) {
+  const auto vmid = state.vmid;
+  const bool aql = state.aql;
+  const uint32_t control = state.control;
+  const amdgpu::QueuePacketFormat format =
+      aql ? amdgpu::QueuePacketFormat::Aql : amdgpu::QueuePacketFormat::Pm4;
+  amdgpu::Pm4PacketCallbacks callbacks;
+  if (vmid == 0) {
+    if (aql || (control & layout_.kernel_queue_mask) != layout_.kernel_queue_mask) {
+      return {};
+    }
+    callbacks.kernel_interface = this;
+    callbacks.publish_read_pointer = [this, slot,
+                                      revision = state.cursor_revision](uint32_t cursor) {
+      const std::lock_guard lock(slots_mutex_);
+      if (slots_[slot].cursor_revision == revision) {
+        write_slot(slot, layout_.active + amdgpu::kHqdReadPointer, cursor);
+      }
+    };
+    callbacks.write_uconfig_register = [this](uint64_t dword, uint32_t value) {
+      return write_gc_scratch_register(registers_, dword, value)
+                 ? amdgpu::Pm4RegisterWriteStatus::Complete
+                 : amdgpu::Pm4RegisterWriteStatus::Rejected;
+    };
+  } else if (!at_hub_ || (control & layout_.privileged_queue_bit)) {
     return {};
   }
-  const amdgpu::QueuePacketFormat format = amdgpu::QueuePacketFormat::Pm4;
-  amdgpu::Pm4PacketCallbacks callbacks;
-  callbacks.kernel_interface = this;
-  callbacks.publish_read_pointer = [this, slot, revision = state.cursor_revision](uint32_t cursor) {
-    const std::lock_guard lock(slots_mutex_);
-    if (slots_[slot].cursor_revision == revision) {
-      write_slot(slot, layout_.active + amdgpu::kHqdReadPointer, cursor);
-    }
-  };
-  callbacks.write_uconfig_register = [this](uint64_t dword, uint32_t value) {
-    return write_gc_scratch_register(registers_, dword, value)
-               ? amdgpu::Pm4RegisterWriteStatus::Complete
-               : amdgpu::Pm4RegisterWriteStatus::Rejected;
-  };
 
+  amdgpu::AddressSpaceHandle address_space;
+  std::optional<Pm4QueueIdentity> identity;
+  if (vmid == 0) {
+    address_space = soc_->gpu_vm().gart_address_space();
+  } else {
+    const auto binding = at_hub_->bind_queue(vmid);
+    address_space = binding.address_space;
+    if (!address_space) {
+      return {};
+    }
+    if (!aql) {
+      identity = Pm4QueueIdentity{binding.pasid, state.mqd_base, *layout};
+    }
+  }
+  {
+    const std::lock_guard lock(slots_mutex_);
+    auto &hqd = slots_[slot];
+    if (identity != hqd.pm4_identity) {
+      hqd.pm4_identity = identity;
+      hqd.pm4_checkpoint = identity ? std::make_shared<amdgpu::Pm4RingCheckpoint>() : nullptr;
+    }
+    callbacks.ring_checkpoint = hqd.pm4_checkpoint;
+  }
   std::optional<amdgpu::QueueRegistrationRequest> request =
       soc_->make_compute_request(slot, format, *layout, std::move(callbacks));
   if (!request) {
     return {};
   }
-  request->doorbell = {.offset = ring.doorbell_offset, .last_value = UINT64_MAX};
-  request->initial_consumer_cursor = state.read_pointer;
-  request->identity = {.address_space = soc_->gpu_vm().gart_address_space(),
+  request->doorbell = {.offset = ring.doorbell_offset,
+                       .last_value = UINT64_MAX,
+                       .poll_producer = state.poll_producer,
+                       .absolute_pm4_doorbell = vmid != 0 && !aql};
+  request->identity = {.address_space = address_space,
+                       .process_id = vmid,
+                       .process_identity_kind = amdgpu::ProcessIdentityKind::Vmid,
                        .queue_id = kQueueIdBase | slot};
+  if (vmid == 0) {
+    request->initial_consumer_cursor = state.read_pointer;
+  } else {
+    // Shader apertures and cache tags use the hardware VMID. IH supplies the PASID.
+    request->identity.interrupt_sink = at_hub_->interrupt_sink();
+  }
   const amdgpu::QueueHandle handle = soc_->queue_registry().register_queue(*request);
   if (!handle) {
-    util::Logger::warn(std::format("{}: rejected KIQ HQD {}", registers_.owner(), slot));
+    util::Logger::warn(std::format("{}: rejected HQD {} VMID {}", registers_.owner(), slot, vmid));
   }
+  util::Logger::vm([&](auto &os) {
+    os << std::format("{}: HQD {} VMID {} {} ring={:#x} rptr={:#x} wptr={:#x} doorbell={:#x}",
+                      registers_.owner(), slot, vmid, aql ? "AQL" : "PM4", ring.ring_base,
+                      ring.read_pointer_address, ring.write_pointer_address, ring.doorbell_offset);
+  });
   return handle;
 }
 
-amdgpu::QueueHandle HqdBlockModel::doorbell_queue(uint64_t byte_offset) const {
+std::shared_ptr<const HqdDoorbellBinding>
+HqdBlockModel::doorbell_queue(uint64_t byte_offset) const {
   const std::lock_guard lock(slots_mutex_);
   for (const auto &slot : slots_) {
     if (slot.doorbell == byte_offset) {
-      return slot.handle;
+      return slot.binding;
     }
   }
   return {};
@@ -299,11 +377,13 @@ bool HqdBlockModel::teardown_queues() {
     {
       const std::lock_guard lock(slots_mutex_);
       slot.doorbell.reset();
-      handle = slot.handle;
+      handle = slot.binding ? slot.binding->handle : amdgpu::QueueHandle{};
     }
     if (close(handle, amdgpu::QueueCloseMode::ForceCancel) == amdgpu::QueueCloseStatus::Closed) {
       const std::lock_guard lock(slots_mutex_);
-      slot.handle = {};
+      slot.binding.reset();
+      slot.pm4_identity.reset();
+      slot.pm4_checkpoint.reset();
     } else {
       complete = false;
     }

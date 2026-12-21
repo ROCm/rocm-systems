@@ -5,10 +5,13 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 
 namespace rocjitsu::amdgpu {
+
+struct Pm4RingCheckpoint;
 
 /// @brief Outcome of a write through the owning user-config register model.
 enum class Pm4RegisterWriteStatus : uint8_t {
@@ -53,6 +56,8 @@ public:
   std::function<void(uint32_t)> publish_read_pointer{};
   /// @brief Privileged packets are only available on the register-programmed KIQ.
   Pm4KernelInterface *kernel_interface = nullptr;
+  /// Direct KFD queue context shared with the next binding of the same MQD.
+  std::shared_ptr<Pm4RingCheckpoint> ring_checkpoint{};
 };
 
 } // namespace rocjitsu::amdgpu

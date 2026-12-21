@@ -183,7 +183,23 @@ std::vector<RegisterClaim> InterruptBlockModel::claims() const {
                              layout_->write_pointer_address_low, layout_->doorbell}) {
     claimed.push_back({.segment_index = kRingSegment, .first_dword = reg, .count = 1});
   }
+  if (layout_->vmid_lut) {
+    const auto &lut = *layout_->vmid_lut;
+    claimed.push_back({kRingSegment, lut.gc, lut.entries});
+    claimed.push_back({kRingSegment, lut.mmhub, lut.entries});
+    claimed.push_back({kRingSegment, lut.index, 1});
+  }
   return claimed;
+}
+
+std::optional<uint16_t> InterruptBlockModel::lookup_pasid(uint32_t vmid, bool mmhub) const {
+  if (!layout_->vmid_lut || vmid == 0 || vmid >= layout_->vmid_lut->entries) {
+    return std::nullopt;
+  }
+  const auto &lut = *layout_->vmid_lut;
+  const uint32_t mapping = value((mmhub ? lut.mmhub : lut.gc) + vmid);
+  const auto pasid = static_cast<uint16_t>(mapping);
+  return (mapping & lut.valid) && pasid ? std::optional(pasid) : std::nullopt;
 }
 
 bool InterruptBlockModel::reset() {

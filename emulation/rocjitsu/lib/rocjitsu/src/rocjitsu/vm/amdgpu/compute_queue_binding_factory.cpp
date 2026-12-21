@@ -180,6 +180,8 @@ public:
         .doorbell_base = request.doorbell.host_base,
         .doorbell_va = request.doorbell.address,
         .last_doorbell = request.doorbell.last_value,
+        .poll_producer = request.doorbell.poll_producer,
+        .absolute_pm4_doorbell = request.doorbell.absolute_pm4_doorbell,
         .doorbell_mode = request.doorbell.mode,
         .uses_kfd_queue_abi = request.abi == QueueAbi::KfdAql,
         .queue_desc_va = request.queue_descriptor_address,

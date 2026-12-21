@@ -40,6 +40,7 @@ inline constexpr HqdRegisterLayout kGc9Hqd = {
     .drain_request = 1,
     .reset_request = 2,
     .save_request = 3,
+    .producer_poll = 0x1084,
     .kernel_packets = amdgpu::kGfx9KiqPackets,
     .kernel_queue_mask = (1u << 31) | (1u << 30),
     .privileged_queue_bit = 1u << 31,
@@ -80,7 +81,9 @@ inline constexpr SdmaRegisterLayout kSdma44 = {
 
 constexpr InterruptRingLayout oss4_ring_layout(uint8_t revision) {
   return {.version = {IpHardwareId::OssSys, 4, 4, revision},
-
+          .vmid_lut =
+              VmidLookupRegisters{
+                  .gc = 0, .mmhub = 0x10, .entries = 16, .index = 0xec, .valid = 1u << 31},
           .bus_address_space = 1,
           .control = 0x0080,
           .read_pointer = 0x0083,

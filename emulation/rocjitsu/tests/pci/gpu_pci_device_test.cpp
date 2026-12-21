@@ -52,6 +52,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace {
@@ -1738,6 +1739,47 @@ protected:
     write_register_at(gc(0x8cc + 2 * vmid), static_cast<uint32_t>(root >> 32));
   }
 
+  static constexpr uint64_t ih(uint32_t reg) { return (0x10a0u + reg) * 4; }
+
+  void program_ih() {
+    write_register_at(ih(0x81), static_cast<uint32_t>(kInterruptRing >> 8));
+    write_register_at(ih(0x86), static_cast<uint32_t>(kInterruptWritePointer));
+    write_register_at(ih(0x80), (1u << 28) | 0x20021);
+  }
+
+  void program_process(bool flush = true) {
+    map_process(3, 42, kDefaultProcessPageTable | 1);
+    write_register_at(ih(0xec), 1);
+    write_register_at(ih(3), 0x8000002a);
+    write_register_at(ih(0xec), 0);
+    write_register_at(ih(0x13), 0x8000002a);
+    store_vram_qword(kDefaultProcessPageTable, kDefaultProcessPdb1 | 1);
+    store_vram_qword(kDefaultProcessPdb1, kDefaultProcessPdb0 | 1);
+    store_vram_qword(kDefaultProcessPdb0, kDefaultProcessPtb | (uint64_t{1} << 56) | 1);
+    store_vram_qword(kDefaultProcessPtb + 0x10 * 8, kRingPhysical | 0x63);
+    store_vram_qword(kDefaultProcessPtb + 0x11 * 8, kReadPointerPhysical | 0x63);
+    store_vram_qword(kDefaultProcessPtb + 0x12 * 8, kRingFencePhysical | 0x63);
+    if (flush) {
+      write_register_at(gc(0x894), 0x7c0008);
+      ASSERT_EQ(read_register_at(gc(0x8a6)), 8u);
+    }
+  }
+
+  void program_compute_queue(bool aql, bool second = false) {
+    write_register_at(gc(0x22), second ? 0x104 : 4);
+    write_register_at(gc(0x1248), 3);
+    write_register_at(gc(0x124d), (second ? kSecondComputeRingGpu : kDefaultComputeRingGpu) >> 8);
+    write_register_at(gc(0x1250),
+                      second ? kSecondComputeReadPointerGpu : kDefaultComputeReadPointerGpu);
+    write_register_at(gc(0x1252),
+                      second ? kSecondComputeWritePointerGpu : kDefaultComputeWritePointerGpu);
+    write_register_at(gc(0x1256), 9);
+    write_register_at(gc(0x127a), aql);
+    write_register_at(gc(0x1254),
+                      0x40000000u | (second ? kSecondComputeDoorbell : kDefaultComputeDoorbell));
+    write_register_at(gc(0x1247), 1);
+  }
+
   void program_kiq(uint32_t selector = 9) {
     write_register_at(gc(0x22), selector);
     write_register_at(gc(0x124d), static_cast<uint32_t>(kRingGpu >> 8));
@@ -1978,6 +2020,567 @@ TEST_F(GpuDeviceGfx950, OldGartOperationsCannotRepublishAfterDisable) {
   ASSERT_TRUE(info);
   EXPECT_FALSE(info->ready);
   EXPECT_EQ(read_register_at(gc(0x8a6)) & 1, 0u);
+}
+
+TEST_F(GpuDeviceGfx950, ComputeQueueBindsAnAqlVmidAndPinsTheRootUntilDequeue) {
+  program_compute_queue(true);
+  EXPECT_EQ(read_register_at(gc(0x1247)), 0u);
+  EXPECT_EQ(command_processor_.registered_queue_count_for_test(), 0u);
+  const auto baseline = soc_.gpu_vm().active_address_spaces();
+  // The stock guest starts ROCr's internal copy queue before the first
+  // PASID invalidation, then adds the application queue after it.
+  program_process(/*flush=*/false);
+  EXPECT_EQ(soc_.gpu_vm().active_address_spaces(), baseline);
+  program_compute_queue(true);
+  ASSERT_EQ(command_processor_.registered_queue_count_for_test(), 1u);
+  EXPECT_EQ(command_processor_.registered_pm4_queue_count_for_test(), 0u);
+  EXPECT_EQ(command_processor_.queue_process_identity_kind_for_test(0xfffe0000, 3),
+            rocjitsu::amdgpu::ProcessIdentityKind::Vmid);
+  write_register_at(atc(0x42), 0x80000033);
+  EXPECT_EQ(read_register_at(atc(0x3e)), 0u);
+  EXPECT_EQ(read_register_at(atc(0x42)), 0x8000002au);
+  write_register_at(gc(0x125d), 1);
+  EXPECT_EQ(command_processor_.registered_queue_count_for_test(), 0u);
+  write_register_at(atc(0x42), 0);
+  EXPECT_EQ(read_register_at(atc(0x3e)), 8u);
+  EXPECT_EQ(soc_.gpu_vm().active_address_spaces(), baseline);
+}
+
+TEST_F(GpuDeviceGfx950, ComputeQueueExecutesUserPm4ThroughItsOwnPageTable) {
+  program_process();
+  program_compute_queue(false);
+  ASSERT_EQ(command_processor_.registered_pm4_queue_count_for_test(), 1u);
+  const uint32_t packets[] = {0xc0033700, 0x100500, 0x12000, 0, 0xabcdef01};
+  for (size_t index = 0; index < std::size(packets); ++index) {
+    store_dword(kRingPhysical + index * 4, packets[index]);
+  }
+  ring_doorbell(kDefaultComputeDoorbell, std::size(packets));
+  EXPECT_EQ(transport_.dword_at(kRingFencePhysical), 0xabcdef01u);
+  EXPECT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), std::size(packets));
+}
+
+TEST_F(GpuDeviceGfx950, RestoresAqlFromThePolledReservationWithoutAnotherDoorbell) {
+  command_processor_.startup();
+  program_process();
+  program_compute_queue(true);
+  write_register_at(gc(0x125d), 1);
+  ASSERT_EQ(read_register_at(gc(0x1247)), 0u);
+  store_qword(kReadPointerPhysical + 0xff0, 1);
+  store_qword(kReadPointerPhysical + 0xff8, 2);
+  store_dword(kRingPhysical + 64, HSA_PACKET_TYPE_BARRIER_AND);
+  write_register_at(gc(0x1084), 1);
+  program_compute_queue(true);
+  transport_.fail_next_read(kReadPointerPhysical + 0xff8, simdojo::DmaAccessOutcome::Unavailable);
+  command_processor_.doorbell_event()->execute(0, nullptr);
+  command_processor_.doorbell_event()->execute(1, nullptr);
+  EXPECT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), 2u);
+  command_processor_.shutdown();
+}
+
+TEST_F(GpuDeviceGfx950, DrainAndSaveStopAtAnUnpublishedRestoredAqlSlot) {
+  command_processor_.startup();
+  program_process();
+  for (const uint32_t request : {1u, 3u}) {
+    SCOPED_TRACE(request);
+    for (const auto &[published, ring_later_slot] :
+         {std::pair{0u, false}, {1u, false}, {0u, true}}) {
+      SCOPED_TRACE(published);
+      SCOPED_TRACE(ring_later_slot);
+      const uint32_t reserved = published + (ring_later_slot ? 2 : 1);
+      store_qword(kReadPointerPhysical + 0xff0, 0);
+      store_qword(kReadPointerPhysical + 0xff8, reserved);
+      store_dword(kRingPhysical, HSA_PACKET_TYPE_BARRIER_AND);
+      const uint64_t reserved_slot = kRingPhysical + published * sizeof(hsa_barrier_and_packet_t);
+      store_dword(reserved_slot, HSA_PACKET_TYPE_INVALID);
+      write_register_at(gc(0x1084), 1);
+      program_compute_queue(true);
+      ASSERT_EQ(read_register_at(gc(0x1247)), 1u);
+
+      if (ring_later_slot) {
+        // Another producer can publish and ring behind the paused producer.
+        store_dword(reserved_slot + sizeof(hsa_barrier_and_packet_t), HSA_PACKET_TYPE_BARRIER_AND);
+        ring_doorbell(kDefaultComputeDoorbell, published + 1);
+      }
+
+      // Dequeue before the CP samples WPTR. The published prefix must still retire.
+      write_register_at(gc(0x125d), request);
+      ASSERT_EQ(read_register_at(gc(0x1247)), 1u);
+      for (unsigned step = 0; step < 4; ++step) {
+        command_processor_.doorbell_event()->execute(step, nullptr);
+        device_.drain_doorbell_inbox_for_test();
+      }
+      ASSERT_EQ(read_register_at(gc(0x1247)), 0u);
+      ASSERT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), published);
+
+      // The paused producer publishes during eviction. Restore picks up this slot.
+      store_dword(reserved_slot, HSA_PACKET_TYPE_BARRIER_AND);
+      write_register_at(gc(0x1084), 1);
+      program_compute_queue(true);
+      command_processor_.doorbell_event()->execute(4, nullptr);
+      command_processor_.doorbell_event()->execute(5, nullptr);
+      EXPECT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), reserved);
+      write_register_at(gc(0x125d), request);
+      ASSERT_EQ(read_register_at(gc(0x1247)), 0u);
+    }
+  }
+  command_processor_.shutdown();
+}
+
+TEST_F(GpuDeviceGfx950, DrainHonorsAnAqlDoorbellInsideThePolledReservations) {
+  command_processor_.startup();
+  program_process();
+  store_qword(kReadPointerPhysical + 0xff8, 2);
+  store_dword(kRingPhysical, HSA_PACKET_TYPE_INVALID);
+  store_dword(kRingPhysical + sizeof(hsa_barrier_and_packet_t), HSA_PACKET_TYPE_BARRIER_AND);
+  write_register_at(gc(0x1084), 1);
+  program_compute_queue(true);
+  command_processor_.doorbell_event()->execute(0, nullptr);
+  ring_doorbell(kDefaultComputeDoorbell, 0);
+  write_register_at(gc(0x125d), 1);
+  command_processor_.doorbell_event()->execute(1, nullptr);
+  device_.drain_doorbell_inbox_for_test();
+  EXPECT_EQ(read_register_at(gc(0x1247)), 1u);
+  ASSERT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), 0u);
+
+  // Completing the notified slot also uncovers the published suffix of the restore poll.
+  store_dword(kRingPhysical, HSA_PACKET_TYPE_BARRIER_AND);
+  for (unsigned step = 2; step < 6; ++step) {
+    command_processor_.doorbell_event()->execute(step, nullptr);
+    device_.drain_doorbell_inbox_for_test();
+  }
+  EXPECT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), 2u);
+  EXPECT_EQ(read_register_at(gc(0x1247)), 0u);
+  command_processor_.shutdown();
+}
+
+TEST_F(GpuDeviceGfx950, DrainAndSaveRetainEachExplicitAqlDoorbell) {
+  command_processor_.startup();
+  program_process();
+  // Start at the last slot and retire a published prefix. Both notifications
+  // arrive before the first CP pass, when it has not sampled the restored RPTR.
+  constexpr uint64_t start = 63;
+  constexpr uint64_t hole = start + 1;
+  for (const uint32_t request : {1u, 3u}) {
+    SCOPED_TRACE(request);
+    for (const bool higher_first : {false, true}) {
+      SCOPED_TRACE(higher_first);
+      store_qword(kReadPointerPhysical + 0xff0, start);
+      store_qword(kReadPointerPhysical + 0xff8, hole + 2);
+      store_dword(kRingPhysical + start * sizeof(hsa_barrier_and_packet_t),
+                  HSA_PACKET_TYPE_BARRIER_AND);
+      store_dword(kRingPhysical, HSA_PACKET_TYPE_INVALID);
+      store_dword(kRingPhysical + sizeof(hsa_barrier_and_packet_t), HSA_PACKET_TYPE_BARRIER_AND);
+      write_register_at(gc(0x1084), 1);
+      program_compute_queue(true);
+      ring_doorbell(kDefaultComputeDoorbell, higher_first ? hole + 1 : hole);
+      ring_doorbell(kDefaultComputeDoorbell, higher_first ? hole : hole + 1);
+      write_register_at(gc(0x125d), request);
+      for (unsigned step = 0; step < 4; ++step) {
+        command_processor_.doorbell_event()->execute(step, nullptr);
+        device_.drain_doorbell_inbox_for_test();
+      }
+      EXPECT_EQ(read_register_at(gc(0x1247)), 1u);
+      EXPECT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), hole);
+
+      // Publishing the directly notified slot must let the pending close retire
+      // both packets without either producer ringing again.
+      store_dword(kRingPhysical, HSA_PACKET_TYPE_BARRIER_AND);
+      for (unsigned step = 4; step < 8; ++step) {
+        command_processor_.doorbell_event()->execute(step, nullptr);
+        device_.drain_doorbell_inbox_for_test();
+      }
+      EXPECT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), hole + 2);
+      EXPECT_EQ(read_register_at(gc(0x1247)), 0u);
+    }
+  }
+  command_processor_.shutdown();
+}
+
+TEST_F(GpuDeviceGfx950, DrainAndSaveDeferAnAqlBarrierWaitingOnAnEvictedQueue) {
+  command_processor_.startup();
+  program_process(false);
+  store_vram_qword(kDefaultProcessPtb + 0x13 * 8, kApiStatusPhysical | 0x63);
+  constexpr uint64_t signal = 0x14000, signal_vram = 0x60000;
+  store_vram_qword(kDefaultProcessPtb + (signal >> 12) * 8, signal_vram | 0x61);
+  write_register_at(gc(0x894), 0x7c0008);
+
+  for (const uint32_t request : {1u, 3u}) {
+    SCOPED_TRACE(request);
+    for (const auto page : {kReadPointerPhysical, kApiStatusPhysical}) {
+      store_qword(page + 0xff0, 0);
+      store_qword(page + 0xff8, 0);
+    }
+    program_compute_queue(true);
+    program_compute_queue(true, true);
+    write_register_at(gc(0x22), 4);
+    write_register_at(gc(0x125d), request);
+    ASSERT_EQ(read_register_at(gc(0x1247)), 0u);
+
+    // New work on the evicted queue will satisfy the live queue's barrier.
+    store_vram_qword(signal_vram + 8, 1);
+    store_dword(kRingPhysical, HSA_PACKET_TYPE_BARRIER_AND);
+    store_qword(kRingPhysical + offsetof(hsa_barrier_and_packet_t, completion_signal), signal);
+    store_qword(kReadPointerPhysical + 0xff8, 1);
+    store_dword(kRingFencePhysical, HSA_PACKET_TYPE_BARRIER_AND);
+    store_qword(kRingFencePhysical + offsetof(hsa_barrier_and_packet_t, dep_signal), signal);
+    store_qword(kApiStatusPhysical + 0xff8, 1);
+    ring_doorbell(kSecondComputeDoorbell, 0);
+    command_processor_.doorbell_event()->execute(0, nullptr);
+
+    write_register_at(gc(0x22), 0x104);
+    write_register_at(gc(0x125d), request);
+    command_processor_.doorbell_event()->execute(1, nullptr);
+    device_.drain_doorbell_inbox_for_test();
+    ASSERT_EQ(read_register_at(gc(0x1247)), 0u);
+    ASSERT_EQ(transport_.dword_at(kApiStatusPhysical + 0xff0), 0u);
+    ASSERT_EQ(vram_dword_at(signal_vram + 8), 1u);
+
+    // Restore both rings without a new doorbell. Only queue A can release B.
+    write_register_at(gc(0x1084), 3);
+    program_compute_queue(true, true);
+    command_processor_.doorbell_event()->execute(2, nullptr);
+    EXPECT_EQ(transport_.dword_at(kApiStatusPhysical + 0xff0), 0u);
+    program_compute_queue(true);
+    command_processor_.doorbell_event()->execute(3, nullptr);
+    command_processor_.doorbell_event()->execute(4, nullptr);
+    EXPECT_EQ(vram_dword_at(signal_vram + 8), 0u);
+    EXPECT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), 1u);
+    EXPECT_EQ(transport_.dword_at(kApiStatusPhysical + 0xff0), 1u);
+    write_register_at(gc(0x125d), request);
+    write_register_at(gc(0x22), 0x104);
+    write_register_at(gc(0x125d), request);
+  }
+  command_processor_.shutdown();
+}
+
+class GpuDeviceGfx950Pm4 : public GpuDeviceGfx950,
+                           public ::testing::WithParamInterface<std::tuple<uint32_t, bool>> {
+protected:
+  void SetUp() override {
+    GpuDeviceGfx950::SetUp();
+    rocjitsu::amdgpu::ComputeUnitCore::Config config{};
+    config.arch = rocjitsu::IsaFamily::Cdna4;
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 128;
+    config.vgprs_per_wf = 32;
+    cu_ = rocjitsu::amdgpu::ComputeUnitCore::create("cu", config, &memory_, &l2_);
+    ASSERT_TRUE(cu_);
+    command_processor_.add_compute_unit(cu_.get());
+  }
+  void TearDown() override {
+    GpuDeviceGfx950::TearDown();
+    EXPECT_TRUE(device_.shutdown_frontend());
+  }
+
+  rocjitsu::amdgpu::L2Cache l2_{"l2"};
+  std::unique_ptr<rocjitsu::amdgpu::ComputeUnitCore> cu_;
+};
+
+TEST_P(GpuDeviceGfx950Pm4, ResumesAPreemptableRingWaitWithItsShaderRegisters) {
+  program_process(false);
+  store_vram_qword(kDefaultProcessPtb + 0x13 * 8, kApiStatusPhysical | 0x63);
+  write_register_at(gc(0x894), 0x7c0008);
+
+  // B publishes a marker, programs workgroup dimensions, then waits on A.
+  // The empty dispatch validates all three restored dimensions before the fence.
+  constexpr uint32_t waiting[] = {
+      0xc0033700, 0x100500, 0x13080, 0, 1,        // WRITE_DATA marker
+      0xc0037600, 0x207,    8,       4, 2,        // SET_SH_REG NUM_THREAD_X/Y/Z
+      0xc0053c00, 0xd3,     0x13084, 0, 1, 1, 32, // WAIT_MEM_PREEMPTABLE
+      0xc0031500, 0,        1,       1, 1,        // DISPATCH_DIRECT
+      0xc0033700, 0x100500, 0x13088, 0, 1,        // WRITE_DATA completion
+  };
+  constexpr uint32_t release[] = {0xc0033700, 0x100500, 0x13084, 0, 1};
+  constexpr uint32_t ring_dwords = 1024, start = ring_dwords - 4;
+  constexpr uint32_t producer = start + std::size(waiting);
+  for (size_t i = 0; i < std::size(waiting); ++i) {
+    store_dword(kRingFencePhysical + ((start + i) % ring_dwords) * 4, waiting[i]);
+  }
+  for (size_t i = 0; i < std::size(release); ++i) {
+    store_dword(kRingPhysical + i * 4, release[i]);
+  }
+
+  const auto [request, poll_on_restore] = GetParam();
+  store_dword(kApiStatusPhysical + 0xff0, start);
+  store_qword(kApiStatusPhysical + 0xff8, producer);
+  write_register_at(gc(0x1084), 2);
+  write_register_at(gc(0x22), 0x104);
+  write_register_at(gc(0x1245), 0x18000); // CP_MQD_BASE_ADDR_LO
+  program_compute_queue(false);
+  program_compute_queue(false, true);
+  ring_doorbell(kSecondComputeDoorbell, producer);
+  ASSERT_EQ(transport_.dword_at(kApiStatusPhysical + 0x80), 1u);
+  ASSERT_EQ(transport_.dword_at(kApiStatusPhysical + 0xff0), (start + 10) % ring_dwords);
+  write_register_at(gc(0x22), 4);
+  write_register_at(gc(0x125d), request);
+  ASSERT_EQ(read_register_at(gc(0x1247)), 0u);
+  store_qword(kReadPointerPhysical + 0xff8, std::size(release));
+  write_register_at(gc(0x22), 0x104);
+  write_register_at(gc(0x125d), request);
+  ASSERT_TRUE(drain_until([&] { return read_register_at(gc(0x1247)) == 0; }));
+  ASSERT_EQ(transport_.dword_at(kApiStatusPhysical + 0xff0), (start + 10) % ring_dwords);
+
+  // Restore B first. KFD polls WPTR; a direct producer can also ring again
+  // with an absolute cursor before CP has read the wrapped RPTR.
+  store_dword(kApiStatusPhysical + 0x80, 7);
+  write_register_at(gc(0x1084), poll_on_restore ? 3 : 1);
+  program_compute_queue(false, true);
+  if (!poll_on_restore) {
+    ring_doorbell(kSecondComputeDoorbell, producer);
+  }
+  command_processor_.doorbell_event()->execute(0, nullptr);
+  EXPECT_EQ(transport_.dword_at(kApiStatusPhysical + 0xff0), (start + 10) % ring_dwords);
+  program_compute_queue(false);
+  for (unsigned turn = 1; turn <= 4; ++turn) {
+    command_processor_.doorbell_event()->execute(turn, nullptr);
+  }
+  EXPECT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), std::size(release));
+  EXPECT_EQ(transport_.dword_at(kApiStatusPhysical + 0x84), 1u);
+  EXPECT_EQ(transport_.dword_at(kApiStatusPhysical + 0x80), 7u);
+  EXPECT_EQ(transport_.dword_at(kApiStatusPhysical + 0x88), 1u);
+  EXPECT_EQ(transport_.dword_at(kApiStatusPhysical + 0xff0), producer % ring_dwords);
+  write_register_at(gc(0x125d), request);
+  write_register_at(gc(0x22), 0x104);
+  write_register_at(gc(0x125d), request);
+}
+
+INSTANTIATE_TEST_SUITE_P(DrainAndSave, GpuDeviceGfx950Pm4,
+                         ::testing::Combine(::testing::Values(1u, 3u), ::testing::Bool()));
+
+TEST_F(GpuDeviceGfx950, PollsAPreemptableRingWaitUntilMemoryChanges) {
+  program_process();
+  constexpr uint32_t wait[] = {0xc0053c00, 0xd3, 0x12000, 0, 1, 1, 32};
+  for (size_t i = 0; i < std::size(wait); ++i) {
+    store_dword(kRingPhysical + i * 4, wait[i]);
+  }
+  program_compute_queue(false);
+  ring_doorbell(kDefaultComputeDoorbell, std::size(wait));
+  ASSERT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), 0u);
+  store_dword(kRingFencePhysical, 1);
+  device_.drain_doorbell_inbox_for_test();
+  EXPECT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), std::size(wait));
+}
+
+TEST_F(GpuDeviceGfx950, ChainedPm4WaitKeepsTheHqdActiveUntilTheIbFinishes) {
+  program_process();
+  constexpr uint32_t ib[] = {
+      0xc0053c00, 0xd3,     0x12080, 0, 1, 1, 32, // WAIT_MEM_PREEMPTABLE
+      0xc0033700, 0x100500, 0x12084, 0, 1,        // WRITE_DATA completion
+  };
+  constexpr uint32_t chain[] = {0xc0023f00, 0x12000, 0, (1u << 20) | std::size(ib)};
+  for (size_t i = 0; i < std::size(ib); ++i) {
+    store_dword(kRingFencePhysical + i * 4, ib[i]);
+  }
+  for (size_t i = 0; i < std::size(chain); ++i) {
+    store_dword(kRingPhysical + i * 4, chain[i]);
+  }
+  program_compute_queue(false);
+  ring_doorbell(kDefaultComputeDoorbell, std::size(chain));
+  ASSERT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), std::size(chain));
+  write_register_at(gc(0x125d), 3);
+  device_.drain_doorbell_inbox_for_test();
+  EXPECT_EQ(read_register_at(gc(0x1247)), 1u);
+  EXPECT_EQ(transport_.dword_at(kRingFencePhysical + 0x84), 0u);
+  store_dword(kRingFencePhysical + 0x80, 1);
+  ASSERT_TRUE(drain_until([&] { return read_register_at(gc(0x1247)) == 0; }));
+  EXPECT_EQ(transport_.dword_at(kRingFencePhysical + 0x84), 1u);
+}
+
+TEST_F(GpuDeviceGfx950, RestoresPm4FromThePolledDwordCursorAcrossRingWrap) {
+  program_process();
+  constexpr uint32_t ring_dwords = 1024;
+  constexpr uint32_t start = ring_dwords - 5;
+  store_dword(kReadPointerPhysical + 0xff0, start);
+  program_compute_queue(false);
+  const uint32_t first[] = {0xc0033700, 0x100500, 0x12000, 0, 1};
+  for (size_t index = 0; index < std::size(first); ++index) {
+    store_dword(kRingPhysical + ((start + index) % ring_dwords) * 4, first[index]);
+  }
+  constexpr uint32_t consumer = start + std::size(first);
+  ring_doorbell(kDefaultComputeDoorbell, consumer);
+  ASSERT_EQ(transport_.dword_at(kRingFencePhysical), 1u);
+  ASSERT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), consumer % ring_dwords);
+  write_register_at(gc(0x125d), 1);
+  ASSERT_EQ(read_register_at(gc(0x1247)), 0u);
+
+  const uint32_t pending[] = {0xc0033700, 0x100500, 0x12000, 0, 0xabcdef01};
+  for (size_t index = 0; index < std::size(pending); ++index) {
+    store_dword(kRingPhysical + ((consumer + index) % ring_dwords) * 4, pending[index]);
+  }
+  constexpr uint32_t producer = consumer + std::size(pending);
+  store_qword(kReadPointerPhysical + 0xff8, producer);
+  write_register_at(gc(0x1084), 1);
+  program_compute_queue(false);
+  transport_.fail_next_read(kReadPointerPhysical + 0xff8, simdojo::DmaAccessOutcome::Unavailable);
+  command_processor_.doorbell_event()->execute(0, nullptr);
+  EXPECT_EQ(transport_.dword_at(kRingFencePhysical), 1u);
+  command_processor_.doorbell_event()->execute(1, nullptr);
+  EXPECT_EQ(transport_.dword_at(kRingFencePhysical), 0xabcdef01u);
+  EXPECT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), producer % ring_dwords);
+}
+
+TEST_F(GpuDeviceGfx950, IgnoresAbsoluteDoorbellsAlreadyCoveredByTheRestorePoll) {
+  program_process();
+  const auto write_packet = [&](uint32_t start, uint32_t value) {
+    const uint32_t packet[] = {0xc0033700, 0x100500, 0x12000, 0, value};
+    for (size_t i = 0; i < std::size(packet); ++i) {
+      store_dword(kRingPhysical + 4 * ((start + i) % 1024), packet[i]);
+    }
+  };
+  for (const uint64_t start : {0u, 1024u}) {
+    SCOPED_TRACE(start);
+    store_qword(kReadPointerPhysical + 0xff0, 0);
+    store_qword(kReadPointerPhysical + 0xff8, start + 10);
+    write_packet(start, 1);
+    write_packet(start + 5, 2);
+    write_register_at(gc(0x1084), 1);
+    program_compute_queue(false);
+    for (uint64_t cursor : {start + 5, start + 10}) {
+      auto raw = std::bit_cast<std::array<std::byte, 8>>(cursor);
+      ASSERT_EQ(device_.bar_access(rocjitsu::GpuPciDevice::kDoorbellBar, raw,
+                                   kDefaultComputeDoorbell, true),
+                8);
+    }
+    command_processor_.doorbell_event()->execute(0, nullptr);
+    ASSERT_EQ(transport_.dword_at(kRingFencePhysical), 2u);
+    write_packet(start + 10, 3);
+    device_.drain_doorbell_inbox_for_test();
+    EXPECT_EQ(transport_.dword_at(kRingFencePhysical), 2u);
+    EXPECT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), 10u);
+    store_qword(kReadPointerPhysical + 0xff8, start + 15);
+    ring_doorbell(kDefaultComputeDoorbell, start + 15);
+    EXPECT_EQ(transport_.dword_at(kRingFencePhysical), 3u);
+    EXPECT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), 15u);
+    write_register_at(gc(0x125d), 1);
+    ASSERT_EQ(read_register_at(gc(0x1247)), 0u);
+  }
+}
+
+TEST_F(GpuDeviceGfx950, Pm4WaitRewalksTheFlushedProcessRootWithoutReplayingWrites) {
+  program_process();
+  program_compute_queue(false);
+  const uint32_t packets[] = {0xc0033700, 0x100500, 0x12000, 0, 1, 0xc0053c00,
+                              0x13,       0x12004,  0,       1, 1, 32,
+                              0xc0033700, 0x100500, 0x12008, 0, 3};
+  for (size_t i = 0; i < std::size(packets); ++i) {
+    store_dword(kRingPhysical + i * 4, packets[i]);
+  }
+  ring_doorbell(kDefaultComputeDoorbell, std::size(packets));
+  ASSERT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), 5u);
+  ASSERT_EQ(transport_.dword_at(kRingFencePhysical), 1u);
+  store_dword(kRingFencePhysical, 2);
+  write_register_at(gc(0x894), 8);
+  ASSERT_EQ(read_register_at(gc(0x8a6)), 8u);
+  store_dword(kRingFencePhysical + 4, 1);
+  device_.drain_doorbell_inbox_for_test();
+  EXPECT_EQ(transport_.dword_at(kRingFencePhysical), 2u);
+  EXPECT_EQ(transport_.dword_at(kRingFencePhysical + 8), 3u);
+  EXPECT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), std::size(packets));
+}
+
+TEST_F(GpuDeviceGfx950, KeepsADoorbellThatRacesTheRestoredProducerPoll) {
+  program_process();
+  constexpr uint64_t consumer = (uint64_t{1} << 32) + 2 * 1024;
+  store_qword(kReadPointerPhysical + 0xff8, consumer);
+  const uint32_t packet[] = {0xc0033700, 0x100500, 0x12000, 0, 0xabcd};
+  for (size_t index = 0; index < std::size(packet); ++index) {
+    store_dword(kRingPhysical + index * 4, packet[index]);
+  }
+  write_register_at(gc(0x1084), 1);
+  program_compute_queue(false);
+  ring_doorbell(kDefaultComputeDoorbell, consumer + std::size(packet));
+  EXPECT_EQ(transport_.dword_at(kRingFencePhysical), 0xabcdu);
+  EXPECT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), std::size(packet));
+}
+
+TEST_F(GpuDeviceGfx950, DrainAndSaveDeliverAdmittedDoorbellsBeforeClosingUserQueues) {
+  program_process(false);
+  store_vram_qword(kDefaultProcessPtb + 0x13 * 8, kApiStatusPhysical | 0x63);
+  write_register_at(gc(0x894), 0x7c0008);
+
+  // A waits on a word past the end of B's packet. B writes it when PCI
+  // delivers the doorbell captured before its dequeue request.
+  const uint32_t wait[] = {0xc0053c00, 0x13, 0x12080, 0, 1, 1, 32};
+  const uint32_t signal[] = {0xc0033700, 0x100500, 0x12080, 0, 1};
+  for (size_t i = 0; i < std::size(wait); ++i) {
+    store_dword(kRingPhysical + i * 4, wait[i]);
+  }
+  for (size_t i = 0; i < std::size(signal); ++i) {
+    store_dword(kRingFencePhysical + i * 4, signal[i]);
+  }
+  for (const uint32_t request : {1u, 3u}) {
+    SCOPED_TRACE(request);
+    store_dword(kReadPointerPhysical + 0xff0, 0);
+    store_dword(kApiStatusPhysical + 0xff0, 0);
+    store_dword(kRingFencePhysical + 0x80, 0);
+    program_compute_queue(false);
+    program_compute_queue(false, true);
+    ring_doorbell(kDefaultComputeDoorbell, std::size(wait));
+    ASSERT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), 0u);
+    auto producer = std::bit_cast<std::array<std::byte, 8>>(uint64_t{std::size(signal)});
+    ASSERT_EQ(device_.bar_access(rocjitsu::GpuPciDevice::kDoorbellBar, producer,
+                                 kSecondComputeDoorbell, true),
+              8);
+    write_register_at(gc(0x125d), request);
+    ASSERT_EQ(read_register_at(gc(0x1247)), 1u);
+    write_register_at(gc(0x22), 4);
+    write_register_at(gc(0x125d), request);
+    ASSERT_EQ(read_register_at(gc(0x1247)), 1u);
+
+    ASSERT_TRUE(drain_until([&] { return read_register_at(gc(0x1247)) == 0; }));
+    EXPECT_EQ(transport_.dword_at(kRingFencePhysical + 0x80), 1u);
+    EXPECT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), std::size(wait));
+    write_register_at(gc(0x22), 0x104);
+    EXPECT_EQ(read_register_at(gc(0x1247)), 0u);
+    EXPECT_EQ(transport_.dword_at(kApiStatusPhysical + 0xff0), std::size(signal));
+  }
+}
+
+TEST_F(GpuDeviceGfx950, DrainAndSaveKeepActiveUntilTheCommittedCursorIsVisible) {
+  program_process();
+  for (const uint32_t request : {1u, 3u}) {
+    store_dword(kReadPointerPhysical + 0xff0, 0);
+    program_compute_queue(false);
+    const uint32_t packet[] = {0xc0033700, 0x100500, 0x12000, 0, request};
+    for (size_t index = 0; index < std::size(packet); ++index) {
+      store_dword(kRingPhysical + index * 4, packet[index]);
+    }
+    transport_.fail_next_write(kReadPointerPhysical + 0xff0,
+                               simdojo::DmaAccessOutcome::Unavailable);
+    ring_doorbell(kDefaultComputeDoorbell, std::size(packet));
+    ASSERT_EQ(transport_.dword_at(kRingFencePhysical), request);
+    ASSERT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), 0u);
+    transport_.fail_next_write(kReadPointerPhysical + 0xff0,
+                               simdojo::DmaAccessOutcome::Unavailable);
+    write_register_at(gc(0x125d), request);
+    EXPECT_EQ(read_register_at(gc(0x1247)), 1u);
+    ASSERT_TRUE(drain_until([&] { return read_register_at(gc(0x1247)) == 0; }));
+    EXPECT_EQ(transport_.dword_at(kReadPointerPhysical + 0xff0), std::size(packet));
+  }
+}
+
+TEST_F(GpuDeviceGfx950, RoutesComputeEventsAndFaultsThroughTheXccVmidLookupTable) {
+  program_process();
+  program_ih();
+  program_compute_queue(false);
+  const uint32_t packets[] = {0xc0064900, 0,          1u << 24, 0,       0, 0, 0,
+                              0x654,      0xc0033700, 0x100500, 0x13000, 0, 1};
+  for (size_t i = 0; i < std::size(packets); ++i) {
+    store_dword(kRingPhysical + i * 4, packets[i]);
+  }
+  ring_doorbell(kDefaultComputeDoorbell, std::size(packets));
+  device_.drain_doorbell_inbox_for_test();
+  ASSERT_EQ(transport_.dword_at(kInterruptWritePointer), 64u);
+  EXPECT_EQ(transport_.dword_at(kInterruptRing), 0x0300b514u);
+  EXPECT_EQ(transport_.dword_at(kInterruptRing + 12), 0x1002au);
+  EXPECT_EQ(transport_.dword_at(kInterruptRing + 16), 0x654u);
+  EXPECT_EQ(transport_.dword_at(kInterruptRing + 32), 0x0300001bu);
+  EXPECT_EQ(transport_.dword_at(kInterruptRing + 44), 0x1002au);
+  EXPECT_EQ(transport_.dword_at(kInterruptRing + 48), 0x13u);
+  write_register_at(ih(3), 0);
+  device_.deliver_cp_interrupt_for_test(3, 0x655);
+  device_.drain_doorbell_inbox_for_test();
+  EXPECT_EQ(transport_.dword_at(kInterruptWritePointer), 64u);
 }
 
 TEST_F(GpuDeviceGfx950, KernelQueueRetiresSetResourcesAndUconfigOnTheSelectedPipe) {
@@ -2309,10 +2912,7 @@ TEST_F(GpuDeviceGfx950RelocatedNbif, BothKernelRingsFlushBeforeTrapAndWriteback)
                                             rocjitsu::amdgpu::VmAccessKind::Execute);
   ASSERT_TRUE(ring);
   EXPECT_EQ(ring.translation.gfx_pte_mtype, rocjitsu::amdgpu::GfxPteMtype::UC);
-  constexpr uint64_t ih = (0x10a0 + 0x80) * 4;
-  write_register_at(ih + 4, static_cast<uint32_t>(kInterruptRing >> 8));
-  write_register_at(ih + 0x18, static_cast<uint32_t>(kInterruptWritePointer));
-  write_register_at(ih, (1u << 28) | 0x20021);
+  program_ih();
   for (uint32_t engine : {0u, 1u}) {
     const auto reg = [engine](uint32_t offset) { return (0x1260 + engine * 0x600 + offset) * 4; };
     const uint32_t doorbell = 0x800 + engine * 8;
