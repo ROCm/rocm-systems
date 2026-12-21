@@ -8,10 +8,13 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/encodings.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/instruction_encoding.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/isa/operand.h"
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/cu/async_scoreboard.h"
@@ -20,6 +23,7 @@
 #include "rocjitsu/vm/amdgpu/cu/instruction_cache.h"
 #include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/memory_wait_scoreboard.h"
 #include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
@@ -35,6 +39,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -615,26 +620,37 @@ TEST(InstructionCacheTest, GrantedRangeTracksLineReplacementMaintenanceAndRevoca
   ASSERT_TRUE(access);
   ASSERT_TRUE(access->local_grant_view(kCodeBase, code.size()));
   InstructionCache cache;
+  std::array<uint32_t, InstructionCache::kFetchBytes / sizeof(uint32_t)> words{};
+  const auto match = [&] { return cache.matches_granted_window(*access, kCodeBase, words.data()); };
   const auto warm = [&](uint8_t expected) {
     for (unsigned i = 0; i < 3; ++i) {
       EXPECT_EQ(fetch_at(cache, *access)[0], expected);
       fetch_at(cache, *access, kCodeBase + InstructionCache::kLineSize - sizeof(uint32_t));
     }
+    std::memcpy(words.data(), &expected, sizeof(expected));
+    EXPECT_TRUE(match());
   };
   warm(0);
+  words.back() = 1;
+  EXPECT_FALSE(match());
+  words.back() = 0;
   code[0] = 1;
   warm(0);
   // A colliding virtual line, then a legacy fill, replace the same slot.
   fetch_at(cache, *access, kCodeBase + InstructionCache::kCacheBytes);
+  EXPECT_FALSE(match());
   warm(1);
   code[0] = 2;
   fetch_at(cache, memory, kCodeBase);
+  EXPECT_FALSE(match());
   warm(2);
   code[0] = 3;
   cache.invalidate_for_completion(access->cache_namespace());
+  EXPECT_FALSE(match());
   warm(3);
   code[0] = 4;
   generation->fetch_add(1);
+  EXPECT_FALSE(match());
   warm(4);
   code[0] = 5;
   {
@@ -642,8 +658,10 @@ TEST(InstructionCacheTest, GrantedRangeTracksLineReplacementMaintenanceAndRevoca
         amdgpu::DeviceCacheOperation::WritebackInvalidate);
     ASSERT_TRUE(maintenance.succeeded());
   }
+  EXPECT_FALSE(match());
   warm(5);
   ASSERT_TRUE(vm.invalidate(handle));
+  EXPECT_FALSE(match());
   std::array<uint8_t, InstructionCache::kFetchBytes> dst{};
   EXPECT_EQ(cache.fetch(*access, kCodeBase, dst.data()), amdgpu::VmAccessOutcome::Revoked);
   EXPECT_EQ(dst.front(), 0);
@@ -800,6 +818,313 @@ public:
 private:
   std::unique_ptr<rocjitsu::Decoder> decoder_;
 };
+
+TEST(InstructionCacheCuTest, LaterWaveOverflowEnablesObservationOfNextWave) {
+  namespace rdna3 = rocjitsu::rdna3;
+  class Observer final : public rocjitsu::ExecutionPlugin {
+  public:
+    Observer() : ExecutionPlugin("next_wave_observer") {}
+    bool observes_before_execute_instruction() const override { return true; }
+    void onAmdgpuBeforeExecuteInstruction(uint64_t pc, const rocjitsu::Instruction &,
+                                          amdgpu::Wavefront &wave) override {
+      EXPECT_EQ(pc, kCodeBase);
+      EXPECT_EQ(wave.pc, pc);
+      last = &wave;
+      ++calls;
+    }
+    amdgpu::Wavefront *last = nullptr;
+    unsigned calls = 0;
+  };
+  constexpr uint32_t vmid = 7;
+  constexpr uint32_t overflow = 1u << 3;
+  alignas(GpuMemory::PAGE_SIZE) std::array<uint8_t, GpuMemory::PAGE_SIZE> code{};
+  const auto multiply =
+      rdna3::build_vop2(rdna3::kVMulF32Vop2, {.src0 = 256, .vsrc1 = 0, .vdst = 1})[0];
+  const std::array<uint32_t, 4> window{multiply};
+  std::memcpy(code.data(), window.data(), sizeof(window));
+  rocjitsu::KfdProcess process(vmid);
+  GpuVm vm;
+  CuFixture fixture("adjacent_overflow", 4, false, rocjitsu::IsaFamily::Rdna4);
+  auto *cu = fixture.cu();
+  ASSERT_NE(cu, nullptr);
+  cu->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+  amdgpu::LegacyGpuVmAdapter adapter(vm, &fixture.memory());
+  const auto generation = std::make_shared<std::atomic<uint64_t>>(1);
+  const auto handle = register_granted_code(vmid, process, adapter, code, generation);
+  const auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  const auto snapshot = util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access);
+  cu->set_gpu_vm(&vm);
+  std::array<amdgpu::Wavefront *, 4> waves{};
+  for (unsigned i = 0; i < waves.size(); ++i) {
+    auto *wf = fixture.launch(1, i);
+    ASSERT_NE(wf, nullptr);
+    waves[i] = wf;
+    wf->set_dispatch_id(1);
+    wf->set_process_id(vmid);
+    wf->set_address_space(handle);
+    wf->set_vm_access(snapshot);
+    wf->set_exec(1);
+    wf->set_gfx12_trap_ctrl_raw(overflow);
+    cu->write_vgpr(wf->vgpr_alloc().base, 0, i == 2 ? 0x7f7fffffu : 0x40000000u);
+  }
+  auto plugins = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+  auto observer = std::make_unique<Observer>();
+  auto *observed = observer.get();
+  ASSERT_TRUE(plugins->add(std::move(observer)));
+  cu->set_trap_handler_resolver([&](const amdgpu::Wavefront &wf) {
+    EXPECT_EQ(&wf, waves[2]);
+    EXPECT_EQ(wf.pc, kCodeBase + 4);
+    cu->set_plugin_group(plugins);
+    return std::nullopt;
+  });
+
+  auto &cache = cu->instruction_cache();
+  fetch_at(cache, *access);
+  fetch_at(cache, *access);
+  ASSERT_TRUE(cache.matches_granted_window(*access, kCodeBase, window.data()));
+  ASSERT_TRUE(cu->step());
+  EXPECT_EQ(observed->calls, 1u);
+  EXPECT_EQ(observed->last, waves[3]);
+  for (unsigned i = 0; i < waves.size(); ++i) {
+    EXPECT_EQ(waves[i]->pc, kCodeBase + 4);
+    EXPECT_EQ(waves[i]->trace_inst_count_, 1u);
+    EXPECT_EQ(waves[i]->trapsts() & overflow, i == 2 ? overflow : 0u);
+    EXPECT_EQ(cu->read_vgpr(waves[i]->vgpr_alloc().base + 1, 0),
+              i == 2 ? 0x7f800000u : 0x40800000u);
+  }
+}
+
+TEST(InstructionCacheCuTest, GrantedWavesResolveLiveDelegatesAndHintObservers) {
+  class Observer final : public rocjitsu::ExecutionPlugin {
+  public:
+    Observer() : ExecutionPlugin("granted_delegates") {}
+    bool observes_after_execute_instruction() const override { return true; }
+    void onAmdgpuAfterExecuteInstruction(uint64_t pc, const rocjitsu::Instruction &inst,
+                                         amdgpu::Wavefront &wave) override {
+      EXPECT_EQ(wave.pc, pc);
+      seen.push_back(wave.wf_id());
+      if (pc == kCodeBase) {
+        source = const_cast<rocjitsu::Operand *>(inst.src_operand(0));
+      }
+      if (detach) {
+        detach->set_plugin_group(nullptr);
+      }
+    }
+    rocjitsu::Operand *source = nullptr;
+    amdgpu::ComputeUnitCore *detach = nullptr;
+    std::vector<uint32_t> seen;
+  };
+  class Source final : public rocjitsu::Operand {
+  public:
+    Source(amdgpu::ComputeUnitCore &cu, std::shared_ptr<rocjitsu::ExecutionPluginGroup> group)
+        : Operand(32, 0), cu_(cu), group_(std::move(group)) {}
+    bool execution_backend_available() const override { return true; }
+    uint32_t read_scalar(const amdgpu::Wavefront &wave) const override {
+      if (wave.wf_id() == 1) {
+        cu_.set_plugin_group(group_);
+      }
+      return 41 + wave.wf_id();
+    }
+
+  private:
+    amdgpu::ComputeUnitCore &cu_;
+    std::shared_ptr<rocjitsu::ExecutionPluginGroup> group_;
+  };
+  namespace cdna5 = rocjitsu::cdna5;
+  constexpr uint32_t vmid = 7;
+  alignas(GpuMemory::PAGE_SIZE) std::array<uint8_t, GpuMemory::PAGE_SIZE> code{};
+  const std::array<uint32_t, 4> words{
+      cdna5::build_sop2(cdna5::kSAddCoI32Sop2, {.ssrc0 = 0, .ssrc1 = 129, .sdst = 0})[0],
+      cdna5::build_sopp(cdna5::kSDelayAluSopp)[0], cdna5::build_sopp(cdna5::kSWaitAluSopp)[0]};
+  std::memcpy(code.data(), words.data(), sizeof(words));
+  rocjitsu::KfdProcess process(vmid);
+  GpuVm vm;
+  CuFixture fixture("granted_delegates", 2, false, rocjitsu::IsaFamily::Cdna5);
+  auto *cu = fixture.cu();
+  ASSERT_NE(cu, nullptr);
+  amdgpu::LegacyGpuVmAdapter adapter(vm, &fixture.memory());
+  const auto handle = register_granted_code(vmid, process, adapter, code,
+                                            std::make_shared<std::atomic<uint64_t>>(1));
+  const auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  cu->set_gpu_vm(&vm);
+  const auto snapshot = util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access);
+  const std::array waves{fixture.launch(1, 0), fixture.launch(1, 1)};
+  for (auto *wave : waves) {
+    ASSERT_NE(wave, nullptr);
+    wave->set_process_id(vmid);
+    wave->set_address_space(handle);
+    wave->set_vm_access(snapshot);
+  }
+  auto plugins = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+  auto observer = std::make_unique<Observer>();
+  auto *observed = observer.get();
+  ASSERT_TRUE(plugins->add(std::move(observer)));
+  const auto issue = [&](uint64_t pc) {
+    observed->seen.clear();
+    for (auto *wave : waves) {
+      wave->pc = pc;
+    }
+    ASSERT_TRUE(cu->step());
+    for (auto *wave : waves) {
+      EXPECT_EQ(wave->pc, pc + 4);
+    }
+  };
+
+  // Warm the granted decode and bind its first source. Only the second
+  // wave's read installs an observer for that same instruction.
+  cu->set_plugin_group(plugins);
+  issue(kCodeBase);
+  ASSERT_NE(observed->source, nullptr);
+  ASSERT_TRUE(cu->instruction_cache().matches_granted_window(*access, kCodeBase, words.data()));
+  cu->set_plugin_group(nullptr);
+  {
+    Source source(*cu, plugins);
+    rocjitsu::ScopedOperandDelegate binding(*observed->source, &source);
+    issue(kCodeBase);
+  }
+  EXPECT_EQ(observed->seen, std::vector<uint32_t>{1});
+  EXPECT_EQ(fixture.read_s0(*waves[0]), 42u);
+  EXPECT_EQ(fixture.read_s0(*waves[1]), 43u);
+
+  // Removing an observer on the first wave must restore the ordinary
+  // unobserved hint policy for the second, including pending requests.
+  for (auto pc : {kCodeBase + 4, kCodeBase + 8}) {
+    cu->set_plugin_group(nullptr);
+    waves[1]->request_plugin_after_execute();
+    issue(pc);
+    const bool pending = waves[1]->take_plugin_after_execute();
+
+    cu->set_plugin_group(plugins);
+    observed->detach = nullptr;
+    issue(pc);
+    ASSERT_EQ(observed->seen, (std::vector<uint32_t>{0, 1}));
+    observed->detach = cu;
+    waves[1]->request_plugin_after_execute();
+    issue(pc);
+    EXPECT_EQ(observed->seen, std::vector<uint32_t>{0});
+    EXPECT_EQ(waves[1]->take_plugin_after_execute(), pending);
+  }
+}
+
+TEST(InstructionCacheCuTest, AdjacentGrantedWavesKeepIndependentRegistersAndWaitState) {
+  namespace cdna5 = rocjitsu::cdna5;
+  constexpr uint32_t vmid = 7;
+  alignas(GpuMemory::PAGE_SIZE) std::array<uint8_t, GpuMemory::PAGE_SIZE> code{};
+  const std::array<uint32_t, 4> words{
+      cdna5::build_sop2(cdna5::kSAddCoU32Sop2, {.ssrc0 = 0, .ssrc1 = 255, .sdst = 0})[0], 11u,
+      cdna5::build_sopp(cdna5::kSCbranchScc1Sopp, {.simm16 = 1})[0],
+      cdna5::build_sopp(cdna5::kSWaitDscntSopp, {.simm16 = 1})[0]};
+  std::memcpy(code.data(), words.data(), sizeof(words));
+  alignas(GpuMemory::PAGE_SIZE) auto other_code = code;
+  const uint32_t literal = 17;
+  std::memcpy(other_code.data() + sizeof(uint32_t), &literal, sizeof(literal));
+  rocjitsu::KfdProcess other(vmid + 1);
+  rocjitsu::KfdProcess process(vmid);
+  GpuVm vm;
+  CuFixture fixture("adjacent_issue", 4, false, rocjitsu::IsaFamily::Cdna5);
+  auto *cu = fixture.cu();
+  ASSERT_NE(cu, nullptr);
+  amdgpu::LegacyGpuVmAdapter adapter(vm, &fixture.memory());
+  const auto generation = std::make_shared<std::atomic<uint64_t>>(1);
+  const auto handle = register_granted_code(vmid, process, adapter, code, generation);
+  const auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  const auto snapshot = util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access);
+  cu->set_gpu_vm(&vm);
+  std::array<amdgpu::Wavefront *, 4> waves{};
+  for (unsigned i = 0; i < waves.size(); ++i) {
+    auto *wave = fixture.launch(1, i);
+    ASSERT_NE(wave, nullptr);
+    waves[i] = wave;
+    wave->set_dispatch_id(1);
+    wave->set_process_id(vmid);
+    wave->set_address_space(handle);
+    wave->set_vm_access(snapshot);
+    cu->write_sgpr(wave->sgpr_alloc().base, i == 1 ? UINT32_MAX : i);
+  }
+
+  auto &cache = cu->instruction_cache();
+  fetch_at(cache, *access);
+  fetch_at(cache, *access);
+  ASSERT_TRUE(cache.matches_granted_window(*access, kCodeBase, words.data()));
+
+  // Only the third wave has a pending write to SCC.
+  auto &pending = waves[2]->ensure_memory_wait_scoreboard();
+  constexpr auto km = amdgpu::WaitCounterKind::Km;
+  pending.add(
+      {pending.issue(km, true), kCodeBase - 8, ~0ull, {rocjitsu::RegClass::SCC, 0, 1}, km, 0xf});
+  ASSERT_TRUE(cu->step());
+  EXPECT_EQ(cu->memory_wait_diagnostic_count(), 1u);
+  for (unsigned i = 0; i < waves.size(); ++i) {
+    ASSERT_EQ(waves[i]->pc, kCodeBase + 8);
+    EXPECT_EQ(waves[i]->trace_inst_count_, 1u);
+    EXPECT_EQ(fixture.read_s0(*waves[i]), i == 1 ? 10u : i + 11u);
+    EXPECT_EQ(waves[i]->read_scc(), i == 1);
+  }
+  pending.clear();
+  // The second wave is suspended on the repeated primary hit.
+  for (auto *wave : waves) {
+    wave->pc = kCodeBase;
+  }
+  waves[1]->set_runtime_suspended(true);
+  ASSERT_TRUE(cu->step());
+  for (unsigned i = 0; i < waves.size(); ++i) {
+    EXPECT_EQ(waves[i]->pc, i == 1 ? kCodeBase : kCodeBase + 8);
+    EXPECT_EQ(fixture.read_s0(*waves[i]), i == 1 ? 10u : i + 22u);
+  }
+  waves[1]->set_runtime_suspended(false);
+
+  // Relative branches share the decode, but each one must drain its own
+  // replay sources before reading the issuing wave's condition.
+  for (unsigned i = 0; i < waves.size(); ++i) {
+    waves[i]->pc = kCodeBase + 8;
+    waves[i]->write_scc(i == 2);
+  }
+  constexpr auto x = amdgpu::WaitCounterKind::X;
+  pending.add({pending.issue(x, true), kCodeBase, ~0ull, {rocjitsu::RegClass::SCC, 0, 1}, x, 0xf});
+  ASSERT_TRUE(cu->step());
+  EXPECT_EQ(pending.outstanding(x), 0u);
+  EXPECT_EQ(cu->memory_wait_diagnostic_count(), 1u);
+  for (unsigned i = 0; i < waves.size(); ++i) {
+    EXPECT_EQ(waves[i]->pc, kCodeBase + (i == 2 ? 16 : 12));
+  }
+
+  // The same wait retires one logical event and parks only the third
+  // wave. The last slot must still issue in the same step.
+  waves[2]->pc = kCodeBase + 12;
+  constexpr auto ds = amdgpu::WaitCounterKind::Ds;
+  pending.issue(ds);
+  pending.issue(ds);
+  waves[2]->wait_counters().dscnt = 2;
+  ASSERT_TRUE(cu->step());
+  EXPECT_EQ(pending.outstanding(ds), 1u);
+  for (unsigned i = 0; i < waves.size(); ++i) {
+    EXPECT_EQ(waves[i]->pc, kCodeBase + 16);
+    EXPECT_EQ(waves[i]->state(), i == 2 ? amdgpu::WfState::WAITCNT : amdgpu::WfState::RUNNING);
+  }
+  waves[2]->wait_counters().dscnt = 0;
+  pending.clear();
+
+  // The same PC can name different code in the next slot.
+  const auto other_handle = register_granted_code(vmid + 1, other, adapter, other_code, generation);
+  const auto other_access = vm.snapshot_pinned(other_handle);
+  ASSERT_TRUE(other_access);
+  auto &second = *waves[1];
+  second.set_process_id(vmid + 1);
+  second.set_address_space(other_handle);
+  second.set_vm_access(util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*other_access));
+  for (auto *wave : waves) {
+    wave->pc = kCodeBase;
+    cu->write_sgpr(wave->sgpr_alloc().base, 0);
+  }
+  ASSERT_TRUE(cu->step());
+  for (auto *wave : waves) {
+    EXPECT_EQ(wave->pc, kCodeBase + 8);
+    EXPECT_EQ(fixture.read_s0(*wave), wave == &second ? literal : 11u);
+  }
+}
 
 TEST(DecodedInstructionCacheCuTest, AluHintsIssueIndividuallyAndPreserveMemoryDependencies) {
   using rocjitsu::IsaFamily;
@@ -1033,6 +1358,1099 @@ public:
   std::vector<const rocjitsu::Instruction *> seen;
 };
 
+TEST(DecodedInstructionCacheCuTest, RetainedScalarLoadsKeepEachWavesAddressAndRetry) {
+  using amdgpu::WaitCounterKind;
+  using rocjitsu::IsaFamily;
+  namespace cdna5 = rocjitsu::cdna5;
+  namespace rdna3 = rocjitsu::rdna3;
+  constexpr uint32_t vmid = 7;
+  constexpr auto values = std::array<uint32_t, 12>{2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37};
+  for (auto family : {IsaFamily::Rdna3, IsaFamily::Rdna3_5, IsaFamily::Rdna4, IsaFamily::Cdna5}) {
+    SCOPED_TRACE(static_cast<unsigned>(family));
+    const bool split = family == IsaFamily::Rdna4 || family == IsaFamily::Cdna5;
+    const auto counter = split ? WaitCounterKind::Km : WaitCounterKind::Ds;
+    const auto load = split ? cdna5::build_smem(cdna5::kSLoadB64Smem, {.sdata = 4, .soffset = 2})
+                            : rdna3::build_smem(rdna3::kSLoadB64Smem, {.sdata = 4, .soffset = 2});
+    alignas(GpuMemory::PAGE_SIZE) std::array<uint8_t, GpuMemory::PAGE_SIZE> code{};
+    std::memcpy(code.data(), load.data(), sizeof(load));
+    std::memcpy(code.data() + 64, values.data(), sizeof(values));
+    rocjitsu::KfdProcess process(vmid);
+    GpuVm vm;
+    CuFixture fixture("retained_scalar", 2, false, family);
+    auto *cu = fixture.cu();
+    ASSERT_NE(cu, nullptr);
+    amdgpu::LegacyGpuVmAdapter adapter(vm, &fixture.memory());
+    const auto handle = register_granted_code(vmid, process, adapter, code,
+                                              std::make_shared<std::atomic<uint64_t>>(1));
+    const auto access = vm.snapshot_pinned(handle);
+    ASSERT_TRUE(access);
+    const auto snapshot = util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access);
+    cu->l2()->set_gpu_vm(&vm);
+    cu->set_gpu_vm(&vm);
+    const std::array waves{fixture.launch(1, 0), fixture.launch(1, 1)};
+    for (auto *wave : waves) {
+      ASSERT_NE(wave, nullptr);
+      wave->set_dispatch_id(1);
+      wave->set_process_id(vmid);
+      wave->set_address_space(handle);
+      wave->set_vm_access(snapshot);
+      wave->set_exec_raw(0);
+      wave->set_mode_raw(wave->mode_raw() | amdgpu::Wavefront::VSKIP_BIT);
+      cu->write_sgpr(wave->sgpr_alloc().base, kCodeBase + 64);
+      cu->write_sgpr(wave->sgpr_alloc().base + 1, 0);
+    }
+    // Warm the decode, introduce a pending offset only on the second wave,
+    // then defer the first wave's load while the second wave completes.
+    for (unsigned pass = 0; pass < 3; ++pass) {
+      for (unsigned slot = 0; slot < waves.size(); ++slot) {
+        auto &wf = *waves[slot];
+        wf.pc = kCodeBase;
+        cu->write_sgpr(wf.sgpr_alloc().base + 2, 16 * pass + 8 * slot);
+      }
+      if (pass == 1) {
+        auto &pending = waves[1]->ensure_memory_wait_scoreboard();
+        pending.add({pending.issue(counter, true),
+                     kCodeBase - 8,
+                     UINT64_MAX,
+                     {rocjitsu::RegClass::SGPR, 2, 1},
+                     counter,
+                     0xf});
+      } else if (pass == 2) {
+        cu->set_memory_ingress_handler(
+            [](uint32_t, const amdgpu::GpuVmAccess &,
+               std::span<const amdgpu::MemoryIngressSpan> spans) -> amdgpu::MemoryIngressAdmission {
+              if (!spans.empty() && spans.front().address == kCodeBase + 96) {
+                return {.outcome = amdgpu::VmAccessOutcome::Unavailable, .permit = {}};
+              }
+              return {};
+            });
+      }
+      ASSERT_TRUE(cu->step());
+      if (pass == 2) {
+        ASSERT_EQ(waves[0]->state(), amdgpu::WfState::VM_RETRY);
+        EXPECT_EQ(cu->read_sgpr(waves[0]->sgpr_alloc().base + 4), values[4]);
+        EXPECT_EQ(cu->read_sgpr(waves[1]->sgpr_alloc().base + 4), values[10]);
+        cu->set_memory_ingress_handler({});
+        waves[0]->set_runtime_suspended(true);
+        cu->retry_paused_queue_memory(vmid, waves[0]->queue_id());
+        waves[0]->set_runtime_suspended(false);
+      }
+      EXPECT_EQ(cu->memory_wait_diagnostic_count(), pass ? 1u : 0u);
+      for (unsigned slot = 0; slot < waves.size(); ++slot) {
+        auto &wf = *waves[slot];
+        EXPECT_EQ(wf.pc, kCodeBase + sizeof(load));
+        EXPECT_EQ(wf.trace_inst_count_, pass + 1);
+        EXPECT_TRUE(wf.wait_counters().empty());
+        for (unsigned word = 0; word < 2; ++word) {
+          EXPECT_EQ(cu->read_sgpr(wf.sgpr_alloc().base + 4 + word),
+                    values[4 * pass + 2 * slot + word]);
+        }
+        auto &state = wf.ensure_memory_wait_scoreboard();
+        EXPECT_EQ(state.outstanding(counter), pass == 1 && slot == 1 ? 3u : 2u);
+        state.wait(counter, 0);
+        EXPECT_TRUE(state.empty());
+      }
+    }
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, RetainedLdsLoadsRecheckAddressesMasksAndDependencies) {
+  using amdgpu::WaitCounterKind;
+  using rocjitsu::IsaFamily;
+  namespace cdna5 = rocjitsu::cdna5;
+  namespace rdna3 = rocjitsu::rdna3;
+  constexpr uint32_t process_id = 7;
+  constexpr auto single = cdna5::build_vds(cdna5::kDsLoadB128Vds, {.addr = 1, .vdst = 4});
+  static_assert(single == rdna3::build_ds(rdna3::kDsLoadB128Ds, {.addr = 1, .vdst = 4}));
+  // Read the same four dwords in two adjacent payloads.
+  constexpr auto pair =
+      cdna5::build_vds(cdna5::kDsLoad2addrB64Vds, {.offset1 = 1, .addr = 1, .vdst = 4});
+
+  class Listener final : public amdgpu::ComputeUnitCore::RoutedMemoryListener {
+  public:
+    void memory_routed(const amdgpu::MemoryAccessObservation &access, const rocjitsu::Instruction &,
+                       const amdgpu::Wavefront &wave) override {
+      EXPECT_EQ(access.route, amdgpu::MemoryRoute::LOCAL);
+      EXPECT_EQ(access.request_lane_mask, wave.exec());
+      slots.push_back(wave.wf_id());
+      if (group) {
+        cu->set_plugin_group(std::move(group));
+      }
+    }
+    amdgpu::ComputeUnitCore *cu = nullptr;
+    std::shared_ptr<rocjitsu::ExecutionPluginGroup> group;
+    std::vector<uint32_t> slots;
+  };
+
+  for (const auto &[family, words] :
+       {std::pair{IsaFamily::Rdna3, single}, std::pair{IsaFamily::Rdna3_5, single},
+        std::pair{IsaFamily::Rdna4, single}, std::pair{IsaFamily::Cdna5, single},
+        std::pair{IsaFamily::Cdna5, pair}}) {
+    SCOPED_TRACE(words[0]);
+    SCOPED_TRACE(static_cast<unsigned>(family));
+    alignas(GpuMemory::PAGE_SIZE) std::array<uint8_t, GpuMemory::PAGE_SIZE> code{};
+    std::memcpy(code.data(), words.data(), sizeof(words));
+    rocjitsu::KfdProcess process(process_id);
+    GpuVm vm;
+    Listener listener;
+    CuFixture fixture("retained_lds", 2, false, family);
+    auto *cu = fixture.cu();
+    ASSERT_NE(cu, nullptr);
+    amdgpu::LegacyGpuVmAdapter adapter(vm, &fixture.memory());
+    const auto handle = register_granted_code(process_id, process, adapter, code,
+                                              std::make_shared<std::atomic<uint64_t>>(1));
+    const auto access = vm.snapshot_pinned(handle);
+    ASSERT_TRUE(access);
+    const auto snapshot = util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access);
+    cu->set_gpu_vm(&vm);
+    const std::array waves{fixture.launch(1, 0), fixture.launch(1, 1)};
+    for (auto *wave : waves) {
+      ASSERT_NE(wave, nullptr);
+      ASSERT_LT(wave->wf_id(), waves.size());
+      wave->set_dispatch_id(1);
+      wave->set_process_id(process_id);
+      wave->set_address_space(handle);
+      wave->set_vm_access(snapshot);
+      wave->set_lds_base(wave->wf_id() * 256);
+      wave->set_lds_size(256);
+    }
+
+    listener.cu = cu;
+    listener.group = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+    auto observer = std::make_unique<DecodeObserver>();
+    const auto *installed = observer.get();
+    ASSERT_TRUE(listener.group->add(std::move(observer)));
+
+    // Reuse the load with different sources, then mask both waves. On the
+    // last pass a routing callback installs an observer for the next issue.
+    constexpr unsigned masks[][2] = {{1, 2}, {2, 1}, {0, 0}, {3, 2}};
+    for (unsigned pass = 0; pass < std::size(masks); ++pass) {
+      SCOPED_TRACE(pass);
+      if (pass == 3) {
+        cu->set_routed_memory_listener(&listener);
+      }
+      for (auto *wave : waves) {
+        wave->pc = kCodeBase;
+        const unsigned slot = wave->wf_id();
+        wave->set_exec(masks[pass][slot]);
+        const auto base = wave->vgpr_alloc().base;
+        for (unsigned lane = 0; lane < 2; ++lane) {
+          const unsigned offset = 64 * pass + 16 * (lane + slot);
+          cu->write_vgpr(base + 1, lane, offset);
+          for (unsigned word = 0; word < 4; ++word) {
+            const unsigned address = wave->lds_base() + offset + 4 * word;
+            wave->lds().write32(address, address);
+            cu->write_vgpr(base + 4 + word, lane, 0xdeadbeefu);
+          }
+        }
+      }
+      if (pass == 1) {
+        auto &pending = waves[1]->ensure_memory_wait_scoreboard();
+        constexpr auto load = WaitCounterKind::Load;
+        pending.add(
+            {pending.issue(load), kCodeBase - 8, 1, {rocjitsu::RegClass::VGPR, 1, 1}, load, 0xf});
+      }
+      ASSERT_TRUE(cu->step());
+      EXPECT_EQ(cu->memory_wait_diagnostic_count(), pass ? 1u : 0u);
+      for (auto *wave : waves) {
+        ASSERT_EQ(wave->pc, kCodeBase + sizeof(words));
+        EXPECT_EQ(wave->trace_inst_count_, pass + 1);
+        EXPECT_TRUE(wave->wait_counters().empty());
+        auto &state = wave->ensure_memory_wait_scoreboard();
+        // The masked issue advances an occupied FIFO and leaves an empty one empty.
+        const unsigned count = pass == 2 ? (wave == waves[0] ? 2u : 0u) : 1u;
+        EXPECT_EQ(state.outstanding(WaitCounterKind::Ds), count);
+        for (unsigned lane = 0; lane < 2; ++lane) {
+          const unsigned offset = 64 * pass + 16 * (lane + wave->wf_id());
+          for (unsigned word = 0; word < 4; ++word) {
+            const unsigned expected =
+                wave->exec() & (1u << lane) ? wave->lds_base() + offset + 4 * word : 0xdeadbeefu;
+            EXPECT_EQ(cu->read_vgpr(wave->vgpr_alloc().base + 4 + word, lane), expected);
+          }
+        }
+        if (pass != 1 || wave != waves[0]) {
+          state.clear();
+        }
+      }
+    }
+    EXPECT_EQ(listener.slots, (std::vector<uint32_t>{0, 1}));
+    EXPECT_EQ(installed->seen.size(), 1u);
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, RetainedGlobalLoadsRecheckSourcesAndRetryOnlyOneWave) {
+  using amdgpu::WaitCounterKind;
+  using rocjitsu::IsaFamily;
+  namespace cdna5 = rocjitsu::cdna5;
+  namespace rdna3 = rocjitsu::rdna3;
+  constexpr uint32_t vmid = 7;
+  constexpr auto gfx11 = rdna3::build_flat(rdna3::kGlobalLoadAddtidB32Flat, {.seg = 2, .vdst = 4});
+  constexpr auto gfx12 =
+      cdna5::build_vglobal(cdna5::kGlobalLoadU16Vglobal, {.vdst = 4, .vaddr = 1});
+  for (auto family : {IsaFamily::Rdna3, IsaFamily::Rdna3_5, IsaFamily::Rdna4, IsaFamily::Cdna5}) {
+    SCOPED_TRACE(static_cast<unsigned>(family));
+    const bool narrow = family == IsaFamily::Rdna4 || family == IsaFamily::Cdna5;
+    const auto words = narrow ? std::span<const uint32_t>(gfx12) : std::span<const uint32_t>(gfx11);
+    alignas(GpuMemory::PAGE_SIZE) std::array<uint8_t, GpuMemory::PAGE_SIZE> code{};
+    std::memcpy(code.data(), words.data(), words.size_bytes());
+    for (unsigned i = 0; i < 12; ++i) {
+      const uint32_t payload = 0x1234fed0u + i;
+      std::memcpy(code.data() + 64 + 4 * i, &payload, sizeof(payload));
+    }
+    rocjitsu::KfdProcess process(vmid);
+    GpuVm vm;
+    CuFixture fixture("retained_global", 2, false, family);
+    auto *cu = fixture.cu();
+    ASSERT_NE(cu, nullptr);
+    amdgpu::LegacyGpuVmAdapter adapter(vm, &fixture.memory());
+    const auto handle = register_granted_code(vmid, process, adapter, code,
+                                              std::make_shared<std::atomic<uint64_t>>(1));
+    const auto access = vm.snapshot_pinned(handle);
+    ASSERT_TRUE(access);
+    const auto snapshot = util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access);
+    cu->l2()->set_gpu_vm(&vm);
+    cu->set_gpu_vm(&vm);
+    const std::array waves{fixture.launch(1, 0), fixture.launch(1, 1)};
+    for (auto *wave : waves) {
+      ASSERT_NE(wave, nullptr);
+      wave->set_dispatch_id(1);
+      wave->set_process_id(vmid);
+      wave->set_address_space(handle);
+      wave->set_vm_access(snapshot);
+      cu->write_sgpr(wave->sgpr_alloc().base + 1, 0);
+    }
+    constexpr uint32_t untouched = 0xdeadbeefu;
+    constexpr unsigned masks[][2] = {{1, 2}, {2, 1}, {3, 3}};
+    for (unsigned pass = 0; pass < std::size(masks); ++pass) {
+      SCOPED_TRACE(pass);
+      for (unsigned slot = 0; slot < waves.size(); ++slot) {
+        auto &wf = *waves[slot];
+        wf.pc = kCodeBase;
+        wf.set_exec(masks[pass][slot]);
+        cu->write_sgpr(wf.sgpr_alloc().base, kCodeBase + 64 + 16 * pass + 8 * slot);
+        for (unsigned lane = 0; lane < 2; ++lane) {
+          cu->write_vgpr(wf.vgpr_alloc().base + 1, lane, 4 * (lane ^ slot));
+          cu->write_vgpr(wf.vgpr_alloc().base + 4, lane, untouched);
+        }
+      }
+      if (pass == 1) {
+        auto &pending = waves[1]->ensure_memory_wait_scoreboard();
+        constexpr auto counter = WaitCounterKind::Ds;
+        pending.add({pending.issue(counter),
+                     kCodeBase - 8,
+                     UINT64_MAX,
+                     {rocjitsu::RegClass::SGPR, 0, 1},
+                     counter,
+                     0xf});
+      } else if (pass == 2) {
+        cu->set_memory_ingress_handler(
+            [](uint32_t, const amdgpu::GpuVmAccess &,
+               std::span<const amdgpu::MemoryIngressSpan> spans) -> amdgpu::MemoryIngressAdmission {
+              if (!spans.empty() && spans.front().address == kCodeBase + 96) {
+                return {.outcome = amdgpu::VmAccessOutcome::Unavailable, .permit = {}};
+              }
+              return {};
+            });
+      }
+      ASSERT_TRUE(cu->step());
+      if (pass == 2) {
+        // One pipeline owns the first issue. The second wave must still
+        // complete at the same PC using its own addresses and payload.
+        ASSERT_EQ(waves[0]->state(), amdgpu::WfState::VM_RETRY);
+        EXPECT_EQ(cu->read_vgpr(waves[0]->vgpr_alloc().base + 4, 0), untouched);
+        EXPECT_NE(cu->read_vgpr(waves[1]->vgpr_alloc().base + 4, 0), untouched);
+        cu->set_memory_ingress_handler({});
+        waves[0]->set_runtime_suspended(true);
+        cu->retry_paused_queue_memory(vmid, waves[0]->queue_id());
+        waves[0]->set_runtime_suspended(false);
+      }
+      EXPECT_EQ(cu->memory_wait_diagnostic_count(), pass ? 1u : 0u);
+      for (unsigned slot = 0; slot < waves.size(); ++slot) {
+        auto &wf = *waves[slot];
+        EXPECT_EQ(wf.pc, kCodeBase + words.size_bytes());
+        EXPECT_EQ(wf.trace_inst_count_, pass + 1);
+        EXPECT_TRUE(wf.wait_counters().empty());
+        for (unsigned lane = 0; lane < 2; ++lane) {
+          const auto index = 4 * pass + 2 * slot + (narrow ? (lane ^ slot) : lane);
+          const uint32_t payload = (narrow ? 0xfed0u : 0x1234fed0u) + index;
+          EXPECT_EQ(cu->read_vgpr(wf.vgpr_alloc().base + 4, lane),
+                    masks[pass][slot] & (1u << lane) ? payload : untouched);
+        }
+        auto &state = wf.ensure_memory_wait_scoreboard();
+        EXPECT_EQ(state.outstanding(WaitCounterKind::Load), 1u);
+        state.clear();
+      }
+    }
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, RetainedGfx1250ArithmeticChecksCurrentWaitAndExceptionState) {
+  namespace cdna5 = rocjitsu::cdna5;
+  GpuVm vm;
+  CuFixture fixture("retained_arithmetic", 1, false, rocjitsu::IsaFamily::Cdna5);
+  auto *cu = fixture.cu();
+  ASSERT_NE(cu, nullptr);
+  auto backing = std::make_shared<ExecutableAddressSpace>(0);
+  backing->write_program(
+      std::array{cdna5::build_sop2(cdna5::kSMulI32Sop2, {.ssrc0 = 0, .ssrc1 = 1, .sdst = 2})[0],
+                 cdna5::build_vop2(cdna5::kVMulF32Vop2, {.src0 = 256, .vsrc1 = 0, .vdst = 1})[0]});
+  const auto handle = vm.register_translated(7, backing, backing);
+  ASSERT_TRUE(handle);
+  const auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  cu->set_gpu_vm(&vm);
+  cu->set_functional_quantum(1);
+  auto *wf = fixture.launch(1, 0);
+  ASSERT_NE(wf, nullptr);
+  wf->set_process_id(7);
+  wf->set_address_space(handle);
+  wf->set_vm_access(util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access));
+  wf->set_exec(1);
+  const uint32_t sgpr = wf->sgpr_alloc().base;
+  const uint32_t vgpr = wf->vgpr_alloc().base;
+  cu->write_sgpr(sgpr, 6);
+  cu->write_sgpr(sgpr + 1, 7);
+  cu->write_vgpr(vgpr, 0, 0x40000000u); // 2.0f
+  cu->write_vgpr(vgpr + 1, 1, 0xdeadbeefu);
+
+  unsigned traps = 0;
+  cu->set_alu_exception_handler([&](amdgpu::Wavefront &, bool) {
+    ++traps;
+    return false;
+  });
+  const auto effect = std::make_shared<std::atomic_bool>(false);
+  wf->set_execution_effect_guard(effect);
+  constexpr uint32_t overflow = 1u << 3;
+  for (bool repeat : {false, true}) {
+    wf->pc = kCodeBase;
+    wf->set_gfx12_trap_ctrl_raw(repeat ? overflow : 0);
+    if (repeat) {
+      using amdgpu::WaitCounterKind;
+      auto &state = wf->ensure_memory_wait_scoreboard();
+      state.add({state.issue(WaitCounterKind::Km),
+                 kCodeBase - 8,
+                 ~0ull,
+                 {rocjitsu::RegClass::SGPR, 0, 1},
+                 WaitCounterKind::Km,
+                 0xf});
+      state.add({state.issue(WaitCounterKind::Load),
+                 kCodeBase - 4,
+                 1,
+                 {rocjitsu::RegClass::VGPR, 1, 1},
+                 WaitCounterKind::Load,
+                 0xf});
+      cu->write_sgpr(sgpr + 1, 8);
+      cu->write_vgpr(vgpr, 0, 0x40400000u); // 3.0f
+    }
+    ASSERT_EQ(cu->run_quantum().iterations, 1u);
+    EXPECT_TRUE(effect->load());
+    EXPECT_EQ(cu->read_sgpr(sgpr + 2), repeat ? 48u : 42u);
+    EXPECT_EQ(cu->memory_wait_diagnostic_count(), repeat ? 1u : 0u);
+    // Sticky causes survive, but only new causes can trigger a trap.
+    wf->set_trapsts(overflow);
+    wf->raise_alu_causes(overflow);
+    ASSERT_EQ(cu->run_quantum().iterations, 1u);
+    EXPECT_EQ(cu->memory_wait_diagnostic_count(), repeat ? 2u : 0u);
+    EXPECT_EQ(wf->pc, kCodeBase + 8);
+    EXPECT_EQ(cu->read_vgpr(vgpr + 1, 0), repeat ? 0x41100000u : 0x40800000u);
+    EXPECT_EQ(cu->read_vgpr(vgpr + 1, 1), 0xdeadbeefu);
+    EXPECT_NE(wf->trapsts() & overflow, 0u);
+    EXPECT_EQ(wf->pending_alu_causes(), 0u);
+    EXPECT_EQ(traps, 0u);
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, RetainedStatusReadUsesTheCurrentAfterExecuteObserver) {
+  class Observer final : public rocjitsu::ExecutionPlugin {
+  public:
+    Observer() : ExecutionPlugin("status_observer") {}
+    bool observes_before_execute_instruction() const override { return true; }
+    bool observes_after_execute_instruction() const override { return true; }
+    void onAmdgpuBeforeExecuteInstruction(uint64_t, const rocjitsu::Instruction &,
+                                          amdgpu::Wavefront &wave) override {
+      EXPECT_EQ(wave.wf_id(), 2u);
+      ++before;
+    }
+    void onAmdgpuAfterExecuteInstruction(uint64_t pc, const rocjitsu::Instruction &inst,
+                                         amdgpu::Wavefront &wave) override {
+      EXPECT_EQ(pc, kCodeBase);
+      EXPECT_EQ(wave.pc, pc);
+      EXPECT_EQ(wave.wf_id(), 1u + after % 2);
+      EXPECT_EQ(inst.amdgpu_operation(), amdgpu::Operation::S_GETREG_B32);
+      if (wave.wf_id() == 1) {
+        wave.set_state(amdgpu::WfState::PARAM_WAIT);
+      }
+      ++after;
+    }
+    unsigned before = 0;
+    unsigned after = 0;
+  };
+  constexpr uint32_t vmid = 7;
+  alignas(GpuMemory::PAGE_SIZE) std::array<uint8_t, GpuMemory::PAGE_SIZE> code{};
+  // STATUS.TRAP_EN comes from the configured trap handler.
+  const std::array<uint32_t, 4> window{rocjitsu::cdna5::build_sopk(
+      rocjitsu::cdna5::kSGetregB32Sopk, {.simm16 = 2 | (6 << 6), .sdst = 0})[0]};
+  std::memcpy(code.data(), window.data(), sizeof(window));
+  rocjitsu::KfdProcess process(vmid);
+  GpuVm vm;
+  CuFixture fixture("retained_status", 3, false, rocjitsu::IsaFamily::Rdna4);
+  auto *cu = fixture.cu();
+  ASSERT_NE(cu, nullptr);
+  amdgpu::LegacyGpuVmAdapter adapter(vm, &fixture.memory());
+  const auto generation = std::make_shared<std::atomic<uint64_t>>(1);
+  const auto handle = register_granted_code(vmid, process, adapter, code, generation);
+  const auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  const auto snapshot = util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access);
+  cu->set_gpu_vm(&vm);
+  std::array<amdgpu::Wavefront *, 3> waves{};
+  for (unsigned i = 0; i < waves.size(); ++i) {
+    auto *wave = fixture.launch(1, i);
+    ASSERT_NE(wave, nullptr);
+    waves[i] = wave;
+    wave->set_process_id(vmid);
+    wave->set_address_space(handle);
+    wave->set_vm_access(snapshot);
+  }
+  auto &cache = cu->instruction_cache();
+  fetch_at(cache, *access);
+  fetch_at(cache, *access);
+  ASSERT_TRUE(cache.matches_granted_window(*access, kCodeBase, window.data()));
+  auto plugins = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+  auto observer = std::make_unique<Observer>();
+  auto *observed = observer.get();
+  ASSERT_TRUE(plugins->add(std::move(observer)));
+  cu->set_trap_handler_resolver([cu, plugins](const amdgpu::Wavefront &wave) {
+    if (wave.wf_id() == 1) {
+      cu->set_plugin_group(plugins);
+    }
+    return std::nullopt;
+  });
+
+  cu->set_functional_quantum(2);
+  for (unsigned pass = 1; pass <= 2; ++pass) {
+    cu->set_plugin_group(nullptr);
+    for (auto *wave : waves) {
+      wave->pc = kCodeBase;
+      cu->write_sgpr(wave->sgpr_alloc().base, 1u);
+    }
+    // The newly observed wave parks. The following slot must still issue,
+    // but the frontend must regain control before another step.
+    const auto result = cu->run_quantum();
+    ASSERT_EQ(result.iterations, 1u);
+    EXPECT_TRUE(result.yielded);
+    EXPECT_EQ(waves[1]->state(), amdgpu::WfState::PARAM_WAIT);
+    waves[1]->set_state(amdgpu::WfState::RUNNING);
+    for (auto *wave : waves) {
+      EXPECT_EQ(wave->pc, kCodeBase + 4);
+      EXPECT_EQ(fixture.read_s0(*wave), 0u);
+    }
+    EXPECT_EQ(observed->before, pass);
+    EXPECT_EQ(observed->after, 2 * pass);
+  }
+
+  // The same grant can cover changed bytes after a frontend invalidates
+  // and refills the instruction cache while a decode is still in flight.
+  auto replacement = window;
+  replacement[0] = rocjitsu::cdna5::build_sopk(rocjitsu::cdna5::kSGetregB32Sopk,
+                                               {.simm16 = 2 | (6 << 6), .sdst = 1})[0];
+  cu->set_plugin_group(nullptr);
+  cu->set_trap_handler_resolver([&](const amdgpu::Wavefront &wave) {
+    if (wave.wf_id() == 1) {
+      std::memcpy(code.data(), replacement.data(), sizeof(replacement));
+      cache.invalidate_all();
+      fetch_at(cache, *access);
+      fetch_at(cache, *access);
+      EXPECT_TRUE(cache.matches_granted_window(*access, kCodeBase, replacement.data()));
+    }
+    return std::nullopt;
+  });
+  for (auto *wave : waves) {
+    wave->pc = kCodeBase;
+    cu->write_sgpr(wave->sgpr_alloc().base, 1u);
+    cu->write_sgpr(wave->sgpr_alloc().base + 1, 2u);
+  }
+  ASSERT_TRUE(cu->step());
+  for (auto *wave : waves) {
+    EXPECT_EQ(wave->pc, kCodeBase + 4);
+    EXPECT_EQ(fixture.read_s0(*wave), wave == waves[2] ? 1u : 0u);
+    EXPECT_EQ(cu->read_sgpr(wave->sgpr_alloc().base + 1), wave == waves[2] ? 0u : 2u);
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, RetainedBranchesDrainReplayBeforeReadingCurrentConditions) {
+  namespace cdna5 = rocjitsu::cdna5;
+  using amdgpu::WaitCounterKind;
+  GpuVm vm;
+  CuFixture fixture("retained_branches", 1, false, rocjitsu::IsaFamily::Cdna5);
+  auto *cu = fixture.cu();
+  ASSERT_NE(cu, nullptr);
+  auto backing = std::make_shared<ExecutableAddressSpace>(0);
+  backing->write_program(std::array{
+      cdna5::build_sopp(cdna5::kSCbranchScc1Sopp, {1})[0],
+      cdna5::build_sopp(cdna5::kSCbranchVccnzSopp, {0xfffe})[0],
+      cdna5::build_sopp(cdna5::kSCbranchExeczSopp, {0xffff})[0],
+  });
+  const auto handle = vm.register_translated(7, backing, backing);
+  ASSERT_TRUE(handle);
+  const auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  cu->set_gpu_vm(&vm);
+  cu->set_functional_quantum(1);
+  auto *wf = fixture.launch(1, 0);
+  ASSERT_NE(wf, nullptr);
+  wf->set_process_id(7);
+  wf->set_address_space(handle);
+  wf->set_vm_access(util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access));
+
+  auto &state = wf->ensure_memory_wait_scoreboard();
+  using rocjitsu::RegClass;
+  constexpr std::array conditions{RegClass::SCC, RegClass::VCC, RegClass::EXEC};
+  constexpr std::array taken_pc{kCodeBase + 8, kCodeBase, kCodeBase + 8};
+  for (auto counter : {WaitCounterKind::X, WaitCounterKind::Km}) {
+    for (bool taken : {false, true}) {
+      for (unsigned i = 0; i < conditions.size(); ++i) {
+        SCOPED_TRACE(i);
+        state.clear();
+        wf->pc = kCodeBase + 4 * i;
+        wf->write_scc(taken);
+        wf->set_vcc(taken);
+        wf->set_exec(!taken);
+        wf->arm_setreg_vgpr_msb_hazard();
+        state.add({state.issue(counter, true),
+                   kCodeBase - 4,
+                   ~0ull,
+                   {conditions[i], 0, 1},
+                   counter,
+                   0xf});
+        const auto before = cu->memory_wait_diagnostic_count();
+        ASSERT_EQ(cu->run_quantum().iterations, 1u);
+        EXPECT_EQ(wf->pc, taken ? taken_pc[i] : kCodeBase + 4 * (i + 1));
+        EXPECT_FALSE(wf->setreg_vgpr_msb_hazard());
+        EXPECT_EQ(state.outstanding(WaitCounterKind::X), 0u);
+        EXPECT_EQ(cu->memory_wait_diagnostic_count() - before,
+                  counter == WaitCounterKind::Km ? 1u : 0u);
+      }
+    }
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, RetainedWaitRechecksLogicalAndPhysicalThresholds) {
+  using amdgpu::WaitCounterKind;
+  using rocjitsu::IsaFamily;
+  for (auto arch : {IsaFamily::Cdna1, IsaFamily::Cdna2, IsaFamily::Cdna3, IsaFamily::Cdna4,
+                    IsaFamily::Rdna3, IsaFamily::Rdna3_5, IsaFamily::Rdna4, IsaFamily::Cdna5}) {
+    SCOPED_TRACE(arch);
+    GpuVm vm;
+    CuFixture fixture("retained_wait", 1, false, arch);
+    auto *cu = fixture.cu();
+    ASSERT_NE(cu, nullptr);
+    const bool split = arch == IsaFamily::Rdna4 || arch == IsaFamily::Cdna5;
+    // Wait for one outstanding LDS operation, leaving other domains alone.
+    const auto wait =
+        split ? rocjitsu::cdna5::build_sopp(rocjitsu::cdna5::kSWaitDscntSopp, {.simm16 = 1})[0]
+        : arch == IsaFamily::Rdna3 || arch == IsaFamily::Rdna3_5
+            ? rocjitsu::rdna3::build_sopp(rocjitsu::rdna3::kSWaitcntSopp, {.simm16 = 0xfc17})[0]
+            : rocjitsu::cdna4::build_sopp(rocjitsu::cdna4::kSWaitcntSopp, {.simm16 = 0xc17f})[0];
+    auto backing = std::make_shared<ExecutableAddressSpace>(0);
+    backing->write_program(std::array{wait, kSNop});
+    const auto handle = vm.register_translated(7, backing, backing);
+    ASSERT_TRUE(handle);
+    const auto access = vm.snapshot_pinned(handle);
+    ASSERT_TRUE(access);
+    cu->set_gpu_vm(&vm);
+    cu->set_functional_quantum(1);
+    auto *wf = fixture.launch(1, 0);
+    ASSERT_NE(wf, nullptr);
+    wf->set_process_id(7);
+    wf->set_address_space(handle);
+    wf->set_vm_access(util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access));
+    auto &state = wf->ensure_memory_wait_scoreboard();
+    auto &physical = split ? wf->wait_counters().dscnt : wf->wait_counters().lgkmcnt;
+    for (bool repeat : {false, true}) {
+      wf->pc = kCodeBase;
+      wf->set_exec(repeat ? 0 : 1);
+      state.clear();
+      state.add({state.issue(WaitCounterKind::Ds),
+                 kCodeBase - 4,
+                 1,
+                 {rocjitsu::RegClass::VGPR, 1, 1},
+                 WaitCounterKind::Ds,
+                 0xf});
+      if (repeat) {
+        state.issue(WaitCounterKind::Ds);
+      }
+      state.issue(WaitCounterKind::Load, false, 0, 65);
+      physical = repeat ? 2 : 1;
+      ASSERT_EQ(cu->run_quantum().iterations, 1u);
+      EXPECT_EQ(wf->pc, kCodeBase + 4);
+      EXPECT_EQ(state.outstanding(WaitCounterKind::Ds), 1u);
+      EXPECT_EQ(state.outstanding(WaitCounterKind::Load), 65u);
+      EXPECT_EQ(wf->memory_wait_shadow().test(1), !repeat);
+      EXPECT_EQ(wf->state(), repeat ? amdgpu::WfState::WAITCNT : amdgpu::WfState::RUNNING);
+    }
+    physical = 1;
+    ASSERT_EQ(cu->run_quantum().iterations, 1u);
+    EXPECT_EQ(wf->pc, kCodeBase + 8);
+    EXPECT_EQ(wf->state(), amdgpu::WfState::RUNNING);
+    EXPECT_EQ(wf->trace_inst_count_, 3u);
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, RetainedGfx12RegisterAccessAndBarriersDrainReplaySources) {
+  namespace cdna5 = rocjitsu::cdna5;
+  using amdgpu::WaitCounterKind;
+  for (auto arch : {rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Rdna4}) {
+    SCOPED_TRACE(arch);
+    GpuVm vm;
+    CuFixture fixture("retained_control", 1, false, arch);
+    auto *cu = fixture.cu();
+    ASSERT_NE(cu, nullptr);
+    auto backing = std::make_shared<ExecutableAddressSpace>(0);
+    backing->write_program(std::array{
+        cdna5::build_sopk(cdna5::kSGetregB32Sopk, {.simm16 = 1, .sdst = 0})[0],
+        cdna5::build_sop1(cdna5::kSBarrierSignalSop1, {.ssrc0 = 193})[0],
+        cdna5::build_sopp(cdna5::kSBarrierWaitSopp, {.simm16 = 0xffff})[0],
+        cdna5::build_sopp(cdna5::kSSetVgprMsbSopp, {.simm16 = 1})[0],
+    });
+    const auto handle = vm.register_translated(7, backing, backing);
+    ASSERT_TRUE(handle);
+    const auto access = vm.snapshot_pinned(handle);
+    ASSERT_TRUE(access);
+    cu->set_gpu_vm(&vm);
+    cu->set_functional_quantum(1);
+    auto *wf = fixture.launch(1, 0);
+    ASSERT_NE(wf, nullptr);
+    wf->set_process_id(7);
+    wf->set_address_space(handle);
+    wf->set_vm_access(util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access));
+
+    auto &state = wf->ensure_memory_wait_scoreboard();
+    for (bool repeat : {false, true}) {
+      wf->pc = kCodeBase;
+      wf->set_exec(repeat ? 0 : 1);
+      // GETREG waits for replay sources before writing s0. A scalar load
+      // to the same register still conflicts with that write.
+      state.clear();
+      cu->write_sgpr(wf->sgpr_alloc().base, 0xffffffffu);
+      const auto counter =
+          arch == rocjitsu::IsaFamily::Cdna5 && !repeat ? WaitCounterKind::X : WaitCounterKind::Km;
+      state.add({state.issue(counter, true),
+                 kCodeBase - 4,
+                 ~0ull,
+                 {rocjitsu::RegClass::SGPR, 0, 1},
+                 counter,
+                 0xf});
+      const auto before = cu->memory_wait_diagnostic_count();
+      ASSERT_EQ(cu->run_quantum().iterations, 1u);
+      EXPECT_EQ(cu->memory_wait_diagnostic_count() - before,
+                counter == WaitCounterKind::Km ? 1u : 0u);
+      EXPECT_EQ(cu->xcnt_diagnostic_count(), 0u);
+      EXPECT_EQ(state.outstanding(WaitCounterKind::X), 0u);
+      EXPECT_EQ(cu->read_sgpr(wf->sgpr_alloc().base), wf->mode_raw() & 1u);
+
+      state.clear();
+      for (unsigned i = 0; i < 2; ++i) {
+        if (arch == rocjitsu::IsaFamily::Cdna5) {
+          state.issue(WaitCounterKind::X);
+        }
+        ASSERT_EQ(cu->run_quantum().iterations, 1u);
+        EXPECT_EQ(state.outstanding(WaitCounterKind::X), 0u);
+      }
+      EXPECT_EQ(wf->pc, kCodeBase + 12);
+      EXPECT_EQ(wf->state(), amdgpu::WfState::RUNNING);
+      if (arch == rocjitsu::IsaFamily::Cdna5) {
+        if (!repeat) {
+          wf->arm_setreg_vgpr_msb_hazard();
+        }
+        state.issue(WaitCounterKind::X);
+        ASSERT_EQ(cu->run_quantum().iterations, 1u);
+        EXPECT_EQ(state.outstanding(WaitCounterKind::X), 0u);
+        EXPECT_FALSE(wf->setreg_vgpr_msb_hazard());
+        EXPECT_EQ(wf->vgpr_msb_mode(), repeat ? 1u : 0u);
+      }
+    }
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, RetainedRdnaArithmeticDrainsBeforeALUTrapDelivery) {
+  namespace rdna3 = rocjitsu::rdna3;
+  for (auto arch :
+       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
+    SCOPED_TRACE(arch);
+    GpuVm vm;
+    CuFixture fixture("retained_rdna", 1, false, arch);
+    auto *cu = fixture.cu();
+    ASSERT_NE(cu, nullptr);
+    auto backing = std::make_shared<ExecutableAddressSpace>(0);
+    const auto multiply =
+        rdna3::build_vop2(rdna3::kVMulF32Vop2, {.src0 = 256, .vsrc1 = 0, .vdst = 1})[0];
+    backing->write_program(std::array{multiply, multiply});
+    const auto handle = vm.register_translated(7, backing, backing);
+    ASSERT_TRUE(handle);
+    const auto access = vm.snapshot_pinned(handle);
+    ASSERT_TRUE(access);
+    cu->set_gpu_vm(&vm);
+    cu->set_functional_quantum(1);
+    cu->restore_arithmetic_policy({amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus});
+    auto *wf = fixture.launch(1, 0);
+    ASSERT_NE(wf, nullptr);
+    wf->set_process_id(7);
+    wf->set_address_space(handle);
+    wf->set_vm_access(util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access));
+    wf->set_exec(1);
+    const uint32_t vgpr = wf->vgpr_alloc().base;
+    cu->write_vgpr(vgpr, 0, 0x7f7fffffu);
+    constexpr uint32_t overflow = 1u << 3;
+    if (arch == rocjitsu::IsaFamily::Rdna4) {
+      wf->set_gfx12_trap_ctrl_raw(overflow);
+    } else {
+      wf->set_mode_raw(wf->mode_raw() | (overflow << 12));
+    }
+    unsigned traps = 0;
+    cu->set_alu_exception_handler([&](amdgpu::Wavefront &wave, bool has_shader) {
+      ++traps;
+      EXPECT_FALSE(has_shader);
+      EXPECT_EQ(wave.pc, kCodeBase + 8);
+      EXPECT_EQ(cu->read_vgpr(vgpr + 1, 0), 0x7f800000u);
+      return true;
+    });
+
+    // Even an enabled cause needs a live RDNA trap configuration.
+    ASSERT_EQ(cu->run_quantum().iterations, 1u);
+    EXPECT_NE(wf->trapsts() & overflow, 0u);
+    EXPECT_EQ(traps, 0u);
+    cu->set_trap_handler_resolver([](const amdgpu::Wavefront &) {
+      return amdgpu::ComputeUnitCore::TrapHandlerConfig{.runtime_traps = true};
+    });
+    cu->write_vgpr(vgpr + 1, 0, 0);
+    wf->wait_counters().increment(amdgpu::WaitCounterType::VMCNT);
+    ASSERT_EQ(cu->run_quantum().iterations, 1u);
+    EXPECT_EQ(cu->read_vgpr(vgpr + 1, 0), 0x7f800000u);
+    EXPECT_EQ(wf->pc, kCodeBase + 8);
+    EXPECT_EQ(wf->state(), amdgpu::WfState::WAITCNT);
+    EXPECT_EQ(traps, 0u);
+    wf->release_wait_counter(amdgpu::WaitCounterType::VMCNT);
+    cu->step();
+    EXPECT_EQ(traps, 1u);
+    EXPECT_EQ(wf->pc, kCodeBase + 8);
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, RetainedGfx1250MatrixRechecksPendingSourcesAndWriteMask) {
+  namespace cdna5 = rocjitsu::cdna5;
+  GpuVm vm;
+  CuFixture fixture("retained_matrix", 1, false, rocjitsu::IsaFamily::Cdna5);
+  auto *cu = fixture.cu();
+  ASSERT_NE(cu, nullptr);
+  auto backing = std::make_shared<ExecutableAddressSpace>(0);
+  backing->write_program(
+      cdna5::build_vop3p(cdna5::kVWmmaF3216x16x32Bf16Vop3p,
+                         {.vdst = 158, .src0 = 256 + 62, .src1 = 256 + 94, .src2 = 256 + 158}));
+  const auto handle = vm.register_translated(7, backing, backing);
+  ASSERT_TRUE(handle);
+  const auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  cu->set_gpu_vm(&vm);
+  cu->set_functional_quantum(1);
+  auto *wf = fixture.launch(1, 0);
+  ASSERT_NE(wf, nullptr);
+  wf->set_process_id(7);
+  wf->set_address_space(handle);
+  wf->set_vm_access(util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access));
+  wf->set_exec(UINT32_MAX);
+  const auto base = wf->vgpr_alloc().base;
+  for (unsigned reg = 0; reg < 8; ++reg) {
+    for (unsigned lane = 0; lane < 32; ++lane) {
+      cu->write_vgpr(base + 62 + reg, lane, 0x3f803f80u); // Two BF16 ones.
+      cu->write_vgpr(base + 94 + reg, lane, 0x3f803f80u);
+    }
+  }
+  const auto issue = [&](float first, float others, unsigned hazards) {
+    wf->pc = kCodeBase;
+    EXPECT_EQ(cu->run_quantum().iterations, 1u);
+    EXPECT_EQ(wf->pc, kCodeBase + 8);
+    EXPECT_EQ(cu->memory_wait_diagnostic_count(), hazards);
+    for (unsigned reg = 0; reg < 8; ++reg) {
+      for (unsigned lane = 0; lane < 32; ++lane) {
+        EXPECT_EQ(std::bit_cast<float>(cu->read_vgpr(base + 158 + reg, lane)),
+                  lane ? others : first);
+      }
+    }
+  };
+  // The tied accumulator spans two untouched chunks. Each enabled lane gains 32.
+  issue(32, 32, 0);
+  using amdgpu::WaitCounterKind;
+  auto &state = wf->ensure_memory_wait_scoreboard();
+  state.add({state.issue(WaitCounterKind::Ds),
+             kCodeBase - 8,
+             1,
+             {rocjitsu::RegClass::VGPR, 101, 1},
+             WaitCounterKind::Ds,
+             0xf});
+  wf->set_vgpr_write_mask(1);
+  issue(64, 32, 1);
+  state.wait(WaitCounterKind::Ds, 0);
+  wf->set_vgpr_write_mask(UINT32_MAX);
+  issue(96, 64, 1);
+}
+
+TEST(DecodedInstructionCacheCuTest, RetainedIssueReportsObserversInstalledByDelegates) {
+  class Observer final : public rocjitsu::ExecutionPlugin {
+  public:
+    Observer() : ExecutionPlugin("delegate_observer") {}
+    unsigned before = 0;
+    void onAmdgpuBeforeExecuteInstruction(uint64_t pc, const rocjitsu::Instruction &,
+                                          amdgpu::Wavefront &wave) override {
+      EXPECT_EQ(wave.pc, pc);
+      ++before;
+    }
+    void onAmdgpuAfterExecuteInstruction(uint64_t pc, const rocjitsu::Instruction &inst,
+                                         amdgpu::Wavefront &wave) override {
+      EXPECT_EQ(wave.pc, pc);
+      seen.push_back(&inst);
+    }
+    std::vector<const rocjitsu::Instruction *> seen;
+  };
+  class Source final : public rocjitsu::Operand {
+  public:
+    Source(amdgpu::ComputeUnitCore &cu, std::shared_ptr<rocjitsu::ExecutionPluginGroup> group,
+           uint32_t selector)
+        : Operand(32, selector), cu_(cu), group_(std::move(group)) {}
+    bool execution_backend_available() const override { return true; }
+    uint32_t read_scalar(const amdgpu::Wavefront &) const override {
+      cu_.set_plugin_group(group_);
+      return 41;
+    }
+    std::optional<uint32_t> vgpr_base_impl(const amdgpu::Wavefront &wave) const override {
+      cu_.set_plugin_group(group_);
+      return wave.vgpr_alloc().base + 3;
+    }
+    uint32_t read_lane(const amdgpu::Wavefront &, uint32_t) const override {
+      return 0x40400000u; // 3.0f
+    }
+
+  private:
+    amdgpu::ComputeUnitCore &cu_;
+    std::shared_ptr<rocjitsu::ExecutionPluginGroup> group_;
+  };
+
+  GpuVm vm;
+  CuFixture fixture("rebind_delegate", 1, false, rocjitsu::IsaFamily::Cdna5);
+  auto *cu = fixture.cu();
+  ASSERT_NE(cu, nullptr);
+  auto code = std::make_shared<ExecutableAddressSpace>(0);
+  namespace cdna5 = rocjitsu::cdna5;
+  const auto sum = cdna5::build_sop2(cdna5::kSAddCoI32Sop2, {.ssrc0 = 0, .ssrc1 = 129, .sdst = 0});
+  const auto product = cdna5::build_vop2(cdna5::kVMulF32Vop2, {.src0 = 256, .vsrc1 = 0, .vdst = 1});
+  code->write_program(std::array{sum[0], product[0]});
+  const auto handle = vm.register_translated(7, code, code);
+  const auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  cu->set_gpu_vm(&vm);
+  auto *wave = fixture.launch(1, 0);
+  ASSERT_NE(wave, nullptr);
+  wave->set_process_id(7);
+  wave->set_address_space(handle);
+  wave->set_vm_access(util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access));
+
+  auto group = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+  auto observer = std::make_unique<Observer>();
+  auto *observed = observer.get();
+  ASSERT_TRUE(group->add(std::move(observer)));
+  cu->set_plugin_group(group);
+  ASSERT_TRUE(cu->step());
+  ASSERT_EQ(observed->seen.size(), 1u);
+
+  // The cached source installs the group during its read. The current
+  // instruction must report its result before advancing the PC.
+  cu->set_plugin_group(nullptr);
+  wave->pc = kCodeBase;
+  Source source(*cu, group, 0);
+  auto *operand = const_cast<rocjitsu::Operand *>(observed->seen.front()->src_operand(0));
+  {
+    rocjitsu::ScopedOperandDelegate binding(*operand, &source);
+    ASSERT_TRUE(cu->step());
+  }
+  EXPECT_EQ(wave->pc, kCodeBase + 4);
+  EXPECT_EQ(fixture.read_s0(*wave), 42u);
+  EXPECT_EQ(observed->seen.size(), 2u);
+  EXPECT_EQ(observed->before, 1u);
+
+  // A delegate resolving a vector input for the wait checker can activate
+  // both observers before the handler has executed.
+  const auto base = wave->vgpr_alloc().base;
+  wave->set_exec(1);
+  cu->write_vgpr(base, 0, 0x40000000u); // 2.0f
+  cu->write_vgpr(base + 3, 0, 0x40400000u);
+  ASSERT_TRUE(cu->step());
+  ASSERT_EQ(observed->seen.size(), 3u);
+  cu->set_plugin_group(nullptr);
+  wave->pc = kCodeBase + 4;
+  auto &state = wave->ensure_memory_wait_scoreboard();
+  constexpr auto load = amdgpu::WaitCounterKind::Load;
+  // The listed vector input reaches the detailed check. Only its inactive
+  // lane is pending, so issuing the product leaves the load outstanding.
+  state.add({state.issue(load), kCodeBase, 2, {rocjitsu::RegClass::VGPR, 0, 1}, load, 0xf});
+  operand = const_cast<rocjitsu::Operand *>(observed->seen.back()->src_operand(0));
+  Source vector_source(*cu, group, 259);
+  rocjitsu::ScopedOperandDelegate vector_binding(*operand, &vector_source);
+  ASSERT_TRUE(cu->step());
+  EXPECT_EQ(wave->pc, kCodeBase + 8);
+  EXPECT_EQ(cu->read_vgpr(base + 1, 0), 0x40c00000u); // 6.0f
+  EXPECT_EQ(cu->memory_wait_diagnostic_count(), 0u);
+  EXPECT_EQ(state.outstanding(load), 1u);
+  EXPECT_EQ(observed->before, 3u);
+  EXPECT_EQ(observed->seen.size(), 4u);
+}
+
+TEST(DecodedInstructionCacheCuTest, RetainedBarrierLeaveReportsANewAfterExecuteRequest) {
+  class Observer final : public rocjitsu::ExecutionPlugin {
+  public:
+    Observer() : ExecutionPlugin("barrier_observer") {}
+    uint64_t after_execute_instruction_flags() const override { return rocjitsu::VALU; }
+    void onAmdgpuAfterExecuteInstruction(uint64_t pc, const rocjitsu::Instruction &inst,
+                                         amdgpu::Wavefront &wave) override {
+      EXPECT_EQ(inst.amdgpu_operation(), amdgpu::Operation::S_BARRIER_LEAVE);
+      EXPECT_EQ(pc, kCodeBase);
+      EXPECT_EQ(wave.pc, pc);
+      EXPECT_FALSE(wave.read_scc());
+      ++calls;
+    }
+    unsigned calls = 0;
+  };
+
+  GpuVm vm;
+  CuFixture fixture("barrier_observer", 2, false, rocjitsu::IsaFamily::Cdna5);
+  auto *cu = fixture.cu();
+  ASSERT_NE(cu, nullptr);
+  auto code = std::make_shared<ExecutableAddressSpace>(0);
+  code->write_program(rocjitsu::cdna5::build_sopp(rocjitsu::cdna5::kSBarrierLeaveSopp));
+  const auto handle = vm.register_translated(7, code, code);
+  const auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  cu->set_gpu_vm(&vm);
+  auto *waiter = fixture.launch(0, 0);
+  auto *leaver = fixture.launch(0, 0);
+  ASSERT_NE(waiter, nullptr);
+  ASSERT_NE(leaver, nullptr);
+  leaver->set_process_id(7);
+  leaver->set_address_space(handle);
+  leaver->set_vm_access(util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access));
+
+  cu->begin_workgroup(0, 0, 2, 1);
+  waiter->barrier_init(1, 2);
+  waiter->barrier_join(1);
+  leaver->barrier_join(1);
+  ASSERT_TRUE(waiter->barrier_signal(1, 0));
+  waiter->barrier_wait(1);
+  ASSERT_EQ(waiter->state(), amdgpu::WfState::BARRIER);
+
+  auto group = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+  auto observer = std::make_unique<Observer>();
+  auto *observed = observer.get();
+  ASSERT_TRUE(group->add(std::move(observer)));
+  cu->set_on_barrier_resolved([cu, group, leaver](std::span<amdgpu::Wavefront *>) {
+    cu->set_plugin_group(group);
+    // The request overrides the new observer's vector instruction filter.
+    leaver->request_plugin_after_execute();
+  });
+  leaver->write_scc(true);
+  ASSERT_TRUE(cu->step());
+  EXPECT_EQ(waiter->state(), amdgpu::WfState::RUNNING);
+  EXPECT_EQ(leaver->pc, kCodeBase + 4);
+  EXPECT_EQ(observed->calls, 1u);
+  EXPECT_FALSE(leaver->plugin_after_execute_requested());
+}
+
+TEST(DecodedInstructionCacheCuTest, RetainedBarrierWakeIssuesLaterSlotInSameStep) {
+  namespace cdna5 = rocjitsu::cdna5;
+  class Observer final : public rocjitsu::ExecutionPlugin {
+  public:
+    Observer() : ExecutionPlugin("barrier_observer") {}
+    uint64_t after_execute_instruction_flags() const override { return rocjitsu::VALU; }
+    void onAmdgpuAfterExecuteInstruction(uint64_t pc, const rocjitsu::Instruction &inst,
+                                         amdgpu::Wavefront &wave) override {
+      EXPECT_EQ(inst.amdgpu_operation(), amdgpu::Operation::S_BARRIER_SIGNAL);
+      EXPECT_EQ(pc, kCodeBase + 8);
+      EXPECT_EQ(wave.pc, pc);
+      ++calls;
+    }
+    unsigned calls = 0;
+  };
+  for (bool rebind : {false, true}) {
+    SCOPED_TRACE(rebind);
+    constexpr uint32_t vmid = 7;
+    alignas(GpuMemory::PAGE_SIZE) std::array<uint8_t, GpuMemory::PAGE_SIZE> code{};
+    rocjitsu::KfdProcess process(vmid);
+    GpuVm vm;
+    CuFixture fixture("retained_barrier", 3, false, rocjitsu::IsaFamily::Cdna5);
+    auto *cu = fixture.cu();
+    ASSERT_NE(cu, nullptr);
+    const auto signal = cdna5::build_sop1(cdna5::kSBarrierSignalSop1, {.ssrc0 = 193})[0];
+    const auto wait = cdna5::build_sopp(cdna5::kSBarrierWaitSopp, {.simm16 = UINT16_MAX})[0];
+    const auto move = cdna5::build_sop1(cdna5::kSMovB32Sop1, {.ssrc0 = 129})[0];
+    const std::array words{kSNop, kSNop, signal, wait, move, kSNop};
+    std::memcpy(code.data(), words.data(), sizeof(words));
+    amdgpu::LegacyGpuVmAdapter adapter(vm, &fixture.memory());
+    const auto generation = std::make_shared<std::atomic<uint64_t>>(1);
+    const auto handle = register_granted_code(vmid, process, adapter, code, generation);
+    ASSERT_TRUE(handle);
+    const auto access = vm.snapshot_pinned(handle);
+    ASSERT_TRUE(access);
+    cu->set_gpu_vm(&vm);
+    auto *first = cu->dispatch_wf(0, kCodeBase, 106, 32);
+    auto *signaler = cu->dispatch_wf(0, kCodeBase, 106, 32);
+    auto *waiter = cu->dispatch_wf(0, kCodeBase + 8, 106, 32);
+    ASSERT_NE(first, nullptr);
+    ASSERT_NE(signaler, nullptr);
+    ASSERT_NE(waiter, nullptr);
+    cu->begin_workgroup(0, 0, 3);
+    const auto snapshot = util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access);
+    for (auto *wave : {first, signaler, waiter}) {
+      wave->set_process_id(vmid);
+      wave->set_address_space(handle);
+      wave->set_vm_access(snapshot);
+    }
+    auto plugins = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+    auto observer = std::make_unique<Observer>();
+    auto *observed = observer.get();
+    ASSERT_TRUE(plugins->add(std::move(observer)));
+    if (rebind) {
+      cu->set_on_barrier_resolved([cu, plugins, signaler](std::span<amdgpu::Wavefront *>) {
+        cu->set_plugin_group(plugins);
+        // This request overrides the new observer's vector instruction filter.
+        signaler->request_plugin_after_execute();
+      });
+    }
+    cu->write_sgpr(waiter->sgpr_alloc().base, 0);
+    cu->step();
+    cu->step();
+    ASSERT_EQ(waiter->state(), amdgpu::WfState::BARRIER);
+    ASSERT_EQ(waiter->pc, kCodeBase + 16);
+    // The waiter already decoded the same signal. Completing the group
+    // wakes it before the CU checks the last slot's readiness.
+    auto &cache = cu->instruction_cache();
+    fetch_at(cache, *access, kCodeBase + 8);
+    fetch_at(cache, *access, kCodeBase + 8);
+    ASSERT_TRUE(cache.matches_granted_window(*access, kCodeBase + 8, words.data() + 2));
+    auto &sources = signaler->ensure_memory_wait_scoreboard();
+    sources.issue(amdgpu::WaitCounterKind::X);
+    ASSERT_TRUE(cu->step());
+    EXPECT_EQ(sources.outstanding(amdgpu::WaitCounterKind::X), 0u);
+    EXPECT_TRUE(first->workgroup_barrier_complete());
+    EXPECT_EQ(first->pc, kCodeBase + 12);
+    EXPECT_EQ(signaler->pc, kCodeBase + 12);
+    EXPECT_TRUE(signaler->workgroup_barrier_complete());
+    EXPECT_FALSE(waiter->workgroup_barrier_complete());
+    EXPECT_EQ(waiter->state(), amdgpu::WfState::RUNNING);
+    EXPECT_EQ(waiter->pc, kCodeBase + 20);
+    EXPECT_EQ(fixture.read_s0(*waiter), 1u);
+    EXPECT_EQ(observed->calls, rebind ? 1u : 0u);
+    EXPECT_FALSE(signaler->plugin_after_execute_requested());
+  }
+}
+
 TEST(DecodedInstructionCacheCuTest, WorkerSharesDecodedBranchButChecksEachWavesDependencies) {
   amdgpu::WorkerDecodeCacheScope decode_cache;
   auto plugins = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
@@ -1125,6 +2543,74 @@ void check_alternating_kernels(bool distinct_vmids) {
   }
   second.cu()->run_quantum();
   EXPECT_EQ(observed->seen.back(), promoted);
+
+  // Both kernels have run consecutive quanta. Switching back and forth
+  // should now reuse each worker decode, even at an aliased PC.
+  for (int i = 0; i < 2; ++i) {
+    first.cu()->run_quantum();
+    EXPECT_EQ(observed->seen.back(), resident);
+    second.cu()->run_quantum();
+    EXPECT_EQ(observed->seen.back(), promoted);
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, RetainedArithmeticChecksPartiallyRetiredLdsResults) {
+  namespace cdna5 = rocjitsu::cdna5;
+  GpuVm vm;
+  CuFixture fixture("partial_lds", 1, false, rocjitsu::IsaFamily::Cdna5);
+  auto *cu = fixture.cu();
+  ASSERT_NE(cu, nullptr);
+  const auto first = cdna5::build_vds(cdna5::kDsLoadB32Vds, {.addr = 4, .vdst = 0});
+  const auto second = cdna5::build_vds(cdna5::kDsLoadB32Vds, {.addr = 4, .vdst = 2});
+  const auto third = cdna5::build_vds(cdna5::kDsLoadB32Vds, {.addr = 4, .vdst = 3});
+  auto backing = std::make_shared<ExecutableAddressSpace>(0);
+  backing->write_program(
+      std::array{first[0], first[1], second[0], second[1], third[0], third[1],
+                 cdna5::build_sopp(cdna5::kSWaitDscntSopp, {.simm16 = 2})[0],
+                 cdna5::build_vop2(cdna5::kVMulF32Vop2, {.src0 = 256, .vsrc1 = 2, .vdst = 1})[0],
+                 cdna5::build_sopp(cdna5::kSWaitDscntSopp, {.simm16 = 1})[0],
+                 cdna5::build_sopp(cdna5::kSWaitDscntSopp)[0]});
+  const auto handle = vm.register_translated(7, backing, backing);
+  ASSERT_TRUE(handle);
+  const auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  cu->set_gpu_vm(&vm);
+  cu->set_functional_quantum(1);
+  auto *wf = fixture.launch(1, 0);
+  ASSERT_NE(wf, nullptr);
+  wf->set_process_id(7);
+  wf->set_address_space(handle);
+  wf->set_vm_access(util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access));
+  wf->set_exec(1);
+  wf->set_lds_size(4);
+  const auto vgpr = wf->vgpr_alloc().base;
+  cu->write_vgpr(vgpr + 4, 0, 0);
+  cu->write_vgpr(vgpr + 1, 1, 42);
+  auto &state = wf->ensure_memory_wait_scoreboard();
+  const auto &shadow = wf->memory_wait_shadow();
+  for (unsigned pass = 0; pass < 2; ++pass) {
+    wf->pc = kCodeBase;
+    wf->lds().write32(wf->lds_base(), pass ? 0x40400000u : 0x40000000u); // 3.0f or 2.0f
+    for (unsigned step = 0; step < 4; ++step) {
+      ASSERT_EQ(cu->run_quantum().iterations, 1u);
+    }
+    ASSERT_EQ(wf->pc, kCodeBase + 28);
+    EXPECT_EQ(state.outstanding(amdgpu::WaitCounterKind::Ds), 2u);
+    EXPECT_FALSE(shadow.test(0));
+    EXPECT_TRUE(shadow.test(2));
+    EXPECT_TRUE(shadow.test(3));
+    // The multiply reads one ready value and one pending value.
+    ASSERT_EQ(cu->run_quantum().iterations, 1u);
+    EXPECT_EQ(cu->memory_wait_diagnostic_count(), pass + 1u);
+    EXPECT_EQ(cu->read_vgpr(vgpr + 1, 0), pass ? 0x41100000u : 0x40800000u);
+    EXPECT_EQ(cu->read_vgpr(vgpr + 1, 1), 42u);
+    EXPECT_FALSE(shadow.test(2));
+    ASSERT_EQ(cu->run_quantum().iterations, 1u);
+    EXPECT_TRUE(shadow.test(3));
+    ASSERT_EQ(cu->run_quantum().iterations, 1u);
+    EXPECT_TRUE(state.empty());
+    EXPECT_FALSE(shadow.test(3));
+  }
 }
 
 TEST(DecodedInstructionCacheCuTest, AlternatingKernelsKeepTheirOwnHotDecodes) {
@@ -1823,6 +3309,7 @@ TEST(DecodedInstructionCacheTest, OverlappingPrimaryHitsRestoreTheirOwnKeys) {
   outer = take(first);
   ASSERT_TRUE(outer.succeeded());
 
+  EXPECT_TRUE(cache.can_repeat_primary(*outer.value(), first));
   auto inner = take(second);
   ASSERT_TRUE(inner.succeeded());
   put(second, inner);
@@ -1830,6 +3317,8 @@ TEST(DecodedInstructionCacheTest, OverlappingPrimaryHitsRestoreTheirOwnKeys) {
   ASSERT_TRUE(inner.succeeded());
   ASSERT_EQ(decoder.calls, 2u);
 
+  EXPECT_FALSE(cache.can_repeat_primary(*outer.value(), first));
+  EXPECT_TRUE(cache.can_repeat_primary(*inner.value(), second));
   // Both instructions are out and the slot still holds the second key.
   put(first, outer);
   outer = take(first);
@@ -1842,6 +3331,7 @@ TEST(DecodedInstructionCacheTest, OverlappingPrimaryHitsRestoreTheirOwnKeys) {
   EXPECT_EQ(decoder.calls, 2u);
 
   cache.clear();
+  EXPECT_FALSE(cache.can_repeat_primary(*inner.value(), second));
   put(second, inner);
   EXPECT_TRUE(inner.succeeded());
 }
@@ -2405,6 +3895,43 @@ TEST(DecodedInstructionCacheTest, EntriesOutliveMultipleWorkerPools) {
   cache.clear();
 }
 
+TEST(InstructionCacheCuTest, RetainedSingleStepReportsSkippedAndSelfBranchInstructions) {
+  GpuVm gpu_vm;
+  CuFixture fixture("retained_single_step");
+  ASSERT_FALSE(::testing::Test::HasFatalFailure());
+  auto backing = std::make_shared<ExecutableAddressSpace>(0);
+  backing->write_program(
+      std::array{cdna4::build_vop1(cdna4::kVMovB32Vop1, {.src0 = 129, .vdst = 0})[0],
+                 cdna4::build_sopp(cdna4::kSBranchSopp, {.simm16 = 0xffff})[0]});
+  const auto handle = gpu_vm.register_translated(7, backing, backing);
+  ASSERT_TRUE(handle);
+  const auto access = gpu_vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  fixture.cu()->set_gpu_vm(&gpu_vm);
+  auto *wf = fixture.launch(1, 0);
+  ASSERT_NE(wf, nullptr);
+  wf->set_process_id(7);
+  wf->set_address_space(handle);
+  wf->set_vm_access(util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access));
+  wf->set_exec(~uint64_t{0});
+  wf->set_mode_raw(wf->mode_raw() | amdgpu::Wavefront::VSKIP_BIT);
+  unsigned steps = 0;
+  fixture.cu()->set_single_step_handler([&](amdgpu::Wavefront &stepped) {
+    EXPECT_EQ(stepped.pc, kCodeBase + 4);
+    ++steps;
+    return true;
+  });
+  wf->set_debug_single_step(true);
+  // The skipped move advances PC without retiring. The branch retires
+  // without advancing PC. Both must complete a debugger single step.
+  ASSERT_TRUE(fixture.cu()->step());
+  EXPECT_EQ(steps, 1u);
+  EXPECT_EQ(fixture.cu()->read_vgpr_storage(wf->vgpr_alloc().base, 0), 0u);
+  ASSERT_TRUE(fixture.cu()->step());
+  EXPECT_EQ(steps, 2u);
+  wf->halt();
+}
+
 TEST(InstructionCacheCuTest, AsyncTranslatedLookaheadPreservesCodeCoherence) {
   for (const bool debugger_write : {false, true}) {
     SCOPED_TRACE(debugger_write);
@@ -2682,6 +4209,66 @@ TEST(InstructionCacheCuTest, ChangingAddressSpaceSelectsItsOwnInstruction) {
     fixture.cu()->step();
     EXPECT_EQ(fixture.read_s0(*wf), 2u);
   }
+}
+
+TEST(InstructionCacheCuTest, RetainedIssueRespectsOverlappingStopsAndSingleStepDuringSleep) {
+  GpuVm vm;
+  CuFixture fixture("retained_wave_stops");
+  ASSERT_FALSE(::testing::Test::HasFatalFailure());
+  auto backing = std::make_shared<ExecutableAddressSpace>(0);
+  backing->write_program(std::array{s_mov_b32_s0_imm(1), s_mov_b32_s0_imm(2), s_mov_b32_s0_imm(3),
+                                    s_mov_b32_s0_imm(4), kSEndpgm});
+  const auto handle = vm.register_translated(7, backing, backing);
+  ASSERT_TRUE(handle);
+  auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  fixture.cu()->set_gpu_vm(&vm);
+  auto *wave = fixture.launch(1, 0);
+  ASSERT_NE(wave, nullptr);
+  wave->set_process_id(7);
+  wave->set_address_space(handle);
+  wave->set_vm_access(util::IntrusiveSharedPtr<amdgpu::GpuVmAccessSnapshot>::make(*access));
+
+  fixture.cu()->step();
+  ASSERT_EQ(fixture.read_s0(*wave), 1u);
+  wave->set_debug_halted(true);
+  wave->set_runtime_suspended(true);
+  wave->set_debug_suspended(true);
+  wave->set_sleep_cycles(0x10000u);
+  wave->set_debug_halted(false);
+  wave->set_debug_suspended(false);
+  fixture.cu()->step();
+  EXPECT_EQ(wave->sleep_cycles(), 0x10000u);
+  wave->set_runtime_suspended(false);
+  fixture.cu()->step();
+  EXPECT_EQ(wave->sleep_cycles(), 0xffffu);
+  EXPECT_EQ(wave->pc, kCodeBase + 4);
+
+  unsigned steps = 0;
+  fixture.cu()->set_single_step_handler([&](amdgpu::Wavefront &stepped) {
+    EXPECT_EQ(&stepped, wave);
+    ++steps;
+    return true;
+  });
+  wave->set_debug_single_step(true);
+  fixture.cu()->step();
+  EXPECT_EQ(steps, 1u);
+  EXPECT_EQ(wave->sleep_cycles(), 0u);
+  EXPECT_EQ(fixture.read_s0(*wave), 2u);
+  wave->set_debug_single_step(false);
+  fixture.cu()->step();
+  EXPECT_EQ(fixture.read_s0(*wave), 3u);
+  EXPECT_EQ(steps, 1u);
+  fixture.cu()->set_single_step_handler({});
+
+  // A HALT still permits privileged execution.
+  wave->set_status_halt(true);
+  fixture.cu()->step();
+  EXPECT_EQ(wave->pc, kCodeBase + 12);
+  wave->set_status_raw(wave->status_raw() | amdgpu::Wavefront::kStatusPrivMask);
+  fixture.cu()->step();
+  EXPECT_EQ(fixture.read_s0(*wave), 4u);
+  wave->halt();
 }
 
 TEST(InstructionCacheCuTest, SwitchingVmServicesDropsTheRetainedAccess) {

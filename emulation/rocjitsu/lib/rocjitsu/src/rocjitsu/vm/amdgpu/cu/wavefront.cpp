@@ -110,7 +110,7 @@ void Wavefront::update_state_counts(WfState previous) {
   }
   const bool was_active = previous != WfState::HALTED;
   const bool was_waiting = was_active && previous != WfState::RUNNING;
-  const bool waiting = !is_halted() && state_ != WfState::RUNNING;
+  const bool waiting = !is_halted() && issue_.state != WfState::RUNNING;
   if (waiting && !was_waiting) {
     ++cu_.waiting_wfs_;
   } else if (was_waiting && !waiting) {
@@ -155,7 +155,7 @@ bool Wavefront::issue_cycle_idle() const {
   if (fatal_halt_pending() || waitcnt_satisfied() || ending_drained()) {
     return false;
   }
-  switch (state_) {
+  switch (issue_.state) {
   case WfState::EXPORT_WAIT:
   case WfState::PARAM_WAIT:
   case WfState::MEMORY_TRAP:
@@ -163,7 +163,7 @@ bool Wavefront::issue_cycle_idle() const {
     return false;
   case WfState::RUNNING:
     // The issue loop cancels the sleep of a wave the debugger single-steps.
-    return debug_paused() || !single_step_ || sleep_cycles_ == 0;
+    return debug_paused() || !issue_.single_step || issue_.sleep_cycles == 0;
   default:
     return true;
   }
@@ -171,13 +171,13 @@ bool Wavefront::issue_cycle_idle() const {
 
 void Wavefront::skip_idle_sleep(uint64_t first_cycle, uint64_t last_cycle) {
   assert(issue_cycle_idle() && "skipping sleep in cycles that would change the wave");
-  if (state_ != WfState::RUNNING || debug_paused() || sleep_cycles_ == 0 ||
-      sleep_cycles_ == kSleepForever) {
+  if (issue_.state != WfState::RUNNING || debug_paused() || issue_.sleep_cycles == 0 ||
+      issue_.sleep_cycles == kSleepForever) {
     return;
   }
   const uint64_t burning_from = std::max(first_cycle, nop_ready_cycle_);
   const uint64_t burnt = burning_from > last_cycle ? 0 : last_cycle - burning_from + 1;
-  sleep_cycles_ -= static_cast<uint32_t>(std::min<uint64_t>(sleep_cycles_, burnt));
+  issue_.sleep_cycles -= static_cast<uint32_t>(std::min<uint64_t>(issue_.sleep_cycles, burnt));
 }
 
 ShaderExportIssue Wavefront::shader_export_issue(const ShaderExportOperands &operands) const {
@@ -468,10 +468,10 @@ void Wavefront::halt(CpCompletionNotice notice) {
 
 void Wavefront::release_wait_counter(WaitCounterType type) {
   wait_counters_.decrement(type);
-  if (state_ == WfState::WAITCNT && wait_satisfied()) {
+  if (issue_.state == WfState::WAITCNT && wait_satisfied()) {
     set_state(WfState::RUNNING);
   }
-  if (state_ == WfState::ENDING && wait_counters_.empty()) {
+  if (issue_.state == WfState::ENDING && wait_counters_.empty()) {
     halt();
   }
 }

@@ -12325,8 +12325,8 @@ int SimulatedKfd::resume_debug_queues(KfdProcess *proc, uint32_t *queue_ids, uin
     //
     // Accumulated inside the locked loop below rather than read afterwards.
     // The loop clears debug_suspended, which makes these waves runnable, so
-    // from that point the engine thread can be writing debug_halted_ -- a plain
-    // bool -- concurrently. This value decides whether the queue gate reopens,
+    // from that point the engine thread can update the debug halt state
+    // concurrently. This value decides whether the queue gate reopens,
     // so reading it unlocked would race the answer as well as the byte.
     bool keep_dispatch_suspended = false;
     bool saw_runtime_exception = false;
