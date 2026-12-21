@@ -2249,13 +2249,21 @@ hipError_t validateMemoryObject(const void* ptr, bool isDeviceMemory, amd::Coord
     return hipErrorInvalidValue;
   }
 
+  // The rectangle is relative to ptr, which may be inside the allocation.
+  // Check the remaining span before converting to an allocation-relative start.
+  if (memory != nullptr) {
+    const size_t capacity = memory->getSize();
+    if (offset > capacity || rect.start_ > capacity - offset ||
+        rect.end_ > capacity - offset - rect.start_) {
+      return hipErrorInvalidValue;
+    }
+  }
+  rect.start_ += offset;
   amd::Coord3D start(rect.start_, 0, 0);
   amd::Coord3D size(rect.end_, 1, 1);
   if (memory && !memory->validateRegion(start, size)) {
     return hipErrorInvalidValue;
   }
-
-  rect.start_ += offset;
 
   origin.c[0] = rect.offset(0, 0, 0);  // Get the physical offset of the logic origin
   origin.c[1] = origin.c[2] = 0;
