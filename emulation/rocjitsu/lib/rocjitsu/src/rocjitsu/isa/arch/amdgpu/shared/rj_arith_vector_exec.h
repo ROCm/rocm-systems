@@ -149,19 +149,61 @@ public:
       return;
     }
     if (byte_mask == 0xF) {
+      if (const auto *lanes = registers.try_read_ordinary_vgpr(operand)) {
+        data = lanes;
+        return;
+      }
       if (auto value = registers.try_read_uniform_word(operand)) {
         values_.fill(*value);
         data = values_.data();
         return;
       }
     }
+    read_resolved(registers, wave, operand, exec_mask, byte_mask);
+  }
+
+  // The packed integer API accepts half selectors and clamp. Materialize a
+  // signed source before the call so two copies of one selected half can
+  // receive different signs. Other operands can still use their direct views.
+  void apply_packed_integer_signs(uint32_t lanes, unsigned index, uint32_t negations,
+                                  uint64_t &modifiers) {
+    const uint32_t signs = (negations >> index) & 0x00010001u;
+    if (!signs) {
+      return;
+    }
+    const uint64_t low_high = RJ_INTERNAL_ARITH_PK_LO_A_HIGH << index;
+    const uint64_t high_low = RJ_INTERNAL_ARITH_PK_HI_A_LOW << index;
+    for (unsigned lane = 0; lane < lanes; ++lane) {
+      values_[lane] = select_packed_halves(data[lane], (modifiers & low_high) != 0,
+                                           (modifiers & high_low) == 0, 0, signs);
+    }
+    data = values_.data();
+    modifiers &= ~(low_high | high_low);
+  }
+
+  // CDNA ALIGN selects the count byte before the shared arithmetic call.
+  void select_byte(uint32_t lanes, unsigned byte) {
+    if (!byte) {
+      return;
+    }
+    for (uint32_t lane = 0; lane < lanes; ++lane) {
+      values_[lane] = data[lane] >> (8 * byte);
+    }
+    data = values_.data();
+  }
+
+  const uint32_t *data;
+
+private:
+  RJ_NOINLINE void read_resolved(RegisterAccess &registers, Wavefront &wave, const Operand &operand,
+                                 uint64_t exec_mask, uint8_t byte_mask) {
     const bool bulk = operand.decoded_whole_vgpr().has_value() || operand.supports_bulk_access();
     if (bulk && byte_mask == 0xF) {
       if (operand.size_bits() == 32 && !operand.delegate()) {
         if (const auto reg = operand.decoded_vgpr()) {
           // A word extracted from a tuple can retain the tuple's decoded base
           // even after its selector advances. Resolve those words individually.
-          if (reg->width == 1 && !wave.gpr_idx_en() && !wave.vgpr_msb_mode() &&
+          if (reg->width == 1 && !wave.has_vgpr_index_mode() &&
               wave.vgpr_bank(false).contains(reg->index)) {
             data = registers.try_bulk_read_vgpr(wave.vgpr_alloc().base + reg->index);
             if (data) {
@@ -201,39 +243,6 @@ public:
     data = values_.data();
   }
 
-  // The packed integer API accepts half selectors and clamp. Materialize a
-  // signed source before the call so two copies of one selected half can
-  // receive different signs. Other operands can still use their direct views.
-  void apply_packed_integer_signs(uint32_t lanes, unsigned index, uint32_t negations,
-                                  uint64_t &modifiers) {
-    const uint32_t signs = (negations >> index) & 0x00010001u;
-    if (!signs) {
-      return;
-    }
-    const uint64_t low_high = RJ_INTERNAL_ARITH_PK_LO_A_HIGH << index;
-    const uint64_t high_low = RJ_INTERNAL_ARITH_PK_HI_A_LOW << index;
-    for (unsigned lane = 0; lane < lanes; ++lane) {
-      values_[lane] = select_packed_halves(data[lane], (modifiers & low_high) != 0,
-                                           (modifiers & high_low) == 0, 0, signs);
-    }
-    data = values_.data();
-    modifiers &= ~(low_high | high_low);
-  }
-
-  // CDNA ALIGN selects the count byte before the shared arithmetic call.
-  void select_byte(uint32_t lanes, unsigned byte) {
-    if (!byte) {
-      return;
-    }
-    for (uint32_t lane = 0; lane < lanes; ++lane) {
-      values_[lane] = data[lane] >> (8 * byte);
-    }
-    data = values_.data();
-  }
-
-  const uint32_t *data;
-
-private:
   alignas(64) std::array<uint32_t, 64> values_;
 };
 
@@ -259,17 +268,9 @@ public:
         return;
       }
     }
-    if (auto reg = operand.decoded_whole_vgpr(); reg && operand.size_bits() == 64 &&
-                                                 !wave.gpr_idx_en() && !wave.vgpr_msb_mode() &&
-                                                 wave.vgpr_bank(false).contains(*reg, 2)) {
-      // Partial tuples may remap either word. Only borrow a complete, unobserved pair.
-      const auto base = wave.vgpr_alloc().base + *reg;
-      if (registers.owns_vgpr_range(base, 2)) {
-        data = {registers.try_bulk_read_vgpr(base), registers.try_bulk_read_vgpr(base + 1)};
-        if (data[0] && data[1]) {
-          return;
-        }
-      }
+    data = registers.try_read_ordinary_vgprs<2>(operand);
+    if (data[0] && data[1]) {
+      return;
     }
     if (auto region = registers.read_operand_region(operand, exec_mask, 2)) {
       auto lo = region->lanes(0);

@@ -905,7 +905,6 @@ Wavefront *ComputeUnitCore::dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id
                                     ? Wavefront::rounded_sgpr_count(num_sgprs, config_.sgprs_per_wf)
                                     : (num_sgprs ? config_.sgprs_per_wf : 0);
   wf->direct_sgpr_count_ = std::min(backed_sgprs, kFlatScratchSelectorFirst);
-  wf->num_vgprs_ = num_vgprs;
   wf->set_accum_vgpr_base(0);
   wf->exec_ = wf->lane_mask();
   wf->vgpr_write_mask_ = wf->lane_mask();
@@ -3722,9 +3721,8 @@ void ComputeUnitCore::issue_async_instruction(Wavefront *active, MmaAdmissionCac
   }
   const uint64_t full_exec = wave_size == 64 ? ~uint64_t{0} : uint64_t{0xFFFFFFFF};
   if (active->wf_size() != wave_size || active->exec() != full_exec ||
-      active->vgpr_msb_mode() != 0 || active->gpr_idx_en() || debug_active() ||
-      active->debug_single_step() || active->in_trap_handler() ||
-      !plugin_group_->supports_async_instructions()) {
+      active->has_vgpr_index_mode() || debug_active() || active->debug_single_step() ||
+      active->in_trap_handler() || !plugin_group_->supports_async_instructions()) {
     issue_instruction_impl<true>(active, instruction_vm_snapshot_);
     return;
   }
@@ -4326,7 +4324,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   active->clear_pending_alu_causes();
 
   if constexpr (util::Logger::group_enabled(util::Logger::GROUP_VM)) {
-    if (active->num_vgprs_ > 0) {
+    if (active->num_vgprs() > 0) {
       util::Logger::vm([&](auto &os) {
         uint32_t vb = active->vgpr_alloc().base;
         os << std::format("{} wg[{}] wf[{}] EXECUTE #{} pc={:#x} {} sz={}", full_path(),
@@ -4338,7 +4336,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
         }
         os << std::format(" scc={} vcc={:x} exec={:x}", active->read_scc(), active->vcc(),
                           active->exec());
-        uint32_t nvr = std::min(active->num_vgprs_, 16u);
+        uint32_t nvr = std::min(active->num_vgprs(), 16u);
         for (uint32_t ln = 0; ln < active->wf_size_; ++ln) {
           os << std::format("\n[rj log VM]  PRE L{}: v[0:{}]=", ln, nvr - 1);
           for (uint32_t r = 0; r < nvr; ++r) {
@@ -4527,12 +4525,12 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   }
 
   if constexpr (util::Logger::group_enabled(util::Logger::GROUP_VM)) {
-    if (active->num_vgprs_ > 0) {
+    if (active->num_vgprs() > 0) {
       util::Logger::vm([&](auto &os) {
         uint32_t vb = active->vgpr_alloc().base;
         os << std::format("RESULT #{} scc={} vcc={:x} exec={:x}", active->trace_inst_count_,
                           active->read_scc(), active->vcc(), active->exec());
-        uint32_t nvr = std::min(active->num_vgprs_, 16u);
+        uint32_t nvr = std::min(active->num_vgprs(), 16u);
         for (uint32_t ln = 0; ln < active->wf_size_; ++ln) {
           os << std::format("\n[rj log VM]  POST L{}: v[0:{}]=", ln, nvr - 1);
           for (uint32_t r = 0; r < nvr; ++r) {
