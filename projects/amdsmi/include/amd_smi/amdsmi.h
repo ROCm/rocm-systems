@@ -8254,8 +8254,11 @@ amdsmi_status_t amdsmi_set_gpu_event_notification_mask(amdsmi_processor_handle p
  *  none do. Events that do not fit stay queued for the next call. Upon return
  *  @p num_elem is updated with the number of events that were actually
  *  written. If no GPU has event notification initialized, it returns
- *  ::AMDSMI_STATUS_NO_DATA at once. If no event was read but reading an event
- *  stream failed, that error is returned instead of waiting.
+ *  ::AMDSMI_STATUS_NO_DATA at once. If reading an event stream fails, the
+ *  events that were read are still returned. If no event was read, the read
+ *  error (of the last stream that failed) is returned instead of
+ *  ::AMDSMI_STATUS_NO_DATA, without waiting if the read failed before the
+ *  wait. If the wait itself fails, its error is returned.
  *
  *  This function requires prior calls to ::amdsmi_init_gpu_event_notification() and
  *  :: amdsmi_set_gpu_event_notification_mask(). This function polls for the

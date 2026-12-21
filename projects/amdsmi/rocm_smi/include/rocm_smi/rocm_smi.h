@@ -6063,8 +6063,11 @@ rsmi_status_t rsmi_event_notification_mask_set(uint32_t dv_ind, uint64_t mask);
  * Events that do not fit stay queued for the next call. Upon return @p num_elem
  * is updated with the number of events that were actually written. If no
  * device has event notification initialized, it returns ::RSMI_STATUS_NO_DATA
- * at once. If no event was read but reading an event stream failed, that
- * error is returned instead of waiting.
+ * at once. If reading an event stream fails, the events that were read are
+ * still returned. If no event was read, the read error (of the last stream
+ * that failed) is returned instead of ::RSMI_STATUS_NO_DATA, without waiting
+ * if the read failed before the wait. If the wait itself fails, its error is
+ * returned.
  *
  * This function requires prior calls to ::rsmi_event_notification_init() and
  * ::rsmi_event_notification_mask_set(). This function polls for the

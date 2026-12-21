@@ -7796,28 +7796,27 @@ rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,
   // previous call to rsmi_event_notification_get()
   fill_data_buffer(false);
 
-  // Return events that were already waiting without waiting for more, even if
-  // another stream failed to read. A read error is returned only when this
-  // read got no event.
+  // Wait up to timeout_ms for new events only if that read got no event and
+  // no error: events that were already waiting are returned without waiting
+  // for more, and so is a read error.
+  if (*num_elem == 0 && read_errno == 0) {
+    int p_ret = poll(fds.data(), fds.size(), timeout_ms);
+    if (p_ret > 0) {
+      fill_data_buffer(true);
+    } else if (p_ret < 0) {
+      return amd::smi::ErrnoToRsmiStatus(errno);
+    }
+  }
+
+  // Events that were read are returned even if another stream failed to read;
+  // a read error is returned only when no event was read.
   if (*num_elem > 0) {
     return RSMI_STATUS_SUCCESS;
   }
   if (read_errno != 0) {
     return amd::smi::ErrnoToRsmiStatus(read_errno);
   }
-
-  // Nothing was waiting; wait up to timeout_ms for new events
-  int p_ret = poll(fds.data(), fds.size(), timeout_ms);
-  if (p_ret > 0) {
-    fill_data_buffer(true);
-  } else if (p_ret < 0) {
-    return amd::smi::ErrnoToRsmiStatus(errno);
-  }
-  if (*num_elem == 0) {
-    return RSMI_STATUS_NO_DATA;
-  }
-
-  return RSMI_STATUS_SUCCESS;
+  return RSMI_STATUS_NO_DATA;
   CATCH
 }
 

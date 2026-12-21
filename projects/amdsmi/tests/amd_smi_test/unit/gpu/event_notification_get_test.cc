@@ -3,10 +3,12 @@
 
 // Hardware-free tests for amdsmi_get_gpu_event_notification(). A non-blocking
 // pipe stands in for the KFD event stream of a fake GPU: like that stream, a
-// read of the empty pipe fails with EAGAIN.
+// read of the empty pipe fails with EAGAIN. FakeEventGpu can also make the
+// reads fail while poll() still watches the pipe.
 
 #include <fcntl.h>
 #include <gtest/gtest.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -52,37 +54,41 @@ std::string Record(amdsmi_evt_notification_type_t event) {
 }
 
 // A fake GPU registered with amd-smi. Its event stream is a non-blocking pipe
-// that Write() feeds or, with Stream::kUnreadable, a directory, whose reads fail
-// with EISDIR.
+// that Write() feeds. poll() always watches the pipe, so a call that waits
+// blocks until the pipe has data or the timeout ends. amd-smi's reads depend
+// on the Stream kind:
+// - kPipe: they read the pipe.
+// - kUnreadable: each read fails with EISDIR.
+// - kEmptyThenOutOfMemory: the first read finds nothing (EAGAIN) and later
+//   reads fail with ENOMEM, as KFD's read does when it cannot allocate its
+//   buffer.
+// The failing kinds never read the pipe, so poll() keeps reporting what
+// Write() put there.
 class FakeEventGpu {
  public:
-  enum class Stream { kPipe, kUnreadable };
+  enum class Stream { kPipe, kUnreadable, kEmptyThenOutOfMemory };
 
   FakeEventGpu(const std::string& card, Stream stream)
       : rocm_device_(tree_.root() + "/" + card),
         gpu_device_(rocm_device_.index(), card, amdsmi_bdf_t{}, drm_),
-        registration_(&gpu_device_) {
-    int read_fd = -1;
-    if (stream == Stream::kPipe) {
-      int fds[2];
-      if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0) {
-        return;
-      }
-      read_fd = fds[0];
-      write_fd_ = fds[1];
-    } else {
-      read_fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-      if (read_fd < 0) {
-        return;
-      }
+        registration_(&gpu_device_),
+        stream_kind_(stream) {
+    int fds[2];
+    if (pipe2(fds, O_CLOEXEC | O_NONBLOCK) != 0) {
+      return;
     }
-    stream_ = fdopen(read_fd, "r");
+    read_fd_ = fds[0];
+    write_fd_ = fds[1];
+    // fclose(stream_) closes read_fd_ either way (CloseRead() for the cookie).
+    stream_ = stream == Stream::kPipe
+                  ? fdopen(read_fd_, "r")
+                  : fopencookie(this, "r", {FailRead, nullptr, nullptr, CloseRead});
     if (stream_ == nullptr) {
-      close(read_fd);
+      close(read_fd_);
       return;
     }
     amd::smi::Device& dev = device();
-    dev.set_evt_notif_anon_fd(read_fd);
+    dev.set_evt_notif_anon_fd(read_fd_);
     dev.set_evt_notif_anon_file_ptr(stream_);
   }
   ~FakeEventGpu() {
@@ -109,20 +115,49 @@ class FakeEventGpu {
       write_fd_ = -1;
     }
   }
+  int failed_reads() const { return failed_reads_; }
 
  private:
   amd::smi::Device& device() const {
     return *amd::smi::RocmSMI::getInstance().devices()[rocm_device_.index()];
   }
+  // The read function of the streams whose reads fail (see Stream).
+  static ssize_t FailRead(void* cookie, char*, size_t) {
+    auto* gpu = static_cast<FakeEventGpu*>(cookie);
+    const int earlier_reads = gpu->failed_reads_++;
+    if (gpu->stream_kind_ == Stream::kUnreadable) {
+      errno = EISDIR;
+    } else {
+      errno = earlier_reads == 0 ? EAGAIN : ENOMEM;
+    }
+    return -1;
+  }
+  static int CloseRead(void* cookie) { return close(static_cast<FakeEventGpu*>(cookie)->read_fd_); }
 
   FakeSysfsTree tree_;
   ScopedRocmSmiDevice rocm_device_;
   amd::smi::AMDSmiDrm drm_;
   amd::smi::AMDSmiGPUDevice gpu_device_;
   amd::smi::testing::ScopedProcessorRegistration registration_;
+  const Stream stream_kind_;
   FILE* stream_ = nullptr;
+  int read_fd_ = -1;
   int write_fd_ = -1;
+  int failed_reads_ = 0;
 };
+
+rlim_t SoftFileLimit() {
+  rlimit limit{};
+  getrlimit(RLIMIT_NOFILE, &limit);
+  return limit.rlim_cur;
+}
+
+void SetSoftFileLimit(const rlim_t& soft) {
+  rlimit limit{};
+  getrlimit(RLIMIT_NOFILE, &limit);
+  limit.rlim_cur = soft;
+  setrlimit(RLIMIT_NOFILE, &limit);
+}
 
 struct EventRead {
   amdsmi_status_t status;
@@ -260,4 +295,42 @@ TEST(GpuUnit, EventNotificationGetReturnsEventsReadBeforeAReadError) {
   EXPECT_EQ(read.events[0].processor_handle, gpu.handle());
   // Once no event is waiting, the read error is returned.
   EXPECT_EQ(ReadEvents(0, kBufferEvents).status, AMDSMI_STATUS_FILE_ERROR);
+}
+
+TEST(GpuUnit, EventNotificationGetReportsReadErrorAfterTheWait) {
+  ScopedAmdsmiInit init;
+  if (AnyEventStreamOpen()) {
+    GTEST_SKIP() << "another device has event notification enabled";
+  }
+  FakeEventGpu gpu("card_evt0", FakeEventGpu::Stream::kEmptyThenOutOfMemory);
+  ASSERT_TRUE(gpu.ok());
+  // The first read finds nothing. The written event makes poll() report the
+  // stream ready, and reading it then fails with ENOMEM, for which amd-smi has
+  // no closer status than AMDSMI_STATUS_UNKNOWN_ERROR.
+  ASSERT_TRUE(gpu.Write(Record(AMDSMI_EVT_NOTIF_PROCESS_START)));
+
+  EXPECT_EQ(ReadEvents(kLongTimeoutMs, kBufferEvents).status, AMDSMI_STATUS_UNKNOWN_ERROR);
+  EXPECT_EQ(gpu.failed_reads(), 2) << "one read before the wait and one after it";
+}
+
+TEST(GpuUnit, EventNotificationGetReportsPollError) {
+  ScopedAmdsmiInit init;
+  if (AnyEventStreamOpen()) {
+    GTEST_SKIP() << "another device has event notification enabled";
+  }
+  FakeEventGpu gpu("card_evt0", FakeEventGpu::Stream::kPipe);
+  ASSERT_TRUE(gpu.ok());
+
+  EventRead read{};
+  {
+    // poll() fails with EINVAL when it is asked to watch more file descriptors
+    // than RLIMIT_NOFILE allows. The call opens none, so a limit of 0 is safe;
+    // the guard restores the limit even if an assertion returns early.
+    amd::smi::testing::ScopedOverride<rlim_t> no_files(SoftFileLimit, SetSoftFileLimit, 0);
+    ASSERT_EQ(SoftFileLimit(), 0U) << "could not lower RLIMIT_NOFILE";
+    read = ReadEvents(kLongTimeoutMs, kBufferEvents);
+  }
+  // EINVAL maps to RSMI_STATUS_INVALID_ARGS, which amd-smi returns as AMDSMI_STATUS_INVAL.
+  EXPECT_EQ(read.status, AMDSMI_STATUS_INVAL);
+  EXPECT_LT(read.elapsed_ms, kNoWaitLimitMs);
 }
