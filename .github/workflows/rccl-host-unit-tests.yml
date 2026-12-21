@@ -22,12 +22,16 @@ on:
     paths:
       - 'projects/rccl/**'
       - '.github/workflows/rccl-host-unit-tests.yml'
+      # projects/rccl/ci/scripts/tests check its suites, job and artifact names.
+      - '.github/workflows/therock-rccl-test-pytorch-distributed.yml'
   pull_request:
     branches:
       - develop
     paths:
       - 'projects/rccl/**'
       - '.github/workflows/rccl-host-unit-tests.yml'
+      # projects/rccl/ci/scripts/tests check its suites, job and artifact names.
+      - '.github/workflows/therock-rccl-test-pytorch-distributed.yml'
 
 permissions:
   contents: read

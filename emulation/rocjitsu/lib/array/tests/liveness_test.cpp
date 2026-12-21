@@ -16,10 +16,10 @@
 
 TEST(ArrayLiveness, TransferAndAliasing) {
   for (uint64_t cpu : array_test::levels()) {
-    SCOPED_TRACE(rj_cpu_name(cpu));
+    SCOPED_TRACE(rj_internal_cpu_name(cpu));
     for (int sources : {0, 3}) {
-      EXPECT_FALSE(rj_array_update_liveness_u64(cpu, nullptr, nullptr, nullptr, nullptr, nullptr,
-                                                sources, 0));
+      EXPECT_FALSE(rj_internal_array_update_liveness_u64(cpu, nullptr, nullptr, nullptr, nullptr,
+                                                         nullptr, sources, 0));
     }
     std::minstd_rand rng;
     for (int words : {1, 3, 4, 34, 35, 36, 65}) {
@@ -58,9 +58,9 @@ TEST(ArrayLiveness, TransferAndAliasing) {
               expected[0][i] = in;
               expected[1][i] = out;
             }
-            EXPECT_EQ(rj_array_update_liveness_u64(cpu, arrays[0].data() + 1, arrays[1].data() + 1,
-                                                   arrays[k].data() + 1, arrays[g].data() + 1,
-                                                   sources == 0 ? nullptr : src, sources, words),
+            EXPECT_EQ(rj_internal_array_update_liveness_u64(
+                          cpu, arrays[0].data() + 1, arrays[1].data() + 1, arrays[k].data() + 1,
+                          arrays[g].data() + 1, sources == 0 ? nullptr : src, sources, words),
                       changed);
             // This also checks untouched inputs and the canaries bracketing each array.
             EXPECT_EQ(arrays, expected);
@@ -77,16 +77,16 @@ TEST(ArrayLiveness, OutOnlyChangesArePublished) {
     kill.fill(UINT64_MAX);
     source[0] = 1; // Only an ordinary live-out word changes; the special-register word stays empty.
     const uint64_t *sources[] = {source.data()};
-    EXPECT_FALSE(rj_array_update_liveness_u64(cpu, in.data(), out.data(), kill.data(), gen.data(),
-                                              sources, 1, 35));
+    EXPECT_FALSE(rj_internal_array_update_liveness_u64(cpu, in.data(), out.data(), kill.data(),
+                                                       gen.data(), sources, 1, 35));
     EXPECT_EQ(out, source);
     EXPECT_EQ(in, gen);
     gen.back() = 1ULL << 63;
-    EXPECT_TRUE(rj_array_update_liveness_u64(cpu, in.data(), out.data(), kill.data(), gen.data(),
-                                             sources, 1, 35));
+    EXPECT_TRUE(rj_internal_array_update_liveness_u64(cpu, in.data(), out.data(), kill.data(),
+                                                      gen.data(), sources, 1, 35));
     EXPECT_EQ(in, gen);
-    EXPECT_FALSE(rj_array_update_liveness_u64(cpu, in.data(), out.data(), kill.data(), gen.data(),
-                                              sources, 1, 35));
+    EXPECT_FALSE(rj_internal_array_update_liveness_u64(cpu, in.data(), out.data(), kill.data(),
+                                                       gen.data(), sources, 1, 35));
   }
 }
 
@@ -108,12 +108,12 @@ TEST(ArrayLiveness, NoAccessBeyondLogicalEnd) {
         std::fill_n(arrays[j], words, j == 4 ? UINT64_MAX : 0);
       }
       const uint64_t *sources[] = {arrays[4]};
-      EXPECT_TRUE(rj_array_update_liveness_u64(cpu, arrays[0], arrays[1], arrays[2], arrays[3],
-                                               sources, 1, words));
+      EXPECT_TRUE(rj_internal_array_update_liveness_u64(cpu, arrays[0], arrays[1], arrays[2],
+                                                        arrays[3], sources, 1, words));
       EXPECT_TRUE(std::equal(arrays[0], arrays[0] + words, arrays[4]));
       EXPECT_TRUE(std::equal(arrays[1], arrays[1] + words, arrays[4]));
-      EXPECT_FALSE(rj_array_update_liveness_u64(cpu, arrays[0], arrays[1], arrays[2], arrays[3],
-                                                sources, 1, words));
+      EXPECT_FALSE(rj_internal_array_update_liveness_u64(cpu, arrays[0], arrays[1], arrays[2],
+                                                         arrays[3], sources, 1, words));
     }
   }
   for (void *mapping : maps) {
@@ -164,17 +164,17 @@ TEST(ArrayLiveness, RequestedBackendsActuallyExecute) {
       // The generic length also verifies fallback on a host with the SIMD kernel.
       std::array<uint64_t, 36> generic_in{}, generic_out{}, generic_kill{}, generic_gen{};
       calls[0] = calls[1] = calls[2] = 0;
-      EXPECT_FALSE(rj_array_update_liveness_u64(cpu, generic_in.data(), generic_out.data(),
-                                                generic_kill.data(), generic_gen.data(), nullptr, 0,
-                                                words));
+      EXPECT_FALSE(rj_internal_array_update_liveness_u64(cpu, generic_in.data(), generic_out.data(),
+                                                         generic_kill.data(), generic_gen.data(),
+                                                         nullptr, 0, words));
       int expected = 0;
 #if defined(RJ_ARRAY_HAVE_X86_64_V3)
-      if (words == 35 && (cpu & RJ_CPU_LEVEL_MASK) >= RJ_CPU_X86_64_V3) {
+      if (words == 35 && (cpu & RJ_INTERNAL_CPU_LEVEL_MASK) >= RJ_INTERNAL_CPU_X86_64_V3) {
         expected = 1;
       }
 #endif
 #if defined(RJ_ARRAY_HAVE_X86_64_V4)
-      if (words == 35 && (cpu & RJ_CPU_LEVEL_MASK) >= RJ_CPU_X86_64_V4) {
+      if (words == 35 && (cpu & RJ_INTERNAL_CPU_LEVEL_MASK) >= RJ_INTERNAL_CPU_X86_64_V4) {
         expected = 2;
       }
 #endif

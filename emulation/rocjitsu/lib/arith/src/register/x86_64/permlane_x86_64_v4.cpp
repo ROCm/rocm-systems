@@ -103,10 +103,10 @@ void permlane_x86_64_v4(uint32_t exec_mask, uint32_t mode, uint32_t *d, const ui
     index = _mm512_and_si512(index, _mm512_set1_epi32(15));
     int base = (lane & 16) ^ (Cross ? 16 : 0);
     auto value = _mm512_permutexvar_epi32(index, _mm512_loadu_si512(a + base));
-    if (!(mode & RJ_ARITH_PERMLANE_FI)) {
+    if (!(mode & RJ_INTERNAL_ARITH_PERMLANE_FI)) {
       auto lane_exec_mask = _mm512_and_si512(
           _mm512_srlv_epi32(_mm512_set1_epi32(int(exec_mask >> base)), index), ones);
-      auto fallback = mode & RJ_ARITH_PERMLANE_BOUND_CTRL
+      auto fallback = mode & RJ_INTERNAL_ARITH_PERMLANE_BOUND_CTRL
                           ? _mm512_setzero_si512()
                           : _mm512_loadu_si512(reinterpret_cast<const __m512i *>(d + lane));
       value = _mm512_mask_blend_epi32(

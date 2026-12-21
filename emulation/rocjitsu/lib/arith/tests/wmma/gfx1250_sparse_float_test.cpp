@@ -17,10 +17,10 @@
 
 namespace {
 using namespace rocjitsu::arith::test;
-using Entry = decltype(&rj_arith_v_swmmac_f32_16x16x64_f16_w32);
+using Entry = decltype(&rj_internal_arith_v_swmmac_f32_16x16x64_f16_w32);
 
 // Compare every CPU path to the inherited scalar FMA sequence, with aliased tied inputs.
-template <int Bits, int Form> void arithmetic(Entry entry) {
+template <int Bits, int Form> void arithmetic(auto entry) {
   constexpr int A = 8, B = 16, D = (Form == 0 || Form == 3) ? 8 : 4, Index = A + B,
                 Dest = Index + 2, Count = Dest + D;
   std::array<std::array<uint32_t, 32>, Count> input;
@@ -51,30 +51,31 @@ template <int Bits, int Form> void arithmetic(Entry entry) {
     for (int i = 0; i < D; ++i) {
       d[i] = storage[offset + i].data();
     }
-    return entry(flags, 0, d, a, b, index);
+    return entry(flags, 0, d, a, b, RegisterOperand{index});
   };
   const auto levels = supported_cpu_levels();
-  for (uint64_t fp : std::array<uint64_t, 2>{0, RJ_ARITH_FP16_OVFL}) {
+  for (uint64_t fp : std::array<uint64_t, 2>{0, RJ_INTERNAL_ARITH_FP16_OVFL}) {
     for (int aliasing_offset : {0, A, Index, Dest}) {
       auto expected = input;
-      ASSERT_EQ(invoke(fp | RJ_ARITH_SEMANTICS_LOOSE, expected, aliasing_offset), RJ_ARITH_SUCCESS);
+      ASSERT_EQ(invoke(fp | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, expected, aliasing_offset),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (uint64_t cpu : levels) {
         for (uint64_t semantics : semantics_modes()) {
           auto actual = input;
           int status = invoke(cpu | semantics | fp, actual, aliasing_offset);
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-            ASSERT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+          if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            ASSERT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             EXPECT_EQ(actual, input);
           } else {
-            ASSERT_EQ(status, RJ_ARITH_SUCCESS);
+            ASSERT_EQ(status, RJ_INTERNAL_ARITH_SUCCESS);
             for (int reg = 0; reg < Count; ++reg) {
               for (int lane = 0; lane < 32; ++lane) {
                 if (reg < aliasing_offset || reg >= aliasing_offset + D) {
                   EXPECT_EQ(actual[reg][lane], expected[reg][lane]);
                 } else if constexpr (Form == 0) {
                   expect_f32(actual[reg][lane], std::bit_cast<float>(expected[reg][lane]),
-                             RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-5, /*rtol=*/1e-5);
+                             RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-5, /*rtol=*/1e-5);
                 } else {
                   for (int shift : {0, 16}) {
                     auto decode = [](uint16_t bits) {
@@ -82,7 +83,8 @@ template <int Bits, int Form> void arithmetic(Entry entry) {
                     };
                     expect_f32(
                         std::bit_cast<uint32_t>(decode(uint16_t(actual[reg][lane] >> shift))),
-                        decode(uint16_t(expected[reg][lane] >> shift)), RJ_ARITH_SEMANTICS_LOOSE,
+                        decode(uint16_t(expected[reg][lane] >> shift)),
+                        RJ_INTERNAL_ARITH_SEMANTICS_LOOSE,
                         /*atol=*/1e-5, /*rtol=*/Form == 1 ? 0.001 : 0.008);
                   }
                 }
@@ -93,47 +95,47 @@ template <int Bits, int Form> void arithmetic(Entry entry) {
       }
     }
   }
-  EXPECT_EQ(entry(RJ_ARITH_SEMANTICS_LOOSE, 1, nullptr, nullptr, nullptr, nullptr),
-            RJ_ARITH_ERROR_INVALID_FLAGS);
+  EXPECT_EQ(entry(RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 1, nullptr, nullptr, nullptr, nullptr),
+            RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
 }
 TEST(SwmmacGfx1250Float, swmmac_f32_16x16x64_f16_w32) {
-  arithmetic<16, 0>(rj_arith_v_swmmac_f32_16x16x64_f16_w32);
+  arithmetic<16, 0>(rj_internal_arith_v_swmmac_f32_16x16x64_f16_w32);
 }
 TEST(SwmmacGfx1250Float, swmmac_f32_16x16x64_bf16_w32) {
-  arithmetic<16, 0>(rj_arith_v_swmmac_f32_16x16x64_bf16_w32);
+  arithmetic<16, 0>(rj_internal_arith_v_swmmac_f32_16x16x64_bf16_w32);
 }
 TEST(SwmmacGfx1250Float, swmmac_f16_16x16x64_f16_w32) {
-  arithmetic<16, 1>(rj_arith_v_swmmac_f16_16x16x64_f16_w32);
+  arithmetic<16, 1>(rj_internal_arith_v_swmmac_f16_16x16x64_f16_w32);
 }
 TEST(SwmmacGfx1250Float, swmmac_bf16_16x16x64_bf16_w32) {
-  arithmetic<16, 2>(rj_arith_v_swmmac_bf16_16x16x64_bf16_w32);
+  arithmetic<16, 2>(rj_internal_arith_v_swmmac_bf16_16x16x64_bf16_w32);
 }
 TEST(SwmmacGfx1250Float, swmmac_bf16f32_16x16x64_bf16_w32) {
-  arithmetic<16, 3>(rj_arith_v_swmmac_bf16f32_16x16x64_bf16_w32);
+  arithmetic<16, 3>(rj_internal_arith_v_swmmac_bf16f32_16x16x64_bf16_w32);
 }
 TEST(SwmmacGfx1250Float, swmmac_f32_16x16x128_fp8_fp8_w32) {
-  arithmetic<8, 0>(rj_arith_v_swmmac_f32_16x16x128_fp8_fp8_w32);
+  arithmetic<8, 0>(rj_internal_arith_v_swmmac_f32_16x16x128_fp8_fp8_w32);
 }
 TEST(SwmmacGfx1250Float, swmmac_f16_16x16x128_fp8_fp8_w32) {
-  arithmetic<8, 1>(rj_arith_v_swmmac_f16_16x16x128_fp8_fp8_w32);
+  arithmetic<8, 1>(rj_internal_arith_v_swmmac_f16_16x16x128_fp8_fp8_w32);
 }
 TEST(SwmmacGfx1250Float, swmmac_f32_16x16x128_fp8_bf8_w32) {
-  arithmetic<8, 0>(rj_arith_v_swmmac_f32_16x16x128_fp8_bf8_w32);
+  arithmetic<8, 0>(rj_internal_arith_v_swmmac_f32_16x16x128_fp8_bf8_w32);
 }
 TEST(SwmmacGfx1250Float, swmmac_f16_16x16x128_fp8_bf8_w32) {
-  arithmetic<8, 1>(rj_arith_v_swmmac_f16_16x16x128_fp8_bf8_w32);
+  arithmetic<8, 1>(rj_internal_arith_v_swmmac_f16_16x16x128_fp8_bf8_w32);
 }
 TEST(SwmmacGfx1250Float, swmmac_f32_16x16x128_bf8_fp8_w32) {
-  arithmetic<8, 0>(rj_arith_v_swmmac_f32_16x16x128_bf8_fp8_w32);
+  arithmetic<8, 0>(rj_internal_arith_v_swmmac_f32_16x16x128_bf8_fp8_w32);
 }
 TEST(SwmmacGfx1250Float, swmmac_f16_16x16x128_bf8_fp8_w32) {
-  arithmetic<8, 1>(rj_arith_v_swmmac_f16_16x16x128_bf8_fp8_w32);
+  arithmetic<8, 1>(rj_internal_arith_v_swmmac_f16_16x16x128_bf8_fp8_w32);
 }
 TEST(SwmmacGfx1250Float, swmmac_f32_16x16x128_bf8_bf8_w32) {
-  arithmetic<8, 0>(rj_arith_v_swmmac_f32_16x16x128_bf8_bf8_w32);
+  arithmetic<8, 0>(rj_internal_arith_v_swmmac_f32_16x16x128_bf8_bf8_w32);
 }
 TEST(SwmmacGfx1250Float, swmmac_f16_16x16x128_bf8_bf8_w32) {
-  arithmetic<8, 1>(rj_arith_v_swmmac_f16_16x16x128_bf8_bf8_w32);
+  arithmetic<8, 1>(rj_internal_arith_v_swmmac_f16_16x16x128_bf8_bf8_w32);
 }
 // Loose only promises a NaN classification.
 void expect_nan_word(uint32_t actual, uint32_t, uint64_t, bool packed = false) {
@@ -170,24 +172,25 @@ TEST(SwmmacGfx1250Float, SelectedNanPriorityAndPackedPayload) {
   for (uint64_t cpu : supported_cpu_levels()) {
     {
       auto full = initial;
-      ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x64_bf16_w32(cpu | RJ_ARITH_SEMANTICS_LOOSE, 0,
-                                                        full.v + D, full.v + A, full.v + B,
-                                                        full.v + Index),
-                RJ_ARITH_SUCCESS);
-      expect_nan_word(full.v[D][0], 0xffd10000U, RJ_ARITH_SEMANTICS_LOOSE);
-      expect_nan_word(full.v[D + 1][0], 0xffe20000U, RJ_ARITH_SEMANTICS_LOOSE);
-      expect_nan_word(full.v[D + 2][0], 0x7fc05701U, RJ_ARITH_SEMANTICS_LOOSE);
-      expect_nan_word(full.v[D + 3][0], 0xffe20000U, RJ_ARITH_SEMANTICS_LOOSE);
-      expect_nan_word(full.v[D + 4][1], 0xffc00000U, RJ_ARITH_SEMANTICS_LOOSE);
+      ASSERT_EQ(rj_internal_arith_v_swmmac_f32_16x16x64_bf16_w32(
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, full.v + D, full.v + A, full.v + B,
+                    full.v[Index]),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      expect_nan_word(full.v[D][0], 0xffd10000U, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
+      expect_nan_word(full.v[D + 1][0], 0xffe20000U, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
+      expect_nan_word(full.v[D + 2][0], 0x7fc05701U, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
+      expect_nan_word(full.v[D + 3][0], 0xffe20000U, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
+      expect_nan_word(full.v[D + 4][1], 0xffc00000U, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
 
       auto packed = initial;
-      ASSERT_EQ(rj_arith_v_swmmac_bf16f32_16x16x64_bf16_w32(cpu | RJ_ARITH_SEMANTICS_LOOSE, 0,
-                                                            packed.v + D, packed.v + A,
-                                                            packed.v + B, packed.v + Index),
-                RJ_ARITH_SUCCESS);
-      expect_nan_word(packed.v[D][0], 0xffe2ffd1U, RJ_ARITH_SEMANTICS_LOOSE, true);
-      expect_nan_word(packed.v[D + 1][0], 0xffe27fc1U, RJ_ARITH_SEMANTICS_LOOSE, true);
-      expect_nan_word((packed.v[D + 2][1] & 0xffffU) << 16, 0xffc00000U, RJ_ARITH_SEMANTICS_LOOSE);
+      ASSERT_EQ(rj_internal_arith_v_swmmac_bf16f32_16x16x64_bf16_w32(
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, packed.v + D, packed.v + A,
+                    packed.v + B, packed.v[Index]),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      expect_nan_word(packed.v[D][0], 0xffe2ffd1U, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, true);
+      expect_nan_word(packed.v[D + 1][0], 0xffe27fc1U, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, true);
+      expect_nan_word((packed.v[D + 2][1] & 0xffffU) << 16, 0xffc00000U,
+                      RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
       EXPECT_EQ(packed.v[D + 2][2] >> 16, 0x3f80U);
       EXPECT_EQ(packed.v[D + 3][2] & 0xffffU, 0x3f82U);
     }
@@ -207,12 +210,12 @@ TEST(SwmmacGfx1250Float, Bf8NanConversion) {
   for (uint64_t cpu : supported_cpu_levels()) {
     {
       auto wave = initial;
-      ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x128_bf8_bf8_w32(cpu | RJ_ARITH_SEMANTICS_LOOSE, 0,
-                                                            wave.v + D, wave.v + A, wave.v + B,
-                                                            wave.v + Index),
-                RJ_ARITH_SUCCESS);
-      expect_nan_word(wave.v[D][0], 0xffc00000U, RJ_ARITH_SEMANTICS_LOOSE);
-      expect_nan_word(wave.v[D + 1][0], 0x7fc00000U, RJ_ARITH_SEMANTICS_LOOSE);
+      ASSERT_EQ(rj_internal_arith_v_swmmac_f32_16x16x128_bf8_bf8_w32(
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 0, wave.v + D, wave.v + A, wave.v + B,
+                    wave.v + Index),
+                RJ_INTERNAL_ARITH_SUCCESS);
+      expect_nan_word(wave.v[D][0], 0xffc00000U, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
+      expect_nan_word(wave.v[D + 1][0], 0x7fc00000U, RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
     }
   }
 }
@@ -232,19 +235,19 @@ TEST(SwmmacGfx1250Float, PackedHalfwayProducts) {
     input.v[A][0] = input.v[A][1] = 0x20u;
     input.v[B][0] = 0x02u;
     input.v[D][0] = 0x3c013c00u;
-    const auto flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
-    ASSERT_EQ(rj_arith_v_swmmac_f16_16x16x128_fp8_fp8_w32(flags, 0, input.v + D, input.v + A,
-                                                          input.v + B, input.v + Index),
-              RJ_ARITH_SUCCESS);
+    const auto flags = cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+    ASSERT_EQ(rj_internal_arith_v_swmmac_f16_16x16x128_fp8_fp8_w32(
+                  flags, 0, input.v + D, input.v + A, input.v + B, input.v + Index),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(input.v[D][0], 0x3c023c00u);
 
     // In BF16, 0x3f01 * 0x3f40 is halfway above the odd value 0x3ec1.
     input.v[A][0] = input.v[A][1] = 0x3f01u;
     input.v[B][0] = 0x3f40u;
     input.v[D][0] = 0u;
-    ASSERT_EQ(rj_arith_v_swmmac_bf16_16x16x64_bf16_w32(flags, 0, input.v + D, input.v + A,
-                                                       input.v + B, input.v + Index),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_swmmac_bf16_16x16x64_bf16_w32(flags, 0, input.v + D, input.v + A,
+                                                                input.v + B, input.v[Index]),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(input.v[D][0], 0x3ec23ec2u);
   }
 }
@@ -257,9 +260,10 @@ TEST(SwmmacGfx1250Float, FusedBf16Product) {
     uint32_t accumulator;
     uint32_t expected;
   };
-  constexpr Case cases[] = {{rj_arith_v_swmmac_f32_16x16x64_bf16_w32, 0xff7fffffu, 0x73800000u},
-                            {rj_arith_v_swmmac_bf16f32_16x16x64_bf16_w32, 0xff7fffffu, 0x7380u},
-                            {rj_arith_v_swmmac_bf16_16x16x64_bf16_w32, 0xff7fu, 0x7b80u}};
+  constexpr Case cases[] = {
+      {rj_internal_arith_v_swmmac_f32_16x16x64_bf16_w32, 0xff7fffffu, 0x73800000u},
+      {rj_internal_arith_v_swmmac_bf16f32_16x16x64_bf16_w32, 0xff7fffffu, 0x7380u},
+      {rj_internal_arith_v_swmmac_bf16_16x16x64_bf16_w32, 0xff7fu, 0x7b80u}};
   for (uint64_t cpu : supported_cpu_levels()) {
     for (const auto &test : cases) {
       Registers<D + 8, 32> input;
@@ -269,9 +273,9 @@ TEST(SwmmacGfx1250Float, FusedBf16Product) {
       std::fill_n(input.v[Index], 32, 0x44444444u);
       input.v[A][0] = input.v[B][0] = 0x5f80u;
       input.v[D][0] = test.accumulator;
-      ASSERT_EQ(test.entry(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, input.v + D,
-                           input.v + A, input.v + B, input.v + Index),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(test.entry(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, input.v + D,
+                           input.v + A, input.v + B, input.v[Index]),
+                RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(input.v[D][0], test.expected);
     }
   }
@@ -287,10 +291,10 @@ TEST(SwmmacGfx1250Float, ZeroBPreservesNonfiniteProducts) {
       }
       std::fill_n(input.v[Index], 32, 0x44444444u);
       input.v[A][0] = a;
-      ASSERT_EQ(rj_arith_v_swmmac_f32_16x16x64_f16_w32(
-                    cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, input.v + D, input.v + A,
-                    input.v + B, input.v + Index),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(rj_internal_arith_v_swmmac_f32_16x16x64_f16_w32(
+                    cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 0, input.v + D,
+                    input.v + A, input.v + B, input.v[Index]),
+                RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_TRUE(std::isnan(std::bit_cast<float>(input.v[D][0])));
       EXPECT_EQ(input.v[D + 1][0], 0u);
     }

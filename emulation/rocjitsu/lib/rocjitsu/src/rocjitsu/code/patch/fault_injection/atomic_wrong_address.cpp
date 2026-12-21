@@ -4,51 +4,40 @@
 #include "rocjitsu/code/patch/fault_injection/atomic_wrong_address.h"
 
 #include "rocjitsu/code/amdgpu_code_object.h"
-#include "rocjitsu/code/amdgpu_elf.h"
-#include "rocjitsu/code/analysis/instruction_boundaries.h"
-#include "rocjitsu/code/basic_block.h"
-#include "rocjitsu/code/kernel_scope.h"
 #include "rocjitsu/code/patch/fault_injection/atomic_legacy_fields.h"
+#include "rocjitsu/code/patch/fault_injection/atomic_source.h"
 #include "rocjitsu/code/patch/fault_injection/fault_mutation_internal.h"
-#include "rocjitsu/code/patch/instrumentor.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/ds_offset_encoded_fields.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/memory_displacement_encoded_fields.h"
 #include "rocjitsu/isa/decoder.h"
-#include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/target_registry.h"
 
 #include <algorithm>
 #include <array>
-#include <cstring>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace rocjitsu {
 
+using fault_mutation_detail::AtomicSourceExact;
+using fault_mutation_detail::AtomicSourceRecord;
+using fault_mutation_detail::AtomicSourceSite;
+
 struct AtomicRecord {
-  std::weak_ptr<const AmdGpuCodeObject> source;
-  FaultMutationSection section;
-  FaultMutationOwner owner;
+  AtomicSourceRecord physical;
   std::vector<AtomicSite> sites;
-  std::unordered_map<uint64_t, std::vector<uint8_t>> source_bytes;
 };
 
 const FaultMutationOwner *AtomicSelection::owner() const {
-  return record_ ? &record_->owner : nullptr;
+  return record_ ? &record_->physical.owner : nullptr;
 }
 
 namespace {
-
-constexpr std::array<rj_code_target_id_t, 7> kAtomicTargets = {
-    ROCJITSU_CODE_TARGET_GFX1100, ROCJITSU_CODE_TARGET_GFX1200, ROCJITSU_CODE_TARGET_GFX1201,
-    ROCJITSU_CODE_TARGET_GFX942,  ROCJITSU_CODE_TARGET_GFX950,  ROCJITSU_CODE_TARGET_GFX1250,
-    ROCJITSU_CODE_TARGET_GFX1251};
 
 bool modern_atomic_target(rj_code_target_id_t target) {
   return target == ROCJITSU_CODE_TARGET_GFX1200 || target == ROCJITSU_CODE_TARGET_GFX1201 ||
@@ -274,21 +263,8 @@ bool admitted_modern_atomic_form(std::string_view form, std::optional<int32_t> b
   return *byte_offset >= 0;
 }
 
-bool atomic_instruction(std::string_view form) {
-  if (flat_like_atomic(form) || form.starts_with("scratch_atomic") ||
-      form.starts_with("buffer_atomic") || form.starts_with("s_atomic"))
-    return true;
-  constexpr std::array<std::string_view, 19> ds_prefixes = {
-      "ds_add",      "ds_sub",       "ds_rsub",   "ds_inc",       "ds_dec",
-      "ds_min",      "ds_max",       "ds_and",    "ds_or",        "ds_xor",
-      "ds_mskor",    "ds_cmpstore",  "ds_cmpst",  "ds_storexchg", "ds_condxchg",
-      "ds_cond_sub", "ds_sub_clamp", "ds_pk_add", "ds_wrxchg"};
-  return std::ranges::any_of(ds_prefixes,
-                             [&](std::string_view prefix) { return form.starts_with(prefix); });
-}
-
 bool ds_atomic32(std::string_view form) {
-  if (!form.starts_with("ds_") || !atomic_instruction(form))
+  if (!form.starts_with("ds_") || !fault_mutation_detail::atomic_mnemonic(form))
     return false;
   // Preserve the prototype's width admission, including its stride64 exchange exclusion.
   for (std::string_view wider : {"128", "96", "64", "x4", "x3", "x2"}) {
@@ -348,22 +324,12 @@ std::optional<std::vector<uint32_t>> replace_atomic_offset(rj_code_target_id_t t
   return std::vector<uint32_t>(replacement->begin(), replacement->end());
 }
 
-bool supported_wave(IsaFamily arch, const KernelDescriptorInfo &kernel) {
-  const uint32_t wave = kernel_wavefront_size(arch, kernel.descriptor);
-  if (arch == IsaFamily::Rdna3 || arch == IsaFamily::Rdna4)
-    return wave == 32 || wave == 64;
-  if (arch == IsaFamily::Cdna5)
-    return wave == 32;
-  return wave == 64 && (kernel.descriptor.kernel_code_properties &
-                        amdhsa::KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32) == 0;
-}
-
 } // namespace
 
 std::vector<AtomicCapability> atomic_wrong_address_capabilities() {
   const IsaTargetRegistry &registry = default_isa_target_registry();
   std::vector<AtomicCapability> capabilities;
-  for (rj_code_target_id_t target : kAtomicTargets) {
+  for (rj_code_target_id_t target : fault_mutation_detail::kAtomicTargets) {
     if (!registry.find_target(target) || !Decoder::create(registry, target))
       continue;
     const bool cdna5 =
@@ -390,142 +356,25 @@ std::span<const AtomicSite> AtomicInventory::sites() const {
 FailureOr<AtomicInventory> discover_atomic_wrong_address(const FaultMutationContext &context,
                                                          std::string_view entry,
                                                          FaultMutationError &error) {
-  error = {};
+  FailureOr<AtomicSourceRecord> found = AtomicSourceRecord::discover(context, entry, error);
+  if (found.failed())
+    return Result::failure();
+  auto record = std::make_shared<AtomicRecord>();
+  record->physical = std::move(found).value();
   const rj_code_target_id_t target = context.source().target_id();
-  const IsaTargetDescriptor *target_facts = default_isa_target_registry().find(target);
-  if (std::ranges::find(kAtomicTargets, target) == kAtomicTargets.end() || !target_facts)
-    return reject_fault_mutation(error, FaultMutationErrorCode::UnsupportedTarget,
-                                 "target has no atomic inventory profile");
-  FailureOr<const FaultSourceFacts *> found = context.source_facts(entry, error);
-  const KernelOwnership *ownership = nullptr;
-  std::optional<std::span<const KernelDescriptorInfo>> owner_kernels;
-  std::optional<KernelOwnerFlow> selected_flow;
-  size_t selected_owner = 0;
-  FaultSourceFacts shared_facts;
-  if (found.failed()) {
-    if (!context.state_->complete_ownership_needed)
-      return Result::failure();
-    FailureOr<const KernelOwnership *> owner_result = context.execution_ownership(error);
-    if (owner_result.failed())
-      return Result::failure();
-    ownership = owner_result.value();
-    owner_kernels = ownership->kernels();
-    if (!owner_kernels)
-      return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
-                                   "expired atomic owner facts");
-    const std::ptrdiff_t matches =
-        std::ranges::count_if(*owner_kernels, [&](const KernelDescriptorInfo &kernel) {
-          return kernel.kernel_name == entry;
-        });
-    if (matches == 0) {
-      std::string message = "entry must match one exact kernel name; descriptor entries:";
-      for (const KernelDescriptorInfo &kernel : *owner_kernels)
-        message += " " + kernel.kernel_name;
-      return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity, std::move(message));
-    }
-    if (matches > 1)
-      return reject_fault_mutation(error, FaultMutationErrorCode::AmbiguousSelection,
-                                   "exact entry name identifies multiple descriptors");
-    const std::span<const KernelDescriptorInfo>::iterator kernel =
-        std::ranges::find_if(*owner_kernels, [&](const KernelDescriptorInfo &item) {
-          return item.kernel_name == entry;
-        });
-    selected_owner = static_cast<size_t>(kernel - owner_kernels->begin());
-    selected_flow = ownership->owner_flow(selected_owner);
-    if (!selected_flow)
-      return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
-                                   "missing atomic owner flow");
-    const Section &section = *context.source().text_sections().front();
-    TextEditError edit_error;
-    const InstructionBoundaries *boundaries =
-        context.state_->instrumentor->instruction_boundaries(edit_error);
-    if (!boundaries) {
-      error = translate_fault_mutation_edit_error(edit_error);
-      return Result::failure();
-    }
-    shared_facts = {.section = {.index = *section.sectionHeaderIndex(),
-                                .file_offset = section.sectionOffset(),
-                                .vaddr = section.vaddr(),
-                                .size = section.size()},
-                    .owner = {.entry = kernel->kernel_name,
-                              .entry_offset = kernel->entry_text_offset,
-                              .descriptor_file_offset = kernel->descriptor_file_offset},
-                    .descriptor = *kernel,
-                    .blocks = {selected_flow->blocks.begin(), selected_flow->blocks.end()},
-                    .boundaries = boundaries};
+  record->sites.reserve(record->physical.sites.size());
+  for (const AtomicSourceSite &site : record->physical.sites) {
+    const std::optional<int32_t> offset = read_atomic_offset(target, site.form, site.words);
+    record->sites.push_back(
+        {.offset = site.offset,
+         .instruction_size = site.size(),
+         .form = site.form,
+         .byte_offset = offset,
+         .address_supported = site.standalone_instruction &&
+                              admitted_atomic_form(target, site.form, site.size(), offset) &&
+                              (ds_atomic32(site.form) || atomic_alignment(site.operation) != 0),
+         .affected_owners = site.affected_owners});
   }
-  error = {};
-  const FaultSourceFacts &facts = ownership ? shared_facts : *found.value();
-  if (!supported_wave(target_facts->family, facts.descriptor))
-    return reject_fault_mutation(error, FaultMutationErrorCode::UnsupportedForm,
-                                 "unsupported atomic wave size");
-  std::shared_ptr<AtomicRecord> record = std::make_shared<AtomicRecord>();
-  record->source = context.source_;
-  record->section = facts.section;
-  record->owner = facts.owner;
-  const std::span<const uint8_t> image = context.image();
-  for (const BasicBlock *block : facts.blocks) {
-    for (const Instruction &instruction : block->instructions()) {
-      if (instruction.amdgpu_memory_kind() != amdgpu::MemoryKind::Atomic &&
-          !atomic_instruction(instruction.mnemonic()))
-        continue;
-      const uint64_t offset = instruction.src_loc();
-      const uint32_t size = instruction.size();
-      if (size == 0 || size % sizeof(uint32_t) != 0 || offset > facts.section.size ||
-          size > facts.section.size - offset || facts.section.file_offset > image.size() ||
-          offset > image.size() - facts.section.file_offset ||
-          size > image.size() - facts.section.file_offset - offset)
-        return reject_fault_mutation(error, FaultMutationErrorCode::ValidationFailure,
-                                     "invalid atomic source extent", offset);
-      std::vector<FaultMutationOwner> affected;
-      if (ownership) {
-        const std::optional<std::span<const KernelExecutionOwner>> owners =
-            ownership->owners_at(offset);
-        if (!owners || std::ranges::none_of(*owners, [&](const KernelExecutionOwner &owner) {
-              return owner.kernel_index == selected_owner;
-            }))
-          return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
-                                       "atomic site has incomplete execution owners", offset);
-        for (const KernelExecutionOwner &owner : *owners) {
-          if (owner.kernel_index >= owner_kernels->size())
-            return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
-                                         "atomic owner index is out of range", offset);
-          const KernelDescriptorInfo &kernel = (*owner_kernels)[owner.kernel_index];
-          if (!supported_wave(target_facts->family, kernel))
-            return reject_fault_mutation(error, FaultMutationErrorCode::UnsupportedForm,
-                                         "unsupported affected atomic owner wave", offset);
-          affected.push_back({.entry = kernel.kernel_name,
-                              .entry_offset = kernel.entry_text_offset,
-                              .descriptor_file_offset = kernel.descriptor_file_offset});
-        }
-      } else {
-        affected.push_back(facts.owner);
-      }
-      std::vector<uint8_t> original(size);
-      std::memcpy(original.data(), image.data() + facts.section.file_offset + offset, size);
-      std::vector<uint32_t> words(size / sizeof(uint32_t));
-      std::memcpy(words.data(), original.data(), size);
-      const std::optional<int32_t> byte_offset =
-          read_atomic_offset(target, instruction.mnemonic(), words);
-      const InstructionBoundaries::Entry *boundary = facts.boundaries->find(offset);
-      const bool supported =
-          admitted_atomic_form(target, instruction.mnemonic(), size, byte_offset) &&
-          (ds_atomic32(instruction.mnemonic()) ||
-           atomic_alignment(instruction.amdgpu_operation()) != 0) &&
-          boundary && boundary->size == size && !boundary->clause && !boundary->clause_member;
-      record->source_bytes.emplace(offset, std::move(original));
-      record->sites.push_back({.offset = offset,
-                               .instruction_size = size,
-                               .form = std::string(instruction.mnemonic()),
-                               .byte_offset = byte_offset,
-                               .address_supported = supported,
-                               .affected_owners = std::move(affected)});
-    }
-  }
-  std::ranges::sort(record->sites, {}, &AtomicSite::offset);
-  if (std::ranges::adjacent_find(record->sites, {}, &AtomicSite::offset) != record->sites.end())
-    return reject_fault_mutation(error, FaultMutationErrorCode::AmbiguousSelection,
-                                 "atomic inventory contains duplicate source sites");
   AtomicInventory inventory;
   inventory.record_ = std::move(record);
   return inventory;
@@ -534,34 +383,23 @@ FailureOr<AtomicInventory> discover_atomic_wrong_address(const FaultMutationCont
 FailureOr<AtomicSelection> select_atomic_wrong_address(const AtomicInventory &inventory,
                                                        const AtomicSelector &selector,
                                                        FaultMutationError &error) {
-  error = {};
-  if (!inventory.record_ || inventory.record_->source.expired())
-    return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
-                                 "source context expired");
+  std::optional<AtomicSourceExact> exact;
   if (selector.exact) {
-    const AtomicSelection &exact = *selector.exact;
-    if (!exact.record_ || exact.record_->source.lock() != inventory.record_->source.lock() ||
-        std::ranges::none_of(inventory.record_->sites, [&](const AtomicSite &site) {
-          return site == exact.site_ &&
-                 std::ranges::find(site.affected_owners, inventory.record_->owner) !=
-                     site.affected_owners.end();
-        }))
-      return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
-                                   "exact atomic selection does not match source and owner");
-    AtomicSelection selection;
-    selection.record_ = inventory.record_;
-    selection.site_ = exact.site_;
-    return selection;
+    const AtomicSelection &selected = *selector.exact;
+    exact = {.record = selected.record_ ? &selected.record_->physical : nullptr,
+             .offset = selected.site_.offset};
   }
-  if (inventory.record_->sites.empty())
-    return reject_fault_mutation(error, FaultMutationErrorCode::NoCandidates,
-                                 "no owned atomic site");
-  if (selector.ordinal >= inventory.record_->sites.size())
-    return reject_fault_mutation(error, FaultMutationErrorCode::OrdinalOutOfRange,
-                                 "atomic ordinal out of range");
+  const FailureOr<size_t> index = select_atomic_source(
+      inventory.record_ ? &inventory.record_->physical : nullptr, exact, selector.ordinal, error);
+  if (index.failed())
+    return Result::failure();
+  const AtomicSite &site = inventory.record_->sites[index.value()];
+  if (selector.exact && site != selector.exact->site_)
+    return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
+                                 "exact atomic selection does not match source and owner");
   AtomicSelection selection;
   selection.record_ = inventory.record_;
-  selection.site_ = inventory.record_->sites[selector.ordinal];
+  selection.site_ = site;
   return selection;
 }
 
@@ -569,10 +407,15 @@ FailureOr<AtomicResult> apply_atomic_wrong_address(const FaultMutationContext &c
                                                    const AtomicSelection &selection,
                                                    std::optional<uint32_t> byte_delta,
                                                    FaultMutationError &error) {
-  error = {};
-  if (!selection.record_ || selection.record_->source.lock() != context.source_ ||
-      std::ranges::find(selection.record_->sites, selection.site_) ==
-          selection.record_->sites.end())
+  const FailureOr<size_t> index = fault_mutation_detail::identify_atomic_source(
+      context,
+      {.record = selection.record_ ? &selection.record_->physical : nullptr,
+       .offset = selection.site_.offset},
+      error);
+  if (index.failed())
+    return Result::failure();
+  const AtomicSourceSite &site = selection.record_->physical.sites[index.value()];
+  if (selection.record_->sites[index.value()] != selection.site_)
     return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
                                  "selection belongs to another or expired atomic source");
   const uint64_t offset = selection.site_.offset;
@@ -587,38 +430,15 @@ FailureOr<AtomicResult> apply_atomic_wrong_address(const FaultMutationContext &c
                             selection.site_.byte_offset))
     return reject_fault_mutation(error, FaultMutationErrorCode::UnsupportedForm,
                                  "selected atomic form has no address recipe", offset);
-  const std::unordered_map<uint64_t, std::vector<uint8_t>>::const_iterator expected =
-      selection.record_->source_bytes.find(offset);
-  const std::span<const uint8_t> image = context.image();
-  if (expected == selection.record_->source_bytes.end() || expected->second.size() != size ||
-      offset > selection.record_->section.size || size > selection.record_->section.size - offset ||
-      selection.record_->section.file_offset > image.size() ||
-      offset > image.size() - selection.record_->section.file_offset ||
-      size > image.size() - selection.record_->section.file_offset - offset)
-    return reject_fault_mutation(error, FaultMutationErrorCode::ValidationFailure,
-                                 "invalid atomic extent", offset);
-  const uint8_t *source = image.data() + selection.record_->section.file_offset + offset;
-  if (std::memcmp(source, expected->second.data(), size) != 0)
-    return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
-                                 "atomic source bytes changed", offset);
-  std::vector<uint32_t> original(size / sizeof(uint32_t));
-  std::memcpy(original.data(), source, size);
-  std::unique_ptr<Decoder> decoder =
-      Decoder::create(default_isa_target_registry(), context.source().target_id());
-  if (!decoder)
-    return reject_fault_mutation(error, FaultMutationErrorCode::ValidationFailure,
-                                 "missing atomic decoder", offset);
-  const DecodeResult decoded = decoder->decode_window(original, offset);
+  if (check_atomic_source(context, selection.record_->physical, site, error).failed())
+    return Result::failure();
   const std::optional<int32_t> original_offset =
-      read_atomic_offset(context.source().target_id(), selection.site_.form, original);
-  if (decoded.failed() || static_cast<uint32_t>(decoded.value()->size()) != size ||
-      decoded.value()->mnemonic() != selection.site_.form || !original_offset ||
-      original_offset != selection.site_.byte_offset)
+      read_atomic_offset(context.source().target_id(), site.form, site.words);
+  if (!original_offset || original_offset != selection.site_.byte_offset)
     return reject_fault_mutation(error, FaultMutationErrorCode::BadIdentity,
                                  "stale atomic form or offset", offset);
-  const uint32_t alignment = ds_atomic32(selection.site_.form)
-                                 ? 4u
-                                 : atomic_alignment(decoded.value()->amdgpu_operation());
+  const uint32_t alignment =
+      ds_atomic32(selection.site_.form) ? 4u : atomic_alignment(site.operation);
   if (alignment == 0)
     return reject_fault_mutation(error, FaultMutationErrorCode::UnsupportedForm,
                                  "selected atomic operation has no alignment recipe", offset);
@@ -629,32 +449,16 @@ FailureOr<AtomicResult> apply_atomic_wrong_address(const FaultMutationContext &c
                                  offset);
   const int64_t replacement_offset = static_cast<int64_t>(*original_offset) + *byte_delta;
   const std::optional<std::vector<uint32_t>> replacement = replace_atomic_offset(
-      context.source().target_id(), selection.site_.form, original, replacement_offset);
+      context.source().target_id(), site.form, site.words, replacement_offset);
   if (!replacement)
     return reject_fault_mutation(error, FaultMutationErrorCode::InvalidParameters,
                                  "atomic delta exceeds the form's offset range or alignment",
                                  offset);
-  FailureOr<std::unique_ptr<Instrumentor>> fork = context.fork_instrumentor(error);
-  if (fork.failed())
+  FailureOr<std::vector<uint8_t>> image =
+      emit_atomic_replacement(context, site, *replacement, error);
+  if (image.failed())
     return Result::failure();
-  InstructionReplacement edit = {.expected_bytes = expected->second,
-                                 .replacement_bytes = std::vector<uint8_t>(size)};
-  std::memcpy(edit.replacement_bytes.data(), replacement->data(), size);
-  std::unique_ptr<Instrumentor> instrumentor = std::move(fork).value();
-  instrumentor->add_point({.anchor_offset = offset,
-                           .kind = InstrumentationKind::ReplaceWithInst,
-                           .probe_symbol = {},
-                           .probe_args = {},
-                           .replacement = std::move(edit)});
-  InstrumentedCodeObject applied = instrumentor->patch();
-  if (applied.edit_error) {
-    error = translate_fault_mutation_edit_error(*applied.edit_error);
-    return Result::failure();
-  }
-  if (!applied.errors.empty())
-    return reject_fault_mutation(error, FaultMutationErrorCode::ValidationFailure,
-                                 applied.errors.front(), offset);
-  return AtomicResult{.selection = selection, .image = std::move(applied.elf_bytes)};
+  return AtomicResult{.selection = selection, .image = std::move(image).value()};
 }
 
 } // namespace rocjitsu

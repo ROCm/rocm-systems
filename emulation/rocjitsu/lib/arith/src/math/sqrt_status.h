@@ -13,9 +13,9 @@ namespace rocjitsu::arith {
 // gfx10/11 suppress all SQRT causes under DX10 or encoded OMOD. On gfx12
 // OMOD suppresses INEXACT only. CLAMP suppresses all causes on both.
 inline bool sqrt_causes_enabled(FpArch arch, uint64_t flags, uint64_t encoded) {
-  return !(encoded & RJ_ARITH_ALU_CLAMP) &&
-         (arch == FpArch::Gfx12 ||
-          ((flags & RJ_ARITH_FP_DX10_CLAMP_OFF) && !(encoded & RJ_ARITH_ALU_OMOD_MASK)));
+  return !(encoded & RJ_INTERNAL_ARITH_ALU_CLAMP) &&
+         (arch == FpArch::Gfx12 || ((flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF) &&
+                                    !(encoded & RJ_INTERNAL_ARITH_ALU_OMOD_MASK)));
 }
 
 // SQRT_F16/F64 raise INEXACT on finite positive inputs other than powers of
@@ -28,15 +28,15 @@ inline unsigned sqrt_input_causes(uint64_t input, uint64_t flags, uint32_t encod
   constexpr uint64_t inf = sign - one;
   const uint64_t mag = input & (sign - 1);
   if (mag > inf) {
-    return mag & (one >> 1) ? 0 : RJ_ARITH_EXCEPTION_INVALID;
+    return mag & (one >> 1) ? 0 : RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
   }
   const bool subnormal = mag < one;
-  if (!mag || (subnormal && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS))) {
+  if (!mag || (subnormal && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS))) {
     return 0;
   }
-  const bool negative = (input & sign) && !(encoded & RJ_ARITH_ALU_ABS_A);
-  if (negative != bool(encoded & RJ_ARITH_ALU_NEG_A)) {
-    return RJ_ARITH_EXCEPTION_INVALID;
+  const bool negative = (input & sign) && !(encoded & RJ_INTERNAL_ARITH_ALU_ABS_A);
+  if (negative != bool(encoded & RJ_INTERNAL_ARITH_ALU_NEG_A)) {
+    return RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
   }
   if (mag == inf) {
     return 0;
@@ -44,8 +44,10 @@ inline unsigned sqrt_input_causes(uint64_t input, uint64_t flags, uint32_t encod
   // The minimum subnormal exponent is even in both formats and the bias is odd.
   const bool power_of_four = subnormal ? !(mag & (mag - 1)) && (mag & 0x5555555555555555ull)
                                        : (mag & (2 * one - 1)) == one;
-  return (subnormal ? RJ_ARITH_EXCEPTION_INPUT_DENORM : 0) |
-         (!power_of_four && !(encoded & RJ_ARITH_ALU_OMOD_MASK) ? RJ_ARITH_EXCEPTION_INEXACT : 0);
+  return (subnormal ? RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM : 0) |
+         (!power_of_four && !(encoded & RJ_INTERNAL_ARITH_ALU_OMOD_MASK)
+              ? RJ_INTERNAL_ARITH_EXCEPTION_INEXACT
+              : 0);
 }
 
 // F64 RCP and RSQ honor preserved subnormals. RCP overflows or
@@ -56,26 +58,27 @@ inline uint32_t reciprocal_f64_causes(uint64_t input, uint64_t result, uint64_t 
   constexpr uint64_t sign = uint64_t(1) << 63, one = uint64_t(1) << 52, inf = sign - one;
   const uint64_t mag = input & (sign - 1), output = result & (sign - 1);
   if (mag > inf) {
-    return mag & (one >> 1) ? 0 : RJ_ARITH_EXCEPTION_INVALID;
+    return mag & (one >> 1) ? 0 : RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
   }
   const bool sub = mag < one;
-  if (!mag || (sub && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS))) {
-    return RJ_ARITH_EXCEPTION_FLOAT_DIV0;
+  if (!mag || (sub && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS))) {
+    return RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
   }
   if constexpr (InverseRoot) {
-    const bool negative = (input & sign) && !(encoded & RJ_ARITH_ALU_ABS_A);
-    if (negative != bool(encoded & RJ_ARITH_ALU_NEG_A)) {
-      return RJ_ARITH_EXCEPTION_INVALID;
+    const bool negative = (input & sign) && !(encoded & RJ_INTERNAL_ARITH_ALU_ABS_A);
+    if (negative != bool(encoded & RJ_INTERNAL_ARITH_ALU_NEG_A)) {
+      return RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
     }
   }
   if (mag == inf) {
     return 0;
   }
   const uint64_t fraction = mag & (one - 1);
-  uint32_t causes = sub ? RJ_ARITH_EXCEPTION_INPUT_DENORM : 0;
-  const bool omod = encoded & RJ_ARITH_ALU_OMOD_MASK;
+  uint32_t causes = sub ? RJ_INTERNAL_ARITH_EXCEPTION_INPUT_DENORM : 0;
+  const bool omod = encoded & RJ_INTERNAL_ARITH_ALU_OMOD_MASK;
   if (!InverseRoot && output == inf) {
-    return causes | RJ_ARITH_EXCEPTION_OVERFLOW | (omod ? 0 : RJ_ARITH_EXCEPTION_INEXACT);
+    return causes | RJ_INTERNAL_ARITH_EXCEPTION_OVERFLOW |
+           (omod ? 0 : RJ_INTERNAL_ARITH_EXCEPTION_INEXACT);
   }
   if (omod) {
     return causes;
@@ -85,9 +88,9 @@ inline uint32_t reciprocal_f64_causes(uint64_t input, uint64_t result, uint64_t 
       InverseRoot ? power_of_two && (sub ? bool(mag & 0x5555555555555555ull) : bool(mag & one))
                   : power_of_two && output != 0;
   if (!exact) {
-    causes |= RJ_ARITH_EXCEPTION_INEXACT;
+    causes |= RJ_INTERNAL_ARITH_EXCEPTION_INEXACT;
     if (!InverseRoot && output < one) {
-      causes |= RJ_ARITH_EXCEPTION_UNDERFLOW;
+      causes |= RJ_INTERNAL_ARITH_EXCEPTION_UNDERFLOW;
     }
   }
   return causes;

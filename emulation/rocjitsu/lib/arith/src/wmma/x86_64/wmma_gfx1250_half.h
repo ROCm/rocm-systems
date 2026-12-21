@@ -76,8 +76,10 @@ void wmma_gfx1250_half_kernel(uint64_t flags, uint64_t controls, uint32_t *const
     }
   }
   if constexpr (DotFirst) {
-    const __m512i keep = _mm512_set1_epi32((controls & RJ_ARITH_WMMA_ABS_C) ? INT32_MAX : -1);
-    const __m512i negate = _mm512_set1_epi32((controls & RJ_ARITH_WMMA_NEG_C) ? INT32_MIN : 0);
+    const __m512i keep =
+        _mm512_set1_epi32((controls & RJ_INTERNAL_ARITH_WMMA_ABS_C) ? INT32_MAX : -1);
+    const __m512i negate =
+        _mm512_set1_epi32((controls & RJ_INTERNAL_ARITH_WMMA_NEG_C) ? INT32_MIN : 0);
     RJ_ARITH_UNROLL(8)
     for (int reg = 0; reg < 8; ++reg) {
       RJ_ARITH_UNROLL(2)

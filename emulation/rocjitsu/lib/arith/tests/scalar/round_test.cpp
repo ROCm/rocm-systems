@@ -21,18 +21,20 @@ void check_scalar_round(Call call, Reference reference) {
   // Integral rounding preserves sign/payload and sets the quiet bit.
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
-      if (semantics == RJ_ARITH_SEMANTICS_LOOSE) {
+      if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
         continue;
       }
       for (uint32_t input : {inf | 1U, sign | inf | 0x15U, inf | quiet | 3U}) {
         uint32_t result = 0, status = 0x80000040U;
-        ASSERT_EQ(call(cpu | semantics, 0, &result, input, 0, 0, &status), RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(cpu | semantics, 0, &result, input, 0, 0, &status),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(result, input | quiet);
-        EXPECT_EQ(status, 0x80000040U |
-                              ((semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) &&
-                                       !(input & quiet)
-                                   ? RJ_ARITH_EXCEPTION_INVALID
-                                   : 0));
+        EXPECT_EQ(status,
+                  0x80000040U |
+                      ((semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) &&
+                               !(input & quiet)
+                           ? RJ_INTERNAL_ARITH_EXCEPTION_INVALID
+                           : 0));
       }
     }
   }
@@ -45,7 +47,7 @@ TEST(s_ceil_f32, Arithmetic) {
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
-        return rj_arith_s_ceil_f32(f, m, d, a, status);
+        return rj_internal_arith_s_ceil_f32(f, m, d, a, status);
       },
       [](auto a, auto, auto, bool flush) {
         double x = rocjitsu::arith::test::scalar_fp_value<false>(a, flush);
@@ -59,7 +61,7 @@ TEST(s_floor_f32, Arithmetic) {
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
-        return rj_arith_s_floor_f32(f, m, d, a, status);
+        return rj_internal_arith_s_floor_f32(f, m, d, a, status);
       },
       [](auto a, auto, auto, bool flush) {
         double x = rocjitsu::arith::test::scalar_fp_value<false>(a, flush);
@@ -73,7 +75,7 @@ TEST(s_trunc_f32, Arithmetic) {
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
-        return rj_arith_s_trunc_f32(f, m, d, a, status);
+        return rj_internal_arith_s_trunc_f32(f, m, d, a, status);
       },
       [](auto a, auto, auto, bool flush) {
         double x = rocjitsu::arith::test::scalar_fp_value<false>(a, flush);
@@ -87,7 +89,7 @@ TEST(s_rndne_f32, Arithmetic) {
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
-        return rj_arith_s_rndne_f32(f, m, d, a, status);
+        return rj_internal_arith_s_rndne_f32(f, m, d, a, status);
       },
       [](auto a, auto, auto, bool flush) {
         double x = rocjitsu::arith::test::scalar_fp_value<false>(a, flush);
@@ -105,7 +107,7 @@ TEST(s_ceil_f16, Arithmetic) {
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
-        return rj_arith_s_ceil_f16(f, m, d, a, status);
+        return rj_internal_arith_s_ceil_f16(f, m, d, a, status);
       },
       [](auto a, auto, auto, bool flush) {
         double x = rocjitsu::arith::test::scalar_fp_value<true>(a, flush);
@@ -119,7 +121,7 @@ TEST(s_floor_f16, Arithmetic) {
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
-        return rj_arith_s_floor_f16(f, m, d, a, status);
+        return rj_internal_arith_s_floor_f16(f, m, d, a, status);
       },
       [](auto a, auto, auto, bool flush) {
         double x = rocjitsu::arith::test::scalar_fp_value<true>(a, flush);
@@ -133,7 +135,7 @@ TEST(s_trunc_f16, Arithmetic) {
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
-        return rj_arith_s_trunc_f16(f, m, d, a, status);
+        return rj_internal_arith_s_trunc_f16(f, m, d, a, status);
       },
       [](auto a, auto, auto, bool flush) {
         double x = rocjitsu::arith::test::scalar_fp_value<true>(a, flush);
@@ -147,7 +149,7 @@ TEST(s_rndne_f16, Arithmetic) {
       [](auto f, auto m, auto d, auto a, auto b, auto c, auto status) {
         (void)b;
         (void)c;
-        return rj_arith_s_rndne_f16(f, m, d, a, status);
+        return rj_internal_arith_s_rndne_f16(f, m, d, a, status);
       },
       [](auto a, auto, auto, bool flush) {
         double x = rocjitsu::arith::test::scalar_fp_value<true>(a, flush);
@@ -162,10 +164,11 @@ TEST(s_rndne_f16, Arithmetic) {
 // Computed integral references match the inherited model; NaN bits are explicit.
 TEST(ScalarRoundGfx1250, ArithmeticAndPolicy) {
   using Call = int (*)(uint64_t, uint64_t, uint32_t *, uint32_t, uint32_t *);
-  const Call calls[2][4] = {{rj_arith_s_ceil_f32_gfx1250, rj_arith_s_floor_f32_gfx1250,
-                             rj_arith_s_trunc_f32_gfx1250, rj_arith_s_rndne_f32_gfx1250},
-                            {rj_arith_s_ceil_f16_gfx1250, rj_arith_s_floor_f16_gfx1250,
-                             rj_arith_s_trunc_f16_gfx1250, rj_arith_s_rndne_f16_gfx1250}};
+  const Call calls[2][4] = {
+      {rj_internal_arith_s_ceil_f32_gfx1250, rj_internal_arith_s_floor_f32_gfx1250,
+       rj_internal_arith_s_trunc_f32_gfx1250, rj_internal_arith_s_rndne_f32_gfx1250},
+      {rj_internal_arith_s_ceil_f16_gfx1250, rj_internal_arith_s_floor_f16_gfx1250,
+       rj_internal_arith_s_trunc_f16_gfx1250, rj_internal_arith_s_rndne_f16_gfx1250}};
   using namespace rocjitsu::arith::test;
   for (int half = 0; half < 2; ++half) {
     const uint32_t sign = half ? 0x8000U : 0x80000000U;
@@ -206,11 +209,13 @@ TEST(ScalarRoundGfx1250, ArithmeticAndPolicy) {
           }
           uint32_t output = input, status = 0x80000040U;
           const int error =
-              calls[half][op](semantics | (flush ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0), 0,
-                              &output, output, &status);
-          const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-                              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-          ASSERT_EQ(error, strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
+              calls[half][op](semantics | (flush ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0),
+                              0, &output, output, &status);
+          const bool strict =
+              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+          ASSERT_EQ(error, strict ? RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                                  : RJ_INTERNAL_ARITH_SUCCESS);
           EXPECT_EQ(output, strict ? input : expected);
           EXPECT_EQ(status, 0x80000040U);
         }
