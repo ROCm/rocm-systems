@@ -72,6 +72,10 @@ _original_nodeid_key: StashKey[str] = StashKey()
 # GNU convention. Used for CTests
 SKIP_RETURN_CODE = 77
 
+skip_papi_init_hang = pytest.mark.skip(
+    reason="AIPROFSYST-925: PAPI event enumeration hangs on gfx94X ossci-rocm runners"
+)
+
 # As test + subtests are collapsed into a single pytest, there is only one global timeout that the
 # ctest will use as reference.
 # The DEFAULT_TIMEOUT is used as the "run_test" timeout and

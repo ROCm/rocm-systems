@@ -12,7 +12,7 @@ import re
 import shutil
 
 import pytest
-from conftest import RocprofsysTest
+from conftest import RocprofsysTest, skip_papi_init_hang
 from rocprofsys.commands import get_ls_command
 
 pytestmark = [pytest.mark.rocprof_binary]
@@ -1164,6 +1164,7 @@ class TestRocprofilerSystemsRun(RocprofsysTest):
 
         self.assert_regex(result)
 
+    @skip_papi_init_hang
     def test_args(self, test_output_dir):
         """Test rocprof-sys-run with comprehensive arguments."""
         sleep_cmd = get_sleep_cmd()
@@ -1204,6 +1205,7 @@ class TestRocprofilerSystemsSample(RocprofsysTest):
 
     target = "rocprof-sys-sample"
 
+    @skip_papi_init_hang
     def test_args(self, test_output_dir):
         """Kitchen-sink: many combined rocprof-sys-sample flags in one command.
         This test validates the comprehensive set of rocprof-sys-sample flags and their combinations.

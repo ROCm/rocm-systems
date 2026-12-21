@@ -14,7 +14,12 @@ import json
 from pathlib import Path
 
 import pytest
-from conftest import RocprofsysTest, assert_resolved_settings, host_counters_expected
+from conftest import (
+    RocprofsysTest,
+    assert_resolved_settings,
+    host_counters_expected,
+    skip_papi_init_hang,
+)
 
 pytestmark = [pytest.mark.presets]
 
@@ -272,7 +277,12 @@ PRESET_OVERRIDES = [
     pytest.param(
         ["-C", "PAPI_TOT_CYC"], "ROCPROFSYS_PAPI_EVENTS=PAPI_TOT_CYC", id="cpu-events"
     ),
-    pytest.param(["--cpu=200"], "ROCPROFSYS_USE_SAMPLING=true", id="cpu"),
+    pytest.param(
+        ["--cpu=200"],
+        "ROCPROFSYS_USE_SAMPLING=true",
+        id="cpu",
+        marks=skip_papi_init_hang,
+    ),
     pytest.param(["-E", "kokkosp"], "ROCPROFSYS_USE_KOKKOSP=false", id="exclude"),
     pytest.param(
         ["--flat-profile=false"], "ROCPROFSYS_FLAT_PROFILE=false", id="flat-profile"
@@ -611,6 +621,7 @@ class TestDomainFlagOverrideNotes(RocprofsysTest):
     flags are combined. These are guidance hints printed to stderr, not errors —
     the workload still runs."""
 
+    @skip_papi_init_hang
     def test_cpu_with_no_sampling_preset(self, target):
         """--cpu with a preset that disables CPU sampling warns it will be overridden."""
         _assert_baseline_output(
