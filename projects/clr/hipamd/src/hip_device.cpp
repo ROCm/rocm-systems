@@ -332,10 +332,12 @@ void Device::SyncAllStreams(bool cpu_wait, bool wait_blocking_streams_only) {
   };
   std::vector<Tail> tails;
   tails.reserve(busy.size());
-  for (size_t i = 0; i < busy.size(); ++i) {
-    bool stream_cpu_wait = cpu_wait;
-    amd::Command* command = busy[i]->SubmitFinish(stream_cpu_wait, /*defer_cpu_wait=*/true);
-    tails.push_back({command, stream_cpu_wait});
+  for (auto* stream : busy) {
+    // cpu_wait is kept per stream, as finish() does: SubmitFinish() may force it on for this
+    // stream (DEBUG_HIP_BLOCK_SYNC), and WaitFinish() must get the same value
+    Tail tail{nullptr, cpu_wait};
+    tail.command = stream->SubmitFinish(tail.cpu_wait, /*defer_cpu_wait=*/true);
+    tails.push_back(tail);
   }
   for (size_t i = 0; i < busy.size(); ++i) {
     if (tails[i].command != nullptr) {
