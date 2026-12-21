@@ -9,7 +9,7 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 ### Added
 
 - **Added a pending memory partition (NPS) mode indicator**.  
-  - `amd-smi partition --memory`, `amd-smi static --partition`, and `amd-smi set --memory-partition` show whether a pending change needs a driver reload or a system reboot, on amdgpu drivers that report it (older drivers keep showing the driver-reload fallback). `amdsmi_get_gpu_memory_partition_config()` gains `pending_mp_mode` and `pending_action` fields (Python: same dict keys).
+  - `amd-smi partition --memory`, `amd-smi static --partition`, and `amd-smi set --memory-partition` show whether a pending change needs a driver reload or a system reboot, on amdgpu drivers that report it (on older drivers, `amd-smi set --memory-partition` assumes a driver reload, and the other two show `NONE`). `amdsmi_get_gpu_memory_partition_config()` gains `pending_mp_mode` and `pending_action` fields (Python: same dict keys).
 
 ### Changed
 
