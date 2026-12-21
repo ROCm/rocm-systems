@@ -33,10 +33,12 @@ RUN echo "/rocm-venv/lib/python3.14/site-packages/_rocm_sdk_core/share/amd_smi" 
 RUN if [ -z "${ROCM_VERSION}" ]; then \
         :; \
     elif [ "${ROCM_VERSION}" = latest ]; then \
-        /rocm-venv/bin/pip install --extra-index-url https://nightly.repo.amd.com/rocm/whl-next/ \
+        /rocm-venv/bin/pip install --upgrade \
+            --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
             "rocm[profiler,devel,libraries,device-${GFX_ARCH}]"; \
     else \
-        /rocm-venv/bin/pip install --extra-index-url https://nightly.repo.amd.com/rocm/whl-next/ \
+        /rocm-venv/bin/pip install --upgrade \
+            --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
             "rocm[profiler,devel,libraries,device-${GFX_ARCH}]==${ROCM_VERSION}"; \
     fi
 RUN /rocm-venv/bin/rocm-sdk init
