@@ -12,6 +12,7 @@
 #include "core/utility.hpp"
 #include "logger/debug.hpp"
 
+#include <cassert>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -176,6 +177,10 @@ get_perfetto_track(track_names_t& track_uuids, CategoryT, FuncT&& desc_generator
 
         track_uuids.emplace(uuid, name);
     }
+
+    // Debug-only: the same UUID must always map to the same description.
+    assert(track_uuids.at(uuid) == desc_generator(args...) &&
+           "Multiple invocations of the same track UUID produced different descriptions");
 
     return TrackT(uuid, get_active_process_track());
 }

@@ -72,6 +72,7 @@
 #include <ostream>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -1492,8 +1493,8 @@ configure_settings(bool _init)
         }
         else
         {
-            throw std::runtime_error(
-                fmt::format("Error! Setting '{}' not found!", _name));
+            throw std::logic_error(fmt::format(
+                "Setting '{}' is not registered in configure_settings", _name));
         }
     };
 
