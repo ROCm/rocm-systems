@@ -1175,6 +1175,55 @@ TEST_F(AqlProfileV2ApiTest, PmcCreateCopyFailureReleasesAllocations)
     EXPECT_TRUE(memory.live.empty());
 }
 
+TEST_F(AqlProfileV2ApiTest, PmcGfx12SqHasEightCounters)
+{
+    constexpr uint32_t sq_counters = 8;
+    for(const auto* gfxip : {"gfx1200", "gfx1201"})
+    {
+        SCOPED_TRACE(gfxip);
+        aqlprofile_agent_info_v1_t info{};
+        info.agent_gfxip          = gfxip;
+        info.xcc_num              = 1;
+        info.se_num               = 4;
+        info.cu_num               = 64;
+        info.shader_arrays_per_se = 2;
+        info.domain               = 0;
+        info.location_id          = 0x1234;
+        auto agent                = aql_profile::RegisterAgent(&info);
+
+        std::vector<aqlprofile_pmc_event_t> events(sq_counters + 1);
+        for(uint32_t i = 0; i < events.size(); ++i)
+        {
+            events[i].block_name = HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ;
+            events[i].event_id   = i + 1;
+        }
+
+        uint32_t                       counters = 0;
+        const aqlprofile_pmc_profile_t query{agent, events.data(), 1};
+        ASSERT_EQ(aqlprofile_get_pmc_info(&query, AQLPROFILE_INFO_BLOCK_COUNTERS, &counters),
+                  HSA_STATUS_SUCCESS);
+        EXPECT_EQ(counters, sq_counters);
+
+        const auto create = [&](uint32_t count) {
+            aqlprofile_handle_t            handle{};
+            aqlprofile_pmc_aql_packets_t   packets{};
+            const aqlprofile_pmc_profile_t profile{agent, events.data(), count};
+
+            const auto status = aqlprofile_pmc_create_packets(&handle,
+                                                              &packets,
+                                                              profile,
+                                                              memory_alloc_mock,
+                                                              memory_dealloc_mock,
+                                                              memory_copy_mock,
+                                                              nullptr);
+            if(status == HSA_STATUS_SUCCESS) aqlprofile_pmc_delete_packets(handle);
+            return status;
+        };
+        EXPECT_EQ(create(sq_counters), HSA_STATUS_SUCCESS);
+        EXPECT_EQ(create(sq_counters + 1), HSA_STATUS_ERROR);
+    }
+}
+
 TEST_F(AqlProfileV2ApiTest, SpmCreateFailureReleasesAllocations)
 {
     aqlprofile_agent_info_v1_t info{};

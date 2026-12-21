@@ -782,6 +782,8 @@ file(WRITE "${DEVICE_BUILD_DIR}/fat_object_toolchain.txt"
 
 dl_add_fat_object(onerank ${HIPIFY_DIR}/src/device/onerank.cu.cpp)
 dl_add_fat_object(collectives ${HIPIFY_DIR}/src/collectives.cc DEPFILE_TRACKING)
+dl_add_fat_object(direct_a2a_all_reduce
+  ${HIPIFY_DIR}/src/algorithms/direct_a2a/all_reduce/direct_a2a_all_reduce.cu.cpp)
 
 # One TU per (type, redop); src/device/ce_reduce/generate.py says why.
 file(GLOB _ce_reduce_srcs CONFIGURE_DEPENDS "${HIPIFY_DIR}/gensrc/ce_reduce/*.cpp")
@@ -889,6 +891,18 @@ endif()
 # ===========================================================================
 # Top-level target
 # ===========================================================================
+if(ENABLE_FULL_COVERAGE)
+  # Coverage tools need the individual fat objects: librccl.so extraction may
+  # expose only its first bundle. Relative paths survive build-tree publication.
+  rccl_get_device_coverage_objects(
+    "${PROJECT_BINARY_DIR}" "${COMMON_FAT_OBJ}" _coverage_objects
+    "${DEVICE_LINKER_OBJECTS}")
+  file(GENERATE OUTPUT "${DEVICE_BUILD_DIR}/coverage_objects.txt"
+    CONTENT "$<JOIN:${_coverage_objects},\n>\n")
+else()
+  file(REMOVE "${DEVICE_BUILD_DIR}/coverage_objects.txt")
+endif()
+
 add_custom_target(device_linker_build ALL
   DEPENDS ${DEVICE_LINKER_OBJECTS} ${DEVICE_ELF_SYMLINKS}
 )

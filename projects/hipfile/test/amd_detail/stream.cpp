@@ -65,7 +65,7 @@ expectSignalMemory(StrictMock<MHip> &mhip, uint64_t *storage)
     EXPECT_CALL(mhip, hipFree).Times(AnyNumber());
 }
 
-// The Stream constructor reads HIPFILE_FORCE_BLOCKING_ASYNC (an AIS_TESTING-only hook) for every
+// The Stream constructor reads HIPFILE_FORCE_BLOCKING_ASYNC (a HIPFILE_TESTING-only hook) for every
 // non-default stream. Default it to unset so StrictMock<MSys> fixtures don't trip on the call.
 static void
 expectNoForceBlocking(StrictMock<MSys> &msys)

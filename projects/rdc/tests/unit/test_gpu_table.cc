@@ -514,6 +514,19 @@ TEST_F(GpuTable, ListedPartitionCountsOneWithoutAValidPartitionCount) {
   EXPECT_EQ(count, 1);
 }
 
+// A slot shares its socket when the GPU table has another slot on that socket, a placeholder
+// included. An index past the table shares nothing: the table's last slot, on socket 0, is dropped
+// first, so that a read past the end would find it.
+TEST(GpuTableSlots, ASlotSharesItsSocketWithAnotherSlotOnIt) {
+  amd::rdc::GpuHandleTable table = {
+      {nullptr, 0, 0, true}, {nullptr, 0, 1, false}, {nullptr, 1, 0, true}, {nullptr, 0, 2, true}};
+  table.pop_back();
+  EXPECT_TRUE(amd::rdc::shares_socket_with_another_slot(table, 0));
+  EXPECT_TRUE(amd::rdc::shares_socket_with_another_slot(table, 1));
+  EXPECT_FALSE(amd::rdc::shares_socket_with_another_slot(table, 2));
+  EXPECT_FALSE(amd::rdc::shares_socket_with_another_slot(table, 3));
+}
+
 TEST_F(GpuTable, GpuListedOnceKeepsItsPartitionCount) {
   // A partitioned GPU that AMD SMI lists as one processor.
   g_sockets = gpus(2);

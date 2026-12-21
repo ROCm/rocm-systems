@@ -18,6 +18,11 @@
 
 namespace simdojo {
 
+/// @brief Delay an event without wrapping its timestamp into the past.
+constexpr Tick add_ticks(Tick at, Tick delay) {
+  return delay > kMaxTick - at ? kMaxTick : at + delay;
+}
+
 /// @brief A clock domain defines a shared clock source for simulation
 /// components.
 ///
@@ -129,6 +134,22 @@ public:
     // edge(n) >= tick exactly when n * TICKS_PER_SECOND / frequency >= tick - phase_offset.
     const util::uint128_t scaled = util::uint128_t{tick - phase_offset_} * frequency_;
     return static_cast<uint64_t>((scaled + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND);
+  }
+
+  /// @brief First cycle at least @p delay ticks after @p at.
+  uint64_t cycle_after(Tick at, Tick delay) const {
+    return cycle_at_or_after(add_ticks(at, delay));
+  }
+
+  /// @brief Quantize a latency to the nearest cycle, independent of phase.
+  /// A positive latency takes at least one cycle. Exact half cycles round up.
+  /// Use cycle_at_or_after() for an absolute arrival deadline.
+  uint64_t latency_cycles(Tick duration) const {
+    if (duration == 0)
+      return 0;
+    const util::uint128_t scaled = util::uint128_t{duration} * frequency_;
+    const auto n = static_cast<uint64_t>((scaled + TICKS_PER_SECOND / 2) / TICKS_PER_SECOND);
+    return n == 0 ? 1 : n;
   }
 
 private:
