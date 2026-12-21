@@ -1008,8 +1008,9 @@ __device__ void GDAContext::alltoallv_copy(rocshmem_team_t team, T* dest,
                                            const size_t dest_nelems[], const size_t dest_displs[],
                                            T* source, const size_t source_nelems[],
                                            const size_t source_displs[]) {
+  // pe_size is uniform by API contract (see wave_uniform): bounds the loop of memcpy_wg calls.
   GDATeam* team_obj              = reinterpret_cast<GDATeam*>(team);
-  int pe_size                    = team_obj->num_pes;
+  int pe_size                    = wave_uniform(team_obj->num_pes);
   long* pSync                    = team_obj->alltoall_pSync;
   int my_pe_in_team              = team_obj->my_pe;
   uint64_t alltoall_pSync_offset = (team_obj->alltoall_sequence_number % 2) * pe_size;
@@ -1051,7 +1052,7 @@ __device__ void GDAContext::alltoallv_copy(rocshmem_team_t team, T* dest,
   __syncthreads();
 
   for (int j = 0; j < pe_size; j++) {
-    size_t nelems = dest_nelems[j] * sizeof(T);
+    size_t nelems = wave_uniform(dest_nelems[j] * sizeof(T));
 
     if (nelems != 0) {
       T* dst = &dest[dest_displs[j]];
