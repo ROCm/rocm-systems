@@ -1779,7 +1779,7 @@ it is separate from the standalone TensileLite client recipe.
 Use the Torch pin declared as `TORCH_VERSION` in the
 [application driver](../tests/patch/consan/consan_tensile_driver.py) and the
 simulator SDK pin declared as `ROCJITSU_SIMULATOR_SDK_VERSION` in the
-[corpus workflow](../../../.github/workflows/rocjitsu-corpus-tests.yml).
+[corpus workflow](https://github.com/ROCm/rocm-systems/blob/develop/.github/workflows/rocjitsu-corpus-tests.yml).
 Install these dependencies, NumPy, and the matching gfx1250 hipBLASLt/rocBLAS
 assets in a compatible Python environment owned by this checkout.
 The harness does not download dependencies at runtime or substitute another
