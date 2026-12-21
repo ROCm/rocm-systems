@@ -68,11 +68,15 @@ jobs:
     timeout-minutes: 90
     # Each job is routed to a runner that owns a GPU of its gfx target (the lstt-<gfx> labels),
     # instead of to any runner with the shared label. The shared label (vars.RUNNER_TYPE) is
-    # also required: only the hosts with one GPU model carry it (lsttserver7 for gfx90a,
-    # lsttstrix for gfx1151). The hosts with two GPU models (lsttserver1, 2 and 3) run the CLI
-    # set sweep against both GPUs and fail it until it grades each GPU, so gfx908, gfx1030,
-    # gfx1100 and gfx1201 join this matrix once that is fixed. gfx950 (a Conductor host that goes
-    # offline while someone uses it) is left out, so a pull request never waits on it.
+    # also required, which limits each target to its hosts with one GPU model:
+    #   gfx90a: lsttserver7. lsttserver2 and lsttserver3 also carry lstt-gfx90a, but their jobs
+    #     fail cli test_set (it runs the set sweep on both GPUs, until #16079) and, on
+    #     lsttserver2, test_invalid (not covered by #16079). Drop the label for gfx90a when both
+    #     pass there.
+    #   gfx1151: lsttstrix carries the shared label but not lstt-ci-runner, so this job needs it.
+    # gfx908, gfx1030, gfx1100 and gfx1201 only have two-GPU hosts and join once the tests are
+    # scoped to one GPU. gfx950 (a Conductor host that goes offline while someone uses it) is
+    # left out, so a pull request never waits on it.
     runs-on:
       - self-hosted
       - lstt-${{ matrix.gfx }}

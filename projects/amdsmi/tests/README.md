@@ -249,6 +249,11 @@ virtualization. The script sets `GTEST_EXCLUDE` by combining the global
 blacklist (`BLACKLIST_ALL_ASICS`) with the device-specific filter from
 `amdsmitst.exclude`.
 
+On a host with GPUs of more than one model, set `AMDSMI_TEST_GFX=<gfx>` (for example
+`gfx1100`) before sourcing the script to choose the filter for that target instead of for the
+first GPU found. The CI sets it for each job's target, and the script logs when it applies. The
+tests still run on every GPU, so the filter follows the target, not the GPUs the tests touch.
+
 To run without ASIC-specific exclusions (uses only the global blacklist):
 ```
 cd /opt/rocm/share/amd_smi/tests
