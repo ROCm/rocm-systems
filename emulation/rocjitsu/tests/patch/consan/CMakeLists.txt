@@ -255,6 +255,19 @@ if(TARGET consan_original_fixtures)
             ${_fixture_dir} --artifacts ${RJ_CONSAN_TEST_ARTIFACT_ROOT}
     )
     add_test(
+        NAME ConSanApplication.PreparationCatalogBudgets
+        COMMAND
+            ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/prepare_application_catalog_budget_test.py
+            $<TARGET_FILE:rj_consan_prepare>
+            ${PROJECT_SOURCE_DIR}/tools/consan_prepare_application.py
+            ${_fixture_dir} ${RJ_CONSAN_TEST_ARTIFACT_ROOT}
+    )
+    set_tests_properties(
+        ConSanApplication.PreparationCatalogBudgets
+        PROPERTIES TIMEOUT 200 LABELS "consan;required-consan"
+    )
+    add_test(
         NAME ConSanPrepareCli.BestEffortCoverage
         COMMAND
             ${Python3_EXECUTABLE} -B
@@ -1221,7 +1234,8 @@ if(TARGET consan_multi_entry_runner AND TARGET rj_consan_analyze)
             --analyze-coordinator
             ${PROJECT_SOURCE_DIR}/tools/consan_analyze_application.py --first
             ${_fixture_dir}/multi-entry.hsaco --second
-            ${_fixture_dir}/multi-entry-mixed.hsaco --config
+            ${_fixture_dir}/multi-entry-mixed.hsaco --unlisted
+            ${_fixture_dir}/multi-entry-catalog-wide.hsaco --config
             ${PROJECT_SOURCE_DIR}/configs/gfx1250_mi455x.json --root
             ${RJ_CONSAN_TEST_ARTIFACT_ROOT} --source ${PROJECT_SOURCE_DIR}
     )

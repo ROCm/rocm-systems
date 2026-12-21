@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rocjitsu {
@@ -605,6 +606,131 @@ TEST(AmdhsaMetadata, DuplicateKeysAndTrailingPayloadAreRejected) {
   }
 }
 
+TEST(AmdhsaMetadata, VisitsLargeKernelArrayWithRootFieldsAfterTheArray) {
+  // 8192 records of 37 nodes exceed both the document default and 262144 nodes.
+  constexpr size_t count = 8192;
+  std::vector<uint8_t> payload = {0x83};
+  test::append_metadata_text(payload, "amdhsa.kernels");
+  payload.insert(payload.end(),
+                 {0xdc, static_cast<uint8_t>(count >> 8), static_cast<uint8_t>(count)});
+  for (size_t index = 0; index < count; ++index) {
+    payload.push_back(0x82);
+    test::append_metadata_text(payload, ".name");
+    test::append_metadata_text(payload, std::to_string(index));
+    test::append_metadata_text(payload, ".args");
+    payload.insert(payload.end(), {0xdc, 0, 32});
+    payload.insert(payload.end(), 32, 0x80);
+  }
+  test::append_metadata_text(payload, "amdhsa.version");
+  payload.insert(payload.end(), {0x92, 1, 2});
+  test::append_metadata_text(payload, "amdhsa.target");
+  test::append_metadata_text(payload, "amdgcn-amd-amdhsa--gfx950");
+  const std::vector<uint8_t> image = test::with_metadata_note(plain_kernel(), payload);
+  ASSERT_FALSE(image.empty());
+  EXPECT_TRUE(amdhsa::MetadataDocument::parse(image).failed());
+
+  size_t visited = 0;
+  const auto visit = [&](const amdhsa::MetadataValue &root, const amdhsa::MetadataValue &entry) {
+    EXPECT_EQ(root.field("amdhsa.kernels"), nullptr);
+    EXPECT_TRUE(root.text_field_is("amdhsa.target", "amdgcn-amd-amdhsa--gfx950"));
+    EXPECT_TRUE(amdhsa::inspect_code_object_version(image, root).succeeded());
+    EXPECT_TRUE(entry.text_field_is(".name", std::to_string(visited)));
+    const amdhsa::MetadataValue *arguments = entry.field(".args");
+    EXPECT_TRUE(arguments != nullptr && arguments->array.size() == 32);
+    ++visited;
+    return Result::success();
+  };
+  std::string error;
+  EXPECT_TRUE(amdhsa::visit_kernel_metadata(image, count, visit, &error).succeeded()) << error;
+  EXPECT_EQ(visited, count);
+}
+
+TEST(AmdhsaMetadata, KernelVisitorChecksLargeVendorFieldsWithoutRetainingThem) {
+  std::vector<uint8_t> payload = test::resource_metadata_payload({{"test_kernel", 20, 16, 4}});
+  payload.front() = 0x84;
+  test::append_metadata_text(payload, "vendor.padding");
+  payload.push_back(0x95);
+  for (unsigned chunk = 0; chunk < 5; ++chunk) {
+    payload.insert(payload.end(), {0xdc, 0xea, 0x60});
+    payload.insert(payload.end(), 60000, 0xc0);
+  }
+  size_t visited = 0;
+  const auto visit = [&](const amdhsa::MetadataValue &root, const amdhsa::MetadataValue &) {
+    EXPECT_EQ(root.field("vendor.extra"), nullptr);
+    EXPECT_EQ(root.field("vendor.padding"), nullptr);
+    ++visited;
+    return Result::success();
+  };
+  std::vector<uint8_t> image = test::with_metadata_note(plain_kernel(), payload);
+  EXPECT_TRUE(amdhsa::visit_kernel_metadata(image, 1, visit).succeeded());
+  EXPECT_EQ(visited, 1u);
+  // A map nested in a discarded field must still have unique string keys.
+  payload.pop_back();
+  payload.insert(payload.end(), {0x82, 0xa1, 'x', 1, 0xa1, 'x', 2});
+  image = test::with_metadata_note(plain_kernel(), payload);
+  EXPECT_TRUE(amdhsa::visit_kernel_metadata(image, 1, visit).failed());
+  EXPECT_EQ(visited, 1u);
+}
+
+TEST(AmdhsaMetadata, KernelVisitorRejectsCountMismatchAndStopsOnCallbackFailure) {
+  const std::vector<uint8_t> image =
+      test::with_resource_metadata(plain_kernel(), {{"first", 20, 16, 4}, {"second", 20, 16, 4}});
+  size_t visited = 0;
+  const auto stop = [&](const amdhsa::MetadataValue &, const amdhsa::MetadataValue &entry) {
+    EXPECT_TRUE(entry.text_field_is(".name", "first"));
+    ++visited;
+    return Result::failure();
+  };
+  EXPECT_TRUE(amdhsa::visit_kernel_metadata(image, 1, stop).failed());
+  EXPECT_TRUE(amdhsa::visit_kernel_metadata(image, 3, stop).failed());
+  EXPECT_EQ(visited, 0u);
+  EXPECT_TRUE(amdhsa::visit_kernel_metadata(image, 2, stop).failed());
+  EXPECT_EQ(visited, 1u);
+}
+
+TEST(AmdhsaMetadata, KernelVisitorRejectsMalformedAndOversizedRecords) {
+  std::vector<uint8_t> base = {0x81};
+  test::append_metadata_text(base, "amdhsa.kernels");
+  base.insert(base.end(), {0x91, 0x82});
+  test::append_metadata_text(base, ".name");
+  test::append_metadata_text(base, "test_kernel");
+  test::append_metadata_text(base, "vendor.extra");
+  const auto visit = [](const amdhsa::MetadataValue &, const amdhsa::MetadataValue &) {
+    return Result::success();
+  };
+  const auto accepted = [&](const std::vector<uint8_t> &payload) {
+    const std::vector<uint8_t> image = test::with_metadata_note(plain_kernel(), payload);
+    return amdhsa::visit_kernel_metadata(image, 1, visit).succeeded();
+  };
+  EXPECT_FALSE(accepted(base));
+  std::vector<uint8_t> duplicate = base;
+  duplicate.insert(duplicate.end(), {0x82, 0xa1, 'x', 1, 0xa1, 'x', 2});
+  EXPECT_FALSE(accepted(duplicate));
+  std::vector<uint8_t> repeated = base;
+  repeated.front() = 0x82;
+  repeated.push_back(0xc0);
+  repeated.insert(repeated.end(), base.begin() + 1, base.end());
+  repeated.push_back(0xc0);
+  EXPECT_FALSE(accepted(repeated));
+  std::vector<uint8_t> trailing = base;
+  trailing.insert(trailing.end(), {0xc0, 0xc0});
+  EXPECT_FALSE(accepted(trailing));
+  for (const unsigned depth : {29u, 30u}) {
+    std::vector<uint8_t> payload = base;
+    payload.insert(payload.end(), depth, 0x91);
+    payload.push_back(0xc0);
+    EXPECT_EQ(accepted(payload), depth == 29);
+  }
+  for (const size_t nodes : {65536u, 65537u}) {
+    const size_t elements = nodes - 5;
+    std::vector<uint8_t> payload = base;
+    payload.insert(payload.end(),
+                   {0xdc, static_cast<uint8_t>(elements >> 8), static_cast<uint8_t>(elements)});
+    payload.insert(payload.end(), elements, 0xc0);
+    EXPECT_EQ(accepted(payload), nodes == 65536);
+  }
+}
+
 TEST(AmdhsaMetadata, RecursiveValuesHaveABoundedDepth) {
   for (const unsigned depth : {31u, 32u}) {
     std::vector<uint8_t> payload{0x81};
@@ -613,7 +739,45 @@ TEST(AmdhsaMetadata, RecursiveValuesHaveABoundedDepth) {
     payload.push_back(0xc0);
     const std::vector<uint8_t> image = test::with_metadata_note(plain_kernel(), payload);
     EXPECT_EQ(amdhsa::MetadataDocument::parse(image).succeeded(), depth == 31);
+    EXPECT_EQ(amdhsa::MetadataDocument::parse(image, nullptr, 262144).succeeded(), depth == 31);
   }
+}
+
+TEST(AmdhsaMetadata, ExplicitNodeBudgetDoesNotChangeTheDefaultLimit) {
+  for (const uint32_t nodes : {65536u, 65537u}) {
+    SCOPED_TRACE(nodes);
+    const uint32_t elements = nodes - 3;
+    std::vector<uint8_t> payload{0x81};
+    test::append_metadata_text(payload, "padding");
+    payload.insert(payload.end(),
+                   {0xdc, static_cast<uint8_t>(elements >> 8), static_cast<uint8_t>(elements)});
+    payload.insert(payload.end(), elements, 0xc0);
+    const std::vector<uint8_t> image = test::with_metadata_note(plain_kernel(), payload);
+    EXPECT_EQ(amdhsa::MetadataDocument::parse(image).succeeded(), nodes == 65536);
+    const FailureOr<amdhsa::MetadataDocument> document =
+        amdhsa::MetadataDocument::parse(image, nullptr, 262144);
+    ASSERT_TRUE(document.succeeded());
+    EXPECT_EQ(document.value().node_count(), nodes);
+    EXPECT_TRUE(amdhsa::MetadataDocument::parse(image, nullptr, nodes - 1).failed());
+  }
+}
+
+TEST(AmdhsaMetadata, MovedDocumentsKeepTheExactBorrowedImageIdentity) {
+  const std::vector<uint8_t> image =
+      test::with_resource_metadata(plain_kernel(), {{"test_kernel", 20, 16, 4}});
+  FailureOr<amdhsa::MetadataDocument> parsed = amdhsa::MetadataDocument::parse(image);
+  ASSERT_TRUE(parsed.succeeded());
+  const size_t nodes = parsed.value().node_count();
+  amdhsa::MetadataDocument moved = std::move(parsed.value());
+  EXPECT_TRUE(moved.matches_image(image));
+  EXPECT_EQ(moved.node_count(), nodes);
+  const std::vector<uint8_t> copy = image;
+  EXPECT_FALSE(moved.matches_image(copy));
+  EXPECT_FALSE(moved.matches_image(std::span<const uint8_t>(image).first(image.size() - 1)));
+  const amdhsa::MetadataValue *kernels = moved.root().field("amdhsa.kernels");
+  ASSERT_NE(kernels, nullptr);
+  ASSERT_EQ(kernels->array.size(), 1u);
+  EXPECT_TRUE(kernels->array.front().text_field_is(".name", "test_kernel"));
 }
 
 } // namespace

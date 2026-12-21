@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <span>
@@ -25,6 +26,7 @@ struct CodeObjectVersion {
 
 /// @brief Decode the ELF ABI byte for descriptor-based AMDHSA V3 through V6.
 [[nodiscard]] std::optional<CodeObjectVersion> code_object_version(uint8_t elf_abi);
+inline constexpr size_t kDefaultMetadataNodeLimit = 65536;
 
 /// @brief One bounded MessagePack value from an AMDHSA metadata note.
 /// @details Strings borrow the input image. Offsets retain the existing integer
@@ -52,20 +54,43 @@ public:
 inspect_code_object_version(std::span<const uint8_t> image, const MetadataValue &root,
                             std::string *error = nullptr);
 
+using KernelMetadataVisitor =
+    std::function<Result(const MetadataValue &root, const MetadataValue &entry)>;
+
+/// @brief Visit a nonempty AMDHSA kernel array in order, one named map at a time.
+/// @details Only amdhsa.version and amdhsa.target are retained in the root.
+/// The retained root and each kernel independently use the default node
+/// budget. References expire after the callback. Strings borrow the immutable
+/// image. The caller checks name uniqueness and must discard
+/// partial results if parsing or a callback fails.
+[[nodiscard]] Result visit_kernel_metadata(std::span<const uint8_t> image, size_t expected_kernels,
+                                           const KernelMetadataVisitor &visitor,
+                                           std::string *error = nullptr);
+
 /// @brief Parsed AMDHSA note whose container nodes own their storage.
 /// @details Payload and string views borrow the image, which must remain alive
 /// and at the same address while this document is inspected. Consumers retain
 /// their own target, argument, launch, and analysis admission rules.
+/// Parsing defaults to 65536 nodes; an explicit node budget retains the fixed
+/// depth limit of 32 and the per-container element limit of 65536.
 class MetadataDocument {
 public:
-  [[nodiscard]] static FailureOr<MetadataDocument> parse(std::span<const uint8_t> image,
-                                                         std::string *error = nullptr);
+  [[nodiscard]] static FailureOr<MetadataDocument>
+  parse(std::span<const uint8_t> image, std::string *error = nullptr,
+        size_t node_limit = kDefaultMetadataNodeLimit);
   [[nodiscard]] const MetadataValue &root() const { return root_; }
   [[nodiscard]] std::span<const uint8_t> payload() const { return payload_; }
+  [[nodiscard]] size_t node_count() const { return node_count_; }
+  /// @brief Check the exact immutable image span borrowed by this document.
+  [[nodiscard]] bool matches_image(std::span<const uint8_t> image) const {
+    return image_.data() == image.data() && image_.size() == image.size();
+  }
 
 private:
+  std::span<const uint8_t> image_;
   std::span<const uint8_t> payload_;
   MetadataValue root_;
+  size_t node_count_ = 0;
 };
 
 /// @brief Resolve a kernel's argument extent from coherent named AMDHSA metadata.

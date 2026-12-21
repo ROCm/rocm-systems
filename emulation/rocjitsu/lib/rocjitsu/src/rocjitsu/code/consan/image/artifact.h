@@ -17,6 +17,8 @@ struct LoadedArtifact {
 /// @brief Original bindings for one admitted native image.
 /// @details This inventory has no selected manifests or detector coverage and
 /// cannot be published as a prepared artifact or selected-execution capture.
+/// Native loading validates metadata one kernel at a time. Preparation and
+/// verification retain the whole document and enforce the artifact limits.
 struct NativeImageInventory {
   ImageIdentity identity;
   uint32_t target = 0;
@@ -32,6 +34,11 @@ struct LoadedNativeImage {
 [[nodiscard]] FailureOr<NativeImageInventory>
 inspect_native_image(std::span<const uint8_t> original, std::string_view concrete_target,
                      util::DiagnosticEmitter diagnostic = {});
+
+/// @brief Inventory every original entry within the preparation limits, using native ABI checks.
+[[nodiscard]] FailureOr<NativeImageInventory>
+inspect_preparation_input(std::span<const uint8_t> original, std::string_view concrete_target,
+                          util::DiagnosticEmitter diagnostic = {});
 
 /// @brief Own and validate an independently configured, unmodified native image.
 [[nodiscard]] FailureOr<LoadedNativeImage>

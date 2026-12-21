@@ -11,6 +11,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <set>
 #include <utility>
 
 namespace rocjitsu::amdhsa {
@@ -18,12 +19,147 @@ namespace {
 
 class Cursor {
 public:
-  explicit Cursor(std::span<const uint8_t> bytes) : bytes_(bytes) {}
+  Cursor(std::span<const uint8_t> bytes, size_t node_limit)
+      : bytes_(bytes), node_limit_(node_limit) {}
 
   bool read(MetadataValue &value, unsigned depth = 0) {
-    if (depth > 32 || ++nodes_ > 65536 || offset_ >= bytes_.size()) {
+    uint64_t count = 0;
+    if (!read_header(value, depth, count)) {
       return false;
     }
+    const bool map = value.kind == MetadataValue::Kind::Map;
+    for (uint64_t index = 0; index < count; ++index) {
+      MetadataValue key;
+      MetadataValue child;
+      if (map && (!read(key, depth + 1) || key.kind != MetadataValue::Kind::String)) {
+        return false;
+      }
+      if (!read(child, depth + 1)) {
+        return false;
+      }
+      if (map) {
+        if (!value.map.emplace(key.string, std::move(child)).second) {
+          return false;
+        }
+      } else {
+        value.array.push_back(std::move(child));
+      }
+    }
+    return true;
+  }
+
+  // The version and target can follow the kernel array. Scan past it without
+  // building container nodes, then replay it with the same depth and offsets.
+  bool seek_kernels(MetadataValue &root, size_t expected_kernels) {
+    uint64_t fields = 0;
+    if (!read_header(root, 0, fields) || root.kind != MetadataValue::Kind::Map) {
+      return false;
+    }
+    std::optional<size_t> first_entry;
+    std::set<std::string_view> keys;
+    for (uint64_t index = 0; index < fields; ++index) {
+      MetadataValue key;
+      MetadataValue value;
+      if (!read_key(1, keys, key)) {
+        return false;
+      }
+      if (key.string == "amdhsa.version" || key.string == "amdhsa.target") {
+        if (!read(value, 1)) {
+          return false;
+        }
+        root.map.emplace(key.string, std::move(value));
+        continue;
+      }
+      if (key.string != "amdhsa.kernels") {
+        // Each skipped node consumes at least one byte. Unrelated vendor data
+        // need not fit the budget for materialized nodes.
+        Cursor extra(bytes_, bytes_.size());
+        extra.offset_ = offset_;
+        if (!extra.skip(1, SkipMode::Discard)) {
+          return false;
+        }
+        offset_ = extra.offset_;
+        continue;
+      }
+
+      uint64_t count = 0;
+      if (!read_header(value, 1, count) || value.kind != MetadataValue::Kind::Array ||
+          count != expected_kernels) {
+        return false;
+      }
+      first_entry = offset_;
+      const size_t root_nodes = nodes_;
+      for (size_t entry = 0; entry < expected_kernels; ++entry) {
+        nodes_ = 0;
+        if (!skip(2, SkipMode::Replay)) {
+          return false;
+        }
+      }
+      nodes_ = root_nodes;
+    }
+    if (!first_entry || !at_end()) {
+      return false;
+    }
+    offset_ = *first_entry;
+    return true;
+  }
+
+  bool read_kernel(MetadataValue &entry) {
+    nodes_ = 0;
+    if (!read(entry, 2) || entry.kind != MetadataValue::Kind::Map) {
+      return false;
+    }
+    const MetadataValue *name = entry.field(".name");
+    return name != nullptr && name->kind == MetadataValue::Kind::String && !name->string.empty();
+  }
+
+  bool at_end() const { return offset_ == bytes_.size(); }
+  size_t node_count() const { return nodes_; }
+
+private:
+  bool read_key(unsigned depth, std::set<std::string_view> &keys, MetadataValue &key) {
+    uint64_t count = 0;
+    return read_header(key, depth, count) && key.kind == MetadataValue::Kind::String &&
+           keys.insert(key.string).second;
+  }
+
+  enum class SkipMode { Replay, Discard };
+
+  // read() checks map keys on replay. For discarded subtrees, check them
+  // here and release the borrowed keys when leaving each map.
+  bool skip(unsigned depth, SkipMode mode) {
+    MetadataValue value;
+    uint64_t count = 0;
+    if (!read_header(value, depth, count)) {
+      return false;
+    }
+    if (value.kind == MetadataValue::Kind::Map) {
+      if (mode == SkipMode::Discard) {
+        std::set<std::string_view> keys;
+        for (uint64_t index = 0; index < count; ++index) {
+          MetadataValue key;
+          if (!read_key(depth + 1, keys, key) || !skip(depth + 1, mode)) {
+            return false;
+          }
+        }
+        return true;
+      }
+      count *= 2;
+    }
+    for (uint64_t index = 0; index < count; ++index) {
+      if (!skip(depth + 1, mode)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool read_header(MetadataValue &value, unsigned depth, uint64_t &children) {
+    children = 0;
+    if (depth > 32 || nodes_ >= node_limit_ || offset_ >= bytes_.size()) {
+      return false;
+    }
+    ++nodes_;
     value.offset = offset_;
     const uint8_t tag = bytes_[offset_++];
     uint64_t count = 0;
@@ -63,23 +199,7 @@ public:
       if (count > 65536 || count > bytes_.size() - offset_) {
         return false;
       }
-      for (uint64_t index = 0; index < count; ++index) {
-        MetadataValue key;
-        MetadataValue child;
-        if (map && (!read(key, depth + 1) || key.kind != MetadataValue::Kind::String)) {
-          return false;
-        }
-        if (!read(child, depth + 1)) {
-          return false;
-        }
-        if (map) {
-          if (!value.map.emplace(key.string, std::move(child)).second) {
-            return false;
-          }
-        } else {
-          value.array.push_back(std::move(child));
-        }
-      }
+      children = count;
       return true;
     }
     if (tag == 0xc2 || tag == 0xc3) {
@@ -90,9 +210,6 @@ public:
     return tag == 0xc0;
   }
 
-  bool at_end() const { return offset_ == bytes_.size(); }
-
-private:
   bool big_endian(unsigned count, uint64_t &value) {
     if (count > 8 || count > bytes_.size() - offset_) {
       return false;
@@ -107,6 +224,7 @@ private:
   std::span<const uint8_t> bytes_;
   size_t offset_ = 0;
   size_t nodes_ = 0;
+  size_t node_limit_ = 0;
 };
 
 std::optional<std::span<const uint8_t>> find_metadata_note(std::span<const uint8_t> image,
@@ -265,19 +383,44 @@ bool MetadataValue::text_field_is(std::string_view name, std::string_view expect
   return child != nullptr && child->kind == Kind::String && child->string == expected;
 }
 
+Result visit_kernel_metadata(std::span<const uint8_t> image, size_t expected_kernels,
+                             const KernelMetadataVisitor &visitor, std::string *error) {
+  const std::optional<std::span<const uint8_t>> payload = find_metadata_note(image);
+  if (!payload) {
+    return fail(error, "missing or invalid AMDHSA metadata note");
+  }
+  Cursor cursor(*payload, kDefaultMetadataNodeLimit);
+  MetadataValue root;
+  if (!visitor || expected_kernels == 0 || !cursor.seek_kernels(root, expected_kernels)) {
+    return fail(error, "invalid AMDHSA metadata or mismatched kernel count");
+  }
+  for (size_t index = 0; index < expected_kernels; ++index) {
+    MetadataValue entry;
+    if (!cursor.read_kernel(entry)) {
+      return fail(error, "invalid AMDHSA kernel metadata entry");
+    }
+    if (visitor(root, entry).failed()) {
+      return Result::failure();
+    }
+  }
+  return Result::success();
+}
+
 FailureOr<MetadataDocument> MetadataDocument::parse(std::span<const uint8_t> image,
-                                                    std::string *error) {
+                                                    std::string *error, size_t node_limit) {
   const std::optional<std::span<const uint8_t>> payload = find_metadata_note(image);
   if (!payload) {
     return fail(error, "missing or invalid AMDHSA metadata note");
   }
   MetadataDocument document;
+  document.image_ = image;
   document.payload_ = *payload;
-  Cursor cursor(*payload);
+  Cursor cursor(*payload, node_limit);
   if (!cursor.read(document.root_) || !cursor.at_end() ||
       document.root_.kind != MetadataValue::Kind::Map) {
     return fail(error, "unsupported AMDHSA metadata encoding");
   }
+  document.node_count_ = cursor.node_count();
   return document;
 }
 
