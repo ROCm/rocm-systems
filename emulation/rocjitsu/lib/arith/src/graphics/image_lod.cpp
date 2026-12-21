@@ -54,11 +54,6 @@ int get_lod(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32_t *
       return get_lod<Lanes, ImageLodModel::LevelZero>(flags, exec_mask, mode, d, input, control);
     }
   }
-  if constexpr (Model == ImageLodModel::Gfx10) {
-    if (int error = loose_only(flags, false)) {
-      return error;
-    }
-  }
   if (int error = validate(flags, mode)) {
     return error;
   }
@@ -133,21 +128,21 @@ int rj_internal_arith_image_get_lod_w64(uint64_t flags, uint64_t exec_mask,
   return get_lod<64, ImageLodModel::Gfx11>(flags, exec_mask, instruction_flags, d, quad_inputs,
                                            controls);
 }
-// Return selected-mip and raw LOD using the inherited gfx10 policy.
+// Return selected-mip and raw LOD using level-zero extents on GFX10.
 int rj_internal_arith_image_get_lod_w32_gfx10(
     uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
     const rj_internal_arith_image_gradients *quad_inputs,
     const rj_internal_arith_image_lod_controls *controls) {
-  return get_lod<32, ImageLodModel::Gfx10>(flags, exec_mask, instruction_flags, d, quad_inputs,
-                                           controls);
+  return get_lod<32, ImageLodModel::LevelZero>(flags, exec_mask, instruction_flags, d, quad_inputs,
+                                               controls);
 }
-// Return selected-mip and raw LOD using the inherited gfx10 policy.
+// Return selected-mip and raw LOD using level-zero extents on GFX10.
 int rj_internal_arith_image_get_lod_w64_gfx10(
     uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
     const rj_internal_arith_image_gradients *quad_inputs,
     const rj_internal_arith_image_lod_controls *controls) {
-  return get_lod<64, ImageLodModel::Gfx10>(flags, exec_mask, instruction_flags, d, quad_inputs,
-                                           controls);
+  return get_lod<64, ImageLodModel::LevelZero>(flags, exec_mask, instruction_flags, d, quad_inputs,
+                                               controls);
 }
 // Return selected-mip and raw LOD using the RDNA 3.5 policy.
 int rj_internal_arith_image_get_lod_w32_gfx1150(

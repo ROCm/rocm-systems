@@ -127,6 +127,20 @@ void Decoder::activate_pool(AllocFn alloc, DeallocFn dealloc, void *pool) {
   Instruction::alloc_pool_ = pool;
 }
 
+void Decoder::mark_nondeterministic_valu_source(Instruction &inst, uint32_t selector) {
+  if (!(inst.flags() & VALU)) {
+    return;
+  }
+  for (int index = 0; index < inst.num_src_operands(); ++index) {
+    const auto *src = inst.src_operand(index);
+    if (src && src->encoding_value() == static_cast<int>(selector) &&
+        src->has_register_selector()) {
+      inst.flags_ |= NONDETERMINISTIC_VALU_SOURCE;
+      return;
+    }
+  }
+}
+
 Result Decoder::validate_instruction_operands(const Instruction &inst,
                                               const DecodeErrorEmitter &emit_error) {
   for (int index = 0; index < inst.num_src_operands(); ++index) {

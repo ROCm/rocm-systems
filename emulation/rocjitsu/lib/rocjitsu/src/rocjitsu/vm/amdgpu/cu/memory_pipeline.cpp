@@ -1523,6 +1523,15 @@ void append_translated_requests(uint64_t cpu_flags, VectorMemState &d, uint64_t 
     }
   };
 
+  if (d.bvh && d.bvh->pair) {
+    for (unsigned i = 0; i < 2; ++i) {
+      bvh_node_fetch(d, i, lane_mask).visit_ranges([&](unsigned lane, MemoryByteRange range) {
+        append(range.address, (i * d.wf_size + lane) * 128, range.bytes);
+      });
+    }
+    return;
+  }
+
   if (d.graphics_sample) {
     // Preflight and transfer the contributing texels in their tap-major response layout.
     const auto &sample = *d.graphics_sample;
@@ -2593,8 +2602,9 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
   // reveals a route or a denial. Retain the route decision with this instruction
   // once a deferred request has been prepared.
   const auto try_local_range = [&]() -> std::optional<MemoryIngressAdmission> {
-    if (!local_range_handler_ || !request_lanes || swizzled_lanes ||
-        d.atomic_op != AtomicOp::NONE || !d.translated.access ||
+    // Paired nodes and graphics taps have independent addresses outside per_lane_addr.
+    if (!local_range_handler_ || !request_lanes || swizzled_lanes || (d.bvh && d.bvh->pair) ||
+        d.graphics_sample || d.atomic_op != AtomicOp::NONE || !d.translated.access ||
         !d.translated.access->info().legacy_cache_compatible || d.translated.peer_data_route ||
         !d.translated.requests.empty()) {
       return std::nullopt;
@@ -2744,6 +2754,25 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
     }
     return execute_translated_transfer(d, wf.process_id(), peer_cache_read_handler_, l1_,
                                        ingress_handler_);
+  }
+
+  if (d.bvh && d.bvh->pair) {
+    const unsigned slot_bytes = d.wf_size * 128;
+    d.response_data.assign(2 * slot_bytes, 0);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto fetch = bvh_node_fetch(d, i, request_lanes);
+      if (!fetch.masks[0]) {
+        continue;
+      }
+      const auto outcome =
+          l1_->load(fetch.addresses.data(), fetch.masks[0], 64, 2,
+                    d.response_data.data() + i * slot_bytes, d.mtype, d.non_temporal,
+                    d.request_force_l1_bypass, d.wf_size, wf.process_id(), 0, 0, fetch.masks);
+      if (outcome != VmAccessOutcome::Complete) {
+        return outcome;
+      }
+    }
+    return VmAccessOutcome::Complete;
   }
 
   if (d.graphics_sample) {

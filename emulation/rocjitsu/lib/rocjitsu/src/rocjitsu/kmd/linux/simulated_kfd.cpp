@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
+#include "rocjitsu/base/procmap_query.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/kmd/kmd_device_ops.h"
 #include "rocjitsu/kmd/linux/amdgpu_properties.h"
@@ -808,6 +809,58 @@ std::vector<MappedGpuTranslation> mapped_gpu_backing_overlaps(const KfdProcess &
     }
   }
   return mapped;
+}
+
+// An unreported fixed map may have replaced some or all of the CPU
+// pages. Only roll back if every affected view still maps the same
+// shared, writable file bytes. Never reclaim ownership of a view
+// that teardown would unmap: the caller may have mapped it anew.
+bool caller_views_intact(const AllocationMap &allocations, uintptr_t start, uintptr_t end) {
+  auto verify = [&](ProcReader maps) {
+    for (const auto &[_, alloc] : allocations) {
+      auto intact = [&](void *ptr, size_t size, HostMappingKind kind,
+                        std::optional<uint64_t> gpu_va) {
+        if (!ptr || !ranges_overlap(reinterpret_cast<void *>(start), end - start, ptr, size))
+          return true;
+        if (kind != HostMappingKind::CallerMapped || !gpu_va || *gpu_va < alloc.gpu_va)
+          return false;
+        const auto base = reinterpret_cast<uintptr_t>(ptr);
+        if (size > UINTPTR_MAX - base || alloc.backing_fd < 0)
+          return false;
+        const auto last = std::min(end, base + size);
+        const uint64_t offset = *gpu_va - alloc.gpu_va;
+        struct stat file {};
+        if (host_call(libc_passthrough().fstat_fn, ::fstat, alloc.backing_fd, &file) != 0 ||
+            !S_ISREG(file.st_mode) || file.st_size <= 0 ||
+            offset >= static_cast<uint64_t>(file.st_size) ||
+            last - base > static_cast<uint64_t>(file.st_size) - offset)
+          return false;
+        constexpr uint64_t required =
+            PROCMAP_QUERY_VMA_SHARED | PROCMAP_QUERY_VMA_READABLE | PROCMAP_QUERY_VMA_WRITABLE;
+        for (auto pos = std::max(start, base); pos < last;) {
+          procmap_query vma{};
+          const uint64_t expected = offset + (pos - base);
+          if (!query_mapping(maps, pos, vma) || (vma.vma_flags & required) != required ||
+              vma.inode != file.st_ino || makedev(vma.dev_major, vma.dev_minor) != file.st_dev ||
+              expected < vma.vma_offset || expected - vma.vma_offset != pos - vma.vma_start)
+            return false;
+          pos = vma.vma_end;
+        }
+        return true;
+      };
+      if (!intact(alloc.host_ptr, alloc.host_mapping_size, alloc.host_mapping_kind, alloc.gpu_va))
+        return EAGAIN;
+      for (const auto &view : alloc.client_views)
+        if (!intact(view.ptr, view.size, view.kind, view.backing_gpu_va))
+          return EAGAIN;
+    }
+    return 0;
+  };
+  // The operation and allocation locks exclude other replacements.
+  // Release layout before restoring PTEs: GPU accesses take the
+  // page table lock first. Never start a worker here.
+  const auto layout = host_mapping_lock().lock_shared();
+  return read_proc_file("/proc/self/maps", verify, O_RDONLY | O_CLOEXEC, nullptr, true) == 0;
 }
 
 void reserve_split_views(AllocationMap &allocations, uintptr_t start, uintptr_t end) {
@@ -3490,10 +3543,11 @@ bool SimulatedKfd::setup_topology(const std::vector<config::KfdDeviceConfig> &de
     infos[i].backend_debugging = gpus_[i].supports_debugging();
   }
   gpu_infos_ = std::move(infos);
+  // Embedding clients can use device metadata even when sysfs creation fails.
+  map_uncached_peers_ = daemon_mode_ && peers == Sysfs::PeerLinks::Pcie;
   if (topology_.generate(gpu_infos_, peers).empty()) {
     return false;
   }
-  map_uncached_peers_ = daemon_mode_ && peers == Sysfs::PeerLinks::Pcie;
   topology_.setup_environment();
   return true;
 }
@@ -3539,8 +3593,8 @@ void *SimulatedKfd::replace_client_views(void *addr, const FixedMappingExtent &e
 
   // Keep KFD bookkeeping and the CPU replacement ordered with ioctls. Retire
   // every overlapping direct GPU view before MAP_FIXED can reuse its pages.
-  std::lock_guard op_lock(proc->op_mutex_);
-  std::lock_guard alloc_lock(proc->alloc_mutex_);
+  std::unique_lock op_lock(proc->op_mutex_);
+  std::unique_lock alloc_lock(proc->alloc_mutex_);
   // A failed huge mapping can remove the old VMA before reporting ENOMEM.
   // Restoring the bookkeeping alone cannot recover a doorbell in that VMA.
   if (extent.hugetlb && overlaps_doorbell_locked(*proc, addr, mapped_span)) {
@@ -3591,7 +3645,8 @@ void *SimulatedKfd::replace_client_views(void *addr, const FixedMappingExtent &e
     }
   }
 
-  auto va_transaction = proc->begin_page_table_transaction();
+  std::optional transaction(proc->begin_page_table_transaction());
+  auto &va_transaction = *transaction;
   for (const auto &entry : retired_doorbells) {
     if (proc->has_foreign_resident_overlap(va_transaction, entry.view.gpu_va, entry.page_size,
                                            {KfdProcess::VaOwnerKind::Kfd, 0}) !=
@@ -3644,19 +3699,41 @@ void *SimulatedKfd::replace_client_views(void *addr, const FixedMappingExtent &e
     ++removed_doorbells;
   }
 
-  void *mapped = map();
+  const auto retire_views = [&] {
+    reconcile_host_mapping_records(proc->allocations_, start, end);
+    for (const auto &entry : retired_doorbells) {
+      auto &views = proc->gpu_state_[entry.gpu_ordinal].doorbell_views;
+      std::erase_if(views, [&](const auto &view) { return view.page == entry.view.page; });
+    }
+  };
+  // A native syscall permits the caller's SIGSYS handler. If it exits,
+  // the fixed replacement may already be installed. Do not restore GPU
+  // translations onto unknown host pages or lift an SVM denial.
+  auto abandon = [&] {
+    // A caller view can outlive its last GPU grant. Keep the CPU
+    // record on rollback and restore only PTEs actually withdrawn.
+    if (!proc->allocations_.empty() && retired_doorbells.empty() &&
+        caller_views_intact(proc->allocations_, start, end))
+      (void)restore();
+    else
+      retire_views();
+    std::vector<MappedGpuTranslation>{}.swap(retired_gpu);
+    std::vector<RetiredView>{}.swap(retired_doorbells);
+    transaction.reset();
+    alloc_lock.unlock();
+    op_lock.unlock();
+    proc.reset();
+  };
+  void *mapped;
+  with_exit_cleanup(abandon, [&] { mapped = map(); });
   if (mapped == MAP_FAILED) {
     const int mmap_errno = errno;
     errno = restore() ? mmap_errno : EIO;
     return MAP_FAILED;
   }
-  reconcile_host_mapping_records(proc->allocations_, start, end);
+  retire_views();
   clear_host_svm_policy_after_change_locked(*proc, reinterpret_cast<uint64_t>(mapped), mapped_span,
                                             &va_transaction);
-  for (const auto &entry : retired_doorbells) {
-    auto &views = proc->gpu_state_[entry.gpu_ordinal].doorbell_views;
-    std::erase_if(views, [&](const auto &view) { return view.page == entry.view.page; });
-  }
   return mapped;
 }
 
@@ -6582,8 +6659,8 @@ void SimulatedKfd::run_host_vma_replacement(std::span<const std::pair<uint64_t, 
   }
   // SVM ioctls take op_mutex_ before alloc_mutex_. The bare syscall acquires
   // host_mapping_lock within these locks, then releases it before publication.
-  std::lock_guard op_lock(proc->op_mutex_);
-  std::lock_guard alloc_lock(proc->alloc_mutex_);
+  std::unique_lock op_lock(proc->op_mutex_);
+  std::unique_lock alloc_lock(proc->alloc_mutex_);
   // Bare changes have no way to retire a doorbell view. Refuse them before
   // the syscall, under the same locks that serialize publication and teardown.
   for (const auto &[address, length] : ranges) {
@@ -6593,9 +6670,17 @@ void SimulatedKfd::run_host_vma_replacement(std::span<const std::pair<uint64_t, 
       return;
     }
   }
-  if (!bare_mapping_change()) {
+  // The forwarded syscall can deliver a handled seccomp trap. On
+  // thread exit retain unconfirmed denials but release both locks.
+  auto abandon = [&] {
+    alloc_lock.unlock();
+    op_lock.unlock();
+    proc.reset();
+  };
+  bool succeeded;
+  with_exit_cleanup(abandon, [&] { succeeded = bare_mapping_change(); });
+  if (!succeeded)
     return;
-  }
   bool changed = false;
   for (const auto &[address, length] : ranges) {
     if (const auto range = rounded_host_vma_range(address, length)) {
@@ -13571,17 +13656,22 @@ void SimulatedKfd::close_allocation_fd(int fd) {
 }
 
 std::optional<int> SimulatedKfd::replace_backing_fd(int target,
-                                                    const std::function<int()> &invoke) {
+                                                    const std::function<int(int)> &invoke) {
   auto proc = find_local_process();
   if (!proc) {
     errno = EBUSY;
     return -1;
   }
-  std::lock_guard allocations(proc->alloc_mutex_);
+  std::unique_lock allocations(proc->alloc_mutex_);
+  const auto replace = [&] { return PrivateKfdFd::replace_managed(target, invoke); };
+  auto unlock = [&] {
+    allocations.unlock();
+    proc.reset();
+  };
   if (proc->event_state_.backing_fd() == target)
-    return PrivateKfdFd::replace_managed(target, invoke);
+    return finish_redirect(replace, [&](int) { unlock(); });
 
-  std::lock_guard owners(owned_fds_mutex_);
+  std::unique_lock owners(owned_fds_mutex_);
   const auto doorbell =
       std::ranges::find(proc->gpu_state_, target, &KfdProcess::PerGpuState::doorbell_backing_fd);
   const bool canonical = doorbell != proc->gpu_state_.end();
@@ -13589,24 +13679,28 @@ std::optional<int> SimulatedKfd::replace_backing_fd(int target,
   const auto it = table.find(target);
   if (it == table.end())
     return std::nullopt;
-  const int result = PrivateKfdFd::replace_managed(target, invoke);
-  if (result < 0)
-    return result;
-  const int moved = it->second.get();
-  auto node = table.extract(it);
-  node.key() = moved;
-  table.insert(std::move(node));
-  if (canonical) {
-    doorbell->doorbell_backing_fd = moved;
-    return result;
-  }
-  for (auto &[handle, alloc] : proc->allocations_) {
-    if (alloc.backing_fd == target)
-      alloc.backing_fd = moved;
-    if (alloc.dmabuf_fd == target)
-      alloc.dmabuf_fd = moved;
-  }
-  return result;
+  auto rekey = [&] {
+    const int moved = it->second.get();
+    auto node = table.extract(it);
+    node.key() = moved;
+    table.insert(std::move(node));
+    if (canonical) {
+      doorbell->doorbell_backing_fd = moved;
+      return;
+    }
+    for (auto &[handle, alloc] : proc->allocations_) {
+      if (alloc.backing_fd == target)
+        alloc.backing_fd = moved;
+      if (alloc.dmabuf_fd == target)
+        alloc.dmabuf_fd = moved;
+    }
+  };
+  return finish_redirect(replace, [&](int result) {
+    if (result >= 0)
+      rekey();
+    owners.unlock();
+    unlock();
+  });
 }
 
 int SimulatedKfd::get_mmap_backing(off_t offset) const {
