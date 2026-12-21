@@ -27,12 +27,15 @@ namespace rocdecode {
 
 rocDecStatus ROCDECAPI rocDecCreateBitstreamReader(RocdecBitstreamReader *bs_reader_handle, const char *input_file_path) {
     FunctionEntryLogWithArgs(g_rocdec_logger, RocDecFmtPtr(bs_reader_handle) + ", " + RocDecFmtPtr(input_file_path));
+    // A failed create returns NULL in *bs_reader_handle. Clearing it first covers every failure below.
+    if (bs_reader_handle != nullptr) {
+        *bs_reader_handle = nullptr;
+    }
     if (bs_reader_handle == nullptr || input_file_path == nullptr) {
         CriticalLog(g_rocdec_logger, "Null pointer");
         FunctionExitLog(g_rocdec_logger);
         return ROCDEC_INVALID_PARAMETER;
     }
-    *bs_reader_handle = nullptr;
     RocBitstreamReaderHandle *handle = nullptr;
     try {
         handle = new RocBitstreamReaderHandle(input_file_path);

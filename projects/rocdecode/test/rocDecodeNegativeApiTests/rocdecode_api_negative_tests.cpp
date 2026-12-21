@@ -1541,11 +1541,17 @@ int RocDecodeApiNegativeTests::TestinvalidCreateBitstreamReader() {
         return EXIT_FAILURE;
     }
 
-    // Scenario 2: Pass a valid bs_reader_handle but nullptr for input_file_path
-    RocdecBitstreamReader bs_reader_handle;
+    // Scenario 2: Pass a valid bs_reader_handle but nullptr for input_file_path. The handle starts non-NULL, so a failed
+    // create that leaves it unchanged is caught.
+    int sentinel;
+    RocdecBitstreamReader bs_reader_handle = &sentinel;
     rocdecode_status = rocDecCreateBitstreamReader(&bs_reader_handle, nullptr);
     if (rocdecode_status != ROCDEC_INVALID_PARAMETER) {
         std::cerr << "Expected ROCDEC_INVALID_PARAMETER but got " << rocDecGetErrorName(rocdecode_status) << std::endl;
+        return EXIT_FAILURE;
+    }
+    if (bs_reader_handle != nullptr) {
+        std::cerr << "Expected a failed rocDecCreateBitstreamReader() to return a NULL handle" << std::endl;
         return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;
