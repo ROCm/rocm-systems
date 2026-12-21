@@ -304,8 +304,9 @@ void Device::SyncAllStreams(bool cpu_wait, bool wait_blocking_streams_only) {
   // Take the busy streams' tails before waiting for any of them. Finishing the streams one by one
   // would also wait for what other threads submit to the later streams meanwhile: about the sum
   // of the streams' busy times instead of the longest one.
-  // 1. Split the streams. One with nothing pending at this check is finished right away (no work
-  // to wait for; finish() may only add a fence marker), a busy one is kept in its order
+  // 1. Split the streams. One with nothing pending at this check is finished right away; finish()
+  // reads its last command again, so it also waits for work another thread queued after the check.
+  // A busy one is kept in its order
   std::vector<hip::Stream*> busy;
   busy.reserve(streams.size());
   for (auto* stream : streams) {
