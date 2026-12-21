@@ -3514,8 +3514,6 @@ ncclResult_t ncclDevrGetLsaRankPtr(struct ncclComm* comm, struct ncclDevrWindow*
     }
     void* peerBase = winHost->ipcPeerPtrs[lsaRank];
     if (peerBase == nullptr) {
-      // windowRegisterNonSym maps every peer or fails, except a same-process peer that this GPU has no
-      // peer access to, or whose buffer is a cuMem allocation.
       int peerRank = devr->lsaTeamRankList[lsaRank];
       WARN("Rank %d (device %d) is in this process, and its window memory is not mapped for device %d: peer access "
            "could not be enabled, or the buffer is a cuMem allocation on a non-symmetric window. NCCL_DEBUG=INFO "

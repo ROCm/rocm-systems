@@ -5794,11 +5794,8 @@ TEST_F(WindowRegisterNonSymIpcTest, SameProcessPeer_PeerAccessAlreadyEnabled_Use
   EXPECT_EQ(win->ipcPeerPtrs[1], PeerUserAddr(1));
 }
 
-// Two GPUs in one process without peer access to each other (for example, no
-// P2P path between them). The window still registers, because a window may be
-// used only by collectives that never touch that peer. A one-sided op to the
-// peer then fails with ncclInvalidUsage and a clear message, not with
-// ncclInternalError.
+// Same-process peer without peer access: registration succeeds, the slot stays
+// unmapped, and a one-sided op to it returns ncclInvalidUsage.
 TEST_F(WindowRegisterNonSymIpcTest, SameProcessPeer_NoPeerAccess_UnmappedAndRejectedAtUse) {
   ScopedHook gather(g_devrBootstrapIntraNodeAllGather, GatherPeers(/*sameProcRank=*/1));
   ScopedHook open(g_hipIpcOpenMemHandle, [](void** ptr, hipIpcMemHandle_t, unsigned int) {
