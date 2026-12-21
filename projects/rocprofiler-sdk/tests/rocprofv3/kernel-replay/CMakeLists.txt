@@ -102,6 +102,78 @@ rocprofiler_add_integration_validate_test(
         "${rocprofiler-sdk_LIB_DIR}/python${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/site-packages"
     FIXTURES_REQUIRED rocprofv3-test-kernel-replay-data)
 
+# The worked example of the kernel replay documentation
+# (docs/how-to/kernel-replay-example-stream.rst): the BabelStream-like application of
+# samples/kernel_replay/stream.cpp under rocprofv3, with three counter groups and replay
+# of the application's own kernels. The application checks its results, so a broken
+# restore fails the generate step. The print-passes test only prints the rocpd rows (read
+# with sqlite3 and, where it runs, with "rocpd query"), the JSON records and the first CSV
+# lines of that run, which are the output that the documentation shows. It checks nothing
+# and exits 0 even when a file is missing. The validate test checks the generated files,
+# dispatches, passes, counter groups and that the CSV rows are those of the JSON.
+if(TARGET kernel-replay-stream-app)
+    rocprofiler_add_integration_execute_test(
+        rocprofv3-test-kernel-replay-stream-generate
+        COMMAND
+            $<TARGET_FILE:rocprofiler-sdk::rocprofv3> --pmc SQ_WAVES SQ_INSTS_VALU
+            GRBM_COUNT --pmc SQ_WAVES SQ_INSTS_VALU GRBM_GUI_ACTIVE --pmc SQ_WAVES
+            SQ_INSTS_VALU SQ_INSTS_SMEM --replay-mode kernel --kernel-replay-beta-enabled
+            --kernel-include-regex stream_ --output-format csv json rocpd -d
+            ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay-stream -o out --
+            $<TARGET_FILE:kernel-replay-stream-app> 1048576 2
+        DEPENDS kernel-replay-stream-app
+        TIMEOUT 120
+        LABELS "kernel-replay"
+        ENVIRONMENT "${rocprofv3-generate-env}"
+        FIXTURES_SETUP rocprofv3-test-kernel-replay-stream-data)
+
+    rocprofiler_add_integration_validate_test(
+        rocprofv3-test-kernel-replay-stream-validate BUNDLE_TESTS
+        TEST_PATHS validate.py
+        COPY conftest.py
+        ARGS --json-input
+             ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay-stream/out_results.json
+             --passes
+             3
+             --expected-dispatch-count
+             13
+             --rocpd-input
+             ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay-stream/out_results.db
+             --csv-input
+             ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay-stream/out_counter_collection.csv
+             -x
+             -k
+             "dispatch_id_constant_across_replay_passes or expected_logical_dispatch_count or test_common_counters_constant_across_passes or test_some_common_counter_usable or stream_counter_groups or stream_csv_output or rocpd_counters_collection_averages_passes or rocpd_rows_carry_replay_pass"
+        TIMEOUT 120
+        LABELS "kernel-replay"
+        PYTHON_PATH
+            "${rocprofiler-sdk_LIB_DIR}/python${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/site-packages"
+        FIXTURES_REQUIRED rocprofv3-test-kernel-replay-stream-data)
+
+    add_test(
+        NAME rocprofv3-test-kernel-replay-stream-print-passes
+        COMMAND
+            ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/print_replay_passes.py
+            --rocpd ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay-stream/out_results.db
+            --rocpd-query --json
+            ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay-stream/out_results.json --csv
+            ${CMAKE_CURRENT_BINARY_DIR}/kernel-replay-stream/out_counter_collection.csv)
+
+    set_tests_properties(
+        rocprofv3-test-kernel-replay-stream-print-passes
+        PROPERTIES
+            TIMEOUT
+            300
+            LABELS
+            "integration-tests;kernel-replay"
+            ENVIRONMENT
+            "PYTHONPATH=${rocprofiler-sdk_LIB_DIR}/python${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR}/site-packages"
+            FIXTURES_REQUIRED
+            rocprofv3-test-kernel-replay-stream-data
+            FAIL_REGULAR_EXPRESSION
+            "${ROCPROFILER_DEFAULT_FAIL_REGEX}")
+endif()
+
 # Regression test: replay must ignore ROCPROF_COUNTER_GROUPS_INTERVAL (which only paces
 # the non-replay round-robin). With it set to 2, a replay path that reused that rotation
 # would skip/duplicate groups. replay must still collect every group exactly once per

@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="800" viewBox="0 0 1120 800" font-family="Inter, 'Noto Sans', 'DejaVu Sans', sans-serif">
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#7c3aed"/></marker></defs>
+<rect x="0" y="0" width="1120" height="800" rx="0" fill="#ffffff"/>
+<text x="30" y="40" font-size="21" fill="#1f2937" font-weight="700" text-anchor="start">How the example runs with three counter groups</text>
+<text x="30" y="66" font-size="14.5" fill="#4b5563" font-weight="400" text-anchor="start">The application launches each kernel once. The tool runs each launch three times: one pass per counter group.</text>
+<rect x="30" y="92" width="400" height="540" rx="12" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="50" y="122" font-size="16.5" fill="#1f2937" font-weight="700" text-anchor="start">The application: stream.cpp</text>
+<text x="50" y="142" font-size="12.5" fill="#4b5563" font-weight="400" text-anchor="start">no profiler code, not rebuilt</text>
+<rect x="50" y="154" width="360" height="36" rx="8" fill="#e5e7eb"/>
+<text x="230.0" y="177.0" font-size="13.5" fill="#374151" font-weight="600" text-anchor="middle">allocate a, b, c; stream_init</text>
+<rect x="50" y="200" width="360" height="336" rx="10" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+<text x="66" y="224" font-size="13" fill="#4b5563" font-weight="600" text-anchor="start">time-step loop: six kernel launches per step</text>
+<rect x="66" y="236" width="328" height="34" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="80" y="258" font-size="13" fill="#1f2937" font-weight="600" text-anchor="start">stream_copy</text>
+<text x="206" y="258" font-size="12.5" fill="#374151" font-weight="400" text-anchor="start">c = a</text>
+<rect x="66" y="278" width="328" height="34" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="80" y="300" font-size="13" fill="#1f2937" font-weight="600" text-anchor="start">stream_mul</text>
+<text x="206" y="300" font-size="12.5" fill="#374151" font-weight="400" text-anchor="start">b = scalar * c</text>
+<rect x="66" y="320" width="328" height="34" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="80" y="342" font-size="13" fill="#1f2937" font-weight="600" text-anchor="start">stream_add</text>
+<text x="206" y="342" font-size="12.5" fill="#374151" font-weight="400" text-anchor="start">c = a + b</text>
+<rect x="66" y="362" width="328" height="34" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="80" y="384" font-size="13" fill="#1f2937" font-weight="600" text-anchor="start">stream_triad</text>
+<text x="206" y="384" font-size="12.5" fill="#374151" font-weight="400" text-anchor="start">a = b + scalar * c</text>
+<rect x="66" y="404" width="328" height="34" rx="8" fill="#bfdbfe" stroke="#2563eb" stroke-width="3"/>
+<text x="80" y="426" font-size="13" fill="#1f2937" font-weight="600" text-anchor="start">stream_nstream</text>
+<text x="206" y="426" font-size="12.5" fill="#374151" font-weight="400" text-anchor="start">a = a + b + scalar * c</text>
+<rect x="66" y="446" width="328" height="34" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="1.5"/>
+<text x="80" y="468" font-size="13" fill="#1f2937" font-weight="600" text-anchor="start">stream_dot</text>
+<text x="206" y="468" font-size="12.5" fill="#374151" font-weight="400" text-anchor="start">sum of a * b</text>
+<rect x="66" y="488" width="328" height="34" rx="8" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.5"/>
+<text x="230.0" y="510.0" font-size="13.5" fill="#374151" font-weight="600" text-anchor="middle">host: copy and add up the dot parts</text>
+<rect x="50" y="546" width="360" height="36" rx="8" fill="#e5e7eb"/>
+<text x="230.0" y="569.0" font-size="13.5" fill="#374151" font-weight="600" text-anchor="middle">check and print the results</text>
+<text x="50" y="610" font-size="12.5" fill="#4b5563" font-weight="400" text-anchor="start">With 2 time steps: 13 kernel launches,</text>
+<text x="50" y="626" font-size="12.5" fill="#4b5563" font-weight="400" text-anchor="start">13 dispatch IDs, 39 passes.</text>
+<rect x="490" y="92" width="600" height="540" rx="12" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="510" y="122" font-size="16.5" fill="#1f2937" font-weight="700" text-anchor="start">What happens at one kernel launch, in order</text>
+<rect x="510" y="138" width="560" height="52" rx="8" fill="#0d9488"/>
+<text x="526" y="161.0" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="start">1  The SDK asks the tool: how many passes?</text>
+<text x="526" y="179.0" font-size="11.5" fill="#ffffff" font-weight="400" text-anchor="start">the tool answers 3 for the application's kernels (replay_pass_count)</text>
+<rect x="510" y="198" width="560" height="52" rx="8" fill="#7c3aed"/>
+<text x="526" y="221.0" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="start">2  Snapshot</text>
+<text x="526" y="239.0" font-size="11.5" fill="#ffffff" font-weight="400" text-anchor="start">the SDK waits for queued work, then saves the GPU's device memory: a, b, c, partial</text>
+<rect x="510" y="258" width="560" height="52" rx="8" fill="#2563eb"/>
+<text x="526" y="281.0" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="start">3  Pass 0: the kernel runs</text>
+<text x="526" y="299.0" font-size="11.5" fill="#ffffff" font-weight="400" text-anchor="start">counters = group 1: SQ_WAVES, SQ_INSTS_VALU, GRBM_COUNT</text>
+<rect x="510" y="318" width="560" height="52" rx="8" fill="#7c3aed"/>
+<text x="526" y="341.0" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="start">4  Restore</text>
+<text x="526" y="359.0" font-size="11.5" fill="#ffffff" font-weight="400" text-anchor="start">device memory returns to the snapshot</text>
+<rect x="510" y="378" width="560" height="52" rx="8" fill="#ea580c"/>
+<text x="526" y="401.0" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="start">5  Pass 1: the kernel runs again</text>
+<text x="526" y="419.0" font-size="11.5" fill="#ffffff" font-weight="400" text-anchor="start">counters = group 2: SQ_WAVES, SQ_INSTS_VALU, GRBM_GUI_ACTIVE</text>
+<rect x="510" y="438" width="560" height="52" rx="8" fill="#7c3aed"/>
+<text x="526" y="461.0" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="start">6  Restore</text>
+<text x="526" y="479.0" font-size="11.5" fill="#ffffff" font-weight="400" text-anchor="start">the same as step 4</text>
+<rect x="510" y="498" width="560" height="52" rx="8" fill="#16a34a"/>
+<text x="526" y="521.0" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="start">7  Pass 2: the kernel runs again</text>
+<text x="526" y="539.0" font-size="11.5" fill="#ffffff" font-weight="400" text-anchor="start">counters = group 3: SQ_WAVES, SQ_INSTS_VALU, SQ_INSTS_SMEM</text>
+<rect x="510" y="558" width="560" height="52" rx="8" fill="#64748b"/>
+<text x="526" y="581.0" font-size="13.5" fill="#ffffff" font-weight="600" text-anchor="start">8  The application continues</text>
+<text x="526" y="599.0" font-size="11.5" fill="#ffffff" font-weight="400" text-anchor="start">it sees one completed launch; memory holds the results of one execution</text>
+<path d="M 394 421 C 454 421, 440 165, 506 165" fill="none" stroke="#7c3aed" stroke-width="2.5" stroke-dasharray="6 4" marker-end="url(#arrow)"/>
+<rect x="30" y="652" width="1060" height="124" rx="12" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="50" y="682" font-size="16.5" fill="#1f2937" font-weight="700" text-anchor="start">Where the results go</text>
+<text x="50" y="708" font-size="13.5" fill="#4b5563" font-weight="400" text-anchor="start">Each pass of each kernel launch has one counter record, identified by the dispatch ID of the launch and the pass number.</text>
+<rect x="50" y="722" width="246.0" height="40" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+<text x="62" y="747" font-size="13" fill="#1f2937" font-weight="700" text-anchor="start">Tool</text>
+<text x="108" y="747" font-size="11.5" fill="#4b5563" font-weight="400" text-anchor="start">pass number through the user data</text>
+<rect x="308.0" y="722" width="246.0" height="40" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+<text x="320.0" y="747" font-size="13" fill="#1f2937" font-weight="700" text-anchor="start">JSON</text>
+<text x="366.0" y="747" font-size="11.5" fill="#4b5563" font-weight="400" text-anchor="start">replay_pass in each counter record</text>
+<rect x="566.0" y="722" width="246.0" height="40" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+<text x="578.0" y="747" font-size="13" fill="#1f2937" font-weight="700" text-anchor="start">rocpd</text>
+<text x="624.0" y="747" font-size="11.5" fill="#4b5563" font-weight="400" text-anchor="start">replay_pass column of pmc_events</text>
+<rect x="824.0" y="722" width="246.0" height="40" rx="8" fill="#ffffff" stroke="#64748b" stroke-width="1.5"/>
+<text x="836.0" y="747" font-size="13" fill="#1f2937" font-weight="700" text-anchor="start">CSV</text>
+<text x="882.0" y="747" font-size="11.5" fill="#4b5563" font-weight="400" text-anchor="start">no pass column</text>
+</svg>

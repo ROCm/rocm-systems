@@ -4,29 +4,48 @@
 Replaying a kernel is only meaningful if every pass sees the same inputs. Kernel replay achieves that
 by capturing the replaying agent's device memory before the first pass and writing it back between
 passes. This page describes what is captured, what is deliberately excluded, what happens when
-capture fails, how this differs from the earlier hashed snapshot, and the limitations that follow
-from the capture mechanism.
+capture fails, where the snapshot is kept, how restores choose what to copy, and the limitations
+that follow from the capture mechanism.
 
 Implementation lives in `source/lib/rocprofiler-sdk/kernel_replay/memory_snapshot.cpp` (capture and
 restore) and `memory_tracker.cpp` plus `utils.cpp` (the allocation inventory).
 
-## Snapshot mechanism: this version vs hashing
+## Snapshot mechanism
 
-**This version is a plain in-memory full copy.** `snap(agent)` copies every tracked device allocation
-owned by `agent` into host RAM; `restore()` copies the whole region back. Every region, every pass.
-There is **no hashing, no dirty-page diffing, no chunking, and no disk backing**.
+**The snapshot is a full copy; a restore copies what changed.** `snap()` copies every tracked device
+allocation owned by the agent, and the module-scope variables, into storage the SDK allocates.
+Between passes the SDK writes back the parts the kernel changed, or everything when that is cheaper.
 
-| | This version | Expected later |
-|---|---|---|
-| Backing store | Host buffer per region | Open; hashing aims to cut bytes moved |
-| Copy shape | One `hsa_memory_copy` per region | Restore only dirty regions |
-| Dirty detection | None — every byte of every region is written back | Host-side hashing (after a device-to-host read) and/or device-side hashing (hash on the GPU, restore only dirty pages) |
-| Host RAM | The **entire** tracked footprint is duplicated for the replay | Reduced if hashing restores only dirty bytes |
+| | What the SDK does |
+|---|---|
+| Backing store | Device memory first, pinned host memory for what does not fit. A region that does not fit what is left of the device budget is cut on a 16 KiB boundary, and the rest goes to pinned host memory. |
+| Budget | By default at most half of the device's memory, leaving the application at least 5% of what is free, and at most half of the host's available memory. A tool can choose the memory through `replay_options` ({ref}`kernel-replay-snapshot-placement`), which drops the SDK's own limits apart from the 5% reserve. |
+| Lifetime | With the defaults, the SDK keeps one arena per memory for the agent's later replays, so allocation is paid once, or again when a snapshot outgrows the arena. With `replay_options` flags set, it frees the memory when the replay ends. |
+| Copies | Copy kernels the SDK builds for the GPU (`__kernel_replay_*`), which cut regions into 16 KiB tiles. The capture runs before the first pass; each restore is queued in the same packet chain as its pass. |
+| Changed-tile detection | The capture keeps a digest per tile. A hashed restore recomputes the digests on the GPU and copies back only the tiles that differ. |
+| Without copy kernels for the GPU | The snapshot goes to pinned host memory and is copied with `hsa_memory_copy`; restores are full copies. A tool that allows only device memory gets no replay for that dispatch. |
 
-Dirty-page hashing is **not** implemented, and snapshots are never spilled to disk. Every tracked
-region is copied in full, every time. Hashing is expected in a future version, on the host and/or
-the device, because snapshot and restore are bandwidth-bound and scale linearly with the tracked
-footprint.
+Snapshots are never spilled to pageable host memory or to disk. The option flags that name those are
+reserved and not honored.
+
+### How a restore chooses what to copy
+
+For each replayed dispatch the SDK picks one of three ways to restore, from the pass count, the
+snapshot's size, and what earlier dispatches of the same kernel on the same agent changed:
+
+- **Full:** copy everything back before every pass. Used for small snapshots, when no digests were
+  kept, and when hashing would move more bytes than it saves.
+- **Hash before every pass:** recompute the digests and copy back the tiles that changed. Used when
+  a dispatch has two or three passes.
+- **Hash once:** after the first pass, hash, restore the changed tiles, and keep their list. Later
+  passes restore only that list, and a check after the last pass reports an error if the kernel
+  wrote a tile outside the list. This relies on a replayed kernel writing the same memory in every
+  pass.
+
+`rocprofv3 --log-level info` logs the choice for each replayed dispatch, with the snapshot's bytes in
+device and pinned host memory and the number of tiles a pass changed.
+`ROCPROFILER_INTERNAL_REPLAY_RESTORE_FORCE_MODE=auto|full|hash-every-pass|hash-once` overrides the
+choice; it is an internal setting for testing.
 
 ## Allocation tracking
 
@@ -73,14 +92,17 @@ what makes snapshots agent-scoped.
 
 ## What `snap()` captures
 
-`snap(agent)` produces a `device_snapshot_t` holding one host-side copy per captured region. It
+`snap()` produces a snapshot that lists each captured region and where its copy is stored. It
 captures two categories:
 
 1. **Tracked allocations** owned by `agent`, as filtered above.
 2. **Module-scope `__device__` and `__constant__` variables** exposed as HSA variable symbols to `agent`.
 
-Capture is a plain device-to-host copy through `hsa_memory_copy`, taken from rocprofiler's captured
-HSA table so it uses the original, un-wrapped function.
+The SDK plans first: it assigns every region to device or pinned host storage against the budgets,
+allocates at most one arena per memory, and reads application memory only after every arena it
+needs exists. The copy kernels then capture both memories in one batch. Without them, capture is a
+device-to-host copy through `hsa_memory_copy`, taken from rocprofiler's captured HSA table so it
+uses the original, un-wrapped function.
 
 ### Module-scope variables
 
@@ -101,9 +123,8 @@ is not necessarily populated when the executable loads.
 
 ## Failure handling: an incomplete snapshot declines replay
 
-Capture of a single region fails if the host allocation fails under memory pressure (a `std::bad_alloc`
-from the resize) or if the device-to-host copy fails. Either leaves the snapshot incomplete, and
-`snap()` returns with `ok == false`.
+Capture fails if the snapshot does not fit in the memory the budgets or the tool's options allow,
+if an arena cannot be allocated, or if a copy fails. Any of these leaves the snapshot incomplete.
 
 Two whole-snapshot conditions produce the same result. Reserving the inventory metadata can itself
 run out of host memory, and HSA may refuse to enumerate the module-scope variables of a loaded
@@ -114,17 +135,21 @@ decline replay for that dispatch.
 
 The replay loop treats that as a decision point, not an error to push through: restoring a partial
 snapshot between passes would write back some regions and leave others carrying a later pass's
-mutations, corrupting application data. So on `ok == false` the loop warns, closes the CONFIG
+mutations, corrupting application data. So on an incomplete snapshot the loop warns, closes the CONFIG
 callback sequence, and runs the dispatch **exactly once** with its original completion signal, still
 under the agent writer lock. The application sees a normal, un-replayed execution.
 
 ## What `restore()` writes back
 
-`restore()` copies each captured region back host-to-device and returns whether all required
-copies succeeded. The two categories are handled differently:
+A restore copies captured memory back to its live device address and reports whether all required
+copies succeeded. Which bytes it copies is described under
+[How a restore chooses what to copy](#how-a-restore-chooses-what-to-copy). The two categories are
+handled differently:
 
-- **Tracked allocations** are re-validated first. The lookup and the copy happen together under the
-  inventory read lock, so a concurrent free cannot race between the check and the write. If the
+- **Tracked allocations** are re-validated first. The SDK holds the inventory read lock from each
+  restore until its pass completes, so a concurrent free cannot race between the check, the write,
+  and the pass. For the same reason, tool callbacks must not allocate or free device memory during
+  a replay: such a call waits on that lock. If the
   pointer is no longer a live allocation of at least the captured size — freed or reallocated since
   the snapshot — the region is skipped with a warning rather than written to memory that no longer
   belongs to it.
@@ -150,8 +175,12 @@ Graph replay is future work.
 
 Stated plainly, because each one has a concrete cause in the mechanism above.
 
-- **No dirty-page hashing.** Every tracked byte is copied on every restore. Host-side and/or
-  device-side hashing is expected later; see [Snapshot mechanism](#snapshot-mechanism-this-version-vs-hashing).
+- **The capture is always a full copy.** Restores copy only changed tiles when the copy kernels and
+  digests are available, but every replayed dispatch still captures the whole tracked footprint;
+  see [Snapshot mechanism](#snapshot-mechanism).
+- **A replayed kernel must write the same memory in every pass** for a restore that reuses the
+  first pass's list of changed tiles. The SDK checks after the last pass and reports an error if it
+  did not.
 - **Virtual-memory mappings are not tracked.** The tracker wraps only the four allocate and free
   entry points listed above, plus the `hsa_amd_pointer_info` query used to classify them. It does not
   wrap `hsa_amd_vmem_map` / `hsa_amd_vmem_unmap` or any other part of the virtual-memory API. (Those
@@ -176,12 +205,12 @@ Stated plainly, because each one has a concrete cause in the mechanism above.
 - **HIP graph launches are not replayed** (warn once, run once), as described above.
 - **Only single-packet, single-dispatch submissions are replayed.** The replay gate requires exactly
   one packet in the batch and exactly one dispatch packet in it; anything else takes the normal path.
-- **The tracked device footprint is duplicated in host RAM** for the lifetime of the replay, and
-  every region is copied on every restore. Snapshot and restore cost scales linearly with the tracked
-  footprint, so for large footprints `N` passes of snap plus restore can cost more than re-running
-  the application `N` times.
-- **Single process.** There is no cross-process or multi-process coordination, so replaying a kernel
-  that participates in inter-process collectives is not safe.
+- **The snapshot needs memory as large as the tracked device footprint**, in device memory and
+  pinned host memory, for the lifetime of the replay, and with the defaults the SDK keeps it between
+  replays. A snapshot that does not fit is declined. An application that allocates device memory as
+  it runs competes with a snapshot kept on the device.
+- **Capture cost scales linearly with the tracked footprint**, once per replayed dispatch, so a
+  short kernel over a large footprint can still spend more time in the capture than in its passes.
 
 ## Source reference
 

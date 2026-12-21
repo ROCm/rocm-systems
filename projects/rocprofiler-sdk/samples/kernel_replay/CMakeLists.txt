@@ -25,7 +25,7 @@ endforeach()
 find_package(rocprofiler-sdk REQUIRED)
 find_package(Threads REQUIRED)
 
-set_source_files_properties(main.cpp PROPERTIES LANGUAGE HIP)
+set_source_files_properties(main.cpp stream.cpp PROPERTIES LANGUAGE HIP)
 
 rocprofiler_samples_get_ld_library_path_env(LIBRARY_PATH_ENV)
 rocprofiler_sdk_pc_sampling_disabled(IS_PC_SAMPLING_DISABLED)
@@ -44,7 +44,10 @@ rocprofiler_sdk_find_trace_decoder()
 set(KR_PC_SAMPLING_PASS_PARTITION_UNSUPPORTED ON)
 
 function(add_kernel_replay_sample NAME CLIENT_SRC)
-    cmake_parse_arguments(arg "PC_SAMPLING;SPM;ATT" "" "ENVIRONMENT" ${ARGN})
+    cmake_parse_arguments(arg "PC_SAMPLING;SPM;ATT" "APP_SRC" "ENVIRONMENT" ${ARGN})
+    if(NOT arg_APP_SRC)
+        set(arg_APP_SRC main.cpp)
+    endif()
 
     add_library(${NAME}-client SHARED)
     target_sources(${NAME}-client PRIVATE ${CLIENT_SRC} client.hpp)
@@ -54,7 +57,7 @@ function(add_kernel_replay_sample NAME CLIENT_SRC)
                 rocprofiler-sdk::samples-common-library)
 
     add_executable(${NAME})
-    target_sources(${NAME} PRIVATE main.cpp)
+    target_sources(${NAME} PRIVATE ${arg_APP_SRC})
     # Preload the tool; do not link it into the HIP executable. Linking the client (and
     # thus the SDK) into the device binary makes HIP report hipErrorInvalidDeviceFunction
     # on the first kernel launch on gfx942.
@@ -134,6 +137,11 @@ add_kernel_replay_sample(kernel-replay-services-last service_sequence_client.cpp
                          PC_SAMPLING SPM ATT ENVIRONMENT "KR_SERVICE_ORDER=services-last")
 add_kernel_replay_sample(kernel-replay-opt-out opt_out_client.cpp)
 add_kernel_replay_sample(kernel-replay-early-exit early_exit_client.cpp)
+
+# A BabelStream-like application (stream.cpp) and a tool that collects one counter group
+# per pass for every launch of its kernels. It is the worked example of the kernel replay
+# documentation (docs/how-to/kernel-replay-example-stream.rst).
+add_kernel_replay_sample(kernel-replay-stream stream_client.cpp APP_SRC stream.cpp)
 
 # The same samples with hashed restores forced: their snapshots are far too small for the
 # automatic choice to hash. The basic ones dispatch their kernel three times, so the
