@@ -260,6 +260,21 @@ class IpcOnImpl {
     return isIpcAvailable_irregular(target_pe, local_target_pe);
   }
 
+  /**
+   * @brief isIpcAvailable() for _wave/_wg callers only.
+   *
+   * target_pe is uniform by API contract there, and so is the answer, but the
+   * strided/irregular lookups are out-of-line calls whose result comes back
+   * in a VGPR. Without the hint the IPC-vs-network selection at the call site
+   * is an exec-mask region, and ipcCopy_wg can contain a barrier. target_pe is
+   * hinted too: otherwise the lookup's own branches are exec-mask regions, and
+   * after LTO inlining the structurizer can merge them with later code into a
+   * region that contains a barrier. See wave_uniform.
+   */
+  __device__ bool isIpcAvailable_uniform(int my_pe, int target_pe, int* local_target_pe) {
+    return wave_uniform(isIpcAvailable(my_pe, wave_uniform(target_pe), local_target_pe));
+  }
+
   __device__ void ipcGpuInit(Backend* gpu_backend, Context* ctx, int thread_id);
 
   template <MemcpyKind Kind = MemcpyKind::Put>
@@ -412,6 +427,9 @@ class IpcSdmaImpl : public IpcOnImpl {
 
   template <MemcpyKind Kind = MemcpyKind::Put>
   __device__ void ipcCopy_wg(void* dst, void* src, size_t size, int local_pe) {
+    // Workgroup-uniform by API contract. Without the hint the SDMA branch
+    // (which contains a barrier) is an exec-mask region.
+    size = wave_uniform(size);
     if (size >= constmem.ipc_sdma_threshold * WF_SIZE) {
       sdma_anvil::SdmaQueueDeviceHandle* handle = nullptr;
       if (is_thread_zero_in_block()) {
@@ -436,6 +454,8 @@ class IpcSdmaImpl : public IpcOnImpl {
 
   template <MemcpyKind Kind = MemcpyKind::Put>
   __device__ void ipcCopy_wave(void* dst, void* src, size_t size, int local_pe) {
+    // Wave-uniform by API contract; see ipcCopy_wg.
+    size = wave_uniform(size);
     if (size >= constmem.ipc_sdma_threshold * WF_SIZE) {
       sdma_anvil::SdmaQueueDeviceHandle* handle = nullptr;
       if (is_thread_zero_in_wave()) {
@@ -546,6 +566,10 @@ class IpcOffImpl {
 
   __host__ bool isIpcAvailable([[maybe_unused]] int my_pe, int target_pe, int *local_target_pe) { return false; }
   __device__ bool isIpcAvailable([[maybe_unused]] int my_pe, int target_pe, int *local_target_pe) { return false; }
+  __device__ bool isIpcAvailable_uniform([[maybe_unused]] int my_pe, int target_pe,
+                                         int *local_target_pe) {
+    return false;
+  }
 
   void initFrom(const IpcOffImpl &) {}
 

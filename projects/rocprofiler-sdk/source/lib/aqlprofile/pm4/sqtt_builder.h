@@ -584,6 +584,13 @@ public:
                 builder.BuildWaitRegMemCommand(cmd_buffer, false, status_offset, true, mask_val, 0);
 
                 ReadValues(cmd_buffer, config, se_index);
+
+                builder.BuildWriteUConfigRegPacket(
+                    cmd_buffer, Primitives::SQ_THREAD_TRACE_SIZE_ADDR, 0);
+                builder.BuildWriteUConfigRegPacket(
+                    cmd_buffer, Primitives::SQ_THREAD_TRACE_BASE_ADDR, 0);
+                builder.BuildWriteUConfigRegPacket(
+                    cmd_buffer, Primitives::SQ_THREAD_TRACE_BASE2_ADDR, 0);
             }
         }
         else
@@ -615,19 +622,20 @@ public:
                     builder.BuildWaitRegMemCommand(cmd_buffer, false, status, true, busy_mask, 0);
 
                     ReadValues(cmd_buffer, config, index + xcc * se_number_xcc);
+
+                    if(Primitives::GFXIP_LEVEL >= 12)
+                    {
+                        WriteConfigPacket(
+                            cmd_buffer, Primitives::SQ_THREAD_TRACE_BUF0_SIZE_ADDR, 0);
+                        WriteConfigPacket(
+                            cmd_buffer, Primitives::SQ_THREAD_TRACE_BUF0_BASE_LO_ADDR, 0);
+                        WriteConfigPacket(
+                            cmd_buffer, Primitives::SQ_THREAD_TRACE_BUF0_BASE_HI_ADDR, 0);
+                    }
                 }
             }
         }
         SetGRBMToBroadcast(cmd_buffer);
-        auto write_if_not_zero = [&](const Register& reg) {
-            if(!(reg == Register{})) WriteConfigPacket(cmd_buffer, reg, 0);
-        };
-        write_if_not_zero(Primitives::SQ_THREAD_TRACE_SIZE_ADDR);
-        write_if_not_zero(Primitives::SQ_THREAD_TRACE_BASE_ADDR);
-        write_if_not_zero(Primitives::SQ_THREAD_TRACE_BASE2_ADDR);
-        write_if_not_zero(Primitives::SQ_THREAD_TRACE_BUF0_SIZE_ADDR);
-        write_if_not_zero(Primitives::SQ_THREAD_TRACE_BUF0_BASE_LO_ADDR);
-        write_if_not_zero(Primitives::SQ_THREAD_TRACE_BUF0_BASE_HI_ADDR);
 
         builder.BuildCacheFlushPacket(
             cmd_buffer, size_t(config->data_buffer_ptr), config->data_buffer_size);

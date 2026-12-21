@@ -147,9 +147,10 @@ TEST(LegacyNativeF64, Arithmetic) {
       if (cdna && lanes == 32) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
-                             ArithmeticSemantics::BitExactStrictWithFpStatus}) {
-        if (cdna && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+      for (auto semantics :
+           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+            ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+        if (cdna && semantics >= ArithmeticSemantics::BitExactStrict) {
           continue;
         }
         ComputeUnitCore::Config config{};
@@ -205,7 +206,7 @@ TEST(LegacyNativeF64, Arithmetic) {
               ASSERT_NE(instruction, nullptr);
               ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
               uint32_t expected_status = 0x100;
-              const bool native = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+              const bool native = !cdna && semantics != ArithmeticSemantics::Loose;
               const uint64_t modifiers = (sample.absolute ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0) |
                                          (sample.negate ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0) |
                                          (sample.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0) |
@@ -251,7 +252,10 @@ TEST(LegacyNativeF64, Arithmetic) {
                     (uint64_t(cu->read_vgpr(base + aliasing_offset + 1, lane)) << 32);
                 EXPECT_EQ(actual, expected) << "lane=" << lane;
               }
-              EXPECT_EQ(wave->trapsts(), expected_status);
+              EXPECT_EQ(wave->trapsts(),
+                        semantics == ArithmeticSemantics::BitExactStrictWithFpStatus
+                            ? expected_status
+                            : 0x100u);
             }
           }
         }
@@ -261,9 +265,7 @@ TEST(LegacyNativeF64, Arithmetic) {
   }
 }
 
-// The older profiles share the inherited 1201-bit table and MODE-gated output scaling.
-
-// Check inherited table pieces, output scaling and overlapping registers.
+// Check the RDNA and legacy table tails, scaling and overlapping registers.
 TEST(LegacyNativeF64, TrigPreop) {
   struct Family {
     rocjitsu::IsaFamily arch;
@@ -303,7 +305,8 @@ TEST(LegacyNativeF64, TrigPreop) {
         continue;
       }
       for (auto semantics :
-           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+            ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
         if (cdna && semantics != ArithmeticSemantics::Loose) {
           continue;
         }
@@ -356,9 +359,8 @@ TEST(LegacyNativeF64, TrigPreop) {
                   uint64_t(cu->read_vgpr(base + aliasing_offset, lane)) |
                   (uint64_t(cu->read_vgpr(base + aliasing_offset + 1, lane)) << 32);
               EXPECT_EQ(actual, (exec_mask & (1ULL << lane))
-                                    ? (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus
-                                           ? sample.rdna_output
-                                           : sample.output)
+                                    ? (semantics != ArithmeticSemantics::Loose ? sample.rdna_output
+                                                                               : sample.output)
                                     : before[lane])
                   << "lane=" << lane;
             }

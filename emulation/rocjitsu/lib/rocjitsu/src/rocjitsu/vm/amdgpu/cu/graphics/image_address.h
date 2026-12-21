@@ -321,11 +321,22 @@ struct ImageMipLayout {
   uint32_t first_tail = 1;
 };
 
+constexpr uint32_t image_element_count(uint32_t texels, bool block_compressed) {
+  return block_compressed ? (texels + 3) / 4 : texels;
+}
+
+// Allocation rounds the mip's texel extent up before counting 4x4 blocks.
+// The visible extent rounds down, so a padded row can be outside the view.
+constexpr uint32_t image_storage_extent(uint32_t texels, uint32_t level, bool block_compressed) {
+  return image_element_count((texels + (1u << level) - 1) >> level, block_compressed);
+}
+
 /// Single-sample 2D mip allocation for the layouts supported above. The offset
 /// is block aligned; tail coordinates must pass through the swizzle equation.
 inline std::optional<ImageMipLayout> image_mip_layout(bool gfx12, uint32_t swizzle, uint32_t bytes,
                                                       uint32_t width, uint32_t height,
-                                                      uint32_t levels, uint32_t level) {
+                                                      uint32_t levels, uint32_t level,
+                                                      bool block_compressed = false) {
   if (!width || !height || width > 65536 || height > 65536 || !levels || level >= levels ||
       levels > 17 ||
       !(gfx12 ? gfx12_image_offset(0, 0, width, bytes, swizzle)
@@ -339,17 +350,15 @@ inline std::optional<ImageMipLayout> image_mip_layout(bool gfx12, uint32_t swizz
   const auto align = [](uint32_t value, uint32_t alignment) {
     return (value + alignment - 1) & ~(alignment - 1);
   };
-  // A block-compressed image viewed as uncompressed blocks can retain levels
-  // beyond the block dimensions' full mip chain. Those levels still occupy
-  // one block. Storage extents round up; accessible extents round down.
-  const auto allocation_extent = [](uint32_t value, uint32_t mip) {
-    return (value + (1u << mip) - 1) >> mip;
+  const auto allocation_extent = [block_compressed](uint32_t texels, uint32_t mip) {
+    return image_storage_extent(texels, mip, block_compressed);
   };
   ImageMipLayout out{.width = std::max(1u, width >> level),
                      .height = std::max(1u, height >> level),
-                     .pitch = width};
+                     .pitch = allocation_extent(width, 0)};
   if (levels == 1) {
-    out.slice_size = uint64_t{align(width, block_width)} * align(height, block_height) * bytes;
+    out.slice_size = uint64_t{align(out.pitch, block_width)} *
+                     align(allocation_extent(height, 0), block_height) * bytes;
     return out;
   }
   out.pitch = align(allocation_extent(width, level), block_width);
