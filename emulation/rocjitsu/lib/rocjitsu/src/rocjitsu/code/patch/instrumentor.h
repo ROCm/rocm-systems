@@ -639,6 +639,9 @@ private:
   EntryPatchPlan *entry_plan_ = nullptr;
   ValidationResult *entry_validation_ = nullptr;
   std::optional<uint64_t> planning_descriptor_offset_;
+  // Only an all-owner PC-flow proof plus boundary-point validation can set
+  // this exact descriptor key on its child planner/validator.
+  std::optional<uint64_t> qualified_boundary_descriptor_;
   std::optional<uint64_t> planning_cave_offset_;
   [[nodiscard]] InstrumentedCodeObjectDebug patch_entries();
 
@@ -655,6 +658,7 @@ private:
   std::unique_ptr<AmdGpuCodeObject> analysis_object_;
   std::vector<std::unique_ptr<BasicBlock>> blocks_;
   std::unique_ptr<LivenessAnalysis> liveness_;
+  bool liveness_scope_has_call_ = false;
   class CallableStateAnalysis;
   std::unique_ptr<CallableStateAnalysis> callable_state_analysis_;
   // .text-relative byte offset -> decoded Instruction. Populated alongside
