@@ -16,7 +16,7 @@ any execution pipeline of the SIMD accepted an instruction.
 """
 
 from abc import ABC, abstractmethod
-from typing import ClassVar, Dict, List, Optional, Tuple
+from typing import ClassVar, Dict, Optional, Tuple
 
 import pandas as pd
 
@@ -42,14 +42,6 @@ def _bits_by_execution_pipeline(
     return samples[list(bit_columns.values())].set_axis(list(bit_columns), axis=1)
 
 
-class UnknownSdkInstructionTypeError(ValueError):
-    """The SDK reported instruction types that a sample classifier cannot map."""
-
-    def __init__(self, sdk_instruction_types: List[str]) -> None:
-        super().__init__(", ".join(sdk_instruction_types))
-        self.sdk_instruction_types = sdk_instruction_types
-
-
 class SampleClassifier(ABC):
     """Classifies the stochastic PC samples of the GPUs in GPU_ARCHS."""
 
@@ -62,7 +54,7 @@ class SampleClassifier(ABC):
     def execution_pipelines(self, sdk_instruction_types: pd.Series) -> pd.Series:
         """Return the execution pipeline of each SDK instruction type.
 
-        Raises UnknownSdkInstructionTypeError for SDK instruction types that the
+        It is missing for NO_INST and for SDK instruction types that the
         classifier cannot map.
         """
         execution_pipeline_by_name = {
@@ -71,12 +63,22 @@ class SampleClassifier(ABC):
                 self.EXECUTION_PIPELINE_BY_SDK_INSTRUCTION_TYPE.items()
             )
         }
-        unknown_types = set(sdk_instruction_types.dropna().unique()) - set(
-            execution_pipeline_by_name
-        )
-        if unknown_types:
-            raise UnknownSdkInstructionTypeError(sorted(unknown_types))
         return sdk_instruction_types.map(execution_pipeline_by_name).astype("string")
+
+    def unmapped_sdk_instruction_types(
+        self, sdk_instruction_types: pd.Series
+    ) -> pd.Series:
+        """Return the number of samples of each SDK instruction type that the
+        classifier cannot map."""
+        mapped = [
+            sdk_instruction_type.value
+            for sdk_instruction_type in self.EXECUTION_PIPELINE_BY_SDK_INSTRUCTION_TYPE
+        ]
+        return (
+            sdk_instruction_types[~sdk_instruction_types.isin(mapped)]
+            .dropna()
+            .value_counts()
+        )
 
     @abstractmethod
     def classify(self, samples: pd.DataFrame) -> pd.DataFrame:
@@ -119,10 +121,11 @@ class Gfx9SampleClassifier(SampleClassifier):
         instruction_pipeline_stalled = (stalled & runs_instruction).any(axis=1)
         # An execution pipeline accepted an instruction, so the SIMD did work.
         any_pipeline_accepted = (issued & ~stalled).any(axis=1)
-        # This wave had no instruction ready, or lost arbitration to another wave.
-        stall_may_be_another_wave = samples["sdk_instruction_type"].isin([
-            SdkInstructionType.NO_INST.value
-        ]) | samples["stall_reason"].isin([StallReason.ARBITER_NOT_WIN.value])
+        # This wave reported no execution pipeline, as at NO_INST when it had no
+        # instruction ready, or it lost arbitration to another wave.
+        stall_may_be_another_wave = self.execution_pipelines(
+            samples["sdk_instruction_type"]
+        ).isna() | samples["stall_reason"].isin([StallReason.ARBITER_NOT_WIN.value])
         has_pipeline = samples["execution_pipeline"].notna()
 
         is_issued = (instruction_pipeline_issued & ~instruction_pipeline_stalled).where(

@@ -23,11 +23,7 @@ from pc_sampling.pc_samples import (
     PcSamples,
     WorkloadPcSamples,
 )
-from pc_sampling.sample_classifier import (
-    SampleClassifier,
-    UnknownSdkInstructionTypeError,
-    sample_classifier_for,
-)
+from pc_sampling.sample_classifier import SampleClassifier, sample_classifier_for
 from utils.logger import console_warning
 
 # The samples of one instruction of one process share these columns.
@@ -44,7 +40,7 @@ def add_sample_metrics(workload: WorkloadPcSamples) -> WorkloadPcSamples:
     execution_pipeline, hole_waves and the VALU and MATRIX active waves stay
     missing.
     """
-    classifier = _usable_sample_classifier(workload)
+    classifier = _workload_sample_classifier(workload)
     return replace(
         workload,
         processes=[
@@ -57,12 +53,13 @@ def add_sample_metrics(workload: WorkloadPcSamples) -> WorkloadPcSamples:
     )
 
 
-def _usable_sample_classifier(
+def _workload_sample_classifier(
     workload: WorkloadPcSamples,
 ) -> Optional[SampleClassifier]:
     """Return the sample classifier of the workload, or None with a warning.
 
-    A workload without stochastic samples needs no classifier.
+    A workload without stochastic samples needs no classifier. Analyze warns
+    once about the SDK instruction types that the classifier cannot map.
     """
     stochastic_samples = [
         process_samples.samples[process_samples.samples["wave_count"].notna()]
@@ -79,22 +76,18 @@ def _usable_sample_classifier(
             "matrix_active_percent and the hardware instruction type stay empty."
         )
         return None
-    # Map the instruction types of all processes at once, so one warning lists
+    # Count the instruction types of all processes at once, so one warning lists
     # every instruction type that the classifier does not know.
-    try:
-        classifier.execution_pipelines(
-            pd.concat([
-                samples["sdk_instruction_type"] for samples in stochastic_samples
-            ])
-        )
-    except UnknownSdkInstructionTypeError as error:
+    unmapped = classifier.unmapped_sdk_instruction_types(
+        pd.concat([samples["sdk_instruction_type"] for samples in stochastic_samples])
+    )
+    if not unmapped.empty:
         console_warning(
-            "PC sampling: analyze cannot map these instruction types reported by "
-            f"the SDK on {workload.gpu_arch}: {error}. So hole_percent, "
-            "valu_active_percent, matrix_active_percent and the hardware "
-            "instruction type stay empty."
+            "PC sampling: analyze does not know these instruction types that the "
+            f"SDK reported on {workload.gpu_arch}, with their sample counts: "
+            + ", ".join(f"{name} ({count})" for name, count in unmapped.items())
+            + ". It treats them as NO_INST."
         )
-        return None
     return classifier
 
 
