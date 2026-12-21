@@ -470,12 +470,16 @@ public:
   /// @param[in] raw_tick Raw packet timestamp, earlier than @p t0.GPUClockCounter
   /// @param[in] t0 Clock counters sampled at agent creation
   /// @param[in,out] t1 Most recent clock counters; the driver may refresh them
+  /// @param[in] resumed The system has suspended since the caller last established an
+  ///            offset, so the packet clock may have restarted.  Direct evidence that
+  ///            the epochs can differ, which lets the driver skip the heuristic it
+  ///            otherwise needs to infer the same thing from @p raw_tick alone.
   /// @param[out] offset GPU ticks to subtract from raw packet timestamps; 0 when the
   ///             clocks share an epoch or no offset can be established
   /// @return HSA_STATUS_SUCCESS
   virtual hsa_status_t GetTimestampEpochOffset(uint32_t /*node_id*/, uint64_t /*raw_tick*/,
                                                const HsaClockCounters& /*t0*/,
-                                               HsaClockCounters* /*t1*/,
+                                               HsaClockCounters* /*t1*/, bool /*resumed*/,
                                                int64_t* offset) const {
     *offset = 0;
     return HSA_STATUS_SUCCESS;
