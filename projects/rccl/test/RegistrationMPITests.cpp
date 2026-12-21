@@ -1200,6 +1200,18 @@ TEST_F(UBR_ConcurrentRegHang, SeparateBuffers_NoRegistration_SHOULD_WORK)
 
 class GraphCapture_AllToAll : public RegistrationTestBase {};
 
+TEST_F(GraphCapture_AllToAll, RegistrationLogSubsystems)
+{
+    EXPECT_EQ("REG", registrationSubsystems(nullptr));
+    EXPECT_EQ("REG", registrationSubsystems(""));
+    EXPECT_EQ("NET,INIT,REG", registrationSubsystems("NET,INIT"));
+    EXPECT_EQ("NET,REG", registrationSubsystems("NET,reg,REG"));
+    EXPECT_EQ("ALL", registrationSubsystems("ALL"));
+    EXPECT_EQ("ALL", registrationSubsystems("^REG"));
+    EXPECT_EQ("REG", registrationSubsystems("^ALL"));
+    EXPECT_EQ("^NET", registrationSubsystems("^NET,REG"));
+}
+
 TEST_F(GraphCapture_AllToAll, MultiNode)
 {
     enableGraphRegisterLogging();

@@ -286,60 +286,50 @@ ncclResult_t MPITestCore::createTestCommunicator()
         TEST_INFO("Creating test-specific communicator");
     }
 
-    // Rank 0 generates unique ID
-    if(world_rank == 0)
-    {
-        RCCL_TEST_CHECK(ncclGetUniqueId(&nccl_id_));
-    }
+    // No rank may leave setup while its peers are entering the next MPI collective.
+    auto agreeResult = [](ncclResult_t local) {
+        int error = local == ncclInProgress ? ncclSuccess : local;
+        MPI_Allreduce(MPI_IN_PLACE, &error, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+        return static_cast<ncclResult_t>(error);
+    };
 
-    // Broadcast ID to all ranks
+    ncclResult_t result = world_rank == 0 ? ncclGetUniqueId(&nccl_id_) : ncclSuccess;
+    RCCL_TEST_CHECK(agreeResult(result));
     MPI_Bcast(&nccl_id_, sizeof(ncclUniqueId), MPI_BYTE, 0, MPI_COMM_WORLD);
 
-    // Initialize NCCL communicator with automatic cleanup on error
-    RCCL_TEST_CHECK(ncclGroupStart());
-
-    // RAII guard: Automatically calls ncclGroupEnd() if subsequent operations fail
-    auto group_guard = makeScopeGuard([]() { (void)ncclGroupEnd(); });
+    result = ncclGroupStart();
+    auto group_guard = makeScopeGuard([result]() {
+        if(result == ncclSuccess) (void)ncclGroupEnd();
+    });
+    RCCL_TEST_CHECK(agreeResult(result));
 
     ncclConfig_t* config = communicatorConfig();
-    if(config != nullptr)
+    result = config ? ncclCommInitRankConfig(&test_comm_, world_size, nccl_id_, world_rank, config)
+                    : ncclCommInitRank(&test_comm_, world_size, nccl_id_, world_rank);
+    group_guard.dismiss();
+    const ncclResult_t endResult = ncclGroupEnd();
+    if(result == ncclSuccess || result == ncclInProgress) result = endResult;
+
+    // Keep cleanup armed on successful ranks until every rank has a communicator and stream.
+    auto comm_guard = makeScopeGuard([this]() {
+        if(test_comm_) (void)ncclCommAbort(test_comm_);
+        test_comm_ = nullptr;
+    });
+    auto stream_guard = makeScopeGuard([this]() {
+        if(test_stream_) (void)hipStreamDestroy(test_stream_);
+        test_stream_ = nullptr;
+    });
+
+    if(result == ncclSuccess || result == ncclInProgress)
     {
-        RCCL_TEST_CHECK(ncclCommInitRankConfig(&test_comm_, world_size, nccl_id_, world_rank, config));
-    }
-    else
-    {
-        RCCL_TEST_CHECK(ncclCommInitRank(&test_comm_, world_size, nccl_id_, world_rank));
-    }
-
-    // RAII guard: Automatically destroys test_comm_ if subsequent operations fail
-    auto comm_guard = makeScopeGuard(
-        [this]()
+        const hipError_t err = hipStreamCreateWithFlags(&test_stream_, test_stream_flags_);
+        if(err != hipSuccess)
         {
-            if(test_comm_)
-            {
-                (void)ncclCommDestroy(test_comm_);
-                test_comm_ = nullptr;
-            }
-        });
-
-    RCCL_TEST_CHECK(ncclGroupEnd());
-    group_guard.dismiss(); // ncclGroupEnd succeeded, don't call it again
-
-    // Create HIP stream - if this fails, comm_guard automatically cleans up test_comm_
-    HIP_TEST_CHECK(hipStreamCreateWithFlags(&test_stream_, test_stream_flags_));
-
-    // RAII guard: Automatically destroys test_stream_ if subsequent operations fail
-    auto stream_guard = makeScopeGuard(
-        [this]()
-        {
-            if(test_stream_)
-            {
-                (void)hipStreamDestroy(test_stream_);
-                test_stream_ = nullptr;
-            }
-        });
-
-    MPI_Barrier(MPI_COMM_WORLD);
+            fprintf(stderr, "Rank %d: hipStreamCreateWithFlags failed: %s\n", world_rank, hipGetErrorString(err));
+            result = ncclUnhandledCudaError;
+        }
+    }
+    RCCL_TEST_CHECK(agreeResult(result));
 
     if(world_rank == 0)
     {
