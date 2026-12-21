@@ -1341,26 +1341,6 @@ __device__ __forceinline__ GDAContext::QPSelection<C> GDAContext::select_qp(int 
   return {post_group, qp_index};
 }
 
-__device__ __forceinline__ uint32_t GDAContext::get_qp_index(int pe, ActiveWFInfo wf_info) {
-  uint32_t qp_index{0};
-
-  if (wf_info.pe_group_logical_lane_id == 0) {
-    // Only the leader lane updates the counter (Does it require atomics?)
-    // uint32_t local_qp_counter =
-    //     atomic::fetch_add<atomic::memory_scope::device,
-    //                       atomic::memory_order::relaxed>(&qp_counter[pe], 1);
-    // local_qp_counter %= num_qps_per_pe;
-    // qp_index = (local_qp_counter * num_pes) + pe;
-    qp_index = (qp_counter[pe]++ % num_qps_per_pe) * constmem.num_pes + pe;
-  }
-
-  // Broadcast the qp_index value to other lanes in the wavefront
-  // that are targeting the same PE
-  qp_index = __shfl_sync(wf_info.pe_group_mask, qp_index, wf_info.pe_group_first_phys_lane_id);
-
-  return qp_index;
-}
-
 /******************************************************************************
  ******************** TILE API RMA IMPLEMENTATIONS ****************************
  *****************************************************************************/

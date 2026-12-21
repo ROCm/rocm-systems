@@ -398,20 +398,6 @@ class GDAContext : public Context {
   __device__ void internal_getmem_nbi_wave(void* dest, const void* source, size_t nelems, int pe,
                                            int qp_index);
 
-  /**
-   * @brief Transitional ActiveWFInfo overloads, used by the tile APIs until they move to PostGroup.
-   */
-  __device__ void internal_putmem(void* dest, const void* source, size_t nelems, int pe,
-                                  int qp_index, ActiveWFInfo& wf_info);
-
-  __device__ void internal_putmem_nbi(void* dest, const void* source, size_t nelems, int pe,
-                                      int qp_index, ActiveWFInfo& wf_info);
-
-  __device__ void internal_getmem_nbi(void* dest, const void* source, size_t nelems, int pe,
-                                      int qp_index, ActiveWFInfo& wf_info);
-
-  __device__ __forceinline__ uint32_t get_qp_index(int pe, ActiveWFInfo wf_info);
-
   enum class APIScope {
     Thread,    /* Individual communications for all active threads in the wavefront. */
     Wavefront, /* Single collaborative communication for entire wavefront. */
