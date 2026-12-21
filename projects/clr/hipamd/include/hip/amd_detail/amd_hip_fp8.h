@@ -974,9 +974,6 @@ constexpr __hip_internal::uint16_t bf16_sign_mask = 0x8000U;
 constexpr __hip_internal::uint32_t float_sign_mask = 0x80000000U;
 constexpr __hip_internal::uint64_t double_sign_mask = 0x8000000000000000U;
 
-constexpr __hip_internal::uint16_t bf16_half_sig_bit = 0x0040U;
-constexpr __hip_internal::uint32_t float_half_sig_bit = 0x00400000U;
-
 // 2^-127, the smallest e8m0 value (code 0x00), as bf16, float and double bit patterns
 constexpr __hip_internal::uint16_t bf16_e8m0_min = 0x0040U;
 constexpr __hip_internal::uint32_t float_e8m0_min = 0x00400000U;
@@ -990,7 +987,7 @@ __FP8_HOST_DEVICE_STATIC__ float __internal_cvt_e8m0_to_float(const __hip_fp8_st
 
   switch (x) {
     case 0x00U: {
-      ret.as_int = float_half_sig_bit;
+      ret.as_int = float_e8m0_min;
       break;
     }
     case hip_detail::e8m0_NaN:
@@ -1136,7 +1133,7 @@ __FP8_HOST_DEVICE_STATIC__ __hip_bfloat16_raw
 __hip_cvt_e8m0_to_bf16raw(const __hip_fp8_storage_t x) {
   switch (x) {
     case 0x00U:
-      return __hip_bfloat16_raw{hip_detail::bf16_half_sig_bit};
+      return __hip_bfloat16_raw{hip_detail::bf16_e8m0_min};
     case hip_detail::e8m0_NaN:
       return __hip_bfloat16_raw{hip_detail::bf16_NaN};
     default:
