@@ -263,6 +263,13 @@ std::unique_ptr<SoC> SoC::create(std::string name, const Config &config,
 }
 
 util::Result SoC::configure(const Config &config, util::DiagnosticEmitter emit_error) {
+  const auto &se = config.xcd.shader_engine;
+  const uint32_t slots = se.compute_unit.num_wf_slots;
+  const uint32_t stride = config.scratch_slots_per_cu ? config.scratch_slots_per_cu : slots;
+  if (se.num_compute_units &&
+      !amdgpu::ComputeUnitCore::scratch_id_range_fits(se.num_compute_units - 1, stride, slots)) {
+    return emit_error.emit() << "Scratch ID range exceeds uint32 for shader engine";
+  }
   exec_mode_ = config.exec_mode;
   set_weight(0); // Structural container, not a work-producing component.
   auto soc_name = this->name();

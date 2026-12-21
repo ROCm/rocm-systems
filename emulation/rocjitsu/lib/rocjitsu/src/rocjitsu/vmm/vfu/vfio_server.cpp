@@ -4,6 +4,7 @@
 #include "rocjitsu/vmm/vfu/vfio_server.h"
 
 #include "rocjitsu/config/config_loader.h"
+#include "rocjitsu/config/topology_provider.h"
 #include "rocjitsu/stats/statistics.h"
 #include "rocjitsu/vm/amdgpu/pci/bar_access_trace.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device.h"
@@ -669,6 +670,8 @@ int run_vfio_server_impl(const std::string &config_path,
     host->detach();
   }
   hosts.clear();
+  if (status == 0 && !engine.is_stopping())
+    config::drain_topology(std::as_const(engine).topology());
   // Stop event execution before dismantling queues, while the engine still
   // owns the complete topology. Frontends release their borrowed SoC state
   // before the engine object later destroys that topology.

@@ -778,7 +778,13 @@ TEST_P(Vop3ConversionModifierTest, PackedNormalizedHalfReadsOpSelSelectedHalves)
   const auto vb = wf->vgpr_alloc().base;
   for (bool signed_result : {false, true}) {
     const uint32_t opcode = (gfx9() ? 665u : 786u) + !signed_result;
-    for (uint32_t opsel = 0; opsel < 4; ++opsel) {
+    const bool newer_rdna = GetParam() == rocjitsu::IsaFamily::Rdna3 ||
+                            GetParam() == rocjitsu::IsaFamily::Rdna3_5 ||
+                            GetParam() == rocjitsu::IsaFamily::Rdna4;
+    for (uint32_t opsel : {0u, 1u, 2u, 3u, 8u, 9u, 10u, 11u}) {
+      if ((opsel & 8u) && !newer_rdna) {
+        continue;
+      }
       SCOPED_TRACE(testing::Message() << " signed=" << signed_result << " opsel=" << opsel);
       const uint32_t words[] = {(gfx9() ? 0xd0000002u : 0xd4000002u) | (opcode << 16) |
                                     (opsel << 11),
@@ -790,9 +796,12 @@ TEST_P(Vop3ConversionModifierTest, PackedNormalizedHalfReadsOpSelSelectedHalves)
         cu->write_vgpr(vb, lane,
                        opsel & 1u ? (uint32_t{kHalf} << 16) | kMinusOne
                                   : (uint32_t{kMinusOne} << 16) | kHalf);
+        // OP_SEL[3] duplicates src0 on gfx1100, gfx1151 and gfx1201.
+        // Select -1 from src1 in that case to distinguish the two sources.
+        const bool b_high = bool(opsel & 2u) != bool(opsel & 8u);
         cu->write_vgpr(vb + 1, lane,
-                       opsel & 2u ? (uint32_t{kHalf} << 16) | kMinusOne
-                                  : (uint32_t{kMinusOne} << 16) | kHalf);
+                       b_high ? (uint32_t{kHalf} << 16) | kMinusOne
+                              : (uint32_t{kMinusOne} << 16) | kHalf);
         cu->write_vgpr(vb + 2, lane, 0xdeadbeef);
       }
       ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
