@@ -1176,7 +1176,6 @@ int64_t GpuPciDevice::access_registers(std::span<std::byte> buf, uint64_t offset
     trace_->record(kRegisterBar, offset, buf.size(), write, modelled);
   }
 
-  const std::lock_guard command_lock(register_command_mutex_);
   uint32_t written = 0;
   if (write) {
     std::memcpy(&written, buf.data(), sizeof(written));
@@ -1255,7 +1254,33 @@ int64_t GpuPciDevice::bar_access(int bar, std::span<std::byte> buf, uint64_t off
 
 int64_t GpuPciDevice::begin_bar_access(int bar, std::span<std::byte> buf, uint64_t offset,
                                        bool write, std::function<void()> &completion) {
-  if (!is_supported_width(buf.size())) {
+  return stage_bar_access(bar, buf, offset, write, completion, /*gpu_issuer=*/false);
+}
+
+simdojo::DmaAccessOutcome GpuPciDevice::begin_gpu_bar_access(int bar, std::span<std::byte> bytes,
+                                                             uint64_t offset, bool write,
+                                                             std::function<void()> &completion) {
+  using simdojo::DmaAccessOutcome;
+  if (bar == kVramBar) {
+    // A VM transfer can cover a whole cache line or wave, including an
+    // unaligned subspan of the memory aperture.
+    const bool serviced = write ? write_vram(offset, bytes) : read_vram(offset, bytes);
+    return serviced ? DmaAccessOutcome::Complete : DmaAccessOutcome::Faulted;
+  }
+  const int64_t serviced = stage_bar_access(bar, bytes, offset, write, completion,
+                                            /*gpu_issuer=*/true);
+  if (serviced == -EAGAIN) {
+    return DmaAccessOutcome::Unavailable;
+  }
+  return serviced == static_cast<int64_t>(bytes.size()) ? DmaAccessOutcome::Complete
+                                                        : DmaAccessOutcome::Faulted;
+}
+
+int64_t GpuPciDevice::stage_bar_access(int bar, std::span<std::byte> buf, uint64_t offset,
+                                       bool write, std::function<void()> &completion,
+                                       bool gpu_issuer) {
+  if (!is_supported_width(buf.size()) ||
+      (gpu_issuer && bar == kDoorbellBar && offset % buf.size() != 0)) {
     // Deliberately not traced. The trace answers "which registers does this
     // device still not model", and an unsupported width is a malformed access
     // rather than missing hardware: recording it as unmodelled would put an
@@ -1271,27 +1296,52 @@ int64_t GpuPciDevice::begin_bar_access(int bar, std::span<std::byte> buf, uint64
   if (write && (bar == kRegisterBar || bar == kDoorbellBar)) {
     staging = acquire_frontend_operation();
     if (!staging) {
-      return -1;
+      return gpu_issuer ? -EAGAIN : -1;
     }
   }
 
   switch (bar) {
-  case kRegisterBar:
+  case kRegisterBar: {
+    // A GPU issuer can hold a VM snapshot needed by the command owner.
+    // Retry before changing register state if that owner is already active.
+    std::unique_lock command_lock(register_command_mutex_, std::defer_lock);
+    if (gpu_issuer) {
+      if (!command_lock.try_lock()) {
+        return -EAGAIN;
+      }
+    } else {
+      command_lock.lock();
+    }
     return access_registers(buf, offset, write, completion);
+  }
   case kDoorbellBar: {
-    int64_t result = 0;
+    if (offset > doorbells_.size() || buf.size() > doorbells_.size() - offset) {
+      return -1;
+    }
+    uint64_t value = 0;
+    std::shared_ptr<const HqdDoorbellBinding> hqd_queue;
+    amdgpu::QueueHandle sdma_user_queue;
+    if (write) {
+      std::memcpy(&value, buf.data(), buf.size());
+      hqd_queue = hqd_ ? hqd_->doorbell_queue(offset) : nullptr;
+      if (!hqd_queue && sdma_user_queues_) {
+        const auto captured =
+            sdma_user_queues_->capture_doorbell(offset, value, buf.size(), gpu_issuer);
+        if (!captured) {
+          return -EAGAIN;
+        }
+        sdma_user_queue = *captured;
+      }
+    }
     {
       const std::lock_guard lock(doorbell_storage_mutex_);
-      result = access_memory(buf, offset, write, doorbells_);
+      (void)access_memory(buf, offset, write, doorbells_);
     }
-    if (result < 0 || !write) {
-      return result;
-    } else {
-      uint64_t value = 0;
-      std::memcpy(&value, buf.data(), buf.size());
-      enqueue_doorbell_notification(offset, value, buf.size());
-      return result;
+    if (write) {
+      enqueue_doorbell_notification(offset, value, buf.size(), std::move(hqd_queue),
+                                    sdma_user_queue);
     }
+    return static_cast<int64_t>(buf.size());
   }
   case kMsixBar:
     return access_memory(buf, offset, write, msix_table_);
@@ -1320,15 +1370,10 @@ void GpuPciDevice::dma_map(const simdojo::DmaRegion & /*region*/) {}
 
 void GpuPciDevice::dma_unmap(const simdojo::DmaRegion & /*region*/) {}
 
-void GpuPciDevice::enqueue_doorbell_notification(uint64_t byte_offset, uint64_t value,
-                                                 std::size_t width) {
+void GpuPciDevice::enqueue_doorbell_notification(
+    uint64_t byte_offset, uint64_t value, std::size_t width,
+    std::shared_ptr<const HqdDoorbellBinding> hqd_queue, amdgpu::QueueHandle sdma_user_queue) {
   const std::shared_ptr<simdojo::PciTransportSession> session = transport_session();
-  // A delayed notification must never target a later occupant of the
-  // same hardware slot. The registry checks this handle at submission.
-  auto hqd_queue = hqd_ ? hqd_->doorbell_queue(byte_offset) : nullptr;
-  const auto sdma_user_queue = !hqd_queue && sdma_user_queues_
-                                   ? sdma_user_queues_->capture_doorbell(byte_offset, value, width)
-                                   : amdgpu::QueueHandle{};
   bool wake = false;
   {
     const std::lock_guard lock(doorbell_inbox_mutex_);

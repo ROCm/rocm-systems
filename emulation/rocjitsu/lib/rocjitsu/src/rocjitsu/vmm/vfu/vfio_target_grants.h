@@ -38,6 +38,8 @@ public:
   [[nodiscard]] int fd() const noexcept { return fd_; }
   void set_waiting(bool waiting) noexcept;
   void notify_if_waiting() noexcept;
+  /// @brief Wake the serving thread for queued device work.
+  void notify() noexcept;
 
 private:
   std::mutex mutex_;
