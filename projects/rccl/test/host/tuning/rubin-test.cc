@@ -47,9 +47,11 @@ class RubinMicrotest : public ::testing::Test {
 
 TEST_F(RubinMicrotest, ConstantsSetProtocolLatenciesAndPreserveOtherHardware) {
   auto& k = comm_->tuningContext.tuningConstants;
-  for (auto& hardware : k.hwLatencies)
-    for (auto& algo : hardware)
+  for (auto& hardware : k.hwLatencies) {
+    for (auto& algo : hardware) {
       for (double& value : algo) value = -19;
+    }
+  }
   ncclTuningRubinTuningConstants(&k);
   const double treeLocal[] = {3.49, 5.06, 11.41}, treeNet[] = {19.56, 27.64, 36.32};
   const double ringLocal[] = {2.35, 3.32, 9.5}, ringNet[] = {26, 45, 219.5};
@@ -73,8 +75,8 @@ TEST_F(RubinMicrotest, PreInitAdjustsRingLatencyAt64RanksAndForMultipleNodes) {
     comm_->nNodes = c.nodes;
     comm_->nRanks = c.ranks;
     ncclTuningRubinPreInit(comm_.get());
-    EXPECT_DOUBLE_EQ(c.latency,
-                    comm_->tuningContext.tuningConstants.hwLatencies[NCCL_HW_NVLINK][NCCL_ALGO_RING][NCCL_PROTO_SIMPLE]);
+    const auto& latencies = comm_->tuningContext.tuningConstants.hwLatencies;
+    EXPECT_DOUBLE_EQ(c.latency, latencies[NCCL_HW_NVLINK][NCCL_ALGO_RING][NCCL_PROTO_SIMPLE]);
   }
 }
 

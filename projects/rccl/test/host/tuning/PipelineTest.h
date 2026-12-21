@@ -54,6 +54,19 @@ class PipelineMicrotestBase : public ::testing::Test {
 
   void TearDown() override { ResetNcclFakes(); }
 
+  void ExpectProtocolSteps(int algo) {
+    comm_->graphs[algo].typeIntra = PATH_PIX;
+    for (int proto : {NCCL_PROTO_LL, NCCL_PROTO_LL128}) {
+      ncclTuningPipelineStep intra{}, inter{};
+      ASSERT_EQ(ncclSuccess, state_.pipeline.getAlgoStep(comm_.get(), proto, algo,
+                                                      input_.func, &intra, &inter));
+      EXPECT_FLOAT_EQ(proto == NCCL_PROTO_LL ? 10000 : 18750, intra.busBw);
+      EXPECT_FLOAT_EQ(proto == NCCL_PROTO_LL ? 3000 : 5625, inter.busBw);
+      EXPECT_FLOAT_EQ(7, intra.lat);
+      EXPECT_FLOAT_EQ(10, inter.lat);
+    }
+  }
+
   void ExpectPipeline(size_t channel, size_t nominal, size_t chunk, size_t slice, size_t count) {
     ncclTuningPipeline pipeline{};
     ASSERT_NE(nullptr, state_.pipeline.computePipeline);

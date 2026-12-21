@@ -49,16 +49,7 @@ TEST_F(PipelineRingMicrotest, StepsSeparateLocalAndNetworkHops) {
 }
 
 TEST_F(PipelineRingMicrotest, StepsApplyProtocolEfficiencyAndHardwareLatency) {
-  comm_->graphs[NCCL_ALGO_RING].typeIntra = PATH_PIX;
-  for (int proto : {NCCL_PROTO_LL, NCCL_PROTO_LL128}) {
-    ncclTuningPipelineStep intra{}, inter{};
-    ASSERT_EQ(ncclSuccess, state_.pipeline.getAlgoStep(comm_.get(), proto, NCCL_ALGO_RING,
-                                                    input_.func, &intra, &inter));
-    EXPECT_FLOAT_EQ(proto == NCCL_PROTO_LL ? 10000 : 18750, intra.busBw);
-    EXPECT_FLOAT_EQ(proto == NCCL_PROTO_LL ? 3000 : 5625, inter.busBw);
-    EXPECT_FLOAT_EQ(7, intra.lat);
-    EXPECT_FLOAT_EQ(10, inter.lat);
-  }
+  ExpectProtocolSteps(NCCL_ALGO_RING);
 }
 
 TEST_F(PipelineRingMicrotest, MaxBandwidthUsesNodeCountAndProtocolCaps) {

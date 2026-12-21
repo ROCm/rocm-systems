@@ -175,6 +175,8 @@ TEST_F(GenkModelMicrotest, SimCopiesTheGeneralCostAndAddsProtocolSignalingWarps)
   struct Case { ncclSymkKernelId kernel; int chunk, smallWarps, largeWarps; float time; };
   for (auto c : {Case{ncclSymkKernelId_AllReduce_Ring_Simple, 32768, 4, 10, 17},
                  {ncclSymkKernelId_AllReduce_Tree_Simple, 16384, 8, 12, 13},
+                 {ncclSymkKernelId_AllReduce_Ring_LL, 4096, 4, 10, 17},
+                 {ncclSymkKernelId_AllReduce_Tree_LL, 4096, 8, 12, 13},
                  {ncclSymkKernelId_AllReduce_Ring_LL128, 16384, 3, 8, 17},
                  {ncclSymkKernelId_AllReduce_Tree_LL128, 8192, 6, 8, 13}}) {
     for (bool small : {false, true}) {
@@ -190,8 +192,8 @@ TEST_F(GenkModelMicrotest, SimCopiesTheGeneralCostAndAddsProtocolSignalingWarps)
       EXPECT_EQ(small ? c.smallWarps : c.largeWarps, result_.nWarps);
     }
   }
-  EXPECT_EQ(4, tree_.calls);
-  EXPECT_EQ(4, ring_.calls);
+  EXPECT_EQ(6, tree_.calls);
+  EXPECT_EQ(6, ring_.calls);
 }
 
 TEST_F(GenkModelMicrotest, SimPropagatesGeneralErrorsAndInvalidCosts) {
