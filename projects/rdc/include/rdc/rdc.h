@@ -2058,13 +2058,15 @@ rdc_status_t rdc_health_clear(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_i
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
- *  @param[in] gpu_index The GPU gpu index.
+ *  @param[in] gpu_index The GPU index or partition instance index.
  *
  *  @param[out] results  The device topology. link_infos[i] describes the link from
  *  gpu_index to GPU i, for each of the num_of_gpus GPUs, and has its gpu_index set to i.
  *  A value that cannot be read is reported as unknown: the maximum value for weight,
  *  min_bandwidth, max_bandwidth and hops, RDC_IOLINK_TYPE_UNDEFINED for link_type and false
- *  for is_p2p_accessible. The entry for gpu_index itself has all of these unknown values.
+ *  for is_p2p_accessible. The entry for gpu_index itself has all of these unknown values; for a
+ *  partition instance index, that is the entry of the GPU index that rdc_device_get_all() lists
+ *  for the same partition (in SPX mode, the GPU's own index).
  *
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if results is NULL.
  *  @retval ::RDC_ST_OK is returned upon successful call.
