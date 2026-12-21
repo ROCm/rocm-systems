@@ -98,6 +98,33 @@ TEST(RaceDetector, CounterCapacity_MissingConfiguredCapacityFailsLoudly) {
   EXPECT_TRUE(detector.getWaveRaceState(0).getWaveMemoryEvents().empty());
 }
 
+TEST(RaceDetector, CounterCapacity_FullWaitClearsSaturatedCounterOnlyDistance) {
+  RaceDetector detector(
+      1, Dim3d(0), [](RaceViolation) {}, counterCapacitiesForArch(rocjitsu::IsaFamily::Rdna2),
+      64 * 1024);
+  WaveRaceState &wave = detector.getWaveRaceState(0);
+  constexpr auto counter = amdgpu::WaitCounterType::VSCNT;
+  constexpr auto order = MemoryOrderClass::VMEM;
+  constexpr std::array obligations{amdgpu::MemoryCounterObligation{counter, order}};
+  constexpr std::array ranges{LdsByteRange{0, kDwordBytes}};
+  wave.registerLdsRangeEvent(testInstruction(0), MemoryEventType::VGPR_TO_LDS, ranges, obligations,
+                             order);
+
+  // The race model does not apply legacy VSCNT backpressure. Fold enough
+  // counter-only positions into the tracked event to saturate its distance.
+  for (int issue = 0; issue < 256; ++issue) {
+    ASSERT_TRUE(wave.prepareForCounterIncrement(counter).succeeded());
+    wave.registerEvent(testInstruction(4), MemoryEventType::VGPR_TO_GLOBAL, obligations, order);
+  }
+  ASSERT_TRUE(wave.hasPendingCounter(counter));
+
+  PendingWaitCount wait;
+  wait.add(counter, 0);
+  wave.dispatch(wait);
+  EXPECT_TRUE(wave.getWaveMemoryEvents().empty());
+  EXPECT_FALSE(wave.hasPendingCounter(counter));
+}
+
 TEST(RaceDetector, CounterCapacity_LgkmcntOverflowRetiresOldestOrderedReads) {
   auto builder = makeCounterTest();
   issueOrderedLdsReads(builder, kLgkmcntCapacity + kLgkmcntOverflow);
