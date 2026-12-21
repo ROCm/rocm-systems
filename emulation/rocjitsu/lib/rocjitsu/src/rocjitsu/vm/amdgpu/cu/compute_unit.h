@@ -2755,7 +2755,7 @@ protected:
   /// @details CU, VM and address-space identity prevent reuse across nested dispatches.
   struct InstructionVmSnapshot {
     ComputeUnitCore *compute_unit = nullptr;
-    WorkerDecodeCacheScope *worker_cache = nullptr;
+    WorkerDecodeCacheScope::Resident *worker_cache = nullptr;
     GpuVm *owner = nullptr;
     AddressSpaceHandle address_space{};
     uint32_t vmid = 0;

@@ -3764,7 +3764,7 @@ void ComputeUnitCore::InstructionFetchScope::borrow_worker_cache() {
 
 ComputeUnitCore::InstructionFetchScope::~InstructionFetchScope() {
   if (snapshot_.worker_cache) {
-    WorkerDecodeCacheScope::current_ = snapshot_.worker_cache;
+    WorkerDecodeCacheScope::current_ = snapshot_.worker_cache->owner;
   }
 }
 
@@ -4022,7 +4022,7 @@ template <bool EnableAsync, bool RetainedSync, bool Record>
   const bool reuse_decoded = !debugger_active;
   auto &cache =
       snapshot && snapshot->compute_unit == this && snapshot->worker_cache && uses_registry_decoder_
-          ? snapshot->worker_cache->cache_
+          ? snapshot->worker_cache->cache
           : decoded_inst_cache_;
   DecodeResult decoded =
       cache.decode(*decoder_, active->pc, vmid, words, decode_error_.emitter(), reuse_decoded);
