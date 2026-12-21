@@ -8,10 +8,10 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_flat.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/addr_calc_scalar.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 
 #include <cassert>
 #include <cstdint>
@@ -89,9 +89,11 @@ void flat_calculate_addresses(const FlatMachineInst &inst, amdgpu::Wavefront &wf
   }
   uint32_t vbase = wf.vgpr_alloc().base + inst.addr;
   const bool single_vgpr = has_saddr(inst.saddr) || wf.flat_pointer32();
+  const auto [shared_base, shared_limit] = cu.shared_aperture();
   auto vaddr_region = regs.read_vgpr_region(vbase, single_vgpr ? 1 : 2, exec);
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(exec & (1ULL << lane))) {
+    const uint64_t bit = uint64_t{1} << lane;
+    if (!(exec & bit)) {
       continue;
     }
     uint64_t vaddr;
@@ -106,6 +108,13 @@ void flat_calculate_addresses(const FlatMachineInst &inst, amdgpu::Wavefront &wf
     }
     if (inst.seg == 0) {
       address = amdgpu::addr_calc::capture_flat_private_address(wf, d, address, lane);
+      // GFX10.1 drops the generic FLAT immediate only for lanes routed to
+      // global memory. Keep the translated scratch address and LDS offset.
+      if (offset != 0 && (bit & d.lane_mask & ~d.scratch_lane_mask) &&
+          !amdgpu::flat_in_shared_aperture(address, shared_base, shared_limit)) {
+        d.flat_global_lane_mask |= bit;
+        address = saddr_val + vaddr;
+      }
     }
     d.per_lane_addr[lane] = address;
   }

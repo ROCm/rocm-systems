@@ -35,6 +35,7 @@
 #include "library/rocprofiler-sdk/domain_service.hpp"
 #include "library/rocprofiler-sdk/fwd.hpp"
 #include "library/rocprofiler-sdk/types.hpp"
+#include "library/runtime.hpp"
 #include "library/tracing.hpp"
 #include "rocprofiler-sdk.hpp"
 
@@ -890,6 +891,22 @@ should_defer_main_contexts()
     return !g_session->is_active(control::scope::global);
 }
 
+// Creates the GPU perf-counter collector of this session when counters are requested.
+void
+register_gpu_perf_counters()
+{
+#if ROCPROFILER_VERSION >= 600
+    if(get_gpu_perf_counters().empty() ||
+       get_agent_manager_instance().get_gpu_agents_count() == 0)
+    {
+        return;
+    }
+
+    pmc::register_gpu_perf_counter_source(
+        get_agent_manager_instance().get_agents_by_type(agent_type::gpu));
+#endif
+}
+
 int
 tool_init(rocprofiler_client_finalize_t fini_func, void* user_data)
 {
@@ -1008,15 +1025,7 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* user_data)
             counter_record_callback, data));
     }
 
-#if ROCPROFILER_VERSION >= 600
-    const auto gpu_perf_counters_setting = get_gpu_perf_counters();
-    if(!gpu_perf_counters_setting.empty() &&
-       get_agent_manager_instance().get_gpu_agents_count() > 0)
-    {
-        pmc::register_gpu_perf_counter_source(
-            get_agent_manager_instance().get_agents_by_type(agent_type::gpu));
-    }
-#endif
+    register_gpu_perf_counters();
 
     gpu::add_device_metadata();
 
@@ -1255,6 +1264,9 @@ tool_attach_init([[maybe_unused]] rocprofiler_client_detach_t detach_func,
         output::registry::instance().start_new_session();
         trace_cache::get_buffer_storage().start(getpid());
 
+        // The previous session's collector is gone; its provider and contexts are not.
+        register_gpu_perf_counters();
+
         // Restart process sampler (AMD SMI, CPU freq polling thread)
         if(config::get_use_process_sampling())
         {
@@ -1407,13 +1419,21 @@ extern "C"
     ompt_start_tool_result_t* ompt_start_tool(
         unsigned int omp_version, const char* runtime_version) ROCPROFSYS_PUBLIC_API;
 
-    // OMPT tool entry point. The OpenMP runtime calls this while holding its init lock,
-    // and offloading binaries call it from a static initializer, so the body is a plain
-    // forward with no initialization or library loading. A NULL result means
-    // rocprofiler-sdk declined the OMPT tool role and it stays with this library.
+    // OMPT tool entry point. The OpenMP runtime calls this while holding its init lock.
+    // For GPU-offload binaries, ompt_start_tool() fires from the offload library's
+    // DT_INIT_ARRAY before HSA triggers rocprofiler_configure(). Call setup() to force
+    // SDK initialization so rocprofiler_ompt_start_tool() finds the SDK ready.
+    // setup() checks rocprofiler_is_initialized() internally and is a no-op when the
+    // SDK is already running. Skip when ROCPROFSYS_USE_OMPT is off or when
+    // __tgt_register_lib is absent (not a GPU-offload binary).
     ompt_start_tool_result_t* ompt_start_tool(unsigned int omp_version,
                                               const char*  runtime_version)
     {
+        if(rocprofsys::get_env(rocprofsys::env_vars::USE_OMPT, false) &&
+           dlsym(RTLD_DEFAULT, "__tgt_register_lib") != nullptr)
+        {
+            rocprofsys::rocprofiler_sdk::setup();
+        }
         return rocprofiler_ompt_start_tool(omp_version, runtime_version);
     }
 #endif  // ROCPROFSYS_SDK_HAS_OMPT_START_TOOL

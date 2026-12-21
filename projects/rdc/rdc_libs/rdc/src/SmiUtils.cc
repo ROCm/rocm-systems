@@ -381,6 +381,46 @@ amdsmi_status_t get_processor_handle_from_id(uint32_t gpu_id,
   return unavailable ? AMDSMI_STATUS_NOT_FOUND : AMDSMI_STATUS_INPUT_OUT_OF_BOUNDS;
 }
 
+amdsmi_status_t get_gpu_slot_from_entity(uint32_t entity_id, uint32_t* slot) {
+  if (slot == nullptr) {
+    return AMDSMI_STATUS_INVAL;
+  }
+
+  const rdc_entity_info_t info = rdc_get_info_from_entity_index(entity_id);
+  if (info.device_type != RDC_DEVICE_TYPE_GPU) {
+    return AMDSMI_STATUS_NOT_FOUND;
+  }
+
+  std::shared_ptr<const GpuHandleTable> table = get_flat_gpu_table();
+  if (info.entity_role == RDC_DEVICE_ROLE_PHYSICAL && info.instance_index == 0) {
+    // A physical GPU's id is its slot. A placeholder counts: a GPU AMD SMI cannot identify right
+    // now keeps its slot here, as it keeps its index everywhere else in RDC.
+    if (info.device_index >= table->size()) {
+      return AMDSMI_STATUS_NOT_FOUND;
+    }
+    *slot = info.device_index;
+    return AMDSMI_STATUS_SUCCESS;
+  }
+
+  // A partition names a socket and one of its processors, as the lookup above reads one. As
+  // there, an available slot with that place comes first; else a placeholder with it counts.
+  uint32_t placeholder = UINT32_MAX;
+  for (uint32_t i = 0; i < table->size(); i++) {
+    if ((*table)[i].socket_index != info.device_index ||
+        (*table)[i].proc_index != info.instance_index) {
+      continue;
+    }
+    if ((*table)[i].available) {
+      *slot = i;
+      return AMDSMI_STATUS_SUCCESS;
+    }
+    if (placeholder == UINT32_MAX) placeholder = i;
+  }
+  if (placeholder == UINT32_MAX) return AMDSMI_STATUS_NOT_FOUND;
+  *slot = placeholder;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
 amdsmi_status_t get_gpu_id_from_processor_handle(amdsmi_processor_handle processor_handle,
                                                  uint32_t* gpu_index) {
   if (!gpu_index) {
@@ -399,59 +439,54 @@ amdsmi_status_t get_gpu_id_from_processor_handle(amdsmi_processor_handle process
   return AMDSMI_STATUS_INPUT_OUT_OF_BOUNDS;
 }
 
-amdsmi_status_t get_processor_count(uint32_t& all_processor_count) {
-  uint32_t total_processor_count = 0;
-  uint32_t socket_count = 0;
-  auto ret = amdsmi_get_socket_handles(&socket_count, nullptr);
+namespace {
+
+// What amd-smi reports for a KFD field it cannot read.
+constexpr uint32_t kNoKfdValue = std::numeric_limits<uint32_t>::max();
+
+// One amdsmi_get_gpu_kfd_info call, made afresh at every use: a node id that was kept
+// would go stale across a partition change.
+amdsmi_status_t get_kfd_info(amdsmi_processor_handle proc, amdsmi_kfd_info_t* info) {
+  return amdsmi_get_gpu_kfd_info(proc, info);
+}
+
+}  // namespace
+
+amdsmi_status_t get_kfd_node_id(uint32_t entity_id, uint32_t* node_id) {
+  if (node_id == nullptr) {
+    return AMDSMI_STATUS_INVAL;
+  }
+
+  amdsmi_processor_handle proc = nullptr;
+  amdsmi_status_t ret = get_processor_handle_from_id(entity_id, &proc);
   if (ret != AMDSMI_STATUS_SUCCESS) {
-    return ret;
+    // Every cause reads the same to the caller: RDC cannot identify that GPU.
+    RDC_LOG(RDC_DEBUG, "GPU " << entity_id << ": get_processor_handle_from_id fails with " << ret);
+    return AMDSMI_STATUS_NOT_FOUND;
   }
-  std::vector<amdsmi_socket_handle> sockets(socket_count);
-  ret = amdsmi_get_socket_handles(&socket_count, sockets.data());
-  for (auto& socket : sockets) {
-    uint32_t processor_count = 0;
-    ret = amdsmi_get_processor_handles(socket, &processor_count, nullptr);
-    if (ret != AMDSMI_STATUS_SUCCESS) {
-      return ret;
-    }
-    total_processor_count += processor_count;
+
+  amdsmi_kfd_info_t kfd_info = {};
+  ret = get_kfd_info(proc, &kfd_info);
+  if (ret != AMDSMI_STATUS_SUCCESS) {
+    RDC_LOG(RDC_DEBUG, "GPU " << entity_id << ": amdsmi_get_gpu_kfd_info fails with " << ret);
+    // A GPU AMD SMI lists but has no KFD node for is not one it does not know.
+    return ret == AMDSMI_STATUS_NOT_FOUND ? AMDSMI_STATUS_NOT_SUPPORTED : ret;
   }
-  all_processor_count = total_processor_count;
+  if (kfd_info.node_id == kNoKfdValue) {
+    RDC_LOG(RDC_DEBUG, "GPU " << entity_id << ": amdsmi_get_gpu_kfd_info reports no KFD node");
+    return AMDSMI_STATUS_NOT_SUPPORTED;
+  }
+
+  *node_id = kfd_info.node_id;
   return AMDSMI_STATUS_SUCCESS;
 }
 
-amdsmi_status_t get_socket_handles(std::vector<amdsmi_socket_handle>& sockets) {
-  uint32_t socket_count = 0;
-  amdsmi_status_t ret = amdsmi_get_socket_handles(&socket_count, nullptr);
-  if (ret != AMDSMI_STATUS_SUCCESS) {
-    return ret;
-  }
-
-  sockets.resize(socket_count);
-
-  ret = amdsmi_get_socket_handles(&socket_count, sockets.data());
-
-  return ret;
-}
-
-amdsmi_status_t get_processor_handles(amdsmi_socket_handle socket,
-                                      std::vector<amdsmi_processor_handle>& processors) {
-  uint32_t processor_count = 0;
-  amdsmi_status_t ret = amdsmi_get_processor_handles(socket, &processor_count, nullptr);
-  if (ret != AMDSMI_STATUS_SUCCESS) {
-    return ret;
-  }
-
-  processors.resize(processor_count);
-
-  ret = amdsmi_get_processor_handles(socket, &processor_count, processors.data());
-
-  return ret;
-}
-
 amdsmi_status_t get_kfd_partition_id(amdsmi_processor_handle proc, uint32_t* partition_id) {
+  if (partition_id == nullptr) {
+    return AMDSMI_STATUS_INVAL;
+  }
   amdsmi_kfd_info_t kfd_info = {};
-  amdsmi_status_t ret = amdsmi_get_gpu_kfd_info(proc, &kfd_info);
+  amdsmi_status_t ret = get_kfd_info(proc, &kfd_info);
   if (ret != AMDSMI_STATUS_SUCCESS) {
     return ret;
   }

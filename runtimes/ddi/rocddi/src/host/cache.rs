@@ -44,12 +44,8 @@ impl CacheMaintenance {
     pub fn qualify(policy: CachePolicy) -> Result<Self, Error> {
         let recipe = match policy {
             CachePolicy::WriteBack => {
-                let bytes = qualified_line_size()
+                let line_size_bytes = qualified_line_size()
                     .map_err(|source| cache_error("CPU cache recipe", source))?;
-                let line_size_bytes = NonZeroU32::new(bytes).ok_or(Error::Operation {
-                    kind: ErrorKind::Unsupported,
-                    detail: "CPU cache recipe has no line size",
-                })?;
                 Recipe::WriteBack { line_size_bytes }
             }
             CachePolicy::WriteCombined => {
@@ -138,8 +134,8 @@ impl CacheMaintenance {
                     unsafe { core::arch::asm!("dsb osh", options(nostack, preserves_flags)) };
                     loop {
                         unsafe {
-                            core::arch::asm!("dc civac, {line}", line = in(reg) line, options(nostack, preserves_flags))
-                        };
+                            core::arch::asm!("dc civac, {line}", line = in(reg) line, options(nostack, preserves_flags));
+                        }
                         if line == last {
                             break;
                         }
@@ -201,11 +197,11 @@ fn cache_error(operation: &'static str, source: io::Error) -> Error {
     }
 }
 
-/// Reads the CPU's CLFLUSH capability and exact supported line size.
+/// Checks the CPU cache maintenance recipe and its power-of-two line stride.
 #[allow(unsafe_code)]
-fn qualified_line_size() -> io::Result<u32> {
+fn qualified_line_size() -> io::Result<NonZeroU32> {
     #[cfg(target_arch = "x86_64")]
-    {
+    let bytes = {
         // SAFETY: CPUID leaf one exists on every x86-64 processor and does not
         // read caller memory. CLFLUSH is used only when its feature bit is set.
         #[allow(
@@ -213,24 +209,26 @@ fn qualified_line_size() -> io::Result<u32> {
             reason = "CPUID was unsafe on the supported Rust 1.85 toolchain"
         )]
         let leaf = unsafe { std::arch::x86_64::__cpuid(1) };
-        let bytes = ((leaf.ebx >> 8) & 255) * 8;
-        if leaf.edx & (1 << 19) == 0 || !bytes.is_power_of_two() {
+        if leaf.edx & (1 << 19) == 0 {
             return Err(io::Error::from(io::ErrorKind::Unsupported));
         }
-        Ok(bytes)
-    }
+        ((leaf.ebx >> 8) & 255) * 8
+    };
     #[cfg(target_arch = "aarch64")]
-    {
+    let bytes = {
         let ctr: u64;
         // SAFETY: Linux exposes a sanitized CTR_EL0 to userspace, including
         // when heterogeneous systems need to trap and emulate the register.
         unsafe {
-            core::arch::asm!("mrs {ctr}, ctr_el0", ctr = out(reg) ctr, options(nomem, nostack, preserves_flags))
-        };
-        Ok(4_u32 << ((ctr >> 16) & 15))
-    }
+            core::arch::asm!("mrs {ctr}, ctr_el0", ctr = out(reg) ctr, options(nomem, nostack, preserves_flags));
+        }
+        4_u32 << ((ctr >> 16) & 15)
+    };
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    Err(io::Error::from(io::ErrorKind::Unsupported))
+    let bytes = 0;
+    NonZeroU32::new(bytes)
+        .filter(|bytes| bytes.is_power_of_two())
+        .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))
 }
 
 #[cfg(test)]

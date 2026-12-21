@@ -16,11 +16,11 @@
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 #include <gtest/gtest.h>
 #include <vector>
 
@@ -39,7 +39,6 @@ TEST(OlderRelativeMove, AddressingMasksAndAliasing) {
          const uint16_t opcodes[] = {rdna1::kVMovrelsB32Vop1, rdna1::kVMovreldB32Vop1,
                                      rdna1::kVMovrelsdB32Vop1, rdna1::kVMovrelsd2B32Vop1,
                                      rdna1::kVSwaprelB32Vop1};
-         // VOP3 MOVRELD retains this profile's legacy raw-bit treatment of sign controls.
          if (operation == 5) {
            auto words =
                rdna1::build_vop3(rdna1::kVMovreldB32Vop3, {.vdst = dst, .abs = 1, .src0 = src});
@@ -53,7 +52,6 @@ TEST(OlderRelativeMove, AddressingMasksAndAliasing) {
          const uint16_t opcodes[] = {rdna2::kVMovrelsB32Vop1, rdna2::kVMovreldB32Vop1,
                                      rdna2::kVMovrelsdB32Vop1, rdna2::kVMovrelsd2B32Vop1,
                                      rdna2::kVSwaprelB32Vop1};
-         // VOP3 MOVRELD retains this profile's legacy raw-bit treatment of sign controls.
          if (operation == 5) {
            auto words =
                rdna2::build_vop3(rdna2::kVMovreldB32Vop3, {.vdst = dst, .abs = 1, .src0 = src});
@@ -67,7 +65,6 @@ TEST(OlderRelativeMove, AddressingMasksAndAliasing) {
          const uint16_t opcodes[] = {rdna3_5::kVMovrelsB32Vop1, rdna3_5::kVMovreldB32Vop1,
                                      rdna3_5::kVMovrelsdB32Vop1, rdna3_5::kVMovrelsd2B32Vop1,
                                      rdna3_5::kVSwaprelB32Vop1};
-         // VOP3 MOVRELD retains this profile's legacy raw-bit treatment of sign controls.
          if (operation == 5) {
            auto words =
                rdna3_5::build_vop3(rdna3_5::kVMovreldB32Vop3, {.vdst = dst, .abs = 1, .src0 = src});
@@ -81,10 +78,10 @@ TEST(OlderRelativeMove, AddressingMasksAndAliasing) {
   for (const auto &family : families) {
     ScopedIsaExecutionBackend backend(family.backend);
     for (unsigned lanes : {32U, 64U}) {
-      for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
+      {
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = {ArithmeticSemantics::Loose};
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 16;
@@ -138,6 +135,10 @@ TEST(OlderRelativeMove, AddressingMasksAndAliasing) {
                     if (writes && (((exec_mask & ~2ULL) >> lane) & 1)) {
                       if (reg == dst) {
                         expected = value(src, lane);
+                        // All three profiles apply ABS before the relative write.
+                        if (operation == 5) {
+                          expected &= 0x7fffffffU;
+                        }
                       }
                       if (operation == 4 && reg == src) {
                         expected = value(dst, lane);

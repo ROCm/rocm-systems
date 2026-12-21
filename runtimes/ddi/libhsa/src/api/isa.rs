@@ -139,11 +139,12 @@ pub unsafe extern "C" fn hsa_isa_get_info_alt(
         unsafe {
             match attribute {
                 ISA_INFO_NAME_LENGTH => {
-                    write_value(value, u32::try_from(name.len() + 1).unwrap_or(u32::MAX))
+                    write_value(value, u32::try_from(name.len()).unwrap_or(u32::MAX))
                 }
                 ISA_INFO_NAME => {
+                    // Both ISA attributes exclude the terminator. A caller
+                    // needing a C string supplies its own trailing NUL.
                     std::ptr::copy_nonoverlapping(name.as_ptr(), value.cast::<u8>(), name.len());
-                    value.cast::<u8>().add(name.len()).write(0);
                     SUCCESS
                 }
                 ISA_INFO_CALL_CONVENTION_COUNT => write_value(value, 1_u32),
@@ -205,17 +206,19 @@ pub unsafe extern "C" fn hsa_isa_get_info(
         let Some(runtime) = guard.as_ref() else {
             return NOT_INITIALIZED;
         };
-        if runtime.agents.isa_parts(isa).is_none() {
+        let Some(gpu_index) = runtime.agents.isa_index(isa) else {
             return INVALID_ISA;
-        }
-        // SAFETY: The caller supplied writable output storage.
-        unsafe {
-            match attribute {
-                3 => write_value(value, 64_u32),
-                4 => write_value(value, 40_u32),
-                _ => INVALID_ARGUMENT,
-            }
-        }
+        };
+        // The sole call convention describes the same GPU as the agent and
+        // wavefront queries, including for a generic ISA.
+        let gpu = runtime.agents.gpus[gpu_index].info();
+        let result = match attribute {
+            3 => gpu.wavefront_size,
+            4 => gpu.maximum_wave_count_per_compute_unit,
+            _ => return INVALID_ARGUMENT,
+        };
+        // SAFETY: Both call-convention attributes require a writable u32.
+        unsafe { write_value(value, result) }
     })
 }
 

@@ -704,6 +704,7 @@ struct Info : public amd::EmbeddedObject {
   bool aqlBarrierValue_;
 
   bool pcie_atomics_;  //!< Pcie atomics support flag
+  bool pcie_atomics64_;  //!< 64-bit Pcie atomics support flag
 
   bool virtualMemoryManagement_;       //!< Virtual memory management support
   size_t virtualMemAllocGranularityMinimum_;  //!< minimum virtual memory allocation size/addr granularity
@@ -774,7 +775,9 @@ class Settings {
       uint groupMemCarveout_ : 1;             //!< Group memory carveout functionality
       uint sdma_indirect_supported_ : 1;     //!< SDMA linear indirect copy (gfx1250+)
       uint aql_device_ring_buf_ : 1;          //!< Place the AQL queue ring buffer in device memory
-      uint reserved_ : 7;
+      uint sdma_wait_signal_supported_ : 1;   //!< SDMA memory wait/signal in batch copies
+      uint sdma_poll64_supported_ : 1;        //!< SDMA 64-bit masked memory poll (gfx1250+)
+      uint reserved_ : 5;
     };
     uint value_;
   };
@@ -797,6 +800,16 @@ class Settings {
   size_t stagedXferSize_ = 0;     //!< Staged buffer size
   size_t sdma_swap_alignment_ = 0;  //!< SDMA swap address alignment
   size_t sdma_indirect_max_size_ = 0;  //!< Max SDMA indirect copy size
+  size_t sdmaCopyThreshold_ = 0;   //!< Use SDMA to copy above this size
+  size_t sdma_p2p_threshold_ = 0;  //!< Use SDMA in P2P above this size
+
+  //! Host-to-device or device-to-host copy: shader at or below the SDMA copy cutoff.
+  bool useShaderHostCopy(size_t size) const { return size <= sdmaCopyThreshold_; }
+
+  //! Copy between device memories: shader unless it is P2P/IPC above the P2P cutoff.
+  bool useShaderCopy(size_t size, bool p2pOrIpc) const {
+    return size <= sdmaCopyThreshold_ || !p2pOrIpc || size <= sdma_p2p_threshold_;
+  }
 
  private:
   //! Disable copy constructor
@@ -1447,13 +1460,14 @@ class VirtualDevice : public amd::ReferenceCountedObject {
   virtual void HiddenHeapInit() = 0;
 
   //! Fast-path dispatch using a pre-built contiguous flat packet buffer.
-  virtual bool dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>& flatPacketData,
+  virtual bool dispatchAqlPacketBatchFlat(amd::AlignedVector64<uint8_t>& flatPacketData,
                                           const std::vector<uint32_t>& validFullHeaders,
                                           amd::AccumulateCommand* vcmd = nullptr,
                                           bool attach_signal = false,
                                           bool pre_patched = false,
                                           bool blocking = false,
-                                          const std::vector<uint8_t>* flatMetadataData = nullptr) {
+                                          const std::vector<uint8_t>* flatMetadataData = nullptr,
+                                          bool hasLaunchDescriptors = true) {
     return false;
   }
 
@@ -1559,14 +1573,16 @@ class MemObjMap : public AllStatic {
   static void FindMemObjBatch(const void* const* ptrs, size_t count,
                               std::vector<amd::Memory*>& memories,
                               std::vector<size_t>& offsets, Device* dev = nullptr);
-  //!< Batched pairs version: find src/dst pairs in one lock acquisition
+  //!< Batched pairs version: find src/dst pairs in one lock acquisition. `object_count`, when
+  //!< given, receives the number of distinct memory objects the lookup's range cache saw: the
+  //!< objects of the batch when it fits the cache (0 when the cache is off, full or gave up).
   static void FindMemObjBatchPairs(const void* const* srcs, const void* const* dsts,
                                    size_t count,
                                    std::vector<amd::Memory*>& src_memories,
                                    std::vector<amd::Memory*>& dst_memories,
                                    std::vector<size_t>& src_offsets,
                                    std::vector<size_t>& dst_offsets,
-                                   Device* dev = nullptr);
+                                   Device* dev = nullptr, size_t* object_count = nullptr);
   //!< Single pair version: find one src/dst pair in one lock acquisition
   static void FindMemObjPairs(const void* src, const void* dst,
                               amd::Memory*& src_memory, amd::Memory*& dst_memory,
@@ -1808,7 +1824,8 @@ class Device : public RuntimeObject {
     kLinkLinkType = 0,
     kLinkHopCount,
     kLinkDistance,
-    kLinkAtomicSupport
+    kLinkAtomicSupport,
+    kLinkAtomic64Support
   } LinkAttribute;
 
   typedef enum MemorySegment {
@@ -2403,6 +2420,9 @@ class Device : public RuntimeObject {
     uint8_t* flat_packet; // pointer into flatPacketData (patched directly at launch)
     int hw_event_index;   // index into the launch's hw_events, or kExternalHwEvent
     int dep_slot;  // kCompletionSignal, kExtDispatchDepSignal, or 0-4 for barrier dep_signal[slot]
+    //! The metadata-prefetch packet of flat_packet, index-aligned in the flat metadata buffer.
+    //! A kCompletionSignal patch writes the signal's event_id there. Null with flat_packet.
+    uint8_t* flat_metadata = nullptr;
   };
 
   //! Create a barrier packet that waits on num_deps signals. num_deps == 1
@@ -2536,6 +2556,9 @@ class Device : public RuntimeObject {
   virtual bool findLinkInfo(const amd::Device& other_device, std::vector<LinkAttrType>* link_attr) {
     return false;
   }
+
+  //! True unless the memory is owned by another device whose link lacks 64-bit atomics
+  virtual bool HasAtomics64Link(amd::Memory& memory) { return true; }
 
   //! Returns the queues that have at least one submitted command
   std::vector<amd::CommandQueue*> getActiveQueues();

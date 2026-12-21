@@ -12,7 +12,7 @@
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMinimummaximumF16W32, Arithmetic) {
   rocjitsu::arith::test::check_selection<16, 32, 3>(
-      rj_arith_v_minimummaximum_f16_w32, [](double x, double y, double z) {
+      rj_internal_arith_v_minimummaximum_f16_w32, [](double x, double y, double z) {
         return rocjitsu::arith::test::select_fp(rocjitsu::arith::test::select_fp(x, y, false, true),
                                                 z, true, true);
       });
@@ -21,7 +21,7 @@ TEST(FpMinimummaximumF16W32, Arithmetic) {
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMinimummaximumF16W64, Arithmetic) {
   rocjitsu::arith::test::check_selection<16, 64, 3>(
-      rj_arith_v_minimummaximum_f16_w64, [](double x, double y, double z) {
+      rj_internal_arith_v_minimummaximum_f16_w64, [](double x, double y, double z) {
         return rocjitsu::arith::test::select_fp(rocjitsu::arith::test::select_fp(x, y, false, true),
                                                 z, true, true);
       });
@@ -30,7 +30,7 @@ TEST(FpMinimummaximumF16W64, Arithmetic) {
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMinimummaximumF32W32, Arithmetic) {
   rocjitsu::arith::test::check_selection<32, 32, 3>(
-      rj_arith_v_minimummaximum_f32_w32, [](double x, double y, double z) {
+      rj_internal_arith_v_minimummaximum_f32_w32, [](double x, double y, double z) {
         return rocjitsu::arith::test::select_fp(rocjitsu::arith::test::select_fp(x, y, false, true),
                                                 z, true, true);
       });
@@ -39,7 +39,7 @@ TEST(FpMinimummaximumF32W32, Arithmetic) {
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMinimummaximumF32W64, Arithmetic) {
   rocjitsu::arith::test::check_selection<32, 64, 3>(
-      rj_arith_v_minimummaximum_f32_w64, [](double x, double y, double z) {
+      rj_internal_arith_v_minimummaximum_f32_w64, [](double x, double y, double z) {
         return rocjitsu::arith::test::select_fp(rocjitsu::arith::test::select_fp(x, y, false, true),
                                                 z, true, true);
       });
@@ -48,7 +48,7 @@ TEST(FpMinimummaximumF32W64, Arithmetic) {
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMaximumminimumF16W32, Arithmetic) {
   rocjitsu::arith::test::check_selection<16, 32, 3>(
-      rj_arith_v_maximumminimum_f16_w32, [](double x, double y, double z) {
+      rj_internal_arith_v_maximumminimum_f16_w32, [](double x, double y, double z) {
         return rocjitsu::arith::test::select_fp(rocjitsu::arith::test::select_fp(x, y, true, true),
                                                 z, false, true);
       });
@@ -57,7 +57,7 @@ TEST(FpMaximumminimumF16W32, Arithmetic) {
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMaximumminimumF16W64, Arithmetic) {
   rocjitsu::arith::test::check_selection<16, 64, 3>(
-      rj_arith_v_maximumminimum_f16_w64, [](double x, double y, double z) {
+      rj_internal_arith_v_maximumminimum_f16_w64, [](double x, double y, double z) {
         return rocjitsu::arith::test::select_fp(rocjitsu::arith::test::select_fp(x, y, true, true),
                                                 z, false, true);
       });
@@ -66,7 +66,7 @@ TEST(FpMaximumminimumF16W64, Arithmetic) {
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMaximumminimumF32W32, Arithmetic) {
   rocjitsu::arith::test::check_selection<32, 32, 3>(
-      rj_arith_v_maximumminimum_f32_w32, [](double x, double y, double z) {
+      rj_internal_arith_v_maximumminimum_f32_w32, [](double x, double y, double z) {
         return rocjitsu::arith::test::select_fp(rocjitsu::arith::test::select_fp(x, y, true, true),
                                                 z, false, true);
       });
@@ -75,7 +75,7 @@ TEST(FpMaximumminimumF32W32, Arithmetic) {
 // Check FP selection results with NaNs, modifiers, EXEC masks, and aliases.
 TEST(FpMaximumminimumF32W64, Arithmetic) {
   rocjitsu::arith::test::check_selection<32, 64, 3>(
-      rj_arith_v_maximumminimum_f32_w64, [](double x, double y, double z) {
+      rj_internal_arith_v_maximumminimum_f32_w64, [](double x, double y, double z) {
         return rocjitsu::arith::test::select_fp(rocjitsu::arith::test::select_fp(x, y, true, true),
                                                 z, false, true);
       });

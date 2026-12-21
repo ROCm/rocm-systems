@@ -43,14 +43,15 @@ void compute_ldexp_expected(const rocjitsu::arith::test::Registers<10, Lanes> &i
     if (!((exec_mask >> lane) & 1)) {
       continue;
     }
-    const int a_half = Width == 16 && bool(instruction_flags & RJ_ARITH_ALU_HIGH_A);
-    const int b_half = Width == 16 && bool(instruction_flags & RJ_ARITH_ALU_HIGH_B);
-    const int d_half = Width == 16 && bool(instruction_flags & RJ_ARITH_ALU_HIGH_D);
+    const int a_half = Width == 16 && bool(instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_A);
+    const int b_half = Width == 16 && bool(instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_B);
+    const int d_half = Width == 16 && bool(instruction_flags & RJ_INTERNAL_ARITH_ALU_HIGH_D);
     // DPP8 reverses each group; FI controls reads from inactive sources.
-    int source_lane = instruction_flags & RJ_ARITH_DPP8 ? (lane & ~7) + 7 - (lane & 7) : lane;
+    int source_lane =
+        instruction_flags & RJ_INTERNAL_ARITH_DPP8 ? (lane & ~7) + 7 - (lane & 7) : lane;
     uint64_t a = rocjitsu::arith::test::read_fp(input.v, source_lane, Width, a_half);
-    if ((instruction_flags & RJ_ARITH_DPP8) && !(instruction_flags & RJ_ARITH_DPP_FI) &&
-        !((exec_mask >> source_lane) & 1)) {
+    if ((instruction_flags & RJ_INTERNAL_ARITH_DPP8) &&
+        !(instruction_flags & RJ_INTERNAL_ARITH_DPP_FI) && !((exec_mask >> source_lane) & 1)) {
       a = 0;
     }
     uint64_t b = rocjitsu::arith::test::read_fp(input.v + 2, lane, Width, b_half);
@@ -58,7 +59,7 @@ void compute_ldexp_expected(const rocjitsu::arith::test::Registers<10, Lanes> &i
     double x = rocjitsu::arith::test::modified_fp(rocjitsu::arith::test::fp_value(a, Width),
                                                   instruction_flags, 0);
     double value = std::ldexp(x, Width == 16 ? int16_t(b) : int32_t(b));
-    if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
       value = !(value > 0) ? 0 : std::min(value, 1.0);
     }
     uint64_t expected = rocjitsu::arith::test::fp_bits(value, Width);
@@ -75,30 +76,34 @@ template <int Width, int Lanes, typename Call> void check_ldexp(Call call) {
   using Registers = rocjitsu::arith::test::Registers<10, Lanes>;
   Registers input = make_ldexp_inputs<Width, Lanes>();
 
-  rocjitsu::arith::test::expect_invalid_fp_requests([&](uint64_t flags,
-                                                        uint64_t instruction_flags) {
-    Registers r = input;
-    int aliasing_offset = 6;
-    Mask exec_mask = ~Mask(0);
-    uint32_t fp_status = 0x80000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0;
+  rocjitsu::arith::test::expect_invalid_fp_requests(
+      [&](uint64_t flags, uint64_t instruction_flags) {
+        Registers r = input;
+        int aliasing_offset = 6;
+        Mask exec_mask = ~Mask(0);
+        uint32_t fp_status = 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
 
-    int result =
-        call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, r.v + 2, &fp_status);
-    r.expect_preserved(input, 0, 0);
-    EXPECT_EQ(fp_status, 0x80000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0);
-    EXPECT_EQ(call(flags, exec_mask, instruction_flags, nullptr, nullptr, nullptr, &fp_status),
-              result);
-    return result;
-  });
+        int result = call(flags, exec_mask, instruction_flags,
+                          r.template operand < Width == 64 ? 2 : 1 > (aliasing_offset),
+                          r.template operand < Width == 64 ? 2 : 1 > (0), r.v[2], &fp_status);
+        r.expect_preserved(input, 0, 0);
+        EXPECT_EQ(fp_status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0);
+        EXPECT_EQ(call(flags, exec_mask, instruction_flags, nullptr, nullptr, nullptr, &fp_status),
+                  result);
+        return result;
+      });
 
-  std::vector<uint64_t> instruction_flag_cases = {0, RJ_ARITH_ALU_NEG_A, RJ_ARITH_ALU_CLAMP};
+  std::vector<uint64_t> instruction_flag_cases = {0, RJ_INTERNAL_ARITH_ALU_NEG_A,
+                                                  RJ_INTERNAL_ARITH_ALU_CLAMP};
   if constexpr (Width == 16) {
-    instruction_flag_cases.push_back(RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D);
+    instruction_flag_cases.push_back(RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D);
   }
   if constexpr (Width != 64) {
-    instruction_flag_cases.push_back(RJ_ARITH_DPP8 | (0x53977ULL << RJ_ARITH_DPP8_SELECT_SHIFT));
-    instruction_flag_cases.push_back(RJ_ARITH_DPP8 | (0x53977ULL << RJ_ARITH_DPP8_SELECT_SHIFT) |
-                                     RJ_ARITH_DPP_FI | RJ_ARITH_ALU_NEG_A);
+    instruction_flag_cases.push_back(RJ_INTERNAL_ARITH_DPP8 |
+                                     (0x53977ULL << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT));
+    instruction_flag_cases.push_back(RJ_INTERNAL_ARITH_DPP8 |
+                                     (0x53977ULL << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT) |
+                                     RJ_INTERNAL_ARITH_DPP_FI | RJ_INTERNAL_ARITH_ALU_NEG_A);
   }
   std::vector<int> aliasing_offsets = {6, 0, 2};
   if constexpr (Width == 64) {
@@ -121,15 +126,10 @@ template <int Width, int Lanes, typename Call> void check_ldexp(Call call) {
             uint64_t flags = cpu | semantics;
             uint32_t fp_status = 0x80000000U;
 
-            int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
-                              r.v + 2, &fp_status);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
-              EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-              r.expect_preserved(input, 0, 0);
-              EXPECT_EQ(fp_status, 0x80000000U);
-              continue;
-            }
-            ASSERT_EQ(result, RJ_ARITH_SUCCESS);
+            int result = call(flags, exec_mask, instruction_flags,
+                              r.template operand < Width == 64 ? 2 : 1 > (aliasing_offset),
+                              r.template operand < Width == 64 ? 2 : 1 > (0), r.v[2], &fp_status);
+            ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
             EXPECT_EQ(fp_status, 0x80000000U);
             compute_ldexp_expected<Width>(input, exec_mask, instruction_flags, aliasing_offset,
                                           expected_registers);

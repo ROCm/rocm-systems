@@ -83,7 +83,7 @@ struct StagingBufferState {
   /* PIPE plan entries are associative. Persistent-control slots isolate
    * cursor/counter state; plans use the same rank-uniform transfer identity
    * so every endpoint selects the same GIN control-slot offset. */
-  StagingPipePlanCacheEntry pipePlanCache[STAGING_PIPE_CONTROL_SLOTS];
+  StagingPipePlanCacheEntry pipePlanCache[STAGING_PIPE_MAX_CONTROL_SLOTS];
   int pipePlanCacheNextVictim;
 };
 
@@ -101,6 +101,11 @@ void stagingSetVerbose(bool verbose);
  * one CTA per peer group as peer-group count grows. Explicit
  * NCCL_RESHARD_STAGING_TARGET_CTAS still overrides the default heuristic. */
 int stagingResolveNumChannelsForTransfer(const StagingTransferDescriptor* desc);
+
+/* Channel capacity of a staging pool. PIPE keeps one pool per communicator, so its capacity must not depend on
+ * the call that creates it: a later plan with more edge colors would otherwise pass or fail depending on what
+ * ran first. */
+int stagingPoolCapacityChannels(bool pipe, bool pipeHostRma, int requestedChannels);
 
 /* Allocate the staging pool. DIRECT and device PIPE lazily allocate their
  * device-only plan/scratch slots.

@@ -151,7 +151,7 @@ set_property(CACHE USE_EXTERNAL_MPI PROPERTY STRINGS AUTO ON OFF)
 include(${CMAKE_SOURCE_DIR}/cmake/setup_project.cmake)
 
 ## Setup VERSION
-set(VERSION_STRING 3.9.0)
+set(VERSION_STRING 3.10.0)
 message(STATUS "rocSHMEM Version: " "${VERSION_STRING}")
 
 project(rocshmem VERSION ${VERSION_STRING} LANGUAGES CXX)
@@ -522,6 +522,14 @@ if (NOT BUILD_TESTS_ONLY)
   endif()
   set(ROCSHMEM_VENDOR_STRING "rocSHMEM_v${VERSION_STRING}_${ROCSHMEM_BACKEND}")
 
+  # A TheRock build is relocated after install, so the configure-time prefix
+  # (a CI staging directory) would be misleading.
+  if(DEFINED THEROCK_SUBPROJECT_TARGET)
+    set(ROCSHMEM_INSTALL_PREFIX_STR "relocatable")
+  else()
+    set(ROCSHMEM_INSTALL_PREFIX_STR "${CMAKE_INSTALL_PREFIX}")
+  endif()
+
   configure_file(cmake/rocshmem_config.h.in include/rocshmem/rocshmem_config.h)
 
   # Embed rocshmem_config.h as a C++17 raw string literal so build_info.cpp
@@ -627,10 +635,8 @@ if (NOT BUILD_TESTS_ONLY)
 
   if (BUILD_TOOLS)
     add_subdirectory(tools)
-    rocm_install(
-      PROGRAMS "${CMAKE_BINARY_DIR}/tools/rocshmem_info"
-      DESTINATION ${CMAKE_INSTALL_BINDIR}
-    )
+    # Install the target (not the built file) so the build RUNPATH is rewritten.
+    rocm_install(TARGETS rocshmem_info)
   endif()
 
   rocm_package_add_dependencies(

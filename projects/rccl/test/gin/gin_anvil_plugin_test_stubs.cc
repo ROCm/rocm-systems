@@ -11,6 +11,7 @@
 
 #include "gin/gin_anvil_sdma_factory.h"
 #include "gin/gin_anvil_reach.h"
+#include "nccl_device/gin/anvil_sdma/gin_anvil_sdma_device_host_common.h"
 
 #include "alloc.h"
 #include "algorithms/dda/fabric/fabric_mem_handler.h"
@@ -44,6 +45,10 @@ struct State {
   IntraNodeBootstrapCall lastIntraNodeBarrier;
   bool factoryCreateFail = false;
   bool factoryNullHandles = false;
+  int factorySplitSegments = 1;
+  int factorySplitQueueCount = 0;
+  const int* factorySplitSlots = nullptr;
+  uint64_t* factorySplitPeers = nullptr;
   uint64_t factoryHostId = 0;
   int factoryRemoteHostsOk = -1;
   GinAnvilSdmaReach anvilReach = GinAnvilSdmaReach::Host;
@@ -65,6 +70,7 @@ struct State {
   bool fabricMemCapable = false;
   bool fabricAddSelfFail = false;
   bool fabricExchangeFail = false;
+  int fabricExchangeCalls = 0;
   void* fabricPeerBase = reinterpret_cast<void*>(0x80000000ULL);
   size_t fabricPeerStride = 0x1000;
   bool fabricVmmQueryOk = true;
@@ -77,6 +83,7 @@ struct State {
   uintptr_t lsaInputBase = 0;
   bool lsaInputBaseSet = false;
   std::set<const void*> liveHipAllocs;
+  int hipAllocationCalls = 0;
   bool failNextExtMalloc = false;
 };
 
@@ -100,6 +107,12 @@ void SetBootstrapIntResult(const int* values, int count) {
 }
 void SetFactoryCreateFail(bool fail) { g.factoryCreateFail = fail; }
 void SetFactoryNullHandles(bool nullHandles) { g.factoryNullHandles = nullHandles; }
+void SetFactorySplitPlan(int segments, int queueCount, const int* slots, uint64_t* splitPeers) {
+  g.factorySplitSegments = segments;
+  g.factorySplitQueueCount = queueCount;
+  g.factorySplitSlots = slots;
+  g.factorySplitPeers = splitPeers;
+}
 uint64_t GetFactoryHostId() { return g.factoryHostId; }
 int GetFactoryRemoteHostsOk() { return g.factoryRemoteHostsOk; }
 void SetAnvilReach(int reach) { g.anvilReach = static_cast<GinAnvilSdmaReach>(reach); }
@@ -108,6 +121,7 @@ void SetUseFabricMem(bool use) { g.useFabricMem = use; }
 void SetFabricMemCapable(bool capable) { g.fabricMemCapable = capable; }
 void SetFabricAddSelfFail(bool fail) { g.fabricAddSelfFail = fail; }
 void SetFabricExchangeFail(bool fail) { g.fabricExchangeFail = fail; }
+int GetFabricExchangeCalls() { return g.fabricExchangeCalls; }
 void SetFabricPeerBase(void* ptr) { g.fabricPeerBase = ptr; }
 void SetFabricPeerStride(size_t stride) { g.fabricPeerStride = stride; }
 void SetFabricVmmQueryOk(bool ok) { g.fabricVmmQueryOk = ok; }
@@ -143,6 +157,7 @@ int GetLastIntraNodeBarrierRank() { return g.lastIntraNodeBarrier.rank; }
 int GetLastIntraNodeBarrierTag() { return g.lastIntraNodeBarrier.tag; }
 bool IsLiveHipAllocation(const void* ptr) { return g.liveHipAllocs.count(ptr) == 1; }
 int GetLiveHipAllocationCount() { return static_cast<int>(g.liveHipAllocs.size()); }
+int GetHipAllocationCalls() { return g.hipAllocationCalls; }
 void SetFailNextExtMalloc(bool fail) { g.failNextExtMalloc = fail; }
 
 }  // namespace GinAnvilPluginStubs
@@ -174,7 +189,10 @@ extern "C" hipError_t hipMalloc(void** ptr, size_t size) {
   using Fn = hipError_t (*)(void**, size_t);
   static Fn real = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "hipMalloc"));
   const hipError_t err = real(ptr, size);
-  if (err == hipSuccess) GinAnvilPluginStubs::g.liveHipAllocs.insert(*ptr);
+  if (err == hipSuccess) {
+    GinAnvilPluginStubs::g.liveHipAllocs.insert(*ptr);
+    ++GinAnvilPluginStubs::g.hipAllocationCalls;
+  }
   return err;
 }
 
@@ -187,7 +205,10 @@ extern "C" hipError_t hipExtMallocWithFlags(void** ptr, size_t sizeBytes, unsign
   using Fn = hipError_t (*)(void**, size_t, unsigned int);
   static Fn real = reinterpret_cast<Fn>(dlsym(RTLD_NEXT, "hipExtMallocWithFlags"));
   const hipError_t err = real(ptr, sizeBytes, flags);
-  if (err == hipSuccess) GinAnvilPluginStubs::g.liveHipAllocs.insert(*ptr);
+  if (err == hipSuccess) {
+    GinAnvilPluginStubs::g.liveHipAllocs.insert(*ptr);
+    ++GinAnvilPluginStubs::g.hipAllocationCalls;
+  }
   return err;
 }
 
@@ -387,13 +408,13 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
     delete impl;
     return -1;
   }
-  if (hipExtMallocWithFlags(reinterpret_cast<void**>(&dirty), sizeof(uint64_t),
-                            hipDeviceMallocFinegrained) != hipSuccess) {
+  constexpr size_t maskBytes = NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS * sizeof(uint64_t);
+  if (hipExtMallocWithFlags(reinterpret_cast<void**>(&dirty), maskBytes, hipDeviceMallocFinegrained) != hipSuccess) {
     if (hipFree(row) != hipSuccess) fprintf(stderr, "hipFree(row) failed in stub cleanup\n");
     delete impl;
     return -1;
   }
-  if (hipMemset(dirty, 0, sizeof(uint64_t)) != hipSuccess) {
+  if (hipMemset(dirty, 0, maskBytes) != hipSuccess) {
     if (hipFree(row) != hipSuccess) fprintf(stderr, "hipFree(row) failed in stub cleanup\n");
     if (hipFree(dirty) != hipSuccess) fprintf(stderr, "hipFree(dirty) failed in stub cleanup\n");
     delete impl;
@@ -428,6 +449,19 @@ extern "C" int gin_anvil_sdma_get_num_channels(gin_anvil_sdma_handle_t handle) {
 
 extern "C" int gin_anvil_sdma_get_channel_stride(gin_anvil_sdma_handle_t handle) {
   return handle ? reinterpret_cast<GinAnvilPluginStubs::FakeSdmaOpaque*>(handle)->sdmaChannelStride : 0;
+}
+
+extern "C" int gin_anvil_sdma_get_split_plan(gin_anvil_sdma_handle_t handle, const int** out_slots,
+                                             int* out_queue_count) {
+  const bool split = handle && GinAnvilPluginStubs::g.factorySplitSegments > 1;
+  if (out_slots) *out_slots = split ? GinAnvilPluginStubs::g.factorySplitSlots : nullptr;
+  if (out_queue_count) *out_queue_count = split ? GinAnvilPluginStubs::g.factorySplitQueueCount : 0;
+  return split ? GinAnvilPluginStubs::g.factorySplitSegments : 1;
+}
+
+extern "C" uint64_t* gin_anvil_sdma_get_split_peers(gin_anvil_sdma_handle_t handle) {
+  return handle && GinAnvilPluginStubs::g.factorySplitSegments > 1 ? GinAnvilPluginStubs::g.factorySplitPeers
+                                                                    : nullptr;
 }
 
 // Fakes for src/gin/gin_anvil_reach.cc (declared in gin/gin_anvil_reach.h).
@@ -465,6 +499,7 @@ ncclResult_t ncclFabricMemHandler::addSelfDeviceMem(void* deviceMemPtr, hipMemGe
 }
 
 ncclResult_t ncclFabricMemHandler::exchangeMemPtrs() {
+  ++GinAnvilPluginStubs::g.fabricExchangeCalls;
   if (GinAnvilPluginStubs::g.fabricExchangeFail) return ncclSystemError;
   exchanged_ = true;
   return ncclSuccess;

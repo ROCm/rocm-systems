@@ -101,7 +101,7 @@ static void Track(void* p) {
   std::lock_guard<std::mutex> lock(g_leftoverMutex);
   if (p != nullptr) g_leftovers.insert(p);
 }
-static void ProxyTestFree(void* p) {
+static void TrackedFree(void* p) {
   if (p != nullptr && p == g_watchedFree) g_watchedFreed = true;
   {
     std::lock_guard<std::mutex> lock(g_leftoverMutex);
@@ -109,7 +109,7 @@ static void ProxyTestFree(void* p) {
   }
   std::free(p);
 }
-static void* ProxyTestMalloc(size_t n) {
+static void* TrackedMalloc(size_t n) {
   void* p = g_mallocCalls++ == g_mallocFailAt ? nullptr : std::malloc(n);
   Track(p);
   return p;
@@ -138,15 +138,14 @@ static hipError_t ProxyTestHipDeviceSynchronize() {
 #define ncclCalloc(...) ProxyTestCalloc(__FILE__, __LINE__, __func__, __VA_ARGS__)
 #undef ncclRealloc
 #define ncclRealloc(ptr, o, n) ProxyTestRealloc(ptr, o, n, __FILE__, __LINE__, __func__)
-#define malloc(n) ProxyTestMalloc(n)
-#define free(p) ProxyTestFree(p)
 #define hipDeviceSynchronize ProxyTestHipDeviceSynchronize
 
+#include "fakes/libc_fakes.h"
+#include "fakes/libc_seam.h"
 #include "fakes/param_redirect.h"
 #include PROXY_CC_PATH
+#include "fakes/libc_seam_undef.h"
 
-#undef malloc
-#undef free
 #undef hipDeviceSynchronize
 
 namespace {
@@ -192,6 +191,9 @@ class ProxyFixture : public ::testing::Test {
 
   std::vector<int> fds_;
   std::unique_ptr<ncclComm> comm_ = std::make_unique<ncclComm>();
+  // The unit's malloc/free, through libc_seam.h: failure injection and leftover tracking.
+  ScopedHook<void*(size_t)> malloc_{g_malloc, TrackedMalloc};
+  ScopedHook<void(void*)> free_{g_free, TrackedFree};
   ScopedHook<hipError_t(int)> setDevice_{g_hipSetDevice, [](int dev) {
     std::lock_guard<std::mutex> lock(g_hipMutex);
     g_hipSetDevices.push_back(dev);
@@ -2262,7 +2264,7 @@ class ProxyServiceFixture : public ProxyFixture {
     ps_.listenSock = nullptr;
   }
   static void CloseUnlessClosed(int fd) {
-    if (std::find(g_closedFds.begin(), g_closedFds.end(), fd) == g_closedFds.end()) close(fd);
+    if (std::find(g_closedSocketFds.begin(), g_closedSocketFds.end(), fd) == g_closedSocketFds.end()) close(fd);
   }
 
   // A client the service will accept on its next poll; returns the client's end.
@@ -2305,6 +2307,27 @@ class ProxyServiceFixture : public ProxyFixture {
   int asyncOps_ = 0;
   char op1_, op2_, op3_;
 };
+
+// ncclProxyCreate copies the comm's net multi-segment flag next to dmaBufSupport; both services exit at once here.
+TEST_F(ProxyServiceFixture, Create_CopiesTheCommMultiSegNetFlag) {
+  for (bool multiSeg : {true, false}) {
+    SCOPED_TRACE(multiSeg);
+    auto comm = std::make_unique<ncclComm>();
+    comm->proxyState = &ps_;
+    comm->abortFlag = &abort_;
+    comm->rcclMultiSegNet = multiSeg;
+    comm->dmaBufSupport = true;
+    ps_.refCount = 1;
+    ps_.rcclMultiSegNet = !multiSeg;
+    g_sock.getFdFailAt = g_sock.getFds;
+    g_ipc.getFdResult = ncclInternalError;
+    ASSERT_EQ(ncclProxyCreate(comm.get()), ncclSuccess);
+    ps_.thread.join();
+    ps_.threadUDS.join();
+    EXPECT_EQ(multiSeg, ps_.rcclMultiSegNet);
+    EXPECT_TRUE(ps_.dmaBufSupport);
+  }
+}
 
 class ProxyServiceOpMicrotest : public ProxyServiceFixture {
  protected:
@@ -2509,6 +2532,63 @@ TEST_F(ProxyServiceLoopMicrotest, Service_ServesAPeerUntilStopThenTearsEverythin
   EXPECT_EQ(st().opsPool, nullptr);  // progress thread joined and ops pool unmapped
   EXPECT_FALSE(st().thread.joinable());
   EXPECT_TRUE(g_ncclOsSetAffinityMasks.empty());
+}
+
+// Records the fds of every poll() the unit makes, then forwards to the real poll. If the poll list ever
+// drops an open connection's fd, or puts it in the wrong slot, the service never reads that
+// connection's socket (it may carry the Stop) and would spin forever, so past kMaxPolls it sets the abort flag
+// instead.
+struct SpyOnPoll {
+  static constexpr size_t kMaxPolls = 32;
+  explicit SpyOnPoll(uint32_t* abortFlag) : abortFlag_(abortFlag) {}
+  uint32_t* abortFlag_;
+  std::vector<std::vector<int>> polled;
+  ScopedHook<int(struct pollfd*, nfds_t, int)> hook{g_poll, [this](struct pollfd* fds, nfds_t n, int timeout) {
+                                                      std::vector<int> v;
+                                                      for (nfds_t i = 0; i < n; i++) v.push_back(fds[i].fd);
+                                                      polled.push_back(std::move(v));
+                                                      if (polled.size() > kMaxPolls)
+                                                        COMPILER_ATOMIC_STORE(abortFlag_, 1, std::memory_order_release);
+                                                      return ::poll(fds, n, timeout);
+                                                    }};
+};
+
+// The service polls a dense list (the listen socket plus the fds of open connections), not the whole connection table.
+TEST_F(ProxyServiceLoopMicrotest, Service_PollsOnlyTheListenSocketAndOpenConnections) {
+  ps_.tpnRanks = 1;  // NCCL_MAX_PROXY_CONNECTIONS slots, far more than the one connection
+  SpyOnPoll spy(&abort_);
+  int a = Connect();
+  int aFd = g_sock.acceptFds.back();
+  Put(a, (int)ncclProxyMsgStop);
+  int listenFd = ps_.listenSock->socketDescriptor;  // read now: the unit frees listenSock on exit
+  ncclProxyService(&ps_);
+  EXPECT_EQ(spy.polled, (std::vector<std::vector<int>>{{listenFd}, {listenFd, aFd}}));
+}
+
+// Three connections, all just socketpair fds driven from this thread: a stays silent, b is closed and c is
+// served. c's fd moves down a slot in the poll list, so a wrong index-to-slot mapping would leave c unserved.
+TEST_F(ProxyServiceLoopMicrotest, Service_PollListIsCompactedAroundAClosedConnection) {
+  ps_.tpnRanks = 1;
+  SpyOnPoll spy(&abort_);
+  int a = Connect();
+  int aFd = g_sock.acceptFds.back();
+  int b = Connect();
+  int bFd = g_sock.acceptFds.back();
+  int c = Connect();
+  int cFd = g_sock.acceptFds.back();
+  int listenFd = ps_.listenSock->socketDescriptor;
+  (void)a;
+  Put(b, (int)ncclProxyMsgClose);
+  Init(c, {0, 1, 0, 0, 0}, &op1_);
+  Put(c, (int)ncclProxyMsgStop);
+  ncclProxyService(&ps_);
+  EXPECT_EQ(Response<ncclProxyInitResp>(c, &op1_).connId, 0);
+  EXPECT_EQ(spy.polled, (std::vector<std::vector<int>>{{listenFd},
+                                                      {listenFd, aFd},
+                                                      {listenFd, aFd, bFd},
+                                                      {listenFd, aFd, cFd},
+                                                      {listenFd, aFd, cFd},
+                                                      {listenFd, aFd}}));  // a is swept once c has set stop
 }
 
 TEST_F(ProxyServiceLoopMicrotest, Service_ClosedOrFailingPeersAreDroppedWhileOthersAreServed) {

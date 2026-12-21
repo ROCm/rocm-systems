@@ -11,6 +11,7 @@
 #include "conversion/scaled_widen_impl.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
+#include "rj_cpu/rj_cpu.h"
 #include <stdint.h>
 
 namespace {
@@ -38,18 +39,22 @@ template <ScaledSource Src> float decode(uint32_t code) {
 // ByteScale selects gfx1250 PK8/PK16 E8M0; otherwise use gfx950 PK32/FP32 scales.
 template <int Lanes, ScaledSource Src, ScaledDestination Dst, bool ByteScale = false>
 int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-            const uint32_t *const *a, const uint32_t *const *b) {
-  flags =
-      resolve_compatibility(flags, ByteScale ? RJ_ARITH_SEMANTICS_LOOSE
-                                             : RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
-  constexpr uint64_t allowed_mode = ByteScale ? RJ_ARITH_CVT_BYTE_3 : 0;
-  constexpr uint64_t allowed_flags = ByteScale ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+            const uint32_t *const *a, const uint32_t *b) {
+  constexpr uint64_t allowed_mode = ByteScale ? RJ_INTERNAL_ARITH_CVT_BYTE_3 : 0;
+  constexpr uint64_t allowed_flags = ByteScale ? 0 : RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   if (int error = validate(flags, mode & ~allowed_mode, allowed_flags)) {
     return error;
   }
   if (ByteScale &&
-      (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+      (flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) >= RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+    return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  }
+  // MI350X Wave 4A: PK32 F32/F16 scaled widening latches OVERFLOW/UNDERFLOW/INEXACT in TRAPSTS,
+  // whereas PK32 BF16 widening leaves TRAPSTS unchanged across all 8 guest MODE presets.
+  if constexpr (!ByteScale && Dst != ScaledDestination::Bf16) {
+    if (reports_fp_status(flags)) {
+      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+    }
   }
   constexpr int bits = Src == ScaledSource::Fp4                                 ? 4
                        : (Src == ScaledSource::Fp6 || Src == ScaledSource::Bf6) ? 6
@@ -57,22 +62,23 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   constexpr int elements = ByteScale ? (bits == 6 ? 16 : 8) : 32;
   int scale_shift = ByteScale ? int((mode >> 16) & 3) * 8 : 23;
   if (!exec_mask) {
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
-  const bool saturate = ByteScale && (flags & RJ_ARITH_FP16_OVFL) != 0;
-  const bool flush_output = !ByteScale && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
+  const bool saturate = ByteScale && (flags & RJ_INTERNAL_ARITH_FP16_OVFL) != 0;
+  const bool flush_output =
+      !ByteScale && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if ((exec_mask & (exec_mask - 1)) && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if ((exec_mask & (exec_mask - 1)) && cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     wide_scaled_widen_x86_64_v4<Src, ByteScale>(Lanes, exec_mask, Dst, saturate, flush_output,
-                                                scale_shift, d, a, b[0]);
-    return RJ_ARITH_SUCCESS;
+                                                scale_shift, d, a, b);
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     wide_scaled_widen_x86_64_v3<Src, ByteScale>(Lanes, exec_mask, Dst, saturate, flush_output,
-                                                scale_shift, d, a, b[0]);
-    return RJ_ARITH_SUCCESS;
+                                                scale_shift, d, a, b);
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   constexpr bool f32 = Dst == ScaledDestination::F32;
@@ -83,7 +89,7 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
     if (!((exec_mask >> lane) & 1)) {
       continue;
     }
-    uint32_t exponent = (b[0][lane] >> scale_shift) & 255;
+    uint32_t exponent = (b[lane] >> scale_shift) & 255;
     float scale = as_float(exponent == 255 ? nan_bits : exponent ? exponent << 23 : 0x00400000U);
     for (int element = 0; element < elements; ++element) {
       uint32_t code = 0;
@@ -114,249 +120,273 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
       }
     }
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 } // namespace
 
 // Scale and widen 32 FP6 values per active lane to F32.
-int rj_arith_v_cvt_scalef32_pk32_f32_fp6_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                                    uint64_t instruction_flags, uint32_t *const *d,
-                                                    const uint32_t *const *a,
-                                                    const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scalef32_pk32_f32_fp6_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                                             uint64_t instruction_flags,
+                                                             uint32_t *const *d,
+                                                             const uint32_t *const *a,
+                                                             const uint32_t *b) {
   return convert<32, ScaledSource::Fp6, ScaledDestination::F32>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
 // Scale and widen 32 FP6 values per active lane to F32.
-int rj_arith_v_cvt_scalef32_pk32_f32_fp6_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                                    uint64_t instruction_flags, uint32_t *const *d,
-                                                    const uint32_t *const *a,
-                                                    const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scalef32_pk32_f32_fp6_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                                             uint64_t instruction_flags,
+                                                             uint32_t *const *d,
+                                                             const uint32_t *const *a,
+                                                             const uint32_t *b) {
   return convert<64, ScaledSource::Fp6, ScaledDestination::F32>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
 // Scale and widen 32 FP6 values per active lane to F16.
-int rj_arith_v_cvt_scalef32_pk32_f16_fp6_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                                    uint64_t instruction_flags, uint32_t *const *d,
-                                                    const uint32_t *const *a,
-                                                    const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scalef32_pk32_f16_fp6_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                                             uint64_t instruction_flags,
+                                                             uint32_t *const *d,
+                                                             const uint32_t *const *a,
+                                                             const uint32_t *b) {
   return convert<32, ScaledSource::Fp6, ScaledDestination::F16>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
 // Scale and widen 32 FP6 values per active lane to F16.
-int rj_arith_v_cvt_scalef32_pk32_f16_fp6_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                                    uint64_t instruction_flags, uint32_t *const *d,
-                                                    const uint32_t *const *a,
-                                                    const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scalef32_pk32_f16_fp6_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                                             uint64_t instruction_flags,
+                                                             uint32_t *const *d,
+                                                             const uint32_t *const *a,
+                                                             const uint32_t *b) {
   return convert<64, ScaledSource::Fp6, ScaledDestination::F16>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
 // Scale and widen 32 FP6 values per active lane to BF16.
-int rj_arith_v_cvt_scalef32_pk32_bf16_fp6_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a,
-                                                     const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scalef32_pk32_bf16_fp6_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                                              uint64_t instruction_flags,
+                                                              uint32_t *const *d,
+                                                              const uint32_t *const *a,
+                                                              const uint32_t *b) {
   return convert<32, ScaledSource::Fp6, ScaledDestination::Bf16>(flags, exec_mask,
                                                                  instruction_flags, d, a, b);
 }
 
 // Scale and widen 32 FP6 values per active lane to BF16.
-int rj_arith_v_cvt_scalef32_pk32_bf16_fp6_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a,
-                                                     const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scalef32_pk32_bf16_fp6_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                                              uint64_t instruction_flags,
+                                                              uint32_t *const *d,
+                                                              const uint32_t *const *a,
+                                                              const uint32_t *b) {
   return convert<64, ScaledSource::Fp6, ScaledDestination::Bf16>(flags, exec_mask,
                                                                  instruction_flags, d, a, b);
 }
 
 // Scale and widen 32 BF6 values per active lane to F32.
-int rj_arith_v_cvt_scalef32_pk32_f32_bf6_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                                    uint64_t instruction_flags, uint32_t *const *d,
-                                                    const uint32_t *const *a,
-                                                    const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scalef32_pk32_f32_bf6_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                                             uint64_t instruction_flags,
+                                                             uint32_t *const *d,
+                                                             const uint32_t *const *a,
+                                                             const uint32_t *b) {
   return convert<32, ScaledSource::Bf6, ScaledDestination::F32>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
 // Scale and widen 32 BF6 values per active lane to F32.
-int rj_arith_v_cvt_scalef32_pk32_f32_bf6_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                                    uint64_t instruction_flags, uint32_t *const *d,
-                                                    const uint32_t *const *a,
-                                                    const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scalef32_pk32_f32_bf6_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                                             uint64_t instruction_flags,
+                                                             uint32_t *const *d,
+                                                             const uint32_t *const *a,
+                                                             const uint32_t *b) {
   return convert<64, ScaledSource::Bf6, ScaledDestination::F32>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
 // Scale and widen 32 BF6 values per active lane to F16.
-int rj_arith_v_cvt_scalef32_pk32_f16_bf6_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                                    uint64_t instruction_flags, uint32_t *const *d,
-                                                    const uint32_t *const *a,
-                                                    const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scalef32_pk32_f16_bf6_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                                             uint64_t instruction_flags,
+                                                             uint32_t *const *d,
+                                                             const uint32_t *const *a,
+                                                             const uint32_t *b) {
   return convert<32, ScaledSource::Bf6, ScaledDestination::F16>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
 // Scale and widen 32 BF6 values per active lane to F16.
-int rj_arith_v_cvt_scalef32_pk32_f16_bf6_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                                    uint64_t instruction_flags, uint32_t *const *d,
-                                                    const uint32_t *const *a,
-                                                    const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scalef32_pk32_f16_bf6_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                                             uint64_t instruction_flags,
+                                                             uint32_t *const *d,
+                                                             const uint32_t *const *a,
+                                                             const uint32_t *b) {
   return convert<64, ScaledSource::Bf6, ScaledDestination::F16>(flags, exec_mask, instruction_flags,
                                                                 d, a, b);
 }
 
 // Scale and widen 32 BF6 values per active lane to BF16.
-int rj_arith_v_cvt_scalef32_pk32_bf16_bf6_w32_gfx950(uint64_t flags, uint32_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a,
-                                                     const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scalef32_pk32_bf16_bf6_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                                              uint64_t instruction_flags,
+                                                              uint32_t *const *d,
+                                                              const uint32_t *const *a,
+                                                              const uint32_t *b) {
   return convert<32, ScaledSource::Bf6, ScaledDestination::Bf16>(flags, exec_mask,
                                                                  instruction_flags, d, a, b);
 }
 
 // Scale and widen 32 BF6 values per active lane to BF16.
-int rj_arith_v_cvt_scalef32_pk32_bf16_bf6_w64_gfx950(uint64_t flags, uint64_t exec_mask,
-                                                     uint64_t instruction_flags, uint32_t *const *d,
-                                                     const uint32_t *const *a,
-                                                     const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scalef32_pk32_bf16_bf6_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                                              uint64_t instruction_flags,
+                                                              uint32_t *const *d,
+                                                              const uint32_t *const *a,
+                                                              const uint32_t *b) {
   return convert<64, ScaledSource::Bf6, ScaledDestination::Bf16>(flags, exec_mask,
                                                                  instruction_flags, d, a, b);
 }
 
 // Widen sixteen packed FP6 values using the selected E8M0 scale byte.
-int rj_arith_v_cvt_scale_pk16_f32_fp6_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scale_pk16_f32_fp6_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                           uint64_t instruction_flags,
+                                                           uint32_t *const *d,
+                                                           const uint32_t *const *a,
+                                                           const uint32_t *b) {
   return convert<32, ScaledSource::Fp6, ScaledDestination::F32, true>(flags, exec_mask,
                                                                       instruction_flags, d, a, b);
 }
 
 // Widen sixteen packed FP6 values using the selected E8M0 scale byte.
-int rj_arith_v_cvt_scale_pk16_f16_fp6_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scale_pk16_f16_fp6_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                           uint64_t instruction_flags,
+                                                           uint32_t *const *d,
+                                                           const uint32_t *const *a,
+                                                           const uint32_t *b) {
   return convert<32, ScaledSource::Fp6, ScaledDestination::F16, true>(flags, exec_mask,
                                                                       instruction_flags, d, a, b);
 }
 
 // Widen sixteen packed FP6 values using the selected E8M0 scale byte.
-int rj_arith_v_cvt_scale_pk16_bf16_fp6_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scale_pk16_bf16_fp6_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                            uint64_t instruction_flags,
+                                                            uint32_t *const *d,
+                                                            const uint32_t *const *a,
+                                                            const uint32_t *b) {
   return convert<32, ScaledSource::Fp6, ScaledDestination::Bf16, true>(flags, exec_mask,
                                                                        instruction_flags, d, a, b);
 }
 
 // Widen sixteen packed BF6 values using the selected E8M0 scale byte.
-int rj_arith_v_cvt_scale_pk16_f32_bf6_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scale_pk16_f32_bf6_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                           uint64_t instruction_flags,
+                                                           uint32_t *const *d,
+                                                           const uint32_t *const *a,
+                                                           const uint32_t *b) {
   return convert<32, ScaledSource::Bf6, ScaledDestination::F32, true>(flags, exec_mask,
                                                                       instruction_flags, d, a, b);
 }
 
 // Widen sixteen packed BF6 values using the selected E8M0 scale byte.
-int rj_arith_v_cvt_scale_pk16_f16_bf6_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scale_pk16_f16_bf6_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                           uint64_t instruction_flags,
+                                                           uint32_t *const *d,
+                                                           const uint32_t *const *a,
+                                                           const uint32_t *b) {
   return convert<32, ScaledSource::Bf6, ScaledDestination::F16, true>(flags, exec_mask,
                                                                       instruction_flags, d, a, b);
 }
 
 // Widen sixteen packed BF6 values using the selected E8M0 scale byte.
-int rj_arith_v_cvt_scale_pk16_bf16_bf6_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                   uint64_t instruction_flags, uint32_t *const *d,
-                                                   const uint32_t *const *a,
-                                                   const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scale_pk16_bf16_bf6_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                            uint64_t instruction_flags,
+                                                            uint32_t *const *d,
+                                                            const uint32_t *const *a,
+                                                            const uint32_t *b) {
   return convert<32, ScaledSource::Bf6, ScaledDestination::Bf16, true>(flags, exec_mask,
                                                                        instruction_flags, d, a, b);
 }
 
 // Widen eight packed FP4 values using the selected E8M0 scale byte.
-int rj_arith_v_cvt_scale_pk8_f32_fp4_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a,
-                                                 const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scale_pk8_f32_fp4_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                          uint64_t instruction_flags,
+                                                          uint32_t *const *d, const uint32_t *a,
+                                                          const uint32_t *b) {
   return convert<32, ScaledSource::Fp4, ScaledDestination::F32, true>(flags, exec_mask,
-                                                                      instruction_flags, d, a, b);
+                                                                      instruction_flags, d, &a, b);
 }
 
 // Widen eight packed FP4 values using the selected E8M0 scale byte.
-int rj_arith_v_cvt_scale_pk8_f16_fp4_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a,
-                                                 const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scale_pk8_f16_fp4_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                          uint64_t instruction_flags,
+                                                          uint32_t *const *d, const uint32_t *a,
+                                                          const uint32_t *b) {
   return convert<32, ScaledSource::Fp4, ScaledDestination::F16, true>(flags, exec_mask,
-                                                                      instruction_flags, d, a, b);
+                                                                      instruction_flags, d, &a, b);
 }
 
 // Widen eight packed FP4 values using the selected E8M0 scale byte.
-int rj_arith_v_cvt_scale_pk8_bf16_fp4_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scale_pk8_bf16_fp4_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                           uint64_t instruction_flags,
+                                                           uint32_t *const *d, const uint32_t *a,
+                                                           const uint32_t *b) {
   return convert<32, ScaledSource::Fp4, ScaledDestination::Bf16, true>(flags, exec_mask,
-                                                                       instruction_flags, d, a, b);
+                                                                       instruction_flags, d, &a, b);
 }
 
 // Widen eight packed FP8 values using the selected E8M0 scale byte.
-int rj_arith_v_cvt_scale_pk8_f32_fp8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a,
-                                                 const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scale_pk8_f32_fp8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                          uint64_t instruction_flags,
+                                                          uint32_t *const *d,
+                                                          const uint32_t *const *a,
+                                                          const uint32_t *b) {
   return convert<32, ScaledSource::Fp8, ScaledDestination::F32, true>(flags, exec_mask,
                                                                       instruction_flags, d, a, b);
 }
 
 // Widen eight packed FP8 values using the selected E8M0 scale byte.
-int rj_arith_v_cvt_scale_pk8_f16_fp8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a,
-                                                 const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scale_pk8_f16_fp8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                          uint64_t instruction_flags,
+                                                          uint32_t *const *d,
+                                                          const uint32_t *const *a,
+                                                          const uint32_t *b) {
   return convert<32, ScaledSource::Fp8, ScaledDestination::F16, true>(flags, exec_mask,
                                                                       instruction_flags, d, a, b);
 }
 
 // Widen eight packed FP8 values using the selected E8M0 scale byte.
-int rj_arith_v_cvt_scale_pk8_bf16_fp8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scale_pk8_bf16_fp8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                           uint64_t instruction_flags,
+                                                           uint32_t *const *d,
+                                                           const uint32_t *const *a,
+                                                           const uint32_t *b) {
   return convert<32, ScaledSource::Fp8, ScaledDestination::Bf16, true>(flags, exec_mask,
                                                                        instruction_flags, d, a, b);
 }
 
 // Widen eight packed BF8 values using the selected E8M0 scale byte.
-int rj_arith_v_cvt_scale_pk8_f32_bf8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a,
-                                                 const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scale_pk8_f32_bf8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                          uint64_t instruction_flags,
+                                                          uint32_t *const *d,
+                                                          const uint32_t *const *a,
+                                                          const uint32_t *b) {
   return convert<32, ScaledSource::Bf8, ScaledDestination::F32, true>(flags, exec_mask,
                                                                       instruction_flags, d, a, b);
 }
 
 // Widen eight packed BF8 values using the selected E8M0 scale byte.
-int rj_arith_v_cvt_scale_pk8_f16_bf8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                 uint64_t instruction_flags, uint32_t *const *d,
-                                                 const uint32_t *const *a,
-                                                 const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scale_pk8_f16_bf8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                          uint64_t instruction_flags,
+                                                          uint32_t *const *d,
+                                                          const uint32_t *const *a,
+                                                          const uint32_t *b) {
   return convert<32, ScaledSource::Bf8, ScaledDestination::F16, true>(flags, exec_mask,
                                                                       instruction_flags, d, a, b);
 }
 
 // Widen eight packed BF8 values using the selected E8M0 scale byte.
-int rj_arith_v_cvt_scale_pk8_bf16_bf8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
-                                                  uint64_t instruction_flags, uint32_t *const *d,
-                                                  const uint32_t *const *a,
-                                                  const uint32_t *const *b) {
+int rj_internal_arith_v_cvt_scale_pk8_bf16_bf8_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                                           uint64_t instruction_flags,
+                                                           uint32_t *const *d,
+                                                           const uint32_t *const *a,
+                                                           const uint32_t *b) {
   return convert<32, ScaledSource::Bf8, ScaledDestination::Bf16, true>(flags, exec_mask,
                                                                        instruction_flags, d, a, b);
 }

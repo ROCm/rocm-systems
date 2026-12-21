@@ -1,0 +1,1 @@
+* GIN Anvil SDMA puts larger than 128 MiB now shorten their first 128 MiB copy by an amount that depends on the peer, so one GPU's SDMA queues no longer start new copies at the same time. This raises the bandwidth of a 4 GiB all-to-all on 4 MI450 nodes with 3 GPUs each (4P12G). Puts of 128 MiB or less are unchanged.
