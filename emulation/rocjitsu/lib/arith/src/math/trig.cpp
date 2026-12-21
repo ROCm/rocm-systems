@@ -237,8 +237,7 @@ int trig_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d, 
 template <auto Native, auto Inherited, typename Mask>
 int gfx10_trig(uint64_t flags, Mask exec, uint64_t mode, uint32_t *d, const uint32_t *a,
                uint32_t *status) {
-  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) <=
-      RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
+  if ((flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK) == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE) {
     return Inherited(flags, exec, mode, d, a, status);
   }
   if ((mode & RJ_INTERNAL_ARITH_ALU_SDWA) && (mode >> 32)) {

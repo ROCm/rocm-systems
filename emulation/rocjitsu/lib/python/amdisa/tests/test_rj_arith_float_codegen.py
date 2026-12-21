@@ -32,8 +32,8 @@ from rj_arith_headers import (
 # Expected architecture routing of the shared entry points. RDNA3 owns the unsuffixed
 # entries, RDNA4 the _gfx12 entries, CDNA3 (gfx942) the _gfx942 entries, and CDNA4
 # (gfx950) the _gfx950 entries. Gfx10 conversions accept numeric mode 2 based on
-# RDNA1/2 captures; CDNA1/2 remain isolated through _gfx9. RDNA3.5 routing
-# is owned by its separate qualification change.
+# RDNA1/2 captures. CDNA1/2 use _gfx9. RDNA 3.5 shares the RDNA3 conversion
+# entries measured on gfx1151.
 # These are spelled out rather than imported so changing the map fails these tests.
 CONVERSION_SUFFIX = {
     'rdna3': '',
@@ -192,7 +192,7 @@ def context(
     )
 
 
-@pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])
+@pytest.mark.parametrize('arch', ['rdna3', 'rdna3_5', 'rdna4'])
 @pytest.mark.parametrize('name', sorted(FMA_F32))
 def test_fma_operands_modifiers_and_optional_state(arch, name):
     accumulate = name in ('V_FMAC_F32', 'V_FMAC_DX9_ZERO_F32')
@@ -206,7 +206,9 @@ def test_fma_operands_modifiers_and_optional_state(arch, name):
     assert ('RJ_INTERNAL_ARITH_ALU_NEG_C' in body) == (not accumulate and not literal)
     assert ('RJ_INTERNAL_ARITH_ALU_ABS_C' in body) == (not accumulate and not literal)
     suffix = '_gfx12' if arch == 'rdna4' else ''
-    if arch == 'rdna3' and (literal or name == 'V_FMA_F32'):
+    if arch in ('rdna3', 'rdna3_5') and (
+        literal or name == 'V_FMA_F32' or (arch == 'rdna3_5' and name == 'V_FMAC_F32')
+    ):
         suffix = '_gfx10'
     operation = 'fma_dx9_zero' if 'DX9_ZERO' in name else 'fma'
     for wave in (32, 64):
@@ -1091,7 +1093,8 @@ def test_fp8_narrow_modes_and_partial_destination(stochastic):
         assert ('RJ_INTERNAL_ARITH_ALU_NEG_B' in body) != stochastic
         assert 'destination_bytes' in body
         assert 'arithmetic_reports_fp_status' not in body
-        assert 'inst_.clamp' not in body and 'inst_.omod' not in body
+        assert 'inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP' in body
+        assert 'inst_.omod' not in body
         assert (
             gen_fp8_narrow(context('rdna3', name, ['dst'], ['a', 'b'], is_vop3=True))
             is None
@@ -1208,6 +1211,16 @@ def test_conversion32_modifiers_and_state_policy(arch):
             assert ('inst_.omod' in body) == (vop3 and not fixed_round)
             assert ('RJ_INTERNAL_ARITH_ALU_ABS_A' in body) == (vop3 and not to_float)
             assert ('RJ_INTERNAL_ARITH_ALU_NEG_A' in body) == (vop3 and not to_float)
+            guarded_e32_mode3 = fixed_round and arch in ('cdna3', 'cdna4') and not vop3
+            assert (
+                'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body
+            ) == guarded_e32_mode3
+            assert bool(getattr(body, 'dpp_prefix', '')) == guarded_e32_mode3
+            if guarded_e32_mode3:
+                assert (
+                    'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
+                    in body.dpp_prefix
+                )
         assert gen_conversion32(context(arch, name, ['dst'], [], is_vop3=True)) is None
 
 
@@ -1320,7 +1333,9 @@ def test_normalized_conversion_layouts_and_state_contract(arch):
             assert ('RJ_INTERNAL_ARITH_ALU_HIGH_B' in body) == (
                 packed and half and vop3
             )
-            assert ('RJ_INTERNAL_ARITH_ALU_HIGH_D' in body) == (not packed)
+            assert ('RJ_INTERNAL_ARITH_ALU_HIGH_D' in body) == (
+                not packed or (vop3 and half and arch in ('rdna3', 'rdna4'))
+            )
             # Unary RDNA VOP3 forwards OMOD for its pre-gfx12 status suppression.
             assert ('RJ_INTERNAL_ARITH_ALU_OMOD_2' in body) == (
                 vop3 and not packed and arch.startswith('rdna')
@@ -1790,7 +1805,9 @@ def test_pseudo_scalar_routing_and_semantics(arch):
         assert 'arithmetic_flags()' in body
         assert 'arithmetic_reports_fp_status' not in body
         assert 'wave64' not in body and 'exec_mask' not in body
-        assert 'OPSEL' not in body and 'HIGH_A' not in body
+        selects_half = arch == 'rdna4' and name.endswith('_F16')
+        assert ('RJ_INTERNAL_ARITH_ALU_HIGH_A' in body) == selects_half
+        assert ('RJ_INTERNAL_ARITH_ALU_HIGH_D' in body) == selects_half
         assert (
             gen_pseudo_scalar(context(arch, name, ['d'], ['a'], is_vop3=False)) is None
         )
@@ -2572,6 +2589,9 @@ def test_cdna_ternary_selection_mapping(arch):
                 assert_not_routes_symbol(generated, inherited)
         if name.endswith('_F16'):
             assert ', true, true);' not in body
+        assert (
+            'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS' in body
+        ) == (arch == 'cdna3')
         assert 'RJ_INTERNAL_ARITH_ALU_NEG_C' in body
 
 
@@ -3981,6 +4001,9 @@ def test_older_normalized_layout_and_sdwa_policy(arch):
             )
             assert 'rj_internal_arith_v_cvt_pk_norm_u16_' in packed
             assert ('execute_float_pack' in packed) == half
+            if arch in ('rdna1', 'rdna2') and vop3:
+                assert 'vop3_opsel' not in body
+                assert ('RJ_INTERNAL_ARITH_ALU_HIGH_D' in packed) == half
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4', 'cdna5'])
@@ -5029,7 +5052,7 @@ def test_older_legacy_multiply_bindings(arch):
 
 
 def test_gfx1150_generated_migrated_arithmetic_uses_unsuffixed_rdna3():
-    """Check this reroute's families without requiring the separate qualification PR."""
+    """Check the emitted RDNA 3.5 arithmetic calls, including the DX9 status entry."""
     root = (
         Path(__file__).resolve().parents[3]
         / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated/rdna3_5'
@@ -5132,7 +5155,7 @@ def test_older_native_fma_bindings(arch):
                 end += 1
             body = ' '.join(source[match.end() : end - 1].split())
             for wave in (32, 64):
-                qualified = arch.startswith('rdna') and match[1] != 'VFmacF32Vop3'
+                qualified = arch.startswith('rdna')
                 symbol = f'rj_internal_arith_v_fma_f32_w{wave}'
                 assert symbol + ('_gfx10' if qualified else ',') in body
                 if qualified and match[1] == 'VFmacF32Vop2':
@@ -5170,23 +5193,18 @@ def test_older_native_fma_bindings(arch):
         )
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2'])
 def test_older_fp32_fma_and_mad_reject_active_unqualified_strict_modes(arch):
     from amdisa.codegen.execute.rj_arith_float import gen_float_mad32
 
-    # gfx10 VOP3 FMAC remains inherited. CDNA's unqualified FMA remains guarded.
-    cases = [
-        (gen_float_fma32, 'V_FMAC_F32' if arch.startswith('rdna') else 'V_FMA_F32')
-    ]
-    if arch in ('cdna1', 'cdna2'):
-        cases.append((gen_float_mad32, 'V_MAD_F32'))
+    cases = [(gen_float_fma32, 'V_FMA_F32'), (gen_float_mad32, 'V_MAD_F32')]
     for generate, name in cases:
         body = generate(
             context(
                 arch,
                 name,
                 ['vdst'],
-                ['src0', 'src1'] if name == 'V_FMAC_F32' else ['src0', 'src1', 'src2'],
+                ['src0', 'src1', 'src2'],
                 is_vop3=True,
             )
         )
@@ -5302,7 +5320,7 @@ def test_older_native_f64_reuses_raw_host_model(arch):
                 assert_routes_symbol(body, native + '_gfx908')
                 if arch.startswith('rdna'):
                     assert f'legacy_numeric ? {native}_gfx908 : {native}' in body
-                    assert 'RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT' in body
+                    assert 'policy == RJ_INTERNAL_ARITH_SEMANTICS_LOOSE' in body
             assert 'execute_float_unary64' in body
             if vop3:
                 assert 'inst_.omod' in body and 'inst_.clamp' in body

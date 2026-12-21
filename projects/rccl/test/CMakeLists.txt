@@ -34,6 +34,11 @@ if(BUILD_TESTS)
   # test/host/run_host_tests.sh, which invokes it directly.
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
   add_test(
+    NAME rccl-gin-allgather-prerequisites
+    COMMAND "${Python3_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/test/test_gin_allgather_prerequisites.py"
+  )
+  add_test(
     NAME rccl-generate-device-table
     COMMAND "${Python3_EXECUTABLE}"
             "${PROJECT_SOURCE_DIR}/src/device/test_generate_device_table.py"
@@ -356,6 +361,7 @@ if(BUILD_TESTS)
     IbvSymbolsEnvTests.cpp
     DiagnosticsNetBwTests.cpp
     IbTypedParamTests.cpp
+    Nccl4pyVersionTests.cpp
     common/main.cpp
     common/CallCollectiveForked.cpp
     common/CollectiveArgs.cpp
@@ -456,6 +462,18 @@ if(BUILD_TESTS)
     RCCL_TEST_PROFILER_STUB_NAME="$<TARGET_FILE_NAME:rccl-test-profiler-stub>"
     RCCL_TEST_INSTALL_LIBDIR="${CMAKE_INSTALL_LIBDIR}")
 
+  # Nccl4pyVersionTests reads the generated nccl4py bindings from the source tree; it skips
+  # in an installed run, where they are absent. Check the path at configure time so that a
+  # moved or renamed bindings directory fails the build-tree configure instead of turning
+  # both tests into skips that the runners count as a pass.
+  set(RCCL_NCCL4PY_BINDINGS_DIR "${PROJECT_SOURCE_DIR}/bindings/nccl4py/nccl/bindings")
+  if(NOT EXISTS "${RCCL_NCCL4PY_BINDINGS_DIR}/nccl.pyx")
+    message(FATAL_ERROR "Nccl4pyVersionTests: nccl4py bindings not found at "
+      "${RCCL_NCCL4PY_BINDINGS_DIR}; update RCCL_NCCL4PY_BINDINGS_DIR if they moved.")
+  endif()
+  set_source_files_properties(Nccl4pyVersionTests.cpp PROPERTIES COMPILE_DEFINITIONS
+    "RCCL_NCCL4PY_BINDINGS_DIR=\"${RCCL_NCCL4PY_BINDINGS_DIR}\"")
+
   # The test suite also runs from an install: TheRock CI executes the packaged
   # rccl-UnitTests with no build tree present, so the stub has to ship with it.
   # It installs to the library directory like any other shared object. Deliberately
@@ -515,6 +533,7 @@ if(BUILD_TESTS)
       device/DdaReduceScatterFabricLL128PeerParTests.cpp
       device/DdaAllGatherFabricLL128Tests.cpp
       device/DdaAllGatherAllToAllFabricLLTests.cpp
+      device/DdaBroadcastFabricLL128Tests.cpp
       device/TestTDM.cpp
       device/TestTdmCopy.cpp
       device/TestTdmReduceCopy.cpp
@@ -526,6 +545,12 @@ if(BUILD_TESTS)
       device/HierarchicalShuffleTests.cpp
       device/NcclUtilityDeviceTests.cpp
       device/SymkWorldPointerGetterTests.cpp
+      device/FlowCreditTests.cpp
+      device/FlowReducePolicyTests.cpp
+      device/FlowCreditSweepTests.cpp
+      device/FlowSlotIndexTests.cpp
+      device/GinFlowCreditTests.cpp
+      device/FlowE2ETests.cpp
       device/ChannelMaskMapTests.cpp
       device/CoopApplicationBuildTests.cpp
       DeviceApiTests.cpp
@@ -589,10 +614,11 @@ if(BUILD_TESTS)
     set_source_files_properties(device/RcclEpTests.cpp PROPERTIES
       INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/../src/algorithms/rccl_ep)
 
-    # device/TestTdmReduceCopy.cpp and device/SymkWorldPointerGetterTests.cpp drive
-    # common_kernel.h (directly or via symk.cuh), whose common.h includes the generated
-    # device_table.h.
-    set_source_files_properties(device/TestTdmReduceCopy.cpp device/SymkWorldPointerGetterTests.cpp PROPERTIES
+    # device/TestTdmReduceCopy.cpp, device/SymkWorldPointerGetterTests.cpp and
+    # device/FlowReducePolicyTests.cpp drive common_kernel.h (directly or via symk.cuh),
+    # whose common.h includes the generated device_table.h.
+    set_source_files_properties(device/TestTdmReduceCopy.cpp device/SymkWorldPointerGetterTests.cpp
+      device/FlowReducePolicyTests.cpp PROPERTIES
       INCLUDE_DIRECTORIES ${PROJECT_BINARY_DIR}/hipify/gensrc)
 
   if(ENABLE_ROCSHMEM_GIN)
@@ -935,6 +961,7 @@ if(BUILD_TESTS)
       BootstrapBidirTests.cpp
       ChannelDefaultsTests.cpp
       DdaAlltoAllThresholdTests.cpp
+      DirectA2aAllReduceEligibilityTests.cpp
       DdaIpcEligibilityTests.cpp
       DdaFabricEligibilityTests.cpp
       CeAllReduceEligibilityTests.cpp
@@ -1270,6 +1297,7 @@ if(BUILD_TESTS)
       CommNetMismatchMPITests.cpp
       test_sparse_send_recv.cpp
       DdaAllGatherMPITests.cpp
+      DdaAllGatherHierMPITests.cpp
       DdaAllReduceMPITests.cpp
       DdaReduceScatterMPITests.cpp
       DdaReduceScatterLL128MPITests.cpp
@@ -1282,6 +1310,7 @@ if(BUILD_TESTS)
       DdaAlltoAllInPlaceMPITests.cpp
       DdaAlltoAllLLBankMPITests.cpp
       HostHierAllReduceMPITests.cpp
+      DdaScratchRegionsMPITests.cpp
       SymmetricAbortCheckModeMPITests.cpp
       Fp8WidenedReduceScatterMPITests.cpp
     )

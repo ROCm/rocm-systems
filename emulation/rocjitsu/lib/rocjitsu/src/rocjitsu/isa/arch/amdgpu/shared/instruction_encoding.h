@@ -379,6 +379,8 @@ struct RegisterModifiers {
   /// Leading VADDR words read for every active lane. The remaining ray words are
   /// read only for lanes whose pointer can fetch a complete node from that resource.
   uint8_t bvh_pointer_words = 0;
+  /// GFX12 paired BVH forms also consume one or two trailing offsets.
+  uint8_t bvh_offset_words = 0;
   const Operand *image_atomic_data = nullptr;
   const Operand *image_resource = nullptr;
   bool image_resource_info = false;
