@@ -49,6 +49,8 @@ struct SdmaQueueConfig {
   uint64_t last_doorbell = 0;
   bool host_accessible = false;
   bool initially_terminal = false;
+  /// Direct VMID queues can resume a root wait from the hardware RPTR.
+  bool restart_waits_on_preempt = false;
 };
 
 /// @brief Queue-consumer state published after an asynchronous service turn.

@@ -57,7 +57,14 @@ public:
         producer_cursor_(ring_consumer_.config().initial_cursor.value_or(0)),
         reported_cursor_(ring_consumer_.config().initial_cursor.value_or(0)),
         last_doorbell_(config.last_doorbell), host_accessible_(config.host_accessible),
-        terminal_(config.initially_terminal), progress_observer_(std::move(progress_observer)) {}
+        terminal_(config.initially_terminal),
+        restart_waits_on_preempt_(config.restart_waits_on_preempt),
+        progress_observer_(std::move(progress_observer)) {}
+
+  bool can_preempt() const {
+    return !ring_consumer_.in_flight() ||
+           (restart_waits_on_preempt_ && ring_consumer_.restartable_wait());
+  }
 
 private:
   friend class SdmaQueueScheduler;
@@ -85,6 +92,12 @@ private:
   uint32_t management_operations_ = 0;
   bool closing_ = false;
   bool terminal_ = false;
+  bool restart_waits_on_preempt_ = false;
+  // Management can request preemption while the worker owns the consumer.
+  std::atomic<bool> direct_preempt_requested_{false};
+  // Set by management only after service_active_ clears. The worker owns
+  // this flag during a service turn just as it owns the consumer.
+  bool notify_on_preemptible_ = false;
   SdmaQueueProgressObserver progress_observer_;
 };
 
@@ -219,6 +232,7 @@ QueueReconfigureStatus SdmaQueueScheduler::update(Handle handle, uint64_t ring_b
       config.ring_bytes = ring_size;
       if (ring_changed) {
         config.initial_cursor.reset();
+        config.pending_conditional_bytes = 0;
       }
       if (!valid_sdma_ring_config(config)) {
         status = QueueReconfigureStatus::Invalid;
@@ -254,7 +268,8 @@ QueueReconfigureStatus SdmaQueueScheduler::update(Handle handle, uint64_t ring_b
 QueueSubmissionStatus SdmaQueueScheduler::notify(Handle handle, uint64_t producer_cursor) {
   std::lock_guard lock(mutex_);
   std::shared_ptr<QueueRecord> queue = find_locked(handle);
-  if (!queue || queue->closing_ || queue->terminal_) {
+  if (!queue || queue->closing_ || queue->terminal_ ||
+      queue->direct_preempt_requested_.load(std::memory_order_relaxed)) {
     return QueueSubmissionStatus::Faulted;
   }
 
@@ -283,6 +298,9 @@ SdmaQueueScheduler::prepare_detach(Handle handle, QueueCloseMode mode,
       return QueuePrepareCloseStatus::Faulted;
     }
     queue->closing_ = true;
+    if (mode == QueueCloseMode::Preempt && queue->restart_waits_on_preempt_) {
+      queue->direct_preempt_requested_.store(true, std::memory_order_relaxed);
+    }
     queue->ready_ = false;
     queue->retry_pending_ = false;
     condition_.notify_all();
@@ -290,11 +308,13 @@ SdmaQueueScheduler::prepare_detach(Handle handle, QueueCloseMode mode,
 
     const bool cancel = mode == QueueCloseMode::ForceCancel ||
                         (mode == QueueCloseMode::Destroy && queue->ring_consumer_.can_destroy());
-    if (!cancel && queue->ring_consumer_.in_flight()) {
+    const bool preempt = mode == QueueCloseMode::Preempt && queue->can_preempt();
+    if (!cancel && !preempt && queue->ring_consumer_.in_flight()) {
       const QueuePrepareCloseStatus status =
           queue->terminal_ ? QueuePrepareCloseStatus::Faulted : QueuePrepareCloseStatus::Busy;
       queue->closing_ = false;
       if (status == QueuePrepareCloseStatus::Busy && queue->enabled_ && !queue->terminal_) {
+        queue->notify_on_preemptible_ |= mode == QueueCloseMode::Preempt;
         queue->retry_pending_ = true;
         queue->retry_deadline_ = std::chrono::steady_clock::now();
       }
@@ -304,11 +324,12 @@ SdmaQueueScheduler::prepare_detach(Handle handle, QueueCloseMode mode,
 
     // The worker can retain a QueueRecord after publishing service_active_=false.
     // Cancel its deferred owner effect before detach reports completion.
-    if (cancel) {
+    if (!cancel && preemption != nullptr) {
+      *preemption = queue->ring_consumer_.preemption_state(queue->terminal_,
+                                                           queue->restart_waits_on_preempt_);
+    }
+    if (cancel || (preempt && queue->ring_consumer_.in_flight())) {
       queue->ring_consumer_.cancel_in_flight();
-    } else if (preemption != nullptr) {
-      *preemption = {.consumer_cursor = queue->ring_consumer_.initialized_cursor(),
-                     .terminal = queue->terminal_};
     }
 
     Slot &slot = slots_[handle.slot_];
@@ -648,7 +669,9 @@ void SdmaQueueScheduler::worker_loop() {
       }
     }
     if (publication_ready) {
-      outcome = queue->ring_consumer_.service(producer, kPacketsPerTurn);
+      outcome = queue->ring_consumer_.service(
+          producer, kPacketsPerTurn,
+          queue->restart_waits_on_preempt_ ? &queue->direct_preempt_requested_ : nullptr);
     }
 
     const bool terminal_outcome =
@@ -662,8 +685,14 @@ void SdmaQueueScheduler::worker_loop() {
       std::lock_guard lock(mutex_);
       queue->terminal_ = true;
     }
+    // A cursor can advance before its writeback succeeds. Wake an owner
+    // waiting to preempt even if the retry only finished that writeback.
+    const bool preemptible = queue->notify_on_preemptible_ && queue->can_preempt();
+    if (preemptible) {
+      queue->notify_on_preemptible_ = false;
+    }
     if (queue->progress_observer_ &&
-        (consumer_cursor != queue->reported_cursor_ || terminal_outcome)) {
+        (consumer_cursor != queue->reported_cursor_ || terminal_outcome || preemptible)) {
       queue->progress_observer_({.consumer_cursor = consumer_cursor, .terminal = terminal_outcome});
       queue->reported_cursor_ = consumer_cursor;
     }
@@ -672,7 +701,11 @@ void SdmaQueueScheduler::worker_loop() {
       std::lock_guard lock(mutex_);
       queue->service_active_ = false;
       ++queue->completed_service_turns_;
-      if (!queue->closing_) {
+      if (preemptible && queue->restart_waits_on_preempt_) {
+        queue->enabled_ = false;
+        queue->ready_ = false;
+        queue->retry_pending_ = false;
+      } else if (!queue->closing_) {
         switch (outcome) {
         case SdmaRingStatus::Idle:
           if (queue->producer_cursor_ != producer) {
