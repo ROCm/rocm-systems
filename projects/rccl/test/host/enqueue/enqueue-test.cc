@@ -29,6 +29,7 @@
 #include "../common/LogCapture.hpp"
 #include "ScopedHook.h"
 #include "fakes/enqueue_test_deps.h"
+#include "fakes/group_fakes.h"
 #include "fakes/strongstream_stubs.h"
 
 // alloc.h first, so its macros are visible to be #undef'd before enqueue.cc's
@@ -91,6 +92,8 @@ void ncclDevKernel_Generic_32(ncclDevKernelArgsDefaultStorage) {}
 // construction. None of these paths executes before the test seam returns.
 ncclResult_t scheduleRmaTasksToPlan(struct ncclComm*, struct ncclKernelPlan*) { return ncclInternalError; }
 hipError_t hipLaunchHostFunc(hipStream_t, hipHostFn_t, void*) { return hipErrorInvalidValue; }
+// The profiler-depth test stops at group start, before the nonblocking error query.
+ncclResult_t ncclCommGetAsyncError(ncclComm_t, ncclResult_t*) { return ncclInternalError; }
 
 class EnqueueMicrotest : public ::testing::Test {
  protected:
