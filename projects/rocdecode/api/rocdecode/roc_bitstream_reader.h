@@ -45,7 +45,10 @@ typedef void *RocdecBitstreamReader;
 /************************************************************************************************/
 //! \ingroup group_roc_bitstream_reader
 //! \fn rocDecStatus ROCDECAPI rocDecCreateBitstreamReader(RocdecBitstreamReader *bs_reader_handle, const char *input_file_path)
-//! Create video bitstream reader object and initialize
+//! Create video bitstream reader object and initialize. The file is probed for one of the supported stream types:
+//! AVC/HEVC Annex B, AV1 OBU elementary stream, or AV1/VP9 in IVF. Returns ROCDEC_RUNTIME_ERROR if the file can't be
+//! opened or read, such as a missing file or a directory, and ROCDEC_NOT_SUPPORTED if no supported stream is found,
+//! such as an empty file. On failure, *bs_reader_handle is set to NULL.
 /************************************************************************************************/
 extern rocDecStatus ROCDECAPI rocDecCreateBitstreamReader(RocdecBitstreamReader *bs_reader_handle, const char *input_file_path);
 
