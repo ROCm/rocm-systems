@@ -93,16 +93,12 @@ class CodeObject {
 
 // Dynamic Code Object
 class DynCO : public CodeObject {
-  // Guards Dynamic Code object
-  std::recursive_mutex dclock_;
-
  public:
-  DynCO() = default;
+  DynCO(const char* fname, const void* image) : fat_binary_(fname, image) {}
   virtual ~DynCO();
 
   // Load a device module on first use. The first module creates shared symbol and managed state.
-  hipError_t loadCodeObject(int device, const char* fname, const void* image = nullptr,
-                            std::vector<char>* image_storage = nullptr);
+  hipError_t loadCodeObject(int device, std::vector<char>* image_storage = nullptr);
   // Return the handle of a module already loaded on the requested device.
   hipModule_t getModule(int device);
 
@@ -141,27 +137,29 @@ class DynCO : public CodeObject {
 
  private:
   struct DeviceModule {
-    std::unique_ptr<FatBinaryInfo> fat_binary;
     // Function names exposed by this module; internal runtime symbols are omitted.
     std::unordered_set<std::string> function_names;
     // Object symbols in this module, including managed initializer symbols.
     std::unordered_set<std::string> variable_names;
   };
 
-  // Owns each device module and its symbol inventories.
+  FatBinaryInfo fat_binary_;
+  std::recursive_mutex dclock_;  //!< Guards device_modules_, functions_ and vars_.
   std::map<int, DeviceModule> device_modules_;
   // Lazily created functions; each one caches its concrete kernel by device.
   std::unordered_map<std::string, std::unique_ptr<Function>> functions_;
   std::unordered_map<std::string, Var*> vars_;
 
   Function& getOrCreateFunction(const std::string& name);
-  void addModuleVariables(const std::unordered_set<std::string>& variable_names);
+  //! Caller must hold dclock_.
+  void addModuleVariablesLocked(const std::unordered_set<std::string>& variable_names);
   // Populate global variables from a code object at module load.
-  hipError_t populateDynGlobalVars(int device);
+  hipError_t populateDynGlobalVars(int device,
+                                   const std::unordered_set<std::string>& variable_names);
   hipError_t initDynManagedVars(const std::string& managedVar, int device);
-  // Fill the module's managed variable pointer slots with the shared allocation addresses.
-  hipError_t bindManagedVarsForDevice(int device, hipModule_t module,
-                                      const std::unordered_set<std::string>& variable_names);
+  //! Binds existing managed allocations on another device. Caller must hold FatBinaryLock().
+  hipError_t bindManagedVarsLocked(int device,
+                                   const std::unordered_set<std::string>& variable_names);
 };
 
 // Static Code Object

@@ -1049,8 +1049,8 @@ hipError_t PlatformState::LoadModule(hipModule_t* module, const char* fname, con
   }
 
   const int device = ihipGetDevice();
-  auto dynCo = std::make_unique<hip::DynCO>();
-  const hipError_t hip_error = dynCo->loadCodeObject(device, fname, image);
+  auto dynCo = std::make_unique<hip::DynCO>(fname, image);
+  const hipError_t hip_error = dynCo->loadCodeObject(device);
   if (hip_error != hipSuccess) {
     return hip_error;
   }

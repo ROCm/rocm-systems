@@ -6,6 +6,9 @@ library:
   Unit_hipLibraryLoadFromFile_Negative_FileAccess:
     <<: *level_2
     tags: [module]
+  Unit_hipLibraryLoadFromFile_Positive_CrossDeviceAfterUnlink:
+    <<: *level_default
+    tags: [module, launch, multigpu]
   Unit_hip_library_load_co:
     level: [*level_0, *level_default]
     tags: [module]
@@ -66,6 +69,9 @@ library:
   Unit_hipKernelGetFunction_Positive_CrossDevice:
     <<: *level_default
     tags: [module, multigpu]
+  Unit_hipKernelGetFunction_Positive_ConcurrentFirstUse:
+    <<: *level_default
+    tags: [module, launch, multigpu]
   Unit_hipKernelGetFunction_Positive_CrossDeviceManagedGlobal:
     <<: *level_default
     tags: [module, multigpu, managed_memory]

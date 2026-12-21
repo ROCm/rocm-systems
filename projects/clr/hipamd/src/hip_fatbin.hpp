@@ -12,7 +12,9 @@
 #include "hip_internal.hpp"
 #include "platform/program.hpp"
 
+#include <memory>
 #include <optional>
+#include <unordered_set>
 #include <vector>
 
 namespace hip {
@@ -38,6 +40,7 @@ class FatBinaryInfo {
   hipError_t AddDevProgram(hip::Device* device, const void* binary_image, size_t binary_size,
                            amd::Os::FileDesc fdesc);
   hipError_t BuildProgram(const int device_id);
+  void ReleaseProgram(int device_id);
 
   // Device Id bounds check
   inline void DeviceIdCheck(const int device_id) const {
@@ -47,19 +50,17 @@ class FatBinaryInfo {
   }
 
   // Getter Methods
-  amd::Program* GetProgram(int device_id) {
+  amd::Program* GetProgram(int device_id) const {
     DeviceIdCheck(device_id);
-    return dev_programs_[device_id];
+    return dev_programs_[device_id].program;
   }
 
   hipModule_t Module(int device_id) const {
-    DeviceIdCheck(device_id);
-    return reinterpret_cast<hipModule_t>(as_cl(dev_programs_[device_id]));
+    return reinterpret_cast<hipModule_t>(as_cl(GetProgram(device_id)));
   }
 
   hipError_t GetModule(int device_id, hipModule_t* hmod) const {
-    DeviceIdCheck(device_id);
-    *hmod = reinterpret_cast<hipModule_t>(as_cl(dev_programs_[device_id]));
+    *hmod = Module(device_id);
     return hipSuccess;
   }
 
@@ -72,11 +73,9 @@ class FatBinaryInfo {
   std::string fname_;  //!< File name
   size_t foffset_;     //!< File Offset where the fat binary is present.
 
-  // When loaded from a file, image_ is the mmap address; fd is closed once
-  // ExtractFatBinaryUsingCOMGR has dup'd it for every per-device handoff.
-  const void* image_;  //!< Image
-  size_t image_size_;  //!< Mapped image size (only valid when image_mapped_ is true)
-  bool image_mapped_;  //!< flag to detect if image is mapped
+  const void* image_;  //!< File mapping or in-memory image.
+  size_t image_size_;  //!< Length of the mapping or retained copy, zero for a borrowed pointer.
+  bool image_mapped_;  //!< Only file mappings are unmapped at unload.
 
   // Only used for FBs where image is directly passed
   std::string uri_;  //!< Uniform resource indicator
@@ -84,10 +83,19 @@ class FatBinaryInfo {
   // Kpack parameters for split device code binaries (nullopt for normal fat binaries)
   std::optional<KpackParams> kpack_params_;
 
-  std::vector<amd::Program*> dev_programs_;  //!< Program info per Device
+  struct DeviceProgram : public amd::EmbeddedObject {
+    amd::Program* program = nullptr;
+    std::vector<std::unique_ptr<char[]>> allocations;
 
-  std::recursive_mutex fb_lock_;                          //!< Lock for the fat binary access
-  std::unordered_set<const void*> code_obj_allocations_;  //!< Track allocations for code objects
+    char* AllocateCodeObject(size_t size) {
+      return allocations.emplace_back(std::unique_ptr<char[]>(new char[size])).get();
+    }
+  };
+
+  std::recursive_mutex fb_lock_;  //!< Guards program creation and code object allocations.
+  std::vector<DeviceProgram> dev_programs_;
+  // Batch extraction and Kpack can share a code object across multiple programs.
+  std::unordered_set<const void*> code_obj_allocations_;
 };
 
 };  // namespace hip
