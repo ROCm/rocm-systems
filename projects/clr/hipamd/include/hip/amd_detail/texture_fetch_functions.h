@@ -22,8 +22,8 @@
 
 template <typename T> struct __hip_is_tex_surf_scalar_channel_type {
   static constexpr bool value =
-      __hip_internal::is_same<T, char>::value || __hip_internal::is_same<T, unsigned char>::value ||
-      __hip_internal::is_same<T, short>::value ||
+      __hip_internal::is_same<T, char>::value || __hip_internal::is_same<T, signed char>::value ||
+      __hip_internal::is_same<T, unsigned char>::value || __hip_internal::is_same<T, short>::value ||
       __hip_internal::is_same<T, unsigned short>::value || __hip_internal::is_same<T, int>::value ||
       __hip_internal::is_same<T, unsigned int>::value || __hip_internal::is_same<T, float>::value;
 };
@@ -40,8 +40,9 @@ struct __hip_is_tex_surf_channel_type<HIP_vector_type<T, rank>> {
 
 template <typename T> struct __hip_is_tex_normalized_channel_type {
   static constexpr bool value =
-      __hip_internal::is_same<T, char>::value || __hip_internal::is_same<T, unsigned char>::value ||
-      __hip_internal::is_same<T, short>::value || __hip_internal::is_same<T, unsigned short>::value;
+      __hip_internal::is_same<T, char>::value || __hip_internal::is_same<T, signed char>::value ||
+      __hip_internal::is_same<T, unsigned char>::value || __hip_internal::is_same<T, short>::value ||
+      __hip_internal::is_same<T, unsigned short>::value;
 };
 
 template <typename T, unsigned int rank>

@@ -2022,3 +2022,6 @@ contract:
   Contract_LibraryFile_HipLibraryGetManaged_UnknownSymbol_IsRejected:
     <<: *level_0
     tags: [library_file, P0]
+  Contract_VectorTypesChar_HipCharVectorTypes_SignedCharMembers_PreserveLayout:
+    <<: *level_0
+    tags: [vector_types_char, P0]

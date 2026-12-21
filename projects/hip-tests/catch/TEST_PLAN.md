@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 662 | 662 | 0 |
-| **total** | **662** | **662** | **0** |
+| `contract` | 664 | 664 | 0 |
+| **total** | **664** | **664** | **0** |
 
 ## Tier: `contract`
 
@@ -1259,6 +1259,12 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_Transfer_HipMemcpy_HostToDeviceToHost_RoundTripsBytes` | hipMemcpy | bytes copied host-to-device then device-to-host round-trip unchanged |
 | `Contract_Transfer_HipMemcpy_InvalidDirection_ReturnsInvalidMemcpyDirection` | hipMemcpy | an invalid memcpy kind is rejected with hipErrorInvalidMemcpyDirection |
 | `Contract_Transfer_HipMemcpy_ZeroBytes_Succeeds` | hipMemcpy | a zero-byte copy succeeds and leaves the destination unmodified |
+
+### `vector_types_char` (1 case)
+
+| Case | API | Asserts |
+|---|---|---|
+| `Contract_VectorTypesChar_HipCharVectorTypes_SignedCharMembers_PreserveLayout` | char1-char4 | member type is signed char and the CUDA layout (size/alignment) is preserved |
 
 ### `vmm` (5 cases)
 
