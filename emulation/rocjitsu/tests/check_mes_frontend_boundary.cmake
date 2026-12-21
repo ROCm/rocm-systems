@@ -40,6 +40,8 @@ set(QUEUE_FRONTEND_SOURCES
     lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/gfx1250/mes_registers.h
     lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/mes_block_model.h
     lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/mes_block_model.cpp
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/sdma_user_queue_block_model.h
+    lib/rocjitsu/src/rocjitsu/vm/amdgpu/pci/sdma_user_queue_block_model.cpp
 )
 foreach(SOURCE_FILE IN LISTS QUEUE_FRONTEND_SOURCES)
     file(READ "${ROCJITSU_SOURCE_DIR}/${SOURCE_FILE}" SOURCE_CONTENT)

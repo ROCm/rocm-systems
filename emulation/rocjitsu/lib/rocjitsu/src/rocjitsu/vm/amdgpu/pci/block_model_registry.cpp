@@ -12,6 +12,7 @@
 #include "rocjitsu/vm/amdgpu/pci/memory_hub_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/nbif_hdp_block_model.h"
 #include "rocjitsu/vm/amdgpu/pci/sdma_block_model.h"
+#include "rocjitsu/vm/amdgpu/pci/sdma_user_queue_block_model.h"
 
 #include "util/log.h"
 
@@ -107,6 +108,16 @@ const BlockModelBinding kBlockModels[] = {
      [](const PciBlockProfile &target, const IpBlock &block, const GpuPciDeviceSpec &,
         IpRegisterWindow registers) -> std::unique_ptr<IpBlockModel> {
        return InterruptBlockModel::create(block, target.interrupts, std::move(registers));
+     },
+     false},
+    {IpHardwareId::Sdma0,
+     [](const PciBlockProfile &target, const IpBlock &block, const GpuPciDeviceSpec &,
+        IpRegisterWindow registers) -> std::unique_ptr<IpBlockModel> {
+       if (target.sdma.version.matches(block) && target.sdma.direct_user_queues) {
+         return std::make_unique<SdmaUserQueueBlockModel>(std::move(registers),
+                                                          *target.sdma.direct_user_queues);
+       }
+       return nullptr;
      },
      false},
     {IpHardwareId::Sdma0,

@@ -244,6 +244,22 @@ including when the cursor store faults after an unavailable retry.
 KFD and PCI/MES only adapt queue creation, producer notifications, interrupts,
 and reset into `GpuQueueRegistry`. MES may supply the initial device cursor captured
 from an MQD. KFD supplies the zero cursor it establishes during queue creation.
+Direct KFD SDMA reloads a saved MQD cursor on eviction. If a root
+`COND_EXE` has already evaluated its predicate, the disabled RLC reports the
+cursor past the evaluated command and saves the remaining skip. The memory
+RPTR advances once the producer publishes the entire extent. A newly created
+MQD starts at byte zero even if its producer published work before activation.
+
+A fault fetching the first root packet leaves the device cursor at zero.
+Reprogramming retries that fetch because it preceded every packet effect.
+If the first command faults during decoding or execution, the disabled RLC
+reports the number of root bytes it consumed. The memory RPTR still records
+the last retirement. KFD restores the device cursor from the MQD even when
+it cannot read the user write pointer. This keeps execution and writeback
+faults terminal across eviction and lets a fresh MQD reuse the same ring
+with work already queued. A failed or partially committed copy cannot
+release its following completion fence.
+
 A legacy or restored queue without an explicit device cursor initializes from
 its published read pointer. These front ends must not duplicate scheduling,
 ring fetch, packet decoding, retry, or cursor-publication state. The command
