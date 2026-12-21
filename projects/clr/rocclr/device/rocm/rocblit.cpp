@@ -1869,6 +1869,10 @@ bool KernelBlitManager::copyImageToBufferKernel(
 
   // Execute the blit
   address parameters = captureArguments(kernels_[blitType]);
+  if (dstMemory.isHostMemDirectAccess()) {
+    // Publish plain stores to host memory with a system-scope release
+    gpu().addSystemScope();
+  }
   result = gpu().submitKernelInternal(ndrange, *kernels_[blitType], parameters, nullptr);
   releaseArguments(parameters);
 
@@ -2317,6 +2321,10 @@ bool KernelBlitManager::copyBufferRect(device::Memory& srcMemory, device::Memory
 
   // Execute the blit
   address parameters = captureArguments(kernels_[blitType]);
+  if (dstMemory.isHostMemDirectAccess()) {
+    // Publish plain stores to host memory with a system-scope release
+    gpu().addSystemScope();
+  }
   result = gpu().submitKernelInternal(ndrange, *kernels_[blitType], parameters, nullptr);
   releaseArguments(parameters);
 
@@ -2883,6 +2891,10 @@ bool KernelBlitManager::fillBuffer1D(device::Memory& memory, const void* pattern
   size_t globalWorkOffset[3] = {0, 0, 0};
   amd::NDRangeContainer ndrange(1, globalWorkOffset, &globalWorkSize, &localWorkSize);
   address parameters = captureArguments(kernels_[kFillType]);
+  if (memory.isHostMemDirectAccess()) {
+    // Publish plain stores to host memory with a system-scope release
+    gpu().addSystemScope();
+  }
   result = gpu().submitKernelInternal(ndrange, *kernels_[kFillType], parameters, nullptr);
   releaseArguments(parameters);
   synchronize();
@@ -2978,6 +2990,10 @@ bool KernelBlitManager::fillBuffer2D(device::Memory& memory, const void* pattern
 
     // Execute the blit
     address parameters = captureArguments(kernels_[fillType]);
+    if (memory.isHostMemDirectAccess()) {
+      // Publish plain stores to host memory with a system-scope release
+      gpu().addSystemScope();
+    }
     result = gpu().submitKernelInternal(ndrange, *kernels_[fillType], parameters, nullptr);
     releaseArguments(parameters);
   }
@@ -3012,6 +3028,10 @@ bool KernelBlitManager::fillBufferRect(device::Memory& memory, const void* patte
 
   amd::NDRangeContainer ndrange(3, globalWorkOffset, globalWorkSize, localWorkSize);
   address parameters = captureArguments(kernels_[kFillType]);
+  if (memory.isHostMemDirectAccess()) {
+    // Publish plain stores to host memory with a system-scope release
+    gpu().addSystemScope();
+  }
   const bool result =
       gpu().submitKernelInternal(ndrange, *kernels_[kFillType], parameters, nullptr);
   releaseArguments(parameters);
@@ -3034,7 +3054,7 @@ bool KernelBlitManager::shaderCopyBuffer(address dst, address src, const amd::Co
                                          const amd::Coord3D& srcOrigin, const amd::Coord3D& sizeIn,
                                          bool entire, const uint32_t blitWg,
                                          amd::CopyMetadata copyMetadata, bool attachSignal,
-                                         bool localCopy) const {
+                                         bool localCopy, bool systemScopeStores) const {
   constexpr uint32_t kBlitType = BlitCopyBuffer;
   constexpr uint32_t kMaxAlignment = 2 * sizeof(uint64_t);
   amd::Coord3D size(sizeIn[0]);
@@ -3077,6 +3097,9 @@ bool KernelBlitManager::shaderCopyBuffer(address dst, address src, const amd::Co
   if (localCopy && (copy_mode == aligned_size) && aligned &&
       (size[0] >= kPipelinedPasses * globalWorkSize)) {
     copy_mode = CopyPipelined;
+  }
+  if (systemScopeStores) {
+    copy_mode = aligned ? CopySystemScope16 : CopySystemScope4;
   }
 
   // Program kernels arguments for the blit operation
@@ -3121,7 +3144,8 @@ struct CopyBufferBatchDescriptor {
   uint64_t source_address;
   uint64_t destination_address;
   uint64_t aligned_element_count;
-  uint32_t aligned_element_size;
+  uint16_t aligned_element_size;
+  uint16_t system_scope;
   uint32_t trailing_byte_count;
 };
 
@@ -3186,11 +3210,17 @@ bool KernelBlitManager::ShaderCopyBufferBatch(
         destination_device_memory->virtualAddress() + copy_operation.dstOffset);
     const bool source_svm_atomics =
         (source_device_memory->owner()->getMemFlags() & CL_MEM_SVM_ATOMICS) != 0;
+    // A host destination takes system-scope stores or a system-scope release, as in copyBuffer
+    const bool host_destination = destination_device_memory->isHostMemDirectAccess();
+    const bool system_scope_stores =
+        host_destination && (copy_operation.size <= kSystemScopeStoreMaxSize);
     const bool needs_system_scope =
-        !source_svm_atomics && source_device_memory->isHostMemDirectAccess();
+        (!source_svm_atomics && source_device_memory->isHostMemDirectAccess()) ||
+        (host_destination && !system_scope_stores);
 
     raw_copy_operations.push_back({source_address, destination_address, copy_operation.size,
-                                   copy_operation.metadata, needs_system_scope, false});
+                                   copy_operation.metadata, needs_system_scope, false,
+                                   system_scope_stores});
   }
 
   return ShaderCopyBufferBatchRaw(raw_copy_operations);
@@ -3242,13 +3272,14 @@ bool KernelBlitManager::ShaderCopyBufferBatchRaw(
       attach_signal |= copy_operation.attach_signal || !copy_operation.metadata.isAsync_;
       const bool addresses_aligned =
           ((source_address % kMaxAlignment) == 0) && ((destination_address % kMaxAlignment) == 0);
-      const uint32_t aligned_element_size = (addresses_aligned) ? kMaxAlignment : sizeof(uint32_t);
+      const uint16_t aligned_element_size = (addresses_aligned) ? kMaxAlignment : sizeof(uint32_t);
       const uint64_t aligned_element_count = copy_operation.size / aligned_element_size;
       const uint32_t trailing_byte_count = copy_operation.size % aligned_element_size;
       max_aligned_element_count = std::max(max_aligned_element_count, aligned_element_count);
 
       descriptors[descriptor_index] = {source_address, destination_address, aligned_element_count,
-                                       aligned_element_size, trailing_byte_count};
+                                       aligned_element_size, copy_operation.system_scope_stores,
+                                       trailing_byte_count};
     }
 
     const uint32_t max_workgroups_per_copy = std::max<uint32_t>(
@@ -3745,13 +3776,14 @@ bool KernelBlitManager::copyBuffer(device::Memory& srcMemory, device::Memory& ds
       // Check CL_MEM_SVM_ATOMICS flag to see if we used system_coarse_segment_
       auto memFlags = srcMemory.owner()->getMemFlags();
       bool srcSvmAtomics = (memFlags & CL_MEM_SVM_ATOMICS) != 0;
-      if ((!srcSvmAtomics && srcMemory.isHostMemDirectAccess()) || (!copyMetadata.isAsync_)) {
-        // Flush caches for coherency as the MTYPE of the src buffer is
-        // non-coherent(ie read it again from memory).
-        // For device to device copy(intra device), we dont need a flush.
-        // If the source is host memory and the copy is blocking(aka memory need
-        // to be coherent), then add system scope. For non blocking rely on the release
-        // scope issued by synchronization packet.
+      // An agent-scope release can leave plain stores in a single-L2 GPU's cache, so a host
+      // destination takes system-scope stores or, for a large copy, a system-scope release.
+      const bool hostDestination = dstMemory.isHostMemDirectAccess();
+      const bool systemScopeStores = hostDestination && (sizeIn[0] <= kSystemScopeStoreMaxSize);
+      if ((!srcSvmAtomics && srcMemory.isHostMemDirectAccess()) || (!copyMetadata.isAsync_) ||
+          (hostDestination && !systemScopeStores)) {
+        // A coarse-grained host source may have stale lines in the GPU caches. A blocking copy
+        // and a host destination without system-scope stores need the release.
         gpu().addSystemScope();
       }
       const uint64_t localAgent = dev().getBackendDevice().handle;
@@ -3762,7 +3794,7 @@ bool KernelBlitManager::copyBuffer(device::Memory& srcMemory, device::Memory& ds
       result = shaderCopyBuffer(reinterpret_cast<address>(dstMemory.virtualAddress()),
                                 reinterpret_cast<address>(srcMemory.virtualAddress()), dstOrigin,
                                 srcOrigin, sizeIn, entire, blitWg, copyMetadata,
-                                !copyMetadata.isAsync_, localCopy);
+                                !copyMetadata.isAsync_, localCopy, systemScopeStores);
     }
   }
 
