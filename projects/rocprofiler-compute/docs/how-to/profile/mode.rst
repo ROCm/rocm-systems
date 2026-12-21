@@ -932,10 +932,11 @@ it, use ``--list-operators user`` or ``--operator 'user:PATTERN'``.
      compiling, they try several candidate kernels to pick the fastest.
    * Those candidate kernels differ between application replays, which also
      causes a "Pass marker mismatch" error.
-   * The first application replay can launch extra kernels. Later
-     replays can launch a fixed subset of the kernels from that first
-     replay. That pattern can come from a cold compilation cache.
-     Running the workload once before you profile it may help.
+   * The first application replay can launch extra kernels.
+   * Later replays can launch a fixed subset of the kernels from that first
+     replay.
+   * That pattern can come from a cold compilation cache.
+   * Running the workload once before you profile it may help.
    * For JAX, first turn on the
      `persistent compilation cache
      <https://docs.jax.dev/en/latest/persistent_compilation_cache.html>`_.

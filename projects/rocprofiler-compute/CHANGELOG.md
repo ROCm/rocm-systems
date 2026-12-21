@@ -48,6 +48,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Analyze warns when a workload comes from a different ROCm Compute Profiler version. Analyzing such a workload is not supported.
 
+* Analyze's Pass marker mismatch error now suggests workarounds and describes the mismatch clearly.
+
 ### Removed
 
 * Removed the PC Sampling block (`-b 21` and `-b pc_sampling`). `--pc-sampling` alone turns on PC sampling, and analyze shows the PC sampling table after the other blocks.

@@ -108,10 +108,8 @@ compilation cache is warm. See ML API trace in
 
 If application replays record different operator markers, analyze stops
 with a "Pass marker mismatch" error. Profile with `--iteration-multiplexing`
-so counters are collected in one run. The first replay can launch extra
-kernels. Later replays can launch a fixed subset of the kernels from that
-first replay. That pattern can come from a cold compilation cache. Running
-the workload once before you profile it may help. See ML API trace in
+so counters are collected in one run. Extra first-replay kernels are the
+run-once case above. See ML API trace in
 [profile mode](../../docs/how-to/profile/mode.rst).
 
 Several frameworks combine, as in `--trace-ml-api torch triton`. User-defined ROCTx regions

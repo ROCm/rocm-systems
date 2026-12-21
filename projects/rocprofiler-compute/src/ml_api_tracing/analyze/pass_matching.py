@@ -300,7 +300,7 @@ def _check_kernel_names_match_across_passes(
                 f"\nThe first pass has {first_kernel_count} {first_word}.\n"
                 f"The other {len(kernel_name_sets) - 1} passes each have "
                 f"{later_kernel_count} {later_word}.\n"
-                "This looks like a warmup run.\n"
+                "That pattern can come from a cold compilation cache.\n"
                 "To use multi-pass profiling, run the workload once before "
                 "you profile it.\n"
                 "You can also profile with --iteration-multiplexing."
