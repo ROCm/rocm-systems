@@ -193,6 +193,9 @@ virtualMemoryManagement:
     tags: [multigpu]
   Unit_hipMemSetAccess_PeerEnableKeepsVmmAccess:
     <<: *level_default
+    disabled:
+      targets: [amd_windows, amd_wsl]
+      reason: "AIRUNTIME-2744 - multi-GPU VMM tests are disabled on amd_windows and amd_wsl, as for Unit_hipMemSetAccess_MultDevSetGet; not validated there."
     tags: [multigpu]
   Unit_hipMemSetAccess_EntireVMMRangeSetGet:
     <<: *level_default

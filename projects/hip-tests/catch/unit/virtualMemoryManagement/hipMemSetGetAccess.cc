@@ -1619,15 +1619,46 @@ HIP_TEST_CASE(Unit_hipMemSetAccessHost_devicealloc) {
   HIP_CHECK(hipMemAddressFree(addr, mapSize));
   HIP_CHECK(hipMemRelease(handle));
 }
+namespace {
+// Maps one granularity-sized VMM chunk on |owner| with access for |owner| only.
+void* MapOwnerOnlyVmmChunk(hipDevice_t owner, size_t* size) {
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = owner;
+  HIP_CHECK(hipMemGetAllocationGranularity(size, &prop, hipMemAllocationGranularityMinimum));
+  REQUIRE(*size > 0);
+  hipMemGenericAllocationHandle_t handle;
+  HIP_CHECK(hipMemCreate(&handle, *size, &prop, 0));
+  void* ptr = nullptr;
+  HIP_CHECK(hipMemAddressReserve(&ptr, *size, 0, 0, 0));
+  HIP_CHECK(hipMemMap(ptr, *size, 0, handle, 0));
+  HIP_CHECK(hipMemRelease(handle));
+  hipMemAccessDesc desc{};
+  desc.location.type = hipMemLocationTypeDevice;
+  desc.location.id = owner;
+  desc.flags = hipMemAccessFlagsProtReadWrite;
+  HIP_CHECK(hipMemSetAccess(ptr, *size, &desc, 1));
+  return ptr;
+}
+}  // namespace
+
 /**
  * Test Description
  * ------------------------
- *    - Enabling peer access must not change the access of an existing VMM range.
+ *    - Enabling peer access must not change the access of a VMM range.
  * Map a VMM chunk on device 1 and grant access to device 1 only with hipMemSetAccess().
  * Then make device 0 enable peer access to device 1. hipMemGetAccess() for device 0 must
  * still return hipMemAccessFlagsProtNone, because VMM access is changed only by
  * hipMemSetAccess() (the same contract as cuMemGetAccess after cuCtxEnablePeerAccess).
- * An explicit hipMemSetAccess() for device 0 must still work afterwards.
+ * A second chunk mapped while peer access is enabled must also report ProtNone, so the
+ * result does not depend on call order. An explicit hipMemSetAccess() for device 0 must
+ * still work afterwards.
+ * The runtime re-grants only allocations made while device 1 had no peer enabled, and only when
+ * a peer is first enabled. So if peer access from device 0 to device 1 is already enabled, the
+ * test disables it before mapping and restores it at the end. If another device already has
+ * peer access to device 1, the test cannot reach that path; ctest runs each test in a fresh
+ * process, where no peer is enabled.
  * ------------------------
  *    - unit/virtualMemoryManagement/hipMemSetGetAccess.cc
  * Test requirements
@@ -1651,58 +1682,63 @@ HIP_TEST_CASE(Unit_hipMemSetAccess_PeerEnableKeepsVmmAccess) {
     HIP_SKIP_TEST("Requires peer access from GPU 0 to GPU 1");
     return;
   }
-
-  HIP_CHECK(hipSetDevice(1));
-  hipMemAllocationProp prop{};
-  prop.type = hipMemAllocationTypePinned;
-  prop.location.type = hipMemLocationTypeDevice;
-  prop.location.id = owner;
-  size_t granularity = 0;
-  HIP_CHECK(
-      hipMemGetAllocationGranularity(&granularity, &prop, hipMemAllocationGranularityMinimum));
-  REQUIRE(granularity > 0);
-  const size_t size_mem = granularity;
-  hipMemGenericAllocationHandle_t handle;
-  HIP_CHECK(hipMemCreate(&handle, size_mem, &prop, 0));
-  void* ptr = nullptr;
-  HIP_CHECK(hipMemAddressReserve(&ptr, size_mem, 0, 0, 0));
-  HIP_CHECK(hipMemMap(ptr, size_mem, 0, handle, 0));
-  HIP_CHECK(hipMemRelease(handle));
-  hipMemAccessDesc desc{};
-  desc.location.type = hipMemLocationTypeDevice;
-  desc.location.id = owner;
-  desc.flags = hipMemAccessFlagsProtReadWrite;
-  HIP_CHECK(hipMemSetAccess(ptr, size_mem, &desc, 1));
-
+  // Restores the current device and the original peer access state on every exit path,
+  // including a failed REQUIRE.
+  struct Restore {
+    int device = 0;
+    bool was_enabled = false;
+    bool enabled = false;
+    ~Restore() {
+      if (enabled != was_enabled && hipSetDevice(0) == hipSuccess) {
+        (void)(was_enabled ? hipDeviceEnablePeerAccess(1, 0) : hipDeviceDisablePeerAccess(1));
+      }
+      (void)hipSetDevice(device);
+    }
+  } restore;
+  HIP_CHECK(hipGetDevice(&restore.device));
+  HIP_CHECK(hipSetDevice(0));
+  if (hipDeviceDisablePeerAccess(1) == hipSuccess) {
+    restore.was_enabled = true;
+  }
+  (void)hipGetLastError();  // hipErrorPeerAccessNotEnabled when it was not enabled
   hipMemLocation peer_loc{};
   peer_loc.type = hipMemLocationTypeDevice;
   peer_loc.id = peer;
   unsigned long long flags = 0;  // NOLINT
+
+  HIP_CHECK(hipSetDevice(1));
+  size_t size_mem = 0;
+  void* ptr = MapOwnerOnlyVmmChunk(owner, &size_mem);
   HIP_CHECK(hipMemGetAccess(&flags, &peer_loc, ptr));
   REQUIRE(flags == hipMemAccessFlagsProtNone);
 
   // Device 0 asks for access to device 1's memory. This must not grant device 0
   // access to device 1's VMM ranges.
   HIP_CHECK(hipSetDevice(0));
-  const hipError_t enable = hipDeviceEnablePeerAccess(1, 0);
-  REQUIRE((enable == hipSuccess || enable == hipErrorPeerAccessAlreadyEnabled));
+  HIP_CHECK(hipDeviceEnablePeerAccess(1, 0));
+  restore.enabled = true;
   HIP_CHECK(hipDeviceSynchronize());
-
-  flags = 0;
   HIP_CHECK(hipMemGetAccess(&flags, &peer_loc, ptr));
   REQUIRE(flags == hipMemAccessFlagsProtNone);
 
+  // A chunk mapped after peer access was enabled must also be ProtNone for device 0.
+  HIP_CHECK(hipSetDevice(1));
+  size_t size_late = 0;
+  void* late = MapOwnerOnlyVmmChunk(owner, &size_late);
+  HIP_CHECK(hipMemGetAccess(&flags, &peer_loc, late));
+  REQUIRE(flags == hipMemAccessFlagsProtNone);
+  HIP_CHECK(hipMemUnmap(late, size_late));
+  HIP_CHECK(hipMemAddressFree(late, size_late));
+
   // Explicit grant still works.
+  hipMemAccessDesc desc{};
+  desc.location.type = hipMemLocationTypeDevice;
   desc.location.id = peer;
+  desc.flags = hipMemAccessFlagsProtReadWrite;
   HIP_CHECK(hipMemSetAccess(ptr, size_mem, &desc, 1));
-  flags = 0;
   HIP_CHECK(hipMemGetAccess(&flags, &peer_loc, ptr));
   REQUIRE(flags == hipMemAccessFlagsProtReadWrite);
 
-  if (enable == hipSuccess) {
-    HIP_CHECK(hipDeviceDisablePeerAccess(1));
-  }
-  HIP_CHECK(hipSetDevice(1));
   HIP_CHECK(hipMemUnmap(ptr, size_mem));
   HIP_CHECK(hipMemAddressFree(ptr, size_mem));
 }
