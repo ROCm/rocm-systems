@@ -4,6 +4,7 @@ Integration tests for the artifact splitter.
 These tests simulate real artifact splitting scenarios with mock data.
 """
 
+import hashlib
 import shutil
 import struct
 from argparse import Namespace
@@ -22,7 +23,6 @@ from rocm_kpack.artifact_splitter import (
 from bundle_test_utils import make_ccob, make_fatbin
 from elf_test_utils import patch_hip_fatbin_size
 from rocm_kpack.artifact_utils import read_artifact_manifest, write_artifact_manifest
-from rocm_kpack.ccob_parser import extract_code_objects_from_fatbin
 from rocm_kpack.coff.kpack_transform import HIPF_MAGIC as COFF_HIPF_MAGIC
 from rocm_kpack.coff.kpack_transform import HIPK_MAGIC as COFF_HIPK_MAGIC
 from rocm_kpack.coff.kpack_transform import WRAPPER_SIZE as COFF_WRAPPER_SIZE
@@ -39,6 +39,19 @@ from rocm_kpack.kpack import PackedKernelArchive
 from rocm_kpack.kpack_transform import kpack_offload_binary, read_kpack_ref_marker
 from rocm_kpack.tools.split_artifacts import batch_split, parse_artifact_name
 from rocm_kpack.tools.verify_artifacts import ArtifactVerifier
+
+# The gfx1100 code object inside
+# test_assets/bundled_binaries/linux/cov5/libtest_kernel_single.so.
+#
+# Pinned rather than re-extracted with this package, so that a regression in
+# bundle parsing cannot move the expectation along with the result. The extent
+# is corroborated by the payload itself: it is an ELF64 whose own section
+# header table ends at byte 7472, matching the length the bundle descriptors
+# declare, so the boundary is agreed on by two independent sources.
+EXPECTED_GFX1100_SIZE = 7472
+EXPECTED_GFX1100_SHA256 = (
+    "e6f38180ee56393936f5549ab9b8328ec7c596ceff08274c57ffdd9e86d44f19"
+)
 
 
 @pytest.mark.parametrize(
@@ -426,11 +439,6 @@ class TestArtifactSplitterIntegration:
             test_assets_dir / "bundled_binaries/linux/cov5/libtest_kernel_single.so"
         )
         original_fatbin = ElfSurgery.read_section(pristine, ".hip_fatbin")
-        expected_gfx1100 = next(
-            obj.data
-            for obj in extract_code_objects_from_fatbin(original_fatbin)
-            if obj.target == "hipv4-amdgcn-amd-amdhsa--gfx1100"
-        )
         compressed = make_ccob(original_fatbin)
         source = patch_hip_fatbin_size(
             pristine,
@@ -463,9 +471,14 @@ class TestArtifactSplitterIntegration:
             / "test_lib_gfx1100.kpack"
         )
         archive = PackedKernelArchive.read(kpack_file)
+        packed_gfx1100 = archive.get_kernel(f"{prefix}/lib/libtest.so#0", "gfx1100")
+        assert packed_gfx1100[:4] == b"\x7fELF", "packed kernel must be a code object"
         assert (
-            archive.get_kernel(f"{prefix}/lib/libtest.so#0", "gfx1100")
-            == expected_gfx1100
+            len(packed_gfx1100),
+            hashlib.sha256(packed_gfx1100).hexdigest(),
+        ) == (
+            EXPECTED_GFX1100_SIZE,
+            EXPECTED_GFX1100_SHA256,
         ), "split must preserve the real gfx1100 code object byte-for-byte"
 
         # Second pass over the already-split generic artifact must not raise.

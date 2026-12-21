@@ -11,6 +11,7 @@ from rocm_kpack.ccob_parser import (
     CCOBHeader,
     UncompressedBundle,
     decompress_ccob,
+    extract_all_code_objects,
     extract_code_objects_from_fatbin,
     list_ccob_targets,
     parse_ccob_file,
@@ -287,6 +288,44 @@ def test_payload_magic_is_not_a_bundle_boundary(
     assert [obj.bundle_index for obj in objects] == [0, 1]
 
 
+def test_parse_ccob_file_keeps_every_bundle_in_the_envelope(tmp_path: Path):
+    """The public file entry point must hand back the whole decompressed buffer.
+
+    `parse_ccob_file()` returns one UncompressedBundle, but callers go on to
+    run extract_all_code_objects() over its `.data` to reach every bundle in
+    the envelope. Enumeration trims `.data` to a single bundle's extent, so
+    routing the public path through that trim silently reduced this chain to
+    the first bundle only. Pin the whole chain, payloads and indices both.
+    """
+    payloads = {
+        "gfx900": b"first kernel payload",
+        "gfx1030": b"second kernel payload",
+        "gfx1100": b"third kernel payload",
+    }
+    envelope = tmp_path / "three_bundles.ccob"
+    envelope.write_bytes(
+        make_ccob(
+            b"".join(
+                make_uncompressed_bundle(
+                    [
+                        ("host-x86_64-unknown-linux-gnu", b""),
+                        (f"hipv4-amdgcn-amd-amdhsa--{arch}", payload),
+                    ]
+                )
+                for arch, payload in payloads.items()
+            )
+        )
+    )
+
+    objects = extract_all_code_objects(parse_ccob_file(envelope).data)
+
+    assert [obj.target for obj in objects] == [
+        f"hipv4-amdgcn-amd-amdhsa--{arch}" for arch in payloads
+    ]
+    assert [obj.data for obj in objects] == list(payloads.values())
+    assert [obj.bundle_index for obj in objects] == [0, 1, 2]
+
+
 def test_concatenated_bundles_ignore_nested_bundle():
     """The uncompressed-only entry point also skips complete payloads."""
     payload = make_uncompressed_bundle([("nested", b"nested payload")])
@@ -319,6 +358,44 @@ def test_uncompressed_bundle_rejects_truncated_payload(parse):
 
     with pytest.raises(ValueError, match="Entry 0"):
         parse(bundle[:-1])
+
+
+def _truncate_payload(bundle: bytes) -> bytes:
+    return bundle[:-1]
+
+
+def _overlap_descriptors(bundle: bytes) -> bytes:
+    corrupted = bytearray(bundle)
+    struct.pack_into("<Q", corrupted, 32, 0)
+    return bytes(corrupted)
+
+
+@pytest.mark.parametrize("parse", [parse_fatbin_data, extract_code_objects_from_fatbin])
+@pytest.mark.parametrize(
+    "corrupt, match",
+    [
+        (_truncate_payload, "Entry 0 payload truncated"),
+        (_overlap_descriptors, "Entry 0 payload overlaps"),
+    ],
+    ids=["truncated-payload", "descriptor-overlap"],
+)
+def test_malformed_bundle_after_valid_one_in_ccob_raises(parse, corrupt, match):
+    """A bad bundle behind a good one in one envelope must not be skipped.
+
+    Enumeration used to swallow ValueError and continue, so a malformed
+    trailing bundle silently vanished and the caller got a short, plausible
+    result instead of an error. Put the damage after a bundle that parses
+    cleanly, so reaching it requires the walk to have advanced correctly.
+    """
+    good = make_uncompressed_bundle([("hipv4-amdgcn-amd-amdhsa--gfx1100", b"good")])
+    bad = corrupt(
+        make_uncompressed_bundle([("hipv4-amdgcn-amd-amdhsa--gfx1030", b"bad!")])
+    )
+
+    assert len(parse(make_ccob(good))) == 1, "the good bundle alone must parse"
+
+    with pytest.raises(ValueError, match=match):
+        parse(make_ccob(good + bad))
 
 
 def test_uncompressed_boundary_uses_all_entries():
