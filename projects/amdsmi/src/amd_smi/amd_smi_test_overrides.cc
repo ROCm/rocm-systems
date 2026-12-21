@@ -12,6 +12,7 @@ namespace {
 std::string g_sysfs_drm_root = "/sys/class/drm";
 std::string g_app_tmp_dir = "/tmp";
 std::string g_kfd_nodes_path_root = "/sys/class/kfd/kfd/topology/nodes";
+std::string g_kfd_device_path = "/dev/kfd";
 std::string g_proc_root = "/proc";
 }  // namespace
 
@@ -29,6 +30,10 @@ AMDSMI_TEST_HOOK void SetKfdNodesPathRoot(const std::string& root) { g_kfd_nodes
 const std::string& AppTmpDir() { return g_app_tmp_dir; }
 
 AMDSMI_TEST_HOOK void SetAppTmpDir(const std::string& dir) { g_app_tmp_dir = dir; }
+
+const std::string& KfdDevicePath() { return g_kfd_device_path; }
+
+AMDSMI_TEST_HOOK void SetKfdDevicePath(const std::string& path) { g_kfd_device_path = path; }
 
 const std::string& ProcRoot() { return g_proc_root; }
 

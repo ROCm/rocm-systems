@@ -25,13 +25,22 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from common.common import cli_search_order, fake_module, find_cli_dir, stub_modules
+from common.common import (
+    cli_search_order,
+    fake_module,
+    find_cli_dir,
+    load_amdsmi_interface,
+    stub_modules,
+)
 
 _CLI_DIR = find_cli_dir(*cli_search_order(os.path.dirname(os.path.abspath(__file__))))
 LOGGER_PATH = os.path.join(_CLI_DIR, "amdsmi_logger.py") if _CLI_DIR else ""
 EVENT_PATH = os.path.join(_CLI_DIR, "subcommands", "event.py") if _CLI_DIR else ""
 
 _NO_DATA = 10
+
+# The real interface, for its event enum: event.py reads the enum at import.
+_REAL_INTERFACE = load_amdsmi_interface()
 
 
 class _FakeLibraryException(Exception):
@@ -72,7 +81,7 @@ def _fake_amdsmi_modules(event_queue, on_drain):
     amdsmi_interface = fake_module(
         "amdsmi.amdsmi_interface",
         AmdSmiEventReader=FakeEventReader,
-        AmdSmiEvtNotificationType=object,
+        AmdSmiEvtNotificationType=_REAL_INTERFACE.AmdSmiEvtNotificationType,
         amdsmi_wrapper=amdsmi_wrapper,
     )
     amdsmi_exception = fake_module(

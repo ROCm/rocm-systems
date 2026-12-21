@@ -6,7 +6,23 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ## amd_smi_lib for ROCm 10.4.0
 
+### Changed
+
+- **`amd-smi event` renames two message keys** (breaking).  
+  - Scripts that read these keys in JSON or CSV output, or in the message text from `amdsmi_get_gpu_event_notification()`, must be updated:
+    - `MIGRATE_START` and `MIGRATE_END`: `nd` is now `ns`.
+    - `PAGE_FAULT_END`: `migrate_udpate` is now `migrate_update`.
+
 ### Resolved Issues
+
+- **Fixed `amdsmi_get_gpu_event_notification()` reporting wrong values for several event types**.  
+  - Event messages now match what the kernel sends:
+    - `QUEUE_EVICTION` and `QUEUE_RESTORE` report their real `pid` and `node`, and `QUEUE_EVICTION` its trigger.
+    - Migrate, page fault and unmap events report full 64-bit addresses and sizes, in hex.
+    - `MIGRATE_END` reports a negative `error_code`.
+    - Task names and reset causes are shown in full, spaces included, so `Web Content` is no longer reported as `Web`.
+    - `PROCESS_START` and `PROCESS_END` keep the `PID` when the task name is empty, instead of reporting `PID:UNKNOWN`.
+    - A field an older kernel does not send, such as `error_code` in `MIGRATE_END`, reads `N/A`.
 
 - **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
   - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.

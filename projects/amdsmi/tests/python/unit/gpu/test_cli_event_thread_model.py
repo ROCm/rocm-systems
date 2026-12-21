@@ -38,12 +38,23 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
-from common.common import cli_search_order, fake_module, find_cli_dir, load_cli_module, stub_modules
+from common.common import (
+    Common,
+    cli_search_order,
+    fake_module,
+    find_cli_dir,
+    load_amdsmi_interface,
+    load_cli_module,
+    stub_modules,
+)
 
 _CLI_DIR = find_cli_dir(*cli_search_order(os.path.dirname(os.path.abspath(__file__))))
 EVENT_PATH = os.path.join(_CLI_DIR, "subcommands", "event.py") if _CLI_DIR else None
 
 _NO_DATA = 996
+
+# The real interface, for its event enum and wrapper: event.py reads the enum at import.
+_REAL_INTERFACE = load_amdsmi_interface()
 
 
 class _FakeLibraryException(Exception):
@@ -67,7 +78,7 @@ def _build_fake_amdsmi():
     interface = fake_module(
         "amdsmi.amdsmi_interface",
         AmdSmiEventReader=None,  # set per-test
-        AmdSmiEvtNotificationType=object(),
+        AmdSmiEvtNotificationType=_REAL_INTERFACE.AmdSmiEvtNotificationType,
         amdsmi_wrapper=types.SimpleNamespace(AMDSMI_STATUS_NO_DATA=_NO_DATA),
     )
     exception = fake_module("amdsmi.amdsmi_exception", AmdSmiLibraryException=_FakeLibraryException)
@@ -281,6 +292,93 @@ class TestEventThreadMessageParsing(unittest.TestCase):
         self.assertEqual(values["event"], "VMFAULT")
         self.assertEqual(values["message"], {"process_id": "1234", "client_id": "UTCL2"})
         self.assertEqual(commands.logger.print_calls, 1)
+
+    def _parsed_message(self, message):
+        commands = self._make_commands()
+        batch = [
+            {
+                "timestamp": 1,
+                "processor_handle": "handle-0",
+                "event": "PROCESS_START",
+                "message": message,
+            }
+        ]
+
+        class _Listener:
+            def read(self, timeout):
+                commands.stop = True
+                return batch
+
+            def stop(self):
+                pass
+
+        commands._event_thread(commands, [_Listener()])
+        return commands.logger.calls[0][1]["message"]
+
+    def test_spaces_inside_a_value_stay_in_the_value(self):
+        Common.for_unit_tests().print_func_name("")
+        cases = {
+            "PID: 6699  task name: myapp": {"PID": "6699", "task name": "myapp"},
+            "PID: 6699  task name: ": {"PID": "6699", "task name": ""},
+            "PID: 6699  task name:  lead": {"PID": "6699", "task name": " lead"},
+            "PID: 6699  task name:   lead": {"PID": "6699", "task name": "  lead"},
+            "PID: 6699  task name: my  app": {"PID": "6699", "task name": "my  app"},
+            "PID: 6699  task name: a  b: c": {"PID": "6699", "task name": "a  b: c"},
+            "PID: 6699  task name: foo  ": {"PID": "6699", "task name": "foo  "},
+            "PID: 12345  task: Web Content": {"PID": "12345", "task": "Web Content"},
+            "reset sequence number: 2  reset cause: ": {
+                "reset sequence number": "2",
+                "reset cause": "",
+            },
+        }
+        for message, expected in cases.items():
+            with self.subTest(message=message):
+                self.assertEqual(self._parsed_message(message), expected)
+
+    def test_text_without_a_label_is_dropped(self):
+        Common.for_unit_tests().print_func_name("")
+        cases = {"Unknown event received": {}, "PID: 1  stray": {"PID": "1"}}
+        for message, expected in cases.items():
+            with self.subTest(message=message):
+                self.assertEqual(self._parsed_message(message), expected)
+
+    def test_every_event_type_has_a_free_text_entry(self):
+        Common.for_unit_tests().print_func_name("")
+        event_types = set(_REAL_INTERFACE.AmdSmiEvtNotificationType)
+        entries = set(self.event_module._EVENT_FREE_TEXT_LABELS)
+        self.assertEqual(
+            entries,
+            event_types,
+            "Add each event type to _EVENT_FREE_TEXT_LABELS in event.py with the label of its "
+            "free-text field, or None when it has none.",
+        )
+
+    # The library's events come from amdsmi_wrapper.py, which tools/update_wrapper.sh generates
+    # from amdsmi.h (see README.md). An event added to amdsmi.h reaches this test only once the
+    # wrapper is regenerated.
+    def test_every_library_event_type_is_in_the_python_enum(self):
+        Common.for_unit_tests().print_func_name("")
+        prefix = "AMDSMI_EVT_NOTIF_"
+        aliases = {prefix + "FIRST", prefix + "LAST"}
+        library = {
+            name[len(prefix) :]
+            for name in vars(_REAL_INTERFACE.amdsmi_wrapper)
+            if name.startswith(prefix) and name not in aliases
+        }
+        python = {member.name for member in _REAL_INTERFACE.AmdSmiEvtNotificationType}
+        self.assertEqual(
+            python,
+            library,
+            "Add each AMDSMI_EVT_NOTIF_* event in amdsmi.h to AmdSmiEvtNotificationType in "
+            "amdsmi_interface.py; AmdSmiEventReader.read() drops any event that is not in it.",
+        )
+
+    def test_free_text_labels_are_the_ones_the_library_reports(self):
+        # Keep in step with KFD_EVENT_FMT__FreeTextLabelsAreTheOnesTheCliKnows in kfd_event_formats_test.cc.
+        Common.for_unit_tests().print_func_name("")
+        self.assertEqual(
+            set(self.event_module._FREE_TEXT_LABELS), {"task name", "task", "reset cause"}
+        )
 
     def test_no_data_status_is_silently_ignored(self):
         commands = self._make_commands()
