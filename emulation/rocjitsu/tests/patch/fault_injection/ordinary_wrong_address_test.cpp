@@ -178,6 +178,24 @@ TEST_P(FaultOrdinaryWrongAddress, ExactSelectionUsesQualifiedOrdinalAndPristineI
       found.value(), {.exact = selected.value(), .ordinal = std::numeric_limits<size_t>::max()},
       error);
   ASSERT_TRUE(exact.succeeded()) << error.message;
+  const FaultMutationContext foreign(image);
+  constexpr uint32_t invalid_delta = 2;
+  EXPECT_TRUE(apply_ordinary_wrong_address(source, exact.value(), invalid_delta, error).failed());
+  EXPECT_EQ(error.code, FaultMutationErrorCode::InvalidParameters);
+  EXPECT_EQ(error.offset, second_qualified_offset);
+  EXPECT_EQ(error.message,
+            "ordinary byte delta must be positive, four-byte aligned, and at most 0x7fffff");
+  EXPECT_TRUE(apply_ordinary_wrong_address(foreign, exact.value(), invalid_delta, error).failed());
+  EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
+  EXPECT_EQ(error.offset, 0u);
+  EXPECT_EQ(error.message, "selection belongs to another or expired ordinary acquire source");
+  EXPECT_TRUE(apply_ordinary_wrong_address(source, OrdinaryAcquireSelection{}, invalid_delta, error)
+                  .failed());
+  EXPECT_EQ(error.code, FaultMutationErrorCode::BadIdentity);
+  EXPECT_EQ(error.offset, 0u);
+  EXPECT_EQ(error.message, "selection belongs to another or expired ordinary acquire source");
+  EXPECT_TRUE(std::ranges::equal(foreign.image(), image));
+
   std::vector<uint8_t> first;
   for (uint32_t delta : {4u, 8u}) {
     const FailureOr<OrdinaryWrongAddressResult> mutant =

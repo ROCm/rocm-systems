@@ -10,12 +10,14 @@
 #include "rocjitsu/isa/instruction_snapshot.h"
 #include "rocjitsu/vm/plugins/kernel_dispatch_info.h"
 #include "rocjitsu/vm/plugins/race_detector/core/event_registry.h"
+#include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
 #include "rocjitsu/vm/plugins/race_detector/core/race_detector.h"
 #include "rocjitsu/vm/plugins/race_detector/core/types.h"
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
 #include "rocjitsu/vm/plugins/register_hazard_observation.h"
 #include "rocjitsu/vm/plugins/workgroup_trace.h"
 
+#include <atomic>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
@@ -129,6 +131,8 @@ struct RaceWavefrontState : WavefrontState {
       int bytes;
       uint8_t atomic_bytes;
     };
+    /// The FLAT instruction whose LDS lanes are pending.
+    const Instruction *instruction = nullptr;
     EventId event;
     MemoryOrderClass order;
     bool reads;
@@ -138,6 +142,12 @@ struct RaceWavefrontState : WavefrontState {
     bool acquires_barrier_cells = false;
     std::vector<Lane> lanes;
     IntervalSet intervals;
+    /// For the LDS flush check: the pending store or atomic, the first flush
+    /// its wave issued after that access, and the flush's instruction, which
+    /// identifies the flush if its issue is cancelled.
+    std::optional<InstructionSnapshot> flush_writer;
+    EventId flush_after;
+    const Instruction *flush_after_instruction = nullptr;
   };
   std::optional<MixedLdsAccess> mixed_lds;
 
@@ -155,7 +165,8 @@ class RaceDetectorPlugin : public ExecutionPlugin,
 public:
   RaceDetectorPlugin();
   /// @param config_json Plugin JSON with an optional integer trace_context in
-  ///        [2, kTraceHistorySize] and boolean lds_waw (default false).
+  ///        [2, kTraceHistorySize] and booleans lds_waw and lds_flush (both default
+  ///        to false). Checking for missing flushes on loads into LDS requires both.
   ///        trace selects a dispatch and workgroup, with optional event filters.
   ///        Null or empty uses the defaults.
   /// Returns failure with a diagnostic for malformed configuration.
@@ -256,6 +267,10 @@ private:
     std::string kernel_symbol{kUnknownKernelIdentity};
     std::set<uint64_t> lds_pcs;
     std::set<RegisterSite> register_sites;
+    /// (copy PC, writer PC) of reported MISSING_FLUSH blocks.
+    std::set<std::pair<uint64_t, uint64_t>> missing_flush_sites;
+    /// The kernel's entry address, or 0 when unknown.
+    uint64_t entry_pc = 0;
   };
 
   RaceWavefrontState *get_state(const amdgpu::Wavefront &wf) {
@@ -279,6 +294,15 @@ private:
   std::unordered_map<uint32_t, DispatchReports> dispatch_reports_;
   uint64_t reports_emitted_ = 0;
   uint64_t observations_suppressed_ = 0;
+
+  /// Check gfx1250 copies for a missing LDS flush; set by the "lds_flush" option.
+  bool lds_flush_ = false;
+  /// Set once a workgroup enables the check; only CDNA 5 workgroups do.
+  std::atomic<bool> lds_flush_checked_ = false;
+  uint64_t missing_flush_reports_ = 0;
+  /// Report the earlier writes that need a flush before `instruction`, a copy of `bytes`.
+  void check_lds_flush(const amdgpu::Wavefront &wf, const InstructionSnapshot &instruction,
+                       const IntervalSet &bytes);
 };
 
 } // namespace rocjitsu::plugins::race_detector

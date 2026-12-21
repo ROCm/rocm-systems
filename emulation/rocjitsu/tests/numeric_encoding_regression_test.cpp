@@ -932,14 +932,19 @@ TEST_P(Rdna2NumericEncoding, TernaryIntegerSelectionHonorsHighHalf) {
   check({0xd7527804U, 0x040a0300U}, 0x0003beefU);
 }
 
-TEST_P(Rdna2NumericEncoding, ClampsUnsignedHalfwordProductsAndDifferences) {
+TEST_P(Rdna2NumericEncoding, ClampWrapsUnsignedHalfwordProductsAndSaturatesDifferences) {
   put(0, 0xffff);
   put(1, 32);
   check({0xd7050004, 0x02020300}, 0xdeadffe0); // v_mul_lo_u16
-  check({0xd7058004, 0x02020300}, 0xdeadffff); // v_mul_lo_u16 clamp
+  check({0xd7058004, 0x02020300}, 0xdeadffe0); // v_mul_lo_u16 clamp
+  put(0, 0x8000ffff);
+  put(1, 0x00030020);
+  check({0xcc01c004, 0x18020300}, 0x8000ffe0); // v_pk_mul_lo_u16 clamp
   put(0, 0x7fffffff);
   put(1, 0x08070605);
   check({0xcc0bc004, 0x1a020300}, 0x77f8f9fa); // v_pk_sub_u16 clamp
+  put(0, 0x00010001);
+  check({0xcc0bc004, 0x1a020300}, 0);
 }
 
 TEST_P(Rdna2NumericEncoding, LegacyFmaAndSdwaRounding) {
@@ -1315,6 +1320,64 @@ TEST_P(OlderAccumulatingIntegerDotRegression, DotcWrapsTheOldDestination) {
           ? cdna2::build_vop2(cdna2::kVDot4cI32I8Vop2, {.src0 = 256, .vsrc1 = 1, .vdst = 4})
           : rdna2::build_vop2(rdna2::kVDot4cI32I8Vop2, {.src0 = 256, .vsrc1 = 1, .vdst = 4});
   check({words[0], 0}, 0x8000ffff, 0x7fffffff);
+}
+
+using Gfx10ValuSources = NumericEncodingRegression;
+
+INSTANTIATE_TEST_SUITE_P(Gfx10, Gfx10ValuSources,
+                         testing::Values(rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2));
+
+TEST_P(Gfx10ValuSources, StrictRdna1RejectsNondeterministicNullBeforeWriting) {
+  using amdgpu::ArithmeticSemantics;
+  for (auto policy : {ArithmeticSemantics::BitExactBestEffort, ArithmeticSemantics::BitExactStrict,
+                      ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    wave_->halt();
+    cu_->restore_arithmetic_policy({policy});
+    wave_ = cu_->dispatch_wf(0, 0, 106, 256, 64);
+    ASSERT_NE(wave_, nullptr);
+    const bool reject = GetParam() == rocjitsu::IsaFamily::Rdna1 &&
+                        policy != ArithmeticSemantics::BitExactBestEffort;
+    constexpr std::array<std::array<uint32_t, 2>, 3> moves = {{
+        {0x7e08027d, 0},          // v_mov_b32_e32 v4, null
+        {0xd5810004, 0x0000007d}, // v_mov_b32_e64 v4, null
+        {0x7e0802f9, 0x0086067d}, // v_mov_b32_sdwa v4, null
+    }};
+    for (auto words : moves) {
+      SCOPED_TRACE(words[0]);
+      const auto decoded = decoder_->decode_window(words);
+      ASSERT_TRUE(decoded.succeeded());
+      wave_->set_exec(0);
+      put(4, 0xdeadbeef);
+      wave_->set_trapsts(0x42);
+      ASSERT_TRUE(cu_->execute_instruction(decoded.value().get(), *wave_).succeeded());
+      wave_->set_exec(1ULL << 63);
+      EXPECT_EQ(cu_->execute_instruction(decoded.value().get(), *wave_).failed(), reject);
+      if (reject) {
+        EXPECT_EQ(wave_->instruction_execution_error(),
+                  amdgpu::InstructionExecutionError::UnsupportedOperandValue);
+      }
+      EXPECT_EQ(cu_->read_vgpr(wave_->vgpr_alloc().base + 4, 63), reject ? 0xdeadbeefu : 0u);
+      EXPECT_EQ(cu_->read_vgpr(wave_->vgpr_alloc().base + 4, 0), 0xdeadbeefu);
+      EXPECT_EQ(wave_->trapsts(), 0x42u);
+    }
+    // Inline zero, literal 125 and the unbiased SDWA VGPR 125 are valid.
+    check({0x7e080280, 0}, 0);
+    check({0x7e0802ff, 125}, 125);
+    put(125, 0x1234);
+    check({0x7e0802f9, 0x0006067d}, 0x1234);
+    // WRITELANE consumes its input even with an empty EXEC mask.
+    wave_->set_exec(0);
+    auto write = decoder_->decode_window(std::array{0xd7610004u, 0x0001027du});
+    ASSERT_TRUE(write.succeeded());
+    EXPECT_EQ(cu_->execute_instruction(write.value().get(), *wave_).failed(), reject);
+    EXPECT_EQ(cu_->read_vgpr(wave_->vgpr_alloc().base + 4, 1), reject ? 0xdeadbeefu : 0u);
+    const std::array<uint32_t, 1> scalar = {0xbe90037d}; // s_mov_b32 s16, null
+    auto decoded = decoder_->decode_window(scalar);
+    ASSERT_TRUE(decoded.succeeded());
+    cu_->write_sgpr(wave_->sgpr_alloc().base + 16, 0xbad);
+    ASSERT_TRUE(cu_->execute_instruction(decoded.value().get(), *wave_).succeeded());
+    EXPECT_EQ(cu_->read_sgpr(wave_->sgpr_alloc().base + 16), 0u);
+  }
 }
 
 using Gfx10HalfArithmetic = NumericEncodingRegression;
