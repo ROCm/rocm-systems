@@ -183,6 +183,23 @@ class UncompressedBundle:
         Clear `trim` only when `bundle_offset` is 0 and the caller owns the
         whole buffer, since entry offsets are relative to the bundle, not to
         `data`; a `trim=False` bundle must therefore never be used to advance.
+
+        `available_size` deliberately spans the rest of the input rather than
+        this bundle, because nothing in the format marks where a bundle ends:
+        there is no terminator, no trailing magic, no length outside the entry
+        descriptors and no checksum (upstream's `WriteBundleEnd()` emits
+        nothing). The descriptors are the only boundary information there is.
+
+        The consequence for a truncated bundle is that its stale descriptors
+        declare an extent reaching into the next bundle, which is then skipped.
+        That is only partly detectable. While the swallowed bundle still
+        extends past the corrupted extent it can be found and the true boundary
+        recovered, but once it fits entirely inside that extent it stands in
+        exactly the same relation to this bundle as a code object that happens
+        to contain a bundle image -- which `parse_concatenated_bundles` must
+        step over. The two are then indistinguishable, so no check is added
+        here; callers parsing untrusted or possibly damaged input should
+        validate the bundle count they expect.
         """
         available_size = len(data) - bundle_offset
         if available_size < 32:
@@ -432,6 +449,18 @@ UNCOMPRESSED_BUNDLE_MAGIC = b"__CLANG_OFFLOAD_BUNDLE__"
 
 def parse_concatenated_bundles(data: bytes) -> list[UncompressedBundle]:
     """Parse all concatenated uncompressed bundles in data.
+
+    Each bundle's extent comes from its own entry descriptors, so a complete
+    bundle embedded in a code-object payload is stepped over rather than
+    reported as a sibling.
+
+    Known limitation, corrupted input only: a bundle's extent is validated
+    against the rest of the input, not against its own real end, because the
+    format gives no way to know that end independently. If a bundle is
+    truncated, its descriptors keep declaring the pre-truncation extent, which
+    then reaches into the following bundle. That bundle is skipped and the
+    `bundle_index` of everything after it shifts down by one. The condition is
+    not detected here; see `_parse_at` for why it is not generally detectable.
 
     Args:
         data: Raw fatbin data containing one or more concatenated bundles
