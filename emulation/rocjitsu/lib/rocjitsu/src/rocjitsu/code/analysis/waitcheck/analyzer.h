@@ -908,6 +908,7 @@ private:
                             std::span<const size_t> consumers);
   bool prove_tensor_drain(uint64_t consumer, std::optional<uint64_t> producer) const;
   std::unordered_map<uint64_t, bool> tensor_drain_cache_;
+  static void update_path_scalar_results(PathMasks &masks, const CfgInstructionView &view);
   void update_path_masks(PathMasks &masks, const CfgInstructionView &view,
                          const ScalarConstraints &facts, bool track_exec_source,
                          bool writes_only_sgpr, bool track_saved_exec, bool track_rdna1_ds_result,

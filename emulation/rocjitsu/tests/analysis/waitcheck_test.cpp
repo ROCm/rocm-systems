@@ -8782,6 +8782,176 @@ TEST(WaitcheckTest, SplitCounterTargetsRestoreRepeatedTestAfterCallWithKmcntZero
   }
 }
 
+TEST(WaitcheckTest, PostCallPendingScalarLoadKeepsRepeatedTestHazard) {
+  // Even after a post-call scalar drain restores correlation, a newer pending
+  // scalar load into s6 can still change s6 between the two comparisons (with
+  // or without a scalar drain between them). The same hazard arises when a
+  // resolved callee drains and then issues a scalar load into s6 before
+  // returning.
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna4;
+  constexpr uint32_t kSLoadS6FromS10 = 0xc0020185u; // s_load_dword s6, s[10:11], 0
+  enum class Mode { CallerLoadNoWaitBetween, CallerLoadWaitBetween, CalleeDrainsThenLoads };
+  for (const auto &[mode_name, mode] :
+       {std::pair{"caller-load-no-wait-between", Mode::CallerLoadNoWaitBetween},
+        std::pair{"caller-load-wait-between", Mode::CallerLoadWaitBetween},
+        std::pair{"callee-drains-then-loads", Mode::CalleeDrainsThenLoads}}) {
+    SCOPED_TRACE(mode_name);
+    std::vector<uint32_t> program{
+        build_s_getpc_b64(8, arch).value(),
+        build_s_add_u32(8, 8, 255, arch).value(),
+        0, // Literal: distance from the s_add_u32 to the callee.
+        build_s_addc_u32(9, 9, 128, arch).value(),
+        build_s_swappc_b64(30, 8, arch).value(),
+    };
+    if (mode != Mode::CalleeDrainsThenLoads) {
+      program.push_back(0xbf8cc07fu); // s_waitcnt lgkmcnt(0)
+      program.insert(program.end(), {kSLoadS6FromS10, 0u});
+    }
+    program.push_back(0xbf068106u); // s_cmp_eq_u32 s6, 1
+    program.push_back(0xbf850002u); // s_cbranch_scc1 +2
+    // buffer_load_dwordx4 v[4:7], v2, s[16:19], 0 offen
+    program.insert(program.end(), {0xe05c1000u, 0x80040402u});
+    if (mode != Mode::CallerLoadNoWaitBetween) {
+      program.push_back(0xbf8cc07fu); // s_waitcnt lgkmcnt(0)
+    }
+    program.push_back(0xbf068106u); // s_cmp_eq_u32 s6, 1
+    program.push_back(0xbf850001u); // s_cbranch_scc1 +1
+    program.push_back(0xbf8c0f70u); // s_waitcnt vmcnt(0)
+    program.push_back(0x7e080280u); // v_mov_b32 v4, 0
+    program.push_back(build_s_endpgm(arch).value());
+    program[2] = static_cast<uint32_t>(program.size() * 4 - 4);
+    if (mode == Mode::CalleeDrainsThenLoads) {
+      program.push_back(0xbf8cc07fu); // s_waitcnt lgkmcnt(0)
+      program.insert(program.end(), {kSLoadS6FromS10, 0u});
+    }
+    program.push_back(build_sop1_encoding(arch, 0x1d, 0, 30).value()); // s_setpc_b64 s[30:31]
+    const auto image = waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX950);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const auto report = analyze_waitcnts(object, arch);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    const bool has_v4_overwrite =
+        std::ranges::any_of(report.diagnostics, [](const WaitcheckDiagnostic &diag) {
+          return diag.counter == WaitCounterKind::Load && diag.access == WaitcheckAccessKind::Def &&
+                 diag.reg == RegisterRef{RegClass::VGPR, 4, 1};
+        });
+    EXPECT_TRUE(has_v4_overwrite) << diagnostic_summary(report);
+  }
+}
+
+TEST(WaitcheckTest, Gfx1250PostCallPendingScalarLoadKeepsRepeatedTestHazard) {
+  // Split-counter targets must also reject repeated tests while a newer
+  // scalar load into s6 is pending, whether issued after s_wait_kmcnt 0 in
+  // the caller or after s_wait_kmcnt 0 inside a resolved callee.
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna5;
+  for (const bool callee_loads : {false, true}) {
+    SCOPED_TRACE(callee_loads ? "callee-drains-then-loads" : "caller-load-wait-between");
+    std::vector<uint32_t> program{
+        build_s_call_b64(30, 0, arch).value(),
+    };
+    if (!callee_loads) {
+      append_inst(program, sopp(71, 0));      // s_wait_kmcnt 0
+      append_inst(program, s_load_b32(6, 5)); // s_load_b32 s6, s[10:11], 0
+    }
+    append_inst(program, s_cmp_eq_u32(6, 129)); // s_cmp_eq_u32 s6, 1
+    append_inst(program, sopp(34, 3));          // s_cbranch_scc1 +3
+    append_inst(program, global_load_b32(4));   // global_load_b32 v4, v[8:9], s[0:1]
+    append_inst(program, sopp(71, 0));          // s_wait_kmcnt 0
+    append_inst(program, s_cmp_eq_u32(6, 129)); // s_cmp_eq_u32 s6, 1
+    append_inst(program, sopp(34, 1));          // s_cbranch_scc1 +1
+    append_inst(program, sopp(64, 0));          // s_wait_loadcnt 0
+    append_inst(program, v_mov_b32(2, 4));      // v_mov_b32 v2, v4
+    append_inst(program, s_endpgm());
+    program[0] = build_s_call_b64(30, static_cast<int>(program.size()) - 1, arch).value();
+    if (callee_loads) {
+      append_inst(program, sopp(71, 0));      // s_wait_kmcnt 0
+      append_inst(program, s_load_b32(6, 5)); // s_load_b32 s6, s[10:11], 0
+    }
+    program.push_back(build_sop1_encoding(arch, 0x48, 0, 30).value()); // s_set_pc_i64 s[30:31]
+    const auto image =
+        waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX1250, true);
+    const AmdGpuCodeObject object(image.data(), image.size());
+    const auto report = analyze_waitcnts(object, arch);
+    ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+    const bool has_v4_use =
+        std::ranges::any_of(report.diagnostics, [](const WaitcheckDiagnostic &diag) {
+          return diag.counter == WaitCounterKind::Load && diag.access == WaitcheckAccessKind::Use &&
+                 diag.reg == RegisterRef{RegClass::VGPR, 4, 1};
+        });
+    EXPECT_TRUE(has_v4_use) << diagnostic_summary(report);
+  }
+}
+
+TEST(WaitcheckTest, Gfx950UnresolvedCallClearsPreCallScalarConstraints) {
+  // An unresolved call between the two tests can overwrite s6 before the
+  // post-call scalar wait. Clearing pre-call scalar constraints at the call
+  // keeps the real v4 overwrite hazard even when EXEC masks are not tracked.
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna4;
+  std::vector<uint32_t> program{
+      0xbf068106u, // s_cmp_eq_u32 s6, 1
+      0xbf850002u, // s_cbranch_scc1 +2
+      0xe05c1000u, // buffer_load_dwordx4 v[4:7], v2, s[16:19], 0 offen
+      0x80040402u,
+      build_s_swappc_b64(30, 8, arch).value(), // unresolved callee may write s6
+      0xbf8cc07fu,                             // s_waitcnt lgkmcnt(0)
+      0xbf068106u,                             // s_cmp_eq_u32 s6, 1
+      0xbf850001u,                             // s_cbranch_scc1 +1
+      0xbf8c0f70u,                             // s_waitcnt vmcnt(0)
+      0x7e080280u,                             // v_mov_b32 v4, 0
+      build_s_endpgm(arch).value(),
+  };
+  const auto image = waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX950);
+  const AmdGpuCodeObject object(image.data(), image.size());
+  const auto report = analyze_waitcnts(object, arch);
+  ASSERT_TRUE(report.supported) << report.analysis_error;
+  EXPECT_FALSE(report.complete);
+  const bool has_v4_overwrite =
+      std::ranges::any_of(report.diagnostics, [](const WaitcheckDiagnostic &diag) {
+        return diag.counter == WaitCounterKind::Load && diag.access == WaitcheckAccessKind::Def &&
+               diag.reg == RegisterRef{RegClass::VGPR, 4, 1};
+      });
+  EXPECT_TRUE(has_v4_overwrite) << diagnostic_summary(report);
+}
+
+TEST(WaitcheckTest, Gfx950UnrelatedScalarLoadsAfterCallKeepRepeatedTestProof) {
+  // Independently guarded scalar loads into unrelated registers between the
+  // repeated post-call tests must not multiply replay states or exhaust the
+  // search budget.
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna4;
+  std::vector<uint32_t> program{
+      build_s_getpc_b64(8, arch).value(),
+      build_s_add_u32(8, 8, 255, arch).value(),
+      0, // Literal: distance from the s_add_u32 to the callee.
+      build_s_addc_u32(9, 9, 128, arch).value(),
+      build_s_swappc_b64(30, 8, arch).value(),
+      0xbf8cc07fu, // s_waitcnt lgkmcnt(0)
+      0xbf068106u, // s_cmp_eq_u32 s6, 1
+      0xbf850002u, // s_cbranch_scc1 +2
+      0xe05c1000u, // buffer_load_dwordx4 v[4:7], v2, s[16:19], 0 offen
+      0x80040402u,
+  };
+  for (uint32_t i = 0; i < 18; ++i) {
+    const uint32_t guard = 20u + i;
+    const uint32_t dst = 40u + i;
+    program.push_back(0xbf068100u | guard);       // s_cmp_eq_u32 s[20+i], 1
+    program.push_back(0xbf850002u);               // s_cbranch_scc1 +2
+    program.push_back(0xc0020000u | (dst << 6u)); // s_load_dword s[40+i], s[0:1], 0
+    program.push_back(0u);
+  }
+  program.push_back(0xbf068106u); // s_cmp_eq_u32 s6, 1
+  program.push_back(0xbf850001u); // s_cbranch_scc1 +1
+  program.push_back(0xbf8c0f70u); // s_waitcnt vmcnt(0)
+  program.push_back(0x7e080280u); // v_mov_b32 v4, 0
+  program.push_back(0xbf8cc07fu); // s_waitcnt lgkmcnt(0)
+  program.push_back(build_s_endpgm(arch).value());
+  program[2] = static_cast<uint32_t>(program.size() * 4 - 4);
+  program.push_back(build_sop1_encoding(arch, 0x1d, 0, 30).value()); // s_setpc_b64 s[30:31]
+  const auto image = waitcheck_test::make_gfx_code_object(program, EF_AMDGPU_MACH_AMDGCN_GFX950);
+  const AmdGpuCodeObject object(image.data(), image.size());
+  const auto report = analyze_waitcnts(object, arch);
+  ASSERT_TRUE(report.supported && report.complete) << report.analysis_error;
+  EXPECT_TRUE(report.diagnostics.empty()) << diagnostic_summary(report);
+}
+
 TEST(WaitcheckTest, Gfx942MarksDiagnosticsWhosePathSearchReachesItsLimit) {
   // The load issues only when s4 != 1 and the drain is skipped only when
   // s4 == 1, so v4 is never overwritten while the load is pending. Proving

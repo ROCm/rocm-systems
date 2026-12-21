@@ -15,6 +15,7 @@
 #include <bit>
 #include <bitset>
 #include <charconv>
+#include <cstdint>
 #include <cstring>
 #include <functional>
 #include <initializer_list>
@@ -582,6 +583,30 @@ bool Analyzer::low_selector(const Operand *op, uint32_t selector) {
   return op && op->has_register_selector() && op->encoding_value() == static_cast<int>(selector);
 }
 
+void Analyzer::update_path_scalar_results(PathMasks &masks, const CfgInstructionView &view) {
+  // A nonzero wait can leave any unordered scalar result pending.
+  masks.scalar_pending_counters &= ~view.zero_wait_counters;
+  if (masks.scalar_pending_counters == 0) {
+    masks.scalar_pending_sgprs.clear();
+    masks.scalar_pending_exec = false;
+    masks.scalar_pending_vcc = false;
+    masks.scalar_pending_scc = false;
+    masks.scalar_pending_unknown = false;
+  }
+  masks.scalar_pending_counters |= view.issued_scalar_result_counters;
+  for (uint16_t reg : view.scalar_result_dest_sgprs) {
+    auto &pending = masks.scalar_pending_sgprs;
+    const auto pos = std::ranges::lower_bound(pending, reg);
+    if (pos == pending.end() || *pos != reg) {
+      pending.insert(pos, reg);
+    }
+  }
+  masks.scalar_pending_exec |= view.scalar_result_dest_exec;
+  masks.scalar_pending_vcc |= view.scalar_result_dest_vcc;
+  masks.scalar_pending_scc |= view.scalar_result_dest_scc;
+  masks.scalar_pending_unknown |= view.scalar_result_dest_unknown;
+}
+
 void Analyzer::update_path_masks(PathMasks &masks, const CfgInstructionView &view,
                                  const ScalarConstraints &facts, bool track_exec_source,
                                  bool writes_only_sgpr, bool track_saved_exec,
@@ -667,26 +692,7 @@ void Analyzer::update_path_masks(PathMasks &masks, const CfgInstructionView &vie
     masks.scalar_pending_unknown = true;
     return;
   }
-  masks.scalar_pending_counters &= ~view.zero_wait_counters;
-  if (masks.scalar_pending_counters == 0) {
-    masks.scalar_pending_sgprs.clear();
-    masks.scalar_pending_exec = false;
-    masks.scalar_pending_vcc = false;
-    masks.scalar_pending_scc = false;
-    masks.scalar_pending_unknown = false;
-  }
-  masks.scalar_pending_counters |= view.issued_scalar_result_counters;
-  for (uint16_t reg : view.scalar_result_dest_sgprs) {
-    auto &pending = masks.scalar_pending_sgprs;
-    const auto pos = std::ranges::lower_bound(pending, reg);
-    if (pos == pending.end() || *pos != reg) {
-      pending.insert(pos, reg);
-    }
-  }
-  masks.scalar_pending_exec |= view.scalar_result_dest_exec;
-  masks.scalar_pending_vcc |= view.scalar_result_dest_vcc;
-  masks.scalar_pending_scc |= view.scalar_result_dest_scc;
-  masks.scalar_pending_unknown |= view.scalar_result_dest_unknown;
+  update_path_scalar_results(masks, view);
   if (masks.scalar_pending_unknown || masks.scalar_pending_exec ||
       (view.invalidates_exec && !writes_only_sgpr)) {
     masks.unchanged_issue_exec = false;
@@ -1746,8 +1752,6 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
   }
   std::ranges::set_intersection(predicates_before_producer, predicates_after_producer,
                                 std::inserter(relevant_predicates, relevant_predicates.end()));
-  // Scalar memory is unordered, so a zero wait discharges its result on a
-  // particular path. Wave32 EXEC_LO and VCC_LO each describe the whole wave.
   const bool track_masks =
       requires_active_lane || weakened || track_async_issue || cyclic_guard || expert ||
       scratch_guard || pc_guard ||
@@ -1757,6 +1761,28 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
        cfg_has_exec_guards_) ||
       (!before_target && event.kind == WaitEventKind::Smem && event.counter != WaitCounterKind::X &&
        current_kernel_ && wavefront_size_ == 32 && cfg_has_mask_branches_);
+  // A comparison before a scalar load drains may observe a different value
+  // from a later comparison, even on paths that never change EXEC. Without
+  // mask tracking, a pending destination matters only if a correlated
+  // comparison or the masked or parity proof reads it. Dropping the others
+  // keeps unrelated scalar loads from multiplying the replay states.
+  std::vector<uint16_t> correlated_sgprs;
+  if (!track_masks) {
+    for (const auto &[kind, reg, value] : relevant_predicates) {
+      correlated_sgprs.push_back(reg);
+    }
+    if (masked_guard) {
+      correlated_sgprs.push_back(masked_guard->source);
+    }
+    if (parity) {
+      correlated_sgprs.push_back(parity->saved);
+      correlated_sgprs.push_back(parity->live);
+    }
+    std::ranges::sort(correlated_sgprs);
+    const auto duplicates = std::ranges::unique(correlated_sgprs);
+    correlated_sgprs.erase(duplicates.begin(), duplicates.end());
+  }
+  const bool track_scalar_results = track_masks || !correlated_sgprs.empty();
   const bool track_exec_source =
       track_masks && wavefront_size_ == 32 &&
       (partial_trans ||
@@ -1869,7 +1895,7 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
     for (size_t producer_block_index : producer_block_indices) {
       PathMasks masks;
       masks.pending_scc_write_counters = cfg_scalar_result_counters_;
-      if (track_masks) {
+      if (track_scalar_results) {
         masks.scalar_pending_counters = cfg_scalar_result_counters_;
         masks.scalar_pending_unknown = true;
       }
@@ -2031,10 +2057,17 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
                       static_cast<char>(state.parity.on_true),
                       static_cast<char>(state.parity.on_false));
       }
+      const auto flag = [](std::optional<bool> value) { return !value ? '?' : *value ? '1' : '0'; };
+      if (track_scalar_results) {
+        const auto &masks = state.masks;
+        append_fields(key, ':', masks.scalar_pending_counters);
+        for (uint16_t reg : masks.scalar_pending_sgprs) {
+          append_fields(key, ':', reg);
+        }
+        append_fields(key, ';', flag(masks.scalar_pending_exec), flag(masks.scalar_pending_vcc),
+                      flag(masks.scalar_pending_scc), flag(masks.scalar_pending_unknown));
+      }
       if (track_masks) {
-        const auto flag = [](std::optional<bool> value) {
-          return !value ? '?' : *value ? '1' : '0';
-        };
         const auto &masks = state.masks;
         append_fields(key, flag(masks.exec), flag(masks.vcc), flag(masks.scc),
                       flag(masks.vcc_is_exec), flag(masks.vcc_subset_exec),
@@ -2042,12 +2075,6 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
         for (const auto &mask : masks.intersections) {
           append_fields(key, 'i', mask.sgpr, !mask.nonzero ? '?' : *mask.nonzero ? '+' : '-');
         }
-        append_fields(key, ':', masks.scalar_pending_counters);
-        for (uint16_t reg : masks.scalar_pending_sgprs) {
-          append_fields(key, ':', reg);
-        }
-        append_fields(key, ';', flag(masks.scalar_pending_exec), flag(masks.scalar_pending_vcc),
-                      flag(masks.scalar_pending_scc), flag(masks.scalar_pending_unknown));
         if (track_saved_exec) {
           key.push_back(masks.active_exec_overlaps_vcc ? '1' : '0');
           for (const auto *facts :
@@ -2590,6 +2617,29 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
          (inst.mnemonic().starts_with("s_movrel") && !scratch_sgpr_write))) {
       return feasible_path_cache_[cache_key] = std::nullopt;
     }
+    // The masked and parity proofs treat every read of their inputs as
+    // seeing the same value. A read before a scalar load into an input
+    // returns may see an older one. Check the read itself: a drain between
+    // an AND and the comparison of its result comes too late.
+    if (masked_guard || parity) {
+      const auto proof_input = [&](uint16_t reg) {
+        return (masked_guard && reg == masked_guard->source) ||
+               (parity && (reg == parity->saved || reg == parity->live));
+      };
+      for (int i = 0; i < inst.num_src_operands(); ++i) {
+        const auto *op = inst.src_operand(i);
+        const auto ref = op ? op->to_register_ref() : std::nullopt;
+        if (!ref || ref->cls != RegClass::SGPR) {
+          continue;
+        }
+        for (uint16_t reg = ref->index; reg < ref->index + ref->width; ++reg) {
+          if (proof_input(reg) &&
+              (state.masks.scalar_pending_unknown || state.masks.has_pending_sgpr(reg))) {
+            return feasible_path_cache_[cache_key] = std::nullopt;
+          }
+        }
+      }
+    }
     std::span<const uint16_t> scalar_defs = path_scalar_defs(inst_view);
     if (scratch_sgpr_write) {
       scalar_defs = std::span{&*inst_view.scratch_relative_sgpr, 1};
@@ -2645,11 +2695,6 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
           state.constraint_id.reset();
         }
       }
-      if (unknown_path_transfer) {
-        state.constraints.clear();
-        state.scc_predicate.reset();
-        state.constraint_id.reset();
-      }
       if (pc_guard && !pending_scc_write_counters && !state.masks.scalar_pending_scc &&
           (inst.mnemonic() == "s_cselect_b32" || scc_branch)) {
         const auto guard = nonnull_pc_guards_.find(&inst);
@@ -2687,6 +2732,43 @@ std::optional<bool> Analyzer::has_cfg_path_with_event_pending(
           }
         }
       }
+    } else if (track_scalar_results) {
+      if (unknown_path_transfer) {
+        auto &masks = state.masks;
+        masks = {};
+        masks.scalar_pending_counters = cfg_scalar_result_counters_;
+        masks.scalar_pending_unknown = true;
+        state.constraint_id.reset();
+      } else if (inst_view.issued_scalar_result_counters ||
+                 (state.masks.scalar_pending_counters & inst_view.zero_wait_counters)) {
+        auto &masks = state.masks;
+        const bool had_pending = masks.scalar_pending_counters != 0;
+        update_path_scalar_results(masks, inst_view);
+        if (masks.scalar_pending_unknown) {
+          masks.scalar_pending_sgprs.clear();
+        } else {
+          std::erase_if(masks.scalar_pending_sgprs, [&](uint16_t reg) {
+            return !std::ranges::binary_search(correlated_sgprs, reg);
+          });
+        }
+        // Once no correlated register is pending, the remaining results
+        // cannot change a trusted comparison. Treat them as drained so their
+        // counters do not split the replay states.
+        if (masks.scalar_pending_sgprs.empty() && !masks.scalar_pending_unknown) {
+          masks.scalar_pending_counters = 0;
+          masks.scalar_pending_exec = false;
+          masks.scalar_pending_vcc = false;
+          masks.scalar_pending_scc = false;
+        }
+        if (had_pending || masks.scalar_pending_counters != 0) {
+          state.constraint_id.reset();
+        }
+      }
+    }
+    if (unknown_path_transfer) {
+      state.constraints.clear();
+      state.scc_predicate.reset();
+      state.constraint_id.reset();
     }
     if (state.masks.pending_scc_write_counters != pending_scc_write_counters) {
       state.masks.pending_scc_write_counters = pending_scc_write_counters;
