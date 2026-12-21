@@ -365,8 +365,8 @@ hsa_status_t KfdDriver::AllocateMemory(const core::MemoryRegion& mem_region,
     bool useSubAlloc = subAllocEnabled;
     useSubAlloc &=
         ((alloc_flags & (~core::MemoryRegion::AllocateRestrict)) == 0);
-    // System memory is sub-allocated unless HSA_ENABLE_SYSTEM_FRAGMENT_ALLOCATOR=0.
-    // When disabled every system request gets a dedicated allocation, which takes
+    // System memory is sub-allocated only with HSA_ENABLE_SYSTEM_FRAGMENT_ALLOCATOR=1.
+    // Without it every system request gets a dedicated allocation, which takes
     // the caller's flags as described below.
     useSubAlloc &= !(m_region.IsSystem() &&
                      !core::Runtime::runtime_singleton_->flag().enable_system_fragment_alloc());
