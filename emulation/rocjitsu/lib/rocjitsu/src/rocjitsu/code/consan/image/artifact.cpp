@@ -69,6 +69,47 @@ bool equal_metadata(const amdhsa::MetadataValue &first, const amdhsa::MetadataVa
   return true;
 }
 
+Result verify_selected_entry_inputs(const ImageEntryFacts &entry, uint32_t target,
+                                    const amdhsa::kernel_descriptor_t &original,
+                                    const amdhsa::kernel_descriptor_t &prepared,
+                                    util::DiagnosticEmitter diagnostic) {
+  constexpr uint32_t kWorkgroupIds = amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X |
+                                     amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Y |
+                                     amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_Z;
+  const bool gfx1250_trace =
+      target == 1250 && entry.selected && entry.selected->scope == ScopeKind::ExecutionTrace;
+  const uint32_t changed_inputs = original.compute_pgm_rsrc2 ^ prepared.compute_pgm_rsrc2;
+  const uint32_t length = kernarg_preload_length(original);
+  if (length == 0) {
+    if (gfx1250_trace && (changed_inputs & kWorkgroupIds) != 0)
+      return diagnostic.emit() << "selected trace changes the prepared workgroup ID inputs";
+    return Result::success();
+  }
+  constexpr uint32_t kProperties = amdhsa::KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR |
+                                   amdhsa::KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32;
+  constexpr uint32_t kUnsupportedInputs = amdhsa::COMPUTE_PGM_RSRC2_ENABLE_PRIVATE_SEGMENT |
+                                          amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_INFO |
+                                          amdhsa::COMPUTE_PGM_RSRC2_ENABLE_VGPR_WORKITEM_ID;
+  if (!gfx1250_trace || (original.kernel_code_properties & ~kProperties) != 0 ||
+      !has_kernarg_segment_ptr(original) || original.private_segment_fixed_size != 0 ||
+      (original.compute_pgm_rsrc2 & kUnsupportedInputs) != 0 || length % 2 != 0 || length > 30 ||
+      kernel_descriptor_user_sgpr_count(IsaFamily::Cdna5, original) != 2 + length ||
+      (uint64_t{kernarg_preload_offset(original)} + length) * sizeof(uint32_t) >
+          entry.binding.original_kernarg_bytes) {
+    return diagnostic.emit() << "selected kernarg preload source is outside the qualified protocol";
+  }
+  // Clearing hardware preload must leave all other CP inputs in their original
+  // places. The wrapper stub restores the source user words before guest code.
+  if (prepared.kernarg_preload != 0 ||
+      kernel_descriptor_user_sgpr_count(IsaFamily::Cdna5, prepared) != 2 ||
+      prepared.kernel_code_properties != original.kernel_code_properties ||
+      (changed_inputs & (kUnsupportedInputs | kWorkgroupIds)) != 0) {
+    return diagnostic.emit()
+           << "selected kernarg preload transition changes the prepared CP inputs";
+  }
+  return Result::success();
+}
+
 Result verify_descriptor_symbols(const ImageFacts &facts, std::span<const uint8_t> image,
                                  std::span<const Elf64_Shdr> sections, bool prepared,
                                  util::DiagnosticEmitter diagnostic) {
@@ -500,7 +541,18 @@ Result verify_artifact_images(const ImageFacts &facts, std::span<const uint8_t> 
     return Result::failure();
   }
   for (const ImageEntryFacts &entry : facts.entries) {
-    if (entry.disposition != EntryDisposition::Native) {
+    const EntryFacts &binding = entry.binding;
+    const std::vector<KernelDescriptorInfo>::const_iterator original_kernel = std::ranges::find(
+        original_image.value().kernels, entry.key, &KernelDescriptorInfo::descriptor_file_offset);
+    const std::vector<KernelDescriptorInfo>::const_iterator prepared_kernel =
+        std::ranges::find(prepared_image.value().kernels, binding.prepared_descriptor_offset,
+                          &KernelDescriptorInfo::descriptor_file_offset);
+    if (entry.disposition == EntryDisposition::Selected) {
+      if (verify_selected_entry_inputs(entry, facts.target, original_kernel->descriptor,
+                                       prepared_kernel->descriptor, diagnostic)
+              .failed()) {
+        return Result::failure();
+      }
       // Transfer issues may be relocated, but their original drain remains
       // in place. Qualify the saved wait against both executable images.
       for (const SiteFacts &site : entry.selected->sites) {
@@ -533,12 +585,6 @@ Result verify_artifact_images(const ImageFacts &facts, std::span<const uint8_t> 
       }
       continue;
     }
-    const EntryFacts &binding = entry.binding;
-    const std::vector<KernelDescriptorInfo>::const_iterator original_kernel = std::ranges::find(
-        original_image.value().kernels, entry.key, &KernelDescriptorInfo::descriptor_file_offset);
-    const std::vector<KernelDescriptorInfo>::const_iterator prepared_kernel =
-        std::ranges::find(prepared_image.value().kernels, binding.prepared_descriptor_offset,
-                          &KernelDescriptorInfo::descriptor_file_offset);
     amdhsa::kernel_descriptor_t first = original_kernel->descriptor;
     amdhsa::kernel_descriptor_t second = prepared_kernel->descriptor;
     first.kernel_code_entry_byte_offset = 0;
