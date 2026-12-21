@@ -1918,6 +1918,19 @@ private:
 
   friend class MemoryWaitScoreboard;
 
+  // The matrix binding resolves an encoded VGPR directly through its target.
+  // Retain the live bank and storage bounds without forwarding to a delegate.
+  std::optional<RegisterRef> encoded_matrix_source(const Operand &op) const {
+    const auto &wf = wavefront();
+    auto reg = op.decoded_vgpr();
+    auto base = op.vgpr_base_impl(wf);
+    if (!reg || !base || !cu_->owns_vgpr_range(wf, *base, reg->width)) {
+      return std::nullopt;
+    }
+    reg->index = static_cast<uint16_t>(*base - wf.vgpr_alloc().base);
+    return reg;
+  }
+
   /// Read a VCC or FLAT_SCRATCH pair as Wavefront::read_sgpr_pair() does, but
   /// inline: Wavefront::read_backed_sgpr_pair() is out of line because
   /// Wavefront cannot see ComputeUnitCore's storage.

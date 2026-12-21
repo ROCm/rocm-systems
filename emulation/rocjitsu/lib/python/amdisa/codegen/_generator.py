@@ -3342,6 +3342,12 @@ class CodeGenerator:
               init_operands();
               set_amdgpu_operation(operation(opx_), operation(opy_));
             @VOPD_ISA_DIAGNOSTICS@
+              // Both slot lists include tied accumulators and explicit condition
+              // sources. Compact condition masks use the implicit VCC register.
+              if (!(flags_ & INVALID_VOPD_OPERANDS) &&
+                  amdgpu_operation() != amdgpu::Operation::Unknown &&
+                  amdgpu_secondary_operation() != amdgpu::Operation::Unknown)
+                flags_ |= EXPLICIT_REGISTER_ACCESSES;
               mnemonic_storage_ = std::string(op_name(opx_)) + " :: " + op_name(opy_);
               mnemonic_ = mnemonic_storage_;
             }
@@ -6553,6 +6559,13 @@ class CodeGenerator:
               VWmmaScaleF32Vop3px2(const MachineInst *inst);
               void execute_impl(amdgpu::Wavefront &wf);
               void build_modifiers(std::string &out) const override;
+              amdgpu::WmmaScaleSelection scale_selection() const {
+                return {bool(scale_inst_.opsel & 1), bool(scale_inst_.opsel_hi & 1), inst_.op == 0x88};
+              }
+              void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+                Vop3p::amdgpu_register_modifiers(modifiers);
+                modifiers.wmma_scale = scale_selection();
+              }
 
               Operand vdst;
               Operand src0;
@@ -6594,7 +6607,9 @@ class CodeGenerator:
               encoding_id_ = raw_encoding_[0] >> 23;
               opcode_ = scale_inst_.op;
               size_ = 4 * sizeof(MachineInst);
-              flags_ |= MATRIX_OP;
+              // Full-wave writes are still conditional on the tuple fitting the allocation.
+              flags_ |= MATRIX_OP | IGNORES_EXEC | PREDICATED_DEF;
+              flags_ |= EXPLICIT_REGISTER_ACCESSES;
               set_amdgpu_operation(
                   cdna5_scaled_wmma_is_f4_32x16x128(inst)
                       ? (cdna5_scaled_wmma_is_scale16(inst)
@@ -6700,10 +6715,7 @@ class CodeGenerator:
                 const_acc = amdgpu::RegisterAccess(wf).read_scalar(src2);
               }
 
-              const uint32_t matrix_a_scale =
-                  (scale_inst_.opsel & 0x1u) | (((scale_inst_.opsel >> 2u) & 0x1u) << 1u);
-              const uint32_t matrix_b_scale =
-                  (scale_inst_.opsel_hi & 0x1u) | ((scale_inst_.@OPSEL_HI_2@ & 0x1u) << 1u);
+              const auto selection = scale_selection();
               const uint32_t matrix_a_scale_fmt = scale_inst_.neg & 0x3u;
               const uint32_t matrix_b_scale_fmt = scale_inst_.neg_hi & 0x3u;
               const bool scale16 = scale_inst_.op == 0x3a;
@@ -6725,7 +6737,7 @@ class CodeGenerator:
                 return scale16 ? amdgpu::RegisterAccess(wf).read_lane64(operand, lane)
                                : amdgpu::RegisterAccess(wf).read_lane(operand, lane);
               };
-              const bool wide = inst_.op == 0x88;
+              const bool wide = selection.wide;
               if ((!wide && (matrix_a_fmt > 4 || matrix_b_fmt > 4)) ||
                   (!scale0_inline_zero && matrix_a_scale_fmt == 3) ||
                   (!scale1_inline_zero && matrix_b_scale_fmt == 3))
@@ -6734,11 +6746,11 @@ class CodeGenerator:
               uint32_t scales_a[2][32] = {}, scales_b[2][32] = {};
               for (uint32_t lane = 0; lane < 32; ++lane) {
                 // Only consumed lanes are reads: unused halves must not create races.
-                if (wide || lane / 16 == (matrix_a_scale & 1)) {
+                if (selection.a_lanes() & (1u << lane)) {
                   uint64_t a = scale_word(scale_src0, lane);
                   scales_a[0][lane] = uint32_t(a); scales_a[1][lane] = uint32_t(a >> 32);
                 }
-                if (lane / 16 == (matrix_b_scale & 1)) {
+                if (selection.b_lanes() & (1u << lane)) {
                   uint64_t b = scale_word(scale_src1, lane);
                   scales_b[0][lane] = uint32_t(b); scales_b[1][lane] = uint32_t(b >> 32);
                 }
@@ -6750,8 +6762,8 @@ class CodeGenerator:
               if (inst_.neg_hi & 4) controls |= RJ_INTERNAL_ARITH_WMMA_MIXED_ABS_C;
               controls |= uint64_t(scale0_inline_zero ? 0 : matrix_a_scale_fmt) << 8;
               controls |= uint64_t(scale1_inline_zero ? 0 : matrix_b_scale_fmt) << 10;
-              controls |= uint64_t(matrix_a_scale & 1) << 12;
-              controls |= uint64_t(matrix_b_scale & 1) << 13;
+              controls |= uint64_t(selection.upper_a) << 12;
+              controls |= uint64_t(selection.upper_b) << 13;
               auto invoke = [&](uint64_t flags, uint64_t controls, uint32_t *const *d,
                                 const uint32_t *const *a, const uint32_t *const *b,
                                 const uint32_t *const *c) {
@@ -12449,6 +12461,22 @@ class CodeGenerator:
                     mfma_blocks = 0
                     if inst_sem:
                         access_conditions = []
+                        matrix_inputs = None
+                        if inst_sem.semantic_class == 'mfma':
+                            from amdisa.codegen.execute.matrix import (
+                                matrix_input_declaration,
+                            )
+
+                            matrix_inputs = matrix_input_declaration(
+                                self.isa_spec.arch_name,
+                                inst.name,
+                                wider_tied=bool(tied_destination_result_name),
+                                op_sel_hi_2=self._op_sel_hi_2_expr(inst.enc_name),
+                            )
+                            if matrix_inputs:
+                                access_conditions.append(
+                                    f'modifiers.matrix_inputs = {matrix_inputs};'
+                                )
                         if inst.name.startswith(('V_MFMA_F32_', 'V_MFMA_I32_')) and (
                             'F8F6F4' not in inst.name.replace('_', '')
                         ):
@@ -13074,6 +13102,7 @@ class CodeGenerator:
                             if (
                                 gfx10_sdwa_compare
                                 or gfx10_half_sdwa_class
+                                or matrix_inputs
                                 or self._supports_dpp_for_instruction(
                                     inst, inst_dpp_enc_name
                                 )
@@ -14838,6 +14867,23 @@ class CodeGenerator:
                                 '(inst_.cbsz != 0 && inst_.abid >= (1u << inst_.cbsz))) '
                                 'flags_ |= INVALID_MFMA_BROADCAST;'
                             )
+                    # Dense CDNA5 matrices, packed FP32 pairs and tensor
+                    # descriptors list complete register tuples. A tied input
+                    # may span more registers than its listed destination.
+                    if (
+                        self.isa_spec.arch_name == 'cdna5'
+                        and inst_sem
+                        and inst_sem.semantic_class
+                        in (
+                            'mfma',
+                            'pk_binop_f32',
+                            'tensor_load_to_lds',
+                            'tensor_store_from_lds',
+                        )
+                        and not _implicit_destination_uses
+                        and all(not o.fieldless for o in inst.operands)
+                    ):
+                        ctor_body_parts.append('flags_ |= EXPLICIT_REGISTER_ACCESSES;')
                     # These qualified execution emitters only access their
                     # OperandMap bindings, including tied operands. New opcodes
                     # in these classes inherit the complete-register contract;
@@ -14875,18 +14921,27 @@ class CodeGenerator:
                         'ds_swizzle',
                         'ds_write_addtid',
                     )
-                    # RDNA4 VGLOBAL lists the full address and data tuples
-                    # for ordinary loads and stores, including D16. Block and
-                    # transpose transfers use different register footprints.
+                    # GFX12 VGLOBAL binds the address and data tuples for
+                    # ordinary flat transfers. Restrict the mixed-register
+                    # proof to instructions with no fieldless register.
                     if (
-                        self.isa_spec.arch_name == 'rdna4'
+                        self.isa_spec.arch_name in ('rdna4', 'cdna5')
                         and enc.enc_name == 'ENC_VGLOBAL'
                         and _mem_sem
                         and _mem_sem.semantic_class in ('flat_load', 'flat_store')
                         and not _mem_sem.transpose_kind
                         and _mem_sem.num_elems <= 4
                     ):
-                        direct_memory = True
+                        direct_memory = self.isa_spec.arch_name == 'rdna4'
+                        if all(
+                            not o.fieldless
+                            or fieldless_policy(o.operand_type).role
+                            == FieldlessCategory.MEMORY_PSEUDO
+                            for o in inst.operands
+                        ):
+                            ctor_body_parts.append(
+                                'flags_ |= EXPLICIT_REGISTER_ACCESSES;'
+                            )
                     if (
                         self.isa_spec.arch_name in ('cdna2', 'rdna1', 'rdna2', 'rdna4')
                         and inst_sem
@@ -14997,6 +15052,8 @@ class CodeGenerator:
                         ctor_body_parts.append(
                             'if (inst_.tfe) flags_ |= RESERVES_UNWRITTEN_VGPR;'
                         )
+                    # Built-in decoders exclude wider tied inputs when qualifying
+                    # the listed VGPR probe. Custom handlers control their own probe.
                     if direct_registers or direct_memory:
                         ctor_body_parts.append('flags_ |= DIRECT_REGISTER_ACCESSES;')
                     if buffer_tfe_load:
@@ -15472,6 +15529,17 @@ class CodeGenerator:
                         # The native handler consumes the encoded DPP fields and original
                         # operands. Only SDWA still needs the generic source staging below.
                         native_dpp = body.native_dpp if _rj_arith_arithmetic else ''
+                        if _rj_arith_arithmetic and body.masked_ternary:
+                            assert not access_conditions
+                            mask = 'DppDestinations' if native_dpp else 'WrittenLanes'
+                            public_members.append(
+                                cgen.Line(
+                                    'void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {'
+                                    f'{inst.fmt_true_enc_name}::amdgpu_register_modifiers(modifiers);'
+                                    f'modifiers.masked_ternary = amdgpu::MaskedTernary::{mask};'
+                                    '}'
+                                )
+                            )
                         if native_dpp:
                             _supports_dpp_encoding = _supports_dpp8 = False
                         _modern_dpp_sources = False

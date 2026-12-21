@@ -141,6 +141,16 @@ void Decoder::mark_nondeterministic_valu_source(Instruction &inst, uint32_t sele
   }
 }
 
+void Decoder::qualify_matrix_registers(Instruction &inst) {
+  // A native matrix can read more words than its listed result. Withdraw
+  // the vector shortcut here so custom handlers retain their own declarations.
+  amdgpu::RegisterModifiers modifiers;
+  inst.amdgpu_register_modifiers(modifiers);
+  if (modifiers.matrix_inputs == amdgpu::MatrixInputs::WiderTied) {
+    inst.flags_ &= ~DIRECT_REGISTER_ACCESSES;
+  }
+}
+
 Result Decoder::validate_instruction_operands(const Instruction &inst,
                                               const DecodeErrorEmitter &emit_error) {
   for (int index = 0; index < inst.num_src_operands(); ++index) {

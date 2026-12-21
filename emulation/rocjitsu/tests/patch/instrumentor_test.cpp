@@ -8269,6 +8269,54 @@ TEST(InstrumentorProbePatch, AfterInstRejectsCdna5PermuteAdjacencyAtEitherAnchor
   }
 }
 
+TEST(InstrumentorProbePatch, Gfx1250CrossingScaledWmmaPreservesLiveDestination) {
+  constexpr auto arch = IsaFamily::Cdna5;
+  constexpr auto machine = EF_AMDGPU_MACH_AMDGCN_GFX1250;
+  // With 256 VGPRs, a result at v[248:263] is discarded. Even at full EXEC
+  // the store sees the value of v248 from before the matrix instruction.
+  const auto scales = cdna5::build_vop3p(0x35, {.src0 = 128, .src1 = 128, .src2 = 256});
+  const auto matrix = cdna5::build_vop3p(cdna5::kVWmmaF3232x16x128F4Vop3p,
+                                         {.vdst = 248, .src0 = 256, .src1 = 288, .src2 = 128});
+  const auto store =
+      cdna5::build_vglobal(cdna5::kGlobalStoreB32Vglobal, {.saddr = 2, .vsrc = 248, .vaddr = 22});
+  const std::vector<uint32_t> program{
+      cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 129, .vdst = 248})[0],
+      cdna5::build_sop1(cdna5::kSMovB32Sop1, {.ssrc0 = 193, .sdst = 0})[0],
+      cdna5::build_sop1(cdna5::kSMovB32Sop1, {.ssrc0 = 0, .sdst = 126})[0],
+      build_s_nop(0, arch).value(),
+      scales[0],
+      scales[1],
+      matrix[0],
+      matrix[1],
+      cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 128, .vdst = 22})[0],
+      store[0],
+      store[1],
+      build_s_endpgm(arch).value()};
+  const auto bytes = make_amdgpu_kernel_elf(program, 0, 7, machine, /*granulated_vgpr_count=*/15, 0,
+                                            false, false, false, false, /*wave32=*/true);
+  AmdGpuCodeObject guest(bytes.data(), bytes.size());
+  for (uint8_t reg : {247, 248}) {
+    const auto overwrite = cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 128, .vdst = reg});
+    const auto body = make_amdgpu_probe_elf(
+        "overwrite", {overwrite[0], build_s_setpc_b64(30, arch).value()}, machine);
+    AmdGpuCodeObject probe(body.data(), body.size());
+    Instrumentor instrumentor(guest, arch);
+    instrumentor.add_point({.anchor_offset = 12,
+                            .kind = InstrumentationKind::BeforeInst,
+                            .probe_obj = &probe,
+                            .probe_symbol = "overwrite",
+                            .probe_args = {}});
+    const auto result = instrumentor.patch();
+    if (reg == 247) {
+      EXPECT_TRUE(result.errors.empty()) << result.errors.front();
+    } else {
+      ASSERT_FALSE(result.errors.empty());
+      EXPECT_NE(result.errors.front().find("must spill live registers"), std::string::npos)
+          << result.errors.front();
+    }
+  }
+}
+
 TEST(InstrumentorProbePatch, AfterInstRejectsPendingScaledWmmaDependenciesAtScalarSites) {
   constexpr rocjitsu::IsaFamily kArch = rocjitsu::IsaFamily::Cdna5;
   const uint32_t nop = cdna5::build_sopp(cdna5::kSNopSopp)[0];

@@ -37,6 +37,7 @@ GlobalLoadU8Vglobal::GlobalLoadU8Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -75,6 +76,7 @@ GlobalLoadI8Vglobal::GlobalLoadI8Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -113,6 +115,7 @@ GlobalLoadU16Vglobal::GlobalLoadU16Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -151,6 +154,7 @@ GlobalLoadI16Vglobal::GlobalLoadI16Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -189,6 +193,7 @@ GlobalLoadB32Vglobal::GlobalLoadB32Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -227,6 +232,7 @@ GlobalLoadB64Vglobal::GlobalLoadB64Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -265,6 +271,7 @@ GlobalLoadB96Vglobal::GlobalLoadB96Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -303,6 +310,7 @@ GlobalLoadB128Vglobal::GlobalLoadB128Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   flags_ |= SIMPLE_MEMORY_RESULT;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
@@ -341,6 +349,7 @@ GlobalStoreB8Vglobal::GlobalStoreB8Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   vsrc.set_register_byte_mask(0x1);
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
@@ -379,6 +388,7 @@ GlobalStoreB16Vglobal::GlobalStoreB16Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   vsrc.set_register_byte_mask(0x3);
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
@@ -417,6 +427,7 @@ GlobalStoreB32Vglobal::GlobalStoreB32Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::STORECNT, amdgpu::MemoryCompletionClass::UNORDERED}});
@@ -454,6 +465,7 @@ GlobalStoreB64Vglobal::GlobalStoreB64Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::STORECNT, amdgpu::MemoryCompletionClass::UNORDERED}});
@@ -491,6 +503,7 @@ GlobalStoreB96Vglobal::GlobalStoreB96Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::STORECNT, amdgpu::MemoryCompletionClass::UNORDERED}});
@@ -528,6 +541,7 @@ GlobalStoreB128Vglobal::GlobalStoreB128Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
       amdgpu::WaitCounterType::STORECNT, amdgpu::MemoryCompletionClass::UNORDERED}});
@@ -565,6 +579,7 @@ GlobalLoadD16U8Vglobal::GlobalLoadD16U8Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
@@ -610,6 +625,7 @@ GlobalLoadD16I8Vglobal::GlobalLoadD16I8Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
@@ -655,6 +671,7 @@ GlobalLoadD16B16Vglobal::GlobalLoadD16B16Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
@@ -700,6 +717,7 @@ GlobalLoadD16HiU8Vglobal::GlobalLoadD16HiU8Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
@@ -745,6 +763,7 @@ GlobalLoadD16HiI8Vglobal::GlobalLoadD16HiI8Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
@@ -790,6 +809,7 @@ GlobalLoadD16HiB16Vglobal::GlobalLoadD16HiB16Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_memory_issue_info({amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LOADCNT,
                                                          amdgpu::MemoryCompletionClass::VMEM}});
@@ -835,6 +855,7 @@ GlobalStoreD16HiB8Vglobal::GlobalStoreD16HiB8Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   vsrc.set_register_byte_mask(0x4);
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
@@ -874,6 +895,7 @@ GlobalStoreD16HiB16Vglobal::GlobalStoreD16HiB16Vglobal(const MachineInst *inst)
     src_operands_[num_src_++] = &saddr;
   }
   gpumem.apply_fieldless_caps(false, false, false);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   vsrc.set_register_byte_mask(0xc);
   set_memory_issue_info({amdgpu::MemoryCounterObligation{
