@@ -3036,6 +3036,7 @@ RUNTIME_ENTRY_RET(void*, clEnqueueMapBuffer,
   amd::HostQueue* queue = as_amd(command_queue)->asHostQueue();
   if (NULL == queue) {
     *not_null(errcode_ret) = CL_INVALID_COMMAND_QUEUE;
+    return NULL;
   }
   amd::HostQueue& hostQueue = *queue;
 
@@ -3285,6 +3286,7 @@ RUNTIME_ENTRY_RET(void*, clEnqueueMapImage,
   amd::HostQueue* queue = as_amd(command_queue)->asHostQueue();
   if (NULL == queue) {
     *not_null(errcode_ret) = CL_INVALID_COMMAND_QUEUE;
+    return NULL;
   }
   amd::HostQueue& hostQueue = *queue;
 
