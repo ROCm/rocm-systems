@@ -109,10 +109,11 @@ void khrIcdOsVendorsEnumerate(void) {
             break;
           }
           // ignore a newline at the end of the file
-          if (buffer[bufferSize - 1] == '\n') buffer[bufferSize - 1] = '\0';
+          if (bufferSize > 0 && buffer[bufferSize - 1] == '\n') buffer[bufferSize - 1] = '\0';
 
-          // load the string read from the file
-          khrIcdVendorAdd(buffer);
+          // load the string read from the file; an empty name would dlopen()
+          // the main program, which may be this loader
+          if (buffer[0] != '\0') khrIcdVendorAdd(buffer);
 
           free(fileName);
           free(buffer);
