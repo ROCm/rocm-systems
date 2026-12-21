@@ -16,6 +16,7 @@ from pc_sampling.pc_sample_metrics import (
     add_sample_metrics,
 )
 from pc_sampling.pc_samples import PcSamples, WorkloadPcSamples
+from utils.logger import console_warning
 
 SOURCE_LINE_MISSING = "N/A"
 
@@ -118,6 +119,7 @@ def aggregate_pc_sampling(
     so the share of a kernel does not change when -k filters other kernels out.
     """
     workload = add_sample_metrics(workload)
+    _warn_about_lanes_beyond_wave_size(workload, sys_info)
     total_waves = sum(
         process_samples.samples["hotspot_waves"].sum()
         for process_samples in workload.processes
@@ -286,6 +288,25 @@ def aggregate_instruction_line_groups(
         })
         for position, row in zip(aggregated.index, _with_none_for_missing(aggregated))
     }
+
+
+def _warn_about_lanes_beyond_wave_size(
+    workload: WorkloadPcSamples, sys_info: Dict[str, Any]
+) -> None:
+    """Warn once when a sample has more active lanes than the wave size of the GPU."""
+    wave_size = pd.to_numeric(sys_info.get("wave_size"), errors="coerce")
+    # rocminfo reports one wave size per GPU, so a wave64 kernel on a GPU that
+    # reports 32 shows twice its true active threads.
+    if any(
+        (process_samples.samples["active_lanes"] > wave_size).any()
+        for process_samples in workload.processes
+    ):
+        console_warning(
+            "PC sampling: some samples have more active lanes than the wave size "
+            f"of {wave_size} that rocminfo reports for this GPU. Their kernels were "
+            "built for wave64, so their active_thread_percent is twice the true "
+            "value."
+        )
 
 
 def _aggregate_process(

@@ -94,6 +94,12 @@ Both are averaged over the kernel's samples. With ``stochastic`` sampling,
 ``active_thread_percent`` is a weighted average, where the weight of a sample
 is its wave occupancy. So the value shows what an average wave sees.
 
+``active_thread_percent`` divides the active lanes by the wave size that
+``rocminfo`` reports for the GPU. A kernel built for wave64 on a GPU for which
+``rocminfo`` reports a wave size of 32 shows twice its true
+``active_thread_percent``. Analyze warns once when a sample has more active
+lanes than the reported wave size.
+
 .. _pc-sampling-hotspot-hole-active:
 
 Hotspot, hole, and active
