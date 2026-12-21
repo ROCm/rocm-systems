@@ -6439,7 +6439,7 @@ Field | Description
 `mp_mode` | String of the current memory partition mode (e.g. `"NPS1"`)
 `num_numa_ranges` | Number of NUMA ranges (currently `"N/A"`)
 `numa_range` | NUMA range information (currently `"N/A"`)
-`pending_mp_mode` | String of the pending memory partition mode (e.g. `"NPS2"`), or `"UNKNOWN"` if no change is pending
+`pending_mp_mode` | String of the pending memory partition mode (e.g. `"NPS2"`), or `"NONE"` if no change is pending
 `pending_action` | String of the action required to apply `pending_mp_mode`: `"NONE"`, `"DRIVER_RELOAD"`, or `"SYSTEM_REBOOT"`
 
 Exceptions that can be thrown by `amdsmi_get_gpu_memory_partition_config` function:

@@ -176,8 +176,10 @@ class TestCliStaticPartition(unittest.TestCase):
         self.assertEqual(partition["pending_action"], "SYSTEM_REBOOT")
         self.assertEqual(partition["partition_id"], 0)
 
-    def test_no_pending_change_reports_none_not_unknown(self):
-        config = {"pending_mp_mode": "UNKNOWN", "pending_action": "NONE"}
+    def test_no_pending_change_reports_none(self):
+        # amdsmi_interface.amdsmi_get_gpu_memory_partition_config() already renames the
+        # underlying UNKNOWN enum to "NONE"; static.py just passes it through unchanged.
+        config = {"pending_mp_mode": "NONE", "pending_action": "NONE"}
         partition = self._run_partition("json", config)
         self.assertEqual(partition["pending_partition"], "NONE")
         self.assertEqual(partition["pending_action"], "NONE")

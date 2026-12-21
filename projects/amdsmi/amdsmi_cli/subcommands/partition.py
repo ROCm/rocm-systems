@@ -159,9 +159,7 @@ class PartitionCommands:
                         .replace(" ", "")
                     )
                     current_memory_partition = memory_partition_config["mp_mode"]
-                    pending_partition = memory_partition_config["pending_mp_mode"].replace(
-                        "UNKNOWN", "NONE"
-                    )
+                    pending_partition = memory_partition_config["pending_mp_mode"]
                     pending_action = memory_partition_config["pending_action"]
                 except amdsmi_exception.AmdSmiLibraryException as e:
                     logging.debug(

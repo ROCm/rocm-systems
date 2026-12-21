@@ -39,7 +39,9 @@ class TestMemoryPartitionConfigPending(unittest.TestCase):
         # memory_partition_pending_config_test.cc) -- the prefix strip here is a second,
         # independent place the same wrong value could land unnoticed.
         modes = {
-            wrapper.AMDSMI_MEMORY_PARTITION_UNKNOWN: "UNKNOWN",
+            # UNKNOWN is renamed to NONE for pending_mp_mode -- "nothing pending" should read
+            # the same way pending_action's own NONE does, not reuse the generic UNKNOWN name.
+            wrapper.AMDSMI_MEMORY_PARTITION_UNKNOWN: "NONE",
             wrapper.AMDSMI_MEMORY_PARTITION_NPS1: "NPS1",
             wrapper.AMDSMI_MEMORY_PARTITION_NPS2: "NPS2",
             wrapper.AMDSMI_MEMORY_PARTITION_NPS4: "NPS4",

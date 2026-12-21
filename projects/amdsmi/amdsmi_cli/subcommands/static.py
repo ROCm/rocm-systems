@@ -867,9 +867,7 @@ class StaticCommands:
                 memory_partition_config = amdsmi_interface.amdsmi_get_gpu_memory_partition_config(
                     args.gpu
                 )
-                pending_partition = memory_partition_config["pending_mp_mode"].replace(
-                    "UNKNOWN", "NONE"
-                )
+                pending_partition = memory_partition_config["pending_mp_mode"]
                 pending_action = memory_partition_config["pending_action"]
             except amdsmi_exception.AmdSmiLibraryException as e:
                 pending_partition = "N/A"

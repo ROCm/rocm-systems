@@ -5381,7 +5381,9 @@ def amdsmi_get_gpu_memory_partition_config(processor_handle: processor_handle_t)
         "numa_range": "N/A",
         "pending_mp_mode": amdsmi_wrapper.amdsmi_memory_partition_type_t__enumvalues[
             config.pending_mp_mode
-        ].replace("AMDSMI_MEMORY_PARTITION_", ""),
+        ]
+        .replace("AMDSMI_MEMORY_PARTITION_", "")
+        .replace("UNKNOWN", "NONE"),
         "pending_action": amdsmi_wrapper.amdsmi_memory_partition_pending_action_t__enumvalues[
             config.pending_action
         ].replace("AMDSMI_MEMORY_PARTITION_PENDING_ACTION_", ""),

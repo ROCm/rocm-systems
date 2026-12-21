@@ -185,7 +185,7 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
             return {
                 "partition_caps": ["NPS1", "NPS4"],
                 "mp_mode": current_mode,
-                "pending_mp_mode": "UNKNOWN",
+                "pending_mp_mode": "NONE",
                 "pending_action": post_set_pending_action,
             }
 
