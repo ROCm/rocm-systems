@@ -6,7 +6,15 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ## amd_smi_lib for ROCm 10.4.0
 
+### Added
+
+- **Added `amdsmi_is_gpu_apu()` to identify the integrated GPU of an APU**.  
+  - Available in C, Python, and Rust. It reports the amdgpu driver's own classification and returns `AMDSMI_STATUS_NOT_SUPPORTED`, including on WSL, rather than guessing. `amd-smi` now uses it to choose the memory pool it reports for an APU.
+
 ### Resolved Issues
+
+- **Fixed `amdsmi_get_processor_handles_by_type()` returning GPUs for unrelated processor types**.  
+  - `AMD_APU`, `NON_AMD_GPU`, and `NON_AMD_CPU` now return an empty list, and `UNKNOWN` returns `AMDSMI_STATUS_INVAL` instead of acting as a wildcard. To find APUs, request `AMD_GPU` and call `amdsmi_is_gpu_apu()` ([#8476](https://github.com/ROCm/rocm-systems/issues/8476)).
 
 - **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
   - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
