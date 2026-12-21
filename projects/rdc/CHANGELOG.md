@@ -107,6 +107,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - **RDC removes `HSA_TOOLS_LIB`, which breaks rocprofiler-sdk, once when the RDC library loads instead of at every embedded handle start.**
   - Other threads of the program that read the environment while a handle started could miss a variable. A value that the program sets after the RDC library has loaded is kept.
 
+- **Watching fields, and starting or stopping jobs and health watches, no longer wait for a read of slow fields**.
+  - With slow fields watched, such as the throttle health fields, each `rdc_field_watch()`, `rdc_field_unwatch()`, job and health call waited for the read in progress, up to several seconds.
+
 - **`rdc_diagnostic_run()` refuses a level or a configuration that it cannot run**. It returns `RDC_ST_BAD_PARAMETER` for a level other than short, medium and long, and `RDC_ST_NOT_SUPPORTED` for a custom configuration. It returned `RDC_ST_OK` and ran no test, or the short run.
 
 - **The diagnostic calls treat their configuration and progress callback the same way through rdcd as in embedded mode**. Through rdcd, they read at most `config_size` bytes of the configuration, and pass progress messages to the callback instead of printing them. A callback with a NULL cookie is called.

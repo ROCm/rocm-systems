@@ -54,12 +54,14 @@ struct JobWatchTableEntry {
   uint32_t group_id;
   std::vector<RdcFieldKey> fields;  //< store fields for faster query
   uint64_t start_order;             //< the order of the job's start
+  uint64_t reads_before = 0;        //< the reads that started before the job (reads_)
 };
 
 struct HealthWatchTableEntry {
   unsigned int components;
   rdc_field_grp_t field_group_id;
   std::vector<RdcFieldKey> fields;  //< store fields for faster query
+  uint64_t reads_before = 0;        //< the reads that started before the watch (reads_)
 };
 
 class RdcWatchTableImpl : public RdcWatchTable {
@@ -170,7 +172,9 @@ class RdcWatchTableImpl : public RdcWatchTable {
   rdc_status_t health_clear(rdc_gpu_group_t group_id);
 
   rdc_status_t rdc_notif_update_cache(rdc_evnt_notification_t* events, uint32_t num_events);
-  //!< The function will be pass as the callback for bulk fetch
+  //!< The function will be pass as the callback for bulk fetch. Takes watch_mutex_, which
+  //!< rdc_field_update_all() does not hold while it reads: a value of a field that is no longer
+  //!< watched is dropped, and a job or health watch that started during the read gets none.
   static rdc_status_t handle_fields(rdc_gpu_field_value_t* values, uint32_t num_values,
                                     void* user_data);
 
@@ -225,6 +229,13 @@ class RdcWatchTableImpl : public RdcWatchTable {
   //!< The last clean up time
   std::atomic<uint64_t> last_cleanup_time_;
   std::mutex watch_mutex_;
+
+  //!< rdc_field_update_all() runs one at a time: it reads the fields without watch_mutex_, so
+  //!< that a slow read holds up no watch, job or health call. Taken before watch_mutex_.
+  std::mutex update_mutex_;
+
+  //!< The reads that rdc_field_update_all() started. Guarded by watch_mutex_.
+  uint64_t reads_ = 0;
 
   //!< Job starts, stops and removals run one at a time, so a start's check,
   //!< its entries and their rollback do not interleave with another job call.
