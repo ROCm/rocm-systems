@@ -372,6 +372,13 @@ class Memory : public amd::RuntimeObject {
   Flags getMemFlags() const { return flags_; }
   Type getType() const { return type_; }
 
+  //! A physical allocation is keyed by its handle. Extending that key by the backing size
+  //! can make an unrelated virtual address look like an interior pointer.
+  static constexpr size_t getPointerLookupSize(Flags flags, size_t size) {
+    return (flags & ROCCLR_MEM_PHYMEM) ? sizeof(UserData::hsa_handle) : size;
+  }
+  size_t getPointerLookupSize() const { return getPointerLookupSize(flags_, size_); }
+
   const Device* getLastWriter() { return lastWriter_; }
   const HostMemoryReference* getHostMemRef() const { return &hostMemRef_; }
   void* getHostMem() const { return hostMemRef_.hostMem(); }
