@@ -5379,14 +5379,14 @@ def amdsmi_get_gpu_memory_partition_config(processor_handle: processor_handle_t)
         .replace("UNKNOWN", "N/A"),
         "num_numa_ranges": "N/A",
         "numa_range": "N/A",
-        "pending_mp_mode": amdsmi_wrapper.amdsmi_memory_partition_type_t__enumvalues[
-            config.pending_mp_mode
-        ]
+        "pending_mp_mode": amdsmi_wrapper.amdsmi_memory_partition_type_t__enumvalues.get(
+            config.pending_mp_mode, "N/A"
+        )
         .replace("AMDSMI_MEMORY_PARTITION_", "")
         .replace("UNKNOWN", "NONE"),
-        "pending_action": amdsmi_wrapper.amdsmi_memory_partition_pending_action_t__enumvalues[
-            config.pending_action
-        ].replace("AMDSMI_MEMORY_PARTITION_PENDING_ACTION_", ""),
+        "pending_action": amdsmi_wrapper.amdsmi_memory_partition_pending_action_t__enumvalues.get(
+            config.pending_action, "N/A"
+        ).replace("AMDSMI_MEMORY_PARTITION_PENDING_ACTION_", ""),
     }
     return return_dict
 

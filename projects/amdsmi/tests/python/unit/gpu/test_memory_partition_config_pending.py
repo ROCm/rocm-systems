@@ -64,3 +64,12 @@ class TestMemoryPartitionConfigPending(unittest.TestCase):
             with self.subTest(pending_action=name):
                 config = _memory_partition_config(wrapper.AMDSMI_MEMORY_PARTITION_UNKNOWN, value)
                 self.assertEqual(config["pending_action"], name)
+
+    def test_unrecognized_raw_values_report_na_instead_of_raising(self):
+        # A library newer than this Python build's wrapper could return a pending_mp_mode/
+        # pending_action value with no entry in the enumvalues dict; CLI callers only catch
+        # AmdSmiLibraryException, so a raw dict index here would surface as an unhandled
+        # KeyError instead of a reportable N/A.
+        config = _memory_partition_config(999, 999)
+        self.assertEqual(config["pending_mp_mode"], "N/A")
+        self.assertEqual(config["pending_action"], "N/A")
