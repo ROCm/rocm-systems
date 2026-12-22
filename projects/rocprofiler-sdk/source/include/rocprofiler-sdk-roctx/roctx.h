@@ -134,6 +134,56 @@ int
 roctxRangePop() ROCTX_API;
 
 /**
+ * (experimental) Start a new nested range that a profiling tool may replay.
+ *
+ * Behaves like ::roctxRangePushA, and must be stopped with ::roctxRangeReplayPop. A range-replay
+ * profiling tool can run the code between the two calls once per pass: before each extra pass,
+ * ::roctxRangeReplayPop rewinds device memory, and host memory registered with
+ * ::roctxTrackHostMemory, and execution resumes by returning from this call again. Replay is
+ * supported on x86-64 Linux; elsewhere the range runs once.
+ *
+ * A range that may be replayed must be pushed and popped in the same function. No C++ object with
+ * a non-trivial destructor may be constructed inside the range and still be alive at the pop, and
+ * local variables of the enclosing function that the range modifies must be re-initialized inside
+ * the range.
+ *
+ * @param[in] message The message associated with this range. Tools can select the ranges they
+ * replay by this message.
+ *
+ * @return Returns the level this nested range is started at (0-based). When a profiling tool
+ * replays the range, returns 0 on the initial run and the pass number (1..N-1) on each replayed
+ * pass instead.
+ */
+ROCTX_EXPERIMENTAL int
+roctxRangeReplayPush(const char* message) ROCTX_RETURNS_TWICE ROCTX_API ROCTX_NONNULL(1);
+
+/**
+ * (experimental) Stop the current range started with ::roctxRangeReplayPush.
+ *
+ * While a profiling tool replays the range, this call resumes execution at the matching
+ * ::roctxRangeReplayPush for each additional pass, and returns only after the final pass.
+ *
+ * @return Returns the level the stopped nested range was started at, or a negative value if there
+ * was no nested range active.
+ */
+ROCTX_EXPERIMENTAL int
+roctxRangeReplayPop(void) ROCTX_API;
+
+/**
+ * @brief (experimental) Register host memory that a replayed range writes so it is rewound
+ * between passes.
+ *
+ * When a profiling tool replays a range started with ::roctxRangeReplayPush, device memory is
+ * rewound automatically, while host memory is rewound only for regions registered with this
+ * function. Without a range-replay profiling tool attached, this call is a no-op.
+ *
+ * @param[in] ptr  Start of the host memory region.
+ * @param[in] size Size of the region in bytes.
+ */
+ROCTX_EXPERIMENTAL void
+roctxTrackHostMemory(void* ptr, size_t size) ROCTX_API;
+
+/**
  * @brief Starts a process range.
  *
  * Start/stop ranges can be started and stopped in different threads. Each
@@ -220,6 +270,9 @@ roctxProfilerResume(roctx_thread_id_t tid) ROCTX_API;
  * @return int A profiling tool may choose to set this value to a non-zero value to indicate a
  * failure while executing the request or lack of support
  */
+struct hsa_agent_s;
+struct ihipStream_t;
+
 int
 roctxNameOsThread(const char* name) ROCTX_API ROCTX_NONNULL(1);
 

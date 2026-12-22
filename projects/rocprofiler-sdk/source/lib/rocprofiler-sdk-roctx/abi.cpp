@@ -37,6 +37,7 @@ namespace roctx
 ROCP_SDK_ENFORCE_ABI_VERSIONING(::roctxCoreApiTable_t, 6)
 ROCP_SDK_ENFORCE_ABI_VERSIONING(::roctxControlApiTable_t, 2)
 ROCP_SDK_ENFORCE_ABI_VERSIONING(::roctxNameApiTable_t, 4)
+ROCP_SDK_ENFORCE_ABI_VERSIONING(::roctxRangeReplayApiTable_t, 3)
 
 // These ensure that function pointers are not re-ordered
 // core
@@ -54,5 +55,9 @@ ROCP_SDK_ENFORCE_ABI(::roctxNameApiTable_t, roctxNameOsThread_fn, 0);
 ROCP_SDK_ENFORCE_ABI(::roctxNameApiTable_t, roctxNameHsaAgent_fn, 1);
 ROCP_SDK_ENFORCE_ABI(::roctxNameApiTable_t, roctxNameHipDevice_fn, 2);
 ROCP_SDK_ENFORCE_ABI(::roctxNameApiTable_t, roctxNameHipStream_fn, 3);
+// range replay
+ROCP_SDK_ENFORCE_ABI(::roctxRangeReplayApiTable_t, roctxRangeReplayPush_fn, 0);
+ROCP_SDK_ENFORCE_ABI(::roctxRangeReplayApiTable_t, roctxRangeReplayPop_fn, 1);
+ROCP_SDK_ENFORCE_ABI(::roctxRangeReplayApiTable_t, roctxTrackHostMemory_fn, 2);
 }  // namespace roctx
 }  // namespace rocprofiler

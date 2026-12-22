@@ -12,6 +12,12 @@ add_library(rocprofiler-sdk-roctx::rocprofiler-sdk-roctx-shared-library ALIAS
             rocprofiler-sdk-roctx-shared-library)
 
 target_sources(rocprofiler-sdk-roctx-shared-library PRIVATE abi.cpp roctx.cpp)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES
+                                          "^(x86_64|AMD64)$")
+    target_sources(rocprofiler-sdk-roctx-shared-library PRIVATE roctx_stub.S)
+    target_compile_definitions(rocprofiler-sdk-roctx-shared-library
+                               PRIVATE ROCTX_RANGE_REPLAY_STUB=1)
+endif()
 target_include_directories(
     rocprofiler-sdk-roctx-shared-library
     INTERFACE $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/source/include>
