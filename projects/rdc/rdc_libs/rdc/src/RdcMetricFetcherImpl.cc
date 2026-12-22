@@ -28,6 +28,7 @@ THE SOFTWARE.
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -44,6 +45,42 @@ THE SOFTWARE.
 
 namespace amd {
 namespace rdc {
+
+namespace {
+struct ViolationRead {
+  amdsmi_status_t status;
+  amdsmi_violation_status_t value;
+};
+// The pass that the calling thread is in (RdcMetricFetcherImpl::begin_pass()): its fetcher, and
+// the violation status of each GPU (processor handle) that it read.
+struct Pass {
+  const RdcMetricFetcherImpl* fetcher;
+  std::map<amdsmi_processor_handle, ViolationRead> violations;
+};
+// Owned by the thread's pass; a raw pointer, so that a thread that never begins a pass needs no
+// thread-exit destructor.
+thread_local Pass* t_pass = nullptr;
+}  // namespace
+
+void RdcMetricFetcherImpl::begin_pass() {
+  Pass* old = t_pass;
+  t_pass = nullptr;
+  if (old != nullptr && old->fetcher != this) {
+    // The fetchers of two embedded RDC handles can share a thread.
+    RDC_LOG(RDC_DEBUG,
+            "Replacing another fetcher's pass on this thread: that fetcher reads each GPU's "
+            "violation status once per throttle health field until its next begin_pass().");
+  }
+  delete old;
+  t_pass = new Pass{this, {}};
+}
+
+void RdcMetricFetcherImpl::end_pass() {
+  if (t_pass != nullptr && t_pass->fetcher == this) {
+    delete t_pass;
+    t_pass = nullptr;
+  }
+}
 
 // Copies a string from AMD SMI into a field value: up to its first NUL, at most
 // RDC_MAX_STR_LENGTH - 1 bytes, then a NUL.
@@ -1167,6 +1204,7 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       }
       break;
     }
+    // In is_identity_field() too, as are the asic_info fields below.
     case RDC_FI_DEV_NAME: {
       // source values from asic_info
       amdsmi_asic_info_t asic_info = {};
@@ -1213,6 +1251,7 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       }
       break;
     }
+    // A field added here also goes in is_identity_field().
     case RDC_FI_OAM_ID:
     case RDC_FI_DEV_ID:
     case RDC_FI_REV_ID:
@@ -1509,7 +1548,20 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
     case RDC_HEALTH_GFX_CLK_LMT_TOTAL_ACC:
     case RDC_HEALTH_GFX_CLK_LMT_TOTAL_PCT: {
       amdsmi_violation_status_t violation_status = {};
-      ret = amdsmi_get_violation_status(processor_handle, &violation_status);
+      if (t_pass != nullptr && t_pass->fetcher == this) {
+        auto read = t_pass->violations.find(processor_handle);
+        if (read == t_pass->violations.end()) {
+          ViolationRead first = {};
+          first.status = amdsmi_get_violation_status(processor_handle, &first.value);
+          // Kept also if it failed: the GPU's other throttle fields then fail in this pass, rather
+          // than each read again for about 100 ms.
+          read = t_pass->violations.emplace(processor_handle, first).first;
+        }
+        ret = read->second.status;
+        violation_status = read->second.value;
+      } else {
+        ret = amdsmi_get_violation_status(processor_handle, &violation_status);
+      }
       value->status = ret;
       value->type = INTEGER;
       if (value->status == AMDSMI_STATUS_SUCCESS) {
@@ -1616,6 +1668,24 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
   return Smi2RdcError(static_cast<amdsmi_status_t>(value->status));
 }
 
+// The fields that name a GPU rather than measure it: those fetch_gpu_field_() reads from
+// amdsmi_get_gpu_asic_info() (keep the two lists the same). A partition reads them from its own
+// AMD SMI handle, as the GPU index of the same partition does.
+static bool is_identity_field(rdc_field_t field_id) {
+  switch (field_id) {
+    case RDC_FI_DEV_NAME:
+    case RDC_FI_OAM_ID:
+    case RDC_FI_DEV_ID:
+    case RDC_FI_REV_ID:
+    case RDC_FI_TARGET_GRAPHICS_VERSION:
+    case RDC_FI_NUM_OF_COMPUTE_UNITS:
+    case RDC_FI_UUID:
+      return true;
+    default:
+      return false;
+  }
+}
+
 rdc_status_t RdcMetricFetcherImpl::fetch_gpu_partition_field_(uint32_t gpu_index,
                                                               rdc_field_t field_id,
                                                               rdc_field_value* value) {
@@ -1640,6 +1710,14 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_partition_field_(uint32_t gpu_index
   // is the whole GPU.
   if (info.instance_index >= num_partitions) {
     return fail(AMDSMI_STATUS_NO_DATA);
+  }
+  if (is_identity_field(field_id)) {
+    amdsmi_processor_handle own_handle = {};
+    const amdsmi_status_t own = get_processor_handle_from_id(gpu_index, &own_handle);
+    if (own != AMDSMI_STATUS_SUCCESS) {
+      return fail(own);
+    }
+    return fetch_gpu_field_(gpu_index, field_id, value, own_handle);
   }
 
   // A partition's GFX and decoder activity come from its own partition metrics, read with its own
@@ -1815,11 +1893,8 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_partition_field_(uint32_t gpu_index
       value->type = INTEGER;
       value->status = ret;
       if (ret == AMDSMI_STATUS_SUCCESS) {
-        // Partition 0 (primary handle) reports whole-GPU total.
-        // Correct to per-partition by dividing by num_partitions.
-        if (info.instance_index == 0 && num_partitions > 1) {
-          u64 /= num_partitions;
-        }
+        // Every partition reads the total of its own AMD SMI handle, as the GPU index of the same
+        // partition does.
         value->value.l_int = static_cast<int64_t>(u64);
       }
       return ret == AMDSMI_STATUS_SUCCESS ? RDC_ST_OK : Smi2RdcError(ret);
