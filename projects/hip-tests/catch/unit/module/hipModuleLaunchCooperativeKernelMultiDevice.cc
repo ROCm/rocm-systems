@@ -271,7 +271,8 @@ HIP_TEST_CASE(Unit_hipModuleLaunchCooperativeKernelMultiDevice_Negative_MultiKer
  *  - HIP_VERSION >= 5.5
  */
 HIP_TEST_CASE(Unit_hipModuleLaunchCooperativeKernelMultiDevice_Negative_StreamCapture) {
-  CHECK_COOPERATIVE_LAUNCH_SUPPORT
+  CHECK_COOPERATIVE_MULTI_DEVICE_LAUNCH_SUPPORT
+
   auto mg = ModuleGuard::InitModule("launch_kernel_module.code");
 
   hipFunction_t kernel_func = GetKernel(mg.module(), "Kernel42");
@@ -367,7 +368,7 @@ HIP_TEST_CASE(Unit_hipModuleLaunchCooperativeKernelMultiDevice_Negative_StreamCa
   constexpr int kNumDevs = 2;
   for (int dev = 0; dev < kNumDevs; ++dev) {
     HIP_CHECK(hipSetDevice(dev));
-    CHECK_COOPERATIVE_LAUNCH_SUPPORT
+    CHECK_COOPERATIVE_MULTI_DEVICE_LAUNCH_SUPPORT
   }
 
   std::array<hipModule_t, kNumDevs> modules{};

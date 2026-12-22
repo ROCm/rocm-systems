@@ -148,12 +148,9 @@ HIP_TEST_CASE(Unit_Multi_Grid_Group_Getters_Positive_Basic) {
   HIP_CHECK(hipGetDeviceCount(&num_devices));
   num_devices = min(num_devices, kMaxGPUs);
 
-  std::vector<hipDeviceProp_t> device_properties(num_devices);
   for (int i = 0; i < num_devices; i++) {
-    HIP_CHECK(hipGetDeviceProperties(&device_properties[i], i));
-    if (!device_properties[i].cooperativeMultiDeviceLaunch) {
-      HIP_SKIP_TEST(HipTest::SkipReason::kCooperativeLaunchUnsupported);
-    }
+    HIP_CHECK(hipSetDevice(i));
+    CHECK_COOPERATIVE_MULTI_DEVICE_LAUNCH_SUPPORT
   }
   const auto test_case = GENERATE(range(0, 20));
   std::vector<dim3> grid_dims(num_devices);
@@ -294,12 +291,9 @@ HIP_TEST_CASE(Unit_Multi_Grid_Group_Getters_Positive_Base_Type) {
   int num_devices = 0;
   HIP_CHECK(hipGetDeviceCount(&num_devices));
   num_devices = min(num_devices, kMaxGPUs);
-  std::vector<hipDeviceProp_t> device_properties(num_devices);
   for (int i = 0; i < num_devices; i++) {
-    HIP_CHECK(hipGetDeviceProperties(&device_properties[i], i));
-    if (!device_properties[i].cooperativeMultiDeviceLaunch) {
-      HIP_SKIP_TEST(HipTest::SkipReason::kCooperativeLaunchUnsupported);
-    }
+    HIP_CHECK(hipSetDevice(i));
+    CHECK_COOPERATIVE_MULTI_DEVICE_LAUNCH_SUPPORT
   }
 
   const auto test_case = GENERATE(range(0, 20));
@@ -419,12 +413,9 @@ HIP_TEST_CASE(Unit_Multi_Grid_Group_Getters_Positive_Non_Member_Functions) {
   HIP_CHECK(hipGetDeviceCount(&num_devices));
   num_devices = min(num_devices, kMaxGPUs);
 
-  std::vector<hipDeviceProp_t> device_properties(num_devices);
   for (int i = 0; i < num_devices; i++) {
-    HIP_CHECK(hipGetDeviceProperties(&device_properties[i], i));
-    if (!device_properties[i].cooperativeMultiDeviceLaunch) {
-      HIP_SKIP_TEST(HipTest::SkipReason::kCooperativeLaunchUnsupported);
-    }
+    HIP_CHECK(hipSetDevice(i));
+    CHECK_COOPERATIVE_MULTI_DEVICE_LAUNCH_SUPPORT
   }
   const auto test_case = GENERATE(range(0, 20));
   std::vector<dim3> grid_dims(num_devices);
@@ -530,12 +521,9 @@ HIP_TEST_CASE(Unit_Multi_Grid_Group_Positive_Sync) {
   HIP_CHECK(hipGetDeviceCount(&num_devices));
   num_devices = min(num_devices, kMaxGPUs);
 
-  std::vector<hipDeviceProp_t> device_properties(num_devices);
   for (int i = 0; i < num_devices; i++) {
-    HIP_CHECK(hipGetDeviceProperties(&device_properties[i], i));
-    if (!device_properties[i].cooperativeMultiDeviceLaunch) {
-      HIP_SKIP_TEST(HipTest::SkipReason::kCooperativeLaunchUnsupported);
-    }
+    HIP_CHECK(hipSetDevice(i));
+    CHECK_COOPERATIVE_MULTI_DEVICE_LAUNCH_SUPPORT
   }
   auto loops = GENERATE(2, 4, 8);
   const auto test_case = GENERATE(range(0, 10));
