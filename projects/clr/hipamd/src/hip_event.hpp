@@ -94,8 +94,9 @@ class EventMarker : public amd::Marker {
 };
 
 class Event {
-  /// Capture stream where event is recorded
-  hipStream_t captureStream_ = nullptr;
+  /// Capture stream where event is recorded. Atomic because a stream leaving a capture hands its
+  /// events to the origin, possibly while another thread looks up the stream of one of them.
+  std::atomic<hipStream_t> captureStream_{nullptr};
   /// Previous captured nodes before event record
   std::vector<hip::GraphNode*> nodesPrevToRecorded_;
 

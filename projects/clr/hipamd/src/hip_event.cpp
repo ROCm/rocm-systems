@@ -392,6 +392,21 @@ hipError_t hipEventCreate(hipEvent_t* event) {
 }
 
 // ================================================================================================
+// Removes the event from the stream that tracks it for a capture, if that stream still exists.
+static void EraseFromCaptureStream(hipEvent_t event) {
+  auto* const e = reinterpret_cast<hip::Event*>(event);
+  hipStream_t stream;
+  // A stream leaving a capture hands its events to the origin. Look again if that happened
+  // between reading the stream and erasing the event from it.
+  do {
+    stream = e->GetCaptureStream();
+    if (stream != nullptr && stream != hipStreamLegacy && hip::isValid(stream)) {
+      reinterpret_cast<hip::Stream*>(stream)->EraseCaptureEvent(event);
+    }
+  } while (stream != e->GetCaptureStream());
+}
+
+// ================================================================================================
 hipError_t hipEventDestroy(hipEvent_t event) {
   HIP_INIT_API(hipEventDestroy, event);
 
@@ -405,12 +420,7 @@ hipError_t hipEventDestroy(hipEvent_t event) {
   }
 
   auto* e = reinterpret_cast<hip::Event*>(event);
-  // Handle capture stream cleanup (stream might be destroyed first)
-  hipStream_t stream = e->GetCaptureStream();
-  if (hip::isValid(stream) && stream != nullptr && stream != hipStreamLegacy) {
-    reinterpret_cast<hip::Stream*>(stream)->EraseCaptureEvent(event);
-  }
-
+  EraseFromCaptureStream(event);
   delete e;
   HIP_RETURN(hipSuccess);
 }
@@ -456,11 +466,7 @@ hipError_t hipEventRecord_common(hipEvent_t event, hipStream_t stream, uint32_t 
   }
 
   // Clean up previous capture stream association
-  hipStream_t lastCaptureStream = e->GetCaptureStream();
-  if (hip::isValid(lastCaptureStream) && lastCaptureStream != nullptr &&
-      lastCaptureStream != hipStreamLegacy) {
-    reinterpret_cast<hip::Stream*>(lastCaptureStream)->EraseCaptureEvent(event);
-  }
+  EraseFromCaptureStream(event);
   e->SetCaptureStream(stream);
 
   // Handle stream capture mode
