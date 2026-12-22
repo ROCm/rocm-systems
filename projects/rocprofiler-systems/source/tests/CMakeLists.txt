@@ -9,6 +9,7 @@ set(UNIT_TEST_OBJECTS
     $<TARGET_OBJECTS:demangler-tests>
     $<TARGET_OBJECTS:containers-tests>
     $<TARGET_OBJECTS:threads-service-tests>
+    $<TARGET_OBJECTS:callstack-service-tests>
     $<TARGET_OBJECTS:tracing-config-tests>
     $<TARGET_OBJECTS:control-session-scope-tests>
     $<TARGET_OBJECTS:control-roctx-trigger-tests>
