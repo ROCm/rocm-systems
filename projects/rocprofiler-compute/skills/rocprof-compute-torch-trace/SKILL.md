@@ -106,12 +106,6 @@ Run a JAX or `torch.compile` program once before you profile it, so that its
 compilation cache is warm. See ML API trace in
 [profile mode](../../docs/how-to/profile/mode.rst).
 
-If application replays record different operator markers, analyze stops
-with a "Pass marker mismatch" error. Profile with `--iteration-multiplexing`
-so counters are collected in one run. Extra first-replay kernels are the
-run-once case above. See ML API trace in
-[profile mode](../../docs/how-to/profile/mode.rst).
-
 Several frameworks combine, as in `--trace-ml-api torch triton`. User-defined ROCTx regions
 are included with every `--trace-ml-api` run. A bare `--trace-ml-api` traces
 all supported ML frameworks as well.

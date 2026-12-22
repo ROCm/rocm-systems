@@ -921,25 +921,51 @@ results with ``--list-operators`` and ``--operator`` (see
 :doc:`../analyze/cli`). To select a user ROCTx region and the GPU work inside
 it, use ``--list-operators user`` or ``--operator 'user:PATTERN'``.
 
-.. note::
+Workloads that behave differently on each profiling run
+-------------------------------------------------------
 
-   * Analyze needs the same operator markers on every application replay.
-   * If application replays record different operator markers, analyze
-     stops with a "Pass marker mismatch" error.
-   * Profile with ``--iteration-multiplexing`` so all counters are collected
-     in one run. See :ref:`iteration-multiplexing`.
-   * JAX and ``torch.compile`` compile a function on its first call. While
-     compiling, they try several candidate kernels to pick the fastest.
-   * Those candidate kernels differ between application replays, which also
-     causes a "Pass marker mismatch" error.
-   * The first application replay can launch extra kernels.
-   * Later replays can launch a fixed subset of the kernels from that first
-     replay.
-   * That pattern can come from a cold compilation cache.
-   * Running the workload once before you profile it may help.
-   * For JAX, first turn on the
-     `persistent compilation cache
-     <https://docs.jax.dev/en/latest/persistent_compilation_cache.html>`_.
+By default, ROCm Compute Profiler runs the workload once for each group of
+counters. ML API trace needs every run to launch the same operators and
+kernels.
+
+Non-deterministic workloads
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+**Problem:** The workload does different work on each run, for example with
+random input sizes. Analyze stops with this error:
+
+.. code-block:: text
+
+   ERROR [analysis] Every profiling run must launch the same operators and kernels, but these runs differ.
+       Profile again with --iteration-multiplexing, which collects all counters in one run.
+       See: https://rocm.docs.amd.com/projects/rocprofiler-compute/en/latest/how-to/profile/mode.html#ml-api-trace
+
+**Solution:** Profile again with ``--iteration-multiplexing``. It runs the
+workload once, so there are no runs to compare. See
+:ref:`iteration-multiplexing`.
+
+Kernel compilation and autotuning
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+**Problem:** JAX and ``torch.compile`` compile kernels on the first call. They
+can also try several candidate kernels to pick the fastest. They keep the
+result in a compilation cache. When that cache starts empty, only the first
+run does this work, so it launches extra operators and kernels. Analyze stops
+with this error:
+
+.. code-block:: text
+
+   ERROR [analysis] Every profiling run must launch the same operators and kernels, but the first run launched extra ones.
+       A cold compilation cache can cause this, for example on the first torch.compile or JAX call.
+       Run the workload once, then profile it again.
+       Or profile again with --iteration-multiplexing, which collects all counters in one run.
+       See: https://rocm.docs.amd.com/projects/rocprofiler-compute/en/latest/how-to/profile/mode.html#ml-api-trace
+
+**Solution:** Run the workload once without the profiler to fill the cache,
+then profile it again. JAX keeps its cache between runs only with the
+`persistent compilation cache
+<https://docs.jax.dev/en/latest/persistent_compilation_cache.html>`_, so turn
+it on first. You can also profile again with ``--iteration-multiplexing``.
 
 .. _torch-operator-mapping:
 

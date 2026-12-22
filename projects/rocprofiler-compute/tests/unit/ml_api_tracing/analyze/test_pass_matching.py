@@ -102,8 +102,77 @@ def test_stitch_matching_keeps_raw_wire_identity(
         for function in (first_wire, second_wire)
     ]
 
-    with pytest.raises(PassMarkerMismatchError, match="missing from passes"):
+    with pytest.raises(PassMarkerMismatchError):
         collapse_matching_markers_across_passes(passes)
+
+
+@pytest.mark.parametrize(
+    ("kernel_names_per_marker_per_pass", "first_pass_launched_extra"),
+    [
+        pytest.param(
+            ([["kernel_a"], ["kernel_a"]], [["kernel_a"]], [["kernel_a"]]),
+            True,
+            id="extra-markers-in-first-pass",
+        ),
+        pytest.param(
+            (
+                [["kernel_a"]],
+                [["kernel_a"], ["kernel_a"]],
+                [["kernel_a"], ["kernel_a"]],
+            ),
+            False,
+            id="extra-markers-in-later-passes",
+        ),
+        pytest.param(
+            ([["kernel_a", "candidate"]], [["kernel_a"]], [["kernel_a"]]),
+            True,
+            id="extra-kernels-in-first-pass",
+        ),
+        pytest.param(
+            ([["kernel_a", "candidate"]], [["kernel_a"]]),
+            False,
+            id="extra-kernels-with-two-passes",
+        ),
+        pytest.param(
+            ([["kernel_a", "kernel_c"]], [["kernel_b"]], [["kernel_b"]]),
+            False,
+            id="different-kernels",
+        ),
+    ],
+)
+def test_pass_mismatch_flags_extra_work_in_the_first_pass(
+    linear_marker_row,
+    counter_row,
+    kernel_names_per_marker_per_pass,
+    first_pass_launched_extra,
+):
+    """Passes that differ raise an error. The error points to a cold cache when
+    only the first pass has extra markers or kernels."""
+    passes = [
+        grouped_pass(
+            [
+                linear_marker_row(marker, marker * 100, marker * 100 + 90)
+                for marker in range(len(kernel_names_per_marker))
+            ],
+            [
+                counter_row(
+                    marker,
+                    name,
+                    marker * 100 + 10,
+                    marker * 100 + 20,
+                    dispatch_id=marker * 10 + index,
+                )
+                for marker, names in enumerate(kernel_names_per_marker)
+                for index, name in enumerate(names)
+            ],
+        )
+        for kernel_names_per_marker in kernel_names_per_marker_per_pass
+    ]
+
+    with pytest.raises(PassMarkerMismatchError) as raised:
+        collapse_matching_markers_across_passes(passes)
+
+    assert raised.value.first_pass_launched_extra is first_pass_launched_extra
 
 
 def test_collapse_matches_kernel_name_sets_without_reordering_first_pass(
