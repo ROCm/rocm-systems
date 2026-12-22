@@ -1878,6 +1878,9 @@ amdsmi_status_t amdsmi_get_gpu_enumeration_info(amdsmi_processor_handle processo
     get_physical_acc_id_from_ualoe(gpu_device, &(info->physical_acc_id));
   }
 
+  apply_physical_acc_id_oam_fallback(gpu_device->device_has_ualink(), info->oam_id,
+                                     &(info->physical_acc_id));
+
   return AMDSMI_STATUS_SUCCESS;
 }
 
@@ -3250,6 +3253,9 @@ amdsmi_status_t amdsmi_get_gpu_asic_info(amdsmi_processor_handle processor_handl
   }
 
   get_physical_acc_id_from_ualoe(gpu_device, &(info->physical_acc_id));
+
+  apply_physical_acc_id_oam_fallback(gpu_device->device_has_ualink(), info->oam_id,
+                                     &(info->physical_acc_id));
 
   auto tmp_num_of_compute_units = uint32_t(0);
   status = rsmi_wrapper(amd::smi::rsmi_dev_number_of_computes_get, processor_handle, 0,
@@ -7029,6 +7035,14 @@ amdsmi_status_t amdsmi_get_link_topology_nearest(amdsmi_processor_handle process
   //
 
   AMDSMI_CHECK_INIT();
+  // The loop below skips every device it cannot query, so a bad handle would look like "no
+  // nearest GPU" unless it is rejected here.
+  amd::smi::AMDSmiGPUDevice* gpu_device = nullptr;
+  if (auto api_status = get_gpu_device_from_handle(processor_handle, &gpu_device);
+      (api_status != amdsmi_status_t::AMDSMI_STATUS_SUCCESS)) {
+    return api_status;
+  }
+
   auto socket_counter = uint32_t(0);
   if (auto api_status = amdsmi_get_socket_handles(&socket_counter, nullptr);
       (api_status != amdsmi_status_t::AMDSMI_STATUS_SUCCESS)) {

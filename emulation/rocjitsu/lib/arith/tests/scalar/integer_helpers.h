@@ -80,7 +80,7 @@ inline uint64_t field_word(uint64_t a, uint32_t control, int width, bool sign) {
 // aliasing, guards and error preservation. SCC is a required instruction result,
 // independent of the optional FP-status semantics used by floating operations.
 template <typename Word, typename Call, typename Reference>
-void check_scalar_integer(Call call, Reference reference, bool writes_scc = false) {
+void check_scalar_integer_impl(Call call, Reference reference, bool writes_scc) {
   for (auto cpu : supported_cpu_levels()) {
     for (auto semantics : semantics_modes()) {
       std::minstd_rand random;
@@ -117,6 +117,20 @@ void check_scalar_integer(Call call, Reference reference, bool writes_scc = fals
         return error;
       },
       0);
+}
+
+// A captureless lambda converts to a function pointer with unary +. Share
+// the driver across those instructions while allowing stateful references.
+template <typename Word, typename Call, typename Reference>
+void check_scalar_integer(Call call, Reference reference, bool writes_scc = false) {
+  if constexpr (requires {
+                  +call;
+                  +reference;
+                }) {
+    check_scalar_integer_impl<Word>(+call, +reference, writes_scc);
+  } else {
+    check_scalar_integer_impl<Word>(call, reference, writes_scc);
+  }
 }
 
 } // namespace rocjitsu::arith::test

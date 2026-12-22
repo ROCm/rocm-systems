@@ -101,10 +101,12 @@ def _register_handlers() -> None:
         c.profile.dpp_bound_ctrl_applies_to_inactive_sources,
         # Older profiles preserve the legacy bit-copy treatment of modifiers.
         is_vop3=c.is_vop3
-        and c.arch_name in ('rdna3', 'rdna3_5', 'rdna4', 'cdna3', 'cdna4', 'cdna5'),
-        stage_after_destination=c.arch_name == 'rdna3_5',
+        and (
+            c.arch_name.startswith('rdna') or c.arch_name in ('cdna3', 'cdna4', 'cdna5')
+        ),
+        stage_after_destination=c.arch_name in ('rdna1', 'rdna2', 'rdna3_5'),
         # Preserve legacy CDNA bit-move modifiers; RDNA treats signs as FP32.
-        apply_dpp_source_modifiers=c.arch_name in ('rdna3', 'rdna3_5', 'rdna4'),
+        apply_source_modifiers=c.arch_name.startswith('rdna'),
     )
 
     DISPATCH['vector_swaprel'] = lambda c: gen_vector_swaprel(
