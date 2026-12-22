@@ -45,11 +45,15 @@
 
 // Tests for amd::smi::RocmSMI::Cleanup(), which rsmi_shut_down() calls.
 
+#include <unistd.h>
+
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 
 #include "gtest/gtest.h"
 #include "rocm_smi/rocm_smi.h"
+#include "rocm_smi/rocm_smi_device.h"
 #include "rocm_smi/rocm_smi_kfd.h"
 #include "rocm_smi/rocm_smi_main.h"
 
@@ -101,6 +105,40 @@ TEST(RsmiCleanup, ShutDownForgetsDeviceIndices) {
 
   EXPECT_NE(smi.get_node_index(0, &node), 0);
   EXPECT_TRUE(smi.kfd_node_map().empty());
+}
+
+// Needs root (the power monitors are in debugfs) and a GPU that has one: the
+// init after rsmi_shut_down() gives its devices their power monitors again.
+TEST(RsmiCleanup, ReinitFindsPowerMonitors) {
+  if (rsmi_test_refcount(0) != 0) {
+    GTEST_SKIP() << "rocm-smi-lib is already initialized";
+  }
+  if (geteuid() != 0) {
+    GTEST_SKIP() << "needs root to read debugfs";
+  }
+  auto& smi = amd::smi::RocmSMI::getInstance();
+  size_t with_monitor[2] = {0, 0};
+  for (size_t i = 0; i < 2; ++i) {
+    rsmi_status_t init = rsmi_init(0);
+    if (i == 0 && init != RSMI_STATUS_SUCCESS) {
+      GTEST_SKIP() << "rsmi_init() failed";
+    }
+    ASSERT_EQ(init, RSMI_STATUS_SUCCESS) << "rsmi_init() after rsmi_shut_down()";
+    int ret = smi.DiscoverAMDPowerMonitors();
+    for (const auto& dev : smi.devices()) {
+      with_monitor[i] += dev->power_monitor() != nullptr;
+    }
+    // Shut down before any assertion, so a failure does not leave the library initialized.
+    ASSERT_EQ(rsmi_shut_down(), RSMI_STATUS_SUCCESS);
+    if (i == 0 && ret != 0) {
+      GTEST_SKIP() << "cannot read debugfs (error " << ret << ")";
+    }
+    ASSERT_EQ(ret, 0) << "power monitor discovery after rsmi_shut_down()";
+  }
+  if (with_monitor[0] == 0) {
+    GTEST_SKIP() << "no GPU with a power monitor";
+  }
+  EXPECT_EQ(with_monitor[1], with_monitor[0]);
 }
 
 }  // namespace

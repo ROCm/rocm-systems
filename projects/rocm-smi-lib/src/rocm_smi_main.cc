@@ -421,6 +421,9 @@ void RocmSMI::Cleanup() {
   // entry from this init would outlive its GPU into the next one.
   kfd_node_map_.clear();
   dev_ind_to_node_ind_map_.clear();
+  // DiscoverAMDPowerMonitors() looks for power monitors only while this is empty, so
+  // without this the devices of the next init would get none.
+  power_mons_.clear();
   monitors_.clear();
 
   if (kfd_notif_evt_fh() >= 0) {
