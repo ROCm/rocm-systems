@@ -682,6 +682,19 @@ NCCL_IR_EXPORT void ncclBarrierSessionInit_P(ncclBarrierSession_C* session, nccl
                                                           *innerBar, outerBar, index);
 }
 
+/* World hybrid barrier, as upstream's ncclIrBarrierSessionInitWorld: the
+   ncclTeamTagWorld constructor takes the LSA, rail and dense GIN teams and the
+   hybrid barrier handles from the devcomm. Init_P above has no dense GIN
+   barrier, so with a FULL GIN connection and more than one GPU per node a
+   sync with the Put fence selects no barrier and returns at once. No AMD
+   target has multimem, so the session is built without it. */
+NCCL_IR_EXPORT void ncclBarrierSessionInitWorld_P(ncclBarrierSession_C* session, ncclCoopAny const* coop,
+                                                  ncclGin_C const* net, unsigned int index) {
+  ::new (&(session->bar)) ncclBarrierSession<ncclCoopAny>(*coop, ncclTeamTagWorld{},
+                                                          reinterpret_cast<ncclGin const&>(*net), index,
+                                                          /*multimem=*/false);
+}
+
 NCCL_IR_EXPORT void ncclBarrierSessionSync_P(ncclBarrierSession_C* session, ncclCoopAny const* coop, int order,
                                              unsigned int fence) {
   session->bar.sync(*coop, ncclIrOrder(order), (ncclGinFenceLevel)fence);

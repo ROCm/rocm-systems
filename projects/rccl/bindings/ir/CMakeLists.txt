@@ -343,6 +343,7 @@ set(RCCL_DEVICE_BC_PUBLIC_API
     ncclGinBarrierSessionInit_P
     ncclGinBarrierSessionSync_P
     ncclBarrierSessionInit_P
+    ncclBarrierSessionInitWorld_P
     ncclBarrierSessionSync_P
 )
 # [D] ReduceCopy: one thunk per op and type, matching NCCL_IR_TYPES /

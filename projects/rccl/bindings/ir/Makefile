@@ -247,6 +247,7 @@ RCCL_IR_NAMED_API += ncclDevComm_HybridLsaBarrier_P
 RCCL_IR_NAMED_API += ncclGinBarrierSessionInit_P
 RCCL_IR_NAMED_API += ncclGinBarrierSessionSync_P
 RCCL_IR_NAMED_API += ncclBarrierSessionInit_P
+RCCL_IR_NAMED_API += ncclBarrierSessionInitWorld_P
 RCCL_IR_NAMED_API += ncclBarrierSessionSync_P
 RCCL_DEVICE_BC_PUBLIC_API := $(subst $(RCCL_IR_SPACE),$(RCCL_IR_COMMA),$(strip $(RCCL_IR_NAMED_API) $(RCCL_IR_REDUCE_COPY_API)))
 

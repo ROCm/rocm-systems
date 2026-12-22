@@ -400,6 +400,14 @@ NCCL_IR_EXPORT void ncclBarrierSessionInit_P(ncclBarrierSession_C* session,
                                              ncclLsaBarrierHandle const* innerBar,
                                              unsigned int outerSignal0, unsigned int outerUnused,
                                              unsigned int index);
+/* The world hybrid barrier (ncclTeamTagWorld). Init_P builds no dense GIN
+ * barrier, so with a FULL GIN connection and more than one GPU per node its
+ * sync with the Put fence synchronizes nothing; use this for a world barrier.
+ * The devcomm needs barrierCount > index. */
+NCCL_IR_EXPORT void ncclBarrierSessionInitWorld_P(ncclBarrierSession_C* session,
+                                                  ncclCoopAny const* coop,
+                                                  ncclGin_C const* net,
+                                                  unsigned int index);
 NCCL_IR_EXPORT void ncclBarrierSessionSync_P(ncclBarrierSession_C* session,
                                              ncclCoopAny const* coop, int order, unsigned int fence);
 
