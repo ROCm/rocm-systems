@@ -20,6 +20,7 @@ GPU_LESS_BINARIES = [
     "rdc_link_status_tests",
     "rdc_metric_fetcher_tests",  # hangs, and so fails on the timeout, if its destructor can hang
     "rdc_config_tests",
+    "rdc_policy_tests",
     "rdc_health_tests",
     "rdc_cache_bounds_tests",
     "rdc_updater_tests",

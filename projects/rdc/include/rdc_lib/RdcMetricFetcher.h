@@ -60,6 +60,15 @@ class RdcMetricFetcher {
   //!< name a process by the thread that opened the GPU, which AMD SMI does not know.
   //!< Safe to call from any thread.
   virtual uint32_t process_of_thread(uint32_t id) { return id; }
+
+  //!< From begin_pass() to end_pass(), the throttle health fields that the calling thread reads
+  //!< with fetch_smi_field() share one read of each GPU's violation status, so their values can be
+  //!< as old as the pass. A pass belongs to the calling thread: begin_pass() replaces the thread's
+  //!< pass, also one that another fetcher began, and logs that at debug level. end_pass() ends a
+  //!< pass only for the fetcher that began it.
+  virtual void begin_pass() {}
+  virtual void end_pass() {}
+
   virtual ~RdcMetricFetcher() {}
 };
 

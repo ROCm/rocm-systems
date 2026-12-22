@@ -96,6 +96,11 @@ class RdcMetricFetcherImpl final : public RdcMetricFetcher {
   //!< fetcher is shared.
   void set_pid_namespace_link(const std::string& link) { pid_namespace_link_ = link; }
 
+  //!< In a pass, the throttle health fields read a GPU's violation status, which takes AMD SMI
+  //!< about 100 ms, once.
+  void begin_pass() override;
+  void end_pass() override;
+
  private:
   std::string pid_namespace_link_ = "/proc/self/ns/pid";
   std::shared_ptr<FieldSMIData> get_smi_data(RdcFieldKey key);
