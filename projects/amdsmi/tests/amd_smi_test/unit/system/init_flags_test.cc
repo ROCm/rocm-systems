@@ -9,6 +9,7 @@
 
 #include "amd_smi/amdsmi.h"
 #include "amd_smi/impl/amd_smi_test_flags.h"
+#include "amd_smi/impl/amd_smi_utils.h"
 
 namespace {
 
@@ -84,6 +85,26 @@ TEST(SystemUnit, InitAcceptsEachDefinedFlagWhenInitialized) {
   EXPECT_EQ(amdsmi_shut_down(), AMDSMI_STATUS_SUCCESS);
   EXPECT_FALSE(LibraryInitialized());
   ShutDownFully();
+}
+
+TEST(SystemUnit, InitFlagsValidAcceptsOnlyDefinedBits) {
+  const uint64_t defined_bits =
+      static_cast<uint64_t>(AMDSMI_INIT_AMD_CPUS | AMDSMI_INIT_AMD_GPUS | AMDSMI_INIT_NON_AMD_CPUS |
+                            AMDSMI_INIT_NON_AMD_GPUS | AMDSMI_INIT_AMD_NICS) |
+      AMD_SMI_INIT_FLAG_RESRV_TEST1 | AMD_SMI_INIT_FLAG_NO_DISCOVERY;
+  for (unsigned bit = 0; bit < 64; ++bit) {
+    const uint64_t flags = uint64_t{1} << bit;
+    EXPECT_EQ(smi_init_flags_are_valid(flags), (flags & defined_bits) != 0)
+        << "flags 0x" << std::hex << flags;
+  }
+  for (const uint64_t flags : {uint64_t{0xFFFFFFFF}, ~uint64_t{0}, defined_bits,
+                               static_cast<uint64_t>(AMDSMI_INIT_AMD_APUS)}) {
+    EXPECT_TRUE(smi_init_flags_are_valid(flags)) << "flags 0x" << std::hex << flags;
+  }
+  for (const uint64_t flags : {uint64_t{0}, uint64_t{0xFFFFFFFE}, uint64_t{0x1FFFFFFFF},
+                               defined_bits | uint64_t{1} << 5}) {
+    EXPECT_FALSE(smi_init_flags_are_valid(flags)) << "flags 0x" << std::hex << flags;
+  }
 }
 
 TEST(SystemUnit, InitNoDiscoveryFlagSucceedsWithNoSockets) {

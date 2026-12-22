@@ -50,6 +50,7 @@
 #include "amd_smi/impl/amd_smi_gpu_mutex.h"
 #include "amd_smi/impl/amd_smi_kfd_process_list.h"
 #include "amd_smi/impl/amd_smi_system.h"
+#include "amd_smi/impl/amd_smi_test_flags.h"
 #include "amd_smi/impl/amd_smi_test_overrides.h"
 #include "amd_smi/impl/scoped_fd.h"
 #include "rocm_smi/rocm_smi.h"
@@ -105,6 +106,48 @@ std::string_view trim(std::string_view str) {
 
   return str.substr(static_cast<size_t>(first_itr - str.begin()),
                     static_cast<size_t>(last_itr.base() - first_itr));
+}
+
+namespace {
+#pragma GCC diagnostic push
+#pragma GCC diagnostic error "-Wswitch"
+constexpr bool is_single_init_flag(amdsmi_init_flags_t flag) {
+  // C++17 cannot enumerate an enum, so a new amdsmi_init_flags_t without a case fails the build
+  // (-Wswitch).
+  switch (flag) {
+    case AMDSMI_INIT_AMD_CPUS:
+    case AMDSMI_INIT_AMD_GPUS:
+    case AMDSMI_INIT_NON_AMD_CPUS:
+    case AMDSMI_INIT_NON_AMD_GPUS:
+    case AMDSMI_INIT_AMD_NICS:
+      return true;
+    case AMDSMI_INIT_ALL_PROCESSORS:
+    case AMDSMI_INIT_AMD_APUS:
+      return false;
+  }
+  return false;
+}
+#pragma GCC diagnostic pop
+
+constexpr uint64_t valid_init_flag_mask() {
+  uint64_t mask = 0;
+  for (unsigned bit = 0; bit < 32; ++bit) {
+    if (is_single_init_flag(static_cast<amdsmi_init_flags_t>(uint32_t{1} << bit))) {
+      mask |= uint64_t{1} << bit;
+    }
+  }
+  return mask | AMD_SMI_INIT_FLAG_RESRV_TEST1 | AMD_SMI_INIT_FLAG_NO_DISCOVERY;
+}
+
+constexpr uint64_t kValidInitFlags = valid_init_flag_mask();
+}  // namespace
+
+// An int holding AMDSMI_INIT_ALL_PROCESSORS sign-extends to ~0 as uint64_t, so ~0 is also accepted.
+bool smi_init_flags_are_valid(uint64_t flags) {
+  if (flags == static_cast<uint64_t>(AMDSMI_INIT_ALL_PROCESSORS) || flags == ~uint64_t{0}) {
+    return true;
+  }
+  return flags != 0 && (flags & ~kValidInitFlags) == 0;
 }
 
 // Given original string and string to remove (removeMe)
