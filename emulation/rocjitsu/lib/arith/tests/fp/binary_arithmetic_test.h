@@ -59,8 +59,9 @@ struct BinaryArithmeticOptions {
 // FP16 and FP64 have exact numeric support on these inputs; scalar FP16 supports Loose but rejects
 // bit_exact_strict and bit_exact_strict_with_fp_status. Reporting is supported only by FP32 MUL,
 // whose named tests also exercise its literal exception cases separately.
-template <int Width, int Lanes, bool Packed = false, typename Call, typename Reference>
-void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
+// A shared signature avoids specializing the driver for each scalar expression.
+template <int Width, int Lanes, bool Packed = false, typename Call>
+void check_binary_arithmetic(Call call, double (*reference)(double, double), bool gfx12,
                              bool fp_status_supported = false,
                              BinaryArithmeticOptions options = {}) {
   static_assert(Width == 16 || Width == 32 || Width == 64);
@@ -73,8 +74,10 @@ void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
   expect_invalid_fp_requests([&](uint64_t flags, uint64_t instruction_flags) {
     Bank result = input;
     uint32_t fp_status = 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
-    int error =
-        call(flags, ~Mask(0), instruction_flags, result.v + 6, result.v, result.v + 2, &fp_status);
+    int error = call(flags, ~Mask(0), instruction_flags,
+                     result.template operand < Width == 64 ? 2 : 1 > (6),
+                     result.template operand < Width == 64 ? 2 : 1 > (0),
+                     result.template operand < Width == 64 ? 2 : 1 > (2), &fp_status);
     result.expect_preserved(input, 0, 0);
     EXPECT_EQ(fp_status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0);
     EXPECT_EQ(call(flags, ~Mask(0), instruction_flags, nullptr, nullptr, nullptr, &fp_status),
@@ -125,7 +128,9 @@ void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
             Bank result = input, expected = input;
             uint32_t fp_status = 0x80000000U;
             int error = call(cpu | semantics, exec_mask, instruction_flags,
-                             result.v + aliasing_offset, result.v, result.v + 2, &fp_status);
+                             result.template operand < Width == 64 ? 2 : 1 > (aliasing_offset),
+                             result.template operand < Width == 64 ? 2 : 1 > (0),
+                             result.template operand < Width == 64 ? 2 : 1 > (2), &fp_status);
             if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
                 (!fp_status_supported ||
                  (Width != 64 && !options.full_status_domain &&

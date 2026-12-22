@@ -124,13 +124,16 @@ jobs:
                 ../../rocm-systems/projects/hipfile
             '
       - name: Build hipFile with GCC
+        # --parallel without a count passes a bare -j to make, which starts
+        # every compile at once and can run the runner out of memory, so the
+        # build runs one compile per CPU.
         run: |
           docker exec \
             -t \
             -w /ais/build/hipfile \
             "${AIS_CONTAINER_NAME}" \
             /bin/bash -c '
-              cmake --build . --parallel
+              cmake --build . --parallel "$(nproc)"
             '
       - name: Run unit tests under valgrind
         # The excluded tests run CMake scripts, so valgrind would only check

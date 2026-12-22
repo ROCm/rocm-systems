@@ -217,8 +217,6 @@ release(bool, DEBUG_CLR_ENABLE_ABCE, false,                                   \
         "Use ABCE Blit Manager for copy path")                                \
 release(bool, DEBUG_CLR_ABCE_DEVICE_RING, true,                               \
         "Place ABCE SDMA rings in device memory on PCIe-attached GPUs")       \
-release(uint, ROC_P2P_SDMA_SIZE, 1024,                                        \
-        "The minimum size in KB for P2P transfer with SDMA")                  \
 release(uint, ROC_AQL_QUEUE_SIZE, 16384,                                      \
         "AQL queue size in AQL packets")                                      \
 release(uint, ROC_SIGNAL_POOL_SIZE, 64,                                       \
@@ -302,6 +300,8 @@ release(bool, DEBUG_CLR_DIRECT_DOORBELL, false,                               \
 release(uint, DEBUG_CLR_AQL_DEV_QUEUE, 1,                                     \
         "Device-memory AQL ring buffer for supported asics "                  \
         "(1=enabled (default), 0=force system mem)")                          \
+release(bool, DEBUG_CLR_SERIALIZE_AQL_HEADER_PUBLISH, false,                  \
+        "Serialize AQL header publication per HSA queue (0=off, 1=on)")       \
 release(uint, DEBUG_CLR_USE_MOVDIR64B, 1,                                     \
         "Use MOVDIR64B full-packet writes for AQL + metadata rings"           \
         "(1=enabled (default), 0=non-temporal store path)")                   \

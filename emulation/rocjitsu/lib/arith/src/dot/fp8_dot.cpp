@@ -20,12 +20,11 @@ namespace {
 // Accumulate packed FP8/BF8 dot products for the selected lanes. Reject invalid controls
 // before changing outputs.
 template <bool Bf8A, bool Bf8B>
-int dot(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-        const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+int dot(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *d,
+        const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   if (instruction_flags >> 32) {
     return rocjitsu::arith::execute_dpp(
-        flags, exec_mask, instruction_flags, a,
-        [&](uint32_t exec_mask, const uint32_t *const *source) {
+        flags, exec_mask, instruction_flags, a, [&](uint32_t exec_mask, const uint32_t *source) {
           return dot<Bf8A, Bf8B>(flags, exec_mask, uint32_t(instruction_flags), d, source, b, c);
         });
   }
@@ -40,15 +39,14 @@ int dot(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (!rocjitsu::arith::is_exact(flags) &&
       rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-    rocjitsu::arith::fp8_dot_x86_64_v4<32, Bf8A, Bf8B>(exec_mask, uint32_t(instruction_flags), d[0],
-                                                       a[0], b[0], c[0]);
+    rocjitsu::arith::fp8_dot_x86_64_v4<32, Bf8A, Bf8B>(exec_mask, uint32_t(instruction_flags), d, a,
+                                                       b, c);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   if (instruction_flags & rocjitsu::arith::kDotHalfSelection) {
     return rocjitsu::arith::with_dot_halves(
-        instruction_flags, a, b,
-        [&](uint32_t selected, const uint32_t *const *av, const uint32_t *const *bv) {
+        instruction_flags, a, b, [&](uint32_t selected, const uint32_t *av, const uint32_t *bv) {
           return dot<Bf8A, Bf8B>(flags, exec_mask, selected, d, av, bv, c);
         });
   }
@@ -56,14 +54,14 @@ int dot(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
     if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
       rocjitsu::arith::fp8_dot_exact_x86_64_v4(Bf8A, Bf8B, exec_mask, uint32_t(instruction_flags),
-                                               d[0], a[0], b[0], c[0]);
+                                               d, a, b, c);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
     if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
       rocjitsu::arith::fp8_dot_exact_x86_64_v3(Bf8A, Bf8B, exec_mask, uint32_t(instruction_flags),
-                                               d[0], a[0], b[0], c[0]);
+                                               d, a, b, c);
       return RJ_INTERNAL_ARITH_SUCCESS;
     }
 #endif
@@ -74,10 +72,10 @@ int dot(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
     for (int lane = 0; lane < 32; ++lane) {
       uint8_t av[4], bv[4];
       for (int byte = 0; byte < 4; ++byte) {
-        av[byte] = uint8_t(a[0][lane] >> (8 * byte));
-        bv[byte] = uint8_t(b[0][lane] >> (8 * byte));
+        av[byte] = uint8_t(a[lane] >> (8 * byte));
+        bv[byte] = uint8_t(b[lane] >> (8 * byte));
       }
-      uint32_t acc = c[0][lane];
+      uint32_t acc = c[lane];
       if (instruction_flags & RJ_INTERNAL_ARITH_DOT_ABS_C) {
         acc &= 0x7fffffffU;
       }
@@ -88,7 +86,7 @@ int dot(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
     }
     for (int lane = 0; lane < 32; ++lane) {
       if ((exec_mask >> lane) & 1) {
-        d[0][lane] = result[lane];
+        d[lane] = result[lane];
       }
     }
     return RJ_INTERNAL_ARITH_SUCCESS;
@@ -96,14 +94,13 @@ int dot(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
 
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
-    rocjitsu::arith::fp8_dot_x86_64_v3(Bf8A, Bf8B, exec_mask, instruction_flags, d[0], a[0], b[0],
-                                       c[0]);
+    rocjitsu::arith::fp8_dot_x86_64_v3(Bf8A, Bf8B, exec_mask, instruction_flags, d, a, b, c);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   uint32_t result[32];
   for (int lane = 0; lane < 32; ++lane) {
-    uint32_t acc_bits = c[0][lane];
+    uint32_t acc_bits = c[lane];
     if (instruction_flags & RJ_INTERNAL_ARITH_DOT_ABS_C) {
       acc_bits &= 0x7fffffff;
     }
@@ -112,14 +109,14 @@ int dot(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
     }
     float acc = rocjitsu::arith::as_float(acc_bits);
     for (int shift = 0; shift < 32; shift += 8) {
-      acc = __builtin_fmaf(rocjitsu::arith::fp8_to_float<Bf8A>(uint8_t(a[0][lane] >> shift)),
-                           rocjitsu::arith::fp8_to_float<Bf8B>(uint8_t(b[0][lane] >> shift)), acc);
+      acc = __builtin_fmaf(rocjitsu::arith::fp8_to_float<Bf8A>(uint8_t(a[lane] >> shift)),
+                           rocjitsu::arith::fp8_to_float<Bf8B>(uint8_t(b[lane] >> shift)), acc);
     }
     result[lane] = rocjitsu::arith::as_bits(acc);
   }
   for (int lane = 0; lane < 32; ++lane) {
     if ((exec_mask >> lane) & 1) {
-      d[0][lane] = result[lane];
+      d[lane] = result[lane];
     }
   }
   return RJ_INTERNAL_ARITH_SUCCESS;
@@ -128,8 +125,8 @@ int dot(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
 // Accumulate packed FP8/BF8 dot products for Wave64. Reject invalid controls before changing
 // outputs.
 template <bool Bf8A, bool Bf8B>
-int dot_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
-               const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+int dot_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint32_t *d,
+               const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error =
           dot<Bf8A, Bf8B>(flags, 0, instruction_flags, nullptr, nullptr, nullptr, nullptr)) {
@@ -141,18 +138,18 @@ int dot_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, u
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (!rocjitsu::arith::is_exact(flags) && !(instruction_flags >> 32) &&
       rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
-    rocjitsu::arith::fp8_dot_x86_64_v4<64, Bf8A, Bf8B>(exec_mask, uint32_t(instruction_flags), d[0],
-                                                       a[0], b[0], c[0]);
+    rocjitsu::arith::fp8_dot_x86_64_v4<64, Bf8A, Bf8B>(exec_mask, uint32_t(instruction_flags), d, a,
+                                                       b, c);
     return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   for (int half = 0; half < 2; ++half) {
     uint64_t half_instruction_flags =
         rocjitsu::arith::dpp_half_wave_instruction_flags(instruction_flags, half);
-    uint32_t *dest = d[0] + half * 32;
-    const uint32_t *av = a[0] + half * 32, *bv = b[0] + half * 32, *cv = c[0] + half * 32;
+    uint32_t *dest = d + half * 32;
+    const uint32_t *av = a + half * 32, *bv = b + half * 32, *cv = c + half * 32;
     if (int error = dot<Bf8A, Bf8B>(flags, uint32_t(exec_mask >> (half * 32)),
-                                    half_instruction_flags, &dest, &av, &bv, &cv)) {
+                                    half_instruction_flags, dest, av, bv, cv)) {
       return error;
     }
   }
@@ -163,9 +160,9 @@ int dot_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, u
 // Accumulate four packed products for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_dot4_f32_fp8_fp8_w32(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -175,9 +172,9 @@ int rj_internal_arith_v_dot4_f32_fp8_fp8_w32(uint64_t flags, uint32_t exec_mask,
 // Accumulate four packed products for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_dot4_f32_fp8_bf8_w32(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -187,9 +184,9 @@ int rj_internal_arith_v_dot4_f32_fp8_bf8_w32(uint64_t flags, uint32_t exec_mask,
 // Accumulate four packed products for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_dot4_f32_bf8_fp8_w32(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -199,9 +196,9 @@ int rj_internal_arith_v_dot4_f32_bf8_fp8_w32(uint64_t flags, uint32_t exec_mask,
 // Accumulate four packed products for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_dot4_f32_bf8_bf8_w32(uint64_t flags, uint32_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -211,9 +208,9 @@ int rj_internal_arith_v_dot4_f32_bf8_bf8_w32(uint64_t flags, uint32_t exec_mask,
 // Accumulate four packed products for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_dot4_f32_fp8_fp8_w64(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -223,9 +220,9 @@ int rj_internal_arith_v_dot4_f32_fp8_fp8_w64(uint64_t flags, uint64_t exec_mask,
 // Accumulate four packed products for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_dot4_f32_fp8_bf8_w64(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -235,9 +232,9 @@ int rj_internal_arith_v_dot4_f32_fp8_bf8_w64(uint64_t flags, uint64_t exec_mask,
 // Accumulate four packed products for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_dot4_f32_bf8_fp8_w64(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -247,9 +244,9 @@ int rj_internal_arith_v_dot4_f32_bf8_fp8_w64(uint64_t flags, uint64_t exec_mask,
 // Accumulate four packed products for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_internal_arith_v_dot4_f32_bf8_bf8_w64(uint64_t flags, uint64_t exec_mask,
-                                             uint64_t instruction_flags, uint32_t *const *d,
-                                             const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c) {
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

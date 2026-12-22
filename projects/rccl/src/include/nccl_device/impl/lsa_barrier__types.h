@@ -29,6 +29,11 @@ struct ncclLsaBarrierSession_internal {
 
   NCCL_DEVICE_INLINE uint32_t* mcInbox(bool multimem) {
     uint32_t* state;
+#if defined(__HIP_PLATFORM_AMD__)
+    // RCCL: no multicast on AMD. Callers use mcInbox only under NCCL_ARCH_HAS_MULTIMEM, which is 0 on every AMD target.
+    (void)multimem;
+    state = (uint32_t*)ncclGetResourceBufferLocalPointer(comm, handle.bufHandle);
+#else
     if (multimem) {
       // multicast
       state = (uint32_t*)ncclGetResourceBufferMultimemPointer(comm, handle.bufHandle, mmHandle);
@@ -36,6 +41,7 @@ struct ncclLsaBarrierSession_internal {
       // unicast
       state = (uint32_t*)ncclGetResourceBufferLocalPointer(comm, handle.bufHandle);
     }
+#endif
     return state + 2 * handle.nBarriers + index;
   }
 

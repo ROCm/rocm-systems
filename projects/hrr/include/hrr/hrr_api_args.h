@@ -110,8 +110,10 @@
  * the wrong API.
  * v18: hipArrayGetMemoryRequirements and hipGraphNodeGetParams were appended
  * to HipDispatchTable, shifting the compiler API IDs up by two. A v17 reader
- * would decode those events as the wrong API. */
-#define HRR_VERSION ((uint16_t)18u)
+ * would decode those events as the wrong API.
+ * v19: hipMemsetD2D16/32 and their async variants record widths in elements.
+ * Replaying earlier byte widths could overwrite neighboring data. */
+#define HRR_VERSION ((uint16_t)19u)
 
 /* Written once at byte 0 of events.bin. */
 #pragma pack(push, 1)

@@ -59,10 +59,10 @@ inline void execute_interp(Wavefront &wave, Wave32 wave32, Wave64 wave64, uint64
                   Half && !P2 ? (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_C ? 0xc : 0x3) : 0xf);
   write_vector32_result(
       wave, registers, destination, exec_mask,
-      [&](uint32_t *const *d, uint64_t write_mask) {
+      [&](uint32_t *d, uint64_t write_mask) {
         return wave.wf_size() == 32
-                   ? wave32(flags, uint32_t(write_mask), modifiers, d, &a.data, &b.data, &c.data)
-                   : wave64(flags, write_mask, modifiers, d, &a.data, &b.data, &c.data);
+                   ? wave32(flags, uint32_t(write_mask), modifiers, d, a.data, b.data, c.data)
+                   : wave64(flags, write_mask, modifiers, d, a.data, b.data, c.data);
       },
       /*allow_direct=*/!(Half && P2),
       Half && P2 ? (modifiers & RJ_INTERNAL_ARITH_ALU_HIGH_D ? 0xc : 0x3) : 0xf);

@@ -90,8 +90,8 @@ TEST(FpMinimumMaximum3, StrictFirstNaN) {
       r.v[0][0] = 0xff800004U;
       r.v[1][0] = 0x7fc00001U;
       r.v[2][0] = 0x7f800002U;
-      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1, 0, r.v + 3, r.v,
-                     r.v + 1, r.v + 2, nullptr),
+      ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1, 0, r.v[3], r.v[0],
+                     r.v[1], r.v[2], nullptr),
                 RJ_INTERNAL_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], 0xffc00004U);
     }

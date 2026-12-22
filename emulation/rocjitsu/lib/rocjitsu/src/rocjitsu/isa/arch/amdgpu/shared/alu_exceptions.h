@@ -26,6 +26,15 @@ inline uint32_t alu_exception_trap_enables(const Wavefront &wf) {
              : (wf.mode_raw() & kAluExceptionModeMask) >> kAluExceptionModeShift;
 }
 
+/// V_CLREXCP on GFX10 preserves both seeded and instruction-raised TRAPSTS
+/// bits. Pending exceptions are delivered synchronously by the compute unit.
+inline void clear_alu_exceptions(Wavefront &wf) {
+  const auto arch = wf.cu().arch();
+  if (arch != IsaFamily::Rdna1 && arch != IsaFamily::Rdna2) {
+    wf.set_trapsts(wf.trapsts() & ~kAluExceptionTrapstsMask);
+  }
+}
+
 } // namespace rocjitsu::amdgpu
 
 #endif // ROCJITSU_ISA_AMDGPU_SHARED_ALU_EXCEPTIONS_H_

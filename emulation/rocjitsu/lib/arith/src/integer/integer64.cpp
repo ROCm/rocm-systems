@@ -252,21 +252,21 @@ int rj_internal_arith_v_max_i64_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 // Evaluate wide integer arithmetic for active lanes; invalid controls leave outputs unchanged.
 int rj_internal_arith_v_lshl_add_u64_w32(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *a, const uint32_t *b,
                                          const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return run<Integer64::ShiftAdd>(flags, exec_mask, instruction_flags, d, a, b, c);
+  return run<Integer64::ShiftAdd>(flags, exec_mask, instruction_flags, d, a, &b, c);
 }
 
 // Evaluate wide integer arithmetic for active lanes; invalid controls leave outputs unchanged.
 int rj_internal_arith_v_lshl_add_u64_w64(uint64_t flags, uint64_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
+                                         const uint32_t *const *a, const uint32_t *b,
                                          const uint32_t *const *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
-  return run64<Integer64::ShiftAdd>(flags, exec_mask, instruction_flags, d, a, b, c);
+  return run64<Integer64::ShiftAdd>(flags, exec_mask, instruction_flags, d, a, &b, c);
 }

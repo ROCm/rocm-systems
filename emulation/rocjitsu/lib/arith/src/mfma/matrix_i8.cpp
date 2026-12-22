@@ -68,26 +68,23 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
 
 // Multiply signed bytes with optional signed saturation.
 int rj_internal_arith_v_mfma_i32_32x32x4_2b_i8_w64(uint64_t flags, uint64_t controls,
-                                                   uint32_t *const *d, const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *c) {
-  return evaluate<32, 4, 2, false, 32>(flags, controls, d, a, b, c);
+                                                   uint32_t *const *d, const uint32_t *a,
+                                                   const uint32_t *b, const uint32_t *const *c) {
+  return evaluate<32, 4, 2, false, 32>(flags, controls, d, &a, &b, c);
 }
 
 // Multiply signed bytes with optional signed saturation.
 int rj_internal_arith_v_mfma_i32_16x16x4_4b_i8_w64(uint64_t flags, uint64_t controls,
-                                                   uint32_t *const *d, const uint32_t *const *a,
-                                                   const uint32_t *const *b,
-                                                   const uint32_t *const *c) {
-  return evaluate<16, 4, 4, false, 16>(flags, controls, d, a, b, c);
+                                                   uint32_t *const *d, const uint32_t *a,
+                                                   const uint32_t *b, const uint32_t *const *c) {
+  return evaluate<16, 4, 4, false, 16>(flags, controls, d, &a, &b, c);
 }
 
 // Multiply signed bytes with optional signed saturation.
 int rj_internal_arith_v_mfma_i32_4x4x4_16b_i8_w64(uint64_t flags, uint64_t controls,
-                                                  uint32_t *const *d, const uint32_t *const *a,
-                                                  const uint32_t *const *b,
-                                                  const uint32_t *const *c) {
-  return evaluate<4, 4, 16, false, 4>(flags, controls, d, a, b, c);
+                                                  uint32_t *const *d, const uint32_t *a,
+                                                  const uint32_t *b, const uint32_t *const *c) {
+  return evaluate<4, 4, 16, false, 4>(flags, controls, d, &a, &b, c);
 }
 
 // Multiply signed bytes with optional signed saturation.
@@ -150,88 +147,80 @@ int rj_internal_arith_v_wmma_i32_16x16x64_iu8_w32(uint64_t flags, uint64_t contr
 
 // Preserve gfx908's wrapping sum and inherited A broadcast mapping.
 int rj_internal_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                          uint32_t *const *d,
-                                                          const uint32_t *const *a,
-                                                          const uint32_t *const *b,
+                                                          uint32_t *const *d, const uint32_t *a,
+                                                          const uint32_t *b,
                                                           const uint32_t *const *c) {
-  return evaluate<32, 4, 2, false, 0, false>(flags, controls, d, a, b, c);
+  return evaluate<32, 4, 2, false, 0, false>(flags, controls, d, &a, &b, c);
 }
 
 // Preserve gfx908's wrapping sum and inherited A broadcast mapping.
 int rj_internal_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                          uint32_t *const *d,
-                                                          const uint32_t *const *a,
-                                                          const uint32_t *const *b,
+                                                          uint32_t *const *d, const uint32_t *a,
+                                                          const uint32_t *b,
                                                           const uint32_t *const *c) {
-  return evaluate<16, 4, 4, false, 0, false>(flags, controls, d, a, b, c);
+  return evaluate<16, 4, 4, false, 0, false>(flags, controls, d, &a, &b, c);
 }
 
 // Preserve gfx908's wrapping sum and inherited A broadcast mapping.
 int rj_internal_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                         uint32_t *const *d,
-                                                         const uint32_t *const *a,
-                                                         const uint32_t *const *b,
+                                                         uint32_t *const *d, const uint32_t *a,
+                                                         const uint32_t *b,
                                                          const uint32_t *const *c) {
-  return evaluate<4, 4, 16, false, 0, false>(flags, controls, d, a, b, c);
+  return evaluate<4, 4, 16, false, 0, false>(flags, controls, d, &a, &b, c);
 }
 
 // Preserve gfx908's wrapping sum and inherited A broadcast mapping.
 int rj_internal_arith_v_mfma_i32_32x32x8_i8_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                       uint32_t *const *d, const uint32_t *const *a,
-                                                       const uint32_t *const *b,
+                                                       uint32_t *const *d, const uint32_t *a,
+                                                       const uint32_t *b,
                                                        const uint32_t *const *c) {
-  return evaluate<32, 8, 1, false, 0, false>(flags, controls, d, a, b, c);
+  return evaluate<32, 8, 1, false, 0, false>(flags, controls, d, &a, &b, c);
 }
 
 // Preserve gfx908's wrapping sum and inherited A broadcast mapping.
 int rj_internal_arith_v_mfma_i32_16x16x16_i8_w64_gfx908(uint64_t flags, uint64_t controls,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c) {
-  return evaluate<16, 16, 1, false, 0, false>(flags, controls, d, a, b, c);
+  return evaluate<16, 16, 1, false, 0, false>(flags, controls, d, &a, &b, c);
 }
 
 // Saturate gfx90a's sum after every 4-element pass under FP16_OVFL; keep its M-lane A mapping.
 int rj_internal_arith_v_mfma_i32_32x32x4_2b_i8_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                          uint32_t *const *d,
-                                                          const uint32_t *const *a,
-                                                          const uint32_t *const *b,
+                                                          uint32_t *const *d, const uint32_t *a,
+                                                          const uint32_t *b,
                                                           const uint32_t *const *c) {
-  return evaluate<32, 4, 2, false, 32>(flags, controls, d, a, b, c);
+  return evaluate<32, 4, 2, false, 32>(flags, controls, d, &a, &b, c);
 }
 
 // Saturate gfx90a's sum after every 4-element pass under FP16_OVFL; keep its M-lane A mapping.
 int rj_internal_arith_v_mfma_i32_16x16x4_4b_i8_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                          uint32_t *const *d,
-                                                          const uint32_t *const *a,
-                                                          const uint32_t *const *b,
+                                                          uint32_t *const *d, const uint32_t *a,
+                                                          const uint32_t *b,
                                                           const uint32_t *const *c) {
-  return evaluate<16, 4, 4, false, 16>(flags, controls, d, a, b, c);
+  return evaluate<16, 4, 4, false, 16>(flags, controls, d, &a, &b, c);
 }
 
 // Saturate gfx90a's sum after every 4-element pass under FP16_OVFL; keep its M-lane A mapping.
 int rj_internal_arith_v_mfma_i32_4x4x4_16b_i8_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                         uint32_t *const *d,
-                                                         const uint32_t *const *a,
-                                                         const uint32_t *const *b,
+                                                         uint32_t *const *d, const uint32_t *a,
+                                                         const uint32_t *b,
                                                          const uint32_t *const *c) {
-  return evaluate<4, 4, 16, false, 4>(flags, controls, d, a, b, c);
+  return evaluate<4, 4, 16, false, 4>(flags, controls, d, &a, &b, c);
 }
 
 // Saturate gfx90a's sum after every 4-element pass under FP16_OVFL; keep its M-lane A mapping.
 int rj_internal_arith_v_mfma_i32_32x32x8_i8_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                       uint32_t *const *d, const uint32_t *const *a,
-                                                       const uint32_t *const *b,
+                                                       uint32_t *const *d, const uint32_t *a,
+                                                       const uint32_t *b,
                                                        const uint32_t *const *c) {
-  return evaluate<32, 8, 1, false, 32>(flags, controls, d, a, b, c);
+  return evaluate<32, 8, 1, false, 32>(flags, controls, d, &a, &b, c);
 }
 
 // Saturate gfx90a's sum after every 4-element pass under FP16_OVFL; keep its M-lane A mapping.
 int rj_internal_arith_v_mfma_i32_16x16x16_i8_w64_gfx90a(uint64_t flags, uint64_t controls,
-                                                        uint32_t *const *d,
-                                                        const uint32_t *const *a,
-                                                        const uint32_t *const *b,
+                                                        uint32_t *const *d, const uint32_t *a,
+                                                        const uint32_t *b,
                                                         const uint32_t *const *c) {
-  return evaluate<16, 16, 1, false, 16>(flags, controls, d, a, b, c);
+  return evaluate<16, 16, 1, false, 16>(flags, controls, d, &a, &b, c);
 }
