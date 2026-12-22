@@ -61,6 +61,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Resolved Issues
 
+- **A clock limit that a GPU rejects no longer makes the later limits of the other clock on that GPU fail**.
+  - When the group already had a clock limit, a later `rdc_config_set()` of the other clock's limit on that GPU returned `RDC_ST_UNKNOWN_ERROR` until a valid limit of the rejected clock or `rdc_config_clear()` replaced the rejected value.
+
 - **A partition instance index such as `g0.1` reports the name, IDs, UUID and compute unit count of the GPU index of the same partition**.
   - `rdc_device_get_attributes()` returned `RDC_ST_SMI_ERROR` for it, and these fields read as errors.
 

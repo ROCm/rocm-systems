@@ -54,7 +54,7 @@ jobs:
         with:
           repository: "ROCm/TheRock"
           path: "TheRock"
-          ref: 2ed001aabe87ef513d93a8ac078be23eb5bc6a77 # 2026-12-18
+          ref: 40650bddf6588878687c998bdf2b5e14dd2beaf0 # 2026-12-21
           persist-credentials: false
 
       - name: Install python deps
