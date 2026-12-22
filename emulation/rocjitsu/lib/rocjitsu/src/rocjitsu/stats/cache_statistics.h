@@ -22,34 +22,42 @@ public:
   bool observes_uncached_reads() const noexcept { return observe_requests_ || bypasses_; }
 
   void request(uint64_t bytes) const noexcept {
-    if (!observe_requests_ || bytes == 0)
+    if (!observe_requests_ || bytes == 0) {
       return;
-    if (requests_)
+    }
+    if (requests_) {
       requests_->value.increment();
-    if (bytes_)
+    }
+    if (bytes_) {
       bytes_->value.add(bytes);
-    if (sizes_)
+    }
+    if (sizes_) {
       sizes_->value.observe(static_cast<double>(bytes));
+    }
   }
 
   void hit(uint64_t chunks = 1) const noexcept {
-    if (hits_)
+    if (hits_) {
       hits_->value.add(chunks);
+    }
   }
 
   void miss() const noexcept {
-    if (misses_)
+    if (misses_) {
       misses_->value.increment();
+    }
   }
 
   void bypass(uint64_t chunks = 1) const noexcept {
-    if (bypasses_)
+    if (bypasses_) {
       bypasses_->value.add(chunks);
+    }
   }
 
   void peer_probe_unavailable() const noexcept {
-    if (unavailable_probes_)
+    if (unavailable_probes_) {
       unavailable_probes_->value.increment();
+    }
   }
 
 private:

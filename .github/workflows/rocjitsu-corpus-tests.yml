@@ -619,6 +619,8 @@ jobs:
 
       - name: Test Python API
         if: matrix.name == 'release'
+        env:
+          RJ_SHUTDOWN_LAUNCHER: ${{ env.ROCJITSU_BUILD_DIR }}/tools/rocjitsu/rocjitsu_test_bin
         run: |
           uv pip install "${ROCJITSU_SOURCE_DIR}/python"
           # Run directly so missing dependencies (exit 77) fail this required lane.

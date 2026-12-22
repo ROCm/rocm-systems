@@ -85,6 +85,8 @@ public:
   bool observes_register_access() const;
   bool debug_active() const;
   rocjitsu::IsaFamily arch() const;
+  /// Shared aperture used to route generic FLAT addresses for the issuing wave.
+  std::pair<uint64_t, uint64_t> shared_aperture() const;
   uint64_t host_cpu_flags() const;
   uint64_t arithmetic_flags() const;
   uint64_t shader_cycles() const;

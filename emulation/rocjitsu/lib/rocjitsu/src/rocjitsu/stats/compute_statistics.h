@@ -38,16 +38,19 @@ public:
   bool observes_waves() const noexcept { return observes_waves_; }
   /// @brief Count @p count scheduler steps.
   void step(uint64_t count = 1) const noexcept {
-    if (steps_)
+    if (steps_) {
       steps_->value.add(count);
+    }
   }
   void active_wave() const noexcept {
-    if (active_)
+    if (active_) {
       active_->value.increment();
+    }
   }
   void blocked_wave(BlockedReason reason) const noexcept {
-    if (const auto &counter = blocked_[static_cast<std::size_t>(reason)])
+    if (const auto &counter = blocked_[static_cast<std::size_t>(reason)]) {
       counter->value.increment();
+    }
   }
 
 private:
@@ -66,31 +69,38 @@ public:
 
   bool track_lifecycle() const noexcept { return track_lifecycle_; }
   void accept() const noexcept {
-    if (accepted_)
+    if (accepted_) {
       accepted_->value.increment();
-    if (pending_)
+    }
+    if (pending_) {
       pending_->value.add(1);
+    }
   }
   void finish(Terminal terminal) const noexcept {
     const auto &counter = terminal == Terminal::Completed   ? completed_
                           : terminal == Terminal::Cancelled ? cancelled_
                                                             : failed_;
-    if (counter)
+    if (counter) {
       counter->value.increment();
-    if (pending_)
+    }
+    if (pending_) {
       pending_->value.add(-1);
+    }
   }
   void retry() const noexcept {
-    if (retry_attempts_)
+    if (retry_attempts_) {
       retry_attempts_->value.increment();
+    }
   }
   void unavailable() const noexcept {
-    if (unavailable_attempts_)
+    if (unavailable_attempts_) {
       unavailable_attempts_->value.increment();
+    }
   }
   void retry_depth(std::size_t depth) const noexcept {
-    if (retry_depth_)
+    if (retry_depth_) {
       retry_depth_->value.set(static_cast<int64_t>(depth));
+    }
   }
 
 private:
