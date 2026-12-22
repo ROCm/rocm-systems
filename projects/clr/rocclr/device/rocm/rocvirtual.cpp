@@ -96,6 +96,8 @@ static constexpr uint16_t kBarrierVendorPacketNopScopeHeader =
     (HSA_FENCE_SCOPE_NONE << HSA_PACKET_HEADER_RELEASE_FENCE_SCOPE);
 
 static constexpr uint16_t kBarrierBit = 1 << HSA_PACKET_HEADER_BARRIER;
+static constexpr uint16_t kPacketTypeMask = ((1 << HSA_PACKET_HEADER_WIDTH_TYPE) - 1)
+                                            << HSA_PACKET_HEADER_TYPE;
 
 // A barrier-AND header with the barrier bit and fence scopes of the given header
 static constexpr uint16_t BarrierAndHeader(uint16_t header) {
@@ -2541,7 +2543,7 @@ bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, ui
       packet->amd_format = static_cast<hsa_amd_packet_type8_t>(rest & 0xFF);
       packet->setup = static_cast<uint8_t>((rest >> 8) & 0xFF);
     }
-    if (dev().settings().ext_dispatch_packet_) {
+    if constexpr (std::is_same_v<AqlPacket, hsa_amd_ext_kernel_dispatch_packet_t>) {
       logAqlDispatchPacketExtended(
           roc_device_, gpu_queue_, header,
           reinterpret_cast<hsa_amd_ext_kernel_dispatch_packet_t*>(packet), index, priority_,
@@ -2616,7 +2618,8 @@ void VirtualGPU::adjustHeader(uint16_t& header) {
   if (fence_state_ == amd::Device::kCacheStateSystem &&
       expected_fence_state == amd::Device::kCacheStateSystem) {
     const bool any_order = (header & kBarrierBit) == 0;
-    header = dispatchPacketHeader_;
+    // Keep the packet type: a kernel dispatch packet may go out on a queue whose default is ext
+    header = (dispatchPacketHeader_ & ~kPacketTypeMask) | (header & kPacketTypeMask);
     if (any_order) {
       header &= ~kBarrierBit;
     }
@@ -6400,11 +6403,17 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
     // dispatchPacket.header = aqlHeader_;
     // dispatchPacket.setup |= sizes.dimensions() << HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS;
 
+    // The ext packet counts whole work-groups only: a partial last work-group would run in full,
+    // past the grid, so a non-uniform grid keeps the kernel dispatch packet.
+    bool wholeGroups = true;
+    for (uint32_t d = 0; d < std::min<uint32_t>(sizes.dimensions(), 3); ++d) {
+      wholeGroups &= (newGlobalSize[d] % local[d]) == 0;
+    }
     bool extDispatchPacket =
         (sizes.dimensions() > 0 && sizes.cluster()[0] > 1) ||
         (sizes.dimensions() > 1 && sizes.cluster()[1] > 1) ||
         (sizes.dimensions() > 2 && sizes.cluster()[2] > 1) ||
-        dev().settings().ext_dispatch_packet_;
+        (dev().settings().ext_dispatch_packet_ && wholeGroups);
 
     if (extDispatchPacket) {
       auto& dispatchPacketExt = dispatchPacketUnion.extKernelDispatch;
@@ -6486,6 +6495,11 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
 
     // Pass the header accordingly
     auto aqlHeaderWithOrder = aqlHeader_;
+    // aqlHeader_ carries the queue's default packet type; match it to the packet built above
+    aqlHeaderWithOrder &= ~kPacketTypeMask;
+    aqlHeaderWithOrder |= (extDispatchPacket ? HSA_PACKET_TYPE_VENDOR_SPECIFIC
+                                             : HSA_PACKET_TYPE_KERNEL_DISPATCH)
+                          << HSA_PACKET_HEADER_TYPE;
 
   if (vcmd != nullptr) {
     if (vcmd->getAnyOrderLaunchFlag()) {
