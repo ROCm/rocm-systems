@@ -123,6 +123,7 @@ protected:
 
   static void activate_pool(AllocFn alloc, DeallocFn dealloc, void *pool);
   static void mark_nondeterministic_valu_source(Instruction &inst, uint32_t selector);
+  static void qualify_matrix_registers(Instruction &inst);
   static void identify_wait_checks(Instruction &inst);
   static Result validate_instruction_operands(const Instruction &inst,
                                               const DecodeErrorEmitter &emit_error);
@@ -170,6 +171,10 @@ public:
       if (execution_backend_ && execution_backend_->operand_backend) {
         auto &decoded = *result.value();
         decoded.builtin_operand_family_ = static_cast<uint8_t>(Family);
+        constexpr auto direct_matrix = DIRECT_REGISTER_ACCESSES | MATRIX_REGISTER_ACCESSES;
+        if ((decoded.flags() & (direct_matrix | EXPLICIT_REGISTER_ACCESSES)) == direct_matrix) {
+          qualify_matrix_registers(decoded);
+        }
         if (decoded.flags() & (SALU | VALU | WAITCNT)) {
           identify_wait_checks(decoded);
         }
