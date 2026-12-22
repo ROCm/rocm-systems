@@ -20,7 +20,9 @@ bool LibraryInitialized() {
 
 // Leaves no reference for later tests in this process, even when an expectation failed.
 void ShutDownFully() {
-  while (LibraryInitialized()) amdsmi_shut_down();
+  while (LibraryInitialized()) {
+    amdsmi_shut_down();
+  }
 }
 
 TEST(SystemUnit, InitRejectsZeroAndUndefinedFlags) {
