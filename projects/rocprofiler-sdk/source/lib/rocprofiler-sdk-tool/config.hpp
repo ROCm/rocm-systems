@@ -162,6 +162,12 @@ struct config : output_config
     // snapshot/restore between passes). The pass count is the number of counter groups.
     bool kernel_replay = get_env("ROCPROF_KERNEL_REPLAY", false);
 
+    // Range replay collects the same groups once per marked phase instead of once per dispatch.
+    // It re-runs the application's own code for ranges opened with roctxRangePushA / roctxRangePop
+    // (or the #ifdef-guarded ROCPROFILER_RANGE_REPLAY_HOST_BEGIN macro side option).
+    bool        range_replay            = get_env("ROCPROF_RANGE_REPLAY", false);
+    std::string range_replay_range_name = get_env("ROCPROF_RANGE_REPLAY_RANGE_NAME", "");
+
     int         mpi_size              = get_mpi_size();
     int         mpi_rank              = get_mpi_rank();
     std::string mpi_rank_env_variable = get_env(mpi_rank_env_var_name, "");
