@@ -14,9 +14,11 @@ target_sources(
         ${CMAKE_CURRENT_LIST_DIR}/reader.cpp
         ${CMAKE_CURRENT_LIST_DIR}/sampler.cpp
         ${CMAKE_CURRENT_LIST_DIR}/signal_capture.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/streaming_pipeline.cpp
     PUBLIC
         ${CMAKE_CURRENT_LIST_DIR}/display_name.hpp
         ${CMAKE_CURRENT_LIST_DIR}/dwarf_unwinder.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/external_names.hpp
         ${CMAKE_CURRENT_LIST_DIR}/machine_snapshot.hpp
         ${CMAKE_CURRENT_LIST_DIR}/perf_regs.hpp
         ${CMAKE_CURRENT_LIST_DIR}/reader.hpp
@@ -24,6 +26,7 @@ target_sources(
         ${CMAKE_CURRENT_LIST_DIR}/sampler.hpp
         ${CMAKE_CURRENT_LIST_DIR}/signal_capture.hpp
         ${CMAKE_CURRENT_LIST_DIR}/snapshot_ring.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/streaming_pipeline.hpp
 )
 
 target_include_directories(

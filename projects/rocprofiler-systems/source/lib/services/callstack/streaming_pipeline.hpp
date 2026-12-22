@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -17,6 +20,8 @@
  *     reader sees every node before any reference to it.
  */
 
+#include "services/callstack/external_names.hpp"
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -24,15 +29,7 @@
 #include <string>
 #include <sys/types.h>
 
-#include "cpu_snap/core/chunk_framer.hpp"
-#include "cpu_snap/core/types.hpp"
-#include "cpu_snap/sampling/clock_kind.hpp"
-#include "cpu_snap/sampling/dl_module_watcher.hpp"
-#include "cpu_snap/sampling/flat_tid_map.hpp"
-#include "cpu_snap/sampling/frame_trie.hpp"
-#include "cpu_snap/sampling/temporal_diff_filter.hpp"
-
-namespace cpu_snap::sampling::internal
+namespace rocprofsys::services::callstack
 {
 
 /** @brief Default cadence (in samples) for maps polling. */
@@ -68,18 +65,20 @@ public:
     struct config
     {
         /** Output sink the framer flushes 1 MiB chunks into. Required. */
-        cpu_snap::core::sink_fn sink;
+        sink_fn sink;
         /** Soft flush threshold in bytes forwarded to chunk_framer. */
-        std::uint32_t chunk_bytes = cpu_snap::core::k_default_chunk_bytes;
+        std::uint32_t chunk_bytes = k_default_chunk_bytes;
         /** Sample-count cadence for dl_module_watcher polling. */
         std::size_t maps_poll_interval = k_default_pipeline_interval;
         /** Hard cap on frame_trie node count (0 = uncapped). */
         std::size_t trie_max_nodes = k_default_trie_max_nodes;
         /** Replaces the dl_iterate_phdr module walk; tests only. */
         dl_module_watcher::iterator_fn module_iterator_for_tests;
-        /** Optional cumulative received-sample counter (relaxed); must outlive the pipeline. */
+        /** Optional cumulative received-sample counter (relaxed); must outlive the
+         * pipeline. */
         std::atomic<std::size_t>* total_counter = nullptr;
-        /** Optional cumulative lost-sample counter (relaxed); must outlive the pipeline. */
+        /** Optional cumulative lost-sample counter (relaxed); must outlive the pipeline.
+         */
         std::atomic<std::size_t>* lost_counter = nullptr;
         /** Clock of the module record timestamps. */
         clock_kind clock = clock_kind::monotonic;
@@ -159,7 +158,8 @@ public:
     /** @brief Aggregate kernel-reported lost-sample count seen so far. */
     [[nodiscard]] std::uint64_t lost_total() const noexcept;
 
-    /** @brief Failures the pipeline absorbs: a failed diff(), a failed first module snapshot. */
+    /** @brief Failures the pipeline absorbs: a failed diff(), a failed first module
+     * snapshot. */
     [[nodiscard]] std::uint64_t internal_errors() const noexcept;
 
     /** @brief Samples dropped by the pipeline itself (trie cap, internal error). */
@@ -181,20 +181,20 @@ private:
     void emit_pending_nodes();
     void record_dropped_sample();
 
-    config                                             m_cfg;
-    frame_trie                                         m_trie;
-    temporal_diff_filter                               m_diff;
-    cpu_snap::core::chunk_framer                       m_framer;
-    cpu_snap::sampling::dl_module_watcher              m_maps;
+    config               m_cfg;
+    frame_trie           m_trie;
+    temporal_diff_filter m_diff;
+    chunk_framer         m_framer;
+    dl_module_watcher    m_maps;
 
     // written by the drain thread, readable from any thread
-    std::atomic<std::uint64_t> m_samples_emitted{0};
-    std::atomic<std::uint64_t> m_new_nodes_emitted{0};
-    std::atomic<std::uint64_t> m_lost_total{0};
-    std::atomic<std::uint64_t> m_internal_errors{0};
-    std::atomic<std::uint64_t> m_dropped{0};
-    frame_trie::node_id m_next_node_id        = 1;
-    bool                m_finalized           = false;
+    std::atomic<std::uint64_t> m_samples_emitted{ 0 };
+    std::atomic<std::uint64_t> m_new_nodes_emitted{ 0 };
+    std::atomic<std::uint64_t> m_lost_total{ 0 };
+    std::atomic<std::uint64_t> m_internal_errors{ 0 };
+    std::atomic<std::uint64_t> m_dropped{ 0 };
+    frame_trie::node_id        m_next_node_id = 1;
+    bool                       m_finalized    = false;
 };
 
-}  // namespace cpu_snap::sampling::internal
+}  // namespace rocprofsys::services::callstack

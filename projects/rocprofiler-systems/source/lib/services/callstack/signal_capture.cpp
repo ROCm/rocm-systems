@@ -30,9 +30,11 @@
 
 #include "services/callstack/signal_capture.hpp"
 #include "common/clocks.hpp"
+#include "services/callstack/external_names.hpp"
 #include "services/callstack/perf_regs.hpp"
 #include "services/callstack/ring_table.hpp"
 #include "services/callstack/snapshot_ring.hpp"
+#include "services/callstack/streaming_pipeline.hpp"
 
 #include <array>
 #include <atomic>
@@ -58,19 +60,14 @@
 #include <ucontext.h>
 #include <unistd.h>
 
-#include <cpu_snap/core/frame_limits.hpp>
-#include <cpu_snap/sampling/streaming_pipeline.hpp>
-
 namespace rocprofsys::services::callstack
 {
 
 namespace
 {
 
-namespace internal = ::cpu_snap::sampling::internal;
-
-constexpr int           k_signal_rt_offset = 4;  // capture signal SIGRTMIN + 4
-constexpr std::uint32_t k_callchain_depth  = ::cpu_snap::core::k_default_callchain_depth;
+constexpr int           k_signal_rt_offset     = 4;  // capture signal SIGRTMIN + 4
+constexpr std::uint32_t k_callchain_depth      = k_default_callchain_depth;
 constexpr std::uint32_t k_stack_snapshot_bytes = 8192;
 constexpr std::size_t   k_ring_capacity        = 256;
 
@@ -531,8 +528,7 @@ signal_capture::wake() noexcept
 }
 
 void
-signal_capture::drain_into(internal::streaming_pipeline& pipeline,
-                           dwarf_unwinder&               unwinder)
+signal_capture::drain_into(streaming_pipeline& pipeline, dwarf_unwinder& unwinder)
 {
     for(auto& [tid, st] : m_timers)
     {

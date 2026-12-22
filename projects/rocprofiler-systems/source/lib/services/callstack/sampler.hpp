@@ -33,7 +33,9 @@
 #include "common/spin_mutex.hpp"
 #include "services/callstack/display_name.hpp"
 #include "services/callstack/dwarf_unwinder.hpp"
+#include "services/callstack/external_names.hpp"
 #include "services/callstack/signal_capture.hpp"
+#include "services/callstack/streaming_pipeline.hpp"
 #include "services/threads/thread_subscriber_interface.hpp"
 #include "services/threads/types.hpp"
 
@@ -46,9 +48,6 @@
 #include <vector>
 
 #include <sys/types.h>
-
-#include <cpu_snap/core/types.hpp>
-#include <cpu_snap/sampling/streaming_pipeline.hpp>
 
 namespace rocprofsys::services::callstack
 {
@@ -82,10 +81,10 @@ public:
 
         /**
          * Streaming sink. The recorder routes every sample through
-         * cpu_snap::sampling::internal::streaming_pipeline -> sink (host owns
+         * streaming_pipeline -> sink (host owns
          * persistence and any memory bound).
          */
-        ::cpu_snap::core::sink_fn sink;
+        sink_fn sink;
     };
 
     /**
@@ -311,7 +310,7 @@ private:
      */
     void drain_once();
 
-    ::cpu_snap::sampling::internal::streaming_pipeline::config build_streaming_config();
+    streaming_pipeline::config build_streaming_config();
 
     void rollback_start() noexcept;
 
@@ -345,20 +344,20 @@ private:
     // ----- worker thread (hot path; no allocations per sample) -------------
     void worker_loop() noexcept;
 
-    config                                                            m_cfg;
-    dwarf_unwinder                                                    m_unwinder{};
-    signal_capture                                                    m_capture;
-    std::optional<::cpu_snap::sampling::internal::streaming_pipeline> m_streaming;
-    ::cpu_snap::sampling::internal::streaming_pipeline::stats m_final_stream_stats{};
-    std::thread                                               m_worker;
-    std::atomic<bool>                                         m_running{ false };
-    std::atomic<bool>                                         m_paused{ false };
-    std::atomic<bool>                                         m_shutdown{ false };
-    std::atomic<std::size_t>                                  m_total{ 0 };
-    std::atomic<std::size_t>                                  m_lost{ 0 };
-    std::atomic<std::uint64_t>                                m_attached_threads{ 0 };
-    std::atomic<std::uint64_t>                                m_failed_attaches{ 0 };
-    std::atomic<bool>                                         m_worker_failed{ false };
+    config                            m_cfg;
+    dwarf_unwinder                    m_unwinder{};
+    signal_capture                    m_capture;
+    std::optional<streaming_pipeline> m_streaming;
+    streaming_pipeline::stats         m_final_stream_stats{};
+    std::thread                       m_worker;
+    std::atomic<bool>                 m_running{ false };
+    std::atomic<bool>                 m_paused{ false };
+    std::atomic<bool>                 m_shutdown{ false };
+    std::atomic<std::size_t>          m_total{ 0 };
+    std::atomic<std::size_t>          m_lost{ 0 };
+    std::atomic<std::uint64_t>        m_attached_threads{ 0 };
+    std::atomic<std::uint64_t>        m_failed_attaches{ 0 };
+    std::atomic<bool>                 m_worker_failed{ false };
     // unwinder_live_stack_total() when the current run started.
     std::atomic<std::uint64_t> m_live_stack_samples_at_start{ 0 };
     // Worker only: the first failed attach is logged, the others are only counted.

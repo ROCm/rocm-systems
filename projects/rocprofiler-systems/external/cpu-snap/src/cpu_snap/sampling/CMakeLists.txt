@@ -6,8 +6,7 @@ if(NOT TARGET LibDw::LibDw)
 endif()
 
 add_library(sampling STATIC
-    dl_module_watcher.cpp
-    streaming_pipeline.cpp)
+    dl_module_watcher.cpp)
 add_library(cpu_snap::sampling ALIAS sampling)
 
 target_include_directories(sampling PUBLIC

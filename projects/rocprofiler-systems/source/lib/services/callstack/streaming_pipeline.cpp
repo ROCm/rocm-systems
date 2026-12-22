@@ -1,9 +1,11 @@
-// streaming_pipeline.cpp
-//
-// Implementation of cpu_snap::sampling::internal::streaming_pipeline. See the
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+// Implementation of streaming_pipeline. See the
 // header for the contract.
 
-#include "cpu_snap/sampling/streaming_pipeline.hpp"
+#include "services/callstack/streaming_pipeline.hpp"
+#include "services/callstack/external_names.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -13,24 +15,16 @@
 #include <sys/types.h>
 #include <utility>
 
-#include "cpu_snap/sampling/dl_module_watcher.hpp"
-#include "cpu_snap/sampling/flat_tid_map.hpp"
-#include "cpu_snap/sampling/frame_trie.hpp"
-#include "cpu_snap/sampling/temporal_diff_filter.hpp"
-#include "cpu_snap/sampling/time.hpp"
-#include "cpu_snap/core/chunk_framer.hpp"
-#include "cpu_snap/core/records.hpp"
-
-namespace cpu_snap::sampling::internal
+namespace rocprofsys::services::callstack
 {
 
 namespace
 {
 
-cpu_snap::core::chunk_framer::config
+chunk_framer::config
 make_framer_cfg(const streaming_pipeline::config& cfg)
 {
-    return cpu_snap::core::chunk_framer::config{
+    return chunk_framer::config{
         .chunk_bytes = cfg.chunk_bytes,
     };
 }
@@ -86,7 +80,8 @@ streaming_pipeline::on_sample(pid_t tid, std::uint64_t timestamp_ns,
 void
 streaming_pipeline::on_lost(std::uint64_t lost_count) noexcept
 {
-    if(m_cfg.lost_counter) m_cfg.lost_counter->fetch_add(lost_count, std::memory_order_relaxed);
+    if(m_cfg.lost_counter)
+        m_cfg.lost_counter->fetch_add(lost_count, std::memory_order_relaxed);
     if(m_finalized) return;
 
     m_lost_total += lost_count;
@@ -127,32 +122,38 @@ streaming_pipeline::abandon() noexcept
     m_finalized = true;
 }
 
-std::uint64_t streaming_pipeline::samples_emitted() const noexcept
+std::uint64_t
+streaming_pipeline::samples_emitted() const noexcept
 {
     return m_samples_emitted.load(std::memory_order_relaxed);
 }
 
-std::uint64_t streaming_pipeline::new_nodes_emitted() const noexcept
+std::uint64_t
+streaming_pipeline::new_nodes_emitted() const noexcept
 {
     return m_new_nodes_emitted.load(std::memory_order_relaxed);
 }
 
-std::uint64_t streaming_pipeline::lost_total() const noexcept
+std::uint64_t
+streaming_pipeline::lost_total() const noexcept
 {
     return m_lost_total.load(std::memory_order_relaxed);
 }
 
-std::uint64_t streaming_pipeline::internal_errors() const noexcept
+std::uint64_t
+streaming_pipeline::internal_errors() const noexcept
 {
     return m_internal_errors.load(std::memory_order_relaxed);
 }
 
-std::uint64_t streaming_pipeline::dropped_samples() const noexcept
+std::uint64_t
+streaming_pipeline::dropped_samples() const noexcept
 {
     return m_dropped.load(std::memory_order_relaxed);
 }
 
-streaming_pipeline::stats streaming_pipeline::snapshot() const noexcept
+streaming_pipeline::stats
+streaming_pipeline::snapshot() const noexcept
 {
     return { m_internal_errors.load(std::memory_order_relaxed),
              m_dropped.load(std::memory_order_relaxed) };
@@ -175,7 +176,7 @@ streaming_pipeline::record_sample(pid_t tid, std::uint64_t timestamp_ns,
 
     emit_pending_nodes();
 
-    cpu_snap::core::sample_record sample;
+    sample_record sample;
     sample.timestamp_ns = timestamp_ns;
     sample.tid          = static_cast<std::uint32_t>(tid);
     sample.leaf_node_id = result.leaf_id;
@@ -197,8 +198,8 @@ streaming_pipeline::emit_pending_nodes()
 {
     for(; m_next_node_id <= m_trie.last_assigned_id(); ++m_next_node_id)
     {
-        const auto node = m_trie.node_at(m_next_node_id);
-        cpu_snap::core::new_node_record nn;
+        const auto      node = m_trie.node_at(m_next_node_id);
+        new_node_record nn;
         nn.node_id   = node.id;
         nn.parent_id = node.parent_id;
         nn.ip        = node.ip;
@@ -217,4 +218,4 @@ streaming_pipeline::record_dropped_sample()
     ++m_dropped;
 }
 
-}  // namespace cpu_snap::sampling::internal
+}  // namespace rocprofsys::services::callstack

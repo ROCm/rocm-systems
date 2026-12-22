@@ -35,6 +35,7 @@
 #include "services/callstack/dwarf_unwinder.hpp"
 #include "services/callstack/ring_table.hpp"
 #include "services/callstack/snapshot_ring.hpp"
+#include "services/callstack/streaming_pipeline.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -43,8 +44,6 @@
 
 #include <sys/types.h>
 #include <time.h>
-
-#include <cpu_snap/sampling/streaming_pipeline.hpp>
 
 namespace rocprofsys::services::callstack
 {
@@ -136,8 +135,7 @@ public:
      * @param pipeline  Concrete per-sample sink owned by the driver.
      * @param unwinder  Sampler-owned unwinder.
      */
-    void drain_into(::cpu_snap::sampling::internal::streaming_pipeline& pipeline,
-                    dwarf_unwinder&                                     unwinder);
+    void drain_into(streaming_pipeline& pipeline, dwarf_unwinder& unwinder);
 
     /** @brief Disarm every per-thread timer (best-effort); rings stay allocated. */
     void disable_all() noexcept;

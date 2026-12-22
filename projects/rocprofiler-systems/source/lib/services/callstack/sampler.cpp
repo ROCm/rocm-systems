@@ -7,6 +7,8 @@
 
 #include "services/callstack/sampler.hpp"
 #include "logger/debug.hpp"
+#include "services/callstack/external_names.hpp"
+#include "services/callstack/streaming_pipeline.hpp"
 
 #include <fmt/format.h>
 
@@ -23,19 +25,11 @@
 
 #include <sys/types.h>
 
-#include <cpu_snap/core/types.hpp>
-#include <cpu_snap/sampling/clock_kind.hpp>
-#include <cpu_snap/sampling/streaming_pipeline.hpp>
-
 namespace rocprofsys::services::callstack
 {
 
 namespace
 {
-
-using ::cpu_snap::sampling::clock_kind;
-
-namespace internal = ::cpu_snap::sampling::internal;
 
 // rocprof-sys's timeline clock, for the timestamps of the stream's module records.
 constexpr clock_kind k_clock = clock_kind::boottime;
@@ -202,14 +196,14 @@ sampler::drain_once()
     m_capture.drain_into(*m_streaming, m_unwinder);
 }
 
-internal::streaming_pipeline::config
+streaming_pipeline::config
 sampler::build_streaming_config()
 {
-    return internal::streaming_pipeline::config{
+    return streaming_pipeline::config{
         .sink               = m_cfg.sink,
-        .chunk_bytes        = ::cpu_snap::core::k_default_chunk_bytes,
-        .maps_poll_interval = internal::k_default_pipeline_interval,
-        .trie_max_nodes     = internal::k_default_trie_max_nodes,
+        .chunk_bytes        = k_default_chunk_bytes,
+        .maps_poll_interval = k_default_pipeline_interval,
+        .trie_max_nodes     = k_default_trie_max_nodes,
         .total_counter      = &m_total,
         .lost_counter       = &m_lost,
         .clock              = k_clock,
