@@ -1209,6 +1209,17 @@ configure_settings(bool _init)
         std::string{ "perf::PERF_COUNT_HW_CACHE_REFERENCES" }, "sampling",
         "hardware_counters");
 
+    ROCPROFSYS_CONFIG_SETTING(std::string, env_vars::PAPI_EVENTS,
+                              "PAPI events to count per thread, comma separated, e.g. "
+                              "PAPI_TOT_INS,PAPI_TOT_CYC. "
+                              "For the list of events see: rocprof-sys-avail -H -c CPU",
+                              std::string{}, "papi", "hardware_counters");
+
+    ROCPROFSYS_CONFIG_SETTING(bool, env_vars::PAPI_MULTIPLEXING_ENABLED,
+                              "Let the PAPI events of a thread share the CPU's counters "
+                              "in turns, so more events than counters can be counted",
+                              false, "papi", "hardware_counters", "advanced");
+
     configure_rocm_tracing_settings(_config);
     amd_smi::config_settings(_config);
 
