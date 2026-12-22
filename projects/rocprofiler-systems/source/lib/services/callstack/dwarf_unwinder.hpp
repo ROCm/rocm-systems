@@ -33,6 +33,7 @@
  */
 
 #include "services/callstack/machine_snapshot.hpp"
+#include "services/callstack/module_map.hpp"
 #include "services/callstack/perf_regs.hpp"
 
 #include <cstddef>
@@ -99,6 +100,20 @@ class dwarf_unwinder
 public:
     /** @brief Construct and report the current process's modules into libdwfl. */
     dwarf_unwinder() noexcept;
+
+    /**
+     * @brief Construct an unwinder for post-processing.
+     *
+     * Reads nothing from this process: the modules come from @p modules at the time given
+     * to set_time(), the stack only from the snapshot, and instruction bytes from the
+     * modules' files. A read outside the snapshot's stack fails and ends the stack.
+     *
+     * @param modules Must outlive the unwinder.
+     */
+    explicit dwarf_unwinder(const module_map& modules) noexcept;
+
+    /** @brief Post-processing only: the time of the snapshots unwound next. */
+    void set_time(std::uint64_t timestamp_ns) noexcept;
 
     ~dwarf_unwinder();
 

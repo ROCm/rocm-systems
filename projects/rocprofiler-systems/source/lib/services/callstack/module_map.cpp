@@ -12,6 +12,7 @@ namespace rocprofsys::services::callstack
 void
 module_map::apply(const maps_init_record& rec)
 {
+    ++m_version;
     for(const auto& mod : rec.modules)
     {
         add_module(mod, rec.wall_ns);
@@ -21,6 +22,7 @@ module_map::apply(const maps_init_record& rec)
 void
 module_map::apply(const maps_delta_record& rec)
 {
+    ++m_version;
     if(rec.operation == maps_delta_record::op::add)
     {
         add_module(rec.module, rec.wall_ns);
@@ -44,6 +46,8 @@ module_map::add_module(const module_info& mod, std::uint64_t load_ts)
         m_intervals.begin(), m_intervals.end(), mod.base_va,
         [](std::uint64_t va, const interval& other) { return va < other.mod.base_va; });
     m_intervals.insert(pos, std::move(iv));
+    m_event_timestamps.insert(std::ranges::upper_bound(m_event_timestamps, load_ts),
+                              load_ts);
 }
 
 void
@@ -64,6 +68,8 @@ module_map::remove_module(const module_info& mod, std::uint64_t unload_ts)
         return;
     }
     it->unload_ts = unload_ts;
+    m_event_timestamps.insert(std::ranges::upper_bound(m_event_timestamps, unload_ts),
+                              unload_ts);
 }
 
 std::optional<module_map::module_ref>
@@ -91,6 +97,28 @@ module_map::resolve(std::uint64_t ip, std::uint64_t timestamp_ns) const
         return it->mod;
     }
     return std::nullopt;
+}
+
+std::vector<module_map::module_ref>
+module_map::loaded_at(std::uint64_t timestamp_ns) const
+{
+    std::vector<module_ref> loaded;
+    for(const auto& entry : m_intervals)
+    {
+        if(timestamp_ns >= entry.load_ts &&
+           (!entry.unload_ts.has_value() || timestamp_ns < *entry.unload_ts))
+        {
+            loaded.push_back(entry.mod);
+        }
+    }
+    return loaded;
+}
+
+module_map::set_id
+module_map::set_id_at(std::uint64_t timestamp_ns) const
+{
+    const auto later = std::ranges::upper_bound(m_event_timestamps, timestamp_ns);
+    return { m_version, static_cast<std::size_t>(later - m_event_timestamps.begin()) };
 }
 
 }  // namespace rocprofsys::services::callstack

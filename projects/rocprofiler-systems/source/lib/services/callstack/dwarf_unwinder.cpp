@@ -14,10 +14,17 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
+#include <span>
+#include <string>
+#include <unordered_map>
 
 #include <elfutils/libdw.h>
 #include <elfutils/libdwfl.h>
+#include <gelf.h>
+#include <libelf.h>
 
+#include <fcntl.h>
 #include <link.h>
 #include <sys/types.h>
 #include <sys/uio.h>
@@ -70,10 +77,15 @@ inline constexpr std::array<reg_pair, k_dwarf_n_regs_x86_64> k_reg_map = { {
 class dwarf_unwinder::impl
 {
 public:
-    impl() noexcept
-    : m_dwfl_callbacks{ make_callbacks() }
-    , m_dwfl{ build_dwfl(m_dwfl_callbacks) }
-    {}
+    // modules == nullptr: unwinds in this process, from its live memory. Otherwise in
+    // post-processing: the Dwfl is built on the first unwind, for the snapshot's time.
+    explicit impl(const module_map* modules) noexcept
+    : m_modules{ modules }
+    , m_dwfl_callbacks{ make_callbacks() }
+    , m_dwfl{ modules == nullptr ? build_dwfl() : nullptr }
+    {
+        m_ts.is_offline = modules != nullptr;
+    }
 
     ~impl()
     {
@@ -91,6 +103,10 @@ public:
     std::uint32_t unwind(const dwarf_snapshot& snap, std::uint64_t* out,
                          std::uint32_t max_frames) noexcept
     {
+        if(m_modules != nullptr)
+        {
+            refresh_offline_modules();
+        }
         m_ts.used_live_read   = false;
         const std::uint32_t n = unwind_frames(snap, out, max_frames);
         if(m_ts.used_live_read)
@@ -104,6 +120,8 @@ public:
     {
         return m_live_stack_read_samples.load(std::memory_order_relaxed);
     }
+
+    void set_time(std::uint64_t timestamp_ns) noexcept { m_time_ns = timestamp_ns; }
 
 private:
     std::uint32_t unwind_frames(const dwarf_snapshot& snap, std::uint64_t* out,
@@ -221,7 +239,7 @@ private:
     }
 
     /** True when the bytes before `return_addr` end a call instruction. */
-    static bool follows_call(std::uint64_t return_addr) noexcept
+    bool follows_call(std::uint64_t return_addr) const noexcept
     {
         constexpr std::uint8_t k_call_rel32     = 0xE8;
         constexpr std::uint8_t k_group5         = 0xFF;
@@ -230,20 +248,7 @@ private:
         constexpr std::uint8_t k_modrm_call_reg = 0xD0;
 
         std::array<std::uint8_t, 6> code{};
-        const struct iovec local
-        {
-            code.data(), code.size()
-        };
-        // NOLINTBEGIN(performance-no-int-to-ptr)
-        const struct iovec remote
-        {
-            reinterpret_cast<void*>(static_cast<std::uintptr_t>(return_addr -
-                                                                code.size())),
-                code.size()
-        };
-        // NOLINTEND(performance-no-int-to-ptr)
-        if(::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0) !=
-           static_cast<ssize_t>(code.size()))
+        if(!read_code(return_addr - code.size(), code))
         {
             return false;
         }
@@ -255,7 +260,7 @@ private:
     }
 
     /** True for ret, ret imm16 and their rep/bnd-prefixed forms. */
-    static bool is_return_instruction(std::uint64_t pc) noexcept
+    bool is_return_instruction(std::uint64_t pc) const noexcept
     {
         constexpr std::uint8_t k_ret_near     = 0xC3;
         constexpr std::uint8_t k_ret_near_imm = 0xC2;
@@ -263,24 +268,149 @@ private:
         constexpr std::uint8_t k_prefix_bnd   = 0xF2;
 
         std::array<std::uint8_t, 2> code{};
-        const struct iovec local
-        {
-            code.data(), code.size()
-        };
-        // NOLINTBEGIN(performance-no-int-to-ptr)
-        const struct iovec remote
-        {
-            reinterpret_cast<void*>(static_cast<std::uintptr_t>(pc)), code.size()
-        };
-        // NOLINTEND(performance-no-int-to-ptr)
-        if(::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0) !=
-           static_cast<ssize_t>(code.size()))
+        if(!read_code(pc, code))
         {
             return false;
         }
         const std::uint8_t opcode =
             (code[0] == k_prefix_rep || code[0] == k_prefix_bnd) ? code[1] : code[0];
         return opcode == k_ret_near || opcode == k_ret_near_imm;
+    }
+
+    /** Instruction bytes at @p addr: from this process's memory, or in post-processing
+     *  from the file of the module that holds @p addr. */
+    bool read_code(std::uint64_t addr, std::span<std::uint8_t> out) const noexcept
+    {
+        if(m_modules == nullptr)
+        {
+            const struct iovec local
+            {
+                out.data(), out.size()
+            };
+            // NOLINTBEGIN(performance-no-int-to-ptr)
+            const struct iovec remote
+            {
+                reinterpret_cast<void*>(static_cast<std::uintptr_t>(addr)), out.size()
+            };
+            // NOLINTEND(performance-no-int-to-ptr)
+            return ::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0) ==
+                   static_cast<ssize_t>(out.size());
+        }
+
+        Dwfl_Module* const module = dwfl_addrmodule(m_dwfl, addr);
+        Dwarf_Addr         bias   = 0;
+        Elf* const  elf = module == nullptr ? nullptr : dwfl_module_getelf(module, &bias);
+        std::size_t segments = 0;
+        if(elf == nullptr || elf_getphdrnum(elf, &segments) != 0)
+        {
+            return false;
+        }
+        const std::uint64_t vaddr = addr - bias;
+        for(std::size_t i = 0; i < segments; ++i)
+        {
+            GElf_Phdr segment{};
+            if(gelf_getphdr(elf, static_cast<int>(i), &segment) == nullptr ||
+               segment.p_type != PT_LOAD || vaddr < segment.p_vaddr ||
+               vaddr + out.size() > segment.p_vaddr + segment.p_filesz)
+            {
+                continue;
+            }
+            const std::uint64_t file_offset =
+                segment.p_offset + (vaddr - segment.p_vaddr);
+            std::size_t       file_size = 0;
+            const char* const file      = elf_rawfile(elf, &file_size);
+            if(file == nullptr || file_offset + out.size() > file_size)
+            {
+                return false;
+            }
+            std::memcpy(out.data(), file + file_offset, out.size());
+            return true;
+        }
+        return false;
+    }
+
+    /** Page-aligned address, in the file at @p path, of its first executable segment:
+     *  the part of a module record's base_va that is not the load bias. */
+    std::optional<std::uint64_t> exec_segment_vaddr(const std::string& path)
+    {
+        const auto [entry, is_new] = m_exec_vaddr.try_emplace(path);
+        if(is_new)
+        {
+            entry->second = read_exec_segment_vaddr(path);
+        }
+        return entry->second;
+    }
+
+    static std::optional<std::uint64_t> read_exec_segment_vaddr(
+        const std::string& path) noexcept
+    {
+        const int descriptor = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        if(descriptor < 0)
+        {
+            return std::nullopt;
+        }
+        (void) elf_version(EV_CURRENT);
+        Elf* const elf = elf_begin(descriptor, ELF_C_READ_MMAP, nullptr);
+        std::optional<std::uint64_t> vaddr;
+        std::size_t                  segments = 0;
+        if(elf != nullptr && elf_getphdrnum(elf, &segments) == 0)
+        {
+            const auto page_size = static_cast<std::uint64_t>(::sysconf(_SC_PAGESIZE));
+            for(std::size_t i = 0; i < segments && !vaddr.has_value(); ++i)
+            {
+                GElf_Phdr segment{};
+                if(gelf_getphdr(elf, static_cast<int>(i), &segment) != nullptr &&
+                   segment.p_type == PT_LOAD && (segment.p_flags & PF_X) != 0)
+                {
+                    vaddr = segment.p_vaddr & ~(page_size - 1);
+                }
+            }
+        }
+        elf_end(elf);
+        ::close(descriptor);
+        return vaddr;
+    }
+
+    /** Post-processing: the modules loaded at m_time_ns, each at its load bias. */
+    void report_offline_modules(Dwfl* dwfl)
+    {
+        for(const auto& mod : m_modules->loaded_at(m_time_ns))
+        {
+            if(mod.path.empty() || mod.path.front() != '/')
+            {
+                continue;
+            }
+            const auto vaddr = exec_segment_vaddr(mod.path);
+            if(!vaddr.has_value() || *vaddr > mod.base_va)
+            {
+                continue;
+            }
+            (void) dwfl_report_elf(dwfl, mod.path.c_str(), mod.path.c_str(), /*fd=*/-1,
+                                   static_cast<GElf_Addr>(mod.base_va - *vaddr),
+                                   /*add_p_vaddr=*/true);
+        }
+    }
+
+    /** Post-processing: a new Dwfl when other modules were loaded at m_time_ns. */
+    void refresh_offline_modules() noexcept
+    {
+        const auto set_id = m_modules->set_id_at(m_time_ns);
+        if(m_dwfl != nullptr && set_id == m_set_id)
+        {
+            return;
+        }
+        m_set_id    = set_id;
+        Dwfl* fresh = build_dwfl();
+        if(fresh == nullptr)
+        {
+            return;
+        }
+        if(m_dwfl != nullptr)
+        {
+            dwfl_end(m_dwfl);
+        }
+        m_dwfl     = fresh;
+        m_attached = false;
     }
 
     /** Changes whenever the dynamic loader maps or unmaps a library. */
@@ -311,7 +441,7 @@ private:
             return false;
         }
         m_loader_generation = generation;
-        Dwfl* fresh         = build_dwfl(m_dwfl_callbacks);
+        Dwfl* fresh         = build_dwfl();
         if(fresh == nullptr)
         {
             return false;
@@ -367,7 +497,8 @@ private:
         // loaded after the module list was reported.
         const int status =
             dwfl_getthread_frames(m_dwfl, k_synthetic_tid, &frame_cb, &m_ts);
-        if(status != 0 && m_ts.n < m_ts.cap && refresh_modules() && attach())
+        if(status != 0 && m_ts.n < m_ts.cap && m_modules == nullptr &&
+           refresh_modules() && attach())
         {
             m_ts.n        = 0;
             m_ts.iterated = false;
@@ -391,6 +522,8 @@ private:
         std::uint32_t         n              = 0;
         bool                  iterated       = false;
         bool                  used_live_read = false;
+        /** Post-processing: there is no memory outside the snapshot. */
+        bool is_offline = false;
     };
 
     static Dwfl_Callbacks make_callbacks() noexcept
@@ -431,14 +564,21 @@ private:
             dwfl);
     }
 
-    static Dwfl* build_dwfl(Dwfl_Callbacks& callbacks) noexcept
+    Dwfl* build_dwfl() noexcept
     {
-        Dwfl* dwfl = dwfl_begin(&callbacks);
+        Dwfl* dwfl = dwfl_begin(&m_dwfl_callbacks);
         if(dwfl == nullptr)
         {
             return nullptr;
         }
-        report_loaded_modules(dwfl);
+        if(m_modules == nullptr)
+        {
+            report_loaded_modules(dwfl);
+        }
+        else
+        {
+            report_offline_modules(dwfl);
+        }
         if(dwfl_report_end(dwfl, nullptr, nullptr) != 0)
         {
             dwfl_end(dwfl);
@@ -511,6 +651,10 @@ private:
         }
 
         ts->used_live_read = true;
+        if(ts->is_offline)
+        {
+            return false;
+        }
 
         // Outside the snapshot stack: fall back to in-process memory so
         // .eh_frame / .rodata lookups in any loaded binary succeed.
@@ -564,6 +708,12 @@ private:
     };
     // NOLINTEND(readability-identifier-naming)
 
+    // Post-processing only; m_modules is null for the unwinder of the live process.
+    const module_map*                                             m_modules = nullptr;
+    std::uint64_t                                                 m_time_ns = 0;
+    module_map::set_id                                            m_set_id{};
+    std::unordered_map<std::string, std::optional<std::uint64_t>> m_exec_vaddr;
+
     // Read before the first module report so a library mapped in between is
     // seen as a change.
     std::uint64_t  m_loader_generation = loader_generation();
@@ -588,11 +738,31 @@ dwarf_unwinder::dwarf_unwinder() noexcept
     // the underlying Dwfl* failed to initialize.
     try
     {
-        m_impl = std::make_unique<impl>();
+        m_impl = std::make_unique<impl>(nullptr);
     } catch(...)  // out of memory only; a null impl makes unwind() return 0 (noexcept
                   // ctor contract)
     {
         m_impl.reset();
+    }
+}
+
+dwarf_unwinder::dwarf_unwinder(const module_map& modules) noexcept
+{
+    try
+    {
+        m_impl = std::make_unique<impl>(&modules);
+    } catch(...)  // out of memory only, as above
+    {
+        m_impl.reset();
+    }
+}
+
+void
+dwarf_unwinder::set_time(std::uint64_t timestamp_ns) noexcept
+{
+    if(m_impl != nullptr)
+    {
+        m_impl->set_time(timestamp_ns);
     }
 }
 

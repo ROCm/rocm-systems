@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rocprofsys::services::callstack
@@ -74,6 +75,20 @@ public:
     [[nodiscard]] std::optional<module_ref> resolve(std::uint64_t ip,
                                                     std::uint64_t timestamp_ns) const;
 
+    /** @brief Modules loaded at @p timestamp_ns, by the rule of resolve(). */
+    [[nodiscard]] std::vector<module_ref> loaded_at(std::uint64_t timestamp_ns) const;
+
+    /** Names a set of loaded modules; see set_id_at(). */
+    using set_id = std::pair<std::uint64_t, std::size_t>;
+
+    /**
+     * @brief Equal values mean the same set of loaded modules.
+     *
+     * Changes between two timestamps with a load or unload between them, and when a
+     * maps record is applied.
+     */
+    [[nodiscard]] set_id set_id_at(std::uint64_t timestamp_ns) const;
+
 private:
     /** @brief One module's validity window, half-open: [load_ts, unload_ts). */
     struct interval
@@ -89,6 +104,10 @@ private:
     /** Sorted by base_va; equal base_va keep insertion order. */
     std::vector<interval> m_intervals;
     std::uint64_t         m_max_size = 0;
+    /** Load and unload timestamps, sorted. */
+    std::vector<std::uint64_t> m_event_timestamps;
+    /** Number of maps records applied. */
+    std::uint64_t m_version = 0;
 };
 
 }  // namespace rocprofsys::services::callstack
