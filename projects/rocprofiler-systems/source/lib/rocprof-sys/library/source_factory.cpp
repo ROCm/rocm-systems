@@ -16,10 +16,8 @@
 #include "library/pmc/device_providers/create_provider.hpp"
 #include "library/pmc/device_providers/procfs/provider.hpp"
 #include "library/pmc/pollers/cpu.hpp"
+#include "library/pmc/pollers/cpu_hw_counter.hpp"
 #include "library/pmc/pollers/gpu_smi.hpp"
-#if defined(ROCPROFSYS_USE_PAPI)
-#    include "library/pmc/pollers/cpu_hw_counter.hpp"
-#endif
 #include "library/pmc/readers/common/settings.hpp"
 #include "library/pmc/readers/gpu/device.hpp"
 #include "library/runtime.hpp"
@@ -142,14 +140,12 @@ make_default_sources(
         add_hipfile_source(result, options);
     }
 #endif
-#if defined(ROCPROFSYS_USE_PAPI)
     if(cpu_hw_counters)
     {
         result.push_back(
             std::make_unique<pmc::pollers::cpu_hw_counter<cpu_hw_counter_service_t>>(
                 cpu_hw_counters, options));
     }
-#endif
     return result;
 }
 
