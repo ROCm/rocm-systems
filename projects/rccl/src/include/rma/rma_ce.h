@@ -28,8 +28,7 @@ struct ncclRmaCeCtx {
   uint64_t* signalOpSeqs;
   // Host buffer lsaSize * numRmaSig to track the expected values of the non-graph signals
   uint64_t* signalsHost;
-  // Device staging slots for non-graph signal values. Indexed by signal op
-  // within the current CE batch chunk, with capacity comm->nRanks.
+  // Device staging uses the same (signal index, LSA peer) slots as signalOpSeqs.
   uint64_t* signalOpSeqsDev;
 
   // Single symmetric window for all signal and ack memory.
