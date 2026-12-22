@@ -98,6 +98,18 @@ MemoryPipeline::~MemoryPipeline() {
   }
 }
 
+MemoryPipeline::WaitCounterTokens
+MemoryPipeline::WaitCounterTokens::from_issue(const MemoryIssueInfo &issue) {
+  WaitCounterTokens counters;
+  for (const auto obligation : issue.counter_obligations()) {
+    for (uint8_t token = 0; token < obligation.counter_increment(); ++token) {
+      assert(counters.size < counters.types.size());
+      counters.types[counters.size++] = obligation.wait_counter_type();
+    }
+  }
+  return counters;
+}
+
 MemoryPipeline::WaitCounterTokens MemoryPipeline::issue_counters(const Instruction &inst) const {
   WaitCounterTokens counters;
   const DynamicInstState *state = inst.data();
@@ -108,14 +120,8 @@ MemoryPipeline::WaitCounterTokens MemoryPipeline::issue_counters(const Instructi
       issue = &*routed;
     }
   }
-  if (issue) {
-    for (const auto obligation : issue->counter_obligations()) {
-      for (uint8_t token = 0; token < obligation.counter_increment(); ++token) {
-        counters.types[counters.size++] = obligation.wait_counter_type();
-      }
-    }
-    return counters;
-  }
+  if (issue)
+    return WaitCounterTokens::from_issue(*issue);
 
   WaitCounterType counter = counter_type_;
   if (state != nullptr) {
@@ -156,6 +162,7 @@ void MemoryPipeline::record_issue_charges(Wavefront &wf, const WaitCounterTokens
   }
 }
 
+template <typename Backend>
 VmAccessOutcome MemoryPipeline::complete_entry(const PipelineEntry &entry,
                                                std::unique_ptr<Instruction> &inst) {
   assert(inst.get() == entry.inst);
@@ -178,7 +185,9 @@ VmAccessOutcome MemoryPipeline::complete_entry(const PipelineEntry &entry,
     writeback_owner.release();
     return callback;
   };
-  const auto completion = complete_access(*entry.inst, *entry.wf, std::cref(take_completion));
+  auto &backend = static_cast<Backend &>(*this);
+  const auto completion = backend.complete_access(*entry.inst, *entry.wf,
+                                                  MemoryAccessCompletionFactory{take_completion});
   if (completion == MemoryAccessCompletion::Deferred) {
     // The callback can run inline and destroy the instruction before return.
     assert(!writeback_owner);
@@ -207,65 +216,67 @@ VmAccessOutcome MemoryPipeline::complete_entry(const PipelineEntry &entry,
   return VmAccessOutcome::Complete;
 }
 
+template <typename Backend, bool Record>
 VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, Wavefront &wf,
-                                           bool retain_unavailable, bool routing_observed) {
+                                           bool retain_unavailable, bool routing_observed,
+                                           WaitCounterTokens *charged) {
   begin_statistics(inst.get(), wf);
   const WaitCounterTokens counters = issue_counters(*inst);
   acquire_wait_counters(wf, counters);
-  const VmAccessOutcome access = initiate_access(*inst, wf);
-  if (access == VmAccessOutcome::Unavailable)
-    statistics_.unavailable();
-  if (access == VmAccessOutcome::Unavailable && retain_unavailable) {
-    // The retry keeps its counters until it completes or is cancelled.
-    record_issue_charges(wf, counters);
-    issued_.push({.inst = inst.release(),
-                  .wf = &wf,
-                  .counters = counters,
-                  .wave_generation = wf.dispatch_generation(),
-                  .issue_pc = wf.pc,
-                  .routing_observed = routing_observed});
-    statistics_.retry_depth(issued_.size());
-    wf.set_state(WfState::VM_RETRY);
-    wf.cu().request_functional_yield();
-    return VmAccessOutcome::Complete;
+  const VmAccessOutcome access = static_cast<Backend &>(*this).initiate_access(*inst, wf);
+  const PipelineEntry entry{.inst = inst.get(),
+                            .wf = &wf,
+                            .counters = counters,
+                            .wave_generation = wf.dispatch_generation(),
+                            .issue_pc = wf.pc,
+                            .routing_observed = routing_observed};
+  VmAccessOutcome outcome;
+  if (access != VmAccessOutcome::Complete) [[unlikely]] {
+    outcome = handle_incomplete_issue(entry, inst, access, retain_unavailable);
+  } else {
+    outcome = complete_entry<Backend>(entry, inst);
   }
-  if (access != VmAccessOutcome::Complete) {
-    finish_statistics(inst.get(),
-                      access == VmAccessOutcome::Unavailable && !wf.instruction_execution_failed()
-                          ? MemoryPipelineStatistics::Terminal::Cancelled
-                          : MemoryPipelineStatistics::Terminal::Failed);
-    if (access != VmAccessOutcome::Unavailable || wf.instruction_execution_failed()) {
-      // An immediate fault can be retained by the same exception owner as a
-      // retry fault. Discard its diagnostic producer before losing the instruction.
-      [[maybe_unused]] const bool cancelled =
-          cancel_wait_check_issue({.inst = inst.get(),
-                                   .wf = &wf,
-                                   .counters = counters,
-                                   .wave_generation = wf.dispatch_generation(),
-                                   .issue_pc = wf.pc,
-                                   .routing_observed = routing_observed});
-      assert(cancelled && "Faulted memory issue has no matching wait-check producer");
-    }
-    release_wait_counters(wf, counters);
-    if (wf.instruction_execution_failed()) {
-      wf.preserve_instruction_execution_error_mnemonic(inst->mnemonic());
-    }
-    inst.reset();
-    return access;
-  }
-  const VmAccessOutcome outcome = complete_entry({.inst = inst.get(),
-                                                  .wf = &wf,
-                                                  .counters = counters,
-                                                  .wave_generation = wf.dispatch_generation(),
-                                                  .issue_pc = wf.pc,
-                                                  .routing_observed = routing_observed},
-                                                 inst);
-  // A faulted access released its counters above, and a rejected writeback
-  // releases them in complete_entry(). Only an accepted access charges them.
-  if (outcome == VmAccessOutcome::Complete) {
-    record_issue_charges(wf, counters);
+  // Accepted accesses include queued retries. Faults and rejected writebacks
+  // release their counters without charging the instruction.
+  if constexpr (Record) {
+    *charged = outcome == VmAccessOutcome::Complete ? counters : WaitCounterTokens{};
+  } else if constexpr (std::is_same_v<Backend, MemoryPipeline>) {
+    if (outcome == VmAccessOutcome::Complete)
+      record_issue_charges(wf, counters);
   }
   return outcome;
+}
+
+// All backends use the same retry queue and terminal fault protocol.
+VmAccessOutcome MemoryPipeline::handle_incomplete_issue(const PipelineEntry &entry,
+                                                        std::unique_ptr<Instruction> &inst,
+                                                        VmAccessOutcome access,
+                                                        bool retain_unavailable) {
+  Wavefront &wf = *entry.wf;
+  if (access == VmAccessOutcome::Unavailable) {
+    statistics_.unavailable();
+    if (retain_unavailable) {
+      issued_.push(entry);
+      inst.release();
+      statistics_.retry_depth(issued_.size());
+      wf.set_state(WfState::VM_RETRY);
+      wf.cu().request_functional_yield();
+      return VmAccessOutcome::Complete;
+    }
+  }
+  const bool faulted = access != VmAccessOutcome::Unavailable || wf.instruction_execution_failed();
+  finish_statistics(inst.get(), faulted ? MemoryPipelineStatistics::Terminal::Failed
+                                        : MemoryPipelineStatistics::Terminal::Cancelled);
+  if (faulted) {
+    // Discard the diagnostic producer before losing the instruction.
+    [[maybe_unused]] const bool cancelled = cancel_wait_check_issue(entry);
+    assert(cancelled && "Faulted memory issue has no matching wait-check producer");
+  }
+  release_wait_counters(wf, entry.counters);
+  if (wf.instruction_execution_failed())
+    wf.preserve_instruction_execution_error_mnemonic(inst->mnemonic());
+  inst.reset();
+  return access;
 }
 
 VmAccessOutcome MemoryPipeline::issue(Instruction *inst, Wavefront &wf) {
@@ -283,6 +294,23 @@ VmAccessOutcome MemoryPipeline::issue_deferred(std::unique_ptr<Instruction> &ins
                                                bool routing_observed) {
   return issue_impl(inst, wf, true, routing_observed);
 }
+
+template <typename Backend>
+VmAccessOutcome CuMemoryPipeline<Backend>::issue_routed(std::unique_ptr<Instruction> &inst,
+                                                        Wavefront &wf, bool observed) {
+  return this->template issue_impl<CuMemoryPipeline>(inst, wf, true, observed);
+}
+
+template <typename Backend>
+VmAccessOutcome
+CuMemoryPipeline<Backend>::issue_routed(std::unique_ptr<Instruction> &inst, Wavefront &wf,
+                                        bool observed, MemoryPipeline::WaitCounterTokens &charged) {
+  return this->template issue_impl<CuMemoryPipeline, true>(inst, wf, true, observed, &charged);
+}
+
+template class CuMemoryPipeline<GlobalMemPipeline>;
+template class CuMemoryPipeline<ScalarMemPipeline>;
+template class CuMemoryPipeline<LocalMemPipeline>;
 
 void MemoryPipeline::defer_unavailable(Instruction *inst, Wavefront &wf) {
   begin_statistics(inst, wf);
@@ -605,7 +633,8 @@ util::Result write_lds_dst_load_direct(const VectorMemState &d, Lds &lds, uint32
   return util::Result::success();
 }
 
-MemoryAccessCompletion complete_lds_dst_load(VectorMemState &d, Wavefront &wf, ComputeUnitCore &cu,
+MemoryAccessCompletion complete_lds_dst_load(const Instruction &inst, VectorMemState &d,
+                                             Wavefront &wf, ComputeUnitCore &cu,
                                              const MemoryAccessCompletionFactory &take_completion) {
   uint32_t per_lane_bytes = d.num_elems * d.elem_size;
   std::vector<ClusterLdsTarget> targets;
@@ -651,6 +680,7 @@ MemoryAccessCompletion complete_lds_dst_load(VectorMemState &d, Wavefront &wf, C
                                             "LDS-destination load payload too small");
       return MemoryAccessCompletion::Failed;
     }
+    cu.plugin_group().onAmdgpuLdsDestinationWritten(inst, wf);
     return MemoryAccessCompletion::Complete;
   }
 
@@ -678,11 +708,13 @@ MemoryAccessCompletion complete_lds_dst_load(VectorMemState &d, Wavefront &wf, C
 /// register observation.
 bool write_back_response(const VectorMemState &d, const Wavefront &wf, ComputeUnitCore &cu,
                          uint32_t dst_reg_base, uint32_t vgpr_count,
-                         const std::vector<uint8_t> &response, uint64_t result_lanes,
-                         std::optional<vgpr_writeback::DstFormat> format) {
+                         const std::vector<uint8_t> &response, uint64_t result_lanes) {
   // Dispatch admits only Wave32 and Wave64, no wider than Isa::WF_SIZE_MAX,
   // which is also the VGPR storage's lane count (ComputeUnitCore::dispatch_wf_at).
   assert((d.wf_size == 32 || d.wf_size == 64) && d.wf_size <= cu.vgpr_storage_lane_count());
+  const uint32_t result_elems = d.atomic_op == AtomicOp::NONE ? d.num_elems : 1;
+  const auto format =
+      vgpr_writeback::format_of(d.elem_size, result_elems, d.sign_extend, d.d16_hi, d.d16_lo);
   if (!format || d.is_block_transfer)
     return false;
   const uint32_t reg_count = vgpr_writeback::regs(*format);
@@ -725,9 +757,10 @@ bool write_back_response(const VectorMemState &d, const Wavefront &wf, ComputeUn
   return true;
 }
 
-MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, ComputeUnitCore &cu,
+MemoryAccessCompletion vector_complete(Instruction &inst, Wavefront &wf, ComputeUnitCore &cu,
                                        uint64_t result_lanes,
                                        const MemoryAccessCompletionFactory &take_completion) {
+  auto &d = *inst.data_as<VectorMemState>();
   if (!d.is_load) {
     return MemoryAccessCompletion::Complete;
   }
@@ -784,13 +817,16 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
 
   if (d.buffer_components) {
     complete_buffer_format_load(wf, cu, d);
+    if (d.lds_dst) {
+      cu.plugin_group().onAmdgpuLdsDestinationWritten(inst, wf);
+    }
     return MemoryAccessCompletion::Complete;
   }
 
   // Buffer load with LDS bit: scatter loaded data into LDS instead of VGPRs.
   // Each lane writes num_elems * elem_size bytes to LDS at lds_base + lane_offset.
   if (d.lds_dst) {
-    return complete_lds_dst_load(d, wf, cu, take_completion);
+    return complete_lds_dst_load(inst, d, wf, cu, take_completion);
   }
 
   // Atomics: response layout is [lane * elem_size], regular loads are
@@ -806,10 +842,9 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
            (!d.is_block_transfer || cu.owns_vgpr_range(wf, d.dst_reg_base + word, 1));
   };
   const uint32_t size = d.wf_size;
-  const auto raw_dwords = [&] {
-    return !is_atomic && !d.sign_extend && size <= cu.vgpr_storage_lane_count() &&
-           !wf.overlaps_shared_vgprs(d.dst_reg_base, vgpr_count) &&
-           d.elem_size == sizeof(uint32_t) && !d.d16_hi && !d.d16_lo;
+  const auto raw_storage = [&] {
+    return size <= cu.vgpr_storage_lane_count() &&
+           !wf.overlaps_shared_vgprs(d.dst_reg_base, vgpr_count);
   };
 
   // Zero destination VGPRs for OOB lanes. Per AMD ISA spec, out-of-bounds
@@ -827,7 +862,10 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
          << "] OOB zeroing: exec=" << std::hex << d.exec_mask << " lane=" << d.lane_mask
          << " oob=" << oob_mask << std::dec << " dst=" << d.dst_reg_base << " vgprs=" << vgpr_count;
     });
-    if (raw_dwords()) {
+    // Missing subword values also clear the entire destination dword, except
+    // for D16 without ECC, which merges the zero with the untouched half.
+    const bool preserve_half = !cu.sram_ecc() && d.elem_size <= 2 && (d.d16_hi || d.d16_lo);
+    if (!preserve_half && raw_storage()) {
       const uint64_t wave_mask = size >= 64 ? UINT64_MAX : (uint64_t{1} << size) - 1;
       const uint64_t zero_lanes = oob_mask & wave_mask;
       if (zero_lanes) {
@@ -855,7 +893,7 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
             continue;
           }
           uint32_t val = 0;
-          if (!cu.sram_ecc() && d.elem_size <= 2 && (d.d16_hi || d.d16_lo)) {
+          if (preserve_half) {
             const uint32_t old = cu.read_vgpr_storage(d.dst_reg_base + i, lane);
             val = d.d16_hi ? (old & 0x0000FFFFu) : (old & 0xFFFF0000u);
           }
@@ -863,17 +901,18 @@ MemoryAccessCompletion vector_complete(VectorMemState &d, Wavefront &wf, Compute
         }
       }
     }
+    if (!result_lanes) {
+      return MemoryAccessCompletion::Complete;
+    }
   }
   // Formats format_of() accepts. The loop below stays for what it declines.
-  const uint32_t result_elems = is_atomic ? 1 : d.num_elems;
-  if (write_back_response(
-          d, wf, cu, d.dst_reg_base, vgpr_count, d.response_data, result_lanes,
-          vgpr_writeback::format_of(d.elem_size, result_elems, d.sign_extend, d.d16_hi, d.d16_lo)))
+  if (write_back_response(d, wf, cu, d.dst_reg_base, vgpr_count, d.response_data, result_lanes))
     return MemoryAccessCompletion::Complete;
   // Whole dwords format_of() or write_back_response() declined, such as block
   // transfers, compact wave64 transposes, or >16-byte loads. Ownership is
   // already checked, and completion sends no register observation.
-  if (raw_dwords()) {
+  if (!is_atomic && !d.sign_extend && d.elem_size == sizeof(uint32_t) && !d.d16_hi && !d.d16_lo &&
+      raw_storage()) {
     const bool full_wave =
         (size == 32 && result_lanes == UINT32_MAX) || (size == 64 && result_lanes == UINT64_MAX);
     for (uint32_t i = 0; i < vgpr_count; ++i) {
@@ -1484,6 +1523,15 @@ void append_translated_requests(uint64_t cpu_flags, VectorMemState &d, uint64_t 
     }
   };
 
+  if (d.bvh && d.bvh->pair) {
+    for (unsigned i = 0; i < 2; ++i) {
+      bvh_node_fetch(d, i, lane_mask).visit_ranges([&](unsigned lane, MemoryByteRange range) {
+        append(range.address, (i * d.wf_size + lane) * 128, range.bytes);
+      });
+    }
+    return;
+  }
+
   if (d.graphics_sample) {
     // Preflight and transfer the contributing texels in their tap-major response layout.
     const auto &sample = *d.graphics_sample;
@@ -2052,23 +2100,30 @@ DsAddressWindow ds_address_window(const VectorMemState &data, const Wavefront &w
   return {base, std::min(end, backing_size), alignment};
 }
 
+constexpr unsigned kMinimumDsRun = 8;
+
+// Quickly reject scattered lanes before checking every address in the run.
+bool may_start_ds_run(const uint64_t *addresses, uint32_t stride) {
+  constexpr uint64_t last = kMinimumDsRun - 1;
+  return addresses[1] == addresses[0] + stride && addresses[last] == addresses[0] + last * stride;
+}
+
 // Find a lane-ordered transfer that fits in the current workgroup window.
 unsigned contiguous_ds_lanes(uint64_t cpu_flags, const uint64_t *addresses, uint64_t active,
                              uint32_t stride, uint64_t available) {
-  constexpr unsigned minimum = 8;
-  if (stride == 0 || (active & 0xff) != 0xff || addresses[1] != addresses[0] + stride ||
-      addresses[minimum - 1] != addresses[0] + uint64_t{minimum - 1} * stride) {
+  constexpr uint64_t mask = (uint64_t{1} << kMinimumDsRun) - 1;
+  if (stride == 0 || (active & mask) != mask || !may_start_ds_run(addresses, stride)) {
     return 1;
   }
   unsigned count = std::countr_one(active);
   if (uint64_t{count} * stride > available) {
     count = static_cast<unsigned>(available / stride);
   }
-  if (count < minimum) {
+  if (count < kMinimumDsRun) {
     return 1;
   }
-  const unsigned prefix = rj_array_strided_prefix_u64(cpu_flags, addresses, count, stride);
-  return prefix < minimum ? 1 : std::bit_floor(prefix);
+  const unsigned prefix = rj_internal_array_strided_prefix_u64(cpu_flags, addresses, count, stride);
+  return prefix < kMinimumDsRun ? 1 : std::bit_floor(prefix);
 }
 
 } // namespace
@@ -2078,22 +2133,24 @@ bool Lds::try_dense_transfer(uint64_t cpu_flags, std::span<const uint64_t> addre
                              const uint8_t *src) {
   assert(addresses.size() == 32 || addresses.size() == 64);
   assert((dst != nullptr) != (src != nullptr));
-  end = std::min<uint64_t>(end, data_.size());
+  end = std::min<uint64_t>(end, materialized_bytes_);
   if (end < base || bytes_per_lane == 0 || bytes_per_lane > end - base) {
     return false;
   }
 
   const uint64_t first = addresses.front();
   const uint64_t bytes = uint64_t{addresses.size()} * bytes_per_lane;
-  const uint64_t active = addresses.size() == 32 ? UINT32_MAX : UINT64_MAX;
+  // All lanes are active. A prefix shorter than the whole wave cannot use
+  // the single memcpy, so no partial-run rounding or clipping is needed.
+  const int count = static_cast<int>(addresses.size());
   if (addresses.back() == first + bytes - bytes_per_lane && first >= base && first < end &&
-      bytes <= end - first &&
-      contiguous_ds_lanes(cpu_flags, addresses.data(), active, bytes_per_lane, bytes) ==
-          addresses.size()) {
+      bytes <= end - first && may_start_ds_run(addresses.data(), bytes_per_lane) &&
+      rj_internal_array_strided_prefix_u64(cpu_flags, addresses.data(), count, bytes_per_lane) ==
+          count) {
     if (dst) {
-      std::memcpy(dst, data_.data() + first, bytes);
+      std::memcpy(dst, data_.get() + first, bytes);
     } else {
-      std::memcpy(data_.data() + first, src, bytes);
+      std::memcpy(data_.get() + first, src, bytes);
     }
     return true;
   }
@@ -2101,16 +2158,18 @@ bool Lds::try_dense_transfer(uint64_t cpu_flags, std::span<const uint64_t> addre
   // Check all complete payloads before any writes. The general path handles
   // partial granules and grows the backing if a store needs it.
   const uint64_t limit = end - base - bytes_per_lane;
-  bool valid = true;
+  // Match the address width so the compiler can reduce comparisons without
+  // packing each vector of results down to bytes.
+  uint64_t invalid = 0;
   for (uint64_t address : addresses) {
-    valid &= address - base <= limit;
+    invalid |= address - base > limit;
   }
-  if (!valid) {
+  if (invalid) {
     return false;
   }
 
   const auto transfer = [&]<unsigned Bytes>() {
-    auto *backing = data_.data();
+    auto *backing = data_.get();
     if (auto *out = dst) {
       for (uint64_t address : addresses) {
         std::memcpy(out, backing + address, Bytes);
@@ -2151,12 +2210,24 @@ void execute_lds_access(VectorMemState &d, Wavefront &wf, Lds &lds,
                         const std::array<uint64_t, 64> &addresses, uint64_t lane_mask,
                         const std::vector<uint8_t> &store_data,
                         std::vector<uint8_t> &response_data) {
-  const bool rdna2 = wf.cu().arch() == rocjitsu::IsaFamily::Rdna2;
   const auto window = ds_address_window(d, wf, lds.size_bytes());
   const bool native_ds = d.flat_local_lane_mask == 0 && !d.gds_m0 && !d.gds;
-  const auto arch = wf.cu().arch();
-  const bool full_tuple = native_ds && checks_entire_native_ds_address(arch);
   const uint32_t bytes_per_lane = d.num_elems * d.elem_size;
+  uint64_t rejected = lane_mask & d.flat_local_oob_lane_mask;
+  // A dense transfer requires complete, materialized lane payloads. Only
+  // the fallback needs the target's clipping and violation rules.
+  if (native_ds && d.atomic_op == AtomicOp::NONE && !rejected && bytes_per_lane &&
+      (lane_mask == UINT32_MAX || lane_mask == UINT64_MAX) && window.end <= UINT32_MAX &&
+      lds.try_dense_transfer(wf.cu().host_cpu_flags(),
+                             std::span(addresses).first(std::popcount(lane_mask)), bytes_per_lane,
+                             window.base, window.end, d.is_load ? response_data.data() : nullptr,
+                             d.is_load ? nullptr : store_data.data())) {
+    return;
+  }
+
+  const auto arch = wf.cu().arch();
+  const bool rdna2 = arch == rocjitsu::IsaFamily::Rdna2;
+  const bool full_tuple = native_ds && checks_entire_native_ds_address(arch);
   const bool gfx12_native =
       native_ds && (arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5);
   const uint32_t granule = gfx12_native && d.atomic_op == AtomicOp::NONE
@@ -2164,16 +2235,7 @@ void execute_lds_access(VectorMemState &d, Wavefront &wf, Lds &lds,
                                : d.elem_size;
   const uint64_t reporting_lanes = rdna2 ? (d.gds_m0 ? lane_mask : d.flat_local_lane_mask) : 0;
   const uint32_t minimum = full_tuple || d.atomic_op != AtomicOp::NONE ? bytes_per_lane : granule;
-  uint64_t rejected = lane_mask & d.flat_local_oob_lane_mask;
   const bool ordinary = d.atomic_op == AtomicOp::NONE && granule != 0;
-  if (ordinary && native_ds && !rejected && (lane_mask == UINT32_MAX || lane_mask == UINT64_MAX) &&
-      window.end <= UINT32_MAX && bytes_per_lane &&
-      lds.try_dense_transfer(wf.cu().host_cpu_flags(),
-                             std::span(addresses).first(std::popcount(lane_mask)), bytes_per_lane,
-                             window.base, window.end, d.is_load ? response_data.data() : nullptr,
-                             d.is_load ? nullptr : store_data.data())) {
-    return;
-  }
   uint64_t lanes = lane_mask & ~rejected;
   while (lanes) {
     const uint32_t lane = std::countr_zero(lanes);
@@ -2540,8 +2602,9 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
   // reveals a route or a denial. Retain the route decision with this instruction
   // once a deferred request has been prepared.
   const auto try_local_range = [&]() -> std::optional<MemoryIngressAdmission> {
-    if (!local_range_handler_ || !request_lanes || swizzled_lanes ||
-        d.atomic_op != AtomicOp::NONE || !d.translated.access ||
+    // Paired nodes and graphics taps have independent addresses outside per_lane_addr.
+    if (!local_range_handler_ || !request_lanes || swizzled_lanes || (d.bvh && d.bvh->pair) ||
+        d.graphics_sample || d.atomic_op != AtomicOp::NONE || !d.translated.access ||
         !d.translated.access->info().legacy_cache_compatible || d.translated.peer_data_route ||
         !d.translated.requests.empty()) {
       return std::nullopt;
@@ -2693,6 +2756,25 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
                                        ingress_handler_);
   }
 
+  if (d.bvh && d.bvh->pair) {
+    const unsigned slot_bytes = d.wf_size * 128;
+    d.response_data.assign(2 * slot_bytes, 0);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto fetch = bvh_node_fetch(d, i, request_lanes);
+      if (!fetch.masks[0]) {
+        continue;
+      }
+      const auto outcome =
+          l1_->load(fetch.addresses.data(), fetch.masks[0], 64, 2,
+                    d.response_data.data() + i * slot_bytes, d.mtype, d.non_temporal,
+                    d.request_force_l1_bypass, d.wf_size, wf.process_id(), 0, 0, fetch.masks);
+      if (outcome != VmAccessOutcome::Complete) {
+        return outcome;
+      }
+    }
+    return VmAccessOutcome::Complete;
+  }
+
   if (d.graphics_sample) {
     const auto &sample = *d.graphics_sample;
     const uint32_t tap_bytes = d.wf_size * d.elem_size;
@@ -2766,7 +2848,7 @@ GlobalMemPipeline::complete_access(Instruction &inst, Wavefront &wf,
   if (d.transpose != 0) {
     transpose_response(d);
   }
-  return vector_complete(d, wf, wf.raw_cu(), d.lane_mask, take_completion);
+  return vector_complete(inst, wf, wf.raw_cu(), d.lane_mask, take_completion);
 }
 
 bool prepare_ordered_count(Wavefront &wf, VectorMemState &d, uint32_t offset0, uint32_t offset1,
@@ -3054,7 +3136,7 @@ LocalMemPipeline::complete_access(Instruction &inst, Wavefront &wf,
   }
   const uint64_t result_lanes = d.ordered_count ? d.ordered_count->result_lanes : d.lane_mask;
   MemoryAccessCompletion completion =
-      vector_complete(d, wf, wf.raw_cu(), result_lanes, take_completion);
+      vector_complete(inst, wf, wf.raw_cu(), result_lanes, take_completion);
 
   // DS dual-access: write the second load or returning-atomic result.
   if (d.ds2_active && d.is_load) {
@@ -3067,9 +3149,8 @@ LocalMemPipeline::complete_access(Instruction &inst, Wavefront &wf,
     // inputs return one register whatever their element count.
     const bool shared = !d.lds_stack_inputs && d.num_elems == 1 && d.elem_size >= 4 &&
                         vgpr_count == d.elem_size / 4;
-    if (!shared || !write_back_response(
-                       d, wf, cu, d.ds2_dst_reg_base, vgpr_count, d.ds2_response_data, d.lane_mask,
-                       vgpr_writeback::format_of(d.elem_size, 1, false, false, false))) {
+    if (!shared || !write_back_response(d, wf, cu, d.ds2_dst_reg_base, vgpr_count,
+                                        d.ds2_response_data, d.lane_mask)) {
       for (uint32_t lane = 0; lane < d.wf_size; ++lane) {
         if (!(d.lane_mask & (1ULL << lane))) {
           continue;

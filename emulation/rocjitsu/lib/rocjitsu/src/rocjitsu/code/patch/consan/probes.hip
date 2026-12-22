@@ -266,8 +266,11 @@ extern "C" __device__ __attribute__((noinline, used, visibility("default"))) voi
 rj_consan_tensor(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 site,
                  u32 descriptor, u32 base, u32 control, u32 bounds_low, u32 bounds_middle,
                  u32 bounds_tile, u32 tile, u32 flags, u32 cell_mask, u32 cell_offset) {
+  // Geometry is uniform, but keep the descriptor word in its incoming VGPR.
+  // With every word scalar, the compiler can move the whole layout computation
+  // to SGPRs and leave too few free for saving the guest's live SGPRs.
   const rocjitsu::consan::TensorFields fields = {
-      .descriptor = uniform(descriptor),
+      .descriptor = descriptor,
       .base = uniform(base),
       .control = uniform(control),
       .bounds_low = uniform(bounds_low),
@@ -288,10 +291,11 @@ rj_consan_tensor_extended(u32 low, u32 high, u32 first_workitem, u32 stride, u32
                           u32 bounds_middle, u32 bounds_tile, u32 tile, u32 flags, u32 cell_mask,
                           u32 cell_offset, u32 d2_0, u32 d2_1, u32 d2_2, u32 d2_3, u32 d3_0,
                           u32 d3_1, u32 d3_2, u32 d3_3) {
-  // Geometry is uniform. Keep the gather-only index words in their incoming
-  // VGPRs so the recorder and the saved guest SGPRs fit in one wave.
+  // Geometry is uniform. Keep the descriptor and gather-only index words in
+  // their incoming VGPRs so the recorder and the saved guest SGPRs fit in one
+  // wave.
   const rocjitsu::consan::TensorFields fields = {
-      .descriptor = uniform(descriptor),
+      .descriptor = descriptor,
       .base = uniform(base),
       .control = uniform(control),
       .bounds_low = uniform(bounds_low),
@@ -333,6 +337,30 @@ rj_consan_transpose(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workg
   record_access<true>(low, high, first_workitem, stride, workgroup, site, address, immediate,
                       mask_low, mask_high, width, access_flags);
 }
+
+#if defined(__gfx942__) || defined(__gfx950__) || defined(__gfx1100__) || defined(__gfx1201__) || defined(__gfx1250__)
+extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
+rj_consan_publication(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup,
+                      u32 address_lo, u32 address_hi, u32 old, u32 exec_low, u32 exec_high) {
+  GlobalWords output = row(context(low, high), uniform(first_workitem) / CONSAN_PROBE_WAVE_SIZE, stride, workgroup);
+  GlobalWords record = output + (uniform(stride) - rocjitsu::consan::kPublicationBytes) / 4;
+  if (lane_id() == 0) {
+    if (record[wire::kPublicationCommit / 4]) {
+      publish(record, wire::kPublicationOverflow);
+    } else {
+      record[wire::kPublicationMask / 4] = exec_high ? 0 : exec_low;
+      record[wire::kPublicationAddress / 4] = address_lo;
+      record[wire::kPublicationAddress / 4 + 1] = address_hi;
+      record[wire::kPublicationOld / 4] = old;
+      record[wire::kPublicationNew / 4] = old + 1;
+      record[wire::kPublicationSequence / 4] = output[wire::kRowFinalSequence / 4];
+      record[wire::kPublicationOccurrence / 4] = 1;
+      publish(record, wire::kPublicationRecorded);
+    }
+  }
+}
+__device__ auto rj_consan_publication_keepalive = &rj_consan_publication;
+#endif
 
 extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
 rj_consan_barrier(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 group,

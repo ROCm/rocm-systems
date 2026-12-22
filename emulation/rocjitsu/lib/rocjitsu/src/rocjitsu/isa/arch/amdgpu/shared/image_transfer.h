@@ -12,7 +12,6 @@
 #include "rocjitsu/vm/amdgpu/cu/graphics/image_address.h"
 #include "rocjitsu/vm/amdgpu/cu/graphics/image_cube.h"
 #include "rocjitsu/vm/amdgpu/cu/graphics/image_filter.h"
-#include "rocjitsu/vm/amdgpu/cu/graphics/image_msaa.h"
 #include "rocjitsu/vm/amdgpu/cu/graphics/image_volume.h"
 #include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/amdgpu/cu/register_access.h"
@@ -66,7 +65,7 @@ inline bool use_linear_image_path(Wavefront &wf, uint32_t resource, uint32_t sam
              });
 }
 
-/// Prepare GFX11/12 image transfers and sampling.
+/// Prepare GFX11/12 image transfers and GFX10/11/12 sampling LOD queries.
 inline util::Result
 prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, uint32_t data,
                        ImageAddressRegisters coords, ImageFields controls, uint32_t sampler = ~0u,
@@ -83,6 +82,14 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
   const auto arch = wf.cu().arch();
   const bool gfx12 = arch == rocjitsu::IsaFamily::Rdna4;
   const bool query = queried_lods != nullptr;
+  const bool gfx10_query =
+      query && (arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2);
+  // The level-zero footprint is shared by GFX10 through GFX12. Only RDNA 3
+  // loose mode retains the view-relative footprint.
+  const bool level_zero_query =
+      query && (arch != rocjitsu::IsaFamily::Rdna3 ||
+                (wf.cu().arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK) !=
+                    RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
   const bool atomic = state.atomic_op != AtomicOp::NONE;
   state.check_texel_residency = !state.is_load && !atomic;
   const bool mip_transfer = transfer_mode == ImageTransferMode::Mip ||
@@ -99,17 +106,18 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
       atomic ? image_atomic_texel_bytes(state.atomic_op, mask,
                                         atomic_is_floating_point(state.atomic_op))
              : 0;
-  if ((!gfx12 && arch != rocjitsu::IsaFamily::Rdna3 && arch != rocjitsu::IsaFamily::Rdna3_5) ||
+  if ((!gfx10_query && !gfx12 && arch != rocjitsu::IsaFamily::Rdna3 &&
+       arch != rocjitsu::IsaFamily::Rdna3_5) ||
       (atomic && (!controls.unorm || d16 || !atomic_bytes)) || (packed && d16) || (mask & ~15u) ||
-      (query && (d16 || !image_lod_mask_supported(arch, mask))) ||
-      (gather && std::popcount(mask) != 1)) {
+      (query && d16) || (gather && std::popcount(mask) != 1)) {
     return unsupported();
   }
   const uint32_t words = controls.r128 ? 4 : 8;
   const bool dropped = mask == 0;
   // Allocation includes the PRT register even when the fetch drops or a LOD
   // query cannot NACK. LWE and TFE share one trailing DWORD.
-  const bool feedback = state.is_load && (controls.tfe || (sampler != ~0u && controls.lwe));
+  const bool feedback = state.is_load && ((controls.tfe && !(gfx10_query && dropped)) ||
+                                          (sampler != ~0u && controls.lwe));
   const uint32_t components = !mask ? 1 : gather ? 4 : std::popcount(mask);
   // DMASK includes both the replacement and comparison for CMPSWAP. Only
   // the previous texel and optional feedback belong to its returned tuple.
@@ -122,13 +130,14 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
   const uint32_t data_words = d16 ? (result_components + 1) / 2 : result_components;
   const uint32_t tuple_words = data_words + uint32_t(feedback);
   const bool validate_tuple = state.is_load;
-  if (validate_tuple && (data >= wf.num_vgprs() || tuple_words > wf.num_vgprs() - data)) {
-    // An out-of-range destination suppresses the entire transaction, including feedback.
+  // An empty GFX10 query or an unallocated result suppresses even the descriptor reads.
+  if ((gfx10_query && !wf.exec()) ||
+      (validate_tuple && (data >= wf.num_vgprs() || tuple_words > wf.num_vgprs() - data))) {
     state.exec_mask = state.lane_mask = 0;
     state.wf_size = wf.wf_size();
     return util::Result::success();
   }
-  if (dropped && !(sampler != ~0u && controls.lwe)) {
+  if (dropped && (gfx10_query || !(sampler != ~0u && controls.lwe))) {
     state.dst_reg_base = wf.vgpr_alloc().base + data;
     state.buffer_components = 1;
     state.buffer_d16 = d16;
@@ -220,8 +229,14 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
           arch, dim, resource_words[3], resource_words[1],
           RegisterAccess(wf).scalar_control_value(sampler + 2).value_or(0), sample_mode,
           controls.offset, controls.compare);
-  if ((volume || compute_feedback) && sampler != ~0u && !query) {
-    if (controls.gather) {
+  const bool filter_taps =
+      !resident_mip && !compressed && !controls.r128 && !query && sampler != ~0u &&
+      scalar_selector_range_is_backed(wf, sampler, 4) &&
+      uses_rdna_filter_taps(read_image_sampler_controls(arch, sampler, [&](uint32_t n) {
+        return RegisterAccess(wf).scalar_control_value(n).value_or(0);
+      }));
+  if ((volume || compute_feedback || filter_taps) && sampler != ~0u && !query) {
+    if (controls.gather && volume) {
       return unsupported();
     }
     // Feedback was already allocated in the vector memory state.
@@ -250,7 +265,17 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
   const uint32_t swizzle = descriptor.swizzle_mode;
   uint32_t width = descriptor.width;
   uint32_t height = descriptor.height;
-  const uint32_t image_format = descriptor.data_format;
+  uint32_t image_format = descriptor.data_format;
+  if (level_zero_query) {
+    // GET_LOD returns FP32 without decoding texels. Accept the ordinary, block
+    // and YCbCr formats plus RDNA 4's 6E4_FLOAT.
+    const bool block = image_format >= 109 && image_format <= 122;
+    if (!gfx10_query && image_format > 89 && !block && image_format != 205 && image_format != 206 &&
+        !(gfx12 && image_format == 227)) {
+      return unsupported();
+    }
+    image_format = 22; // 32_FLOAT
+  }
   const auto bc = decode_image_block_format(image_format, false);
   const uint32_t unorm_format = image_srgb_storage_format(image_format, false);
   const uint32_t format = bc ? (bc->scalar() ? (bc->channels() == 1 ? 22 : 50) : 42) : unorm_format;
@@ -259,7 +284,10 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
   if (bc && (!state.is_load || atomic || packed || volume)) {
     return unsupported();
   }
-  const auto decoded = decode_buffer_format(format);
+  if (!state.is_load && format >= 67) {
+    return unsupported();
+  }
+  const auto decoded = decode_image_texel_format(format, BufferFormatEncoding::Gfx11);
   if (decoded.failed()) {
     return unsupported();
   }
@@ -269,6 +297,7 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
     // PCK ignores format conversion and descriptor channel selectors. DMASK
     // selects raw DWORDs; a sub-DWORD texel occupies one extended word.
     auto &raw = state.decoded_buffer_format;
+    raw = {};
     for (uint32_t i = 0; i < 4; ++i) {
       raw.widths[i] = bytes > i * 4 ? std::min(4u, bytes - i * 4) * 8 : 0;
     }
@@ -277,17 +306,17 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
   if (atomic && (bytes != atomic_bytes || compressed)) {
     return unsupported();
   }
-  const uint32_t fragment_log2 = (resource_words[3] >> 16) & 15;
-  if (multisample && (gfx12 || compressed || bc || !fragment_log2 || fragment_log2 > 3 ||
-                      !std::has_single_bit(bytes) || bytes > 16 || (resource_words[3] & 0xf000) ||
-                      (swizzle != 24 && swizzle != 27 && swizzle != 28 && swizzle != 31))) {
+  const uint32_t fragment_log2 = descriptor.last_level;
+  if (multisample &&
+      (compressed || bc || !fragment_log2 || fragment_log2 > 3 || descriptor.base_level)) {
     return unsupported();
   }
   const uint32_t max_level = multisample ? 0 : descriptor.max_level;
   const auto mip_range = rdna_image_mip_range(arch, resource_words[1], resource_words[3]);
   const uint32_t first_level = mip_range.first;
   const uint32_t last_level = multisample ? 0 : mip_range.last;
-  const uint32_t perf_mod = descriptor.perf_mod;
+  // A short descriptor implies the full mip performance scale.
+  const uint32_t perf_mod = level_zero_query && controls.r128 ? 7 : descriptor.perf_mod;
   const double resident_min_lod = descriptor.min_lod / 256.0;
   const bool sample = sampler != ~0u;
   const bool one_dimensional = dim == kImageDim1d || dim == kImageDim1dArray;
@@ -330,10 +359,9 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
     }
   }
   const auto make_mip_layout = [&](uint32_t level) {
-    auto layout =
-        image_mip_layout(gfx12, swizzle, bytes, bc ? (resource_width + 3) / 4 : storage_width,
-                         bc ? (resource_height + 3) / 4 : resource_height, max_level + 1, level);
-    if (layout && (bc || storage_width != resource_width)) {
+    auto layout = image_mip_layout(gfx12, swizzle, bytes, storage_width, resource_height,
+                                   max_level + 1, level, bc.has_value());
+    if (layout && storage_width != resource_width) {
       layout->width = std::max(1u, resource_width >> level);
       layout->height = std::max(1u, resource_height >> level);
     }
@@ -371,6 +399,7 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
   uint32_t min_filter = 0, mag_filter = 0, mip_filter = 0, max_anisotropy = 1;
   bool needs_gradients = false;
   uint32_t aniso_threshold = 0, aniso_bias = 0, perf_mip = 0;
+  bool point_preclamp = false;
   double min_lod = 0, max_lod = 0, lod_bias = 0;
   const bool g16 = sample_mode == ImageSampleMode::Derivatives16;
   const bool derivatives = g16 || sample_mode == ImageSampleMode::Derivatives;
@@ -386,7 +415,8 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
         (controls.gather && one_dimensional)) {
       return unsupported();
     }
-    if (resident_min_lod > last_level || !scalar_selector_range_is_backed(wf, sampler, 4)) {
+    if ((!level_zero_query && resident_min_lod > last_level) ||
+        !scalar_selector_range_is_backed(wf, sampler, 4)) {
       return empty_transfer();
     }
     std::array<uint32_t, 4> sampler_words{};
@@ -394,7 +424,7 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
       sampler_words[i] = read_scalar_selector(wf, sampler + i);
     }
     const ImageSampler decoded_sampler = decode_image_sampler(sampler_words, arch);
-    if (has_unimplemented_image_sampler_controls(decoded_sampler)) {
+    if (decoded_sampler.derivative_adjust || (decoded_sampler.aniso_override && !query)) {
       wf.report_instruction_execution_error(InstructionExecutionError::UnimplementedInstruction);
       return util::Result::failure();
     }
@@ -411,29 +441,32 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
     const bool fixed_level = graphics_sample_has_fixed_lod(
         query, controls.lwe, sampler_words[2],
         uses_native_2d_sampler(wf, resource, sampler, dim, controls.unorm));
-    needs_gradients = graphics_image_needs_gradients(query, fixed_level ? 0u : max_level, dim,
+    needs_gradients = (controls.lwe && ((sampler_words[2] >> 26) & 3u)) ||
+                      graphics_image_needs_gradients(query, fixed_level ? 0u : max_level, dim,
                                                      controls.gather, sampler_words[2]);
     mag_filter = static_cast<uint32_t>(decoded_sampler.mag_filter);
     min_filter = static_cast<uint32_t>(decoded_sampler.min_filter);
     // Cube sampling uses the major footprint without anisotropic taps.
-    // Retain the sampler's LOD bias and mip performance controls below.
-    if (dim == kImageDimCube) {
+    // Level-zero LOD queries retain the ratio for either anisotropic filter.
+    if (dim == kImageDimCube && !level_zero_query) {
       mag_filter &= 1;
       min_filter &= 1;
     }
     mip_filter = static_cast<uint32_t>(decoded_sampler.mip_filter);
+    point_preclamp =
+        arch == rocjitsu::IsaFamily::Rdna1 && mip_filter == 1 && decoded_sampler.mip_point_preclamp;
     const uint32_t ratio = decoded_sampler.max_aniso_ratio;
     if (ratio > 4) {
       return unsupported();
     }
-    max_anisotropy = 1u << ratio;
+    max_anisotropy = decoded_sampler.aniso_override && first_level == last_level ? 0u : 1u << ratio;
     aniso_threshold = decoded_sampler.aniso_threshold;
     aniso_bias = decoded_sampler.aniso_bias;
     perf_mip = decoded_sampler.perf_mip;
-    const auto supported_wrap = [](uint32_t wrap) { return wrap <= 3 || wrap == 6; };
-    if (!supported_wrap(wrap_x) || !supported_wrap(wrap_y) || decoded_sampler.filter_mode ||
-        decoded_sampler.mc_coord_trunc || decoded_sampler.force_degamma ||
-        decoded_sampler.z_filter || mip_filter > 2) {
+    const bool unsupported_filter = decoded_sampler.filter_mode || decoded_sampler.mc_coord_trunc ||
+                                    decoded_sampler.force_degamma || decoded_sampler.z_filter;
+    if (mip_filter > 2 || (unsupported_filter && !level_zero_query) ||
+        decoded_sampler.filter_mode > 2 || decoded_sampler.z_filter > 2) {
       return unsupported();
     }
     seamless_cube = dim == kImageDimCube && !decoded_sampler.disable_cube_wrap;
@@ -445,8 +478,9 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
       wrap_x = unnormalized_image_clamp(wrap_x);
       wrap_y = unnormalized_image_clamp(wrap_y);
     }
-    truncate_coordinates = decoded_sampler.truncate_coordinates;
-    if (dim == kImageDimCube && !normalized) {
+    truncate_coordinates = !controls.gather && decoded_sampler.truncate_coordinates;
+    // A level-zero LOD query still unfolds neighboring cube faces for unnormalized queries.
+    if (dim == kImageDimCube && !normalized && !level_zero_query) {
       return unsupported();
     }
     state.image_srgb &= !decoded_sampler.skip_degamma;
@@ -455,12 +489,16 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
     lod_bias =
         decoded_sampler.lod_bias_fixed8 / 256.0 +
         ((decoded_sampler.secondary_lod_bias * int32_t(kImagePerfScales[perf_mod])) >> 4) / 16.0;
-    // Eight-/ten-bit UNORM, eight-bit sRGB and one-/two-/four-component float filtering.
-    const bool filterable = native_filterable_format(format);
-    if (min_lod > max_lod || (!dropped && !query && !controls.gather &&
-                              (min_filter || mag_filter || mip_filter == 2) && !filterable)) {
-      return unsupported();
+    const auto number = state.decoded_buffer_format.number;
+    if (!query && (number == BufferNumberFormat::Uint || number == BufferNumberFormat::Sint ||
+                   (controls.compare &&
+                    !rdna_image_depth_format(image_format, BufferFormatEncoding::Gfx11)))) {
+      // Integer texels use point selection even when the sampler requests blending.
+      min_filter = mag_filter = 0;
+      if (mip_filter == 2)
+        mip_filter = 1;
     }
+    max_lod = std::max(min_lod, max_lod);
     if (sample_mode == ImageSampleMode::Bias) {
       coordinate_offset = compare_offset + controls.compare;
     } else if (derivatives) {
@@ -471,7 +509,7 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
       min_filter = mag_filter = 1;
       mip_filter = mip_filter ? 1 : 0;
     }
-    if (!query && (min_filter || mag_filter || mip_filter == 2 || wrap_x == 6 || wrap_y == 6 ||
+    if (!query && (min_filter || mag_filter || mip_filter == 2 || wrap_x >= 4 || wrap_y >= 4 ||
                    controls.compare)) {
       if (decoded_sampler.border_color_type == 3) {
         return unsupported(); // Custom border-color tables.
@@ -495,14 +533,27 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
   // The memory pipeline materializes GFX11 metadata clears before each access.
   state.buffer_components = atomic ? 0 : gather ? 4 : std::popcount(mask);
   state.buffer_d16 = d16;
-  state.buffer_format = format;
+  // A BC4 channel decodes to FP32 but is still a color, not a depth.
+  state.buffer_format = bc ? image_format : format;
   state.buffer_format_encoding = BufferFormatEncoding::Gfx11;
   // Physical GFX11/12 stores select logical channels even with D16. GFX11
   // zero-fills omitted channels; GFX12 replicates the first supplied component.
   const uint32_t channel_mask = mask;
   uint32_t selectors = packed ? 0xfacu : resource_words[3];
   if (state.is_load && !packed) {
-    selectors = image_load_selectors(selectors, state.decoded_buffer_format);
+    if (quad_fragments && arch == IsaFamily::Rdna3) {
+      // On gfx1100 DMASK selects a channel within a 64-bit payload.
+      // DST_SEL can select its 64-bit half on a 128-bit texel or a constant.
+      // gfx1151 and gfx1201 route every channel through DST_SEL.
+      const unsigned component = std::countr_zero(channel_mask);
+      const unsigned shift = 3 * component;
+      const unsigned sel = (selectors >> shift) & 7u;
+      if (sel >= 4u) {
+        const unsigned index = bytes == 16 ? (sel & 2u) | (component & 1u) : component;
+        selectors = (selectors & ~(7u << shift)) | ((4u + index) << shift);
+      }
+    }
+    selectors = state.decoded_buffer_format.wrap_load_selectors(selectors);
   }
   uint32_t component = 0;
   for (uint32_t i = 0; i < 4; ++i) {
@@ -536,7 +587,7 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
   const uint32_t coordinate_count =
       !sample ? (a16 ? (load_components + 1) / 2 : load_components)
               : coordinate_offset + (a16 ? (body_components + 1) / 2 : body_components);
-  if (!resolve_image_coordinates(wf, coords, coordinate_count)) {
+  if (!resolve_image_coordinates(wf, coords, coordinate_count, gfx10_query)) {
     return unsupported();
   }
   const uint64_t base = addr_calc::buffer_virtual_address(
@@ -548,26 +599,41 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
       type == kImage2d && swizzle == 0 && pitch_field ? pitch_field + 1 : mip->pitch;
   const uint64_t resource_base = base - mip->offset;
   const ImageAddressConfig address_config = wf.cu().image_address_config();
+  std::optional<ImageAddressing> fragments;
+  if (multisample) {
+    const uint32_t pitch =
+        type == kImage2dMsaa && pitch_field ? std::max(width, pitch_field + 1) : width;
+    fragments = ImageAddressing::prepare(address_config, {.width = pitch,
+                                                          .height = height,
+                                                          .depth = last_layer + 1,
+                                                          .element_bytes = bytes,
+                                                          .swizzle_mode = swizzle,
+                                                          .samples = 1u << fragment_log2});
+    if (!fragments || !fragments->has_supported_base(base)) {
+      return unsupported();
+    }
+  }
   std::unique_ptr<ImageMipAddressCache> device_mips;
   // Ordinary and feedback transfers use the same address equations and base check for
   // uncompressed 2D surfaces.
   const bool shared_2d = (type == kImage2d || type == kImage2dArray) && !compressed && !bc;
-  if (!query && swizzle &&
+  if (!query && !multisample && swizzle &&
       (shared_2d ||
        (!gfx12 && ((volume && !compressed) || address_config.gb_addr_config != 0x545)))) {
-    // The captured DCC/HTILE and multisample equations below describe 0x545 only.
-    if (compressed || multisample) {
+    // The captured DCC/HTILE equations below describe 0x545 only.
+    if (compressed) {
       return unsupported();
     }
-    const ImageLayout layout{.width = bc ? (resource_width + 3) / 4 : resource_width,
-                             .height = bc ? (resource_height + 3) / 4 : resource_height,
+    const ImageLayout layout{.width = resource_width,
+                             .height = resource_height,
                              .depth = is_array || volume ? descriptor.depth : 1,
                              .element_bytes = bytes,
                              .swizzle_mode = swizzle,
                              .dimensions = volume                           ? 3u
                                            : one_dimensional && !implicit_y ? 1u
                                                                             : 2u,
-                             .mip_levels = max_level + 1};
+                             .mip_levels = max_level + 1,
+                             .block_compressed = bc.has_value()};
     device_mips = std::make_unique<ImageMipAddressCache>(address_config, layout, resource_base);
     if (!device_mips->get(first_level)) {
       if (!volume && !shared_2d) {
@@ -629,9 +695,11 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
     const uint32_t value = regs.read_vgpr(wf.vgpr_alloc().base + coords[index], lane, bytes);
     return packed ? (value >> (16 * half)) & 0xffffu : value;
   };
-  rj_arith_image_gradients lod_inputs[16]{};
-  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(wf.exec() & (uint64_t{1} << lane))) {
+  rj_internal_arith_image_gradients lod_inputs[16]{};
+  // LOD queries read three helper coordinates once per live quad. Its fourth
+  // lane never contributes a coordinate, even when it is the only live lane.
+  for (uint32_t lane = 0; lane < wf.wf_size(); lane += query ? 4 : 1) {
+    if (!(wf.exec() & ((query ? uint64_t{15} : uint64_t{1}) << lane))) {
       continue;
     }
     const auto load_coordinate = [&](uint32_t component) {
@@ -647,17 +715,13 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
           (!quad_fragments && fragment >= samples)) {
         continue;
       }
-      const uint32_t surface_pitch =
-          type == kImage2dMsaa && pitch_field ? std::max(width, pitch_field + 1) : width;
       const uint32_t layer = first_layer + relative_layer;
       // On W7900 (gfx1100), RGBA8_UINT IMAGE_MSAA_LOAD selects fragments
       // 4..7 for selectors 8 and UINT_MAX on 8x, and repeats 0,1,0,1 on a 2x surface.
       const uint32_t first = quad_fragments ? std::min(fragment, samples - 1) & ~3u : fragment;
       const uint32_t count = quad_fragments ? 4 : 1;
       for (uint32_t i = 0; i < count; ++i) {
-        const uint64_t address =
-            gfx11_msaa_address(base, x, y, layer, (first + i) % samples, surface_pitch, height,
-                               bytes, fragment_log2, swizzle);
+        const uint64_t address = fragments->byte_address(base, x, y, layer, (first + i) % samples);
         if (quad_fragments) {
           auto &tap = state.graphics_sample->taps[i];
           tap.addresses[lane] = address;
@@ -686,7 +750,11 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
           return util::f16_to_f32(static_cast<uint16_t>(
               read_coordinate(coordinate_offset, component, true, source_lane)));
         }
-        return std::bit_cast<float>(read_coordinate(0, index, false, source_lane));
+        const uint32_t bits = read_coordinate(0, index, false, source_lane);
+        if (level_zero_query && (bits & 0x7f800000u) == 0) {
+          return 0.0f;
+        }
+        return std::bit_cast<float>(bits);
       };
       double u = read(coordinate_offset, lane),
              v = one_dimensional ? (implicit_y ? 0.0 : 0.5) : read(coordinate_offset + 1, lane);
@@ -711,10 +779,9 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
         v -= 1;
       }
       if ((dim == kImageDim1dArray || dim == kImageDim2dArray) && !query) {
-        const double slice = read(coordinate_offset + spatial_components, lane);
-        if (!std::isfinite(slice)) {
-          return unsupported();
-        }
+        const double slice =
+            std::clamp(std::max(0.0, double(read(coordinate_offset + spatial_components, lane))),
+                       0.0, double(last_layer - first_layer));
         // Array slices use nearest-even conversion before view clamping.
         const double lower = std::floor(slice), fraction = slice - lower;
         const double rounded =
@@ -772,25 +839,31 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
           // Unfold onto the quad origin's face. Choosing each lane's face
           // introduces different footprints where three cube faces meet.
           const auto unfolded = [&](uint32_t source_lane) -> std::optional<std::array<double, 2>> {
-            const double su = read(coordinate_offset, source_lane);
-            const double sv = one_dimensional ? (implicit_y ? 0.0 : 0.5)
-                                              : read(coordinate_offset + 1, source_lane);
+            double su = read(coordinate_offset, source_lane);
+            double sv = one_dimensional ? (implicit_y ? 0.0 : 0.5)
+                                        : read(coordinate_offset + 1, source_lane);
             const auto saturate_infinity = [](double value) {
               return std::isinf(value)
                          ? std::copysign(double(std::numeric_limits<float>::max()), value)
                          : value;
             };
             if (dim != kImageDimCube) {
+              if (level_zero_query) {
+                return std::array{su, sv};
+              }
               return std::array{saturate_infinity(su), saturate_infinity(sv)};
-            }
-            if (!std::isfinite(su) || !std::isfinite(sv)) {
-              return std::nullopt;
             }
             const auto sf = cube_token(read(coordinate_offset + 2, source_lane));
             if (!sf) {
               return std::nullopt;
             }
             const uint32_t source_face = std::min(uint32_t(*sf) & 7u, 5u);
+            if (level_zero_query)
+              return image_cube_lod_coordinate(derivative_face, source_face, su, sv);
+            // Cube derivatives are taken on the source face. Coordinates
+            // outside the biased [1, 2] range saturate before subtraction.
+            su = std::min(2.0, std::max(1.0, su));
+            sv = std::min(2.0, std::max(1.0, sv));
             if (source_face == derivative_face) {
               return std::array{su - 1, sv - 1};
             }
@@ -799,22 +872,15 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
               unbounded_cube_footprint = true;
               return std::array{u, v};
             }
-            // Unfold the adjacent face about its shared edge. Perspective
-            // projection would distort the footprint and become singular at
-            // perpendicular directions. Physical GFX11/12 derivatives instead
-            // retain the distance to the edge in each face's coordinates.
-            auto direction = image_cube_direction(source_face, su - 1, sv - 1);
-            const double sign = derivative_face & 1 ? -1 : 1;
-            direction[source_face / 2] *= 2 - sign * direction[derivative_face / 2];
-            direction[derivative_face / 2] = sign;
             const auto policy = image_cube_derivative_policy(derivative_face, source_face);
+            auto projected = image_cube_unfold(derivative_face, source_face, su - 1, sv - 1);
             // The right neighbor supplies dx; the bottom neighbor supplies dy.
             const uint32_t gradient = source_lane == quad.right() ? 0 : 2;
             for (uint32_t i = 0; i < 2; ++i) {
               gradient_rounding[gradient + i] = policy.rounding_directions[i];
               reflected_coordinates[gradient + i] = policy.reflected_coordinates[i];
             }
-            return image_cube_project(derivative_face, direction);
+            return projected;
           };
           // Implicit sampling uses the top and left edges of the whole quad,
           // even when this lane is on its bottom or right edge.
@@ -833,10 +899,13 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
           dyu = difference((*bl)[0], (*tl)[0], 2);
           dyv = difference((*bl)[1], (*tl)[1], 3);
         }
-        // GFX11/12 discard NaN derivatives and saturate infinite gradients.
+        // Sampling discards NaN derivatives and saturates infinite gradients.
         // Preserve NaNs until after quad subtraction: replacing a coordinate
         // with zero first would produce a spurious footprint.
-        const auto finite_gradient = [](double value) {
+        const auto finite_gradient = [level_zero_query](double value) {
+          if (level_zero_query) {
+            return value;
+          }
           return std::isnan(value) ? 0.0
                  : std::isinf(value)
                      ? std::copysign(double(std::numeric_limits<float>::max()), value)
@@ -858,9 +927,9 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
           input.unbounded = unbounded_cube_footprint;
           continue;
         }
-        const auto footprint_axes =
-            image_footprint(dxu, dxv, dyu, dyv, normalized ? width : 1, normalized ? height : 1,
-                            gradient_rounding, wf.cu().arithmetic_flags());
+        const auto footprint_axes = image_footprint(
+            dxu, dxv, dyu, dyv, normalized ? resource_width : 1, normalized ? resource_height : 1,
+            gradient_rounding, wf.cu().arithmetic_flags());
         const auto [major_lod, minor_lod] = footprint_axes.lods;
         const bool zero_footprint = footprint_axes.norms[0] == 0 && footprint_axes.norms[1] == 0;
         if ((min_filter & 2) || (mag_filter & 2)) {
@@ -882,7 +951,7 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
         } else {
           lod = major_lod / 256.0;
         }
-        lod += lod_bias;
+        lod += lod_bias - first_level;
         if (sample_mode == ImageSampleMode::Bias) {
           const uint16_t low16 =
               image_prefix_low16_words(gradient_offset, 0, a16, true, controls.offset);
@@ -890,7 +959,8 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
                                            image_prefix_word_bytes(bias_offset, low16));
           const double bias =
               a16 ? util::f16_to_f32(static_cast<uint16_t>(bits)) : std::bit_cast<float>(bits);
-          lod += image_sample_round_even8(bias);
+          if (!std::isnan(bias))
+            lod += image_sample_round_even8(bias);
         }
         if (unbounded_cube_footprint) {
           lod = max_lod;
@@ -900,16 +970,15 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
       if (std::isnan(lod)) {
         lod = 0;
       }
+      lod = std::clamp(lod, min_lod, max_lod);
       if (controls.lod_clamp) {
+        // The shader minimum takes precedence over the sampler maximum.
         const double minimum =
             read(coordinate_offset + spatial_components + layer_coordinate, lane);
-        const auto clamped = image_shader_min_lod(lod, minimum);
-        if (!clamped) {
-          return unsupported();
-        }
-        lod = *clamped;
+        lod =
+            std::max(lod, image_sample_round_even8(std::min(
+                              double(std::numeric_limits<float>::max()), std::max(0.0, minimum))));
       }
-      lod = std::clamp(lod, min_lod, max_lod);
       const double requested_lod = first_level + lod;
       // LZ gather stays at its fixed mip. Other samples clamp to the resource's
       // resident minimum, independently of the sampler's LOD interval.
@@ -924,8 +993,9 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
       // TRUNC_COORD selects truncation for point filtering. Otherwise the
       // texture unit rounds to eight fractional bits before selecting a texel.
       const auto texel_origin = [&](double position) {
-        return std::floor(!linear && !truncate_coordinates ? image_sample_round_even8(position)
-                                                           : position);
+        return std::floor((!linear || controls.gather) && !truncate_coordinates
+                              ? image_sample_round_even8(position)
+                              : position);
       };
       if (!(selected_filter & 2)) {
         filter_count = 1;
@@ -968,20 +1038,8 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
       };
       u = address_input(u, width, wrap_x);
       v = address_input(v, height, wrap_y);
-      // Linear samples reflect the footprint center. Gathers and point samples reflect
-      // each integer texel index, preserving the hardware gather order across zero.
-      const bool reflect_center = linear && !controls.gather;
-      if (reflect_center && wrap_x == uint32_t(ImageClamp::MirrorOnce)) {
-        u = std::abs(u);
-      }
-      if (reflect_center && wrap_y == uint32_t(ImageClamp::MirrorOnce)) {
-        v = std::abs(v);
-      }
-      const auto address_coordinate = [reflect_center](double value, uint32_t size, uint32_t wrap) {
-        const auto mode = static_cast<ImageClamp>(wrap);
-        return image_sample_coordinate(
-            value, size,
-            reflect_center && mode == ImageClamp::MirrorOnce ? ImageClamp::Edge : mode);
+      const auto address_coordinate = [](double value, uint32_t size, uint32_t wrap) {
+        return image_sample_coordinate(value, size, static_cast<ImageClamp>(wrap));
       };
       const auto &lane_mip = get_mip_layout(level);
       if (!lane_mip) {
@@ -1029,11 +1087,20 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
             return unsupported();
           }
           if (texel % 4 == 0 && source == 0) {
-            double px = sample_u * (normalized ? selected->width : 1) + offset_x -
-                        (controls.horizontal ? 1.5
-                         : linear            ? 0.5
-                                             : 0);
-            double py = sample_v * (normalized ? selected->height : 1) + offset_y -
+            const auto position = [&](double value, uint32_t size, int32_t offset, uint32_t wrap) {
+              value *= normalized ? size : 1;
+              if (seamless_cube)
+                return std::clamp(value, 0., double(linear ? size : size - 1));
+              if (linear && !controls.gather && wrap == uint32_t(ImageClamp::MirrorOnce))
+                return std::abs(value + offset);
+              return image_half_border_coordinate(value + offset, size,
+                                                  static_cast<ImageClamp>(wrap), linear);
+            };
+            double px =
+                position(sample_u, selected->width, offset_x, wrap_x) - (controls.horizontal ? 1.5
+                                                                         : linear            ? 0.5
+                                                                                             : 0);
+            double py = position(sample_v, selected->height, offset_y, wrap_y) -
                         (linear && !controls.horizontal ? 0.5 : 0);
             // Clamp to texel centers before generating weights. This preserves
             // exact edge texels, including signed zero in a 1x1 mip level.
@@ -1045,8 +1112,20 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
             }
             x0 = texel_origin(px);
             y0 = texel_origin(py);
+            const auto axis_weight = [&](double position, double first, uint32_t size,
+                                         uint32_t mode) {
+              // A repeated edge texel is a single tap, including its sign of zero.
+              if (!seamless_cube && !controls.gather && !controls.horizontal) {
+                const auto lower = address_coordinate(first, size, mode);
+                if (lower && lower == address_coordinate(first + 1, size, mode))
+                  return 0.0f;
+              }
+              return fraction(position - first);
+            };
             access.filters[filter_index].fractions[lane][mip_index] =
-                linear ? std::array{fraction(px - x0), fraction(py - y0)} : std::array{0.0f, 0.0f};
+                linear ? std::array{axis_weight(px, x0, selected->width, wrap_x),
+                                    axis_weight(py, y0, selected->height, wrap_y)}
+                       : std::array{0.0f, 0.0f};
           }
           if (linear && !controls.gather && !controls.horizontal) {
             const auto &weight = access.filters[filter_index].fractions[lane][mip_index];
@@ -1206,27 +1285,41 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
     alignas(64) uint32_t output[2][64]{};
     uint32_t *destinations[] = {output[0], output[1]};
     const bool anisotropic = !volume && ((min_filter | mag_filter) & 2);
-    const rj_arith_image_lod_controls control{
-        {normalized ? width : 1, normalized ? height : 1,
-         normalized ? std::max(1u, resource_depth >> first_level) : 1},
+    const auto extent = [&](uint32_t size) {
+      // Corner-sampled coordinates span the intervals between texels at level zero.
+      if (level_zero_query && descriptor.corner_samples) {
+        --size;
+      }
+      return normalized ? std::max(1u, size >> (level_zero_query ? 0 : first_level)) : 1u;
+    };
+    const rj_internal_arith_image_lod_controls control{
+        {extent(resource_width), extent(resource_height), extent(resource_depth)},
         spatial_components,
         anisotropic ? max_anisotropy : 0,
         lod_bias,
-        min_lod,
-        max_lod,
-        resident_min_lod,
+        // RDNA1 MIP_POINT_PRECLAMP adds 0.5 before clamping. Equivalently,
+        // clamp the rounded level to floored endpoints. Preserve empty ranges.
+        point_preclamp ? std::floor(min_lod) : min_lod,
+        point_preclamp ? std::floor(max_lod) : max_lod,
+        point_preclamp && resident_min_lod <= last_level ? std::floor(resident_min_lod)
+                                                         : resident_min_lod,
         first_level,
         last_level,
         mip_filter,
         perf_mip,
         perf_mod};
     const uint64_t flags = wf.cu().arithmetic_flags();
-    const int status = wf.wf_size() == 32
-                           ? rj_arith_image_get_lod_w32(flags, uint32_t(state.exec_mask), 0,
-                                                        destinations, lod_inputs, &control)
-                           : rj_arith_image_get_lod_w64(flags, state.exec_mask, 0, destinations,
-                                                        lod_inputs, &control);
-    if (status != RJ_ARITH_SUCCESS) {
+    const auto w32 = gfx10_query        ? rj_internal_arith_image_get_lod_w32_gfx10
+                     : level_zero_query ? rj_internal_arith_image_get_lod_w32_gfx1150
+                                        : rj_internal_arith_image_get_lod_w32;
+    const auto w64 = gfx10_query        ? rj_internal_arith_image_get_lod_w64_gfx10
+                     : level_zero_query ? rj_internal_arith_image_get_lod_w64_gfx1150
+                                        : rj_internal_arith_image_get_lod_w64;
+    const int status =
+        wf.wf_size() == 32
+            ? w32(flags, uint32_t(state.exec_mask), 0, destinations, lod_inputs, &control)
+            : w64(flags, state.exec_mask, 0, destinations, lod_inputs, &control);
+    if (status != RJ_INTERNAL_ARITH_SUCCESS) {
       return unsupported();
     }
     for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {

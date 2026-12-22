@@ -94,7 +94,7 @@ struct ncclSymkTileBar {};
 
 // Tiles are streamed once and read back by a peer, not by this GPU, so keep them
 // out of the local caches. Matches kRcclTdmPolicy on the SIMPLE TDM path.
-static constexpr CachePolicy kNcclSymkTilePolicy = createCachePolicy(TemporalHint::NT, MemScope::SYS);
+static constexpr CachePolicy kNcclSymkTilePolicy = cachePolicy<TemporalHint::NT, MemScope::SYS>;
 #endif
 
 // The line TDM's head peel targets. Staging windows are held here so a tile whose global side is

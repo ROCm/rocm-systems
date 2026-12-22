@@ -18,7 +18,7 @@ inline constexpr std::array<uint32_t, 8> kImagePerfScales{0, 2, 5, 7, 9, 11, 14,
 /// Remap a fixed8 mip fraction, snapping the outer transition intervals to
 /// one mip. Unlike LOD conversion, the remapped fraction is truncated.
 inline uint32_t image_mip_fraction(uint32_t fraction, uint32_t perf_mip, uint32_t perf_mod) {
-  return rj_arith_detail_image_mip_fraction(fraction, perf_mip, perf_mod);
+  return rj_internal_arith_detail_image_mip_fraction(fraction, perf_mip, perf_mod);
 }
 
 /// GFX11/12 reciprocal mantissas for a ten-fraction-bit norm input in [1, 2).
@@ -180,14 +180,14 @@ public:
 inline ImageFootprint image_footprint(double xu, double xv, double yu, double yv, uint32_t width,
                                       uint32_t height, std::array<int, 4> rounding_directions = {},
                                       uint64_t cpu_flags = 0) {
-  const rj_arith_image_gradients input{{xu, xv, 0},
-                                       {yu, yv, 0},
-                                       {rounding_directions[0], rounding_directions[1],
-                                        rounding_directions[2], rounding_directions[3]},
-                                       0};
+  const rj_internal_arith_image_gradients input{{xu, xv, 0},
+                                                {yu, yv, 0},
+                                                {rounding_directions[0], rounding_directions[1],
+                                                 rounding_directions[2], rounding_directions[3]},
+                                                0};
   const uint32_t extents[] = {width, height, 1};
-  rj_arith_image_footprint result{};
-  rj_arith_detail_image_footprint(cpu_flags, &input, extents, 2, &result);
+  rj_internal_arith_image_footprint result{};
+  rj_internal_arith_detail_image_footprint(cpu_flags, &input, extents, 2, &result);
   return {{result.fixed[0], result.fixed[1], result.fixed[3], result.fixed[4]},
           {result.norms[0], result.norms[1]},
           {result.lods[0], result.lods[1]}};
@@ -251,11 +251,12 @@ inline double image_filter_step_truncate(double value) {
   return std::ldexp(std::trunc(mantissa * 2048), exponent - 11);
 }
 
-/// GFX11/12 spacing from the footprint's logarithms. The base span and the
+/// GFX10/11/12 spacing from the footprint's logarithms. The base span and the
 /// count coefficient have separate tables and opposite log-index rounding.
 inline double image_anisotropic_filter_step(const ImageFootprint &footprint,
                                             uint32_t max_anisotropy, uint32_t count,
-                                            uint32_t unbiased_count, bool linear_mip) {
+                                            uint32_t unbiased_count, bool linear_mip,
+                                            bool snap_span = false) {
   if (count <= 1) {
     return 0;
   }
@@ -269,7 +270,9 @@ inline double image_anisotropic_filter_step(const ImageFootprint &footprint,
   // Linear mip filtering retains one more span bit in the upper half of the
   // logarithm, even for a single-level image or a clamped LOD.
   const uint32_t unit = linear_mip || (rho % 256) < 128 ? 1 : 2;
-  uint32_t span = spans[(rho / 4) % 64] / unit * unit;
+  // With mip filtering disabled GFX10 rounds the span LOD to a
+  // whole level. The count and taper still use the fractional LOD.
+  uint32_t span = snap_span ? ((rho % 256) < 128 ? 128 : 256) : spans[(rho / 4) % 64] / unit * unit;
   if (count != unbiased_count) {
     // Bias redistributes the original footprint over fewer filters. Round the
     // count ratio in fixed7, then truncate at the ORIGINAL span's precision.

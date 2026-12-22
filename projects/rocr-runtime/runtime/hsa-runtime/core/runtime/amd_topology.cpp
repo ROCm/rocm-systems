@@ -70,7 +70,7 @@
 #include "core/inc/amd_virtio_driver.h"
 #endif
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__FreeBSD__)
 #include <link.h>
 #else
 #include "loader/executable.hpp"
@@ -83,12 +83,16 @@ namespace AMD {
 namespace {
 
 const std::array<std::function<hsa_status_t(std::unique_ptr<core::Driver>&)>,
-#if _WIN32
+#if defined(_WIN32) || defined(__FreeBSD__)
+                 // KFD only: neither has an XDNA/AIE driver to discover.
                  1
-#elif defined(__linux__) || defined(__FreeBSD__)
+#elif defined(__linux__)
                  static_cast<size_t>(core::DriverType::NUM_DRIVER_TYPES)
 #endif
                  >
+    // Every element must be initialised: DiscoverDrivers() calls all of them,
+    // and a default-constructed std::function throws when invoked.  So the
+    // entries below have to cover whatever size is selected above.
     discover_driver_funcs = {
         KfdDriver::DiscoverDriver
 #ifdef __linux__
@@ -310,8 +314,10 @@ void SurfaceGpuList(std::vector<int32_t>& gpu_list, bool xnack_mode, bool enable
 
       // Obtain properties of the node
       hsa_status_t ret = gpu_driver->GetNodeProperties(node_prop, gpu_list[idx]);
-      assert(ret == HSA_STATUS_SUCCESS && "Error in getting Node Properties");
-      (void)ret;
+      if (ret != HSA_STATUS_SUCCESS) {
+        assert(false && "Error in getting Node Properties");
+        throw AMD::hsa_exception(ret, "Failed to get node properties during GPU enumeration.");
+      }
 
       // disable interrupt signal for DTIF platform
       if (core::Runtime::runtime_singleton_->flag().enable_dtif())

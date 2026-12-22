@@ -6,6 +6,13 @@
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 
+#include "rocjitsu/base/rj_compiler.h"
+RJ_DIAGNOSTIC_PUSH
+RJ_DIAGNOSTIC_IGNORE_PEDANTIC
+#include "hsa/amd_hsa_queue.h"
+RJ_DIAGNOSTIC_POP
+
+#include <cstddef>
 #include <memory>
 #include <utility>
 namespace rocjitsu::amdgpu {
@@ -61,11 +68,14 @@ public:
     }
     QueueCuSelection selected(std::in_place);
     const size_t count = std::min<size_t>(mask.words.size() * 32, mask.active_cus);
+    const auto enabled = [&mask](size_t index) {
+      return (mask.words[index / 32] & (1u << (index % 32))) != 0;
+    };
     const uint32_t step = mask.paired ? 2 : 1;
     size_t bit = 0;
     // KFD interleaves XCC, SE and SH before advancing the CU index.
     // On RDNA the two sibling CUs of a WGP stay adjacent.
-    for (uint32_t cu = 0; cu < mask.cus_per_array && bit < count; cu += step) {
+    for (uint32_t cu = 0; uint64_t{cu} + step <= mask.cus_per_array && bit < count; cu += step) {
       for (uint32_t sh = 0; sh < mask.arrays_per_engine; ++sh) {
         for (uint32_t se = 0; se < mask.shader_engines; ++se) {
           for (auto *xcd : xcds_) {
@@ -77,13 +87,36 @@ public:
             if (local + step > shader->num_compute_units()) {
               continue;
             }
-            if (bit < count && ((mask.words[bit / 32] >> (bit % 32)) & 1u)) {
+            if (bit < count && enabled(bit)) {
               for (uint32_t half = 0; half < step; ++half) {
                 selected->push_back(shader->compute_unit(local + half));
               }
             }
             bit += step;
           }
+        }
+      }
+    }
+    // An explicit WGP may follow a standalone CU. Adjacent logical mask
+    // bits can then straddle two physical LDS pairs.
+    if (mask.paired) {
+      bool has_pairs = false;
+      bool selects_pair = false;
+      for (auto *xcd : xcds_) {
+        for (auto *se : xcd->shader_engines()) {
+          const auto pairs = se->spi().wgp_selection(*selected);
+          if (pairs.splits_pair) {
+            return QueueCuSelectionStatus::Invalid;
+          }
+          has_pairs |= pairs.has_pairs;
+          selects_pair |= pairs.selects_pair;
+        }
+      }
+      // Only an all-zero active mask may pause the queue. Even with a
+      // selected pair, reject bits for trailing CUs skipped by the traversal.
+      for (size_t i = has_pairs && !selects_pair ? 0 : bit; i < count; ++i) {
+        if (enabled(i)) {
+          return QueueCuSelectionStatus::Invalid;
         }
       }
     }
@@ -185,6 +218,34 @@ make_compute_queue_binding_factory(CommandProcessor &command_processor,
                                    Pm4PacketCallbacks callbacks, std::span<Xcd *const> xcds) {
   return std::make_shared<ComputeQueueBindingFactory>(command_processor, std::move(callbacks),
                                                       xcds);
+}
+
+std::optional<QueueRegistrationRequest>
+ComputeQueueBindingProvider::make_compute_request(uint32_t ordinal, QueuePacketFormat format,
+                                                  QueueRingLayout ring,
+                                                  Pm4PacketCallbacks callbacks) {
+  const bool aql = format == QueuePacketFormat::Aql;
+  if ((!aql && format != QueuePacketFormat::Pm4) ||
+      (aql && ring.producer_pointer_address < offsetof(amd_queue_t, write_dispatch_id))) {
+    return std::nullopt;
+  }
+  std::optional<ComputeQueueBindingPlan> plan =
+      make_compute_plan(ordinal, format, std::move(callbacks));
+  if (!plan || !plan->factory) {
+    return std::nullopt;
+  }
+  return QueueRegistrationRequest{
+      .identity = {},
+      .ring = ring,
+      .doorbell = {},
+      .binding_factory = std::move(plan->factory),
+      .abi = aql ? QueueAbi::KfdAql : QueueAbi::Generic,
+      .queue_descriptor_address =
+          aql ? ring.producer_pointer_address - offsetof(amd_queue_t, write_dispatch_id) : 0,
+      .xcd_fanout = plan->xcd_fanout,
+      .type = QueueType::Compute,
+      .packet_format = format,
+  };
 }
 
 } // namespace rocjitsu::amdgpu

@@ -58,8 +58,8 @@ public:
   static constexpr bool early_store = false;
 
   explicit Products(uint32_t flags) {
-    bool signed_a = flags & RJ_ARITH_WMMA_SIGNED_A;
-    bool signed_b = flags & RJ_ARITH_WMMA_SIGNED_B;
+    bool signed_a = flags & RJ_INTERNAL_ARITH_WMMA_SIGNED_A;
+    bool signed_b = flags & RJ_INTERNAL_ARITH_WMMA_SIGNED_B;
     int offset = Direct ? (signed_a ? 8 : 0) : (signed_a != Swap ? 1 << (Bits - 1) : 0);
     bias_a = Pair ? _mm512_set1_epi16(signed_a ? 128 : 0) : _mm512_set1_epi8(offset);
     bias_b = Pair ? _mm512_set1_epi16(signed_b ? 128 : 0) : _mm512_set1_epi8(signed_b ? 8 : 0);
@@ -164,12 +164,12 @@ void dense_integer(uint32_t flags, uint32_t *const *d, const uint32_t *const *a,
       // Unsigned nibbles [0..15] fit in both unsigned and signed bytes. When B
       // is unsigned, swap operands so A sits in VPDPBUSD's broadcastable third
       // operand with no bias correction.
-      if (!(flags & RJ_ARITH_WMMA_SIGNED_B)) {
+      if (!(flags & RJ_INTERNAL_ARITH_WMMA_SIGNED_B)) {
         run(Products<Bits, Rdna3, true, Clamp, true>(flags));
       } else {
         run(Products<Bits, Rdna3, false, Clamp>(flags));
       }
-    } else if (!(flags & RJ_ARITH_WMMA_SIGNED_B)) {
+    } else if (!(flags & RJ_INTERNAL_ARITH_WMMA_SIGNED_B)) {
       run(Products<Bits, Rdna3, true, Clamp>(flags));
     } else {
       run(Products<Bits, Rdna3, false, Clamp>(flags));
@@ -181,7 +181,7 @@ void dense_integer(uint32_t flags, uint32_t *const *d, const uint32_t *const *a,
 #else
   constexpr bool clamp_only = false;
 #endif
-  if (clamp_only || (flags & RJ_ARITH_WMMA_CLAMP)) {
+  if (clamp_only || (flags & RJ_INTERNAL_ARITH_WMMA_CLAMP)) {
     dispatch.template operator()<true>();
   } else {
     dispatch.template operator()<false>();
