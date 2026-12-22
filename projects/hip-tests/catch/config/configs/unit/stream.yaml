@@ -409,40 +409,70 @@ stream:
   Unit_hipExtStreamCreateWithCUMask_SingleBitExecution:
     <<: *level_default
     unsupported:
-      targets: [nvidia, amd_windows, amd_wsl]
-      reason: "Execution validation requires AMD Linux KFD"
+      targets: [nvidia, amd_wsl]
+      reason: "Execution validation assumes the AMD ROCr/KFD CU mask ordering"
+    disabled:
+      targets: [amd_windows]
+      reason: "AIRUNTIME-3337 - Pending CU mask execution validation on Windows ROCr"
     tags: [cumask, enforcement, P1]
   Unit_hipExtStreamCreateWithCUMask_HalfMaskExecution:
     <<: *level_default
     unsupported:
-      targets: [nvidia, amd_windows, amd_wsl]
-      reason: "Execution validation requires AMD Linux KFD"
+      targets: [nvidia, amd_wsl]
+      reason: "Execution validation assumes the AMD ROCr/KFD CU mask ordering"
+    disabled:
+      targets: [amd_windows]
+      reason: "AIRUNTIME-3337 - Pending CU mask execution validation on Windows ROCr"
     tags: [cumask, enforcement, P1]
   Unit_hipExtStreamCreateWithCUMask_QuarterMaskExecution:
     <<: *level_default
     unsupported:
-      targets: [nvidia, amd_windows, amd_wsl]
-      reason: "Execution validation requires AMD Linux KFD"
+      targets: [nvidia, amd_wsl]
+      reason: "Execution validation assumes the AMD ROCr/KFD CU mask ordering"
+    disabled:
+      targets: [amd_windows]
+      reason: "AIRUNTIME-3337 - Pending CU mask execution validation on Windows ROCr"
     tags: [cumask, enforcement, P1]
   Unit_hipExtStreamCreateWithCUMask_SparseMaskExecution:
     <<: *level_default
     unsupported:
-      targets: [nvidia, amd_windows, amd_wsl]
-      reason: "Execution validation requires AMD Linux KFD"
+      targets: [nvidia, amd_wsl]
+      reason: "Execution validation assumes the AMD ROCr/KFD CU mask ordering"
+    disabled:
+      targets: [amd_windows]
+      reason: "AIRUNTIME-3337 - Pending CU mask execution validation on Windows ROCr"
     tags: [cumask, enforcement, P1]
   Unit_hipExtStreamCreateWithCUMask_DisjointMaskExecution:
     <<: *level_default
     unsupported:
-      targets: [nvidia, amd_windows, amd_wsl]
-      reason: "Execution validation requires AMD Linux KFD"
+      targets: [nvidia, amd_wsl]
+      reason: "Execution validation assumes the AMD ROCr/KFD CU mask ordering"
+    disabled:
+      targets: [amd_windows]
+      reason: "AIRUNTIME-3337 - Pending CU mask execution validation on Windows ROCr"
+    tags: [cumask, enforcement, P1]
+  Unit_CuMaskExecutionValidator_CustomKernel:
+    <<: *level_default
+    unsupported:
+      targets: [nvidia, amd_wsl]
+      reason: "Execution validation assumes the AMD ROCr/KFD CU mask ordering"
+    disabled:
+      targets: [amd_windows]
+      reason: "AIRUNTIME-3337 - Pending CU mask execution validation on Windows ROCr"
+    tags: [cumask, enforcement, P1]
+  Unit_CuMaskExecutionValidator_LegacyStream:
+    <<: *level_default
+    unsupported:
+      targets: [nvidia, amd_wsl]
+      reason: "Execution validation assumes the AMD ROCr/KFD CU mask ordering"
+    disabled:
+      targets: [amd_windows]
+      reason: "AIRUNTIME-3337 - Pending CU mask execution validation on Windows ROCr"
     tags: [cumask, enforcement, P1]
   Unit_hipExtStreamCreateWithCUMask_SmidDecoding:
     <<: *level_default
     tags: [cumask, enforcement, P1]
   Unit_hipExtStreamCreateWithCUMask_ValidationModes:
-    <<: *level_default
-    tags: [cumask, enforcement, P1]
-  Unit_hipExtStreamCreateWithCUMask_UnsupportedModes:
     <<: *level_default
     tags: [cumask, enforcement, P1]
   Unit_hipExtStreamCreateWithCUMask_MaskContainment:
