@@ -245,9 +245,33 @@ __device__ __forceinline__ void store_from_lds(const Descriptor2D& d) {
   store_from_lds<CachePolicy>(d.group0, d.group1);
 }
 
+// TDM copies stage every whole element; only the last < 8 bytes fall back.
+__device__ __forceinline__ size_t staged_bytes(size_t bytes) {
+  return bytes & ~((size_t{1} << FlatCopyElementLog2) - 1);
+}
+
+// Copies the partial tile after the `done` whole-tile bytes as one op pair.
+template <int LoadCachePolicy, int StoreCachePolicy>
+__device__ inline void copy_rest(char* dst, const char* src, size_t done, size_t bytes,
+                                 void* lds_scratch) {
+  const size_t rest = staged_bytes(bytes) - done;
+  if (rest == 0)
+    return;
+  const uint32_t dim0 = static_cast<uint32_t>(rest >> FlatCopyElementLog2);
+  const auto lds_addr = reinterpret_cast<uintptr_t>(lds_scratch);
+  Descriptor2D desc;
+  desc.group1 = make_group1(DataSize::Bits64, dim0, 1, dim0, 1, dim0, dim0);
+  desc.group0 = make_group0(lds_addr, reinterpret_cast<uintptr_t>(src + done));
+  load_to_lds<LoadCachePolicy>(desc);
+  tensor_wait<0>();
+  desc.group0 = make_group0(lds_addr, reinterpret_cast<uintptr_t>(dst + done));
+  store_from_lds<StoreCachePolicy>(desc);
+  tensor_wait<0>();
+}
+
 // Tile-by-tile copy via lds_scratch. double_buffered: pipeline depth 1
 // (tensor_wait<0>() drains each load+store pair). Otherwise serialized.
-// tile_bytes_cap must be a multiple of 8 bytes.
+// tile_bytes_cap must be a multiple of 8 bytes. Copies staged_bytes(bytes).
 template <int LoadCachePolicy, int StoreCachePolicy>
 __device__ inline void copy_pipelined_shallow(void* dst, const void* src, size_t bytes,
                                               void* lds_scratch, uint32_t tile_bytes_cap,
@@ -313,6 +337,7 @@ __device__ inline void copy_pipelined_shallow(void* dst, const void* src, size_t
       tensor_wait<0>();
     }
   }
+  copy_rest<LoadCachePolicy, StoreCachePolicy>(dst_bytes, src_bytes, covered, bytes, lds_scratch);
 }
 
 // Same as copy_pipelined_shallow, but pipeline depth 2 (tensor_wait<1>()):
@@ -384,6 +409,7 @@ __device__ inline void copy_pipelined_deep(void* dst, const void* src, size_t by
 
   // Drain everything still in flight.
   tensor_wait<0>();
+  copy_rest<LoadCachePolicy, StoreCachePolicy>(dst_bytes, src_bytes, covered, bytes, lds_scratch);
 }
 
 }  // namespace tdm

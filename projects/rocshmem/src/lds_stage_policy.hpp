@@ -135,8 +135,8 @@ template <MemcpyKind Kind = MemcpyKind::Put>
   void* wave_lds            = nullptr;
   const uint32_t tile_bytes = single_tile_bytes(wave_lds_slot(drivers, &wave_lds));
   if (tile_bytes > 0) {
-    // Whole tiles, split evenly across drivers (a sub-tile copy is one tile).
-    const size_t covered = lds_stage::covered_bytes(size, tile_bytes);
+    // Tiles (the last may be partial), split evenly across drivers.
+    const size_t covered = lds_stage::tdm::staged_bytes(size);
     const size_t tiles   = lds_stage::div_fast(covered + tile_bytes - 1, tile_bytes);
     const size_t wave_id = get_flat_block_id() / WF_SIZE;
     // Round up so leftover tiles land on the lowest waves (wave 0 first).
@@ -173,7 +173,7 @@ template <MemcpyKind Kind = MemcpyKind::Put>
   if (tile_bytes > 0) {
     if (is_thread_zero_in_wave())
       copy_wave_tdm<Kind>(dst, src, size, wave_lds, slot_bytes, tile_bytes);
-    const size_t covered = lds_stage::covered_bytes(size, tile_bytes);
+    const size_t covered = lds_stage::tdm::staged_bytes(size);
     if (covered < size) {
       memcpy_wave<Kind>(static_cast<char*>(dst) + covered, static_cast<char*>(src) + covered,
                         size - covered);
@@ -207,7 +207,7 @@ template <MemcpyKind Kind = MemcpyKind::Put>
                         reinterpret_cast<void*>(pick(reinterpret_cast<uintptr_t>(src))), pick(size),
                         wave_lds, slot_bytes, tile_bytes);
   }
-  const size_t covered = lds_stage::covered_bytes(size, tile_bytes);
+  const size_t covered = lds_stage::tdm::staged_bytes(size);
   memcpy_lane<Kind>(static_cast<char*>(dst) + covered, static_cast<char*>(src) + covered,
                     size - covered);
 }
