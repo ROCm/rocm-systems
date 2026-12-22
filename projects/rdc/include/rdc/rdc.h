@@ -1212,7 +1212,10 @@ rdc_status_t rdc_job_get_stats(rdc_handle_t p_rdc_handle, const char job_id[64],
  *
  *  @details This should be execute as part of job epilogue. The job Id
  *  remains available to view the stats at any point. You must call
- *  rdc_watch_job_fields() before this call.
+ *  rdc_watch_job_fields() before this call. The job gets the notification
+ *  events that arrived before this call, such as the end of a process that
+ *  ended before it. The GPU driver sends that event shortly after the process
+ *  exits, so a call right at the exit can miss it.
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
@@ -1263,7 +1266,8 @@ rdc_status_t rdc_job_remove_all(rdc_handle_t p_rdc_handle);
  *  @details In RDC_OPERATION_MODE_MANUAL, the user must call this method
  *  periodically. With wait_for_update 0 the update runs in the background.
  *  Each call first waits for the previous background update, from any thread,
- *  to finish.
+ *  to finish. An update also applies the notification events (RDC_EVNT_NOTIF_*)
+ *  that have arrived, such as the process starts and ends of job statistics.
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *

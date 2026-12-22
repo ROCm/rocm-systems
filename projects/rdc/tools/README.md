@@ -293,8 +293,8 @@ like any other RDC change.
   fake's rules through a file (`RDC_FAKE_ARM`) uses `with_armed_fake`, and a
   test that reads the fake's call log (`RDC_FAKE_LOG`) passes the log to
   `with_logged_fake` or `with_armed_fake`: `with_fake` must keep refusing the
-  file knobs (`RDC_FAKE_ARM`, `RDC_FAKE_LOG`), because the agent's tests may
-  call it.
+  file knobs (`RDC_FAKE_ARM`, `RDC_FAKE_LOG`, `RDC_FAKE_EVENT_HOLD`), because
+  the agent's tests may call it.
 - **An RDC change that fails `pr-check`'s tests:** some of the tooling's
   tests read RDC's sources, so a change to the fetcher, the fake or
   `tests/unit/test_field_values.cc` can fail them. Their messages say what to

@@ -310,6 +310,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `rdci -v`, `rdcd -v` and the rdcd version that `rdci discovery -v` shows are the RDC version of the build. They were 1.3.0 for every RDC version.
 
+- **Job statistics list a job's processes in manual mode, and record the end of a process that ended shortly before the job stopped.**
+  - Manual mode listed no processes, and watches of notification events got no samples. Automatic mode could leave a process's stop time at 0 when the process ended up to about 2 seconds before the job stopped.
+
 - **`GPU_UTIL` of a compute partition listed as a GPU is that partition's own utilization.**
   - In a partition mode other than SPX, the first partition reported the whole GPU's utilization and the other partitions reported none. On MI450 GPUs this needs an AMD SMI that reports per-partition busy values; with an older one, these GPUs report no `GPU_UTIL`.
 
