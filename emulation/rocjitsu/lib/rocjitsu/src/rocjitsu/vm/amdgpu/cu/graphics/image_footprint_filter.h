@@ -20,11 +20,13 @@ namespace rocjitsu::amdgpu {
 inline uint32_t integer_image_corner(const VectorMemState &state, uint32_t center, uint32_t x,
                                      uint32_t y) {
   const unsigned selector = state.buffer_selectors & 7u;
-  if (selector < 4)
+  if (selector < 4) {
     return selector == 1;
+  }
   const auto &widths = state.decoded_buffer_format.widths;
-  if (widths[selector - 4] == 32 || widths[0] == 24 || widths[1] == 24)
+  if (widths[selector - 4] == 32 || widths[0] == 24 || widths[1] == 24) {
     return 0;
+  }
   const auto widen = [](uint32_t value) { return int64_t{std::bit_cast<int32_t>(value)}; };
   const int64_t weighted = widen(center) * 21846 + (widen(x) + widen(y)) * 21845;
   return static_cast<uint32_t>((weighted + 4) >> 16);
@@ -85,8 +87,9 @@ inline FixedImageFilter fixed_image_filter(const VectorMemState &state, uint32_t
   if (state.image_bc && state.image_bc->format.scalar() && selector >= 4) {
     return {8, true, state.image_bc->format.signed_channels(), false, true};
   }
-  if (state.image_bc_format && state.image_bc_format->scalar() && selector >= 4)
+  if (state.image_bc_format && state.image_bc_format->scalar() && selector >= 4) {
     return {8, true, state.image_bc_format->signed_channels(), false, true};
+  }
   if (!rdna_format(state.buffer_format_encoding) || format.number > BufferNumberFormat::Sscaled ||
       selector < 4 || (state.image_srgb && selector != 7)) {
     return {};
@@ -148,21 +151,26 @@ public:
   }
 
   uint32_t result(bool d16, bool blend_quad = false) const {
-    if (fixed_.width && normalization_ == 1)
+    if (fixed_.width && normalization_ == 1) {
       return fixed_.encode(units_, 1, d16);
-    if (!count_)
+    }
+    if (!count_) {
       return 0;
+    }
     const double blended =
         blend_image_footprints(std::span(terms_).first(count_), fixed_.width != 0);
-    if (fixed_.width)
+    if (fixed_.width) {
       return fixed_.encode(blended, normalization_, d16);
+    }
     // A fractional mip in an active gfx12 neighbor sends this lane
     // through the blender, which returns positive zero on an exact zero.
-    if (blend_quad && blended == 0)
+    if (blend_quad && blended == 0) {
       return 0;
+    }
     const float result = static_cast<float>(blended);
-    if (std::isnan(result))
+    if (std::isnan(result)) {
       return 0xffc00000u;
+    }
     const uint32_t bits = std::bit_cast<uint32_t>(result);
     return (bits & 0x7fffffffu) < 0x00800000u ? bits & 0x80000000u : bits;
   }

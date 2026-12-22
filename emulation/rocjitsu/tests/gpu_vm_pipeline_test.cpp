@@ -2908,8 +2908,9 @@ TEST(GpuVmPipeline, EmptyVectorRequestsZeroFillWithoutIngress) {
       EXPECT_EQ(calls, 0);
       EXPECT_EQ(result, amdgpu::VmAccessOutcome::Complete);
       EXPECT_EQ(state.response_data.size(), state.wf_size * 16u);
-      for (size_t i = 0; i < state.response_data.size(); ++i)
+      for (size_t i = 0; i < state.response_data.size(); ++i) {
         EXPECT_EQ(state.response_data.data()[i], 0u);
+      }
     } else {
       EXPECT_EQ(calls, 1);
       EXPECT_EQ(result, amdgpu::VmAccessOutcome::Unavailable);
@@ -4729,8 +4730,9 @@ int64_t read_tensor_statistic(const stats::Scope &scope, std::string_view name) 
       continue;
     }
     const auto record = flexbuffers::GetRoot(builder.GetBuffer()).AsMap();
-    if (record["metric_id"].AsString().str() != "cu:memory.tensor." + std::string(name))
+    if (record["metric_id"].AsString().str() != "cu:memory.tensor." + std::string(name)) {
       continue;
+    }
     const std::string value = record["value"].AsString().str();
     int64_t parsed = 0;
     const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
@@ -4829,15 +4831,17 @@ TEST(GpuVmPipeline, TensorTransfersCountInitialAndRetriedOutcomesOnce) {
       context.wf->pc = kCodeAddress;
       context.wf->set_exec(1);
       if (outcome == amdgpu::VmAccessOutcome::Unavailable) {
-        if (store)
+        if (store) {
           context.external->unavailable_write_call = 1;
-        else
+        } else {
           context.external->unavailable_read_call = 2;
+        }
       } else if (outcome == amdgpu::VmAccessOutcome::Faulted) {
-        if (store)
+        if (store) {
           context.external->faulted_write_call = 1;
-        else
+        } else {
           context.external->faulted_read_call = 2;
+        }
       }
 
       EXPECT_EQ(context.cu->step(), outcome != amdgpu::VmAccessOutcome::Faulted);
