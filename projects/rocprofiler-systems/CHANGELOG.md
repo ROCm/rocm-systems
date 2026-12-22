@@ -69,6 +69,12 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   AMD SMI and the parent no longer re-initializes it.
 - A failed CPU core read is reported as no value instead of 0.
 
+### Known issues
+
+- A process that exits while `rocprof-sys-attach` is still attached to it can terminate with
+  a segmentation fault or an abort, and a later detach fails. Detach before the application
+  finishes.
+
 ## ROCm Systems Profiler 1.11.0 for ROCm 10.3 (unreleased)
 
 ### Added

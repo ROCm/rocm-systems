@@ -284,6 +284,14 @@ timestamp directory.
    with ``-F`` (or ``ROCPROFSYS_TRACE`` / ``ROCPROFSYS_USE_ROCPD``) for that
    attach, so one session can produce a RocPD database and the next a Perfetto
    trace. A re-attach without ``-F`` keeps the formats of the previous session.
+
+Known limitations
+========================================
+
+If the target process exits while ``rocprof-sys-attach`` is still attached, the
+target can terminate with a segmentation fault or an abort, and a later detach
+fails. Detach before the application finishes.
+
 Troubleshooting
 ========================================
 
