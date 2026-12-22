@@ -8,6 +8,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
+  - When the firmware does not provide an activity accumulator, it leaves the 32-bit value at all ones. The function now returns `AMDSMI_STATUS_NOT_SUPPORTED` for the coarse grain counter, and reports no values (`fine_value_count` 0) for the fine grain counter, instead of passing the marker on as a value.
+
 - **Corrected the Python API reference unit for `amdsmi_get_power_info()`'s `power_limit` field from watts to microwatts**.
   - Documentation only; returned values and CLI output are unchanged.
 
@@ -199,9 +202,6 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - The Python enum members ``AmdSmiDeviceType.BRCM_NIC_DEVICE``, ``AmdSmiDeviceType.BRCM_SWITCH_DEVICE``, ``AmdSmiProcessorType.AMD_BRCM_NIC`` and ``AmdSmiProcessorType.AMD_BRCM_SWITCH`` are removed, so code that still names them raises ``AttributeError``.
 
 ### Resolved Issues
-
-- **Fixed `amdsmi_get_utilization_count()` returning SUCCESS with `4294967295` for the coarse grain GFX and MEM activity counters**.  
-  - When the firmware does not provide an activity accumulator, it leaves the 32-bit value at all ones. The function now returns `AMDSMI_STATUS_NOT_SUPPORTED` for the coarse grain counter, and reports no values (`fine_value_count` 0) for the fine grain counter, instead of passing the marker on as a value.
 
 - **Fixed `amdsmi_topo_get_link_type()` and `amdsmi_topo_get_link_weight()` reporting a PCIe link for a GPU to itself**.  
   - A GPU paired with itself now returns `AMDSMI_LINK_TYPE_INTERNAL`, 0 hops and weight 0 instead of 2 hops, PCIe and weight 40.
