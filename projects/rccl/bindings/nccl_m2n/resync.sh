@@ -11,9 +11,13 @@ if [[ ${1:-} == --refresh ]]; then REFRESH=1; shift; fi
 U=$(readlink -f "${1:?usage: resync.sh [--refresh] <nccl-extensions checkout>}")/python
 
 # Upstream files this port takes: packaging, nccl/_extensions and nccl/m2n, without nccl.ep and the examples.
+# _version.py is left out because setup.py rewrites it at build time: after a build the tree holds
+# `0.1.0+rocm<SDK>` rather than upstream's `0.1.0`, and a --refresh would bake that one SDK build
+# into the patch. _rocm_init.py is generated outright and is not an upstream file at all.
 upstream_files() {
   (cd "$U" && find LICENSE.txt MANIFEST.in pyproject.toml setup.py nccl/_extensions nccl/m2n -type f \
-     ! -name '*nccl_ep*' ! -path 'nccl/m2n/examples/*' ! -name '*.so' ! -name '*.cpp' ! -path '*/__pycache__/*' |
+     ! -name '*nccl_ep*' ! -path 'nccl/m2n/examples/*' ! -name '*.so' ! -name '*.cpp' ! -path '*/__pycache__/*' \
+     ! -name '_version.py' ! -name '_rocm_init.py' |
    sort)
 }
 
