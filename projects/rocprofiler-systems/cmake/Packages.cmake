@@ -767,6 +767,58 @@ endif()
 
 if(ROCPROFSYS_BUILD_PAPI)
     include(PAPI)
+else()
+    # PAPI.cmake caches the submodule paths under the same names. Drop them, otherwise a
+    # build tree switched from ON to OFF keeps using the submodule instead of the system
+    foreach(
+        _VAR
+        PAPI_ROOT
+        PAPI_ROOT_DIR
+        PAPI_INCLUDE_DIR
+        PAPI_LIBRARY
+        PAPI_pfm_LIBRARY
+        PAPI_STATIC_LIBRARY
+        PAPI_pfm_STATIC_LIBRARY
+    )
+        string(FIND "${${_VAR}}" "${PROJECT_BINARY_DIR}/external/papi/" _POS)
+        if(_POS EQUAL 0)
+            unset(${_VAR} CACHE)
+        endif()
+    endforeach()
+
+    find_path(PAPI_INCLUDE_DIR NAMES papi.h HINTS ${PAPI_ROOT_DIR} PATH_SUFFIXES include)
+    find_library(PAPI_LIBRARY NAMES papi HINTS ${PAPI_ROOT_DIR} PATH_SUFFIXES lib lib64)
+    # needed only by a static libpapi
+    find_library(
+        PAPI_pfm_LIBRARY
+        NAMES pfm
+        HINTS ${PAPI_ROOT_DIR}
+        PATH_SUFFIXES lib lib64
+    )
+
+    if(NOT PAPI_INCLUDE_DIR OR NOT PAPI_LIBRARY)
+        # not rocprofiler_systems_message: ROCPROFSYS_QUIET_CONFIG would hide the error
+        message(
+            FATAL_ERROR
+            "ROCPROFSYS_BUILD_PAPI=OFF requires an installed PAPI, but it was not found "
+            "(PAPI_INCLUDE_DIR=${PAPI_INCLUDE_DIR}, PAPI_LIBRARY=${PAPI_LIBRARY}). "
+            "Install the PAPI development package, set PAPI_ROOT_DIR to its prefix, or "
+            "configure with ROCPROFSYS_BUILD_PAPI=ON to build the submodule."
+        )
+    endif()
+    rocprofiler_systems_message(STATUS "Using system PAPI: ${PAPI_LIBRARY}")
+
+    target_include_directories(
+        rocprofiler-systems-papi
+        SYSTEM
+        INTERFACE $<BUILD_INTERFACE:${PAPI_INCLUDE_DIR}>
+    )
+    target_link_libraries(
+        rocprofiler-systems-papi
+        INTERFACE
+            $<BUILD_INTERFACE:${PAPI_LIBRARY}>
+            $<$<BOOL:${PAPI_pfm_LIBRARY}>:$<BUILD_INTERFACE:${PAPI_pfm_LIBRARY}>>
+    )
 endif()
 
 # ----------------------------------------------------------------------------------------#
