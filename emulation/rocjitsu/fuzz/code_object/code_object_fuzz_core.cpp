@@ -66,12 +66,14 @@ void write_bytes(std::vector<uint8_t> &image, uint64_t offset, const void *data,
   }
 }
 
-std::vector<uint8_t> make_device_elf(uint32_t machine_flag) {
+} // namespace
+
+std::vector<uint8_t> make_device_elf(uint32_t machine_flag, std::span<const uint8_t> text,
+                                     const amdhsa::kernel_descriptor_t *kernel) {
   using KernelDescriptor = rocjitsu::amdhsa::kernel_descriptor_t;
   constexpr uint64_t kTextOffset = 0x100;
   constexpr uint64_t kTextAddress = 0x1100;
   constexpr uint64_t kRodataAddress = 0x3000;
-  constexpr std::array<uint32_t, 2> kText = {0xbf800000u, 0xbfb00000u};
 
   std::vector<uint8_t> section_names{'\0'};
   const uint32_t text_name = add_name(section_names, ".text");
@@ -83,8 +85,10 @@ std::vector<uint8_t> make_device_elf(uint32_t machine_flag) {
   std::vector<uint8_t> symbol_names{'\0'};
   const uint32_t kernel_name = add_name(symbol_names, "fuzz_kernel.kd");
 
-  const uint64_t text_size = sizeof(kText);
-  const uint64_t rodata_offset = align_up(kTextOffset + text_size, 8);
+  const uint64_t text_size = text.size();
+  // Match the page offset of kRodataAddress for kernels, keeping the original
+  // loader seeds byte-for-byte stable.
+  const uint64_t rodata_offset = align_up(kTextOffset + text_size, kernel ? 0x1000 : 8);
   const uint64_t strtab_offset = rodata_offset + sizeof(KernelDescriptor);
   const uint64_t symtab_offset = align_up(strtab_offset + symbol_names.size(), 8);
   constexpr uint64_t kSymbolCount = 2;
@@ -99,6 +103,8 @@ std::vector<uint8_t> make_device_elf(uint32_t machine_flag) {
   header.e_ident[EI_DATA] = 1;
   header.e_ident[EI_VERSION] = 1;
   header.e_ident[EI_OSABI] = ELFOSABI_AMDGPU_HSA;
+  header.e_ident[EI_ABIVERSION] =
+      kernel ? ELFABIVERSION_AMDGPU_HSA_V5 : ELFABIVERSION_AMDGPU_HSA_V2;
   header.e_type = ET_DYN;
   header.e_machine = EM_AMDGPU;
   header.e_version = 1;
@@ -131,9 +137,9 @@ std::vector<uint8_t> make_device_elf(uint32_t machine_flag) {
   programs[1].p_memsz = sizeof(KernelDescriptor);
   programs[1].p_align = 0x1000;
   write_bytes(image, header.e_phoff, programs.data(), sizeof(programs));
-  write_bytes(image, kTextOffset, kText.data(), sizeof(kText));
+  write_bytes(image, kTextOffset, text.data(), text_size);
 
-  KernelDescriptor descriptor{};
+  KernelDescriptor descriptor = kernel ? *kernel : KernelDescriptor{};
   descriptor.kernel_code_entry_byte_offset =
       static_cast<int64_t>(kTextAddress) - static_cast<int64_t>(kRodataAddress);
   write_at(image, rodata_offset, descriptor);
@@ -184,6 +190,8 @@ std::vector<uint8_t> make_device_elf(uint32_t machine_flag) {
   write_bytes(image, section_offset, sections.data(), sizeof(sections));
   return image;
 }
+
+namespace {
 
 std::vector<uint8_t> make_host_bundle(std::span<const uint8_t> device, std::string_view bundle_id) {
   constexpr std::string_view kMagic = "__CLANG_OFFLOAD_BUNDLE__";
@@ -444,7 +452,9 @@ util::FailureOr<RunStats> run_input(std::span<const uint8_t> bytes,
 std::vector<std::vector<uint8_t>> seed_corpus() {
   constexpr std::string_view kGfx1250BundleId = "hip-amdgcn-amd-amdhsa--gfx1250";
   std::vector<std::vector<uint8_t>> seeds;
-  seeds.push_back(make_device_elf(EF_AMDGPU_MACH_AMDGCN_GFX1250));
+  // s_nop 0, s_endpgm.
+  constexpr std::array<uint8_t, 8> kText{0, 0, 0x80, 0xbf, 0, 0, 0xb0, 0xbf};
+  seeds.push_back(make_device_elf(EF_AMDGPU_MACH_AMDGCN_GFX1250, kText, nullptr));
   std::vector<uint8_t> host_bundle = make_host_bundle(seeds.front(), kGfx1250BundleId);
   seeds.push_back(host_bundle);
   Elf64_Ehdr header{};

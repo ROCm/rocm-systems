@@ -404,6 +404,22 @@ pub(crate) trait UserQueueResource: CachedInfo<Info = QueueTransport> {
     fn check(&self) -> Result<(), Error>;
     /// Samples the native read and write positions without retiring work.
     fn progress(&self) -> Result<(u64, u64), Error>;
+    /// Checks for equal indices without requiring a usable queue identifier.
+    /// An unreadable transport cannot establish consumption.
+    fn publication_consumed(&self) -> bool {
+        self.progress().is_ok_and(|(read, write)| read == write)
+    }
+    /// Inspects any native error payloads the queue itself owns.
+    fn execution_status(&self) -> Result<(), Error> {
+        self.check()
+    }
+    /// Queries driver-reported faults for the VM owning the queue.
+    fn query_vm_fault(&self) -> Result<bool, Error> {
+        Err(Error::Operation {
+            kind: crate::ErrorKind::Unsupported,
+            detail: "native VM fault query unavailable",
+        })
+    }
     /// Permanently stops and captures native compute diagnostic state.
     fn core_snapshot(
         &mut self,
@@ -415,6 +431,30 @@ pub(crate) trait UserQueueResource: CachedInfo<Info = QueueTransport> {
     }
     /// Stops native execution while retaining the queue's backing.
     fn inactivate(&mut self) -> Result<(), Error>;
+    /// Removes the native queue and retires its memory accesses, retaining
+    /// transport and mappings until explicit destruction.
+    ///
+    /// # Safety
+    /// The caller permanently stopped all producers.
+    #[allow(unsafe_code)]
+    unsafe fn retire_execution(&mut self) -> Result<(), Error> {
+        Err(Error::Operation {
+            kind: crate::ErrorKind::Unsupported,
+            detail: "native queue removal with retained transport is unavailable",
+        })
+    }
+    /// Changes dispatch timestamp collection on an idle AQL queue.
+    ///
+    /// # Safety
+    /// Execution must be joined and reconfiguration serialized with other
+    /// writers. The caller must stop publication after a native failure.
+    #[allow(unsafe_code)]
+    unsafe fn set_dispatch_timestamps(&self, _enabled: bool) -> Result<(), Error> {
+        Err(Error::Operation {
+            kind: crate::ErrorKind::Unsupported,
+            detail: "native AQL dispatch timestamps are unavailable",
+        })
+    }
     /// Changes the native scheduling priority when supported.
     fn set_priority(
         &mut self,
@@ -430,6 +470,33 @@ pub(crate) trait UserQueueResource: CachedInfo<Info = QueueTransport> {
     /// destruction.
     #[allow(unsafe_code)]
     unsafe fn set_scratch(&mut self, scratch: Option<QueueScratch>) -> Result<(), Error>;
+    /// Prepares a queue-owned inactive signal for caller-serviced AQL.
+    ///
+    /// # Safety
+    /// No producer has observed the queue. The mailbox remains live through
+    /// queue destruction.
+    #[allow(unsafe_code)]
+    unsafe fn enable_scratch_service(
+        &mut self,
+        _event: Option<(u64, u32)>,
+    ) -> Result<usize, Error> {
+        Err(Error::Operation {
+            kind: crate::ErrorKind::Unsupported,
+            detail: "caller-serviced AQL scratch is unavailable",
+        })
+    }
+    /// Resumes a paused queue or trims idle scratch.
+    ///
+    /// # Safety
+    /// Serialize descriptor writes, retain supplied backing and exclude all
+    /// publication and execution during a trim.
+    #[allow(unsafe_code)]
+    unsafe fn update_serviced_scratch(&self, _scratch: Option<QueueScratch>) -> Result<(), Error> {
+        Err(Error::Operation {
+            kind: crate::ErrorKind::Unsupported,
+            detail: "caller-serviced AQL scratch is unavailable",
+        })
+    }
     /// Enables V2 scratch bookkeeping before any producer is admitted.
     fn enable_async_scratch(&mut self) -> Result<(), Error> {
         Err(Error::Operation {

@@ -6,9 +6,12 @@
 Driver lifecycle and configuration API reference
 *************************************************
 
-Functions and types for initializing and shutting down the GPU I/O driver, querying and setting driver properties, managing the library reference count, and reading or writing configuration parameters.
+Functions and types for initializing and shutting down the GPU I/O driver,
+querying and setting driver properties, managing the library reference count,
+and reading or writing configuration parameters.
 
-For a walkthrough of performing I/O after the driver is open, see :doc:`/tutorials/copy-a-file`.
+For a walkthrough of performing I/O after the driver is open,
+see :doc:`/tutorials/copy-a-file`.
 
 Driver lifecycle and properties
 ================================

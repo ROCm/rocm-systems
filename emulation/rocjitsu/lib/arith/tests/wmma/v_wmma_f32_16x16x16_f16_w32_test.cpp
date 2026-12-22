@@ -29,12 +29,12 @@ using Registers = rocjitsu::arith::test::Registers<33, 32>;
 // and semantics.
 TEST(WmmaF32F16W32Gfx11, Arithmetic) {
   rocjitsu::arith::test::expect_wmma_exact_simd<false, 32, true, false>(
-      rj_arith_v_wmma_f32_16x16x16_f16_w32);
+      rj_internal_arith_v_wmma_f32_16x16x16_f16_w32);
 
   rocjitsu::arith::test::expect_matrix_modifiers<false, 32, true>(
-      rj_arith_v_wmma_f32_16x16x16_f16_w32);
+      rj_internal_arith_v_wmma_f32_16x16x16_f16_w32);
   rocjitsu::arith::test::expect_wmma_fixed_controls<false, 32, true, false>(
-      rj_arith_v_wmma_f32_16x16x16_f16_w32);
+      rj_internal_arith_v_wmma_f32_16x16x16_f16_w32);
 
   Registers input;
 
@@ -58,14 +58,14 @@ TEST(WmmaF32F16W32Gfx11, Arithmetic) {
 
   // Exactly one logical NaN and Inf per operand, with distinct K positions.
   // Exact modes check NaN words; loose mode checks their classification.
-  rocjitsu::arith::test::set_wmma_gfx11<16, 32>(input.v, 1, 2,
-                                                rocjitsu::arith::test::kF16QuietNaNBits);
-  rocjitsu::arith::test::set_wmma_gfx11<16, 32>(input.v, 3, 4,
-                                                rocjitsu::arith::test::kF16PositiveInfinityBits);
-  rocjitsu::arith::test::set_wmma_gfx11<16, 32>(input.v + 8, 5, 6,
-                                                rocjitsu::arith::test::kF16QuietNaNBits);
-  rocjitsu::arith::test::set_wmma_gfx11<16, 32>(input.v + 8, 7, 8,
-                                                rocjitsu::arith::test::kF16PositiveInfinityBits);
+  rocjitsu::arith::test::set_wmma_gfx11_replicated<16, 32>(input.v, 1, 2,
+                                                           rocjitsu::arith::test::kF16QuietNaNBits);
+  rocjitsu::arith::test::set_wmma_gfx11_replicated<16, 32>(
+      input.v, 3, 4, rocjitsu::arith::test::kF16PositiveInfinityBits);
+  rocjitsu::arith::test::set_wmma_gfx11_replicated<16, 32>(input.v + 8, 5, 6,
+                                                           rocjitsu::arith::test::kF16QuietNaNBits);
+  rocjitsu::arith::test::set_wmma_gfx11_replicated<16, 32>(
+      input.v + 8, 7, 8, rocjitsu::arith::test::kF16PositiveInfinityBits);
   // C starts at VGPR 16: reg=row/2, lane=col+16*(row%2).
   // These isolated C values lie outside A/B's exceptional rows and columns.
   rocjitsu::arith::test::wmma_gfx11_acc<32>(input.v + 16, 9, 10) =
@@ -100,13 +100,18 @@ TEST(WmmaF32F16W32Gfx11, Arithmetic) {
 
   // Invalid requests must be rejected before operand access or output writes.
   // This instruction supports the six NEG/ABS modifier bits, with no DPP.
-  rocjitsu::arith::test::expect_matrix_invalid_flags(rj_arith_v_wmma_f32_16x16x16_f16_w32, input,
-                                                     24, 0, 8, 16,
+  rocjitsu::arith::test::expect_matrix_invalid_flags(rj_internal_arith_v_wmma_f32_16x16x16_f16_w32,
+                                                     input, 24, 0, 8, 16,
                                                      rocjitsu::arith::test::kFloatingWmmaModifiers);
 
   // A=VGPRs 0..7, B=8..15, C=16..23; D spans eight registers. Offsets
   // cover A alias, partial A/B overlap, B alias, partial B/C overlap, C alias,
   // and disjoint D.
   rocjitsu::arith::test::expect_wmma_f32_arithmetic</*Gfx11=*/true>(
-      rj_arith_v_wmma_f32_16x16x16_f16_w32, input, golden, {0, 4, 8, 12, 16, 24});
+      rj_internal_arith_v_wmma_f32_16x16x16_f16_w32, input, golden, {0, 4, 8, 12, 16, 24});
+}
+
+TEST(WmmaF32F16W32Gfx11, GroupOperands) {
+  rocjitsu::arith::test::expect_gfx11_wmma_group_operands_float<false, 32, false>(
+      rj_internal_arith_v_wmma_f32_16x16x16_f16_w32);
 }

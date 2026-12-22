@@ -501,14 +501,17 @@ impl(Args... args)
         rocprofiler_agent_id_t _agent_id{.handle = 0};
         bool                   found_agent{false};
 
-        rocprofiler::hsa::get_queue_controller()->iterate_queues(
-            [&](const rocprofiler::hsa::Queue* queue_ptr) {
-                if(queue_ptr->get_id().handle == hsa_queue->id)
-                {
-                    _agent_id   = queue_ptr->get_agent().get_rocp_agent()->id;
-                    found_agent = true;
-                }
-            });
+        const auto match = [&](const rocprofiler::hsa::Queue* queue_ptr) {
+            if(queue_ptr->get_id().handle == hsa_queue->id)
+            {
+                _agent_id   = queue_ptr->get_agent().get_rocp_agent()->id;
+                found_agent = true;
+            }
+        };
+        auto* controller = rocprofiler::hsa::get_queue_controller();
+        controller->iterate_queues(match);
+        // A queue being destroyed has left the live map; its runtime teardown frees scratch.
+        if(!found_agent) controller->iterate_retiring_queues(match);
         // Changed to debug due to rocprofiler attachment feature. In some cases, the queue map for
         // the iterate queues function is empty since the rocprofiler wasn't present when the queue
         // data was gathered

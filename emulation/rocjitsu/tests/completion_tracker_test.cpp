@@ -179,7 +179,8 @@ public:
   static constexpr uint32_t kStartOffset = 32;
   static constexpr uint32_t kEndOffset = 40;
 
-  CompletionFixture() : tracker(vm, cus, l2_caches) {
+  explicit CompletionFixture(const DispatchObservers *observers = nullptr)
+      : tracker(vm, cus, l2_caches, observers) {
     address_space = vm.register_translated(kProcessId, memory, memory);
     memory->store(kSignal + kValueOffset, uint64_t{1});
     memory->store(kSignal + kMailboxOffset, kMailbox);
@@ -281,6 +282,29 @@ TEST(CompletionTrackerTest, RetriesUnavailableStartTimestampBeforeSignalDecremen
                                  CompletionFixture::kSignal + CompletionFixture::kStartOffset);
 }
 
+TEST(CompletionTrackerTest, EndTimestampRetryPreservesModelObservationAndClockSamples) {
+  uint64_t samples = 0;
+  auto local = std::make_shared<CompletionEndCounter>();
+  DispatchObservers observers;
+  observers.add(local);
+  CompletionFixture fixture(&observers);
+  fixture.tracker.set_timestamp_source([&] { return ++samples * 100; });
+  constexpr uint64_t start = CompletionFixture::kSignal + CompletionFixture::kStartOffset;
+  constexpr uint64_t end = CompletionFixture::kSignal + CompletionFixture::kEndOffset;
+  fixture.memory->fail_next(CompletionRetryMemory::Operation::AtomicStore, end);
+
+  EXPECT_TRUE(fixture.tracker.drain_completions(fixture.queues).retry_pending);
+  EXPECT_EQ(fixture.memory->successful_stores(start), 1u);
+  EXPECT_EQ(fixture.memory->successful_stores(end), 0u);
+  EXPECT_FALSE(fixture.tracker.drain_completions(fixture.queues).retry_pending);
+  EXPECT_TRUE(fixture.queues.front().entries.empty());
+  EXPECT_EQ(fixture.memory->load<uint64_t>(start), 100u);
+  EXPECT_EQ(fixture.memory->load<uint64_t>(end), 200u);
+  EXPECT_EQ(samples, 2u);
+  EXPECT_EQ(local->calls, 1u);
+  EXPECT_EQ(fixture.end_counter->calls, 1u);
+}
+
 TEST(CompletionTrackerTest, RetriesUnavailableSignalCompareExchange) {
   expect_retry_then_exactly_once(CompletionRetryMemory::Operation::CompareExchange,
                                  CompletionFixture::kSignal + CompletionFixture::kValueOffset);
@@ -349,6 +373,25 @@ TEST(CompletionTrackerTest, CommittedSignalFinishesMailboxOnOriginalRootAfterRep
   EXPECT_EQ(replacement->successful_stores(CompletionFixture::kMailbox), 0u);
   EXPECT_EQ(fixture.interrupts, 1u);
   EXPECT_EQ(fixture.retired, 1u);
+}
+
+TEST(CompletionTrackerTest, TimestampSourceStampsAPublicationRetryOnce) {
+  CompletionFixture fixture;
+  uint64_t now = 5000;
+  fixture.tracker.set_timestamp_source([&] { return now++; });
+  fixture.memory->fail_next(CompletionRetryMemory::Operation::CompareExchange,
+                            CompletionFixture::kSignal + CompletionFixture::kValueOffset);
+
+  ASSERT_TRUE(fixture.tracker.drain_completions(fixture.queues).retry_pending);
+  ASSERT_FALSE(fixture.tracker.drain_completions(fixture.queues).retry_pending);
+  // The entry had no admission stamp: both come from the source, once each.
+  EXPECT_EQ(
+      fixture.memory->load<uint64_t>(CompletionFixture::kSignal + CompletionFixture::kStartOffset),
+      5000u);
+  EXPECT_EQ(
+      fixture.memory->load<uint64_t>(CompletionFixture::kSignal + CompletionFixture::kEndOffset),
+      5001u);
+  EXPECT_EQ(now, 5002u);
 }
 
 TEST(CompletionTrackerTest, RevokedPublicationSnapshotBecomesTerminal) {

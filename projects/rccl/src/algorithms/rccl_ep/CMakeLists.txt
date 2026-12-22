@@ -7,9 +7,10 @@ cmake_minimum_required(VERSION 3.21)
 
 # Usable two ways: on its own, or via add_subdirectory() from a parent that has
 # already declared a project with the HIP language enabled. No RCCL library
-# target builds these sources -- the unit tests only consume the headers -- so
-# the standalone path is the one that runs today, and it is the only one that
-# defaults the build type.
+# target builds these sources unless RCCL is configured with
+# ENABLE_RCCL_EP_IN_LIBRCCL (the unit tests compile them into their own
+# binaries), so the standalone path is the usual one, and it is the only one
+# that defaults the build type.
 if(NOT PROJECT_NAME)
   project(rccl_ep LANGUAGES CXX HIP)
   set(RCCL_EP_STANDALONE TRUE)
@@ -71,10 +72,11 @@ find_package(hip REQUIRED)
 # <nccl_device.h> is version-gated on ROCM_VERSION: without it, coop.h takes its
 # warp-sync gate from HIP_VERSION_MAJOR instead, and hip_compat.h:63 defines
 # CU_MEM_LOCATION_TYPE_HOST_NUMA that a ROCm >= 7.12 build already provides.
-# RCCL's own build passes -DROCM_VERSION for this exact file
-# (cmake/DeviceLinker.cmake:772), so the standalone artifact has to agree or the
-# two builds of one source differ in device code. Already set when this module
-# is pulled in with add_subdirectory() from RCCL, which computes it the same way.
+# RCCL's own build passes -DROCM_VERSION for this exact file (the rccl_ep_capi
+# dl_add_fat_object call in cmake/DeviceLinker.cmake), so the standalone
+# artifact has to agree or the two builds of one source differ in device code.
+# Already set when this module is pulled in with add_subdirectory() from RCCL,
+# which computes it the same way.
 if(NOT DEFINED ROCM_VERSION)
   if(NOT DEFINED ROCM_PATH)
     if(DEFINED ENV{ROCM_PATH})

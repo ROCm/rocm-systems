@@ -6,42 +6,54 @@
 This directory contains static, dependency-free API headers intended for both
 C++ consumers and Rust API bindings.
 
-The headers are organized by API family under `include/`:
+The headers are organized by API family under `include/`.
 
-- `abce`: Accelerated Blit Copy Engine, the header-only SDMA copy library; see
-  `include/abce/README.md`.
-- `amdf`: AMD Fabric API headers.
-- `hsa`: Heterogeneous System Architecture API headers.
-- `uapi`: Linux userspace API headers used by ROCm runtimes.
+- [ABCE](include/abce/README.md), the header-only Accelerated Blit Copy Engine
+- [AMDF](include/amdf/), the AMD Fabric API
+- [HSA](include/hsa/), the Heterogeneous System Architecture API
+- [Linux UAPI](include/uapi/), the userspace API headers used by ROCm runtimes
+
+**HSA image callers** should use the
+[provider's image attribute widths](../ddi/libhsa/README.md#image-attributes-and-linear-layouts).
+The mirrored [image header](include/hsa/hsa_ext_image.h) describes attributes
+`0x3000` through `0x300B` as `size_t` values. This provider writes
+`uint32_t` elements for those limits to preserve the deployed ROCr ABI.
+The row pitch alignment remains `size_t` and image support remains `bool`.
 
 ## Source authority
 
-These files are mirrors for runtime consumers; their primary sources remain:
+| Headers | Authoritative source |
+|---|---|
+| AMDF | `libamdf/include/amdf` in `hrx-system@5fbb30ba847ffadf872e3f2fe527ad4f36f69180` |
+| HSA | `projects/rocr-runtime/runtime/hsa-runtime/inc` in this repository |
+| DRM | `projects/rocr-runtime/libhsakmt/include/hsakmt/drm` in this repository |
+| KFD ioctl and UDMABUF | `projects/rocr-runtime/libhsakmt/include/hsakmt/linux` in this repository |
+| KFD sysfs | [Linux `include/uapi/linux/kfd_sysfs.h`](https://github.com/torvalds/linux/blob/e83f63da2ac776fbc30861e4ce8b798df6ee8a7a/include/uapi/linux/kfd_sysfs.h) at `e83f63da2ac776fbc30861e4ce8b798df6ee8a7a` |
+| ABCE | `include/abce/` in this directory |
 
-- `amdf`: based on `hrx-system/libamdf/include/amdf` at
-  `hrx-system@8bdaeca172e5cbcbcd83edb5284c4407e7e02ee8`;
-- `hsa`: `projects/rocr-runtime/runtime/hsa-runtime/inc` in this repository;
-- DRM: `projects/rocr-runtime/libhsakmt/include/hsakmt/drm` in this repository;
-- KFD ioctl and UDMABUF: `projects/rocr-runtime/libhsakmt/include/hsakmt/linux`
-  in this repository.
-- KFD sysfs: Linux `include/uapi/linux/kfd_sysfs.h` at
-  [`e83f63da2ac776fbc30861e4ce8b798df6ee8a7a`](https://github.com/torvalds/linux/blob/e83f63da2ac776fbc30861e4ce8b798df6ee8a7a/include/uapi/linux/kfd_sysfs.h).
+When mirroring AMDF, replace only the leading copyright and license notice
+with the AMD/MIT notice. Preserve every other byte, including comments.
+From `runtimes`, verify the complete mirror and the Rust bindings against
+the pinned HRX System checkout.
 
-The AMDF headers track the upstream ABI v12 declarations and retain the
-AMD/MIT notices from this runtime's earlier headers. One local comment
-clarifies that native event-page availability can change after a
-capability query. The Rust `ddi/libamdf` provider implements ABI v12, GPU
-extension v3, and observation extension v1. It does not advertise the XDNA
-extension. The HSA, DRM, and UDMABUF mirrors are byte-identical to their
+```sh
+python3 ddi/libamdf/tests/abi/check_layout.py --hrx-system /path/to/hrx-system
+```
+
+The [Rust AMDF provider](../ddi/libamdf/docs/api-support.md) negotiates core
+ABI v20 only, GPU extension v1–v6 and observation extension v1. It does not
+advertise XDNA. The HSA, DRM, and UDMABUF mirrors are byte-identical to their
 primary files in this checkout. `kfd_ioctl.h` differs only in its DRM include
 path, which points to the shared `uapi/linux/drm` location.
 
 `kfd_sysfs.h` contains KFD topology capability definitions used by rocjitsu.
-It is copied verbatim from the Linux revision above; refresh it from that
+It is copied verbatim from the Linux revision above. Refresh it from that
 upstream file so the per-queue reset and CAP2 definitions remain in sync.
 
-The HSA headers and Rust `ddi/libhsa` provider expose AMD extension revision
-1.39, including rectangular batches and managed SVM pointer classification.
+The HSA headers and [Rust HSA provider](../ddi/libhsa/README.md) expose AMD
+extension revision 1.41, including rectangular batches, managed SVM pointer
+classification, the `HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS` query and
+the `HSA_AMD_SIGNAL_UNCACHED` flag for device-pool signal batches.
 The loader 1.04 table includes caller-owned executable destinations, and the
 image table includes sampler v3. Builds inside this repository check the HSA
 mirrors against their primary files.
@@ -52,7 +64,5 @@ posted writes. Async copy and SVM completion signals require host atomic
 support, so PCIe-backed batch members cannot serve as completions. Query
 `HSA_AMD_MEMORY_POOL_INFO_SIGNAL_CAPABLE` for each pool. Completion hints
 require the `HSA_AMD_AQL_PROPERTY_SIGNAL_HINTS` bit index in
-`HSA_AMD_AGENT_INFO_AQL_EXTENSIONS`; the provider probes CP with a completed
+`HSA_AMD_AGENT_INFO_AQL_EXTENSIONS`. The provider probes CP with a completed
 AQL packet before reporting this capability.
-
-`abce` is not a mirror: `include/abce` is its primary location.

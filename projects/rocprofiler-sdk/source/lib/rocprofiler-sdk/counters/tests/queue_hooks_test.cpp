@@ -473,9 +473,9 @@ TEST(counters_queue_hooks, stop_context_completes_when_queue_drain_times_out)
 }
 
 // Runtime queue destruction can synchronously emit callbacks (e.g. scratch memory free events)
-// that look up the queue's agent via iterate_queues(). Ensure the queue remains visible in
-// QueueController while destroy_fn executes and is erased once destroy_fn returns.
-TEST(counters_queue_hooks, destroy_queue_keeps_entry_visible_during_runtime_destroy)
+// that look up the queue's agent. Ensure destroy_queue releases the runtime queue while the
+// wrapper is still reachable through iterate_retiring_queues(), and drops it afterwards.
+TEST(counters_queue_hooks, destroy_queue_releases_runtime_queue_while_retiring)
 {
     ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
     test_init();
@@ -514,7 +514,7 @@ TEST(counters_queue_hooks, destroy_queue_keeps_entry_visible_during_runtime_dest
     auto fake_destroy = +[](hsa_queue_t* q) -> hsa_status_t {
         if(active_probe == nullptr || q != active_probe->expected_q) return HSA_STATUS_ERROR;
         active_probe->called = true;
-        active_probe->controller->iterate_queues([&](const hsa::Queue* queue_ptr) {
+        active_probe->controller->iterate_retiring_queues([&](const hsa::Queue* queue_ptr) {
             if(queue_ptr->get_id().handle == q->id)
             {
                 active_probe->found_in_cb = true;
@@ -532,9 +532,11 @@ TEST(counters_queue_hooks, destroy_queue_keeps_entry_visible_during_runtime_dest
     EXPECT_EQ(probe.resolved_id.handle, expected_agent_id.handle);
 
     bool still_present = false;
-    controller->iterate_queues([&](const hsa::Queue* queue_ptr) {
+    const auto check   = [&](const hsa::Queue* queue_ptr) {
         if(queue_ptr->get_id().handle == kQueueId) still_present = true;
-    });
+    };
+    controller->iterate_queues(check);
+    controller->iterate_retiring_queues(check);
     EXPECT_FALSE(still_present);
 
     registration::set_init_status(1);

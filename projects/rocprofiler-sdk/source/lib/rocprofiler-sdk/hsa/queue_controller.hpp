@@ -32,8 +32,10 @@
 #include <rocprofiler-sdk/cxx/hash.hpp>
 #include <rocprofiler-sdk/cxx/operators.hpp>
 
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -102,6 +104,17 @@ public:
     const Queue* get_queue(const hsa_queue_t&) const;
 
     void iterate_queues(const queue_iterator_cb_t&) const;
+    // Queues destroy_queue has erased from the queue map but is still syncing, so their completion
+    // handlers may still be running. Read the map first and this set second: destroy_queue adds a
+    // queue here before erasing it, so that order sees a queue being destroyed at least once. The
+    // callback runs under this set's read lock and must not block or touch the queue map.
+    void iterate_retiring_queues(const queue_iterator_cb_t&) const;
+    // True if a queue on `agent` timed out during destroy_queue while completion handlers were
+    // still active, so a replay drain on that agent cannot confirm handlers have finished.
+    bool has_retirement_timeout(hsa_agent_t agent) const;
+    // Pins each queue individually while invoking the callback, without holding the queue-map lock
+    // or a controller-wide lifetime lock across the callback.
+    void iterate_queues_with_lifetime(const queue_iterator_cb_t&) const;
     void set_queue_state(queue_state state, hsa_queue_t* hsa_queue);
 
     void add_dispatch_ready(const Queue* queue);
@@ -143,6 +156,12 @@ public:
 #endif
 
 private:
+    // Per-queue lifetime pins held by iterate_queues_with_lifetime around each callback. Taken
+    // under _queues.rlock and released before invoking the callback so add_queue and destroy_queue
+    // on other queues cannot deadlock with a blocking fence.
+    mutable std::mutex                               _pin_mutex     = {};
+    mutable std::condition_variable                  _pin_cv        = {};
+    mutable std::unordered_map<const Queue*, size_t> _pinned_queues = {};
     using client_id_map_t  = std::unordered_map<ClientID, agent_callback_tuple_t>;
     using resource_alloc_t = void(const AgentCache&, const CoreApiTable&, const AmdExtTable&);
 
@@ -185,6 +204,13 @@ private:
     };
 
     common::Synchronized<serialization_refcount> _serialization_refcount;
+
+    // See iterate_retiring_queues. A queue here is dereferenced only under this set's read lock,
+    // and destroy_queue removes it under the write lock before the Queue is freed (or parked in
+    // _timed_out_retiring_queues until its in-flight async handlers finish).
+    common::Synchronized<std::unordered_set<const Queue*>>            _retiring_queues = {};
+    mutable common::Synchronized<std::vector<std::unique_ptr<Queue>>> _timed_out_retiring_queues =
+        {};
 
     // Applies a +1/-1 to the refcount of each agent in `agents` (empty == all GPU agents) and
     // toggles only the serializers whose effective count crossed zero.

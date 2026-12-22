@@ -12,7 +12,6 @@
 #include "gin_anvil_sdma_device_host_common.h"
 #include "gin_anvil_sdma_put_policy.h"
 #include "gin_anvil_ipc_copy.h"
-#include "gin_anvil_ipc_table_device.h"
 #include "sdma/anvil_device.hpp"
 #include "sdma/sdma_opcodes.h"
 
@@ -24,6 +23,28 @@ namespace detail {
 using nccl::utility::loadConst;
 
 static constexpr int kSdmaDirtyBitWidth = NCCL_GIN_ANVIL_SDMA_DIRTY_BITS;
+static constexpr int kSdmaDirtyWords = NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS;
+
+// Words of a dirty mask that nRanks peers at numCh channels reach, and always word 0. A communicator
+// of up to 64 slots only ever touches word 0.
+NCCL_DEVICE_INLINE int sdmaDirtyWords(int nRanks, int numCh) {
+  const int words = (nRanks * numCh + 63) / 64;
+  return words < 1 ? 1 : words < kSdmaDirtyWords ? words : kSdmaDirtyWords;
+}
+
+// The words of mask that nRanks peers at numCh channels reach; out's other words are 0.
+NCCL_DEVICE_INLINE void loadSdmaDirty(uint64_t* mask, int nRanks, int numCh, uint64_t (&out)[kSdmaDirtyWords]) {
+  const int words = mask == nullptr ? 0 : sdmaDirtyWords(nRanks, numCh);
+  for (int w = 0; w < kSdmaDirtyWords; ++w) {
+    out[w] = w < words ? __scoped_atomic_load_n(mask + w, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) : 0;
+  }
+}
+
+NCCL_DEVICE_INLINE bool anySdmaDirty(const uint64_t (&dirty)[kSdmaDirtyWords]) {
+  uint64_t any = 0;
+  for (int w = 0; w < kSdmaDirtyWords; ++w) any |= dirty[w];
+  return any != 0;
+}
 
 struct ncclGinAnvilSdmaRequest {
   int peer;
@@ -68,20 +89,10 @@ NCCL_DEVICE_INLINE void* resolveRemotePeerVa(ncclGinAnvilSdmaGPUContext* rsCtx, 
     uintptr_t remote = loadConst(&remoteVas[peer]);
     if (remote != 0) return reinterpret_cast<void*>(remote + off);
   }
-  void* sym = reinterpret_cast<void*>(loadConst(&mh->baseAddr) + off);
-  const ncclGinAnvilIpcBufEntry* table = loadConst(&rsCtx->ipcTable);
-  int count = loadConst(&rsCtx->ipcTableCount);
-  return ginAnvilResolvePeerVa(sym, peer, table, count);
+  return nullptr;
 }
 
 NCCL_DEVICE_INLINE uint64_t* remoteSignalAddr(ncclGinAnvilSdmaGPUContext* rsCtx, int peer, ncclGinSignal_t signalId) {
-  uint64_t* signals = loadConst(&rsCtx->signals);
-  if (signals != nullptr) {
-    const ncclGinAnvilIpcBufEntry* table = loadConst(&rsCtx->ipcTable);
-    int count = loadConst(&rsCtx->ipcTableCount);
-    void* resolved = ginAnvilResolvePeerVa(reinterpret_cast<void*>(signals + signalId), peer, table, count);
-    if (resolved != nullptr) return reinterpret_cast<uint64_t*>(resolved);
-  }
   uintptr_t* signalRemoteAddrs = loadConst(&rsCtx->signal_remote_addrs);
   if (signalRemoteAddrs != nullptr) {
     uintptr_t base = loadConst(&signalRemoteAddrs[peer]);
@@ -134,8 +145,7 @@ NCCL_DEVICE_INLINE void markSdmaDirty(ncclGinAnvilSdmaGPUContext* rsCtx, int pee
   if (dirty == nullptr) return;
   const int bitIdx = peer * numCh + effCh;
   if (bitIdx < 0 || bitIdx >= kSdmaDirtyBitWidth) return;
-  uint64_t bit = 1ULL << bitIdx;
-  __scoped_atomic_fetch_or(dirty, bit, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+  __scoped_atomic_fetch_or(dirty + bitIdx / 64, 1ULL << (bitIdx % 64), __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
 }
 
 NCCL_DEVICE_INLINE int effectiveChannel(ncclGinAnvilSdmaGPUContext* rsCtx, int blockId) {
@@ -172,13 +182,15 @@ NCCL_DEVICE_INLINE bool splitPoolActive(ncclGinAnvilSdmaGPUContext* rsCtx) {
 // covers every earlier split put to the peer from any thread. Peers past the mask always count as split.
 NCCL_DEVICE_INLINE void markSplitPeer(ncclGinAnvilSdmaGPUContext* rsCtx, int peer) {
   if (peer < 0 || peer >= kSdmaDirtyBitWidth) return;
-  __scoped_atomic_fetch_or(loadConst(&rsCtx->splitPeers), 1ULL << peer, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+  __scoped_atomic_fetch_or(loadConst(&rsCtx->splitPeers) + peer / 64, 1ULL << (peer % 64), __ATOMIC_RELAXED,
+                           __MEMORY_SCOPE_DEVICE);
 }
 
 NCCL_DEVICE_INLINE bool splitPeerMarked(ncclGinAnvilSdmaGPUContext* rsCtx, int peer) {
   if (peer < 0 || peer >= kSdmaDirtyBitWidth) return true;
-  const uint64_t peers = __scoped_atomic_load_n(loadConst(&rsCtx->splitPeers), __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
-  return (peers >> peer) & 1ULL;
+  const uint64_t peers =
+    __scoped_atomic_load_n(loadConst(&rsCtx->splitPeers) + peer / 64, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+  return (peers >> (peer % 64)) & 1ULL;
 }
 
 NCCL_DEVICE_INLINE int splitSegmentsFor(ncclGinAnvilSdmaGPUContext* rsCtx, size_t bytes) {
@@ -216,13 +228,14 @@ NCCL_DEVICE_INLINE bool isPeerQueue(ncclGinAnvilSdmaGPUContext* rsCtx, int peer,
 // The SDMA linear-copy count field is 30 bits (max 1 GiB), and a single fused copy+signal >=256 MiB
 // stalls the engine on MI355X, so a put goes out in <= kGinPutSegBytes (128 MiB) segments on one
 // in-order queue. A fused signal (finalSignal) rides the final segment, so it still means the whole
-// put landed. See gin_anvil_sdma_put_policy.h.
+// put landed. The first segment gives up `lead` bytes (gin_sdma::ginPutLeadBytes, 0 for none). See
+// gin_anvil_sdma_put_policy.h.
 NCCL_DEVICE_INLINE void putSegmented(::sdma_anvil::SdmaQueueDeviceHandle* h, char* dst, char* src, size_t bytes,
-                                     uint64_t* finalSignal = nullptr) {
+                                     uint64_t* finalSignal = nullptr, size_t lead = 0) {
   const size_t segMax = gin_sdma::kGinPutSegBytes;
-  const size_t nSeg = gin_sdma::ginPutSegmentCount(bytes, segMax);
+  const size_t nSeg = gin_sdma::ginPutLeadSegmentCount(bytes, segMax, lead);
   for (size_t si = 0; si < nSeg; ++si) {
-    const gin_sdma::PutSegment seg = gin_sdma::ginPutSegmentAt(bytes, segMax, si);
+    const gin_sdma::PutSegment seg = gin_sdma::ginPutLeadSegmentAt(bytes, segMax, lead, si);
     if (seg.isFinal && finalSignal != nullptr) {
       ::sdma_anvil::putSignal(*h, dst + seg.offset, src + seg.offset, seg.bytes, finalSignal);
     } else {
@@ -368,16 +381,21 @@ NCCL_DEVICE_INLINE void maybeFenceBeforeSignal(ncclGinAnvilSdmaGPUContext* rsCtx
   }
 }
 
-// Bits this thread owns, given its stride over the peer list. Peers past the
-// mask width are skipped because markSdmaDirty never set them.
-NCCL_DEVICE_INLINE uint64_t ownedSdmaDirtyMask(int nRanks, int numCh, int threadRank, int stride) {
+// Bits of mask word `word` this thread owns, given its stride over the peer list.
+// Peers past the mask width are skipped because markSdmaDirty never set them.
+NCCL_DEVICE_INLINE uint64_t ownedSdmaDirtyMask(int nRanks, int numCh, int threadRank, int stride, int word = 0) {
+  const int lo = word * 64;
+  const int hi = lo + 64 < kSdmaDirtyBitWidth ? lo + 64 : kSdmaDirtyBitWidth;
   uint64_t owned = 0;
   for (int p = threadRank; p < nRanks; p += stride) {
-    const int base = p * numCh;
-    if (base >= kSdmaDirtyBitWidth) break;
-    int n = numCh;
-    if (base + n > kSdmaDirtyBitWidth) n = kSdmaDirtyBitWidth - base;
-    owned |= ((n >= 64) ? ~0ULL : ((1ULL << n) - 1)) << base;
+    int first = p * numCh;
+    int last = first + numCh;
+    if (first >= hi) break;
+    if (last <= lo) continue;
+    if (first < lo) first = lo;
+    if (last > hi) last = hi;
+    const int n = last - first;
+    owned |= ((n >= 64) ? ~0ULL : ((1ULL << n) - 1)) << (first - lo);
   }
   return owned;
 }
@@ -410,37 +428,41 @@ NCCL_DEVICE_INLINE void quietOwnedSdmaDirtyBits(ncclGinAnvilSdmaGPUContext* rsCt
   int numCh = loadConst(&rsCtx->numChannels);
   if (numCh <= 0) return;
 
-  const uint64_t owned = ownedSdmaDirtyMask(nRanks, numCh, threadRank, stride);
-  if (owned == 0) return;
-  // Plain load, not an RMW: a small-message A2A never marks, so the mask stays
-  // zero and Flush touches no atomic at all on the path this PR is about.
-  const uint64_t dirty = __scoped_atomic_load_n(sdmaDirty, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) & owned;
-  if (dirty == 0) return;
-  // Without a queue table there is nothing to drain, so drop every owned bit
-  // rather than leave the mask reporting work no quiet() can ever retire.
-  if (handles == nullptr) {
-    __scoped_atomic_fetch_and(sdmaDirty, ~owned, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
-    return;
-  }
-  // Bit p * numCh + ch is also that queue's index in handles[], and owned has
-  // already dropped bits past kSdmaDirtyBitWidth.
-  uint64_t rem = dirty;
+  const int words = sdmaDirtyWords(nRanks, numCh);
 #pragma unroll 1
-  while (rem != 0) {
-    const int bitIdx = __builtin_ctzll(rem);
-    rem &= rem - 1;
-    auto* h = loadConst(handles + bitIdx);
-    if (h != nullptr) ::sdma_anvil::quiet(*h);
+  for (int w = 0; w < words; ++w) {
+    const uint64_t owned = ownedSdmaDirtyMask(nRanks, numCh, threadRank, stride, w);
+    if (owned == 0) continue;
+    // Plain load, not an RMW: a small-message A2A never marks, so the mask stays
+    // zero and Flush touches no atomic at all on that path.
+    const uint64_t dirty = __scoped_atomic_load_n(sdmaDirty + w, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) & owned;
+    if (dirty == 0) continue;
+    // Without a queue table there is nothing to drain, so drop every owned bit
+    // rather than leave the mask reporting work no quiet() can ever retire.
+    if (handles == nullptr) {
+      __scoped_atomic_fetch_and(sdmaDirty + w, ~owned, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+      continue;
+    }
+    // Bit p * numCh + ch is also that queue's index in handles[], and owned has
+    // already dropped bits past kSdmaDirtyBitWidth.
+    uint64_t rem = dirty;
+#pragma unroll 1
+    while (rem != 0) {
+      const int bitIdx = w * 64 + __builtin_ctzll(rem);
+      rem &= rem - 1;
+      auto* h = loadConst(handles + bitIdx);
+      if (h != nullptr) ::sdma_anvil::quiet(*h);
+    }
+    __scoped_atomic_fetch_and(sdmaDirty + w, ~dirty, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
   }
-  __scoped_atomic_fetch_and(sdmaDirty, ~dirty, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
 }
 
-NCCL_DEVICE_INLINE uint32_t dirtyChannelMask(uint64_t dirty, int peer, int numCh) {
+NCCL_DEVICE_INLINE uint32_t dirtyChannelMask(const uint64_t (&dirty)[kSdmaDirtyWords], int peer, int numCh) {
   uint32_t mask = 0;
   for (int ch = 0; ch < numCh; ++ch) {
     int bitIdx = peer * numCh + ch;
     if (bitIdx < 0 || bitIdx >= kSdmaDirtyBitWidth) continue;
-    if (dirty & (1ULL << bitIdx)) mask |= 1u << ch;
+    if ((dirty[bitIdx / 64] >> (bitIdx % 64)) & 1ULL) mask |= 1u << ch;
   }
   return mask;
 }
@@ -604,7 +626,6 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
     if (hasWins) {
       ncclGinAnvilSdmaMemHandle* dstMh = (ncclGinAnvilSdmaMemHandle*)dstWin;
       ncclGinAnvilSdmaMemHandle* srcMh = (ncclGinAnvilSdmaMemHandle*)srcWin;
-      void* dstSym = reinterpret_cast<void*>(loadConst(&dstMh->baseAddr) + dstOff);
       void* srcAddr = reinterpret_cast<void*>(loadConst(&srcMh->baseAddr) + srcOff);
 
       if (useIpcPut) {
@@ -614,14 +635,7 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
         }
       } else if (handle != nullptr) {
         void* dstAddr = resolveRemotePeerVa(rsCtx, dstMh, peer, dstOff);
-        if (dstAddr == nullptr) {
-          const ncclGinAnvilIpcBufEntry* table = loadConst(&rsCtx->ipcTable);
-          int ipcCount = loadConst(&rsCtx->ipcTableCount);
-          void* fallbackDst = nccl::gin::anvil::detail::ginAnvilResolvePeerVa(dstSym, peer, table, ipcCount);
-          if (fallbackDst != nullptr && srcAddr != nullptr) {
-            ipcPut(fallbackDst, srcAddr, bytes);
-          }
-        } else if (srcAddr != nullptr) {
+        if (dstAddr != nullptr && srcAddr != nullptr) {
           uint64_t* remoteSig = nullptr;
           if (useSdmaFusedSignal(rsCtx, /*sdmaDataPath=*/true, hasSignal, hasCounter, signalOp)) {
             remoteSig = remoteSdmaFusedSignalAddr(rsCtx, peer, signal);
@@ -639,9 +653,13 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
           } else {
             issuedSdmaThisCall = true;
             // numChannels is forced to 1, so the peer's queue is in order and the explicit
-            // SignalInc below (when the copy is not fused) also follows the whole put.
+            // SignalInc below (when the copy is not fused) also follows the whole put. The lead shortens
+            // a longer put's first segment so one sender's queues cross segment boundaries at different
+            // times; split pieces are staggered by splitPut instead.
+            const size_t lead = gin_sdma::ginPutLeadBytes(bytes, gin_sdma::kGinPutSegBytes, peer,
+                                                          loadConst(&rsCtx->rank), loadConst(&rsCtx->nRanks));
             putSegmented(handle, static_cast<char*>(dstAddr), static_cast<char*>(srcAddr), bytes,
-                         sdmaFusedSignal ? remoteSig : nullptr);
+                         sdmaFusedSignal ? remoteSig : nullptr, lead);
             markSdmaDirty(rsCtx, peer, loadConst(&rsCtx->numChannels), effectiveChannel(rsCtx, blockId));
           }
         }
@@ -717,15 +735,7 @@ struct ncclGinApi_PutValue<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
       }
     } else if (handle != nullptr) {
       void* dstAddr = resolveRemotePeerVa(rsCtx, dstMh, peer, dstOff);
-      if (dstAddr == nullptr) {
-        void* dstSym = reinterpret_cast<void*>(loadConst(&dstMh->baseAddr) + dstOff);
-        const ncclGinAnvilIpcBufEntry* table = loadConst(&rsCtx->ipcTable);
-        int ipcCount = loadConst(&rsCtx->ipcTableCount);
-        void* fallbackDst = nccl::gin::anvil::detail::ginAnvilResolvePeerVa(dstSym, peer, table, ipcCount);
-        if (fallbackDst != nullptr) {
-          ipcPutScalar(fallbackDst, &srcVal, bytes);
-        }
-      } else {
+      if (dstAddr != nullptr) {
         uint64_t* remoteSig = nullptr;
         if (useSdmaFusedSignal(rsCtx, /*sdmaDataPath=*/true, hasSignal, /*hasCounter=*/false, signalOp)) {
           remoteSig = remoteSdmaFusedSignalAddr(rsCtx, peer, signal);
@@ -830,27 +840,38 @@ struct ncclGinApi_Flush<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
     (void)descriptor;
     (void)ord;
     using nccl::gin::anvil::detail::anvilCtxValid;
+    using nccl::gin::anvil::detail::anySdmaDirty;
     using nccl::gin::anvil::detail::dirtyChannelMask;
     using nccl::gin::anvil::detail::drainChannels;
+    using nccl::gin::anvil::detail::kSdmaDirtyWords;
+    using nccl::gin::anvil::detail::loadSdmaDirty;
     using nccl::utility::loadConst;
     ncclGinAnvilSdmaGPUContext* rsCtx = nccl::gin::anvil::detail::anvilGpuCtx(ctx);
     uint64_t* sdmaDirty = anvilCtxValid(rsCtx) ? loadConst(&rsCtx->sdmaDirty) : nullptr;
     ncclResult_t ret = ncclSuccess;
     if (sdmaDirty != nullptr) {
       uint64_t startCycle = clock64();
-      uint64_t dirty = __scoped_atomic_load_n(sdmaDirty, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
       int numCh = loadConst(&rsCtx->numChannels);
-      uint64_t drained = 0;
+      uint64_t dirty[kSdmaDirtyWords];
+      loadSdmaDirty(sdmaDirty, ctx.nRanks, numCh, dirty);
+      uint64_t drained[kSdmaDirtyWords] = {};
+      const bool anyDirty = anySdmaDirty(dirty);
 #pragma unroll 1
-      for (int p = coop.thread_rank(); dirty != 0 && p < ctx.nRanks; p += coop.size()) {
+      for (int p = coop.thread_rank(); anyDirty && p < ctx.nRanks; p += coop.size()) {
         uint32_t mask = dirtyChannelMask(dirty, p, numCh);
         if (mask == 0) continue;
         ret = drainChannels</*HasTimeout=*/true>(rsCtx, p, mask, abortFlag, startCycle, timeoutCycles);
         if (ret != ncclSuccess) break;
-        drained |= uint64_t(mask) << (p * numCh);
+        for (uint32_t rem = mask; rem != 0; rem &= rem - 1) {
+          const int bitIdx = p * numCh + __builtin_ctz(rem);
+          drained[bitIdx / 64] |= 1ULL << (bitIdx % 64);
+        }
       }
       // A thread can stop early on timeout, so each one clears only the bits it drained.
-      if (drained != 0) __scoped_atomic_fetch_and(sdmaDirty, ~drained, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+      for (int w = 0; w < kSdmaDirtyWords; ++w) {
+        if (drained[w] != 0)
+          __scoped_atomic_fetch_and(sdmaDirty + w, ~drained[w], __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+      }
     }
     __threadfence_system();
     return ret;
@@ -927,16 +948,16 @@ struct ncclGinApi_FlushAsync<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
 
     ncclGinAnvilSdmaGPUContext* rsCtx = nccl::gin::anvil::detail::anvilGpuCtx(ctx);
     if (nccl::gin::anvil::detail::anvilCtxValid(rsCtx)) {
-      uint64_t* dirtyPtr = loadConst(&rsCtx->sdmaDirty);
-      uint64_t dirty =
-        dirtyPtr == nullptr ? 0
-                            : __scoped_atomic_load_n(dirtyPtr, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+      const int numCh = loadConst(&rsCtx->numChannels);
+      uint64_t dirty[nccl::gin::anvil::detail::kSdmaDirtyWords];
+      nccl::gin::anvil::detail::loadSdmaDirty(loadConst(&rsCtx->sdmaDirty), ctx.nRanks, numCh, dirty);
       // A split put to this peer marked the pooled queues it used, not the peer's bit.
       if (nccl::gin::anvil::detail::splitPoolActive(rsCtx) && nccl::gin::anvil::detail::splitPeerMarked(rsCtx, peer)) {
-        if (dirty != 0) nccl::gin::anvil::detail::recordSplitRequest(rsCtx, peer, request);
+        if (nccl::gin::anvil::detail::anySdmaDirty(dirty))
+          nccl::gin::anvil::detail::recordSplitRequest(rsCtx, peer, request);
         return;
       }
-      uint32_t mask = nccl::gin::anvil::detail::dirtyChannelMask(dirty, peer, loadConst(&rsCtx->numChannels));
+      uint32_t mask = nccl::gin::anvil::detail::dirtyChannelMask(dirty, peer, numCh);
       request->channelMask = mask;
       if (__builtin_popcount(mask) > 1) {
         request->target = kSdmaLiveTarget;

@@ -14,8 +14,11 @@ Documentation for rocJPEG is available at
 
 ### Resolved issues
 
+* Fixed the decode functions returning success with wrong pixels for some JPEG images whose component identifiers are not 1, 2, 3, for example the R, G, B labels (82, 71, 66) that some encoders write. Such images now decode to the same pixels as with identifiers 1, 2, 3.
 * Fixed `rocJpegDestroy` sometimes crashing on the handle from a `rocJpegCreate` call that failed to initialize the hardware JPEG decoder.
+* Fixed `rocJpegStreamParse` returning `ROCJPEG_STATUS_BAD_JPEG`, the status for a corrupt stream, for valid baseline JPEG images coded in more than one scan, for example one scan per component (non-interleaved). It now returns `ROCJPEG_STATUS_JPEG_NOT_SUPPORTED` for them. Decoding such images remains unsupported.
 * Fixed the YUV planar output of 4:2:0 and 4:2:2 images writing the V channel with the pitch of the U channel. When the two pitches differed, the V rows were written in the wrong place, and with a V pitch smaller than the U pitch, past the end of the V channel.
+* Fixed a race between `rocJpegDestroy` on the last handle and a concurrent `rocJpegCreate` that could leave the new handle without the runtime-loaded VA library, so its next VA call crashed.
 
 ## rocJPEG 1.14.0 for ROCm 10.3.0
 

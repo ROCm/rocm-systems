@@ -369,10 +369,10 @@ fn mapping_info_preserves_extended_output_header_and_tail() {
 #[test]
 fn write_combined_views_require_fences_even_for_host_pairs() {
     // A real CPU allocation supplies valid lifetimes. Changing only the cached
-    // cacheability exercises WC recipe selection without requiring public VRAM.
+    // properties exercises WC recipe selection without requiring public VRAM.
     unsafe {
         let (instance, memory) = host_resource();
-        (*memory.cast::<Memory>()).cacheability = AMDF_HOST_CACHEABILITY_WRITE_COMBINED;
+        (*memory.cast::<Memory>()).properties = HOST_WC;
         let parameters = amdf_memory_map_info_t {
             r#type: AMDF_STRUCTURE_TYPE_MEMORY_MAP_INFO,
             structure_size: size_of::<amdf_memory_map_info_t>() as u32,
@@ -490,10 +490,7 @@ fn registration_requires_the_declared_host_cacheability() {
             0
         );
         assert_ne!(profile.roles & AMDF_MEMORY_PROFILE_ROLE_REGISTER, 0);
-        assert_eq!(
-            profile.registration.registered_host_cacheability,
-            AMDF_HOST_CACHEABILITY_WRITE_BACK
-        );
+        assert_eq!(profile.registration.registered_host_properties, HOST_WB);
         let mut bytes = [0_u8; 32];
         let mut parameters = amdf_memory_create_info_t {
             r#type: AMDF_STRUCTURE_TYPE_MEMORY_CREATE_INFO,
@@ -514,7 +511,7 @@ fn registration_requires_the_declared_host_cacheability() {
             UNSUPPORTED
         );
         assert!(memory.is_null());
-        parameters.registered_host_cacheability = AMDF_HOST_CACHEABILITY_WRITE_BACK;
+        parameters.registered_host_properties = HOST_WB;
         assert_eq!(
             create(
                 scope,
@@ -556,7 +553,7 @@ fn registration_requires_the_declared_host_cacheability() {
             ..Default::default()
         };
         assert_eq!(super::mapping_info(mapping, &raw mut mapping_info), 0);
-        assert_eq!(mapping_info.cacheability, AMDF_HOST_CACHEABILITY_WRITE_BACK);
+        assert_eq!(mapping_info.properties, HOST_WB);
         mapping_info.pointer.cast::<u8>().write(0x5a);
         assert_eq!(bytes[3], 0x5a);
         assert_eq!(destroy(memory, std::ptr::null_mut()), BUSY);
@@ -593,6 +590,9 @@ fn queue_scratch_resolves_one_device_range_and_blocks_early_free() {
             scope,
             backing: Backing::Registered,
             host_allocator: Allocator::system(),
+            host_features: 0,
+            host_access: AMDF_MEMORY_MAP_FLAG_READ | AMDF_MEMORY_MAP_FLAG_WRITE,
+            aperture: None,
             allocated_backing: false,
             info: amdf_memory_info_t {
                 access_count: 1,
@@ -601,7 +601,7 @@ fn queue_scratch_resolves_one_device_range_and_blocks_early_free() {
             },
             access: accesses,
             host: None,
-            cacheability: AMDF_HOST_CACHEABILITY_UNKNOWN,
+            properties: AMDF_HOST_MEMORY_PROPERTY_NONE,
             children: AtomicU64::new(0),
             freeing: false,
             host_backing_next: AtomicUsize::new(0),
@@ -660,6 +660,9 @@ fn kernel_commands_require_exact_executable_device_access_and_logical_range() {
             scope,
             backing: Backing::Registered,
             host_allocator: Allocator::system(),
+            host_features: 0,
+            host_access: AMDF_MEMORY_MAP_FLAG_READ | AMDF_MEMORY_MAP_FLAG_WRITE,
+            aperture: None,
             allocated_backing: false,
             info: amdf_memory_info_t {
                 access_count: 1,
@@ -668,7 +671,7 @@ fn kernel_commands_require_exact_executable_device_access_and_logical_range() {
             },
             access: accesses,
             host: None,
-            cacheability: AMDF_HOST_CACHEABILITY_UNKNOWN,
+            properties: AMDF_HOST_MEMORY_PROPERTY_NONE,
             children: AtomicU64::new(0),
             freeing: false,
             host_backing_next: AtomicUsize::new(0),
@@ -743,6 +746,9 @@ fn multi_device_access_queries_and_scratch_preserve_request_order() {
             scope,
             backing: Backing::Registered,
             host_allocator: Allocator::system(),
+            host_features: 0,
+            host_access: AMDF_MEMORY_MAP_FLAG_READ | AMDF_MEMORY_MAP_FLAG_WRITE,
+            aperture: None,
             allocated_backing: false,
             info: amdf_memory_info_t {
                 access_count: 2,
@@ -751,7 +757,7 @@ fn multi_device_access_queries_and_scratch_preserve_request_order() {
             },
             access: accesses,
             host: None,
-            cacheability: AMDF_HOST_CACHEABILITY_UNKNOWN,
+            properties: AMDF_HOST_MEMORY_PROPERTY_NONE,
             children: AtomicU64::new(0),
             freeing: false,
             host_backing_next: AtomicUsize::new(0),
@@ -817,10 +823,11 @@ fn test_site(host: bool, readable: bool, writable: bool) -> Site {
                 0
             },
         host_coherent: !host,
-        cacheability: if host {
-            AMDF_HOST_CACHEABILITY_WRITE_BACK
+        atomics: AtomicSite::default(),
+        properties: if host {
+            HOST_WB
         } else {
-            AMDF_HOST_CACHEABILITY_UNKNOWN
+            AMDF_HOST_MEMORY_PROPERTY_NONE
         },
         release: if host {
             amdf_cache_transition_t::default()
@@ -961,7 +968,7 @@ fn pair_direction_requires_producer_write_and_consumer_read_access() {
         );
     }
     let mut unknown_host = host;
-    unknown_host.cacheability = AMDF_HOST_CACHEABILITY_UNKNOWN;
+    unknown_host.properties = AMDF_HOST_MEMORY_PROPERTY_NONE;
     assert_eq!(
         describe_pair(&unknown_host, &device).err().unwrap(),
         UNSUPPORTED
@@ -970,7 +977,7 @@ fn pair_direction_requires_producer_write_and_consumer_read_access() {
 
 fn wc_local_host_site() -> Site {
     let mut host = test_site(true, true, true);
-    host.cacheability = AMDF_HOST_CACHEABILITY_WRITE_COMBINED;
+    host.properties = HOST_WC;
     host.release = amdf_cache_transition_t {
         kind: AMDF_CACHE_TRANSITION_KIND_GLOBAL,
         executor: AMDF_CACHE_TRANSITION_EXECUTOR_HOST_DIRECT,
