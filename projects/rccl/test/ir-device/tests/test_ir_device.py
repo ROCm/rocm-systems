@@ -222,21 +222,29 @@ def test_flydsl_loader_reads_the_built_bitcode(ir_bitcode, paths):
     check_target passes when bitcode_target_chip finds no target-cpu, and
     check_gin_backend trusts bitcode_gin_backend_mask, so both must read the
     real llvm-dis output: the chip is the one the bitcode was built for, and
-    the mask is exactly the proxy backend, plus Anvil SDMA when the rocSHMEM
-    sdma/ headers were staged.
+    the mask is exactly the proxy backend, plus Anvil SDMA when the RCCL build
+    has it (ENABLE_ROCSHMEM_GIN=ON).
     """
     bitcode = _flydsl_bitcode_module(paths)
     arch = paths.ARCH.split(":")[0]
     assert bitcode.bitcode_target_chip(ir_bitcode) == arch
     assert bitcode.check_target(ir_bitcode, arch) == (arch, arch)
 
-    # As the bindings/ir Makefile decides: RCCL_IR_GIN_ANVIL_SDMA, else whether
-    # the RCCL build staged the sdma/ headers.
+    # As the bindings/ir Makefile decides: RCCL_IR_GIN_ANVIL_SDMA, else the
+    # build's NCCL_GIN_ANVIL_SDMA_AVAILABLE, else whether the sdma/ headers are staged.
     sdma = os.environ.get("RCCL_IR_GIN_ANVIL_SDMA")
     if sdma is None:
-        sdma = "1" if os.path.isfile(os.path.join(
-            paths.RCCL_BUILD, "include", "nccl_device", "gin", "anvil_sdma", "sdma",
-            "anvil_device.hpp")) else "0"
+        config = os.path.join(paths.RCCL_BUILD, "hipify", "src", "include", "nccl_device", "gin",
+                              "rccl_gin_config.h")
+        if os.path.isfile(config):
+            with open(config) as fh:
+                m = re.search(r"^#define NCCL_GIN_ANVIL_SDMA_AVAILABLE ([01])\b", fh.read(), re.M)
+            assert m, f"no NCCL_GIN_ANVIL_SDMA_AVAILABLE in {config}"
+            sdma = m.group(1)
+        else:
+            sdma = "1" if os.path.isfile(os.path.join(
+                paths.RCCL_BUILD, "include", "nccl_device", "gin", "anvil_sdma", "sdma",
+                "anvil_device.hpp")) else "0"
     want = (1 << _GIN_PROXY) | ((1 << _GIN_ANVIL_SDMA) if sdma == "1" else 0)
     mask = bitcode.bitcode_gin_backend_mask(ir_bitcode)
     assert mask == want, (f"{ir_bitcode}: GIN backend mask {mask:#x}, want {want:#x} "

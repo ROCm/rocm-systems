@@ -24,6 +24,9 @@
 #   - The RCCL CMake build has populated the hipify staging directory at
 #     $(BUILDDIR)/hipify (same headers librccl.so and CMake llvm_ir use).
 #     Example: cmake --build $(BUILDDIR) --target hipify_all
+#   - With ENABLE_ROCSHMEM_GIN=ON, also the rocSHMEM sdma/ headers the Anvil
+#     SDMA GIN backend compiles against:
+#     cmake --build $(BUILDDIR) --target copy_sdma_device_headers
 #
 
 # EMIT_LLVM_IR is the name before NCCL 2.32.6; it still applies when
@@ -93,11 +96,19 @@ WRAPPER_HEADER := $(INCDIR)/nccl_device_wrapper.h
 NCCL_DEVICE_DEFINES := -DNCCL_DEVICE_PERMIT_EXPERIMENTAL_CODE=1
 
 ##### GIN backends compiled into the device library #####
-# As in CMakeLists.txt: proxy always, Anvil SDMA when the RCCL build staged
-# rocSHMEM's sdma/ headers (ENABLE_ROCSHMEM_GIN=ON), rocSHMEM GDA never (its QP
-# code has no bitcode form). Override with RCCL_IR_GIN_ANVIL_SDMA=0|1.
+# As in CMakeLists.txt: proxy always, Anvil SDMA when the RCCL build has
+# ENABLE_ROCSHMEM_GIN=ON, rocSHMEM GDA never (its QP code has no bitcode form).
+# That build's answer is NCCL_GIN_ANVIL_SDMA_AVAILABLE in its generated
+# rccl_gin_config.h. hipify_all does not stage the rocSHMEM sdma/ headers SDMA
+# needs, so check_hipify fails when they are missing rather than emit a
+# proxy-only bitcode for a library whose communicators run SDMA. A build tree
+# without that header falls back to whether the sdma/ headers are staged.
+# Override with RCCL_IR_GIN_ANVIL_SDMA=0|1.
+GIN_CONFIG_H    := $(HIPIFY_INC)/nccl_device/gin/rccl_gin_config.h
 SDMA_DEVICE_INC := $(INCDIR)/nccl_device/gin/anvil_sdma
-RCCL_IR_GIN_ANVIL_SDMA ?= $(if $(wildcard $(SDMA_DEVICE_INC)/sdma/anvil_device.hpp),1,0)
+SDMA_DEVICE_HDR := $(SDMA_DEVICE_INC)/sdma/anvil_device.hpp
+RCCL_GIN_ANVIL_SDMA_AVAILABLE := $(lastword $(shell grep -s 'define NCCL_GIN_ANVIL_SDMA_AVAILABLE' '$(GIN_CONFIG_H)'))
+RCCL_IR_GIN_ANVIL_SDMA ?= $(or $(RCCL_GIN_ANVIL_SDMA_AVAILABLE),$(if $(wildcard $(SDMA_DEVICE_HDR)),1,0))
 NCCL_DEVICE_DEFINES += \
 	-DNCCL_GIN_PROXY_ENABLE=1 \
 	-DNCCL_GIN_ANVIL_SDMA_ENABLE=$(RCCL_IR_GIN_ANVIL_SDMA) \
@@ -126,6 +137,15 @@ check_hipify:
 		echo "Run the RCCL CMake build first to populate it, e.g.:" >&2; \
 		echo "  cmake -B $(BUILDDIR) -DNCCL_EMIT_LLVM_IR=ON $(RCCL_ROOT)" >&2; \
 		echo "  cmake --build $(BUILDDIR) --target hipify_all" >&2; \
+		exit 1; \
+	fi
+	@if [ "$(RCCL_IR_GIN_ANVIL_SDMA)" = 1 ] && [ ! -f "$(SDMA_DEVICE_HDR)" ]; then \
+		echo "ERROR: the Anvil SDMA GIN backend is on (RCCL_IR_GIN_ANVIL_SDMA=1;" \
+			"NCCL_GIN_ANVIL_SDMA_AVAILABLE=$(or $(RCCL_GIN_ANVIL_SDMA_AVAILABLE),?) in $(GIN_CONFIG_H))," \
+			"but rocSHMEM's sdma/ headers are not staged: $(SDMA_DEVICE_HDR)" >&2; \
+		echo "Stage them with the RCCL CMake build, e.g.:" >&2; \
+		echo "  cmake --build $(BUILDDIR) --target copy_sdma_device_headers" >&2; \
+		echo "or build the proxy backend only with RCCL_IR_GIN_ANVIL_SDMA=0." >&2; \
 		exit 1; \
 	fi
 
