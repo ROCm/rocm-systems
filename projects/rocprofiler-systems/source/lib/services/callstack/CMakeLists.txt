@@ -10,6 +10,7 @@ add_library(
 target_sources(
     rocprofiler-systems-callstack-service
     PRIVATE
+        ${CMAKE_CURRENT_LIST_DIR}/dl_module_watcher.cpp
         ${CMAKE_CURRENT_LIST_DIR}/dwarf_unwinder.cpp
         ${CMAKE_CURRENT_LIST_DIR}/reader.cpp
         ${CMAKE_CURRENT_LIST_DIR}/sampler.cpp
@@ -18,6 +19,7 @@ target_sources(
     PUBLIC
         ${CMAKE_CURRENT_LIST_DIR}/chunk_framer.hpp
         ${CMAKE_CURRENT_LIST_DIR}/display_name.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/dl_module_watcher.hpp
         ${CMAKE_CURRENT_LIST_DIR}/dwarf_unwinder.hpp
         ${CMAKE_CURRENT_LIST_DIR}/external_names.hpp
         ${CMAKE_CURRENT_LIST_DIR}/flat_tid_map.hpp

@@ -7,9 +7,9 @@
 
 #include <cpu_snap/core/frame_limits.hpp>
 #include <cpu_snap/core/records.hpp>
+#include <cpu_snap/core/self_exe.hpp>
 #include <cpu_snap/core/types.hpp>
 #include <cpu_snap/sampling/clock_kind.hpp>
-#include <cpu_snap/sampling/dl_module_watcher.hpp>
 #include <cpu_snap/sampling/time.hpp>
 
 namespace rocprofsys::services::callstack
@@ -24,9 +24,9 @@ using ::cpu_snap::core::new_node_record;
 using ::cpu_snap::core::record_type;
 using ::cpu_snap::core::record_variant;
 using ::cpu_snap::core::sample_record;
+using ::cpu_snap::core::self_exe_path;
 using ::cpu_snap::core::sink_fn;
 using ::cpu_snap::core::type_of;
 using ::cpu_snap::sampling::clock_kind;
-using ::cpu_snap::sampling::dl_module_watcher;
 using ::cpu_snap::sampling::utils::clock_now_ns;
 }  // namespace rocprofsys::services::callstack

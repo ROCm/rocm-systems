@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -13,9 +16,11 @@
  * that was mapped at that time, even when dlopen/dlclose races the
  * recording.
  *
- * proc_maps.hpp (utils/) is the offline equivalent and stays for the
+ * proc_maps.hpp (symbols/) is the offline equivalent and stays for the
  * symbolizer; dl_module_watcher is the streaming-time path.
  */
+
+#include "services/callstack/external_names.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -25,10 +30,7 @@
 #include <utility>
 #include <vector>
 
-#include "cpu_snap/core/records.hpp"
-#include "cpu_snap/sampling/clock_kind.hpp"
-
-namespace cpu_snap::sampling
+namespace rocprofsys::services::callstack
 {
 
 /**
@@ -67,7 +69,8 @@ public:
      */
     using iterator_fn = std::function<void(std::function<void(const injected_module&)>)>;
 
-    /** @param clock Clock all record timestamps are read from (sampler::config::clock). */
+    /** @param clock Clock all record timestamps are read from (sampler::config::clock).
+     */
     explicit dl_module_watcher(clock_kind clock = clock_kind::monotonic) noexcept;
     ~dl_module_watcher();
 
@@ -79,10 +82,10 @@ public:
     /**
      * @brief Walk loaded modules now, populate the known-set, and
      *        return the initial module list.
-     * @return A populated core::maps_init_record. wall_ns is set to
+     * @return A populated maps_init_record. wall_ns is set to
      *         the observation time in the configured clock.
      */
-    [[nodiscard]] core::maps_init_record snapshot();
+    [[nodiscard]] maps_init_record snapshot();
 
     /**
      * @brief Re-walk loaded modules and diff against the previous known-set.
@@ -109,7 +112,7 @@ public:
      * @return Possibly-empty vector of deltas. Order: removes first,
      *         then adds, both in iteration order.
      */
-    [[nodiscard]] std::vector<core::maps_delta_record> poll();
+    [[nodiscard]] std::vector<maps_delta_record> poll();
 
     /**
      * @brief Number of modules currently in the known-set.
@@ -134,18 +137,19 @@ public:
     void set_iterator_for_tests(iterator_fn fn);
 
 private:
-    [[nodiscard]] std::vector<core::module_info> collect_current_modules() const;
+    [[nodiscard]] std::vector<module_info> collect_current_modules() const;
     [[nodiscard]] std::uint64_t            now_wall_ns() const noexcept;
 
-    /** (dlpi_adds, dlpi_subs) at the last walk; changes iff a library was loaded or unloaded. */
+    /** (dlpi_adds, dlpi_subs) at the last walk; changes iff a library was loaded or
+     * unloaded. */
     using generation_stamp = std::pair<unsigned long long, unsigned long long>;
 
-    clock_kind                     m_clock;
-    iterator_fn                    m_iterator;
-    std::vector<core::module_info> m_known;
+    clock_kind                      m_clock;
+    iterator_fn                     m_iterator;
+    std::vector<module_info>        m_known;
     std::optional<generation_stamp> m_generation;
-    std::uint64_t                  m_last_observed_ns = 0;
-    std::uint64_t                  m_full_walks       = 0;
+    std::uint64_t                   m_last_observed_ns = 0;
+    std::uint64_t                   m_full_walks       = 0;
 };
 
-}  // namespace cpu_snap::sampling
+}  // namespace rocprofsys::services::callstack

@@ -1,9 +1,11 @@
-// dl_module_watcher.cpp
-//
-// Implementation of cpu_snap::sampling::dl_module_watcher. See the header
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+// Implementation of dl_module_watcher. See the header
 // for the contract.
 
-#include "cpu_snap/sampling/dl_module_watcher.hpp"
+#include "services/callstack/dl_module_watcher.hpp"
+#include "services/callstack/external_names.hpp"
 
 #include <algorithm>
 #include <array>
@@ -21,32 +23,28 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-#include "cpu_snap/core/records.hpp"
-#include "cpu_snap/core/self_exe.hpp"
-#include "cpu_snap/sampling/time.hpp"
-
-namespace cpu_snap::sampling
+namespace rocprofsys::services::callstack
 {
 
 namespace
 {
 
 // NOLINTBEGIN(readability-identifier-naming): codebase k_*-prefix convention
-constexpr const char*        k_vdso_path            = "[vdso]";
-constexpr const char*        k_main_exe_path        = "[main-exe]";
+constexpr const char* k_vdso_path     = "[vdso]";
+constexpr const char* k_main_exe_path = "[main-exe]";
 // NOLINTEND(readability-identifier-naming)
 
 struct phdr_collect_ctx
 {
-    std::vector<core::module_info>* out                 = nullptr;
+    std::vector<module_info>* out                 = nullptr;
     const std::string*        main_exe_path       = nullptr;
     bool                      saw_main_executable = false;
 };
 
-[[nodiscard]] core::module_info
+[[nodiscard]] module_info
 build_module_from_phdr(const dl_phdr_info& info, const std::string& path_override)
 {
-    core::module_info mod{};
+    module_info mod{};
     mod.base_va = info.dlpi_addr;
     mod.path    = path_override.empty() ? std::string(info.dlpi_name) : path_override;
 
@@ -58,7 +56,8 @@ build_module_from_phdr(const dl_phdr_info& info, const std::string& path_overrid
         const auto& phdr = info.dlpi_phdr[i];
         if(phdr.p_type == PT_LOAD && (phdr.p_flags & PF_X) != 0 && !found_text)
         {
-            const std::uint64_t seg_start = (info.dlpi_addr + phdr.p_vaddr) & ~(page_size - 1);
+            const std::uint64_t seg_start =
+                (info.dlpi_addr + phdr.p_vaddr) & ~(page_size - 1);
             const std::uint64_t seg_end =
                 (info.dlpi_addr + phdr.p_vaddr + phdr.p_memsz + page_size - 1) &
                 ~(page_size - 1);
@@ -98,7 +97,7 @@ dl_iterate_callback(struct dl_phdr_info* info, std::size_t /*size*/, void* data)
         }
     }
 
-    core::module_info mod = build_module_from_phdr(*info, path_override);
+    module_info mod = build_module_from_phdr(*info, path_override);
     if(mod.size != 0 || mod.base_va != 0 || !mod.path.empty())
     {
         ctx->out->push_back(std::move(mod));
@@ -111,13 +110,14 @@ using generation = std::pair<unsigned long long, unsigned long long>;
 int
 read_generation_callback(struct dl_phdr_info* info, std::size_t size, void* data)
 {
-    constexpr std::size_t k_needed = offsetof(dl_phdr_info, dlpi_subs) + sizeof(info->dlpi_subs);
+    constexpr std::size_t k_needed =
+        offsetof(dl_phdr_info, dlpi_subs) + sizeof(info->dlpi_subs);
     if(size < k_needed)
     {
         return 0;
     }
     auto* gen = static_cast<generation*>(data);
-    *gen = { info->dlpi_adds, info->dlpi_subs };
+    *gen      = { info->dlpi_adds, info->dlpi_subs };
     return 1;
 }
 
@@ -143,7 +143,7 @@ dl_module_watcher::~dl_module_watcher() = default;
 std::uint64_t
 dl_module_watcher::now_wall_ns() const noexcept
 {
-    return utils::clock_now_ns(m_clock);
+    return clock_now_ns(m_clock);
 }
 
 void
@@ -152,15 +152,15 @@ dl_module_watcher::set_iterator_for_tests(iterator_fn fn)
     m_iterator = std::move(fn);
 }
 
-std::vector<core::module_info>
+std::vector<module_info>
 dl_module_watcher::collect_current_modules() const
 {
-    std::vector<core::module_info> out;
+    std::vector<module_info> out;
 
     if(m_iterator)
     {
         m_iterator([&out](const injected_module& im) {
-            core::module_info mod{};
+            module_info mod{};
             mod.base_va     = im.base_va;
             mod.size        = im.size;
             mod.file_offset = im.file_offset;
@@ -170,13 +170,13 @@ dl_module_watcher::collect_current_modules() const
         return out;
     }
 
-    const std::string main_exe = core::self_exe_path();
+    const std::string main_exe = self_exe_path();
     phdr_collect_ctx  ctx{ &out, &main_exe, false };
     dl_iterate_phdr(&dl_iterate_callback, &ctx);
     return out;
 }
 
-core::maps_init_record
+maps_init_record
 dl_module_watcher::snapshot()
 {
     m_last_observed_ns = now_wall_ns();
@@ -185,15 +185,15 @@ dl_module_watcher::snapshot()
         m_generation = read_generation();
     }
     ++m_full_walks;
-    auto                   current = collect_current_modules();
-    core::maps_init_record rec;
+    auto             current = collect_current_modules();
+    maps_init_record rec;
     rec.wall_ns = m_last_observed_ns;
     rec.modules = current;
     m_known     = std::move(current);
     return rec;
 }
 
-std::vector<core::maps_delta_record>
+std::vector<maps_delta_record>
 dl_module_watcher::poll()
 {
     const std::uint64_t previous_observed_ns = m_last_observed_ns;
@@ -249,20 +249,19 @@ dl_module_watcher::poll()
         known_keys.insert(module_key{ prev.base_va, prev.path });
     }
 
-    std::vector<core::maps_delta_record> deltas;
-    const std::uint64_t                  wall = now_wall_ns();
-    std::unordered_set<std::uint64_t>    removed_bases;
+    std::vector<maps_delta_record>    deltas;
+    const std::uint64_t               wall = now_wall_ns();
+    std::unordered_set<std::uint64_t> removed_bases;
 
     // Removes first, then adds: preserves the emit order of the old
     // any_of-pair implementation for callers that read deltas in order.
     for(const auto& prev : m_known)
     {
-        if(current_keys.find(module_key{ prev.base_va, prev.path }) ==
-           current_keys.end())
+        if(current_keys.find(module_key{ prev.base_va, prev.path }) == current_keys.end())
         {
-            core::maps_delta_record delta;
+            maps_delta_record delta;
             delta.wall_ns   = wall;
-            delta.operation = core::maps_delta_record::op::remove;
+            delta.operation = maps_delta_record::op::remove;
             delta.module    = prev;
             removed_bases.insert(prev.base_va);
             deltas.push_back(std::move(delta));
@@ -273,9 +272,10 @@ dl_module_watcher::poll()
     {
         if(known_keys.find(module_key{ cur.base_va, cur.path }) == known_keys.end())
         {
-            core::maps_delta_record delta;
-            delta.wall_ns   = removed_bases.contains(cur.base_va) ? wall : previous_observed_ns;
-            delta.operation = core::maps_delta_record::op::add;
+            maps_delta_record delta;
+            delta.wall_ns =
+                removed_bases.contains(cur.base_va) ? wall : previous_observed_ns;
+            delta.operation = maps_delta_record::op::add;
             delta.module    = cur;
             deltas.push_back(std::move(delta));
         }
@@ -297,4 +297,4 @@ dl_module_watcher::known_module_count() const noexcept
     return m_known.size();
 }
 
-}  // namespace cpu_snap::sampling
+}  // namespace rocprofsys::services::callstack
