@@ -150,6 +150,9 @@ rdc_status_t RdcEmbeddedHandler::rdc_job_start_stats(rdc_gpu_group_t groupId, co
   rdc_status_t status = get_gpu_gauges(&gpu_gauges);
   if (status != RDC_ST_OK) return status;
 
+  // A start at the job limit can stop a running job to make room: as at a stop, that job gets
+  // the events that arrived before.
+  apply_waiting_events();
   status = watch_table_->rdc_job_start_stats(groupId, job_id, update_freq, gpu_gauges);
   // The job's fields can fall due before the update loop would wake up.
   if (status == RDC_ST_OK) metrics_updater_->wake();
@@ -241,11 +244,15 @@ static constexpr int kMaxWaitingEventReads = 16;
 
 void RdcEmbeddedHandler::apply_waiting_events() {
   for (int i = 0; i < kMaxWaitingEventReads; ++i) {
-    // A read that does not wait: it fails when no event is waiting (AMD SMI has no data).
+    // A read that does not wait: it fails when no event is waiting (AMD SMI has no data), also
+    // without an AMD SMI call while no GPU has its events open.
     if (watch_table_->rdc_field_listen_notif(0) != RDC_ST_OK) {
-      break;
+      return;
     }
   }
+  RDC_LOG(RDC_INFO, "Read notification events "
+                        << kMaxWaitingEventReads << " times in one call;"
+                        << " the next update, or job start or stop, applies those still waiting");
 }
 
 rdc_status_t RdcEmbeddedHandler::rdc_job_remove(const char job_id[64]) {

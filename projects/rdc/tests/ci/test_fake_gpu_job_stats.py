@@ -463,25 +463,88 @@ def test_manual_mode_update_delivers_event_fields_to_a_watch(tools, tmp_path):  
     assert latest == [0, "fake event 1"]
 
 
-def test_an_update_reads_waiting_events_at_most_16_times(tools, tmp_path):  # noqa: F811 (fixture)
-    # GPUs that send events without pause cannot hold an update: it reads at most 16 times 64
-    # events, and leaves the rest for the next update.
+@pytest.mark.parametrize(
+    "faults, reads", [(3, 2), (1100, 16)], ids=["a-few-events", "more-than-16-times-64-events"]
+)
+def test_an_update_reads_waiting_events_until_none_wait_at_most_16_times(  # noqa: F811 (fixture)
+    tools, tmp_path, faults, reads
+):
+    # An update reads the events until a read finds none waiting: one read takes a few events
+    # and the next finds none. GPUs that send events without pause cannot hold an update: it
+    # reads at most 16 times 64 events, and leaves the rest for the next update.
     calls = tmp_path / "calls"
     latest = _embedded_child(
         tools,
         tmp_path,
         _EVENT_WATCH,
         [],
-        RDC_FAKE_EVENTS=",".join(["1@0"] * 1100),  # more than 16 * 64 VM faults of GPU 0
+        RDC_FAKE_EVENTS=",".join(["1@0"] * faults),  # VM faults of GPU 0
         RDC_FAKE_LOG=str(calls),
     )
     assert latest == [0, "fake event 1"]
-    reads = [
+    made = [
         c
         for c in calls.read_text().splitlines()
         if c.startswith("amdsmi_get_gpu_event_notification ")
     ]
-    assert len(reads) == 16
+    assert len(made) == reads
+
+
+# 256 jobs of GPU 0 through embedded RDC in manual mode, job0 to job255, on one group: once a
+# client unwatches a group's job fields, another job can start on the group. Once argv[3] exists,
+# the fake sends GPU 0's process start and end (pid 1000) and fails event mask writes. One more
+# job, of GPU 1, stops job0 to make room, then fails on GPU 1's event mask, so job0 stays,
+# stopped. It prints the status of that start and job0's processes: [pid, start time set, stop
+# time set].
+_JOB_STOPPED_FOR_ROOM = r"""
+import ctypes, json, sys
+sys.path.insert(0, sys.argv[1])
+from rdc_bootstrap import rdc_job_info_t
+lib = ctypes.CDLL(sys.argv[2])
+U32, U64 = ctypes.c_uint32, ctypes.c_uint64
+def call(name, *args):
+    st = getattr(lib, name)(*args)
+    if st != 0:
+        sys.exit(f"{name} returned {st}")
+def job(name):
+    return ctypes.create_string_buffer(name.encode(), 64)
+handle = ctypes.c_void_p()
+def group(name, gpu):
+    gid = U32()
+    call("rdc_group_gpu_create", handle, 1, name, ctypes.byref(gid))  # RDC_GROUP_EMPTY
+    call("rdc_group_gpu_add", handle, gid, gpu)
+    return gid
+call("rdc_init", U64(0))
+call("rdc_start_embedded", 1, ctypes.byref(handle))  # RDC_OPERATION_MODE_MANUAL
+jobs = group(b"jobs", 0)
+for i in range(256):
+    call("rdc_job_start_stats", handle, jobs, job(f"job{i}"), U64(1000000))
+    if i < 255:
+        call("rdc_field_unwatch", handle, jobs, 0)  # JOB_FIELD_ID
+open(sys.argv[3], "w").close()
+started = lib.rdc_job_start_stats(handle, group(b"new", 1), job("new"), U64(1000000))
+info = rdc_job_info_t()
+call("rdc_job_get_stats", handle, job("job0"), ctypes.byref(info))
+print(json.dumps([started, [[p.pid, p.start_time != 0, p.stop_time != 0]
+                            for p in info.processes[: info.num_processes]]]))
+call("rdc_stop_embedded", handle)
+call("rdc_shutdown")
+"""
+
+
+def test_a_job_stopped_to_make_room_lists_a_process_that_ended_before(tools, tmp_path):  # noqa: F811 (fixture)
+    # A start at the 256-job limit stops a job whose group runs a later job. As a stop, it first
+    # applies the events that arrived, so that job has the end of a process that ended before.
+    started, processes = _embedded_child(
+        tools,
+        tmp_path,
+        _JOB_STOPPED_FOR_ROOM,
+        [],
+        RDC_FAKE_EVENTS="12@0,13@0",  # AMDSMI_EVT_NOTIF_PROCESS_START, _END of GPU 0
+        RDC_FAKE_FAIL="amdsmi_set_gpu_event_notification_mask",
+    )
+    assert started != 0, "the start did not fail on GPU 1's event mask"
+    assert processes == [[1000, True, True]]
 
 
 def test_job_stats_for_sixteen_gpus_past_the_per_job_array(make_rdcd):
