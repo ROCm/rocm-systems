@@ -1432,7 +1432,7 @@ int publish_proc_snapshot(PrivateKfdFd &output, std::optional<FileIdentity> &ide
   if (errno != ETOOMANYREFS || PrivateKfdFd::fork_in_runtime()) {
     return -1;
   }
-  output = PrivateKfdFd{PrivateKfdFd::Mode::Busy};
+  output.reset();
   return publish_isolated_snapshot(output, identity, data, size, true);
 }
 
