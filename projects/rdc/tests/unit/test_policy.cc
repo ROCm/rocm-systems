@@ -72,6 +72,9 @@ bool g_hive_recovers = false;         // a reset fails the reads of the hive's o
 std::chrono::steady_clock::time_point g_reset_at;  // the last amdsmi_reset_gpu() call
 // Runs before each temperature read, on the policy thread, until it returns true.
 std::function<bool(uint32_t)> g_on_read;
+// What amdsmi_get_gpu_fabric_info() returns for a GPU on UALink. No entry: NOT_SUPPORTED, as
+// for a GPU without a UALink sysfs directory.
+std::map<uint32_t, amdsmi_status_t> g_ualink;
 
 amdsmi_processor_handle handle_of(uint32_t gpu) {
   return reinterpret_cast<amdsmi_processor_handle>(static_cast<uintptr_t>(0x1000 + gpu));
@@ -278,6 +281,7 @@ class Policy : public ::testing::Test {
       g_hive.clear();
       g_board.clear();
       g_topo_fails = false;
+      g_ualink.clear();
       g_hive_recovers = false;
       g_reset_at = {};
       g_on_read = nullptr;
@@ -346,6 +350,14 @@ amdsmi_status_t amdsmi_topo_get_link_type(amdsmi_processor_handle src, amdsmi_pr
     *type = AMDSMI_LINK_TYPE_PCIE;
   }
   return AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_get_gpu_fabric_info(amdsmi_processor_handle handle,
+                                           amdsmi_fabric_info_t* info) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  *info = {};
+  const auto it = g_ualink.find(gpu_of(handle));
+  return it == g_ualink.end() ? AMDSMI_STATUS_NOT_SUPPORTED : it->second;
 }
 }
 
@@ -485,6 +497,40 @@ TEST_F(Policy, ResetsAnXgmiHiveOnceAlsoWhileItsGpusRecover) {
   for (uint32_t gpu = 1; gpu < kGpus; ++gpu) set_failing(gpu, false);
   wait_checks(3, 20);
   EXPECT_EQ(total_resets(), 1);
+}
+
+// UALink GPUs share a KFD hive ID, so amd-smi reports them as linked by XGMI, but each
+// resets alone: each is reset once, also one whose UALink files amd-smi cannot read.
+TEST_F(Policy, ResetsEachUalinkGpuOfAHiveOnce) {
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (uint32_t gpu = 0; gpu < kGpus; ++gpu) {
+      g_hive[gpu] = 16;
+      g_temp[gpu] = kHot;
+      g_ualink[gpu] = gpu < 2 ? AMDSMI_STATUS_SUCCESS : AMDSMI_STATUS_NO_DATA;
+    }
+  }
+  ASSERT_EQ(policy_->rdc_policy_set(kAll, thermal(RDC_POLICY_ACTION_GPU_RESET)), RDC_ST_OK);
+  wait_checks(3, 20);
+  for (uint32_t gpu = 0; gpu < kGpus; ++gpu) EXPECT_EQ(resets(gpu), 1) << "GPU " << gpu;
+}
+
+// A hive where GPUs 0 and 3 are on UALink and GPUs 1 and 2 are not: the reset of GPU 0 resets
+// no other GPU, and the reset of GPU 1 or 2 resets the other of the two but not GPU 3.
+TEST_F(Policy, AGpuOnUalinkIsNotResetWithTheOthersOfItsHive) {
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (uint32_t gpu = 0; gpu < kGpus; ++gpu) {
+      g_hive[gpu] = 16;
+      g_temp[gpu] = kHot;
+    }
+    g_ualink = {{0, AMDSMI_STATUS_SUCCESS}, {3, AMDSMI_STATUS_SUCCESS}};
+  }
+  ASSERT_EQ(policy_->rdc_policy_set(kAll, thermal(RDC_POLICY_ACTION_GPU_RESET)), RDC_ST_OK);
+  wait_checks(3, 20);
+  EXPECT_EQ(resets(0), 1);
+  EXPECT_EQ(resets(1) + resets(2), 1);
+  EXPECT_EQ(resets(3), 1);
 }
 
 // amd-smi cannot read the links: RDC cannot tell that the GPUs share a hive, and resets each
