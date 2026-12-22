@@ -209,6 +209,15 @@ public:
                           std::span<uint32_t>, Mtype, const std::function<void(uint64_t)> &) const {
     return VmAccessOutcome::Complete;
   }
+
+  /// @brief Optional execute read under a live uniform local grant.
+  /// Check fetchability, the complete backing span and the grant under the
+  /// mapping lease immediately before copying.
+  /// Refusal must leave the destination intact and publish no fault.
+  [[nodiscard]] virtual bool try_fetch_mapped(PhysicalMemoryAccess &, const VmLocalGrantView &,
+                                              uint64_t, std::span<std::byte>) const {
+    return false;
+  }
 };
 
 /// @brief Flat internal address space that maps GPU virtual addresses to the
