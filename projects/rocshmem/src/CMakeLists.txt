@@ -93,6 +93,18 @@ if(ROCM_MAJOR_VERSION LESS 7 OR (ROCM_MAJOR_VERSION EQUAL 7 AND ROCM_MINOR_VERSI
       "$<$<CONFIG:Debug,RelWithDebInfo>:-Xarch_device>"
       "$<$<CONFIG:Debug,RelWithDebInfo>:-gno-heterogeneous-dwarf>"
   )
+  # -gno-heterogeneous-dwarf resets the device debug level to full, and these
+  # source options come after the directory-level cap from
+  # cmake/DeviceDebugInfo.cmake, so re-apply the cap after it.
+  if(ROCSHMEM_DEVICE_DEBUG_FLAG)
+    set_property(
+      SOURCE rocshmem_gpu.cpp rocshmem_tile_gpu.cpp team.cpp
+      TARGET_DIRECTORY ${PROJECT_NAME}
+      APPEND PROPERTY COMPILE_OPTIONS
+        "$<$<CONFIG:Debug,RelWithDebInfo>:-Xarch_device>"
+        "$<$<CONFIG:Debug,RelWithDebInfo>:${ROCSHMEM_DEVICE_DEBUG_FLAG}>"
+    )
+  endif()
 endif()
 
 ###############################################################################
