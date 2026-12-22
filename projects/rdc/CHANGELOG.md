@@ -61,14 +61,14 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Resolved Issues
 
-- **RDC no longer keeps the field watches of destroyed groups**.
-  - `rdcd` and processes that embed RDC grew with every field watch of a GPU group or field group destroyed while watched. `rdc_field_unwatch()` of a group that does not exist, also one never created, now returns `RDC_ST_OK` (it could return `RDC_ST_NOT_FOUND`), and `rdc_field_watch()` of a destroyed group returns `RDC_ST_GROUP_NOT_FOUND` or `RDC_ST_FLDGROUP_NOT_FOUND` (was `RDC_ST_CONFLICT`).
-
 - **A clock limit that a GPU rejects no longer makes the later limits of the other clock on that GPU fail**.
   - When the group already had a clock limit, a later `rdc_config_set()` of the other clock's limit on that GPU returned `RDC_ST_UNKNOWN_ERROR` until a valid limit of the rejected clock or `rdc_config_clear()` replaced the rejected value.
 
 - **A partition instance index such as `g0.1` reports the name, IDs, UUID and compute unit count of the GPU index of the same partition**.
   - `rdc_device_get_attributes()` returned `RDC_ST_SMI_ERROR` for it, and these fields read as errors.
+
+- **RDC no longer keeps the field watches of destroyed groups**.
+  - `rdcd` and processes that embed RDC grew with every field watch of a GPU group or field group destroyed while watched. `rdc_field_unwatch()` of a group that does not exist, also one never created, now returns `RDC_ST_OK` (it could return `RDC_ST_NOT_FOUND`), and `rdc_field_watch()` of a destroyed group returns `RDC_ST_GROUP_NOT_FOUND` or `RDC_ST_FLDGROUP_NOT_FOUND` (was `RDC_ST_CONFLICT`).
 
 - **`RDC_FI_GPU_MEMORY_TOTAL` of partition instance 0, such as `g0.0`, reports the total that AMD SMI reports for that partition**, as the GPU index of the same partition does. It was divided by the partition count.
 
