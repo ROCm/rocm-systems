@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -12,7 +15,7 @@
 
 #include <cxxabi.h>
 
-namespace cpu_snap::processing::symbols
+namespace rocprofsys::services::callstack::symbols
 {
 
 class symbol_name
@@ -58,4 +61,4 @@ public:
     }
 };
 
-}  // namespace cpu_snap::processing::symbols
+}  // namespace rocprofsys::services::callstack::symbols

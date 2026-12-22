@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -46,6 +49,8 @@
  *     line program, wins over it.
  */
 
+#include "services/callstack/symbols/symbol_name.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -65,9 +70,7 @@
 #include <gelf.h>
 #include <libelf.h>
 
-#include "cpu_snap/processing/symbols/symbol_name.hpp"
-
-namespace cpu_snap::processing::symbols
+namespace rocprofsys::services::callstack::symbols
 {
 
 /**
@@ -538,4 +541,4 @@ private:
     std::unordered_map<std::string, std::unique_ptr<file_session>> m_sessions;
 };
 
-}  // namespace cpu_snap::processing::symbols
+}  // namespace rocprofsys::services::callstack::symbols

@@ -6,6 +6,7 @@
 
 #include "services/callstack/dl_module_watcher.hpp"
 #include "services/callstack/external_names.hpp"
+#include "services/callstack/self_exe.hpp"
 
 #include <algorithm>
 #include <array>

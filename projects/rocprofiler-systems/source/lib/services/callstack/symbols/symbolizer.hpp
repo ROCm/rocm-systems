@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -24,6 +27,13 @@
  * outer-name-only contract (returns the back() of the chain).
  */
 
+#include "services/callstack/external_names.hpp"
+#include "services/callstack/symbols/dwfl_client.hpp"
+#include "services/callstack/symbols/elf_symbols.hpp"
+#include "services/callstack/symbols/format_hex.hpp"
+#include "services/callstack/symbols/proc_maps.hpp"
+#include "services/callstack/symbols/symbol_name.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -34,14 +44,7 @@
 #include <utility>
 #include <vector>
 
-#include "cpu_snap/core/format_hex.hpp"
-#include "cpu_snap/core/module_map.hpp"
-#include "cpu_snap/processing/symbols/dwfl_client.hpp"
-#include "cpu_snap/processing/symbols/elf_symbols.hpp"
-#include "cpu_snap/processing/symbols/proc_maps.hpp"
-#include "cpu_snap/processing/symbols/symbol_name.hpp"
-
-namespace cpu_snap::processing::symbols
+namespace rocprofsys::services::callstack::symbols
 {
 
 /**
@@ -98,11 +101,11 @@ public:
 
     /**
      * @brief Construct in module_map mode: resolve IP -> module via a
-     *        @c core::module_map instead of /proc/self/maps.
+     *        @c module_map instead of /proc/self/maps.
      *
      * This is the offline / cross-process path: @p modules typically
-     * comes from decoding a capture's MAPS_INIT/MAPS_DELTA records
-     * (core::sample_reconstructor), so it works in a process other
+     * comes from decoding a capture's MAPS_INIT/MAPS_DELTA records,
+     * so it works in a process other
      * than the one that recorded the samples, and after that process
      * has exited.
      *
@@ -110,8 +113,7 @@ public:
      *                symbolizer.
      * @param cfg     Format policy applied to every cached string.
      */
-    explicit symbolizer(const cpu_snap::core::module_map& modules,
-                        symbolizer_config                 cfg = {}) noexcept
+    explicit symbolizer(const module_map& modules, symbolizer_config cfg = {}) noexcept
     : m_cfg{ cfg }
     , m_module_map{ &modules }
     {}
@@ -148,7 +150,7 @@ public:
      *        pass, using the module_map supplied at construction.
      *
      * Each ip is resolved against the module loaded at ITS OWN
-     * timestamp (core::module_map::resolve), so a capture whose module
+     * timestamp (module_map::resolve), so a capture whose module
      * layout changed mid-stream (dlopen/dlclose) still resolves every
      * sample against the layout that was actually in effect when it was
      * taken. Only meaningful in module_map mode; in live-process mode
@@ -165,19 +167,19 @@ public:
      *       resolution, so the two are kept as distinctly-named
      *       methods instead.
      */
-    void preload_at(const std::vector<std::pair<std::uint64_t, std::uint64_t>>& ip_timestamps)
+    void preload_at(
+        const std::vector<std::pair<std::uint64_t, std::uint64_t>>& ip_timestamps)
     {
         std::unordered_map<std::uint64_t, std::uint64_t> timestamp_by_ip;
-        std::vector<std::uint64_t>                        ips;
+        std::vector<std::uint64_t>                       ips;
         ips.reserve(ip_timestamps.size());
         for(const auto& [ip, ts] : ip_timestamps)
         {
             timestamp_by_ip.emplace(ip, ts);
             ips.push_back(ip);
         }
-        preload_impl(ips, [&timestamp_by_ip](std::uint64_t ip) {
-            return timestamp_by_ip.at(ip);
-        });
+        preload_impl(
+            ips, [&timestamp_by_ip](std::uint64_t ip) { return timestamp_by_ip.at(ip); });
     }
 
     /**
@@ -251,9 +253,6 @@ public:
     /**
      * @brief std::function-compatible single-IP resolver.
      *
-     * Suitable for plugging directly into
-     * sample_postprocessor_config::resolver and friends.
-     *
      * @param ip Instruction pointer.
      * @return   The cached string, or an owned copy of the freshly
      *           resolved string. Resolves @p ip on its own if it was not
@@ -274,12 +273,11 @@ public:
         {
             return it->second.back();
         }
-        return core::format_hex(ip);
+        return format_hex(ip);
     }
 
     /**
-     * @brief Symbol-identity key for @p ip, suitable for
-     *        slice_emitter_config::symbol_identity.
+     * @brief Symbol-identity key for @p ip.
      *
      * Two IPs share a key iff they fall in the same mapped module and
      * resolve to the same ELF symbol's [st_value, st_value + st_size)
@@ -304,8 +302,8 @@ public:
      * @param ip           Instruction pointer.
      * @param timestamp_ns Sample timestamp; ignored in live-process mode.
      */
-    [[nodiscard]] std::optional<std::uint64_t> symbol_identity(std::uint64_t ip,
-                                                                std::uint64_t timestamp_ns) const
+    [[nodiscard]] std::optional<std::uint64_t> symbol_identity(
+        std::uint64_t ip, std::uint64_t timestamp_ns) const
     {
         const auto mapping = resolve_mapping(ip, timestamp_ns);
         if(!mapping || is_pseudo_module(mapping->path))
@@ -314,15 +312,15 @@ public:
         }
         const std::uint64_t vaddr = m_maps.ip_to_elf_vaddr(ip, *mapping);
         const auto&         table = m_maps.symbols_for(mapping->path);
-        const auto found = cpu_snap::processing::symbols::detail::find_symbol(vaddr, table.symbols);
+        const auto          found = detail::find_symbol(vaddr, table.symbols);
         if(!found)
         {
             return std::nullopt;
         }
 
         std::size_t key = std::hash<std::string>{}(mapping->path);
-        key ^= std::hash<std::uint64_t>{}(found->st_value) + 0x9e3779b97f4a7c15ULL
-             + (key << 6) + (key >> 2);
+        key ^= std::hash<std::uint64_t>{}(found->st_value) + 0x9e3779b97f4a7c15ULL +
+               (key << 6) + (key >> 2);
         return static_cast<std::uint64_t>(key);
     }
 
@@ -373,8 +371,8 @@ private:
      * proc_maps instance backs both modes without ever needing a live
      * mapping list in module_map mode.
      */
-    [[nodiscard]] std::optional<cpu_snap::processing::symbols::vm_mapping>
-    resolve_mapping(std::uint64_t ip, std::uint64_t timestamp_ns) const
+    [[nodiscard]] std::optional<vm_mapping> resolve_mapping(
+        std::uint64_t ip, std::uint64_t timestamp_ns) const
     {
         if(m_module_map != nullptr)
         {
@@ -383,13 +381,13 @@ private:
             {
                 return std::nullopt;
             }
-            return cpu_snap::processing::symbols::vm_mapping{ .start       = mod->base_va,
-                                                  .end         = mod->base_va + mod->size,
-                                                  .file_offset = mod->file_offset,
-                                                  .is_main_exe = false,
-                                                  .path        = mod->path };
+            return vm_mapping{ .start       = mod->base_va,
+                               .end         = mod->base_va + mod->size,
+                               .file_offset = mod->file_offset,
+                               .is_main_exe = false,
+                               .path        = mod->path };
         }
-        const cpu_snap::processing::symbols::vm_mapping* mapping = m_maps.find(ip);
+        const vm_mapping* mapping = m_maps.find(ip);
         if(mapping == nullptr)
         {
             mapping = m_maps.find_pseudo(ip);
@@ -420,18 +418,18 @@ private:
             if(!mapping)
             {
                 std::vector<std::string> chain;
-                chain.push_back(core::format_hex(ip));
+                chain.push_back(format_hex(ip));
                 m_cache.emplace(ip, std::move(chain));
                 continue;
             }
             if(is_pseudo_module(mapping->path))
             {
-                m_cache.emplace(ip, std::vector<std::string>{ fallback_hex_for(
-                                        ip - mapping->start, basename_of(mapping->path)) });
+                m_cache.emplace(ip,
+                                std::vector<std::string>{ fallback_hex_for(
+                                    ip - mapping->start, basename_of(mapping->path)) });
                 continue;
             }
-            by_path[mapping->path].emplace_back(
-                ip, m_maps.ip_to_elf_vaddr(ip, *mapping));
+            by_path[mapping->path].emplace_back(ip, m_maps.ip_to_elf_vaddr(ip, *mapping));
         }
 
         for(auto& [path, pairs] : by_path)
@@ -444,7 +442,7 @@ private:
     {
         const auto slash = path.find_last_of('/');
         return std::string{ slash == std::string_view::npos ? path
-                                                             : path.substr(slash + 1) };
+                                                            : path.substr(slash + 1) };
     }
 
     /** True for modules with no backing file to symbolize: the vDSO
@@ -452,18 +450,18 @@ private:
      *  dl_iterate_phdr) and [vsyscall]. */
     [[nodiscard]] static bool is_pseudo_module(std::string_view path)
     {
-        return path == detail::k_vdso_path || path == detail::k_vsyscall_path
-               || basename_of(path) == "linux-vdso.so.1";
+        return path == detail::k_vdso_path || path == detail::k_vsyscall_path ||
+               basename_of(path) == "linux-vdso.so.1";
     }
 
     /** "<basename>+0x<addr>" fallback for pseudo-modules and for addresses
      *  outside every ELF symbol. */
-    [[nodiscard]] static std::string
-    fallback_hex_for(std::uint64_t addr, std::string_view base)
+    [[nodiscard]] static std::string fallback_hex_for(std::uint64_t    addr,
+                                                      std::string_view base)
     {
         std::string out{ base };
         out += '+';
-        out += core::format_hex(addr);
+        out += format_hex(addr);
         return out;
     }
 
@@ -473,8 +471,8 @@ private:
      *  trust @p client_name. */
     [[nodiscard]] std::string correct_symbol_name(std::string_view path,
                                                   std::string_view base,
-                                                  std::uint64_t     vaddr,
-                                                  std::string_view  client_name) const
+                                                  std::uint64_t    vaddr,
+                                                  std::string_view client_name) const
     {
         const auto& table = m_maps.symbols_for(std::string{ path });
         if(table.has_debug_info)
@@ -482,7 +480,7 @@ private:
             return format_with_binary(client_name, base);
         }
 
-        const auto found = cpu_snap::processing::symbols::detail::find_symbol(vaddr, table.symbols);
+        const auto found = detail::find_symbol(vaddr, table.symbols);
         if(!found)
         {
             return fallback_hex_for(vaddr, base);
@@ -505,11 +503,8 @@ private:
         }
     }
 
-    void store_chain(std::uint64_t     ip,
-                     std::uint64_t     vaddr,
-                     std::string_view  path,
-                     std::string_view  base,
-                     addr2line_chain&& raw)
+    void store_chain(std::uint64_t ip, std::uint64_t vaddr, std::string_view path,
+                     std::string_view base, addr2line_chain&& raw)
     {
         std::vector<std::string> chain;
         chain.reserve(raw.functions.size());
@@ -520,7 +515,7 @@ private:
         }
         if(chain.empty())
         {
-            chain.push_back(format_with_binary(core::format_hex(ip), base));
+            chain.push_back(format_with_binary(format_hex(ip), base));
         }
         if(!raw.file_line.empty())
         {
@@ -530,11 +525,11 @@ private:
     }
 
     symbolizer_config                                           m_cfg{};
-    cpu_snap::processing::symbols::proc_maps                                m_maps;
-    const cpu_snap::core::module_map*                           m_module_map = nullptr;
+    proc_maps                                                   m_maps;
+    const module_map*                                           m_module_map = nullptr;
     dwfl_client                                                 m_client;
     std::unordered_map<std::uint64_t, std::vector<std::string>> m_cache;
     std::unordered_map<std::uint64_t, std::string>              m_file_line;
 };
 
-}  // namespace cpu_snap::processing::symbols
+}  // namespace rocprofsys::services::callstack::symbols

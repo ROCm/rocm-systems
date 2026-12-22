@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -26,10 +29,10 @@
 #include <elf.h>
 
 // The nested detail namespace below is kept split (not concatenated into
-// this one) to match the existing cpu_snap::processing::symbols::detail pattern in
+// this one) to match the existing symbols::detail pattern in
 // proc_maps.hpp.
 // NOLINTNEXTLINE(modernize-concat-nested-namespaces)
-namespace cpu_snap::processing::symbols
+namespace rocprofsys::services::callstack::symbols
 {
 
 // NOLINTBEGIN(readability-identifier-naming): codebase uses k_*-prefixed
@@ -63,19 +66,19 @@ struct elf64_file
  *         @c std::nullopt if the file cannot be opened, the header
  *         cannot be read, or it is not a 64-bit LE ELF.
  */
-[[nodiscard]] inline std::optional<elf64_file> open_elf64(const std::string& path)
+[[nodiscard]] inline std::optional<elf64_file>
+open_elf64(const std::string& path)
 {
     elf64_file elf;
     elf.file.reset(std::fopen(path.c_str(), "rb"));
     if(elf.file == nullptr) return std::nullopt;
 
     const Elf64_Ehdr& ehdr = elf.ehdr;
-    const bool header_ok =
-        std::fread(&elf.ehdr, sizeof(elf.ehdr), 1, elf.file.get()) == 1
-        && ehdr.e_ident[EI_MAG0] == ELFMAG0 && ehdr.e_ident[EI_MAG1] == ELFMAG1
-        && ehdr.e_ident[EI_MAG2] == ELFMAG2 && ehdr.e_ident[EI_MAG3] == ELFMAG3
-        && ehdr.e_ident[EI_CLASS] == ELFCLASS64
-        && ehdr.e_ident[EI_DATA] == ELFDATA2LSB;
+    const bool        header_ok =
+        std::fread(&elf.ehdr, sizeof(elf.ehdr), 1, elf.file.get()) == 1 &&
+        ehdr.e_ident[EI_MAG0] == ELFMAG0 && ehdr.e_ident[EI_MAG1] == ELFMAG1 &&
+        ehdr.e_ident[EI_MAG2] == ELFMAG2 && ehdr.e_ident[EI_MAG3] == ELFMAG3 &&
+        ehdr.e_ident[EI_CLASS] == ELFCLASS64 && ehdr.e_ident[EI_DATA] == ELFDATA2LSB;
     if(!header_ok) return std::nullopt;
     return elf;
 }
@@ -103,7 +106,7 @@ struct elf_symbol_table
     /** Symbols with st_size > 0, sorted ascending by st_value. */
     std::vector<elf_symbol> symbols;
     /** True if the ELF has a .debug_info section (DWARF present). */
-    bool                     has_debug_info = false;
+    bool has_debug_info = false;
 
     // Backing storage for elf_symbol::name views; never touched after
     // read_elf_symbol_table() returns (moves preserve the heap buffer
@@ -125,11 +128,11 @@ struct elf_symbol_table
  *         lies in a gap between symbols, before the first symbol, or
  *         past the last symbol's range.
  */
-[[nodiscard]] constexpr std::optional<elf_symbol> find_symbol(
-    std::uint64_t vaddr, std::span<const elf_symbol> symbols_by_value) noexcept
+[[nodiscard]] constexpr std::optional<elf_symbol>
+find_symbol(std::uint64_t vaddr, std::span<const elf_symbol> symbols_by_value) noexcept
 {
-    const auto past_vaddr =
-        std::ranges::upper_bound(symbols_by_value, vaddr, std::less{}, &elf_symbol::st_value);
+    const auto past_vaddr = std::ranges::upper_bound(symbols_by_value, vaddr, std::less{},
+                                                     &elf_symbol::st_value);
     if(past_vaddr == symbols_by_value.begin())
     {
         return std::nullopt;
@@ -153,11 +156,11 @@ struct elf_symbol_table
  * @param out_str_storage Receives the linked string-table bytes; the
  *                        backing storage for @c out_symbols' name views.
  */
-template<typename ReadSectionFn>
-inline void add_symbols_from(const Elf64_Shdr& sym_shdr, const std::vector<Elf64_Shdr>& shdrs,
-                              const ReadSectionFn&      read_section,
-                              std::vector<elf_symbol>& out_symbols,
-                              std::vector<char>&        out_str_storage)
+template <typename ReadSectionFn>
+inline void
+add_symbols_from(const Elf64_Shdr& sym_shdr, const std::vector<Elf64_Shdr>& shdrs,
+                 const ReadSectionFn& read_section, std::vector<elf_symbol>& out_symbols,
+                 std::vector<char>& out_str_storage)
 {
     if(sym_shdr.sh_entsize == 0 || sym_shdr.sh_link >= shdrs.size()) return;
     out_str_storage = read_section(shdrs.at(sym_shdr.sh_link));
@@ -165,16 +168,16 @@ inline void add_symbols_from(const Elf64_Shdr& sym_shdr, const std::vector<Elf64
 
     const std::vector<char> sym_data = read_section(sym_shdr);
     const std::size_t       count    = sym_data.size() / sizeof(Elf64_Sym);
-    const auto*             syms     = reinterpret_cast<const Elf64_Sym*>(sym_data.data());
+    const auto*             syms = reinterpret_cast<const Elf64_Sym*>(sym_data.data());
 
     for(std::size_t i = 0; i < count; ++i)
     {
         const Elf64_Sym& sym  = syms[i];
-        const auto        type = ELF64_ST_TYPE(sym.st_info);
-        const bool         is_func_like =
+        const auto       type = ELF64_ST_TYPE(sym.st_info);
+        const bool       is_func_like =
             type == STT_FUNC || type == STT_GNU_IFUNC || type == STT_NOTYPE;
-        if(!is_func_like || sym.st_size == 0 || sym.st_shndx == SHN_UNDEF
-           || sym.st_shndx == SHN_ABS)
+        if(!is_func_like || sym.st_size == 0 || sym.st_shndx == SHN_UNDEF ||
+           sym.st_shndx == SHN_ABS)
         {
             continue;
         }
@@ -200,7 +203,8 @@ inline void add_symbols_from(const Elf64_Shdr& sym_shdr, const std::vector<Elf64
  *         @p path cannot be opened, is not a 64-bit LE ELF, or has no
  *         section headers.
  */
-[[nodiscard]] inline elf_symbol_table read_elf_symbol_table(const std::string& path)
+[[nodiscard]] inline elf_symbol_table
+read_elf_symbol_table(const std::string& path)
 {
     elf_symbol_table table;
 
@@ -212,18 +216,17 @@ inline void add_symbols_from(const Elf64_Shdr& sym_shdr, const std::vector<Elf64
     if(ehdr.e_shoff == 0 || ehdr.e_shnum == 0) return table;
 
     std::vector<Elf64_Shdr> shdrs(ehdr.e_shnum);
-    if(std::fseek(file, static_cast<std::int64_t>(ehdr.e_shoff), SEEK_SET) != 0
-       || std::fread(shdrs.data(), sizeof(Elf64_Shdr), shdrs.size(), file) != shdrs.size())
+    if(std::fseek(file, static_cast<std::int64_t>(ehdr.e_shoff), SEEK_SET) != 0 ||
+       std::fread(shdrs.data(), sizeof(Elf64_Shdr), shdrs.size(), file) != shdrs.size())
     {
         return table;
     }
 
-    const auto read_section = [file](const Elf64_Shdr& shdr) -> std::vector<char>
-    {
+    const auto read_section = [file](const Elf64_Shdr& shdr) -> std::vector<char> {
         std::vector<char> data(shdr.sh_size);
         if(shdr.sh_size == 0) return data;
-        if(std::fseek(file, static_cast<std::int64_t>(shdr.sh_offset), SEEK_SET) != 0
-           || std::fread(data.data(), 1, data.size(), file) != data.size())
+        if(std::fseek(file, static_cast<std::int64_t>(shdr.sh_offset), SEEK_SET) != 0 ||
+           std::fread(data.data(), 1, data.size(), file) != data.size())
         {
             return {};
         }
@@ -233,13 +236,14 @@ inline void add_symbols_from(const Elf64_Shdr& sym_shdr, const std::vector<Elf64
     if(ehdr.e_shstrndx < shdrs.size())
     {
         const std::vector<char> shstrtab = read_section(shdrs.at(ehdr.e_shstrndx));
-        const auto section_name = [&shstrtab](const Elf64_Shdr& shdr) -> std::string_view
-        {
+        const auto              section_name =
+            [&shstrtab](const Elf64_Shdr& shdr) -> std::string_view {
             if(shdr.sh_name >= shstrtab.size()) return {};
             return { shstrtab.data() + shdr.sh_name };
         };
-        table.has_debug_info = std::ranges::any_of(
-            shdrs, [&](const Elf64_Shdr& shdr) { return section_name(shdr) == ".debug_info"; });
+        table.has_debug_info = std::ranges::any_of(shdrs, [&](const Elf64_Shdr& shdr) {
+            return section_name(shdr) == ".debug_info";
+        });
     }
 
     for(const Elf64_Shdr& shdr : shdrs)
@@ -262,4 +266,4 @@ inline void add_symbols_from(const Elf64_Shdr& sym_shdr, const std::vector<Elf64
 }  // namespace detail
 // NOLINTEND(readability-identifier-naming)
 
-}  // namespace cpu_snap::processing::symbols
+}  // namespace rocprofsys::services::callstack::symbols

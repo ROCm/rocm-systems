@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -12,7 +15,7 @@
 #include <sys/types.h>  // NOLINT(misc-include-cleaner): provides ssize_t for ::readlink
 #include <unistd.h>
 
-namespace cpu_snap::core
+namespace rocprofsys::services::callstack
 {
 
 /**
@@ -22,7 +25,8 @@ namespace cpu_snap::core
  * @return Absolute path of the running executable, or empty on failure
  *         (e.g. inside a chroot that strips /proc).
  */
-[[nodiscard]] inline std::string self_exe_path()
+[[nodiscard]] inline std::string
+self_exe_path()
 {
     constexpr std::size_t k_path_max = 4096;  // NOLINT(readability-identifier-naming)
 
@@ -36,4 +40,4 @@ namespace cpu_snap::core
     return { buf.data(), static_cast<std::size_t>(bytes_read) };
 }
 
-}  // namespace cpu_snap::core
+}  // namespace rocprofsys::services::callstack

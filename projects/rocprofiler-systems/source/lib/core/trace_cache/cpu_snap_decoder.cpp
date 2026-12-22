@@ -8,10 +8,10 @@
 #include "logger/debug.hpp"
 #include "rocprofiler-systems/categories.h"
 #include "services/callstack/reader.hpp"
+#include "services/callstack/symbols/symbolizer.hpp"
 
 #include <cpu_snap/core/module_map.hpp>
 #include <cpu_snap/core/records.hpp>
-#include <cpu_snap/processing/symbols/symbolizer.hpp>
 
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
@@ -167,10 +167,10 @@ struct cpu_snap_decoder::impl : services::callstack::record_handler_interface
     std::vector<std::uint64_t>  sampling_resumes;
     services::callstack::reader reader;
     // Modules loaded over time, from the stream's maps records; read by the symbolizer.
-    ::cpu_snap::core::module_map                modules;
-    ::cpu_snap::processing::symbols::symbolizer symbols{
+    ::cpu_snap::core::module_map             modules;
+    services::callstack::symbols::symbolizer symbols{
         modules,
-        ::cpu_snap::processing::symbols::symbolizer_config{ .include_binary_name = false }
+        services::callstack::symbols::symbolizer_config{ .include_binary_name = false }
     };
     std::unordered_map<std::uint64_t, frame_strings> frame_cache;
     // Addresses of the current sample that still need a name, with its timestamp.

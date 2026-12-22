@@ -114,7 +114,7 @@ public:
      *
      * @param tid          Linux thread id of the sampled thread.
      * @param timestamp_ns Per-sample timestamp (kernel-supplied).
-     * @param frames       Innermost-first frame array (matches core::raw_sample).
+     * @param frames       Innermost-first frame array.
      * @throws Whatever the sink throws.
      */
     void on_sample(pid_t tid, std::uint64_t timestamp_ns,

@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -10,14 +13,15 @@
 #include <cstdint>
 #include <string>
 
-namespace cpu_snap::core
+namespace rocprofsys::services::callstack::symbols
 {
 
 /**
  * @brief Render @p value as "0x<lowercase hex>" with no leading zeros
  *        (identical to printf "0x%lx"); 0 renders as "0x0".
  */
-[[nodiscard]] inline std::string format_hex(std::uint64_t value)
+[[nodiscard]] inline std::string
+format_hex(std::uint64_t value)
 {
     constexpr int k_hex_base = 16;  // NOLINT(readability-identifier-naming)
 
@@ -27,4 +31,4 @@ namespace cpu_snap::core
     return { buf.data(), end };
 }
 
-}  // namespace cpu_snap::core
+}  // namespace rocprofsys::services::callstack::symbols

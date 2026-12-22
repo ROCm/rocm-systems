@@ -29,9 +29,16 @@ target_sources(
         ${CMAKE_CURRENT_LIST_DIR}/reader.hpp
         ${CMAKE_CURRENT_LIST_DIR}/ring_table.hpp
         ${CMAKE_CURRENT_LIST_DIR}/sampler.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/self_exe.hpp
         ${CMAKE_CURRENT_LIST_DIR}/signal_capture.hpp
         ${CMAKE_CURRENT_LIST_DIR}/snapshot_ring.hpp
         ${CMAKE_CURRENT_LIST_DIR}/streaming_pipeline.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/symbols/dwfl_client.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/symbols/elf_symbols.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/symbols/format_hex.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/symbols/proc_maps.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/symbols/symbol_name.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/symbols/symbolizer.hpp
         ${CMAKE_CURRENT_LIST_DIR}/temporal_diff_filter.hpp
 )
 

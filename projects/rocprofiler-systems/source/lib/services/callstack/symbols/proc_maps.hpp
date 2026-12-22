@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -7,6 +10,9 @@
  *        translate IPs into "binary path + file offset" pairs suitable
  *        for addr2line.
  */
+
+#include "services/callstack/self_exe.hpp"
+#include "services/callstack/symbols/elf_symbols.hpp"
 
 #include <algorithm>
 #include <array>
@@ -25,10 +31,7 @@
 
 #include <elf.h>
 
-#include "cpu_snap/core/self_exe.hpp"
-#include "cpu_snap/processing/symbols/elf_symbols.hpp"
-
-namespace cpu_snap::processing::symbols
+namespace rocprofsys::services::callstack::symbols
 {
 
 // NOLINTBEGIN(readability-identifier-naming): codebase uses k_*-prefixed
@@ -72,11 +75,11 @@ struct elf_load_segment
  * @return ELF virtual address, or @c std::nullopt if no segment covers
  *         @p file_off.
  */
-[[nodiscard]] constexpr std::optional<std::uint64_t> find_covering_vaddr(
-    std::uint64_t file_off, std::span<const elf_load_segment> segments) noexcept
+[[nodiscard]] constexpr std::optional<std::uint64_t>
+find_covering_vaddr(std::uint64_t                     file_off,
+                    std::span<const elf_load_segment> segments) noexcept
 {
-    const auto covers = [file_off](const elf_load_segment& seg)
-    {
+    const auto covers = [file_off](const elf_load_segment& seg) {
         return file_off >= seg.p_offset && file_off < seg.p_offset + seg.p_filesz;
     };
     const auto seg = std::ranges::find_if(segments, covers);
@@ -94,8 +97,9 @@ struct elf_load_segment
  *         covers it (e.g. @p segments is empty because the header could
  *         not be parsed).
  */
-[[nodiscard]] constexpr std::uint64_t file_offset_to_vaddr(
-    std::uint64_t file_off, std::span<const elf_load_segment> segments) noexcept
+[[nodiscard]] constexpr std::uint64_t
+file_offset_to_vaddr(std::uint64_t                     file_off,
+                     std::span<const elf_load_segment> segments) noexcept
 {
     return find_covering_vaddr(file_off, segments).value_or(file_off);
 }
@@ -109,8 +113,8 @@ struct elf_load_segment
  *         cannot be opened, is not a 64-bit LE ELF, or has no PT_LOAD
  *         headers.
  */
-[[nodiscard]] inline std::vector<elf_load_segment> read_elf_load_segments(
-    const std::string& path)
+[[nodiscard]] inline std::vector<elf_load_segment>
+read_elf_load_segments(const std::string& path)
 {
     std::vector<elf_load_segment> segments;
 
@@ -124,15 +128,17 @@ struct elf_load_segment
         const auto phdr_pos = static_cast<std::int64_t>(
             ehdr.e_phoff + (static_cast<std::uint64_t>(i) * ehdr.e_phentsize));
         Elf64_Phdr phdr{};
-        if(std::fseek(file, phdr_pos, SEEK_SET) != 0
-           || std::fread(&phdr, sizeof(phdr), 1, file) != 1)
+        if(std::fseek(file, phdr_pos, SEEK_SET) != 0 ||
+           std::fread(&phdr, sizeof(phdr), 1, file) != 1)
         {
             break;
         }
         if(phdr.p_type != PT_LOAD) continue;
-        segments.push_back(elf_load_segment{ .p_offset = phdr.p_offset,
-                                              .p_vaddr  = phdr.p_vaddr,
-                                              .p_filesz = phdr.p_filesz, });
+        segments.push_back(elf_load_segment{
+            .p_offset = phdr.p_offset,
+            .p_vaddr  = phdr.p_vaddr,
+            .p_filesz = phdr.p_filesz,
+        });
     }
 
     return segments;
@@ -146,15 +152,15 @@ struct elf_load_segment
 struct vm_mapping
 {
     /** Start address of the mapping (inclusive). */
-    std::uint64_t start       = 0;
+    std::uint64_t start = 0;
     /** End address of the mapping (exclusive). */
-    std::uint64_t end         = 0;
+    std::uint64_t end = 0;
     /** ELF file offset of the byte at @c start. */
     std::uint64_t file_offset = 0;
     /** True if @c path equals /proc/self/exe. */
-    bool          is_main_exe = false;
+    bool is_main_exe = false;
     /** Backing file path (e.g. "/usr/lib/libc.so.6"). */
-    std::string   path;
+    std::string path;
 };
 
 /**
@@ -175,7 +181,7 @@ public:
         m_segments_by_path.clear();
         m_symbols_by_path.clear();
 
-        m_main_exe = core::self_exe_path();
+        m_main_exe = self_exe_path();
 
         FILE* file = std::fopen("/proc/self/maps", "r");
         if(file == nullptr)
@@ -186,18 +192,18 @@ public:
         std::array<char, detail::k_maps_line_max> line{};
         while(std::fgets(line.data(), static_cast<int>(line.size()), file) != nullptr)
         {
-            std::uint64_t                              start_addr = 0;
-            std::uint64_t                              end_addr   = 0;
-            std::uint64_t                              off        = 0;
-            std::array<char, detail::k_perms_buf>      perms{};
-            std::array<char, detail::k_dev_buf>        dev{};
-            std::array<char, detail::k_maps_path_max>  path{};
-            std::uint64_t                              inode      = 0;
-            // NOLINTNEXTLINE(cert-err34-c): /proc/self/maps format is kernel-defined, no error path needed
-            const int matched = std::sscanf(line.data(),
-                                            "%lx-%lx %7s %lx %15s %lu %2047[^\n]",
-                                            &start_addr, &end_addr, perms.data(), &off,
-                                            dev.data(), &inode, path.data());
+            std::uint64_t                             start_addr = 0;
+            std::uint64_t                             end_addr   = 0;
+            std::uint64_t                             off        = 0;
+            std::array<char, detail::k_perms_buf>     perms{};
+            std::array<char, detail::k_dev_buf>       dev{};
+            std::array<char, detail::k_maps_path_max> path{};
+            std::uint64_t                             inode = 0;
+            // NOLINTNEXTLINE(cert-err34-c): /proc/self/maps format is kernel-defined, no
+            // error path needed
+            const int matched = std::sscanf(
+                line.data(), "%lx-%lx %7s %lx %15s %lu %2047[^\n]", &start_addr,
+                &end_addr, perms.data(), &off, dev.data(), &inode, path.data());
             if(matched < detail::k_min_scan_tokens)
             {
                 continue;
@@ -218,8 +224,8 @@ public:
                 continue;
             }
             const bool is_pseudo = parsed_path[0] == '[';
-            if(is_pseudo && parsed_path != detail::k_vdso_path
-               && parsed_path != detail::k_vsyscall_path)
+            if(is_pseudo && parsed_path != detail::k_vdso_path &&
+               parsed_path != detail::k_vsyscall_path)
             {
                 continue;
             }
@@ -285,7 +291,7 @@ public:
      * @param mapping Owning mapping (from find()).
      * @return        ELF virtual address for @p ip.
      */
-    [[nodiscard]] std::uint64_t ip_to_elf_vaddr(std::uint64_t ip,
+    [[nodiscard]] std::uint64_t ip_to_elf_vaddr(std::uint64_t     ip,
                                                 const vm_mapping& mapping) const
     {
         const std::uint64_t file_off = ip - mapping.start + mapping.file_offset;
@@ -315,7 +321,8 @@ public:
      * @return Reference valid until the next reload() call; has an
      *         empty symbol list if the ELF could not be parsed.
      */
-    [[nodiscard]] const detail::elf_symbol_table& symbols_for(const std::string& path) const
+    [[nodiscard]] const detail::elf_symbol_table& symbols_for(
+        const std::string& path) const
     {
         const auto found_it = m_symbols_by_path.find(path);
         if(found_it != m_symbols_by_path.end())
@@ -351,8 +358,8 @@ private:
     std::vector<vm_mapping> m_pseudo_maps;
     std::string             m_main_exe;
     mutable std::unordered_map<std::string, std::vector<detail::elf_load_segment>>
-        m_segments_by_path;
+                                                                      m_segments_by_path;
     mutable std::unordered_map<std::string, detail::elf_symbol_table> m_symbols_by_path;
 };
 
-}  // namespace cpu_snap::processing::symbols
+}  // namespace rocprofsys::services::callstack::symbols
