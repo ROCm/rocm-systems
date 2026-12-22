@@ -10,7 +10,7 @@ rtc:
     <<: *level_default
     unsupported:
       targets: [amd_windows, nvidia]
-      reason: "AIRUNTIME-2744 - uses inotify; the test is compiled only for AMD Linux."
+      reason: "Uses inotify; the test is compiled only for AMD Linux."
     disabled:
       targets: [gfx1251]
       reason: "AIRUNTIME-3293 - gfx1251 test failure"
@@ -82,7 +82,7 @@ rtc:
     <<: *level_default
     unsupported:
       targets: [nvidia]
-      reason: "AIRUNTIME-2744 - AMD clang offload bundles; the test is compiled only for AMD."
+      reason: "AMD clang offload bundles; the test is compiled only for AMD."
     tags: [link]
   Unit_hiprtc_half_shuffle:
     <<: *level_default

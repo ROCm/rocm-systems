@@ -413,7 +413,7 @@ device:
     <<: *level_default
     unsupported:
       targets: [amd_windows, amd_wsl, nvidia_linux, nvidia_windows]
-      reason: "ROCM-34268 - counts the process's KFD create-queue ioctls: unit/device/CMakeLists.txt builds it only for AMD on UNIX, and WSL has no KFD."
+      reason: "Counts the process's KFD create-queue ioctls: unit/device/CMakeLists.txt builds it only for AMD on UNIX, and WSL has no KFD."
     disabled:
       targets: [gfx1251]
       reason: "AIRUNTIME-2744 - ffm#6149: the rocm-npi-dev FFM test workflow still loads the model through the HSA_MODEL_LIB hook, which bypasses libc ioctl() so no queue is counted; passes with the LD_PRELOAD interposer, re-enable when that workflow switches to it; needs to be re-triaged."
