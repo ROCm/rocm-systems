@@ -165,13 +165,14 @@ void flat_global_calculate_addresses(const Inst &inst, amdgpu::Wavefront &wf,
   if (!wf.scratch_lane_size()) {
     return;
   }
-  // The private encoding carries a lane number in high address bits. With
-  // those cleared, only addresses in the 4 GiB above the scratch base can be
-  // private, so only those lanes need the exact translation.
+  // The private encoding carries the private aperture in ADDR[63:58] and a
+  // lane number below it. With the lane cleared, only addresses in the 4 GiB
+  // above the tagged scratch base can be private, so only those lanes need
+  // the exact translation.
   const uint64_t lane_bits = uint64_t{wf_size - 1} << (wf_size == 64 ? 51 : 52);
-  const uint64_t private_lanes =
-      amdgpu::addr_calc::lanes_in_window(wf.cu().host_cpu_flags(), d.per_lane_addr.data(), exec,
-                                         wf_size, ~lane_bits, wf.scratch_base() & ~lane_bits);
+  const uint64_t private_lanes = amdgpu::addr_calc::lanes_in_window(
+      wf.cu().host_cpu_flags(), d.per_lane_addr.data(), exec, wf_size, ~lane_bits,
+      (wf.scratch_base() | amdgpu::encoded_lane_private_tag(wf)) & ~lane_bits);
   if (!decode_flat_private) {
 #ifndef NDEBUG
     for (uint64_t lanes = private_lanes; lanes; lanes &= lanes - 1) {

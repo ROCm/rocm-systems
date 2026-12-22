@@ -4,6 +4,7 @@
 #ifndef ROCJITSU_ISA_AMDGPU_SHARED_SCALAR_OPERAND_RESOLVE_H_
 #define ROCJITSU_ISA_AMDGPU_SHARED_SCALAR_OPERAND_RESOLVE_H_
 
+#include "rocjitsu/isa/arch/amdgpu/shared/flat_address.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_static_resolve.h"
@@ -31,6 +32,14 @@ inline bool scalar_pair_crosses_register_region(const Wavefront &wf, int ev) {
   const bool legacy = arch_uses_legacy_flat_scratch_sgprs(wf.cu().arch());
   return legacy ? ev == 101 || ev == static_cast<int>(kFlatScratchSelectorLast)
                 : ev == static_cast<int>(kFlatScratchBaseSelectorLast);
+}
+
+// SRC_FLAT_SCRATCH_BASE. On gfx1250 it carries the private aperture's ADDR[63:58].
+inline uint64_t flat_scratch_base_operand(const Wavefront &wf) {
+  if (flat_private_layout(wf.cu().arch()) == FlatPrivateLayout::EncodedLane) {
+    return wf.scratch_base() | encoded_lane_private_tag(wf);
+  }
+  return wf.scratch_base();
 }
 
 // resolve_src_scalar_statically() (the wavefront-free inline-constant subset) is
@@ -92,10 +101,10 @@ inline uint32_t resolve_src_scalar_value(const Wavefront &wf, int ev, int m0_ev)
     return static_cast<uint32_t>(static_cast<int32_t>(-(ev - 192)));
   }
   if (ev == static_cast<int>(kFlatScratchBaseSelectorFirst)) {
-    return static_cast<uint32_t>(wf.scratch_base()); // SRC_FLAT_SCRATCH_BASE_LO
+    return static_cast<uint32_t>(flat_scratch_base_operand(wf)); // SRC_FLAT_SCRATCH_BASE_LO
   }
   if (ev == static_cast<int>(kFlatScratchBaseSelectorLast)) {
-    return static_cast<uint32_t>(wf.scratch_base() >> 32); // SRC_FLAT_SCRATCH_BASE_HI
+    return static_cast<uint32_t>(flat_scratch_base_operand(wf) >> 32); // SRC_FLAT_SCRATCH_BASE_HI
   }
   if (ev == 240) {
     return 0x3F000000u; // 0.5f
@@ -250,7 +259,7 @@ inline uint64_t resolve_src_scalar64(const Wavefront &wf, int ev, int m0_ev) {
       return wf.exec_raw();
     }
     if (ev == static_cast<int>(kFlatScratchBaseSelectorFirst)) {
-      return wf.scratch_base(); // SRC_FLAT_SCRATCH_BASE
+      return flat_scratch_base_operand(wf); // SRC_FLAT_SCRATCH_BASE
     }
     wf.report_instruction_execution_error(InstructionExecutionError::InvalidInstructionEncoding);
     return 0u;
