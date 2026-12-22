@@ -1314,9 +1314,10 @@ hipError_t capturehipFreeAsync(hipStream_t stream, void* dev_ptr) {
   ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_API,
           "[hipGraph] Current capture node FreeAsync on stream : %p", stream);
   hip::Stream* s = reinterpret_cast<hip::Stream*>(stream);
-  // Mirror hipGraphAddMemFreeNode: reject a free of memory that is not a live
+  // Mirror ihipGraphAddMemFreeNode: reject a free of memory that is not a live
   // unmatched graph allocation. Capture stays Active, so EndCapture still succeeds.
-  if (!hip::Graph::UntrackMemAllocPtr(dev_ptr)) {
+  hip::Graph* owner = hip::Graph::ClaimMemAllocPtr(dev_ptr);
+  if (owner == nullptr) {
     return hipErrorInvalidValue;
   }
   auto mem_free_node = new hip::GraphMemFreeNode(dev_ptr);
@@ -1324,6 +1325,12 @@ hipError_t capturehipFreeAsync(hipStream_t stream, void* dev_ptr) {
       ihipGraphAddNode(mem_free_node, s->GetCaptureGraph(), s->GetLastCapturedNodes().data(),
                        s->GetLastCapturedNodes().size(), true, s->DeviceId());
   if (status != hipSuccess) {
+    // Hand ownership back so the allocation is still freeable after a failed add
+    {
+      amd::ScopedLock lock(hip::Graph::graphSetLock_);
+      s->GetCaptureGraph()->RemoveNode(mem_free_node);
+    }
+    hip::Graph::TrackMemAllocPtr(owner, dev_ptr);
     return status;
   }
   // Execute the node without VM support, so runtime can release memory into cache
@@ -3203,6 +3210,52 @@ hipError_t hipGraphExecUpdate(hipGraphExec_t hGraphExec, hipGraph_t hGraph,
 }
 
 // ================================================================================================
+//! Shared implementation for every path that adds a mem alloc node. Keeping the validation,
+//! the address reservation and the TrackMemAllocPtr bookkeeping in one place stops the
+//! dedicated and the generic (hipGraphAddNode) entry points from drifting apart.
+hipError_t ihipGraphAddMemAllocNode(hip::GraphNode** graphNode, hip::Graph* graph,
+                                    hip::GraphNode* const* pDependencies, size_t numDependencies,
+                                    hipMemAllocNodeParams* pNodeParams) {
+  if (pNodeParams->bytesize == 0 ||
+      pNodeParams->poolProps.allocType != hipMemAllocationTypePinned ||
+      pNodeParams->poolProps.location.type != hipMemLocationTypeDevice) {
+    pNodeParams->dptr = nullptr;
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+  if (pNodeParams->poolProps.location.id < 0 ||
+      static_cast<size_t>(pNodeParams->poolProps.location.id) >= g_devices.size()) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
+  // Clear the pointer to allocated memory because it may contain stale/uninitialized data
+  pNodeParams->dptr = nullptr;
+  auto mem_alloc_node = new hip::GraphMemAllocNode(pNodeParams);
+  auto status = ihipGraphAddNode(mem_alloc_node, graph, pDependencies, numDependencies);
+  if (status != hipSuccess) {
+    // Give up before reserving an address or tracking the pointer. A node that was not added
+    // must not leave a live allocation behind for some later free node to match.
+    // ihipGraphAddNode inserts the node before it validates the dependencies, so undo the
+    // insert; ~GraphNode detaches whatever edges it had already attached.
+    amd::ScopedLock lock(hip::Graph::graphSetLock_);
+    graph->RemoveNode(mem_alloc_node);
+    *graphNode = nullptr;
+    HIP_RETURN(status);
+  }
+  // The address must be provided during the node creation time
+  pNodeParams->dptr =
+      (HIP_MEM_POOL_USE_VM) ? mem_alloc_node->ReserveAddress() : mem_alloc_node->Execute();
+  if (pNodeParams->dptr == nullptr) {
+    amd::ScopedLock lock(hip::Graph::graphSetLock_);
+    graph->RemoveNode(mem_alloc_node);
+    *graphNode = nullptr;
+    HIP_RETURN(hipErrorOutOfMemory);
+  }
+  // Record the allocation so a later free node can be matched against it
+  hip::Graph::TrackMemAllocPtr(graph, pNodeParams->dptr);
+  *graphNode = mem_alloc_node;
+  HIP_RETURN(status);
+}
+
+// ================================================================================================
 hipError_t hipGraphAddMemAllocNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
                                    const hipGraphNode_t* pDependencies, size_t numDependencies,
                                    hipMemAllocNodeParams* pNodeParams) {
@@ -3212,35 +3265,14 @@ hipError_t hipGraphAddMemAllocNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
       (numDependencies > 0 && pDependencies == nullptr) || pNodeParams == nullptr) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  if (pNodeParams->bytesize == 0 ||
-      pNodeParams->poolProps.allocType != hipMemAllocationTypePinned ||
-      pNodeParams->poolProps.location.type != hipMemLocationTypeDevice) {
-    pNodeParams->dptr = nullptr;
-    HIP_RETURN(hipErrorInvalidValue);
-  }
-  if (pNodeParams->poolProps.location.type == hipMemLocationTypeDevice) {
-    if (pNodeParams->poolProps.location.id < 0 ||
-        static_cast<size_t>(pNodeParams->poolProps.location.id) >= g_devices.size()) {
-      HIP_RETURN(hipErrorInvalidValue);
-    }
-  }
-  // Clear the pointer to allocated memory because it may contain stale/uninitialized data
-  pNodeParams->dptr = nullptr;
-  auto mem_alloc_node = new hip::GraphMemAllocNode(pNodeParams);
-  hip::GraphNode* node = mem_alloc_node;
-  auto hgraph = reinterpret_cast<hip::Graph*>(graph);
-  auto status = ihipGraphAddNode(
-      node, hgraph, reinterpret_cast<hip::GraphNode* const*>(pDependencies), numDependencies);
-  // The address must be provided during the node creation time
-  pNodeParams->dptr =
-      (HIP_MEM_POOL_USE_VM) ? mem_alloc_node->ReserveAddress() : mem_alloc_node->Execute();
-  if (pNodeParams->dptr == nullptr) {
-    amd::ScopedLock lock(hip::Graph::graphSetLock_);
-    hgraph->RemoveNode(node);
-    HIP_RETURN(hipErrorOutOfMemory);
+  hip::GraphNode* node = nullptr;
+  auto status = ihipGraphAddMemAllocNode(&node, reinterpret_cast<hip::Graph*>(graph),
+                                         reinterpret_cast<hip::GraphNode* const*>(pDependencies),
+                                         numDependencies, pNodeParams);
+  if (node == nullptr) {
+    HIP_RETURN(status);
   }
   *pGraphNode = reinterpret_cast<hipGraphNode_t>(node);
-  hip::Graph::TrackMemAllocPtr(hgraph, pNodeParams->dptr);
   HIP_RETURN(status);
 }
 
@@ -3257,9 +3289,20 @@ hipError_t hipGraphMemAllocNodeGetParams(hipGraphNode_t node, hipMemAllocNodePar
   HIP_RETURN(hipSuccess);
 }
 
+//! Shared implementation for every path that adds a mem free node. The ownership gate lives
+//! here so the dedicated, driver and generic (hipGraphAddNode) entry points cannot diverge.
 hipError_t ihipGraphAddMemFreeNode(hip::GraphNode** graphNode, hip::Graph* graph,
                                    hip::GraphNode* const* pDependencies, size_t numDependencies,
                                    void* dptr) {
+  // Reject if dptr is not a live unmatched graph allocation (also rejects a duplicate free;
+  // matches an alloc registered under another graph). Without this a plain hipMalloc pointer
+  // passes the memory object check below, and the node then crashes at launch.
+  // Claiming up front is what makes the duplicate-free rejection atomic, so every failure
+  // path below has to hand ownership back or the allocation could never be freed at all.
+  hip::Graph* owner = hip::Graph::ClaimMemAllocPtr(dptr);
+  if (owner == nullptr) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
   // Is memory passed to be free'd valid
   size_t offset = 0;
   auto memory = getMemoryObjectForCurrentDevice(dptr, offset);
@@ -3269,13 +3312,25 @@ hipError_t ihipGraphAddMemFreeNode(hip::GraphNode** graphNode, hip::Graph* graph
       memory = amd::MemObjMap::FindVirtualMemObj(dptr);
     }
     if (memory == nullptr) {
+      hip::Graph::TrackMemAllocPtr(owner, dptr);
       HIP_RETURN(hipErrorInvalidValue);
     }
   }
 
   auto mem_free_node = new hip::GraphMemFreeNode(dptr);
+  auto status = ihipGraphAddNode(mem_free_node, graph, pDependencies, numDependencies);
+  if (status != hipSuccess) {
+    // ihipGraphAddNode inserts the node before it validates the dependencies, so undo the
+    // insert; ~GraphNode detaches whatever edges it had already attached.
+    {
+      amd::ScopedLock lock(hip::Graph::graphSetLock_);
+      graph->RemoveNode(mem_free_node);
+    }
+    hip::Graph::TrackMemAllocPtr(owner, dptr);
+    *graphNode = nullptr;
+    HIP_RETURN(status);
+  }
   *graphNode = mem_free_node;
-  auto status = ihipGraphAddNode(*graphNode, graph, pDependencies, numDependencies);
   HIP_RETURN(status);
 }
 // ================================================================================================
@@ -3289,15 +3344,14 @@ hipError_t hipGraphAddMemFreeNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
       dev_ptr == nullptr) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  // Reject if dev_ptr is not a live unmatched graph allocation (also rejects a
-  // duplicate free; matches an alloc registered under another graph).
-  hip::GraphNode* pNode;
-  if (!hip::Graph::UntrackMemAllocPtr(dev_ptr)) {
-    HIP_RETURN(hipErrorInvalidValue);
-  }
+  // ihipGraphAddMemFreeNode rejects anything that is not a live unmatched graph allocation.
+  hip::GraphNode* pNode = nullptr;
   auto status = ihipGraphAddMemFreeNode(&pNode, reinterpret_cast<hip::Graph*>(graph),
                                         reinterpret_cast<hip::GraphNode* const*>(pDependencies),
                                         numDependencies, dev_ptr);
+  if (pNode == nullptr) {
+    HIP_RETURN(status);
+  }
   *pGraphNode = reinterpret_cast<hipGraphNode_t>(pNode);
   HIP_RETURN(status);
 }
@@ -3632,9 +3686,6 @@ hipError_t hipGraphAddNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
   hipGraphNodeType nodeType = nodeParams->type;
   hip::GraphNode* node = nullptr;
   hipError_t status = hipSuccess;
-  hip::GraphMemAllocNode* mem_alloc_node;
-  amd::Memory* memory;
-  size_t offset;
   hipMemAllocNodeParams params;
 
   switch (nodeType) {
@@ -3698,49 +3749,30 @@ hipError_t hipGraphAddNode(hipGraphNode_t* pGraphNode, hipGraph_t graph,
       // to be added.
       break;
     case hipGraphNodeTypeMemAlloc:
+      // Work on a local copy so a rejected request leaves the caller's dptr untouched, which
+      // is what this entry point has always done.
       params = nodeParams->alloc;
-      if (params.bytesize == 0 || params.poolProps.allocType != hipMemAllocationTypePinned ||
-          params.poolProps.location.type != hipMemLocationTypeDevice) {
-        params.dptr = nullptr;
-        HIP_RETURN(hipErrorInvalidValue);
+      status = ihipGraphAddMemAllocNode(&node, reinterpret_cast<hip::Graph*>(graph),
+                                        reinterpret_cast<hip::GraphNode* const*>(pDependencies),
+                                        numDependencies, &params);
+      if (node == nullptr) {
+        HIP_RETURN(status);
       }
-      if (params.poolProps.location.type == hipMemLocationTypeDevice) {
-        if (params.poolProps.location.id < 0 ||
-            static_cast<size_t>(params.poolProps.location.id) >= g_devices.size()) {
-          HIP_RETURN(hipErrorInvalidValue);
-        }
-      }
-      // Clear the pointer to allocated memory because it may contain stale/uninitialized data
-      params.dptr = nullptr;
-      mem_alloc_node = new hip::GraphMemAllocNode(&params);
-      node = mem_alloc_node;
-      status = ihipGraphAddNode(node, reinterpret_cast<hip::Graph*>(graph),
-                                reinterpret_cast<hip::GraphNode* const*>(pDependencies),
-                                numDependencies);
       // The address must be provided during the node creation time
-      nodeParams->alloc.dptr =
-          (HIP_MEM_POOL_USE_VM) ? mem_alloc_node->ReserveAddress() : mem_alloc_node->Execute();
+      nodeParams->alloc.dptr = params.dptr;
       break;
     case hipGraphNodeTypeMemFree:
       if (nodeParams->free.dptr == nullptr) {
         HIP_RETURN(hipErrorInvalidValue);
       }
-      // Is memory passed to be free'd valid
-      offset = 0;
-      memory = getMemoryObjectForCurrentDevice(nodeParams->free.dptr, offset);
-      if (memory == nullptr) {
-        if (HIP_MEM_POOL_USE_VM) {
-          // When VM is on the address must be valid and may point to a VA object
-          memory = amd::MemObjMap::FindVirtualMemObj(nodeParams->free.dptr);
-        }
-        if (memory == nullptr) {
-          HIP_RETURN(hipErrorInvalidValue);
-        }
+      // ihipGraphAddMemFreeNode validates the pointer and rejects anything that is not a live
+      // unmatched graph allocation.
+      status = ihipGraphAddMemFreeNode(&node, reinterpret_cast<hip::Graph*>(graph),
+                                       reinterpret_cast<hip::GraphNode* const*>(pDependencies),
+                                       numDependencies, nodeParams->free.dptr);
+      if (node == nullptr) {
+        HIP_RETURN(status);
       }
-      node = new hip::GraphMemFreeNode(nodeParams->free.dptr);
-      status = ihipGraphAddNode(node, reinterpret_cast<hip::Graph*>(graph),
-                                reinterpret_cast<hip::GraphNode* const*>(pDependencies),
-                                numDependencies);
       break;
     case hipGraphNodeTypeMemcpyBatch:
       status = ValidateMemcpyBatchNodeParams(&nodeParams->memcpyBatch, /*failIdx=*/nullptr,
@@ -3899,22 +3931,15 @@ hipError_t hipDrvGraphAddMemFreeNode(hipGraphNode_t* phGraphNode, hipGraph_t hGr
       dptr == nullptr) {
     HIP_RETURN(hipErrorInvalidValue);
   }
-  // Is memory passed to be free'd valid
-  size_t offset = 0;
-  auto memory = getMemoryObjectForCurrentDevice(dptr, offset);
-  if (memory == nullptr) {
-    if (HIP_MEM_POOL_USE_VM) {
-      // When VM is on the address must be valid and may point to a VA object
-      memory = amd::MemObjMap::FindVirtualMemObj(dptr);
-    }
-    if (memory == nullptr) {
-      HIP_RETURN(hipErrorInvalidValue);
-    }
-  }
-  hip::GraphNode* pNode;
+  // ihipGraphAddMemFreeNode validates the pointer and rejects anything that is not a live
+  // unmatched graph allocation.
+  hip::GraphNode* pNode = nullptr;
   auto status = ihipGraphAddMemFreeNode(&pNode, reinterpret_cast<hip::Graph*>(hGraph),
                                         reinterpret_cast<hip::GraphNode* const*>(dependencies),
                                         numDependencies, dptr);
+  if (pNode == nullptr) {
+    HIP_RETURN(status);
+  }
   *phGraphNode = reinterpret_cast<hipGraphNode_t>(pNode);
   HIP_RETURN(status);
 }

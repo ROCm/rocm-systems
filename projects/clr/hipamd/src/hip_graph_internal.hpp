@@ -706,26 +706,33 @@ class Graph {
 
   //! Records a graph allocation that has no matching free node yet. Shared by the
   //! explicit and stream-capture paths so their bookkeeping cannot diverge.
+  //! Also used to hand ownership back when a free node could not be added, so the graph
+  //! is skipped if it died in the meantime.
   static void TrackMemAllocPtr(Graph* graph, void* dptr) {
     if (graph == nullptr || dptr == nullptr) return;
     amd::ScopedLock lock(graphSetLock_);
+    if (graphSet_.find(graph) == graphSet_.end()) return;
     graph->memAllocNodePtrs_.insert(dptr);
   }
 
-  //! Finds and erases a tracked dptr across all graphs (an alloc may be freed in a
-  //! different graph). Returns false if it is not a live unmatched allocation; both
-  //! free paths reject that as hipErrorInvalidValue.
-  static bool UntrackMemAllocPtr(void* dptr) {
-    if (dptr == nullptr) return false;
+  //! Takes ownership of a tracked dptr: erases it from whichever graph holds it (an alloc
+  //! may be freed in a different graph) and returns that graph. Returns nullptr when dptr
+  //! is not a live unmatched allocation; every free path rejects that as
+  //! hipErrorInvalidValue. The lookup and the erase are a single atomic step, so two
+  //! concurrent frees of the same pointer cannot both win. A caller that can still fail
+  //! after claiming must hand ownership back with TrackMemAllocPtr, otherwise the
+  //! allocation can never be freed.
+  static Graph* ClaimMemAllocPtr(void* dptr) {
+    if (dptr == nullptr) return nullptr;
     amd::ScopedLock lock(graphSetLock_);
     for (auto* g : graphSet_) {
       auto it = g->memAllocNodePtrs_.find(dptr);
       if (it != g->memAllocNodePtrs_.end()) {
         g->memAllocNodePtrs_.erase(it);
-        return true;
+        return g;
       }
     }
-    return false;
+    return nullptr;
   }
   Graph(hip::Device* device, const Graph* original = nullptr)
       : pOriginalGraph_(original),
