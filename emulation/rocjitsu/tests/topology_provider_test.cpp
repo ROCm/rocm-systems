@@ -88,12 +88,14 @@ public:
                     util::DiagnosticEmitter diagnostic) override {
     auto child =
         amdgpu::create_compute_unit<EdgeCu>(std::move(name), config, memory, l2, diagnostic);
-    if (!child)
+    if (!child) {
       return nullptr;
+    }
     cu = child.get();
     auto wake = [this]() { resume_clock(engine()->context(partition_id()).current_tick() + 1); };
-    if (cu->bind_issue_driver(wake, diagnostic).failed())
+    if (cu->bind_issue_driver(wake, diagnostic).failed()) {
       return nullptr;
+    }
     return child;
   }
   void startup() override {} // Remain idle until placement.
@@ -212,12 +214,13 @@ TEST(TopologyProvider, OnlyOrderlyShutdownDrainsTheTopology) {
     ASSERT_EQ(rj_vm_create_from_string(config_for("test_group").c_str(), RJ_VM_MODE_DEFAULT, &raw),
               ROCJITSU_STATUS_SUCCESS);
     std::unique_ptr<rj_vm_t, decltype(&rj_vm_destroy)> vm(raw, rj_vm_destroy);
-    if (stop == Stop::Orderly)
+    if (stop == Stop::Orderly) {
       request_vm_shutdown(vm.get(), "orderly stop");
-    else if (stop == Stop::VmInterrupt)
+    } else if (stop == Stop::VmInterrupt) {
       rj_vm_request_exit(vm.get(), "interruption");
-    else
+    } else {
       vm->engine->request_exit("direct exit", stop == Stop::EngineFailure ? 1 : 0);
+    }
     EXPECT_EQ(vm->engine->last_exit().reason, simdojo::ExitReason::EXIT_REQUEST);
     request_vm_shutdown(vm.get(), "cleanup");
     EXPECT_EQ(vm->engine->exit_code(), stop == Stop::EngineFailure ? 1 : 0);
@@ -362,12 +365,13 @@ TopologyProvider linked_topology_provider() {
                                                    {"edge_group", make_edge_group, true},
                                                    {"cache_client", make_cache_client}};
   return {factories, configure, [](const simdojo::Topology &topology) {
-            for (auto *component : topology.collect_all_components())
+            for (auto *component : topology.collect_all_components()) {
               if (auto *group = dynamic_cast<TestGroup *>(component)) {
                 // This fixture has no runner, so last_exit() is stable here.
                 EXPECT_NE(group->engine()->last_exit().reason, simdojo::ExitReason::EXIT_REQUEST);
                 ++group->drains;
               }
+            }
           }};
 }
 

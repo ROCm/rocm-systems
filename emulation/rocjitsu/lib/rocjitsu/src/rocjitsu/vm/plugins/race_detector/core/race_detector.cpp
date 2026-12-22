@@ -18,9 +18,10 @@
 namespace rocjitsu::plugins::race_detector {
 
 util::Result RaceDetector::validate_wave_count(size_t waves, util::DiagnosticEmitter diagnostic) {
-  if (waves > kMaxWaves)
+  if (waves > kMaxWaves) {
     return diagnostic.emit() << "race detector supports at most " << kMaxWaves
                              << " waves in a workgroup, got " << waves;
+  }
   return util::Result::success();
 }
 
