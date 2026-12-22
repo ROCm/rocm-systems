@@ -3389,6 +3389,27 @@ TEST(RaceDetector, BarrierCell_HandoffComesBackThroughAWaveThatAcquiredIt) {
   EXPECT_EQ(b.raceCount(), 0);
 }
 
+// Wave 0 has seen X arrive but has not polled Y's cell. Its signal carries
+// only X, whichever wave signals the workgroup barrier first.
+TEST(RaceDetector, BarrierCell_IssuerPassesOnOnlyTheHandoffItAcquired) {
+  for (int first : {0, 1}) {
+    SCOPED_TRACE(first);
+    RaceTestBuilder b = cellBuilder();
+    tensorLoad(b, 0, kX);
+    b.cellArrive(0, kCell, Arrival::Tensor, /*completes=*/true);
+    tensorLoad(b, 0, kY);
+    b.cellArrive(0, kOtherCell, Arrival::Tensor, /*completes=*/true);
+    pollCell(b, 0, kCell);
+    const auto round = RaceTestBuilder::workgroupRound(0);
+    signalAndComplete(b, round, {first, 1 - first});
+    b.waitPassed(1, round);
+    b.checkLdsRead(/*wave=*/1, /*lane=*/0, kX, /*bytes=*/4);
+    EXPECT_EQ(b.raceCount(), 0);
+    b.checkLdsRead(/*wave=*/1, /*lane=*/0, kY, /*bytes=*/4);
+    expectOneLdsRace(b, /*wave=*/1, kY, /*isWrite=*/false);
+  }
+}
+
 // The wave's own barrier signal does not carry its handoff, so with no wave
 // having acquired it the barrier orders nothing.
 TEST(RaceDetector, BarrierCell_BarrierAloneDoesNotHandBackATransfer) {

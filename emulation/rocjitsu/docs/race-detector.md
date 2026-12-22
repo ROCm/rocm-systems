@@ -702,17 +702,16 @@ clock as barriers:
   | A tensor transfer's completion arrival (10.11.3) | That transfer and the wave's earlier tensor transfers, which complete in issue order (10.11.1). |
 
   A producer can therefore hand off an async load or a tensor load without ever
-  waiting on `asynccnt` or `tensorcnt`. A handoff is carried only by what is
-  ordered after the operation: the wave's later arrivals of the same kind, and
-  whatever a wave that acquired the handoff releases afterwards. The wave's own
-  barrier signal, and its arrival of another kind, do not carry it, so a wave
-  that only passes an `s_barrier` with the producer is still reported until
-  the producer waits for the operation. The producing wave's own later access
-  is ordered once it acquires the handoff back: by reading the cell after a
-  phase its arrival counted toward has completed, or from a wave that acquired
-  the handoff. A wave that polls for its own tensor load's arrival can then
-  read the tile without `s_wait_tensorcnt`. Before that, and after a phase that
-  completed without its arrival, the access is reported.
+  waiting on `asynccnt` or `tensorcnt`. Later arrivals of the same kind carry
+  the handoff too. Every wave that acquires it can access the tile and pass
+  the handoff on through a later barrier. This includes the issuing wave.
+
+  For example, wave A loads a tile and polls the cell until the phase that
+  includes its arrival completes. A can now read the tile without
+  `s_wait_tensorcnt`. If A and B then pass a workgroup barrier, B can read
+  the tile too. If A skips the poll and neither wave otherwise establishes
+  completion, the barrier alone leaves both reads unordered. A second load
+  issued after the poll needs its own ordering.
 
   Operations of any other class are not handed off: a pending async store's
   LDS source (async stores complete out of order with async loads, 10.8), a

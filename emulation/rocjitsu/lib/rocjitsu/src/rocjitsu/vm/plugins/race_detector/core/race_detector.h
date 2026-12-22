@@ -65,19 +65,16 @@ namespace rocjitsu::plugins::race_detector {
 ///   - An arrival also hands off the wave's in-flight LDS accesses that the
 ///     arrive is ordered after (WaveRaceState::handOffPending): they have
 ///     executed in LDS by the time the arrival does, although their wave has
-///     not waited for them. A barrier signal, and an arrival of another kind,
-///     is not ordered after them, so a handoff is not released on the wave's
-///     epoch. Each wave has a handoff epoch per kind of arrival, advanced by
-///     its arrivals of that kind; a handed-off event records the kind and that
-///     epoch, and only the wave's arrivals of that kind release it. A wave
-///     that acquired a handoff passes it on in everything it releases, since
-///     it read the cell after the arrival. A handed-off event is ordered for
-///     the waves that acquire its handoff, while its access is in flight and
-///     after it completes. That includes its own wave once the wave acquires
-///     the handoff back, from a completed phase its arrival counted toward or
-///     from a wave that acquired it: the arrival, and so the access, preceded
-///     that phase. It is retired like any other event, once every other live
-///     wave has acquired the epoch in which its LDS access completed.
+///     not waited for them. The arrival stamps these accesses with its
+///     wave's current epoch. A clock has a separate handoff entry for each
+///     kind of arrival by each wave. Only an arrival of that kind publishes
+///     its stamp into that entry. A later ordinary signal cannot stand in for
+///     a tensor arrival, even though the signal has a higher epoch.
+///   - All waves, including the issuer, acquire handoffs by reading a
+///     completed phase or through a wave that acquired them. A wave passes
+///     on the handoffs it acquired in every subsequent release. Handoffs
+///     order the LDS bytes without satisfying wait counters or retiring the
+///     event. Retirement still uses the epoch in which the access completed.
 ///   - The arrival that rolls the cell's pending count under completes the
 ///     phase. A wave that reads the cell acquires every completed phase of
 ///     it, whether or not it then tests the phase.
@@ -127,9 +124,7 @@ public:
   /// releases it to other waves.
   void stampReleaseEpoch(EventId);
 
-  /// Hand an event whose LDS access is in flight off to other waves, at an LDS
-  /// barrier arrival of `kind` in its wave's handoff epoch `epoch` of that
-  /// kind.
+  /// Record the arrival that hands off this in-flight LDS access.
   void markEventHandedOff(EventId eventId, BarrierCellArrival kind, uint32_t epoch) {
     events_.markHandedOff(eventId, kind, epoch);
   }
@@ -152,7 +147,8 @@ public:
 
   /// @brief Check for RAW hazards against outstanding LDS writes.
   /// @details Same-wave accesses are ordered when the earlier LDS access has
-  /// completed or both accesses share a non-UNORDERED LDS access class.
+  /// completed, the wave acquired its handoff, or both accesses share a
+  /// non-UNORDERED LDS access class.
   /// Pass UNORDERED when only counter completion is ordered, not the LDS access.
   /// An arrival at an LDS barrier cell reads the cell it updates, and is
   /// checked here like any other atomic.
@@ -392,14 +388,6 @@ private:
   /// acquired.
   void acquire(WaveId accessor, std::span<const uint32_t> clock);
 
-  /// Join into `clock` what `wave` releases: the epoch and handoff epochs it
-  /// has acquired of every wave, and its own epoch. Of its own handoff epochs
-  /// it releases only that of `arrival`, the kind of LDS barrier arrival
-  /// making the release, if any: a barrier signal, the wave's end and an
-  /// arrival of another kind are not ordered after the accesses handed off.
-  void joinReleased(std::span<uint32_t> clock, WaveId wave,
-                    std::optional<BarrierCellArrival> arrival = std::nullopt) const;
-
   /// One LDS barrier cell some wave has arrived at.
   struct BarrierCell {
     uint32_t address = 0;
@@ -432,17 +420,6 @@ private:
   }
   std::span<const uint32_t> acquiredRow(WaveId wave) const {
     return std::span(acquired_).subspan(static_cast<size_t>(wave.value) * clockSize(), clockSize());
-  }
-
-  /// Highest of `wave`'s own handoff epochs of `kind` that it has acquired
-  /// back. Its row holds its next handoff epoch instead.
-  uint32_t &ownHandoffAcquired(WaveId wave, BarrierCellArrival kind) {
-    return ownHandoffAcquired_[static_cast<size_t>(wave.value) * kArrivalKinds +
-                               static_cast<size_t>(kind)];
-  }
-  uint32_t ownHandoffAcquired(WaveId wave, BarrierCellArrival kind) const {
-    return ownHandoffAcquired_[static_cast<size_t>(wave.value) * kArrivalKinds +
-                               static_cast<size_t>(kind)];
   }
 
   /// A wave at `owner`'s coverage minimum raised its entry, so `owner`'s
@@ -524,12 +501,9 @@ private:
   /// One WaveRaceState per wave, indexed by wave ID.
   std::vector<WaveRaceState> waveRaceStates;
 
-  /// One clock of clockSize() entries per acquiring wave, row-major: what the
-  /// wave has acquired of each wave. A wave's own entries are its current
-  /// epoch and handoff epochs.
+  /// One row per wave. Its own ordinary entry is its current epoch. Every
+  /// handoff entry, including its own, records only what it has acquired.
   std::vector<uint32_t> acquired_;
-  /// kArrivalKinds entries per wave: see ownHandoffAcquired().
-  std::vector<uint32_t> ownHandoffAcquired_;
   /// Per owner, the lowest epoch of it that every other live wave has
   /// acquired; its completed events up to that epoch are retired.
   std::vector<uint32_t> covered_;
