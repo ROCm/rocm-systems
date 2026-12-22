@@ -512,19 +512,73 @@ __device__ __forceinline__ void copy_bulk(void* dst, void* src, int n_chunks, in
   int offset      = 0;
   T regs[Unroll]  = {};
 
+  auto load_batch = [&](T(&r)[Unroll], int base) {
+#pragma unroll
+    for (int u = 0; u < Unroll; ++u) {
+      r[u] =
+          Acc::load_buffer(src_rsrc, static_cast<uint32_t>((base + tid + u * stride) * ChunkSize));
+    }
+  };
+  auto store_batch = [&](const T(&r)[Unroll], int base) {
+#pragma unroll
+    for (int u = 0; u < Unroll; ++u) {
+      Acc::store_buffer(dst_rsrc, static_cast<uint32_t>((base + tid + u * stride) * ChunkSize),
+                        r[u]);
+    }
+  };
+
+  // Group copies: software-pipelined double buffering. The loads of batch k+1
+  // are issued before the stores of batch k, so a wave keeps two batches in
+  // flight. On gfx9, loads and stores retire through one in-order vmcnt, so in
+  // the single-buffered loop below a batch's loads also wait for the previous
+  // batch's stores. Costs Unroll more data registers than that loop.
+  if constexpr (Uniform) {
+    if (offset + 2 * chunk_batch <= n_chunks) {
+      // Drain everything first. A FLAT access that may still be pending (from
+      // the caller, or this copy's prefix) makes the waitcnt pass assume
+      // out-of-order vmcnt and wait for vmcnt(0) inside the loop, which
+      // serializes the pipeline. The builtin is a real s_waitcnt the pass sees.
+      __builtin_amdgcn_s_waitcnt(0);
+      T next[Unroll];
+      load_batch(regs, offset);
+      while (true) {
+        load_batch(next, offset + chunk_batch);
+        store_batch(regs, offset);
+        offset += chunk_batch;
+        if (offset + 2 * chunk_batch > n_chunks) {
+          store_batch(next, offset);
+          offset += chunk_batch;
+          break;
+        }
+        load_batch(regs, offset + chunk_batch);
+        store_batch(next, offset);
+        offset += chunk_batch;
+        if (offset + 2 * chunk_batch > n_chunks) {
+          store_batch(regs, offset);
+          offset += chunk_batch;
+          break;
+        }
+      }
+    }
+  }
+
   // Unrolled block copy: issue all Unroll loads first to fill the memory pipeline,
   // then drain with stores. Hardware RAW tracking ensures load→store ordering per reg.
   for (; offset + chunk_batch <= n_chunks; offset += chunk_batch) {
-#pragma unroll
-    for (int u = 0; u < Unroll; ++u) {
-      regs[u] = Acc::load_buffer(src_rsrc,
-                                 static_cast<uint32_t>((offset + tid + u * stride) * ChunkSize));
+    load_batch(regs, offset);
+    store_batch(regs, offset);
+  }
+
+  // Group copies: the resources span exactly n_chunks, and buffer accesses past
+  // num_records load 0 and drop stores, so one more batch copies the tail with
+  // no per-chunk loop. The loop below would make each chunk's load wait for
+  // the previous chunk's store (shared vmcnt).
+  if constexpr (Uniform) {
+    if (offset < n_chunks) {
+      load_batch(regs, offset);
+      store_batch(regs, offset);
     }
-#pragma unroll
-    for (int u = 0; u < Unroll; ++u) {
-      Acc::store_buffer(dst_rsrc, static_cast<uint32_t>((offset + tid + u * stride) * ChunkSize),
-                        regs[u]);
-    }
+    return;
   }
 
   // Tail: remaining chunks that don't fill a full unrolled batch
