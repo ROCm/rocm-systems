@@ -6,7 +6,10 @@
 # Debian/RPM distros. TheRock CI only runs in containers so it doesn't cover
 # every scenario
 #
-# Aims to follow TheRock CI conventions as closely as possible.
+# Aims to follow TheRock CI conventions as closely as possible: a Plan job picks
+# the jobs from .github/amdsmi-ci/ci_matrix.json and the pull request's labels
+# (ci:amdsmi-<gfx>, ci:amdsmi-full-matrix, ci:amdsmi-exactly, ci:skip; see
+# .github/scripts/amdsmi_ci_plan.py), and a summary job reports the one result.
 # ---------------------------------------------------------------------------
 
 name: AMDSMI CI
@@ -14,6 +17,9 @@ name: AMDSMI CI
 on:
   pull_request:
     branches: [develop]
+    # labeled and unlabeled re-plan the pull request when a ci: label changes. A change to
+    # any other label plans nothing and, by its own concurrency group, cancels nothing.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
     paths:
       - 'projects/amdsmi/**'
       - 'shared/cuid/**'
@@ -21,6 +27,8 @@ on:
       - '.github/workflows/amdsmi-build.yml'
       - '.github/scripts/gpu-state-lock.sh'
       - '.github/scripts/amdsmi_ci_check_gpu.py'
+      - '.github/scripts/amdsmi_ci_plan.py'
+      - '.github/amdsmi-ci/**'
   push:
     branches: [develop]
     paths:
@@ -30,7 +38,19 @@ on:
       - '.github/workflows/amdsmi-build.yml'
       - '.github/scripts/gpu-state-lock.sh'
       - '.github/scripts/amdsmi_ci_check_gpu.py'
+      - '.github/scripts/amdsmi_ci_plan.py'
+      - '.github/amdsmi-ci/**'
   workflow_dispatch:
+    inputs:
+      gfx_targets:
+        type: string
+        default: ""
+        description: "Comma-separated gfx targets, for example gfx908,gfx1100 (empty = the pull request defaults)"
+      shape:
+        type: choice
+        options: [presubmit, full]
+        default: presubmit
+        description: "presubmit = each target's own distros; full = every distro on each target"
 
 permissions:
   contents: read
@@ -39,7 +59,9 @@ concurrency:
   # Group by PR number so a new push supersedes the previous run. Pushes to
   # develop fall back to the commit sha, which is unique, so post-merge runs
   # never cancel each other.
-  group: ${{ github.workflow }}-${{ github.event.number || github.sha }}
+  # A change to a label that is not a ci: label gets a group of its own, so it cannot cancel
+  # the run that is going.
+  group: ${{ github.workflow }}-${{ ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && !startsWith(github.event.label.name, 'ci:')) && format('label-{0}', github.run_id) || (github.event.number || github.sha) }}
   cancel-in-progress: true
 
 env:
@@ -53,55 +75,65 @@ defaults:
     shell: bash
 
 jobs:
+  # Which distro x gfx jobs run, from the trigger and the pull request's labels.
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      has_jobs: ${{ steps.plan.outputs.has_jobs }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: |
+            .github/amdsmi-ci
+            .github/scripts/amdsmi_ci_plan.py
+          persist-credentials: false
+
+      # The labels reach the script through the environment, not the shell command.
+      - name: Plan the jobs
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          LABEL_EVENT_NAME: ${{ github.event.label.name }}
+          DISPATCH_GFX: ${{ inputs.gfx_targets }}
+          DISPATCH_SHAPE: ${{ inputs.shape }}
+          RUNNER_TYPE: ${{ vars.RUNNER_TYPE }}
+        run: python3 .github/scripts/amdsmi_ci_plan.py
+
   # Single job covering every distro + package format. The build-time logic
   # (package manager, distro quirks) is autodetected by run_amdsmi_build.py
   # from /etc/os-release, so the matrix only needs the OS label plus the
-  # artifact format used for upload.
+  # artifact format used for upload. The matrix comes from the Plan job.
   build-and-test:
-    name: ${{ matrix.os }}
+    name: ${{ matrix.os }} (${{ matrix.gfx }})
+    needs: plan
     # Privileged self-hosted runner (SYS_MODULE + host /lib/modules): never
     # auto-run untrusted fork-PR code on it. Mirrors the guard other CI jobs use.
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork }}
+    if: ${{ needs.plan.outputs.has_jobs == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork) }}
     # 90 minutes for the whole job. The two locked steps are limited to 30 and 35 minutes
     # each, and a wait of up to 25 minutes for the host GPU lock counts inside that limit.
     # The rest is the build, install and result steps.
     timeout-minutes: 90
     # Each job is routed to a runner that owns a GPU of its gfx target (the lstt-<gfx> labels),
-    # instead of to any runner with the shared label. The shared label (vars.RUNNER_TYPE) is
-    # also required, which limits each target to its hosts with one GPU model:
-    #   gfx90a: lsttserver7. lsttserver2 and lsttserver3 also carry lstt-gfx90a, but their jobs
-    #     fail cli test_set (it runs the set sweep on both GPUs, until #16079) and, on
-    #     lsttserver2, test_invalid (not covered by #16079). Drop the label for gfx90a when both
-    #     pass there.
-    #   gfx1151: lsttstrix carries the shared label but not lstt-ci-runner, so this job needs it.
-    # gfx908, gfx1030, gfx1100 and gfx1201 only have two-GPU hosts and join once the tests are
-    # scoped to one GPU. gfx950 (a Conductor host that goes offline while someone uses it) is
-    # left out, so a pull request never waits on it.
+    # instead of to any runner with the shared label. matrix.shared_label is the shared runner
+    # label (vars.RUNNER_TYPE) for the targets whose hosts have one GPU model, and
+    # lstt-ci-runner (every lab runner has it) for the rest; see .github/amdsmi-ci/ci_matrix.json.
+    # The hosts with two GPU models fail the CLI set sweep, which runs on both GPUs (until
+    # #16079), and one of them also fails test_invalid, so their targets only run when a pull
+    # request opts in with a ci:amdsmi-<gfx> label. gfx1151 needs the shared label because its
+    # runner lacks lstt-ci-runner. gfx950 runs on a host that goes offline while someone uses it,
+    # so it is opt-in too.
     runs-on:
       - self-hosted
       - lstt-${{ matrix.gfx }}
-      - ${{ vars.RUNNER_TYPE }}
+      - ${{ matrix.shared_label }}
     strategy:
       max-parallel: 10
       fail-fast: false
-      matrix:
-        include:
-          - { os: Ubuntu20,    gfx: gfx90a,  package_format: deb, arch_suffix: _amd64.deb }
-          - { os: Ubuntu22,    gfx: gfx90a,  package_format: deb, arch_suffix: _amd64.deb }
-          # These two default to the official images, pinned by digest. Set
-          # Debian12_DOCKER_IMAGE / Debian13_DOCKER_IMAGE to use another
-          # registry. They ship no build tooling;
-          # run_amdsmi_build.py installs it.
-          - { os: Debian12,    gfx: gfx1151, package_format: deb, arch_suffix: _amd64.deb,
-              image: "debian:12@sha256:6ebd97fa83deb272194a2cf015b3d26a4d538e9ad3a7a79d544c8af5b0a01443" } # bookworm, 2026-08-24
-          - { os: Debian13,    gfx: gfx90a,  package_format: deb, arch_suffix: _amd64.deb,
-              image: "debian:13@sha256:f324c7ff54321e8d9c588493a20244965938ce0aa50bbd1022d38010e9ffc4b1" } # trixie, 2026-08-24
-          - { os: SLES,        gfx: gfx90a,  package_format: rpm, arch_suffix: .rpm }
-          - { os: RHEL8,       gfx: gfx90a,  package_format: rpm, arch_suffix: .rpm }
-          - { os: RHEL9,       gfx: gfx90a,  package_format: rpm, arch_suffix: .rpm }
-          - { os: RHEL10,      gfx: gfx90a,  package_format: rpm, arch_suffix: .rpm }
-          - { os: AlmaLinux8,  gfx: gfx90a,  package_format: rpm, arch_suffix: .rpm }
-          - { os: AzureLinux3, gfx: gfx90a,  package_format: rpm, arch_suffix: .rpm }
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     container:
       image: ${{ vars[format('{0}_DOCKER_IMAGE', matrix.os)] || matrix.image }}
       # -v /var/lock/lstt-ci: the host's GPU lock directory. The test steps take a flock on
@@ -113,14 +145,18 @@ jobs:
     env:
       # Read by detect_asic_filter.sh: the test exclusions follow this target, not the first GPU.
       AMDSMI_TEST_GFX: ${{ matrix.gfx }}
+      # The matrix comes from the Plan job's output, so scripts read these, not ${{ matrix.* }}.
+      MATRIX_OS: ${{ matrix.os }}
+      MATRIX_GFX: ${{ matrix.gfx }}
+      IMAGE: ${{ vars[format('{0}_DOCKER_IMAGE', matrix.os)] || matrix.image }}
 
     steps:
       # An empty container image does not fail the job: it runs on the bare
       # self-hosted runner instead, unsandboxed.
       - name: Verify container image is configured
         run: |
-          if [ -z "${{ vars[format('{0}_DOCKER_IMAGE', matrix.os)] || matrix.image }}" ]; then
-            echo "::error::No image for ${{ matrix.os }}: set the ${{ matrix.os }}_DOCKER_IMAGE repository variable"
+          if [ -z "${IMAGE}" ]; then
+            echo "::error::No image for ${MATRIX_OS}: set the ${MATRIX_OS}_DOCKER_IMAGE repository variable"
             exit 1
           fi
 
@@ -150,7 +186,7 @@ jobs:
       # Fail before the build if this runner has no GPU of the job's gfx target (a wrong label,
       # or a driver that is not loaded), and show which GPUs the host has.
       - name: Check the runner has a ${{ matrix.gfx }} GPU
-        run: python3 .github/scripts/amdsmi_ci_check_gpu.py --gfx "${{ matrix.gfx }}"
+        run: python3 .github/scripts/amdsmi_ci_check_gpu.py --gfx "${MATRIX_GFX}"
 
       - name: Set Project Directory
         run: |
@@ -176,8 +212,8 @@ jobs:
           # more_itertools, etc.) from /etc/os-release.
           python3 "${{ env.PROJECT_DIR }}/tests/amdsmi_build/run_amdsmi_build.py" \
             --project-dir "${{ env.PROJECT_DIR }}" \
-            --os-label "${{ matrix.os }}" \
-            --test-results-dir "/tmp/test-results-${{ matrix.os }}"
+            --os-label "${MATRIX_OS}" \
+            --test-results-dir "/tmp/test-results-${MATRIX_OS}"
 
       # Report the compiler warnings in the build logs (logs/amdsmi, relative to
       # the workspace). Report only: this step never fails the job.
@@ -186,7 +222,7 @@ jobs:
         run: |
           python3 "${{ env.PROJECT_DIR }}/tests/amdsmi_build/summarize_build_warnings.py" \
             --log-dir logs/amdsmi \
-            --os-label "${{ matrix.os }}"
+            --os-label "${MATRIX_OS}"
 
       # The previous step exits non-zero if any build/install/wheel-verify
       # stage failed; on failure we dump the per-stage result files for
@@ -197,7 +233,7 @@ jobs:
         run: |
           set +e
           for f in build_result.txt install_result.txt verify_wheel_result.txt; do
-            path="/tmp/test-results-${{ matrix.os }}/$f"
+            path="/tmp/test-results-${MATRIX_OS}/$f"
             if [ -f "$path" ]; then
               echo "===== $f ====="
               cat "$path"
@@ -210,7 +246,7 @@ jobs:
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: amd-smi-lib-${{ matrix.package_format }}-${{ matrix.os }}-${{ env.PR_NUMBER }}-${{ env.BUILD_DATE }}
+          name: amd-smi-lib-${{ matrix.package_format }}-${{ matrix.os }}-${{ matrix.gfx }}-${{ env.PR_NUMBER }}-${{ env.BUILD_DATE }}
           # 99999 is the local (non-release) package version CPack stamps when
           # ROCM_LIBPATCH_VERSION is unset, so it matches every dev-built package.
           path: |
@@ -230,7 +266,7 @@ jobs:
           # when this step ends. Several runners share one GPU.
           . .github/scripts/gpu-state-lock.sh
           gpu_lock shared 1500
-          mkdir -p /tmp/test-results-${{ matrix.os }}
+          mkdir -p /tmp/test-results-${MATRIX_OS}
           commands=(
             "amd-smi version"
             "amd-smi list"
@@ -253,7 +289,7 @@ jobs:
           for cmd in "${commands[@]}"; do
             debug_cmd="$cmd --loglevel debug"
             echo "Running: $debug_cmd"
-            log="/tmp/test-results-${{ matrix.os }}/$(echo $cmd | tr ' ' '_').log"
+            log="/tmp/test-results-${MATRIX_OS}/$(echo $cmd | tr ' ' '_').log"
             rc=0
             eval "$debug_cmd" > "$log" 2>&1 || rc=$?
             if [ "$rc" -ne 0 ]; then
@@ -272,7 +308,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: amdsmi-command-tests-${{ matrix.os }}
+          name: amdsmi-command-tests-${{ matrix.os }}-${{ matrix.gfx }}
           path: /tmp/test-results-${{ matrix.os }}
 
       - name: Run AMDSMI, Python, and Example Tests
@@ -280,7 +316,7 @@ jobs:
         timeout-minutes: 35
         run: |
           set -euo pipefail
-          RESULTS_DIR=/tmp/test-results-${{ matrix.os }}
+          RESULTS_DIR=/tmp/test-results-${MATRIX_OS}
 
           # Every suite runs even after one fails, so one run reports them all. A
           # failed run gets an 'Exit code:' line that the summary step reports.
@@ -339,7 +375,7 @@ jobs:
 
           # How long each suite took, to see what a narrower lock could free.
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            { echo "### Test step timings (${{ matrix.os }})"; printf -- '- %s\n' "${suite_times[@]}"; } >> "$GITHUB_STEP_SUMMARY"
+            { echo "### Test step timings (${MATRIX_OS})"; printf -- '- %s\n' "${suite_times[@]}"; } >> "$GITHUB_STEP_SUMMARY"
           fi
 
           if [ "${#failed[@]}" -gt 0 ]; then
@@ -349,37 +385,64 @@ jobs:
 
       - name: AMDSMI Test Results
         if: always()
-        run: cat /tmp/test-results-${{ matrix.os }}/amdsmi_tests.log || echo "No AMDSMI test results"
+        run: cat /tmp/test-results-${MATRIX_OS}/amdsmi_tests.log || echo "No AMDSMI test results"
 
       - name: Integration Test Results
         if: always()
-        run: cat /tmp/test-results-${{ matrix.os }}/integration_test_output.txt || echo "No integration test results"
+        run: cat /tmp/test-results-${MATRIX_OS}/integration_test_output.txt || echo "No integration test results"
 
       - name: Unit Test Results
         if: always()
-        run: cat /tmp/test-results-${{ matrix.os }}/unit_test_output.txt || echo "No unit test results"
+        run: cat /tmp/test-results-${MATRIX_OS}/unit_test_output.txt || echo "No unit test results"
 
       - name: CLI Test Results
         if: always()
-        run: cat /tmp/test-results-${{ matrix.os }}/cli_test_output.txt || echo "No CLI test results"
+        run: cat /tmp/test-results-${MATRIX_OS}/cli_test_output.txt || echo "No CLI test results"
 
       - name: ABI Compat Test Results
         if: always()
-        run: cat /tmp/test-results-${{ matrix.os }}/abi_compat_output.txt || echo "No ABI compat results"
+        run: cat /tmp/test-results-${MATRIX_OS}/abi_compat_output.txt || echo "No ABI compat results"
 
       - name: Example DRM Test Results
         if: always()
-        run: cat /tmp/test-results-${{ matrix.os }}/amd_smi_drm_ex.log || echo "No DRM example results"
+        run: cat /tmp/test-results-${MATRIX_OS}/amd_smi_drm_ex.log || echo "No DRM example results"
 
       - name: Example NoDRM Test Results
         if: always()
-        run: cat /tmp/test-results-${{ matrix.os }}/amd_smi_nodrm_ex.log || echo "No NoDRM example results"
+        run: cat /tmp/test-results-${MATRIX_OS}/amd_smi_nodrm_ex.log || echo "No NoDRM example results"
 
       - name: AMDSMI CI Summary
         if: always()
         run: |
           set -euo pipefail
           python3 "${{ env.PROJECT_DIR }}/tests/amdsmi_build/run_amdsmi_build.py" summarize \
-            --results-dir "/tmp/test-results-${{ matrix.os }}" \
-            --os-label "${{ matrix.os }}" \
+            --results-dir "/tmp/test-results-${MATRIX_OS}" \
+            --os-label "${MATRIX_OS}" \
             --summary-file "$GITHUB_STEP_SUMMARY"
+
+  # The one result of the run: passes when the plan worked and every job that ran passed (a
+  # run that plans no jobs, for a ci:skip label or an unrelated label, passes too).
+  summary:
+    name: AMDSMI CI Summary
+    needs: [plan, build-and-test]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the results
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          JOBS_RESULT: ${{ needs.build-and-test.result }}
+        run: |
+          echo "Plan: $PLAN_RESULT. Jobs: $JOBS_RESULT."
+          if [ "$PLAN_RESULT" != success ]; then
+            echo "::error::The plan did not succeed"
+            exit 1
+          fi
+          case "$JOBS_RESULT" in
+            success | skipped) ;;
+            *)
+              echo "::error::AMDSMI CI jobs: $JOBS_RESULT"
+              exit 1
+              ;;
+          esac

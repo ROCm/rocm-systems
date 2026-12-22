@@ -9,8 +9,8 @@ is no KFD topology, as on the hosted runner these tests run on, so the cases tha
 skipped on a host with a GPU.
 """
 
+import json
 import os
-import re
 import stat
 import subprocess
 from pathlib import Path
@@ -19,10 +19,11 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 TESTS = ROOT / "projects" / "amdsmi" / "tests" / "amd_smi_test"
-WORKFLOW = ROOT / ".github" / "workflows" / "amdsmi-build.yml"
+MATRIX_FILE = ROOT / ".github" / "amdsmi-ci" / "ci_matrix.json"
 KFD_NODES = Path("/sys/class/kfd/kfd/topology/nodes")
 
-# Every architecture a runner carries an lstt-<gfx> label for, and so every one the CI may route to.
+# Every architecture a runner carries an lstt-<gfx> label for, and so every one the CI may route to
+# (the gfx targets of .github/amdsmi-ci/ci_matrix.json are a subset).
 # Each needs its own entry in amdsmitst.exclude, even when it excludes nothing.
 CI_TARGETS = ["gfx908", "gfx90a", "gfx942", "gfx950", "gfx1030", "gfx1100", "gfx1151", "gfx1201"]
 
@@ -130,7 +131,7 @@ def test_without_the_variable_the_first_detected_gpu_decides(tmp_path):
     assert "overrides" not in log
 
 
-def test_the_workflow_only_routes_to_targets_with_an_entry():
-    targets = set(re.findall(r"\bgfx:\s*(gfx[0-9a-f]+)", WORKFLOW.read_text()))
-    assert targets, "no gfx targets found in the workflow matrix"
+def test_the_ci_matrix_only_routes_to_targets_with_an_entry():
+    targets = set(json.loads(MATRIX_FILE.read_text())["gfx_targets"])
+    assert targets, "no gfx targets in ci_matrix.json"
     assert targets <= set(CI_TARGETS), f"add a FILTER entry and list these: {targets - set(CI_TARGETS)}"
