@@ -10,6 +10,12 @@
 #include <memory>
 #include <vector>
 
+namespace rocprofsys::services::papi_counter
+{
+class service_interface;
+class process_service_interface;
+}  // namespace rocprofsys::services::papi_counter
+
 namespace rocprofsys
 {
 /**
@@ -18,9 +24,17 @@ namespace rocprofsys
  * Providers are created here; a provider that fails to start is logged once and its
  * pollers are left out.
  * @param options given to every source
+ * @param cpu_thread_counters per-thread CPU HW counters; null when there is no counter
+ *        service (no events configured, PAPI failed, or built without PAPI)
+ * @param cpu_process_counters process-wide counters of the same service; null together
+ *        with @p cpu_thread_counters
  */
 [[nodiscard]] std::vector<std::unique_ptr<collection::source_interface>>
-make_default_sources(const collection::source_options& options);
+make_default_sources(
+    const collection::source_options&                                 options,
+    const std::shared_ptr<services::papi_counter::service_interface>& cpu_thread_counters,
+    const std::shared_ptr<services::papi_counter::process_service_interface>&
+        cpu_process_counters);
 
 /**
  * The GPU hardware counter source. SDK counter contexts can only be created while the
