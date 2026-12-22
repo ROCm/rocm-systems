@@ -2016,6 +2016,38 @@ TEST(CrossPartitionTest, MessageDelivery) {
   }
 }
 
+// Each delivery coincides with the next batch of sends into the same partition.
+TEST(CrossPartitionTest, ConcurrentSendersReachOnePartitionAcrossEpochs) {
+  constexpr uint32_t kSources = 3;
+  constexpr uint32_t kMessages = 64;
+  SimulationEngine engine({.num_threads = kSources + 1});
+  auto root = std::make_unique<CompositeComponent>("root");
+  std::array<ConsumerComponent *, kSources> receivers;
+  std::array<ProducerComponent *, kSources> senders;
+  for (uint32_t i = 0; i < kSources; ++i) {
+    senders[i] =
+        static_cast<ProducerComponent *>(root->add_child(std::make_unique<ProducerComponent>(
+            "source" + std::to_string(i + 1), kMessages, 1, false)));
+    receivers[i] = static_cast<ConsumerComponent *>(root->add_child(
+        std::make_unique<ConsumerComponent>("receiver" + std::to_string(i) + "_0")));
+  }
+  engine.topology().set_root(std::move(root));
+  for (uint32_t i = 0; i < kSources; ++i) {
+    engine.topology().add_link(senders[i]->out_port(), receivers[i]->in_port(), 10);
+  }
+  ASSERT_NO_FATAL_FAILURE(
+      build_with_manual_partitions(engine, kSources + 1, partition_by_name_suffix));
+
+  EXPECT_EQ(run_with_watchdog(engine).reason, ExitReason::COMPLETED);
+  for (const auto *receiver : receivers) {
+    ASSERT_EQ(receiver->received.size(), kMessages);
+    for (uint32_t n = 0; n < kMessages; ++n) {
+      EXPECT_EQ(receiver->received[n].first, 11u + 10u * n);
+      EXPECT_EQ(receiver->received[n].second, n);
+    }
+  }
+}
+
 TEST(CrossPartitionTest, LinkLatencyAdded) {
   SimulationEngine engine({.max_ticks = 1000, .num_threads = 2});
   auto root = std::make_unique<CompositeComponent>("root");
@@ -2110,7 +2142,8 @@ TEST(AsyncCausalityTest, StaleWakeDoesNotHideConcurrentPublication) {
       << admission_diagnostic.message();
 
   std::atomic<uint32_t> processed{0};
-  Event noop{target, EventType::TIMER_CALLBACK, [](Tick, Message *) {}};
+  uint32_t self_posts = 0;
+  Event noop{target, EventType::TIMER_CALLBACK, [&](Tick, Message *) { ++self_posts; }};
   Event test_event{target, EventType::TIMER_CALLBACK, [&](Tick, Message *) {
                      // Self-posting leaves a stale wake flag after the no-op is
                      // drained, so idle entry can race the next publication.
@@ -2143,6 +2176,7 @@ TEST(AsyncCausalityTest, StaleWakeDoesNotHideConcurrentPublication) {
   runner.join();
   EXPECT_TRUE(started);
   EXPECT_TRUE(completed) << "sent " << sent << ", processed " << processed.load();
+  EXPECT_EQ(self_posts, kEvents);
   EXPECT_EQ(exit_status.reason, ExitReason::COMPLETED);
 }
 
@@ -2172,11 +2206,14 @@ TEST(AsyncCausalityTest, QuiescentPublicationsToEveryPartitionMakeProgress) {
         << admission_diagnostic.message();
 
     std::atomic<uint32_t> processed{0};
+    std::atomic<uint32_t> self_posts{0};
     std::vector<std::unique_ptr<Event>> noops;
     std::vector<std::unique_ptr<Event>> events;
     for (uint32_t i = 0; i < partitions; ++i) {
       noops.push_back(
-          std::make_unique<Event>(targets[i], EventType::TIMER_CALLBACK, [](Tick, Message *) {}));
+          std::make_unique<Event>(targets[i], EventType::TIMER_CALLBACK, [&](Tick, Message *) {
+            self_posts.fetch_add(1, std::memory_order_relaxed);
+          }));
       events.push_back(
           std::make_unique<Event>(targets[i], EventType::TIMER_CALLBACK, [&, i](Tick, Message *) {
             engine.schedule_event_now(noops[i].get());
@@ -2209,6 +2246,7 @@ TEST(AsyncCausalityTest, QuiescentPublicationsToEveryPartitionMakeProgress) {
     runner.join();
     EXPECT_TRUE(started);
     EXPECT_TRUE(completed) << "sent " << sent << ", processed " << processed.load();
+    EXPECT_EQ(self_posts.load(), kEvents);
     EXPECT_EQ(exit_status.reason, ExitReason::COMPLETED);
   }
 }
