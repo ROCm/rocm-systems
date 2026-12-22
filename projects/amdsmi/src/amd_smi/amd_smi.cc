@@ -1878,6 +1878,9 @@ amdsmi_status_t amdsmi_get_gpu_enumeration_info(amdsmi_processor_handle processo
     get_physical_acc_id_from_ualoe(gpu_device, &(info->physical_acc_id));
   }
 
+  apply_physical_acc_id_oam_fallback(gpu_device->device_has_ualink(), info->oam_id,
+                                     &(info->physical_acc_id));
+
   return AMDSMI_STATUS_SUCCESS;
 }
 
@@ -3250,6 +3253,9 @@ amdsmi_status_t amdsmi_get_gpu_asic_info(amdsmi_processor_handle processor_handl
   }
 
   get_physical_acc_id_from_ualoe(gpu_device, &(info->physical_acc_id));
+
+  apply_physical_acc_id_oam_fallback(gpu_device->device_has_ualink(), info->oam_id,
+                                     &(info->physical_acc_id));
 
   auto tmp_num_of_compute_units = uint32_t(0);
   status = rsmi_wrapper(amd::smi::rsmi_dev_number_of_computes_get, processor_handle, 0,
@@ -5073,6 +5079,8 @@ amdsmi_status_t amdsmi_get_xgmi_info(amdsmi_processor_handle processor_handle,
   AMDSMI_CHECK_INIT();
 
   if (info == nullptr) return AMDSMI_STATUS_INVAL;
+  // Only xgmi_hive_id is populated; zero every byte so no field returns the caller's buffer.
+  std::memset(info, 0, sizeof(*info));
   return rsmi_wrapper(rsmi_dev_xgmi_hive_id_get, processor_handle, 0, &(info->xgmi_hive_id));
 }
 
@@ -7029,6 +7037,14 @@ amdsmi_status_t amdsmi_get_link_topology_nearest(amdsmi_processor_handle process
   //
 
   AMDSMI_CHECK_INIT();
+  // The loop below skips every device it cannot query, so a bad handle would look like "no
+  // nearest GPU" unless it is rejected here.
+  amd::smi::AMDSmiGPUDevice* gpu_device = nullptr;
+  if (auto api_status = get_gpu_device_from_handle(processor_handle, &gpu_device);
+      (api_status != amdsmi_status_t::AMDSMI_STATUS_SUCCESS)) {
+    return api_status;
+  }
+
   auto socket_counter = uint32_t(0);
   if (auto api_status = amdsmi_get_socket_handles(&socket_counter, nullptr);
       (api_status != amdsmi_status_t::AMDSMI_STATUS_SUCCESS)) {
@@ -8554,6 +8570,9 @@ amdsmi_status_t amdsmi_get_cpu_model_name(amdsmi_processor_handle processor_hand
   std::string model_name;
 
   if (processor_handle == nullptr) return AMDSMI_STATUS_INVAL;
+  if (cpu_info == nullptr) return AMDSMI_STATUS_INVAL;
+
+  *cpu_info = {};
 
   amdsmi_status_t r = amdsmi_get_processor_info(processor_handle, SIZE, proc_id);
   if (r != AMDSMI_STATUS_SUCCESS) return r;
@@ -8573,6 +8592,10 @@ amdsmi_status_t amdsmi_get_cpu_cores_per_socket(uint32_t sock_count,
   (void)(sock_count);
   amdsmi_status_t status;
   uint32_t core_num;
+  if (sock_info == nullptr) return AMDSMI_STATUS_INVAL;
+
+  *sock_info = {};
+
   status = amd::smi::AMDSmiSystem::getInstance().get_sys_cpu_cores_per_socket(&core_num);
   if (status != AMDSMI_STATUS_SUCCESS) return status;
 
@@ -8584,6 +8607,7 @@ amdsmi_status_t amdsmi_get_cpu_cores_per_socket(uint32_t sock_count,
 amdsmi_status_t amdsmi_get_cpu_socket_count(uint32_t* sock_count) {
   amdsmi_status_t status;
   uint32_t sock_num;
+  if (sock_count == nullptr) return AMDSMI_STATUS_INVAL;
   status = amd::smi::AMDSmiSystem::getInstance().get_sys_num_of_cpu_sockets(&sock_num);
   if (status != AMDSMI_STATUS_SUCCESS) return status;
 

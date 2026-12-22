@@ -184,8 +184,9 @@ public:
   bool remove(ExecutionPlugin *plugin) {
     const std::vector<PluginEntry>::iterator found = std::ranges::find(
         plugins_, plugin, [](const PluginEntry &entry) { return entry.plugin.get(); });
-    if (found == plugins_.end())
+    if (found == plugins_.end()) {
       return false;
+    }
     // Destroy the removed plugin before its sink, including when erasing from
     // the middle would otherwise move-assign the sink ahead of the plugin.
     PluginEntry removed = std::move(*found);

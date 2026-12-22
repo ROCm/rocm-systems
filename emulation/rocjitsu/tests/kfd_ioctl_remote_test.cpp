@@ -37,6 +37,7 @@ RJ_DIAGNOSTIC_POP
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
+#include <format>
 #include <functional>
 #include <future>
 #include <limits>
@@ -213,7 +214,7 @@ namespace {
 /// @brief Serve one RPC_HANDSHAKE and stop.
 /// @param[in] fd Server end of the socketpair.
 /// @param[in] result Header result: nonzero makes the client reject the peer.
-void serve_one_handshake(int fd, int32_t result) {
+void serve_one_handshake(int fd, int32_t result, uint32_t version = rocjitsu::kRpcProtocolVersion) {
   rocjitsu::RpcHeader request{};
   if (!rocjitsu::rpc_recv_exact(fd, &request, sizeof(request))) {
     return;
@@ -228,7 +229,7 @@ void serve_one_handshake(int fd, int32_t result) {
     return;
   }
   rocjitsu::RpcHandshakeResponse payload{};
-  payload.version = rocjitsu::kRpcProtocolVersion;
+  payload.version = version;
   rocjitsu::rpc_send_exact(fd, &payload, sizeof(payload));
 }
 
@@ -274,8 +275,9 @@ TEST(RemoteDriverDisconnectTest, HangupOnReusedSlotRechecksLiveSocket) {
   ASSERT_EQ(close(pipefd[1]), 0);
   // Snapshot first, then redirect before the monitor enters poll.
   const int observed = socket.get();
-  ASSERT_EQ(rocjitsu::PrivateKfdFd::replace(observed, [&] { return dup2(pipefd[0], observed); }),
-            observed);
+  ASSERT_EQ(
+      rocjitsu::PrivateKfdFd::replace(observed, [&](int) { return dup2(pipefd[0], observed); }),
+      observed);
   const util::UniqueHandle replacement{observed};
   ASSERT_NE(socket.get(), observed);
   pollfd stale{observed, POLLRDHUP, 0};
@@ -313,7 +315,7 @@ TEST(RemoteDriverDisconnectTest, ReportsSocketDisplacedBeforeMonitorStarts) {
   rocjitsu::RemoteDriver driver(sv[0], [&] { disconnected.set_value(); });
   ASSERT_EQ(driver.open_connection(), 0);
   server.join();
-  ASSERT_EQ(rocjitsu::PrivateKfdFd::replace(sv[0], [&] { return dup2(sv[1], sv[0]); }), sv[0]);
+  ASSERT_EQ(rocjitsu::PrivateKfdFd::replace(sv[0], [&](int) { return dup2(sv[1], sv[0]); }), sv[0]);
   const util::UniqueHandle replacement{sv[0]};
   ASSERT_EQ(driver.start_disconnect_monitor(), 0);
   ASSERT_EQ(notified.wait_for(std::chrono::seconds(2)), std::future_status::ready);
@@ -369,6 +371,77 @@ TEST(RemoteDriverDisconnectTest, FailedHandshakeDoesNotStartTheMonitor) {
     EXPECT_LT(driver.open(), 0);
   }
   EXPECT_EQ(notifications.load(), 0u);
+}
+
+TEST(RemoteDriverDisconnectTest, HandshakeFailureDoesNotInheritErrno) {
+  for (int status : {0, -ENOMEM, 1}) {
+    SCOPED_TRACE(status);
+    int sv[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+    std::jthread server([status, fd = sv[1]] {
+      serve_one_handshake(fd, status, rocjitsu::kRpcProtocolVersion + 1);
+      close(fd);
+    });
+    rocjitsu::RemoteDriver driver(sv[0]);
+    errno = EMFILE;
+    const int fd = driver.open();
+    const int error = errno;
+    EXPECT_EQ(fd, -1);
+    EXPECT_EQ(error, status == -ENOMEM ? ENOMEM : EPROTO);
+  }
+}
+
+TEST(RemoteDriverDisconnectTest, HandshakeRejectsUnrelatedReplies) {
+  for (int field : {0, 1, 2}) {
+    SCOPED_TRACE(field);
+    int sv[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+    std::jthread server([field, fd = sv[1]] {
+      rocjitsu::RpcHeader reply{};
+      EXPECT_TRUE(rocjitsu::rpc_recv_exact(fd, &reply, sizeof(reply)));
+      if (field == 0) {
+        reply.opcode = rocjitsu::RPC_CLOSE;
+      }
+      if (field == 1) {
+        ++reply.request_id;
+      }
+      if (field == 2) {
+        reply.reserved = 1;
+      }
+      reply.result = -ENOMEM;
+      EXPECT_TRUE(rocjitsu::rpc_send_exact(fd, &reply, sizeof(reply)));
+      close(fd);
+    });
+    rocjitsu::RemoteDriver driver(sv[0]);
+    const int result = driver.open();
+    const int error = errno;
+    EXPECT_EQ(result, -1);
+    EXPECT_EQ(error, EPROTO);
+  }
+}
+
+TEST(RemoteDriverDisconnectTest, HandshakeDistinguishesResetFromTruncation) {
+  for (bool reset : {false, true}) {
+    SCOPED_TRACE(reset);
+    int sv[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), 0);
+    std::jthread server([reset, fd = sv[1]] {
+      rocjitsu::RpcHeader request{};
+      // On Linux, closing with an unread request resets the connection.
+      EXPECT_EQ(recv(fd, &request, sizeof(request), MSG_WAITALL | (reset ? MSG_PEEK : 0)),
+                static_cast<ssize_t>(sizeof(request)));
+      if (!reset) {
+        EXPECT_EQ(send(fd, &request, 1, MSG_NOSIGNAL), 1);
+      }
+      close(fd);
+    });
+    rocjitsu::RemoteDriver driver(sv[0]);
+    errno = EMFILE;
+    const int result = driver.open();
+    const int error = errno;
+    EXPECT_EQ(result, -1);
+    EXPECT_EQ(error, reset ? ECONNRESET : EPROTO);
+  }
 }
 
 TEST(RemoteDriverDisconnectTest, FailedFirstAllocationDoesNotReportPeerExit) {
@@ -1772,11 +1845,12 @@ TEST(RemoteDriverExportTest, ExportRequiresTransferredDescriptor) {
         // the received alias in that interval, before the caller can
         // publish it. The file and policy must travel together.
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (!rocjitsu::PrivateKfdFd::owns(slot) && std::chrono::steady_clock::now() < deadline)
+        while (!rocjitsu::PrivateKfdFd::owns(slot) && std::chrono::steady_clock::now() < deadline) {
           std::this_thread::yield();
+        }
         ASSERT_TRUE(rocjitsu::PrivateKfdFd::owns(slot));
         EXPECT_EQ(
-            rocjitsu::PrivateKfdFd::replace(slot, [&] { return dup2(unrelated.get(), slot); }),
+            rocjitsu::PrivateKfdFd::replace(slot, [&](int) { return dup2(unrelated.get(), slot); }),
             slot);
       } else {
         ASSERT_TRUE(rocjitsu::rpc_send_exact(server_fd, &response, sizeof(response)));
@@ -1926,8 +2000,9 @@ TEST(RemoteDriverDisconnectTest, CancellationBeforeSendKeepsConnection) {
                     },
                     &worker),
                 0);
-      while (!pending.load())
+      while (!pending.load()) {
         std::this_thread::yield();
+      }
     }
     kfd_ioctl_get_version_args reply{};
     reply.major_version = 1;
@@ -1994,8 +2069,9 @@ TEST(RemoteDriverExportTest, CancellationReleasesAReceivedDescriptor) {
     ASSERT_EQ(rocjitsu::rpc_recv_msg(server.get(), &header, sizeof(header), transferred, &n),
               sizeof(header));
     ASSERT_EQ(n, debug ? 3u : 0u);
-    for (size_t i = 0; i < n; ++i)
+    for (size_t i = 0; i < n; ++i) {
       EXPECT_EQ(close(transferred[i]), 0);
+    }
     std::vector<uint8_t> request(header.payload_bytes);
     ASSERT_TRUE(rocjitsu::rpc_recv_exact(server.get(), request.data(), request.size()));
     if (!debug) {
@@ -2004,13 +2080,15 @@ TEST(RemoteDriverExportTest, CancellationReleasesAReceivedDescriptor) {
       ASSERT_EQ(rocjitsu::rpc_send_msg(server.get(), &header, sizeof(header), &fd, 1),
                 sizeof(header));
       const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-      while (!rocjitsu::PrivateKfdFd::owns(slot) && std::chrono::steady_clock::now() < deadline)
+      while (!rocjitsu::PrivateKfdFd::owns(slot) && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::yield();
+      }
       EXPECT_TRUE(rocjitsu::PrivateKfdFd::owns(slot));
     } else {
       const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-      while (fcntl(slot, F_GETFD) != -1 && std::chrono::steady_clock::now() < deadline)
+      while (fcntl(slot, F_GETFD) != -1 && std::chrono::steady_clock::now() < deadline) {
         std::this_thread::yield();
+      }
       EXPECT_EQ(fcntl(slot, F_GETFD), -1);
     }
     EXPECT_EQ(pthread_cancel(client), 0);

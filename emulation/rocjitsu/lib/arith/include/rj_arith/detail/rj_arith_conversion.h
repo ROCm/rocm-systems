@@ -537,6 +537,7 @@ int rj_internal_arith_v_cvt_norm_u16_f16_w64_gfx1250(uint64_t flags, uint64_t ex
                                                      const uint32_t *a);
 
 // RDNA1/2 packed normalized conversions accept numeric mode 2 and are status-silent in mode 3.
+// For F16 inputs HIGH_D writes the A result in bits 31:16 and clears bits 15:0.
 // CDNA1/2 use isolated _gfx9 entry points.
 int rj_internal_arith_v_cvt_pk_norm_i16_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                                       uint64_t instruction_flags, uint32_t *d,
@@ -1536,7 +1537,8 @@ int rj_internal_arith_v_cvt_nearest_i32_f32_w32(uint64_t flags, uint32_t exec_ma
                                                 uint64_t instruction_flags, uint32_t *d,
                                                 const uint32_t *a);
 
-// gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X).
+// gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X);
+// non-DPP forms also accept bit_exact_strict_with_fp_status and leave TRAPSTS unchanged.
 int rj_internal_arith_v_cvt_nearest_i32_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                        uint64_t instruction_flags, uint32_t *d,
                                                        const uint32_t *a);
@@ -1556,7 +1558,8 @@ int rj_internal_arith_v_cvt_floor_i32_f32_w32(uint64_t flags, uint32_t exec_mask
                                               uint64_t instruction_flags, uint32_t *d,
                                               const uint32_t *a);
 
-// gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X).
+// gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X);
+// non-DPP forms also accept bit_exact_strict_with_fp_status and leave TRAPSTS unchanged.
 int rj_internal_arith_v_cvt_floor_i32_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                                      uint64_t instruction_flags, uint32_t *d,
                                                      const uint32_t *a);
@@ -1661,7 +1664,8 @@ int rj_internal_arith_v_cvt_nearest_i32_f32_w64(uint64_t flags, uint64_t exec_ma
                                                 uint64_t instruction_flags, uint32_t *d,
                                                 const uint32_t *a);
 
-// gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X).
+// gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X);
+// non-DPP forms also accept bit_exact_strict_with_fp_status and leave TRAPSTS unchanged.
 int rj_internal_arith_v_cvt_nearest_i32_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                                        uint64_t instruction_flags, uint32_t *d,
                                                        const uint32_t *a);
@@ -1679,7 +1683,8 @@ int rj_internal_arith_v_cvt_floor_i32_f32_w64(uint64_t flags, uint64_t exec_mask
                                               uint64_t instruction_flags, uint32_t *d,
                                               const uint32_t *a);
 
-// gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X).
+// gfx942 and gfx950 share the RDNA3 numeric model (empirically exact on MI300X and MI350X);
+// non-DPP forms also accept bit_exact_strict_with_fp_status and leave TRAPSTS unchanged.
 int rj_internal_arith_v_cvt_floor_i32_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                                      uint64_t instruction_flags, uint32_t *d,
                                                      const uint32_t *a);

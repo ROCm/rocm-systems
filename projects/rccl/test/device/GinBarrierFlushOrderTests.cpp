@@ -63,7 +63,7 @@ struct BarrierRecord {
   unsigned int earlyReturns;   // Threads that left the barrier while flushesDone < expectedFlushes.
   unsigned int strongSignal;   // SupportsStrongSignal reply.
   unsigned int phaseBarrier;   // Nonzero: BarrierOptions asks for the signal-efficient phase barrier (syncPhase).
-  unsigned int expectedSignalId;
+  unsigned int expectedSignalId[kMaxCtx];
   unsigned int badSignals;     // Signals with a wrong type, id, op or op argument.
   unsigned int offGrid;        // Flushes, signals or waits outside the hit grids.
   uint64_t slowFlushTicks;
@@ -139,8 +139,9 @@ struct ncclGinApi_Put<kMockBackend> {
     BarrierRecord* rec = static_cast<BarrierRecord*>(ctx.handle);
     atomicAdd(&rec->signals, 1u);
     RcclUnitTesting::hit(rec, rec->signalHits, ctx.contextId, peer);
-    if (signal.type != NCCL_GIN_SIGNAL_TYPE_INDEXED || signal.indexedSignal.signalId != rec->expectedSignalId ||
-        op != ncclGinSignalInc || opArg != 1) {
+    if (static_cast<unsigned int>(ctx.contextId) >= RcclUnitTesting::kMaxCtx ||
+        signal.type != NCCL_GIN_SIGNAL_TYPE_INDEXED ||
+        signal.indexedSignal.signalId != rec->expectedSignalId[ctx.contextId] || op != ncclGinSignalInc || opArg != 1) {
       atomicAdd(&rec->badSignals, 1u);
     }
     if (signal.isStrong) {
@@ -220,7 +221,12 @@ struct BarrierRun {
   ncclGinFenceLevel fence = ncclGinFenceLevel::Put;
   bool phaseBarrier = false;
   bool strongSignal = false;
-  int startPhase = 0;  // Phase barrier only: the phase the shadows hand to this barrier.
+  int startPhase = 0;  // Initial phase of context 0.
+
+  // Adjacent contexts start out of phase so using context 0's slot for every signal fails.
+  int phaseFor(int ctx) const {
+    return phaseBarrier ? (startPhase + ctx) % 2 : 0;
+  }
 };
 
 std::string describe(const BarrierRun& cfg) {
@@ -281,7 +287,7 @@ protected:
     const size_t nShadows = static_cast<size_t>(cfg.nCtx) * cfg.nRanks;
     std::vector<uint64_t> shadows(nShadows, 0);
     for (int ctx = 0; ctx < cfg.nCtx; ctx++) {
-      shadows[static_cast<size_t>(ctx) * cfg.nRanks] = static_cast<uint64_t>(cfg.startPhase) << ncclGinBarrierPhaseBit;
+      shadows[static_cast<size_t>(ctx) * cfg.nRanks] = static_cast<uint64_t>(cfg.phaseFor(ctx)) << ncclGinBarrierPhaseBit;
     }
     DeviceBuffer<BarrierRecord> rec(1);
     DeviceBuffer<uint64_t> dShadows(nShadows);
@@ -292,7 +298,9 @@ protected:
     init[0].expectedFlushes = flushCount(cfg);
     init[0].strongSignal = cfg.strongSignal ? 1u : 0u;
     init[0].phaseBarrier = cfg.phaseBarrier ? 1u : 0u;
-    init[0].expectedSignalId = static_cast<unsigned int>(cfg.phaseBarrier ? cfg.startPhase : cfg.rank);
+    for (int ctx = 0; ctx < kMaxCtx; ctx++) {
+      init[0].expectedSignalId[ctx] = cfg.phaseBarrier ? cfg.phaseFor(ctx) : cfg.rank;
+    }
     init[0].slowFlushTicks = kSlowFlushMs * static_cast<uint64_t>(wallClockKhz);
     init[0].signalWord = kArrivedSignal;
     rec.copyFrom(init);
@@ -365,7 +373,7 @@ protected:
     std::vector<unsigned int> waits(kGridSize, 0);
     std::vector<uint64_t> shadows(res.shadows.size(), 0);
     for (int ctx = 0; ctx < cfg.nCtx; ctx++) {
-      shadows[static_cast<size_t>(ctx) * cfg.nRanks] = static_cast<uint64_t>(cfg.startPhase) << ncclGinBarrierPhaseBit;
+      shadows[static_cast<size_t>(ctx) * cfg.nRanks] = static_cast<uint64_t>(cfg.phaseFor(ctx)) << ncclGinBarrierPhaseBit;
     }
     for (int ctx = 0; ctx < nCtx; ctx++) {
       uint64_t* shadow = &shadows[static_cast<size_t>(ctx) * cfg.nRanks];
@@ -381,8 +389,9 @@ protected:
         }
       }
       if (cfg.phaseBarrier) {
-        waits[ctx * kMaxPeers + cfg.startPhase] = 1;
-        if (cfg.startPhase == 0) {
+        const int phase = cfg.phaseFor(ctx);
+        waits[ctx * kMaxPeers + phase] = 1;
+        if (phase == 0) {
           shadow[0] = (uint64_t{1} << ncclGinBarrierPhaseBit) | static_cast<uint64_t>(peerSignals(cfg));
         } else {
           shadow[0] = 0;

@@ -12,6 +12,7 @@
 //  above should always be included first
 //
 #include "api.hpp"
+#include "backends/posix/backend.hpp"
 #include "backends/rocprofiler_sdk/backend.hpp"
 #include "backends/rocprofiler_sdk/wrapper.hpp"
 #include "common/clocks.hpp"
@@ -69,6 +70,8 @@
 #include "library/thread_data.hpp"
 #include "library/thread_info.hpp"
 #include "library/tracing.hpp"
+#include "services/threads/thread_registry.hpp"
+#include "services/threads/types.hpp"
 
 #include <timemory/hash/types.hpp>
 #include <timemory/log/logger.hpp>
@@ -106,6 +109,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 #include <unistd.h>
 #include <utility>
 
@@ -132,6 +136,24 @@ get_control_session()
 {
     static auto s_instance = std::make_shared<control::session>();
     return s_instance;
+}
+
+// The main thread is not created through pthread_create, so the gotcha never registers
+// it. It stays registered until the process ends.
+void
+register_main_thread()
+{
+    auto const tid = backends::posix::backend::current_tid();
+    if(tid != getpid())
+    {
+        LOG_WARNING("Thread {} runs initialization but is not the main thread of process "
+                    "{}; it is not registered",
+                    tid, getpid());
+        return;
+    }
+    services::threads::get_thread_registry().add_thread(
+        tid, services::threads::thread_kind::application);
+    LOG_DEBUG("Thread {} registered as application (main thread)", tid);
 }
 
 void
@@ -906,8 +928,11 @@ rocprofsys_init_tooling_hidden(void)
             rocprofiler_sdk::setup();
         }
 
+        register_main_thread();
+
         state::process::set(
             state::process::Active);  // set to active as very last operation
+        process_sampler::start();
 
         if(g_trace_window)
         {
@@ -1267,6 +1292,9 @@ finalize_session(rocprofiler_sdk::client_registration registration)
         LOG_DEBUG("Shutting down VA-API tracing...");
         component::vaapi_gotcha::shutdown();
     }
+
+    LOG_DEBUG("Thread registry at finalization: {}",
+              services::threads::get_thread_registry().dump());
 
     if(get_use_process_sampling())
     {

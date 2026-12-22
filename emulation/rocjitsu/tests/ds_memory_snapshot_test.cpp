@@ -734,8 +734,9 @@ uint32_t reload_after_invalidate(rocjitsu::IsaFamily arch, bool multiple_l2, Loa
                                  Invalidate invalidate_words) {
   SnapshotFixture fx(32, arch, 32);
   EXPECT_NE(fx.wf, nullptr);
-  if (!fx.wf)
+  if (!fx.wf) {
     return 0;
+  }
   fx.wf->set_exec(1);
   fx.l2.set_backing_memory(&fx.memory);
   std::optional<L2Cache> peer;

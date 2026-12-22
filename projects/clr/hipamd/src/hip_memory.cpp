@@ -2480,6 +2480,10 @@ hipError_t ihipMemcpyParam3D(const HIP_MEMCPY3D* pCopy, hipStream_t stream, bool
 }
 
 hipError_t ihipMemcpyParam2D(const hip_Memcpy2D* pCopy, hipStream_t stream, bool isAsync = false) {
+  if (pCopy == nullptr) {
+    return hipErrorInvalidValue;
+  }
+
   HIP_MEMCPY3D desc = hip::getDrvMemcpy3DDesc(*pCopy);
 
   return ihipMemcpyParam3D(&desc, stream, isAsync);
@@ -4205,6 +4209,22 @@ hipError_t ihipMemset_validate(amd::Memory* dstMemory, int64_t value, size_t val
   return hipSuccess;
 }
 
+// Rows before the last occupy a full pitch. Only the written bytes of the
+// final row have to fit, including when dst is an interior pointer.
+static bool fitsMemset2D(void* dst, amd::Memory* memory, size_t offset, size_t pitch,
+                         size_t widthBytes, size_t height) {
+  if (height == 0 || offset > memory->getSize() || widthBytes > memory->getSize() - offset) {
+    return false;
+  }
+  const size_t remaining = memory->getSize() - offset - widthBytes;
+  if (height > 1 && (pitch < widthBytes || pitch > remaining / (height - 1))) return false;
+  if (memory->isArena()) {
+    const size_t span = widthBytes + (height - 1) * pitch;
+    return getMemoryObject(hip::getCurrentDevice(), dst, offset, span) != nullptr;
+  }
+  return true;
+}
+
 hipError_t ihipGraphMemsetParams_validate(const hipMemsetParams* pNodeParams) {
   if (pNodeParams == nullptr) {
     return hipErrorInvalidValue;
@@ -4219,7 +4239,7 @@ hipError_t ihipGraphMemsetParams_validate(const hipMemsetParams* pNodeParams) {
     return hipErrorInvalidValue;
   }
 
-  if (pNodeParams->height <= 0) {
+  if (pNodeParams->height == 0 || pNodeParams->width > SIZE_MAX / pNodeParams->elementSize) {
     return hipErrorInvalidValue;
   }
 
@@ -4231,7 +4251,8 @@ hipError_t ihipGraphMemsetParams_validate(const hipMemsetParams* pNodeParams) {
       return hipErrorUnknown;
     }
 
-    if ((pNodeParams->pitch * pNodeParams->height) > memObj->getSize()) {
+    if (!fitsMemset2D(pNodeParams->dst, memObj, discardOffset, pNodeParams->pitch,
+                      pNodeParams->width * pNodeParams->elementSize, pNodeParams->height)) {
       return hipErrorInvalidValue;
     }
   }
@@ -4410,6 +4431,39 @@ hipError_t ihipMemset3D_validate(hipPitchedPtr pitchedDevPtr, amd::Memory* memor
   if (memory == nullptr) {
     return hipErrorInvalidValue;
   }
+  if (extent.depth > 1) {
+    // Multi-slice fills use pitch * ysize as the slice stride, so the packed
+    // payload size does not bound the last byte touched.
+    if (extent.height == 0 || pitchedDevPtr.ysize < extent.height ||
+        pitchedDevPtr.pitch < extent.width) {
+      return hipErrorInvalidValue;
+    }
+    size_t span = extent.width;
+    const auto appendStride = [&](size_t count, size_t stride) {
+      if (count != 0 && stride > (SIZE_MAX - span) / count) return false;
+      span += count * stride;
+      return true;
+    };
+    if (pitchedDevPtr.pitch > SIZE_MAX / pitchedDevPtr.ysize ||
+        !appendStride(extent.height - 1, pitchedDevPtr.pitch) ||
+        !appendStride(extent.depth - 1, pitchedDevPtr.pitch * pitchedDevPtr.ysize)) {
+      return hipErrorInvalidValue;
+    }
+    // An arena represents the whole address space. Ask ROCr about this allocation.
+    if (memory->isArena() &&
+        getMemoryObject(hip::getCurrentDevice(), pitchedDevPtr.ptr, offset, span) == nullptr) {
+      return hipErrorInvalidValue;
+    }
+    // The lookup offset is relative to the mapped subrange. A larger parent
+    // reservation does not guarantee that adjacent addresses are mapped.
+    if (offset > memory->getSize() || span > memory->getSize() - offset) {
+      return hipErrorInvalidValue;
+    }
+    hipError_t status = ihipMemset_validate(memory, value, 1, span, offset);
+    if (status != hipSuccess) {
+      return status;
+    }
+  }
   // Return error if sizeBytes passed to memcpy is more than the actual size allocated
   if (sizeBytes > (memory->getSize() - offset)) {
     return hipErrorInvalidValue;
@@ -4419,20 +4473,53 @@ hipError_t ihipMemset3D_validate(hipPitchedPtr pitchedDevPtr, amd::Memory* memor
       return hipErrorInvalidValue;
     }
   }
+  if (extent.depth == 1 && !fitsMemset2D(pitchedDevPtr.ptr, memory, offset, pitchedDevPtr.pitch,
+                                         extent.width, extent.height)) {
+    return hipErrorInvalidValue;
+  }
   return hipSuccess;
 }
 
 // ================================================================================================
+// A pitched fill may submit several kernels. With deferred submission the
+// API thread can already have returned when a later dispatch fails.
+class PitchedFillCommand final : public amd::FillMemoryCommand {
+ public:
+  PitchedFillCommand(hip::Stream& stream, amd::Memory& memory, int value, size_t elementSize,
+                     const amd::Coord3D& origin, const amd::Coord3D& region,
+                     const amd::Coord3D& surface, bool isAsync)
+      : FillMemoryCommand(stream, CL_COMMAND_FILL_BUFFER, {}, memory, &value, elementSize, origin,
+                          region, surface),
+        isAsync_(isAsync) {}
+
+  void submit(device::VirtualDevice& device) override {
+    FillMemoryCommand::submit(device);
+    // Packet capture checks the command status itself and discards partial packets.
+    if (isAsync_ && !getPktCapturingState() && status() < CL_COMPLETE) {
+      static_cast<hip::Stream*>(queue())->SetAsyncError(hipErrorIllegalState);
+    }
+  }
+
+ private:
+  const bool isAsync_;
+};
+
 hipError_t ihipMemset3DCommand(amd::Command*& command, hipPitchedPtr pitchedDevPtr,
                                amd::Memory* memory, size_t offset, int value, hipExtent extent,
-                               hip::Stream* stream, size_t elementSize = 1) {
-  auto sizeBytes = extent.width * extent.height * extent.depth;
-  if (pitchedDevPtr.pitch == extent.width) {
+                               hip::Stream* stream, size_t elementSize, bool isAsync) {
+  const size_t sizeBytes = extent.width * extent.height * extent.depth;
+  // Graph relaunches also rebuild commands here. Validate against the current allocation.
+  hipError_t status =
+      ihipMemset3D_validate(pitchedDevPtr, memory, offset, value, extent, sizeBytes);
+  if (status != hipSuccess) {
+    return status;
+  }
+  if (pitchedDevPtr.pitch == extent.width &&
+      (extent.depth == 1 || pitchedDevPtr.ysize == extent.height)) {
     return ihipMemsetCommand(command, memory, value, elementSize, static_cast<size_t>(sizeBytes),
                              stream, offset);
   }
-  // Workaround for cases when pitch > row until fill kernel will be updated to support pitch.
-  // Fall back to filling one row at a time.
+  // Preserve row padding and gaps between cropped slices with the pitched fill path.
   amd::Coord3D origin(offset);
   amd::Coord3D region(extent.width, extent.height, extent.depth);
   amd::Coord3D surface(pitchedDevPtr.pitch, pitchedDevPtr.xsize, pitchedDevPtr.ysize);
@@ -4444,9 +4531,8 @@ hipError_t ihipMemset3DCommand(amd::Command*& command, hipPitchedPtr pitchedDevP
                    pitchedDevPtr.pitch, 0)) {
     return hipErrorInvalidValue;
   }
-  command =
-      new amd::FillMemoryCommand(*stream, CL_COMMAND_FILL_BUFFER, amd::Command::EventWaitList{},
-                                 *memory->asBuffer(), &value, elementSize, origin, region, surface);
+  command = new PitchedFillCommand(*stream, *memory->asBuffer(), value, elementSize, origin, region,
+                                   surface, isAsync);
   if (command == nullptr) {
     return hipErrorOutOfMemory;
   }
@@ -4456,21 +4542,18 @@ hipError_t ihipMemset3DCommand(amd::Command*& command, hipPitchedPtr pitchedDevP
 
 hipError_t ihipMemset3D(hipPitchedPtr pitchedDevPtr, int value, hipExtent extent,
                         hipStream_t stream, bool isAsync = false, size_t elementSize = 1) {
-  auto sizeBytes = extent.width * extent.height * extent.depth;
-
-  if (sizeBytes == 0) {
-    // sizeBytes is zero hence returning early as nothing to be set
+  if (extent.width == 0 || extent.height == 0 || extent.depth == 0) {
     return hipSuccess;
   }
+  if (extent.width > SIZE_MAX / extent.height ||
+      extent.width * extent.height > SIZE_MAX / extent.depth) {
+    return hipErrorInvalidValue;
+  }
+  const size_t sizeBytes = extent.width * extent.height * extent.depth;
   size_t offset = 0;
   amd::Memory* memory = getMemoryObject(hip::getCurrentDevice(), pitchedDevPtr.ptr, offset, sizeBytes);
   if (memory == nullptr) {
     return hipErrorInvalidValue;
-  }
-  hipError_t status =
-      ihipMemset3D_validate(pitchedDevPtr, memory, offset, value, extent, sizeBytes);
-  if (status != hipSuccess) {
-    return status;
   }
   // This is required to comply with the spec
   // spec says hipMemset will be asynchronous when destination memory is device memory
@@ -4484,56 +4567,89 @@ hipError_t ihipMemset3D(hipPitchedPtr pitchedDevPtr, int value, hipExtent extent
   }
   hip::Stream* hip_stream = hip::getStream(stream);
   amd::Command* command = nullptr;
-  status = ihipMemset3DCommand(command, pitchedDevPtr, memory, offset, value, extent, hip_stream,
-                               elementSize);
+  hipError_t status = ihipMemset3DCommand(command, pitchedDevPtr, memory, offset, value, extent,
+                                          hip_stream, elementSize, isAsync);
   if (status != hipSuccess) {
     return status;
   }
   command->enqueue();
   if (!isAsync) {
     hip_stream->finish();
+    if (command->status() < CL_COMPLETE) {
+      status = hipErrorIllegalState;
+    }
   }
   command->release();
+  return status;
+}
+
+hipError_t ihipMemset2D_validate(void* dst, size_t pitch, size_t width, size_t height,
+                                 size_t elementSize, size_t& widthBytes) {
+  if (elementSize == 0 || width > SIZE_MAX / elementSize) {
+    return hipErrorInvalidValue;
+  }
+  widthBytes = width * elementSize;
+  if ((height != 0 && widthBytes > SIZE_MAX / height) || widthBytes > pitch ||
+      (height > 1 &&
+       (pitch % elementSize != 0 || reinterpret_cast<uintptr_t>(dst) % elementSize != 0))) {
+    return hipErrorInvalidValue;
+  }
   return hipSuccess;
 }
 
 hipError_t hipMemset2D_common(void* dst, size_t pitch, int value, size_t width, size_t height,
                               hipStream_t stream = nullptr, size_t elementSize = 1) {
   CHECK_STREAM_CAPTURING();
-  return ihipMemset3D({dst, pitch, width, height}, value, {width, height, 1}, stream, false,
-                      elementSize);
+  if (width == 0 || height == 0) {
+    return hipSuccess;
+  }
+  size_t widthBytes = 0;
+  hipError_t status = ihipMemset2D_validate(dst, pitch, width, height, elementSize, widthBytes);
+  if (status != hipSuccess) {
+    return status;
+  }
+  return ihipMemset3D({dst, pitch, widthBytes, height}, value, {widthBytes, height, 1}, stream,
+                      false, elementSize);
 }
 
 hipError_t hipMemset2D_spt(void* dst, size_t pitch, int value, size_t width, size_t height) {
   HIP_INIT_API(hipMemset2D, dst, pitch, value, width, height);
   hipStream_t stream = getPerThreadDefaultStream();
-  HIP_RETURN(hipMemset2D_common(dst, pitch, value, width, height, stream));
+  HIP_RETURN(hipMemset2D_common(dst, height == 1 ? width : pitch, value, width, height, stream));
 }
 
 hipError_t hipMemset2D(void* dst, size_t pitch, int value, size_t width, size_t height) {
   HIP_INIT_API(hipMemset2D, dst, pitch, value, width, height);
-  HIP_RETURN(hipMemset2D_common(dst, pitch, value, width, height));
+  HIP_RETURN(hipMemset2D_common(dst, height == 1 ? width : pitch, value, width, height));
 }
 
 hipError_t hipMemset2DAsync_common(void* dst, size_t pitch, int value, size_t width, size_t height,
                                    hipStream_t stream, size_t elementSize = 1) {
   CHECK_STREAM_DETACHED(stream);
-  STREAM_CAPTURE(hipMemset2DAsync, stream, dst, pitch, value, width, height);
-  return ihipMemset3D({dst, pitch, width, height}, value, {width, height, 1}, stream, true,
-                      elementSize);
+  STREAM_CAPTURE(hipMemset2DAsync, stream, dst, pitch, value, elementSize, width, height);
+  if (width == 0 || height == 0) {
+    return hipSuccess;
+  }
+  size_t widthBytes = 0;
+  hipError_t status = ihipMemset2D_validate(dst, pitch, width, height, elementSize, widthBytes);
+  if (status != hipSuccess) {
+    return status;
+  }
+  return ihipMemset3D({dst, pitch, widthBytes, height}, value, {widthBytes, height, 1}, stream,
+                      true, elementSize);
 }
 
 hipError_t hipMemset2DAsync(void* dst, size_t pitch, int value, size_t width, size_t height,
                             hipStream_t stream) {
   HIP_INIT_API(hipMemset2DAsync, dst, pitch, value, width, height, stream);
-  HIP_RETURN(hipMemset2DAsync_common(dst, pitch, value, width, height, stream));
+  HIP_RETURN(hipMemset2DAsync_common(dst, height == 1 ? width : pitch, value, width, height, stream));
 }
 
 hipError_t hipMemset2DAsync_spt(void* dst, size_t pitch, int value, size_t width, size_t height,
                                 hipStream_t stream) {
   HIP_INIT_API(hipMemset2DAsync, dst, pitch, value, width, height, stream);
   PER_THREAD_DEFAULT_STREAM(stream);
-  HIP_RETURN(hipMemset2DAsync_common(dst, pitch, value, width, height, stream));
+  HIP_RETURN(hipMemset2DAsync_common(dst, height == 1 ? width : pitch, value, width, height, stream));
 }
 
 hipError_t hipMemsetD2D8(hipDeviceptr_t dst, size_t dstPitch, unsigned char value, size_t width,
@@ -5270,6 +5386,9 @@ hipError_t hipArrayGetPlane(hipArray_t* pPlaneArray, hipArray_t hArray, unsigned
 
 hipError_t hipMemcpyParam2DAsync(const hip_Memcpy2D* pCopy, hipStream_t stream) {
   HIP_INIT_API(hipMemcpyParam2DAsync, pCopy);
+  if (pCopy == nullptr) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
   STREAM_CAPTURE(hipMemcpyParam2DAsync, stream, pCopy);
   HIP_RETURN(ihipMemcpyParam2D(pCopy, stream, true));
 }
@@ -5498,6 +5617,10 @@ hipError_t hipFreeHost(void* ptr) {
 
 hipError_t hipDrvMemcpy2DUnaligned(const hip_Memcpy2D* pCopy) {
   HIP_INIT_API(hipDrvMemcpy2DUnaligned, pCopy);
+
+  if (pCopy == nullptr) {
+    HIP_RETURN(hipErrorInvalidValue);
+  }
 
   HIP_MEMCPY3D desc = hip::getDrvMemcpy3DDesc(*pCopy);
 
