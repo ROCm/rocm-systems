@@ -59,9 +59,12 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - **`rdc_get_num_partition()` returns 1 for each GPU that RDC lists in a partition mode such as DPX or CPX**, so programs that add the partitions of every listed GPU, such as dynolog, no longer fail. `RDC_FI_GPU_PARTITION_COUNT` still reports how many partitions the GPU is split into.
   - With this `rdcd`, an `rdci` from ROCm 10.1 or 10.2 rejects `rdci dmon -i gS.P` for P above 0 and shows no partitions in `rdci discovery -i`.
 
+- **`rdc_instance_profile_get()` returns different errors for a resource type it cannot report**.
+  - A value that is not a resource type returns `RDC_ST_BAD_PARAMETER` instead of `RDC_ST_NOT_SUPPORTED`, and a type that the GPU's partition profile does not list returns `RDC_ST_NOT_SUPPORTED` instead of `RDC_ST_UNKNOWN_ERROR`.
+
 ### Resolved Issues
 
-- **`rdc_instance_profile_get()` reports a partition's DMA and JPEG engines**. It returned `RDC_ST_NOT_SUPPORTED` for `RDC_ACCELERATOR_DMA` and `RDC_ACCELERATOR_JPEG`. A value that is not a resource type now returns `RDC_ST_BAD_PARAMETER` (it returned `RDC_ST_NOT_SUPPORTED`), and a type that the GPU's profile does not list returns `RDC_ST_NOT_SUPPORTED` (a missing decoder row returned `RDC_ST_UNKNOWN_ERROR`).
+- **`rdc_instance_profile_get()` reports a partition's DMA and JPEG engines**. It returned `RDC_ST_NOT_SUPPORTED` for `RDC_ACCELERATOR_DMA` and `RDC_ACCELERATOR_JPEG`.
 
 - **`rdci diag` runs its Compute Queue and System memory checks on gfx11 and gfx12 GPUs**, such as the Radeon RX 7000 and 9000 series and the Radeon AI PRO R9700.
   - RDC shipped no GPU kernels for these GPUs, so both checks were skipped and `rdc_diagnostic_run()` and `rdc_test_case_run()` still returned `RDC_ST_OK`.
