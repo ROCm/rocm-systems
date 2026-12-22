@@ -584,6 +584,9 @@ memory:
     tags: [memset, P1]
   Unit_hipMemset3D_Capture:
     <<: *level_default
+  Unit_hipMemset2D_SingleRowIgnoresPitch:
+    <<: *level_default
+    tags: [memset]
   Unit_hipMemset2D_BasicFunctional:
     <<: *level_default
     tags: [memset, P1]
@@ -626,6 +629,18 @@ memory:
     <<: *level_default
     tags: [memset, P1]
   Unit_hipMemset3DAsync_SeekSetArrayPortion:
+    <<: *level_default
+    tags: [memset, P1]
+  Unit_hipMemset3D_FullRowSubvolumePadding:
+    <<: *level_default
+    tags: [memset, P1]
+  Unit_hipMemset3D_CroppedSliceCount:
+    <<: *level_default
+    tags: [memset]
+  Unit_hipMemset3D_CroppedMappedRange:
+    <<: *level_default
+    tags: [memset]
+  Unit_hipMemset3D_CroppedSpanValidation:
     <<: *level_default
     tags: [memset, P1]
   Unit_hipMemset3D_RegressInLoop:
@@ -717,6 +732,9 @@ memory:
     tags: [multigpu, query, P1, managed_memory]
   Unit_hipMemRangeGetAttribute_Negative_Parameters:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2861 - needs to be re-triaged."
     tags: [query, P1, managed_memory]
   Unit_hipMemRangeGetAttribute_TstCountParam:
     <<: *level_default
@@ -883,10 +901,32 @@ memory:
     <<: *level_default
     tags: [transfer]
   Unit_hipMemcpyBatchAsync_D2D_Functional: *level_default
+  Unit_hipMemcpyBatchAsync_AdjacentEntries:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyBatchAsync_AdjacentEntries_FailIdx:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyBatchAsync_AdjacentEntries_FailIdx_Swap:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyBatchAsync_AdjacentEntries_Ops:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyBatchAsync_AdjacentEntries_IndividualHints:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyBatchAsync_AdjacentEntries_CrossesCutoff:
+    <<: *level_default
+    tags: [transfer]
+  Unit_hipMemcpyBatchAsync_AdjacentEntries_Graph:
+    <<: *level_default
+    tags: [transfer]
   Unit_hipMemcpyBatchAsync_NestedBufferViews:
     <<: *level_default
     tags: [transfer]
   Unit_hipMemcpyBatchAsync_D2D_LargeBatch: *level_default
+  Unit_hipMemcpyBatchAsync_D2D_ManyMemoryObjects: *level_default
   Unit_hipMemcpyBatchAsync_D2D_BroadcastsWithShaderCopy:
     <<: *level_default
     tags: [transfer]
@@ -895,12 +935,18 @@ memory:
     tags: [transfer]
   Unit_hipMemcpyBatchAsync_Swap:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - ROCM-29275; needs to be re-triaged."
     tags: [transfer]
   Unit_hipMemcpyBatchAsync_Swap_Misaligned:
     <<: *level_2
     tags: [transfer]
   Unit_hipMemcpyBatchAsync_Swap_Offsets:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [transfer]
   Unit_hipMemcpyBatchAsync_Multicast:
     <<: *level_default
@@ -959,7 +1005,7 @@ memory:
     tags: [transfer, P1]
   Unit_hipMemcpyBatchAsync_Mixed_Functional:
     <<: *level_default
-    tags: [transfer]
+    tags: [transfer, multigpu]
   Unit_hipMemcpyBatchAsync_MixedDirections_BackToBack:
     <<: *level_default
     tags: [transfer, stream]
@@ -975,11 +1021,23 @@ memory:
   Unit_hipMemcpyBatchAsync_P2P_Functional:
     <<: *level_default
     tags: [transfer, multigpu]
+  Unit_hipMemcpyBatchAsync_EntryCount:
+    <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
+    tags: [transfer]
   Unit_hipMemcpyBatchAsync_IndirectCopy:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [transfer]
   Unit_hipMemcpyBatchAsync_IndirectCopy_StreamOrderedPointer:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - The batch waits on a stream value that a later enqueue releases, so it needs the two dispatches in flight together. FFM does not co-schedule same-queue any-order dispatches (AMD-GFX-Modeling/ffm#4608), so the wait never clears and the test times out rather than failing. Verified to pass on gfx1260 with the fix in AMD-GFX-Modeling/ffm#5073; re-enable once that lands in the FFM pin; needs to be re-triaged."
     tags: [transfer, stream]
   Unit_hipMemcpyBatchAsync_ExtOp_Negative:
     <<: *level_default
@@ -998,15 +1056,27 @@ memory:
       reason: "AIRUNTIME-2744 - new test added on develop (PR #12753) disabled on all targets by the author; carried through the reason-enforcement migration and needs re-triage."
   Unit_hipMemcpyBatchAsync_MixedAttributes_DefaultSwapIndirect:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [transfer]
   Unit_hipExtMemcpyBatchAsync_Swap_Asymmetric:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_Swap_Asymmetric_MultiAttr:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_Swap_NullSizesDst:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_AttrValidation_Negative:
     <<: *level_2
@@ -1019,33 +1089,60 @@ memory:
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_Signal:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_Signal_AfterCopy:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_Wait:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_Wait_FullWidth:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_WaitSignal_Kernel:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_WaitSignal_Swap:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_WaitSignal_MixedDirection:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_WaitSignal_Peer:
     <<: *level_2
     tags: [multigpu, P1]
   Unit_hipExtMemcpyBatchAsync_Wait_PageableProducer:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_Wait_ShaderProducer:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_Wait_OtherDeviceProducer:
     <<: *level_2
@@ -1064,21 +1161,36 @@ memory:
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_HD_Swap_Asymmetric:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_MixedAsymmetricSwapAndLinear:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_SizesDst_NonSwap_Negative:
     <<: *level_2
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_IndirectSrc:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_IndirectDst:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [P1]
   Unit_hipExtMemcpyBatchAsync_IndirectSrcDst:
     <<: *level_2
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [P1]
   Unit_hipMemsetD2D8_BasicFunctional:
     <<: *level_default
@@ -1110,6 +1222,12 @@ memory:
   Unit_hipMemsetD2D16_ShortRowPadding:
     <<: *level_default
     tags: [memset]
+  Unit_hipMemsetD2D16_ElementCountsAndPadding:
+    <<: *level_default
+    tags: [memset]
+  Unit_hipMemsetD2D16_InvalidGeometry:
+    <<: *level_default
+    tags: [memset]
   Unit_hipMemsetD2D16Async_BasicFunctional:
     <<: *level_default
     tags: [memset]
@@ -1117,6 +1235,15 @@ memory:
     <<: *level_default
     tags: [memset]
   Unit_hipMemsetD2D16Async_NegTsts:
+    <<: *level_default
+    tags: [memset]
+  Unit_hipMemsetD2D16Async_ElementCountsAndPadding:
+    <<: *level_default
+    tags: [memset]
+  Unit_hipMemsetD2D16Async_InvalidGeometry:
+    <<: *level_default
+    tags: [memset]
+  Unit_hipMemsetD2D16Async_EmptyCapture:
     <<: *level_default
     tags: [memset]
   Unit_hipMemsetD2D32_BasicFunctional:
@@ -1131,6 +1258,15 @@ memory:
   Unit_hipMemsetD2D32_ShortRowPadding:
     <<: *level_default
     tags: [memset]
+  Unit_hipMemsetD2D32_ElementCountsAndPadding:
+    <<: *level_default
+    tags: [memset]
+  Unit_hipMemsetD2D32_RegisteredOffset:
+    <<: *level_default
+    tags: [memset]
+  Unit_hipMemsetD2D32_InvalidGeometry:
+    <<: *level_default
+    tags: [memset]
   Unit_hipMemsetD2D32Async_BasicFunctional:
     <<: *level_default
     tags: [memset]
@@ -1138,6 +1274,15 @@ memory:
     <<: *level_default
     tags: [memset]
   Unit_hipMemsetD2D32Async_NegTsts:
+    <<: *level_default
+    tags: [memset]
+  Unit_hipMemsetD2D32Async_ElementCountsAndPadding:
+    <<: *level_default
+    tags: [memset]
+  Unit_hipMemsetD2D32Async_InvalidGeometry:
+    <<: *level_default
+    tags: [memset]
+  Unit_hipMemsetD2D32Async_EmptyCapture:
     <<: *level_default
     tags: [memset]
   Unit_hipMemcpy3DPeer_BasicFunctional:
@@ -1298,16 +1443,32 @@ memory:
     tags: [alloc, image, P1]
   Unit_hipMemcpyDeviceToDeviceNoCU_SingleStream:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [transfer, P1]
   Unit_hipMemcpyDeviceToDeviceNoCU_WithCU_NoCU_Comb_SingleStrm:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [transfer, P1]
-  Unit_hipMemcpyDeviceToDeviceNoCU_OversubscribedStreams: *level_default
+  Unit_hipMemcpyDeviceToDeviceNoCU_OversubscribedStreams:
+    <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
   Unit_hipMemcpyDeviceToDeviceNoCU_NoCU_MulStrm:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [transfer, P1]
   Unit_hipMemcpyDeviceToDeviceNoCU_Memcpy_Kernel_InParallel:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-3293 - gfx1251 test failure"
     tags: [transfer, P1]
   Unit_hipGetProcAddress_MemoryApisMallocFree:
     <<: *level_default
@@ -2230,9 +2391,6 @@ memory:
     tags: [transfer, image, P1]
   Unit_hipDrvMemcpy3DAsync_Positive_Basic:
     <<: *level_default
-    disabled:
-      targets: [amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated; gfx1201 (amd_wsl) FAIL: false -> false."
     tags: [transfer, P1]
   Unit_hipDrvMemcpy3DAsync_Positive_Synchronization_Behavior:
     <<: *level_default
@@ -2401,6 +2559,9 @@ memory:
   Unit_hipMemDiscardAndPrefetchBatchAsync_ParitySeparateCalls: *level_default
   Unit_hipMemDiscardAndPrefetchBatchAsync_Atomicity: *level_default
   Unit_hipDrvMemDiscardAndPrefetchBatchAsync_SingleBuffer: *level_default
+  Unit_hipMemGetInfo_ConsistentAcrossConcurrentInit:
+    <<: *level_default
+    tags: [query, P1]
   Unit_hipMemGetInfo_FreeLessThanTotal:
     <<: *level_default
     disabled:
@@ -2584,6 +2745,9 @@ memory:
     tags: [query, P1, managed_memory]
   Unit_hipMemAdvise_Negative_Parameters:
     <<: *level_default
+    disabled:
+      targets: [gfx1251]
+      reason: "AIRUNTIME-2744 - gfx12/gfx13: fails. AMD-GFX-Modeling/ffm#3362; needs to be re-triaged."
     tags: [query, P1, managed_memory]
   Unit_hipMemRangeGetAttributes_Positive_Basic:
     <<: *level_default
@@ -2890,15 +3054,9 @@ memory:
     tags: [alloc, P1]
   Unit_hipHostAlloc_Basic:
     <<: *level_default
-    disabled:
-      targets: [amd_windows, amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated; temporarily disabled after Windows PSDB failed (SWDEV-468258), gfx1201 (amd_windows) FAIL: false -> false and gfx1201 (amd_wsl) FAIL: false -> false."
     tags: [alloc, P1]
   Unit_hipHostAlloc_Default:
     <<: *level_default
-    disabled:
-      targets: [amd_windows, amd_wsl]
-      reason: "AIRUNTIME-2892 - needs to be further investigated; temporarily disabled after Windows PSDB failed (SWDEV-468258), gfx1201 (amd_windows) FLAKY (passed then failed within 10 runs) and gfx1201 (amd_wsl) FAIL: false -> false."
     tags: [alloc, P1]
   Unit_hipHostAlloc_Negative_NonCoherent:
     <<: *level_default

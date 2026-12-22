@@ -218,6 +218,43 @@ TEST_P(Gfx11MemoryTest, DsReadsStopAtTheWindowInsideTheReservedKiB) {
   }
 }
 
+TEST_P(Gfx11MemoryTest, DenseDsLoadsCheckBothAddressesAtTheWindowEnd) {
+  const auto dual = rdna3::build_ds(rdna3::kDsLoad2addrB32Ds, {.offset1 = 1, .addr = 2});
+  const auto single = rdna3::build_ds(rdna3::kDsLoadB32Ds, {.addr = 2});
+  for (unsigned width : {32u, 64u}) {
+    SCOPED_TRACE(width);
+    wf_->halt();
+    wf_ = cu_->dispatch_wf(0, 0, 106, 32, width);
+    ASSERT_NE(wf_, nullptr);
+    wf_->set_exec(UINT64_MAX);
+    wf_->set_lds_base(1024);
+    wf_->set_lds_size(512);
+    wf_->lds().write32(wf_->lds_base() + 504, 17);
+    wf_->lds().write32(wf_->lds_base() + 508, 19);
+    for (unsigned lane = 0; lane < width; ++lane) {
+      write_vector(2, 504, lane);
+    }
+    issue(dual[0], dual[1]);
+    EXPECT_EQ(read_vector(0, width - 1), 17u);
+    EXPECT_EQ(read_vector(1, width - 1), 19u);
+
+    // An invalid second address suppresses both results for that lane alone.
+    write_vector(2, 508, width - 1);
+    issue(dual[0], dual[1]);
+    EXPECT_EQ(read_vector(0, width - 1), 0u);
+    EXPECT_EQ(read_vector(1, width - 1), 0u);
+    EXPECT_EQ(read_vector(0, width - 2), 17u);
+    EXPECT_EQ(read_vector(1, width - 2), 19u);
+
+    issue(single[0], single[1]);
+    EXPECT_EQ(read_vector(0, width - 1), 19u);
+    write_vector(2, 512, 0);
+    issue(single[0], single[1]);
+    EXPECT_EQ(read_vector(0, 0), 0u);
+    EXPECT_EQ(read_vector(0, width - 1), 19u);
+  }
+}
+
 TEST_F(Rdna35MemoryTest, GuardLdsAllocationAndReturningAtomicDestinations) {
   wf_->lds().write32(2048, 41);
   write_vector(2, 1024);

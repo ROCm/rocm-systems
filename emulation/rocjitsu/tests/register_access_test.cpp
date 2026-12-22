@@ -21,6 +21,7 @@
 #include "compute_unit_test_util.h"
 #include "rocjitsu/code/rj_code.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna3/sgpr_layout.h"
+#include "rocjitsu/isa/arch/amdgpu/cdna5/addr_calc.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/operand.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/builders.h"
@@ -243,6 +244,49 @@ struct Fixture {
   uint32_t vgpr_base() const { return wf->vgpr_alloc().base; }
 };
 
+TEST(RegisterAccessTest, Gfx1250VbufferSingleAddressRegisterWithAndWithoutObservation) {
+  Fixture fx(IsaFamily::Cdna5);
+  ASSERT_NE(fx.wf, nullptr);
+  fx.wf->set_exec(5);
+  fx.cu->write_sgpr(fx.sgpr_base(), 0x1000);
+  fx.cu->write_sgpr(fx.sgpr_base() + 1, 0);
+  fx.cu->write_sgpr(fx.sgpr_base() + 2, 1);        // 128 bytes.
+  fx.cu->write_sgpr(fx.sgpr_base() + 3, 4u << 12); // Four-byte stride.
+  fx.cu->write_vgpr(fx.vgpr_base() + 1, 0, 8);
+  fx.cu->write_vgpr(fx.vgpr_base() + 1, 2, 128);
+  cdna5::VbufferMachineInst inst{};
+  inst.soffset = cdna5::OPR_SREG_NULL;
+  inst.vaddr = 1;
+  for (bool indexed : {false, true}) {
+    inst.idxen = indexed;
+    inst.offen = !indexed;
+    for (bool observed : {false, true}) {
+      fx.cu->set_plugin_group(observed ? fx.plugin_group : nullptr);
+      fx.plugin->reads.clear();
+      fx.plugin->sgpr_reads.clear();
+      VectorMemState data(GLOBAL_MEM);
+      data.elem_size = 4;
+      data.num_elems = 1;
+      data.per_lane_addr[1] = 0xbeef;
+      cdna5::mubuf_calculate_addresses(inst, *fx.wf, data);
+      EXPECT_EQ(data.lane_mask, 1u);
+      EXPECT_EQ(data.per_lane_addr[0], indexed ? 0x1020u : 0x1008u);
+      EXPECT_EQ(data.per_lane_addr[1], 0xbeefu);
+      EXPECT_EQ(data.per_lane_addr[2], 0u);
+      if (observed) {
+        ASSERT_EQ(fx.plugin->reads.size(), 1u);
+        EXPECT_EQ(fx.plugin->reads.front().physical_reg, fx.vgpr_base() + 1);
+        EXPECT_EQ(fx.plugin->reads.front().lane_mask, 5u);
+        EXPECT_EQ(fx.plugin->reads.front().byte_mask, 0xfu);
+        ASSERT_EQ(fx.plugin->sgpr_reads.size(), 4u);
+        for (uint32_t word = 0; word < 4; ++word) {
+          EXPECT_EQ(fx.plugin->sgpr_reads[word], fx.sgpr_base() + word);
+        }
+      }
+    }
+  }
+}
+
 TEST(RegisterAccessTest, Rdna4VbufferObservesDescriptorWordsInOrder) {
   Fixture fx(IsaFamily::Rdna4);
   ASSERT_NE(fx.wf, nullptr);
@@ -276,6 +320,21 @@ TEST(RegisterAccessTest, Rdna4VbufferObservesDescriptorWordsInOrder) {
   }
 }
 
+// Keep the checks common while each action exercises its concrete operand overload.
+void expect_rejected_access(Fixture &fx, InstructionExecutionError expected,
+                            std::size_t reads_before, std::size_t scalar_reads_before,
+                            uint32_t sentinel) {
+  EXPECT_EQ(fx.wf->instruction_execution_error(), expected);
+  EXPECT_EQ(fx.plugin->reads.size(), reads_before);
+  EXPECT_EQ(fx.plugin->scalar_reads.size(), scalar_reads_before);
+  EXPECT_TRUE(fx.plugin->writes.empty());
+  EXPECT_TRUE(fx.plugin->scalar_writes.empty());
+  // Readback is observed too, so check access events before verifying storage.
+  EXPECT_EQ(fx.cu->read_vgpr(fx.vgpr_base(), 0), sentinel);
+  EXPECT_EQ(fx.cu->read_vgpr(fx.vgpr_base(), 1), sentinel);
+  EXPECT_EQ(fx.cu->read_sgpr(fx.sgpr_base()), sentinel);
+}
+
 template <typename OperandT>
 void check_derived_operand_rejections(Fixture &fx, const IsaExecutionBackend &backend) {
   using Kind = decltype(std::declval<OperandT>().opr_type_);
@@ -290,15 +349,7 @@ void check_derived_operand_rejections(Fixture &fx, const IsaExecutionBackend &ba
     const std::size_t reads_before = fx.plugin->reads.size();
     const std::size_t scalar_reads_before = fx.plugin->scalar_reads.size();
     action();
-    EXPECT_EQ(fx.wf->instruction_execution_error(), expected);
-    EXPECT_EQ(fx.plugin->reads.size(), reads_before);
-    EXPECT_EQ(fx.plugin->scalar_reads.size(), scalar_reads_before);
-    EXPECT_TRUE(fx.plugin->writes.empty());
-    EXPECT_TRUE(fx.plugin->scalar_writes.empty());
-    // Readback is observed too, so check access events before verifying storage.
-    EXPECT_EQ(fx.cu->read_vgpr(fx.vgpr_base(), 0), sentinel);
-    EXPECT_EQ(fx.cu->read_vgpr(fx.vgpr_base(), 1), sentinel);
-    EXPECT_EQ(fx.cu->read_sgpr(fx.sgpr_base()), sentinel);
+    expect_rejected_access(fx, expected, reads_before, scalar_reads_before, sentinel);
   };
   {
     ScopedIsaExecutionBackend model_scope(nullptr);
@@ -1792,7 +1843,7 @@ TEST(RegisterAccessTest, CdnaValuDiscardFollowsTheBankForEveryDestinationRegiste
   }
 }
 
-TEST(RegisterAccessTest, RdnaValuDiscardAtIssueDependsOnTargetAndAllocation) {
+TEST(RegisterAccessTest, RdnaValuDiscardAtIssueUsesTheWaveAllocation) {
   for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2, IsaFamily::Rdna3, IsaFamily::Rdna3_5,
                     IsaFamily::Rdna4}) {
     SCOPED_TRACE(arch);
@@ -1800,13 +1851,11 @@ TEST(RegisterAccessTest, RdnaValuDiscardAtIssueDependsOnTargetAndAllocation) {
     ASSERT_NE(fx.wf, nullptr);
     auto decoder = Decoder::create(arch);
     ASSERT_NE(decoder, nullptr);
-    const bool checks =
-        arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2 || arch == IsaFamily::Rdna3_5;
     for (uint32_t reg : {7u, 8u}) {
       const uint32_t mov[] = {0x7e000300u | (reg << 17), 0}; // v_mov_b32 vREG, v0
       auto decoded = decoder->decode(mov);
       ASSERT_TRUE(decoded.succeeded());
-      EXPECT_EQ(fx.wf->discards_valu_result(*decoded.value()), checks && reg >= 8);
+      EXPECT_EQ(fx.wf->discards_valu_result(*decoded.value()), reg >= 8);
     }
   }
 }
@@ -2776,7 +2825,7 @@ TEST(RegisterAccessTest, PrivateStoragePartialAliasKeepsLaneOrder) {
   for (int i = 0; i < 64; ++i) {
     words[i] = i + 1;
   }
-  amdgpu::VgprStorage storage(words, 64, false, rj_cpu_init_flags(nullptr));
+  amdgpu::VgprStorage storage(words, 64, false, rj_internal_cpu_init_flags(nullptr));
   storage.store_chunk(1, 63, words, (uint64_t{1} << 62) - 1);
   for (int i = 0; i < 63; ++i) {
     EXPECT_EQ(words[i], 1U);
@@ -2786,7 +2835,7 @@ TEST(RegisterAccessTest, PrivateStoragePartialAliasKeepsLaneOrder) {
 
 // Shared VGPR halves mirror whole words, including bytes preserved by a partial write.
 TEST(RegisterAccessTest, SharedStorageWindowMatchesOrderedLaneWrites) {
-  const uint64_t cpu = rj_cpu_init_flags(nullptr);
+  const uint64_t cpu = rj_internal_cpu_init_flags(nullptr);
   for (uint32_t lane_base : {0U, 7U, 31U, 32U, 47U}) {
     for (uint32_t count : {1U, 3U, 17U, 64U - lane_base}) {
       if (count > 64 - lane_base) {

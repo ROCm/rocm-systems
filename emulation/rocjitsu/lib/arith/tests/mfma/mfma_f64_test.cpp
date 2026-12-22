@@ -14,7 +14,7 @@
 
 namespace {
 using namespace rocjitsu::arith::test;
-using Entry = decltype(&rj_arith_v_mfma_f64_16x16x4_f64_w64);
+using Entry = decltype(&rj_internal_arith_v_mfma_f64_16x16x4_f64_w64);
 
 // Exercise each supported CPU level and semantics using one deterministic register bank.
 template <int M, int Batch> void arithmetic(Entry entry) {
@@ -75,13 +75,13 @@ template <int M, int Batch> void arithmetic(Entry entry) {
             d[reg] = storage[aliasing_offset + reg].data();
           }
           int status = entry(cpu | semantics, controls, d, a, b, c);
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-            ASSERT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+          if (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+              semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            ASSERT_EQ(status, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             EXPECT_EQ(storage, input);
             continue;
           }
-          ASSERT_EQ(status, RJ_ARITH_SUCCESS);
+          ASSERT_EQ(status, RJ_INTERNAL_ARITH_SUCCESS);
           for (int reg = 0; reg < Outputs; reg += 2) {
             for (int lane = 0; lane < 64; ++lane) {
               double actual = std::bit_cast<double>(uint64_t(d[reg][lane]) |
@@ -101,12 +101,16 @@ template <int M, int Batch> void arithmetic(Entry entry) {
       }
     }
   }
-  EXPECT_EQ(entry(RJ_ARITH_SEMANTICS_LOOSE, 1ULL << 3, nullptr, nullptr, nullptr, nullptr),
-            RJ_ARITH_ERROR_INVALID_FLAGS);
+  EXPECT_EQ(entry(RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 1ULL << 3, nullptr, nullptr, nullptr, nullptr),
+            RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
 }
 // Fused cancellation must survive both intermediate overflow and product rounding.
-TEST(MfmaF64, mfma_f64_16x16x4_f64_w64) { arithmetic<16, 1>(rj_arith_v_mfma_f64_16x16x4_f64_w64); }
-TEST(MfmaF64, mfma_f64_4x4x4_4b_f64_w64) { arithmetic<4, 4>(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64); }
+TEST(MfmaF64, mfma_f64_16x16x4_f64_w64) {
+  arithmetic<16, 1>(rj_internal_arith_v_mfma_f64_16x16x4_f64_w64);
+}
+TEST(MfmaF64, mfma_f64_4x4x4_4b_f64_w64) {
+  arithmetic<4, 4>(rj_internal_arith_v_mfma_f64_4x4x4_4b_f64_w64);
+}
 
 TEST(MfmaF64, Gfx950ExactControlsAndGuards) {
   const auto levels = supported_cpu_levels();
@@ -137,23 +141,25 @@ TEST(MfmaF64, Gfx950ExactControlsAndGuards) {
       for (int r = 0; r < 8; ++r) {
         std::fill_n(storage[12 + r], 64, 0xdeadbeefU);
       }
-      const int st16 = rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(cpu | sem, 1ULL << 3, d, a, b, c);
-      if (sem == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-        ASSERT_EQ(st16, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+      const int st16 =
+          rj_internal_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(cpu | sem, 1ULL << 3, d, a, b, c);
+      if (sem == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+        ASSERT_EQ(st16, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         EXPECT_EQ(storage[12][0], 0xdeadbeefU);
       } else {
-        ASSERT_EQ(st16, RJ_ARITH_SUCCESS);
+        ASSERT_EQ(st16, RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(std::bit_cast<double>(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32)), -29.0);
       }
       for (int r = 0; r < 2; ++r) {
         std::fill_n(storage[12 + r], 64, 0xdeadbeefU);
       }
-      const int st4 = rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(cpu | sem, 4ULL << 3, d, a, b, c);
-      if (sem == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-        ASSERT_EQ(st4, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+      const int st4 =
+          rj_internal_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(cpu | sem, 4ULL << 3, d, a, b, c);
+      if (sem == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+        ASSERT_EQ(st4, RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         EXPECT_EQ(storage[12][0], 0xdeadbeefU);
       } else {
-        ASSERT_EQ(st4, RJ_ARITH_SUCCESS);
+        ASSERT_EQ(st4, RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(std::bit_cast<double>(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32)), 29.0);
       }
     }
@@ -165,21 +171,24 @@ TEST(MfmaF64, Gfx950ExactControlsAndGuards) {
          {std::pair{7ULL, 29.0}, std::pair{1ULL, -29.0}, std::pair{1ULL | (1ULL << 3), 19.0},
           std::pair{5ULL << 3, -19.0}, std::pair{1ULL | (4ULL << 3), -19.0},
           std::pair{7ULL | (7ULL << 3), 19.0}}) {
-      for (uint64_t sem :
-           {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+      for (uint64_t sem : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                           RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
         storage[12][0] = 0xdeadbeefU;
-        ASSERT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(cpu | sem, controls, d, a, b, c),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(
+            rj_internal_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(cpu | sem, controls, d, a, b, c),
+            RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(std::bit_cast<double>(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32)), expected);
         storage[12][0] = 0xdeadbeefU;
-        ASSERT_EQ(rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(cpu | sem, controls, d, a, b, c),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(
+            rj_internal_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(cpu | sem, controls, d, a, b, c),
+            RJ_INTERNAL_ARITH_SUCCESS);
         EXPECT_EQ(std::bit_cast<double>(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32)), expected);
       }
     }
-    EXPECT_EQ(rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(cpu | RJ_ARITH_SEMANTICS_LOOSE, 1ULL << 6,
-                                                         nullptr, nullptr, nullptr, nullptr),
-              RJ_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(
+        rj_internal_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(
+            cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, 1ULL << 6, nullptr, nullptr, nullptr, nullptr),
+        RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS);
   }
   // MI350X wave2_3f capture row (v_mfma_f64_4x4x4_4b_f64 wave 1 lane 0):
   // cbsz=0 -> 0xc02f5485490e821b, cbsz=1 (|A|) -> 0x40268d6532f05171, cbsz=4 (|C|) ->
@@ -201,9 +210,9 @@ TEST(MfmaF64, Gfx950ExactControlsAndGuards) {
   for (const auto &[cbsz, expected] :
        {std::pair{0ULL, 0xc02f5485490e821bULL}, std::pair{1ULL, 0x40268d6532f05171ULL},
         std::pair{4ULL, 0xc020cea71cc4b49cULL}}) {
-    ASSERT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                                          cbsz << 3, d, a, b, c),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(
+                  RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, cbsz << 3, d, a, b, c),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32), expected);
   }
   // 0 * Inf overrides qNaN(C) -> 0xfff8000000000000 in mode 2; mode 3 rejects both shapes
@@ -216,37 +225,39 @@ TEST(MfmaF64, Gfx950ExactControlsAndGuards) {
   for (int r = 0; r < 8; ++r) {
     std::fill_n(storage[12 + r], 64, 0xdeadbeefU);
   }
-  EXPECT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(
-                RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, d, a, b, c),
-            RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+  EXPECT_EQ(rj_internal_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(
+                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, d, a, b, c),
+            RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
   EXPECT_EQ(storage[12][0], 0xdeadbeefU);
   EXPECT_EQ(storage[13][0], 0xdeadbeefU);
-  EXPECT_EQ(rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(
-                RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, d, a, b, c),
-            RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+  EXPECT_EQ(rj_internal_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(
+                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, d, a, b, c),
+            RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
   EXPECT_EQ(storage[12][0], 0xdeadbeefU);
-  ASSERT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, d,
-                                                        a, b, c),
-            RJ_ARITH_SUCCESS);
+  ASSERT_EQ(rj_internal_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(
+                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, d, a, b, c),
+            RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32), 0xfff8000000000000ULL);
   // Also with blgp=1 (-0 * Inf) in mode 1 and mode 2, both shapes. MI350X probe
   // v_mfma_f64_4x4x4_4b_f64 cbsz=2 blgp=3 or blgp=5, lane 19: a -0 * -Inf term (NEG A applied)
   // with C = -qNaN(0x456) returns 0xfff8000000000000; a loose fallback returns qNaN(C).
-  for (uint64_t sem :
-       {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+  for (uint64_t sem : {RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                       RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
     storage[12][0] = storage[13][0] = 0xdeadbeefU;
-    ASSERT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(sem, 1, d, a, b, c), RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(sem, 1, d, a, b, c),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32), 0xfff8000000000000ULL) << sem;
     storage[12][0] = storage[13][0] = 0xdeadbeefU;
-    ASSERT_EQ(rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(sem, 1, d, a, b, c), RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(sem, 1, d, a, b, c),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32), 0xfff8000000000000ULL) << sem;
   }
   for (int lane = 0; lane < 64; ++lane) {
     set(0, lane, 0x7ff0000000000055ULL);
   }
-  ASSERT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, d,
-                                                        a, b, c),
-            RJ_ARITH_SUCCESS);
+  ASSERT_EQ(rj_internal_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(
+                RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, d, a, b, c),
+            RJ_INTERNAL_ARITH_SUCCESS);
   EXPECT_EQ(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32), 0x7ff8000000000055ULL);
   // The NaN result keeps the sign of the modified A. MI350X with A = -qNaN(0x123), B = 1,
   // C = -sNaN: cbsz=1 (|A|) -> 0x7ff8000000000123, cbsz=1 blgp=1 (-|A|) -> 0xfff8000000000123.
@@ -257,9 +268,9 @@ TEST(MfmaF64, Gfx950ExactControlsAndGuards) {
   }
   for (const auto &[controls, expected] : {std::pair{1ULL << 3, 0x7ff8000000000123ULL},
                                            std::pair{1ULL | (1ULL << 3), 0xfff8000000000123ULL}}) {
-    ASSERT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
-                                                          controls, d, a, b, c),
-              RJ_ARITH_SUCCESS);
+    ASSERT_EQ(rj_internal_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(
+                  RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT, controls, d, a, b, c),
+              RJ_INTERNAL_ARITH_SUCCESS);
     EXPECT_EQ(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32), expected);
   }
 }
@@ -280,9 +291,9 @@ TEST(MfmaF64, LooseAbsoluteSourcesAndAliasing) {
           c[reg] = storage[4 + reg];
           d[reg] = storage[(alias ? 0 : 12) + reg];
         }
-        ASSERT_EQ(rj_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(cpu | RJ_ARITH_SEMANTICS_LOOSE,
-                                                             controls, d, a, b, c),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(rj_internal_arith_v_mfma_f64_16x16x4_f64_w64_gfx950(
+                      cpu | RJ_INTERNAL_ARITH_SEMANTICS_LOOSE, controls, d, a, b, c),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         // |A| * -B + C gives 3; A * B + |C| gives 5 after four products.
         for (int reg = 0; reg < 8; ++reg) {
           for (int lane = 0; lane < 64; ++lane) {

@@ -19,7 +19,7 @@ on:
         type: string
         default: ''
       test_scope:
-        description: 'Test scope: smoke (22 curated tests) or all'
+        description: 'Test scope: smoke (the nightly subset) or all (the weekly full run)'
         type: string
         default: 'smoke'
       test_suites:
@@ -98,7 +98,7 @@ jobs:
         with:
           repository: "ROCm/TheRock"
           path: "TheRock"
-          ref: c7e0fada2a4b95f06b5a17f6b0f418e9168af53d # 2026-12-08
+          ref: 2ed001aabe87ef513d93a8ac078be23eb5bc6a77 # 2026-12-18
 
       - name: Install python deps
         run: |

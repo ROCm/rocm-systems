@@ -44,16 +44,16 @@ __m512 scale_omod(__m512 value, uint32_t instruction_flags, unsigned rounding) {
 template <Binary Op>
 void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d,
          const uint32_t *a, const uint32_t *b) {
-  auto ka = _mm512_set1_epi32(instruction_flags & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1);
-  auto kb = _mm512_set1_epi32(instruction_flags & RJ_ARITH_ALU_ABS_B ? INT32_MAX : -1);
-  auto na = _mm512_set1_epi32(instruction_flags & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0);
-  auto nb = _mm512_set1_epi32(instruction_flags & RJ_ARITH_ALU_NEG_B ? INT32_MIN : 0);
+  auto ka = _mm512_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT32_MAX : -1);
+  auto kb = _mm512_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_ALU_ABS_B ? INT32_MAX : -1);
+  auto na = _mm512_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0);
+  auto nb = _mm512_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_ALU_NEG_B ? INT32_MIN : 0);
   for (int lane = 0; lane < 32; lane += 16) {
     auto x = _mm512_castsi512_ps(
         _mm512_xor_si512(_mm512_and_si512(_mm512_loadu_si512(a + lane), ka), na));
     auto y = _mm512_castsi512_ps(
         _mm512_xor_si512(_mm512_and_si512(_mm512_loadu_si512(b + lane), kb), nb));
-    if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       x = flush_denorm_f32(x);
       y = flush_denorm_f32(y);
     }
@@ -72,14 +72,14 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
         value = _mm512_mask_mov_ps(value, has_zero, _mm512_setzero_ps());
       }
     }
-    if (instruction_flags & RJ_ARITH_ALU_OMOD_MASK) {
-      value =
-          scale_omod(value, instruction_flags, unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24));
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_OMOD_MASK) {
+      value = scale_omod(value, instruction_flags,
+                         unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24));
     }
-    if (instruction_flags & RJ_ARITH_ALU_CLAMP) {
-      value = clamp_f32(value, flags & RJ_ARITH_FP_DX10_CLAMP_OFF);
+    if (instruction_flags & RJ_INTERNAL_ARITH_ALU_CLAMP) {
+      value = clamp_f32(value, flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
     }
-    if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+    if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
       value = flush_denorm_f32(value);
     }
     _mm512_mask_storeu_epi32(d + lane, __mmask16(exec_mask >> lane), _mm512_castps_si512(value));

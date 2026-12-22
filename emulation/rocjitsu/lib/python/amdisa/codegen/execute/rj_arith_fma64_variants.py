@@ -30,12 +30,12 @@ def gen_fma64_variants(ctx: ExecuteContext) -> str | None:
     modifiers = '0'
     if ctx.is_vop3:
         lines = [
-            '  const uint64_t modifiers = ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |',
-            '      ((inst_.abs & 2) ? RJ_ARITH_ALU_ABS_B : 0u) |',
-            '      ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |',
-            '      ((inst_.neg & 2) ? RJ_ARITH_ALU_NEG_B : 0u) |',
-            '      (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) |',
-            '      (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);',
+            '  const uint64_t modifiers = ((inst_.abs & 1) ? RJ_INTERNAL_ARITH_ALU_ABS_A : 0u) |',
+            '      ((inst_.abs & 2) ? RJ_INTERNAL_ARITH_ALU_ABS_B : 0u) |',
+            '      ((inst_.neg & 1) ? RJ_INTERNAL_ARITH_ALU_NEG_A : 0u) |',
+            '      ((inst_.neg & 2) ? RJ_INTERNAL_ARITH_ALU_NEG_B : 0u) |',
+            '      (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |',
+            '      (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);',
         ]
         modifiers = 'modifiers'
     lines += [

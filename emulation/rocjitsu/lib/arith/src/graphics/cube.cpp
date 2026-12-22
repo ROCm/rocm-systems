@@ -35,12 +35,12 @@ inline uint32_t cube_overflow(uint32_t sign, unsigned round_mode) {
 template <Cube Op>
 inline uint32_t cube_value(uint32_t x, uint32_t y, uint32_t z, uint32_t mode, bool quiet_nan,
                            bool clamp_nan, unsigned round_mode = 0) {
-  x = (x & (mode & RJ_ARITH_ALU_ABS_A ? 0x7fffffff : UINT32_MAX)) ^
-      (mode & RJ_ARITH_ALU_NEG_A ? 0x80000000 : 0);
-  y = (y & (mode & RJ_ARITH_ALU_ABS_B ? 0x7fffffff : UINT32_MAX)) ^
-      (mode & RJ_ARITH_ALU_NEG_B ? 0x80000000 : 0);
-  z = (z & (mode & RJ_ARITH_ALU_ABS_C ? 0x7fffffff : UINT32_MAX)) ^
-      (mode & RJ_ARITH_ALU_NEG_C ? 0x80000000 : 0);
+  x = (x & (mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? 0x7fffffff : UINT32_MAX)) ^
+      (mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? 0x80000000 : 0);
+  y = (y & (mode & RJ_INTERNAL_ARITH_ALU_ABS_B ? 0x7fffffff : UINT32_MAX)) ^
+      (mode & RJ_INTERNAL_ARITH_ALU_NEG_B ? 0x80000000 : 0);
+  z = (z & (mode & RJ_INTERNAL_ARITH_ALU_ABS_C ? 0x7fffffff : UINT32_MAX)) ^
+      (mode & RJ_INTERNAL_ARITH_ALU_NEG_C ? 0x80000000 : 0);
   uint32_t ax = cube_magnitude(x), ay = cube_magnitude(y), az = cube_magnitude(z);
   // Ties choose Z before Y before X; NaNs must follow the same axis-selection rules.
   bool z_axis = az <= 0x7f800000 && ax <= 0x7f800000 && ay <= 0x7f800000 && az >= ax && az >= ay;
@@ -84,7 +84,7 @@ inline uint32_t cube_value(uint32_t x, uint32_t y, uint32_t z, uint32_t mode, bo
       }
     }
   }
-  if ((mode & RJ_ARITH_ALU_CLAMP) && (clamp_nan || (result & 0x7fffffff) <= 0x7f800000)) {
+  if ((mode & RJ_INTERNAL_ARITH_ALU_CLAMP) && (clamp_nan || (result & 0x7fffffff) <= 0x7f800000)) {
     if ((result >> 31) || result > 0x7f800000) {
       result = 0;
     } else if (result > 0x3f800000) {
@@ -97,96 +97,99 @@ inline uint32_t cube_value(uint32_t x, uint32_t y, uint32_t z, uint32_t mode, bo
 // Evaluate cube-map coordinates or face selection for the selected lanes. Reject invalid
 // controls before changing outputs.
 template <rocjitsu::arith::Cube Op, bool Rdna3 = false>
-int execute(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
-            const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+int execute(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *d, const uint32_t *a,
+            const uint32_t *b, const uint32_t *c) {
   if (mode >> 32) {
     return rocjitsu::arith::execute_dpp(
-        flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *const *source) {
+        flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *source) {
           return execute<Op, Rdna3>(flags, exec_mask, uint32_t(mode), d, source, b, c);
         });
   }
 
   // Cube comparisons always flush denormals; only IEEE gates RDNA3 OMOD.
   if constexpr (Rdna3) {
-    if (flags & RJ_ARITH_FP_IEEE_MODE) {
-      mode &= ~RJ_ARITH_ALU_OMOD_MASK;
+    if (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE) {
+      mode &= ~RJ_INTERNAL_ARITH_ALU_OMOD_MASK;
     }
   }
   if (int error = rocjitsu::arith::validate(
           flags, mode & ~0x1ffU,
-          RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
-              RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | (Rdna3 ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0))) {
+          RJ_INTERNAL_ARITH_FP_ROUND_MASK | RJ_INTERNAL_ARITH_FP_IEEE_MODE |
+              RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS |
+              RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
+              (Rdna3 ? RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF : 0))) {
     return error;
   }
   if (!exec_mask) {
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
   const unsigned round_mode = (flags >> 24) & 3;
-  const bool quiet_nan = !Rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE);
-  const bool clamp_nan = !(flags & RJ_ARITH_FP_DX10_CLAMP_OFF);
+  const bool quiet_nan = !Rdna3 || (flags & RJ_INTERNAL_ARITH_FP_IEEE_MODE);
+  const bool clamp_nan = !(flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
-    rocjitsu::arith::cube_x86_64_v4<Op>(exec_mask, mode, d[0], a[0], b[0], c[0], quiet_nan,
-                                        clamp_nan, round_mode);
-    return RJ_ARITH_SUCCESS;
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
+    rocjitsu::arith::cube_x86_64_v4<Op>(exec_mask, mode, d, a, b, c, quiet_nan, clamp_nan,
+                                        round_mode);
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
-    rocjitsu::arith::cube_x86_64_v3<Op>(exec_mask, mode, d[0], a[0], b[0], c[0], quiet_nan,
-                                        clamp_nan, round_mode);
-    return RJ_ARITH_SUCCESS;
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
+    rocjitsu::arith::cube_x86_64_v3<Op>(exec_mask, mode, d, a, b, c, quiet_nan, clamp_nan,
+                                        round_mode);
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
 #endif
   uint32_t result[32];
   for (int lane = 0; lane < 32; ++lane) {
     result[lane] =
-        cube_value<Op>(a[0][lane], b[0][lane], c[0][lane], mode, quiet_nan, clamp_nan, round_mode);
+        cube_value<Op>(a[lane], b[lane], c[lane], mode, quiet_nan, clamp_nan, round_mode);
   }
   for (int lane = 0; lane < 32; ++lane) {
     if ((exec_mask >> lane) & 1) {
-      d[0][lane] = result[lane];
+      d[lane] = result[lane];
     }
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 
 // Evaluate cube-map coordinates or face selection for Wave64. Reject invalid controls before
 // changing outputs.
 template <rocjitsu::arith::Cube Op, bool Rdna3 = false>
-int execute_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
-                   const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+int execute_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *d,
+                   const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error = execute<Op, Rdna3>(flags, 0, mode, nullptr, nullptr, nullptr, nullptr)) {
     return error;
   }
   if (!exec_mask) {
-    return RJ_ARITH_SUCCESS;
+    return RJ_INTERNAL_ARITH_SUCCESS;
   }
   for (int half = 0; half < 2; ++half) {
     uint64_t half_instruction_flags = mode;
-    if (mode & RJ_ARITH_DPP16) {
+    if (mode & RJ_INTERNAL_ARITH_DPP16) {
       // Each half-wave uses only its own two DPP16 rows.
-      uint64_t rows = (mode & RJ_ARITH_DPP_ROW_MASK) >> RJ_ARITH_DPP_ROW_SHIFT;
-      half_instruction_flags =
-          (mode & ~RJ_ARITH_DPP_ROW_MASK) | (((rows >> (half * 2)) & 3) << RJ_ARITH_DPP_ROW_SHIFT);
+      uint64_t rows = (mode & RJ_INTERNAL_ARITH_DPP_ROW_MASK) >> RJ_INTERNAL_ARITH_DPP_ROW_SHIFT;
+      half_instruction_flags = (mode & ~RJ_INTERNAL_ARITH_DPP_ROW_MASK) |
+                               (((rows >> (half * 2)) & 3) << RJ_INTERNAL_ARITH_DPP_ROW_SHIFT);
     }
-    uint32_t *dest = d[0] + half * 32;
-    const uint32_t *av = a[0] + half * 32, *bv = b[0] + half * 32, *cv = c[0] + half * 32;
+    uint32_t *dest = d + half * 32;
+    const uint32_t *av = a + half * 32, *bv = b + half * 32, *cv = c + half * 32;
     if (int error = execute<Op, Rdna3>(flags, uint32_t(exec_mask >> (half * 32)),
-                                       half_instruction_flags, &dest, &av, &bv, &cv)) {
+                                       half_instruction_flags, dest, av, bv, cv)) {
       return error;
     }
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 } // namespace
 
 // Select the cube-map face for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_cubeid_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_cubeid_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -195,9 +198,10 @@ int rj_arith_v_cubeid_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t
 
 // Compute the cube-map S coordinate for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_cubesc_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_cubesc_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -206,9 +210,10 @@ int rj_arith_v_cubesc_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t
 
 // Compute the cube-map T coordinate for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_cubetc_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_cubetc_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -217,9 +222,10 @@ int rj_arith_v_cubetc_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t
 
 // Compute the cube-map major-axis magnitude for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_cubema_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_cubema_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -228,9 +234,10 @@ int rj_arith_v_cubema_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t
 
 // Select the cube-map face for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_cubeid_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_cubeid_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -239,9 +246,10 @@ int rj_arith_v_cubeid_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t
 
 // Compute the cube-map S coordinate for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_cubesc_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_cubesc_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -250,9 +258,10 @@ int rj_arith_v_cubesc_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t
 
 // Compute the cube-map T coordinate for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_cubetc_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_cubetc_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -261,9 +270,10 @@ int rj_arith_v_cubetc_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t
 
 // Compute the cube-map major-axis magnitude for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_cubema_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_cubema_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                             uint64_t instruction_flags, uint32_t *d,
+                                             const uint32_t *a, const uint32_t *b,
+                                             const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -272,9 +282,9 @@ int rj_arith_v_cubema_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t
 
 // Select the cube-map face for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_cubeid_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_cubeid_f32_w32(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -283,9 +293,9 @@ int rj_arith_v_cubeid_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
 
 // Select the cube-map face for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_cubeid_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_cubeid_f32_w64(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -295,9 +305,9 @@ int rj_arith_v_cubeid_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instr
 
 // Compute the cube-map S coordinate for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_cubesc_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_cubesc_f32_w32(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -306,9 +316,9 @@ int rj_arith_v_cubesc_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
 
 // Compute the cube-map S coordinate for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_cubesc_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_cubesc_f32_w64(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -318,9 +328,9 @@ int rj_arith_v_cubesc_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instr
 
 // Compute the cube-map T coordinate for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_cubetc_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_cubetc_f32_w32(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -329,9 +339,9 @@ int rj_arith_v_cubetc_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
 
 // Compute the cube-map T coordinate for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_cubetc_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_cubetc_f32_w64(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -341,9 +351,9 @@ int rj_arith_v_cubetc_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instr
 
 // Compute the cube-map major-axis magnitude for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_cubema_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_cubema_f32_w32(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -352,9 +362,9 @@ int rj_arith_v_cubema_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
 
 // Compute the cube-map major-axis magnitude for selected lanes.
 // Return errors before changing outputs. Inactive destination lanes are preserved.
-int rj_arith_v_cubema_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                              uint32_t *const *d, const uint32_t *const *a,
-                              const uint32_t *const *b, const uint32_t *const *c) {
+int rj_internal_arith_v_cubema_f32_w64(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *d, const uint32_t *a,
+                                       const uint32_t *b, const uint32_t *c) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

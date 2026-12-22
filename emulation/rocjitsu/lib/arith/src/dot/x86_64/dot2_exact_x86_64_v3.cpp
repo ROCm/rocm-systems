@@ -78,19 +78,19 @@ void dot2_exact_x86_64_v3(bool bf16, bool gfx11, uint32_t exec_mask, uint32_t in
 
 void dot2_gfx1030_exact_x86_64_v3(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d,
                                   const uint32_t *a, const uint32_t *b, const uint32_t *c) {
-  const int a0_shift = instruction_flags & RJ_ARITH_DOT_LO_A_HIGH ? 16 : 0;
-  const int b0_shift = instruction_flags & RJ_ARITH_DOT_LO_B_HIGH ? 16 : 0;
-  const int a1_shift = instruction_flags & RJ_ARITH_DOT_HI_A_LOW ? 0 : 16;
-  const int b1_shift = instruction_flags & RJ_ARITH_DOT_HI_B_LOW ? 0 : 16;
+  const int a0_shift = instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_A_HIGH ? 16 : 0;
+  const int b0_shift = instruction_flags & RJ_INTERNAL_ARITH_DOT_LO_B_HIGH ? 16 : 0;
+  const int a1_shift = instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_A_LOW ? 0 : 16;
+  const int b1_shift = instruction_flags & RJ_INTERNAL_ARITH_DOT_HI_B_LOW ? 0 : 16;
   auto half = [](__m256i words, int shift, uint32_t negate) -> __m256i {
     __m256i h = _mm256_and_si256(_mm256_srl_epi32(words, _mm_cvtsi32_si128(shift)),
                                  _mm256_set1_epi32(0xffff));
     return negate ? _mm256_xor_si256(h, _mm256_set1_epi32(0x8000)) : h;
   };
   const __m256i abs_c_mask =
-      _mm256_set1_epi32(instruction_flags & RJ_ARITH_DOT_ABS_C ? 0x7fffffff : -1);
+      _mm256_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_DOT_ABS_C ? 0x7fffffff : -1);
   const __m256i neg_c_mask =
-      _mm256_set1_epi32(instruction_flags & RJ_ARITH_DOT_NEG_C ? INT32_MIN : 0);
+      _mm256_set1_epi32(instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_C ? INT32_MIN : 0);
   const __m256i mag_f16 = _mm256_set1_epi32(0x7fff);
   const __m256i max_fin_f16 = _mm256_set1_epi32(0x7bff);
   const __m256i mag_f32 = _mm256_set1_epi32(0x7fffffff);
@@ -102,10 +102,10 @@ void dot2_gfx1030_exact_x86_64_v3(uint32_t exec_mask, uint32_t instruction_flags
     const __m256i vb = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(b + lane));
     const __m256i vc = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(c + lane));
 
-    const __m256i a0 = half(va, a0_shift, instruction_flags & RJ_ARITH_DOT_NEG_LO_A);
-    const __m256i b0 = half(vb, b0_shift, instruction_flags & RJ_ARITH_DOT_NEG_LO_B);
-    const __m256i a1 = half(va, a1_shift, instruction_flags & RJ_ARITH_DOT_NEG_HI_A);
-    const __m256i b1 = half(vb, b1_shift, instruction_flags & RJ_ARITH_DOT_NEG_HI_B);
+    const __m256i a0 = half(va, a0_shift, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_LO_A);
+    const __m256i b0 = half(vb, b0_shift, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_LO_B);
+    const __m256i a1 = half(va, a1_shift, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_HI_A);
+    const __m256i b1 = half(vb, b1_shift, instruction_flags & RJ_INTERNAL_ARITH_DOT_NEG_HI_B);
     const __m256i acc = _mm256_xor_si256(_mm256_and_si256(vc, abs_c_mask), neg_c_mask);
 
     __m256i bad = _mm256_or_si256(

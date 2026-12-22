@@ -59,6 +59,7 @@ struct FakeGinVtable {
   // initNullFn is set.
   int ndev = 0;
   int netDeviceType = 0;  // reported by getProperties()
+  ncclGinBarrierOptions_t barrierOptions = NCCL_GIN_BARRIER_DEFAULT;  // reported by getGinProperties()
   void* lastCtx = nullptr;
   bool initNullFn = false;
   bool lastError = false;
@@ -104,7 +105,10 @@ struct FakeGinVtable {
   static ncclResult_t GetGinProperties(ncclGinProperties_t* props) {
     FakeGinVtable& self = current();
     ++self.getGinPropertiesCalls;
-    if (self.getGinPropertiesResult == ncclSuccess && props) std::memset(props, 0, sizeof(*props));
+    if (self.getGinPropertiesResult == ncclSuccess && props) {
+      std::memset(props, 0, sizeof(*props));
+      props->barrierOptions = self.barrierOptions;
+    }
     return self.getGinPropertiesResult;
   }
 

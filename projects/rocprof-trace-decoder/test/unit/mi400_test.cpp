@@ -234,6 +234,10 @@ TEST(MI400WaveTest, MapToCommonTypeBlockStore)
 
 TEST(MI400WaveTest, MapToCommonTypeWmma)
 {
+    auto xdl32 = mi400::map_to_common_type(142, 0);
+    EXPECT_EQ(xdl32.category, WaveInstCategory::VALU);
+    EXPECT_EQ(xdl32.cycles, 32);
+
     auto xdl4 = mi400::map_to_common_type(184, 0);
     EXPECT_EQ(xdl4.category, WaveInstCategory::VALU);
     EXPECT_EQ(xdl4.cycles, 4);
