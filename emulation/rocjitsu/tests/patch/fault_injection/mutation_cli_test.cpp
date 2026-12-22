@@ -362,8 +362,9 @@ TEST_P(FaultLegacyLdsCli, ListExactOrdinalAndMutationMatchLibrary) {
   const IsaTargetBinding *binding = default_isa_target_registry().find_target(fixture.target);
   ASSERT_NE(binding, nullptr);
   for (bool wave32 : {false, true}) {
-    if (wave32 && fixture.arch != IsaFamily::Rdna4)
+    if (wave32 && fixture.arch != IsaFamily::Rdna4) {
       continue;
+    }
     SCOPED_TRACE(wave32);
     const std::vector<uint8_t> image = test::make_lds_form_elf(fixture, false, wave32);
     write(input_, image);
@@ -399,10 +400,11 @@ TEST_P(FaultLegacyLdsCli, ListExactOrdinalAndMutationMatchLibrary) {
     for (bool exact : {false, true}) {
       command = common;
       command.insert(command.end(), {"--output", output_.string(), "--address-vgpr", "6"});
-      if (exact)
+      if (exact) {
         command.insert(command.end(), {"--exact", "0", "--ordinal", "999"});
-      else
+      } else {
         command.insert(command.end(), {"--ordinal", "0"});
+      }
       ASSERT_EQ(invoke(command), 0) << stderr_;
       const std::vector<uint8_t> output = read(output_);
       EXPECT_EQ(output, expected.value().image);
@@ -424,8 +426,9 @@ INSTANTIATE_TEST_SUITE_P(RetainedCatalog, FaultLegacyLdsCli,
 TEST_F(FaultMutationCli, NewTargetSharedLdsReportsEveryOwnerAndAllocationBoundary) {
   for (rj_code_target_id_t target : {ROCJITSU_CODE_TARGET_GFX1100, ROCJITSU_CODE_TARGET_GFX1251}) {
     for (test::TargetLdsCase fixture : test::target_lds_cases(target)) {
-      if (fixture.form.form != "ds_store_b32")
+      if (fixture.form.form != "ds_store_b32") {
         continue;
+      }
       SCOPED_TRACE(fixture.wave);
       fixture.form.words = {0xd8340104u, 0x00000302u};
       fixture.expected = {0xd8340104u, 0x00000306u};
@@ -449,9 +452,10 @@ TEST_F(FaultMutationCli, NewTargetSharedLdsReportsEveryOwnerAndAllocationBoundar
         std::string expected = "ordinal=0 exact=512 address_vgpr=2 address_bank=0 target=" +
                                std::string(default_isa_target_registry().find_target(target)->id) +
                                " form=ds_store_b32 affected_owners=2";
-        for (const FaultMutationOwner &affected : site.affected_owners)
+        for (const FaultMutationOwner &affected : site.affected_owners) {
           expected += " owner=" + affected.entry + ":" + std::to_string(affected.entry_offset) +
                       ":" + std::to_string(affected.descriptor_file_offset);
+        }
         EXPECT_EQ(stdout_, expected + "\n");
         const FailureOr<LdsSelection> selected =
             select_lds_wrong_address(inventory.value(), {}, error);

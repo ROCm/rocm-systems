@@ -436,8 +436,9 @@ inline util::Result prepare_image_access(Wavefront &wf, VectorMemState &state,
       // An incomplete mask returns zero on load and drops the store.
       constexpr uint32_t identity = 4u | (5u << 3) | (6u << 6) | (7u << 9);
       state.buffer_selectors = identity & ((1u << (3 * slots)) - 1);
-      if (fields.dmask != (1u << (slots * fields.pixels)) - 1)
+      if (fields.dmask != (1u << (slots * fields.pixels)) - 1) {
         return util::Result::success();
+      }
     }
   }
   if (!resource.width) {

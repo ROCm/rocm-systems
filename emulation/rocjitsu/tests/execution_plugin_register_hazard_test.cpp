@@ -206,29 +206,34 @@ TEST(RegisterHazardPluginTest, ReportedHazardFailureStopsBeforeDependentEffects)
     bool observes_memory_routing() const override { return true; }
     void onAmdgpuRegisterHazard(const RegisterHazardObservation &, const Wavefront &wave) override {
       ++hazards;
-      if (reject_)
+      if (reject_) {
         wave.report_instruction_execution_error(InstructionExecutionError::PluginFailure,
                                                 "register hazard reporting failed");
-      else
+      } else {
         EXPECT_EQ(wave.instruction_execution_error(), InstructionExecutionError::PluginFailure);
+      }
     }
     void onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruction &, Wavefront &,
                                           std::span<const uint32_t>) override {
-      if (pc == consumer_pc_)
+      if (pc == consumer_pc_) {
         ++before;
+      }
     }
     void onAmdgpuAfterExecuteInstruction(uint64_t pc, const Instruction &, Wavefront &) override {
-      if (pc == consumer_pc_)
+      if (pc == consumer_pc_) {
         ++after;
+      }
     }
     void onAmdgpuAsyncInstructionIssued(uint64_t pc, const Instruction &, Wavefront &) override {
-      if (pc == consumer_pc_)
+      if (pc == consumer_pc_) {
         ++async;
+      }
     }
     void onAmdgpuMemoryAccessRouted(const MemoryAccessObservation &, const Instruction &,
                                     Wavefront &wave) override {
-      if (wave.pc == consumer_pc_)
+      if (wave.pc == consumer_pc_) {
         ++routed;
+      }
     }
     void onAmdgpuWavefrontCancelled(Wavefront &) override { ++cancelled; }
     unsigned hazards = 0, before = 0, after = 0, async = 0, routed = 0, cancelled = 0;
@@ -239,7 +244,7 @@ TEST(RegisterHazardPluginTest, ReportedHazardFailureStopsBeforeDependentEffects)
   };
 
   enum class Consumer { Move, BufferStore, Mma };
-  for (auto consumer : {Consumer::Move, Consumer::BufferStore, Consumer::Mma})
+  for (auto consumer : {Consumer::Move, Consumer::BufferStore, Consumer::Mma}) {
     for (uint32_t helpers : {0, 4}) {
       SCOPED_TRACE(std::format("consumer={} helpers={}", static_cast<int>(consumer), helpers));
       PluginFixture fixture;
@@ -262,15 +267,16 @@ TEST(RegisterHazardPluginTest, ReportedHazardFailureStopsBeforeDependentEffects)
       registers.write_vgpr(wave->vgpr_alloc().base + 64, 0, 0xfeed);
       fixture.mem->write32(0x2000, 0xabcd);
       Program program;
-      if (consumer == Consumer::Move)
+      if (consumer == Consumer::Move) {
         program.emit(cdna5::build_vop1(cdna5::kVMovB32Vop1, {.src0 = 260, .vdst = 64}));
-      else if (consumer == Consumer::BufferStore)
+      } else if (consumer == Consumer::BufferStore) {
         program.emit(
             cdna5::build_vbuffer(cdna5::kBufferStoreB32Vbuffer, {.soffset = 124, .vdata = 4}));
-      else
+      } else {
         program.emit(
             cdna5::build_vop3p(cdna5::kVWmmaF3232x16x128F4Vop3p,
                                {.vdst = 64, .src0 = 256, .src1 = 288, .src2 = 320, .opsel_hi = 3}));
+      }
       program.emit(cdna5::build_sopp(cdna5::kSEndpgmSopp));
       fixture.mem->load_image(reinterpret_cast<const uint8_t *>(program.words.data()),
                               program.words.size() * sizeof(uint32_t), 0x1000);
@@ -305,6 +311,7 @@ TEST(RegisterHazardPluginTest, ReportedHazardFailureStopsBeforeDependentEffects)
         EXPECT_EQ(observer->cancelled, 1u);
       }
     }
+  }
 
   for (uint32_t helpers : {0, 4}) {
     SCOPED_TRACE(std::format("FLAT overwrite helpers={}", helpers));
