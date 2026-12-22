@@ -13,6 +13,7 @@ checks need no tools; ``test_slim_*`` needs ``llvm-as``, ``llvm-dis`` and
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -32,6 +33,15 @@ def _load():
 
 
 B = _load()
+
+
+@pytest.fixture(autouse=True)
+def slim_cache_dir(monkeypatch, tmp_path):
+    # Keep slims out of the real ~/.cache.
+    d = tmp_path / "slim-cache"
+    monkeypatch.setenv(B.SLIM_CACHE_ENV, str(d))
+    monkeypatch.delenv(B.B128_STORE_ENV, raising=False)
+    return d
 
 
 # ---------------------------------------------------------------------------
@@ -117,6 +127,81 @@ def test_strip_retain_pins():
 
 
 # ---------------------------------------------------------------------------
+# Stable slim path (no tools: _llvm_tool returns stand-in files)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def fake_tools(monkeypatch, tmp_path):
+    tools = {}
+    for name in B._SLIM_TOOLS:
+        path = tmp_path / "tools" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(name)
+        tools[name] = str(path)
+    monkeypatch.setattr(B, "_llvm_tool", lambda name: tools[name])
+    return tools
+
+
+@pytest.fixture
+def fake_bc(tmp_path):
+    bc = tmp_path / "librccl_device.bc"
+    bc.write_bytes(b"BC\xc0\xde first build")
+    return bc
+
+
+def test_slim_path_is_stable_and_keyed_by_contents(fake_bc, fake_tools, slim_cache_dir):
+    # FlyDSL's JIT cache key hashes the link path, so every process must get
+    # the same one for the same inputs.
+    path = B._slim_cache_path(fake_bc, ("a", "b"), "atomic", fake_tools)
+    assert path.parent == slim_cache_dir
+    assert B._slim_cache_path(fake_bc, ("a", "b"), "atomic", fake_tools) == path
+
+    paths = [
+        path,
+        B._slim_cache_path(fake_bc, ("a",), "atomic", fake_tools),
+        B._slim_cache_path(fake_bc, ("a", "b"), "nontemporal", fake_tools),
+    ]
+    fake_bc.write_bytes(b"BC\xc0\xde rebuilt in place")
+    paths.append(B._slim_cache_path(fake_bc, ("a", "b"), "atomic", fake_tools))
+    Path(fake_tools["opt"]).write_text("opt from another SDK")
+    paths.append(B._slim_cache_path(fake_bc, ("a", "b"), "atomic", fake_tools))
+    assert len(set(paths)) == len(paths)
+
+
+def test_later_process_reuses_the_published_slim(fake_bc, fake_tools, monkeypatch):
+    # A file at the stable path is one an earlier process published whole.
+    path = B._slim_cache_path(fake_bc, ("keep",), "atomic", fake_tools)
+    path.write_bytes(b"slim")
+    B._SLIM_CACHE.clear()  # as in a new process
+
+    def rebuild(cmd, what):
+        raise RuntimeError(f"rebuilt with {what}")
+
+    monkeypatch.setattr(B, "_run", rebuild)
+    assert B.slim_bitcode(fake_bc, ["keep"]) == path
+    with pytest.raises(RuntimeError, match="rebuilt with llvm-dis"):
+        B.slim_bitcode(fake_bc, ["keep"], cache=False)
+    assert sorted(p.name for p in path.parent.iterdir()) == [path.name]
+
+
+def test_cache_dir_defaults_under_xdg_cache_home(monkeypatch, tmp_path):
+    monkeypatch.delenv(B.SLIM_CACHE_ENV)
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    assert B._slim_cache_dir() == tmp_path / "xdg" / "nccl4py" / "flydsl"
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX ownership and modes")
+def test_cache_dir_must_be_private(monkeypatch, tmp_path, slim_cache_dir):
+    assert B._slim_cache_dir().stat().st_mode & 0o777 == 0o700
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    monkeypatch.setenv(B.SLIM_CACHE_ENV, str(shared))
+    with pytest.raises(B.RcclBitcodeError, match="not writable by group or others"):
+        B._slim_cache_dir()
+
+
+# ---------------------------------------------------------------------------
 # End-to-end slimming (skips without the tools)
 # ---------------------------------------------------------------------------
 
@@ -166,13 +251,15 @@ def pinned_bc(tmp_path):
     return bc
 
 
-def test_slim_strips_pins_then_dead_strips(pinned_bc, monkeypatch):
+def test_slim_strips_pins_then_dead_strips(pinned_bc, monkeypatch, slim_cache_dir):
     monkeypatch.setenv("RCCL_DEVICE_BC", str(pinned_bc))
-    monkeypatch.delenv(B.B128_STORE_ENV, raising=False)
     atomic_bc = B.resolve(["keep"], check=False)
+    assert atomic_bc.parent == slim_cache_dir
     atomic_ir = B._disassemble(atomic_bc)
     assert "@keep(" in atomic_ir and "@drop" not in atomic_ir
     assert "store atomic" in atomic_ir and "!nontemporal" not in atomic_ir
+    B._SLIM_CACHE.clear()  # as in a new process
+    assert B.resolve(["keep"], check=False) == atomic_bc
 
     nt_bc = B.resolve(["keep"], check=False, store_mode="nontemporal")
     assert nt_bc != atomic_bc

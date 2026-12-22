@@ -28,7 +28,7 @@ Three jobs, in order:
 
 from __future__ import annotations
 
-import atexit
+import hashlib
 import os
 import re
 import shutil
@@ -268,16 +268,69 @@ def check_abi(bc: Path | str, *, strict: bool = True) -> tuple[int, int]:
 # --------------------------------------------------------------------------
 
 _SLIM_CACHE: dict[tuple[str, tuple[str, ...], str, str | None], Path] = {}
-_slim_dir: Path | None = None
+
+#: Environment override for the directory that holds slimmed bitcode.
+SLIM_CACHE_ENV = "NCCL4PY_FLYDSL_CACHE_DIR"
+
+_SLIM_TOOLS = ("llvm-dis", "llvm-as", "opt")
 
 
-def _private_slim_dir() -> Path:
-    """This process's directory for slimmed bitcode (mode 0700), removed at exit."""
-    global _slim_dir
-    if _slim_dir is None:
-        _slim_dir = Path(tempfile.mkdtemp(prefix="rccl_device_slim_"))
-        atexit.register(shutil.rmtree, _slim_dir, True)
-    return _slim_dir
+def _slim_cache_dir() -> Path:
+    """The per-user directory for slimmed bitcode, created with mode 0700.
+
+    ``$NCCL4PY_FLYDSL_CACHE_DIR``, else ``$XDG_CACHE_HOME/nccl4py/flydsl``,
+    else ``~/.cache/nccl4py/flydsl``.  File names in it are predictable, so it
+    must belong to this user and be closed to everyone else.
+    """
+    root = os.environ.get(SLIM_CACHE_ENV)
+    if root:
+        d = Path(root)
+    else:
+        xdg = os.environ.get("XDG_CACHE_HOME")
+        d = (Path(xdg) if xdg else Path.home() / ".cache") / "nccl4py" / "flydsl"
+    try:
+        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    except OSError as e:
+        raise RcclBitcodeError(
+            f"cannot create {d} for slimmed bitcode: {e}. Set ${SLIM_CACHE_ENV} "
+            "to a writable directory."
+        ) from e
+    if hasattr(os, "getuid"):
+        st = d.stat()
+        if st.st_uid != os.getuid() or st.st_mode & 0o022:
+            raise RcclBitcodeError(
+                f"{d} must be owned by this user and not writable by group or "
+                f"others (mode {st.st_mode & 0o777:o}, uid {st.st_uid}); fix it "
+                f"or set ${SLIM_CACHE_ENV} to a private directory."
+            )
+    return d
+
+
+def _slim_cache_path(bc: Path, syms: Sequence[str], mode: str, tools: dict[str, str]) -> Path:
+    """Where the slim of ``bc`` for ``syms`` and ``mode`` is kept.
+
+    FlyDSL writes the link path into the ``#rocdl.target`` attribute, and its
+    JIT cache key hashes that text, so the path must be the same in every
+    process: a per-process name would recompile every kernel that links RCCL
+    in every new process.  The name hashes everything that determines the
+    file's contents -- the bitcode, the symbols, the store lowering, this
+    module (which does the rewriting) and the LLVM tools -- so a slim is
+    reused only when it would come out the same.
+    """
+    h = hashlib.sha256()
+
+    def part(data: bytes) -> None:
+        h.update(len(data).to_bytes(8, "little"))
+        h.update(data)
+
+    part(Path(__file__).read_bytes())
+    part(bc.read_bytes())
+    part("\0".join(syms).encode())
+    part(mode.encode())
+    for name in _SLIM_TOOLS:
+        st = os.stat(tools[name])
+        part(f"{name}={tools[name]}:{st.st_size}:{st.st_mtime_ns}".encode())
+    return _slim_cache_dir() / f"slim_{mode}_{h.hexdigest()[:32]}.bc"
 
 
 def slim_bitcode(
@@ -328,6 +381,10 @@ def slim_bitcode(
     ``store_mode`` selects that lowering (default: ``$NCCL4PY_FLYDSL_B128_STORE``,
     else ``"atomic"``).  It and ``out`` are part of the cache key, so slims
     built with different lowerings or for different outputs never alias.
+
+    Without ``out``, the slim goes to a stable path in the per-user cache
+    directory (see ``_slim_cache_path``), and a later process reuses it.
+    ``cache=False`` rebuilds it.
     """
     bc = Path(bc)
     syms = tuple(sorted(set(symbols)))
@@ -341,15 +398,16 @@ def slim_bitcode(
         if cached.is_file():
             return cached
 
+    tools = {name: _llvm_tool(name) for name in _SLIM_TOOLS}
     if out is None:
-        fd, name = tempfile.mkstemp(prefix="slim_", suffix=f"_{mode}.bc", dir=_private_slim_dir())
-        os.close(fd)
-        out = name
+        out = _slim_cache_path(bc, syms, mode, tools)
+        # Published whole by os.replace below, so an existing file is complete.
+        if cache and out.is_file():
+            _SLIM_CACHE[key] = out
+            return out
     out = Path(out)
 
-    llvm_dis = _llvm_tool("llvm-dis")
-    llvm_as = _llvm_tool("llvm-as")
-    opt = _llvm_tool("opt")
+    llvm_dis, llvm_as, opt = (tools[name] for name in _SLIM_TOOLS)
 
     # Written beside `out` and renamed into place, so a reader never sees a partial file.
     # mkstemp, not a predictable name: `out` may be in a shared directory.
