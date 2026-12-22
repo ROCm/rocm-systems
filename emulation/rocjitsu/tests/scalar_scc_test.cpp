@@ -397,8 +397,9 @@ TEST(ScalarSccTest, Rdna2HwregsUseTheExecutingWavesState) {
 
 TEST(ScalarSccTest, RdnaApertureSourcesSelectTheLowWordOfTheAddress) {
   for (const auto &profile : kScalarSccProfiles) {
-    if (!arch_is_rdna(profile.arch))
+    if (!arch_is_rdna(profile.arch)) {
       continue;
+    }
     ScalarSccFixture f(profile, "aperture");
     ASSERT_TRUE(f.ready());
     f.wf->set_apertures(0x1234000000000000ull, 0x12340000ffffffffull, 0xabcd000000000000ull,

@@ -145,8 +145,9 @@ TEST_P(FaultRdna3OrdinaryAddress, ExactPairRejectsMissingReversedCrossedOrInterv
     FaultMutationError error;
     const FailureOr<OrdinaryAcquireInventory> found =
         discover_ordinary_acquires(context, "test_kernel", error);
-    if (index == rejected.size() - 1 && found.failed())
+    if (index == rejected.size() - 1 && found.failed()) {
       continue; // malformed padding may fail BI admission before FI query.
+    }
     ASSERT_TRUE(found.succeeded()) << error.message;
     EXPECT_TRUE(found.value().sites().empty());
   }
@@ -156,8 +157,9 @@ TEST_P(FaultRdna3OrdinaryAddress, QualifiedOrdinalsAndIndependentMutantsRemainSo
   std::vector<uint32_t> words;
   for (size_t ordinal : {0u, 1u, 2u}) {
     std::vector<uint32_t> sequence = test::rdna3_ordinary_words(ordinal == 2 ? -4 : 4);
-    if (ordinal == 0)
+    if (ordinal == 0) {
       sequence[2] |= 1u << 10;
+    }
     words.insert(words.end(), sequence.begin(), sequence.end());
   }
   const FaultMutationContext context(test::make_ordinary_words_elf(GetParam(), std::move(words)));
