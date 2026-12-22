@@ -8,6 +8,7 @@
 
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/stats/statistics.h"
+#include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
 #include "rocjitsu/vm/amdgpu/cpu_dispatch_pool.h"
 #include "rocjitsu/vm/amdgpu/cu/gws_device.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
@@ -17,7 +18,7 @@
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/hbm_controller.h"
 #include "rocjitsu/vm/amdgpu/iod.h"
-#include "rocjitsu/vm/amdgpu/mes_engine.h"
+#include "rocjitsu/vm/amdgpu/mes/mes_engine.h"
 #include "rocjitsu/vm/amdgpu/sdma_queue_scheduler.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
@@ -35,9 +36,17 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
+namespace simdojo {
+class Topology;
+} // namespace simdojo
+
 namespace rocjitsu {
+namespace kmd {
+class KmdDeviceOps;
+}
 
 class ExecutionStatistics;
 
@@ -94,6 +103,10 @@ public:
   /// Return this GPU's component tree, including components outside the XCD hierarchy.
   const simdojo::CompositeComponent &component_root() const { return *component_root_; }
 
+  /// A linked factory can supply state that the built-in topology cannot restore.
+  void mark_linked_topology() { uses_linked_topology_ = true; }
+  bool uses_linked_topology() const { return uses_linked_topology_; }
+
   uint32_t gpu_id() const { return gpu_id_; }
   /// @brief Bind or clear statistics while producers and plugin callbacks are stopped.
   /// @details Existing wave-local plugin state must no longer be in use.
@@ -101,6 +114,9 @@ public:
   const StatisticsSessionHandle &statistics() const { return statistics_; }
   uint32_t statistics_gpu_index() const { return statistics_gpu_index_; }
 
+  /// Snapshot pending work before a close that can reject preemption.
+  bool has_pending_statistics_work(std::optional<uint32_t> process_id,
+                                   std::optional<uint32_t> queue_id);
   /// @brief Preserve incomplete statistics before outstanding work is cancelled.
   void mark_statistics_incomplete_if_pending(std::optional<uint32_t> process_id = std::nullopt,
                                              std::optional<uint32_t> queue_id = std::nullopt);
@@ -139,8 +155,10 @@ public:
 
   /// @brief Wire L2 → HBM backing store links (call after engine build).
   void wire_backing(simdojo::Topology &topo);
-  /// @brief Set the architecture, or return failure while copy queues exist.
-  /// @details Rejection preserves both the architecture and the SDMA dialect.
+  /// @brief Select the architecture during serialized device assembly.
+  /// @details Active copy queues prevent replacement. A page-table format
+  /// change requires that only the internal identity space, if any, remains.
+  /// Rejection leaves the architecture, SDMA dialect and VM policy unchanged.
   /// Failure diagnostics are discarded when the emitter is omitted.
   util::Result set_arch(rocjitsu::IsaFamily arch, util::DiagnosticEmitter emit_error = {});
   rocjitsu::IsaFamily arch() const { return arch_; }
@@ -295,13 +313,22 @@ public:
   amdgpu::SdmaQueueScheduler &sdma_queue_scheduler() { return sdma_queue_scheduler_; }
   const amdgpu::SdmaQueueScheduler &sdma_queue_scheduler() const { return sdma_queue_scheduler_; }
 
+  /// Install before the driver publishes topology or admits queues.
+  void set_kmd_device_ops(std::shared_ptr<kmd::KmdDeviceOps> ops) {
+    kmd_device_ops_ = std::move(ops);
+  }
+  const std::shared_ptr<kmd::KmdDeviceOps> &kmd_device_ops() const { return kmd_device_ops_; }
+
   /// @brief Return the shared GPU queue registry.
   amdgpu::GpuQueueRegistry &queue_registry() { return queue_registry_; }
   const amdgpu::GpuQueueRegistry &queue_registry() const { return queue_registry_; }
 
-  /// @brief Return the SoC-owned MES semantic engine.
-  amdgpu::MesEngine &mes_engine() { return mes_engine_; }
-  const amdgpu::MesEngine &mes_engine() const { return mes_engine_; }
+  /// @brief Prepare a register-programmed queue with the same placement policy as MES.
+  using amdgpu::ComputeQueueBindingProvider::make_compute_request;
+
+  /// @brief Obtain the MES engine for a SoC with a modeled firmware interface.
+  /// @returns nullptr when the SoC has no supported MES interface.
+  [[nodiscard]] amdgpu::MesEngine *mes_engine();
 
   /// @brief Return the device-global GWS store shared by every CU of every XCD.
   /// @details GWS resources are device-global (one small register set per GPU),
@@ -353,11 +380,11 @@ private:
   void wire_gws_to_xcds();
   [[nodiscard]] bool install_internal_address_space(amdgpu::GpuMemory *memory);
   [[nodiscard]] std::optional<amdgpu::ComputeQueueBindingPlan>
-  make_aql(uint32_t queue_ordinal) override;
-  [[nodiscard]] std::optional<amdgpu::ComputeQueueBindingPlan>
-  make_pm4(uint32_t queue_ordinal, amdgpu::Pm4PacketCallbacks callbacks) override;
+  make_compute_plan(uint32_t ordinal, amdgpu::QueuePacketFormat format,
+                    amdgpu::Pm4PacketCallbacks callbacks) override;
 
   const simdojo::CompositeComponent *component_root_ = this;
+  bool uses_linked_topology_ = false;
   static inline std::atomic<uint32_t> next_gpu_id_{0};
   uint32_t gpu_id_ = next_gpu_id_++;
   rocjitsu::IsaFamily arch_ = rocjitsu::IsaFamily::Invalid;
@@ -369,9 +396,10 @@ private:
   std::shared_ptr<amdgpu::GwsDevice> gws_device_ = std::make_shared<amdgpu::GwsDevice>();
   std::shared_ptr<amdgpu::GpuMemoryPhysicalAccess> internal_memory_access_;
   amdgpu::AddressSpaceHandle internal_address_space_;
+  std::shared_ptr<kmd::KmdDeviceOps> kmd_device_ops_;
   amdgpu::SdmaQueueScheduler sdma_queue_scheduler_;
   amdgpu::GpuQueueRegistry queue_registry_;
-  amdgpu::MesEngine mes_engine_;
+  std::unique_ptr<amdgpu::MesEngine> mes_engine_;
   std::vector<amdgpu::Xcd *> xcds_;
   std::vector<amdgpu::Iod *> iods_;
   amdgpu::GpuMemory *memory_ = nullptr;

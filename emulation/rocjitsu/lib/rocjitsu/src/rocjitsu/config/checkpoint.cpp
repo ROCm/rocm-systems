@@ -13,6 +13,7 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/cu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/cu/workgroup_key.h"
+#include "rocjitsu/vm/amdgpu/cu/workgroup_processor.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/virtual_machine.h"
 
@@ -362,7 +363,7 @@ serialize_config(flatbuffers::FlatBufferBuilder &builder, const SoC &soc,
         fb_cu = fb::CreateComputeUnitConfig(
             builder, cu_cfg.num_wf_slots, cu_cfg.sgprs_per_wf, cu_cfg.vgprs_per_wf,
             cu_cfg.lds_size_kb, cu_cfg.functional_quantum,
-            se->compute_unit(0)->scratch_slots_per_cu(), cu_cfg.gws_wait_limit,
+            se->compute_unit(0)->scratch_ids_per_cu(), cu_cfg.gws_wait_limit,
             arithmetic_to_fb(builder, cu_cfg.arithmetic));
         builder.ForceDefaults(false);
       }
@@ -469,19 +470,78 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
                              uint32_t cpu_thread_budget,
                              std::span<const ExecutionThreadChoice> thread_allocations,
                              bool legacy_auto_dispatch, int32_t async_helper_threads) {
+  if (soc.uses_linked_topology()) {
+    return emit_error.emit() << "Cannot checkpoint a topology using a linked provider";
+  }
   // The format stores one topology template, not each engine's CU membership.
   // Equal total CU counts are insufficient: restoring would move per-CU state.
   if (soc.num_xcds() > 0) {
     const auto *first_xcd = soc.xcd(0);
     const auto num_ses = first_xcd->num_shader_engines();
     const auto num_cus = num_ses ? first_xcd->shader_engine(0)->num_compute_units() : 0;
+    // The checkpoint stores the first CU's HW_ID width. A custom topology can
+    // have an unknown HW_ID width while its SPI still pairs within advertised arrays.
+    const uint32_t saved_width =
+        num_cus ? first_xcd->shader_engine(0)->compute_unit(0)->cus_per_shader_array() : 0;
     for (const auto *xcd : soc.xcds()) {
       if (xcd->num_shader_engines() != num_ses) {
         return emit_error.emit() << "Cannot checkpoint nonuniform shader-engine topology";
       }
       for (const auto *se : xcd->shader_engines()) {
+        // The format restores flat CU arrays. Dropping a declared WGP
+        // would lose its LDS pairing and any execution state it owns.
+        for (const auto *cu : se->compute_units()) {
+          if (cu->has_issue_clock()) {
+            return emit_error.emit()
+                   << "Cannot checkpoint a CU with a bound issue clock: " << cu->full_path();
+          }
+          if (auto *group = dynamic_cast<const amdgpu::WorkgroupProcessor *>(cu->parent())) {
+            return emit_error.emit()
+                   << "Cannot checkpoint a topology that declares WGPs: " << group->full_path();
+          }
+        }
         if (se->num_compute_units() != num_cus) {
           return emit_error.emit() << "Cannot checkpoint nonuniform compute-unit topology";
+        }
+        if (isa_properties(soc.arch()).supports_wgp_mode && !se->preserves_wgp_pairs(saved_width)) {
+          return emit_error.emit()
+                 << "Cannot checkpoint a topology whose WGP pairs restore would change: "
+                 << se->full_path();
+        }
+      }
+    }
+    // Restore gives every CU the first CU's configuration. The register blocks
+    // and LDS decide which kernels a CU can run, and the wave slots how many
+    // waves it holds.
+    if (num_cus != 0) {
+      const auto *first_cu = first_xcd->shader_engine(0)->compute_unit(0);
+      const auto &first = first_cu->config();
+      for (const auto *xcd : soc.xcds()) {
+        for (const auto *se : xcd->shader_engines()) {
+          for (uint32_t i = 0; i < num_cus; ++i) {
+            const auto *cu = se->compute_unit(i);
+            const auto &config = cu->config();
+            if (config.sgprs_per_wf != first.sgprs_per_wf ||
+                config.vgprs_per_wf != first.vgprs_per_wf) {
+              return emit_error.emit()
+                     << "Cannot checkpoint compute units with different register blocks: "
+                     << cu->full_path() << " has " << config.sgprs_per_wf << " SGPRs and "
+                     << config.vgprs_per_wf << " VGPRs per wave, " << first_cu->full_path()
+                     << " has " << first.sgprs_per_wf << " and " << first.vgprs_per_wf;
+            }
+            if (config.lds_size_kb != first.lds_size_kb) {
+              return emit_error.emit()
+                     << "Cannot checkpoint compute units with different LDS sizes: "
+                     << cu->full_path() << " has " << config.lds_size_kb << " KiB, "
+                     << first_cu->full_path() << " has " << first.lds_size_kb << " KiB";
+            }
+            if (config.num_wf_slots != first.num_wf_slots) {
+              return emit_error.emit()
+                     << "Cannot checkpoint compute units with different wave slot counts: "
+                     << cu->full_path() << " has " << config.num_wf_slots << " slots, "
+                     << first_cu->full_path() << " has " << first.num_wf_slots;
+            }
+          }
         }
       }
     }
@@ -570,6 +630,13 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
           if (!w || w->is_halted()) {
             continue;
           }
+          // Restore rebuilds every CU with fixed scratch IDs, so an ID taken
+          // from the shader engine's shared IDs could not be held again
+          // (restore_checkpoint() rejects one).
+          if (cu->shader_engine_scratch_id(i)) {
+            return emit_error.emit() << "Cannot checkpoint a wave holding a shader-engine scratch "
+                                        "ID: restored compute units keep fixed scratch IDs";
+          }
 
           // The group record contains only workgroup/trap barrier counters.
           // A nonzero named-barrier state means its allocation or membership
@@ -603,7 +670,8 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
           // A GFX10 wave stopped by its own S_SETHALT has no external owner.
           const bool shader_stop = gfx10 && w->self_halted() && w->debug_halted() &&
                                    !w->debug_suspended() && !cu->debug_active();
-          if (cu_owned_lds && w->state() != amdgpu::WfState::RUNNING) {
+          if (cu_owned_lds && w->state() != amdgpu::WfState::RUNNING &&
+              w->state() != amdgpu::WfState::PRE_LAUNCH) {
             const bool recorded_barrier = gfx12 && w->state() == amdgpu::WfState::BARRIER &&
                                           w->checkpoint_waiting_barrier() != 0;
             const auto parked = graphics_wait(*w);
@@ -1275,13 +1343,23 @@ util::FailureOr<LoadedConfig> restore_checkpoint(const std::string &path,
 
           const uint32_t wave_size =
               wf_state->kernel_wave_size() == 0 ? cu->wf_size() : wf_state->kernel_wave_size();
+          const flatbuffers::Optional<uint32_t> scratch_id = wf_state->shader_engine_scratch_id();
+          // A CU that keeps fixed scratch IDs could hand the restored wave's
+          // ID to another wave, which would then share its scratch.
+          if (scratch_id && !cu->takes_shader_engine_scratch_ids()) {
+            return emit_error.emit() << "Cannot restore a shader-engine scratch ID onto a compute "
+                                        "unit with fixed scratch IDs";
+          }
           auto *wf = cu->dispatch_wf_at(wf_state->wf_id(), wf_state->wg_id(), wf_state->pc(),
                                         num_sgprs, num_vgprs, wave_size,
-                                        blocks ? std::optional{blocks->Get(wi)} : std::nullopt);
+                                        blocks ? std::optional{blocks->Get(wi)} : std::nullopt,
+                                        scratch_id ? std::optional{*scratch_id} : std::nullopt);
           if (!wf) {
             return emit_error.emit()
                    << (blocks
                            ? "Failed to restore wavefront into its recorded slot or register block"
+                       : scratch_id
+                           ? "Failed to restore wavefront into its recorded slot or scratch ID"
                            : "Failed to restore wavefront into its recorded slot");
           }
 

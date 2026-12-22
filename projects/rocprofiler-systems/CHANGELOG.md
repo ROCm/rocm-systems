@@ -6,8 +6,39 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ## ROCm Systems Profiler 1.12.0 for ROCm 10.4 (unreleased)
 
+### Changed
+
+- Process sampling runs each source (CPU, GPU AMD SMI, AI NIC, hipFile, GPU perf counters)
+  on its own thread (`omni.<source>`), so a slow source no longer delays the others.
+  Per-source frequency settings will follow; all sources use
+  `ROCPROFSYS_PROCESS_SAMPLING_FREQ` today.
+- Perfetto counter units are now `count` for GPU perf counters (was `Unit Count`), `MB` for
+  GPU memory usage (was `megabytes`), `W` for GPU power (was `watts`) and the degree Celsius
+  symbol for GPU temperature (was `deg C`). The rocpd `pmc_info.symbol` of a per-link XGMI
+  metric is the per-link PMC name (`device_xgmi_read_data_linkN`).
+- On pause, Perfetto and rocpd record a zero for every sampled counter that already had a
+  value; counters that never had a value get none. GPU perf counters are zeroed too. rocpd
+  event categories are unchanged (`amd_smi`, `amd_smi_nic`, `hipfile`,
+  `rocm_counter_collection`, `cpu_frequency`).
+- AI NIC `pmc_info` rows are written only for enabled and supported metrics.
+- The per-device "No samples were collected" warnings at finalization were removed.
+- A device whose read fails is not sampled for the rest of the run (it was retried every
+  tick).
+- The tick that reaches `ROCPROFSYS_PROCESS_SAMPLING_DURATION` ends sampling without taking a
+  sample.
+- As before, the GPU perf-counter source is created once, in the profiling SDK `tool_init`,
+  and is not recreated when the profiler re-attaches.
+
 ### Resolved issues
 
+- Fixed `rocprof-sys-python` always exiting with code 0 regardless of the profiled
+  script's result. The script's exit status, including the value passed to `sys.exit()`,
+  is now propagated to the caller. An uncaught exception exits with code 1 and a
+  `KeyboardInterrupt` exits with code 130.
+- Fixed `rocprof-sys-run` and `rocprof-sys-sample` printing a warning and profiling with
+  default settings, with exit code 0, when `--preset` named a preset that does not exist
+  or a file that cannot be loaded. The tools now print the error and exit with code 1
+  before the application starts.
 - Fixed wrong values of derived GPU counters that are ratios, such as `MfmaUtil` and
   `GPU_UTIL`, in `ROCPROFSYS_GPU_PERF_COUNTERS`. Each sample is now computed from the
   counter's inputs over that sample interval, and constant counters such as `SIMD_NUM`
@@ -25,6 +56,18 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   Kokkos events are attributed to CPU agent 0 so they resolve correctly.
 - Fixed `--export-config` omitting settings whose value matches a `ROCPROFSYS_*` variable
   already set in the calling environment.
+- Fixed Perfetto reporting a track that conflicts with the process track for regions
+  recorded by threads past the thread limit. These threads have no thread info and their
+  regions were attributed to thread id 0. They now use the OS thread id.
+- Fixed `rocprof-sys-attach` killing the target with `SIGSEGV` on a second attach to the same
+  process when `ROCPROFSYS_GPU_PERF_COUNTERS` is set. The GPU perf-counter provider now lives
+  as long as the process and every attach session samples through its own collector, so
+  counter sampling also resumes on re-attach.
+- `fork()` now waits for running process-sampler polls whenever process sampling is on (it
+  required `ROCPROFSYS_USE_SAMPLING`). Concurrent forks no longer release the block early, a
+  fork no longer causes an extra poll of every source, the forked child no longer shuts down
+  AMD SMI and the parent no longer re-initializes it.
+- A failed CPU core read is reported as no value instead of 0.
 
 ## ROCm Systems Profiler 1.11.0 for ROCm 10.3 (unreleased)
 

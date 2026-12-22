@@ -26,9 +26,9 @@ void swmmac_float_accumulate(uint32_t mode, SwmmacFloatInputs &input);
 // Raw SIMD backend signatures. Public entry points validate mode and adapt tied D
 // into 32-lane sections. All input arrays may overlap the destination registers.
 using Swmmac16Backend = void(uint32_t, uint32_t *const *, const uint32_t *const *,
-                             const uint32_t *const *, const uint32_t *const *, bool);
+                             const uint32_t *const *, const uint32_t *, bool);
 using Swmmac8Backend = void(uint32_t, uint32_t *const *, const uint32_t *const *,
-                            const uint32_t *const *, const uint32_t *const *);
+                            const uint32_t *const *, const uint32_t *);
 
 // SIMD backends consume packed architectural operands after public validation.
 template <bool Bf16, int WaveSize, bool Packed> Swmmac16Backend swmmac16_x86_64_v3;
@@ -39,6 +39,6 @@ template <bool Bf16, int WaveSize, bool Packed> Swmmac16Backend swmmac16_x86_64_
 // Inputs may overlap D; all source reads precede the destination stores.
 template <bool Bf8A, bool Bf8B, int Wave>
 void swmmac_fp8_x86_64_v4_bf16(uint32_t, uint32_t *const *, const uint32_t *const *,
-                               const uint32_t *const *, const uint32_t *const *);
+                               const uint32_t *const *, const uint32_t *);
 
 } // namespace rocjitsu::arith

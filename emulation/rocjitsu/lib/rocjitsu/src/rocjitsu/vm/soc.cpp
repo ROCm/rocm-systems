@@ -4,6 +4,7 @@
 #include "rocjitsu/vm/soc.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/stats/execution_statistics.h"
+#include "rocjitsu/vm/amdgpu/target_profile.h"
 #include "util/result.h"
 
 #include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
@@ -18,31 +19,11 @@
 #include <vector>
 
 namespace rocjitsu {
-namespace {
-
-amdgpu::SdmaPacketDialect sdma_dialect(rocjitsu::IsaFamily arch) {
-  if (arch == rocjitsu::IsaFamily::Cdna5) {
-    return amdgpu::SdmaPacketDialect::Gfx1250;
-  }
-  if (arch == rocjitsu::IsaFamily::Rdna4) {
-    return amdgpu::SdmaPacketDialect::Rdna4;
-  }
-  if (arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna3_5) {
-    return amdgpu::SdmaPacketDialect::Gfx11Plus;
-  }
-  if (arch == rocjitsu::IsaFamily::Cdna2 || arch == rocjitsu::IsaFamily::Cdna3 ||
-      arch == rocjitsu::IsaFamily::Cdna4 || arch == rocjitsu::IsaFamily::Rdna2) {
-    return amdgpu::SdmaPacketDialect::LegacyExtendedCount;
-  }
-  return amdgpu::SdmaPacketDialect::Legacy;
-}
-
-} // namespace
-
 SoC::SoC(std::string name, amdgpu::GpuMemory *memory, rocjitsu::IsaFamily arch)
     : simdojo::CompositeComponent(std::move(name)), arch_(arch),
-      sdma_queue_scheduler_(gpu_vm_, cache_coherence_, sdma_dialect(arch_)),
-      queue_registry_(gpu_vm_), mes_engine_(gpu_vm_, queue_registry_, *this), memory_(memory) {
+      gpu_vm_(amdgpu::gpu_target_profile(arch).page_tables),
+      sdma_queue_scheduler_(gpu_vm_, cache_coherence_, amdgpu::gpu_target_profile(arch).sdma),
+      queue_registry_(gpu_vm_), memory_(memory) {
   set_weight(0);
   [[maybe_unused]] const bool installed = install_internal_address_space(memory_);
   assert(installed && "fresh SoC must accept its internal GPU address space");
@@ -50,9 +31,23 @@ SoC::SoC(std::string name, amdgpu::GpuMemory *memory, rocjitsu::IsaFamily arch)
 
 SoC::~SoC() { release_vm_resources(); }
 
+amdgpu::MesEngine *SoC::mes_engine() {
+  const auto *protocol = amdgpu::gpu_target_profile(arch_).mes;
+  if (!protocol) {
+    return nullptr;
+  }
+  if (!mes_engine_) {
+    amdgpu::ComputeQueueBindingProvider &bindings = *this;
+    mes_engine_ =
+        std::make_unique<amdgpu::MesEngine>(gpu_vm_, queue_registry_, bindings, *protocol);
+  }
+  return mes_engine_.get();
+}
+
 void SoC::set_statistics(StatisticsSessionHandle session, uint32_t gpu_index) {
-  if (session == statistics_ && gpu_index == statistics_gpu_index_)
+  if (session == statistics_ && gpu_index == statistics_gpu_index_) {
     return;
+  }
   if (execution_statistics_) {
     execution_statistics_->onShutdown();
     [[maybe_unused]] const bool removed = plugin_group_->remove(execution_statistics_);
@@ -61,14 +56,17 @@ void SoC::set_statistics(StatisticsSessionHandle session, uint32_t gpu_index) {
   }
   statistics_ = std::move(session);
   statistics_gpu_index_ = gpu_index;
-  if (statistics_)
+  if (statistics_) {
     statistics_->value.register_gpu(gpu_index);
+  }
   const auto scope = [&](std::string path) {
     return statistics_ ? statistics_->value.scope(std::move(path), gpu_index) : nullptr;
   };
-  for (amdgpu::Xcd *xcd : xcds_)
-    if (amdgpu::L2Cache *cache = xcd->l2_cache())
+  for (amdgpu::Xcd *xcd : xcds_) {
+    if (amdgpu::L2Cache *cache = xcd->l2_cache()) {
       cache->set_statistics(scope(cache->full_path()));
+    }
+  }
   for (amdgpu::ComputeUnitCore *cu : all_cus()) {
     cu->set_statistics(scope(cu->full_path()));
     cu->l1_scalar().set_statistics(scope(cu->full_path() + ".l1_scalar"));
@@ -79,19 +77,28 @@ void SoC::set_statistics(StatisticsSessionHandle session, uint32_t gpu_index) {
   set_plugin_group(std::move(group));
 }
 
+bool SoC::has_pending_statistics_work(std::optional<uint32_t> process_id,
+                                      std::optional<uint32_t> queue_id) {
+  if (!statistics_) {
+    return false;
+  }
+  bool pending = sdma_queue_scheduler_.has_pending_statistics_work(process_id, queue_id);
+  for_each_cp([&](amdgpu::CommandProcessor *cp) {
+    pending |= cp->has_pending_statistics_work(process_id, queue_id);
+  });
+  for (const amdgpu::ComputeUnitCore *cu : all_cus()) {
+    if (process_id ? cu->has_active_wfs_for_process(*process_id, queue_id) : cu->has_active_wfs()) {
+      return true;
+    }
+  }
+  return pending;
+}
+
 void SoC::mark_statistics_incomplete_if_pending(std::optional<uint32_t> process_id,
                                                 std::optional<uint32_t> queue_id) {
-  if (!statistics_)
-    return;
-  if (sdma_queue_scheduler_.has_pending_statistics_work(process_id, queue_id))
+  if (has_pending_statistics_work(process_id, queue_id)) {
     statistics_->value.mark_incomplete();
-  for_each_cp([&](amdgpu::CommandProcessor *cp) {
-    if (cp->has_pending_statistics_work(process_id, queue_id))
-      statistics_->value.mark_incomplete();
-  });
-  for (const amdgpu::ComputeUnitCore *cu : all_cus())
-    if (process_id ? cu->has_active_wfs_for_process(*process_id, queue_id) : cu->has_active_wfs())
-      statistics_->value.mark_incomplete();
+  }
 }
 
 void SoC::release_vm_resources() {
@@ -103,14 +110,18 @@ void SoC::release_vm_resources() {
   // Composite children (including CPs) may be adopted by VirtualMachine.
   // Release every child-held VM lease before either owner's child list starts
   // destroying components, while gpu_vm_ is still alive.
-  (void)mes_engine_.teardown_queues();
+  if (mes_engine_) {
+    (void)mes_engine_->teardown_queues();
+  }
   queue_registry_.close_all();
   for_each_cp([](amdgpu::CommandProcessor *cp) { cp->shutdown(); });
   sdma_queue_scheduler_.shutdown();
-  for (amdgpu::ComputeUnitCore *cu : all_cus())
+  for (amdgpu::ComputeUnitCore *cu : all_cus()) {
     cu->finish_statistics();
-  if (execution_statistics_)
+  }
+  if (execution_statistics_) {
     execution_statistics_->onShutdown();
+  }
 }
 
 util::Result SoC::add_xcd(amdgpu::Xcd *xcd, util::DiagnosticEmitter emit_error) {
@@ -258,6 +269,13 @@ std::unique_ptr<SoC> SoC::create(std::string name, const Config &config,
 }
 
 util::Result SoC::configure(const Config &config, util::DiagnosticEmitter emit_error) {
+  const auto &se = config.xcd.shader_engine;
+  const uint32_t slots = se.compute_unit.num_wf_slots;
+  const uint32_t stride = config.scratch_slots_per_cu ? config.scratch_slots_per_cu : slots;
+  if (se.num_compute_units &&
+      !amdgpu::ComputeUnitCore::scratch_id_range_fits(se.num_compute_units - 1, stride, slots)) {
+    return emit_error.emit() << "Scratch ID range exceeds uint32 for shader engine";
+  }
   exec_mode_ = config.exec_mode;
   set_weight(0); // Structural container, not a work-producing component.
   auto soc_name = this->name();
@@ -325,29 +343,28 @@ util::Result SoC::configure(const Config &config, util::DiagnosticEmitter emit_e
 }
 
 util::Result SoC::set_arch(rocjitsu::IsaFamily arch, util::DiagnosticEmitter emit_error) {
-  if (!sdma_queue_scheduler_.set_packet_dialect(sdma_dialect(arch))) {
+  const auto profile = amdgpu::gpu_target_profile(arch);
+  const bool change_format = profile.page_tables != amdgpu::gpu_target_profile(arch_).page_tables;
+  if (change_format &&
+      gpu_vm_.active_address_spaces() != (gpu_vm_.lookup(internal_address_space_) ? 1u : 0u)) {
+    return emit_error.emit() << "SoC page-table format cannot change with guest address spaces";
+  }
+  if (!sdma_queue_scheduler_.set_packet_dialect(profile.sdma)) {
     return emit_error.emit() << "SoC architecture cannot change while copy queues are active";
+  }
+  if (change_format) {
+    gpu_vm_.configure_page_tables(profile.page_tables);
   }
   arch_ = arch;
   return util::Result::success();
 }
 
-std::optional<amdgpu::ComputeQueueBindingPlan> SoC::make_aql(uint32_t /*queue_ordinal*/) {
-  amdgpu::CommandProcessor *owner = assign_queue_owner_cp(0);
-  if (owner == nullptr) {
-    return std::nullopt;
-  }
-  // The PCI discovery profile currently exposes one graphics instance even
-  // when the simulation config contains additional XCDs. A MES-created queue
-  // must therefore stay on its selected owner: fanning it out would execute on
-  // XCDs the guest did not size resources such as scratch for. The simulated
-  // KFD path enables fan-out separately when it publishes every XCD.
-  return amdgpu::ComputeQueueBindingPlan{
-      .factory = amdgpu::make_compute_queue_binding_factory(*owner), .xcd_fanout = false};
-}
-
-std::optional<amdgpu::ComputeQueueBindingPlan> SoC::make_pm4(uint32_t /*queue_ordinal*/,
-                                                             amdgpu::Pm4PacketCallbacks callbacks) {
+std::optional<amdgpu::ComputeQueueBindingPlan>
+SoC::make_compute_plan(uint32_t /*ordinal*/, amdgpu::QueuePacketFormat /*format*/,
+                       amdgpu::Pm4PacketCallbacks callbacks) {
+  // PCI discovery exposes one graphics instance. The guest only sizes
+  // resources such as scratch for that instance. The simulated KFD path
+  // enables fan-out separately when it publishes every XCD.
   amdgpu::CommandProcessor *owner = assign_queue_owner_cp(0);
   if (owner == nullptr) {
     return std::nullopt;
@@ -358,13 +375,15 @@ std::optional<amdgpu::ComputeQueueBindingPlan> SoC::make_pm4(uint32_t /*queue_or
 }
 
 void SoC::set_plugin_group(std::shared_ptr<ExecutionPluginGroup> plugin_group) {
-  if (plugin_group && plugin_group == plugin_group_ && (!statistics_ || execution_statistics_))
+  if (plugin_group && plugin_group == plugin_group_ && (!statistics_ || execution_statistics_)) {
     return;
+  }
   ExecutionStatistics *incoming_statistics = nullptr;
   if (statistics_ && ExecutionStatistics::requested(statistics_->value)) {
     // Admission is a pre-run operation. Never append to the shared empty singleton.
-    if (!plugin_group || plugin_group == ExecutionPluginGroup::empty_group())
+    if (!plugin_group || plugin_group == ExecutionPluginGroup::empty_group()) {
       plugin_group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    }
     auto adapter = std::make_unique<ExecutionStatistics>(statistics_, statistics_gpu_index_);
     incoming_statistics = adapter.get();
     if (!plugin_group->add(std::move(adapter))) {
@@ -373,8 +392,9 @@ void SoC::set_plugin_group(std::shared_ptr<ExecutionPluginGroup> plugin_group) {
       util::Logger::warn("statistics adapter rejected: reserved plugin name rocjitsu_statistics");
     }
   }
-  if (execution_statistics_)
+  if (execution_statistics_) {
     execution_statistics_->onShutdown();
+  }
   execution_statistics_ = incoming_statistics;
   plugin_group_ = plugin_group ? plugin_group : ExecutionPluginGroup::empty_group();
   for (auto *xcd : xcds_) {

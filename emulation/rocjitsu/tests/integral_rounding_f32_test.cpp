@@ -34,6 +34,7 @@
 #include <gtest/gtest.h>
 #include <memory>
 #include <random>
+#include <utility>
 
 namespace rocjitsu::amdgpu {
 namespace {
@@ -79,7 +80,7 @@ TEST(IntegralRoundingF32, Arithmetic) {
     Form form = Form::Vop3;
     uint32_t mode = 0;
     unsigned omod = 0;
-    bool clamp = false, absolute = false, negate = false;
+    bool clamp = false, absolute = false, negate = false, only_write_lane_zero = false;
   };
   const Scenario scenarios[] = {
       {Form::Vop1},
@@ -104,6 +105,7 @@ TEST(IntegralRoundingF32, Arithmetic) {
       {.form = Form::Sdwa, .mode = 0x200, .omod = 1},
       {.form = Form::Sdwa, .mode = 0x20, .omod = 2},
       {Form::Dpp},
+      {.form = Form::Dpp, .only_write_lane_zero = true},
       {Form::SuppressedDpp},
   };
   constexpr uint32_t special[] = {
@@ -128,7 +130,12 @@ TEST(IntegralRoundingF32, Arithmetic) {
       if ((cdna && !gfx1250 && lanes == 32) || (gfx1250 && lanes == 64)) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Loose}) {
+      for (auto semantics :
+           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+        // CDNA entries are numeric-only and reject explicit FP status reporting.
+        if (cdna && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+          continue;
+        }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
         config.arithmetic = {semantics};
@@ -157,7 +164,8 @@ TEST(IntegralRoundingF32, Arithmetic) {
                            << ':' << int(sample.form) << ':' << sample.mode << ':'
                            << aliasing_offset);
               const uint64_t all = lanes == 64 ? ~0ULL : 0xffffffffULL;
-              const uint64_t exec_mask = all & 0x800000038000ffffULL;
+              const uint64_t exec_mask =
+                  sample.only_write_lane_zero ? 1 : all & 0x800000038000ffffULL;
               wave->set_exec(dpp ? all : exec_mask);
               wave->set_vgpr_write_mask(dpp ? exec_mask : all);
               wave->set_mode_raw(sample.mode);
@@ -191,13 +199,24 @@ TEST(IntegralRoundingF32, Arithmetic) {
               std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
               ASSERT_NE(instruction, nullptr);
               ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
-              EXPECT_EQ(wave->trapsts(), 0x100U);
+              uint32_t expected_status = 0x100;
+              const bool gfx10 = family.arch == rocjitsu::IsaFamily::Rdna1 ||
+                                 family.arch == rocjitsu::IsaFamily::Rdna2;
               for (int lane = 0; lane < lanes; ++lane) {
                 uint32_t expected = aliasing_offset ? 0xdeadbeef : input[lane];
                 const bool written = (exec_mask >> lane & 1) && sample.form != Form::SuppressedDpp;
+                uint32_t raw =
+                    sample.form == Form::Scalar ? 0xbfc00000 : input[dpp ? lane ^ 1 : lane];
+                // The DPP route decides which lanes execute. The separate VM store mask
+                // restricts destination writes without changing those lanes' FP causes.
+                const bool evaluated = dpp ? sample.form != Form::SuppressedDpp : written;
+                if (evaluated && gfx10 &&
+                    semantics == ArithmeticSemantics::BitExactStrictWithFpStatus &&
+                    !wave->dx10_clamp() && !sample.clamp && !sample.omod) {
+                  expected_status |= rocjitsu::test::decomposition_input_causes(
+                      raw, false, !(wave->fp_denorm_mode_f32() & 1), false);
+                }
                 if (written) {
-                  uint32_t raw =
-                      sample.form == Form::Scalar ? 0xbfc00000 : input[dpp ? lane ^ 1 : lane];
                   if (vop3 && sample.absolute) {
                     raw &= 0x7fffffff;
                   }
@@ -216,8 +235,10 @@ TEST(IntegralRoundingF32, Arithmetic) {
                       scale ? sample.omod : 0, wave->fp_round_mode_f32(), sample.clamp,
                       modern || wave->dx10_clamp()};
                   const bool preserve_snan =
-                      family.arch == rocjitsu::IsaFamily::Cdna4 && !sdwa && !wave->ieee_mode() &&
-                      (raw & 0x7fffffffU) > 0x7f800000U && (!sample.clamp || !wave->dx10_clamp());
+                      (family.arch == rocjitsu::IsaFamily::Cdna4 ||
+                       (gfx10 && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus)) &&
+                      !sdwa && !wave->ieee_mode() && (raw & 0x7fffffffU) > 0x7f800000U &&
+                      (!sample.clamp || !wave->dx10_clamp());
                   const uint32_t result =
                       preserve_snan
                           ? raw
@@ -241,12 +262,55 @@ TEST(IntegralRoundingF32, Arithmetic) {
                   EXPECT_EQ(actual, expected) << "lane=" << lane;
                 }
               }
+              EXPECT_EQ(wave->trapsts(), expected_status);
             }
           }
         }
         wave->halt();
       }
     }
+  }
+}
+
+// BitExactBestEffort uses the RDNA model for every encoding, as the strict modes do: with IEEE
+// clear, VOP1 and identity SDWA (7e0442f9 00061600) TRUNC both keep sNaN 0x7f800001. The DWORD
+// destination keeps the quiet bit visible.
+TEST(IntegralRoundingF32, Gfx10BestEffortSdwaPreservesSignalingNaN) {
+  const std::pair<rocjitsu::IsaFamily, const IsaExecutionBackend *> families[] = {
+      {rocjitsu::IsaFamily::Rdna1, &rdna1::execution_backend()},
+      {rocjitsu::IsaFamily::Rdna2, &rdna2::execution_backend()},
+  };
+  for (const auto &[arch, execution_backend] : families) {
+    SCOPED_TRACE(::testing::Message() << arch);
+    ScopedIsaExecutionBackend backend(execution_backend);
+    ComputeUnitCore::Config config{};
+    config.arch = arch;
+    config.arithmetic = {ArithmeticSemantics::BitExactBestEffort};
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 104;
+    config.vgprs_per_wf = 8;
+    config.lds_size_kb = 64;
+    GpuMemory memory("rounding_snan_memory");
+    L2Cache cache("rounding_snan_cache");
+    auto cu = ComputeUnitCore::create("rounding_snan", config, &memory, &cache);
+    auto *wave = cu->dispatch_wf(0, 0, 104, 8, 32);
+    ASSERT_NE(wave, nullptr);
+    auto decoder = Decoder::create(arch);
+    const auto base = wave->vgpr_alloc().base;
+    // v_trunc_f32 v2, v0 as VOP1, then as SDWA with DWORD selects.
+    const std::array<uint32_t, 2> encodings[] = {{0x7e044300, 0}, {0x7e0442f9, 0x00061600}};
+    for (const auto &words : encodings) {
+      SCOPED_TRACE(::testing::Message() << std::hex << words[0]);
+      wave->set_exec(1);
+      wave->set_mode_raw(0);
+      cu->write_vgpr(base, 0, 0x7f800001);
+      cu->write_vgpr(base + 2, 0, 0xdeadbeef);
+      std::unique_ptr<Instruction> instruction(decode_valid(*decoder, words.data()));
+      ASSERT_NE(instruction, nullptr);
+      ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
+      EXPECT_EQ(cu->read_vgpr(base + 2, 0), 0x7f800001U);
+    }
+    wave->halt();
   }
 }
 } // namespace
