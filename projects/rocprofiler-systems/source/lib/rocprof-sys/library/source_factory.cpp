@@ -117,7 +117,12 @@ add_hipfile_source(sources_t& result, const collection::source_options& options)
 }  // namespace
 
 std::vector<std::unique_ptr<collection::source_interface>>
-make_default_sources(const collection::source_options& options)
+make_default_sources(
+    const collection::source_options& options,
+    const std::shared_ptr<services::papi_counter::service_interface>&
+    /*cpu_thread_counters*/,
+    const std::shared_ptr<services::papi_counter::process_service_interface>&
+    /*cpu_process_counters*/)
 {
     sources_t result;
     if(auto provider =

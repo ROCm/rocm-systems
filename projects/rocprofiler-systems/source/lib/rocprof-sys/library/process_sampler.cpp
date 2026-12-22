@@ -127,7 +127,15 @@ public:
         m_state.store(state::process::PreInit);
 
         auto next = std::make_unique<collector_bundle>();
-        for(auto& source : make_default_sources(make_source_options()))
+        std::shared_ptr<services::papi_counter::service_interface> thread_counters;
+        std::shared_ptr<services::papi_counter::process_service_interface>
+            process_counters;
+#if defined(ROCPROFSYS_USE_PAPI)
+        thread_counters  = get_cpu_hw_counter_service();
+        process_counters = get_cpu_hw_counter_service();
+#endif
+        for(auto& source : make_default_sources(make_source_options(), thread_counters,
+                                                process_counters))
         {
             next->collector().add_source(std::move(source));
         }
