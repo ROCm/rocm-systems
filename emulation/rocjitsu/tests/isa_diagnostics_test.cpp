@@ -276,8 +276,9 @@ TEST_P(IsaDiagnosticsTest, MfmaBroadcastBlockBoundary) {
 }
 
 TEST_P(IsaDiagnosticsTest, BatchedMfmaBroadcastMatchesHardware) {
-  if (GetParam() != rocjitsu::IsaFamily::Cdna3 && GetParam() != rocjitsu::IsaFamily::Cdna4)
+  if (GetParam() != rocjitsu::IsaFamily::Cdna3 && GetParam() != rocjitsu::IsaFamily::Cdna4) {
     GTEST_SKIP();
+  }
   // MI300X and MI355X select A lanes 4-7, 20-23, 36-39 and 52-55 for CBSZ=2, ABID=1.
   constexpr std::array<uint32_t, 16> first_rows = {5,  5,  5,  5,  21, 21, 21, 21,
                                                    37, 37, 37, 37, 53, 53, 53, 53};
@@ -286,8 +287,9 @@ TEST_P(IsaDiagnosticsTest, BatchedMfmaBroadcastMatchesHardware) {
     for (uint32_t lane = 0; lane < 64; ++lane) {
       wf->debug_write_vgpr(0, lane, std::bit_cast<uint32_t>(float(lane + 1)));
       wf->debug_write_vgpr(1, lane, std::bit_cast<uint32_t>(1.0f));
-      for (uint32_t reg = 0; reg < 4; ++reg)
+      for (uint32_t reg = 0; reg < 4; ++reg) {
         wf->debug_write_vgpr(32 + reg, lane, 0xdeadbeef);
+      }
     }
     const std::array<uint32_t, 2> instruction =
         GetParam() == rocjitsu::IsaFamily::Cdna3

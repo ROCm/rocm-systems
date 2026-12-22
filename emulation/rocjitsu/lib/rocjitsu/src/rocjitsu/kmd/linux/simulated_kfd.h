@@ -547,7 +547,7 @@ public:
 
   [[nodiscard]] bool owns_fd(int fd) const override;
   /// Relocate a local backing and all its numeric indexes as one operation.
-  std::optional<int> replace_backing_fd(int target, const std::function<int()> &invoke);
+  std::optional<int> replace_backing_fd(int target, const std::function<int(int)> &invoke);
   std::string redirect_sysfs_path(const char *path) const override;
   [[nodiscard]] bool handles_drm_render_minor(uint32_t minor) const override;
   [[nodiscard]] const Sysfs::GpuInfo *gpu_info_for_render_minor(uint32_t minor) const override;

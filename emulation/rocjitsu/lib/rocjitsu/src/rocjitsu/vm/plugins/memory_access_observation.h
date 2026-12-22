@@ -307,7 +307,7 @@ struct MemoryAccessObservation {
   /// lanes as the first, so an instruction with a non-empty set here moves
   /// twice @ref bytes_per_lane().
   std::span<const uint64_t> secondary_addresses;
-  /// @brief Per-texel footprints of sample, gather and multisample-load instructions.
+  /// @brief Footprints of samples, gathers, multisample loads and paired BVH node reads.
   /// @details IMAGE_SAMPLE*, IMAGE_GATHER4* and IMAGE_MSAA_LOAD replace addresses with these
   /// footprints, including point samples. Each has wavefront_size addresses and a lane mask
   /// contained in request_lane_mask. Border/zero-weight taps have cleared masks.
@@ -315,6 +315,7 @@ struct MemoryAccessObservation {
   /// issue and one completion-counter event. A null resource or unbacked sampler
   /// uses the ordinary per-lane addresses span, empty footprints, and a zero
   /// request_lane_mask while retaining the instruction's completion counter.
+  /// Paired BVH reads report each fetched 64-byte part as a separate footprint.
   std::span<const ImageSampleFootprint> image_sample_footprints;
 
   /// Workgroup range intersected with the LDS backing for CDNA2 DS,

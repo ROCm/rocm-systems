@@ -58,6 +58,11 @@ namespace {
 
 constexpr uint32_t kMaxGpus = 128;
 constexpr uint32_t kMaxParts = 8;
+constexpr uint32_t kXccs = 8;  // per GPU, shared out among its partitions
+constexpr uint32_t kVcns = 4;  // decoders per GPU, shared out as its decoder profiles say
+static_assert(kXccs <= AMDSMI_MAX_NUM_XCC && kVcns <= AMDSMI_MAX_NUM_VCN &&
+                  kMaxParts <= AMDSMI_MAX_NUM_XCP,
+              "an xcp_stats row holds a GPU's XCCs and decoders, one row per partition");
 constexpr uint64_t kGiB = 1024ULL * 1024 * 1024;
 
 enum FakeValueId {
@@ -123,10 +128,16 @@ struct EventSpec {
   int64_t gpu;     // processor index, or -1 for a handle the fake never handed out
 };
 
+// RDC_FAKE_XCP_STATS: where amdsmi_get_gpu_metrics_info puts the busy values of the XCCs and
+// decoders. kGpu: all of the GPU's in xcp_stats[0], as amd-smi reports gpu_metrics 1.9 and later.
+// kPartition: those of partition p in xcp_stats[p], as in gpu_metrics 1.8. kNone: none.
+enum class XcpStats { kNone, kGpu, kPartition };
+
 struct Config {
   uint32_t gpus = 4;
   uint32_t parts = 1;
-  uint32_t listed = 1;  // processors amdsmi_get_processor_handles() lists per socket
+  uint32_t listed = 1;       // processors amdsmi_get_processor_handles() lists per socket
+  uint32_t listed_from = 0;  // the first partition it lists
   bool partitionable = false;
   uint32_t hives = 1;
   bool poison = false;
@@ -153,7 +164,10 @@ struct Config {
   bool long_strings = false;        // ASIC info names fill their buffers, no NUL
   uint32_t gfxclk_holes = 0;        // leading current_gfxclks[] entries not available
   std::vector<uint16_t> gfxclks;    // current_gfxclks[] from the first, if not empty
+  std::vector<uint32_t> xcc_busy;   // busy % of a GPU's XCCs from the first, if not empty
+  std::vector<uint32_t> vcn_busy;   // busy % of a GPU's decoders from the first, if not empty
   std::vector<bool> shifted;        // DMESYNC_FAKE_SHIFT: readings that report another value
+  XcpStats xcp_stats = XcpStats::kNone;
 };
 
 std::mutex g_mutex;  // guards everything below that is not atomic
@@ -316,6 +330,26 @@ std::vector<uint16_t> parse_gfxclks(const char* v) {
   return clks;
 }
 
+// RDC_FAKE_XCC_BUSY=pct,... and RDC_FAKE_VCN_BUSY=pct,...: the busy percentage of each of the
+// `instances` XCCs (or decoders) of every GPU from the first, each from 0 to `none` (no reading,
+// as from amd-smi), at most one per instance.
+std::vector<uint32_t> parse_busy(const char* knob, const char* v, uint32_t none,
+                                 uint32_t instances) {
+  std::vector<uint32_t> busy;
+  if (v == nullptr) return busy;
+  const std::string all(v);
+  size_t pos = 0;
+  while (pos <= all.size()) {
+    size_t end = all.find(',', pos);
+    if (end == std::string::npos) end = all.size();
+    busy.push_back(static_cast<uint32_t>(parse_int(knob, all.substr(pos, end - pos), 0, none)));
+    pos = end + 1;
+  }
+  // More values than instances abort, as a malformed value does.
+  parse_int((std::string(knob) + " count").c_str(), std::to_string(busy.size()), 0, instances);
+  return busy;
+}
+
 uint32_t env_u32(const char* name, uint32_t dflt, uint32_t lo, uint32_t hi) {
   const char* v = getenv(name);
   if (v == nullptr || *v == '\0') return dflt;
@@ -386,6 +420,7 @@ void load_config_locked() {
   c.partitionable = getenv("RDC_FAKE_PARTITIONS") != nullptr;
   c.parts = env_u32("RDC_FAKE_PARTITIONS", 1, 1, kMaxParts);
   c.listed = env_u32("RDC_FAKE_LISTED", c.parts, 1, c.parts);
+  c.listed_from = env_u32("RDC_FAKE_LISTED_FROM", 0, 0, c.parts - c.listed);
   c.hives = env_u32("RDC_FAKE_HIVES", 1, 1, kMaxGpus);
   c.poison = env_u32("RDC_FAKE_POISON", 0, 0, 1) != 0;
   c.event_wait_ms = env_u32("RDC_FAKE_EVENT_WAIT_MS", 100, 0, 60000);
@@ -417,6 +452,19 @@ void load_config_locked() {
   c.gfxclk_holes =
       static_cast<uint32_t>(env_int("RDC_FAKE_GFXCLK_HOLES", 0, 0, AMDSMI_MAX_NUM_GFX_CLKS));
   c.gfxclks = parse_gfxclks(getenv("RDC_FAKE_GFXCLKS"));
+  c.xcc_busy = parse_busy("RDC_FAKE_XCC_BUSY", getenv("RDC_FAKE_XCC_BUSY"), UINT32_MAX, kXccs);
+  c.vcn_busy = parse_busy("RDC_FAKE_VCN_BUSY", getenv("RDC_FAKE_VCN_BUSY"), UINT16_MAX, kVcns);
+  // RDC_FAKE_XCP_STATS=gpu|partition, see XcpStats.
+  if (const char* v = getenv("RDC_FAKE_XCP_STATS")) {
+    if (strcmp(v, "gpu") == 0) {
+      c.xcp_stats = XcpStats::kGpu;
+    } else if (strcmp(v, "partition") == 0) {
+      c.xcp_stats = XcpStats::kPartition;
+    } else {
+      fprintf(stderr, "fake amd-smi: RDC_FAKE_XCP_STATS: '%s' is not gpu or partition\n", v);
+      abort();
+    }
+  }
   g_cfg = c;
   g_fail_once_fired.assign(g_cfg.fail_once.size(), false);
   g_event_delivered.assign(g_cfg.events.size(), false);
@@ -599,6 +647,28 @@ bool same_hive(const FakeProc* a, const FakeProc* b) {
   return a->gpu % g_cfg.hives == b->gpu % g_cfg.hives;
 }
 
+// The busy values of partition `part` of the `parts` partitions of GPU `gpu`, in row from its
+// first slot: those of the XCCs its XCC profile gives it (8 / parts, from XCC part * (8 / parts)
+// on), and of the decoders its decoder profile gives it (4 / parts, at least one, from decoder
+// part * 4 / parts on: past four partitions two share one). An XCC is as busy as
+// RDC_FAKE_XCC_BUSY says or, past that list, as the GPU's GFX activity; a decoder as
+// RDC_FAKE_VCN_BUSY says or as the GPU's decoder activity.
+void fill_busy(uint32_t gpu, uint32_t part, uint32_t parts, amdsmi_gpu_xcp_metrics_t* row) {
+  const uint32_t xccs = kXccs / parts;
+  for (uint32_t i = 0; i < xccs; ++i) {
+    const uint32_t xcc = part * xccs + i;
+    row->gfx_busy_inst[i] = xcc < g_cfg.xcc_busy.size()
+                                ? g_cfg.xcc_busy[xcc]
+                                : static_cast<uint32_t>(V(kGFX_ACTIVITY_PCT, gpu));
+  }
+  const uint32_t vcns = std::max(1u, kVcns / parts);
+  for (uint32_t i = 0; i < vcns; ++i) {
+    const uint32_t vcn = part * kVcns / parts + i;
+    row->vcn_busy[i] = static_cast<uint16_t>(
+        vcn < g_cfg.vcn_busy.size() ? g_cfg.vcn_busy[vcn] : V(kVCN_ACTIVITY_PCT, gpu));
+  }
+}
+
 }  // namespace
 
 extern "C" {
@@ -673,7 +743,7 @@ amdsmi_status_t amdsmi_get_processor_handles(amdsmi_socket_handle socket_handle,
   }
   uint32_t n = std::min(*processor_count, g_cfg.listed);
   for (uint32_t i = 0; i < n; ++i)
-    processor_handles[i] = make_proc_handle(s->gpu * g_cfg.parts + i);
+    processor_handles[i] = make_proc_handle(s->gpu * g_cfg.parts + g_cfg.listed_from + i);
   *processor_count = n;
   return AMDSMI_STATUS_SUCCESS;
 }
@@ -725,6 +795,13 @@ amdsmi_status_t amdsmi_get_gpu_kfd_info(amdsmi_processor_handle processor_handle
   if (auto st = enter(__func__, processor_handle, &p, info)) return done(st);
   if (info == nullptr) return AMDSMI_STATUS_INVAL;
   memset(info, 0, sizeof(*info));
+  // What amd-smi reports for the IDs it cannot read.
+  if (sentinel(__func__, p)) {
+    info->kfd_id = UINT64_MAX;
+    info->node_id = UINT32_MAX;
+    info->current_partition_id = UINT32_MAX;
+    return AMDSMI_STATUS_SUCCESS;
+  }
   info->kfd_id = 0x1000 + p->flat;
   info->node_id = p->flat + 1;
   info->current_partition_id = p->part;
@@ -1030,6 +1107,18 @@ amdsmi_status_t amdsmi_get_gpu_metrics_info(amdsmi_processor_handle processor_ha
   }
   m.vcn_activity[0] = V(kVCN_ACTIVITY_PCT, p->gpu);  // one decoder, the others not available
   m.num_partition = static_cast<uint16_t>(g_cfg.parts);
+  // The table's version, which amd-smi copies from the driver's header: 1.9 holds every XCC and
+  // decoder of the GPU in xcp_stats[0] (RDC_FAKE_XCP_STATS=gpu), 1.8 a row per partition.
+  m.common_header.format_revision = 1;
+  m.common_header.content_revision = g_cfg.xcp_stats == XcpStats::kGpu ? 9 : 8;
+  // RDC_FAKE_XCP_STATS: the busy values of the GPU's XCCs and decoders.
+  if (g_cfg.xcp_stats == XcpStats::kGpu) {
+    fill_busy(p->gpu, 0, 1, &m.xcp_stats[0]);
+  } else if (g_cfg.xcp_stats == XcpStats::kPartition) {
+    for (uint32_t part = 0; part < g_cfg.parts; ++part) {
+      fill_busy(p->gpu, part, g_cfg.parts, &m.xcp_stats[part]);
+    }
+  }
   m.vram_max_bandwidth = 5300;
   // PCIe errors grow with time, as the accumulators above: every 10 ms GPU g counts g + 1 NAKs
   // sent, twice as many received and three times as many link recoveries.
@@ -1040,6 +1129,23 @@ amdsmi_status_t amdsmi_get_gpu_metrics_info(amdsmi_processor_handle processor_ha
   m.pcie_replay_count_acc = 0;
   m.pcie_replay_rover_count_acc = 0;
   m.pcie_l0_to_recov_count_acc = 0;
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+// A partition's own metrics (its xcp_metrics), which amd-smi reports in xcp_stats[0]: the busy
+// values of its own XCCs and decoders (fill_busy()). The other metrics are not available. A GPU
+// that cannot be partitioned has none.
+amdsmi_status_t amdsmi_get_gpu_partition_metrics_info(amdsmi_processor_handle processor_handle,
+                                                      amdsmi_gpu_metrics_t* pgpu_metrics) {
+  const FakeProc* p;
+  if (auto st = enter(__func__, processor_handle, &p, pgpu_metrics)) return done(st);
+  if (pgpu_metrics == nullptr) return AMDSMI_STATUS_INVAL;
+  if (!g_cfg.partitionable) return AMDSMI_STATUS_NOT_SUPPORTED;
+  memset(static_cast<void*>(pgpu_metrics), 0xFF, sizeof(*pgpu_metrics));
+  pgpu_metrics->apu_metrics = nullptr;  // never in a partition's table
+  // RDC_FAKE_SENTINEL: no XCC or decoder has a reading.
+  if (sentinel(__func__, p)) return AMDSMI_STATUS_SUCCESS;
+  fill_busy(p->gpu, p->part, g_cfg.parts, &pgpu_metrics->xcp_stats[0]);
   return AMDSMI_STATUS_SUCCESS;
 }
 

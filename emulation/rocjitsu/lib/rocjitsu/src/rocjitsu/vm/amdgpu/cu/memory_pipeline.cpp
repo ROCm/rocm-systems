@@ -54,34 +54,39 @@ namespace amdgpu {
 void MemoryPipeline::set_statistics(const stats::ScopeHandle &scope, std::string_view pipeline) {
   assert(statistics_operations_.empty() && empty());
   statistics_.bind(scope, pipeline);
-  if (statistics_.track_lifecycle())
+  if (statistics_.track_lifecycle()) {
     statistics_operations_.reserve(1);
+  }
 }
 
 void MemoryPipeline::begin_statistics(Instruction *inst, const Wavefront &wf) {
-  if (!statistics_.track_lifecycle())
+  if (!statistics_.track_lifecycle()) {
     return;
+  }
   statistics_operations_.push_back({inst, &wf, wf.dispatch_generation()});
   statistics_.accept();
 }
 
 void MemoryPipeline::finish_statistics(Instruction *inst,
                                        MemoryPipelineStatistics::Terminal terminal) {
-  if (!statistics_.track_lifecycle())
+  if (!statistics_.track_lifecycle()) {
     return;
+  }
   const auto operation =
       std::ranges::find(statistics_operations_, inst, &StatisticsOperation::inst);
   // Cancellation can settle deferred writeback before its callback arrives.
-  if (operation == statistics_operations_.end())
+  if (operation == statistics_operations_.end()) {
     return;
+  }
   *operation = statistics_operations_.back();
   statistics_operations_.pop_back();
   statistics_.finish(terminal);
 }
 
 void MemoryPipeline::finish_statistics() {
-  for ([[maybe_unused]] const auto &operation : statistics_operations_)
+  for ([[maybe_unused]] const auto &operation : statistics_operations_) {
     statistics_.finish(MemoryPipelineStatistics::Terminal::Cancelled);
+  }
   statistics_operations_.clear();
   statistics_.retry_depth(0);
 }
@@ -120,8 +125,9 @@ MemoryPipeline::WaitCounterTokens MemoryPipeline::issue_counters(const Instructi
       issue = &*routed;
     }
   }
-  if (issue)
+  if (issue) {
     return WaitCounterTokens::from_issue(*issue);
+  }
 
   WaitCounterType counter = counter_type_;
   if (state != nullptr) {
@@ -241,8 +247,9 @@ VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, W
   if constexpr (Record) {
     *charged = outcome == VmAccessOutcome::Complete ? counters : WaitCounterTokens{};
   } else if constexpr (std::is_same_v<Backend, MemoryPipeline>) {
-    if (outcome == VmAccessOutcome::Complete)
+    if (outcome == VmAccessOutcome::Complete) {
       record_issue_charges(wf, counters);
+    }
   }
   return outcome;
 }
@@ -273,8 +280,9 @@ VmAccessOutcome MemoryPipeline::handle_incomplete_issue(const PipelineEntry &ent
     assert(cancelled && "Faulted memory issue has no matching wait-check producer");
   }
   release_wait_counters(wf, entry.counters);
-  if (wf.instruction_execution_failed())
+  if (wf.instruction_execution_failed()) {
     wf.preserve_instruction_execution_error_mnemonic(inst->mnemonic());
+  }
   inst.reset();
   return access;
 }
@@ -435,8 +443,9 @@ bool MemoryPipeline::cancel_wait_check_issue(const PipelineEntry &entry) {
 
 void MemoryPipeline::cancel(Wavefront &wf) {
   std::erase_if(statistics_operations_, [&](const StatisticsOperation &operation) {
-    if (operation.wf != &wf || operation.wave_generation != wf.dispatch_generation())
+    if (operation.wf != &wf || operation.wave_generation != wf.dispatch_generation()) {
       return false;
+    }
     statistics_.finish(MemoryPipelineStatistics::Terminal::Cancelled);
     return true;
   });
@@ -715,20 +724,24 @@ bool write_back_response(const VectorMemState &d, const Wavefront &wf, ComputeUn
   const uint32_t result_elems = d.atomic_op == AtomicOp::NONE ? d.num_elems : 1;
   const auto format =
       vgpr_writeback::format_of(d.elem_size, result_elems, d.sign_extend, d.d16_hi, d.d16_lo);
-  if (!format || d.is_block_transfer)
+  if (!format || d.is_block_transfer) {
     return false;
+  }
   const uint32_t reg_count = vgpr_writeback::regs(*format);
-  if (reg_count != vgpr_count || wf.overlaps_shared_vgprs(dst_reg_base, reg_count))
+  if (reg_count != vgpr_count || wf.overlaps_shared_vgprs(dst_reg_base, reg_count)) {
     return false;
+  }
   // Ensure the response buffer covers the wave footprint.
-  if (response.size() < size_t{d.wf_size} * format->elem_size * format->num_elems)
+  if (response.size() < size_t{d.wf_size} * format->elem_size * format->num_elems) {
     return false;
+  }
   // Mutable raw storage materializes a lazily backed register; with no lanes
   // to write, leave the destinations as the per-lane loop would.
   const uint64_t wave_mask = vgpr_writeback::prefix(d.wf_size);
   const uint64_t lanes = result_lanes & wave_mask;
-  if (lanes == 0)
+  if (lanes == 0) {
     return true;
+  }
   // Full-wave one-dword load: lane-major response data already matches VGPR
   // layout, so retain the direct bulk memcpy without dispatch or masked stores.
   if (lanes == wave_mask && format->elem_size == 4 && format->num_elems == 1) {
@@ -737,8 +750,9 @@ bool write_back_response(const VectorMemState &d, const Wavefront &wf, ComputeUn
     return true;
   }
   uint32_t *dst[4];
-  for (uint32_t r = 0; r < reg_count; ++r)
+  for (uint32_t r = 0; r < reg_count; ++r) {
     dst[r] = reinterpret_cast<uint32_t *>(cu.raw_vgpr_data(dst_reg_base + r));
+  }
   // Each address of a dual B64 load has its own interleaved pair of dwords.
   // Split a full wave at a fixed stride without dispatching twice per instruction.
   if (d.ds2_active && d.elem_size == sizeof(uint64_t) && reg_count == 2 &&
@@ -906,8 +920,9 @@ MemoryAccessCompletion vector_complete(Instruction &inst, Wavefront &wf, Compute
     }
   }
   // Formats format_of() accepts. The loop below stays for what it declines.
-  if (write_back_response(d, wf, cu, d.dst_reg_base, vgpr_count, d.response_data, result_lanes))
+  if (write_back_response(d, wf, cu, d.dst_reg_base, vgpr_count, d.response_data, result_lanes)) {
     return MemoryAccessCompletion::Complete;
+  }
   // Whole dwords format_of() or write_back_response() declined, such as block
   // transfers, compact wave64 transposes, or >16-byte loads. Ownership is
   // already checked, and completion sends no register observation.
@@ -1522,6 +1537,15 @@ void append_translated_requests(uint64_t cpu_flags, VectorMemState &d, uint64_t 
       size -= chunk;
     }
   };
+
+  if (d.bvh && d.bvh->pair) {
+    for (unsigned i = 0; i < 2; ++i) {
+      bvh_node_fetch(d, i, lane_mask).visit_ranges([&](unsigned lane, MemoryByteRange range) {
+        append(range.address, (i * d.wf_size + lane) * 128, range.bytes);
+      });
+    }
+    return;
+  }
 
   if (d.graphics_sample) {
     // Preflight and transfer the contributing texels in their tap-major response layout.
@@ -2593,8 +2617,9 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
   // reveals a route or a denial. Retain the route decision with this instruction
   // once a deferred request has been prepared.
   const auto try_local_range = [&]() -> std::optional<MemoryIngressAdmission> {
-    if (!local_range_handler_ || !request_lanes || swizzled_lanes ||
-        d.atomic_op != AtomicOp::NONE || !d.translated.access ||
+    // Paired nodes and graphics taps have independent addresses outside per_lane_addr.
+    if (!local_range_handler_ || !request_lanes || swizzled_lanes || (d.bvh && d.bvh->pair) ||
+        d.graphics_sample || d.atomic_op != AtomicOp::NONE || !d.translated.access ||
         !d.translated.access->info().legacy_cache_compatible || d.translated.peer_data_route ||
         !d.translated.requests.empty()) {
       return std::nullopt;
@@ -2744,6 +2769,25 @@ VmAccessOutcome GlobalMemPipeline::initiate_texel_access(VectorMemState &d, Wave
     }
     return execute_translated_transfer(d, wf.process_id(), peer_cache_read_handler_, l1_,
                                        ingress_handler_);
+  }
+
+  if (d.bvh && d.bvh->pair) {
+    const unsigned slot_bytes = d.wf_size * 128;
+    d.response_data.assign(2 * slot_bytes, 0);
+    for (unsigned i = 0; i < 2; ++i) {
+      const auto fetch = bvh_node_fetch(d, i, request_lanes);
+      if (!fetch.masks[0]) {
+        continue;
+      }
+      const auto outcome =
+          l1_->load(fetch.addresses.data(), fetch.masks[0], 64, 2,
+                    d.response_data.data() + i * slot_bytes, d.mtype, d.non_temporal,
+                    d.request_force_l1_bypass, d.wf_size, wf.process_id(), 0, 0, fetch.masks);
+      if (outcome != VmAccessOutcome::Complete) {
+        return outcome;
+      }
+    }
+    return VmAccessOutcome::Complete;
   }
 
   if (d.graphics_sample) {

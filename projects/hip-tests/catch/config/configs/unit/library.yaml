@@ -50,7 +50,7 @@ library:
     tags: [module]
   Unit_hipKernelSetAttributeForDevice_Positive_CrossDevice:
     <<: *level_2
-    tags: [module]
+    tags: [module, multigpu]
   Unit_hipKernelSetAttributeForDevice_Positive_FunctionOverride:
     <<: *level_2
     tags: [module]
