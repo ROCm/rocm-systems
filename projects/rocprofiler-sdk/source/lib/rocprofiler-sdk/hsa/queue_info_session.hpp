@@ -32,6 +32,7 @@
 #include <rocprofiler-sdk/callback_tracing.h>
 #include <rocprofiler-sdk/fwd.h>
 
+#include <memory>
 #include <unordered_map>
 
 namespace rocprofiler
@@ -45,6 +46,7 @@ struct correlation_id;
 namespace hsa
 {
 class Queue;
+struct device_signal_pool;
 
 // per-packet data
 struct packet_data_t
@@ -62,6 +64,7 @@ struct packet_data_t
     pooled_signal_t*        pooled_signal           = nullptr;
     bool                    is_serialized           = false;
     bool                    has_pc_sampling_ref     = false;
+    bool                    device_pooled           = false;
 };
 
 // Internal session information that is used by write interceptor
@@ -74,11 +77,12 @@ struct queue_info_session_t
     using context_array_t        = common::container::small_vector<const context_t*>;
     using packet_data_array_t    = common::container::small_vector<packet_data_t, 8>;
 
-    Queue&                   queue;
-    rocprofiler_thread_id_t  tid            = common::get_tid();
-    rocprofiler_timestamp_t  enqueue_ts     = 0;
-    context::correlation_id* correlation_id = nullptr;
-    packet_data_array_t      packet_data    = {};
+    Queue&                              queue;
+    rocprofiler_thread_id_t             tid            = common::get_tid();
+    rocprofiler_timestamp_t             enqueue_ts     = 0;
+    context::correlation_id*            correlation_id = nullptr;
+    packet_data_array_t                 packet_data    = {};
+    std::shared_ptr<device_signal_pool> device_pool    = {};
 };
 }  // namespace hsa
 }  // namespace rocprofiler
