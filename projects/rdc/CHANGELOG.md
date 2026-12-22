@@ -61,8 +61,6 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Resolved Issues
 
-- **`rdc_connect()` and `rdc_start_embedded()` no longer fail with `RDC_ST_FAIL_LOAD_MODULE` while another thread calls `rdc_shutdown()`**.
-
 - **A clock limit that a GPU rejects no longer makes the later limits of the other clock on that GPU fail**.
   - When the group already had a clock limit, a later `rdc_config_set()` of the other clock's limit on that GPU returned `RDC_ST_UNKNOWN_ERROR` until a valid limit of the rejected clock or `rdc_config_clear()` replaced the rejected value.
 
@@ -82,6 +80,8 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - **`rdc_start_embedded()` and `rdc_stop_embedded()` can be called from several threads at the same time.**
   - A program whose threads each started and stopped their own embedded handle crashed, often within a few hundred calls.
+
+- **`rdc_connect()` and `rdc_start_embedded()` no longer fail with `RDC_ST_FAIL_LOAD_MODULE` while another thread calls `rdc_shutdown()`**.
 
 - **C API calls check more of their arguments**. `get_field_id_from_name()` returns `RDC_FI_INVALID` for a NULL name instead of crashing. `rdc_is_partition_string()` and `rdc_parse_partition_string()` return `false` for an out-of-range socket or partition number, even if it is too large to convert. Such numbers could crash the process, as could a NULL output to `rdc_parse_partition_string()`, which now returns `false`.
   - `rdc_field_watch()` returns `RDC_ST_BAD_PARAMETER` for a `max_keep_age` that is NaN, infinite or negative; it accepted those values. `rdc_policy_register()` returns `RDC_ST_BAD_PARAMETER` for a NULL callback. Embedded mode accepted the callback and skipped notifications; a client connected to `rdcd` could crash on its first notification.
