@@ -69,9 +69,6 @@ endif()
 
 project(RDC_example)
 
-# provides cmake_print_variables(VAR)
-include(CMakePrintHelpers)
-
 # required variables
 if(DEFINED ENV{ROCM_PATH})
     set(ROCM_DIR "$ENV{ROCM_PATH}" CACHE STRING "ROCm directory.")
@@ -98,53 +95,22 @@ message("-------------Version: " ${CMAKE_CXX_COMPILER_VERSION})
 message("------------ROCM_DIR: " ${ROCM_DIR})
 message("")
 
-set(JOBSTATS_EXAMPLE_SRC_LIST "job_stats_example.cc")
-cmake_print_variables(JOBSTATS_EXAMPLE_SRC_LIST)
-set(JOBSTATS_EXAMPLE_EXE "jobstats")
-add_executable(${JOBSTATS_EXAMPLE_EXE} "${JOBSTATS_EXAMPLE_SRC_LIST}")
-target_link_libraries(${JOBSTATS_EXAMPLE_EXE} pthread dl rdc_bootstrap)
-
-set(FIELDVALUE_EXAMPLE_SRC_LIST "field_value_example.cc")
-cmake_print_variables(FIELDVALUE_EXAMPLE_SRC_LIST)
-set(FIELDVALUE_EXAMPLE_EXE "fieldvalue")
-add_executable(${FIELDVALUE_EXAMPLE_EXE} "${FIELDVALUE_EXAMPLE_SRC_LIST}")
-target_link_libraries(${FIELDVALUE_EXAMPLE_EXE} pthread dl rdc_bootstrap)
-
-set(DIAGNOSTIC_EXAMPLE_SRC_LIST "diagnostic_example.cc")
-cmake_print_variables(DIAGNOSTIC_EXAMPLE_SRC_LIST)
-set(DIAGNOSTIC_EXAMPLE_EXE "diagnostic")
-add_executable(${DIAGNOSTIC_EXAMPLE_EXE} "${DIAGNOSTIC_EXAMPLE_SRC_LIST}")
-target_link_libraries(${DIAGNOSTIC_EXAMPLE_EXE} pthread dl rdc_bootstrap)
-
-set(ROCPROFILER_EXAMPLE_SRC_LIST "rocprofiler_example.cc")
-cmake_print_variables(ROCPROFILER_EXAMPLE_SRC_LIST)
-set(ROCPROFILER_EXAMPLE_EXE "rocprofiler")
-add_executable(${ROCPROFILER_EXAMPLE_EXE} "${ROCPROFILER_EXAMPLE_SRC_LIST}")
-target_link_libraries(${ROCPROFILER_EXAMPLE_EXE} pthread dl rdc_bootstrap)
-
-set(POLICY_EXAMPLE_SRC_LIST "policy_example.cc")
-cmake_print_variables(POLICY_EXAMPLE_SRC_LIST)
-set(POLICY_EXAMPLE_EXE "policy")
-add_executable(${POLICY_EXAMPLE_EXE} "${POLICY_EXAMPLE_SRC_LIST}")
-target_link_libraries(${POLICY_EXAMPLE_EXE} pthread dl rdc_bootstrap)
-
-set(HEALTH_EXAMPLE_SRC_LIST "health_example.cc")
-cmake_print_variables(HEALTH_EXAMPLE_SRC_LIST)
-set(HEALTH_EXAMPLE_EXE "health")
-add_executable(${HEALTH_EXAMPLE_EXE} "${HEALTH_EXAMPLE_SRC_LIST}")
-target_link_libraries(${HEALTH_EXAMPLE_EXE} pthread dl rdc_bootstrap)
-
-set(CONFIG_EXAMPLE_SRC_LIST "config_example.cc")
-cmake_print_variables(CONFIG_EXAMPLE_SRC_LIST)
-set(CONFIG_EXAMPLE_EXE "config")
-add_executable(${CONFIG_EXAMPLE_EXE} "${CONFIG_EXAMPLE_SRC_LIST}")
-target_link_libraries(${CONFIG_EXAMPLE_EXE} pthread dl rdc_bootstrap)
-
-set(TOPOLOGYLINK_EXAMPLE_SRC_LIST "topologylink_example.cc")
-cmake_print_variables(TOPOLOGYLINK_EXAMPLE_SRC_LIST)
-set(TOPOLOGYLINK_EXAMPLE_EXE "topologylink")
-add_executable(${TOPOLOGYLINK_EXAMPLE_EXE} "${TOPOLOGYLINK_EXAMPLE_SRC_LIST}")
-target_link_libraries(${TOPOLOGYLINK_EXAMPLE_EXE} pthread dl rdc_bootstrap)
+# Each example is <name>_example.cc, built as <name> without underscores.
+set(EXAMPLES
+    job_stats
+    field_value
+    diagnostic
+    rocprofiler
+    policy
+    health
+    config
+    topologylink
+)
+foreach(name ${EXAMPLES})
+    string(REPLACE "_" "" exe ${name})
+    add_executable(${exe} ${name}_example.cc)
+    target_link_libraries(${exe} pthread dl rdc_bootstrap)
+endforeach()
 
 message("&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&")
 message("                    Finished Cmake Example                          ")

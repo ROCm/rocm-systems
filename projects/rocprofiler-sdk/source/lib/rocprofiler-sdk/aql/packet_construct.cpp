@@ -292,6 +292,15 @@ CounterPacketConstruct::can_collect()
         }
     }
 
+    // SP counters are programmed through SQ counter registers, so they also use up the SQ budget.
+    for(const auto& [block_pair, count] : counter_count)
+    {
+        if(block_pair.first != static_cast<int>(AQLPROFILE_BLOCK_NAME_SP)) continue;
+        const auto sq_block =
+            std::make_pair(HSA_VEN_AMD_AQLPROFILE_BLOCK_NAME_SQ, block_pair.second);
+        if(auto* sq_count = common::get_val(counter_count, sq_block)) *sq_count += count;
+    }
+
     // Check if the block count > max count
     for(auto& [block_name, count] : counter_count)
     {

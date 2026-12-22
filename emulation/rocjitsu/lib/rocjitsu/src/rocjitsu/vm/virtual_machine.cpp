@@ -83,8 +83,9 @@ VirtualMachine::~VirtualMachine() {
 }
 
 void VirtualMachine::log_arithmetic_policy() const {
-  if (util::Logger::runtime_level() < util::Logger::Level::INFO)
+  if (util::Logger::runtime_level() < util::Logger::Level::INFO) {
     return;
+  }
   std::array<bool, 8> modes{};
   for (SoC *soc : socs_) {
     for (auto *cu : soc->all_cus()) {
@@ -112,19 +113,23 @@ void VirtualMachine::finish_statistics() {
     for (uint32_t index = 0; index < socs_.size(); ++index) {
       for (amdgpu::Xcd *xcd : socs_[index]->xcds()) {
         amdgpu::L2Cache *cache = xcd->l2_cache();
-        if (!cache)
+        if (!cache) {
           continue;
+        }
         auto scope = statistics_->value.scope(cache->full_path(), index);
-        if (!scope)
+        if (!scope) {
           continue;
+        }
         if (auto counter = scope->value.counter(
                 "cache.backing_read_attempts", "operations",
-                "Existing L2 backing-read transaction attempts, including failed attempts"))
+                "Existing L2 backing-read transaction attempts, including failed attempts")) {
           counter->value.add(cache->backing_read_transactions());
+        }
         if (auto counter = scope->value.counter(
                 "cache.backing_write_attempts", "operations",
-                "Existing L2 backing-write transaction attempts, including failed attempts"))
+                "Existing L2 backing-write transaction attempts, including failed attempts")) {
           counter->value.add(cache->backing_write_transactions());
+        }
       }
     }
     statistics_->value.finish();
@@ -137,12 +142,14 @@ util::Result VirtualMachine::initialize_statistics(const StatisticsConfig &confi
   auto session = StatisticsSession::create(
       config, std::move(node), mode == simdojo::ExecMode::FUNCTIONAL ? "functional" : "clocked",
       emit_error);
-  if (session.failed())
+  if (session.failed()) {
     return util::Result::failure();
+  }
   statistics_ = std::move(session).value();
   statistics_finished_ = false;
-  for (uint32_t index = 0; index < socs_.size(); ++index)
+  for (uint32_t index = 0; index < socs_.size(); ++index) {
     socs_[index]->set_statistics(statistics_, index);
+  }
   return util::Result::success();
 }
 

@@ -202,7 +202,7 @@ static_assert(sizeof(void*) == 8, "HSA_LARGE_MODEL is set incorrectly!");
 static_assert(sizeof(void*) == 4, "HSA_LARGE_MODEL is set incorrectly!");
 #endif
 
-#if !defined(HSA_LARGE_MODEL) || !defined(__linux__)
+#if !defined(HSA_LARGE_MODEL) || !(defined(__linux__) || defined(__FreeBSD__))
 // static_assert(false, "Only HSA_LARGE_MODEL (64bit mode) and Linux supported.");
 #endif
 
@@ -1186,7 +1186,6 @@ hsa_status_t hsa_signal_group_create(uint32_t num_signals, const hsa_signal_t* s
   for (uint i = 0; i < num_signals; i++) IS_VALID(core::Signal::Convert(signals[i]));
   for (uint i = 0; i < num_consumers; i++) IS_VALID(core::Agent::Convert(consumers[i]));
   core::SignalGroup* group = new core::SignalGroup(num_signals, signals);
-  CHECK_ALLOC(group);
   if (!group->IsValid()) {
     delete group;
     return HSA_STATUS_ERROR_OUT_OF_RESOURCES;

@@ -241,27 +241,27 @@
         {
           "name": "A9_Gin_IPutBasic",
           "description": "GIN one-sided iput RDMA write over AINIC.",
-          "test_filter": "*GinMPITest.IPutBasic*"
+          "test_filter": "*RmaMPITest.IPutBasic*"
         },
         {
           "name": "A10_Gin_IGetBasic",
           "description": "GIN one-sided iget RDMA read over AINIC.",
-          "test_filter": "*GinMPITest.IGetBasic*"
+          "test_filter": "*RmaMPITest.IGetBasic*"
         },
         {
           "name": "A11_Gin_IPutSignal",
           "description": "GIN put-with-signal (atomic inc/add) completion semantics.",
-          "test_filter": "*GinMPITest.IPutSignalInc*:*GinMPITest.IPutSignalAdd*"
+          "test_filter": "*RmaMPITest.IPutSignalInc*:*RmaMPITest.IPutSignalAdd*"
         },
         {
           "name": "A12_Gin_MultipleInflight",
           "description": "Multiple outstanding GIN iput/iget complete without corruption.",
-          "test_filter": "*GinMPITest.MultipleInflightIPuts*:*GinMPITest.MultipleInflightIGets*"
+          "test_filter": "*RmaMPITest.MultipleInflightIPuts*:*RmaMPITest.MultipleInflightIGets*"
         },
         {
           "name": "A13_Gin_IPutSignalStress10k",
           "description": "Stress: 10k put-with-signal ops, signal counter must equal 10000 (no drops).",
-          "test_filter": "*GinMPIStressTest.IPutSignalStress10k*"
+          "test_filter": "*RmaMPIStressTest.IPutSignalStress10k*"
         }
       ]
     },
@@ -856,7 +856,7 @@
 
     "gin_proxy_max_msg": {
       "extends": "gin_proxy",
-      "description": "Same GIN proxy tests with RCCL_IB_MAX_MSG_SIZE at 256 MiB. Filters name RmaMPITest; the parent suite's GinMPITest filters match nothing.",
+      "description": "Same GIN proxy tests with RCCL_IB_MAX_MSG_SIZE at 256 MiB.",
       "env_variables": {
         "RCCL_IB_MAX_MSG_SIZE": "268435456"
       },

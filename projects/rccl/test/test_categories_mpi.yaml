@@ -294,6 +294,7 @@ test_categories:
       - "Share/ProfilerKernelChSplitMPITest.*"
     exclude:
       - "ProfilerKernelChMPITest.ShmTransportIsTimed"
+      - "ProfilerKernelChMPITest.GinAllGatherPhases"
     exclude_windows: *mpi_exclude_windows
     labels: *mpi_quick_labels
     env_variables:
@@ -524,10 +525,15 @@ test_categories:
       - "DdaAlltoAllInPlaceMPI.*"
       - "DdaAlltoAllPeerColumnsMPI.*"
       - "DdaAlltoAllLLBankMPI.*"
+      - "DdaScratchRegionsMPI.*"
       - "DdaFabricBlockCap.*"
       - "DdaFabricBarrierStress.*"
       - "DdaMPI_AllGather.*"
+      - "DdaAllGatherHierMPI.*"
       - "DdaIpcMPI_IndexData.*"
+      - "DdaIpcMPI_Simple.*"
+      - "DdaIpcMPI_Numerics.*"
+      - "DdaMPI_BroadcastIpc.*"
       - "DdaMPI_CollOpCount.*"
     exclude_windows: *mpi_exclude_windows
     labels: &mpi_standard_labels
@@ -616,6 +622,16 @@ test_categories:
     env_variables:
       - "NCCL_DEBUG=INFO"
       - "NCCL_IB_USE_INLINE=1"
+  standard_env_fp8_rs_widen:
+    description: "fp8 ReduceScatter summed in float (AICOMRCCL-4020), two-level path, several scratch chunks."
+    test_patterns:
+      - "Fp8WidenRsMPI.*"
+    exclude_windows: *mpi_exclude_windows
+    labels: *mpi_standard_labels
+    env_variables:
+      - "RCCL_FP8_RS_WIDEN_MIN_RANKS=2"
+      - "RCCL_FP8_RS_WIDEN_SCRATCH_MB=1"
+      - "RCCL_DDA_ENABLE=0"
   # DDA fp8, one category per fabric tier. RCCL_PARAM caches the DDA thresholds for the process lifetime,
   # so each tier's settings are set before launch and each fixture runs in its own process.
   standard_env_dda_fp8_ll:
@@ -665,6 +681,28 @@ test_categories:
       - "RCCL_DDA_LL=0"
       - "RCCL_DDA_LL128=0"
       - "RCCL_DDA_THRESHOLD=67108864"
+  # RCCL_DDA_AG_HIER is off by default and RCCL_PARAM caches it, so the categories below set it before launch. The
+  # hierarchical AllGather receives 1.5x the fabric scratch to run in rounds. With the default 512 MiB scratch that
+  # is past its 512 MiB window on 4 or more nodes; a 64 MiB scratch keeps it inside.
+  standard_env_dda_ag_hier:
+    description: "Hierarchical DDA fabric AllGather (gfx1250 DPX) with RCCL_DDA_AG_HIER=1. A receive of 1.5x the default scratch is past the 512 MiB window on 4 or more nodes; those ranks skip."
+    test_patterns:
+      - "DdaAllGatherHierMPI.*"
+    exclude_windows: *mpi_exclude_windows
+    labels: *mpi_standard_labels
+    env_variables:
+      - "NCCL_DEBUG=INFO"
+      - "RCCL_DDA_AG_HIER=1"
+  standard_env_dda_ag_hier_small_scratch:
+    description: "Hierarchical DDA fabric AllGather (gfx1250 DPX) in rounds over a 64 MiB scratch, alone and followed by AllGather LL and LL128. RCCL_DDA_AG_HIER=1 because the tier is off by default."
+    test_patterns:
+      - "DdaAllGatherHierMPI.*"
+    exclude_windows: *mpi_exclude_windows
+    labels: *mpi_standard_labels
+    env_variables:
+      - "NCCL_DEBUG=INFO"
+      - "RCCL_DDA_AG_HIER=1"
+      - "RCCL_DDA_FABRIC_SIMPLE_BUFFER_SIZE=67108864"
   # The gfx1250 tables can leave no SIMPLE window for these collectives under the default tiers (SPX keeps the
   # AllGather VMM tier off, and below 8 ranks its AllReduce LL tier reaches past the VMM tier), so the cases skip there.
   # A 64 KiB LL tier and RCCL_DDA_THRESHOLD give every rank count a SIMPLE window above LL, while AllToAll keeps an LL
@@ -734,7 +772,7 @@ test_categories:
       - "RCCL_DDA_A2A_PUSH=0"
   # Broadcast DDA caps are cached per process; the suite sizes its cases against these explicit values.
   standard_env_dda_bc:
-    description: "DDA fabric Broadcast one-shot data checks (LL, LL128, and switches between them). The LL cases also run over the IPC scratch on 8-rank single-node gfx942/gfx950."
+    description: "DDA fabric Broadcast one-shot data checks (LL, LL128, and switches between them)."
     test_patterns:
       - "DdaMPI_BroadcastLL.*"
       - "DdaMPI_BroadcastLL128.*"
@@ -819,18 +857,15 @@ test_categories:
       - "RCCL_TEST_PAT_HOST_PER_RANK=1"
       # Direct AllGather is cached per process and takes a small AllGather before PAT on the legacy path.
       - "RCCL_DIRECT_ALLGATHER_DISABLE=1"
-  standard_env_dda_ipc_ll:
-    description: "DDA LL one-shots over the IPC LL region on gfx950 and gfx942. RCCL_PARAM caches RCCL_DDA_IPC_LL_THRESHOLD for the process lifetime, so it is set before launch. It covers AllReduce and ReduceScatter only, so Broadcast LL stays on at its 256 KiB table cap. Needs exactly 8 ranks on one node; skips otherwise and when the caps are lower."
+  standard_env_dda_ipc_revoke:
+    description: "DDA IPC Simple one-shots (AllReduce, ReduceScatter, AllGather, AlltoAll, Broadcast) on gfx950 and gfx942 with one rank that never launches: revoke and abort must release the others from the IPC barrier. Needs exactly 8 ranks on one node; skips otherwise."
     test_patterns:
-      - "DdaIpcMPI_LL.*"
-      - "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLAllReduce"
-      - "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLReduceScatter"
-      - "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLBroadcast"
+      - "RevokeDdaIpcMPITest.*"
+      - "AbortDdaIpcMPITest.*"
     exclude_windows: *mpi_exclude_windows
     labels: *mpi_standard_labels
     env_variables:
       - "NCCL_DEBUG=INFO"
-      - "RCCL_DDA_IPC_LL_THRESHOLD=2097152"
   standard_env_dda_ipc_banked:
     description: "Eight-rank gfx942/gfx950 production Simple collectives interleaved without host sync, including graph replays, changing input, bank counters and above-bank calls. Banking is explicitly enabled in a fresh process."
     test_patterns:
@@ -840,19 +875,19 @@ test_categories:
     env_variables:
       - "RCCL_DDA_ENABLE=1"
       - "RCCL_DDA_LL=0"
-      - "RCCL_DDA_IPC_LL_THRESHOLD=0"
       - "RCCL_DDA_IPC_BANKED_SCRATCH=1"
       - "NCCL_CUMEM_ENABLE=0"
   standard_env_dda_ipc_unbanked:
-    description: "Unbanked control for the production mixed-call and graph-replay banking tests; runs in a separate fresh process."
+    description: "Unbanked control for the production mixed-call and graph-replay banking tests, the DDA IPC Simple Broadcast on its unbanked kernel, and one rank off 16-byte alignment on the unbanked kernels; runs in a separate fresh process."
     test_patterns:
       - "DdaIpcMPI_BankedScratch.*"
+      - "DdaMPI_BroadcastIpc.*"
+      - "DdaIpcMPI_Simple.OneRankMisaligned"
     exclude_windows: *mpi_exclude_windows
     labels: *mpi_standard_labels
     env_variables:
       - "RCCL_DDA_ENABLE=1"
       - "RCCL_DDA_LL=0"
-      - "RCCL_DDA_IPC_LL_THRESHOLD=0"
       - "RCCL_DDA_IPC_BANKED_SCRATCH=0"
       - "NCCL_CUMEM_ENABLE=0"
   comprehensive:
@@ -1106,11 +1141,14 @@ execution_settings:
     standard_env_gdr_flush_flag_4qps: 1200
     standard_env_gdr_flush_flag_4qps_split: 1200
     standard_env_netib_inline: 1200
+    standard_env_fp8_rs_widen: 1200
     standard_env_dda_fp8_ll: 1200
     standard_env_dda_fp8_ll_twoshot: 1200
     standard_env_dda_fp8_ll128: 1200
     standard_env_dda_fp8_ll128_twoshot: 1200
     standard_env_dda_fp8_vmm: 1200
+    standard_env_dda_ag_hier: 1200
+    standard_env_dda_ag_hier_small_scratch: 1200
     standard_env_dda_a2a_push: 1200
     standard_env_dda_a2a_push_vector: 1200
     standard_env_dda_a2a_push_all_peer: 1200
@@ -1119,6 +1157,7 @@ execution_settings:
     standard_env_dda_bc_ll128: 1200
     standard_env_dda_bc_ll128_default_fanout: 1200
     standard_env_dda_ipc_cumem: 1200
+    standard_env_dda_ipc_revoke: 1200
     comprehensive: 1200
     comprehensive_disable_env: 1200
     full_base: 1200

@@ -62,8 +62,10 @@
 #include "suites/functional/memory_fill.h"
 #include "suites/functional/memory_copy_engine.h"
 #include "suites/functional/batch_copy_dep_signal_limit_test.h"
+#include "suites/functional/concurrent_first_copy.h"
 #include "suites/functional/scratch_memory.h"
 #include "suites/functional/deallocation_notifier.h"
+#include "suites/functional/self_modifying_code.h"
 #include "suites/functional/virtual_memory.h"
 #include "suites/functional/loader_reserved_address.h"
 #include "suites/functional/svm_memory.h"
@@ -97,6 +99,7 @@
 #include "suites/functional/signal_wait_multi.h"
 #include "suites/functional/signal_yielding_poll.h"
 #include "suites/functional/metadata_prefetch.h"
+#include "suites/functional/metadata_optional_fields.h"
 #include "suites/functional/aql_barrier_bit.h"
 #include "suites/functional/signal_kernel.h"
 #include "suites/functional/cu_masking.h"
@@ -113,6 +116,7 @@
 #include "suites/functional/queue_create.h"
 #include "suites/functional/cuid.h"
 #include "suites/functional/pc_sampling_test.h"
+#include "suites/functional/trap_handler_fault_test.h"
 #include "suites/functional/trap_handler_test.h"
 #include "common/os.h"
 #include "common/platform_filter.h"
@@ -185,6 +189,34 @@ TEST(rocrtst, Test_MetadataPrefetchPacket) {
   MetadataPrefetch tst;
 
   RunGenericTest(&tst);
+}
+
+TEST(rocrtstFunc, Metadata_Optional_Dispatch_Baseline) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.DispatchWithEmptyField(MetadataOptionalFields::EmptyField::kNone);
+    RunCustomTestEpilog(&tst);
+}
+
+TEST(rocrtstFunc, Metadata_Optional_Dispatch_Empty_EventId) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.DispatchWithEmptyField(MetadataOptionalFields::EmptyField::kEventId);
+    RunCustomTestEpilog(&tst);
+}
+
+TEST(rocrtstFunc, Metadata_Optional_Barrier_Baseline) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.BarrierWithEmptyField(MetadataOptionalFields::EmptyField::kNone);
+    RunCustomTestEpilog(&tst);
+}
+
+TEST(rocrtstFunc, Metadata_Optional_Barrier_Empty_EventId) {
+    MetadataOptionalFields tst;
+    if (!RunCustomTestProlog(&tst)) return;
+    tst.BarrierWithEmptyField(MetadataOptionalFields::EmptyField::kEventId);
+    RunCustomTestEpilog(&tst);
 }
 
 TEST(rocrtstFunc, MemoryAccessTests) {
@@ -410,7 +442,7 @@ TEST(rocrtstFunc, Signal_Busy_Wait_Default_Keeps_Spinning) {
   RunCustomTestEpilog(&syp);
 }
 
-/* Temporary: Disable CU Masking until it is fixed */
+/* Disabled: GFX11+ HW_ID register layout for CU identification is uncertain */
 TEST(rocrtstFunc, DISABLED_CU_Masking) {
   CU_Masking sd;
   RunGenericTest(&sd);
@@ -436,42 +468,42 @@ TEST(rocrtstFunc, IPC_RepeatedHandle) {
   RunGenericTest(&test);
 }
 
-TEST(rocrtstFunc, DISABLED_Signal_Kernel_Set) {
+TEST(rocrtstFunc, Signal_Kernel_Set) {
     SignalKernelTest sk(SET);
     if (!RunCustomTestProlog(&sk)) return;
     sk.TestSignalKernelSet();
     RunCustomTestEpilog(&sk);
 }
 
-TEST(rocrtstFunc, DISABLED_Signal_Kernel_Multi_Set) {
+TEST(rocrtstFunc, Signal_Kernel_Multi_Set) {
     SignalKernelTest sk(MULTISET);
     if (!RunCustomTestProlog(&sk)) return;
     sk.TestSignalKernelMultiSet();
     RunCustomTestEpilog(&sk);
 }
 
-TEST(rocrtstFunc, DISABLED_Signal_Kernel_Wait) {
+TEST(rocrtstFunc, Signal_Kernel_Wait) {
     SignalKernelTest sw(WAIT);
     if (!RunCustomTestProlog(&sw)) return;
     sw.TestSignalKernelWait();
     RunCustomTestEpilog(&sw);
 }
 
-TEST(rocrtstFunc, DISABLED_Signal_Kernel_Multi_Wait) {
+TEST(rocrtstFunc, Signal_Kernel_Multi_Wait) {
     SignalKernelTest sw(MULTIWAIT);
     if (!RunCustomTestProlog(&sw)) return;
     sw.TestSignalKernelMultiWait();
     RunCustomTestEpilog(&sw);
 }
 
-TEST(rocrtstFunc, DISABLED_Aql_Barrier_Bit_Set) {
+TEST(rocrtstFunc, Aql_Barrier_Bit_Set) {
     AqlBarrierBitTest ab(true, false);
     if (!RunCustomTestProlog(&ab)) return;
     ab.BarrierBitSet();
     RunCustomTestEpilog(&ab);
 }
 
-TEST(rocrtstFunc, DISABLED_Aql_Barrier_Bit_Not_Set) {
+TEST(rocrtstFunc, Aql_Barrier_Bit_Not_Set) {
     AqlBarrierBitTest ab(false, true);
     if (!RunCustomTestProlog(&ab)) return;
     ab.BarrierBitNotSet();
@@ -534,6 +566,15 @@ TEST(rocrtstFunc, BatchCopyDepSignalLimit_ManyDepSignalsMultiEntry) {
     if (!RunCustomTestProlog(&dt)) return;
     dt.ManyDepSignalsMultiEntryTest();
     RunCustomTestEpilog(&dt);
+}
+
+// Named in the MemoryCopyEngine_ family so that the tier lists and the platform block
+// lists that match MemoryCopyEngine_* cover it.
+TEST(rocrtstFunc, MemoryCopyEngine_Concurrent_First_D2H) {
+    ConcurrentFirstCopyTest cf;
+    if (!RunCustomTestProlog(&cf)) return;
+    cf.TestConcurrentFirstDeviceToHostCopy();
+    RunCustomTestEpilog(&cf);
 }
 
 TEST(rocrtstFunc, Scratch_Dynamic_Growth_Test) {
@@ -761,6 +802,13 @@ TEST(rocrtstFunc, Signal_Batch_Agent_Queries) {
     RunCustomTestEpilog(&batch_test);
 }
 
+TEST(rocrtstFunc, Signal_Batch_Arena_Sharing) {
+    SignalBatchTest batch_test;
+    if (!RunCustomTestProlog(&batch_test)) return;
+    batch_test.ArenasShareBlocks();
+    RunCustomTestEpilog(&batch_test);
+}
+
 TEST(rocrtstFunc, Signal_Handle_Hints) {
     SignalBatchTest batch_test;
     if (!RunCustomTestProlog(&batch_test)) return;
@@ -901,7 +949,7 @@ TEST(rocrtstFunc, Device_Mem_No_Host_Access_Enabled_Test) {
     RunCustomTestEpilog(&dm);
 }
 
-TEST(rocrtstFunc, DISABLED_DebugBasicTests) {
+TEST(rocrtstFunc, DebugBasicTests) {
     DebugBasicTest mt;
     if (!RunCustomTestProlog(&mt)) return;
     mt.VectorAddDebugTrapTest();
@@ -934,49 +982,51 @@ TEST(rocrtstFunc, TrapHandler_Generic) {
     RunCustomTestEpilog(&th);
 }
 
-// DISABLED: Requires debugger to be attached. s_trap 3 waits for debugger
-// and the trap handler skips reporting when TTMP11_DEBUG_ENABLED is not set.
-TEST(rocrtstFunc, DISABLED_TrapHandler_Debugger) {
+// s_trap 3 with no debugger attached is serviced by advancing the PC and
+// resuming, so the kernel completes and no queue error is raised. The test
+// asserts that clean completion.
+TEST(rocrtstFunc, TrapHandler_Debugger) {
+    if (rocrtst::SkipOnWsl("GPU trap exceptions not delivered to runtime on WSL/DXG")) return;
     TrapHandlerTest th;
     if (!RunCustomTestProlog(&th)) return;
     th.TestTrapDebugger();
     RunCustomTestEpilog(&th);
 }
 
-// DISABLED: Memory fault triggers trap but causes queue state corruption
-// during cleanup in Debug builds. Needs runtime fixes for clean error recovery.
-TEST(rocrtstFunc, DISABLED_TrapHandler_MemoryViolation) {
-    TrapHandlerTest th;
-    if (!RunCustomTestProlog(&th)) return;
-    th.TestTrapMemoryViolation();
-    RunCustomTestEpilog(&th);
+// A VM fault is reported through the AMD system event handler, not through
+// the queue error callback, and it is not recoverable in-process. The test
+// therefore lives in TrapHandlerFaultTest, which forks before hsa_init().
+TEST(rocrtstFunc, TrapHandler_MemoryViolation) {
+    if (rocrtst::SkipOnWsl("GPU VM faults not delivered to runtime on WSL/DXG")) return;
+    TrapHandlerFaultTest thf;
+    if (!RunCustomTestProlog(&thf)) return;
+    thf.TestMemoryViolationReportsFaultEvent();
+    RunCustomTestEpilog(&thf);
 }
 
-// DISABLED: The instruction encoding 0xB0FF0000 may not trigger illegal
-// instruction exception on all GFX generations. Needs ISA-specific encodings.
-TEST(rocrtstFunc, DISABLED_TrapHandler_IllegalInstruction) {
+// 0xFFFFFFFF is a designated-illegal code word and is unallocated on gfx9
+// through gfx12.5, so the encoding is valid on every supported generation.
+// Faults the GPU on purpose: runs in the "isolated" category only.
+TEST(rocrtstFunc, TrapHandler_IllegalInstruction) {
+    if (rocrtst::SkipOnWsl("GPU trap exceptions not delivered to runtime on WSL/DXG")) return;
     TrapHandlerTest th;
     if (!RunCustomTestProlog(&th)) return;
     th.TestTrapIllegalInstruction();
     RunCustomTestEpilog(&th);
 }
 
-// DISABLED: GPU integer divide-by-zero does NOT trap per AMD ISA.
-// Returns 0 for quotient/remainder. Would need FP exception instead.
-TEST(rocrtstFunc, DISABLED_TrapHandler_MathException) {
-    TrapHandlerTest th;
-    if (!RunCustomTestProlog(&th)) return;
-    th.TestTrapMathException();
-    RunCustomTestEpilog(&th);
-}
-
-// DISABLED: Wild pointer access triggers trap but causes queue state corruption
-// during cleanup in Debug builds. Needs runtime fixes for clean error recovery.
-TEST(rocrtstFunc, DISABLED_TrapHandler_ApertureViolation) {
-    TrapHandlerTest th;
-    if (!RunCustomTestProlog(&th)) return;
-    th.TestTrapApertureViolation();
-    RunCustomTestEpilog(&th);
+// The address is outside every aperture on gfx9 through gfx12.5. A hole
+// access may be caught by the hole check (MEMVIOL, delivered as a queue
+// exception) or by address translation (XNACK_ERROR, delivered as a VM
+// fault). The second is not recoverable in-process, so this runs in the
+// forking harness and accepts either.
+// Faults the GPU on purpose: runs in the "isolated" category only.
+TEST(rocrtstFunc, TrapHandler_ApertureViolation) {
+    if (rocrtst::SkipOnWsl("GPU trap exceptions not delivered to runtime on WSL/DXG")) return;
+    TrapHandlerFaultTest thf;
+    if (!RunCustomTestProlog(&thf)) return;
+    thf.TestApertureViolationFaults();
+    RunCustomTestEpilog(&thf);
 }
 
 // PC Sampling Tests (AILIROCR-176)
@@ -1180,6 +1230,24 @@ TEST(rocrtstFunc, Loader_ReservedAddress_Test) {
   RunCustomTestEpilog(&lra);
 }
 
+// Self-modifying kernel code (ROCM-35671). The host rewrites one instruction
+// of a loaded kernel between dispatches.
+TEST(rocrtstFunc, SelfModifyingCode_ICacheInv) {
+  SelfModifyingCodeTest smc;
+  if (!RunCustomTestProlog(&smc)) return;
+  smc.TestRewriteWithICacheInv();
+  RunCustomTestEpilog(&smc);
+}
+
+// DISABLED: the kernel skips s_icache_inv, so a GPU that still caches the old
+// instruction fails this. It shows what the enabled test guards against.
+TEST(rocrtstFunc, DISABLED_SelfModifyingCode_NoICacheInv) {
+  SelfModifyingCodeTest smc;
+  if (!RunCustomTestProlog(&smc)) return;
+  smc.TestRewriteWithoutICacheInv();
+  RunCustomTestEpilog(&smc);
+}
+
 TEST(rocrtstFunc, Filter_Devices_Test) {
     FilterDevicesTest fd;
     if (!RunCustomTestProlog(&fd)) return;
@@ -1349,7 +1417,7 @@ TEST(rocrtstNeg, Queue_Validation_InvalidPacket) {
     RunCustomTestEpilog(&qv);
 }
 
-TEST(rocrtstNeg, DISABLED_Queue_Validation_InvalidWorkGroupSize) {
+TEST(rocrtstNeg, Queue_Validation_InvalidWorkGroupSize) {
     QueueValidation qv(false, false, false, false, true);
     if (!RunCustomTestProlog(&qv)) return;
     qv.QueueValidationForInvalidWorkGroupSize();
@@ -1466,6 +1534,7 @@ TEST(rocrtstPerf, ENQUEUE_LATENCY) {
   RunGenericTest(&multiPacketequeue);
 }
 
+// DISABLED: Requires NUMA hardware, libnuma, and ENABLE_COPY_NUMA compile flag.
 #if ENABLE_COPY_NUMA
 TEST(rocrtstPerf, DISABLED_Memory_Async_Copy_NUMA) {
   MemoryAsyncCopyNUMA numa;

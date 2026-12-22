@@ -43,8 +43,12 @@ uint32_t workgroup_id_scalar(const InputProgram &program) {
 }
 
 ScopeKind program_scope(const InputProgram &program) {
-  if (program.scope == ScopeKind::ExecutionTrace)
+  if (program.scope == ScopeKind::ExecutionTrace) {
     return ScopeKind::ExecutionTrace;
+  }
+  if (program.publication) {
+    return ScopeKind::DevicePublication;
+  }
   return program.barriers.empty() ? ScopeKind::NativeLdsNoSynchronization
                                   : (program.repeated ? ScopeKind::NativeLdsWorkgroupBarrierLoop
                                                       : ScopeKind::NativeLdsWorkgroupBarrier);
@@ -58,22 +62,27 @@ Result reject(InputError &error, std::string message) {
 Result apply_selection(InputProgram &program, SiteSelection selection,
                        WorkgroupSelection workgroups, CellSelection cells, uint32_t quota,
                        InputError &error) {
-  if (!workgroups.valid())
+  if (!workgroups.valid()) {
     return reject(
         error, "workgroup stride must be a power of two in 1..16777216 with offset below stride");
-  if (!cells.valid())
+  }
+  if (!cells.valid()) {
     return reject(error,
                   "cell stride must be a power of two in 1..16777216 with offset below stride");
+  }
   program.cell_selection = cells;
   program.workgroup_selection = workgroups;
-  if (!supported_address_quota(quota, program.wave_size))
+  if (!supported_address_quota(quota, program.wave_size)) {
     return reject(error, "address groups per site must be a power of two up to the wave size");
+  }
   program.address_groups_per_site = quota;
-  if (selection.stride == 0 || selection.offset >= selection.stride)
+  if (selection.stride == 0 || selection.offset >= selection.stride) {
     return reject(error, "site selection requires positive stride and offset below stride");
+  }
   program.site_selection = selection;
-  if (selection == SiteSelection{})
+  if (selection == SiteSelection{}) {
     return Result::success();
+  }
   std::vector<NativeLdsAccess> selected;
   for (NativeLdsAccess &access : program.accesses) {
     if (access.site % selection.stride == selection.offset) {
@@ -113,6 +122,7 @@ Result finish_manifest(const InputProgram &program, std::span<const uint8_t> ima
   manifest.site_selection = program.site_selection;
   manifest.excluded_sites = program.excluded_sites;
   manifest.flat_exclusions = program.flat_exclusions;
+  manifest.publication = program.publication;
   manifest.target = program.target->id;
   manifest.wave_size = program.wave_size;
   manifest.code_object_abi = program.code_object_abi;
@@ -123,7 +133,7 @@ Result finish_manifest(const InputProgram &program, std::span<const uint8_t> ima
                     .prepared_descriptor_offset = kernel.descriptor_file_offset,
                     .original_entry_offset = program.kernel.entry_text_offset,
                     .prepared_entry_offset = kernel.entry_text_offset,
-                    .original_kernarg_bytes = program.kernel.descriptor.kernarg_size,
+                    .original_kernarg_bytes = program.original_kernarg_bytes,
                     .kernarg_alignment = program.kernarg_alignment,
                     .original_group_bytes = program.kernel.descriptor.group_segment_fixed_size,
                     .prepared_group_bytes = program.kernel.descriptor.group_segment_fixed_size,
@@ -178,22 +188,26 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
     if (is_tensor_transfer(access.origin)) {
       args.push_back(probe_arg_sgpr(access.tensor_d0));
       args.push_back(probe_arg_sgpr(access.tensor_d0 + 1));
-      for (uint16_t word = 0; word < 5; ++word)
+      for (uint16_t word = 0; word < 5; ++word) {
         args.push_back(probe_arg_sgpr(access.tensor_d1 + word));
+      }
       const bool store = access.origin == AccessOrigin::TensorFromLds;
       const bool extended = access.tensor_d2 != amdgpu::kModernNullSelector;
       uint32_t flags = access_probe_flags(program.address_groups_per_site, program.repeated);
-      if (store)
+      if (store) {
         flags |= kTensorStoreBit;
-      if (extended && access.tensor_d2 == access.tensor_d3)
+      }
+      if (extended && access.tensor_d2 == access.tensor_d3) {
         flags |= kTensorAliasBit;
+      }
       args.push_back(probe_arg_imm(flags));
       args.push_back(probe_arg_imm(program.cell_selection.stride - 1));
       args.push_back(probe_arg_imm(program.cell_selection.offset));
       if (extended) {
         for (uint16_t group : {access.tensor_d2, access.tensor_d3}) {
-          for (uint16_t word = 0; word < 4; ++word)
+          for (uint16_t word = 0; word < 4; ++word) {
             args.push_back(probe_arg_sgpr(group + word));
+          }
         }
       }
       add(access.original_offset, InstrumentationKind::BeforeInst,
@@ -234,6 +248,18 @@ void add_program_points(Instrumentor &instrumentor, const InputProgram &program,
     }
     add(access.original_offset, InstrumentationKind::BeforeInst, symbol, std::move(args));
   }
+  if (program.publication) {
+    auto args = context_args;
+    const auto address_arg = program.publication_scalar_base ? probe_arg_sgpr : probe_arg_vgpr;
+    args.push_back(address_arg(program.publication_address));
+    args.push_back(address_arg(program.publication_address + 1));
+    args.push_back(probe_arg_vgpr(program.publication_result));
+    args.push_back({ProbeArgSource::AnchorExecLo});
+    args.push_back(program.wave_size == 64 ? ProbeArgValue{ProbeArgSource::AnchorExecHi}
+                                           : probe_arg_imm(0));
+    add(program.publication_ready_offset, InstrumentationKind::AfterInst, "rj_consan_publication",
+        std::move(args));
+  }
   // Advance phase only after the unchanged guest wait completes. Recording at
   // the signal or before the wait could certify ordering before synchronization.
   for (uint32_t group = 0; group < program.barriers.size(); ++group) {
@@ -265,8 +291,9 @@ Result append_program_facts(const InputProgram &program, const std::vector<Instr
           std::ranges::find_if(sites, [&](const InstrumentedSite &candidate) {
             return candidate.kind == kind && candidate.original_offset == offset;
           });
-      if (site == sites.end())
+      if (site == sites.end()) {
         return false;
+      }
       manifest.boundaries.push_back({.kind = kind == InstrumentationKind::KernelEntry
                                                  ? BoundaryKind::Entry
                                                  : BoundaryKind::Exit,
@@ -277,12 +304,26 @@ Result append_program_facts(const InputProgram &program, const std::vector<Instr
                                      .probe_size = site->instrumentation_size});
       return true;
     };
-    if (!add_boundary(InstrumentationKind::KernelEntry, program.kernel.entry_text_offset))
+    if (!add_boundary(InstrumentationKind::KernelEntry, program.kernel.entry_text_offset)) {
       return reject(error, "SBI omitted the entry-owned trace boundary");
-    for (const uint64_t offset : program.exit_offsets)
-      if (!add_boundary(InstrumentationKind::KernelExit, offset))
+    }
+    for (const uint64_t offset : program.exit_offsets) {
+      if (!add_boundary(InstrumentationKind::KernelExit, offset)) {
         return reject(error, "SBI omitted an entry-owned trace exit");
+      }
+    }
     return Result::success();
+  }
+  if (program.publication) {
+    const auto mapping = std::ranges::find_if(sites, [&](const InstrumentedSite &site) {
+      return site.kind == InstrumentationKind::AfterInst &&
+             site.original_offset == program.publication_ready_offset;
+    });
+    if (mapping == sites.end() || mapping->guest_size != 4 ||
+        mapping->instrumentation_offset != mapping->guest_offset + 4 ||
+        !mapping->instrumentation_size) {
+      return reject(error, "missing post-ready publication mapping");
+    }
   }
   for (const NativeLdsAccess &access : program.accesses) {
     const std::vector<InstrumentedSite>::const_iterator mapping =
@@ -316,8 +357,9 @@ Result append_program_facts(const InputProgram &program, const std::vector<Instr
           return site.kind == InstrumentationKind::KernelExit &&
                  site.original_offset == terminal.deallocation;
         });
-    if (mapping == sites.end() || mapping->guest_size != 8)
+    if (mapping == sites.end() || mapping->guest_size != 8) {
       return reject(error, "callable DBI lowering omitted a terminal exit bundle");
+    }
   }
   for (const BarrierFacts &barrier : program.barriers) {
     const std::vector<InstrumentedSite>::const_iterator mapping =
@@ -343,8 +385,9 @@ Result append_program_facts(const InputProgram &program, const std::vector<Instr
 }
 
 FailureOr<PreparedArtifact> lower(const InputProgram &program, InputError &error) {
-  const FailureOr<uint32_t> stride = lds_race_row_stride(
-      program.accesses.size(), error, !program.barriers.empty(), program.address_groups_per_site);
+  const FailureOr<uint32_t> stride =
+      lds_race_row_stride(program.accesses.size(), error, !program.barriers.empty(),
+                          program.address_groups_per_site, program.publication.has_value());
   if (stride.failed()) {
     return Result::failure();
   }
@@ -429,21 +472,24 @@ Result validate_image_entry_cfg(const InputProgram &program, const Manifest &man
     }
   }
   if (program.scope == ScopeKind::ExecutionTrace) {
-    if (manifest.boundaries.size() != program.exit_offsets.size() + 1)
+    if (manifest.boundaries.size() != program.exit_offsets.size() + 1) {
       return reject(error, "trace boundary attribution differs from original exits");
+    }
     for (size_t index = 1; index < manifest.boundaries.size(); ++index) {
       const BoundaryFacts &boundary = manifest.boundaries[index];
       if (boundary.original_offset != program.exit_offsets[index - 1] ||
           boundary.prepared_guest_size != sizeof(uint32_t) ||
           boundary.prepared_guest_offset >= prepared_text.size() ||
-          prepared_text.size() - boundary.prepared_guest_offset < sizeof(uint32_t))
+          prepared_text.size() - boundary.prepared_guest_offset < sizeof(uint32_t)) {
         return reject(error, "trace exit mapping differs from original program");
+      }
       uint32_t terminal = 0;
       std::memcpy(&terminal, prepared_text.data() + boundary.prepared_guest_offset,
                   sizeof(terminal));
       const DecodeResult decoded = decoder->decode_window(std::span(&terminal, 1));
-      if (!decoded.succeeded() || decoded.value()->mnemonic() != "s_endpgm")
+      if (!decoded.succeeded() || decoded.value()->mnemonic() != "s_endpgm") {
         return reject(error, "trace mapped exit is not the original kernel terminator");
+      }
     }
     return Result::success();
   }
@@ -476,14 +522,18 @@ lower_image(std::span<const uint8_t> original, const TargetProfile &target,
             ScopeKind requested_scope, SiteSelection site_selection, WorkgroupSelection workgroups,
             CellSelection cells, uint32_t quota) {
   if (requested_scope == ScopeKind::ExecutionTrace) {
-    if (site_selection != SiteSelection{})
+    if (site_selection != SiteSelection{}) {
       return reject(error, "site selection applies only to the LDS profile");
-    if (workgroups != WorkgroupSelection{})
+    }
+    if (workgroups != WorkgroupSelection{}) {
       return reject(error, "workgroup selection applies only to the LDS profile");
-    if (cells != CellSelection{})
+    }
+    if (cells != CellSelection{}) {
       return reject(error, "cell selection applies only to the LDS profile");
-    if (quota != kAddressGroupsPerSite)
+    }
+    if (quota != kAddressGroupsPerSite) {
       return reject(error, "address groups per site apply only to the LDS profile");
+    }
   }
   const InputLimits limits;
   // Each selected program owns a copy of the image. Divide to bound their total
@@ -572,7 +622,7 @@ lower_image(std::span<const uint8_t> original, const TargetProfile &target,
         program.scope == ScopeKind::ExecutionTrace
             ? FailureOr<uint32_t>(kRowHeaderBytes)
             : lds_race_row_stride(program.accesses.size(), error, !program.barriers.empty(),
-                                  program.address_groups_per_site);
+                                  program.address_groups_per_site, program.publication.has_value());
     if (stride.failed()) {
       return Result::failure();
     }
@@ -673,7 +723,7 @@ lower_image(std::span<const uint8_t> original, const TargetProfile &target,
                      .prepared_descriptor_offset = final_kernel->descriptor_file_offset,
                      .original_entry_offset = kernel.entry_text_offset,
                      .prepared_entry_offset = final_kernel->entry_text_offset,
-                     .original_kernarg_bytes = kernel.descriptor.kernarg_size,
+                     .original_kernarg_bytes = metadata.value().kernarg_bytes,
                      .kernarg_alignment = metadata.value().kernarg_alignment,
                      .original_group_bytes = kernel.descriptor.group_segment_fixed_size,
                      .prepared_group_bytes = final_kernel->descriptor.group_segment_fixed_size,

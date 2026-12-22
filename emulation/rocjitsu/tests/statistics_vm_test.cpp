@@ -238,10 +238,11 @@ TEST(StatisticsVmTest, UnreadComputeRingsMakeQuiescentRunIncompleteWithoutChangi
     });
     ASSERT_NE(registration, 0u);
     cp->set_queue_debug_suspended(1, 0, true);
-    if (format == QueuePacketFormat::Pm4)
+    if (format == QueuePacketFormat::Pm4) {
       ASSERT_EQ(cp->notify_pm4_queue_doorbell(registration, 1), QueueSubmissionStatus::Accepted);
-    else
+    } else {
       cp->notify_queue_doorbell(registration, 0);
+    }
     ASSERT_EQ(rj_vm_run(vm.get(), nullptr), ROCJITSU_STATUS_SUCCESS);
     ASSERT_EQ(vm->engine->last_exit().reason, simdojo::ExitReason::COMPLETED);
     EXPECT_EQ(memory->read64(kReadPointer), 0u);
@@ -312,8 +313,9 @@ TEST(StatisticsVmTest, KfdClosePreservesUnreadWorkBeforeCancellingQueues) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (submitted &&
                std::atomic_ref<uint32_t>(pointers.read).load(std::memory_order_acquire) == 0 &&
-               std::chrono::steady_clock::now() < deadline)
+               std::chrono::steady_clock::now() < deadline) {
           std::this_thread::yield();
+        }
         rocjitsu::request_vm_shutdown(vm.get(), "statistics queue drain test");
         runner.join();
         EXPECT_EQ(run_status, ROCJITSU_STATUS_SUCCESS);
@@ -468,8 +470,9 @@ TEST(StatisticsVmTest, DisablingSessionUnbindsEveryGpuCacheAndComputeUnit) {
   std::vector<stats::ScopeHandle> scopes;
   for (uint32_t gpu = 0; gpu < vm->vm->num_socs(); ++gpu) {
     rocjitsu::SoC *soc = vm->vm->soc(gpu);
-    for (rocjitsu::amdgpu::Xcd *xcd : soc->xcds())
+    for (rocjitsu::amdgpu::Xcd *xcd : soc->xcds()) {
       scopes.push_back(session->value.scope(xcd->l2_cache()->full_path(), gpu));
+    }
     for (rocjitsu::amdgpu::ComputeUnitCore *cu : soc->all_cus()) {
       scopes.push_back(session->value.scope(cu->full_path(), gpu));
       scopes.push_back(session->value.scope(cu->full_path() + ".l1_scalar", gpu));
@@ -506,8 +509,9 @@ TEST(StatisticsVmTest, DisablingSessionUnbindsEveryGpuCacheAndComputeUnit) {
   };
   const auto snapshot = [&] {
     std::ostringstream output;
-    for (const stats::ScopeHandle &scope : scopes)
+    for (const stats::ScopeHandle &scope : scopes) {
       scope->value.write_samples(output);
+    }
     return output.str();
   };
   ASSERT_NO_FATAL_FAILURE(access());
@@ -517,8 +521,9 @@ TEST(StatisticsVmTest, DisablingSessionUnbindsEveryGpuCacheAndComputeUnit) {
   ASSERT_TRUE(
       vm->vm->initialize_statistics(disabled, "node", simdojo::ExecMode::FUNCTIONAL).succeeded());
   EXPECT_FALSE(vm->vm->statistics());
-  for (uint32_t gpu = 0; gpu < vm->vm->num_socs(); ++gpu)
+  for (uint32_t gpu = 0; gpu < vm->vm->num_socs(); ++gpu) {
     EXPECT_FALSE(vm->vm->soc(gpu)->statistics());
+  }
   ASSERT_NO_FATAL_FAILURE(access());
   EXPECT_EQ(snapshot(), before_disable);
 }

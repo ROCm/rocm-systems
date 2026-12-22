@@ -732,9 +732,11 @@ constexpr uint32_t s_mov_b32_s0_imm(uint32_t imm) { return 0xBE800000u | (128u +
 class CuFixture {
 public:
   explicit CuFixture(const std::string &name, uint32_t wf_slots = 1, bool async_mma = false,
-                     rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4)
+                     rocjitsu::IsaFamily arch = rocjitsu::IsaFamily::Cdna4,
+                     rj_code_target_id_t target = ROCJITSU_CODE_TARGET_INVALID)
       : memory_(name + "_memory"), l2_(name + "_l2") {
     config_.arch = arch;
+    config_.target = target;
     config_.num_wf_slots = wf_slots;
     config_.sgprs_per_wf = 106;
     config_.vgprs_per_wf = 256;
@@ -1019,6 +1021,276 @@ public:
 private:
   rocjitsu::plugins::InstructionFamily family_;
 };
+
+class DecodeObserver final : public rocjitsu::ExecutionPlugin {
+public:
+  DecodeObserver() : ExecutionPlugin("decode_observer") {}
+  bool observes_before_execute_instruction() const override { return true; }
+  void onAmdgpuBeforeExecuteInstruction(uint64_t, const rocjitsu::Instruction &inst,
+                                        amdgpu::Wavefront &) override {
+    seen.push_back(&inst);
+  }
+  std::vector<const rocjitsu::Instruction *> seen;
+};
+
+TEST(DecodedInstructionCacheCuTest, WorkerSharesDecodedBranchButChecksEachWavesDependencies) {
+  amdgpu::WorkerDecodeCacheScope decode_cache;
+  auto plugins = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+  auto observer = std::make_unique<DecodeObserver>();
+  auto *observed = observer.get();
+  ASSERT_TRUE(plugins->add(std::move(observer)));
+
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna5;
+  CuFixture first("first_branch", 1, false, arch), second("second_branch", 1, false, arch);
+  using amdgpu::WaitCounterKind;
+  for (auto *fixture : {&first, &second}) {
+    ASSERT_NE(fixture->cu(), nullptr);
+    fixture->cu()->set_plugin_group(plugins);
+    fixture->cu()->set_functional_quantum(1);
+    fixture->write_program(std::array<uint32_t, 1>{0xbfa20001}); // s_cbranch_scc1 +1
+    auto *wave = fixture->launch(1, 0);
+    ASSERT_NE(wave, nullptr);
+    const bool taken = fixture == &second;
+    wave->write_scc(taken);
+    auto &wait = wave->ensure_memory_wait_scoreboard();
+    if (taken) {
+      wait.add({wait.issue(WaitCounterKind::Km),
+                kCodeBase - 4,
+                ~0ULL,
+                {rocjitsu::RegClass::SCC, 0, 1},
+                WaitCounterKind::Km,
+                0xf});
+    }
+    wait.issue(WaitCounterKind::X);
+    fixture->cu()->run_quantum();
+    EXPECT_EQ(wave->pc, kCodeBase + (taken ? 8 : 4));
+    EXPECT_EQ(fixture->cu()->memory_wait_diagnostic_count(), taken ? 1u : 0u);
+    EXPECT_EQ(wait.outstanding(WaitCounterKind::X), 0u);
+  }
+  ASSERT_EQ(observed->seen.size(), 2u);
+  EXPECT_EQ(observed->seen[0], observed->seen[1]);
+}
+
+void check_alternating_kernels(bool distinct_vmids) {
+  amdgpu::WorkerDecodeCacheScope decode_cache;
+  auto plugins = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+  auto observer = std::make_unique<DecodeObserver>();
+  auto *observed = observer.get();
+  ASSERT_TRUE(plugins->add(std::move(observer)));
+
+  GpuVm gpu_vm;
+  CuFixture first("loop_a"), second("loop_b");
+  for (auto *fixture : {&first, &second}) {
+    ASSERT_NE(fixture->cu(), nullptr);
+    fixture->cu()->set_plugin_group(plugins);
+    fixture->cu()->set_functional_quantum(1);
+    const uint32_t kernel = fixture == &first ? 0 : 1;
+    const uint64_t pc = distinct_vmids ? kCodeBase : kCodeBase + kernel * 8192;
+    // s_branch -1. With distinct VMIDs even the fetched words are identical.
+    const std::array<uint32_t, 2> program{0xbf82ffff, distinct_vmids ? 0u : kernel};
+    auto *wave = fixture->launch(1, 0, pc);
+    ASSERT_NE(wave, nullptr);
+    if (distinct_vmids) {
+      const uint32_t vmid = kernel + 1;
+      auto code = std::make_shared<ExecutableAddressSpace>(0);
+      code->write_program(program);
+      ASSERT_TRUE(gpu_vm.register_translated(vmid, code, code));
+      fixture->cu()->set_gpu_vm(&gpu_vm);
+      wave->set_process_id(vmid);
+    } else {
+      fixture->write_program(program, pc);
+    }
+  }
+
+  first.cu()->run_quantum();
+  second.cu()->step(); // Warm a distinct decode in the competing CU's local cache.
+  ASSERT_EQ(observed->seen.size(), 2u);
+  const auto *resident = observed->seen[0];
+  const auto *local = observed->seen[1];
+  ASSERT_NE(resident, local);
+  for (int i = 0; i < 50; ++i) {
+    second.cu()->run_quantum();
+    ASSERT_EQ(observed->seen.back(), local);
+    first.cu()->run_quantum();
+    ASSERT_EQ(observed->seen.back(), resident);
+  }
+  second.cu()->run_quantum();
+  second.cu()->run_quantum();
+  const auto *promoted = observed->seen.back();
+  EXPECT_NE(promoted, local);
+  {
+    amdgpu::WorkerDecodeCacheScope nested_run;
+    second.cu()->run_quantum();
+    EXPECT_NE(observed->seen.back(), promoted);
+  }
+  second.cu()->run_quantum();
+  EXPECT_EQ(observed->seen.back(), promoted);
+}
+
+TEST(DecodedInstructionCacheCuTest, AlternatingKernelsKeepTheirOwnHotDecodes) {
+  check_alternating_kernels(/*distinct_vmids=*/false);
+}
+
+TEST(DecodedInstructionCacheCuTest, AlternatingVmidsAtTheSameEntryKeepTheirOwnHotDecodes) {
+  check_alternating_kernels(/*distinct_vmids=*/true);
+}
+
+TEST(DecodedInstructionCacheCuTest, DebuggerQuantaLeaveTheWorkerCacheResident) {
+  amdgpu::WorkerDecodeCacheScope decode_cache;
+  auto plugins = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+  auto observer = std::make_unique<DecodeObserver>();
+  auto *observed = observer.get();
+  ASSERT_TRUE(plugins->add(std::move(observer)));
+
+  CuFixture resident("resident"), debugged("debugged");
+  constexpr std::array<uint32_t, 1> loop{0xbf82ffff}; // s_branch -1
+  resident.write_program(loop);
+  resident.cu()->set_plugin_group(plugins);
+  resident.cu()->set_functional_quantum(1);
+  ASSERT_NE(resident.launch(1, 0), nullptr);
+  resident.cu()->run_quantum();
+
+  constexpr uint64_t debug_pc = kCodeBase + 8192;
+  debugged.write_program(loop, debug_pc);
+  ASSERT_NE(debugged.launch(1, 0, debug_pc), nullptr);
+  debugged.cu()->set_debug_active(true);
+  ASSERT_TRUE(debugged.cu()->run_quantum().ran);
+  ASSERT_TRUE(debugged.cu()->run_quantum().ran);
+
+  resident.cu()->run_quantum();
+  ASSERT_EQ(observed->seen.size(), 2u);
+  EXPECT_EQ(observed->seen[0], observed->seen[1]);
+}
+
+TEST(DecodedInstructionCacheCuTest, WorkerLeavesReplacementDecodersLocalToEachCu) {
+  amdgpu::WorkerDecodeCacheScope decode_cache;
+  CuFixture builtin("builtin"), replaced("replacement");
+  ASSERT_NE(builtin.cu(), nullptr);
+  ASSERT_NE(replaced.cu(), nullptr);
+  auto decoder = std::make_unique<CountingDecoder>();
+  auto *counter = decoder.get();
+  replaced.cu()->replace_decoder_for_test(std::move(decoder));
+  for (auto *fixture : {&builtin, &replaced}) {
+    fixture->cu()->set_functional_quantum(1);
+    fixture->write_program(std::array<uint32_t, 1>{s_mov_b32_s0_imm(17)});
+    auto *wave = fixture->launch(1, 0);
+    ASSERT_NE(wave, nullptr);
+    fixture->cu()->run_quantum();
+    EXPECT_EQ(fixture->read_s0(*wave), 17u);
+  }
+  EXPECT_EQ(counter->calls, 1u);
+}
+
+TEST(DecodedInstructionCacheCuTest, NestedQuantumAndTargetSwitchPreserveInstructionLegality) {
+  amdgpu::WorkerDecodeCacheScope decode_cache;
+  constexpr auto arch = rocjitsu::IsaFamily::Cdna5;
+  CuFixture outer("gfx1251", 1, false, arch, ROCJITSU_CODE_TARGET_GFX1251);
+  CuFixture inner("gfx1250", 1, false, arch, ROCJITSU_CODE_TARGET_GFX1250);
+  ASSERT_NE(outer.cu(), nullptr);
+  ASSERT_NE(inner.cu(), nullptr);
+  // v_pk_add_f64 v[4:7], v[8:11], v[12:15] requires gfx1251.
+  constexpr std::array<uint32_t, 2> program{0xcc4b4004u, 0x1a021908u};
+  outer.write_program(program);
+  inner.write_program(program);
+  outer.cu()->set_functional_quantum(1);
+  inner.cu()->set_functional_quantum(1);
+  auto *outer_wave = outer.launch(1, 0);
+  auto *inner_wave = inner.launch(1, 0);
+  ASSERT_NE(outer_wave, nullptr);
+  ASSERT_NE(inner_wave, nullptr);
+  // Hold a legal decode across the callback.
+  outer.cu()->run_quantum();
+  ASSERT_EQ(outer_wave->pc, kCodeBase + 8);
+  unsigned rejected = 0;
+  inner.cu()->set_illegal_inst_handler([&](amdgpu::Wavefront &wave) {
+    ++rejected;
+    wave.set_debug_halted(true);
+    return true;
+  });
+  class Nested final : public rocjitsu::ExecutionPlugin {
+  public:
+    Nested(amdgpu::ComputeUnitCore &cu, amdgpu::Wavefront &wave)
+        : ExecutionPlugin("nested"), cu_(cu), wave_(wave) {}
+    bool observes_before_execute_instruction() const override { return true; }
+    void onAmdgpuBeforeExecuteInstruction(uint64_t, const rocjitsu::Instruction &,
+                                          amdgpu::Wavefront &) override {
+      // Two consecutive quanta would promote the new target to the worker
+      // cache if the outer issue allowed another borrower.
+      cu_.run_quantum();
+      wave_.set_debug_halted(false);
+      cu_.run_quantum();
+    }
+
+  private:
+    amdgpu::ComputeUnitCore &cu_;
+    amdgpu::Wavefront &wave_;
+  };
+  auto plugins = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+  ASSERT_TRUE(plugins->add(std::make_unique<Nested>(*inner.cu(), *inner_wave)));
+  outer.cu()->set_plugin_group(plugins);
+  outer_wave->pc = kCodeBase;
+  outer.cu()->run_quantum();
+  ASSERT_EQ(outer_wave->pc, kCodeBase + sizeof(program));
+  ASSERT_EQ(rejected, 2u);
+  // Reject the same window before and after promotion to the worker cache.
+  for (unsigned i = 0; i < 2; ++i) {
+    inner_wave->set_debug_halted(false);
+    inner.cu()->run_quantum();
+    EXPECT_EQ(rejected, 3u + i);
+    EXPECT_EQ(inner_wave->pc, kCodeBase);
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, WorkerSeparatesFamiliesWithoutConcreteTargets) {
+  amdgpu::WorkerDecodeCacheScope decode_cache;
+  using rocjitsu::IsaFamily;
+  for (auto arch : {IsaFamily::Cdna5, IsaFamily::Cdna4}) {
+    CuFixture fixture("family", 1, false, arch);
+    ASSERT_NE(fixture.cu(), nullptr);
+    fixture.cu()->set_functional_quantum(1);
+    // s_clause 1 on CDNA5, s_cbranch_scc1 +1 on CDNA4.
+    fixture.write_program(std::array<uint32_t, 1>{0xbf850001});
+    auto *wave = fixture.launch(1, 0);
+    ASSERT_NE(wave, nullptr);
+    wave->write_scc(true);
+    for (int i = 0; i < 2; ++i) {
+      wave->pc = kCodeBase;
+      fixture.cu()->run_quantum();
+      EXPECT_EQ(wave->pc, kCodeBase + (arch == IsaFamily::Cdna5 ? 4 : 8));
+    }
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, WorkerReusesLoadButKeepsMemoryAndRetiredStorageLocal) {
+  amdgpu::WorkerDecodeCacheScope decode_cache;
+  CuFixture first("first_load"), second("second_load");
+  auto plugins = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+  auto observer = std::make_unique<MemoryReuseObserver>();
+  auto *observed = observer.get();
+  ASSERT_TRUE(plugins->add(std::move(observer)));
+
+  constexpr uint32_t address = 0x400000;
+  for (auto *fixture : {&first, &second}) {
+    ASSERT_NE(fixture->cu(), nullptr);
+    fixture->cu()->set_functional_quantum(1);
+    fixture->cu()->set_plugin_group(plugins);
+    fixture->write_program(
+        cdna4::build_smem(cdna4::kSLoadDwordSmem, {.sbase = 0, .sdata = 4, .imm = 1}));
+    const uint32_t value = fixture == &first ? 0x1234 : 0x5678;
+    fixture->memory().write32(address, value);
+    auto *wave = fixture->launch(1, 0);
+    ASSERT_NE(wave, nullptr);
+    const auto base = wave->sgpr_alloc().base;
+    fixture->cu()->write_sgpr(base, address);
+    fixture->cu()->write_sgpr(base + 1, 0);
+    fixture->cu()->run_quantum();
+    EXPECT_EQ(fixture->cu()->read_sgpr(base + 4), value);
+  }
+  ASSERT_EQ(observed->instructions.size(), 2u);
+  EXPECT_EQ(observed->instructions[0], observed->instructions[1]);
+  ASSERT_EQ(observed->prepared_states.size(), 2u);
+  EXPECT_NE(observed->prepared_states[0], observed->prepared_states[1]);
+}
 
 TEST(DecodedInstructionCacheCuTest, ScalarMemoryReusesDecodeAndStateWithCurrentAddress) {
   CuFixture fixture("decoded_scalar_memory", 2);

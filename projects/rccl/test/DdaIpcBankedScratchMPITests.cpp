@@ -363,9 +363,9 @@ void runMixedProduction(bool capturing) {
   BANKED_REQUIRE(state != nullptr && state->resources != nullptr, "DDA IPC did not initialize");
   BANKED_REQUIRE((state->stagingBankPeerPtrsDev != nullptr) == banked, "actual banking disagrees with requested mode");
   BANKED_REQUIRE(!banked || state->stagingBankBytes == (size_t{8} << 20), "unexpected staging-bank size");
-  uint32_t* counter = state->resources->stagingBankCtlBuf == nullptr ?
+  uint32_t* counter = state->resources->barrierCtlBuf == nullptr ?
                         nullptr :
-                        static_cast<uint32_t*>(state->resources->stagingBankCtlBuf->get());
+                        static_cast<uint32_t*>(state->resources->barrierCtlBuf->get());
   BANKED_REQUIRE(!banked || counter != nullptr, "enabled banking has no call counter");
   hipStream_t stream = nullptr;
   BANKED_HIP_REQUIRE(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));

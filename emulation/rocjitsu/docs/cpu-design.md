@@ -11,7 +11,7 @@ the same operation.
 
 ## From the host to a call
 
-1. At initialization, call `rj_cpu_init_flags(nullptr)` and cache its result.
+1. At initialization, call `rj_internal_cpu_init_flags(nullptr)` and cache its result.
    It combines CPU capabilities with the OS policy on which registers userspace
    may use, since the OS must preserve their contents across context switches.
    A caller can pass a CPU-level name to bypass detection. Rocjitsu takes this

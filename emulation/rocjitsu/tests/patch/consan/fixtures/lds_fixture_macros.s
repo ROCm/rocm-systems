@@ -10,6 +10,9 @@
 #ifndef CONSAN_WAVE_SIZE
 #define CONSAN_WAVE_SIZE 32
 #endif
+#ifndef CONSAN_VGPRS
+#define CONSAN_VGPRS 16
+#endif
 #ifndef CONSAN_LEGACY
 #define CONSAN_LEGACY 0
 #endif
@@ -140,7 +143,7 @@
   .amdhsa_user_sgpr_count 15
   .amdhsa_system_sgpr_workgroup_id_x 1
   .amdhsa_system_vgpr_workitem_id 0
-  .amdhsa_next_free_vgpr 16
+  .amdhsa_next_free_vgpr CONSAN_VGPRS
   .amdhsa_next_free_sgpr CONSAN_SGPRS
 #if CONSAN_LEGACY
   .amdhsa_accum_offset 16
@@ -167,14 +170,22 @@ amdhsa.kernels:
     .group_segment_fixed_size: GROUP_BYTES
     .private_segment_fixed_size: 0
     .sgpr_count: CONSAN_SGPRS
-    .vgpr_count: 16
+    .vgpr_count: CONSAN_VGPRS
     .wavefront_size: CONSAN_WAVE_SIZE
     .max_flat_workgroup_size: CONSAN_MAX_WORKGROUP
     .args:
+#ifdef CONSAN_PUBLICATION
+      - .name: counter
+        .size: 8
+        .offset: 0
+        .value_kind: global_buffer
+        .address_space: global
+#else
       - .name: input
         .size: 4
         .offset: 0
         .value_kind: by_value
+#endif
       - .name: output
         .size: 8
         .offset: 8

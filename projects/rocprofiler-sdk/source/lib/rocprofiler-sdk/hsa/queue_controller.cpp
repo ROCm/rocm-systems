@@ -22,6 +22,7 @@
 
 #include "lib/rocprofiler-sdk/hsa/queue_controller.hpp"
 #include "lib/common/container/small_vector.hpp"
+#include "lib/common/scope_destructor.hpp"
 #include "lib/common/static_object.hpp"
 #include "lib/rocprofiler-sdk/agent.hpp"
 #include "lib/rocprofiler-sdk/context/context.hpp"
@@ -44,6 +45,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -436,6 +438,8 @@ QueueController::add_queue(hsa_queue_t*           id,
                            bool                   is_attach)
 {
     CHECK(queue);
+    queue->_engine_type =
+        is_compute ? Queue::engine_type::compute : Queue::engine_type::non_compute;
     const auto agent_id = queue->get_agent().get_rocp_agent()->id;
 
     _callback_cache.wlock([&](auto& callbacks) {
@@ -550,10 +554,39 @@ QueueController::destroy_queue(hsa_queue_t* id)
 {
     if(!id) return;
 
-    const auto* queue = get_queue(*id);
+    // Move the wrapper out of the map and into the retiring set before waiting. No new
+    // iterate_queues_with_lifetime() call can pin this queue once it leaves _queues, and
+    // replay_drain_agent() continues to see its active handlers through _retiring_queues.
+    std::unique_ptr<Queue> owned;
+    const Queue*           queue = nullptr;
+    _queues.wlock([&](auto& map) {
+        for(auto itr = map.begin(); itr != map.end(); ++itr)
+        {
+            if(itr->first->id == id->id)
+            {
+                queue = itr->second.get();
+                _retiring_queues.wlock([queue](auto& retiring) { retiring.emplace(queue); });
+                owned = std::move(itr->second);
+                map.erase(itr);
+                break;
+            }
+        }
+    });
 
     // return if queue does not exist
-    if(!queue) return;
+    if(!owned) return;
+
+    // Declared after `owned` so that it runs before the Queue is freed.
+    const auto _unretire = common::scope_destructor{[this, queue]() {
+        _retiring_queues.wlock([queue](auto& retiring) { retiring.erase(queue); });
+    }};
+
+    // Wait for any iterate_queues_with_lifetime() callback that already pinned this queue before
+    // tearing down queue state or allowing the runtime queue to be destroyed.
+    {
+        auto pin_lock = std::unique_lock<std::mutex>{_pin_mutex};
+        _pin_cv.wait(pin_lock, [this, queue]() { return _pinned_queues.count(queue) == 0; });
+    }
 
     const auto _queue_token = queue->get_id().handle;
 
@@ -618,9 +651,24 @@ QueueController::destroy_queue(hsa_queue_t* id)
     }
 
     queue_interposition::destroy_queue_state(id);
-    queue->sync();
-    if(queue->block_signal.handle != 0) get_core_table().hsa_signal_destroy_fn(queue->block_signal);
-    _queues.wlock([&](auto& map) { map.erase(id); });
+
+    // One bounded wait. A timeout is reported and destruction still finishes: the runtime queue
+    // is going away, so the wrapper cannot stay behind. Record the timeout before leaving
+    // _retiring_queues so replay_drain_agent() never reports a completed drain while a timed-out
+    // handler may still be running, and skip ~Queue()'s duplicate sync() after _unretire.
+    const auto remaining      = owned->sync();
+    owned->_synced_in_destroy = true;
+    if(owned->block_signal.handle != 0) get_core_table().hsa_signal_destroy_fn(owned->block_signal);
+    if(remaining != 0)
+    {
+        // Keep the Queue wrapper alive until its in-flight completion handler(s) decrement
+        // _active_kernels to 0. has_retirement_timeout() reaps drained entries, so the agent is
+        // only blocked while a handler is actually still running.
+        _timed_out_retiring_queues.wlock(
+            [&owned](auto& queues) { queues.emplace_back(std::move(owned)); });
+        ROCP_WARNING << "queue destroy proceeding after sync timed out; a "
+                        "completion callback may still be in flight";
+    }
 }
 
 ClientID
@@ -927,6 +975,84 @@ QueueController::iterate_queues(const queue_iterator_cb_t& cb) const
 }
 
 void
+QueueController::iterate_retiring_queues(const queue_iterator_cb_t& cb) const
+{
+    _retiring_queues.rlock([&cb](const auto& retiring) {
+        for(const auto* queue : retiring)
+            cb(queue);
+    });
+}
+
+bool
+QueueController::has_retirement_timeout(hsa_agent_t agent) const
+{
+    if(_timed_out_retiring_queues.rlock([](const auto& queues) { return queues.empty(); }))
+        return false;
+
+    auto drained      = std::vector<std::unique_ptr<Queue>>{};
+    auto still_active = false;
+    _timed_out_retiring_queues.wlock([&](auto& queues) {
+        auto write_itr = queues.begin();
+        for(auto itr = queues.begin(); itr != queues.end(); ++itr)
+        {
+            if((*itr)->active_async_packets() == 0)
+            {
+                drained.emplace_back(std::move(*itr));
+            }
+            else
+            {
+                if((*itr)->get_agent().get_hsa_agent().handle == agent.handle) still_active = true;
+                if(write_itr != itr) *write_itr = std::move(*itr);
+                ++write_itr;
+            }
+        }
+        queues.erase(write_itr, queues.end());
+    });
+    return still_active;
+}
+
+void
+QueueController::iterate_queues_with_lifetime(const queue_iterator_cb_t& cb) const
+{
+    auto candidates = std::vector<const Queue*>{};
+    iterate_queues([&](const Queue* queue) { candidates.emplace_back(queue); });
+
+    for(const auto* target : candidates)
+    {
+        auto pinned = false;
+        _queues.rlock([&](const queue_map_t& map) {
+            for(const auto& itr : map)
+            {
+                if(itr.second.get() == target)
+                {
+                    auto pin_lock = std::lock_guard<std::mutex>{_pin_mutex};
+                    ++_pinned_queues[target];
+                    pinned = true;
+                    break;
+                }
+            }
+        });
+        if(!pinned) continue;
+
+        const auto _unpin = common::scope_destructor{[this, target]() {
+            auto notify = false;
+            {
+                auto pin_lock = std::lock_guard<std::mutex>{_pin_mutex};
+                auto itr      = _pinned_queues.find(target);
+                if(itr != _pinned_queues.end() && --itr->second == 0)
+                {
+                    _pinned_queues.erase(itr);
+                    notify = true;
+                }
+            }
+            if(notify) _pin_cv.notify_all();
+        }};
+
+        cb(target);
+    }
+}
+
+void
 QueueController::iterate_callbacks(const callback_iterator_cb_t& cb) const
 {
     _callback_cache.rlock([&cb](const auto& map) {
@@ -1107,12 +1233,16 @@ enable_queue_intercept()
         bool has_hip_event_tracing = itr->is_tracing(ROCPROFILER_CALLBACK_TRACING_HIP_EVENT) ||
                                      itr->is_tracing(ROCPROFILER_BUFFER_TRACING_HIP_EVENT);
 
+        // Range replay counts the dispatches inside a range, and detects dispatches from other
+        // threads, from WriteInterceptor, so it needs the interceptor for the same reason.
+        bool has_range_replay = itr->is_tracing(ROCPROFILER_CALLBACK_TRACING_RANGE_REPLAY);
+
         if(itr->dispatch_counter_collection || itr->pc_sampler || has_kernel_tracing ||
            itr->dispatch_spm || itr->device_spm || has_scratch_reporting ||
            itr->device_counter_collection ||
            (itr->device_thread_trace && itr->device_thread_trace->requires_queue_intercept()) ||
            itr->dispatch_thread_trace || has_hip_graph_tracing || has_kernel_replay ||
-           has_hip_event_tracing)
+           has_hip_event_tracing || has_range_replay)
             return true;
     }
     return false;
