@@ -1443,14 +1443,6 @@ finalize_session(rocprofiler_sdk::client_registration registration)
         sampling::post_process();
     }
 
-    if(get_use_causal())
-    {
-        LOG_DEBUG("Registering causal output files...");
-        auto _base = config::get_causal_output_filename();
-        output::registry::instance().register_file(fmt::format("{}.json", _base), pid);
-        output::registry::instance().register_file(fmt::format("{}.txt", _base), pid);
-    }
-
     if(get_use_process_sampling())
     {
         LOG_DEBUG("Post-processing the system-level samples...");
