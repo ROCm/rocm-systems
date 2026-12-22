@@ -3566,15 +3566,14 @@ class GraphHostNode : public GraphNode {
     return hipSuccess;
   }
 
-  static void Callback(cl_event event, cl_int command_exec_status, void* user_data) {
-    hipHostNodeParams* NodeParams = reinterpret_cast<hipHostNodeParams*>(user_data);
-    NodeParams->fn(NodeParams->userData);
-  }
-
   hipError_t EnqueueCommands(hip::Stream* stream) override {
     if (!commands_.empty()) {
-      if (!commands_[0]->setCallback(CL_COMPLETE, GraphHostNode::Callback, &NodeParams_)) {
+      // The callback runs at command completion, by which time an exec update may have
+      // rewritten NodeParams_. Bind it to the params this launch was submitted with.
+      auto* cbo = new LaunchHostFuncCallback(NodeParams_.fn, NodeParams_.userData);
+      if (!commands_[0]->setCallback(CL_COMPLETE, ihipStreamCallback, cbo)) {
         ClPrint(amd::LOG_ERROR, amd::LOG_CODE, "[hipGraph] Failed during setCallback");
+        delete cbo;
       }
       ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_CODE,
               "EnqueueCommands: NodeParams_.fn=%p, NodeParams_.userData=%p", NodeParams_.fn,

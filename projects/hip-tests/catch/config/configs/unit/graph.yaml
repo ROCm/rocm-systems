@@ -252,6 +252,9 @@ graph:
   Unit_hipGraphExecHostNodeSetParams_BasicFunc:
     <<: *level_default
     tags: [exec]
+  Unit_hipGraphExecHostNodeSetParams_InFlightLaunchKeepsItsParams:
+    <<: *level_default
+    tags: [exec]
   Unit_hipGraphAddMemcpyNodeToSymbol_Negative:
     <<: *level_default
     tags: [node]
@@ -590,6 +593,9 @@ graph:
     <<: *level_default
     tags: [exec]
   Unit_hipGraphExecUpdate_PacketRefresh:
+    <<: *level_default
+    tags: [exec]
+  Unit_hipGraphExecUpdate_InFlightHostNodeKeepsItsParams:
     <<: *level_default
     tags: [exec]
   Unit_hipGraphExecUpdate_CooperativeTransition:
