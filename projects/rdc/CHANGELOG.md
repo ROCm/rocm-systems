@@ -72,6 +72,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - **`rdci diag` runs its Compute Queue and System memory checks on gfx11 and gfx12 GPUs**, such as the Radeon RX 7000 and 9000 series and the Radeon AI PRO R9700.
   - RDC shipped no GPU kernels for these GPUs, so both checks were skipped and `rdc_diagnostic_run()` and `rdc_test_case_run()` still returned `RDC_ST_OK`.
 
+- **`rdc_test_case_run()` returns `RDC_ST_BAD_PARAMETER` for a configuration above 1 MiB (`RDC_MAX_DIAG_CONFIG_SIZE`)**, in both modes.
+  - Through `rdcd`, a configuration of 2 GiB or more crashed the calling program, and one above about 4 MiB failed with `RDC_ST_CLIENT_ERROR`.
+
 - **The `max_keep_samples` and `max_keep_age` limits of `rdc_field_watch()` apply to each new sample and each read.**
   - RDC applied them about once a second, so a field read ten times a second kept up to 15 samples for a limit of 5, and `rdc_field_get_value_since()` returned samples up to a second older than `max_keep_age`.
 
