@@ -1229,7 +1229,7 @@ To enable JAX mapping, use ``--experimental`` with the
 
 .. code-block:: shell-session
 
-   $ rocprof-compute profile --experimental --trace-ml-api jax --name jax_workload -- python jax_workload.py
+   $ rocprof-compute profile --experimental --trace-ml-api jax --iteration-multiplexing --speed-of-light --name jax_workload -- python jax_workload.py
 
 To analyze the captured JAX operators, use ``--list-operators jax`` and
 ``--operator 'jax:PATTERN'`` in analyze mode (see :doc:`../analyze/cli`).
@@ -1237,17 +1237,17 @@ To analyze the captured JAX operators, use ``--list-operators jax`` and
 
 .. code-block:: text
 
-   jax.jit.train_step jax_workload.py:40 (calls: 1, dispatches: 3, total: 0.01 ms, dispatch_mean: 4.99 us,
-   dispatch_min: 2.36 us, dispatch_max: 9.84 us)
-   ├─ Cijk_Ailk_Bljk_S_B_Bias_HA_S_SAV_UserArgs_MT32x32x128... (id 93) (dispatches: 1, total: 9.84 us)
-   ├─ input_reduce_fusion (id 137) (dispatches: 1, total: 2.76 us)
-   └─ input_reduce_fusion_1 (id 138) (dispatches: 1, total: 2.36 us)
+   jax.jit.train_step jax_workload.py:45 (calls: 10, dispatches: 30, total: 0.23 ms, dispatch_mean: 7.80 us,
+   dispatch_min: 2.28 us, dispatch_max: 0.01 ms)
+   ├─ gemm_fusion_dot (id 4) (dispatches: 10, total: 0.11 ms)
+   ├─ Cijk_Ailk_Bljk_S_B_Bias_HA_S_SAV_UserArgs_MT32x32x128... (id 7) (dispatches: 10, total: 0.10 ms)
+   └─ loop_multiply_fusion (id 235) (dispatches: 10, total: 0.03 ms)
 
-   jax.pmap.pmap_matmul jax_workload.py:44 (calls: 1, dispatches: 1, total: 0.01 ms, ...)
-   └─ gemm_fusion_dot_general_1 (id 3) (dispatches: 1, total: 0.01 ms)
+   jax.dot_general jax_workload.py:43 (calls: 1, dispatches: 1, total: 0.01 ms, ...)
+   └─ Cijk_Ailk_Bljk_S_B_Bias_HA_S_SAV_UserArgs_MT32x32x128... (id 7) (dispatches: 1, total: 0.01 ms)
 
-   jax.dot_general jax_workload.py:39 (calls: 1, dispatches: 1, total: 0.01 ms, ...)
-   └─ gemm_fusion_dot_general_1 (id 3) (dispatches: 1, total: 0.01 ms)
+   jax.pmap.pmap_matmul jax_workload.py:49 (calls: 1, dispatches: 1, total: 9.40 us, ...)
+   └─ Cijk_Ailk_Bljk_S_B_Bias_HA_S_SAV_UserArgs_MT32x32x128... (id 7) (dispatches: 1, total: 9.40 us)
 
 * Each top-level operator is one ``jax.jit``, ``jax.pmap``, or
   ``jax.shard_map`` call, or one eager operation such as ``jax.dot_general``.

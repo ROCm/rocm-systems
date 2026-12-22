@@ -53,13 +53,12 @@ def main():
     print("PyTorch Qwen2.5 7B Inference Example")
     print("=" * 60)
 
-    # Device detection
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Device: {device}")
-    if device.type == "cuda":
-        print(f"GPU: {torch.cuda.get_device_name(0)}")
-        print(f"PyTorch version: {torch.__version__}")
-        print(f"CUDA available: {torch.cuda.is_available()}")
+    if not torch.cuda.is_available():
+        print("GPU is required for this sample. Exiting.")
+        sys.exit(1)
+    device = torch.device("cuda")
+    print(f"GPU: {torch.cuda.get_device_name(0)}")
+    print(f"PyTorch version: {torch.__version__}")
 
     # Sensible defaults
     model_name = "Qwen/Qwen2.5-7B-Instruct"
@@ -158,8 +157,12 @@ def main():
     total_time = end_time - start_time
     avg_time = total_time / num_iterations
 
-    # Calculate token throughput
-    total_output_tokens = output_ids.shape[0] * output_ids.shape[1] * num_iterations
+    # Count only answer tokens, without the prompt, padding or end-of-sequence tokens.
+    generated = output_ids[:, input_ids.shape[1] :].cpu()
+    special_ids = torch.tensor(tokenizer.all_special_ids)
+    total_output_tokens = (
+        int((~torch.isin(generated, special_ids)).sum()) * num_iterations
+    )
     throughput = total_output_tokens / total_time
 
     # Memory stats
