@@ -43,6 +43,19 @@ class RdcMetricFetcher {
   virtual rdc_status_t bulk_fetch_smi_fields(
       rdc_gpu_field_t* fields, uint32_t fields_count,
       std::vector<rdc_gpu_field_value_t>& results) = 0;  // NOLINT
+
+  //!< Whether the process pid uses one of the GPUs gpu_indexes (GPU or partition instance
+  //!< indexes), as AMD SMI's process list places it, by its queues or memory: RDC_ST_OK and
+  //!< *uses, RDC_ST_NOT_FOUND if AMD SMI does not know the process, or another status if AMD SMI
+  //!< cannot tell, as for GPUs it does not have or in a container with a PID namespace of its own.
+  //!< Safe to call from any thread.
+  virtual rdc_status_t process_uses_gpus(uint32_t pid, const std::vector<uint32_t>& gpu_indexes,
+                                         bool* uses) {
+    (void)pid;
+    (void)gpu_indexes;
+    (void)uses;
+    return RDC_ST_NOT_SUPPORTED;
+  }
   virtual ~RdcMetricFetcher() {}
 };
 

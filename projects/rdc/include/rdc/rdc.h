@@ -630,7 +630,13 @@ typedef struct {
  * @brief The structure to hold the job stats
  *
  * @details processes holds the first RDC_MAX_NUM_PROCESSES_STATUS processes of
- * the job; rdcd logs once when a job has more.
+ * the job; rdcd logs once when a job has more. A process of the job is one that
+ * started while the job ran and that AMD SMI placed, by its queues or its
+ * memory, on one of the job's GPUs. RDC asks when the process starts and then
+ * every second or two, so a process that ends sooner can be left out. Where AMD
+ * SMI cannot tell which GPUs a process uses, as when RDC runs in a container
+ * with a PID namespace of its own, the job lists every process whose start one
+ * of its GPUs reported.
  */
 typedef struct {
   uint32_t num_gpus;                                    //!< Number of GPUs used by job

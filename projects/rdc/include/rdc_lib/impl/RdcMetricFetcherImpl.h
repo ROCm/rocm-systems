@@ -28,6 +28,8 @@ THE SOFTWARE.
 #include <memory>
 #include <mutex>  // NOLINT(build/c++11)
 #include <queue>
+#include <string>
+#include <vector>
 
 #include "amd_smi/amdsmi.h"
 #include "rdc_lib/RdcMetricFetcher.h"
@@ -85,8 +87,15 @@ class RdcMetricFetcherImpl final : public RdcMetricFetcher {
 
   rdc_status_t acquire_smi_handle(RdcFieldKey fk) override;
   rdc_status_t delete_smi_handle(RdcFieldKey fk) override;
+  rdc_status_t process_uses_gpus(uint32_t pid, const std::vector<uint32_t>& gpu_indexes,
+                                 bool* uses) override;
+
+  //!< For tests: the link whose target names the PID namespace that process_uses_gpus() takes as
+  //!< rdcd's, instead of /proc/self/ns/pid. Set it before the fetcher is shared.
+  void set_pid_namespace_link(const std::string& link) { pid_namespace_link_ = link; }
 
  private:
+  std::string pid_namespace_link_ = "/proc/self/ns/pid";
   std::shared_ptr<FieldSMIData> get_smi_data(RdcFieldKey key);
 
   uint64_t now();

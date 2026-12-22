@@ -97,6 +97,15 @@ class RdcWatchTableImpl : public RdcWatchTable {
   uint64_t ms_until_next_update() override;
   rdc_status_t rdc_field_listen_notif(uint32_t timeout_ms) override;
 
+  //!< The processes of the running jobs that the table follows, listed or not. For tests.
+  size_t job_process_count();
+
+  //!< The processes a job follows at most, listed or not: past it, the one it began to follow
+  //!< first goes, unlisted ones first. A process is forgotten with its end event, or when AMD SMI
+  //!< no longer finds a process it found before. AMD SMI places a process that ended on no GPU,
+  //!< so one whose end event is lost stays until its job stops or this bound drops it.
+  static constexpr size_t kMaxJobProcesses = 4 * RDC_MAX_NUM_PROCESSES_STATUS;
+
   RdcWatchTableImpl(const RdcGroupSettingsPtr& group_settings, const RdcCacheManagerPtr& cache_mgr,
                     const RdcMetricFetcherPtr& metric_fetcher, const RdcModuleMgrPtr& module_mgr,
                     const RdcNotificationPtr& notif);
@@ -163,7 +172,47 @@ class RdcWatchTableImpl : public RdcWatchTable {
   //!< rdc_health_clear() for a caller that holds health_mutex_.
   rdc_status_t health_clear(rdc_gpu_group_t group_id);
 
-  rdc_status_t rdc_notif_update_cache(rdc_evnt_notification_t* events, uint32_t num_events);
+  //!< A process whose start a GPU of a job reported. The ROCm runtime opens every GPU it can
+  //!< see, so each of them reports the start of a process that runs on another: the job lists
+  //!< the process once AMD SMI places it on one of the job's GPUs, or at once where AMD SMI
+  //!< cannot tell which GPUs a process uses.
+  struct JobProcess {
+    uint32_t gpu_index;     //!< the GPU whose start event came first
+    rdc_field_value start;  //!< that event, passed to the cache when the job lists the process
+    uint64_t serial;        //!< the order in which the table began to follow it
+    bool listed;            //!< the job lists it
+    bool placed;            //!< AMD SMI found the process when asked
+  };
+
+  //!< What AMD SMI answered (RdcMetricFetcher::process_uses_gpus()) for a process and the GPUs
+  //!< of a job, by job and process ID.
+  struct Placement {
+    std::vector<uint32_t> gpus;  //!< the GPUs asked about
+    rdc_status_t status;
+    bool uses;
+  };
+  using Placements = std::map<std::pair<std::string, uint32_t>, Placement>;
+
+  //!< Asks AMD SMI, without watch_mutex_, where the processes run whose start the events report
+  //!< to a job that does not follow them yet. It runs on the notification thread, as do
+  //!< list_job_processes() and, for process events, process_event().
+  Placements place_started_processes(const rdc_evnt_notification_t* events, uint32_t num_events);
+
+  //!< Records a process start or end event of a GPU of the job, with what AMD SMI answered for a
+  //!< start. The caller holds watch_mutex_.
+  void process_event(const std::string& job_id, uint32_t gpu_index, const rdc_field_value& value,
+                     const Placements& placements);
+
+  //!< Asks AMD SMI again, without watch_mutex_, where the processes run that the jobs follow and
+  //!< do not list yet: a job lists those on its GPUs and forgets those that ended.
+  void list_job_processes();
+
+  //!< The GPUs of the job. The caller holds watch_mutex_.
+  std::vector<uint32_t> job_gpus(const std::string& job_id) const;
+
+  rdc_status_t rdc_notif_update_cache(rdc_evnt_notification_t* events, uint32_t num_events,
+                                      const Placements& placements);
+
   //!< The function will be pass as the callback for bulk fetch
   static rdc_status_t handle_fields(rdc_gpu_field_value_t* values, uint32_t num_values,
                                     void* user_data);
@@ -205,6 +254,13 @@ class RdcWatchTableImpl : public RdcWatchTable {
   //!< (RdcNotification::add_event_listeners()): its unwatch, or the job's stop, removes them.
   std::map<RdcFieldGroupKey, std::vector<RdcFieldKey>> watch_listeners_;
   std::map<std::string, std::vector<RdcFieldKey>> job_listeners_;
+
+  //!< The processes that started on the GPUs of each running job, by process ID, until they
+  //!< end or the job stops. Guarded by watch_mutex_. Only the notification thread adds, lists
+  //!< and ends them, asking AMD SMI without the lock; erase_job() and rdc_job_remove_all()
+  //!< drop a job's.
+  std::map<std::string, std::map<uint32_t, JobProcess>> job_processes_;
+  uint64_t next_process_serial_ = 0;
 
   //!< The settings for each field can be deduced from watch_table. But every
   //!< rdc_field_update_all() call needs to deduce them. To improve the

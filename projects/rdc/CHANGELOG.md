@@ -61,6 +61,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Resolved Issues
 
+- **A job lists only the processes that ran on its GPUs**.
+  - `rdci stats` and `rdc_job_get_stats()` listed every process started on any GPU in every running job. A process that ends within a second or two of starting can now be left out, and one that started before the job is no longer listed. In a container with a PID namespace of its own, every job still lists each process that starts while it runs.
+
 - **`rdci diag` runs its Compute Queue and System memory checks on gfx11 and gfx12 GPUs**, such as the Radeon RX 7000 and 9000 series and the Radeon AI PRO R9700.
   - RDC shipped no GPU kernels for these GPUs, so both checks were skipped and `rdc_diagnostic_run()` and `rdc_test_case_run()` still returned `RDC_ST_OK`.
 
