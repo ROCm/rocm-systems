@@ -2362,5 +2362,54 @@ rdc_status_t RdcMetricFetcherImpl::acquire_smi_handle(RdcFieldKey fk) {
   return ret;
 }
 
+rdc_status_t RdcMetricFetcherImpl::reset_gpu(uint32_t gpu_index) {
+  amdsmi_processor_handle handle = nullptr;
+  amdsmi_status_t status = get_processor_handle_from_id(gpu_index, &handle);
+  if (status != AMDSMI_STATUS_SUCCESS) {
+    RDC_LOG(RDC_ERROR, "Cannot reset GPU " << gpu_index << ": no AMD SMI handle, error " << status);
+    return Smi2RdcError(status);
+  }
+  status = amdsmi_reset_gpu(handle);
+  if (status != AMDSMI_STATUS_SUCCESS) {
+    RDC_LOG(RDC_ERROR, "AMD SMI failed to reset GPU " << gpu_index << ", error " << status);
+  }
+  return Smi2RdcError(status);
+}
+
+// True if the GPU is on UALink: amd-smi finds its UALink sysfs directory, which it answers
+// NOT_SUPPORTED without. UALink GPUs share a KFD hive ID, so amd-smi reports them as linked
+// by XGMI, but each resets alone (amdsmi_reset_gpu() in amdsmi.h), and amd-smi reset
+// --gpureset resets each of them.
+static bool on_ualink(amdsmi_processor_handle handle) {
+  amdsmi_fabric_info_t info = {};
+  const amdsmi_status_t status = amdsmi_get_gpu_fabric_info(handle, &info);
+  return status == AMDSMI_STATUS_SUCCESS || status == AMDSMI_STATUS_NO_DATA;
+}
+
+// The same GPU, another partition of it, or a GPU of the same XGMI hive, which amd-smi reports
+// as linked by XGMI or, for the same GPU, as INTERNAL. A GPU that AMD SMI cannot find resets
+// with none, not even itself. A link that amd-smi cannot read counts as none: each of the two GPUs
+// is reset then. A GPU on UALink resets alone. The partitions of such a GPU are then each taken to
+// reset alone too: at worst, a partition still over its limit after the reset is reset once more.
+// The policies ask only when they reset a GPU: each call asks AMD SMI.
+bool RdcMetricFetcherImpl::resets_with(uint32_t reset_index, uint32_t gpu_index) {
+  amdsmi_processor_handle reset = nullptr;
+  amdsmi_processor_handle handle = nullptr;
+  if (get_processor_handle_from_id(reset_index, &reset) != AMDSMI_STATUS_SUCCESS ||
+      get_processor_handle_from_id(gpu_index, &handle) != AMDSMI_STATUS_SUCCESS) {
+    return false;
+  }
+  if (reset == handle) {
+    return true;
+  }
+  if (on_ualink(reset) || on_ualink(handle)) {
+    return false;
+  }
+  uint64_t hops = 0;
+  amdsmi_link_type_t type = AMDSMI_LINK_TYPE_UNKNOWN;
+  return amdsmi_topo_get_link_type(reset, handle, &hops, &type) == AMDSMI_STATUS_SUCCESS &&
+         (type == AMDSMI_LINK_TYPE_XGMI || type == AMDSMI_LINK_TYPE_INTERNAL);
+}
+
 }  // namespace rdc
 }  // namespace amd

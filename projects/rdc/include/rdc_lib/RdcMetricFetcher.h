@@ -52,6 +52,15 @@ class RdcMetricFetcher {
   virtual void begin_pass() {}
   virtual void end_pass() {}
 
+  //!< Resets the GPU of the entity index, and returns once AMD SMI has; the caller waits for the
+  //!< GPU to settle. A fetcher that cannot reset GPUs returns RDC_ST_NOT_SUPPORTED.
+  virtual rdc_status_t reset_gpu(uint32_t /*gpu_index*/) { return RDC_ST_NOT_SUPPORTED; }
+  //!< Whether a reset of the GPU of the entity index reset_index also resets the GPU of gpu_index;
+  //!< false for a GPU that cannot be found, even with itself. A fetcher that cannot tell takes each
+  //!< GPU to reset with itself only.
+  virtual bool resets_with(uint32_t reset_index, uint32_t gpu_index) {
+    return reset_index == gpu_index;
+  }
   virtual ~RdcMetricFetcher() {}
 };
 

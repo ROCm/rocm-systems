@@ -37,7 +37,9 @@ THE SOFTWARE.
 #include <climits>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "amd_smi/amdsmi.h"
@@ -71,7 +73,7 @@ TEST(MetricFetcherLifetimeTest, DestroyingFetchersDoesNotHang) {
 // time stalled or went back, the accumulator went back, or more than 60 s passed.
 namespace {
 
-// The only GPU, alone on the only socket. Its processor handle points here.
+// The GPU, alone on the only socket unless a test lists more. Its processor handle points here.
 struct FakeGpu {
   amdsmi_gpu_metrics_t metrics;
   amdsmi_vram_info_t vram_info;
@@ -82,6 +84,8 @@ int g_placeholder;                 // a processor whose type AMD SMI cannot repo
 bool g_with_placeholder = false;   // listed after the GPU: the GPU table retries at every use
 int g_listings = 0;                // listings of the sockets so far
 int g_gpu_listed_until = INT_MAX;  // the listing from which on the GPU is no longer listed
+FakeGpu g_more_gpus[3];            // GPUs 1 to 3, on the same socket
+int g_more_gpus_listed = 0;        // how many of them are listed after the GPU
 
 constexpr uint64_t kFirmwareMs = 100000;  // firmware timestamps are in 10 ns units
 
@@ -134,6 +138,9 @@ amdsmi_status_t amdsmi_get_processor_handles(amdsmi_socket_handle, uint32_t* pro
   std::vector<amdsmi_processor_handle> listed;
   if (g_listings < g_gpu_listed_until) {
     listed.push_back(&g_gpu);
+  }
+  for (int g = 0; g < g_more_gpus_listed; g++) {
+    listed.push_back(&g_more_gpus[g]);
   }
   if (g_with_placeholder) {
     listed.push_back(&g_placeholder);
@@ -451,4 +458,173 @@ TEST_F(FieldReadTest, EachXgmiEventFieldCountsItsOwnEvent) {
     EXPECT_EQ(g_counter_type, e.type) << "field " << e.field;
     EXPECT_EQ(fetcher_.delete_smi_handle({0, e.field}), RDC_ST_OK) << "field " << e.field;
   }
+}
+
+// The policies reset GPUs through the fetcher, and ask it which GPUs a reset also resets: the
+// GPUs that AMD SMI reports as linked to the GPU by XGMI, or as INTERNAL, unless either GPU is
+// on UALink. Four GPUs: GPU 0 and the three of g_more_gpus.
+namespace {
+// amdsmi_topo_get_link_type() of two GPUs; no entry: PCIE.
+std::map<std::pair<amdsmi_processor_handle, amdsmi_processor_handle>, amdsmi_link_type_t> g_links;
+bool g_links_fail = false;  // amdsmi_topo_get_link_type() fails
+// amdsmi_get_gpu_fabric_info() of a GPU on UALink. No entry: NOT_SUPPORTED, as for a GPU without
+// a UALink sysfs directory.
+std::map<amdsmi_processor_handle, amdsmi_status_t> g_fabric;
+std::vector<amdsmi_processor_handle> g_resets;  // the GPUs amdsmi_reset_gpu() was called for
+amdsmi_status_t g_reset_status = AMDSMI_STATUS_SUCCESS;
+
+amdsmi_processor_handle gpu_handle(int gpu) {
+  return gpu == 0 ? static_cast<amdsmi_processor_handle>(&g_gpu) : &g_more_gpus[gpu - 1];
+}
+
+class GpuResetTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    g_more_gpus_listed = 3;
+    amd::rdc::reset_flat_gpu_table();
+  }
+  void TearDown() override {
+    g_more_gpus_listed = 0;
+    g_links.clear();
+    g_links_fail = false;
+    g_fabric.clear();
+    g_resets.clear();
+    g_reset_status = AMDSMI_STATUS_SUCCESS;
+    amd::rdc::reset_flat_gpu_table();
+  }
+  void link(int a, int b, amdsmi_link_type_t type) {
+    g_links[{gpu_handle(a), gpu_handle(b)}] = type;
+    g_links[{gpu_handle(b), gpu_handle(a)}] = type;
+  }
+  amd::rdc::RdcMetricFetcherImpl fetcher_;
+};
+}  // namespace
+
+// A call for a GPU that AMD SMI could not find, which RDC must not make, fails the test.
+amdsmi_status_t amdsmi_topo_get_link_type(amdsmi_processor_handle src, amdsmi_processor_handle dst,
+                                          uint64_t* hops, amdsmi_link_type_t* type) {
+  if (src == nullptr || dst == nullptr) {
+    ADD_FAILURE() << "amdsmi_topo_get_link_type() without a GPU";
+  }
+  const auto it = g_links.find({src, dst});
+  *hops = 1;
+  *type = it == g_links.end() ? AMDSMI_LINK_TYPE_PCIE : it->second;
+  // A call that fails may still have written the type.
+  return g_links_fail ? AMDSMI_STATUS_NOT_SUPPORTED : AMDSMI_STATUS_SUCCESS;
+}
+
+amdsmi_status_t amdsmi_get_gpu_fabric_info(amdsmi_processor_handle handle,
+                                           amdsmi_fabric_info_t* info) {
+  if (handle == nullptr) {
+    ADD_FAILURE() << "amdsmi_get_gpu_fabric_info() without a GPU";
+  }
+  *info = {};
+  const auto it = g_fabric.find(handle);
+  return it == g_fabric.end() ? AMDSMI_STATUS_NOT_SUPPORTED : it->second;
+}
+
+amdsmi_status_t amdsmi_reset_gpu(amdsmi_processor_handle handle) {
+  if (handle == nullptr) {
+    ADD_FAILURE() << "amdsmi_reset_gpu() without a GPU";
+  }
+  g_resets.push_back(handle);
+  return g_reset_status;
+}
+
+TEST_F(GpuResetTest, ResetsTheGpuOfTheIndex) {
+  EXPECT_EQ(fetcher_.reset_gpu(2), RDC_ST_OK);
+  EXPECT_EQ(g_resets, std::vector<amdsmi_processor_handle>{gpu_handle(2)});
+}
+
+TEST_F(GpuResetTest, ReturnsTheStatusOfAFailedReset) {
+  g_reset_status = AMDSMI_STATUS_NOT_SUPPORTED;
+  EXPECT_EQ(fetcher_.reset_gpu(1), RDC_ST_NOT_SUPPORTED);
+  EXPECT_EQ(g_resets, std::vector<amdsmi_processor_handle>{gpu_handle(1)});
+}
+
+TEST_F(GpuResetTest, ResetsNoGpuThatAmdSmiCannotFind) {
+  EXPECT_NE(fetcher_.reset_gpu(4), RDC_ST_OK);
+  EXPECT_TRUE(g_resets.empty());
+}
+
+// The same GPU needs no link: amd-smi need not answer.
+TEST_F(GpuResetTest, AGpuResetsWithItself) {
+  g_links_fail = true;
+  EXPECT_TRUE(fetcher_.resets_with(1, 1));
+}
+
+// A reset of one GPU of an XGMI hive resets the others. amd-smi reports INTERNAL for the same
+// GPU, as for another partition of it (it reports XGMI between the partitions of an MI300A).
+TEST_F(GpuResetTest, AGpuResetsWithTheGpusLinkedToItByXgmiOrAsInternal) {
+  link(0, 1, AMDSMI_LINK_TYPE_XGMI);
+  link(0, 2, AMDSMI_LINK_TYPE_INTERNAL);
+  EXPECT_TRUE(fetcher_.resets_with(0, 1));
+  EXPECT_TRUE(fetcher_.resets_with(1, 0));
+  EXPECT_TRUE(fetcher_.resets_with(0, 2));
+  EXPECT_FALSE(fetcher_.resets_with(0, 3)) << "a GPU linked by PCIe";
+  link(1, 3, AMDSMI_LINK_TYPE_UNKNOWN);
+  EXPECT_FALSE(fetcher_.resets_with(1, 3)) << "a link of an unknown type";
+}
+
+// UALink GPUs share a KFD hive ID, so amd-smi reports them as linked by XGMI, but each resets
+// alone, also one whose UALink files amd-smi cannot read.
+TEST_F(GpuResetTest, AGpuOnUalinkResetsAlone) {
+  for (int other = 1; other < 4; other++) {
+    link(0, other, AMDSMI_LINK_TYPE_XGMI);
+  }
+  g_fabric[gpu_handle(1)] = AMDSMI_STATUS_SUCCESS;
+  g_fabric[gpu_handle(2)] = AMDSMI_STATUS_NO_DATA;
+  g_fabric[gpu_handle(3)] = AMDSMI_STATUS_UNKNOWN_ERROR;
+  EXPECT_FALSE(fetcher_.resets_with(0, 1));
+  EXPECT_FALSE(fetcher_.resets_with(1, 0));
+  EXPECT_FALSE(fetcher_.resets_with(0, 2));
+  EXPECT_TRUE(fetcher_.resets_with(0, 3)) << "a GPU whose fabric read fails is not on UALink";
+}
+
+// amd-smi cannot read the links: RDC cannot tell that the GPUs share a hive, and resets each.
+TEST_F(GpuResetTest, ALinkThatCannotBeReadIsNone) {
+  link(0, 1, AMDSMI_LINK_TYPE_XGMI);
+  g_links_fail = true;
+  EXPECT_FALSE(fetcher_.resets_with(0, 1));
+}
+
+// A policy names a GPU partition by its entity index: the processor at the partition's place on
+// its socket, here GPU 1.
+TEST_F(GpuResetTest, APartitionIsTheProcessorAtItsPlaceOnItsSocket) {
+  rdc_entity_info_t info = {};
+  info.device_index = 0;
+  info.instance_index = 1;
+  info.entity_role = RDC_DEVICE_ROLE_PARTITION_INSTANCE;
+  info.device_type = RDC_DEVICE_TYPE_GPU;
+  const uint32_t partition = rdc_get_entity_index_from_info(info);
+  link(0, 1, AMDSMI_LINK_TYPE_INTERNAL);
+  EXPECT_TRUE(fetcher_.resets_with(0, partition));
+  EXPECT_EQ(fetcher_.reset_gpu(partition), RDC_ST_OK);
+  EXPECT_EQ(g_resets, std::vector<amdsmi_processor_handle>{gpu_handle(1)});
+}
+
+TEST_F(GpuResetTest, AGpuThatAmdSmiCannotFindResetsWithNone) {
+  EXPECT_FALSE(fetcher_.resets_with(0, 4));
+  EXPECT_FALSE(fetcher_.resets_with(4, 0));
+  EXPECT_FALSE(fetcher_.resets_with(4, 4));
+}
+
+// A fetcher that cannot reset GPUs, as the metric fetcher interface has it by default: it resets
+// no GPU, and takes each GPU to reset alone.
+TEST(MetricFetcherDefaults, ResetNoGpuAndTakeEachToResetAlone) {
+  class Reads : public amd::rdc::RdcMetricFetcher {
+   public:
+    rdc_status_t acquire_smi_handle(RdcFieldKey) override { return RDC_ST_OK; }
+    rdc_status_t delete_smi_handle(RdcFieldKey) override { return RDC_ST_OK; }
+    rdc_status_t fetch_smi_field(uint32_t, rdc_field_t, rdc_field_value*) override {
+      return RDC_ST_NOT_SUPPORTED;
+    }
+    rdc_status_t bulk_fetch_smi_fields(rdc_gpu_field_t*, uint32_t,
+                                       std::vector<rdc_gpu_field_value_t>&) override {
+      return RDC_ST_NOT_SUPPORTED;
+    }
+  } fetcher;
+  EXPECT_EQ(fetcher.reset_gpu(0), RDC_ST_NOT_SUPPORTED);
+  EXPECT_TRUE(fetcher.resets_with(1, 1));
+  EXPECT_FALSE(fetcher.resets_with(1, 2));
 }
