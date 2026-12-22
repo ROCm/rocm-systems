@@ -27,7 +27,7 @@
  * outer-name-only contract (returns the back() of the chain).
  */
 
-#include "services/callstack/external_names.hpp"
+#include "services/callstack/module_map.hpp"
 #include "services/callstack/symbols/dwfl_client.hpp"
 #include "services/callstack/symbols/elf_symbols.hpp"
 #include "services/callstack/symbols/format_hex.hpp"

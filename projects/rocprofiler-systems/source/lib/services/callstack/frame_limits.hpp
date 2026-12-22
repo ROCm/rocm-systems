@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -8,13 +11,11 @@
  * these constants only provide its default and the upper bound it is validated
  * against. Kept as a leaf so capture and storage can share them without pulling
  * in the decode machinery (<linux/perf_event.h>, epoll, mman).
- *
- * Header-only. C++20.
  */
 
 #include <cstdint>
 
-namespace cpu_snap::core
+namespace rocprofsys::services::callstack
 {
 
 /** @brief Default number of frames captured per stack sample. */
@@ -23,4 +24,4 @@ inline constexpr std::uint32_t k_default_callchain_depth = 256;
 /** @brief Sanity bound for a configured callchain depth. */
 inline constexpr std::uint32_t k_max_callchain_depth = 4096;
 
-}  // namespace cpu_snap::core
+}  // namespace rocprofsys::services::callstack

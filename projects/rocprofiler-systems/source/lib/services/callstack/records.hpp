@@ -1,8 +1,11 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
  * @file records.hpp
- * @brief On-wire record types for the cpu_snap wire format
+ * @brief On-wire record types for the call-stack wire format
  *        (consumed by sampling).
  *
  * chunk_framer writes these; reader reconstructs them. Variable-size
@@ -18,7 +21,7 @@
 #include <variant>
 #include <vector>
 
-namespace cpu_snap::core
+namespace rocprofsys::services::callstack
 {
 
 // NOLINTBEGIN(readability-identifier-naming): codebase uses lowercase enum
@@ -57,11 +60,11 @@ enum class record_type : std::uint8_t
 struct new_node_record
 {
     /** Id assigned to the new trie node. Strictly positive (0 = root). */
-    std::uint32_t node_id   = 0;
+    std::uint32_t node_id = 0;
     /** Id of the parent trie node. 0 = root. */
     std::uint32_t parent_id = 0;
     /** Instruction pointer represented by this frame. */
-    std::uint64_t ip        = 0;
+    std::uint64_t ip = 0;
 };
 static_assert(sizeof(new_node_record) == 16, "new_node_record body must be 16 bytes");
 
@@ -70,10 +73,11 @@ static_assert(sizeof(new_node_record) == 16, "new_node_record body must be 16 by
  */
 struct sample_record
 {
-    /** Sample timestamp in nanoseconds of the sampler's clock (sampler::config::clock). */
+    /** Sample timestamp in nanoseconds of the sampler's clock (sampler::config::clock).
+     */
     std::uint64_t timestamp_ns = 0;
     /** Linux tid of the sampled thread. */
-    std::uint32_t tid          = 0;
+    std::uint32_t tid = 0;
     /** Trie node id of the innermost (leaf) frame of the captured stack. */
     std::uint32_t leaf_node_id = 0;
 };
@@ -94,20 +98,20 @@ static_assert(sizeof(sample_record) == 16, "sample_record body must be 16 bytes"
 struct module_info
 {
     /** Runtime start address of the first executable mapping (page-aligned). */
-    std::uint64_t             base_va     = 0;
+    std::uint64_t base_va = 0;
     /** Span (in bytes) covered by the module's executable mappings. */
-    std::uint64_t             size        = 0;
+    std::uint64_t size = 0;
     /** ELF file offset backing @c base_va. */
-    std::uint64_t             file_offset = 0;
+    std::uint64_t file_offset = 0;
     /** Absolute filesystem path of the backing ELF. */
-    std::string               path;
+    std::string path;
 };
 
 /** @brief MAPS_INIT: full module list at session start. */
 struct maps_init_record
 {
     /** Timestamp of the snapshot in nanoseconds of the sampler's clock. */
-    std::uint64_t            wall_ns = 0;
+    std::uint64_t wall_ns = 0;
     /** All executable modules loaded at session start. */
     std::vector<module_info> modules;
 };
@@ -126,11 +130,11 @@ struct maps_delta_record
     // NOLINTEND(readability-identifier-naming)
 
     /** Timestamp of the delta event in nanoseconds of the sampler's clock. */
-    std::uint64_t wall_ns   = 0;
+    std::uint64_t wall_ns = 0;
     /** Whether the module was added or removed. */
-    op            operation = op::add;
+    op operation = op::add;
     /** Module affected by the delta. */
-    module_info   module;
+    module_info module;
 };
 
 /** @brief Sum type holding any record body. */
@@ -159,7 +163,8 @@ type_of(const record_variant& variant) noexcept
 
 #pragma pack(push, 1)
 
-/** @brief Chunk header. Precedes every chunk body; the body runs to the end of the unit. */
+/** @brief Chunk header. Precedes every chunk body; the body runs to the end of the unit.
+ */
 struct chunk_header
 {
     /** Chunk sequence number: 0, 1, 2, ... in the order the writer emits chunks. */
@@ -169,4 +174,4 @@ static_assert(sizeof(chunk_header) == 8, "chunk_header must be 8 bytes");
 
 #pragma pack(pop)
 
-}  // namespace cpu_snap::core
+}  // namespace rocprofsys::services::callstack

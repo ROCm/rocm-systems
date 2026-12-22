@@ -33,9 +33,9 @@
 #include "common/spin_mutex.hpp"
 #include "services/callstack/display_name.hpp"
 #include "services/callstack/dwarf_unwinder.hpp"
-#include "services/callstack/external_names.hpp"
 #include "services/callstack/signal_capture.hpp"
 #include "services/callstack/streaming_pipeline.hpp"
+#include "services/callstack/types.hpp"
 #include "services/threads/thread_subscriber_interface.hpp"
 #include "services/threads/types.hpp"
 

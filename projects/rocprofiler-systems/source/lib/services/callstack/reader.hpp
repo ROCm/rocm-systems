@@ -12,12 +12,12 @@
  * unit per feed() and throws on anything the writer cannot produce.
  */
 
+#include "services/callstack/records.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <vector>
-
-#include <cpu_snap/core/records.hpp>
 
 namespace rocprofsys::services::callstack
 {
@@ -33,11 +33,11 @@ public:
     virtual ~record_handler_interface() = default;
 
     /// One sample; its leaf is a node the reader already knows.
-    virtual void on_sample(const ::cpu_snap::core::sample_record& record) = 0;
+    virtual void on_sample(const sample_record& record) = 0;
     /// Modules loaded when sampling started.
-    virtual void on_maps_init(const ::cpu_snap::core::maps_init_record& record) = 0;
+    virtual void on_maps_init(const maps_init_record& record) = 0;
     /// A module loaded or unloaded later.
-    virtual void on_maps_delta(const ::cpu_snap::core::maps_delta_record& record) = 0;
+    virtual void on_maps_delta(const maps_delta_record& record) = 0;
 
 protected:
     record_handler_interface()                                           = default;

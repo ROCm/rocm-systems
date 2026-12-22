@@ -12,21 +12,25 @@ target_sources(
     PRIVATE
         ${CMAKE_CURRENT_LIST_DIR}/dl_module_watcher.cpp
         ${CMAKE_CURRENT_LIST_DIR}/dwarf_unwinder.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/module_map.cpp
         ${CMAKE_CURRENT_LIST_DIR}/reader.cpp
         ${CMAKE_CURRENT_LIST_DIR}/sampler.cpp
         ${CMAKE_CURRENT_LIST_DIR}/signal_capture.cpp
         ${CMAKE_CURRENT_LIST_DIR}/streaming_pipeline.cpp
     PUBLIC
         ${CMAKE_CURRENT_LIST_DIR}/chunk_framer.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/clock_kind.hpp
         ${CMAKE_CURRENT_LIST_DIR}/display_name.hpp
         ${CMAKE_CURRENT_LIST_DIR}/dl_module_watcher.hpp
         ${CMAKE_CURRENT_LIST_DIR}/dwarf_unwinder.hpp
-        ${CMAKE_CURRENT_LIST_DIR}/external_names.hpp
         ${CMAKE_CURRENT_LIST_DIR}/flat_tid_map.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/frame_limits.hpp
         ${CMAKE_CURRENT_LIST_DIR}/frame_trie.hpp
         ${CMAKE_CURRENT_LIST_DIR}/machine_snapshot.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/module_map.hpp
         ${CMAKE_CURRENT_LIST_DIR}/perf_regs.hpp
         ${CMAKE_CURRENT_LIST_DIR}/reader.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/records.hpp
         ${CMAKE_CURRENT_LIST_DIR}/ring_table.hpp
         ${CMAKE_CURRENT_LIST_DIR}/sampler.hpp
         ${CMAKE_CURRENT_LIST_DIR}/self_exe.hpp
@@ -40,6 +44,8 @@ target_sources(
         ${CMAKE_CURRENT_LIST_DIR}/symbols/symbol_name.hpp
         ${CMAKE_CURRENT_LIST_DIR}/symbols/symbolizer.hpp
         ${CMAKE_CURRENT_LIST_DIR}/temporal_diff_filter.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/time.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/types.hpp
 )
 
 target_include_directories(
@@ -51,8 +57,6 @@ target_include_directories(
 target_link_libraries(
     rocprofiler-systems-callstack-service
     PUBLIC
-        cpu_snap::core
-        cpu_snap::sampling
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-common-library>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-elfutils>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-threads-service>
@@ -60,5 +64,6 @@ target_link_libraries(
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-logger>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-compile-options>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-sanitizer>
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-threading>
         rt
 )

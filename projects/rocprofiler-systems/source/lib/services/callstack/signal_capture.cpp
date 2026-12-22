@@ -30,7 +30,7 @@
 
 #include "services/callstack/signal_capture.hpp"
 #include "common/clocks.hpp"
-#include "services/callstack/external_names.hpp"
+#include "services/callstack/frame_limits.hpp"
 #include "services/callstack/perf_regs.hpp"
 #include "services/callstack/ring_table.hpp"
 #include "services/callstack/snapshot_ring.hpp"

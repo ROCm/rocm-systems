@@ -7,11 +7,10 @@
 #include "core/trace_cache/sample_type.hpp"
 #include "logger/debug.hpp"
 #include "rocprofiler-systems/categories.h"
+#include "services/callstack/module_map.hpp"
 #include "services/callstack/reader.hpp"
+#include "services/callstack/records.hpp"
 #include "services/callstack/symbols/symbolizer.hpp"
-
-#include <cpu_snap/core/module_map.hpp>
-#include <cpu_snap/core/records.hpp>
 
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
@@ -67,17 +66,17 @@ struct cpu_snap_decoder::impl : services::callstack::record_handler_interface
     , sampling_resumes{ std::move(sampling_resumes_in) }
     {}
 
-    void on_maps_init(const ::cpu_snap::core::maps_init_record& record) override
+    void on_maps_init(const services::callstack::maps_init_record& record) override
     {
         modules.apply(record);
     }
 
-    void on_maps_delta(const ::cpu_snap::core::maps_delta_record& record) override
+    void on_maps_delta(const services::callstack::maps_delta_record& record) override
     {
         modules.apply(record);
     }
 
-    void on_sample(const ::cpu_snap::core::sample_record& sample) override
+    void on_sample(const services::callstack::sample_record& sample) override
     {
         auto const [previous, is_first] =
             previous_timestamp.try_emplace(sample.tid, sample.timestamp_ns);
@@ -167,7 +166,7 @@ struct cpu_snap_decoder::impl : services::callstack::record_handler_interface
     std::vector<std::uint64_t>  sampling_resumes;
     services::callstack::reader reader;
     // Modules loaded over time, from the stream's maps records; read by the symbolizer.
-    ::cpu_snap::core::module_map             modules;
+    services::callstack::module_map          modules;
     services::callstack::symbols::symbolizer symbols{
         modules,
         services::callstack::symbols::symbolizer_config{ .include_binary_name = false }

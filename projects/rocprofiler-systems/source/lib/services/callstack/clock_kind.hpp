@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -7,7 +10,7 @@
 
 #include <cstdint>
 
-namespace cpu_snap::sampling
+namespace rocprofsys::services::callstack
 {
 
 /**
@@ -24,4 +27,4 @@ enum class clock_kind : std::uint8_t
     wallclock,
 };
 
-}  // namespace cpu_snap::sampling
+}  // namespace rocprofsys::services::callstack

@@ -1,18 +1,21 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
  * @file time.hpp
- * @brief Wall-clock time helpers shared across the cpu_snap pipeline.
+ * @brief Wall-clock time helpers shared across the call-stack pipeline.
  */
+
+#include "services/callstack/clock_kind.hpp"
 
 #include <chrono>
 #include <cstdint>
 
 #include <time.h>
 
-#include "cpu_snap/sampling/clock_kind.hpp"
-
-namespace cpu_snap::sampling::utils
+namespace rocprofsys::services::callstack
 {
 
 /** @return The POSIX clock id that implements @p kind. */
@@ -28,7 +31,8 @@ clock_id_of(clock_kind kind) noexcept
     return CLOCK_MONOTONIC;
 }
 
-/** @return Current reading of the clock selected by @p kind, in nanoseconds. Async-signal-safe. */
+/** @return Current reading of the clock selected by @p kind, in nanoseconds.
+ * Async-signal-safe. */
 [[nodiscard]] inline std::uint64_t
 clock_now_ns(clock_kind kind) noexcept
 {
@@ -38,4 +42,4 @@ clock_now_ns(clock_kind kind) noexcept
            static_cast<std::uint64_t>(ts.tv_nsec);
 }
 
-}  // namespace cpu_snap::sampling::utils
+}  // namespace rocprofsys::services::callstack

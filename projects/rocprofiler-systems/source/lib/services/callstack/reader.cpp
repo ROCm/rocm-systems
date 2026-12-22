@@ -12,6 +12,7 @@
  */
 
 #include "services/callstack/reader.hpp"
+#include "services/callstack/records.hpp"
 
 #include <bit>
 #include <cstddef>
@@ -25,22 +26,12 @@
 #include <vector>
 
 static_assert(std::endian::native == std::endian::little,
-              "cpu_snap wire format is little-endian only");
+              "the wire format is little-endian only");
 
-#include <cpu_snap/core/records.hpp>
 #include <fmt/format.h>
 
 namespace rocprofsys::services::callstack
 {
-
-// The wire records stay in cpu-snap until they move here (L1).
-using ::cpu_snap::core::chunk_header;
-using ::cpu_snap::core::maps_delta_record;
-using ::cpu_snap::core::maps_init_record;
-using ::cpu_snap::core::module_info;
-using ::cpu_snap::core::new_node_record;
-using ::cpu_snap::core::record_type;
-using ::cpu_snap::core::sample_record;
 
 namespace
 {

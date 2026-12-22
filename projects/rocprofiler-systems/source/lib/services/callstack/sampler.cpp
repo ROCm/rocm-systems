@@ -7,8 +7,9 @@
 
 #include "services/callstack/sampler.hpp"
 #include "logger/debug.hpp"
-#include "services/callstack/external_names.hpp"
+#include "services/callstack/clock_kind.hpp"
 #include "services/callstack/streaming_pipeline.hpp"
+#include "services/callstack/types.hpp"
 
 #include <fmt/format.h>
 

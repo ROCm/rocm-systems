@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -15,14 +18,14 @@
  * module size below it.
  */
 
+#include "services/callstack/records.hpp"
+
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
 
-#include "cpu_snap/core/records.hpp"
-
-namespace cpu_snap::core
+namespace rocprofsys::services::callstack
 {
 
 /**
@@ -69,7 +72,7 @@ public:
      *         at that address at that time.
      */
     [[nodiscard]] std::optional<module_ref> resolve(std::uint64_t ip,
-                                                     std::uint64_t timestamp_ns) const;
+                                                    std::uint64_t timestamp_ns) const;
 
 private:
     /** @brief One module's validity window, half-open: [load_ts, unload_ts). */
@@ -88,4 +91,4 @@ private:
     std::uint64_t         m_max_size = 0;
 };
 
-}  // namespace cpu_snap::core
+}  // namespace rocprofsys::services::callstack

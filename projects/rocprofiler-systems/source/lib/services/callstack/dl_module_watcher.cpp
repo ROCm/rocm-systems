@@ -5,8 +5,9 @@
 // for the contract.
 
 #include "services/callstack/dl_module_watcher.hpp"
-#include "services/callstack/external_names.hpp"
+#include "services/callstack/records.hpp"
 #include "services/callstack/self_exe.hpp"
+#include "services/callstack/time.hpp"
 
 #include <algorithm>
 #include <array>

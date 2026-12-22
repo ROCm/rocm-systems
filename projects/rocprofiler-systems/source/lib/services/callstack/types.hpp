@@ -1,22 +1,25 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
  * @file types.hpp
- * @brief Public function-alias types for the cpu_snap v1 wire pipeline.
+ * @brief Public function-alias types for the v1 wire pipeline.
  *
  * Used by sampling: host-supplied byte sink (output side) and
  * event callback (reader side). Both are type-erased via std::function
  * so the public ABI does not bind callers to a specific concrete callable.
  */
 
+#include "services/callstack/records.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <span>
 
-#include "cpu_snap/core/records.hpp"
-
-namespace cpu_snap::core
+namespace rocprofsys::services::callstack
 {
 
 // NOLINTBEGIN(readability-identifier-naming): codebase k_*-prefix convention
@@ -50,4 +53,4 @@ using sink_fn = std::function<void(std::span<const std::byte>)>;
  */
 using event_fn = std::function<void(const record_variant&)>;
 
-}  // namespace cpu_snap::core
+}  // namespace rocprofsys::services::callstack

@@ -21,11 +21,12 @@
  */
 
 #include "services/callstack/chunk_framer.hpp"
+#include "services/callstack/clock_kind.hpp"
 #include "services/callstack/dl_module_watcher.hpp"
-#include "services/callstack/external_names.hpp"
 #include "services/callstack/flat_tid_map.hpp"
 #include "services/callstack/frame_trie.hpp"
 #include "services/callstack/temporal_diff_filter.hpp"
+#include "services/callstack/types.hpp"
 
 #include <atomic>
 #include <cstddef>

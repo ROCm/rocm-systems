@@ -1,9 +1,12 @@
-#include "cpu_snap/core/module_map.hpp"
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+#include "services/callstack/module_map.hpp"
 
 #include <algorithm>
 #include <iterator>
 
-namespace cpu_snap::core
+namespace rocprofsys::services::callstack
 {
 
 void
@@ -37,10 +40,9 @@ module_map::add_module(const module_info& mod, std::uint64_t load_ts)
     iv.load_ts         = load_ts;
     m_max_size         = std::max(m_max_size, mod.size);
 
-    const auto pos = std::upper_bound(m_intervals.begin(), m_intervals.end(), mod.base_va,
-                                      [](std::uint64_t va, const interval& other) {
-                                          return va < other.mod.base_va;
-                                      });
+    const auto pos = std::upper_bound(
+        m_intervals.begin(), m_intervals.end(), mod.base_va,
+        [](std::uint64_t va, const interval& other) { return va < other.mod.base_va; });
     m_intervals.insert(pos, std::move(iv));
 }
 
@@ -49,14 +51,13 @@ module_map::remove_module(const module_info& mod, std::uint64_t unload_ts)
 {
     // Intervals sharing a base_va stay in insertion order, so the last
     // open match is the most recent load at that address.
-    const auto last = std::upper_bound(m_intervals.begin(), m_intervals.end(), mod.base_va,
-                                       [](std::uint64_t va, const interval& other) {
-                                           return va < other.mod.base_va;
-                                       });
+    const auto last = std::upper_bound(
+        m_intervals.begin(), m_intervals.end(), mod.base_va,
+        [](std::uint64_t va, const interval& other) { return va < other.mod.base_va; });
     const std::reverse_iterator rbegin{ last };
     const auto it = std::find_if(rbegin, m_intervals.rend(), [&](const interval& iv) {
-        return iv.mod.base_va == mod.base_va && !iv.unload_ts.has_value()
-            && iv.mod.path == mod.path;
+        return iv.mod.base_va == mod.base_va && !iv.unload_ts.has_value() &&
+               iv.mod.path == mod.path;
     });
     if(it == m_intervals.rend())
     {
@@ -68,10 +69,9 @@ module_map::remove_module(const module_info& mod, std::uint64_t unload_ts)
 std::optional<module_map::module_ref>
 module_map::resolve(std::uint64_t ip, std::uint64_t timestamp_ns) const
 {
-    const auto last = std::upper_bound(m_intervals.begin(), m_intervals.end(), ip,
-                                       [](std::uint64_t va, const interval& iv) {
-                                           return va < iv.mod.base_va;
-                                       });
+    const auto last = std::upper_bound(
+        m_intervals.begin(), m_intervals.end(), ip,
+        [](std::uint64_t va, const interval& iv) { return va < iv.mod.base_va; });
     for(auto it = last; it != m_intervals.begin();)
     {
         --it;
@@ -93,4 +93,4 @@ module_map::resolve(std::uint64_t ip, std::uint64_t timestamp_ns) const
     return std::nullopt;
 }
 
-}  // namespace cpu_snap::core
+}  // namespace rocprofsys::services::callstack

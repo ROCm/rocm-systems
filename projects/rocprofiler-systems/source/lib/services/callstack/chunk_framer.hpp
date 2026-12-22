@@ -6,7 +6,7 @@
 /**
  * @file chunk_framer.hpp
  * @brief Serializes record_variant values into 1-MiB-target chunks per
- *        the cpu_snap v1 wire format and hands each completed chunk
+ *        the v1 wire format and hands each completed chunk
  *        to a host-supplied sink_fn.
  *
  * Each emission is one chunk of [chunk_header | records body] (no
@@ -28,7 +28,8 @@
  * Little-endian native only.
  */
 
-#include "services/callstack/external_names.hpp"
+#include "services/callstack/records.hpp"
+#include "services/callstack/types.hpp"
 
 #include <algorithm>
 #include <array>

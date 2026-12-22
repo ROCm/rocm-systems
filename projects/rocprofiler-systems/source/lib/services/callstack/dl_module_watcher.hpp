@@ -20,7 +20,8 @@
  * symbolizer; dl_module_watcher is the streaming-time path.
  */
 
-#include "services/callstack/external_names.hpp"
+#include "services/callstack/clock_kind.hpp"
+#include "services/callstack/records.hpp"
 
 #include <cstddef>
 #include <cstdint>
