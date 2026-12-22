@@ -436,7 +436,10 @@ ncclResult_t pncclCommRevoke(ncclComm_t comm, int revokeFlags);
                 Within the new communicator, key will be used to order ranks.
                 NCCL_SPLIT_NOCOLOR as color will indicate the rank will not be part of any group
                 and will therefore return a NULL communicator.
-                Any other negative color is rejected with ncclInvalidArgument.
+                Any other negative color is rejected with ncclInvalidArgument. The colors are checked
+                after the ranks exchange them, so an invalid color on any rank fails the split on every rank.
+                If ncclCommSplit fails, the parent comm may be left aborted or in an error state, so it
+                must be released with ncclCommAbort afterwards.
                 If config is NULL, the new communicator will inherit the original communicator's configuration
     @return     Result code. See @ref rccl_result_code for more details.
 
@@ -457,7 +460,7 @@ ncclResult_t pncclCommSplit(ncclComm_t comm, int color, int key, ncclComm_t *new
                 If config is NULL, the new communicator will inherit the original communicator's configuration.
                 The flag enables NCCL to adapt to various states of the parent communicator, see NCCL_SHRINK flags.
                 shrinkFlags must be NCCL_SHRINK_DEFAULT or NCCL_SHRINK_ABORT; any other value is
-                rejected with ncclInvalidArgument.
+                rejected with ncclInvalidArgument. All calling ranks must pass the same shrinkFlags.
     @return     Result code. See @ref rccl_result_code for more details.
 
     @param[in]  comm                  Original communicator object for this rank
