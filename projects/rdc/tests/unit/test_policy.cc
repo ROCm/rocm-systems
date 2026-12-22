@@ -32,6 +32,7 @@ THE SOFTWARE.
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -70,6 +71,7 @@ std::map<uint32_t, int> g_board;      // the GPU each partition is on: amd-smi s
 bool g_topo_fails = false;            // amdsmi_topo_get_link_type() fails
 bool g_hive_recovers = false;         // a reset fails the reads of the hive's other GPUs
 std::chrono::steady_clock::time_point g_reset_at;  // the last amdsmi_reset_gpu() call
+std::map<uint32_t, std::chrono::steady_clock::time_point> g_first_reset_at;  // per GPU
 // Runs before each temperature read, on the policy thread, until it returns true.
 std::function<bool(uint32_t)> g_on_read;
 // What amdsmi_get_gpu_fabric_info() returns for a GPU on UALink. No entry: NOT_SUPPORTED, as
@@ -284,6 +286,7 @@ class Policy : public ::testing::Test {
       g_ualink.clear();
       g_hive_recovers = false;
       g_reset_at = {};
+      g_first_reset_at.clear();
       g_on_read = nullptr;
       for (uint32_t gpu = 0; gpu < kGpus; ++gpu) g_temp[gpu] = kCool;
     }
@@ -321,6 +324,7 @@ amdsmi_status_t amdsmi_reset_gpu(amdsmi_processor_handle handle) {
   const uint32_t gpu = gpu_of(handle);
   ++g_resets[gpu];
   g_reset_at = std::chrono::steady_clock::now();
+  g_first_reset_at.emplace(gpu, g_reset_at);
   if (g_reset_fails) {
     return AMDSMI_STATUS_UNKNOWN_ERROR;
   }
@@ -705,6 +709,26 @@ TEST_F(Policy, WaitsAfterAResetBeforeItReadsAGpu) {
   std::lock_guard<std::mutex> lock(g_mutex);
   ASSERT_FALSE(g_on_read) << "no read after the reset";
   EXPECT_GE(read_at - g_reset_at, kSettle);
+}
+
+// amdsmi.h asks for the wait before any other AMD SMI call: GPUs of different groups that meet
+// their conditions at the same time are reset one wait apart.
+TEST_F(Policy, ResetsGpusOfDifferentGroupsOneWaitApart) {
+  constexpr auto kSettle = std::chrono::milliseconds(300);
+  start(kSettle);
+  set_temp(0, kHot);
+  set_temp(1, kHot);
+  ASSERT_EQ(policy_->rdc_policy_set(kGpu0, thermal(RDC_POLICY_ACTION_GPU_RESET)), RDC_ST_OK);
+  ASSERT_EQ(policy_->rdc_policy_set(kGpu1, thermal(RDC_POLICY_ACTION_GPU_RESET)), RDC_ST_OK);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (resets(0) == 0 || resets(1) == 0) {
+    ASSERT_LT(std::chrono::steady_clock::now(), deadline) << "both GPUs were not reset";
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  std::lock_guard<std::mutex> lock(g_mutex);
+  const auto first = std::min(g_first_reset_at[0], g_first_reset_at[1]);
+  const auto second = std::max(g_first_reset_at[0], g_first_reset_at[1]);
+  EXPECT_GE(second - first, kSettle);
 }
 
 // RDC stops without waiting out the time after a reset.

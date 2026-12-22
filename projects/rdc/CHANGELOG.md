@@ -62,7 +62,7 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 ### Resolved Issues
 
 - **A GPU reset policy resets a GPU once per violation**.
-  - A policy with the GPU reset action (`rdci policy -A 1`) reset the GPU at every policy check, twice a second, while its condition was met, which could leave the GPUs wedged. RDC now resets the GPU again only after the condition clears or the policy is set again, and resets an XGMI hive once. The callback reports the reset once, and RDC waits 5 seconds after a reset before it checks the next GPU.
+  - A policy with the GPU reset action (`rdci policy -A 1`) reset the GPU at every policy check, twice a second, while its condition was met, which could leave the GPUs wedged. RDC now resets the GPU again only after the condition clears or the policy is set again, and resets an XGMI hive once. The callback reports the reset once, and RDC waits 5 seconds after a reset before it checks the next GPU of any group, so GPUs that need a reset at the same time are reset 5 seconds apart.
 
 - **Deleting policies and destroying GPU groups frees their policy data**.
   - `rdcd` and processes that embed RDC kept memory for each GPU group whose policies were deleted or that was destroyed. `rdc_policy_get()` now returns `RDC_ST_NOT_FOUND` for such a group.

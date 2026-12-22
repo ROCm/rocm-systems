@@ -1831,7 +1831,9 @@ const char* rdc_diagnostic_result_string(rdc_diag_result_t result);
  *  policy is set again. A GPU reset also resets the GPU's other partitions and the other GPUs of
  *  its XGMI hive: a policy resets those again only after a check reads its condition as no longer
  *  met, or after it is set again. A reset that fails is logged, and not repeated for the same
- *  violation. After a reset, RDC waits 5 seconds before it checks the next GPU, as AMD SMI asks.
+ *  violation. After a reset, RDC waits 5 seconds before it checks the next GPU, of any group, as
+ *  AMD SMI asks: GPUs that meet their conditions at the same time are reset 5 seconds apart, and
+ *  the checks and callbacks of every group wait as long.
  *  A condition whose value never falls, such as the count of retired pages, resets a GPU once
  *  until the policy is set again.
  *
