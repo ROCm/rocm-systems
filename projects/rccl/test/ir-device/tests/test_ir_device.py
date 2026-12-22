@@ -327,6 +327,21 @@ def test_composite_barrier_session_functional_mpi(run_gin_mpi_gtest, summarize_g
     summarize_gtest(proc, log, "composite barrier functional (2-rank)")
 
 
+@pytest.mark.ir_device
+@pytest.mark.composite_barrier
+@pytest.mark.mpi
+def test_world_barrier_session_p_functional_mpi(run_gin_mpi_gtest, summarize_gtest):
+    """[C3 functional] ncclBarrierSessionInitWorld_P builds the dense GIN
+    barrier and ncclBarrierSessionSync_P syncs with the Put fence, over a live
+    2-rank comm. Same skip semantics as the GIN case.
+    """
+    proc, log = run_gin_mpi_gtest(
+        "IRGinBarrierMPITest.C3_WorldBarrierSessionP_TwoRanks",
+        "ir_world_barrier_p_mpi.log",
+    )
+    summarize_gtest(proc, log, "world hybrid barrier _P functional (2-rank)")
+
+
 # Every device-API helper that does a system-scope 128-bit access. librccl_device.bc covers only
 # the GIN proxy descriptor store: the LL all-to-all, flow LL/LL128 and hip_compat helpers are not in
 # its public API. One kernel per helper, so the check can name the helper that regressed.

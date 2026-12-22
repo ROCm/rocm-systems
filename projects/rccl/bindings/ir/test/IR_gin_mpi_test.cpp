@@ -6,10 +6,11 @@
  *
  * Unlike IR_test.cpp (single process, structural + link coverage only), this
  * binary stands up a real 2-rank ncclComm with an established GIN connection
- * and drives the four bitcode thunks end-to-end on device:
+ * and drives these bitcode thunks end-to-end on device:
  *
  *   ncclGinBarrierSessionInit / ncclGinBarrierSessionSync   (rail GIN barrier)
  *   ncclBarrierSessionInit     / ncclBarrierSessionSync     (composite barrier)
+ *   ncclBarrierSessionInitWorld_P / ncclBarrierSessionSync_P (world hybrid barrier)
  *
  * It is a separate binary because a GIN barrier is inherently collective: it
  * signals peer ranks over the network, so it needs MPI (>=2 ranks on >=2
@@ -202,6 +203,37 @@ __global__ void k_ir_composite_barrier(int iters, struct ncclDevComm devComm) {
   }
 }
 
+/* [C3] World hybrid barrier through the pointer-taking shims, with the
+ * default Put|Get fence. The fixture's FULL connection on one node gives
+ * ginContextStride 1 and two LSA ranks: there selectBarrierAlgo uses only the
+ * dense GIN barrier, which the explicit-team Init_P never builds. present[]
+ * records which of the session's barriers InitWorld_P built. */
+__global__ void k_ir_world_barrier_p(int iters, struct ncclDevComm devComm, int* present) {
+  ncclGin_C net(devComm, NCCL_GIN_BACKEND_MASK_ALL, /*contextIndex=*/0,
+                NCCL_GIN_RESOURCE_SHARING_GPU);
+
+  ncclCoopAny coop;
+  ncclCoopAnyInitCta(&coop);
+
+  __attribute__((aligned(alignof(ncclBarrierSession_C))))
+      char sbuf[sizeof(ncclBarrierSession_C)];
+  ncclBarrierSession_C* session =
+      reinterpret_cast<ncclBarrierSession_C*>(sbuf);
+
+  ncclBarrierSessionInitWorld_P(session, &coop, &net, /*index=*/0);
+  if (threadIdx.x == 0) {
+    present[0] = session->bar.innerLsaBar.present;
+    present[1] = session->bar.outerRailGinBar.present;
+    present[2] = session->bar.outerDenseGinBar.present;
+  }
+  const unsigned int fence =
+      (unsigned int)(ncclGinFenceLevel::Put | ncclGinFenceLevel::Get);
+  for (int i = 0; i < iters; ++i) {
+    ncclBarrierSessionSync_P(session, &coop, /*acq_rel=*/4, fence);
+  }
+  ncclBarrierSessionDestroy(session);
+}
+
 /* =====================================================================
  * Fixture — builds a 2-rank comm + GIN device comm once per test, with full
  * skip-gating. Each rank is bound to its own node-local GPU.
@@ -251,6 +283,7 @@ class IRGinBarrierMPITest : public ::testing::Test {
     reqs.ginForceEnable     = true;
     reqs.lsaBarrierCount    = 1;   /* composite inner barrier */
     reqs.railGinBarrierCount = 1;  /* GIN + composite outer barrier (index 0) */
+    reqs.barrierCount       = 1;   /* hybrid LSA, rail and dense pools (C3) */
 
     ncclResult_t r = ncclDevCommCreate(comm_, &reqs, &devComm_);
     if (r == ncclSuccess) {
@@ -309,6 +342,35 @@ TEST_F(IRGinBarrierMPITest, C2_CompositeBarrierSession_TwoRanks) {
   HIP_ASSERT(hipGetLastError());
   HIP_ASSERT(hipStreamSynchronize(stream_));
   MPI_Barrier(MPI_COMM_WORLD);
+}
+
+/* =====================================================================
+ * [C3] ncclBarrierSessionInitWorld_P / ncclBarrierSessionSync_P — world
+ *      hybrid barrier with the Put fence
+ * ==================================================================== */
+TEST_F(IRGinBarrierMPITest, C3_WorldBarrierSessionP_TwoRanks) {
+  /* Same symmetric-memory (cuMem) prerequisite as C1; skip when unavailable. */
+  if (ncclResult_t r = makeGinDevComm(); r != ncclSuccess)
+    GTEST_SKIP() << "ncclDevCommCreate failed (" << ncclGetErrorString(r)
+                 << "): GIN device comm requires symmetric-memory (cuMem) "
+                    "support — working VMM and HIP >= 7.12 / ROCm "
+                    "7.0.2.x. Not available on this host.";
+
+  int* dPresent = nullptr;
+  HIP_ASSERT(hipMalloc(&dPresent, 3 * sizeof(int)));
+  HIP_ASSERT(hipMemset(dPresent, 0xFF, 3 * sizeof(int)));
+  k_ir_world_barrier_p<<<1, 32, 0, stream_>>>(kIters, devComm_, dPresent);
+  HIP_ASSERT(hipGetLastError());
+  HIP_ASSERT(hipStreamSynchronize(stream_));
+  int present[3] = {};
+  HIP_ASSERT(hipMemcpy(present, dPresent, sizeof present, hipMemcpyDeviceToHost));
+  HIP_ASSERT(hipFree(dPresent));
+  MPI_Barrier(MPI_COMM_WORLD);
+
+  EXPECT_EQ(present[0], 1) << "inner LSA barrier";
+  EXPECT_EQ(present[1], 1) << "outer rail GIN barrier";
+  EXPECT_EQ(present[2], 1) << "outer dense GIN barrier: InitWorld_P did not use the "
+                              "ncclTeamTagWorld constructor";
 }
 
 /* =====================================================================
