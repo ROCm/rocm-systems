@@ -1,7 +1,10 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
- * @file triggers/signal/ring_table.hpp
+ * @file ring_table.hpp
  * @brief Lock-free tid -> snapshot_ring* table shared between the sampler worker
  *        (single writer) and the signal handlers (many async-signal readers).
  *
@@ -12,24 +15,26 @@
  * soon as the probe chain behind it ends, so chains do not grow with churn.
  *
  * Every reader-visible transition goes from one valid state to another, so the
- * handler needs no lock. Header-only. C++20.
+ * handler needs no lock.
  */
 
-#include <atomic>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
-#include <sys/types.h>  // NOLINT(misc-include-cleaner): pid_t (include-cleaner mis-attributes)
+#include <sys/types.h>
 
-#include "cpu_snap/sampling/triggers/signal/snapshot.hpp"
+#include <cpu_snap/sampling/triggers/signal/snapshot.hpp>
 
-namespace cpu_snap::sampling::triggers::signal
+namespace rocprofsys::services::callstack
 {
 
 class ring_table
 {
 public:
+    using snapshot_ring = ::cpu_snap::sampling::triggers::signal::snapshot_ring;
+
     /** Number of slots; a power of two. */
     static constexpr std::size_t k_slots = 1024;
     /** Maximum distance of an entry from its home slot, and so the lookup bound. */
@@ -37,11 +42,12 @@ public:
     /** Returned by retire() when the tid was not present. */
     static constexpr std::size_t k_npos = ~std::size_t{ 0 };
 
-    /** @brief First slot probed for @p tid (Fibonacci hashing spreads sequential tids). */
+    /** @brief First slot probed for @p tid (Fibonacci hashing spreads sequential tids).
+     */
     [[nodiscard]] static constexpr std::size_t home_slot(pid_t tid) noexcept
     {
         constexpr std::uint32_t k_hash_mult = 0x9E3779B1U;
-        const std::uint32_t     mixed       = static_cast<std::uint32_t>(tid) * k_hash_mult;
+        const std::uint32_t     mixed = static_cast<std::uint32_t>(tid) * k_hash_mult;
         return static_cast<std::size_t>(mixed) & (k_slots - 1);
     }
 
@@ -110,26 +116,6 @@ public:
             }
         }
         return k_npos;
-    }
-
-    /** @brief Ring published for @p tid, or nullptr. ASYNC-SIGNAL-SAFE. */
-    [[nodiscard]] snapshot_ring* lookup(pid_t tid) const noexcept
-    {
-        std::size_t idx = home_slot(tid);
-        for(std::size_t probe = 0; probe < k_max_probe; ++probe, idx = next(idx))
-        {
-            const slot& s   = m_slots[idx];
-            const pid_t cur = s.tid.load(std::memory_order_acquire);
-            if(cur == tid)
-            {
-                return s.ring.load(std::memory_order_acquire);
-            }
-            if(cur == k_tid_empty)
-            {
-                return nullptr;
-            }
-        }
-        return nullptr;
     }
 
     /**
@@ -202,17 +188,6 @@ public:
         }
     }
 
-    /** @brief Slots that are not empty (live entries plus tombstones). */
-    [[nodiscard]] std::size_t occupied_slots() const noexcept
-    {
-        std::size_t count = 0;
-        for(const slot& s : m_slots)
-        {
-            count += (s.tid.load(std::memory_order_relaxed) != k_tid_empty) ? 1U : 0U;
-        }
-        return count;
-    }
-
 private:
     static constexpr pid_t k_tid_empty     = 0;
     static constexpr pid_t k_tid_tombstone = -1;
@@ -257,4 +232,4 @@ private:
     std::array<slot, k_slots> m_slots;
 };
 
-}  // namespace cpu_snap::sampling::triggers::signal
+}  // namespace rocprofsys::services::callstack

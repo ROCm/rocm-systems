@@ -16,6 +16,7 @@ target_sources(
     PUBLIC
         ${CMAKE_CURRENT_LIST_DIR}/display_name.hpp
         ${CMAKE_CURRENT_LIST_DIR}/reader.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/ring_table.hpp
         ${CMAKE_CURRENT_LIST_DIR}/sampler.hpp
         ${CMAKE_CURRENT_LIST_DIR}/signal_capture.hpp
 )

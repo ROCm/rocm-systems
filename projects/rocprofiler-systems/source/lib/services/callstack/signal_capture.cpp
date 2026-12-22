@@ -34,6 +34,7 @@
 #include "services/callstack/signal_capture.hpp"
 #include "backends/posix/backend.hpp"
 #include "common/clocks.hpp"
+#include "services/callstack/ring_table.hpp"
 
 #include <array>
 #include <atomic>
@@ -61,7 +62,6 @@
 
 #include <cpu_snap/core/frame_limits.hpp>
 #include <cpu_snap/sampling/streaming_pipeline.hpp>
-#include <cpu_snap/sampling/triggers/signal/ring_table.hpp>
 #include <cpu_snap/sampling/triggers/signal/snapshot.hpp>
 #include <cpu_snap/sampling/unwind/perf_regs.hpp>
 
@@ -71,7 +71,6 @@ namespace rocprofsys::services::callstack
 namespace
 {
 
-using ::cpu_snap::sampling::triggers::signal::ring_table;
 using ::cpu_snap::sampling::triggers::signal::snapshot;
 using ::cpu_snap::sampling::triggers::signal::snapshot_ring;
 
