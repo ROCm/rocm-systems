@@ -2165,6 +2165,8 @@ compliant code is unnecessary. Tests may change it to establish a reference or
 check the contract.</p>
 <h2 id="formatting">Formatting<a class="headerlink" href="#formatting" title="Permanent link">&para;</a></h2>
 <ul>
+<li>Use braces around every <code>if</code>, <code>else</code>, <code>for</code>, <code>while</code>, and <code>do</code> body, even
+  when it contains a single statement.</li>
 <li>The repo uses pre-commit hooks : clang-format (C++), black (Python), and
   gersemi (CMake). The config lives at the repo root
   (<code>rocm-systems/.pre-commit-config.yaml</code>). Install once, then run before every
