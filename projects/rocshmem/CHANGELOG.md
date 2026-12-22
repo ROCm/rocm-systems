@@ -22,6 +22,8 @@
   `-DUSE_HOST_VERBS=ON`) providing host-initiated RMA over an InfiniBand/RoCE RC
   transport: put, get, non-blocking put + quiet, 8-byte AMOs, and putmem_signal
   (set/add) with signal query. Selected at runtime with `ROCSHMEM_HOST_TRANSPORT=verbs`.
+* Added `rocshmem_init_status()`. It reports whether the library is initialized and is safe to call at any time and
+  from any thread, including before initialization and after `rocshmem_finalize()`.
 * Extended the tile API to support **3D and 4D tensors** (in addition to the existing 1D and 2D support) for both the IPC and GDA backends. The `TileView` internal structure now uses fixed-size arrays of `MAX_NDIM=4`, `tile_make_view` uses a generic loop over all dimensions, and `tile_memcpy_rma` includes an N-dimensional strided copy path. The `ndim > 2` guards in the IPC and GDA RMA and reduction operations have been relaxed to `ndim > TileView::MAX_NDIM`. The GDA lane-level `tile_put`/`tile_get` and the `tile_put_gda_workers`/`tile_get_gda_workers` helpers include N-dimensional element-by-element and contiguous paths for ranks 3 and 4.
 * Added standalone signal APIs:
     * `rocshmem_signal_add_on_stream` and `rocshmem_signal_set_on_stream`
