@@ -3146,15 +3146,6 @@ function(rj_add_waitcheck_c_test target library name)
     target_link_libraries(${target} PRIVATE ${library})
     rj_configure_target(${target} PRIVATE_INCLUDES WARNINGS)
     rj_add_test(NAME ${name} COMMAND ${target} LABELS waitcheck)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-        # The SDK compiler can force RUNPATH, which LD_LIBRARY_PATH overrides.
-        set_tests_properties(
-            ${name}
-            PROPERTIES
-                ENVIRONMENT_MODIFICATION
-                    "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:${library}>"
-        )
-    endif()
 endfunction()
 
 rj_add_waitcheck_c_test(waitcheck_c_header_test rocjitsu_waitcheck RjWaitcheck.CHeader)
@@ -4516,14 +4507,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         COMMAND
             vm_config_c_api_test
             ${CMAKE_CURRENT_SOURCE_DIR}/race-detector/race_test_config.json
-    )
-    # An installed ROCm SDK may provide an older library with the same SONAME.
-    set_tests_properties(
-        CodeTargetCApi.CClient
-        VmConfigCApi
-        PROPERTIES
-            ENVIRONMENT_MODIFICATION
-                "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:rocjitsu_shared>"
     )
 
     # Resolve only public C symbols through RTLD_LOCAL. Linking simulator
