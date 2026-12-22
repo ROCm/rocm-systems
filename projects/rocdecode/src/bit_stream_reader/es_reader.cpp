@@ -242,8 +242,11 @@ void RocVideoESParser::CheckHevcNalForSlice(int start_code_offset, int *slice_fl
         case NAL_UNIT_CODED_SLICE_RASL_N:
         case NAL_UNIT_CODED_SLICE_RASL_R: {
             *slice_flag = 1;
+            // GetByte() only sees the end of the stream at the byte right after
+            // the data, so read the second NAL header byte before the slice byte.
             uint8_t slice_byte;
-            if (!GetByte(start_code_offset + 5, &slice_byte)) {
+            if (!GetByte(start_code_offset + 4, &slice_byte) ||
+                !GetByte(start_code_offset + 5, &slice_byte)) {
                 *first_slice_flag = 0;
                 break;
             }
