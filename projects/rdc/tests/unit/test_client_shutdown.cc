@@ -34,6 +34,7 @@ THE SOFTWARE.
 
 #include <dlfcn.h>
 #include <gtest/gtest.h>
+#include <sched.h>
 
 #include <atomic>
 #include <chrono>
@@ -85,8 +86,13 @@ TEST(RdcClientShutdown, KeepsClientLibraryLoaded) {
 
 // rdc_connect() while another thread calls rdc_shutdown(): the shutdown could drop the
 // loader's handle between the dlopen() and the dlsym() of rdc_connect(), which then failed
-// with RDC_ST_FAIL_LOAD_MODULE.
+// with RDC_ST_FAIL_LOAD_MODULE. On one CPU the shutdown thread does not get to run between
+// the two, and the test passes without the fix: it is skipped there.
 TEST(RdcClientShutdown, ConnectsWhileAnotherThreadShutsDown) {
+  cpu_set_t cpus;
+  if (sched_getaffinity(0, sizeof(cpus), &cpus) == 0 && CPU_COUNT(&cpus) < 2) {
+    GTEST_SKIP() << "needs two CPUs to catch the bug";
+  }
   ASSERT_EQ(rdc_init(0), RDC_ST_OK);
   std::atomic<bool> stop{false};
   std::atomic<int64_t> connects{0}, failures{0}, shutdowns{0};
