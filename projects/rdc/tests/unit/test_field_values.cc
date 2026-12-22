@@ -35,6 +35,7 @@ THE SOFTWARE.
 
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -42,6 +43,7 @@ THE SOFTWARE.
 #include <fstream>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -206,6 +208,26 @@ void with_armed_fake(
     body(fetcher, [&armed] { std::ofstream(armed) << "armed\n"; });
   });
   unlink(armed.c_str());
+}
+
+// A link whose target names a PID namespace, as /proc/self/ns/pid does: by default the host's,
+// whatever namespace the test runs in.
+std::string pid_namespace_link(const std::string& name, const char* target = "pid:[4026531836]") {
+  const std::string link =
+      ::testing::TempDir() + "rdc_pid_ns_" + name + "_" + std::to_string(getpid());
+  unlink(link.c_str());
+  EXPECT_EQ(symlink(target, link.c_str()), 0) << strerror(errno);
+  return link;
+}
+
+// The calling thread's ID, from /proc/thread-self ("<process>/task/<thread>").
+uint32_t thread_id() {
+  char target[64] = {};
+  if (readlink("/proc/thread-self", target, sizeof(target) - 1) <= 0) {
+    return 0;
+  }
+  const char* slash = strrchr(target, '/');
+  return slash == nullptr ? 0 : static_cast<uint32_t>(strtoul(slash + 1, nullptr, 10));
 }
 
 // What a caller's stack can hold before the fetch.
@@ -1855,6 +1877,111 @@ TEST(FieldStatus, AFailedReadOfWhetherAGpuIsSplitIsMadeAgain) {
     EXPECT_EQ(calls(log, profile), 1);
   });
   unlink(log.c_str());
+}
+
+// A process uses the GPUs that AMD SMI places it on (the fake runs process 1000 + i on GPU
+// i % RDC_FAKE_GPUS). The fake reports a process it does not run as not found (AMD SMI places
+// one that ended on no GPU). Where AMD SMI cannot tell, or for GPUs it does not have, neither can
+// the fetcher.
+TEST(FieldStatus, AProcessUsesTheGpusThatAmdSmiPlacesItOn) {
+  with_fake({{"RDC_FAKE_GPUS", "4"}, {"RDC_FAKE_PROCS", "4"}}, [](RdcMetricFetcherImpl& fetcher) {
+    const std::string link = pid_namespace_link("host");
+    fetcher.set_pid_namespace_link(link);
+    bool uses = false;
+    EXPECT_EQ(fetcher.process_uses_gpus(1001, {1}, &uses), RDC_ST_OK);
+    EXPECT_TRUE(uses);
+    EXPECT_EQ(fetcher.process_uses_gpus(1001, {0, 2, 3}, &uses), RDC_ST_OK);
+    EXPECT_FALSE(uses);
+    EXPECT_EQ(fetcher.process_uses_gpus(1003, {2, 3}, &uses), RDC_ST_OK);
+    EXPECT_TRUE(uses);
+    EXPECT_EQ(fetcher.process_uses_gpus(5000, {0, 1, 2, 3}, &uses), RDC_ST_NOT_FOUND);
+    EXPECT_EQ(fetcher.process_uses_gpus(1001, {99}, &uses), RDC_ST_NOT_SUPPORTED);
+    // With some of the GPUs in the table, the process uses none of the others.
+    EXPECT_EQ(fetcher.process_uses_gpus(1001, {1, 99}, &uses), RDC_ST_OK);
+    EXPECT_TRUE(uses);
+    EXPECT_EQ(fetcher.process_uses_gpus(1001, {0, 99}, &uses), RDC_ST_OK);
+    EXPECT_FALSE(uses);
+    unlink(link.c_str());
+  });
+  with_fake({{"RDC_FAKE_GPUS", "4"},
+             {"RDC_FAKE_PROCS", "4"},
+             {"RDC_FAKE_FAIL", "amdsmi_get_gpu_compute_process_gpus=AMDSMI_STATUS_NOT_SUPPORTED"}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              const std::string link = pid_namespace_link("host");
+              fetcher.set_pid_namespace_link(link);
+              bool uses = false;
+              EXPECT_EQ(fetcher.process_uses_gpus(1001, {1}, &uses), RDC_ST_NOT_SUPPORTED);
+              unlink(link.c_str());
+            });
+  // A list without room for every GPU of the process cannot tell for GPUs that it does not name.
+  // Here the fake fails the call without writing the list, whose zeros name GPU 0.
+  with_fake({{"RDC_FAKE_GPUS", "4"},
+             {"RDC_FAKE_PROCS", "4"},
+             {"RDC_FAKE_FAIL", "amdsmi_get_gpu_compute_process_gpus=" +
+                                   std::to_string(AMDSMI_STATUS_INSUFFICIENT_SIZE)}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              const std::string link = pid_namespace_link("host");
+              fetcher.set_pid_namespace_link(link);
+              bool uses = false;
+              EXPECT_EQ(fetcher.process_uses_gpus(1001, {0}, &uses), RDC_ST_OK);
+              EXPECT_TRUE(uses);
+              EXPECT_EQ(fetcher.process_uses_gpus(1001, {1}, &uses), RDC_ST_NOT_SUPPORTED);
+              unlink(link.c_str());
+            });
+}
+
+// The process events name a process by its ID in the host's PID namespace, which AMD SMI does not
+// read in another one, as in a container without the host's process IDs: there the fetcher cannot
+// tell which GPUs a process uses.
+TEST(FieldStatus, NoProcessIsPlacedFromAnotherPidNamespace) {
+  with_fake({{"RDC_FAKE_GPUS", "4"}, {"RDC_FAKE_PROCS", "4"}}, [](RdcMetricFetcherImpl& fetcher) {
+    const std::string link = pid_namespace_link("other", "pid:[4026532001]");
+    fetcher.set_pid_namespace_link(link);
+    bool uses = false;
+    EXPECT_EQ(fetcher.process_uses_gpus(1001, {1}, &uses), RDC_ST_NOT_SUPPORTED);
+    unlink(link.c_str());
+  });
+}
+
+// The process events name the thread that opened the GPU. The fetcher gives the process that a
+// thread runs in: this test's for another of its threads, and the ID itself for a thread that
+// has ended, or in another PID namespace, whose /proc does not name the host's threads.
+TEST(FieldStatus, AThreadRunsInItsProcess) {
+  with_fake({{"RDC_FAKE_GPUS", "1"}}, [](RdcMetricFetcherImpl& fetcher) {
+    std::mutex mutex;
+    std::condition_variable changed;
+    uint32_t thread = 0;
+    bool done = false;
+    std::thread other([&] {
+      std::unique_lock<std::mutex> lock(mutex);
+      thread = thread_id();
+      changed.notify_all();
+      changed.wait(lock, [&] { return done; });
+    });
+    {
+      std::unique_lock<std::mutex> lock(mutex);
+      changed.wait(lock, [&] { return thread != 0; });
+    }
+    const uint32_t self = static_cast<uint32_t>(getpid());
+    EXPECT_NE(thread, self);
+    const std::string host = pid_namespace_link("host");
+    fetcher.set_pid_namespace_link(host);
+    EXPECT_EQ(fetcher.process_of_thread(thread), self);
+    EXPECT_EQ(fetcher.process_of_thread(self), self);
+    const std::string elsewhere = pid_namespace_link("other", "pid:[4026532001]");
+    fetcher.set_pid_namespace_link(elsewhere);
+    EXPECT_EQ(fetcher.process_of_thread(thread), thread);
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      done = true;
+    }
+    changed.notify_all();
+    other.join();
+    fetcher.set_pid_namespace_link(host);
+    EXPECT_EQ(fetcher.process_of_thread(thread), thread);
+    unlink(host.c_str());
+    unlink(elsewhere.c_str());
+  });
 }
 
 // Each GPU keeps its own answer. GPU 0 is the only visible partition of a split GPU; GPU 1, the

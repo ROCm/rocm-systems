@@ -24,9 +24,12 @@ THE SOFTWARE.
 #include <assert.h>
 #include <string.h>
 #include <sys/time.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <memory>
@@ -2360,6 +2363,76 @@ rdc_status_t RdcMetricFetcherImpl::acquire_smi_handle(RdcFieldKey fk) {
     RDC_LOG(RDC_ERROR, "Error in getting event counter handle: " << ret);
   }
   return ret;
+}
+
+// Whether the link names the host's PID namespace, whose inode number is fixed (PROC_PID_INIT_INO).
+static bool names_host_pid_namespace(const std::string& link) {
+  char target[32] = {};
+  return readlink(link.c_str(), target, sizeof(target) - 1) > 0 &&
+         strcmp(target, "pid:[4026531836]") == 0;
+}
+
+rdc_status_t RdcMetricFetcherImpl::process_uses_gpus(uint32_t pid,
+                                                     const std::vector<uint32_t>& gpu_indexes,
+                                                     bool* uses) {
+  if (uses == nullptr) {
+    return RDC_ST_BAD_PARAMETER;
+  }
+  // The process events name a process by its ID in the host's PID namespace, and AMD SMI looks it
+  // up in rdcd's: in a container with a PID namespace of its own, it cannot tell.
+  if (!names_host_pid_namespace(pid_namespace_link_)) {
+    return RDC_ST_NOT_SUPPORTED;
+  }
+  // AMD SMI gives the GPUs that a process has queues or memory on, as its process list places
+  // it, by their slots in the flat GPU table. It cannot tell for GPUs that are not in the table;
+  // when some of them are, the process uses none of the others.
+  std::set<uint32_t> slots;
+  for (uint32_t gpu_index : gpu_indexes) {
+    uint32_t slot = 0;
+    if (get_gpu_slot_from_entity(gpu_index, &slot) == AMDSMI_STATUS_SUCCESS) {
+      slots.insert(slot);
+    }
+  }
+  if (slots.empty()) {
+    return RDC_ST_NOT_SUPPORTED;
+  }
+  std::vector<uint32_t> used(RDC_MAX_NUM_DEVICES);
+  uint32_t count = static_cast<uint32_t>(used.size());
+  const amdsmi_status_t status = amdsmi_get_gpu_compute_process_gpus(pid, used.data(), &count);
+  if (status == AMDSMI_STATUS_NOT_FOUND) {
+    return RDC_ST_NOT_FOUND;
+  }
+  // A process on more GPUs than the list holds fills the list, and leaves the count as it was.
+  if (status != AMDSMI_STATUS_SUCCESS && status != AMDSMI_STATUS_INSUFFICIENT_SIZE) {
+    return Smi2RdcError(status);
+  }
+  *uses = false;
+  for (uint32_t i = 0; i < std::min<uint32_t>(count, used.size()); i++) {
+    if (slots.count(used[i]) != 0) {
+      *uses = true;
+    }
+  }
+  // A full list can leave out the GPUs asked about: one that names none of them cannot tell.
+  if (status == AMDSMI_STATUS_INSUFFICIENT_SIZE && !*uses) {
+    return RDC_ST_NOT_SUPPORTED;
+  }
+  return RDC_ST_OK;
+}
+
+uint32_t RdcMetricFetcherImpl::process_of_thread(uint32_t id) {
+  // The events name a thread by its ID in the host's PID namespace, and /proc names rdcd's.
+  if (!names_host_pid_namespace(pid_namespace_link_)) {
+    return id;
+  }
+  std::ifstream status("/proc/" + std::to_string(id) + "/status");
+  std::string line;
+  while (std::getline(status, line)) {
+    uint32_t process = 0;
+    if (sscanf(line.c_str(), "Tgid: %u", &process) == 1) {
+      return process;
+    }
+  }
+  return id;
 }
 
 }  // namespace rdc

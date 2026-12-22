@@ -44,6 +44,23 @@ class RdcMetricFetcher {
       rdc_gpu_field_t* fields, uint32_t fields_count,
       std::vector<rdc_gpu_field_value_t>& results) = 0;  // NOLINT
 
+  //!< Whether the process pid uses one of the GPUs gpu_indexes (GPU or partition instance
+  //!< indexes), as AMD SMI's process list places it, by its queues or memory: RDC_ST_OK and
+  //!< *uses, RDC_ST_NOT_FOUND if AMD SMI does not know the process, or another status if AMD SMI
+  //!< cannot tell, as for GPUs it does not have or in a container with a PID namespace of its own.
+  //!< Safe to call from any thread.
+  virtual rdc_status_t process_uses_gpus(uint32_t pid, const std::vector<uint32_t>& gpu_indexes,
+                                         bool* uses) {
+    (void)pid;
+    (void)gpu_indexes;
+    (void)uses;
+    return RDC_ST_NOT_SUPPORTED;
+  }
+  //!< The process that the thread id runs in, or id where it cannot tell. KFD's process events
+  //!< name a process by the thread that opened the GPU, which AMD SMI does not know.
+  //!< Safe to call from any thread.
+  virtual uint32_t process_of_thread(uint32_t id) { return id; }
+
   //!< From begin_pass() to end_pass(), the throttle health fields that the calling thread reads
   //!< with fetch_smi_field() share one read of each GPU's violation status, so their values can be
   //!< as old as the pass. A pass belongs to the calling thread: begin_pass() replaces the thread's

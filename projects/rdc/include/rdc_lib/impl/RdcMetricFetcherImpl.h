@@ -28,6 +28,8 @@ THE SOFTWARE.
 #include <memory>
 #include <mutex>  // NOLINT(build/c++11)
 #include <queue>
+#include <string>
+#include <vector>
 
 #include "amd_smi/amdsmi.h"
 #include "rdc_lib/RdcMetricFetcher.h"
@@ -85,6 +87,14 @@ class RdcMetricFetcherImpl final : public RdcMetricFetcher {
 
   rdc_status_t acquire_smi_handle(RdcFieldKey fk) override;
   rdc_status_t delete_smi_handle(RdcFieldKey fk) override;
+  rdc_status_t process_uses_gpus(uint32_t pid, const std::vector<uint32_t>& gpu_indexes,
+                                 bool* uses) override;
+  uint32_t process_of_thread(uint32_t id) override;
+
+  //!< For tests: the link whose target names the PID namespace that process_uses_gpus() and
+  //!< process_of_thread() take as rdcd's, instead of /proc/self/ns/pid. Set it before the
+  //!< fetcher is shared.
+  void set_pid_namespace_link(const std::string& link) { pid_namespace_link_ = link; }
 
   //!< In a pass, the throttle health fields read a GPU's violation status, which takes AMD SMI
   //!< about 100 ms, once.
@@ -92,6 +102,7 @@ class RdcMetricFetcherImpl final : public RdcMetricFetcher {
   void end_pass() override;
 
  private:
+  std::string pid_namespace_link_ = "/proc/self/ns/pid";
   std::shared_ptr<FieldSMIData> get_smi_data(RdcFieldKey key);
 
   uint64_t now();

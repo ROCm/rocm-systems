@@ -25,8 +25,10 @@ THE SOFTWARE.
 #include <sys/time.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <ctime>
 #include <map>
+#include <set>
 #include <sstream>
 #include <unordered_map>
 
@@ -281,6 +283,7 @@ rdc_status_t RdcWatchTableImpl::rdc_job_remove_all() {
   do {  //< lock guard for thread safe
     std::lock_guard<std::mutex> guard(watch_mutex_);
     job_watch_table_.clear();
+    job_processes_.clear();
   } while (0);
   return cache_mgr_->rdc_job_remove_all();
 }
@@ -582,6 +585,7 @@ void RdcWatchTableImpl::erase_job(const std::string& job_id) {
   do {  //< lock guard for thread safe
     std::lock_guard<std::mutex> guard(watch_mutex_);
     job_watch_table_.erase(job_id);
+    job_processes_.erase(job_id);
     // A start records its listeners only while its job is in the table, so a record found now
     // is this job's; a start of the same id after the erase records its own, for its own stop.
     auto record = job_listeners_.find(job_id);
@@ -1275,7 +1279,8 @@ uint64_t RdcWatchTableImpl::ms_until_next_update() {
 }
 
 rdc_status_t RdcWatchTableImpl::rdc_notif_update_cache(rdc_evnt_notification_t* events,
-                                                       uint32_t num_events) {
+                                                       uint32_t num_events,
+                                                       const Placements& placements) {
   if (events == nullptr || num_events == 0) {
     return RDC_ST_BAD_PARAMETER;
   }
@@ -1303,13 +1308,234 @@ rdc_status_t RdcWatchTableImpl::rdc_notif_update_cache(rdc_evnt_notification_t* 
 
     // Update the stats cache of every job, and of every health watch, that holds the field
     for (const auto& job_id : jobs_holding(gpu_index, field_id)) {
-      cache_mgr_->rdc_update_job_stats(gpu_index, job_id, events[i].field);
+      if (field_id == RDC_EVNT_NOTIF_PROCESS_START || field_id == RDC_EVNT_NOTIF_PROCESS_END) {
+        process_event(job_id, gpu_index, events[i].field, placements);
+      } else {
+        cache_mgr_->rdc_update_job_stats(gpu_index, job_id, events[i].field);
+      }
     }
     for (rdc_gpu_group_t group_id : health_watches_holding(gpu_index, field_id)) {
       cache_mgr_->rdc_update_health_stats(group_id, gpu_index, events[i].field);
     }
   }
   return RDC_ST_OK;
+}
+
+namespace {
+
+// What a job does with a process from AMD SMI's answer: it lists the process if AMD SMI places it
+// on one of the job's GPUs, or cannot tell (also when it does not know a process it never found),
+// waits if AMD SMI places it elsewhere, and forgets it once AMD SMI no longer finds a process it
+// found before.
+enum class ProcessAction { kList, kWait, kForget };
+ProcessAction process_action(rdc_status_t status, bool uses, bool placed) {
+  if (status == RDC_ST_OK) {
+    return uses ? ProcessAction::kList : ProcessAction::kWait;
+  }
+  return status == RDC_ST_NOT_FOUND && placed ? ProcessAction::kForget : ProcessAction::kList;
+}
+
+// The process ID of a process event, or false.
+bool process_id(const rdc_field_value& value, uint32_t* pid) {
+  return sscanf(value.value.str, "PID: %u", pid) == 1;
+}
+
+}  // namespace
+
+std::vector<uint32_t> RdcWatchTableImpl::job_gpus(const std::string& job_id) const {
+  std::vector<uint32_t> gpus;
+  auto job = job_watch_table_.find(job_id);
+  if (job != job_watch_table_.end()) {
+    for (const auto& field : job->second.fields) {
+      if (field.second == RDC_EVNT_NOTIF_PROCESS_START) {
+        gpus.push_back(field.first);
+      }
+    }
+  }
+  return gpus;
+}
+
+RdcWatchTableImpl::Placements RdcWatchTableImpl::place_started_processes(
+    const rdc_evnt_notification_t* events, uint32_t num_events) {
+  struct Query {
+    std::pair<std::string, uint32_t> key;
+    std::vector<uint32_t> gpus;
+  };
+  std::vector<Query> queries;
+  {
+    std::lock_guard<std::mutex> guard(watch_mutex_);
+    std::set<std::pair<std::string, uint32_t>> asked;
+    for (uint32_t i = 0; i < num_events; i++) {
+      uint32_t pid = 0;
+      if (events[i].field.field_id != RDC_EVNT_NOTIF_PROCESS_START ||
+          events[i].field.status != RDC_ST_OK || !process_id(events[i].field, &pid)) {
+        continue;
+      }
+      for (const auto& job_id : jobs_holding(events[i].gpu_id, RDC_EVNT_NOTIF_PROCESS_START)) {
+        // Another GPU's report of a start that the job follows needs no answer.
+        auto job = job_processes_.find(job_id);
+        if (job != job_processes_.end()) {
+          auto process = job->second.find(pid);
+          if (process != job->second.end() &&
+              process->second.start_gpus.count(events[i].gpu_id) == 0) {
+            continue;
+          }
+        }
+        if (asked.insert({job_id, pid}).second) {
+          queries.push_back({{job_id, pid}, job_gpus(job_id)});
+        }
+      }
+    }
+  }
+  // AMD SMI reads the KFD files of the process that the start's thread runs in.
+  Placements placements;
+  for (const auto& query : queries) {
+    Placement& placement = placements[query.key];
+    placement.gpus = query.gpus;
+    placement.process = metric_fetcher_->process_of_thread(query.key.second);
+    placement.uses = false;
+    placement.status =
+        metric_fetcher_->process_uses_gpus(placement.process, query.gpus, &placement.uses);
+  }
+  return placements;
+}
+
+void RdcWatchTableImpl::process_event(const std::string& job_id, uint32_t gpu_index,
+                                      const rdc_field_value& value, const Placements& placements) {
+  uint32_t pid = 0;
+  if (!process_id(value, &pid)) {
+    cache_mgr_->rdc_update_job_stats(gpu_index, job_id, value);  // which logs it
+    return;
+  }
+  auto& processes = job_processes_[job_id];
+  auto process = processes.find(pid);
+  if (value.field_id == RDC_EVNT_NOTIF_PROCESS_END) {
+    // Every GPU reports the end too. A process that the job does not list is not its process.
+    if (process != processes.end()) {
+      if (process->second.listed) {
+        cache_mgr_->rdc_update_job_stats(gpu_index, job_id, value);
+      }
+      processes.erase(process);
+    }
+  } else if (process == processes.end() || !process->second.start_gpus.insert(gpu_index).second) {
+    // A process the job does not follow yet. The start of one it follows is another GPU's report
+    // of the same start, unless that GPU reported it already: then it is a new process with the
+    // same ID, whose predecessor's end was lost, and it takes the predecessor's place. Without an
+    // answer for the job's GPUs, as for a job that started, or started again with the same ID,
+    // after AMD SMI was asked, the job asks later.
+    if (process != processes.end()) {
+      processes.erase(process);
+    }
+    JobProcess entry{gpu_index, value, next_process_serial_++, false, false, {gpu_index}, 0};
+    auto placement = placements.find({job_id, pid});
+    if (placement != placements.end()) {
+      entry.process = placement->second.process;
+      if (placement->second.gpus == job_gpus(job_id)) {
+        entry.placed = placement->second.status == RDC_ST_OK;
+        entry.listed = process_action(placement->second.status, placement->second.uses, false) ==
+                       ProcessAction::kList;
+      }
+    }
+    if (processes.size() >= kMaxJobProcesses) {
+      // The oldest process that the job does not list goes. A listed one stays, so that its end
+      // still comes: when the job lists them all, it does not follow the new one, which its stats
+      // could not hold anyway (they hold RDC_MAX_NUM_PROCESSES_STATUS processes).
+      auto oldest = processes.end();
+      for (auto it = processes.begin(); it != processes.end(); ++it) {
+        if (!it->second.listed &&
+            (oldest == processes.end() || it->second.serial < oldest->second.serial)) {
+          oldest = it;
+        }
+      }
+      if (oldest == processes.end()) {
+        RDC_LOG(RDC_DEBUG, "Job " << job_id << " lists " << kMaxJobProcesses
+                                  << " processes; it does not follow process " << pid);
+        return;
+      }
+      RDC_LOG(RDC_DEBUG, "Job " << job_id << " follows " << kMaxJobProcesses
+                                << " processes; it no longer follows process " << oldest->first);
+      processes.erase(oldest);
+    }
+    processes[pid] = entry;
+    if (entry.listed) {
+      cache_mgr_->rdc_update_job_stats(gpu_index, job_id, value);
+    }
+  }
+  if (processes.empty()) {
+    job_processes_.erase(job_id);
+  }
+}
+
+void RdcWatchTableImpl::list_job_processes(uint64_t before) {
+  struct Query {
+    std::string job_id;
+    uint32_t pid;
+    uint32_t process;
+    std::vector<uint32_t> gpus;
+  };
+  std::vector<Query> queries;
+  {
+    std::lock_guard<std::mutex> guard(watch_mutex_);
+    for (const auto& job : job_processes_) {
+      const std::vector<uint32_t> gpus = job_gpus(job.first);
+      for (const auto& process : job.second) {
+        if (!process.second.listed && process.second.serial < before) {
+          queries.push_back({job.first, process.first, process.second.process, gpus});
+        }
+      }
+    }
+  }
+  if (queries.empty()) {
+    return;
+  }
+  // AMD SMI reads the processes' KFD files. A process that a job began to follow without an
+  // answer, as a job that started during a question, is looked up the first time.
+  std::vector<Placement> answers(queries.size());
+  for (size_t i = 0; i < queries.size(); i++) {
+    if (queries[i].process == 0) {
+      queries[i].process = metric_fetcher_->process_of_thread(queries[i].pid);
+    }
+    answers[i].uses = false;
+    answers[i].status =
+        metric_fetcher_->process_uses_gpus(queries[i].process, queries[i].gpus, &answers[i].uses);
+  }
+  // Only this thread adds, lists and ends processes: a job that stopped meanwhile has none.
+  std::lock_guard<std::mutex> guard(watch_mutex_);
+  for (size_t i = 0; i < queries.size(); i++) {
+    auto job = job_processes_.find(queries[i].job_id);
+    if (job == job_processes_.end()) {
+      continue;
+    }
+    auto process = job->second.find(queries[i].pid);
+    if (process != job->second.end()) {
+      process->second.process = queries[i].process;
+      switch (process_action(answers[i].status, answers[i].uses, process->second.placed)) {
+        case ProcessAction::kForget:
+          job->second.erase(process);
+          break;
+        case ProcessAction::kWait:
+          process->second.placed = true;
+          break;
+        case ProcessAction::kList:
+          process->second.listed = true;
+          cache_mgr_->rdc_update_job_stats(process->second.gpu_index, job->first,
+                                           process->second.start);
+          break;
+      }
+    }
+    if (job->second.empty()) {
+      job_processes_.erase(job);
+    }
+  }
+}
+
+size_t RdcWatchTableImpl::job_process_count() {
+  std::lock_guard<std::mutex> guard(watch_mutex_);
+  size_t count = 0;
+  for (const auto& job : job_processes_) {
+    count += job.second.size();
+  }
+  return count;
 }
 
 rdc_status_t RdcWatchTableImpl::rdc_field_listen_notif(uint32_t timeout_ms) {
@@ -1319,11 +1545,22 @@ rdc_status_t RdcWatchTableImpl::rdc_field_listen_notif(uint32_t timeout_ms) {
   uint32_t num_events = kMaxRSMIEvents;
 
   ret = notifications_->listen(events, &num_events, timeout_ms);
+  uint64_t first_new = 0;
+  {
+    std::lock_guard<std::mutex> guard(watch_mutex_);
+    first_new = next_process_serial_;
+  }
 
   // Update cache
   if (ret == RDC_ST_OK && num_events) {
-    ret = rdc_notif_update_cache(events, num_events);
+    // Where each process that starts runs, asked before its start reaches the jobs.
+    ret = rdc_notif_update_cache(events, num_events, place_started_processes(events, num_events));
   }
+
+  // The processes that the jobs followed before these events and do not list yet, asked about
+  // again: this runs every second or two. After the events, so that a new process with the ID of
+  // one followed has taken its place.
+  list_job_processes(first_new);
   return ret;
 }
 

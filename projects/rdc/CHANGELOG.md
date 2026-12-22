@@ -101,6 +101,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
   - `rdc_field_watch()` returns `RDC_ST_BAD_PARAMETER` for a `max_keep_age` that is NaN, infinite or negative; it accepted those values. `rdc_policy_register()` returns `RDC_ST_BAD_PARAMETER` for a NULL callback. Embedded mode accepted the callback and skipped notifications; a client connected to `rdcd` could crash on its first notification.
   - `rdc_group_field_create()` through `rdcd` returns `RDC_ST_MAX_LIMIT` for more than 128 field IDs, as in embedded mode, without reading them; it returned `RDC_ST_CLIENT_ERROR`.
 
+- **A job lists only the processes that ran on its GPUs**.
+  - `rdci stats` and `rdc_job_get_stats()` listed every process started on any GPU in every running job. A process that ends within a second or two of starting can now be left out, and one that started before the job is no longer listed. In a container with a PID namespace of its own, every job still lists each process that starts while it runs.
+
 - **RDC removes `HSA_TOOLS_LIB`, which breaks rocprofiler-sdk, once when the RDC library loads instead of at every embedded handle start.**
   - Other threads of the program that read the environment while a handle started could miss a variable. A value that the program sets after the RDC library has loaded is kept.
 

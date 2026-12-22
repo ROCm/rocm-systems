@@ -172,6 +172,11 @@ DANGEROUS_BASE_FUNCTIONS = {
         "FieldStatus_TheBulkFetchReadsAGpusPcieCountsFromOneMetricsRead_Test::TestBody",
         "FieldStatus_AGpuAloneOnItsSocketAsksWhetherItIsSplitOncePerGpuTable_Test::TestBody",
         "FieldStatus_AFailedReadOfWhetherAGpuIsSplitIsMadeAgain_Test::TestBody",
+        # These make the PID-namespace links of their fetchers, and remove them.
+        "pid_namespace_link",
+        "FieldStatus_AProcessUsesTheGpusThatAmdSmiPlacesItOn_Test::TestBody",
+        "FieldStatus_NoProcessIsPlacedFromAnotherPidNamespace_Test::TestBody",
+        "FieldStatus_AThreadRunsInItsProcess_Test::TestBody",
         "FieldStatus_AReadOfTheWatchedFieldsReadsTheViolationStatusOfAGpuOnce_Test::TestBody",
         "FieldStatus_AFailedViolationStatusIsReadOncePerPass_Test::TestBody",
         "FieldStatus_APassIsNotSharedWithOtherThreads_Test::TestBody",
