@@ -76,13 +76,6 @@
                     "error_message": "Did not find ainic_req_rx_impl_nak_seq_err in ROCpd string table",
                     "expected_result": 0,
                     "query": "SELECT COUNT(*) as count FROM {table_name} WHERE string = 'ainic_req_rx_impl_nak_seq_err'"
-                },
-                {
-                    "comparison": "greater_than_or_equal",
-                    "description": "Check for an ainic_* track name per enabled NIC metric (test_ainic.py enables the default 10)",
-                    "error_message": "Fewer distinct ainic_* track names in ROCpd string table than the 10 enabled NIC metrics",
-                    "expected_result": 10,
-                    "query": "SELECT COUNT(DISTINCT string) as count FROM {table_name} WHERE string LIKE 'ainic_%'"
                 }
             ]
         },
@@ -112,7 +105,7 @@
             ]
         },
         {
-            "min_rows": 1,
+            "min_rows": 10,
             "name_prefix": "rocpd_info_pmc_",
             "required_columns": [
                 "name",
@@ -192,13 +185,6 @@
                     "query": "SELECT COUNT(*) as count FROM {table_name} WHERE name = 'nic_req_rx_impl_nak_seq_err'"
                 },
                 {
-                    "comparison": "greater_than_or_equal",
-                    "description": "Check for a NIC PMC description row per enabled NIC metric (test_ainic.py enables the default 10)",
-                    "error_message": "Fewer distinct info_pmc names with target_arch = 'NIC' than the 10 enabled NIC metrics",
-                    "expected_result": 10,
-                    "query": "SELECT COUNT(DISTINCT name) as count FROM {table_name} WHERE target_arch = 'NIC'"
-                },
-                {
                     "comparison": "equals",
                     "description": "Check that AI NIC PMCs have a non-NULL agent_id",
                     "error_message": "Found AI NIC PMC rows with NULL agent_id",
@@ -218,23 +204,6 @@
                     "error_message": "Found AI NIC PMC rows without target_arch = 'NIC'",
                     "expected_result": 0,
                     "query": "SELECT COUNT(*) as count FROM {table_name} WHERE name LIKE 'nic_%' AND (target_arch IS NULL OR target_arch != 'NIC')"
-                }
-            ]
-        },
-        {
-            "name_prefix": "rocpd_pmc_event_",
-            "required_columns": [
-                "event_id",
-                "pmc_id",
-                "value"
-            ],
-            "validation_queries": [
-                {
-                    "comparison": "equals",
-                    "description": "Check that every PMC event has its PMC description row",
-                    "error_message": "Found PMC events without a matching info_pmc row",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} event LEFT JOIN rocpd_info_pmc info ON event.pmc_id = info.id WHERE info.id IS NULL"
                 }
             ]
         }

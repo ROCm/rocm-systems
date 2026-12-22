@@ -152,26 +152,19 @@ make_gpu_perf_counter_source(const std::vector<std::shared_ptr<agent>>& gpu_agen
 {
     try
     {
-        // The provider creates the SDK contexts, which cannot be destroyed, and the SDK
-        // calls their callbacks with data the provider owns. It is created once and every
-        // attach session builds a new source on it.
-        static std::shared_ptr<gpu_perf_counter_provider_t> s_provider;
-        if(!s_provider)
+        auto counters = pmc::broadcast_counters(
+            settings_t::get_gpu_perf_counter_enabled_metrics(), gpu_agents);
+        if(counters.empty())
         {
-            auto counters = pmc::broadcast_counters(
-                settings_t::get_gpu_perf_counter_enabled_metrics(), gpu_agents);
-            if(counters.empty())
-            {
-                return nullptr;
-            }
-            s_provider = std::make_shared<gpu_perf_counter_provider_t>(
-                gpu_agents,
-                pmc::readers::gpu_perf_counter::enabled_metrics{ std::move(counters) });
+            return nullptr;
         }
+        auto provider = std::make_shared<gpu_perf_counter_provider_t>(
+            gpu_agents,
+            pmc::readers::gpu_perf_counter::enabled_metrics{ std::move(counters) });
         LOG_DEBUG("Created the GPU perf counter source");
         return std::make_unique<
             pmc::pollers::gpu_perf_counter<gpu_perf_counter_provider_t, settings_t>>(
-            s_provider, options);
+            std::move(provider), options);
     } catch(const std::runtime_error& error)
     {
         LOG_ERROR("Failed to create the GPU perf counter source: {}", error.what());

@@ -2,298 +2,289 @@
 // SPDX-License-Identifier: MIT
 
 #include "library/process_sampler.hpp"
-
-#include "core/collection/sample_collector.hpp"
-#include "core/collection/source_interface.hpp"
-#include "core/collection/source_options.hpp"
 #include "core/config.hpp"
 #include "core/state.hpp"
-#include "core/trace_cache/cache_manager.hpp"
-#include "core/trace_cache/collection_sink.hpp"
-#include "core/trace_cache/metadata_registry.hpp"
-#include "library/collector_slot.hpp"
+#include "library/pmc/sampler.hpp"
 #include "library/runtime.hpp"
-#include "library/source_factory.hpp"
-#include "logger/debug.hpp"
+#include <cstdint>
 
-#include <fmt/format.h>
-#include <timemory/process/threading.hpp>
+#include "logger/debug.hpp"
 
 #include <atomic>
 #include <chrono>
 #include <memory>
-#include <mutex>
-#include <string_view>
-#include <utility>
+#include <thread>
 #include <vector>
 
 namespace rocprofsys::process_sampler
 {
 namespace
 {
-using sink_t = trace_cache::collection_sink<trace_cache::buffer_storage_t,
-                                            trace_cache::metadata_registry>;
+using promise_t                                         = std::promise<void>;
+std::unique_ptr<promise_t>             polling_finished = {};
+std::vector<std::unique_ptr<instance>> instances        = {};
+std::atomic<bool>                      sampler_paused{ false };
 
-/** Set by init_poll_thread(): shutdown() and post_process() must not stop or destroy the
- * collector from one of its own poll threads (a source library that calls exit()). */
-thread_local bool g_is_poll_thread = false;
-
-void
-init_poll_thread(std::string_view source)
+bool&
+is_initialized()
 {
-    g_is_poll_thread = true;
-    state::thread::push(state::thread::Internal);
-    // thread_info reads timemory's id offset; no project-owned naming facility exists
-    threading::offset_this_id(true);
-    threading::set_thread_name(fmt::format("omni.{}", source).c_str());
+    static bool _v = false;
+    return _v;
 }
 
-/** Members are destroyed in reverse: the collector (stops its sources, which join their
- * threads and release the providers) before the sink. */
-class collector_bundle
+std::unique_ptr<std::thread>&
+get_thread()
 {
-public:
-    collector_bundle()
-    : m_sink(trace_cache::get_buffer_storage(), trace_cache::get_metadata_registry())
-    , m_collector(m_sink)
-    {}
+    static std::unique_ptr<std::thread> _v;
+    return _v;
+}
 
-    [[nodiscard]] collection::sample_collector& collector() noexcept
+std::atomic<state::process::State>&
+get_sampler_state()
+{
+    static std::atomic<state::process::State> _v{ state::process::PreInit };
+    return _v;
+}
+
+std::atomic<bool>&
+get_sampler_is_sampling()
+{
+    static std::atomic<bool> _v{ false };
+    return _v;
+}
+}  // namespace
+
+void
+sampler::poll(std::atomic<state::process::State>* _state, nsec_t _interval,
+              promise_t* _ready)
+{
+    const auto thread_state_guard = state::thread::scoped(state::thread::Internal);
+
+    threading::offset_this_id(true);
+    threading::set_thread_name("omni.sampler");
+
+    // notify thread started
+    if(_ready)
     {
-        return m_collector;
+        _ready->set_value();
     }
 
-private:
-    sink_t                       m_sink;
-    collection::sample_collector m_collector;
-};
+    for(auto& itr : instances)
+    {
+        itr->config();
+    }
 
-/** How long sampling runs; max when no duration is configured. */
-[[nodiscard]] std::chrono::nanoseconds
-sampling_duration()
-{
+    LOG_DEBUG(
+        "Background process sampling polling at an interval of {:.2f} seconds...",
+        std::chrono::duration_cast<std::chrono::duration<double>>(_interval).count());
+
     auto duration = config::get_process_sampling_duration();
     if(duration < 0.0)
     {
         duration = config::get_sampling_duration();
     }
-    if(duration <= 0.0)
-    {
-        return std::chrono::nanoseconds::max();
-    }
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::duration<double>{ duration });
-}
+    const bool has_duration = (duration > 0.0);
 
-/** Manages process lifecycle and queued sources before setup(). Owns the collector slot.
- */
-class sampler_host
-{
-public:
-    void add_source(std::unique_ptr<collection::source_interface> source)
+    auto       now = std::chrono::steady_clock::now();
+    const auto end = now + std::chrono::duration_cast<std::chrono::nanoseconds>(
+                               std::chrono::duration<double>{ duration });
+    while(_state && _state->load() < state::process::Finalized &&
+          state::process::get() < state::process::Finalized)
     {
-        const std::lock_guard lock(m_mutex);
-        auto*                 bundle = m_collector_slot.get();
-        if(!bundle)
+        std::this_thread::sleep_until(now);
+        if(_state->load() != state::process::Active)
         {
-            m_pending.push_back(std::move(source));
-            return;
+            continue;
         }
-        if(m_state.load() == state::process::Finalized)
+        if(state::process::get() >= state::process::Finalized)
         {
-            LOG_DEBUG("Source not added: the background sampler is shut down.");
-            return;
+            break;
         }
-        bundle->collector().add_source(std::move(source));
-        if(m_state.load() == state::process::Active)
+        if(state::process::get() != state::process::Active)
         {
-            ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);
-            // A poll thread registers as internal only if its creator is Internal.
-            const auto thread_state_guard =
-                state::thread::scoped(state::thread::Internal);
-            bundle->collector().start();
+            continue;
         }
-    }
 
-    void setup()
-    {
-        const std::lock_guard lock(m_mutex);
-        if(auto* current = m_collector_slot.get())
+        for(auto& itr : instances)
         {
-            // Stopped while still reachable, so a fork meanwhile still finds its sources
-            current->collector().stop();
+            itr->flush_pending_pause();
         }
-        m_collector_slot.replace(nullptr);
-        m_state.store(state::process::PreInit);
 
-        auto next = std::make_unique<collector_bundle>();
-        for(auto& source : make_default_sources(make_source_options()))
+        if(sampler_paused.load(std::memory_order_relaxed))
         {
-            next->collector().add_source(std::move(source));
+            now = std::chrono::steady_clock::now() + _interval;
+            continue;
         }
-        for(auto& source : std::exchange(m_pending, {}))
+        get_sampler_is_sampling().store(true);
+        for(auto& itr : instances)
         {
-            next->collector().add_source(std::move(source));
+            itr->sample();
         }
-        m_collector_slot.replace(std::move(next));
+        get_sampler_is_sampling().store(false);
+        if(has_duration && now >= end)
+        {
+            break;
+        }
+        now = std::chrono::steady_clock::now() + _interval;
     }
 
-    void start()
+    // ensure this is always false
+    get_sampler_is_sampling().store(false);
+
+    if(has_duration && now >= end && state::process::get() < state::process::Finalized)
     {
-        const std::lock_guard lock(m_mutex);
-        auto*                 bundle = m_collector_slot.get();
-        if(bundle == nullptr || m_state.load() != state::process::PreInit)
-        {
-            return;
-        }
-        ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);
-        const auto thread_state_guard = state::thread::scoped(state::thread::Internal);
-        bundle->collector().start();
-        m_state.store(state::process::Active);
+        LOG_DEBUG("Background process sampling duration of {:.2f} seconds has elapsed. "
+                  "Shutting down process sampling...",
+                  duration);
     }
 
-    void shutdown()
+    LOG_DEBUG("Thread sampler polling completed...");
+
+    if(polling_finished)
     {
-        if(g_is_poll_thread)
-        {
-            // No thread can be joined from here and m_mutex may be held by a thread
-            // that waits for this one. Every source is told to be quiet for good: the
-            // polls in flight are waited for, so finalize does not run under them, and
-            // no new one starts. The pointer is used outside the lock: a poll
-            // of another source may be inside a fork hook that needs it.
-            m_state.store(state::process::Finalized);
-            if(auto* bundle = m_collector_slot.get())
-            {
-                bundle->collector().before_fork();
-            }
-            return;
-        }
-        const std::lock_guard lock(m_mutex);
-        m_state.store(state::process::Finalized);
-        if(auto* bundle = m_collector_slot.get())
-        {
-            bundle->collector().stop();
-        }
+        polling_finished->set_value();
     }
-
-    void post_process()
-    {
-        if(g_is_poll_thread)
-        {
-            return;
-        }
-        const std::lock_guard lock(m_mutex);
-        m_collector_slot.replace(nullptr);
-    }
-
-    void pause() { m_collector_slot.pause(); }
-
-    void resume() { m_collector_slot.resume(); }
-
-    void before_fork() { m_collector_slot.before_fork(); }
-
-    void after_fork() { m_collector_slot.after_fork(); }
-
-private:
-    /** Lifecycle: setup, start, shutdown, add_source, post_process. */
-    std::mutex m_mutex;
-    /** PreInit: set up, not started. Active: started. Finalized: shut down. */
-    std::atomic<state::process::State> m_state{ state::process::PreInit };
-    std::vector<std::unique_ptr<collection::source_interface>> m_pending;
-    collector_slot<collector_bundle>                           m_collector_slot;
-};
-
-/** Never destroyed: finalize can run from atexit() after the static destructors. */
-sampler_host*&
-instance_slot()
-{
-    static sampler_host* s_state = std::make_unique<sampler_host>().release();
-    return s_state;
-}
-
-sampler_host&
-instance()
-{
-    return *instance_slot();
-}
-}  // namespace
-
-collection::source_options
-make_source_options()
-{
-    return { .interval = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                 std::chrono::duration<double>{ 1.0 / get_process_sampling_freq() }),
-             .duration        = sampling_duration(),
-             .on_thread_start = &init_poll_thread };
 }
 
 void
-add_source(std::unique_ptr<collection::source_interface> source)
-{
-    instance().add_source(std::move(source));
-}
-
-void
-setup()
+sampler::setup()
 {
     if(!get_use_process_sampling())
     {
         LOG_DEBUG("Background sampler is disabled...");
         return;
     }
-    LOG_DEBUG("Background process sampling polling at an interval of {:.2f} seconds...",
-              1.0 / get_process_sampling_freq());
 
-    instance().setup();
+    LOG_DEBUG("Setting up background sampler...");
+
+    // shutdown if already running
+    shutdown();
+
+    LOG_DEBUG("Setting up PMC sampling.");
+    auto& pmc                = instances.emplace_back(std::make_unique<instance>());
+    pmc->setup               = []() { pmc::setup(); };
+    pmc->shutdown            = []() { pmc::shutdown(); };
+    pmc->post_process        = []() { pmc::post_process(); };
+    pmc->config              = []() { pmc::config(); };
+    pmc->sample              = []() { pmc::sample(); };
+    pmc->pause               = []() { pmc::pause(); };
+    pmc->flush_pending_pause = []() { pmc::flush_pending_pause(); };
+
+    for(auto& itr : instances)
+    {
+        itr->setup();
+    }
+
+    polling_finished = std::make_unique<promise_t>();
+
+    const auto freq     = get_process_sampling_freq();
+    const auto interval = std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::duration<double>{ 1.0 / freq });
+
+    ROCPROFSYS_SCOPED_SAMPLING_ON_CHILD_THREADS(false);
+
+    set_state(state::process::PreInit);
+    using poll_fn = void (*)(std::atomic<state::process::State>*, nsec_t, promise_t*);
+
+    // The polling thread registers as internal only if its creator is Internal.
+    const auto thread_state_guard = state::thread::scoped(state::thread::Internal);
+    get_thread() = std::make_unique<std::thread>(static_cast<poll_fn>(&poll),
+                                                 &get_sampler_state(), interval, nullptr);
+
+    set_state(state::process::Active);
 }
 
 void
-start()
+sampler::shutdown()
 {
-    instance().start();
+    // set the local sampler state to finalized
+    set_state(state::process::Finalized);
+
+    for(auto& itr : instances)
+    {
+        itr->flush_pending_pause();
+    }
+
+    // shutdown all components
+    for(auto& itr : instances)
+    {
+        itr->shutdown();
+    }
+
+    auto& _thread = get_thread();
+    if(_thread)
+    {
+        size_t              _nitr     = 0;
+        constexpr size_t    _nitr_max = 100;
+        const std::uint64_t _freq     = (1.0 / get_process_sampling_freq()) * 1.0e3;
+
+        // wait until the sampler is no longer sampling
+        std::this_thread::sleep_for(msec_t{ _freq });
+        while(get_sampler_is_sampling().load())
+        {
+            if(_nitr++ > _nitr_max)
+            {
+                break;
+            }
+        }
+
+        // during CI, throw an error if polling_finished is not valid
+        if(!polling_finished)
+        {
+            throw std::runtime_error("polling_finished is not valid");
+        }
+        if(polling_finished)
+        {
+            // wait for the thread to finish
+            auto const _fut = polling_finished->get_future();
+            _fut.wait_for(msec_t{ 10 * _freq });
+            _thread->join();
+        }
+        else
+        {
+            // cancel the thread and detach
+            std::this_thread::sleep_for(msec_t{ 10 * _freq });
+            pthread_cancel(_thread->native_handle());
+            _thread->detach();
+        }
+        _thread          = std::unique_ptr<std::thread>{ nullptr };
+        polling_finished = std::unique_ptr<promise_t>{};
+    }
+
+    is_initialized() = false;
 }
 
 void
-shutdown()
+sampler::pause()
 {
-    instance().shutdown();
+    sampler_paused.store(true, std::memory_order_relaxed);
+
+    for(auto& itr : instances)
+    {
+        itr->pause();
+    }
 }
 
 void
-post_process()
+sampler::resume()
 {
-    instance().post_process();
+    sampler_paused.store(false, std::memory_order_relaxed);
 }
 
 void
-pause()
+sampler::post_process()
 {
-    instance().pause();
+    for(auto& itr : instances)
+    {
+        itr->post_process();
+    }
+
+    instances.clear();
 }
 
 void
-resume()
+sampler::set_state(state_t _state)
 {
-    instance().resume();
-}
-
-void
-before_fork()
-{
-    instance().before_fork();
-}
-
-void
-after_fork()
-{
-    instance().after_fork();
-}
-
-void
-postfork_child()
-{
-    // The old state is leaked on purpose: its threads, mutexes and providers belong to
-    // threads that do not exist in the child.
-    instance_slot() = std::make_unique<sampler_host>().release();
+    get_sampler_state().store(_state);
 }
 }  // namespace rocprofsys::process_sampler
