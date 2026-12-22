@@ -12,6 +12,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <initializer_list>
+#include <utility>
 #include <vector>
 
 #include "../common/DdaIpcTestHelpers.hpp"
@@ -21,6 +24,9 @@
 #include "rccl_arch_thresholds.h"
 
 #include DDA_ALL_REDUCE_IPC_CC_PATH
+
+// dda-coll-seams.cc; DdaCollSeams.h is not included because this file records launches through hip_fakes.
+extern std::function<const rcclArchThresholds*(const ncclComm*)> g_rcclDdaIpcGeomTable;
 
 namespace {
 
@@ -198,6 +204,29 @@ TEST_F(DdaAllReduceIpcEligibleTest, TreePathAlignedPerRankSliceIsEligible) {
   EXPECT_FALSE(Eligible(kFp16CountAtThreshold + 4 * kDdaNranks, ncclBfloat16));
 }
 
+// Every rank must decide alike: a rank whose buffers are off 16 B alignment gets the same answer as its peers, at
+// one-block, flat and tree sizes, eligible or not, so it never takes Ring while the others wait in the DDA barrier.
+TEST_F(DdaAllReduceIpcEligibleTest, ReadsNoBufferPointer) {
+  void* const buffers[] = {kSendbuff, kRecvbuff, reinterpret_cast<void*>(0x14), reinterpret_cast<void*>(0x22), nullptr};
+  const std::pair<size_t, ncclDataType_t> cases[] = {{4, ncclFloat32},
+                                                     {3, ncclFloat32},
+                                                     {1024, ncclBfloat16},
+                                                     {kFp32CountAtThreshold, ncclFloat32},
+                                                     {kFp32CountAtThreshold + 4 * kDdaNranks, ncclFloat32},
+                                                     {kFp32CountAtThreshold + kDdaNranks, ncclFloat32}};
+  for (const auto& [count, datatype] : cases) {
+    const bool want = Eligible(count, datatype);
+    for (void* send : buffers) {
+      for (void* recv : buffers) {
+        EXPECT_EQ(want, ncclAllReduceDdaIpcEligible(mock_.get(), send, recv, count, datatype, ncclSum))
+          << "count " << count << " send " << send << " recv " << recv;
+      }
+    }
+  }
+  EXPECT_TRUE(ncclAllReduceDdaIpcEligible(mock_.get(), reinterpret_cast<void*>(0x14), reinterpret_cast<void*>(0x14), 4,
+                                          ncclFloat32, ncclSum));
+}
+
 // ---------------------------------------------------------------------------
 // ncclAllReduceDdaIpc / ncclAllReduceDdaIpcTyped
 // ---------------------------------------------------------------------------
@@ -241,6 +270,27 @@ class DdaAllReduceIpcDispatchTest : public ::testing::Test {
   void TearDown() override {
     ResetHipFakes();
     ResetNcclFakes();
+    g_rcclDdaIpcGeomTable = [](const ncclComm*) -> const rcclArchThresholds* { return nullptr; };
+  }
+
+  // Routes the launcher to geomTable_, whose AllReduce rules are `rules`.
+  void SetGeomRules(std::initializer_list<rcclDdaIpcGeomRule> rules) {
+    geomTable_ = rcclArchThresholds{};
+    size_t i = 0;
+    for (const rcclDdaIpcGeomRule& rule : rules) {
+      geomTable_.ddaIpcGeom[ncclFuncAllReduce][i++] = rule;
+    }
+    g_rcclDdaIpcGeomTable = [this](const ncclComm* comm) {
+      EXPECT_EQ(comm, mock_.get());
+      return &geomTable_;
+    };
+  }
+
+  // The last launch's grid.x and block.x, checked against what ncclAllReduceDdaIpcBlocks reports.
+  std::pair<unsigned, unsigned> LastGeom(size_t count, ncclDataType_t datatype) {
+    EXPECT_FALSE(launches_.empty());
+    EXPECT_EQ(launches_.back().gridX, ncclAllReduceDdaIpcBlocks(mock_.get(), count, datatype));
+    return {launches_.back().gridX, launches_.back().blockX};
   }
 
   ncclResult_t Run(size_t count, ncclDataType_t datatype) {
@@ -249,6 +299,26 @@ class DdaAllReduceIpcDispatchTest : public ::testing::Test {
 
   ncclResult_t RunInPlace(size_t count, ncclDataType_t datatype) {
     return ncclAllReduceDdaIpc(kRecvbuff, kRecvbuff, count, datatype, ncclSum, mock_.get(), kStream);
+  }
+
+  // The kernel one call of count floats on these buffers launches.
+  const void* KernelFor(const void* sendbuff, void* recvbuff, size_t count) {
+    launches_.clear();
+    EXPECT_EQ(ncclSuccess, ncclAllReduceDdaIpc(sendbuff, recvbuff, count, ncclFloat32, ncclSum, mock_.get(), kStream));
+    EXPECT_EQ(1u, launches_.size());
+    return launches_.empty() ? nullptr : launches_.back().kernel;
+  }
+
+  template <bool kInPlace, bool kBanked, bool kAligned>
+  static const void* FlatOf() {
+    return reinterpret_cast<const void*>(
+      &dda::common::ddaAllReduceFlatIpc<float, kDdaNranks, false, kInPlace, kBanked, kAligned>);
+  }
+
+  template <bool kCopyInKernel, bool kInPlace, bool kAligned>
+  static const void* TreeOf() {
+    return reinterpret_cast<const void*>(
+      &dda::common::ddaAllReduceTreeIpc<float, kDdaNranks, false, kCopyInKernel, kInPlace, kAligned>);
   }
 
   template <typename T>
@@ -288,6 +358,7 @@ class DdaAllReduceIpcDispatchTest : public ::testing::Test {
   }
 
   rcclArchThresholds table_{};
+  rcclArchThresholds geomTable_{};
   const hipEvent_t kStopEvent = reinterpret_cast<hipEvent_t>(0x77);
   const hipStream_t kStream = reinterpret_cast<hipStream_t>(0x88);
   DdaIpcMockComm mock_;
@@ -500,6 +571,42 @@ TEST_F(DdaAllReduceIpcDispatchTest, InPlaceTreeAboveTheTableCapKeepsTheHostCopie
   EXPECT_EQ(1u, launches_[0].memcpysBefore);
 }
 
+// Each rank picks its own instance from the buffers its kernel touches: the 16 B one when they are aligned, else the
+// one that touches them at element alignment. The host-copied tree never reads sendbuff, so only recvbuff counts.
+TEST_F(DdaAllReduceIpcDispatchTest, AlignedInstanceFollowsTheBuffersThisRankTouches) {
+  void* const oddSend = reinterpret_cast<void*>(0x14);
+  void* const oddRecv = reinterpret_cast<void*>(0x28);
+  ASSERT_NE((FlatOf<false, false, true>()), (FlatOf<false, false, false>()));
+  EXPECT_EQ((FlatOf<false, false, true>()), KernelFor(kSendbuff, kRecvbuff, 4));
+  EXPECT_EQ((FlatOf<false, false, false>()), KernelFor(oddSend, kRecvbuff, 4));
+  EXPECT_EQ((FlatOf<false, false, false>()), KernelFor(kSendbuff, oddRecv, 1024));
+  EXPECT_EQ((FlatOf<true, false, true>()), KernelFor(kRecvbuff, kRecvbuff, 4));
+  EXPECT_EQ((FlatOf<true, false, false>()), KernelFor(oddRecv, oddRecv, kFp32CountAtThreshold));
+
+  const size_t tree = kFp32CountAtThreshold + 4 * kDdaNranks;
+  EXPECT_EQ((TreeOf<false, false, true>()), KernelFor(oddSend, kRecvbuff, tree));
+  EXPECT_EQ((TreeOf<false, false, false>()), KernelFor(kSendbuff, oddRecv, tree));
+  EXPECT_EQ((TreeOf<false, false, false>()), KernelFor(oddRecv, oddRecv, tree));
+  SetTableCap(kTableCapBytes);
+  EXPECT_EQ((TreeOf<true, false, true>()), KernelFor(kSendbuff, kRecvbuff, tree));
+  EXPECT_EQ((TreeOf<true, false, false>()), KernelFor(oddSend, kRecvbuff, tree));
+  EXPECT_EQ((TreeOf<true, false, false>()), KernelFor(kSendbuff, oddRecv, tree));
+  EXPECT_EQ((TreeOf<true, true, false>()), KernelFor(oddRecv, oddRecv, tree));
+  EXPECT_EQ((TreeOf<true, true, true>()), KernelFor(kRecvbuff, kRecvbuff, tree));
+  // Every call carries its own buffers into the kernel.
+  KernelFor(oddSend, oddRecv, 4);
+  EXPECT_EQ(oddSend, launches_[0].sendbuff);
+  EXPECT_EQ(oddRecv, launches_[0].recvbuff);
+}
+
+TEST_F(DdaAllReduceIpcDispatchTest, BankedScratchKeepsTheBankForAnUnalignedRank) {
+  mock_.comm.ddaIpcBarrierState = BankedBarrierState();
+  EXPECT_EQ((FlatOf<false, true, false>()), KernelFor(kSendbuff, reinterpret_cast<void*>(0x24), 64));
+  EXPECT_EQ(kStagingBankPeerPtrsDev, launches_[0].ipcbuffs);
+  EXPECT_EQ((FlatOf<true, true, false>()), KernelFor(reinterpret_cast<void*>(0x24), reinterpret_cast<void*>(0x24), 64));
+  EXPECT_EQ((FlatOf<false, true, true>()), KernelFor(kSendbuff, kRecvbuff, 64));
+}
+
 TEST_F(DdaAllReduceIpcDispatchTest, ScratchCopyErrorIsReportedWithoutLaunching) {
   g_hipMemcpyAsync = [](void*, const void*, size_t, hipMemcpyKind, hipStream_t) { return hipErrorInvalidValue; };
   EXPECT_EQ(ncclUnhandledCudaError, Run(kFp32CountCopiedBeforeTree, ncclFloat32));
@@ -600,6 +707,47 @@ TEST_F(DdaAllReduceIpcDispatchTest, BankedScratchBanksTheFlatKernelOfTheDispatch
   ASSERT_EQ(1u, launches_.size());
   EXPECT_EQ(BankedFlat<bf16>(), launches_[0].kernel);
   EXPECT_EQ(kStagingBankPeerPtrsDev, launches_[0].ipcbuffs);
+}
+
+// The rules key on the message bytes, not the element count; blocks 0 and sizes past the last rule keep the default.
+TEST_F(DdaAllReduceIpcDispatchTest, GeomRuleKeysOnMessageBytes) {
+  SetGeomRules({{4u << 10, 0, 0}, {8u << 10, 4, 128}});
+  ASSERT_EQ(ncclSuccess, Run(1024, ncclFloat32));
+  EXPECT_EQ(std::make_pair(1u, 256u), LastGeom(1024, ncclFloat32));
+  ASSERT_EQ(ncclSuccess, Run(2048, ncclFloat32));
+  EXPECT_EQ(std::make_pair(4u, 128u), LastGeom(2048, ncclFloat32));
+  ASSERT_EQ(ncclSuccess, Run(4096, ncclBfloat16));
+  EXPECT_EQ(std::make_pair(4u, 128u), LastGeom(4096, ncclBfloat16));
+  ASSERT_EQ(ncclSuccess, Run(4096, ncclFloat32));
+  EXPECT_EQ(std::make_pair(2u, 512u), LastGeom(4096, ncclFloat32));
+}
+
+TEST_F(DdaAllReduceIpcDispatchTest, GeomRuleIsClampedTo24BlocksAnd64To512Threads) {
+  const std::pair<rcclDdaIpcGeomRule, std::pair<unsigned, unsigned>> cases[] = {
+      {{8u << 10, 30, 2048}, {24, 512}}, {{8u << 10, 3, 130}, {3, 128}}, {{8u << 10, 3, 63}, {3, 64}}};
+  for (const auto& [rule, want] : cases) {
+    SetGeomRules({rule});
+    ASSERT_EQ(ncclSuccess, Run(2048, ncclFloat32));
+    EXPECT_EQ(want, LastGeom(2048, ncclFloat32)) << rule.blocks << " x " << rule.threads;
+  }
+}
+
+// A rule moves the grid only: the flat, in-place and banked kernel choices stay as they were.
+TEST_F(DdaAllReduceIpcDispatchTest, GeomRuleKeepsTheFlatKernelChoice) {
+  SetGeomRules({{8u << 10, 4, 128}});
+  ASSERT_EQ(ncclSuccess, Run(2048, ncclFloat32));
+  ASSERT_EQ(ncclSuccess, RunInPlace(2048, ncclFloat32));
+  mock_.comm.ddaIpcBarrierState = BankedBarrierState();
+  ASSERT_EQ(ncclSuccess, Run(2048, ncclFloat32));
+  ASSERT_EQ(3u, launches_.size());
+  EXPECT_EQ(Flat<float>(), launches_[0].kernel);
+  EXPECT_EQ(InPlaceFlat<float>(), launches_[1].kernel);
+  EXPECT_EQ(BankedFlat<float>(), launches_[2].kernel);
+  EXPECT_EQ(kStagingBankPeerPtrsDev, launches_[2].ipcbuffs);
+  for (const Launch& launch : launches_) {
+    EXPECT_EQ(4u, launch.gridX);
+    EXPECT_EQ(128u, launch.blockX);
+  }
 }
 
 // ---------------------------------------------------------------------------

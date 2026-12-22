@@ -284,9 +284,10 @@ like any other RDC change.
 - **Changing the app:** update `BOT` in `dme_sync/plan.py`, or the skip rules
   no longer see the bot's PRs.
 - **Changing the unit-test build:** the gates build `rdc_field_values_tests`
-  from the sources `tests/unit/CMakeLists.txt` lists. If the list uses a form
-  `unit_test_sources` in `dme_sync/runner.py` does not read (it reads
-  `${SRC_DIR}/` and `${PROJECT_SOURCE_DIR}/` `.cc` words), update it, or
+  from the sources and link options `tests/unit/CMakeLists.txt` gives it. If
+  they use a form `dme_sync/runner.py` does not read (`unit_test_sources`
+  reads `${SRC_DIR}/` and `${PROJECT_SOURCE_DIR}/` `.cc` words,
+  `unit_test_link_options` reads `LINKER:--wrap=` options), update it, or
   every run stops with `sandbox_error` ("the field-value tests do not build
   on the base"). In `tests/unit/test_field_values.cc`, a test that arms the
   fake's rules through a file (`RDC_FAKE_ARM`) uses `with_armed_fake`, and a
@@ -294,6 +295,13 @@ like any other RDC change.
   `with_logged_fake` or `with_armed_fake`: `with_fake` must keep refusing the
   file knobs (`RDC_FAKE_ARM`, `RDC_FAKE_LOG`), because the agent's tests may
   call it.
+- **An RDC change that fails `pr-check`'s tests:** some of the tooling's
+  tests read RDC's sources, so a change to the fetcher, the fake or
+  `tests/unit/test_field_values.cc` can fail them. Their messages say what to
+  update: `kKnobs` in `test_field_values.cc`, `DANGEROUS_BASE_FUNCTIONS` in
+  `dme_sync/gates.py` (the base functions that already reference file,
+  process or network calls), or an anchor in the tooling's `tests/`. An
+  anchor whose text changed only in its spaces still matches.
 - **Runner offline:** the agent job waits in the queue, and later runs for
   the same target wait behind it (up to a day, then GitHub cancels it). A
   newer run can replace a pending one; the next scheduled run picks the drift

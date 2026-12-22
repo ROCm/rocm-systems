@@ -4,16 +4,20 @@
 // Gfx1150 floating comparisons retain DX10_CLAMP-gated INVALID, including
 // constant predicates, selected FP16 halves, sparse EXEC and CMPX's EXEC result.
 #include "rocjitsu/code/rj_code.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna1/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna2/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
 
 #include <array>
 #include <gtest/gtest.h>
@@ -38,7 +42,8 @@ TEST(Gfx1150ComparisonTest, MasksAndSignaling) {
   };
   for (int lanes : {32, 64}) {
     for (auto semantics :
-         {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExactStrict}) {
+         {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::BitExactStrict,
+          amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus}) {
       amdgpu::GpuMemory memory("gfx1150_compare");
       amdgpu::L2Cache l2("gfx1150_compare");
       amdgpu::ComputeUnitCore::Config config{};
@@ -95,8 +100,10 @@ TEST(Gfx1150ComparisonTest, MasksAndSignaling) {
                 EXPECT_EQ(wave->exec(), opcode == f.cmpx ? expected : exec_mask);
                 EXPECT_EQ(wave->vcc(), full_exec_mask);
                 EXPECT_TRUE(wave->read_scc());
-
-                EXPECT_EQ(wave->trapsts(), 0x100U);
+                const bool invalid =
+                    semantics == amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus && !dx10 &&
+                    ((exec_mask & 1) || (clamp && (exec_mask & 2)));
+                EXPECT_EQ(wave->trapsts(), invalid ? 0x101U : 0x100U);
               }
             }
           }
@@ -106,4 +113,49 @@ TEST(Gfx1150ComparisonTest, MasksAndSignaling) {
     }
   }
 }
+
+// The predicate is constant, but an active VGPR can independently raise INV or DEN.
+TEST(RdnaComparisonTest, Gfx10ConstantCmpxUsesIncomingExec) {
+  for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2}) {
+    const auto semantics = amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus;
+    amdgpu::GpuMemory memory("gfx10_compare");
+    amdgpu::L2Cache l2("gfx10_compare");
+    amdgpu::ComputeUnitCore::Config config{};
+    config.arch = arch;
+    config.arithmetic.semantics = semantics;
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 104;
+    config.vgprs_per_wf = 8;
+    auto cu = amdgpu::ComputeUnitCore::create("gfx10_compare", config, &memory, &l2);
+    auto decoder = Decoder::create(arch);
+    auto *wave = cu->dispatch_wf(0, 0, 104, 8, 64);
+    ASSERT_NE(wave, nullptr);
+    const auto base = wave->vgpr_alloc().base;
+    cu->write_vgpr(base, 0, 1);
+    cu->write_vgpr(base, 63, 0x7f800001);
+    cu->write_vgpr(base + 1, 0, 0x3f800000);
+    cu->write_vgpr(base + 1, 63, 0x3f800000);
+    for (bool dx10 : {false, true}) {
+      for (bool truth : {false, true}) {
+        constexpr uint64_t incoming = (uint64_t(1) << 63) | 1;
+        wave->set_exec(incoming);
+        wave->set_mode_raw(0xf0 | (dx10 ? 0x100 : 0));
+        wave->set_trapsts(0x100);
+        auto words =
+            arch == IsaFamily::Rdna1
+                ? rdna1::build_vopc(truth ? rdna1::kVCmpxTruF32Vopc : rdna1::kVCmpxFF32Vopc,
+                                    {.src0 = 256, .vsrc1 = 1})
+                : rdna2::build_vopc(truth ? rdna2::kVCmpxTruF32Vopc : rdna2::kVCmpxFF32Vopc,
+                                    {.src0 = 256, .vsrc1 = 1});
+        auto inst = decoder->decode_window(words);
+        ASSERT_TRUE(inst.succeeded());
+        ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wave).succeeded());
+        EXPECT_EQ(wave->exec(), truth ? incoming : 0);
+        EXPECT_EQ(wave->trapsts(), dx10 ? 0x100u : 0x103u);
+      }
+    }
+    wave->halt();
+  }
+}
+
 } // namespace rocjitsu

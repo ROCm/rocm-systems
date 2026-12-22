@@ -712,3 +712,33 @@ def test_unit_test_sources_reads_only_the_forms_it_knows(tmp_path):
     assert sources("target_sources(rdc_field_values_tests PRIVATE ${SRC_DIR}/t.cc)\n") == []
     cmake.unlink()
     assert runner.unit_test_sources(tmp_path) == []
+
+
+def test_unit_test_link_options_reads_only_wrap_options(tmp_path):
+    from conftest import REPO
+
+    assert runner.unit_test_link_options(REPO / c.RDC) == ["-Wl,--wrap=cap_set_proc"]
+    cmake = tmp_path / runner.UNIT_TEST_CMAKE
+    cmake.parent.mkdir(parents=True)
+
+    def options(block):
+        cmake.write_text('# target_link_options(rdc_field_values_tests PRIVATE "-Wl,-x")\n' + block)
+        return runner.unit_test_link_options(tmp_path)
+
+    assert options("add_executable(rdc_field_values_tests ${SRC_DIR}/t.cc)\n") == []
+    assert options(
+        'target_link_options(\n  rdc_field_values_tests\n  PRIVATE "LINKER:--wrap=a" LINKER:--wrap=b)\n'
+        'target_link_options(other PRIVATE "-Wl,-x")\n'
+    ) == ["-Wl,--wrap=a", "-Wl,--wrap=b"]
+    for word in (
+        '"-Wl,--wrap=a"',
+        '"LINKER:--wrap=a',
+        '"LINKER:--wrap=a,-x"',
+        '"LINKER:--wrap=1a"',
+        '"LINKER:-T,script"',
+        "$<TARGET_FILE:x>",
+    ):
+        block = f"target_link_options(rdc_field_values_tests PRIVATE {word})\n"
+        assert options(block) is None, word
+    cmake.unlink()
+    assert runner.unit_test_link_options(tmp_path) is None

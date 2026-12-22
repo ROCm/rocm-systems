@@ -34,14 +34,15 @@ void compute_div_fixup_expected(const rocjitsu::arith::test::Registers<10, Lanes
     if (!((exec_mask >> lane) & 1)) {
       continue;
     }
-    const int a_half = Width == 16 && bool(mode & RJ_ARITH_ALU_HIGH_A);
-    const int b_half = Width == 16 && bool(mode & RJ_ARITH_ALU_HIGH_B);
-    const int c_half = Width == 16 && bool(mode & RJ_ARITH_ALU_HIGH_C);
-    const int d_half = Width == 16 && bool(mode & RJ_ARITH_ALU_HIGH_D);
+    const int a_half = Width == 16 && bool(mode & RJ_INTERNAL_ARITH_ALU_HIGH_A);
+    const int b_half = Width == 16 && bool(mode & RJ_INTERNAL_ARITH_ALU_HIGH_B);
+    const int c_half = Width == 16 && bool(mode & RJ_INTERNAL_ARITH_ALU_HIGH_C);
+    const int d_half = Width == 16 && bool(mode & RJ_INTERNAL_ARITH_ALU_HIGH_D);
     // DPP8 reverses each group; FI controls reads from inactive sources.
-    int source_lane = mode & RJ_ARITH_DPP8 ? (lane & ~7) + 7 - (lane & 7) : lane;
+    int source_lane = mode & RJ_INTERNAL_ARITH_DPP8 ? (lane & ~7) + 7 - (lane & 7) : lane;
     uint64_t a = rocjitsu::arith::test::read_fp(input.v, source_lane, Width, a_half);
-    if ((mode & RJ_ARITH_DPP8) && !(mode & RJ_ARITH_DPP_FI) && !((exec_mask >> source_lane) & 1)) {
+    if ((mode & RJ_INTERNAL_ARITH_DPP8) && !(mode & RJ_INTERNAL_ARITH_DPP_FI) &&
+        !((exec_mask >> source_lane) & 1)) {
       a = 0;
     }
     uint64_t b = rocjitsu::arith::test::read_fp(input.v + 2, lane, Width, b_half);
@@ -77,9 +78,9 @@ void check_div_fixup(Call call, bool gfx12, const Cases &status_cases) {
         }
       }
       uint64_t mode = word() & (Width == 16 ? 0x1fffU : 0x1ffU);
-      uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                       (scenario & 1 ? RJ_ARITH_FP16_OVFL : 0) |
-                       (scenario & 2 ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
+      uint64_t flags = RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                       (scenario & 1 ? RJ_INTERNAL_ARITH_FP16_OVFL : 0) |
+                       (scenario & 2 ? RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
       Mask exec_mask = Mask(word());
       if constexpr (Lanes == 64) {
         exec_mask |= uint64_t(word()) << 32;
@@ -87,16 +88,22 @@ void check_div_fixup(Call call, bool gfx12, const Cases &status_cases) {
       int destination = scenario % 7;
       auto expected = values;
       uint32_t expected_status = 0x80000000U;
-      ASSERT_EQ(call(flags, exec_mask, mode, expected.v + destination, expected.v, expected.v + 2,
-                     expected.v + 4, &expected_status),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(call(flags, exec_mask, mode,
+                     expected.template operand < Width == 64 ? 2 : 1 > (destination),
+                     expected.template operand < Width == 64 ? 2 : 1 > (0),
+                     expected.template operand < Width == 64 ? 2 : 1 > (2),
+                     expected.template operand < Width == 64 ? 2 : 1 > (4), &expected_status),
+                RJ_INTERNAL_ARITH_SUCCESS);
       for (auto cpu : cpus) {
         auto actual = values;
         uint32_t status = 0x80000000U;
         SCOPED_TRACE(::testing::Message() << scenario << '/' << cpu);
-        ASSERT_EQ(call(flags | cpu, exec_mask, mode, actual.v + destination, actual.v, actual.v + 2,
-                       actual.v + 4, &status),
-                  RJ_ARITH_SUCCESS);
+        ASSERT_EQ(call(flags | cpu, exec_mask, mode,
+                       actual.template operand < Width == 64 ? 2 : 1 > (destination),
+                       actual.template operand < Width == 64 ? 2 : 1 > (0),
+                       actual.template operand < Width == 64 ? 2 : 1 > (2),
+                       actual.template operand < Width == 64 ? 2 : 1 > (4), &status),
+                  RJ_INTERNAL_ARITH_SUCCESS);
         ASSERT_EQ(status, expected_status);
         for (int reg = 0; reg < (Width == 64 ? 2 : 1); ++reg) {
           for (int lane = 0; lane < Lanes; ++lane) {
@@ -112,22 +119,25 @@ void check_div_fixup(Call call, bool gfx12, const Cases &status_cases) {
     Registers r = input;
     int aliasing_offset = 6;
     Mask exec_mask = ~Mask(0);
-    uint32_t fp_status = 0x80000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0;
+    uint32_t fp_status = 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
 
     int result =
-        call(flags, exec_mask, mode, r.v + aliasing_offset, r.v, r.v + 2, r.v + 4, &fp_status);
+        call(flags, exec_mask, mode, r.template operand < Width == 64 ? 2 : 1 > (aliasing_offset),
+             r.template operand < Width == 64 ? 2 : 1 > (0),
+             r.template operand < Width == 64 ? 2 : 1 > (2),
+             r.template operand < Width == 64 ? 2 : 1 > (4), &fp_status);
     r.expect_preserved(input, 0, 0);
-    EXPECT_EQ(fp_status, 0x80000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0);
+    EXPECT_EQ(fp_status, 0x80000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0);
     EXPECT_EQ(call(flags, exec_mask, mode, nullptr, nullptr, nullptr, nullptr, &fp_status), result);
     return result;
   });
 
-  std::vector<uint64_t> modes = {0, RJ_ARITH_ALU_NEG_A, RJ_ARITH_ALU_CLAMP};
+  std::vector<uint64_t> modes = {0, RJ_INTERNAL_ARITH_ALU_NEG_A, RJ_INTERNAL_ARITH_ALU_CLAMP};
   if constexpr (Width == 16) {
-    modes.push_back(RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D);
-    modes.push_back(RJ_ARITH_DPP8 | (0x53977ULL << RJ_ARITH_DPP8_SELECT_SHIFT));
-    modes.push_back(RJ_ARITH_DPP8 | (0x53977ULL << RJ_ARITH_DPP8_SELECT_SHIFT) | RJ_ARITH_DPP_FI |
-                    RJ_ARITH_ALU_NEG_A);
+    modes.push_back(RJ_INTERNAL_ARITH_ALU_HIGH_A | RJ_INTERNAL_ARITH_ALU_HIGH_D);
+    modes.push_back(RJ_INTERNAL_ARITH_DPP8 | (0x53977ULL << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT));
+    modes.push_back(RJ_INTERNAL_ARITH_DPP8 | (0x53977ULL << RJ_INTERNAL_ARITH_DPP8_SELECT_SHIFT) |
+                    RJ_INTERNAL_ARITH_DPP_FI | RJ_INTERNAL_ARITH_ALU_NEG_A);
   }
   std::vector<int> aliasing_offsets = {6, 0, 2, 4};
   if constexpr (Width == 64) {
@@ -150,18 +160,14 @@ void check_div_fixup(Call call, bool gfx12, const Cases &status_cases) {
             uint64_t flags = cpu | semantics;
             uint32_t fp_status = 0x80000000U;
 
-            int result = call(flags, exec_mask, mode, r.v + aliasing_offset, r.v, r.v + 2, r.v + 4,
-                              &fp_status);
-            if (!gfx12 && Width == 16 &&
-                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-              EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-              r.expect_preserved(input, 0, 0);
-              EXPECT_EQ(fp_status, 0x80000000U);
-              continue;
-            }
-            ASSERT_EQ(result, RJ_ARITH_SUCCESS);
+            int result = call(flags, exec_mask, mode,
+                              r.template operand < Width == 64 ? 2 : 1 > (aliasing_offset),
+                              r.template operand < Width == 64 ? 2 : 1 > (0),
+                              r.template operand < Width == 64 ? 2 : 1 > (2),
+                              r.template operand < Width == 64 ? 2 : 1 > (4), &fp_status);
+            ASSERT_EQ(result, RJ_INTERNAL_ARITH_SUCCESS);
             bool reporting =
-                gfx12 && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+                gfx12 && (semantics == RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
             if (!reporting || !exec_mask) {
               EXPECT_EQ(fp_status, 0x80000000U);
             } else {
@@ -183,7 +189,7 @@ void check_div_fixup(Call call, bool gfx12, const Cases &status_cases) {
   if (gfx12) {
     for (uint64_t cpu : cpu_levels) {
       for (const auto &test : status_cases) {
-        for (uint64_t mode : {uint64_t(0), uint64_t(RJ_ARITH_ALU_CLAMP)}) {
+        for (uint64_t mode : {uint64_t(0), uint64_t(RJ_INTERNAL_ARITH_ALU_CLAMP)}) {
           SCOPED_TRACE(::testing::Message()
                        << cpu << '/' << mode << '/' << test.a << '/' << test.b << '/' << test.c);
           Registers r = input;
@@ -195,27 +201,36 @@ void check_div_fixup(Call call, bool gfx12, const Cases &status_cases) {
           }
           Mask exec_mask = Mask(1) << lane;
           uint32_t fp_status = 0x80000000U;
-          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec_mask, mode,
-                         r.v + 6, r.v, r.v + 2, r.v + 4, &fp_status),
-                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                         exec_mask, mode, r.template operand < Width == 64 ? 2 : 1 > (6),
+                         r.template operand < Width == 64 ? 2 : 1 > (0),
+                         r.template operand < Width == 64 ? 2 : 1 > (2),
+                         r.template operand < Width == 64 ? 2 : 1 > (4), &fp_status),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           uint32_t causes = mode ? 0 : test.causes;
           EXPECT_EQ(fp_status, 0x80000000U | causes);
           // Preserve previously accumulated causes as well as unrelated bits.
-          fp_status = 0x40000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0;
+          fp_status = 0x40000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0;
           for (int part = 0; part < 1; ++part) {
             rocjitsu::arith::test::write_fp(r.v + 4, lane, Width, test.c, part);
           }
-          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec_mask, mode,
-                         r.v + 6, r.v, r.v + 2, r.v + 4, &fp_status),
-                    RJ_ARITH_SUCCESS);
-          EXPECT_EQ(fp_status, 0x40000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
+          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                         exec_mask, mode, r.template operand < Width == 64 ? 2 : 1 > (6),
+                         r.template operand < Width == 64 ? 2 : 1 > (0),
+                         r.template operand < Width == 64 ? 2 : 1 > (2),
+                         r.template operand < Width == 64 ? 2 : 1 > (4), &fp_status),
+                    RJ_INTERNAL_ARITH_SUCCESS);
+          EXPECT_EQ(fp_status, 0x40000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
           Registers before = r;
           exec_mask = 0;
-          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec_mask, mode,
-                         r.v + 6, r.v, r.v + 2, r.v + 4, &fp_status),
-                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(call(cpu | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                         exec_mask, mode, r.template operand < Width == 64 ? 2 : 1 > (6),
+                         r.template operand < Width == 64 ? 2 : 1 > (0),
+                         r.template operand < Width == 64 ? 2 : 1 > (2),
+                         r.template operand < Width == 64 ? 2 : 1 > (4), &fp_status),
+                    RJ_INTERNAL_ARITH_SUCCESS);
           r.expect_preserved(before, 0, 0);
-          EXPECT_EQ(fp_status, 0x40000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
+          EXPECT_EQ(fp_status, 0x40000000U | RJ_INTERNAL_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
         }
       }
     }

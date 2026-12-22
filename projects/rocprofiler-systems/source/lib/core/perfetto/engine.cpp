@@ -7,7 +7,6 @@
 
 #include "core/config.hpp"
 #include "core/perfetto/category_registry.hpp"
-#include "core/perfetto/session_backend.hpp"
 #include "logger/debug.hpp"
 
 #include <atomic>
@@ -192,18 +191,6 @@ build_engine_config_from_settings()
     return out;
 }
 
-std::unique_ptr<::perfetto::TracingSession>
-session_backend::new_trace() const
-{
-    return ::perfetto::Tracing::NewTrace();
-}
-
-void
-session_backend::flush_track_events() const
-{
-    ::perfetto::TrackEvent::Flush();
-}
-
 void
 tracing_session_deleter::operator()(::perfetto::TracingSession* session) const noexcept
 {
@@ -264,8 +251,8 @@ perfetto_sdk_backend::init_sdk(const engine_config& cfg) const
     // Interceptor registration lives OUTSIDE the SDK-init call_once: the
     // SDK's TracingMuxerImpl::RegisterInterceptor is idempotent (it
     // returns early when the name already exists), but our call_once
-    // would otherwise prevent a second engine instance (e.g. cached
-    // mode after a live engine already initialized the SDK) from ever
+    // would otherwise prevent a second engine instance (e.g. one
+    // created after another engine already initialized the SDK) from ever
     // requesting registration. Calling Register() per engine.init_sdk()
     // is cheap and guarantees the interceptor is available regardless
     // of which engine instance was first.
@@ -277,10 +264,11 @@ perfetto_sdk_backend::init_sdk(const engine_config& cfg) const
 perfetto_sdk_backend::session_ptr
 perfetto_sdk_backend::start_cached_session(const engine_config& cfg) const
 {
-    auto const      trace_cfg = make_trace_config(cfg);
-    session_backend backend{};
-    auto            session =
-        start_tracing_session(backend, trace_cfg, -1, make_tracing_error_callback());
+    auto const trace_cfg = make_trace_config(cfg);
+    auto       session   = ::perfetto::Tracing::NewTrace();
+    session->SetOnErrorCallback(make_tracing_error_callback());
+    session->Setup(trace_cfg, -1);
+    session->StartBlocking();
     return session_ptr{ session.release() };
 }
 
@@ -291,8 +279,9 @@ perfetto_sdk_backend::flush_and_stop(session_ptr& session) const
     {
         return;
     }
-    session_backend backend{};
-    rocprofsys::core::flush_and_stop_session(backend, *session);
+    ::perfetto::TrackEvent::Flush();
+    session->FlushBlocking();
+    session->StopBlocking();
 }
 
 void

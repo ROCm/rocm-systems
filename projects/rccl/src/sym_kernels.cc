@@ -11,6 +11,7 @@
 #include "comm.h"
 #include "checks.h"
 #include "device.h"
+#include "hier_scale_in.h"
 #include "param.h"
 #include "nccl_device/core_tmp.h"
 #include "transport.h"
@@ -124,6 +125,7 @@ constexpr ncclSymkKernelMask kernelMask_Tma =
   1ull << ncclSymkKernelId_ReduceScatter_TmaLD;
 
 constexpr ncclSymkKernelMask kernelMask_DynamicSmem = (kernelMask_GinOnly & kernelMask_RS) | kernelMask_Tma;
+constexpr ncclSymkKernelMask kernelMask_ReduceScatterGin = kernelMask_GinOnly & kernelMask_RS;
 
 // Needs the LSA team to factor into equal-size packages
 constexpr ncclSymkKernelMask kernelMask_Hier = 1ull << ncclSymkKernelId_AllGather_HierLsaST |
@@ -478,23 +480,10 @@ bool ncclSymkHierAvailable(struct ncclComm* comm) {
 #endif
 }
 
-static bool sameCard(struct ncclPeerInfo const& a, struct ncclPeerInfo const& b) {
-  return a.hostHash == b.hostHash && (a.busId & ~0xfLL) == (b.busId & ~0xfLL);
-}
-
 // How many consecutive ranks share a physical device.
 static int computeHierScaleInSize(struct ncclComm* comm) {
-  struct ncclPeerInfo* peerInfo = comm->peerInfo;
-  if (peerInfo == nullptr || comm->nRanks < 2) return 0;
-
-  int size = 1;
-  while (size < comm->nRanks && sameCard(peerInfo[size], peerInfo[0])) size++;
-  if (size < 2 || size == comm->nRanks || comm->nRanks % size != 0) return 0;
-
-  for (int r = 1; r < comm->nRanks; r++) {
-    if (sameCard(peerInfo[r], peerInfo[r - 1]) != (r % size != 0)) return 0;
-  }
-  INFO(NCCL_INIT, "Symmetric hierarchical scale-in size = %d (nRanks %d)", size, comm->nRanks);
+  const int size = rcclHierScaleInSize(comm->peerInfo, comm->nRanks);
+  if (size > 0) INFO(NCCL_INIT, "Symmetric hierarchical scale-in size = %d (nRanks %d)", size, comm->nRanks);
   return size;
 }
 
@@ -911,6 +900,13 @@ ncclSymkKernelMask ncclSymkMask(struct ncclComm* comm, ncclFunc_t coll, int /*nc
   // gfx942/gfx950 (94/95). Remove them explicitly rather than relying on the absent SYM_GENK macro.
   kmask &= ~kernelMask_Genk;
 #endif
+
+  // [RCCL] GIN RS kernels hold the per-LSA-team partial in T before avg, so f16/fp8 overflow (AICOMRCCL-4021).
+  // A one-rank LSA team posts its input directly, so nothing is narrowed there.
+  if (coll == ncclFuncReduceScatter && red == ncclDevSumPostDiv && ncclTeamLsa(comm).nRanks > 1 &&
+      (ty == ncclFloat16 || ty == ncclFloat8e4m3 || ty == ncclFloat8e5m2)) {
+    kmask &= ~kernelMask_ReduceScatterGin;
+  }
 
   bool const hasGin = ncclParamSymGinKernelsEnable() != 0 && !comm->symkState.ginBackendUnsupported &&
                       !ginWindowsUnregistered;

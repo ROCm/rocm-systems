@@ -12,6 +12,7 @@ each be reset. These tests stub the C library so they run without GPU hardware.
 import os
 import types
 import unittest
+from unittest import mock
 
 # ``common.common`` bootstraps the real amdsmi package at import time, which fails
 # on a stale or mismatched install. This suite fully stubs ``amdsmi``, so degrade
@@ -57,6 +58,7 @@ def _build_fake_amdsmi():
     wrapper.AMDSMI_STATUS_NO_PERM = 4
     interface.amdsmi_wrapper = wrapper
     exception.AmdSmiLibraryException = _FakeLibraryException
+    exception.AmdSmiException = Exception
 
     amdsmi_pkg.amdsmi_interface = interface
     amdsmi_pkg.amdsmi_exception = exception
@@ -79,8 +81,11 @@ class _Args(types.SimpleNamespace):
 class _NullLogger:
     format = "human"
 
+    def __init__(self):
+        self.outputs = {}
+
     def store_output(self, device, key, value):
-        pass
+        self.outputs[device] = value
 
     def print_output(self, *args, **kwargs):
         pass
@@ -134,25 +139,40 @@ class TestResetGpuresetHiveGrouping(unittest.TestCase):
             "reset_gpureset_hive_under_test", RESET_PATH, sys_path_dir=_CLI_DIR
         )
 
-    def _reset_all(self, hive_ids, fabric_types):
+    def _reset_all(self, hive_ids, fabric_types, gpu=None, answer="yes"):
         # fabric_types[gpu] is None when the fabric query is unsupported.
         def _fabric(handle):
             if fabric_types.get(handle) is None:
                 raise _FakeLibraryException()
             return {"fabric_type": fabric_types[handle]}
 
-        reset_calls = []
-        self.interface.amdsmi_get_xgmi_info = lambda h: {"xgmi_hive_id": hive_ids[h]}
+        def _confirm(message):
+            self.prompts.append(message)
+            if answer != "yes":
+                raise SystemExit(207)
+
+        reset_calls = self.reset_calls = []
+        self.prompts = []
+
+        def _xgmi(handle):
+            # A hive ID of None stands for a failed hive query.
+            if hive_ids[handle] is None:
+                raise _FakeLibraryException()
+            return {"xgmi_hive_id": hive_ids[handle]}
+
+        self.interface.amdsmi_get_xgmi_info = _xgmi
         self.interface.amdsmi_get_gpu_fabric_info = _fabric
         self.interface.amdsmi_reset_gpu = reset_calls.append
 
         cmd = self.module.ResetCommands()
-        cmd.logger = _NullLogger()
+        cmd.logger = self.logger = _NullLogger()
         cmd.helpers = _StubHelpers()
         cmd.helpers.device_has_ualink = lambda h: fabric_types.get(h) in {"UALINK", "UALOE"}
+        cmd.helpers.get_gpu_id_from_device_handle = self.GPUS.index
+        cmd.helpers.confirm_gpu_reset_warning = _confirm
         cmd.group_check_printed = True
         cmd.device_handles = list(self.GPUS)
-        cmd.reset(_Args(gpureset=True))
+        cmd.reset(_Args(gpureset=True, gpu=gpu))
         return reset_calls
 
     def test_ualink_gpus_sharing_hive_id_are_each_reset(self):
@@ -177,3 +197,109 @@ class TestResetGpuresetHiveGrouping(unittest.TestCase):
     def test_gpus_without_hive_are_each_reset(self):
         hive_ids = {"gpu0": 7, "gpu1": 7, "gpu2": 0, "gpu3": 0}
         self.assertEqual(self._reset_all(hive_ids, {}), ["gpu0", "gpu2", "gpu3"])
+
+    def test_xgmi_hive_reset_asks_once_and_names_reset_gpus(self):
+        self._reset_all({"gpu0": 7, "gpu1": 7, "gpu2": 7, "gpu3": 0}, {})
+        self.assertEqual(len(self.prompts), 1)
+        self.assertIn(
+            "Resetting GPU 0 also resets GPUs 1, 2 in the same XGMI hive", self.prompts[0]
+        )
+        self.assertEqual(
+            self.logger.outputs["gpu0"], "Successfully reset GPU and GPUs 1, 2 in its XGMI hive"
+        )
+        self.assertEqual(self.logger.outputs["gpu3"], "Successfully reset GPU")
+
+    def test_single_gpu_reset_warns_about_hive_peers(self):
+        self._reset_all(dict.fromkeys(self.GPUS, 7), {}, gpu="gpu0")
+        self.assertEqual(len(self.prompts), 1)
+        self.assertIn("Resetting GPU 0 also resets GPUs 1, 2, 3", self.prompts[0])
+
+    def test_ualink_gpu_sharing_hive_id_is_not_listed_as_peer(self):
+        hive_ids = {"gpu0": 7, "gpu1": 7, "gpu2": 7, "gpu3": 0}
+        self._reset_all(hive_ids, {"gpu2": "UALINK"}, gpu="gpu0")
+        self.assertIn("Resetting GPU 0 also resets GPU 1 in", self.prompts[0])
+        self.assertEqual(
+            self.logger.outputs["gpu0"], "Successfully reset GPU and GPU 1 in its XGMI hive"
+        )
+
+    def test_declined_hive_reset_does_not_reset(self):
+        with self.assertRaises(SystemExit):
+            self._reset_all(dict.fromkeys(self.GPUS, 7), {}, gpu="gpu0", answer="no")
+        self.assertEqual(self.reset_calls, [])
+
+    def test_unreadable_hive_still_asks_and_decline_resets_nothing(self):
+        hive_ids = {"gpu0": None, "gpu1": 0, "gpu2": 0, "gpu3": 0}
+        with self.assertRaises(SystemExit):
+            self._reset_all(hive_ids, {}, gpu="gpu0", answer="no")
+        self.assertIn("Could not read XGMI hive information for GPU 0", self.prompts[0])
+        self.assertEqual(self.reset_calls, [])
+
+    def test_unreadable_hive_is_in_the_all_gpus_prompt(self):
+        self._reset_all({"gpu0": 7, "gpu1": 7, "gpu2": None, "gpu3": 0}, {})
+        self.assertEqual(len(self.prompts), 1)
+        self.assertIn("Resetting GPU 0 also resets GPU 1 in", self.prompts[0])
+        self.assertEqual(self.prompts[0].count("information for GPU 2,"), 1)
+
+    def test_unreadable_peer_is_named_in_the_warning(self):
+        self._reset_all({"gpu0": 7, "gpu1": 7, "gpu2": None, "gpu3": 0}, {}, gpu="gpu0")
+        self.assertIn("Resetting GPU 0 also resets GPU 1 in", self.prompts[0])
+        self.assertIn(
+            "Could not read XGMI hive information for GPU 2, which may also be reset",
+            self.prompts[0],
+        )
+
+    def test_success_message_matches_the_confirmed_gpus(self):
+        test = self
+
+        class _Gpu3LeavesAfterPrompt(dict):
+            # GPU 3 drops out of the hive after the user has confirmed.
+            def __getitem__(self, gpu):
+                return 0 if gpu == "gpu3" and test.prompts else super().__getitem__(gpu)
+
+        self._reset_all(_Gpu3LeavesAfterPrompt(dict.fromkeys(self.GPUS, 7)), {})
+        self.assertIn("Resetting GPU 0 also resets GPUs 1, 2, 3 in", self.prompts[0])
+        self.assertEqual(
+            self.logger.outputs["gpu0"], "Successfully reset GPU and GPUs 1, 2, 3 in its XGMI hive"
+        )
+
+    def test_two_hives_get_one_combined_prompt(self):
+        self._reset_all({"gpu0": 7, "gpu1": 7, "gpu2": 9, "gpu3": 9}, {})
+        self.assertEqual(len(self.prompts), 1)
+        self.assertIn("Resetting GPU 0 also resets GPU 1 in", self.prompts[0])
+        self.assertIn("Resetting GPU 2 also resets GPU 3 in", self.prompts[0])
+        self.assertEqual(self.reset_calls, ["gpu0", "gpu2"])
+
+    def test_one_prompt_even_with_fresh_args_per_gpu(self):
+        def _fresh_args_per_gpu(helpers, args, logger, func):
+            # Like handle_gpus, but each per-GPU call gets new args with only the parsed options.
+            if isinstance(args.gpu, list):
+                for handle in args.gpu:
+                    func(_Args(gpureset=args.gpureset), multiple_devices=True, gpu=handle)
+                return (True, args.gpu)
+            return (False, args.gpu)
+
+        with mock.patch.object(_StubHelpers, "handle_gpus", _fresh_args_per_gpu):
+            self._reset_all(dict.fromkeys(self.GPUS, 7), {})
+        self.assertEqual(len(self.prompts), 1)
+        self.assertEqual(self.reset_calls, ["gpu0"])
+
+    def test_query_failing_after_a_reset_does_not_prompt_midway(self):
+        test = self
+
+        class _BusyAfterReset(dict):
+            # Hive queries fail once any GPU has been reset, as on real hardware.
+            def __getitem__(self, gpu):
+                return None if test.reset_calls else super().__getitem__(gpu)
+
+        self._reset_all(_BusyAfterReset(dict.fromkeys(self.GPUS, 0)), {})
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self.reset_calls, self.GPUS)
+
+    def test_gpu_outside_hive_resets_without_prompt(self):
+        self._reset_all(dict.fromkeys(self.GPUS, 0), {}, gpu="gpu0")
+        self.assertEqual(self.prompts, [])
+        self.assertEqual(self.reset_calls, ["gpu0"])
+
+    def test_hive_without_other_gpus_resets_without_prompt(self):
+        self._reset_all({"gpu0": 7, "gpu1": 0, "gpu2": 0, "gpu3": 0}, {})
+        self.assertEqual(self.prompts, [])

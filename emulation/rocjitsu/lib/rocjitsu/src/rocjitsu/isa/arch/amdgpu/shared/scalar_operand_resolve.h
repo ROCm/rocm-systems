@@ -8,9 +8,9 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_static_resolve.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include <cstdint>
 #include <optional>
 
@@ -124,11 +124,10 @@ inline uint32_t resolve_src_scalar_value(const Wavefront &wf, int ev, int m0_ev)
   if (ev == 248) {
     return 0x3E22F983u; // 1/(2*pi)
   }
-  // On gfx10.3 these operands contain 64-bit addresses. B32 reads the low
-  // dword; software that needs the aperture tag uses the upper half of a B64 move.
+  // RDNA narrow operands read the low aperture word. A B64 move
+  // exposes the aperture tag in its high word.
   const auto aperture_word = [&](uint64_t address) {
-    return static_cast<uint32_t>(wf.cu().arch() == rocjitsu::IsaFamily::Rdna2 ? address
-                                                                              : address >> 32);
+    return static_cast<uint32_t>(arch_is_rdna(wf.cu().arch()) ? address : address >> 32);
   };
   if (ev == 235) {
     return aperture_word(wf.shared_aperture_base()); // SRC_SHARED_BASE
@@ -202,7 +201,7 @@ inline uint32_t resolve_src_scalar16(const Wavefront &wf, int ev, int m0_ev,
 
 // Must stay in sync with resolve_src_scalar above. This returns true for exactly
 // the encoding values that resolve without reporting UnsupportedOperandValue.
-// Isa::simd_capable_value() uses it to keep the SIMD fast path off operands whose
+// Isa::supports_bulk_access_value() uses it to keep the bulk access path off operands whose
 // scalar broadcast would report a guest execution failure.
 inline bool can_resolve_src_scalar(int ev, rocjitsu::IsaFamily arch) {
   const int m0_ev = static_cast<int>(scalar_m0_selector(arch));

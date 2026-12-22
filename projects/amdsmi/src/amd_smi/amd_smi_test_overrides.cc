@@ -13,6 +13,7 @@ std::string g_sysfs_drm_root = "/sys/class/drm";
 std::string g_app_tmp_dir = "/tmp";
 std::string g_kfd_nodes_path_root = "/sys/class/kfd/kfd/topology/nodes";
 int g_esmi_status_override = kNoEsmiStatusOverride;
+std::string g_proc_root = "/proc";
 }  // namespace
 
 // The setters are declared only in the tests (test_fixture_utils.h), not in the header above.
@@ -33,5 +34,9 @@ AMDSMI_TEST_HOOK void SetAppTmpDir(const std::string& dir) { g_app_tmp_dir = dir
 int EsmiStatusOverride() { return g_esmi_status_override; }
 
 AMDSMI_TEST_HOOK void SetEsmiStatusOverride(int status) { g_esmi_status_override = status; }
+
+const std::string& ProcRoot() { return g_proc_root; }
+
+AMDSMI_TEST_HOOK void SetProcRoot(const std::string& root) { g_proc_root = root; }
 
 }  // namespace amd::smi::test_hooks

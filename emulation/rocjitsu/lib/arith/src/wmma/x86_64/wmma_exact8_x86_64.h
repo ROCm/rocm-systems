@@ -4,12 +4,12 @@
 // Dense gfx12 FP8/BF8 WMMA using Wave32 register sections for both wave sizes.
 #pragma once
 
+#include "dot/x86_64/exact_dot8_x86_64.h"
 #include "wmma/layout.h"
-#include "wmma/x86_64/wmma_dot8_x86_64.h"
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE::wmma_exact8 {
 
-using namespace wmma_dot8;
+using namespace exact_dot8;
 
 constexpr int Slices = 16 / Columns;
 

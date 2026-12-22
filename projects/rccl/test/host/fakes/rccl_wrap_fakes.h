@@ -121,8 +121,13 @@ extern int64_t g_rcclParamHierarchicalReduceScatter;
 extern int64_t g_rcclParamCeAllReduce;
 extern int64_t g_rcclParamCeReduceScatter;
 extern int64_t g_rcclParamCeArStagingBytes;
-// rcclCeArNonRegCap, which ncclCeInit and taskAppend call. Fails loud until a test installs it.
+// rcclCeArNonRegCap, which taskAppend calls. Fails loud until a test installs it.
 extern std::function<size_t(const struct ncclComm*)> g_rcclCeArNonRegCap;
+// rcclCeAr2ShotMin seam; the default fails loud, like g_rcclCeArNonRegCap.
+extern std::function<size_t(const struct ncclComm*)> g_rcclCeAr2ShotMin;
+// What rcclForceCeAllReduceEnabled / rcclForceCeScratchEnabled return (default false: an unset environment).
+extern bool g_rcclForceCeAllReduceEnabledValue;
+extern bool g_rcclForceCeScratchEnabledValue;
 
 // checkHsaEnvSetting's HSA_* scratch validation (rccl_wrap.cc). g_lastHsaScratchEnv records the
 // hsaScratchEnv argument, which is the only proof the check read the environment at all.
@@ -156,6 +161,9 @@ extern std::function<bool(struct ncclComm*, size_t&)> g_rcclUseReduceScatterDire
 extern std::function<void(struct ncclComm*)> g_rcclSetCeAllReduceFastPath;
 // RCCL_PARAM(DdaEnable, "DDA_ENABLE", 1).
 extern int64_t g_rcclParamDdaEnable;
+// RCCL_PARAM(Fp8RsWidenMinRanks, "FP8_RS_WIDEN_MIN_RANKS", 0) and RCCL_PARAM(Fp8RsWidenScratchMb, ..., 64).
+extern int64_t g_rcclParamFp8RsWidenMinRanks;
+extern int64_t g_rcclParamFp8RsWidenScratchMb;
 
 // NET user-buffer registration (net.cc's ncclNet{Local,Graph}RegisterBuffer). Both segment
 // counts default to keeping the caller's *numSegments; rcclNetRegCommit records its calls.
@@ -172,8 +180,6 @@ extern int64_t g_rcclParamDdaLL128;   // kDdaThresholdUnset
 extern std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaLLThreshold;  // kDdaLLBaseDefault, UNDRIVEN
 extern std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaLL128Threshold;  // 0
 extern std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaVmmThreshold;  // kDdaVmmBaseDefault, UNDRIVEN
-extern std::function<size_t(const struct ncclComm*)> g_rcclDdaScratchPayloadCap;
-extern std::function<bool(const struct ncclComm*)> g_rcclDdaIpcLLWanted;
 
 void ResetRcclWrapFakes();
 

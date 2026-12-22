@@ -4,9 +4,25 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ***All information listed below is for reference and subject to change.***
 
+## amd_smi_lib for ROCm 10.4.0
+
+### Resolved Issues
+
+- **Corrected the Python API reference unit for `amdsmi_get_power_info()`'s `power_limit` field from watts to microwatts**.
+  - Documentation only; returned values and CLI output are unchanged.
+
+- **Fixed `amdsmi_get_link_topology_nearest()` returning success for an invalid processor handle**.  
+  - An invalid handle now returns `AMDSMI_STATUS_INVAL` instead of an empty list of nearest GPUs.
+
+- **Fixed `amdsmi_get_xgmi_info()` leaving most of its output unwritten**.  
+  - Only `xgmi_hive_id` was set, so `xgmi_lanes`, `xgmi_node_id`, `index` and `reserved` kept whatever the caller's buffer held. They are now always 0. A GPU that is not in an XGMI hive still returns `AMDSMI_STATUS_SUCCESS` with `xgmi_hive_id` 0.
+
 ## amd_smi_lib for ROCm 10.3.0
 
 ### Added
+
+- **Added more GPU board and baseboard temperature types**.  
+  - `amd-smi metric` and `amd-smi monitor` show the new GPU board node, voltage regulator and baseboard sensors, and `amd-smi node` shows the new baseboard sensors (ABI: AMDSMI_TEMPERATURE_TYPE_GPUBOARD_LAST grows from 175 to 181).
 
 - **Added ``amd-smi metric --nic --rdma [idx]`` and the Python ``amdsmi_get_nic_rdma_port_statistics()``**.  
   - Prints the RDMA hardware counters of each RDMA port of an AI-NIC. The Python function returns a dictionary of counter name to value.
@@ -162,11 +178,17 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - Previously an unmapped ESMI status was reported as `AMDSMI_STATUS_SUCCESS`, and the output parameters were left unset. Callers now get an error they can act on.
   - `ESMI_PRE_REQ_NOT_SAT`, `ESMI_SMU_BUSY` and `ESMI_METRICS_TABLE_NOT_SUPPORTED` now map to `AMDSMI_STATUS_API_FAILED`, `AMDSMI_STATUS_BUSY` and `AMDSMI_STATUS_NOT_SUPPORTED`. Before, the first two could reach callers as success and the third was never mapped.
 
+- **`amd-smi process` and the process APIs now need `/proc`** (breaking).  
+  - A program without `/proc`, as in a chroot that does not mount it, now gets an error from them instead of the process list, even outside a container.
+
 - **`amdsmi_get_ampp_profiles()` and `amd-smi static --ampp` now show the driver's readable profile name instead of `profile_N`**.  
   - `amdsmi_activate_ampp_profile()`/`amdsmi_configure_ampp_profile()` (and `--ampp-activate`/`--ampp-configure`) accept either name. A missing, duplicate, or unsafe driver name falls back to `profile_N`.
 
 - **`amdsmi_configure_ampp_profile()` / `--ampp-configure` now match field names case-insensitively**.  
   - `amd-smi static --ampp` displays field names uppercased (e.g. `PPT0_LIMIT`) but the driver's own names are typically lowercase (`ppt0_limit`); either casing is now accepted.
+
+- **`amd-smi static --ampp` adds value legends for mode fields and relabels three fields for clarity**.  
+  - `BOOST_MODE`, `NODE_POWER_MANAGEMENT_BOOST_MODE` (was `NODE_POWER_BOOST_MODE`), `NODE_POWER_MANAGEMENT_BALANCING_MODE` (was `NODE_POWER_BALANCING_MODE`), `MAX_UCIE_DPM_LEVEL`, and `MIN_UCIE_DPM_LEVEL` now show a decoded legend (e.g. `2 (1=Power, 2=Frequency)`), and `NODE_POWER_LIMIT` is renamed to `NODE_POWER_MANAGEMENT_LIMIT`. Human-readable display only. `--json` is unchanged. `--ampp-configure` accepts either the renamed or raw driver name as KEY.
 
 ### Removed
 
@@ -179,17 +201,32 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
+- **Fixed `amdsmi_topo_get_link_type()` and `amdsmi_topo_get_link_weight()` reporting a PCIe link for a GPU to itself**.  
+  - A GPU paired with itself now returns `AMDSMI_LINK_TYPE_INTERNAL`, 0 hops and weight 0 instead of 2 hops, PCIe and weight 40.
+
+- **Fixed ``amd-smi monitor --gpu-board-temps`` and ``--base-board-temps`` showing temperatures under the wrong sensor**.  
+  - The column headers were sorted by name while the values were not, so each temperature appeared under another sensor's name. JSON and CSV output were not affected.
+- **Fixed `amdsmi_get_energy_count()` reporting energy about 0.27% too high**.
+  - Corrected `counter_resolution` from 15.3 to 15.2587890625 microjoules per count, exactly 2^-16 joules per count.
+  - Clarified the energy-counter documentation in `amdsmi_gpu_metrics_t` and `amdsmi_get_energy_count()`. Socket power remains in watts and counter resolution remains in microjoules per count; public signatures, structure layouts and binary ABI are unchanged.
+
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
 
 - **Fixed `amd-smi reset --gpureset` resetting only the first GPU on UALink systems**.  
   - Each UALink GPU is now reset individually; GPUs in an XGMI hive are still reset once per hive.
 
+- **Fixed `amd-smi reset --gpureset` reporting only the requested GPU on XGMI hives**.  
+  - Resetting a GPU that shares an XGMI hive with other GPUs now names those GPUs, asks for confirmation before any GPU is reset, and lists them in the output.
+
 - **Fixed `amd-smi ras --cper` crashing with `TypeError` when no GPU devices are available**.  
   - When the `amdgpu` driver is not loaded, the command now exits with a clear driver-not-loaded message and exit code 206 instead of an unhandled exception.
 
 - **Fixed `amd-smi static --bus` reporting a PCIe link on GPUs that connect to the CPU over xGMI, such as MI450**.  
   - `MAX_PCIE_WIDTH`, `MAX_PCIE_SPEED` and `PCIE_INTERFACE_VERSION` now show `N/A` instead of the emulated link's values, and `amdsmi_get_pcie_info()` returns the maximum value for these fields.
+
+- **Fixed `amd-smi static --bus` reporting `SLOT_TYPE: PCIE` on EAM (Enhanced Accelerator Module) boards such as MI455X**.  
+  - The slot type is now `EAM`, a new form factor value that `amdsmi_get_pcie_info()` also returns. A board type amd-smi does not recognize now shows `UNKNOWN` instead of `PCIE`.
 
 - **Fixed `amd-smi` failures on non-x86 systems where the library is built without ESMI (EPYC CPU) support**.  
   - `amd-smi` no longer tries to initialize CPU monitoring on such builds, and the Python CPU APIs now raise `AmdSmiLibraryException` with `AMDSMI_STATUS_NOT_SUPPORTED` instead of `AttributeError`. CPU affinity is reported again instead of N/A, and the Go shim builds without ESMI.
@@ -240,6 +277,21 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amd-smi set --ampp-configure=@<path>` lowercasing its file path**.  
   - The `=` form of `--ampp-configure` incorrectly lowercased its `@<path>` value, breaking case-sensitive paths. It now preserves case, matching the space-separated form.
 
+- **Fixed crashes and mixed-up usage in GPU process lists read from several threads**.  
+  - Concurrent process-list calls could crash or leave processes out, and a process that uses several GPUs could show another GPU's memory and engine usage.
+
+- **Fixed GPU process lists coming back empty or incomplete while processes start or exit**.  
+  - `amd-smi process`, `amd-smi monitor -q`, `amd-smi` with no subcommand and `amdsmi_get_gpu_process_list()` now report an error for a GPU whose processes cannot be read, not an empty or short list (`--sort-by-pid` leaves that GPU out), and list a running process whose statistics cannot be read, with those statistics as N/A. `amd-smi` with no subcommand also exits non-zero, unless listing processes is not supported.
+
+- **Fixed per-process memory and engine usage in `amd-smi process` and the process APIs**.  
+  - VRAM, GTT and CPU memory no longer read 2.3% low or count an allocation twice, engine usage adds up all of the process's DRM clients on that GPU, VRAM (GTT on an APU) is at least what the process has allocated for compute outside a container, and `MEM_USAGE` is the sum of the three memories.
+
+- **Fixed process APIs failing or returning invalid entries**.  
+  - Counting a process's GPUs with a NULL list in `amdsmi_get_gpu_compute_process_gpus()` no longer fails, the Python `amdsmi_get_gpu_compute_process_info()` no longer ends with entries of PID 0, and the Rust process lists no longer end with undefined entries when processes start or exit.
+
+- **Fixed process information in containers showing host PIDs or other processes' data**.  
+  - In a container with its own PID namespace, `amd-smi process` and the process APIs now show only the container's processes, by their container PIDs (other users' only with `CAP_SYS_PTRACE`); driver statistics such as CU occupancy are N/A unless the container uses `--pid=host`.
+
 - **Fixed `amdsmi_configure_ampp_profile()` and `amd-smi set --ampp-configure` always failing as not supported**.  
   - Every AMPP profile was reported as not writable, so none could be configured. Writable profiles are now detected, and one with no recipe committed yet reports `is_configured` as false.
 
@@ -287,8 +339,26 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_esmi_err_msg()` returning the wrong message**.  
   - The lookup compared the AMD SMI status with ESMI enum values, so `AMDSMI_STATUS_INVAL` returned "Energy driver not present". It now looks up by the mapped status, and returns `AMDSMI_STATUS_MAP_ERROR` for an unknown status instead of success.
 
+- **Fixed `amd-smi static` showing 255 as the NUMA node of an AI NIC that has none**.  
+  - An AI NIC NUMA node, maximum PCIe width, or maximum PCIe speed that can't be read now shows `N/A` in `amd-smi` and the Python interface, instead of 255 or 4294967295.
+
 - **Fixed `amdsmi_get_gpu_total_ecc_count()` in the Rust API returning wrong totals**.  
   - The counts were added to uninitialized memory, so the totals could be wrong. The Rust activity, power, clock and per-block ECC queries now also zero their output before the call.
+
+- **Fixed the `amd-smi-lib` log directory keeping loose permissions after an upgrade**.  
+  - Install and upgrade now make the log directory and log writable by root only and remove links, directories and files owned by other users there. A group- or world-writable log from an earlier release is replaced and its current contents are lost (rotated copies are kept). A symlinked log directory is left untouched with a warning and gets no log or rotation setup. A non-root run with `RSMI_LOGGING` set prints its log lines to the console with warnings mixed in.
+
+- **Fixed `PHYSICAL_ACC_ID` reporting `N/A` on GPUs with no UALink fabric**.  
+  - `amd-smi static --asic`, `amd-smi list --enumeration`, `amdsmi_get_gpu_asic_info()` and `amdsmi_get_gpu_enumeration_info()` now fall back to `oam_id` for `physical_acc_id` when a GPU has no UALink fabric, so it reports the same physical identifier as UALink-equipped hardware. A UALink-equipped GPU with no active UALoE session still reports `N/A`. GPUs without OAM numbering can report the same `physical_acc_id` as each other.
+
+- **Fixed `amdsmi_get_power_info()` reporting a power of exactly 255 W as N/A in the Python library**.  
+  - `amd-smi metric --power` showed `N/A` for a socket or UBB power of exactly 255 W.
+
+- **Fixed wrong overdrive clock values from `amdsmi_get_gpu_od_volt_info()`**.  
+  - The memory clock range showed the fabric clock range, and the clock limits did not show the values the GPU reported, in the C, Python and Rust libraries.
+
+- **Fixed wrong CPU DIMM power and thermal readings in the Python library on Python 3.14 and later**.  
+  - `amdsmi_get_cpu_dimm_power_consumption()` and `amdsmi_get_cpu_dimm_thermal_sensor()` returned the wrong update rate and DIMM address, and `amdsmi_get_cpu_dimm_thermal_sensor()` also returned the wrong temperature.
 
 ### Upcoming Changes
 

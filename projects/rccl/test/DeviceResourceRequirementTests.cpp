@@ -333,10 +333,15 @@ TEST(DeviceResourceRequirementTests, GinBarrierCreateRequirement_NullCommAndSign
     const char* name;
     int nBarriers;
     int nRanks;
+    int goldenGinSignalCount;
   };
+  // A 1-rank team still reserves 2 signals per barrier: device code strides by ncclGinBarrierSlots(), which is >= 2.
   const std::vector<Case> cases = {
-    {"zero_barriers", 0, 5},
-    {"small", 3, 4},
+    {"zero_barriers", 0, 5, 0},
+    {"small", 3, 4, 12},
+    {"one_rank_one_barrier", 1, 1, 2},
+    {"one_rank_three_barriers", 3, 1, 6},
+    {"two_ranks_three_barriers", 3, 2, 6},
   };
   for (const Case& c : cases) {
     SCOPED_TRACE(c.name);
@@ -344,7 +349,7 @@ TEST(DeviceResourceRequirementTests, GinBarrierCreateRequirement_NullCommAndSign
     ncclGinBarrierHandle_t handle = poisonedHandle<ncclGinBarrierHandle_t>();
     ncclDevResourceRequirements_t req = poisonedRequirement();
     ASSERT_EQ(ncclGinBarrierCreateRequirement(/*comm=*/nullptr, team, c.nBarriers, &handle, &req), ncclSuccess);
-    EXPECT_EQ(req.ginSignalCount, c.nBarriers * c.nRanks);
+    EXPECT_EQ(req.ginSignalCount, c.goldenGinSignalCount);
     EXPECT_EQ(req.outGinSignalStart, &handle.signal0);
     EXPECT_EQ(req.bufferSize, 0u);
     EXPECT_EQ(req.bufferAlign, 0u);

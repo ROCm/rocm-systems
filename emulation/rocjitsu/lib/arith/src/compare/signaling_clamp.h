@@ -13,31 +13,27 @@
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 // The result-mask type selects Wave32 or Wave64 without changing VGPR layout.
-template <typename Mask>
-using NumericCompare = int (*)(uint64_t, Mask, uint64_t, Mask *, const uint32_t *const *,
-                               const uint32_t *const *, uint32_t *);
 
 // Compute the numeric and unordered masks before publishing outputs, allowing
 // either output to overlap sources. Constant masks may report strict CLAMP status;
 // other predicates retain their existing FP-status qualification. Constant is true
 // only for F/T predicates, whose masks need no floating arithmetic.
-template <bool Constant = false, typename Mask>
-int compare_with_signaling_clamp(uint64_t flags, Mask exec_mask, uint64_t mode, Mask *d,
-                                 const uint32_t *const *a, const uint32_t *const *b,
-                                 uint32_t *trapsts, NumericCompare<Mask> numeric,
-                                 NumericCompare<Mask> unordered) {
+template <bool Constant = false, typename Mask, typename Source, typename Compare>
+int compare_with_signaling_clamp(uint64_t flags, Mask exec_mask, uint64_t mode, Mask *d, Source a,
+                                 Source b, uint32_t *trapsts, Compare numeric, Compare unordered) {
   const bool reporting = rocjitsu::arith::reports_fp_status(flags);
-  const bool signal = ((Constant && reporting)) && (mode & RJ_ARITH_ALU_CLAMP);
+  const bool signal = ((Constant && reporting)) && (mode & RJ_INTERNAL_ARITH_ALU_CLAMP);
 
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   if (reporting) {
     if constexpr (!Constant) {
-      return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+      return RJ_INTERNAL_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
     }
     // Constant masks need no arithmetic qualification; CLAMP still classifies NaNs.
-    flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
+    flags =
+        (flags & ~RJ_INTERNAL_ARITH_SEMANTICS_MASK) | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT;
   }
   // No classification or scratch result is needed on the ordinary numeric path.
   if (!signal) {
@@ -54,8 +50,8 @@ int compare_with_signaling_clamp(uint64_t flags, Mask exec_mask, uint64_t mode, 
   }
   __builtin_memcpy(static_cast<void *>(d), &result, sizeof result);
   if (nans) {
-    *trapsts |= RJ_ARITH_EXCEPTION_INVALID;
+    *trapsts |= RJ_INTERNAL_ARITH_EXCEPTION_INVALID;
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

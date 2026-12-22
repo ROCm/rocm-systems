@@ -54,27 +54,33 @@ TEST(ConSanApplicationInstruction, AdmitsOnlyTheQualifiedReplayModeWriteAndClust
   }
 }
 
-TEST(ConSanApplicationInstruction, RejectsUnmodeledAsyncLdsTransfers) {
+TEST(ConSanApplicationInstruction, ClassifiesAsyncLdsTransfers) {
   std::unique_ptr<Decoder> decoder =
       Decoder::create(default_isa_target_registry(), target_profile("gfx1250")->public_id);
   ASSERT_TRUE(decoder);
   struct Case {
     uint16_t opcode;
     amdgpu::MemoryAddressing addressing;
+    uint8_t vsrc;
     bool writes_lds;
+    bool supported;
   };
   const std::array<Case, 2> cases = {{
       {.opcode = cdna5::kClusterLoadAsyncToLdsB8Vglobal,
        .addressing = amdgpu::MemoryAddressing::Cluster,
-       .writes_lds = true},
+       .vsrc = 0,
+       .writes_lds = true,
+       .supported = false},
       {.opcode = cdna5::kGlobalStoreAsyncFromLdsB8Vglobal,
        .addressing = amdgpu::MemoryAddressing::Global,
-       .writes_lds = false},
+       .vsrc = 1,
+       .writes_lds = false,
+       .supported = true},
   }};
   for (const Case &test : cases) {
     SCOPED_TRACE(test.opcode);
     const std::array<uint32_t, 3> words =
-        cdna5::build_vglobal(test.opcode, {.saddr = 124, .vaddr = 2});
+        cdna5::build_vglobal(test.opcode, {.saddr = 124, .vsrc = test.vsrc, .vaddr = 2});
     const FailureOr<std::unique_ptr<Instruction>> instruction = decoder->decode_window(words);
     ASSERT_TRUE(instruction.succeeded());
     ASSERT_EQ(instruction.value()->transfers_to_lds(), test.writes_lds);
@@ -82,12 +88,21 @@ TEST(ConSanApplicationInstruction, RejectsUnmodeledAsyncLdsTransfers) {
     ASSERT_EQ(instruction.value()->amdgpu_memory_addressing(), test.addressing);
     std::vector<NativeLdsAccess> accesses;
     InputError error;
-    EXPECT_TRUE(
-        classify_lds_race_instruction(*instruction.value(), IsaFamily::Cdna5, 128, accesses, error)
-            .failed());
-    EXPECT_EQ(error.code, InputErrorCode::UnsupportedAccess);
-    EXPECT_NE(error.message.find("unmodeled memory/LDS transfer"), std::string::npos);
-    EXPECT_TRUE(accesses.empty());
+    const Result classified =
+        classify_lds_race_instruction(*instruction.value(), IsaFamily::Cdna5, 128, accesses, error);
+    if (test.supported) {
+      ASSERT_TRUE(classified.succeeded()) << error.message;
+      ASSERT_EQ(accesses.size(), 1u);
+      EXPECT_EQ(accesses.front().origin, AccessOrigin::AsyncFromLds);
+      EXPECT_EQ(accesses.front().kind, AccessKind::Read);
+      EXPECT_EQ(accesses.front().address_vgpr, test.vsrc);
+      EXPECT_EQ(accesses.front().width, 1u);
+    } else {
+      EXPECT_TRUE(classified.failed());
+      EXPECT_EQ(error.code, InputErrorCode::UnsupportedAccess);
+      EXPECT_NE(error.message.find("unmodeled memory/LDS transfer"), std::string::npos);
+      EXPECT_TRUE(accesses.empty());
+    }
   }
 }
 

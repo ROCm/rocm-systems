@@ -6,7 +6,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna3/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 
 #include <gtest/gtest.h>
@@ -44,8 +44,9 @@ std::vector<Report> reports(const std::string &output) {
     const auto newline = output.find('\n', pos);
     const auto end = output.find("END_RACE\n", newline);
     EXPECT_NE(end, std::string::npos) << output;
-    if (end == std::string::npos)
+    if (end == std::string::npos) {
       break;
+    }
     Report report;
     std::istringstream header(output.substr(pos + 5, newline - pos - 5));
     for (std::string field; header >> field;) {
@@ -65,12 +66,14 @@ public:
   DispatchProbe() : ExecutionPlugin("dispatch_probe") {}
   void onAmdgpuWorkgroupDispatched(uint32_t, uint32_t, uint32_t, uint32_t,
                                    std::span<Wavefront *> waves) override {
-    if (dispatch)
+    if (dispatch) {
       dispatch(waves);
+    }
   }
   void onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruction &, Wavefront &) override {
-    if (before)
+    if (before) {
       before(pc);
+    }
   }
   std::function<void(uint64_t)> before;
   std::function<void(std::span<Wavefront *>)> dispatch;
@@ -138,15 +141,16 @@ public:
 };
 
 TEST(RegisterHazardPluginTest, MfmaBroadcastChecksOnlySourceLanesReadByTheInstruction) {
-  for (uint32_t lane : {8u, 40u})
-    for (bool broadcast : {false, true})
+  for (uint32_t lane : {8u, 40u}) {
+    for (bool broadcast : {false, true}) {
       for (bool waited : {false, true}) {
         SCOPED_TRACE(std::format("lane={} broadcast={} waited={}", lane, broadcast, waited));
         Program program;
         const auto producer = program.emit(cdna4::build_flat(
             cdna4::kFlatLoadDwordFlat, {.seg = 2, .addr = 4, .saddr = 0x7f, .vdst = 16}));
-        if (waited)
+        if (waited) {
           program.emit(cdna4::build_sopp(cdna4::kSWaitcntSopp, {.simm16 = 0x0f70}));
+        }
         // Only the load is masked; the MFMA executes with full EXEC.
         program.emit(cdna4::build_sop1(cdna4::kSMovB64Sop1, {.ssrc0 = 193, .sdst = 126}));
         const auto consumer = program.emit(
@@ -194,6 +198,8 @@ TEST(RegisterHazardPluginTest, MfmaBroadcastChecksOnlySourceLanesReadByTheInstru
           EXPECT_EQ(fields.at("required_wait"), "0");
         }
       }
+    }
+  }
 }
 
 class Gfx1250RegisterCapacityTest : public ::testing::Test {
@@ -233,23 +239,25 @@ protected:
   }
 
   void exec(uint64_t mask) {
-    if (legacy())
+    if (legacy()) {
       program.emit(
           cdna4::build_sop1(cdna4::kSMovB64Sop1, {.ssrc0 = uint8_t(128 + mask), .sdst = 126}));
-    else
+    } else {
       program.emit(
           cdna5::build_sop1(cdna5::kSMovB32Sop1, {.ssrc0 = uint8_t(128 + mask), .sdst = 126}));
+    }
   }
 
   void vmem_load(uint32_t vgpr, uint64_t mask = 1) {
     exec(mask);
-    if (legacy())
+    if (legacy()) {
       program.emit(cdna4::build_flat(cdna4::kFlatLoadDwordFlat,
                                      {.seg = 2, .addr = 16, .saddr = 0x7f, .vdst = uint8_t(vgpr)}));
-    else
+    } else {
       program.emit(
           cdna5::build_vglobal(cdna5::kGlobalLoadB32Vglobal,
                                {.saddr = kModernNullSelector, .vdst = uint8_t(vgpr), .vaddr = 16}));
+    }
     exec(1);
   }
 
@@ -297,10 +305,11 @@ protected:
                                                   {.src0 = uint16_t(256 + vgpr), .vdst = 25}))
                  : program.emit(cdna5::build_vop1(cdna5::kVMovB32Vop1,
                                                   {.src0 = uint16_t(256 + vgpr), .vdst = 25}));
-    if (legacy())
+    if (legacy()) {
       program.emit(cdna4::build_sopp(cdna4::kSEndpgmSopp));
-    else
+    } else {
       program.emit(cdna5::build_sopp(cdna5::kSEndpgmSopp));
+    }
     const uint32_t lanes = legacy() ? 64 : 32;
     harness.run(program.words, lanes, lanes, 256);
     return std::ranges::any_of(reports(harness.sink->str()), [&](const Report &report) {
@@ -328,45 +337,51 @@ protected:
 
 TEST_F(Gfx1250RegisterCapacityTest, FullLoadcntCompletesOldestLoad) {
   vmem_load(/*vgpr=*/0);
-  for (int index = 0; index < kCapacity; ++index)
+  for (int index = 0; index < kCapacity; ++index) {
     vmem_load(/*vgpr=*/1);
+  }
   EXPECT_FALSE(vgpr_read(0));
 }
 
 TEST_F(Gfx1250RegisterCapacityTest, LoadcntBelowCapacityKeepsOldestLoadPending) {
   vmem_load(/*vgpr=*/0);
-  for (int index = 0; index < kCapacity - 1; ++index)
+  for (int index = 0; index < kCapacity - 1; ++index) {
     vmem_load(/*vgpr=*/1);
+  }
   EXPECT_TRUE(vgpr_read(0));
 }
 
 TEST_F(Gfx1250RegisterCapacityTest, StorecntPressureDoesNotCompleteALoad) {
   vmem_load(/*vgpr=*/0);
-  for (int index = 0; index < kCapacity + 1; ++index)
+  for (int index = 0; index < kCapacity + 1; ++index) {
     vmem_store();
+  }
   EXPECT_TRUE(vgpr_read(0));
 }
 
 TEST_F(Gfx1250RegisterCapacityTest, ExecZeroLoadTakesALoadcntSlot) {
   vmem_load(/*vgpr=*/0);
-  for (int index = 0; index < kCapacity - 1; ++index)
+  for (int index = 0; index < kCapacity - 1; ++index) {
     vmem_load(/*vgpr=*/1);
+  }
   vmem_load(/*vgpr=*/2, /*exec=*/0);
   EXPECT_FALSE(vgpr_read(0));
 }
 
 TEST_F(Gfx1250RegisterCapacityTest, ExecZeroLoadBelowCapacityKeepsOldestLoadPending) {
   vmem_load(/*vgpr=*/0);
-  for (int index = 0; index < kCapacity - 2; ++index)
+  for (int index = 0; index < kCapacity - 2; ++index) {
     vmem_load(/*vgpr=*/1);
+  }
   vmem_load(/*vgpr=*/2, /*exec=*/0);
   EXPECT_TRUE(vgpr_read(0));
 }
 
 TEST_F(Gfx1250RegisterCapacityTest, ExecZeroLoadHoldsALoadcntSlot) {
   vmem_load(/*vgpr=*/0);
-  for (int index = 0; index < kCapacity - 2; ++index)
+  for (int index = 0; index < kCapacity - 2; ++index) {
     vmem_load(/*vgpr=*/1);
+  }
   vmem_load(/*vgpr=*/2, /*exec=*/0);
   vmem_load(/*vgpr=*/1);
   EXPECT_FALSE(vgpr_read(0));
@@ -381,32 +396,36 @@ TEST_F(Gfx1250RegisterCapacityTest, PartialLoadcntWaitCountsExecZeroLoad) {
 
 TEST_F(Gfx1250RegisterCapacityTest, FlatResolvedToGlobalAdvancesLoadcnt) {
   vmem_load(/*vgpr=*/0);
-  for (int index = 0; index < kCapacity - 1; ++index)
+  for (int index = 0; index < kCapacity - 1; ++index) {
     vmem_load(/*vgpr=*/1);
+  }
   flat_load(/*vgpr=*/2, FlatRoute::Global);
   EXPECT_FALSE(vgpr_read(0));
 }
 
 TEST_F(Gfx1250RegisterCapacityTest, FlatResolvedToLdsAdvancesLoadcnt) {
   vmem_load(/*vgpr=*/0);
-  for (int index = 0; index < kCapacity - 1; ++index)
+  for (int index = 0; index < kCapacity - 1; ++index) {
     vmem_load(/*vgpr=*/1);
+  }
   flat_load(/*vgpr=*/2, FlatRoute::Lds);
   EXPECT_FALSE(vgpr_read(0));
 }
 
 TEST_F(Gfx1250RegisterCapacityTest, FlatWithNoActiveLanesAdvancesLoadcnt) {
   vmem_load(/*vgpr=*/0);
-  for (int index = 0; index < kCapacity - 1; ++index)
+  for (int index = 0; index < kCapacity - 1; ++index) {
     vmem_load(/*vgpr=*/1);
+  }
   flat_load(/*vgpr=*/2, FlatRoute::NoActiveLanes);
   EXPECT_FALSE(vgpr_read(0));
 }
 
 TEST_F(Gfx1250RegisterCapacityTest, FlatWithNoActiveLanesHoldsALoadcntSlot) {
   vmem_load(/*vgpr=*/0);
-  for (int index = 0; index < kCapacity - 2; ++index)
+  for (int index = 0; index < kCapacity - 2; ++index) {
     vmem_load(/*vgpr=*/1);
+  }
   flat_load(/*vgpr=*/2, FlatRoute::NoActiveLanes);
   vmem_load(/*vgpr=*/1);
   EXPECT_FALSE(vgpr_read(0));
@@ -415,8 +434,9 @@ TEST_F(Gfx1250RegisterCapacityTest, FlatWithNoActiveLanesHoldsALoadcntSlot) {
 TEST_F(Gfx1250RegisterCapacityTest, CapacityCountsLdsFlatSlot) {
   vmem_load(/*vgpr=*/0);
   flat_load(/*vgpr=*/2, FlatRoute::Lds);
-  for (int index = 0; index < kCapacity - 2; ++index)
+  for (int index = 0; index < kCapacity - 2; ++index) {
     vmem_load(/*vgpr=*/1);
+  }
   vmem_load(/*vgpr=*/1);
   EXPECT_FALSE(vgpr_read(0));
 }
@@ -449,8 +469,9 @@ TEST_F(Gfx1250RegisterCapacityTest, LdsFlatResultIsReadyAfterDscntWait) {
 
 TEST_F(Gfx1250RegisterCapacityTest, MixedFlatAdvancesLoadcnt) {
   vmem_load(/*vgpr=*/0);
-  for (int index = 0; index < kCapacity - 1; ++index)
+  for (int index = 0; index < kCapacity - 1; ++index) {
     vmem_load(/*vgpr=*/1);
+  }
   flat_load(/*vgpr=*/2, FlatRoute::Mixed);
   EXPECT_FALSE(vgpr_read(0));
 }
@@ -470,32 +491,36 @@ TEST_F(Gfx1250RegisterCapacityTest, MixedFlatResultIsReadyAfterBothWaits) {
 
 TEST_F(Gfx1250RegisterCapacityTest, GlobalInvAdvancesLoadcnt) {
   vmem_load(/*vgpr=*/0);
-  for (int index = 0; index < kCapacity - 1; ++index)
+  for (int index = 0; index < kCapacity - 1; ++index) {
     vmem_load(/*vgpr=*/1);
+  }
   global_inv();
   EXPECT_FALSE(vgpr_read(0));
 }
 
 TEST_F(Gfx1250RegisterCapacityTest, GlobalInvWithExecZeroAdvancesLoadcnt) {
   vmem_load(/*vgpr=*/0);
-  for (int index = 0; index < kCapacity - 1; ++index)
+  for (int index = 0; index < kCapacity - 1; ++index) {
     vmem_load(/*vgpr=*/1);
+  }
   global_inv(/*exec=*/0);
   EXPECT_FALSE(vgpr_read(0));
 }
 
 TEST_F(Gfx1250RegisterCapacityTest, GlobalInvBelowCapacityKeepsOldestLoadPending) {
   vmem_load(/*vgpr=*/0);
-  for (int index = 0; index < kCapacity - 2; ++index)
+  for (int index = 0; index < kCapacity - 2; ++index) {
     vmem_load(/*vgpr=*/1);
+  }
   global_inv();
   EXPECT_TRUE(vgpr_read(0));
 }
 
 TEST_F(Gfx1250RegisterCapacityTest, GlobalInvHoldsALoadcntSlot) {
   vmem_load(/*vgpr=*/0);
-  for (int index = 0; index < kCapacity - 2; ++index)
+  for (int index = 0; index < kCapacity - 2; ++index) {
     vmem_load(/*vgpr=*/1);
+  }
   global_inv();
   vmem_load(/*vgpr=*/1);
   EXPECT_FALSE(vgpr_read(0));
@@ -510,16 +535,18 @@ TEST_F(Gfx1250RegisterCapacityTest, PartialLoadcntWaitCountsGlobalInv) {
 
 TEST_F(Gfx1250RegisterCapacityTest, BufferLoadFillsLoadcnt) {
   vmem_load(/*vgpr=*/0);
-  for (int index = 0; index < kCapacity - 1; ++index)
+  for (int index = 0; index < kCapacity - 1; ++index) {
     vmem_load(/*vgpr=*/1);
+  }
   buffer_load(/*vgpr=*/2, /*type=*/0);
   EXPECT_FALSE(vgpr_read(0));
 }
 
 TEST_F(Gfx1250RegisterCapacityTest, ExecZeroBufferLoadFillsLoadcnt) {
   vmem_load(/*vgpr=*/0);
-  for (int index = 0; index < kCapacity - 1; ++index)
+  for (int index = 0; index < kCapacity - 1; ++index) {
     vmem_load(/*vgpr=*/1);
+  }
   buffer_load(/*vgpr=*/2, /*type=*/0, /*exec=*/0);
   EXPECT_FALSE(vgpr_read(0));
 }
@@ -533,16 +560,18 @@ TEST_F(Gfx1250RegisterCapacityTest, PartialLoadcntWaitCountsExecZeroBufferLoad) 
 
 TEST_F(Gfx950RegisterCapacityTest, MessageAdvancesLgkmcnt) {
   load(/*lds=*/true, /*vgpr=*/0);
-  for (int index = 0; index < kLgkmcntCapacity - 1; ++index)
+  for (int index = 0; index < kLgkmcntCapacity - 1; ++index) {
     load(/*lds=*/true, /*vgpr=*/1);
+  }
   program.emit(std::array{0xBF900000u}); // s_sendmsg 0.
   EXPECT_FALSE(vgpr_read(0));
 }
 
 TEST_F(Gfx950RegisterCapacityTest, LoadAdvancesVmcnt) {
   load(/*lds=*/false, /*vgpr=*/0);
-  for (int index = 0; index < kVmcntCapacity - 1; ++index)
+  for (int index = 0; index < kVmcntCapacity - 1; ++index) {
     load(/*lds=*/false, /*vgpr=*/1);
+  }
   load(/*lds=*/false, /*vgpr=*/2);
   EXPECT_FALSE(vgpr_read(0));
 }
@@ -587,8 +616,8 @@ TEST(RegisterHazardPluginTest, Gfx950GlobalLoadCountsTowardDirectToLdsPartialWai
 
 TEST(RegisterHazardPluginTest, IssuerReportsExactFieldsAndWaitControls) {
   enum class Producer { Global, Lds, Sgpr, Ttmp };
-  for (const auto producer : {Producer::Global, Producer::Lds, Producer::Sgpr, Producer::Ttmp})
-    for (bool write : {false, true})
+  for (const auto producer : {Producer::Global, Producer::Lds, Producer::Sgpr, Producer::Ttmp}) {
+    for (bool write : {false, true}) {
       for (bool waited : {false, true}) {
         SCOPED_TRACE(std::format("producer={} write={} waited={}", static_cast<int>(producer),
                                  write, waited));
@@ -602,10 +631,11 @@ TEST(RegisterHazardPluginTest, IssuerReportsExactFieldsAndWaitControls) {
                 ? program.emit(cdna4::build_ds(cdna4::kDsReadB32Ds, {.addr = 0, .vdst = 4}))
                 : program.emit(cdna4::build_smem(cdna4::kSLoadDwordSmem,
                                                  {.sbase = 0, .sdata = scalar, .imm = 1}));
-        if (waited)
+        if (waited) {
           program.emit(cdna4::build_sopp(
               cdna4::kSWaitcntSopp,
               {.simm16 = static_cast<uint16_t>(producer == Producer::Global ? 0x0f70 : 0xc07f)}));
+        }
         const uint64_t consumer_pc =
             vector ? program.emit(cdna4::build_vop1(
                          cdna4::kVMovB32Vop1, {.src0 = static_cast<uint16_t>(write ? 128 : 260),
@@ -616,12 +646,14 @@ TEST(RegisterHazardPluginTest, IssuerReportsExactFieldsAndWaitControls) {
         program.end();
         DiagnosticHarness h;
         ASSERT_NO_FATAL_FAILURE(h.initialize());
-        if (producer == Producer::Ttmp)
+        if (producer == Producer::Ttmp) {
           h.probe->dispatch = [](std::span<Wavefront *> waves) {
             // The load must be permitted to write TTMP before it can create a dependency.
-            for (auto *wave : waves)
+            for (auto *wave : waves) {
               wave->set_in_trap_handler(true);
+            }
           };
+        }
         ASSERT_NO_FATAL_FAILURE(h.run(program.words));
         const auto output = reports(h.sink->str());
         ASSERT_EQ(output.size(), waited ? 0u : 1u) << h.sink->str();
@@ -649,6 +681,8 @@ TEST(RegisterHazardPluginTest, IssuerReportsExactFieldsAndWaitControls) {
         EXPECT_EQ(report.fields.at("bytes"), "0xf");
         EXPECT_EQ(report.fields.at("lanes"), vector ? "0x4" : "0xffffffffffffffff");
       }
+    }
+  }
 }
 
 TEST(RegisterHazardPluginTest, ReadModifyWriteAndLaterUseDoNotRetireTheProducer) {
@@ -657,8 +691,9 @@ TEST(RegisterHazardPluginTest, ReadModifyWriteAndLaterUseDoNotRetireTheProducer)
     program.setup();
     const auto producer = program.global_load();
     const auto rmw = program.vector_read(4);
-    if (waited)
+    if (waited) {
       program.emit(cdna4::build_sopp(cdna4::kSWaitcntSopp, {.simm16 = 0x0f70}));
+    }
     const auto later = program.vector_read();
     program.end();
     DiagnosticHarness h;
@@ -666,8 +701,9 @@ TEST(RegisterHazardPluginTest, ReadModifyWriteAndLaterUseDoNotRetireTheProducer)
     ASSERT_NO_FATAL_FAILURE(h.run(program.words));
     const auto output = reports(h.sink->str());
     ASSERT_EQ(output.size(), waited ? 2u : 3u) << h.sink->str();
-    for (const auto &report : output)
+    for (const auto &report : output) {
       EXPECT_EQ(report.fields.at("producer_pc"), std::format("{:#x}", producer));
+    }
     EXPECT_EQ(output[0].fields.at("consumer_pc"), std::format("{:#x}", rmw));
     EXPECT_EQ(output[1].fields.at("consumer_pc"), std::format("{:#x}", rmw));
     EXPECT_EQ(output[0].fields.at("access"), "read");
@@ -757,8 +793,9 @@ TEST(RegisterHazardPluginTest, SpecialRegisterResultsRequireTheirWait) {
     Program program;
     program.emit(
         cdna5::build_sop1(cdna5::kSSendmsgRtnB32Sop1, {.ssrc0 = 128, .sdst = kModernM0Selector}));
-    if (waited)
+    if (waited) {
       program.emit(cdna5::build_sopp(cdna5::kSWaitKmcntSopp, {.simm16 = 0}));
+    }
     program.emit(cdna5::build_sop1(cdna5::kSMovB32Sop1, {.ssrc0 = kModernM0Selector, .sdst = 8}));
     program.emit(cdna5::build_sopp(cdna5::kSEndpgmSopp));
     DiagnosticHarness h;
@@ -946,8 +983,9 @@ TEST(RegisterHazardPluginTest, DebuggerReadsDoNotReportOrRetirePendingLoads) {
     };
     bool inspected = false;
     h.probe->before = [&](uint64_t pc) {
-      if (pc != inspect)
+      if (pc != inspect) {
         return;
+      }
       ASSERT_NE(wave, nullptr);
       auto &state = wave->ensure_memory_wait_scoreboard();
       ASSERT_EQ(state.events().size(), 1u);

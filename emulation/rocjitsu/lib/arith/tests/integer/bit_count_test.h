@@ -22,7 +22,7 @@ void check_bit_count(Call call, BitCount operation) {
       [=]([[maybe_unused]] uint32_t a, [[maybe_unused]] uint32_t b, [[maybe_unused]] uint32_t c,
           [[maybe_unused]] uint32_t d, [[maybe_unused]] uint32_t mode,
           [[maybe_unused]] int lane) { return bit_count_reference(operation, a, b, lane); },
-      RJ_ARITH_ALU_CLAMP, false);
+      RJ_INTERNAL_ARITH_ALU_CLAMP, false);
 }
 
 } // namespace rocjitsu::arith::test

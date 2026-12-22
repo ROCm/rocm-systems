@@ -52,7 +52,24 @@ struct LdsRaceIntegrityIssue {
   bool operator==(const LdsRaceIntegrityIssue &) const = default;
 };
 
+struct PublicationOutcome {
+  uint32_t wave;
+  uint64_t site;
+  uint64_t address;
+  uint32_t old_value;
+  uint32_t new_value;
+  uint32_t preceding_sequence;
+  bool operator==(const PublicationOutcome &) const = default;
+};
+
 struct LdsRaceExecutionResult {
+  std::vector<PublicationOutcome> publication_outcomes = {};
+  std::vector<uint64_t> possible_token_stores = {};
+  bool publication_isolated = false;
+  bool publication_modifiers_closed = false;
+  bool publication_addend_proven = false;
+  bool publication_outcomes_usable = false;
+  PublicationRelease publication_release = PublicationRelease::Device;
   uint64_t serial = 0;
   EntryKey entry_key = 0;
   std::string entry = {};
@@ -66,6 +83,7 @@ struct LdsRaceExecutionResult {
   uint32_t lds_extent_bytes = 0;
   uint32_t addressable_cells = 0;
   uint32_t selected_addressable_cells = 0;
+  bool tensor_element_sampling = false;
   uint64_t valid_observations = 0;
   uint64_t rejected_records = 0;
   // Legacy access-loss total: dropped representatives plus occurrences that

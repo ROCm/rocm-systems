@@ -11,12 +11,13 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/instruction.h"
-#include "rocjitsu/vm/amdgpu/compute_unit.h"
-#include "rocjitsu/vm/amdgpu/indexed_ds_bounds.h"
-#include "rocjitsu/vm/amdgpu/lds.h"
-#include "rocjitsu/vm/amdgpu/mem_state.h"
-#include "rocjitsu/vm/amdgpu/register_access.h"
-#include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "rocjitsu/isa/instruction_snapshot.h"
+#include "rocjitsu/vm/amdgpu/cu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/cu/indexed_ds_bounds.h"
+#include "rocjitsu/vm/amdgpu/cu/lds.h"
+#include "rocjitsu/vm/amdgpu/cu/mem_state.h"
+#include "rocjitsu/vm/amdgpu/cu/register_access.h"
+#include "rocjitsu/vm/amdgpu/cu/wavefront.h"
 #include "util/log.h"
 #include "util/result.h"
 
@@ -26,6 +27,7 @@
 #include "rocjitsu/vm/plugins/memory_access_observation.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
+#include "rocjitsu/vm/plugins/race_detector/core/lds_flush.h"
 #include "rocjitsu/vm/plugins/race_detector/core/race_detector.h"
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
 #include "rocjitsu/vm/plugins/tensor_dma_issue_observation.h"
@@ -36,6 +38,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <functional>
 #include <ios>
@@ -105,6 +108,48 @@ const InstructionSnapshot *current_instruction(const RaceWavefrontState &state,
     return nullptr;
   }
   return &state.trace[state.trace.size() - 1];
+}
+
+/// The bytes of `ranges` that lie within the LDS allocation, for the LDS flush check.
+IntervalSet lds_range_bytes(const RaceDetector &detector, std::span<const LdsByteRange> ranges) {
+  IntervalSet bytes;
+  for (const LdsByteRange &range : ranges) {
+    const uint64_t n = detector.ldsBytesInRange(range.address, range.bytes, /*elementBytes=*/1);
+    if (n != 0) {
+      bytes.append(static_cast<int>(range.address), static_cast<int>(range.address + n));
+    }
+  }
+  bytes.finalize();
+  return bytes;
+}
+
+/// Match the OR in LLVM's LDS flush: lanes 0 to 5 OR zero into one dword in
+/// a single `ds_or_b32`. The wait is checked separately. We don't combine
+/// lanes across instructions, so six one-lane ORs or two three-lane ORs on
+/// the same dword can still lead to a MISSING_FLUSH report.
+bool is_lds_flush(const Instruction &inst, const amdgpu::VectorMemState &d,
+                  std::span<const uint32_t, 64> laneBytes, std::span<const uint64_t> addresses) {
+  constexpr uint32_t kLanes = 6;
+  if (inst.mnemonic() != "ds_or_b32" || d.wf_size < kLanes) {
+    return false;
+  }
+  const size_t stride = d.store_data.size() / d.wf_size;
+  if (stride < sizeof(uint32_t)) {
+    return false;
+  }
+  for (uint32_t lane = 0; lane < laneBytes.size(); ++lane) {
+    if ((laneBytes[lane] != 0) != (lane < kLanes)) {
+      return false;
+    }
+  }
+  for (uint32_t lane = 0; lane < kLanes; ++lane) {
+    uint32_t operand = 0;
+    std::memcpy(&operand, &d.store_data[lane * stride], sizeof(operand));
+    if (laneBytes[lane] != 4 || addresses[lane] != addresses[0] || operand != 0) {
+      return false;
+    }
+  }
+  return addresses[0] % 4 == 0;
 }
 
 void warn_cluster_peer_writes_ignored_once() {
@@ -214,7 +259,7 @@ void drain_wave_counters(WaveRaceState &state, rocjitsu::IsaFamily arch) {
 }
 
 std::optional<amdgpu::MemoryIssueInfo>
-routed_flat_issue_info(const amdgpu::MemoryAccessObservation &access,
+routed_flat_issue_info(const amdgpu::RoutedMemoryIssue &access,
                        const amdgpu::MemoryIssueInfo &decoded, const Instruction &inst,
                        bool issue_both) {
   if (access.decoded_space != amdgpu::DecodedMemorySpace::FLAT ||
@@ -449,11 +494,17 @@ util::FailureOr<std::string> formatRaceDescription(const RaceViolation &v,
     return diagnostic.emit() << "race report has an unsupported architecture";
   }
   const EventId event = v.conflictingEvent;
-  const bool conflicting_read =
-      v.conflictsWithSrc2Read || v.conflictsWithBarrierArrive || events.readsLds(event);
-  const char *hazard = !v.isWrite         ? "read-after-write (RAW)"
-                       : conflicting_read ? "write-after-read (WAR)"
-                                          : "write-after-write (WAW)";
+  const char *hazard = [&] {
+    switch (v.hazard) {
+    case LdsHazard::ReadAfterWrite:
+      return "read-after-write (RAW)";
+    case LdsHazard::WriteAfterRead:
+      return "write-after-read (WAR)";
+    case LdsHazard::WriteAfterWrite:
+      return "write-after-write (WAW)";
+    }
+    return "unknown hazard";
+  }();
   std::ostringstream oss;
   oss << "Race on LDS byte " << v.index;
   oss << " [workgroup (" << v.workgroupId.x << ", " << v.workgroupId.y << ", " << v.workgroupId.z
@@ -472,8 +523,9 @@ util::FailureOr<std::string> formatRaceDescription(const RaceViolation &v,
   } else {
     const util::FailureOr<std::string_view> event_text =
         event_description(events, event, diagnostic);
-    if (event_text.failed())
+    if (event_text.failed()) {
       return util::Result::failure();
+    }
     description = event_text.value();
   }
   const int owner = events.waveId(event).value;
@@ -522,6 +574,8 @@ RaceDetectorPlugin::RaceDetectorPlugin() : ExecutionPlugin("race") {}
 util::Result RaceDetectorPlugin::initialize(const char *config_json,
                                             util::DiagnosticEmitter diagnostic) {
   initialization_failed_ = false;
+  workgroup_trace_.reset();
+  trace_events_ = kDefaultTraceEvents;
   if (!config_json || !*config_json) {
     return util::Result::success();
   }
@@ -543,6 +597,54 @@ util::Result RaceDetectorPlugin::initialize(const char *config_json,
       return diagnostic.emit() << "Race plugin 'lds_waw' must be a boolean";
     }
     lds_waw_ = lds_waw.AsBool();
+  }
+  const flexbuffers::Reference lds_flush = root.AsMap()["lds_flush"];
+  if (!lds_flush.IsNull()) {
+    if (!lds_flush.IsBool()) {
+      initialization_failed_ = true;
+      return diagnostic.emit() << "Race plugin 'lds_flush' must be a boolean";
+    }
+    lds_flush_ = lds_flush.AsBool();
+  }
+  const auto trace = root.AsMap()["trace"];
+  if (!trace.IsNull()) {
+    const auto valid_id = [](flexbuffers::Reference id) {
+      return id.IsIntOrUint() && (!id.IsInt() || id.AsInt64() >= 0) &&
+             id.AsUInt64() <= std::numeric_limits<uint32_t>::max();
+    };
+    const auto dispatch = trace.AsMap()["dispatch"];
+    const auto workgroup = trace.AsMap()["workgroup"];
+    if (!trace.IsMap() || !valid_id(dispatch) || !valid_id(workgroup)) {
+      initialization_failed_ = true;
+      return diagnostic.emit()
+             << "Race plugin 'trace' requires unsigned 32-bit 'dispatch' and 'workgroup' IDs";
+    }
+    const auto event_config = trace.AsMap()["events"];
+    if (!event_config.IsNull()) {
+      if (!event_config.IsUntypedVector() || event_config.AsVector().size() == 0) {
+        initialization_failed_ = true;
+        return diagnostic.emit() << "Race plugin 'trace.events' must be a nonempty array";
+      }
+      constexpr std::pair<std::string_view, TraceEvent> options[] = {
+          {"lds", TraceLds},
+          {"wait", TraceWait},
+          {"barrier", TraceBarrier},
+          {"instruction", TraceInstruction}};
+      const auto events = event_config.AsVector();
+      trace_events_ = 0;
+      for (size_t i = 0; i < events.size(); ++i) {
+        const auto event = events[i];
+        const auto entry = std::ranges::find(options, event.AsString().str(),
+                                             &std::pair<std::string_view, TraceEvent>::first);
+        if (!event.IsString() || entry == std::end(options)) {
+          initialization_failed_ = true;
+          return diagnostic.emit()
+                 << "Race plugin trace event must be lds, wait, barrier, or instruction";
+        }
+        trace_events_ |= entry->second;
+      }
+    }
+    workgroup_trace_ = TraceWorkgroup{dispatch.AsUInt32(), workgroup.AsUInt32()};
   }
   const flexbuffers::Reference context = root.AsMap()["trace_context"];
   if (context.IsNull()) {
@@ -569,14 +671,18 @@ std::string RaceDetectorPlugin::getSummary() const {
   const char *banner = "\n========================================\n"
                        " ROCJITSU RACE DETECTION SUMMARY\n"
                        "========================================\n";
+  const std::string missing_flush =
+      lds_flush_checked_
+          ? "  " + std::to_string(missing_flush_reports_) + " missing LDS flush report(s)\n"
+          : std::string();
   if (reports_emitted_) {
     return std::string(banner) + "  " + std::to_string(reports_emitted_) +
            " race report(s) emitted; " + std::to_string(observations_suppressed_) +
-           " observation(s) suppressed by PC deduplication\n"
+           " observation(s) suppressed by PC deduplication\n" + missing_flush +
            "========================================\n";
   }
-  return std::string(banner) + "  No races detected.\n"
-                               "========================================\n";
+  return std::string(banner) + "  No races detected.\n" + missing_flush +
+         "========================================\n";
 }
 
 bool RaceDetectorPlugin::observes_hot_hooks_for_wavefront(const amdgpu::Wavefront *wf) const {
@@ -588,6 +694,7 @@ void RaceDetectorPlugin::onAmdgpuDispatchPacketProcessed(const KernelDispatchInf
   auto &reports = dispatch_reports_[info.dispatch_id];
   reports.kernel_name = info.kernelNameOrUnknown();
   reports.kernel_symbol = info.kernelSymbolOrUnknown();
+  reports.entry_pc = info.entry_pc;
   sink().write(std::format("[rocjitsu] Kernel dispatch: \"{}\" symbol=\"{}\"\n",
                            reports.kernel_name, reports.kernel_symbol));
 }
@@ -607,6 +714,21 @@ void RaceDetectorPlugin::writeReport(uint32_t dispatch, const DispatchReports &r
                            write ? "write" : "read", index, wave, lane, workgroup.x, workgroup.y,
                            workgroup.z, fields, details));
   ++reports_emitted_;
+}
+
+void RaceDetectorPlugin::writeLdsTrace(const amdgpu::Wavefront &wf, WaveId wave,
+                                       const Instruction &inst, std::string_view access,
+                                       const IntervalSet &intervals) {
+  if (intervals.empty()) {
+    return;
+  }
+  std::string ranges;
+  for (const auto &interval : intervals) {
+    append_trace_range(ranges, interval.start, interval.end);
+  }
+  sink().write(std::format("{} event=lds access={} ranges={} inst={}\n",
+                           trace_instruction(wf, wave.value, wf.pc), access, ranges,
+                           inst.disassemble()));
 }
 
 void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObservation &hazard,
@@ -652,16 +774,19 @@ void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObse
     // Do not recover historical bytes by reading the code mapping at a saved PC.
     const auto describe =
         [&](const std::optional<InstructionSnapshot> &instruction) -> util::FailureOr<std::string> {
-      if (!instruction)
+      if (!instruction) {
         return std::string("(encoding unavailable)");
+      }
       return disassemble(*instruction);
     };
     auto producer = describe(hazard.producer_instruction);
-    if (producer.failed())
+    if (producer.failed()) {
       return util::Result::failure();
+    }
     auto consumer = describe(hazard.consumer_instruction);
-    if (consumer.failed())
+    if (consumer.failed()) {
       return util::Result::failure();
+    }
     return std::format("  ==>  {:#x}  {}  ; <-- producer, wave {}\n"
                        "  ==>  {:#x}  {}  ; <-- consumer, wave {}\n",
                        hazard.producer_pc, producer.value(), wave, hazard.consumer_pc,
@@ -724,14 +849,16 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
                                                      std::span<amdgpu::Wavefront *> wavefronts) {
   util::StringDiagnostic diagnostic;
   if (RaceDetector::validate_wave_count(wavefronts.size(), diagnostic.emitter()).failed()) {
-    for (amdgpu::Wavefront *wavefront : wavefronts)
+    for (amdgpu::Wavefront *wavefront : wavefronts) {
       report_plugin_failure(*wavefront, "race detector workgroup exceeds wave capacity");
+    }
     std::lock_guard<std::mutex> lock(report_mutex_);
     sink().write(diagnostic.message());
     return;
   }
-  if (wavefronts.empty())
+  if (wavefronts.empty()) {
     return;
+  }
   uint32_t num_waves = static_cast<uint32_t>(wavefronts.size());
 
   auto handler = [this, wf_ptrs = std::vector(wavefronts.begin(), wavefronts.end()),
@@ -811,6 +938,10 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
       static_cast<int>(num_waves), Dim3d(static_cast<int>(wg_id)), std::move(handler),
       counterCapacitiesForArch(wavefronts.front()->cu().arch()),
       wavefronts.front()->lds().size_bytes(), lds_waw_);
+  if (lds_flush_ && wavefronts.front()->cu().arch() == rocjitsu::IsaFamily::Cdna5) {
+    detector->enableLdsFlush();
+    lds_flush_checked_ = true;
+  }
 
   for (uint32_t w = 0; w < num_waves; ++w) {
     auto state = std::make_unique<RaceWavefrontState>();
@@ -841,7 +972,14 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessCancelled(const Instruction &inst,
                                                        amdgpu::Wavefront &wf) {
   if (wf.has_plugin_state(slot_index())) {
     auto *state = get_state(wf);
-    state->mixed_lds.reset();
+    // Cancelling an issue other than the pending mixed FLAT access leaves that
+    // access pending.
+    if (state->mixed_lds && state->mixed_lds->instruction == &inst) {
+      state->mixed_lds.reset();
+    } else if (state->mixed_lds && state->mixed_lds->flush_after_instruction == &inst) {
+      state->mixed_lds->flush_after = EventId{};
+      state->mixed_lds->flush_after_instruction = nullptr;
+    }
     state->race_state->cancelRoutedIssue(inst);
   }
 }
@@ -880,13 +1018,18 @@ void RaceDetectorPlugin::onAmdgpuMixedFlatLdsAccess(const Instruction &, amdgpu:
   if (pending.acquires_barrier_cells) {
     detector.acquireBarrierCells(wave, pending.intervals);
   }
+  // A flush issued after the access (flush_after), as LLVM places it, covers
+  // the write.
+  if (auto *tracker = detector.ldsFlush(); tracker && pending.flush_writer) {
+    tracker->recordLateWrite(wave, pending.event, pending.intervals, *pending.flush_writer,
+                             pending.flush_after);
+  }
   detector.attachLdsIntervals(pending.event, std::move(pending.intervals));
   s->mixed_lds.reset();
 }
 
-void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessObservation &access,
-                                                    const Instruction &inst,
-                                                    amdgpu::Wavefront &wf) {
+void RaceDetectorPlugin::onAmdgpuRoutedMemoryIssue(const amdgpu::RoutedMemoryIssue &access,
+                                                   const Instruction &inst, amdgpu::Wavefront &wf) {
   auto *s = get_state(wf);
   assert(s && s->race_state);
   auto *rs = s->race_state.get();
@@ -916,24 +1059,24 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
   const bool issue_both = amdgpu::flat_issues_both_counter_domains(arch, wf.exec());
   auto routed = routed_flat_issue_info(access, *decoded, inst, issue_both);
   const uint64_t shared_lanes = access.flat_local_lane_mask | access.flat_dds_lane_mask;
-  const bool split_flat = routed && issue_both && (access.is_load || shared_lanes != 0) &&
-                          !inst.data_as<amdgpu::VectorMemState>()->lds_dst;
+  const auto *flat_state = routed ? inst.data_as<amdgpu::VectorMemState>() : nullptr;
+  const bool split_flat = flat_state && issue_both && (flat_state->is_load || shared_lanes != 0) &&
+                          !flat_state->lds_dst;
   const bool gfx10 = arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
   if (split_flat) {
-    const auto &state = *inst.data_as<amdgpu::VectorMemState>();
+    const auto &state = *flat_state;
     // Only the LDS pipeline carries LDS bytes, but both pipelines occupy a counter position.
     const auto vmem = decoded->for_flat_memory_domains(true, false);
     register_counter_slot(*rs, instruction, vmem.counter_obligations(),
-                          memoryOrderForObligations(vmem.counter_obligations()), access.is_load);
+                          memoryOrderForObligations(vmem.counter_obligations()), state.is_load);
     routed = decoded->for_flat_memory_domains(false, true);
     if (!(state.exec_mask & shared_lanes)) {
       const auto obligations = routed->counter_obligations();
-      const auto type =
-          access.is_load ? MemoryEventType::LDS_TO_VGPR : MemoryEventType::VGPR_TO_LDS;
+      const auto type = state.is_load ? MemoryEventType::LDS_TO_VGPR : MemoryEventType::VGPR_TO_LDS;
       rs->registerEvent(instruction, type, obligations, memoryOrderForObligations(obligations));
       return;
     }
-  } else if (routed && issue_both && !access.is_load && access.active_lane_mask) {
+  } else if (flat_state && issue_both && !flat_state->is_load && flat_state->exec_mask) {
     // A VMEM-only store leaves the LDS slot without a memory dependency.
     routed = decoded->for_flat_memory_domains(true, false);
   }
@@ -1054,7 +1197,7 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
         (d.ds_src2 || arch == rocjitsu::IsaFamily::Cdna3) ? d.lane_mask : execMask;
     // LDS byte checks follow requesting lanes. Register dependencies can cover more lanes.
     // A parameter load writes all four quad lanes while only three lanes read LDS.
-    if (access.decoded_space == amdgpu::DecodedMemorySpace::LOCAL && access.wavefront_size) {
+    if (access.decoded_space == amdgpu::DecodedMemorySpace::LOCAL) {
       activeLdsLanes = access.request_lane_mask;
     }
     const uint64_t ldsMask =
@@ -1089,7 +1232,6 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     const uint32_t perLaneBytes = d.num_elems * d.elem_size;
     const uint32_t elementBytes = d.atomic_op == amdgpu::AtomicOp::NONE ? granule : perLaneBytes;
     const auto allocation = access.lds_allocation;
-    const auto end = allocation ? std::optional{allocation->end} : access.flat_local_allocation_end;
 
     const auto bounds =
         amdgpu::indexed_ds_access_bounds(d, wf.cu().arch(), wf.lds_base(), wf.lds_size());
@@ -1100,12 +1242,8 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     };
     const bool secondAccess = d.has_second_ds_address(wf.cu().arch(), ldsMask);
     IntervalSet src2Reads;
-    auto secondAddresses = access.secondary_addresses;
-    // A caller with an unknown route may supply only the instruction state.
-    if (d.ds_src2 || (access.route == amdgpu::MemoryRoute::UNKNOWN && secondAccess)) {
-      secondAddresses = d.ds2_per_lane_addr;
-    }
-    const std::array<std::span<const uint64_t>, 2> addressSets{d.per_lane_addr, secondAddresses};
+    const std::array<std::span<const uint64_t>, 2> addressSets{d.per_lane_addr,
+                                                               d.ds2_per_lane_addr};
     const size_t numAddressSets = secondAccess || d.ds_src2 ? 2 : 1;
     // Retain each address set's own in-bounds lanes and bytes within the LDS allocation.
     std::array<std::array<uint32_t, 64>, 2> laneBytes{};
@@ -1125,8 +1263,6 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
         auto bytes = detector->ldsBytesInRange(address, perLaneBytes, elementBytes);
         if (allocation) {
           bytes = allocation->retained_bytes(address, bytes, elementBytes);
-        } else if (end) {
-          bytes = amdgpu::whole_element_bytes_in_range(address, bytes, elementBytes, *end);
         }
         if (bytes == 0) {
           continue;
@@ -1149,12 +1285,21 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       }
     }
     intervals.finalize();
+    if (traces(wf, TraceLds)) {
+      const auto direction = ldsAccess.read_modify_write ? "read_write"
+                             : d.is_load                 ? "read"
+                                                         : "write";
+      writeLdsTrace(wf, waveId, inst, direction, intervals);
+      src2Reads.finalize();
+      writeLdsTrace(wf, waveId, inst, "read", src2Reads);
+    }
     // The global pipeline validates translations before touching mixed FLAT's LDS lanes.
     // Keep the counter positions at issue, and attach the LDS bytes at access.
     const bool defer_lds =
         mixedFlat && d.routed_issue_info && !intervals.empty() && !obligations.empty();
     if (defer_lds) {
       auto &pending = s->mixed_lds.emplace(RaceWavefrontState::MixedLdsAccess{});
+      pending.instruction = &inst;
       pending.order = ldsOrder;
       pending.reads = d.is_load || ldsAccess.read_modify_write;
       pending.writes = !d.is_load || ldsAccess.read_modify_write;
@@ -1227,6 +1372,24 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
     const auto event =
         rs->registerEventWithIntervals(instruction, type, std::move(intervals), obligations,
                                        memoryOrder, ldsAccess, defer_lds || d.ds_src2);
+    if (auto *tracker = detector->ldsFlush();
+        tracker && event.isValid() && !ldsAccess.barrier_arrive &&
+        (!d.is_load || d.atomic_op != amdgpu::AtomicOp::NONE)) {
+      if (defer_lds) {
+        // A mixed FLAT access writes its LDS lanes after its global lanes
+        // complete, if its issue is not cancelled, possibly after a later flush
+        // issues; onAmdgpuMixedFlatLdsAccess() records the write.
+        s->mixed_lds->flush_writer = instruction;
+      } else if (numAddressSets == 1 && is_lds_flush(inst, d, laneBytes[0], addressSets[0])) {
+        tracker->recordFlush(waveId, event);
+        if (s->mixed_lds && s->mixed_lds->flush_writer && !s->mixed_lds->flush_after.isValid()) {
+          s->mixed_lds->flush_after = event;
+          s->mixed_lds->flush_after_instruction = &inst;
+        }
+      } else {
+        tracker->recordWrite(waveId, event, detector->events().ldsIntervals(event), instruction);
+      }
+    }
     if (event.isValid() && d.ds_src2) {
       src2Reads.finalize();
       detector->attachSrc2Source(event, std::move(src2Reads));
@@ -1243,6 +1406,7 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
 
   if (inst.data()->tag() == amdgpu::GLOBAL_MEM) {
     auto &d = *inst.data_as<amdgpu::VectorMemState>();
+    const bool trace = traces(wf, TraceLds);
     if (d.lds_dst) {
       uint32_t perLaneBytes = d.buffer_components
                                   ? 4u * d.destination_vgpr_count()
@@ -1271,6 +1435,7 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
         }
       }
       uint32_t ldsAddrs[64];
+      IntervalSet trace_ranges;
       const uint64_t validLaneMask = amdgpu::lds_destination_write_mask(d, wf.cu().arch());
       for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
         ldsAddrs[lane] =
@@ -1285,12 +1450,19 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
         }
         const auto bytes = detector->ldsBytesInRange(ldsAddrs[lane], perLaneBytes, perLaneBytes);
         if (bytes != 0) {
+          if (trace) {
+            trace_ranges.append(ldsAddrs[lane], ldsAddrs[lane] + bytes);
+          }
           // An async barrier arrival, tracked as a read of its cell, stays in
           // order with the same wave's async loads to LDS (CDNA5 ISA 11.2.2).
           detector->validateWriteAfterRead(static_cast<int>(ldsAddrs[lane]), waveId,
                                            static_cast<int>(lane), static_cast<int>(bytes),
                                            memoryOrder);
         }
+      }
+      if (trace) {
+        trace_ranges.finalize();
+        writeLdsTrace(wf, waveId, inst, "write", trace_ranges);
       }
       if (lds_waw_) {
         // Two async loads can write LDS out of order even though they decrement
@@ -1308,6 +1480,21 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
                                               ldsWriteOrder);
           }
         }
+      }
+      if (lds_waw_ && detector->ldsFlush()) {
+        IntervalSet flush_bytes;
+        for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
+          const auto bytes =
+              validLaneMask & (1ULL << lane)
+                  ? detector->ldsBytesInRange(ldsAddrs[lane], perLaneBytes, perLaneBytes)
+                  : 0;
+          if (bytes != 0) {
+            flush_bytes.append(static_cast<int>(ldsAddrs[lane]),
+                               static_cast<int>(ldsAddrs[lane] + bytes));
+          }
+        }
+        flush_bytes.finalize();
+        check_lds_flush(wf, instruction, flush_bytes);
       }
       if (obligations.empty()) {
         return;
@@ -1327,6 +1514,7 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       // byte granularity.
       std::vector<LdsByteRange> ranges;
       ranges.reserve(wf.wf_size());
+      IntervalSet trace_ranges;
       for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
         const uint32_t address = d.per_lane_lds_addr[lane];
         const uint32_t laneBytes = d.per_lane_lds_src_bytes[lane];
@@ -1337,9 +1525,19 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
         ranges.push_back({.address = address, .bytes = laneBytes});
         const auto bytes = detector->ldsBytesInRange(address, laneBytes, /*elementBytes=*/1);
         if (bytes != 0) {
+          if (trace) {
+            trace_ranges.append(address, address + bytes);
+          }
           detector->validateRead(static_cast<int>(address), waveId, static_cast<int>(lane),
                                  static_cast<int>(bytes), MemoryOrderClass::UNORDERED);
         }
+      }
+      if (trace) {
+        trace_ranges.finalize();
+        writeLdsTrace(wf, waveId, inst, "read", trace_ranges);
+      }
+      if (detector->ldsFlush()) {
+        check_lds_flush(wf, instruction, lds_range_bytes(*detector, ranges));
       }
       if (obligations.empty()) {
         return;
@@ -1348,27 +1546,43 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       // when no lane reads LDS.
       rs->registerLdsRangeEvent(instruction, MemoryEventType::LDS_TO_GLOBAL, ranges, obligations,
                                 memoryOrder);
-    } else if (!access.lds_source_addresses.empty()) {
+    } else if (!d.is_load && d.lds_per_lane_addr) {
       // The global request owns both counter obligations. Its LDS reads
       // participate in races even though the payload never uses a VGPR.
       const uint32_t bytes = d.num_elems * d.elem_size;
       uint64_t sourceLanes = 0;
+      IntervalSet trace_ranges;
       for (uint64_t lanes = access.request_lane_mask; lanes; lanes &= lanes - 1) {
         const unsigned lane = std::countr_zero(lanes);
-        const uint32_t address = access.lds_source_addresses[lane];
+        const uint32_t address = d.per_lane_lds_addr[lane];
         if (detector->ldsBytesInRange(address, bytes, bytes) != bytes ||
             (access.lds_allocation &&
              access.lds_allocation->retained_bytes(address, bytes, bytes) != bytes)) {
           continue;
         }
         sourceLanes |= uint64_t{1} << lane;
+        if (trace) {
+          trace_ranges.append(address, address + bytes);
+        }
         detector->validateRead(static_cast<int>(address), waveId, static_cast<int>(lane),
                                static_cast<int>(bytes), MemoryOrderClass::UNORDERED);
       }
+      if (trace) {
+        trace_ranges.finalize();
+        writeLdsTrace(wf, waveId, inst, "read", trace_ranges);
+      }
+      if (detector->ldsFlush()) {
+        std::vector<LdsByteRange> sources;
+        for (uint64_t lanes = sourceLanes; lanes; lanes &= lanes - 1) {
+          sources.push_back(
+              {.address = d.per_lane_lds_addr[std::countr_zero(lanes)], .bytes = bytes});
+        }
+        check_lds_flush(wf, instruction, lds_range_bytes(*detector, sources));
+      }
       if (!obligations.empty()) {
         rs->registerLdsEvent(instruction, MemoryEventType::LDS_TO_GLOBAL, d.exec_mask, wf.wf_size(),
-                             access.lds_source_addresses, bytes, obligations, memoryOrder,
-                             sourceLanes, bytes);
+                             std::span(d.per_lane_lds_addr).first(wf.wf_size()), bytes, obligations,
+                             memoryOrder, sourceLanes, bytes);
       }
     } else {
       register_counter_slot(*rs, instruction, obligations, memoryOrder, d.is_load);
@@ -1385,12 +1599,18 @@ void RaceDetectorPlugin::onAmdgpuLdsDirectRead(const amdgpu::Wavefront &wf, uint
                                                uint32_t bytes, uint32_t lane) {
   auto *s = get_state(wf);
   assert(s && s->race_state);
+  wf.request_plugin_after_execute();
   // A broadcast can materialize once per lane. Keep one observation per range
   // and retain distinct interpolation coefficients from the same instruction.
   if (std::ranges::none_of(s->lds_operand_reads, [&](const auto &read) {
         return read.address == address && read.bytes == bytes;
       })) {
     s->lds_operand_reads.push_back({address, bytes, lane});
+    if (traces(wf, TraceLds)) {
+      sink().write(std::format("{} event=lds access=read ranges=[{},{}) lane={}\n",
+                               trace_instruction(wf, s->race_state->getWaveId().value, wf.pc),
+                               address, uint64_t{address} + bytes, lane));
+    }
   }
 }
 
@@ -1400,7 +1620,7 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
   assert(s && s->race_state);
   s->tensor_transfer = {};
   // The hook fires in the tensor instruction's own step, before the transfer's
-  // global requests and LDS writes, as onAmdgpuMemoryAccessRouted() does for
+  // global requests and LDS writes, as onAmdgpuRoutedMemoryIssue() does for
   // other memory instructions.
   const InstructionSnapshot *current = current_instruction(*s, wf);
   if (!current) {
@@ -1450,6 +1670,20 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
       detector->validateRead(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
     }
   }
+  if (traces(wf, TraceLds)) {
+    std::string lds_ranges;
+    for (const auto &range : ranges) {
+      append_trace_range(lds_ranges, range.address, uint64_t{range.address} + range.bytes);
+    }
+    util::StringDiagnostic diagnostic;
+    const auto disassembly =
+        wf.disassemble_instruction(instruction.encoding(), instruction.pc(), diagnostic.emitter());
+    sink().write(std::format("{} event=lds access={} ranges={} inst={}\n",
+                             trace_instruction(wf, waveId.value, instruction.pc()),
+                             issue.is_load ? "write" : "read",
+                             lds_ranges.empty() ? "[]" : lds_ranges,
+                             disassembly.succeeded() ? disassembly.value() : "<unavailable>"));
+  }
   if (issue.is_load && lds_waw_) {
     for (const auto &range : ranges) {
       detector->validateWriteAfterWrite(static_cast<int>(range.address), waveId, -1,
@@ -1469,6 +1703,68 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
   s->tensor_transfer = rs->registerLdsRangeEvent(
       instruction, issue.is_load ? MemoryEventType::GLOBAL_TO_LDS : MemoryEventType::LDS_TO_GLOBAL,
       ranges, obligations, memoryOrder);
+  if (detector->ldsFlush() && (!issue.is_load || lds_waw_) && s->tensor_transfer.isValid()) {
+    check_lds_flush(wf, instruction, detector->events().ldsIntervals(s->tensor_transfer));
+  }
+}
+
+void RaceDetectorPlugin::check_lds_flush(const amdgpu::Wavefront &wf,
+                                         const InstructionSnapshot &instruction,
+                                         const IntervalSet &bytes) {
+  auto *s = get_state(wf);
+  if (!s || !s->race_state) {
+    return;
+  }
+  auto *rs = s->race_state.get();
+  LdsFlushTracker *tracker = rs->getDetector()->ldsFlush();
+  if (!tracker) {
+    return;
+  }
+  const WaveId waveId = rs->getWaveId();
+  const uint32_t dispatch_id = wf.dispatch_id();
+  for (const LdsFlushTracker::Finding &finding : tracker->checkCopy(waveId, bytes)) {
+    const uint64_t writer_pc = finding.writer.pc();
+    std::string kernel_name;
+    std::string kernel_symbol;
+    uint64_t entry_pc = 0;
+    {
+      std::lock_guard<std::mutex> lock(report_mutex_);
+      DispatchReports &reports = dispatch_reports_[dispatch_id];
+      if (!reports.missing_flush_sites.emplace(instruction.pc(), writer_pc).second) {
+        continue;
+      }
+      ++missing_flush_reports_;
+      kernel_name = reports.kernel_name;
+      kernel_symbol = reports.kernel_symbol;
+      entry_pc = reports.entry_pc;
+    }
+    const MarkedInstruction writer{finding.writer, finding.writerWave.value, -1};
+    util::StringDiagnostic diagnostic;
+    const util::FailureOr<std::string> trace = formatTrace(
+        s->trace,
+        [&wf, &diagnostic](const InstructionSnapshot &traced) {
+          return wf.disassemble_instruction(traced.encoding(), traced.pc(), diagnostic.emitter());
+        },
+        writer, MarkedInstruction{instruction, waveId.value, -1}, trace_context_);
+    // Format an address as an offset from the kernel's entry, like the
+    // <kernel+offset> labels in llvm-objdump's disassembly.
+    const auto offset = [&](uint64_t pc) {
+      return entry_pc != 0 && pc >= entry_pc ? std::format("{:#x}", pc - entry_pc)
+                                             : std::string("unknown");
+    };
+    std::string text = std::format(
+        "MISSING_FLUSH kernel={} symbol={} dispatch={} wg={} wave={} pc=0x{:x} offset={} "
+        "writer_wave={} writer_pc=0x{:x} writer_offset={} bytes=[{},{})\n"
+        "  This tensor or asynchronous copy accesses LDS bytes stored by an earlier write, and no "
+        "LDS flush is ordered between the write and the copy.\n",
+        kernel_name, kernel_symbol, dispatch_id, wf.wg_id(), waveId.value, instruction.pc(),
+        offset(instruction.pc()), finding.writerWave.value, writer_pc, offset(writer_pc),
+        finding.bytes.start, finding.bytes.end);
+    text += trace.failed() ? "  (trace unavailable)\n" : trace.value();
+    text += "END_MISSING_FLUSH\n";
+    std::lock_guard<std::mutex> lock(report_mutex_);
+    sink().write(text);
+  }
 }
 
 void RaceDetectorPlugin::onAmdgpuLdsBarrierArrived(
@@ -1493,16 +1789,16 @@ void RaceDetectorPlugin::onAmdgpuLdsBarrierArrived(
   if (arrival.old_state == arrival.new_state) {
     return;
   }
-  const auto kind = [&] {
+  const auto [kind, source_name] = [&] {
     switch (arrival.source) {
     case Source::DsAtomic:
-      return BarrierCellArrival::Ds;
+      return std::pair{BarrierCellArrival::Ds, "ds_atomic"};
     case Source::AsyncDsAtomic:
-      return BarrierCellArrival::Async;
+      return std::pair{BarrierCellArrival::Async, "async_ds_atomic"};
     case Source::TensorDma:
-      return BarrierCellArrival::Tensor;
+      break;
     }
-    return BarrierCellArrival::Tensor;
+    return std::pair{BarrierCellArrival::Tensor, "tensor_dma"};
   }();
   // The DS arrives were checked as LDS atomics when they issued. A tensor
   // transfer's arrival is checked here, against non-atomic writes of the cell:
@@ -1522,6 +1818,12 @@ void RaceDetectorPlugin::onAmdgpuLdsBarrierArrived(
     }
   }
   detector->barrierCellArrived(waveId, arrival.cell_address, kind, arrival.phase_completed);
+  if (traces(wf, TraceBarrier)) {
+    sink().write(
+        std::format("{} event=barrier_arrive source={} ranges=[{},{}) phase_completed={}\n",
+                    trace_wave(wf, waveId.value), source_name, arrival.cell_address,
+                    arrival.cell_address + kBarrierCellBytes, arrival.phase_completed));
+  }
 }
 
 void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Instruction &inst,
@@ -1534,6 +1836,21 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
   assert(s && s->race_state);
   s->race_state->finishRoutedIssue();
   s->trace.push(instruction.value());
+  if (traces(wf)) {
+    const char *event = nullptr;
+    if ((trace_events_ & TraceWait) && (inst.is_waitcnt() || inst.has_embedded_memory_wait())) {
+      event = "wait";
+    } else if ((trace_events_ & TraceBarrier) && is_barrier_for_trace(inst)) {
+      event = "barrier";
+    } else if (trace_events_ & TraceInstruction) {
+      event = "instruction";
+    }
+    if (event) {
+      sink().write(std::format("{} event={} inst={}\n",
+                               trace_instruction(wf, s->race_state->getWaveId().value, pc), event,
+                               inst.disassemble()));
+    }
+  }
   if (inst.has_embedded_memory_wait() && !inst.is_waitcnt()) {
     const auto fields =
         waitcheck_detail::WaitcheckTarget::embedded_wait_fields(inst, wf.cu().arch());
@@ -1560,6 +1877,7 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
       return;
     }
     s->image_query_counter = counter;
+    wf.request_plugin_after_execute();
   }
   // Fixed-domain FLAT reserves both slots before reading its address.
   // Other FLAT requests reserve their slots at routing.
@@ -1624,7 +1942,7 @@ void RaceDetectorPlugin::onAmdgpuAfterExecuteInstruction(uint64_t /*pc*/, const 
   auto *s = get_state(wf);
   assert(s && s->race_state);
   // S_TRAP reaches after-execute only after the CU enters the configured handler.
-  if (inst.mnemonic() == "s_trap" && wf.in_trap_handler()) {
+  if (wf.in_trap_handler() && ((inst.flags() & SOFTWARE_TRAP) || inst.mnemonic() == "s_trap")) {
     drain_wave_counters(*s->race_state, wf.cu().arch());
     return;
   }
@@ -1703,6 +2021,20 @@ void RaceDetectorPlugin::onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf,
     return;
   }
   race->getDetector()->barrierSignaled(race->getWaveId(), roundId(round));
+  if (traces(wf, TraceBarrier)) {
+    sink().write(std::format("{} event=barrier_signal bit={} id={} generation={}\n",
+                             trace_wave(wf, race->getWaveId().value), round.completion_bit,
+                             round.named_id, round.generation));
+  }
+}
+
+void RaceDetectorPlugin::onAmdgpuBarrierStateRead(const amdgpu::Wavefront &wf,
+                                                  const BarrierRound &round) {
+  WaveRaceState *race = tracked_race_state(wf);
+  if (!race) {
+    return;
+  }
+  race->getDetector()->barrierStateRead(race->getWaveId(), roundId(round));
 }
 
 void RaceDetectorPlugin::onAmdgpuBarrierRoundCompleted(std::span<amdgpu::Wavefront *> notified,
@@ -1772,6 +2104,11 @@ void RaceDetectorPlugin::onAmdgpuBarrierWaitPassed(const amdgpu::Wavefront &wf,
     return;
   }
   race->getDetector()->barrierWaitPassed(race->getWaveId(), roundId(round));
+  if (traces(wf, TraceBarrier)) {
+    sink().write(std::format("{} event=barrier_pass bit={} id={} generation={}\n",
+                             trace_wave(wf, race->getWaveId().value), round.completion_bit,
+                             round.named_id, round.generation));
+  }
 }
 
 } // namespace rocjitsu::plugins::race_detector

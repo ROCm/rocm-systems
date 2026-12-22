@@ -122,8 +122,9 @@ void mfma_avx512vnni_impl(uint64_t controls, uint32_t *const *d, const uint32_t 
     plain_scales = mfma_extract_e8m0_scales(controls, scale_a, scale_b, ea, eb, extra_shift);
   }
   const uint32_t abs_mask =
-      (Scaled && (controls & RJ_ARITH_MFMA_SCALE_ABS_C)) ? 0x7fffffffU : 0xffffffffU;
-  const uint32_t neg_mask = (Scaled && (controls & RJ_ARITH_MFMA_SCALE_NEG_C)) ? 0x80000000U : 0U;
+      (Scaled && (controls & RJ_INTERNAL_ARITH_MFMA_SCALE_ABS_C)) ? 0x7fffffffU : 0xffffffffU;
+  const uint32_t neg_mask =
+      (Scaled && (controls & RJ_INTERNAL_ARITH_MFMA_SCALE_NEG_C)) ? 0x80000000U : 0U;
 
   // Stage all blocks' encoded integer quads before any D writes (arbitrary aliasing safe).
   alignas(64) uint32_t left[blocks][8][M], right[blocks][8][M];
@@ -297,19 +298,21 @@ bool mfma_avx512vnni_dispatch(uint64_t controls, uint32_t *const *d, const uint3
                               const uint32_t *scale_a, const uint32_t *scale_b,
                               bool clamp_overflow) {
   const uint64_t fa = controls & 7;
-  const uint64_t fb = (controls >> RJ_ARITH_MATRIX_FORMAT_B_SHIFT) & 7;
-  const bool a_ok = (fa == RJ_ARITH_MATRIX_FORMAT_FP4 || fa == RJ_ARITH_MATRIX_FORMAT_FP6);
-  const bool b_ok = (fb == RJ_ARITH_MATRIX_FORMAT_FP4 || fb == RJ_ARITH_MATRIX_FORMAT_FP6);
+  const uint64_t fb = (controls >> RJ_INTERNAL_ARITH_MATRIX_FORMAT_B_SHIFT) & 7;
+  const bool a_ok =
+      (fa == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4 || fa == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6);
+  const bool b_ok =
+      (fb == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4 || fb == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP6);
   if (!a_ok || !b_ok) {
     return false;
   }
-  if (fa == RJ_ARITH_MATRIX_FORMAT_FP4 && fb == RJ_ARITH_MATRIX_FORMAT_FP4) {
+  if (fa == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4 && fb == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4) {
     mfma_avx512vnni_impl<M, K, false, false, Scaled>(controls, d, a, b, c, scale_a, scale_b,
                                                      clamp_overflow);
-  } else if (fa == RJ_ARITH_MATRIX_FORMAT_FP4) {
+  } else if (fa == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4) {
     mfma_avx512vnni_impl<M, K, false, true, Scaled>(controls, d, a, b, c, scale_a, scale_b,
                                                     clamp_overflow);
-  } else if (fb == RJ_ARITH_MATRIX_FORMAT_FP4) {
+  } else if (fb == RJ_INTERNAL_ARITH_MATRIX_FORMAT_FP4) {
     mfma_avx512vnni_impl<M, K, true, false, Scaled>(controls, d, a, b, c, scale_a, scale_b,
                                                     clamp_overflow);
   } else {

@@ -159,7 +159,18 @@ DANGEROUS_BASE_FUNCTIONS = {
         "write_log_locked",
         "armed",
     },
-    "test": {"run_fake", "with_armed_fake"},
+    "test": {
+        "run_fake",
+        "with_armed_fake",
+        # These tests remove their RDC_FAKE_LOG files themselves.
+        "Counters_ACounterThatFailsToStartIsReleased_Test::TestBody",
+        "Counters_ACounterThatStartsWithoutTheCapabilityDropIsReleased_Test::TestBody",
+        "Counters_ACounterThatFailsToStopIsReleased_Test::TestBody",
+        "Counters_AnUnwatchReportsTheStopBeforeTheDestroy_Test::TestBody",
+        "FieldStatus_TheBulkFetchReadsAGpusPcieCountsFromOneMetricsRead_Test::TestBody",
+        "FieldStatus_AGpuAloneOnItsSocketAsksWhetherItIsSplitOncePerGpuTable_Test::TestBody",
+        "FieldStatus_AFailedReadOfWhetherAGpuIsSplitIsMadeAgain_Test::TestBody",
+    },
     "fetcher": set(),
 }
 
