@@ -61,9 +61,6 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Resolved Issues
 
-- **`rdc_device_topology_get()` with a partition instance index, such as `g0.0`, reports the GPU's own entry as unknown**, as it does with a GPU index.
-  - It reported a link from the GPU to itself, with weight 0, 0 hops and peer-to-peer access.
-
 - **A clock limit that a GPU rejects no longer makes the later limits of the other clock on that GPU fail**.
   - When the group already had a clock limit, a later `rdc_config_set()` of the other clock's limit on that GPU returned `RDC_ST_UNKNOWN_ERROR` until a valid limit of the rejected clock or `rdc_config_clear()` replaced the rejected value.
 
@@ -80,6 +77,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - **The `max_keep_samples` and `max_keep_age` limits of `rdc_field_watch()` apply to each new sample and each read.**
   - RDC applied them about once a second, so a field read ten times a second kept up to 15 samples for a limit of 5, and `rdc_field_get_value_since()` returned samples up to a second older than `max_keep_age`.
+
+- **`rdc_device_topology_get()` with a partition instance index, such as `g0.0`, reports the GPU's own entry as unknown**, as it does with a GPU index.
+  - It reported a link from the GPU to itself, with weight 0, 0 hops and peer-to-peer access.
 
 - **`rdc_start_embedded()` and `rdc_stop_embedded()` can be called from several threads at the same time.**
   - A program whose threads each started and stopped their own embedded handle crashed, often within a few hundred calls.
