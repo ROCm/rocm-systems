@@ -3590,11 +3590,13 @@ TEST_P(RdnaDecodedImageAccessTest, RepeatedAndConstantStoreSelectorsRouteData) {
         std::pair{kX000, std::array{0u, 0u, 0u, 0x44u}}}) {
     SCOPED_TRACE(selectors);
     bind_resource(kRgba32Uint, selectors);
-    for (unsigned j = 0; j < 4; ++j)
+    for (unsigned j = 0; j < 4; ++j) {
       cu_->write_vgpr(vb + 8 + j, 0, 0x11 * (j + 1));
+    }
     issue(false, {.dmask = 15});
-    for (unsigned j = 0; j < 4; ++j)
+    for (unsigned j = 0; j < 4; ++j) {
       EXPECT_EQ(memory_.read32(kBase + 4 * j), expected[j]);
+    }
   }
   // Encodings 2 and 3 are reserved.
   for (uint32_t sel : {2u, 3u}) {
@@ -4649,8 +4651,9 @@ TEST_P(Gfx10PixelTransferTest, ImageAtomicsUseDmaskForWidthAndFp32ForDenormalCon
         cu_->l1_vector().invalidate_all();
         l2_.invalidate_all();
         cu_->write_vgpr(vb_ + 8, 0, static_cast<uint32_t>(operand));
-        for (uint32_t word = 1; word < words; ++word)
+        for (uint32_t word = 1; word < words; ++word) {
           cu_->write_vgpr(vb_ + 8 + word, 0, 0);
+        }
         auto decoded = decoder->decode_window(rdna2::build_mimg(opcode, fields));
         ASSERT_TRUE(decoded.succeeded());
         auto inst = std::move(decoded).value();
@@ -13190,8 +13193,9 @@ TEST_P(ImageSamplerControlTest, Gfx10CubeLodCrossesFacesWithinASourceQuad) {
         const auto *request = static_cast<const amdgpu::VectorMemState *>(inst->data());
         ASSERT_NE(request, nullptr);
         ASSERT_NE(request->texel_status, nullptr);
-        for (unsigned lane = 0; lane < 8; ++lane)
+        for (unsigned lane = 0; lane < 8; ++lane) {
           EXPECT_EQ(request->texel_status->lod[lane], 0);
+        }
       }
     }
   }
@@ -13478,15 +13482,17 @@ TEST_P(ImageSamplerControlTest, RdnaAnisotropicSamplesMatchD32AndD16Captures) {
     // span 22 exponents, with both signs and varied significands.
     for (uint32_t i = 0; i < 31 * 64; ++i) {
       uint32_t bits = rdna_capture::mix(i);
-      if (test.format == 22)
+      if (test.format == 22) {
         bits = (bits & 0x807fffffu) | ((127 - (bits >> 23) % 22) << 23);
+      }
       memory_.write32(kBase + 4 * i, bits);
     }
     cu_->l1_vector().invalidate_all();
     l2_.invalidate_all();
     const std::array addr{test.dx / 128.f, 0.f, 0.f, test.dy / 64.f, 1825 / 4096.f, 683 / 4096.f};
-    for (unsigned i = 0; i < addr.size(); ++i)
+    for (unsigned i = 0; i < addr.size(); ++i) {
       cu_->write_vgpr(vb_ + i, 0, std::bit_cast<uint32_t>(addr[i]));
+    }
     ASSERT_TRUE(sample(SampleTestOperation::Gradients));
     EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), test.d32[chip]);
     ASSERT_TRUE(sample(SampleTestOperation::Gradients, true));
@@ -13534,12 +13540,14 @@ TEST_P(ImageSamplerControlTest, Gfx10AnisotropySharesTheFirstActiveDecisionForUn
   bind_sampler({.linear_xy = true});
   cu_->write_sgpr(sb_ + 8, cu_->read_sgpr(sb_ + 8) | (4u << 9));
   cu_->write_sgpr(sb_ + 10, cu_->read_sgpr(sb_ + 10) | (2u << 20)); // Anisotropic MAG only.
-  for (uint32_t x = 0; x < 16; ++x)
+  for (uint32_t x = 0; x < 16; ++x) {
     memory_.write32(kBase + 4 * x, std::bit_cast<uint32_t>((x + 1) / 2048.f));
+  }
   for (uint32_t lane = 0; lane < 4; ++lane) {
     const std::array addr{3 / 16.f, 0.f, 0.f, .75f / 16, .5f / 16, .5f / 16, lane * .25f};
-    for (unsigned i = 0; i < addr.size(); ++i)
+    for (unsigned i = 0; i < addr.size(); ++i) {
       cu_->write_vgpr(vb_ + i, lane, std::bit_cast<uint32_t>(addr[i]));
+    }
   }
   const auto words = sample_mimg_words<rdna1::MimgBuilderFields>(
       rdna1::build_mimg, rdna1::kImageSampleDClMimg, false, 8);
@@ -13584,8 +13592,9 @@ TEST_P(ImageSamplerControlTest, RdnaSampleScalesGradientsBeforeSubtractingTheBas
   }
   // 11 * 17/64 rounds to mip 2. Shrinking the width to 5 first selects mip 1.
   cu_->write_vgpr(vb_, 0, std::bit_cast<uint32_t>(17 / 64.f));
-  for (uint32_t i = 1; i < 6; ++i)
+  for (uint32_t i = 1; i < 6; ++i) {
     cu_->write_vgpr(vb_ + i, 0, 0);
+  }
   ASSERT_TRUE(sample(SampleTestOperation::Gradients));
   EXPECT_EQ(cu_->read_vgpr(vb_ + 8, 0), 0x40000000u);
 }
@@ -13686,8 +13695,9 @@ TEST_P(ImageSamplerControlTest, Gfx10FilteredTexelsMatchCapturedD32AndD16) {
   for (const auto &c : cases) {
     SCOPED_TRACE(c.format);
     bind_image({.width = 2, .height = 2, .pitch = 1, .rdna_format = c.format});
-    for (unsigned j = 0; j < c.texels.size(); ++j)
+    for (unsigned j = 0; j < c.texels.size(); ++j) {
       memory_.write32(kBase + (j / 2) * 256 + (j % 2) * 4, c.texels[j]);
+    }
     cu_->l1_vector().invalidate_all();
     l2_.invalidate_all();
     write_coordinates(0, {std::bit_cast<uint32_t>(0.5f + c.x / 256.f),

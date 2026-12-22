@@ -88,8 +88,9 @@ TopologyProvider linked_topology_provider();
 
 /// @brief Publish completed work before asking the engine to stop.
 inline void drain_topology(const simdojo::Topology &topology) {
-  if (const auto drain = linked_topology_provider().drain)
+  if (const auto drain = linked_topology_provider().drain) {
     drain(topology);
+  }
 }
 
 } // namespace rocjitsu::config

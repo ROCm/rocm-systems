@@ -140,12 +140,14 @@ TEST(MemoryDisplacementEncodedFields, PreservesAndDecodesEachConcreteTargetAndFo
       EXPECT_EQ(after.value()->mnemonic(), fixture.mnemonic);
       ASSERT_EQ(after.value()->num_src_operands(), before.value()->num_src_operands());
       ASSERT_EQ(after.value()->num_dst_operands(), before.value()->num_dst_operands());
-      for (int index = 0; index < before.value()->num_src_operands(); ++index)
+      for (int index = 0; index < before.value()->num_src_operands(); ++index) {
         EXPECT_EQ(after.value()->src_operand(index)->name(),
                   before.value()->src_operand(index)->name());
-      for (int index = 0; index < before.value()->num_dst_operands(); ++index)
+      }
+      for (int index = 0; index < before.value()->num_dst_operands(); ++index) {
         EXPECT_EQ(after.value()->dst_operand(index)->name(),
                   before.value()->dst_operand(index)->name());
+      }
 
       for (size_t word = 0; word < 3; ++word) {
         std::array<uint32_t, 3> corrupted = *replacement;
@@ -226,9 +228,11 @@ TEST(MemoryDisplacementEncodedFields, RejectsUnsupportedTargetFormatExtentAndRan
       EXPECT_FALSE(amdgpu::read_vmem_signed24_offset(target, other));
       EXPECT_FALSE(amdgpu::replace_vmem_signed24_offset(target, other, 4));
     }
-    for (int64_t value : {int64_t{-0x800001}, int64_t{0x800000},
-                          std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::max()})
+    for (int64_t value :
+         {int64_t{-0x800001}, int64_t{0x800000}, std::numeric_limits<int64_t>::min(),
+          std::numeric_limits<int64_t>::max()}) {
       EXPECT_FALSE(amdgpu::replace_vmem_signed24_offset(target, source, value));
+    }
     constexpr std::array<uint32_t, 3> expected = {0xee15407fu, 0x00980005u, 0xfffffc02u};
     EXPECT_EQ(source, expected);
   }
