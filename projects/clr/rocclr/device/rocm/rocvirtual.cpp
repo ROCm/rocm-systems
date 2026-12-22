@@ -374,13 +374,39 @@ static inline void logAqlBarrierValuePacket(const Device& dev, const hsa_queue_t
 }
 
 // ================================================================================================
-void ProfilingSignal::CacheTimingData(hsa_agent_t gpu_device, bool completed) {
+void ProfilingSignal::CacheTimingData(hsa_agent_t gpu_device, bool completed, bool refresh) {
   // Lock needed as async handler thread can also touch this structure
   std::scoped_lock lock(lock_);
 
-  // Return if timing is already cached
-  if (cached_timing_.valid_) {
+  // Return if timing is already cached. refresh translates it again with ROCr's current clock pair
+  // (see below for when the signal is read); only an event, which holds the signal of its
+  // completed use, passes it.
+  if (cached_timing_.valid_ && !refresh) {
     return;
+  }
+  // A refresh of a compute or ABCE use reads the two ticks only once, in one 16-byte load: the
+  // signal may be in device memory, where each load crosses PCIe. Later refreshes reuse them. The
+  // ticks are translated as in CacheTimingFromTicks, end first: ROCr re-synchronizes its clock pair
+  // only for a tick too far past the pair, so the start normally uses the same pair. ROCr below
+  // handles an async-copy SDMA use (translated with its copy agent's clock) and zero ticks.
+  if (refresh && timed_use_ && (!IsSdmaEngine(engine_) || (engine_ == HwQueueEngine::SdmaAbce))) {
+    if (cached_timing_.end_tick_ == 0) {
+      const auto* amd_signal = reinterpret_cast<const amd_signal_t*>(signal_.handle);
+      uint64_t ticks[2];
+      // After the loads that proved the use completed
+      amd::streamingLoadFence();
+      amd::streamingLoad16(ticks, &amd_signal->start_ts);
+      cached_timing_.start_tick_ = ticks[0];
+      cached_timing_.end_tick_ = ticks[1];
+    }
+    if ((cached_timing_.start_tick_ != 0) && (cached_timing_.end_tick_ != 0)) {
+      Hsa::profiling_convert_tick_to_system_domain(gpu_device, cached_timing_.end_tick_,
+                                                   &cached_timing_.end_);
+      Hsa::profiling_convert_tick_to_system_domain(gpu_device, cached_timing_.start_tick_,
+                                                   &cached_timing_.start_);
+      cached_timing_.valid_ = true;
+      return;
+    }
   }
 
   // Wait for this signal to complete if not already done. The wait loads the value first, so a
