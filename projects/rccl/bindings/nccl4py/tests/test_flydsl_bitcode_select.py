@@ -9,9 +9,9 @@ One FlyDSL program runs on several MI systems (gfx942, gfx950, gfx1250), and
 the device code differs per architecture, so ``find_bitcode`` picks
 ``librccl_device.<chip>.bc`` for FlyDSL's target chip and ``check_target``
 refuses a bitcode built for another chip.  The GIN backend is chosen per
-communicator at run time, but the device code only dispatches over the
+device communicator at run time, but the device code only dispatches over the
 backends compiled in (a missing one is ``__builtin_unreachable``), so
-``check_gin_backend`` compares the communicator's GIN type with the
+``check_gin_backend`` compares the device communicator's GIN type with the
 bitcode's ``ncclGin_BackendMaskAll``.
 
 No flydsl, ROCm or GPU is needed: ``_bitcode.py`` is loaded by path and the
@@ -300,12 +300,33 @@ def test_no_gin_passes_without_reading_a_bitcode(monkeypatch):
     assert B.check_gin_backend(0) == 0
 
 
-def test_communicator_full_and_railed_types(monkeypatch):
+ROCSHMEM_GDA = 6
+
+
+def test_dev_comm_request_wins_over_the_default(monkeypatch):
+    # RCCL_GIN_TYPE_LIST=6,7: SDMA is backends[0], but a device communicator
+    # that asks for GDA runs on GDA, which the bitcode never compiles.
+    monkeypatch.setattr(B, "bitcode_gin_backend_mask", lambda bc: PROXY_AND_SDMA)
+    comm = types.SimpleNamespace(gin_type=ANVIL_SDMA, railed_gin_type=ANVIL_SDMA)
+    assert B.check_gin_backend(comm, "x.bc") == ANVIL_SDMA
+    with pytest.raises(B.RcclBitcodeError, match=r"ROCSHMEM_GDA \(6\)"):
+        B.check_gin_backend(comm, "x.bc", requirements=types.SimpleNamespace(gin_type=ROCSHMEM_GDA))
+    with pytest.raises(B.RcclBitcodeError, match=r"ROCSHMEM_GDA \(6\)"):
+        B.check_gin_backend(PROXY, "x.bc", requirements=types.SimpleNamespace(gin_type=ROCSHMEM_GDA))
+
+
+@pytest.mark.parametrize("requested", [None, 0])
+def test_unset_request_falls_back_to_railed_type(monkeypatch, requested):
+    # A rail-only communicator reports gin_type NONE, yet its device
+    # communicators still run on backends[0], which railed_gin_type reports.
     monkeypatch.setattr(B, "bitcode_gin_backend_mask", lambda bc: PROXY_ONLY)
-    comm = types.SimpleNamespace(gin_type=PROXY, railed_gin_type=ANVIL_SDMA)
-    assert B.check_gin_backend(comm, "x.bc") == PROXY
-    with pytest.raises(B.RcclBitcodeError, match="ANVIL_SDMA"):
-        B.check_gin_backend(comm, "x.bc", railed=True)
+    comm = types.SimpleNamespace(gin_type=0, railed_gin_type=ANVIL_SDMA)
+    reqs = types.SimpleNamespace(gin_type=requested)
+    for kwargs in ({}, {"requirements": reqs}):
+        with pytest.raises(B.RcclBitcodeError, match=r"ANVIL_SDMA \(7\)"):
+            B.check_gin_backend(comm, "x.bc", **kwargs)
+    monkeypatch.setattr(B, "bitcode_gin_backend_mask", lambda bc: PROXY_AND_SDMA)
+    assert B.check_gin_backend(comm, "x.bc", requirements=reqs) == ANVIL_SDMA
 
 
 # --------------------------------------------------------------------------
