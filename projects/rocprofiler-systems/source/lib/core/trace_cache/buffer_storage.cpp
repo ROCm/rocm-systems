@@ -8,11 +8,14 @@
 #include "logger/debug.hpp"
 
 #include <condition_variable>
+#include <fcntl.h>
 #include <memory>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <stop_token>
+#include <string>
+#include <sys/stat.h>
 #include <thread>
 #include <unistd.h>
 
@@ -20,6 +23,25 @@ using namespace std::chrono_literals;
 
 namespace rocprofsys::trace_cache
 {
+
+namespace
+{
+/// Creates an empty file at @p path that only its owner can read and write. A file left
+/// there by an earlier run, or put there by somebody else, is replaced.
+[[nodiscard]] bool
+create_private_file(const std::string& path)
+{
+    ::unlink(path.c_str());
+    const int descriptor =
+        ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR);
+    if(descriptor < 0)
+    {
+        return false;
+    }
+    ::close(descriptor);
+    return true;
+}
+}  // namespace
 
 flush_worker_t::flush_worker_t(worker_function_t            worker_function,
                                worker_synchronization_ptr_t worker_synchronization_ptr,
@@ -41,9 +63,14 @@ flush_worker_t::start(const pid_t& current_pid)
 
     LOG_DEBUG("Starting flush worker for pid={}, filepath={}", current_pid, m_filepath);
 
-    m_ofs = std::ofstream{ m_filepath, std::ios::binary | std::ios::out };
+    // The file can hold raw stack contents: only the owner may read it. It is created
+    // new with that mode, and the stream then opens it.
+    if(create_private_file(m_filepath))
+    {
+        m_ofs = std::ofstream{ m_filepath, std::ios::binary | std::ios::out };
+    }
 
-    if(!m_ofs.good())
+    if(!m_ofs.is_open() || !m_ofs.good())
     {
         LOG_CRITICAL("Failed to open file for writing: {}", m_filepath);
         std::stringstream _ss;
