@@ -341,6 +341,7 @@ class TestRepeatedSetValues(_CliFixture):
         command.helpers = self.helpers
         command.logger = mock.Mock(format="human_readable")
         command.group_check_printed = True
+        command._printed_memory_partition_actions = set()
         with mock.patch.object(
             amdsmi_interface, "amdsmi_get_gpu_device_bdf", return_value="0000:01:00.0"
         ), mock.patch.object(

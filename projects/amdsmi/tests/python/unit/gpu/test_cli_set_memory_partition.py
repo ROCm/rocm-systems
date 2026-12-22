@@ -205,6 +205,7 @@ class TestSetMemoryPartitionMessage(unittest.TestCase):
             cmd.helpers = _StubHelpers()
             cmd.group_check_printed = True
             cmd.device_handles = ["gpu0"]
+            cmd._printed_memory_partition_actions = set()
         cmd.logger = logger
         captured_stdout = io.StringIO()
         with contextlib.redirect_stdout(captured_stdout):

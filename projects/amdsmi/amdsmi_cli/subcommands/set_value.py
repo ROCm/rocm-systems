@@ -1810,11 +1810,9 @@ class SetValueCommands:
                         args.gpu, memory_partition
                     )
                     is_cancel_request = memory_dict["current"] == args.memory_partition
-                    # Re-query for the driver's real pending state after the write, even for
-                    # a same-mode "cancel" request: older amdgpu drivers ignore that request
-                    # instead of cancelling an earlier, different pending change (fixed
-                    # upstream by cda597b4), so the earlier request can still be the one left
-                    # pending -- report that honestly rather than assuming the cancel worked.
+                    # Re-query even for a same-mode cancel request: older amdgpu drivers
+                    # (pre-cda597b4) ignore it and leave an earlier, different pending
+                    # change in place.
                     post_set_config = {}
                     assumed_reload = False
                     try:
@@ -1837,10 +1835,8 @@ class SetValueCommands:
                             # driver cancels a pending change on a same-mode request.
                             memory_partition_values = args.memory_partition
                         else:
-                            # The driver hasn't reported a pending-state second line for this
-                            # change -- older amdgpu drivers don't yet. Assume a reload is
-                            # needed (the historically correct default); this assumption is
-                            # WRONG on platforms that require a system reboot instead.
+                            # Driver doesn't report pending state yet -- assume a reload
+                            # (historical default); wrong on platforms needing a reboot.
                             pending_action = "DRIVER_RELOAD"
                             assumed_reload = True
                             pending_suffix = (
@@ -1885,17 +1881,14 @@ class SetValueCommands:
                 self.logger.store_output(args.gpu, "values", values)
                 self.logger.print_output()
                 # Apply instructions, now that pending_action is known. Human-readable only;
-                # JSON/CSV already carry pending_action for scripts. Only probe the output
-                # format when there's actually something to print -- some lightweight test
-                # loggers only implement is_json_format()/is_csv_format(). Printed once per
-                # distinct action across a `-g all` run (like the warning uses set_count),
-                # since one hive-wide change reports the same action on every GPU.
-                printed_actions = getattr(self, "_printed_memory_partition_actions", None)
-                if printed_actions is None:
-                    printed_actions = set()
-                    self._printed_memory_partition_actions = printed_actions
-                if pending_action != "NONE" and pending_action not in printed_actions:
-                    printed_actions.add(pending_action)
+                # JSON/CSV already carry pending_action for scripts. Printed once per distinct
+                # action across a `-g all` run (like the warning uses set_count), since one
+                # hive-wide change reports the same action on every GPU.
+                if (
+                    pending_action != "NONE"
+                    and pending_action not in self._printed_memory_partition_actions
+                ):
+                    self._printed_memory_partition_actions.add(pending_action)
                     if pending_action == "DRIVER_RELOAD" and self.logger.is_human_readable_format():
                         assumed_note = (
                             " (the driver didn't report the required action; a reload is"
