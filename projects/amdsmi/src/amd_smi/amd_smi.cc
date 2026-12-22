@@ -482,8 +482,11 @@ amdsmi_status_t amdsmi_get_socket_handles(uint32_t* socket_count,
 amdsmi_status_t amdsmi_get_socket_info(amdsmi_socket_handle socket_handle, size_t len, char* name) {
   AMDSMI_CHECK_INIT();
 
-  if (socket_handle == nullptr || name == nullptr || len == 0) {
+  if (socket_handle == nullptr || name == nullptr) {
     return AMDSMI_STATUS_INVAL;
+  }
+  if (len == 0) {
+    return AMDSMI_STATUS_INSUFFICIENT_SIZE;
   }
 
   amd::smi::AMDSmiSocket* socket = nullptr;
@@ -491,9 +494,7 @@ amdsmi_status_t amdsmi_get_socket_info(amdsmi_socket_handle socket_handle, size_
       amd::smi::AMDSmiSystem::getInstance().handle_to_socket(socket_handle, &socket);
   if (r != AMDSMI_STATUS_SUCCESS) return r;
 
-  const std::string& id = socket->get_socket_id();
-  snprintf(name, len, "%s", id.c_str());
-  if (id.size() >= len) return AMDSMI_STATUS_INSUFFICIENT_SIZE;
+  snprintf(name, len, "%s", socket->get_socket_id().c_str());
 
   return AMDSMI_STATUS_SUCCESS;
 }
@@ -503,8 +504,11 @@ amdsmi_status_t amdsmi_get_processor_info(amdsmi_processor_handle processor_hand
   char proc_id[16] = {0};
   AMDSMI_CHECK_INIT();
 
-  if (processor_handle == nullptr || name == nullptr || len == 0) {
+  if (processor_handle == nullptr || name == nullptr) {
     return AMDSMI_STATUS_INVAL;
+  }
+  if (len == 0) {
+    return AMDSMI_STATUS_INSUFFICIENT_SIZE;
   }
 
   amd::smi::AMDSmiProcessor* processor = nullptr;
@@ -514,7 +518,6 @@ amdsmi_status_t amdsmi_get_processor_info(amdsmi_processor_handle processor_hand
 
   snprintf(proc_id, sizeof(proc_id), "%d", processor->get_processor_index());
   snprintf(name, len, "%s", proc_id);
-  if (strlen(proc_id) >= len) return AMDSMI_STATUS_INSUFFICIENT_SIZE;
 
   return AMDSMI_STATUS_SUCCESS;
 }
@@ -3537,8 +3540,11 @@ amdsmi_status_t amdsmi_get_gpu_vram_vendor(amdsmi_processor_handle processor_han
                                            uint32_t len) {
   // Deprecated: delegates to amdsmi_get_gpu_vram_info(); slated for removal in a
   // future ROCm release.
-  if (brand == nullptr || len == 0) {
+  if (brand == nullptr) {
     return AMDSMI_STATUS_INVAL;
+  }
+  if (len == 0) {
+    return AMDSMI_STATUS_INSUFFICIENT_SIZE;
   }
   amdsmi_vram_info_t info = {};
   amdsmi_status_t r = amdsmi_get_gpu_vram_info(processor_handle, &info);
@@ -3546,9 +3552,6 @@ amdsmi_status_t amdsmi_get_gpu_vram_vendor(amdsmi_processor_handle processor_han
     return r;
   }
   snprintf(brand, len, "%s", info.vram_vendor);
-  if (strnlen(info.vram_vendor, sizeof(info.vram_vendor)) >= len) {
-    return AMDSMI_STATUS_INSUFFICIENT_SIZE;
-  }
   return r;
 }
 

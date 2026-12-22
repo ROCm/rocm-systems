@@ -59,21 +59,21 @@ TEST(GpuUnit, VramVendorFitsExactly) {
   EXPECT_STREQ(buf.data(), kVramVendor);
 }
 
-TEST(GpuUnit, VramVendorZeroLengthIsInval) {
+TEST(GpuUnit, VramVendorZeroLengthIsInsufficientSize) {
   FakeVramVendorDevice fake;
   auto buf = FilledBuffer();
-  EXPECT_EQ(amdsmi_get_gpu_vram_vendor(fake.handle(), buf.data(), 0), AMDSMI_STATUS_INVAL)
-      << "len=0 must be rejected, not reported as SUCCESS with nothing written";
+  EXPECT_EQ(amdsmi_get_gpu_vram_vendor(fake.handle(), buf.data(), 0),
+            AMDSMI_STATUS_INSUFFICIENT_SIZE)
+      << "expected AMDSMI_STATUS_INSUFFICIENT_SIZE: len=0 leaves the buffer unterminated";
   EXPECT_EQ(buf[0], kFill) << "len=0 must not write to the buffer";
 }
 
-TEST(GpuUnit, VramVendorShortBufferIsInsufficientSize) {
+TEST(GpuUnit, VramVendorShortLenTruncates) {
   FakeVramVendorDevice fake;
   for (uint32_t len : {1U, 4U, static_cast<uint32_t>(sizeof(kVramVendor) - 1)}) {
     auto buf = FilledBuffer();
-    EXPECT_EQ(amdsmi_get_gpu_vram_vendor(fake.handle(), buf.data(), len),
-              AMDSMI_STATUS_INSUFFICIENT_SIZE)
-        << "truncated VRAM vendor reported as SUCCESS, len=" << len;
+    EXPECT_EQ(amdsmi_get_gpu_vram_vendor(fake.handle(), buf.data(), len), AMDSMI_STATUS_SUCCESS)
+        << "expected AMDSMI_STATUS_SUCCESS: a short len is a requested truncation, len=" << len;
     EXPECT_EQ(std::string(buf.data()), std::string(kVramVendor, len - 1))
         << "expected a NUL-terminated prefix, len=" << len;
     EXPECT_EQ(buf[len], kFill) << "wrote past len=" << len;

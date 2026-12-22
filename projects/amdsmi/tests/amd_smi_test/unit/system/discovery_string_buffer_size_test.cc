@@ -90,21 +90,20 @@ TEST(SystemUnit, SocketInfoFitsExactly) {
   EXPECT_STREQ(buf.data(), kSocketId);
 }
 
-TEST(SystemUnit, SocketInfoZeroLengthIsInval) {
+TEST(SystemUnit, SocketInfoZeroLengthIsInsufficientSize) {
   FakeSocket socket;
   auto buf = FilledBuffer();
-  EXPECT_EQ(amdsmi_get_socket_info(socket.handle(), 0, buf.data()), AMDSMI_STATUS_INVAL)
-      << "len=0 must be rejected, not reported as SUCCESS with nothing written";
+  EXPECT_EQ(amdsmi_get_socket_info(socket.handle(), 0, buf.data()), AMDSMI_STATUS_INSUFFICIENT_SIZE)
+      << "expected AMDSMI_STATUS_INSUFFICIENT_SIZE: len=0 leaves the buffer unterminated";
   EXPECT_EQ(buf[0], kFill) << "len=0 must not write to the buffer";
 }
 
-TEST(SystemUnit, SocketInfoShortBufferIsInsufficientSize) {
+TEST(SystemUnit, SocketInfoShortLenTruncates) {
   FakeSocket socket;
   for (size_t len : {size_t{1}, size_t{4}, sizeof(kSocketId) - 1}) {
     auto buf = FilledBuffer();
-    EXPECT_EQ(amdsmi_get_socket_info(socket.handle(), len, buf.data()),
-              AMDSMI_STATUS_INSUFFICIENT_SIZE)
-        << "truncated socket id reported as SUCCESS, len=" << len;
+    EXPECT_EQ(amdsmi_get_socket_info(socket.handle(), len, buf.data()), AMDSMI_STATUS_SUCCESS)
+        << "expected AMDSMI_STATUS_SUCCESS: a short len is a requested truncation, len=" << len;
     EXPECT_EQ(std::string(buf.data()), std::string(kSocketId, len - 1))
         << "expected a NUL-terminated prefix, len=" << len;
     EXPECT_EQ(buf[len], kFill) << "wrote past len=" << len;
@@ -120,23 +119,23 @@ TEST(SystemUnit, ProcessorInfoFitsExactly) {
   EXPECT_EQ(std::string(buf.data()), full);
 }
 
-TEST(SystemUnit, ProcessorInfoZeroLengthIsInval) {
+TEST(SystemUnit, ProcessorInfoZeroLengthIsInsufficientSize) {
   FakeProcessor fake;
   auto buf = FilledBuffer();
-  EXPECT_EQ(amdsmi_get_processor_info(fake.handle(), 0, buf.data()), AMDSMI_STATUS_INVAL)
-      << "len=0 must be rejected, not reported as SUCCESS with nothing written";
+  EXPECT_EQ(amdsmi_get_processor_info(fake.handle(), 0, buf.data()),
+            AMDSMI_STATUS_INSUFFICIENT_SIZE)
+      << "expected AMDSMI_STATUS_INSUFFICIENT_SIZE: len=0 leaves the buffer unterminated";
   EXPECT_EQ(buf[0], kFill) << "len=0 must not write to the buffer";
 }
 
-TEST(SystemUnit, ProcessorInfoShortBufferIsInsufficientSize) {
+TEST(SystemUnit, ProcessorInfoShortLenTruncates) {
   FakeProcessor fake;
   const std::string full = FullProcessorInfo(fake.handle());
   ASSERT_GT(full.size(), 1U);
   for (size_t len : {size_t{1}, size_t{2}, full.size()}) {
     auto buf = FilledBuffer();
-    EXPECT_EQ(amdsmi_get_processor_info(fake.handle(), len, buf.data()),
-              AMDSMI_STATUS_INSUFFICIENT_SIZE)
-        << "truncated processor index reported as SUCCESS, len=" << len;
+    EXPECT_EQ(amdsmi_get_processor_info(fake.handle(), len, buf.data()), AMDSMI_STATUS_SUCCESS)
+        << "expected AMDSMI_STATUS_SUCCESS: a short len is a requested truncation, len=" << len;
     EXPECT_EQ(std::string(buf.data()), full.substr(0, len - 1))
         << "expected a NUL-terminated prefix, len=" << len;
     EXPECT_EQ(buf[len], kFill) << "wrote past len=" << len;
