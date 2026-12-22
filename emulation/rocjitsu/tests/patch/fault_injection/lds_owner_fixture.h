@@ -128,8 +128,9 @@ inline bool lds_owner_output_matches(const FaultMutationContext &source, uint64_
                                      uint32_t replacement_vgpr,
                                      std::span<const uint8_t> candidate) {
   const Section &original = *source.source().text_sections().front();
-  if (offset > original.size() || original.size() - offset < 8 || replacement_vgpr > 255)
+  if (offset > original.size() || original.size() - offset < 8 || replacement_vgpr > 255) {
     return false;
+  }
   const auto *bytes = reinterpret_cast<const uint8_t *>(original.data());
   std::vector<uint8_t> expected_bytes(bytes + offset, bytes + offset + 8);
   std::vector<uint8_t> replacement = expected_bytes;
@@ -138,22 +139,27 @@ inline bool lds_owner_output_matches(const FaultMutationContext &source, uint64_
       .offset = offset, .expected = expected_bytes, .replacement = replacement}};
   const rj_code_target_id_t target = source.source().target_id();
   const IsaTargetDescriptor *binding = default_isa_target_registry().find(target);
-  if (!binding)
+  if (!binding) {
     return false;
+  }
   const std::optional<std::vector<uint8_t>> expected =
       expected_replacement_image(source.source(), edits, binding->family);
-  if (!expected || !std::ranges::equal(*expected, candidate))
+  if (!expected || !std::ranges::equal(*expected, candidate)) {
     return false;
+  }
   const AmdGpuCodeObject mutant(candidate.data(), candidate.size());
-  if (!mutant.is_valid() || mutant.text_sections().size() != 1 || mutant.target_id() != target)
+  if (!mutant.is_valid() || mutant.text_sections().size() != 1 || mutant.target_id() != target) {
     return false;
+  }
   const Section &text = *mutant.text_sections().front();
   const std::optional<uint64_t> guest = lds_emitted_guest(text, offset, target);
-  if (!guest || *guest > text.size() || text.size() - *guest < 12)
+  if (!guest || *guest > text.size() || text.size() - *guest < 12) {
     return false;
+  }
   std::unique_ptr<Decoder> decoder = Decoder::create(default_isa_target_registry(), target);
-  if (!decoder || !branch_reaches(*decoder, text, *guest + 8, offset + 8))
+  if (!decoder || !branch_reaches(*decoder, text, *guest + 8, offset + 8)) {
     return false;
+  }
   std::array<uint32_t, 2> words = {};
   std::memcpy(words.data(), text.data() + *guest, sizeof(words));
   const DecodeResult decoded = decoder->decode_window(words, *guest);

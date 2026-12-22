@@ -39,16 +39,15 @@ are recorded.
 ## Build and run
 
 Use a ROCm installation whose HIP compiler, runtime, and RCCL library support
-gfx1250. Build the VFIO-enabled Release tree if following the QEMU guide, or
-use another Release tree with the same rank target:
+gfx1250. Follow the [system CTS build instructions](https://github.com/ROCm/rocjitsu-test-corpus/blob/develop/corpus/system-cts/README.md)
+to install rocjitsu under `$PREFIX` and build the rank under `$BUILD/rccl`.
+Set `CORPUS` to the rocjitsu-test-corpus checkout.
 
 ```bash
-cmake --build build-vfio --target rocjitsu_bin hip_rccl_gfx1250_test_target
-
-python3 scripts/run-rccl-scaleout.py \
-  --rocjitsu build-vfio/tools/rocjitsu/rocjitsu \
+python3 "$CORPUS/corpus/system-cts/launchers/run-rccl-scaleout.py" \
+  --rocjitsu "$PREFIX/bin/rocjitsu" \
   --config configs/gfx1250_mi455x_kmd_2node_net.json \
-  --rank-binary build-vfio/tests/hip_rccl_gfx1250_test \
+  --rank-binary "$BUILD/rccl/hip_rccl_gfx1250_test" \
   --node node0 --node node1 \
   --output /tmp/rocjitsu-rccl-two-node-01 \
   --timeout 180 \

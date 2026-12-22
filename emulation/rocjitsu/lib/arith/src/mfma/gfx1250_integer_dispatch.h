@@ -14,19 +14,19 @@ void dispatch_gfx1250_integer([[maybe_unused]] uint64_t flags, uint64_t controls
                               const uint32_t *const *b, const uint32_t *const *c,
                               const uint32_t *const *index) {
 #if defined(RJ_ARITH_HAVE_AVX512VNNI)
-  if (cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4)) {
+  if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_ZEN4)) {
     gfx1250_integer_avx512vnni<Sparse>(controls, clamp, d, a, b, c, index);
     return;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V4)) {
     gfx1250_integer_x86_64_v4<Sparse>(controls, clamp, d, a, b, c, index);
     return;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_INTERNAL_CPU_X86_64_V3)) {
     gfx1250_integer_x86_64_v3<Sparse>(controls, clamp, d, a, b, c, index);
     return;
   }

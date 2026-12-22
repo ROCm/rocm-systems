@@ -460,7 +460,7 @@ class IsaProfile(ABC):
 
     paired_special_register_names: frozenset[str] = frozenset()
     # Saturation of V_PK_MUL_LO_U16 is target-specific.
-    # Legacy halfword MAD wraps except on CDNA2, which honors encoded CLAMP.
+    # Whether V_MAD_LEGACY_{I16,U16} honor encoded CLAMP instead of wrapping.
     legacy_integer_mad_clamp = False
     packed_mul_lo_u16_clamp = False
     # The VOP2 form of V_MUL_LO_U16 carries CLAMP in its SDWA extension.
@@ -471,6 +471,7 @@ class IsaProfile(ABC):
     # The GFX10 and CDNA1–4 ISA manuals specify a single DATA0 access for
     # double-address DS instructions when their two offsets are equal.
     coincident_ds_ignores_data1 = False
+    lds_counter_uses_m0 = True
     # GFX11 GLC bypasses scalar/vector L1 for SMEM, buffer and FLAT/GLOBAL requests.
     gfx11_memory_cache_policy = False
     # Resident GFX10 buffer loads preserve the shader-initialized TFE status VGPR.
@@ -1959,6 +1960,8 @@ class CdnaProfile(_AmdgpuProfileBase):
         )
 
     packed_mul_lo_u16_clamp = True
+    # MI210, MI300A and MI350X saturate clamped V_MAD_LEGACY_{I16,U16}.
+    legacy_integer_mad_clamp = True
     mul_lo_u16_clamp_encodings = frozenset({'ENC_VOP3', 'ENC_VOP2'})
     buffer_lds_dword_extend = True
     coincident_ds_ignores_data1 = True
@@ -1971,6 +1974,24 @@ class CdnaProfile(_AmdgpuProfileBase):
 
     @property
     def dpp_reverse_shifts_use_src1(self) -> bool:
+        return True
+
+    @property
+    def dpp_masks_carry(self) -> bool:
+        # CDNA1-4 compute carry on EXEC (execute_carry32 MaskCarry=false).
+        # MI210, MI300A and MI350X then write 0 to the VCC bit of every DPP
+        # lane that ROW_MASK/BANK_MASK disables or whose source is out of
+        # range or outside EXEC with BOUND_CTRL=0, whatever VCC held before.
+        # Only CDNA1 keeps the old bits for suppressed sources.
+        return True
+
+    @property
+    def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
+        # MI210 (gfx90a), MI300A (gfx942) and MI350X (gfx950) DPP16 captures
+        # (quad_perm, row_shl/shr, row_bcast) suppress the write for a source
+        # lane outside EXEC when BOUND_CTRL=0 and read +0 when BOUND_CTRL=1.
+        # MI210 and MI300A apply the same rule to row_newbcast (ROW_SHARE).
+        # dpp_masks_carry also clears the VCC bit of these suppressed lanes.
         return True
 
     @property
@@ -2189,14 +2210,6 @@ class Cdna4Profile(CdnaProfile):
         return False
 
     @property
-    def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
-        # MI350X (gfx950) Wave 3B DPP16 captures (quad_perm, row_shl/shr, row_bcast)
-        # suppress writes on inactive EXEC sources when BOUND_CTRL=0 and substitute +0
-        # when BOUND_CTRL=1; row_newbcast (ROW_SHARE) is unmeasured in that capture
-        # and gated in strict exact modes on the calibrated float routes.
-        return True
-
-    @property
     def mfma_scale_vop3px2_specs(self) -> tuple[MfmaScaleVop3px2Spec, ...]:
         return (
             MfmaScaleVop3px2Spec(
@@ -2234,11 +2247,14 @@ class Cdna1Profile(CdnaProfile):
     - ENC_VOP3PX2 does not exist in CDNA1 XML.
     - The current runtime ISA trait leaves SRAM ECC disabled.
     - Older float-atomic rules; the MI300A/MI350X captures do not cover it.
+    - DPP carry-out keeps the pre-gfx11 model (no MI100 capture).
     """
 
     separately_rounded_mad_opcodes = _SEPARATELY_ROUNDED_F32_MAD
 
     packed_mul_lo_u16_clamp = False
+    # No MI100 capture; keep the wrapping legacy halfword MAD.
+    legacy_integer_mad_clamp = False
     mul_lo_u16_clamp_encodings = frozenset()
 
     legacy_flat_lds = True
@@ -2257,6 +2273,16 @@ class Cdna1Profile(CdnaProfile):
 
     @property
     def dpp_64bit_input_row_select_only(self) -> bool:
+        return False
+
+    @property
+    def dpp_masks_carry(self) -> bool:
+        # No MI100 capture; keep the pre-gfx11 model.
+        return False
+
+    @property
+    def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
+        # No MI100 capture; keep reading inactive DPP sources.
         return False
 
     @property
@@ -2325,7 +2351,6 @@ class Cdna2Profile(CdnaProfile):
     - Older float-atomic rules; the MI300A/MI350X captures do not cover it.
     """
 
-    legacy_integer_mad_clamp = True
     mul_lo_u16_clamp_encodings = frozenset()
 
     @property
@@ -2448,11 +2473,25 @@ class Rdna1Profile(_AmdgpuProfileBase):
       padding fields for gaps in the MicrocodeFormat bitfield layout.
     """
 
+    cndmask_b32_uses_f32_modifiers = True
+
     @property
     def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
         # gfx1010/gfx1030 MOV and ADD preserve the destination for FI=BC=0.
         return True
 
+    @property
+    def dpp_masks_carry(self) -> bool:
+        # The destination and the carry do not follow the same rule. RX 5700 XT,
+        # RX 6800 XT and RX 9070 XT agree (rdna-carry-probe-1210, Probe 7): with
+        # every row and bank enabled, FI=0 and BOUND_CTRL=0, an inactive DPP source
+        # preserves the destination VGPR but still writes the carry as 0, clearing
+        # a VCC bit that was already 1. RDNA3 and RDNA4 also clear it.
+        return True
+
+    # gfx1010/1030 LDS APPEND and CONSUME address the instruction
+    # offset relative to the workgroup. Only GDS uses the M0 window.
+    lds_counter_uses_m0 = False
     gfx10_buffer_tfe = True
     buffer_lds_dword_extend = True
     coincident_ds_ignores_data1 = True
@@ -2519,6 +2558,24 @@ class Rdna1Profile(_AmdgpuProfileBase):
     @property
     def indexed_gds_counts_empty_exec(self) -> bool:
         # GFX10 issues nullified GDS returns as if EXEC were zero.
+        return True
+
+    def scalar_atomic_denorm_modes(
+        self, operation: str, elem_size: int, *, ds: bool
+    ) -> tuple[str, str]:
+        # GFX10 L2 comparisons flush inputs under the same MODE bit as LDS,
+        # including 64-bit minimum and maximum.
+        _, mode = super().scalar_atomic_denorm_modes(operation, elem_size, ds=ds)
+        return mode, mode
+
+    @property
+    def atomic_legacy_minmax(self) -> bool:
+        # GFX10 MIN/MAX return the winner after MODE input flushing.
+        return False
+
+    @property
+    def atomic_minmax_snan_wins(self) -> bool:
+        # gfx1010 and gfx1030 prefer a signaling NaN, then the DATA payload.
         return True
 
     @property
@@ -2635,9 +2692,6 @@ class Rdna2Profile(Rdna1Profile):
 
     check_buffer_load_result_bounds = True
     separately_rounded_mad_opcodes = frozenset()
-    packed_mul_lo_u16_clamp = True
-    mul_lo_u16_clamp_encodings = frozenset({'ENC_VOP3'})
-    cndmask_b32_uses_f32_modifiers = True
 
     # GFX10.3 assigns SADDR=127 to the immediate-only scratch form.
     scratch_has_vaddr_expr = 'inst_.saddr == 0x7D'
@@ -2668,6 +2722,9 @@ class Rdna3Profile(_AmdgpuProfileBase):
     - Reserved field omissions (version 1.0.0): synthesized by the parser.
     """
 
+    # LDS APPEND/CONSUME use the instruction offset from the workgroup base.
+    lds_counter_uses_m0 = False
+    scratch_has_vaddr_expr = 'inst_.sve != 0'
     gfx11_memory_cache_policy = True
     gfx11_buffer_tfe = True
     check_buffer_load_result_bounds = True
@@ -2693,6 +2750,16 @@ class Rdna3Profile(_AmdgpuProfileBase):
         return super().normalize_operand_type(enc_name, field_name, operand_type)
 
     flat_saddr_null_aliases = ('127',)
+
+    @property
+    def atomic_legacy_minmax(self) -> bool:
+        # GFX11 MIN/MAX return the winner after MODE input flushing.
+        return False
+
+    @property
+    def atomic_minmax_snan_wins(self) -> bool:
+        # Signaling NaNs take priority. DATA wins ties, including two quiet NaNs.
+        return True
 
     @property
     def renders_gfx11_image_syntax(self) -> bool:
@@ -2954,10 +3021,13 @@ class Rdna3Profile(_AmdgpuProfileBase):
 class Rdna3_5Profile(Rdna3Profile):
     """ISA profile for RDNA3.5 (GFX11.5, Navi3.5x).
 
-    Inherits all properties from ``Rdna3Profile``.  Provided as a distinct
-    class so the codegen pipeline can auto-detect RDNA3.5 XML files
-    separately from RDNA3.
+    Shares the GFX11 instruction families and overrides target-specific behavior.
     """
+
+    @property
+    def atomic_source_nan_first(self) -> bool:
+        # gfx1151 L2 ADD_F32 takes the incoming NaN when both inputs are NaNs.
+        return True
 
     @property
     def semantic_class_overrides(self) -> dict[str, str]:
@@ -3013,6 +3083,7 @@ class Rdna4Profile(_AmdgpuProfileBase):
       ``gen_vopd`` after normal instruction generation skips it.
     """
 
+    lds_counter_uses_m0 = False
     supports_sleep_wakeup_credit = True
 
     _SKIP_DPP_SDWA = True
@@ -3364,6 +3435,7 @@ class Cdna5Profile(Rdna4Profile):
     C++ lives under ``amdgpu/cdna5`` in the ``cdna5`` namespace.
     """
 
+    lds_counter_uses_m0 = True
     supports_compact_packed_fmac_dpp = False
     flat_saddr_null_aliases = ()
 

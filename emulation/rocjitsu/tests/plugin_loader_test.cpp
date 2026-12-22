@@ -387,7 +387,7 @@ TEST_F(PluginLoaderTest, RejectedFileOnlyCandidateDiscardsSimulationSummary) {
 
 TEST_F(PluginLoaderTest, RegisterHazardObserverRequiresOrdinaryCheckingOnEachCu) {
   const char *config =
-      R"({"wait_checking":"on","max_ticks":100,"num_threads":1,"cpu_dispatch_threads":1,
+      R"({"config_version":1,"wait_checking":"on","max_ticks":100,"num_threads":1,"cpu_dispatch_threads":1,
     "vm":{"arch":"cdna4","gpu":{"pci":{"vram_aperture_bytes":2097152}}},"topology":{"root":{
     "type":"soc","name":"soc","children":[{"name":"xcd0","type":"xcd","children":[
     {"name":"se0","type":"shader_engine","children":[{"name":"cu[0:2]","type":"compute_unit"}]},

@@ -71,7 +71,17 @@ void in_child(const std::function<void()>& check) {
 TEST(ApiChecks, JobCallsRejectJobIdsThatDoNotFit) {
   char unterminated[64];
   std::memset(unterminated, 'j', sizeof(unterminated));  // no NUL in its 64 bytes
-  const char* rejected[] = {unterminated, "a\nb", "tab\there", "del\x7f", nullptr};
+  // Also job IDs that are not valid UTF-8, which rdcd's protocol buffers cannot carry, and a
+  // C1 control (U+009B, a terminal's CSI).
+  const char* rejected[] = {unterminated,
+                            "a\nb",
+                            "tab\there",
+                            "del\x7f",
+                            "calf\xe9_job",
+                            "cut\xe2\x82",
+                            "csi\xc2\x9b"
+                            "31m",
+                            nullptr};
   for (const char* job_id : rejected) {
     in_child([&] {
       rdc_job_info_t info = {};
@@ -95,7 +105,9 @@ TEST(ApiChecks, GroupsRejectNamesThatDoNotFit) {
     rdc_field_grp_t field_group_id = 0;
     EXPECT_EQ(rdc_group_field_create(kBadHandle, 1, fields, too_long.c_str(), &field_group_id),
               RDC_ST_BAD_PARAMETER);
-    for (const char* name : {"a\nb", "esc\x1b[31m", "del\x7f"}) {
+    for (const char* name : {"a\nb", "esc\x1b[31m", "del\x7f", "calf\xe9", "cut\xe2\x82",
+                             "csi\xc2\x9b"
+                             "31m"}) {
       EXPECT_EQ(rdc_group_gpu_create(kBadHandle, RDC_GROUP_EMPTY, name, &group_id),
                 RDC_ST_BAD_PARAMETER)
           << name;
@@ -103,6 +115,24 @@ TEST(ApiChecks, GroupsRejectNamesThatDoNotFit) {
                 RDC_ST_BAD_PARAMETER)
           << name;
     }
+  });
+}
+
+// A configuration above RDC_MAX_DIAG_CONFIG_SIZE is refused before RDC uses its handle, so in
+// both modes; a NULL handle is still reported first.
+TEST(ApiChecks, TestCaseRunRefusesAConfigAboveTheLimitBeforeUsingTheHandle) {
+  const std::string over(RDC_MAX_DIAG_CONFIG_SIZE + 1, 'x');
+  in_child([&] {
+    rdc_diag_test_result_t result = {};
+    EXPECT_EQ(rdc_test_case_run(kBadHandle, 1, RDC_DIAG_NODE_TOPOLOGY, over.data(), over.size(),
+                                &result, nullptr),
+              RDC_ST_BAD_PARAMETER);
+    EXPECT_EQ(rdc_test_case_run(kBadHandle, 1, RDC_DIAG_NODE_TOPOLOGY, nullptr, over.size(),
+                                &result, nullptr),
+              RDC_ST_BAD_PARAMETER);
+    EXPECT_EQ(rdc_test_case_run(nullptr, 1, RDC_DIAG_NODE_TOPOLOGY, over.data(), over.size(),
+                                &result, nullptr),
+              RDC_ST_INVALID_HANDLER);
   });
 }
 

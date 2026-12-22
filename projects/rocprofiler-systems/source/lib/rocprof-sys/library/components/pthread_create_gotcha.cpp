@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "library/components/pthread_create_gotcha.hpp"
+#include "backends/posix/backend.hpp"
 #include "common/clocks.hpp"
 #include "common/spin_mutex.hpp"
 #include "core/config.hpp"
@@ -14,6 +15,9 @@
 #include "library/thread_data.hpp"
 #include "library/thread_info.hpp"
 #include "library/tracing.hpp"
+#include "services/threads/scoped_thread_registration.hpp"
+#include "services/threads/thread_registry.hpp"
+#include "services/threads/types.hpp"
 #include <cstdint>
 
 #include <timemory/backends/threading.hpp>
@@ -25,10 +29,15 @@
 
 #include "logger/debug.hpp"
 
+#include <chrono>
 #include <dlfcn.h>
+#include <fmt/format.h>
+#include <future>
+#include <memory>
 #include <mutex>
 #include <ostream>
 #include <pthread.h>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -83,6 +92,28 @@ pthread_create_gotcha::wrapper::wrapper(routine_t _routine, void* _arg,
 void*
 pthread_create_gotcha::wrapper::operator()() const
 {
+    // First thing in the child, so every return and thread exit below unregisters it.
+    auto const registration = services::threads::scoped_thread_registration{
+        services::threads::get_thread_registry(),
+        m_config.internal ? services::threads::thread_kind::internal
+                          : services::threads::thread_kind::application
+    };
+
+    auto const own_tid = backends::posix::backend::current_tid();
+    if(m_config.internal)
+    {
+        LOG_DEBUG("Thread {} internal: started by rocprof-sys, start routine {:p}",
+                  own_tid, reinterpret_cast<void*>(m_routine));
+    }
+    else if(m_config.offset)
+    {
+        LOG_DEBUG("Thread {} application thread, not profiled", own_tid);
+    }
+    else
+    {
+        LOG_DEBUG("Thread {} eligible for sampling", own_tid);
+    }
+
     using thread_bundle_data_t = thread_data<thread_bundle_t>;
     auto _child_internal_tid   = utility::get_thread_index();
     if(static_cast<size_t>(_child_internal_tid) >= ROCPROFSYS_MAX_THREADS ||
@@ -345,6 +376,31 @@ constexpr const std::array k_rocm_internal_libraries = { "libhsa-runtime64",
                                                          "librocprofiler-sdk",
                                                          "libamdhip64" };
 
+// Start routine and argument of a ROCm-internal thread, forwarded unchanged once the
+// new thread is in the internal list.
+struct rocm_thread_launch
+{
+    void* (*func)(void*);
+    void* arg;
+
+    static void* run(void* launch_ptr)
+    {
+        auto launch = std::unique_ptr<rocm_thread_launch>{
+            static_cast<rocm_thread_launch*>(launch_ptr)
+        };
+        auto const                                          func = launch->func;
+        auto* const                                         arg  = launch->arg;
+        const services::threads::scoped_thread_registration registration{
+            services::threads::get_thread_registry(),
+            services::threads::thread_kind::internal
+        };
+        LOG_DEBUG("Thread {} excluded: ROCm runtime thread, start routine {:p}",
+                  backends::posix::backend::current_tid(), reinterpret_cast<void*>(func));
+        launch.reset();
+        return func(arg);
+    }
+};
+
 bool
 is_rocm_internal_thread(void* func_ptr)
 {
@@ -377,7 +433,14 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
     // loops
     if(is_rocm_internal_thread(reinterpret_cast<void*>(func)))
     {
-        return (*m_wrappee)(thread, attr, func, arg);
+        auto launch = std::make_unique<rocm_thread_launch>(func, arg);
+        auto ret    = (*m_wrappee)(thread, attr, &rocm_thread_launch::run, launch.get());
+        if(ret == 0)
+        {
+            // ownership moved to the child
+            launch.release();
+        }
+        return ret;
     }
 
     auto tid = utility::get_thread_index();
@@ -406,7 +469,13 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
     auto const use_sampling       = config::get_use_sampling();
     auto const use_causal         = config::get_use_causal();
     auto const offset             = (!enabled || !active || info->is_offset);
-    auto const record_region      = (active && !coverage && !offset && !is_paused());
+    // Only a thread created by the profiler is internal. A workload thread that is
+    // excluded from profiling (disabled child, sampling of children off) stays an
+    // application thread.
+    auto const internal      = (thr_state == state::thread::Internal ||
+                           services::threads::get_thread_registry().is_internal(
+                               backends::posix::backend::current_tid()));
+    auto const record_region = (active && !coverage && !offset && !is_paused());
     auto const enable_sampling =
         (use_sampling && sample_child && active && !coverage && !offset);
     auto const enable_causal =
@@ -457,6 +526,7 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
     auto const config  = wrapper_config{ .enable_causal   = enable_causal,
                                          .enable_sampling = enable_sampling,
                                          .offset          = offset,
+                                         .internal        = internal,
                                          .parent_tid      = tid,
                                          .promise         = promise };
     auto*      wrap    = new wrapper{ func, arg, config };
@@ -479,8 +549,7 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
     // threads must process their delays before creating a new thread
     causal::delay::process();
 
-    // create the thread
-    auto ret = (*m_wrappee)(thread, attr, &wrapper::wrap, static_cast<void*>(wrap));
+    auto const ret = (*m_wrappee)(thread, attr, &wrapper::wrap, static_cast<void*>(wrap));
 
     // wait for thread to set promise
     if(promise)
@@ -501,6 +570,9 @@ pthread_create_gotcha::operator()(pthread_t* thread, const pthread_attr_t* attr,
         LOG_DEBUG("Unblocking signals...");
         tim::signals::unblock_signals(blocked, tim::signals::sigmask_scope::process);
     }
+
+    // The guard above is a no-op on a Disabled creator, so the raw sets must be undone.
+    state::thread::set(thr_state);
 
     LOG_DEBUG("Returning success...");
     return ret;

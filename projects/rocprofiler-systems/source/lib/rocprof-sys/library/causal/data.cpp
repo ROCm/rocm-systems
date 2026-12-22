@@ -511,6 +511,8 @@ perform_experiment_impl(std::shared_ptr<std::promise<void>> _started)  // NOLINT
     using duration_nsec_t = std::chrono::duration<double, std::nano>;
     using duration_sec_t  = std::chrono::duration<double, std::ratio<1>>;
 
+    const auto thread_state_guard = state::thread::scoped(state::thread::Internal);
+
     const auto& _thr_info = thread_info::init(true);
     state::thread::set(state::thread::Disabled);
     if(!_thr_info->is_offset)

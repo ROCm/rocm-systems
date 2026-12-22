@@ -157,7 +157,7 @@ static int IbCastResolveRecvMatchingScheme(bool useCtsOffload) {
   // Order matters here:
   // BY_ORDER -> CTS offload (forced), else AINIC/user request after remaps
   // BY_ID    -> failover / OOO RQ (beats explicit or default BY_ORDER)
-  // BY_INDEX -> default (non-AINIC) or user requested
+  // BY_INDEX -> default (non-AINIC, or AINIC with the QP scheduler on) or user requested
   // Explicit SCHEME=BY_ORDER is not a hard force: same as AINIC default.
 
   if (useCtsOffload) {
@@ -174,7 +174,9 @@ static int IbCastResolveRecvMatchingScheme(bool useCtsOffload) {
 
   int64_t requested = ncclParamIbCastReceiverSideMatchingScheme();
   if (requested == -2) {
-    return IbCastAinicRoce ? BY_ORDER : BY_INDEX;
+    // The scheduler (WRR, split-data, RTT weights) only runs on BY_INDEX comms. It is on
+    // here only when nothing above won and IbCastInit kept it (explicit enable on AINIC).
+    return (IbCastAinicRoce && !castGlobalQpSchedParms.enable) ? BY_ORDER : BY_INDEX;
   }
   return requested;
 }
@@ -552,8 +554,11 @@ static ncclResult_t ncclIbCreateQpIonic(struct ncclIbQpCreateAttr* createQpAttrs
     // for multi-receive scenarios, the inline payload will be a
     // multiple of 32B ncclIbSendFifoCtsInline elements and hence
     // effectively inline handling will be disabled. So limit the
-    // max_inline_data to single request size.
-    qpInitAttr.cap.max_inline_data = IbCastAinicCtsInlineData ? sizeof(struct ncclIbSendFifoCtsInline) : 0;
+    // max_inline_data to single request size. Without CTS Inline Data (e.g. under NIC Fusion)
+    // IB Use Inline posts the full ncclIbSendFifo entry inline, so the QP must accept it.
+    qpInitAttr.cap.max_inline_data = IbCastAinicCtsInlineData ? sizeof(struct ncclIbSendFifoCtsInline) :
+                                     IbCastUseInline          ? sizeof(struct ncclIbSendFifo) :
+                                                                0;
   }
   qpInitAttr.sq_sig_all |= (1 << 16);
   if (createQpAttrs->isDataQp) {
@@ -1524,8 +1529,8 @@ ib_recv_dev_list:
   comm->base.recvMatchingScheme = IbCastResolveRecvMatchingScheme(comm->useCtsOffload);
   IbCastInitOptRecvCompletion(&comm->base, comm->useCtsOffload);
 
-  INFO(NCCL_NET, "NET/IB: IbCastConnect isP2p=%d isRMA=%d useCtsOffload=%d recvMatchingScheme=%d", isP2p, handle->isRMA,
-       comm->useCtsOffload, comm->base.recvMatchingScheme);
+  INFO(NCCL_NET, "NET/IB: IbCastConnect isP2p=%d isRMA=%d isRmaWriteOnly=%d useCtsOffload=%d recvMatchingScheme=%d",
+       isP2p, handle->isRMA, handle->isRmaWriteOnly, comm->useCtsOffload, comm->base.recvMatchingScheme);
   comm->base.nqps = IbCastCalculateNqps(isP2p, comm->base.vProps.ndevs, remoteVProps.ndevs, __func__);
   if (handle->isRMA) {
     comm->base.nqps = 1;
@@ -1575,6 +1580,7 @@ ib_recv_dev_list:
   meta.ndevs = comm->base.vProps.ndevs;
   meta.isP2p = isP2p;
   meta.isRMA = handle->isRMA;
+  meta.isRmaWriteOnly = handle->isRmaWriteOnly;
   meta.optRecvCompletion = comm->base.optRecvCompletion;
   meta.sharedGroupIdx = -1;
   meta.commId = 0;
@@ -1943,8 +1949,12 @@ static ncclResult_t IbCastReceiverQpsCreateToRts(ncclIbRecvComm* rComm, struct n
     initAttr->state = IBV_QPS_INIT;
     initAttr->pkeyIndex = ncclParamIbCastPkey();
     initAttr->portNum = ibDev->portNum;
-    // Remote Atomic operations are used for GIN! REMOTE_READ is required for GIN Get (RDMA READ).
-    initAttr->qpAccessFlags = IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_ATOMIC | IBV_ACCESS_REMOTE_READ;
+    // Remote Atomic operations are used for GIN; REMOTE_READ is required for GIN Get (RDMA READ).
+    // Write-only GIN emulates both with WRITE_WITH_IMM, so drop those remote rights.
+    initAttr->qpAccessFlags = IBV_ACCESS_REMOTE_WRITE;
+    if (!(remMeta->isRMA && remMeta->isRmaWriteOnly)) {
+      initAttr->qpAccessFlags |= IBV_ACCESS_REMOTE_ATOMIC | IBV_ACCESS_REMOTE_READ;
+    }
     NCCLCHECK(IbCastQpInit(localQp));
 
     if (remQpInfo->ece_supported) {
@@ -2437,8 +2447,10 @@ ib_recv:
   rComm->useCtsOffload = IbCastIsCtsOffloadEnabled(remMeta.isP2p) && !remMeta.isRMA;
   rComm->base.recvMatchingScheme = IbCastResolveRecvMatchingScheme(rComm->useCtsOffload);
   IbCastInitOptRecvCompletion(&rComm->base, rComm->useCtsOffload);
-  INFO(NCCL_NET, "NET/IB: ncclIbAccept isP2p=%d isRMA=%d useCtsOffload=%d (IbP2pDisableCts=%ld) recvMatchingScheme=%d",
-       remMeta.isP2p, remMeta.isRMA, rComm->useCtsOffload, rcclParamIbCastP2pDisableCts(),
+  INFO(NCCL_NET,
+       "NET/IB: ncclIbAccept isP2p=%d isRMA=%d isRmaWriteOnly=%d useCtsOffload=%d (IbP2pDisableCts=%ld) "
+       "recvMatchingScheme=%d",
+       remMeta.isP2p, remMeta.isRMA, remMeta.isRmaWriteOnly, rComm->useCtsOffload, rcclParamIbCastP2pDisableCts(),
        rComm->base.recvMatchingScheme);
   rComm->base.nqps = IbCastCalculateNqps(remMeta.isP2p, rComm->base.vProps.ndevs, remMeta.ndevs, __func__);
   if (remMeta.isRMA) {
@@ -2583,6 +2595,8 @@ ib_recv:
   }
 
   // After telemetry setup so the pre-posted WQEs are counted.
+  // Write-only GIN consumes RQ entries with WRITE_WITH_IMM; always prepost.
+  if (remMeta.isRMA && remMeta.isRmaWriteOnly) rComm->prepostReceiveWorkRequests = true;
   if (rComm->prepostReceiveWorkRequests) {
     NCCLCHECKGOTO(IbCastReceiverPrePostReceiveWorkRequests(rComm), ret, fail);
   }

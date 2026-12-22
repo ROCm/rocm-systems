@@ -11,6 +11,7 @@
 #                   -> emits (GITHUB_OUTPUT form) on stdout:
 #                        nightly_build=<YYYYMMDD-gha_run_id>
 #                        nightly_rocm_version=<MAJOR.MINOR.PATCH>
+#                        nightly_recent_builds=<build ids, newest first>
 #   Tests:          bash resolve-rocm-nightly.sh --test
 #
 # The parsing/selection helpers are pure (stdin -> stdout), so --test validates
@@ -20,21 +21,33 @@
 
 NIGHTLY_DEB_BASE="https://nightly.repo.amd.com/rocm/core/packages/ubuntu2604"
 
+# How many builds nightly_recent_builds lists, including the latest. A run that
+# can't build a missing nightly CI image looks through these for one that's
+# published. ROCm publishes about one nightly build a day.
+NIGHTLY_RECENT_BUILD_COUNT=14
+
 # --- pure helpers ---------------------------------------------------------
 
-# Reads the nightly directory index on stdin and prints the latest build id.
-# Build ids are YYYYMMDD-<gha_run_id>; the date dominates, the numeric run id
-# breaks ties so same-day builds resolve to a single deterministic match.
-# The listing links entries as either "<build>/" or "<build>/index.html"
-# depending on the host; matching the bare id covers both.
-select_latest_build() {
-    # awk 'NR==1' (rather than head) consumes the whole stream so sort does not
-    # receive SIGPIPE under pipefail. The `|| true` keeps a no-match grep (exit 1)
-    # from aborting the caller under `set -e`/pipefail: we emit nothing and exit 0
-    # so the caller's own empty-result check can report a clean error.
+# Reads the nightly directory index on stdin and prints the newest <count>
+# build ids, newest first, one per line. Build ids are YYYYMMDD-<gha_run_id>;
+# the date dominates, the numeric run id breaks ties so same-day builds sort
+# deterministically. The listing links entries as either "<build>/" or
+# "<build>/index.html" depending on the host; matching the bare id covers both.
+# Args: count
+select_recent_builds() {
+    local count="$1"
+    # awk (rather than head) consumes the whole stream so sort does not receive
+    # SIGPIPE under pipefail. The `|| true` keeps a no-match grep (exit 1) from
+    # aborting the caller under `set -e`/pipefail: we emit nothing and exit 0 so
+    # the caller's own empty-result check can report a clean error.
     { grep -oE '[0-9]{8}-[0-9]+' || true; } \
         | sort -u -t- -k1,1nr -k2,2nr \
-        | awk 'NR==1 { print }'
+        | awk -v count="${count}" 'NR <= count { print }'
+}
+
+# Reads the nightly directory index on stdin and prints the latest build id.
+select_latest_build() {
+    select_recent_builds 1
 }
 
 # Reads a binary-amd64/Packages file on stdin and prints the clean
@@ -56,6 +69,7 @@ extract_clean_version() {
 main() {
     set -euo pipefail
     local index build packages version
+    local -a recent_builds
 
     index="$(curl -fsSL "${NIGHTLY_DEB_BASE}/")"
     build="$(printf '%s' "${index}" | select_latest_build)"
@@ -63,6 +77,7 @@ main() {
         echo "resolve-rocm-nightly: no nightly build found at ${NIGHTLY_DEB_BASE}/" >&2
         exit 1
     fi
+    mapfile -t recent_builds < <(printf '%s' "${index}" | select_recent_builds "${NIGHTLY_RECENT_BUILD_COUNT}")
 
     packages="$(curl -fsSL "${NIGHTLY_DEB_BASE}/${build}/dists/stable/main/binary-amd64/Packages")"
     version="$(printf '%s' "${packages}" | extract_clean_version)"
@@ -73,6 +88,7 @@ main() {
 
     printf 'nightly_build=%s\n' "${build}"
     printf 'nightly_rocm_version=%s\n' "${version}"
+    printf 'nightly_recent_builds=%s\n' "${recent_builds[*]}"
 }
 
 # --- test suite -----------------------------------------------------------
@@ -170,6 +186,20 @@ EOF
     _assert_eq "  select_latest_build (output)" "${nomatch_out}" "" \
         || failures=$((failures+1))
     _assert_eq "  select_latest_build (exit)" "${nomatch_rc}" "0" \
+        || failures=$((failures+1))
+
+    echo
+    echo "Test 6: recent builds come newest first, deduplicated, and capped at count"
+    _assert_eq "  select_recent_builds 3" \
+        "$(printf '%s' "${INDEX_FIXTURE}" | select_recent_builds 3 | tr '\n' ' ')" \
+        "20260602-26796279962 20260602-26796000000 20260601-26733368587 " \
+        || failures=$((failures+1))
+
+    echo
+    echo "Test 7: a count larger than the index lists every build"
+    _assert_eq "  select_recent_builds 10" \
+        "$(printf '%s' "${INDEX_FIXTURE}" | select_recent_builds 10 | tr '\n' ' ')" \
+        "20260602-26796279962 20260602-26796000000 20260601-26733368587 20260530-26673017729 " \
         || failures=$((failures+1))
 
     echo

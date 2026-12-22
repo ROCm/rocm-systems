@@ -61,6 +61,25 @@ test('production consumer reads deterministic intercepted maintained schema 1 at
   expect(await downloadSource(page)).toEqual(publication);
 });
 
+test('production ships the shared wordmark and a dashboard favicon', async ({ page }) => {
+  await installPublication(page, { prefix: RAW_DATA_PREFIX });
+  await page.goto('/');
+  const logo = page.getByRole('img', { name: 'rocjitsu', exact: true });
+  await expect(logo).toBeVisible();
+  await expect(logo).toHaveCSS('color-scheme', 'light');
+  await page.getByRole('button', { name: 'Use dark theme' }).click();
+  await expect(logo).toHaveCSS('color-scheme', 'dark');
+
+  const icon = page.locator('link[rel="icon"]');
+  for (const [url, source] of [
+    [await logo.evaluate((img) => img.src), '../../../../docs/assets/rocjitsu.svg'],
+    [await icon.evaluate((link) => link.href), '../../src/rocjitsu-perf.svg'],
+  ]) {
+    const response = await page.request.get(url);
+    expect(await response.body()).toEqual(await readFile(new URL(source, import.meta.url)));
+  }
+});
+
 test('production rejects unsupported run version 99 with generic no-data UI and no fixture substitution', async ({ page }) => {
   const publication = createMaintainedPublication();
   publication.runs[0].schema_version = 99;
@@ -72,7 +91,7 @@ test('production rejects unsupported run version 99 with generic no-data UI and 
   await expect(page.getByRole('button', { name: 'Download JSON' })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Reload all data' })).toBeEnabled();
   await expect(page.getByTestId('fixture-data-warning')).toHaveCount(0);
-  await expect(page.getByRole('img')).toHaveCount(0);
+  await expect(page.getByRole('main').getByRole('img')).toHaveCount(0);
   // The document preloads index.json; a no-store consumer fetch may request it
   // again. Assert the resource boundary, not an incidental preload hit count.
   expect(requests).toContain(`${RAW_DATA_PREFIX}index.json`);

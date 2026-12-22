@@ -23,8 +23,6 @@ protected:
                        InstructionExecutionId id);
   Vop1VdstSrc0Operands(std::in_place_index_t<1>, std::string_view mnemonic, const MachineInst *inst,
                        InstructionExecutionId id);
-  Vop1VdstSrc0Operands(std::in_place_index_t<2>, std::string_view mnemonic, const MachineInst *inst,
-                       InstructionExecutionId id);
 
 public:
   Operand vdst;
@@ -147,10 +145,12 @@ private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
 };
 
-class VCvtOffF32I4Vop1 : public Vop1VdstSrc0Operands {
+class VCvtOffF32I4Vop1 : public Vop1 {
 public:
   VCvtOffF32I4Vop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  Operand vdst;
+  Operand src0;
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -172,37 +172,45 @@ public:
   Operand src0;
 };
 
-class VCvtF32Ubyte0Vop1 : public Vop1VdstSrc0Operands {
+class VCvtF32Ubyte0Vop1 : public Vop1 {
 public:
   VCvtF32Ubyte0Vop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  Operand vdst;
+  Operand src0;
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
 };
 
-class VCvtF32Ubyte1Vop1 : public Vop1VdstSrc0Operands {
+class VCvtF32Ubyte1Vop1 : public Vop1 {
 public:
   VCvtF32Ubyte1Vop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  Operand vdst;
+  Operand src0;
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
 };
 
-class VCvtF32Ubyte2Vop1 : public Vop1VdstSrc0Operands {
+class VCvtF32Ubyte2Vop1 : public Vop1 {
 public:
   VCvtF32Ubyte2Vop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  Operand vdst;
+  Operand src0;
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
 };
 
-class VCvtF32Ubyte3Vop1 : public Vop1VdstSrc0Operands {
+class VCvtF32Ubyte3Vop1 : public Vop1 {
 public:
   VCvtF32Ubyte3Vop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  Operand vdst;
+  Operand src0;
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -574,21 +582,25 @@ private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
 };
 
-class VCvtU16F16Vop1 : public Vop1VdstSrc0Operands {
+class VCvtU16F16Vop1 : public Vop1 {
 public:
   VCvtU16F16Vop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
 };
 
-class VCvtI16F16Vop1 : public Vop1VdstSrc0Operands {
+class VCvtI16F16Vop1 : public Vop1 {
 public:
   VCvtI16F16Vop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -654,71 +666,85 @@ private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
 };
 
-class VFrexpMantF16Vop1 : public Vop1VdstSrc0Operands {
+class VFrexpMantF16Vop1 : public Vop1 {
 public:
   VFrexpMantF16Vop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
 };
 
-class VFrexpExpI16F16Vop1 : public Vop1VdstSrc0Operands {
+class VFrexpExpI16F16Vop1 : public Vop1 {
 public:
   VFrexpExpI16F16Vop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
 };
 
-class VFloorF16Vop1 : public Vop1VdstSrc0Operands {
+class VFloorF16Vop1 : public Vop1 {
 public:
   VFloorF16Vop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
 };
 
-class VCeilF16Vop1 : public Vop1VdstSrc0Operands {
+class VCeilF16Vop1 : public Vop1 {
 public:
   VCeilF16Vop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
 };
 
-class VTruncF16Vop1 : public Vop1VdstSrc0Operands {
+class VTruncF16Vop1 : public Vop1 {
 public:
   VTruncF16Vop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
 };
 
-class VRndneF16Vop1 : public Vop1VdstSrc0Operands {
+class VRndneF16Vop1 : public Vop1 {
 public:
   VRndneF16Vop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
 };
 
-class VFractF16Vop1 : public Vop1VdstSrc0Operands {
+class VFractF16Vop1 : public Vop1 {
 public:
   VFractF16Vop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
@@ -760,21 +786,25 @@ private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
 };
 
-class VCvtNormI16F16Vop1 : public Vop1VdstSrc0Operands {
+class VCvtNormI16F16Vop1 : public Vop1 {
 public:
   VCvtNormI16F16Vop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);
 };
 
-class VCvtNormU16F16Vop1 : public Vop1VdstSrc0Operands {
+class VCvtNormU16F16Vop1 : public Vop1 {
 public:
   VCvtNormU16F16Vop1(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void implicit_uses(RegisterSet &uses) const override;
+  Operand vdst;
+  Operand src0;
 
 private:
   void execute_modifier_impl(amdgpu::Wavefront &wf);

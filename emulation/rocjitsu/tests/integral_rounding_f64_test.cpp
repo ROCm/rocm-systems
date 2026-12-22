@@ -141,7 +141,12 @@ TEST(IntegralRoundingF64, Arithmetic) {
       if ((cdna && !cdna5_family && lanes == 32) || (cdna5_family && lanes == 64)) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Loose}) {
+      for (auto semantics :
+           {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+        // CDNA entries are numeric-only and reject explicit FP status reporting.
+        if (cdna && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus) {
+          continue;
+        }
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
         if (cdna5_family) {
@@ -221,7 +226,9 @@ TEST(IntegralRoundingF64, Arithmetic) {
                   decode_valid(dpp ? *wide_decoder : *decoder, words.data()));
               ASSERT_NE(instruction, nullptr);
               ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
-              EXPECT_EQ(wave->trapsts(), 0x100U);
+              uint32_t expected_status = 0x100;
+              const bool gfx10 = family.arch == rocjitsu::IsaFamily::Rdna1 ||
+                                 family.arch == rocjitsu::IsaFamily::Rdna2;
               for (int lane = 0; lane < lanes; ++lane) {
                 uint64_t expected = aliasing_offset == 0 ? input[lane]
                                     : aliasing_offset == 1
@@ -231,6 +238,11 @@ TEST(IntegralRoundingF64, Arithmetic) {
                 if (written) {
                   uint64_t raw = sample.form == Form::Scalar ? 0xbff8000000000000ULL
                                                              : input[dpp ? (lane & ~15) + 1 : lane];
+                  if (gfx10 && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus &&
+                      !wave->dx10_clamp() && !sample.clamp && !sample.omod) {
+                    expected_status |= rocjitsu::test::decomposition_input_causes(
+                        raw, true, !(wave->fp_denorm_mode_f16_f64() & 1), false);
+                  }
                   if (vop3 && sample.absolute) {
                     raw &= 0x7fffffffffffffffULL;
                   }
@@ -248,8 +260,15 @@ TEST(IntegralRoundingF64, Arithmetic) {
                   const rocjitsu::test::FloatingOutput output{
                       scale ? sample.omod : 0, wave->fp_round_mode_f16_f64(), sample.clamp,
                       modern || wave->dx10_clamp()};
-                  expected = std::bit_cast<uint64_t>(rocjitsu::test::finish_floating(
-                      integral_reference::evaluate(op, std::bit_cast<double>(raw)), output));
+                  const bool preserve_snan =
+                      gfx10 && semantics == ArithmeticSemantics::BitExactStrictWithFpStatus &&
+                      !wave->ieee_mode() && (raw & 0x7fffffffffffffffULL) > 0x7ff0000000000000ULL &&
+                      !(sample.clamp && wave->dx10_clamp());
+                  expected = preserve_snan
+                                 ? raw
+                                 : std::bit_cast<uint64_t>(rocjitsu::test::finish_floating(
+                                       integral_reference::evaluate(op, std::bit_cast<double>(raw)),
+                                       output));
                 }
                 const uint64_t actual =
                     cu->read_vgpr(base + aliasing_offset, lane) |
@@ -268,6 +287,7 @@ TEST(IntegralRoundingF64, Arithmetic) {
                   EXPECT_EQ(actual, expected) << "lane=" << lane;
                 }
               }
+              EXPECT_EQ(wave->trapsts(), expected_status);
             }
           }
         }

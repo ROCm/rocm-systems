@@ -13,7 +13,7 @@ contract tier intentionally pins only small, portable semantic guarantees.
 ## Snapshot
 
 <!-- contract-coverage-snapshot
-contract_tests: 661
+contract_tests: 663
 contract_domains: 120
 declared_apis: 516
 covered_apis: 503
@@ -21,9 +21,9 @@ uncovered_allowlisted: 13
 coverage_pct: 97.5
 -->
 
-- Snapshot date: 2026-12-02
-- Snapshot commit: `2188f9b4404`
-- Contract tests: 661
+- Snapshot date: 2026-12-18
+- Snapshot commit: `016379bec4b`
+- Contract tests: 663
 - Contract domains: 120
 - Declared HIP runtime APIs parsed from `hip_runtime_api.h`: 516
 - Declared HIP runtime APIs directly exercised by contract tests: 503
@@ -135,7 +135,7 @@ binaries instead of exposing portable state to assert.
 | `graph_debug` | 2 |
 | `graph_event` | 3 |
 | `graph_exec_lifecycle` | 5 |
-| `graph_generic_node` | 5 |
+| `graph_generic_node` | 6 |
 | `graph_host` | 3 |
 | `graph_id` | 8 |
 | `graph_instantiate_params` | 2 |

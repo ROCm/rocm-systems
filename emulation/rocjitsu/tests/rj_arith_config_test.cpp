@@ -38,14 +38,14 @@ thread_local std::optional<uint64_t> expected_copy_cpu;
 thread_local unsigned observed_copies;
 } // namespace
 
-extern "C" decltype(rj_array_copy_u32) __real_rj_array_copy_u32;
-extern "C" void __wrap_rj_array_copy_u32(uint64_t cpu, uint32_t *dst, const uint32_t *src,
-                                         int count, uint32_t mask) {
+extern "C" decltype(rj_internal_array_copy_u32) __real_rj_internal_array_copy_u32;
+extern "C" void __wrap_rj_internal_array_copy_u32(uint64_t cpu, uint32_t *dst, const uint32_t *src,
+                                                  int count, uint32_t mask) {
   if (expected_copy_cpu) {
     EXPECT_EQ(cpu, *expected_copy_cpu);
     ++observed_copies;
   }
-  __real_rj_array_copy_u32(cpu, dst, src, count, mask);
+  __real_rj_internal_array_copy_u32(cpu, dst, src, count, mask);
 }
 
 namespace rocjitsu {
@@ -108,13 +108,14 @@ TEST_F(ArithConfigTest, DefaultsAndTopLevelPolicyReachExecution) {
   ASSERT_TRUE(test::load_valid_config_from_string(arithmetic_config(""), defaults));
   auto *cu = defaults.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
   EXPECT_EQ(cu->config().arithmetic.semantics, amdgpu::ArithmeticSemantics::Loose);
-  EXPECT_EQ(cu->arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK, RJ_ARITH_SEMANTICS_LOOSE);
+  EXPECT_EQ(cu->arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK,
+            RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
   config::LoadedConfig configured;
   ASSERT_TRUE(test::load_valid_config_from_string(
       arithmetic_config(R"({"semantics":"bit_exact_best_effort"})"), configured));
   cu = configured.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
-  EXPECT_EQ(cu->arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK,
-            RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT);
+  EXPECT_EQ(cu->arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK,
+            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT);
 }
 
 TEST_F(ArithConfigTest, HostDispatchIsIndependentForLiveSimulations) {
@@ -125,15 +126,16 @@ TEST_F(ArithConfigTest, HostDispatchIsIndependentForLiveSimulations) {
   ASSERT_TRUE(test::load_valid_config_from_string(source, baseline));
 
   ScopedIsaExecutionBackend backend(&rdna4::execution_backend());
-  const uint64_t native = rj_cpu_init_flags(nullptr);
+  const uint64_t native = rj_internal_cpu_init_flags(nullptr);
   for (auto *simulation : {&baseline, &automatic, &baseline}) {
     auto *cu = simulation->soc()->xcd(0)->shader_engine(0)->compute_unit(0);
-    const uint64_t expected = simulation == &automatic ? native : RJ_CPU_BASELINE;
+    const uint64_t expected = simulation == &automatic ? native : RJ_INTERNAL_CPU_BASELINE;
     EXPECT_EQ(cu->host_cpu_flags(), expected);
-    EXPECT_EQ(cu->arithmetic_flags(), expected | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-    cu->limit_arithmetic_cpu_level(RJ_CPU_X86_64_ZEN4);
-    EXPECT_EQ(cu->arithmetic_flags(), rj_arith_limit_cpu_flags(expected, RJ_CPU_X86_64_ZEN4) |
-                                          RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+    EXPECT_EQ(cu->arithmetic_flags(), expected | RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+    cu->limit_arithmetic_cpu_level(RJ_INTERNAL_CPU_X86_64_ZEN4);
+    EXPECT_EQ(cu->arithmetic_flags(),
+              rj_internal_arith_limit_cpu_flags(expected, RJ_INTERNAL_CPU_X86_64_ZEN4) |
+                  RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT);
 
     // Exercise the CU's array dispatch after another simulation has been initialized.
     auto *wave = cu->dispatch_wf(0, 0, 32, 8);
@@ -187,14 +189,14 @@ TEST_F(ArithConfigTest, EveryModeAndEmptyObjectReachExecution) {
     auto *cu = loaded.soc()->xcd(0)->shader_engine(0)->compute_unit(0);
     auto policy_value = amdgpu::parse_arithmetic_policy(name);
     ASSERT_TRUE(policy_value.succeeded());
-    EXPECT_EQ(cu->arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK,
+    EXPECT_EQ(cu->arithmetic_flags() & RJ_INTERNAL_ARITH_SEMANTICS_MASK,
               (static_cast<uint64_t>(policy_value.value().semantics) << 16));
   }
   config::LoadedConfig loaded;
   ASSERT_TRUE(test::load_valid_config_from_string(arithmetic_config("{}"), loaded));
   EXPECT_EQ(loaded.soc()->xcd(0)->shader_engine(0)->compute_unit(0)->arithmetic_flags() &
-                RJ_ARITH_SEMANTICS_MASK,
-            RJ_ARITH_SEMANTICS_LOOSE);
+                RJ_INTERNAL_ARITH_SEMANTICS_MASK,
+            RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
 }
 
 TEST_F(ArithConfigTest, RejectsMisspelledFieldsWithoutRestrictingOtherObjects) {
@@ -222,8 +224,8 @@ TEST_F(ArithConfigTest, ArithmeticPolicyAcceptsUtf8Bom) {
   ASSERT_TRUE(test::load_valid_config_from_string(
       "\xef\xbb\xbf" + arithmetic_config(R"({"semantics":"loose"})"), loaded));
   EXPECT_EQ(loaded.soc()->xcd(0)->shader_engine(0)->compute_unit(0)->arithmetic_flags() &
-                RJ_ARITH_SEMANTICS_MASK,
-            RJ_ARITH_SEMANTICS_LOOSE);
+                RJ_INTERNAL_ARITH_SEMANTICS_MASK,
+            RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
 }
 
 TEST_F(ArithConfigTest, RejectsInvalidAndRemovedSemanticsNames) {
@@ -255,20 +257,20 @@ TEST_F(ArithConfigTest, TopLevelOverridesPerCuButDoesNotHideInvalidPolicies) {
   config::LoadedConfig per_cu;
   ASSERT_TRUE(test::load_valid_config_from_string(json, per_cu));
   EXPECT_EQ(per_cu.soc()->xcd(0)->shader_engine(0)->compute_unit(0)->arithmetic_flags() &
-                RJ_ARITH_SEMANTICS_MASK,
-            RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT);
+                RJ_INTERNAL_ARITH_SEMANTICS_MASK,
+            RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT);
   auto empty_override = json;
   empty_override.insert(empty_override.find('{') + 1, R"("arithmetic":{},)");
   config::LoadedConfig empty;
   ASSERT_TRUE(test::load_valid_config_from_string(empty_override, empty));
   EXPECT_EQ(empty.soc()->xcd(0)->shader_engine(0)->compute_unit(0)->arithmetic_flags() &
-                RJ_ARITH_SEMANTICS_MASK,
-            RJ_ARITH_SEMANTICS_LOOSE);
+                RJ_INTERNAL_ARITH_SEMANTICS_MASK,
+            RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
   json.insert(json.find('{') + 1, R"("arithmetic":{"semantics":"bit_exact_strict"},)");
   config::LoadedConfig overridden;
   ASSERT_TRUE(test::load_valid_config_from_string(json, overridden));
   auto flags = overridden.soc()->xcd(0)->shader_engine(0)->compute_unit(0)->arithmetic_flags();
-  EXPECT_EQ(flags & RJ_ARITH_SEMANTICS_MASK, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  EXPECT_EQ(flags & RJ_INTERNAL_ARITH_SEMANTICS_MASK, RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   auto entry = json.find(per_cu_entry);
   ASSERT_NE(entry, std::string::npos);
   json.replace(entry, per_cu_entry.size(), R"({"key":"arithmetic_semantics","value":"invalid"},)");
@@ -341,6 +343,7 @@ TEST_F(ArithConfigTest, CheckpointPreservesPerCuPolicyAndCachedFlags) {
 TEST_F(ArithConfigTest, CheckpointRejectsNonuniformCuMembership) {
   // Six CUs arranged 2/3/1 cannot round-trip through a uniform 2/2/2 template.
   const char *json = R"({
+    "config_version": 1,
     "num_threads": 1, "vm": {"arch": "rdna4"},
     "topology": {"root": {"name": "soc", "type": "soc", "children": [
       {"name": "vram", "type": "gpu_memory"},
@@ -378,7 +381,7 @@ TEST_F(ArithConfigTest, CheckpointRejectsUnserializedCus) {
        {xcd + cp + cu + "]}", cp + cu,
         cp + cu + ',' + xcd + R"({"name":"se0","type":"shader_engine","children":[)" + cu +
             "]}]}"}) {
-    auto json = R"({"num_threads":1,"vm":{"arch":"rdna4"},
+    auto json = R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4"},
       "arithmetic":{"semantics":"bit_exact_strict_with_fp_status"},
       "topology":{"root":{"name":"soc","type":"soc","children":[
         {"name":"vram","type":"gpu_memory"},)" +
@@ -406,7 +409,7 @@ TEST_F(ArithConfigTest, CheckpointRejectsUnserializedCus) {
 }
 
 TEST_F(ArithConfigTest, CheckpointUsesPerGpuComponentRoot) {
-  const char *json = R"({"num_threads":1,"vm":{"arch":"rdna4"},
+  const char *json = R"({"config_version":1,"num_threads":1,"vm":{"arch":"rdna4"},
     "topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},
       {"name":"xcd0","type":"xcd","children":[
@@ -464,9 +467,9 @@ TEST_F(ArithConfigTest, MissingCheckpointStatePolicyInheritsTemplate) {
     config::LoadedConfig restored;
     ASSERT_TRUE(test::restore_valid_checkpoint(file.path(), restored));
     EXPECT_EQ(restored.soc()->xcd(0)->shader_engine(0)->compute_unit(0)->arithmetic_flags() &
-                  RJ_ARITH_SEMANTICS_MASK,
-              strict_template ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                              : RJ_ARITH_SEMANTICS_LOOSE);
+                  RJ_INTERNAL_ARITH_SEMANTICS_MASK,
+              strict_template ? RJ_INTERNAL_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                              : RJ_INTERNAL_ARITH_SEMANTICS_LOOSE);
   }
 }
 } // namespace
