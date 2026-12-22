@@ -112,8 +112,34 @@ __device__ void llvm_amdgcn_raw_buffer_store_b8(
 // ==============================================================================
 enum class CachePolicy {
   Standard,    // Normal C++ load/store (L1 and L2 cached)
+  Global,      // Like Standard, but through the global address space (no flat)
   SystemScope  // Bypass L1 and L2 (sc0 sc1 / glc slc / scope:SYS)
 };
+
+// Store policy for put payloads written to peer memory.
+//
+// gfx942/gfx950: a store without sc1 is acknowledged by the local L2 (about
+// 130 ns to an xGMI peer) instead of the remote memory (about 630 ns). On
+// gfx9 one wave's vector loads and stores share vmcnt, so a put's source load
+// otherwise waits for the previous put's remote acknowledgement. The data
+// becomes visible at the next system-scope release (buffer_wbl2 sc0 sc1),
+// which fence/quiet/barrier and wait_until/test perform. Other architectures
+// keep write-through stores.
+#if defined(__gfx942__) || defined(__gfx950__)
+inline constexpr CachePolicy kPutStorePolicy = CachePolicy::Global;
+#else
+inline constexpr CachePolicy kPutStorePolicy = CachePolicy::SystemScope;
+#endif
+
+// Starts writing dirty L2 lines (e.g. kPutStorePolicy put payloads) back to
+// memory without waiting for completion, so puts reach their target even if
+// the caller issues no further fence, e.g. a put followed by a wait on a reply.
+// Costs nothing measurable when L2 holds no dirty lines.
+__device__ __forceinline__ void put_writeback_async() {
+#if defined(__gfx942__) || defined(__gfx950__)
+  asm volatile("buffer_wbl2 sc0 sc1" ::: "memory");
+#endif
+}
 
 // Maps a CachePolicy to the AMDGCN buffer instruction aux bits (sc0/sc1).
 __host__ __device__ constexpr uint32_t cache_policy_aux(CachePolicy p) {
@@ -203,6 +229,9 @@ struct AsmAccess {
   static __device__ __forceinline__ type load(void* src) {
     if constexpr (LoadPolicy == CachePolicy::Standard) {
       return *reinterpret_cast<type*>(src);
+    } else if constexpr (LoadPolicy == CachePolicy::Global) {
+      using GT = const type __attribute__((address_space(1)));
+      return *(GT*)src;
 #if ROCSHMEM_HAS_B128_SYS
     } else if constexpr (sizeof(T) == 16) {
       return __builtin_bit_cast(type, load_b128_sys(src));
@@ -224,6 +253,9 @@ struct AsmAccess {
   static __device__ __forceinline__ void store(void* dst, type val) {
     if constexpr (StorePolicy == CachePolicy::Standard) {
       *reinterpret_cast<type*>(dst) = val;
+    } else if constexpr (StorePolicy == CachePolicy::Global) {
+      using GT  = type __attribute__((address_space(1)));
+      *(GT*)dst = val;
 #if ROCSHMEM_HAS_B128_SYS
     } else if constexpr (sizeof(T) == 16) {
       store_b128_sys(dst, __builtin_bit_cast(u32x4_t, val));

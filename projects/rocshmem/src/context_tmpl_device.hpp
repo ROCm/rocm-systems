@@ -489,6 +489,8 @@ __device__ __forceinline__ size_t Context::wait_until_some_vector(T* ivars, size
 
 template <typename T>
 __device__ __forceinline__ int Context::test(T* ivars, int cmp, T val) {
+  // Every wait_until* variant polls through here.
+  put_writeback_async();
   return test_value(uncached_load(ivars), cmp, val);
 }
 

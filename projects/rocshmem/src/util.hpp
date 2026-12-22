@@ -654,6 +654,45 @@ __device__ __forceinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src, si
   }
 }
 
+template <typename ChunkT, CachePolicy LP, CachePolicy SP>
+__device__ __forceinline__ bool copy_one_pass_as(uint8_t* dst, uint8_t* src, size_t size, int tid,
+                                                 int stride) {
+  if (size > sizeof(ChunkT) * static_cast<size_t>(stride)) {
+    return false;
+  }
+  const size_t offset = static_cast<size_t>(tid) * sizeof(ChunkT);
+  if (offset < size) {
+    AsmAccess<ChunkT, LP, SP>::store(dst + offset, AsmAccess<ChunkT, LP, SP>::load(src + offset));
+  }
+  return true;
+}
+
+// Group-cooperative copy of a region that needs at most one access per thread,
+// at the widest width the alignment of dst, src and size allows. The width is a
+// scalar decision and each thread does at most one load/store pair, so small
+// _wg/_wave transfers avoid copy_aligned_body's prefix/suffix chains and
+// copy_remainder's per-lane alignment loop. dst/src/size must be uniform.
+// Returns false, having copied nothing, if one pass is not enough.
+template <CachePolicy LP, CachePolicy SP>
+__device__ __forceinline__ bool copy_one_pass(uint8_t* dst, uint8_t* src, size_t size, int tid,
+                                              int stride) {
+  const uintptr_t align =
+      wave_uniform(reinterpret_cast<uintptr_t>(dst) | reinterpret_cast<uintptr_t>(src) | size);
+  if ((align & 15) == 0) {
+    return copy_one_pass_as<__uint128_t, LP, SP>(dst, src, size, tid, stride);
+  }
+  if ((align & 7) == 0) {
+    return copy_one_pass_as<uint64_t, LP, SP>(dst, src, size, tid, stride);
+  }
+  if ((align & 3) == 0) {
+    return copy_one_pass_as<uint32_t, LP, SP>(dst, src, size, tid, stride);
+  }
+  if ((align & 1) == 0) {
+    return copy_one_pass_as<uint16_t, LP, SP>(dst, src, size, tid, stride);
+  }
+  return copy_one_pass_as<uint8_t, LP, SP>(dst, src, size, tid, stride);
+}
+
 // ==============================================================================
 // LANE, WAVE, AND WG IMPLEMENTATIONS
 // ==============================================================================
@@ -700,10 +739,15 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
     return;
 
   constexpr CachePolicy LP = is_put(Kind) ? CachePolicy::Standard : CachePolicy::SystemScope;
-  constexpr CachePolicy SP = is_put(Kind) ? CachePolicy::SystemScope : CachePolicy::Standard;
+  constexpr CachePolicy SP = is_put(Kind) ? kPutStorePolicy : CachePolicy::Standard;
 
   int wave_tid = get_flat_block_id() % WF_SIZE;
   int wave_size{wave_SZ()};
+
+  if (copy_one_pass<LP, SP>(static_cast<uint8_t*>(dst), static_cast<uint8_t*>(src), size, wave_tid,
+                            wave_size)) {
+    return;
+  }
 
   if (size >= 16) {
     copy_aligned_body<__uint128_t, LP, SP, Unroll, /*Uniform=*/true>(
@@ -724,18 +768,34 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
     return;
 
   constexpr CachePolicy LP = is_put(Kind) ? CachePolicy::Standard : CachePolicy::SystemScope;
-  constexpr CachePolicy SP = is_put(Kind) ? CachePolicy::SystemScope : CachePolicy::Standard;
+  constexpr CachePolicy SP = is_put(Kind) ? kPutStorePolicy : CachePolicy::Standard;
 
   int tid    = get_flat_block_id();
   int stride = get_flat_block_size();
 
-  if (size >= 16) {
-    copy_aligned_body<__uint128_t, LP, SP, Unroll, /*Uniform=*/true>(
-        static_cast<uint8_t*>(dst), static_cast<uint8_t*>(src), size, tid, stride);
-  } else {
-    // Small sizes skip bulk setup entirely
-    if (tid == 0) {
-      copy_remainder<LP, SP>(static_cast<uint8_t*>(dst), static_cast<uint8_t*>(src), size);
+  if (!copy_one_pass<LP, SP>(static_cast<uint8_t*>(dst), static_cast<uint8_t*>(src), size, tid,
+                             stride)) {
+    if (size >= 16) {
+      copy_aligned_body<__uint128_t, LP, SP, Unroll, /*Uniform=*/true>(
+          static_cast<uint8_t*>(dst), static_cast<uint8_t*>(src), size, tid, stride);
+    } else {
+      // Small sizes skip bulk setup entirely
+      if (tid == 0) {
+        copy_remainder<LP, SP>(static_cast<uint8_t*>(dst), static_cast<uint8_t*>(src), size);
+      }
+    }
+  }
+
+  // Write-back put stores sit in L2 until a system-scope release, which callers
+  // typically issue from one thread (e.g. __syncthreads(), then quiet() on
+  // thread 0). That release covers only stores already in L2, and on gfx9
+  // neither s_barrier nor __syncthreads() waits for other waves' stores. So in
+  // multi-wave groups each wave waits for its own stores to reach L2 (about
+  // 130 ns). A single wave needs no wait: its later release is ordered behind
+  // its own stores.
+  if constexpr (SP == CachePolicy::Global) {
+    if (stride > WF_SIZE) {
+      __asm__ volatile("s_waitcnt vmcnt(0)" ::: "memory");
     }
   }
 }

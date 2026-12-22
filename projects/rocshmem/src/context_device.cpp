@@ -342,6 +342,7 @@ CONTEXT_SIGNAL_FETCH_DEF(_wave)
 
 __device__ uint64_t Context::signal_wait_until(uint64_t* sig_addr, int cmp, uint64_t cmp_value) {
   while (true) {
+    put_writeback_async();
     uint64_t value{uncached_load(sig_addr)};
     if (test_value(value, cmp, cmp_value)) {
       return value;
