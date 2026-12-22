@@ -503,6 +503,7 @@ HIP_TEST_CASE(Unit_hipGraphAddNodeTypeMemAlloc_Positive_Basic) {
  *    -# Duplicate node in dependencies
  *    -# Nullptr params
  *    -# params type is invalid
+ *    -# memFree node for memory that no memAlloc node produced
  * Test source
  * ------------------------
  *  - /unit/graph/hipGraphAddNode.cc
@@ -532,6 +533,18 @@ HIP_TEST_CASE(Unit_hipGraphAddNode_Negative_Parameters) {
   SECTION("params type is invalid") {
     node_params.type = static_cast<hipGraphNodeType>(0x20);
     HIP_CHECK_ERROR(hipGraphAddNode(&node, graph, nullptr, 0, &node_params), hipErrorInvalidValue);
+  }
+
+  // A memFree node is only meaningful for memory a memAlloc node produced. An ordinary
+  // hipMalloc pointer is valid device memory, so it passes a pointer-validity check and used
+  // to be accepted here, only to fault the process at launch.
+  SECTION("memFree node for memory that no memAlloc node produced") {
+    int* dev_ptr = nullptr;
+    HIP_CHECK(hipMalloc(&dev_ptr, N * sizeof(int)));
+    node_params.type = hipGraphNodeTypeMemFree;
+    node_params.free.dptr = dev_ptr;
+    HIP_CHECK_ERROR(hipGraphAddNode(&node, graph, nullptr, 0, &node_params), hipErrorInvalidValue);
+    HIP_CHECK(hipFree(dev_ptr));
   }
 
   HIP_CHECK(hipGraphDestroy(graph));
