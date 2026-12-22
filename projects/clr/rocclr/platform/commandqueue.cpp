@@ -59,8 +59,9 @@ bool HostQueue::terminate() {
       // destroyed.
       Command* lastCommand = getLastQueuedCommand(true);
       if (lastCommand != nullptr) {
-        // Check if CPU batch wasn't flushed for completion with the last command
-        if (GetSubmissionBatchSize() != 0) {
+        // Check if CPU batch wasn't flushed for completion with the last command. Skip it if the
+        // GPU is in error: the reset queue can't take new work.
+        if (GetSubmissionBatchSize() != 0 && !amd::Device::IsGPUInError()) {
           auto command = new Marker(*this, false);
           if (command != nullptr) {
             ClPrint(LOG_DETAIL_DEBUG, LOG_CMD, "Marker queued to ensure finish");

@@ -136,7 +136,10 @@ exception `kind`, `message`, and `remote_traceback`. A remote exception does not
 roll back GPU work or worker state. Use a new session if the workload has left
 its runtime unusable.
 
-Calls on a session are serialized. `close()` from another thread cancels an
+Calls on a session are serialized. On idle close the worker and any daemon it
+launched share up to one second for shutdown, including provider drain.
+An attached daemon belongs to its original launcher.
+`close()` from another thread cancels an
 active call (which raises `WorkerError`), terminates the worker group, and frees
 owned config files. The supervisor remains the private group leader through
 cleanup, including delayed close after worker exit; the caller never signals a

@@ -1353,8 +1353,8 @@ class StaticCommands:
                     ampp_profile_list.append(profile_entry)
 
                 if self.logger.is_json_format():
-                    # JSON: version sits alongside profiles, per spec's
-                    # "ampp": {"version": ..., "profiles": [...]} shape.
+                    # Fields stay fully raw; display renaming/decoding
+                    # (format_ampp_field) is human-readable output only.
                     static_dict["ampp"] = {"version": ampp_version, "profiles": ampp_profile_list}
                 elif self.logger.is_csv_format():
                     # CSV: flatten completely to avoid an unparsable
@@ -1400,12 +1400,8 @@ class StaticCommands:
                         elif fields:
                             fields_dict = {}
                             for field in fields:
-                                field_value = f"{field['value']} {field['unit']}"
-                                if field["has_limits"]:
-                                    field_value += (
-                                        f" (min={field['limit_min']}, max={field['limit_max']})"
-                                    )
-                                fields_dict[field["name"]] = field_value
+                                display_name, field_value = self.helpers.format_ampp_field(field)
+                                fields_dict[display_name] = field_value
                             profile_dict["fields"] = fields_dict
                         # else: unconfigured slot - omit FIELDS entirely, per design.
                         ampp_dict[f"ampp_profile_{index}"] = profile_dict

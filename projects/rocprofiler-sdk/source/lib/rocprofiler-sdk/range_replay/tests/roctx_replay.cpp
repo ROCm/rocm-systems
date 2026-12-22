@@ -311,6 +311,9 @@ TEST(range_replay_roctx, range_name_propagates_through_pass_and_close_callbacks)
     pass_state.contexts.emplace_back(
         trc::callback_context_data{&ctx, rocprofiler_callback_tracing_record_t{}});
     pass_state.external_correlation_ids.emplace(&ctx, trc::empty_user_data);
+    // PASS exit reuses the operation recorded at enter. Production stamps it in
+    // execute_pass_phase_enter; this test calls exit directly.
+    pass_state.contexts.front().record.operation = ROCPROFILER_RANGE_REPLAY_PASS;
 
     rr::execute_pass_phase_exit(plan, 1, rocprofiler_agent_id_t{.handle = 0}, 1, pass_state);
     rr::execute_close_callback(plan,

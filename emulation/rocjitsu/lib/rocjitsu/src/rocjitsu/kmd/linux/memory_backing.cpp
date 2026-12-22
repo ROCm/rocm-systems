@@ -6,8 +6,11 @@
 
 #include "rocjitsu/kmd/linux/memory_backing.h"
 
+#include "rocjitsu/base/procmap_query.h"
+#include "rocjitsu/kmd/linux/host_mapping_lock.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/memory_keeper.h"
+#include "rocjitsu/kmd/linux/private_kfd_fd.h"
 #include "util/host_path.h"
 #include "util/log.h"
 
@@ -116,23 +119,55 @@ int receive_result(int socket, bool expect_descriptor, bool *disconnected) {
   return expect_descriptor ? descriptor : 0;
 }
 
+// A pending dup can swap a libc-freed number while a keeper request
+// is in flight. Protect both slots during creation and through use.
+struct KeeperReply {
+  PrivateKfdFd client{PrivateKfdFd::Mode::Busy};
+  PrivateKfdFd peer;
+
+  bool open() {
+    return client.ensure([&] {
+      int sockets[2];
+      if (host_call(libc_passthrough().socketpair, ::socketpair, AF_UNIX,
+                    SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets) != 0) {
+        return -1;
+      }
+      if (sockets[1] < PrivateKfdFd::kFirstPrivate) {
+        const int alias = peer.pin(sockets[1]);
+        const int error = errno;
+        host_close_fd(sockets[1]);
+        if (alias < 0) {
+          host_close_fd(sockets[0]);
+          errno = error;
+          return -1;
+        }
+      } else {
+        peer = PrivateKfdFd(sockets[1]);
+      }
+      peer.set_mode(PrivateKfdFd::Mode::Busy);
+      return sockets[0];
+    }) >= 0;
+  }
+};
+
 int request_reopen(int socket, int mode,
                    kmd::KeeperOperation operation = kmd::KeeperOperation::Backing) {
-  int reply[2];
-  if (host_call(libc_passthrough().socketpair, ::socketpair, AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC,
-                0, reply) != 0) {
+  DeferCancellation guard;
+  KeeperReply reply;
+  if (!reply.open()) {
     return -1;
   }
   kmd::KeeperRequest request{0, mode, operation, {}};
-  const int result = kmd::send_keeper_descriptor(socket, &request, sizeof(request), reply[1]);
+  const int result =
+      kmd::send_keeper_descriptor(socket, &request, sizeof(request), reply.peer.get());
   int error = result == 0 ? 0 : errno;
-  host_close_fd(reply[1]);
+  reply.peer = {};
   int descriptor = -1;
   if (result == 0) {
-    descriptor = receive_result(reply[0], true, nullptr);
+    descriptor = receive_result(reply.client.get(), true, nullptr);
     error = descriptor < 0 ? errno : 0;
   }
-  host_close_fd(reply[0]);
+  reply.client = {};
   if (error) {
     host_close_fd(descriptor);
     errno = error;
@@ -141,34 +176,53 @@ int request_reopen(int socket, int mode,
   return descriptor;
 }
 
-int request_allocation_flags(int socket, kmd::KeeperOperation operation, uint32_t *flags,
-                             bool *present, uint32_t *gpu_id) {
-  int reply[2];
-  if (host_call(libc_passthrough().socketpair, ::socketpair, AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC,
-                0, reply) != 0) {
+// The worker's table owns both endpoints. Send only after both
+// exist and close the peer before receiving a backing into its slot.
+int isolated_keeper_request(int token, const kmd::KeeperRequest &request) {
+  int pair[2];
+  if (syscall(SYS_socketpair, AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair) < 0) {
     return -1;
   }
-  kmd::KeeperRequest request{};
-  request.operation = operation;
-  request.name[0] = gpu_id != nullptr;
-  if (operation == kmd::KeeperOperation::SetAllocationFlags) {
-    request.set_export_policy(*flags, gpu_id ? *gpu_id : 0);
-  }
-  const int sent = kmd::send_keeper_descriptor(socket, &request, sizeof(request), reply[1]);
-  const int send_error = errno;
-  host_close_fd(reply[1]);
+  const int sent = kmd::send_keeper_descriptor(token, &request, sizeof(request), pair[1]);
+  const int error = errno;
+  host_close_fd(pair[1]);
   if (sent != 0) {
-    host_close_fd(reply[0]);
-    errno = send_error;
+    host_close_fd(pair[0]);
+    errno = error;
     return -1;
   }
+  return pair[0];
+}
+
+// The token names one immutable file even across redirection of
+// its registered owner. Use the same path for render offsets and
+// direct dma-buf operations. Callers of use return an errno value.
+template <typename Use> int with_wrapped_file(int fd, int mode, const Use &use) {
+  PrivateKfdFd temporary(PrivateKfdFd::Mode::Busy);
+  const int file =
+      temporary.ensure([&] { return request_reopen(fd, mode, kmd::KeeperOperation::OpenFile); });
+  if (file >= 0) {
+    return use(file);
+  }
+  if (errno != EMFILE) {
+    return errno;
+  }
+  return isolated_file_table(fd, [&] {
+    const int resolved = resolve_isolated_file_token(fd);
+    if (resolved < 0) {
+      return errno;
+    }
+    return use(resolved);
+  });
+}
+
+int read_allocation_flags(int socket, uint32_t *flags, bool *present, uint32_t *gpu_id) {
   kmd::KeeperAllocationFlagsReply response{};
   int unexpected_fd = -1;
   const long received =
-      kmd::receive_keeper_descriptor(reply[0], &response, sizeof(response), unexpected_fd);
+      kmd::receive_keeper_descriptor(socket, &response, sizeof(response), unexpected_fd);
   const int receive_error = errno;
   host_close_fd(unexpected_fd);
-  host_close_fd(reply[0]);
   // A token can outlive the build that created it. Older keepers return
   // the flags-only prefix; the zero-initialized owner then stays unknown.
   const bool valid_size =
@@ -187,6 +241,47 @@ int request_allocation_flags(int socket, kmd::KeeperOperation operation, uint32_
   *flags = response.flags;
   *present = response.present != 0;
   return 0;
+}
+
+int request_allocation_flags(int socket, kmd::KeeperOperation operation, uint32_t *flags,
+                             bool *present, uint32_t *gpu_id) {
+  DeferCancellation guard;
+  kmd::KeeperRequest request{};
+  request.operation = operation;
+  request.name[0] = gpu_id != nullptr;
+  if (operation == kmd::KeeperOperation::SetAllocationFlags) {
+    request.set_export_policy(*flags, gpu_id ? *gpu_id : 0);
+  }
+  KeeperReply reply;
+  if (!reply.open()) {
+    if (errno != EMFILE) {
+      return -1;
+    }
+    // A PRIME import keeps the captured file pinned even if that
+    // leaves no room for a reply pair. No request has been sent.
+    const int error = isolated_file_table(socket, [&] {
+      const int client = isolated_keeper_request(socket, request);
+      if (client < 0) {
+        return errno;
+      }
+      const int status = read_allocation_flags(client, flags, present, gpu_id) < 0 ? errno : 0;
+      host_close_fd(client);
+      return status;
+    });
+    if (error) {
+      errno = error;
+    }
+    return error ? -1 : 0;
+  }
+  const int sent = kmd::send_keeper_descriptor(socket, &request, sizeof(request), reply.peer.get());
+  const int send_error = errno;
+  reply.peer = {};
+  if (sent != 0) {
+    reply.client = {};
+    errno = send_error;
+    return -1;
+  }
+  return read_allocation_flags(reply.client.get(), flags, present, gpu_id);
 }
 
 // Keep the original flags attribute readable by older builds. Publish the
@@ -447,27 +542,31 @@ public:
     return start();
   }
 
-  template <typename Function> int request(Function &&function) {
-    for (unsigned attempt = 0; attempt < 2; ++attempt) {
-      if (!has_lease() && start() != 0) {
+  // Serialize launch and authentication. Each exchange uses its own
+  // connection, so the caller can release the keeper lock for the I/O.
+  int connect(kmd::KeeperCookie &generation, bool retry, int previous_error) {
+    if (retry && has_lease() && generation == cookie_) {
+      if (previous_error != ECONNREFUSED && !helper_disconnected()) {
+        errno = previous_error;
         return -1;
-      }
-      const int socket = connect_socket();
-      int result = -1;
-      bool disconnected = false;
-      if (socket >= 0 && host_call(libc_passthrough().fcntl, ::fcntl, socket, F_SETFL, 0) == 0) {
-        result = function(socket, disconnected);
-      }
-      const int error = errno;
-      host_close_fd(socket);
-      if (attempt != 0 ||
-          (socket < 0 ? error != ECONNREFUSED : !disconnected || !helper_disconnected())) {
-        errno = error;
-        return result;
       }
       release_lease();
     }
-    __builtin_unreachable();
+    if (!has_lease() && start() != 0) {
+      return -1;
+    }
+    generation = cookie_;
+    return connect_socket();
+  }
+
+  // Only a worker with an isolated file table may use a low socket.
+  // Retain the same lease and peer authentication as a regular request.
+  int isolated_connection() const {
+    if (!has_lease()) {
+      errno = EMFILE;
+      return -1;
+    }
+    return connect_socket(true);
   }
 
   bool retire() {
@@ -501,11 +600,23 @@ private:
     return dead || (inode && inode != helper_inode_);
   }
 
-  int connect_socket() const {
-    const int socket = host_call(libc_passthrough().socket, ::socket, AF_UNIX,
-                                 SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+  int connect_socket(bool isolated = false) const {
+    int socket = host_call(libc_passthrough().socket, ::socket, AF_UNIX,
+                           SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (socket < 0) {
       return -1;
+    }
+    if (!isolated && socket < PrivateKfdFd::kFirstPrivate) {
+      // No connection or request exists yet. Move this inert endpoint
+      // above stderr before introducing it to the keeper.
+      const int high = PrivateKfdFd::duplicate(socket, PrivateKfdFd::kFirstPrivate);
+      const int saved = errno;
+      host_close_fd(socket);
+      if (high < 0) {
+        errno = saved;
+        return -1;
+      }
+      socket = high;
     }
     if (host_call(libc_passthrough().connect, ::connect, socket,
                   reinterpret_cast<const sockaddr *>(&address_), length_) == 0) {
@@ -911,7 +1022,52 @@ template <typename Function> int with_keeper(Function &&function) {
 }
 
 template <typename Function> int with_keeper_connection(Function &&function) {
-  return with_keeper([&](Keeper &current) { return current.request(function); });
+  DeferCancellation guard;
+  kmd::KeeperCookie generation{};
+  int error = 0;
+  for (unsigned attempt = 0; attempt < 2; ++attempt) {
+    // Backing factories can already hold the descriptor registry. Always
+    // enter it before locking the keeper, including during recovery.
+    PrivateKfdFd connection(PrivateKfdFd::Mode::Busy);
+    const int socket = connection.ensure([&] {
+      return with_keeper(
+          [&](Keeper &current) { return current.connect(generation, attempt != 0, error); });
+    });
+    bool disconnected = false;
+    int result = -1;
+    if (socket >= 0 && host_call(libc_passthrough().fcntl, ::fcntl, socket, F_SETFL, 0) == 0) {
+      result = function(socket, disconnected);
+    }
+    error = errno;
+    if (attempt != 0 || (socket < 0 ? error != ECONNREFUSED : !disconnected)) {
+      return result;
+    }
+  }
+  __builtin_unreachable();
+}
+
+// Called only in a private file table. Use the prepared keeper
+// without allocating a new manager or entering the shared fd registry.
+int reserve_isolated_file(int fd, size_t size) {
+  auto *owner = keeper.load(std::memory_order_acquire);
+  if (!owner || !owner->owns_current_process()) {
+    return EMFILE;
+  }
+  bool retry = false;
+  const int socket =
+      owner->visit_locked(retry, [](Keeper &current) { return current.isolated_connection(); });
+  if (socket < 0) {
+    return retry ? EMFILE : errno;
+  }
+  const kmd::KeeperRequest request{size, O_RDWR, kmd::KeeperOperation::ReserveFile, {}};
+  const int status =
+      syscall(SYS_fcntl, socket, F_SETFL, 0) < 0 ||
+              kmd::send_keeper_descriptor(socket, &request, sizeof(request), fd) < 0 ||
+              receive_result(socket, false, nullptr) < 0
+          ? errno
+          : 0;
+  host_close_fd(socket);
+  return status;
 }
 
 int allocate_backing(size_t size, int sized_file = -1,
@@ -919,14 +1075,28 @@ int allocate_backing(size_t size, int sized_file = -1,
                      const char *name = kMemoryBackingDefaultName) {
   kmd::KeeperRequest request{size, O_RDWR, operation, {}};
   std::snprintf(request.name, sizeof(request.name), "%s", name);
-  return with_keeper_connection([&](int socket, bool &disconnected) {
+  auto transfer = [&](int socket, bool &disconnected) {
     if (kmd::send_keeper_descriptor(socket, &request, sizeof(request), sized_file) != 0) {
       disconnected = errno == EPIPE || errno == ECONNRESET;
       finish_private_request(socket);
       return -1;
     }
     return receive_result(socket, sized_file < 0, &disconnected);
-  });
+  };
+  const int result = with_keeper_connection(transfer);
+  if (result >= 0 || errno != EMFILE || sized_file < 0 ||
+      operation != kmd::KeeperOperation::ReserveFile) {
+    return result;
+  }
+
+  // A maps snapshot can own the last spare file. The client may
+  // have lowered RLIMIT_FSIZE, so let the keeper reserve the bytes.
+  const int error =
+      isolated_file_table(sized_file, [&] { return reserve_isolated_file(sized_file, size); });
+  if (error) {
+    errno = error;
+  }
+  return error ? -1 : 0;
 }
 
 int populate_mapping(int fd, const void *data, size_t size) {
@@ -940,6 +1110,20 @@ int populate_mapping(int fd, const void *data, size_t size) {
   std::memcpy(reinterpret_cast<void *>(view), data, size);
   host_call(libc_passthrough().munmap, ::munmap, view, size);
   return 0;
+}
+
+// A temporary output view can land in a sparse reservation. Exclude
+// fixed replacements from map through unmap, but never hold this lock
+// across file allocation, keeper requests or descriptor publication.
+int populate_snapshot_mapping(int fd, const void *data, size_t size) {
+  int result;
+  // A shared guard would make mappers wait on reader counters
+  // under the writer mutex. That wait cannot unwind on thread exit.
+  with_deferred_signals([&] {
+    auto lock = host_mapping_lock().lock_exclusive();
+    result = populate_mapping(fd, data, size);
+  });
+  return result;
 }
 
 int open_backing_file(const BackingFile &file, int flags = O_TRUNC) {
@@ -997,12 +1181,13 @@ int send_backing_files(int socket, bool &disconnected, std::span<BackingFile> fi
     }
     // A new inode cannot alias pending writes. Complete those writes before
     // truncating an existing path, including its symlink or hard-link aliases.
-    int fd = open_backing_file(file, count ? O_EXCL : O_TRUNC);
+    PrivateKfdFd writer(PrivateKfdFd::Mode::Busy);
+    int fd = writer.ensure([&] { return open_backing_file(file, count ? O_EXCL : O_TRUNC); });
     if (fd < 0 && errno == EEXIST && count) {
       if (flush() != 0) {
         return -1;
       }
-      fd = open_backing_file(file);
+      fd = writer.ensure([&] { return open_backing_file(file); });
     }
     if (fd < 0 && errno == EMFILE) {
       // The batch socket may occupy the last descriptor. Finish earlier writes
@@ -1019,7 +1204,6 @@ int send_backing_files(int socket, bool &disconnected, std::span<BackingFile> fi
     }
     if (size > static_cast<size_t>(std::numeric_limits<off_t>::max())) {
       file.error = EFBIG;
-      host_close_fd(fd);
       continue;
     }
     kmd::KeeperRequest request{size, O_RDWR, kmd::KeeperOperation::BatchFile, {}};
@@ -1032,9 +1216,6 @@ int send_backing_files(int socket, bool &disconnected, std::span<BackingFile> fi
     // Finish the outstanding writes before retrying with an empty queue.
     if (sent < 0 && errno == ETOOMANYREFS && count) {
       if (flush() != 0) {
-        const int error = errno;
-        host_close_fd(fd);
-        errno = error;
         return -1;
       }
       sent = send_file();
@@ -1046,7 +1227,7 @@ int send_backing_files(int socket, bool &disconnected, std::span<BackingFile> fi
                                 populate_mapping(fd, file.contents.data(), size) < 0)) {
       error = errno;
     }
-    host_close_fd(fd);
+    writer = {};
     if (disconnected) {
       errno = error;
       return -1;
@@ -1065,8 +1246,80 @@ int send_backing_files(int socket, bool &disconnected, std::span<BackingFile> fi
 
 } // namespace
 
+// Inspect one VMA under the host mapping lock.
+bool query_mapping(ProcReader maps, uintptr_t address, procmap_query &vma) {
+  vma = {};
+  vma.size = sizeof(vma);
+  vma.query_addr = address;
+  if (maps.invoke(SYS_ioctl, PROCMAP_QUERY, &vma) == 0) {
+    return vma.vma_start <= address && address < vma.vma_end;
+  }
+  if (errno != ENOTTY && errno != EINVAL) {
+    return false;
+  }
+  // Only the numeric prefix matters on kernels without PROCMAP_QUERY.
+  char bytes[4096], line[160];
+  size_t used = 0;
+  off_t position = 0;
+  for (;;) {
+    const long n = maps.invoke(SYS_pread64, bytes, sizeof(bytes), position);
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    if (n <= 0) {
+      return false;
+    }
+    position += n;
+    for (long i = 0; i < n; ++i) {
+      if (bytes[i] != '\n') {
+        if (used + 1 < sizeof(line)) {
+          line[used++] = bytes[i];
+        }
+        continue;
+      }
+      line[used] = 0;
+      used = 0;
+      unsigned long long begin, end, offset, inode;
+      unsigned major, minor;
+      char perms[5]{};
+      if (std::sscanf(line, "%llx-%llx %4s %llx %x:%x %llu", &begin, &end, perms, &offset, &major,
+                      &minor, &inode) != 7) {
+        return false;
+      }
+      if (begin <= address && address < end) {
+        vma.vma_start = begin;
+        vma.vma_end = end;
+        vma.vma_offset = offset;
+        vma.dev_major = major;
+        vma.dev_minor = minor;
+        vma.inode = inode;
+        vma.vma_flags = 0;
+        if (perms[0] == 'r') {
+          vma.vma_flags |= PROCMAP_QUERY_VMA_READABLE;
+        }
+        if (perms[1] == 'w') {
+          vma.vma_flags |= PROCMAP_QUERY_VMA_WRITABLE;
+        }
+        if (perms[2] == 'x') {
+          vma.vma_flags |= PROCMAP_QUERY_VMA_EXECUTABLE;
+        }
+        if (perms[3] == 's') {
+          vma.vma_flags |= PROCMAP_QUERY_VMA_SHARED;
+        }
+        return true;
+      }
+    }
+  }
+}
+
 int prepare_memory_keeper() {
-  return with_keeper([](Keeper &current) { return current.prepare(); });
+  // Bootstrap creates several transient channels but returns no descriptor.
+  int result = -1;
+  PrivateKfdFd::allocate([&] {
+    result = with_keeper([](Keeper &current) { return current.prepare(); });
+    return -1;
+  });
+  return result;
 }
 
 int create_memory_backing(size_t size, bool preallocate, const char *name) {
@@ -1097,7 +1350,42 @@ int populate_backing_file(int fd, const void *data, size_t size, bool reserve_sp
   if (allocate_backing(size, fd, operation) < 0) {
     return -1;
   }
-  return populate_mapping(fd, data, size);
+  return reserve_space ? populate_snapshot_mapping(fd, data, size)
+                       : populate_mapping(fd, data, size);
+}
+
+int publish_private_snapshot(PrivateKfdFd &output, std::optional<FileIdentity> &identity,
+                             const void *data, size_t size) {
+  IsolatedFileTable table;
+  char path[64]{};
+  return table.run([&] {
+    int error = table.start(-1);
+    if (!error) {
+      error = table.call([&] {
+        const int fd = create_scratch_fd("rocjitsu_proc_maps");
+        if (fd < 0) {
+          return errno;
+        }
+        if (const int status = reserve_isolated_file(fd, size)) {
+          return status;
+        }
+        if (populate_snapshot_mapping(fd, data, size) != 0) {
+          return errno;
+        }
+        identity = PrivateKfdFd::snapshot_identity(fd);
+        if (!identity) {
+          return errno;
+        }
+        std::snprintf(path, sizeof(path), "/proc/self/task/%ld/fd/%d", syscall(SYS_gettid), fd);
+        return 0;
+      });
+    }
+    if (error) {
+      errno = error;
+      return -1;
+    }
+    return table.deliver_snapshot(output, path);
+  });
 }
 
 void create_backing_files(std::span<BackingFile> files) {
@@ -1106,9 +1394,9 @@ void create_backing_files(std::span<BackingFile> files) {
     if (first.contents.empty()) {
       // A local truncate needs only one descriptor. Complete preceding writes
       // first in case another path in this batch names the same inode.
-      const int fd = open_backing_file(first);
+      PrivateKfdFd writer(PrivateKfdFd::Mode::Busy);
+      const int fd = writer.ensure([&] { return open_backing_file(first); });
       first.error = fd < 0 ? errno : 0;
-      host_close_fd(fd);
       files = files.subspan(1);
       continue;
     }
@@ -1134,17 +1422,22 @@ void create_backing_files(std::span<BackingFile> files) {
       // Paths normally open before population. Preserve their creation, truncation
       // and individual open errors even when the keeper connection fails first.
       for (BackingFile &file : batch.subspan(attempted_files)) {
-        const int fd = open_backing_file(file);
+        PrivateKfdFd writer(PrivateKfdFd::Mode::Busy);
+        const int fd = writer.ensure([&] { return open_backing_file(file); });
         file.error = fd < 0 ? errno : error;
         if (fd >= 0 && error == EMFILE) {
           file.error =
               populate_backing_file(fd, file.contents.data(), file.contents.size()) < 0 ? errno : 0;
         }
-        host_close_fd(fd);
       }
     }
     files = files.subspan(batch.size());
   }
+}
+
+bool is_file_backing_token(int fd) {
+  kmd::KeeperTokenIdentity identity;
+  return identify(fd, identity) && identity.shmid < 0;
 }
 
 bool is_memory_backing_token(int fd) {
@@ -1160,7 +1453,7 @@ bool kmd::is_device_memory_backing(int fd) {
   const int saved_errno = errno;
   std::array<char, 64> path{};
   std::array<char, 256> target{};
-  std::snprintf(path.data(), path.size(), "/proc/self/fd/%d", fd);
+  std::snprintf(path.data(), path.size(), "/proc/thread-self/fd/%d", fd);
   const ssize_t length = host_call(libc_passthrough().readlink_fn, ::readlink, path.data(),
                                    target.data(), target.size());
   errno = saved_errno;
@@ -1176,19 +1469,20 @@ bool kmd::is_device_memory_backing(int fd) {
 std::optional<FixedMappingExtent> fixed_mapping_extent(size_t length, int flags, int fd) {
   size_t page = static_cast<size_t>(::getpagesize());
   bool huge = false;
-  bool temporary = false;
+  PrivateKfdFd temporary(PrivateKfdFd::Mode::Busy);
   if (flags & MAP_ANONYMOUS) {
     fd = -1;
     if (flags & MAP_HUGETLB) {
       // A zero size selector asks for the host's default huge page size.
       // An empty memfd reports it without reserving any huge pages.
       const unsigned selector = static_cast<unsigned>(flags) >> MAP_HUGE_SHIFT;
-      fd = static_cast<int>(syscall(SYS_memfd_create, "rocjitsu_hugetlb",
-                                    MFD_CLOEXEC | MFD_HUGETLB | (selector << MFD_HUGE_SHIFT)));
+      fd = temporary.ensure([&] {
+        return static_cast<int>(syscall(SYS_memfd_create, "rocjitsu_hugetlb",
+                                        MFD_CLOEXEC | MFD_HUGETLB | (selector << MFD_HUGE_SHIFT)));
+      });
       if (fd < 0) {
         return std::nullopt;
       }
-      temporary = true;
     }
   } else {
     kmd::KeeperTokenIdentity identity;
@@ -1196,11 +1490,15 @@ std::optional<FixedMappingExtent> fixed_mapping_extent(size_t length, int flags,
       if (identity.shmid >= 0) {
         fd = -1; // The keeper's System V regions use base pages.
       } else {
-        fd = request_reopen(fd, identity.mode, kmd::KeeperOperation::OpenFile);
-        if (fd < 0) {
-          return std::nullopt;
+        std::optional<FixedMappingExtent> extent;
+        const int error = with_wrapped_file(fd, identity.mode, [&](int file) {
+          extent = fixed_mapping_extent(length, flags, file);
+          return extent ? 0 : errno;
+        });
+        if (error) {
+          errno = error;
         }
-        temporary = true;
+        return extent;
       }
     }
   }
@@ -1209,7 +1507,7 @@ std::optional<FixedMappingExtent> fixed_mapping_extent(size_t length, int flags,
     const int rc = ::fstatfs(fd, &fs);
     const int error = errno;
     if (temporary) {
-      host_close_fd(fd);
+      temporary = {};
     }
     if (rc != 0) {
       errno = error;
@@ -1285,28 +1583,38 @@ int fcntl_memory_backing(int fd, int command, uintptr_t argument) {
       if (check_token_liveness(fd) != 0) {
         return -1;
       }
-      const int file = request_reopen(fd, identity.mode, kmd::KeeperOperation::OpenFile);
-      if (file < 0) {
-        return -1;
+      int result = -1;
+      const int error = with_wrapped_file(fd, identity.mode, [&](int file) {
+        result = host_call(libc_passthrough().fcntl, ::fcntl, file, command, argument);
+        return result < 0 ? errno : 0;
+      });
+      if (error) {
+        errno = error;
       }
-      const int result = host_call(libc_passthrough().fcntl, ::fcntl, file, command, argument);
-      const int error = errno;
-      host_close_fd(file);
-      errno = error;
       return result;
     }
   }
   return host_call(libc_passthrough().fcntl, ::fcntl, fd, command, argument);
 }
 
-int reopen_memory_backing(int fd, int access_mode) {
+static int reopen_backing(int fd, int access_mode, int *captured) {
   kmd::KeeperTokenIdentity identity;
   if (identify(fd, identity)) {
     if (check_token_liveness(fd) != 0) {
       return -1;
     }
     if (identity.shmid < 0 && (access_mode & O_ACCMODE) != identity.mode) {
-      const int source = request_reopen(fd, identity.mode, kmd::KeeperOperation::OpenFile);
+      uint32_t policy = 0;
+      uint32_t gpu_id = 0;
+      if (get_memory_backing_alloc_flags(fd, &policy, &gpu_id) != 1) {
+        if (!errno) {
+          errno = EPROTO;
+        }
+        return -1;
+      }
+      PrivateKfdFd temporary(PrivateKfdFd::Mode::Busy);
+      const int source = temporary.ensure(
+          [&] { return request_reopen(fd, identity.mode, kmd::KeeperOperation::OpenFile); });
       if (source < 0) {
         return -1;
       }
@@ -1314,15 +1622,19 @@ int reopen_memory_backing(int fd, int access_mode) {
       std::snprintf(path, sizeof(path), "/proc/self/fd/%d", source);
       int reopened = host_call(libc_passthrough().openat, ::openat, AT_FDCWD, path, access_mode, 0);
       const int open_error = errno;
-      host_close_fd(source);
+      temporary = {};
       if (reopened < 0) {
         errno = open_error;
         return -1;
       }
-      uint32_t policy = 0;
-      uint32_t gpu_id = 0;
-      if (get_memory_backing_alloc_flags(fd, &policy, &gpu_id) != 1 ||
-          retain_memory_backing_export_policy(reopened, policy, gpu_id) != 0) {
+      // The file and its immutable GPU policy are now captured.
+      // PRIME owns the input pin and can free its slot for the new
+      // wrapper. A public reopen must preserve the input.
+      if (captured) {
+        host_close_fd(*captured);
+        *captured = -1;
+      }
+      if (retain_memory_backing_export_policy(reopened, policy, gpu_id) != 0) {
         const int error = errno;
         host_close_fd(reopened);
         errno = error ? error : EPROTO;
@@ -1330,7 +1642,19 @@ int reopen_memory_backing(int fd, int access_mode) {
       }
       return reopened;
     }
-    const int reopened = request_reopen(fd, access_mode & O_ACCMODE);
+    const int mode = access_mode & O_ACCMODE;
+    int reopened = request_reopen(fd, mode);
+    if (reopened < 0 && errno == EMFILE && !captured) {
+      // A private reply pair cannot use vacant standard slots. The
+      // final export can. Use one private connection as the reply.
+      reopened = with_keeper_connection([&](int socket, bool &) {
+        const kmd::KeeperRequest request{0, mode, kmd::KeeperOperation::ReopenToken, {}};
+        if (kmd::send_keeper_descriptor(socket, &request, sizeof(request), fd) != 0) {
+          return -1;
+        }
+        return receive_result(socket, true, nullptr);
+      });
+    }
     if (reopened < 0) {
       const int error = errno;
       if (check_token_liveness(fd) == 0) {
@@ -1346,6 +1670,60 @@ int reopen_memory_backing(int fd, int access_mode) {
   char path[64];
   std::snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
   return host_call(libc_passthrough().openat, ::openat, AT_FDCWD, path, access_mode, 0);
+}
+
+int reopen_memory_backing(int fd, int access_mode) {
+  return reopen_backing(fd, access_mode, nullptr);
+}
+
+// When only the pin fits, retain an ordinary file in the worker's
+// table until the caller has reopened it into the vacated slot.
+static int upgrade_pinned_file(int &captured, bool wrapped, uint32_t flags, uint32_t gpu_id);
+
+int make_prime_writable(int captured, uint32_t flags, uint32_t gpu_id) {
+  int writable = PrivateKfdFd::allocate([&] {
+    if (captured < 0) {
+      errno = EAGAIN;
+      return -1;
+    }
+    const int reopened = reopen_backing(captured, O_RDWR | O_CLOEXEC, &captured);
+    kmd::KeeperTokenIdentity identity;
+    if (reopened >= 0 || captured < 0 || errno != EMFILE || !identify(captured, identity) ||
+        identity.shmid < 0) {
+      return reopened;
+    }
+    // Only one spare remains. Send the pin to the local keeper,
+    // then reuse its slot for the upgrade. Never reread the public fd.
+    return with_keeper_connection([&](int socket, bool &) {
+      const kmd::KeeperRequest request{0, O_RDWR, kmd::KeeperOperation::ReopenToken, {}};
+      if (kmd::send_keeper_descriptor(socket, &request, sizeof(request), captured) != 0) {
+        return -1;
+      }
+      host_close_fd(captured);
+      captured = -1;
+      return receive_result(socket, true, nullptr);
+    });
+  });
+  if (writable < 0 && errno == EMFILE && captured >= 0) {
+    kmd::KeeperTokenIdentity identity;
+    const bool token = identify(captured, identity);
+    // Either socket keeps the same System V segment alive. Obtain
+    // the keeper's write grant now and retain the original socket.
+    // The kernel checks IPC permissions again on every attachment.
+    if (token && identity.shmid >= 0) {
+      const int error = authorize_gem_token(captured);
+      if (!error) {
+        return captured;
+      }
+      errno = error;
+    } else {
+      writable = upgrade_pinned_file(captured, token, flags, gpu_id);
+    }
+  }
+  const int saved = errno;
+  host_close_fd(captured);
+  errno = saved;
+  return writable;
 }
 
 int get_memory_backing_alloc_flags(int fd, uint32_t *flags, uint32_t *gpu_id) {
@@ -1435,13 +1813,8 @@ int set_memory_backing_alloc_flags(int fd, uint32_t flags, uint32_t gpu_id) {
   return -1;
 }
 
-int retain_memory_backing_export_policy(int &fd, uint32_t flags, uint32_t gpu_id) {
-  if (set_memory_backing_alloc_flags(fd, flags, gpu_id) == 0) {
-    return 0;
-  }
-  if (errno != EOPNOTSUPP || is_memory_backing_token(fd)) {
-    return -1;
-  }
+static int wrap_memory_backing(int &fd, kmd::KeeperOperation operation, uint32_t flags,
+                               uint32_t gpu_id, bool consume = false) {
   const int file_flags = host_call(libc_passthrough().fcntl, ::fcntl, fd, F_GETFL);
   const int descriptor_flags = host_call(libc_passthrough().fcntl, ::fcntl, fd, F_GETFD);
   if (file_flags < 0 || descriptor_flags < 0) {
@@ -1452,16 +1825,28 @@ int retain_memory_backing_export_policy(int &fd, uint32_t flags, uint32_t gpu_id
     errno = EINVAL;
     return -1;
   }
-  kmd::KeeperRequest request{0, mode, kmd::KeeperOperation::WrapFile, {}};
+  kmd::KeeperRequest request{0, mode, operation, {}};
   request.set_export_policy(flags, gpu_id);
   request.name[0] = kmd::is_device_memory_backing(fd) ? 1 : 0;
-  const int replacement = with_keeper_connection([&](int socket, bool &disconnected) {
-    if (kmd::send_keeper_descriptor(socket, &request, sizeof(request), fd) != 0) {
-      disconnected = errno == EPIPE || errno == ECONNRESET;
-      finish_private_request(socket);
+  const int replacement = PrivateKfdFd::allocate([&] {
+    if (fd < 0) {
+      errno = EAGAIN;
       return -1;
     }
-    return receive_result(socket, true, &disconnected);
+    return with_keeper_connection([&](int socket, bool &disconnected) {
+      if (kmd::send_keeper_descriptor(socket, &request, sizeof(request), fd) != 0) {
+        disconnected = errno == EPIPE || errno == ECONNRESET;
+        finish_private_request(socket);
+        return -1;
+      }
+      if (consume) {
+        // The keeper now owns the writable file. Reuse its slot.
+        host_close_fd(fd);
+        fd = -1;
+        return receive_result(socket, true, nullptr);
+      }
+      return receive_result(socket, true, &disconnected);
+    });
   });
   if (replacement < 0) {
     return -1;
@@ -1476,6 +1861,71 @@ int retain_memory_backing_export_policy(int &fd, uint32_t flags, uint32_t gpu_id
   host_close_fd(fd);
   fd = replacement;
   return 0;
+}
+
+static int upgrade_pinned_file(int &captured, bool wrapped, uint32_t flags, uint32_t gpu_id) {
+  IsolatedFileTable table;
+  return table.run([&] {
+    int error = table.start(captured);
+    char path[96];
+    if (!error) {
+      error = table.call([&] {
+        const int file = wrapped ? resolve_isolated_file_token(captured) : captured;
+        if (file < 0) {
+          return errno;
+        }
+        std::snprintf(path, sizeof(path), "/proc/self/task/%ld/fd/%d", syscall(SYS_gettid), file);
+        return 0;
+      });
+    }
+    if (error) {
+      errno = error;
+      return -1;
+    }
+    host_close_fd(captured);
+    captured = -1;
+    int writable = PrivateKfdFd::allocate([&] {
+      return host_call(libc_passthrough().openat, ::openat, AT_FDCWD, path, O_RDWR | O_CLOEXEC, 0);
+    });
+    if (writable >= 0 && wrapped && set_memory_backing_alloc_flags(writable, flags, gpu_id) != 0 &&
+        (errno != EOPNOTSUPP ||
+         wrap_memory_backing(writable, kmd::KeeperOperation::WrapFile, flags, gpu_id, true) != 0)) {
+      error = errno;
+      host_close_fd(writable);
+      errno = error;
+      return -1;
+    }
+    return writable;
+  });
+}
+
+int retain_memory_backing_export_policy(int &fd, uint32_t flags, uint32_t gpu_id) {
+  if (set_memory_backing_alloc_flags(fd, flags, gpu_id) == 0) {
+    return 0;
+  }
+  if (errno != EOPNOTSUPP || is_memory_backing_token(fd)) {
+    return -1;
+  }
+  return wrap_memory_backing(fd, kmd::KeeperOperation::WrapFile, flags, gpu_id);
+}
+
+int prepare_memory_backing_export(int &fd) {
+  if (is_memory_backing_token(fd) || ::fgetxattr(fd, kmd::kAllocationFlagsXattr, nullptr, 0) >= 0) {
+    return 0;
+  }
+  if (errno == ENODATA) {
+    // Check a missing policy's write support without setting the policy.
+    // On shmem REPLACE excludes creation and CREATE excludes updating
+    // an existing key. Only EOPNOTSUPP requires a different descriptor.
+    if (::fsetxattr(fd, "user.rocjitsu.export_probe", nullptr, 0, XATTR_REPLACE | XATTR_CREATE) ==
+            0 ||
+        errno != EOPNOTSUPP) {
+      return 0;
+    }
+  } else if (errno != EOPNOTSUPP) {
+    return -1;
+  }
+  return wrap_memory_backing(fd, kmd::KeeperOperation::WrapPendingFile, 0, 0);
 }
 
 int check_memory_backing_size(int fd, size_t size) {
@@ -1512,7 +1962,75 @@ void copy_resident_pages(void *destination, const void *source, size_t length, s
   }
 }
 
-void *map_memory_backing(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {
+int resolve_isolated_file_token(int fd) {
+  kmd::KeeperTokenIdentity identity;
+  if (!identify(fd, identity) || identity.shmid >= 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (check_token_liveness(fd) != 0) {
+    return -1;
+  }
+  kmd::KeeperRequest request{0, identity.mode, kmd::KeeperOperation::OpenFile, {}};
+  const int client = isolated_keeper_request(fd, request);
+  if (client < 0) {
+    return -1;
+  }
+  const int file = receive_result(client, true, nullptr);
+  const int status = errno;
+  host_close_fd(client);
+  errno = status;
+  return file;
+}
+
+int authorize_gem_token(int fd) {
+  kmd::KeeperTokenIdentity identity;
+  if (!identify(fd, identity) || identity.shmid < 0 || identity.mode == O_RDWR) {
+    return 0;
+  }
+  if (check_token_liveness(fd) != 0) {
+    return errno;
+  }
+  auto check = [&](int fd) {
+    kmd::KeeperTokenIdentity grant;
+    return identify(fd, grant) && grant.mode == O_RDWR && grant.shmid == identity.shmid &&
+                   grant.ipc_namespace == identity.ipc_namespace && grant.size == identity.size &&
+                   grant.object == identity.object
+               ? 0
+               : EPROTO;
+  };
+  PrivateKfdFd token(PrivateKfdFd::Mode::Busy);
+  if (token.ensure([&] { return request_reopen(fd, O_RDWR); }) >= 0) {
+    return check(token.get());
+  }
+  if (errno != EMFILE) {
+    return errno;
+  }
+  return isolated_file_table(fd, [&] {
+    const kmd::KeeperRequest request{0, O_RDWR, kmd::KeeperOperation::Backing, {}};
+    const int socket = isolated_keeper_request(fd, request);
+    if (socket < 0) {
+      return errno;
+    }
+    const int file = receive_result(socket, true, nullptr);
+    return file < 0 ? errno : check(file);
+  });
+}
+
+static void *map_backing(void *addr, size_t length, int prot, int flags, int fd, off_t offset,
+                         int resolved_file, bool gem);
+
+void *map_gem_backing(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {
+  return map_backing(addr, length, prot, flags, fd, offset, -1, true);
+}
+
+void *map_memory_backing(void *addr, size_t length, int prot, int flags, int fd, off_t offset,
+                         int resolved_file) {
+  return map_backing(addr, length, prot, flags, fd, offset, resolved_file, false);
+}
+
+static void *map_backing(void *addr, size_t length, int prot, int flags, int fd, off_t offset,
+                         int resolved_file, bool gem) {
   kmd::KeeperTokenIdentity identity;
   if (fd < 0 || (flags & MAP_ANONYMOUS) || !identify(fd, identity)) {
     auto mmap_fn = libc_passthrough().mmap;
@@ -1542,6 +2060,11 @@ void *map_memory_backing(void *addr, size_t length, int prot, int flags, int fd,
     errno = EINVAL;
     return MAP_FAILED;
   }
+  // A private GEM has already obtained permission for this segment.
+  // Direct mappings always keep the token's public access mode.
+  if (gem && identity.shmid >= 0) {
+    identity.mode = O_RDWR;
+  }
   if (identity.mode == O_RDONLY && (prot & PROT_WRITE)) {
     errno = EACCES;
     return MAP_FAILED;
@@ -1553,15 +2076,16 @@ void *map_memory_backing(void *addr, size_t length, int prot, int flags, int fd,
     return MAP_FAILED;
   }
   if (identity.shmid < 0) {
-    const int file = request_reopen(fd, identity.mode, kmd::KeeperOperation::OpenFile);
-    if (file < 0) {
-      return MAP_FAILED;
+    void *mapped = MAP_FAILED;
+    auto map = [&](int file) {
+      mapped = host_call(libc_passthrough().mmap, ::mmap, addr, length, prot, flags, file, offset);
+      return mapped == MAP_FAILED ? errno : 0;
+    };
+    const int error =
+        resolved_file >= 0 ? map(resolved_file) : with_wrapped_file(fd, identity.mode, map);
+    if (error) {
+      errno = error;
     }
-    void *mapped =
-        host_call(libc_passthrough().mmap, ::mmap, addr, length, prot, flags, file, offset);
-    const int error = errno;
-    host_close_fd(file);
-    errno = error;
     return mapped;
   }
   int placement_flags = flags & MAP_FIXED_NOREPLACE;

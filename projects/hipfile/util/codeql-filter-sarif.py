@@ -11,9 +11,11 @@
 
 hipFile's CodeQL workflow writes its results to SARIF files instead of
 uploading them, runs this script on them, and then uploads what's left. Each
-entry in EXCLUSIONS drops one query's results under one directory, so the
-query still checks the rest of hipFile. Only add an entry for a finding that
-can't be fixed in the code, and say why.
+entry in EXCLUSIONS drops one query's results under one path, so the query
+still checks the rest of hipFile. An entry with no query ID drops every
+query's results under its path, which is only for code that hipFile vendors
+rather than maintains. Only add an entry for a finding that can't be fixed in
+the code, and say why.
 
 A result is kept unless its query ID and path both match an entry, so if
 CodeQL changes how it writes either one, the results come back rather than
@@ -24,8 +26,12 @@ import argparse
 import json
 import sys
 
-# Each entry is (query ID, path prefix from the top of the monorepo).
+# Each entry is (query ID, path prefix from the top of the monorepo). A query
+# ID of None matches every query.
 EXCLUSIONS = (
+    # third-party holds copies of other projects' code. Fixes to it belong
+    # upstream, and are picked up when the copy is updated.
+    (None, "projects/hipfile/third-party/"),
     # GoogleTest's INSTANTIATE_TEST_SUITE_P defines two static functions that
     # only the initializer of a [[maybe_unused]] static variable uses. The
     # initializer registers the test suite when the program starts, but these
@@ -70,7 +76,7 @@ def is_excluded(rule, path):
     """Return whether EXCLUSIONS drops a result with this query ID and path."""
     if rule is None or path is None:
         return False
-    return any(rule == r and path.startswith(p) for r, p in EXCLUSIONS)
+    return any(r in (None, rule) and path.startswith(p) for r, p in EXCLUSIONS)
 
 
 def filter_sarif(filename):

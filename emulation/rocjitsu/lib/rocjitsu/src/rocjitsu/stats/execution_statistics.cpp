@@ -8,23 +8,28 @@
 namespace rocjitsu {
 
 bool ExecutionStatistics::requested(const StatisticsSession &session) {
-  for (size_t index = 0; index < plugins::kInstructionFamilyCount; ++index)
+  for (size_t index = 0; index < plugins::kInstructionFamilyCount; ++index) {
     if (session.selected(std::string("execution.wave_instructions.") +
                          std::string(plugins::instruction_family_name(
-                             static_cast<plugins::InstructionFamily>(index)))))
+                             static_cast<plugins::InstructionFamily>(index))))) {
       return true;
+    }
+  }
   for (const char *name : {"execution.dispatches_started", "execution.dispatches_ended",
                            "execution.dispatches_incomplete", "execution.waves_cancelled",
-                           "execution.waves_halted", "host.dispatch.duration"})
-    if (session.selected(name))
+                           "execution.waves_halted", "host.dispatch.duration"}) {
+    if (session.selected(name)) {
       return true;
+    }
+  }
   return false;
 }
 
 ExecutionStatistics::Counts ExecutionStatistics::bind_counts(const stats::ScopeHandle &scope) {
   Counts counts{};
-  if (!scope)
+  if (!scope) {
     return counts;
+  }
   for (size_t index = 0; index < counts.size(); ++index) {
     const std::string name = std::string("execution.wave_instructions.") +
                              std::string(plugins::instruction_family_name(
@@ -37,8 +42,9 @@ ExecutionStatistics::Counts ExecutionStatistics::bind_counts(const stats::ScopeH
 }
 
 stats::HistogramHandle ExecutionStatistics::bind_duration(const stats::ScopeHandle &scope) {
-  if (!scope)
+  if (!scope) {
     return {};
+  }
   constexpr std::array bounds{1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 0.1, 1., 10., 100.};
   return scope->value.histogram(
       "host.dispatch.duration", "seconds",
@@ -63,17 +69,19 @@ ExecutionStatistics::ExecutionStatistics(StatisticsSessionHandle session, uint32
         scope->value.counter("execution.waves_cancelled", "waves", "Cancelled waves");
     halted_waves_ = scope->value.counter("execution.waves_halted", "waves", "Halted waves");
   }
-  for (size_t index = 0; index < counts_.size(); ++index)
+  for (size_t index = 0; index < counts_.size(); ++index) {
     count_instructions_ |=
         session_->value.selected(std::string("execution.wave_instructions.") +
                                  std::string(plugins::instruction_family_name(
                                      static_cast<plugins::InstructionFamily>(index))));
+  }
 }
 
 void ExecutionStatistics::onAmdgpuDispatchPacketProcessed(const KernelDispatchInfo &info) {
   // PM4 zero-grid packets do not enter execution and have no execution-end callback.
-  if (info.workgroup_count == 0)
+  if (info.workgroup_count == 0) {
     return;
+  }
   DispatchState &state = dispatches_[info.dispatch_id];
   state.scope = session_->value.scope(std::format("dispatch/{}", info.dispatch_id), gpu_,
                                       StatisticsScopeKind::Dispatch);
@@ -97,57 +105,70 @@ void ExecutionStatistics::onAmdgpuDispatchPacketProcessed(const KernelDispatchIn
 
 void ExecutionStatistics::onAmdgpuDispatchExecutionBegin(uint32_t dispatch_id) {
   DispatchState &state = dispatches_[dispatch_id];
-  if (state.begun)
+  if (state.begun) {
     return;
+  }
   state.begun = true;
-  if (duration_ || state.duration)
+  if (duration_ || state.duration) {
     state.begin = Clock::now();
-  if (started_)
+  }
+  if (started_) {
     started_->value.increment();
-  if (state.started)
+  }
+  if (state.started) {
     state.started->value.increment();
+  }
 }
 
 void ExecutionStatistics::onAmdgpuDispatchExecutionEnd(uint32_t dispatch_id) {
   const auto found = dispatches_.find(dispatch_id);
-  if (found == dispatches_.end())
+  if (found == dispatches_.end()) {
     return;
+  }
   DispatchState &state = found->second;
   if (state.begun && (duration_ || state.duration)) {
     const double seconds = std::chrono::duration<double>(Clock::now() - state.begin).count();
-    if (duration_)
+    if (duration_) {
       duration_->value.observe(seconds);
-    if (state.duration)
+    }
+    if (state.duration) {
       state.duration->value.observe(seconds);
+    }
   }
-  if (ended_)
+  if (ended_) {
     ended_->value.increment();
-  if (state.ended)
+  }
+  if (state.ended) {
     state.ended->value.increment();
+  }
   dispatches_.erase(found);
 }
 
 void ExecutionStatistics::onAmdgpuWavefrontDispatched(amdgpu::Wavefront &wave) {
-  if (!count_instructions_)
+  if (!count_instructions_) {
     return;
+  }
   auto state = std::make_unique<WaveState>();
   state->owner = this;
   const auto found = dispatches_.find(wave.dispatch_id());
-  if (found != dispatches_.end())
+  if (found != dispatches_.end()) {
     state->counts = found->second.counts;
+  }
   wave.set_plugin_state(slot_index(), std::move(state));
 }
 
 void ExecutionStatistics::count(const Instruction &instruction, amdgpu::Wavefront &wave) {
   const size_t family = static_cast<size_t>(plugins::classify_instruction(instruction));
-  if (counts_[family])
+  if (counts_[family]) {
     counts_[family]->value.increment();
+  }
   // Low-level plugin-group replacement can leave another plugin's state in this slot.
   const auto *state = wave.has_plugin_state(slot_index())
                           ? dynamic_cast<const WaveState *>(wave.plugin_state(slot_index()))
                           : nullptr;
-  if (state && state->owner == this && state->counts[family])
+  if (state && state->owner == this && state->counts[family]) {
     state->counts[family]->value.increment();
+  }
 }
 
 void ExecutionStatistics::onAmdgpuBeforeExecuteInstruction(uint64_t, const Instruction &instruction,
@@ -161,26 +182,32 @@ void ExecutionStatistics::onAmdgpuAsyncInstructionIssued(uint64_t, const Instruc
 }
 
 void ExecutionStatistics::onAmdgpuWavefrontHalted(amdgpu::Wavefront &) {
-  if (halted_waves_)
+  if (halted_waves_) {
     halted_waves_->value.increment();
+  }
 }
 
 void ExecutionStatistics::onAmdgpuWavefrontCancelled(amdgpu::Wavefront &) {
-  if (cancelled_waves_)
+  if (cancelled_waves_) {
     cancelled_waves_->value.increment();
+  }
 }
 
 void ExecutionStatistics::onShutdown() {
-  if (shutdown_)
+  if (shutdown_) {
     return;
+  }
   shutdown_ = true;
-  if (!dispatches_.empty())
+  if (!dispatches_.empty()) {
     session_->value.mark_incomplete();
+  }
   for (auto &[dispatch_id, state] : dispatches_) {
-    if (incomplete_)
+    if (incomplete_) {
       incomplete_->value.increment();
-    if (state.incomplete)
+    }
+    if (state.incomplete) {
       state.incomplete->value.increment();
+    }
   }
   dispatches_.clear();
 }

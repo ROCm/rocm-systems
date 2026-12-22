@@ -106,7 +106,7 @@ Any difference is reported as `divergence_count` on CLOSE.
 |---|---|
 | Tool asked for host replay, application did not arm the jump | `HOST_JMP_NOT_SET` |
 | Another thread dispatches to any GPU while the range is open | `CONCURRENT_DISPATCH` |
-| A fence at `begin` or at the end of a pass still has GPU work running on some GPU when the fence timeout (below) runs out | `CONCURRENT_DISPATCH` |
+| A fence at `begin` or at the end of a pass still has GPU work running on some GPU when the fence timeout (below) runs out | `FENCE_TIMEOUT` |
 | Another thread copies into device memory while the range is open | `MEMORY_COPY_IN_RANGE` |
 | Tracked device allocation addresses, sizes, or lifetimes differ at the end of a pass (a leak, or freeing/replacing pre-existing memory) | `ALLOCATION_CHANGED_IN_RANGE` |
 | A code object is unloaded while the range is open | `CODE_OBJECT_CHANGED_IN_RANGE` |
@@ -165,7 +165,7 @@ locals. The code between the macro and `end` must follow these rules:
    The SDK additionally fences compute queues and drains dispatch handlers, but these do not wait
    for untracked asynchronous copies or non-compute work. A fence gives up once its waits, over all
    queues and GPUs together, reach the fence timeout described under "What still declines", and the
-   range then declines with `CONCURRENT_DISPATCH` while the application keeps running. No other
+   range then declines with `FENCE_TIMEOUT` while the application keeps running. No other
    thread may submit GPU work or copy into device memory while the range is open.
 6. **Keep once-only side effects out of re-executed passes.** `rocprofiler_range_replay_get_host_pass`
    returns 0 on the application's own run and 1..N-1 after that.

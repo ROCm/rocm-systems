@@ -124,12 +124,10 @@ inline uint32_t resolve_src_scalar_value(const Wavefront &wf, int ev, int m0_ev)
   if (ev == 248) {
     return 0x3E22F983u; // 1/(2*pi)
   }
-  // On gfx10.3 and gfx1151 narrow operands read the low word of the aperture address.
-  // A B64 move exposes the aperture tag in its high word.
+  // RDNA narrow operands read the low aperture word. A B64 move
+  // exposes the aperture tag in its high word.
   const auto aperture_word = [&](uint64_t address) {
-    const auto arch = wf.cu().arch();
-    const bool low = arch == rocjitsu::IsaFamily::Rdna2 || arch == rocjitsu::IsaFamily::Rdna3_5;
-    return static_cast<uint32_t>(low ? address : address >> 32);
+    return static_cast<uint32_t>(arch_is_rdna(wf.cu().arch()) ? address : address >> 32);
   };
   if (ev == 235) {
     return aperture_word(wf.shared_aperture_base()); // SRC_SHARED_BASE
