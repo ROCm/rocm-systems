@@ -167,6 +167,44 @@ template <MemcpyKind Kind = MemcpyKind::Put>
   memcpy_wave<Kind>(dst, src, size);
 }
 
+// Lane counterpart: each active lane may hold its own copy, but a TDM op is
+// issued per wave, so lanes take turns driving it through the wave's slot.
+template <MemcpyKind Kind = MemcpyKind::Put>
+[[maybe_unused]] __device__ __forceinline__ void memcpy_lane_lds_stage(void* dst, void* src,
+                                                                       size_t size) {
+  constexpr int LoadPolicy =
+      is_put(Kind)
+          ? lds_stage::tdm::make_cache_policy(lds_stage::tdm::LoadTemporalHint::Default,
+                                              lds_stage::tdm::Scope::Wgp)
+          : lds_stage::tdm::make_cache_policy(lds_stage::tdm::LoadTemporalHint::NonTemporal,
+                                              lds_stage::tdm::Scope::System);
+  constexpr int StorePolicy =
+      is_put(Kind)
+          ? lds_stage::tdm::make_cache_policy(lds_stage::tdm::StoreTemporalHint::NonTemporal,
+                                              lds_stage::tdm::Scope::System)
+          : lds_stage::tdm::make_cache_policy(lds_stage::tdm::StoreTemporalHint::Default,
+                                              lds_stage::tdm::Scope::Wgp);
+
+  void* wave_lds            = nullptr;
+  const uint32_t tile_bytes = wave_lds_slot(num_waves_in_block(), &wave_lds);
+  if (tile_bytes == 0 ||
+      size < (is_put(Kind) ? constmem.lds_stage_put_threshold : constmem.lds_stage_get_threshold)) {
+    memcpy_lane<Kind>(dst, src, size);
+    return;
+  }
+  for (uint64_t active = __ballot(1); active != 0; active &= active - 1) {
+    const int lane = __builtin_ctzll(active);
+    auto pick      = [lane](auto v) { return wave_uniform(__shfl(v, lane)); };
+    lds_stage::tdm::copy_pipelined_deep<LoadPolicy, StorePolicy>(
+        reinterpret_cast<void*>(pick(reinterpret_cast<uintptr_t>(dst))),
+        reinterpret_cast<void*>(pick(reinterpret_cast<uintptr_t>(src))), pick(size), wave_lds,
+        tile_bytes);
+  }
+  const size_t covered = lds_stage::covered_bytes(size, tile_bytes);
+  memcpy_lane<Kind>(static_cast<char*>(dst) + covered, static_cast<char*>(src) + covered,
+                    size - covered);
+}
+
 #elif defined(ROCSHMEM_LDS_STAGE_BACKEND_ASYNC)
 
 // Every thread tiles together (striped across lanes), no single-lane
@@ -258,6 +296,14 @@ template <MemcpyKind Kind = MemcpyKind::Put>
   memcpy_wave<Kind>(dst, src, size);
 }
 
+#endif
+
+#if !defined(ROCSHMEM_LDS_STAGE_BACKEND_TDM)
+template <MemcpyKind Kind = MemcpyKind::Put>
+[[maybe_unused]] __device__ __forceinline__ void memcpy_lane_lds_stage(void* dst, void* src,
+                                                                       size_t size) {
+  memcpy_lane<Kind>(dst, src, size);
+}
 #endif
 
 }  // namespace rocshmem

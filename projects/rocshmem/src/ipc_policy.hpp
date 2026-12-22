@@ -279,7 +279,7 @@ class IpcOnImpl {
 
   template <MemcpyKind Kind = MemcpyKind::Put>
   __device__ void ipcCopy(void* dst, void* src, size_t size, [[maybe_unused]] int local_pe) {
-    memcpy_lane<Kind>(dst, src, size);
+    memcpy_lane_lds_stage<Kind>(dst, src, size);
   }
 
   template <MemcpyKind Kind = MemcpyKind::Put>
@@ -422,7 +422,7 @@ class IpcSdmaImpl : public IpcOnImpl {
       }
       return;
     }
-    memcpy_lane<Kind>(dst, src, size);
+    memcpy_lane_lds_stage<Kind>(dst, src, size);
   }
 
   template <MemcpyKind Kind = MemcpyKind::Put>

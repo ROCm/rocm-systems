@@ -41,6 +41,10 @@ __global__ void PrimitiveTest(int loop, int skip, long long int* start_time,
   int wf_id = t_id / wf_size;
   rocshmem_wg_ctx_create(ctx_type, &ctx);
 
+  // Opt into the LDS-staged copy path (USE_LDS_STAGE/USE_TDM builds).
+  extern __shared__ uint8_t tdm_lds[];
+  rocshmem_set_lds_stage(tdm_lds, rocshmem_query_lds_stage_bytes());
+
   /**
    * Shared array to capture the start time for each wavefront
    * Max threads per block = 1024, wavefront size = 64 or 32 depending
@@ -197,7 +201,7 @@ void PrimitiveTester::resetBuffers(size_t size) {
 }
 
 void PrimitiveTester::launchKernel(dim3 gridSize, dim3 blockSize, int loop, size_t size) {
-  size_t shared_bytes = 0;
+  size_t shared_bytes = rocshmem_query_lds_stage_bytes();
 
   switch (_type) {
   case GetTestType:
