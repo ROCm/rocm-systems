@@ -2489,10 +2489,6 @@ bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, ui
   AqlSlotReservation reservation = ReserveAqlSlots(1);
   const uint64_t index = reservation.start_slot;
   adjustHeader(header);
-  // The queue default can be vendor-specific (type zero) even for a standard dispatch.
-  if constexpr (std::is_same_v<AqlPacket, hsa_kernel_dispatch_packet_t>) {
-    header |= HSA_PACKET_TYPE_KERNEL_DISPATCH << HSA_PACKET_HEADER_TYPE;
-  }
   if (header_requested_barrier) {
     OptimizeStreamOrderingBarrier(header, reservation);
   }
@@ -2511,7 +2507,8 @@ bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, ui
     // can retrieve this correlation ID to attribute waves to specific dispatch locations.
     // reserved2 exists only on the standard (non-ext) dispatch packet.
     if constexpr (std::is_same_v<AqlPacket, hsa_kernel_dispatch_packet_t>) {
-      if (amd::activity_prof::IsEnabled(OP_ID_DISPATCH)) {
+      if (amd::activity_prof::IsEnabled(OP_ID_DISPATCH) &&
+          !dev().settings().ext_dispatch_packet_) {
         packet->reserved2 = timestamp_->command().profilingInfo().correlation_id_;
       }
     }
@@ -2543,6 +2540,8 @@ bool VirtualGPU::dispatchGenericAqlPacket(AqlPacket* packet, uint16_t header, ui
       // so the log would otherwise print amd_format=0 and setup=0.
       packet->amd_format = static_cast<hsa_amd_packet_type8_t>(rest & 0xFF);
       packet->setup = static_cast<uint8_t>((rest >> 8) & 0xFF);
+    }
+    if (dev().settings().ext_dispatch_packet_) {
       logAqlDispatchPacketExtended(
           roc_device_, gpu_queue_, header,
           reinterpret_cast<hsa_amd_ext_kernel_dispatch_packet_t*>(packet), index, priority_,
@@ -6405,9 +6404,7 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
         (sizes.dimensions() > 0 && sizes.cluster()[0] > 1) ||
         (sizes.dimensions() > 1 && sizes.cluster()[1] > 1) ||
         (sizes.dimensions() > 2 && sizes.cluster()[2] > 1) ||
-        (dev().settings().ext_dispatch_packet_ &&
-         (amd::IS_HIP || (global[0] % local[0] == 0 && global[1] % local[1] == 0 &&
-                          global[2] % local[2] == 0)));
+        dev().settings().ext_dispatch_packet_;
 
     if (extDispatchPacket) {
       auto& dispatchPacketExt = dispatchPacketUnion.extKernelDispatch;
@@ -6416,6 +6413,8 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
       dispatchPacketExt.cluster_size_y = sizes.dimensions() > 1 ? sizes.cluster()[1] : 1;
       dispatchPacketExt.cluster_size_z = sizes.dimensions() > 2 ? sizes.cluster()[2] : 1;
 
+      // Round up both divisions to support OpenCL 2.0 non-uniform workgroups where
+      // newGlobalSize may not be a multiple of local or cluster size.
       dispatchPacketExt.cluster_count_x = sizes.dimensions() > 0
           ? amd::divRoundUp(amd::divRoundUp(newGlobalSize[0], (uint32_t)local[0]), (uint32_t)sizes.cluster()[0]) : 1;
       dispatchPacketExt.cluster_count_y = sizes.dimensions() > 1
@@ -6429,7 +6428,7 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
       dispatchPacket.grid_size_z = sizes.dimensions() > 2 ? newGlobalSize[2] : 1;
     }
 
-    if (extDispatchPacket && dev().settings().groupMemCarveout_) {
+    if (dev().settings().groupMemCarveout_) {
       const int requestedPercent = devKernel->workGroupInfo()->groupMemCarveout_;
       // -1 falls back to the device setting, which may also be -1 (no preference).
       int percent = requestedPercent >= 0 ? requestedPercent : dev().GetGroupMemCarveout();
