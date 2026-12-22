@@ -34,8 +34,10 @@
 
 #include "services/callstack/dwarf_unwinder.hpp"
 #include "services/callstack/ring_table.hpp"
+#include "services/callstack/snapshot_codec.hpp"
 #include "services/callstack/snapshot_ring.hpp"
 #include "services/callstack/streaming_pipeline.hpp"
+#include "services/callstack/unwind_mode.hpp"
 
 #include <cstdint>
 #include <memory>
@@ -133,9 +135,12 @@ public:
      * pipeline.on_lost.
      *
      * @param pipeline  Concrete per-sample sink owned by the driver.
-     * @param unwinder  Sampler-owned unwinder.
+     * @param unwinder  Sampler-owned unwinder; unused with unwind_mode::snapshot.
+     * @param mode      Whether the samples are unwound here, written as raw
+     *                  snapshots, or both.
      */
-    void drain_into(streaming_pipeline& pipeline, dwarf_unwinder& unwinder);
+    void drain_into(streaming_pipeline& pipeline, dwarf_unwinder* unwinder,
+                    unwind_mode mode);
 
     /** @brief Disarm every per-thread timer (best-effort); rings stay allocated. */
     void disable_all() noexcept;
@@ -173,6 +178,10 @@ public:
     }
 
 private:
+    /** Unwind @p snap and pass its frames to @p pipeline. */
+    void unwind_into(streaming_pipeline& pipeline, dwarf_unwinder& unwinder, pid_t tid,
+                     const snapshot& snap);
+
     /** Arm @p timer at the configured frequency. */
     void arm_timer(timer_t timer) const noexcept;
 
@@ -183,6 +192,8 @@ private:
         std::unique_ptr<snapshot_ring> ring;
         ring_table::ticket             ticket;
         std::uint64_t                  forwarded_lost = 0;
+        // Last snapshot written for the thread; made on the first one.
+        std::unique_ptr<snapshot_window> window;
     };
 
     std::uint32_t                           m_freq_hz;

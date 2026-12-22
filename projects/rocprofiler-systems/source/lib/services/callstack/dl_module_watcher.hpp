@@ -112,6 +112,13 @@ public:
      */
     [[nodiscard]] std::vector<maps_delta_record> poll();
 
+    /** @brief Time of the last snapshot() or poll(). A library whose load ended before it
+     * is in the records returned so far. */
+    [[nodiscard]] std::uint64_t last_observed_ns() const noexcept
+    {
+        return m_last_observed_ns;
+    }
+
     /**
      * @brief Number of modules currently in the known-set.
      * @return Tracked module count.

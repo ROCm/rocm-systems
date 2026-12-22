@@ -84,6 +84,35 @@ streaming_pipeline::on_sample(pid_t tid, std::uint64_t timestamp_ns,
 }
 
 void
+streaming_pipeline::on_snapshot(pid_t tid, snapshot_window& previous,
+                                const callstack::snapshot& now)
+{
+    if(m_cfg.total_counter && m_cfg.mode == unwind_mode::snapshot)
+        m_cfg.total_counter->fetch_add(1, std::memory_order_relaxed);
+    if(m_finalized) return;
+
+    const auto record = m_encoder.encode(previous, static_cast<std::uint32_t>(tid), now);
+    m_framer.write_encoded(record.type, record.body);
+
+    auto& records = record.type == record_type::snapshot_full    ? m_full_snapshots
+                    : record.type == record_type::snapshot_delta ? m_delta_snapshots
+                                                                 : m_repeat_snapshots;
+    records.fetch_add(1, std::memory_order_relaxed);
+    m_snapshot_bytes.fetch_add(k_record_header_bytes + record.body.size(),
+                               std::memory_order_relaxed);
+}
+
+std::uint64_t
+streaming_pipeline::poll_modules()
+{
+    for(const auto& delta : m_maps.poll())
+    {
+        m_framer.write(delta);
+    }
+    return m_maps.last_observed_ns();
+}
+
+void
 streaming_pipeline::on_lost(std::uint64_t lost_count) noexcept
 {
     if(m_cfg.lost_counter)
@@ -162,7 +191,11 @@ streaming_pipeline::stats
 streaming_pipeline::snapshot() const noexcept
 {
     return { m_internal_errors.load(std::memory_order_relaxed),
-             m_dropped.load(std::memory_order_relaxed) };
+             m_dropped.load(std::memory_order_relaxed),
+             m_full_snapshots.load(std::memory_order_relaxed),
+             m_delta_snapshots.load(std::memory_order_relaxed),
+             m_repeat_snapshots.load(std::memory_order_relaxed),
+             m_snapshot_bytes.load(std::memory_order_relaxed) };
 }
 
 void

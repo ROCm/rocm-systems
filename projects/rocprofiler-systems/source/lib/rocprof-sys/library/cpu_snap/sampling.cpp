@@ -155,6 +155,19 @@ post_process()
         LOG_INFO("{}", summary);
     }
 
+    auto const stats = sampler->final_stream_stats();
+    auto const snapshots =
+        stats.full_snapshots + stats.delta_snapshots + stats.repeat_snapshots;
+    if(snapshots > 0)
+    {
+        LOG_INFO(
+            "{}: {} raw snapshots for post-processing: {} full, {} delta, {} repeat; "
+            "{} bytes, {:.1f} per snapshot",
+            services::callstack::k_cpu_snap_display_name, snapshots, stats.full_snapshots,
+            stats.delta_snapshots, stats.repeat_snapshots, stats.snapshot_bytes,
+            static_cast<double>(stats.snapshot_bytes) / static_cast<double>(snapshots));
+    }
+
     if(sampler->worker_failed())
     {
         LOG_WARNING("{}: the sampler's worker thread failed; later samples are missing",

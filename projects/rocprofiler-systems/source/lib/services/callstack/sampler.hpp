@@ -85,6 +85,9 @@ public:
          * persistence and any memory bound).
          */
         sink_fn sink;
+
+        /** Where the stacks are unwound (experiment). */
+        unwind_mode mode = unwind_mode::runtime;
     };
 
     /**
@@ -299,6 +302,12 @@ public:
         return m_worker_failed.load(std::memory_order_acquire);
     }
 
+    /// The pipeline's counters of the last run. Call after stop().
+    [[nodiscard]] streaming_pipeline::stats final_stream_stats() const noexcept
+    {
+        return m_final_stream_stats;
+    }
+
 private:
     /**
      * Drain m_capture once into m_streaming.
@@ -317,7 +326,7 @@ private:
     // The unwinder's count since construction; it cannot be reset.
     [[nodiscard]] std::uint64_t unwinder_live_stack_total() const noexcept
     {
-        return m_unwinder.live_stack_read_samples();
+        return m_unwinder.has_value() ? m_unwinder->live_stack_read_samples() : 0;
     }
 
     enum class request_kind
@@ -345,7 +354,7 @@ private:
     void worker_loop() noexcept;
 
     config                            m_cfg;
-    dwarf_unwinder                    m_unwinder{};
+    std::optional<dwarf_unwinder>     m_unwinder;
     signal_capture                    m_capture;
     std::optional<streaming_pipeline> m_streaming;
     streaming_pipeline::stats         m_final_stream_stats{};

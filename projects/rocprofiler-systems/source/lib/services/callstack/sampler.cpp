@@ -50,7 +50,13 @@ validated(sampler::config cfg)
 sampler::sampler(config cfg)
 : m_cfg{ validated(std::move(cfg)) }
 , m_capture{ m_cfg.sample_freq_hz }
-{}
+{
+    // Opens every loaded library, so not without need.
+    if(m_cfg.mode != unwind_mode::snapshot)
+    {
+        m_unwinder.emplace();
+    }
+}
 
 sampler::~sampler()
 {
@@ -194,7 +200,8 @@ sampler::stop()
 void
 sampler::drain_once()
 {
-    m_capture.drain_into(*m_streaming, m_unwinder);
+    m_capture.drain_into(*m_streaming, m_unwinder.has_value() ? &*m_unwinder : nullptr,
+                         m_cfg.mode);
 }
 
 streaming_pipeline::config
@@ -208,6 +215,7 @@ sampler::build_streaming_config()
         .total_counter      = &m_total,
         .lost_counter       = &m_lost,
         .clock              = k_clock,
+        .mode               = m_cfg.mode,
     };
 }
 

@@ -25,8 +25,10 @@
 #include "services/callstack/dl_module_watcher.hpp"
 #include "services/callstack/flat_tid_map.hpp"
 #include "services/callstack/frame_trie.hpp"
+#include "services/callstack/snapshot_codec.hpp"
 #include "services/callstack/temporal_diff_filter.hpp"
 #include "services/callstack/types.hpp"
+#include "services/callstack/unwind_mode.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -88,6 +90,8 @@ public:
         std::atomic<std::size_t>* lost_counter = nullptr;
         /** Clock of the module record timestamps. */
         clock_kind clock = clock_kind::monotonic;
+        /** With `snapshot`, total_counter counts on_snapshot() calls. */
+        unwind_mode mode = unwind_mode::runtime;
     };
 
     /**
@@ -120,6 +124,27 @@ public:
      */
     void on_sample(pid_t tid, std::uint64_t timestamp_ns,
                    std::span<const std::uint64_t> frames);
+
+    /**
+     * @brief Write one raw snapshot, for unwinding in post-processing.
+     *
+     * The module list in the stream must be up to date at the snapshot's time: see
+     * poll_modules().
+     *
+     * @param tid      Linux thread id of the sampled thread.
+     * @param previous The thread's window; an empty one makes this a full record.
+     * @param now      The snapshot.
+     * @throws Whatever the sink throws.
+     */
+    void on_snapshot(pid_t tid, snapshot_window& previous,
+                     const callstack::snapshot& now);
+
+    /**
+     * @brief Write the modules loaded or unloaded since the last poll.
+     * @return Time up to which the stream's module list is complete.
+     * @throws Whatever the sink throws.
+     */
+    std::uint64_t poll_modules();
 
     /**
      * @brief Count samples lost before they reached the pipeline.
@@ -176,6 +201,11 @@ public:
     {
         std::uint64_t internal_errors = 0;
         std::uint64_t dropped_samples = 0;
+        // Snapshot records and the bytes of all of them, headers included.
+        std::uint64_t full_snapshots   = 0;
+        std::uint64_t delta_snapshots  = 0;
+        std::uint64_t repeat_snapshots = 0;
+        std::uint64_t snapshot_bytes   = 0;
     };
 
     /** @brief Current internal_errors() and dropped_samples() in one value. */
@@ -192,6 +222,7 @@ private:
     temporal_diff_filter m_diff;
     chunk_framer         m_framer;
     dl_module_watcher    m_maps;
+    snapshot_encoder     m_encoder;
 
     // written by the drain thread, readable from any thread
     std::atomic<std::uint64_t> m_samples_emitted{ 0 };
@@ -199,6 +230,10 @@ private:
     std::atomic<std::uint64_t> m_lost_total{ 0 };
     std::atomic<std::uint64_t> m_internal_errors{ 0 };
     std::atomic<std::uint64_t> m_dropped{ 0 };
+    std::atomic<std::uint64_t> m_full_snapshots{ 0 };
+    std::atomic<std::uint64_t> m_delta_snapshots{ 0 };
+    std::atomic<std::uint64_t> m_repeat_snapshots{ 0 };
+    std::atomic<std::uint64_t> m_snapshot_bytes{ 0 };
     frame_trie::node_id        m_next_node_id = 1;
     bool                       m_finalized    = false;
 };

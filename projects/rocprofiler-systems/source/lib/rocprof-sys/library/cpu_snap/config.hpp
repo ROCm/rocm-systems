@@ -7,10 +7,43 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 
 namespace rocprofsys::cpu_snap
 {
+/**
+ * @brief Where the call stacks are unwound: ROCPROFSYS_EXP_UNWIND_MODE.
+ *
+ * Temporary, for the experiment "unwinding in post-processing"; not a setting.
+ *
+ * @throws std::invalid_argument For a value other than runtime, snapshot and both.
+ */
+[[nodiscard]] inline services::callstack::unwind_mode
+get_unwind_mode()
+{
+    using services::callstack::unwind_mode;
+
+    const char* const value = std::getenv("ROCPROFSYS_EXP_UNWIND_MODE");
+    const auto        name  = std::string_view{ value != nullptr ? value : "runtime" };
+    if(name == "runtime")
+    {
+        return unwind_mode::runtime;
+    }
+    if(name == "snapshot")
+    {
+        return unwind_mode::snapshot;
+    }
+    if(name == "both")
+    {
+        return unwind_mode::both;
+    }
+    throw std::invalid_argument("ROCPROFSYS_EXP_UNWIND_MODE is \"" + std::string{ name } +
+                                "\", not runtime, snapshot or both");
+}
+
 /// rocprof-sys setting values the cpu-snap sampler is built from.
 struct sampler_settings
 {
@@ -38,6 +71,7 @@ make_sampler_config(const sampler_settings& settings)
 
     auto cfg           = services::callstack::sampler::config{};
     cfg.sample_freq_hz = static_cast<std::uint32_t>(std::lround(settings.freq_hz));
+    cfg.mode           = get_unwind_mode();
     return cfg;
 }
 }  // namespace rocprofsys::cpu_snap
