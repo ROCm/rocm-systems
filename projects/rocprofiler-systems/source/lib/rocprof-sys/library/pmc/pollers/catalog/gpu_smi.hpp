@@ -6,6 +6,7 @@
 #include "common/units/data_size.hpp"
 #include "core/categories.hpp"
 #include "core/collection/counter_schema.hpp"
+#include "core/trace_cache/metadata_registry.hpp"
 #include "library/pmc/pollers/metric_spec.hpp"
 #include "library/pmc/readers/gpu/types.hpp"
 #include "rocprofiler-systems/categories.h"
@@ -390,10 +391,10 @@ element_names(const metric_spec_t& spec, std::uint32_t device, std::size_t outer
                      .rocpd    = pmc };
         }
         case element_naming::link:
-            return { .pmc      = fmt::format("{}_link{}", base, inner),
+            return { .pmc      = trace_cache::info::format_link_pmc_name(base, inner),
                      .perfetto = fmt::format("GPU [{}] {} [{:02}] (S)", device,
                                              spec.label, inner),
-                     .rocpd    = fmt::format("{} [Link {}]", base, inner) };
+                     .rocpd    = trace_cache::info::format_link_track_name(base, inner) };
         default:
             throw std::logic_error(fmt::format("element_naming {} not handled",
                                                static_cast<int>(spec.naming)));

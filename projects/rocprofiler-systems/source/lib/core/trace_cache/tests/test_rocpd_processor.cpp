@@ -13,6 +13,16 @@
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/rocpd_processor.hpp"
 #include "core/trace_cache/sample_type.hpp"
+#include "library/pmc/readers/cpu/sample.hpp"
+#include "library/pmc/readers/cpu/types.hpp"
+#include "library/pmc/readers/gpu/sample.hpp"
+#include "library/pmc/readers/gpu/types.hpp"
+#include "library/pmc/readers/gpu_perf_counter/sample.hpp"
+#include "library/pmc/readers/gpu_perf_counter/types.hpp"
+#include "library/pmc/readers/hipfile/sample.hpp"
+#include "library/pmc/readers/hipfile/types.hpp"
+#include "library/pmc/readers/nic/sample.hpp"
+#include "library/pmc/readers/nic/types.hpp"
 #include "library/thread_info.hpp"
 
 #include "fake_profiler_hub_writer.hpp"
@@ -75,7 +85,9 @@ using rocprofsys::agent;
 using rocprofsys::agent_type;
 using rocprofsys::function_args_t;
 using rocprofsys::get_args_string;
+using rocprofsys::trace_cache::ainic_pmc_sample;
 using rocprofsys::trace_cache::backtrace_region_sample;
+using rocprofsys::trace_cache::gpu_perf_counter_sample;
 using rocprofsys::trace_cache::in_time_sample;
 using rocprofsys::trace_cache::kernel_dispatch_sample;
 using rocprofsys::trace_cache::kfd_sample;
@@ -86,6 +98,7 @@ using rocprofsys::trace_cache::pmc_event_with_sample;
 using rocprofsys::trace_cache::region_sample;
 using rocprofsys::trace_cache::rocpd_processor_t;
 using rocprofsys::trace_cache::scratch_memory_sample;
+using rocprofsys::trace_cache::info::gpu_perf_counter_name_entry;
 using rocprofsys::trace_cache::info::pmc;
 using rocprofsys::trace_cache::testing::rocpd_processor_harness;
 using rocprofsys::trace_cache::testing::mock_profiler_hub::agent_key;
@@ -105,6 +118,9 @@ using ::testing::AllOf;
 using ::testing::DoubleEq;
 using ::testing::ElementsAre;
 using ::testing::Field;
+using cpu_pmc_sample         = rocprofsys::pmc::readers::cpu::sample;
+using gpu_pmc_sample         = rocprofsys::pmc::readers::gpu::sample;
+using gpu_perf_counter_value = rocprofsys::pmc::readers::gpu_perf_counter::counter_value;
 
 constexpr size_t        k_pid             = rocpd_processor_harness::k_pid;
 constexpr size_t        k_ppid            = rocpd_processor_harness::k_ppid;
@@ -117,6 +133,11 @@ constexpr std::uint64_t k_kernel_id       = 7;
 constexpr std::uint64_t k_code_object     = 1;
 constexpr const char*   k_kernel_name     = "my_test_kernel";
 constexpr const char*   k_db_path         = "/tmp/rocpd_processor_test/rocpd_test.db";
+constexpr std::uint16_t k_vcn_busy_0_1    = 60;
+constexpr std::uint16_t k_vcn_busy_2_3    = 80;
+constexpr std::uint16_t k_jpeg_busy_1_0   = 42;
+constexpr std::uint16_t k_vcn_activity_0  = 75;
+constexpr std::uint16_t k_vcn_activity_1  = 85;
 constexpr size_t        k_region_start    = 1000;
 constexpr size_t        k_region_end      = 1200;
 constexpr size_t        k_backtrace_start = 4000;
@@ -827,6 +848,155 @@ TEST_F(rocpd_processor_test_interface, in_time_sample_inserts_zero_valued_cpu_pm
     EXPECT_EQ(event.event_extdata, R"({"metadata": "test"})");
 }
 
+TEST_F(rocpd_processor_test_interface, gpu_pmc_sample_inserts_enabled_scalars_only)
+{
+    static constexpr double        k_gfx_activity = 85.0;
+    static constexpr double        k_umc_activity = 42.0;
+    static constexpr double        k_hotspot_temp = 72.0;
+    static constexpr std::uint64_t k_timestamp    = 11000;
+    prepare({ rocpd_processor_harness::gpu_agent() }, [](metadata_registry& metadata) {
+        seed_process_pmc(metadata, agent_type::gpu, "device_busy_gfx", "GPU");
+        seed_process_pmc(metadata, agent_type::gpu, "device_busy_umc", "GPU");
+        seed_process_pmc(metadata, agent_type::gpu, "device_temp", "GPU");
+    });
+
+    rocprofsys::pmc::readers::gpu::enabled_metrics enabled{};
+    enabled.bits.gfx_activity        = 1;
+    enabled.bits.umc_activity        = 1;
+    enabled.bits.hotspot_temperature = 1;
+    rocprofsys::pmc::readers::gpu::metrics metrics{};
+    metrics.gfx_activity        = k_gfx_activity;
+    metrics.umc_activity        = k_umc_activity;
+    metrics.hotspot_temperature = k_hotspot_temp;
+    processor().handle(gpu_pmc_sample{ enabled, 0, k_timestamp, metrics });
+
+    EXPECT_THAT(
+        writer().pmc_events(),
+        ElementsAre(AllOf(pmc_event_is({ "device_busy_gfx", gpu_key() }, k_gfx_activity),
+                          Field(&pmc_event_record::timestamp, k_timestamp),
+                          Field(&pmc_event_record::category, "amd_smi")),
+                    pmc_event_is({ "device_busy_umc", gpu_key() }, k_umc_activity),
+                    pmc_event_is({ "device_temp", gpu_key() }, k_hotspot_temp)));
+}
+
+TEST_F(rocpd_processor_test_interface, gpu_perf_counter_sample_maps_counter_names)
+{
+    static constexpr std::uint64_t k_counter_id = 42;
+    static constexpr std::uint64_t k_unknown_id = 43;
+    static constexpr std::uint64_t k_timestamp  = 11500;
+    static constexpr double        k_value      = 2048.0;
+    static const std::string       k_pmc_name{ "SQ_WAVES[WGP=0,SA=0]" };
+    static const std::string       k_track_name{ "GPU [0] SQ_WAVES (S)" };
+    prepare({ rocpd_processor_harness::gpu_agent() }, [](metadata_registry& metadata) {
+        metadata.add_pmc_info(make_pmc_row(agent_type::gpu, k_pmc_name.c_str(), "GPU"));
+        seed_process_track(metadata, k_track_name);
+        gpu_perf_counter_name_entry entry{};
+        entry.counter_id    = k_counter_id;
+        entry.pmc_info_name = k_pmc_name;
+        entry.track_name    = k_track_name;
+        metadata.set_gpu_perf_counter_counter_names(0, { entry });
+    });
+
+    processor().handle(gpu_perf_counter_sample{
+        0, k_timestamp,
+        std::vector<gpu_perf_counter_value>{
+            { .counter_id = k_counter_id, .value = k_value },
+            { .counter_id = k_unknown_id, .value = k_value } } });
+
+    ASSERT_EQ(writer().pmc_events().size(), 1U);
+    const auto& event = writer().pmc_events().front();
+    EXPECT_EQ(event.pmc, (pmc_key{ k_pmc_name, gpu_key() }));
+    EXPECT_EQ(event.track.name, k_track_name);
+    EXPECT_DOUBLE_EQ(event.value, k_value);
+}
+
+TEST_F(rocpd_processor_test_interface, gpu_perf_counter_sample_without_entries_is_noop)
+{
+    static constexpr std::uint64_t k_timestamp = 12000;
+    prepare({ rocpd_processor_harness::gpu_agent() });
+
+    processor().handle(gpu_perf_counter_sample{ 0, k_timestamp, {} });
+
+    EXPECT_TRUE(writer().pmc_events().empty());
+}
+
+TEST_F(rocpd_processor_test_interface, cpu_pmc_sample_inserts_process_and_core_metrics)
+{
+    static constexpr std::int64_t           k_page_rss_bytes = 256'500'000;
+    static constexpr double                 k_page_rss_mb    = 256.5;
+    static constexpr float                  k_core0_freq_mhz = 3200.0F;
+    static constexpr float                  k_core1_freq_mhz = 3100.0F;
+    static constexpr double                 k_core0_load_pct = 12.5;
+    static constexpr double                 k_core1_load_pct = 87.5;
+    static constexpr std::uint64_t          k_timestamp      = 13000;
+    static const std::array<const char*, 4> k_core_names{ "cpu_frequency [0] Core [0]",
+                                                          "cpu_frequency [0] Core [1]",
+                                                          "cpu_load [0] Core [0]",
+                                                          "cpu_load [0] Core [1]" };
+    prepare({ rocpd_processor_harness::cpu_agent() }, [](metadata_registry& metadata) {
+        seed_process_pmc(metadata, agent_type::cpu, "process_physical_memory", "CPU");
+        for(const auto* core_name : k_core_names)
+        {
+            seed_process_pmc(metadata, agent_type::cpu, core_name, "CPU");
+        }
+    });
+
+    rocprofsys::pmc::readers::cpu::enabled_metrics enabled{};
+    enabled.bits.page_rss  = 1;
+    enabled.bits.frequency = 1;
+    enabled.bits.load      = 1;
+    rocprofsys::pmc::readers::cpu::process_metrics proc{};
+    proc.page_rss = k_page_rss_bytes;
+    const std::vector<rocprofsys::pmc::readers::cpu::per_cpu_metrics> cores{
+        { .cpu_id = 0, .frequency = k_core0_freq_mhz, .load = k_core0_load_pct },
+        { .cpu_id = 1, .frequency = k_core1_freq_mhz, .load = k_core1_load_pct },
+    };
+    processor().handle(
+        cpu_pmc_sample{ enabled, 0, k_timestamp, proc,
+                        rocprofsys::pmc::readers::cpu::serialize_frequencies(cores),
+                        rocprofsys::pmc::readers::cpu::serialize_loads(cores) });
+
+    EXPECT_THAT(
+        writer().pmc_events(),
+        ElementsAre(pmc_event_is({ "process_physical_memory", cpu_key() }, k_page_rss_mb),
+                    pmc_event_is({ k_core_names[0], cpu_key() }, k_core0_freq_mhz),
+                    pmc_event_is({ k_core_names[1], cpu_key() }, k_core1_freq_mhz),
+                    pmc_event_is({ k_core_names[2], cpu_key() }, k_core0_load_pct),
+                    pmc_event_is({ k_core_names[3], cpu_key() }, k_core1_load_pct)));
+}
+
+TEST_F(rocpd_processor_test_interface, ainic_pmc_sample_inserts_enabled_metrics)
+{
+    static constexpr std::uint64_t k_rx_bytes  = 1048576;
+    static constexpr std::uint64_t k_tx_bytes  = 524288;
+    static constexpr std::uint64_t k_timestamp = 12000;
+    prepare({ rocpd_processor_harness::nic_agent() }, [](metadata_registry& metadata) {
+        metadata.add_pmc_info(make_pmc_row(agent_type::nic, "nic_rx_ucast_bytes", "NIC"));
+        metadata.add_pmc_info(make_pmc_row(agent_type::nic, "nic_tx_ucast_bytes", "NIC"));
+        seed_process_track(metadata, "ainic_rx_rdma_ucast_bytes");
+        seed_process_track(metadata, "ainic_tx_rdma_ucast_bytes");
+    });
+
+    rocprofsys::pmc::readers::nic::enabled_metrics enabled{};
+    enabled.bits.rx_rdma_ucast_bytes = 1;
+    enabled.bits.tx_rdma_ucast_bytes = 1;
+    rocprofsys::pmc::readers::nic::metrics metrics{};
+    metrics.rx_rdma_ucast_bytes = k_rx_bytes;
+    metrics.tx_rdma_ucast_bytes = k_tx_bytes;
+    processor().handle(ainic_pmc_sample{ enabled, 0, "NIC0", k_timestamp, metrics });
+
+    const auto on_track = [](const char* name) {
+        return Field(&pmc_event_record::track, Field(&track_key::name, name));
+    };
+    EXPECT_THAT(writer().pmc_events(),
+                ElementsAre(AllOf(pmc_event_is({ "nic_rx_ucast_bytes", nic_key() },
+                                               static_cast<double>(k_rx_bytes)),
+                                  on_track("ainic_rx_rdma_ucast_bytes")),
+                            AllOf(pmc_event_is({ "nic_tx_ucast_bytes", nic_key() },
+                                               static_cast<double>(k_tx_bytes)),
+                                  on_track("ainic_tx_rdma_ucast_bytes"))));
+}
+
 TEST_F(rocpd_processor_test_interface, kfd_sample_inserts_region_and_pmc)
 {
     static constexpr std::uint64_t k_start_ts = 14000;
@@ -860,6 +1030,99 @@ TEST_F(rocpd_processor_test_interface, kfd_sample_inserts_region_and_pmc)
                           Field(&pmc_event_record::track,
                                 AllOf(Field(&track_key::name, "KFD Events [GPU 0]"),
                                       Field(&track_key::thread_id, k_thread_id))))));
+}
+
+TEST_F(rocpd_processor_test_interface, gpu_xcp_engines_are_named_by_xcp_and_engine_index)
+{
+    prepare({ rocpd_processor_harness::gpu_agent() }, [](metadata_registry& metadata) {
+        seed_process_pmc(metadata, agent_type::gpu, "device_vcn_activity_0_1", "GPU");
+        seed_process_pmc(metadata, agent_type::gpu, "device_vcn_activity_2_3", "GPU");
+        seed_process_pmc(metadata, agent_type::gpu, "device_jpeg_activity_1_0", "GPU");
+    });
+
+    namespace gpu_collector = rocprofsys::pmc::readers::gpu;
+    gpu_collector::enabled_metrics enabled{};
+    enabled.bits.vcn_busy  = 1;
+    enabled.bits.jpeg_busy = 1;
+    gpu_collector::metrics metrics{};
+    for(auto& xcp : metrics.xcp_stats)
+    {
+        xcp.vcn_busy.fill(gpu_collector::METRIC_VALUE_NOT_SUPPORTED_16);
+        xcp.jpeg_busy.fill(gpu_collector::METRIC_VALUE_NOT_SUPPORTED_16);
+    }
+    metrics.xcp_stats[0].vcn_busy[1]  = k_vcn_busy_0_1;
+    metrics.xcp_stats[2].vcn_busy[3]  = k_vcn_busy_2_3;
+    metrics.xcp_stats[1].jpeg_busy[0] = k_jpeg_busy_1_0;
+    processor().handle(gpu_pmc_sample{ enabled, 0, 0, metrics });
+
+    EXPECT_THAT(
+        writer().pmc_events(),
+        ElementsAre(
+            pmc_event_is({ "device_vcn_activity_0_1", gpu_key() }, k_vcn_busy_0_1),
+            pmc_event_is({ "device_vcn_activity_2_3", gpu_key() }, k_vcn_busy_2_3),
+            pmc_event_is({ "device_jpeg_activity_1_0", gpu_key() }, k_jpeg_busy_1_0)));
+}
+
+TEST_F(rocpd_processor_test_interface, gpu_device_level_engines_have_no_xcp_in_name)
+{
+    prepare({ rocpd_processor_harness::gpu_agent() }, [](metadata_registry& metadata) {
+        seed_process_pmc(metadata, agent_type::gpu, "device_vcn_activity_0", "GPU");
+        seed_process_pmc(metadata, agent_type::gpu, "device_vcn_activity_1", "GPU");
+    });
+
+    namespace gpu_collector = rocprofsys::pmc::readers::gpu;
+    gpu_collector::enabled_metrics enabled{};
+    enabled.bits.vcn_activity = 1;
+    gpu_collector::metrics metrics{};
+    metrics.vcn_activity.fill(gpu_collector::METRIC_VALUE_NOT_SUPPORTED_16);
+    metrics.vcn_activity[0] = k_vcn_activity_0;
+    metrics.vcn_activity[1] = k_vcn_activity_1;
+    processor().handle(gpu_pmc_sample{ enabled, 0, 0, metrics });
+
+    EXPECT_THAT(
+        writer().pmc_events(),
+        ElementsAre(
+            pmc_event_is({ "device_vcn_activity_0", gpu_key() }, k_vcn_activity_0),
+            pmc_event_is({ "device_vcn_activity_1", gpu_key() }, k_vcn_activity_1)));
+}
+
+TEST_F(rocpd_processor_test_interface, hipfile_sample_inserts_enabled_metrics_only)
+{
+    static constexpr std::uint64_t k_read_bytes     = 4096;
+    static constexpr double        k_read_bandwidth = 2.5e6;
+    static constexpr std::uint64_t k_timestamp      = 15000;
+    prepare({ rocpd_processor_harness::gpu_agent() }, [](metadata_registry& metadata) {
+        seed_process_pmc(metadata, agent_type::gpu, "device_storage_read_bytes", "GPU");
+        seed_process_pmc(metadata, agent_type::gpu, "device_storage_read_bandwidth",
+                         "GPU");
+        seed_process_track(metadata, "GPU [0] Storage Read Bytes (S)");
+        seed_process_track(metadata, "GPU [0] Storage Read Bandwidth (S)");
+    });
+
+    namespace hipfile_collector = rocprofsys::pmc::readers::hipfile;
+    hipfile_collector::enabled_metrics enabled{};
+    enabled.bits.read_bytes     = 1;
+    enabled.bits.read_bandwidth = 1;
+    hipfile_collector::metrics metrics{};
+    metrics.read_bytes     = k_read_bytes;
+    metrics.read_bandwidth = k_read_bandwidth;
+    metrics.write_bytes    = 1;  // metric not enabled: must not be inserted
+    processor().handle(
+        rocprofsys::trace_cache::hipfile_pmc_sample{ enabled, 0, k_timestamp, metrics });
+
+    const auto on_track = [](const char* name) {
+        return Field(&pmc_event_record::track, Field(&track_key::name, name));
+    };
+    EXPECT_THAT(
+        writer().pmc_events(),
+        ElementsAre(AllOf(pmc_event_is({ "device_storage_read_bytes", gpu_key() },
+                                       static_cast<double>(k_read_bytes)),
+                          on_track("GPU [0] Storage Read Bytes (S)"),
+                          Field(&pmc_event_record::timestamp, k_timestamp),
+                          Field(&pmc_event_record::category, "hipfile")),
+                    AllOf(pmc_event_is({ "device_storage_read_bandwidth", gpu_key() },
+                                       k_read_bandwidth),
+                          on_track("GPU [0] Storage Read Bandwidth (S)"))));
 }
 
 // ---- whole run ----------------------------------------------------------------------

@@ -9,8 +9,10 @@ add_subdirectory(device_providers)
 add_subdirectory(readers)
 add_subdirectory(pollers)
 
-# Source factory
+# Sampler API sources
 set(source_factory_sources
+    ${CMAKE_CURRENT_LIST_DIR}/sampler.hpp
+    ${CMAKE_CURRENT_LIST_DIR}/sampler.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../source_factory.hpp
     ${CMAKE_CURRENT_LIST_DIR}/../source_factory.cpp
 )
