@@ -150,8 +150,9 @@ std::optional<NumericDirs> numeric_dirs(const fs::path &dir) {
     return real.openat(AT_FDCWD, dir_str.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0);
   });
   DIR *stream = fd >= 0 ? fdopendir(fd) : nullptr;
-  if (!stream)
+  if (!stream) {
     return std::nullopt;
+  }
 
   bool ok = true;
   for (;;) {
@@ -164,8 +165,9 @@ std::optional<NumericDirs> numeric_dirs(const fs::path &dir) {
     std::string_view name(entry->d_name);
     uint32_t id = 0;
     auto [ptr, err] = std::from_chars(name.data(), name.data() + name.size(), id);
-    if (err != std::errc{} || ptr != name.data() + name.size())
+    if (err != std::errc{} || ptr != name.data() + name.size()) {
       continue;
+    }
     struct stat st {};
     if (real.stat((dir / name).c_str(), &st) != 0 || id == UINT32_MAX) {
       ok = false;
@@ -176,8 +178,9 @@ std::optional<NumericDirs> numeric_dirs(const fs::path &dir) {
       result.max_id = std::max(result.max_id, id);
     }
   }
-  if (owner.close_with([&] { return real.closedir(stream); }) != 0 || !ok)
+  if (owner.close_with([&] { return real.closedir(stream); }) != 0 || !ok) {
     return std::nullopt;
+  }
   return result;
 }
 
@@ -473,8 +476,9 @@ bool GuestKfd::TopologyOverlay::copy_host_topology(const std::string &host_topol
     // launcher/HSA-hook discovery policy without mixing trees from two roots.
     remove_generated_tree(topology_dir_);
     topology_dir_ = make_guest_topology_dir();
-    if (topology_dir_.empty())
+    if (topology_dir_.empty()) {
       return false;
+    }
   }
   return false;
 }
@@ -487,8 +491,9 @@ bool GuestKfd::TopologyOverlay::copy_guest_node(const Sysfs::GpuInfo &guest) {
 
   fs::path nodes_dir = fs::path(topology_dir_) / "nodes";
   const auto host = numeric_dirs(nodes_dir);
-  if (!host || !host->count)
+  if (!host || !host->count) {
     return false;
+  }
   guest_node_id_ = host->max_id + 1;
   return copy_tree(fs::path(guest_sysfs_.path()) / "nodes" / "1",
                    nodes_dir / std::to_string(guest_node_id_));
@@ -507,17 +512,20 @@ bool GuestKfd::TopologyOverlay::patch_topology_files() {
   std::error_code ec;
   const auto links_dir = nodes_dir / "0" / "io_links";
   fs::create_directories(links_dir, ec);
-  if (ec)
+  if (ec) {
     return false;
+  }
   const auto links = numeric_dirs(links_dir);
   const auto cpu = read_text_file(cpu_props);
   const auto system = read_text_file(system_props);
   const auto guest = read_text_file(guest_props);
-  if (!nodes || !links || !cpu || !system || !guest)
+  if (!nodes || !links || !cpu || !system || !guest) {
     return false;
+  }
   const auto new_cpu_link = links_dir / std::to_string(links->count);
-  if (!fs::create_directory(new_cpu_link, ec))
+  if (!fs::create_directory(new_cpu_link, ec)) {
     return false;
+  }
   return write_text_file(system_props, set_property(*system, "num_devices", nodes->count)) &&
          write_text_file(nodes_dir / "0" / "gpu_id", "0\n") &&
          write_text_file(cpu_props, set_property(*cpu, "io_links_count", links->count + 1)) &&
@@ -895,12 +903,14 @@ void GuestKfd::release_wait_lease(bool borrowed) {
   {
     std::lock_guard lock(mutex_);
     assert(wait_leases_ > 0);
-    if (borrowed)
+    if (borrowed) {
       --native_borrows_;
+    }
     --wait_leases_;
-    if (!execution_driver_ && !native_borrows_)
+    if (!execution_driver_ && !native_borrows_) {
       real_kfd_fd_.set_mode(wait_leases_ ? PrivateKfdFd::Mode::Relocate
                                          : PrivateKfdFd::Mode::Disarm);
+    }
     // Only the LAST lease to drain executes a deferred close, and only while there is
     // still no open reference: a reopen in the meantime ADOPTS the connection this was
     // holding open (KFD binds one process context per mm, so it is the same connection
@@ -929,16 +939,19 @@ int GuestKfd::host_ioctl(int pinned, unsigned long request, void *arg) {
   // notifier must still reach the kernel. Each borrower takes a lease.
   DeferCancellation guard;
   const int fd = pinned >= 0 ? pinned : borrow_host_fd();
-  if (fd < 0)
+  if (fd < 0) {
     return -ENODEV;
+  }
   auto release = [&] {
-    if (pinned < 0)
+    if (pinned < 0) {
       release_wait_lease(true);
+    }
   };
   const int result = guard.allow(
       [&] {
-        if (!fd_is_expected_kfd(fd))
+        if (!fd_is_expected_kfd(fd)) {
           return -ENODEV;
+        }
         const int rc = libc_passthrough().ioctl(fd, request, arg);
         // Translate libc's -1 to the driver convention before cleanup.
         return rc < 0 ? -(errno ? errno : EIO) : rc;
@@ -949,13 +962,15 @@ int GuestKfd::host_ioctl(int pinned, unsigned long request, void *arg) {
 }
 
 int GuestKfd::forward_ioctl(unsigned long request, void *arg) {
-  if (execution_driver_)
+  if (execution_driver_) {
     return execution_driver_->ioctl(request, arg);
+  }
 
   // Leave room for descriptors which the kernel installs on success.
   const auto cmd = canonical_ioctl_request(request);
-  if (cmd == AMDKFD_IOC_EXPORT_DMABUF || cmd == AMDKFD_IOC_SMI_EVENTS)
+  if (cmd == AMDKFD_IOC_EXPORT_DMABUF || cmd == AMDKFD_IOC_SMI_EVENTS) {
     return host_ioctl(-1, request, arg);
+  }
   DeferCancellation guard;
   PrivateKfdFd pin(PrivateKfdFd::Mode::Busy);
   const int fd = pin.pin(real_kfd_fd_);
@@ -973,8 +988,9 @@ int GuestKfd::forward_wait_events_bounded(unsigned long request, void *arg) {
   {
     PrivateKfdFd capacity(PrivateKfdFd::Mode::Busy);
     if (capacity.pin(real_kfd_fd_, STDERR_FILENO + 1) >= 0 && pin.pin(real_kfd_fd_, 256) < 0 &&
-        (errno == EINVAL || errno == EMFILE))
+        (errno == EINVAL || errno == EMFILE)) {
       (void)pin.pin(real_kfd_fd_, STDERR_FILENO + 1);
+    }
   }
   auto poll = [&] {
     pthread_testcancel();
@@ -1420,10 +1436,12 @@ void *GuestKfd::mmap(void *addr, size_t length, int prot, int flags, off_t offse
     result = libc_passthrough().mmap(addr, length, prot, flags, fd, offset);
     error = errno;
   }
-  if (fd >= 0 && pinned < 0)
+  if (fd >= 0 && pinned < 0) {
     release_wait_lease(true);
-  if (result == MAP_FAILED)
+  }
+  if (result == MAP_FAILED) {
     errno = error;
+  }
   return result;
 }
 

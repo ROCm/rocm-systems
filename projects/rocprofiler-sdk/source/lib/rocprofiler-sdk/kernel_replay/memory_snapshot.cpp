@@ -935,15 +935,17 @@ snap(const capture_context_t& ctx, storage_budgets_t budgets, const batch_copy_f
     return out;
 }
 
+namespace
+{
+// Copies every extent back under an inventory lock the caller holds.
 bool
-restore(const snapshot_t& snapshot)
+restore_locked(const snapshot_t& snapshot, const memory_tracker::tracked_map_t& inventory)
 {
     if(!snapshot.complete()) return false;
     if(snapshot.extents.empty()) return true;
 
     size_t restored    = 0;
-    auto   run_restore = [&](const memory_tracker::tracked_map_t& inventory,
-                           const memory_tracker::tracked_map_t* fg_inventory) -> hsa_status_t {
+    auto   run_restore = [&](const memory_tracker::tracked_map_t* fg_inventory) -> hsa_status_t {
         for(const auto& extent : snapshot.extents)
         {
             const auto& region = snapshot.regions.at(extent.region_index);
@@ -964,14 +966,14 @@ restore(const snapshot_t& snapshot)
         return HSA_STATUS_SUCCESS;
     };
 
-    const auto status = memory_tracker::inventory().rlock([&](const auto& inventory) {
+    const auto status = [&]() {
         if(snapshot.includes_fine_grained_device)
         {
             return memory_tracker::fine_grained_device_inventory().rlock(
-                [&](const auto& fg_inventory) { return run_restore(inventory, &fg_inventory); });
+                [&](const auto& fg_inventory) { return run_restore(&fg_inventory); });
         }
-        return run_restore(inventory, nullptr);
-    });
+        return run_restore(nullptr);
+    }();
 
     if(status != HSA_STATUS_SUCCESS)
     {
@@ -983,6 +985,23 @@ restore(const snapshot_t& snapshot)
     ROCP_INFO << fmt::format(
         "kernel-replay restore: restored {}/{} extents", restored, snapshot.extents.size());
     return true;
+}
+}  // namespace
+
+bool
+restore(const snapshot_t& snapshot)
+{
+    if(!snapshot.complete()) return false;
+    if(snapshot.extents.empty()) return true;
+
+    return memory_tracker::inventory().rlock(
+        [&](const auto& inventory) { return restore_locked(snapshot, inventory); });
+}
+
+bool
+restore(const snapshot_t& snapshot, const memory_tracker::tracked_map_t& locked_inventory)
+{
+    return restore_locked(snapshot, locked_inventory);
 }
 
 bool

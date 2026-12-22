@@ -393,19 +393,30 @@ TEST(ScalarSccTest, Rdna2HwregsUseTheExecutingWavesState) {
   const auto encoded_tma = uint64_t{f.cu->read_sgpr(f.sgpr_base() + 2)} |
                            (uint64_t{f.cu->read_sgpr(f.sgpr_base() + 3)} << 32);
   EXPECT_EQ(encoded_tma << 8, 0x123456778800ull);
-  f.wf->wait_counters() = {};
-  for (const auto &[selector, address] : {std::pair{235u, f.wf->shared_aperture_base()},
-                                          std::pair{236u, f.wf->shared_aperture_limit()},
-                                          std::pair{237u, f.wf->private_aperture_base()},
-                                          std::pair{238u, f.wf->private_aperture_limit()}}) {
-    SCOPED_TRACE(selector);
-    for (std::string_view mnemonic : {"s_mov_b32", "s_mov_b64"}) {
-      const auto read = f.decode(encode_sop1(*profile, mnemonic, 2, selector), mnemonic);
-      ASSERT_TRUE(read);
-      EXPECT_TRUE(f.cu->execute_instruction(read.get(), *f.wf).succeeded());
-      EXPECT_EQ(f.cu->read_sgpr(f.sgpr_base() + 2), static_cast<uint32_t>(address));
-      if (mnemonic == "s_mov_b64") {
-        EXPECT_EQ(f.cu->read_sgpr(f.sgpr_base() + 3), address >> 32);
+}
+
+TEST(ScalarSccTest, RdnaApertureSourcesSelectTheLowWordOfTheAddress) {
+  for (const auto &profile : kScalarSccProfiles) {
+    if (!arch_is_rdna(profile.arch)) {
+      continue;
+    }
+    ScalarSccFixture f(profile, "aperture");
+    ASSERT_TRUE(f.ready());
+    f.wf->set_apertures(0x1234000000000000ull, 0x12340000ffffffffull, 0xabcd000000000000ull,
+                        0xabcd0000ffffffffull, /*override_launch=*/true);
+    for (const auto &[selector, address] : {std::pair{235u, f.wf->shared_aperture_base()},
+                                            std::pair{236u, f.wf->shared_aperture_limit()},
+                                            std::pair{237u, f.wf->private_aperture_base()},
+                                            std::pair{238u, f.wf->private_aperture_limit()}}) {
+      SCOPED_TRACE(selector);
+      for (std::string_view mnemonic : {"s_mov_b32", "s_mov_b64"}) {
+        const auto read = f.decode(encode_sop1(profile, mnemonic, 2, selector), mnemonic);
+        ASSERT_TRUE(read);
+        EXPECT_TRUE(f.cu->execute_instruction(read.get(), *f.wf).succeeded());
+        EXPECT_EQ(f.cu->read_sgpr(f.sgpr_base() + 2), static_cast<uint32_t>(address));
+        if (mnemonic == "s_mov_b64") {
+          EXPECT_EQ(f.cu->read_sgpr(f.sgpr_base() + 3), address >> 32);
+        }
       }
     }
   }

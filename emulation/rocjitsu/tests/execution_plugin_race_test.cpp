@@ -3865,10 +3865,11 @@ TEST(RaceDetectorPluginTest, CancelledWorkgroupReleasesDetector) {
       waves[0]->halt(Wavefront::CpCompletionNotice::Suppress);
       EXPECT_FALSE(detector.expired());
     }
-    if (attempt == 2)
+    if (attempt == 2) {
       waves[1]->halt(Wavefront::CpCompletionNotice::Suppress);
-    else
+    } else {
       f.cu()->abort_workgroup(/*dispatch_id=*/1, /*wg_id=*/0);
+    }
     for (auto *wave : waves) {
       EXPECT_TRUE(wave->is_halted());
       EXPECT_FALSE(wave->has_plugin_state(race->slot_index()));
@@ -4364,14 +4365,16 @@ TEST(RaceDetectorPluginTest, UnorderedGlobalWritebackRequiresWaitOnTheSplitLoadC
       auto *wave = r.waves[0];
       r.waves[1]->set_runtime_suspended(true);
       std::vector<uint32_t> code(flat.begin(), flat.end());
-      if (waited)
+      if (waited) {
         code.push_back(0xbfc00000u);
+      }
       code.insert(code.end(), flat.begin(), flat.end());
       const auto end = wave->pc + code.size() * sizeof(uint32_t);
       r.fixture.mem->load_image(reinterpret_cast<const uint8_t *>(code.data()),
                                 code.size() * sizeof(uint32_t), wave->pc);
-      for (int tick = 0; tick < 32 && wave->pc != end; ++tick)
+      for (int tick = 0; tick < 32 && wave->pc != end; ++tick) {
         ASSERT_TRUE(r.fixture.cu()->step());
+      }
       ASSERT_EQ(wave->pc, end);
       EXPECT_EQ(r.sink->str().find("Race on VGPR v8 [") != std::string::npos, !waited);
     }
@@ -8914,8 +8917,9 @@ TEST(RaceDetectorPluginTest, ScalarLoadsDoNotInferTheirSourceMemorySpace) {
                           read};
     fixture.mem->load_image(reinterpret_cast<const uint8_t *>(code.data()), sizeof(code), wave->pc);
     const auto advance = [&](uint64_t end) {
-      for (unsigned tick = 0; tick < 32 && wave->pc != end; ++tick)
+      for (unsigned tick = 0; tick < 32 && wave->pc != end; ++tick) {
         ASSERT_TRUE(fixture.cu()->step());
+      }
       ASSERT_EQ(wave->pc, end);
     };
     ASSERT_NO_FATAL_FAILURE(advance(0x10c));
@@ -9369,6 +9373,7 @@ TEST(RaceDetectorPluginTest, Rdna1TexelStatusIsAFullDwordResultOnActiveLanes) {
   cu->write_sgpr(sb + 1, (20u << 20) | (1u << 29)); // 1x1 R32_UINT.
   cu->write_sgpr(sb + 3, (9u << 28) | 4);
   cu->write_sgpr(sb + 5, 256u << 8); // Warn for LOD below 1.0.
+  cu->write_sgpr(sb + 10, 1u << 26); // Mip filtering enables the warning.
   cu->write_sgpr(sb + 12, 0x4000);
   cu->write_sgpr(sb + 14, 0x3000);
   cu->write_sgpr(sb + 15, (3u << 28) | (20u << 12));
@@ -9649,7 +9654,8 @@ TEST(RaceDetectorPluginTest, Gfx10PackedImageOperandsMatchWaitChecksAndRegisterR
         {rdna1::kImageGetResinfoMimg, 1, {0x7e000001}, 0, false},
     };
     if (arch == rocjitsu::IsaFamily::Rdna2) {
-      transfers.push_back({rdna2::kImageMsaaLoadMimg, 6, {3, 7, 2}, msaa_offset, true, true});
+      // On a four-sample surface DMASK=1 fetches fragment zero for every index.
+      transfers.push_back({rdna2::kImageMsaaLoadMimg, 6, {3, 7, 2}, 188, true, true});
     }
     unsigned base_address = 0x200000;
     for (const auto &test : transfers) {
@@ -9939,6 +9945,7 @@ TEST(RaceDetectorPluginTest, Gfx10IssuedEmptyFetchCountsTowardsPartialVmcnt) {
     cu->write_sgpr(sb + 3, (9u << 28) | 4u);
     cu->write_sgpr(sb + 4, rdna1 ? 0 : 63);           // GFX10.3 encodes the 256-byte row pitch.
     cu->write_sgpr(sb + 5, rdna1 ? 256u << 8 : 0);    // LWE reports LOD below 1.0.
+    cu->write_sgpr(sb + 10, rdna1 ? 1u << 26 : 0);    // Mip filtering enables the warning.
     cu->write_sgpr(sb + 12, rdna1 ? 0x5000 : 0x4000); // TFE reads the sparse page on RDNA1.
     cu->write_sgpr(sb + 14, 256);
     cu->write_sgpr(sb + 15, (3u << 28) | (20u << 12));
@@ -14918,8 +14925,9 @@ protected:
     const std::string text = sink->str();
     const std::string key = "MISSING_FLUSH ";
     for (size_t at = text.find(key, from); at != std::string::npos;
-         at = text.find(key, at + key.size()))
+         at = text.find(key, at + key.size())) {
       ++n;
+    }
     return n;
   }
 
@@ -15147,8 +15155,9 @@ TEST_F(LdsFlushTest, LanesOnTwoDwordsAreNotAFlush) {
 TEST_F(LdsFlushTest, SixOneLaneOrsAreNotAFlush) {
   ds_write(0, 32);
   wait_dscnt(0);
-  for (int i = 0; i < 6; ++i)
+  for (int i = 0; i < 6; ++i) {
     ds_lanes(0, 1, std::span(&kFlushAddress, 1));
+  }
   wait_dscnt(0);
   tensor_store(0, {{.address = 32, .bytes = 16}});
   EXPECT_EQ(reports(0), 1u);

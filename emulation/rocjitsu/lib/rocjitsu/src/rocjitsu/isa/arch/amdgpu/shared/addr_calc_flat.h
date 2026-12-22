@@ -289,9 +289,10 @@ void flat_calculate_addresses(const FlatInst &inst, amdgpu::Wavefront &wf, Vecto
       // translate; without an aperture no lane does.
       const uint32_t private_hi = wf.private_aperture_base() >> 32;
       uint64_t private_lanes = 0;
-      if (private_hi)
+      if (private_hi) {
         private_lanes = lanes_in_window(wf.cu().host_cpu_flags(), d.per_lane_addr.data(), exec,
                                         wf.wf_size(), ~uint64_t{0}, uint64_t{private_hi} << 32);
+      }
       for (; private_lanes; private_lanes &= private_lanes - 1) {
         const uint32_t lane = std::countr_zero(private_lanes);
         d.per_lane_addr[lane] = capture_flat_private_address(wf, d, d.per_lane_addr[lane], lane);

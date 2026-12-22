@@ -71,8 +71,9 @@ inline constexpr uint32_t kOrdinaryWaitLoadZero = 0xbfc00000u;
 inline constexpr uint32_t kOrdinaryDelay = 0xbf870001u;
 
 inline void append_ordinary_invalidate_wait(std::vector<uint32_t> &words, IsaFamily arch) {
-  if (arch == IsaFamily::Cdna5)
+  if (arch == IsaFamily::Cdna5) {
     words.push_back(kOrdinaryWaitLoadZero);
+  }
 }
 
 inline bool add_ordinary_function_symbol(std::vector<uint8_t> &image, uint64_t offset,
@@ -83,8 +84,9 @@ inline bool add_ordinary_function_symbol(std::vector<uint8_t> &image, uint64_t o
     const size_t symbol_header_offset = header.e_shoff + index * sizeof(Elf64_Shdr);
     Elf64_Shdr symbols = {};
     std::memcpy(&symbols, image.data() + symbol_header_offset, sizeof(symbols));
-    if (symbols.sh_type != SHT_SYMTAB)
+    if (symbols.sh_type != SHT_SYMTAB) {
       continue;
+    }
     const size_t string_header_offset = header.e_shoff + symbols.sh_link * sizeof(Elf64_Shdr);
     Elf64_Shdr strings = {};
     std::memcpy(&strings, image.data() + string_header_offset, sizeof(strings));
@@ -128,15 +130,17 @@ inline bool zero_ordinary_function_size(std::vector<uint8_t> &image, uint64_t en
     Elf64_Shdr symbols = {};
     std::memcpy(&symbols, image.data() + header.e_shoff + index * sizeof(Elf64_Shdr),
                 sizeof(symbols));
-    if (symbols.sh_type != SHT_SYMTAB || symbols.sh_entsize != sizeof(Elf64_Sym))
+    if (symbols.sh_type != SHT_SYMTAB || symbols.sh_entsize != sizeof(Elf64_Sym)) {
       continue;
+    }
     for (uint64_t offset = 0; offset + sizeof(Elf64_Sym) <= symbols.sh_size;
          offset += sizeof(Elf64_Sym)) {
       Elf64_Sym symbol = {};
       std::memcpy(&symbol, image.data() + symbols.sh_offset + offset, sizeof(symbol));
       if (elf_symbol_type(symbol.st_info) != kElfSymbolTypeFunc || symbol.st_shndx != 1 ||
-          symbol.st_value != 0x1100 + entry)
+          symbol.st_value != 0x1100 + entry) {
         continue;
+      }
       symbol.st_size = 0;
       std::memcpy(image.data() + symbols.sh_offset + offset, &symbol, sizeof(symbol));
       ++changed;
@@ -152,8 +156,9 @@ inline std::vector<uint8_t> make_ordinary_words_elf(const OrdinaryTargetCase &fi
                                                       false, false, false, fixture.wave == 32);
   image[EI_DATA] = ELFDATA2LSB;
   image[EI_ABIVERSION] = ELFABIVERSION_AMDGPU_HSA_V5;
-  if (!add_ordinary_function_symbol(image, 0, words.size() * sizeof(uint32_t), "test_kernel"))
+  if (!add_ordinary_function_symbol(image, 0, words.size() * sizeof(uint32_t), "test_kernel")) {
     return {};
+  }
   return image;
 }
 
@@ -164,8 +169,9 @@ inline std::vector<uint32_t> ordinary_acquire_words(IsaFamily arch, uint32_t sco
   const std::array<uint32_t, 3> load = ordinary_load_words(scope, offset);
   std::vector<uint32_t> words(load.begin(), load.end());
   words.push_back(kOrdinaryWaitLoadZero);
-  if (delay)
+  if (delay) {
     words.push_back(kOrdinaryDelay);
+  }
   words.insert(words.end(), cache.begin(), cache.end());
   append_ordinary_invalidate_wait(words, arch);
   if (second_cache) {
@@ -205,8 +211,9 @@ inline std::vector<uint8_t> make_ordinary_poll_elf(const OrdinaryTargetCase &fix
                                                    bool bypass_to_exit = false) {
   const uint32_t nop = build_s_nop(0, fixture.arch).value();
   std::vector<uint32_t> words;
-  if (bypass_to_exit)
+  if (bypass_to_exit) {
     words.push_back(ordinary_vccz_branch(static_cast<int16_t>(prefix_words + 6), fixture.arch));
+  }
   words.insert(words.end(), prefix_words, nop);
   // Original make_rdna4_flag_self_loop_acquire_code_object, retaining the
   // compiler bookkeeping both before the branch and on the fallthrough exit.
@@ -248,8 +255,9 @@ inline std::vector<uint8_t> make_shared_ordinary_elf(const OrdinaryTargetCase &f
   const std::vector<KernelDescriptorInfo> descriptors =
       scan_kernel_descriptors(image, text.sectionOffset(), text.size(), text.sectionHeaderIndex());
   for (const KernelDescriptorInfo &kernel : descriptors) {
-    if (kernel.kernel_name != "test_kernel1")
+    if (kernel.kernel_name != "test_kernel1") {
       continue;
+    }
     amdhsa::kernel_descriptor_t descriptor = kernel.descriptor;
     descriptor.kernel_code_entry_byte_offset += 256;
     std::memcpy(image.data() + kernel.descriptor_file_offset, &descriptor, sizeof(descriptor));
@@ -257,8 +265,9 @@ inline std::vector<uint8_t> make_shared_ordinary_elf(const OrdinaryTargetCase &f
   if (!add_ordinary_function_symbol(image, 0, 8, "test_kernel0") ||
       !add_ordinary_function_symbol(image, 256, second_owner ? 8 : 4, "test_kernel1") ||
       !add_ordinary_function_symbol(image, 512, (body.size() + 1) * sizeof(uint32_t),
-                                    "shared_acquire_helper"))
+                                    "shared_acquire_helper")) {
     return {};
+  }
   return image;
 }
 
