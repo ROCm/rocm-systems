@@ -10,6 +10,8 @@ Full documentation for rocm_smi_lib is available at [https://rocm.docs.amd.com/]
 
 - **Fixed `rocm-smi --showevents` showing no events when event types are given**.
   - For example, `rocm-smi --showevents QUEUE_EVICTION` printed no events. `rocm-smi --showevents` with no types was not affected.
+- **Fixed `rocm-smi --showevents` showing every event type when the types are given in one comma-separated argument**.
+  - For example, `rocm-smi --showevents QUEUE_EVICTION,MIGRATE_START` showed all event types instead of those two.
 
 ## rocm_smi_lib for ROCm 10.3.0
 

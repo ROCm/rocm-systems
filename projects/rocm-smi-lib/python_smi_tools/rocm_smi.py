@@ -3415,11 +3415,15 @@ def showEvents(deviceList, eventTypes):
     printLog(None, "press 'q' or 'ctrl + c' and then 'Enter' to quit", None)
     eventTypeList = []
     thread_list = []
-    for event in eventTypes:  # Cleaning list from wrong values
-        if event.replace(",", "").upper() in notification_type_names:
-            eventTypeList.append(event.replace(",", "").upper())
-        else:
-            printErrLog(None, "Ignoring unrecognized event type %s" % (event.replace(",", "")))
+    for arg in eventTypes:  # Cleaning list from wrong values
+        for event in arg.split(","):  # one argument can hold several types: "A,B"
+            event = event.strip()
+            if not event:
+                continue
+            if event.upper() in notification_type_names:
+                eventTypeList.append(event.upper())
+            else:
+                printErrLog(None, "Ignoring unrecognized event type %s" % (event))
     if len(eventTypeList) == 0:
         eventTypeList = notification_type_names
     print2DArray([["DEVICE\t", "TIME\t", "TYPE\t", "DESCRIPTION"]])
