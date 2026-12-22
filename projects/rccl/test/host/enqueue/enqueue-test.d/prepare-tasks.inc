@@ -308,3 +308,21 @@ TEST_F(EnqueueMicrotest, PrepareTasks_TwoDifferentBiases_EachKeepsItsOwn) {
   scene.expectAcc("the AllReduce with bias A", &scene.recvFirst, &scene.biasA);
   scene.expectAcc("the AllReduce with bias B", &scene.recvSecond, &scene.biasB);
 }
+
+TEST_F(EnqueueMicrotest, PrepareTasks_BiasBatching_DoesNotDependOnPointerIdentity) {
+  // Bias pointers are local to each rank: if one rank reuses a buffer and another uses two,
+  // comparing acc pointers directly would form different batches per rank and can deadlock
+  // by selecting different algorithms or protocols.
+  GroupedAllReduceScene shared;
+  ASSERT_NO_FATAL_FAILURE(shared.append(&shared.recvFirst, kGroupedCount, &shared.biasA));
+  ASSERT_NO_FATAL_FAILURE(shared.append(&shared.recvSecond, kGroupedCount, &shared.biasA));
+  ASSERT_NO_FATAL_FAILURE(shared.prepare());
+
+  GroupedAllReduceScene distinct;
+  ASSERT_NO_FATAL_FAILURE(distinct.append(&distinct.recvFirst, kGroupedCount, &distinct.biasA));
+  ASSERT_NO_FATAL_FAILURE(distinct.append(&distinct.recvSecond, kGroupedCount, &distinct.biasB));
+  ASSERT_NO_FATAL_FAILURE(distinct.prepare());
+
+  EXPECT_EQ(shared.tunedBytes, distinct.tunedBytes)
+    << "ranks with shared vs distinct bias pointers must form identical tuning batches";
+}
