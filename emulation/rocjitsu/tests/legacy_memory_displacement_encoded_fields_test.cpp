@@ -157,12 +157,14 @@ TEST_P(LegacyMemoryDisplacementEncodedFields, PreservesAndDecodesConcreteFlatGlo
     EXPECT_NE(after.value()->disassemble().find("offset:8"), std::string::npos);
     ASSERT_EQ(before.value()->num_src_operands(), after.value()->num_src_operands());
     ASSERT_EQ(before.value()->num_dst_operands(), after.value()->num_dst_operands());
-    for (int index = 0; index < before.value()->num_src_operands(); ++index)
+    for (int index = 0; index < before.value()->num_src_operands(); ++index) {
       ASSERT_NO_FATAL_FAILURE(expect_legacy_operand_unchanged(before.value()->src_operand(index),
                                                               after.value()->src_operand(index)));
-    for (int index = 0; index < before.value()->num_dst_operands(); ++index)
+    }
+    for (int index = 0; index < before.value()->num_dst_operands(); ++index) {
       ASSERT_NO_FATAL_FAILURE(expect_legacy_operand_unchanged(before.value()->dst_operand(index),
                                                               after.value()->dst_operand(index)));
+    }
 
     for (size_t word = 0; word < 2; ++word) {
       std::array<uint32_t, 2> corrupted = *result;

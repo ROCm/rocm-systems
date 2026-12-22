@@ -238,8 +238,9 @@ FailureOr<InspectedImage> inspect_image(const ImageFacts &facts, std::span<const
     const KernelDescriptorInfo &kernel = *found;
     if (row.selected && row.selected->scope == ScopeKind::ExecutionTrace &&
         RJ_AMDHSA_BITS_GET(kernel.descriptor.compute_pgm_rsrc2,
-                           amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X) == 0)
+                           amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X) == 0) {
       return diagnostic.emit() << "trace descriptor lacks its original workgroup-X input";
+    }
     uint32_t kernarg = entry.original_kernarg_bytes;
     if (prepared && row.disposition == EntryDisposition::Selected) {
       const std::optional<KernargExtensionLayout> wrapper =
@@ -504,8 +505,9 @@ Result verify_artifact_images(const ImageFacts &facts, std::span<const uint8_t> 
       // Transfer issues may be relocated, but their original drain remains
       // in place. Qualify the saved wait against both executable images.
       for (const SiteFacts &site : entry.selected->sites) {
-        if (!requires_transfer_wait(site.origin))
+        if (!requires_transfer_wait(site.origin)) {
           continue;
+        }
         if (is_tensor_transfer(site.origin)) {
           cdna5::VimageMachineInst issue{};
           const uint8_t *guest =
@@ -516,20 +518,23 @@ Result verify_artifact_images(const ImageFacts &facts, std::span<const uint8_t> 
           const uint8_t *relocated =
               prepared.data() + prepared_image.value().text.sh_offset + site.prepared_guest_offset;
           if (!valid_tensor_groups(issue.vaddr0, issue.vaddr1, issue.vaddr2, issue.vaddr3,
-                                   entry.original_sgprs))
+                                   entry.original_sgprs)) {
             return diagnostic.emit() << "tensor issue uses invalid descriptor register groups";
+          }
           if (std::memcmp(expected.data(), guest, sizeof(issue)) != 0 ||
-              std::memcmp(guest, relocated, sizeof(issue)) != 0)
+              std::memcmp(guest, relocated, sizeof(issue)) != 0) {
             return diagnostic.emit()
                    << "tensor issue does not match its recorded direction or original bytes";
+          }
         }
         const uint64_t pc = site.original_completion_wait;
         uint32_t wait = 0;
         std::memcpy(&wait, original.data() + original_image.value().text.sh_offset + pc, 4);
         if (!is_transfer_drain(target_profile(entry.selected->target)->arch, wait, site.origin) ||
             std::memcmp(&wait, prepared.data() + prepared_image.value().text.sh_offset + pc, 4) !=
-                0)
+                0) {
           return diagnostic.emit() << "LDS transfer completion does not map to the original drain";
+        }
       }
       continue;
     }
@@ -567,8 +572,9 @@ Result verify_artifact_images(const ImageFacts &facts, std::span<const uint8_t> 
             original_image.value().text.sh_offset + range.original_offset, range.bytes);
         hash.update(bytes.data(), bytes.size());
       }
-      if (hash.finish() != entry.no_probes_needed->code_sha256)
+      if (hash.finish() != entry.no_probes_needed->code_sha256) {
         return diagnostic.emit() << "no-probes-needed certificate differs from original code";
+      }
     }
     const amdhsa::MetadataValue *first_metadata =
         metadata_entry(original_image.value().metadata, binding.name);

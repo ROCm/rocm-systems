@@ -78,14 +78,17 @@ enum class RecordKind : uint32_t { Access = 1 };
 enum class FlatPolicy { Likely, Strict };
 enum class FlatAssumption : uint32_t { None, SelectedSharedHigh, HelperLoadAt, HelperStoreAt };
 constexpr std::string_view flat_assumption_text(FlatAssumption assumption) {
-  if (assumption == FlatAssumption::HelperLoadAt)
+  if (assumption == FlatAssumption::HelperLoadAt) {
     return "the terminal read uses the LDS pointer passed to "
            "hip_moi::context::lds_load_at<unsigned>";
-  if (assumption == FlatAssumption::HelperStoreAt)
+  }
+  if (assumption == FlatAssumption::HelperStoreAt) {
     return "the terminal write uses the LDS pointer passed to "
            "hip_moi::context::lds_store_at<unsigned>";
-  if (assumption == FlatAssumption::SelectedSharedHigh)
+  }
+  if (assumption == FlatAssumption::SelectedSharedHigh) {
     return "the selected pointer high word belongs to this workgroup's shared aperture";
+  }
   return {};
 }
 enum class FlatExclusionReason : uint32_t { NonGroup = 1, Unresolved, Strict };

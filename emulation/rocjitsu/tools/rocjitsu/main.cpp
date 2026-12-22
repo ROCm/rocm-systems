@@ -95,19 +95,23 @@ constexpr uint32_t kMaxProcessGridWorldSize = 4096;
 bool prepare_daemon_stdio(int &ready_fd) {
   if (ready_fd >= 0 && ready_fd <= STDERR_FILENO) {
     int moved = fcntl(ready_fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
-    if (moved < 0)
+    if (moved < 0) {
       return false;
+    }
     close(ready_fd);
     ready_fd = moved;
   }
   for (int fd = STDIN_FILENO; fd <= STDERR_FILENO; ++fd) {
-    if (fcntl(fd, F_GETFD) >= 0)
+    if (fcntl(fd, F_GETFD) >= 0) {
       continue;
-    if (errno != EBADF)
+    }
+    if (errno != EBADF) {
       return false;
+    }
     const int slot = open("/dev/null", O_RDWR | O_CLOEXEC);
-    if (slot < 0)
+    if (slot < 0) {
       return false;
+    }
     if (slot != fd) {
       close(slot);
       errno = EBUSY;
@@ -121,8 +125,9 @@ int run_daemon_server(std::optional<config::ConfigParseScope> &parse_scope, cons
                       const std::string &socket_path, int ready_fd, bool trace_fabric_effects) {
   if (!prepare_daemon_stdio(ready_fd)) {
     const int error = errno;
-    if (ready_fd >= 0)
+    if (ready_fd >= 0) {
       close(ready_fd);
+    }
     std::cerr << std::format("rocjitsu: failed to prepare daemon descriptors: {}\n",
                              strerror(error));
     return 1;
@@ -134,8 +139,9 @@ int run_daemon_server(std::optional<config::ConfigParseScope> &parse_scope, cons
   sigset_t previous_signals;
   if (sigprocmask(SIG_BLOCK, &daemon_signals, &previous_signals) != 0) {
     std::cerr << std::format("rocjitsu: failed to block daemon signals: {}\n", strerror(errno));
-    if (ready_fd >= 0)
+    if (ready_fd >= 0) {
       close(ready_fd);
+    }
     return 1;
   }
 
@@ -148,8 +154,9 @@ int run_daemon_server(std::optional<config::ConfigParseScope> &parse_scope, cons
   if (!config_stream) {
     std::cerr << std::format("rocjitsu: failed to read daemon configuration from {}\n",
                              config_path);
-    if (ready_fd >= 0)
+    if (ready_fd >= 0) {
       close(ready_fd);
+    }
     sigprocmask(SIG_SETMASK, &previous_signals, nullptr);
     return 1;
   }
@@ -168,8 +175,9 @@ int run_daemon_server(std::optional<config::ConfigParseScope> &parse_scope, cons
   if (status != ROCJITSU_STATUS_SUCCESS) {
     std::cerr << std::format("rocjitsu: failed to start daemon from {} at {}\n", config_path,
                              resolved_socket_path);
-    if (ready_fd >= 0)
+    if (ready_fd >= 0) {
       close(ready_fd);
+    }
     sigprocmask(SIG_SETMASK, &previous_signals, nullptr);
     return 1;
   }
@@ -191,10 +199,12 @@ int run_daemon_server(std::optional<config::ConfigParseScope> &parse_scope, cons
   while (rj_daemon_status(daemon) == RJ_DAEMON_STATUS_RUNNING) {
     const timespec timeout{.tv_sec = 0, .tv_nsec = 100'000'000};
     const int signal = sigtimedwait(&daemon_signals, nullptr, &timeout);
-    if (signal == SIGINT || signal == SIGTERM)
+    if (signal == SIGINT || signal == SIGTERM) {
       break;
-    if (signal < 0 && errno != EAGAIN && errno != EINTR)
+    }
+    if (signal < 0 && errno != EAGAIN && errno != EINTR) {
       break;
+    }
   }
 
   const bool failed = rj_daemon_status(daemon) == RJ_DAEMON_STATUS_ERROR;
@@ -211,18 +221,21 @@ std::optional<std::filesystem::path> current_executable_path() {
   std::vector<char> buffer(256);
   for (;;) {
     ssize_t n = readlink("/proc/self/exe", buffer.data(), buffer.size());
-    if (n < 0)
+    if (n < 0) {
       return std::nullopt;
-    if (static_cast<size_t>(n) < buffer.size())
+    }
+    if (static_cast<size_t>(n) < buffer.size()) {
       return std::filesystem::path(std::string(buffer.data(), static_cast<size_t>(n)));
+    }
     buffer.resize(buffer.size() * 2);
   }
 }
 
 std::string canonical_existing_path(const std::filesystem::path &candidate) {
   std::error_code ec;
-  if (!std::filesystem::exists(candidate, ec) || ec)
+  if (!std::filesystem::exists(candidate, ec) || ec) {
     return {};
+  }
 
   // The launcher should keep probing candidate layouts when a path disappears
   // or cannot be canonicalized, rather than letting a filesystem exception
@@ -233,8 +246,9 @@ std::string canonical_existing_path(const std::filesystem::path &candidate) {
 
 std::string find_runtime_lib(std::string_view lib_name) {
   auto self = current_executable_path();
-  if (!self)
+  if (!self) {
     return {};
+  }
   auto bin_dir = self->parent_path();
   const std::filesystem::path library_name{std::string(lib_name)};
 
@@ -249,8 +263,9 @@ std::string find_runtime_lib(std::string_view lib_name) {
            bin_dir / ".." / ".." / "lib64" / "rocjitsu" / "src" / "rocjitsu" / "hooks" /
                library_name,
        }) {
-    if (std::string path = canonical_existing_path(candidate); !path.empty())
+    if (std::string path = canonical_existing_path(candidate); !path.empty()) {
       return path;
+    }
   }
   return {};
 }
@@ -265,8 +280,9 @@ std::string find_hooks_lib() { return find_runtime_lib("librocjitsu_hooks.so"); 
 std::string ascii_lower(std::string_view text) {
   std::string out;
   out.reserve(text.size());
-  for (unsigned char c : text)
+  for (unsigned char c : text) {
     out.push_back(static_cast<char>(std::tolower(c)));
+  }
   return out;
 }
 
@@ -286,14 +302,17 @@ constexpr ProfileAlias kProfileAliases[] = {
 };
 
 void append_unique_path(std::vector<std::filesystem::path> &paths, std::filesystem::path path) {
-  if (path.empty())
+  if (path.empty()) {
     return;
+  }
   std::error_code error;
   std::filesystem::path normalized = std::filesystem::weakly_canonical(path, error);
-  if (!error)
+  if (!error) {
     path = std::move(normalized);
-  if (std::ranges::none_of(paths, [&](const auto &existing) { return existing == path; }))
+  }
+  if (std::ranges::none_of(paths, [&](const auto &existing) { return existing == path; })) {
     paths.push_back(std::move(path));
+  }
 }
 
 std::vector<std::filesystem::path> profile_config_search_dirs() {
@@ -325,10 +344,13 @@ std::vector<std::filesystem::path> profile_config_search_dirs() {
 }
 
 void append_unique_string(std::vector<std::string> &values, std::string value) {
-  if (value.empty())
+  if (value.empty()) {
     return;
-  if (std::ranges::none_of(values, [&](const std::string &existing) { return existing == value; }))
+  }
+  if (std::ranges::none_of(values,
+                           [&](const std::string &existing) { return existing == value; })) {
     values.push_back(std::move(value));
+  }
 }
 
 std::optional<std::filesystem::path>
@@ -337,10 +359,12 @@ find_profile_config_stem(std::string_view stem, const std::vector<std::filesyste
   for (const auto &dir : dirs) {
     const std::filesystem::path candidate = dir / filename;
     std::error_code exists_error;
-    if (!std::filesystem::exists(candidate, exists_error) || exists_error)
+    if (!std::filesystem::exists(candidate, exists_error) || exists_error) {
       continue;
-    if (std::string canonical = canonical_existing_path(candidate); !canonical.empty())
+    }
+    if (std::string canonical = canonical_existing_path(candidate); !canonical.empty()) {
       return std::filesystem::path(std::move(canonical));
+    }
     return candidate;
   }
   return std::nullopt;
@@ -350,8 +374,9 @@ std::vector<std::string> profile_config_stems_for(std::string_view profile) {
   std::vector<std::string> stems;
   const std::string normalized = ascii_lower(profile);
   for (const ProfileAlias &alias : kProfileAliases) {
-    if (alias.name == normalized)
+    if (alias.name == normalized) {
       append_unique_string(stems, std::string(alias.config_stem));
+    }
   }
   append_unique_string(stems, normalized);
   return stems;
@@ -365,17 +390,20 @@ std::vector<std::string> known_profile_names(const std::vector<std::filesystem::
     const std::filesystem::directory_iterator end;
     for (; !error && it != end; it.increment(error)) {
       std::error_code status_error;
-      if (!it->is_regular_file(status_error) || status_error)
+      if (!it->is_regular_file(status_error) || status_error) {
         continue;
-      if (it->path().extension() != ".json")
+      }
+      if (it->path().extension() != ".json") {
         continue;
+      }
       append_unique_string(names, ascii_lower(it->path().stem().string()));
     }
   }
 
   for (const ProfileAlias &alias : kProfileAliases) {
-    if (find_profile_config_stem(alias.config_stem, dirs))
+    if (find_profile_config_stem(alias.config_stem, dirs)) {
       append_unique_string(names, std::string(alias.name));
+    }
   }
   std::ranges::sort(names);
   return names;
@@ -384,8 +412,9 @@ std::vector<std::string> known_profile_names(const std::vector<std::filesystem::
 std::string join_profile_names(const std::vector<std::string> &names) {
   std::string joined;
   for (const std::string &name : names) {
-    if (!joined.empty())
+    if (!joined.empty()) {
       joined += ", ";
+    }
     joined += name;
   }
   return joined.empty() ? std::string("<none>") : joined;
@@ -394,8 +423,9 @@ std::string join_profile_names(const std::vector<std::string> &names) {
 std::string path_list_for_error(const std::vector<std::filesystem::path> &paths) {
   std::string out;
   for (const auto &path : paths) {
-    if (!out.empty())
+    if (!out.empty()) {
       out += ", ";
+    }
     out += path.string();
   }
   return out;
@@ -405,14 +435,16 @@ std::optional<std::filesystem::path> resolve_profile_config(std::string_view pro
                                                             std::string &error) {
   const std::vector<std::filesystem::path> dirs = profile_config_search_dirs();
   for (const std::string &stem : profile_config_stems_for(profile)) {
-    if (std::optional<std::filesystem::path> config = find_profile_config_stem(stem, dirs))
+    if (std::optional<std::filesystem::path> config = find_profile_config_stem(stem, dirs)) {
       return config;
+    }
   }
 
   error = std::format("unknown profile '{}'; known profiles: {}", profile,
                       join_profile_names(known_profile_names(dirs)));
-  if (!dirs.empty())
+  if (!dirs.empty()) {
     error += std::format("; searched: {}", path_list_for_error(dirs));
+  }
   return std::nullopt;
 }
 
@@ -449,18 +481,21 @@ resolve_attach_target(std::string_view target, const std::filesystem::path &defa
     return std::nullopt;
   }
 
-  if (std::string canonical = canonical_existing_path(runtime_dir); !canonical.empty())
+  if (std::string canonical = canonical_existing_path(runtime_dir); !canonical.empty()) {
     runtime_dir = std::filesystem::path(std::move(canonical));
+  }
   return runtime_dir;
 }
 
 std::string name_list(const std::vector<std::string> &names) {
-  if (names.empty())
+  if (names.empty()) {
     return "(none)";
+  }
   std::string out;
   for (const std::string &name : names) {
-    if (!out.empty())
+    if (!out.empty()) {
       out += ", ";
+    }
     out += name;
   }
   return out;
@@ -472,19 +507,22 @@ void write_json_string_array(std::string_view key, const std::vector<std::string
   rocjitsu::cli::write_json_string(std::cout, key);
   std::cout << ": [";
   for (size_t i = 0; i < values.size(); ++i) {
-    if (i != 0)
+    if (i != 0) {
       std::cout << ", ";
+    }
     rocjitsu::cli::write_json_string(std::cout, values[i]);
   }
   std::cout << "]";
-  if (comma)
+  if (comma) {
     std::cout << ",";
+  }
   std::cout << "\n";
 }
 
 std::vector<std::string> discover_runtime_plugins(const std::string &runtime_lib_path) {
-  if (runtime_lib_path.empty())
+  if (runtime_lib_path.empty()) {
     return {};
+  }
 
   std::vector<std::string> names;
   const std::filesystem::path plugin_dir = std::filesystem::path(runtime_lib_path).parent_path();
@@ -493,13 +531,15 @@ std::vector<std::string> discover_runtime_plugins(const std::string &runtime_lib
   const std::filesystem::directory_iterator end;
   for (; !error && it != end; it.increment(error)) {
     const std::string filename = it->path().filename().string();
-    if (!filename.starts_with(kPluginLibraryPrefix) || !filename.ends_with(kPluginLibrarySuffix))
+    if (!filename.starts_with(kPluginLibraryPrefix) || !filename.ends_with(kPluginLibrarySuffix)) {
       continue;
+    }
     std::string name =
         filename.substr(kPluginLibraryPrefix.size(), filename.size() - kPluginLibraryPrefix.size() -
                                                          kPluginLibrarySuffix.size());
-    if (!name.empty())
+    if (!name.empty()) {
       names.emplace_back(std::move(name));
+    }
   }
   std::ranges::sort(names);
   names.erase(std::unique(names.begin(), names.end()), names.end());
@@ -514,8 +554,9 @@ constexpr std::array<std::string_view, 7> kLaunchOptionKeys = {
 std::vector<std::string> launch_option_key_names() {
   std::vector<std::string> names;
   names.reserve(kLaunchOptionKeys.size());
-  for (std::string_view key : kLaunchOptionKeys)
+  for (std::string_view key : kLaunchOptionKeys) {
     names.emplace_back(key);
+  }
   return names;
 }
 
@@ -606,8 +647,9 @@ void print_paths(bool json) {
     for (size_t i = 0; i < config_dirs.size(); ++i) {
       std::cout << "    ";
       rocjitsu::cli::write_json_string(std::cout, config_dirs[i].string());
-      if (i + 1 != config_dirs.size())
+      if (i + 1 != config_dirs.size()) {
         std::cout << ",";
+      }
       std::cout << "\n";
     }
     std::cout << "  ],\n";
@@ -620,8 +662,9 @@ void print_paths(bool json) {
   }
 
   std::cout << "config_search_dirs:\n";
-  for (const auto &dir : config_dirs)
+  for (const auto &dir : config_dirs) {
     std::cout << "  " << dir.string() << "\n";
+  }
   std::cout << "runtime_dir: " << runtime_dir << "\n";
   std::cout << "daemon_socket: " << daemon_socket << "\n";
   std::cout << "config_handoff_path: " << config_handoff_path << "\n";
@@ -643,19 +686,22 @@ void cleanup_runtime_files(const std::filesystem::path &invocation_runtime_dir) 
 
 bool daemon_socket_accepts_connections(const std::filesystem::path &socket_path) {
   std::error_code socket_error;
-  if (!std::filesystem::is_socket(socket_path, socket_error) || socket_error)
+  if (!std::filesystem::is_socket(socket_path, socket_error) || socket_error) {
     return false;
+  }
 
   const std::string path = socket_path.string();
   sockaddr_un address{};
   address.sun_family = AF_UNIX;
-  if (path.size() >= sizeof(address.sun_path))
+  if (path.size() >= sizeof(address.sun_path)) {
     return false;
+  }
   std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
 
   const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-  if (fd < 0)
+  if (fd < 0) {
     return false;
+  }
   const int result = connect(fd, reinterpret_cast<const sockaddr *>(&address), sizeof(address));
   const bool connected = result == 0 || errno == EINPROGRESS || errno == EAGAIN;
   close(fd);
@@ -671,8 +717,9 @@ bool daemon_socket_accepts_connections(const std::filesystem::path &socket_path)
 void reap_stale_runtime_dirs(const std::filesystem::path &root) {
   // Never iterate an empty root: directory_iterator("") scans the CWD, which would
   // let this reaper remove_all unrelated numeric directories.
-  if (root.empty())
+  if (root.empty()) {
     return;
+  }
   // Advance the iterator with an error_code (not the throwing operator++): another
   // launcher may remove_all an entry concurrently, and a throw here would abort the
   // launcher before exec. Best-effort — any filesystem error just ends the scan.
@@ -687,17 +734,21 @@ void reap_stale_runtime_dirs(const std::filesystem::path &root) {
     // root.
     std::error_code status_error;
     auto status = std::filesystem::symlink_status(it->path(), status_error);
-    if (status_error || status.type() != std::filesystem::file_type::directory)
+    if (status_error || status.type() != std::filesystem::file_type::directory) {
       continue;
+    }
     const std::string name = it->path().filename().string();
-    if (!std::ranges::all_of(name, [](unsigned char c) { return std::isdigit(c); }))
+    if (!std::ranges::all_of(name, [](unsigned char c) { return std::isdigit(c); })) {
       continue;
+    }
     pid_t pid = 0;
     auto [ptr, parse_error] = std::from_chars(name.data(), name.data() + name.size(), pid);
-    if (parse_error != std::errc{} || ptr != name.data() + name.size() || pid <= 0)
+    if (parse_error != std::errc{} || ptr != name.data() + name.size() || pid <= 0) {
       continue;
-    if (daemon_socket_accepts_connections(it->path() / "daemon.sock"))
+    }
+    if (daemon_socket_accepts_connections(it->path() / "daemon.sock")) {
       continue;
+    }
     // kill(pid, 0) probes existence without signalling: ESRCH means the process
     // is gone and its runtime dir is safe to reclaim. EPERM/success mean it is
     // still alive (possibly another user's PID), so leave it alone.
@@ -713,8 +764,9 @@ using KfdGpuOrdinal = rocjitsu::launcher::VisibleGpu;
 std::optional<uint32_t> read_u32_file(const std::filesystem::path &path) {
   std::ifstream in(path);
   uint32_t value = 0;
-  if (!(in >> value))
+  if (!(in >> value)) {
     return std::nullopt;
+  }
   return value;
 }
 
@@ -723,8 +775,9 @@ std::optional<uint32_t> read_u32_property(const std::filesystem::path &path, std
   std::string name;
   uint64_t value = 0;
   while (in >> name >> value) {
-    if (name == key)
+    if (name == key) {
       return static_cast<uint32_t>(value);
+    }
   }
   return std::nullopt;
 }
@@ -734,8 +787,9 @@ std::optional<uint64_t> read_u64_property(const std::filesystem::path &path, std
   std::string name;
   uint64_t value = 0;
   while (in >> name >> value) {
-    if (name == key)
+    if (name == key) {
       return value;
+    }
   }
   return std::nullopt;
 }
@@ -745,11 +799,13 @@ real_kfd_gpu_ordinals(util::DiagnosticEmitter emit_error) {
   std::filesystem::path nodes_dir = "/sys/devices/virtual/kfd/kfd/topology/nodes";
   std::error_code ec;
   const bool exists = std::filesystem::exists(nodes_dir, ec);
-  if (ec)
+  if (ec) {
     return emit_error.emit() << "cannot inspect KFD topology: " << nodes_dir << ": "
                              << ec.message();
-  if (!exists)
+  }
+  if (!exists) {
     nodes_dir = "/sys/class/kfd/kfd/topology/nodes";
+  }
 
   struct KfdNodeInfo {
     uint32_t node_id = 0;
@@ -762,16 +818,19 @@ real_kfd_gpu_ordinals(util::DiagnosticEmitter emit_error) {
   for (std::filesystem::directory_iterator node(nodes_dir, ec), end; node != end;
        node.increment(ec)) {
     const bool is_directory = node->is_directory(ec);
-    if (ec)
+    if (ec) {
       return emit_error.emit() << "cannot inspect KFD node: " << node->path() << ": "
                                << ec.message();
-    if (!is_directory)
+    }
+    if (!is_directory) {
       continue;
+    }
 
     std::string name = node->path().filename().string();
     const std::optional<uint32_t> node_id = config::parse_uint32(name);
-    if (!node_id)
+    if (!node_id) {
       continue;
+    }
 
     auto gpu_id = read_u32_file(node->path() / "gpu_id");
     if (gpu_id && *gpu_id != 0) {
@@ -781,16 +840,18 @@ real_kfd_gpu_ordinals(util::DiagnosticEmitter emit_error) {
       nodes.push_back({*node_id, *gpu_id, gfx_target_version, unique_id});
     }
   }
-  if (ec)
+  if (ec) {
     return emit_error.emit() << "cannot read KFD topology: " << nodes_dir << ": " << ec.message();
+  }
 
   std::ranges::sort(nodes, {}, &KfdNodeInfo::node_id);
 
   std::vector<KfdGpuOrdinal> gpus;
   gpus.reserve(nodes.size());
-  for (uint32_t ordinal = 0; ordinal < nodes.size(); ++ordinal)
+  for (uint32_t ordinal = 0; ordinal < nodes.size(); ++ordinal) {
     gpus.push_back({ordinal, nodes[ordinal].gpu_id, nodes[ordinal].gfx_target_version,
                     nodes[ordinal].unique_id});
+  }
   return rocjitsu::launcher::enumerate_kfd_gpus(gpus);
 }
 
@@ -821,8 +882,9 @@ std::optional<KeyValueAssignment> split_key_value_option(std::string_view option
 bool append_env_override(std::string_view assignment,
                          std::vector<std::pair<std::string, std::string>> &overrides) {
   const std::optional<KeyValueAssignment> split = split_key_value_option("--env", assignment);
-  if (!split)
+  if (!split) {
     return false;
+  }
   overrides.emplace_back(std::string(split->key), std::string(split->value));
   return true;
 }
@@ -831,8 +893,9 @@ bool reject_process_grid_environment_overrides(
     const std::vector<std::pair<std::string, std::string>> &overrides) {
   for (const auto &[name, value] : overrides) {
     (void)value;
-    if (!rocjitsu::launcher::process_grid_owns_environment_variable(name))
+    if (!rocjitsu::launcher::process_grid_owns_environment_variable(name)) {
       continue;
+    }
     std::cerr << std::format(
         "rocjitsu: process grid owns environment variable {}; remove --env {}=... "
         "or run without process-grid options\n",
@@ -844,25 +907,30 @@ bool reject_process_grid_environment_overrides(
 
 bool config_requests_file_sink(std::string_view json) {
   flexbuffers::Builder builder;
-  if (!rocjitsu::plugin_detail::flexbuffer_from_json(std::string(json), builder))
+  if (!rocjitsu::plugin_detail::flexbuffer_from_json(std::string(json), builder)) {
     return false;
+  }
 
   const flexbuffers::Reference root = flexbuffers::GetRoot(builder.GetBuffer());
-  if (!root.IsMap())
+  if (!root.IsMap()) {
     return false;
+  }
   const flexbuffers::Reference sinks = root.AsMap()["sinks"];
-  if (!sinks.IsMap())
+  if (!sinks.IsMap()) {
     return false;
+  }
   const flexbuffers::Reference types = sinks.AsMap()["types"];
   const flexbuffers::Reference dir = sinks.AsMap()["dir"];
-  if (!types.IsVector() || !dir.IsString() || std::string_view(dir.AsString().c_str()).empty())
+  if (!types.IsVector() || !dir.IsString() || std::string_view(dir.AsString().c_str()).empty()) {
     return false;
+  }
 
   const flexbuffers::Vector items = types.AsVector();
   for (size_t i = 0; i < items.size(); ++i) {
     const flexbuffers::Reference item = items[i];
-    if (item.IsString() && std::string_view(item.AsString().c_str()) == "file")
+    if (item.IsString() && std::string_view(item.AsString().c_str()) == "file") {
       return true;
+    }
   }
   return false;
 }
@@ -871,10 +939,12 @@ bool reject_process_grid_file_sinks(std::string_view config_path) {
   util::StringDiagnostic diagnostic;
   rocjitsu::FailureOr<std::string> json =
       rocjitsu::config::read_config_file(std::string(config_path), diagnostic.emitter());
-  if (json.failed())
+  if (json.failed()) {
     return false;
-  if (!config_requests_file_sink(json.value()))
+  }
+  if (!config_requests_file_sink(json.value())) {
     return false;
+  }
   std::cerr << "rocjitsu: process grid does not support config file sinks because ranks would "
                "share the same plugin log paths; remove sinks type 'file' or run one rank\n";
   return true;
@@ -893,8 +963,9 @@ bool apply_unsigned_config_option(std::string_view key, std::string_view value,
 std::string launch_option_key_list() {
   std::string options;
   for (std::string_view key : kLaunchOptionKeys) {
-    if (!options.empty())
+    if (!options.empty()) {
       options += ", ";
+    }
     options += key;
   }
   return options;
@@ -902,8 +973,9 @@ std::string launch_option_key_list() {
 
 std::optional<uint32_t> parse_positive_uint32(std::string_view value) {
   std::optional<uint32_t> parsed = config::parse_uint32(value);
-  if (!parsed || *parsed == 0)
+  if (!parsed || *parsed == 0) {
     return std::nullopt;
+  }
   return parsed;
 }
 
@@ -920,8 +992,9 @@ bool apply_gpus_per_node_config_option(std::string_view value_name, std::string_
 
 bool apply_config_option(std::string_view assignment, config::LaunchOverrides &overrides) {
   const std::optional<KeyValueAssignment> split = split_key_value_option("--option", assignment);
-  if (!split)
+  if (!split) {
     return false;
+  }
 
   const std::string_view key = split->key;
   const std::string_view value = split->value;
@@ -937,10 +1010,12 @@ bool apply_config_option(std::string_view assignment, config::LaunchOverrides &o
     return apply_gpus_per_node_config_option("--option gpus_per_node", value,
                                              overrides.gpus_per_node);
   }
-  if (key == "num_threads")
+  if (key == "num_threads") {
     return apply_unsigned_config_option(key, value, overrides.num_threads);
-  if (key == "cpu_dispatch_threads")
+  }
+  if (key == "cpu_dispatch_threads") {
     return apply_unsigned_config_option(key, value, overrides.cpu_dispatch_threads);
+  }
   if (key == "async_helper_threads") {
     overrides.async_helper_threads = config::parse_async_helper_threads(value);
     if (!overrides.async_helper_threads) {
@@ -950,8 +1025,9 @@ bool apply_config_option(std::string_view assignment, config::LaunchOverrides &o
     }
     return true;
   }
-  if (key == "cpu_thread_budget")
+  if (key == "cpu_thread_budget") {
     return apply_unsigned_config_option(key, value, overrides.cpu_thread_budget);
+  }
   if (key == "wait_checking") {
     overrides.wait_checking = config::parse_wait_checking(value);
     if (!overrides.wait_checking) {
@@ -994,8 +1070,9 @@ bool validate_workdir(const std::filesystem::path &workdir) {
 bool reject_dbt_guest_simulator_config_override(bool override_enabled, std::string_view option_name,
                                                 std::string_view config_field,
                                                 const config::DbtGuestConfig &dbt_guest) {
-  if (!override_enabled || !dbt_guest.enabled || dbt_guest.host.simulator_config_path.empty())
+  if (!override_enabled || !dbt_guest.enabled || dbt_guest.host.simulator_config_path.empty()) {
     return false;
+  }
   std::cerr << std::format("rocjitsu: {} cannot be combined with a dbt_guest simulator_config; "
                            "set {} in {} instead\n",
                            option_name, config_field, dbt_guest.host.simulator_config_path);
@@ -1009,14 +1086,16 @@ void preserve_clear_environment_defaults(rocjitsu::launcher::LaunchEnvironment &
 
   for (std::string_view name : kPreservedNames) {
     const std::string key(name);
-    if (std::optional<std::string_view> value = environment_value(key.c_str()))
+    if (std::optional<std::string_view> value = environment_value(key.c_str())) {
       environment.set(key, std::string(*value));
+    }
   }
 }
 
 std::filesystem::path absolute_runtime_path(std::filesystem::path path) {
-  if (path.is_relative())
+  if (path.is_relative()) {
     path = std::filesystem::absolute(path);
+  }
   return path;
 }
 
@@ -1044,15 +1123,17 @@ runtime_dir_from_launch_environment(const rocjitsu::launcher::LaunchEnvironment 
       launch_environment_value(environment, "ROCJITSU_RUNTIME_DIR");
   const std::optional<std::string_view> xdg_runtime_dir =
       launch_environment_value(environment, "XDG_RUNTIME_DIR");
-  if (rocjitsu_runtime_dir || xdg_runtime_dir)
+  if (rocjitsu_runtime_dir || xdg_runtime_dir) {
     return runtime_dir_from_values(rocjitsu_runtime_dir, xdg_runtime_dir);
+  }
   return fallback_runtime_dir;
 }
 
 bool set_process_runtime_dir(const std::filesystem::path &runtime_dir) {
   const std::string value = runtime_dir.string();
-  if (setenv("ROCJITSU_RUNTIME_DIR", value.c_str(), 1) == 0)
+  if (setenv("ROCJITSU_RUNTIME_DIR", value.c_str(), 1) == 0) {
     return true;
+  }
   std::cerr << std::format("rocjitsu: failed to set runtime directory: {}\n", strerror(errno));
   return false;
 }
@@ -1061,8 +1142,9 @@ std::vector<std::string> gdb_wrapped_arguments(char *const app_argv[],
                                                const std::vector<std::string> &commands) {
   std::vector<std::string> args;
   args.emplace_back("rocgdb");
-  if (!commands.empty())
+  if (!commands.empty()) {
     args.emplace_back("--batch");
+  }
   args.emplace_back("-ex");
   args.emplace_back("set breakpoint pending on");
   for (const std::string &command : commands) {
@@ -1070,23 +1152,26 @@ std::vector<std::string> gdb_wrapped_arguments(char *const app_argv[],
     args.push_back(command);
   }
   args.emplace_back("--args");
-  for (char *const *arg = app_argv; *arg != nullptr; ++arg)
+  for (char *const *arg = app_argv; *arg != nullptr; ++arg) {
     args.emplace_back(*arg);
+  }
   return args;
 }
 
 std::vector<char *> argv_pointers(std::vector<std::string> &args) {
   std::vector<char *> pointers;
   pointers.reserve(args.size() + 1);
-  for (std::string &arg : args)
+  for (std::string &arg : args) {
     pointers.push_back(arg.data());
+  }
   pointers.push_back(nullptr);
   return pointers;
 }
 
 bool reject_hardware_dbt_overrides(const config::LaunchOverrides &overrides) {
-  if (overrides.empty())
+  if (overrides.empty()) {
     return false;
+  }
   if (!overrides.component_config.empty()) {
     std::cerr << "rocjitsu: --component-config cannot be combined with hardware-backed dbt_guest\n";
     return true;
@@ -1138,49 +1223,62 @@ bool reject_hardware_dbt_overrides(const config::LaunchOverrides &overrides) {
 
 bool reject_dbt_guest_launch_overrides(const config::LaunchOverrides &overrides,
                                        const config::DbtGuestConfig &dbt_guest) {
-  if (!dbt_guest.enabled || overrides.empty())
+  if (!dbt_guest.enabled || overrides.empty()) {
     return false;
-  if (dbt_guest.host.backend == rocjitsu::config::DbtExecutionBackend::Hardware)
+  }
+  if (dbt_guest.host.backend == rocjitsu::config::DbtExecutionBackend::Hardware) {
     return reject_hardware_dbt_overrides(overrides);
+  }
 
   // A dbt_guest simulator_config is resolved relative to the config naming it,
   // and it, not this config, is what the host VM is built from. Moving overrides
   // onto a copy would therefore both break that path and miss the config they
   // must reach.
   if (reject_dbt_guest_simulator_config_override(overrides.exec_mode.has_value(), "--exec-mode",
-                                                 "exec_mode", dbt_guest))
+                                                 "exec_mode", dbt_guest)) {
     return true;
+  }
   if (reject_dbt_guest_simulator_config_override(!overrides.component_config.empty(),
                                                  "--component-config", "topology.overrides",
-                                                 dbt_guest))
+                                                 dbt_guest)) {
     return true;
+  }
   if (reject_dbt_guest_simulator_config_override(overrides.gpus_per_node.has_value(),
-                                                 "--gpus-per-node", "vm.gpu.num_gpus", dbt_guest))
+                                                 "--gpus-per-node", "vm.gpu.num_gpus", dbt_guest)) {
     return true;
+  }
   if (reject_dbt_guest_simulator_config_override(!overrides.plugins.empty(), "--plugin", "plugins",
-                                                 dbt_guest))
+                                                 dbt_guest)) {
     return true;
+  }
   if (reject_dbt_guest_simulator_config_override(overrides.cpu_thread_budget.has_value(),
                                                  "--cpu-thread-budget", "cpu_thread_budget",
-                                                 dbt_guest))
+                                                 dbt_guest)) {
     return true;
+  }
   if (reject_dbt_guest_simulator_config_override(overrides.arithmetic_semantics.has_value(),
-                                                 "--bit-exact", "arithmetic.semantics", dbt_guest))
+                                                 "--bit-exact", "arithmetic.semantics",
+                                                 dbt_guest)) {
     return true;
+  }
   if (reject_dbt_guest_simulator_config_override(overrides.wait_checking.has_value(),
-                                                 "--wait-checking", "wait_checking", dbt_guest))
+                                                 "--wait-checking", "wait_checking", dbt_guest)) {
     return true;
-  if (reject_dbt_guest_simulator_config_override(overrides.num_threads.has_value(),
-                                                 "--option num_threads", "num_threads", dbt_guest))
+  }
+  if (reject_dbt_guest_simulator_config_override(
+          overrides.num_threads.has_value(), "--option num_threads", "num_threads", dbt_guest)) {
     return true;
+  }
   if (reject_dbt_guest_simulator_config_override(overrides.cpu_dispatch_threads.has_value(),
                                                  "--option cpu_dispatch_threads",
-                                                 "cpu_dispatch_threads", dbt_guest))
+                                                 "cpu_dispatch_threads", dbt_guest)) {
     return true;
+  }
   if (reject_dbt_guest_simulator_config_override(overrides.async_helper_threads.has_value(),
                                                  "--option async_helper_threads",
-                                                 "async_helper_threads", dbt_guest))
+                                                 "async_helper_threads", dbt_guest)) {
     return true;
+  }
   if (!dbt_guest.host.simulator_config_path.empty()) {
     std::cerr << std::format("rocjitsu: launch config overrides cannot be combined with a "
                              "dbt_guest simulator_config; set them in {} instead\n",
@@ -1234,19 +1332,22 @@ util::FailureOr<std::vector<KfdGpuOrdinal>>
 dbt_execution_gpu_ordinals(const std::string &dbt_config_path,
                            const rocjitsu::config::DbtGuestConfig &dbt_guest,
                            util::DiagnosticEmitter emit_error) {
-  if (dbt_guest.host.backend == rocjitsu::config::DbtExecutionBackend::Hardware)
+  if (dbt_guest.host.backend == rocjitsu::config::DbtExecutionBackend::Hardware) {
     return real_kfd_gpu_ordinals(emit_error);
+  }
 
   const std::string host_config_path = rocjitsu::config::resolve_dbt_host_config_path(
       dbt_config_path, dbt_guest.host.simulator_config_path);
   auto maybe_loaded =
       rocjitsu::config::load_config(host_config_path, rocjitsu::kEmbeddedSchema, emit_error);
-  if (maybe_loaded.failed())
+  if (maybe_loaded.failed()) {
     return util::Result::failure();
+  }
   const auto &loaded = maybe_loaded.value();
   std::vector<rocjitsu::config::KfdDeviceConfig> devices = loaded.devices;
-  if (devices.empty() && loaded.device.present)
+  if (devices.empty() && loaded.device.present) {
     devices.push_back(loaded.device);
+  }
 
   std::vector<KfdGpuOrdinal> gpus;
   for (uint32_t ordinal = 0; ordinal < devices.size(); ++ordinal) {
@@ -1260,8 +1361,9 @@ rocjitsu::FailureOr<bool> config_requires_execution_plugins(const std::string &c
                                                             util::DiagnosticEmitter emit_error) {
   rocjitsu::FailureOr<std::string> json =
       rocjitsu::config::read_config_file(config_path, emit_error);
-  if (json.failed())
+  if (json.failed()) {
     return util::Result::failure();
+  }
   return rocjitsu::config::json_requires_execution_plugins(json.value(), emit_error);
 }
 
@@ -1269,8 +1371,9 @@ rocjitsu::FailureOr<std::vector<rocjitsu::launcher::VisibleGpu>>
 selected_gpus_from_config(const std::string &config_path, util::DiagnosticEmitter emit_error) {
   rocjitsu::FailureOr<std::string> json =
       rocjitsu::config::read_config_file(config_path, emit_error);
-  if (json.failed())
+  if (json.failed()) {
     return util::Result::failure();
+  }
 
   rocjitsu::FailureOr<std::string> local_node =
       rocjitsu::config::with_parsed_simulation_config_json(
@@ -1278,18 +1381,21 @@ selected_gpus_from_config(const std::string &config_path, util::DiagnosticEmitte
           [](const auto *config) -> rocjitsu::FailureOr<std::string> {
             return config->local_node() ? config->local_node()->str() : std::string{};
           });
-  if (local_node.failed())
+  if (local_node.failed()) {
     return util::Result::failure();
+  }
 
   rocjitsu::FailureOr<rocjitsu::config::SystemGraph> graph =
       rocjitsu::config::load_system_graph_from_string(json.value(), rocjitsu::kEmbeddedSchema,
                                                       emit_error);
-  if (graph.failed())
+  if (graph.failed()) {
     return util::Result::failure();
+  }
   rocjitsu::FailureOr<std::span<const rocjitsu::config::SystemGpuInstance>> gpus =
       graph.value().local_gpus(emit_error, local_node.value());
-  if (gpus.failed())
+  if (gpus.failed()) {
     return util::Result::failure();
+  }
 
   std::vector<rocjitsu::launcher::VisibleGpu> visible_gpus;
   visible_gpus.reserve(gpus.value().size());
@@ -1305,8 +1411,9 @@ rocjitsu::FailureOr<uint32_t> selected_gpu_count_from_config(const std::string &
                                                              util::DiagnosticEmitter emit_error) {
   rocjitsu::FailureOr<std::vector<rocjitsu::launcher::VisibleGpu>> gpus =
       selected_gpus_from_config(config_path, emit_error);
-  if (gpus.failed())
+  if (gpus.failed()) {
     return util::Result::failure();
+  }
   return static_cast<uint32_t>(gpus.value().size());
 }
 
@@ -1478,8 +1585,9 @@ int main(int argc, char *argv[]) {
   util::DiagnosticEmitter cli_diagnostic(report_cli_error);
   rocjitsu::cli::Command command{"rocjitsu"};
   rocjitsu::launcher::LaunchFlags flags;
-  if (flags.register_flags(command, cli_diagnostic).failed())
+  if (flags.register_flags(command, cli_diagnostic).failed()) {
     return 1;
+  }
 
   std::vector<std::string> compact_option_values;
   compact_option_values.reserve(argc);
@@ -1504,8 +1612,9 @@ int main(int argc, char *argv[]) {
 
   rocjitsu::FailureOr<rocjitsu::cli::ParsedArguments> parsed =
       rocjitsu::cli::parse(command, arguments, cli_diagnostic);
-  if (parsed.failed())
+  if (parsed.failed()) {
     return 1;
+  }
 
   if (flags.check_vfio_user->value()) {
 #if defined(RJ_ENABLE_VFIO_USER)
@@ -1538,26 +1647,33 @@ int main(int argc, char *argv[]) {
   const std::string attach_target_name = flags.attach->value();
   std::string local_node = flags.node->value();
   auto rejects_known_flag_value = [&](std::string_view option, std::string_view value) -> bool {
-    if (value.empty() || !command.find_flag(value))
+    if (value.empty() || !command.find_flag(value)) {
       return false;
+    }
     std::cerr << std::format("rocjitsu: {}: requires a value\n", option);
     return true;
   };
-  if (config_path && rejects_known_flag_value("--config", config_path))
+  if (config_path && rejects_known_flag_value("--config", config_path)) {
     return 1;
-  if (rejects_known_flag_value("--profile", profile_name))
+  }
+  if (rejects_known_flag_value("--profile", profile_name)) {
     return 1;
-  if (rejects_known_flag_value("--attach", attach_target_name))
+  }
+  if (rejects_known_flag_value("--attach", attach_target_name)) {
     return 1;
+  }
   std::vector<std::string> vfio_sockets = flags.vfio_socket->values();
   std::vector<std::pair<std::string, std::string>> env_overrides;
-  for (std::string_view assignment : flags.env->values())
-    if (!append_env_override(assignment, env_overrides))
+  for (std::string_view assignment : flags.env->values()) {
+    if (!append_env_override(assignment, env_overrides)) {
       return 1;
+    }
+  }
   std::vector<std::string> gdb_commands = flags.gdb_ex->values();
   std::optional<std::filesystem::path> workdir;
-  if (!flags.workdir->value().empty())
+  if (!flags.workdir->value().empty()) {
     workdir = flags.workdir->value();
+  }
   const bool thread_budget_table = flags.thread_budget_table->value();
 
   rocjitsu::launcher::ProcessGridOptions process_grid;
@@ -1595,8 +1711,9 @@ int main(int argc, char *argv[]) {
       std::cerr << "rocjitsu: " << diagnostic.message() << '\n';
       return 1;
     }
-    for (auto &entry : entries.value())
+    for (auto &entry : entries.value()) {
       overrides.component_config.push_back(std::move(entry));
+    }
   }
   if (flags.gpus_per_node->value()) {
     if (*flags.gpus_per_node->value() == 0) {
@@ -1605,30 +1722,40 @@ int main(int argc, char *argv[]) {
     }
     flag_overrides.gpus_per_node = flags.gpus_per_node->value();
   }
-  for (std::string_view assignment : flags.option->values())
-    if (!apply_config_option(assignment, overrides))
+  for (std::string_view assignment : flags.option->values()) {
+    if (!apply_config_option(assignment, overrides)) {
       return 1;
+    }
+  }
   if (flags.bit_exact->value()) {
     overrides.arithmetic_semantics = rocjitsu::amdgpu::ArithmeticSemantics::BitExactBestEffort;
   }
-  if (flags.cpu_thread_budget->value())
+  if (flags.cpu_thread_budget->value()) {
     flag_overrides.cpu_thread_budget = flags.cpu_thread_budget->value();
-  if (flags.wait_checking->value())
+  }
+  if (flags.wait_checking->value()) {
     flag_overrides.wait_checking = flags.wait_checking->value();
-  if (flag_overrides.exec_mode)
+  }
+  if (flag_overrides.exec_mode) {
     overrides.exec_mode = flag_overrides.exec_mode;
-  if (flag_overrides.gpus_per_node)
+  }
+  if (flag_overrides.gpus_per_node) {
     overrides.gpus_per_node = flag_overrides.gpus_per_node;
-  if (flag_overrides.cpu_thread_budget)
+  }
+  if (flag_overrides.cpu_thread_budget) {
     overrides.cpu_thread_budget = flag_overrides.cpu_thread_budget;
-  if (flag_overrides.wait_checking)
+  }
+  if (flag_overrides.wait_checking) {
     overrides.wait_checking = flag_overrides.wait_checking;
-  if (!local_node.empty())
+  }
+  if (!local_node.empty()) {
     overrides.local_node = local_node;
+  }
 
   int vfio_ready_fd = -1;
-  if (flags.vfio_ready_fd->value())
+  if (flags.vfio_ready_fd->value()) {
     vfio_ready_fd = static_cast<int>(*flags.vfio_ready_fd->value());
+  }
   bool daemon_mode = flags.daemon->value();
   const bool attach_mode = !attach_target_name.empty();
   const bool fabric_effect_trace = flags.fabric_effect_trace->value();
@@ -1674,8 +1801,9 @@ int main(int argc, char *argv[]) {
     std::cerr << "rocjitsu: process grid options cannot be combined with --gdb or --gdb-ex\n";
     return 1;
   }
-  if (process_grid.requested && reject_process_grid_environment_overrides(env_overrides))
+  if (process_grid.requested && reject_process_grid_environment_overrides(env_overrides)) {
     return 1;
+  }
 
   const bool launch_environment_options =
       clear_env_vars || !env_overrides.empty() || workdir.has_value();
@@ -1696,14 +1824,16 @@ int main(int argc, char *argv[]) {
     std::cerr << "rocjitsu: process grid options require an application after --\n";
     return 1;
   }
-  if (gdb_requested && !attach_mode)
+  if (gdb_requested && !attach_mode) {
     daemon_mode = true;
+  }
   if (process_grid.requested && daemon_mode) {
     std::cerr << "rocjitsu: process grid options require local in-process mode\n";
     return 1;
   }
-  if (workdir && !validate_workdir(*workdir))
+  if (workdir && !validate_workdir(*workdir)) {
     return 1;
+  }
 
   std::string abs_config;
   if (config_path) {
@@ -1788,11 +1918,13 @@ int main(int argc, char *argv[]) {
   bool dbt_guest_mode = false;
   bool dbt_guest_config_loaded = false;
   auto load_dbt_guest_config = [&]() -> bool {
-    if (dbt_guest_config_loaded)
+    if (dbt_guest_config_loaded) {
       return true;
+    }
     dbt_guest_config_loaded = true;
-    if (abs_config.empty())
+    if (abs_config.empty()) {
       return true;
+    }
     auto maybe_dbt_guest = rocjitsu::config::load_dbt_guest_config_from_file(
         abs_config, launch_config_diagnostic.emitter());
     if (maybe_dbt_guest.failed()) {
@@ -1806,10 +1938,12 @@ int main(int argc, char *argv[]) {
   };
   auto config_json_for_this_launch = [&]() -> rocjitsu::FailureOr<std::string> {
     auto json = rocjitsu::config::read_config_file(abs_config, launch_config_diagnostic.emitter());
-    if (json.failed())
+    if (json.failed()) {
       return util::Result::failure();
-    if (overrides.empty())
+    }
+    if (overrides.empty()) {
       return std::move(json.value());
+    }
     return rocjitsu::config::json_with_launch_overrides(json.value(), overrides,
                                                         launch_config_diagnostic.emitter());
   };
@@ -1820,14 +1954,16 @@ int main(int argc, char *argv[]) {
       std::cerr << "rocjitsu: --thread-budget-table cannot be combined with a launch mode\n";
       return 1;
     }
-    if (!load_dbt_guest_config())
+    if (!load_dbt_guest_config()) {
       return 1;
+    }
     if (dbt_guest_mode && !local_node.empty()) {
       std::cerr << "rocjitsu: --node cannot be combined with dbt_guest mode\n";
       return 1;
     }
-    if (reject_dbt_guest_launch_overrides(overrides, dbt_guest_config))
+    if (reject_dbt_guest_launch_overrides(overrides, dbt_guest_config)) {
       return 1;
+    }
     rocjitsu::FailureOr<std::string> json = config_json_for_this_launch();
     if (json.failed()) {
       std::cerr << std::format("rocjitsu: thread allocation failed: {}\n",
@@ -1848,14 +1984,16 @@ int main(int argc, char *argv[]) {
     auto print = [&](const std::string &label) -> util::Result {
       util::FailureOr<rocjitsu::config::ExecutionThreadAllocation> allocation =
           settings.resolve(host, launch_config_diagnostic.emitter());
-      if (allocation.failed())
+      if (allocation.failed()) {
         return util::Result::failure();
+      }
       const auto &plan = allocation.value();
       uint64_t total = uint64_t{plan.engines} + plan.helpers;
       std::string dispatch;
       for (uint32_t width : plan.dispatch) {
-        if (!dispatch.empty())
+        if (!dispatch.empty()) {
           dispatch += ",";
+        }
         dispatch += std::to_string(width);
         total += width - 1;
       }
@@ -1883,18 +2021,23 @@ int main(int argc, char *argv[]) {
       clear_env_vars ? rocjitsu::launcher::ParentEnvironment::Omit
                      : rocjitsu::launcher::ParentEnvironment::Inherit;
   rocjitsu::launcher::LaunchEnvironment launch_environment(parent_environment);
-  if (clear_env_vars)
+  if (clear_env_vars) {
     preserve_clear_environment_defaults(launch_environment);
-  for (const auto &[name, value] : env_overrides)
+  }
+  for (const auto &[name, value] : env_overrides) {
     launch_environment.set(name, value);
-  if (process_grid.requested)
+  }
+  if (process_grid.requested) {
     rocjitsu::launcher::apply_process_grid_environment_defaults(launch_environment);
+  }
 
   std::filesystem::path launcher_runtime_dir = runtime_dir_from_process_environment();
-  if (workdir && launcher_runtime_dir.is_relative())
+  if (workdir && launcher_runtime_dir.is_relative()) {
     launcher_runtime_dir = absolute_runtime_path(launcher_runtime_dir);
-  if (!set_process_runtime_dir(launcher_runtime_dir))
+  }
+  if (!set_process_runtime_dir(launcher_runtime_dir)) {
     return 1;
+  }
 
   const pid_t my_pid = getpid();
   const std::filesystem::path invocation_runtime_dir =
@@ -1908,8 +2051,9 @@ int main(int argc, char *argv[]) {
   // The copy lives in this invocation's runtime directory, beside the config-path
   // handoff an exec'd workload already reads, so the same cleanup reclaims it.
   auto write_config_for_this_launch = [&]() {
-    if (overrides.empty())
+    if (overrides.empty()) {
       return true;
+    }
     util::StringDiagnostic diagnostic;
     rocjitsu::FailureOr<std::string> written = rocjitsu::config::write_effective_config(
         abs_config, overrides, invocation_runtime_dir, diagnostic.emitter());
@@ -1931,8 +2075,9 @@ int main(int argc, char *argv[]) {
                    "--daemon, --attach, or an application\n";
       return 1;
     }
-    if (!write_config_for_this_launch())
+    if (!write_config_for_this_launch()) {
       return 1;
+    }
 #if defined(RJ_ENABLE_VFIO_USER)
     const int status =
         rocjitsu::run_vfio_server(abs_config, vfio_sockets, vfio_ready_fd, fabric_effect_trace);
@@ -1952,8 +2097,9 @@ int main(int argc, char *argv[]) {
   }
 
   std::optional<config::ConfigParseScope> parse_scope{std::in_place};
-  if (!load_dbt_guest_config())
+  if (!load_dbt_guest_config()) {
     return 1;
+  }
 
   if (dbt_guest_mode && gdb_requested && !attach_mode) {
     std::cerr << "rocjitsu: --gdb requires daemon mode, which dbt_guest does not support yet\n";
@@ -1967,15 +2113,17 @@ int main(int argc, char *argv[]) {
     std::cerr << "rocjitsu: --node cannot be combined with dbt_guest mode\n";
     return 1;
   }
-  if (reject_dbt_guest_launch_overrides(overrides, dbt_guest_config))
+  if (reject_dbt_guest_launch_overrides(overrides, dbt_guest_config)) {
     return 1;
+  }
   if (process_grid.requested && dbt_guest_mode && process_grid.nproc_per_node > 1) {
     std::cerr << "rocjitsu: dbt_guest process grids support only one rank per local group; "
                  "use --num-nodes for multiple DBT ranks\n";
     return 1;
   }
-  if (!write_config_for_this_launch())
+  if (!write_config_for_this_launch()) {
     return 1;
+  }
 
   if (!abs_config.empty()) {
     rocjitsu::FailureOr<bool> plugins_required =
@@ -2014,8 +2162,9 @@ int main(int argc, char *argv[]) {
       sink_config_path = rocjitsu::config::resolve_dbt_host_config_path(
           abs_config, dbt_guest_config.host.simulator_config_path);
     }
-    if (reject_process_grid_file_sinks(sink_config_path))
+    if (reject_process_grid_file_sinks(sink_config_path)) {
       return 1;
+    }
   }
 
   if (!dbt_guest_mode && !abs_config.empty()) {
@@ -2070,8 +2219,9 @@ int main(int argc, char *argv[]) {
     }
   }
 
-  if (daemon_mode && !has_app)
+  if (daemon_mode && !has_app) {
     return run_daemon_server(parse_scope, abs_config.c_str(), {}, -1, fabric_effect_trace);
+  }
 
   if (!has_app) {
     std::cerr << "rocjitsu: no application specified after --\n";
@@ -2100,8 +2250,9 @@ int main(int argc, char *argv[]) {
   if (attach_mode) {
     std::filesystem::path default_attach_runtime_dir =
         runtime_dir_from_launch_environment(launch_environment, launcher_runtime_dir);
-    if (workdir && default_attach_runtime_dir.is_relative())
+    if (workdir && default_attach_runtime_dir.is_relative()) {
       default_attach_runtime_dir = absolute_runtime_path(default_attach_runtime_dir);
+    }
     std::string attach_error;
     attach_runtime_dir =
         resolve_attach_target(attach_target_name, default_attach_runtime_dir, attach_error);
@@ -2147,13 +2298,15 @@ int main(int argc, char *argv[]) {
         launch_environment_value(launch_environment, "CUDA_VISIBLE_DEVICES");
 
     if (!resolve_host_gpu(&dbt_guest_config, dbt_execution_gpus, child_rocr_visible,
-                          child_hip_visible, child_cuda_visible))
+                          child_hip_visible, child_cuda_visible)) {
       return 1;
+    }
     if (std::optional<rocjitsu::launcher::VisibilityOverride> client_visible =
             rocjitsu::launcher::normalized_client_visible_devices(
                 dbt_execution_gpus, child_rocr_visible, child_hip_visible, child_cuda_visible,
-                dbt_guest_config.host.gpu_id))
+                dbt_guest_config.host.gpu_id)) {
       launch_environment.set(client_visible->name, client_visible->value);
+    }
 
     hooks_path = find_hooks_lib();
     if (hooks_path.empty()) {
@@ -2243,10 +2396,11 @@ int main(int argc, char *argv[]) {
   // holding config_path/daemon.sock. Attach mode exports the resolved daemon
   // runtime directory so a cleared or changed child environment still reaches
   // the socket the launcher validated.
-  if (attach_runtime_dir)
+  if (attach_runtime_dir) {
     launch_environment.set(rocjitsu::kRpcInvocationDirEnv, attach_runtime_dir->string());
-  else
+  } else {
     launch_environment.set(rocjitsu::kRpcInvocationDirEnv, invocation_runtime_dir.string());
+  }
   // LaunchEnvironment copies the current environment. Write the selected-daemon
   // requirement from this launch mode so a nested local launch clears an
   // inherited attach requirement instead of reusing the parent selected daemon.
