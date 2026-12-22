@@ -43,17 +43,15 @@ size_t checkVectors(T* A, T* B, T* Out, size_t N, T (*F)(T a, T b), bool expectM
   }
 
   if (reportMismatch) {
-    if (expectMatch) {
-      if (mismatchCount) {
-        INFO(mismatchCount << " Mismatches. First Mismatch at index : " << firstMismatch);
-        REQUIRE(false);
-      }
-    } else {
-      if (mismatchCount == 0) {
-        INFO("Expected Mismatch but not found any");
-        REQUIRE(false);
+    bool ok = expectMatch ? (mismatchCount == 0) : (mismatchCount != 0);
+    if (!ok) {
+      if (expectMatch) {
+        UNSCOPED_INFO(mismatchCount << " Mismatches. First Mismatch at index : " << firstMismatch);
+      } else {
+        UNSCOPED_INFO("Expected Mismatch but not found any");
       }
     }
+    REQUIRE(ok);
   }
 
   return mismatchCount;
@@ -82,35 +80,35 @@ void checkVectorsT(T* A, T* B, T* Out, size_t N, T (*F)(T a, T b), bool expectMa
   }
 
   if (reportMismatch) {
-    if (expectMatch) {
-      if (mismatchCount) {
+    bool ok = expectMatch ? (mismatchCount == 0) : (mismatchCount != 0);
+    if (!ok) {
+      if (expectMatch) {
         INFO_THREAD(mismatchCount << " Mismatches. First Mismatch at index : " << firstMismatch);
-        CHECK_THREAD(false);
-      }
-    } else {
-      if (mismatchCount == 0) {
+      } else {
         INFO_THREAD("Expected Mismatch but not found any");
-        CHECK_THREAD(false);
       }
     }
+    CHECK_THREAD(ok);
   }
 }
 template <typename T>  // pointer type
 bool checkArray(T* hData, T* hOutputData, size_t width, size_t height, size_t depth = 1) {
-  for (size_t i = 0; i < depth; i++) {
-    for (size_t j = 0; j < height; j++) {
-      for (size_t k = 0; k < width; k++) {
-        int offset = i * width * height + j * width + k;
-        if (!isEqual(hData[offset], hOutputData[offset])) {
-          INFO("Mismatch at [" << i << "," << j << "," << k << "]:" << getString(hData[offset])
-                               << "----" << getString(hOutputData[offset]));
-          CHECK(false);
-          return false;
-        }
-      }
-    }
+  // Find the first mismatch; CHECK always runs so callers that ignore the result still count it.
+  size_t total = width * height * depth;
+  size_t offset = 0;
+  while (offset < total && isEqual(hData[offset], hOutputData[offset])) {
+    offset++;
   }
-  return true;
+  bool match = (offset == total);
+  if (!match) {
+    size_t i = offset / (width * height);
+    size_t j = (offset / width) % height;
+    size_t k = offset % width;
+    UNSCOPED_INFO("Mismatch at [" << i << "," << j << "," << k << "]:" << getString(hData[offset])
+                                  << "----" << getString(hOutputData[offset]));
+  }
+  CHECK(match);
+  return match;
 }
 
 template <typename T>
