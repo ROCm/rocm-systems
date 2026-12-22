@@ -11,10 +11,6 @@ __pycache__
 /.cache
 /.venv
 /workloads
-/models
-/benchmark-results
-/vllm-cache
-/sglang-cache
 .coverage
 saved_analysis
 pmc_kernel_top.csv
