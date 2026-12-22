@@ -41,6 +41,10 @@ class RdcLibraryLoader {
   RdcLibraryLoader();
 
   // throws RdcException if lib not found
+  //
+  // Calling this load() and then load_symbol() is not safe while another thread can call
+  // unload(): the unload() can run between the two, and load_symbol() then fails. The load()
+  // below does both in one step.
   rdc_status_t load(const char* filename, int dlopen_flags = RTLD_LAZY);
 
   template <typename T>
