@@ -160,7 +160,9 @@ rdc_status_t RdcGroupSettingsImpl::rdc_group_gpu_add(rdc_gpu_group_t groupId, ui
     }
   }
 
-  // Check whether the index already exists
+  // Check whether the index already exists. It compares entity indexes: a GPU and one of its
+  // partition instances, such as g0 and g0.0 of a GPU with one partition, are two entries even
+  // where they name the same GPU.
   for (uint32_t i = 0; i < ite->second.count; i++) {
     if (ite->second.entity_ids[i] == gpu_index) {
       RDC_LOG(RDC_INFO, "Fail to add " << gpu_index << " to GPU group " << groupId
