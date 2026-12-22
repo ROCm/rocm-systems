@@ -252,6 +252,26 @@ def test_flydsl_loader_reads_the_built_bitcode(ir_bitcode, paths):
 
 
 @pytest.mark.ir_device
+def test_flydsl_lowers_every_b128_call_in_the_built_bitcode(ir_bitcode, paths):
+    """The FlyDSL loader's b128 lowering leaves no b128 intrinsic call in the built bitcode.
+
+    The AMDGPU backend cannot select the syncscope-carrying b128 intrinsics the
+    GIN proxy path emits, so _lower_b128 rewrites them before codegen and
+    _verify_slim rejects any call it did not recognise. Run it on the real
+    llvm-dis output, in every store mode, so an operand spelling it does not
+    know fails here rather than when a FlyDSL kernel binds. Archs and compilers
+    without the b128 builtins emit none, and the check passes trivially.
+    """
+    bitcode = _flydsl_bitcode_module(paths)
+    ir = _disassemble(paths, ir_bitcode)
+    calls = len(bitcode._B128_CALL_RE.findall(ir))
+    for mode in bitcode.B128_STORE_MODES:
+        left = bitcode._B128_CALL_RE.findall(bitcode._lower_b128(ir, mode))
+        assert not left, (f"{ir_bitcode}: {len(left)} of {calls} b128 calls survive "
+                          f"_lower_b128 ({mode!r}), e.g. {left[0].strip()}")
+
+
+@pytest.mark.ir_device
 @pytest.mark.reduce_copy
 def test_reduce_copy_typed_exports(ir_bitcode, paths):
     """[D0] librccl_device.bc exports exactly the typed ReduceCopy thunks.
