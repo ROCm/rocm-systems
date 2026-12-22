@@ -74,8 +74,9 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 13>
 void set_default_environment(LaunchEnvironment &environment, std::string_view name,
                              std::string_view value) {
   const std::string key(name);
-  if (environment.get(key) == nullptr)
+  if (environment.get(key) == nullptr) {
     environment.set(key, std::string(value));
+  }
 }
 
 } // namespace
@@ -86,14 +87,16 @@ bool process_grid_owns_environment_variable(std::string_view name) {
 }
 
 void apply_process_grid_environment_defaults(LaunchEnvironment &environment) {
-  for (const auto &[name, value] : kProcessGridEnvironmentDefaults)
+  for (const auto &[name, value] : kProcessGridEnvironmentDefaults) {
     set_default_environment(environment, name, value);
+  }
 }
 
 std::optional<uint16_t> pick_process_grid_head_port() {
   const int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-  if (fd < 0)
+  if (fd < 0) {
     return std::nullopt;
+  }
 
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
@@ -133,16 +136,19 @@ void apply_process_grid_environment(LaunchEnvironment &environment, const Proces
 }
 
 int child_status_to_exit_code(int status) {
-  if (WIFEXITED(status))
+  if (WIFEXITED(status)) {
     return WEXITSTATUS(status);
-  if (WIFSIGNALED(status))
+  }
+  if (WIFSIGNALED(status)) {
     return 128 + WTERMSIG(status);
+  }
   return 1;
 }
 
 void reraise_process_grid_signal(int signal) {
-  if (signal <= 0)
+  if (signal <= 0) {
     return;
+  }
 
   struct sigaction action {};
   action.sa_handler = SIG_DFL;
@@ -189,37 +195,42 @@ struct ProcStat {
 
 std::optional<ProcStat> parse_proc_stat(pid_t pid, std::string_view stat_line) {
   const size_t command_end = stat_line.rfind(')');
-  if (command_end == std::string::npos || command_end + 4 >= stat_line.size())
+  if (command_end == std::string::npos || command_end + 4 >= stat_line.size()) {
     return std::nullopt;
+  }
 
   ProcStat stat;
   stat.pid = pid;
   stat.state = stat_line[command_end + 2];
   std::istringstream fields{std::string(stat_line.substr(command_end + 4))};
   fields >> stat.ppid >> stat.pgid;
-  if (!fields)
+  if (!fields) {
     return std::nullopt;
+  }
   return stat;
 }
 
 std::optional<pid_t> parse_proc_self_stat_pid(std::string_view stat_line) {
   const size_t command_begin = stat_line.find('(');
-  if (command_begin == std::string_view::npos || command_begin == 0)
+  if (command_begin == std::string_view::npos || command_begin == 0) {
     return std::nullopt;
+  }
 
   pid_t pid = -1;
   const std::string_view pid_text = stat_line.substr(0, command_begin - 1);
   const auto [end, ec] = std::from_chars(pid_text.data(), pid_text.data() + pid_text.size(), pid);
-  if (ec != std::errc() || end != pid_text.data() + pid_text.size())
+  if (ec != std::errc() || end != pid_text.data() + pid_text.size()) {
     return std::nullopt;
+  }
   return pid;
 }
 
 bool procfs_matches_process_namespace() {
   std::ifstream stat_file("/proc/self/stat");
   std::string stat_line;
-  if (!std::getline(stat_file, stat_line))
+  if (!std::getline(stat_file, stat_line)) {
     return false;
+  }
 
   const std::optional<pid_t> proc_pid = parse_proc_self_stat_pid(stat_line);
   return proc_pid && *proc_pid == getpid();
@@ -241,19 +252,22 @@ void report_process_grid_rank_failure(const ProcessGridRank &rank, int status) {
 }
 
 bool process_group_exists(pid_t pgid) {
-  if (pgid <= 0)
+  if (pgid <= 0) {
     return false;
+  }
   errno = 0;
-  if (kill(-pgid, 0) == 0)
+  if (kill(-pgid, 0) == 0) {
     return true;
+  }
   return errno != ESRCH;
 }
 
 std::optional<ProcStat> read_proc_stat(pid_t pid) {
   std::ifstream stat_file(std::format("/proc/{}/stat", pid));
   std::string stat_line;
-  if (!std::getline(stat_file, stat_line))
+  if (!std::getline(stat_file, stat_line)) {
     return std::nullopt;
+  }
 
   return parse_proc_stat(pid, stat_line);
 }
@@ -261,13 +275,15 @@ std::optional<ProcStat> read_proc_stat(pid_t pid) {
 std::optional<ProcStat> read_proc_stat(const std::filesystem::directory_entry &entry) {
   const std::string name = entry.path().filename().string();
   if (name.empty() ||
-      !std::ranges::all_of(name, [](unsigned char ch) { return std::isdigit(ch) != 0; }))
+      !std::ranges::all_of(name, [](unsigned char ch) { return std::isdigit(ch) != 0; })) {
     return std::nullopt;
+  }
 
   pid_t pid = -1;
   const auto [end, ec] = std::from_chars(name.data(), name.data() + name.size(), pid);
-  if (ec != std::errc() || end != name.data() + name.size())
+  if (ec != std::errc() || end != name.data() + name.size()) {
     return std::nullopt;
+  }
 
   return read_proc_stat(pid);
 }
@@ -277,15 +293,17 @@ std::optional<uint32_t> parse_process_grid_rank(std::string_view text) {
   const char *begin = text.data();
   const char *end = begin + text.size();
   const auto [parsed_end, ec] = std::from_chars(begin, end, value);
-  if (ec != std::errc() || parsed_end != end)
+  if (ec != std::errc() || parsed_end != end) {
     return std::nullopt;
+  }
   return value;
 }
 
 std::optional<uint32_t> read_process_grid_rank_from_environ(pid_t pid) {
   std::ifstream environ(std::format("/proc/{}/environ", pid), std::ios::binary);
-  if (!environ)
+  if (!environ) {
     return std::nullopt;
+  }
 
   const std::string data((std::istreambuf_iterator<char>(environ)),
                          std::istreambuf_iterator<char>());
@@ -295,36 +313,43 @@ std::optional<uint32_t> read_process_grid_rank_from_environ(pid_t pid) {
     const std::string_view entry(data.data() + begin,
                                  (end == std::string::npos ? data.size() : end) - begin);
     constexpr std::string_view rank_prefix = "RANK=";
-    if (entry.starts_with(rank_prefix))
+    if (entry.starts_with(rank_prefix)) {
       return parse_process_grid_rank(entry.substr(rank_prefix.size()));
-    if (end == std::string::npos)
+    }
+    if (end == std::string::npos) {
       break;
+    }
     begin = end + 1;
   }
   return std::nullopt;
 }
 
 std::optional<bool> process_group_has_non_zombie_members(pid_t pgid) {
-  if (pgid <= 0)
+  if (pgid <= 0) {
     return false;
+  }
 
   std::error_code ec;
   const std::filesystem::directory_options options =
       std::filesystem::directory_options::skip_permission_denied;
   std::filesystem::directory_iterator it("/proc", options, ec);
-  if (ec)
+  if (ec) {
     return std::nullopt;
+  }
 
   const std::filesystem::directory_iterator end;
   for (; it != end; it.increment(ec)) {
-    if (ec)
+    if (ec) {
       return std::nullopt;
+    }
 
     const std::optional<ProcStat> stat = read_proc_stat(*it);
-    if (!stat || stat->pgid != pgid)
+    if (!stat || stat->pgid != pgid) {
       continue;
-    if (stat->state != 'Z')
+    }
+    if (stat->state != 'Z') {
       return true;
+    }
   }
 
   return false;
@@ -332,27 +357,31 @@ std::optional<bool> process_group_has_non_zombie_members(pid_t pgid) {
 
 void refresh_process_grid_groups(std::vector<ProcessGridRank> &ranks) {
   for (ProcessGridRank &rank : ranks) {
-    if (!rank.group_present)
+    if (!rank.group_present) {
       continue;
+    }
 
     if (!process_group_exists(rank.pgid)) {
       rank.group_present = false;
       continue;
     }
 
-    if (!rank.cleanup_escalated)
+    if (!rank.cleanup_escalated) {
       continue;
+    }
 
     const std::optional<bool> has_non_zombie_members =
         process_group_has_non_zombie_members(rank.pgid);
-    if (has_non_zombie_members.has_value() && !*has_non_zombie_members)
+    if (has_non_zombie_members.has_value() && !*has_non_zombie_members) {
       rank.group_present = false;
+    }
   }
 }
 
 bool refresh_adopted_process_grid_child(AdoptedProcessGridChild &child) {
-  if (!child.running)
+  if (!child.running) {
     return false;
+  }
 
   const std::optional<ProcStat> stat = read_proc_stat(child.pid);
   if (!stat) {
@@ -382,10 +411,12 @@ bool process_grid_cleanup_in_progress(
 }
 
 void signal_process_grid_rank(ProcessGridRank &rank, int signal) {
-  if (rank.pgid <= 0 || !rank.group_present)
+  if (rank.pgid <= 0 || !rank.group_present) {
     return;
-  if (kill(-rank.pgid, signal) != 0 && errno == ESRCH)
+  }
+  if (kill(-rank.pgid, signal) != 0 && errno == ESRCH) {
     rank.group_present = false;
+  }
 }
 
 bool process_grid_group_was_signaled(const std::vector<pid_t> &signaled_groups, pid_t pgid) {
@@ -393,28 +424,32 @@ bool process_grid_group_was_signaled(const std::vector<pid_t> &signaled_groups, 
 }
 
 void remember_process_grid_signaled_group(std::vector<pid_t> &signaled_groups, pid_t pgid) {
-  if (pgid <= 0 || process_grid_group_was_signaled(signaled_groups, pgid))
+  if (pgid <= 0 || process_grid_group_was_signaled(signaled_groups, pgid)) {
     return;
+  }
   signaled_groups.push_back(pgid);
 }
 
 void forward_process_grid_signal(std::vector<ProcessGridRank> &ranks, int signal) {
   refresh_process_grid_groups(ranks);
-  for (ProcessGridRank &rank : ranks)
+  for (ProcessGridRank &rank : ranks) {
     signal_process_grid_rank(rank, signal);
+  }
 }
 
 void begin_process_grid_rank_cleanup_at(ProcessGridRank &rank, int signal,
                                         std::chrono::steady_clock::time_point started_at,
                                         std::vector<pid_t> &signaled_groups) {
-  if (rank.cleanup_started)
+  if (rank.cleanup_started) {
     return;
+  }
   const bool already_signaled = process_grid_group_was_signaled(signaled_groups, rank.pgid);
   if (!already_signaled) {
     const bool signal_targets_group = rank.pgid > 0 && rank.group_present;
     signal_process_grid_rank(rank, signal);
-    if (signal_targets_group && rank.group_present)
+    if (signal_targets_group && rank.group_present) {
       remember_process_grid_signaled_group(signaled_groups, rank.pgid);
+    }
   }
   rank.cleanup_started_at = started_at;
   rank.cleanup_started = true;
@@ -428,34 +463,42 @@ void begin_process_grid_rank_cleanup(ProcessGridRank &rank, int signal,
 
 void signal_adopted_process_grid_child(AdoptedProcessGridChild &child, int signal,
                                        std::vector<pid_t> *signaled_groups = nullptr) {
-  if (!child.running)
+  if (!child.running) {
     return;
-  if (!refresh_adopted_process_grid_child(child))
+  }
+  if (!refresh_adopted_process_grid_child(child)) {
     return;
+  }
 
   const pid_t launcher_pgid = getpgrp();
   if (child.pgid > 0 && child.pgid != launcher_pgid) {
-    if (signaled_groups != nullptr && process_grid_group_was_signaled(*signaled_groups, child.pgid))
+    if (signaled_groups != nullptr &&
+        process_grid_group_was_signaled(*signaled_groups, child.pgid)) {
       return;
+    }
     if (kill(-child.pgid, signal) == 0 || errno != ESRCH) {
-      if (signaled_groups != nullptr)
+      if (signaled_groups != nullptr) {
         remember_process_grid_signaled_group(*signaled_groups, child.pgid);
+      }
       return;
     }
   }
 
-  if (kill(child.pid, signal) != 0 && errno == ESRCH)
+  if (kill(child.pid, signal) != 0 && errno == ESRCH) {
     child.running = false;
+  }
 }
 
 void begin_adopted_process_grid_child_cleanup_at(AdoptedProcessGridChild &child, int signal,
                                                  std::chrono::steady_clock::time_point started_at,
                                                  std::vector<pid_t> &signaled_groups,
                                                  bool already_signaled = false) {
-  if (child.cleanup_started)
+  if (child.cleanup_started) {
     return;
-  if (!already_signaled)
+  }
+  if (!already_signaled) {
     signal_adopted_process_grid_child(child, signal, &signaled_groups);
+  }
   child.cleanup_started_at = started_at;
   child.cleanup_started = true;
 }
@@ -470,12 +513,14 @@ void begin_process_grid_termination(std::vector<ProcessGridRank> &ranks,
                                     std::vector<AdoptedProcessGridChild> &adopted_children,
                                     int signal, std::chrono::steady_clock::time_point started_at,
                                     std::vector<pid_t> &signaled_groups) {
-  for (ProcessGridRank &rank : ranks)
+  for (ProcessGridRank &rank : ranks) {
     begin_process_grid_rank_cleanup_at(rank, signal, started_at, signaled_groups);
+  }
 
   for (AdoptedProcessGridChild &child : adopted_children) {
-    if (!refresh_adopted_process_grid_child(child))
+    if (!refresh_adopted_process_grid_child(child)) {
       continue;
+    }
     const bool already_signaled = process_grid_group_was_signaled(signaled_groups, child.pgid);
     begin_adopted_process_grid_child_cleanup_at(child, signal, started_at, signaled_groups,
                                                 already_signaled);
@@ -487,14 +532,16 @@ ProcessGridRank *find_adopted_process_grid_child_owner(std::vector<ProcessGridRa
   if (child.global_rank) {
     auto by_rank = std::ranges::find_if(
         ranks, [&](const ProcessGridRank &rank) { return rank.global_rank == *child.global_rank; });
-    if (by_rank != ranks.end())
+    if (by_rank != ranks.end()) {
       return &*by_rank;
+    }
   }
   if (child.pgid > 0) {
     auto by_group = std::ranges::find_if(
         ranks, [&](const ProcessGridRank &rank) { return rank.pgid == child.pgid; });
-    if (by_group != ranks.end())
+    if (by_group != ranks.end()) {
       return &*by_group;
+    }
   }
   return nullptr;
 }
@@ -505,26 +552,31 @@ void adopt_process_grid_children(const std::vector<ProcessGridRank> &ranks,
   const std::filesystem::directory_options options =
       std::filesystem::directory_options::skip_permission_denied;
   std::filesystem::directory_iterator it("/proc", options, ec);
-  if (ec)
+  if (ec) {
     return;
+  }
 
   const pid_t launcher_pid = getpid();
   const std::filesystem::directory_iterator end;
   for (; it != end; it.increment(ec)) {
-    if (ec)
+    if (ec) {
       return;
+    }
 
     const std::optional<ProcStat> stat = read_proc_stat(*it);
-    if (!stat || stat->ppid != launcher_pid)
+    if (!stat || stat->ppid != launcher_pid) {
       continue;
+    }
     if (std::ranges::any_of(ranks, [&](const ProcessGridRank &rank) {
           return rank.leader_running && rank.pid == stat->pid;
-        }))
+        })) {
       continue;
+    }
     if (std::ranges::any_of(adopted_children, [&](const AdoptedProcessGridChild &child) {
           return child.running && child.pid == stat->pid;
-        }))
+        })) {
       continue;
+    }
 
     AdoptedProcessGridChild child{.pid = stat->pid,
                                   .pgid = stat->pgid,
@@ -549,8 +601,9 @@ bool process_grid_success_drain_in_progress(const std::vector<ProcessGridRank> &
 
 void warn_process_grid_success_drain_expired(ProcessGridRank &rank) {
   if (rank.success_drain_warning_reported || rank.leader_running || rank.exit_code != 0 ||
-      !rank.leader_finished_at)
+      !rank.leader_finished_at) {
     return;
+  }
 
   rank.success_drain_warning_reported = true;
   std::cerr << std::format(
@@ -564,10 +617,12 @@ void start_finished_rank_cleanup(std::vector<ProcessGridRank> &ranks,
                                  std::vector<pid_t> &signaled_groups) {
   const auto now = std::chrono::steady_clock::now();
   for (ProcessGridRank &rank : ranks) {
-    if (rank.leader_running || !rank.group_present || rank.cleanup_started)
+    if (rank.leader_running || !rank.group_present || rank.cleanup_started) {
       continue;
-    if (process_grid_rank_success_drain_pending(rank, now))
+    }
+    if (process_grid_rank_success_drain_pending(rank, now)) {
       continue;
+    }
     warn_process_grid_success_drain_expired(rank);
     begin_process_grid_rank_cleanup(rank, SIGTERM, signaled_groups);
   }
@@ -581,10 +636,12 @@ void start_adopted_process_grid_child_cleanup(
   const bool any_rank_leader_running = std::ranges::any_of(ranks, &ProcessGridRank::leader_running);
   const auto now = std::chrono::steady_clock::now();
   for (AdoptedProcessGridChild &child : adopted_children) {
-    if (!child.running || child.cleanup_started)
+    if (!child.running || child.cleanup_started) {
       continue;
-    if (!refresh_adopted_process_grid_child(child))
+    }
+    if (!refresh_adopted_process_grid_child(child)) {
       continue;
+    }
 
     ProcessGridRank *owner = find_adopted_process_grid_child_owner(ranks, child);
     if (terminating) {
@@ -598,8 +655,9 @@ void start_adopted_process_grid_child_cleanup(
     }
 
     if (owner != nullptr && !owner->leader_running) {
-      if (process_grid_rank_success_drain_pending(*owner, now))
+      if (process_grid_rank_success_drain_pending(*owner, now)) {
         continue;
+      }
       if (!owner->cleanup_started) {
         warn_process_grid_success_drain_expired(*owner);
         begin_process_grid_rank_cleanup(*owner, SIGTERM, signaled_groups);
@@ -612,8 +670,9 @@ void start_adopted_process_grid_child_cleanup(
     }
 
     if (owner == nullptr && !any_rank_leader_running &&
-        !process_grid_success_drain_in_progress(ranks))
+        !process_grid_success_drain_in_progress(ranks)) {
       begin_adopted_process_grid_child_cleanup(child, SIGTERM, signaled_groups);
+    }
   }
 }
 
@@ -621,18 +680,22 @@ void escalate_process_grid_cleanup(std::vector<ProcessGridRank> &ranks,
                                    std::vector<AdoptedProcessGridChild> &adopted_children) {
   const auto now = std::chrono::steady_clock::now();
   for (ProcessGridRank &rank : ranks) {
-    if (!rank.cleanup_started || rank.cleanup_escalated || !rank.group_present)
+    if (!rank.cleanup_started || rank.cleanup_escalated || !rank.group_present) {
       continue;
-    if (now - rank.cleanup_started_at < kProcessGridTerminateGrace)
+    }
+    if (now - rank.cleanup_started_at < kProcessGridTerminateGrace) {
       continue;
+    }
     signal_process_grid_rank(rank, SIGKILL);
     rank.cleanup_escalated = true;
   }
   for (AdoptedProcessGridChild &child : adopted_children) {
-    if (!child.cleanup_started || child.cleanup_escalated || !child.running)
+    if (!child.cleanup_started || child.cleanup_escalated || !child.running) {
       continue;
-    if (now - child.cleanup_started_at < kProcessGridTerminateGrace)
+    }
+    if (now - child.cleanup_started_at < kProcessGridTerminateGrace) {
       continue;
+    }
     signal_adopted_process_grid_child(child, SIGKILL);
     child.cleanup_escalated = true;
   }
@@ -654,8 +717,9 @@ bool reap_process_grid_children(std::vector<ProcessGridRank> &ranks,
             std::ranges::find_if(adopted_children, [&](const AdoptedProcessGridChild &child) {
               return child.running && child.pid == done;
             });
-        if (adopted != adopted_children.end())
+        if (adopted != adopted_children.end()) {
           adopted->running = false;
+        }
         continue;
       }
       found->leader_running = false;
@@ -669,26 +733,32 @@ bool reap_process_grid_children(std::vector<ProcessGridRank> &ranks,
       }
       continue;
     }
-    if (done == 0)
+    if (done == 0) {
       return start_shutdown;
-    if (errno == EINTR)
+    }
+    if (errno == EINTR) {
       continue;
+    }
     if (errno == ECHILD) {
       if (std::ranges::any_of(ranks, &ProcessGridRank::leader_running)) {
         std::cerr << "rocjitsu: lost process-grid child status while ranks were still tracked\n";
-        if (exit_code == 0)
+        if (exit_code == 0) {
           exit_code = 1;
-        for (ProcessGridRank &rank : ranks)
+        }
+        for (ProcessGridRank &rank : ranks) {
           rank.leader_running = false;
+        }
         return true;
       }
-      for (AdoptedProcessGridChild &child : adopted_children)
+      for (AdoptedProcessGridChild &child : adopted_children) {
         child.running = false;
+      }
       return start_shutdown;
     }
     std::cerr << std::format("rocjitsu: waitpid failed: {}\n", strerror(errno));
-    if (exit_code == 0)
+    if (exit_code == 0) {
       exit_code = 1;
+    }
     return true;
   }
 }
@@ -703,8 +773,9 @@ int wait_for_process_grid(std::vector<ProcessGridRank> ranks, const sigset_t &co
   std::optional<std::chrono::steady_clock::time_point> termination_started_at;
   std::vector<AdoptedProcessGridChild> adopted_children;
   auto begin_termination = [&](int signal) {
-    if (terminating)
+    if (terminating) {
       return;
+    }
     const auto started_at = std::chrono::steady_clock::now();
     termination_signal = signal;
     termination_started_at = started_at;
@@ -713,14 +784,16 @@ int wait_for_process_grid(std::vector<ProcessGridRank> ranks, const sigset_t &co
     refresh_process_grid_groups(ranks);
   };
   if (initial_shutdown_signal != 0) {
-    if (initial_shutdown_is_cancellation)
+    if (initial_shutdown_is_cancellation) {
       handled_signal = initial_shutdown_signal;
+    }
     begin_termination(initial_shutdown_signal);
   }
 
   for (;;) {
-    if (reap_process_grid_children(ranks, adopted_children, exit_code))
+    if (reap_process_grid_children(ranks, adopted_children, exit_code)) {
       begin_termination(SIGTERM);
+    }
 
     start_finished_rank_cleanup(ranks, signaled_groups);
     adopt_process_grid_children(ranks, adopted_children);
@@ -730,8 +803,9 @@ int wait_for_process_grid(std::vector<ProcessGridRank> ranks, const sigset_t &co
     refresh_process_grid_groups(ranks);
     escalate_process_grid_cleanup(ranks, adopted_children);
     refresh_process_grid_groups(ranks);
-    if (!process_grid_has_live_work(ranks, adopted_children))
+    if (!process_grid_has_live_work(ranks, adopted_children)) {
       break;
+    }
 
     const int timeout_ms = process_grid_cleanup_in_progress(ranks, adopted_children) ||
                                    process_grid_success_drain_in_progress(ranks)
@@ -748,14 +822,16 @@ int wait_for_process_grid(std::vector<ProcessGridRank> ranks, const sigset_t &co
       continue;
     }
     if (signal == SIGINT || signal == SIGTERM) {
-      if (exit_code == 0)
+      if (exit_code == 0) {
         exit_code = 128 + signal;
+      }
       handled_signal = signal;
       begin_termination(signal);
     } else if (signal < 0 && errno != EAGAIN && errno != EINTR) {
       std::cerr << std::format("rocjitsu: sigtimedwait failed: {}\n", strerror(errno));
-      if (exit_code == 0)
+      if (exit_code == 0) {
         exit_code = 1;
+      }
       begin_termination(SIGTERM);
     }
   }
@@ -764,8 +840,9 @@ int wait_for_process_grid(std::vector<ProcessGridRank> ranks, const sigset_t &co
 }
 
 bool configure_process_grid_stdin(bool inherit_stdin) {
-  if (inherit_stdin)
+  if (inherit_stdin) {
     return true;
+  }
 
   const int dev_null = open("/dev/null", O_RDONLY | O_CLOEXEC);
   if (dev_null < 0) {
@@ -827,21 +904,24 @@ int run_process_grid_supervisor(char *const app_argv[], LaunchEnvironment &envir
   if (sigprocmask(SIG_BLOCK, &control_signals, &supervisor_previous_signals) != 0) {
     std::cerr << std::format("rocjitsu: failed to block process-grid signals: {}\n",
                              strerror(errno));
-    if (changed_subreaper)
+    if (changed_subreaper) {
       prctl(PR_SET_CHILD_SUBREAPER, 0);
+    }
     return 1;
   }
 
   auto restore_launcher_state = [&]() {
     sigprocmask(SIG_SETMASK, &supervisor_previous_signals, nullptr);
-    if (changed_subreaper)
+    if (changed_subreaper) {
       prctl(PR_SET_CHILD_SUBREAPER, 0);
+    }
   };
   int handled_signal = 0;
   auto finish_supervisor = [&](int exit_code) {
     restore_launcher_state();
-    if (handled_signal != 0)
+    if (handled_signal != 0) {
       reraise_process_grid_signal(handled_signal);
+    }
     return exit_code;
   };
 
@@ -869,15 +949,17 @@ int run_process_grid_supervisor(char *const app_argv[], LaunchEnvironment &envir
                                    strerror(errno));
           _exit(127);
         }
-        if (getppid() != launcher_pid)
+        if (getppid() != launcher_pid) {
           _exit(128 + SIGTERM);
+        }
         if (setpgid(0, 0) != 0) {
           std::cerr << std::format("rocjitsu: setpgid failed: {}\n", strerror(errno));
           _exit(127);
         }
         sigprocmask(SIG_SETMASK, &rank_signal_mask, nullptr);
-        if (!configure_process_grid_stdin(inherit_stdin))
+        if (!configure_process_grid_stdin(inherit_stdin)) {
           _exit(127);
+        }
         rocjitsu::launcher::execvp_with_environment(app_argv[0], app_argv, environment);
         std::cerr << std::format("rocjitsu: execvp failed: {}\n", strerror(errno));
         _exit(127);
@@ -968,15 +1050,17 @@ int launch_process_grid(char *const app_argv[], LaunchEnvironment &environment,
   if (sigprocmask(SIG_BLOCK, &control_signals, &previous_signals) != 0) {
     std::cerr << std::format("rocjitsu: failed to block process-grid signals: {}\n",
                              strerror(errno));
-    if (reset_sigchld)
+    if (reset_sigchld) {
       sigaction(SIGCHLD, &previous_sigchld, nullptr);
+    }
     return 1;
   }
 
   auto restore_launcher_state = [&]() {
     sigprocmask(SIG_SETMASK, &previous_signals, nullptr);
-    if (reset_sigchld)
+    if (reset_sigchld) {
       sigaction(SIGCHLD, &previous_sigchld, nullptr);
+    }
   };
 
   const pid_t launcher_pid = getpid();
@@ -998,8 +1082,9 @@ int launch_process_grid(char *const app_argv[], LaunchEnvironment &environment,
       std::cerr << std::format("rocjitsu: prctl(PR_SET_PDEATHSIG) failed: {}\n", strerror(errno));
       _exit(127);
     }
-    if (getppid() != launcher_pid)
+    if (getppid() != launcher_pid) {
       _exit(128 + SIGTERM);
+    }
     const int exit_code = run_process_grid_supervisor(app_argv, environment, grid, head_port,
                                                       previous_signals, previous_sigchld);
     _exit(exit_code);
@@ -1021,25 +1106,29 @@ int launch_process_grid(char *const app_argv[], LaunchEnvironment &environment,
     int status = 0;
     const pid_t done = waitpid(supervisor, &status, WNOHANG);
     if (done == supervisor) {
-      if (WIFSIGNALED(status))
+      if (WIFSIGNALED(status)) {
         reraise_signal = WTERMSIG(status);
+      }
       exit_code = child_status_to_exit_code(status);
       break;
     }
     if (done < 0) {
-      if (errno == EINTR)
+      if (errno == EINTR) {
         continue;
+      }
       std::cerr << std::format("rocjitsu: waitpid failed: {}\n", strerror(errno));
       break;
     }
 
     const timespec timeout{.tv_sec = 0, .tv_nsec = kProcessGridCleanupPollTimeoutMs * 1'000'000L};
     const int signal = sigtimedwait(&control_signals, nullptr, &timeout);
-    if (signal == SIGCHLD)
+    if (signal == SIGCHLD) {
       continue;
+    }
     if (signal == SIGINT || signal == SIGTERM || signal == SIGUSR1 || signal == SIGUSR2) {
-      if ((signal == SIGINT || signal == SIGTERM) && forwarded_shutdown_signal == 0)
+      if ((signal == SIGINT || signal == SIGTERM) && forwarded_shutdown_signal == 0) {
         forwarded_shutdown_signal = signal;
+      }
       if (kill(supervisor, signal) != 0 && errno != ESRCH) {
         std::cerr << std::format("rocjitsu: failed to signal process-grid supervisor: {}\n",
                                  strerror(errno));
@@ -1055,10 +1144,12 @@ int launch_process_grid(char *const app_argv[], LaunchEnvironment &environment,
 
   restore_launcher_state();
   if (reraise_signal == 0 && forwarded_shutdown_signal != 0 &&
-      exit_code == 128 + forwarded_shutdown_signal)
+      exit_code == 128 + forwarded_shutdown_signal) {
     reraise_signal = forwarded_shutdown_signal;
-  if (reraise_signal != 0)
+  }
+  if (reraise_signal != 0) {
     reraise_process_grid_signal(reraise_signal);
+  }
   return exit_code;
 }
 

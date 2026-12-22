@@ -90,8 +90,9 @@ void expand_dual_group(const SiteGroup &group, const SiteFacts &site, bool coale
     bool out_of_bounds = false;
     for (unsigned ordinal = 0; ordinal < count; ++ordinal) {
       const uint64_t start = uint64_t{base.offset} + recipe.byte_offset(ordinal, site.width);
-      if (!cells.selects(start))
+      if (!cells.selects(start)) {
         continue;
+      }
       if (start > extent || site.width > extent - start) {
         out_of_bounds = true;
         continue;
@@ -103,14 +104,16 @@ void expand_dual_group(const SiteGroup &group, const SiteFacts &site, bool coale
       // bytes through different ordinals. Their validated lane masks are disjoint.
       if (site.access == AccessKind::Write) {
         for (const Observation &other : std::span(observations).subspan(first)) {
-          if (other.participant.offset != start || other.participant.mask == base.mask)
+          if (other.participant.offset != start || other.participant.mask == base.mask) {
             continue;
+          }
           const uint64_t pairs = uint64_t{other.lanes()} * raw.lanes();
           ++result.collision_groups;
           result.collision_lane_pairs += pairs;
-          if (result.collision_examples.size() < examples)
+          if (result.collision_examples.size() < examples) {
             result.collision_examples.push_back({LdsRaceFindingKind::InstructionCollision,
                                                  other.participant, access.participant, pairs});
+          }
         }
       }
       observations.push_back(access);
@@ -127,8 +130,9 @@ void read_publication_outcome(const Manifest &facts, std::span<const uint8_t> ro
                               uint32_t final_sequence, uint32_t wave, uint32_t workgroup,
                               std::span<const Observation> observations,
                               LdsRaceExecutionResult &result) {
-  if (!facts.publication)
+  if (!facts.publication) {
     return;
+  }
   const std::span<const uint8_t> record = row.last(kPublicationBytes);
   if (all_zero(record)) {
     issue(result, wave, UINT32_MAX, "missing_publication_outcome", workgroup, false);
@@ -210,8 +214,9 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
     // completion may advance counters or occupy a slot in this workgroup.
     if (tensor_status || loss || final || final_phase || sync_loss || address_loss || exhausted ||
         !all_zero(row.subspan(kRowHeaderBytes, row.size() - kRowHeaderBytes -
-                                                   (facts.publication ? kPublicationBytes : 0))))
+                                                   (facts.publication ? kPublicationBytes : 0)))) {
       issue(result, wave, UINT32_MAX, "unexpected_unselected_workgroup_evidence", workgroup);
+    }
     read_publication_outcome(facts, row, final, wave, workgroup, {}, result);
     return;
   }
@@ -219,10 +224,12 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
     result.tensor_element_sampling = true;
     result.coverage_complete = false;
   }
-  if (tensor_status & wire::kTensorUnsupportedLayout)
+  if (tensor_status & wire::kTensorUnsupportedLayout) {
     issue(result, wave, UINT32_MAX, "tensor_unsupported_descriptor_layout", workgroup, false);
-  if (tensor_status & wire::kTensorOutOfBounds)
+  }
+  if (tensor_status & wire::kTensorOutOfBounds) {
     issue(result, wave, UINT32_MAX, "tensor_lds_extent_out_of_bounds", workgroup, false);
+  }
   WaveEvidence &evidence = completions[row_index];
   evidence.final_phase = final_phase;
   // Without counter exhaustion a loop must finish a whole barrier cycle and
@@ -327,8 +334,9 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
       // loop only a committed identity can assign the damage to one occurrence.
       SiteGroup &group = groups[{site.id, repeated ? sequence : 0}];
       group.occupied_slots |= uint64_t{1} << address_group;
-      if (repeated && !identified)
+      if (repeated && !identified) {
         sites_with_unattributed_records.insert(site.id);
+      }
       const bool valid_width = tensor ? (tensor_status & wire::kTensorSampled) &&
                                             (width == 1 || width == 2 || width == 4 || width == 8)
                                       : width == site.width;
@@ -356,8 +364,9 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
       }
       if (transpose) {
         const uint64_t anchor_exec = *wire::read_u64(record, wire::kRecordAnchorExec);
-        if (group.transpose_exec && *group.transpose_exec != anchor_exec)
+        if (group.transpose_exec && *group.transpose_exec != anchor_exec) {
           group.ambiguous = true;
+        }
         group.transpose_exec = anchor_exec;
         const uint64_t requests = sampled_transpose
                                       ? *wire::read_u64(record, wire::kRecordSelectedRequestMask)
@@ -495,9 +504,10 @@ void read_wave(const Manifest &facts, const CapturedExecution &execution,
           observations.back().uniform_store = true;
           continue;
         }
-        if (group.records.size() > 1)
+        if (group.records.size() > 1) {
           issue(result, wave, site.first, "observed_addresses_contradict_uniform_store_proof",
                 workgroup);
+        }
       }
       observations.insert(observations.end(), group.records.begin(), group.records.end());
     }
@@ -546,13 +556,16 @@ bool close_publication_modifiers(const Manifest &facts, const CapturedExecution 
   const PublicationFacts &pub = *facts.publication;
   if (!result.publication_outcomes_usable || !result.publication_isolated ||
       result.publication_outcomes.size() != 2 || result.publication_outcomes[0].wave != 0 ||
-      result.publication_outcomes[1].wave != 1)
+      result.publication_outcomes[1].wave != 1) {
     return false;
-  if (pub.possible_stores.empty())
+  }
+  if (pub.possible_stores.empty()) {
     return true;
+  }
   const std::optional<uint64_t> base = wire::read_u64(execution.arguments, pub.store_base_argument);
-  if (!pub.store_extent || !base || !*base || *base > UINT64_MAX - pub.store_extent)
+  if (!pub.store_extent || !base || !*base || *base > UINT64_MAX - pub.store_extent) {
     return false;
+  }
   return std::ranges::all_of(result.publication_outcomes, [&](const PublicationOutcome &rmw) {
     return rmw.address >= *base + pub.store_extent ||
            (rmw.address < *base && *base - rmw.address >= 4);
@@ -727,8 +740,9 @@ bool compare(const std::vector<const Observation *> &first,
         result.cross_wave_lane_pairs += left_group.lanes * right_group.lanes;
         break;
       case LdsRaceOrdering::Unresolved:
-        if (facts.publication && left.interval_complete && right.interval_complete)
+        if (facts.publication && left.interval_complete && right.interval_complete) {
           publication_gap = true;
+        }
         result.ordering_unresolved_pairs += pairs;
         result.coverage_complete = false;
         result.ordering_uncertain = true;
@@ -783,8 +797,9 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
                                    .collision_examples = {},
                                    .ordered_examples = {},
                                    .unresolved_examples = {}};
-  if (facts.publication)
+  if (facts.publication) {
     result.possible_token_stores = facts.publication->possible_stores;
+  }
   if (facts.scope == ScopeKind::ExecutionTrace) {
     issue(result, UINT32_MAX, UINT32_MAX, "LDS analysis requires LDS scope");
     return result;
@@ -794,10 +809,11 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
   if (layout.succeeded()) {
     result.lds_extent_bytes = layout.value().group_bytes;
     result.addressable_cells = result.lds_extent_bytes / 4 + (result.lds_extent_bytes % 4 != 0);
-    if (facts.cell_selection.offset < result.addressable_cells)
+    if (facts.cell_selection.offset < result.addressable_cells) {
       result.selected_addressable_cells =
           1 + (result.addressable_cells - 1 - facts.cell_selection.offset) /
                   facts.cell_selection.stride;
+    }
   }
   const std::span<const uint8_t> report = std::span(execution.report);
   if (layout.failed() || report.size() != layout.value().report_bytes ||
@@ -813,13 +829,16 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
   }
   std::vector<Observation> observations;
   std::vector<WaveEvidence> completions(layout.value().wave_count);
-  for (uint32_t x = 0; x < layout.value().workgroup_count; ++x)
-    if (facts.workgroup_selection.selects(execution.serial, x))
+  for (uint32_t x = 0; x < layout.value().workgroup_count; ++x) {
+    if (facts.workgroup_selection.selects(execution.serial, x)) {
       result.selected_workgroups.push_back(x);
+    }
+  }
   result.coverage_complete = result.selected_workgroups.size() == layout.value().workgroup_count;
-  if (!facts.barriers.empty())
+  if (!facts.barriers.empty()) {
     result.required_barrier_waves =
         result.selected_workgroups.size() * layout.value().waves_per_workgroup;
+  }
   for (uint32_t wave = 0; wave < layout.value().wave_count; ++wave) {
     read_wave(facts, execution, layout.value(), wave, examples, result, observations, completions);
   }
@@ -872,8 +891,9 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
   // LDS identities and certificates are local to each workgroup.
   for (uint32_t workgroup : result.selected_workgroups) {
     const RangeBuckets &ranges = domains[workgroup];
-    if (!ranges.empty())
+    if (!ranges.empty()) {
       result.observed_workgroups.push_back(workgroup);
+    }
     const std::span<const WaveEvidence> domain_completions =
         std::span(completions)
             .subspan(workgroup * layout.value().waves_per_workgroup,
@@ -945,8 +965,9 @@ LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
       active.push_back({range.first + range.second, &bucket});
     }
   }
-  if (publication_gap)
+  if (publication_gap) {
     issue(result, UINT32_MAX, UINT32_MAX, "device_publication_ordering_unresolved", 0, false);
+  }
   return result;
 }
 
