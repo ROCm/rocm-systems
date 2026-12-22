@@ -193,6 +193,22 @@ class OnePartition : public amd::rdc::RdcPartition {
   }
 };
 
+// The group table, with a hook that runs once, in the next rdc_group_gpu_get_info().
+class HookedGroups : public amd::rdc::RdcGroupSettingsImpl {
+ public:
+  using RdcGroupSettingsImpl::RdcGroupSettingsImpl;
+  rdc_status_t rdc_group_gpu_get_info(rdc_gpu_group_t group_id, rdc_group_info_t* info) override {
+    if (on_get_info) {
+      auto hook = std::move(on_get_info);
+      on_get_info = nullptr;
+      hook();
+    }
+    return RdcGroupSettingsImpl::rdc_group_gpu_get_info(group_id, info);
+  }
+
+  std::function<void()> on_get_info;
+};
+
 // The watch table with a real group table and cache, and a telemetry module that supports the
 // job fields and the PCIe replay count.
 class WatchTable : public ::testing::Test {
@@ -280,8 +296,8 @@ class WatchTable : public ::testing::Test {
     return samples;
   }
 
-  std::shared_ptr<amd::rdc::RdcGroupSettingsImpl> groups_ =
-      std::make_shared<amd::rdc::RdcGroupSettingsImpl>(std::make_shared<OnePartition>());
+  std::shared_ptr<HookedGroups> groups_ =
+      std::make_shared<HookedGroups>(std::make_shared<OnePartition>());
   std::shared_ptr<amd::rdc::RdcCacheManagerImpl> cache_ =
       std::make_shared<amd::rdc::RdcCacheManagerImpl>();
   std::shared_ptr<TelemetryOnly> modules_ = std::make_shared<TelemetryOnly>();
@@ -404,6 +420,26 @@ TEST_F(WatchTable, AJobWhoseGroupGoesWhileItStartsDropsItsListeners) {
                                                    RdcFieldKey(1, RDC_EVNT_NOTIF_PROCESS_END)};
   EXPECT_EQ(events_->removed, process_events);
   // The job still stops, and its stop does not remove them again.
+  EXPECT_EQ(watch_table_.rdc_job_stop_stats(job, gauges_), RDC_ST_OK);
+  EXPECT_EQ(events_->removed, process_events);
+}
+
+// The other order: the clean-up runs after the job recorded its listeners and before the job checks
+// its group. The clean-up removes them, and the job's own release finds them gone.
+TEST_F(WatchTable, AJobWhoseGroupGoesAfterItRecordsItsListenersRemovesThemOnce) {
+  const rdc_gpu_group_t gone = group("gone", {1});
+  // The first group lookup after the listeners are added is the job's check of its group.
+  events_->on_add = [this, gone] {
+    groups_->on_get_info = [this, gone] {
+      ASSERT_EQ(groups_->rdc_group_gpu_destroy(gone), RDC_ST_OK);
+      update_all();
+    };
+  };
+  char job[64] = "job";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(gone, job, 1, gauges_), RDC_ST_OK);
+  const std::vector<RdcFieldKey> process_events = {RdcFieldKey(1, RDC_EVNT_NOTIF_PROCESS_START),
+                                                   RdcFieldKey(1, RDC_EVNT_NOTIF_PROCESS_END)};
+  EXPECT_EQ(events_->removed, process_events);
   EXPECT_EQ(watch_table_.rdc_job_stop_stats(job, gauges_), RDC_ST_OK);
   EXPECT_EQ(events_->removed, process_events);
 }
