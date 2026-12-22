@@ -172,8 +172,7 @@ apply_ordinary_weaken_order(const FaultMutationContext &context,
   if (!site.cache_boundary_exclusive) {
     return reject_fault_mutation(
         error, FaultMutationErrorCode::UnsupportedForm,
-        "selected acquire cache boundary is reachable without executing the selected load",
-        site.offset);
+        "selected acquire has a shared, bypassable or redundant cache boundary", site.offset);
   }
   if (validate_ordinary_acquire_proof(record, context.image(), error).failed()) {
     return Result::failure();

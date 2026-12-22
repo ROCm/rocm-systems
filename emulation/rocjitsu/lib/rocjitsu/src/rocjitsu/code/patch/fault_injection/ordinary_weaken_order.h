@@ -28,16 +28,11 @@ struct OrdinaryWeakenOrderResult {
 /// @details Acquire query support alone does not imply mutation support.
 [[nodiscard]] std::vector<OrdinaryWeakenOrderCapability> ordinary_weaken_order_capabilities();
 
-/// @brief Discover acquire-qualified GLOBAL loads admitted by the ordinary
-///        ordering-weakening recipe (`011`), in pristine source order.
-/// @details Reuses shared acquire discovery (`discover_ordinary_acquires`) and
-/// filters to sites admitted by `011`'s target/wave/profile and exclusive
-/// cache-boundary checks before forming zero-based qualified ordinals, so
-/// rejected acquire sites do not consume `011` ordinals or mask subsequent
-/// qualified candidates. Admission reflects FI-level `011` qualification only
-/// and does not run BI replacement preflight (such as interior-reference,
-/// branch-range, or transaction checks), which runs atomically during
-/// `apply_ordinary_weaken_order()`.
+/// @brief Discover GLOBAL loads eligible for OrdinaryWeakenOrder in pristine source order.
+/// @details Filters `discover_ordinary_acquires` by profile and cache boundary
+/// exclusivity before assigning zero-based ordinals. A shared or redundant
+/// invalidate disqualifies the load even when its address can be mutated.
+/// `apply_ordinary_weaken_order()` performs replacement preflight for the whole batch.
 [[nodiscard]] FailureOr<OrdinaryAcquireInventory>
 discover_ordinary_weaken_order(const FaultMutationContext &context, std::string_view entry,
                                FaultMutationError &error);

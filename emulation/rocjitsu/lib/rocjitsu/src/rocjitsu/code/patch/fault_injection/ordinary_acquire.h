@@ -55,6 +55,9 @@ struct OrdinaryAcquireSite {
   uint64_t container_entry = 0;
   uint64_t container_size = 0;
   std::string container_name;
+  // Order weakening requires a single load and a single covering boundary.
+  // Check for bypass entries, earlier scoped loads sharing the boundary and
+  // another covering invalidate before the next read on the straight-line path.
   bool cache_boundary_exclusive = false;
   std::vector<OrdinaryAcquireMember> cache_members;
   std::vector<OrdinaryAcquireMember> wait_members;

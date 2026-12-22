@@ -11,6 +11,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdint>
 #include <fcntl.h>
 #include <filesystem>
@@ -107,7 +108,8 @@ protected:
 
 TEST_F(FaultOrdinaryOrderCliTest, HelpAndCapabilitiesExposeOrdinaryWeakenOrder) {
   ASSERT_EQ(run({"--help"}), 0) << stderr_;
-  EXPECT_NE(stdout_.find("OrdinaryWeakenOrder"), std::string::npos);
+  EXPECT_NE(stdout_.find("eligible for OrdinaryWeakenOrder"), std::string::npos);
+  EXPECT_EQ(stdout_.find("011"), std::string::npos);
 
   ASSERT_EQ(run({"--capabilities"}), 0) << stderr_;
   for (const std::string_view expected : {
@@ -221,6 +223,8 @@ TEST_F(FaultOrdinaryOrderCliTest, RejectsInvalidFlagsInvalidExactAndExistingOutp
       run({"--input", input_.string(), "--kernel", "test_kernel", "--kind", "OrdinaryWeakenOrder",
            "--exact", "16", "--ordinal", "0", "--output", output_.string()}),
       0);
+  EXPECT_NE(stderr_.find("eligible for OrdinaryWeakenOrder"), std::string::npos) << stderr_;
+  EXPECT_EQ(stderr_.find("011"), std::string::npos);
   EXPECT_FALSE(std::filesystem::exists(output_));
 
   // Existing output file is refused without modifying it.
@@ -250,6 +254,44 @@ TEST_F(FaultOrdinaryOrderCliTest, RejectsInvalidFlagsInvalidExactAndExistingOutp
                  "OrdinaryWeakenOrder", "--target", "gfx1201", "--output", output_.string()}),
             0);
   EXPECT_FALSE(std::filesystem::exists(output_));
+}
+
+TEST_F(FaultOrdinaryOrderCliTest, RedundantAndSharedInvalidatesAllowOnlyAddressMutation) {
+  const test::OrdinaryTargetCase &fixture = test::kOrdinaryTargetCases[3]; // gfx1201 wave64
+  // Load 0 has two covering invalidates at 16 and 32, separated by a wait.
+  std::vector<uint32_t> words = test::ordinary_acquire_words(fixture.arch);
+  words.push_back(test::kOrdinaryWaitLoadZero);
+  words.insert(words.end(), test::kOrdinaryAcquireCache.begin(), test::kOrdinaryAcquireCache.end());
+  // Loads 44 and 60 each have a completion wait but share the invalidate at 76.
+  const std::array<uint32_t, 3> first_flag = test::ordinary_load_words(2, 4);
+  words.insert(words.end(), first_flag.begin(), first_flag.end());
+  words.push_back(test::kOrdinaryWaitLoadZero);
+  const std::vector<uint32_t> second_flag = test::ordinary_acquire_words(fixture.arch, 2, 8);
+  words.insert(words.end(), second_flag.begin(), second_flag.end());
+  write(input_, test::make_ordinary_words_elf(fixture, std::move(words)));
+
+  ASSERT_EQ(run({"--input", input_.string(), "--kernel", "test_kernel", "--kind",
+                 "OrdinaryWrongAddress", "--list"}),
+            0)
+      << stderr_;
+  EXPECT_NE(stdout_.find("ordinal=0 exact=0 "), std::string::npos) << stdout_;
+  EXPECT_NE(stdout_.find("ordinal=1 exact=60 "), std::string::npos) << stdout_;
+  ASSERT_EQ(run({"--input", input_.string(), "--kernel", "test_kernel", "--kind",
+                 "OrdinaryWeakenOrder", "--list"}),
+            0)
+      << stderr_;
+  EXPECT_TRUE(stdout_.empty()) << stdout_;
+  for (const std::string offset : {"0", "60"}) {
+    SCOPED_TRACE(offset);
+    const std::filesystem::path output = root_ / ("mutant-" + offset + ".hsaco");
+    EXPECT_EQ(run({"--input", input_.string(), "--kernel", "test_kernel", "--kind",
+                   "OrdinaryWeakenOrder", "--exact", offset, "--output", output.string()}),
+              2);
+    EXPECT_NE(stderr_.find("code=InvalidParameters offset=" + offset + " "), std::string::npos)
+        << stderr_;
+    EXPECT_TRUE(stdout_.empty()) << stdout_;
+    EXPECT_FALSE(std::filesystem::exists(output));
+  }
 }
 
 TEST_F(FaultOrdinaryOrderCliTest, MixedRejectedAndQualifiedCandidatesUse011QualifiedOrdinals) {

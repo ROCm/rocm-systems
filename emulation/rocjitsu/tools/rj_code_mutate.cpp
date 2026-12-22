@@ -97,19 +97,18 @@ constexpr std::string_view kMutationHelp =
     "Modern profiles use signed24; legacy profiles use signed13.\n"
     "Only the load offset changes; cache/wait/bookkeeping, data and scope remain.\n"
     "CDNA5 scale_offset is preserved; the immediate and delta remain byte offsets.\n"
-    "OrdinaryWeakenOrder lists only 011-admitted acquire-qualified GLOBAL 32-bit loads\n"
-    "whose proven cache-invalidation boundary is exclusive to the selected load, and\n"
-    "replaces only those cache-invalidation member(s) with s_nop 0 via checked\n"
-    "instruction replacement. For RDNA3 paired acquire (buffer_gl1_inv + buffer_gl0_inv),\n"
-    "both cache members are replaced atomically as one logical mutation.\n"
-    "The acquire load, wait member(s), and unrelated cache/wait operations remain\n"
-    "unchanged; ReplaceWithInst trampolines may grow .text, adjust ELF layout, and\n"
-    "update descriptor relative entry offsets while preserving resolved kernel entries\n"
-    "and all other descriptor fields. --exact selects a 011-admitted load offset;\n"
-    "--ordinal counts 011-admitted loads only (rejected candidates do not consume ordinals);\n"
-    "--address-vgpr and --address-delta are rejected. Listed order_supported=1 reflects\n"
-    "FI 011 profile and exclusive-boundary admission without BI replacement preflight,\n"
-    "which runs atomically on apply.\n"
+    "GLOBAL 32-bit acquire loads are eligible for OrdinaryWeakenOrder only when\n"
+    "their cache boundary is exclusive to that load. The tool also excludes\n"
+    "loads with a redundant covering invalidate before the next payload read.\n"
+    "The recipe replaces each selected invalidate with s_nop 0,\n"
+    "preserving the load, waits and unrelated cache operations. On RDNA3 it\n"
+    "replaces buffer_gl1_inv and buffer_gl0_inv together as one logical mutation.\n"
+    "ReplaceWithInst trampolines may grow .text, adjust ELF layout and update\n"
+    "descriptor-relative entry offsets while preserving resolved kernel entries\n"
+    "and all other descriptor fields. --exact selects a listed load offset.\n"
+    "--ordinal counts only listed loads. --address-vgpr and --address-delta are\n"
+    "rejected. The listing reports order_supported=1 for eligible loads. The\n"
+    "tool checks all replacements together when applying the mutation.\n"
     "Output must be new; existing files, aliases and in-place mutation are refused.\n"
     "Host transformation only; no GPU execution or detector qualification.\n";
 
@@ -697,7 +696,8 @@ int run(int argc, char **argv) {
       if (found == sites.end()) {
         return reject({.code = FaultMutationErrorCode::InvalidParameters,
                        .offset = *exact,
-                       .message = "no 011-qualified acquire load at the requested offset"},
+                       .message = "no acquire load eligible for OrdinaryWeakenOrder "
+                                  "at the requested offset"},
                       "selection", exact);
       }
       selector.ordinal = static_cast<size_t>(found - sites.begin());

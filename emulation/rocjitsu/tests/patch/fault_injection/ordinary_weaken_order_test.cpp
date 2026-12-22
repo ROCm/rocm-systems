@@ -299,6 +299,118 @@ TEST(FaultOrdinaryWeakenOrder, RejectsSharedFallthroughBoundaryWhileKeepingOrdin
   }
 }
 
+void expect_address_only(const test::OrdinaryTargetCase &fixture, std::vector<uint32_t> words,
+                         uint64_t load_offset) {
+  SCOPED_TRACE(fixture.name);
+  const FaultMutationContext context(test::make_ordinary_words_elf(fixture, std::move(words)));
+  FaultMutationError error;
+  const FailureOr<OrdinaryAcquireInventory> shared =
+      discover_ordinary_acquires(context, "test_kernel", error);
+  ASSERT_TRUE(shared.succeeded()) << error.message;
+  ASSERT_EQ(shared.value().sites().size(), 1u);
+  const FailureOr<OrdinaryAcquireSelection> selected =
+      select_ordinary_acquire(shared.value(), {}, error);
+  ASSERT_TRUE(selected.succeeded()) << error.message;
+  ASSERT_EQ(selected.value().site().offset, load_offset);
+  EXPECT_FALSE(selected.value().site().cache_boundary_exclusive);
+  EXPECT_TRUE(apply_ordinary_wrong_address(context, selected.value(), 4, error).succeeded())
+      << error.message;
+
+  const FailureOr<OrdinaryAcquireInventory> order =
+      discover_ordinary_weaken_order(context, "test_kernel", error);
+  ASSERT_TRUE(order.succeeded()) << error.message;
+  EXPECT_TRUE(order.value().sites().empty());
+  // A handle from shared discovery must go through the same eligibility check.
+  EXPECT_TRUE(apply_ordinary_weaken_order(context, selected.value(), error).failed());
+  EXPECT_EQ(error.code, FaultMutationErrorCode::UnsupportedForm);
+}
+
+TEST(FaultOrdinaryWeakenOrder, RejectsCoveringInvalidateBeforePayloadRead) {
+  for (const test::OrdinaryTargetCase &fixture : test::kOrdinaryTargetCases) {
+    expect_address_only(fixture, test::ordinary_acquire_words(fixture.arch, 2, 0, false, true), 0);
+
+    std::vector<uint32_t> words = test::ordinary_acquire_words(fixture.arch);
+    words.push_back(test::kOrdinaryWaitLoadZero);
+    // A wider invalidate also covers the load. CDNA5 only needs SE scope.
+    const std::array<uint32_t, 3> cache =
+        test::ordinary_cache_words(fixture.arch == IsaFamily::Cdna5 ? 1 : 3);
+    words.insert(words.end(), cache.begin(), cache.end());
+    test::append_ordinary_invalidate_wait(words, fixture.arch);
+    const std::array<uint32_t, 3> payload = test::ordinary_load_words(0, 8);
+    words.insert(words.end(), payload.begin(), payload.end());
+    expect_address_only(fixture, std::move(words), 0);
+  }
+  for (const test::OrdinaryTargetCase &fixture : test::kCdna34OrdinaryCases) {
+    std::vector<uint32_t> words = test::cdna34_ordinary_words();
+    // A seq_cst fence can put BUFFER_WBL2 SC1 and a wait between the invalidates.
+    words.insert(words.end(), {0xe0a08000u, 0, test::kCdna34OrdinaryWait});
+    words.insert(words.end(), test::kCdna34OrdinaryCache.begin(), test::kCdna34OrdinaryCache.end());
+    const std::array<uint32_t, 2> payload = test::cdna34_ordinary_load(8);
+    words.insert(words.end(), payload.begin(), payload.end());
+    expect_address_only(fixture, std::move(words), 0);
+  }
+  for (const test::OrdinaryTargetCase &fixture : test::kRdna3OrdinaryCases) {
+    std::vector<uint32_t> words = test::rdna3_ordinary_words();
+    words.insert(words.end(), {test::kRdna3OrdinaryCache[0], 0, test::kRdna3OrdinaryWait,
+                               test::kRdna3OrdinaryCache[2], 0});
+    expect_address_only(fixture, std::move(words), 0);
+  }
+}
+
+TEST(FaultOrdinaryWeakenOrder, RejectsTwoScopedLoadsSharingOneInvalidate) {
+  for (const test::OrdinaryTargetCase &fixture : test::kCdna34OrdinaryCases) {
+    std::vector<uint32_t> words = test::cdna34_ordinary_words();
+    const std::array<uint32_t, 2> first = test::cdna34_ordinary_load(0);
+    words.insert(words.begin(), first.begin(), first.end());
+    expect_address_only(fixture, std::move(words), 8);
+  }
+  for (const test::OrdinaryTargetCase &fixture : test::kRdna3OrdinaryCases) {
+    std::vector<uint32_t> words = test::rdna3_ordinary_words();
+    const std::array<uint32_t, 2> first = test::rdna3_ordinary_load(0);
+    words.insert(words.begin(), first.begin(), first.end());
+    expect_address_only(fixture, std::move(words), 8);
+  }
+  for (const test::OrdinaryTargetCase &fixture : test::kOrdinaryTargetCases) {
+    const std::array<uint32_t, 3> first = test::ordinary_load_words();
+    std::vector<uint32_t> words(first.begin(), first.end());
+    words.push_back(test::kOrdinaryWaitLoadZero);
+    words.push_back(test::kOrdinaryDelay);
+    // The first load has completed and supplies v7 to the second address.
+    std::vector<uint32_t> second = test::ordinary_acquire_words(fixture.arch, 2, 4);
+    second[2] = (4u << 8) | 7u;
+    words.insert(words.end(), second.begin(), second.end());
+    expect_address_only(fixture, std::move(words), 20);
+  }
+}
+
+TEST(FaultOrdinaryWeakenOrder, NarrowerInvalidateAndUnscopedLoadRemainIndependent) {
+  const test::OrdinaryTargetCase &fixture = test::kOrdinaryTargetCases[3];
+  const std::array<uint32_t, 3> unscoped = test::ordinary_load_words(0);
+  std::vector<uint32_t> words(unscoped.begin(), unscoped.end());
+  const std::vector<uint32_t> acquire = test::ordinary_acquire_words(fixture.arch, 3, 4);
+  words.insert(words.end(), acquire.begin(), acquire.end());
+  // On RDNA4 a device invalidate cannot replace the system invalidate.
+  words.insert(words.end(), test::kOrdinaryAcquireCache.begin(), test::kOrdinaryAcquireCache.end());
+  const FaultMutationContext context(test::make_ordinary_words_elf(fixture, std::move(words)));
+  FaultMutationError error;
+  const FailureOr<OrdinaryAcquireInventory> order =
+      discover_ordinary_weaken_order(context, "test_kernel", error);
+  ASSERT_TRUE(order.succeeded()) << error.message;
+  ASSERT_EQ(order.value().sites().size(), 1u);
+  const FailureOr<OrdinaryAcquireSelection> selected =
+      select_ordinary_acquire(order.value(), {}, error);
+  ASSERT_TRUE(selected.succeeded()) << error.message;
+  const FailureOr<OrdinaryWeakenOrderResult> mutant =
+      apply_ordinary_weaken_order(context, selected.value(), error);
+  ASSERT_TRUE(mutant.succeeded()) << error.message;
+  const IndependentOrdinaryOrderOracle expected = {
+      .load = {.offset = 12, .size = 12, .form = "global_load_b32"},
+      .preserved_waits = {{.offset = 24, .size = 4, .form = "s_wait_loadcnt"}},
+      .replaced_extents = {{.offset = 28, .size = 12}},
+  };
+  EXPECT_TRUE(matches_ordinary_order_oracle(context, expected, fixture.arch, mutant.value().image));
+}
+
 TEST(FaultOrdinaryWeakenOrder, PreservesPollingLoopDelayAndUnrelatedCache) {
   for (const test::OrdinaryTargetCase &fixture :
        {test::kOrdinaryTargetCases[0], test::kOrdinaryTargetCases[3]}) {
@@ -350,9 +462,16 @@ TEST(FaultOrdinaryWeakenOrder, PreservesPollingLoopDelayAndUnrelatedCache) {
           matches_ordinary_order_oracle(context, expected, fixture.arch, mutant.value().image));
     }
 
-    // 3. Trailing unrelated second global_inv is preserved: only [16..28) becomes NOPs.
+    // 3. A later invalidate after the payload read cannot order that read.
     {
-      const FaultMutationContext context(test::make_ordinary_elf(fixture, 2, 0, false, true));
+      std::vector<uint32_t> words = test::ordinary_acquire_words(fixture.arch);
+      const std::array<uint32_t, 3> payload = test::ordinary_load_words(0, 8);
+      words.insert(words.end(), payload.begin(), payload.end());
+      words.push_back(test::kOrdinaryWaitLoadZero);
+      words.insert(words.end(), test::kOrdinaryAcquireCache.begin(),
+                   test::kOrdinaryAcquireCache.end());
+      test::append_ordinary_invalidate_wait(words, fixture.arch);
+      const FaultMutationContext context(test::make_ordinary_words_elf(fixture, std::move(words)));
       FaultMutationError error;
       const FailureOr<OrdinaryAcquireInventory> found =
           discover_ordinary_acquires(context, "test_kernel", error);
@@ -386,6 +505,8 @@ TEST(FaultOrdinaryWeakenOrder, PreservesPollingLoopDelayAndUnrelatedCache) {
     ASSERT_TRUE(found.succeeded()) << error.message;
     ASSERT_EQ(found.value().sites().size(), 2u);
     EXPECT_EQ(found.value().sites()[1].offset, second_offset);
+    EXPECT_TRUE(found.value().sites()[0].cache_boundary_exclusive);
+    EXPECT_TRUE(found.value().sites()[1].cache_boundary_exclusive);
     const FailureOr<OrdinaryAcquireSelection> second_sel =
         select_ordinary_acquire(found.value(), {.exact = std::nullopt, .ordinal = 1}, error);
     ASSERT_TRUE(second_sel.succeeded()) << error.message;
