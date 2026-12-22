@@ -132,6 +132,9 @@ library:
   Unit_hipLibrary_KernelGlobalLookupOrderIndependent:
     <<: *level_default
     tags: [module]
+  Unit_hipLibrary_KernelSurvivesOtherLibraryUnload:
+    <<: *level_default
+    tags: [module]
   Unit_hipLibrary_LoadUnloadCycle:
     <<: *level_default
     tags: [module]

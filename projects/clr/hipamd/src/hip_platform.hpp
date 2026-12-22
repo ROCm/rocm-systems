@@ -11,6 +11,7 @@
 #include "device/device.hpp"
 #include "hip_code_object.hpp"
 
+#include <atomic>
 #include <unordered_set>
 
 namespace hip_impl {
@@ -92,22 +93,35 @@ class PlatformState {
 
   inline bool RegisterLibraryFunction(const hipKernel_t f, const hipLibrary_t l) {
     std::scoped_lock lock(funcHandleLock_);
-    return library_functions_.try_emplace(f, l).second;
+    const bool inserted = library_functions_.try_emplace(f, l).second;
+    if (inserted && library_functions_.size() == 1) {
+      has_library_kernels_.store(true, std::memory_order_release);
+    }
+    return inserted;
   }
 
   inline bool UnregisterLibraryFunction(const hipKernel_t f) {
     std::scoped_lock lock(funcHandleLock_);
-    return library_functions_.erase(f) > 0;
+    const bool removed = library_functions_.erase(f) > 0;
+    if (removed && library_functions_.empty()) {
+      has_library_kernels_.store(false, std::memory_order_release);
+    }
+    return removed;
   }
 
   inline bool GetFunctionLibrary(const hipKernel_t f, hipLibrary_t* lib) {
-    std::scoped_lock lock(funcHandleLock_);
-    auto it = library_functions_.find(f);
-    if (it != library_functions_.end()) {
-      *lib = it->second;
-      return true;
+    if (!has_library_kernels_.load(std::memory_order_acquire)) {
+      return false;
     }
-    return false;
+    std::scoped_lock lock(funcHandleLock_);
+    return GetFunctionLibraryLocked(f, lib);
+  }
+
+  //! Returns whether the handle is valid and sets *library to its owning library, if any.
+  bool LookupFuncHandle(hipKernel_t handle, hipLibrary_t* library) {
+    std::scoped_lock lock(funcHandleLock_);
+    *library = nullptr;
+    return GetFunctionLibraryLocked(handle, library) || funcHandles_.count(handle) != 0;
   }
 
   hip::StatCO& StatCO() { return statCO_; }  //!< Static Code object var
@@ -116,6 +130,16 @@ class PlatformState {
  private:
   PlatformState() : statCO_(*this), log_level_(0), log_size_(0), log_mask_(0) {}
   ~PlatformState() {}
+
+  //! Caller must hold funcHandleLock_.
+  bool GetFunctionLibraryLocked(hipKernel_t kernel, hipLibrary_t* library) const {
+    auto it = library_functions_.find(kernel);
+    if (it == library_functions_.end()) {
+      return false;
+    }
+    *library = it->second;
+    return true;
+  }
 
   //! Remove all the texture references associated with the module
   void RemoveTexRefs(hipModule_t hmod);
@@ -150,6 +174,8 @@ class PlatformState {
   void* dynamicLibraryHandle_{nullptr};  //!< Handle to dynamic library
   //! Library function map: kernel -> library
   std::unordered_map<hipKernel_t, hipLibrary_t> library_functions_;
+  // Updated under funcHandleLock_ so driver launches can skip the lock when the map is empty.
+  std::atomic_bool has_library_kernels_{false};
   size_t log_level_;  //!< Logging level
   size_t log_size_;   //!< Logging buffer size
   size_t log_mask_;   //!< Logging mask

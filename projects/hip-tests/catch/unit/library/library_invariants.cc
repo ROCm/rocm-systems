@@ -172,6 +172,29 @@ HIP_TEST_CASE(Unit_hipLibrary_KernelGlobalLookupOrderIndependent) {
   HIP_CHECK(hipLibraryUnload(lib));
 }
 
+// A kernel must still report its owning library after another library is unloaded.
+HIP_TEST_CASE(Unit_hipLibrary_KernelSurvivesOtherLibraryUnload) {
+  HIP_TEST_DRIVER_INIT();
+  hipLibrary_t lib = nullptr;
+  HIP_CHECK(
+      hipLibraryLoadFromFile(&lib, kCodeFile.c_str(), nullptr, nullptr, 0, nullptr, nullptr, 0));
+  hipKernel_t kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&kernel, lib, "add_kernel"));
+
+  hipLibrary_t other = nullptr;
+  HIP_CHECK(hipLibraryLoadFromFile(&other, "reverse_kernel.code", nullptr, nullptr, 0, nullptr,
+                                   nullptr, 0));
+  hipKernel_t other_kernel = nullptr;
+  HIP_CHECK(hipLibraryGetKernel(&other_kernel, other, "reverse"));
+  HIP_CHECK(hipLibraryUnload(other));
+
+  hipLibrary_t owner = nullptr;
+  HIP_CHECK(hipKernelGetLibrary(&owner, kernel));
+  REQUIRE(owner == lib);
+
+  HIP_CHECK(hipLibraryUnload(lib));
+}
+
 // Repeated load/unload of the same code object must remain clean across
 // iterations (no leaked state, no stale managed-memory registrations).
 HIP_TEST_CASE(Unit_hipLibrary_LoadUnloadCycle) {

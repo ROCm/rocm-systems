@@ -23,17 +23,6 @@ void LibraryContainer::KernelDeleter::operator()(amd::Kernel* kernel) const {
   kernel->release();
 }
 
-hipError_t LibraryContainer::GetKernelName(const char** name, hipKernel_t kernel) {
-  std::scoped_lock<std::mutex> lock(lib_mutex_);
-  for (const auto &it : kernels_) {
-    if (it.second.get() == asKernel(kernel)) {
-      *name = it.first.c_str();
-      return hipSuccess;
-    }
-  }
-  return hipErrorInvalidValue;
-}
-
 hipError_t LibraryContainer::EnumerateKernels(hipKernel_t* k, unsigned int maxKernels) {
   const auto names = dynco_->getFunctionNames();
   auto maxCount = (maxKernels > names.size()) ? names.size() : maxKernels;
@@ -81,12 +70,9 @@ hipError_t LibraryContainer::EnsureDeviceLoaded(int device) {
 
 hipError_t LibraryContainer::GetFunctionForKernel(hipFunction_t* function, hipKernel_t kernel,
                                                   int device) {
-  const char* name = nullptr;
-  if (GetKernelName(&name, kernel) != hipSuccess) {
-    return hipErrorInvalidHandle;
-  }
   IHIP_RETURN_ONFAIL(EnsureDeviceLoaded(device));
-  return dynco_->GetFunctionByName(function, name, device);
+  // amd::Kernel includes a trailing NUL in its std::string, unlike the module's symbol keys.
+  return dynco_->GetFunctionByName(function, asKernel(kernel)->name().c_str(), device);
 }
 
 size_t LibraryContainer::KernelCount() { return dynco_->getFunctionNames().size(); }
@@ -173,33 +159,22 @@ hipError_t ResolveLibraryKernelIfCast(hipFunction_t& function, int device) {
   if (kernel == nullptr || !hip::PlatformState::Instance().GetFunctionLibrary(kernel, &library)) {
     return hipSuccess;
   }
-  // The handle came from hipLibraryGetKernel and was cast to hipFunction_t. Replace it with the
-  // hipFunction_t loaded for the requested device.
-  if (device < 0 || static_cast<size_t>(device) >= g_devices.size()) {
-    return hipErrorInvalidDevice;
-  }
   auto* container = reinterpret_cast<hip::LibraryContainer*>(library);
   return container->GetFunctionForKernel(&function, kernel, device);
 }
 
-namespace {
-// Validate a hipKernel_t and return its hipFunction_t for device.
 hipError_t GetFunctionFromKernel(hipFunction_t* function, hipKernel_t kernel, int device) {
-  if (!PlatformState::Instance().IsValidFuncHandle(kernel)) {
+  hipLibrary_t library = nullptr;
+  if (!PlatformState::Instance().LookupFuncHandle(kernel, &library)) {
     return hipErrorInvalidHandle;
   }
-  hipLibrary_t library = nullptr;
-  if (!PlatformState::Instance().GetFunctionLibrary(kernel, &library)) {
+  if (library == nullptr) {
     *function = reinterpret_cast<hipFunction_t>(kernel);
     return hipSuccess;
-  }
-  if (device < 0 || static_cast<size_t>(device) >= g_devices.size()) {
-    return hipErrorInvalidDevice;
   }
   auto* container = reinterpret_cast<hip::LibraryContainer*>(library);
   return container->GetFunctionForKernel(function, kernel, device);
 }
-}  // namespace
 
 hipError_t hipLibraryLoadData(hipLibrary_t* library, const void* image, hipJitOption* jitOptions,
                               void** jitOptionsValues, unsigned int numJitOptions,
@@ -374,10 +349,8 @@ hipError_t hipKernelGetName(const char** name, hipKernel_t kernel) {
     HIP_RETURN(hipErrorInvalidHandle);
   }
 
-  auto l = reinterpret_cast<hip::LibraryContainer*>(library);
-  auto ret = l->GetKernelName(name, kernel);
-
-  HIP_RETURN(ret);
+  *name = asKernel(kernel)->name().c_str();
+  HIP_RETURN(hipSuccess);
 }
 
 hipError_t hipKernelGetParamInfo(hipKernel_t kernel, size_t paramIndex, size_t* paramOffset,
@@ -673,8 +646,9 @@ hipError_t hipKernelSetCacheConfig(hipKernel_t kernel, hipFuncCache_t config, hi
   }
 
   // Load code object for the target device if not already loaded
+  auto* container = reinterpret_cast<hip::LibraryContainer*>(library);
   hipFunction_t targetKernel = nullptr;
-  status = GetFunctionFromKernel(&targetKernel, kernel, device);
+  status = container->GetFunctionForKernel(&targetKernel, kernel, device);
   if (status != hipSuccess) {
     HIP_RETURN(status);
   }

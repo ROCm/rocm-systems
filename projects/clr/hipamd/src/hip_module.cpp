@@ -171,11 +171,8 @@ hipError_t hipFuncGetAttribute(int* value, hipFunction_attribute attrib, hipFunc
     HIP_RETURN(hipErrorInvalidResourceHandle);
   }
   hipLibrary_t library = nullptr;
-  if (PlatformState::Instance().GetFunctionLibrary(reinterpret_cast<hipKernel_t>(hfunc),
-                                                   &library)) {
-    HIP_RETURN(hipErrorInvalidResourceHandle);
-  }
-  if (!PlatformState::Instance().IsValidFuncHandle(hfunc)) {
+  if (!PlatformState::Instance().LookupFuncHandle(reinterpret_cast<hipKernel_t>(hfunc), &library) ||
+      library != nullptr) {
     HIP_RETURN(hipErrorInvalidResourceHandle);
   }
   amd::Kernel* kernel = hip::asKernel(hfunc);
@@ -1215,9 +1212,7 @@ hipError_t hipLaunchCooperativeKernel_common(const void* f, dim3 gridDim, dim3 b
 
   hipFunction_t func = nullptr;
   int deviceId = hip::Stream::DeviceId(hStream);
-  if (GetFunctionFromHandle(&func, f, deviceId) != hipSuccess) {
-    return hipErrorInvalidDeviceFunction;
-  }
+  IHIP_RETURN_ONFAIL(GetFunctionFromHandle(&func, f, deviceId));
   const amd::Device* device = g_devices[deviceId]->devices()[0];
 
   amd::HIPLaunchParams launch_params(gridDim.x, gridDim.y, gridDim.z, blockDim.x, blockDim.y,
@@ -1292,9 +1287,7 @@ hipError_t ihipLaunchCooperativeKernelMultiDevice(hipLaunchParams* launchParamsL
     for (size_t dev = 0; dev < g_devices.size(); ++dev) {
       // Find the matching device and request the kernel function
       if (&hip_stream->vdev()->device() == g_devices[dev]->devices()[0]) {
-        if (GetFunctionFromHandle(&func, launch.func, dev) != hipSuccess) {
-          return hipErrorInvalidDeviceFunction;
-        }
+        IHIP_RETURN_ONFAIL(GetFunctionFromHandle(&func, launch.func, dev));
         break;
       }
     }

@@ -529,7 +529,7 @@ hipError_t hipOccupancyAvailableDynamicSMemPerBlock(size_t* dynamicSmemSize, con
     HIP_RETURN(hipErrorInvalidValue);
   }
 
-  const amd::Device& device = *hip::getCurrentDevice()->devices()[dev_id];
+  const amd::Device& device = *hip::getCurrentDevice()->devices()[0];
   const amd::Kernel& kernel = *func_kernel;
   auto* device_kernel = kernel.getDeviceKernel(device);
   if (device_kernel == nullptr) {
@@ -695,7 +695,7 @@ extern "C"
 namespace hip {
 hipError_t GetFunctionFromHandle(hipFunction_t* function, const void* handle, int device) {
   auto& platform = PlatformState::Instance();
-  // Static kernels are host symbols, not registered function handles, so IsValidFuncHandle cannot
+  // Static kernels are host symbols, not registered function handles, so LookupFuncHandle cannot
   // run first. GetFunc only uses handle as a map key, making an invalid function handle safe here.
   const hipError_t status = platform.StatCO().GetFunc(function, handle, device);
   if (status == hipSuccess) {
@@ -705,13 +705,10 @@ hipError_t GetFunctionFromHandle(hipFunction_t* function, const void* handle, in
   if (status != hipErrorInvalidSymbol) {
     return status;
   }
-  if (!platform.IsValidFuncHandle(handle)) {
-    return hipErrorInvalidDeviceFunction;
-  }
-  // handle may be a hipFunction_t or a library hipKernel_t cast to void*. The library registry
-  // identifies hipKernel_t and replaces it with the hipFunction_t loaded for device.
-  *function = reinterpret_cast<hipFunction_t>(const_cast<void*>(handle));
-  return ResolveLibraryKernelIfCast(*function, device);
+  const auto kernel = reinterpret_cast<hipKernel_t>(const_cast<void*>(handle));
+  const hipError_t kernel_status = GetFunctionFromKernel(function, kernel, device);
+  // Runtime and kernel APIs report different errors for unregistered handles.
+  return kernel_status == hipErrorInvalidHandle ? hipErrorInvalidDeviceFunction : kernel_status;
 }
 
 // ================================================================================================

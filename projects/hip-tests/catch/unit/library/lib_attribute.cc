@@ -384,7 +384,7 @@ HIP_TEST_CASE(Unit_hipLibraryGetModule_Positive_CrossDevice) {
   (void)hipGetLastError();
 }
 
-// Runtime occupancy APIs accept a library hipKernel_t cast to their const void* argument.
+// Runtime occupancy queries must accept a library hipKernel_t even after a device switch.
 HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeOccupancy) {
   HIP_CHECK(hipSetDevice(0));
   hipLibrary_t library = nullptr;
@@ -392,6 +392,10 @@ HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeOccupancy) {
   hipKernel_t kernel = nullptr;
   HIP_CHECK(hipLibraryGetKernel(&kernel, library, "read_d_var"));
   const auto handle = reinterpret_cast<const void*>(kernel);
+
+  if (HipTest::getDeviceCount() > 1) {
+    HIP_CHECK(hipSetDevice(1));
+  }
 
   int blocks = 0;
   HIP_CHECK(hipOccupancyMaxActiveBlocksPerMultiprocessor(&blocks, handle, 1, 0));
@@ -409,7 +413,9 @@ HIP_TEST_CASE(Unit_hipLibraryKernel_RuntimeOccupancy) {
 
   size_t dynamic_size = 0;
   HIP_CHECK(hipOccupancyAvailableDynamicSMemPerBlock(&dynamic_size, handle, 1, 1));
+  REQUIRE(dynamic_size > 0);
 
+  HIP_CHECK(hipSetDevice(0));
   HIP_CHECK(hipLibraryUnload(library));
 }
 

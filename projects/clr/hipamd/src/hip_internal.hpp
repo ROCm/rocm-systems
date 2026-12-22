@@ -904,6 +904,7 @@ namespace hip {
   extern hipStream_t getPerThreadDefaultStream();
   // If function is a cast library kernel, replace it with the function loaded for device.
   extern hipError_t ResolveLibraryKernelIfCast(hipFunction_t& function, int device);
+  extern hipError_t GetFunctionFromKernel(hipFunction_t* function, hipKernel_t kernel, int device);
   // Return the device's function for a host symbol, function handle, or cast library kernel.
   extern hipError_t GetFunctionFromHandle(hipFunction_t* function, const void* handle, int device);
   extern hipError_t ihipUnbindTexture(textureReference* texRef);
