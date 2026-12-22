@@ -585,6 +585,20 @@ def test_duplicate_stall_reason_lookup_rejected(db_session):
         db_session.commit()
 
 
+def test_second_pc_sample_state_of_one_kernel_rejected(db_session):
+    """Reject a second PC sampling summary for one kernel."""
+    workload = Workload(name="w", sub_name="s")
+    kernel = Kernel(kernel_name="k", workload=workload)
+    db_session.add(kernel)
+    db_session.flush()
+    db_session.add_all([
+        PCSampleState(total_count=1, kernel_uuid=kernel.kernel_uuid),
+        PCSampleState(total_count=1, kernel_uuid=kernel.kernel_uuid),
+    ])
+    with pytest.raises(IntegrityError, match="UNIQUE"):
+        db_session.commit()
+
+
 # =============================================================================
 # get_view_sql
 # =============================================================================
