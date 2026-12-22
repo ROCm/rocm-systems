@@ -130,10 +130,6 @@ postfork_child()
     logger_t::reset_after_fork();
     services::threads::get_thread_registry().reset_after_fork(
         backends::posix::backend::current_tid());
-    if(const auto& service = get_cpu_hw_counter_service())
-    {
-        service->abandon();
-    }
 
     if(!is_child_process())
     {

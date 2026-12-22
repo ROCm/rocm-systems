@@ -17,7 +17,6 @@
 #include "library/components/pthread_gotcha.hpp"
 #include "library/components/vaapi_gotcha.hpp"
 #include "library/thread_data.hpp"
-#include "services/papi_counter/service_interface.hpp"
 #include <cstdint>
 
 #include <timemory/backends/threading.hpp>
@@ -51,11 +50,6 @@ using thread_bundle_t = tim::lightweight_tuple<comp::wall_clock, comp::thread_cp
 using thread_bundle_t = tim::lightweight_tuple<comp::wall_clock, comp::thread_cpu_clock,
                                                comp::thread_cpu_util>;
 #endif
-
-// The one CPU HW counter service; null when no PAPI events are configured or PAPI failed
-// to initialize.
-std::shared_ptr<services::papi_counter::service_interface>&
-get_cpu_hw_counter_service();
 
 std::unique_ptr<main_bundle_t>&
 get_main_bundle();
