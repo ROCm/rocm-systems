@@ -198,24 +198,6 @@ public:
     }
 
     /**
-     * @brief Record the alternate signal stack the handler mapped for the
-     *        sampled thread.
-     *
-     * ASYNC-SIGNAL-SAFE (a single atomic store). The worker reads it back via
-     * @ref altstack once the handler can no longer run against this ring.
-     */
-    void set_altstack(void* base) noexcept
-    {
-        m_altstack.store(base, std::memory_order_release);
-    }
-
-    /** @brief Alternate stack mapped for the sampled thread, or nullptr. */
-    [[nodiscard]] void* altstack() const noexcept
-    {
-        return m_altstack.load(std::memory_order_acquire);
-    }
-
-    /**
      * @brief Number of snapshots dropped on overflow since construction.
      * @return Cumulative dropped count.
      */
@@ -234,7 +216,6 @@ private:
     std::atomic<std::size_t>     m_head{ 0 };
     std::atomic<std::size_t>     m_tail{ 0 };
     std::atomic<std::uint64_t>   m_lost{ 0 };
-    std::atomic<void*>           m_altstack{ nullptr };
     std::size_t                  m_mask           = 0;
     std::uint32_t                m_stack_capacity = 0;
     std::vector<snapshot> m_slots;

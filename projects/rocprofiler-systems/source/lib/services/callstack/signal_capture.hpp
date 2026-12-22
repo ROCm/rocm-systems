@@ -195,7 +195,6 @@ private:
     struct retired_ring
     {
         std::unique_ptr<::cpu_snap::sampling::triggers::signal::snapshot_ring> ring;
-        pid_t                                                                  tid;
         std::size_t                                                            slot;
     };
 

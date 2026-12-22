@@ -15,8 +15,6 @@
 //   * reads of ucontext_t gregs              -- plain memory reads
 //   * process_vm_readv() of the user stack into a PREALLOCATED ring slot
 //     (syscall, AS-safe; short-reads on EFAULT instead of faulting)   -- AS-safe
-//   * mmap() + sigaltstack() on the first delivery to a thread without an
-//     alternate stack (buffer recorded in the thread's ring)          -- AS-safe
 //   * write()/eventfd write of a u64 (once per ring fill-up) -- AS-safe
 //   * errno is saved on entry and restored on every exit path
 // It performs NO malloc/new, NO locks, NO std::vector growth, NO std::function,
@@ -28,15 +26,10 @@
 // off-handler) with atomic stores; the handler reads it with atomic loads on
 // every delivery (hash + ~1 probe).
 //
-// sigaltstack: we use option (b) -- the handler installs its own per-thread
-// alternate stack on the FIRST delivery to a thread that has none, so all
-// SUBSEQUENT signals on that thread run on a dedicated stack via SA_ONSTACK. A
-// thread that already registered an alternate stack keeps it.
-// The very first delivery runs on the interrupted thread's own stack; the
-// handler's footprint is tiny and uses only fixed buffers, so the small-deep-
-// stack risk for that single first signal is acceptable. We deliberately do
-// NOT try to set another thread's altstack from the worker (impossible:
-// sigaltstack only affects the calling thread).
+// Stack: SA_ONSTACK runs the handler on the thread's alternate signal stack if the
+// thread registered one. Otherwise it runs on the interrupted thread's own stack: a
+// thread with only a few KiB of stack left overflows it. The capture does not register
+// alternate stacks itself: the application's own SA_ONSTACK handlers would run on them.
 
 #include "services/callstack/signal_capture.hpp"
 #include "backends/posix/backend.hpp"
@@ -49,7 +42,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <mutex>
 #include <span>
 #include <stdexcept>
 #include <system_error>
@@ -61,7 +53,6 @@
 #include <pthread.h>
 #include <signal.h>
 #include <sys/eventfd.h>
-#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/ucontext.h>
 #include <sys/uio.h>
@@ -107,8 +98,6 @@ constexpr std::uint64_t k_ns_per_sec = 1'000'000'000ULL;
 // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
 ring_table       g_ring_table;
 std::atomic<int> g_wake_fd{ -1 };
-// The handler reads the ring's alternate-stack pointer.
-static_assert(std::atomic<void*>::is_always_lock_free);
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 
 // NO THREAD_LOCALS ON THE SIGNAL PATH. This code is linked statically into
@@ -117,9 +106,8 @@ static_assert(std::atomic<void*>::is_always_lock_free);
 // DTV growth after a later dlopen) and self-deadlock if the signal interrupted
 // malloc. An initial-exec one marks the whole host library STATIC_TLS, and
 // dlopen fails once the host's TLS block exceeds glibc's static-TLS spare.
-// Per-thread state is reached through g_ring_table instead: the tid comes from
-// gettid() and the alternate stack is stored in the thread's ring. The ring
-// itself is looked up on every delivery, never cached: a thread can outlive the
+// Per-thread state is reached through g_ring_table instead, by the tid from gettid().
+// The ring is looked up on every delivery, never cached: a thread can outlive the
 // signal_capture that sampled it, and a cached ring* would dangle.
 
 // glibc greg indices in the PERF_REG_X86_* output-slot order every
@@ -147,44 +135,6 @@ pack_regs(const ucontext_t*                                              uc,
     }
 }
 
-constexpr std::size_t k_altstack_bytes = std::size_t{ 64 } * 1024;
-
-// Give a thread that has no alternate signal stack one of ours, so every later
-// delivery runs on it via SA_ONSTACK. sigreturn restores the stack recorded in
-// the signal frame, so the new stack must be written back into the frame's
-// uc_stack or the kernel undoes the sigaltstack() call when the handler
-// returns. A thread that already has one (the host's, or ours from an earlier
-// delivery) is left alone. The buffer is mmap()'d (AS-safe) once per ring, i.e.
-// per attach, and reused if the thread's stack is ever disabled; the worker
-// reclaims it after the thread has exited (see adopt_altstack / reap_altstacks).
-void
-install_altstack_if_missing(ucontext_t* uc, snapshot_ring& ring) noexcept
-{
-    if((uc->uc_stack.ss_flags & SS_DISABLE) == 0)
-    {
-        return;
-    }
-    void* altstack = ring.altstack();
-    if(altstack == nullptr)
-    {
-        altstack = ::mmap(nullptr, k_altstack_bytes, PROT_READ | PROT_WRITE,
-                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if(altstack == MAP_FAILED)
-        {
-            return;  // run on the interrupted stack; retried on the next delivery
-        }
-        ring.set_altstack(altstack);
-    }
-    stack_t ss{};
-    ss.ss_sp    = altstack;
-    ss.ss_size  = k_altstack_bytes;
-    ss.ss_flags = 0;
-    if(::sigaltstack(&ss, nullptr) == 0)
-    {
-        uc->uc_stack = ss;
-    }
-}
-
 // The handler interrupts arbitrary host code, possibly between a failing
 // syscall and its errno check, so errno must be restored on every exit path.
 class errno_guard
@@ -207,8 +157,6 @@ private:
 void
 capture_sample(snapshot_ring* ring, pid_t tid, void* ucontext) noexcept
 {
-    install_altstack_if_missing(static_cast<ucontext_t*>(ucontext), *ring);
-
     snapshot* slot = ring->acquire();
     if(slot == nullptr)
     {
@@ -373,55 +321,10 @@ flush_pending_signal(int signal_no) noexcept
     (void) ::sigaction(signal_no, &capture, nullptr);
 }
 
-// Handler-mapped alternate stacks whose owning thread was detached while still
-// alive. They stay mapped (the thread has them registered) until the thread is
-// gone. Worker-side only; never touched by the handler.
-struct orphan_altstack
-{
-    pid_t tid;
-    void* base;
-};
-
-// NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
-std::mutex                   g_orphan_mutex;
-std::vector<orphan_altstack> g_orphan_altstacks;
-// NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
-
 bool
 thread_has_exited(pid_t tid) noexcept
 {
     return ::syscall(SYS_tgkill, ::getpid(), tid, 0) == -1 && errno == ESRCH;
-}
-
-void
-adopt_altstack(pid_t tid, void* base) noexcept
-{
-    if(base == nullptr)
-    {
-        return;
-    }
-    try
-    {
-        const std::lock_guard lock{ g_orphan_mutex };
-        g_orphan_altstacks.push_back({ tid, base });
-    }
-    // NOLINTNEXTLINE(bugprone-empty-catch): out of memory only; the stack is left mapped
-    catch(...)
-    {}
-}
-
-void
-reap_altstacks() noexcept
-{
-    const std::lock_guard lock{ g_orphan_mutex };
-    std::erase_if(g_orphan_altstacks, [](const orphan_altstack& orphan) {
-        if(!thread_has_exited(orphan.tid))
-        {
-            return false;
-        }
-        ::munmap(orphan.base, k_altstack_bytes);
-        return true;
-    });
 }
 
 // Bumped in every forked child. A signal_capture built before the fork is stale in the
@@ -612,7 +515,7 @@ signal_capture::retire_ring(pid_t tid, std::unique_ptr<snapshot_ring> ring) noex
     const std::size_t slot = g_ring_table.retire(tid);
     try
     {
-        m_retired.emplace_back(std::move(ring), tid, slot);
+        m_retired.emplace_back(std::move(ring), slot);
     }
     // NOLINTNEXTLINE(bugprone-empty-catch): out of memory only; leaking beats a
     // use-after-free
@@ -625,15 +528,9 @@ signal_capture::retire_ring(pid_t tid, std::unique_ptr<snapshot_ring> ring) noex
 void
 signal_capture::reclaim_retired() noexcept
 {
-    std::erase_if(m_retired, [](retired_ring& retired) {
-        if(retired.slot != ring_table::k_npos && !g_ring_table.idle(retired.slot))
-        {
-            return false;
-        }
-        adopt_altstack(retired.tid, retired.ring->altstack());
-        return true;
+    std::erase_if(m_retired, [](const retired_ring& retired) {
+        return retired.slot == ring_table::k_npos || g_ring_table.idle(retired.slot);
     });
-    reap_altstacks();
 }
 
 int
