@@ -36,6 +36,7 @@
 #include <cstdint>
 
 #include "rocshmem/rocshmem_config.h"  // NOLINT(build/include_subdir)
+#include "util.hpp"
 
 #ifndef __has_builtin
 #define __has_builtin(x) 0
@@ -238,6 +239,12 @@ __device__ inline void store_from_lds(const Descriptor2D& d) {
   store_from_lds<CachePolicy>(d.group0, d.group1);
 }
 
+// The TDM builtins take their descriptors in SGPRs. One lane issues TDM
+// (lds_stage_policy.hpp), so both copy routines read their inputs through
+// wave_uniform() once on entry: the descriptors are then built with scalar
+// ops, with no readfirstlane per tensor op inside the tile loops. lds_scratch
+// goes through as an integer: wave_uniform() must not see an LDS pointer.
+//
 // Tile-by-tile copy via lds_scratch. double_buffered: pipeline depth 1
 // (tensor_wait<0>() drains each load+store pair). Otherwise serialized.
 // tile_bytes_cap must be a multiple of 8 bytes.
@@ -245,6 +252,12 @@ template <int LoadCachePolicy, int StoreCachePolicy>
 __device__ inline void copy_pipelined_shallow(void* dst, const void* src, size_t bytes,
                                               void* lds_scratch, uint32_t tile_bytes_cap,
                                               bool double_buffered) {
+  dst             = wave_uniform(dst);
+  src             = wave_uniform(src);
+  bytes           = wave_uniform(bytes);
+  lds_scratch     = reinterpret_cast<void*>(wave_uniform(reinterpret_cast<uintptr_t>(lds_scratch)));
+  tile_bytes_cap  = wave_uniform(tile_bytes_cap);
+  double_buffered = wave_uniform(double_buffered);
   const size_t covered = covered_bytes(bytes, tile_bytes_cap);
   if (covered == 0)
     return;
@@ -313,6 +326,11 @@ __device__ inline void copy_pipelined_shallow(void* dst, const void* src, size_t
 template <int LoadCachePolicy, int StoreCachePolicy>
 __device__ inline void copy_pipelined_deep(void* dst, const void* src, size_t bytes,
                                            void* lds_scratch, uint32_t tile_bytes_cap) {
+  dst            = wave_uniform(dst);
+  src            = wave_uniform(src);
+  bytes          = wave_uniform(bytes);
+  lds_scratch    = reinterpret_cast<void*>(wave_uniform(reinterpret_cast<uintptr_t>(lds_scratch)));
+  tile_bytes_cap = wave_uniform(tile_bytes_cap);
   const size_t covered = covered_bytes(bytes, tile_bytes_cap);
   if (covered == 0)
     return;
@@ -470,6 +488,11 @@ __device__ inline void issue_store_tile_lane(void* dst_tile, const void* lds_til
 }
 
 // === mark-based (asyncmark/wait_asyncmark) =================================
+// Every lane issues its own chunks, but everything except lane_id is the same
+// in all lanes (_wg/_wave callers). The _mark copies read those inputs through
+// wave_uniform() on entry so the tile loop runs on scalar branches; lane_id
+// stays per-lane. lds_scratch goes through as an integer (no LDS pointers into
+// wave_uniform()).
 
 // Tile-by-tile copy, striped across [lane_id, lane_id+num_lanes). pipeline
 // depth 1 when double_buffered (wait_mark<0>() drains each pair).
@@ -478,6 +501,13 @@ template <int LoadCachePolicy  = DefaultLoadCachePolicy,
 [[maybe_unused]] __device__ inline void copy_pipelined_shallow_mark(
     void* dst, const void* src, size_t bytes, void* lds_scratch, uint32_t tile_bytes_cap,
     bool double_buffered, uint32_t lane_id = 0, uint32_t num_lanes = 1) {
+  dst             = wave_uniform(dst);
+  src             = wave_uniform(src);
+  bytes           = wave_uniform(bytes);
+  lds_scratch     = reinterpret_cast<void*>(wave_uniform(reinterpret_cast<uintptr_t>(lds_scratch)));
+  tile_bytes_cap  = wave_uniform(tile_bytes_cap);
+  num_lanes       = wave_uniform(num_lanes);
+  double_buffered = wave_uniform(double_buffered);
   const size_t covered = covered_bytes(bytes, tile_bytes_cap);
   if (covered == 0)
     return;
@@ -538,6 +568,12 @@ template <int LoadCachePolicy  = DefaultLoadCachePolicy,
 __device__ inline void copy_pipelined_deep_mark(void* dst, const void* src, size_t bytes,
                                                 void* lds_scratch, uint32_t tile_bytes_cap,
                                                 uint32_t lane_id = 0, uint32_t num_lanes = 1) {
+  dst            = wave_uniform(dst);
+  src            = wave_uniform(src);
+  bytes          = wave_uniform(bytes);
+  lds_scratch    = reinterpret_cast<void*>(wave_uniform(reinterpret_cast<uintptr_t>(lds_scratch)));
+  tile_bytes_cap = wave_uniform(tile_bytes_cap);
+  num_lanes      = wave_uniform(num_lanes);
   const size_t covered = covered_bytes(bytes, tile_bytes_cap);
   if (covered == 0)
     return;
