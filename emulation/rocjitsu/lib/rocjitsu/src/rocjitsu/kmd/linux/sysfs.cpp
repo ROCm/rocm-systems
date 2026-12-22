@@ -50,14 +50,17 @@ template <typename Visit> bool visit_directory(int parent, const char *name, Vis
     return host_call(real.openat, ::openat, parent, name,
                      O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
   });
-  if (fd < 0)
+  if (fd < 0) {
     return false;
+  }
   DIR *stream = fdopendir(fd);
-  if (!stream)
+  if (!stream) {
     return false;
+  }
   while (const dirent *entry = host_call(real.readdir, ::readdir, stream)) {
-    if (std::strcmp(entry->d_name, ".") && std::strcmp(entry->d_name, ".."))
+    if (std::strcmp(entry->d_name, ".") && std::strcmp(entry->d_name, "..")) {
       visit(fd, entry->d_name);
+    }
   }
   owner.close_with([&] { return host_call(real.closedir, ::closedir, stream); });
   return true;
@@ -65,10 +68,12 @@ template <typename Visit> bool visit_directory(int parent, const char *name, Vis
 
 bool remove_generated_directory(int parent, const char *name) {
   if (visit_directory(parent, name, [](int fd, const char *child) {
-        if (unlinkat(fd, child, 0) < 0 && (errno == EISDIR || errno == EPERM))
+        if (unlinkat(fd, child, 0) < 0 && (errno == EISDIR || errno == EPERM)) {
           remove_generated_directory(fd, child);
-      }))
+        }
+      })) {
     return unlinkat(parent, name, AT_REMOVEDIR) == 0 || errno == ENOENT;
+  }
   return errno == ENOENT;
 }
 
@@ -91,15 +96,17 @@ void retire(RetiredTree *tree) {
 } // namespace
 
 void retry_generated_tree_cleanup() {
-  if (!retired_trees.load())
+  if (!retired_trees.load()) {
     return;
+  }
   DeferCancellation guard;
   for (auto *tree = retired_trees.exchange(nullptr); tree;) {
     auto *next = tree->next;
-    if (tree->process == getpid() && !remove_generated_directory(AT_FDCWD, tree->path.c_str()))
+    if (tree->process == getpid() && !remove_generated_directory(AT_FDCWD, tree->path.c_str())) {
       retire(tree);
-    else
+    } else {
       delete tree;
+    }
     tree = next;
   }
 }
@@ -175,8 +182,9 @@ std::string make_tagged_dir(const char *kind) {
 /// longer alive (kill(pid, 0) == ESRCH). The live process's own dirs are kept.
 void reap_stale_sysfs_dirs() {
   const std::string root = rpc_default_runtime_dir();
-  if (root.empty())
+  if (root.empty()) {
     return;
+  }
   visit_directory(AT_FDCWD, root.c_str(), [](int fd, const char *child) {
     const std::string name(child);
     if (name.rfind("rocjitsu_drm_", 0) != 0 && name.rfind("rocjitsu_topology_", 0) != 0 &&
@@ -198,8 +206,9 @@ void reap_stale_sysfs_dirs() {
     if (perr != std::errc{} || ptr != pid_str.data() + pid_str.size() || pid <= 0) {
       return;
     }
-    if (kill(pid, 0) == -1 && errno == ESRCH)
+    if (kill(pid, 0) == -1 && errno == ESRCH) {
       remove_generated_directory(fd, child);
+    }
   });
 }
 
@@ -680,11 +689,14 @@ std::string Sysfs::generate(const std::vector<GpuInfo> &gpus, PeerLinks peers) {
                         });
     // Even writing the diagnostic to a redirected stderr can raise
     // SIGXFSZ. Let consumers that require discovery report the failure.
-    if (!metadata_limited_)
-      for (const BackingFile &file : pending_files_)
-        if (file.error)
+    if (!metadata_limited_) {
+      for (const BackingFile &file : pending_files_) {
+        if (file.error) {
           util::Logger::warn("Cannot generate topology file '", file.path,
                              "': ", std::strerror(file.error));
+        }
+      }
+    }
     cleanup();
   }
   pending_files_.clear();
