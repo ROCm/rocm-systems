@@ -129,6 +129,10 @@ __attribute__((weak)) amdsmi_status_t get_processor_handle_from_id(uint32_t,
 }  // namespace rdc
 }  // namespace amd
 amdsmi_status_t amdsmi_reset_gpu(amdsmi_processor_handle) { return AMDSMI_STATUS_NOT_SUPPORTED; }
+amdsmi_status_t amdsmi_topo_get_link_type(amdsmi_processor_handle, amdsmi_processor_handle,
+                                          uint64_t*, amdsmi_link_type_t*) {
+  return AMDSMI_STATUS_NOT_SUPPORTED;
+}
 
 TEST(PolicyRace, CallbacksRunWithoutThePolicyLock) {
   amd::rdc::RdcPolicyImpl policy(std::make_shared<OneGroup>(), std::make_shared<HotGpus>());

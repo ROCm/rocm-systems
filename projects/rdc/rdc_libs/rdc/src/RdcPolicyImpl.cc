@@ -305,7 +305,8 @@ void RdcPolicyImpl::forget_group(rdc_gpu_group_t group_id) {
 }
 
 // True if a reset of the GPU `reset` also resets the GPU `handle`: the same GPU, another
-// partition of it, or a GPU of the same XGMI hive, which amd-smi reports as linked by XGMI.
+// partition of it, or a GPU of the same XGMI hive, which amd-smi reports as linked by XGMI
+// or, for the same GPU, as INTERNAL.
 // A link that amd-smi cannot read counts as none: each of the two GPUs is reset then.
 // amdsmi.h says UALink GPUs reset alone even when they share a hive ID: this takes it that
 // amd-smi does not report a UALink link as XGMI.
@@ -316,7 +317,7 @@ static bool resets_with(amdsmi_processor_handle reset, amdsmi_processor_handle h
   uint64_t hops = 0;
   amdsmi_link_type_t type = AMDSMI_LINK_TYPE_UNKNOWN;
   return amdsmi_topo_get_link_type(reset, handle, &hops, &type) == AMDSMI_STATUS_SUCCESS &&
-         type == AMDSMI_LINK_TYPE_XGMI;
+         (type == AMDSMI_LINK_TYPE_XGMI || type == AMDSMI_LINK_TYPE_INTERNAL);
 }
 
 // The violations of the GPU_RESET policies in settings whose GPU a reset of `reset` resets.
@@ -428,8 +429,15 @@ void RdcPolicyImpl::rdc_policy_check_condition() {
         // The reset ends the violations of every GPU it resets, also of other groups and
         // conditions: else a GPU of the hive that reads over the limit after the reset, or
         // whose reads fail until it recovers, would reset the hive again. Found before the
-        // reset, while the GPUs answer.
-        const auto ended = ended_by_reset(*group_settings_, processor_handle, settings);
+        // reset, while the GPUs answer, from the policies as they are now: also a policy set
+        // during this check. A policy set after this copy, as during the reset, is not ended
+        // by it.
+        std::map<rdc_gpu_group_t, std::vector<rdc_policy_t> > current;
+        {
+          std::lock_guard<std::mutex> guard(policy_mutex_);
+          current = settings_;
+        }
+        const auto ended = ended_by_reset(*group_settings_, processor_handle, current);
         {
           std::lock_guard<std::mutex> guard(policy_mutex_);
           for (const auto& other : ended) {

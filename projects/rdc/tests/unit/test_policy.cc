@@ -66,6 +66,7 @@ std::set<uint32_t> g_failing;         // GPUs whose temperature read fails
 std::map<uint32_t, int> g_reads;      // temperature reads per GPU
 std::map<uint32_t, int> g_resets;     // amdsmi_reset_gpu() calls per GPU
 std::map<uint32_t, int> g_hive;       // each GPU's XGMI hive; no entry: no hive
+std::map<uint32_t, int> g_board;      // the GPU each partition is on: amd-smi says INTERNAL
 bool g_topo_fails = false;            // amdsmi_topo_get_link_type() fails
 bool g_hive_recovers = false;         // a reset fails the reads of the hive's other GPUs
 std::chrono::steady_clock::time_point g_reset_at;  // the last amdsmi_reset_gpu() call
@@ -275,6 +276,7 @@ class Policy : public ::testing::Test {
       g_reads.clear();
       g_resets.clear();
       g_hive.clear();
+      g_board.clear();
       g_topo_fails = false;
       g_hive_recovers = false;
       g_reset_at = {};
@@ -333,7 +335,7 @@ amdsmi_status_t amdsmi_topo_get_link_type(amdsmi_processor_handle src, amdsmi_pr
     return AMDSMI_STATUS_NOT_SUPPORTED;
   }
   const uint32_t a = gpu_of(src), b = gpu_of(dst);
-  if (a == b) {
+  if (a == b || (g_board.count(a) != 0 && g_board.count(b) != 0 && g_board[a] == g_board[b])) {
     *hops = 0;
     *type = AMDSMI_LINK_TYPE_INTERNAL;
   } else if (g_hive.count(a) != 0 && g_hive.count(b) != 0 && g_hive[a] == g_hive[b]) {
@@ -447,6 +449,22 @@ TEST_F(Policy, ResetsAnXgmiHiveOnce) {
   }
   ASSERT_EQ(policy_->rdc_policy_set(kAll, thermal(RDC_POLICY_ACTION_GPU_RESET)), RDC_ST_OK);
   wait_checks(3, 20);
+  EXPECT_EQ(total_resets(), 1);
+}
+
+// amd-smi reports INTERNAL for the same GPU (it reports XGMI between the partitions of an
+// MI300A). A GPU linked as INTERNAL is reset with it too: two hot partitions that the fake
+// links as INTERNAL reset the GPU once.
+TEST_F(Policy, ResetsTheInternallyLinkedPartitionsOfAGpuOnce) {
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_board[0] = 5;
+    g_board[1] = 5;
+    g_temp[0] = kHot;
+    g_temp[1] = kHot;
+  }
+  ASSERT_EQ(policy_->rdc_policy_set(kAll, thermal(RDC_POLICY_ACTION_GPU_RESET)), RDC_ST_OK);
+  wait_checks(1, 20);
   EXPECT_EQ(total_resets(), 1);
 }
 
@@ -656,6 +674,27 @@ TEST_F(Policy, StopsDuringTheWaitAfterAReset) {
   const auto stop = std::chrono::steady_clock::now();
   policy_.reset();
   EXPECT_LT(std::chrono::steady_clock::now() - stop, std::chrono::seconds(5));
+}
+
+// A reset policy set for another group of the GPU while a check reads it is ended by the
+// reset that check makes: the GPU is reset once.
+TEST_F(Policy, APolicySetDuringACheckIsEndedByTheResetOfThatCheck) {
+  set_temp(0, kHot);
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_on_read = [this](uint32_t gpu) {
+      if (gpu != 0) return false;
+      EXPECT_EQ(policy_->rdc_policy_set(kAll, thermal(RDC_POLICY_ACTION_GPU_RESET)), RDC_ST_OK);
+      return true;
+    };
+  }
+  ASSERT_EQ(policy_->rdc_policy_set(kGpu0, thermal(RDC_POLICY_ACTION_GPU_RESET)), RDC_ST_OK);
+  wait_checks(0, 20);
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ASSERT_FALSE(g_on_read) << "no policy was set during a check";
+  }
+  EXPECT_EQ(total_resets(), 1);
 }
 
 // A group destroyed during a check, as while the reset of one of its GPUs blocks: its other GPUs
