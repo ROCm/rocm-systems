@@ -651,8 +651,9 @@ public:
 
   /// @brief Select whether the CP continuation event owns functional execution.
   void set_pool_driven(bool value) {
-    if (!externally_driven())
+    if (!externally_driven()) {
       driver_ = value ? Driver::Pool : Driver::Local;
+    }
   }
   bool pool_driven() const { return driver_ != Driver::Local; }
   bool externally_driven() const { return driver_ == Driver::External; }
@@ -755,8 +756,9 @@ public:
 
   /// @brief Register the CP wakeup used when a pool-driven CU becomes runnable.
   void set_on_pool_ready(std::function<void()> cb) {
-    if (!externally_driven())
+    if (!externally_driven()) {
       on_pool_ready_ = std::move(cb);
+    }
   }
 
   /// Wake resident waves sleeping in the issuer's workgroup.
@@ -2277,8 +2279,9 @@ protected:
     }
     auto admission = std::make_unique<VgprAdmission>(capacity);
     admission->files.reserve(num_wf_slots());
-    for (uint32_t slot = 0; slot < num_wf_slots(); ++slot)
+    for (uint32_t slot = 0; slot < num_wf_slots(); ++slot) {
       admission->files.push_back(file_of_slot(slot));
+    }
     vgpr_admission_ = std::move(admission);
   }
 

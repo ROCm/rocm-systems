@@ -633,8 +633,9 @@ TEST(RaceDetector, LdsCrossWave_WawGlobalToLdsMissingBarrier) {
     RaceTestBuilder builder(/*numWaves=*/2, /*waveSize=*/4);
     builder.globalToLds(/*wave=*/0, /*ldsAddrs=*/{0, 4, 8, 12}, /*bytesPerLane=*/4);
     builder.waitcnt(/*wave=*/0, /*vmcnt=*/0, /*lgkmcnt=*/-1);
-    if (barrier)
+    if (barrier) {
       builder.barrier();
+    }
     builder.globalToLds(/*wave=*/1, /*ldsAddrs=*/{0, 4, 8, 12}, /*bytesPerLane=*/4);
     EXPECT_EQ(builder.hasLdsRace(0), !barrier);
   }
@@ -1785,8 +1786,9 @@ TEST(RaceDetector, DualAddress_CrossWaveRace) {
 TEST(RaceDetector, EventRegistry_NarrowWindow) {
   constexpr int window = 10;
   RaceTestBuilder b(1);
-  for (int i = 0; i < window; ++i)
+  for (int i = 0; i < window; ++i) {
     b.counterIssue(0, amdgpu::WaitCounterType::VMCNT, MemoryOrderClass::VMEM);
+  }
 
   for (int i = 0; i < 1000; ++i) {
     SCOPED_TRACE(i);

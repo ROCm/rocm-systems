@@ -233,8 +233,9 @@ inline ssize_t rpc_recv_msg(int sock, void *data, size_t data_len, int *fds = nu
 
   ssize_t bytes_received = recvmsg(sock, &msg, MSG_CMSG_CLOEXEC | MSG_WAITALL);
   if (bytes_received <= 0) {
-    if (num_fds)
+    if (num_fds) {
       *num_fds = 0;
+    }
     return bytes_received;
   }
 
@@ -247,10 +248,11 @@ inline ssize_t rpc_recv_msg(int sock, void *data, size_t data_len, int *fds = nu
         size_t count = ancillary_bytes / sizeof(int);
         auto *received = reinterpret_cast<int *>(CMSG_DATA(cmsg));
         for (size_t i = 0; i < count; ++i) {
-          if (fd_count < capacity)
+          if (fd_count < capacity) {
             fds[fd_count] = received[i];
-          else
+          } else {
             ::close(received[i]);
+          }
           ++fd_count;
         }
       }
@@ -282,11 +284,13 @@ inline bool rpc_recv_exact(int sock, void *buffer, size_t total_bytes) {
     msg.msg_iov = &iov;
     msg.msg_iovlen = 1;
     ssize_t bytes_read = recvmsg(sock, &msg, 0);
-    if (bytes_read < 0 && errno == EINTR)
+    if (bytes_read < 0 && errno == EINTR) {
       continue;
+    }
     if (bytes_read <= 0) {
-      if (bytes_read == 0)
+      if (bytes_read == 0) {
         errno = EPROTO;
+      }
       return false;
     }
     cursor += bytes_read;
@@ -313,16 +317,19 @@ inline bool rpc_send_exact(int sock, const void *buffer, size_t total_bytes,
   auto *cursor = static_cast<const uint8_t *>(buffer);
   size_t remaining = total_bytes;
   auto report = [&](bool complete) {
-    if (bytes_sent_out)
+    if (bytes_sent_out) {
       *bytes_sent_out = total_bytes - remaining;
+    }
     return complete;
   };
   while (remaining > 0) {
     ssize_t bytes_sent = rpc_send_msg(sock, cursor, remaining);
-    if (bytes_sent < 0 && errno == EINTR)
+    if (bytes_sent < 0 && errno == EINTR) {
       continue;
-    if (bytes_sent <= 0)
+    }
+    if (bytes_sent <= 0) {
       return report(false);
+    }
     cursor += bytes_sent;
     remaining -= static_cast<size_t>(bytes_sent);
   }
@@ -338,10 +345,12 @@ inline bool rpc_send_exact(int sock, const void *buffer, size_t total_bytes,
 /// never return an empty string.
 inline std::string rpc_default_runtime_dir(std::optional<std::string_view> rocjitsu_runtime_dir,
                                            std::optional<std::string_view> xdg_runtime_dir) {
-  if (rocjitsu_runtime_dir && !rocjitsu_runtime_dir->empty())
+  if (rocjitsu_runtime_dir && !rocjitsu_runtime_dir->empty()) {
     return std::string(*rocjitsu_runtime_dir);
-  if (xdg_runtime_dir && !xdg_runtime_dir->empty())
+  }
+  if (xdg_runtime_dir && !xdg_runtime_dir->empty()) {
     return std::string(*xdg_runtime_dir) + "/rocjitsu";
+  }
   return "/tmp/rocjitsu-" + std::to_string(getuid());
 }
 

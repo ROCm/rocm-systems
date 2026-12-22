@@ -8,8 +8,9 @@
 #include <string_view>
 
 int main(int argc, char **argv) {
-  if (argc != 3)
+  if (argc != 3) {
     return 2;
+  }
   const int visibility = std::string_view(argv[2]) == "global" ? RTLD_GLOBAL : RTLD_LOCAL;
   for (int iteration = 0; iteration < 3; ++iteration) {
     void *library = ::dlopen(argv[1], RTLD_NOW | visibility);

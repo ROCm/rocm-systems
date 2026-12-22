@@ -495,8 +495,9 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
                     !rdna_image_depth_format(image_format, BufferFormatEncoding::Gfx11)))) {
       // Integer texels use point selection even when the sampler requests blending.
       min_filter = mag_filter = 0;
-      if (mip_filter == 2)
+      if (mip_filter == 2) {
         mip_filter = 1;
+      }
     }
     max_lod = std::max(min_lod, max_lod);
     if (sample_mode == ImageSampleMode::Bias) {
@@ -858,8 +859,9 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
               return std::nullopt;
             }
             const uint32_t source_face = std::min(uint32_t(*sf) & 7u, 5u);
-            if (level_zero_query)
+            if (level_zero_query) {
               return image_cube_lod_coordinate(derivative_face, source_face, su, sv);
+            }
             // Cube derivatives are taken on the source face. Coordinates
             // outside the biased [1, 2] range saturate before subtraction.
             su = std::min(2.0, std::max(1.0, su));
@@ -959,8 +961,9 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
                                            image_prefix_word_bytes(bias_offset, low16));
           const double bias =
               a16 ? util::f16_to_f32(static_cast<uint16_t>(bits)) : std::bit_cast<float>(bits);
-          if (!std::isnan(bias))
+          if (!std::isnan(bias)) {
             lod += image_sample_round_even8(bias);
+          }
         }
         if (unbounded_cube_footprint) {
           lod = max_lod;
@@ -1089,10 +1092,12 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
           if (texel % 4 == 0 && source == 0) {
             const auto position = [&](double value, uint32_t size, int32_t offset, uint32_t wrap) {
               value *= normalized ? size : 1;
-              if (seamless_cube)
+              if (seamless_cube) {
                 return std::clamp(value, 0., double(linear ? size : size - 1));
-              if (linear && !controls.gather && wrap == uint32_t(ImageClamp::MirrorOnce))
+              }
+              if (linear && !controls.gather && wrap == uint32_t(ImageClamp::MirrorOnce)) {
                 return std::abs(value + offset);
+              }
               return image_half_border_coordinate(value + offset, size,
                                                   static_cast<ImageClamp>(wrap), linear);
             };
@@ -1117,8 +1122,9 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
               // A repeated edge texel is a single tap, including its sign of zero.
               if (!seamless_cube && !controls.gather && !controls.horizontal) {
                 const auto lower = address_coordinate(first, size, mode);
-                if (lower && lower == address_coordinate(first + 1, size, mode))
+                if (lower && lower == address_coordinate(first + 1, size, mode)) {
                   return 0.0f;
+                }
               }
               return fraction(position - first);
             };
