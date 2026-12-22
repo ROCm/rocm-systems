@@ -2,15 +2,26 @@
   "entries": [
     {
       "name": "gin_anvil_ipc_put_loop",
-      "about": "ipcPut's 128-byte loop loads eight 16-byte chunks before storing them, with nothing in scratch. loops max 1 keeps the sub-128 B tail free of loops (a byte loop adds one); loop_vmem_stores and calls keep the probe from passing vacuously.",
+      "about": "ipcPut's 128-byte loop loads eight 16-byte chunks before storing them, with nothing in scratch. GinAnvilIpcPutTailProbe runs the sub-128 B tail in a loop. loops max 1 keeps the tail free of loops (a byte loop adds one); loop_vmem_stores and calls keep the probes from passing vacuously.",
       "tu": {"source": "gin_anvil_ipc_copy_probe.cpp"},
-      "kernels": ["GinAnvilIpcPutProbe"],
+      "kernels": ["GinAnvilIpcPutProbe", "GinAnvilIpcPutTailProbe"],
       "arches": ["gfx942", "gfx950", "gfx1250"],
       "checks": {
         "loops": {"max": 1},
         "loop_vmem_stores": {"min": 8},
         "calls": {"max": 0},
         "scratch": {"max": 0}
+      }
+    },
+    {
+      "name": "gin_anvil_ipc_put_waits",
+      "about": "On gfx9 loads and stores share vmcnt, so a wait for a load issued after a peer store also waits for that store's ack. ipcPut issues the loads of a 128-byte group, or of the whole tail, before any of its stores, and waits for the tail's loads once (ipcWaitLoads), so each probe loop iteration has one such wait, for the previous iteration's stores. Load, store, load, store, or a path to the tail stores that skips ipcWaitLoads (the compiler then waits before each of them), adds one per store. gfx1250 waits for loads on loadcnt, which its stores do not hold back, so it is not checked. loop_vmem_stores min 7 is the chunks probe's 4 + 2 + 1.",
+      "tu": {"source": "gin_anvil_ipc_copy_probe.cpp"},
+      "kernels": ["GinAnvilIpcPutProbe", "GinAnvilIpcPutTailProbe", "GinAnvilIpcPutChunksProbe"],
+      "arches": ["gfx942", "gfx950"],
+      "checks": {
+        "loop_store_drain_waits": {"max": 1},
+        "loop_vmem_stores": {"min": 7}
       }
     }
   ]

@@ -45,6 +45,15 @@ NCCL_DEVICE_INLINE void ipcStore16(char* d, const IpcChunk16& v) {
   *reinterpret_cast<IpcChunk16Unaligned*>(d) = v;
 }
 
+// gfx9 counts loads and stores on one counter. After the tail's branches the compiler cannot
+// tell how many loads are left, so before a store it waits for all, and with them for the
+// stores just issued. One wait before the first store leaves none between them.
+NCCL_DEVICE_INLINE void ipcWaitLoads() {
+#if defined(__GFX9__)
+  __builtin_amdgcn_s_waitcnt(0x0F70);  // vmcnt(0), expcnt and lgkmcnt not waited on
+#endif
+}
+
 }  // namespace detail
 
 // Loads up to 128 B before any store: a load after a peer store waits for its ack. Scalars, not an array (scratch).
@@ -86,34 +95,38 @@ NCCL_DEVICE_INLINE void ipcPut(void* dst, const void* src, size_t bytes) {
     ipcStore16(d + 96, v6);
     ipcStore16(d + 112, v7);
   }
-  if (chunks != 0) {
-    // 1 to 7 chunks as 4 + 2 + 1, all loaded before any is stored.
-    const size_t o2 = (chunks & 4) * 16;
-    const size_t o1 = (chunks & 6) * 16;
-    IpcChunk16 a0, a1, a2, a3, b0, b1, c0;
-    if (chunks & 4) {
-      ipcLoad16(a0, s);
-      ipcLoad16(a1, s + 16);
-      ipcLoad16(a2, s + 32);
-      ipcLoad16(a3, s + 48);
-    }
-    if (chunks & 2) {
-      ipcLoad16(b0, s + o2);
-      ipcLoad16(b1, s + o2 + 16);
-    }
-    if (chunks & 1) ipcLoad16(c0, s + o1);
-    if (chunks & 4) {
-      ipcStore16(d, a0);
-      ipcStore16(d + 16, a1);
-      ipcStore16(d + 32, a2);
-      ipcStore16(d + 48, a3);
-    }
-    if (chunks & 2) {
-      ipcStore16(d + o2, b0);
-      ipcStore16(d + o2 + 16, b1);
-    }
-    if (chunks & 1) ipcStore16(d + o1, c0);
+  // Up to 7 chunks as 4 + 2 + 1, all loaded before any is stored.
+  const size_t o2 = (chunks & 4) * 16;
+  const size_t o1 = (chunks & 6) * 16;
+  IpcChunk16 a0, a1, a2, a3, b0, b1, c0;
+  if (chunks & 4) {
+    ipcLoad16(a0, s);
+    ipcLoad16(a1, s + 16);
+    ipcLoad16(a2, s + 32);
+    ipcLoad16(a3, s + 48);
   }
+  if (chunks & 2) {
+    ipcLoad16(b0, s + o2);
+    ipcLoad16(b1, s + o2 + 16);
+  }
+  if (chunks & 1) ipcLoad16(c0, s + o1);
+  // A multiple of 128 B: nothing left to store, and a wait would only delay the caller's fence.
+  if ((chunks | rem) == 0) return;
+  // Every path to the stores below must pass this wait: one that skips it, even one never
+  // taken (an `if (chunks != 0)` around the chunks made one when inlined in a loop), makes the
+  // compiler wait before each store again.
+  detail::ipcWaitLoads();
+  if (chunks & 4) {
+    ipcStore16(d, a0);
+    ipcStore16(d + 16, a1);
+    ipcStore16(d + 32, a2);
+    ipcStore16(d + 48, a3);
+  }
+  if (chunks & 2) {
+    ipcStore16(d + o2, b0);
+    ipcStore16(d + o2 + 16, b1);
+  }
+  if (chunks & 1) ipcStore16(d + o1, c0);
   if (rem != 0) {
     // From d and chunks, which are already in registers: a pointer kept live
     // across the stores above can be spilled, and reloading it waits for them.

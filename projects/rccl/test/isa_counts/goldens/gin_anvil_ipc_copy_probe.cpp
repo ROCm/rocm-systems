@@ -12,3 +12,19 @@
 extern "C" __global__ void GinAnvilIpcPutProbe(void* dst, const void* src, size_t bytes) {
   nccl::gin::anvil::ipcPut(dst, src, bytes);
 }
+
+// The sub-128 B tail in a loop, so the loop metrics see it. Each iteration waits once, for the
+// previous one's stores, but the compiler puts that wait on every path into the loop body, and
+// the count is per path. So each probe has one path: 0 to 7 chunks and a 1 to 15 byte remainder,
+// or 1 to 7 chunks and none (0 chunks and no remainder stores nothing).
+extern "C" __global__ void GinAnvilIpcPutTailProbe(char* dst, const char* src, size_t bytes, int n) {
+  for (int i = 0; i < n; i++) {
+    nccl::gin::anvil::ipcPut(dst + i * 128, src + i * 128, (bytes & 127) | 1);
+  }
+}
+
+extern "C" __global__ void GinAnvilIpcPutChunksProbe(char* dst, const char* src, size_t bytes, int n) {
+  for (int i = 0; i < n; i++) {
+    nccl::gin::anvil::ipcPut(dst + i * 128, src + i * 128, (bytes & 0x70) | 0x10);
+  }
+}
