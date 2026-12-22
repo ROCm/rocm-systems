@@ -482,6 +482,12 @@ TEST_F(MemoryBackingDeathTest, FullTmpfsSnapshotReportsNoSpace) {
 }
 
 void check_snapshot_with_inflight_descriptors(bool standard_slots_only, bool disk_full = false) {
+  // A death test redirects stderr to a file in /tmp, which can be on overlayfs.
+  // The isolated file table copies only descriptors on known local filesystems.
+  const int null_output = open("/dev/null", O_WRONLY | O_CLOEXEC);
+  ASSERT_GE(null_output, 0);
+  ASSERT_EQ(dup2(null_output, STDERR_FILENO), STDERR_FILENO);
+  ASSERT_EQ(close(null_output), 0);
   if (disk_full) {
     set_syscall_error(SYS_fallocate, ENOSPC);
   }
