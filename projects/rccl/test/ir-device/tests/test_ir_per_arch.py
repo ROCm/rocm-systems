@@ -17,7 +17,9 @@ standalone Makefile, then reads the generated clang rules:
     removes them;
   * with ENABLE_ROCSHMEM_GIN (and the rocSHMEM sdma/ headers) the library
     compiles the proxy and Anvil SDMA GIN backends, never rocSHMEM GDA, and
-    searches the staged sdma/ header directory; without it, proxy only.
+    searches the staged sdma/ header directory; without it, proxy only. The
+    Makefile reads that from the build's rccl_gin_config.h and refuses to
+    build when it says SDMA but the sdma/ headers are not staged.
 """
 
 import os
@@ -158,13 +160,62 @@ def test_makefile_keeps_other_per_arch_bitcode_until_clean(paths, tmp_path):
         paths, str(tmp_path), goal="clean")
 
 
-def test_makefile_gin_sdma_follows_staged_headers(paths, tmp_path):
-    proxy_only = _make_dry_run(paths, str(tmp_path))
-    assert _clang_rules(proxy_only)["gfx950"] == (
-        {"PROXY": "1", "ANVIL_SDMA": "0", "ROCSHMEM_GDA": "0"}, False)
-    sdma = tmp_path / "include" / "nccl_device" / "gin" / "anvil_sdma" / "sdma"
+def _write_gin_config(builddir, sdma):
+    """The rccl_gin_config.h src/CMakeLists.txt generates into the hipify tree."""
+    gin = builddir / "hipify" / "src" / "include" / "nccl_device" / "gin"
+    gin.mkdir(parents=True, exist_ok=True)
+    (gin / "rccl_gin_config.h").write_text(
+        "#ifndef RCCL_GIN_CONFIG_H_\n#define RCCL_GIN_CONFIG_H_\n\n"
+        f"#define NCCL_GIN_ROCSHMEM_GDA_AVAILABLE {sdma}\n"
+        f"#define NCCL_GIN_ANVIL_SDMA_AVAILABLE {sdma}\n\n#endif\n")
+
+
+def _stage_sdma_headers(builddir):
+    sdma = builddir / "include" / "nccl_device" / "gin" / "anvil_sdma" / "sdma"
     sdma.mkdir(parents=True)
     (sdma / "anvil_device.hpp").write_text("")
+
+
+def _make_preflight(paths, builddir, *args):
+    """Run (not dry-run) the Makefile's check_hipify preflight."""
+    if _MAKE is None:
+        pytest.skip("make not found on PATH")
+    os.makedirs(os.path.join(builddir, "hipify", "src", "include"), exist_ok=True)
+    return subprocess.run([_MAKE, "-C", paths.IR_DIR, f"BUILDDIR={builddir}", *args,
+                           "check_hipify"],
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          universal_newlines=True, timeout=120)
+
+
+_PROXY_ONLY = ({"PROXY": "1", "ANVIL_SDMA": "0", "ROCSHMEM_GDA": "0"}, False)
+_PROXY_AND_SDMA = ({"PROXY": "1", "ANVIL_SDMA": "1", "ROCSHMEM_GDA": "0"}, True)
+
+
+def test_makefile_gin_sdma_follows_the_build_config(paths, tmp_path):
+    # NCCL_GIN_ANVIL_SDMA_AVAILABLE decides, not stray staged headers.
+    _stage_sdma_headers(tmp_path)
+    _write_gin_config(tmp_path, 0)
+    assert _clang_rules(_make_dry_run(paths, str(tmp_path)))["gfx950"] == _PROXY_ONLY
+    _write_gin_config(tmp_path, 1)
+    assert _clang_rules(_make_dry_run(paths, str(tmp_path)))["gfx950"] == _PROXY_AND_SDMA
+    assert _make_preflight(paths, tmp_path).returncode == 0
+
+
+def test_makefile_refuses_sdma_build_without_the_sdma_headers(paths, tmp_path):
+    # hipify_all does not stage the sdma/ headers; an ENABLE_ROCSHMEM_GIN build
+    # must not quietly get a proxy-only bitcode.
+    _write_gin_config(tmp_path, 1)
+    proc = _make_preflight(paths, tmp_path)
+    assert proc.returncode != 0, proc.stdout
+    assert "copy_sdma_device_headers" in proc.stdout, proc.stdout
+    proc = _make_preflight(paths, tmp_path, "RCCL_IR_GIN_ANVIL_SDMA=0")
+    assert proc.returncode == 0, proc.stdout
+
+
+def test_makefile_gin_sdma_follows_staged_headers(paths, tmp_path):
+    # A build tree without rccl_gin_config.h falls back to the staged headers.
+    proxy_only = _make_dry_run(paths, str(tmp_path))
+    assert _clang_rules(proxy_only)["gfx950"] == _PROXY_ONLY
+    _stage_sdma_headers(tmp_path)
     with_sdma = _make_dry_run(paths, str(tmp_path))
-    assert _clang_rules(with_sdma)["gfx950"] == (
-        {"PROXY": "1", "ANVIL_SDMA": "1", "ROCSHMEM_GDA": "0"}, True)
+    assert _clang_rules(with_sdma)["gfx950"] == _PROXY_AND_SDMA
