@@ -15,6 +15,7 @@
 #include "library/runtime.hpp"
 #include "library/source_factory.hpp"
 #include "logger/debug.hpp"
+#include "services/papi_counter/service_interface.hpp"
 
 #include <fmt/format.h>
 #include <timemory/process/threading.hpp>
@@ -115,6 +116,23 @@ public:
         }
     }
 
+    void set_cpu_hw_counters(
+        std::shared_ptr<services::papi_counter::service_interface> service)
+    {
+        const std::lock_guard lock(m_mutex);
+        m_cpu_hw_counters = std::move(service);
+    }
+
+    /** Forked child only. Takes no lock: m_mutex may be held by a thread that does not
+     * exist there. */
+    void abandon_cpu_hw_counters() noexcept
+    {
+        if(m_cpu_hw_counters)
+        {
+            m_cpu_hw_counters->abandon();
+        }
+    }
+
     void setup()
     {
         const std::lock_guard lock(m_mutex);
@@ -127,8 +145,7 @@ public:
         m_state.store(state::process::PreInit);
 
         auto next = std::make_unique<collector_bundle>();
-        for(auto& source :
-            make_default_sources(make_source_options(), get_cpu_hw_counter_service()))
+        for(auto& source : make_default_sources(make_source_options(), m_cpu_hw_counters))
         {
             next->collector().add_source(std::move(source));
         }
@@ -196,12 +213,14 @@ public:
     void after_fork() { m_collector_slot.after_fork(); }
 
 private:
-    /** Lifecycle: setup, start, shutdown, add_source, post_process. */
+    /** Lifecycle: setup, start, shutdown, add_source, post_process,
+     * set_cpu_hw_counters. */
     std::mutex m_mutex;
     /** PreInit: set up, not started. Active: started. Finalized: shut down. */
     std::atomic<state::process::State> m_state{ state::process::PreInit };
     std::vector<std::unique_ptr<collection::source_interface>> m_pending;
     collector_slot<collector_bundle>                           m_collector_slot;
+    std::shared_ptr<services::papi_counter::service_interface> m_cpu_hw_counters;
 };
 
 /** Never destroyed: finalize can run from atexit() after the static destructors. */
@@ -232,6 +251,12 @@ void
 add_source(std::unique_ptr<collection::source_interface> source)
 {
     instance().add_source(std::move(source));
+}
+
+void
+set_cpu_hw_counters(std::shared_ptr<services::papi_counter::service_interface> service)
+{
+    instance().set_cpu_hw_counters(std::move(service));
 }
 
 void
@@ -295,6 +320,7 @@ postfork_child()
 {
     // The old state is leaked on purpose: its threads, mutexes and providers belong to
     // threads that do not exist in the child.
+    instance_slot()->abandon_cpu_hw_counters();
     instance_slot() = std::make_unique<sampler_host>().release();
 }
 }  // namespace rocprofsys::process_sampler

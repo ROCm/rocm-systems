@@ -72,7 +72,6 @@
 #include "library/thread_info.hpp"
 #include "library/tracing.hpp"
 #include "services/papi_counter/papi_service.hpp"
-#include "services/papi_counter/service_interface.hpp"
 #include "services/threads/thread_registry.hpp"
 
 #include <timemory/hash/types.hpp>
@@ -126,21 +125,6 @@ void
 setup() ROCPROFSYS_INTERNAL_API;
 }
 
-namespace rocprofsys
-{
-// Never destroyed: the registry holds the service only weakly, and its destructor (PAPI
-// calls and PAPI shutdown) must not run during static destruction, where the order is
-// unspecified and application threads may still run.
-std::shared_ptr<services::papi_counter::service_interface>&
-get_cpu_hw_counter_service()
-{
-    static auto* s_service =
-        std::make_unique<std::shared_ptr<services::papi_counter::service_interface>>()
-            .release();
-    return *s_service;
-}
-}  // namespace rocprofsys
-
 namespace
 {
 std::atomic<bool>  rocprofsys_init_library_done{ false };
@@ -156,15 +140,22 @@ get_control_session()
     return s_instance;
 }
 
-// Creates the CPU HW counter service when the user listed PAPI events and subscribes it
-// to the thread registry. A failure is logged and leaves the app running without
-// counters.
+// Creates the CPU HW counter service when the user listed PAPI events, subscribes it to
+// the thread registry and hands it to the process sampler, its only reader. A failure is
+// logged and leaves the app running without counters.
 void
 setup_cpu_hw_counters()
 {
     auto const events = config::get_papi_events();
     if(events.empty())
     {
+        return;
+    }
+    if(!get_use_process_sampling())
+    {
+        LOG_WARNING(
+            "CPU HW counters are disabled: PAPI events are configured but process "
+            "sampling is off (ROCPROFSYS_USE_PROCESS_SAMPLING).");
         return;
     }
 
@@ -180,7 +171,7 @@ setup_cpu_hw_counters()
         {
             services::threads::get_thread_registry().subscribe(service);
         }
-        get_cpu_hw_counter_service() = std::move(service);
+        process_sampler::set_cpu_hw_counters(std::move(service));
     } catch(const std::exception& e)
     {
         LOG_ERROR("CPU HW counters are disabled: {}", e.what());
@@ -844,7 +835,7 @@ rocprofsys_init_tooling_hidden(void)
         });
 #endif
 
-        // Before the sampler takes the service and the main thread is registered
+        // Before the sampler is set up and the main thread is registered
         setup_cpu_hw_counters();
 
         if(get_use_process_sampling())
