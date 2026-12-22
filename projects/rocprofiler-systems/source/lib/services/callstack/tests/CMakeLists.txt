@@ -1,7 +1,13 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-add_library(callstack-service-tests OBJECT test_symbol_table.cpp test_symbolizer.cpp)
+add_library(
+    callstack-service-tests
+    OBJECT
+    test_snapshot_codec.cpp
+    test_symbol_table.cpp
+    test_symbolizer.cpp
+)
 
 target_link_libraries(
     callstack-service-tests

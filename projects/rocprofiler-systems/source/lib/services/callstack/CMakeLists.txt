@@ -37,6 +37,7 @@ target_sources(
         ${CMAKE_CURRENT_LIST_DIR}/sampler.hpp
         ${CMAKE_CURRENT_LIST_DIR}/self_exe.hpp
         ${CMAKE_CURRENT_LIST_DIR}/signal_capture.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/snapshot_codec.hpp
         ${CMAKE_CURRENT_LIST_DIR}/snapshot_ring.hpp
         ${CMAKE_CURRENT_LIST_DIR}/streaming_pipeline.hpp
         ${CMAKE_CURRENT_LIST_DIR}/symbols/symbol_name.hpp
@@ -45,6 +46,7 @@ target_sources(
         ${CMAKE_CURRENT_LIST_DIR}/temporal_diff_filter.hpp
         ${CMAKE_CURRENT_LIST_DIR}/time.hpp
         ${CMAKE_CURRENT_LIST_DIR}/types.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/unwind_mode.hpp
 )
 
 target_include_directories(

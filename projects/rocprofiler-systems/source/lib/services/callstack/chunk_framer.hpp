@@ -167,6 +167,34 @@ public:
         }
 
         const std::uint32_t body_size = encoded_body_size(rec);
+        make_room_for(body_size);
+        write_record(rec, body_size);
+    }
+
+    /**
+     * @brief Append one record whose body is already encoded.
+     * @throws As write().
+     */
+    void write_encoded(record_type type, std::span<const std::byte> encoded)
+    {
+        if(!m_started)
+        {
+            throw std::logic_error("chunk_framer::write_encoded called before start()");
+        }
+
+        const auto body_size = static_cast<std::uint32_t>(encoded.size());
+        make_room_for(body_size);
+        std::byte* cur = m_chunk_buf.data() + m_chunk_pos;
+        put(cur, static_cast<std::uint8_t>(type));
+        put(cur, static_cast<std::uint16_t>(body_size));
+        put_bytes(cur, encoded.data(), encoded.size());
+        m_chunk_pos += k_record_header_bytes + body_size;
+    }
+
+private:
+    // Emits the current chunk first if the record does not fit into it.
+    void make_room_for(std::uint32_t body_size)
+    {
         if(body_size > k_max_record_body_bytes)
         {
             throw std::runtime_error("chunk_framer: record body exceeds u16 limit");
@@ -183,10 +211,9 @@ public:
                     "chunk_framer: single record larger than chunk capacity");
             }
         }
-
-        write_record(rec, body_size);
     }
 
+public:
     /**
      * @brief Append a module snapshot, split across as many MAPS_INIT
      *        records as needed to respect the u16 body limit.

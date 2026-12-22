@@ -14,6 +14,7 @@
 #include "services/callstack/reader.hpp"
 #include "services/callstack/records.hpp"
 
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -225,6 +226,61 @@ decode_maps_delta(std::span<const std::byte> body)
     return out;
 }
 
+/**
+ * @brief Takes values off the front of a snapshot record's body.
+ */
+class body_cursor
+{
+public:
+    body_cursor(std::string_view record_name, std::span<const std::byte> body) noexcept
+    : m_name{ record_name }
+    , m_left{ body }
+    {}
+
+    template <typename T>
+    [[nodiscard]] T take()
+    {
+        return load_le<T>(take_bytes(sizeof(T)).data());
+    }
+
+    [[nodiscard]] std::span<const std::byte> take_bytes(std::size_t count)
+    {
+        if(count > m_left.size())
+        {
+            malformed("{} needs {} more bytes, {} are left", m_name, count,
+                      m_left.size());
+        }
+        const auto taken = m_left.first(count);
+        m_left           = m_left.subspan(count);
+        return taken;
+    }
+
+    [[nodiscard]] std::uint32_t take_stack_size()
+    {
+        const auto size = take<std::uint32_t>();
+        if(size > k_snapshot_stack_bytes)
+        {
+            malformed("{} has a stack of {} bytes, more than {}", m_name, size,
+                      k_snapshot_stack_bytes);
+        }
+        return size;
+    }
+
+    [[nodiscard]] bool is_empty() const noexcept { return m_left.empty(); }
+
+    void check_end() const
+    {
+        if(!m_left.empty())
+        {
+            malformed("{} has {} bytes after its end", m_name, m_left.size());
+        }
+    }
+
+private:
+    std::string_view           m_name;
+    std::span<const std::byte> m_left;
+};
+
 }  // namespace
 
 void
@@ -308,8 +364,140 @@ reader::dispatch(std::uint8_t type_byte, std::span<const std::byte> body,
         case record_type::maps_delta:
             handler.on_maps_delta(decode_maps_delta(body));
             return;
+        case record_type::snapshot_full: apply_full(body, handler); return;
+        case record_type::snapshot_delta: apply_delta(body, handler); return;
+        case record_type::snapshot_repeat: apply_repeat(body, handler); return;
         default: malformed("unknown record type {}", type_byte);
     }
+}
+
+void
+reader::apply_full(std::span<const std::byte> body, record_handler_interface& handler)
+{
+    auto       cursor       = body_cursor{ "SNAPSHOT_FULL", body };
+    const auto timestamp_ns = cursor.take<std::uint64_t>();
+    const auto tid          = cursor.take<std::uint32_t>();
+    const auto stack_size   = cursor.take_stack_size();
+
+    auto& window = m_windows[tid];
+    for(auto& reg : window.regs)
+    {
+        reg = cursor.take<std::uint64_t>();
+    }
+    const auto stack = cursor.take_bytes(stack_size);
+    cursor.check_end();
+
+    const auto addr   = window.regs[k_perf_slot_rsp];
+    window.is_set     = true;
+    window.stack_size = stack_size;
+    window.words      = word_range{ addr, stack_size };
+    const auto head   = window.words.begin - addr;
+    const auto words  = window.words.end - window.words.begin;
+    window.put(window.words.begin, stack.data() + head, words);
+    hand_over(window, timestamp_ns, tid, stack.first(head), stack.subspan(head + words),
+              handler);
+}
+
+void
+reader::apply_delta(std::span<const std::byte> body, record_handler_interface& handler)
+{
+    auto       cursor       = body_cursor{ "SNAPSHOT_DELTA", body };
+    const auto timestamp_ns = cursor.take<std::uint64_t>();
+    const auto tid          = cursor.take<std::uint32_t>();
+    const auto stack_size   = cursor.take_stack_size();
+    const auto reg_mask     = cursor.take<std::uint32_t>();
+    auto&      window       = known_window(tid, "SNAPSHOT_DELTA");
+    if((reg_mask >> k_snapshot_reg_count) != 0)
+    {
+        malformed("SNAPSHOT_DELTA register mask {:#x} names more than {} registers",
+                  reg_mask, k_snapshot_reg_count);
+    }
+    for(std::uint32_t left = reg_mask; left != 0; left &= left - 1)
+    {
+        window.regs[static_cast<std::size_t>(std::countr_zero(left))] =
+            cursor.take<std::uint64_t>();
+    }
+
+    const auto addr     = window.regs[k_perf_slot_rsp];
+    const auto previous = window.words;
+    const auto words    = word_range{ addr, stack_size };
+    const auto head     = cursor.take_bytes(words.begin - addr);
+    const auto tail     = cursor.take_bytes(addr + stack_size - words.end);
+
+    // The words before `known` are either in a run or were in the previous stack.
+    auto       known       = words.begin;
+    const auto check_known = [&previous, tid](std::uint64_t begin, std::uint64_t end) {
+        if(begin < end && (begin < previous.begin || end > previous.end))
+        {
+            malformed("SNAPSHOT_DELTA of thread {} leaves words of its stack out", tid);
+        }
+    };
+    while(!cursor.is_empty())
+    {
+        const std::uint64_t index = cursor.take<std::uint16_t>();
+        const std::uint64_t count = cursor.take<std::uint16_t>();
+        const auto          begin = words.begin + (index * word_range::k_word);
+        const auto          end   = begin + (count * word_range::k_word);
+        if(count == 0 || begin < known || end > words.end)
+        {
+            malformed("SNAPSHOT_DELTA run of {} words at {} is out of order or outside "
+                      "the stack of {} bytes",
+                      count, index, stack_size);
+        }
+        check_known(known, begin);
+        window.put(begin, cursor.take_bytes(end - begin).data(), end - begin);
+        known = end;
+    }
+    check_known(known, words.end);
+
+    window.stack_size = stack_size;
+    window.words      = words;
+    hand_over(window, timestamp_ns, tid, head, tail, handler);
+}
+
+void
+reader::apply_repeat(std::span<const std::byte> body, record_handler_interface& handler)
+{
+    auto       cursor       = body_cursor{ "SNAPSHOT_REPEAT", body };
+    const auto timestamp_ns = cursor.take<std::uint64_t>();
+    const auto tid          = cursor.take<std::uint32_t>();
+    cursor.check_end();
+    auto& window = known_window(tid, "SNAPSHOT_REPEAT");
+    if(window.words.end - window.words.begin != window.stack_size)
+    {
+        malformed("SNAPSHOT_REPEAT of thread {} after a stack of {} bytes that is not "
+                  "whole words",
+                  tid, window.stack_size);
+    }
+    hand_over(window, timestamp_ns, tid, {}, {}, handler);
+}
+
+snapshot_window&
+reader::known_window(std::uint32_t tid, std::string_view record_name)
+{
+    const auto found = m_windows.find(tid);
+    if(found == m_windows.end())
+    {
+        malformed("{} of thread {}, which has no snapshot before it", record_name, tid);
+    }
+    return found->second;
+}
+
+void
+reader::hand_over(snapshot_window& window, std::uint64_t timestamp_ns, std::uint32_t tid,
+                  std::span<const std::byte> head, std::span<const std::byte> tail,
+                  record_handler_interface& handler)
+{
+    m_stack.resize(window.stack_size);
+    std::ranges::copy(head, m_stack.begin());
+    window.get(window.words.begin, m_stack.data() + head.size(),
+               window.words.end - window.words.begin);
+    std::ranges::copy(tail, m_stack.end() - static_cast<std::ptrdiff_t>(tail.size()));
+    handler.on_snapshot(snapshot_record{ .timestamp_ns = timestamp_ns,
+                                         .tid          = tid,
+                                         .regs         = window.regs,
+                                         .stack_addr   = window.regs[k_perf_slot_rsp],
+                                         .stack        = m_stack });
 }
 
 bool

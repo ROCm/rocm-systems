@@ -1,0 +1,350 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+#include "services/callstack/chunk_framer.hpp"
+#include "services/callstack/reader.hpp"
+#include "services/callstack/snapshot_codec.hpp"
+
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <random>
+#include <span>
+#include <stdexcept>
+#include <vector>
+
+namespace rocprofsys::services::callstack
+{
+namespace
+{
+constexpr std::uint32_t k_tid   = 42;
+constexpr std::uint64_t k_word  = sizeof(std::uint64_t);
+constexpr std::uint64_t k_stack = 0x7ffd'1234'5000;
+
+using bytes_t = std::vector<std::byte>;
+
+struct rebuilt_snapshot
+{
+    std::uint64_t                                   timestamp_ns = 0;
+    std::uint32_t                                   tid          = 0;
+    std::array<std::uint64_t, k_snapshot_reg_count> regs{};
+    std::uint64_t                                   stack_addr = 0;
+    bytes_t                                         stack;
+};
+
+struct recording_handler : record_handler_interface
+{
+    void on_sample(const sample_record&) override {}
+    void on_maps_init(const maps_init_record&) override {}
+    void on_maps_delta(const maps_delta_record&) override {}
+    void on_snapshot(const snapshot_record& record) override
+    {
+        snapshots.push_back({ .timestamp_ns = record.timestamp_ns,
+                              .tid          = record.tid,
+                              .regs         = record.regs,
+                              .stack_addr   = record.stack_addr,
+                              .stack = { record.stack.begin(), record.stack.end() } });
+    }
+
+    std::vector<rebuilt_snapshot> snapshots;
+};
+
+/// A thread's stack memory; make_snapshot() copies from it as the signal handler does.
+struct simulated_stack
+{
+    static constexpr std::size_t k_bytes = 4 * std::size_t{ k_snapshot_stack_bytes };
+
+    simulated_stack()
+    : memory(k_bytes)
+    {
+        for(auto& byte : memory)
+        {
+            byte = static_cast<std::byte>(random());
+        }
+        for(auto& reg : regs)
+        {
+            reg = random();
+        }
+        move_to(k_bytes - k_snapshot_stack_bytes);
+    }
+
+    void move_to(std::size_t new_offset)
+    {
+        offset                = new_offset;
+        regs[k_perf_slot_rsp] = k_stack + offset;
+    }
+
+    void change_words(std::size_t count)
+    {
+        for(std::size_t i = 0; i < count; ++i)
+        {
+            const auto value = random();
+            const auto at = offset + (random() % (memory.size() - offset - k_word + 1));
+            std::memcpy(memory.data() + at, &value, k_word);
+        }
+    }
+
+    [[nodiscard]] snapshot make_snapshot(std::uint64_t timestamp_ns) const
+    {
+        snapshot made;
+        made.ts_ns           = timestamp_ns;
+        made.stack_base_addr = k_stack + offset;
+        // Shorter at the top of the stack, as process_vm_readv() returns it.
+        made.stack_size = static_cast<std::uint32_t>(
+            std::min<std::size_t>(k_snapshot_stack_bytes, memory.size() - offset));
+        made.regs  = regs;
+        made.stack = std::make_unique<std::uint8_t[]>(k_snapshot_stack_bytes);
+        std::memcpy(made.stack.get(), memory.data() + offset, made.stack_size);
+        return made;
+    }
+
+    std::mt19937_64                                 random{ 7 };
+    bytes_t                                         memory;
+    std::size_t                                     offset = 0;
+    std::array<std::uint64_t, k_snapshot_reg_count> regs{};
+};
+
+/// Writes snapshots through the framer and reads the stream back.
+class snapshot_codec_test_interface : public ::testing::Test
+{
+protected:
+    snapshot_encoder::result write(const snapshot& now)
+    {
+        const auto encoded = m_encoder.encode(m_window, k_tid, now);
+        m_types.push_back(encoded.type);
+        m_framer.write_encoded(encoded.type, encoded.body);
+        return encoded;
+    }
+
+    [[nodiscard]] std::vector<rebuilt_snapshot> read_back()
+    {
+        m_framer.flush();
+        recording_handler handler;
+        reader            stream_reader;
+        for(const auto& unit : m_units)
+        {
+            stream_reader.feed(unit, handler);
+        }
+        return handler.snapshots;
+    }
+
+    static void expect_same(const rebuilt_snapshot& rebuilt, const snapshot& original)
+    {
+        EXPECT_EQ(rebuilt.timestamp_ns, original.ts_ns);
+        EXPECT_EQ(rebuilt.tid, k_tid);
+        EXPECT_EQ(rebuilt.regs, original.regs);
+        EXPECT_EQ(rebuilt.stack_addr, original.stack_base_addr);
+        ASSERT_EQ(rebuilt.stack.size(), original.stack_size);
+        EXPECT_EQ(
+            std::memcmp(rebuilt.stack.data(), original.stack.get(), original.stack_size),
+            0);
+    }
+
+    void SetUp() override { m_framer.start(); }
+
+    std::vector<bytes_t> m_units;
+    chunk_framer         m_framer{ {}, [this](std::span<const std::byte> unit) {
+                              m_units.emplace_back(unit.begin(), unit.end());
+                          } };
+    snapshot_encoder         m_encoder;
+    snapshot_window          m_window;
+    std::vector<record_type> m_types;
+};
+
+bytes_t
+make_unit(record_type type, std::span<const std::byte> body)
+{
+    bytes_t unit(sizeof(chunk_header) + k_record_header_bytes + body.size());
+    unit[sizeof(chunk_header)] = static_cast<std::byte>(type);
+    const auto size            = static_cast<std::uint16_t>(body.size());
+    std::memcpy(unit.data() + sizeof(chunk_header) + 1, &size, sizeof(size));
+    std::ranges::copy(body, unit.begin() + sizeof(chunk_header) + k_record_header_bytes);
+    return unit;
+}
+}  // namespace
+
+TEST_F(snapshot_codec_test_interface, first_is_full_then_repeat_then_delta)
+{
+    simulated_stack stack;
+    const auto      first  = stack.make_snapshot(1);
+    const auto      second = stack.make_snapshot(2);
+    stack.change_words(3);
+    stack.regs[0] += 1;
+    const auto third = stack.make_snapshot(3);
+
+    write(first);
+    const auto repeat_size = write(second).body.size();
+    const auto delta_size  = write(third).body.size();
+    const auto rebuilt     = read_back();
+
+    EXPECT_EQ(m_types,
+              (std::vector{ record_type::snapshot_full, record_type::snapshot_repeat,
+                            record_type::snapshot_delta }));
+    EXPECT_EQ(repeat_size, snapshot_encoder::k_repeat_body_bytes);
+    EXPECT_LT(delta_size, 150U);
+    ASSERT_EQ(rebuilt.size(), 3U);
+    expect_same(rebuilt[0], first);
+    expect_same(rebuilt[1], second);
+    expect_same(rebuilt[2], third);
+}
+
+TEST_F(snapshot_codec_test_interface, moved_stack_pointer_keeps_the_outer_words)
+{
+    simulated_stack stack;
+    const auto      first = stack.make_snapshot(1);
+    stack.move_to(stack.offset - 256);
+    const auto deeper = stack.make_snapshot(2);
+    stack.move_to(stack.offset + 1024);
+    const auto shallower = stack.make_snapshot(3);
+
+    write(first);
+    const auto deeper_size    = write(deeper).body.size();
+    const auto shallower_size = write(shallower).body.size();
+    const auto rebuilt        = read_back();
+
+    EXPECT_LT(deeper_size, 256U + 64U);
+    // Up to 768 bytes at the outer end were not in the window of `deeper`.
+    EXPECT_LT(shallower_size, 768U + 256U + 64U);
+    ASSERT_EQ(rebuilt.size(), 3U);
+    expect_same(rebuilt[1], deeper);
+    expect_same(rebuilt[2], shallower);
+}
+
+TEST_F(snapshot_codec_test_interface, random_walk_round_trips)
+{
+    constexpr std::size_t k_snapshots = 20'000;
+
+    simulated_stack       stack;
+    std::vector<snapshot> written;
+    written.reserve(k_snapshots);
+    for(std::size_t i = 0; i < k_snapshots; ++i)
+    {
+        const auto action = stack.random() % 10;
+        if(action < 4)
+        {
+            stack.change_words(stack.random() % 40);
+        }
+        if(action == 4 || action == 5)
+        {
+            // Up to 4 KiB deeper or shallower; near the top the copy is short.
+            const auto limit = simulated_stack::k_bytes - 16;
+            const auto step  = stack.random() % 4096;
+            const auto moved = action == 4 ? stack.offset - std::min(stack.offset, step)
+                                           : std::min(limit, stack.offset + step);
+            stack.move_to(moved & ~(k_word - 1));
+        }
+        if(action == 6)
+        {
+            stack.regs[stack.random() % 7] = stack.random();
+        }
+        if(action == 7 && stack.random() % 20 == 0)
+        {
+            // An unaligned stack pointer, and a jump to another part of the stack.
+            stack.move_to(stack.random() % (simulated_stack::k_bytes - 16));
+        }
+        if(action == 8 && stack.random() % 50 == 0)
+        {
+            stack.change_words(5'000);
+        }
+        written.push_back(stack.make_snapshot(i));
+        write(written.back());
+    }
+
+    const auto rebuilt = read_back();
+
+    ASSERT_EQ(rebuilt.size(), written.size());
+    for(std::size_t i = 0; i < written.size() && !HasFatalFailure(); ++i)
+    {
+        expect_same(rebuilt[i], written[i]);
+    }
+    for(const auto type : { record_type::snapshot_full, record_type::snapshot_delta,
+                            record_type::snapshot_repeat })
+    {
+        EXPECT_GT(std::ranges::count(m_types, type), 20) << static_cast<int>(type);
+    }
+}
+
+TEST_F(snapshot_codec_test_interface, empty_stack_round_trips)
+{
+    simulated_stack stack;
+    auto            first = stack.make_snapshot(1);
+    first.stack_size      = 0;
+    auto second           = stack.make_snapshot(2);
+    second.stack_size     = 0;
+
+    write(first);
+    write(second);
+    const auto rebuilt = read_back();
+
+    ASSERT_EQ(rebuilt.size(), 2U);
+    expect_same(rebuilt[0], first);
+    expect_same(rebuilt[1], second);
+}
+
+TEST_F(snapshot_codec_test_interface, reader_rejects_malformed_snapshots)
+{
+    simulated_stack   stack;
+    recording_handler handler;
+    const auto        full = m_encoder.encode(m_window, k_tid, stack.make_snapshot(1));
+    const auto        full_body = bytes_t{ full.body.begin(), full.body.end() };
+    stack.change_words(2);
+    stack.regs[0] += 1;
+    const auto delta       = m_encoder.encode(m_window, k_tid, stack.make_snapshot(2));
+    const auto delta_body  = bytes_t{ delta.body.begin(), delta.body.end() };
+    const auto repeat      = m_encoder.encode(m_window, k_tid, stack.make_snapshot(3));
+    const auto repeat_body = bytes_t{ repeat.body.begin(), repeat.body.end() };
+    ASSERT_EQ(delta.type, record_type::snapshot_delta);
+    ASSERT_EQ(repeat.type, record_type::snapshot_repeat);
+
+    const auto feed_first = [&handler](record_type                type,
+                                       std::span<const std::byte> body) {
+        reader{}.feed(make_unit(type, body), handler);
+    };
+    // Nothing before them to build on.
+    EXPECT_THROW(feed_first(record_type::snapshot_delta, delta_body), std::runtime_error);
+    EXPECT_THROW(feed_first(record_type::snapshot_repeat, repeat_body),
+                 std::runtime_error);
+    // Cut short, too long, a stack longer than the copy can be.
+    const auto whole = std::span{ full_body };
+    EXPECT_NO_THROW(feed_first(record_type::snapshot_full, whole));
+    EXPECT_THROW(feed_first(record_type::snapshot_full, whole.first(whole.size() - 1)),
+                 std::runtime_error);
+    auto longer = full_body;
+    longer.push_back(std::byte{ 0 });
+    EXPECT_THROW(feed_first(record_type::snapshot_full, longer), std::runtime_error);
+    auto       huge = full_body;
+    const auto size = k_snapshot_stack_bytes + 8;
+    std::memcpy(huge.data() + 12, &size, sizeof(size));
+    EXPECT_THROW(feed_first(record_type::snapshot_full, huge), std::runtime_error);
+
+    // A run outside the stack, and a delta that leaves new words out.
+    const auto feed_after_full = [&](std::span<const std::byte> body) {
+        reader stream_reader;
+        stream_reader.feed(make_unit(record_type::snapshot_full, whole), handler);
+        auto       unit = make_unit(record_type::snapshot_delta, body);
+        const auto next = std::uint64_t{ 1 };
+        std::memcpy(unit.data(), &next, sizeof(next));
+        stream_reader.feed(unit, handler);
+    };
+    EXPECT_NO_THROW(feed_after_full(delta_body));
+    auto       outside = delta_body;
+    const auto run_at  = std::size_t{ 20 + 8 };  // the prefix and one register
+    const auto index   = std::uint16_t{ 0xFFFF };
+    std::memcpy(outside.data() + run_at, &index, sizeof(index));
+    EXPECT_THROW(feed_after_full(outside), std::runtime_error);
+    bytes_t    moved(20 + 8);
+    const auto deeper = std::uint64_t{ k_stack };
+    const auto length = k_snapshot_stack_bytes;
+    const auto mask   = std::uint32_t{ 1U << k_perf_slot_rsp };
+    std::memcpy(moved.data() + 8, &k_tid, sizeof(k_tid));
+    std::memcpy(moved.data() + 12, &length, sizeof(length));
+    std::memcpy(moved.data() + 16, &mask, sizeof(mask));
+    std::memcpy(moved.data() + 20, &deeper, sizeof(deeper));
+    EXPECT_THROW(feed_after_full(moved), std::runtime_error);
+}
+}  // namespace rocprofsys::services::callstack

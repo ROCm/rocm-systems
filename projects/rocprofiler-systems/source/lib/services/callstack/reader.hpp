@@ -13,10 +13,13 @@
  */
 
 #include "services/callstack/records.hpp"
+#include "services/callstack/snapshot_codec.hpp"
 
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace rocprofsys::services::callstack
@@ -34,6 +37,8 @@ public:
 
     /// One sample; its leaf is a node the reader already knows.
     virtual void on_sample(const sample_record& record) = 0;
+    /// One raw snapshot, rebuilt; not unwound yet.
+    virtual void on_snapshot(const snapshot_record& record) = 0;
     /// Modules loaded when sampling started.
     virtual void on_maps_init(const maps_init_record& record) = 0;
     /// A module loaded or unloaded later.
@@ -87,9 +92,22 @@ private:
                                 record_handler_interface& handler);
     [[nodiscard]] bool is_node(std::uint32_t node_id) const noexcept;
 
+    void apply_full(std::span<const std::byte> body, record_handler_interface& handler);
+    void apply_delta(std::span<const std::byte> body, record_handler_interface& handler);
+    void apply_repeat(std::span<const std::byte> body, record_handler_interface& handler);
+    [[nodiscard]] snapshot_window& known_window(std::uint32_t    tid,
+                                                std::string_view record_name);
+    void hand_over(snapshot_window& window, std::uint64_t timestamp_ns, std::uint32_t tid,
+                   std::span<const std::byte> head, std::span<const std::byte> tail,
+                   record_handler_interface& handler);
+
     // Node id n is at index n - 1; the writer sends ids 1, 2, 3, ... in order.
     std::vector<node> m_nodes;
     std::uint64_t     m_next_seq = 0;
+    // The last snapshot of each thread, by tid.
+    std::unordered_map<std::uint32_t, snapshot_window> m_windows;
+    // The rebuilt stack that on_snapshot() gets.
+    std::vector<std::byte> m_stack;
 };
 
 }  // namespace rocprofsys::services::callstack

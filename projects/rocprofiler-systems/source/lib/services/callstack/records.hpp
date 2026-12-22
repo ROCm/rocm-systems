@@ -39,6 +39,10 @@ enum class record_type : std::uint8_t
     sample     = 0x02,
     maps_init  = 0x04,
     maps_delta = 0x05,
+    // Raw snapshots, unwound in post-processing (snapshot_codec.hpp).
+    snapshot_full   = 0x06,
+    snapshot_delta  = 0x07,
+    snapshot_repeat = 0x08,
 };
 // NOLINTEND(readability-identifier-naming)
 
