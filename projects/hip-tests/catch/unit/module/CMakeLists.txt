@@ -328,6 +328,18 @@ if(HIP_PLATFORM MATCHES "amd")
                   COMMENT "Compiling copyKernelGenericTargetCompressed.code")
   add_custom_target(copyKernelGenericTargetCompressed_code DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/copyKernelGenericTargetCompressed.code)
 
+  # Non-uniform work-group size is not the default: the kernel must opt out of uniform blocks
+  add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/nonUniformGridKernel.code
+                  COMMAND ${CMAKE_HIP_COMPILER} ${HIP_DEVICE_BUILD_FLAGS_NO_ARCH} ${OFFLOAD_ARCH_LIST} -mcode-object-version=5 --cuda-device-only
+                  -fno-offload-uniform-block
+                  -x hip ${CMAKE_CURRENT_SOURCE_DIR}/nonUniformGridKernel.cc
+                  -o ${CMAKE_CURRENT_BINARY_DIR}/nonUniformGridKernel.code
+                  -I${HIP_INCLUDE_DIR} ${HIP_PATH_OPT}
+                  -I${CMAKE_CURRENT_SOURCE_DIR}/../../include
+                  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/nonUniformGridKernel.cc
+                  COMMENT "Compiling nonUniformGridKernel.code")
+  add_custom_target(nonUniformGridKernel_code DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/nonUniformGridKernel.code)
+
   add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/anyOrderLaunch.code
                   COMMAND ${CMAKE_HIP_COMPILER} ${HIP_DEVICE_BUILD_FLAGS_NO_ARCH} ${OFFLOAD_ARCH_LIST} -mcode-object-version=5 --cuda-device-only
                   -x hip ${CMAKE_CURRENT_SOURCE_DIR}/anyOrderLaunch.cc
@@ -346,6 +358,7 @@ if(HIP_PLATFORM MATCHES "amd")
   ${CMAKE_CURRENT_BINARY_DIR}/copyKernelGenericTarget.code
   ${CMAKE_CURRENT_BINARY_DIR}/copyKernelGenericTargetCompressed.code
   ${CMAKE_CURRENT_BINARY_DIR}/anyOrderLaunch.code
+  ${CMAKE_CURRENT_BINARY_DIR}/nonUniformGridKernel.code
 )
 
   if(UNIX)
@@ -492,6 +505,7 @@ if(HIP_PLATFORM MATCHES "amd")
   add_dependencies(ModuleTest copyKernelGenericTarget_code)
   add_dependencies(ModuleTest copyKernelGenericTargetCompressed_code)
   add_dependencies(ModuleTest anyOrderLaunch_code)
+  add_dependencies(ModuleTest nonUniformGridKernel_code)
 
   if(UNIX)
     add_dependencies(ModuleTest copiousArgKernel_code copiousArgKernel0_code copiousArgKernel1_code copiousArgKernel2_code

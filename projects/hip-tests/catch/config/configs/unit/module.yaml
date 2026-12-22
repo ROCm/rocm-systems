@@ -399,6 +399,9 @@ module:
       targets: [gfx1251]
       reason: "AIRUNTIME-2744 - FFM does not co-schedule same-queue any-order dispatches. AMD-GFX-Modeling/ffm#4608; needs to be re-triaged."
     tags: [launch]
+  Unit_hipExtModuleLaunchKernel_NonUniformGrid:
+    <<: *level_default
+    tags: [launch]
   Unit_hipFuncGetAttributes_basic:
     <<: *level_default
     tags: [function]
