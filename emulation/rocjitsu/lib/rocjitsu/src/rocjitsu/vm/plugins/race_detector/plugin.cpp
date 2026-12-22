@@ -523,8 +523,9 @@ util::FailureOr<std::string> formatRaceDescription(const RaceViolation &v,
   } else {
     const util::FailureOr<std::string_view> event_text =
         event_description(events, event, diagnostic);
-    if (event_text.failed())
+    if (event_text.failed()) {
       return util::Result::failure();
+    }
     description = event_text.value();
   }
   const int owner = events.waveId(event).value;
@@ -773,16 +774,19 @@ void RaceDetectorPlugin::onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObse
     // Do not recover historical bytes by reading the code mapping at a saved PC.
     const auto describe =
         [&](const std::optional<InstructionSnapshot> &instruction) -> util::FailureOr<std::string> {
-      if (!instruction)
+      if (!instruction) {
         return std::string("(encoding unavailable)");
+      }
       return disassemble(*instruction);
     };
     auto producer = describe(hazard.producer_instruction);
-    if (producer.failed())
+    if (producer.failed()) {
       return util::Result::failure();
+    }
     auto consumer = describe(hazard.consumer_instruction);
-    if (consumer.failed())
+    if (consumer.failed()) {
       return util::Result::failure();
+    }
     return std::format("  ==>  {:#x}  {}  ; <-- producer, wave {}\n"
                        "  ==>  {:#x}  {}  ; <-- consumer, wave {}\n",
                        hazard.producer_pc, producer.value(), wave, hazard.consumer_pc,
@@ -845,14 +849,16 @@ void RaceDetectorPlugin::onAmdgpuWorkgroupDispatched(uint32_t dispatch_id, uint3
                                                      std::span<amdgpu::Wavefront *> wavefronts) {
   util::StringDiagnostic diagnostic;
   if (RaceDetector::validate_wave_count(wavefronts.size(), diagnostic.emitter()).failed()) {
-    for (amdgpu::Wavefront *wavefront : wavefronts)
+    for (amdgpu::Wavefront *wavefront : wavefronts) {
       report_plugin_failure(*wavefront, "race detector workgroup exceeds wave capacity");
+    }
     std::lock_guard<std::mutex> lock(report_mutex_);
     sink().write(diagnostic.message());
     return;
   }
-  if (wavefronts.empty())
+  if (wavefronts.empty()) {
     return;
+  }
   uint32_t num_waves = static_cast<uint32_t>(wavefronts.size());
 
   auto handler = [this, wf_ptrs = std::vector(wavefronts.begin(), wavefronts.end()),

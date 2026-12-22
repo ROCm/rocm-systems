@@ -61,6 +61,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Resolved Issues
 
+- **A clock limit that a GPU rejects no longer makes the later limits of the other clock on that GPU fail**.
+  - When the group already had a clock limit, a later `rdc_config_set()` of the other clock's limit on that GPU returned `RDC_ST_UNKNOWN_ERROR` until a valid limit of the rejected clock or `rdc_config_clear()` replaced the rejected value.
+
 - **`rdci diag` runs its Compute Queue and System memory checks on gfx11 and gfx12 GPUs**, such as the Radeon RX 7000 and 9000 series and the Radeon AI PRO R9700.
   - RDC shipped no GPU kernels for these GPUs, so both checks were skipped and `rdc_diagnostic_run()` and `rdc_test_case_run()` still returned `RDC_ST_OK`.
 
@@ -298,6 +301,12 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
   - Through `rdcd`, these calls returned `RDC_ST_CLIENT_ERROR`, and embedded RDC accepted such a job ID. A job ID with a control character from U+0080 to U+009F is refused too, as such a name already was.
 
 - `rdci -v`, `rdcd -v` and the rdcd version that `rdci discovery -v` shows are the RDC version of the build. They were 1.3.0 for every RDC version.
+
+- **`GPU_UTIL` of a compute partition listed as a GPU is that partition's own utilization.**
+  - In a partition mode other than SPX, the first partition reported the whole GPU's utilization and the other partitions reported none. On MI450 GPUs this needs an AMD SMI that reports per-partition busy values; with an older one, these GPUs report no `GPU_UTIL`.
+
+- **`GPU_UTIL` and `GPU_MM_DEC_UTIL` of a partition `gS.P`, as in `rdci dmon -i g0.1` or in a group, are that partition's own utilization.**
+  - With recent GPU drivers in a partition mode other than SPX, partition 0 reported the whole GPU's utilization and the other partitions reported none. A partition whose own utilization cannot be read now reports none, as on MI450 GPUs with an AMD SMI that does not report per-partition busy values.
 
 ## RDC 1.5.0 for ROCm 10.3.0
 

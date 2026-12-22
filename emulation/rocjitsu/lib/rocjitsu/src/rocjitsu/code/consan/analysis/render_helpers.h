@@ -25,12 +25,13 @@ inline void write_json_string(std::ostream &out, std::string_view value) {
   constexpr char digits[] = "0123456789abcdef";
   out << '"';
   for (const unsigned char ch : value) {
-    if (ch == '"' || ch == '\\')
+    if (ch == '"' || ch == '\\') {
       out << '\\' << ch;
-    else if (ch < 32)
+    } else if (ch < 32) {
       out << "\\u00" << digits[ch >> 4] << digits[ch & 15];
-    else
+    } else {
       out << ch;
+    }
   }
   out << '"';
 }
