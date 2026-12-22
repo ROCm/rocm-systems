@@ -5,6 +5,8 @@
  *****************************************************************************/
 
 #include <rocshmem/rocshmem.hpp>
+#include <algorithm>
+#include <string>
 #include <vector>
 
 #include "tester.hpp"
@@ -82,8 +84,11 @@ static void pmix_bcast(void* buf, size_t nbytes, char* key, int root) {
   }
   PMIX_INFO_FREE(info, 1);
 
-  pmix_proc.rank = 0;
-  if (PMIX_SUCCESS != (rc = PMIx_Get(&pmix_proc, key, NULL, 0, &val))) {
+  /* Read the value put by the root. Keep pmix_proc (the wildcard process
+   * used by the fence) unchanged so that the broadcast can be repeated. */
+  pmix_proc_t root_proc = pmix_proc;
+  root_proc.rank        = root;
+  if (PMIX_SUCCESS != (rc = PMIx_Get(&root_proc, key, NULL, 0, &val))) {
     std::cerr << "Rank " << pmix_myproc.rank << " PMIx_Get failed: " << rc << std::endl;
     abort();
   }
@@ -196,57 +201,76 @@ int main(int argc, char* argv[]) {
   }
 
   /**
-   * Must initialize rocshmem to access arguments needed by the tester.
+   * Number of init -> tests -> finalize rounds in this process
+   * (ROCSHMEM_TEST_INIT_ROUNDS, default 1). More than one round exercises
+   * rocshmem_init* after rocshmem_finalize.
    */
+  int rounds = 1;
+  if (char* env = getenv("ROCSHMEM_TEST_INIT_ROUNDS")) {
+    rounds = std::max(1, atoi(env));
+  }
+  bool test_uuid = false;
+  if (char* env = getenv("ROCSHMEM_TEST_UUID")) {
+    test_uuid = (atoi(env) != 0);
+  }
+
+  enum class InitPath { SLR_UNIQUEID, PMIX_UNIQUEID, MPI };
+  InitPath path = InitPath::MPI;
   if (using_slr) {
-    // Using SLR runtime
-    int ret;
-    int rank, nranks;
-    rocshmem_uniqueid_t uid;
-    rocshmem_init_attr_t attr;
-
-    // Get rank and nranks from SLR
-    SLR::SLR_Myrank(&rank);
-    SLR::SLR_Numprocs(&nranks);
-
-    if (rank == 0) {
-      ret = rocshmem_get_uniqueid(&uid);
-      if (ret != ROCSHMEM_SUCCESS) {
-        std::cout << rank << ": Error in rocshmem_get_uniqueid. Aborting.\n";
-        abort();
-      }
-    }
-
-    // Broadcast uniqueid from rank 0 to all ranks using SLR
-    slr_bcast(&uid, sizeof(rocshmem_uniqueid_t));
-
-    ret = rocshmem_set_attr_uniqueid_args(rank, nranks, &uid, &attr);
-    if (ret != ROCSHMEM_SUCCESS) {
-      std::cout << rank << ": Error in rocshmem_set_attr_uniqueid_args. Aborting.\n";
-      abort();
-    }
-
-    ret = rocshmem_init_attr(ROCSHMEM_INIT_WITH_UNIQUEID, &attr);
-    if (ret != ROCSHMEM_SUCCESS) {
-      std::cout << rank << ": Error in rocshmem_init_attr. Aborting.\n";
-      abort();
-    }
-  } else {
-    // Using MPI or PMIx runtime
+    path = InitPath::SLR_UNIQUEID;
+  }
 #ifdef HAVE_PMIX
-    int test_uuid            = 0;
-    char* rocshmem_test_uuid = getenv("ROCSHMEM_TEST_UUID");
-    if (rocshmem_test_uuid != nullptr) {
-      test_uuid = atoi(rocshmem_test_uuid);
-    }
+  else if (test_uuid) {
+    path = InitPath::PMIX_UNIQUEID;
+  }
+#endif
 
-    if (test_uuid) {
+  /*
+   * Re-initialization over MPI requires MPI to outlive rocshmem_finalize, so
+   * with several rounds the driver owns MPI. A single round keeps the
+   * original behavior: rocshmem_init() initializes MPI itself.
+   */
+  bool driver_owns_mpi = (path == InitPath::MPI && rounds > 1);
+#if defined(HAVE_EXTERNAL_MPI)
+  if (driver_owns_mpi) {
+    int provided;
+    MPI_Init_thread(&argc, &argv, MPI_THREAD_MULTIPLE, &provided);
+  }
+#else
+  if (driver_owns_mpi) {
+    std::cout << "SKIPPED: ROCSHMEM_TEST_INIT_ROUNDS > 1 over MPI requires "
+                 "a build with external MPI\n";
+    return 125;
+  }
+#endif
+
+#ifdef HAVE_PMIX
+  int pmix_rank = 0, pmix_nranks = 0;
+  if (path == InitPath::PMIX_UNIQUEID) {
+    init_pmix(&pmix_rank, &pmix_nranks);
+  }
+#endif
+
+  for (int round = 0; round < rounds; ++round) {
+    /**
+     * Must initialize rocshmem to access arguments needed by the tester.
+     */
+#if defined(HAVE_EXTERNAL_MPI)
+    MPI_Comm round_comm = MPI_COMM_NULL;
+#endif
+    const char* method = "rocshmem_init";
+
+    if (path == InitPath::SLR_UNIQUEID) {
+      // Using SLR runtime
       int ret;
       int rank, nranks;
       rocshmem_uniqueid_t uid;
       rocshmem_init_attr_t attr;
 
-      init_pmix(&rank, &nranks);
+      // Get rank and nranks from SLR
+      SLR::SLR_Myrank(&rank);
+      SLR::SLR_Numprocs(&nranks);
+
       if (rank == 0) {
         ret = rocshmem_get_uniqueid(&uid);
         if (ret != ROCSHMEM_SUCCESS) {
@@ -255,11 +279,8 @@ int main(int argc, char* argv[]) {
         }
       }
 
-      char key[] = "rocshmem-uuid";
-      pmix_bcast(&uid, sizeof(rocshmem_uniqueid_t), key, 0);
-
-      // Close PMIx before potentially doing MPI_Init inside rocshmem_init
-      PMIx_Finalize(NULL, 0);
+      // Broadcast uniqueid from rank 0 to all ranks using SLR
+      slr_bcast(&uid, sizeof(rocshmem_uniqueid_t));
 
       ret = rocshmem_set_attr_uniqueid_args(rank, nranks, &uid, &attr);
       if (ret != ROCSHMEM_SUCCESS) {
@@ -272,47 +293,115 @@ int main(int argc, char* argv[]) {
         std::cout << rank << ": Error in rocshmem_init_attr. Aborting.\n";
         abort();
       }
+      method = "rocshmem_init_attr(UNIQUEID)";
+    }
+#ifdef HAVE_PMIX
+    else if (path == InitPath::PMIX_UNIQUEID) {
+      int ret;
+      rocshmem_uniqueid_t uid;
+      rocshmem_init_attr_t attr;
+
+      if (pmix_rank == 0) {
+        ret = rocshmem_get_uniqueid(&uid);
+        if (ret != ROCSHMEM_SUCCESS) {
+          std::cout << pmix_rank << ": Error in rocshmem_get_uniqueid. Aborting.\n";
+          abort();
+        }
+      }
+
+      // A fresh key per round: each round broadcasts a new unique ID.
+      std::string key = "rocshmem-uuid-" + std::to_string(round);
+      pmix_bcast(&uid, sizeof(rocshmem_uniqueid_t), key.data(), 0);
+
+      // Close PMIx before potentially doing MPI_Init inside rocshmem_init
+      if (round == rounds - 1) {
+        PMIx_Finalize(NULL, 0);
+      }
+
+      ret = rocshmem_set_attr_uniqueid_args(pmix_rank, pmix_nranks, &uid, &attr);
+      if (ret != ROCSHMEM_SUCCESS) {
+        std::cout << pmix_rank << ": Error in rocshmem_set_attr_uniqueid_args. Aborting.\n";
+        abort();
+      }
+
+      ret = rocshmem_init_attr(ROCSHMEM_INIT_WITH_UNIQUEID, &attr);
+      if (ret != ROCSHMEM_SUCCESS) {
+        std::cout << pmix_rank << ": Error in rocshmem_init_attr. Aborting.\n";
+        abort();
+      }
+      method = "rocshmem_init_attr(UNIQUEID)";
 
 #ifdef VERBOSE
-      std::cout << rank << ": rocshmem_init_attr SUCCESS\n";
+      std::cout << pmix_rank << ": rocshmem_init_attr SUCCESS\n";
 #endif
-    } else {
-      rocshmem_init();
     }
-#else
-    rocshmem_init();
 #endif
-  }
+    else {
+      // Using MPI runtime
+#if defined(HAVE_EXTERNAL_MPI)
+      if (driver_owns_mpi && (round % 2 == 1)) {
+        // Alternate with initialization from an application communicator.
+        MPI_Comm_dup(MPI_COMM_WORLD, &round_comm);
+        rocshmem_init_attr_t attr{};
+        attr.mpi_comm = &round_comm;
+        if (rocshmem_init_attr(ROCSHMEM_INIT_WITH_MPI_COMM, &attr) != ROCSHMEM_SUCCESS) {
+          std::cout << "Error in rocshmem_init_attr(MPI_COMM). Aborting.\n";
+          abort();
+        }
+        method = "rocshmem_init_attr(MPI_COMM)";
+      } else
+#endif
+      {
+        rocshmem_init();
+      }
+    }
 
-  /**
-   * Now grab the arguments from rocshmem.
-   */
-  args.get_arguments();
-
-  /**
-   * Using the arguments we just constructed, call the tester factory
-   * method to get the tester (specified by the arguments).
-   */
-  std::vector<Tester*> tests = Tester::create(args);
-
-  /**
-   * Run the tests
-   */
-  for (auto test : tests) {
-    test->execute();
+    if (rounds > 1 && rocshmem_my_pe() == 0) {
+      std::cout << "Init round " << round + 1 << "/" << rounds << ": " << method << "\n";
+    }
 
     /**
-     * The tester factory method news the tester to create it so we clean
-     * up the memory here.
+     * Now grab the arguments from rocshmem.
      */
-    delete test;
+    args.get_arguments();
+
+    /**
+     * Using the arguments we just constructed, call the tester factory
+     * method to get the tester (specified by the arguments).
+     */
+    std::vector<Tester*> tests = Tester::create(args);
+
+    /**
+     * Run the tests
+     */
+    for (auto test : tests) {
+      test->execute();
+
+      /**
+       * The tester factory method news the tester to create it so we clean
+       * up the memory here.
+       */
+      delete test;
+    }
+
+    /**
+     * The rocshmem library needs to be cleaned up with this call. It pairs
+     * with the init function above.
+     */
+    rocshmem_finalize();
+
+#if defined(HAVE_EXTERNAL_MPI)
+    if (round_comm != MPI_COMM_NULL) {
+      MPI_Comm_free(&round_comm);
+    }
+#endif
   }
 
-  /**
-   * The rocshmem library needs to be cleaned up with this call. It pairs
-   * with the init function above.
-   */
-  rocshmem_finalize();
+#if defined(HAVE_EXTERNAL_MPI)
+  if (driver_owns_mpi) {
+    MPI_Finalize();
+  }
+#endif
 
   /**
    * Finalize SLR if it was used

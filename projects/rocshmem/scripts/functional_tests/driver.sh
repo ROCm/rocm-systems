@@ -223,6 +223,7 @@ declare -A TEST_NUMBERS=(
   ["tile_get_wave_4d_strided"]="206"
   ["host_putmem_signal"]="207"
   ["host_putmem_signal_add"]="208"
+  ["reinit"]="209"
 )
 
 # Detect which runtime to use
@@ -395,6 +396,10 @@ ExecTest_SLR() {
       "ROCSHMEM_SDMA_THRESHOLD=0"
     )
   fi
+  # reinit repeats init -> test -> finalize in one process.
+  if [[ "$TEST_NAME" == "reinit" ]]; then
+    env_vars+=("ROCSHMEM_TEST_INIT_ROUNDS=4")
+  fi
   # Note: ROCSHMEM_TEST_UUID not needed - SLR always uses uniqueid approach
 
   # Construct Test Command
@@ -550,6 +555,10 @@ ExecTest_MPI() {
       -x "ROCSHMEM_SDMA_ENABLED=1"
       -x "ROCSHMEM_SDMA_THRESHOLD=0"
     )
+  fi
+  # reinit repeats init -> test -> finalize in one process.
+  if [[ "$TEST_NAME" == "reinit" ]]; then
+    test_env_args+=(-x "ROCSHMEM_TEST_INIT_ROUNDS=4")
   fi
 
   cmd=( "$LAUNCHER"
@@ -1051,6 +1060,9 @@ TestOther() {
   #       | Name             | Ranks | Workgroups | Threads | Max Message Size #
   ##############################################################################
   ExecTest  "init"             2       1            1
+  if [[ $TEST != ro* || -z "$ROCSHMEM_TEST_UUID" ]]; then #AIROCSHMEM-619
+  ExecTest  "reinit"           2       1            1
+  else echo "Skip:   reinit (AIROCSHMEM-619: RO cannot re-initialize with unique-ID init)"; fi
   ExecTest  "library_info"     2       1            1
   ExecTest  "buffer_register_symmetric" 2  1         1       64
   ExecTest  "buffer_register_symmetric" 2  2        64       64

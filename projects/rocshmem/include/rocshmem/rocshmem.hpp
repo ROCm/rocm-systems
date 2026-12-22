@@ -225,6 +225,14 @@ __host__ void rocshmem_reset_stats();
 
 /**
  * @brief Finalize the rocSHMEM runtime.
+ *
+ * The library can be initialized again afterwards with any rocshmem_init*
+ * routine. Re-initialization requires MPI to remain initialized: if rocSHMEM
+ * initialized MPI itself, rocshmem_finalize also finalizes it, so
+ * applications that re-initialize and use MPI should call MPI_Init before the
+ * first rocshmem_init*. Unique-ID initialization does not use MPI (unless
+ * ROCSHMEM_UNIQUEID_WITH_MPI is set or the RO backend is used) and is not
+ * affected.
  */
 __host__ void rocshmem_finalize();
 

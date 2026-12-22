@@ -704,12 +704,17 @@ __host__ void* rocshmem_ptr(const void* dest, int pe) {
 
   backend->~Backend();
   CHECK_HIP(hipHostFree(backend));
+  backend = nullptr;
 
-  if (mpi_instance != nullptr)
+  if (mpi_instance != nullptr) {
     delete mpi_instance;
+    mpi_instance = nullptr;
+  }
 
-  if (bootstr != nullptr)
+  if (bootstr != nullptr) {
     delete bootstr;
+    bootstr = nullptr;
+  }
 
   delete_default_allocator();
   // TODO This crashes

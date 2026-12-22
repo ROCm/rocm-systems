@@ -41,6 +41,7 @@
 #include "barrier_all_on_stream_tester.hpp"
 #include "quiet_on_stream_tester.hpp"
 #include "empty_tester.hpp"
+#include "reinit_tester.hpp"
 #include "getmem_on_stream_tester.hpp"
 #include "putmem_on_stream_tester.hpp"
 #include "putmem_signal_on_stream_tester.hpp"
@@ -237,6 +238,10 @@ std::vector<Tester*> Tester::create(TesterArguments args) {
   case InitTestType:
     test_name = "Init";
     testers.push_back(new EmptyTester(args));
+    break;
+  case ReinitTestType:
+    test_name = "Reinit";
+    testers.push_back(new ReinitTester(args));
     break;
   case GetTestType:
     test_name = "Blocking Gets";

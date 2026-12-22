@@ -17,6 +17,9 @@ test_categories:
   quick:
     description: "Quick sanity checks - Run pre-commit (target: ~1-2 min, ~9 tests)"
     test_patterns:
+      # Launcher smoke test: mpirun/SLR launch and a bare init/finalize
+      - "init_n2_w1_z1(_uuid)?"
+
       # Device bitcode tests - early validation
       - "device_bitcode_.*"
 
@@ -196,6 +199,7 @@ test_categories:
       - "pingall_.*"
       - "randomaccess_.*"
       - "init_.*"
+      - "reinit_.*"
 
       # Single element operations
       - "p_n.*"
