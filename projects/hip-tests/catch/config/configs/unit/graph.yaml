@@ -1384,6 +1384,9 @@ graph:
   Unit_hipGraphLaunch_Positive_HiddenHeap_ChildGraph:
     <<: *level_default
     tags: [exec]
+  Unit_hipGraphLaunch_Positive_HiddenHeap_SameBatch:
+    <<: *level_default
+    tags: [exec]
   Unit_hipGraphLaunch_Positive_HiddenHeap_NestedChildGraph:
     <<: *level_default
     tags: [exec]

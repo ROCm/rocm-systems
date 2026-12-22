@@ -243,6 +243,39 @@ HIP_TEST_CASE(Unit_hipGraphLaunch_Positive_HiddenHeap_ChildGraph) {
   HIP_CHECK(hipFree(out));
 }
 
+/**
+ * Test Description
+ * ------------------------
+ *    - Launching a graph must initialize the device heap when only the second kernel
+ *      in a captured batch requires it.
+ * Test source
+ * ------------------------
+ *    - unit/graph/hipGraphLaunch.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 5.2
+ *    - Run in a fresh process: an earlier use of the device heap hides the failure.
+ *    - Use an optimized build to detect the regression. At -O0 the compiler may emit
+ *      a hidden heap argument even for NoHeapKernel.
+ */
+HIP_TEST_CASE(Unit_hipGraphLaunch_Positive_HiddenHeap_SameBatch) {
+  int* out;
+  HIP_CHECK(hipMalloc(&out, sizeof(int)));
+  void* args[] = {&out};
+  hipGraphNode_t first, second;
+  hipGraph_t graph = CreateKernelGraph(reinterpret_cast<void*>(NoHeapKernel), args, &first);
+  auto params = HiddenHeapNodeParams(reinterpret_cast<void*>(HiddenHeapKernel), args);
+  HIP_CHECK(hipGraphAddKernelNode(&second, graph, &first, 1, &params));
+
+  hipGraphExec_t exec;
+  HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+  LaunchAndVerifyHiddenHeap(exec, out);
+
+  HIP_CHECK(hipGraphExecDestroy(exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+  HIP_CHECK(hipFree(out));
+}
+
 static hipGraphNode_t GetOnlyChildNode(hipGraphNode_t graph_node) {
   hipGraph_t embedded;
   HIP_CHECK(hipGraphChildGraphNodeGetGraph(graph_node, &embedded));
