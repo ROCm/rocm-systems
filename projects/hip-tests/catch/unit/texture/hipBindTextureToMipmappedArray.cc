@@ -54,16 +54,9 @@ static void runMipMapTest(unsigned int width, unsigned int height, unsigned int 
   hipChannelFormatDesc channelDesc = hipCreateChannelDesc<float>();
 
   hipMipmappedArray* mip_array_ptr;
-  const hipError_t malloc_status =
-      hipMallocMipmappedArray(&mip_array_ptr, &channelDesc,
-                              make_hipExtent(orig_width, orig_height, 0), 2 * mipmap_level,
-                              hipArrayDefault);
-  if (malloc_status == hipErrorNotSupported) {
-    free(hData);
-    (void)hipGetLastError();
-    HIP_SKIP_TEST(HipTest::SkipReason::kMipmappedArraysUnsupported);
-  }
-  HIP_CHECK(malloc_status);
+  HIP_CHECK(hipMallocMipmappedArray(&mip_array_ptr, &channelDesc,
+                                    make_hipExtent(orig_width, orig_height, 0), 2 * mipmap_level,
+                                    hipArrayDefault));
 
   hipArray_t hipArray = nullptr;
   HIP_CHECK(hipGetMipmappedArrayLevel(&hipArray, mip_array_ptr, mipmap_level));
@@ -76,17 +69,8 @@ static void runMipMapTest(unsigned int width, unsigned int height, unsigned int 
   texRef.filterMode = hipFilterModePoint;
   texRef.normalized = 1;
 
-  // Bind the array to the texture. hipMallocMipmappedArray already returns
-  // hipErrorNotSupported without mipmap support; the bind check below is a backstop.
-  const hipError_t bind_status =
-      hipBindTextureToMipmappedArray(&texRef, mip_array_ptr, &channelDesc);
-  if (bind_status == hipErrorNotSupported) {
-    (void)hipGetLastError();
-    HIP_CHECK(hipFreeMipmappedArray(mip_array_ptr));
-    free(hData);
-    HIP_SKIP_TEST(HipTest::SkipReason::kMipmappedArraysUnsupported);
-  }
-  HIP_CHECK(bind_status);
+  // Bind the array to the texture
+  HIP_CHECK(hipBindTextureToMipmappedArray(&texRef, mip_array_ptr, &channelDesc));
 
   // Allocate device memory for result
   float* dData = nullptr;
@@ -145,6 +129,21 @@ HIP_TEST_CASE(Unit_hipTextureMipmapRef2D_Positive_Check) {
   std::vector<unsigned int> hw_vec = {2048, 1024, 512, 256, 64};
   std::vector<unsigned int> mip_vec = {8, 4, 2, 1};
 #if !__HIP_NO_IMAGE_SUPPORT
+  // Probe mipmap support once so an unsupported runtime skips the whole test case
+  // rather than failing inside the per-size loop below.
+  {
+    hipChannelFormatDesc probe_desc = hipCreateChannelDesc<float>();
+    hipMipmappedArray* probe_array = nullptr;
+    const hipError_t probe_status = hipMallocMipmappedArray(
+        &probe_array, &probe_desc, make_hipExtent(64, 64, 0), 2, hipArrayDefault);
+    if (probe_status == hipErrorNotSupported) {
+      (void)hipGetLastError();
+      HIP_SKIP_TEST(HipTest::SkipReason::kMipmappedArraysUnsupported);
+    }
+    HIP_CHECK(probe_status);
+    HIP_CHECK(hipFreeMipmappedArray(probe_array));
+  }
+
   for (auto& hw : hw_vec) {
     for (auto& mip : mip_vec) {
       if ((hw / static_cast<int>(pow(2, (mip * 2)))) > 0) {
