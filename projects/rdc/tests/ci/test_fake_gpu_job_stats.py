@@ -307,8 +307,9 @@ def test_job_stats_read_the_metrics_of_each_gpu_once(tools, tmp_path):  # noqa: 
 # fake sends GPU 0's process start and end (pid 1000) once argv[3] exists, which the child
 # creates after the job starts. Then, by argv[5]: "update" calls rdc_field_update_all(h, 1) and
 # reads the job before it stops; "async" calls rdc_field_update_all(h, 0) and reads the job until
-# it lists a process with a stop time (at most 10 s); "stop" stops the job right away; "held"
-# stops it once a read holds the events (the RDC_FAKE_EVENT_HOLD file exists, at most 10 s), and
+# it lists a process with a stop time (at most argv[6] seconds); "stop" stops the job right away;
+# "held" stops it once a read holds the events (the RDC_FAKE_EVENT_HOLD file exists, at most
+# argv[6] seconds), and
 # prints how long the stop took instead if that was 0.5 s or more. It prints each process of the
 # job: [pid, start time set, stop time set].
 _PROCESS_EVENTS = r"""
@@ -316,7 +317,7 @@ import ctypes, json, os, sys, time
 sys.path.insert(0, sys.argv[1])
 from rdc_bootstrap import rdc_job_info_t
 lib = ctypes.CDLL(sys.argv[2])
-mode, step = int(sys.argv[4]), sys.argv[5]
+mode, step, wait_s = int(sys.argv[4]), sys.argv[5], float(sys.argv[6])
 def call(name, *args):
     st = getattr(lib, name)(*args)
     if st != 0:
@@ -339,12 +340,12 @@ if step == "update":
     print(json.dumps(processes()))
 elif step == "async":
     call("rdc_field_update_all", handle, 0)
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + wait_s
     while processes() != [[1000, True, True]] and time.monotonic() < deadline:
         time.sleep(0.05)
     print(json.dumps(processes()))
 elif step == "held":
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + wait_s
     while not os.path.exists(os.environ["RDC_FAKE_EVENT_HOLD"]) and time.monotonic() < deadline:
         time.sleep(0.01)
 start = time.monotonic()
@@ -402,8 +403,10 @@ def test_job_stats_list_a_process_that_ends_before_the_job_stops(tools, tmp_path
     # update applies those that arrived, in the background too, and so does a job's stop, so
     # a process that ended just before has its stop time. In automatic mode the notification
     # thread also reads them, but rests a second between reads. As amd-smi, the fake keeps the
-    # events that a read took until that read's wait ends (RDC_FAKE_EVENT_HOLD): the
-    # notification thread's reads do not wait, so a stop meanwhile neither waits nor misses them.
+    # events that a read took until that read's wait ends (RDC_FAKE_EVENT_HOLD), here up to
+    # 2 seconds: "auto-held-read" fails if the notification thread's reads wait, since a stop
+    # meanwhile then waits for the read that holds the events. The unit test
+    # WatchTable.AReadComesAfterTheEventsThatAnotherReadTook shows that such a stop gets them.
     held = {}
     if step == "held":
         held = dict(RDC_FAKE_EVENT_HOLD=str(tmp_path / "held"), RDC_FAKE_EVENT_WAIT_MS="2000")
@@ -411,7 +414,7 @@ def test_job_stats_list_a_process_that_ends_before_the_job_stops(tools, tmp_path
         tools,
         tmp_path,
         _PROCESS_EVENTS,
-        [str(mode), step],
+        [str(mode), step, str(10 * FACTOR)],
         RDC_FAKE_EVENTS="12@0,13@0",  # AMDSMI_EVT_NOTIF_PROCESS_START, _END of GPU 0
         **held,
     )
