@@ -1873,6 +1873,10 @@ void GlobalLoadAsyncToLdsB8Vglobal::execute_impl(amdgpu::Wavefront &wf) {
     }
     uint32_t lane_lds_addr = amdgpu::RegisterAccess(cu).read_vgpr(lds_addr_base, lane);
     d->per_lane_lds_addr[lane] = async_lds_lane_address(inst_, wf, lane_lds_addr, 1);
+    if (d->per_lane_lds_addr[lane] == amdgpu::kInvalidLdsAddress) {
+      d->lane_mask &= ~(uint64_t{1} << lane);
+      d->address_range_violation_lanes &= ~(uint64_t{1} << lane);
+    }
   }
   set_data(std::move(d));
 }
@@ -1902,6 +1906,10 @@ void GlobalLoadAsyncToLdsB32Vglobal::execute_impl(amdgpu::Wavefront &wf) {
     }
     uint32_t lane_lds_addr = amdgpu::RegisterAccess(cu).read_vgpr(lds_addr_base, lane);
     d->per_lane_lds_addr[lane] = async_lds_lane_address(inst_, wf, lane_lds_addr, 4);
+    if (d->per_lane_lds_addr[lane] == amdgpu::kInvalidLdsAddress) {
+      d->lane_mask &= ~(uint64_t{1} << lane);
+      d->address_range_violation_lanes &= ~(uint64_t{1} << lane);
+    }
   }
   set_data(std::move(d));
 }
@@ -1931,6 +1939,10 @@ void GlobalLoadAsyncToLdsB64Vglobal::execute_impl(amdgpu::Wavefront &wf) {
     }
     uint32_t lane_lds_addr = amdgpu::RegisterAccess(cu).read_vgpr(lds_addr_base, lane);
     d->per_lane_lds_addr[lane] = async_lds_lane_address(inst_, wf, lane_lds_addr, 8);
+    if (d->per_lane_lds_addr[lane] == amdgpu::kInvalidLdsAddress) {
+      d->lane_mask &= ~(uint64_t{1} << lane);
+      d->address_range_violation_lanes &= ~(uint64_t{1} << lane);
+    }
   }
   set_data(std::move(d));
 }
@@ -1960,6 +1972,10 @@ void GlobalLoadAsyncToLdsB128Vglobal::execute_impl(amdgpu::Wavefront &wf) {
     }
     uint32_t lane_lds_addr = amdgpu::RegisterAccess(cu).read_vgpr(lds_addr_base, lane);
     d->per_lane_lds_addr[lane] = async_lds_lane_address(inst_, wf, lane_lds_addr, 16);
+    if (d->per_lane_lds_addr[lane] == amdgpu::kInvalidLdsAddress) {
+      d->lane_mask &= ~(uint64_t{1} << lane);
+      d->address_range_violation_lanes &= ~(uint64_t{1} << lane);
+    }
   }
   set_data(std::move(d));
 }
@@ -2187,6 +2203,10 @@ void ClusterLoadAsyncToLdsB8Vglobal::execute_impl(amdgpu::Wavefront &wf) {
     }
     uint32_t lane_lds_addr = amdgpu::RegisterAccess(cu).read_vgpr(lds_addr_base, lane);
     d->per_lane_lds_addr[lane] = async_lds_lane_address(inst_, wf, lane_lds_addr, 1);
+    if (d->per_lane_lds_addr[lane] == amdgpu::kInvalidLdsAddress) {
+      d->lane_mask &= ~(uint64_t{1} << lane);
+      d->address_range_violation_lanes &= ~(uint64_t{1} << lane);
+    }
   }
   set_data(std::move(d));
 }
@@ -2219,6 +2239,10 @@ void ClusterLoadAsyncToLdsB32Vglobal::execute_impl(amdgpu::Wavefront &wf) {
     }
     uint32_t lane_lds_addr = amdgpu::RegisterAccess(cu).read_vgpr(lds_addr_base, lane);
     d->per_lane_lds_addr[lane] = async_lds_lane_address(inst_, wf, lane_lds_addr, 4);
+    if (d->per_lane_lds_addr[lane] == amdgpu::kInvalidLdsAddress) {
+      d->lane_mask &= ~(uint64_t{1} << lane);
+      d->address_range_violation_lanes &= ~(uint64_t{1} << lane);
+    }
   }
   set_data(std::move(d));
 }
@@ -2251,6 +2275,10 @@ void ClusterLoadAsyncToLdsB64Vglobal::execute_impl(amdgpu::Wavefront &wf) {
     }
     uint32_t lane_lds_addr = amdgpu::RegisterAccess(cu).read_vgpr(lds_addr_base, lane);
     d->per_lane_lds_addr[lane] = async_lds_lane_address(inst_, wf, lane_lds_addr, 8);
+    if (d->per_lane_lds_addr[lane] == amdgpu::kInvalidLdsAddress) {
+      d->lane_mask &= ~(uint64_t{1} << lane);
+      d->address_range_violation_lanes &= ~(uint64_t{1} << lane);
+    }
   }
   set_data(std::move(d));
 }
@@ -2283,6 +2311,10 @@ void ClusterLoadAsyncToLdsB128Vglobal::execute_impl(amdgpu::Wavefront &wf) {
     }
     uint32_t lane_lds_addr = amdgpu::RegisterAccess(cu).read_vgpr(lds_addr_base, lane);
     d->per_lane_lds_addr[lane] = async_lds_lane_address(inst_, wf, lane_lds_addr, 16);
+    if (d->per_lane_lds_addr[lane] == amdgpu::kInvalidLdsAddress) {
+      d->lane_mask &= ~(uint64_t{1} << lane);
+      d->address_range_violation_lanes &= ~(uint64_t{1} << lane);
+    }
   }
   set_data(std::move(d));
 }
