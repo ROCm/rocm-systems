@@ -1,3 +1,9 @@
+/*
+ * Copyright (c) Advanced Micro Devices, Inc., or its affiliates.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
 /* The loader reads every file in OCL_ICD_VENDORS. Files that name no usable
  * library must be skipped: no read outside the buffer (visible with
  * -fsanitize=address) and no dlopen("") of the main program, which
