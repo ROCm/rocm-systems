@@ -127,6 +127,39 @@ void reference_writeback(uint32_t format, uint32_t *const *dst, const uint8_t *s
 
 } // namespace
 
+TEST(Writeback, GathersUnalignedB128PayloadsInLaneOrder) {
+  std::array<uint8_t, 1024> bytes;
+  std::mt19937 rng(42);
+  for (auto &byte : bytes)
+    byte = static_cast<uint8_t>(rng());
+  std::array<uint64_t, 64> offsets;
+  for (auto &offset : offsets)
+    offset = rng() % (bytes.size() - 15);
+  offsets[0] = bytes.size() - 16;
+  offsets[1] = offsets[2] = 1;
+  for (uint64_t cpu : array_test::levels()) {
+    SCOPED_TRACE(cpu);
+    rj_internal_array_gather_b128(cpu, nullptr, nullptr, nullptr, 0);
+    for (int count = 1; count <= 64; ++count) {
+      SCOPED_TRACE(count);
+      std::array<std::array<uint32_t, 66>, 4> words;
+      std::array<uint32_t *, 4> dst;
+      for (size_t r = 0; r < words.size(); ++r) {
+        words[r].fill(0xfeed);
+        dst[r] = words[r].data() + 1;
+      }
+      auto expected = words;
+      for (int lane = 0; lane < count; ++lane) {
+        for (size_t r = 0; r < words.size(); ++r) {
+          std::memcpy(&expected[r][lane + 1], bytes.data() + offsets[lane] + r * 4, 4);
+        }
+      }
+      rj_internal_array_gather_b128(cpu, dst.data(), bytes.data(), offsets.data(), count);
+      EXPECT_EQ(words, expected);
+    }
+  }
+}
+
 TEST(Writeback, FormatsCountsMasksAndFlags) {
   for (uint64_t cpu : array_test::levels()) {
     std::mt19937_64 rng(0x77b1ac42ULL ^ cpu);
@@ -347,6 +380,41 @@ extern "C" void __wrap_rj_array_writeback_lanes_x86_64_v4(uint32_t format, uint3
   __real_rj_array_writeback_lanes_x86_64_v4(format, dst, src, count, mask, flags);
 }
 #endif
+
+extern "C" void __real_rj_array_gather_b128_baseline(uint32_t *const *, const uint8_t *,
+                                                     const uint64_t *, int);
+extern "C" void __wrap_rj_array_gather_b128_baseline(uint32_t *const *dst, const uint8_t *src,
+                                                     const uint64_t *offsets, int count) {
+  ++calls[0];
+  __real_rj_array_gather_b128_baseline(dst, src, offsets, count);
+}
+#if defined(RJ_ARRAY_HAVE_X86_64_V3)
+extern "C" void __real_rj_array_gather_b128_x86_64_v3(uint32_t *const *, const uint8_t *,
+                                                      const uint64_t *, int);
+extern "C" void __wrap_rj_array_gather_b128_x86_64_v3(uint32_t *const *dst, const uint8_t *src,
+                                                      const uint64_t *offsets, int count) {
+  ++calls[1];
+  __real_rj_array_gather_b128_x86_64_v3(dst, src, offsets, count);
+}
+#endif
+
+TEST(Writeback, GatherUsesTheRequestedCpuLevel) {
+  uint8_t source[16]{};
+  uint64_t offsets[32]{};
+  uint32_t words[4][32];
+  uint32_t *dst[] = {words[0], words[1], words[2], words[3]};
+  for (uint64_t cpu : array_test::levels()) {
+    SCOPED_TRACE(cpu);
+    calls[0] = calls[1] = 0;
+    rj_internal_array_gather_b128(cpu, dst, source, offsets, 32);
+    int vector = 0;
+#if defined(RJ_ARRAY_HAVE_X86_64_V3)
+    vector = cpu >= RJ_INTERNAL_CPU_X86_64_V3;
+#endif
+    EXPECT_EQ(calls[0], 1 - vector);
+    EXPECT_EQ(calls[1], vector);
+  }
+}
 
 TEST(Writeback, RequestedBackendsActuallyExecute) {
   uint8_t source[64 * 16]{};

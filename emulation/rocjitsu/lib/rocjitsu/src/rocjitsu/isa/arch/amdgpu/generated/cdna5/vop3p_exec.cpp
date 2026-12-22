@@ -3185,10 +3185,7 @@ void VWmmaScaleF32Vop3px2::execute_impl(amdgpu::Wavefront &wf) {
     const_acc = amdgpu::RegisterAccess(wf).read_scalar(src2);
   }
 
-  const uint32_t matrix_a_scale =
-      (scale_inst_.opsel & 0x1u) | (((scale_inst_.opsel >> 2u) & 0x1u) << 1u);
-  const uint32_t matrix_b_scale =
-      (scale_inst_.opsel_hi & 0x1u) | ((scale_inst_.opsel_hi_2 & 0x1u) << 1u);
+  const auto selection = scale_selection();
   const uint32_t matrix_a_scale_fmt = scale_inst_.neg & 0x3u;
   const uint32_t matrix_b_scale_fmt = scale_inst_.neg_hi & 0x3u;
   const bool scale16 = scale_inst_.op == 0x3a;
@@ -3211,7 +3208,7 @@ void VWmmaScaleF32Vop3px2::execute_impl(amdgpu::Wavefront &wf) {
     return scale16 ? amdgpu::RegisterAccess(wf).read_lane64(operand, lane)
                    : amdgpu::RegisterAccess(wf).read_lane(operand, lane);
   };
-  const bool wide = inst_.op == 0x88;
+  const bool wide = selection.wide;
   if ((!wide && (matrix_a_fmt > 4 || matrix_b_fmt > 4)) ||
       (!scale0_inline_zero && matrix_a_scale_fmt == 3) ||
       (!scale1_inline_zero && matrix_b_scale_fmt == 3)) {
@@ -3236,21 +3233,27 @@ void VWmmaScaleF32Vop3px2::execute_impl(amdgpu::Wavefront &wf) {
     return nullptr;
   };
   uint32_t scales_a[2][32], scales_b[2][32];
-  const uint32_t *sa[] = {scale16 ? nullptr : packed_scales(scale_src0), scales_a[1]};
-  const uint32_t *sb[] = {scale16 ? nullptr : packed_scales(scale_src1), scales_b[1]};
-  if (!sa[0] || !sb[0]) {
-    // Preserve per-lane callback order and read only the selected scale halves.
-    for (uint32_t lane = 0; lane < 32; ++lane) {
-      uint64_t a = wide || lane / 16 == (matrix_a_scale & 1) ? scale_word(scale_src0, lane) : 0;
-      uint64_t b = lane / 16 == (matrix_b_scale & 1) ? scale_word(scale_src1, lane) : 0;
+  const auto *borrowed_a = scale16 ? nullptr : packed_scales(scale_src0);
+  const auto *borrowed_b = scale16 ? nullptr : packed_scales(scale_src1);
+  const bool borrowed = borrowed_a && borrowed_b;
+  // Borrow both scales together or preserve the original per-lane callback order.
+  for (uint32_t lane = 0; !borrowed && lane < 32; ++lane) {
+    scales_a[0][lane] = scales_a[1][lane] = 0;
+    scales_b[0][lane] = scales_b[1][lane] = 0;
+    // Only consumed lanes are reads: unused halves must not create races.
+    if (selection.a_lanes() & (1u << lane)) {
+      uint64_t a = scale_word(scale_src0, lane);
       scales_a[0][lane] = uint32_t(a);
       scales_a[1][lane] = uint32_t(a >> 32);
+    }
+    if (selection.b_lanes() & (1u << lane)) {
+      uint64_t b = scale_word(scale_src1, lane);
       scales_b[0][lane] = uint32_t(b);
       scales_b[1][lane] = uint32_t(b >> 32);
     }
-    sa[0] = scales_a[0];
-    sb[0] = scales_b[0];
   }
+  const uint32_t *sa[] = {borrowed ? borrowed_a : scales_a[0], scales_a[1]};
+  const uint32_t *sb[] = {borrowed ? borrowed_b : scales_b[0], scales_b[1]};
   uint64_t controls = wide ? 0 : matrix_a_fmt | (uint64_t(matrix_b_fmt) << 3);
   if (inst_.neg & 4) {
     controls |= RJ_INTERNAL_ARITH_WMMA_MIXED_NEG_C;
@@ -3260,8 +3263,8 @@ void VWmmaScaleF32Vop3px2::execute_impl(amdgpu::Wavefront &wf) {
   }
   controls |= uint64_t(scale0_inline_zero ? 0 : matrix_a_scale_fmt) << 8;
   controls |= uint64_t(scale1_inline_zero ? 0 : matrix_b_scale_fmt) << 10;
-  controls |= uint64_t(matrix_a_scale & 1) << 12;
-  controls |= uint64_t(matrix_b_scale & 1) << 13;
+  controls |= uint64_t(selection.upper_a) << 12;
+  controls |= uint64_t(selection.upper_b) << 13;
   auto invoke = [&](uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
                     const uint32_t *const *b, const uint32_t *const *c) {
     if (scale16) {

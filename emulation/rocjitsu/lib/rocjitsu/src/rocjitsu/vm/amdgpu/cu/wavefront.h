@@ -29,11 +29,13 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -183,33 +185,38 @@ public:
 
   /// @brief Return the number of allocated vector registers.
   /// @returns Per-dispatch VGPR allocation count.
-  uint32_t num_vgprs() const { return num_vgprs_; }
+  uint32_t num_vgprs() const { return vgpr_alloc_.count; }
 
   // GFX10 wave64 shared VGPRs follow the private allocation. Lane i and
   // lane i+32 name the same word in this register range.
   void set_shared_vgpr_count(uint32_t count) {
-    assert(count <= num_vgprs_ && (!count || wf_size_ == 64));
-    shared_vgprs_ = {vgpr_alloc_.base + num_vgprs_ - count, count};
+    assert(count <= num_vgprs() && (!count || wf_size_ == 64));
+    shared_vgprs_ = {vgpr_alloc_.base + num_vgprs() - count, count};
   }
   const RegAllocation &shared_vgprs() const { return shared_vgprs_; }
   RegAllocation logical_shared_vgprs() const {
-    return {num_vgprs_ - shared_vgprs_.count, shared_vgprs_.count};
+    return {num_vgprs() - shared_vgprs_.count, shared_vgprs_.count};
   }
   bool overlaps_shared_vgprs(uint32_t base, uint32_t count) const {
     return shared_vgprs_.count && count && base < shared_vgprs_.base + shared_vgprs_.count &&
            uint64_t{base} + count > shared_vgprs_.base;
   }
   uint32_t accum_vgpr_base() const { return accum_vgpr_base_; }
-  void set_accum_vgpr_base(uint32_t base) { accum_vgpr_base_ = base; }
+  void set_accum_vgpr_base(uint32_t base) {
+    accum_vgpr_base_ = base;
+    const uint32_t ordinary = base ? std::min(num_vgprs(), base) : num_vgprs();
+    const uint32_t accum = base ? num_vgprs() - ordinary : ordinary;
+    static_assert(ACC_VGPR_OFFSET <= UINT16_MAX);
+    vgpr_bank_counts_[0] = static_cast<uint16_t>(std::min(ordinary, ACC_VGPR_OFFSET));
+    vgpr_bank_counts_[1] = static_cast<uint16_t>(std::min(accum, ACC_VGPR_OFFSET));
+  }
 
   /// GFX90A places AccVGPRs after this many ordinary VGPRs in the unified allocation.
   void set_accum_offset(uint32_t offset) { set_accum_vgpr_base(offset); }
   /// Architectural VGPR or AccVGPR range in the wave's logical register file. CDNA2–4
   /// descriptors split the total allocation at ACCUM_OFFSET; direct dispatch can omit it.
   RegAllocation vgpr_bank(bool acc) const {
-    const auto ordinary = accum_vgpr_base_ ? std::min(num_vgprs_, accum_vgpr_base_) : num_vgprs_;
-    const auto count = acc && accum_vgpr_base_ ? num_vgprs_ - ordinary : ordinary;
-    return {acc ? ACC_VGPR_OFFSET : 0u, std::min(count, ACC_VGPR_OFFSET)};
+    return {acc ? ACC_VGPR_OFFSET : 0u, vgpr_bank_counts_[acc]};
   }
   bool unified_vgpr_range_is_allocated(uint32_t index, uint32_t words) const {
     return vgpr_bank(index >= ACC_VGPR_OFFSET).contains(index, words);
@@ -248,16 +255,23 @@ public:
   /// @brief Write the raw MODE register value.
   void set_mode_raw(uint32_t val) {
     mode_raw_ = val;
-    vgpr_msb_mode_ = mode_layout_to_set_vgpr_msb(
+    vgpr_index_mode_ = mode_layout_to_set_vgpr_msb(
         static_cast<uint8_t>((val & VGPR_MSB_MODE_MASK) >> VGPR_MSB_MODE_SHIFT));
+    if (mode_has_gpr_idx_en_ && (val & GPR_IDX_EN_BIT)) {
+      vgpr_index_mode_ |= kRelativeVgprIndex;
+    }
   }
 
   /// @brief Return current S_SET_VGPR_MSB-format VGPR high-bank bits.
-  uint8_t vgpr_msb_mode() const { return vgpr_msb_mode_; }
+  uint8_t vgpr_msb_mode() const { return static_cast<uint8_t>(vgpr_index_mode_); }
+
+  /// Whether MODE supplies any VGPR bank bits or enables relative indexing.
+  bool has_vgpr_index_mode() const { return vgpr_index_mode_ != 0; }
 
   /// @brief Set current S_SET_VGPR_MSB-format VGPR high-bank bits.
   void set_vgpr_msb_mode(uint8_t val) {
-    vgpr_msb_mode_ = val;
+    static_assert((VGPR_MSB_MODE_MASK & GPR_IDX_EN_BIT) == 0);
+    vgpr_index_mode_ = (vgpr_index_mode_ & kRelativeVgprIndex) | val;
     uint32_t mode_bits = static_cast<uint32_t>(set_vgpr_msb_to_mode_layout(val))
                          << VGPR_MSB_MODE_SHIFT;
     mode_raw_ = (mode_raw_ & ~VGPR_MSB_MODE_MASK) | mode_bits;
@@ -323,7 +337,7 @@ public:
     }
     // The zero field for None precedes Src0/Src1/Src2/Dst. Padding the byte
     // with that field makes every role one shift without a selector switch.
-    return ((uint32_t{vgpr_msb_mode_} << 2) >> (field * 2)) & 3u;
+    return ((uint32_t{vgpr_msb_mode()} << 2) >> (field * 2)) & 3u;
   }
 
   /// @brief Return the wavefront slot index within the CU.
@@ -491,7 +505,7 @@ public:
   /// @brief Whether this wave waits at a single-instruction workgroup barrier,
   /// rather than in a split wait on a completion bit.
   bool at_workgroup_barrier() const {
-    return state_ == WfState::BARRIER && waiting_barrier_bit_ == kNoBarrierWait;
+    return issue_.state == WfState::BARRIER && waiting_barrier_bit_ == kNoBarrierWait;
   }
   /// @brief Whether this wave keeps its workgroup's single-instruction barrier
   /// from completing: it is live and not waiting at that barrier.
@@ -738,7 +752,7 @@ public:
 
   bool dx10_clamp() const { return (mode_raw_ & DX10_CLAMP_BIT) != 0; }
   bool ieee_mode() const { return (mode_raw_ & IEEE_BIT) != 0; }
-  bool gpr_idx_en() const { return mode_has_gpr_idx_en_ && ((mode_raw_ & GPR_IDX_EN_BIT) != 0); }
+  bool gpr_idx_en() const { return (vgpr_index_mode_ & kRelativeVgprIndex) != 0; }
   bool fp16_ovfl() const { return (mode_raw_ & FP16_OVFL_BIT) != 0; }
 
   /// @brief Return MODE.CSP, the number of pending fork stack entries.
@@ -924,11 +938,11 @@ public:
 
   /// @brief Whether this wave waits in WAITCNT on counters that have drained,
   /// so it may run again.
-  bool waitcnt_satisfied() const { return state_ == WfState::WAITCNT && wait_satisfied(); }
+  bool waitcnt_satisfied() const { return issue_.state == WfState::WAITCNT && wait_satisfied(); }
 
   /// @brief Whether this wave is ENDING with no counter outstanding, so it may
   /// halt.
-  bool ending_drained() const { return state_ == WfState::ENDING && wait_counters_.empty(); }
+  bool ending_drained() const { return issue_.state == WfState::ENDING && wait_counters_.empty(); }
 
   /// @brief Read the Scalar Condition Code (SCC) from the status register.
   /// @retval true SCC bit is set.
@@ -974,23 +988,25 @@ public:
 
   /// @brief Return the current execution state.
   /// @returns Current WfState.
-  WfState state() const { return state_; }
+  WfState state() const { return issue_.state; }
 
   /// @brief Set the execution state.
   /// @param s New execution state.
   void set_state(WfState s) {
-    if (s != state_) {
-      update_state_counts(std::exchange(state_, s));
+    if (s != issue_.state) {
+      update_state_counts(std::exchange(issue_.state, s));
     }
   }
 
   /// @brief Check whether this wavefront slot is halted.
   /// @retval true Slot is halted and available for dispatch.
   /// @retval false Slot is active (running, waiting, or at a barrier).
-  bool is_halted() const { return state_ == WfState::HALTED; }
+  bool is_halted() const { return issue_.state == WfState::HALTED; }
 
   /// Whether the CU may issue this wave once any wait it is in clears.
-  bool runnable() const { return !is_halted() && state_ != WfState::PRE_LAUNCH && !debug_paused(); }
+  bool runnable() const {
+    return !is_halted() && issue_.state != WfState::PRE_LAUNCH && !debug_paused();
+  }
 
   /// @brief Warn about qualified ISA undefined behavior on the issuing thread.
   void report_undefined_behavior(std::string_view reason) const;
@@ -1102,8 +1118,8 @@ public:
   /// A spin loop then runs at full speed and spends its time spread evenly
   /// over its own instructions rather than parked at the sleep, which changes
   /// where an asynchronous debugger suspend lands inside it.
-  uint32_t sleep_cycles() const { return sleep_cycles_; }
-  void set_sleep_cycles(uint32_t cycles) { sleep_cycles_ = cycles; }
+  uint32_t sleep_cycles() const { return issue_.sleep_cycles; }
+  void set_sleep_cycles(uint32_t cycles) { issue_.sleep_cycles = cycles; }
   static constexpr bool supports_sleep_wakeup_credit(rocjitsu::IsaFamily arch) {
     return arch == rocjitsu::IsaFamily::Rdna4 || arch == rocjitsu::IsaFamily::Cdna5;
   }
@@ -1111,21 +1127,21 @@ public:
   bool sleep_wakeup() const { return sleep_wakeup_; }
   void set_sleep_wakeup(bool credit) { sleep_wakeup_ = credit; }
   void receive_wakeup_with_credit() {
-    sleep_wakeup_ = sleep_cycles_ == 0;
-    sleep_cycles_ = 0;
+    sleep_wakeup_ = issue_.sleep_cycles == 0;
+    issue_.sleep_cycles = 0;
   }
   void issue_sleep_with_credit(uint32_t delay) {
     // A failed S_SLEEP_VAR operand read must leave its one-shot credit intact.
     if (instruction_execution_failed()) {
       return;
     }
-    sleep_cycles_ = sleep_wakeup_ ? 0 : delay;
+    issue_.sleep_cycles = sleep_wakeup_ ? 0 : delay;
     sleep_wakeup_ = false;
   }
   static constexpr uint32_t kSleepForever = UINT32_MAX;
   void tick_sleep() {
-    if (sleep_cycles_ != kSleepForever) {
-      --sleep_cycles_;
+    if (issue_.sleep_cycles != kSleepForever) {
+      --issue_.sleep_cycles;
     }
   }
   /// @brief Burn the sleep that the CU's idle issue cycles @p first_cycle
@@ -1230,11 +1246,11 @@ public:
   void complete_flat_memory_violation() {
     trapsts_ |= 1u << 8;
     if ((mode_raw() & (1u << 20)) && !in_trap_handler()) {
-      pending_traps_ |= kMemoryShaderTrap;
+      issue_.pending_traps |= kMemoryShaderTrap;
     }
   }
   /// A scratch B64 atomic raises an unmaskable aperture violation at VMEM completion.
-  void request_unmaskable_memory_trap() { pending_traps_ |= kUnmaskableMemoryTrap; }
+  void request_unmaskable_memory_trap() { issue_.pending_traps |= kUnmaskableMemoryTrap; }
 
   /// @brief Write the trap status register.
   void set_trapsts(uint32_t val) { trapsts_ = val; }
@@ -1265,55 +1281,34 @@ public:
   /// @brief Whether the debugger has stopped this wave (trapped or suspended).
   /// @details A debug-halted wave keeps its slot and all register state; the
   /// scheduler skips it so the CU can go quiescent without retiring the wave.
-  bool debug_halted() const { return debug_halted_; }
-  void set_debug_halted(bool v) {
-    const bool was_runnable = runnable();
-    debug_halted_ = v;
-    if (v) {
-      clause_remaining_ = 0;
-    }
-    if (was_runnable != runnable()) {
-      update_activity_counts(!is_halted(), was_runnable);
-    }
-  }
+  bool debug_halted() const { return issue_.stops & kDebugHalt; }
+  void set_debug_halted(bool v) { set_stop_reason(kDebugHalt, v); }
 
   /// @brief Whether KFD has temporarily suspended this wave's queue.
   /// @details Queue suspension freezes execution for a stable CWSR snapshot,
   /// but unlike debug_halted it does not imply an architectural stop reason.
-  bool debug_suspended() const { return debug_suspended_; }
-  void set_debug_suspended(bool v) {
-    const bool was_runnable = runnable();
-    debug_suspended_ = v;
-    if (was_runnable != runnable()) {
-      update_activity_counts(!is_halted(), was_runnable);
-    }
-  }
+  bool debug_suspended() const { return issue_.stops & kDebugSuspend; }
+  void set_debug_suspended(bool v) { set_stop_reason(kDebugSuspend, v); }
   /// @brief Runtime-suspended: the queue's queue_percentage went to zero.
   /// @details A separate reason from the debugger's, because the two overlap.
   /// Sharing one bit let a runtime resume clear a debugger pause, and a
   /// debugger or CWSR resume clear an active runtime pause.
-  bool runtime_suspended() const { return runtime_suspended_; }
-  void set_runtime_suspended(bool v) {
-    const bool was_runnable = runnable();
-    runtime_suspended_ = v;
-    if (was_runnable != runnable()) {
-      update_activity_counts(!is_halted(), was_runnable);
-    }
-  }
+  bool runtime_suspended() const { return issue_.stops & kRuntimeSuspend; }
+  void set_runtime_suspended(bool v) { set_stop_reason(kRuntimeSuspend, v); }
 
   /// @brief Whether a *debugger* currently holds this wave stopped.
-  /// @details Deliberately excludes runtime_suspended_: KFD uses this to decide
+  /// @details Deliberately excludes runtime_suspended(): KFD uses this to decide
   /// which waves it may serialize into a CWSR record, count in the SUSPEND /
   /// RESUME_QUEUES stopped set, and refuse to checkpoint. A queue the runtime
   /// throttled to queue_percentage 0 is none of those things, and folding it in
   /// makes RESUME_QUEUES fail its stopped-vs-restored count and publishes waves
   /// to rocm-dbgapi that no debugger ever stopped. Ask debug_paused() instead
   /// when the question is "may the scheduler issue this wave".
-  bool debug_stopped() const { return debug_halted_ || debug_suspended_; }
+  bool debug_stopped() const { return issue_.stops & (kDebugHalt | kDebugSuspend); }
 
   /// @brief Whether any reason currently keeps this wave from being issued.
   bool debug_paused() const {
-    if (debug_stopped() || runtime_suspended_) {
+    if (issue_.stops) {
       return true;
     }
     const uint32_t status = status_raw();
@@ -1327,7 +1322,7 @@ public:
   /// FATAL_HALT that is set and not yet acted on.
   bool fatal_halt_pending() const {
     return cu().arch() == rocjitsu::IsaFamily::Rdna3_5 && (status_raw_ & kStatusFatalHaltMask) &&
-           !is_halted() && !debug_halted_;
+           !is_halted() && !debug_halted();
   }
 
   /// @brief Whether a CU issue cycle in which no wave issues leaves this wave
@@ -1338,9 +1333,9 @@ public:
   /// on the other waves of the workgroup.
   bool issue_cycle_idle() const;
 
-  bool alu_trap_pending() const { return pending_traps_ & kAluTrap; }
+  bool alu_trap_pending() const { return issue_.pending_traps & kAluTrap; }
   bool memory_trap_pending() const {
-    return pending_traps_ & (kMemoryShaderTrap | kUnmaskableMemoryTrap);
+    return issue_.pending_traps & (kMemoryShaderTrap | kUnmaskableMemoryTrap);
   }
   bool fatal_exception_pending() const { return fatal_exception_pending_; }
   void set_fatal_exception_pending(bool pending) { fatal_exception_pending_ = pending; }
@@ -1373,8 +1368,8 @@ public:
   MemoryRejection take_memory_rejection() { return std::exchange(memory_rejection_, {}); }
 
   /// @brief Whether a future debugger resume should request single-step mode.
-  bool debug_single_step() const { return single_step_; }
-  void set_debug_single_step(bool v) { single_step_ = v; }
+  bool debug_single_step() const { return issue_.single_step; }
+  void set_debug_single_step(bool v) { issue_.single_step = v; }
 
   /// @brief The trap id recorded by the last s_trap (breakpoint = 1).
   uint32_t trap_id() const { return trap_id_; }
@@ -1417,7 +1412,7 @@ public:
     }
     trap_id_ = trap_id;
     set_debug_halted(true);
-    single_step_ = false;
+    issue_.single_step = false;
   }
 
   /// @brief The wave state a debug stop mutates, captured so it can be undone.
@@ -1446,9 +1441,9 @@ public:
                           mode_raw_,
                           gfx12_trap_ctrl_raw_,
                           trap_id_,
-                          sleep_cycles_,
-                          debug_halted_,
-                          single_step_,
+                          issue_.sleep_cycles,
+                          debug_halted(),
+                          issue_.single_step,
                           fatal_exception_pending_,
                           fatal_exception_cwsr_valid_};
   }
@@ -1459,9 +1454,9 @@ public:
     set_mode_raw(saved.mode_raw);
     gfx12_trap_ctrl_raw_ = saved.gfx12_trap_ctrl_raw;
     trap_id_ = saved.trap_id;
-    sleep_cycles_ = saved.sleep_cycles;
+    issue_.sleep_cycles = saved.sleep_cycles;
     set_debug_halted(saved.debug_halted);
-    single_step_ = saved.single_step;
+    issue_.single_step = saved.single_step;
     fatal_exception_pending_ = saved.fatal_exception_pending;
     fatal_exception_cwsr_valid_ = saved.fatal_exception_cwsr_valid;
   }
@@ -1535,7 +1530,7 @@ public:
     cluster_rank_ = 0;
     cluster_size_ = 1;
     direct_sgpr_count_ = 0;
-    num_vgprs_ = 0;
+    vgpr_bank_counts_ = {};
     accum_vgpr_base_ = 0;
     sgpr_alloc_ = {};
     vgpr_alloc_ = {};
@@ -1592,11 +1587,11 @@ public:
     pending_alu_causes_ = 0;
     lds_source_read_ = {};
     exec_written_words_ = 0;
-    pending_traps_ = 0;
+    issue_.pending_traps = 0;
     instruction_execution_error_ = InstructionExecutionError::None;
     instruction_execution_error_detail_ = nullptr;
     instruction_execution_error_mnemonic_.clear();
-    sleep_cycles_ = 0;
+    issue_.sleep_cycles = 0;
     sleep_wakeup_ = false;
     in_trap_handler_ = false;
     shader_exports_.clear();
@@ -1608,13 +1603,11 @@ public:
     trap_saved_status_ = 0;
     trap_saved_exec_ = 0;
     trap_resume_exec_edited_ = false;
-    debug_halted_ = false;
-    debug_suspended_ = false;
-    runtime_suspended_ = false;
+    issue_.stops = 0;
     fatal_exception_pending_ = false;
     fatal_exception_cwsr_valid_ = false;
     memory_rejection_ = {};
-    single_step_ = false;
+    issue_.single_step = false;
     trap_id_ = 0;
     debug_wave_id_ = 0;
     queue_id_ = 0;
@@ -1627,17 +1620,47 @@ private:
   // fields and the per-instruction bookkeeping together near ThreadContext::pc.
   uint32_t status_raw_ = 0; ///< STATUS register state.
   uint64_t nop_ready_cycle_ = 0;
-  uint32_t sleep_cycles_ = 0;       ///< Cycles left on an in-flight S_SLEEP.
-  WfState state_ = WfState::HALTED; ///< Current execution state.
-  bool debug_halted_ = false;       ///< Stopped by the debugger (skipped by scheduler).
-  bool debug_suspended_ = false;    ///< Queue-suspended for a stable CWSR snapshot.
-  bool runtime_suspended_ = false;  ///< Queue-suspended by the runtime (queue_percentage 0).
-  bool single_step_ = false;        ///< Execute one instruction on resume, then re-stop.
-  bool in_trap_handler_ = false;    ///< Executing the configured trap-handler shader.
-  // A completed ALU operation and an older memory operation can raise traps
-  // before the next instruction issues. The common issue check reads one byte.
+  // Debugger and runtime holds can overlap. Keep each independent stop
+  // reason and the other common issue conditions in one small value.
+  static constexpr uint8_t kDebugHalt = 1, kDebugSuspend = 2, kRuntimeSuspend = 4;
   static constexpr uint8_t kMemoryShaderTrap = 1, kUnmaskableMemoryTrap = 2, kAluTrap = 4;
-  uint8_t pending_traps_ = 0;
+  struct IssueState {
+    WfState state = WfState::HALTED;
+    uint8_t stops = 0;
+    bool single_step = false;
+    uint8_t pending_traps = 0; ///< Deferred memory and ALU traps can coexist.
+    uint32_t sleep_cycles = 0;
+
+    bool operator==(const IssueState &) const = default;
+  } issue_;
+
+  void set_stop_reason(uint8_t reason, bool stopped) {
+    const bool was_runnable = runnable();
+    if (stopped) {
+      issue_.stops |= reason;
+      if (reason == kDebugHalt) {
+        clause_remaining_ = 0;
+      }
+    } else {
+      issue_.stops &= ~reason;
+    }
+    if (was_runnable != runnable()) {
+      update_activity_counts(!is_halted(), was_runnable);
+    }
+  }
+
+  bool ordinary_issue() const {
+    constexpr IssueState running{WfState::RUNNING};
+    // Compare the authoritative fields with one load on hosts where their
+    // object representations have no padding or alternate encodings.
+    if constexpr (std::has_unique_object_representations_v<IssueState>) {
+      return std::memcmp(&issue_, &running, sizeof(IssueState)) == 0;
+    } else {
+      return issue_ == running;
+    }
+  }
+
+  bool in_trap_handler_ = false; ///< Executing the configured trap-handler shader.
   uint8_t prefetch_lines_ = 0;
   uint32_t mode_raw_ = 0;           ///< MODE register state.
   uint32_t pending_alu_causes_ = 0; ///< EXCP causes from the current instruction.
@@ -1646,6 +1669,12 @@ private:
   uint8_t clause_interval_ = 0;
   uint8_t clause_run_ = 0;
   mutable LdsSourceRead lds_source_read_{}; ///< Valid for one instruction when bytes is nonzero.
+
+  // Resolve both indexing modes together on a MODE write. The low byte keeps
+  // the S_SET_VGPR_MSB selectors so an ordinary tuple needs one zero check.
+  static constexpr uint16_t kRelativeVgprIndex = 1u << 8;
+  uint16_t vgpr_index_mode_ = 0;
+  bool setreg_vgpr_msb_hazard_ = false; ///< Drop an immediately following S_SET_VGPR_MSB.
 
 protected:
   /// @brief Construct a wavefront bound to a CU slot.
@@ -1706,9 +1735,9 @@ protected:
   uint32_t max_wf_size_ = 0;       ///< Maximum wavefront width supported by the ISA.
   uint32_t direct_sgpr_count_ = 0; ///< Ordinary scalar window after target allocation rules.
   uint32_t accum_vgpr_base_ = 0;   ///< CDNA4 descriptor split. Zero for descriptor-less waves.
-  uint32_t num_vgprs_ = 0;         ///< Allocated vector registers (set at dispatch).
-  uint32_t max_sgprs_ = 0;         ///< ISA maximum SGPRs per wavefront.
-  uint32_t max_vgprs_ = 0;         ///< ISA maximum VGPRs per wavefront.
+  std::array<uint16_t, 2> vgpr_bank_counts_{}; ///< Ordinary and accumulator VGPR counts.
+  uint32_t max_sgprs_ = 0;                     ///< ISA maximum SGPRs per wavefront.
+  uint32_t max_vgprs_ = 0;                     ///< ISA maximum VGPRs per wavefront.
 
   RegAllocation sgpr_alloc_; ///< Slice in CU's SGPR file.
   RegAllocation shared_vgprs_;
@@ -1747,13 +1776,11 @@ private:
   SgprPair vcc_;
   uint32_t m0_ = 0; ///< M0 special register (misc addressing).
   uint32_t ib_sts2_gfx11_ = 0;
-  bool mode_has_gpr_idx_en_ = false; ///< True when MODE[27] is GPR_IDX_EN.
+  const bool mode_has_gpr_idx_en_; ///< True when MODE[27] is GPR_IDX_EN.
   // Immutable across wave reuse and helper execution. Disabled accesses skip
   // register indexing and shadow loads before consulting diagnostic state.
   const bool memory_wait_checks_enabled_;
-  uint8_t vgpr_msb_mode_ = 0;           ///< S_SET_VGPR_MSB layout for MODE VGPR_MSB bits.
-  bool setreg_vgpr_msb_hazard_ = false; ///< Drop an immediately following S_SET_VGPR_MSB.
-  uint32_t wave_sched_mode_raw_ = 0;    ///< WAVE_SCHED_MODE register state.
+  uint32_t wave_sched_mode_raw_ = 0; ///< WAVE_SCHED_MODE register state.
   uint32_t gfx12_excp_flag_user_extra_raw_ = 0;
   uint32_t gfx12_trap_ctrl_raw_ = 0;
   uint32_t gfx1250_xnack_state_priv_raw_ = 0;

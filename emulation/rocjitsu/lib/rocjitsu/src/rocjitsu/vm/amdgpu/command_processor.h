@@ -342,6 +342,9 @@ public:
 
   void set_plugin_group(std::shared_ptr<ExecutionPluginGroup> pg) {
     plugin_group_ = pg ? pg : ExecutionPluginGroup::empty_group();
+    if (!plugin_group_->empty() && ordered_fanout_) {
+      ordered_fanout_->store(true, std::memory_order_release);
+    }
     if (completion_) {
       completion_->set_plugin_group(plugin_group_);
     }
@@ -351,6 +354,9 @@ public:
   /// VM plugin group. Install during setup. Other plugin events and lifecycle
   /// callbacks stay with the VM group.
   void add_local_plugin(std::shared_ptr<ExecutionPlugin> plugin) {
+    if (plugin && ordered_fanout_) {
+      ordered_fanout_->store(true, std::memory_order_release);
+    }
     dispatch_observers_.add(std::move(plugin));
   }
 
@@ -1051,6 +1057,10 @@ private:
   std::shared_ptr<GwsDevice> gws_device_;
 
   uint32_t xcd_rank_ = 0;
+  /// True while nonempty peer inboxes imply a wake. Guarded by fanout_inbox_mutex_.
+  bool coalesce_fanout_wakes_ = false;
+  /// Set at startup when same-tick placement can run on another partition.
+  bool parallel_fanout_ = false;
   // Every XCD's CP in XCD index order, including this one. Empty until the SoC
   // wires the topology, which leaves fan-out disabled. Raw pointers: the SoC owns
   // every XCD and destroys them together, so a peer outlives any use of it here,
@@ -1305,6 +1315,9 @@ private:
 
   void doorbell_poll_loop(std::stop_token stop);
   void drain_doorbell_inbox();
+
+  /// A single XCD or CU observer restores ordering on every peer until shutdown.
+  std::shared_ptr<std::atomic<bool>> ordered_fanout_;
 
   // The doorbell monitor's lifecycle is serialized by its OWN mutex, deliberately
   // distinct from hw_queue_mutex_. Queue removal releases hw_queue_mutex_ before

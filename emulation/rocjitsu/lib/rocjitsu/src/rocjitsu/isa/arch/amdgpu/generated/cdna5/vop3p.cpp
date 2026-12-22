@@ -1265,6 +1265,7 @@ VPkMulF32Vop3p::VPkMulF32Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_PK_MUL_F32);
 }
 
@@ -1312,6 +1313,7 @@ VPkAddF32Vop3p::VPkAddF32Vop3p(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_PK_ADD_F32);
 }
 
@@ -1583,6 +1585,7 @@ VWmmaF3216x16x128F8f6f4Vop3p::VWmmaF3216x16x128F8f6f4Vop3p(const MachineInst *in
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F32_16X16X128_F8F6F4);
   flags_ |= MATRIX_OP;
@@ -2001,6 +2004,7 @@ VWmmaF3216x16x4F32Vop3p::VWmmaF3216x16x4F32Vop3p(const MachineInst *inst)
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F32_16X16X4_F32);
   flags_ |= MATRIX_OP;
@@ -2044,6 +2048,7 @@ VWmmaF3216x16x32F16Vop3p::VWmmaF3216x16x32F16Vop3p(const MachineInst *inst)
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F32_16X16X32_F16);
   flags_ |= MATRIX_OP;
@@ -2087,6 +2092,7 @@ VWmmaF1616x16x32F16Vop3p::VWmmaF1616x16x32F16Vop3p(const MachineInst *inst)
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F16_16X16X32_F16);
   flags_ |= MATRIX_OP;
@@ -2130,6 +2136,7 @@ VWmmaF3216x16x32Bf16Vop3p::VWmmaF3216x16x32Bf16Vop3p(const MachineInst *inst)
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F32_16X16X32_BF16);
   flags_ |= MATRIX_OP;
@@ -2173,6 +2180,7 @@ VWmmaBf1616x16x32Bf16Vop3p::VWmmaBf1616x16x32Bf16Vop3p(const MachineInst *inst)
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_BF16_16X16X32_BF16);
   flags_ |= MATRIX_OP;
@@ -2216,6 +2224,7 @@ VWmmaBf16f3216x16x32Bf16Vop3p::VWmmaBf16f3216x16x32Bf16Vop3p(const MachineInst *
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_BF16F32_16X16X32_BF16);
   flags_ |= MATRIX_OP;
@@ -2615,6 +2624,7 @@ VWmmaF3216x16x64Fp8Fp8Vop3p::VWmmaF3216x16x64Fp8Fp8Vop3p(const MachineInst *inst
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F32_16X16X64_FP8_FP8);
   flags_ |= MATRIX_OP;
@@ -2658,6 +2668,7 @@ VWmmaF3216x16x64Fp8Bf8Vop3p::VWmmaF3216x16x64Fp8Bf8Vop3p(const MachineInst *inst
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F32_16X16X64_FP8_BF8);
   flags_ |= MATRIX_OP;
@@ -2701,6 +2712,7 @@ VWmmaF3216x16x64Bf8Fp8Vop3p::VWmmaF3216x16x64Bf8Fp8Vop3p(const MachineInst *inst
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F32_16X16X64_BF8_FP8);
   flags_ |= MATRIX_OP;
@@ -2744,6 +2756,7 @@ VWmmaF3216x16x64Bf8Bf8Vop3p::VWmmaF3216x16x64Bf8Bf8Vop3p(const MachineInst *inst
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F32_16X16X64_BF8_BF8);
   flags_ |= MATRIX_OP;
@@ -2787,6 +2800,7 @@ VWmmaF1616x16x64Fp8Fp8Vop3p::VWmmaF1616x16x64Fp8Fp8Vop3p(const MachineInst *inst
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F16_16X16X64_FP8_FP8);
   flags_ |= MATRIX_OP;
@@ -2830,6 +2844,7 @@ VWmmaF1616x16x64Fp8Bf8Vop3p::VWmmaF1616x16x64Fp8Bf8Vop3p(const MachineInst *inst
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F16_16X16X64_FP8_BF8);
   flags_ |= MATRIX_OP;
@@ -2873,6 +2888,7 @@ VWmmaF1616x16x64Bf8Fp8Vop3p::VWmmaF1616x16x64Bf8Fp8Vop3p(const MachineInst *inst
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F16_16X16X64_BF8_FP8);
   flags_ |= MATRIX_OP;
@@ -2916,6 +2932,7 @@ VWmmaF1616x16x64Bf8Bf8Vop3p::VWmmaF1616x16x64Bf8Bf8Vop3p(const MachineInst *inst
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F16_16X16X64_BF8_BF8);
   flags_ |= MATRIX_OP;
@@ -2962,6 +2979,7 @@ VWmmaI3216x16x64Iu8Vop3p::VWmmaI3216x16x64Iu8Vop3p(const MachineInst *inst)
     flags_ |= INVALID_IU_MODIFIERS;
   }
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_I32_16X16X64_IU8);
   flags_ |= MATRIX_OP;
@@ -3625,6 +3643,7 @@ VWmmaF3216x16x128Fp8Fp8Vop3p::VWmmaF3216x16x128Fp8Fp8Vop3p(const MachineInst *in
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F32_16X16X128_FP8_FP8);
   flags_ |= MATRIX_OP;
@@ -3677,6 +3696,7 @@ VWmmaF3216x16x128Fp8Bf8Vop3p::VWmmaF3216x16x128Fp8Bf8Vop3p(const MachineInst *in
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F32_16X16X128_FP8_BF8);
   flags_ |= MATRIX_OP;
@@ -3729,6 +3749,7 @@ VWmmaF3216x16x128Bf8Fp8Vop3p::VWmmaF3216x16x128Bf8Fp8Vop3p(const MachineInst *in
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F32_16X16X128_BF8_FP8);
   flags_ |= MATRIX_OP;
@@ -3781,6 +3802,7 @@ VWmmaF3216x16x128Bf8Bf8Vop3p::VWmmaF3216x16x128Bf8Bf8Vop3p(const MachineInst *in
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F32_16X16X128_BF8_BF8);
   flags_ |= MATRIX_OP;
@@ -3833,6 +3855,7 @@ VWmmaF1616x16x128Fp8Fp8Vop3p::VWmmaF1616x16x128Fp8Fp8Vop3p(const MachineInst *in
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F16_16X16X128_FP8_FP8);
   flags_ |= MATRIX_OP;
@@ -3885,6 +3908,7 @@ VWmmaF1616x16x128Fp8Bf8Vop3p::VWmmaF1616x16x128Fp8Bf8Vop3p(const MachineInst *in
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F16_16X16X128_FP8_BF8);
   flags_ |= MATRIX_OP;
@@ -3937,6 +3961,7 @@ VWmmaF1616x16x128Bf8Fp8Vop3p::VWmmaF1616x16x128Bf8Fp8Vop3p(const MachineInst *in
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F16_16X16X128_BF8_FP8);
   flags_ |= MATRIX_OP;
@@ -3989,6 +4014,7 @@ VWmmaF1616x16x128Bf8Bf8Vop3p::VWmmaF1616x16x128Bf8Bf8Vop3p(const MachineInst *in
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F16_16X16X128_BF8_BF8);
   flags_ |= MATRIX_OP;
@@ -4042,6 +4068,7 @@ VWmmaF3232x16x128F4Vop3p::VWmmaF3232x16x128F4Vop3p(const MachineInst *inst)
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F32_32X16X128_F4);
   flags_ |= MATRIX_OP;
@@ -5166,6 +5193,7 @@ VWmmaF6416x16x4F64Vop3p::VWmmaF6416x16x4F64Vop3p(const MachineInst *inst)
   src1.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src1);
   src2.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src2);
   flags_ |= MATRIX_REGISTER_ACCESSES;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_WMMA_F64_16X16X4_F64);
   flags_ |= MATRIX_OP;
@@ -5279,7 +5307,9 @@ VWmmaScaleF32Vop3px2::VWmmaScaleF32Vop3px2(const MachineInst *inst)
   encoding_id_ = raw_encoding_[0] >> 23;
   opcode_ = scale_inst_.op;
   size_ = 4 * sizeof(MachineInst);
-  flags_ |= MATRIX_OP;
+  // Full-wave writes are still conditional on the tuple fitting the allocation.
+  flags_ |= MATRIX_OP | IGNORES_EXEC | PREDICATED_DEF;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   set_amdgpu_operation(cdna5_scaled_wmma_is_f4_32x16x128(inst)
                            ? (cdna5_scaled_wmma_is_scale16(inst)
                                   ? amdgpu::Operation::V_WMMA_SCALE16_F32_32X16X128_F4

@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <span>
 
 namespace rocjitsu::amdgpu::arith {
 
@@ -57,13 +58,30 @@ inline void exec_dense_fp_matrix(Wavefront &wave, Function function, uint64_t fl
   }
   RegisterAccess registers(wave);
   constexpr uint64_t all_lanes = ~uint64_t{0} >> (64 - Lanes);
-  auto a_region = registers.read_vgpr_region(source_a, a_registers, a_lanes);
-  auto b_region = registers.read_vgpr_region(source_b, b_registers, b_lanes);
   // Reduced-precision factors can use fewer registers. Keep unused pointers
   // null and let the read regions initialize the active ones.
   std::array<const uint32_t *, FactorRegisters> a, b;
   std::fill(a.begin() + a_registers, a.end(), nullptr);
   std::fill(b.begin() + b_registers, b.end(), nullptr);
+  auto evaluate = [&](uint32_t *const *d, const uint32_t *const *c) {
+    return function(flags, controls, d, matrix_operand(a), matrix_operand(b), c);
+  };
+  auto completed = [&](std::optional<int> status) {
+    if (status && *status != RJ_INTERNAL_ARITH_SUCCESS) {
+      wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
+    }
+    return status.has_value();
+  };
+  if constexpr (Lanes == 32 && AccumulatorRegisters == ResultRegisters) {
+    if (source_c == destination && !constant_c && a_lanes == all_lanes && b_lanes == all_lanes &&
+        completed(registers.try_materialized_wave32_write<ResultRegisters>(
+            destination, source_a, std::span(a).first(a_registers), source_b,
+            std::span(b).first(b_registers), [&](uint32_t *const *d) { return evaluate(d, d); }))) {
+      return;
+    }
+  }
+  auto a_region = registers.read_vgpr_region(source_a, a_registers, a_lanes);
+  auto b_region = registers.read_vgpr_region(source_b, b_registers, b_lanes);
   if (!read_matrix_pointers(a_region, a.data()) || !read_matrix_pointers(b_region, b.data())) {
     return;
   }
@@ -71,15 +89,9 @@ inline void exec_dense_fp_matrix(Wavefront &wave, Function function, uint64_t fl
   // The arithmetic library stages aliased inputs. Observed and masked writes
   // still acquire the accumulator read region before evaluating in scratch.
   auto try_direct = [&](const uint32_t *const *accumulator) {
-    auto status = registers.try_bulk_write_vgprs<ResultRegisters>(
-        destination, ResultRegisters, [&](uint32_t *const *d) {
-          return function(flags, controls, d, matrix_operand(a), matrix_operand(b),
-                          accumulator ? accumulator : d);
-        });
-    if (status && *status != RJ_INTERNAL_ARITH_SUCCESS) {
-      wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
-    }
-    return status.has_value();
+    return completed(registers.try_bulk_write_vgprs<ResultRegisters>(
+        destination, ResultRegisters,
+        [&](uint32_t *const *d) { return evaluate(d, accumulator ? accumulator : d); }));
   };
   if constexpr (AccumulatorRegisters == ResultRegisters) {
     if (source_c == destination && !constant_c && try_direct(nullptr)) {
@@ -115,10 +127,8 @@ inline void exec_dense_fp_matrix(Wavefront &wave, Function function, uint64_t fl
   if (try_direct(c.data())) {
     return;
   }
-  commit_matrix_result<ResultRegisters>(
-      wave, registers, destination, ResultRegisters, 0xf, [&](uint32_t *const *d) {
-        return function(flags, controls, d, matrix_operand(a), matrix_operand(b), c.data());
-      });
+  commit_matrix_result<ResultRegisters>(wave, registers, destination, ResultRegisters, 0xf,
+                                        [&](uint32_t *const *d) { return evaluate(d, c.data()); });
 }
 
 // Execute a tied-accumulator CDNA sparse matrix with independently sized operands.

@@ -8,8 +8,8 @@
 
 #include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/kmd/linux/host_access_guard.h"
-#include "rocjitsu/kmd/linux/host_futex.h"
 #include "rocjitsu/kmd/linux/host_mapping_lock.h"
+#include "rocjitsu/kmd/linux/host_parking_lock.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/legacy_page_table.h"
@@ -17,7 +17,6 @@
 #include "rocjitsu/vm/amdgpu/raw_backing_write_gate.h"
 #include "simdojo/components/sparse_memory.h"
 #include "simdojo/sim/component.h"
-#include "util/conditional_wake_spinlock.h"
 #include "util/diagnostic.h"
 #include "util/distributed_shared_mutex.h"
 #include "util/log.h"
@@ -1981,7 +1980,7 @@ private:
   // A racing registration can miss that wake; bounded timed retries are
   // required for progress. Notification-only protocols elsewhere cannot
   // replace their ordering with this best-effort hint without timed retries.
-  using BackingLock = util::ConditionalWakeSpinlock<HostFutexParking<>>;
+  using BackingLock = HostParkingLock;
   static_assert(sizeof(BackingLock) == 2 * sizeof(uint32_t));
 
   // Cold stripes use one lock. If a reader contends, it enables separate

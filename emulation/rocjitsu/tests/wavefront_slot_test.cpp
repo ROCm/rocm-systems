@@ -555,6 +555,35 @@ TEST_F(WavefrontSlotsTest, FunctionalQuantumDeliversRetirementBeforeTheNextStep)
   EXPECT_TRUE(second->is_halted());
 }
 
+TEST_F(WavefrontSlotsTest, RetiringInsideAFlushQueuesTheNextNotice) {
+  memory.write32(kProgram, kEndpgm);
+  memory.write32(kOtherProgram, kMovS5Seven);
+  memory.write32(kOtherProgram + 4, kEndpgm);
+  auto *first = dispatch();
+  auto *second = cu->dispatch_wf(1, kOtherProgram, 104, 256);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  cu->begin_workgroup(first->dispatch_id(), 0, 1);
+  cu->begin_workgroup(second->dispatch_id(), 1, 1);
+
+  unsigned delivered = 0;
+  cu->set_retirement_handler([&](auto retired) {
+    ASSERT_EQ(retired.size(), 1u);
+    EXPECT_EQ(retired.front().workgroup_id, delivered);
+    ++delivered;
+    if (retired.front().workgroup_id == 0) {
+      ASSERT_FALSE(second->is_halted());
+      EXPECT_FALSE(cu->step());
+      EXPECT_TRUE(second->is_halted());
+      // The outer flush delivers this notice after the handler returns.
+      EXPECT_EQ(delivered, 1u);
+    }
+  });
+  cu->run_quantum();
+  cu->set_retirement_handler({});
+  EXPECT_EQ(delivered, 2u);
+}
+
 TEST_F(WavefrontSlotsTest, LaunchFillsTheReservedSlotInArrivalOrder) {
   ASSERT_EQ(slots->size(), 2u);
   EXPECT_FALSE((*slots)[0].active());

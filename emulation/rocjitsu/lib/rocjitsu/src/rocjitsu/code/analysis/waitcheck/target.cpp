@@ -469,6 +469,23 @@ bool WaitcheckTarget::is_async_transfer_kind(WaitEventKind kind) {
   return inst.amdgpu_operation() == Operation::TENSOR_STORE_FROM_LDS;
 }
 
+const ClassifiedEvent *WaitcheckTarget::tensor_access(const Instruction &inst) {
+  // AMDGPU::getEventsFor classifies tensor operations solely as
+  // TENSOR_ACCESS, before the generic VMEM/X_CNT path.
+  constexpr auto access = [](WaitEventKind kind) {
+    return ClassifiedEvent(WaitCounterKind::Tensor, kind, TrackedRegisterSource::None,
+                           /*check_uses=*/false, /*check_defs=*/false, /*check_exec_defs=*/false,
+                           std::nullopt, std::nullopt, /*check_memory_order=*/true,
+                           /*check_program_end=*/false);
+  };
+  static constexpr auto load = access(WaitEventKind::TensorLdsLoad);
+  static constexpr auto store = access(WaitEventKind::TensorLdsStore);
+  if (is_tensor_lds_load(inst)) {
+    return &load;
+  }
+  return is_tensor_lds_store(inst) ? &store : nullptr;
+}
+
 bool WaitcheckTarget::ordered_xdl(const Instruction &inst, WaitEventKind kind,
                                   rj_code_target_id_t target, uint32_t wave_size) {
   // LLVM SIInstrInfo::isVAVDSTOrderedXDL: a gfx1250 XDL writing at
@@ -802,16 +819,8 @@ util::Result WaitcheckTarget::classify_memory_events_into(const Instruction &ins
     return util::Result::success();
   }
 
-  if (is_tensor_lds_load(inst) || is_tensor_lds_store(inst)) {
-    const bool is_load = is_tensor_lds_load(inst);
-    const WaitEventKind kind =
-        is_load ? WaitEventKind::TensorLdsLoad : WaitEventKind::TensorLdsStore;
-    events.emplace_back(WaitCounterKind::Tensor, kind, TrackedRegisterSource::None,
-                        /*check_uses=*/false, /*check_defs=*/false,
-                        /*check_exec_defs=*/false, std::nullopt, std::nullopt,
-                        /*check_memory_order=*/true, /*check_program_end=*/false);
-    // AMDGPU::getEventsFor classifies tensor operations solely as
-    // TENSOR_ACCESS, before the generic VMEM/X_CNT path.
+  if (const auto *event = tensor_access(inst)) {
+    events.push_back(*event);
     return util::Result::success();
   }
 

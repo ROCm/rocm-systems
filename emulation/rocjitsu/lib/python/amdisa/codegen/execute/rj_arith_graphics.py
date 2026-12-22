@@ -114,27 +114,15 @@ def gen_cube(ctx: ExecuteContext) -> str | None:
         '      (uint64_t(inst_.omod) * RJ_INTERNAL_ARITH_ALU_OMOD_2) |',
         '      (inst_.clamp ? RJ_INTERNAL_ARITH_ALU_CLAMP : 0u);',
     ]
-    from .rj_arith_float import RjArithBody
+    from .rj_arith_float import emit_masked_ternary32
 
-    def emit(routed: bool) -> str:
-        helper = 'execute_dpp_ternary32' if routed else 'execute_ternary32'
-        tail = (
-            'amdgpu::arith::decode_native_dpp(*this, wf)'
-            if routed
-            else ('0xF, 0xF, wf.exec() & wf.vgpr_write_mask()')
-        )
-        return '\n'.join(
-            [
-                *lines,
-                f'  amdgpu::arith::{helper}(wf, {wave_api(func, 32)}, {wave_api(func, 64)}, flags, modifiers,',
-                f'      {dst[0]}, {", ".join(src)}, {tail});',
-            ]
-        )
-
-    body = RjArithBody(emit(False))
-    if arch in ('rdna3', 'rdna3_5', 'rdna4'):
-        body.native_dpp = emit(True) + '\n'
-    return body
+    return emit_masked_ternary32(
+        func,
+        lines,
+        'flags',
+        f'{dst[0]}, {", ".join(src)}',
+        native_dpp=arch in ('rdna3', 'rdna3_5', 'rdna4'),
+    )
 
 
 def gen_mullit(ctx: ExecuteContext) -> str | None:

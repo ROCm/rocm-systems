@@ -53,6 +53,19 @@ template <uint32_t R>
   return _mm256_castsi256_ps(_mm256_inserti128_si256(_mm256_castsi128_si256(l), h, 1));
 }
 
+// Each 128-bit half transposes four independent rows.
+[[gnu::always_inline]] inline void store_b128_columns(uint32_t *const *dst, int offset, __m256 x0,
+                                                      __m256 x1, __m256 x2, __m256 x3) {
+  const __m256 t0 = _mm256_unpacklo_ps(x0, x1);
+  const __m256 t1 = _mm256_unpacklo_ps(x2, x3);
+  const __m256 t2 = _mm256_unpackhi_ps(x0, x1);
+  const __m256 t3 = _mm256_unpackhi_ps(x2, x3);
+  store256(dst[0] + offset, _mm256_castps_si256(_mm256_shuffle_ps(t0, t1, 0x44)));
+  store256(dst[1] + offset, _mm256_castps_si256(_mm256_shuffle_ps(t0, t1, 0xEE)));
+  store256(dst[2] + offset, _mm256_castps_si256(_mm256_shuffle_ps(t2, t3, 0x44)));
+  store256(dst[3] + offset, _mm256_castps_si256(_mm256_shuffle_ps(t2, t3, 0xEE)));
+}
+
 template <uint32_t Format, bool ZeroOtherHalf>
 [[gnu::always_inline]] inline void store_8(uint32_t *const *dst, const uint8_t *src, int offset) {
   if constexpr (Format == RJ_INTERNAL_ARRAY_WB_B32) {
@@ -79,14 +92,7 @@ template <uint32_t Format, bool ZeroOtherHalf>
     const __m256 x1 = load_pair128_as_ps(s + 16, s + 80);
     const __m256 x2 = load_pair128_as_ps(s + 32, s + 96);
     const __m256 x3 = load_pair128_as_ps(s + 48, s + 112);
-    const __m256 t0 = _mm256_unpacklo_ps(x0, x1);
-    const __m256 t1 = _mm256_unpacklo_ps(x2, x3);
-    const __m256 t2 = _mm256_unpackhi_ps(x0, x1);
-    const __m256 t3 = _mm256_unpackhi_ps(x2, x3);
-    store256(dst[0] + offset, _mm256_castps_si256(_mm256_shuffle_ps(t0, t1, 0x44)));
-    store256(dst[1] + offset, _mm256_castps_si256(_mm256_shuffle_ps(t0, t1, 0xEE)));
-    store256(dst[2] + offset, _mm256_castps_si256(_mm256_shuffle_ps(t2, t3, 0x44)));
-    store256(dst[3] + offset, _mm256_castps_si256(_mm256_shuffle_ps(t2, t3, 0xEE)));
+    store_b128_columns(dst, offset, x0, x1, x2, x3);
   } else {
     constexpr bool kIs8 =
         Format == RJ_INTERNAL_ARRAY_WB_U8 || Format == RJ_INTERNAL_ARRAY_WB_I8 ||
@@ -227,5 +233,17 @@ void rj_array_writeback_lanes_x86_64_v3(uint32_t format, uint32_t *const *destin
                                                                            count, element_mask);
   default:
     return;
+  }
+}
+
+void rj_array_gather_b128_x86_64_v3(uint32_t *const *destinations, const uint8_t *source,
+                                    const uint64_t *offsets, int count) {
+  using namespace rocjitsu::array::x86_64_v3;
+  const auto pair = [&](int lane) {
+    return load_pair128_as_ps(source + offsets[lane], source + offsets[lane + 4]);
+  };
+  for (int lane = 0; lane < count; lane += 8) {
+    store_b128_columns(destinations, lane, pair(lane), pair(lane + 1), pair(lane + 2),
+                       pair(lane + 3));
   }
 }
