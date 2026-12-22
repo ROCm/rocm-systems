@@ -72,10 +72,18 @@ __device__ void GDAContext::internal_direct_barrier(int pe, int PE_start, int st
 
 __device__ void GDAContext::internal_direct_barrier_wg(int pe, int PE_start, int stride, int n_pes,
                                                        int64_t* pSync, ActiveWFInfo& wf_info) {
+  // Uniform by API contract (see wave_uniform): the root/non-root split
+  // contains barriers, and n_pes/stride bound the wave-cooperative announce
+  // loops, which stay scalar loops only if their bounds are uniform.
+  pe       = wave_uniform(pe);
+  PE_start = wave_uniform(PE_start);
+  stride   = wave_uniform(stride);
+  n_pes    = wave_uniform(n_pes);
   int64_t flag_val{1};
 
   if (pe == PE_start) {
-    int wf_id      = get_flat_block_id() / WF_SIZE;
+    // Same for every lane of a wave: WF_SIZE is the hardware wave size.
+    int wf_id      = wave_uniform(get_flat_block_id() / WF_SIZE);
     int wf_count   = (int)ceil((double)get_flat_block_size() / (double)WF_SIZE);
     bool wf_leader = is_first_active_lane();
 
@@ -151,6 +159,10 @@ __device__ void GDAContext::internal_sync(int pe, int PE_start, int stride, int 
 
 __device__ void GDAContext::internal_sync_wave(int pe, int PE_start, int stride, int PE_size,
                                                int64_t* pSync, ActiveWFInfo& wf_info) {
+  // Uniform by API contract: polled by the barrier's wait_until loops, which
+  // otherwise run with a vector address and an exec-mask loop exit. pSync is
+  // a symmetric-heap (global) buffer, as wave_uniform requires for pointers.
+  pSync = wave_uniform(pSync);
   if (is_thread_zero_in_wave()) {
     if (PE_size < 64) {
       internal_direct_barrier(pe, PE_start, stride, PE_size, pSync, wf_info);
@@ -162,6 +174,10 @@ __device__ void GDAContext::internal_sync_wave(int pe, int PE_start, int stride,
 
 __device__ void GDAContext::internal_sync_wg(int pe, int PE_start, int stride, int PE_size,
                                              int64_t* pSync, ActiveWFInfo& wf_info) {
+  // Uniform by API contract: PE_size picks between paths that contain
+  // barriers; pSync as in internal_sync_wave.
+  PE_size = wave_uniform(PE_size);
+  pSync   = wave_uniform(pSync);
   __syncthreads();
   if (PE_size < 64) {
     internal_direct_barrier_wg(pe, PE_start, stride, PE_size, pSync, wf_info);
@@ -294,6 +310,11 @@ __device__ void GDAContext::barrier_wg(rocshmem_team_t team) {
 __device__ void GDAContext::internal_put_broadcastmem_wave(
     void* dst, const void* src, int nelems, int pe_root, int pe_start, int stride, int pe_size,
     ActiveWFInfo& wf_info) {  // NOLINT(runtime/int)
+  // Uniform by API contract: root selection and a loop of putmem_nbi_wave calls.
+  pe_root  = wave_uniform(pe_root);
+  pe_start = wave_uniform(pe_start);
+  stride   = wave_uniform(stride);
+  pe_size  = wave_uniform(pe_size);
   if (constmem.my_pe == pe_root) {
     int finish = pe_start + stride * pe_size;
     for (int i = pe_start; i < finish; i += stride) {
@@ -308,6 +329,8 @@ __device__ void GDAContext::internal_put_broadcastmem_wave(
 __device__ void GDAContext::internal_get_broadcastmem_wave(
     void* dst, const void* src, int nelems, int pe_root,
     ActiveWFInfo& wf_info) {  // NOLINT(runtime/int)
+  // Uniform by API contract: root selection.
+  pe_root = wave_uniform(pe_root);
   if (constmem.my_pe != pe_root) {
     internal_getmem_wave(dst, src, nelems, pe_root, pe_root, wf_info);
   } else {
@@ -326,15 +349,17 @@ __device__ int GDAContext::broadcastmem_wave(rocshmem_team_t team, void* dest, c
 
 __device__ void GDAContext::internal_broadcastmem_wave(rocshmem_team_t team, void* dst,
                                                        const void* src, int nelems, int pe_root) {
+  // Uniform by API contract: picks between paths that contain barriers.
+  nelems = wave_uniform(nelems);
   if (nelems < 512) {
     broadcastmem_linear_thread_puts_wave(team, dst, src, nelems, pe_root);
     return;
   }
 
   GDATeam* team_obj = reinterpret_cast<GDATeam*>(team);
-  int stride        = team_obj->tinfo_wrt_world->stride;
-  int pe_start      = team_obj->tinfo_wrt_world->pe_start;
-  int pe_size       = team_obj->tinfo_wrt_world->size;
+  int stride        = wave_uniform(team_obj->tinfo_wrt_world->stride);
+  int pe_start      = wave_uniform(team_obj->tinfo_wrt_world->pe_start);
+  int pe_size       = wave_uniform(team_obj->tinfo_wrt_world->size);
   long* p_sync      = team_obj->bcast_pSync;
   // Passed pe_root is relative to team, convert to world root
   int pe_root_world = team_obj->get_pe_in_world(pe_root);
@@ -354,6 +379,11 @@ __device__ void GDAContext::internal_broadcastmem_wave(rocshmem_team_t team, voi
 __device__ void GDAContext::internal_put_broadcastmem_wg(
     void* dst, const void* src, int nelems, int pe_root, int pe_start, int stride, int pe_size,
     ActiveWFInfo& wf_info) {  // NOLINT(runtime/int)
+  // Uniform by API contract: root selection and a loop of putmem_nbi_wg calls.
+  pe_root  = wave_uniform(pe_root);
+  pe_start = wave_uniform(pe_start);
+  stride   = wave_uniform(stride);
+  pe_size  = wave_uniform(pe_size);
   if (constmem.my_pe == pe_root) {
     int finish = pe_start + stride * pe_size;
     for (int i = pe_start; i < finish; i += stride) {
@@ -366,6 +396,8 @@ __device__ void GDAContext::internal_put_broadcastmem_wg(
 
 __device__ void GDAContext::internal_get_broadcastmem_wg(void* dst, const void* src, int nelems,
                                                          int pe_root, ActiveWFInfo& wf_info) {
+  // Uniform by API contract: root selection (getmem_wg can contain a barrier).
+  pe_root = wave_uniform(pe_root);
   if (constmem.my_pe == pe_root) {
     memcpy_wg<MemcpyKind::Put>(dst, const_cast<void*>(src), nelems);
   } else {
@@ -380,15 +412,17 @@ __device__ void GDAContext::broadcastmem_wg(rocshmem_team_t team, void* dst, con
 
 __device__ void GDAContext::internal_broadcastmem_wg(rocshmem_team_t team, void* dst,
                                                      const void* src, int nelems, int pe_root) {
+  // Uniform by API contract: picks between paths that contain barriers.
+  nelems = wave_uniform(nelems);
   if (nelems < 512) {
     broadcastmem_linear_thread_puts_wg(team, dst, src, nelems, pe_root);
     return;
   }
 
   GDATeam* team_obj = reinterpret_cast<GDATeam*>(team);
-  int stride        = team_obj->tinfo_wrt_world->stride;
-  int pe_start      = team_obj->tinfo_wrt_world->pe_start;
-  int pe_size       = team_obj->tinfo_wrt_world->size;
+  int stride        = wave_uniform(team_obj->tinfo_wrt_world->stride);
+  int pe_start      = wave_uniform(team_obj->tinfo_wrt_world->pe_start);
+  int pe_size       = wave_uniform(team_obj->tinfo_wrt_world->size);
   long* p_sync      = team_obj->bcast_pSync;
   // Passed pe_root is relative to team, convert to world root
   int pe_root_world = team_obj->get_pe_in_world(pe_root);
@@ -626,8 +660,10 @@ __device__ void GDAContext::alltoallmem_linear_thread_puts_wave(rocshmem_team_t 
 __device__ void GDAContext::fcollectmem_wg(rocshmem_team_t team, void* dst, const void* src,
                                            int nelems) {
   GDATeam* team_obj_dispatch = reinterpret_cast<GDATeam*>(team);
+  // Uniform by API contract: picks between paths that contain barriers.
+  nelems = wave_uniform(nelems);
   // Size the fast path needs: 2 double-buffered slots per PE.
-  size_t fcollect_pSync_slots_needed = 2 * team_obj_dispatch->num_pes;
+  size_t fcollect_pSync_slots_needed = 2 * wave_uniform(team_obj_dispatch->num_pes);
   if (nelems < 512 && fcollect_pSync_slots_needed <= ROCSHMEM_ALLTOALL_SYNC_SIZE)
     fcollectmem_linear_thread_puts_wg(team, dst, src, nelems);
   else
@@ -638,8 +674,9 @@ __device__ void GDAContext::fcollectmem_linear_wg(rocshmem_team_t team, void* ds
                                                   int nelems) {
   GDATeam* team_obj = reinterpret_cast<GDATeam*>(team);
 
-  int pe_start      = team_obj->tinfo_wrt_world->pe_start;
-  int pe_size       = team_obj->num_pes;
+  int pe_start = team_obj->tinfo_wrt_world->pe_start;
+  // Uniform by API contract: bounds a loop of putmem_nbi_wg calls.
+  int pe_size       = wave_uniform(team_obj->num_pes);
   int stride        = team_obj->tinfo_wrt_world->stride;
   long* pSync       = team_obj->barrier_pSync;
   int my_pe_in_team = team_obj->my_pe;
@@ -669,8 +706,10 @@ __device__ int GDAContext::fcollectmem_wave(rocshmem_team_t team, void* dst, con
     return ROCSHMEM_ERROR;
 
   GDATeam* team_obj_dispatch = reinterpret_cast<GDATeam*>(team);
+  // Uniform by API contract: picks between paths that contain barriers.
+  nelems = wave_uniform(nelems);
   // Size the fast path needs: 2 double-buffered slots per PE.
-  size_t fcollect_pSync_slots_needed = 2 * team_obj_dispatch->num_pes;
+  size_t fcollect_pSync_slots_needed = 2 * wave_uniform(team_obj_dispatch->num_pes);
   if (nelems < 512 && fcollect_pSync_slots_needed <= ROCSHMEM_ALLTOALL_SYNC_SIZE)
     fcollectmem_linear_thread_puts_wave(team, dst, src, nelems);
   else
@@ -683,8 +722,9 @@ __device__ void GDAContext::fcollectmem_linear_wave(rocshmem_team_t team, void* 
                                                     const void* src, int nelems) {
   GDATeam* team_obj = reinterpret_cast<GDATeam*>(team);
 
-  int pe_start      = team_obj->tinfo_wrt_world->pe_start;
-  int pe_size       = team_obj->num_pes;
+  int pe_start = team_obj->tinfo_wrt_world->pe_start;
+  // Uniform by API contract: bounds a loop of putmem_nbi_wave calls.
+  int pe_size       = wave_uniform(team_obj->num_pes);
   int stride        = team_obj->tinfo_wrt_world->stride;
   long* pSync       = team_obj->barrier_pSync;
   int my_pe_in_team = team_obj->my_pe;

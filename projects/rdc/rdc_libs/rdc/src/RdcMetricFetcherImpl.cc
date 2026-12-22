@@ -469,6 +469,107 @@ void RdcMetricFetcherImpl::get_pcie_throughput(const RdcFieldKey& key) {
   } while (0);
 }
 
+// Whether GPU index gpu_index, as rdc_device_get_all() lists it, is one partition of a GPU split
+// into several. AMD SMI lists the partitions of a split GPU on one socket, so that socket has more
+// than one slot in the GPU table (shares_socket_with_another_slot(), by which RdcPartitionImpl
+// also counts such a GPU as one partition). When only one partition of a split GPU is visible, as
+// in a container that opens one, its socket has one slot: then a nonzero KFD partition ID marks a
+// partition other than the first, which cannot read its GPU's partition count, and a count above
+// one marks the first (get_num_partition(), which counts one partition for a GPU AMD SMI cannot
+// partition). The answer changes only with the GPU's partition mode, and RDC lists the GPUs of a
+// new mode only when it restarts (a complete GPU table is never listed again), so the answer is
+// kept with the GPU table it was read for: a GPU alone on its socket asks AMD SMI once per table,
+// not at every read of its activity. Without an answer (no nonzero ID, and a count AMD SMI cannot
+// read), it counts as not split for that read only. Any other entity index, such as a partition
+// instance's, is past the table.
+bool RdcMetricFetcherImpl::is_partition_of_split_gpu_(uint32_t gpu_index) {
+  const std::shared_ptr<const GpuHandleTable> table = get_flat_gpu_table();
+  if (gpu_index >= table->size()) {
+    return false;
+  }
+  if (shares_socket_with_another_slot(*table, gpu_index)) {
+    return true;
+  }
+  const GpuHandleEntry& gpu = (*table)[gpu_index];
+  if (!gpu.available) {
+    return false;  // reads nothing either way
+  }
+  {
+    std::lock_guard<std::mutex> lock(split_gpu_mutex_);
+    if (split_gpu_table_ != table) {
+      split_gpu_table_ = table;
+      split_gpu_answers_.clear();
+    }
+    const auto answer = split_gpu_answers_.find(gpu_index);
+    if (answer != split_gpu_answers_.end()) {
+      return answer->second;
+    }
+  }
+  bool split = false;
+  uint32_t partition_id = 0;
+  uint16_t num_partitions = 0;
+  if (get_kfd_partition_id(gpu.handle, &partition_id) == AMDSMI_STATUS_SUCCESS &&
+      !smi_not_available(partition_id) && partition_id != 0) {
+    split = true;
+  } else if (get_num_partition(gpu_index, &num_partitions) == AMDSMI_STATUS_SUCCESS) {
+    split = num_partitions > 1;
+  } else {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(split_gpu_mutex_);
+  if (split_gpu_table_ == table) {
+    split_gpu_answers_[gpu_index] = split;
+  }
+  return split;
+}
+
+// The rounded mean of the busy percentages of a row of XCCs or decoders. Only a value from 0 to
+// 100 is a reading: AMD SMI reports the maximum of the value's type for one without a reading, and
+// its Python API shows any value above 100 as N/A. AMDSMI_STATUS_NO_DATA when none has a reading.
+template <typename T, size_t N>
+static amdsmi_status_t rounded_mean_busy(const T (&row)[N], int64_t* mean) {
+  constexpr T kMaxBusyPercent = 100;
+  uint64_t sum = 0;
+  uint64_t count = 0;
+  for (const T busy : row) {
+    if (busy <= kMaxBusyPercent) {
+      sum += busy;
+      count++;
+    }
+  }
+  if (count == 0) {
+    return AMDSMI_STATUS_NO_DATA;
+  }
+  *mean = static_cast<int64_t>((sum + count / 2) / count);
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+// The GFX activity of a partition: the rounded mean busy percentage of the XCCs its own partition
+// metrics report. AMD SMI puts a partition's own XCCs in xcp_stats[0], and UINT32_MAX for an XCC
+// without a reading. AMDSMI_STATUS_NO_DATA when no XCC has a reading (rounded_mean_busy()).
+static amdsmi_status_t read_partition_gfx_activity(amdsmi_processor_handle processor_handle,
+                                                   int64_t* activity) {
+  amdsmi_gpu_metrics_t metrics = {};
+  const amdsmi_status_t status = amdsmi_get_gpu_partition_metrics_info(processor_handle, &metrics);
+  if (status != AMDSMI_STATUS_SUCCESS) {
+    return status;
+  }
+  return rounded_mean_busy(metrics.xcp_stats[0].gfx_busy_inst, activity);
+}
+
+// The decoder activity of a partition, the same way: the rounded mean busy percentage of the
+// decoders (VCNs) in xcp_stats[0] of its own partition metrics, UINT16_MAX for one without a
+// reading.
+static amdsmi_status_t read_partition_decoder_activity(amdsmi_processor_handle processor_handle,
+                                                       int64_t* activity) {
+  amdsmi_gpu_metrics_t metrics = {};
+  const amdsmi_status_t status = amdsmi_get_gpu_partition_metrics_info(processor_handle, &metrics);
+  if (status != AMDSMI_STATUS_SUCCESS) {
+    return status;
+  }
+  return rounded_mean_busy(metrics.xcp_stats[0].vcn_busy, activity);
+}
+
 rdc_status_t RdcMetricFetcherImpl::bulk_fetch_smi_fields(
     rdc_gpu_field_t* fields, uint32_t fields_count,
     std::vector<rdc_gpu_field_value_t>& results) {  // NOLINT
@@ -484,7 +585,8 @@ rdc_status_t RdcMetricFetcherImpl::bulk_fetch_smi_fields(
   };
 
   // Organize the fields per GPU. A partition's clock, activity and PCIe counts are left to
-  // its own read (fetch_gpu_partition_field_()): gpu_metrics holds the whole GPU's.
+  // its own read (fetch_gpu_partition_field_()): gpu_metrics holds the whole GPU's. So is the
+  // activity of a listed GPU that is one partition of a split GPU (fetch_gpu_field_()).
   std::map<uint32_t, std::vector<rdc_field_t>> bulk_fields;
   for (uint32_t i = 0; i < fields_count; i++) {
     const rdc_field_t field_id = fields[i].field_id;
@@ -494,6 +596,9 @@ rdc_status_t RdcMetricFetcherImpl::bulk_fetch_smi_fields(
                                     field_id == RDC_FI_PCIE_NAK_RCVD_COUNT_ACC;
     if (partition_reads_it && rdc_get_info_from_entity_index(fields[i].gpu_index).entity_role ==
                                   RDC_DEVICE_ROLE_PARTITION_INSTANCE) {
+      continue;
+    }
+    if (field_id == RDC_FI_GPU_UTIL && is_partition_of_split_gpu_(fields[i].gpu_index)) {
       continue;
     }
     if (rdc_bulk_fields.find(field_id) != rdc_bulk_fields.end()) {
@@ -1019,6 +1124,37 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       break;
     }
     case RDC_FI_GPU_UTIL: {
+      // A listed partition of a split GPU reads its own XCCs: the gpu_metrics that
+      // amdsmi_get_gpu_activity() reads has the whole GPU's activity on the first partition
+      // and none on the others. Without partition metrics of its own (not supported, as with a
+      // driver that has none), it reads its row of the whole GPU's gpu_metrics as its partition
+      // instance gS.P does (fetch_gpu_partition_field_()), where that row is its own, when its
+      // place P on its socket is its KFD partition ID, the row's index: a container can list
+      // only some of a GPU's partitions. Otherwise a partition whose own read fails has no
+      // value, not the whole GPU's, so that its value never changes scope.
+      if (is_partition_of_split_gpu_(gpu_index)) {
+        value->type = INTEGER;
+        value->status = read_partition_gfx_activity(processor_handle, &value->value.l_int);
+        if (value->status == AMDSMI_STATUS_NOT_SUPPORTED) {
+          const std::shared_ptr<const GpuHandleTable> table = get_flat_gpu_table();
+          uint32_t partition_id = 0;
+          if (gpu_index < table->size() &&
+              get_kfd_partition_id(processor_handle, &partition_id) == AMDSMI_STATUS_SUCCESS &&
+              partition_id == (*table)[gpu_index].proc_index) {
+            rdc_entity_info_t instance = {};
+            instance.device_index = (*table)[gpu_index].socket_index;
+            instance.instance_index = partition_id;
+            instance.entity_role = RDC_DEVICE_ROLE_PARTITION_INSTANCE;
+            instance.device_type = RDC_DEVICE_TYPE_GPU;
+            rdc_field_value row = *value;
+            if (fetch_gpu_partition_field_(rdc_get_entity_index_from_info(instance), field_id,
+                                           &row) == RDC_ST_OK) {
+              *value = row;
+            }
+          }
+        }
+        break;
+      }
       amdsmi_engine_usage_t engine_usage = {};
       value->status = amdsmi_get_gpu_activity(processor_handle, &engine_usage);
       value->type = INTEGER;
@@ -1031,6 +1167,7 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       }
       break;
     }
+    // In is_identity_field() too, as are the asic_info fields below.
     case RDC_FI_DEV_NAME: {
       // source values from asic_info
       amdsmi_asic_info_t asic_info = {};
@@ -1077,6 +1214,7 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       }
       break;
     }
+    // A field added here also goes in is_identity_field().
     case RDC_FI_OAM_ID:
     case RDC_FI_DEV_ID:
     case RDC_FI_REV_ID:
@@ -1480,6 +1618,24 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
   return Smi2RdcError(static_cast<amdsmi_status_t>(value->status));
 }
 
+// The fields that name a GPU rather than measure it: those fetch_gpu_field_() reads from
+// amdsmi_get_gpu_asic_info() (keep the two lists the same). A partition reads them from its own
+// AMD SMI handle, as the GPU index of the same partition does.
+static bool is_identity_field(rdc_field_t field_id) {
+  switch (field_id) {
+    case RDC_FI_DEV_NAME:
+    case RDC_FI_OAM_ID:
+    case RDC_FI_DEV_ID:
+    case RDC_FI_REV_ID:
+    case RDC_FI_TARGET_GRAPHICS_VERSION:
+    case RDC_FI_NUM_OF_COMPUTE_UNITS:
+    case RDC_FI_UUID:
+      return true;
+    default:
+      return false;
+  }
+}
+
 rdc_status_t RdcMetricFetcherImpl::fetch_gpu_partition_field_(uint32_t gpu_index,
                                                               rdc_field_t field_id,
                                                               rdc_field_value* value) {
@@ -1505,6 +1661,37 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_partition_field_(uint32_t gpu_index
   if (info.instance_index >= num_partitions) {
     return fail(AMDSMI_STATUS_NO_DATA);
   }
+  if (is_identity_field(field_id)) {
+    amdsmi_processor_handle own_handle = {};
+    const amdsmi_status_t own = get_processor_handle_from_id(gpu_index, &own_handle);
+    if (own != AMDSMI_STATUS_SUCCESS) {
+      return fail(own);
+    }
+    return fetch_gpu_field_(gpu_index, field_id, value, own_handle);
+  }
+
+  // A partition's GFX and decoder activity come from its own partition metrics, read with its own
+  // handle, as its memory below. The whole GPU's gpu_metrics hold a row of them per partition only
+  // in gpu_metrics 1.8: from 1.9 on, AMD SMI puts every XCC and decoder of the GPU in xcp_stats[0]
+  // and nothing in the other rows, so that partition 0 read the whole GPU's activity and the others
+  // none. A partition without metrics of its own (not supported, as with a driver that has none)
+  // reads its row of the whole GPU's below only where that row is its own: in gpu_metrics 1.8 and
+  // older, or on a GPU with one partition. One whose own read fails or has no reading has no
+  // value, never another scope's.
+  if (field_id == RDC_FI_GPU_UTIL || field_id == RDC_FI_GPU_MM_DEC_UTIL) {
+    amdsmi_processor_handle part_handle = {};
+    amdsmi_status_t own = get_processor_handle_from_id(gpu_index, &part_handle);
+    if (own == AMDSMI_STATUS_SUCCESS) {
+      own = field_id == RDC_FI_GPU_UTIL
+                ? read_partition_gfx_activity(part_handle, &value->value.l_int)
+                : read_partition_decoder_activity(part_handle, &value->value.l_int);
+    }
+    if (own != AMDSMI_STATUS_NOT_SUPPORTED) {
+      value->type = INTEGER;
+      value->status = own;
+      return Smi2RdcError(own);
+    }
+  }
 
   // gpu_metrics needs the socket-primary (whole-GPU) handle; xcp_stats[] is indexed by
   // partition via info.instance_index below. Encode an instance-0 socket-path entity so the
@@ -1525,6 +1712,16 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_partition_field_(uint32_t gpu_index
   if (ret != AMDSMI_STATUS_SUCCESS) {
     RDC_LOG(RDC_ERROR, "Failed to get GPU metrics info for partition " << info.instance_index);
     return fail(ret);
+  }
+
+  // The activity fields' fallback (above): row P is partition P's own only in the fixed layout of
+  // gpu_metrics 1.8 and older, whose version AMD SMI copies from the driver's table header, or on a
+  // GPU with one partition. Not supported otherwise: AMD SMI reports that for a partition metrics
+  // file that is missing or unreadable, whatever the layout.
+  if ((field_id == RDC_FI_GPU_UTIL || field_id == RDC_FI_GPU_MM_DEC_UTIL) && num_partitions > 1 &&
+      !(gpu_metrics.common_header.format_revision == 1 &&
+        gpu_metrics.common_header.content_revision <= 8)) {
+    return fail(AMDSMI_STATUS_NOT_SUPPORTED);
   }
 
   switch (field_id) {
@@ -1646,11 +1843,8 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_partition_field_(uint32_t gpu_index
       value->type = INTEGER;
       value->status = ret;
       if (ret == AMDSMI_STATUS_SUCCESS) {
-        // Partition 0 (primary handle) reports whole-GPU total.
-        // Correct to per-partition by dividing by num_partitions.
-        if (info.instance_index == 0 && num_partitions > 1) {
-          u64 /= num_partitions;
-        }
+        // Every partition reads the total of its own AMD SMI handle, as the GPU index of the same
+        // partition does.
         value->value.l_int = static_cast<int64_t>(u64);
       }
       return ret == AMDSMI_STATUS_SUCCESS ? RDC_ST_OK : Smi2RdcError(ret);

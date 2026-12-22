@@ -3000,8 +3000,9 @@ TEST(CacheVmidTest, InvalidateAllClearsTokensBeforeGenerationWrap) {
   constexpr uint64_t kAddr = 0x14000;
 
   cache.allocate(kAddr, /*vmid=*/1);
-  for (uint32_t i = 0; i < UINT16_MAX; ++i)
+  for (uint32_t i = 0; i < UINT16_MAX; ++i) {
     cache.invalidate_all();
+  }
   EXPECT_FALSE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
 
   // One more invalidation lands back on the generation the line was filled in.
@@ -3015,8 +3016,9 @@ TEST(CacheVmidTest, LazyInvalidateAllWrapsBeforeMaterialization) {
   using LazyCache = Cache<6, 4, 2, LRUPolicy<4, 2>, /*LazyStorage=*/true>;
   LazyCache cache;
   constexpr uint64_t kAddr = 0x3000;
-  for (uint32_t i = 0; i <= UINT16_MAX; ++i)
+  for (uint32_t i = 0; i <= UINT16_MAX; ++i) {
     cache.invalidate_all();
+  }
   EXPECT_FALSE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
   cache.allocate(kAddr, /*vmid=*/1);
   EXPECT_TRUE(cache.lookup(kAddr, nullptr, /*vmid=*/1));

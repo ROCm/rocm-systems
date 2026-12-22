@@ -97,7 +97,7 @@ TEST(OlderPackedInteger, Arithmetic) {
         rdna1::kVMed3I16Vop3, rdna1::kVMed3U16Vop3}},
       {rocjitsu::IsaFamily::Rdna2,
        &rdna2::execution_backend(),
-       true,
+       false,
        {rdna2::build_vop3(rdna2::kVAddNcU16Vop3, {.vdst = 0, .clamp = 1, .src0 = 256, .src1 = 257}),
         rdna2::build_vop3(rdna2::kVMadU16Vop3,
                           {.vdst = 0, .op_sel = 1, .src0 = 256, .src1 = 257, .src2 = 258}),
