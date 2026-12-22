@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -17,7 +20,7 @@
 #include <sys/types.h>
 #include <unordered_map>
 
-namespace cpu_snap::sampling
+namespace rocprofsys::services::callstack
 {
 
 /**
@@ -162,10 +165,7 @@ public:
      * @brief Number of entries currently in the overflow map.
      * @return Overflow-map size.
      */
-    [[nodiscard]] std::size_t overflow_size() const noexcept
-    {
-        return m_overflow.size();
-    }
+    [[nodiscard]] std::size_t overflow_size() const noexcept { return m_overflow.size(); }
 
     /**
      * @brief Visit every occupied entry.
@@ -239,4 +239,4 @@ private:
     std::unordered_map<pid_t, T>   m_overflow;
 };
 
-}  // namespace cpu_snap::sampling
+}  // namespace rocprofsys::services::callstack

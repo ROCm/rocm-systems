@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -24,7 +27,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace cpu_snap::sampling::internal
+namespace rocprofsys::services::callstack
 {
 
 /**
@@ -52,20 +55,21 @@ public:
     struct intern_result
     {
         /** Stable id of the (possibly newly allocated) node. */
-        node_id id      = k_root;
+        node_id id = k_root;
         /** True iff intern() allocated a new node; false on a cache hit. */
-        bool    was_new = false;
+        bool was_new = false;
     };
 
-    /** @brief Reflection view of an allocated node. parent_id == k_root means root child. */
+    /** @brief Reflection view of an allocated node. parent_id == k_root means root child.
+     */
     struct node_view
     {
         /** Stable id of this node. */
-        node_id       id        = k_root;
+        node_id id = k_root;
         /** Parent node id; k_root for direct children of the implicit root. */
-        node_id       parent_id = k_root;
+        node_id parent_id = k_root;
         /** Instruction pointer stored at this node. */
-        std::uint64_t ip        = 0;
+        std::uint64_t ip = 0;
     };
 
     frame_trie()  = default;
@@ -181,9 +185,9 @@ private:
         }
     };
 
-    std::vector<node_view>                          m_nodes;
+    std::vector<node_view>                           m_nodes;
     std::unordered_map<edge_key, node_id, edge_hash> m_edges;
-    std::size_t                                     m_max_nodes = 0;
+    std::size_t                                      m_max_nodes = 0;
 };
 
-}  // namespace cpu_snap::sampling::internal
+}  // namespace rocprofsys::services::callstack

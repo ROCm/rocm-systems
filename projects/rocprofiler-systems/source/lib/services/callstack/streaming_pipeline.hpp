@@ -20,7 +20,11 @@
  *     reader sees every node before any reference to it.
  */
 
+#include "services/callstack/chunk_framer.hpp"
 #include "services/callstack/external_names.hpp"
+#include "services/callstack/flat_tid_map.hpp"
+#include "services/callstack/frame_trie.hpp"
+#include "services/callstack/temporal_diff_filter.hpp"
 
 #include <atomic>
 #include <cstddef>

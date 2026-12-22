@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -22,8 +25,10 @@
  * propagates to the caller; after it the stream is incomplete and
  * nothing more may be written.
  *
- * Header-only. C++20. Little-endian native only.
+ * Little-endian native only.
  */
+
+#include "services/callstack/external_names.hpp"
 
 #include <algorithm>
 #include <array>
@@ -37,10 +42,7 @@
 #include <utility>
 #include <variant>
 
-#include "cpu_snap/core/records.hpp"
-#include "cpu_snap/core/types.hpp"
-
-namespace cpu_snap::core
+namespace rocprofsys::services::callstack
 {
 
 static_assert(std::endian::native == std::endian::little,
@@ -48,7 +50,7 @@ static_assert(std::endian::native == std::endian::little,
               "little-endian host");
 
 // NOLINTBEGIN(readability-identifier-naming): codebase k_*-prefix convention
-// k_default_chunk_bytes lives in core/types.hpp so that public headers
+// k_default_chunk_bytes lives in types.hpp so that public headers
 // (sampling) can default their configs to it without pulling this
 // header's heavy transitive include set.
 
@@ -56,7 +58,8 @@ static_assert(std::endian::native == std::endian::little,
 inline constexpr std::uint32_t k_record_header_bytes = 3;
 
 /** @brief Tightest body the framer can accommodate (must hold one record header). */
-inline constexpr std::uint32_t k_min_chunk_bytes = sizeof(chunk_header) + k_record_header_bytes;
+inline constexpr std::uint32_t k_min_chunk_bytes =
+    sizeof(chunk_header) + k_record_header_bytes;
 
 /** @brief u16 record body_size limit. */
 inline constexpr std::uint32_t k_max_record_body_bytes = 0xFFFFU;
@@ -301,7 +304,8 @@ private:
 
     static std::uint32_t body_size_of(const maps_delta_record& rec) noexcept
     {
-        const std::uint32_t prefix = sizeof(std::uint64_t) + sizeof(std::uint8_t);  // wall_ns, op
+        const std::uint32_t prefix =
+            sizeof(std::uint64_t) + sizeof(std::uint8_t);  // wall_ns, op
         return prefix + module_size_on_wire(rec.module);
     }
 
@@ -368,9 +372,9 @@ private:
 
     config        m_cfg;
     sink_fn       m_sink;
-    std::uint64_t m_chunk_seq       = 0;
-    std::size_t   m_chunk_pos       = 0;
-    bool          m_started         = false;
+    std::uint64_t m_chunk_seq = 0;
+    std::size_t   m_chunk_pos = 0;
+    bool          m_started   = false;
     /**
      * Inline 1 MiB chunk buffer, aligned to a cache line. Sized to hold
      * one full chunk (chunk_header + records body). The
@@ -380,4 +384,4 @@ private:
     alignas(64) std::array<std::byte, k_default_chunk_bytes> m_chunk_buf{};
 };
 
-}  // namespace cpu_snap::core
+}  // namespace rocprofsys::services::callstack

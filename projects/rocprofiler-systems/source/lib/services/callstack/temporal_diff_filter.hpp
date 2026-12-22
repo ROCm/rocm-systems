@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -16,16 +19,16 @@
  * real cycles.
  */
 
+#include "services/callstack/flat_tid_map.hpp"
+#include "services/callstack/frame_trie.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <sys/types.h>
 #include <vector>
 
-#include "cpu_snap/sampling/flat_tid_map.hpp"
-#include "cpu_snap/sampling/frame_trie.hpp"
-
-namespace cpu_snap::sampling::internal
+namespace rocprofsys::services::callstack
 {
 
 /**
@@ -159,9 +162,9 @@ private:
         std::vector<std::uint64_t> path_ips;    // parallel to path_nodes
     };
 
-    frame_trie*                                      m_trie = nullptr;
-    cpu_snap::sampling::flat_tid_map<per_tid_state> m_per_tid;
-    std::vector<frame_trie::node_view>               m_scratch_new_nodes;
+    frame_trie*                        m_trie = nullptr;
+    flat_tid_map<per_tid_state>        m_per_tid;
+    std::vector<frame_trie::node_view> m_scratch_new_nodes;
 };
 
-}  // namespace cpu_snap::sampling::internal
+}  // namespace rocprofsys::services::callstack
