@@ -1387,6 +1387,14 @@ parse_timer_data(std::int64_t _tid, const bundle_t* _init,
 
         _ret.m_stack = backtrace::filter_and_patch(_bt_data->get());
 
+        // a previous sample without metrics would make the delta a running total
+        const auto* metrics  = itr->get<backtrace_metrics>();
+        const auto* previous = _last->get<backtrace_metrics>();
+        if(metrics && previous && *previous)
+        {
+            _ret.m_metrics = (*metrics) - (*previous);
+        }
+
         if(!spans_pause_interval(_ret.m_beg, _ret.m_end))
         {
             _results.emplace_back(std::move(_ret));
