@@ -44,7 +44,7 @@ option(CLR_BUILD_OCL "Build OCL" OFF)
 option(CLR_HRR_CODEGEN_CHECK "Generate and validate HRR generated sources during CLR builds" OFF)
 option(USE_NEW_HOSTCALL_IMPL
   "Use the new phase/occupancy-based hostcall implementation" OFF)
-option(CLR_BUILD_CODE_COVERAGE "Build with code coverage instrumentations" OFF)
+option(CLR_ENABLE_COVERAGE "Build with code coverage instrumentations" OFF)
 
 # Set default build type
 if(NOT CMAKE_BUILD_TYPE)
@@ -52,7 +52,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 
-if (BUILD_CODE_COVERAGE)
+if (CLR_ENABLE_COVERAGE)
   if (NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     message(FATAL_ERROR "Code coverage only supports Clang. Not ${CMAKE_CXX_COMPILER_ID}")
   endif()

@@ -149,13 +149,22 @@ if(TARGET rdc_client)
         PROPERTIES ENVIRONMENT "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:rdc_client>"
     )
 
+    # The generated gRPC service and messages of the tests below. With a shared gRPC they
+    # come from librdc_client, so that the process has one copy of them: protobuf aborts
+    # when rdc.proto registers twice. With gRPC linked in, librdc_client keeps its copy to
+    # itself (it exports only make_handler()), and each test compiles its own copy against
+    # the gRPC it links.
+    set(RDC_TEST_PROTO_SRCS "")
+    if(RDC_GRPC_LINKED_IN)
+        file(GLOB RDC_TEST_PROTO_SRCS "${PROTOB_OUT_DIR}/*.cc")
+    endif()
+
     # rdc_client_replies_tests: the client against a server whose replies state more
     # entries than they carry, or carry more than the C API holds, and the deadlines of
-    # its calls. It links librdc_client for the generated gRPC service and messages, so
-    # that the process has one copy of them.
+    # its calls. rdc_connect() loads librdc_client.so by name, as for rdc_client_tests.
     rdc_unit_test(
         rdc_client_replies_tests
-        SOURCES ${SRC_DIR}/test_client_replies.cc
+        SOURCES ${SRC_DIR}/test_client_replies.cc ${RDC_TEST_PROTO_SRCS}
         INCLUDES ${PROJECT_SOURCE_DIR}/include ${PROTOB_OUT_DIR}
         LIBS rdc_bootstrap rdc_client gRPC::grpc++ GTest::gtest_main pthread
         RPATH ${RDC_TEST_RPATH_GRPC}
@@ -163,15 +172,17 @@ if(TARGET rdc_client)
 
     # rdc_server_replies_tests: rdcd's gRPC service (rdc_api_service.cc) against
     # link-time fakes of the RDC C API, which replace librdc_bootstrap, so it is
-    # not linked. Links librdc_client for the generated gRPC service and messages,
-    # like rdc_client_replies_tests. The server is built with -fclang-abi-compat=17
-    # under clang 18 and later (server/CMakeLists.txt); so is this test.
+    # not linked. Links librdc_client for make_handler(), and gets the generated gRPC
+    # service and messages as rdc_client_replies_tests does. The server is built with
+    # -fclang-abi-compat=17 under clang 18 and later (server/CMakeLists.txt); so is
+    # this test.
     # common/rdc_fields_supported.cc is compiled in, with the source root on
     # the include path, so that the service links when it checks field IDs.
     rdc_unit_test(
         rdc_server_replies_tests
         SOURCES
             ${SRC_DIR}/test_server_replies.cc
+            ${RDC_TEST_PROTO_SRCS}
             ${PROJECT_SOURCE_DIR}/server/src/rdc_api_service.cc
             ${PROJECT_SOURCE_DIR}/rdc_libs/bootstrap/src/RdcLogger.cc
             ${PROJECT_SOURCE_DIR}/common/rdc_fields_supported.cc
@@ -193,14 +204,22 @@ if(TARGET rdc_client)
     endif()
 
     # rdc_policy_client_tests: policy registration through the client against a
-    # fake rdcd that admits, rejects or never answers a stream. Links like
+    # fake rdcd that admits, rejects or never answers a stream. Builds like
     # rdc_client_replies_tests.
     rdc_unit_test(
         rdc_policy_client_tests
-        SOURCES ${SRC_DIR}/test_policy_client.cc
+        SOURCES ${SRC_DIR}/test_policy_client.cc ${RDC_TEST_PROTO_SRCS}
         INCLUDES ${PROJECT_SOURCE_DIR}/include ${PROTOB_OUT_DIR}
         LIBS rdc_bootstrap rdc_client gRPC::grpc++ GTest::gtest_main pthread
         RPATH ${RDC_TEST_RPATH_GRPC}
+    )
+    # rdc_connect() loads librdc_client.so by name, which can find an installed RDC's
+    # library before this build's. With gRPC linked in, neither test uses a symbol of the
+    # library either, so a linker that drops unused libraries leaves it to rdc_connect().
+    set_tests_properties(
+        rdc_client_replies_tests
+        rdc_policy_client_tests
+        PROPERTIES ENVIRONMENT "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:rdc_client>"
     )
 endif()
 

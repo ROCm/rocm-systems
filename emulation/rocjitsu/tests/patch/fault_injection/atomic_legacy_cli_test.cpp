@@ -56,19 +56,22 @@ protected:
   int run(std::vector<std::string> arguments) const {
     arguments.insert(arguments.begin(), cli_);
     std::vector<char *> pointers;
-    for (std::string &argument : arguments)
+    for (std::string &argument : arguments) {
       pointers.push_back(argument.data());
+    }
     pointers.push_back(nullptr);
     const pid_t child = fork();
     if (child == 0) {
       execv(pointers.front(), pointers.data());
       _exit(127);
     }
-    if (child < 0)
+    if (child < 0) {
       return -1;
+    }
     int status = 0;
-    if (waitpid(child, &status, 0) != child || !WIFEXITED(status))
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) {
       return -1;
+    }
     return WEXITSTATUS(status);
   }
 
