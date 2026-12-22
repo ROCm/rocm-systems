@@ -13,6 +13,7 @@
 //
 #include "api.hpp"
 #include "backends/papi/types.hpp"
+#include "backends/papi/wrapper.hpp"
 #include "backends/rocprofiler_sdk/backend.hpp"
 #include "backends/rocprofiler_sdk/wrapper.hpp"
 #include "common/clocks.hpp"
@@ -70,6 +71,8 @@
 #include "library/thread_data.hpp"
 #include "library/thread_info.hpp"
 #include "library/tracing.hpp"
+#include "services/papi_counter/papi_service.hpp"
+#include "services/papi_counter/service_interface.hpp"
 #include "services/threads/thread_registry.hpp"
 
 #include <timemory/hash/types.hpp>
@@ -125,12 +128,15 @@ setup() ROCPROFSYS_INTERNAL_API;
 
 namespace rocprofsys
 {
-// Never destroyed: the thread registry points at the service for its whole life.
-std::shared_ptr<cpu_hw_counter_service_t>&
+// Never destroyed: the registry holds the service only weakly, and its destructor (PAPI
+// calls and PAPI shutdown) must not run during static destruction, where the order is
+// unspecified and application threads may still run.
+std::shared_ptr<services::papi_counter::service_interface>&
 get_cpu_hw_counter_service()
 {
     static auto* s_service =
-        std::make_unique<std::shared_ptr<cpu_hw_counter_service_t>>().release();
+        std::make_unique<std::shared_ptr<services::papi_counter::service_interface>>()
+            .release();
     return *s_service;
 }
 }  // namespace rocprofsys
@@ -166,16 +172,15 @@ setup_cpu_hw_counters()
                                                       : backends::papi::multiplexing::off;
     try
     {
-        auto service = std::make_shared<cpu_hw_counter_service_t>();
+        auto service = std::make_shared<
+            services::papi_counter::papi_service<backends::papi::wrapper>>();
         service->configure(events, mode);
-        // Stored before subscribe(): the registry points at the service from there on,
-        // even if the call throws.
-        get_cpu_hw_counter_service() = service;
         // register_thread() throws when no event is counted per thread
-        if(!service->events().empty())
+        if(!service->thread_events().empty())
         {
-            services::threads::get_thread_registry().subscribe(*service);
+            services::threads::get_thread_registry().subscribe(service);
         }
+        get_cpu_hw_counter_service() = std::move(service);
     } catch(const std::exception& e)
     {
         LOG_ERROR("CPU HW counters are disabled: {}", e.what());

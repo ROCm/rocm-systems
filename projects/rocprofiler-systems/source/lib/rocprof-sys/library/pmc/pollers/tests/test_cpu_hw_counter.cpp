@@ -6,6 +6,7 @@
 #include "core/collection/tests/fake_sink.hpp"
 #include "library/pmc/pollers/cpu_hw_counter.hpp"
 #include "rocprofiler-systems/categories.h"
+#include "services/papi_counter/service_interface.hpp"
 #include "services/papi_counter/types.hpp"
 
 #include <gmock/gmock.h>
@@ -15,59 +16,64 @@
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace
 {
 using rocprofsys::backends::papi::event_info;
+using rocprofsys::backends::papi::multiplexing;
 using rocprofsys::backends::papi::value_kind;
 using rocprofsys::collection::testing::fake_sink;
 using rocprofsys::services::papi_counter::row_status;
+using rocprofsys::services::papi_counter::service_interface;
 using rocprofsys::services::papi_counter::thread_row;
-using ::testing::DoAll;
 using ::testing::ElementsAre;
-using ::testing::InSequence;
 using ::testing::Return;
 using ::testing::ReturnRef;
-using ::testing::SetArgReferee;
 using ::testing::StrictMock;
 using ::testing::Throw;
 
-struct mock_service
+struct mock_service : service_interface
 {
-    MOCK_METHOD(const std::vector<event_info>&, events, (), (const));
-    MOCK_METHOD(const std::vector<event_info>&, process_events, (), (const));
-    MOCK_METHOD(bool, read, (std::vector<thread_row>&) );
-    MOCK_METHOD(void, start, ());
-    MOCK_METHOD(void, stop, (), (noexcept));
-    MOCK_METHOD(void, pause, (), (noexcept));
-    MOCK_METHOD(void, resume, (), (noexcept));
-    MOCK_METHOD(bool, read_process, (std::vector<long long>&) );
-    MOCK_METHOD(void, release_process_counters, (), (noexcept));
+    MOCK_METHOD(void, configure, (const std::vector<std::string>&, multiplexing),
+                (override));
+    MOCK_METHOD(const std::vector<event_info>&, thread_events, (), (const, override));
+    MOCK_METHOD(const std::vector<event_info>&, process_events, (), (const, override));
+    MOCK_METHOD(std::vector<thread_row>, read_threads, (), (override));
+    MOCK_METHOD(std::vector<long long>, read_process, (), (override));
+    MOCK_METHOD(void, release_process_counters, (), (noexcept, override));
+    MOCK_METHOD(void, abandon, (), (noexcept, override));
 };
 
-constexpr long long     k_received_bytes = 42;
-constexpr long long     k_temperature    = 7;
-constexpr std::uint64_t k_first_tick     = 10;
-constexpr std::uint64_t k_second_tick    = 20;
-constexpr pid_t         k_first_tid      = 100;
-constexpr pid_t         k_second_tid     = 200;
+constexpr std::uint64_t k_tick       = 10;
+constexpr pid_t         k_first_tid  = 100;
+constexpr pid_t         k_second_tid = 200;
 
-/** A source of two process events on a strict mock service and a fake sink. */
+// Totals as a service reports them; a test expects the differences between them
+constexpr long long k_low    = 100;
+constexpr long long k_high   = 130;
+constexpr long long k_higher = 175;
+
+/** A source of a counter and a gauge process event on a strict mock service. */
 struct harness
 {
-    using source_t = rocprofsys::pmc::pollers::cpu_hw_counter<StrictMock<mock_service>>;
-
     void connect()
     {
-        expect_events();
+        EXPECT_CALL(*service, thread_events()).WillOnce(ReturnRef(thread_events));
+        EXPECT_CALL(*service, process_events()).WillOnce(ReturnRef(events));
         ASSERT_TRUE(source.connect(sink));
     }
 
-    void expect_events()
+    /** The values of every written sample. */
+    [[nodiscard]] std::vector<std::vector<double>> written() const
     {
-        EXPECT_CALL(*service, events()).WillOnce(ReturnRef(thread_events));
-        EXPECT_CALL(*service, process_events()).WillOnce(ReturnRef(events));
+        std::vector<std::vector<double>> result;
+        for(const auto& sample : sink.samples())
+        {
+            result.push_back(sample.values);
+        }
+        return result;
     }
 
     std::vector<event_info> thread_events;
@@ -80,9 +86,13 @@ struct harness
                                                         .value = value_kind::gauge } };
     std::shared_ptr<StrictMock<mock_service>> service =
         std::make_shared<StrictMock<mock_service>>();
-    fake_sink sink;
-    source_t  source{ service, rocprofsys::collection::source_options{} };
+    fake_sink                                sink;
+    rocprofsys::pmc::pollers::cpu_hw_counter source{
+        service, rocprofsys::collection::source_options{}
+    };
 };
+
+using values_t = std::vector<long long>;
 
 TEST(cpu_hw_counter_test, connect_registers_one_schema_of_process_events)
 {
@@ -103,44 +113,115 @@ TEST(cpu_hw_counter_test, connect_registers_one_schema_of_process_events)
     EXPECT_EQ(schemas[0].columns[1].unit, "");
 }
 
-TEST(cpu_hw_counter_test, connect_without_process_events_returns_false)
+TEST(cpu_hw_counter_test, connect_without_events_returns_false)
 {
     harness test;
     test.events.clear();
-    test.expect_events();
+    EXPECT_CALL(*test.service, thread_events()).WillOnce(ReturnRef(test.thread_events));
+    EXPECT_CALL(*test.service, process_events()).WillOnce(ReturnRef(test.events));
 
     EXPECT_FALSE(test.source.connect(test.sink));
     EXPECT_TRUE(test.sink.schemas().empty());
 }
 
-TEST(cpu_hw_counter_test, poll_writes_the_counts)
+TEST(cpu_hw_counter_test, process_counter_is_a_delta_and_gauge_is_as_read)
 {
     harness test;
     test.connect();
     EXPECT_CALL(*test.service, read_process)
-        .WillOnce(DoAll(
-            SetArgReferee<0>(std::vector<long long>{ k_received_bytes, k_temperature }),
-            Return(true)))
-        .WillOnce(Return(false));
+        .WillOnce(Return(values_t{ k_low, k_low }))
+        .WillOnce(Return(values_t{ k_high, k_higher }));
 
-    test.source.poll(k_first_tick);
-    test.source.poll(k_second_tick);
+    test.source.poll(k_tick);
+    test.source.poll(k_tick);
 
-    const auto samples = test.sink.samples();
-    ASSERT_EQ(samples.size(), 1U);
-    EXPECT_EQ(samples[0].timestamp, k_first_tick);
-    EXPECT_THAT(samples[0].values, ElementsAre(k_received_bytes, k_temperature));
+    EXPECT_THAT(test.written(), ElementsAre(ElementsAre(k_high - k_low, k_higher)));
 }
 
-TEST(cpu_hw_counter_test, read_failure_disables_the_source)
+TEST(cpu_hw_counter_test, decreasing_total_writes_zero_until_it_passes_the_highest)
+{
+    harness test;
+    test.connect();
+    EXPECT_CALL(*test.service, read_process)
+        .WillOnce(Return(values_t{ k_high, 0 }))
+        .WillOnce(Return(values_t{ k_low, 0 }))
+        .WillOnce(Return(values_t{ k_higher, 0 }));
+
+    test.source.poll(k_tick);
+    test.source.poll(k_tick);
+    test.source.poll(k_tick);
+
+    EXPECT_THAT(test.written(),
+                ElementsAre(ElementsAre(0, 0), ElementsAre(k_higher - k_high, 0)));
+}
+
+TEST(cpu_hw_counter_test, first_read_after_release_is_only_a_baseline)
+{
+    harness test;
+    test.connect();
+    EXPECT_CALL(*test.service, read_process)
+        .WillOnce(Return(values_t{ k_higher, 1 }))
+        .WillOnce(Return(values_t{ k_low, 2 }))
+        .WillOnce(Return(values_t{ k_high, 3 }));
+    EXPECT_CALL(*test.service, release_process_counters());
+
+    test.source.poll(k_tick);
+    test.source.stop();
+    test.source.poll(k_tick);
+    test.source.poll(k_tick);
+
+    EXPECT_THAT(test.written(), ElementsAre(ElementsAre(k_high - k_low, 3)));
+}
+
+TEST(cpu_hw_counter_test, first_poll_after_resume_is_only_a_baseline)
+{
+    harness test;
+    test.connect();
+    EXPECT_CALL(*test.service, read_process)
+        .WillOnce(Return(values_t{ 1, 1 }))
+        .WillOnce(Return(values_t{ k_low, 2 }))
+        .WillOnce(Return(values_t{ k_high, 3 }));
+
+    test.source.poll(k_tick);
+    test.source.pause();
+    test.source.resume();
+    test.source.poll(k_tick);
+    test.source.poll(k_tick);
+
+    EXPECT_THAT(test.written(), ElementsAre(ElementsAre(k_high - k_low, 3)));
+}
+
+TEST(cpu_hw_counter_test, resume_during_a_read_makes_that_poll_and_the_next_baselines)
+{
+    harness test;
+    test.connect();
+    EXPECT_CALL(*test.service, read_process)
+        .WillOnce(Return(values_t{ 1, 0 }))
+        .WillOnce([&test] {
+            test.source.pause();
+            test.source.resume();
+            return values_t{ 2, 0 };
+        })
+        .WillOnce(Return(values_t{ k_low, 0 }))
+        .WillOnce(Return(values_t{ k_high, 0 }));
+
+    for(int i = 0; i < 4; ++i)
+    {
+        test.source.poll(k_tick);
+    }
+
+    EXPECT_THAT(test.written(), ElementsAre(ElementsAre(k_high - k_low, 0)));
+}
+
+TEST(cpu_hw_counter_test, read_failure_disables_the_process_events)
 {
     harness test;
     test.connect();
     EXPECT_CALL(*test.service, read_process)
         .WillOnce(Throw(std::runtime_error{ "PAPI_read failed" }));
 
-    test.source.poll(k_first_tick);
-    test.source.poll(k_second_tick);
+    test.source.poll(k_tick);
+    test.source.poll(k_tick);
 
     EXPECT_TRUE(test.sink.samples().empty());
 }
@@ -148,7 +229,15 @@ TEST(cpu_hw_counter_test, read_failure_disables_the_source)
 /** A connected source of one thread event and no process events. */
 struct thread_harness : harness
 {
+    /** Also runs the first poll, so a test's threads appear after it. */
     void connect_threads()
+    {
+        connect_without_first_poll();
+        EXPECT_CALL(*service, read_threads).WillOnce(Return(std::vector<thread_row>{}));
+        source.poll(k_tick);
+    }
+
+    void connect_without_first_poll()
     {
         events.clear();
         thread_events = { { .name = "PAPI_TOT_INS", .title = "instructions" } };
@@ -156,19 +245,30 @@ struct thread_harness : harness
     }
 };
 
-TEST(cpu_hw_counter_test, each_thread_gets_its_own_tracks)
+[[nodiscard]] thread_row
+row(pid_t tid, std::uint64_t incarnation, long long total,
+    row_status status = row_status::ok)
+{
+    return {
+        .tid = tid, .incarnation = incarnation, .status = status, .values = { total }
+    };
+}
+
+using rows_t = std::vector<thread_row>;
+
+TEST(cpu_hw_counter_test, each_thread_gets_its_own_tracks_and_history)
 {
     thread_harness test;
     test.connect_threads();
     EXPECT_TRUE(test.sink.schemas().empty());
-    EXPECT_CALL(*test.service, read)
-        .WillOnce(DoAll(
-            SetArgReferee<0>(std::vector<thread_row>{
-                { .tid = k_first_tid, .incarnation = 1, .values = { k_received_bytes } },
-                { .tid = k_second_tid, .incarnation = 2, .values = { k_temperature } } }),
-            Return(true)));
+    EXPECT_CALL(*test.service, read_threads)
+        .WillOnce(
+            Return(rows_t{ row(k_first_tid, 1, k_low), row(k_second_tid, 2, k_high) }))
+        .WillOnce(
+            Return(rows_t{ row(k_first_tid, 1, k_high), row(k_second_tid, 2, k_low) }));
 
-    test.source.poll(k_first_tick);
+    test.source.poll(k_tick);
+    test.source.poll(k_tick);
 
     const auto schemas = test.sink.schemas();
     ASSERT_EQ(schemas.size(), 2U);
@@ -179,79 +279,99 @@ TEST(cpu_hw_counter_test, each_thread_gets_its_own_tracks)
     EXPECT_EQ(column.rocpd_track_name, "PAPI_TOT_INS [100]");
     EXPECT_EQ(column.category_id, ROCPROFSYS_CATEGORY_THREAD_HARDWARE_COUNTER);
     EXPECT_EQ(schemas[1].columns.at(0).rocpd_track_name, "PAPI_TOT_INS [200]");
-    const auto samples = test.sink.samples();
-    ASSERT_EQ(samples.size(), 2U);
-    EXPECT_THAT(samples[0].values, ElementsAre(k_received_bytes));
-    EXPECT_THAT(samples[1].values, ElementsAre(k_temperature));
+    // A first delta is measured from zero
+    EXPECT_THAT(test.written(), ElementsAre(ElementsAre(k_low), ElementsAre(k_high),
+                                            ElementsAre(k_high - k_low), ElementsAre(0)));
 }
 
-TEST(cpu_hw_counter_test, reused_tid_gets_new_tracks)
+TEST(cpu_hw_counter_test, first_poll_only_sets_baselines_for_the_threads_it_sees)
+{
+    thread_harness test;
+    test.connect_without_first_poll();
+    EXPECT_CALL(*test.service, read_threads)
+        .WillOnce(Return(rows_t{ row(k_first_tid, 1, k_low) }))
+        .WillOnce(Return(
+            rows_t{ row(k_first_tid, 1, k_high), row(k_second_tid, 2, k_higher) }));
+
+    test.source.poll(k_tick);
+    EXPECT_TRUE(test.sink.samples().empty());
+    test.source.poll(k_tick);
+
+    EXPECT_THAT(test.written(),
+                ElementsAre(ElementsAre(k_high - k_low), ElementsAre(k_higher)));
+}
+
+TEST(cpu_hw_counter_test, reused_tid_gets_new_tracks_and_history)
 {
     thread_harness test;
     test.connect_threads();
-    EXPECT_CALL(*test.service, read)
-        .WillOnce(DoAll(SetArgReferee<0>(std::vector<thread_row>{
-                            { .tid = k_first_tid, .incarnation = 1 } }),
-                        Return(true)))
-        .WillOnce(DoAll(SetArgReferee<0>(std::vector<thread_row>{
-                            { .tid = k_first_tid, .incarnation = 2 } }),
-                        Return(true)));
+    EXPECT_CALL(*test.service, read_threads)
+        .WillOnce(Return(rows_t{ row(k_first_tid, 1, k_high) }))
+        .WillOnce(Return(rows_t{ row(k_first_tid, 2, k_low) }));
 
-    test.source.poll(k_first_tick);
-    test.source.poll(k_second_tick);
+    test.source.poll(k_tick);
+    test.source.poll(k_tick);
 
     const auto schemas = test.sink.schemas();
     ASSERT_EQ(schemas.size(), 2U);
     EXPECT_EQ(schemas[1].columns.at(0).rocpd_track_name, "PAPI_TOT_INS [100 #2]");
-    EXPECT_EQ(test.sink.samples_of(1).size(), 1U);
+    EXPECT_THAT(test.written(), ElementsAre(ElementsAre(k_high), ElementsAre(k_low)));
 }
 
-TEST(cpu_hw_counter_test, rows_that_are_not_ok_write_nothing)
+TEST(cpu_hw_counter_test, rows_that_are_not_ok_write_nothing_and_keep_the_history)
 {
     thread_harness test;
     test.connect_threads();
-    EXPECT_CALL(*test.service, read)
-        .WillOnce(DoAll(SetArgReferee<0>(std::vector<thread_row>{
-                            { .tid         = k_first_tid,
-                              .incarnation = 1,
-                              .status      = row_status::read_failed },
-                            { .tid         = k_second_tid,
-                              .incarnation = 2,
-                              .status      = row_status::not_counted } }),
-                        Return(true)))
-        .WillOnce(Return(false));
+    EXPECT_CALL(*test.service, read_threads)
+        .WillOnce(Return(rows_t{ row(k_first_tid, 1, k_low),
+                                 row(k_second_tid, 2, 0, row_status::not_counted) }))
+        .WillOnce(Return(rows_t{ row(k_first_tid, 1, 0, row_status::read_failed) }))
+        .WillOnce(Return(rows_t{ row(k_first_tid, 1, k_high) }));
 
-    test.source.poll(k_first_tick);
-    test.source.poll(k_second_tick);
+    test.source.poll(k_tick);
+    test.source.poll(k_tick);
+    test.source.poll(k_tick);
 
-    EXPECT_TRUE(test.sink.schemas().empty());
-    EXPECT_TRUE(test.sink.samples().empty());
+    EXPECT_EQ(test.sink.schemas().size(), 1U);
+    EXPECT_THAT(test.written(),
+                ElementsAre(ElementsAre(k_low), ElementsAre(k_high - k_low)));
+}
+
+TEST(cpu_hw_counter_test, after_resume_new_and_failed_threads_only_set_baselines)
+{
+    thread_harness test;
+    test.connect_threads();
+    EXPECT_CALL(*test.service, read_threads)
+        .WillOnce(Return(rows_t{ row(k_first_tid, 1, 1) }))
+        .WillOnce(Return(rows_t{ row(k_first_tid, 1, 0, row_status::read_failed),
+                                 row(k_second_tid, 2, k_low) }))
+        .WillOnce(
+            Return(rows_t{ row(k_first_tid, 1, k_low), row(k_second_tid, 2, k_high) }))
+        .WillOnce(Return(
+            rows_t{ row(k_first_tid, 1, k_high), row(k_second_tid, 2, k_higher) }));
+
+    test.source.poll(k_tick);
+    test.source.pause();
+    test.source.resume();
+    test.source.poll(k_tick);
+    test.source.poll(k_tick);
+    test.source.poll(k_tick);
+
+    EXPECT_THAT(test.written(),
+                ElementsAre(ElementsAre(1), ElementsAre(k_high - k_low),
+                            ElementsAre(k_high - k_low), ElementsAre(k_higher - k_high)));
 }
 
 TEST(cpu_hw_counter_test, thread_read_failure_disables_thread_polling)
 {
     thread_harness test;
     test.connect_threads();
-    EXPECT_CALL(*test.service, read)
+    EXPECT_CALL(*test.service, read_threads)
         .WillOnce(Throw(std::runtime_error{ "PAPI_read failed" }));
 
-    test.source.poll(k_first_tick);
-    test.source.poll(k_second_tick);
+    test.source.poll(k_tick);
+    test.source.poll(k_tick);
 
     EXPECT_TRUE(test.sink.samples().empty());
-}
-
-TEST(cpu_hw_counter_test, pause_resume_and_stop_are_forwarded)
-{
-    harness          test;
-    const InSequence sequence;
-    EXPECT_CALL(*test.service, pause());
-    EXPECT_CALL(*test.service, resume());
-    EXPECT_CALL(*test.service, stop());
-    EXPECT_CALL(*test.service, release_process_counters());
-
-    test.source.pause();
-    test.source.resume();
-    test.source.stop();
 }
 }  // namespace
