@@ -6,8 +6,12 @@ export SRC=${SRC:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)}
 export M2N_PY=$SRC/projects/rccl/bindings/nccl_m2n
 export PATH=/opt/openmpi/bin:/opt/venv/bin:$PATH
 export LD_LIBRARY_PATH=/opt/openmpi/lib:$S/_rocm_sdk_core/lib:$S/_rocm_sdk_core/lib/rocm_sysdeps/lib:$S/_rocm_sdk_core/lib/llvm/lib:/opt/hipdev
-# Workaround, see README "Why the extra environment": rocm/sitecustomize.py (test-only, not in the wheel)
-# and LD_PRELOAD keep one librccl per process, the one libnccl_m2n (bundled in the wheel) links.
+# Workaround, see README "Why the extra environment": rocm/sitecustomize.py (test-only, not in the
+# wheel) and LD_PRELOAD keep one librccl per process, the one libnccl_m2n (bundled in the wheel)
+# links. LD_PRELOAD alone is not enough: TheRock torch preloads its own librccl by absolute path,
+# which glibc maps as a second copy, and the load check then refuses both.
+# A wheel built against the ROCm SDK needs none of this: its generated nccl/_extensions/_rocm_init.py
+# preloads the SDK's librccl, which is the same file torch loads.
 export PYTHONPATH=$M2N_PY/rocm
 export NCCL_M2N_RCCL_LIBRARY=$WORK/rccl-install/lib/librccl.so.1
 export NCCL_GIN_ENABLE=1 NCCL_GIN_TYPE=2 NCCL_CUMEM_ENABLE=1 NCCL_DMABUF_ENABLE=1 HSA_NO_SCRATCH_RECLAIM=1
