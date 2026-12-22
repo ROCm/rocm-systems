@@ -89,6 +89,7 @@ class RdcPolicyImpl {
   void rdc_policy_check_condition();
   bool stopped_within(std::chrono::milliseconds period);
   bool latch(const ResetKey& key);
+  bool over_limit(const ResetKey& key, int64_t value) const;
   void rearm_reset(rdc_gpu_group_t group_id, rdc_policy_condition_type_t type);
   void forget_group(rdc_gpu_group_t group_id);
 };

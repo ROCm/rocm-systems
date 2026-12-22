@@ -277,6 +277,21 @@ bool RdcPolicyImpl::latch(const ResetKey& key) {
   return false;
 }
 
+// Whether a read of `value` meets the condition of the group's policy as it is now. The caller
+// holds policy_mutex_.
+bool RdcPolicyImpl::over_limit(const ResetKey& key, int64_t value) const {
+  const auto it = settings_.find(std::get<0>(key));
+  if (it == settings_.end()) {
+    return false;
+  }
+  for (const auto& policy : it->second) {
+    if (policy.condition.type == std::get<2>(key)) {
+      return value > policy.condition.value;
+    }
+  }
+  return false;
+}
+
 // Lets a GPU_RESET policy reset the group's GPUs again for the condition type. The
 // caller holds policy_mutex_.
 void RdcPolicyImpl::rearm_reset(rdc_gpu_group_t group_id, rdc_policy_condition_type_t type) {
@@ -391,9 +406,13 @@ void RdcPolicyImpl::rdc_policy_check_condition() {
         }
         const auto key = std::make_tuple(group_id, gpu_index, policy.condition.type);
         if (value.value.l_int <= policy.condition.value) {
-          // The condition is no longer met: the next violation may reset the GPU again.
+          // The condition is no longer met: the next violation may reset the GPU again. Judged by
+          // the policy as it is now: one replaced during this check, and ended by its reset, stays
+          // ended while the GPU meets its condition.
           std::lock_guard<std::mutex> guard(policy_mutex_);
-          reset_.erase(key);
+          if (!over_limit(key, value.value.l_int)) {
+            reset_.erase(key);
+          }
           continue;
         }
         // Reset a GPU once per violation, not at every check while the condition is met.

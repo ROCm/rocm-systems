@@ -697,6 +697,36 @@ TEST_F(Policy, APolicySetDuringACheckIsEndedByTheResetOfThatCheck) {
   EXPECT_EQ(total_resets(), 1);
 }
 
+// A reset policy replaced during a check, with a limit that its GPU is over, stays ended by that
+// check's reset: the check's copy of the old policy, whose limit the GPU is under, does not end
+// it. The GPU is reset once.
+TEST_F(Policy, APolicyReplacedDuringACheckStaysEndedByTheResetOfThatCheck) {
+  rdc_policy_t high = thermal(RDC_POLICY_ACTION_GPU_RESET);
+  high.condition.value = kHot + 10000;
+  ASSERT_EQ(policy_->rdc_policy_set(kAll, high), RDC_ST_OK);
+  ASSERT_EQ(policy_->rdc_policy_set(kGpu0, thermal(RDC_POLICY_ACTION_GPU_RESET)), RDC_ST_OK);
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    // A check reads GPU 0 for kGpu0, then GPUs 0 to 3 for kAll. At kGpu0's read, GPU 0 turns hot
+    // and kAll's policy gets the lower limit.
+    // The fetcher calls a copy of the hook: the GPU read last is kept outside it.
+    g_on_read = [this, last = std::make_shared<uint32_t>(kGpus)](uint32_t gpu) {
+      const bool first = gpu == 0 && *last == kGpus - 1;
+      *last = gpu;
+      if (!first) return false;
+      set_temp(0, kHot);
+      EXPECT_EQ(policy_->rdc_policy_set(kAll, thermal(RDC_POLICY_ACTION_GPU_RESET)), RDC_ST_OK);
+      return true;
+    };
+  }
+  wait_checks(0, 20);
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ASSERT_FALSE(g_on_read) << "no policy was replaced during a check";
+  }
+  EXPECT_EQ(total_resets(), 1);
+}
+
 // A group destroyed during a check, as while the reset of one of its GPUs blocks: its other GPUs
 // are not reset.
 TEST_F(Policy, ADestroyedGroupIsNotResetAfterOneOfItsGpus) {
