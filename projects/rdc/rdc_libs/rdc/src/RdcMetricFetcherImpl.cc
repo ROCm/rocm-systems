@@ -65,6 +65,12 @@ thread_local Pass* t_pass = nullptr;
 void RdcMetricFetcherImpl::begin_pass() {
   Pass* old = t_pass;
   t_pass = nullptr;
+  if (old != nullptr && old->fetcher != this) {
+    // The fetchers of two embedded RDC handles can share a thread.
+    RDC_LOG(RDC_DEBUG,
+            "Replacing another fetcher's pass on this thread: that fetcher reads each GPU's "
+            "violation status once per throttle health field until its next begin_pass().");
+  }
   delete old;
   t_pass = new Pass{this, {}};
 }

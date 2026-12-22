@@ -174,6 +174,11 @@ DANGEROUS_BASE_FUNCTIONS = {
         "FieldStatus_AFailedViolationStatusIsReadOncePerPass_Test::TestBody",
         "FieldStatus_APassIsNotSharedWithOtherThreads_Test::TestBody",
         "FieldStatus_APassBelongsToTheFetcherThatBeganIt_Test::TestBody",
+        "FieldStatus_APassReplacesAnotherFetchersPass_Test::TestBody",
+        # This test checks a debug line in a new process (EXPECT_EXIT); its helper sets RDC_LOG and
+        # ends that process with _exit().
+        "FieldStatus_APassThatReplacesAnotherFetchersPassIsLogged_Test::TestBody",
+        "check_line_of_a_pass_that_replaces_another_fetchers",
     },
     "fetcher": set(),
 }

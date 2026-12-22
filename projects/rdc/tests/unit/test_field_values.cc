@@ -1875,6 +1875,70 @@ TEST(FieldStatus, APassBelongsToTheFetcherThatBeganIt) {
   unlink(log.c_str());
 }
 
+// When a second fetcher begins a pass on a thread in the first fetcher's pass, it replaces that
+// pass: the first fetcher then reads the violation status once for each throttle health field.
+TEST(FieldStatus, APassReplacesAnotherFetchersPass) {
+  const std::string log = log_path("violation_two_passes");
+  unlink(log.c_str());
+  with_logged_fake(log, {{"RDC_FAKE_GPUS", "2"}}, [&log](RdcMetricFetcherImpl& fetcher) {
+    RdcMetricFetcherImpl other;
+    rdc_field_value value = {};
+    fetcher.begin_pass();
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_POWER_THROTTLE_TIME, &value), RDC_ST_OK);
+    other.begin_pass();
+    EXPECT_EQ(other.fetch_smi_field(0, RDC_HEALTH_POWER_THROTTLE_TIME, &value), RDC_ST_OK);
+    EXPECT_EQ(other.fetch_smi_field(0, RDC_HEALTH_THERMAL_THROTTLE_TIME, &value), RDC_ST_OK);
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_POWER_THROTTLE_TIME, &value), RDC_ST_OK);
+    EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_THERMAL_THROTTLE_TIME, &value), RDC_ST_OK);
+    other.end_pass();
+    fetcher.end_pass();
+    // One read for the first fetcher's field, one for the second fetcher's two fields, then one
+    // for each of the first fetcher's two fields.
+    EXPECT_EQ(calls(log, "amdsmi_get_violation_status"), 4);
+  });
+  unlink(log.c_str());
+}
+
+// Runs in the new process of the death test below: the logger reads RDC_LOG once per process, when
+// the process first reaches RDC_LOG, which this test process may already have done. A death test's
+// process reports no failed EXPECT, so this one writes what it saw to stderr.
+void check_line_of_a_pass_that_replaces_another_fetchers() {
+  setenv("RDC_LOG", "DEBUG", 1);
+  const std::string line = "Replacing another fetcher's pass on this thread";
+  std::string same;
+  std::string another;
+  {
+    RdcMetricFetcherImpl fetcher;
+    RdcMetricFetcherImpl other;
+    ::testing::internal::CaptureStdout();
+    fetcher.begin_pass();
+    fetcher.begin_pass();
+    same = ::testing::internal::GetCapturedStdout();
+    ::testing::internal::CaptureStdout();
+    other.begin_pass();
+    another = ::testing::internal::GetCapturedStdout();
+    other.end_pass();
+    fetcher.end_pass();
+  }
+  const bool ok = same.find(line) == std::string::npos &&
+                  another.find(" DEBUG RdcMetricFetcherImpl.cc(") != std::string::npos &&
+                  another.find(line) != std::string::npos;
+  if (!ok) {
+    fprintf(stderr,
+            "a second pass of one fetcher wrote '%s'; a pass of another fetcher wrote '%s'\n",
+            same.c_str(), another.c_str());
+  }
+  _exit(ok ? 0 : 1);
+}
+
+// At debug level, a pass that replaces another fetcher's pass is logged, and one that replaces a
+// pass of the same fetcher is not.
+TEST(FieldStatus, APassThatReplacesAnotherFetchersPassIsLogged) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  EXPECT_EXIT(check_line_of_a_pass_that_replaces_another_fetchers(), ::testing::ExitedWithCode(0),
+              "");
+}
+
 // A pass belongs to the thread that began it: another thread, such as a health check's, reads
 // the violation status itself.
 TEST(FieldStatus, APassIsNotSharedWithOtherThreads) {
