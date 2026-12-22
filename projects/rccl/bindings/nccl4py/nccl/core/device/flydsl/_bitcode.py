@@ -439,20 +439,29 @@ def _gin_names(mask: int) -> str:
 
 
 def check_gin_backend(comm_or_type, bc: Path | str | None = None, *,
-                      railed: bool = False) -> int:
-    """Assert the communicator's GIN backend is compiled into the bitcode.
+                      requirements=None) -> int:
+    """Assert the device communicator's GIN backend is compiled into the bitcode.
 
-    ``comm_or_type`` is a :class:`nccl.core.Communicator` (its ``gin_type``,
-    or ``railed_gin_type`` with ``railed=True``) or a GIN type value.  Call it
-    on the host before launching a kernel that uses GIN: the device code
-    gives no error for a missing backend, it is undefined behavior.  Returns
-    the GIN type checked; ``NONE`` (0, no GIN) always passes.
+    The kernel dispatches on the backend of the device communicator, which
+    ``create_dev_comm`` picks as RCCL's ``ncclGinDevCommSetup`` does:
+    ``requirements.gin_type`` (the :class:`nccl.core.NCCLDevCommRequirements`
+    passed to ``create_dev_comm``) when it names one, else the communicator's
+    default backend.  ``comm_or_type`` is a :class:`nccl.core.Communicator`,
+    whose default is its ``railed_gin_type`` (``gin_type`` reads ``NONE``
+    unless GIN reaches every rank), or a GIN type value taken as the default.
+
+    A request for ``NONE`` falls through to another active backend only when
+    the default cannot serve it; set ``requirements.gin_type`` to pin it.
+    Call this on the host before launching a kernel that uses GIN: the device
+    code gives no error for a missing backend, it is undefined behavior.
+    Returns the GIN type checked; ``NONE`` (0, no GIN) always passes.
     """
-    if hasattr(comm_or_type, "gin_type"):
-        gin = comm_or_type.railed_gin_type if railed else comm_or_type.gin_type
-    else:
-        gin = comm_or_type
-    gin = int(gin)
+    gin = int(getattr(requirements, "gin_type", None) or 0)
+    if gin == 0:
+        if hasattr(comm_or_type, "railed_gin_type"):
+            gin = int(comm_or_type.railed_gin_type)
+        else:
+            gin = int(comm_or_type)
     if gin == 0:
         return gin
     bc = Path(bc) if bc is not None else find_bitcode()
@@ -461,9 +470,10 @@ def check_gin_backend(comm_or_type, bc: Path | str | None = None, *,
         name = GIN_BACKEND_NAMES.get(gin, str(gin))
         hint = (" Rebuild RCCL with -DENABLE_ROCSHMEM_GIN=ON so the bitcode "
                 "carries the SDMA backend." if gin == 7 else
-                " Select a compiled backend with NCCL_GIN_TYPE.")
+                " Request a compiled backend with NCCLDevCommRequirements.gin_type "
+                "or NCCL_GIN_TYPE.")
         raise RcclBitcodeError(
-            f"the communicator's GIN backend {name} ({gin}) is not compiled "
+            f"the device communicator's GIN backend {name} ({gin}) is not compiled "
             f"into {bc} (compiled: {_gin_names(mask)}).{hint}"
         )
     return gin
