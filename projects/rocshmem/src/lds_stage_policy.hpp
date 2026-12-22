@@ -49,7 +49,33 @@ __device__ __forceinline__ uint32_t resolve_tile_bytes(size_t cap_bytes) {
 
 #if defined(ROCSHMEM_LDS_STAGE_BACKEND_TDM)
 
-// Thread 0 drives TDM; the rest covers what TDM doesn't.
+// Smallest tile worth splitting a WG copy for; per-op TDM overhead dominates
+// below this.
+constexpr size_t WgMinTileBytes = 8192;
+
+__device__ __forceinline__ int num_waves_in_block() {
+  // Round up: a partial trailing wavefront is still a wave.
+  return max((get_flat_block_size() + WF_SIZE - 1) / WF_SIZE, 1);
+}
+
+// This wave's slot when the registered buffer is split into num_slots fixed
+// slots, so slots stay disjoint without runtime coordination. Returns the
+// slot's tile size, or 0 if the slot can't hold a double-buffered tile.
+__device__ __forceinline__ uint32_t wave_lds_slot(size_t num_slots, void** slot) {
+  const lds_stage::LdsRegistration reg = lds_stage::get_lds();
+  constexpr uint32_t element_bytes     = 1u << lds_stage::FlatCopyElementLog2;
+  // Round down to a whole element -- reg.ptr is only 8-byte aligned.
+  size_t slot_bytes = reg.bytes / num_slots;
+  slot_bytes -= slot_bytes % element_bytes;
+  if (reg.ptr == nullptr || slot_bytes < 16)
+    return 0;
+  *slot = static_cast<uint8_t*>(reg.ptr) +
+          static_cast<size_t>(get_flat_block_id() / WF_SIZE) * slot_bytes;
+  return resolve_tile_bytes(slot_bytes);
+}
+
+// Up to one TDM driver (lane 0) per wave, each on its share of the tiles
+// through its own slot; the remaining lanes cover what TDM doesn't.
 template <MemcpyKind Kind = MemcpyKind::Put>
 [[maybe_unused]] __device__ __forceinline__ void memcpy_wg_lds_stage(void* dst, void* src,
                                                                      size_t size) {
@@ -70,30 +96,35 @@ template <MemcpyKind Kind = MemcpyKind::Put>
     memcpy_wg<Kind, 4>(dst, src, size);
     return;
   }
-  const lds_stage::LdsRegistration reg = lds_stage::get_lds();
-  // Below 16 bytes there's no room for a double-buffered tile.
-  if (reg.ptr != nullptr && reg.bytes >= 16) {
-    const uint32_t tile_bytes = resolve_tile_bytes(reg.bytes);
-    if (tile_bytes > 0) {
-      if (is_thread_zero_in_block()) {
-        lds_stage::tdm::copy_pipelined_deep<LoadPolicy, StorePolicy>(dst, src, size, reg.ptr,
-                                                                     tile_bytes);
-      }
-      const size_t covered = lds_stage::covered_bytes(size, tile_bytes);
-      if (covered < size) {
-        // Concurrent with thread 0's TDM copy; Unroll=4 trims reg pressure.
-        memcpy_wg<Kind, 4>(static_cast<char*>(dst) + covered, static_cast<char*>(src) + covered,
-                           size - covered);
-      }
-      return;
+  // Depends only on the buffer and block, so each wave's slot is fixed.
+  const size_t drivers = max<size_t>(
+      1, min<size_t>(num_waves_in_block(), lds_stage::get_lds().bytes / (2 * WgMinTileBytes)));
+  void* wave_lds            = nullptr;
+  const uint32_t tile_bytes = wave_lds_slot(drivers, &wave_lds);
+  if (tile_bytes > 0) {
+    // Whole tiles, split evenly across drivers (a sub-tile copy is one tile).
+    const size_t covered = lds_stage::covered_bytes(size, tile_bytes);
+    const size_t tiles   = (covered + tile_bytes - 1) / tile_bytes;
+    const size_t wave_id = get_flat_block_id() / WF_SIZE;
+    const size_t begin   = min(covered, tiles * wave_id / drivers * tile_bytes);
+    const size_t end     = min(covered, tiles * (wave_id + 1) / drivers * tile_bytes);
+    if (begin < end && is_thread_zero_in_wave()) {
+      lds_stage::tdm::copy_pipelined_deep<LoadPolicy, StorePolicy>(
+          static_cast<char*>(dst) + begin, static_cast<char*>(src) + begin, end - begin, wave_lds,
+          tile_bytes);
     }
+    if (covered < size) {
+      // Concurrent with the waves' TDM copies; Unroll=4 trims reg pressure.
+      memcpy_wg<Kind, 4>(static_cast<char*>(dst) + covered, static_cast<char*>(src) + covered,
+                         size - covered);
+    }
+    return;
   }
   memcpy_wg<Kind>(dst, src, size);
 }
 
 // Wave counterpart: lane 0 drives TDM (Put shallow, Get deep -- tuned
-// asymmetry). Buffer splits one fixed slot per possible wave, so slots
-// stay disjoint without runtime coordination.
+// asymmetry).
 template <MemcpyKind Kind = MemcpyKind::Put>
 [[maybe_unused]] __device__ __forceinline__ void memcpy_wave_lds_stage(void* dst, void* src,
                                                                        size_t size) {
@@ -114,35 +145,24 @@ template <MemcpyKind Kind = MemcpyKind::Put>
     memcpy_wave<Kind>(dst, src, size);
     return;
   }
-  const lds_stage::LdsRegistration reg = lds_stage::get_lds();
-  // Round up: a partial trailing wavefront still needs its own slot.
-  const int num_waves              = max((get_flat_block_size() + WF_SIZE - 1) / WF_SIZE, 1);
-  constexpr uint32_t element_bytes = 1u << lds_stage::FlatCopyElementLog2;
-  // Round down to a whole element -- reg.ptr is only 8-byte aligned.
-  size_t slot_bytes = reg.bytes / static_cast<size_t>(num_waves);
-  slot_bytes -= slot_bytes % element_bytes;
-  // Below 16 bytes there's no room for a double-buffered tile in this slot.
-  if (reg.ptr != nullptr && slot_bytes >= 16) {
-    const uint32_t tile_bytes = resolve_tile_bytes(slot_bytes);
-    if (tile_bytes > 0) {
-      const int wave_id = get_flat_block_id() / WF_SIZE;
-      void* wave_lds = static_cast<uint8_t*>(reg.ptr) + static_cast<size_t>(wave_id) * slot_bytes;
-      if (is_thread_zero_in_wave()) {
-        if constexpr (is_put(Kind)) {
-          lds_stage::tdm::copy_pipelined_shallow<LoadPolicy, StorePolicy>(
-              dst, src, size, wave_lds, tile_bytes, /*double_buffered=*/true);
-        } else {
-          lds_stage::tdm::copy_pipelined_deep<LoadPolicy, StorePolicy>(dst, src, size, wave_lds,
-                                                                       tile_bytes);
-        }
+  void* wave_lds            = nullptr;
+  const uint32_t tile_bytes = wave_lds_slot(num_waves_in_block(), &wave_lds);
+  if (tile_bytes > 0) {
+    if (is_thread_zero_in_wave()) {
+      if constexpr (is_put(Kind)) {
+        lds_stage::tdm::copy_pipelined_shallow<LoadPolicy, StorePolicy>(
+            dst, src, size, wave_lds, tile_bytes, /*double_buffered=*/true);
+      } else {
+        lds_stage::tdm::copy_pipelined_deep<LoadPolicy, StorePolicy>(dst, src, size, wave_lds,
+                                                                     tile_bytes);
       }
-      const size_t covered = lds_stage::covered_bytes(size, tile_bytes);
-      if (covered < size) {
-        memcpy_wave<Kind>(static_cast<char*>(dst) + covered, static_cast<char*>(src) + covered,
-                          size - covered);
-      }
-      return;
     }
+    const size_t covered = lds_stage::covered_bytes(size, tile_bytes);
+    if (covered < size) {
+      memcpy_wave<Kind>(static_cast<char*>(dst) + covered, static_cast<char*>(src) + covered,
+                        size - covered);
+    }
+    return;
   }
   memcpy_wave<Kind>(dst, src, size);
 }
