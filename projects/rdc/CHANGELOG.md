@@ -78,6 +78,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - **The `max_keep_samples` and `max_keep_age` limits of `rdc_field_watch()` apply to each new sample and each read.**
   - RDC applied them about once a second, so a field read ten times a second kept up to 15 samples for a limit of 5, and `rdc_field_get_value_since()` returned samples up to a second older than `max_keep_age`.
 
+- **`rdc_device_topology_get()` with a partition instance index, such as `g0.0`, reports the GPU's own entry as unknown**, as it does with a GPU index.
+  - It reported a link from the GPU to itself, with weight 0, 0 hops and peer-to-peer access.
+
 - **`rdc_start_embedded()` and `rdc_stop_embedded()` can be called from several threads at the same time.**
   - A program whose threads each started and stopped their own embedded handle crashed, often within a few hundred calls.
 
