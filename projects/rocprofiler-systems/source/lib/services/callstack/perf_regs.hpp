@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -10,7 +13,7 @@
 
 #include <asm/perf_regs.h>
 
-namespace cpu_snap::sampling::unwind
+namespace rocprofsys::services::callstack
 {
 
 // NOLINTBEGIN(readability-identifier-naming): project-wide k_* constant naming.
@@ -49,4 +52,4 @@ static_assert(k_perf_slot_rbp == 6, "kernel perf register ABI changed");
 static_assert(k_perf_slot_rip == 8, "kernel perf register ABI changed");
 static_assert(k_perf_dwarf_n_regs_x86_64 == 18, "kernel perf register ABI changed");
 
-}  // namespace cpu_snap::sampling::unwind
+}  // namespace rocprofsys::services::callstack

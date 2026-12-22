@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -29,18 +32,17 @@
  * @note x86_64 only.
  */
 
+#include "services/callstack/machine_snapshot.hpp"
+#include "services/callstack/perf_regs.hpp"
+
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <memory>
+#include <optional>
 #include <span>
 
-#include "cpu_snap/sampling/unwind/machine_snapshot.hpp"
-#include "cpu_snap/sampling/unwind/perf_regs.hpp"
-
-namespace cpu_snap::sampling::unwind
+namespace rocprofsys::services::callstack
 {
-
 
 /**
  * @brief One sampled snapshot: register values + slab of stack memory.
@@ -149,12 +151,13 @@ public:
      * @param out  Destination buffer.
      * @return Number of frames written. Zero on any failure.
      */
-    [[nodiscard]] std::size_t unwind(const machine_snapshot& snap,
+    [[nodiscard]] std::size_t unwind(const machine_snapshot&  snap,
                                      std::span<std::uint64_t> out) noexcept
     {
         const dwarf_snapshot legacy{ snap.regs, snap.stack_addr,
-                                    reinterpret_cast<const std::uint8_t*>(snap.stack.data()),
-                                    static_cast<std::uint64_t>(snap.stack.size()) };
+                                     reinterpret_cast<const std::uint8_t*>(
+                                         snap.stack.data()),
+                                     static_cast<std::uint64_t>(snap.stack.size()) };
         return unwind(legacy, out.data(), static_cast<std::uint32_t>(out.size()));
     }
 
@@ -165,4 +168,4 @@ private:
 
 static_assert(Unwinder<dwarf_unwinder>);
 
-}  // namespace cpu_snap::sampling::unwind
+}  // namespace rocprofsys::services::callstack

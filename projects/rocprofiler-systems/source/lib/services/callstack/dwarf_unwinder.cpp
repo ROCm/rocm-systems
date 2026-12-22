@@ -1,11 +1,12 @@
-// dwarf_unwinder.cpp
-//
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 // libdwfl-based DWARF stack unwinder; see header for the contract.
 // The class body lives in `impl` here so that the public header does not
 // pull <elfutils/libdw.h>, <elfutils/libdwfl.h>, or <sys/uio.h> into
-// every sampling/sampler.hpp consumer.
+// every sampler.hpp consumer.
 
-#include "cpu_snap/sampling/unwind/dwarf_unwinder.hpp"
+#include "services/callstack/dwarf_unwinder.hpp"
 
 #include <algorithm>
 #include <array>
@@ -22,7 +23,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
-namespace cpu_snap::sampling::unwind
+namespace rocprofsys::services::callstack
 {
 
 namespace
@@ -41,25 +42,25 @@ struct reg_pair
     std::uint32_t slot;
 };
 
-inline constexpr std::array<reg_pair, k_dwarf_n_regs_x86_64> k_reg_map = {{
-    {0, perf_slot_of(PERF_REG_X86_AX)},
-    {1, perf_slot_of(PERF_REG_X86_DX)},
-    {2, perf_slot_of(PERF_REG_X86_CX)},
-    {3, perf_slot_of(PERF_REG_X86_BX)},
-    {4, perf_slot_of(PERF_REG_X86_SI)},
-    {5, perf_slot_of(PERF_REG_X86_DI)},
-    {6, perf_slot_of(PERF_REG_X86_BP)},
-    {7, perf_slot_of(PERF_REG_X86_SP)},
-    {8, perf_slot_of(PERF_REG_X86_R8)},
-    {9, perf_slot_of(PERF_REG_X86_R9)},
-    {10, perf_slot_of(PERF_REG_X86_R10)},
-    {11, perf_slot_of(PERF_REG_X86_R11)},
-    {12, perf_slot_of(PERF_REG_X86_R12)},
-    {13, perf_slot_of(PERF_REG_X86_R13)},
-    {14, perf_slot_of(PERF_REG_X86_R14)},
-    {15, perf_slot_of(PERF_REG_X86_R15)},
-    {16, perf_slot_of(PERF_REG_X86_IP)},
-}};
+inline constexpr std::array<reg_pair, k_dwarf_n_regs_x86_64> k_reg_map = { {
+    { 0, perf_slot_of(PERF_REG_X86_AX) },
+    { 1, perf_slot_of(PERF_REG_X86_DX) },
+    { 2, perf_slot_of(PERF_REG_X86_CX) },
+    { 3, perf_slot_of(PERF_REG_X86_BX) },
+    { 4, perf_slot_of(PERF_REG_X86_SI) },
+    { 5, perf_slot_of(PERF_REG_X86_DI) },
+    { 6, perf_slot_of(PERF_REG_X86_BP) },
+    { 7, perf_slot_of(PERF_REG_X86_SP) },
+    { 8, perf_slot_of(PERF_REG_X86_R8) },
+    { 9, perf_slot_of(PERF_REG_X86_R9) },
+    { 10, perf_slot_of(PERF_REG_X86_R10) },
+    { 11, perf_slot_of(PERF_REG_X86_R11) },
+    { 12, perf_slot_of(PERF_REG_X86_R12) },
+    { 13, perf_slot_of(PERF_REG_X86_R13) },
+    { 14, perf_slot_of(PERF_REG_X86_R14) },
+    { 15, perf_slot_of(PERF_REG_X86_R15) },
+    { 16, perf_slot_of(PERF_REG_X86_IP) },
+} };
 
 // NOLINTEND(readability-identifier-naming)
 }  // namespace detail
@@ -90,7 +91,7 @@ public:
     std::uint32_t unwind(const dwarf_snapshot& snap, std::uint64_t* out,
                          std::uint32_t max_frames) noexcept
     {
-        m_ts.used_live_read = false;
+        m_ts.used_live_read   = false;
         const std::uint32_t n = unwind_frames(snap, out, max_frames);
         if(m_ts.used_live_read)
         {
@@ -133,7 +134,8 @@ private:
         const std::uint32_t walked = walk(snap, out, max_frames);
         if(max_frames > 1 && !has_cfi(snap.regs[k_perf_slot_rip]))
         {
-            if(const std::uint32_t n = unwind_from_return(snap, out, max_frames, true); n > 1)
+            if(const std::uint32_t n = unwind_from_return(snap, out, max_frames, true);
+               n > 1)
             {
                 return n;
             }
@@ -176,10 +178,10 @@ private:
         std::copy_n(snap.regs, caller_regs.size(), caller_regs.begin());
         caller_regs[k_perf_slot_rip] = return_addr - 1;
         caller_regs[k_perf_slot_rsp] = rsp + k_word;
-        const dwarf_snapshot caller_snap{ caller_regs.data(), snap.stack_addr, snap.stack_data,
-                                          snap.stack_size };
+        const dwarf_snapshot caller_snap{ caller_regs.data(), snap.stack_addr,
+                                          snap.stack_data, snap.stack_size };
 
-        out[0] = snap.regs[k_perf_slot_rip];
+        out[0]                = snap.regs[k_perf_slot_rip];
         const std::uint32_t n = walk(caller_snap, out + 1, max_frames - 1);
         if(n == 0)
         {
@@ -188,7 +190,8 @@ private:
         return n + 1;
     }
 
-    /** True when the eh_frame or DWARF CFI of the module holding @p pc has a row for it. */
+    /** True when the eh_frame or DWARF CFI of the module holding @p pc has a row for it.
+     */
     bool has_cfi(std::uint64_t pc) const noexcept
     {
         Dwfl_Module* const module = dwfl_addrmodule(m_dwfl, pc);
@@ -220,27 +223,34 @@ private:
     /** True when the bytes before `return_addr` end a call instruction. */
     static bool follows_call(std::uint64_t return_addr) noexcept
     {
-        constexpr std::uint8_t k_call_rel32    = 0xE8;
-        constexpr std::uint8_t k_group5        = 0xFF;
-        constexpr std::uint8_t k_modrm_rip_rel = 0x15;
+        constexpr std::uint8_t k_call_rel32     = 0xE8;
+        constexpr std::uint8_t k_group5         = 0xFF;
+        constexpr std::uint8_t k_modrm_rip_rel  = 0x15;
         constexpr std::uint8_t k_modrm_reg_mask = 0xF8;
         constexpr std::uint8_t k_modrm_call_reg = 0xD0;
 
         std::array<std::uint8_t, 6> code{};
-        const struct iovec          local{ code.data(), code.size() };
+        const struct iovec local
+        {
+            code.data(), code.size()
+        };
         // NOLINTBEGIN(performance-no-int-to-ptr)
-        const struct iovec remote{ reinterpret_cast<void*>(
-                                       static_cast<std::uintptr_t>(return_addr - code.size())),
-                                   code.size() };
+        const struct iovec remote
+        {
+            reinterpret_cast<void*>(static_cast<std::uintptr_t>(return_addr -
+                                                                code.size())),
+                code.size()
+        };
         // NOLINTEND(performance-no-int-to-ptr)
         if(::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0) !=
            static_cast<ssize_t>(code.size()))
         {
             return false;
         }
-        const bool rel32     = code[1] == k_call_rel32;
-        const bool rip_rel   = code[0] == k_group5 && code[1] == k_modrm_rip_rel;
-        const bool reg_call  = code[4] == k_group5 && (code[5] & k_modrm_reg_mask) == k_modrm_call_reg;
+        const bool rel32   = code[1] == k_call_rel32;
+        const bool rip_rel = code[0] == k_group5 && code[1] == k_modrm_rip_rel;
+        const bool reg_call =
+            code[4] == k_group5 && (code[5] & k_modrm_reg_mask) == k_modrm_call_reg;
         return rel32 || rip_rel || reg_call;
     }
 
@@ -253,10 +263,15 @@ private:
         constexpr std::uint8_t k_prefix_bnd   = 0xF2;
 
         std::array<std::uint8_t, 2> code{};
-        const struct iovec          local{ code.data(), code.size() };
+        const struct iovec local
+        {
+            code.data(), code.size()
+        };
         // NOLINTBEGIN(performance-no-int-to-ptr)
-        const struct iovec remote{ reinterpret_cast<void*>(static_cast<std::uintptr_t>(pc)),
-                                   code.size() };
+        const struct iovec remote
+        {
+            reinterpret_cast<void*>(static_cast<std::uintptr_t>(pc)), code.size()
+        };
         // NOLINTEND(performance-no-int-to-ptr)
         if(::process_vm_readv(::getpid(), &local, 1, &remote, 1, 0) !=
            static_cast<ssize_t>(code.size()))
@@ -311,8 +326,9 @@ private:
     {
         if(!m_attached)
         {
-            m_attached = dwfl_attach_state(m_dwfl, /*elf=*/nullptr, /*pid=*/k_synthetic_tid,
-                                           &k_thread_callbacks, &m_ts);
+            m_attached =
+                dwfl_attach_state(m_dwfl, /*elf=*/nullptr, /*pid=*/k_synthetic_tid,
+                                  &k_thread_callbacks, &m_ts);
         }
         return m_attached;
     }
@@ -349,7 +365,8 @@ private:
         // 0 means the walk reached the bottom of the stack; anything else is an
         // abort, a libdw error or a frame without CFI, for instance in a library
         // loaded after the module list was reported.
-        const int status = dwfl_getthread_frames(m_dwfl, k_synthetic_tid, &frame_cb, &m_ts);
+        const int status =
+            dwfl_getthread_frames(m_dwfl, k_synthetic_tid, &frame_cb, &m_ts);
         if(status != 0 && m_ts.n < m_ts.cap && refresh_modules() && attach())
         {
             m_ts.n        = 0;
@@ -368,11 +385,11 @@ private:
 
     struct thread_state
     {
-        const dwarf_snapshot* snap     = nullptr;
-        std::uint64_t*        out      = nullptr;
-        std::uint32_t         cap      = 0;
-        std::uint32_t         n        = 0;
-        bool                  iterated = false;
+        const dwarf_snapshot* snap           = nullptr;
+        std::uint64_t*        out            = nullptr;
+        std::uint32_t         cap            = 0;
+        std::uint32_t         n              = 0;
+        bool                  iterated       = false;
         bool                  used_live_read = false;
     };
 
@@ -486,7 +503,8 @@ private:
         auto*                 ts = static_cast<thread_state*>(dwfl_arg);
         const dwarf_snapshot* sn = ts->snap;
 
-        if(const auto offset = snapshot_word_offset(*sn, static_cast<std::uint64_t>(addr)))
+        if(const auto offset =
+               snapshot_word_offset(*sn, static_cast<std::uint64_t>(addr)))
         {
             std::memcpy(result, sn->stack_data + *offset, sizeof(Dwarf_Word));
             return true;
@@ -498,14 +516,17 @@ private:
         // .eh_frame / .rodata lookups in any loaded binary succeed.
         // process_vm_readv returns EFAULT instead of faulting on a stale or
         // unmapped address, so a corrupt snapshot cannot crash the worker.
-        Dwarf_Word         buf{};
-        const struct iovec local{ &buf, sizeof(Dwarf_Word) };
+        Dwarf_Word buf{};
+        const struct iovec local
+        {
+            &buf, sizeof(Dwarf_Word)
+        };
         // process_vm_readv ABI requires the remote address as void*; the
         // int-to-ptr cast is unavoidable here.
         // NOLINTBEGIN(performance-no-int-to-ptr)
-        const struct iovec remote{
-            reinterpret_cast<void*>(static_cast<std::uintptr_t>(addr)),
-            sizeof(Dwarf_Word)
+        const struct iovec remote
+        {
+            reinterpret_cast<void*>(static_cast<std::uintptr_t>(addr)), sizeof(Dwarf_Word)
         };
         // NOLINTEND(performance-no-int-to-ptr)
         const ssize_t bytes_read =
@@ -568,7 +589,8 @@ dwarf_unwinder::dwarf_unwinder() noexcept
     try
     {
         m_impl = std::make_unique<impl>();
-    } catch(...)  // out of memory only; a null impl makes unwind() return 0 (noexcept ctor contract)
+    } catch(...)  // out of memory only; a null impl makes unwind() return 0 (noexcept
+                  // ctor contract)
     {
         m_impl.reset();
     }
@@ -593,4 +615,4 @@ dwarf_unwinder::live_stack_read_samples() const noexcept
     return m_impl == nullptr ? 0 : m_impl->live_stack_read_samples();
 }
 
-}  // namespace cpu_snap::sampling::unwind
+}  // namespace rocprofsys::services::callstack

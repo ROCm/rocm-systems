@@ -32,6 +32,7 @@
 
 #include "common/spin_mutex.hpp"
 #include "services/callstack/display_name.hpp"
+#include "services/callstack/dwarf_unwinder.hpp"
 #include "services/callstack/signal_capture.hpp"
 #include "services/threads/thread_subscriber_interface.hpp"
 #include "services/threads/types.hpp"
@@ -48,7 +49,6 @@
 
 #include <cpu_snap/core/types.hpp>
 #include <cpu_snap/sampling/streaming_pipeline.hpp>
-#include <cpu_snap/sampling/unwind/dwarf_unwinder.hpp>
 
 namespace rocprofsys::services::callstack
 {
@@ -346,7 +346,7 @@ private:
     void worker_loop() noexcept;
 
     config                                                            m_cfg;
-    ::cpu_snap::sampling::unwind::dwarf_unwinder                      m_unwinder{};
+    dwarf_unwinder                                                    m_unwinder{};
     signal_capture                                                    m_capture;
     std::optional<::cpu_snap::sampling::internal::streaming_pipeline> m_streaming;
     ::cpu_snap::sampling::internal::streaming_pipeline::stats m_final_stream_stats{};

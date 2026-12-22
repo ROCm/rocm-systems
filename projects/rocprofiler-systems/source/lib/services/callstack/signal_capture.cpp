@@ -30,6 +30,7 @@
 
 #include "services/callstack/signal_capture.hpp"
 #include "common/clocks.hpp"
+#include "services/callstack/perf_regs.hpp"
 #include "services/callstack/ring_table.hpp"
 #include "services/callstack/snapshot_ring.hpp"
 
@@ -59,7 +60,6 @@
 
 #include <cpu_snap/core/frame_limits.hpp>
 #include <cpu_snap/sampling/streaming_pipeline.hpp>
-#include <cpu_snap/sampling/unwind/perf_regs.hpp>
 
 namespace rocprofsys::services::callstack
 {
@@ -68,7 +68,6 @@ namespace
 {
 
 namespace internal = ::cpu_snap::sampling::internal;
-namespace unwind   = ::cpu_snap::sampling::unwind;
 
 constexpr int           k_signal_rt_offset = 4;  // capture signal SIGRTMIN + 4
 constexpr std::uint32_t k_callchain_depth  = ::cpu_snap::core::k_default_callchain_depth;
@@ -106,7 +105,7 @@ std::atomic<pid_t> g_own_pid{ 0 };
 // regs_and_stack unwinder (dwarf_unwinder) consumes
 // (output slot i <- gregs[k_greg_order[i]]). RSP lands at output slot 7, RIP
 // at slot 8.
-constexpr std::array<int, unwind::k_perf_dwarf_n_regs_x86_64> k_greg_order = {
+constexpr std::array<int, k_perf_dwarf_n_regs_x86_64> k_greg_order = {
     REG_RAX, REG_RBX, REG_RCX, REG_RDX, REG_RSI, REG_RDI, REG_RBP, REG_RSP, REG_RIP,
     REG_EFL, REG_R8,  REG_R9,  REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15,
 };
@@ -117,8 +116,8 @@ constexpr std::size_t k_rsp_slot = 7;
 // Pack glibc ucontext gregs into the output-slot order above. Plain memory
 // reads of a fixed table -- async-signal-safe.
 void
-pack_regs(const ucontext_t*                                              uc,
-          std::array<std::uint64_t, unwind::k_perf_dwarf_n_regs_x86_64>& out) noexcept
+pack_regs(const ucontext_t*                                      uc,
+          std::array<std::uint64_t, k_perf_dwarf_n_regs_x86_64>& out) noexcept
 {
     const auto& gregs = uc->uc_mcontext.gregs;
     for(std::size_t i = 0; i < k_greg_order.size(); ++i)
@@ -533,19 +532,19 @@ signal_capture::wake() noexcept
 
 void
 signal_capture::drain_into(internal::streaming_pipeline& pipeline,
-                           unwind::dwarf_unwinder&       unwinder)
+                           dwarf_unwinder&               unwinder)
 {
     for(auto& [tid, st] : m_timers)
     {
         snapshot_ring& ring = *st.ring;
         for(const snapshot* snap = ring.pop(); snap != nullptr; snap = ring.pop())
         {
-            const std::uint64_t leaf = snap->regs[unwind::k_perf_slot_rip];
+            const std::uint64_t leaf = snap->regs[k_perf_slot_rip];
 
             // The regs are already packed in PERF_REG_X86_* slot order (RSP at slot 7,
             // RIP at slot 8), and stack_base_addr is the interrupted RSP that the stack
             // copy starts at -- so no repacking is needed.
-            const unwind::machine_snapshot ms{
+            const machine_snapshot ms{
                 .ready_frames = {},
                 .regs         = snap->regs.data(),
                 .stack_addr   = snap->stack_base_addr,

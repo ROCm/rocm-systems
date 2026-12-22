@@ -1,11 +1,12 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
  * @file machine_snapshot.hpp
  * @brief Shared shape every alternative of the closed `unwinder` variant
  *        consumes, plus the concept that verifies it at compile time.
- *
- * Header-only. C++20.
  */
 
 #include <algorithm>
@@ -14,7 +15,7 @@
 #include <cstdint>
 #include <span>
 
-namespace cpu_snap::sampling::unwind
+namespace rocprofsys::services::callstack
 {
 
 /**
@@ -63,9 +64,10 @@ struct machine_snapshot
  * inlinable call - never virtual, never std::function.
  */
 template <typename U>
-concept Unwinder = requires(U& u, const machine_snapshot& snap, std::span<std::uint64_t> out) {
-    { u.unwind(snap, out) } -> std::convertible_to<std::size_t>;
-    { U::required_capture() } -> std::convertible_to<capture_kind>;
-};
+concept Unwinder =
+    requires(U& u, const machine_snapshot& snap, std::span<std::uint64_t> out) {
+        { u.unwind(snap, out) } -> std::convertible_to<std::size_t>;
+        { U::required_capture() } -> std::convertible_to<capture_kind>;
+    };
 
-}  // namespace cpu_snap::sampling::unwind
+}  // namespace rocprofsys::services::callstack

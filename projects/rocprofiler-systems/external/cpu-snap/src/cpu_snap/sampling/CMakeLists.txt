@@ -7,8 +7,7 @@ endif()
 
 add_library(sampling STATIC
     dl_module_watcher.cpp
-    streaming_pipeline.cpp
-    unwind/dwarf_unwinder.cpp)
+    streaming_pipeline.cpp)
 add_library(cpu_snap::sampling ALIAS sampling)
 
 target_include_directories(sampling PUBLIC
@@ -20,8 +19,7 @@ target_link_libraries(sampling PUBLIC
     LibDw::LibDw)
 
 target_compile_features(sampling PUBLIC cxx_std_20)
-# dwarf_unwinder.cpp uses process_vm_readv, gated behind _GNU_SOURCE. PRIVATE
-# because the public headers do not need the macro for their declarations.
+# dl_module_watcher.cpp uses dl_iterate_phdr, gated behind _GNU_SOURCE.
 target_compile_definitions(sampling PRIVATE _GNU_SOURCE)
 target_compile_options(sampling PRIVATE
     -Wall -Wextra -Wpedantic -fno-omit-frame-pointer)

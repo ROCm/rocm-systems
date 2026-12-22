@@ -21,6 +21,8 @@
  * x86_64.
  */
 
+#include "services/callstack/perf_regs.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -29,8 +31,6 @@
 #include <cstdint>
 #include <memory>
 #include <vector>
-
-#include <cpu_snap/sampling/unwind/perf_regs.hpp>
 
 namespace rocprofsys::services::callstack
 {
@@ -54,8 +54,7 @@ struct snapshot
     /** Number of valid bytes in @ref stack. */
     std::uint32_t stack_size = 0;
     /** Saved GPRs packed in PERF_REG_X86_* slot order (RIP at slot 8, RSP at slot 7). */
-    std::array<std::uint64_t, ::cpu_snap::sampling::unwind::k_perf_dwarf_n_regs_x86_64>
-        regs{};
+    std::array<std::uint64_t, k_perf_dwarf_n_regs_x86_64> regs{};
     /**
      * Bounded copy of the user stack starting at @ref stack_base_addr.
      *

@@ -10,11 +10,15 @@ add_library(
 target_sources(
     rocprofiler-systems-callstack-service
     PRIVATE
+        ${CMAKE_CURRENT_LIST_DIR}/dwarf_unwinder.cpp
         ${CMAKE_CURRENT_LIST_DIR}/reader.cpp
         ${CMAKE_CURRENT_LIST_DIR}/sampler.cpp
         ${CMAKE_CURRENT_LIST_DIR}/signal_capture.cpp
     PUBLIC
         ${CMAKE_CURRENT_LIST_DIR}/display_name.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/dwarf_unwinder.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/machine_snapshot.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/perf_regs.hpp
         ${CMAKE_CURRENT_LIST_DIR}/reader.hpp
         ${CMAKE_CURRENT_LIST_DIR}/ring_table.hpp
         ${CMAKE_CURRENT_LIST_DIR}/sampler.hpp
@@ -34,6 +38,7 @@ target_link_libraries(
         cpu_snap::core
         cpu_snap::sampling
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-common-library>
+        $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-elfutils>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-threads-service>
     PRIVATE
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-logger>
