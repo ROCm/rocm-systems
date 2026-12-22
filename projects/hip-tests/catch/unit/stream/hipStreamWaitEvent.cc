@@ -172,6 +172,20 @@ HIP_TEST_CASE(Unit_hipStreamWaitEvent_CaptureIsolation) {
     REQUIRE(graph == nullptr);
   }
 
+  SECTION("Event shared between processes, default flags") {
+    hipEvent_t ipcEvent{nullptr};
+    hipIpcEventHandle_t handle{};
+    HIP_CHECK(hipEventCreateWithFlags(&ipcEvent, hipEventDisableTiming | hipEventInterprocess));
+    HIP_CHECK(hipIpcGetEventHandle(&handle, ipcEvent));
+    HIP_CHECK(hipStreamBeginCapture(captureStream, hipStreamCaptureModeGlobal));
+    HIP_CHECK_ERROR(hipStreamWaitEvent(captureStream, ipcEvent, hipEventWaitDefault),
+                    hipErrorStreamCaptureIsolation);
+    HIP_CHECK_ERROR(hipStreamEndCapture(captureStream, &graph), hipErrorStreamCaptureInvalidated);
+    HIP_CHECK(hipEventDestroy(ipcEvent));
+  }
+
+  // Consume the expected errors so they don't leak into a later case
+  (void)hipGetLastError();
   HIP_CHECK(hipStreamSynchronize(otherStream));
   HIP_CHECK(hipEventDestroy(event));
   HIP_CHECK(hipStreamDestroy(captureStream));

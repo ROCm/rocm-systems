@@ -3498,6 +3498,12 @@ hipError_t hipStreamSynchronize(hipStream_t stream);
  * hipEventRecord() on the same event does not modify or extend a wait already enqueued:
  * the pending wait still completes when the work of the earlier record completes.
  *
+ * A capturing @p stream cannot wait with #hipEventWaitDefault on an event recorded outside the
+ * capture, or on an event shared between processes: the call returns
+ * #hipErrorStreamCaptureIsolation and invalidates the capture. Use #hipEventWaitExternal, except
+ * for an event opened with hipIpcOpenEventHandle(): its dependency is not added to the graph, so
+ * wait on it outside the capture.
+ *
  * @p event may have been recorded on a different device than @p stream. The synchronization
  * is enforced on the GPU without blocking the host.
  *

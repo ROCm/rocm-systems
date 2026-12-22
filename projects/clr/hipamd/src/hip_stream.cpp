@@ -654,7 +654,9 @@ hipError_t hipStreamWaitEvent_common(hipStream_t stream, hipEvent_t event, unsig
 
   // A capturing stream cannot depend on work recorded outside its capture: the dependency
   // would be silently dropped from the graph. hipEventWaitExternal is the supported way.
-  if (waitStream != nullptr && e->event() != nullptr) {
+  // The lock is held through the wait, so a concurrent record cannot follow the check.
+  std::scoped_lock eventLock(e->lock());
+  if (waitStream != nullptr && e->HasDependency()) {
     if (waitStream->GetCaptureStatus() == hipStreamCaptureStatusInvalidated) {
       return hipErrorStreamCaptureInvalidated;
     }

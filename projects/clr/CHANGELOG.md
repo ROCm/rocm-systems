@@ -7,6 +7,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 ### Breaking changes
 
 * `hipMemsetD2D16`, `hipMemsetD2D32` and their asynchronous variants now interpret width as an element count, including in existing binaries. Divide byte widths by 2 or 4 before upgrading. Passing a byte width can overwrite neighboring data within the pitch or return `hipErrorInvalidValue` if the row exceeds the pitch. Pitch remains in bytes. Multi-row fills require an aligned destination and pitch. Stream capture preserves the typed pattern.
+* `hipStreamWaitEvent` on a capturing stream now returns `hipErrorStreamCaptureIsolation` and invalidates the capture for `hipEventWaitDefault` waits on an event recorded outside the capture, or shared between processes. Previously the call succeeded and the dependency was missing from the graph. Pass `hipEventWaitExternal` instead, except for events opened with `hipIpcOpenEventHandle`: wait on those outside the capture.
 * HIP record and replay (HRR) archives use format v19 to distinguish typed fill widths. Record older archives again before replay.
 
 ### Changed

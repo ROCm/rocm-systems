@@ -147,6 +147,8 @@ class Event {
   const int deviceId() const { return device_id_; }
   void setDeviceId(int id) { device_id_ = id; }
   amd::Event* event() { return event_; }
+  //! Whether a stream wait on this event may have work to wait for
+  virtual bool HasDependency() const { return event_ != nullptr; }
 
   /// Get capture stream where event is recorded
   hipStream_t GetCaptureStream() const { return captureStream_; }
@@ -242,6 +244,8 @@ class IPCEventEmulated : public Event {
   hipError_t OpenHandle(ihipIpcEventHandle_t* handle) override;
   hipError_t synchronize() override;
   hipError_t query() override;
+  //! A peer process can record a shared event, which leaves event_ null here
+  bool HasDependency() const override { return ipc_evt_.ipc_shmem_ != nullptr; }
 
   hipError_t streamWait(hip::Stream* stream, uint flags) override;
 
@@ -274,6 +278,8 @@ class IPCEvent : public Event {
   hipError_t OpenHandle(ihipIpcEventHandle_t* handle) override;
   hipError_t synchronize() override;
   hipError_t query() override;
+  //! A peer process can record a shared event, which leaves event_ null here
+  bool HasDependency() const override { return ipc_signal_ != nullptr; }
   hipError_t streamWait(hip::Stream* stream, uint flags) override;
   hipError_t recordCommand(amd::Command*& command, amd::HostQueue* queue, uint32_t flags = 0,
                            bool batch_flush = true) override;
