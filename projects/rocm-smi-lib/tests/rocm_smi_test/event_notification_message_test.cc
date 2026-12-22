@@ -279,6 +279,22 @@ TEST(RsmiEventNotificationMessage, UnmapFromGpu) {
                     "  node: 0xaadd  unmap_trigger: 2"));
 }
 
+// KFD_EVENT_FMT_PROCESS: the pid in hex, then the task name, which may contain
+// spaces.
+TEST(RsmiEventNotificationMessage, ProcessStartAndEnd) {
+  if (AnyEventStreamOpen()) {
+    GTEST_SKIP() << "another device has event notification enabled";
+  }
+  char payload[kPayloadSize];
+  snprintf(payload, sizeof(payload), "%x %s\n", kPid, "hold");
+  EXPECT_EQ(MessageFor(RSMI_EVT_NOTIF_EVENT_PROCESS_START, payload), "PID: 85668  task: hold");
+  EXPECT_EQ(MessageFor(RSMI_EVT_NOTIF_EVENT_PROCESS_END, payload), "PID: 85668  task: hold");
+  snprintf(payload, sizeof(payload), "%x %s\n", kPid, "Web Content");
+  EXPECT_EQ(MessageFor(RSMI_EVT_NOTIF_EVENT_PROCESS_END, payload), "PID: 85668  task: Web Content");
+  // A record without a task name.
+  EXPECT_EQ(MessageFor(RSMI_EVT_NOTIF_EVENT_PROCESS_START, "14ea4\n"), "PID:UNKNOWN  task:UNKNOWN");
+}
+
 // A record that ends after the timestamp gives 0 for the fields it lacks, not
 // the values of the complete record before it.
 TEST(RsmiEventNotificationMessage, IncompleteRecord) {

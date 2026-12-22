@@ -5936,6 +5936,21 @@ rsmi_status_t rsmi_event_notification_get(int timeout_ms, uint32_t* num_elem,
             strncpy(reinterpret_cast<char*>(&data_item->message), final_message.str().c_str(),
                     MAX_EVENT_NOTIFICATION_MSG_SIZE - 1);
           } break;
+          case RSMI_EVT_NOTIF_EVENT_PROCESS_START:
+          case RSMI_EVT_NOTIF_EVENT_PROCESS_END: {
+            uint32_t pid = 0;
+            char task[MAX_EVENT_NOTIFICATION_MSG_SIZE] = {0};
+            static_assert(MAX_EVENT_NOTIFICATION_MSG_SIZE == 96, "sscanf width below is 95");
+            // The pid is in hex; the task name may contain spaces.
+            std::stringstream final_message;
+            if (sscanf(message, "%x %95[^\n]", &pid, task) == 2) {
+              final_message << "PID: " << pid << "  task: " << task;
+            } else {
+              final_message << "PID:UNKNOWN  task:UNKNOWN";
+            }
+            strncpy(reinterpret_cast<char*>(&data_item->message), final_message.str().c_str(),
+                    MAX_EVENT_NOTIFICATION_MSG_SIZE - 1);
+          } break;
           default:
             strncpy(reinterpret_cast<char*>(&data_item->message), "Unknown event received",
                     MAX_EVENT_NOTIFICATION_MSG_SIZE - 1);
