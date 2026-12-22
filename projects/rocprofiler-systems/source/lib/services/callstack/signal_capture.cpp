@@ -50,7 +50,6 @@
 #include <vector>
 
 #include <poll.h>
-#include <pthread.h>
 #include <signal.h>
 #include <sys/eventfd.h>
 #include <sys/syscall.h>
@@ -327,32 +326,11 @@ thread_has_exited(pid_t tid) noexcept
     return ::syscall(SYS_tgkill, ::getpid(), tid, 0) == -1 && errno == ESRCH;
 }
 
-// Bumped in every forked child. A signal_capture built before the fork is stale in the
-// child: its timers, rings and eventfd registration describe the parent.
-// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
-std::atomic<unsigned> g_fork_epoch{ 0 };
-
 // Single-active guard: the process-wide handler routes into the rings of one
 // signal_capture at a time (via the global ring table). Concurrent ones would
 // alias the table.
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 std::atomic<bool> g_capture_active{ false };
-
-// Runs in the single-threaded forked child. POSIX timers are not inherited and
-// no handler can be in flight, so the child starts again from an empty registry.
-void
-reset_after_fork() noexcept
-{
-    g_ring_table.clear();
-    g_wake_fd.store(-1, std::memory_order_relaxed);
-    g_capture_active.store(false, std::memory_order_relaxed);
-    g_fork_epoch.fetch_add(1, std::memory_order_relaxed);
-}
-
-// Registered at load time so it runs before the sampler's own atfork handler,
-// which calls close_all() on the (by then stale) signal_capture.
-[[maybe_unused]] const int g_atfork_registered =
-    ::pthread_atfork(nullptr, nullptr, &reset_after_fork);
 
 }  // namespace
 
@@ -387,18 +365,14 @@ signal_capture::signal_capture(std::uint32_t freq_hz)
                 : "signal_capture: sigaction");
     }
 
-    m_fork_epoch = g_fork_epoch.load(std::memory_order_relaxed);
     g_wake_fd.store(m_wake_fd, std::memory_order_release);
 }
 
 signal_capture::~signal_capture()
 {
     close_all();
-    if(!stale())
-    {
-        release_signal(capture_signal());
-        g_wake_fd.store(-1, std::memory_order_release);
-    }
+    release_signal(capture_signal());
+    g_wake_fd.store(-1, std::memory_order_release);
     // A handler that never left a retired slot may still touch its ring and the
     // wake fd: leak both rather than risk a use-after-free or a write to a
     // recycled descriptor.
@@ -412,16 +386,7 @@ signal_capture::~signal_capture()
         ::close(m_wake_fd);
         m_wake_fd = -1;
     }
-    if(!stale())
-    {
-        g_capture_active.store(false, std::memory_order_release);
-    }
-}
-
-bool
-signal_capture::stale() const noexcept
-{
-    return m_fork_epoch != g_fork_epoch.load(std::memory_order_relaxed);
+    g_capture_active.store(false, std::memory_order_release);
 }
 
 void
@@ -640,12 +605,6 @@ signal_capture::enable_all() noexcept
 void
 signal_capture::close_all() noexcept
 {
-    if(stale())
-    {
-        m_timers.clear();
-        m_retired.clear();
-        return;
-    }
     for(auto& [tid, st] : m_timers)
     {
         (void) ::timer_delete(st.timer);
@@ -671,6 +630,17 @@ signal_capture::close_all() noexcept
 
     // Ready for a later attach_tid (the sampler restarts after stop()).
     m_armed = true;
+}
+
+void
+signal_capture::on_child_fork() noexcept
+{
+    // The child has one thread and none of the parent's POSIX timers, so no handler is
+    // inside a ring. timer_delete() must not run: an id here can only be a timer that
+    // the application created in the child.
+    g_ring_table.clear();
+    m_timers.clear();
+    m_retired.clear();
 }
 
 }  // namespace rocprofsys::services::callstack

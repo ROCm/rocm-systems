@@ -131,8 +131,6 @@ postfork_child()
     logger_t::reset_after_fork();
     services::threads::get_thread_registry().reset_after_fork(
         backends::posix::backend::current_tid());
-    // The signal backend's own atfork(child) handler, registered when the library
-    // loaded, has run by now; the sampler's cleanup relies on that order.
     cpu_snap::postfork_child();
 
     if(!is_child_process())

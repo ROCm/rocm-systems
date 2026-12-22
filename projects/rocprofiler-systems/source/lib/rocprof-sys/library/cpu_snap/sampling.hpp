@@ -40,8 +40,7 @@ void
 post_process();
 
 /// Drops the sampler state that a forked child inherits: the parent's worker thread,
-/// timers and rings. Call in the child after fork(), after the signal backend's own
-/// pthread_atfork(child) handler; no-op without a sampler.
+/// timers and rings. Call in the child after fork(); no-op without a sampler.
 void
 postfork_child() noexcept;
 }  // namespace rocprofsys::cpu_snap

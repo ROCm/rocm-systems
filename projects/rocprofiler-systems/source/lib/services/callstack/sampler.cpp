@@ -80,7 +80,7 @@ sampler::on_child_fork() noexcept
     // Worker thread does not exist in the child (fork copies only
     // the calling thread). Detach to avoid std::terminate at dtor.
     if(m_worker.joinable()) m_worker.detach();
-    m_capture.close_all();
+    m_capture.on_child_fork();
     if(m_streaming) m_streaming->abandon();
     m_streaming.reset();
     // The worker may have held the mutex at fork time; it can never unlock it here.

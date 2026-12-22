@@ -150,12 +150,16 @@ public:
      * Waits for handlers still inside a retired ring before freeing it. The
      * object stays usable afterwards: a later attach_tid arms again and the
      * handler resumes waking wait().
-     *
-     * In a forked child the object only holds the parent's state: close_all()
-     * just drops it, and the process-wide registry is reset so a new one can be
-     * constructed there.
      */
     void close_all() noexcept;
+
+    /**
+     * @brief Drop the parent's timers and rings in a forked child.
+     *
+     * Deletes no timer: a child does not inherit them. Safe to call only in the child
+     * of a fork().
+     */
+    void on_child_fork() noexcept;
 
     /**
      * @brief Whether @p tid is currently attached.
@@ -182,9 +186,8 @@ private:
     };
 
     std::uint32_t                           m_freq_hz;
-    int                                     m_wake_fd    = -1;
-    unsigned                                m_fork_epoch = 0;
-    bool                                    m_armed      = true;
+    int                                     m_wake_fd = -1;
+    bool                                    m_armed   = true;
     std::unordered_map<pid_t, thread_state> m_timers;
 
     // Reused per-drain scratch for unwind() output; avoids a per-sample
@@ -197,10 +200,6 @@ private:
         std::unique_ptr<::cpu_snap::sampling::triggers::signal::snapshot_ring> ring;
         std::size_t                                                            slot;
     };
-
-    /** Whether a fork happened since construction; the object then only holds the
-     * parent's state. */
-    [[nodiscard]] bool stale() const noexcept;
 
     /** Unpublish @p tid's ring from the handler table and park it for reclaiming. */
     void retire_ring(

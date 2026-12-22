@@ -113,12 +113,10 @@ public:
     /**
      * @brief Tear down child-side state after fork().
      *
-     * The host calls it in the forked child, after signal_capture's own
-     * pthread_atfork(child) handler, whether the recorder runs or not.
+     * The host calls it in the forked child, whether the recorder runs or not.
      *
-     * @note Closes inherited fds, unmaps inherited rings, detaches the
-     *       (gone) worker thread handle. Safe to call only from the
-     *       child of a fork().
+     * @note Drops the inherited timers and rings and detaches the (gone) worker
+     *       thread handle. Safe to call only from the child of a fork().
      */
     void on_child_fork() noexcept;
 
