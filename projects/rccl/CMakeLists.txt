@@ -744,7 +744,6 @@ else()
   endif()
 endif()
 if (RCCL_OFFLOAD_JOBS_FLAG)
-  set(HAVE_PARALLEL_JOBS ON)
   message(STATUS "Parallel jobs enabled (${RCCL_OFFLOAD_JOBS_FLAG})")
 endif()
 

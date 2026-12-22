@@ -1543,7 +1543,7 @@ if(HIP_MEM_LOCATION_TYPE_HOST)
 endif()
 
 ## Set RCCL compile options
-if (HAVE_PARALLEL_JOBS)
+if (RCCL_OFFLOAD_JOBS_FLAG)
   target_compile_options(rccl PRIVATE ${RCCL_OFFLOAD_JOBS_FLAG}=12)
 endif()
 
@@ -1922,7 +1922,7 @@ else()
 endif()
 
 ## Reserve 16GB for each linker job. Limit max number of linker jobs to 16
-if (HAVE_PARALLEL_JOBS)
+if (RCCL_OFFLOAD_JOBS_FLAG)
   math(EXPR num_linker_jobs "(${memory_in_gb} + ${RCCL_MEMORY_PER_LINK_JOB} - 1) / ${RCCL_MEMORY_PER_LINK_JOB}")
   if (${num_linker_jobs} GREATER_EQUAL "16")
     set(num_linker_jobs "16")
