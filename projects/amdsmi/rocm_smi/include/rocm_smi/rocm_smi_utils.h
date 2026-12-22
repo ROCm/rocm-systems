@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <iomanip>
 #include <iosfwd>
 #include <iostream>
@@ -712,6 +713,20 @@ UniqueDir OpenDirAt(int dir_fd, const char* name);
 void sleep_interruptible(uint32_t seconds);
 // Sleep for the given timespec duration, retrying on EINTR.
 void sleep_interruptible(const struct timespec& duration);
+
+// The MHz of level `level` (0: the minimum, 1: the maximum) of a clock in the lines of
+// pp_od_clk_voltage, read from the clock's section: "OD_SCLK:", "OD_MCLK:" or "OD_FCLK:", or
+// "GFXCLK:", "MCLK:" or "FCLK:" on some GPUs, as "<level>: <MHz>Mhz". False if the section does
+// not have that level.
+bool od_clock_level_mhz(const std::vector<std::string>& lines, rsmi_clk_type_t type, uint32_t level,
+                        uint64_t* mhz);
+
+// Writes `stage` to pp_od_clk_voltage through `write`, then commits it ("c"). The driver keeps
+// what was staged when the commit fails, and every later commit then fails on it: after either
+// write fails, this writes each line of `undo` (the levels as they were) and returns the status
+// of the write that failed.
+rsmi_status_t od_stage_and_commit(const std::function<rsmi_status_t(const std::string&)>& write,
+                                  const std::string& stage, const std::vector<std::string>& undo);
 }  // namespace amd::smi
 
 #endif  // INCLUDE_ROCM_SMI_ROCM_SMI_UTILS_H_
