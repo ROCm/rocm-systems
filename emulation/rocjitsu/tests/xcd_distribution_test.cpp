@@ -3520,6 +3520,161 @@ TEST(HeldWaveLaunchTest, HoldsEveryWorkgroupUntilLaunchedOnSharedPool) {
   check_held_waves(Threading::ThreadPerXcd, /*dispatch_threads=*/4);
 }
 
+enum class FanoutObserver { Soc, Xcd, Cu, Slot };
+
+void check_fanout_burst_wakes(std::optional<unsigned> observe_from = std::nullopt,
+                              FanoutObserver observer = FanoutObserver::Soc) {
+  RecordingSocFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize({.xcds = 2, .hold = false, .dispatch_threads = 4}));
+  auto *owner = fx.soc->assign_queue_owner_cp(0);
+  auto *peer = fx.soc->xcd(1)->command_processor();
+  ASSERT_NE(owner, peer);
+  auto queue = test::make_fanout_queue(fx.memory, owner);
+  fx.set_signal_value(8);
+
+  // One partition drains each burst at the current tick. Execution and
+  // retirement wakes begin on the following tick.
+  for (unsigned batch = 0; batch < 2; ++batch) {
+    if (observe_from == batch) {
+      auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+      ASSERT_TRUE(group->add(std::make_unique<ExecutionSpanPlugin>()));
+      auto *cu = owner->compute_units().front();
+      switch (observer) {
+      case FanoutObserver::Soc:
+        fx.soc->set_plugin_group(std::move(group));
+        break;
+      case FanoutObserver::Xcd:
+        fx.soc->xcd(0)->set_plugin_group(std::move(group));
+        break;
+      case FanoutObserver::Cu:
+        cu->set_plugin_group(std::move(group));
+        break;
+      case FanoutObserver::Slot:
+        // The order requirement survives detaching the handler. Remove it
+        // before execution so this test does not need a held-wave driver.
+        cu->set_wave_reservation_handler([](amdgpu::Wavefront &) {});
+        cu->set_wave_reservation_handler({});
+        break;
+      }
+    }
+    const bool observed = observe_from && batch >= *observe_from;
+    const auto passes = peer->doorbell_handle_count_for_test();
+    for (unsigned i = 0; i < 4; ++i) {
+      fx.dispatch(*queue, 2, kCdna5WavefrontSize, /*barrier=*/true);
+    }
+    ASSERT_TRUE(fx.engine->step());
+    EXPECT_EQ(peer->doorbell_handle_count_for_test() - passes, observed ? 4u : 1u);
+  }
+  fx.engine->run();
+  EXPECT_EQ(placement_ticks(fx.log).size(), 16u);
+  EXPECT_EQ(fx.signal_value(), 0);
+}
+
+TEST(HeldWaveLaunchTest, FanoutWakesPeerOncePerPendingBurst) { check_fanout_burst_wakes(); }
+
+TEST(HeldWaveLaunchTest, ObservedFanoutKeepsEveryPeerWake) {
+  check_fanout_burst_wakes(/*observe_from=*/0);
+}
+
+TEST(HeldWaveLaunchTest, AttachingObserverRestoresEveryPeerWake) {
+  check_fanout_burst_wakes(/*observe_from=*/1);
+}
+
+TEST(HeldWaveLaunchTest, OwnerXcdObserverRestoresEveryPeerWake) {
+  check_fanout_burst_wakes(1, FanoutObserver::Xcd);
+}
+
+TEST(HeldWaveLaunchTest, OwnerCuObserverRestoresEveryPeerWake) {
+  check_fanout_burst_wakes(1, FanoutObserver::Cu);
+}
+
+TEST(HeldWaveLaunchTest, OwnerSlotHandlerRestoresEveryPeerWake) {
+  check_fanout_burst_wakes(1, FanoutObserver::Slot);
+}
+
+void check_idle_fault_progress(bool observed) {
+  RecordingSocFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize({.xcds = 2, .hold = false, .dispatch_threads = 4}));
+  auto *owner = fx.soc->assign_queue_owner_cp(0);
+  auto *peer = fx.soc->xcd(1)->command_processor();
+  auto queue = test::make_fanout_queue(fx.memory, owner);
+
+  if (observed) {
+    auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+    ASSERT_TRUE(group->add(std::make_unique<ExecutionSpanPlugin>()));
+    fx.soc->set_plugin_group(std::move(group));
+  }
+  amdgpu::ComputeQueueConfig other{};
+  other.queue_id = 2;
+  other.process_id = 42;
+  other.ring_base_va = 0x60000;
+  other.ring_size = test::AqlQueue::DEFAULT_RING_SIZE;
+  other.read_ptr_va = 0x70000;
+  other.write_ptr_va = 0x70008;
+  other.queue_desc_va = 0x80000;
+  // An unaligned inactive signal faults only when this queue retires.
+  fx.memory->write64(other.queue_desc_va + offsetof(amd_queue_t, queue_inactive_signal), 1);
+  ASSERT_NE(peer->register_queue(other), 0u);
+  fx.engine->schedule_event_now(owner->doorbell_event());
+  ASSERT_TRUE(fx.engine->step());
+
+  // Run the owner's doorbell first so its new shard joins the completed
+  // entry in the peer's inbox. The first pass faults. The second pass
+  // comes from either the healthy shard or the combined burst's retry.
+  const auto passes = peer->doorbell_handle_count_for_test();
+  fx.set_signal_value(1);
+  fx.dispatch(*queue, 2, kCdna5WavefrontSize);
+  amdgpu::DispatchEntry retired{};
+  retired.kind = amdgpu::DispatchPacketKind::NonKernel;
+  retired.dispatch_id = 1000;
+  retired.queue_id = other.queue_id;
+  retired.process_id = other.process_id;
+  retired.completion_notified = true;
+  peer->accept_fanout_shard(std::move(retired));
+
+  ASSERT_TRUE(fx.engine->step());
+  EXPECT_EQ(peer->doorbell_handle_count_for_test() - passes, 2u);
+  for (unsigned i = 1; i < 8 && fx.signal_value() != 0; ++i) {
+    ASSERT_TRUE(fx.engine->step());
+  }
+  EXPECT_TRUE(peer->queue_faulted_for_test(other.queue_id, other.process_id));
+  EXPECT_EQ(placement_ticks(fx.log).size(), 2u);
+  EXPECT_EQ(fx.signal_value(), 0);
+}
+
+TEST(HeldWaveLaunchTest, IdlePublicationFaultDoesNotStrandPeerWork) {
+  check_idle_fault_progress(/*observed=*/false);
+}
+
+TEST(HeldWaveLaunchTest, ObservedIdlePublicationFaultPreservesEveryPeerWake) {
+  check_idle_fault_progress(/*observed=*/true);
+}
+
+TEST(HeldWaveLaunchTest, SharedPoolPlacesNewOwnerAndPeerShardsAtTheSameTick) {
+  RecordingSocFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize(
+      {.xcds = 4, .hold = false, .threading = Threading::ThreadPerXcd, .dispatch_threads = 4}));
+  auto *cp = fx.soc->assign_queue_owner_cp(/*queue_ordinal=*/2);
+  ASSERT_NE(cp, nullptr);
+  auto queue = test::make_fanout_queue(fx.memory, cp);
+  fx.set_signal_value(2);
+  fx.dispatch(*queue, 8, kCdna5WavefrontSize);
+  fx.dispatch(*queue, 4, kCdna5WavefrontSize, /*barrier=*/true);
+  fx.engine->run();
+
+  const auto placed = placement_ticks(fx.log);
+  ASSERT_EQ(placed.size(), 12u);
+  const auto &first = fx.log.placements.front();
+  const auto &second = fx.log.placements.back();
+  ASSERT_NE(first.dispatch_id, second.dispatch_id);
+  EXPECT_GT(second.tick, first.tick);
+  for (const auto &placement : fx.log.placements) {
+    EXPECT_EQ(placement.tick, placement.wait_for_predecessors ? second.tick : first.tick);
+  }
+  EXPECT_EQ(fx.log.completions.size(), placed.size());
+  EXPECT_EQ(fx.signal_value(), 0);
+}
+
 // A CU that does not hold placed waves still hears of each workgroup, whose
 // waves are RUNNING by then.
 TEST(HeldWaveLaunchTest, NonHoldingComputeUnitPlacesRunningWaves) {

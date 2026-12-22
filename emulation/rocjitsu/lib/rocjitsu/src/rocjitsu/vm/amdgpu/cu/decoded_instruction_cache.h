@@ -66,6 +66,13 @@ public:
     return decode_miss(decoder, vmid, words, emit_error, enabled);
   }
 
+  /// Another issue of this exact key would take the same owner. A nested
+  /// decode or clear changes the hint, and unfinished state cannot be shared.
+  bool can_repeat_primary(const Instruction &inst, Words words) const {
+    return primary_hit_ == reinterpret_cast<uintptr_t>(&inst) && !inst.data() &&
+           !borrows_fetch_buffer(inst, words);
+  }
+
   /// Return an instruction with the PC, VMID and words passed to decode().
   /// A deferred pipeline may already own the instruction and its continuation.
   [[gnu::always_inline]] void return_completed(uint64_t pc, uint32_t vmid, Words words,

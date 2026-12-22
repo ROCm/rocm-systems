@@ -145,13 +145,12 @@ public:
   /// @details The caller holds the CU wave-state lock and owns this queue's pause.
   void retry_for_queue(uint32_t process_id, uint32_t queue_id);
 
-  bool empty() const { return issued_.empty() && returned_.empty(); }
+  bool empty() const { return issued_.empty(); }
 
   WaitCounterType counter_type() const { return counter_type_; }
   void set_fault_handler(FaultHandler handler) { fault_handler_ = std::move(handler); }
   /// @brief Bind optional observations while the pipeline has no owned instructions.
   void set_statistics(const stats::ScopeHandle &scope, std::string_view pipeline);
-  bool tracks_lifecycle() const { return statistics_.track_lifecycle(); }
   /// @brief Settle outstanding statistics after producer quiescence, before export.
   /// @details Idempotent; does not cancel architectural work or retire callbacks.
   void finish_statistics();
@@ -244,13 +243,23 @@ protected:
   [[nodiscard]] bool has_ingress_handler() const { return static_cast<bool>(ingress_handler_); }
 
   WaitCounterType counter_type_;
-  std::queue<PipelineEntry> issued_;
-  std::queue<PipelineEntry> returned_;
   FaultHandler fault_handler_;
   IngressHandler ingress_handler_;
   PeerCacheReadHandler peer_cache_read_handler_;
 
 private:
+  friend class ComputeUnitCore;
+  // All pipelines owned by a CU set the same hint. Standalone pipelines
+  // do not need one. Keep every retry enqueue behind this helper.
+  bool *retry_hint_ = nullptr;
+  std::queue<PipelineEntry> issued_;
+  void enqueue_retry(const PipelineEntry &entry) {
+    issued_.push(entry);
+    if (retry_hint_) {
+      *retry_hint_ = true;
+    }
+  }
+
   struct StatisticsOperation {
     Instruction *inst;
     const Wavefront *wf;

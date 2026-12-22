@@ -55,6 +55,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/operand_adapters.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_dense_matrix_exec.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_lane_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_resolve.h"
@@ -109,6 +110,8 @@ template <typename T>
 concept ExposesUnobservedSgprWrite = requires(T &value) { value.write_sgpr(0, 0); };
 
 static_assert(!ExposesRawComputeUnit<InstructionComputeUnitView>);
+static_assert(!std::is_copy_assignable_v<InstructionComputeUnitView>);
+static_assert(!std::is_move_assignable_v<InstructionComputeUnitView>);
 static_assert(!ExposesRawComputeUnit<Wavefront>);
 static_assert(!ExposesRawVgprData<InstructionComputeUnitView>);
 static_assert(!ExposesUnobservedVgprWrite<InstructionComputeUnitView>);
@@ -244,6 +247,43 @@ struct Fixture {
   uint32_t sgpr_base() const { return wf->sgpr_alloc().base; }
   uint32_t vgpr_base() const { return wf->vgpr_alloc().base; }
 };
+
+TEST(RegisterAccessTest, WaveAccessUsesItsOwnerAndForeignViewsCannotReachEitherBlock) {
+  Fixture owner(IsaFamily::Cdna5);
+  Fixture other(IsaFamily::Cdna5);
+  ASSERT_NE(owner.wf, nullptr);
+  ASSERT_NE(other.wf, nullptr);
+  ASSERT_EQ(owner.sgpr_base(), other.sgpr_base());
+  ASSERT_EQ(owner.vgpr_base(), other.vgpr_base());
+  const uint32_t s = owner.sgpr_base();
+  const uint32_t v = owner.vgpr_base();
+  RegisterAccess access(*owner.wf);
+  RegisterAccess read(std::as_const(*owner.wf));
+  (void)access.write_sgpr(s, 23);
+  access.write_vgpr(v, 0, 41);
+  (void)RegisterAccess(*other.wf).write_sgpr(s, 71);
+  RegisterAccess(*other.wf).write_vgpr(v, 0, 97);
+
+  InstructionComputeUnitView foreign(*other.cu, *owner.wf);
+  RegisterAccess wrong(foreign);
+  (void)wrong.write_sgpr(s, 42);
+  wrong.write_vgpr(v, 0, 42);
+  EXPECT_EQ(RegisterAccess(std::as_const(foreign)).read_sgpr(s), 0u);
+  EXPECT_EQ(wrong.read_vgpr(v, 0), 0u);
+  EXPECT_EQ(read.read_sgpr(s), 23u);
+  EXPECT_EQ(read.read_vgpr(v, 0), 41u);
+  EXPECT_EQ(RegisterAccess(*other.wf).read_sgpr(s), 71u);
+  EXPECT_EQ(RegisterAccess(*other.wf).read_vgpr(v, 0), 97u);
+  for (const auto *fx : {&owner, &other}) {
+    EXPECT_EQ(fx->plugin->sgpr_read_wavefronts, std::vector<const Wavefront *>{fx->wf});
+    EXPECT_EQ(fx->plugin->sgpr_write_wavefronts, std::vector<const Wavefront *>{fx->wf});
+    EXPECT_EQ(fx->plugin->reads.size(), 1u);
+    EXPECT_EQ(fx->plugin->writes.size(), 1u);
+  }
+  owner.cu->free_wavefront_resources(*owner.wf);
+  EXPECT_EQ(read.read_sgpr(s), 0u);
+  EXPECT_EQ(read.read_vgpr(v, 0), 0u);
+}
 
 TEST(RegisterAccessTest, Gfx1250VbufferSingleAddressRegisterWithAndWithoutObservation) {
   Fixture fx(IsaFamily::Cdna5);
@@ -1346,6 +1386,147 @@ TEST(ScalarOperandSelectorsTest, ResolvesSpecialScalarStorageByArchitecture) {
   EXPECT_EQ(read_scalar_register(*rdna4_fx.wf, *null_range, 15), 0u);
 }
 
+TEST(RegisterAccessTest, ScalarLaneTransfersRequireBothExecutionBackends) {
+  Fixture fx(IsaFamily::Cdna5);
+  ASSERT_NE(fx.wf, nullptr);
+  fx.cu->set_plugin_group(nullptr);
+  using Type = cdna5::OperandType;
+  const cdna5::Operand src(32, Type::OPR_SRC_VGPR, 259);
+  const cdna5::Operand dst(32, Type::OPR_SREG, 7);
+  ScopedIsaExecutionBackend model(nullptr);
+  cdna5::Operand model_src(32, Type::OPR_SRC_VGPR, 259);
+  cdna5::Operand model_dst(32, Type::OPR_SREG, 7);
+  static_cast<Operand &>(model_src) = src;
+  static_cast<Operand &>(model_dst) = dst;
+  ASSERT_FALSE(model_src.execution_backend_available());
+  ASSERT_FALSE(model_dst.execution_backend_available());
+  fx.cu->write_vgpr(fx.vgpr_base() + 3, 0, 13);
+  fx.cu->write_sgpr(fx.sgpr_base() + 7, 42);
+  fx.wf->set_exec(1);
+  for (bool missing_source : {true, false}) {
+    fx.wf->clear_instruction_execution_error();
+    arith::execute_read_lane<true>(*fx.wf, fx.cu->arithmetic_flags(),
+                                   missing_source ? dst : model_dst,
+                                   missing_source ? model_src : src);
+    EXPECT_EQ(fx.wf->instruction_execution_error(),
+              InstructionExecutionError::MissingExecutionBackend);
+    EXPECT_EQ(fx.cu->read_sgpr_storage(fx.sgpr_base() + 7), 42u);
+  }
+}
+
+TEST(RegisterAccessTest, SelectedLanesKeepCustomOperandCallbacks) {
+  Fixture fx(IsaFamily::Cdna5);
+  ASSERT_NE(fx.wf, nullptr);
+  class Source final : public Operand {
+  public:
+    explicit Source(Fixture &fixture) : Operand(32, 3), fixture_(fixture) {
+      is_vgpr_ = true;
+      initialize_vgpr_reference(3);
+    }
+    bool execution_backend_available() const override { return true; }
+    uint32_t read_lane(const Wavefront &wf, uint32_t lane) const override {
+      fixture_.cu->set_plugin_group(fixture_.plugin_group);
+      return RegisterAccess(wf).read_vgpr(wf.vgpr_alloc().base + 3, lane);
+    }
+
+  private:
+    Fixture &fixture_;
+  } source(fx);
+  ASSERT_EQ(source.decoded_whole_vgpr(), 3u);
+  cdna5::Operand dst(32, cdna5::OperandType::OPR_SREG, 7);
+  fx.cu->write_vgpr(fx.vgpr_base() + 3, 31, 42);
+  fx.wf->set_exec(1u << 31);
+  const auto flags = fx.cu->arithmetic_flags();
+  for (bool first : {false, true}) {
+    fx.cu->set_plugin_group(nullptr);
+    fx.plugin->reads.clear();
+    fx.plugin->sgpr_writes.clear();
+    if (first) {
+      arith::execute_read_lane<true>(*fx.wf, flags, dst, static_cast<const Operand &>(source));
+    } else {
+      arith::execute_read_lane<false>(*fx.wf, flags, dst, source, 31);
+    }
+    EXPECT_FALSE(fx.wf->instruction_execution_failed());
+    EXPECT_EQ(fx.cu->read_sgpr_storage(fx.sgpr_base() + 7), 42u);
+    ASSERT_EQ(fx.plugin->reads.size(), 1u);
+    EXPECT_EQ(fx.plugin->reads.front().lane_mask, 1u << 31);
+    ASSERT_EQ(fx.plugin->sgpr_writes.size(), 1u);
+    EXPECT_EQ(fx.plugin->sgpr_writes.front(), fx.sgpr_base() + 7);
+  }
+}
+
+TEST(RegisterAccessTest, ScalarLaneTransfersUseTheLiveBankAndObserveOnlyTheSelectedLane) {
+  Fixture fx(IsaFamily::Cdna5, kSgprsPerWave, 1, 512, 32, 272);
+  ASSERT_NE(fx.wf, nullptr);
+  using Type = cdna5::OperandType;
+  cdna5::Operand dst(32, Type::OPR_SREG, 7);
+  cdna5::Operand src(32, Type::OPR_SRC_VGPR, 257);
+  cdna5::Operand delegated(32, Type::OPR_SRC_VGPR, 258);
+  src.set_vgpr_msb_role(VgprMsbRole::Src0);
+  const auto base = fx.vgpr_base();
+  fx.cu->write_vgpr(base + 1, 3, 11);
+  fx.cu->write_vgpr(base + 2, 3, 12);
+  fx.cu->write_vgpr(base + 257, 0, 13);
+  fx.cu->write_vgpr(base + 257, 3, 14);
+  fx.cu->write_vgpr(base + 257, 31, 15);
+  const auto flags = fx.cu->arithmetic_flags();
+  auto result = [&] { return fx.cu->read_sgpr_storage(fx.sgpr_base() + 7); };
+
+  for (bool observed : {false, true}) {
+    fx.cu->set_plugin_group(observed ? fx.plugin_group : nullptr);
+    fx.plugin->reads.clear();
+    fx.plugin->sgpr_writes.clear();
+    fx.wf->set_exec(0x18);
+    fx.wf->set_vgpr_msb_mode(0);
+    arith::execute_read_lane<true>(*fx.wf, flags, dst, src);
+    EXPECT_EQ(result(), 11u);
+    fx.wf->set_vgpr_msb_mode(1);
+    arith::execute_read_lane<true>(*fx.wf, flags, dst, src);
+    EXPECT_EQ(result(), 14u);
+    {
+      ScopedOperandDelegate redirect(src, &delegated);
+      arith::execute_read_lane<true>(*fx.wf, flags, dst, src);
+      EXPECT_EQ(result(), 12u);
+    }
+    fx.wf->set_exec(0);
+    arith::execute_read_lane<true>(*fx.wf, flags, dst, src);
+    EXPECT_EQ(result(), 13u);
+    arith::execute_read_lane<false>(*fx.wf, flags, dst, src, 63);
+    EXPECT_EQ(result(), 15u);
+    ASSERT_FALSE(fx.wf->instruction_execution_failed());
+    ASSERT_EQ(fx.plugin->reads.size(), observed ? 5u : 0u);
+    EXPECT_EQ(fx.plugin->sgpr_writes.size(), observed ? 5u : 0u);
+    if (observed) {
+      EXPECT_EQ(fx.plugin->reads[1].physical_reg, base + 257);
+      EXPECT_EQ(fx.plugin->reads[1].lane_mask, 8u);
+      EXPECT_EQ(fx.plugin->reads[3].lane_mask, 1u);
+      EXPECT_EQ(fx.plugin->reads[4].lane_mask, 1ull << 31);
+    }
+  }
+}
+
+TEST(RegisterAccessTest, ScalarLaneTransfersKeepRoundedBoundsAndNamedDestinations) {
+  Fixture fx(IsaFamily::Cdna4, 17);
+  ASSERT_NE(fx.wf, nullptr);
+  fx.cu->set_plugin_group(nullptr);
+  using Type = cdna4::OperandType;
+  cdna4::Operand src(32, Type::OPR_SRC_VGPR, 256);
+  fx.cu->write_vgpr(fx.vgpr_base(), 63, 42);
+  fx.cu->write_sgpr(fx.sgpr_base() + 32, 17);
+  fx.wf->set_exec(uint64_t{1} << 63);
+  auto read = [&](uint32_t selector) {
+    cdna4::Operand dst(32, Type::OPR_SREG, selector);
+    arith::execute_read_lane<true>(*fx.wf, fx.cu->arithmetic_flags(), dst, src);
+  };
+  read(31);
+  read(32);
+  EXPECT_EQ(fx.cu->read_sgpr_storage(fx.sgpr_base() + 31), 42u);
+  EXPECT_EQ(fx.cu->read_sgpr_storage(fx.sgpr_base() + 32), 17u);
+  fx.wf->set_vcc_raw(0x1234567800000000ull);
+  read(kVccSelectorFirst);
+  EXPECT_EQ(fx.wf->vcc(), 0x123456780000002aull);
+}
+
 TEST(RegisterAccessTest, ScalarSelectedLaneReadRejectsAnotherWaveBlock) {
   constexpr uint32_t kSmallVgprBlock = 16;
   Fixture fx(rocjitsu::IsaFamily::Rdna4, kSgprsPerWave, /*wavefront_slots=*/2, kSmallVgprBlock,
@@ -1762,6 +1943,122 @@ TEST(RegisterAccessTest, CdnaMemoryRequiresTheWholeReturningDestination) {
         }
       }
     }
+  }
+}
+
+TEST(RegisterAccessTest, VgprBanksFollowTheAccumulatorSplit) {
+  Fixture fx(IsaFamily::Cdna4, kSgprsPerWave, 1, 512, 64, 320);
+  ASSERT_NE(fx.wf, nullptr);
+  auto check = [&](uint32_t ordinary, uint32_t accum) {
+    EXPECT_EQ(fx.wf->num_vgprs(), 320u);
+    EXPECT_EQ(fx.wf->vgpr_bank(false).count, ordinary);
+    EXPECT_EQ(fx.wf->vgpr_bank(true).count, accum);
+  };
+  check(256, 256);
+  fx.wf->set_accum_offset(32);
+  check(32, 256);
+  fx.wf->set_accum_vgpr_base(192);
+  check(192, 128);
+  fx.wf->set_accum_vgpr_base(300);
+  check(256, 20);
+  fx.wf->set_accum_vgpr_base(400);
+  check(256, 0);
+  fx.wf->set_accum_vgpr_base(0);
+  check(256, 256);
+}
+
+TEST(RegisterAccessTest, PlainBulkOperandsRequireTheIssuingCuAndAllocation) {
+  Fixture local(IsaFamily::Cdna5, kSgprsPerWave, 1, 64, 32, 16);
+  Fixture other(IsaFamily::Cdna5, kSgprsPerWave, 1, 64, 32, 16);
+  ASSERT_NE(local.wf, nullptr);
+  ASSERT_NE(other.wf, nullptr);
+  local.cu->set_plugin_group(nullptr);
+  other.cu->set_plugin_group(nullptr);
+  RegisterAccess registers(*local.wf);
+  cdna5::Operand last(32, cdna5::OperandType::OPR_VGPR, 15);
+  cdna5::Operand outside(32, cdna5::OperandType::OPR_VGPR, 16);
+  ASSERT_NE(registers.try_read_ordinary_vgpr(last), nullptr);
+  EXPECT_EQ(registers.try_read_ordinary_vgpr(outside), nullptr);
+  auto write = [](uint32_t *const *, uint64_t) {
+    ADD_FAILURE() << "Unexpected bulk write";
+    return 0;
+  };
+  EXPECT_FALSE(registers.try_masked_bulk_write_vgprs<2>(
+      local.vgpr_base() + local.cu->vgpr_allocation_block_size() - 1, 1, write));
+  InstructionComputeUnitView foreign(*other.cu, *local.wf);
+  RegisterAccess wrong_cu(foreign);
+  EXPECT_EQ(wrong_cu.try_read_ordinary_vgpr(last), nullptr);
+  EXPECT_FALSE(wrong_cu.try_bulk_write_operand(last, 1, write));
+
+  local.cu->free_wavefront_resources(*local.wf);
+  EXPECT_EQ(registers.try_read_ordinary_vgpr(last), nullptr);
+  EXPECT_FALSE(registers.try_bulk_write_operand(last, 1, write));
+  ASSERT_EQ(local.cu->dispatch_wf(0, 0, kSgprsPerWave, 8, 32), local.wf);
+  EXPECT_EQ(registers.try_read_ordinary_vgpr(last), nullptr);
+}
+
+TEST(RegisterAccessTest, OrdinaryPairRequiresTheCompleteLiveRange) {
+  Fixture fx(IsaFamily::Cdna5, kSgprsPerWave, 1, 512, 32, 272);
+  ASSERT_NE(fx.wf, nullptr);
+  RegisterAccess registers(*fx.wf);
+  cdna5::Operand pair(64, cdna5::OperandType::OPR_SRC, 270);
+  pair.set_vgpr_msb_role(VgprMsbRole::Src0);
+  for (uint32_t reg : {14u, 15u, 270u, 271u}) {
+    fx.cu->write_vgpr(fx.vgpr_base() + reg, 5, reg);
+  }
+  const auto declined = [&](const Operand &operand) {
+    auto words = registers.try_read_ordinary_vgprs<2>(operand);
+    EXPECT_EQ(words[0], nullptr);
+    EXPECT_EQ(words[1], nullptr);
+  };
+  declined(pair);
+  fx.cu->set_plugin_group(nullptr);
+  for (uint8_t bank : {0, 1}) {
+    fx.wf->set_vgpr_msb_mode(bank);
+    auto words = registers.try_read_ordinary_vgprs<2>(pair);
+    ASSERT_NE(words[0], nullptr);
+    ASSERT_NE(words[1], nullptr);
+    EXPECT_EQ(words[0][5], 14u + bank * 256u);
+    EXPECT_EQ(words[1][5], 15u + bank * 256u);
+  }
+  cdna5::Operand partial(64, cdna5::OperandType::OPR_SRC, 271);
+  partial.set_vgpr_msb_role(VgprMsbRole::Src0);
+  declined(partial);
+  fx.wf->set_vgpr_msb_mode(0);
+  ++pair.encoding_value_;
+  declined(pair);
+}
+
+TEST(RegisterAccessTest, ArithmeticInputWordHonorsSelectorsMasksAndObservation) {
+  Fixture fx(IsaFamily::Cdna5, kSgprsPerWave, 1, 512);
+  ASSERT_NE(fx.wf, nullptr);
+  RegisterAccess registers(*fx.wf);
+  cdna5::Operand source(32, cdna5::OperandType::OPR_SRC, 259);
+  source.set_vgpr_msb_role(VgprMsbRole::Src0);
+  cdna5::Operand pair(64, cdna5::OperandType::OPR_VGPR, 3);
+  ++pair.encoding_value_;
+  pair.size_bits_ = 32;
+  for (uint32_t reg : {3u, 4u, 259u}) {
+    fx.cu->write_vgpr(fx.vgpr_base() + reg, 5, reg);
+  }
+  for (bool observe : {false, true}) {
+    fx.cu->set_plugin_group(observe ? fx.plugin_group : nullptr);
+    const auto check = [&](const Operand &operand, uint32_t reg, uint8_t bytes = 0xf) {
+      fx.plugin->reads.clear();
+      arith::VectorInput32 input(registers, *fx.wf, operand, 1u << 5, bytes);
+      EXPECT_EQ(input.data[5], reg);
+      ASSERT_EQ(fx.plugin->reads.size(), observe ? 1u : 0u);
+      if (observe) {
+        EXPECT_EQ(fx.plugin->reads.front().physical_reg, fx.vgpr_base() + reg);
+        EXPECT_EQ(fx.plugin->reads.front().lane_mask, 1u << 5);
+      }
+    };
+    check(source, 3);
+    check(source, 3, 0x3);
+    check(pair, 4);
+    fx.wf->set_vgpr_msb_mode(1);
+    check(source, 259);
+    fx.wf->set_vgpr_msb_mode(0);
   }
 }
 
@@ -2357,6 +2654,47 @@ TEST(RegisterAccessTest, ScopedVgprWriteMaskSuppressesScalarLaneCommits) {
   EXPECT_EQ(fx.cu->read_vgpr(reg, 6), 0xCCCCu);
 }
 
+TEST(RegisterAccessTest, MaterializedWave32TuplesSpanChunksOnlyWithinTheirOwner) {
+  Fixture fx(IsaFamily::Cdna5, kSgprsPerWave, 2);
+  ASSERT_NE(fx.wf, nullptr);
+  auto *neighbor = fx.cu->dispatch_wf(1, 0, kSgprsPerWave, kVgprsPerWave);
+  ASSERT_NE(neighbor, nullptr);
+  const auto first = fx.vgpr_base() + 29;
+  const auto second = fx.vgpr_base() + 61;
+  const auto boundary = neighbor->vgpr_alloc().base;
+  for (unsigned i = 0; i < 8; ++i) {
+    fx.cu->write_vgpr(first + i, 31, i);
+    fx.cu->write_vgpr(boundary - 1 + i, 0, 3 * i);
+  }
+  RegisterAccess regs(*fx.wf);
+  std::array<const uint32_t *, 8> a, b;
+  unsigned calls = 0;
+  auto writer = [&](uint32_t *const *d) {
+    ++calls;
+    for (unsigned i = 0; i < 8; ++i) {
+      EXPECT_EQ(a[i][31], i);
+      EXPECT_EQ(d[i], b[i]);
+      EXPECT_EQ(b[i][0], 2 * i);
+    }
+    return 42;
+  };
+  fx.cu->set_plugin_group(nullptr);
+  // The first input materialized both chunks through register 63. The
+  // destination starts there but its last words still have no storage.
+  EXPECT_FALSE(regs.try_materialized_wave32_write<8>(second, first, a, first, b, writer));
+  EXPECT_EQ(calls, 0u);
+  for (unsigned i = 0; i < 8; ++i) {
+    fx.cu->write_vgpr(second + i, 0, 2 * i);
+  }
+  fx.cu->set_plugin_group(fx.plugin_group);
+  EXPECT_FALSE(regs.try_materialized_wave32_write<8>(second, first, a, second, b, writer));
+  fx.cu->set_plugin_group(nullptr);
+  EXPECT_EQ(regs.try_materialized_wave32_write<8>(second, first, a, second, b, writer), 42);
+  EXPECT_FALSE(regs.try_materialized_wave32_write<8>(boundary - 1, first, a, second, b, writer));
+  EXPECT_FALSE(regs.try_materialized_wave32_write<8>(second, boundary - 1, a, second, b, writer));
+  EXPECT_EQ(calls, 1u);
+}
+
 TEST(RegisterAccessTest, TiedWmmaPreservesMaskedLanesAndAccumulatorObservations) {
   for (bool observed : {false, true}) {
     Fixture fx(IsaFamily::Cdna5);
@@ -2480,6 +2818,41 @@ TEST(RegisterAccessTest, Wave64DispatchExpandsVgprWriteMaskToArchitecturalWidth)
   rdna4::Operand destination(32, rdna4::OperandType::OPR_VGPR, 0);
   RegisterAccess(*fx.wf).write_lane(destination, 47, 0xCAFE0047u);
   EXPECT_EQ(fx.cu->read_vgpr(fx.vgpr_base(), 47), 0xCAFE0047u);
+}
+
+TEST(RegisterAccessTest, RelativeIndexingAndVgprBankWritesPreserveIndependentModeBits) {
+  for (const auto arch : {IsaFamily::Cdna2, IsaFamily::Cdna4, IsaFamily::Cdna5, IsaFamily::Rdna4}) {
+    Fixture fx(arch);
+    ASSERT_NE(fx.wf, nullptr);
+    auto &wave = *fx.wf;
+    const bool supports_indexing = arch == IsaFamily::Cdna2 || arch == IsaFamily::Cdna4;
+    EXPECT_FALSE(wave.gpr_idx_en());
+    EXPECT_FALSE(wave.has_vgpr_index_mode());
+    wave.set_mode_raw(Wavefront::GPR_IDX_EN_BIT);
+    EXPECT_EQ(wave.has_vgpr_index_mode(), supports_indexing);
+    EXPECT_EQ(wave.gpr_idx_en(), supports_indexing);
+    wave.set_vgpr_msb_mode(0xe4);
+    EXPECT_EQ(wave.vgpr_msb_mode(), 0xe4);
+    EXPECT_TRUE(wave.has_vgpr_index_mode());
+    EXPECT_EQ(wave.gpr_idx_en(), supports_indexing);
+    EXPECT_NE(wave.mode_raw() & Wavefront::GPR_IDX_EN_BIT, 0u);
+    wave.set_mode_raw(wave.mode_raw() & ~Wavefront::GPR_IDX_EN_BIT);
+    EXPECT_FALSE(wave.gpr_idx_en());
+    EXPECT_EQ(wave.vgpr_msb_mode(), 0xe4);
+    EXPECT_TRUE(wave.has_vgpr_index_mode());
+    wave.set_mode_raw(wave.mode_raw() | Wavefront::GPR_IDX_EN_BIT);
+    EXPECT_EQ(wave.gpr_idx_en(), supports_indexing);
+    wave.set_vgpr_msb_mode(0);
+    EXPECT_EQ(wave.has_vgpr_index_mode(), supports_indexing);
+    EXPECT_EQ(wave.gpr_idx_en(), supports_indexing);
+    wave.set_vgpr_msb_mode(0xff);
+    EXPECT_TRUE(wave.has_vgpr_index_mode());
+    EXPECT_EQ(wave.vgpr_msb_mode(), 0xff);
+    fx.cu->free_wavefront_resources(wave);
+    EXPECT_FALSE(wave.has_vgpr_index_mode());
+    EXPECT_FALSE(wave.gpr_idx_en());
+    EXPECT_EQ(wave.vgpr_msb_mode(), 0);
+  }
 }
 
 TEST(RegisterAccessTest, WriteViewsCannotOutliveTheirAcquiredWriteMask) {
@@ -2784,6 +3157,173 @@ TEST(RegisterAccessTest, Packed16DppObservesBroadcastSourcesOnceAndSkipsSuppress
       EXPECT_EQ(fx.plugin->reads[0].byte_mask, ExecutionPlugin::kHighHalfByteMask);
     }
   }
+}
+
+TEST(RegisterAccessTest, WholeVgprRequiresTheOriginalSelectorAndWidth) {
+  ScopedIsaExecutionBackend scope(&cdna5::execution_backend());
+  using Type = cdna5::OperandType;
+  cdna5::Operand delegate(32, Type::OPR_VGPR, 2);
+  for (int index : {0, 127, 128, 255}) {
+    for (bool biased : {false, true}) {
+      const int selector = index + (biased ? 256 : 0);
+      cdna5::Operand operand(64, biased ? Type::OPR_SRC : Type::OPR_VGPR, selector);
+      ASSERT_EQ(operand.decoded_whole_vgpr(), index);
+      auto word = operand;
+      word.size_bits_ = 32;
+      EXPECT_FALSE(word.decoded_whole_vgpr());
+      for (int changed : {selector ^ 256, selector + 512, selector - 512}) {
+        operand.encoding_value_ = changed;
+        EXPECT_FALSE(operand.decoded_whole_vgpr());
+      }
+      operand.encoding_value_ = selector;
+      {
+        ScopedOperandDelegate redirect(operand, &delegate);
+        EXPECT_FALSE(operand.decoded_whole_vgpr());
+      }
+      EXPECT_EQ(operand.decoded_whole_vgpr(), index);
+    }
+  }
+}
+
+TEST(RegisterAccessTest, WholeSourceUsesItsOwnBankInTheCurrentMode) {
+  Fixture fx(IsaFamily::Cdna5, kSgprsPerWave, 1, 1024);
+  ASSERT_NE(fx.wf, nullptr);
+  RegisterAccess regs(*fx.wf);
+  const auto roles = {VgprMsbRole::None, VgprMsbRole::Src0, VgprMsbRole::Src1, VgprMsbRole::Src2,
+                      VgprMsbRole::Dst};
+  for (unsigned bank = 0; bank < 4; ++bank) {
+    fx.cu->write_vgpr(fx.vgpr_base() + 256 * bank + 255, 2, 42 + bank);
+  }
+  cdna5::Operand src(32, cdna5::OperandType::OPR_SRC, 511);
+  fx.wf->set_vgpr_msb_mode(0x39);
+  EXPECT_EQ(regs.try_read_ordinary_vgpr(src), nullptr);
+  fx.cu->set_plugin_group(nullptr);
+  for (auto mode : {0x39, 0xe4, 0x00}) {
+    fx.wf->set_vgpr_msb_mode(mode);
+    for (auto role : roles) {
+      src.set_vgpr_msb_role(role);
+      const auto *data = regs.try_read_ordinary_vgpr(src);
+      ASSERT_NE(data, nullptr);
+      EXPECT_EQ(data[2], 42 + fx.wf->vgpr_msb_for_role(role));
+    }
+  }
+  fx.wf->set_vgpr_msb_mode(0x39);
+  src.encoding_value_ = 510;
+  EXPECT_EQ(regs.try_read_ordinary_vgpr(src), nullptr);
+  ScopedIsaExecutionBackend other(&cdna4::execution_backend());
+  cdna4::Operand legacy(32, cdna4::OperandType::OPR_SRC, 511);
+  legacy.set_vgpr_msb_role(VgprMsbRole::Src0);
+  ASSERT_EQ(legacy.decoded_whole_vgpr(), 255u);
+  EXPECT_EQ(regs.try_read_ordinary_vgpr(legacy), nullptr);
+}
+
+TEST(RegisterAccessTest, BankedCustomOperandsKeepTheirStorageCallbacks) {
+  Fixture fx(IsaFamily::Cdna5, kSgprsPerWave, 1, 512, 32, 272);
+  ASSERT_NE(fx.wf, nullptr);
+  class Source final : public IsaOperand<cdna5::Isa> {
+  public:
+    explicit Source(Fixture &fixture)
+        : IsaOperand<cdna5::Isa>(32, cdna5::OperandType::OPR_SRC, 259), fixture_(fixture) {
+      is_vgpr_ = true;
+      initialize_vgpr_reference(3);
+      set_vgpr_msb_role(VgprMsbRole::Src0);
+    }
+    bool execution_backend_available() const override { return true; }
+    std::optional<uint32_t> vgpr_base_impl(const Wavefront &wf) const override {
+      fixture_.cu->set_plugin_group(fixture_.plugin_group);
+      return wf.vgpr_alloc().base + 3 + (wf.vgpr_msb_for_role(vgpr_msb_role()) << 8);
+    }
+
+  private:
+    Fixture &fixture_;
+  } source(fx);
+  fx.wf->set_vgpr_msb_mode(1);
+  fx.wf->set_exec(1);
+  fx.cu->write_vgpr(fx.vgpr_base() + 259, 0, 42);
+  fx.cu->set_plugin_group(nullptr);
+  RegisterAccess registers(*fx.wf);
+  ASSERT_EQ(source.decoded_whole_vgpr(), 3u);
+  EXPECT_FALSE(registers.try_bulk_write_operand(source, 1, [](uint32_t *const *, uint64_t) {
+    ADD_FAILURE() << "The operand supplies no mutable base";
+    return 0;
+  }));
+  fx.plugin->reads.clear();
+  arith::VectorInput32 input(registers, *fx.wf, source, 1);
+  EXPECT_EQ(input.data[0], 42u);
+  ASSERT_EQ(fx.plugin->reads.size(), 1u);
+  EXPECT_EQ(fx.plugin->reads.front().physical_reg, fx.vgpr_base() + 259);
+  EXPECT_EQ(fx.plugin->reads.front().lane_mask, 1u);
+}
+
+TEST(RegisterAccessTest, BankedStorageRequiresAnExecutableReceiverAfterAssignment) {
+  Fixture fx(IsaFamily::Cdna5, kSgprsPerWave, 1, 512, 32, 272);
+  ASSERT_NE(fx.wf, nullptr);
+  fx.cu->set_plugin_group(nullptr);
+  fx.wf->set_vgpr_msb_mode(1 << 6);
+  const cdna5::Operand full(32, cdna5::OperandType::OPR_VGPR, 3);
+  auto dst = [] {
+    ScopedIsaExecutionBackend model(nullptr);
+    return cdna5::Operand(32, cdna5::OperandType::OPR_VGPR, 3);
+  }();
+  static_cast<Operand &>(dst) = full;
+  dst.set_vgpr_msb_role(VgprMsbRole::Dst);
+  ASSERT_FALSE(dst.execution_backend_available());
+  RegisterAccess registers(*fx.wf);
+  EXPECT_EQ(registers.try_read_ordinary_vgpr(dst), nullptr);
+  EXPECT_FALSE(registers.try_bulk_write_operand(dst, 1, [](uint32_t *const *, uint64_t) {
+    ADD_FAILURE() << "A model-only operand supplies no banked storage";
+    return 0;
+  }));
+}
+
+TEST(RegisterAccessTest, BankedWordOutsideTheAllocationRetainsLogicalRouting) {
+  Fixture fx(IsaFamily::Cdna5, kSgprsPerWave, 1, 512, 32, 272);
+  ASSERT_NE(fx.wf, nullptr);
+  fx.cu->set_plugin_group(nullptr);
+  RegisterAccess regs(*fx.wf);
+  fx.wf->set_vgpr_msb_mode(1);
+  for (int index : {15, 16}) {
+    cdna5::Operand src(32, cdna5::OperandType::OPR_SRC, index + 256);
+    src.set_vgpr_msb_role(VgprMsbRole::Src0);
+    EXPECT_EQ(regs.try_read_ordinary_vgpr(src) != nullptr, index == 15);
+  }
+}
+
+TEST(RegisterAccessTest, BankedBulkWritesRequireTheWholeTupleAndPreserveLaneMasks) {
+  Fixture fx(IsaFamily::Cdna5, kSgprsPerWave, 1, 512);
+  ASSERT_NE(fx.wf, nullptr);
+  fx.cu->set_plugin_group(nullptr);
+  fx.wf->set_vgpr_msb_mode(1 << 6);
+  fx.wf->set_vgpr_write_mask(2);
+  RegisterAccess regs(*fx.wf);
+  auto check = [&]<unsigned Words>() {
+    cdna5::Operand dst(32 * Words, cdna5::OperandType::OPR_VGPR, 256 - Words);
+    dst.set_vgpr_msb_role(VgprMsbRole::Dst);
+    const auto end = fx.vgpr_base() + 512;
+    for (unsigned i = 0; i < Words; ++i) {
+      fx.cu->write_vgpr(end - Words + i, 0, 0xfeed);
+    }
+    const auto write = [](uint32_t *const *data, uint64_t mask) {
+      EXPECT_EQ(mask, 2u);
+      for (unsigned i = 0; i < Words; ++i) {
+        data[i][1] = 42 + i;
+      }
+      return 0;
+    };
+    ASSERT_EQ(regs.try_bulk_write_operand<Words>(dst, 3, write), 0);
+    for (unsigned i = 0; i < Words; ++i) {
+      EXPECT_EQ(fx.cu->read_vgpr(end - Words + i, 1), 42 + i);
+      EXPECT_EQ(fx.cu->read_vgpr(end - Words + i, 0), 0xfeedu);
+    }
+    cdna5::Operand outside(32 * Words, cdna5::OperandType::OPR_VGPR, 257 - Words);
+    outside.set_vgpr_msb_role(VgprMsbRole::Dst);
+    EXPECT_FALSE(regs.try_bulk_write_operand<Words>(outside, 3, [](uint32_t *const *, uint64_t) {
+      ADD_FAILURE() << "Unexpected write across the VGPR allocation boundary";
+      return 0;
+    }));
+  };
+  check.operator()<2>();
+  check.operator()<4>();
 }
 
 TEST(RegisterAccessTest, DecodedBulkDestinationFollowsWriteMaskSelectorAndBank) {

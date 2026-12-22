@@ -59,6 +59,23 @@ public:
     return true;
   }
 
+  static std::optional<GpuVmAccess> first_queue_access(CommandProcessor &cp) {
+    std::lock_guard lock(cp.hw_queue_mutex_);
+    if (cp.compute_queues_.size() != 1) {
+      return std::nullopt;
+    }
+    const auto &queue = cp.compute_queues_.front();
+    if (!queue.entries.empty() && queue.entries.front().execution_access) {
+      return queue.entries.front().execution_access->value;
+    }
+    return queue.idle_cursor_access;
+  }
+
+  static uint64_t first_fetch_cursor(CommandProcessor &cp) {
+    std::lock_guard lock(cp.hw_queue_mutex_);
+    return cp.compute_queues_.front().fetch_cursor;
+  }
+
   static VmAccessOutcome retire_first_packet(CommandProcessor &cp) {
     std::lock_guard<std::recursive_mutex> lock(cp.hw_queue_mutex_);
     auto &queue = cp.compute_queues_.front();
@@ -341,6 +358,9 @@ public:
     }
     if (address == observed_load_address) {
       observed_load_widths.push_back(width);
+      if (on_observed_load) {
+        on_observed_load();
+      }
     }
     uint64_t value = 0;
     std::memcpy(&value, bytes_.data() + address, width);
@@ -369,6 +389,7 @@ public:
 
   uint64_t observed_load_address = std::numeric_limits<uint64_t>::max();
   std::vector<uint32_t> observed_load_widths;
+  std::function<void()> on_observed_load;
   uint64_t unavailable_store_address = std::numeric_limits<uint64_t>::max();
   VmAccessOutcome store_outcome = VmAccessOutcome::Complete;
 
@@ -1042,6 +1063,143 @@ TEST(CommandProcessorPacketFetch, UnretiredPacketDoesNotRepublishUnchangedCursor
   EXPECT_TRUE(gpu_vm.unregister_address_space(address_space));
 }
 
+ComputeQueueConfig idle_queue_config(AddressSpaceHandle handle) {
+  return {
+      .address_space = handle,
+      .process_id = 7,
+      .queue_id = 1,
+      .ring_base_va = 0x100,
+      .ring_size = kAqlPacketBytes,
+      .read_ptr_va = 0x80,
+      .write_ptr_va = 0x88,
+      .doorbell_va = 0x90,
+      .doorbell_mode = QueueDoorbellMode::VmPolled,
+  };
+}
+
+TEST(CommandProcessorPacketFetch, IdleLegacyQueuesRereadCursorsAndPinEachAdmission) {
+  GpuVm gpu_vm;
+  auto backing = std::make_shared<ByteAddressSpace>(0);
+  const auto handle = gpu_vm.register_address_space(7, backing, backing, {}, true);
+  ASSERT_TRUE(handle);
+  CommandProcessor cp("cp");
+  cp.set_gpu_vm(&gpu_vm);
+  auto config = idle_queue_config(handle);
+  const auto read_pointer = config.read_ptr_va;
+  const auto write_pointer = config.write_ptr_va;
+  const auto ring = config.ring_base_va;
+  const auto registration = cp.register_queue(std::move(config));
+  ASSERT_NE(registration, 0u);
+  backing->observed_load_address = read_pointer;
+  ASSERT_TRUE(CommandProcessorCloseTestAccess::fetch_first_queue(cp));
+  const auto first = CommandProcessorCloseTestAccess::first_queue_access(cp);
+  ASSERT_TRUE(first);
+  ASSERT_TRUE(CommandProcessorCloseTestAccess::fetch_first_queue(cp));
+  EXPECT_EQ(backing->observed_load_widths, (std::vector<uint32_t>{8, 8}));
+  const auto idle = CommandProcessorCloseTestAccess::first_queue_access(cp);
+  ASSERT_TRUE(idle);
+  EXPECT_EQ(first->cache_identity(), idle->cache_identity());
+
+  ASSERT_TRUE(gpu_vm.invalidate(handle));
+  backing->observed_load_address = write_pointer;
+  backing->observed_load_widths.clear();
+  ASSERT_TRUE(CommandProcessorCloseTestAccess::fetch_first_queue(cp));
+  const auto refreshed = CommandProcessorCloseTestAccess::first_queue_access(cp);
+  ASSERT_TRUE(refreshed);
+  EXPECT_NE(refreshed->cache_namespace(), first->cache_namespace());
+  EXPECT_FALSE(cp.queue_faulted_for_test(1, 7));
+
+  hsa_barrier_and_packet_t packet{};
+  packet.header = 0x1503;
+  ASSERT_EQ(gpu_vm.write(handle, ring, std::as_bytes(std::span(&packet, 1))),
+            VmAccessOutcome::Complete);
+  ASSERT_EQ(gpu_vm.atomic_store(handle, write_pointer, 8, 1), VmAccessOutcome::Complete);
+  ASSERT_TRUE(CommandProcessorCloseTestAccess::fetch_first_queue(cp));
+  EXPECT_EQ(backing->observed_load_widths, (std::vector<uint32_t>{8, 8}));
+  ASSERT_EQ(cp.accepted_entry_count_for_test(1, 7), 1u);
+  const auto admitted = CommandProcessorCloseTestAccess::first_queue_access(cp);
+  ASSERT_TRUE(admitted);
+  EXPECT_EQ(refreshed->cache_namespace(), admitted->cache_namespace());
+  EXPECT_NE(refreshed->cache_identity(), admitted->cache_identity());
+  EXPECT_NE(refreshed->retain_effect_gate(), admitted->retain_effect_gate());
+  EXPECT_EQ(CommandProcessorCloseTestAccess::retire_first_packet(cp), VmAccessOutcome::Complete);
+  EXPECT_TRUE(cp.unregister_queue_registration(registration));
+  EXPECT_TRUE(gpu_vm.unregister_address_space(handle));
+}
+
+TEST(CommandProcessorPacketFetch, IdleCursorProbeDoesNotSpliceAnInvalidatedGeneration) {
+  GpuVm gpu_vm;
+  auto backing = std::make_shared<ByteAddressSpace>(0);
+  const auto handle = gpu_vm.register_address_space(7, backing, backing, {}, true);
+  ASSERT_TRUE(handle);
+  CommandProcessor cp("cp");
+  cp.set_gpu_vm(&gpu_vm);
+  auto config = idle_queue_config(handle);
+  const auto write_pointer = config.write_ptr_va;
+  const auto ring = config.ring_base_va;
+  const auto registration = cp.register_queue(std::move(config));
+  ASSERT_NE(registration, 0u);
+  ASSERT_TRUE(CommandProcessorCloseTestAccess::fetch_first_queue(cp));
+  ASSERT_TRUE(CommandProcessorCloseTestAccess::first_queue_access(cp));
+
+  hsa_barrier_and_packet_t packet{};
+  packet.header = 0x1503;
+  ASSERT_EQ(gpu_vm.write(handle, ring, std::as_bytes(std::span(&packet, 1))),
+            VmAccessOutcome::Complete);
+  ASSERT_EQ(gpu_vm.atomic_store(handle, write_pointer, 8, 1), VmAccessOutcome::Complete);
+  const auto ordinary = gpu_vm.snapshot(handle);
+  ASSERT_TRUE(ordinary);
+  std::future<bool> invalidated;
+  backing->observed_load_address = write_pointer;
+  backing->on_observed_load = [&] {
+    // Invalidation retires the ordinary state under exclusive registry
+    // ownership before waiting for this pin's in-flight atomic load.
+    invalidated = std::async(std::launch::async, [&] { return gpu_vm.invalidate(handle); });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (ordinary->is_current() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::yield();
+    }
+    EXPECT_FALSE(ordinary->is_current());
+  };
+  ASSERT_TRUE(CommandProcessorCloseTestAccess::fetch_first_queue(cp));
+  backing->on_observed_load = {};
+  ASSERT_TRUE(invalidated.valid());
+  EXPECT_TRUE(invalidated.get());
+  EXPECT_TRUE(cp.queue_faulted_for_test(1, 7));
+  EXPECT_EQ(cp.accepted_entry_count_for_test(1, 7), 0u);
+  EXPECT_EQ(gpu_vm.atomic_load(handle, ring, 2).value, packet.header);
+  EXPECT_TRUE(cp.unregister_queue_registration(registration));
+  EXPECT_TRUE(gpu_vm.unregister_address_space(handle));
+}
+
+TEST(CommandProcessorPacketFetch, IdleProbeRespectsCursorAndDoorbellAcrossRegistrations) {
+  GpuVm gpu_vm;
+  auto backing = std::make_shared<ByteAddressSpace>(0);
+  const auto handle = gpu_vm.register_address_space(7, backing, backing, {}, true);
+  ASSERT_TRUE(handle);
+  CommandProcessor cp("cp");
+  cp.set_gpu_vm(&gpu_vm);
+  for (auto mode : {QueueDoorbellMode::Explicit, QueueDoorbellMode::VmPolled}) {
+    auto config = idle_queue_config(handle);
+    config.doorbell_mode = mode;
+    config.last_doorbell = UINT64_MAX;
+    const auto read_pointer = config.read_ptr_va;
+    const auto registration = cp.register_queue(std::move(config));
+    ASSERT_NE(registration, 0u);
+    EXPECT_FALSE(CommandProcessorCloseTestAccess::first_queue_access(cp));
+    ASSERT_EQ(gpu_vm.atomic_store(handle, read_pointer, 8, 0), VmAccessOutcome::Complete);
+    ASSERT_TRUE(CommandProcessorCloseTestAccess::fetch_first_queue(cp));
+    ASSERT_TRUE(CommandProcessorCloseTestAccess::first_queue_access(cp));
+    ASSERT_EQ(gpu_vm.atomic_store(handle, read_pointer, 8, 4), VmAccessOutcome::Complete);
+    ASSERT_TRUE(CommandProcessorCloseTestAccess::fetch_first_queue(cp));
+    EXPECT_EQ(CommandProcessorCloseTestAccess::first_fetch_cursor(cp),
+              mode == QueueDoorbellMode::Explicit ? 0u : 4u);
+    EXPECT_FALSE(cp.queue_faulted_for_test(1, 7));
+    EXPECT_TRUE(cp.unregister_queue_registration(registration));
+  }
+  EXPECT_TRUE(gpu_vm.unregister_address_space(handle));
+}
+
 TEST(CommandProcessorPacketFetch, AqlSlotReleasePrecedesCursorAndRetriesItsRetirementSnapshot) {
   for (const auto outcome :
        {VmAccessOutcome::Complete, VmAccessOutcome::Unavailable, VmAccessOutcome::Faulted}) {
@@ -1571,6 +1729,78 @@ TEST(GpuVmService, SharedPinnedSnapshotRetainsBackingAndPreservesValueCopies) {
   EXPECT_EQ(copied->read(0, value), VmAccessOutcome::Revoked);
   copied.reset();
   EXPECT_TRUE(backing_lifetime.expired());
+}
+
+TEST(GpuVmService, LegacyPinGenerationRequiresItsOriginalVmAndBothLiveStates) {
+  std::optional<GpuVm> vm(std::in_place);
+  auto backing = std::make_shared<ByteAddressSpace>(0x11);
+  const auto bind = [&]() { return vm->register_address_space(7, backing, backing, {}, true); };
+  const auto handle = bind();
+  ASSERT_TRUE(handle);
+  const auto live = vm->snapshot(handle);
+  const auto first = vm->snapshot_pinned(handle);
+  const auto second = vm->snapshot_pinned(handle);
+  ASSERT_TRUE(live && first && second);
+  EXPECT_EQ(vm->current_legacy_pin_generation(*live), 0u);
+  EXPECT_EQ(vm->current_legacy_pin_generation(*first), live->cache_identity());
+  EXPECT_EQ(vm->current_legacy_pin_generation(second->share_for_worker()), live->cache_identity());
+  // Hold an ordinary effect so invalidation retires its generation before
+  // reaching either pin. Neither pin can still validate the old binding.
+  auto effect = live->retain_effect_gate()->try_acquire();
+  ASSERT_TRUE(effect);
+  auto invalidate = std::async(std::launch::async, [&] { return vm->invalidate(handle); });
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!live->revoked() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  EXPECT_TRUE(live->revoked());
+  EXPECT_FALSE(first->revoked());
+  EXPECT_EQ(vm->current_legacy_pin_generation(*first), 0u);
+  effect.reset();
+  ASSERT_TRUE(invalidate.get());
+  EXPECT_TRUE(first->revoked());
+  EXPECT_EQ(vm->current_legacy_pin_generation(*first), 0u);
+  EXPECT_EQ(vm->current_legacy_pin_generation(*second), 0u);
+  const auto next = vm->snapshot_pinned(handle);
+  ASSERT_TRUE(next);
+  EXPECT_NE(vm->current_legacy_pin_generation(*next), 0u);
+  EXPECT_NE(vm->current_legacy_pin_generation(*next), live->cache_identity());
+  vm.emplace();
+  const auto replacement = bind();
+  ASSERT_EQ(handle, replacement);
+  EXPECT_EQ(vm->current_legacy_pin_generation(*next), 0u);
+  const auto last = vm->snapshot_pinned(replacement);
+  ASSERT_TRUE(last);
+  ASSERT_TRUE(vm->unregister_address_space(replacement));
+  EXPECT_EQ(vm->current_legacy_pin_generation(*last), 0u);
+}
+
+TEST(GpuVmService, LegacyPinDoesNotRetainRevokedOrdinaryState) {
+  GpuVm vm;
+  auto backing = std::make_shared<ByteAddressSpace>(0x11);
+  const auto handle = vm.register_address_space(7, backing, backing, {}, true);
+  ASSERT_TRUE(handle);
+  auto ordinary = vm.snapshot(handle);
+  const auto pin = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(ordinary && pin);
+  std::weak_ptr old_gate = ordinary->retain_effect_gate();
+  ordinary.reset();
+  ASSERT_TRUE(vm.invalidate(handle));
+  EXPECT_TRUE(old_gate.expired());
+  EXPECT_EQ(vm.current_legacy_pin_generation(*pin), 0u);
+}
+
+TEST(GpuVmService, NonLegacyPinsNeverIdentifyALegacyGeneration) {
+  GpuVm vm;
+  auto backing = std::make_shared<ByteAddressSpace>(0x11);
+  const auto handle = vm.register_address_space(7, backing, backing);
+  ASSERT_TRUE(handle);
+  const auto pin = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(pin);
+  EXPECT_EQ(vm.current_legacy_pin_generation(*pin), 0u);
+  ASSERT_TRUE(vm.replace_translated(handle, backing, backing));
+  EXPECT_TRUE(pin->is_current());
+  EXPECT_EQ(vm.current_legacy_pin_generation(*pin), 0u);
 }
 
 TEST(GpuVmService, AccessSnapshotIsRevokedAndNamespacesItsTranslationEpoch) {

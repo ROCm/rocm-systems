@@ -127,6 +127,30 @@ void Decoder::activate_pool(AllocFn alloc, DeallocFn dealloc, void *pool) {
   Instruction::alloc_pool_ = pool;
 }
 
+void Decoder::mark_nondeterministic_valu_source(Instruction &inst, uint32_t selector) {
+  if (!(inst.flags() & VALU)) {
+    return;
+  }
+  for (int index = 0; index < inst.num_src_operands(); ++index) {
+    const auto *src = inst.src_operand(index);
+    if (src && src->encoding_value() == static_cast<int>(selector) &&
+        src->has_register_selector()) {
+      inst.flags_ |= NONDETERMINISTIC_VALU_SOURCE;
+      return;
+    }
+  }
+}
+
+void Decoder::qualify_matrix_registers(Instruction &inst) {
+  // A native matrix can read more words than its listed result. Withdraw
+  // the vector shortcut here so custom handlers retain their own declarations.
+  amdgpu::RegisterModifiers modifiers;
+  inst.amdgpu_register_modifiers(modifiers);
+  if (modifiers.matrix_inputs == amdgpu::MatrixInputs::WiderTied) {
+    inst.flags_ &= ~DIRECT_REGISTER_ACCESSES;
+  }
+}
+
 Result Decoder::validate_instruction_operands(const Instruction &inst,
                                               const DecodeErrorEmitter &emit_error) {
   for (int index = 0; index < inst.num_src_operands(); ++index) {

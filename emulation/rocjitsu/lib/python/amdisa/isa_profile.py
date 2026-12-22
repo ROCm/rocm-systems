@@ -471,6 +471,7 @@ class IsaProfile(ABC):
     # The GFX10 and CDNA1–4 ISA manuals specify a single DATA0 access for
     # double-address DS instructions when their two offsets are equal.
     coincident_ds_ignores_data1 = False
+    lds_counter_uses_m0 = True
     # GFX11 GLC bypasses scalar/vector L1 for SMEM, buffer and FLAT/GLOBAL requests.
     gfx11_memory_cache_policy = False
     # Resident GFX10 buffer loads preserve the shader-initialized TFE status VGPR.
@@ -2472,6 +2473,8 @@ class Rdna1Profile(_AmdgpuProfileBase):
       padding fields for gaps in the MicrocodeFormat bitfield layout.
     """
 
+    cndmask_b32_uses_f32_modifiers = True
+
     @property
     def dpp_bound_ctrl_applies_to_inactive_sources(self) -> bool:
         # gfx1010/gfx1030 MOV and ADD preserve the destination for FI=BC=0.
@@ -2486,6 +2489,9 @@ class Rdna1Profile(_AmdgpuProfileBase):
         # a VCC bit that was already 1. RDNA3 and RDNA4 also clear it.
         return True
 
+    # gfx1010/1030 LDS APPEND and CONSUME address the instruction
+    # offset relative to the workgroup. Only GDS uses the M0 window.
+    lds_counter_uses_m0 = False
     gfx10_buffer_tfe = True
     buffer_lds_dword_extend = True
     coincident_ds_ignores_data1 = True
@@ -2552,6 +2558,24 @@ class Rdna1Profile(_AmdgpuProfileBase):
     @property
     def indexed_gds_counts_empty_exec(self) -> bool:
         # GFX10 issues nullified GDS returns as if EXEC were zero.
+        return True
+
+    def scalar_atomic_denorm_modes(
+        self, operation: str, elem_size: int, *, ds: bool
+    ) -> tuple[str, str]:
+        # GFX10 L2 comparisons flush inputs under the same MODE bit as LDS,
+        # including 64-bit minimum and maximum.
+        _, mode = super().scalar_atomic_denorm_modes(operation, elem_size, ds=ds)
+        return mode, mode
+
+    @property
+    def atomic_legacy_minmax(self) -> bool:
+        # GFX10 MIN/MAX return the winner after MODE input flushing.
+        return False
+
+    @property
+    def atomic_minmax_snan_wins(self) -> bool:
+        # gfx1010 and gfx1030 prefer a signaling NaN, then the DATA payload.
         return True
 
     @property
@@ -2668,9 +2692,6 @@ class Rdna2Profile(Rdna1Profile):
 
     check_buffer_load_result_bounds = True
     separately_rounded_mad_opcodes = frozenset()
-    packed_mul_lo_u16_clamp = True
-    mul_lo_u16_clamp_encodings = frozenset({'ENC_VOP3'})
-    cndmask_b32_uses_f32_modifiers = True
 
     # GFX10.3 assigns SADDR=127 to the immediate-only scratch form.
     scratch_has_vaddr_expr = 'inst_.saddr == 0x7D'
@@ -2701,6 +2722,8 @@ class Rdna3Profile(_AmdgpuProfileBase):
     - Reserved field omissions (version 1.0.0): synthesized by the parser.
     """
 
+    # LDS APPEND/CONSUME use the instruction offset from the workgroup base.
+    lds_counter_uses_m0 = False
     scratch_has_vaddr_expr = 'inst_.sve != 0'
     gfx11_memory_cache_policy = True
     gfx11_buffer_tfe = True
@@ -2727,6 +2750,16 @@ class Rdna3Profile(_AmdgpuProfileBase):
         return super().normalize_operand_type(enc_name, field_name, operand_type)
 
     flat_saddr_null_aliases = ('127',)
+
+    @property
+    def atomic_legacy_minmax(self) -> bool:
+        # GFX11 MIN/MAX return the winner after MODE input flushing.
+        return False
+
+    @property
+    def atomic_minmax_snan_wins(self) -> bool:
+        # Signaling NaNs take priority. DATA wins ties, including two quiet NaNs.
+        return True
 
     @property
     def renders_gfx11_image_syntax(self) -> bool:
@@ -2988,10 +3021,13 @@ class Rdna3Profile(_AmdgpuProfileBase):
 class Rdna3_5Profile(Rdna3Profile):
     """ISA profile for RDNA3.5 (GFX11.5, Navi3.5x).
 
-    Inherits all properties from ``Rdna3Profile``.  Provided as a distinct
-    class so the codegen pipeline can auto-detect RDNA3.5 XML files
-    separately from RDNA3.
+    Shares the GFX11 instruction families and overrides target-specific behavior.
     """
+
+    @property
+    def atomic_source_nan_first(self) -> bool:
+        # gfx1151 L2 ADD_F32 takes the incoming NaN when both inputs are NaNs.
+        return True
 
     @property
     def semantic_class_overrides(self) -> dict[str, str]:
@@ -3047,6 +3083,7 @@ class Rdna4Profile(_AmdgpuProfileBase):
       ``gen_vopd`` after normal instruction generation skips it.
     """
 
+    lds_counter_uses_m0 = False
     supports_sleep_wakeup_credit = True
 
     _SKIP_DPP_SDWA = True
@@ -3398,6 +3435,7 @@ class Cdna5Profile(Rdna4Profile):
     C++ lives under ``amdgpu/cdna5`` in the ``cdna5`` namespace.
     """
 
+    lds_counter_uses_m0 = True
     supports_compact_packed_fmac_dpp = False
     flat_saddr_null_aliases = ()
 

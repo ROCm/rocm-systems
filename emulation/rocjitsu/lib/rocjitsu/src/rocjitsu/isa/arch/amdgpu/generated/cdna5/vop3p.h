@@ -348,6 +348,12 @@ class VWmmaF3216x16x128F8f6f4Vop3p : public Vop3p {
 public:
   VWmmaF3216x16x128F8f6f4Vop3p(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3p::amdgpu_register_modifiers(modifiers);
+    modifiers.matrix_inputs = (inst_.opsel > 4 || ((inst_.opsel_hi_2 << 2) | inst_.opsel_hi) > 4)
+                                  ? amdgpu::MatrixInputs::Rejected
+                                  : amdgpu::MatrixInputs::Ordinary;
+  }
   void build_modifiers(std::string &out) const override;
   Operand vdst;
   Operand src0;
@@ -486,6 +492,11 @@ class VSwmmacF3216x16x64F16Vop3p : public Vop3p {
 public:
   VSwmmacF3216x16x64F16Vop3p(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3p::amdgpu_register_modifiers(modifiers);
+    modifiers.matrix_inputs = ((inst_.neg | inst_.neg_hi) & 3u) ? amdgpu::MatrixInputs::Rejected
+                                                                : amdgpu::MatrixInputs::Ordinary;
+  }
   void implicit_uses(RegisterSet &uses) const override;
   void implicit_use_operands(std::vector<const ::rocjitsu::Operand *> &operands) const override;
   void build_modifiers(std::string &out) const override;
@@ -499,6 +510,11 @@ class VSwmmacF3216x16x64Bf16Vop3p : public Vop3p {
 public:
   VSwmmacF3216x16x64Bf16Vop3p(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3p::amdgpu_register_modifiers(modifiers);
+    modifiers.matrix_inputs = ((inst_.neg | inst_.neg_hi) & 3u) ? amdgpu::MatrixInputs::Rejected
+                                                                : amdgpu::MatrixInputs::Ordinary;
+  }
   void implicit_uses(RegisterSet &uses) const override;
   void implicit_use_operands(std::vector<const ::rocjitsu::Operand *> &operands) const override;
   void build_modifiers(std::string &out) const override;
@@ -512,6 +528,11 @@ class VSwmmacF1616x16x64F16Vop3p : public Vop3p {
 public:
   VSwmmacF1616x16x64F16Vop3p(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3p::amdgpu_register_modifiers(modifiers);
+    modifiers.matrix_inputs = ((inst_.neg | inst_.neg_hi) & 3u) ? amdgpu::MatrixInputs::Rejected
+                                                                : amdgpu::MatrixInputs::Ordinary;
+  }
   void implicit_uses(RegisterSet &uses) const override;
   void implicit_use_operands(std::vector<const ::rocjitsu::Operand *> &operands) const override;
   void build_modifiers(std::string &out) const override;
@@ -525,6 +546,11 @@ class VSwmmacBf1616x16x64Bf16Vop3p : public Vop3p {
 public:
   VSwmmacBf1616x16x64Bf16Vop3p(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3p::amdgpu_register_modifiers(modifiers);
+    modifiers.matrix_inputs = ((inst_.neg | inst_.neg_hi) & 3u) ? amdgpu::MatrixInputs::Rejected
+                                                                : amdgpu::MatrixInputs::Ordinary;
+  }
   void implicit_uses(RegisterSet &uses) const override;
   void implicit_use_operands(std::vector<const ::rocjitsu::Operand *> &operands) const override;
   void build_modifiers(std::string &out) const override;
@@ -538,6 +564,11 @@ class VSwmmacBf16f3216x16x64Bf16Vop3p : public Vop3p {
 public:
   VSwmmacBf16f3216x16x64Bf16Vop3p(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3p::amdgpu_register_modifiers(modifiers);
+    modifiers.matrix_inputs = ((inst_.neg | inst_.neg_hi) & 3u) ? amdgpu::MatrixInputs::Rejected
+                                                                : amdgpu::MatrixInputs::WiderTied;
+  }
   void append_dst_operand(std::string &out, uint8_t operand_index) const override;
   void implicit_uses(RegisterSet &uses) const override;
   void implicit_use_operands(std::vector<const ::rocjitsu::Operand *> &operands) const override;
@@ -924,6 +955,10 @@ class VWmmaF6416x16x4F64Vop3p : public Vop3p {
 public:
   VWmmaF6416x16x4F64Vop3p(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3p::amdgpu_register_modifiers(modifiers);
+    modifiers.matrix_inputs = amdgpu::MatrixInputs::FullWave32;
+  }
   void build_modifiers(std::string &out) const override;
   Operand vdst;
   Operand src0;
@@ -936,6 +971,13 @@ public:
   VWmmaScaleF32Vop3px2(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
   void build_modifiers(std::string &out) const override;
+  amdgpu::WmmaScaleSelection scale_selection() const {
+    return {bool(scale_inst_.opsel & 1), bool(scale_inst_.opsel_hi & 1), inst_.op == 0x88};
+  }
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3p::amdgpu_register_modifiers(modifiers);
+    modifiers.wmma_scale = scale_selection();
+  }
 
   Operand vdst;
   Operand src0;

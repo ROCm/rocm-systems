@@ -199,6 +199,7 @@ TEST(TensorDmaDescriptorTest, BitFieldsCrossWordsAndTruncateAtTheGroupEnd) {
       }
       ASSERT_EQ(read_bits(words, offset, bit + 1), expected) << offset << ", " << bit + 1;
     }
+    EXPECT_EQ(read_bits(words, offset, UINT32_MAX), expected) << offset;
   }
 }
 
@@ -1039,6 +1040,67 @@ TEST(Gfx1250ExecutionTest, DenseTensorRowsPreserveAddressesAndPublishOnlyTheTile
           << i;
     }
   }
+}
+
+TEST(TensorDmaStateTest, PaddedResidentCopyPreservesGapsAndClearsMaskedIntervals) {
+  using namespace amdgpu::tensor_dma_detail;
+  amdgpu::Lds lds(8);
+  TensorDmaDescriptor desc;
+  desc.elem_size = 1;
+  desc.tensor_rank = 2;
+  desc.tile_dims = {128, 6};
+  desc.pad = true;
+  desc.pad_interval = 64;
+  desc.pad_amount = 4;
+  const uint32_t bytes = 768 + 2 * 16;
+  for (uint32_t rows : {0u, 2u, 6u}) {
+    SCOPED_TRACE(rows);
+    desc.tensor_dims = {128, rows};
+    TensorDmaState state(desc, false);
+    state.dense_lds_base = 4096 - bytes;
+    state.payload.resize(128 * rows);
+    for (size_t i = 0; i < state.payload.size(); ++i) {
+      state.payload[i] = static_cast<uint8_t>(i + i / 256);
+    }
+    for (uint32_t i = 0; i < bytes; ++i) {
+      lds.write8(*state.dense_lds_base + i, 99);
+    }
+    // Crossing the resident prefix must decline even when logical LDS fits.
+    ++*state.dense_lds_base;
+    EXPECT_FALSE(try_copy_padded_lds(state, lds));
+    --*state.dense_lds_base;
+    ASSERT_TRUE(try_copy_padded_lds(state, lds));
+    for (uint32_t i = 0; i < bytes; ++i) {
+      const uint32_t block = i / 272;
+      const uint32_t column = i % 272;
+      const uint8_t expected = column >= 256 ? 99 : block * 2 < rows ? column + block : 0;
+      EXPECT_EQ(lds.read8(*state.dense_lds_base + i), expected) << i;
+    }
+  }
+}
+
+TEST(TensorDmaStateTest, WideMaskedIntervalsClearNonzeroFirstAndLastBytes) {
+  using namespace amdgpu::tensor_dma_detail;
+  amdgpu::Lds lds(4);
+  TensorDmaDescriptor desc;
+  desc.elem_size = 1;
+  desc.tensor_rank = 2;
+  desc.tile_dims = {1024, 3};
+  desc.tensor_dims = {1024, 0};
+  desc.pad = true;
+  desc.pad_interval = 256;
+  desc.pad_amount = 4;
+  TensorDmaState state(desc, false);
+  state.dense_lds_base = 1;
+  lds.write8(1024, 1); // Last byte of the first interval.
+  lds.write8(1025, 2); // Gap.
+  lds.write8(2081, 3); // First byte of the last interval.
+  lds.write8(3105, 4); // One past the tile.
+  ASSERT_TRUE(try_copy_padded_lds(state, lds));
+  EXPECT_EQ(lds.read8(1024), 0);
+  EXPECT_EQ(lds.read8(1025), 2);
+  EXPECT_EQ(lds.read8(2081), 0);
+  EXPECT_EQ(lds.read8(3105), 4);
 }
 
 TEST(Gfx1250ExecutionTest, TensorDmaPaddedDenseRowsZeroFillOnlyTheMaskedSuffix) {
@@ -3249,6 +3311,23 @@ TEST(Gfx1250ExecutionTest, TensorDmaGatherAcceptsUnusedAliasedD3) {
   ASSERT_TRUE(cu->execute_instruction(&load, *wf).succeeded());
   for (uint32_t i = 0; i < 4; ++i) {
     EXPECT_EQ(cu->lds().read32(wf->lds_base() + i * 4), 0x44000000u + i + 1);
+  }
+  EXPECT_TRUE(wf->wait_counters().empty());
+
+  // With the same encoding and retired storage, dense mode interprets the
+  // index count as a row count and treats aliased D3 as absent.
+  const auto *state = load.data();
+  ASSERT_NE(state, nullptr);
+  load.retire_data();
+  write_wave_sgpr(*cu, *wf, 0, 1);
+  ASSERT_TRUE(cu->execute_instruction(&load, *wf).succeeded());
+  ASSERT_EQ(load.data(), state);
+  const auto &desc = load.data_as<amdgpu::tensor_dma_detail::TensorDmaState>()->desc;
+  EXPECT_EQ(desc.valid_indices, 0u);
+  EXPECT_EQ(desc.gather_indices[0], 0u);
+  EXPECT_EQ(desc.tensor_dims[4], 0u);
+  for (uint32_t i = 0; i < 4; ++i) {
+    EXPECT_EQ(cu->lds().read32(wf->lds_base() + i * 4), 0x44000000u + i);
   }
   EXPECT_TRUE(wf->wait_counters().empty());
 }

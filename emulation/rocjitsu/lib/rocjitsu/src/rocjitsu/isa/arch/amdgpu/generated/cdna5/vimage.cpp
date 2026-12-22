@@ -25,6 +25,7 @@ TensorLoadToLdsVimage::TensorLoadToLdsVimage(const MachineInst *inst)
   src_operands_[3] = &vaddr3;
   num_src_ = 4;
   num_dst_ = 0;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::TENSOR_LOAD_TO_LDS);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Tensor, amdgpu::MemoryKind::Load);
@@ -56,6 +57,7 @@ TensorStoreFromLdsVimage::TensorStoreFromLdsVimage(const MachineInst *inst)
   src_operands_[3] = &vaddr3;
   num_src_ = 4;
   num_dst_ = 0;
+  flags_ |= EXPLICIT_REGISTER_ACCESSES;
   flags_ |= MEMORY_WAIT_PRODUCER;
   set_amdgpu_operation(amdgpu::Operation::TENSOR_STORE_FROM_LDS);
   set_amdgpu_memory(amdgpu::MemoryAddressing::Tensor, amdgpu::MemoryKind::Store);

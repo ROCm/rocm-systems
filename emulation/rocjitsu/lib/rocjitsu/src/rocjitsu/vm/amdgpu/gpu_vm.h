@@ -487,6 +487,10 @@ public:
   /// retries on the root that admitted the transaction. Invalidation,
   /// unregister, and reset still revoke it synchronously.
   [[nodiscard]] std::optional<GpuVmAccess> snapshot_pinned(AddressSpaceHandle handle);
+  /// Return the ordinary generation's cache identity when this VM created the
+  /// legacy pin and both access states remain current. Zero requires a fresh
+  /// lookup. This test does not pin page-table entries or authorize effects.
+  [[nodiscard]] uint64_t current_legacy_pin_generation(const GpuVmAccess &pin) const;
   /// @brief Capture the current binding selected by a numeric VMID.
   /// @details The lookup and snapshot occur under one lock, so unregister and
   /// VMID reuse cannot substitute a different generation between them.

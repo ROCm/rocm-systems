@@ -40,7 +40,7 @@ namespace tensor_dma_detail {
 // i16 indices. Table 62 selects gather with bit 31, so this word requests a
 // dense transfer and the packed row indices are decoded as dense descriptor fields.
 //
-// read_descriptor treats VADDR3 == VADDR2 as an unused D3 outside gather mode.
+// acquire_tensor_state treats VADDR3 == VADDR2 as an unused D3 outside gather mode.
 // parse_descriptor consumes the resulting arrays literally: null optional
 // groups read as zero, zero strides alias coordinates, and gather is rank two.
 // For positive tile extents, applying the ISA out-of-bounds rule to an axis with
@@ -50,14 +50,14 @@ constexpr int kSgprNull = 124;
 constexpr uint32_t kGlobalHighBitsMask = (1u << 25) - 1u;
 
 template <size_t WordCount>
-uint64_t read_bits(const std::array<uint32_t, WordCount> &words, uint32_t bit_offset,
-                   uint32_t bit_count) {
+[[gnu::always_inline]] inline uint64_t read_bits(const std::array<uint32_t, WordCount> &words,
+                                                 uint32_t bit_offset, uint32_t bit_count) {
   if (bit_offset >= WordCount * 32) {
     return 0;
   }
   // Truncate fields at the end of the group before either word extraction.
-  const int width =
-      static_cast<int>(std::min<size_t>({bit_count, 64, WordCount * 32 - bit_offset}));
+  const int width = static_cast<int>(
+      std::min<size_t>(std::min(bit_count, uint32_t{64}), WordCount * 32 - bit_offset));
   const auto *first = words.data() + bit_offset / 32;
   const int offset = static_cast<int>(bit_offset % 32);
   uint64_t value = util::extract_bits_from_words(first, offset, std::min(width, 32));
@@ -93,10 +93,6 @@ util::FailureOr<std::array<uint32_t, N>> read_sgpr_group(const Wavefront &wf, in
 
 class TensorDmaDescriptor {
 public:
-  std::array<uint32_t, 4> d0{};
-  std::array<uint32_t, 8> d1{};
-  std::array<uint32_t, 4> d2{};
-  std::array<uint32_t, 4> d3{};
   uint32_t count = 0;
   uint64_t global_base = 0;
   uint32_t lds_base = 0;
@@ -127,15 +123,10 @@ public:
   uint32_t tile_rows() const { return gather ? valid_indices : tile_dims[1]; }
 };
 
-inline TensorDmaDescriptor parse_descriptor(std::array<uint32_t, 4> d0, std::array<uint32_t, 8> d1,
-                                            std::array<uint32_t, 4> d2,
-                                            std::array<uint32_t, 4> d3) {
-  TensorDmaDescriptor desc;
-  desc.d0 = d0;
-  desc.d1 = d1;
-  desc.d2 = d2;
-  desc.d3 = d3;
-
+/// Populate a default-initialized descriptor with the four sampled register groups.
+inline void parse_descriptor(TensorDmaDescriptor &desc, const std::array<uint32_t, 4> &d0,
+                             const std::array<uint32_t, 8> &d1, const std::array<uint32_t, 4> &d2,
+                             const std::array<uint32_t, 4> &d3) {
   // CDNA5 ISA section 10.11.4, descriptor groups 0 through 3.
   desc.count = d0[0] & 0x3u;
   desc.gather = (d0[0] & (1u << 31)) != 0;
@@ -220,7 +211,6 @@ inline TensorDmaDescriptor parse_descriptor(std::array<uint32_t, 4> d0, std::arr
       }
     }
   }
-  return desc;
 }
 
 // Keep original dimension numbers because strides and bounds refer to descriptor axes.
@@ -692,12 +682,47 @@ inline void for_each_dense_lds_range(const TensorDmaState &state, Visitor visit)
   }
 }
 
+// Publish whole padded intervals under one residency check. The dense descriptor
+// already proves the padded end is in the workgroup's allocation.
+inline bool try_copy_padded_lds(const TensorDmaState &state, Lds &lds) {
+  const auto [interval, gap] = tensor_dma_lds_padding(state.desc);
+  const size_t bytes = state.dense_element_count() * state.desc.elem_size;
+  const size_t staged = state.payload.size();
+  if (!interval || bytes < interval || staged > bytes || bytes % interval || staged % interval) {
+    return false;
+  }
+  const uint64_t span = bytes + (bytes / interval - 1) * gap;
+  auto dst = lds.materialized_write_range(*state.dense_lds_base, span);
+  if (dst.empty()) {
+    return false;
+  }
+  size_t offset = 0;
+  for (size_t i = 0; i < staged; i += interval) {
+    std::memcpy(dst.data() + offset, state.payload.data() + i, interval);
+    offset += interval + gap;
+  }
+  for (size_t i = staged; i < bytes; i += interval) {
+    // A wide masked suffix can already contain zeros. For the largest
+    // encoded interval, compare the resident bytes before dirtying the
+    // cache lines. Smaller intervals favor an unconditional fill.
+    static constexpr std::array<uint8_t, 256 * sizeof(uint32_t)> zeros{};
+    if (interval != zeros.size() || std::memcmp(dst.data() + offset, zeros.data(), interval)) {
+      std::memset(dst.data() + offset, 0, interval);
+    }
+    offset += interval + gap;
+  }
+  return true;
+}
+
 // Copy contiguous LDS runs together, preserving tile order for overlapping
 // iterations. A clipped element copies only its in-range prefix.
 inline void copy_tensor_lds(TensorDmaState &state, Wavefront &wf) {
   if (state.dense_lds_base) {
     const auto staged = static_cast<uint32_t>(state.payload.size());
     auto &lds = wf.lds();
+    if (state.desc.pad && try_copy_padded_lds(state, lds)) {
+      return;
+    }
     for_each_dense_lds_range(state, [&](uint32_t address, uint32_t offset, uint32_t bytes) {
       const uint32_t copied = offset < staged ? std::min(bytes, staged - offset) : 0;
       if (copied) {
@@ -1246,7 +1271,8 @@ private:
 };
 
 template <typename Inst>
-util::FailureOr<TensorDmaDescriptor> read_descriptor(const Inst &inst, const Wavefront &wf) {
+util::FailureOr<std::unique_ptr<TensorDmaState>>
+acquire_tensor_state(Inst &inst, const Wavefront &wf, bool store_from_lds) {
   auto d0 = read_sgpr_group<4>(wf, inst.vaddr0.encoding_value(), false);
   if (d0.failed()) [[unlikely]] {
     return util::Result::failure();
@@ -1270,7 +1296,9 @@ util::FailureOr<TensorDmaDescriptor> read_descriptor(const Inst &inst, const Wav
   if (d3.failed()) [[unlikely]] {
     return util::Result::failure();
   }
-  return parse_descriptor(d0.value(), d1.value(), d2.value(), d3.value());
+  auto state = inst.template acquire_data<TensorDmaState>(TensorDmaDescriptor{}, store_from_lds);
+  parse_descriptor(state->desc, d0.value(), d1.value(), d2.value(), d3.value());
+  return state;
 }
 
 template <typename Inst>
@@ -1281,13 +1309,13 @@ util::Result execute_tensor_dma(Inst &inst, Wavefront &wf, bool store_from_lds) 
     inst.set_data(nullptr);
   }
   if (inst.data() == nullptr) {
-    const auto desc = read_descriptor(inst, wf);
-    if (desc.failed()) [[unlikely]] {
+    auto acquired = acquire_tensor_state(inst, wf, store_from_lds);
+    if (acquired.failed()) [[unlikely]] {
       return util::Result::failure();
     }
-    auto state = inst.template acquire_data<TensorDmaState>(desc.value(), store_from_lds);
+    auto &state = acquired.value();
     state->pc = wf.pc;
-    if (desc.value().active() && prepare_tensor(*state, wf).failed()) [[unlikely]] {
+    if (state->desc.active() && prepare_tensor(*state, wf).failed()) [[unlikely]] {
       return util::Result::failure();
     }
     // Only a fresh instruction reaches this block: a deferred transfer resumes

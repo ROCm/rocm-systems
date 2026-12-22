@@ -79,7 +79,8 @@ enum InstFlags : uint64_t {
   XCNT_DRAIN = (1ULL << 19),
   /// @brief This ISA suppresses issue of this instruction while MODE.VSKIP is set.
   VSKIP_AFFECTED = (1ULL << 20),
-  /// @brief Listed operands cover all possible VGPR accesses, including partial writes.
+  /// @brief Probe listed operands for VGPR accesses, including partial writes.
+  /// Built-in execution decoders clear this flag for a wider tied input.
   DIRECT_REGISTER_ACCESSES = (1ULL << 21),
   /// @brief Unconditional full-dword memory results described by the decoded destinations.
   SIMPLE_MEMORY_RESULT = (1ULL << 22),
@@ -176,7 +177,13 @@ enum InstFlags : uint64_t {
   /// @brief Memory data uses D16 register packing, including whole packed tuples.
   /// @details This describes register data layout, not whether a particular
   /// destination preserves bytes. A packed pair can write a complete DWORD.
-  D16_MEMORY_DATA = (1ULL << 56)
+  D16_MEMORY_DATA = (1ULL << 56),
+  /// The target cannot supply a repeatable value for an explicit VALU source.
+  NONDETERMINISTIC_VALU_SOURCE = (1ULL << 57),
+  /// @brief On a validated target decode, listed operands cover every register
+  /// access except implicit EXEC, VCC, SCC and M0. Dynamic addressing,
+  /// allocation and delegates still require issue-time checks.
+  EXPLICIT_REGISTER_ACCESSES = (1ULL << 58)
 };
 
 class BasicBlock;

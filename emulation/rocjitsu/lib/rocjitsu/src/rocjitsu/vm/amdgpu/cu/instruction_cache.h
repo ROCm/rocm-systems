@@ -100,18 +100,33 @@ public:
   [[nodiscard, gnu::always_inline]] VmAccessOutcome
   fetch(const GpuVmAccess &access, uint64_t pc, uint8_t *dst, uint32_t byte_count = kFetchBytes) {
     synchronize_coherence_epoch();
-    // The contiguous range remembers which slots have matching tags under
-    // this grant. Still validate its owner before reading the live publication
-    // and revocation counters for every instruction.
-    if (byte_count == kFetchBytes && pc - first_pc_ < pc_count_ &&
-        access.cache_identity() == code_grant_.identity() && code_grant_.covers(pc, kFetchBytes)) {
+    if (byte_count == kFetchBytes && granted_window(access, pc)) {
       std::memcpy(dst, bytes_ + byte_offset(pc), kFetchBytes);
       return VmAccessOutcome::Complete;
     }
     return fetch_resident(access, pc, dst, byte_count);
   }
 
+  /// Recheck a previously fetched window without filling or calling the frontend.
+  /// A miss leaves maintenance and any faults to ordinary fetch.
+  [[gnu::always_inline]] bool matches_granted_window(const GpuVmAccess &access, uint64_t pc,
+                                                     const uint32_t *words) const {
+    if (coherence_->current_instruction_epoch() != coherence_epoch_ ||
+        !granted_window(access, pc)) {
+      return false;
+    }
+    return std::memcmp(bytes_ + byte_offset(pc), words, kFetchBytes) == 0;
+  }
+
 private:
+  // The contiguous range remembers which slots have matching tags under
+  // this grant. Still validate its owner before reading the live publication
+  // and revocation counters for every instruction.
+  [[gnu::always_inline]] bool granted_window(const GpuVmAccess &access, uint64_t pc) const {
+    return pc - first_pc_ < pc_count_ && access.cache_identity() == code_grant_.identity() &&
+           code_grant_.covers(pc, kFetchBytes);
+  }
+
   RJ_NOINLINE VmAccessOutcome fetch_resident(const GpuVmAccess &access, uint64_t pc, uint8_t *dst,
                                              uint32_t byte_count) {
     const uint32_t line_offset = static_cast<uint32_t>(pc) & (kLineSize - 1);

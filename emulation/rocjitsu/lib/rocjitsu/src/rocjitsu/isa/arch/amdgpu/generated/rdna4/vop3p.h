@@ -277,6 +277,10 @@ class VDot4F32Fp8Bf8Vop3p : public Vop3p {
 public:
   VDot4F32Fp8Bf8Vop3p(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3p::amdgpu_register_modifiers(modifiers);
+    modifiers.masked_ternary = amdgpu::MaskedTernary::DppDestinations;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -290,6 +294,10 @@ class VDot4F32Bf8Fp8Vop3p : public Vop3p {
 public:
   VDot4F32Bf8Fp8Vop3p(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3p::amdgpu_register_modifiers(modifiers);
+    modifiers.masked_ternary = amdgpu::MaskedTernary::DppDestinations;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -303,6 +311,10 @@ class VDot4F32Fp8Fp8Vop3p : public Vop3p {
 public:
   VDot4F32Fp8Fp8Vop3p(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3p::amdgpu_register_modifiers(modifiers);
+    modifiers.masked_ternary = amdgpu::MaskedTernary::DppDestinations;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
@@ -316,6 +328,10 @@ class VDot4F32Bf8Bf8Vop3p : public Vop3p {
 public:
   VDot4F32Bf8Bf8Vop3p(const MachineInst *inst);
   void execute_impl(amdgpu::Wavefront &wf);
+  void amdgpu_register_modifiers(amdgpu::RegisterModifiers &modifiers) const override {
+    Vop3p::amdgpu_register_modifiers(modifiers);
+    modifiers.masked_ternary = amdgpu::MaskedTernary::DppDestinations;
+  }
   Operand vdst;
   Operand src0;
   Operand src1;
