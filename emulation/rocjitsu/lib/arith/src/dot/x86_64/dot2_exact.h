@@ -22,4 +22,14 @@ void dot2_exact_x86_64_v3(bool bf16, bool gfx11, uint32_t exec_mask, uint32_t in
 void dot2_exact_x86_64_v4(bool bf16, bool gfx11, uint32_t exec_mask, uint32_t instruction_flags,
                           uint32_t *d, const uint32_t *a, const uint32_t *b, const uint32_t *c);
 
+// Evaluate gfx1030 FP16 DOT2 exact mode with AVX2/F16C. Preserve inactive destination lanes.
+// Requires the named CPU features and validated instruction controls.
+void dot2_gfx1030_exact_x86_64_v3(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d,
+                                  const uint32_t *a, const uint32_t *b, const uint32_t *c);
+
+// Evaluate gfx1030 FP16 DOT2 exact mode with AVX-512. Preserve inactive destination lanes.
+// Requires the named CPU features and validated instruction controls.
+void dot2_gfx1030_exact_x86_64_v4(uint32_t exec_mask, uint32_t instruction_flags, uint32_t *d,
+                                  const uint32_t *a, const uint32_t *b, const uint32_t *c);
+
 } // namespace rocjitsu::arith

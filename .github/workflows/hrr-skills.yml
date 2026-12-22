@@ -144,7 +144,7 @@ jobs:
       - name: Check there is something to check
         run: |
           set -euo pipefail
-          # skillscope suppresses its own "no skills found" error when --docs is
+          # skillgauge suppresses its own "no skills found" error when --docs is
           # given, so a rename that stops matching would leave this job green
           # having graded nothing.
           mapfile -t skills < <(find projects/hrr/skills -mindepth 2 -maxdepth 2 -name SKILL.md -print | sort)
@@ -154,13 +154,13 @@ jobs:
           fi
           printf 'Found %s\n' "${skills[@]}"
 
-      # skillscope is the harness the AMD skills catalogue runs. Pinned to a
+      # skillgauge is the harness the AMD skills catalogue runs. Pinned to a
       # commit, like every action here: it grades the same skills we ship, so
       # its rules changing under us is a thing to adopt deliberately rather
       # than discover on a red run.
-      - name: Run skillscope structural checks
+      - name: Run skillgauge structural checks
         run: |
-          uvx --from git+https://github.com/amd/skillscope@68b69e2eff60c41f5d5482bb89f24e07ce4fbebb skillscope \
+          uvx --from git+https://github.com/amd/skillgauge@68b69e2eff60c41f5d5482bb89f24e07ce4fbebb skillscope \
             --repo . structural \
             --skills-dir 'projects/hrr/skills/*' \
             --skill-files skill-card.md \

@@ -11,9 +11,9 @@ diagnostics. This page documents each variable's default value, allowed values,
 and effect. Plugin selection uses JSON config entries or the rocjitsu CLI
 `--plugin` flag; plugin sinks are configured with the JSON `sinks` object.
 
-For plugin configuration details, see
-[Execution plugin system](../conceptual/execution-plugins.md). For command-line
-options that interact with these variables, see [rocjitsu CLI reference](rocjitsu-cli.md).
+See the [execution plugin guide](../conceptual/execution-plugins.md) for plugin
+configuration, including [wait checking for the race plugin](../conceptual/execution-plugins.md#race-detector).
+The [rocjitsu CLI reference](rocjitsu-cli.md) lists the command-line options.
 
 ## Diagnostic logging
 
@@ -37,15 +37,17 @@ Selects which trace log groups print at runtime.
 | **Allowed values** | `OFF`, `ALL`, a comma-separated list of `VM`, `CP`, `DBT_HOOKS`, `PLUGINS`, `DRIVER` (case-insensitive), or a numeric bitmask such as `0x3` |
 | **Effect** | Enables the listed groups when `RJ_LOG` is `info` or higher. A group prints only if it was also compiled in with the CMake option `-DRJ_LOG_GROUPS=...` (default `OFF`, which compiles every group out). |
 
-## Execution mode
+## Host signal waits
 
-### `RJ_FORCE_SCALAR`
+### `RJ_HOST_SIGNAL_WAIT`
 
-```{note}
-The default value, allowed values, and precise effect of
-`RJ_FORCE_SCALAR` are not yet documented. Documenting this variable
-requires inspection of the simulation engine's scalar execution path.
-```
+Selects how host threads wait on HSA signals while the in-process simulator runs.
+
+| | |
+|---|---|
+| **Default** | `sleep` |
+| **Allowed values** | `sleep`, `spin` |
+| **Effect** | With `sleep`, `hsa_signal_wait_scacquire`, `hsa_signal_wait_relaxed` and `hsa_signal_wait_acquire` sleep until a simulated completion (an interrupt or an SDMA signal decrement) or a 1 ms poll interval instead of spinning, while the local simulated KFD is the active driver. With `spin`, every wait is forwarded to ROCr unchanged. Any other value terminates the process with a diagnostic on its first signal wait. The value changes only how host threads wait, not how the simulator executes work, but where the simulated timeline depends on when the host submits work, the wake-up latency of `sleep` shifts it like any host jitter. Remote (daemon) and guest drivers always forward to ROCr, as does every wait unless the loaded runtime is known to have ROCr's watchdog disabled. ROCr calls the interposer's `OnLoad` tool callback, which records `HSA_SIGNAL_WAIT_ABORT_TIMEOUT`, for every load, including loads through a handle to ROCr, and its `OnUnload` callback, which forgets it, when the last reference is released. When ROCr skips loaded tools, as with an active rocprofiler-sdk tool, every wait forwards. A sleeping wait never calls ROCr's wait and samples the signal through ROCr's `hsa_signal_load_scacquire` or `hsa_signal_load_relaxed`, so an HSA API tracer that wraps ROCr's API table, such as ROCTracer, records no callbacks for the `hsa_signal_wait_*` call and one load callback for each sample. Set `spin` when tracing HSA calls to record each wait's entry and exit without the extra loads. `hsa_amd_signal_wait_any` and `hsa_amd_signal_wait_all` are not overridden. |
 
 ## Path resolution
 

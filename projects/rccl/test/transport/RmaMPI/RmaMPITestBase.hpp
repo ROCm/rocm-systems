@@ -4,7 +4,8 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-#pragma once
+#ifndef RMA_MPI_TEST_BASE_HPP
+#define RMA_MPI_TEST_BASE_HPP
 
 #ifdef MPI_TESTS_ENABLED
 #ifdef RCCL_HAS_RMA_IB_PROXY
@@ -80,6 +81,8 @@ protected:
     // Polling
     static constexpr int kDefaultPollTimeoutMs = 5000;
     static constexpr int kPollSleepUs          = 100;
+    // How long Barrier keeps running rmaProgress after every rank has arrived.
+    static constexpr int kBarrierDrainUs       = 1000;
 
     // Plugin handle table under test (resolved in SetUp from env var).
     ncclRma_t* rma_ = nullptr;
@@ -107,6 +110,9 @@ protected:
     // rma_->devices(), so an override may inspect nDevices_ and build vNICs.
     virtual int SelectDevice() { return 0; }
 
+    // Called before a skip for a missing RMA backend or device; an override may turn it into a failure.
+    virtual void OnMissingRmaPrereq(const char* /*what*/) {}
+
     std::string skipReason_;
 
     // Bail out on every rank at once: a lone return strands the peers in the next
@@ -133,6 +139,7 @@ protected:
                              envNet ? envNet : "<unset>");
                 warned = true;
             }
+            OnMissingRmaPrereq("no RMA backend for the current NCCL_NET");
             GTEST_SKIP() << "No RMA backend available for current NCCL_NET";
             return;
         }
@@ -272,7 +279,8 @@ protected:
 
     bool SetUpFixture(int minProcesses = kMinProcessesForMPI,
                       int maxProcesses = kNoProcessLimit,
-                      int minNodes = 1)
+                      int minNodes = 1,
+                      int maxNodes = kNoNodeLimit)
     {
         // SetUp() already recorded the skip + warning when NCCL_NET wasn't
         // ib / ib-cast. Short-circuit so the per-test body doesn't proceed to
@@ -281,7 +289,7 @@ protected:
 
         if(!validateTestPrerequisites(minProcesses, maxProcesses,
                                       kNoPowerOfTwoRequired,
-                                      minNodes, kNoNodeLimit))
+                                      minNodes, maxNodes))
         {
             return false;
         }
@@ -314,6 +322,7 @@ protected:
         }
         if(nDevices_ <= 0)
         {
+            OnMissingRmaPrereq("no IB RMA-capable devices on this host");
             // See comment above on the bool-vs-void GTEST_SKIP wrapping.
             [&]() { GTEST_SKIP() << "No IB RMA-capable devices on this host"; }();
             return false;
@@ -324,6 +333,7 @@ protected:
         int selected = SelectDevice();
         if(AnyRankFailed(selected < 0))
         {
+            OnMissingRmaPrereq("the requested RMA device is unavailable on a rank");
             // See comment above on the bool-vs-void GTEST_SKIP wrapping.
             [&]() {
                 GTEST_SKIP() << (skipReason_.empty() ? "Requested RMA device unavailable on a peer"
@@ -489,6 +499,16 @@ protected:
                                 request);
     }
 
+    // A backend that serves its peers from the CPU (IB-CAST write-only: the target answers a Get and applies a
+    // Signal) moves only while rmaProgress runs on the target, as the proxy progress thread runs it in production.
+    // A rank that only waits in MPI would stall every peer that has work queued for it. No-op for backends without
+    // rmaProgress.
+    ncclResult_t DriveProgress()
+    {
+        if(rma_ == nullptr || rma_->rmaProgress == nullptr || rmaCtx_ == nullptr) return ncclSuccess;
+        return rma_->rmaProgress(rmaCtx_);
+    }
+
     // A single rma->test() call: true iff the request was already complete.
     bool TestOnce(void* request)
     {
@@ -524,6 +544,12 @@ protected:
                               + std::chrono::milliseconds(timeoutMs);
         for(;;)
         {
+            ncclResult_t p = DriveProgress();
+            if(p != ncclSuccess)
+            {
+                ADD_FAILURE() << "rma->rmaProgress failed: " << p;
+                return false;
+            }
             int done = 0;
             ncclResult_t r = rma_->test(collComm_, request, &done);
             if(r != ncclSuccess)
@@ -542,8 +568,39 @@ protected:
         }
     }
 
-    /** MPI barrier across the world communicator. */
-    void Barrier() { MPI_Barrier(MPI_COMM_WORLD); }
+    /** MPI barrier across the world communicator. While it waits, this rank keeps running rmaProgress (see
+     *  DriveProgress), so a peer waiting on it (a Get it must answer) is not stalled. Work a peer finished just
+     *  before entering the barrier can still be in this rank's completion queues when the barrier completes, so
+     *  progress runs for kBarrierDrainUs more: after the barrier, a Signal sent before it has been applied. */
+    void Barrier()
+    {
+        if(rma_ == nullptr || rma_->rmaProgress == nullptr || rmaCtx_ == nullptr)
+        {
+            MPI_Barrier(MPI_COMM_WORLD);
+            return;
+        }
+        // A progress failure stops progress but not the barrier: the other ranks are already in it.
+        bool failed  = false;
+        auto advance = [&] {
+            if(failed) return;
+            ncclResult_t r = DriveProgress();
+            if(r != ncclSuccess)
+            {
+                failed = true;
+                ADD_FAILURE() << "rma->rmaProgress failed: " << r;
+            }
+        };
+        MPI_Request req;
+        MPI_Ibarrier(MPI_COMM_WORLD, &req);
+        for(int done = 0; !done;)
+        {
+            advance();
+            MPI_Test(&req, &done, MPI_STATUS_IGNORE);
+        }
+        const auto drainEnd = std::chrono::steady_clock::now()
+                              + std::chrono::microseconds(kBarrierDrainUs);
+        while(!failed && std::chrono::steady_clock::now() < drainEnd) advance();
+    }
 
     void* AllocBuf(size_t size)
     {
@@ -784,3 +841,5 @@ protected:
 
 #endif // RCCL_HAS_RMA_IB_PROXY
 #endif // MPI_TESTS_ENABLED
+
+#endif // RMA_MPI_TEST_BASE_HPP

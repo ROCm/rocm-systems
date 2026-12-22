@@ -1764,9 +1764,12 @@ void FlatLoadShortD16HiFlat::implicit_uses(RegisterSet &uses) const {
   }
 }
 
-FlatAtomicSwapFlat::FlatAtomicSwapFlat(const MachineInst *inst)
-    : Flat("flat_atomic_swap", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicSwapFlat)),
+FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands::
+    FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(std::in_place_index_t<0>,
+                                                             std::string_view mnemonic,
+                                                             const MachineInst *inst,
+                                                             InstructionExecutionId id)
+    : Flat(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
       addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
       data(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
@@ -1821,6 +1824,12 @@ FlatAtomicSwapFlat::FlatAtomicSwapFlat(const MachineInst *inst)
                                                          amdgpu::MemoryCompletionClass::UNORDERED}
                        : amdgpu::MemoryCounterObligation{})});
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+FlatAtomicSwapFlat::FlatAtomicSwapFlat(const MachineInst *inst)
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<0>, "flat_atomic_swap", inst,
+          InstructionExecutionId::FlatAtomicSwapFlat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_SWAP
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_SWAP
                                         : amdgpu::Operation::FLAT_ATOMIC_SWAP);
@@ -1929,62 +1938,9 @@ DecodeResult decodeFlatAtomicCmpswapFlat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicAddFlat::FlatAtomicAddFlat(const MachineInst *inst)
-    : Flat("flat_atomic_add", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicAddFlat)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(32, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<0>, "flat_atomic_add", inst,
+          InstructionExecutionId::FlatAtomicAddFlat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_ADD
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_ADD
                                         : amdgpu::Operation::FLAT_ATOMIC_ADD);
@@ -2011,62 +1967,9 @@ DecodeResult decodeFlatAtomicAddFlat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicSubFlat::FlatAtomicSubFlat(const MachineInst *inst)
-    : Flat("flat_atomic_sub", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicSubFlat)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(32, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<0>, "flat_atomic_sub", inst,
+          InstructionExecutionId::FlatAtomicSubFlat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_SUB
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_SUB
                                         : amdgpu::Operation::FLAT_ATOMIC_SUB);
@@ -2093,62 +1996,9 @@ DecodeResult decodeFlatAtomicSubFlat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicSminFlat::FlatAtomicSminFlat(const MachineInst *inst)
-    : Flat("flat_atomic_smin", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicSminFlat)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(32, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<0>, "flat_atomic_smin", inst,
+          InstructionExecutionId::FlatAtomicSminFlat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_SMIN
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_SMIN
                                         : amdgpu::Operation::FLAT_ATOMIC_SMIN);
@@ -2175,62 +2025,9 @@ DecodeResult decodeFlatAtomicSminFlat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicUminFlat::FlatAtomicUminFlat(const MachineInst *inst)
-    : Flat("flat_atomic_umin", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicUminFlat)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(32, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<0>, "flat_atomic_umin", inst,
+          InstructionExecutionId::FlatAtomicUminFlat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_UMIN
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_UMIN
                                         : amdgpu::Operation::FLAT_ATOMIC_UMIN);
@@ -2257,62 +2054,9 @@ DecodeResult decodeFlatAtomicUminFlat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicSmaxFlat::FlatAtomicSmaxFlat(const MachineInst *inst)
-    : Flat("flat_atomic_smax", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicSmaxFlat)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(32, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<0>, "flat_atomic_smax", inst,
+          InstructionExecutionId::FlatAtomicSmaxFlat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_SMAX
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_SMAX
                                         : amdgpu::Operation::FLAT_ATOMIC_SMAX);
@@ -2339,62 +2083,9 @@ DecodeResult decodeFlatAtomicSmaxFlat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicUmaxFlat::FlatAtomicUmaxFlat(const MachineInst *inst)
-    : Flat("flat_atomic_umax", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicUmaxFlat)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(32, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<0>, "flat_atomic_umax", inst,
+          InstructionExecutionId::FlatAtomicUmaxFlat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_UMAX
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_UMAX
                                         : amdgpu::Operation::FLAT_ATOMIC_UMAX);
@@ -2421,62 +2112,9 @@ DecodeResult decodeFlatAtomicUmaxFlat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicAndFlat::FlatAtomicAndFlat(const MachineInst *inst)
-    : Flat("flat_atomic_and", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicAndFlat)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(32, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<0>, "flat_atomic_and", inst,
+          InstructionExecutionId::FlatAtomicAndFlat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_AND
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_AND
                                         : amdgpu::Operation::FLAT_ATOMIC_AND);
@@ -2503,62 +2141,9 @@ DecodeResult decodeFlatAtomicAndFlat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicOrFlat::FlatAtomicOrFlat(const MachineInst *inst)
-    : Flat("flat_atomic_or", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicOrFlat)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(32, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<0>, "flat_atomic_or", inst,
+          InstructionExecutionId::FlatAtomicOrFlat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_OR
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_OR
                                         : amdgpu::Operation::FLAT_ATOMIC_OR);
@@ -2585,62 +2170,9 @@ DecodeResult decodeFlatAtomicOrFlat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicXorFlat::FlatAtomicXorFlat(const MachineInst *inst)
-    : Flat("flat_atomic_xor", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicXorFlat)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(32, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<0>, "flat_atomic_xor", inst,
+          InstructionExecutionId::FlatAtomicXorFlat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_XOR
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_XOR
                                         : amdgpu::Operation::FLAT_ATOMIC_XOR);
@@ -2667,62 +2199,9 @@ DecodeResult decodeFlatAtomicXorFlat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicIncFlat::FlatAtomicIncFlat(const MachineInst *inst)
-    : Flat("flat_atomic_inc", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicIncFlat)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(32, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<0>, "flat_atomic_inc", inst,
+          InstructionExecutionId::FlatAtomicIncFlat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_INC
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_INC
                                         : amdgpu::Operation::FLAT_ATOMIC_INC);
@@ -2749,62 +2228,9 @@ DecodeResult decodeFlatAtomicIncFlat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicDecFlat::FlatAtomicDecFlat(const MachineInst *inst)
-    : Flat("flat_atomic_dec", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicDecFlat)),
-      vdst(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(32, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(32, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<0>, "flat_atomic_dec", inst,
+          InstructionExecutionId::FlatAtomicDecFlat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_DEC
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_DEC
                                         : amdgpu::Operation::FLAT_ATOMIC_DEC);
@@ -2830,9 +2256,12 @@ DecodeResult decodeFlatAtomicDecFlat(const MachineInst *opcode,
 }
 } // namespace detail
 
-FlatAtomicSwapX2Flat::FlatAtomicSwapX2Flat(const MachineInst *inst)
-    : Flat("flat_atomic_swap_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicSwapX2Flat)),
+FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands::
+    FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(std::in_place_index_t<1>,
+                                                             std::string_view mnemonic,
+                                                             const MachineInst *inst,
+                                                             InstructionExecutionId id)
+    : Flat(mnemonic, reinterpret_cast<const OpEncoding *>(inst), selected_exec_fn(id)),
       vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
       addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
       data(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
@@ -2887,6 +2316,12 @@ FlatAtomicSwapX2Flat::FlatAtomicSwapX2Flat(const MachineInst *inst)
                                                          amdgpu::MemoryCompletionClass::UNORDERED}
                        : amdgpu::MemoryCounterObligation{})});
   flags_ |= MEMORY_WAIT_PRODUCER;
+}
+
+FlatAtomicSwapX2Flat::FlatAtomicSwapX2Flat(const MachineInst *inst)
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<1>, "flat_atomic_swap_x2", inst,
+          InstructionExecutionId::FlatAtomicSwapX2Flat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_SWAP_X2
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_SWAP_X2
                                         : amdgpu::Operation::FLAT_ATOMIC_SWAP_X2);
@@ -2995,62 +2430,9 @@ DecodeResult decodeFlatAtomicCmpswapX2Flat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicAddX2Flat::FlatAtomicAddX2Flat(const MachineInst *inst)
-    : Flat("flat_atomic_add_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicAddX2Flat)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(64, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<1>, "flat_atomic_add_x2", inst,
+          InstructionExecutionId::FlatAtomicAddX2Flat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_ADD_X2
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_ADD_X2
                                         : amdgpu::Operation::FLAT_ATOMIC_ADD_X2);
@@ -3077,62 +2459,9 @@ DecodeResult decodeFlatAtomicAddX2Flat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicSubX2Flat::FlatAtomicSubX2Flat(const MachineInst *inst)
-    : Flat("flat_atomic_sub_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicSubX2Flat)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(64, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<1>, "flat_atomic_sub_x2", inst,
+          InstructionExecutionId::FlatAtomicSubX2Flat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_SUB_X2
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_SUB_X2
                                         : amdgpu::Operation::FLAT_ATOMIC_SUB_X2);
@@ -3159,62 +2488,9 @@ DecodeResult decodeFlatAtomicSubX2Flat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicSminX2Flat::FlatAtomicSminX2Flat(const MachineInst *inst)
-    : Flat("flat_atomic_smin_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicSminX2Flat)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(64, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<1>, "flat_atomic_smin_x2", inst,
+          InstructionExecutionId::FlatAtomicSminX2Flat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_SMIN_X2
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_SMIN_X2
                                         : amdgpu::Operation::FLAT_ATOMIC_SMIN_X2);
@@ -3241,62 +2517,9 @@ DecodeResult decodeFlatAtomicSminX2Flat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicUminX2Flat::FlatAtomicUminX2Flat(const MachineInst *inst)
-    : Flat("flat_atomic_umin_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicUminX2Flat)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(64, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<1>, "flat_atomic_umin_x2", inst,
+          InstructionExecutionId::FlatAtomicUminX2Flat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_UMIN_X2
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_UMIN_X2
                                         : amdgpu::Operation::FLAT_ATOMIC_UMIN_X2);
@@ -3323,62 +2546,9 @@ DecodeResult decodeFlatAtomicUminX2Flat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicSmaxX2Flat::FlatAtomicSmaxX2Flat(const MachineInst *inst)
-    : Flat("flat_atomic_smax_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicSmaxX2Flat)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(64, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<1>, "flat_atomic_smax_x2", inst,
+          InstructionExecutionId::FlatAtomicSmaxX2Flat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_SMAX_X2
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_SMAX_X2
                                         : amdgpu::Operation::FLAT_ATOMIC_SMAX_X2);
@@ -3405,62 +2575,9 @@ DecodeResult decodeFlatAtomicSmaxX2Flat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicUmaxX2Flat::FlatAtomicUmaxX2Flat(const MachineInst *inst)
-    : Flat("flat_atomic_umax_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicUmaxX2Flat)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(64, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<1>, "flat_atomic_umax_x2", inst,
+          InstructionExecutionId::FlatAtomicUmaxX2Flat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_UMAX_X2
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_UMAX_X2
                                         : amdgpu::Operation::FLAT_ATOMIC_UMAX_X2);
@@ -3487,62 +2604,9 @@ DecodeResult decodeFlatAtomicUmaxX2Flat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicAndX2Flat::FlatAtomicAndX2Flat(const MachineInst *inst)
-    : Flat("flat_atomic_and_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicAndX2Flat)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(64, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<1>, "flat_atomic_and_x2", inst,
+          InstructionExecutionId::FlatAtomicAndX2Flat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_AND_X2
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_AND_X2
                                         : amdgpu::Operation::FLAT_ATOMIC_AND_X2);
@@ -3569,62 +2633,9 @@ DecodeResult decodeFlatAtomicAndX2Flat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicOrX2Flat::FlatAtomicOrX2Flat(const MachineInst *inst)
-    : Flat("flat_atomic_or_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicOrX2Flat)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(64, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<1>, "flat_atomic_or_x2", inst,
+          InstructionExecutionId::FlatAtomicOrX2Flat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_OR_X2
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_OR_X2
                                         : amdgpu::Operation::FLAT_ATOMIC_OR_X2);
@@ -3651,62 +2662,9 @@ DecodeResult decodeFlatAtomicOrX2Flat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicXorX2Flat::FlatAtomicXorX2Flat(const MachineInst *inst)
-    : Flat("flat_atomic_xor_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicXorX2Flat)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(64, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<1>, "flat_atomic_xor_x2", inst,
+          InstructionExecutionId::FlatAtomicXorX2Flat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_XOR_X2
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_XOR_X2
                                         : amdgpu::Operation::FLAT_ATOMIC_XOR_X2);
@@ -3733,62 +2691,9 @@ DecodeResult decodeFlatAtomicXorX2Flat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicIncX2Flat::FlatAtomicIncX2Flat(const MachineInst *inst)
-    : Flat("flat_atomic_inc_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicIncX2Flat)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(64, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<1>, "flat_atomic_inc_x2", inst,
+          InstructionExecutionId::FlatAtomicIncX2Flat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_INC_X2
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_INC_X2
                                         : amdgpu::Operation::FLAT_ATOMIC_INC_X2);
@@ -3815,62 +2720,9 @@ DecodeResult decodeFlatAtomicIncX2Flat(const MachineInst *opcode,
 } // namespace detail
 
 FlatAtomicDecX2Flat::FlatAtomicDecX2Flat(const MachineInst *inst)
-    : Flat("flat_atomic_dec_x2", reinterpret_cast<const OpEncoding *>(inst),
-           selected_exec_fn(InstructionExecutionId::FlatAtomicDecX2Flat)),
-      vdst(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->vdst),
-      addr(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->addr),
-      data(64, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(inst)->data),
-      gpumem(64, OperandType::OPR_GPUMEM, 0), flat_scratch(64, OperandType::OPR_FLAT_SCRATCH, 0),
-      gpumem_in(64, OperandType::OPR_GPUMEM, 0), m0(32, OperandType::OPR_SDST_M0, 124),
-      saddr(0, OperandType::OPR_SREG, 0) {
-  src_operands_[0] = &addr;
-  src_operands_[1] = &data;
-  dst_operands_[0] = &gpumem;
-  src_operands_[2] = &gpumem_in;
-  src_operands_[3] = &m0;
-  num_src_ = 4;
-  num_dst_ = 1;
-  if (inst_.seg != 2) {
-    src_operands_[num_src_++] = &flat_scratch;
-  }
-  if ((inst_.glc != 0)) {
-    dst_operands_[num_dst_++] = &vdst;
-  }
-  if (inst_.seg == 1) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    if (!(inst_.saddr == 0x7F)) {
-      for (uint8_t i = 0; i < num_src_; ++i) {
-        if (src_operands_[i] != &addr) {
-          continue;
-        }
-        for (uint8_t j = i + 1; j < num_src_; ++j) {
-          src_operands_[j - 1] = src_operands_[j];
-        }
-        --num_src_;
-        break;
-      }
-    }
-    if (inst_.saddr != 0x7F) {
-      saddr = Operand(32, OperandType::OPR_SREG, inst_.saddr);
-      src_operands_[num_src_++] = &saddr;
-    }
-  } else if (inst_.seg == 2 && inst_.saddr != 0x7F) {
-    addr = Operand(32, OperandType::OPR_VGPR, reinterpret_cast<const OpEncoding *>(&inst_)->addr);
-    saddr = Operand(64, OperandType::OPR_SREG, inst_.saddr);
-    src_operands_[num_src_++] = &saddr;
-  }
-  gpumem.apply_fieldless_caps(false, false, false);
-  flat_scratch.apply_fieldless_caps(false, false, false);
-  gpumem_in.apply_fieldless_caps(false, false, false);
-  m0.apply_fieldless_caps(false, false, false);
-  set_memory_issue_info(
-      {amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::VMCNT,
-                                       (inst_.seg == 0 ? amdgpu::MemoryCompletionClass::UNORDERED
-                                                       : amdgpu::MemoryCompletionClass::VMEM)},
-       (inst_.seg == 0 ? amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::LGKMCNT,
-                                                         amdgpu::MemoryCompletionClass::UNORDERED}
-                       : amdgpu::MemoryCounterObligation{})});
-  flags_ |= MEMORY_WAIT_PRODUCER;
+    : FlatVdstAddrDataGpumemFlatScratchGpumemInM0SaddrOperands(
+          std::in_place_index<1>, "flat_atomic_dec_x2", inst,
+          InstructionExecutionId::FlatAtomicDecX2Flat) {
   set_amdgpu_operation(inst_.seg == 1   ? amdgpu::Operation::SCRATCH_ATOMIC_DEC_X2
                        : inst_.seg == 2 ? amdgpu::Operation::GLOBAL_ATOMIC_DEC_X2
                                         : amdgpu::Operation::FLAT_ATOMIC_DEC_X2);

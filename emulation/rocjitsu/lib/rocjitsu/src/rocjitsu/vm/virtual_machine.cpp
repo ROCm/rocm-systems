@@ -4,10 +4,13 @@
 #include "rocjitsu/vm/virtual_machine.h"
 
 #include "rocjitsu/kmd/linux/simulated_kfd.h"
+#include "rocjitsu/vm/amdgpu/cu/arithmetic_policy.h"
 #include "rocjitsu/vm/peer_memory_fabric.h"
+#include "util/log.h"
 
 #include "simdojo/sim/topology.h"
 
+#include <array>
 #include <cassert>
 #include <memory>
 #include <sys/syscall.h>
@@ -79,25 +82,54 @@ VirtualMachine::~VirtualMachine() {
   finish_statistics();
 }
 
+void VirtualMachine::log_arithmetic_policy() const {
+  if (util::Logger::runtime_level() < util::Logger::Level::INFO) {
+    return;
+  }
+  std::array<bool, 8> modes{};
+  for (SoC *soc : socs_) {
+    for (auto *cu : soc->all_cus()) {
+      modes[static_cast<unsigned>(cu->config().arithmetic.semantics)] = true;
+    }
+  }
+  std::string semantics;
+  for (unsigned i = 0; i < modes.size(); ++i) {
+    if (modes[i]) {
+      if (!semantics.empty()) {
+        semantics += ", ";
+      }
+      semantics += amdgpu::arithmetic_semantics_name(static_cast<amdgpu::ArithmeticSemantics>(i));
+    }
+  }
+  util::Logger::info(
+      "CPU arithmetic semantics: ", semantics.empty() ? "no compute units" : semantics,
+      ". Use --bit-exact to prefer bit-exact arithmetic with approximate fallback; "
+      "arithmetic.semantics in JSON selects strict modes.");
+}
+
 void VirtualMachine::finish_statistics() {
   if (statistics_ && !statistics_finished_) {
     statistics_finished_ = true;
     for (uint32_t index = 0; index < socs_.size(); ++index) {
       for (amdgpu::Xcd *xcd : socs_[index]->xcds()) {
         amdgpu::L2Cache *cache = xcd->l2_cache();
-        if (!cache)
+        if (!cache) {
           continue;
+        }
         auto scope = statistics_->value.scope(cache->full_path(), index);
-        if (!scope)
+        if (!scope) {
           continue;
+        }
         if (auto counter = scope->value.counter(
                 "cache.backing_read_attempts", "operations",
-                "Existing L2 backing-read transaction attempts, including failed attempts"))
+                "Existing L2 backing-read transaction attempts, including failed attempts")) {
           counter->value.add(cache->backing_read_transactions());
+        }
         if (auto counter = scope->value.counter(
                 "cache.backing_write_attempts", "operations",
-                "Existing L2 backing-write transaction attempts, including failed attempts"))
+                "Existing L2 backing-write transaction attempts, including failed attempts")) {
           counter->value.add(cache->backing_write_transactions());
+        }
       }
     }
     statistics_->value.finish();
@@ -110,12 +142,14 @@ util::Result VirtualMachine::initialize_statistics(const StatisticsConfig &confi
   auto session = StatisticsSession::create(
       config, std::move(node), mode == simdojo::ExecMode::FUNCTIONAL ? "functional" : "clocked",
       emit_error);
-  if (session.failed())
+  if (session.failed()) {
     return util::Result::failure();
+  }
   statistics_ = std::move(session).value();
   statistics_finished_ = false;
-  for (uint32_t index = 0; index < socs_.size(); ++index)
+  for (uint32_t index = 0; index < socs_.size(); ++index) {
     socs_[index]->set_statistics(statistics_, index);
+  }
   return util::Result::success();
 }
 

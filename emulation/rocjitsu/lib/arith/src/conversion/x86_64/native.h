@@ -32,12 +32,12 @@ template <int Rounding> inline Lanes<32> round_to_half(Lanes<32> raw) {
 
 // Honor guest rounding without changing the host rounding mode.
 inline Lanes<32> round_to_half(Lanes<32> raw, uint64_t flags) {
-  switch (flags & RJ_ARITH_FP_ROUND_MASK) {
-  case RJ_ARITH_FP_ROUND_UP:
+  switch (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) {
+  case RJ_INTERNAL_ARITH_FP_ROUND_UP:
     return round_to_half<_MM_FROUND_TO_POS_INF>(raw);
-  case RJ_ARITH_FP_ROUND_DOWN:
+  case RJ_INTERNAL_ARITH_FP_ROUND_DOWN:
     return round_to_half<_MM_FROUND_TO_NEG_INF>(raw);
-  case RJ_ARITH_FP_ROUND_ZERO:
+  case RJ_INTERNAL_ARITH_FP_ROUND_ZERO:
     return round_to_half<_MM_FROUND_TO_ZERO>(raw);
   default:
     return round_to_half<_MM_FROUND_TO_NEAREST_INT>(raw);
@@ -54,12 +54,12 @@ inline V flush_tiny_result(V source, V result, uint64_t flags) {
                                << From::kMantissaBits;
   constexpr int discarded = From::kMantissaBits - To::kMantissaBits;
   V threshold(minimum_normal);
-  const auto direction = flags & RJ_ARITH_FP_ROUND_MASK;
+  const auto direction = flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK;
   if (!direction) {
     threshold = V(minimum_normal - (L{1} << (discarded - 1)));
-  } else if (direction != RJ_ARITH_FP_ROUND_ZERO) {
+  } else if (direction != RJ_INTERNAL_ARITH_FP_ROUND_ZERO) {
     const auto negative = (source & V(From::kSign)) != V(L{0});
-    const auto away = direction == RJ_ARITH_FP_ROUND_DOWN ? negative : !negative;
+    const auto away = direction == RJ_INTERNAL_ARITH_FP_ROUND_DOWN ? negative : !negative;
     threshold = model::lane::choose(away, V(minimum_normal - (L{1} << discarded) + 1), threshold);
   }
   return model::lane::choose((source & V(From::kMagnitude)) < threshold, result & V(L(To::kSign)),
@@ -90,7 +90,7 @@ inline Lanes<32> float_to_half(Lanes<32> raw, uint64_t flags, uint32_t mode) {
 template <bool Unsigned>
 inline Lanes<32> integer_to_half(Lanes<32> raw, uint64_t flags, uint32_t mode) {
   using V = Lanes<32>;
-  raw = (raw >> (mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0)) & V(0xffffU);
+  raw = (raw >> (mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0)) & V(0xffffU);
   if constexpr (!Unsigned) {
     raw = (raw ^ V(0x8000U)) - V(0x8000U);
   }
@@ -123,14 +123,14 @@ inline Lanes<32> integer_to_float(Lanes<32> raw, uint64_t flags, uint32_t mode) 
   namespace fmt = model::fp_format;
   V result;
 #if defined(__AVX512F__)
-  switch (flags & RJ_ARITH_FP_ROUND_MASK) {
-  case RJ_ARITH_FP_ROUND_UP:
+  switch (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) {
+  case RJ_INTERNAL_ARITH_FP_ROUND_UP:
     result = round_integer<Unsigned, _MM_FROUND_TO_POS_INF>(raw);
     break;
-  case RJ_ARITH_FP_ROUND_DOWN:
+  case RJ_INTERNAL_ARITH_FP_ROUND_DOWN:
     result = round_integer<Unsigned, _MM_FROUND_TO_NEG_INF>(raw);
     break;
-  case RJ_ARITH_FP_ROUND_ZERO:
+  case RJ_INTERNAL_ARITH_FP_ROUND_ZERO:
     result = round_integer<Unsigned, _MM_FROUND_TO_ZERO>(raw);
     break;
   default:
@@ -138,7 +138,7 @@ inline Lanes<32> integer_to_float(Lanes<32> raw, uint64_t flags, uint32_t mode) 
     break;
   }
 #else
-  if (flags & RJ_ARITH_FP_ROUND_MASK) {
+  if (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) {
     // AVX2 integer conversion has no local rounding override. The shared vector
     // model handles directed modes; host rounding remains the default throughout.
     constexpr auto op = Unsigned ? Conversion32::UnsignedToFloat : Conversion32::SignedToFloat;
@@ -174,10 +174,10 @@ inline Lanes<64> to_double(Lanes<64> raw, uint64_t flags, uint32_t mode, bool qu
   namespace fmt = model::fp_format;
   if constexpr (Op == Conversion64::FloatToDouble) {
     using Source = fmt::Format<uint64_t, 8, 23>;
-    raw = model::source_modifier::apply<Source>(raw, bool(mode & RJ_ARITH_ALU_ABS_A),
-                                                bool(mode & RJ_ARITH_ALU_NEG_A));
+    raw = model::source_modifier::apply<Source>(raw, bool(mode & RJ_INTERNAL_ARITH_ALU_ABS_A),
+                                                bool(mode & RJ_INTERNAL_ARITH_ALU_NEG_A));
     raw = model::input_denormal::flush_input<Source>(
-        raw, {bool(flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)});
+        raw, {bool(flags & RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS)});
   }
   const auto words = raw.low_words();
   V result;
@@ -230,7 +230,7 @@ inline Lanes<64> double_to_float(Lanes<64> raw, uint64_t flags, uint32_t mode) {
   namespace model = conversion_model;
   namespace fmt = model::fp_format;
 #if !defined(__AVX512F__)
-  if (flags & RJ_ARITH_FP_ROUND_MASK) {
+  if (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) {
     return conversion_detail::convert64<Conversion64::DoubleToFloat>(raw, flags, mode, true);
   }
 #endif
@@ -239,14 +239,14 @@ inline Lanes<64> double_to_float(Lanes<64> raw, uint64_t flags, uint32_t mode) {
   raw = model::input_denormal::flush_input<fmt::F64>(raw, policy.input);
   V result;
 #if defined(__AVX512F__)
-  switch (flags & RJ_ARITH_FP_ROUND_MASK) {
-  case RJ_ARITH_FP_ROUND_UP:
+  switch (flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) {
+  case RJ_INTERNAL_ARITH_FP_ROUND_UP:
     result = round_double_to_float<_MM_FROUND_TO_POS_INF>(raw);
     break;
-  case RJ_ARITH_FP_ROUND_DOWN:
+  case RJ_INTERNAL_ARITH_FP_ROUND_DOWN:
     result = round_double_to_float<_MM_FROUND_TO_NEG_INF>(raw);
     break;
-  case RJ_ARITH_FP_ROUND_ZERO:
+  case RJ_INTERNAL_ARITH_FP_ROUND_ZERO:
     result = round_double_to_float<_MM_FROUND_TO_ZERO>(raw);
     break;
   default:

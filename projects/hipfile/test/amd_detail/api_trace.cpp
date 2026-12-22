@@ -16,14 +16,18 @@
 #include "hipfile-test.h"
 #include "hipfile-warnings.h"
 
+#include <array>
 #include <cstddef>
 #include <gtest/gtest.h>
+#include <limits>
+#include <type_traits>
 
-// The accessor lives in `namespace hipFile` and is normally consumed via
-// api-trace-internal.h. Redeclare it locally so this test file stays clear
+// These live in `namespace hipFile` and are normally consumed via
+// api-trace-internal.h. Redeclare them locally so this test file stays clear
 // of that header.
 namespace hipFile {
 const hipFileDispatchTable *GetHipFileDispatchTable(void);
+const char                 *dispatchOpErrorString(std::underlying_type_t<hipFileOpError_t> status);
 }
 
 HIPFILE_WARN_NO_GLOBAL_CTOR_OFF
@@ -128,6 +132,35 @@ TEST(ApiTrace, DispatchTable_call_through_get_version)
     EXPECT_EQ(maj_t, maj_a);
     EXPECT_EQ(min_t, min_a);
     EXPECT_EQ(pat_t, pat_a);
+}
+
+// hipFileGetOpErrorString() passes the bits of its status to
+// dispatchOpErrorString() as an integer, since a C caller can pass a value
+// that C++ can't convert to hipFileOpError_t. The values outside the enum's
+// range are tested here as integers, so no test converts them to the enum.
+TEST(ApiTrace, DispatchOpErrorString_statuses_outside_the_enumerators_are_unknown)
+{
+    using status_int_t = std::underlying_type_t<hipFileOpError_t>;
+
+    const std::array<status_int_t, 3> statuses{
+        static_cast<status_int_t>(hipFileIOMaxError) + 1,
+        static_cast<status_int_t>(std::numeric_limits<int>::max()),
+        std::numeric_limits<status_int_t>::max(),
+    };
+    for (const auto status : statuses) {
+        EXPECT_STREQ(hipFile::dispatchOpErrorString(status), "Unknown hipFile error") << "status " << status;
+    }
+}
+
+// The smallest and largest enumerators still reach the implementation
+TEST(ApiTrace, DispatchOpErrorString_describes_the_enumerators_at_the_ends)
+{
+    using status_int_t = std::underlying_type_t<hipFileOpError_t>;
+
+    EXPECT_STREQ(hipFile::dispatchOpErrorString(static_cast<status_int_t>(hipFileSuccess)),
+                 "hipFile success");
+    EXPECT_STREQ(hipFile::dispatchOpErrorString(static_cast<status_int_t>(hipFileIOMaxError)),
+                 "Internal flag to mark largest hipFile error code");
 }
 
 HIPFILE_WARN_NO_GLOBAL_CTOR_ON

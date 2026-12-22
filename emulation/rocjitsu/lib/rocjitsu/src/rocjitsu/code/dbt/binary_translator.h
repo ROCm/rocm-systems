@@ -101,6 +101,7 @@ using TranslationTraceCallback = std::function<void(const TranslationTraceEvent 
 
 /// @brief Optional controls for DBT translation.
 struct BinaryTranslatorOptions {
+  std::optional<uint64_t> host_cpu_flags = std::nullopt; ///< Host dispatch for register analyses.
   /// @brief Input silicon revision used to determine translation direction.
   ///
   /// @details The command-line translation tool requires this when the input

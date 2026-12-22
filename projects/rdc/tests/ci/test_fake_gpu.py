@@ -62,11 +62,7 @@ UNREACHED_APIS = {
     "amdsmi_get_afids_from_cper": "needs CPER records; the fake reports none by default",
     "amdsmi_get_gpu_accelerator_partition_profile_config": "partition profile query",
     "amdsmi_get_gpu_compute_process_gpus": "needs processes; the fake reports none by default",
-    "amdsmi_get_lib_version": "component version query, not exposed by rdci",
-    "amdsmi_get_power_cap_info": "rdci config has no --host option",
-    "amdsmi_set_power_cap": "rdci config has no --host option",
-    "amdsmi_set_gpu_clk_limit": "rdci config has no --host option",
-    "amdsmi_set_gpu_perf_level": "rdci config has no --host option",
+    "amdsmi_get_gpu_partition_metrics_info": "read for partitions; the workload's GPUs are not split",
     "amdsmi_reset_gpu": "policy reset action needs a breached threshold",
 }
 
@@ -190,7 +186,7 @@ class Rdcd:
         self.proc = None
         self.port = None
 
-    def start(self):
+    def start(self, preexec_fn=None):
         for _ in range(5):
             self.port = _free_port()
             log_start = self.out_log.stat().st_size if self.out_log.exists() else 0
@@ -200,6 +196,7 @@ class Rdcd:
                     env=self.env,
                     stdout=out,
                     stderr=subprocess.STDOUT,
+                    preexec_fn=preexec_fn,
                 )
             deadline = time.monotonic() + 10 * FACTOR
             while time.monotonic() < deadline and self.proc.poll() is None:
@@ -547,7 +544,8 @@ def test_policy_lifecycle(rdcd):
     out = rdcd.ok("policy", "-g", gid, "--get")
     assert re.search(r"Temperature Limit\s*\|\s*95\s*\|\s*Notify", out), out
     rdcd.ok("policy", "-g", gid, "--clear")
-    assert "Temperature Limit" not in rdcd.ok("policy", "-g", gid, "--get")
+    out = rdcd.ok("policy", "-g", gid, "--get")
+    assert out.strip() == f"No policy is set on GPU group {gid}", out
 
 
 # ---------------------------------------------------------------------------
@@ -722,6 +720,9 @@ def _workload_commands(field_ids):
         ("policy", "-g", "{gid}", "-T", "95", "-A", "0"),
         ("policy", "-g", "{gid}", "--get"),
         ("policy", "-g", "{gid}", "--clear"),
+        ("config", "-g", "{gid}", "-s", "-p", "400", "-x", "1500", "-m", "1200"),
+        ("config", "-g", "{gid}", "-c"),
+        ("discovery", "-v"),
         ("diag", "-g", "{gid}", "-r", "1"),
     ]
 

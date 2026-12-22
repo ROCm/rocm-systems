@@ -8,7 +8,12 @@
 
 #include "rocjitsu/code/basic_block.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
+#include "rocjitsu/code/consan/transfer_wait.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/machine_insts.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/machine_insts.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna5/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/ds2_addressing.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/instruction.h"
 
@@ -38,8 +43,9 @@ bool admitted_dual_integer_operation(amdgpu::Operation operation) {
 }
 
 bool admitted_cdna5_instruction(const Instruction &instruction) {
-  if (instruction.raw_encoding() == nullptr || instruction.size() < 4)
+  if (instruction.raw_encoding() == nullptr || instruction.size() < 4) {
     return false;
+  }
   switch (instruction.amdgpu_operation()) {
   case amdgpu::Operation::S_SETREG_IMM32_B32:
     // MODE.REPLAY_MODE only. In particular, this cannot change the VGPR-bank
@@ -92,8 +98,9 @@ bool admitted_cdna5_instruction(const Instruction &instruction) {
 }
 
 bool admitted_instruction(const Instruction &instruction, rocjitsu::IsaFamily arch) {
-  if (arch == rocjitsu::IsaFamily::Cdna5 && admitted_cdna5_instruction(instruction))
+  if (arch == rocjitsu::IsaFamily::Cdna5 && admitted_cdna5_instruction(instruction)) {
     return true;
+  }
   switch (instruction.amdgpu_operation()) {
   case amdgpu::Operation::S_MUL_I32:
   case amdgpu::Operation::S_LOAD_DWORD:
@@ -177,10 +184,61 @@ struct NativeLdsForm {
   LdsRangeShape shape = LdsRangeShape::Single;
 };
 
+// MI300 ISA §9.1.9 admits BUFFER_LOAD_DWORD to LDS. DWORDX4 is a CDNA4 form.
+uint32_t direct_lds_width(const Instruction &inst, IsaFamily arch) {
+  if ((arch != IsaFamily::Cdna3 && arch != IsaFamily::Cdna4) || inst.size() != 8 ||
+      !(inst.flags() & MEMORY_TO_LDS)) {
+    return 0;
+  }
+  switch (inst.amdgpu_operation()) {
+  case amdgpu::Operation::BUFFER_LOAD_DWORD:
+    return 4;
+  case amdgpu::Operation::BUFFER_LOAD_DWORDX4:
+    return arch == IsaFamily::Cdna4 ? 16 : 0;
+  default:
+    return 0;
+  }
+}
+
+uint32_t async_transfer_width(const Instruction &instruction) {
+  switch (instruction.amdgpu_operation()) {
+  case amdgpu::Operation::GLOBAL_LOAD_ASYNC_TO_LDS_B8:
+  case amdgpu::Operation::GLOBAL_STORE_ASYNC_FROM_LDS_B8:
+    return 1;
+  case amdgpu::Operation::GLOBAL_LOAD_ASYNC_TO_LDS_B32:
+  case amdgpu::Operation::GLOBAL_STORE_ASYNC_FROM_LDS_B32:
+    return 4;
+  case amdgpu::Operation::GLOBAL_LOAD_ASYNC_TO_LDS_B64:
+  case amdgpu::Operation::GLOBAL_STORE_ASYNC_FROM_LDS_B64:
+    return 8;
+  case amdgpu::Operation::GLOBAL_LOAD_ASYNC_TO_LDS_B128:
+  case amdgpu::Operation::GLOBAL_STORE_ASYNC_FROM_LDS_B128:
+    return 16;
+  default:
+    return 0;
+  }
+}
+
+template <typename Mubuf>
+std::optional<uint16_t> direct_lds_vaddr(const Instruction &instruction, uint32_t allocated_vgprs,
+                                         uint32_t allocated_sgprs) {
+  Mubuf form{};
+  std::memcpy(&form, instruction.raw_encoding(), sizeof(form));
+  // The source descriptor occupies four SGPRs. Only the VGPR offset and
+  // an inline zero scalar offset are admitted by this profile.
+  if (!form.offen || form.idxen || form.offset || form.acc || form.vdata || form.sc0 || form.sc1 ||
+      form.nt || form.pad_25 || form.pad_53_54 || form.soffset != 128 ||
+      form.vaddr >= allocated_vgprs || form.srsrc * 4u + 4u > allocated_sgprs) {
+    return std::nullopt;
+  }
+  return static_cast<uint16_t>(form.vaddr);
+}
+
 NativeLdsForm native_lds_form(const Instruction &instruction) {
   if (instruction.amdgpu_memory_kind() == amdgpu::MemoryKind::Atomic) {
-    if (instruction.amdgpu_memory_addressing() != amdgpu::MemoryAddressing::Lds)
+    if (instruction.amdgpu_memory_addressing() != amdgpu::MemoryAddressing::Lds) {
       return {};
+    }
     switch (instruction.amdgpu_operation()) {
     case amdgpu::Operation::DS_CMPST_RTN_B32:
     case amdgpu::Operation::DS_CMPSTORE_RTN_B32:
@@ -288,8 +346,9 @@ std::optional<RegisterRef> allocated_vgpr_tuple(const Operand *operand, uint32_t
 }
 
 uint32_t group_flat_width(const Instruction &instruction) {
-  if (instruction.amdgpu_memory_addressing() != amdgpu::MemoryAddressing::Flat)
+  if (instruction.amdgpu_memory_addressing() != amdgpu::MemoryAddressing::Flat) {
     return 0;
+  }
   using Op = amdgpu::Operation;
   switch (instruction.amdgpu_operation()) {
   case Op::FLAT_LOAD_USHORT:
@@ -328,9 +387,10 @@ uint32_t group_flat_width(const Instruction &instruction) {
 // Only original waits establish guest ordering. Probe envelopes are deliberately
 // absent from this analysis: their stronger drains cannot repair a guest race.
 bool original_zero_lds_wait(const Instruction &instruction, rocjitsu::IsaFamily arch) {
-  if (!uses_split_workgroup_barrier(arch))
+  if (!uses_split_workgroup_barrier(arch)) {
     return instruction.amdgpu_operation() == amdgpu::Operation::S_WAITCNT &&
            amdgpu::decode_legacy_waitcnt(instruction.raw_encoding()[0] & 0xffff, arch).lgkmcnt == 0;
+  }
   const FailureOr<std::optional<amdgpu::WaitFields>> fields =
       amdgpu::WaitCounterPolicy::explicit_wait_fields(instruction, arch);
   return fields.succeeded() && fields.value() &&
@@ -346,22 +406,25 @@ original_pending_lds(std::span<BasicBlock *const> blocks, rocjitsu::IsaFamily ar
                      const LocalHelper &call) {
   std::unordered_map<const BasicBlock *, bool> outgoing;
   std::unordered_map<const Instruction *, bool> before;
-  for (const BasicBlock *block : blocks)
+  for (const BasicBlock *block : blocks) {
     outgoing.emplace(block, false);
+  }
   bool changed = true;
   while (changed) {
     changed = false;
     for (const BasicBlock *block : blocks) {
       bool pending = false;
-      for (const BasicBlock *predecessor : call.predecessors(*block))
+      for (const BasicBlock *predecessor : call.predecessors(*block)) {
         pending |= outgoing.at(predecessor);
+      }
       for (const Instruction &instruction : block->instructions()) {
         before[&instruction] = pending;
         // Even an unobserved FLAT access can issue to LDS.
-        if (native_lds_form(instruction).width != 0 || group_flat_width(instruction) != 0)
+        if (native_lds_form(instruction).width != 0 || group_flat_width(instruction) != 0) {
           pending = true;
-        else if (original_zero_lds_wait(instruction, arch))
+        } else if (original_zero_lds_wait(instruction, arch)) {
           pending = false;
+        }
       }
       bool &previous = outgoing.at(block);
       changed |= previous != pending;
@@ -409,10 +472,11 @@ qualify_lds_race_cfg(std::span<const std::unique_ptr<BasicBlock>> blocks, const 
   }
   for (const std::unique_ptr<BasicBlock> &block : blocks) {
     for (const BasicBlock *successor : call.successors(*block)) {
-      if (successor == block.get() && call.caller)
+      if (successor == block.get() && call.caller) {
         return reject_instruction(error, InputErrorCode::UnsupportedFlow,
                                   "LDS helper calls require an acyclic kernel",
                                   block->start_offset());
+      }
       if (successor == block.get() && block->successors().size() == 2) {
         continue;
       }
@@ -467,6 +531,93 @@ Result classify_lds_race_instruction(const Instruction &instruction, rocjitsu::I
       (!uses_split_workgroup_barrier(arch) && operation == amdgpu::Operation::S_BARRIER)) {
     return Result::success(); // The complete original group/CFG is qualified below.
   }
+  if (const uint32_t width = direct_lds_width(instruction, arch)) {
+    const auto address = arch == IsaFamily::Cdna3
+                             ? direct_lds_vaddr<cdna3::MubufMachineInst>(
+                                   instruction, allocated_vgprs, allocated_sgprs)
+                             : direct_lds_vaddr<cdna4::MubufMachineInst>(
+                                   instruction, allocated_vgprs, allocated_sgprs);
+    if (!address) {
+      return reject_instruction(error, InputErrorCode::UnsupportedAccess,
+                                "unsupported direct-to-LDS MUBUF operands", offset);
+    }
+    accesses.push_back({.site = static_cast<uint32_t>(accesses.size()),
+                        .original_offset = offset,
+                        .kind = AccessKind::Write,
+                        .address_vgpr = *address,
+                        .width = width,
+                        .origin = AccessOrigin::DirectToLds});
+    return Result::success();
+  }
+  const bool tensor_store = operation == amdgpu::Operation::TENSOR_STORE_FROM_LDS;
+  if (arch == IsaFamily::Cdna5 &&
+      (tensor_store || operation == amdgpu::Operation::TENSOR_LOAD_TO_LDS)) {
+    if (instruction.size() != sizeof(cdna5::VimageMachineInst)) {
+      return reject_instruction(error, InputErrorCode::UnsupportedAccess,
+                                "tensor transfer requires a three-dword VIMAGE", offset);
+    }
+    const uint32_t *words = instruction.raw_encoding();
+    cdna5::VimageMachineInst issue{};
+    std::memcpy(&issue, words, sizeof(issue));
+    const uint8_t d0 = issue.vaddr0;
+    const uint8_t d1 = issue.vaddr1;
+    const uint8_t d2 = issue.vaddr2;
+    const uint8_t d3 = issue.vaddr3;
+    const AccessOrigin origin =
+        tensor_store ? AccessOrigin::TensorFromLds : AccessOrigin::TensorToLds;
+    const auto expected = tensor_issue(origin, d0, d1, d2, d3);
+    if (std::memcmp(words, expected.data(), sizeof(issue)) != 0 ||
+        !valid_tensor_groups(d0, d1, d2, d3, allocated_sgprs)) {
+      return reject_instruction(error, InputErrorCode::UnsupportedAccess,
+                                "tensor transfer requires valid descriptor register groups",
+                                offset);
+    }
+    accesses.push_back({.site = static_cast<uint32_t>(accesses.size()),
+                        .original_offset = offset,
+                        .kind = tensor_store ? AccessKind::Read : AccessKind::Write,
+                        .guest_size = 12,
+                        .tensor_d0 = d0,
+                        .tensor_d1 = d1,
+                        .tensor_d2 = d2,
+                        .tensor_d3 = d3,
+                        .origin = origin});
+    return Result::success();
+  }
+  if (arch == IsaFamily::Cdna5 && (operation == amdgpu::Operation::S_WAIT_ASYNCCNT ||
+                                   operation == amdgpu::Operation::S_WAIT_TENSORCNT)) {
+    return Result::success();
+  }
+  if (const uint32_t width = async_transfer_width(instruction)) {
+    cdna5::VglobalMachineInst form{};
+    if (arch != IsaFamily::Cdna5 || instruction.size() != sizeof(form)) {
+      return reject_instruction(error, InputErrorCode::UnsupportedAccess,
+                                "async LDS transfers require gfx1250 VGLOBAL", offset);
+    }
+    std::memcpy(&form, instruction.raw_encoding(), sizeof(form));
+    // Both directions consume a 32-bit LDS address. A global load reads it
+    // from VDST (first decoded source), a global store from VSRC (second).
+    const bool to_lds = instruction.amdgpu_memory_kind() == amdgpu::MemoryKind::Load;
+    const std::optional<RegisterRef> lds =
+        allocated_vgpr_tuple(instruction.src_operand(to_lds ? 0 : 1), 1, allocated_vgprs);
+    const bool scalar_base = form.saddr != amdgpu::kModernNullSelector;
+    if (!lds || form.ioffset || form.nv || form.sve || (to_lds ? form.vsrc : form.vdst) ||
+        form.pad_8_13 || form.pad_22_23 || form.pad_40_47 || form.pad_63 ||
+        (scalar_base && ((form.saddr & 1u) || form.saddr + 2u > allocated_sgprs)) ||
+        !allocated_vgpr_tuple(instruction.src_operand(to_lds ? 1 : 0), scalar_base ? 1 : 2,
+                              allocated_vgprs)) {
+      return reject_instruction(error, InputErrorCode::UnsupportedAccess,
+                                "unsupported async LDS transfer VGLOBAL operands or offset",
+                                offset);
+    }
+    accesses.push_back({.site = static_cast<uint32_t>(accesses.size()),
+                        .original_offset = offset,
+                        .kind = to_lds ? AccessKind::Write : AccessKind::Read,
+                        .address_vgpr = lds->index,
+                        .guest_size = static_cast<uint32_t>(instruction.size()),
+                        .width = width,
+                        .origin = to_lds ? AccessOrigin::AsyncToLds : AccessOrigin::AsyncFromLds});
+    return Result::success();
+  }
   if (const uint32_t flat_width = group_flat_width(instruction)) {
     const bool rdna = arch == IsaFamily::Rdna3;
     const bool wide = arch == IsaFamily::Rdna4 || arch == IsaFamily::Cdna5;
@@ -484,26 +635,29 @@ Result classify_lds_race_instruction(const Instruction &instruction, rocjitsu::I
         const auto base =
             instruction.src_operand(instruction.num_src_operands() - 1)->to_register_ref();
         if (!base || base->cls != RegClass::SGPR || base->width != 2 || base->index != saddr ||
-            (saddr & 1u) || saddr + 2u > allocated_sgprs)
+            (saddr & 1u) || saddr + 2u > allocated_sgprs) {
           return reject_instruction(error, InputErrorCode::UnsupportedAccess,
                                     "FLAT scalar base exceeds ordinary SGPR allocation", offset);
+        }
         scalar_base = saddr;
         scaled_vector_offset = (words[1] & (1u << 16)) != 0;
       }
       const uint32_t operand_mask = value_mask | (scalar_base ? 1u << 16 : 0u);
       if (instruction.size() != 12 || (words[0] & 0x00c03f80u) || (saddr != 0x7c && !scalar_base) ||
-          (words[1] & ~operand_mask) != 0)
+          (words[1] & ~operand_mask) != 0) {
         return reject_instruction(error, InputErrorCode::UnsupportedAccess,
                                   "unsupported Group-FLAT encoding", offset);
+      }
       immediate = static_cast<int32_t>(words[2]) >> 8;
     } else {
       const uint32_t saddr = rdna ? 0x7c : 0;
       const uint32_t unused_value = read ? 0x0000ff00u : 0xff000000u;
       if ((!rdna && arch != IsaFamily::Cdna3 && arch != IsaFamily::Cdna4) ||
           instruction.size() != 8 || (words[0] & 0x0203f000u) || (words[1] & unused_value) ||
-          ((words[1] >> 16) & 0xff) != saddr)
+          ((words[1] >> 16) & 0xff) != saddr) {
         return reject_instruction(error, InputErrorCode::UnsupportedAccess,
                                   "unsupported Group-FLAT encoding", offset);
+      }
       immediate = words[0] & 0xfff;
     }
     const auto address =
@@ -511,20 +665,23 @@ Result classify_lds_race_instruction(const Instruction &instruction, rocjitsu::I
     const auto value =
         allocated_vgpr_tuple(read ? instruction.dst_operand(0) : instruction.src_operand(1),
                              (flat_width + 3) / 4, allocated_vgprs);
-    if (!address || !value)
+    if (!address || !value) {
       return reject_instruction(error, InputErrorCode::UnsupportedAccess,
                                 "FLAT operands exceed allocation", offset);
+    }
     const RegisterRef high{scalar_base ? RegClass::SGPR : RegClass::VGPR,
                            static_cast<uint16_t>(scalar_base.value_or(address->index) + 1), 1};
-    if (!flat_policy)
+    if (!flat_policy) {
       return reject_instruction(error, InputErrorCode::UnsupportedAccess,
                                 "FLAT access requires aperture classification", offset);
+    }
     FlatAssumption assumption = FlatAssumption::None;
     if (!flat_policy->shared_high.contains(high)) {
-      if (flat_policy->selected_shared_high.contains(high))
+      if (flat_policy->selected_shared_high.contains(high)) {
         assumption = FlatAssumption::SelectedSharedHigh;
-      else if (flat_policy->helper_api == (read ? AccessKind::Read : AccessKind::Write))
+      } else if (flat_policy->helper_api == (read ? AccessKind::Read : AccessKind::Write)) {
         assumption = read ? FlatAssumption::HelperLoadAt : FlatAssumption::HelperStoreAt;
+      }
       if (flat_policy->non_group_high.contains(high) || assumption == FlatAssumption::None ||
           flat_policy->mode == FlatPolicy::Strict) {
         const auto reason = flat_policy->non_group_high.contains(high)
@@ -586,9 +743,10 @@ Result classify_lds_race_instruction(const Instruction &instruction, rocjitsu::I
     const bool dual = is_dual(form.shape);
     const bool transpose = is_transpose(form.shape);
     if (transpose && (!read || (arch != IsaFamily::Cdna4 && arch != IsaFamily::Cdna5) ||
-                      instruction.num_dst_operands() != 1 || instruction.num_src_operands() != 2))
+                      instruction.num_dst_operands() != 1 || instruction.num_src_operands() != 2)) {
       return reject_instruction(error, InputErrorCode::UnsupportedAccess,
                                 "unsupported LDS transpose operands or target", offset);
+    }
     const bool dual_store = dual && !read;
     if (dual && (instruction.num_dst_operands() != 1 ||
                  instruction.num_src_operands() != (dual_store ? 3 : 2))) {
@@ -606,9 +764,10 @@ Result classify_lds_race_instruction(const Instruction &instruction, rocjitsu::I
     const bool compare_store = operation == amdgpu::Operation::DS_CMPST_RTN_B32 ||
                                operation == amdgpu::Operation::DS_CMPSTORE_RTN_B32;
     if (compare_store && (!allocated_vgpr_tuple(instruction.src_operand(2), 1, allocated_vgprs) ||
-                          !allocated_vgpr_tuple(instruction.dst_operand(0), 1, allocated_vgprs)))
+                          !allocated_vgpr_tuple(instruction.dst_operand(0), 1, allocated_vgprs))) {
       return reject_instruction(error, InputErrorCode::UnsupportedAccess,
                                 "LDS compare-store operands exceed allocation", offset);
+    }
     if (!address_reg || !value_reg ||
         (dual_store &&
          !allocated_vgpr_tuple(instruction.src_operand(2), words_per_range, allocated_vgprs))) {
@@ -616,9 +775,10 @@ Result classify_lds_race_instruction(const Instruction &instruction, rocjitsu::I
                                 "LDS operands exceed allocation", offset);
     }
 
-    if (transpose && arch == IsaFamily::Cdna4 && width == 8 && value_reg->index % 2 != 0)
+    if (transpose && arch == IsaFamily::Cdna4 && width == 8 && value_reg->index % 2 != 0) {
       return reject_instruction(error, InputErrorCode::UnsupportedAccess,
                                 "CDNA4 B64 transpose requires an even destination VGPR", offset);
+    }
 
     uint16_t immediate = static_cast<uint16_t>(instruction.raw_encoding()[0]);
     LdsRangeRecipe ranges{.shape = form.shape};
@@ -802,11 +962,15 @@ Result qualify_lds_race_barrier(InputProgram &program, std::span<BasicBlock *con
   return Result::success();
 }
 
-FailureOr<uint32_t> lds_race_row_stride(size_t sites, InputError &error, bool has_barriers) {
+FailureOr<uint32_t> lds_race_row_stride(size_t sites, InputError &error, bool has_barriers,
+                                        uint32_t quota, bool publication) {
+  if (!supported_address_quota(quota, kMaxAddressGroupsPerSite)) {
+    return reject(error, "address groups per site must be a power of two in 1..64");
+  }
   if (sites > ContractLimits{}.sites) {
     return reject(error, "no bounded LDS report-row layout");
   }
-  const uint64_t stride = report_row_bytes(sites, has_barriers);
+  const uint64_t stride = report_row_bytes(sites, has_barriers, quota, publication);
   if (stride > ContractLimits{}.report_bytes - kReportHeaderBytes) {
     return reject(error, "no bounded LDS report-row layout");
   }
@@ -816,6 +980,11 @@ FailureOr<uint32_t> lds_race_row_stride(size_t sites, InputError &error, bool ha
 Result validate_lds_race_accesses(const InputProgram &program, const Manifest &manifest,
                                   std::span<BasicBlock *const> blocks,
                                   std::span<const uint8_t> prepared_text, InputError &error) {
+  if (program.publication != manifest.publication) {
+    return reject(error, "publication facts differ from original qualification");
+  }
+  size_t returning_adds = 0;
+  std::unordered_map<uint64_t, uint32_t> transfer_drains;
   std::set<uint64_t> barrier_offsets;
   std::unordered_map<uint64_t, size_t> access_offsets;
   size_t terminal_bundles = 0;
@@ -838,15 +1007,40 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
         }
         ++terminal_bundles;
       }
+      if (program.publication && (operation == amdgpu::Operation::GLOBAL_ATOMIC_ADD_U32 ||
+                                  operation == amdgpu::Operation::GLOBAL_ATOMIC_ADD)) {
+        ++returning_adds;
+        if (instruction.src_loc() != program.publication->atomic_offset ||
+            static_cast<uint64_t>(instruction.size()) !=
+                program.publication_ready_offset - program.publication->atomic_offset ||
+            std::memcmp(instruction.raw_encoding(),
+                        program.image.data() + program.text_file_offset +
+                            program.publication->atomic_offset,
+                        instruction.size()) != 0) {
+          return reject(error, "prepared returning atomic differs from original");
+        }
+      }
       if (operation == amdgpu::Operation::S_BARRIER ||
           operation == amdgpu::Operation::S_BARRIER_SIGNAL ||
           operation == amdgpu::Operation::S_BARRIER_WAIT) {
         barrier_offsets.insert(instruction.src_loc());
       }
-      if (native_lds_form(instruction).width != 0 || group_flat_width(instruction) != 0) {
+      if (instruction.size() == 4 && (operation == amdgpu::Operation::S_WAITCNT ||
+                                      operation == amdgpu::Operation::S_WAIT_TENSORCNT ||
+                                      operation == amdgpu::Operation::S_WAIT_ASYNCCNT)) {
+        transfer_drains.emplace(instruction.src_loc(), instruction.raw_encoding()[0]);
+      }
+      if (native_lds_form(instruction).width != 0 || group_flat_width(instruction) != 0 ||
+          direct_lds_width(instruction, program.target->arch) != 0 ||
+          async_transfer_width(instruction) != 0 ||
+          operation == amdgpu::Operation::TENSOR_LOAD_TO_LDS ||
+          operation == amdgpu::Operation::TENSOR_STORE_FROM_LDS) {
         access_offsets.emplace(instruction.src_loc(), instruction.size());
       }
     }
+  }
+  if (program.publication && returning_adds != 1) {
+    return reject(error, "prepared returning atomic multiplicity differs from original");
   }
   std::set<uint64_t> expected_barriers;
   for (const BarrierFacts &barrier : manifest.barriers) {
@@ -870,6 +1064,17 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
     return reject(error, "final reachable guest access multiplicity differs from original");
   }
   for (const SiteFacts &site : manifest.sites) {
+    // The transfer drain is never an insertion anchor. It must still be reachable at
+    // the original PC, even though the issue itself moved into a trampoline.
+    if (requires_transfer_wait(site.origin) &&
+        (!transfer_drains.contains(site.original_completion_wait) ||
+         !is_transfer_drain(program.target->arch, transfer_drains.at(site.original_completion_wait),
+                            site.origin) ||
+         std::memcmp(program.image.data() + program.text_file_offset +
+                         site.original_completion_wait,
+                     prepared_text.data() + site.original_completion_wait, 4) != 0)) {
+      return reject(error, "original transfer completion wait missing from final text");
+    }
     if (access_offsets.erase(site.prepared_guest_offset) != 1 ||
         std::memcmp(program.image.data() + program.text_file_offset + site.original_offset,
                     prepared_text.data() + site.prepared_guest_offset, site.original_size) != 0) {
@@ -886,17 +1091,21 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
   };
   std::multiset<EncodedAccess> excluded_guests;
   const uint8_t *source = program.image.data() + program.text_file_offset;
-  for (const FlatExclusion &site : program.flat_exclusions)
+  for (const FlatExclusion &site : program.flat_exclusions) {
     excluded_guests.insert(encoding(source + site.original_offset, site.original_size));
-  for (const ExcludedAccessSite &site : program.excluded_sites)
+  }
+  for (const ExcludedAccessSite &site : program.excluded_sites) {
     excluded_guests.insert(encoding(source + site.original_offset, site.original_size));
+  }
   for (const auto &[pc, size] : access_offsets) {
-    if (size != 8 && size != 12)
+    if (size != 8 && size != 12) {
       return reject(error, "unexpected unmapped access instruction size");
+    }
     const EncodedAccess words = encoding(prepared_text.data() + pc, size);
     const auto found = excluded_guests.find(words);
-    if (found == excluded_guests.end())
+    if (found == excluded_guests.end()) {
       return reject(error, "unmapped guest access differs from an excluded original");
+    }
     excluded_guests.erase(found);
   }
   return Result::success();

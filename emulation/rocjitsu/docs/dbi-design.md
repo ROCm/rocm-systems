@@ -780,7 +780,7 @@ public:
 
 ISA-independent register-file model. `RegisterRef` is `(RegClass, uint16_t index, uint8_t width)` measured in 32-bit lanes. `RegisterSet` is three disjoint bitsets (SGPR / VGPR / ACC_VGPR) sized to the union of CDNA and RDNA hardware bounds (`REGISTER_SET_MAX_*`). For scratch selection across both families, `REGISTER_SET_ALLOCATABLE_SGPRS` gives the conservative `min(CDNA, RDNA)` bound.
 
-`RegisterSet` aliases the header-only `RegisterSetT`, selecting `RegisterSetWordType::Avx2M256` on AVX2 targets and `RegisterSetWordType::StandardUint64` otherwise. The enum selects an internal storage type (`__m256i` or a scalar unsigned integer) without passing vector types as template arguments. The register-set unit tests instantiate both storage types in AVX2 builds so the scalar fallback remains compiled and tested.
+RegisterSet uses fixed `uint64_t` words on every host. Bulk operations dispatch through `lib/array`. Its [tests](../lib/array/tests/) exercise the scalar backend and each SIMD tier supported by the host.
 
 `RegisterSet` exposes `expand` / `erase` / `contains` / `none` / `size` / `intersects`, the standard set operators (`|=`, `&=`, `-=`), and a `for_each` visitor that yields tracked single-lane `RegisterRef`s in (SGPR, VGPR, AccVGPR) ascending-index order.
 
@@ -925,7 +925,7 @@ A point may carry `probe_args`, a list of 32-bit values handed to the probe, eac
 
 **The framework's entry storage can be passed as a value.** `ProbeArgSource::LogBufferPtrLo` / `LogBufferPtrHi` name argument slots filled from `TrampolinePlan::entry_storage_base`, the persistent SGPR pair the kernel-entry prologue loaded the DBI payload pointer into. Unlike the `EXEC` sources, these read a pair that is live across the whole kernel rather than one the envelope just saved, so `plan_probe_call` keeps every dead-register choice off it at every site of such a kernel, not only the ones passing the pointer on. Liveness cannot supply that exclusion: the prologue's write lives in the cave, so the pair reads dead at every anchor. Three things fail the site closed: a plan naming no pair, a pair outside the kernel's ordinary SGPRs, and a probe body that writes the pair (nothing saves and restores it, so the value would be gone for every later site). `s_movrel*` anywhere in the kernel fails the entry prologue closed, since the storage floor is an operand scan that an M0-displaced write can land above. The prologue is not idempotent, so it runs from a stub only dispatch reaches (see *Placement*). `Instrumentor::patch()` requires an explicit `CallerSuppliedWrapper` binding for entry-storage arguments; resource changes also require a supported AMDHSA metadata note. Both patch entry points enforce this binding. Tests may skip that gate through `InstrumentorTestAccess` to inspect a plan or construct the wrapper themselves; the prologue planner's validation still runs.
 
-`kMaxProbeArgVgprs` is 16, an arbitrary cap. The convention fills `v0` upward through `v30` (`v31` is the packed workitem id), so 31 dwords is the most that arrive in registers; the cap sits well inside that because the free-register search would refuse an argument block near 31 long before the convention did, and only single-dword integer arguments have been measured.
+`kMaxProbeArgVgprs` is 24 single-dword arguments, the largest measured tensor sampling callback. The calling convention fills `v0` upward through `v30` and reserves `v31` for the packed workitem ID. The destination kernel must own every argument VGPR.
 
 **Emission.** `emit_probe_call()` writes the values with `v_mov_b32 vN, <literal>` (or `v_mov_b32 vN, <sgpr>` for a register-sourced slot, anchor `EXEC` or entry storage, which costs one word rather than two) **inside the full-mask window**, after the spill prologue and last before the call is set up. Three things fix that position:
 
@@ -1008,9 +1008,23 @@ The prologue is **not idempotent**: a second run would load through the guest ke
 
 ### The kernarg wrapper contract
 
-The offsets the prologue bakes in come from `make_kernarg_extension_layout(desc.kernarg_size, {kDbiEntryPayloadLayout})`: a byte-for-byte copy of the guest's kernarg image, then the guest's own kernarg pointer, then the 8-byte DBI payload. Copying the prefix is what keeps CP kernarg preloads and source kernarg offsets valid.
+The instrumentor writes a `.rocjitsu.kernarg` record for the kernel under variant
+`kDbiKernargVariantName` (`"dbi"`) with one payload named
+`kDbiEntryPayloadName` (`"dbi-log-buffer"`). A `CallerSuppliedWrapper` runtime
+passes that record's `original_kernarg_size` and payload size and alignment to
+`make_kernarg_extension_layout`. The prologue uses the same original extent and
+payload layout for its load offsets. The instrumentor resolves the original
+extent from the kernel's named AMDHSA metadata before writing the record and
+building the prologue, whether the source descriptor's `kernarg_size` is zero
+or nonzero. A nonzero descriptor size must agree with the metadata; zero
+leaves the extent unspecified. For a metadata extent of 176 bytes, the saved
+original pointer is at byte 176 and the 8-byte DBI payload is at byte 184.
+The wrapper copies the original argument bytes at the start to preserve source
+kernarg offsets.
 
-On the success path the instrumentor writes a `.rocjitsu.kernarg` record under variant `kDbiKernargVariantName` (`"dbi"`) with one payload named `kDbiEntryPayloadName` (`"dbi-log-buffer"`), so a runtime can build a conforming wrapper without reproducing the prologue's arithmetic. Records are keyed by `(kernel_name, variant_name)`, which discriminates within one serialized payload rather than across sections: the loader-side reader stops at the first section of this name, so the instrumentor refuses an object that already carries one.
+Records are keyed by `(kernel_name, variant_name)` within one serialized
+payload. The loader-side reader stops at the first section of this name, so
+the instrumentor refuses an object that already carries one.
 
 With `CallerSuppliedWrapper`, the instrumentor grows descriptor `kernarg_size`
 to the shared wrapper layout and updates the corresponding metadata through the

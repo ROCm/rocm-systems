@@ -10,12 +10,11 @@
 #include <stdint.h>
 
 namespace {
-
 // Update selected guest MODE fields. Reject invalid controls before changing outputs.
 template <unsigned Shift>
 int set_mode(uint64_t flags, uint64_t instruction_flags, uint16_t immediate, uint32_t *mode) {
   if (instruction_flags >> 32) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
+    return RJ_INTERNAL_ARITH_ERROR_INVALID_FLAGS;
   }
   if (int error = rocjitsu::arith::validate(flags, uint32_t(instruction_flags))) {
     return error;
@@ -24,16 +23,14 @@ int set_mode(uint64_t flags, uint64_t instruction_flags, uint16_t immediate, uin
     // This writes the supplied guest register only, never the host FP control state.
     *mode = (*mode & ~(15U << Shift)) | (uint32_t(immediate & 15) << Shift);
   }
-  return RJ_ARITH_SUCCESS;
+  return RJ_INTERNAL_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Update guest MODE rounding controls.
 // Return errors before changing outputs.
-int rj_arith_s_round_mode(uint64_t flags, uint64_t instruction_flags, uint16_t immediate,
-                          uint32_t *mode) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_s_round_mode(uint64_t flags, uint64_t instruction_flags, uint16_t immediate,
+                                   uint32_t *mode) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -42,9 +39,8 @@ int rj_arith_s_round_mode(uint64_t flags, uint64_t instruction_flags, uint16_t i
 
 // Update guest MODE denormal controls.
 // Return errors before changing outputs.
-int rj_arith_s_denorm_mode(uint64_t flags, uint64_t instruction_flags, uint16_t immediate,
-                           uint32_t *mode) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+int rj_internal_arith_s_denorm_mode(uint64_t flags, uint64_t instruction_flags, uint16_t immediate,
+                                    uint32_t *mode) {
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

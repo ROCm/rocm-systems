@@ -10,7 +10,7 @@ namespace rocjitsu::arith {
 // Execute one Wave32 block; source/destination aliases and inactive lanes are valid.
 void legacy_mul_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
                           const uint32_t *a, const uint32_t *b) {
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   for (int lane = 0; lane < 32; lane += 16) {
     auto xl = legacy_mul_input(a + lane, mode, flags);
     auto xh = legacy_mul_input(a + lane + 8, mode, flags);

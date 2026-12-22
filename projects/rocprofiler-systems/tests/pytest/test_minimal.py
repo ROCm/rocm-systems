@@ -300,6 +300,86 @@ def _assert_system_info(result) -> None:
         pytest.fail(f"system_info mismatch: expected {expected}, found {actual}")
 
 
+_MAIN_END_QUERY = """
+    SELECT slice.name, slice.ts, slice.dur, thread.tid
+    FROM slice
+    INNER JOIN thread_track ON slice.track_id = thread_track.id
+    INNER JOIN thread USING (utid)
+    WHERE slice.category = 'host'
+"""
+
+
+def _query_main_end_regions(perfetto_file: Path):
+    """Return host regions needed to validate main-end finalization."""
+    try:
+        from perfetto.common.exceptions import PerfettoException
+        from perfetto.trace_processor import TraceProcessor, TraceProcessorConfig
+    except ImportError as exc:
+        pytest.skip(f"Perfetto trace processor bindings unavailable: {exc}")
+
+    trace_processor_path = os.environ.get("ROCPROFSYS_TRACE_PROC_SHELL")
+    config = None
+    if trace_processor_path and Path(trace_processor_path).is_file():
+        config = TraceProcessorConfig(bin_path=trace_processor_path)
+
+    try:
+        trace_processor = (
+            TraceProcessor(trace=str(perfetto_file), config=config)
+            if config is not None
+            else TraceProcessor(trace=str(perfetto_file))
+        )
+    except PerfettoException as exc:
+        pytest.skip(f"Perfetto trace processor unavailable on this system: {exc}")
+
+    try:
+        return list(trace_processor.query(_MAIN_END_QUERY))
+    finally:
+        close = getattr(trace_processor, "close", None)
+        if close is not None:
+            close()
+
+
+def _assert_main_end_regions(result, target: str, check_workload: bool) -> None:
+    """Verify that main-end regions have end times and enclose the workload."""
+    if not check_use_perfetto():
+        pytest.skip("Perfetto is disabled")
+
+    perfetto_file = result.perfetto_file
+    if perfetto_file is None or not perfetto_file.exists():
+        pytest.fail("No Perfetto trace file was produced by the run")
+
+    rows = _query_main_end_regions(perfetto_file)
+    target_names = {target, f"{target}.inst"}
+    target_rows = [row for row in rows if row.name in target_names]
+    if len(target_rows) != 1 or target_rows[0].dur <= 0:
+        pytest.fail(
+            f"Expected one completed {target} region, found "
+            f"{[(row.name, row.ts, row.dur) for row in target_rows]}"
+        )
+
+    if not check_workload:
+        return
+
+    workload_rows = [row for row in rows if row.name == "run_workload"]
+    if len(workload_rows) != 1 or workload_rows[0].dur <= 0:
+        pytest.fail(
+            "Expected one completed run_workload region, found "
+            f"{[(row.ts, row.dur) for row in workload_rows]}"
+        )
+
+    target_row = target_rows[0]
+    workload_row = workload_rows[0]
+    if not (
+        target_row.ts <= workload_row.ts
+        and target_row.ts + target_row.dur >= workload_row.ts + workload_row.dur
+    ):
+        pytest.fail(
+            f"{target_row.name} does not enclose run_workload: "
+            f"target=({target_row.ts}, {target_row.dur}), "
+            f"workload=({workload_row.ts}, {workload_row.dur})"
+        )
+
+
 # =============================================================================
 # Fixtures
 # =============================================================================
@@ -320,6 +400,24 @@ def recursion_rules(validation_rules_dir: Path) -> list[Path]:
 def pthreads_rules(validation_rules_dir: Path) -> list[Path]:
     rules_dir = validation_rules_dir / "minimal"
     return [rules_dir / "pthreads-rules.json"]
+
+
+@pytest.fixture
+def main_end_rules(validation_rules_dir: Path) -> list[Path]:
+    rules_dir = validation_rules_dir / "minimal"
+    return [rules_dir / "main-end-rules.json"]
+
+
+@pytest.fixture
+def main_end_workload_rules(validation_rules_dir: Path) -> list[Path]:
+    rules_dir = validation_rules_dir / "minimal"
+    return [rules_dir / "main-end-workload-rules.json"]
+
+
+@pytest.fixture
+def orphaned_worker_rules(validation_rules_dir: Path) -> list[Path]:
+    rules_dir = validation_rules_dir / "minimal"
+    return [rules_dir / "orphaned-worker-rules.json"]
 
 
 # =============================================================================
@@ -417,6 +515,186 @@ class TestMinimal(RocprofsysTest):
             result,
             subtest_name="ROCpd pthread_create Args Validation",
             rules_files=pthreads_rules,
+        )
+
+    @pytest.mark.rocpd("rocpd_env")
+    @pytest.mark.parametrize("mode", ["binary_rewrite", "runtime_instrument"])
+    @pytest.mark.parametrize(
+        "target, run_args, has_tail_call, has_other_exit, check_workload",
+        [
+            # main() only ends with a jmp to another function in the executable.
+            pytest.param("minimal-tail-call-main", [], True, False, True, id="tail-call"),
+            # main() only ends with a jmp through the PLT into a shared library.
+            pytest.param(
+                "minimal-tail-call-main-shared", [], True, False, False, id="shared"
+            ),
+            # main() only ends with a call to exit(), which is not a tail call.
+            pytest.param("minimal-exit-in-main", [], False, True, True, id="exit"),
+            # main() has a tail call, a ret and a call to exit(). Each run takes a
+            # different path, so each kind of exit point is the one executed once.
+            pytest.param("minimal-mixed-main-end", [], True, True, True, id="mixed-ret"),
+            pytest.param(
+                "minimal-mixed-main-end",
+                ["tail"],
+                True,
+                True,
+                True,
+                id="mixed-tail-call",
+            ),
+            pytest.param(
+                "minimal-mixed-main-end",
+                ["exit", "now"],
+                True,
+                True,
+                True,
+                id="mixed-exit",
+            ),
+        ],
+    )
+    def test_main_end(
+        self,
+        rocprof_config,
+        mode,
+        target,
+        run_args,
+        has_tail_call,
+        has_other_exit,
+        check_workload,
+        rocpd_env,
+        main_end_rules,
+        main_end_workload_rules,
+    ):
+        """
+        A tail call at the end of main() is reported as an exit point, but main()
+        has not finished there. Finalizing at that jmp ended the session before the
+        workload ran, so the tail calls must be skipped. Every other exit point, such
+        as a ret or a call to exit(), is a real end of main() and must be kept. When
+        no exit point is left, the profiler falls back to a finalize callback on the
+        objects. Whichever way main() ends, the session is finalized after the
+        workload.
+        """
+        instrument_args = ["--min-instructions", "0", "-v", "1"]
+        skipped_tail_call = r"Skipping exit point at .* is a tail call"
+        kept_exit_points = r"Adding main exit snippets"
+        fallback = r"Main has no exit point besides tail calls"
+
+        instrument_pass_regex = []
+        instrument_fail_regex = []
+        for expected, pattern in (
+            (has_tail_call, skipped_tail_call),
+            (has_other_exit, kept_exit_points),
+            (not has_other_exit, fallback),
+        ):
+            (instrument_pass_regex if expected else instrument_fail_regex).append(pattern)
+
+        result = self.run_test(
+            mode,
+            target,
+            run_args=run_args,
+            env={
+                **rocpd_env,
+                "ROCPROFSYS_LOG_LEVEL": "info",
+                # The rewritten executable is written to the output directory, away
+                # from the shared library it loads from the examples directory.
+                "LD_LIBRARY_PATH": ":".join(
+                    [str(rocprof_config.rocprofsys_examples_dir), self.library_path]
+                ),
+            },
+            binary_rewrite_args=instrument_args,
+            runtime_instrument_args=instrument_args,
+        )
+        self.assert_regex(
+            result,
+            pass_regex=[*instrument_pass_regex, r"workload end.*Finalizing rocprof-sys"],
+            fail_regex=[
+                *instrument_fail_regex,
+                r"Finalizing rocprof-sys.*workload begin",
+            ],
+        )
+
+        perfetto_pass_regex = [rf"{target}(\.inst)?\s+\|\s+1\s+\|"]
+        if check_workload:
+            perfetto_pass_regex.insert(0, r"run_workload\s+\|\s+1\s+\|")
+        self.assert_perfetto(
+            result,
+            subtest_name="Perfetto Workload Validation",
+            categories=["host"],
+            pass_regex=perfetto_pass_regex,
+        )
+        _assert_main_end_regions(result, target, check_workload)
+
+        rocpd_rules = [*main_end_rules]
+        if check_workload:
+            rocpd_rules.extend(main_end_workload_rules)
+        self.assert_rocpd(
+            result,
+            subtest_name="ROCpd Main End Validation",
+            rules_files=rocpd_rules,
+        )
+
+    @pytest.mark.sys_run
+    @pytest.mark.rocpd("rocpd_env")
+    def test_orphaned_worker(self, rocpd_env, orphaned_worker_rules):
+        result = self.run_test(
+            "sys_run",
+            "minimal-orphaned-worker",
+            env=rocpd_env,
+        )
+        self.assert_regex(result)
+        self.assert_perfetto(
+            result,
+            subtest_name="Perfetto Orphaned Worker Validation",
+            categories=["host"],
+            pass_regex=[
+                r"minimal-orphaned-worker\s+\|\s+1\s+\|",
+                r"orphaned_worker_\d+ \[incomplete\]\s+\|\s+1\s+\|",
+            ],
+        )
+
+        if not check_use_perfetto():
+            pytest.skip("Perfetto is disabled")
+        perfetto_file = result.perfetto_file
+        if perfetto_file is None or not perfetto_file.exists():
+            pytest.fail("No Perfetto trace file was produced by the run")
+        rows = _query_main_end_regions(perfetto_file)
+        process_rows = [row for row in rows if row.name == "minimal-orphaned-worker"]
+        orphan_rows = [
+            row
+            for row in rows
+            if row.name.startswith("orphaned_worker_")
+            and row.name.endswith(" [incomplete]")
+        ]
+        if len(process_rows) != 1 or len(orphan_rows) != 1:
+            pytest.fail(
+                "Expected one process and one orphaned-worker region, found "
+                f"process={len(process_rows)}, orphan={len(orphan_rows)}"
+            )
+
+        process_row = process_rows[0]
+        orphan_row = orphan_rows[0]
+        recorded_tid = int(
+            orphan_row.name[len("orphaned_worker_") : -len(" [incomplete]")]
+        )
+        if orphan_row.tid != recorded_tid:
+            pytest.fail(
+                f"Orphan region uses TID {orphan_row.tid}, worker recorded {recorded_tid}"
+            )
+        if orphan_row.dur <= 0:
+            pytest.fail(f"Orphan region has invalid duration {orphan_row.dur}")
+
+        finalization_gap_ns = (
+            process_row.ts + process_row.dur - (orphan_row.ts + orphan_row.dur)
+        )
+        if finalization_gap_ns < 300_000_000:
+            pytest.fail(
+                "Orphan region ended at finalization instead of worker teardown: "
+                f"gap={finalization_gap_ns} ns"
+            )
+
+        self.assert_rocpd(
+            result,
+            subtest_name="ROCpd Orphaned Worker Validation",
+            rules_files=orphaned_worker_rules,
         )
 
     SLEEP_ITERATIONS = 60

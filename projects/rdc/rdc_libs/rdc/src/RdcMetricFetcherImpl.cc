@@ -54,23 +54,52 @@ static void copy_smi_string(char (&dest)[RDC_MAX_STR_LENGTH], const char (&src)[
   dest[length] = '\0';
 }
 
-static const std::unordered_map<rdc_field_t, amdsmi_event_type_t> rdc_evnt_2_smi_field = {
-    {RDC_EVNT_XGMI_0_NOP_TX, AMDSMI_EVNT_XGMI_0_NOP_TX},
-    {RDC_EVNT_XGMI_0_REQ_TX, AMDSMI_EVNT_XGMI_0_REQUEST_TX},
-    {RDC_EVNT_XGMI_0_RESP_TX, AMDSMI_EVNT_XGMI_0_RESPONSE_TX},
-    {RDC_EVNT_XGMI_0_BEATS_TX, AMDSMI_EVNT_XGMI_0_BEATS_TX},
-    {RDC_EVNT_XGMI_1_NOP_TX, AMDSMI_EVNT_XGMI_1_NOP_TX},
-    {RDC_EVNT_XGMI_1_REQ_TX, AMDSMI_EVNT_XGMI_1_REQUEST_TX},
-    {RDC_EVNT_XGMI_1_RESP_TX, AMDSMI_EVNT_XGMI_1_RESPONSE_TX},
-    {RDC_EVNT_XGMI_1_BEATS_TX, AMDSMI_EVNT_XGMI_1_BEATS_TX},
-
-    {RDC_EVNT_XGMI_0_THRPUT, AMDSMI_EVNT_XGMI_DATA_OUT_0},
-    {RDC_EVNT_XGMI_1_THRPUT, AMDSMI_EVNT_XGMI_DATA_OUT_1},
-    {RDC_EVNT_XGMI_2_THRPUT, AMDSMI_EVNT_XGMI_DATA_OUT_2},
-    {RDC_EVNT_XGMI_3_THRPUT, AMDSMI_EVNT_XGMI_DATA_OUT_3},
-    {RDC_EVNT_XGMI_4_THRPUT, AMDSMI_EVNT_XGMI_DATA_OUT_4},
-    {RDC_EVNT_XGMI_5_THRPUT, AMDSMI_EVNT_XGMI_DATA_OUT_5},
+// The AMD SMI event of each RDC_EVNT_XGMI_* field, and its event group.
+struct SmiEvent {
+  amdsmi_event_type_t type;
+  amdsmi_event_group_t group;
 };
+static const std::unordered_map<rdc_field_t, SmiEvent> rdc_evnt_2_smi_field = {
+    {RDC_EVNT_XGMI_0_NOP_TX, {AMDSMI_EVNT_XGMI_0_NOP_TX, AMDSMI_EVNT_GRP_XGMI}},
+    {RDC_EVNT_XGMI_0_REQ_TX, {AMDSMI_EVNT_XGMI_0_REQUEST_TX, AMDSMI_EVNT_GRP_XGMI}},
+    {RDC_EVNT_XGMI_0_RESP_TX, {AMDSMI_EVNT_XGMI_0_RESPONSE_TX, AMDSMI_EVNT_GRP_XGMI}},
+    {RDC_EVNT_XGMI_0_BEATS_TX, {AMDSMI_EVNT_XGMI_0_BEATS_TX, AMDSMI_EVNT_GRP_XGMI}},
+    {RDC_EVNT_XGMI_1_NOP_TX, {AMDSMI_EVNT_XGMI_1_NOP_TX, AMDSMI_EVNT_GRP_XGMI}},
+    {RDC_EVNT_XGMI_1_REQ_TX, {AMDSMI_EVNT_XGMI_1_REQUEST_TX, AMDSMI_EVNT_GRP_XGMI}},
+    {RDC_EVNT_XGMI_1_RESP_TX, {AMDSMI_EVNT_XGMI_1_RESPONSE_TX, AMDSMI_EVNT_GRP_XGMI}},
+    {RDC_EVNT_XGMI_1_BEATS_TX, {AMDSMI_EVNT_XGMI_1_BEATS_TX, AMDSMI_EVNT_GRP_XGMI}},
+    {RDC_EVNT_XGMI_0_THRPUT, {AMDSMI_EVNT_XGMI_DATA_OUT_0, AMDSMI_EVNT_GRP_XGMI_DATA_OUT}},
+    {RDC_EVNT_XGMI_1_THRPUT, {AMDSMI_EVNT_XGMI_DATA_OUT_1, AMDSMI_EVNT_GRP_XGMI_DATA_OUT}},
+    {RDC_EVNT_XGMI_2_THRPUT, {AMDSMI_EVNT_XGMI_DATA_OUT_2, AMDSMI_EVNT_GRP_XGMI_DATA_OUT}},
+    {RDC_EVNT_XGMI_3_THRPUT, {AMDSMI_EVNT_XGMI_DATA_OUT_3, AMDSMI_EVNT_GRP_XGMI_DATA_OUT}},
+    {RDC_EVNT_XGMI_4_THRPUT, {AMDSMI_EVNT_XGMI_DATA_OUT_4, AMDSMI_EVNT_GRP_XGMI_DATA_OUT}},
+    {RDC_EVNT_XGMI_5_THRPUT, {AMDSMI_EVNT_XGMI_DATA_OUT_5, AMDSMI_EVNT_GRP_XGMI_DATA_OUT}},
+};
+
+// The AMD SMI block of each of RDC's ECC fields, in the order of rdc.h, which is not AMD SMI's:
+// RDC_FI_ECC_<block>_CE and _UE in pairs from RDC_FI_ECC_SDMA_CE, and RDC_FI_ECC_<block>_DE from
+// RDC_FI_ECC_SDMA_DE. Field IDs are fixed, so the table is indexed by them.
+static constexpr amdsmi_gpu_block_t kEccBlocks[] = {
+    AMDSMI_GPU_BLOCK_SDMA,      AMDSMI_GPU_BLOCK_GFX,      AMDSMI_GPU_BLOCK_MMHUB,
+    AMDSMI_GPU_BLOCK_ATHUB,     AMDSMI_GPU_BLOCK_PCIE_BIF, AMDSMI_GPU_BLOCK_HDP,
+    AMDSMI_GPU_BLOCK_XGMI_WAFL, AMDSMI_GPU_BLOCK_DF,       AMDSMI_GPU_BLOCK_SMN,
+    AMDSMI_GPU_BLOCK_SEM,       AMDSMI_GPU_BLOCK_MP0,      AMDSMI_GPU_BLOCK_MP1,
+    AMDSMI_GPU_BLOCK_FUSE,      AMDSMI_GPU_BLOCK_UMC,      AMDSMI_GPU_BLOCK_MCA,
+    AMDSMI_GPU_BLOCK_VCN,       AMDSMI_GPU_BLOCK_JPEG,     AMDSMI_GPU_BLOCK_IH,
+    AMDSMI_GPU_BLOCK_MPIO};
+static_assert(RDC_FI_ECC_MPIO_UE == RDC_FI_ECC_SDMA_CE + 2 * std::size(kEccBlocks) - 1);
+static_assert(RDC_FI_ECC_MPIO_DE == RDC_FI_ECC_SDMA_DE + std::size(kEccBlocks) - 1);
+
+// Puts the integer `v` that an AMD SMI read returned in `value`, or only the read's status when
+// it failed. `v` is a reference: the read in the caller's arguments fills it before it is read.
+template <typename T>
+static void set_int(rdc_field_value* value, amdsmi_status_t status, const T& v) {
+  value->status = status;
+  value->type = INTEGER;
+  if (status == AMDSMI_STATUS_SUCCESS) {
+    value->value.l_int = static_cast<int64_t>(v);
+  }
+}
 
 // amd-smi reports a value it cannot read as the maximum of the value's type.
 template <typename T>
@@ -84,6 +113,12 @@ static bool smi_not_available(T v) {
 // did for power. Only for values that stay far below 65535: percentages, W, MHz, counts, IDs.
 static bool smi_not_available_from_u16(uint32_t v) {
   return smi_not_available(v) || v == std::numeric_limits<uint16_t>::max();
+}
+
+// smi_not_available() for a uint64_t gpu_metrics field amd-smi copies from the driver's
+// 32-bit one, such as the PCIe NAK counts: a value it cannot read is UINT32_MAX there.
+static bool smi_not_available_from_u32(uint64_t v) {
+  return smi_not_available(v) || v == std::numeric_limits<uint32_t>::max();
 }
 
 RdcMetricFetcherImpl::RdcMetricFetcherImpl() : task_started_(true) {
@@ -130,98 +165,35 @@ uint64_t RdcMetricFetcherImpl::now() {
   return static_cast<uint64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
 }
 
+// One block's count of correctable (RDC_FI_ECC_<block>_CE), uncorrectable (_UE) or deferred
+// (_DE) errors.
 void RdcMetricFetcherImpl::get_ecc(uint32_t gpu_index, rdc_field_t field_id,
                                    rdc_field_value* value) {
   if (!value) {
     return;
   }
-  amdsmi_status_t err = AMDSMI_STATUS_SUCCESS;
-  amdsmi_ras_err_state_t err_state = AMDSMI_RAS_ERR_STATE_INVALID;
-
   amdsmi_processor_handle processor_handle = nullptr;
-  err = get_processor_handle_from_id(gpu_index, &processor_handle);
+  amdsmi_status_t err = get_processor_handle_from_id(gpu_index, &processor_handle);
   if (err != AMDSMI_STATUS_SUCCESS) {
     value->status = err;  // the GPU became unavailable since the caller looked it up
     return;
   }
 
-  // because RDC already had an established order that is different from amd-smi : map blocks to
-  // fields manually
-  auto field_to_block_ = [](rdc_field_t field) -> amdsmi_gpu_block_t {
-    switch (field) {
-      case RDC_FI_ECC_SDMA_CE:
-      case RDC_FI_ECC_SDMA_UE:
-        return AMDSMI_GPU_BLOCK_SDMA;
-      case RDC_FI_ECC_GFX_CE:
-      case RDC_FI_ECC_GFX_UE:
-        return AMDSMI_GPU_BLOCK_GFX;
-      case RDC_FI_ECC_MMHUB_CE:
-      case RDC_FI_ECC_MMHUB_UE:
-        return AMDSMI_GPU_BLOCK_MMHUB;
-      case RDC_FI_ECC_ATHUB_CE:
-      case RDC_FI_ECC_ATHUB_UE:
-        return AMDSMI_GPU_BLOCK_ATHUB;
-      case RDC_FI_ECC_PCIE_BIF_CE:
-      case RDC_FI_ECC_PCIE_BIF_UE:
-        return AMDSMI_GPU_BLOCK_PCIE_BIF;
-      case RDC_FI_ECC_HDP_CE:
-      case RDC_FI_ECC_HDP_UE:
-        return AMDSMI_GPU_BLOCK_HDP;
-      case RDC_FI_ECC_XGMI_WAFL_CE:
-      case RDC_FI_ECC_XGMI_WAFL_UE:
-        return AMDSMI_GPU_BLOCK_XGMI_WAFL;
-      case RDC_FI_ECC_DF_CE:
-      case RDC_FI_ECC_DF_UE:
-        return AMDSMI_GPU_BLOCK_DF;
-      case RDC_FI_ECC_SMN_CE:
-      case RDC_FI_ECC_SMN_UE:
-        return AMDSMI_GPU_BLOCK_SMN;
-      case RDC_FI_ECC_SEM_CE:
-      case RDC_FI_ECC_SEM_UE:
-        return AMDSMI_GPU_BLOCK_SEM;
-      case RDC_FI_ECC_MP0_CE:
-      case RDC_FI_ECC_MP0_UE:
-        return AMDSMI_GPU_BLOCK_MP0;
-      case RDC_FI_ECC_MP1_CE:
-      case RDC_FI_ECC_MP1_UE:
-        return AMDSMI_GPU_BLOCK_MP1;
-      case RDC_FI_ECC_FUSE_CE:
-      case RDC_FI_ECC_FUSE_UE:
-        return AMDSMI_GPU_BLOCK_FUSE;
-      case RDC_FI_ECC_UMC_CE:
-      case RDC_FI_ECC_UMC_UE:
-        return AMDSMI_GPU_BLOCK_UMC;
-      case RDC_FI_ECC_MCA_CE:
-      case RDC_FI_ECC_MCA_UE:
-        return AMDSMI_GPU_BLOCK_MCA;
-      case RDC_FI_ECC_VCN_CE:
-      case RDC_FI_ECC_VCN_UE:
-        return AMDSMI_GPU_BLOCK_VCN;
-      case RDC_FI_ECC_JPEG_CE:
-      case RDC_FI_ECC_JPEG_UE:
-        return AMDSMI_GPU_BLOCK_JPEG;
-      case RDC_FI_ECC_IH_CE:
-      case RDC_FI_ECC_IH_UE:
-        return AMDSMI_GPU_BLOCK_IH;
-      case RDC_FI_ECC_MPIO_CE:
-      case RDC_FI_ECC_MPIO_UE:
-        return AMDSMI_GPU_BLOCK_MPIO;
-      default:
-        return AMDSMI_GPU_BLOCK_INVALID;
-    }
-  };
-
-  const bool is_correctable = (field_id % 2 == 0);
-
-  auto gpu_block = field_to_block_(field_id);
-  if (gpu_block == AMDSMI_GPU_BLOCK_INVALID) {
+  const bool deferred = field_id >= RDC_FI_ECC_SDMA_DE && field_id <= RDC_FI_ECC_MPIO_DE;
+  if (!deferred && (field_id < RDC_FI_ECC_SDMA_CE || field_id > RDC_FI_ECC_MPIO_UE)) {
     value->status = AMDSMI_STATUS_INPUT_OUT_OF_BOUNDS;
     return;
   }
+  const amdsmi_gpu_block_t gpu_block = deferred ? kEccBlocks[field_id - RDC_FI_ECC_SDMA_DE]
+                                                : kEccBlocks[(field_id - RDC_FI_ECC_SDMA_CE) / 2];
 
+  // Only the CE and UE reads log their errors.
+  amdsmi_ras_err_state_t err_state = AMDSMI_RAS_ERR_STATE_INVALID;
   err = amdsmi_get_gpu_ecc_status(processor_handle, gpu_block, &err_state);
   if (err != AMDSMI_STATUS_SUCCESS) {
-    RDC_LOG(RDC_INFO, "Error in ecc status [" << gpu_block << "]:" << err);
+    if (!deferred) {
+      RDC_LOG(RDC_INFO, "Error in ecc status [" << gpu_block << "]:" << err);
+    }
     value->status = err;
     return;
   }
@@ -229,14 +201,18 @@ void RdcMetricFetcherImpl::get_ecc(uint32_t gpu_index, rdc_field_t field_id,
   amdsmi_error_count_t ec = {};
   err = amdsmi_get_gpu_ecc_count(processor_handle, gpu_block, &ec);
   if (err != AMDSMI_STATUS_SUCCESS) {
-    RDC_LOG(RDC_ERROR, "Error in ecc count [" << gpu_block << "]:" << err);
+    if (!deferred) {
+      RDC_LOG(RDC_ERROR, "Error in ecc count [" << gpu_block << "]:" << err);
+    }
     value->status = err;
     return;
   }
 
   value->status = AMDSMI_STATUS_SUCCESS;
   value->type = INTEGER;
-  if (is_correctable) {
+  if (deferred) {
+    value->value.l_int = ec.deferred_count;
+  } else if (field_id % 2 == 0) {  // RDC_FI_ECC_<block>_CE
     value->value.l_int = ec.correctable_count;
   } else {
     value->value.l_int = ec.uncorrectable_count;
@@ -332,38 +308,41 @@ void RdcMetricFetcherImpl::get_afid(uint32_t gpu_index, rdc_field_value* value) 
   value->status = AMDSMI_STATUS_SUCCESS;
 }
 
+// The correctable (RDC_FI_ECC_CORRECT_TOTAL), uncorrectable or deferred errors of all the blocks
+// that report counts.
 void RdcMetricFetcherImpl::get_ecc_total(uint32_t gpu_index, rdc_field_t field_id,
                                          rdc_field_value* value) {
-  amdsmi_status_t err = AMDSMI_STATUS_SUCCESS;
-  uint64_t correctable_count = 0;
-  uint64_t uncorrectable_count = 0;
-  bool counted = false;  // a block reported its counts
-  amdsmi_ras_err_state_t err_state = AMDSMI_RAS_ERR_STATE_INVALID;
-
   if (!value) {
     return;
   }
   amdsmi_processor_handle processor_handle = nullptr;
-  err = get_processor_handle_from_id(gpu_index, &processor_handle);
+  amdsmi_status_t err = get_processor_handle_from_id(gpu_index, &processor_handle);
   if (err != AMDSMI_STATUS_SUCCESS) {
     value->status = err;  // the GPU became unavailable since the caller looked it up
     return;
   }
+  uint64_t correctable_count = 0;
+  uint64_t uncorrectable_count = 0;
+  uint64_t deferred_count = 0;
+  bool counted = false;  // a block reported its counts
   // amdsmi_gpu_block_t is a 64-bit flag enum; a 32-bit counter wraps to 0 and never exits.
   for (uint64_t b = AMDSMI_GPU_BLOCK_FIRST; b <= AMDSMI_GPU_BLOCK_LAST; b = b * 2) {
+    amdsmi_ras_err_state_t err_state = AMDSMI_RAS_ERR_STATE_INVALID;
     err =
         amdsmi_get_gpu_ecc_status(processor_handle, static_cast<amdsmi_gpu_block_t>(b), &err_state);
     if (err != AMDSMI_STATUS_SUCCESS) {
-      RDC_LOG(RDC_INFO, "Get the ecc Status error " << b << ":" << err);
+      if (field_id != RDC_FI_ECC_DEFERRED_TOTAL) {
+        RDC_LOG(RDC_INFO, "Get the ecc Status error " << b << ":" << err);
+      }
       continue;
     }
 
     amdsmi_error_count_t ec = {};
     err = amdsmi_get_gpu_ecc_count(processor_handle, static_cast<amdsmi_gpu_block_t>(b), &ec);
-
     if (err == AMDSMI_STATUS_SUCCESS) {
       correctable_count += ec.correctable_count;
       uncorrectable_count += ec.uncorrectable_count;
+      deferred_count += ec.deferred_count;
       counted = true;
     }
   }
@@ -377,119 +356,9 @@ void RdcMetricFetcherImpl::get_ecc_total(uint32_t gpu_index, rdc_field_t field_i
   if (field_id == RDC_FI_ECC_UNCORRECT_TOTAL) {
     value->value.l_int = uncorrectable_count;
   }
-}
-
-void RdcMetricFetcherImpl::get_ecc_deferred(uint32_t gpu_index, rdc_field_t field_id,
-                                            rdc_field_value* value) {
-  if (!value) return;
-
-  amdsmi_processor_handle processor_handle = nullptr;
-  amdsmi_status_t err = get_processor_handle_from_id(gpu_index, &processor_handle);
-  if (err != AMDSMI_STATUS_SUCCESS) {
-    value->status = err;  // the GPU became unavailable since the caller looked it up
-    return;
+  if (field_id == RDC_FI_ECC_DEFERRED_TOTAL) {
+    value->value.l_int = deferred_count;
   }
-
-  auto field_to_block_de = [](rdc_field_t field) -> amdsmi_gpu_block_t {
-    switch (field) {
-      case RDC_FI_ECC_SDMA_DE:
-        return AMDSMI_GPU_BLOCK_SDMA;
-      case RDC_FI_ECC_GFX_DE:
-        return AMDSMI_GPU_BLOCK_GFX;
-      case RDC_FI_ECC_MMHUB_DE:
-        return AMDSMI_GPU_BLOCK_MMHUB;
-      case RDC_FI_ECC_ATHUB_DE:
-        return AMDSMI_GPU_BLOCK_ATHUB;
-      case RDC_FI_ECC_PCIE_BIF_DE:
-        return AMDSMI_GPU_BLOCK_PCIE_BIF;
-      case RDC_FI_ECC_HDP_DE:
-        return AMDSMI_GPU_BLOCK_HDP;
-      case RDC_FI_ECC_XGMI_WAFL_DE:
-        return AMDSMI_GPU_BLOCK_XGMI_WAFL;
-      case RDC_FI_ECC_DF_DE:
-        return AMDSMI_GPU_BLOCK_DF;
-      case RDC_FI_ECC_SMN_DE:
-        return AMDSMI_GPU_BLOCK_SMN;
-      case RDC_FI_ECC_SEM_DE:
-        return AMDSMI_GPU_BLOCK_SEM;
-      case RDC_FI_ECC_MP0_DE:
-        return AMDSMI_GPU_BLOCK_MP0;
-      case RDC_FI_ECC_MP1_DE:
-        return AMDSMI_GPU_BLOCK_MP1;
-      case RDC_FI_ECC_FUSE_DE:
-        return AMDSMI_GPU_BLOCK_FUSE;
-      case RDC_FI_ECC_UMC_DE:
-        return AMDSMI_GPU_BLOCK_UMC;
-      case RDC_FI_ECC_MCA_DE:
-        return AMDSMI_GPU_BLOCK_MCA;
-      case RDC_FI_ECC_VCN_DE:
-        return AMDSMI_GPU_BLOCK_VCN;
-      case RDC_FI_ECC_JPEG_DE:
-        return AMDSMI_GPU_BLOCK_JPEG;
-      case RDC_FI_ECC_IH_DE:
-        return AMDSMI_GPU_BLOCK_IH;
-      case RDC_FI_ECC_MPIO_DE:
-        return AMDSMI_GPU_BLOCK_MPIO;
-      default:
-        return AMDSMI_GPU_BLOCK_INVALID;
-    }
-  };
-
-  auto gpu_block = field_to_block_de(field_id);
-  if (gpu_block == AMDSMI_GPU_BLOCK_INVALID) {
-    value->status = AMDSMI_STATUS_INPUT_OUT_OF_BOUNDS;
-    return;
-  }
-
-  amdsmi_ras_err_state_t err_state = AMDSMI_RAS_ERR_STATE_INVALID;
-  err = amdsmi_get_gpu_ecc_status(processor_handle, gpu_block, &err_state);
-  if (err != AMDSMI_STATUS_SUCCESS) {
-    value->status = err;
-    return;
-  }
-
-  amdsmi_error_count_t ec = {};
-  err = amdsmi_get_gpu_ecc_count(processor_handle, gpu_block, &ec);
-  if (err != AMDSMI_STATUS_SUCCESS) {
-    value->status = err;
-    return;
-  }
-
-  value->status = AMDSMI_STATUS_SUCCESS;
-  value->type = INTEGER;
-  value->value.l_int = ec.deferred_count;
-}
-
-void RdcMetricFetcherImpl::get_ecc_deferred_total(uint32_t gpu_index, rdc_field_value* value) {
-  if (!value) return;
-
-  amdsmi_processor_handle processor_handle = nullptr;
-  amdsmi_status_t err = get_processor_handle_from_id(gpu_index, &processor_handle);
-  if (err != AMDSMI_STATUS_SUCCESS) {
-    value->status = err;  // the GPU became unavailable since the caller looked it up
-    return;
-  }
-
-  uint64_t deferred_count = 0;
-  bool counted = false;  // a block reported its counts
-  // amdsmi_gpu_block_t is a 64-bit flag enum; a 32-bit counter wraps to 0 and never exits.
-  for (uint64_t b = AMDSMI_GPU_BLOCK_FIRST; b <= AMDSMI_GPU_BLOCK_LAST; b = b * 2) {
-    amdsmi_ras_err_state_t err_state = AMDSMI_RAS_ERR_STATE_INVALID;
-    err =
-        amdsmi_get_gpu_ecc_status(processor_handle, static_cast<amdsmi_gpu_block_t>(b), &err_state);
-    if (err != AMDSMI_STATUS_SUCCESS) continue;
-
-    amdsmi_error_count_t ec = {};
-    err = amdsmi_get_gpu_ecc_count(processor_handle, static_cast<amdsmi_gpu_block_t>(b), &ec);
-    if (err == AMDSMI_STATUS_SUCCESS) {
-      deferred_count += ec.deferred_count;
-      counted = true;
-    }
-  }
-
-  value->status = counted ? AMDSMI_STATUS_SUCCESS : AMDSMI_STATUS_NOT_SUPPORTED;
-  value->type = INTEGER;
-  value->value.l_int = deferred_count;
 }
 
 bool RdcMetricFetcherImpl::async_get_pcie_throughput(uint32_t gpu_index, rdc_field_t field_id,
@@ -600,25 +469,136 @@ void RdcMetricFetcherImpl::get_pcie_throughput(const RdcFieldKey& key) {
   } while (0);
 }
 
+// Whether GPU index gpu_index, as rdc_device_get_all() lists it, is one partition of a GPU split
+// into several. AMD SMI lists the partitions of a split GPU on one socket, so that socket has more
+// than one slot in the GPU table (shares_socket_with_another_slot(), by which RdcPartitionImpl
+// also counts such a GPU as one partition). When only one partition of a split GPU is visible, as
+// in a container that opens one, its socket has one slot: then a nonzero KFD partition ID marks a
+// partition other than the first, which cannot read its GPU's partition count, and a count above
+// one marks the first (get_num_partition(), which counts one partition for a GPU AMD SMI cannot
+// partition). The answer changes only with the GPU's partition mode, and RDC lists the GPUs of a
+// new mode only when it restarts (a complete GPU table is never listed again), so the answer is
+// kept with the GPU table it was read for: a GPU alone on its socket asks AMD SMI once per table,
+// not at every read of its activity. Without an answer (no nonzero ID, and a count AMD SMI cannot
+// read), it counts as not split for that read only. Any other entity index, such as a partition
+// instance's, is past the table.
+bool RdcMetricFetcherImpl::is_partition_of_split_gpu_(uint32_t gpu_index) {
+  const std::shared_ptr<const GpuHandleTable> table = get_flat_gpu_table();
+  if (gpu_index >= table->size()) {
+    return false;
+  }
+  if (shares_socket_with_another_slot(*table, gpu_index)) {
+    return true;
+  }
+  const GpuHandleEntry& gpu = (*table)[gpu_index];
+  if (!gpu.available) {
+    return false;  // reads nothing either way
+  }
+  {
+    std::lock_guard<std::mutex> lock(split_gpu_mutex_);
+    if (split_gpu_table_ != table) {
+      split_gpu_table_ = table;
+      split_gpu_answers_.clear();
+    }
+    const auto answer = split_gpu_answers_.find(gpu_index);
+    if (answer != split_gpu_answers_.end()) {
+      return answer->second;
+    }
+  }
+  bool split = false;
+  uint32_t partition_id = 0;
+  uint16_t num_partitions = 0;
+  if (get_kfd_partition_id(gpu.handle, &partition_id) == AMDSMI_STATUS_SUCCESS &&
+      !smi_not_available(partition_id) && partition_id != 0) {
+    split = true;
+  } else if (get_num_partition(gpu_index, &num_partitions) == AMDSMI_STATUS_SUCCESS) {
+    split = num_partitions > 1;
+  } else {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(split_gpu_mutex_);
+  if (split_gpu_table_ == table) {
+    split_gpu_answers_[gpu_index] = split;
+  }
+  return split;
+}
+
+// The rounded mean of the busy percentages of a row of XCCs or decoders. Only a value from 0 to
+// 100 is a reading: AMD SMI reports the maximum of the value's type for one without a reading, and
+// its Python API shows any value above 100 as N/A. AMDSMI_STATUS_NO_DATA when none has a reading.
+template <typename T, size_t N>
+static amdsmi_status_t rounded_mean_busy(const T (&row)[N], int64_t* mean) {
+  constexpr T kMaxBusyPercent = 100;
+  uint64_t sum = 0;
+  uint64_t count = 0;
+  for (const T busy : row) {
+    if (busy <= kMaxBusyPercent) {
+      sum += busy;
+      count++;
+    }
+  }
+  if (count == 0) {
+    return AMDSMI_STATUS_NO_DATA;
+  }
+  *mean = static_cast<int64_t>((sum + count / 2) / count);
+  return AMDSMI_STATUS_SUCCESS;
+}
+
+// The GFX activity of a partition: the rounded mean busy percentage of the XCCs its own partition
+// metrics report. AMD SMI puts a partition's own XCCs in xcp_stats[0], and UINT32_MAX for an XCC
+// without a reading. AMDSMI_STATUS_NO_DATA when no XCC has a reading (rounded_mean_busy()).
+static amdsmi_status_t read_partition_gfx_activity(amdsmi_processor_handle processor_handle,
+                                                   int64_t* activity) {
+  amdsmi_gpu_metrics_t metrics = {};
+  const amdsmi_status_t status = amdsmi_get_gpu_partition_metrics_info(processor_handle, &metrics);
+  if (status != AMDSMI_STATUS_SUCCESS) {
+    return status;
+  }
+  return rounded_mean_busy(metrics.xcp_stats[0].gfx_busy_inst, activity);
+}
+
+// The decoder activity of a partition, the same way: the rounded mean busy percentage of the
+// decoders (VCNs) in xcp_stats[0] of its own partition metrics, UINT16_MAX for one without a
+// reading.
+static amdsmi_status_t read_partition_decoder_activity(amdsmi_processor_handle processor_handle,
+                                                       int64_t* activity) {
+  amdsmi_gpu_metrics_t metrics = {};
+  const amdsmi_status_t status = amdsmi_get_gpu_partition_metrics_info(processor_handle, &metrics);
+  if (status != AMDSMI_STATUS_SUCCESS) {
+    return status;
+  }
+  return rounded_mean_busy(metrics.xcp_stats[0].vcn_busy, activity);
+}
+
 rdc_status_t RdcMetricFetcherImpl::bulk_fetch_smi_fields(
     rdc_gpu_field_t* fields, uint32_t fields_count,
     std::vector<rdc_gpu_field_value_t>& results) {  // NOLINT
   const std::set<rdc_field_t> rdc_bulk_fields = {
-      RDC_FI_GPU_CLOCK,    // current_gfxclk * 1000000
-      RDC_FI_MEMORY_TEMP,  // temperature_mem
-      RDC_FI_GPU_TEMP,     // temperature_edge
-      RDC_FI_POWER_USAGE,  // average_socket_power
-      RDC_FI_GPU_UTIL      // average_gfx_activity
+      RDC_FI_GPU_CLOCK,                        // current_gfxclk * 1000000
+      RDC_FI_MEMORY_TEMP,                      // temperature_mem
+      RDC_FI_GPU_TEMP,                         // temperature_edge
+      RDC_FI_POWER_USAGE,                      // average_socket_power
+      RDC_FI_GPU_UTIL,                         // average_gfx_activity
+      RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY,  // pcie_lc_perf_other_end_recovery
+      RDC_FI_PCIE_NAK_SENT_COUNT_ACC,          // pcie_nak_sent_count_acc
+      RDC_FI_PCIE_NAK_RCVD_COUNT_ACC           // pcie_nak_rcvd_count_acc
   };
 
-  // Organize the fields per GPU. A partition's clock and activity are left to its own
-  // read (fetch_gpu_partition_field_()): gpu_metrics holds the whole GPU's.
+  // Organize the fields per GPU. A partition's clock, activity and PCIe counts are left to
+  // its own read (fetch_gpu_partition_field_()): gpu_metrics holds the whole GPU's. So is the
+  // activity of a listed GPU that is one partition of a split GPU (fetch_gpu_field_()).
   std::map<uint32_t, std::vector<rdc_field_t>> bulk_fields;
   for (uint32_t i = 0; i < fields_count; i++) {
     const rdc_field_t field_id = fields[i].field_id;
-    if ((field_id == RDC_FI_GPU_CLOCK || field_id == RDC_FI_GPU_UTIL) &&
-        rdc_get_info_from_entity_index(fields[i].gpu_index).entity_role ==
-            RDC_DEVICE_ROLE_PARTITION_INSTANCE) {
+    const bool partition_reads_it = field_id == RDC_FI_GPU_CLOCK || field_id == RDC_FI_GPU_UTIL ||
+                                    field_id == RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY ||
+                                    field_id == RDC_FI_PCIE_NAK_SENT_COUNT_ACC ||
+                                    field_id == RDC_FI_PCIE_NAK_RCVD_COUNT_ACC;
+    if (partition_reads_it && rdc_get_info_from_entity_index(fields[i].gpu_index).entity_role ==
+                                  RDC_DEVICE_ROLE_PARTITION_INSTANCE) {
+      continue;
+    }
+    if (field_id == RDC_FI_GPU_UTIL && is_partition_of_split_gpu_(fields[i].gpu_index)) {
       continue;
     }
     if (rdc_bulk_fields.find(field_id) != rdc_bulk_fields.end()) {
@@ -689,6 +669,19 @@ rdc_status_t RdcMetricFetcherImpl::bulk_fetch_smi_fields(
           if (smi_not_available(gpu_metrics.average_gfx_activity)) continue;
           value.field_value.value.l_int = static_cast<int64_t>(gpu_metrics.average_gfx_activity);
           break;
+        case RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY:
+          if (smi_not_available_from_u32(gpu_metrics.pcie_lc_perf_other_end_recovery)) continue;
+          value.field_value.value.l_int =
+              static_cast<int64_t>(gpu_metrics.pcie_lc_perf_other_end_recovery);
+          break;
+        case RDC_FI_PCIE_NAK_SENT_COUNT_ACC:
+          if (smi_not_available_from_u32(gpu_metrics.pcie_nak_sent_count_acc)) continue;
+          value.field_value.value.l_int = static_cast<int64_t>(gpu_metrics.pcie_nak_sent_count_acc);
+          break;
+        case RDC_FI_PCIE_NAK_RCVD_COUNT_ACC:
+          if (smi_not_available_from_u32(gpu_metrics.pcie_nak_rcvd_count_acc)) continue;
+          value.field_value.value.l_int = static_cast<int64_t>(gpu_metrics.pcie_nak_rcvd_count_acc);
+          break;
         default:
           value.field_value.status = RDC_ST_NOT_SUPPORTED;
           break;
@@ -746,19 +739,23 @@ std::shared_ptr<FieldSMIData> RdcMetricFetcherImpl::get_smi_data(RdcFieldKey key
 rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_field_t field_id,
                                                     rdc_field_value* value,
                                                     amdsmi_processor_handle& processor_handle) {
-  std::shared_ptr<FieldSMIData> smi_data;
+  amdsmi_counter_value_t counter_val = {};
   amdsmi_status_t ret = AMDSMI_STATUS_INVAL;
 
   auto read_smi_counter = [&](void) {
     RdcFieldKey f_key(gpu_index, field_id);
-    smi_data = get_smi_data(f_key);
+    std::shared_ptr<FieldSMIData> smi_data = get_smi_data(f_key);
     if (smi_data == nullptr) {
       value->status = AMDSMI_STATUS_NOT_SUPPORTED;
       return;
     }
 
-    value->status = amdsmi_gpu_read_counter(smi_data->evt_handle, &smi_data->counter_val);
-    value->value.l_int = smi_data->counter_val.value;
+    value->status = amdsmi_gpu_read_counter(smi_data->evt_handle, &counter_val);
+    // Only a read that succeeds gives a value.
+    if (value->status != AMDSMI_STATUS_SUCCESS) {
+      return;
+    }
+    value->value.l_int = counter_val.value;
     value->type = INTEGER;
   };
 
@@ -773,6 +770,11 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
     // Map a narrower field's "not available" maximum to uint64_t's maximum.
     auto widen = [](auto v) -> uint64_t {
       return smi_not_available(v) ? std::numeric_limits<uint64_t>::max() : v;
+    };
+    // amd-smi copies some fields from the driver's 32-bit ones: a value it cannot read is
+    // UINT32_MAX in them.
+    auto from_u32 = [](uint64_t v) -> uint64_t {
+      return v == std::numeric_limits<uint32_t>::max() ? std::numeric_limits<uint64_t>::max() : v;
     };
     const std::unordered_map<rdc_field_t, uint64_t> rdc_field_to_gpu_metrics = {
         {RDC_FI_XGMI_0_READ_KB, gpu_metrics.xgmi_read_data_acc[0]},
@@ -794,12 +796,13 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
         {RDC_FI_XGMI_7_WRITE_KB, gpu_metrics.xgmi_write_data_acc[7]},
         {RDC_FI_XGMI_TOTAL_WRITE_KB, sum_xgmi_write(gpu_metrics)},
         {RDC_FI_PCIE_BANDWIDTH, gpu_metrics.pcie_bandwidth_inst},
-        {RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY, gpu_metrics.pcie_lc_perf_other_end_recovery},
-        {RDC_FI_PCIE_NAK_RCVD_COUNT_ACC, gpu_metrics.pcie_nak_rcvd_count_acc},
-        {RDC_FI_PCIE_NAK_SENT_COUNT_ACC, gpu_metrics.pcie_nak_sent_count_acc},
-        {RDC_FI_GFX_ACTIVITY_ACC, gpu_metrics.gfx_activity_acc},
-        {RDC_FI_MEM_ACTIVITY_ACC, gpu_metrics.mem_activity_acc},
-        {RDC_FI_ACCUMULATION_COUNTER, gpu_metrics.accumulation_counter},
+        {RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY,
+         from_u32(gpu_metrics.pcie_lc_perf_other_end_recovery)},
+        {RDC_FI_PCIE_NAK_RCVD_COUNT_ACC, from_u32(gpu_metrics.pcie_nak_rcvd_count_acc)},
+        {RDC_FI_PCIE_NAK_SENT_COUNT_ACC, from_u32(gpu_metrics.pcie_nak_sent_count_acc)},
+        {RDC_FI_GFX_ACTIVITY_ACC, from_u32(gpu_metrics.gfx_activity_acc)},
+        {RDC_FI_MEM_ACTIVITY_ACC, from_u32(gpu_metrics.mem_activity_acc)},
+        {RDC_FI_ACCUMULATION_COUNTER, from_u32(gpu_metrics.accumulation_counter)},
         {RDC_FI_GPU_GFX_BUSY_INST, widen(gpu_metrics.xcp_stats[0].gfx_busy_inst[0])},
         {RDC_FI_GPU_VCN_BUSY_INST, widen(gpu_metrics.xcp_stats[0].vcn_busy[0])},
         {RDC_FI_GPU_JPEG_BUSY_INST, widen(gpu_metrics.xcp_stats[0].jpeg_busy[0])},
@@ -824,20 +827,14 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
   switch (field_id) {
     case RDC_FI_GPU_MEMORY_USAGE: {
       uint64_t u64 = 0;
-      value->status = amdsmi_get_gpu_memory_usage(processor_handle, AMDSMI_MEM_TYPE_VRAM, &u64);
-      value->type = INTEGER;
-      if (value->status == AMDSMI_STATUS_SUCCESS) {
-        value->value.l_int = static_cast<int64_t>(u64);
-      }
+      set_int(value, amdsmi_get_gpu_memory_usage(processor_handle, AMDSMI_MEM_TYPE_VRAM, &u64),
+              u64);
       break;
     }
     case RDC_FI_GPU_MEMORY_TOTAL: {
       uint64_t u64 = 0;
-      value->status = amdsmi_get_gpu_memory_total(processor_handle, AMDSMI_MEM_TYPE_VRAM, &u64);
-      value->type = INTEGER;
-      if (value->status == AMDSMI_STATUS_SUCCESS) {
-        value->value.l_int = static_cast<int64_t>(u64);
-      }
+      set_int(value, amdsmi_get_gpu_memory_total(processor_handle, AMDSMI_MEM_TYPE_VRAM, &u64),
+              u64);
       break;
     }
     case RDC_FI_GPU_MEMORY_ACTIVITY: {
@@ -859,7 +856,11 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       value->status = amdsmi_get_gpu_vram_info(processor_handle, &vram_info);
       value->type = INTEGER;
       if (value->status == AMDSMI_STATUS_SUCCESS) {
-        value->value.l_int = vram_info.vram_max_bandwidth;
+        if (smi_not_available(vram_info.vram_max_bandwidth)) {
+          value->status = AMDSMI_STATUS_NOT_SUPPORTED;
+        } else {
+          value->value.l_int = vram_info.vram_max_bandwidth;
+        }
       }
       break;
     }
@@ -892,9 +893,11 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       // instantaneous reading it also captures DMA/copy traffic. Track the
       // previous sample per GPU and derive a percentage from the accumulator
       // delta over firmware time (see derive_mem_activity_percent()).
+      // The accumulator comes from a 32-bit driver field: UINT32_MAX means not available too.
       if (metrics_status == AMDSMI_STATUS_SUCCESS && gpu_metrics.firmware_timestamp != 0 &&
           gpu_metrics.firmware_timestamp != kU64NotSupported &&
-          gpu_metrics.mem_activity_acc != kU64NotSupported) {
+          gpu_metrics.mem_activity_acc != kU64NotSupported &&
+          gpu_metrics.mem_activity_acc != std::numeric_limits<uint32_t>::max()) {
         std::lock_guard<std::mutex> lock(mem_activity_mutex_);
         auto prev = mem_activity_cache_.find(gpu_index);
         const bool have_prev = prev != mem_activity_cache_.end();
@@ -914,15 +917,18 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       }
 
       const amdsmi_status_t vram_status = amdsmi_get_gpu_vram_info(processor_handle, &vram_info);
+      // A maximum bandwidth that AMD SMI cannot read (UINT64_MAX) gives no bandwidth either.
+      const bool have_max_bandwidth =
+          vram_status == AMDSMI_STATUS_SUCCESS && !smi_not_available(vram_info.vram_max_bandwidth);
       // Report a bandwidth only when both reads succeeded; otherwise leave a zero
       // value (not a bare activity percentage) and surface the failing status.
       value->value.l_int =
-          (vram_status == AMDSMI_STATUS_SUCCESS)
+          have_max_bandwidth
               ? static_cast<int64_t>(activity_pct * vram_info.vram_max_bandwidth / 100.0)
               : 0;
       // Don't mask a metrics-fetch failure with vram-info success.
       value->status = (metrics_status != AMDSMI_STATUS_SUCCESS) ? metrics_status : vram_status;
-      if (value->status == AMDSMI_STATUS_SUCCESS && !have_activity) {
+      if (value->status == AMDSMI_STATUS_SUCCESS && (!have_activity || !have_max_bandwidth)) {
         value->status = AMDSMI_STATUS_NOT_SUPPORTED;
       }
       break;
@@ -1018,11 +1024,7 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
     } break;
     case RDC_FI_KFD_ID: {
       amdsmi_kfd_info_t kfd_info = {};
-      value->status = amdsmi_get_gpu_kfd_info(processor_handle, &kfd_info);
-      value->type = INTEGER;
-      if (value->status == AMDSMI_STATUS_SUCCESS) {
-        value->value.l_int = static_cast<int64_t>(kfd_info.kfd_id);
-      }
+      set_int(value, amdsmi_get_gpu_kfd_info(processor_handle, &kfd_info), kfd_info.kfd_id);
     } break;
     case RDC_FI_POWER_USAGE: {
       amdsmi_power_info_t power_info = {};
@@ -1122,6 +1124,37 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       break;
     }
     case RDC_FI_GPU_UTIL: {
+      // A listed partition of a split GPU reads its own XCCs: the gpu_metrics that
+      // amdsmi_get_gpu_activity() reads has the whole GPU's activity on the first partition
+      // and none on the others. Without partition metrics of its own (not supported, as with a
+      // driver that has none), it reads its row of the whole GPU's gpu_metrics as its partition
+      // instance gS.P does (fetch_gpu_partition_field_()), where that row is its own, when its
+      // place P on its socket is its KFD partition ID, the row's index: a container can list
+      // only some of a GPU's partitions. Otherwise a partition whose own read fails has no
+      // value, not the whole GPU's, so that its value never changes scope.
+      if (is_partition_of_split_gpu_(gpu_index)) {
+        value->type = INTEGER;
+        value->status = read_partition_gfx_activity(processor_handle, &value->value.l_int);
+        if (value->status == AMDSMI_STATUS_NOT_SUPPORTED) {
+          const std::shared_ptr<const GpuHandleTable> table = get_flat_gpu_table();
+          uint32_t partition_id = 0;
+          if (gpu_index < table->size() &&
+              get_kfd_partition_id(processor_handle, &partition_id) == AMDSMI_STATUS_SUCCESS &&
+              partition_id == (*table)[gpu_index].proc_index) {
+            rdc_entity_info_t instance = {};
+            instance.device_index = (*table)[gpu_index].socket_index;
+            instance.instance_index = partition_id;
+            instance.entity_role = RDC_DEVICE_ROLE_PARTITION_INSTANCE;
+            instance.device_type = RDC_DEVICE_TYPE_GPU;
+            rdc_field_value row = *value;
+            if (fetch_gpu_partition_field_(rdc_get_entity_index_from_info(instance), field_id,
+                                           &row) == RDC_ST_OK) {
+              *value = row;
+            }
+          }
+        }
+        break;
+      }
       amdsmi_engine_usage_t engine_usage = {};
       value->status = amdsmi_get_gpu_activity(processor_handle, &engine_usage);
       value->type = INTEGER;
@@ -1134,6 +1167,7 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       }
       break;
     }
+    // In is_identity_field() too, as are the asic_info fields below.
     case RDC_FI_DEV_NAME: {
       // source values from asic_info
       amdsmi_asic_info_t asic_info = {};
@@ -1180,6 +1214,7 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       }
       break;
     }
+    // A field added here also goes in is_identity_field().
     case RDC_FI_OAM_ID:
     case RDC_FI_DEV_ID:
     case RDC_FI_REV_ID:
@@ -1201,7 +1236,12 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
           value->value.l_int = asic_info.oam_id;
         }
       } else if (field_id == RDC_FI_DEV_ID) {
-        value->value.l_int = asic_info.device_id;
+        // amd-smi reports a device ID that it cannot read as UINT64_MAX.
+        if (asic_info.device_id == 0xFFFFFFFFFFFFFFFF) {
+          value->status = AMDSMI_STATUS_NOT_SUPPORTED;
+        } else {
+          value->value.l_int = asic_info.device_id;
+        }
       } else if (field_id == RDC_FI_REV_ID) {
         value->value.l_int = asic_info.rev_id;
       } else if (field_id == RDC_FI_TARGET_GRAPHICS_VERSION) {
@@ -1237,16 +1277,15 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       utilization_counters[0].type = AMDSMI_COARSE_DECODER_ACTIVITY;
       uint64_t timestamp = 0;
 
-      value->status = amdsmi_get_utilization_count(processor_handle, utilization_counters,
-                                                   kUTILIZATION_COUNTERS, &timestamp);
-      value->type = INTEGER;
-      if (value->status == AMDSMI_STATUS_SUCCESS) {
-        value->value.l_int = static_cast<int64_t>(utilization_counters[0].value);
-      }
+      set_int(value,
+              amdsmi_get_utilization_count(processor_handle, utilization_counters,
+                                           kUTILIZATION_COUNTERS, &timestamp),
+              utilization_counters[0].value);
       break;
     }
     case RDC_FI_ECC_CORRECT_TOTAL:
     case RDC_FI_ECC_UNCORRECT_TOTAL:
+    case RDC_FI_ECC_DEFERRED_TOTAL:
       get_ecc_total(gpu_index, field_id, value);
       break;
     case RDC_FI_ECC_SDMA_CE:
@@ -1287,8 +1326,6 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
     case RDC_FI_ECC_IH_UE:
     case RDC_FI_ECC_MPIO_CE:
     case RDC_FI_ECC_MPIO_UE:
-      get_ecc(gpu_index, field_id, value);
-      break;
     case RDC_FI_ECC_SDMA_DE:
     case RDC_FI_ECC_GFX_DE:
     case RDC_FI_ECC_MMHUB_DE:
@@ -1308,10 +1345,7 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
     case RDC_FI_ECC_JPEG_DE:
     case RDC_FI_ECC_IH_DE:
     case RDC_FI_ECC_MPIO_DE:
-      get_ecc_deferred(gpu_index, field_id, value);
-      break;
-    case RDC_FI_ECC_DEFERRED_TOTAL:
-      get_ecc_deferred_total(gpu_index, value);
+      get_ecc(gpu_index, field_id, value);
       break;
     case RDC_FI_AFID:
       get_afid(gpu_index, value);
@@ -1339,8 +1373,8 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       double coll_time_sec = 0;
       read_smi_counter();
       if (value->status == AMDSMI_STATUS_SUCCESS) {
-        if (smi_data->counter_val.time_running > 0) {
-          coll_time_sec = static_cast<double>(smi_data->counter_val.time_running) / kGig;
+        if (counter_val.time_running > 0) {
+          coll_time_sec = static_cast<double>(counter_val.time_running) / kGig;
           value->value.l_int = (value->value.l_int * 32) / coll_time_sec;
         } else {
           value->value.l_int = 0;
@@ -1394,7 +1428,11 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       value->status = ret;
       value->type = INTEGER;
       if (value->status == AMDSMI_STATUS_SUCCESS) {
-        value->value.l_int = static_cast<int64_t>(pcie_info.pcie_metric.pcie_replay_count);
+        if (smi_not_available(pcie_info.pcie_metric.pcie_replay_count)) {
+          value->status = AMDSMI_STATUS_NOT_SUPPORTED;
+        } else {
+          value->value.l_int = static_cast<int64_t>(pcie_info.pcie_metric.pcie_replay_count);
+        }
       }
       break;
     }
@@ -1580,6 +1618,24 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
   return Smi2RdcError(static_cast<amdsmi_status_t>(value->status));
 }
 
+// The fields that name a GPU rather than measure it: those fetch_gpu_field_() reads from
+// amdsmi_get_gpu_asic_info() (keep the two lists the same). A partition reads them from its own
+// AMD SMI handle, as the GPU index of the same partition does.
+static bool is_identity_field(rdc_field_t field_id) {
+  switch (field_id) {
+    case RDC_FI_DEV_NAME:
+    case RDC_FI_OAM_ID:
+    case RDC_FI_DEV_ID:
+    case RDC_FI_REV_ID:
+    case RDC_FI_TARGET_GRAPHICS_VERSION:
+    case RDC_FI_NUM_OF_COMPUTE_UNITS:
+    case RDC_FI_UUID:
+      return true;
+    default:
+      return false;
+  }
+}
+
 rdc_status_t RdcMetricFetcherImpl::fetch_gpu_partition_field_(uint32_t gpu_index,
                                                               rdc_field_t field_id,
                                                               rdc_field_value* value) {
@@ -1605,6 +1661,37 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_partition_field_(uint32_t gpu_index
   if (info.instance_index >= num_partitions) {
     return fail(AMDSMI_STATUS_NO_DATA);
   }
+  if (is_identity_field(field_id)) {
+    amdsmi_processor_handle own_handle = {};
+    const amdsmi_status_t own = get_processor_handle_from_id(gpu_index, &own_handle);
+    if (own != AMDSMI_STATUS_SUCCESS) {
+      return fail(own);
+    }
+    return fetch_gpu_field_(gpu_index, field_id, value, own_handle);
+  }
+
+  // A partition's GFX and decoder activity come from its own partition metrics, read with its own
+  // handle, as its memory below. The whole GPU's gpu_metrics hold a row of them per partition only
+  // in gpu_metrics 1.8: from 1.9 on, AMD SMI puts every XCC and decoder of the GPU in xcp_stats[0]
+  // and nothing in the other rows, so that partition 0 read the whole GPU's activity and the others
+  // none. A partition without metrics of its own (not supported, as with a driver that has none)
+  // reads its row of the whole GPU's below only where that row is its own: in gpu_metrics 1.8 and
+  // older, or on a GPU with one partition. One whose own read fails or has no reading has no
+  // value, never another scope's.
+  if (field_id == RDC_FI_GPU_UTIL || field_id == RDC_FI_GPU_MM_DEC_UTIL) {
+    amdsmi_processor_handle part_handle = {};
+    amdsmi_status_t own = get_processor_handle_from_id(gpu_index, &part_handle);
+    if (own == AMDSMI_STATUS_SUCCESS) {
+      own = field_id == RDC_FI_GPU_UTIL
+                ? read_partition_gfx_activity(part_handle, &value->value.l_int)
+                : read_partition_decoder_activity(part_handle, &value->value.l_int);
+    }
+    if (own != AMDSMI_STATUS_NOT_SUPPORTED) {
+      value->type = INTEGER;
+      value->status = own;
+      return Smi2RdcError(own);
+    }
+  }
 
   // gpu_metrics needs the socket-primary (whole-GPU) handle; xcp_stats[] is indexed by
   // partition via info.instance_index below. Encode an instance-0 socket-path entity so the
@@ -1625,6 +1712,16 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_partition_field_(uint32_t gpu_index
   if (ret != AMDSMI_STATUS_SUCCESS) {
     RDC_LOG(RDC_ERROR, "Failed to get GPU metrics info for partition " << info.instance_index);
     return fail(ret);
+  }
+
+  // The activity fields' fallback (above): row P is partition P's own only in the fixed layout of
+  // gpu_metrics 1.8 and older, whose version AMD SMI copies from the driver's table header, or on a
+  // GPU with one partition. Not supported otherwise: AMD SMI reports that for a partition metrics
+  // file that is missing or unreadable, whatever the layout.
+  if ((field_id == RDC_FI_GPU_UTIL || field_id == RDC_FI_GPU_MM_DEC_UTIL) && num_partitions > 1 &&
+      !(gpu_metrics.common_header.format_revision == 1 &&
+        gpu_metrics.common_header.content_revision <= 8)) {
+    return fail(AMDSMI_STATUS_NOT_SUPPORTED);
   }
 
   switch (field_id) {
@@ -1746,11 +1843,8 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_partition_field_(uint32_t gpu_index
       value->type = INTEGER;
       value->status = ret;
       if (ret == AMDSMI_STATUS_SUCCESS) {
-        // Partition 0 (primary handle) reports whole-GPU total.
-        // Correct to per-partition by dividing by num_partitions.
-        if (info.instance_index == 0 && num_partitions > 1) {
-          u64 /= num_partitions;
-        }
+        // Every partition reads the total of its own AMD SMI handle, as the GPU index of the same
+        // partition does.
         value->value.l_int = static_cast<int64_t>(u64);
       }
       return ret == AMDSMI_STATUS_SUCCESS ? RDC_ST_OK : Smi2RdcError(ret);
@@ -1800,11 +1894,7 @@ rdc_status_t RdcMetricFetcherImpl::fetch_cpu_field_(uint32_t gpu_index, rdc_fiel
     }
     case RDC_FI_CPU_SKT_ENERGY: {
       uint64_t energy = 0;
-      value->status = amdsmi_get_cpu_socket_energy(processor_handle, &energy);
-      value->type = INTEGER;
-      if (value->status == AMDSMI_STATUS_SUCCESS) {
-        value->value.l_int = static_cast<int64_t>(energy);
-      }
+      set_int(value, amdsmi_get_cpu_socket_energy(processor_handle, &energy), energy);
       break;
     }
     case RDC_FI_CPU_HSMP_DRIVER_VERSION: {
@@ -1829,11 +1919,7 @@ rdc_status_t RdcMetricFetcherImpl::fetch_cpu_field_(uint32_t gpu_index, rdc_fiel
     }
     case RDC_FI_CPU_HSMP_PROTO_VERSION: {
       uint32_t proto_ver = 0;
-      value->status = amdsmi_get_cpu_hsmp_proto_ver(processor_handle, &proto_ver);
-      value->type = INTEGER;
-      if (value->status == AMDSMI_STATUS_SUCCESS) {
-        value->value.l_int = static_cast<int64_t>(proto_ver);
-      }
+      set_int(value, amdsmi_get_cpu_hsmp_proto_ver(processor_handle, &proto_ver), proto_ver);
       break;
     }
     case RDC_FI_CPU_FCLK_FREQUENCY:
@@ -1852,11 +1938,7 @@ rdc_status_t RdcMetricFetcherImpl::fetch_cpu_field_(uint32_t gpu_index, rdc_fiel
     }
     case RDC_FI_CPU_CCLK_LIMIT: {
       uint32_t cclk = 0;
-      value->status = amdsmi_get_cpu_cclk_limit(processor_handle, &cclk);
-      value->type = INTEGER;
-      if (value->status == AMDSMI_STATUS_SUCCESS) {
-        value->value.l_int = static_cast<int64_t>(cclk);
-      }
+      set_int(value, amdsmi_get_cpu_cclk_limit(processor_handle, &cclk), cclk);
       break;
     }
     case RDC_FI_CPU_SKT_ACTIVE_FREQ_LIMIT:
@@ -1895,39 +1977,25 @@ rdc_status_t RdcMetricFetcherImpl::fetch_cpu_field_(uint32_t gpu_index, rdc_fiel
     }
     case RDC_FI_CPU_SKT_C0_RESIDENCY: {
       uint32_t c0_residency = 0;
-      value->status = amdsmi_get_cpu_socket_c0_residency(processor_handle, &c0_residency);
-      value->type = INTEGER;
-      if (value->status == AMDSMI_STATUS_SUCCESS) {
-        value->value.l_int = static_cast<int64_t>(c0_residency);
-      }
+      set_int(value, amdsmi_get_cpu_socket_c0_residency(processor_handle, &c0_residency),
+              c0_residency);
       break;
     }
     case RDC_FI_CPU_SKT_LCLK_DPM_LEVEL: {
       uint8_t nbio_id = 0;
       amdsmi_dpm_level_t nbio = {};
-      value->status = amdsmi_get_cpu_socket_lclk_dpm_level(processor_handle, nbio_id, &nbio);
-      value->type = INTEGER;
-      if (value->status == AMDSMI_STATUS_SUCCESS) {
-        value->value.l_int = static_cast<int64_t>(nbio.max_dpm_level);
-      }
+      set_int(value, amdsmi_get_cpu_socket_lclk_dpm_level(processor_handle, nbio_id, &nbio),
+              nbio.max_dpm_level);
       break;
     }
     case RDC_FI_CPU_FAMILY: {
       uint32_t cpu_family = 0;
-      value->status = amdsmi_get_cpu_family(&cpu_family);
-      value->type = INTEGER;
-      if (value->status == AMDSMI_STATUS_SUCCESS) {
-        value->value.l_int = static_cast<int64_t>(cpu_family);
-      }
+      set_int(value, amdsmi_get_cpu_family(&cpu_family), cpu_family);
       break;
     }
     case RDC_FI_CPU_MODEL_ID: {
       uint32_t cpu_model = 0;
-      value->status = amdsmi_get_cpu_model(&cpu_model);
-      value->type = INTEGER;
-      if (value->status == AMDSMI_STATUS_SUCCESS) {
-        value->value.l_int = static_cast<int64_t>(cpu_model);
-      }
+      set_int(value, amdsmi_get_cpu_model(&cpu_model), cpu_model);
       break;
     }
     case RDC_FI_CPU_CORES_PER_SKT: {
@@ -1948,11 +2016,7 @@ rdc_status_t RdcMetricFetcherImpl::fetch_cpu_field_(uint32_t gpu_index, rdc_fiel
     }
     case RDC_FI_CPU_SKT_COUNT: {
       uint32_t sock_count = 0;
-      value->status = amdsmi_get_cpu_socket_count(&sock_count);
-      value->type = INTEGER;
-      if (value->status == AMDSMI_STATUS_SUCCESS) {
-        value->value.l_int = static_cast<int64_t>(sock_count);
-      }
+      set_int(value, amdsmi_get_cpu_socket_count(&sock_count), sock_count);
       break;
     }
 
@@ -2104,6 +2168,23 @@ rdc_status_t RdcMetricFetcherImpl::read_smi_field_(uint32_t gpu_index, rdc_field
   return value->status == AMDSMI_STATUS_SUCCESS ? RDC_ST_OK : RDC_ST_SMI_ERROR;
 }
 
+// Stops an event counter if it started, and destroys it, also when it did not stop. Logs
+// each call that fails; returns the stop's failure, else the destroy's.
+static amdsmi_status_t release_smi_counter(amdsmi_event_handle_t handle, bool started) {
+  amdsmi_status_t stopped = AMDSMI_STATUS_SUCCESS;
+  if (started) {
+    stopped = amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_STOP, nullptr);
+    if (stopped != AMDSMI_STATUS_SUCCESS) {
+      RDC_LOG(RDC_ERROR, "Error in stopping event counter: " << Smi2RdcError(stopped));
+    }
+  }
+  const amdsmi_status_t destroyed = amdsmi_gpu_destroy_counter(handle);
+  if (destroyed != AMDSMI_STATUS_SUCCESS) {
+    RDC_LOG(RDC_ERROR, "Error in destroying event counter: " << Smi2RdcError(destroyed));
+  }
+  return stopped != AMDSMI_STATUS_SUCCESS ? stopped : destroyed;
+}
+
 static rdc_status_t init_smi_counter(RdcFieldKey fk, amdsmi_event_group_t grp,
                                      amdsmi_event_handle_t* handle) {
   amdsmi_status_t ret = AMDSMI_STATUS_INVAL;
@@ -2135,7 +2216,7 @@ static rdc_status_t init_smi_counter(RdcFieldKey fk, amdsmi_event_group_t grp,
     return RDC_ST_INSUFF_RESOURCES;
   }
 
-  amdsmi_event_type_t evt = rdc_evnt_2_smi_field.at(f);
+  amdsmi_event_type_t evt = rdc_evnt_2_smi_field.at(f).type;
 
   // Temporarily get DAC capability
   ScopedCapability sc(CAP_DAC_OVERRIDE, CAP_EFFECTIVE);
@@ -2155,59 +2236,33 @@ static rdc_status_t init_smi_counter(RdcFieldKey fk, amdsmi_event_group_t grp,
   // Release DAC capability
   sc.Relinquish();
 
+  rdc_status_t result = Smi2RdcError(ret);
   if (sc.error()) {
     RDC_LOG(RDC_ERROR, "Failed to relinquish capabilities. Errno " << sc.error());
-    return RDC_ST_PERM_ERROR;
+    result = RDC_ST_PERM_ERROR;
   }
-
-  return Smi2RdcError(ret);
+  if (result != RDC_ST_OK) {
+    // The caller keeps no handle of a counter that failed: stop it if it started, and
+    // destroy it.
+    release_smi_counter(*handle, ret == AMDSMI_STATUS_SUCCESS);
+  }
+  return result;
 }
 
 rdc_status_t RdcMetricFetcherImpl::delete_smi_handle(RdcFieldKey fk) {
-  amdsmi_status_t ret = AMDSMI_STATUS_INVAL;
-
-  switch (fk.second) {
-    case RDC_EVNT_XGMI_0_NOP_TX:
-    case RDC_EVNT_XGMI_0_REQ_TX:
-    case RDC_EVNT_XGMI_0_RESP_TX:
-    case RDC_EVNT_XGMI_0_BEATS_TX:
-    case RDC_EVNT_XGMI_1_NOP_TX:
-    case RDC_EVNT_XGMI_1_REQ_TX:
-    case RDC_EVNT_XGMI_1_RESP_TX:
-    case RDC_EVNT_XGMI_1_BEATS_TX:
-    case RDC_EVNT_XGMI_0_THRPUT:
-    case RDC_EVNT_XGMI_1_THRPUT:
-    case RDC_EVNT_XGMI_2_THRPUT:
-    case RDC_EVNT_XGMI_3_THRPUT:
-    case RDC_EVNT_XGMI_4_THRPUT:
-    case RDC_EVNT_XGMI_5_THRPUT: {
-      amdsmi_event_handle_t h = 0L;
-      if (smi_data_.find(fk) == smi_data_.end()) {
-        return RDC_ST_OK;  // no counter to stop
-      }
-
-      h = smi_data_[fk]->evt_handle;
-
-      // Stop counting.
-      ret = amdsmi_gpu_control_counter(h, AMDSMI_CNTR_CMD_STOP, nullptr);
-      if (ret != AMDSMI_STATUS_SUCCESS) {
-        smi_data_.erase(fk);
-
-        RDC_LOG(RDC_ERROR, "Error in stopping event counter: " << Smi2RdcError(ret));
-        return Smi2RdcError(ret);
-      }
-
-      // Release all resources (e.g., counter and memory resources) associated
-      // with evnt_handle.
-      ret = amdsmi_gpu_destroy_counter(h);
-
-      smi_data_.erase(fk);
-      return Smi2RdcError(ret);
-    }
-    default:
-      return RDC_ST_OK;  // not an event field: no counter
+  if (rdc_evnt_2_smi_field.count(fk.second) == 0) {
+    return RDC_ST_OK;  // not an event field: no counter
   }
-  return RDC_ST_OK;
+  if (smi_data_.find(fk) == smi_data_.end()) {
+    return RDC_ST_OK;  // no counter to stop
+  }
+
+  amdsmi_event_handle_t h = smi_data_[fk]->evt_handle;
+  smi_data_.erase(fk);
+
+  // Stop counting, and release all resources (e.g., counter and memory resources)
+  // associated with evnt_handle, also when it did not stop: the field is no longer watched.
+  return Smi2RdcError(release_smi_counter(h, true));
 }
 
 rdc_status_t RdcMetricFetcherImpl::acquire_smi_handle(RdcFieldKey fk) {
@@ -2240,27 +2295,9 @@ rdc_status_t RdcMetricFetcherImpl::acquire_smi_handle(RdcFieldKey fk) {
     return RDC_ST_OK;
   };
 
-  switch (fk.second) {
-    case RDC_EVNT_XGMI_0_NOP_TX:
-    case RDC_EVNT_XGMI_0_REQ_TX:
-    case RDC_EVNT_XGMI_0_RESP_TX:
-    case RDC_EVNT_XGMI_0_BEATS_TX:
-    case RDC_EVNT_XGMI_1_NOP_TX:
-    case RDC_EVNT_XGMI_1_REQ_TX:
-    case RDC_EVNT_XGMI_1_RESP_TX:
-    case RDC_EVNT_XGMI_1_BEATS_TX:
-      ret = get_evnt_handle(AMDSMI_EVNT_GRP_XGMI);
-      break;
-    case RDC_EVNT_XGMI_0_THRPUT:
-    case RDC_EVNT_XGMI_1_THRPUT:
-    case RDC_EVNT_XGMI_2_THRPUT:
-    case RDC_EVNT_XGMI_3_THRPUT:
-    case RDC_EVNT_XGMI_4_THRPUT:
-    case RDC_EVNT_XGMI_5_THRPUT:
-      ret = get_evnt_handle(AMDSMI_EVNT_GRP_XGMI_DATA_OUT);
-      break;
-    default:
-      break;
+  const auto event = rdc_evnt_2_smi_field.find(fk.second);
+  if (event != rdc_evnt_2_smi_field.end()) {
+    ret = get_evnt_handle(event->second.group);
   }
 
   if (ret == RDC_ST_INSUFF_RESOURCES) {

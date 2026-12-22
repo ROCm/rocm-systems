@@ -21,12 +21,13 @@ namespace {
 // Read eight mixed FP16/FP32 operands, applying half selection and source sign modifiers.
 __m256 input8(const uint32_t *p, uint32_t mode) {
   auto words = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(p));
-  if (mode & RJ_ARITH_MIX_F16_A) {
-    return rocjitsu::arith::half_input(words, mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0, mode);
+  if (mode & RJ_INTERNAL_ARITH_MIX_F16_A) {
+    return rocjitsu::arith::half_input(words, mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0, mode);
   }
   return _mm256_castsi256_ps(_mm256_xor_si256(
-      _mm256_and_si256(words, _mm256_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1)),
-      _mm256_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0)));
+      _mm256_and_si256(words,
+                       _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT32_MAX : -1)),
+      _mm256_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0)));
 }
 
 // Apply the independent denormal policy of one decoded mixed-format source.
@@ -36,7 +37,7 @@ __m256 flush_mixed_input8(__m256 input, uint64_t flags, uint32_t source_mode) {
   }
   auto bits = _mm256_castps_si256(input);
   auto tiny = _mm256_cmpgt_epi32(
-      _mm256_set1_epi32(source_mode & RJ_ARITH_MIX_F16_A ? 0x38800000 : 0x00800000),
+      _mm256_set1_epi32(source_mode & RJ_INTERNAL_ARITH_MIX_F16_A ? 0x38800000 : 0x00800000),
       _mm256_and_si256(bits, _mm256_set1_epi32(INT32_MAX)));
   return _mm256_castsi256_ps(
       _mm256_blendv_epi8(bits, _mm256_and_si256(bits, _mm256_set1_epi32(INT32_MIN)), tiny));
@@ -45,15 +46,15 @@ __m256 flush_mixed_input8(__m256 input, uint64_t flags, uint32_t source_mode) {
 // Read four mixed FP16/FP32 operands, applying half selection and source sign modifiers.
 __m128 input4(const uint32_t *p, uint32_t mode) {
   auto words = _mm_loadu_si128(reinterpret_cast<const __m128i *>(p));
-  if (mode & RJ_ARITH_MIX_F16_A) {
-    auto halves =
-        _mm_and_si128(_mm_srl_epi32(words, _mm_cvtsi32_si128(mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0)),
-                      _mm_set1_epi32(65535));
+  if (mode & RJ_INTERNAL_ARITH_MIX_F16_A) {
+    auto halves = _mm_and_si128(
+        _mm_srl_epi32(words, _mm_cvtsi32_si128(mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0)),
+        _mm_set1_epi32(65535));
     words = _mm_castps_si128(_mm_cvtph_ps(_mm_packus_epi32(halves, halves)));
   }
   return _mm_castsi128_ps(_mm_xor_si128(
-      _mm_and_si128(words, _mm_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1)),
-      _mm_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0)));
+      _mm_and_si128(words, _mm_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_ABS_A ? INT32_MAX : -1)),
+      _mm_set1_epi32(mode & RJ_INTERNAL_ARITH_ALU_NEG_A ? INT32_MIN : 0)));
 }
 
 } // namespace
@@ -90,11 +91,11 @@ void mixed_float(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
                                           _mm256_cmpgt_epi32(_mm256_set1_epi32(0x00800001), m)));
       repair = unsigned(_mm256_movemask_ps(_mm256_castsi256_ps(bad))) & (exec_mask >> lane);
     }
-    if (GuestPolicy && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
+    if (GuestPolicy && (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
       result = flush_denorm_f32(result);
     }
-    if (mode & RJ_ARITH_ALU_CLAMP) {
-      result = clamp_f32(result, GuestPolicy && (flags & RJ_ARITH_FP_DX10_CLAMP_OFF));
+    if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
+      result = clamp_f32(result, GuestPolicy && (flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF));
     }
     if constexpr (Exact) {
       if (repair) {
@@ -159,7 +160,7 @@ void mixed_half(bool high, uint64_t flags, uint32_t exec_mask, uint32_t mode, ui
         auto bits = _mm_castps_si128(input);
         auto tiny = _mm_cmplt_epi32(
             _mm_and_si128(bits, _mm_set1_epi32(INT32_MAX)),
-            _mm_set1_epi32(source_mode & RJ_ARITH_MIX_F16_A ? 0x38800000 : 0x00800000));
+            _mm_set1_epi32(source_mode & RJ_INTERNAL_ARITH_MIX_F16_A ? 0x38800000 : 0x00800000));
         return _mm_castsi128_ps(
             _mm_blendv_epi8(bits, _mm_and_si128(bits, _mm_set1_epi32(INT32_MIN)), tiny));
       };
@@ -167,10 +168,11 @@ void mixed_half(bool high, uint64_t flags, uint32_t exec_mask, uint32_t mode, ui
       y = flush(y, mode >> 1);
       z = flush(z, mode >> 2);
     }
-    auto result = mixed_half_value4(x, y, z, flags & RJ_ARITH_FP16_OVFL, mode & RJ_ARITH_ALU_CLAMP,
-                                    flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                                    flags & RJ_ARITH_FP_DX10_CLAMP_OFF,
-                                    unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24));
+    auto result = mixed_half_value4(x, y, z, flags & RJ_INTERNAL_ARITH_FP16_OVFL,
+                                    mode & RJ_INTERNAL_ARITH_ALU_CLAMP,
+                                    flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                                    flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF,
+                                    unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24));
     unsigned shift = high ? 16 : 0;
     auto original = _mm_loadu_si128(reinterpret_cast<const __m128i *>(d + lane));
     auto output_mask = _mm_set1_epi32(int(uint32_t(65535) << shift));
@@ -194,9 +196,9 @@ void mixed_fma_half_x86_64_v3(bool high, uint64_t flags, uint32_t exec_mask, uin
     auto x = flush_mixed_input8(input8(a + lane, mode), flags, mode);
     auto y = flush_mixed_input8(input8(b + lane, mode >> 1), flags, mode >> 1);
     auto z = flush_mixed_input8(input8(c + lane, mode >> 2), flags, mode >> 2);
-    auto result = half_fma_value(x, y, z, flags & RJ_ARITH_FP16_OVFL, mode,
-                                 flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-                                 flags & RJ_ARITH_FP_DX10_CLAMP_OFF);
+    auto result = half_fma_value(x, y, z, flags & RJ_INTERNAL_ARITH_FP16_OVFL, mode,
+                                 flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                                 flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
     result = _mm256_or_si256(
         _mm256_sll_epi32(result, _mm_cvtsi32_si128(shift)),
         _mm256_and_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(d + lane)),

@@ -22,7 +22,7 @@ static void mixed_fma_x86_64_v4_impl(MixedFma destination, bool rdna3, uint64_t 
                                      const uint32_t *a, const uint32_t *b, const uint32_t *c) {
   alignas(64) uint32_t result[32];
   const uint32_t *inputs[] = {a, b, c};
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned rounding = unsigned((flags & RJ_INTERNAL_ARITH_FP_ROUND_MASK) >> 24);
   for (int lane = 0; lane < 32; lane += 16) {
     __m512 values[3];
     __mmask16 bad = 0;
@@ -30,10 +30,10 @@ static void mixed_fma_x86_64_v4_impl(MixedFma destination, bool rdna3, uint64_t 
     for (int operand = 0; operand < 3; ++operand) {
       auto bits = _mm512_loadu_si512(inputs[operand] + lane);
       uint32_t source_mode = mode >> operand;
-      bool half = source_mode & RJ_ARITH_MIX_F16_A;
+      bool half = source_mode & RJ_INTERNAL_ARITH_MIX_F16_A;
       bool flush = mixed_fma_flush_input(flags, source_mode);
       if (half) {
-        bits = _mm512_srli_epi32(bits, source_mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0);
+        bits = _mm512_srli_epi32(bits, source_mode & RJ_INTERNAL_ARITH_ALU_HIGH_A ? 16 : 0);
         bits = _mm512_and_si512(bits, _mm512_set1_epi32(0xffff));
         auto magnitude = _mm512_and_si512(bits, _mm512_set1_epi32(0x7fff));
         bad |= _mm512_cmpge_epu32_mask(magnitude, _mm512_set1_epi32(0x7c00));
@@ -46,9 +46,9 @@ static void mixed_fma_x86_64_v4_impl(MixedFma destination, bool rdna3, uint64_t 
       }
       // Half denormals were handled in their own format. Do not flush their
       // widened values using the independent FP32 policy.
-      uint64_t input_flags = flags & ~RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+      uint64_t input_flags = flags & ~RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
       if (!half && flush) {
-        input_flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
+        input_flags |= RJ_INTERNAL_ARITH_FP_FLUSH_INPUT_DENORMALS;
       }
       values[operand] = prepare_fma_input(bits, input_flags, source_mode, 0, bad);
     }
@@ -56,15 +56,15 @@ static void mixed_fma_x86_64_v4_impl(MixedFma destination, bool rdna3, uint64_t 
     if constexpr (!Exact) {
       auto value = _mm512_fmadd_ps(values[0], values[1], values[2]);
       if (destination == MixedFma::Float) {
-        if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
+        if (flags & RJ_INTERNAL_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
           value = flush_denorm_f32(value);
         }
-        if (mode & RJ_ARITH_ALU_CLAMP) {
-          value = clamp_f32(value, flags & RJ_ARITH_FP_DX10_CLAMP_OFF);
+        if (mode & RJ_INTERNAL_ARITH_ALU_CLAMP) {
+          value = clamp_f32(value, flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF);
         }
         out = _mm512_castps_si512(value);
       } else {
-        if (flags & RJ_ARITH_FP16_OVFL) {
+        if (flags & RJ_INTERNAL_ARITH_FP16_OVFL) {
           value = half_finite_fma_overflow(value, values[0], values[1], values[2]);
         }
         auto half = loose_half_output(value, flags, mode);
@@ -74,7 +74,8 @@ static void mixed_fma_x86_64_v4_impl(MixedFma destination, bool rdna3, uint64_t 
             _mm512_and_si512(_mm512_loadu_si512(d + lane), _mm512_set1_epi32(~(0xffffU << shift))));
       }
     } else if (destination == MixedFma::Float) {
-      out = fma_result(values[0], values[1], values[2], flags, mode & RJ_ARITH_ALU_CLAMP, bad);
+      out = fma_result(values[0], values[1], values[2], flags, mode & RJ_INTERNAL_ARITH_ALU_CLAMP,
+                       bad);
     } else {
       __m512 down, up;
       auto odd = half_fma_odd(values, rounding, down, up);
@@ -97,7 +98,8 @@ static void mixed_fma_x86_64_v4_impl(MixedFma destination, bool rdna3, uint64_t 
         auto payload = _mm512_and_si512(_mm512_srli_epi32(bits, 13), _mm512_set1_epi32(1023));
         auto sign = _mm512_and_si512(_mm512_srli_epi32(bits, 16), _mm512_set1_epi32(0x8000));
         auto nan = _mm512_or_si512(sign, _mm512_or_si512(payload, _mm512_set1_epi32(0x7e00)));
-        if ((mode & RJ_ARITH_ALU_CLAMP) && !(flags & RJ_ARITH_FP_DX10_CLAMP_OFF)) {
+        if ((mode & RJ_INTERNAL_ARITH_ALU_CLAMP) &&
+            !(flags & RJ_INTERNAL_ARITH_FP_DX10_CLAMP_OFF)) {
           nan = _mm512_setzero_si512();
         }
         half = _mm512_mask_mov_epi32(half, __mmask16(bad & ~unresolved), nan);
@@ -111,7 +113,8 @@ static void mixed_fma_x86_64_v4_impl(MixedFma destination, bool rdna3, uint64_t 
       // FP16 input conversion may have quieted a signaling NaN. Preserve the
       // raw-source repair in that case; all-FP32 inputs retain their encodings.
       if (bad && destination == MixedFma::Float &&
-          !(mode & (RJ_ARITH_MIX_F16_A | RJ_ARITH_MIX_F16_B | RJ_ARITH_MIX_F16_C))) {
+          !(mode & (RJ_INTERNAL_ARITH_MIX_F16_A | RJ_INTERNAL_ARITH_MIX_F16_B |
+                    RJ_INTERNAL_ARITH_MIX_F16_C))) {
         out = fma_nan_operands(out, values[0], values[1], values[2], flags, mode, rdna3, bad);
       }
       _mm512_store_si512(result + lane, out);

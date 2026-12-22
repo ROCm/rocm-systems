@@ -17,13 +17,20 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 
+struct procmap_query;
+
 namespace rocjitsu {
+
+class ProcReader;
+/// Inspect one VMA, falling back to the maps text on older kernels.
+bool query_mapping(ProcReader maps, uintptr_t address, procmap_query &vma);
 
 /// @brief Flags shared by token mapping and the public VM mapper.
 /// @details MAP_SHARED is required; the placement flags are optional.
@@ -63,6 +70,22 @@ int create_memory_backing(size_t size, bool preallocate = false,
 /// Reserve storage before copying into a snapshot mapping on capacity-limited tmpfs.
 int populate_backing_file(int fd, const void *data, size_t size, bool reserve_space = false);
 
+class PrivateKfdFd;
+struct FileIdentity;
+/// Publish a read-only maps image when only standard slots are available.
+int publish_private_snapshot(PrivateKfdFd &output, std::optional<FileIdentity> &identity,
+                             const void *data, size_t size);
+
+/// Consume the pinned input and obtain write access for a private GEM handle.
+int make_prime_writable(int captured, uint32_t flags, uint32_t gpu_id);
+
+/// Confirm the keeper grants GEM write access to a read-only System V token.
+/// Returns an errno value. A receiver must verify the grant independently.
+int authorize_gem_token(int fd);
+
+/// Map an authorized GEM backing. Public aliases use map_memory_backing.
+void *map_gem_backing(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
+
 /// @brief An unpublished metadata file and its individual creation/population error.
 struct BackingFile {
   std::string path;
@@ -79,6 +102,8 @@ void create_backing_files(std::span<BackingFile> files);
 
 /// @brief Recognize a shared-RAM descriptor without consulting process-local state.
 bool is_memory_backing_token(int fd);
+/// Whether mapping or seal queries require a private keeper connection.
+bool is_file_backing_token(int fd);
 
 /// @brief Map shared RAM, or pass a non-backing descriptor to the host mmap.
 /// @details The caller must hold the host mapping lock when replacing mappings
@@ -87,7 +112,20 @@ bool is_memory_backing_token(int fd);
 /// across an effective UID change does not grant new mapping authority (EACCES).
 /// A token whose keeper has exited fails with ESTALE.
 /// Tokens accept only kMemoryBackingMappingFlags; other flags fail with EINVAL.
-void *map_memory_backing(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
+void *map_memory_backing(void *addr, size_t length, int prot, int flags, int fd, off_t offset,
+                         int resolved_file = -1);
+
+/// Resolve a keeper file token in an independent file table. The
+/// table owns the returned file until worker exit.
+int resolve_isolated_file_token(int fd);
+
+struct FixedMappingExtent {
+  size_t length;
+  bool hugetlb;
+};
+
+/// @brief Kernel-rounded replacement size, resolving keeper file tokens first.
+std::optional<FixedMappingExtent> fixed_mapping_extent(size_t length, int flags, int fd);
 
 /// @brief Inspect RAM size and identity, or pass through for ordinary files.
 int stat_memory_backing(int fd, struct stat *result);
@@ -112,20 +150,40 @@ int reopen_memory_backing(int fd, int access_mode);
 /// @details The policy follows native memfds and keeper tokens across descriptor
 /// transfers and outlives the original KFD allocation. A second, different
 /// policy for the same backing fails instead of replacing the first export's.
-int set_memory_backing_alloc_flags(int fd, uint32_t flags);
+/// A nonzero gpu_id identifies the original VRAM exporter. A flags-only
+/// caller preserves an owner already retained on the backing.
+int set_memory_backing_alloc_flags(int fd, uint32_t flags, uint32_t gpu_id = 0);
 
 /// @brief Retain export flags and replace a native descriptor when xattrs are unsupported.
 /// @details On success, a replacement closes the old descriptor and preserves
 /// its access mode and close-on-exec setting. The caller owns the resulting fd.
-int retain_memory_backing_export_policy(int &fd, uint32_t flags);
+int retain_memory_backing_export_policy(int &fd, uint32_t flags, uint32_t gpu_id = 0);
+
+/// @brief Prepare to tag a socket export after delivery. If the native file
+/// lacks xattrs, replace the alias with a keeper token with no assigned policy.
+int prepare_memory_backing_export(int &fd);
 
 /// @brief Read retained export flags; return 1 if present, 0 if absent, or -1 on error.
 /// @details An absent policy is valid for ordinary imported files. Malformed
 /// rocjitsu metadata fails rather than silently choosing a default PTE policy.
-int get_memory_backing_alloc_flags(int fd, uint32_t *flags);
+/// If requested, gpu_id receives zero for a legacy flags-only policy.
+int get_memory_backing_alloc_flags(int fd, uint32_t *flags, uint32_t *gpu_id = nullptr);
 
 /// @brief Verify that existing backing covers a requested mapping, without growing a file.
 int check_memory_backing_size(int fd, size_t size);
+
+/// @brief Copy the resident host pages of a mapping that is about to be replaced.
+/// @details mincore() reports residency per host page, so the page size comes from
+/// sysconf(_SC_PAGESIZE). Non-resident pages are skipped: reading them would fault
+/// them in and copy zeros. @p source must be host-page aligned.
+/// @returns Zero, or -1 with errno set by mincore(); nothing is copied on failure.
+int copy_resident_host_pages(void *destination, const void *source, size_t length);
+
+/// @brief Copy the pages of @p source that @p resident marks present.
+/// @details @p resident holds one mincore() entry per @p page_size page of
+/// [source, source + length); only bit 0 of each entry is significant.
+void copy_resident_pages(void *destination, const void *source, size_t length, size_t page_size,
+                         std::span<const uint8_t> resident);
 
 } // namespace rocjitsu
 

@@ -19,7 +19,7 @@ on:
         type: string
         default: ''
       test_scope:
-        description: 'Test scope: smoke (22 curated tests) or all'
+        description: 'Test scope: smoke (the nightly subset) or all (the weekly full run)'
         type: string
         default: 'smoke'
       test_suites:
@@ -82,7 +82,7 @@ jobs:
     permissions:
       id-token: write
     container:
-      image: ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:cf4f6d9909056906e4a1c0bc4c245658a0af4c6a6174082a86adfa2d518b7aeb # 2026-08-18
+      image: ghcr.io/rocm/therock_build_manylinux_x86_64@sha256:f1f9dd9b20404c239f01a02ffec61d6c2e80abcafe7fdac854f06169828e53ce # 2026-10-30
     env:
       AMDGPU_FAMILIES: ${{ inputs.amdgpu_families }}
       TEATIME_FORCE_INTERACTIVE: 0
@@ -98,7 +98,7 @@ jobs:
         with:
           repository: "ROCm/TheRock"
           path: "TheRock"
-          ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
+          ref: 40650bddf6588878687c998bdf2b5e14dd2beaf0 # 2026-12-21
 
       - name: Install python deps
         run: |

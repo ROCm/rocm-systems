@@ -193,9 +193,9 @@ struct PersistentControlSlotEntry {
 
 constexpr int kMaxSplitCommEntries = MAX_DEVCOMM_CACHE_ENTRIES;
 constexpr int kMaxPersistentControlPools = MAX_DEVCOMM_CACHE_ENTRIES;
-/* Split and non-split PIPE use the same fixed persistent-control-slot budget. */
-constexpr int kPersistentControlSlots = STAGING_PIPE_CONTROL_SLOTS;
-constexpr int kMaxPersistentControlSlotEntries = kMaxPersistentControlPools * kPersistentControlSlots;
+/* Split and non-split PIPE use the same persistent-control-slot budget
+ * (reshardGetPipeControlSlots()); the table is sized for the maximum. */
+constexpr int kMaxPersistentControlSlotEntries = kMaxPersistentControlPools * STAGING_PIPE_MAX_CONTROL_SLOTS;
 /* Protected by the documented single-host-thread reshard contract. */
 CommBSharedEntry gCommBShared[kMaxSplitCommEntries];
 int gCommBSharedCount = 0;
@@ -235,6 +235,7 @@ struct PipeNamespaceMetadata {
   int peersPerControl;
   int channelsPerPeer;
   int contextsPerLane;
+  int controlSlots;
 };
 
 struct SplitMetadataScratch {
@@ -704,7 +705,8 @@ ncclResult_t ensureCommBShared(ncclComm_t comm, const ncclMesh_t* srcMesh, const
   if (reshardGetCopyAlgorithm() == RESHARD_COPY_ALGO_PIPE) {
     const int capacity = gReshardPipeCommBParentCapacity;
     PipeNamespaceMetadata local{-1, capacity, resourceLaneCount, reshardGetPipeGinPeersPerSlot(),
-                                reshardGetPipeGinChannelsPerPeer(), reshardGetGinContextCount()};
+                                reshardGetPipeGinChannelsPerPeer(), reshardGetGinContextCount(),
+                                reshardGetPipeControlSlots()};
     ReshardPipeNamespacePool emptyPool{};
     if (isDst) {
       const ReshardPipeNamespacePool& pool = reuseCommB ?
@@ -724,7 +726,8 @@ ncclResult_t ensureCommBShared(ncclComm_t comm, const ncclMesh_t* srcMesh, const
       NCCL_M2N_CHECK_ARG((!generator || peer.id == agreed.id) && peer.capacity == agreed.capacity &&
                            peer.lanes == agreed.lanes &&
                            peer.peersPerControl == agreed.peersPerControl &&
-                           peer.channelsPerPeer == agreed.channelsPerPeer && peer.contextsPerLane == agreed.contextsPerLane,
+                           peer.channelsPerPeer == agreed.channelsPerPeer &&
+                           peer.contextsPerLane == agreed.contextsPerLane && peer.controlSlots == agreed.controlSlots,
                          parentRank, "split PIPE commB namespace/resource-plan disagreement at parent rank %d", rank);
     }
     pipeNamespaceId = agreed.id;
@@ -874,8 +877,19 @@ ncclResult_t reshardTestBroadcastMaxInt(ncclComm_t comm, cudaStream_t stream, in
 }
 #endif
 
+ncclResult_t reshardCheckRankUniformInt(ncclComm_t comm, cudaStream_t stream, int value, int rank, const char* what) {
+  int maxValue = 0;
+  int maxNegated = 0;
+  NCCL_M2N_CHECK(broadcastMaxInt(comm, stream, value, &maxValue));
+  NCCL_M2N_CHECK(broadcastMaxInt(comm, stream, -value, &maxNegated));
+  NCCL_M2N_CHECK_ARG(maxValue == -maxNegated, rank,
+                     "%s differs across ranks (min %d, max %d); set the same value on every rank", what, -maxNegated,
+                     maxValue);
+  return ncclSuccess;
+}
+
 int reshardGetPersistentControlSlotCount() {
-  return kPersistentControlSlots;
+  return reshardGetPipeControlSlots();
 }
 
 void stagingPipeControlSlotCacheReset() {
@@ -891,7 +905,8 @@ ncclResult_t reshardGetOrCreatePersistentControlSlot(ncclComm_t parentComm,
   NCCL_M2N_CHECK_ARG(parentComm != nullptr && outSlot != nullptr, rank,
                      "PIPE persistent control slot requires parent comm and output");
 
-  bool usedSlots[kPersistentControlSlots] = {};
+  const int numSlots = reshardGetPersistentControlSlotCount();
+  bool usedSlots[STAGING_PIPE_MAX_CONTROL_SLOTS] = {};
   for (int i = 0; i < gPersistentControlSlotCount; i++) {
     PersistentControlSlotEntry& e = gPersistentControlSlots[i];
     if (!samePersistentControlPool(e, parentComm)) {
@@ -901,20 +916,22 @@ ncclResult_t reshardGetOrCreatePersistentControlSlot(ncclComm_t parentComm,
       *outSlot = e.slot;
       return ncclSuccess;
     }
-    if (e.slot >= 0 && e.slot < kPersistentControlSlots) {
+    if (e.slot >= 0 && e.slot < numSlots) {
       usedSlots[e.slot] = true;
     }
   }
 
   int slot = -1;
-  for (int i = 0; i < kPersistentControlSlots; i++) {
+  for (int i = 0; i < numSlots; i++) {
     if (!usedSlots[i]) {
       slot = i;
       break;
     }
   }
-  NCCL_M2N_CHECK_ARG(slot >= 0, rank, "PIPE persistent control slots exhausted (%d) for parent comm %p",
-                     kPersistentControlSlots, (void*)parentComm);
+  NCCL_M2N_CHECK_ARG(slot >= 0, rank,
+                     "PIPE persistent control slots exhausted (%d) for parent comm %p; raise "
+                     "NCCL_RESHARD_PIPE_CONTROL_SLOTS (maximum %d)",
+                     numSlots, (void*)parentComm, STAGING_PIPE_MAX_CONTROL_SLOTS);
   NCCL_M2N_CHECK_ARG(gPersistentControlSlotCount < kMaxPersistentControlSlotEntries, rank,
                      "PIPE persistent control-slot cache full (%d)", kMaxPersistentControlSlotEntries);
 
