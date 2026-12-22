@@ -56,6 +56,10 @@ class RdcMetricFetcher {
     (void)uses;
     return RDC_ST_NOT_SUPPORTED;
   }
+  //!< The process that the thread id runs in, or id where it cannot tell. KFD's process events
+  //!< name a process by the thread that opened the GPU, which AMD SMI does not know.
+  //!< Safe to call from any thread.
+  virtual uint32_t process_of_thread(uint32_t id) { return id; }
   virtual ~RdcMetricFetcher() {}
 };
 

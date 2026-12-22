@@ -174,6 +174,7 @@ DANGEROUS_BASE_FUNCTIONS = {
         "pid_namespace_link",
         "FieldStatus_AProcessUsesTheGpusThatAmdSmiPlacesItOn_Test::TestBody",
         "FieldStatus_NoProcessIsPlacedFromAnotherPidNamespace_Test::TestBody",
+        "FieldStatus_AThreadRunsInItsProcess_Test::TestBody",
     },
     "fetcher": set(),
 }

@@ -133,7 +133,8 @@ class TelemetryOnly : public amd::rdc::RdcModuleMgr {
 
 // The first values of a health watch: every field reads 0. A process with an entry in
 // process_gpus uses those GPUs; the others get the answer in others, by default
-// RDC_ST_NOT_SUPPORTED, as where AMD SMI cannot tell. on_ask runs on each question.
+// RDC_ST_NOT_SUPPORTED, as where AMD SMI cannot tell. on_ask runs on each question. A thread
+// ID in threads runs in that process; any other ID is a process's own.
 class ZeroFetcher : public amd::rdc::RdcMetricFetcher {
  public:
   struct Process {
@@ -151,8 +152,13 @@ class ZeroFetcher : public amd::rdc::RdcMetricFetcher {
                         [&](uint32_t gpu) { return process.gpus.count(gpu) != 0; });
     return RDC_ST_OK;
   }
+  uint32_t process_of_thread(uint32_t id) override {
+    auto thread = threads.find(id);
+    return thread == threads.end() ? id : thread->second;
+  }
   std::map<uint32_t, Process> process_gpus;
   Process others{RDC_ST_NOT_SUPPORTED, {}};
+  std::map<uint32_t, uint32_t> threads;
   std::function<void()> on_ask;
   int asks = 0;
 
@@ -485,6 +491,47 @@ TEST_F(WatchTable, AJobListsOnlyTheProcessesOnItsGpus) {
   EXPECT_EQ(watch_table_.job_process_count(), 0u);
 }
 
+// KFD's process events name the thread that opened the GPU, which AMD SMI does not know: the job
+// asks about the process that the thread runs in, and lists it by the events' ID.
+TEST_F(WatchTable, AJobListsAProcessWhoseGpuAnotherOfItsThreadsOpened) {
+  const rdc_gpu_group_t a = group("a", {0});
+  char job_a[64] = "job-a";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(a, job_a, 1, gauges_), RDC_ST_OK);
+  fetcher_->threads[43] = 42;
+  fetcher_->process_gpus[42] = {RDC_ST_OK, {0}};
+  fetcher_->others = {RDC_ST_OK, {}};  // as AMD SMI answers for an ID it does not know
+  const uint64_t start = now_ms() - 100;
+  deliver(0, RDC_EVNT_NOTIF_PROCESS_START, "PID: 43  task: p", start);
+  ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
+  ASSERT_EQ(processes(job_a).size(), 1u);
+  EXPECT_EQ(processes(job_a)[0].pid, 43u);
+
+  deliver(0, RDC_EVNT_NOTIF_PROCESS_END, "PID: 43  task: p", start + 50);
+  ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
+  ASSERT_EQ(processes(job_a).size(), 1u);
+  EXPECT_EQ(processes(job_a)[0].stop_time, (start + 50) * 1000);
+}
+
+// The thread that opened the GPU can end before AMD SMI places its process: the job keeps asking
+// about the process that it found the first time.
+TEST_F(WatchTable, AJobAsksAgainAboutTheProcessOfAThreadThatEnded) {
+  const rdc_gpu_group_t a = group("a", {0});
+  char job_a[64] = "job-a";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(a, job_a, 1, gauges_), RDC_ST_OK);
+  fetcher_->threads[43] = 42;
+  fetcher_->process_gpus[42] = {RDC_ST_OK, {}};
+  fetcher_->others = {RDC_ST_OK, {}};
+  deliver(0, RDC_EVNT_NOTIF_PROCESS_START, "PID: 43  task: p", now_ms());
+  ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
+  EXPECT_TRUE(processes(job_a).empty());
+
+  fetcher_->threads.clear();
+  fetcher_->process_gpus[42] = {RDC_ST_OK, {0}};
+  ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
+  ASSERT_EQ(processes(job_a).size(), 1u);
+  EXPECT_EQ(processes(job_a)[0].pid, 43u);
+}
+
 // KFD reports the start of a process once per GPU. Another start of a process ID from a GPU that
 // reported it already is of a new process with that ID, whose predecessor's end was lost: it takes
 // the predecessor's place, and the job lists it with its own start once AMD SMI places it on the
@@ -606,6 +653,39 @@ TEST_F(WatchTable, AJobThatStartsDuringAQuestionAsksLater) {
   EXPECT_TRUE(processes(job_a).empty());
   EXPECT_TRUE(processes(job_b).empty());
   EXPECT_EQ(watch_table_.job_process_count(), 0u);
+}
+
+// A job that starts during a question about a thread's start asks later about the process that
+// the thread runs in, and keeps asking about that process once the thread has ended.
+TEST_F(WatchTable, AJobThatStartsDuringAQuestionAsksLaterAboutTheProcessOfTheThread) {
+  const rdc_gpu_group_t a = group("a", {0});
+  const rdc_gpu_group_t b = group("b", {0});
+  char job_a[64] = "job-a";
+  char job_b[64] = "job-b";
+  ASSERT_EQ(watch_table_.rdc_job_start_stats(a, job_a, 1, gauges_), RDC_ST_OK);
+  fetcher_->threads[43] = 42;
+  fetcher_->process_gpus[42] = {RDC_ST_OK, {}};
+  fetcher_->others = {RDC_ST_OK, {}};
+  bool started = false;
+  fetcher_->on_ask = [&] {
+    if (!started) {
+      started = true;
+      EXPECT_EQ(watch_table_.rdc_job_start_stats(b, job_b, 1, gauges_), RDC_ST_OK);
+    }
+  };
+  deliver(0, RDC_EVNT_NOTIF_PROCESS_START, "PID: 43  task: p", now_ms());
+  ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
+  ASSERT_TRUE(started);
+  EXPECT_EQ(watch_table_.job_process_count(), 2u);  // each job follows it, neither lists it
+  ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);  // job b asks the first time
+  EXPECT_TRUE(processes(job_b).empty());
+
+  fetcher_->threads.clear();
+  fetcher_->process_gpus[42] = {RDC_ST_OK, {0}};
+  ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
+  EXPECT_EQ(processes(job_a).size(), 1u);
+  ASSERT_EQ(processes(job_b).size(), 1u);
+  EXPECT_EQ(processes(job_b)[0].pid, 43u);
 }
 
 // A process event whose text names no process ID goes to the cache, which logs it, as before; the

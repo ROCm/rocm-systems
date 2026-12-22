@@ -35,6 +35,7 @@ THE SOFTWARE.
 
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -42,6 +43,7 @@ THE SOFTWARE.
 #include <fstream>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -216,6 +218,16 @@ std::string pid_namespace_link(const std::string& name, const char* target = "pi
   unlink(link.c_str());
   EXPECT_EQ(symlink(target, link.c_str()), 0) << strerror(errno);
   return link;
+}
+
+// The calling thread's ID, from /proc/thread-self ("<process>/task/<thread>").
+uint32_t thread_id() {
+  char target[64] = {};
+  if (readlink("/proc/thread-self", target, sizeof(target) - 1) <= 0) {
+    return 0;
+  }
+  const char* slash = strrchr(target, '/');
+  return slash == nullptr ? 0 : static_cast<uint32_t>(strtoul(slash + 1, nullptr, 10));
 }
 
 // What a caller's stack can hold before the fetch.
@@ -1820,6 +1832,47 @@ TEST(FieldStatus, NoProcessIsPlacedFromAnotherPidNamespace) {
     bool uses = false;
     EXPECT_EQ(fetcher.process_uses_gpus(1001, {1}, &uses), RDC_ST_NOT_SUPPORTED);
     unlink(link.c_str());
+  });
+}
+
+// The process events name the thread that opened the GPU. The fetcher gives the process that a
+// thread runs in: this test's for another of its threads, and the ID itself for a thread that
+// has ended, or in another PID namespace, whose /proc does not name the host's threads.
+TEST(FieldStatus, AThreadRunsInItsProcess) {
+  with_fake({{"RDC_FAKE_GPUS", "1"}}, [](RdcMetricFetcherImpl& fetcher) {
+    std::mutex mutex;
+    std::condition_variable changed;
+    uint32_t thread = 0;
+    bool done = false;
+    std::thread other([&] {
+      std::unique_lock<std::mutex> lock(mutex);
+      thread = thread_id();
+      changed.notify_all();
+      changed.wait(lock, [&] { return done; });
+    });
+    {
+      std::unique_lock<std::mutex> lock(mutex);
+      changed.wait(lock, [&] { return thread != 0; });
+    }
+    const uint32_t self = static_cast<uint32_t>(getpid());
+    EXPECT_NE(thread, self);
+    const std::string host = pid_namespace_link("host");
+    fetcher.set_pid_namespace_link(host);
+    EXPECT_EQ(fetcher.process_of_thread(thread), self);
+    EXPECT_EQ(fetcher.process_of_thread(self), self);
+    const std::string elsewhere = pid_namespace_link("other", "pid:[4026532001]");
+    fetcher.set_pid_namespace_link(elsewhere);
+    EXPECT_EQ(fetcher.process_of_thread(thread), thread);
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      done = true;
+    }
+    changed.notify_all();
+    other.join();
+    fetcher.set_pid_namespace_link(host);
+    EXPECT_EQ(fetcher.process_of_thread(thread), thread);
+    unlink(host.c_str());
+    unlink(elsewhere.c_str());
   });
 }
 

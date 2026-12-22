@@ -187,12 +187,17 @@ class RdcWatchTableImpl : public RdcWatchTable {
     //!< The job's GPUs that reported its start. KFD reports a start once per GPU, so another
     //!< start from one of them is of a new process with the same ID.
     std::set<uint32_t> start_gpus;
+    //!< The process that AMD SMI is asked about: the one that the thread the events name runs
+    //!< in (RdcMetricFetcher::process_of_thread()), kept for when that thread has ended. 0 until
+    //!< the job asks.
+    uint32_t process;
   };
 
   //!< What AMD SMI answered (RdcMetricFetcher::process_uses_gpus()) for a process and the GPUs
-  //!< of a job, by job and process ID.
+  //!< of a job, by job and the ID that the start names.
   struct Placement {
     std::vector<uint32_t> gpus;  //!< the GPUs asked about
+    uint32_t process;            //!< the process asked about
     rdc_status_t status;
     bool uses;
   };

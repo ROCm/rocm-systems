@@ -89,9 +89,11 @@ class RdcMetricFetcherImpl final : public RdcMetricFetcher {
   rdc_status_t delete_smi_handle(RdcFieldKey fk) override;
   rdc_status_t process_uses_gpus(uint32_t pid, const std::vector<uint32_t>& gpu_indexes,
                                  bool* uses) override;
+  uint32_t process_of_thread(uint32_t id) override;
 
-  //!< For tests: the link whose target names the PID namespace that process_uses_gpus() takes as
-  //!< rdcd's, instead of /proc/self/ns/pid. Set it before the fetcher is shared.
+  //!< For tests: the link whose target names the PID namespace that process_uses_gpus() and
+  //!< process_of_thread() take as rdcd's, instead of /proc/self/ns/pid. Set it before the
+  //!< fetcher is shared.
   void set_pid_namespace_link(const std::string& link) { pid_namespace_link_ = link; }
 
  private:

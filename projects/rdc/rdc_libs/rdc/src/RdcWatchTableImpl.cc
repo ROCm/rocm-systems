@@ -1387,14 +1387,15 @@ RdcWatchTableImpl::Placements RdcWatchTableImpl::place_started_processes(
       }
     }
   }
-  // AMD SMI reads the process's KFD files.
+  // AMD SMI reads the KFD files of the process that the start's thread runs in.
   Placements placements;
   for (const auto& query : queries) {
     Placement& placement = placements[query.key];
     placement.gpus = query.gpus;
+    placement.process = metric_fetcher_->process_of_thread(query.key.second);
     placement.uses = false;
     placement.status =
-        metric_fetcher_->process_uses_gpus(query.key.second, query.gpus, &placement.uses);
+        metric_fetcher_->process_uses_gpus(placement.process, query.gpus, &placement.uses);
   }
   return placements;
 }
@@ -1425,12 +1426,15 @@ void RdcWatchTableImpl::process_event(const std::string& job_id, uint32_t gpu_in
     if (process != processes.end()) {
       processes.erase(process);
     }
-    JobProcess entry{gpu_index, value, next_process_serial_++, false, false, {gpu_index}};
+    JobProcess entry{gpu_index, value, next_process_serial_++, false, false, {gpu_index}, 0};
     auto placement = placements.find({job_id, pid});
-    if (placement != placements.end() && placement->second.gpus == job_gpus(job_id)) {
-      entry.placed = placement->second.status == RDC_ST_OK;
-      entry.listed = process_action(placement->second.status, placement->second.uses, false) ==
-                     ProcessAction::kList;
+    if (placement != placements.end()) {
+      entry.process = placement->second.process;
+      if (placement->second.gpus == job_gpus(job_id)) {
+        entry.placed = placement->second.status == RDC_ST_OK;
+        entry.listed = process_action(placement->second.status, placement->second.uses, false) ==
+                       ProcessAction::kList;
+      }
     }
     if (processes.size() >= kMaxJobProcesses) {
       // The oldest process that the job does not list goes. A listed one stays, so that its end
@@ -1466,6 +1470,7 @@ void RdcWatchTableImpl::list_job_processes(uint64_t before) {
   struct Query {
     std::string job_id;
     uint32_t pid;
+    uint32_t process;
     std::vector<uint32_t> gpus;
   };
   std::vector<Query> queries;
@@ -1475,7 +1480,7 @@ void RdcWatchTableImpl::list_job_processes(uint64_t before) {
       const std::vector<uint32_t> gpus = job_gpus(job.first);
       for (const auto& process : job.second) {
         if (!process.second.listed && process.second.serial < before) {
-          queries.push_back({job.first, process.first, gpus});
+          queries.push_back({job.first, process.first, process.second.process, gpus});
         }
       }
     }
@@ -1483,12 +1488,16 @@ void RdcWatchTableImpl::list_job_processes(uint64_t before) {
   if (queries.empty()) {
     return;
   }
-  // AMD SMI reads the processes' KFD files.
+  // AMD SMI reads the processes' KFD files. A process that a job began to follow without an
+  // answer, as a job that started during a question, is looked up the first time.
   std::vector<Placement> answers(queries.size());
   for (size_t i = 0; i < queries.size(); i++) {
+    if (queries[i].process == 0) {
+      queries[i].process = metric_fetcher_->process_of_thread(queries[i].pid);
+    }
     answers[i].uses = false;
     answers[i].status =
-        metric_fetcher_->process_uses_gpus(queries[i].pid, queries[i].gpus, &answers[i].uses);
+        metric_fetcher_->process_uses_gpus(queries[i].process, queries[i].gpus, &answers[i].uses);
   }
   // Only this thread adds, lists and ends processes: a job that stopped meanwhile has none.
   std::lock_guard<std::mutex> guard(watch_mutex_);
@@ -1499,6 +1508,7 @@ void RdcWatchTableImpl::list_job_processes(uint64_t before) {
     }
     auto process = job->second.find(queries[i].pid);
     if (process != job->second.end()) {
+      process->second.process = queries[i].process;
       switch (process_action(answers[i].status, answers[i].uses, process->second.placed)) {
         case ProcessAction::kForget:
           job->second.erase(process);

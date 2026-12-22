@@ -28,6 +28,8 @@ THE SOFTWARE.
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <set>
@@ -2340,6 +2342,22 @@ rdc_status_t RdcMetricFetcherImpl::process_uses_gpus(uint32_t pid,
     return RDC_ST_NOT_SUPPORTED;
   }
   return RDC_ST_OK;
+}
+
+uint32_t RdcMetricFetcherImpl::process_of_thread(uint32_t id) {
+  // The events name a thread by its ID in the host's PID namespace, and /proc names rdcd's.
+  if (!names_host_pid_namespace(pid_namespace_link_)) {
+    return id;
+  }
+  std::ifstream status("/proc/" + std::to_string(id) + "/status");
+  std::string line;
+  while (std::getline(status, line)) {
+    uint32_t process = 0;
+    if (sscanf(line.c_str(), "Tgid: %u", &process) == 1) {
+      return process;
+    }
+  }
+  return id;
 }
 
 }  // namespace rdc

@@ -636,7 +636,9 @@ typedef struct {
  * every second or two, so a process that ends sooner can be left out. Where AMD
  * SMI cannot tell which GPUs a process uses, as when RDC runs in a container
  * with a PID namespace of its own, the job lists every process whose start one
- * of its GPUs reported.
+ * of its GPUs reported. A process is listed by the ID that the driver gives in
+ * its start: that of the thread that opened the GPU, which is the process ID
+ * when the process's first thread did.
  */
 typedef struct {
   uint32_t num_gpus;                                    //!< Number of GPUs used by job
