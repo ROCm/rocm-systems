@@ -20,6 +20,9 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_xgmi_info()` leaving most of its output unwritten**.  
   - Only `xgmi_hive_id` was set, so `xgmi_lanes`, `xgmi_node_id`, `index` and `reserved` kept whatever the caller's buffer held. They are now always 0. A GPU that is not in an XGMI hive still returns `AMDSMI_STATUS_SUCCESS` with `xgmi_hive_id` 0.
 
+- **Fixed `amdsmi_get_gpu_ras_feature_info()` leaving `ras_info` and `needs_reboot` unwritten**.  
+  - Both kept whatever the caller's buffer held. `dram_ecc`, `sram_ecc` and `poisoning` now come from the driver's RAS feature mask and schema, and `needs_reboot` is always `false`.
+
 ## amd_smi_lib for ROCm 10.3.0
 
 ### Added

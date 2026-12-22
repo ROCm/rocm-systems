@@ -6185,8 +6185,24 @@ amdsmi_status_t amdsmi_get_gpu_ras_feature_info(amdsmi_processor_handle processo
 
   if (r != AMDSMI_STATUS_SUCCESS) return r;
 
+  uint64_t enabled_blocks = 0;
+  r = smi_amdgpu_get_enabled_blocks(gpu_device, &enabled_blocks);
+  if (r != AMDSMI_STATUS_SUCCESS) return r;
+
+  // Zero every byte so no field or padding returns the caller's buffer. needs_reboot stays
+  // false: amdgpu has no pending-reboot state to report.
+  std::memset(ras_feature, 0, sizeof(*ras_feature));
   ras_feature->ecc_correction_schema_flag = rsmi_ras_feature.ecc_correction_schema_flag;
   ras_feature->ras_eeprom_version = rsmi_ras_feature.ras_eeprom_version;
+  // amdgpu enables UMC and DF for memory ECC and the other blocks for SRAM ECC. Bits 31:29 of
+  // the mask can hold the socket ID, so only the blocks below them are counted.
+  constexpr uint64_t kSocketIdShift = 29;
+  constexpr uint64_t kSramEccBlocks =
+      ((1ULL << kSocketIdShift) - 1) & ~(AMDSMI_GPU_BLOCK_UMC | AMDSMI_GPU_BLOCK_DF);
+  constexpr uint32_t kSchemaPoison = 1U << 3;
+  ras_feature->ras_info.dram_ecc = (enabled_blocks & AMDSMI_GPU_BLOCK_UMC) != 0;
+  ras_feature->ras_info.sram_ecc = (enabled_blocks & kSramEccBlocks) != 0;
+  ras_feature->ras_info.poisoning = (ras_feature->ecc_correction_schema_flag & kSchemaPoison) != 0;
 
   return AMDSMI_STATUS_SUCCESS;
 }
