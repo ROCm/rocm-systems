@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
-#include "profiler-hub/cpp/writer_types.hpp"
+#include "profiler-hub/cpp/writer_types_old.hpp"
 
 #include <fmt/format.h>
 
@@ -38,61 +38,61 @@ is_valid_optional_string_view(std::optional<std::string_view> str) noexcept
 // ============================================================================
 
 [[nodiscard]] inline auto
-get_key(const writer_types::node_info_t& e) noexcept
+get_key(const writer_types_old::node_info_t& e) noexcept
 {
     return e.node_id;
 }
 
 [[nodiscard]] inline auto
-get_key(const writer_types::process_info_t& e) noexcept
+get_key(const writer_types_old::process_info_t& e) noexcept
 {
     return e.pid;
 }
 
 [[nodiscard]] inline auto
-get_key(const writer_types::thread_info_t& e) noexcept
+get_key(const writer_types_old::thread_info_t& e) noexcept
 {
     return e.thread_id;
 }
 
-[[nodiscard]] inline const writer_types::agent_unique_id_t&
-get_key(const writer_types::agent_info_t& e) noexcept
+[[nodiscard]] inline const writer_types_old::agent_unique_id_t&
+get_key(const writer_types_old::agent_info_t& e) noexcept
 {
     return e.unique_id;
 }
 
-[[nodiscard]] inline const writer_types::pmc_info_unique_id_t&
-get_key(const writer_types::pmc_info_t& e) noexcept
+[[nodiscard]] inline const writer_types_old::pmc_info_unique_id_t&
+get_key(const writer_types_old::pmc_info_t& e) noexcept
 {
     return e.unique_id;
 }
 
 [[nodiscard]] inline auto
-get_key(const writer_types::stream_info_t& e) noexcept
+get_key(const writer_types_old::stream_info_t& e) noexcept
 {
     return e.stream_id;
 }
 
 [[nodiscard]] inline auto
-get_key(const writer_types::queue_info_t& e) noexcept
+get_key(const writer_types_old::queue_info_t& e) noexcept
 {
     return e.queue_id;
 }
 
 [[nodiscard]] inline auto
-get_key(const writer_types::code_object_info_t& e) noexcept
+get_key(const writer_types_old::code_object_info_t& e) noexcept
 {
     return e.id;
 }
 
 [[nodiscard]] inline auto
-get_key(const writer_types::kernel_symbol_info_t& e) noexcept
+get_key(const writer_types_old::kernel_symbol_info_t& e) noexcept
 {
     return e.id;
 }
 
-[[nodiscard]] inline const writer_types::track_info_t&
-get_key(const writer_types::track_info_t& e) noexcept
+[[nodiscard]] inline const writer_types_old::track_info_t&
+get_key(const writer_types_old::track_info_t& e) noexcept
 {
     return e;
 }
@@ -109,20 +109,20 @@ to_string(T value)
 }
 
 [[nodiscard]] inline std::string
-to_string(const writer_types::agent_unique_id_t& id)
+to_string(const writer_types_old::agent_unique_id_t& id)
 {
     return fmt::format(
         "agent_type={}, type_index={}", id.agent_type.value_or("[NULL]"), id.type_index);
 }
 
 [[nodiscard]] inline std::string
-to_string(const std::optional<writer_types::agent_unique_id_t>& id)
+to_string(const std::optional<writer_types_old::agent_unique_id_t>& id)
 {
     return id.has_value() ? to_string(*id) : "[NULL]";
 }
 
 [[nodiscard]] inline std::string
-to_string(const writer_types::pmc_info_unique_id_t& id)
+to_string(const writer_types_old::pmc_info_unique_id_t& id)
 {
     if(id.agent_id.has_value())
     {
@@ -133,63 +133,63 @@ to_string(const writer_types::pmc_info_unique_id_t& id)
 }
 
 [[nodiscard]] inline std::string
-to_string(const writer_types::node_info_t& e)
+to_string(const writer_types_old::node_info_t& e)
 {
     return fmt::format("[node_info] node_id: {}", e.node_id);
 }
 
 [[nodiscard]] inline std::string
-to_string(const writer_types::process_info_t& e)
+to_string(const writer_types_old::process_info_t& e)
 {
     return fmt::format("[process_info] pid: {}", e.pid);
 }
 
 [[nodiscard]] inline std::string
-to_string(const writer_types::thread_info_t& e)
+to_string(const writer_types_old::thread_info_t& e)
 {
     return fmt::format("[thread_info] thread_id: {}", e.thread_id);
 }
 
 [[nodiscard]] inline std::string
-to_string(const writer_types::agent_info_t& e)
+to_string(const writer_types_old::agent_info_t& e)
 {
     return fmt::format(
         "[agent_info]  name: {}, {}", e.name.value_or(""), to_string(e.unique_id));
 }
 
 [[nodiscard]] inline std::string
-to_string(const writer_types::pmc_info_t& e)
+to_string(const writer_types_old::pmc_info_t& e)
 {
     return fmt::format(
         "[pmc_info] name: {}, {}", e.unique_id.name, to_string(e.unique_id.agent_id));
 }
 
 [[nodiscard]] inline std::string
-to_string(const writer_types::stream_info_t& e)
+to_string(const writer_types_old::stream_info_t& e)
 {
     return fmt::format("[stream_info] stream_id: {}", e.stream_id);
 }
 
 [[nodiscard]] inline std::string
-to_string(const writer_types::queue_info_t& e)
+to_string(const writer_types_old::queue_info_t& e)
 {
     return fmt::format("[queue_info] queue_id: {}", e.queue_id);
 }
 
 [[nodiscard]] inline std::string
-to_string(const writer_types::code_object_info_t& e)
+to_string(const writer_types_old::code_object_info_t& e)
 {
     return fmt::format("[code_object_info] id: {}", e.id);
 }
 
 [[nodiscard]] inline std::string
-to_string(const writer_types::kernel_symbol_info_t& e)
+to_string(const writer_types_old::kernel_symbol_info_t& e)
 {
     return fmt::format("[kernel_symbol_info] id: {}", e.id);
 }
 
 [[nodiscard]] inline std::string
-to_string(const writer_types::track_info_t& e)
+to_string(const writer_types_old::track_info_t& e)
 {
     return fmt::format(
         "[track_info] node_id: {}, process_id: {}, thread_id: {}, name: {}",

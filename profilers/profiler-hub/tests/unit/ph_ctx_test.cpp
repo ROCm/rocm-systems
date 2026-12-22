@@ -5,8 +5,8 @@
 #include "ph_future.hpp"
 
 #include "profiler-hub/cpp/storage.hpp"
-#include "profiler-hub/cpp/writer.hpp"
-#include "profiler-hub/cpp/writer_types.hpp"
+#include "profiler-hub/cpp/writer_old.hpp"
+#include "profiler-hub/cpp/writer_types_old.hpp"
 #include "rocpd_v2_fixture.hpp"
 
 #include <gtest/gtest.h>
@@ -39,44 +39,45 @@ protected:
 
     void TearDown() override { std::filesystem::remove(m_db_path); }
 
-    [[nodiscard]] std::unique_ptr<writer_t> make_writer() const
+    [[nodiscard]] std::unique_ptr<writer_old_t> make_writer() const
     {
-        return std::make_unique<writer_t>(std::make_unique<storage_t>(m_db_path, m_uuid));
+        return std::make_unique<writer_old_t>(
+            std::make_unique<storage_t>(m_db_path, m_uuid));
     }
 
     // Registers node/process/thread, a track matching that topology, and one
     // region event on it, so ph_ctx sees exactly one non-empty track.
-    void seed_track_with_one_event(writer_t& writer) const
+    void seed_track_with_one_event(writer_old_t& writer) const
     {
-        const writer_types::node_info_t node_info{ 1, 42, "machine-1" };
+        const writer_types_old::node_info_t node_info{ 1, 42, "machine-1" };
         writer.register_node_info(node_info);
 
-        writer_types::process_info_t process_info;
+        writer_types_old::process_info_t process_info;
         process_info.pid     = 100;
         process_info.node_id = 1;
         writer.register_process_info(process_info);
 
-        writer_types::thread_info_t thread_info;
+        writer_types_old::thread_info_t thread_info;
         thread_info.thread_id  = 200;
         thread_info.node_id    = 1;
         thread_info.process_id = 100;
         writer.register_thread_info(thread_info);
 
-        writer_types::track_info_t track_info;
+        writer_types_old::track_info_t track_info;
         track_info.node_id    = 1;
         track_info.process_id = 100;
         track_info.thread_id  = 200;
         writer.register_track_info(track_info);
 
-        writer_types::trace_environment_t trace_environment;
+        writer_types_old::trace_environment_t trace_environment;
         trace_environment.node_id    = 1;
         trace_environment.process_id = 100;
         trace_environment.thread_id  = 200;
 
-        writer_types::event_data_t event_data;
+        writer_types_old::event_data_t event_data;
         event_data.stack_id = 1;
 
-        writer_types::region_data_t region_data;
+        writer_types_old::region_data_t region_data;
         region_data.name            = "test-region";
         region_data.start_timestamp = 1000;
         region_data.end_timestamp   = 2000;
@@ -84,44 +85,44 @@ protected:
         writer.insert_region_data(region_data, trace_environment);
     }
 
-    void seed_track_with_two_events(writer_t& writer) const
+    void seed_track_with_two_events(writer_old_t& writer) const
     {
-        const writer_types::node_info_t node_info{ 1, 42, "machine-1" };
+        const writer_types_old::node_info_t node_info{ 1, 42, "machine-1" };
         writer.register_node_info(node_info);
 
-        writer_types::process_info_t process_info;
+        writer_types_old::process_info_t process_info;
         process_info.pid     = 100;
         process_info.node_id = 1;
         writer.register_process_info(process_info);
 
-        writer_types::thread_info_t thread_info;
+        writer_types_old::thread_info_t thread_info;
         thread_info.thread_id  = 200;
         thread_info.node_id    = 1;
         thread_info.process_id = 100;
         writer.register_thread_info(thread_info);
 
-        writer_types::track_info_t track_info;
+        writer_types_old::track_info_t track_info;
         track_info.node_id    = 1;
         track_info.process_id = 100;
         track_info.thread_id  = 200;
         writer.register_track_info(track_info);
 
-        writer_types::trace_environment_t trace_environment;
+        writer_types_old::trace_environment_t trace_environment;
         trace_environment.node_id    = 1;
         trace_environment.process_id = 100;
         trace_environment.thread_id  = 200;
 
-        writer_types::event_data_t event_data;
+        writer_types_old::event_data_t event_data;
         event_data.stack_id = 1;
 
-        writer_types::region_data_t region_a;
+        writer_types_old::region_data_t region_a;
         region_a.name            = "region-a";
         region_a.start_timestamp = 1000;
         region_a.end_timestamp   = 2000;
         region_a.event           = event_data;
         writer.insert_region_data(region_a, trace_environment);
 
-        writer_types::region_data_t region_b;
+        writer_types_old::region_data_t region_b;
         region_b.name            = "region-b";
         region_b.start_timestamp = 5000;
         region_b.end_timestamp   = 6000;

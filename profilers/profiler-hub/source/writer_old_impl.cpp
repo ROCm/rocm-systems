@@ -1,7 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-#include "writer_impl.hpp"
+#include "writer_old_impl.hpp"
 #include "storage_impl.hpp"
 
 #include <memory>
@@ -38,7 +38,7 @@ writer_impl_core<Policy>::writer_impl_core(std::shared_ptr<writer_context> ctx)
 template class writer_impl_core<active_policy_t>;
 
 std::shared_ptr<writer_context>
-writer_t::impl::create_writer_context(const std::unique_ptr<storage_t>& storage)
+writer_old_t::impl::create_writer_context(const std::unique_ptr<storage_t>& storage)
 {
     if(!storage)
     {
@@ -69,7 +69,7 @@ writer_t::impl::create_writer_context(const std::unique_ptr<storage_t>& storage)
     return ctx;
 }
 
-writer_t::impl::impl(std::unique_ptr<profiler_hub::storage_t> storage)
+writer_old_t::impl::impl(std::unique_ptr<profiler_hub::storage_t> storage)
 : writer_impl_core<active_policy_t>(create_writer_context(storage))
 , m_storage(std::move(storage))
 {}

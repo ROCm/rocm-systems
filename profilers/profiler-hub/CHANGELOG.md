@@ -29,6 +29,13 @@ downstream consumer of the library.
 
 ### Changed
 
+- The current writer is renamed out of the way of the versioned write API:
+  `profiler_hub::writer_t` is now `profiler_hub::writer_old_t`, the
+  `profiler_hub::writer_types` namespace is now `profiler_hub::writer_types_old`,
+  and the headers are now `<profiler-hub/cpp/writer_old.hpp>` and
+  `<profiler-hub/cpp/writer_types_old.hpp>`. Behavior is unchanged. The deprecated
+  `<profiler-hub/writer.hpp>` and `<profiler-hub/writer_types.hpp>` forwarders now
+  include the renamed headers.
 - CMake configure now prints the profiler-hub version and the RocPD schema version. The project version moved to a `VERSION` file.
 - Public C++ headers moved from `<prefix>/include/profiler-hub/*.hpp` to
   `<prefix>/include/profiler-hub/cpp/*.hpp` (e.g.

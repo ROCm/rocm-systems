@@ -3,7 +3,7 @@
 
 #include "insert_validator.hpp"
 
-#include "profiler-hub/cpp/writer_types.hpp"
+#include "profiler-hub/cpp/writer_types_old.hpp"
 
 #include "common/string_conversions.hpp"
 #include "entity_registry.hpp"
@@ -95,14 +95,14 @@ insert_validator::insert_validator(std::shared_ptr<entity_registry> registry)
 {}
 
 insert_validator&
-insert_validator::require_node(const std::optional<writer_types::node_id_t>& node_id)
+insert_validator::require_node(const std::optional<writer_types_old::node_id_t>& node_id)
 {
     validate_required(m_registry->node_info(), node_id, "Node", "node_id");
     return *this;
 }
 
 insert_validator&
-insert_validator::require_node(writer_types::node_id_t node_id)
+insert_validator::require_node(writer_types_old::node_id_t node_id)
 {
     validate_direct(m_registry->node_info(), node_id, "Node", "node_id");
     return *this;
@@ -110,14 +110,14 @@ insert_validator::require_node(writer_types::node_id_t node_id)
 
 insert_validator&
 insert_validator::require_process(
-    const std::optional<writer_types::process_id_t>& process_id)
+    const std::optional<writer_types_old::process_id_t>& process_id)
 {
     validate_required(m_registry->process_info(), process_id, "Process", "pid");
     return *this;
 }
 
 insert_validator&
-insert_validator::require_process(writer_types::process_id_t process_id)
+insert_validator::require_process(writer_types_old::process_id_t process_id)
 {
     validate_direct(m_registry->process_info(), process_id, "Process", "pid");
     return *this;
@@ -125,7 +125,7 @@ insert_validator::require_process(writer_types::process_id_t process_id)
 
 insert_validator&
 insert_validator::require_thread(
-    const std::optional<writer_types::thread_id_t>& thread_id)
+    const std::optional<writer_types_old::thread_id_t>& thread_id)
 {
     validate_required(m_registry->thread_info(), thread_id, "Thread", "thread_id");
     return *this;
@@ -133,21 +133,22 @@ insert_validator::require_thread(
 
 insert_validator&
 insert_validator::require_agent(
-    const std::optional<writer_types::agent_unique_id_t>& agent_id)
+    const std::optional<writer_types_old::agent_unique_id_t>& agent_id)
 {
     validate_required(m_registry->agent_info(), agent_id, "Agent", "agent_id");
     return *this;
 }
 
 insert_validator&
-insert_validator::require_agent(const writer_types::agent_unique_id_t& agent_id)
+insert_validator::require_agent(const writer_types_old::agent_unique_id_t& agent_id)
 {
     validate_direct(m_registry->agent_info(), agent_id, "Agent", "agent_id");
     return *this;
 }
 
 insert_validator&
-insert_validator::require_queue(const std::optional<writer_types::queue_id_t>& queue_id)
+insert_validator::require_queue(
+    const std::optional<writer_types_old::queue_id_t>& queue_id)
 {
     validate_required(m_registry->queue_info(), queue_id, "Queue", "queue_id");
     return *this;
@@ -155,14 +156,15 @@ insert_validator::require_queue(const std::optional<writer_types::queue_id_t>& q
 
 insert_validator&
 insert_validator::require_stream(
-    const std::optional<writer_types::stream_id_t>& stream_id)
+    const std::optional<writer_types_old::stream_id_t>& stream_id)
 {
     validate_required(m_registry->stream_info(), stream_id, "Stream", "stream_id");
     return *this;
 }
 
 insert_validator&
-insert_validator::require_kernel_symbol(writer_types::kernel_symbol_id_t kernel_symbol_id)
+insert_validator::require_kernel_symbol(
+    writer_types_old::kernel_symbol_id_t kernel_symbol_id)
 {
     validate_direct(
         m_registry->kernel_symbol_info(), kernel_symbol_id, "Kernel symbol", "kernel_id");
@@ -170,7 +172,7 @@ insert_validator::require_kernel_symbol(writer_types::kernel_symbol_id_t kernel_
 }
 
 insert_validator&
-insert_validator::require_code_object(writer_types::code_object_id_t code_object_id)
+insert_validator::require_code_object(writer_types_old::code_object_id_t code_object_id)
 {
     validate_direct(
         m_registry->code_object_info(), code_object_id, "Code object", "code_obj_id");
@@ -178,7 +180,7 @@ insert_validator::require_code_object(writer_types::code_object_id_t code_object
 }
 
 insert_validator&
-insert_validator::require_pmc(const writer_types::pmc_info_unique_id_t& pmc_unique_id)
+insert_validator::require_pmc(const writer_types_old::pmc_info_unique_id_t& pmc_unique_id)
 {
     validate_direct(m_registry->pmc_info(), pmc_unique_id, "PMC Info", "pmc_id");
     return *this;
@@ -186,7 +188,7 @@ insert_validator::require_pmc(const writer_types::pmc_info_unique_id_t& pmc_uniq
 
 insert_validator&
 insert_validator::validate_optional_thread(
-    const std::optional<writer_types::thread_id_t>& thread_id)
+    const std::optional<writer_types_old::thread_id_t>& thread_id)
 {
     validate_optional(m_registry->thread_info(), thread_id, "Thread", "thread_id");
     return *this;
@@ -194,7 +196,7 @@ insert_validator::validate_optional_thread(
 
 insert_validator&
 insert_validator::validate_optional_process(
-    const std::optional<writer_types::process_id_t>& process_id)
+    const std::optional<writer_types_old::process_id_t>& process_id)
 {
     validate_optional(m_registry->process_info(), process_id, "Process", "pid");
     return *this;
@@ -202,8 +204,8 @@ insert_validator::validate_optional_process(
 
 insert_validator&
 insert_validator::validate_optional_agent(
-    const std::optional<writer_types::agent_unique_id_t>& agent_id,
-    std::string_view                                      agent_role)
+    const std::optional<writer_types_old::agent_unique_id_t>& agent_id,
+    std::string_view                                          agent_role)
 {
     validate_optional(m_registry->agent_info(), agent_id, agent_role, "agent_id");
     return *this;
@@ -211,7 +213,7 @@ insert_validator::validate_optional_agent(
 
 insert_validator&
 insert_validator::validate_optional_queue(
-    const std::optional<writer_types::queue_id_t>& queue_id)
+    const std::optional<writer_types_old::queue_id_t>& queue_id)
 {
     validate_optional(m_registry->queue_info(), queue_id, "Queue", "queue_id");
     return *this;
@@ -219,7 +221,7 @@ insert_validator::validate_optional_queue(
 
 insert_validator&
 insert_validator::validate_optional_stream(
-    const std::optional<writer_types::stream_id_t>& stream_id)
+    const std::optional<writer_types_old::stream_id_t>& stream_id)
 {
     validate_optional(m_registry->stream_info(), stream_id, "Stream", "stream_id");
     return *this;
@@ -227,21 +229,21 @@ insert_validator::validate_optional_stream(
 
 primary_key_t
 insert_validator::resolve_process_key(
-    const std::optional<writer_types::process_id_t>& process_id) const
+    const std::optional<writer_types_old::process_id_t>& process_id) const
 {
     return m_registry->process_info().get_primary_key_value_for_entity(
         require_value(process_id, "process_id"));
 }
 
 primary_key_t
-insert_validator::resolve_process_key(writer_types::process_id_t process_id) const
+insert_validator::resolve_process_key(writer_types_old::process_id_t process_id) const
 {
     return m_registry->process_info().get_primary_key_value_for_entity(process_id);
 }
 
 primary_key_t
 insert_validator::resolve_thread_key(
-    const std::optional<writer_types::thread_id_t>& thread_id) const
+    const std::optional<writer_types_old::thread_id_t>& thread_id) const
 {
     return m_registry->thread_info().get_primary_key_value_for_entity(
         require_value(thread_id, "thread_id"));
@@ -249,21 +251,22 @@ insert_validator::resolve_thread_key(
 
 primary_key_t
 insert_validator::resolve_agent_key(
-    const std::optional<writer_types::agent_unique_id_t>& agent_id) const
+    const std::optional<writer_types_old::agent_unique_id_t>& agent_id) const
 {
     return m_registry->agent_info().get_primary_key_value_for_entity(
         require_value(agent_id, "agent_id"));
 }
 
 primary_key_t
-insert_validator::resolve_agent_key(const writer_types::agent_unique_id_t& agent_id) const
+insert_validator::resolve_agent_key(
+    const writer_types_old::agent_unique_id_t& agent_id) const
 {
     return m_registry->agent_info().get_primary_key_value_for_entity(agent_id);
 }
 
 primary_key_t
 insert_validator::resolve_queue_key(
-    const std::optional<writer_types::queue_id_t>& queue_id) const
+    const std::optional<writer_types_old::queue_id_t>& queue_id) const
 {
     return m_registry->queue_info().get_primary_key_value_for_entity(
         require_value(queue_id, "queue_id"));
@@ -271,7 +274,7 @@ insert_validator::resolve_queue_key(
 
 primary_key_t
 insert_validator::resolve_stream_key(
-    const std::optional<writer_types::stream_id_t>& stream_id) const
+    const std::optional<writer_types_old::stream_id_t>& stream_id) const
 {
     return m_registry->stream_info().get_primary_key_value_for_entity(
         require_value(stream_id, "stream_id"));
@@ -279,42 +282,42 @@ insert_validator::resolve_stream_key(
 
 primary_key_t
 insert_validator::resolve_pmc_key(
-    const writer_types::pmc_info_unique_id_t& pmc_unique_id) const
+    const writer_types_old::pmc_info_unique_id_t& pmc_unique_id) const
 {
     return m_registry->pmc_info().get_primary_key_value_for_entity(pmc_unique_id);
 }
 
 std::optional<primary_key_t>
 insert_validator::resolve_optional_process_key(
-    const std::optional<writer_types::process_id_t>& process_id) const
+    const std::optional<writer_types_old::process_id_t>& process_id) const
 {
     return resolve_optional_key(m_registry->process_info(), process_id);
 }
 
 std::optional<primary_key_t>
 insert_validator::resolve_optional_thread_key(
-    const std::optional<writer_types::thread_id_t>& thread_id) const
+    const std::optional<writer_types_old::thread_id_t>& thread_id) const
 {
     return resolve_optional_key(m_registry->thread_info(), thread_id);
 }
 
 std::optional<primary_key_t>
 insert_validator::resolve_optional_agent_key(
-    const std::optional<writer_types::agent_unique_id_t>& agent_id) const
+    const std::optional<writer_types_old::agent_unique_id_t>& agent_id) const
 {
     return resolve_optional_key(m_registry->agent_info(), agent_id);
 }
 
 std::optional<primary_key_t>
 insert_validator::resolve_optional_queue_key(
-    const std::optional<writer_types::queue_id_t>& queue_id) const
+    const std::optional<writer_types_old::queue_id_t>& queue_id) const
 {
     return resolve_optional_key(m_registry->queue_info(), queue_id);
 }
 
 std::optional<primary_key_t>
 insert_validator::resolve_optional_stream_key(
-    const std::optional<writer_types::stream_id_t>& stream_id) const
+    const std::optional<writer_types_old::stream_id_t>& stream_id) const
 {
     return resolve_optional_key(m_registry->stream_info(), stream_id);
 }

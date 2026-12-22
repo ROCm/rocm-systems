@@ -10,7 +10,7 @@
 
 namespace profiler_hub
 {
-struct writer_t;
+struct writer_old_t;
 struct reader_t;
 
 class storage_t
@@ -74,7 +74,7 @@ public:
     [[nodiscard]] profiler_hub::version_t get_trace_schema_version() const;
 
 private:
-    friend struct writer_t;
+    friend struct writer_old_t;
     friend struct reader_t;
 
     struct impl;

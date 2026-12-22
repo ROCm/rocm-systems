@@ -3,13 +3,13 @@
 
 #pragma once
 
-#include "writers/memory_alloc_writer.hpp"
-#include "writers/schema_v3/common_insert_operations.hpp"
-#include "writers/writer_context.hpp"
+#include "writers_old/memory_alloc_writer.hpp"
+#include "writers_old/schema_v3/common_insert_operations.hpp"
+#include "writers_old/writer_context.hpp"
 
 #include "data_storage/schema_v3/insert_statements.hpp"
 #include "data_storage/schema_version.hpp"
-#include "profiler-hub/cpp/writer_types.hpp"
+#include "profiler-hub/cpp/writer_types_old.hpp"
 
 #include <fmt/format.h>
 
@@ -39,8 +39,8 @@ public:
     , m_common_ops(std::move(common_ops))
     {}
 
-    void insert_impl(const writer_types::memory_alloc_data_t& data,
-                     const writer_types::trace_environment_t& trace_env)
+    void insert_impl(const writer_types_old::memory_alloc_data_t& data,
+                     const writer_types_old::trace_environment_t& trace_env)
     {
         auto transaction_block = m_ctx->backend->begin_transaction();
 

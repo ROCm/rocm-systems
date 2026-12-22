@@ -3,12 +3,12 @@
 
 #pragma once
 
-#include "writers/interfaces/region_writer_interface.hpp"
+#include "writers_old/interfaces/info_registration_writer_interface.hpp"
 
 namespace profiler_hub
 {
 
 template <typename SchemaTag>
-class region_writer;
+class info_registration_writer;
 
 }  // namespace profiler_hub
