@@ -127,6 +127,8 @@ class ProfilingSignal : public amd::ReferenceCountedObject {
     uint64_t start_ = 0;   //!< Cached start timestamp from HSA
     uint64_t end_ = 0;     //!< Cached end timestamp from HSA
     bool valid_ = false;   //!< True if timing data has been cached
+    uint64_t start_tick_ = 0;  //!< Raw GPU start tick kept for an event's refresh, 0 if none
+    uint64_t end_tick_ = 0;    //!< Raw GPU end tick kept for an event's refresh, 0 if none
   };
   CachedTiming cached_timing_;
 
@@ -156,6 +158,8 @@ class ProfilingSignal : public amd::ReferenceCountedObject {
     cached_timing_.start_ = 0;
     cached_timing_.end_ = 0;
     cached_timing_.valid_ = false;
+    cached_timing_.start_tick_ = 0;
+    cached_timing_.end_tick_ = 0;
     dispatch_slot_ = kNoDispatchSlot;
   }
 
