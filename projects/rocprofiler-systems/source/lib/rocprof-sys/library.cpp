@@ -1076,7 +1076,9 @@ rocprofsys_init_hidden(const char* _mode, bool _is_binary_rewrite, const char* _
                 LOG_DEBUG("Skipping rocprofsys_pop_trace: no program name was provided");
                 return;
             }
-            auto _name = _argv0_c ? std::string{ _argv0_c } : config::get_exe_name();
+            // rocprofsys_postinit pushes the region with the file name only
+            auto _name = path::filename(_argv0_c ? std::string{ _argv0_c }
+                                                 : config::get_exe_name());
             // if main hasn't been popped yet, pop it
             LOG_DEBUG("Running rocprofsys_pop_trace({})...", _name);
             rocprofsys_pop_trace_hidden(_name.c_str());

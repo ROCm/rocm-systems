@@ -3357,9 +3357,11 @@ TEST(ExecutionPluginTest, BatchedMfmaBroadcastReadObservationMatchesHardware) {
       for (uint64_t exec : {~uint64_t{0}, uint64_t{1}, uint64_t{0}}) {
         SCOPED_TRACE(std::format("integer={} exec={:#x}", integer, exec));
         wf->set_exec(exec);
-        for (uint32_t lane = 0; lane < 64; ++lane)
-          for (uint32_t reg = 0; reg < 4; ++reg)
+        for (uint32_t lane = 0; lane < 64; ++lane) {
+          for (uint32_t reg = 0; reg < 4; ++reg) {
             wf->debug_write_vgpr(32 + reg, lane, 0xdeadbeef);
+          }
+        }
         std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
         ASSERT_NE(inst, nullptr);
         plugin->events.clear();

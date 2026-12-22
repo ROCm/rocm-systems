@@ -82,8 +82,9 @@ public:
     const auto it = std::ranges::find(local_entries_, timer, &EventQueueEntry::event);
     assert(it != local_entries_.end() && timer->type() == EventType::TIMER_CALLBACK);
     assert(timestamp <= it->timestamp);
-    if (timestamp == it->timestamp)
+    if (timestamp == it->timestamp) {
       return;
+    }
     it->timestamp = timestamp;
     it->sequence = next_sequence_++;
     // Only the path toward the root can violate heap order after a decrease.

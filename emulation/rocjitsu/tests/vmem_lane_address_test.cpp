@@ -207,8 +207,9 @@ struct Machine {
     wf = cu->dispatch_wf(0, 0, 104, 16, wave_size);
   }
   ~Machine() {
-    if (wf)
+    if (wf) {
       wf->halt();
+    }
   }
 
   uint32_t vgpr(uint32_t reg, uint32_t lane) const {
@@ -226,9 +227,11 @@ struct Machine {
     set_sgpr(reg + 1, static_cast<uint32_t>(value >> 32));
   }
   void randomize_vgprs(std::mt19937_64 &rng) {
-    for (uint32_t reg = 0; reg < 4; ++reg)
-      for (uint32_t lane = 0; lane < wf->wf_size(); ++lane)
+    for (uint32_t reg = 0; reg < 4; ++reg) {
+      for (uint32_t lane = 0; lane < wf->wf_size(); ++lane) {
         set_vgpr(reg, lane, random_u32(rng));
+      }
+    }
   }
   /// Wave32 EXEC keeps bits past the wave; the address loops must ignore them.
   void set_exec(std::mt19937_64 &rng) {
@@ -244,8 +247,9 @@ void expect_same(const amdgpu::VectorMemState &want, const amdgpu::VectorMemStat
   ASSERT_EQ(want.lane_mask, got.lane_mask);
   ASSERT_EQ(want.per_lane_addr, got.per_lane_addr);
   ASSERT_EQ(want.element_lane_masks.size(), got.element_lane_masks.size());
-  for (size_t elem = 0; elem < want.element_lane_masks.size(); ++elem)
+  for (size_t elem = 0; elem < want.element_lane_masks.size(); ++elem) {
     ASSERT_EQ(want.element_lane_masks[elem], got.element_lane_masks[elem]) << "element " << elem;
+  }
   ASSERT_EQ(want.scratch_swizzle, got.scratch_swizzle);
   ASSERT_EQ(want.requires_scratch_backing, got.requires_scratch_backing);
   ASSERT_EQ(want.scratch_addr_stride, got.scratch_addr_stride);
@@ -279,9 +283,11 @@ TEST(VmemLaneAddressTest, Cdna4FlatAndGlobalMatchPerLaneLoop) {
     wf.set_apertures(0, 0, uint64_t{private_hi} << 32, (uint64_t{private_hi} << 32) | 0xFFFF'FFFF,
                      false);
     wf.set_scratch_base(random_u64(rng) & ~uint64_t{3});
-    for (uint32_t lane = 0; lane < 64; ++lane)
-      if (rng() % 2)
+    for (uint32_t lane = 0; lane < 64; ++lane) {
+      if (rng() % 2) {
         m.set_vgpr(1, lane, random_high_word(rng, private_hi));
+      }
+    }
     const uint64_t saddr = random_u64(rng);
     m.set_sgpr64(20, saddr);
 
@@ -303,8 +309,9 @@ TEST(VmemLaneAddressTest, Cdna4FlatAndGlobalMatchPerLaneLoop) {
                                ? static_cast<int32_t>((inst.offset | inst.pad_12 << 12) << 19) >> 19
                                : inst.offset & 0xFFF;
     for (uint32_t lane = 0; lane < 64; ++lane) {
-      if (!(exec & (1ULL << lane)))
+      if (!(exec & (1ULL << lane))) {
         continue;
+      }
       const uint64_t pair = uint64_t{m.vgpr(1, lane)} << 32 | m.vgpr(0, lane);
       if (inst.seg == 2) {
         want.per_lane_addr[lane] =
@@ -338,9 +345,11 @@ TEST(VmemLaneAddressTest, Rdna4GlobalAndFlatMatchPerLaneLoop) {
                        false);
       wf.set_scratch_base(random_u64(rng));
       wf.set_scratch_lane_size(static_cast<uint32_t>(rng() % 0x10000));
-      for (uint32_t lane = 0; lane < wave; ++lane)
-        if (rng() % 2)
+      for (uint32_t lane = 0; lane < wave; ++lane) {
+        if (rng() % 2) {
           m.set_vgpr(1, lane, random_high_word(rng, private_hi));
+        }
+      }
       const uint64_t saddr = random_u64(rng);
       m.set_sgpr64(20, saddr);
       const bool flat = rng() % 2;
@@ -368,8 +377,9 @@ TEST(VmemLaneAddressTest, Rdna4GlobalAndFlatMatchPerLaneLoop) {
       const int32_t offset = static_cast<int32_t>(ioffset << 8) >> 8;
       const bool has_saddr = saddr_sel != 0x7C && saddr_sel != 0x7F;
       for (uint32_t lane = 0; lane < wave; ++lane) {
-        if (!(exec & (1ULL << lane)))
+        if (!(exec & (1ULL << lane))) {
           continue;
+        }
         const uint64_t vaddr =
             has_saddr ? m.vgpr(0, lane) : uint64_t{m.vgpr(1, lane)} << 32 | m.vgpr(0, lane);
         const uint64_t pointer = (has_saddr ? saddr : 0) + vaddr;
@@ -411,8 +421,9 @@ TEST(VmemLaneAddressTest, Cdna5GlobalAndFlatMatchPerLaneLoop) {
     // FLAT lanes encoded as private addresses: base + offset with a lane number
     // in the lane bits. GLOBAL must not use that encoding.
     for (uint32_t lane = 0; flat && lane < wave; ++lane) {
-      if (rng() % 2)
+      if (rng() % 2) {
         continue;
+      }
       const uint64_t encoded = (scratch_base + rng() % (uint64_t{1} << 33) - (1ull << 31)) |
                                (uint64_t{rng() % wave} << shift);
       m.set_vgpr(0, lane, static_cast<uint32_t>(encoded));
@@ -452,8 +463,9 @@ TEST(VmemLaneAddressTest, Cdna5GlobalAndFlatMatchPerLaneLoop) {
     const int64_t offset = cdna5::signed_ioffset(ioffset);
     const uint32_t scale = scale_offset ? 4 * num_elems : 1;
     for (uint32_t lane = 0; lane < wave; ++lane) {
-      if (!(exec & (1ULL << lane)))
+      if (!(exec & (1ULL << lane))) {
         continue;
+      }
       const uint64_t vaddr = has_saddr ? amdgpu::flat_vector_offset(m.vgpr(0, lane), true, scale)
                                        : uint64_t{m.vgpr(1, lane)} << 32 | m.vgpr(0, lane);
       uint64_t addr = (has_saddr ? saddr : 0) + vaddr + offset;

@@ -137,8 +137,9 @@ TEST_P(DsOffsetEncodedFields, RejectsInvalidInputsWithoutChangingSource) {
     EXPECT_FALSE(amdgpu::read_ds_offset0_field(unsupported, source));
     EXPECT_FALSE(amdgpu::replace_ds_offset0_field(unsupported, source, 8));
   }
-  for (uint32_t invalid : {256u, UINT32_MAX})
+  for (uint32_t invalid : {256u, UINT32_MAX}) {
     EXPECT_FALSE(amdgpu::replace_ds_offset0_field(target.id, source, invalid));
+  }
   EXPECT_EQ(source, pristine);
 }
 

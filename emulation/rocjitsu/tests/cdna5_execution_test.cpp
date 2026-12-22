@@ -5735,30 +5735,38 @@ TEST(Gfx1250ExecutionTest, TransposeFedWmmaIu8K64MatchesScalarMatrixProduct) {
     const bool signed_a = signs & 1;
     const bool signed_b = signs & 2;
     const auto a_element = [signed_a](uint32_t row, uint32_t reduction_index) {
-      if (row == 0)
+      if (row == 0) {
         return 1;
-      if (row == 1 && signed_a)
+      }
+      if (row == 1 && signed_a) {
         return -1;
-      if (row == 2 && !signed_a)
+      }
+      if (row == 2 && !signed_a) {
         return 128;
+      }
       return static_cast<int32_t>((5 * row + 7 * reduction_index + reduction_index / 8) % 17) -
              (signed_a ? 8 : -1);
     };
     const auto b_element = [signed_b](uint32_t reduction_index, uint32_t col) {
-      if (col == 0)
+      if (col == 0) {
         return 1;
-      if (col == 1 && signed_b)
+      }
+      if (col == 1 && signed_b) {
         return -1;
-      if (col == 2 && !signed_b)
+      }
+      if (col == 2 && !signed_b) {
         return 128;
+      }
       return static_cast<int32_t>((3 * reduction_index + 11 * col + reduction_index / 4) % 19) -
              (signed_b ? 9 : -1);
     };
     const auto accumulator_element = [signed_a, signed_b](uint32_t row, uint32_t col) {
-      if (row == 0 && col == 0)
+      if (row == 0 && col == 0) {
         return INT32_MAX - 4;
-      if ((row == 1 && col == 0 && signed_a) || (row == 0 && col == 1 && signed_b))
+      }
+      if ((row == 1 && col == 0 && signed_a) || (row == 0 && col == 1 && signed_b)) {
         return INT32_MIN + 4;
+      }
       return static_cast<int32_t>(17 * row + col) - 127;
     };
 
@@ -5814,10 +5822,12 @@ TEST(Gfx1250ExecutionTest, TransposeFedWmmaIu8K64MatchesScalarMatrixProduct) {
       for (uint32_t row = 0; row < 16; ++row) {
         for (uint32_t col = 0; col < 16; ++col) {
           int64_t sum = accumulator_element(row, col);
-          for (uint32_t reduction_index = 0; reduction_index < 64; ++reduction_index)
+          for (uint32_t reduction_index = 0; reduction_index < 64; ++reduction_index) {
             sum += a_element(row, reduction_index) * b_element(reduction_index, col);
-          if (clamp)
+          }
+          if (clamp) {
             sum = std::clamp<int64_t>(sum, INT32_MIN, INT32_MAX);
+          }
           const uint32_t reg = row % 8, lane = 16 * (row / 8) + col;
           EXPECT_EQ(cu.read_vgpr(base + 24 + reg, lane), static_cast<uint32_t>(sum))
               << "row=" << row << " col=" << col;
@@ -5864,10 +5874,12 @@ TEST(Gfx1250ExecutionTest, Fp4WmmaAccumulatorAbsAndNegAreIndependent) {
     for (uint32_t word = 0; word < 16; ++word) {
       for (uint32_t lane = 0; lane < 32; ++lane) {
         float value = accumulator(word, lane);
-        if (modifier & 1)
+        if (modifier & 1) {
           value = std::abs(value);
-        if (modifier & 2)
+        }
+        if (modifier & 2) {
           value = -value;
+        }
         EXPECT_EQ(cu.read_vgpr(base + 40 + word, lane), std::bit_cast<uint32_t>(128.0f + value))
             << "word=" << word << " lane=" << lane;
       }
@@ -6014,10 +6026,12 @@ TEST(Gfx1250ExecutionTest, SwmmacIu8K128SignsAndClamp) {
       const int64_t sum = accumulator + 64 * a * b;
       const uint32_t expected =
           static_cast<uint32_t>(clamp ? std::clamp<int64_t>(sum, INT32_MIN, INT32_MAX) : sum);
-      for (uint32_t reg = 0; reg < 8; ++reg)
-        for (uint32_t lane = 0; lane < 32; ++lane)
+      for (uint32_t reg = 0; reg < 8; ++reg) {
+        for (uint32_t lane = 0; lane < 32; ++lane) {
           EXPECT_EQ(cu.read_vgpr(base + 40 + reg, lane), expected)
               << "reg=" << reg << " lane=" << lane;
+        }
+      }
     }
   }
 }
