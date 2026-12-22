@@ -8,6 +8,7 @@
 #include "common/environment.hpp"
 #include "common/string_utility.hpp"
 #include "component_categories.hpp"
+#include "cpu_hw_counter_rows.hpp"
 #include "defines.hpp"
 #include "enumerated_list.hpp"
 #include "generate_config.hpp"
@@ -18,11 +19,16 @@
 
 #include "hw_counter_query.hpp"
 
+#include "backends/papi/types.hpp"
+#include "backends/papi/wrapper.hpp"
 #include "core/amd_smi.hpp"
 #include "core/config.hpp"
 #include "core/gpu.hpp"
 #include "core/state.hpp"
+#include "services/cpu_hw_counter/papi_service.hpp"
+#include "services/cpu_hw_counter/probe_interface.hpp"
 
+#include <timemory/backends/hardware_counters.hpp>
 #include <timemory/components.hpp>
 #include <timemory/components/definition.hpp>
 #include <timemory/components/placeholder.hpp>
@@ -146,6 +152,7 @@ main(int argc, char** argv)
             }
         }
     }
+    _category_options.emplace("hw_counters::CPU");
     _category_options.emplace("hw_counters::GPU");
 
     // Remove unused TIMEMORY third-party libraries
@@ -1354,6 +1361,51 @@ write_settings_info(std::ostream& os, format_options& fmt_opts,
 //
 //======================================================================================//
 
+namespace
+{
+void
+report(std::int32_t level, const std::string& message)
+{
+    verbprintf(level, "%s\n", message.c_str());
+}
+
+// Without per-thread events there are no CPU counters to list, so the reasons are shown
+// without --verbose.
+void
+report_unavailable_components(
+    const rocprofsys::services::cpu_hw_counter::probe_interface& probe,
+    const std::vector<rocprofsys::backends::papi::event_info>&   events)
+{
+    const bool has_thread_events = std::ranges::any_of(events, [](const auto& event) {
+        return event.scope == rocprofsys::backends::papi::event_scope::thread;
+    });
+    const int  level             = has_thread_events ? 1 : 0;
+    for(const auto& component : probe.unavailable_components())
+    {
+        report(level, fmt::format("PAPI component '{}' is not available: {}",
+                                  component.name, component.reason));
+    }
+}
+
+std::vector<tim::hardware_counters::info>
+query_cpu_hw_counters()
+{
+    try
+    {
+        const rocprofsys::services::cpu_hw_counter::papi_service<
+            rocprofsys::backends::papi::wrapper>
+                   service;
+        const auto events = service.probe();
+        report_unavailable_components(service, events);
+        return rocprofsys::avail::make_cpu_hw_counter_rows(events);
+    } catch(const std::runtime_error& error)
+    {
+        report(0, fmt::format("Retrieving the CPU HW counters failed: {}", error.what()));
+        return {};
+    }
+}
+}  // namespace
+
 template <size_t N>
 void
 write_hw_counter_info(std::ostream& os, format_options& fmt_opts,
@@ -1367,6 +1419,7 @@ write_hw_counter_info(std::ostream& os, format_options& fmt_opts,
     using width_bool       = array_t<bool, N>;
     using hwcounter_info_t = std::vector<tim::hardware_counters::info>;
 
+    auto papi_events = query_cpu_hw_counters();
     auto _rocm_events =
         (gpu_count > 0) ? rocprofsys::avail::query_gpu_hw_counters() : hwcounter_info_t{};
 
@@ -1374,6 +1427,7 @@ write_hw_counter_info(std::ostream& os, format_options& fmt_opts,
     auto const _sorter = [](const auto& lhs, const auto& rhs) {
         return (lhs.symbol() < rhs.symbol());
     };
+    std::sort(papi_events.begin(), papi_events.end(), _sorter);
     std::sort(_rocm_events.begin(), _rocm_events.end(), _sorter);
 
     auto const _process_counters = [](auto& _events_v, std::int32_t _offset_v) {
@@ -1385,10 +1439,12 @@ write_hw_counter_info(std::ostream& os, format_options& fmt_opts,
     };
 
     std::int32_t _offset = 0;
+    _offset += _process_counters(papi_events, _offset);
     _offset += _process_counters(_rocm_events, _offset);
 
     auto fields =
-        std::vector<std::pair<std::string, hwcounter_info_t>>{ { "GPU", _rocm_events } };
+        std::vector<std::pair<std::string, hwcounter_info_t>>{ { "CPU", papi_events },
+                                                               { "GPU", _rocm_events } };
     array_t<string_t, N> _labels = { "HARDWARE COUNTER", "DEVICE", "AVAILABLE", "SUMMARY",
                                      "DESCRIPTION" };
     array_t<bool, N>     _center = { false, true, true, false, false };

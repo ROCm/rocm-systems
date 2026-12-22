@@ -17,6 +17,8 @@ target_sources(
         ${CMAKE_CURRENT_LIST_DIR}/common.cpp
         ${CMAKE_CURRENT_LIST_DIR}/common.hpp
         ${CMAKE_CURRENT_LIST_DIR}/component_categories.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/cpu_hw_counter_rows.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/cpu_hw_counter_rows.hpp
         ${CMAKE_CURRENT_LIST_DIR}/defines.hpp
         ${CMAKE_CURRENT_LIST_DIR}/enumerated_list.hpp
         ${CMAKE_CURRENT_LIST_DIR}/generate_config.cpp
@@ -36,6 +38,7 @@ target_link_libraries(
         rocprofiler-systems::rocprofiler-systems-compile-definitions
         rocprofiler-systems::rocprofiler-systems-interface-library
         rocprofiler-systems::rocprofiler-systems-core
+        rocprofiler-systems::rocprofiler-systems-cpu-hw-counter-service
         rocprofiler-systems::rocprofiler-systems-bin-common
         rocprofiler-systems::rocprofiler-systems-json
 )
@@ -50,3 +53,7 @@ set_target_properties(
 rocprofiler_systems_strip_target(rocprofiler-systems-avail)
 
 install(TARGETS rocprofiler-systems-avail DESTINATION ${CMAKE_INSTALL_BINDIR} OPTIONAL)
+
+if(ROCPROFSYS_BUILD_TESTING)
+    add_subdirectory(tests)
+endif()
