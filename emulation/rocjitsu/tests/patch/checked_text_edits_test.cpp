@@ -3417,19 +3417,18 @@ TEST(CheckedTextEdits, ReplaceWithInstRejectsIncongruentPtLoadAlignment) {
   std::vector<uint8_t> incongruent = make_mixed_width_kernel_elf();
   Elf64_Ehdr ehdr = {};
   std::memcpy(&ehdr, incongruent.data(), sizeof(ehdr));
-  bool perturbed = false;
-  for (uint16_t index = 0; index < ehdr.e_phnum; ++index) {
-    const size_t phdr_off = ehdr.e_phoff + static_cast<size_t>(index) * ehdr.e_phentsize;
-    Elf64_Phdr phdr = {};
-    std::memcpy(&phdr, incongruent.data() + phdr_off, sizeof(phdr));
-    if (phdr.p_type == PT_LOAD && phdr.p_align > 4) {
-      phdr.p_vaddr += 4;
-      std::memcpy(incongruent.data() + phdr_off, &phdr, sizeof(phdr));
-      perturbed = true;
-      break;
-    }
-  }
-  ASSERT_TRUE(perturbed);
+  const std::optional<std::vector<Elf64_Phdr>> segments =
+      read_elf_table<Elf64_Phdr>(incongruent, ehdr.e_phoff, ehdr.e_phnum, ehdr.e_phentsize);
+  ASSERT_TRUE(segments && !segments->empty());
+  const Elf64_Phdr &text = segments->front();
+  ASSERT_EQ(text.p_type, PT_LOAD);
+  ASSERT_EQ(text.p_align, 0x1000u);
+  ASSERT_EQ(text.p_offset % text.p_align, text.p_vaddr % text.p_align);
+  // Keep the .text mapping intact so the file-alias check cannot mask this failure.
+  constexpr uint64_t kAlignment = 0x2000;
+  ASSERT_NE(text.p_offset % kAlignment, text.p_vaddr % kAlignment);
+  test_support::write_value_for_test(incongruent, ehdr.e_phoff + offsetof(Elf64_Phdr, p_align),
+                                     kAlignment);
   const AmdGpuCodeObject bad_source(incongruent.data(), incongruent.size());
   ASSERT_TRUE(bad_source.is_valid());
 
