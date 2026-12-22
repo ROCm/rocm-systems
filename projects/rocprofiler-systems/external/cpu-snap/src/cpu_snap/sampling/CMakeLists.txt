@@ -8,7 +8,6 @@ endif()
 add_library(sampling STATIC
     dl_module_watcher.cpp
     streaming_pipeline.cpp
-    triggers/signal/backend.cpp
     unwind/dwarf_unwinder.cpp)
 add_library(cpu_snap::sampling ALIAS sampling)
 
@@ -16,17 +15,13 @@ target_include_directories(sampling PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 
-# rt: timer_create (signal backend) lives in librt on glibc < 2.34.
 target_link_libraries(sampling PUBLIC
     cpu_snap::core
-    LibDw::LibDw
-    rt)
+    LibDw::LibDw)
 
 target_compile_features(sampling PUBLIC cxx_std_20)
-# sampler.cpp / signal_backend.cpp bodies use glibc features
-# (pthread_setname_np, SIGEV_THREAD_ID + sigev._sigev_un._tid, sigaltstack,
-# ucontext gregs / REG_RIP) gated behind _GNU_SOURCE. PRIVATE because the
-# public headers no longer require the macro for their declarations.
+# dwarf_unwinder.cpp uses process_vm_readv, gated behind _GNU_SOURCE. PRIVATE
+# because the public headers do not need the macro for their declarations.
 target_compile_definitions(sampling PRIVATE _GNU_SOURCE)
 target_compile_options(sampling PRIVATE
     -Wall -Wextra -Wpedantic -fno-omit-frame-pointer)

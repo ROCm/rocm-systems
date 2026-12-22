@@ -7,6 +7,7 @@
 
 #include "services/callstack/sampler.hpp"
 #include "logger/debug.hpp"
+#include "services/callstack/signal_capture.hpp"
 
 #include <fmt/format.h>
 
@@ -24,13 +25,9 @@
 
 #include <sys/types.h>
 
-#include <csignal>
-
-#include <cpu_snap/core/frame_limits.hpp>
 #include <cpu_snap/core/types.hpp>
 #include <cpu_snap/sampling/clock_kind.hpp>
 #include <cpu_snap/sampling/streaming_pipeline.hpp>
-#include <cpu_snap/sampling/triggers/signal/backend.hpp>
 
 namespace rocprofsys::services::callstack
 {
@@ -41,16 +38,9 @@ namespace
 using ::cpu_snap::sampling::clock_kind;
 
 namespace internal = ::cpu_snap::sampling::internal;
-namespace triggers = ::cpu_snap::sampling::triggers;
 
-// Settings rocprof-sys never changes. They were the defaults of cpu-snap's
-// sampler::config, except the clock: rocprof-sys's timeline clock is boottime.
-constexpr clock_kind    k_clock            = clock_kind::boottime;
-constexpr std::uint32_t k_callchain_depth  = ::cpu_snap::core::k_default_callchain_depth;
-constexpr std::uint32_t k_signal_rt_offset = 4;  // delivery signal SIGRTMIN + 4
-constexpr std::uint32_t k_stack_snapshot_bytes = 8192;
-constexpr std::size_t   k_ring_capacity        = 256;
-constexpr std::uint64_t k_start_delay_ns       = 0;
+// rocprof-sys's timeline clock, for the timestamps of the stream's module records.
+constexpr clock_kind k_clock = clock_kind::boottime;
 
 void
 validate_config(const sampler::config& cfg)
@@ -61,27 +51,13 @@ validate_config(const sampler::config& cfg)
     }
 }
 
-[[nodiscard]] triggers::signal::backend::config
-make_signal_config(const sampler::config& cfg) noexcept
-{
-    return triggers::signal::backend::config{
-        .freq_hz              = cfg.sample_freq_hz,
-        .signal_no            = SIGRTMIN + static_cast<int>(k_signal_rt_offset),
-        .stack_snapshot_bytes = k_stack_snapshot_bytes,
-        .callchain_depth      = k_callchain_depth,
-        .ring_capacity        = k_ring_capacity,
-        .start_delay_ns       = k_start_delay_ns,
-        .clock                = k_clock,
-    };
-}
-
 }  // namespace
 
 sampler::sampler(config cfg)
 : m_cfg{ std::move(cfg) }
 {
     validate_config(m_cfg);
-    m_backend = std::make_unique<triggers::signal::backend>(make_signal_config(m_cfg));
+    m_backend = std::make_unique<signal_capture>(m_cfg.sample_freq_hz);
 }
 
 sampler::~sampler()

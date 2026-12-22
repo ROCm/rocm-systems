@@ -1,14 +1,14 @@
-// triggers/signal/backend.cpp
-//
-// Out-of-line bodies for cpu_snap::sampling::triggers::signal::backend,
-// including the async-signal-safety-critical signal handler. _GNU_SOURCE is
-// set PRIVATE on the sampling target, so REG_RIP / SIGEV_THREAD_ID /
-// sigev._sigev_un._tid / ucontext gregs are visible here.
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+// Out-of-line bodies of signal_capture, including the async-signal-safety-critical
+// signal handler. REG_RIP, SIGEV_THREAD_ID, sigev._sigev_un._tid and the ucontext
+// gregs need _GNU_SOURCE, which g++ and clang++ define for C++.
 //
 // =========================== ASYNC-SIGNAL-SAFETY ===========================
 // signal_handler() and everything it calls must use ONLY async-signal-safe
 // operations. The audited handler does exactly:
-//   * clock_gettime(<configured clock>)       -- AS-safe (vDSO/syscall)
+//   * clock_gettime(CLOCK_BOOTTIME)           -- AS-safe (vDSO/syscall)
 //   * syscall(SYS_gettid), once per delivery -- AS-safe
 //   * atomic loads on the published ring table + relaxed/acquire/release
 //     atomics on the per-thread ring                                  -- AS-safe
@@ -38,7 +38,7 @@
 // NOT try to set another thread's altstack from the worker (impossible:
 // sigaltstack only affects the calling thread).
 
-#include "cpu_snap/sampling/triggers/signal/backend.hpp"
+#include "services/callstack/signal_capture.hpp"
 
 #include <array>
 #include <atomic>
@@ -58,40 +58,56 @@
 
 #include <poll.h>
 #include <pthread.h>
-#include <signal.h>  // NOLINT(modernize-deprecated-headers): POSIX sigaction/SIGRTMIN/SIGEV_THREAD_ID
+#include <signal.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/ucontext.h>
 #include <sys/uio.h>
-#include <time.h>  // NOLINT(modernize-deprecated-headers): POSIX timer_create/timer_settime
+#include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
 
-#include "cpu_snap/sampling/streaming_pipeline.hpp"
-#include "cpu_snap/sampling/time.hpp"
-#include "cpu_snap/sampling/triggers/signal/ring_table.hpp"
-#include "cpu_snap/sampling/triggers/signal/snapshot.hpp"
-#include "cpu_snap/sampling/unwind/perf_regs.hpp"
+#include <cpu_snap/core/frame_limits.hpp>
+#include <cpu_snap/sampling/streaming_pipeline.hpp>
+#include <cpu_snap/sampling/triggers/signal/ring_table.hpp>
+#include <cpu_snap/sampling/triggers/signal/snapshot.hpp>
+#include <cpu_snap/sampling/unwind/perf_regs.hpp>
 
-namespace cpu_snap::sampling::triggers::signal
+namespace rocprofsys::services::callstack
 {
 
 namespace
 {
+
+using ::cpu_snap::sampling::triggers::signal::ring_table;
+using ::cpu_snap::sampling::triggers::signal::snapshot;
+using ::cpu_snap::sampling::triggers::signal::snapshot_ring;
+
+namespace internal = ::cpu_snap::sampling::internal;
+namespace unwind   = ::cpu_snap::sampling::unwind;
+
+constexpr int           k_signal_rt_offset = 4;  // capture signal SIGRTMIN + 4
+constexpr std::uint32_t k_callchain_depth  = ::cpu_snap::core::k_default_callchain_depth;
+constexpr std::uint32_t k_stack_snapshot_bytes = 8192;
+constexpr std::size_t   k_ring_capacity        = 256;
+// The timeline clock of rocprof-sys, so that the samples line up with the trace.
+constexpr clockid_t k_sample_clock = CLOCK_BOOTTIME;
+
+// SIGRTMIN is a function call: glibc keeps the first realtime signals for itself.
+int
+capture_signal() noexcept
+{
+    return SIGRTMIN + k_signal_rt_offset;
+}
 
 constexpr std::uint64_t k_ns_per_sec = 1'000'000'000ULL;
 
 // File-scope handler state. Constant-initialized (static storage), so the table
 // is usable before any constructor runs.
 // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
-ring_table                 g_ring_table;
-std::atomic<int>           g_wake_fd{ -1 };
-std::atomic<std::uint32_t> g_stack_bytes{ 0 };
-// Clock the handler stamps snapshots with; written under the g_backend_active
-// guard, read lock-free (and async-signal-safely) in the handler.
-std::atomic<clockid_t>     g_sample_clock{ CLOCK_MONOTONIC };
-static_assert(std::atomic<clockid_t>::is_always_lock_free);
+ring_table       g_ring_table;
+std::atomic<int> g_wake_fd{ -1 };
 // The handler reads the ring's alternate-stack pointer.
 static_assert(std::atomic<void*>::is_always_lock_free);
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
@@ -105,16 +121,15 @@ static_assert(std::atomic<void*>::is_always_lock_free);
 // Per-thread state is reached through g_ring_table instead: the tid comes from
 // gettid() and the alternate stack is stored in the thread's ring. The ring
 // itself is looked up on every delivery, never cached: a thread can outlive the
-// backend that sampled it, and a cached ring* would dangle.
+// signal_capture that sampled it, and a cached ring* would dangle.
 
 // glibc greg indices in the PERF_REG_X86_* output-slot order every
 // regs_and_stack unwinder (dwarf_unwinder) consumes
 // (output slot i <- gregs[k_greg_order[i]]). RSP lands at output slot 7, RIP
 // at slot 8.
 constexpr std::array<int, unwind::k_perf_dwarf_n_regs_x86_64> k_greg_order = {
-    REG_RAX, REG_RBX, REG_RCX, REG_RDX, REG_RSI, REG_RDI, REG_RBP, REG_RSP,
-    REG_RIP, REG_EFL, REG_R8,  REG_R9,  REG_R10, REG_R11, REG_R12, REG_R13,
-    REG_R14, REG_R15,
+    REG_RAX, REG_RBX, REG_RCX, REG_RDX, REG_RSI, REG_RDI, REG_RBP, REG_RSP, REG_RIP,
+    REG_EFL, REG_R8,  REG_R9,  REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15,
 };
 
 // Output-slot index of RSP within the packed reg array (k_greg_order).
@@ -122,8 +137,9 @@ constexpr std::size_t k_rsp_slot = 7;
 
 // Pack glibc ucontext gregs into the output-slot order above. Plain memory
 // reads of a fixed table -- async-signal-safe.
-void pack_regs(const ucontext_t* uc,
-               std::array<std::uint64_t, unwind::k_perf_dwarf_n_regs_x86_64>& out) noexcept
+void
+pack_regs(const ucontext_t*                                              uc,
+          std::array<std::uint64_t, unwind::k_perf_dwarf_n_regs_x86_64>& out) noexcept
 {
     const auto& gregs = uc->uc_mcontext.gregs;
     for(std::size_t i = 0; i < k_greg_order.size(); ++i)
@@ -142,7 +158,8 @@ constexpr std::size_t k_altstack_bytes = std::size_t{ 64 } * 1024;
 // delivery) is left alone. The buffer is mmap()'d (AS-safe) once per ring, i.e.
 // per attach, and reused if the thread's stack is ever disabled; the worker
 // reclaims it after the thread has exited (see adopt_altstack / reap_altstacks).
-void install_altstack_if_missing(ucontext_t* uc, snapshot_ring& ring) noexcept
+void
+install_altstack_if_missing(ucontext_t* uc, snapshot_ring& ring) noexcept
 {
     if((uc->uc_stack.ss_flags & SS_DISABLE) == 0)
     {
@@ -174,7 +191,9 @@ void install_altstack_if_missing(ucontext_t* uc, snapshot_ring& ring) noexcept
 class errno_guard
 {
 public:
-    errno_guard() noexcept : m_saved{ errno } {}
+    errno_guard() noexcept
+    : m_saved{ errno }
+    {}
     ~errno_guard() { errno = m_saved; }
 
     errno_guard(const errno_guard&)            = delete;
@@ -186,7 +205,8 @@ private:
 
 // Fills one ring slot from the interrupted context. Runs inside signal_handler
 // with the ring's table slot entered; see the audit at the top of this file.
-void capture_sample(snapshot_ring* ring, pid_t tid, void* ucontext) noexcept
+void
+capture_sample(snapshot_ring* ring, pid_t tid, void* ucontext) noexcept
 {
     install_altstack_if_missing(static_cast<ucontext_t*>(ucontext), *ring);
 
@@ -198,7 +218,7 @@ void capture_sample(snapshot_ring* ring, pid_t tid, void* ucontext) noexcept
     }
 
     timespec ts{};
-    (void) ::clock_gettime(g_sample_clock.load(std::memory_order_relaxed), &ts);
+    (void) ::clock_gettime(k_sample_clock, &ts);
     slot->ts_ns = static_cast<std::uint64_t>(ts.tv_sec) * k_ns_per_sec +
                   static_cast<std::uint64_t>(ts.tv_nsec);
     slot->tid = tid;
@@ -208,13 +228,8 @@ void capture_sample(snapshot_ring* ring, pid_t tid, void* ucontext) noexcept
     const std::uint64_t rsp = slot->regs[k_rsp_slot];
     slot->stack_base_addr   = rsp;
 
-    // Bounded copy of the user stack starting at the interrupted RSP. Clamp to
-    // the slot capacity; the slot buffer is preallocated, never grown here.
-    std::uint32_t want = g_stack_bytes.load(std::memory_order_acquire);
-    if(want > ring->stack_capacity())
-    {
-        want = ring->stack_capacity();
-    }
+    // Bounded copy of the user stack starting at the interrupted RSP, into the
+    // preallocated slot buffer.
     // Copy via process_vm_readv rather than a raw memcpy: near the top of the
     // thread's stack the fixed-size slab can extend past the stack mapping, and
     // a memcpy would SIGSEGV inside the handler. process_vm_readv is a plain
@@ -222,14 +237,13 @@ void capture_sample(snapshot_ring* ring, pid_t tid, void* ucontext) noexcept
     // faulting, so we record exactly the bytes that were actually readable.
     iovec local{};
     local.iov_base = slot->stack.get();
-    local.iov_len  = want;
+    local.iov_len  = k_stack_snapshot_bytes;
     iovec remote{};
     // NOLINTNEXTLINE(performance-no-int-to-ptr): rsp is a sampled VA by nature
-    remote.iov_base = reinterpret_cast<void*>(rsp);
-    remote.iov_len  = want;
-    const ssize_t got =
-        ::process_vm_readv(slot->tid, &local, 1, &remote, 1, 0);
-    slot->stack_size = (got > 0) ? static_cast<std::uint32_t>(got) : 0;
+    remote.iov_base   = reinterpret_cast<void*>(rsp);
+    remote.iov_len    = k_stack_snapshot_bytes;
+    const ssize_t got = ::process_vm_readv(slot->tid, &local, 1, &remote, 1, 0);
+    slot->stack_size  = (got > 0) ? static_cast<std::uint32_t>(got) : 0;
 
     const std::size_t depth = ring->commit();
 
@@ -253,7 +267,8 @@ void capture_sample(snapshot_ring* ring, pid_t tid, void* ucontext) noexcept
 // =========================== THE SIGNAL HANDLER ===========================
 // SA_SIGINFO | SA_RESTART | SA_ONSTACK. See the async-signal-safety audit at
 // the top of this file. NOLINT: this function is the documented AS-safe path.
-void signal_handler(int /*signo*/, siginfo_t* /*info*/, void* ucontext) noexcept
+void
+signal_handler(int /*signo*/, siginfo_t* /*info*/, void* ucontext) noexcept
 {
     const errno_guard preserve_errno;
     const auto        tid = static_cast<pid_t>(::syscall(SYS_gettid));
@@ -276,7 +291,8 @@ void signal_handler(int /*signo*/, siginfo_t* /*info*/, void* ucontext) noexcept
 struct sigaction g_prev_action
 {};
 
-struct sigaction make_capture_action() noexcept
+struct sigaction
+make_capture_action() noexcept
 {
     struct sigaction sa
     {};
@@ -286,12 +302,14 @@ struct sigaction make_capture_action() noexcept
     return sa;
 }
 
-bool is_capture_action(const struct sigaction& sa) noexcept
+bool
+is_capture_action(const struct sigaction& sa) noexcept
 {
     return (sa.sa_flags & SA_SIGINFO) != 0 && sa.sa_sigaction == &signal_handler;
 }
 
-bool is_default_action(const struct sigaction& sa) noexcept
+bool
+is_default_action(const struct sigaction& sa) noexcept
 {
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-cstyle-cast): SIG_DFL is a libc macro
     return (sa.sa_flags & SA_SIGINFO) == 0 && sa.sa_handler == SIG_DFL;
@@ -299,7 +317,8 @@ bool is_default_action(const struct sigaction& sa) noexcept
 
 // Install the capture handler for @p signal_no and remember the previous
 // disposition. Returns EBUSY if the host already owns the signal.
-int claim_signal(int signal_no) noexcept
+int
+claim_signal(int signal_no) noexcept
 {
     struct sigaction current
     {};
@@ -320,7 +339,8 @@ int claim_signal(int signal_no) noexcept
     return (::sigaction(signal_no, &capture, nullptr) != 0) ? errno : 0;
 }
 
-void release_signal(int signal_no) noexcept
+void
+release_signal(int signal_no) noexcept
 {
     (void) ::sigaction(signal_no, &g_prev_action, nullptr);
 }
@@ -344,12 +364,14 @@ void release_signal(int signal_no) noexcept
 // blocked or not). We then restore the capture handler. This runs only at
 // teardown, after every timer is deleted and the worker is joined, so no
 // expiration is in flight and no sample is lost by the brief ignore window.
-void flush_pending_signal(int signal_no) noexcept
+void
+flush_pending_signal(int signal_no) noexcept
 {
     struct sigaction ign
     {};
-    ign.sa_handler = SIG_IGN;  // NOLINT(cppcoreguidelines-pro-type-cstyle-cast): SIG_IGN is a libc macro
-    ign.sa_flags   = 0;
+    ign.sa_handler = SIG_IGN;  // NOLINT(cppcoreguidelines-pro-type-cstyle-cast): SIG_IGN
+                               // is a libc macro
+    ign.sa_flags = 0;
     ::sigemptyset(&ign.sa_mask);
     if(::sigaction(signal_no, &ign, nullptr) != 0)
     {
@@ -369,25 +391,18 @@ struct orphan_altstack
 };
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-non-const-global-variables)
-std::mutex                    g_orphan_mutex;
-std::vector<orphan_altstack>  g_orphan_altstacks;
+std::mutex                   g_orphan_mutex;
+std::vector<orphan_altstack> g_orphan_altstacks;
 // NOLINTEND(cppcoreguidelines-avoid-non-const-global-variables)
 
-// Kernel clock id of the CPU-time clock of thread @p tid in this process
-// (MAKE_THREAD_CPUCLOCK); any thread of the process may create a timer on it.
-clockid_t thread_cpu_clock(pid_t tid) noexcept
-{
-    constexpr std::uint32_t k_cpuclock_sched_perthread = 6;
-    return static_cast<clockid_t>((~static_cast<std::uint32_t>(tid) << 3) |
-                                  k_cpuclock_sched_perthread);
-}
-
-bool thread_has_exited(pid_t tid) noexcept
+bool
+thread_has_exited(pid_t tid) noexcept
 {
     return ::syscall(SYS_tgkill, ::getpid(), tid, 0) == -1 && errno == ESRCH;
 }
 
-void adopt_altstack(pid_t tid, void* base) noexcept
+void
+adopt_altstack(pid_t tid, void* base) noexcept
 {
     if(base == nullptr)
     {
@@ -400,11 +415,11 @@ void adopt_altstack(pid_t tid, void* base) noexcept
     }
     // NOLINTNEXTLINE(bugprone-empty-catch): out of memory only; the stack is left mapped
     catch(...)
-    {
-    }
+    {}
 }
 
-void reap_altstacks() noexcept
+void
+reap_altstacks() noexcept
 {
     const std::lock_guard lock{ g_orphan_mutex };
     std::erase_if(g_orphan_altstacks, [](const orphan_altstack& orphan) {
@@ -417,80 +432,77 @@ void reap_altstacks() noexcept
     });
 }
 
-// Bumped in every forked child. A backend built before the fork is stale in the
+// Bumped in every forked child. A signal_capture built before the fork is stale in the
 // child: its timers, rings and eventfd registration describe the parent.
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
 std::atomic<unsigned> g_fork_epoch{ 0 };
 
-// Single-active-backend guard: the process-wide handler routes into one
-// backend's rings at a time (via the global ring table). Concurrent backends
-// would alias the table.
+// Single-active guard: the process-wide handler routes into the rings of one
+// signal_capture at a time (via the global ring table). Concurrent ones would
+// alias the table.
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
-std::atomic<bool> g_backend_active{ false };
+std::atomic<bool> g_capture_active{ false };
 
 // Runs in the single-threaded forked child. POSIX timers are not inherited and
 // no handler can be in flight, so the child starts again from an empty registry.
-void reset_after_fork() noexcept
+void
+reset_after_fork() noexcept
 {
     g_ring_table.clear();
     g_wake_fd.store(-1, std::memory_order_relaxed);
-    g_sample_clock.store(CLOCK_MONOTONIC, std::memory_order_relaxed);
-    g_backend_active.store(false, std::memory_order_relaxed);
+    g_capture_active.store(false, std::memory_order_relaxed);
     g_fork_epoch.fetch_add(1, std::memory_order_relaxed);
 }
 
 // Registered at load time so it runs before the sampler's own atfork handler,
-// which calls close_all() on the (by then stale) backend.
+// which calls close_all() on the (by then stale) signal_capture.
 [[maybe_unused]] const int g_atfork_registered =
     ::pthread_atfork(nullptr, nullptr, &reset_after_fork);
 
 }  // namespace
 
-backend::backend(config cfg)
-: m_cfg{ cfg }
-, m_frame_buf(cfg.callchain_depth)
+signal_capture::signal_capture(std::uint32_t freq_hz)
+: m_freq_hz{ freq_hz }
+, m_frame_buf(k_callchain_depth)
 {
     bool expected = false;
-    if(!g_backend_active.compare_exchange_strong(expected, true,
+    if(!g_capture_active.compare_exchange_strong(expected, true,
                                                  std::memory_order_acq_rel))
     {
-        throw std::logic_error(
-            "backend: another signal backend is already active");
+        throw std::logic_error("signal_capture: another one is already active");
     }
 
     m_wake_fd = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     if(m_wake_fd < 0)
     {
         const int err = errno;
-        g_backend_active.store(false, std::memory_order_release);
-        throw std::system_error(err, std::generic_category(), "backend: eventfd");
+        g_capture_active.store(false, std::memory_order_release);
+        throw std::system_error(err, std::generic_category(), "signal_capture: eventfd");
     }
 
-    if(const int err = claim_signal(m_cfg.signal_no); err != 0)
+    if(const int err = claim_signal(capture_signal()); err != 0)
     {
         ::close(m_wake_fd);
         m_wake_fd = -1;
-        g_backend_active.store(false, std::memory_order_release);
+        g_capture_active.store(false, std::memory_order_release);
         throw std::system_error(
             err, std::generic_category(),
-            err == EBUSY ? "backend: the realtime signal already has a host handler"
-                         : "backend: sigaction");
+            err == EBUSY
+                ? "signal_capture: the realtime signal already has a host handler"
+                : "signal_capture: sigaction");
     }
 
     m_fork_epoch = g_fork_epoch.load(std::memory_order_relaxed);
-    g_stack_bytes.store(m_cfg.stack_snapshot_bytes, std::memory_order_release);
-    g_sample_clock.store(utils::clock_id_of(m_cfg.clock), std::memory_order_release);
     g_wake_fd.store(m_wake_fd, std::memory_order_release);
 }
 
-backend::~backend()
+signal_capture::~signal_capture()
 {
     close_all();
     if(!stale())
     {
-        release_signal(m_cfg.signal_no);
+        release_signal(capture_signal());
         g_wake_fd.store(-1, std::memory_order_release);
-        g_sample_clock.store(CLOCK_MONOTONIC, std::memory_order_release);
     }
     // A handler that never left a retired slot may still touch its ring and the
     // wake fd: leak both rather than risk a use-after-free or a write to a
@@ -507,40 +519,32 @@ backend::~backend()
     }
     if(!stale())
     {
-        g_backend_active.store(false, std::memory_order_release);
+        g_capture_active.store(false, std::memory_order_release);
     }
 }
 
-bool backend::stale() const noexcept
+bool
+signal_capture::stale() const noexcept
 {
     return m_fork_epoch != g_fork_epoch.load(std::memory_order_relaxed);
 }
 
-void backend::arm_timer(timer_t timer, bool first_arm) const noexcept
+void
+signal_capture::arm_timer(timer_t timer) const noexcept
 {
     const std::uint64_t period_ns =
-        (m_cfg.freq_hz > 0) ? (k_ns_per_sec / m_cfg.freq_hz) : k_ns_per_sec;
+        (m_freq_hz > 0) ? (k_ns_per_sec / m_freq_hz) : k_ns_per_sec;
 
     itimerspec its{};
-    // tv_nsec is POSIX `long`; NOLINT matches the codebase convention (see
-    // kernel_drain.hpp sysconf usage).
     its.it_interval.tv_sec  = static_cast<time_t>(period_ns / k_ns_per_sec);
-    its.it_interval.tv_nsec =
-        static_cast<long>(period_ns % k_ns_per_sec);  // NOLINT(google-runtime-int)
-
-    std::uint64_t first_ns = period_ns;
-    if(first_arm && m_cfg.start_delay_ns > 0)
-    {
-        first_ns = m_cfg.start_delay_ns;
-    }
-    its.it_value.tv_sec  = static_cast<time_t>(first_ns / k_ns_per_sec);
-    its.it_value.tv_nsec =
-        static_cast<long>(first_ns % k_ns_per_sec);  // NOLINT(google-runtime-int)
+    its.it_interval.tv_nsec = static_cast<long>(period_ns % k_ns_per_sec);
+    its.it_value            = its.it_interval;
 
     (void) ::timer_settime(timer, 0, &its, nullptr);
 }
 
-void backend::attach_tid(pid_t tid)
+void
+signal_capture::attach_tid(pid_t tid)
 {
     if(m_timers.contains(tid))
     {
@@ -551,39 +555,39 @@ void backend::attach_tid(pid_t tid)
 
     // Reserve the map node first: nothing that can throw may run after the ring
     // is published or the timer is armed, or the handler would outlive its ring.
-    const auto it = m_timers.try_emplace(tid).first;
+    const auto    it = m_timers.try_emplace(tid).first;
     thread_state& st = it->second;
     try
     {
         // Allocate the per-thread ring OFF the signal path, then publish it before
         // arming the timer so the first tick already has a ring to fill.
-        st.ring = std::make_unique<snapshot_ring>(
-            m_cfg.ring_capacity, m_cfg.stack_snapshot_bytes);
+        st.ring =
+            std::make_unique<snapshot_ring>(k_ring_capacity, k_stack_snapshot_bytes);
         snapshot_ring* ring_raw = st.ring.get();
         if(!g_ring_table.publish(tid, ring_raw))
         {
-            throw std::runtime_error("backend: tid table full");
+            throw std::runtime_error("signal_capture: tid table full");
         }
 
         sigevent sev{};
-        sev.sigev_notify           = SIGEV_THREAD_ID;
-        sev.sigev_signo            = m_cfg.signal_no;
-        sev._sigev_un._tid         = tid;  // deliver to this specific kernel tid
+        sev.sigev_notify   = SIGEV_THREAD_ID;
+        sev.sigev_signo    = capture_signal();
+        sev._sigev_un._tid = tid;  // deliver to this specific kernel tid
 
-        const clockid_t clock = m_cfg.cpu_time ? thread_cpu_clock(tid) : CLOCK_MONOTONIC;
-        if(::timer_create(clock, &sev, &st.timer) != 0)
+        if(::timer_create(CLOCK_MONOTONIC, &sev, &st.timer) != 0)
         {
             const int err = errno;
             (void) g_ring_table.retire(tid);
             // The thread ended before its timer was armed -- silent. The kernel rejects
-            // a SIGEV_THREAD_ID target or a CPU clock of a vanished thread with EINVAL;
-            // an EINVAL for a live thread (bad signal or clock) still throws.
+            // a SIGEV_THREAD_ID target that vanished with EINVAL; an EINVAL for a live
+            // thread (bad signal) still throws.
             if(err == ESRCH || (err == EINVAL && thread_has_exited(tid)))
             {
                 m_timers.erase(it);
                 return;
             }
-            throw std::system_error(err, std::generic_category(), "backend: timer_create");
+            throw std::system_error(err, std::generic_category(),
+                                    "signal_capture: timer_create");
         }
     } catch(...)
     {
@@ -593,14 +597,12 @@ void backend::attach_tid(pid_t tid)
 
     if(m_armed)
     {
-        arm_timer(st.timer, /*first_arm=*/true);
+        arm_timer(st.timer);
     }
-    // Publish the live count for tracked_tids() (read off-thread); the worker is
-    // the only mutator of m_timers, so reading size() here is race-free.
-    m_tracked_count.store(m_timers.size(), std::memory_order_relaxed);
 }
 
-void backend::detach_tid(pid_t tid) noexcept
+void
+signal_capture::detach_tid(pid_t tid) noexcept
 {
     auto it = m_timers.find(tid);
     if(it == m_timers.end())
@@ -610,11 +612,11 @@ void backend::detach_tid(pid_t tid) noexcept
     (void) ::timer_delete(it->second.timer);
     retire_ring(tid, std::move(it->second.ring));
     m_timers.erase(it);
-    m_tracked_count.store(m_timers.size(), std::memory_order_relaxed);
     reclaim_retired();
 }
 
-void backend::retire_ring(pid_t tid, std::unique_ptr<snapshot_ring> ring) noexcept
+void
+signal_capture::retire_ring(pid_t tid, std::unique_ptr<snapshot_ring> ring) noexcept
 {
     const std::size_t slot = g_ring_table.retire(tid);
     if(!ring)
@@ -625,14 +627,16 @@ void backend::retire_ring(pid_t tid, std::unique_ptr<snapshot_ring> ring) noexce
     {
         m_retired.emplace_back(std::move(ring), tid, slot);
     }
-    // NOLINTNEXTLINE(bugprone-empty-catch): out of memory only; leaking beats a use-after-free
+    // NOLINTNEXTLINE(bugprone-empty-catch): out of memory only; leaking beats a
+    // use-after-free
     catch(...)
     {
         (void) ring.release();
     }
 }
 
-void backend::reclaim_retired() noexcept
+void
+signal_capture::reclaim_retired() noexcept
 {
     std::erase_if(m_retired, [](retired_ring& retired) {
         if(retired.slot != ring_table::k_npos && !g_ring_table.idle(retired.slot))
@@ -645,15 +649,16 @@ void backend::reclaim_retired() noexcept
     reap_altstacks();
 }
 
-int backend::wait(int timeout_ms) noexcept
+int
+signal_capture::wait(int timeout_ms) noexcept
 {
     if(m_wake_fd < 0)
     {
         return 0;
     }
     pollfd pfd{};
-    pfd.fd     = m_wake_fd;
-    pfd.events = POLLIN;
+    pfd.fd          = m_wake_fd;
+    pfd.events      = POLLIN;
     const int ready = ::poll(&pfd, 1, timeout_ms);
     if(ready < 0)
     {
@@ -670,7 +675,8 @@ int backend::wait(int timeout_ms) noexcept
     return 1;
 }
 
-void backend::wake() noexcept
+void
+signal_capture::wake() noexcept
 {
     if(m_wake_fd < 0)
     {
@@ -682,8 +688,8 @@ void backend::wake() noexcept
     (void) wr;
 }
 
-void backend::drain_into(internal::streaming_pipeline& pipeline,
-                         unwind::unwinder&           unw)
+void
+signal_capture::drain_into(internal::streaming_pipeline& pipeline, unwind::unwinder& unw)
 {
     std::visit(
         [this, &pipeline](auto& concrete_unwinder) {
@@ -695,7 +701,7 @@ void backend::drain_into(internal::streaming_pipeline& pipeline,
                     continue;
                 }
                 for(const snapshot* snap = ring->pop(); snap != nullptr;
-                    snap = ring->pop())
+                    snap                 = ring->pop())
                 {
                     const std::uint64_t leaf = snap->regs[unwind::k_perf_slot_rip];
 
@@ -707,9 +713,10 @@ void backend::drain_into(internal::streaming_pipeline& pipeline,
                         .ready_frames = {},
                         .regs         = snap->regs.data(),
                         .stack_addr   = snap->stack_base_addr,
-                        .stack        = std::span<const std::byte>{
-                            reinterpret_cast<const std::byte*>(snap->stack.get()),
-                            snap->stack_size },
+                        .stack =
+                            std::span<const std::byte>{
+                                reinterpret_cast<const std::byte*>(snap->stack.get()),
+                                snap->stack_size },
                     };
                     const std::size_t n_frames = concrete_unwinder.unwind(
                         ms, std::span<std::uint64_t>{ m_frame_buf });
@@ -745,7 +752,8 @@ void backend::drain_into(internal::streaming_pipeline& pipeline,
         unw);
 }
 
-void backend::disable_all() noexcept
+void
+signal_capture::disable_all() noexcept
 {
     m_armed = false;
     const itimerspec disarm{};  // all-zero it_value disarms the timer
@@ -755,22 +763,23 @@ void backend::disable_all() noexcept
     }
 }
 
-void backend::enable_all() noexcept
+void
+signal_capture::enable_all() noexcept
 {
     m_armed = true;
     for(auto& [tid, st] : m_timers)
     {
-        arm_timer(st.timer, /*first_arm=*/false);
+        arm_timer(st.timer);
     }
 }
 
-void backend::close_all() noexcept
+void
+signal_capture::close_all() noexcept
 {
     if(stale())
     {
         m_timers.clear();
         m_retired.clear();
-        m_tracked_count.store(0, std::memory_order_relaxed);
         return;
     }
     g_wake_fd.store(-1, std::memory_order_release);
@@ -784,20 +793,19 @@ void backend::close_all() noexcept
         retire_ring(tid, std::move(st.ring));
     }
     m_timers.clear();
-    m_tracked_count.store(0, std::memory_order_relaxed);
 
     // Reclaim any expirations that were already queued (into a blocked target
     // thread's private pending set) before the timers were deleted; otherwise
     // they leak across lifecycles and exhaust RLIMIT_SIGPENDING. See
     // flush_pending_signal.
-    flush_pending_signal(m_cfg.signal_no);
+    flush_pending_signal(capture_signal());
 
     // Handlers already inside a retired slot finish within microseconds; wait
     // for them so the rings can be freed. A thread stopped mid-handler keeps its
     // ring parked until a later reclaim.
     constexpr auto k_quiesce_timeout = std::chrono::milliseconds{ 200 };
     constexpr auto k_quiesce_poll    = std::chrono::microseconds{ 100 };
-    const auto     deadline          = std::chrono::steady_clock::now() + k_quiesce_timeout;
+    const auto     deadline = std::chrono::steady_clock::now() + k_quiesce_timeout;
     reclaim_retired();
     while(!m_retired.empty() && std::chrono::steady_clock::now() < deadline)
     {
@@ -810,14 +818,4 @@ void backend::close_all() noexcept
     g_wake_fd.store(m_wake_fd, std::memory_order_release);
 }
 
-void backend::collect_tids(std::vector<pid_t>& out) const
-{
-    out.clear();
-    out.reserve(m_timers.size());
-    for(const auto& [tid, st] : m_timers)
-    {
-        out.push_back(tid);
-    }
-}
-
-}  // namespace cpu_snap::sampling::triggers::signal
+}  // namespace rocprofsys::services::callstack

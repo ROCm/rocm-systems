@@ -21,9 +21,6 @@
  * Header-only. C++20.
  */
 
-#include <cstddef>
-#include <vector>
-
 #include <sys/types.h>  // NOLINT(misc-include-cleaner): pid_t (include-cleaner mis-attributes)
 
 #include "cpu_snap/sampling/unwind/unwinder.hpp"
@@ -56,20 +53,6 @@ public:
     i_trigger& operator=(const i_trigger&) = delete;
     i_trigger(i_trigger&&)                 = delete;
     i_trigger& operator=(i_trigger&&)      = delete;
-
-    /**
-     * @brief Whether this trigger can hand an unwinder a @p kind snapshot.
-     *
-     * Part of the trigger/unwinder handshake: the sampler checks
-     * `can_provide(unwinder's required_capture())` once at construction, so
-     * an impossible (trigger, unwinder) pairing (e.g. the signal trigger with
-     * an unwinder that needs a kernel-walked callchain) is rejected
-     * immediately rather than discovered later at start().
-     *
-     * @param kind Capture kind an unwinder would require from this trigger.
-     * @return True if this trigger can supply that kind of snapshot.
-     */
-    [[nodiscard]] virtual bool can_provide(unwind::capture_kind kind) const noexcept = 0;
 
     /**
      * @brief Open per-tid capture state and arm sampling for @p tid.
@@ -125,23 +108,11 @@ public:
     virtual void close_all() noexcept = 0;
 
     /**
-     * @brief Number of currently-attached tids.
-     * @return Attached-tid count.
-     */
-    [[nodiscard]] virtual std::size_t tracked_tids() const noexcept = 0;
-
-    /**
      * @brief Whether @p tid is currently attached.
      * @param tid Linux thread id to query.
      * @return True if @p tid is attached.
      */
     [[nodiscard]] virtual bool is_tracked(pid_t tid) const noexcept = 0;
-
-    /**
-     * @brief Snapshot the currently-attached tids into @p out (clears it first).
-     * @param out Destination vector, overwritten with the live tid set.
-     */
-    virtual void collect_tids(std::vector<pid_t>& out) const = 0;
 };
 
 }  // namespace cpu_snap::sampling::triggers

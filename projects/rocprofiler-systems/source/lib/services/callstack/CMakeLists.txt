@@ -9,11 +9,15 @@ add_library(
 
 target_sources(
     rocprofiler-systems-callstack-service
-    PRIVATE ${CMAKE_CURRENT_LIST_DIR}/reader.cpp ${CMAKE_CURRENT_LIST_DIR}/sampler.cpp
+    PRIVATE
+        ${CMAKE_CURRENT_LIST_DIR}/reader.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/sampler.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/signal_capture.cpp
     PUBLIC
         ${CMAKE_CURRENT_LIST_DIR}/display_name.hpp
         ${CMAKE_CURRENT_LIST_DIR}/reader.hpp
         ${CMAKE_CURRENT_LIST_DIR}/sampler.hpp
+        ${CMAKE_CURRENT_LIST_DIR}/signal_capture.hpp
 )
 
 target_include_directories(
@@ -21,6 +25,7 @@ target_include_directories(
     PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/source/lib>
 )
 
+# rt: timer_create is in librt before glibc 2.34.
 target_link_libraries(
     rocprofiler-systems-callstack-service
     PUBLIC
@@ -32,4 +37,5 @@ target_link_libraries(
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-logger>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-compile-options>
         $<BUILD_INTERFACE:rocprofiler-systems::rocprofiler-systems-sanitizer>
+        rt
 )
