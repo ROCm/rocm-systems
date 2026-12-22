@@ -2545,6 +2545,29 @@ TEST_F(LdsBarrierCellRaceTest, TensorLoadWithoutAnArrivalRaces) {
   EXPECT_TRUE(ds_read(1, kTile + 4));
 }
 
+// The issuing wave polls its own transfer's arrival, as a Gluon kernel that
+// waits on the mbarrier of its own tensor load does, and reads the tile with
+// no TENSORcnt wait.
+TEST_F(LdsBarrierCellRaceTest, TensorArrivalOrdersTheTransferForItsOwnWaveAfterAPoll) {
+  EXPECT_FALSE(tensor_load(0, {{.address = kTile, .bytes = 16}}));
+  EXPECT_FALSE(arrived(0, Source::TensorDma, kCell, /*completes=*/true));
+  EXPECT_FALSE(poll(0));
+  EXPECT_FALSE(ds_read(0, kTile + 4));
+}
+
+TEST_F(LdsBarrierCellRaceTest, OwnTransferReadBeforePollingItsArrivalRaces) {
+  EXPECT_FALSE(tensor_load(0, {{.address = kTile, .bytes = 16}}));
+  EXPECT_FALSE(arrived(0, Source::TensorDma, kCell, /*completes=*/true));
+  EXPECT_TRUE(ds_read(0, kTile + 4));
+}
+
+TEST_F(LdsBarrierCellRaceTest, AsyncArriveOrdersTheLoadForItsOwnWaveAfterAPoll) {
+  EXPECT_FALSE(async_load(0, kTile));
+  EXPECT_FALSE(arrive(0, Source::AsyncDsAtomic));
+  EXPECT_FALSE(poll(0));
+  EXPECT_FALSE(ds_read(0, kTile));
+}
+
 // A tensor load, a TENSORcnt wait, then an async arrive: the arrive releases
 // the load the wave has completed.
 TEST_F(LdsBarrierCellRaceTest, TensorLoadWaitedBeforeAnAsyncArriveIsHandedOff) {

@@ -449,7 +449,9 @@ store to other bytes is therefore not reported.
   including the issuing one, that reads a load's destination or overwrites a
   store's source before the transfer completes, through `s_wait_tensorcnt` or a
   full `tensorcnt`, is reported; other waves also need an `s_barrier`, or an
-  arrival at an LDS barrier cell that they read (see LDS barrier cells). A load
+  arrival at an LDS barrier cell that they read (see LDS barrier cells). The
+  issuing wave can instead read back a completed phase that the transfer's
+  arrival counted toward. A load
   covers every element of its tile, including elements outside the tensor, which
   it zero-fills; padding bytes are excluded. A store covers only the elements
   inside the tensor. Either way, only bytes inside the wave's LDS allocation are
@@ -473,7 +475,9 @@ store to other bytes is therefore not reported.
   its LDS address. Any wave, including the issuing one, that reads a load's
   destination or overwrites a store's source before `s_wait_asynccnt` is
   reported; other waves also need an `s_barrier`, or an arrival at an LDS
-  barrier cell that they read (see LDS barrier cells). Async copies may access
+  barrier cell that they read (see LDS barrier cells). The issuing wave can
+  instead read back a completed phase that its later
+  `ds_atomic_async_barrier_arrive_b64` counted toward. Async copies may access
   LDS out of order with each other (CDNA5 ISA 10.8), so a store is also reported when it reads bytes
   of the same wave's pending async load, and an async load when it overwrites
   the source of the same wave's pending async store. The ISA does not
@@ -703,9 +707,12 @@ clock as barriers:
   whatever a wave that acquired the handoff releases afterwards. The wave's own
   barrier signal, and its arrival of another kind, do not carry it, so a wave
   that only passes an `s_barrier` with the producer is still reported until
-  the producer waits for the operation. Handing an operation off orders it for
-  other waves only; the detector still reports its own wave's access until the
-  wave waits for it (see Limitations).
+  the producer waits for the operation. The producing wave's own later access
+  is ordered once it acquires the handoff back: by reading the cell after a
+  phase its arrival counted toward has completed, or from a wave that acquired
+  the handoff. A wave that polls for its own tensor load's arrival can then
+  read the tile without `s_wait_tensorcnt`. Before that, and after a phase that
+  completed without its arrival, the access is reported.
 
   Operations of any other class are not handed off: a pending async store's
   LDS source (async stores complete out of order with async loads, 10.8), a
@@ -1146,11 +1153,6 @@ The original
     same holds for a wave whose `ds_atomic_barrier_arrive_rtn_b64` completes
     the phase and that does not test the returned value: it is reported only
     when another wave arrives last.
-  - A handoff orders an operation for other waves only. A wave that polls a
-    cell for its own transfer's arrival and then reads its own tile, without
-    waiting on the transfer's counter, is reported. Where the phase cannot
-    complete without that arrival the program is correct and the report is a
-    false positive.
   - Only completed phases are acquired, so a kernel that reads the pending
     count to learn that some arrivals have happened is reported.
   - `tensor_load_to_lds` followed by `ds_atomic_async_barrier_arrive_b64` with

@@ -73,9 +73,11 @@ namespace rocjitsu::plugins::race_detector {
 ///     that acquired a handoff passes it on in everything it releases, since
 ///     it read the cell after the arrival. A handed-off event is ordered for
 ///     the waves that acquire its handoff, while its access is in flight and
-///     after it completes; for its own wave nothing changes. It is retired
-///     like any other event, once every other live wave has acquired the epoch
-///     in which its LDS access completed.
+///     after it completes. That includes its own wave once the wave acquires
+///     the handoff back, from a completed phase its arrival counted toward or
+///     from a wave that acquired it: the arrival, and so the access, preceded
+///     that phase. It is retired like any other event, once every other live
+///     wave has acquired the epoch in which its LDS access completed.
 ///   - The arrival that rolls the cell's pending count under completes the
 ///     phase. A wave that reads the cell acquires every completed phase of
 ///     it, whether or not it then tests the phase.
@@ -360,19 +362,19 @@ private:
   /// `accessor`'s access.
   bool ordered(WaveId accessor, EventId) const;
 
-  /// Whether `accessor` has acquired the handoff of another wave's event at an
-  /// LDS barrier arrival, which orders the event's LDS access before
-  /// `accessor`'s whether or not that access has completed.
+  /// Whether `accessor` has acquired the handoff of an event at an LDS barrier
+  /// arrival, which orders the event's LDS access before `accessor`'s whether
+  /// or not that access has completed. The event can be `accessor`'s own.
   bool handedOffTo(WaveId accessor, EventId) const;
 
   /// Whether an LDS access by `accessor` in `currentMemoryOrder` must be
   /// checked against the live LDS bytes of an event: the event is not an
   /// atomic matching an access whose lanes are all atomics of `atomicBytes`,
   /// and is not ordered before the access. The accessor's own event is ordered
-  /// once its LDS access has completed or when both share a non-UNORDERED
-  /// class. Another wave's is ordered once the accessor has acquired the epoch
-  /// in which its LDS access completed, or its handoff at an LDS barrier
-  /// arrival.
+  /// once its LDS access has completed, when both share a non-UNORDERED class,
+  /// or once the accessor has acquired its handoff back. Another wave's is
+  /// ordered once the accessor has acquired the epoch in which its LDS access
+  /// completed, or its handoff at an LDS barrier arrival.
   bool unorderedWith(EventId, WaveId accessor, MemoryOrderClass currentMemoryOrder,
                      uint8_t atomicBytes) const;
 
@@ -430,6 +432,17 @@ private:
   }
   std::span<const uint32_t> acquiredRow(WaveId wave) const {
     return std::span(acquired_).subspan(static_cast<size_t>(wave.value) * clockSize(), clockSize());
+  }
+
+  /// Highest of `wave`'s own handoff epochs of `kind` that it has acquired
+  /// back. Its row holds its next handoff epoch instead.
+  uint32_t &ownHandoffAcquired(WaveId wave, BarrierCellArrival kind) {
+    return ownHandoffAcquired_[static_cast<size_t>(wave.value) * kArrivalKinds +
+                               static_cast<size_t>(kind)];
+  }
+  uint32_t ownHandoffAcquired(WaveId wave, BarrierCellArrival kind) const {
+    return ownHandoffAcquired_[static_cast<size_t>(wave.value) * kArrivalKinds +
+                               static_cast<size_t>(kind)];
   }
 
   /// A wave at `owner`'s coverage minimum raised its entry, so `owner`'s
@@ -515,6 +528,8 @@ private:
   /// wave has acquired of each wave. A wave's own entries are its current
   /// epoch and handoff epochs.
   std::vector<uint32_t> acquired_;
+  /// kArrivalKinds entries per wave: see ownHandoffAcquired().
+  std::vector<uint32_t> ownHandoffAcquired_;
   /// Per owner, the lowest epoch of it that every other live wave has
   /// acquired; its completed events up to that epoch are retired.
   std::vector<uint32_t> covered_;

@@ -37,6 +37,7 @@ RaceDetector::RaceDetector(int nWaves, Dim3d workgroupId,
     waveRaceStates.emplace_back(WaveId{i}, this, counterCapacities);
   }
   acquired_.assign(static_cast<size_t>(nWaves) * clockSize(), 0);
+  ownHandoffAcquired_.assign(static_cast<size_t>(nWaves) * kArrivalKinds, 0);
   // Each wave starts in epoch 1, and in handoff epoch 1 of each kind, so 0
   // means nothing acquired.
   for (int i = 0; i < nWaves; ++i) {
@@ -358,6 +359,14 @@ void RaceDetector::acquire(WaveId accessor, std::span<const uint32_t> clock) {
   for (int index = waveCount(); index < clockSize(); ++index) {
     row[index] = std::max(row[index], clock[index]);
   }
+  // The accessor's own handoff epochs in the clock were released by its
+  // arrivals, or passed on by waves that acquired them. Its row keeps its next
+  // handoff epoch, so record them separately.
+  for (int kind = 0; kind < kArrivalKinds; ++kind) {
+    const auto arrival = static_cast<BarrierCellArrival>(kind);
+    uint32_t &own = ownHandoffAcquired(accessor, arrival);
+    own = std::max(own, clock[handoffIndex(arrival, accessor)]);
+  }
 }
 
 void RaceDetector::leaveCoverageMinimum(WaveId owner) {
@@ -406,8 +415,13 @@ bool RaceDetector::ldsAccessOrderedBefore(WaveId accessor, EventId eventId) cons
 bool RaceDetector::handedOffTo(WaveId accessor, EventId eventId) const {
   const WaveId owner = events_.waveId(eventId);
   const std::optional<BarrierCellArrival> kind = events_.handoffKind(eventId);
-  return kind && owner != accessor &&
-         acquiredRow(accessor)[handoffIndex(*kind, owner)] >= events_.handoffEpoch(eventId);
+  if (!kind) {
+    return false;
+  }
+  const uint32_t acquiredEpoch = owner == accessor
+                                     ? ownHandoffAcquired(accessor, *kind)
+                                     : acquiredRow(accessor)[handoffIndex(*kind, owner)];
+  return acquiredEpoch >= events_.handoffEpoch(eventId);
 }
 
 bool RaceDetector::unorderedWith(EventId eventId, WaveId accessor,
@@ -419,9 +433,10 @@ bool RaceDetector::unorderedWith(EventId eventId, WaveId accessor,
     // The LDS bytes are safe only when the two operations share a proven FIFO
     // completion class: operations in the same non-UNORDERED class complete in
     // issue order. An explicit wait that completed the older access also makes
-    // them safe. A read's destination VGPR remains independently protected by
-    // its wait-counter obligations.
-    return !events_.ldsAccessComplete(eventId) &&
+    // them safe, and so does acquiring the older access's handoff back. A
+    // read's destination VGPR remains independently protected by its
+    // wait-counter obligations.
+    return !events_.ldsAccessComplete(eventId) && !handedOffTo(accessor, eventId) &&
            (currentMemoryOrder == MemoryOrderClass::UNORDERED ||
             events_.ldsOrder(eventId) != currentMemoryOrder);
   }
@@ -440,11 +455,8 @@ RaceDetector::BarrierCell &RaceDetector::barrierCell(uint32_t address) {
 
 void RaceDetector::barrierCellArrived(WaveId wave, uint32_t address, BarrierCellArrival kind,
                                       bool completed) {
-  // With no other wave there is nothing to order, and events retire when
-  // they complete.
-  if (waveCount() == 1) {
-    return;
-  }
+  // A wave on its own still needs the handoff: reading back a completed phase
+  // orders the transfers it handed off before its later accesses.
   uint32_t &handoffEpoch = acquiredRow(wave)[handoffIndex(kind, wave)];
   waveRaceStates[wave.value].handOffPending(kind, handoffEpoch);
   BarrierCell &cell = barrierCell(address);

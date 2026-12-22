@@ -3306,6 +3306,101 @@ TEST(RaceDetector, BarrierCell_TensorArriveHandsOffItsTransferAndEarlierOnes) {
   EXPECT_EQ(b.raceCount(), 0);
 }
 
+// ----- Handing an access back to its own wave -----
+
+// The phase needs the transfer's arrival, so a wave that reads the completed
+// phase knows its own transfer has executed and needs no TENSORcnt wait.
+TEST(RaceDetector, BarrierCell_CompletedPhaseHandsATensorLoadBackToItsWave) {
+  RaceTestBuilder b = cellBuilder();
+  tensorLoad(b, 0, kX);
+  tensorLoad(b, 0, kY);
+  b.cellArrive(0, kCell, Arrival::Tensor, /*completes=*/true);
+  pollCell(b, 0);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4);
+  b.checkLdsWrite(/*wave=*/0, /*lane=*/0, kY, /*bytes=*/4);
+  EXPECT_EQ(b.raceCount(), 0);
+}
+
+TEST(RaceDetector, BarrierCell_CompletedPhaseHandsAnAsyncLoadBackToItsWave) {
+  RaceTestBuilder b = cellBuilder();
+  asyncLoad(b, 0);
+  b.cellArrive(0, kCell, Arrival::Async, /*completes=*/true);
+  pollCell(b, 0);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4);
+  EXPECT_EQ(b.raceCount(), 0);
+}
+
+// The arrival alone does not tell the wave that its transfer has executed.
+TEST(RaceDetector, BarrierCell_OwnTransferBeforeReadingTheCellRaces) {
+  RaceTestBuilder b = cellBuilder();
+  tensorLoad(b, 0);
+  b.cellArrive(0, kCell, Arrival::Tensor, /*completes=*/true);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4);
+  expectOneLdsRace(b, /*wave=*/0, kX, /*isWrite=*/false);
+}
+
+// Reading the cell before the phase completes acquires nothing. The wave whose
+// arrival completes the phase can be another one.
+TEST(RaceDetector, BarrierCell_OwnTransferIsHandedBackWhenThePhaseCompletes) {
+  RaceTestBuilder b = cellBuilder();
+  tensorLoad(b, 0);
+  b.cellArrive(0, kCell, Arrival::Tensor, /*completes=*/false);
+  pollCell(b, 0);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4);
+  expectOneLdsRace(b, /*wave=*/0, kX, /*isWrite=*/false);
+  b.cellArrive(1, kCell, Arrival::Ds, /*completes=*/true);
+  b.waitDscnt(1, 0);
+  pollCell(b, 0);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, kX + 2, /*bytes=*/2);
+  EXPECT_EQ(b.raceCount(), 1);
+}
+
+// A phase that completed before the transfer's arrival does not cover it.
+TEST(RaceDetector, BarrierCell_EarlierPhaseDoesNotHandBackALaterArrival) {
+  RaceTestBuilder b = cellBuilder();
+  b.cellArrive(1, kCell, Arrival::Ds, /*completes=*/true);
+  b.waitDscnt(1, 0);
+  tensorLoad(b, 0);
+  b.cellArrive(0, kCell, Arrival::Tensor, /*completes=*/false);
+  pollCell(b, 0);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4);
+  expectOneLdsRace(b, /*wave=*/0, kX, /*isWrite=*/false);
+}
+
+// A wave that acquired the handoff passes it on in what it releases, including
+// back to the transfer's wave.
+TEST(RaceDetector, BarrierCell_HandoffComesBackThroughAWaveThatAcquiredIt) {
+  RaceTestBuilder b = cellBuilder();
+  tensorLoad(b, 0);
+  b.cellArrive(0, kCell, Arrival::Tensor, /*completes=*/true);
+  pollCell(b, 1);
+  b.barrier();
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4);
+  EXPECT_EQ(b.raceCount(), 0);
+}
+
+// The wave's own barrier signal does not carry its handoff, so with no wave
+// having acquired it the barrier orders nothing.
+TEST(RaceDetector, BarrierCell_BarrierAloneDoesNotHandBackATransfer) {
+  RaceTestBuilder b = cellBuilder();
+  tensorLoad(b, 0);
+  b.cellArrive(0, kCell, Arrival::Tensor, /*completes=*/true);
+  b.barrier();
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4);
+  expectOneLdsRace(b, /*wave=*/0, kX, /*isWrite=*/false);
+}
+
+TEST(RaceDetector, BarrierCell_SingleWaveIsHandedBackItsTransfer) {
+  RaceTestBuilder b = cellBuilder(/*numWaves=*/1);
+  tensorLoad(b, 0);
+  b.cellArrive(0, kCell, Arrival::Tensor, /*completes=*/true);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, kX, /*bytes=*/4);
+  expectOneLdsRace(b, /*wave=*/0, kX, /*isWrite=*/false);
+  pollCell(b, 0);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, kX + 2, /*bytes=*/2);
+  EXPECT_EQ(b.raceCount(), 1);
+}
+
 // A tensor arrival's update of its cell lasts as long as the transfer, so an
 // unordered write of the cell after the arrival races with it.
 TEST(RaceDetector, BarrierCell_TensorArrivalRacesWithALaterWriteOfTheCell) {
